@@ -12,11 +12,34 @@ compaction handoff hooks.
 
 License: MIT (see `LICENSE`).
 
+## Contents
+
+- [Plugins](#plugins)
+- [Install](#install)
+  - [Quick start](#quick-start)
+  - [Enable agent teams (needed by `/team`)](#enable-agent-teams-needed-by-team)
+  - [Updating](#updating)
+- [Kinds](#kinds)
+- [ARS integration (`paper`, `thesis`)](#ars-integration-paper-thesis)
+- [Example: a paper with a code part, end to end](#example-a-paper-with-a-code-part-end-to-end)
+- [Zotero (`research-kit-lit`)](#zotero-research-kit-lit)
+- [Light vs full](#light-vs-full)
+- [The `pm/` folder](#the-pm-folder)
+- [Commands](#commands)
+- [Stage lifecycle](#stage-lifecycle)
+- [How sync works](#how-sync-works)
+- [/team flow](#team-flow)
+- [Best practices for teams](#best-practices-for-teams)
+- [Surviving compaction](#surviving-compaction)
+- [Deleting is off](#deleting-is-off)
+- [Optional external tools](#optional-external-tools)
+- [Development](#development)
+
 ## Plugins
 
 | Plugin | Contents |
 |---|---|
-| `research-kit` (core) | skills `research-kit`, `team`, `waste`, `surviving-compaction`; commands `rk-*`, `s-comp`; agents `worker-{low,medium,high,xhigh}`; hooks; all kind files |
+| `research-kit` (core) | skills `research-kit`, `team`, `waste`, `surviving-compaction`; commands `rk-*`, `s-comp`; agents `worker-{low,medium,high,xhigh}`, `fetcher` (lean lookups); hooks; all kind files |
 | `research-kit-lit` (optional) | skill `zotero` (tested Zotero MCP procedure, preflight, stop conditions), agent `zotero-worker`; for the `paper` and `thesis` kinds |
 
 Skills also answer to their bare name (`/team`) unless another skill already
@@ -64,6 +87,24 @@ without it a named spawn is a one-shot subagent. Turn it on in
 
 Restart Claude Code. Check: in a new session, `/team juniors=1 critics=0 <tiny task>`
 should show a teammate named `jr1` that you can message after it finishes.
+
+#### Teammate mode
+
+`teammateMode` (in `/config`) decides where teammates run:
+
+- `"in-process"` (recommended): teammates run inside the lead's session, no
+  extra panes.
+- Split-pane modes (`tmux`, `iterm`, `auto`): each teammate opens its own
+  terminal pane. Readable for two or three teammates, crowded for a big team.
+
+Teammates may start their own subagents (web lookups, fetches). `/team`
+briefs make them use an agent type that can write files, run it in the
+foreground and write results to
+`pm/waste/team/<run>/<name>-r<round>-sub<k>.md`, so long results never land in the lead's
+context.
+
+Start Claude in a project folder you have trusted before: teammates start in
+the lead's folder, and the home folder asks for trust every time.
 
 ### Updating
 
@@ -275,7 +316,7 @@ flowchart TD
 ```
 
 Side loops: `get ready for compact` writes a handoff, then `/compact`, then
-resume from it.
+resume from it (see [Surviving compaction](#surviving-compaction)).
 
 ## How sync works
 
@@ -323,7 +364,7 @@ flowchart TD
 - Pick the model by how defined the task is (haiku / sonnet / opus); between two tiers, take the higher.
 - The lead orchestrates and never does the legwork.
 - Briefs open with `DELIVERABLE:` (artifact + exact path) and `NOT IN SCOPE:`.
-- Full reports go to `pm/waste/team/<name>-r<round>.md` (gitignored; outside a `pm/` repo: the session scratchpad). The lead gets a message of 500 chars or fewer, and the teammate's final text is one line with the report path. Each report reaches the lead twice: once as the message and once as the idle notification.
+- Full reports go to `pm/waste/team/<run>/<name>-r<round>.md`, one folder per `/team` run (`<run>` = start time `YYYY-MM-DD-HHMM`), so a later run never overwrites an earlier one (gitignored; outside a `pm/` repo: the session scratchpad). The lead gets a message of 500 chars or fewer, and the teammate's final text is one line with the report path. Each report reaches the lead twice: once as the message and once as the idle notification.
 - Critics write their review to the open stage's `notes/` (committed) or, with no open stage, `pm/reviews/`.
 - Files to discard: teammates list `TO-WASTE:` lines in their report; the lead collects them with one grep (see Deleting is off).
 - When reusing an idle teammate, restate the deliverable and the report lines.
@@ -333,6 +374,67 @@ flowchart TD
 - Optional cost tip: a `~/.claude/agents/Explore.md` with `model: haiku` and `omitClaudeMd: true` overrides the built-in Explore agent.
 - The advisor tool only pays off as a cheaper main model plus a stronger advisor. Skip it when the main model outranks the advisor.
 - Keep the Mac awake (`caffeinate -i claude`) if you rely on auto-continue after usage-limit resets.
+
+## Surviving compaction
+
+**Why.** Long sessions (a `/team` stage, a lead orchestrating many teammates)
+fill the context window, and Claude Code then compacts: the conversation is
+replaced by a summary. Summaries are lossy in exactly the wrong places. Your
+decisions get paraphrased, "tests green" loses the log that proves it, and
+"jr2 is still running" survives as a claim although the agent may be gone with
+its work uncommitted. The fix: **files and commits are the store; the summary
+is only an index**, and after a compact it is a hypothesis until checked.
+
+**What.** One handoff file per session,
+`pm/handoffs/compact/handoff-YYYY-MM-DD.md` (gitignored), with six required
+slots (write "none" when empty):
+
+| Slot | Holds |
+|---|---|
+| User decisions and rules | verbatim quotes, safety rules first |
+| Done | what + commit hash or log file path |
+| In flight | per agent: name, worktree/branch, brief file, last commit, uncommitted file count, last known state |
+| Open questions for the user | |
+| Instructions given to the user | path of the file holding them |
+| Next step | one action with its precondition |
+
+The lead keeps it current **as it goes**, because a compact can arrive
+unannounced: brief saved to a file before spawning an agent, your decisions
+quoted in when you make them, test output redirected to a log and the path
+noted.
+
+**How.** Three hooks do the plumbing; you only say one sentence and type one
+command:
+
+```mermaid
+sequenceDiagram
+  participant U as You
+  participant L as Lead session
+  participant H as Hooks
+  U->>L: "get ready for compact" (or /s-comp prepare)
+  H-->>L: phrase hook: run surviving-compaction Prepare
+  L->>L: ask agents for WIP commits, refill every handoff slot
+  L->>U: handoff path + "/compact Read <path> first."
+  U->>L: /compact Read <path> first.
+  H-->>L: PreCompact: summary must start with the handoff path, quote decisions verbatim, mark agent/uncommitted claims "unverified after compact"
+  H-->>L: SessionStart (compact): run Resume
+  L->>L: read handoff, check git log/status, check live agents
+  L->>U: what matched, what differed, then Next step
+```
+
+- rk-init/rk-sync keep a marked `## Compact Instructions` block in CLAUDE.md; Claude Code reads it on every compact, including auto-compact.
+- Trigger phrases: "get ready for compact", "ready for compaction",
+  "prepare for compact", "I'm stopping here" (short messages only, so a pasted
+  report that quotes them does not fire it). Or `/s-comp prepare` /
+  `/s-comp resume` (`/rk` -> Compaction handoff).
+- Resume restarts an agent only if it is no longer listed, from its brief file
+  plus last commit; a listed agent is messaged instead (two agents in one
+  worktree is the classic failure).
+- A detail missing from the handoff is recovered from the session transcript,
+  never from memory.
+- Cost tip: the lead's context is the main cost driver; compacting
+  deliberately at a stage boundary is cheaper than letting it auto-compact
+  mid-task.
 
 ## Deleting is off
 
