@@ -17,23 +17,63 @@ Kinds: `paper`, `software`, `reverse-eng`, `experiment`, `thesis`.
 
 Script (every mode below): `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" <mode> <repo_dir> ...`
 
+The ledger commands use the same script (`rk.py add|start|close|list|import|...`); the
+reference is core AGENTS.md 4.2. `add` and `set` take `--label L` (form
+`<stage code>/<item>`, e.g. `03b/W4`, the `/` is required; unique); a stage's
+title is its folder name and is never renamed; every ID argument also takes a
+label or a stage code (`03b`); receipts print the real ID; a `TASK:` line in a
+brief names its tasks by id or by label, listed first (a label after other words
+does not count); titles are one line, 160 characters at most. `add task` without
+`--note` is refused (imports exempt); `add stage "<NN-kind-topic>"` creates the
+stage folder and records it as ref. Every `--ref` (add, set, close, drop,
+reopen, supersede, stage-close) must name an existing file, relative to the repo
+root (a `://` URL, `doi:` or `arXiv:` passes; a path outside the repo is refused;
+imports exempt; checked against the main checkout, so in a worktree merge first):
+write the report first.
+`set <id> --ref-drop <path>` (repeatable) removes a wrong ref. `show` takes
+several ids and prints, under each history line, the kit version, session id and
+rule stamps the tool wrote. `doctor [--stage S] [--limit N]` (N lines per group, default 20, 0 = all) is read-only: HARD findings
+(ledger line that does not parse, missing ref, missing stage folder, ledger not
+append-only against HEAD) exit 1; SOFT ones (ref in an ignored or waste folder, waste ref whose file is gone,
+done stage not in HEAD, entry without a stage, task running over 24 h, imported
+entries with missing refs, rule file behind the kit, and with `--stage` the
+decisions not owned by the user) are listed; no git repo: git checks are skipped.
+`reref OLD NEW [--dry-run]` replaces a leading path prefix in every ref that
+starts with it, all or nothing (refuses and writes nothing if a new path does
+not exist: move the files first). `stage-close` runs the stage checks and refuses on HARD.
+`doctor --start` feeds the SessionStart block (`kit <version>`, a line per stale
+rule file: run `/rk-sync` between stages, not inside one); the block also prints
+the line `rk() { python3 -I "<path>/rk.py" "$@"; }` and a notice when `jq` is
+missing. A Bash call keeps no shell state: start each call that uses `rk` with
+that line joined to the command by `;` (`rk() {...}; rk list`); `rk` in rule
+text means that command.
+
 The command argument says the mode: init, add-kind, upgrade, sync or close.
 
 ## init (repo has no `AGENTS.md`)
 
-1. Ask the user with AskUserQuestion, all three in one call:
+1. Ask the user with AskUserQuestion, all four in one call:
    - kinds (`multiSelect: true`; the five ids above);
    - mode: `full` (stage folders, close checklist) or `light` (no stage
-     folders; critics, DECISIONS/DEFERRED, logs, handoffs stay);
+     folders; critics, the ledger, logs, handoffs stay);
    - git policy: `user` (the user commits) or `orchestrator` (the lead commits
-     and merges).
+     and merges);
+   - global note: "Add the research-kit team-roles note to your global
+     `~/.claude/CLAUDE.md`?" yes (recommended) / no. Run `global-rules` (dry
+     run) first; if it prints "up to date", drop this question and step 5.
 2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator>`.
    Exit 1 = repo already initialised or unknown kind: tell the user, stop.
-3. Follow the kind files' own start-up steps with the user (each kind file
-   says what to ask), then the appendix lines (project name, repo tag).
+3. Follow each kind file's first-session section with the user where it has
+   one (no section = nothing to ask), then the appendix lines (project name,
+   repo tag).
 4. `init` also writes a marked `## Compact Instructions` block into the repo's
-   `CLAUDE.md` (created if missing; existing text kept).
-5. Tell the user: new session needed to load the rules; commits follow the
+   `CLAUDE.md` (created if missing; existing text kept), creates an empty
+   `pm/ledger.jsonl`, ignores `pm/STATUS.md` and writes a marked block into
+   `.gitattributes` with `pm/ledger.jsonl merge=union` (branch merges of the
+   append-only ledger then do not conflict).
+5. Only on yes to the global note: run `global-rules --write` (marked block in
+   `~/.claude/CLAUDE.md`; text outside kept). Never run without that yes.
+6. Tell the user: new session needed to load the rules; commits follow the
    chosen git policy.
 
 ## add-kind
@@ -54,7 +94,8 @@ Output "already full" = nothing to do.
    `AGENTS.md` and every `pm/kinds/<kind>.md` listed in the kinds block, and
    a DROPPED list: repo lines the template lacks. `up to date` = done.
    A repo with the legacy (pre-research-kit) stamp is migrated: `AGENTS.md` is
-   rewritten, `pm/` (folders, skeleton files), `pm/kinds/paper.md` and the
+   rewritten, `pm/` (folders, skeleton files, among them an empty
+   `pm/ledger.jsonl`), `pm/kinds/paper.md` and the
    `.gitignore` block are added, old stage and waste paths are recorded in the
    appendix as `Legacy stages:` / `Legacy waste:`; no existing file is moved.
 2. Sort each DROPPED line:
@@ -70,30 +111,80 @@ Output "already full" = nothing to do.
    `--accept-drop`, `--write` exits 2 while drops exist.
 4. `sync` also refreshes the marked `## Compact Instructions` block in
    `CLAUDE.md` (diff shown in the dry run, written only with `--write`; text
-   outside the markers is never touched, never counts as DROPPED).
-5. Tell the user: AGENTS.md loads at session start, so running teammates and
+   outside the markers is never touched, never counts as DROPPED). When it
+   migrates a legacy repo, it also rewrites a `paper/README.md` pointer in
+   `CLAUDE.md` to `pm/README.md` (named in the dry run; nothing else in the
+   file changes).
+5. If `~/.claude/CLAUDE.md` already holds the `research-kit:global` block, show
+   the `global-rules` dry-run diff; run it with `--write` only with consent.
+6. Tell the user: AGENTS.md loads at session start, so running teammates and
    this session keep the old rules; start a new session.
+
+## import (legacy history into the ledger)
+
+`rk.py import FILE.jsonl [FILE.jsonl ...] [--dry-run] [--repo DIR] [--who NAME]`
+turns the old system's tasks, decisions and stages into ledger entries marked
+`imported` (unverified). All or nothing: every row of every file is checked
+first; one bad row and nothing is written (errors print as `FILE:LINE: message`).
+Several files are one batch, read in the order given.
+
+Each file is JSON Lines: one object per line, blank lines skipped, every value
+a string except `link` and `ref` (lists of strings).
+
+- Required: `type`, `title` (one line, at most 160 characters), `source` (where
+  the row came from, e.g. `pm/living/TASKS.md:44`).
+- Optional: `status` (default open; a decision: done), `owner` (a decision needs
+  it), `stage` (a stage id or the exact title of one stage), `note`,
+  `legacy_id`, `date` (YYYY-MM-DD, the original date), `link` (entry ids),
+  `ref` (paths), `key`.
+- `key` names a row (letters, digits, `_ . -` only, unique in the batch, not
+  stored). Another row links to it with `"link": ["@KEY"]`, even if that row
+  comes later in the batch (an unknown `@KEY` or a duplicate key is an error;
+  plain entry ids in `link` still work). `stage` takes a stage id or a stage
+  title, never `@KEY`; the stage row must come before the row that names it in
+  the batch (earlier in the same file, or in a file given earlier), a stage row
+  further down fails with `no stage`.
+
+Run with `--dry-run` first: it checks everything and prints the per-type counts
+and id ranges it would create, writing nothing. Then run without it. A re-run
+refuses rows already in the ledger (same `source` and `legacy_id`, or same
+`source` and `title` when there is no `legacy_id`), so the whole batch is
+refused (exit 1, one `already imported as ID` line per row): put only the new
+rows in their own file rather than importing twice (a duplicate earlier in the
+same batch is refused too). Look an imported row up afterwards
+with `rk.py search --source S` or `--legacy-id L` (exact match on the stored
+value). Later notes on an entry append (`set|close|drop|reopen --note`);
+`set --note-replace TEXT` replaces.
+`rk.py import --help` has the full key list and example rows.
 
 ## close (user says "close stage", or `/rk-close`)
 
-No script. Full mode only (light has no stage folders: say so and stop).
+Full mode only (light has no stage entries: say so and stop).
 
-1. Name the stage being closed: folder `pm/stages/NN-<kind>-<topic>/`. Several
-   open stages (at most one per kind): ask which. A legacy stage path from the
+1. Name the stage being closed: the open stages are
+   `rk.py list --type stage`; its folder is `pm/stages/NN-<kind>-<topic>/`.
+   Several open stages (at most one per kind): ask which. A legacy stage path from the
    appendix is read-only: do not close it.
 2. First check the stage's **Done when** condition mechanically; if it does
-   not hold, stop and tell the user what is missing.
-3. Read the repo's `AGENTS.md` section 3.4 "Stage close" (8 steps: step 1 is
-   the Done when check, step 7 the kind's freeze steps from
-   `pm/kinds/<kind>.md`, step 8 the chat archive) and run it exactly in the
-   order given there. Do not work from memory or a copy: 3.4 is the single
-   source.
+   not hold, stop and tell the user what is missing. (Sign-off is not part of
+   it: it is step 7 of the checklist.)
+3. Read the repo's `AGENTS.md` section 3.4 "Stage close" (8 steps: 1 Done when
+   check, 2 tasks, 3 `pm/README.md` and appendix state lines, 4 handoffs, 5 the
+   kind's freeze steps from `pm/kinds/<kind>.md`, 6 chat archive with its task
+   opened while the stage is open and the main transcript copied last, 7 user
+   sign-off by AskUserQuestion showing `rk.py doctor --stage S-<n>`, 8
+   `rk.py stage-close S-<n> --sign-off D-<m>` last; a handoff moved at step 4 needs
+   `rk.py reref <old path> <new path>` before it is closed) and run it exactly in the
+   order given there. A `stage-close` refusal prints what is missing: fix it
+   and rerun. Do not work from memory or a copy: 3.4 is the single source.
 4. One todo per step, with the owner the checklist names. Lead steps: the lead
    does them. Teammate steps: brief a named teammate.
-5. Confirm each step's output exists before the next step. The chat archive
-   comes last. After closing, the stage folder is frozen.
+5. Confirm each step's output exists before the next step. The archive and its
+   README file index come before the sign-off question, so the user sees the
+   finished record; the sign-off and `stage-close` events are not in the
+   archive. After closing, the stage folder is frozen.
 6. End by telling the user what is left for them: optional `/export` into
-   the stage's chat folder, and committing.
+   the stage's chat folder (it holds the tail the archive lacks), and committing.
 
 ## Changing a generic rule
 

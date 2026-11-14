@@ -10,15 +10,65 @@ Usage:
   python3 -I rk.py add-kind <repo_dir> <kind>
   python3 -I rk.py upgrade <repo_dir>
   python3 -I rk.py sync <repo_dir> [--write] [--accept-drop]
+
+Ledger store (pm/ledger.jsonl, see ledger.py; every command takes --repo DIR
+and --who NAME; every ID argument also takes a label (form <stage code>/<item>,
+e.g. 03b/W4, the / is required) or a stage code such as 03b; receipts print
+the real ID; an add receipt ends with "(stage S-n)" or "(no stage)". Every
+event records the kit version and, when set, the session id; a stage's add and
+close also record the stamps of AGENTS.md and pm/kinds/*.md. --ref PATH must
+exist relative to the repo root; an absolute path inside the repo is stored
+repo-relative; a path outside the repo (absolute or ../) and an empty ref are
+refused; a URL (://), doi:... and arXiv:... (any case) pass unchecked; imported
+entries are exempt):
+  python3 -I rk.py add <type> <title> [--owner NAME] [--label L] [--stage S]
+      [--note TEXT] [--link ID]... [--ref PATH]... [--status STATUS]
+      [--imported --source FILE:LINE [--legacy-id OLD] [--date YYYY-MM-DD]]
+      (title: one line, at most 160 characters; --label L is unique; a stage's
+      title is its folder name and is never renamed; add task without --note is
+      refused, imports exempt; add stage "NN[letter]-kind-topic" also creates
+      the stage folder with its subfolders and records it as ref)
+  python3 -I rk.py start ID [--owner NAME]
+  python3 -I rk.py close ID --note TEXT [--ref PATH]... [--link ID]...
+  python3 -I rk.py drop ID --note TEXT [--ref PATH]... [--link ID]...
+  python3 -I rk.py reopen ID --note TEXT [--ref PATH]...
+  python3 -I rk.py set ID [--title T] [--owner N] [--label L] [--stage S]
+      [--note T | --note-replace T] [--link ID]... [--ref PATH]...
+      [--ref-drop PATH]...   (--ref-drop removes a ref; the history keeps it)
+  python3 -I rk.py supersede ID TITLE --owner NAME [--note T] [--link ID]...
+      [--ref PATH]...
+  python3 -I rk.py list [--type T] [--owner N] [--stage S] [--limit N] [--all]
+  python3 -I rk.py show ID [ID ...]
+  python3 -I rk.py search [TEXT] [--source S] [--label L] [--type T] [--limit N]
+  python3 -I rk.py recent [-n N]
+  python3 -I rk.py render
+  python3 -I rk.py stage-close S-n --sign-off D-m [--ref PATH]...
+      (runs the doctor checks of S-n first: refuses on a missing ref or
+      stage folder, prints the soft findings, then closes)
+  python3 -I rk.py reref OLD NEW [--dry-run]   (after moving files: every ref
+      starting with OLD gets NEW instead, on all entries incl. imported and
+      done ones; all or nothing, refused if a new path does not exist)
+  python3 -I rk.py doctor [--stage S] [--limit N]   (read-only; exit 1 on a
+      HARD finding; N lines per group, default 20, 0 = all)
+  python3 -I rk.py doctor --start       (kit version, rule files behind the
+      kit; at most 3 lines, always exit 0)
+  python3 -I rk.py brief-check < message.txt    (hook gate: rc 0 pass, 2 refuse)
+  python3 -I rk.py import FILE.jsonl [FILE.jsonl ...] [--dry-run]
+      (imported history, all or nothing; rows: type, title, source; optional
+      owner, stage, note, link, ref, status, legacy_id, date, key; see
+      `rk.py import --help`)
 """
 
 from __future__ import annotations
 
 import argparse
 import difflib
+import importlib.util
 import re
 import sys
+from importlib.machinery import ModuleSpec
 from pathlib import Path
+from types import ModuleType
 
 TEMPLATE_DIR: Path = Path(__file__).resolve().parents[1] / "template"
 APPENDIX: str = "## Project appendix"
@@ -27,9 +77,9 @@ PM_DIRS: tuple[str, ...] = (
     "handoffs/open",
     "handoffs/done",
     "handoffs/compact",
-    "waste/team",
     "scratch",
     "logs",
+    "logs/team",  # teammate reports outside an open stage (AGENTS 2.3)
     "reviews",
     "living",
     "kinds",
@@ -39,9 +89,6 @@ GIT_POLICIES: dict[str, str] = {
     "user": "user commits",
     "orchestrator": "orchestrator commits",
 }
-STAMP_RE: re.Pattern[str] = re.compile(
-    r"<!-- (?:research-kit|research-kit-kind \S+|paper-playbook): (\S+) -->"
-)
 CORE_STAMP_RE: re.Pattern[str] = re.compile(r"<!-- research-kit: \S+ -->")
 LEGACY_STAMP_RE: re.Pattern[str] = re.compile(r"<!-- paper-playbook: \S+ -->")
 KINDS_RE: re.Pattern[str] = re.compile(
@@ -50,6 +97,25 @@ KINDS_RE: re.Pattern[str] = re.compile(
 KIND_LINE_RE: re.Pattern[str] = re.compile(r"^- Kind `([^`]+)`", re.M)
 GI_START: str = "# >>> research-kit"
 GI_END: str = "# <<< research-kit"
+
+
+def _load_ledger() -> ModuleType:
+    """ledger.py next to this file: python3 -I drops the script dir from sys.path."""
+    name: str = "rk_ledger"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+        name, Path(__file__).with_name("ledger.py")
+    )
+    assert spec is not None and spec.loader is not None
+    mod: ModuleType = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod  # dataclasses look the module up here
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ledger: ModuleType = _load_ledger()
+STAMP_RE: re.Pattern[str] = ledger.STAMP_RE  # one pattern for sync and doctor
 
 
 # ---- text helpers -----------------------------------------------------------
@@ -170,12 +236,17 @@ CB_START: str = "<!-- research-kit:compact >>> -->"
 CB_END: str = "<!-- <<< research-kit:compact -->"
 
 
-def compact_text(old: str) -> str:
-    """`old` with the Compact Instructions block added once or refreshed."""
-    body: str = (TEMPLATE_DIR / "compact-instructions.md").read_text().rstrip("\n")
-    block: str = f"{CB_START}\n{body}\n{CB_END}\n"
+def compact_text(
+    old: str,
+    tpl: str = "compact-instructions.md",
+    start: str = CB_START,
+    end: str = CB_END,
+) -> str:
+    """`old` with the marked template block added once or refreshed."""
+    body: str = (TEMPLATE_DIR / tpl).read_text().rstrip("\n")
+    block: str = f"{start}\n{body}\n{end}\n"
     pat: re.Pattern[str] = re.compile(
-        rf"^{re.escape(CB_START)}$.*?^{re.escape(CB_END)}$\n?", re.M | re.S
+        rf"^{re.escape(start)}$.*?^{re.escape(end)}$\n?", re.M | re.S
     )
     if pat.search(old):
         return pat.sub(lambda _m: block, old, count=1)
@@ -185,16 +256,61 @@ def compact_text(old: str) -> str:
     return f"{old}{sep}{block}"
 
 
-def ensure_compact_block(repo_dir: Path, write: bool) -> tuple[bool, str]:
-    """Add/refresh the marked block in CLAUDE.md; (changed, unified diff)."""
-    path: Path = repo_dir / "CLAUDE.md"
+def ensure_block(
+    path: Path, name: str, tpl: str, start: str, end: str, write: bool
+) -> tuple[bool, str]:
+    """Add/refresh a marked block in `path`; (changed, unified diff)."""
     old: str = path.read_text() if path.exists() else ""
-    new: str = compact_text(old)
+    new: str = compact_text(old, tpl, start, end)
     if new == old:
         return False, ""
     if write:
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(new)
-    return True, _diff(old, new, "CLAUDE.md")
+    return True, _diff(old, new, name)
+
+
+def ensure_compact_block(repo_dir: Path, write: bool) -> tuple[bool, str]:
+    """Add/refresh the marked block in CLAUDE.md; (changed, unified diff)."""
+    return ensure_block(
+        repo_dir / "CLAUDE.md",
+        "CLAUDE.md",
+        "compact-instructions.md",
+        CB_START,
+        CB_END,
+        write,
+    )
+
+
+LEGACY_README: str = "paper/README.md"
+NEW_README: str = "pm/README.md"
+# bare or ./paper/README.md; not ../paper/README.md (outside the repo root)
+LEGACY_README_RE: re.Pattern[str] = re.compile(
+    r"(?<![\w/.-])((?:\./)?)paper/README\.md(?!\w)"
+)
+
+
+def repoint_paper_readme(text: str) -> str:
+    """`text` with the legacy README path replaced; nothing else touched."""
+    return LEGACY_README_RE.sub(lambda m: m.group(1) + NEW_README, text)
+
+
+GB_START: str = "<!-- research-kit:global >>> -->"
+GB_END: str = "<!-- <<< research-kit:global -->"
+
+
+def cmd_global_rules(claude_md: Path, write: bool) -> int:
+    """Team-roles block in the global CLAUDE.md; dry run unless `write`."""
+    changed, diff = ensure_block(
+        claude_md, str(claude_md), "global-claude.md", GB_START, GB_END, write
+    )
+    if not changed:
+        print("up to date")
+    elif write:
+        print(f"wrote {claude_md}")
+    else:
+        print(f"{diff}\n\ndry run; rerun with --write to apply")
+    return 0
 
 
 def migrate_text(
@@ -205,13 +321,26 @@ def migrate_text(
 ) -> str:
     """Legacy paper-playbook AGENTS.md -> research-kit core + old appendix."""
     app: str = split(repo_agents, "repo AGENTS.md")[1]
-    app = set_field(app, "Mode", "full")
-    app = set_field(app, "Git policy", GIT_POLICIES["user"])
+    first: bool = True
+
+    def take(new: str) -> None:
+        """Adopt `new`; the first pure append gets one blank line before it."""
+        nonlocal app, first
+        tail: str = new[len(app) :]
+        if first and new != app and new.startswith(app) and (
+            app.endswith("\n") or tail.startswith("\n")
+        ):
+            new = app.rstrip("\n") + "\n\n" + tail.lstrip("\n")
+            first = False
+        app = new
+
+    take(set_field(app, "Mode", "full"))
+    take(set_field(app, "Git policy", GIT_POLICIES["user"]))
     if legacy_stages:
-        app = set_field(app, "Legacy stages", legacy_stages)
+        take(set_field(app, "Legacy stages", legacy_stages))
     if legacy_waste:
-        app = set_field(app, "Legacy waste", legacy_waste)
-    app = set_kinds(app, ["paper"])
+        take(set_field(app, "Legacy waste", legacy_waste))
+    take(set_kinds(app, ["paper"]))
     return split(core_template, "template")[0] + app
 
 
@@ -300,11 +429,15 @@ def cmd_init(repo_dir: Path, kinds: list[str], mode: str, git_policy: str) -> in
         if not kpath.exists():
             kpath.write_text(_kind_template(k).read_text())
     ensure_gitignore(repo_dir)
+    ensure_block(
+        repo_dir / ".gitattributes", ".gitattributes", "gitattributes",
+        GI_START, GI_END, True,
+    )  # fmt: skip
     ensure_compact_block(repo_dir, True)
     print(f"created {target} (template {stamp(template)}), mode {mode}, "
           f"git policy '{GIT_POLICIES[git_policy]}', kinds {', '.join(kinds)}")
     print(f"created pm/ ({len(dirs)} dirs, {len(files)} skeleton files), .gitignore, "
-          "CLAUDE.md Compact Instructions block")
+          ".gitattributes, CLAUDE.md Compact Instructions block")
     return 0
 
 
@@ -424,6 +557,21 @@ def cmd_sync(repo_dir: Path, write: bool, accept_drop: bool) -> int:
         writes[gi] = gi_new
         print("\n== .gitignore == research-kit block added/refreshed")
 
+    ga: Path = repo_dir / ".gitattributes"
+    ga_old: str = ga.read_text() if ga.exists() else ""
+    ga_new: str = compact_text(ga_old, "gitattributes", GI_START, GI_END)
+    if ga_new != ga_old:
+        writes[ga] = ga_new
+        print(f"\n== .gitattributes == research-kit block (ledger merge=union)\n"
+              f"{_diff(ga_old, ga_new, '.gitattributes')}")
+
+    claude: Path = repo_dir / "CLAUDE.md"
+    ptr_old: str = claude.read_bytes().decode() if claude.exists() else ""
+    ptr_new: str = repoint_paper_readme(ptr_old) if legacy else ptr_old
+    if ptr_new != ptr_old:
+        print(f"\n== CLAUDE.md == pointer {LEGACY_README} -> {NEW_README}\n"
+              f"{_diff(ptr_old, ptr_new, 'CLAUDE.md')}")
+
     compact_changed, compact_diff = ensure_compact_block(repo_dir, False)
     if compact_changed:
         print(f"\n== CLAUDE.md == Compact Instructions block\n{compact_diff}")
@@ -437,7 +585,8 @@ def cmd_sync(repo_dir: Path, write: bool, accept_drop: bool) -> int:
 
     # Stamp lines are template-owned: a version bump is not a dropped rule.
     drops = [(f, ln) for f, ln in drops if not STAMP_RE.search(ln)]
-    if not writes and not dirs and not files and not compact_changed:
+    ptr_changed: bool = ptr_new != ptr_old
+    if not (writes or dirs or files or compact_changed or ptr_changed):
         print("up to date")
         return 0
     if drops:
@@ -452,6 +601,9 @@ def cmd_sync(repo_dir: Path, write: bool, accept_drop: bool) -> int:
         print("\nrefused: dropped lines present; resolve them or pass --accept-drop")
         return 2
     _create(dirs, files)
+    if ptr_changed:
+        claude.write_bytes(ptr_new.encode())  # bytes: other lines stay identical
+        print("wrote CLAUDE.md (pointer)")
     if compact_changed:
         ensure_compact_block(repo_dir, True)
         print("wrote CLAUDE.md")
@@ -463,8 +615,11 @@ def cmd_sync(repo_dir: Path, write: bool, accept_drop: bool) -> int:
 
 
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] in ledger.COMMANDS:
+        return ledger.main(sys.argv[1:])
     p: argparse.ArgumentParser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = p.add_subparsers(dest="cmd", required=True)
     pi: argparse.ArgumentParser = sub.add_parser("init")
@@ -481,6 +636,11 @@ def main() -> int:
     ps.add_argument("repo_dir", nargs="?", type=Path, default=Path.cwd())
     ps.add_argument("--write", action="store_true")
     ps.add_argument("--accept-drop", action="store_true")
+    pg: argparse.ArgumentParser = sub.add_parser("global-rules")
+    pg.add_argument("--claude-md", type=Path, default=Path("~/.claude/CLAUDE.md"))
+    pg.add_argument("--write", action="store_true")
+    for name in sorted(ledger.COMMANDS):  # listed in --help; main() dispatches them
+        sub.add_parser(name, add_help=False)
     a: argparse.Namespace = p.parse_args()
     if a.cmd == "init":
         kinds: list[str] = [k.strip() for k in a.kinds.split(",") if k.strip()]
@@ -489,6 +649,8 @@ def main() -> int:
         return cmd_add_kind(a.repo_dir, a.kind)
     if a.cmd == "upgrade":
         return cmd_upgrade(a.repo_dir)
+    if a.cmd == "global-rules":
+        return cmd_global_rules(a.claude_md.expanduser(), a.write)
     return cmd_sync(a.repo_dir, a.write, a.accept_drop)
 
 

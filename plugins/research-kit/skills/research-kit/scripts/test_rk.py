@@ -7,7 +7,9 @@ import contextlib
 import importlib.util
 import io
 import re
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import traceback
@@ -25,6 +27,7 @@ rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
 
 REAL_TEMPLATE: Path = rk.TEMPLATE_DIR
+RK_PY: Path = Path(__file__).with_name("rk.py")
 
 FAKE_CORE: str = (
     "<!-- research-kit: T1 -->\n# core\nrule A\nrule B\n"
@@ -38,10 +41,12 @@ def fake_template(root: Path) -> Path:
     tpl: Path = root / "template"
     (tpl / "kinds").mkdir(parents=True)
     shutil.copy(REAL_TEMPLATE / "gitignore", tpl / "gitignore")
+    shutil.copy(REAL_TEMPLATE / "gitattributes", tpl / "gitattributes")
     shutil.copytree(REAL_TEMPLATE / "pm", tpl / "pm")
     shutil.copy(
         REAL_TEMPLATE / "compact-instructions.md", tpl / "compact-instructions.md"
     )
+    shutil.copy(REAL_TEMPLATE / "global-claude.md", tpl / "global-claude.md")
     (tpl / "AGENTS.md").write_text(FAKE_CORE)
     for k in rk.KINDS:
         (tpl / "kinds" / f"{k}.md").write_text(
@@ -135,8 +140,15 @@ def test_init_full() -> None:
         assert (repo / "pm/kinds/software.md").is_file()
         for sub in [*rk.PM_DIRS, "stages"]:
             assert (repo / "pm" / sub).is_dir(), sub
-        for f in ("README.md", "DECISIONS.md", "DEFERRED.md"):
+        assert (repo / "pm/logs/team").is_dir() and not (repo / "pm/waste").exists()
+        for f in ("README.md", "ledger.jsonl"):
             assert (repo / "pm" / f).is_file(), f
+        assert (repo / "pm/ledger.jsonl").read_bytes() == b""
+        for f in ("DECISIONS.md", "DEFERRED.md"):
+            assert not (repo / "pm" / f).exists(), f
+        readme: str = (repo / "pm/README.md").read_text()
+        assert "## Stages" not in readme, readme
+        assert "## Open handoffs" not in readme, readme
 
 
 def test_init_light_has_no_stages() -> None:
@@ -180,6 +192,7 @@ def test_gitignore_block_idempotent() -> None:
             assert text.count(rk.GI_START) == 1, text
             assert text.count(rk.GI_END) == 1, text
             assert "pm/waste/" in text and "_dry/" in text, text
+            assert "pm/STATUS.md" in text, text
 
         assert run(rk.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         check()
@@ -190,6 +203,54 @@ def test_gitignore_block_idempotent() -> None:
             check()
             assert run(rk.cmd_sync, repo, True, False)[0] == 0
             check()
+
+
+def test_gitignore_keeps_team_reports_tracked() -> None:
+    """The real template block ignores pm/waste/ but never the report folders."""
+    exe: str | None = shutil.which("git")
+    assert exe is not None, "git not found"
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = Path(d)
+        rk.TEMPLATE_DIR = REAL_TEMPLATE
+        (repo / ".gitignore").write_text(rk.gitignore_text(""))
+        genv: dict[str, str] = {
+            **os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"
+        }
+        subprocess.run([exe, "-C", d, "init", "-q"], env=genv, check=True)
+
+        def ignored(rel: str) -> bool:
+            r: subprocess.CompletedProcess[bytes] = subprocess.run(
+                [exe, "-C", d, "check-ignore", "-q", rel], env=genv, capture_output=True
+            )
+            assert r.returncode in (0, 1), r
+            return r.returncode == 0
+
+        assert ignored("pm/waste/team/x/sr1-r1.md")
+        for rel in ("pm/logs/team/2026-11-14-1916/sr1-r1.md",
+                    "pm/stages/03b-paper-scan/notes/team/sr1-r1.md"):
+            assert not ignored(rel), rel
+
+
+def test_gitattributes_block() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = setup(Path(d))
+        assert run(rk.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        ga: Path = repo / ".gitattributes"
+        line: str = "pm/ledger.jsonl merge=union"
+        text: str = ga.read_text()
+        assert text == f"{rk.GI_START}\n{line}\n{rk.GI_END}\n", text
+        above: str = "*.png binary\n"
+        ga.write_text(above + text.replace(line, "OLD") + "tail")
+        before: dict[str, bytes | None] = snapshot(repo)
+        code, out = run(rk.cmd_sync, repo, False, False)
+        assert code == 0 and "== .gitattributes ==" in out and f"+{line}" in out, out
+        assert snapshot(repo) == before, "dry run wrote something"
+        assert run(rk.cmd_sync, repo, True, False)[0] == 0
+        text = ga.read_text()
+        assert text.startswith(above) and text.endswith("tail"), text
+        assert line in text and "OLD" not in text, text
+        assert text.count(rk.GI_START) == 1 and text.count(rk.GI_END) == 1, text
+        assert "up to date" in run(rk.cmd_sync, repo, True, False)[1]
 
 
 # ---- Task 3: add-kind + upgrade -----------------------------------------------
@@ -328,7 +389,100 @@ def test_migrate_legacy_moves_nothing() -> None:
         assert rk.active_kinds(app) == ["paper"], app
         assert (repo / "pm/kinds/paper.md").is_file()
         assert (repo / "pm/stages").is_dir()
+        assert (repo / "pm/ledger.jsonl").is_file()
         assert "up to date" in run(rk.cmd_sync, repo, False, False)[1]
+
+
+def _legacy_repo(root: Path, appendix_text: str, claude: str | None = None) -> Path:
+    repo: Path = setup(root)
+    (repo / "AGENTS.md").write_text(
+        "<!-- paper-playbook: 1 -->\n# old\nold rule\n## Project appendix\n"
+        + appendix_text
+    )
+    if claude is not None:
+        (repo / "CLAUDE.md").write_bytes(claude.encode())
+    return repo
+
+
+def test_sync_dropped_line_printed_in_full() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = _legacy_repo(Path(d), "mine\n")
+        tail: str = "repo-specific tail " + "x" * 600 + " END"
+        text: str = (repo / "AGENTS.md").read_text()
+        (repo / "AGENTS.md").write_text(text.replace("old rule", "old rule " + tail))
+        out: str = run(rk.cmd_sync, repo, False, False)[1]
+        assert f"  AGENTS.md | old rule {tail}\n" in out, out
+
+
+def test_migrate_one_blank_line_before_appended_block() -> None:
+    for app in ("mine\n", "mine", "mine\n\n", "mine\n\n\n\n"):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = _legacy_repo(Path(d), app)
+            assert run(rk.cmd_sync, repo, True, True)[0] == 0
+            got: str = appendix(repo)
+            assert got.startswith("## Project appendix\nmine\n\nMode: full\n"), got
+            assert "\n\n\n" not in got, repr(got)
+            assert "up to date" in run(rk.cmd_sync, repo, False, False)[1]
+
+
+def test_migrate_appendix_with_fields_gets_no_blank() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = _legacy_repo(Path(d), "Mode: light\nGit policy: x\nmine\n")
+        assert run(rk.cmd_sync, repo, True, True)[0] == 0
+        got: str = appendix(repo)
+        assert got.startswith(
+            "## Project appendix\nMode: full\nGit policy: user commits\nmine\n"
+        ), got
+
+
+def test_migrate_claude_md_pointer() -> None:
+    claude: str = (
+        "Read paper/README.md first.\n"
+        "See docs/paper/README.md and xpaper/README.md and paper/README.mdx.\n"
+        "Also `paper/README.md`.\n"
+    )
+    want: str = claude.replace("Read paper/", "Read pm/").replace("`paper/", "`pm/")
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = _legacy_repo(Path(d), "mine\n", claude)
+        before: dict[str, bytes | None] = snapshot(repo)
+        code, out = run(rk.cmd_sync, repo, False, False)
+        assert code == 0 and "pointer paper/README.md -> pm/README.md" in out, out
+        assert snapshot(repo) == before, "dry run wrote something"
+        assert run(rk.cmd_sync, repo, True, True)[0] == 0
+        got: bytes = (repo / "CLAUDE.md").read_bytes()
+        assert got.decode().startswith(want), got
+        # the research-kit block is appended after the untouched text
+        assert b"research-kit:compact" in got
+        assert "up to date" in run(rk.cmd_sync, repo, False, False)[1]
+
+
+def test_pointer_dot_slash_yes_dot_dot_slash_no() -> None:
+    old: str = "a ./paper/README.md b ../paper/README.md c x./paper/README.md\n"
+    want: str = "a ./pm/README.md b ../paper/README.md c x./paper/README.md\n"
+    assert rk.repoint_paper_readme(old) == want, rk.repoint_paper_readme(old)
+
+
+def test_claude_md_pointer_only_for_legacy() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = setup(Path(d))
+        assert run(rk.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        text: str = (repo / "CLAUDE.md").read_text() + "see paper/README.md\n"
+        (repo / "CLAUDE.md").write_text(text)
+        code, out = run(rk.cmd_sync, repo, True, True)
+        assert code == 0 and "up to date" in out, out
+        assert (repo / "CLAUDE.md").read_text() == text
+
+
+def test_help_usage_lists_ledger_commands() -> None:
+    r: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, "-I", str(RK_PY), "--help"], capture_output=True, text=True
+    )
+    usage: str = r.stdout.split("\n\n", 1)[0]
+    positional: str = r.stdout.split("positional arguments:", 1)[1]
+    positional = positional.split("options:", 1)[0]
+    for cmd in ("sync", "add", "import", "list", "stage-close", "brief-check"):
+        assert re.search(rf"[{{,]{cmd}[,}}]", usage), usage
+        assert re.search(rf"[{{,]{cmd}[,}}]", positional), positional
 
 
 # ---- Tasks 5-8: real template content (other teammates deliver it) -----------
@@ -345,11 +499,23 @@ def test_template_core() -> None:
         "Git policy:",
         "CONFIRMED",
         "Done when",
-        "pm/DEFERRED.md",
+        "pm/ledger.jsonl",
+        "rk stage-close",
+        "TASK: T-",
         "research-kit:worker-high",
     )
     missing: list[str] = [s for s in need if s not in text]
     assert not missing, f"core template lacks: {missing}"
+    for gone in (
+        "DECISIONS.md",
+        "DEFERRED.md",
+        "NEXT_STEPS",
+        "TASKS.md",
+        "FETCH_FAILED",
+        "Open handoffs",
+        "open-handoffs",
+    ):
+        assert gone not in text, gone
     assert "paper-playbook" not in text, "core template mentions paper-playbook"
 
 
@@ -493,10 +659,107 @@ def test_sync_dry_run_does_not_write_compact() -> None:
         assert snapshot(repo) == before
 
 
+def test_global_rules() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        setup(Path(d))
+        f: Path = Path(d) / "home" / "CLAUDE.md"
+        before: dict[str, bytes | None] = snapshot(Path(d))
+        code, out = run(rk.cmd_global_rules, f, False)
+        assert code == 0 and "dry run" in out and "team roles" in out, out
+        assert snapshot(Path(d)) == before and not f.exists()
+        code, out = run(rk.cmd_global_rules, f, True)
+        body: str = (rk.TEMPLATE_DIR / "global-claude.md").read_text()
+        want: str = f"{rk.GB_START}\n{body}{rk.GB_END}\n"
+        assert code == 0 and f.read_text() == want, f.read_text()
+        _, out = run(rk.cmd_global_rules, f, True)
+        assert out == "up to date\n" and f.read_text() == want, out
+        above: str = "# Mine\n\n\tuser rule  \n"
+        below: str = "\n## Tail\nno trailing newline"
+        f.write_text(above + want.replace("team roles", "OLD") + below)
+        run(rk.cmd_global_rules, f, True)
+        text: str = f.read_text()
+        assert text == above + want + below, text
+        assert rk.CB_START not in text
+
+
+def test_ledger_end_to_end() -> None:
+    """Spec 9: open, spawn, close, decide, supersede; no git call; one file dirty."""
+    real_git: str | None = shutil.which("git")
+    assert real_git is not None, "git not found"
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = root / "repo"
+        repo.mkdir()
+        code, out = run(rk.cmd_init, repo, ["software"], "full", "user")
+        assert code == 0, out
+        fake: Path = root / "fakebin"
+        fake.mkdir()
+        marker: Path = root / "git-called"
+        script: Path = fake / "git"
+        script.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+        script.chmod(0o755)
+        genv: dict[str, str] = {
+            **os.environ,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+        }
+        git: list[str] = [
+            real_git, "-C", str(repo), "-c", "user.name=t",
+            "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+            "-c", "core.hooksPath=/dev/null",
+        ]  # fmt: skip
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
+            r = subprocess.run([*git, *args], env=genv, capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+        tenv: dict[str, str] = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
+
+        def tool(*argv: str, stdin: str = "") -> str:
+            r = subprocess.run(
+                [sys.executable, "-I", str(RK_PY), *argv, "--repo", str(repo)],
+                env=tenv, input=stdin, capture_output=True, text=True,
+            )  # fmt: skip
+            assert r.returncode == 0, (argv, r.stdout, r.stderr)
+            return r.stdout
+
+        tool("add", "stage", "01-software-x")
+        tool("add", "task", "build", "--owner", "sr1", "--note", "n")
+        tool(
+            "brief-check", "--who", "hook",
+            stdin="You are sr1\nDELIVERABLE: d\nTASK: T-1\n",
+        )  # fmt: skip
+        tool("close", "T-1", "--note", "done", "--ref", "AGENTS.md")  # must exist
+        tool("add", "decision", "metric dE76", "--owner", "user")
+        tool("supersede", "D-1", "metric dE00", "--owner", "user")
+        assert not marker.exists(), "the tool called git"
+        status: str = (repo / "pm" / "STATUS.md").read_text()
+        recent: str = status.split("## Recent decisions", 1)[1].split("\n## ", 1)[0]
+        assert "D-2" in recent and "D-1" not in status and "T-1" not in status, status
+        stages: str = status.split("## Stages", 1)[1].split("\n## ", 1)[0]
+        assert "S-1" in stages, status
+        r = subprocess.run(
+            [*git, "status", "--porcelain"], env=genv, capture_output=True, text=True
+        )
+        assert r.stdout == " M pm/ledger.jsonl\n", r.stdout
+
+
+def _ledger_tests() -> list[tuple[str, Callable[[], None]]]:
+    """The test_* functions of test_ledger.py (loaded by path, like rk.py)."""
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+        "test_ledger", Path(__file__).with_name("test_ledger.py")
+    )
+    assert spec is not None and spec.loader is not None
+    mod: ModuleType = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return [
+        (n, f) for n, f in vars(mod).items() if n.startswith("test_") and callable(f)
+    ]
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
     ]
+    tests += _ledger_tests()
     failed: list[str] = []
     for name, fn in tests:
         try:

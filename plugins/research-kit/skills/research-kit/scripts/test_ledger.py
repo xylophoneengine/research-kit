@@ -1,0 +1,2336 @@
+#!/usr/bin/env python3
+"""Tests for ledger.py. Run: python3 -I test_ledger.py (test_rk.py runs them too)."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import traceback
+from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta
+from importlib.machinery import ModuleSpec
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+# -I drops the script dir from sys.path, so load rk.py by path.
+RK_PY: Path = Path(__file__).with_name("rk.py")
+_spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk", RK_PY)
+assert _spec is not None and _spec.loader is not None
+rk: ModuleType = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rk)
+L: ModuleType = rk.ledger
+
+
+def new_repo(root: Path) -> Path:
+    """Repo dir with an empty pm/ledger.jsonl and pm/kinds/."""
+    repo: Path = root / "repo"
+    (repo / "pm" / "kinds").mkdir(parents=True)
+    (repo / L.LEDGER_REL).write_text("")
+    return repo
+
+
+def lrun(repo: Path, *argv: str) -> tuple[int, str]:
+    buf: io.StringIO = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code: int = L.main([*argv, "--repo", str(repo)])
+    return code, buf.getvalue()
+
+
+def jl(repo: Path) -> list[dict[str, Any]]:
+    text: str = (repo / L.LEDGER_REL).read_text()
+    return [json.loads(ln) for ln in text.splitlines() if ln.strip()]
+
+
+def snapshot(root: Path) -> dict[str, bytes | None]:
+    return {
+        str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None)
+        for p in sorted(root.rglob("*"))
+    }
+
+
+def ev_line(
+    eid: str, title: str, typ: str = "task", status: str = "open", owner: str = "lead"
+) -> str:
+    f: dict[str, object] = {
+        "type": typ, "title": title, "status": status, "owner": owner,
+        "stage": "", "note": "", "links": [], "refs": [],
+    }
+    return json.dumps(L.make_event("lead", "add", eid, f)) + "\n"
+
+
+def test_add_and_fold() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        code, out = lrun(repo, "add", "task", "Write loader", "--note", "n")
+        assert code == 0 and out == "logged T-1: Write loader (no stage)\n", out
+        ev: dict[str, Any] = jl(repo)[0]
+        assert list(ev)[:5] == ["ts", "who", "ev", "id", "f"] and ev["ev"] == "add"
+        assert ev["kit"] == L.kit_version() != "unknown", ev
+        assert ev["f"]["status"] == "open" and ev["f"]["owner"] == "lead", ev
+        out = lrun(repo, "add", "task", "B", "--note", "n")[1]
+        assert out == "logged T-2: B (no stage)\n", out
+        out = lrun(repo, "add", "decision", "dE00", "--owner", "user")[1]
+        assert out.startswith("logged D-1"), out
+        assert L.load(repo)["D-1"].status == "done"
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "add", "decision", "x")
+        assert code == 1 and "--owner" in out, out
+        assert len(jl(repo)) == n
+
+
+def test_unknown_type_fails() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        code, out = lrun(repo, "add", "tsak", "x")
+        assert code == 1 and "did you mean 'task'" in out, out
+        kind: Path = repo / "pm/kinds/k.md"
+        kind.write_text("# Kind k\n<!-- rk:type sample SM -->\n")
+        assert lrun(repo, "add", "sample", "x")[1] == "logged SM-1: x (no stage)\n"
+        kind.write_text("<!-- rk:type Bad -->\n")
+        code, out = lrun(repo, "add", "task", "x", "--note", "n")
+        assert code == 1 and "k.md:1" in out, out
+        kind.write_text("<!-- rk:type foo T -->\n")
+        code, out = lrun(repo, "add", "task", "x", "--note", "n")
+        assert code == 1 and "k.md:1" in out, out
+        assert len(jl(repo)) == 1
+
+
+def test_duplicate_id_detected() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / L.LEDGER_REL).write_text(
+            ev_line("T-1", "a") + ev_line("T-2", "b") + ev_line("T-1", "c")
+        )
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        code, out = lrun(repo, "add", "task", "x", "--note", "n")
+        assert code == 1 and "duplicate id T-1: lines 1 and 3" in out, out
+        assert (repo / L.LEDGER_REL).read_bytes() == before
+
+
+def test_bad_line_fails_loudly() -> None:
+    for bad in ("{not json", "<<<<<<< HEAD"):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = new_repo(Path(d))
+            (repo / L.LEDGER_REL).write_text(ev_line("T-1", "a") + bad + "\n")
+            before: bytes = (repo / L.LEDGER_REL).read_bytes()
+            code, out = lrun(repo, "add", "task", "x", "--note", "n")
+            assert code == 1 and "pm/ledger.jsonl:2" in out and "by hand" in out, out
+            assert (repo / L.LEDGER_REL).read_bytes() == before
+
+
+def test_concurrent_appends() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        procs: list[subprocess.Popen[bytes]] = [
+            subprocess.Popen(
+                [sys.executable, "-I", str(RK_PY), "add", "task", f"p{i}",
+                 "--note", "n", "--repo", str(repo)],
+                stdout=subprocess.DEVNULL,
+            )
+            for i in range(20)
+        ]
+        rcs: list[int] = [p.wait() for p in procs]
+        assert all(rc == 0 for rc in rcs), rcs
+        ids: list[str] = sorted(e["id"] for e in jl(repo))
+        assert ids == sorted(f"T-{i}" for i in range(1, 21)), ids
+
+
+def test_no_git_call() -> None:
+    """Only doctor and stage-close run git, only read-only subcommands, all
+    through ledger._git; every other command never runs git."""
+    for src in (RK_PY, RK_PY.with_name("ledger.py")):
+        text: str = src.read_text()
+        bad: tuple[str, ...] = ("os.system", "os.exec", "os.popen", "import pty")
+        assert not any(w in text for w in bad), src
+    assert "subprocess" not in RK_PY.read_text()
+    text = RK_PY.with_name("ledger.py").read_text()
+    assert text.count("subprocess.run(") == 1, "git only through _git"
+    doc_start: int = text.index("# ---- doctor ---")
+    doc_end: int = text.index("def _cmd_brief_check(")
+    calls: list[int] = [i for i in range(len(text)) if text.startswith("_git(", i)]
+    assert calls and all(doc_start < i < doc_end for i in calls), "git outside doctor"
+    run_at: int = text.index("subprocess.run(")
+    assert doc_start < run_at < doc_end and text.index("def _git(") < run_at
+    assert L.GIT_READ == {"status", "diff", "ls-files", "check-ignore", "show"}
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        fakebin: Path = Path(d) / "bin"
+        fakebin.mkdir()
+        log: Path = Path(d) / "git-calls"
+        git: Path = fakebin / "git"
+        envlog: Path = Path(d) / "git-env"
+        git.write_text(
+            f'#!/bin/sh\necho "$3" >> "{log}"\n'
+            f'echo "${{GIT_OPTIONAL_LOCKS:-unset}} ${{GIT_DIR:-nodir}}" >> "{envlog}"\n'
+            "exit 0\n"
+        )
+        git.chmod(0o755)
+        env: dict[str, str] = {
+            **os.environ, "PATH": f"{fakebin}{os.pathsep}{os.environ['PATH']}"
+        }
+
+        def tool(*argv: str) -> list[str]:
+            """git subcommands (after -C DIR) that one tool call ran."""
+            log.write_text("")
+            r: subprocess.CompletedProcess[bytes] = subprocess.run(
+                [sys.executable, "-I", str(RK_PY), *argv, "--repo", str(repo)],
+                env=env, capture_output=True,
+            )
+            assert r.returncode == 0, (argv, r)
+            return log.read_text().split()
+
+        for argv in (
+            ("add", "stage", "01-software-x"),
+            ("add", "task", "x", "--note", "n"),
+            ("start", "T-1"),
+            ("close", "T-1", "--note", "ok"),
+            ("set", "T-1", "--owner", "sr1"),
+            ("list", "--all"),
+            ("show", "T-1"),
+            ("doctor", "--start"),
+            ("add", "decision", "ok", "--owner", "user", "--link", "S-1"),
+        ):
+            assert tool(*argv) == [], argv
+        for argv in (("doctor",), ("stage-close", "S-1", "--sign-off", "D-1")):
+            envlog.write_text("")
+            env["GIT_DIR"] = str(Path(d) / "other.git")  # must not reach git
+            calls: list[str] = tool(*argv)
+            assert calls and set(calls) <= L.GIT_READ, (argv, calls)
+            seen: set[str] = set(envlog.read_text().splitlines())
+            assert seen == {"0 nodir"}, seen  # no index write; no inherited GIT_DIR
+        try:
+            L._git(repo, ["commit", "-m", "x"])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("_git ran a write command")
+
+
+def test_repo_lookup() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        assert L.find_repo(repo / "pm" / "kinds") == repo.resolve()
+        bare: Path = Path(d) / "bare"
+        bare.mkdir()
+        snap: dict[str, bytes | None] = snapshot(bare)
+        code, out = lrun(bare, "add", "task", "x", "--note", "n")
+        assert code == 1 and "pm/ledger.jsonl" in out, out
+        assert snapshot(bare) == snap
+
+
+def test_worktree_uses_main_ledger() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d).resolve()
+        main: Path = new_repo(root)
+        (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+        wt: Path = new_repo(root / "wt")
+        (wt / ".git").write_text(f"gitdir: {main}/.git/worktrees/wt\n")
+        assert L.find_repo(wt / "pm" / "kinds") == main
+        assert L.find_repo(wt, explicit=True) == wt  # --repo is taken as given
+        rel: Path = new_repo(root / "rel")  # relative gitdir
+        (rel / ".git").write_text("gitdir: ../../repo/.git/worktrees/wt\n")
+        assert L.find_repo(rel) == main
+        sub: Path = new_repo(root / "sub")  # submodule: .git file, not a worktree
+        (sub / ".git").write_text(f"gitdir: {main}/.git/modules/sub\n")
+        decoy: Path = main / ".git" / "modules" / "sub" / "pm"  # ledger at the gitdir
+        decoy.mkdir(parents=True)
+        (decoy / "ledger.jsonl").write_text("")
+        assert L.find_repo(sub) == sub  # pins the /.git/worktrees/ check
+        wsub: Path = new_repo(wt / "wsub")  # submodule inside a worktree
+        (main / ".git" / "worktrees" / "wt" / "modules" / "wsub").mkdir(parents=True)
+        (wsub / ".git").write_text(f"gitdir: {main}/.git/worktrees/wt/modules/wsub\n")
+        assert L.find_repo(wsub) == wsub
+        lone: Path = root / "lone"  # main checkout without a ledger
+        (lone / ".git" / "worktrees" / "w").mkdir(parents=True)
+        w: Path = new_repo(lone / "w")
+        (w / ".git").write_text(f"gitdir: {lone}/.git/worktrees/w\n")
+        assert L.find_repo(w) == w
+        r: subprocess.CompletedProcess[str] = subprocess.run(
+            [sys.executable, "-I", str(RK_PY), "add", "task", "from wt", "--note", "n"],
+            cwd=wt / "pm", capture_output=True, text=True,
+        )
+        assert r.returncode == 0 and r.stdout == "logged T-1: from wt (no stage)\n", r
+        assert len(jl(main)) == 1 and jl(wt) == [], (jl(main), jl(wt))
+
+
+def test_unterminated_last_line_kept() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / L.LEDGER_REL).write_text(ev_line("T-1", "a").rstrip("\n"))
+        code, out = lrun(repo, "add", "task", "b", "--note", "n")
+        assert code == 0 and out == "logged T-2: b (no stage)\n", out
+        raw: str = (repo / L.LEDGER_REL).read_text()
+        assert raw.endswith("\n") and len(raw.splitlines()) == 2, raw
+        assert [e["id"] for e in jl(repo)] == ["T-1", "T-2"]
+
+
+def test_import_fields() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        code, out = lrun(
+            repo, "add", "task", "old", "--status", "done", "--imported",
+            "--source", "pm/living/TASKS.md:44", "--legacy-id", "07-12",
+            "--date", "2025-03-04",
+        )
+        assert code == 0, out
+        e: Any = L.load(repo)["T-1"]
+        assert e.status == "done" and e.created == "2025-03-04", e
+        assert e.extra == {
+            "imported": True, "legacy_id": "07-12",
+            "source": "pm/living/TASKS.md:44", "date": "2025-03-04",
+        }, e.extra
+        x: tuple[str, ...] = ("add", "task", "x", "--note", "n")
+        assert lrun(repo, *x, "--date", "2025-01-01")[0] == 1
+        assert lrun(repo, "add", "task", "x", "--imported")[0] == 1
+        assert lrun(repo, *x, "--status", "superseded")[0] == 1
+        assert lrun(
+            repo, "add", "task", "x", "--imported", "--source", "a:1",
+            "--date", "2025-13-01",
+        )[0] == 1
+        assert len(jl(repo)) == 1
+
+
+def test_title_one_line_and_ascii() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        assert lrun(repo, "add", "task", "a\nb", "--note", "n")[0] == 1
+        assert lrun(repo, "add", "task", "   ", "--note", "n")[0] == 1
+        assert lrun(repo, "add", "task", "Δ métrique", "--note", "n")[0] == 0
+        raw: str = (repo / L.LEDGER_REL).read_text()
+        assert raw.isascii(), raw
+        assert L.load(repo)["T-1"].title == "Δ métrique"
+
+
+def test_link_and_stage_validation() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        assert lrun(repo, "add", "task", "x", "--note", "n", "--link", "X-9")[0] == 1
+        assert lrun(repo, "add", "stage", "03-software-x")[1] == (
+            "logged S-1: 03-software-x\n"
+            "folder pm/stages/03-software-x/ (deliverables/ notes/ code/ chat/)\n"
+        )
+        lrun(repo, "add", "task", "a", "--note", "n")
+        assert L.load(repo)["T-1"].stage == "S-1"
+        lrun(repo, "add", "stage", "04-paper-y")
+        lrun(repo, "add", "task", "b", "--note", "n")
+        assert L.load(repo)["T-2"].stage == ""
+        lrun(
+            repo, "add", "task", "c", "--note", "n", "--stage", "04-paper-y",
+            "--link", "T-1",
+        )
+        e: Any = L.load(repo)["T-3"]
+        assert e.stage == "S-2" and e.links == ["T-1"], e
+        assert lrun(repo, "add", "task", "d", "--note", "n", "--stage", "S-9")[0] == 1
+        assert lrun(repo, "add", "task", "d", "--note", "n", "--stage", "T-1")[0] == 1
+
+
+def test_title_length_cap() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        long: str = "w" * L.TITLE_MAX
+        assert lrun(repo, "add", "task", long, "--note", "n")[0] == 0
+        code, out = lrun(repo, "add", "task", long + "w", "--note", "n")
+        assert code == 1 and "--note" in out, out
+        code, out = lrun(repo, "set", "T-1", "--title", long + "w")
+        assert code == 1 and "--note" in out, out
+        lrun(repo, "add", "decision", "d" * L.TITLE_MAX, "--owner", "user")
+        lrun(repo, "add", "stage", "01-software-" + "s" * (L.TITLE_MAX - 12))
+        lrun(repo, "add", "task", "u" * L.TITLE_MAX, "--note", "n", "--owner", "user")
+        lrun(repo, "start", "T-2")
+        st: str = (repo / L.STATUS_REL).read_text()
+        for ln in st.splitlines():
+            if ln.startswith("- "):
+                assert len(ln) <= L.LINE_MAX and ln.endswith("..."), ln
+        assert len(jl(repo)) == 5
+
+
+def test_status_cycle() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "Loader", "--note", "n", "--owner", "sr1")
+        assert lrun(repo, "start", "T-1")[1] == "started T-1: Loader\n"
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "start", "T-1")
+        assert code == 0 and "already running" in out, out
+        assert len(jl(repo)) == n
+        assert lrun(repo, "close", "T-1")[0] == 1  # needs --note
+        (repo / "a.md").write_text("a")
+        (repo / "b.md").write_text("b")
+        code, out = lrun(
+            repo, "close", "T-1", "--note", "loader works",
+            "--ref", "a.md", "--ref", "b.md",
+        )
+        e: Any = L.load(repo)["T-1"]
+        assert out == "closed T-1: loader works\n", out
+        assert e.status == "done" and e.refs == ["a.md", "b.md"], e
+        assert lrun(repo, "close", "T-1", "--note", "again")[0] == 1
+        assert lrun(repo, "start", "T-1")[0] == 1  # use reopen
+        lrun(repo, "add", "task", "B", "--note", "n")
+        lrun(repo, "drop", "T-2", "--note", "not needed")
+        assert L.load(repo)["T-2"].status == "dropped"
+        lrun(repo, "reopen", "T-2", "--note", "needed after all")
+        e = L.load(repo)["T-2"]
+        assert e.status == "open" and e.note == "n\nnot needed\nneeded after all", e
+        assert lrun(repo, "reopen", "T-2", "--note", "x")[0] == 1  # already open
+        code, out = lrun(repo, "start", "T-2", "--owner", "sr2")
+        assert code == 0 and L.load(repo)["T-2"].owner == "sr2", out
+        long: str = "x" * 70 + "\nsecond line"
+        out = lrun(repo, "close", "T-2", "--note", long)[1]
+        assert out == f"closed T-2: {'x' * 60}\n", out
+        assert lrun(repo, "close", "T-9", "--note", "x")[0] == 1  # unknown id
+
+
+def test_close_refuses_stage_and_decision() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "03-software-x")
+        code, out = lrun(repo, "close", "S-1", "--note", "x")
+        assert code == 1 and "stage-close" in out, out
+        assert lrun(repo, "drop", "S-1", "--note", "x")[0] == 1
+        assert lrun(repo, "reopen", "S-1", "--note", "x")[0] == 1
+        lrun(repo, "add", "decision", "use dE00", "--owner", "user")
+        code, out = lrun(repo, "close", "D-1", "--note", "x")
+        assert code == 1 and "supersede" in out, out
+        assert lrun(repo, "drop", "D-1", "--note", "revoked")[0] == 0
+        assert L.load(repo)["D-1"].status == "dropped"
+        code, out = lrun(repo, "reopen", "D-1", "--note", "x")
+        assert code == 1 and "supersede or drop" in out, out
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "start", "S-1")
+        assert code == 1 and "stage-close" in out, out
+        assert L.load(repo)["S-1"].status == "open"
+        code, out = lrun(repo, "add", "decision", "q?", "--owner", "user",
+                         "--status", "open")
+        assert code == 1 and "deferred" in out, out
+        assert lrun(repo, "add", "stage", "05-software-s", "--status", "done")[0] == 1
+        assert len(jl(repo)) == n
+        assert lrun(
+            repo, "add", "stage", "old", "--status", "done", "--imported",
+            "--source", "a:1",
+        )[0] == 0
+
+
+def test_closed_stage_takes_no_open_entry() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "01-software-a")
+        lrun(repo, "add", "task", "t", "--note", "n")
+        lrun(repo, "add", "deferred", "later")
+        lrun(repo, "close", "T-1", "--note", "ok")
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
+        lrun(repo, "add", "stage", "02-software-b")
+        lrun(repo, "add", "task", "u", "--note", "n")  # T-2, stage S-2
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "add", "task", "late", "--note", "n", "--stage", "S-1")
+        assert code == 1 and "S-1 is closed" in out, out
+        assert lrun(repo, "set", "T-2", "--stage", "S-1")[0] == 1
+        code, out = lrun(repo, "reopen", "T-1", "--note", "again")
+        assert code == 1 and "set T-1 --stage" in out, out
+        assert lrun(repo, "start", "DF-1")[0] == 1
+        assert len(jl(repo)) == n
+        code, out = lrun(
+            repo, "add", "task", "x", "--note", "n", "--stage", "S-1",
+            "--status", "done",
+        )
+        assert code == 0, out  # created closed: allowed
+        assert lrun(repo, "set", "T-1", "--stage", "S-2")[0] == 0  # T-1 is done
+        assert lrun(repo, "reopen", "T-1", "--note", "again")[0] == 0
+        assert lrun(repo, "list", "--stage", "S-1")[1].startswith("open 1 ")
+
+
+def test_supersede() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "decision", "metric dE76", "--owner", "user")
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "supersede", "D-1", "metric dE00", "--owner", "user")
+        s: dict[str, Any] = L.load(repo)
+        assert out == "logged D-2: metric dE00 (supersedes D-1; no stage)\n", out
+        assert len(jl(repo)) == n + 2
+        assert s["D-1"].status == "superseded"
+        assert s["D-1"].extra["superseded_by"] == "D-2"
+        assert s["D-2"].extra["supersedes"] == "D-1" and "D-1" in s["D-2"].links
+        assert s["D-2"].status == "done"
+        assert lrun(repo, "reopen", "D-1", "--note", "x")[0] == 1  # superseded
+        assert lrun(repo, "supersede", "D-1", "again", "--owner", "user")[0] == 1
+        lrun(repo, "add", "task", "t", "--note", "n")
+        assert lrun(repo, "supersede", "T-1", "x", "--owner", "user")[0] == 1
+        assert lrun(repo, "supersede", "D-2", "x")[0] == 1  # --owner required
+        assert len(jl(repo)) == n + 3
+
+
+def test_set_appends_lists() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for name in ("a.md", "b.md", "c.md"):
+            (repo / name).write_text(name)
+        lrun(repo, "add", "task", "t", "--note", "n", "--ref", "a.md", "--ref", "b.md")
+        code, out = lrun(
+            repo, "set", "T-1", "--ref", "a.md", "--ref", "c.md", "--owner", "sr2"
+        )
+        e: Any = L.load(repo)["T-1"]
+        assert code == 0 and out == "updated T-1: owner, refs\n", out
+        assert e.refs == ["a.md", "b.md", "c.md"] and e.owner == "sr2", e
+        assert e.status == "open"
+        lrun(repo, "add", "task", "u", "--note", "n")
+        lrun(repo, "set", "T-2", "--link", "T-1", "--link", "T-1", "--title", "v")
+        e = L.load(repo)["T-2"]
+        assert e.links == ["T-1"] and e.title == "v", e
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "set", "T-1")
+        assert code == 1 and "nothing to set" in out, out
+        assert lrun(repo, "set", "T-1", "--stage", "S-9")[0] == 1
+        assert lrun(repo, "set", "T-1", "--link", "X-9")[0] == 1
+        assert lrun(repo, "set", "T-1", "--title", "a\nb")[0] == 1
+        assert len(jl(repo)) == n
+
+
+def test_append_only() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        steps: list[tuple[str, ...]] = [
+            ("add", "task", "a", "--note", "n"),
+            ("start", "T-1"),
+            ("set", "T-1", "--note", "n"),
+            ("close", "T-1", "--note", "done"),
+            ("reopen", "T-1", "--note", "again"),
+            ("drop", "T-1", "--note", "no"),
+            ("add", "decision", "x", "--owner", "user"),
+            ("supersede", "D-1", "y", "--owner", "user"),
+        ]
+        for cmd in steps:
+            old: bytes = (repo / L.LEDGER_REL).read_bytes()
+            code, out = lrun(repo, *cmd)
+            assert code == 0, (cmd, out)
+            assert (repo / L.LEDGER_REL).read_bytes().startswith(old), cmd
+
+
+def seed_views(repo: Path) -> None:
+    """Stage S-1, tasks T-1..T-4, D-1 superseded by D-2, F-1, DB-1, H-1, DF-1."""
+    lrun(repo, "add", "stage", "03-software-x")
+    lrun(repo, "add", "task", "Loader", "--note", "n", "--owner", "sr1")
+    lrun(repo, "start", "T-1")
+    lrun(repo, "add", "task", "Parser", "--note", "n")
+    lrun(repo, "add", "task", "Ask the user", "--note", "n", "--owner", "user")
+    lrun(repo, "add", "task", "Old", "--note", "n")
+    lrun(repo, "close", "T-4", "--note", "done long ago")
+    lrun(repo, "add", "decision", "metric dE76", "--owner", "user")
+    lrun(repo, "supersede", "D-1", "metric dE00", "--owner", "user")
+    lrun(repo, "add", "fetch", "smith2020: A paper")
+    lrun(repo, "add", "debt", "hardcoded path")
+    lrun(repo, "add", "handoff", "continue in a new session")
+    lrun(repo, "add", "deferred", "plot later")
+
+
+def sections(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    head: str | None = None
+    for ln in text.splitlines():
+        if ln.startswith("## "):
+            head = ln
+            out[head] = ""
+        elif head is not None:
+            out[head] += ln + "\n"
+    return out
+
+
+def test_status_md_sections() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        seed_views(repo)
+        st: str = (repo / L.STATUS_REL).read_text()  # no render call: automatic
+        assert st.startswith("# Status (generated)\n"), st
+        assert "Generated from pm/ledger.jsonl by rk.py at" in st.splitlines()[2]
+        sec: dict[str, str] = sections(st)
+        assert "T-1" in sec["## Running"] and "sr1" in sec["## Running"]
+        assert "T-3" in sec["## Needs you"]
+        assert "T-3" not in sec["## Open tasks"] and "T-2" in sec["## Open tasks"]
+        assert "T-4" not in st and "D-1" not in st
+        assert "D-2" in sec["## Recent decisions"]
+        assert "F-1" in sec["## Open fetches"] and "DB-1" in sec["## Open debt"]
+        assert "H-1" in sec["## Open handoffs"] and "DF-1" in sec["## Deferred"]
+        assert "tasks: 1 running, 2 open" in sec["## Stages"], sec["## Stages"]
+        lrun(repo, "close", "T-1", "--note", "ok")
+        assert "## Running" not in (repo / L.STATUS_REL).read_text()
+
+
+def test_status_declared_type_and_recent_decisions() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / "pm/kinds/k.md").write_text("<!-- rk:type sample SM -->\n")
+        lrun(repo, "add", "sample", "a sample")
+        lrun(repo, "add", "decision", "early", "--owner", "user")  # no stage
+        sec: dict[str, str] = sections((repo / L.STATUS_REL).read_text())
+        assert "SM-1" in sec["## Open sample"]
+        assert "D-1" in sec["## Recent decisions"]  # no stage is open: all count
+        lrun(repo, "add", "stage", "03-paper-x")
+        for i in range(7):
+            lrun(repo, "add", "decision", f"dec {i}", "--owner", "user")
+        lrun(repo, "add", "stage", "04-paper-y")
+        lrun(
+            repo, "add", "decision", "last", "--owner", "user", "--stage", "04-paper-y"
+        )
+        sec = sections((repo / L.STATUS_REL).read_text())
+        rec: str = sec["## Recent decisions"]
+        assert len(rec.splitlines()) == 5 and "D-9" in rec and "D-5" in rec, rec
+        assert "D-4" not in rec and "D-1 " not in rec
+        lrun(repo, "add", "decision", "big call", "--owner", "user")  # two open stages
+        assert L.load(repo)["D-10"].stage == ""
+        rec = sections((repo / L.STATUS_REL).read_text())["## Recent decisions"]
+        assert "D-10" in rec and len(rec.splitlines()) == 5, rec
+
+
+def test_render_command() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / L.LEDGER_REL).write_text(ev_line("T-1", "by hand"))
+        assert not (repo / L.STATUS_REL).exists()
+        code, out = lrun(repo, "render")
+        assert code == 0 and out == "wrote pm/STATUS.md (1 open)\n", out
+        assert "T-1" in (repo / L.STATUS_REL).read_text()
+
+
+def test_list_default_and_filters() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        seed_views(repo)
+        out: str = lrun(repo, "list")[1]
+        assert out.splitlines()[0].startswith("open "), out
+        assert "D-2" not in out and "T-4" not in out
+        lines: list[str] = lrun(repo, "list", "--type", "task")[1].splitlines()
+        assert all(ln.startswith("T-") for ln in lines[1:]), lines
+        assert lines[1].startswith("T-3"), lines  # owner user first
+        assert lines[2].startswith("T-1"), lines  # then running first
+        assert "T-3" in lrun(repo, "list", "--owner", "user")[1]
+        assert "T-1" in lrun(repo, "list", "--stage", "03-software-x")[1]
+        assert lrun(repo, "list", "--type", "tsak")[0] == 1
+        assert "T-4" in lrun(repo, "list", "--all")[1]
+        head: str = out.splitlines()[0]
+        assert head.startswith("open 8 (running 1): task 3"), head
+        ids: list[str] = [ln.split()[0] for ln in out.splitlines()[1:]]
+        assert ids[:4] == ["S-1", "H-1", "T-3", "T-1"], ids  # stage, handoff, user
+
+
+def test_list_columns_separate() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / L.LEDGER_REL).write_text(ev_line("DF-1000", "wide", "deferred"))
+        lrun(repo, "add", "decision", "a", "--owner", "averyverylongname")
+        lrun(repo, "supersede", "D-1", "b", "--owner", "user")
+        out: list[str] = lrun(repo, "list", "--all")[1].splitlines()[1:]
+        cols: list[list[str]] = [ln.split()[:3] for ln in out]
+        assert ["DF-1000", "open", "lead"] in cols, out
+        assert ["D-1", "superseded", "averyver"] in cols, out
+        assert all(len(ln) <= L.LINE_MAX for ln in out), out
+
+
+def test_list_size_bound() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        title: str = "t" * 120
+        rows: list[str] = []
+        for i in range(1, 51):
+            status: str = "running" if i <= 10 else "open"
+            rows.append(ev_line(f"T-{i}", title, "task", status))
+        for i in range(51, 151):
+            rows.append(ev_line(f"T-{i}", title, "task", "done"))
+        for i in range(1, 11):
+            rows.append(ev_line(f"DB-{i}", title, "debt"))
+        for i in range(1, 41):
+            rows.append(ev_line(f"D-{i}", title, "decision", "done"))
+        (repo / L.LEDGER_REL).write_text("".join(rows))
+        out: str = lrun(repo, "list")[1]
+        assert len(out.encode()) <= L.LIST_MAX_BYTES, len(out.encode())
+        assert all(len(ln) <= L.LINE_MAX for ln in out.splitlines())
+        assert out.splitlines()[-1].startswith("+30 more"), out.splitlines()[-1]
+        full: list[str] = lrun(repo, "list", "--limit", "0")[1].splitlines()
+        assert len(full) == 61, len(full)
+    with tempfile.TemporaryDirectory() as d:  # many long type and owner names
+        repo = new_repo(Path(d))
+        types: list[str] = [f"{c * 30}-{i}" for i, c in enumerate("abcdefgh")]
+        rows = [
+            ev_line(f"X-{i}", "t" * 160, typ, "running" if i % 3 else "open",
+                    "o" * 60)
+            for i, typ in enumerate(types * 25, 1)
+        ]  # fmt: skip
+        (repo / L.LEDGER_REL).write_text("".join(rows))
+        out = lrun(repo, "list")[1]
+        assert len(out.encode()) <= L.LIST_MAX_BYTES, len(out.encode())
+        assert all(len(ln) <= L.LINE_MAX for ln in out.splitlines()), out
+        head: str = out.splitlines()[0]
+        assert head.startswith("open 200 (running 134): "), head
+        shown: list[str] = head.split(": ", 1)[1].removesuffix(", ...").split(", ")
+        assert shown and all(x == f"{t} 25" for x, t in zip(shown, types)), head
+        assert head.endswith(", ...") and len(shown) < len(types), head
+
+
+def test_show_history() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "Loader", "--note", "line1\nline2")
+        lrun(repo, "start", "T-1")
+        out: str = lrun(repo, "show", "T-1")[1]
+        assert "title: Loader" in out and "history:" in out, out
+        assert " add " in out and " set " in out and "status=running" in out, out
+        hist: list[str] = [  # event lines; the kit/sid line under each is indented
+            h for h in out.split("history:\n")[1].splitlines() if h[:4] != "    "
+        ]
+        assert len(hist) == 2 and all(h.startswith("  ") for h in hist), hist
+        assert lrun(repo, "show", "T-99")[0] == 1
+        lrun(repo, "add", "decision", "use dE00", "--owner", "user", "--link", "T-1")
+        lrun(repo, "add", "fetch", "smith2020")
+        lrun(repo, "set", "T-1", "--link", "F-1")
+        out = lrun(repo, "show", "T-1")[1]
+        linked: list[str] = out.split("linked:\n")[1].split("history:")[0].splitlines()
+        assert linked == ["  F-1 open: smith2020", "  D-1 done: use dE00"], linked
+
+
+def test_search() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "Fix Loader", "--note", "n")
+        lrun(repo, "close", "T-1", "--note", "ok")
+        lrun(
+            repo, "add", "task", "Old row", "--imported", "--legacy-id", "07-12",
+            "--source", "pm/living/TASKS.md:44",
+        )
+        assert "T-1 done" in lrun(repo, "search", "loader")[1]
+        assert "[src pm/living/TASKS.md:44]" in lrun(repo, "search", "07-12")[1]
+        assert lrun(repo, "search", "loader", "--type", "decision")[1] == ""
+        assert lrun(repo, "search", "zzz")[1] == ""
+        assert lrun(repo, "search", "x", "--type", "tsak")[0] == 1
+
+
+def test_recent() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "a", "--note", "n")
+        lrun(repo, "add", "task", "b", "--note", "n")
+        lrun(repo, "add", "task", "c", "--note", "n")
+        lrun(repo, "start", "T-1")
+        out: list[str] = lrun(repo, "recent", "-n", "3")[1].splitlines()
+        assert len(out) == 3 and " T-1 " in out[0] and " set " in out[0], out
+        assert " T-3 " in out[1] and " T-2 " in out[2], out
+
+
+def bcheck(repo: Path, text: str) -> tuple[int, str]:
+    """brief-check with `text` on stdin, as the hook runs it."""
+    old: Any = sys.stdin
+    sys.stdin = io.StringIO(text)
+    buf: io.StringIO = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            code: int = L.main(["brief-check", "--repo", str(repo), "--who", "hook"])
+    finally:
+        sys.stdin = old
+    return code, buf.getvalue()
+
+
+def test_stage_close_refusals() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "03-software-x")
+        lrun(repo, "add", "task", "a", "--note", "n", "--owner", "sr1")
+        lrun(repo, "start", "T-1")
+        lrun(repo, "add", "task", "b", "--note", "n")
+        lrun(repo, "add", "decision", "sign-off", "--owner", "user", "--link", "S-1")
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        assert code == 1 and "T-1 running" in out and "T-2 open" in out, out
+        assert len(jl(repo)) == n
+        lrun(repo, "close", "T-1", "--note", "ok")
+        lrun(repo, "add", "stage", "04-paper-x")
+        lrun(repo, "set", "T-2", "--stage", "S-2")
+        lrun(repo, "add", "decision", "lead ok", "--owner", "lead", "--link", "S-1")
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")
+        assert code == 1 and "owner user" in out, out
+        lrun(repo, "add", "decision", "unlinked", "--owner", "user")
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-3")
+        assert code == 1 and "--link S-1" in out, out
+        assert "ask the user" in out and "only after" in out, out
+        code, out = lrun(repo, "stage-close", "S-1")
+        assert code == 1 and "--sign-off" in out, out
+        lrun(repo, "add", "decision", "old ok", "--owner", "user", "--link", "S-1")
+        lrun(repo, "supersede", "D-4", "new ok", "--owner", "user")
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-4")
+        assert code == 1 and "superseded" in out, out
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        assert code == 0 and out.endswith("\nclosed S-1: sign-off D-1\n"), out
+        assert "SOFT entry without stage" in out and "D-2 (S-1) lead ok" in out, out
+        s: Any = L.load(repo)["S-1"]
+        assert s.status == "done" and "D-1" in s.links, s
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 1
+        assert lrun(repo, "stage-close", "T-1", "--sign-off", "D-1")[0] == 1
+
+
+def test_stage_close_sign_off_needs_link() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "01-software-a")
+        lrun(repo, "add", "decision", "use dE00", "--owner", "user")  # stage S-1
+        assert L.load(repo)["D-1"].stage == "S-1"
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        assert code == 1 and "does not link S-1" in out, out
+        assert "ask the user" in out and "--link S-1" in out, out
+        assert len(jl(repo)) == n and L.load(repo)["S-1"].status == "open"
+        lrun(repo, "add", "decision", "01 done", "--owner", "user", "--link", "S-1")
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")
+        assert code == 0 and out == "closed S-1: sign-off D-2\n", out
+
+
+def test_brief_check() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "old", "--note", "n")
+        lrun(repo, "close", "T-1", "--note", "done")
+        lrun(repo, "add", "task", "work", "--note", "n")
+        lrun(repo, "add", "decision", "x", "--owner", "user")
+        n: int = len(jl(repo))
+        assert bcheck(repo, "hi lead, DONE, report at x") == (0, "")
+        assert bcheck(repo, "quoting: the DELIVERABLE: line was clear")[0] == 0
+        assert len(jl(repo)) == n
+        code, out = bcheck(repo, "You are sr1\nDELIVERABLE: x at y\n")
+        assert code == 2 and out.startswith("refused:"), out
+        assert str(RK_PY.resolve()) in out, out
+        code, out = bcheck(repo, "  DELIVERABLE: x\nTASK: T-9\n")
+        assert code == 2 and "T-9 unknown" in out, out
+        code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-1\n")
+        assert code == 2 and "T-1 is done" in out, out
+        code, out = bcheck(repo, "DELIVERABLE: x\nTASK: D-1\n")
+        assert code == 2 and "D-1 is not a task" in out, out
+        assert bcheck(repo, "DELIVERABLE: x\nTASK: T-2, T-9\n")[0] == 2
+        assert len(jl(repo)) == n
+        code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-2\n")
+        assert code == 0 and out == "started T-2: work\n", out
+        e: Any = L.load(repo)["T-2"]
+        assert e.status == "running" and jl(repo)[-1]["who"] == "hook", e
+        m: int = len(jl(repo))
+        assert bcheck(repo, "DELIVERABLE: x\nTASK: T-2\n")[0] == 0
+        assert len(jl(repo)) == m
+        bare: Path = Path(d) / "bare"
+        bare.mkdir()
+        assert bcheck(bare, "DELIVERABLE: x\n") == (0, "")
+        with (repo / L.LEDGER_REL).open("a") as fh:
+            fh.write("{bad\n")
+        code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-2\n")
+        assert code == 2 and f"{L.LEDGER_REL}:{m + 1}" in out, out
+
+
+def test_running_age_counts_from_start() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        now: datetime = datetime.now().astimezone()
+
+        def row(ev: str, eid: str, days: int, hours: int, f: dict[str, Any]) -> str:
+            ts: str = (now - timedelta(days=days, hours=hours)).isoformat(
+                timespec="seconds"
+            )
+            return json.dumps(
+                {"ts": ts, "who": "lead", "ev": ev, "id": eid, "f": f}
+            ) + "\n"
+
+        base: dict[str, Any] = {
+            "type": "task", "title": "Slow", "status": "open", "owner": "sr1",
+            "stage": "", "note": "", "links": [], "refs": [],
+        }
+        (repo / L.LEDGER_REL).write_text(
+            row("add", "T-1", 10, 0, base)  # created 10d ago
+            + row("set", "T-1", 0, 2, {"status": "running"})  # started 2h ago
+            + row("add", "T-2", 10, 0, {**base, "title": "Waiting"})
+        )
+        st: dict[str, Any] = L.load(repo)
+        assert L.age(st["T-1"].started, now) == "2h", st["T-1"].started
+        lrun(repo, "render")
+        sec: dict[str, str] = sections((repo / L.STATUS_REL).read_text())
+        assert "(sr1, 2h) Slow" in sec["## Running"], sec["## Running"]
+        assert "(sr1, 10d) Waiting" in sec["## Open tasks"]  # open: from created
+        row1: str = [ln for ln in lrun(repo, "list")[1].splitlines() if "Slow" in ln][0]
+        assert "  2h  Slow" in row1, row1
+        # reopened and started again: counts from the latest start
+        lrun(repo, "close", "T-1", "--note", "x")
+        lrun(repo, "reopen", "T-1", "--note", "y")
+        lrun(repo, "start", "T-1")
+        assert L.age(L.load(repo)["T-1"].started, now) == "0m"
+        sec = sections((repo / L.STATUS_REL).read_text())
+        assert "(sr1, 0m) Slow" in sec["## Running"], sec["## Running"]
+
+
+def write_rows(root: Path, rows: list[dict[str, object] | str]) -> Path:
+    path: Path = root / "rows.jsonl"
+    path.write_text(
+        "".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in rows)
+    )
+    return path
+
+
+def no_ts(repo: Path) -> list[dict[str, Any]]:
+    return [{k: v for k, v in e.items() if k != "ts"} for e in jl(repo)]
+
+
+IMPORT_ROWS: list[dict[str, object] | str] = [
+    {"type": "stage", "title": "Old stage", "source": "P.md:1", "status": "done"},
+    "",
+    {"type": "task", "title": "t1", "source": "P.md:2", "stage": "S-1",
+     "status": "done", "legacy_id": "07-1", "date": "2025-03-04", "note": "n",
+     "link": ["S-1"], "ref": ["a.md"], "owner": "ann"},
+    {"type": "task", "title": "t2", "source": "P.md:3", "stage": "Old stage",
+     "status": "dropped"},
+    {"type": "decision", "title": "d1", "source": "P.md:4", "owner": "user"},
+]
+
+
+def test_import_happy_and_equals_add() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: Path = write_rows(root, IMPORT_ROWS)
+        code, out = lrun(repo, "import", str(rows))
+        assert code == 0, out
+        assert out.splitlines() == [
+            "stage: 1 (done 1) S-1..S-1",
+            "task: 2 (done 1, dropped 1) T-1..T-2",
+            "decision: 1 (done 1) D-1..D-1",
+            "total 4 imported",
+        ], out
+        st: dict[str, Any] = L.load(repo)
+        assert st["T-1"].stage == "S-1" and st["T-2"].stage == "S-1"
+        assert st["D-1"].extra["imported"] is True and "S-1" in st["T-1"].links
+        assert (repo / L.STATUS_REL).is_file()
+        other: Path = new_repo(root / "o")
+        for argv in (
+            ("stage", "Old stage", "--status", "done", "--source", "P.md:1"),
+            ("task", "t1", "--stage", "S-1", "--status", "done", "--legacy-id",
+             "07-1", "--date", "2025-03-04", "--note", "n", "--link", "S-1",
+             "--ref", "a.md", "--owner", "ann", "--source", "P.md:2"),
+            ("task", "t2", "--stage", "Old stage", "--status", "dropped",
+             "--source", "P.md:3"),
+            ("decision", "d1", "--owner", "user", "--source", "P.md:4"),
+        ):
+            assert lrun(other, "add", *argv, "--imported")[0] == 0
+        assert no_ts(repo) == no_ts(other)
+
+
+def test_import_failure_writes_nothing() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        lrun(repo, "add", "task", "pre", "--note", "n")
+        rows: Path = write_rows(root, [
+            {"type": "task", "title": "ok", "source": "P.md:1"},
+            {"type": "task", "title": "x" * 161, "source": "P.md:2"},
+            "{not json",
+            {"type": "task", "title": "k", "source": "P.md:3", "bogus": 1},
+            {"type": "task", "title": "m", "source": "P.md:3", "link": ["T-9"]},
+            {"type": "task", "title": "s", "source": "P.md:3", "status": "bad"},
+            {"type": "task", "title": "ok2", "source": "P.md:4"},
+        ])
+        before: dict[str, bytes | None] = snapshot(root)
+        code, out = lrun(repo, "import", str(rows))
+        lines: list[str] = out.splitlines()
+        assert code == 1 and len(lines) == 5, out
+        assert [ln.split(":")[1] for ln in lines] == ["2", "3", "4", "5", "6"], out
+        assert "at most 160" in lines[0] and "not a JSON line" in lines[1], out
+        assert "unknown key 'bogus'" in lines[2] and "T-9" in lines[3], out
+        assert snapshot(root) == before
+
+
+def test_import_dry_run() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: Path = write_rows(root, IMPORT_ROWS)
+        before: dict[str, bytes | None] = snapshot(root)
+        code, out = lrun(repo, "import", str(rows), "--dry-run")
+        assert code == 0 and "dry run, nothing written" in out, out
+        assert "task: 2 (done 1, dropped 1) T-1..T-2" in out, out
+        assert snapshot(root) == before
+
+
+def test_import_rerun_guard() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: Path = write_rows(root, IMPORT_ROWS)
+        assert lrun(repo, "import", str(rows))[0] == 0
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        code, out = lrun(repo, "import", str(rows))
+        lines: list[str] = out.splitlines()
+        assert code == 1 and len(lines) == 4, out
+        assert lines[0].endswith(":1: already imported as S-1"), out
+        assert (repo / L.LEDGER_REL).read_bytes() == before
+        # same source: legacy id decides when given, else the title
+        one: Path = write_rows(root, [
+            {"type": "task", "title": "o", "source": "P.md:2", "legacy_id": "07-1"},
+            {"type": "task", "title": "o", "source": "P.md:2", "legacy_id": "07-2"},
+            {"type": "task", "title": "o", "source": "P.md:2", "legacy_id": "07-2"},
+            {"type": "task", "title": "t", "source": "P.md:9"},
+            {"type": "task", "title": "t", "source": "P.md:9"},
+        ])
+        code, out = lrun(repo, "import", str(one))
+        lines = out.splitlines()
+        assert code == 1 and [ln.split(":")[1] for ln in lines] == ["1", "3", "5"], out
+        assert "already imported as T-1" in lines[0], out
+        assert "already imported as T-3" in lines[1], out
+
+
+def test_import_closed_stage_refused() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: Path = write_rows(root, [
+            {"type": "stage", "title": "S", "source": "P.md:1", "status": "done"},
+            {"type": "task", "title": "a", "source": "P.md:2", "stage": "S-1",
+             "status": "done"},
+            {"type": "task", "title": "b", "source": "P.md:3", "stage": "S-1"},
+        ])
+        code, out = lrun(repo, "import", str(rows))
+        assert code == 1 and out.count("\n") == 1, out
+        assert "rows.jsonl:3: S-1 is closed" in out, out
+        assert jl(repo) == []
+
+
+def test_import_title_over_160_refused() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: Path = write_rows(
+            root, [{"type": "task", "title": "x" * 161, "source": "P.md:1"}]
+        )
+        code, out = lrun(repo, "import", str(rows))
+        assert code == 1 and "rows.jsonl:1:" in out and "161 characters" in out, out
+        assert jl(repo) == []
+
+
+def test_notes_append() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "a", "--note", "orig\ntext")
+        for cmd in (("close", "T-1"), ("reopen", "T-1"), ("drop", "T-1")):
+            assert lrun(repo, *cmd, "--note", cmd[0])[0] == 0
+        assert lrun(repo, "set", "T-1", "--note", "set")[0] == 0
+        note: str = L.load(repo)["T-1"].note
+        assert note == "orig\ntext\nclose\nreopen\ndrop\nset", note
+        lrun(repo, "add", "debt", "b")  # empty note: just the text
+        lrun(repo, "set", "DB-1", "--note", "first")
+        assert L.load(repo)["DB-1"].note == "first"
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "set", "T-1", "--note", "  ")
+        assert code == 1 and "--note-replace" in out, out
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                lrun(repo, "set", "T-1", "--note", "x", "--note-replace", "y")
+            raise AssertionError("--note with --note-replace accepted")
+        except SystemExit:
+            pass
+        assert len(jl(repo)) == n
+        code, out = lrun(repo, "set", "T-1", "--note-replace", "new")
+        assert code == 0 and out == "updated T-1: note\n", out
+        assert L.load(repo)["T-1"].note == "new"
+        assert lrun(repo, "set", "T-1", "--note-replace", "")[0] == 0
+        assert L.load(repo)["T-1"].note == ""
+
+
+def test_stage_close_keeps_note() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "01-software-a", "--note", "scope: x")
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
+        note: str = L.load(repo)["S-1"].note
+        assert note == "scope: x\nclosed; sign-off D-1", note
+
+
+def test_close_drop_link() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for t in ("a", "b", "c"):
+            lrun(repo, "add", "task", t, "--note", "n")
+        lrun(repo, "set", "T-1", "--link", "T-2")
+        code, out = lrun(
+            repo, "close", "T-1", "--note", "ok", "--link", "T-3", "--link", "T-2"
+        )
+        assert code == 0, out
+        assert L.load(repo)["T-1"].links == ["T-2", "T-3"]
+        assert lrun(repo, "drop", "T-2", "--note", "no", "--link", "T-1")[0] == 0
+        assert L.load(repo)["T-2"].links == ["T-1"]
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "drop", "T-3", "--note", "no", "--link", "X-9")
+        assert code == 1 and "X-9" in out, out
+        assert len(jl(repo)) == n
+
+
+def test_import_multi_file() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        (root / "a").mkdir()
+        (root / "b").mkdir()
+        one: Path = write_rows(root / "a", [
+            {"type": "stage", "title": "Old", "source": "P.md:1", "status": "done"},
+        ])
+        two: Path = write_rows(root / "b", [
+            {"type": "task", "title": "t", "source": "Q.md:1", "stage": "Old",
+             "status": "done"},
+        ])
+        code, out = lrun(repo, "import", str(two), str(one), "--dry-run")
+        assert code == 1 and f"{two}:1: no stage 'Old'" in out, out  # order counts
+        code, out = lrun(repo, "import", str(one), str(two), "--dry-run")
+        assert code == 0 and "total 2 would be imported" in out, out
+        assert jl(repo) == []
+        code, out = lrun(repo, "import", str(one), str(two))
+        assert code == 0 and out.endswith("total 2 imported\n"), out
+        assert L.load(repo)["T-1"].stage == "S-1"
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        empty: Path = root / "empty.jsonl"
+        empty.write_text("\n")
+        bad: Path = write_rows(root, [
+            {"type": "task", "title": "u", "source": "R.md:1"},
+            {"type": "task", "title": "v"},
+        ])
+        code, out = lrun(repo, "import", str(empty), str(bad))
+        assert code == 1 and out.splitlines() == [
+            f"{empty}: no rows", f"{bad}:2: missing key 'source'"
+        ], out
+        assert (repo / L.LEDGER_REL).read_bytes() == before
+
+
+def test_import_key_links() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        lrun(repo, "add", "task", "pre", "--note", "n")
+        rows: Path = write_rows(root, [
+            {"type": "task", "title": "a", "source": "P.md:1",
+             "link": ["@later", "T-1", "@b"], "key": "a"},
+            {"type": "decision", "title": "b", "source": "P.md:2", "owner": "user",
+             "key": "b", "link": ["@a"]},
+            {"type": "task", "title": "c", "source": "P.md:3", "key": "later"},
+        ])
+        code, out = lrun(repo, "import", str(rows))
+        assert code == 0, out
+        st: dict[str, Any] = L.load(repo)
+        assert st["T-2"].links == ["T-3", "T-1", "D-1"], st["T-2"]
+        assert st["D-1"].links == ["T-2"], st["D-1"]
+        assert all("key" not in e["f"] for e in jl(repo)), jl(repo)
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        bad: Path = write_rows(root, [
+            {"type": "task", "title": "x", "source": "Z.md:1", "key": "k"},
+            {"type": "task", "title": "y", "source": "Z.md:2", "key": "k"},
+            {"type": "task", "title": "z", "source": "Z.md:3", "link": ["@nope"]},
+            {"type": "task", "title": "w", "source": "Z.md:4", "key": "a b"},
+        ])
+        code, out = lrun(repo, "import", str(bad))
+        lines: list[str] = out.splitlines()
+        assert code == 1 and len(lines) == 3, out
+        assert lines[0] == f"{bad}:2: duplicate key 'k' (first at {bad}:1)", out
+        assert lines[1] == f"{bad}:3: link @nope: no row with that key", out
+        assert lines[2].startswith(f"{bad}:4: key 'a b'"), out
+        assert (repo / L.LEDGER_REL).read_bytes() == before
+
+
+def test_import_help_documents_rows() -> None:
+    buf: io.StringIO = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        try:
+            L.main(["import", "--help"])
+        except SystemExit:
+            pass
+    text: str = buf.getvalue()
+    for key in (*L.IMPORT_STR_KEYS, *L.IMPORT_LIST_KEYS, "@KEY", "FILE [FILE ...]"):
+        assert key in text, key
+    assert "required: type, title, source" in text and "order given" in text, text
+    assert "never @KEY" in text and "must come\nbefore" in text, text
+    with tempfile.TemporaryDirectory() as d:  # the example rows import as shown
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: list[str] = [
+            ln.strip() for ln in text.splitlines() if ln.startswith("  {")
+        ]
+        assert len(rows) == 3, rows
+        (root / "ex.jsonl").write_text("\n".join(rows) + "\n")
+        code, out = lrun(repo, "import", str(root / "ex.jsonl"))
+        assert code == 0, out
+        assert L.load(repo)["T-1"].links == ["F-1"]
+
+
+def test_search_exact() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        long: str = "Long imported title " + "x" * 80
+        for src, legacy in (("P.md:1", "07-1"), ("P.md:10", "07-10")):
+            lrun(
+                repo, "add", "task", long, "--imported", "--source", src,
+                "--legacy-id", legacy,
+            )
+        lrun(repo, "add", "task", "plain P.md:1", "--note", "n")
+        out: str = lrun(repo, "search", "--source", "P.md:1")[1]
+        assert out == f"T-1 open: {long} [src P.md:1]\n", out
+        out = lrun(repo, "search", "--legacy-id", "07-10")[1]
+        assert out.startswith("T-2 open: ") and long in out, out
+        assert lrun(repo, "search", "--legacy-id", "07")[1] == ""
+        out = lrun(repo, "search", "P.md:1")[1]  # substring: all three, full titles
+        assert len(out.splitlines()) == 3 and out.count(long) == 2, out
+        assert lrun(repo, "search", "Long", "--source", "P.md:10")[1].startswith(
+            "T-2 "
+        )
+        code, out = lrun(repo, "search")
+        assert code == 1 and "--source" in out, out
+
+
+def test_label_add_set_unique() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        code, out = lrun(repo, "add", "task", "a", "--note", "n", "--label", "03b/W4")
+        assert code == 0 and out == "logged T-1: a (no stage)\n", out
+        assert L.load(repo)["T-1"].extra == {"legacy_id": "03b/W4"}
+        show: list[str] = lrun(repo, "show", "T-1")[1].splitlines()
+        assert show[:2] == ["id: T-1", "label: 03b/W4"], show
+        assert not any(ln.startswith("legacy_id:") for ln in show), show
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "add", "task", "b", "--note", "n", "--label", "03b/W4")
+        assert code == 1 and "already names T-1 (a)" in out, out
+        for bad in ("a b", "x/" + "x" * 39, "T-3", "", "W4", "the"):
+            code, out = lrun(repo, "add", "task", "b", "--note", "n", "--label", bad)
+            assert code == 1 and "--label" in out, (bad, out)
+        code, out = lrun(repo, "set", "T-1", "--label", "fix")
+        assert code == 1 and "a / is required" in out, out
+        assert len(jl(repo)) == n
+        x40: str = "x/" + "x" * 38
+        code, out = lrun(repo, "add", "task", "b", "--note", "n", "--label", x40)
+        assert code == 0, out
+        code, out = lrun(repo, "set", "T-2", "--label", "03b/W4")
+        assert code == 1 and "T-1" in out, out
+        code, out = lrun(repo, "set", "T-2", "--label", "03b/W7")
+        assert code == 0 and out == "updated T-2: label\n", out
+        assert lrun(repo, "set", "T-1", "--label", "03b/W4")[0] == 0  # its own
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                lrun(repo, "add", "task", "c", "--note", "n", "--label", "a",
+                     "--legacy-id", "b", "--imported", "--source", "s:1")
+            raise AssertionError("--label with --legacy-id accepted")
+        except SystemExit:
+            pass
+        # imported duplicates are tolerated; a label never moves off an import key
+        for i in (1, 2):
+            assert lrun(
+                repo, "add", "task", f"old{i}", "--imported", "--source", f"P.md:{i}",
+                "--legacy-id", "07/1",  # legacy ids: any form
+            )[0] == 0
+        code, out = lrun(repo, "set", "T-3", "--label", "03b/W9")
+        assert code == 1 and "legacy id '07/1'" in out, out
+        code, out = lrun(repo, "add", "task", "c", "--note", "n", "--label", "07/1")
+        assert code == 1 and "already names T-3" in out, out
+        code, out = lrun(repo, "show", "07/1")
+        assert code == 1 and "T-3 old1" in out and "T-4 old2" in out, out
+        assert lrun(repo, "search", "W4")[1] == "T-1 open: a\n"
+        assert lrun(repo, "search", "--label", "03b/W4")[1] == "T-1 open: a\n"
+        assert lrun(repo, "search", "--label", "03b")[1] == ""  # exact
+        assert lrun(repo, "search", "--legacy-id", "03b/W7")[1] == "T-2 open: b\n"
+
+
+def test_resolver_labels_and_stage_codes() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "03b-paper-scan")
+        lrun(repo, "add", "task", "a", "--note", "n", "--label", "03b/W4")
+        assert lrun(repo, "show", "03b")[1].startswith("id: S-1\n")
+        assert lrun(repo, "show", "03b-paper-scan")[1].startswith("id: S-1\n")
+        assert lrun(repo, "start", "03b/W4")[1] == "started T-1: a\n"
+        code, out = lrun(
+            repo, "add", "task", "b", "--note", "n", "--stage", "03b",
+            "--link", "03b/W4", "--label", "03b/W7",
+        )
+        assert code == 0, out
+        e: Any = L.load(repo)["T-2"]
+        assert e.stage == "S-1" and e.links == ["T-1"], e
+        assert lrun(repo, "set", "03b/W7", "--link", "03b/W4", "--stage", "03b")[
+            1
+        ] == "updated T-2: stage, links\n"
+        assert lrun(repo, "close", "03b/W4", "--note", "ok")[1] == "closed T-1: ok\n"
+        assert lrun(repo, "reopen", "03b/W4", "--note", "x")[1] == "reopened T-1: x\n"
+        out = lrun(repo, "drop", "03b/W4", "--note", "y", "--link", "03b/W7")[1]
+        assert out == "dropped T-1: y\n" and L.load(repo)["T-1"].links == ["T-2"]
+        assert "T-2" in lrun(repo, "list", "--stage", "03b")[1]
+        lrun(repo, "close", "T-2", "--note", "ok")
+        lrun(repo, "add", "decision", "m", "--owner", "user", "--label", "03b/D1")
+        out = lrun(repo, "supersede", "03b/D1", "m2", "--owner", "user")[1]
+        assert out == "logged D-2: m2 (supersedes D-1; stage S-1)\n", out
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "03b",
+             "--label", "03b/signoff")
+        assert L.load(repo)["D-3"].links == ["S-1"]
+        code, out = lrun(repo, "stage-close", "03b", "--sign-off", "03b/signoff")
+        assert code == 0 and out == "closed S-1: sign-off D-3\n", out
+        assert "D-3" in L.load(repo)["S-1"].links
+        # real ids win; a non-stage is no stage; more than one match is refused
+        lrun(repo, "add", "task", "z", "--imported", "--source", "a:1",
+             "--legacy-id", "T-2")
+        assert lrun(repo, "show", "T-2")[1].startswith("id: T-2\n")
+        code, out = lrun(repo, "add", "task", "c", "--note", "n", "--stage", "03b/W7")
+        assert code == 1 and "03b/W7 (T-2) is a task, not a stage" in out, out
+        lrun(repo, "add", "stage", "03b-old", "--imported", "--source", "a:2")
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "show", "03b")
+        assert code == 1 and "S-1 03b-paper-scan" in out and "S-2 03b-old" in out
+        assert "pass the id" in out, out
+        code, out = lrun(repo, "add", "task", "c", "--note", "n", "--link", "03b")
+        assert code == 1 and "--link 03b:" in out, out
+        code, out = lrun(repo, "show", "W4")
+        assert code == 1 and "no such entry W4" in out, out
+        assert len(jl(repo)) == n
+
+
+def test_brief_check_labels() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "a", "--note", "n", "--label", "03b/W4")
+        lrun(repo, "add", "task", "b", "--note", "n")
+        code, out = bcheck(repo, "DELIVERABLE: x\nTASK: 03b/W4. (the loader)\n")
+        assert code == 0 and out == "started T-1: a\n", out
+        code, out = bcheck(repo, "DELIVERABLE: x\nTASK: the W6c item\n")
+        assert code == 2 and "no TASK: line naming a task" in out, out
+        assert "--note" in out and "--label" in out, out
+        # prose is inert: legacy ids never count, labels only lead the line
+        for i in (1, 2):
+            lrun(repo, "add", "task", f"o{i}", "--imported", "--source", f"P:{i}",
+                 "--legacy-id", "W4")  # T-3, T-4
+        lrun(repo, "add", "task", "o3", "--imported", "--source", "P:3",
+             "--legacy-id", "1")  # T-5
+        lrun(repo, "add", "task", "c", "--note", "n", "--label", "03b/W2")  # T-6
+        code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-2 (step 1; old W4 rows)\n")
+        assert code == 0 and out == "started T-2: b\n", out
+        code, out = bcheck(repo, "DELIVERABLE: x\nTASK: 1\n")
+        assert code == 2 and "no TASK: line" in out, out
+        code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-2 and then 03b/W2\n")
+        assert code == 0 and out == "", out  # 03b/W2 follows prose: inert
+        st: dict[str, Any] = L.load(repo)
+        assert [st[i].status for i in ("T-3", "T-4", "T-5", "T-6")] == ["open"] * 4
+        code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-2, 03b/W2 loader\n")
+        assert code == 0 and out == "started T-6: c\n", out
+        # two non-imported entries with one label: only by hand edits; refused
+        f: dict[str, object] = {
+            "type": "task", "title": "h", "status": "open", "owner": "lead",
+            "stage": "", "note": "", "links": [], "refs": [], "legacy_id": "03b/W2",
+        }
+        with (repo / L.LEDGER_REL).open("a") as fh:
+            fh.write(json.dumps(L.make_event("lead", "add", "T-9", f)) + "\n")
+        code, out = bcheck(repo, "DELIVERABLE: x\nTASK: 03b/W2\n")
+        assert code == 2 and "'03b/W2' names more than one entry" in out, out
+
+
+def test_import_label_key() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: Path = write_rows(root, [
+            {"type": "task", "title": "a", "source": "P.md:1", "label": "03b/W4"},
+            {"type": "task", "title": "b", "source": "P.md:2", "label": "03b/W4"},
+        ])
+        assert lrun(repo, "import", str(rows))[0] == 0
+        st: dict[str, Any] = L.load(repo)
+        assert st["T-1"].extra["legacy_id"] == "03b/W4" == st["T-2"].extra["legacy_id"]
+        assert lrun(repo, "import", str(rows))[0] == 1  # re-run guard: label = key
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        bad: Path = write_rows(root, [
+            {"type": "task", "title": "c", "source": "Q:1", "label": "a",
+             "legacy_id": "a"},
+            {"type": "task", "title": "d", "source": "Q:2", "label": "a b"},
+        ])
+        code, out = lrun(repo, "import", str(bad))
+        lines: list[str] = out.splitlines()
+        assert code == 1 and "label or legacy_id, not both" in lines[0], out
+        assert "label 'a b'" in lines[1], out
+        assert (repo / L.LEDGER_REL).read_bytes() == before
+
+
+def test_task_needs_note() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        for extra in ((), ("--note", "  \n ")):
+            code, out = lrun(repo, "add", "task", "work", *extra)
+            assert code == 1 and "add task needs --note" in out, out
+            assert "deliverable and its scope, one to three lines" in out, out
+        assert jl(repo) == []
+        assert lrun(repo, "add", "task", "w", "--note", "deliverable: x")[0] == 0
+        assert lrun(repo, "add", "task", "o", "--imported", "--source", "a:1")[0] == 0
+        assert lrun(repo, "add", "debt", "d")[0] == 0  # other types: unchanged
+        rows: Path = write_rows(root, [{"type": "task", "title": "r", "source": "b:1"}])
+        assert lrun(repo, "import", str(rows))[0] == 0
+
+
+def test_stage_folder() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        code, out = lrun(repo, "add", "stage", "03b-paper-scan")
+        assert code == 0, out
+        folder: Path = repo / "pm/stages/03b-paper-scan"
+        assert sorted(p.name for p in folder.iterdir()) == sorted(L.STAGE_DIRS)
+        assert L.load(repo)["S-1"].refs == ["pm/stages/03b-paper-scan/"]
+        kept: Path = repo / "pm/stages/08-software-x/notes/old.md"
+        kept.parent.mkdir(parents=True)
+        kept.write_text("keep")
+        (repo / "a.md").write_text("a")
+        code, out = lrun(repo, "add", "stage", "08-software-x", "--ref", "a.md")
+        assert code == 0 and kept.read_text() == "keep", out
+        assert (kept.parents[1] / "deliverables").is_dir()
+        assert L.load(repo)["S-2"].refs == ["pm/stages/08-software-x/", "a.md"]
+        n: int = len(jl(repo))
+        for bad in ("01-a", "1-paper-x", "03-Paper-x", "03b paper x", "paper"):
+            code, out = lrun(repo, "add", "stage", bad)
+            assert code == 1 and "NN[letter]-<kind>-<topic>" in out, (bad, out)
+        assert len(jl(repo)) == n
+        assert sorted(p.name for p in (repo / "pm/stages").iterdir()) == [
+            "03b-paper-scan", "08-software-x"
+        ]
+        code, out = lrun(repo, "add", "stage", "old", "--imported", "--source", "a:1")
+        assert code == 0 and out == "logged S-3: old\n", out
+        assert not (repo / "pm/stages/old").exists() and L.load(repo)["S-3"].refs == []
+
+
+def test_names_unique_both_ways() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        for bad in ("03b/T-1", "AB-12/x", "x/S-3"):  # an id inside: refused
+            code, out = lrun(repo, "add", "task", "a", "--note", "n", "--label", bad)
+            assert code == 1 and "contains one" in out, (bad, out)
+        for i, legacy in ((1, "08"), (2, "09-paper-q")):  # T-1, T-2: legacy ids
+            lrun(repo, "add", "task", f"o{i}", "--imported", "--source", f"a:{i}",
+                 "--legacy-id", legacy)
+        lrun(repo, "add", "task", "c", "--note", "n", "--label", "03b/W1")  # T-3
+        lrun(repo, "add", "stage", "03b-paper-scan")  # S-1
+        lrun(repo, "add", "stage", "old", "--imported", "--source", "a:9")  # S-2
+        n: int = len(jl(repo))
+        for title, name, owner in (
+            ("08-paper-z", "08", "T-1"),
+            ("09-paper-q", "09-paper-q", "T-2"),
+            ("03b-paper-other", "03b", "S-1"),
+        ):
+            code, out = lrun(repo, "add", "stage", title)
+            assert code == 1 and f"'{name}' already names {owner}" in out, out
+        assert len(jl(repo)) == n and not (repo / "pm/stages/08-paper-z").exists()
+        rows: Path = write_rows(root, [
+            {"type": "task", "title": "x", "source": "P:1", "label": "03b/W1"},
+            {"type": "task", "title": "y", "source": "P:2", "legacy_id": "03b"},
+        ])
+        code, out = lrun(repo, "import", str(rows))
+        lines: list[str] = out.splitlines()
+        assert code == 1 and len(lines) == 2, out
+        assert "legacy id '03b/W1': '03b/W1' already names T-3" in lines[0], out
+        assert "already names S-1" in lines[1], out
+        code, out = lrun(repo, "add", "task", "z", "--imported", "--source", "P:3",
+                         "--legacy-id", "03b/W1")
+        assert code == 1 and "already names T-3" in out, out
+        code, out = lrun(repo, "add", "stage", "03b/W1-old", "--imported",
+                         "--source", "a:8")  # imported stage code = a --label
+        assert code == 1 and "'03b/W1' already names T-3" in out, out
+        # a stage keeps its title: it is the folder name and gives the code
+        for ref in ("S-1", "03b"):
+            code, out = lrun(repo, "set", ref, "--title", "13-paper-x")
+            assert code == 1 and "S-1 is a stage" in out, out
+            assert "pm/stages/03b-paper-scan/" in out, out
+        assert len(jl(repo)) == n
+        assert lrun(repo, "set", "S-2", "--title", "older")[0] == 0  # imported
+        ok: Path = write_rows(root, [  # imported duplicates: still tolerated
+            {"type": "task", "title": "x", "source": "Q:1", "label": "08"},
+            {"type": "task", "title": "y", "source": "Q:2", "legacy_id": "old-1"},
+            {"type": "task", "title": "w", "source": "Q:3", "legacy_id": "old-1"},
+        ])
+        assert lrun(repo, "import", str(ok))[0] == 0
+
+
+def test_brief_check_label_punctuation() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for i in (1, 2, 3):
+            lrun(repo, "add", "task", f"t{i}", "--note", "n", "--label", f"03b/W{i}")
+        for i, line in ((1, "03b/W1: the loader"), (2, "(03b/W2)"), (3, "03b/W3;")):
+            code, out = bcheck(repo, f"DELIVERABLE: x\nTASK: {line}\n")
+            assert code == 0 and out == f"started T-{i}: t{i}\n", (line, out)
+        code, out = bcheck(repo, "DELIVERABLE: x\nTASK: see 03b/W3\n")
+        assert code == 2 and "first on the line" in out, out
+        assert "set <label> --owner <teammate>" in out and "not added again" in out
+        assert len(out) < 1000, len(out)  # the hook cuts its deny text at 1000
+
+
+def test_search_help_metavar() -> None:
+    buf: io.StringIO = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        try:
+            L.main(["search", "--help"])
+        except SystemExit:
+            pass
+    text: str = buf.getvalue()
+    assert "[--label LABEL]" in text and "LEGACY_ID" not in text, text
+
+
+def test_stage_dirs_match_agents() -> None:
+    text: str = (RK_PY.parent.parent / "template" / "AGENTS.md").read_text()
+    block: str = text.split("### 3.2 Stage folder", 1)[1].split("```", 2)[1]
+    dirs: list[str] = [
+        ln.split()[0].rstrip("/")
+        for ln in block.splitlines()[2:]
+        if ln.strip() and ln.split()[0].endswith("/")
+    ]
+    assert tuple(dirs) == L.STAGE_DIRS, dirs
+
+
+# ---- kit / sid / rules on events (P2) ---------------------------------------
+
+
+@contextlib.contextmanager
+def env(**kv: str | None) -> Iterator[None]:
+    """os.environ with `kv` set (None = unset), restored afterwards."""
+    old: dict[str, str | None] = {k: os.environ.get(k) for k in kv}
+    try:
+        for k, v in kv.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        yield
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_kit_and_sid_on_events() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        with env(CLAUDE_CODE_SESSION_ID="sess-1"):
+            lrun(repo, "add", "task", "a", "--note", "n")
+            rows: Path = write_rows(
+                root, [{"type": "task", "title": "i", "source": "x:1"}]
+            )
+            assert lrun(repo, "import", str(rows))[0] == 0
+        with env(CLAUDE_CODE_SESSION_ID=None):
+            lrun(repo, "start", "T-1")
+        with env(CLAUDE_CODE_SESSION_ID=""):
+            lrun(repo, "close", "T-1", "--note", "ok")
+        evs: list[dict[str, Any]] = jl(repo)
+        version: str = json.loads(L.KIT_JSON.read_text())["version"]
+        assert all(e["kit"] == version for e in evs), evs
+        assert [e.get("sid") for e in evs] == ["sess-1", "sess-1", None, None], evs
+        assert "sid" not in evs[2] and "sid" not in evs[3], evs
+        out: str = lrun(repo, "show", "T-1")[1]
+        assert f"    kit={version} sid=sess-1\n" in out, out
+        assert out.count(f"    kit={version}\n") == 2, out
+
+
+def test_old_ledger_without_new_keys() -> None:
+    """Events written before kit/sid/rules fold and print exactly as before."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        old: list[dict[str, object]] = [
+            {"ts": "2026-01-01T10:00:00+01:00", "who": "lead", "ev": "add",
+             "id": "S-1", "f": {"type": "stage", "title": "01-paper-x",
+                                "status": "open", "owner": "lead", "stage": "",
+                                "note": "", "links": [], "refs": []}},
+            {"ts": "2026-01-01T10:01:00+01:00", "who": "lead", "ev": "add",
+             "id": "T-1", "f": {"type": "task", "title": "imp", "status": "done",
+                                "owner": "lead", "stage": "", "note": "",
+                                "links": [], "refs": ["gone.md"], "imported": True,
+                                "source": "A.md:1"}},
+        ]  # fmt: skip
+        (repo / L.LEDGER_REL).write_text("".join(json.dumps(e) + "\n" for e in old))
+        st: dict[str, Any] = L.load(repo)
+        assert st["T-1"].extra == {"imported": True, "source": "A.md:1"}, st
+        for eid in ("S-1", "T-1"):
+            out: str = lrun(repo, "show", eid)[1]
+            hist: list[str] = out.split("history:\n")[1].splitlines()
+            assert len(hist) == 1 and "kit=" not in out and "sid=" not in out, out
+        with env(CLAUDE_CODE_SESSION_ID=None):  # mixed: old lines, then new ones
+            assert lrun(repo, "add", "task", "new", "--note", "n")[0] == 0
+        assert L.load(repo)["T-2"].stage == "S-1"
+        assert "kit" in jl(repo)[-1] and "kit" not in jl(repo)[0]
+
+
+def test_rules_on_stage_add_and_close() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / "AGENTS.md").write_text("<!-- research-kit: 2026-01-01a -->\n# x\n")
+        (repo / "pm/kinds/paper.md").write_text(
+            "<!-- research-kit-kind paper: 2026-01-02b -->\n"
+        )
+        (repo / "pm/kinds/own.md").write_text("# no stamp\n")
+        want: dict[str, str] = {
+            "AGENTS.md": "2026-01-01a", "pm/kinds/paper.md": "2026-01-02b"
+        }
+        lrun(repo, "add", "stage", "01-paper-x")
+        lrun(repo, "add", "task", "t", "--note", "n")
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+        (repo / "AGENTS.md").write_text("<!-- research-kit: 2026-01-05c -->\n")
+        lrun(repo, "close", "T-1", "--note", "ok")
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        assert code == 0, out
+        evs: list[dict[str, Any]] = jl(repo)
+        assert evs[0]["rules"] == want, evs[0]
+        assert evs[-1]["rules"] == {**want, "AGENTS.md": "2026-01-05c"}, evs[-1]
+        assert all("rules" not in e for e in evs[1:-1]), evs
+        out = lrun(repo, "show", "S-1")[1]
+        assert "rules=AGENTS.md:2026-01-01a,pm/kinds/paper.md:2026-01-02b" in out, out
+        assert "rules=AGENTS.md:2026-01-05c," in out, out
+
+
+# ---- refs that hold (P3) ----------------------------------------------------
+
+
+def test_ref_must_exist() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        (repo / "ok.md").write_text("x")
+        absf: Path = root / "abs.md"
+        absf.write_text("x")
+        lrun(repo, "add", "stage", "01-paper-x")
+        lrun(repo, "add", "task", "a", "--note", "n")
+        lrun(repo, "add", "decision", "d", "--owner", "user", "--link", "S-1")
+        n: int = len(jl(repo))
+        for argv in (
+            ("add", "task", "b", "--note", "n", "--ref", "ok.md", "--ref", "no.md"),
+            ("set", "T-1", "--ref", "no.md"),
+            ("close", "T-1", "--note", "x", "--ref", "no.md"),
+            ("drop", "T-1", "--note", "x", "--ref", "no.md"),
+            ("supersede", "D-1", "d2", "--owner", "user", "--ref", "no.md"),
+            ("stage-close", "S-1", "--sign-off", "D-1", "--ref", "no.md"),
+        ):
+            code, out = lrun(repo, *argv)
+            assert code == 1 and "--ref no.md: no such file" in out, (argv, out)
+        assert len(jl(repo)) == n
+        for ref in ("https://x.org/a", "doi:10.1000/xyz", "ok.md",
+                    "pm/stages/01-paper-x/notes"):
+            assert lrun(repo, "set", "T-1", "--ref", ref)[0] == 0, ref
+        code, out = lrun(repo, "set", "T-1", "--ref", str(absf))  # outside the repo
+        assert code == 1 and "outside the repo" in out, out
+        inside: Path = (repo / "pm/stages/01-paper-x/notes/r.md").resolve()
+        inside.write_text("x")
+        assert lrun(repo, "set", "T-1", "--ref", str(inside))[0] == 0
+        assert L.load(repo)["T-1"].refs[-1] == "pm/stages/01-paper-x/notes/r.md"
+        code, out = lrun(repo, "set", "T-1", "--ref-drop", str(inside))
+        assert code == 0 and "pm/stages/01-paper-x/notes/r.md" not in (
+            L.load(repo)["T-1"].refs
+        ), out
+        refs: list[str] = [r for e in jl(repo) for r in e["f"].get("refs", [])]
+        assert not any(r.startswith("/") for r in refs), refs
+        lrun(repo, "drop", "T-1", "--note", "x")
+        code, out = lrun(repo, "reopen", "T-1", "--note", "y", "--ref", "no.md")
+        assert code == 1 and "no such file" in out, out
+        code, out = lrun(repo, "reopen", "T-1", "--note", "y", "--ref", "ok.md")
+        assert code == 0, out
+        code, out = lrun(repo, "add", "task", "old", "--imported", "--source",
+                         "A:1", "--ref", "gone.md")  # imported: exempt
+        assert code == 0, out
+        rows: Path = write_rows(root, [{"type": "task", "title": "i",
+                                        "source": "B:1", "ref": ["gone2.md"]}])
+        assert lrun(repo, "import", str(rows))[0] == 0
+
+
+def test_ref_drop() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for name in ("a.md", "b.md", "c.md"):
+            (repo / name).write_text(name)
+        lrun(repo, "add", "task", "t", "--note", "n", "--ref", "a.md", "--ref", "b.md")
+        (repo / "a.md").rename(Path(d) / "moved.md")  # moved away: the ref is stale
+        code, out = lrun(repo, "set", "T-1", "--ref-drop", "a.md", "--ref", "c.md")
+        assert code == 0 and out == "updated T-1: refs\n", out
+        assert L.load(repo)["T-1"].refs == ["b.md", "c.md"]
+        show: str = lrun(repo, "show", "T-1")[1]
+        assert '"a.md"' in show.split("history:")[1], show  # history keeps it
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "set", "T-1", "--ref-drop", "x.md")
+        assert code == 1 and "--ref-drop x.md: not a ref of T-1" in out, out
+        assert "b.md, c.md" in out and len(jl(repo)) == n, out
+        assert lrun(repo, "set", "T-1", "--ref-drop", "b.md")[0] == 0
+        assert L.load(repo)["T-1"].refs == ["c.md"]
+
+
+def test_show_several_ids() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "a", "--note", "n")
+        lrun(repo, "add", "task", "b", "--note", "n", "--label", "01/W2")
+        code, out = lrun(repo, "show", "T-1", "01/W2")
+        assert code == 0 and out.startswith("id: T-1\n"), out
+        assert "\n\nid: T-2\n" in out and out.count("history:") == 2, out
+        code, out = lrun(repo, "show", "T-1", "T-9")
+        assert code == 1 and out == "error: no such entry T-9\n", out
+
+
+def test_add_receipt_names_stage() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        out: str = lrun(repo, "add", "task", "a", "--note", "n")[1]
+        assert out == "logged T-1: a (no stage)\n", out
+        out = lrun(repo, "add", "stage", "01-paper-x")[1]
+        assert out.startswith("logged S-1: 01-paper-x\n"), out
+        out = lrun(repo, "add", "fetch", "smith")[1]
+        assert out == "logged F-1: smith (stage S-1)\n", out
+
+
+# ---- doctor (P1) and doctor --start (P5) ------------------------------------
+
+GIT_ENV: dict[str, str | None] = {
+    "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"
+}
+
+
+def git(repo: Path, *args: str) -> None:
+    """A real git command in `repo`, without the user's config."""
+    exe: str | None = shutil.which("git")
+    assert exe is not None, "git not found"
+    r: subprocess.CompletedProcess[str] = subprocess.run(
+        [exe, "-C", str(repo), "-c", "user.name=t",
+         "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+        env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1",
+             "GIT_CONFIG_GLOBAL": "/dev/null"},
+        capture_output=True, text=True,
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+
+
+def commit_all(repo: Path) -> None:
+    if not (repo / ".git").exists():
+        git(repo, "init", "-q")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "c", "--allow-empty")
+
+
+def doctor(repo: Path, *argv: str) -> tuple[int, str]:
+    with env(**GIT_ENV):
+        return lrun(repo, "doctor", *argv)
+
+
+def group(out: str, name: str) -> list[str]:
+    """The finding lines under the HARD or SOFT header of group `name`."""
+    lines: list[str] = out.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.rsplit(" (", 1)[0] in (f"HARD {name}", f"SOFT {name}"):
+            rest: list[str] = lines[i + 1:]
+            k: int = next(
+                (j for j, x in enumerate(rest) if not x.startswith("  ")), len(rest)
+            )
+            return [x.strip() for x in rest[:k]]
+    return []
+
+
+def staged_repo(root: Path) -> Path:
+    """Stage S-1 with task T-1 and a user sign-off D-1."""
+    repo: Path = new_repo(root)
+    lrun(repo, "add", "stage", "01-paper-x")
+    lrun(repo, "add", "task", "t", "--note", "n")
+    lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+    return repo
+
+
+def test_doctor_clean_and_read_only() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        commit_all(repo)
+        before: dict[str, bytes | None] = snapshot(Path(d))
+        stamps: list[tuple[int, int]] = [  # a rewrite in the same second: new inode
+            ((repo / f).stat().st_ino, (repo / f).stat().st_mtime_ns)
+            for f in (L.LEDGER_REL, L.STATUS_REL)
+        ]
+        code, out = doctor(repo)
+        assert code == 0 and out == "doctor: no findings\n", out
+        code, out = doctor(repo, "--stage", "S-1")
+        assert code == 0 and out == "doctor S-1: no findings\n", out
+        assert snapshot(Path(d)) == before
+        assert stamps == [
+            ((repo / f).stat().st_ino, (repo / f).stat().st_mtime_ns)
+            for f in (L.LEDGER_REL, L.STATUS_REL)
+        ]
+
+
+def test_doctor_parse_error() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        with (repo / L.LEDGER_REL).open("a") as fh:
+            fh.write("{torn\n")
+        code, out = doctor(repo)
+        assert code == 1 and out.startswith("HARD ledger does not parse (1)\n"), out
+        assert "pm/ledger.jsonl:4: not a JSON line" in out, out
+
+
+def test_doctor_missing_ref() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        (repo / "r.md").write_text("x")
+        lrun(repo, "set", "T-1", "--ref", "r.md", "--ref", "https://x.org")
+        (repo / "r.md").rename(Path(d) / "moved.md")
+        code, out = doctor(repo)
+        assert code == 1 and group(out, "missing ref") == ["T-1 r.md"], out
+        assert out.endswith("doctor: 1 hard, 0 soft\n"), out
+        code, out = doctor(repo, "--stage", "01")
+        assert code == 1 and group(out, "missing ref") == ["T-1 r.md"], out
+
+
+def test_doctor_missing_stage_folder() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        lrun(repo, "add", "stage", "02-paper-y", "--imported", "--source", "A:1")
+        (repo / "pm/stages/01-paper-x").rename(Path(d) / "moved")
+        code, out = doctor(repo)
+        assert code == 1, out  # the imported stage has no folder: not a finding
+        assert group(out, "missing stage folder") == ["S-1 pm/stages/01-paper-x/"]
+        assert group(out, "missing ref") == [], out  # its own folder ref: once
+
+
+def test_doctor_ledger_against_head() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        commit_all(repo)
+        lrun(repo, "add", "task", "u", "--note", "n")  # appended: fine
+        assert doctor(repo)[0] == 0
+        path: Path = repo / L.LEDGER_REL
+        lines: list[str] = path.read_text().splitlines(keepends=True)
+        path.write_text(lines[0] + lines[2] + lines[1] + "".join(lines[3:]))
+        code, out = doctor(repo)
+        assert code == 1, out
+        assert group(out, "ledger not append-only against HEAD") == [
+            "pm/ledger.jsonl:2 differs from HEAD: lines were changed or removed, "
+            "not only appended"
+        ], out
+
+
+def test_doctor_ref_in_waste_or_ignored() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        for rel in ("pm/waste/team/r1.md", "build/out.md", "notes.md"):
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text("x")
+        (repo / ".gitignore").write_text("build/\npm/waste/\n")
+        commit_all(repo)
+        lrun(repo, "set", "T-1", "--ref", "pm/waste/team/r1.md", "--ref",
+             "build/out.md", "--ref", "notes.md")
+        code, out = doctor(repo)
+        assert code == 0, out
+        assert group(out, L.G_IGNORED) == [
+            "T-1 pm/waste/team/r1.md (waste)", "T-1 build/out.md (ignored)"
+        ], out
+
+
+def test_doctor_heading_names_fix() -> None:
+    """Plan G3: the waste/ignored heading says how to fix it."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        (repo / "pm/waste/team").mkdir(parents=True)
+        (repo / "pm/waste/team/r.md").write_text("x")
+        lrun(repo, "set", "T-1", "--ref", "pm/waste/team/r.md")
+        head: str = next(
+            ln for ln in doctor(repo)[1].splitlines() if ln.startswith("SOFT ref in")
+        )
+        assert head == (
+            "SOFT ref in a git-ignored or waste folder (move the file to the stage's "
+            "notes/team/ or pm/logs/team/, then rk reref) (1)"
+        ), head
+
+
+def test_doctor_kit_ignored_places_not_flagged() -> None:
+    """Refs the kit prescribes into folders its own .gitignore ignores (stage
+    chat/ archive, light-mode pm/reviews/) are no finding; other ignored are."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        rels: tuple[str, ...] = (
+            "pm/stages/01-paper-x/chat/INDEX.md", "pm/reviews/critic_x.md",
+            "pm/scratch/x.md",
+        )
+        for rel in rels:
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text("x")
+        (repo / ".gitignore").write_text(
+            "pm/stages/*/chat/\npm/reviews/\npm/scratch/\n"
+        )
+        commit_all(repo)
+        lrun(repo, "set", "T-1", *(x for rel in rels for x in ("--ref", rel)))
+        assert group(doctor(repo)[1], L.G_IGNORED) == [  # reviews: owner decides
+            "T-1 pm/reviews/critic_x.md (ignored)", "T-1 pm/scratch/x.md (ignored)"
+        ]
+
+
+def test_doctor_done_stage_not_in_head() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        commit_all(repo)
+        (repo / "pm/stages/01-paper-x/notes/n.md").write_text("x")
+        lrun(repo, "close", "T-1", "--note", "ok")
+        lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        lrun(repo, "add", "task", "later", "--note", "n")  # after the close
+        code, out = doctor(repo)
+        assert code == 0, out
+        assert group(out, L.G_UNCOMMITTED) == [
+            "S-1 01-paper-x: 2 ledger lines and 1 folder files not in HEAD"
+        ], out
+        commit_all(repo)
+        assert group(doctor(repo)[1], L.G_UNCOMMITTED) == []
+
+
+def test_doctor_no_git() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        code, out = doctor(repo)
+        assert code == 0, out
+        assert out.splitlines()[0] == "git: not a git repo; git checks skipped", out
+        with env(PATH=str(Path(d) / "nobin")):
+            out = doctor(repo)[1]
+        assert out.splitlines()[0] == "git: no git binary; git checks skipped", out
+
+
+def test_doctor_entries_without_stage() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "before", "--note", "n")
+        lrun(repo, "add", "stage", "01-paper-x")
+        lrun(repo, "add", "stage", "02-software-y")  # two open: no default stage
+        lrun(repo, "add", "task", "inside", "--note", "n")
+        lrun(repo, "add", "task", "staged", "--note", "n", "--stage", "S-1")
+        lrun(repo, "add", "task", "imp", "--imported", "--source", "A:1")
+        g: str = L.G_NOSTAGE
+        assert g.endswith(" (set ID --stage S-n)"), g  # the heading names the fix
+        assert group(doctor(repo)[1], g) == ["T-2 (S-1) inside"]
+        assert group(doctor(repo, "--stage", "S-2")[1], g) == ["T-2 (S-2) inside"]
+        late: str = L.G_LATE
+        assert "(set ID --stage S-n;" in late, late
+        assert group(doctor(repo)[1], late) == []
+        lrun(repo, "set", "T-2", "--stage", "S-1")
+        lrun(repo, "close", "T-2", "--note", "ok")
+        lrun(repo, "close", "T-3", "--note", "ok")
+        for k in (1, 2):
+            lrun(repo, "add", "decision", f"ok{k}", "--owner", "user",
+                 "--link", f"S-{k}", "--stage", f"S-{k}")
+            lrun(repo, "stage-close", f"S-{k}", "--sign-off", f"D-{k}")
+        lrun(repo, "add", "debt", "found late")  # no stage open: no stage
+        lrun(repo, "add", "stage", "03-paper-z")
+        lrun(repo, "add", "debt", "in S-3")  # the default stage again
+        out: str = doctor(repo)[1]
+        assert group(out, g) == [] and group(out, late) == [
+            "DB-1 (after S-2) found late"
+        ], out
+        assert group(doctor(repo, "--stage", "S-2")[1], late) == [
+            "DB-1 (after S-2) found late"
+        ]
+
+
+def test_doctor_running_over_24h() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "slow", "--note", "n")
+        lrun(repo, "add", "task", "fast", "--note", "n")
+        old: str = (datetime.now().astimezone() - timedelta(hours=30)).isoformat()
+        ev: dict[str, object] = L.make_event(
+            "lead", "set", "T-1", {"status": "running"}
+        )
+        ev["ts"] = old
+        with (repo / L.LEDGER_REL).open("a") as fh:
+            fh.write(json.dumps(ev) + "\n")
+        lrun(repo, "start", "T-2")
+        out: str = doctor(repo)[1]
+        assert group(out, L.G_RUNNING) == ["T-1 (lead, 1d) slow"], out
+
+
+def test_doctor_imported_missing_refs_counted() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: Path = write_rows(root, [
+            {"type": "task", "title": f"i{k}", "source": f"A:{k}",
+             "ref": [f"gone{k}.md", "https://x.org"]}
+            for k in range(3)
+        ])  # fmt: skip
+        lrun(repo, "import", str(rows))
+        code, out = doctor(repo)
+        assert code == 0, out
+        assert group(out, L.G_IMPORTED) == [
+            "3 refs of 3 imported entries missing, e.g. T-1 gone0.md"
+        ], out
+
+
+def test_doctor_stamps_behind() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        kit: str | None = L._line1_stamp(L.TEMPLATE_DIR / "AGENTS.md")
+        kpaper: str | None = L._line1_stamp(L.TEMPLATE_DIR / "kinds/paper.md")
+        (repo / "AGENTS.md").write_text("<!-- research-kit: 2000-01-01a -->\n")
+        (repo / "pm/kinds/paper.md").write_text(
+            "<!-- research-kit-kind paper: 2000-01-01a -->\n"
+        )
+        (repo / "pm/kinds/software.md").write_text(
+            "<!-- research-kit-kind software: 9999-01-01a -->\n"  # ahead: fine
+        )
+        (repo / "pm/kinds/own.md").write_text(
+            "<!-- research-kit-kind own: 2000-01-01a -->\n"  # no template: skipped
+        )
+        out: str = doctor(repo)[1]
+        assert group(out, "rule file behind the kit (run /rk-sync)") == [
+            f"AGENTS.md 2000-01-01a, kit {kit}",
+            f"pm/kinds/paper.md 2000-01-01a, kit {kpaper}",
+        ], out
+
+
+def test_doctor_stage_decisions_for_sign_off() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        lrun(repo, "add", "decision", "scope cut", "--owner", "lead",
+             "--link", "D-1", "--link", "T-1")
+        lrun(repo, "add", "decision", "metric", "--owner", "sr1")
+        g: str = "decisions of the stage not owned by user (for the sign-off)"
+        out: str = doctor(repo, "--stage", "S-1")[1]
+        assert group(out, g) == [
+            "D-2 (lead; links D-1) scope cut", "D-3 (sr1) metric"
+        ], out
+        assert group(doctor(repo)[1], g) == []  # stage view only
+
+
+def test_doctor_group_cap() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / "r.md").write_text("x")
+        for k in range(23):
+            lrun(repo, "add", "task", f"t{k}", "--note", "n", "--ref", "r.md")
+        (repo / "r.md").rename(Path(d) / "moved.md")
+        code, out = doctor(repo)
+        lines: list[str] = group(out, "missing ref")
+        assert code == 1 and len(lines) == 21, out
+        assert lines[-1] == "+3 more (all: --limit 0)", out
+        assert out.splitlines()[1] == "HARD missing ref (23)", out
+        code, out = doctor(repo, "--limit", "0")
+        assert code == 1 and len(group(out, "missing ref")) == 23, out
+        assert len(group(doctor(repo, "--limit", "5")[1], "missing ref")) == 6
+        assert doctor(repo, "--limit", "-1")[0] == 1
+
+
+def test_stage_close_runs_stage_checks() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        (repo / "r.md").write_text("x")
+        lrun(repo, "close", "T-1", "--note", "ok", "--ref", "r.md")
+        lrun(repo, "add", "decision", "cut", "--owner", "lead")
+        (repo / "r.md").rename(Path(d) / "moved.md")
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        assert code == 1 and group(out, "missing ref") == ["T-1 r.md"], out
+        assert "stage-close S-1 refused: 1 HARD finding(s) above" in out, out
+        assert "--ref-drop" in out and len(jl(repo)) == n, out
+        lrun(repo, "set", "T-1", "--ref-drop", "r.md")
+        folder: Path = repo / "pm/stages/01-paper-x"
+        folder.rename(Path(d) / "moved")
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        assert code == 1 and "missing stage folder" in out, out
+        assert len(jl(repo)) == n + 1, out
+        (Path(d) / "moved").rename(folder)
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        assert code == 0 and out.endswith("closed S-1: sign-off D-1\n"), out
+        assert "SOFT decisions of the stage not owned by user" in out, out
+        assert "D-2 (lead) cut" in out, out
+
+
+def test_doctor_start() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        kit: str = f"kit {L.kit_version()}"
+        bare: Path = root / "bare"  # no ledger anywhere above: kit line only
+        bare.mkdir()
+        cwd: Path = Path.cwd()
+        buf: io.StringIO = io.StringIO()
+        try:
+            os.chdir(bare)
+            with contextlib.redirect_stdout(buf), env(PATH=str(root / "nobin")):
+                code: int = L.main(["doctor", "--start"])
+        finally:
+            os.chdir(cwd)
+        assert code == 0 and buf.getvalue() == f"{kit}\n", buf.getvalue()
+        repo: Path = new_repo(root)
+        code, out = lrun(repo, "doctor", "--start")
+        assert code == 0 and out == f"{kit}\n", out
+        (repo / "AGENTS.md").write_text("<!-- research-kit: 2000-01-01a -->\n")
+        for k in ("paper", "software"):
+            (repo / f"pm/kinds/{k}.md").write_text(
+                f"<!-- research-kit-kind {k}: 2000-01-01a -->\n"
+            )
+        (repo / L.LEDGER_REL).write_text("{torn\n")  # no fold: still fine
+        code, out = lrun(repo, "doctor", "--start")
+        a_kit: str | None = L._line1_stamp(L.TEMPLATE_DIR / "AGENTS.md")
+        p_kit: str | None = L._line1_stamp(L.TEMPLATE_DIR / "kinds/paper.md")
+        assert code == 0 and out.splitlines() == [
+            kit,
+            f"AGENTS.md 2000-01-01a, kit {a_kit}: run /rk-sync",
+            f"pm/kinds/paper.md 2000-01-01a, kit {p_kit}: run /rk-sync",
+        ], out
+
+
+# ---- reref, ref fixes in closed stages, compatibility (plan G1, G6, T5, T6) --
+
+
+def reref_repo(root: Path) -> Path:
+    """Refs into pm/waste/team/03b/ on an imported entry, a done task of a done
+    stage, an open task of that done stage, and one ref with OLD in the middle."""
+    repo: Path = new_repo(root)
+    old: Path = repo / "pm/waste/team/03b"
+    old.mkdir(parents=True)
+    for name in ("a.md", "b.md", "c.md"):
+        (old / name).write_text(name)
+    (repo / "keep/pm/waste/team/03b").mkdir(parents=True)
+    (repo / "keep/pm/waste/team/03b/a.md").write_text("x")
+    lrun(repo, "add", "task", "imp", "--imported", "--source", "A:1",
+         "--ref", "pm/waste/team/03b/a.md", "--status", "done")
+    lrun(repo, "add", "stage", "03b-paper-scan")
+    lrun(repo, "add", "task", "done one", "--note", "n",
+         "--ref", "pm/waste/team/03b/b.md", "--ref", "keep/pm/waste/team/03b/a.md")
+    lrun(repo, "add", "debt", "open one", "--ref", "pm/waste/team/03b/c.md")
+    lrun(repo, "close", "T-2", "--note", "ok")
+    lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+    code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+    assert code == 0, out  # DB-1 stays open in the done stage
+    return repo
+
+
+def test_reref() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = reref_repo(Path(d))
+        new: str = "pm/stages/03b-paper-scan/notes/team/"
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "reref", "pm/waste/team/03b/", new)
+        assert code == 1 and "reref refused, nothing written: 3 new path" in out, out
+        assert f"T-1 {new}a.md" in out and len(jl(repo)) == n, out
+        (repo / new).mkdir(parents=True)
+        for name in ("a.md", "b.md", "c.md"):
+            (repo / "pm/waste/team/03b" / name).rename(repo / new / name)
+        code, out = lrun(repo, "reref", "pm/waste/team/03b/", new, "--dry-run")
+        assert code == 0 and out.endswith(
+            "would change 3 refs of 3 entries (dry run, nothing written)\n"
+        ), out
+        assert len(jl(repo)) == n
+        code, out = lrun(repo, "reref", "pm/waste/team/03b/", new)
+        assert code == 0 and out.splitlines() == [
+            f"T-1 pm/waste/team/03b/a.md -> {new}a.md",
+            f"T-2 pm/waste/team/03b/b.md -> {new}b.md",
+            f"DB-1 pm/waste/team/03b/c.md -> {new}c.md",
+            "changed 3 refs of 3 entries",
+        ], out
+        evs: list[dict[str, Any]] = jl(repo)[n:]
+        assert [(e["ev"], e["id"], list(e["f"])) for e in evs] == [
+            ("set", "T-1", ["refs"]),
+            ("set", "T-2", ["refs"]),
+            ("set", "DB-1", ["refs"]),
+        ], evs
+        st: dict[str, Any] = L.load(repo)
+        assert st["T-1"].refs == [f"{new}a.md"] and st["T-1"].status == "done"
+        assert st["T-2"].refs == [f"{new}b.md", "keep/pm/waste/team/03b/a.md"]
+        assert st["DB-1"].refs == [f"{new}c.md"] and st["DB-1"].status == "open"
+        assert st["DB-1"].stage == "S-1"
+        assert st["S-1"].status == "done"
+        n = len(jl(repo))
+        code, out = lrun(repo, "reref", "pm/waste/team/03b/", new)
+        assert code == 0 and out == (
+            "no ref starts with 'pm/waste/team/03b/'; nothing written\n"
+        ), out
+        assert len(jl(repo)) == n
+        assert lrun(repo, "reref", "", new)[0] == 1
+
+
+def test_ref_fix_on_imported_and_done_stage() -> None:
+    """Plan G6: --ref-drop X --ref Y in one call on an imported entry and on an
+    open entry of a done stage."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for name in ("x.md", "y.md"):
+            (repo / name).write_text(name)
+        lrun(repo, "add", "task", "imp", "--imported", "--source", "A:1",
+             "--ref", "gone.md")
+        lrun(repo, "add", "stage", "01-paper-x")
+        lrun(repo, "add", "debt", "left open", "--ref", "x.md")
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
+        st: dict[str, Any] = L.load(repo)
+        assert st["DB-1"].status == "open" and st["DB-1"].stage == "S-1"
+        assert st["S-1"].status == "done"
+        for eid, old in (("T-1", "gone.md"), ("DB-1", "x.md")):
+            code, out = lrun(repo, "set", eid, "--ref-drop", old, "--ref", "y.md")
+            assert code == 0 and out == f"updated {eid}: refs\n", (eid, out)
+            assert L.load(repo)[eid].refs == ["y.md"], eid
+
+
+# A ledger as the previous released tool (0.1.8, commit 05bf026) wrote it: no
+# kit / sid / rules keys. Add one such fixture per release (plan T6).
+COMPAT_0_1_8: list[dict[str, object]] = [
+    {"ts": "2026-11-13T12:00:00+01:00", "who": "lead", "ev": "add", "id": "S-1",
+     "f": {"type": "stage", "title": "01-paper-old", "status": "done",
+           "owner": "lead", "stage": "", "note": "", "links": [], "refs": [],
+           "imported": True, "source": "TASKS.md:1"}},
+    {"ts": "2026-11-13T12:00:01+01:00", "who": "lead", "ev": "add", "id": "H-1",
+     "f": {"type": "handoff", "title": "moved handoff", "status": "open",
+           "owner": "lead", "stage": "", "note": "",
+           "links": [], "refs": ["pm/handoffs/open/gone.md"], "imported": True,
+           "source": "handoffs.jsonl:1"}},
+    {"ts": "2026-11-13T12:10:00+01:00", "who": "lead", "ev": "add", "id": "T-1",
+     "f": {"type": "task", "title": "migration", "status": "open", "owner": "lead",
+           "stage": "", "note": "", "links": [],
+           "refs": ["pm/waste/team/run1/sr1-r1.md"]}},
+    {"ts": "2026-11-13T14:00:00+01:00", "who": "lead", "ev": "add", "id": "S-2",
+     "f": {"type": "stage", "title": "02-paper-new", "status": "open",
+           "owner": "lead", "stage": "", "note": "", "links": [], "refs": []}},
+    {"ts": "2026-11-13T14:01:00+01:00", "who": "lead", "ev": "add", "id": "T-2",
+     "f": {"type": "task", "title": "scan", "status": "open", "owner": "sr1",
+           "stage": "S-2", "note": "", "links": [], "refs": []}},
+    {"ts": "2026-11-13T14:02:00+01:00", "who": "hook", "ev": "set", "id": "T-2",
+     "f": {"status": "running"}},
+    {"ts": "2026-11-13T15:00:00+01:00", "who": "lead", "ev": "set", "id": "T-2",
+     "f": {"status": "done", "note": "ok", "refs": ["pm/waste/team/02/sr1-r1.md"]}},
+    {"ts": "2026-11-13T16:00:00+01:00", "who": "lead", "ev": "add", "id": "D-1",
+     "f": {"type": "decision", "title": "sign-off", "status": "done",
+           "owner": "user", "stage": "S-2", "note": "", "links": ["S-2"],
+           "refs": []}},
+    {"ts": "2026-11-13T16:01:00+01:00", "who": "lead", "ev": "set", "id": "S-2",
+     "f": {"status": "done", "note": "closed; sign-off D-1",
+           "links": ["D-1"]}},
+    {"ts": "2026-11-13T17:00:00+01:00", "who": "lead", "ev": "add", "id": "T-3",
+     "f": {"type": "task", "title": "chat archive", "status": "done",
+           "owner": "lead", "stage": "", "note": "", "links": [], "refs": []}},
+]  # fmt: skip
+
+
+def test_compat_emptied_waste_is_soft() -> None:
+    """crit6 B2: refs an older kit wrote into pm/waste/team/, after the user
+    emptied pm/waste/: SOFT, own group; stage-close is not refused. A missing
+    ref elsewhere stays HARD."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        open_stage: list[dict[str, object]] = [  # S-2 still open, T-2 closed in it
+            e for e in COMPAT_0_1_8
+            if not (e["id"] == "S-2" and e["ev"] == "set") and e["id"] != "T-3"
+        ]
+        (repo / L.LEDGER_REL).write_text(
+            "".join(json.dumps(e) + "\n" for e in open_stage)
+        )
+        (repo / "pm/stages/02-paper-new/notes").mkdir(parents=True)
+        code, out = doctor(repo)  # no waste folder at all: emptied by the user
+        assert code == 0 and "HARD" not in out, out
+        assert group(out, L.G_WASTE_GONE) == [
+            "T-1 pm/waste/team/run1/sr1-r1.md", "T-2 pm/waste/team/02/sr1-r1.md"
+        ], out
+        code, out = lrun(repo, "stage-close", "S-2", "--sign-off", "D-1")
+        assert code == 0 and out.endswith("closed S-2: sign-off D-1\n"), out
+        assert "SOFT ref into the waste folder, file gone" in out, out
+        (repo / "x.md").write_text("x")
+        lrun(repo, "add", "task", "new", "--note", "n", "--ref", "x.md")
+        (repo / "x.md").rename(Path(d) / "moved.md")
+        code, out = doctor(repo)
+        assert code == 1 and group(out, "missing ref") == ["T-3 x.md"], out
+        for ref in ("./pm/waste/team/02/sr1-r1.md", "pm/waste/../waste/team/x.md"):
+            assert L._waste(ref), ref  # compared after normpath
+
+
+def test_ref_forms() -> None:
+    """crit6 m2, m4, m10: empty and ../ refs refused, DOI:/arXiv: pass, an old
+    bad ref can still be dropped, long ref lines are clipped."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "t", "--note", "n")
+        for bad in ("", "../x.md", "pm/../../x.md"):
+            code, out = lrun(repo, "set", "T-1", "--ref", bad)
+            assert code == 1 and ("empty" in out or "outside the repo" in out), out
+        for ok in ("DOI:10.1/X", "arXiv:2401.00001", "doi:10.2/y"):
+            assert lrun(repo, "set", "T-1", "--ref", ok)[0] == 0, ok
+        with (repo / L.LEDGER_REL).open("a") as fh:  # an old tool wrote ../
+            ev: dict[str, object] = L.make_event(
+                "lead", "set", "T-1", {"refs": ["../old.md", "doi:10.2/y"]}
+            )
+            fh.write(json.dumps(ev) + "\n")
+        code, out = lrun(repo, "set", "T-1", "--ref-drop", "../old.md")
+        assert code == 0 and L.load(repo)["T-1"].refs == ["doi:10.2/y"], out
+        long: str = "a" * 300 + ".md"
+        with (repo / L.LEDGER_REL).open("a") as fh:
+            fh.write(json.dumps(L.make_event("lead", "set", "T-1", {"refs": [long]})))
+            fh.write("\n")
+        line: str = group(doctor(repo)[1], "missing ref")[0]
+        assert len(line) == L.TITLE_MAX and line.endswith("..."), line
+
+
+def test_reref_whole_path_components() -> None:
+    """crit6 m3: OLD matches whole path components after normpath; NEW inside
+    OLD is refused."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for rel in ("old/a.md", "old2/a.md", "new/a.md", "new/H.md", "H.md.bak"):
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text("x")
+        lrun(repo, "add", "task", "t", "--note", "n", "--ref", "./old/a.md",
+             "--ref", "old2/a.md", "--ref", "H.md.bak")
+        with (repo / L.LEDGER_REL).open("a") as fh:  # a ref to a moved file
+            ev: dict[str, object] = L.make_event(
+                "lead", "set", "T-1", {"refs": ["./old/a.md", "old2/a.md",
+                                                "H.md.bak", "H.md"]}
+            )
+            fh.write(json.dumps(ev) + "\n")
+        code, out = lrun(repo, "reref", "old", "new/")
+        assert code == 0 and out.splitlines()[0] == "T-1 ./old/a.md -> new/a.md", out
+        assert lrun(repo, "reref", "H.md", "new/H.md")[0] == 0
+        assert L.load(repo)["T-1"].refs == [
+            "new/a.md", "old2/a.md", "H.md.bak", "new/H.md"
+        ], L.load(repo)["T-1"].refs
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "reref", "old2", "old2/sub")
+        assert code == 1 and "inside OLD" in out and len(jl(repo)) == n, out
+
+
+def test_compat_previous_ledger_doctor_no_hard() -> None:
+    """Plan T6: a ledger of the previous release, with its folders, gives 0 hard."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / L.LEDGER_REL).write_text(
+            "".join(json.dumps(e) + "\n" for e in COMPAT_0_1_8)
+        )
+        for rel in ("pm/waste/team/run1/sr1-r1.md", "pm/waste/team/02/sr1-r1.md",
+                    "pm/stages/02-paper-new/notes/x.md"):
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text("x")
+        (repo / ".gitignore").write_text("pm/waste/\n")
+        commit_all(repo)
+        code, out = doctor(repo)
+        assert code == 0 and out.endswith(" soft\n") and "HARD" not in out, out
+        assert "doctor: 0 hard," in out, out
+        code, out = doctor(repo, "--stage", "S-2")
+        assert code == 0 and "HARD" not in out, out
+
+
+def main() -> int:
+    tests: list[tuple[str, Callable[[], None]]] = [
+        (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
+    ]
+    failed: list[str] = []
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"PASS {name}")
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:
+            failed.append(name)
+            print(f"FAIL {name}: {type(e).__name__}: {e}")
+            if not isinstance(e, AssertionError):
+                traceback.print_exc(limit=3, file=sys.stdout)
+    if failed:
+        print(f"{len(failed)} of {len(tests)} failed: {', '.join(failed)}")
+        return 1
+    print("all ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
