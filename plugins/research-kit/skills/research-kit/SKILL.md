@@ -24,16 +24,36 @@ title is its folder name and is never renamed; every ID argument also takes a
 label or a stage code (`03b`); receipts print the real ID and the entry's stage
 (or `(no stage)`); `set --stage` with the stage the entry already has writes
 nothing (`unchanged`); an `add` that links a closed stage gets no stage, and its
-receipt says so and names the `set <id> --stage S-n` that fixes it (not for an
-open entry: a closed stage takes none); a `TASK:` line in a
+receipt says `(no stage: S-n is closed)` (an open entry gets the plain
+`(no stage)`). Only open tasks block a stage close, so for every other type
+(debt, deferred, fetch, handoff, declared types) `stage` means "raised in": an
+open one may be put into a closed stage (`add --stage`, `set --stage`, import,
+reopen, start), which backfills imported entries; an open or running task is
+refused (`re-stage it first`). Why: a closed stage's record is frozen and shows
+what was known at close; such a `set` does not rewrite it, `rk list --stage S-n
+--all` shows the entry. A `TASK:` line in a
 brief names its tasks by id or by label, listed first (a label after other words
 does not count); titles are one line, 160 characters at most. `add task` without
 `--note` is refused (imports exempt); `add stage "<NN-kind-topic>"` creates the
 stage folder and records it as ref. Every `--ref` (add, set, close, drop,
-reopen, supersede, stage-close) must name an existing file, relative to the repo
+shelve, reopen, supersede, stage-close) must name an existing file, relative to the repo
 root (a `://` URL, `doi:` or `arXiv:` passes; a path outside the repo is refused;
 imports exempt; checked against the main checkout, so in a worktree merge first):
 write the report first.
+`shelve ID --note "<why>" [--ref P] [--link ID]` moves an open or running entry
+(any type but decision and stage) to `shelved`: known, not planned now (deferred
+= parked, waits on something). A shelved entry leaves every open count and view:
+no `rk list` row unless `--all`, no stage-close block, its own `## Shelved`
+section in STATUS.md. Out of shelved: `reopen` (open; the closed-stage rule
+applies) or `drop`; `close`, `start` and a second `shelve` are refused. `add
+--status shelved` only with `--imported`. Why: the reason is required, so
+"not now" is a decision with its why, not a silent open item.
+`close`, `drop`, `shelve` and `reopen` also store their `--note` as the field
+`reason` (why the entry has its current status; the next one replaces it; the
+note still appends as before); `show` prints `reason: ...`, the stage record
+shows it beside dropped and shelved entries. Old entries have none and print none;
+a viewer may fall back to the last line of the note for entries written before the
+field existed.
 `set <id> --ref-drop <path>` (repeatable) removes a wrong ref. `show` takes
 several ids and prints, under each history line, the kit version, session id and
 rule stamps the tool wrote. `doctor [--stage S] [--limit N]` (N lines per group, default 20, 0 = all) is read-only: HARD findings
@@ -41,7 +61,8 @@ rule stamps the tool wrote. `doctor [--stage S] [--limit N]` (N lines per group,
 append-only against HEAD) exit 1; SOFT ones (ref in an ignored or waste folder, waste ref whose file is gone,
 done stage not in HEAD, entry without a stage, task running over 24 h, imported
 entries with missing refs, imported entries titled with a status word (OPEN, DONE,
-TODO), done entries titled `open ...`, ignored or outside-the-repo refs a clone would
+TODO; dropped or superseded ones are skipped), done entries titled `open:` or
+`OPEN ...`, ignored or outside-the-repo refs a clone would
 lack, stage folder absent in a clone, rule file behind the kit, and with `--stage` the
 decisions not owned by the user) are listed; no git repo: git checks are skipped.
 `reref OLD NEW [--dry-run]` replaces a leading path prefix in every ref that
@@ -49,8 +70,11 @@ starts with it, all or nothing (refuses and writes nothing if a new path does
 not exist: move the files first). `stage-close` runs the stage checks and refuses on HARD; once closed it writes
 `pm/stages/<stage folder>/LEDGER.md` (the stage's entries and those touched in its
 window, decisions by owner, what stays open, the `kit`, `sid` and rule stamps seen):
-generated, never hand-edited, written by nothing else. Why: the stage's record on
-one page, read without the ledger.
+generated, never hand-edited, written by nothing else (an existing file without
+the generated first line is not overwritten). If the write fails after the close
+line, or the file is missing, `stage-close S-n` on the done stage writes the
+record only, no ledger line. Why: the stage's record on one page, read without
+the ledger.
 `doctor --start` feeds the SessionStart block (`kit <version>`, a line per stale
 rule file: run `/rk-sync` between stages, not inside one); the block also prints
 the line `rk() { python3 -I "<path>/rk.py" "$@"; }` and a notice when `jq` is
@@ -163,8 +187,13 @@ refused (exit 1, one `already imported as ID` line per row): put only the new
 rows in their own file rather than importing twice (a duplicate earlier in the
 same batch is refused too). Look an imported row up afterwards
 with `rk.py search --source S` or `--legacy-id L` (exact match on the stored
-value). Later notes on an entry append (`set|close|drop|reopen --note`);
+value). Later notes on an entry append (`set|close|drop|shelve|reopen --note`);
 `set --note-replace TEXT` replaces.
+After an import, entries from repo-wide lists (debt, deferred, fetch) get their
+origin stage with `rk.py set ID --stage S-n` when it can be traced (the source
+line, the git blame date, the stage dates); `stage` of such an entry means
+"raised in" and may point at a closed stage while the entry is open. Why: only
+open tasks block a stage close, and a debt keeps the stage it was raised in.
 `rk.py import --help` has the full key list and example rows.
 
 ## close (user says "close stage", or `/rk-close`)
