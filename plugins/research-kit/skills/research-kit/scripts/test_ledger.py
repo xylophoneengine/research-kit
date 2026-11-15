@@ -516,6 +516,46 @@ def test_non_task_open_entry_into_closed_stage() -> None:  # 0.2.2 R1-R5
         assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 1  # done
 
 
+def test_closed_stage_declared_type_and_import_rows() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        (repo / "pm/kinds/k.md").write_text("<!-- rk:type sample SM -->\n")
+        lrun(repo, "add", "stage", "01-paper-x")  # S-1
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
+        lrun(repo, "add", "stage", "02-paper-y")  # S-2
+        # a declared type is a non-task: open entries go into the done stage
+        code, out = lrun(repo, "add", "sample", "a", "--stage", "S-1")
+        assert code == 0 and out == "logged SM-1: a (stage S-1)\n", out
+        lrun(repo, "add", "sample", "b")  # SM-2, default stage S-2
+        code, out = lrun(repo, "set", "SM-2", "--stage", "S-1")
+        assert code == 0 and out == "updated SM-2: stage (stage S-1)\n", out
+        assert lrun(repo, "start", "SM-1")[0] == 0
+        assert lrun(repo, "drop", "SM-2", "--note", "x")[0] == 0
+        code, out = lrun(repo, "reopen", "SM-2", "--note", "back")  # from dropped
+        assert code == 0 and out == "reopened SM-2: back (stage S-1)\n", out
+        # import rows: a running non-task passes, an open or running task does not
+        rows: Path = write_rows(root, [
+            {"type": "debt", "title": "d", "source": "A:1", "stage": "S-1",
+             "status": "running"},
+            {"type": "sample", "title": "s", "source": "A:2", "stage": "S-1"},
+            {"type": "task", "title": "t", "source": "A:3", "stage": "S-1",
+             "status": "running"},
+            {"type": "task", "title": "u", "source": "A:4", "stage": "S-1"},
+        ])
+        code, out = lrun(repo, "import", str(rows), "--dry-run")
+        out = out.replace(f"{root}/", "")  # the errors start with the file path
+        assert code == 1 and out == (
+            "rows.jsonl:3: S-1 is closed (done); a running task cannot go into it: "
+            "pass --stage with an open stage\n"
+            "rows.jsonl:4: S-1 is closed (done); an open task cannot go into it: "
+            "pass --stage with an open stage\n"
+        ), out
+        out = lrun(repo, "list", "--stage", "S-1", "--all")[1]
+        assert len(out.splitlines()) == 4, out  # head, D-1, SM-1, SM-2: no import
+
+
 def test_supersede() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
@@ -644,9 +684,10 @@ def test_status_declared_type_and_recent_decisions() -> None:
         lrun(repo, "add", "stage", "03-paper-x")
         for i in range(7):
             lrun(repo, "add", "decision", f"dec {i}", "--owner", "user")
-        lrun(repo, "add", "stage", "04-paper-y")
+        lrun(repo, "add", "stage", "04-software-y")  # another kind: both open
         lrun(
-            repo, "add", "decision", "last", "--owner", "user", "--stage", "04-paper-y"
+            repo, "add", "decision", "last", "--owner", "user", "--stage",
+            "04-software-y",
         )
         sec = sections((repo / L.STATUS_REL).read_text())
         rec: str = sec["## Recent decisions"]
@@ -834,7 +875,10 @@ def test_stage_close_refusals() -> None:
         assert code == 1 and "superseded" in out, out
         code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
         assert code == 0 and CLOSED_D1 in out, out
-        assert "SOFT entry without stage" in out and "D-2 (S-1) lead ok" in out, out
+        # D-2 was made while S-1 and S-2 were open: one hint names both (opened
+        # last first), at S-1's close as in 0.2.3, and the same line in doctor
+        assert "SOFT entry without stage" in out and "D-2 (S-2, S-1) lead ok" in out
+        assert "D-2 (S-2, S-1) lead ok" in doctor(repo, "--stage", "S-2")[1]
         s: Any = L.load(repo)["S-1"]
         assert s.status == "done" and "D-1" in s.links, s
         assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 1
@@ -1221,6 +1265,12 @@ def test_import_help_documents_rows() -> None:
         assert key in text, key
     assert "required: type, title, source" in text and "order given" in text, text
     assert "never @KEY" in text and "must come\nbefore" in text, text
+    flat: str = " ".join(text.split())  # closed stages: what the rows may do
+    assert (
+        "A done (closed) stage refuses only a task or stage row that is open or "
+        "running (such a row fails the whole batch)" in flat
+    ), flat
+    assert "every other row may name it (backfill)" in flat, flat
     with tempfile.TemporaryDirectory() as d:  # the example rows import as shown
         root: Path = Path(d)
         repo: Path = new_repo(root)
@@ -1919,8 +1969,9 @@ def test_doctor_heading_names_fix() -> None:
 
 
 def test_doctor_kit_ignored_places_not_flagged() -> None:
-    """Refs the kit prescribes into folders its own .gitignore ignores (stage
-    chat/ archive, light-mode pm/reviews/) are no finding; other ignored are."""
+    """A ref the kit prescribes into a folder its own .gitignore ignores (the
+    stage chat/ archive) is no finding; other ignored places are, pm/reviews/
+    of older repos among them (new team reviews go to a tracked folder)."""
     with tempfile.TemporaryDirectory() as d:
         repo: Path = staged_repo(Path(d))
         rels: tuple[str, ...] = (
@@ -1935,7 +1986,7 @@ def test_doctor_kit_ignored_places_not_flagged() -> None:
         )
         commit_all(repo)
         lrun(repo, "set", "T-1", *(x for rel in rels for x in ("--ref", rel)))
-        assert group(doctor(repo)[1], L.G_IGNORED) == [  # reviews: owner decides
+        assert group(doctor(repo)[1], L.G_IGNORED) == [  # reviews: a finding
             "T-1 pm/reviews/critic_x.md (ignored)", "T-1 pm/scratch/x.md (ignored)"
         ]
 
@@ -1956,6 +2007,349 @@ def test_doctor_done_stage_not_in_head() -> None:
         ], out
         commit_all(repo)
         assert group(doctor(repo)[1], L.G_UNCOMMITTED) == []
+
+
+def test_reopen_stage() -> None:  # a stage closed too early
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))  # S-1 01-paper-x, T-1, D-1
+        rec: Path = repo / "pm/stages/01-paper-x/LEDGER.md"
+        code, out = lrun(repo, "reopen", "S-1", "--note", "x")
+        assert code == 1 and "cannot reopen S-1: it is open" in out, out
+        lrun(repo, "close", "T-1", "--note", "ok")
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
+        first: str = rec.read_text()
+        lrun(repo, "add", "stage", "02-paper-y")  # S-2, same kind
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "reopen", "S-1", "--note", "x")
+        assert code == 1 and "cannot reopen S-1: S-2 (02-paper-y) is open" in out, out
+        assert "stage-close S-2 first" in out and len(jl(repo)) == n, out
+        lrun(repo, "add", "decision", "ok2", "--owner", "user", "--link", "S-2")
+        assert lrun(repo, "stage-close", "S-2", "--sign-off", "D-2")[0] == 0
+        lrun(repo, "add", "stage", "03-software-z")  # S-3, another kind: no block
+        commit_all(repo)
+        code, out = lrun(repo, "reopen", "S-1", "--note", "closed too early")
+        assert code == 0 and out == "reopened S-1: closed too early\n", out
+        ev: dict[str, Any] = jl(repo)[-1]
+        assert ev["who"] == "lead" and ev["f"]["reason"] == "closed too early", ev
+        assert L.load(repo)["S-1"].status == "open"
+        assert rec.read_text() == first  # left as it is until the next close
+        assert lrun(repo, "reopen", "T-1", "--note", "more")[0] == 0  # check passes
+        assert lrun(repo, "start", "T-1")[0] == 0
+        assert lrun(repo, "add", "task", "u", "--note", "n", "--stage", "S-1")[0] == 0
+        assert doctor(repo) == (0, "doctor: no findings\n")
+        assert doctor(repo, "--stage", "S-1") == (0, "doctor S-1: no findings\n")
+        lrun(repo, "close", "T-1", "--note", "ok")
+        lrun(repo, "close", "T-2", "--note", "ok")
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        assert code == 1 and "D-1 was logged before S-1 was reopened" in out, out
+        lrun(repo, "add", "decision", "ok3", "--owner", "user", "--link", "S-1",
+             "--stage", "S-1")  # D-3
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-3")
+        assert code == 0 and out == (
+            "closed S-1: sign-off D-3\nwrote pm/stages/01-paper-x/LEDGER.md\n"
+        ), out
+        text: str = rec.read_text()
+        assert text != first, text
+        assert text == L.render_stage_record(L.read_events(repo), "S-1")
+        assert "- T-2 task done (lead) u\n" in text and "- D-3 ok3" in text, text
+        st: Any = L.load(repo)["S-1"]
+        assert st.status == "done" and st.extra["reason"] == "closed; sign-off D-3"
+        assert st.links == ["D-1", "D-3"], st.links
+        commit_all(repo)
+        assert doctor(repo) == (0, "doctor: no findings\n")
+        assert doctor(repo, "--stage", "S-1") == (0, "doctor S-1: no findings\n")
+
+
+def reopened_repo(root: Path) -> Path:
+    """S-1 (01-paper-x) closed with D-1, DB-1 logged stage-less while it was
+    closed, S-1 reopened, a new sign-off D-2 logged, not yet closed again."""
+    repo: Path = staged_repo(root)
+    lrun(repo, "close", "T-1", "--note", "ok")
+    lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+    lrun(repo, "add", "debt", "gap")  # DB-1: no stage open, so none
+    lrun(repo, "reopen", "S-1", "--note", "closed too early")
+    lrun(repo, "add", "decision", "ok2", "--owner", "user", "--link", "S-1")
+    return repo
+
+
+def test_reopened_stage_record_write_failure() -> None:  # blind11 F1
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = reopened_repo(Path(d))
+        rec: Path = repo / "pm/stages/01-paper-x/LEDGER.md"
+        first: str = rec.read_text()
+        real: Callable[..., None] = os.replace
+
+        def deny(src: Any, dst: Any) -> None:
+            if str(dst).endswith("LEDGER.md"):
+                raise OSError(13, "denied")
+            real(src, dst)
+
+        L.os.replace = deny
+        try:
+            code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")
+        finally:
+            L.os.replace = real
+        assert code == 1 and "could not be written" in out, out
+        assert L.load(repo)["S-1"].status == "done" and rec.read_text() == first
+        code, out = lrun(repo, "stage-close", "S-1")  # the documented rerun
+        assert code == 0 and out.startswith("S-1 is already closed"), out
+        text: str = rec.read_text()
+        assert text == L.render_stage_record(L.read_events(repo), "S-1"), text
+        assert "Window: ledger lines 1 to 5 (" in text, text
+        assert f"), 7 to {len(jl(repo))} (" in text, text
+        code, out = lrun(repo, "stage-close", "S-1")  # current now: plain refusal
+        assert code == 1 and "S-1 is done, not open" in out, out
+
+
+def test_doctor_gap_of_reopened_stage() -> None:  # blind11 F2, crit8 m1
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = reopened_repo(Path(d))
+        late: list[str] = ["DB-1 (after S-1) gap"]
+        out: str = doctor(repo)[1]
+        assert group(out, L.G_LATE) == late and group(out, L.G_NOSTAGE) == [], out
+        lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")
+        out = doctor(repo)[1]
+        assert group(out, L.G_LATE) == late and group(out, L.G_NOSTAGE) == [], out
+        lrun(repo, "add", "debt", "after")  # DB-2, after the second close
+        out = doctor(repo)[1]
+        assert group(out, L.G_LATE) == ["DB-2 (after S-1) after", *late], out
+
+
+def test_doctor_reopened_imported_stage() -> None:  # blind14 F1, crit8-r12 m1
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "01-paper-old", "--imported", "--source",
+             "old.md:1", "--status", "done")  # line 1
+        (repo / "pm/stages/01-paper-old").mkdir(parents=True)
+        lrun(repo, "add", "stage", "02-software-x")  # line 2
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-2")
+        lrun(repo, "stage-close", "S-2", "--sign-off", "D-1")  # line 4
+        commit_all(repo)
+        assert doctor(repo) == (0, "doctor: no findings\n")  # S-1 still skipped
+        lrun(repo, "reopen", "S-1", "--note", "redo")  # line 5
+        lrun(repo, "add", "decision", "ok2", "--owner", "user", "--link", "S-1")
+        lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")  # line 7
+        lrun(repo, "add", "debt", "made after")  # DB-1, no stage open
+        out: str = doctor(repo)[1]
+        assert group(out, L.G_LATE) == ["DB-1 (after S-1) made after"], out
+        assert group(out, L.G_UNCOMMITTED) == [
+            "S-1 01-paper-old: 3 ledger lines and 1 folder files not in HEAD"
+        ], out
+
+
+def closed_s1_repo(root: Path) -> Path:
+    """S-1 (01-software-a) added and closed with D-1 (lines 1 to 3)."""
+    repo: Path = new_repo(root)
+    lrun(repo, "add", "stage", "01-software-a")
+    lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+    lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+    return repo
+
+
+def test_doctor_imported_open_stage_reopened() -> None:  # blind15 F1
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = closed_s1_repo(Path(d))
+        for i, title in ((1, "02-paper-x"), (2, "03-experiment-y")):  # open
+            lrun(repo, "add", "stage", title, "--imported", "--source", f"a:{i}")
+        lrun(repo, "add", "task", "loose", "--note", "n")  # T-1: two open, none
+        (repo / "pm/stages/02-paper-x").mkdir(parents=True)
+        for k in (2, 3):  # close S-2, reopen it, close it again
+            lrun(repo, "add", "decision", f"ok{k}", "--owner", "user", "--link",
+                 "S-2", "--stage", "S-2")
+            assert lrun(repo, "stage-close", "S-2", "--sign-off", f"D-{k}")[0] == 0
+            if k == 2:
+                lrun(repo, "reopen", "S-2", "--note", "again")
+        rec: str = (repo / "pm/stages/02-paper-x/LEDGER.md").read_text()
+        assert "- T-1 task open (lead) loose [no stage]" in rec, rec  # in span 0
+        out: str = doctor(repo)[1]
+        # made while S-2 and S-3 were open: both, S-3 (opened last) first
+        assert group(out, L.G_NOSTAGE) == ["T-1 (S-3, S-2) loose"], out
+        assert group(out, L.G_LATE) == [], out
+
+
+def test_doctor_import_line_is_no_close() -> None:  # exp6-r4 Lead's call 1
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for i, title in ((1, "01-paper-old"), (2, "02-software-old")):
+            lrun(repo, "add", "stage", title, "--imported", "--source", f"o:{i}",
+                 "--status", "done")
+        lrun(repo, "add", "task", "t1", "--note", "n")
+        lrun(repo, "add", "debt", "d1")
+        out: str = doctor(repo)[1]
+        assert group(out, L.G_LATE) == [] and group(out, L.G_NOSTAGE) == [], out
+        lrun(repo, "add", "stage", "03-paper-new")  # S-3, a real open and close
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-3")
+        lrun(repo, "stage-close", "S-3", "--sign-off", "D-1")
+        lrun(repo, "add", "stage", "04-paper-x", "--imported", "--source", "o:3",
+             "--status", "done")  # an import line ends no gap either
+        lrun(repo, "add", "debt", "d2")  # DB-2: late after S-3
+        out = doctor(repo)[1]
+        assert group(out, L.G_LATE) == ["DB-2 (after S-3) d2"], out
+
+
+def test_doctor_and_pre_check_name_one_stage() -> None:  # crit8-r14 B1
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = closed_s1_repo(Path(d))  # lines 1 to 3
+        lrun(repo, "add", "stage", "02-paper-x", "--imported", "--source", "a:1")
+        lrun(repo, "add", "stage", "03-experiment-y", "--imported", "--source",
+             "a:2")  # S-3: imported open before S-2's reopen, never closed
+        (repo / "pm/stages/02-paper-x").mkdir(parents=True)
+        lrun(repo, "add", "decision", "ok2", "--owner", "user", "--link", "S-2",
+             "--stage", "S-2")
+        lrun(repo, "stage-close", "S-2", "--sign-off", "D-2")
+        lrun(repo, "reopen", "S-2", "--note", "again")
+        lrun(repo, "add", "decision", "ok3", "--owner", "user", "--link", "S-2")
+        hint: str = "D-3 (S-2, S-3) ok3"  # both open: S-2 (reopened) opened last
+        assert group(doctor(repo)[1], L.G_NOSTAGE) == [hint]
+        assert group(doctor(repo, "--stage", "S-2")[1], L.G_NOSTAGE) == [hint]
+        assert group(doctor(repo, "--stage", "S-3")[1], L.G_NOSTAGE) == [hint]
+        code, out = lrun(repo, "stage-close", "S-2", "--sign-off", "D-3")
+        assert code == 0 and f"  {hint}\n" in out, out  # the pre-check: the same
+
+
+def test_doctor_hint_one_open_stage() -> None:  # exp6-r7: the 0.2.3 form
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "01-paper-x")
+        with (repo / L.LEDGER_REL).open("a") as fh:  # stage-less, S-1 alone open
+            fh.write(ev_line("T-1", "inside"))
+        assert group(doctor(repo)[1], L.G_NOSTAGE) == ["T-1 (S-1) inside"]
+
+
+def test_doctor_stage_late_pass_sees_all_stages() -> None:  # blind16 F1
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "01-paper-a")
+        lrun(repo, "add", "stage", "02-software-b")
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1",
+             "--stage", "S-1")
+        lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")  # S-2 still open
+        with (repo / L.LEDGER_REL).open("a") as fh:  # stage-less, after S-1 closed
+            fh.write(ev_line("DB-1", "while S-2", typ="debt"))
+        out: str = doctor(repo)[1]
+        assert group(out, L.G_NOSTAGE) == ["DB-1 (S-2) while S-2"], out
+        assert group(out, L.G_LATE) == [], out
+        out = doctor(repo, "--stage", "S-1")[1]  # was "DB-1 (after S-1)"
+        assert group(out, L.G_LATE) == [] and group(out, L.G_NOSTAGE) == [], out
+        out = doctor(repo, "--stage", "S-2")[1]
+        assert group(out, L.G_NOSTAGE) == ["DB-1 (S-2) while S-2"], out
+
+
+def test_doctor_imported_open_stage_closed_here() -> None:  # crit8-r13 m1
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = closed_s1_repo(Path(d))
+        lrun(repo, "add", "stage", "02-paper-x", "--imported", "--source", "a:1")
+        lrun(repo, "add", "decision", "ok2", "--owner", "user", "--link", "S-2")
+        assert lrun(repo, "stage-close", "S-2", "--sign-off", "D-2")[0] == 0
+        lrun(repo, "add", "debt", "late")  # DB-1, right after S-2 closed
+        out: str = doctor(repo)[1]
+        assert group(out, L.G_LATE) == ["DB-1 (after S-2) late"], out
+
+
+def test_record_of_reopened_stage() -> None:  # brief 025 fixes 1, 2
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = reopened_repo(Path(d))  # closed at 5, DB-1 at 6, reopened at 7
+        lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")  # line 9
+        lines: list[str] = (repo / "pm/stages/01-paper-x/LEDGER.md").read_text(
+        ).splitlines()
+        assert lines[1] == "<!-- rk:stage-record S-1 close 9 -->", lines
+        day: str = jl(repo)[6]["ts"][:10]
+        i: int = lines.index("## Reopened (1)")
+        assert lines[i + 1] == (
+            f"- line 7, {day}, lead, after the close at line 5: closed too early"
+        ), lines
+        ts: list[str] = [ev["ts"] for ev in jl(repo)]  # times per span (blind13 F2)
+        assert lines[i - 2] == (
+            f"Window: ledger lines 1 to 5 ({ts[0]} to {ts[4]}), "
+            f"7 to 9 ({ts[6]} to {ts[8]})."
+        ), lines
+        # fix 2: DB-1, written while S-1 was closed, is not claimed by the record
+        assert not [x for x in lines if "DB-1" in x], lines
+        assert "## Entries touched in the window, not of the stage (0)" in lines
+
+
+def test_record_of_reopened_stage_imported_closed() -> None:  # blind13 F1
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "01-software-old", "--imported", "--status",
+             "done", "--source", "old.md:1")
+        (repo / "pm/stages/01-software-old").mkdir(parents=True)
+        assert lrun(repo, "reopen", "S-1", "--note", "resume old")[0] == 0
+        lrun(repo, "add", "decision", "sign-off", "--owner", "user", "--link", "S-1")
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
+        rec: Path = repo / "pm/stages/01-software-old/LEDGER.md"
+        text: str = rec.read_text()
+        lines: list[str] = text.splitlines()
+        assert lines[1] == "<!-- rk:stage-record S-1 close 4 -->", lines
+        i: int = lines.index("## Reopened (1)")
+        assert lines[i + 1].startswith("- line 2, ") and lines[i + 1].endswith(
+            "after the import at line 1 (done): resume old"  # blind14 F3
+        ), lines
+        assert lines[i - 2].startswith("Window: ledger lines 1 to 1 ("), lines
+        code, out = lrun(repo, "stage-close", "S-1")  # current: plain refusal
+        assert code == 1 and "S-1 is done, not open" in out, out
+        assert rec.read_text() == text
+
+
+def test_add_stage_one_per_kind() -> None:  # brief 025 fix 3
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "01-paper-x")
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "add", "stage", "02-paper-y")
+        assert code == 1 and out == (
+            "error: cannot add stage 02-paper-y: S-1 (01-paper-x) is open, and at "
+            "most one paper stage may be open: stage-close S-1 first\n"
+        ), out
+        assert len(jl(repo)) == n and not (repo / "pm/stages/02-paper-y").exists()
+        assert lrun(repo, "add", "stage", "02-software-y")[0] == 0  # another kind
+        assert lrun(repo, "add", "stage", "03-paper-z", "--imported",
+                    "--source", "a:1")[0] == 0  # imported history: not checked
+
+
+def test_reopen_stage_without_folder() -> None:  # brief 025 fix 4
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "01-pilot", "--imported", "--source", "A.md:1")
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "reopen", "S-1", "--note", "x")
+        assert code == 1 and out == (
+            "error: cannot reopen S-1: no folder pm/stages/01-pilot/ (an imported "
+            "or folderless stage); restore it or add a new stage\n"
+        ), out
+        assert len(jl(repo)) == n and L.load(repo)["S-1"].status == "done"
+        (repo / "pm/stages/01-pilot").mkdir(parents=True)  # restored: reopens
+        assert lrun(repo, "reopen", "S-1", "--note", "x")[0] == 0
+
+
+def test_record_recognised_by_mark() -> None:  # brief 025 fix 5
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = reopened_repo(Path(d))
+        lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")
+        rec: Path = repo / "pm/stages/01-paper-x/LEDGER.md"
+        text: str = rec.read_text()
+        # a later kit may word the Window line otherwise: the mark still holds
+        other: str = text.replace("Window: ledger lines", "Window (lines)")
+        rec.write_text(other)
+        code, out = lrun(repo, "stage-close", "S-1")
+        assert code == 1 and "S-1 is done, not open" in out, out
+        assert rec.read_text() == other  # recognised: not rewritten
+        # a 0.2.3 record of the last close: no mark, Window from add to close
+        events: list[tuple[int, dict[str, object]]] = L.read_events(repo)
+        st: Any = L.fold(events)["S-1"]
+        old: str = "\n".join([
+            text.split("\n", 1)[0], "",
+            f"Window: ledger lines 1 to 9, {st.created} to {st.updated}.", "",
+        ])
+        rec.write_text(old)
+        code, out = lrun(repo, "stage-close", "S-1")
+        assert code == 1 and "S-1 is done, not open" in out, out
+        assert rec.read_text() == old  # recognised by the old match
+        rec.write_text(old.replace("1 to 9", "1 to 5"))  # of the first close
+        code, out = lrun(repo, "stage-close", "S-1")
+        assert code == 0 and rec.read_text() == text, out  # stale: rewritten
 
 
 def test_doctor_no_git() -> None:
@@ -1980,8 +2374,10 @@ def test_doctor_entries_without_stage() -> None:
         lrun(repo, "add", "task", "imp", "--imported", "--source", "A:1")
         g: str = L.G_NOSTAGE
         assert g.endswith(" (set ID --stage S-n)"), g  # the heading names the fix
-        assert group(doctor(repo)[1], g) == ["T-2 (S-1) inside"]
-        assert group(doctor(repo, "--stage", "S-2")[1], g) == ["T-2 (S-2) inside"]
+        both: list[str] = ["T-2 (S-2, S-1) inside"]  # two open: both, S-2 first
+        assert group(doctor(repo)[1], g) == both
+        assert group(doctor(repo, "--stage", "S-1")[1], g) == both
+        assert group(doctor(repo, "--stage", "S-2")[1], g) == both
         late: str = L.G_LATE
         assert "(set ID --stage S-n;" in late, late
         assert group(doctor(repo)[1], late) == []
@@ -2579,7 +2975,7 @@ def test_set_same_stage_is_unchanged() -> None:
         assert code == 0 and out == "updated T-1: note (stage S-1)\n", out
         ev: dict[str, Any] = jl(repo)[-1]
         assert ev["f"] == {"note": "n\nmore"}, ev  # the stage is not rewritten
-        lrun(repo, "add", "stage", "02-paper-y")
+        lrun(repo, "add", "stage", "02-software-y")  # another kind: both open
         out = lrun(repo, "set", "T-1", "--stage", "S-2")[1]
         assert out == "updated T-1: stage (stage S-2)\n", out
 
@@ -3041,6 +3437,29 @@ def test_stage_record_write_failure_and_regenerate() -> None:
         code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
         assert code == 1 and "S-1 is done, not open" in out, out  # as before
         assert len(jl(repo)) == n and (folder / "LEDGER.md").read_text() == text
+
+
+def test_stage_record_of_retitled_imported_stage() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / "pm/stages/01-pilot").mkdir(parents=True)
+        lrun(repo, "add", "stage", "01-pilot", "--imported", "--source", "A.md:1")
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
+        head: str = "# Ledger of stage S-1 01-pilot (generated)"  # the title at close
+        assert (repo / "pm/stages/01-pilot/LEDGER.md").read_text().startswith(head)
+        assert lrun(repo, "set", "S-1", "--title", "02-renamed")[0] == 0
+        (repo / "pm/stages/02-renamed").mkdir()
+        code, out = lrun(repo, "stage-close", "S-1")  # the new folder has no record
+        assert code == 0 and "wrote pm/stages/02-renamed/LEDGER.md" in out, out
+        new: Path = repo / "pm/stages/02-renamed/LEDGER.md"
+        assert new.read_text().startswith(head)  # as of the close, not the new title
+        code, out = lrun(repo, "stage-close", "S-1")  # now it has one: plain refusal
+        assert code == 1 and "S-1 is done, not open" in out, out
+        assert "not a generated record" not in out, out
+        new.write_text(head + "\nWindow: stale\n")  # a generated head, old window
+        assert lrun(repo, "stage-close", "S-1")[0] == 0  # F5: head as of the close
+        assert "stale" not in new.read_text()
 
 
 def test_stage_record_not_over_a_hand_made_file() -> None:

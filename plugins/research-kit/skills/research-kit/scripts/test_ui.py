@@ -3,14 +3,19 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
+import errno
 import hashlib
 import http.client
 import importlib.util
 import io
 import json
+import os
+import random
+import shutil
+import signal
 import socket
-import struct
 import subprocess
 import sys
 import tempfile
@@ -35,6 +40,11 @@ _spec.loader.exec_module(ui)
 
 REAL_DIST: Path = ui.DIST
 RK_PY: Path = Path(__file__).with_name("rk.py")
+
+# main() writes a state file: never into the real ~/.cache, whatever a test does.
+_STATE_ROOT: str = tempfile.mkdtemp(prefix="rk-ui-state-")
+atexit.register(shutil.rmtree, _STATE_ROOT, ignore_errors=True)
+ui.STATE_DIR = Path(_STATE_ROOT) / "ui"
 
 TWO: list[str] = [
     '{"ts":"2026-11-13T12:00:00+01:00","who":"lead","ev":"add","id":"T-1","f":'
@@ -121,9 +131,10 @@ def running(lines: list[str]) -> Iterator[tuple[Path, Path, str]]:
 
 
 def call_main(argv: list[str]) -> tuple[int, str]:
-    """ui.main(argv) with stderr captured."""
+    """ui.main(argv) with stderr captured. Under QuickServer: a main() that gets
+    as far as serving returns at once, so a broken test fails instead of hanging."""
     err: io.StringIO = io.StringIO()
-    with contextlib.redirect_stderr(err):
+    with contextlib.redirect_stderr(err), patched(ThreadingHTTPServer=quick_server()):
         rc: int = ui.main(argv)
     return rc, err.getvalue()
 
@@ -259,8 +270,8 @@ def test_missing_bundle_exit_1() -> None:
 
 def not_viewer_msg(port: int) -> str:
     return (
-        f"error: 127.0.0.1:{port} is taken by another program or another "
-        "repo's ledger viewer; pick another --port\n"
+        f"error: 127.0.0.1:{port} is taken, and what holds it was not confirmed "
+        "as this repo's ledger viewer; pick another --port\n"
     )
 
 
@@ -326,14 +337,721 @@ def test_port_taken_by_viewer_big_ledger() -> None:
         for i in range(1, 4001)
     ]
     server_err: io.StringIO = io.StringIO()  # the viewer must not log the cut-off
-    with contextlib.redirect_stderr(server_err), running(big) as (repo, dist, base):
-        assert len(req(base, "/api/ledger")[2]) > ui.PROBE_BYTES
-        port: int | None = urlsplit(base).port
-        ui.DIST = dist
-        rc, err = call_main(["--repo", str(repo), "--port", str(port), "--no-open"])
-        time.sleep(0.3)  # let the viewer's handler thread hit the closed socket
+    with tmpdir() as tmp, contextlib.redirect_stderr(server_err):
+        repo: Path = mk_repo(tmp, big)
+        dist: Path = mk_dist(tmp)
+        server, base = serve(repo, dist)
+        server.daemon_threads = False  # so server_close() joins the handler threads
+        try:
+            assert len(req(base, "/api/ledger")[2]) > ui.PROBE_BYTES
+            port: int | None = urlsplit(base).port
+            ui.DIST = dist
+            argv: list[str] = ["--repo", str(repo), "--port", str(port), "--no-open"]
+            rc, err = call_main(argv)
+        finally:
+            server.shutdown()
+            server.server_close()  # returns once every handler has finished
     assert rc == 1 and err == same_viewer_msg(port or 0), err
     assert server_err.getvalue() == "", server_err.getvalue()
+
+
+class QuickServer(ThreadingHTTPServer):
+    """Binds like the real one but serve_forever returns at once, so main()
+    prints its first line, closes the socket and returns 0."""
+
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        return
+
+
+@contextlib.contextmanager
+def patched(**values: Any) -> Iterator[None]:
+    """Set module values of ui for the block (start port, tries, deadline...)."""
+    old: dict[str, Any] = {k: getattr(ui, k) for k in values}
+    for k, v in values.items():
+        setattr(ui, k, v)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            setattr(ui, k, v)
+
+
+@contextlib.contextmanager
+def port_run(
+    n: int, listening: bool = True
+) -> Iterator[tuple[list[socket.socket], list[int]]]:
+    """n sockets on consecutive free 127.0.0.1 ports (listening, or only bound),
+    and the ports. A caller closes the socket of every port it wants free. The
+    run starts below the OS ephemeral ranges (macOS 49152+, Linux 32768+), so the
+    client sockets of a connect check cannot sit on a port the test means to bind."""
+    socks: list[socket.socket] = []
+    try:
+        for _ in range(200):
+            base: int = random.randrange(10000, 30000)
+            try:
+                for i in range(n):
+                    s: socket.socket = socket.socket()
+                    socks.append(s)
+                    s.bind(("127.0.0.1", base + i))
+            except (OSError, OverflowError):  # a port of the run is in use
+                for s in socks:
+                    s.close()
+                socks.clear()
+                continue
+            break
+        else:
+            raise AssertionError("no run of free ports found")
+        for s in socks:
+            if listening:
+                s.listen()
+        yield socks, [s.getsockname()[1] for s in socks]
+    finally:
+        for s in socks:
+            s.close()
+
+
+def serve_on(port: int, repo: Path, dist: Path) -> ThreadingHTTPServer:
+    """A viewer of `repo` on a chosen port (daemon thread); caller shuts it down."""
+    server: ThreadingHTTPServer = ThreadingHTTPServer(
+        ("127.0.0.1", port), ui.make_handler(repo, dist)
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def quick_server() -> type[ThreadingHTTPServer]:
+    """QuickServer, or the QuickServer subclass a test has patched in."""
+    cur: type[ThreadingHTTPServer] = ui.ThreadingHTTPServer
+    return cur if issubclass(cur, QuickServer) else QuickServer
+
+
+def call_main_io(argv: list[str], stdin: str = "") -> tuple[int, str, str]:
+    """ui.main(argv) with stdout and stderr captured, and `stdin` as its standard
+    input: rc, stdout, stderr. Under QuickServer, like call_main."""
+    out: io.StringIO = io.StringIO()
+    err: io.StringIO = io.StringIO()
+    old_stdin: Any = sys.stdin
+    sys.stdin = io.StringIO(stdin)
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with patched(ThreadingHTTPServer=quick_server()):
+                rc: int = ui.main(argv)
+    finally:
+        sys.stdin = old_stdin
+    return rc, out.getvalue(), err.getvalue()
+
+
+def test_default_port_walks_past_non_viewer() -> None:
+    with tmpdir() as tmp, port_run(2) as (socks, ports):
+        repo: Path = mk_repo(tmp, TWO)
+        ui.DIST = mk_dist(tmp)
+        socks[1].close()  # the second port is free, the first holds a non-viewer
+        with patched(
+            DEFAULT_PORT=ports[0],
+            PORT_TRIES=2,
+            PROBE_SECONDS=0.3,
+            ThreadingHTTPServer=QuickServer,
+        ):
+            rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
+    assert rc == 0 and err == "", (rc, err)
+    assert out == f"rk ui: {repo} at http://127.0.0.1:{ports[1]}/\n", out
+
+
+def test_default_port_held_by_viewer_of_same_repo() -> None:
+    with tmpdir() as tmp, port_run(2) as (socks, ports):
+        repo: Path = mk_repo(tmp, TWO)
+        dist: Path = mk_dist(tmp)
+        ui.DIST = dist
+        socks[0].close()
+        socks[1].close()  # free, but must not be used
+        viewer: ThreadingHTTPServer = serve_on(ports[0], repo, dist)
+        try:
+            with patched(DEFAULT_PORT=ports[0], PORT_TRIES=2):
+                rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
+        finally:
+            viewer.shutdown()
+            viewer.server_close()
+    assert rc == 1 and out == "", (rc, out)  # no second viewer, no walking
+    assert err == same_viewer_msg(ports[0]), repr(err)
+
+
+def test_default_port_walks_past_viewer_of_other_repo() -> None:
+    with tmpdir() as tmp, tmpdir() as tmp2, port_run(2) as (socks, ports):
+        other: Path = mk_repo(tmp2, TWO)
+        dist: Path = mk_dist(tmp)
+        ui.DIST = dist
+        socks[0].close()
+        socks[1].close()
+        viewer: ThreadingHTTPServer = serve_on(ports[0], mk_repo(tmp, TWO), dist)
+        try:
+            with patched(
+                DEFAULT_PORT=ports[0], PORT_TRIES=2, ThreadingHTTPServer=QuickServer
+            ):
+                rc, out, err = call_main_io(["--repo", str(other), "--no-open"])
+        finally:
+            viewer.shutdown()
+            viewer.server_close()
+    assert rc == 0 and err == "", (rc, err)
+    assert out == f"rk ui: {other} at http://127.0.0.1:{ports[1]}/\n", out
+
+
+def test_explicit_port_does_not_walk() -> None:
+    with tmpdir() as tmp, port_run(2) as (socks, ports):
+        repo: Path = mk_repo(tmp, TWO)
+        ui.DIST = mk_dist(tmp)
+        socks[1].close()  # free: an explicit port must not move to it
+        with patched(
+            DEFAULT_PORT=ports[0],
+            PORT_TRIES=2,
+            PROBE_SECONDS=0.3,
+            ThreadingHTTPServer=QuickServer,
+        ):
+            argv: list[str] = ["--repo", str(repo), "--port", str(ports[0])]
+            rc, out, err = call_main_io(argv + ["--no-open"])
+    assert rc == 1 and out == "", (rc, out)
+    assert err == not_viewer_msg(ports[0]), repr(err)
+
+
+def test_all_default_ports_taken() -> None:
+    with tmpdir() as tmp, port_run(3) as (_socks, ports):
+        repo: Path = mk_repo(tmp, TWO)
+        ui.DIST = mk_dist(tmp)
+        with patched(
+            DEFAULT_PORT=ports[0],
+            PORT_TRIES=3,
+            PROBE_SECONDS=0.3,
+            ThreadingHTTPServer=QuickServer,
+        ):
+            rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
+    assert rc == 1 and out == "", (rc, out)
+    assert err == (
+        f"error: 127.0.0.1:{ports[0]} to {ports[2]} are all taken; pick a --port\n"
+    ), repr(err)
+
+
+def test_walk_sees_viewer_above_free_port() -> None:
+    """A viewer of this repo on a higher port of the range is found even though
+    the first port is free; with two, the lowest is named; nothing is served."""
+    with tmpdir() as tmp, port_run(3) as (socks, ports):
+        repo: Path = mk_repo(tmp, TWO)
+        dist: Path = mk_dist(tmp)
+        ui.DIST = dist
+        for s in socks:
+            s.close()
+        viewers: list[ThreadingHTTPServer] = [
+            serve_on(ports[1], repo, dist),
+            serve_on(ports[2], repo, dist),
+        ]
+        try:
+            with patched(DEFAULT_PORT=ports[0], PORT_TRIES=3):
+                rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
+        finally:
+            for v in viewers:
+                v.shutdown()
+                v.server_close()
+    assert rc == 1 and out == "", (rc, out)  # ports[0] was free, not served
+    assert err == same_viewer_msg(ports[1]), repr(err)
+
+
+def test_walk_probes_taken_ports_in_parallel() -> None:
+    """Silent holders cost about one probe deadline together, not one each."""
+    holders: int = 6
+    deadline: float = 1.0
+    with tmpdir() as tmp, port_run(holders + 1) as (socks, ports):
+        repo: Path = mk_repo(tmp, TWO)
+        ui.DIST = mk_dist(tmp)
+        socks[holders].close()  # the last port is free
+        with patched(
+            DEFAULT_PORT=ports[0], PORT_TRIES=holders + 1, PROBE_SECONDS=deadline
+        ):
+            t0: float = time.monotonic()
+            rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
+            elapsed: float = time.monotonic() - t0
+    assert rc == 0 and err == "", (rc, err)
+    assert out == f"rk ui: {repo} at http://127.0.0.1:{ports[holders]}/\n", out
+    # one after the other it would take holders * deadline = 6 s
+    assert elapsed < 3.0, elapsed
+
+
+def test_walk_moves_on_after_lost_bind_race() -> None:
+    """The lowest free port turns out taken at bind time (here: bound, not
+    listening, so the connect check sees nothing): the next one is served."""
+    with tmpdir() as tmp, port_run(2, listening=False) as (socks, ports):
+        repo: Path = mk_repo(tmp, TWO)
+        ui.DIST = mk_dist(tmp)
+        socks[1].close()
+        with patched(DEFAULT_PORT=ports[0], PORT_TRIES=2):
+            rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
+    assert rc == 0 and err == "", (rc, err)
+    assert out == f"rk ui: {repo} at http://127.0.0.1:{ports[1]}/\n", out
+
+
+def test_walk_taken_check_in_parallel() -> None:
+    """The connect check runs through the pool too: ports that are bound but
+    silent (a connect to them waits out its 0.5 s timeout on macOS) cost about
+    one timeout together, not one each (8 of them: 4 s one after the other)."""
+    holders: int = 8
+    with tmpdir() as tmp, port_run(holders + 1, listening=False) as (socks, ports):
+        repo: Path = mk_repo(tmp, TWO)
+        ui.DIST = mk_dist(tmp)
+        socks[holders].close()
+        with patched(DEFAULT_PORT=ports[0], PORT_TRIES=holders + 1):
+            t0: float = time.monotonic()
+            rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
+            elapsed: float = time.monotonic() - t0
+    assert rc == 0 and err == "", (rc, err)
+    assert out == f"rk ui: {repo} at http://127.0.0.1:{ports[holders]}/\n", out
+    assert elapsed < 2.5, elapsed
+
+
+def put_state(state: Path, port: int, pid: int, repo: str) -> Path:
+    """A viewer state file as ui.py writes it (or a faked one)."""
+    state.mkdir(parents=True, exist_ok=True)
+    state.chmod(0o700)  # ui.py only trusts a private dir, whatever the umask
+    f: Path = state / f"{port}.json"
+    f.write_text(json.dumps({"pid": pid, "port": port, "repo": repo}))
+    return f
+
+
+def dead_pid() -> int:
+    """pid of a process this test started and has already reaped."""
+    proc: subprocess.Popen[bytes] = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def test_state_file_while_serving() -> None:
+    seen: list[dict[str, Any]] = []
+
+    class Watching(QuickServer):
+        def serve_forever(self, poll_interval: float = 0.5) -> None:
+            for f in ui.STATE_DIR.glob("*.json"):
+                seen.append(dict(json.loads(f.read_text()), file=f.name))
+
+    with tmpdir() as tmp, port_run(1) as (socks, ports):
+        repo: Path = mk_repo(tmp, TWO)
+        ui.DIST = mk_dist(tmp)
+        state: Path = tmp / "cache" / "ui"  # not there yet: main() creates it
+        socks[0].close()
+        with patched(
+            STATE_DIR=state,
+            DEFAULT_PORT=ports[0],
+            PORT_TRIES=1,
+            ThreadingHTTPServer=Watching,
+        ):
+            rc, out, err = call_main_io(["--repo", str(repo), "--no-open"])
+        assert rc == 0 and err == "", (rc, err)
+        assert out == f"rk ui: {repo} at http://127.0.0.1:{ports[0]}/\n", out
+        assert seen == [
+            {
+                "pid": os.getpid(),
+                "port": ports[0],
+                "repo": str(repo),
+                "file": f"{ports[0]}.json",
+            }
+        ], seen
+        # the state file is removed after the normal end; rk_path stays, one line
+        assert list(state.iterdir()) == [state / "rk_path"]
+        assert (state / "rk_path").read_text() == f"{RK_PY.resolve()}\n"
+        assert state.stat().st_mode & 0o077 == 0  # created private
+
+
+def test_state_file_removed_on_sigterm() -> None:
+    state_file_removed_on_signal(signal.SIGTERM)
+
+
+def test_state_file_removed_on_sighup() -> None:
+    state_file_removed_on_signal(signal.SIGHUP)
+
+
+def state_file_removed_on_signal(sig: int) -> None:
+    """A real viewer process (started here, stopped here) with HOME in a temp
+    dir: the state file lands in ~/.cache/research-kit/ui and `sig` removes it."""
+    assert (REAL_DIST / "index.html").is_file(), "ui/dist is not built"
+    with tmpdir() as tmp, port_run(1) as (socks, ports):
+        repo: Path = mk_repo(tmp, TWO)
+        home: Path = tmp / "home"
+        home.mkdir()
+        socks[0].close()
+        f: Path = home / ".cache" / "research-kit" / "ui" / f"{ports[0]}.json"
+        cmd: list[str] = [sys.executable, "-I", str(RK_PY), "ui", "--repo", str(repo)]
+        proc: subprocess.Popen[bytes] = subprocess.Popen(
+            cmd + ["--port", str(ports[0]), "--no-open"],
+            env=dict(os.environ, HOME=str(home)),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            deadline: float = time.monotonic() + 20
+            while not f.is_file():
+                if proc.poll() is not None:
+                    raise AssertionError(proc.stderr.read() if proc.stderr else b"")
+                assert time.monotonic() < deadline, "no state file after 20 s"
+                time.sleep(0.05)
+            got: dict[str, Any] = json.loads(f.read_text())
+            assert got == {"pid": proc.pid, "port": ports[0], "repo": str(repo)}, got
+            proc.send_signal(sig)  # SIGTERM: how a stopped task ends; SIGHUP: tty gone
+            assert proc.wait(timeout=15) == 0
+            assert not f.exists(), f"state file left behind after signal {sig}"
+            rk: Path = f.parent / "rk_path"  # stays: the next start rewrites it
+            assert rk.read_text() == f"{RK_PY.resolve()}\n"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            if proc.stderr:
+                proc.stderr.close()
+
+
+def test_status_lists_live_viewers_only() -> None:
+    with tmpdir() as tmp, tmpdir() as tmp2, port_run(4) as (socks, ports):
+        repo: Path = mk_repo(tmp, TWO)
+        other: Path = mk_repo(tmp2, TWO)
+        dist: Path = mk_dist(tmp)
+        state: Path = tmp / "state"
+        socks[0].close()
+        socks[3].close()
+        viewers: list[ThreadingHTTPServer] = [
+            serve_on(ports[0], repo, dist),  # live: the one that must be listed
+            serve_on(ports[3], other, dist),  # live pid, but a viewer of another repo
+        ]
+        put_state(state, ports[0], os.getpid(), str(repo))
+        put_state(state, ports[1], dead_pid(), str(repo))  # dead pid: pruned
+        put_state(state, ports[2], os.getpid(), str(repo))  # port holds a non-viewer
+        put_state(state, ports[3], os.getpid(), str(repo))
+        (state / "7.json").write_text("not json")
+        (state / "8.json").write_text(json.dumps({"pid": "1", "port": 8, "repo": "/r"}))
+        (state / "9.json").write_text(json.dumps({"pid": 1, "port": 8, "repo": "/r"}))
+        try:
+            with patched(STATE_DIR=state, PROBE_SECONDS=0.5):
+                rc, out, err = call_main_io(["--status"])
+        finally:
+            for v in viewers:
+                v.shutdown()
+                v.server_close()
+        assert rc == 0 and err == "", (rc, err)
+        assert out == f"{ports[0]}  {repo}\n", out
+        assert not (state / f"{ports[1]}.json").exists()
+        for p in (ports[2], ports[3], 7, 8, 9):  # skipped, not removed
+            assert (state / f"{p}.json").exists(), p
+
+
+def test_rk_path_rewritten_and_ignored() -> None:
+    """rk_path replaces a stale file or a symlink (the link's target is left
+    alone) and is no state file: --status does not list it, --statusline is
+    not disturbed by it."""
+    with tmpdir() as tmp:
+        repo: Path = mk_repo(tmp, TWO)
+        state: Path = tmp / "state"
+        state.mkdir()
+        state.chmod(0o700)
+        target: Path = tmp / "elsewhere"
+        target.write_text("untouched")
+        (state / "rk_path").symlink_to(target)
+        with patched(STATE_DIR=state):
+            f: Path | None = ui._write_state(51400, repo)
+            assert f == state / "51400.json"
+            rk: Path = state / "rk_path"
+            assert not rk.is_symlink() and rk.read_text() == f"{RK_PY.resolve()}\n"
+            assert target.read_text() == "untouched"
+            rk.write_text("/stale/rk.py\n")  # the next start rewrites it
+            ui._write_state(51400, repo)
+            assert rk.read_text() == f"{RK_PY.resolve()}\n"
+            f.unlink()
+            assert call_main_io(["--status"]) == (0, "no viewer runs\n", "")
+            put_state(state, 51401, os.getpid(), str(repo))
+            rc, out, err = call_main_io(["--statusline", "--repo", str(repo)])
+            assert (rc, err) == (0, "") and "rk:51401" in out, (rc, out, err)
+            assert call_main_io(["--status"])[1] == "no viewer runs\n"  # not probed
+
+
+def test_state_dirs_and_files_private_under_umask_002() -> None:
+    """The dirs the viewer creates (~/.cache when missing, the research-kit dir
+    and ui/) are 0700 and its files 0600 whatever the umask; an existing
+    ~/.cache is left as it is."""
+    with tmpdir() as tmp:
+        repo: Path = mk_repo(tmp, TWO)
+        state: Path = tmp / "cache" / "research-kit" / "ui"
+        old_mask: int = os.umask(0o002)
+        try:
+            with patched(STATE_DIR=state):
+                assert ui._write_state(51500, repo) == state / "51500.json"
+            keep: Path = tmp / "kept"  # an existing ~/.cache: not changed, not judged
+            keep.mkdir()
+            keep.chmod(0o755)
+            with patched(STATE_DIR=keep / "research-kit" / "ui"):
+                assert ui._write_state(51500, repo) is not None
+        finally:
+            os.umask(old_mask)
+        assert keep.stat().st_mode & 0o777 == 0o755, oct(keep.stat().st_mode)
+        for d in (state.parent.parent, state.parent, state):
+            assert d.stat().st_mode & 0o777 == 0o700, (d, oct(d.stat().st_mode))
+        for name in ("51500.json", "rk_path"):
+            mode: int = (state / name).stat().st_mode & 0o777
+            assert mode == 0o600, (name, oct(mode))
+        assert sorted(p.name for p in state.iterdir()) == ["51500.json", "rk_path"]
+
+
+def test_state_dir_parent_must_be_ours_and_private() -> None:
+    """A group or world writable parent could have `ui` swapped: nothing is
+    written there, and nothing is read from it."""
+    for mode in (0o770, 0o707):
+        with tmpdir() as tmp:
+            repo: Path = mk_repo(tmp, TWO)
+            parent: Path = tmp / "research-kit"
+            state: Path = parent / "ui"
+            put_state(state, 51501, os.getpid(), str(repo))
+            parent.chmod(mode)
+            try:
+                with patched(STATE_DIR=state):
+                    assert ui._write_state(51502, repo) is None, oct(mode)
+                    assert call_main_io(["--status"]) == (0, "no viewer runs\n", "")
+                    argv: list[str] = ["--statusline", "--repo", str(repo)]
+                    assert call_main_io(argv) == (0, "", ""), oct(mode)
+                assert sorted(p.name for p in state.iterdir()) == ["51501.json"]
+            finally:
+                parent.chmod(0o700)
+            with patched(STATE_DIR=state):  # the same tree, parent private again
+                assert ui._write_state(51502, repo) == state / "51502.json"
+
+
+def test_state_temp_name_is_not_followed() -> None:
+    """A symlink (live or dangling) or a leftover file at the temp name is
+    unlinked and replaced, never followed, and does not make the write fail."""
+    with tmpdir() as tmp:
+        repo: Path = mk_repo(tmp, TWO)
+        state: Path = tmp / "research-kit" / "ui"
+        put_state(state, 51503, os.getpid(), str(repo))
+        victim: Path = tmp / "victim"
+        victim.write_text("untouched")
+        gone: Path = tmp / "not-there"
+        pid: int = os.getpid()
+        for plant in ("link", "dangling", "file"):
+            for name in ("51504.json", "rk_path"):
+                t: Path = state / f".{name}.{pid}.tmp"
+                if plant == "link":
+                    t.symlink_to(victim)
+                elif plant == "dangling":
+                    t.symlink_to(gone)
+                else:
+                    t.write_text("leftover")
+            with patched(STATE_DIR=state):
+                assert ui._write_state(51504, repo) == state / "51504.json", plant
+            assert victim.read_text() == "untouched", plant
+            assert not gone.exists(), plant
+            assert not any(p.name.endswith(".tmp") for p in state.iterdir()), plant
+            got: dict[str, Any] = json.loads((state / "51504.json").read_text())
+            assert got["port"] == 51504 and got["repo"] == str(repo), got
+            assert (state / "rk_path").read_text() == f"{RK_PY.resolve()}\n"
+
+
+def test_status_nothing_runs() -> None:
+    with tmpdir() as tmp:
+        for state in (tmp / "missing", tmp):
+            with patched(STATE_DIR=state):
+                rc, out, err = call_main_io(["--status"])
+            assert (rc, out, err) == (0, "no viewer runs\n", ""), (rc, out, err)
+
+
+def test_statusline() -> None:
+    def seg(port: int) -> str:
+        """The exact bytes: OSC 8 link to our port, U+1F50D, rk:<port>, link end."""
+        return (
+            f"\x1b]8;;http://127.0.0.1:{port}/\x1b\\\U0001f50drk:{port}\x1b]8;;\x1b\\"
+        )
+
+    with tmpdir() as tmp, tmpdir() as tmp2, tmpdir() as bare:
+        repo: Path = mk_repo(tmp, TWO)
+        other: Path = mk_repo(tmp2, TWO)
+        state: Path = tmp / "state"
+        put_state(state, 51001, os.getpid(), str(repo))
+        put_state(state, 51000, os.getpid(), str(repo))  # lowest wins
+        put_state(state, 51002, dead_pid(), str(other))  # dead pid: not shown
+        put_state(state, 51003, os.getpid(), str(other))
+
+        def line(argv: list[str], stdin: str = "") -> str:
+            with patched(STATE_DIR=state):
+                rc, out, err = call_main_io(["--statusline"] + argv, stdin)
+            assert rc == 0 and err == "", (rc, err)
+            return out
+
+        # nothing listens on these ports: no probe, the pid alone decides
+        assert line(["--repo", str(repo)]) == seg(51000)
+        # the bytes, spelled out once: ESC ] 8 ; ; URL ESC \ text ESC ] 8 ; ; ESC \
+        assert seg(51000) == (
+            "\x1b]8;;http://127.0.0.1:51000/\x1b\\"
+            "\U0001f50d"
+            "rk:51000"
+            "\x1b]8;;\x1b\\"
+        )
+        assert line(["--repo", str(other)]) == seg(51003)
+        # the directory from the JSON a status line command gets on stdin
+        ws: str = json.dumps({"workspace": {"current_dir": str(repo)}, "cwd": "/"})
+        assert line([], ws) == seg(51000)
+        assert line([], json.dumps({"cwd": str(repo / "pm")})) == seg(51000)
+        # nothing: no repo, a repo without a viewer, junk input, a broken state
+        assert line([], json.dumps({"cwd": str(bare)})) == ""
+        assert line(["--repo", str(bare)]) == ""
+        assert line([], "not json") == ""
+        assert line([], json.dumps({"cwd": 5})) == ""
+        (state / "51000.json").write_text("not json")
+        (state / "51001.json").write_text(json.dumps({"pid": 1, "port": 51001}))
+        assert line(["--repo", str(repo)]) == ""
+
+
+def test_status_rejects_bad_repo_text() -> None:
+    """Here the port answers as a viewer of exactly the state file's repo text, so
+    only the printable and length checks keep a bad one out of --status."""
+    cases: list[tuple[str, bool]] = [
+        ("/some/repo", True),  # control: the same set-up lists a good one
+        ("/x\x1b[2J", False),  # terminal escape
+        ("/x\nrk ui: forged line", False),  # newline
+        ("A" * 5000, False),  # longer than MAX_REPO_CHARS
+    ]
+    with tmpdir() as tmp:
+        state: Path = tmp / "state"
+        for text, listed in cases:
+            body: bytes = b'{"repo": ' + json.dumps(text).encode() + b"}"
+            server, _seen = squatter(200, body)
+            port: int = server.server_port
+            try:
+                put_state(state, port, os.getpid(), text)
+                with patched(STATE_DIR=state):
+                    rc, out, err = call_main_io(["--status"])
+            finally:
+                server.shutdown()
+                server.server_close()
+            want: str = f"{port}  {text}\n" if listed else "no viewer runs\n"
+            assert (rc, out, err) == (0, want, ""), (text[:20], rc, out[:80], err)
+            (state / f"{port}.json").unlink()
+
+
+def test_state_numbers_out_of_range() -> None:
+    """A pid or port outside a sane range makes the file invalid for both
+    commands: no traceback, no segment for it."""
+    with tmpdir() as tmp:
+        repo: Path = mk_repo(tmp, TWO)
+        state: Path = tmp / "state"
+        state.mkdir()
+        state.chmod(0o700)
+        me: int = os.getpid()
+        files: dict[str, dict[str, Any]] = {
+            "1.json": {"pid": 2**40, "port": 1},  # os.kill would overflow
+            "2.json": {"pid": 0, "port": 2},
+            "3.json": {"pid": -5, "port": 3},
+            "4.json": {"pid": True, "port": 4},
+            "5.json": {"pid": me, "port": True},
+            "6.json": {"pid": 2**31, "port": 6},
+            "-1.json": {"pid": me, "port": -1},
+            "0.json": {"pid": me, "port": 0},
+            "70000.json": {"pid": me, "port": 70000},
+            f"{10**31}.json": {"pid": me, "port": 10**31},
+            "7.5.json": {"pid": me, "port": 7.5},
+        }
+        for name, d in files.items():
+            (state / name).write_text(json.dumps(dict(d, repo=str(repo))))
+        with patched(STATE_DIR=state):
+            rc, out, err = call_main_io(["--status"])
+            assert (rc, out, err) == (0, "no viewer runs\n", ""), (rc, out, err)
+            rc, out, err = call_main_io(["--statusline", "--repo", str(repo)])
+            assert (rc, out, err) == (0, "", ""), (rc, out, err)
+
+
+def test_state_files_regular_and_small_only() -> None:
+    """A symlink is not followed, a FIFO is not read and an oversize file is
+    refused; the lowest port left is the regular small file."""
+    with tmpdir() as tmp, tmpdir() as tmp2:
+        repo: Path = mk_repo(tmp, TWO)
+        state: Path = tmp / "state"
+        me: int = os.getpid()
+        put_state(state, 51203, me, str(repo))  # the one that counts
+        os.mkfifo(state / "51200.json")
+        elsewhere: Path = put_state(tmp2 / "real", 51201, me, str(repo))
+        (state / "51201.json").symlink_to(elsewhere)
+        big: dict[str, Any] = {"pid": me, "port": 51202, "repo": str(repo)}
+        (state / "51202.json").write_text(json.dumps(big) + " " * ui.STATE_BYTES)
+        with patched(STATE_DIR=state):
+            rc, out, err = call_main_io(["--statusline", "--repo", str(repo)])
+    assert (rc, err) == (0, ""), (rc, err)
+    assert "rk:51203" in out and "51200" not in out, repr(out)
+    assert "51201" not in out and "51202" not in out, repr(out)
+
+
+def test_state_dir_must_be_ours_and_private() -> None:
+    with tmpdir() as tmp, port_run(1) as (socks, ports):
+        repo: Path = mk_repo(tmp, TWO)
+        ui.DIST = mk_dist(tmp)
+        state: Path = tmp / "state"
+        old: Path = put_state(state, 51300, os.getpid(), str(repo))
+        state.chmod(0o770)  # group writable: not used for reading or writing
+        with patched(STATE_DIR=state):
+            assert call_main_io(["--status"]) == (0, "no viewer runs\n", "")
+            argv: list[str] = ["--statusline", "--repo", str(repo)]
+            assert call_main_io(argv) == (0, "", "")
+            socks[0].close()
+            buf: io.StringIO = io.StringIO()  # one stream: the order is the point
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                with patched(DEFAULT_PORT=ports[0], PORT_TRIES=1):
+                    with patched(ThreadingHTTPServer=QuickServer):
+                        rc: int = ui.main(["--repo", str(repo), "--no-open"])
+        assert rc == 0, rc
+        assert buf.getvalue() == (
+            f"rk ui: {repo} at http://127.0.0.1:{ports[0]}/\n"  # first line first
+            f"warning: cannot write a state file in {state}; --status and "
+            "--statusline will not list this viewer\n"
+        ), buf.getvalue()
+        assert list(state.iterdir()) == [old]  # nothing written there
+        assert not (state / "rk_path").exists()
+        # the owner check, with another uid; a symlink and a missing dir
+        state.chmod(0o700)
+
+        def other_uid() -> int:
+            return real_uid() + 1
+
+        real_uid: Callable[[], int] = os.getuid
+        with patched(STATE_DIR=state):
+            assert ui._state_dir_ok()
+            setattr(os, "getuid", other_uid)
+            try:
+                assert not ui._state_dir_ok()
+            finally:
+                setattr(os, "getuid", real_uid)
+        link: Path = tmp / "link"
+        link.symlink_to(state)
+        for bad in (link, tmp / "missing"):
+            with patched(STATE_DIR=bad):
+                assert not ui._state_dir_ok(), bad
+
+
+def run_bounded(fn: Callable[[], Any], seconds: float) -> Any:
+    """fn() in a daemon thread; fails (instead of hanging) if it takes too long."""
+    box: list[Any] = []
+
+    def target() -> None:
+        box.append(fn())
+
+    t: threading.Thread = threading.Thread(target=target, daemon=True)
+    t.start()
+    t.join(seconds)
+    assert not t.is_alive(), f"blocked for more than {seconds} s"
+    return box[0]
+
+
+def test_stdin_dir_does_not_wait_for_eof() -> None:
+    """A status line caller that keeps stdin open must not hang --statusline."""
+    r, w = os.pipe()
+    old_stdin: Any = sys.stdin
+    pipe_in: Any = os.fdopen(r, "r")
+    sys.stdin = pipe_in
+    try:
+        os.write(w, json.dumps({"cwd": "/some/dir"}).encode())  # w stays open
+        got: Path | None = run_bounded(ui._stdin_dir, 4)
+        assert got == Path("/some/dir"), got
+        assert run_bounded(ui._stdin_dir, 4) is None  # open, silent: gives up
+    finally:
+        sys.stdin = old_stdin
+        os.close(w)  # also unblocks a reader that is stuck, should the code regress
+        pipe_in.close()
 
 
 def squatter(
@@ -493,29 +1211,97 @@ def test_port_taken_by_dripping_holder() -> None:
     assert elapsed < 3.0, elapsed
 
 
+class FakeConn:
+    """Client socket stand-in: serves one canned request, every write fails."""
+
+    def __init__(self, request: bytes, exc: OSError) -> None:
+        self.request: bytes = request
+        self.exc: OSError = exc
+        self.writes: int = 0
+
+    def makefile(self, mode: str, bufsize: int = -1) -> io.BytesIO:
+        return io.BytesIO(self.request)
+
+    def getsockname(self) -> tuple[str, int]:
+        return ("127.0.0.1", FAKE_PORT)
+
+    def sendall(self, data: bytes) -> None:
+        self.writes += 1
+        raise self.exc
+
+    def close(self) -> None:
+        pass
+
+
+FAKE_PORT: int = 4321
+
+
+def fake_request(method: str, path: str, host: str | None = None) -> bytes:
+    h: str = host or f"127.0.0.1:{FAKE_PORT}"
+    return f"{method} {path} HTTP/1.0\r\nHost: {h}\r\n\r\n".encode()
+
+
+FAKE_REQUESTS: dict[str, bytes] = {  # answer: request
+    "403": fake_request("GET", "/api/ledger", "evil.example"),
+    "404": fake_request("GET", "/nope"),
+    "405": fake_request("POST", "/api/ledger"),
+    "200 json": fake_request("GET", "/api/ledger"),
+    "200 file": fake_request("GET", "/"),
+}
+
+
+def drive(repo: Path, dist: Path, request: bytes, exc: OSError) -> FakeConn:
+    """Run one request through the viewer's handler; its write raises `exc`."""
+    conn: FakeConn = FakeConn(request, exc)
+    handler: Any = ui.make_handler(repo, dist)  # Any: FakeConn is no socket
+    handler(conn, ("127.0.0.1", 1), None)
+    return conn
+
+
 def test_hangup_is_silent() -> None:
-    """A client that resets the connection right after its request must not make
-    the viewer print a traceback, whatever the answer was (403/404/405/200)."""
-    server_err: io.StringIO = io.StringIO()
-    with contextlib.redirect_stderr(server_err), running(TWO) as (_r, _d, base):
-        port: int = urlsplit(base).port or 0
-        host: str = f"127.0.0.1:{port}"
-        reqs: list[str] = [
-            "GET /api/ledger HTTP/1.0\r\nHost: evil.example\r\n\r\n",
-            f"GET /nope HTTP/1.0\r\nHost: {host}\r\n\r\n",
-            f"POST /api/ledger HTTP/1.0\r\nHost: {host}\r\n\r\n",
-            f"GET /api/ledger HTTP/1.0\r\nHost: {host}\r\n\r\n",
+    """A write to a client that hung up must not raise out of the handler, on any
+    answer path (403 / 404 / 405 / 200), for each errno a hang-up can show as."""
+    hangups: list[OSError] = [
+        BrokenPipeError(errno.EPIPE, "Broken pipe"),
+        ConnectionResetError(errno.ECONNRESET, "Connection reset by peer"),
+        OSError(errno.EPROTOTYPE, "Protocol wrong type for socket"),  # macOS
+        OSError(errno.EINVAL, "Invalid argument"),  # macOS
+    ]
+    with tmpdir() as tmp:
+        repo: Path = mk_repo(tmp, TWO)
+        dist: Path = mk_dist(tmp)
+        for name, request in FAKE_REQUESTS.items():
+            for exc in hangups:
+                conn: FakeConn = drive(repo, dist, request, exc)
+                assert conn.writes >= 1, (name, exc)  # the write was reached
+
+
+def test_other_oserror_still_raises() -> None:
+    """Only hang-up errnos are swallowed: any other OSError on a write, and a
+    failing file read, still propagate."""
+    with tmpdir() as tmp:
+        repo: Path = mk_repo(tmp, TWO)
+        dist: Path = mk_dist(tmp)
+        others: list[OSError] = [
+            OSError(errno.EIO, "I/O error"),
+            PermissionError(errno.EACCES, "Permission denied"),
         ]
-        for _ in range(25):
-            for r in reqs:
-                with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
-                    # RST on close, so the server's write or read fails
-                    s.setsockopt(
-                        socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
-                    )
-                    s.sendall(r.encode())
-        time.sleep(0.3)  # let the handler threads meet the closed sockets
-    assert server_err.getvalue() == "", server_err.getvalue()
+        for exc in others:
+            for name in ("404", "200 json"):
+                try:
+                    drive(repo, dist, FAKE_REQUESTS[name], exc)
+                except OSError as e:
+                    assert e is exc, (name, e)
+                else:
+                    raise AssertionError(f"{name}: {exc!r} was swallowed")
+        if os.geteuid() != 0:  # root reads a mode-000 file anyway
+            (dist / "index.html").chmod(0)
+            try:
+                drive(repo, dist, FAKE_REQUESTS["200 file"], BrokenPipeError())
+            except PermissionError:
+                pass
+            else:
+                raise AssertionError("a failing file read was swallowed")
 
 
 def test_no_ledger_exit_1() -> None:

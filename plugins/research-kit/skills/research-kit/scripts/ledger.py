@@ -29,6 +29,11 @@ from pathlib import Path
 LEDGER_REL: str = "pm/ledger.jsonl"
 STATUS_REL: str = "pm/STATUS.md"
 STAGE_RECORD: str = "LEDGER.md"  # in the stage folder, written by stage-close
+# line 2 of the record of a reopened stage: which close the record is of
+RECORD_MARK: str = "<!-- rk:stage-record {sid} close {end} -->"
+RECORD_MARK_RE: re.Pattern[str] = re.compile(
+    r"^<!-- rk:stage-record \S+ close [0-9]+ -->$", re.M
+)
 STATUSES: tuple[str, ...] = (
     "open", "running", "done", "dropped", "superseded", "shelved"
 )
@@ -95,7 +100,7 @@ GIT_READ: frozenset[str] = frozenset(  # the only git subcommands the tool runs
 WASTE_DIRS: tuple[str, ...] = ("pm/waste/", "WASTE/")
 # refs the kit prescribes into a folder its .gitignore block ignores on purpose
 # (stage chat archive, AGENTS 3.4 step 6: transcripts stay local): no finding.
-# pm/reviews/ (light mode) stays a finding until the owner decides (crit7 m2).
+# pm/reviews/ (older repos; team reviews now go to pm/logs/team/) stays a finding.
 KIT_IGNORED_RE: re.Pattern[str] = re.compile(r"^pm/stages/[^/]+/chat(/|$)")
 # git environment that would point git at another repo or index (crit6 m1);
 # the list of `git rev-parse --local-env-vars`
@@ -648,6 +653,30 @@ def _check_stage_open(
         )
 
 
+def _stage_kind(title: str) -> str | None:
+    """The <kind> of a stage title NN[letter]-<kind>-<topic>; None for another
+    title (an imported stage may have any)."""
+    return title.split("-")[1] if STAGE_RE.match(title) else None
+
+
+def _check_one_per_kind(state: dict[str, Entry], title: str, what: str) -> None:
+    """Refuse `what` ("reopen S-n", "add stage T") for a stage titled `title`
+    while another stage of its kind is open (at most one open stage per kind,
+    template AGENTS.md 3.1)."""
+    kind: str | None = _stage_kind(title)
+    for x in state.values():
+        if (
+            kind is not None
+            and x.type == "stage"
+            and x.status == "open"
+            and _stage_kind(x.title) == kind
+        ):
+            raise LedgerError(
+                f"cannot {what}: {x.id} ({x.title}) is open, and at most "
+                f"one {kind} stage may be open: stage-close {x.id} first"
+            )
+
+
 def _repo(a: argparse.Namespace) -> Path:
     return find_repo(a.repo, explicit=True) if a.repo else find_repo(Path.cwd())
 
@@ -925,6 +954,8 @@ def _add_step(
         if label is not None:
             _check_label(state, label, eid)
         _check_names(state, typ, title, a)
+        if typ == "stage" and not a.imported:  # imported history: as it was
+            _check_one_per_kind(state, title, f"add stage {title}")
         f: dict[str, object] = {
             "type": typ,
             "title": title,
@@ -1011,7 +1042,10 @@ list of strings):
              superseded or shelved (known, not planned now)
   owner      name, default lead; a decision needs it (who decided)
   stage      a stage id, the exact title of one stage, its code (03b) or
-             its label; default: no stage
+             its label; default: no stage. A done (closed) stage refuses
+             only a task or stage row that is open or running (such a row
+             fails the whole batch); every other row may name it
+             (backfill)
   note       free text
   legacy_id  the row's id in the old system; it is the entry's label
   label      same as legacy_id (give one of them): letters, digits, _ . - /,
@@ -1260,7 +1294,7 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
         e: Entry = _entry(state, a.id)
         ids.append(e.id)
-        if e.type == "stage":
+        if e.type == "stage" and cmd != "reopen":
             raise LedgerError(f"{e.id} is a stage: use stage-close")
         if e.type == "decision" and cmd != "drop":  # shelve: Q1, every type but this
             raise LedgerError(
@@ -1272,7 +1306,9 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
             "drop": OPEN_STATUSES + ("shelved",)
             + (("done",) if e.type == "decision" else ()),
             "shelve": OPEN_STATUSES,
-            "reopen": ("done", "dropped", "shelved"),
+            "reopen": (
+                ("done",) if e.type == "stage" else ("done", "dropped", "shelved")
+            ),
         }[cmd]
         if e.status not in allowed:
             raise LedgerError(f"cannot {cmd} {e.id}: it is {e.status}")
@@ -1281,6 +1317,14 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
                 state, e.stage, e.type, "open",
                 f"re-stage it first: set {e.id} --stage S-<x>",
             )
+        if cmd == "reopen" and e.type == "stage":
+            folder: Path | None = _record_folder(repo, e)
+            if folder is None or not folder.is_dir():
+                raise LedgerError(
+                    f"cannot reopen {e.id}: no folder pm/stages/{e.title}/ (an "
+                    "imported or folderless stage); restore it or add a new stage"
+                )
+            _check_one_per_kind(state, e.title, f"reopen {e.id}")
         f: dict[str, object] = {
             "status": new,
             "note": _note_plus(e.note, note),
@@ -1652,9 +1696,11 @@ def _cmd_render(a: argparse.Namespace) -> int:
 
 
 def _sign_off_problems(
-    state: dict[str, Entry], sid: str, sign: str | None
+    state: dict[str, Entry], sid: str, sign: str | None, reopened: int = 0
 ) -> list[str]:
-    """Why `sign` is not a valid sign-off for stage `sid` (empty = valid)."""
+    """Why `sign` is not a valid sign-off for stage `sid` (empty = valid).
+    `reopened`: ledger line of the stage's last reopen (0: never reopened); a
+    sign-off logged before it signed off the earlier close, not this one."""
     fix: str = (
         f"ask the user to sign off {sid}; only after the user has given it, log "
         f'it (add decision "sign-off: {state[sid].title}" --owner user --link '
@@ -1673,7 +1719,27 @@ def _sign_off_problems(
     if sid not in d.links:  # its stage field alone is not enough: decisions
         # default to the single open stage, so any user decision would pass
         out.append(f"{sign} does not link {sid} (--link {sid}); {fix}")
+    if d.lines[0] < reopened:
+        out.append(
+            f"{sign} was logged before {sid} was reopened (line {reopened}); a "
+            f"reopened stage needs a new sign-off; {fix}"
+        )
     return out
+
+
+def _reopen_line(events: list[tuple[int, dict[str, object]]], sid: str) -> int:
+    """Line of the last reopen of stage `sid` (a set to open); 0 if none."""
+    line: int = 0
+    for n, ev in events:
+        f: object = ev.get("f")
+        if (
+            ev.get("id") == sid
+            and ev.get("ev") == "set"
+            and isinstance(f, dict)
+            and f.get("status") == "open"
+        ):
+            line = n
+    return line
 
 
 def _stage_checks(repo: Path, ref: str) -> None:
@@ -1709,15 +1775,48 @@ def render_stage_record(
 ) -> str:
     """The record of closed stage `sid` as of its close: a function of the ledger
     lines up to the close alone (no clock), so it is the same when made again.
-    Stage entries, entries touched in the window (stage add to close), decisions
-    by owner, what is left open, the kit, session and rule values seen."""
+    Stage entries, entries touched in the window (the stage's open spans: add or
+    reopen to close), decisions by owner, what is left open, the kit, session
+    and rule values seen. A reopened stage's record also carries RECORD_MARK and
+    a `Reopened` part; a stage never reopened gets no such line."""
     end: int = _close_line(events, sid) or 0
     upto: list[tuple[int, dict[str, object]]] = [(n, v) for n, v in events if n <= end]
     state: dict[str, Entry] = fold(upto)
     st: Entry = state[sid]
-    window: list[tuple[int, dict[str, object]]] = [
-        (n, v) for n, v in upto if n >= st.lines[0]
+    found: list[tuple[int, int | None]] = _stage_spans(upto, {sid})[sid]
+    added_closed: bool = not (found and found[0][0] == st.lines[0])
+    spans: list[tuple[int, int]] = [
+        (lo, end if hi is None else hi) for lo, hi in _with_add_span(found, st.lines[0])
     ]
+    window: list[tuple[int, dict[str, object]]] = [
+        (n, v) for n, v in upto if any(lo <= n <= hi for lo, hi in spans)
+    ]
+    by_line: dict[int, dict[str, object]] = dict(upto)
+    window_line: str = (  # one span: the form of 0.2.3, byte for byte
+        f"Window: ledger lines {st.lines[0]} to {end}, {st.created} to {st.updated}."
+        if len(spans) == 1
+        else "Window: ledger lines " + ", ".join(  # times per span, not across gaps
+            f"{lo} to {hi} ({by_line[lo].get('ts')} to {by_line[hi].get('ts')})"
+            for lo, hi in spans
+        ) + "."
+    )
+    add_f: object = by_line[st.lines[0]].get("f")
+    add_status: object = add_f.get("status") if isinstance(add_f, dict) else None
+    reopens: list[str] = []
+    for k, ((lo, _), (_, closed)) in enumerate(zip(spans[1:], spans)):
+        ev: dict[str, object] = by_line[lo]
+        f: object = ev.get("f")
+        why: object = f.get("reason") if isinstance(f, dict) else None
+        tail: str = f": {_cut(why)}" if isinstance(why, str) and why.strip() else ""
+        since: str = (  # span 0 of a stage imported not open was no close
+            f"import at line {closed} ({add_status})"
+            if k == 0 and added_closed
+            else f"close at line {closed}"
+        )
+        reopens.append(
+            f"- line {lo}, {str(ev.get('ts'))[:10]}, {ev.get('who')}, after the "
+            f"{since}{tail}"
+        )
     touched: set[object] = {v.get("id") for _, v in window} - {sid}
     mine: list[Entry] = [e for e in state.values() if e.stage == sid and e.id != sid]
     other: list[Entry] = [
@@ -1751,13 +1850,15 @@ def render_stage_record(
         vals: list[str] = [str(v[key]) for _, v in window if v.get(key)]
         return ", ".join(dict.fromkeys(vals)) or "none"
 
-    close_ev: dict[str, object] = dict(upto)[end]
+    close_ev: dict[str, object] = by_line[end]
     out: list[str] = [
         _record_head(st),
+        *([RECORD_MARK.format(sid=sid, end=end)] if reopens else []),
         "",
         f"Generated from {LEDGER_REL} by rk.py when the stage was closed; frozen",
         "with the stage. Do not edit: hand edits are blocked.",
-        f"Window: ledger lines {st.lines[0]} to {end}, {st.created} to {st.updated}.",
+        window_line,
+        *(part(f"Reopened ({len(reopens)})", reopens) if reopens else []),
         *part(f"Entries of the stage ({len(mine)})", [line(e) for e in mine]),
         *part(
             f"Entries touched in the window, not of the stage ({len(other)})",
@@ -1772,7 +1873,7 @@ def render_stage_record(
         "## Seen in the window",
         f"kit: {seen('kit')}",
         f"sid: {seen('sid')}",
-        f"rules at open: {_stamps(dict(upto)[st.lines[0]])}",
+        f"rules at open: {_stamps(by_line[st.lines[0]])}",
         f"rules at close: {_stamps(close_ev)}",
     ]
     return "\n".join(out) + "\n"
@@ -1780,6 +1881,39 @@ def render_stage_record(
 
 def _record_head(st: Entry) -> str:
     return f"# Ledger of stage {st.id} {st.title} (generated)"
+
+
+def _record_current(
+    text: str | None, events: list[tuple[int, dict[str, object]]], sid: str
+) -> bool:
+    """Whether `text` is the record of the last close of stage `sid`: its first
+    line (the title at the close) and its RECORD_MARK match the record made now.
+    A record without the mark (a stage never reopened, or written by 0.2.3 and
+    earlier) matches by its `Window:` line in the 0.2.3 form, frozen here so
+    that a later change of the record's wording does not make it stale."""
+    if text is None:
+        return False
+    want: str = render_stage_record(events, sid)
+    if text.split("\n", 1)[0] != want.split("\n", 1)[0]:
+        return False
+    mark: re.Match[str] | None = RECORD_MARK_RE.search(text)
+    if mark is not None:
+        now: re.Match[str] | None = RECORD_MARK_RE.search(want)
+        return now is not None and now.group(0) == mark.group(0)
+    end: int = _close_line(events, sid) or 0
+    st: Entry = fold([(n, v) for n, v in events if n <= end])[sid]
+    old: str = (  # 0.2.3: one span, add to close; never change this literal
+        f"Window: ledger lines {st.lines[0]} to {end}, {st.created} to {st.updated}."
+    )
+    return old in text.split("\n")
+
+
+def _file_text(path: Path) -> str | None:
+    """A file's text; None if it is not there or not readable."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
 
 
 def _record_folder(repo: Path, st: Entry) -> Path | None:
@@ -1813,7 +1947,7 @@ def _write_stage_record(repo: Path, st: Entry) -> str:
     try:
         text: str = render_stage_record(read_events(repo), st.id)
         have: str | None = _first_line(folder / STAGE_RECORD)
-        if have is not None and have != _record_head(st):
+        if have is not None and have != text.split("\n", 1)[0]:
             raise LedgerError(
                 f"{st.id} is closed, but {rel} is there and is not a generated "
                 f"record: not overwritten; move it away{again}"
@@ -1840,10 +1974,12 @@ def _cmd_stage_close(a: argparse.Namespace) -> int:
     state: dict[str, Entry] = load(repo)
     st: Entry = state[resolve(state, a.id, stage=True)]
     folder: Path | None = _record_folder(repo, st)
-    if (  # a closed stage with no generated record: write the record only
+    if (  # a closed stage without the record of its last close: write it only
         st.status == "done"
         and folder is not None
-        and _first_line(folder / STAGE_RECORD) != _record_head(st)
+        and not _record_current(
+            _file_text(folder / STAGE_RECORD), read_events(repo), st.id
+        )
     ):
         print(f"{st.id} is already closed; no ledger line written")
         print(_write_stage_record(repo, st))
@@ -1877,7 +2013,8 @@ def _cmd_stage_close(a: argparse.Namespace) -> int:
                 f"defer them (add deferred ... --link {t}, then drop {t} --note"
                 ' "deferred as DF-<k>")'
             )
-        problems += _sign_off_problems(state, sid, sign)
+        reopened: int = _reopen_line(read_events(repo), sid)  # under append's lock
+        problems += _sign_off_problems(state, sid, sign, reopened)
         if problems:
             raise LedgerError(f"stage-close {sid} refused: " + "; ".join(problems))
         f: dict[str, object] = {
@@ -1885,6 +2022,8 @@ def _cmd_stage_close(a: argparse.Namespace) -> int:
             "note": _note_plus(stage.note, f"closed; sign-off {sign}"),
             "links": _union(stage.links, [sign]),
         }
+        if "reason" in stage.extra:  # a reopen's why must not stand beside done
+            f["reason"] = f"closed; sign-off {sign}"
         if a.ref:
             f["refs"] = _union(stage.refs, a.ref)
         out.append(f"closed {sid}: sign-off {sign}")
@@ -2019,6 +2158,33 @@ def _close_line(events: list[tuple[int, dict[str, object]]], sid: str) -> int | 
     return line
 
 
+def _stage_spans(
+    events: list[tuple[int, dict[str, object]]], sids: set[str]
+) -> dict[str, list[tuple[int, int | None]]]:
+    """For each stage in `sids`: (open line, close line or None) of each time it
+    was open, from its add or a reopen to the next close."""
+    out: dict[str, list[tuple[int, int | None]]] = {s: [] for s in sids}
+    for n, ev in events:
+        f: object = ev.get("f")
+        sp: list[tuple[int, int | None]] | None = out.get(str(ev.get("id")))
+        if sp is None or not isinstance(f, dict):
+            continue
+        if f.get("status") == "open" and (not sp or sp[-1][1] is not None):
+            sp.append((n, None))
+        elif f.get("status") == "done" and sp and sp[-1][1] is None:
+            sp[-1] = (sp[-1][0], n)
+    return out
+
+
+def _with_add_span(
+    found: list[tuple[int, int | None]], add: int
+) -> list[tuple[int, int | None]]:
+    """A stage's spans as its record and doctor count them: `found` (from
+    `_stage_spans`), and for a stage added not open (imported done) its add line
+    as span 0, closed on that line, so a later reopen counts as one."""
+    return found if found and found[0][0] == add else [(add, add), *found]
+
+
 def _ignored(repo: Path, refs: list[str]) -> set[str]:
     """Those of `refs` git ignores (`check-ignore`; works for missing files too;
     tracked files are never ignored). Empty set when git cannot tell."""
@@ -2056,7 +2222,19 @@ def _findings(
         (e for e in state.values() if only is None or only in (e.id, e.stage)),
         key=lambda e: e.lines[0],
     )
-    stages: list[Entry] = [e for e in entries if e.type == "stage" and not _imported(e)]
+    spans: dict[str, list[tuple[int, int | None]]] = {  # as in the record, all
+        sid: _with_add_span(sp, state[sid].lines[0])
+        for sid, sp in _stage_spans(
+            events, {x.id for x in state.values() if x.type == "stage"}
+        ).items()
+    }
+    # folder and not-in-HEAD checks (scope unchanged): an imported stage only
+    # once it was reopened here (a span that does not start at its import line)
+    stages: list[Entry] = [
+        e for e in entries
+        if e.type == "stage"
+        and (not _imported(e) or any(lo != e.lines[0] for lo, _ in spans[e.id]))
+    ]
     present: list[tuple[str, str]] = []  # (id, ref) of refs that exist
     imp: list[tuple[str, str]] = []
     gone: list[tuple[str, str]] = []  # missing, not imported, not in waste
@@ -2132,38 +2310,55 @@ def _findings(
             if lines or files:
                 out.append((False, G_UNCOMMITTED, f"{st.id} {st.title}: {lines} "
                             f"ledger lines and {files} folder files not in HEAD"))
-    opens: list[int] = sorted(  # add lines of all non-imported stages
-        x.lines[0] for x in state.values() if x.type == "stage" and not _imported(x)
+    # "late" = made after a close made in this ledger (a set to done) and before
+    # the next open made in it (an add as open, or a reopen); this holds for
+    # every stage. The import line of a stage imported closed (its span 0,
+    # (add, add), kept for the record) is neither: it starts and ends no gap.
+    opens: list[int] = sorted(
+        lo for sp in spans.values() for lo, hi in sp if hi is None or lo < hi
     )
     loose: list[Entry] = [  # not from `entries`: these carry no stage
         e for e in state.values()
         if e.type != "stage" and not e.stage and not _imported(e)
     ]
-    ends: dict[str, int | None] = {
-        st.id: _close_line(events, st.id) if st.status == "done" else None
-        for st in stages
-    }
-    by_close: list[Entry] = sorted(  # gaps: the stage closed last before an entry
-        (st for st in stages if ends[st.id] is not None),
-        key=lambda st: -(ends[st.id] or 0),
+    # every stage of the ledger, also under `only` (stage-close pre-check,
+    # doctor --stage): each entry gets one hint, the same line either way, and
+    # `only` keeps just the hints that name it
+    mine: list[tuple[int, int | None, Entry]] = sorted(
+        (
+            (lo, hi, st)
+            for st in state.values() if st.type == "stage"  # imported too: the
+            for lo, hi in spans[st.id]  # record's spans, no exception
+        ),
+        key=lambda x: -x[0],  # opened most recently first
     )
     seen: set[str] = set()
-    for late in (False, True):  # while a stage was open first, then the gaps
-        for st in by_close if late else stages:
-            start: int = st.lines[0]
-            end: int | None = ends[st.id]
-            after: int | None = next((k for k in opens if k > (end or 0)), None)
-            lo, hi = (end or 0, after) if late else (start, end)
-            for e in loose:
-                first: int = e.lines[0]
-                if e.id in seen or first <= lo or (hi is not None and first >= hi):
-                    continue
-                seen.add(e.id)
-                tag: str = f"after {st.id}" if late else st.id
-                out.append(
-                    (False, G_LATE if late else G_NOSTAGE,
-                     _clip(f"{e.id} ({tag}) {e.title}"))
-                )
+    for e in loose:  # made while stages were open: every one of them is named
+        first: int = e.lines[0]
+        open_at: list[str] = list(dict.fromkeys(
+            st.id for lo, hi, st in mine if lo < first and (hi is None or first < hi)
+        ))
+        if not open_at:
+            continue
+        seen.add(e.id)
+        if only is None or only in open_at:
+            out.append((False, G_NOSTAGE,
+                        _clip(f"{e.id} ({', '.join(open_at)}) {e.title}")))
+    by_close: list[tuple[int, int | None, Entry]] = sorted(  # gaps: the stage
+        (x for x in mine if x[1] is not None and x[0] < x[1]),  # closed last
+        key=lambda x: -(x[1] or 0),  # before an entry, by a real close (above)
+    )
+    for _, end, st in by_close:  # then the gaps
+        after: int | None = next((k for k in opens if k > (end or 0)), None)
+        for e in loose:
+            first = e.lines[0]
+            if e.id in seen or first <= (end or 0) or (
+                after is not None and first >= after
+            ):
+                continue
+            seen.add(e.id)
+            if only is None or st.id == only:
+                out.append((False, G_LATE, _clip(f"{e.id} (after {st.id}) {e.title}")))
     now: datetime = datetime.now().astimezone()
     for e in entries:
         if e.type != "task" or e.status != "running" or not e.started:
