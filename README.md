@@ -10,6 +10,11 @@ a `/team` skill (named workers, an optional architect and two opus critics with 
 worker agents pinned to an effort level, a "waste, don't delete" helper,
 compaction handoff hooks and a read-only ledger viewer.
 
+![The ledger viewer's board: running, open, deferred and done entries of this repo](assets/viewer-board.png)
+
+The project ledger is one file the agents keep; the viewer shows it as list,
+board, stages and timeline (see [The ledger viewer](#the-ledger-viewer)).
+
 License: MIT (see `LICENSE`).
 
 ## Contents
@@ -67,7 +72,8 @@ Then restart Claude Code (or `/reload-plugins`). Requirements: `bash`, `jq`,
 2. In your project repo (must be a git repo): `/rk-init`. Pick kinds, light or
    full, and who commits.
 3. Start work: `/team <task>` (or `/team juniors=1 critics=1 <task>` for a
-   small one). In full mode, open a stage first (see Stage lifecycle).
+   small one). In full mode, open a stage first (`rk add stage <kind>-<topic>
+   --open`, see Stage lifecycle).
 4. Before a compact say `get ready for compact`; after it the session resumes
    from the handoff file.
 5. When the plugin updates: `/rk-sync` (dry run), sort DROPPED lines, then
@@ -120,6 +126,8 @@ Then bring each repo along: [After a kit update](#after-a-kit-update).
 From 0.2.1: a ledger that holds a shelved entry needs kit 0.2.1 or newer in
 every session that opens the repo. An older kit refuses it with an
 unknown-status error: update the kit, do not edit the ledger line.
+
+From 0.2.5: a ledger with a planned stage or a staged entry needs kit 0.2.5 or newer in every session (plugin update per session); an older kit refuses it with an unknown-status error. Ledgers that use neither stay readable by 0.2.4, but open entries of an imported shelved stage now show as shelved and leave the open list.
 
 ## Kinds
 
@@ -308,23 +316,40 @@ hand; it shows what was known at close and a later `rk set` does not rewrite it.
 A stage closed too early comes back with `rk reopen S-n --note "<why>"`
 (refused while another stage of its kind is open, and for a stage without a
 folder); its next `stage-close` needs a new sign-off and writes the record
-again, with each open span and each reopen.
+again, with each open span and each reopen. Statuses of an entry: open,
+running, staged (work done on a branch, not landed: `rk staged ID --note
+"<branch, commit>"`; it stays in the open list, `rk list --status staged` shows
+only those), done, dropped, shelved, superseded; a stage also planned. Staged
+work lands with `rk close` (each) or `rk land` (all staged, or the named ones);
+a staged task blocks `rk stage-close` like an open one. An open entry in a
+planned or shelved stage is stored open but shown as planned (shelved): out of
+the open list and its counts, listed by `rk list --status planned` or `rk list
+--stage S-n`, open again by itself at `rk stage-open`; the `planned N:` line of
+`rk list` gives each stage's entry count (`~02 paper-c (2 entries)`), and `rk
+show` names the stored and the shown status.
 
 ```
 rk add <type> <title>       log a task, decision, deferred item, ...
+rk add stage <kind>-<topic> plan a stage (--open: open now; --follows, --before, --after)
 rk start|close|drop|reopen  change status (close and drop take --note)
 rk shelve                   known, not planned now: leaves the open list (needs --note)
+rk staged ID... --note T    work done, not landed (--ref R); stays open-listed, shown by rk list --status staged
+rk land [ID...] --note T    close every staged entry, or the named ones (--stage S-n limits it)
 rk set | rk supersede       edit fields (--ref-drop PATH removes a wrong ref); replace a decision
                             --stage of every type but task and stage (e.g. debt, deferred, fetch,
                             handoff) = raised in: while open it may be put into a closed
                             stage by add, set or import, and start / reopen work there
                             (an open or running task cannot)
-rk list | show | search     open items (--all: closed and shelved), one or more entries, text search
+                            stages only: --status planned|shelved|dropped (--note needed),
+                            --before|--after S-n (order planned stages)
+rk list | show | search     open items (--all: closed and shelved; --status S: one status), one or more entries, text search
 rk recent                   newest events
 rk import FILE.jsonl        legacy history into the ledger, marked imported (--dry-run first)
 rk ui [--port N]            read-only browser view of the ledger (see below)
 rk doctor [--stage S-n]     read-only check of ledger, folders, git: exit 1 on hard findings
 rk reref OLD NEW [--dry-run]   point refs at OLD to NEW, after a file was moved by hand
+rk stage-open S-n [--follows S-m]   open a planned stage: next NN, folder renamed, refs rewritten
+rk stage-rename S-n <kind>-<topic> [--note N]   rename the kind-topic part of a stage title (a done stage needs --note)
 rk stage-close S-n --sign-off D-m   close a stage, last; runs the doctor --stage checks first
 rk render                   rebuild pm/STATUS.md
 rk brief-check              the brief gate the hook calls
@@ -341,11 +366,21 @@ so branch merges of the append-only ledger do not conflict.
 `/rk-viewer` (or `rk ui` in a terminal) serves a read-only web page for
 `pm/ledger.jsonl` and opens it in your browser. Tabs: list, board, stages and
 timeline; a search box (also Ctrl/Cmd-K) finds an entry by id, title or note, and
-a detail pane shows one entry with its history. It reads the ledger fresh on
+a detail pane shows one entry with its history. The stages tab is one table:
+its first column `no.` holds the order number (the real NN, or for a planned stage
+the kit's `~NN` forecast, not computed in the viewer) and sorts the rows, lowest
+first, stages without a number last; the status `staged` (done, not
+landed) has its own amber badge, filter entry and board column between running and
+done, is in the default list filter with open and running, and is not counted as open.
+Every badge, filter, count and board column uses the status the kit shows for an
+entry (`shown`): an open entry of a planned stage reads `planned`, of a shelved
+stage `shelved` (the detail pane says what is stored), and the planned and shelved
+board columns list each stage card followed by its entries. It reads the ledger fresh on
 every request and reloads when the tab regains focus; it never writes the ledger
 or `pm/STATUS.md`. It listens on 127.0.0.1 only and has no login, so any user
 logged in on the same machine can read the ledger while it runs. Port 8765 by
-default, or the next free one up to 8774 when it is taken (`--port N` names
+default, or the next free one up to 8774 when it is taken, but the start stops if a viewer of
+the same repo already answers on one of those ports (`--port N` names
 one; `--no-open`
 skips the browser; `--repo DIR` names the repo). `/rk-viewer stop` ends the
 viewer this session started; as a background task of the session it is expected

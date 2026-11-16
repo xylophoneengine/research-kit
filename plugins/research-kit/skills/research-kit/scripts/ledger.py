@@ -15,15 +15,19 @@ import argparse
 import difflib
 import fcntl
 import functools
+import itertools
 import json
+import math
 import os
 import re
 import shutil
+import string
 import subprocess
 import sys
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
 from datetime import date, datetime
+from fractions import Fraction
 from pathlib import Path
 
 LEDGER_REL: str = "pm/ledger.jsonl"
@@ -35,9 +39,10 @@ RECORD_MARK_RE: re.Pattern[str] = re.compile(
     r"^<!-- rk:stage-record \S+ close [0-9]+ -->$", re.M
 )
 STATUSES: tuple[str, ...] = (
-    "open", "running", "done", "dropped", "superseded", "shelved"
+    "open", "running", "staged", "done", "dropped", "superseded", "planned",
+    "shelved",
 )
-OPEN_STATUSES: tuple[str, ...] = ("open", "running")
+OPEN_STATUSES: tuple[str, ...] = ("open", "running", "staged")  # not done
 BUILTIN_TYPES: dict[str, str] = {
     "task": "T",
     "decision": "D",
@@ -58,6 +63,8 @@ STAGE_RE: re.Pattern[str] = re.compile(
     r"^[0-9]{2,}[a-z]?-[a-z][a-z0-9]*-[A-Za-z0-9_.-]+$"
 )
 STAGE_FORM: str = "NN[letter]-<kind>-<topic>, e.g. 03b-paper-scan"
+PLAN_RE: re.Pattern[str] = re.compile(r"^[a-z][a-z0-9]*-[A-Za-z0-9_.-]+$")
+PLAN_FORM: str = "<kind>-<topic>, e.g. paper-scan"
 # the subfolders of template/AGENTS.md 3.2 (pinned by test_stage_dirs_match_agents)
 STAGE_DIRS: tuple[str, ...] = ("deliverables", "notes", "code", "chat")
 TASK_NOTE: str = (
@@ -69,7 +76,7 @@ COMMANDS: frozenset[str] = frozenset(
     {
         "add", "start", "close", "drop", "shelve", "reopen", "set", "supersede",
         "list", "show", "search", "recent", "render", "stage-close", "brief-check",
-        "import", "doctor", "reref",
+        "import", "doctor", "reref", "stage-open", "stage-rename", "staged", "land",
     }
 )
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
@@ -274,6 +281,14 @@ def fold(
         status: object = f.get("status")
         if status is not None and status not in STATUSES:
             raise _bad(n, f"unknown status {status!r}")
+        queue: object = f.get("queue")
+        if queue is not None:  # a Fraction string, read by _queue
+            try:
+                Fraction(queue if isinstance(queue, str) else "")
+            except (ValueError, ZeroDivisionError):
+                raise _bad(
+                    n, f"bad queue {queue!r}: want a number like 2 or 3/2"
+                ) from None
         if kind == "add":
             if eid in state:
                 raise LedgerError(
@@ -377,23 +392,30 @@ def make_event(
 
 
 def append(
-    repo: Path, build: Callable[[dict[str, Entry]], list[dict[str, object]]]
+    repo: Path,
+    build: Callable[[dict[str, Entry]], list[dict[str, object]]],
+    undo: Callable[[], None] | None = None,
 ) -> dict[str, Entry]:
     """Lock, fold, build events from the current state, append them.
 
     A LedgerError from `build` (or from validating its events) writes nothing.
+    `undo` runs, still under the lock, when anything fails before the lines are
+    written (flushed), never after: a failure after it leaves the ledger and
+    what `build` did both new.
     """
     path: Path = repo / LEDGER_REL
     if not path.is_file():
         raise LedgerError(f"no {LEDGER_REL} in {repo}; run rk.py init")
     with path.open("ab+") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
+        written: bool = False
         try:
             fh.seek(0)
             raw: bytes = fh.read()
             state: dict[str, Entry] = fold(_parse(raw))
             new: list[dict[str, object]] = build(state)
             if not new:
+                written = True  # nothing to write, nothing to undo
                 write_status(repo, state)
                 return state
             data: bytes = "".join(json.dumps(e) + "\n" for e in new).encode("ascii")
@@ -402,21 +424,34 @@ def append(
             new_state: dict[str, Entry] = fold(_parse(raw + data))
             fh.write(data)
             fh.flush()
+            written = True
             os.fsync(fh.fileno())
             write_status(repo, new_state)
         finally:
+            if not written and undo is not None:
+                undo()
             fcntl.flock(fh, fcntl.LOCK_UN)
     return new_state
 
 
 def _matches(state: dict[str, Entry], ref: str) -> list[Entry]:
     """Entries `ref` names other than by id: its label, or for a stage its exact
-    title or its code (the title up to the first '-', `03b` of `03b-paper-x`)."""
+    title or its code (the title up to the first '-', `03b` of `03b-paper-x`). A
+    planned title (<kind>-<topic>) has no code; an imported one keeps its own."""
     return [
         x
         for x in state.values()
         if x.extra.get("legacy_id") == ref
-        or (x.type == "stage" and ref in (x.title, x.title.split("-", 1)[0]))
+        or (
+            x.type == "stage"
+            and (
+                ref == x.title
+                or (
+                    ref == x.title.split("-", 1)[0]
+                    and (_imported(x) or bool(STAGE_RE.match(x.title)))
+                )
+            )
+        )
     ]
 
 
@@ -511,7 +546,9 @@ def _check_names(
     checks: list[tuple[str, str, bool]] = []  # (what, name, labels only)
     if typ == "stage":
         what: str = f"stage '{title}'"
-        checks += [(what, n, a.imported) for n in (title, title.split("-", 1)[0])]
+        coded: bool = a.imported or bool(STAGE_RE.match(title))  # as `_matches`
+        names: list[str] = [title, title.split("-", 1)[0]] if coded else [title]
+        checks += [(what, n, a.imported) for n in names]
     if a.imported and a.legacy_id is not None:
         checks.append((f"legacy id '{a.legacy_id}'", a.legacy_id, False))
     for what, n, labels_only in checks:
@@ -634,13 +671,39 @@ def _note_plus(old: str, text: str) -> str:
 
 
 def _check_stage_open(
-    state: dict[str, Entry], sid: str, typ: str, status: str, fix: str
+    state: dict[str, Entry],
+    sid: str,
+    typ: str,
+    status: str,
+    fix: str,
+    imported: bool = False,
 ) -> None:
     """Refuse putting an open or running task (or stage) into a stage that is
     done. Only tasks block a stage close; for any other type `stage` means
     "raised in", and an open one may sit in (or be set into) a closed stage. A
-    stage entry keeps the old rule: no open stage inside a done one."""
+    stage entry keeps the old rule: no open stage inside a done one. D-32 (work
+    runs only in an open stage): a dropped stage takes no entry, a planned or
+    shelved one no running or staged entry; both not for `imported` history (as
+    it was)."""
     st: Entry | None = state.get(sid) if sid else None
+    if st is not None and not imported and st.status == "dropped":
+        raise LedgerError(f"{sid} is dropped and takes no entry: {fix}")
+    if (
+        st is not None
+        and not imported
+        and status in ("running", "staged")
+        and st.status in ("planned", "shelved")
+    ):
+        way: str = "open the stage: " + (
+            f"rk stage-open {sid}" if st.status == "planned"
+            else f"rk set {sid} --status planned, then rk stage-open {sid}"
+        )
+        if _imported(st):  # an imported shelved stage is not planned again
+            way = fix
+        raise LedgerError(
+            f"{sid} is {st.status}: a {status} {typ} cannot go into it (work runs "
+            f"only in an open stage): close or shelve it first, or {way}"
+        )
     if (
         typ in ("task", "stage")
         and st is not None
@@ -653,10 +716,143 @@ def _check_stage_open(
         )
 
 
+def _check_stage_startable(state: dict[str, Entry], e: Entry) -> None:
+    """Refuse starting `e` (rk start, brief-check) while its stage is planned or
+    shelved: work runs only in an open stage. An imported shelved stage cannot
+    be planned again, so its text gives no way back."""
+    st: Entry | None = state.get(e.stage) if e.stage else None
+    if st is None or st.status not in ("planned", "shelved"):
+        return
+    if st.status == "planned":
+        raise LedgerError(f"stage {st.id} is planned: rk stage-open {st.id} first")
+    way: str = (
+        "" if _imported(st)
+        else f": rk set {st.id} --status planned, then rk stage-open {st.id}"
+    )
+    raise LedgerError(f"stage {st.id} is shelved{way}")
+
+
 def _stage_kind(title: str) -> str | None:
     """The <kind> of a stage title NN[letter]-<kind>-<topic>; None for another
     title (an imported stage may have any)."""
     return title.split("-")[1] if STAGE_RE.match(title) else None
+
+
+def _max_nn(state: dict[str, Entry]) -> int:
+    """The highest NN of a stage title NN[letter]-<kind>-<topic>, imported stages
+    too (else the next NN can hit a legacy folder); 0 if none."""
+    return max(
+        (
+            int(x.title.split("-", 1)[0].rstrip(string.ascii_lowercase))
+            for x in state.values()
+            if x.type == "stage" and STAGE_RE.match(x.title)
+        ),
+        default=0,
+    )
+
+
+def _stage_dir(e: Entry) -> str:
+    """The folder of stage `e`: pm/stages/P-<n>-<kind>-<topic>/ (n of S-n) for a
+    planned title (not imported), else pm/stages/<title>/."""
+    if not _imported(e) and PLAN_RE.match(e.title):
+        return f"pm/stages/P-{_num(e.id)}-{e.title}/"
+    return f"pm/stages/{e.title}/"
+
+
+def _queue(state: dict[str, Entry]) -> list[Entry]:
+    """The plan queue: the planned stages by their `queue` value (a Fraction as
+    a string), then by id. A shelved stage's stale value is not looked at."""
+    return sorted(
+        (x for x in state.values() if x.type == "stage" and x.status == "planned"),
+        key=lambda x: (Fraction(str(x.extra.get("queue", "0"))), _num(x.id)),
+    )
+
+
+def _queue_end(state: dict[str, Entry]) -> str:
+    """The queue value of a newly planned stage: after the last planned one."""
+    q: list[Entry] = _queue(state)
+    if not q:
+        return "1"
+    return str(math.floor(Fraction(str(q[-1].extra.get("queue", "0")))) + 1)
+
+
+def _queue_slot(
+    state: dict[str, Entry], before: str | None, after: str | None
+) -> str:
+    """The queue value for a place: midway between planned stage `before` and its
+    predecessor (its value - 1 when it is first), or between `after` and its
+    successor (its value + 1 when it is last); the end when neither is given.
+    The caller leaves the moved stage out of `state`."""
+    ref: str | None = before if before is not None else after
+    if ref is None:
+        return _queue_end(state)
+    flag: str = "--before" if before is not None else "--after"
+    tid: str = resolve(state, ref, stage=True)
+    if state[tid].status != "planned":
+        raise LedgerError(
+            f"{flag} {ref}: {tid} is {state[tid].status}; the target must be a "
+            "planned stage"
+        )
+    q: list[Entry] = _queue(state)
+    vals: list[Fraction] = [Fraction(str(x.extra.get("queue", "0"))) for x in q]
+    i: int = [x.id for x in q].index(tid)
+    if before is not None:
+        return str((vals[i - 1] + vals[i]) / 2 if i else vals[i] - 1)
+    return str((vals[i] + vals[i + 1]) / 2 if i + 1 < len(vals) else vals[i] + 1)
+
+
+def _forecast(state: dict[str, Entry]) -> dict[str, str]:
+    """`~NN` of each planned stage in queue order, as stage-open would give it
+    now: the next free NN after `_max_nn` per plain stage; a follow-up (field
+    `follows`, a stage with an NN) takes the next free letter of that NN and no
+    place in the count. Shelved stages have none. Nothing is stored."""
+    used: set[str] = set()
+    out: dict[str, str] = {}
+    for e in _queue(state):
+        t: Entry | None = state.get(str(e.extra.get("follows", "")))
+        codes: Iterator[str] = (
+            f"{n:02d}" for n in itertools.count(_max_nn(state) + 1)
+        )
+        if t is not None and STAGE_RE.match(t.title):
+            nn: str = t.title.split("-", 1)[0].rstrip(string.ascii_lowercase)
+            codes = iter([nn + c for c in string.ascii_lowercase[1:]])
+        code: str | None = next(
+            (c for c in codes if c not in used and not _matches(state, c)), None
+        )
+        if code is not None:  # none: the letters b to z are all taken
+            used.add(code)
+            out[e.id] = f"~{code}"
+    return out
+
+
+def _open_title(state: dict[str, Entry], topic: str, follows: str | None) -> str:
+    """The title of `add stage <kind>-<topic> --open`: the next NN, or with
+    `follows` (a stage NN[letter]-...) its NN plus the next letter from b. A code
+    that already names an entry (a label, an imported stage) is skipped."""
+    codes: Iterator[str] = (f"{n:02d}" for n in itertools.count(_max_nn(state) + 1))
+    if follows is not None:
+        st: Entry = state[resolve(state, follows, stage=True)]
+        if st.status == "planned":
+            raise LedgerError(
+                f"--follows {follows}: {st.id} ({st.title}) is planned and has no NN "
+                "yet; follow an opened stage"
+            )
+        if st.status not in ("open", "done"):
+            raise LedgerError(
+                f"--follows {follows}: {st.id} ({st.title}) is {st.status}; follow an "
+                "open or done stage"
+            )
+        if not STAGE_RE.match(st.title):
+            raise LedgerError(
+                f"--follows {follows}: {st.id} ({st.title}) has no NN title "
+                f"({STAGE_FORM})"
+            )
+        nn: str = st.title.split("-", 1)[0].rstrip(string.ascii_lowercase)
+        codes = iter([nn + c for c in string.ascii_lowercase[1:]])
+    for code in codes:
+        if not _matches(state, code):
+            return f"{code}-{topic}"
+    raise LedgerError(f"--follows {follows}: the letters b to z are all taken")
 
 
 def _check_one_per_kind(state: dict[str, Entry], title: str, what: str) -> None:
@@ -708,7 +904,24 @@ def _num(eid: str) -> int:
 
 
 def _is_open(e: Entry) -> bool:
+    """Stored: what checks decide on (drop, stage-close, start, records)."""
     return e.status in OPEN_STATUSES
+
+
+def shown_status(state: dict[str, Entry], e: Entry) -> str:
+    """The status shown (D-56; display only, nothing stored): an open entry
+    that is not a stage, in a planned or shelved stage, shows that stage's
+    status; any other entry its stored status."""
+    st: Entry | None = state.get(e.stage) if e.stage else None
+    if e.type != "stage" and e.status == "open" and st is not None:
+        if st.status in ("planned", "shelved"):
+            return st.status
+    return e.status
+
+
+def _shown_open(state: dict[str, Entry], e: Entry) -> bool:
+    """In the open list and its counts (rk list, STATUS.md): shown open."""
+    return shown_status(state, e) in OPEN_STATUSES
 
 
 def _imported(e: Entry) -> bool:
@@ -749,9 +962,38 @@ def _stage_line(e: Entry, state: dict[str, Entry], now: datetime) -> str:
     )
 
 
+def _open_entries(state: dict[str, Entry], stage: Entry) -> int:
+    """How many open or running entries (any type) belong to `stage`."""
+    return sum(1 for x in state.values() if x.stage == stage.id and _is_open(x))
+
+
+def _planned_line(state: dict[str, Entry]) -> str:
+    """`planned 3: ~03 paper-scan (2 entries), ~04 paper-draft (1), ...` in
+    queue order, the open entries of each stage when not 0 (D-56; the first such
+    count names its unit), cut between items to LINE_MAX with `+k more`; ""
+    when no stage is planned."""
+    fc: dict[str, str] = _forecast(state)
+    items: list[str] = []
+    first: bool = True  # the first count names its unit
+    for e in _queue(state):
+        k: int = _open_entries(state, e)
+        unit: str = (" entry" if k == 1 else " entries") if first else ""
+        first = first and not k
+        tail: str = f" ({k}{unit})" if k else ""
+        items.append(f"{fc.get(e.id, '~?')} {e.title}{tail}")
+    n: int = len(items)
+    line: str = ""
+    for k in range(n, -1, -1):  # k = items shown; k = 0 always fits
+        more: list[str] = [f"+{n - k} more"] if k < n else []
+        line = f"planned {n}: " + ", ".join(items[:k] + more)
+        if len(line) <= LINE_MAX:
+            break
+    return line if n else ""
+
+
 def render_status(state: dict[str, Entry], now: datetime) -> str:
-    open_: list[Entry] = sorted(
-        (e for e in state.values() if _is_open(e)), key=_sort_key
+    open_: list[Entry] = sorted(  # shown open: D-56
+        (e for e in state.values() if _shown_open(state, e)), key=_sort_key
     )
     stages: list[Entry] = [e for e in open_ if e.type == "stage"]
     rest: list[Entry] = [e for e in open_ if e.type != "stage"]
@@ -768,11 +1010,22 @@ def render_status(state: dict[str, Entry], now: datetime) -> str:
             out.extend(["", f"## {title}", *lines])
 
     section("Stages", [_stage_line(e, state, now) for e in stages])
+    section(  # D-49: work done, not on the base branch yet; the note says where
+        "Staged (done, not landed)",
+        [
+            _clip(f"{_item(e, now)} -- {_cut(str(e.extra.get('reason') or '-'))}")
+            for e in rest
+            if e.status == "staged"
+        ],
+    )
     section(
         "Running",
         [_item(e, now) for e in rest if e.status == "running" and e.owner != "user"],
     )
-    section("Needs you", [_item(e, now) for e in rest if e.owner == "user"])
+    section(
+        "Needs you",
+        [_item(e, now) for e in rest if e.owner == "user" and e.status != "staged"],
+    )
     fixed: dict[str, str] = {
         "task": "Open tasks",
         "fetch": "Open fetches",
@@ -790,8 +1043,24 @@ def render_status(state: dict[str, Entry], now: datetime) -> str:
                 if e.type == typ and e.status == "open" and e.owner != "user"
             ],
         )
+    fc: dict[str, str] = _forecast(state)
+    planned: list[str] = []
+    for e in _queue(state):  # each stage, then its entries shown planned (D-56)
+        planned.append(
+            _clip(
+                f"- {fc.get(e.id, '~?')} {e.id} {e.title} "
+                f"(entries: {_open_entries(state, e)})"
+            )
+        )
+        planned += [
+            _clip(f"  {_item(x, now)}")
+            for x in sorted(state.values(), key=_sort_key)
+            if x.stage == e.id and shown_status(state, x) == "planned"
+        ]
+    section("Planned stages", planned)
     shelved: list[Entry] = sorted(  # known, not planned now: not in the open view
-        (e for e in state.values() if e.status == "shelved"), key=_sort_key
+        (e for e in state.values() if shown_status(state, e) == "shelved"),
+        key=_sort_key,
     )
     section("Shelved", [_item(e, now) for e in shelved])
     decs: list[Entry] = [
@@ -841,6 +1110,7 @@ def format_list(
     stage: str | None,
     limit: int,
     include_closed: bool,
+    status: str | None = None,
 ) -> str:
     rows: list[Entry] = [
         e
@@ -848,28 +1118,56 @@ def format_list(
         if (type_ is None or e.type == type_)
         and (owner is None or e.owner == owner)
         and (stage is None or e.stage == stage)
+        and (status is None or shown_status(state, e) == status)
     ]
-    opens: list[Entry] = [e for e in rows if _is_open(e)]
-    shown: list[Entry] = sorted(rows if include_closed else opens, key=_list_key)
+    opens: list[Entry] = [e for e in rows if _shown_open(state, e)]  # D-56
+    listed: list[Entry] = opens if stage is None else [  # --stage: its entries too
+        e for e in rows if _is_open(e)
+    ]
+    shown: list[Entry] = sorted(
+        rows if include_closed or status is not None else listed, key=_list_key
+    )
+    fc: dict[str, str] = _forecast(state)
+    if status in ("planned", "shelved"):  # each stage, then its entries (D-56)
+        order: list[str] = (
+            [x.id for x in _queue(state)] if status == "planned"  # queue order
+            else [x.id for x in shown if x.type == "stage"]
+        )
+
+        def at(e: Entry) -> tuple[int, int]:
+            anchor: str = e.id if e.type == "stage" else e.stage
+            pos: int = order.index(anchor) if anchor in order else len(order)
+            return (pos, 0 if e.type == "stage" else 1)
+
+        shown.sort(key=at)  # stable: the list order within one stage
     counts: dict[str, int] = {}
     for e in sorted(opens, key=_sort_key):
         counts[e.type] = counts.get(e.type, 0) + 1
     running: int = sum(1 for e in opens if e.status == "running")
+    staged: int = sum(1 for e in opens if e.status == "staged")
     parts: list[str] = [f"{t} {c}" for t, c in counts.items()]
     head: str = ""
     for k in range(len(parts), -1, -1):  # within LINE_MAX, cut between counts
         shown_parts: list[str] = parts[:k] + (["..."] if k < len(parts) else [])
-        head = f"open {len(opens)} (running {running})"
+        head = f"open {len(opens)} (running {running}"
+        head += f", staged {staged})" if staged else ")"
         head += ": " + ", ".join(shown_parts) if shown_parts else ""
         if len(head) <= LINE_MAX:
             break
     lines: list[str] = [head]
+    unfiltered: bool = type_ is None and owner is None and stage is None
+    planned: str = _planned_line(state) if unfiltered and status is None else ""
+    if planned:  # line 2: the session-start hook prints this list as it is
+        lines.append(planned)
     cap: list[Entry] = shown[:limit] if limit else shown
     for e in cap:
         title: str = ("[imp] " if _imported(e) else "") + e.title
+        if e.status == "planned":  # forecast and entries, as in STATUS.md (D-56)
+            m: int = _open_entries(state, e)
+            title = f"{fc.get(e.id, '~?')} {title} ({m} entr{'y' if m == 1 else 'ies'})"
         lines.append(
             _clip(
-                f"{e.id:<5} {e.status:<7} {e.owner[:8]:<8} "
+                f"{e.id:<5} {shown_status(state, e):<7} {e.owner[:8]:<8} "
                 f"{age(_since(e), now):>4}  {title}"
             )
         )
@@ -903,6 +1201,16 @@ def _add_step(
         )
         if val is not None
     ]
+    if a.status == "planned":
+        raise LedgerError(
+            "--status planned: a stage is planned by add stage <kind>-<topic> "
+            "without --status; no other add and no import row sets it"
+        )
+    if a.status == "staged":  # D-50: one way in
+        raise LedgerError(
+            "--status staged: an entry is staged by rk staged ID --note TEXT, no "
+            "add sets it"
+        )
     if a.status in ("superseded", "shelved"):  # shelved needs a reason: rk shelve
         import_only.append(f"--status {a.status}")
     if import_only and not a.imported:
@@ -914,30 +1222,57 @@ def _add_step(
             date.fromisoformat(a.date)
         except ValueError:
             raise LedgerError(f"--date '{a.date}': want YYYY-MM-DD") from None
-    status: str = a.status or ("done" if typ == "decision" else "open")
+    new_stage: bool = typ == "stage" and not a.imported
+    plain: str = "planned" if new_stage and not a.open else "open"
+    status: str = a.status or ("done" if typ == "decision" else plain)
     if typ == "decision" and status in OPEN_STATUSES:
         raise LedgerError(
             "a decision is in force when logged (status done); an open question "
             'for the user is a deferred entry: add deferred "<question>" --owner user'
         )
-    if typ == "stage" and status != "open" and not a.imported:
+    if new_stage and status != plain:
         raise LedgerError(
-            f"--status {status}: a stage is logged open and closed with "
-            "stage-close; another status only with --imported"
+            f"--status {status}: a new stage is planned (add stage <kind>-<topic>) "
+            "or opened with --open, and closed with stage-close; another status "
+            "only with --imported"
         )
     if typ == "task" and not a.imported and not a.note.strip():
         raise LedgerError(TASK_NOTE)
-    if typ == "stage" and not a.imported and not STAGE_RE.match(title):
+    if (a.open or a.follows is not None) and not new_stage:
         raise LedgerError(
-            f"stage title '{title}' is not a stage folder name; want {STAGE_FORM} "
+            "--open and --follows: only on a new stage, add stage <kind>-<topic> "
+            "[--open] [--follows S-m]"
+        )
+    if (a.before is not None or a.after is not None) and (not new_stage or a.open):
+        raise LedgerError(
+            "--before/--after: only when a stage is planned (add stage "
+            "<kind>-<topic>, without --open)"
+        )
+    if a.open and not PLAN_RE.match(title):
+        raise LedgerError(
+            f"stage title '{title}' with --open: want {PLAN_FORM}, the NN is "
+            "computed (letters, digits, _ . - in the topic)"
+        )
+    if new_stage and not a.open and STAGE_RE.match(title):
+        raise LedgerError(
+            f"stage title '{title}' has an NN: use <kind>-<topic>; the NN comes at "
+            "stage-open; to open it now: rk add stage <kind>-<topic> --open"
+        )
+    if new_stage and not PLAN_RE.match(title):
+        raise LedgerError(
+            f"stage title '{title}' is not a stage name; want {PLAN_FORM} "
             "(letters, digits, _ . - in the topic)"
         )
     label: str | None = _label(a.label, "--label") if a.label is not None else None
-    made_folder: bool = typ == "stage" and not a.imported
-    folder: list[str] = [f"pm/stages/{title}/"] if made_folder else []
-    refs: list[str] = list(dict.fromkeys([*folder, *a.ref]))
 
     def step(state: dict[str, Entry]) -> tuple[str, dict[str, object]]:
+        name: str = _title(_open_title(state, title, a.follows)) if a.open else title
+        eid: str = next_id(state, types[typ])
+        folder: list[str] = []
+        if new_stage:  # the P- form of `_stage_dir` while planned
+            pre: str = f"P-{_num(eid)}-" if status == "planned" else ""
+            folder = [f"pm/stages/{pre}{name}/"]
+        refs: list[str] = list(dict.fromkeys([*folder, *a.ref]))
         links: list[str] = [  # "@KEY" links stay as given; import resolves them
             x if key_links and x.startswith("@") else _links(state, [x])[0]
             for x in a.link
@@ -947,18 +1282,17 @@ def _add_step(
             if a.stage
             else _default_stage(state, typ, a.imported)
         )
-        _check_stage_open(
-            state, stage, typ, status, "pass --stage with an open stage"
+        _check_stage_open(  # imported history: as it was
+            state, stage, typ, status, "pass --stage with an open stage", a.imported
         )
-        eid: str = next_id(state, types[typ])
         if label is not None:
             _check_label(state, label, eid)
-        _check_names(state, typ, title, a)
+        _check_names(state, typ, name, a)
         if typ == "stage" and not a.imported:  # imported history: as it was
-            _check_one_per_kind(state, title, f"add stage {title}")
+            _check_one_per_kind(state, name, f"add stage {name}")
         f: dict[str, object] = {
             "type": typ,
-            "title": title,
+            "title": name,
             "status": status,
             "owner": owner,
             "stage": stage,
@@ -968,6 +1302,11 @@ def _add_step(
         }
         if label is not None:
             f["legacy_id"] = label
+        if status == "planned":
+            f["queue"] = _queue_slot(state, a.before, a.after)
+            if a.follows is not None:  # stage-open falls back to it
+                _open_title(state, name, a.follows)  # the target must have an NN
+                f["follows"] = resolve(state, a.follows, stage=True)
         if a.imported:
             f["imported"] = True
             f["source"] = a.source
@@ -1002,7 +1341,7 @@ def _cmd_add(a: argparse.Namespace) -> int:
     e: Entry = state[made[0]]
     print(f"logged {e.id}: {e.title}{_add_tail(e, state)}")
     if e.type == "stage" and not a.imported:  # after the write: a refused add
-        folder: Path = repo / "pm" / "stages" / e.title  # makes no folder
+        folder: Path = repo / _stage_dir(e)  # makes no folder
         try:
             for sub in STAGE_DIRS:
                 (folder / sub).mkdir(parents=True, exist_ok=True)
@@ -1012,7 +1351,7 @@ def _cmd_add(a: argparse.Namespace) -> int:
                 f"{err.strerror}; make it by hand"
             ) from None
         dirs: str = " ".join(f"{s}/" for s in STAGE_DIRS)
-        print(f"folder pm/stages/{e.title}/ ({dirs})")
+        print(f"folder {_stage_dir(e)} ({dirs})")
     return 0
 
 
@@ -1095,7 +1434,8 @@ def _import_row(obj: object, who: str) -> argparse.Namespace:
     fields: dict[str, object] = {
         "who": who, "imported": True, "owner": None, "stage": None, "note": "",
         "link": [], "ref": [], "status": None, "legacy_id": None, "label": None,
-        "date": None, "key": None,
+        "date": None, "key": None, "open": False, "follows": None, "before": None,
+        "after": None,
     }
     return argparse.Namespace(**{**fields, **row})
 
@@ -1220,6 +1560,8 @@ def _add_tail(e: Entry, state: dict[str, Entry]) -> str:
     an entry that is done a late fact belongs to the stage now open, and the
     closed stage's LEDGER.md is frozen. An open entry gets the plain tail (its
     stage is the default one, or none; it may be set into a closed stage)."""
+    if e.type == "stage" and e.status == "planned":
+        return " (planned)"
     if e.stage or e.type == "stage" or e.status in OPEN_STATUSES:
         return _in_stage(e)
     for x in (state.get(i) for i in e.links):
@@ -1263,8 +1605,9 @@ def _cmd_start(a: argparse.Namespace) -> int:
         if e.status == "running":
             out.append(f"{e.id} already running")
             return []
-        if e.status != "open":
+        if e.status not in ("open", "staged"):  # staged: more work, a fix round
             raise LedgerError(f"{e.id} is {e.status}: use reopen first")
+        _check_stage_startable(state, e)  # first: its text names stage-open
         _check_stage_open(
             state, e.stage, e.type, "running",
             f"re-stage it first: set {e.id} --stage S-<x>",
@@ -1294,6 +1637,11 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
         e: Entry = _entry(state, a.id)
         ids.append(e.id)
+        if e.type == "stage" and cmd != "reopen" and e.status == "planned":
+            raise LedgerError(
+                f"{e.id} is a planned stage: use rk set {e.id} --status "
+                "shelved|dropped --note ..."
+            )
         if e.type == "stage" and cmd != "reopen":
             raise LedgerError(f"{e.id} is a stage: use stage-close")
         if e.type == "decision" and cmd != "drop":  # shelve: Q1, every type but this
@@ -1307,7 +1655,8 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
             + (("done",) if e.type == "decision" else ()),
             "shelve": OPEN_STATUSES,
             "reopen": (
-                ("done",) if e.type == "stage" else ("done", "dropped", "shelved")
+                ("done",) if e.type == "stage"
+                else ("done", "dropped", "shelved", "staged")
             ),
         }[cmd]
         if e.status not in allowed:
@@ -1321,7 +1670,7 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
             folder: Path | None = _record_folder(repo, e)
             if folder is None or not folder.is_dir():
                 raise LedgerError(
-                    f"cannot reopen {e.id}: no folder pm/stages/{e.title}/ (an "
+                    f"cannot reopen {e.id}: no folder {_stage_dir(e)} (an "
                     "imported or folderless stage); restore it or add a new stage"
                 )
             _check_one_per_kind(state, e.title, f"reopen {e.id}")
@@ -1345,6 +1694,116 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_staged_land(a: argparse.Namespace) -> int:
+    """`staged ID...`: open or running -> staged (D-49/D-50, work done, not
+    landed). `land [ID...] [--stage S]`: staged -> done, all staged entries or
+    the named ones, within one stage with --stage (D-51). One locked write, one
+    receipt line per entry; any refusal refuses the whole call."""
+    repo: Path = _repo(a)
+    who: str = _name(a.who, "--who")
+    note: str = _need_note(a)
+    a.ref = _check_refs(repo, a.ref)
+    staging: bool = a.cmd == "staged"
+    ids: list[str] = []
+
+    def build(state: dict[str, Entry]) -> list[dict[str, object]]:
+        sid: str = resolve(state, a.stage, stage=True) if a.stage else ""
+        named: list[str] = list(dict.fromkeys(resolve(state, i) for i in a.ids))
+        if not staging and not named:
+            named = [
+                e.id
+                for e in sorted(state.values(), key=lambda x: x.lines[0])
+                if e.status == "staged" and (not sid or e.stage == sid)
+            ]
+        for i in named:
+            e: Entry = state[i]
+            if staging and e.type == "stage":
+                raise LedgerError(f"{i} is a stage: a stage closes with stage-close")
+            if staging and e.type == "decision":
+                raise LedgerError(
+                    f"{i} is a decision: decisions are in force when logged"
+                )
+            if staging and e.status not in ("open", "running"):
+                raise LedgerError(f"cannot stage {i}: it is {e.status}")
+            if not staging and e.status != "staged":
+                raise LedgerError(f"cannot land {i}: it is {e.status}, not staged")
+            if not staging and sid and e.stage != sid:
+                raise LedgerError(
+                    f"cannot land {i}: it is in {e.stage or 'no stage'}, not {sid}"
+                )
+            if staging:  # D-32: no work in a planned or shelved stage
+                _check_stage_open(
+                    state, e.stage, e.type, "staged", "pick an open stage"
+                )
+        ids[:] = named
+        return [
+            make_event(who, "set", i, {
+                "status": "staged" if staging else "done",
+                "note": _note_plus(state[i].note, note),
+                "reason": note,  # where the work sits / where it landed
+                **({"refs": _union(state[i].refs, a.ref)} if a.ref else {}),
+            })
+            for i in named
+        ]  # fmt: skip
+
+    state: dict[str, Entry] = append(repo, build)
+    verb: str = "staged" if staging else "landed"
+    for i in ids:
+        print(f"{verb} {i}: {_cut(note)}{_in_stage(state[i])}")
+    if not ids:
+        print(f"{verb} 0")
+    return 0
+
+
+def _stage_status(
+    state: dict[str, Entry], e: Entry, status: str
+) -> dict[str, object]:
+    """The fields of `set S-n --status`: planned -> shelved, shelved -> planned
+    (at the queue end, the old reason cleared), planned or shelved -> dropped (no
+    open entry left in the stage). Anything else is refused with the command that
+    does it; the caller adds the note as `reason`."""
+    if e.type != "stage":
+        raise LedgerError(
+            f"--status {status}: set gives a status to a stage only; for {e.id} "
+            "use close, drop, shelve or reopen"
+        )
+    if status == "open":
+        raise LedgerError(f"--status open: only stage-open opens: rk stage-open {e.id}")
+    if status == "done":
+        raise LedgerError(
+            f"--status done: a stage closes with its sign-off: use stage-close {e.id}"
+        )
+    if (e.status, status) not in (
+        ("planned", "shelved"), ("shelved", "planned"),
+        ("planned", "dropped"), ("shelved", "dropped"),
+    ):
+        raise LedgerError(
+            f"cannot set {e.id} from {e.status} to {status}: set --status takes "
+            "planned -> shelved, shelved -> planned, planned or shelved -> dropped"
+        )
+    if status == "planned" and _imported(e):  # Q5: a legacy path, no P- folder
+        raise LedgerError(
+            f"{e.id} is imported: it has no P- folder and is not planned again; "
+            "drop it or plan a new stage"
+        )
+    if status == "dropped":
+        busy: list[Entry] = sorted(
+            (x for x in state.values() if x.stage == e.id and _is_open(x)),
+            key=lambda x: x.lines[0],
+        )
+        if busy:
+            raise LedgerError(
+                f"cannot drop {e.id}: open entries are in it: "
+                + ", ".join(f"{x.id} {x.status}" for x in busy)
+                + "; close, drop or re-stage each (set ID --stage S-x) first"
+            )
+    f: dict[str, object] = {"status": status}
+    if status == "planned":
+        f["queue"] = _queue_end(state)
+        f["reason"] = ""
+    return f
+
+
 def _cmd_set(a: argparse.Namespace) -> int:
     repo: Path = _repo(a)
     who: str = _name(a.who, "--who")
@@ -1361,10 +1820,17 @@ def _cmd_set(a: argparse.Namespace) -> int:
         or a.link
         or a.ref
         or a.ref_drop
+        or a.before is not None
+        or a.after is not None
+        or a.status is not None
     ):
         raise LedgerError(
-            "nothing to set (give --title, --owner, --label, --stage, --note, "
-            "--note-replace, --link, --ref or --ref-drop)"
+            "nothing to set (give --title, --owner, --label, --stage, --status, "
+            "--note, --note-replace, --link, --ref, --ref-drop, --before or --after)"
+        )
+    if a.status in ("shelved", "dropped") and a.note is None:  # Q4
+        raise LedgerError(
+            f"--status {a.status} needs --note: why (it is stored as the reason)"
         )
     a.ref = _check_refs(repo, a.ref)
     a.ref_drop = _rel_refs(repo, a.ref_drop, "--ref-drop", strict=False)
@@ -1380,11 +1846,24 @@ def _cmd_set(a: argparse.Namespace) -> int:
         e: Entry = _entry(state, a.id)
         ids.append(e.id)
         f: dict[str, object] = {}
+        if a.status is not None:
+            f.update(_stage_status(state, e, a.status))
+            if a.note is not None:
+                f["reason"] = a.note  # why it has this status now
+        if a.before is not None or a.after is not None:
+            if e.type != "stage" or e.status != "planned":
+                what: str = e.status if e.type == "stage" else f"a {e.type}"
+                raise LedgerError(
+                    f"{e.id} is {what}: --before/--after move a planned stage"
+                )
+            others: dict[str, Entry] = {k: v for k, v in state.items() if k != e.id}
+            f["queue"] = _queue_slot(others, a.before, a.after)
         if title is not None:
             if e.type == "stage" and not _imported(e):
                 raise LedgerError(
                     f"{e.id} is a stage: its title is its folder name "
-                    f"(pm/stages/{e.title}/) and gives its code; it is not renamed"
+                    f"({_stage_dir(e)}) and gives its code; rename it with rk "
+                    f"stage-rename {e.id} <kind>-<topic>"
                 )
             f["title"] = title
         if owner is not None:
@@ -1427,6 +1906,9 @@ def _cmd_set(a: argparse.Namespace) -> int:
     tail: str = _in_stage(state[ids[0]])
     print(f"updated {ids[0]}: {', '.join(keys)}{tail}" if keys
           else f"unchanged {ids[0]}{tail}")
+    folder: str = _stage_dir(state[ids[0]])
+    if a.status == "dropped" and "/P-" in folder and (repo / folder).is_dir():
+        print(f"folder {folder} is left: move it to pm/waste")  # the waste step
     return 0
 
 
@@ -1474,6 +1956,196 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
     return 0
 
 
+def _moved_ref(repo: Path, r: str, old: str, new: str) -> str | None:
+    """`r` with the leading path `old` (whole path components, compared after
+    normpath, so ./pm/x matches pm/x) replaced by `new`; None if no match. `old`
+    and `new`: normpath'd repo paths."""
+    if not _is_path(r):
+        return None
+    n: str = os.path.normpath(_rel_refs(repo, [r], strict=False)[0])
+    if n != old and not n.startswith(old + "/"):
+        return None
+    return new + n[len(old):] + ("/" if r.endswith("/") else "")
+
+
+def _refs_moved(
+    repo: Path, state: dict[str, Entry], old: str, new: str
+) -> tuple[dict[str, list[str]], int]:
+    """The new refs of each entry with a ref under folder `old` (moved to `new`),
+    by id, and how many ref strings change."""
+    out: dict[str, list[str]] = {}
+    k: int = 0
+    for e in sorted(state.values(), key=lambda x: x.lines[0]):
+        pairs: list[tuple[str, str | None]] = [
+            (r, _moved_ref(repo, r, old, new)) for r in e.refs
+        ]
+        hits: int = sum(1 for _, m in pairs if m is not None)
+        if hits:
+            k += hits
+            out[e.id] = list(dict.fromkeys(m or r for r, m in pairs))
+    return out, k
+
+
+def _append_renaming(
+    repo: Path,
+    build: Callable[[dict[str, Entry]], list[dict[str, object]]],
+    moves: list[tuple[Path, Path]],
+) -> dict[str, Entry]:
+    """`append`; the folder renames `build` made (it lists them in `moves`, as
+    its last step) are undone, under the lock, when anything fails before the
+    ledger lines are written. A failure after that keeps them: the ledger and
+    the folder are both new, and the error goes on."""
+
+    def undo() -> None:
+        for src, dst in reversed(moves):
+            os.rename(dst, src)
+
+    return append(repo, build, undo)
+
+
+def _cmd_stage_open(a: argparse.Namespace) -> int:
+    """Open planned stage S-n in one locked step: the next NN (a letter with
+    --follows), its P- folder renamed to the NN folder, every ref under it
+    rewritten; the rename is undone if anything fails before the ledger line is
+    written, and kept if something fails after it."""
+    repo: Path = _repo(a)
+    who: str = _name(a.who, "--who")
+    moves: list[tuple[Path, Path]] = []
+    said: list[str] = []
+
+    def build(state: dict[str, Entry]) -> list[dict[str, object]]:
+        sid: str = resolve(state, a.id, stage=True)
+        st: Entry = state[sid]
+        if st.status != "planned":
+            raise LedgerError(f"{sid} is {st.status}: only a planned stage opens")
+        kept: object = st.extra.get("follows")  # given at plan time
+        follows: str | None = (
+            a.follows if a.follows is not None
+            else kept if isinstance(kept, str) else None
+        )
+        title: str = _title(_open_title(state, st.title, follows))
+        _check_names(state, "stage", title, a)
+        _check_one_per_kind(state, title, f"stage-open {sid}")
+        old: str = _stage_dir(st)
+        new: str = f"pm/stages/{title}/"
+        refs, k = _folder_move_refs(repo, state, f"stage-open {sid}", old, new)
+        ev: dict[str, object] = make_event(
+            who, "set", sid,
+            {"status": "open", "title": title, "refs": refs.pop(sid, st.refs)},
+        )  # fmt: skip
+        ev["rules"] = rule_stamps(repo)
+        evs: list[dict[str, object]] = [ev] + [
+            make_event(who, "set", i, {"refs": r}) for i, r in refs.items()
+        ]
+        _rename_folder(repo, f"stage-open {sid}", old, new, moves)
+        said[:] = [f"opened {sid}: {title}", f"folder {old} -> {new}"]
+        said.append(f"refs: {k} rewritten")
+        return evs
+
+    _append_renaming(repo, build, moves)
+    print("\n".join(said))
+    return 0
+
+
+def _folder_move_refs(
+    repo: Path, state: dict[str, Entry], what: str, old: str, new: str
+) -> tuple[dict[str, list[str]], int]:
+    """Before stage folder `old` becomes `new` (`what`: the command and id, for
+    the refusals): refuse a missing `old` or a `new` that is there (folders are
+    never merged); then `_refs_moved` of the two."""
+    if not (repo / old).is_dir():
+        raise LedgerError(f"cannot {what}: no folder {old}; restore it first")
+    if os.path.lexists(repo / new):
+        raise LedgerError(
+            f"cannot {what}: {new} is there already; folders are not merged: move "
+            "it away first"
+        )
+    return _refs_moved(repo, state, old.rstrip("/"), new.rstrip("/"))
+
+
+def _rename_folder(
+    repo: Path, what: str, old: str, new: str, moves: list[tuple[Path, Path]]
+) -> None:
+    """The last step of a `build` under `_append_renaming`: rename `old` to `new`
+    and list it in `moves`; nothing may fail in `build` after it."""
+    try:
+        os.rename(repo / old, repo / new)
+    except OSError as err:
+        raise LedgerError(f"cannot {what}: {old} -> {new}: {err.strerror}") from None
+    moves.append((repo / old, repo / new))
+
+
+def _renamed_title(e: Entry, topic: str) -> str:
+    """Stage `e`'s title with its kind-topic part replaced by `topic`: the
+    NN[letter]- prefix of an opened or done stage stays; a planned or shelved one
+    (no NN; its P-<n> is in the folder name) is just `topic`."""
+    if STAGE_RE.match(e.title):
+        return f"{e.title.split('-', 1)[0]}-{topic}"
+    return topic
+
+
+def _cmd_stage_rename(a: argparse.Namespace) -> int:
+    """Rename a stage's kind-topic in one locked step: the NN or P-<n> stays,
+    the folder is renamed, every ref under it rewritten (as stage-open); a done
+    stage needs --note and gets its record written again."""
+    repo: Path = _repo(a)
+    who: str = _name(a.who, "--who")
+    if not PLAN_RE.match(a.topic):
+        raise LedgerError(
+            f"stage-rename {a.id} '{a.topic}': want {PLAN_FORM} (letters, digits, "
+            "_ . - in the topic); the NN or P-<n> stays"
+        )
+    if a.note is not None and not a.note.strip():
+        raise LedgerError("--note needs text")
+    moves: list[tuple[Path, Path]] = []
+    said: list[str] = []
+    done: list[str] = []
+
+    def build(state: dict[str, Entry]) -> list[dict[str, object]]:
+        sid: str = resolve(state, a.id, stage=True)
+        st: Entry = state[sid]
+        if _imported(st):
+            raise LedgerError(
+                f"{sid} is imported: its folder is a legacy path and keeps its name"
+            )
+        if st.status in ("dropped", "superseded"):
+            raise LedgerError(
+                f"{sid} is {st.status}: a dropped or superseded stage is not renamed"
+            )
+        if st.status == "done" and a.note is None:
+            raise LedgerError(
+                f"{sid} is done: renaming a closed stage needs --note: why (text "
+                "outside the ledger keeps the old path)"
+            )
+        title: str = _title(_renamed_title(st, a.topic))
+        if title == st.title:
+            raise LedgerError(f"{sid} is named {title} already: nothing to rename")
+        others: dict[str, Entry] = {k: v for k, v in state.items() if k != sid}
+        _check_names(others, "stage", title, a)  # its own code stays its own
+        if st.status == "open":
+            _check_one_per_kind(others, title, f"stage-rename {sid}")
+        old: str = _stage_dir(st)
+        new: str = _stage_dir(replace(st, title=title))
+        refs, k = _folder_move_refs(repo, state, f"stage-rename {sid}", old, new)
+        f: dict[str, object] = {"title": title, "refs": refs.pop(sid, st.refs)}
+        if a.note is not None:
+            f["note"] = _note_plus(st.note, a.note)
+        evs: list[dict[str, object]] = [make_event(who, "set", sid, f)] + [
+            make_event(who, "set", i, {"refs": r}) for i, r in refs.items()
+        ]
+        _rename_folder(repo, f"stage-rename {sid}", old, new, moves)
+        said[:] = [f"renamed {sid}: {st.title} -> {title}", f"folder {old} -> {new}"]
+        said.append(f"refs: {k} rewritten")
+        done[:] = [sid] if st.status == "done" else []
+        return evs
+
+    state: dict[str, Entry] = _append_renaming(repo, build, moves)
+    print("\n".join(said))
+    if done:  # its record is written again with the stage-close writer
+        print(_write_stage_record(repo, state[done[0]]))
+    return 0
+
+
 def _cmd_reref(a: argparse.Namespace) -> int:
     repo: Path = _repo(a)
     who: str = _name(a.who, "--who")
@@ -1489,23 +2161,15 @@ def _cmd_reref(a: argparse.Namespace) -> int:
             "again: move to a path outside OLD"
         )
 
-    def moved(r: str) -> str | None:
-        """`r` with the leading path OLD (whole path components, compared after
-        normpath, so ./pm/x matches pm/x) replaced by NEW; None if no match."""
-        if not _is_path(r):
-            return None
-        n: str = os.path.normpath(_rel_refs(repo, [r], strict=False)[0])
-        if n != old and not n.startswith(old + "/"):
-            return None
-        return new + n[len(old):] + ("/" if r.endswith("/") else "")
-
     changed: list[tuple[str, str, str]] = []  # (id, old ref, new ref)
 
     def plan(state: dict[str, Entry]) -> list[dict[str, object]]:
         changed.clear()
         out: list[dict[str, object]] = []
         for e in sorted(state.values(), key=lambda x: x.lines[0]):
-            pairs: list[tuple[str, str | None]] = [(r, moved(r)) for r in e.refs]
+            pairs: list[tuple[str, str | None]] = [
+                (r, _moved_ref(repo, r, old, new)) for r in e.refs
+            ]
             hits: list[tuple[str, str]] = [(r, m) for r, m in pairs if m is not None]
             if not hits:
                 continue
@@ -1560,6 +2224,7 @@ def _cmd_list(a: argparse.Namespace) -> int:
             stage=stage,
             limit=_nonneg(a.limit, "--limit"),
             include_closed=a.all,
+            status=a.status,
         )
     )
     return 0
@@ -1600,6 +2265,10 @@ def _show_one(
     fields: list[tuple[str, str]] = [  # the legacy_id field shows as label
         ("id", e.id), ("label", str(e.extra.get("legacy_id", ""))),
         ("type", e.type), ("title", e.title), ("status", e.status),
+        *(  # D-56: one line when the shown status differs
+            [("shown", f"{s} (stage {e.stage} is {s})")]
+            if (s := shown_status(state, e)) != e.status else []
+        ),
         ("owner", e.owner), ("stage", e.stage),
         ("note", e.note.replace("\n", "\\n")),
         ("links", ", ".join(e.links)), ("refs", ", ".join(e.refs)),
@@ -1691,7 +2360,8 @@ def _cmd_recent(a: argparse.Namespace) -> int:
 def _cmd_render(a: argparse.Namespace) -> int:
     repo: Path = _repo(a)
     state: dict[str, Entry] = append(repo, lambda s: [])
-    print(f"wrote {STATUS_REL} ({sum(1 for e in state.values() if _is_open(e))} open)")
+    n: int = sum(1 for e in state.values() if _shown_open(state, e))  # D-56
+    print(f"wrote {STATUS_REL} ({n} open)")
     return 0
 
 
@@ -1728,17 +2398,17 @@ def _sign_off_problems(
 
 
 def _reopen_line(events: list[tuple[int, dict[str, object]]], sid: str) -> int:
-    """Line of the last reopen of stage `sid` (a set to open); 0 if none."""
+    """Line of the last reopen of stage `sid` (a set to open); 0 if none. The
+    stage-open of a planned stage (planned -> open) is no reopen."""
     line: int = 0
+    was: object = None
     for n, ev in events:
         f: object = ev.get("f")
-        if (
-            ev.get("id") == sid
-            and ev.get("ev") == "set"
-            and isinstance(f, dict)
-            and f.get("status") == "open"
-        ):
+        if ev.get("id") != sid or not isinstance(f, dict):
+            continue
+        if ev.get("ev") == "set" and f.get("status") == "open" and was != "planned":
             line = n
+        was = f.get("status", was)
     return line
 
 
@@ -1759,7 +2429,7 @@ def _stage_checks(repo: Path, ref: str) -> None:
         raise LedgerError(
             f"stage-close {sid} refused: {n_hard} HARD finding(s) above; a missing "
             "ref: restore the file or set <id> --ref-drop <path>; a missing stage "
-            f"folder: restore pm/stages/{state[sid].title}/"
+            f"folder: restore {_stage_dir(state[sid])}"
         )
 
 
@@ -1778,22 +2448,29 @@ def render_stage_record(
     Stage entries, entries touched in the window (the stage's open spans: add or
     reopen to close), decisions by owner, what is left open, the kit, session
     and rule values seen. A reopened stage's record also carries RECORD_MARK and
-    a `Reopened` part; a stage never reopened gets no such line."""
+    a `Reopened` part; a stage never reopened gets no such line. The one thing
+    read after the close (D-43): a later title change adds the line `renamed to
+    <title> on <date>` (the last one) below the head, which keeps the title at
+    the close."""
     end: int = _close_line(events, sid) or 0
     upto: list[tuple[int, dict[str, object]]] = [(n, v) for n, v in events if n <= end]
     state: dict[str, Entry] = fold(upto)
     st: Entry = state[sid]
-    found: list[tuple[int, int | None]] = _stage_spans(upto, {sid})[sid]
-    added_closed: bool = not (found and found[0][0] == st.lines[0])
     spans: list[tuple[int, int]] = [
-        (lo, end if hi is None else hi) for lo, hi in _with_add_span(found, st.lines[0])
+        (lo, end if hi is None else hi)
+        for lo, hi in _record_spans(upto, sid, st.lines[0])
     ]
+    first: int = spans[0][0]  # the add line, or the stage-open of a planned add
+    added_closed: bool = spans[0] == (first, first)  # span 0 is the add line only
     window: list[tuple[int, dict[str, object]]] = [
         (n, v) for n, v in upto if any(lo <= n <= hi for lo, hi in spans)
     ]
     by_line: dict[int, dict[str, object]] = dict(upto)
+    from_ts: object = (  # created: an imported stage's --date, as in 0.2.4
+        st.created if first == st.lines[0] else by_line[first].get("ts")
+    )
     window_line: str = (  # one span: the form of 0.2.3, byte for byte
-        f"Window: ledger lines {st.lines[0]} to {end}, {st.created} to {st.updated}."
+        f"Window: ledger lines {first} to {end}, {from_ts} to {st.updated}."
         if len(spans) == 1
         else "Window: ledger lines " + ", ".join(  # times per span, not across gaps
             f"{lo} to {hi} ({by_line[lo].get('ts')} to {by_line[hi].get('ts')})"
@@ -1851,8 +2528,16 @@ def render_stage_record(
         return ", ".join(dict.fromkeys(vals)) or "none"
 
     close_ev: dict[str, object] = by_line[end]
+    renamed: list[str] = []  # D-43: a title change after the close, the last one
+    for n, v in events:
+        nf: object = v.get("f")
+        if n > end and v.get("id") == sid and isinstance(nf, dict) and "title" in nf:
+            renamed = [f"renamed to {nf['title']} on {str(v.get('ts'))[:10]}"]
+            if nf["title"] == st.title:  # back to the title at the close
+                renamed = []
     out: list[str] = [
         _record_head(st),
+        *renamed,
         *([RECORD_MARK.format(sid=sid, end=end)] if reopens else []),
         "",
         f"Generated from {LEDGER_REL} by rk.py when the stage was closed; frozen",
@@ -1873,7 +2558,7 @@ def render_stage_record(
         "## Seen in the window",
         f"kit: {seen('kit')}",
         f"sid: {seen('sid')}",
-        f"rules at open: {_stamps(by_line[st.lines[0]])}",
+        f"rules at open: {_stamps(by_line[first])}",
         f"rules at close: {_stamps(close_ev)}",
     ]
     return "\n".join(out) + "\n"
@@ -1896,14 +2581,25 @@ def _record_current(
     want: str = render_stage_record(events, sid)
     if text.split("\n", 1)[0] != want.split("\n", 1)[0]:
         return False
+
+    def renamed(t: str) -> str | None:
+        """The `renamed to` line below the head (D-43), if there is one."""
+        second: list[str] = t.split("\n", 2)[1:2]
+        return second[0] if second and second[0].startswith("renamed to ") else None
+
+    if renamed(text) != renamed(want):  # a title change after the close
+        return False
     mark: re.Match[str] | None = RECORD_MARK_RE.search(text)
     if mark is not None:
         now: re.Match[str] | None = RECORD_MARK_RE.search(want)
         return now is not None and now.group(0) == mark.group(0)
     end: int = _close_line(events, sid) or 0
-    st: Entry = fold([(n, v) for n, v in events if n <= end])[sid]
+    upto: list[tuple[int, dict[str, object]]] = [(n, v) for n, v in events if n <= end]
+    st: Entry = fold(upto)[sid]
+    lo: int = _record_spans(upto, sid, st.lines[0])[0][0]  # add line, or the open
+    from_ts: object = st.created if lo == st.lines[0] else dict(upto)[lo].get("ts")
     old: str = (  # 0.2.3: one span, add to close; never change this literal
-        f"Window: ledger lines {st.lines[0]} to {end}, {st.created} to {st.updated}."
+        f"Window: ledger lines {lo} to {end}, {from_ts} to {st.updated}."
     )
     return old in text.split("\n")
 
@@ -1919,7 +2615,7 @@ def _file_text(path: Path) -> str | None:
 def _record_folder(repo: Path, st: Entry) -> Path | None:
     """The folder for the record of stage `st`; None when its title is no folder
     name (`.`, `..`, odd characters) or an imported stage has no folder."""
-    folder: Path = repo / "pm" / "stages" / st.title
+    folder: Path = repo / _stage_dir(st)
     if st.title in (".", "..") or not NAME_RE.match(st.title):
         return None
     return None if _imported(st) and not os.path.isdir(folder) else folder
@@ -1938,10 +2634,10 @@ def _write_stage_record(repo: Path, st: Entry) -> str:
     """Write LEDGER.md into the folder of the closed stage `st`; the receipt line.
     Only stage-close calls this; the file is never edited by hand. A file that
     is there without the generated header is not overwritten."""
-    rel: str = f"pm/stages/{st.title}/{STAGE_RECORD}"
+    rel: str = f"{_stage_dir(st)}{STAGE_RECORD}"
     folder: Path | None = _record_folder(repo, st)
     if folder is None:
-        return f"no {STAGE_RECORD}: {st.id} has no folder pm/stages/{st.title}/"
+        return f"no {STAGE_RECORD}: {st.id} has no folder {_stage_dir(st)}"
     tmp: Path = folder / (STAGE_RECORD + ".tmp")
     again: str = f"; then run rk stage-close {st.id} to write it"
     try:
@@ -2007,9 +2703,13 @@ def _cmd_stage_close(a: argparse.Namespace) -> int:
         )
         if busy:
             t: str = busy[0].id
+            land: str = (
+                "land the staged ones once merged (rk land T-<n>...), "
+                if any(e.status == "staged" for e in busy) else ""
+            )
             problems.append(
                 ", ".join(f"{e.id} {e.status}" for e in busy)
-                + f": close, drop, shelve, re-stage (set {t} --stage S-<x>) or "
+                + f": {land}close, drop, shelve, re-stage (set {t} --stage S-<x>) or "
                 f"defer them (add deferred ... --link {t}, then drop {t} --note"
                 ' "deferred as DF-<k>")'
             )
@@ -2185,6 +2885,19 @@ def _with_add_span(
     return found if found and found[0][0] == add else [(add, add), *found]
 
 
+def _record_spans(
+    events: list[tuple[int, dict[str, object]]], sid: str, add: int
+) -> list[tuple[int, int | None]]:
+    """A stage's spans as its record counts them: a stage added planned starts
+    at its stage-open (the planned add is no close, the open no reopen); any
+    other stage as `_with_add_span`."""
+    found: list[tuple[int, int | None]] = _stage_spans(events, {sid})[sid]
+    f: object = dict(events)[add].get("f")
+    if isinstance(f, dict) and f.get("status") == "planned":
+        return found
+    return _with_add_span(found, add)
+
+
 def _ignored(repo: Path, refs: list[str]) -> set[str]:
     """Those of `refs` git ignores (`check-ignore`; works for missing files too;
     tracked files are never ignored). Empty set when git cannot tell."""
@@ -2229,17 +2942,19 @@ def _findings(
         ).items()
     }
     # folder and not-in-HEAD checks (scope unchanged): an imported stage only
-    # once it was reopened here (a span that does not start at its import line)
+    # once it was reopened here (a span that does not start at its import line);
+    # not a dropped stage: its folder goes to pm/waste
     stages: list[Entry] = [
         e for e in entries
         if e.type == "stage"
+        and e.status != "dropped"
         and (not _imported(e) or any(lo != e.lines[0] for lo, _ in spans[e.id]))
     ]
     present: list[tuple[str, str]] = []  # (id, ref) of refs that exist
     imp: list[tuple[str, str]] = []
     gone: list[tuple[str, str]] = []  # missing, not imported, not in waste
     for e in entries:
-        own: str = f"pm/stages/{e.title}/" if e.type == "stage" else ""
+        own: str = _stage_dir(e) if e.type == "stage" else ""
         for r in e.refs:
             if not _is_path(r) or r == own:  # own folder: the folder check
                 continue
@@ -2279,7 +2994,7 @@ def _findings(
         out.append((False, G_IMPORTED, f"{len(imp)} refs of {n} imported entries "
                     f"missing, e.g. {imp[0][0]} {imp[0][1]}"))
     for st in stages:
-        folder: str = f"pm/stages/{st.title}/"
+        folder: str = _stage_dir(st)
         if (repo / folder).is_dir():
             continue
         tracked: subprocess.CompletedProcess[bytes] | None = (
@@ -2302,7 +3017,7 @@ def _findings(
             st_r: subprocess.CompletedProcess[bytes] | None = _git(
                 repo,
                 ["status", "--porcelain", "--untracked-files=all", "--",
-                 f"pm/stages/{st.title}/"],
+                 _stage_dir(st)],
             )
             files: int = (
                 len(st_r.stdout.splitlines()) if st_r and st_r.returncode == 0 else 0
@@ -2501,9 +3216,16 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
                 problems.append(f"{eid} is not a task")
             elif not _is_open(e):
                 problems.append(f"{eid} is {e.status}")
+            elif e.status in ("open", "staged"):  # the one this call would start
+                try:
+                    _check_stage_startable(state, e)
+                except LedgerError as err:
+                    problems.append(f"{eid}: {err}")
         if problems:
             return []
-        started: list[Entry] = [state[i] for i in ids if state[i].status == "open"]
+        started: list[Entry] = [
+            state[i] for i in ids if state[i].status in ("open", "staged")
+        ]
         out.extend(f"started {e.id}: {e.title}" for e in started)
         return [make_event(who, "set", e.id, {"status": "running"}) for e in started]
 
@@ -2552,6 +3274,11 @@ def _parser() -> argparse.ArgumentParser:
     lab.add_argument("--legacy-id", default=None)
     lab.add_argument("--label", default=None, help="unique; e.g. 03b/W4")
     pa.add_argument("--date", default=None)
+    pa.add_argument("--open", action="store_true")
+    pa.add_argument("--follows", default=None)
+    place = pa.add_mutually_exclusive_group()
+    place.add_argument("--before", default=None, metavar="S")
+    place.add_argument("--after", default=None, metavar="S")
     ps: argparse.ArgumentParser = sub.add_parser("start", parents=[common])
     ps.add_argument("id")
     ps.add_argument("--owner", default=None)
@@ -2566,12 +3293,26 @@ def _parser() -> argparse.ArgumentParser:
         pc.add_argument("--ref", action="append", default=[])
         if name != "reopen":
             pc.add_argument("--link", action="append", default=[])
+    for name in ("staged", "land"):  # D-50, D-51
+        pg: argparse.ArgumentParser = sub.add_parser(name, parents=[common])
+        pg.add_argument("ids", nargs="+" if name == "staged" else "*", metavar="ID")
+        pg.add_argument(
+            "--note", default=None,
+            help="required: where the work sits (staged) or landed (land); "
+            "added to the note and stored as `reason`",
+        )
+        pg.add_argument("--ref", action="append", default=[])
+        if name == "land":
+            pg.add_argument("--stage", default=None, help="only this stage's")
+        else:
+            pg.set_defaults(stage=None)
     pt: argparse.ArgumentParser = sub.add_parser("set", parents=[common])
     pt.add_argument("id")
     pt.add_argument("--title", default=None)
     pt.add_argument("--owner", default=None)
     pt.add_argument("--label", default=None, help="unique; e.g. 03b/W4")
     pt.add_argument("--stage", default=None)
+    pt.add_argument("--status", choices=STATUSES, default=None)
     notes = pt.add_mutually_exclusive_group()
     notes.add_argument("--note", default=None, help="added as a new line of the note")
     notes.add_argument(
@@ -2583,6 +3324,9 @@ def _parser() -> argparse.ArgumentParser:
         "--ref-drop", action="append", default=[], metavar="PATH",
         help="removes this ref (exactly as shown by show); the history keeps it",
     )
+    moveto = pt.add_mutually_exclusive_group()
+    moveto.add_argument("--before", default=None, metavar="S")
+    moveto.add_argument("--after", default=None, metavar="S")
     pu: argparse.ArgumentParser = sub.add_parser("supersede", parents=[common])
     pu.add_argument("id")
     pu.add_argument("title")
@@ -2594,6 +3338,7 @@ def _parser() -> argparse.ArgumentParser:
     pl.add_argument("--type", default=None)
     pl.add_argument("--owner", default=None)
     pl.add_argument("--stage", default=None)
+    pl.add_argument("--status", choices=STATUSES, default=None)
     pl.add_argument("--limit", type=int, default=LIST_LIMIT)
     pl.add_argument("--all", action="store_true")
     ph: argparse.ArgumentParser = sub.add_parser("show", parents=[common])
@@ -2614,6 +3359,15 @@ def _parser() -> argparse.ArgumentParser:
     pz.add_argument("id")
     pz.add_argument("--sign-off", default=None)
     pz.add_argument("--ref", action="append", default=[])
+    po: argparse.ArgumentParser = sub.add_parser("stage-open", parents=[common])
+    po.add_argument("id")
+    po.add_argument("--follows", default=None)
+    po.set_defaults(imported=False, legacy_id=None)  # for _check_names
+    pr: argparse.ArgumentParser = sub.add_parser("stage-rename", parents=[common])
+    pr.add_argument("id")
+    pr.add_argument("topic")
+    pr.add_argument("--note", default=None)
+    pr.set_defaults(imported=False, legacy_id=None)  # for _check_names
     pv: argparse.ArgumentParser = sub.add_parser(
         "reref",
         parents=[common],
@@ -2662,6 +3416,8 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "drop": _close_drop_reopen,
     "shelve": _close_drop_reopen,
     "reopen": _close_drop_reopen,
+    "staged": _cmd_staged_land,
+    "land": _cmd_staged_land,
     "set": _cmd_set,
     "supersede": _cmd_supersede,
     "list": _cmd_list,
@@ -2674,6 +3430,8 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "import": _cmd_import,
     "doctor": _cmd_doctor,
     "reref": _cmd_reref,
+    "stage-open": _cmd_stage_open,
+    "stage-rename": _cmd_stage_rename,
 }
 
 

@@ -7,17 +7,19 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
-import { labelOf, matches, pinExact, type Entry } from "@/lib/ledger";
+import { idHint, labelOf, matches, pinExact, shownStatus, type Entry } from "@/lib/ledger";
 
 // Cmd-K / Ctrl-K: the same search as the header box, over the whole ledger
 // (no filters), first 50 hits
 export function Palette({
   entries,
   idOnly,
+  exact,
   onOpen,
 }: {
   entries: Entry[];
   idOnly: boolean; // the header's id toggle
+  exact: boolean; // the header's exact toggle (id mode only)
   onOpen: (id: string) => void;
 }) {
   const [show, setShow] = useState(false);
@@ -35,13 +37,13 @@ export function Palette({
     return () => window.removeEventListener("keydown", on);
   }, []);
 
-  const hits = pinExact(entries.filter((e) => matches(e, input, idOnly)), input).slice(0, 50);
+  const hits = pinExact(entries.filter((e) => matches(e, input, idOnly, exact)), input).slice(0, 50);
   return (
     <CommandDialog open={show} onOpenChange={setShow} title="Search" description="Find an entry">
       <Command shouldFilter={false}>
-        <CommandInput value={input} onValueChange={setInput} placeholder={idOnly ? "ids and labels, exact" : "search id, title, note..."} />
+        <CommandInput value={input} onValueChange={setInput} placeholder={idOnly ? (exact ? "whole ids and labels" : "id prefixes, whole labels") : "search id, title, note..."} />
         {idOnly && (
-          <div className="px-3 py-1 text-xs text-muted-foreground">id mode: exact ids and labels</div>
+          <div className="px-3 py-1 text-xs text-muted-foreground">id mode: {idHint(exact)}</div>
         )}
         <CommandList>
           <CommandEmpty>no match</CommandEmpty>
@@ -56,7 +58,7 @@ export function Palette({
             >
               <span className="font-mono">{e.id}</span>
               {labelOf(e) && <span className="font-mono text-muted-foreground">{labelOf(e)}</span>}
-              <span className="text-muted-foreground">{e.status}</span>
+              <span className="text-muted-foreground">{shownStatus(e)}</span>
               <span className="truncate">{e.title}</span>
             </CommandItem>
           ))}

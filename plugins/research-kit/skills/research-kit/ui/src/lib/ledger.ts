@@ -3,6 +3,7 @@ export type Entry = {
   owner: string; stage: string; note: string; links: string[]; refs: string[];
   created: string; updated: string; started: string;
   extra: Record<string, string | boolean>; lines: number[];
+  shown?: string; // the kit's status to display (an open entry of a planned stage: planned); see shownStatus
 };
 export type Ev = {
   line: number; ts: string; who: string; ev: "add" | "set";
@@ -12,11 +13,14 @@ export type Ev = {
 export type Ledger = {
   repo: string; entries: Entry[]; events: Ev[];
   types: Record<string, string>;
+  // from the kit: planned stage ids in queue order and their `~NN` strings;
+  // missing from an older kit
+  plan?: { queue: string[]; forecast: Record<string, string> };
 };
 export type Tab = "list" | "board" | "stages" | "timeline";
 export type Route = {
   tab: Tab; status: string[] | null; type: string[];
-  stage: string[]; owner: string[]; q: string; idOnly: boolean;
+  stage: string[]; owner: string[]; q: string; idOnly: boolean; exact: boolean;
   sort: SortKey; desc: boolean; e: string | null;
 };
 // the table's columns (same names), then the two timestamps that have no column
@@ -34,16 +38,29 @@ export const DEFAULT_ORDER: Record<SortTab, string> = {
 };
 
 export const NONE = "-"; // filter token for an empty owner / stage
-export const STATUSES = ["open", "running", "done", "dropped", "superseded", "shelved"];
+export const STATUSES = ["open", "running", "staged", "done", "dropped", "superseded", "shelved", "planned"];
 
-export const BOARD_COLS = ["running", "open", "deferred", "shelved", "done", "dropped", "superseded"];
+export const BOARD_COLS = ["running", "open", "deferred", "planned", "shelved", "staged", "done", "dropped", "superseded"];
 
-// Board column of an entry: its status, except that an open or running
+// The status shown for an entry (badge, filter, counts, board, sort): the kit's
+// `shown`, which differs from `status` for an open entry in a planned or shelved
+// stage; `status` when the kit sends none. Nothing is inherited here.
+export function shownStatus(e: Entry): string {
+  return e.shown ?? e.status;
+}
+
+// [status, entries shown with it] for each status in STATUSES that has entries
+export function statusCounts(es: Entry[]): [string, number][] {
+  return STATUSES.map((s): [string, number] => [s, es.filter((e) => shownStatus(e) === s).length]).filter(
+    ([, n]) => n > 0,
+  );
+}
+
+// Board column of an entry: its shown status, except that an open or running
 // `deferred` entry goes to the "deferred" column (it is parked, not open).
 export function boardCol(e: Entry): string {
-  return e.type === "deferred" && (e.status === "open" || e.status === "running")
-    ? "deferred"
-    : e.status;
+  const s = shownStatus(e);
+  return e.type === "deferred" && (s === "open" || s === "running") ? "deferred" : s;
 }
 
 const TABS: readonly string[] = ["list", "board", "stages", "timeline"];
@@ -100,6 +117,7 @@ export function parseRoute(hash: string): Route {
     owner: multi("owner"),
     q: dec(raw("q") ?? ""),
     idOnly: raw("idonly") === "1",
+    exact: raw("exact") === "1",
     sort: SORT_KEYS.find((k) => k === raw("sort")) ?? "default",
     desc: raw("dir") === "desc",
     e: eq ? dec(eq) : ID_ONLY.test(path) ? path : null,
@@ -115,6 +133,7 @@ export function formatRoute(r: Route): string {
   if (r.owner.length) p.push(`owner=${enc(r.owner)}`);
   if (r.q) p.push(`q=${encodeURIComponent(r.q)}`);
   if (r.idOnly) p.push("idonly=1");
+  if (r.idOnly && r.exact) p.push("exact=1"); // exact belongs to id mode
   if (r.sort !== "default") p.push(`sort=${r.sort}`);
   if (r.desc) p.push("dir=desc");
   if (r.e) p.push(`e=${encodeURIComponent(r.e)}`);
@@ -142,14 +161,81 @@ export function backlinks(l: Ledger): Map<string, string[]> {
   return m;
 }
 
+// The number a stage shows in the Stages table: the kit's forecast string as sent
+// (`~02`) for a planned stage ("" when `forecast` lacks it), else the NN[letter]
+// code of its title ("03b-paper-x" -> "03b"), "" when it has none. Nothing is computed.
+export function stageNumber(e: Entry, forecast: Record<string, string> | undefined): string {
+  if (e.status === "planned") return forecast?.[e.id] ?? "";
+  const c = stageCodeOf(e.title) ?? "";
+  return /^\d+[a-z]?$/.test(c) ? c : "";
+}
+
+// Stages by number (the "~" ignored): NN, then letter (none before b); `dir` -1
+// reverses that. Stages without a number come last, by id number in the same
+// direction. Ties by id number. Does not change its input.
+export function orderStages(
+  stages: Entry[],
+  forecast: Record<string, string> | undefined,
+  dir: 1 | -1,
+): Entry[] {
+  const key = (e: Entry): [number, string] | null => {
+    const m = /^~?(\d+)([a-z]?)$/.exec(stageNumber(e, forecast));
+    return m ? [Number(m[1]), m[2]] : null;
+  };
+  return stages
+    .map((e) => ({ e, k: key(e) }))
+    .sort((a, b) => {
+      if (a.k && b.k) {
+        const c = a.k[0] - b.k[0] || (a.k[1] < b.k[1] ? -1 : a.k[1] > b.k[1] ? 1 : 0);
+        if (c) return c * dir;
+      } else if (a.k || b.k) {
+        return a.k ? -1 : 1;
+      }
+      return (num(a.e.id) - num(b.e.id)) * dir;
+    })
+    .map((x) => x.e);
+}
+
+// A board column's entries with the stages grouped: the stage entries in no. order
+// (orderStages, lowest first), each followed directly by the entries of that stage
+// by id number; entries whose stage card is not in `es` come last in their order.
+export function underStages(es: Entry[], forecast: Record<string, string> | undefined): Entry[] {
+  const stages = orderStages(es.filter((e) => e.type === "stage"), forecast, 1);
+  const rest = es.filter((e) => e.type !== "stage");
+  const own = (s: Entry): Entry[] =>
+    rest.filter((e) => e.stage === s.id).sort((a, b) => num(a.id) - num(b.id));
+  const placed = new Set(stages.flatMap(own));
+  return [...stages.flatMap((s) => [s, ...own(s)]), ...rest.filter((e) => !placed.has(e))];
+}
+
+// the earlier titles of entry `id` from its events (in file order), newest first;
+// each with the day it was replaced
+export function earlierTitles(events: Ev[], id: string): { title: string; until: string }[] {
+  const out: { title: string; until: string }[] = [];
+  let cur: string | null = null;
+  for (const ev of events) {
+    const t = ev.id === id ? ev.f.title : undefined;
+    if (typeof t !== "string") continue;
+    if (cur !== null && t !== cur) out.push({ title: cur, until: ev.ts.slice(0, 10) });
+    cur = t;
+  }
+  return out.reverse();
+}
+
+// the one text for what id mode matches (id button, exact button, palette hint)
+export const idHint = (exact: boolean): string =>
+  `ids match ${exact ? "whole" : "by prefix"}, labels match whole`;
+
 // idOnly: the query is a list of ids / labels (split on spaces and commas);
-// an entry matches when its id or label equals one of them exactly
-export function matches(e: Entry, q: string, idOnly = false): boolean {
+// an entry matches when its id starts with one of them (equals one, with `exact`)
+// or its label equals one exactly
+export function matches(e: Entry, q: string, idOnly = false, exact = false): boolean {
   const n = q.trim().toLowerCase();
   if (!n) return true;
   if (idOnly) {
     const terms = n.split(/[\s,]+/).filter(Boolean);
-    return terms.includes(e.id.toLowerCase()) || terms.includes(labelOf(e).toLowerCase());
+    const id = e.id.toLowerCase();
+    return terms.some((t) => (exact ? id === t : id.startsWith(t))) || terms.includes(labelOf(e).toLowerCase());
   }
   const hay = [e.id, e.title, e.note, e.extra.legacy_id, e.extra.source];
   return hay.some((h) => typeof h === "string" && h.toLowerCase().includes(n));
@@ -159,17 +245,28 @@ function pick(sel: string[], v: string): boolean {
   return sel.length === 0 || sel.includes(v === "" ? NONE : v);
 }
 
+// the list's status filter when the route names none: the kit's open list (staged is
+// work done but not landed; the red open badge does not count it)
+export const DEFAULT_STATUS = ["open", "running", "staged"];
+
+// the entries of the Stages table's "unstaged / backlog" row: no stage, and a stage
+// entry is never backlog
+export function backlog(es: Entry[]): Entry[] {
+  return es.filter((e) => e.stage === "" && e.type !== "stage");
+}
+
 export function visible(l: Ledger, r: Route): Entry[] {
   const q = r.q.trim();
   const st: string[] | null =
-    r.status ?? (r.tab === "list" && !q ? ["open", "running"] : null);
+    r.status ?? (r.tab === "list" && !q ? DEFAULT_STATUS : null);
   const out = l.entries.filter(
     (e) =>
-      (st === null || st.length === 0 || st.includes(e.status)) &&
+      (st === null || st.length === 0 || st.includes(shownStatus(e))) &&
       (r.type.length === 0 || r.type.includes(e.type)) &&
+      (r.stage.length === 0 || e.type !== "stage" || e.stage !== "") && // a stage entry is never "-" (see backlog)
       pick(r.stage, e.stage) &&
       pick(r.owner, e.owner) &&
-      matches(e, q, r.idOnly),
+      matches(e, q, r.idOnly, r.exact),
   );
   // the sort (header click and menu alike) applies on the list and board tabs; the others keep the default order
   const s = r.tab === "list" || r.tab === "board" ? sortBy(sortDefault(out, l.types), r.sort, r.desc) : sortDefault(out, l.types);
@@ -184,31 +281,33 @@ export function clickSort(sort: SortKey, desc: boolean, col: SortKey): { sort: S
 
 // `es` is in default order; ties of a key keep it, also when descending; `default` descending reverses all
 export function sortBy(es: Entry[], key: SortKey, desc: boolean): Entry[] {
-  const day = (e: Entry): number => Date.parse(key === "created" ? e.created : e.updated) || 0;
+  // the timestamp of the age / updated / created column; NaN when missing or unusable
+  const stamp = (e: Entry): number =>
+    Date.parse(
+      key === "age" ? (e.status === "running" && e.started ? e.started : e.created)
+        : key === "created" ? e.created : e.updated,
+    );
   const pre = (id: string): string => id.slice(0, id.lastIndexOf("-"));
   const text = (f: (e: Entry) => string) => (a: Entry, b: Entry): number =>
     f(a).localeCompare(f(b), undefined, { numeric: true });
-  // the age column as it always sorted: ascending = youngest first (running: since
-  // it started), an entry without a usable timestamp last
-  const ageKey = (e: Entry): number => {
-    const t = Date.parse(e.status === "running" && e.started ? e.started : e.created);
-    return Number.isNaN(t) ? Infinity : -t;
-  };
   const cmp: Record<SortKey, (a: Entry, b: Entry) => number> = {
     default: () => 0,
     id: (a, b) => pre(a.id).localeCompare(pre(b.id)) || num(a.id) - num(b.id),
     label: text(labelOf),
     type: text((e) => e.type),
-    status: text((e) => e.status),
+    status: text(shownStatus),
     title: text((e) => e.title),
     owner: text((e) => e.owner),
     stage: text((e) => e.stage),
-    age: (a, b) => (ageKey(a) < ageKey(b) ? -1 : ageKey(a) > ageKey(b) ? 1 : 0),
-    updated: (a, b) => day(a) - day(b),
-    created: (a, b) => day(a) - day(b),
+    age: (a, b) => stamp(b) - stamp(a), // ascending = youngest first (running: since it started)
+    updated: (a, b) => stamp(a) - stamp(b),
+    created: (a, b) => stamp(a) - stamp(b),
   };
   if (key === "default") return desc ? [...es].reverse() : [...es]; // its comparator ties everything
-  return [...es].sort((a, b) => (desc ? -1 : 1) * cmp[key](a, b));
+  const dated = key === "age" || key === "updated" || key === "created";
+  // a missing timestamp sorts last in both directions
+  const miss = (e: Entry): number => (dated && Number.isNaN(stamp(e)) ? 1 : 0);
+  return [...es].sort((a, b) => miss(a) - miss(b) || (desc ? -1 : 1) * (miss(a) ? 0 : cmp[key](a, b)));
 }
 
 // an entry whose id or label equals the query (case-insensitive) goes first; stable otherwise
@@ -241,7 +340,7 @@ function num(id: string): number {
 export function sortDefault(es: Entry[], types: Record<string, string>): Entry[] {
   const order: string[] = Object.keys(types);
   const rank = (e: Entry): number =>
-    e.status === "running" ? 0 : e.status === "open" ? 1 : 2;
+    shownStatus(e) === "running" ? 0 : shownStatus(e) === "open" ? 1 : 2;
   const tIdx = (e: Entry): number => {
     const i = order.indexOf(e.type);
     return i < 0 ? order.length : i;
@@ -468,7 +567,7 @@ export function stageGroups(all: Entry[], entries: Entry[]): Group[] {
       (a, b) =>
         (entryDay(a) || "~").localeCompare(entryDay(b) || "~") || num(a.id) - num(b.id),
     );
-    const live = stage !== null && !CLOSED.has(stage.status);
+    const live = stage !== null && !CLOSED.has(stage.status) && stage.status !== "planned";
     const days = [...its, ...(stage ? [stage] : [])].map(entryDay);
     if (stage && !live && DAY_RE.test(stage.updated.slice(0, 10))) days.push(stage.updated.slice(0, 10));
     const real = days.filter(Boolean).sort();

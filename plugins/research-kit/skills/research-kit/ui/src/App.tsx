@@ -17,7 +17,7 @@ import { Palette } from "@/components/Palette";
 import { Split } from "@/components/Split";
 import { Stages } from "@/components/Stages";
 import { Timeline } from "@/components/Timeline";
-import { byId, exactHit, labelIndex, projectName, stageCodes, visible, type Tab } from "@/lib/ledger";
+import { byId, exactHit, idHint, labelIndex, projectName, stageCodes, visible, type Tab } from "@/lib/ledger";
 import { MoonIcon, RefreshCwIcon, SearchIcon, SunIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
@@ -104,14 +104,25 @@ export default function App() {
           />
           <InputGroupAddon align="inline-end">
             <InputGroupButton
-              aria-label="id: match ids and labels exactly"
+              aria-label={`id: ${idHint(route.exact)}`}
               aria-pressed={route.idOnly}
-              title="match ids and labels exactly"
+              title={idHint(route.exact)}
               className={route.idOnly ? "bg-primary text-primary-foreground hover:bg-primary/90" : "text-muted-foreground"}
               onClick={() => patch({ idOnly: !route.idOnly })}
             >
               id
             </InputGroupButton>
+            {route.idOnly && (
+              <InputGroupButton
+                aria-label={`exact match only: ${idHint(route.exact)}`}
+                aria-pressed={route.exact}
+                title={idHint(route.exact)}
+                className={route.exact ? "bg-primary text-primary-foreground hover:bg-primary/90" : "text-muted-foreground"}
+                onClick={() => patch({ exact: !route.exact })}
+              >
+                exact
+              </InputGroupButton>
+            )}
           </InputGroupAddon>
         </InputGroup>
         {(route.tab === "list" || route.tab === "board") && (
@@ -140,7 +151,7 @@ export default function App() {
           {theme === "dark" ? <SunIcon /> : <MoonIcon />}
         </Button>
       </header>
-      {ledger && <Palette entries={ledger.entries} idOnly={route.idOnly} onOpen={open} />}
+      {ledger && <Palette entries={ledger.entries} idOnly={route.idOnly} exact={route.exact} onOpen={open} />}
       {error && (
         <div role="alert" className="bg-destructive/10 px-3 py-2 text-destructive">
           {error}
@@ -176,6 +187,7 @@ export default function App() {
                     sort={route.sort}
                     desc={route.desc}
                     statusFilter={route.status}
+                    forecast={ledger.plan?.forecast}
                     selected={route.e}
                     onSelect={open}
                   />
@@ -186,6 +198,7 @@ export default function App() {
                     entries={rows}
                     ledgerIds={ids}
                     status={route.status}
+                    forecast={ledger.plan?.forecast}
                     patch={patch}
                   />
                 )}

@@ -20,7 +20,7 @@ Script (every mode below): `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-ki
 The ledger commands use the same script (`rk.py add|start|close|list|import|...`); the
 reference is core AGENTS.md 4.2. `add` and `set` take `--label L` (form
 `<stage code>/<item>`, e.g. `03b/W4`, the `/` is required; unique); a stage's
-title is its folder name and is never renamed; every ID argument also takes a
+title is its folder name, changed only by `stage-rename`; every ID argument also takes a
 label or a stage code (`03b`); receipts print the real ID and the entry's stage
 (or `(no stage)`); `set --stage` with the stage the entry already has writes
 nothing (`unchanged`); an `add` gets the single open stage by default; when there
@@ -39,8 +39,18 @@ rewrite it, `rk list --stage S-n
 --all` shows the entry. A `TASK:` line in a
 brief names its tasks by id or by label, listed first (a label after other words
 does not count); titles are one line, 160 characters at most. `add task` without
-`--note` is refused (imports exempt); `add stage "<NN-kind-topic>"` creates the
-stage folder and records it as ref. Every `--ref` (add, set, close, drop,
+`--note` is refused (imports exempt); `add stage "<kind>-<topic>"` plans a stage
+(status `planned`, folder `P-<n>-<kind>-<topic>`, recorded as ref; `--open` or
+`stage-open S-n [--follows S-m]` gives it the next NN and renames the folder;
+`--before S-n` / `--after S-n` order planned stages; `stage-rename S-n
+"<kind>-<topic>" [--note N]` renames a stage; `set S-n --status
+planned|shelved|dropped` (`--note` required for shelved and dropped only);
+`start` is refused for an entry of a
+planned or shelved stage; such an entry stays stored `open` but is shown as
+`planned` (`shelved`): out of the open list and counts, found by `list --status
+planned` or `list --stage S-n`, open again by itself at `stage-open`; the
+`planned N:` line of `list` gives each stage's entry count `(k entries)` and
+`show` names the stored and the shown status). Every `--ref` (add, set, close, drop,
 shelve, reopen, supersede, stage-close) must name an existing file, relative to the repo
 root (a `://` URL, `doi:` or `arXiv:` passes; a path outside the repo is refused;
 imports exempt; checked against the main checkout, so in a worktree merge first):
@@ -53,6 +63,17 @@ section in STATUS.md. Out of shelved: `reopen` (open; the closed-stage rule
 applies) or `drop`; `close`, `start` and a second `shelve` are refused. `add
 --status shelved` only with `--imported`. Why: the reason is required, so
 "not now" is a decision with its why, not a silent open item.
+`staged ID... --note "<where: branch, commit>" [--ref P]` moves open or running
+entries (any type but stage and decision) to `staged`: work done, not landed;
+one write, one receipt line each; refused in a planned or shelved stage. A
+staged entry stays in the open list (`list --status staged` shows only those),
+is not running, and a staged task blocks `stage-close` and dropping a planned
+stage like an open one. Out of staged: `close` or `land` (done), `start`
+(running, more work), `reopen` (open). `land --note N [--ref P] [--stage S-n]
+[ID...]` closes every staged entry, or the named ones (a named entry that is
+not staged refuses the whole call); `landed 0` when there is none. `set --status
+staged` is not offered. Why: DB-29 stayed `open` while its fix sat on a branch;
+close only what is on the base branch.
 `close`, `drop`, `shelve` and `reopen` also store their `--note` as the field
 `reason` (why the entry has its current status; the next one replaces it; the
 note still appends as before); `show` prints `reason: ...`, the stage record

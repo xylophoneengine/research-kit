@@ -4,6 +4,10 @@ import {
   NONE,
   age,
   backlinks,
+  backlog,
+  shownStatus,
+  statusCounts,
+  underStages,
   BOARD_COLS,
   boardCol,
   byId,
@@ -25,7 +29,12 @@ import {
   parseRoute,
   projectName,
   sortBy,
+  earlierTitles,
+  orderStages,
+  stageNumber,
+  sortDefault,
   sortGroups,
+  STATUSES,
   stageCodeOf,
   stageCodes,
   visible,
@@ -72,12 +81,12 @@ test("matches", () => {
   expect(matches(d1, "utf-8")).toBe(true);     // note
   expect(matches(d1, "zzz")).toBe(false);
 });
-test("id-only search: exact id or label, terms split on spaces and commas", () => {
+test("id-only search: id prefix or exact label, terms split on spaces and commas", () => {
   const t12: Entry = { ...base, id: "T-12", type: "task", title: "twelve", status: "open",
     owner: "x", stage: "", extra: { legacy_id: "03b/W1" } };
   const L12: Ledger = { ...L, entries: [t1, t12, d1] };
   const r = (q: string): string[] => ids(visible(L12, { ...route("#/board"), q, idOnly: true }));
-  expect(r("T-1")).toEqual(["T-1"]);                      // not T-12
+  expect(r("T-1")).toEqual(["T-1", "T-12"]);              // prefix: T-12 too
   expect(r("t-12, D-1 03B/W1")).toEqual(["T-12", "D-1"]);
   expect(r("D-07")).toEqual(["D-1"]);                     // legacy_id of d1
   expect(r("pick")).toEqual([]);                          // no substring match
@@ -111,7 +120,7 @@ test("column sorts live in the route; header click cycles; pinning stays", () =>
   expect(s("sort=title")).toEqual(["T-2", "T-1", "T-4", "T-3"]);
   expect(s("sort=status")).toEqual(["T-1", "T-2", "T-4", "T-3"]);              // open < running
   expect(s("sort=age")).toEqual(["T-3", "T-2", "T-1", "T-4"]);                 // youngest first; running by start; bad date last
-  expect(s("sort=age&dir=desc")).toEqual(["T-4", "T-1", "T-2", "T-3"]);
+  expect(s("sort=age&dir=desc")).toEqual(["T-1", "T-2", "T-3", "T-4"]);        // oldest first; bad date still last
   expect(s("sort=title&q=t-4")).toEqual(["T-4"]);
   expect(ids(pinExact(sortBy([a, b, c, bad], "title", false), "t-3"))).toEqual(["T-3", "T-2", "T-1", "T-4"]);
   expect(clickSort("default", false, "id")).toEqual({ sort: "id", desc: false });
@@ -119,13 +128,22 @@ test("column sorts live in the route; header click cycles; pinning stays", () =>
   expect(clickSort("id", true, "id")).toEqual({ sort: "default", desc: false });
   expect(clickSort("id", true, "owner")).toEqual({ sort: "owner", desc: false });
 });
-test("sortBy: a missing timestamp sorts first, ties keep the incoming order (also descending)", () => {
+test("sortBy: a missing timestamp sorts last for updated, created and age, both directions; ties keep the incoming order", () => {
   const mk = (id: string, upd: string): Entry =>
-    ({ ...base, id, type: "task", title: id, status: "done", owner: "", stage: "", updated: upd });
+    ({ ...base, id, type: "task", title: id, status: "done", owner: "", stage: "", updated: upd,
+      created: upd });
   const none = mk("T-3", "");
+  const none2 = mk("T-4", "");
   const x = mk("T-1", "2026-11-01T10:00:00+01:00");
   const y = mk("T-2", "2026-11-01T10:00:00+01:00");
-  expect(ids(sortBy([x, y, none], "updated", false))).toEqual(["T-3", "T-1", "T-2"]);
+  const old = mk("T-5", "2026-10-01T10:00:00+01:00");
+  for (const k of ["updated", "created"] as const) {
+    expect(ids(sortBy([none, none2, x, old], k, false))).toEqual(["T-5", "T-1", "T-3", "T-4"]);
+    expect(ids(sortBy([none, none2, x, old], k, true))).toEqual(["T-1", "T-5", "T-3", "T-4"]);
+  }
+  expect(ids(sortBy([none, none2, x, old], "age", false))).toEqual(["T-1", "T-5", "T-3", "T-4"]);
+  expect(ids(sortBy([none, none2, x, old], "age", true))).toEqual(["T-5", "T-1", "T-3", "T-4"]);
+  expect(ids(sortBy([x, y, none], "updated", false))).toEqual(["T-1", "T-2", "T-3"]);
   expect(ids(sortBy([y, x], "updated", false))).toEqual(["T-2", "T-1"]); // tie: unchanged
   expect(ids(sortBy([x, y, none], "updated", true))).toEqual(["T-1", "T-2", "T-3"]); // tie kept, none last
   expect(ids(sortBy([y, x], "updated", true))).toEqual(["T-2", "T-1"]);
@@ -366,7 +384,7 @@ test("boardCol: deferred column holds open and running deferred entries only", (
   expect(boardCol(e("decision", "superseded"))).toBe("superseded");
   // every column the board lists is reachable
   expect(new Set(["open", "running", "done", "dropped", "superseded", "shelved"].map((s) => boardCol(e("task", s)))).size).toBe(6);
-  expect(BOARD_COLS).toHaveLength(7);
+  expect(BOARD_COLS).toHaveLength(9);
 });
 
 test("byType: builtin order first, declared types after by name", () => {
@@ -376,3 +394,165 @@ test("byType: builtin order first, declared types after by name", () => {
   expect(g[0].items).toHaveLength(2);
 });
 
+
+test("id-only search: a prefix of an id lists every id that starts with it (T-34)", () => {
+  const mk = (id: string, extra: Entry["extra"] = {}): Entry => ({ ...t1, id, extra });
+  const es = [mk("DB-3"), mk("DB-30"), mk("DB-31"), mk("DB-4"), mk("T-1"), mk("T-2", { legacy_id: "03b/W1" })];
+  const r = (q: string): string[] => es.filter((e) => matches(e, q, true)).map((e) => e.id);
+  expect(r("db-")).toEqual(["DB-3", "DB-30", "DB-31", "DB-4"]);
+  expect(r("DB-3")).toEqual(["DB-3", "DB-30", "DB-31"]);
+  expect(r("db-30")).toEqual(["DB-30"]);
+  expect(r("db-3, t-")).toEqual(["DB-3", "DB-30", "DB-31", "T-1", "T-2"]); // each term is a prefix
+  expect(r("03b/w1")).toEqual(["T-2"]);                    // labels stay exact
+  expect(r("03b")).toEqual([]);                            // a label prefix is not a match
+  expect(es.filter((e) => matches(e, "db-3", false)).map((e) => e.id)).toEqual(["DB-3", "DB-30", "DB-31"]); // text mode unchanged
+});
+
+test("id-only search with exact on: the whole id or label, as before the prefix change (T-34)", () => {
+  const t12: Entry = { ...base, id: "T-12", type: "task", title: "twelve", status: "open",
+    owner: "x", stage: "", extra: { legacy_id: "03b/W1" } };
+  const L12: Ledger = { ...L, entries: [t1, t12, d1] };
+  const r = (q: string): string[] =>
+    ids(visible(L12, { ...route("#/board"), q, idOnly: true, exact: true }));
+  expect(r("T-1")).toEqual(["T-1"]);                      // not T-12
+  expect(r("t-12, D-1 03B/W1")).toEqual(["T-12", "D-1"]);
+  expect(r("D-07")).toEqual(["D-1"]);                     // legacy_id of d1
+  expect(r("03b")).toEqual([]);
+  expect(matches(t12, "T-1", true, false)).toBe(true);    // exact off: prefix
+  expect(matches(t12, "tw", false, true)).toBe(true);     // not in id mode: exact is ignored
+  expect(parseRoute("#/list?idonly=1").exact).toBe(false);
+  expect(parseRoute("#/list?q=T-1&idonly=1&exact=1")).toMatchObject({ idOnly: true, exact: true });
+  expect(formatRoute(parseRoute("#/list?q=T-1&idonly=1&exact=1"))).toBe("#/list?q=T-1&idonly=1&exact=1");
+  expect(formatRoute(parseRoute("#/list?q=T-1&idonly=1"))).toBe("#/list?q=T-1&idonly=1");
+});
+
+test("exact does not outlive id mode: id off drops exact=1 from the route (T-34)", () => {
+  const on = parseRoute("#/list?q=T-1&idonly=1&exact=1");
+  expect(formatRoute({ ...on, idOnly: false })).toBe("#/list?q=T-1");
+  expect(formatRoute(parseRoute("#/list?q=T-1&exact=1"))).toBe("#/list?q=T-1");
+  expect(parseRoute(formatRoute({ ...on, idOnly: false })).exact).toBe(false);
+});
+
+test("stageNumber / orderStages: opened and planned stages in one order by number (T-56)", () => {
+  const st = (id: string, status: string, title: string): Entry => ({ ...s1, id, status, title });
+  const s = [
+    st("S-1", "done", "01-software-a"), st("S-2", "open", "02-paper-b"),
+    st("S-3", "planned", "paper-c"), st("S-4", "planned", "paper-d"),
+    st("S-5", "planned", "paper-e"), st("S-6", "shelved", "paper-f"),
+    st("S-7", "dropped", "old-name"), st("S-8", "planned", "paper-g"),
+    st("S-9", "done", "02b-paper-h"),
+  ];
+  // the kit's forecast: S-5 is a follow-up of 01, S-8 is planned but missing from it
+  const fc = { "S-3": "~03", "S-4": "~04", "S-5": "~01b" };
+  expect(s.map((e) => stageNumber(e, fc))).toEqual(["01", "02", "~03", "~04", "~01b", "", "", "", "02b"]);
+  const ids = (es: Entry[]): string[] => es.map((e) => e.id);
+  // number first, then letter (none before b); no number last, by id number
+  expect(ids(orderStages(s, fc, 1))).toEqual(["S-1", "S-5", "S-2", "S-9", "S-3", "S-4", "S-6", "S-7", "S-8"]);
+  // descending: the numbers reversed, numberless still last, in the same direction
+  expect(ids(orderStages(s, fc, -1))).toEqual(["S-4", "S-3", "S-9", "S-2", "S-5", "S-1", "S-8", "S-7", "S-6"]);
+  // an older kit sends no plan: planned stages have no number, they go last
+  expect(ids(orderStages(s, undefined, 1))).toEqual(["S-1", "S-2", "S-9", "S-3", "S-4", "S-5", "S-6", "S-7", "S-8"]);
+  expect(s.map((e) => e.id)).toEqual(["S-1", "S-2", "S-3", "S-4", "S-5", "S-6", "S-7", "S-8", "S-9"]); // input untouched
+});
+
+test("earlierTitles: one line per earlier name of an entry, newest first (T-52)", () => {
+  const ev = (line: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
+    ({ line, ts, who: "lead", ev: e, id, f });
+  const evs = [
+    ev(1, "2026-11-10T09:00:00+01:00", "add", "S-2", { title: "paper-b", status: "planned" }),
+    ev(2, "2026-11-11T09:00:00+01:00", "set", "S-2", { status: "planned", note: "x" }),
+    ev(3, "2026-11-12T09:00:00+01:00", "set", "S-2", { title: "03-paper-b", status: "open" }),
+    ev(4, "2026-11-14T09:00:00+01:00", "set", "S-2", { title: "03-paper-bee" }),
+    ev(5, "2026-11-14T10:00:00+01:00", "set", "S-2", { title: "03-paper-bee" }), // same name: no line
+    ev(6, "2026-11-15T09:00:00+01:00", "set", "S-3", { title: "other" }),
+  ];
+  expect(earlierTitles(evs, "S-2")).toEqual([
+    { title: "03-paper-b", until: "2026-11-14" },
+    { title: "paper-b", until: "2026-11-12" },
+  ]);
+  expect(earlierTitles(evs, "S-3")).toEqual([]);
+  expect(earlierTitles(evs, "S-9")).toEqual([]);
+});
+
+test("status staged: own status, filter entry and board column between running and done, never open (T-59)", () => {
+  const mk = (id: string, type: string, status: string): Entry => ({ ...t1, id, type, status, started: "" });
+  const kit = ["open", "running", "staged", "done", "dropped", "superseded", "shelved", "planned"];
+  // every status the kit can send is a filter entry and lands in a board column the board lists
+  for (const s of kit) {
+    expect(STATUSES, s).toContain(s);
+    expect(BOARD_COLS, s).toContain(boardCol(mk("T-9", "task", s)));
+  }
+  expect(boardCol(mk("DB-1", "debt", "staged"))).toBe("staged");
+  expect(boardCol(mk("DF-1", "deferred", "staged"))).toBe("staged");
+  expect(BOARD_COLS.indexOf("staged")).toBeGreaterThan(BOARD_COLS.indexOf("running"));
+  expect(BOARD_COLS.indexOf("staged")).toBeLessThan(BOARD_COLS.indexOf("done"));
+  // the default list filter is open + running + staged (the kit's open list), after the open ones
+  const db = mk("DB-1", "debt", "staged");
+  const LS: Ledger = { ...L, entries: [...L.entries, db] };
+  expect(ids(visible(LS, route("#/list")))).toEqual(["T-1", "T-2", "S-1", "DB-1"]);
+  expect(ids(visible(LS, route("#/list?status=staged")))).toEqual(["DB-1"]);
+  expect(ids(visible(LS, route("#/list?status=all")))).toContain("DB-1");
+  expect(sortDefault([db, t2], LS.types).map((e) => e.id)).toEqual(["T-2", "DB-1"]); // after open
+});
+
+test("backlog: entries without a stage, stage entries are never backlog (T-60)", () => {
+  const st: Entry = { ...s1, id: "S-2", status: "planned" };
+  const un: Entry = { ...t2, id: "T-7", stage: "" };
+  expect(ids(backlog([t1, t2, d1, s1, st, un]))).toEqual(["T-1", "D-1", "T-7"]);
+  expect(backlog([s1, st])).toEqual([]);
+  // the row's click opens the List with stage "-": it shows exactly the backlog, no stage entry
+  const LB: Ledger = { ...L, entries: [t1, t2, d1, s1, st, un] };
+  expect(ids(visible(LB, route("#/list?stage=-&status=all")))).toEqual(ids(sortDefault(backlog(LB.entries), LB.types)));
+  expect(ids(visible(LB, route("#/list?stage=-&status=all")))).not.toContain("S-1");
+  expect(ids(visible(LB, route("#/list?status=all")))).toContain("S-1"); // no stage filter: stages stay
+});
+
+test("shown status: the kit's `shown` is displayed, `status` when it is missing (T-64)", () => {
+  const sp: Entry = { ...s1, id: "S-2", status: "planned" };
+  const sh: Entry = { ...s1, id: "S-3", status: "shelved" };
+  const inP: Entry = { ...t2, id: "T-8", stage: "S-2", shown: "planned" };   // open, in a planned stage
+  const inS: Entry = { ...t2, id: "T-9", stage: "S-3", shown: "shelved" };   // open, in a shelved stage
+  const df: Entry = { ...t2, id: "DF-1", type: "deferred", stage: "S-2", shown: "planned" };
+  const old: Entry = { ...t2, id: "T-10", stage: "S-2" };                    // older kit: no `shown`
+  const LP: Ledger = { ...L, entries: [t1, t2, sp, sh, inP, inS, df, old] };
+  expect(shownStatus(inP)).toBe("planned");
+  expect(shownStatus(old)).toBe("open");
+  // default list (open + running + staged): shown planned / shelved are out, stored open without `shown` stays
+  expect(ids(visible(LP, route("#/list")))).toEqual(["T-1", "T-2", "T-10"]);
+  expect(ids(visible(LP, route("#/list?status=planned")))).toEqual(["T-8", "S-2", "DF-1"]); // default order: type, then id
+  expect(ids(visible(LP, route("#/list?status=shelved")))).toEqual(["T-9", "S-3"]);
+  expect(ids(visible(LP, route("#/list?status=open")))).toEqual(["T-2", "T-10"]);
+  // board column and counts follow the shown status; the deferred column only holds open/running shown
+  expect(boardCol(inP)).toBe("planned");
+  expect(boardCol(inS)).toBe("shelved");
+  expect(boardCol(df)).toBe("planned");
+  expect(boardCol(old)).toBe("open");
+  expect(statusCounts([t2, inP, inS, old, sp])).toEqual([["open", 2], ["shelved", 1], ["planned", 2]]);
+  // sort: shown planned ranks with the rest, after open; the status column sorts by shown
+  expect(sortDefault([inP, t2], LP.types).map((e) => e.id)).toEqual(["T-2", "T-8"]);
+  expect(sortBy([inP, t2, t1], "status", false).map((e) => e.id)).toEqual(["T-2", "T-8", "T-1"]);
+});
+
+test("underStages: stage cards in no. order, each followed by its entries by id (T-64)", () => {
+  const st = (id: string, status: string, title: string): Entry => ({ ...s1, id, status, title });
+  const e = (id: string, stage: string): Entry => ({ ...t2, id, stage, shown: "planned" });
+  const a = st("S-2", "planned", "paper-b"), b = st("S-3", "planned", "paper-c");
+  const fc = { "S-2": "~03", "S-3": "~02" };
+  const col = [e("T-9", "S-2"), a, e("T-4", "S-3"), b, e("T-3", "S-2"), e("T-7", "S-9")];
+  expect(ids(underStages(col, fc))).toEqual(["S-3", "T-4", "S-2", "T-3", "T-9", "T-7"]); // T-7: no stage card here, last
+  expect(ids(underStages([e("T-1", "S-2")], undefined))).toEqual(["T-1"]);
+  expect(ids(underStages([], fc))).toEqual([]);
+});
+
+test("status planned: own status, never open (T-45)", () => {
+  const p: Entry = { ...s1, id: "P-1", status: "planned", extra: { queue: "3/2", follows: "S-1" } };
+  const LP: Ledger = { ...L, entries: [...L.entries, p] };
+  expect(STATUSES).toContain("planned");
+  expect(BOARD_COLS).toContain("planned");
+  expect(boardCol(p)).toBe("planned");
+  expect(ids(visible(LP, route("#/list")))).toEqual(["T-1", "T-2", "S-1"]); // default open+running filter
+  expect(ids(visible(LP, route("#/list?status=planned")))).toEqual(["P-1"]);
+  expect(ids(visible(LP, route("#/list?status=all")))).toContain("P-1");
+  expect(sortDefault([p, t2], LP.types).map((e) => e.id)).toEqual(["T-2", "P-1"]); // after open
+  expect(stageGroups(LP.entries, LP.entries).find((g) => g.key === "P-1")?.live).toBe(false);
+});

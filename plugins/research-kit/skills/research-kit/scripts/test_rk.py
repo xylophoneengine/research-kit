@@ -481,12 +481,24 @@ def test_help_usage_lists_ledger_commands() -> None:
     positional: str = r.stdout.split("positional arguments:", 1)[1]
     positional = positional.split("options:", 1)[0]
     cmds: tuple[str, ...] = (
-        "sync", "add", "import", "list", "stage-close", "brief-check", "shelve"
+        "sync", "add", "import", "list", "stage-close", "stage-open",
+        "stage-rename", "brief-check", "shelve",
     )
     for cmd in cmds:
         assert re.search(rf"[{{,]{cmd}[,}}]", usage), usage
         assert re.search(rf"[{{,]{cmd}[,}}]", positional), positional
     assert "rk.py shelve ID --note TEXT" in r.stdout, r.stdout  # the reference
+
+
+def test_help_usage_lists_staged_and_land() -> None:  # spec-staged-status, D-50/51
+    r: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, "-I", str(RK_PY), "--help"], capture_output=True, text=True
+    )
+    usage: str = r.stdout.split("\n\n", 1)[0]
+    for cmd in ("staged", "land"):
+        assert re.search(rf"[{{,]{cmd}[,}}]", usage), usage
+    assert "rk.py staged ID [ID ...] --note TEXT [--ref PATH]..." in r.stdout
+    assert "rk.py land --note TEXT [--ref PATH]... [--stage S] [ID ...]" in r.stdout
 
 
 # ---- Tasks 5-8: real template content (other teammates deliver it) -----------
@@ -505,6 +517,7 @@ def test_template_core() -> None:
         "Done when",
         "pm/ledger.jsonl",
         "rk stage-close",
+        "rk stage-open",
         "TASK: T-",
         "research-kit:worker-high",
     )
@@ -725,7 +738,7 @@ def test_ledger_end_to_end() -> None:
             assert r.returncode == 0, (argv, r.stdout, r.stderr)
             return r.stdout
 
-        tool("add", "stage", "01-software-x")
+        tool("add", "stage", "software-x", "--open")
         tool("add", "task", "build", "--owner", "sr1", "--note", "n")
         tool(
             "brief-check", "--who", "hook",
