@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { typeClasses } from "./typeColor";
+import * as lib from "./ledger"; // the names of the viewer batch (T-96): absent until the build, so only these tests are red
 import {
   NONE,
   age,
@@ -382,8 +383,11 @@ test("boardCol: deferred column holds open and running deferred entries only", (
   expect(boardCol(e("deferred", "dropped"))).toBe("dropped");
   expect(boardCol(e("task", "shelved"))).toBe("shelved");
   expect(boardCol(e("decision", "superseded"))).toBe("superseded");
-  // every column the board lists is reachable
-  expect(new Set(["open", "running", "done", "dropped", "superseded", "shelved"].map((s) => boardCol(e("task", s)))).size).toBe(6);
+  // every column the board lists is reachable: each of the 8 statuses lands in a column (T-96)
+  const cols = STATUSES.map((s) => boardCol(e("task", s)));
+  expect(STATUSES).toHaveLength(8);
+  for (const c of cols) expect(BOARD_COLS).toContain(c);
+  expect(new Set(cols).size).toBe(STATUSES.length);
   expect(BOARD_COLS).toHaveLength(9);
 });
 
@@ -466,12 +470,303 @@ test("earlierTitles: one line per earlier name of an entry, newest first (T-52)"
     ev(5, "2026-11-14T10:00:00+01:00", "set", "S-2", { title: "03-paper-bee" }), // same name: no line
     ev(6, "2026-11-15T09:00:00+01:00", "set", "S-3", { title: "other" }),
   ];
+  // (T-96) the title that `stage-open` replaced (paper-b, event 3 also sets status open) is no earlier name
   expect(earlierTitles(evs, "S-2")).toEqual([
     { title: "03-paper-b", until: "2026-11-14" },
-    { title: "paper-b", until: "2026-11-12" },
   ]);
   expect(earlierTitles(evs, "S-3")).toEqual([]);
   expect(earlierTitles(evs, "S-9")).toEqual([]);
+});
+
+// R7c (T-96): a planned stage renamed before its open keeps that earlier name; the open
+// itself (title and status open in one event) is no rename
+test("earlierTitles: a rename before the open stays, the open does not (T-96)", () => {
+  const ev = (line: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
+    ({ line, ts, who: "lead", ev: e, id, f });
+  const evs = [
+    ev(1, "2026-11-10T09:00:00+01:00", "add", "S-4", { title: "paper-x", status: "planned" }),
+    ev(2, "2026-11-11T09:00:00+01:00", "set", "S-4", { title: "paper-y" }),
+    ev(3, "2026-11-12T09:00:00+01:00", "set", "S-4", { title: "03-paper-y", status: "open" }),
+  ];
+  expect(earlierTitles(evs, "S-4")).toEqual([{ title: "paper-x", until: "2026-11-11" }]);
+});
+
+// F2 (T-103): only what `stage-open` writes is no rename: a title that moves to the
+// NN stage form (03-paper-b) with status open. No signature change: the rule is read
+// from the titles. A task, an imported stage or an NN stage renamed and reopened in one
+// event (`rk set --title X --status open`) keeps its earlier title.
+test("earlierTitles: a rename with status open is no stage-open unless the title becomes a stage title (T-103, F2)", () => {
+  const ev = (line: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
+    ({ line, ts, who: "lead", ev: e, id, f });
+  const evs = [
+    ev(1, "2026-11-10T09:00:00+01:00", "add", "T-1", { title: "fix parser", status: "done" }),
+    ev(2, "2026-11-12T09:00:00+01:00", "set", "T-1", { title: "fix parser v2", status: "open" }),
+    ev(3, "2026-11-10T09:00:00+01:00", "add", "S-5", { title: "phase one", status: "done" }),
+    ev(4, "2026-11-12T09:00:00+01:00", "set", "S-5", { title: "phase two", status: "open" }),
+    ev(5, "2026-11-10T09:00:00+01:00", "add", "S-6", { title: "03-paper-b", status: "done" }),
+    ev(6, "2026-11-13T09:00:00+01:00", "set", "S-6", { title: "03-paper-bee", status: "open" }),
+    ev(7, "2026-11-10T09:00:00+01:00", "add", "S-7", { title: "paper-q", status: "planned" }),
+    ev(8, "2026-11-12T09:00:00+01:00", "set", "S-7", { title: "04-paper-q", status: "open" }),
+  ];
+  expect(earlierTitles(evs, "T-1")).toEqual([{ title: "fix parser", until: "2026-11-12" }]);
+  expect(earlierTitles(evs, "S-5")).toEqual([{ title: "phase one", until: "2026-11-12" }]);
+  expect(earlierTitles(evs, "S-6")).toEqual([{ title: "03-paper-b", until: "2026-11-13" }]);
+  expect(earlierTitles(evs, "S-7")).toEqual([]); // the stage-open shape stays hidden
+});
+
+// ---- viewer batch (T-96): red first; the names come from `lib` (see the import) ----
+
+const vst = (id: string, status: string, title: string): Entry => ({ ...s1, id, status, title });
+
+// R1 (guard): the timeline keeps the stage filter that the Stages tab only marks
+test("timeline keeps the stage filter (T-96, R1)", () => {
+  const a = vst("S-1", "open", "01-software-a"), b = vst("S-2", "open", "02-paper-b");
+  const inA: Entry = { ...t2, id: "T-5", stage: "S-1" };
+  const inB: Entry = { ...t2, id: "T-6", stage: "S-2" };
+  const LT: Ledger = { ...L, entries: [a, b, inA, inB] };
+  const rows = visible(LT, route("#/timeline?status=all&stage=S-1"));
+  expect(stageGroups(LT.entries, rows).map((g) => g.key)).toEqual(["S-1"]);
+});
+
+// R2: the backlog row (null) is first under both directions, the sort orders the stages only
+test("stageRows: backlog first under both directions (T-96, R2)", () => {
+  const all = [
+    vst("S-1", "done", "01-software-a"), vst("S-2", "open", "02-paper-b"),
+    vst("S-3", "planned", "paper-c"), vst("S-4", "dropped", "old-name"), t1, d1,
+  ];
+  const fc = { "S-3": "~03" };
+  const key = (r: (Entry | null)[]): (string | null)[] => r.map((e) => (e ? e.id : null));
+  expect(key(lib.stageRows(all, fc, 1))).toEqual([null, "S-1", "S-2", "S-3", "S-4"]);
+  expect(key(lib.stageRows(all, fc, -1))).toEqual([null, "S-3", "S-2", "S-1", "S-4"]);
+  expect(key(lib.stageRows([], undefined, 1))).toEqual([null]);
+  expect(key(lib.stageRows([t1], undefined, -1))).toEqual([null]); // no stage entry: only the backlog row
+});
+
+// R3 (D-108, D-112, I3, I4): default per column, a hand choice wins, the old stored value
+test("colShown / choiceFromFolded: planned only when the ledger has something planned, a hand choice wins, the old stored value (T-96, R3)", () => {
+  expect(lib.BOARD_FOLDED).toEqual(["shelved", "dropped", "superseded"]);
+  for (const c of ["shelved", "dropped", "superseded"]) expect(lib.colShown(c, 5, {}), c).toBe(false);
+  expect(lib.colShown("planned", 0, {})).toBe(false);
+  expect(lib.colShown("planned", 1, {})).toBe(true);
+  expect(lib.colShown("planned", 7, {})).toBe(true);
+  for (const c of ["running", "open", "deferred", "staged", "done"]) expect(lib.colShown(c, 0, {}), c).toBe(true);
+  // a hand choice wins, both ways, whatever the count says
+  expect(lib.colShown("shelved", 0, { shelved: true })).toBe(true);
+  expect(lib.colShown("open", 3, { open: false })).toBe(false);
+  expect(lib.colShown("planned", 0, { planned: true })).toBe(true);
+  expect(lib.colShown("planned", 4, { planned: false })).toBe(false);
+  expect(lib.colShown("done", 0, { shelved: true })).toBe(true); // another column's choice is no choice
+  // the old value: an array of the columns hidden (I3)
+  expect(lib.choiceFromFolded(["shelved", "dropped", "superseded"])).toEqual({}); // the old default
+  expect(lib.choiceFromFolded(["shelved", "dropped"])).toEqual({ superseded: true });
+  expect(lib.choiceFromFolded([])).toEqual({ shelved: true, dropped: true, superseded: true }); // planned: no choice
+  expect(lib.choiceFromFolded(["planned", "shelved", "dropped", "superseded"])).toEqual({ planned: false });
+  expect(lib.choiceFromFolded(["open", "done", "shelved", "dropped", "superseded"])).toEqual({
+    open: false, done: false,
+  });
+});
+
+// R4 (D-109, I4): a planned stage shows its queue place, no dates; the other spans stay
+test("stageSpan: a planned stage shows its queue place, no dates (T-96, R4)", () => {
+  const grp = (stage: Entry | null, o: Partial<lib.Group> = {}): lib.Group =>
+    ({ key: stage?.id ?? "", stage, items: [], first: "", last: "", live: false, ...o });
+  const ps = vst("S-2", "planned", "paper-b");
+  const q = ["S-3", "S-2", "S-4"];
+  // (T-105) the third argument is the ledger's events (R18); a planned stage ignores them
+  expect(lib.stageSpan(grp(ps, { first: "2026-11-02", last: "2026-11-09" }), q, [])).toBe("queue 2 of 3");
+  expect(lib.stageSpan(grp({ ...ps, id: "S-3" }), q, [])).toBe("queue 1 of 3");
+  expect(lib.stageSpan(grp({ ...ps, id: "S-4" }), q, [])).toBe("queue 3 of 3");
+  expect(lib.stageSpan(grp({ ...ps, id: "S-8" }, { first: "2026-11-02" }), q, [])).toBe(""); // not in the queue
+  expect(lib.stageSpan(grp(ps, { first: "2026-11-02" }), undefined, [])).toBe(""); // older kit: no plan
+  // the unstaged group has no stage and no events: the days of its entries, as before
+  expect(lib.stageSpan(grp(null, { first: "2026-11-02", last: "2026-11-09" }), q, [])).toBe("Nov 02 – Nov 09");
+  // (T-105) the spans of the other stages: see "stageSpan: opened to closed" below
+});
+
+// T-105 R18 (DB-76, D-121): the span of a stage is opened to closed, read from the stage's
+// own events: opened = the stage-open event (status open with the title moving into stage
+// form, as earlierTitles knows it), else the created date; done: the last event that set
+// done; open: now; shelved or dropped: the event that set that status. The last update is
+// not in it. Assumed signature: `stageSpan(g, queue, events)`, `events` = the ledger's
+// events (all of them; the function picks those of `g.stage`).
+test("stageSpan: opened to closed, from the stage's own events (T-105, R18)", () => {
+  const ev = (line: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
+    ({ line, ts, who: "lead", ev: e, id, f });
+  const at = (d: string): string => `2026-11-${d}T09:00:00+01:00`;
+  const q = ["S-9"];
+  // the group as the timeline builds it: an entry of the stage is newer than any close
+  const group = (stage: Entry): lib.Group => {
+    const late: Entry = { ...t2, id: "T-9", stage: stage.id, created: at("20"), updated: at("20") };
+    const g = stageGroups([stage, late], [stage, late]).find((x) => x.key === stage.id);
+    if (!g) throw new Error("no group");
+    return g;
+  };
+  const stg = (id: string, status: string, title: string, created = at("02")): Entry =>
+    ({ ...vst(id, status, title), created, updated: at("20") });
+  const span = (stage: Entry, evs: Ev[]): string => lib.stageSpan(group(stage), q, evs);
+  const born = ev(1, at("02"), "add", "S-1", { title: "01-software-a", status: "open" });
+  // done: to the close, not to the later update of the stage or of its entries
+  expect(span(stg("S-1", "done", "01-software-a"), [born, ev(2, at("09"), "set", "S-1", { status: "done" })])).toBe(
+    "Nov 02 – Nov 09",
+  );
+  // reopened and closed again: the last close; reopened and not closed: now
+  const reopen = [
+    born, ev(2, at("09"), "set", "S-1", { status: "done" }), ev(3, at("12"), "set", "S-1", { status: "open" }),
+  ];
+  expect(span(stg("S-1", "done", "01-software-a"), [...reopen, ev(4, at("15"), "set", "S-1", { status: "done" })])).toBe(
+    "Nov 02 – Nov 15",
+  );
+  expect(span(stg("S-1", "open", "01-software-a"), reopen)).toBe("Nov 02 – now");
+  // opened from planned: from the stage-open event, not from the created date
+  const planned = ev(5, at("05"), "add", "S-2", { title: "paper-q", status: "planned" });
+  const opened = ev(6, at("10"), "set", "S-2", { title: "04-paper-q", status: "open" });
+  expect(span(stg("S-2", "open", "04-paper-q", at("05")), [planned, opened])).toBe("Nov 10 – now");
+  expect(
+    span(stg("S-2", "done", "04-paper-q", at("05")), [planned, opened, ev(7, at("18"), "set", "S-2", { status: "done" })]),
+  ).toBe("Nov 10 – Nov 18");
+  // another stage's events, and a reopen with no title move, are no stage-open
+  const other = ev(8, at("30"), "set", "S-3", { title: "05-paper-z", status: "open" });
+  expect(span(stg("S-2", "open", "04-paper-q", at("05")), [planned, opened, other])).toBe("Nov 10 – now");
+  // shelved and dropped: to the date of that status
+  const born4 = ev(9, at("02"), "add", "S-4", { title: "02-paper-b", status: "open" });
+  expect(span(stg("S-4", "shelved", "02-paper-b"), [born4, ev(10, at("08"), "set", "S-4", { status: "shelved" })])).toBe(
+    "Nov 02 – Nov 08",
+  );
+  expect(span(stg("S-4", "dropped", "02-paper-b"), [born4, ev(11, at("09"), "set", "S-4", { status: "dropped" })])).toBe(
+    "Nov 02 – Nov 09",
+  );
+  // a planned stage keeps its queue place, with or without events
+  expect(span(stg("S-9", "planned", "paper-y"), [ev(12, at("05"), "add", "S-9", { title: "paper-y", status: "planned" })])).toBe(
+    "queue 1 of 1",
+  );
+  // no usable start date: no date
+  expect(span(stg("S-5", "open", "01-x-y", ""), [])).toBe("no date");
+});
+
+// R10 (I4): what a reveal reaches. (T-105: the stateless `revealKey` and its assertions
+// are gone, `nextReveal` below is the one rule for when a reveal is due)
+test("revealTarget: the stage or the card with its place in its type (T-96, R10)", () => {
+  const items = [t1, d1, t2];
+  // the target: null when this block does not hold the selection; the stage itself when
+  // the selection is the stage or is filtered out; else the card and its place in its type
+  expect(lib.revealTarget(items, "T-2", true)).toEqual({ card: true, type: "task", idx: 1 });
+  expect(lib.revealTarget(items, "T-1", true)).toEqual({ card: true, type: "task", idx: 0 });
+  expect(lib.revealTarget(items, "D-1", true)).toEqual({ card: true, type: "decision", idx: 0 });
+  expect(lib.revealTarget(items, "S-1", true)).toEqual({ card: false }); // the stage itself
+  expect(lib.revealTarget(items, "T-9", true)).toEqual({ card: false }); // filtered out
+  expect(lib.revealTarget(items, "T-2", false)).toBeNull();
+  expect(lib.revealTarget(items, null, true)).toBeNull();
+});
+
+// When a reveal is due. Contract (lead's ruling, T-103): `nextReveal(prev, items,
+// selected, sort, desc)` gives `{ key, held }`; `prev` is what the block got from its
+// last call (undefined at the first); the caller keeps it in a ref and puts `key` in the
+// effect deps. The key text is opaque: only equal or not equal is tested.
+// T-105 (DB-74): one test for each rule, R10 and R5 (with the F1 side).
+const items3 = [t1, d1, t2];
+const gone3 = [t1, d1]; // T-2 filtered out, the block stays
+
+// R10: selection, sort key and direction make a new key; a reload and typing do not
+test("nextReveal: selection, sort and direction trigger, reloads and typing do not (T-96, R10)", () => {
+  const nr = lib.nextReveal;
+  const items = items3;
+  const s0 = nr(undefined, items, "T-2", "default", false); // first call: a key, held as found
+  expect(typeof s0.key).toBe("string");
+  expect(s0.held).toBe(true);
+  expect(nr(undefined, gone3, "T-2", "default", false).held).toBe(false);
+  expect(nr(undefined, items, null, "default", false).held).toBe(false);
+  // a reload (new array, same entries, changed texts or order), typing, an entry more or less
+  expect(nr(s0, [...items], "T-2", "default", false)).toEqual(s0);
+  expect(nr(s0, [t2, { ...d1, title: "x" }, t1], "T-2", "default", false)).toEqual(s0);
+  expect(nr(s0, [...items, { ...t2, id: "T-9" }], "T-2", "default", false)).toEqual(s0);
+  expect(nr(s0, [d1, t2], "T-2", "default", false)).toEqual(s0);
+  // a new selection, sort key or direction: a new key
+  expect(nr(s0, items, "D-1", "default", false).key).not.toBe(s0.key);
+  expect(nr(s0, items, "T-2", "id", false).key).not.toBe(s0.key);
+  expect(nr(s0, items, "T-2", "default", true).key).not.toBe(s0.key);
+  expect(nr(s0, items, null, "default", false).key).not.toBe(s0.key);
+  // also with the card out of the block: held as found
+  const s1 = nr(s0, gone3, "T-2", "default", false);
+  const other = nr(s1, gone3, "T-9", "default", false); // a card that is not in the block
+  expect(other.key).not.toBe(s1.key);
+  expect(other.held).toBe(false);
+  expect(nr(s1, gone3, "T-2", "id", false).key).not.toBe(s1.key);
+  expect(nr(s1, gone3, "T-2", "default", true)).toMatchObject({ held: false });
+  expect(nr(s1, gone3, "T-2", "default", true).key).not.toBe(s1.key);
+});
+
+// R5 (F1): the card comes back into its block (false -> true): a new key; it leaves
+// (typing, a filter, a reload): the same key, held false
+test("nextReveal: the card leaving the block is no reveal, coming back is (T-103, R5, F1)", () => {
+  const nr = lib.nextReveal;
+  const s0 = nr(undefined, items3, "T-2", "default", false);
+  const s1 = nr(s0, gone3, "T-2", "default", false); // true -> false
+  expect(s1).toEqual({ key: s0.key, held: false });
+  expect(nr(s1, [d1], "T-2", "default", false)).toEqual({ key: s0.key, held: false }); // still out
+  expect(nr(s1, [], "T-2", "default", false)).toEqual({ key: s0.key, held: false });
+  const s2 = nr(s1, items3, "T-2", "default", false); // false -> true: the filter is cleared
+  expect(s2.held).toBe(true);
+  expect(s2.key).not.toBe(s1.key);
+  expect(nr(s2, [...items3], "T-2", "default", false)).toEqual(s2); // a reload now: none
+  // out and back a second time: a new key again
+  const s3 = nr(nr(s2, gone3, "T-2", "default", false), items3, "T-2", "default", false);
+  expect(s3.held).toBe(true);
+  expect(s3.key).not.toBe(s2.key);
+});
+
+// R6 (D4, I2): `*` means all, also for values that come later
+test("ALL: a facet set to all filters nothing, also a value added later; a picked subset stays (T-96, R6)", () => {
+  expect(lib.ALL).toBe("*");
+  expect(lib.narrowed(["*"])).toEqual([]);
+  expect(lib.narrowed(["x", "*"])).toEqual([]);
+  expect(lib.narrowed(["x", "user"])).toEqual(["x", "user"]);
+  expect(lib.narrowed([])).toEqual([]);
+  expect(formatRoute(route("#/board?owner=*&status=*"))).toBe("#/board?status=*&owner=*"); // fixed order: status first
+  const four = ["T-1", "T-2", "S-1", "D-1"];
+  expect(ids(visible(L, route("#/board?owner=*&status=*&type=*")))).toEqual(four);
+  expect(ids(visible(L, route("#/list?status=*")))).toEqual(four); // not the open list
+  expect(ids(visible(L, route("#/list?status=all&owner=*,x")))).toEqual(four);
+  // an owner that appears after a reload is in
+  const zed: Entry = { ...t2, id: "T-7", owner: "zed" };
+  expect(ids(visible({ ...L, entries: [...L.entries, zed] }, route("#/board?owner=*")))).toEqual(["T-1", "T-2", "T-7", "S-1", "D-1"]);
+  // the stage facet: all lets stage entries through (the old snapshot list hid them); a pick hides them
+  expect(ids(visible(L, route("#/list?status=all&stage=*")))).toEqual(four);
+  expect(ids(visible(L, route("#/list?status=all&stage=S-1")))).toEqual(["T-2"]);
+  // a hand-picked subset stays as picked
+  expect(ids(visible(L, route("#/list?status=all&owner=x,user")))).toEqual(["T-1", "D-1"]);
+});
+
+// R8b (I4): the stored line only on a difference, the stage named only when it explains it
+test("storedLine: only on a difference, the stage named only when it explains it (T-96, R8)", () => {
+  const sp = vst("S-2", "planned", "paper-b");
+  const inP: Entry = { ...t2, id: "T-8", stage: "S-2", shown: "planned" }; // stored open, shown planned
+  expect(lib.storedLine(t2, undefined)).toBe(""); // no `shown`
+  expect(lib.storedLine({ ...t2, shown: "open" }, sp)).toBe(""); // same status: nothing
+  expect(lib.storedLine(inP, sp)).toBe("stored: open (stage S-2 is planned)");
+  expect(lib.storedLine(inP, undefined)).toBe("stored: open"); // no stage to name
+  expect(lib.storedLine(inP, vst("S-2", "open", "02-paper-b"))).toBe("stored: open"); // the stage does not explain it
+  expect(lib.storedLine({ ...inP, status: "dropped" }, sp)).toBe("stored: dropped (stage S-2 is planned)");
+});
+
+// R11 (I4): the texts of id mode
+test("idHint / searchPlaceholder: the texts of id mode (T-96, R11)", () => {
+  expect(lib.idHint(false)).toBe("ids match by prefix, labels match whole"); // guard: exists today
+  expect(lib.idHint(true)).toBe("ids match whole, labels match whole");
+  expect(lib.searchPlaceholder(false, false)).toBe("search id, title, note...");
+  expect(lib.searchPlaceholder(true, false)).toBe("id prefixes, whole labels");
+  expect(lib.searchPlaceholder(true, true)).toBe("whole ids and labels");
+  expect(lib.searchPlaceholder(false, true)).toBe("search id, title, note..."); // exact belongs to id mode
+});
+
+// R15d (I4): a number only for a title in the kit's stage form
+test("stageNumber: a title that is no stage title shows no number (T-96, R15)", () => {
+  const e = (title: string, status = "open"): Entry => vst("S-1", status, title);
+  expect(stageNumber(e("2026-retro"), undefined)).toBe("");
+  expect(stageNumber(e("03-paper"), undefined)).toBe(""); // no topic part
+  expect(stageNumber(e("old-name", "dropped"), undefined)).toBe("");
+  expect(stageNumber(e("01-software-a"), undefined)).toBe("01"); // the form stays
+  expect(stageNumber(e("03b-paper-x", "done"), undefined)).toBe("03b");
+  expect(stageNumber(e("paper-c", "planned"), { "S-1": "~03" })).toBe("~03"); // planned: the forecast
 });
 
 test("status staged: own status, filter entry and board column between running and done, never open (T-59)", () => {
@@ -533,13 +828,14 @@ test("shown status: the kit's `shown` is displayed, `status` when it is missing 
   expect(sortBy([inP, t2, t1], "status", false).map((e) => e.id)).toEqual(["T-2", "T-8", "T-1"]);
 });
 
-test("underStages: stage cards in no. order, each followed by its entries by id (T-64)", () => {
+test("underStages: stage cards in no. order, each followed by its entries in the incoming order (T-64, T-96)", () => {
   const st = (id: string, status: string, title: string): Entry => ({ ...s1, id, status, title });
   const e = (id: string, stage: string): Entry => ({ ...t2, id, stage, shown: "planned" });
   const a = st("S-2", "planned", "paper-b"), b = st("S-3", "planned", "paper-c");
   const fc = { "S-2": "~03", "S-3": "~02" };
   const col = [e("T-9", "S-2"), a, e("T-4", "S-3"), b, e("T-3", "S-2"), e("T-7", "S-9")];
-  expect(ids(underStages(col, fc))).toEqual(["S-3", "T-4", "S-2", "T-3", "T-9", "T-7"]); // T-7: no stage card here, last
+  // (T-96) inside a group the incoming order stays (T-9 before T-3), not by id; T-7: no stage card here, last
+  expect(ids(underStages(col, fc))).toEqual(["S-3", "T-4", "S-2", "T-9", "T-3", "T-7"]);
   expect(ids(underStages([e("T-1", "S-2")], undefined))).toEqual(["T-1"]);
   expect(ids(underStages([], fc))).toEqual([]);
 });
@@ -555,4 +851,46 @@ test("status planned: own status, never open (T-45)", () => {
   expect(ids(visible(LP, route("#/list?status=all")))).toContain("P-1");
   expect(sortDefault([p, t2], LP.types).map((e) => e.id)).toEqual(["T-2", "P-1"]); // after open
   expect(stageGroups(LP.entries, LP.entries).find((g) => g.key === "P-1")?.live).toBe(false);
+});
+
+// T-105 R4 (DB-73): `stageNumber` follows the core's rule (ledger._matches): an
+// imported stage (the payload marks it `extra.imported: true`) or one whose title has
+// the stage form shows its code, the title up to the first "-"; any other stage has none
+test("stageNumber: an imported stage shows its code, a title of no stage form does not (T-105, R4)", () => {
+  const imp = (title: string): Entry => ({ ...vst("S-1", "done", title), extra: { imported: true } });
+  expect(stageNumber(imp("2026-retro"), undefined)).toBe("2026");
+  expect(stageNumber(imp("phase-one"), undefined)).toBe("phase");
+  expect(stageNumber(imp("03b-paper-scan"), undefined)).toBe("03b");
+  expect(stageNumber(vst("S-1", "done", "2026-retro"), undefined)).toBe(""); // kit-made, no stage form
+  expect(stageNumber(vst("S-1", "open", "03b-paper-scan"), undefined)).toBe("03b");
+  // the code of an imported stage that has a number sorts as one
+  const s = [imp("2026-retro"), { ...vst("S-3", "done", "01-software-a") }, vst("S-4", "dropped", "old-name")]
+    .map((e, i) => ({ ...e, id: `S-${i + 2}` }));
+  expect(orderStages(s, undefined, 1).map((e) => e.id)).toEqual(["S-3", "S-2", "S-4"]);
+});
+
+// T-105 R6 (DB-75): the earlier-titles rule uses the status before the event. A payload
+// event carries only what it sets, so that status is read from the earlier events of
+// the same entry (the last `status` they set). A planned stage that is opened is the
+// stage-open; a done stage that is renamed to a stage title and reopened keeps its name
+test("earlierTitles: the status before the event decides what stage-open is (T-105, R6)", () => {
+  const ev = (line: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
+    ({ line, ts, who: "lead", ev: e, id, f });
+  const evs = [
+    ev(1, "2026-11-10T09:00:00+01:00", "add", "S-1", { title: "paper-q", status: "planned" }),
+    ev(2, "2026-11-12T09:00:00+01:00", "set", "S-1", { title: "04-paper-q", status: "open" }),
+    ev(3, "2026-11-10T09:00:00+01:00", "add", "S-2", { title: "paper-r", status: "done" }),
+    ev(4, "2026-11-12T09:00:00+01:00", "set", "S-2", { title: "05-paper-r", status: "open" }),
+    ev(5, "2026-11-10T09:00:00+01:00", "add", "S-3", { title: "paper-s", status: "planned" }),
+    ev(6, "2026-11-11T09:00:00+01:00", "set", "S-3", { status: "shelved" }),
+    ev(7, "2026-11-11T10:00:00+01:00", "set", "S-3", { status: "planned", note: "x" }),
+    ev(8, "2026-11-12T09:00:00+01:00", "set", "S-3", { title: "06-paper-s", status: "open" }),
+    ev(9, "2026-11-10T09:00:00+01:00", "add", "S-4", { title: "paper-t", status: "planned" }),
+    ev(10, "2026-11-11T09:00:00+01:00", "set", "S-4", { title: "paper-u" }), // rename: no status
+    ev(11, "2026-11-12T09:00:00+01:00", "set", "S-4", { title: "07-paper-u", status: "open" }),
+  ];
+  expect(earlierTitles(evs, "S-1")).toEqual([]); // planned -> opened
+  expect(earlierTitles(evs, "S-2")).toEqual([{ title: "paper-r", until: "2026-11-12" }]); // done -> reopened
+  expect(earlierTitles(evs, "S-3")).toEqual([]); // planned again after a shelve, then opened
+  expect(earlierTitles(evs, "S-4")).toEqual([{ title: "paper-t", until: "2026-11-11" }]);
 });

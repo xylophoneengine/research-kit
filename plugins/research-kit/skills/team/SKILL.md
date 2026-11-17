@@ -42,9 +42,11 @@ worker reports anchor a critic on their framing; a fresh one judges the outcome.
 
 **Architect.** Staff `arch1` when the work items of two or more workers
 meet at an interface (one consumes what another produces), or when the task
-changes or relaxes a rule that tests, code or texts already encode. With
-only one such interface or rule, write the blocks into the briefs yourself
-instead: `INTERFACES:` (producer, consumer, exact format, example) and
+changes or relaxes a rule that tests, code or texts already encode. These
+triggers are your recommendation in the design-step question (AGENTS.md
+3.3), not the choice: the user's answer wins. With only one such
+interface or rule, recommend no. On a no, you plan and write the blocks
+into the briefs yourself instead: `INTERFACES:` (producer, consumer, exact format, example) and
 `CHANGE IMPACT:` (each changed rule, every place that encodes it, owner).
 Brief `arch1` from `architect-brief.md` in this folder. It thinks and
 designs: one design file at the path you give, before any worker starts.
@@ -61,9 +63,15 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    observable behavior; research: the question answered, the decision it
    informs). Decompose into work items; tag each junior / senior / expert
    by how defined it is. Between two tiers, take the higher. Note where
-   items meet at an interface or change a rule: that decides the architect.
+   items meet at an interface or change a rule: that is your
+   recommendation on the architect in the design-step question (AGENTS.md
+   3.3), not the choice.
 2. **Size the team.** Default: 2 juniors, 2 seniors, 1 expert, 1 loop
-   critic, 1 disposable critic; plus `arch1` when step 1 found a trigger.
+   critic, 1 disposable critic; plus `arch1` when the user answered yes
+   in the design-step question (a step 1 trigger only recommends it). If
+   that question was not asked for this work (no `pm/`, /team in the middle
+   of a stage, no design step), ask it here, triggers as the recommendation;
+   a yes staffs `arch1` too, a no leaves the blocks to you.
    Sizes or a roster in the invocation (`/team juniors=3 critics=1 <task>`,
    "5 Opus critics, no seniors") override the defaults and are final: skip
    to 4. Otherwise propose sizes from the work items.
@@ -107,7 +115,9 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    Team: <name: one-line task, for every teammate>.
    Coordinate with teammates via SendMessage only when your work touches
    theirs.
-   CHECK: <command that tests your work, or none>.
+   CHECK: <command that tests your work, or none>. An npm or vitest CHECK
+   names the absolute folder to run it in (`npm --prefix <abs ui folder>
+   test`), never the repo root: a run from the root leaves its cache there.
    Scratch folder: <lead's scratchpad>/<name>/.
    Run yourself only one-line read commands, the named check, one-line `rk`
    commands, and one-line writes inside your own scratch folder; anything
@@ -229,8 +239,8 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    is done), then close each task on its report
    (`python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" close T-<n> --note "<outcome>" --ref <report path>`; after a
    critic NO the task stays running; a task whose work is not on the base branch is staged instead:
-   `rk.py staged T-<n> --note "<branch, commit>" --ref <report path>`, and you land it
-   by id, `rk.py land T-<n>... --note "<merge commit>"`, when its branch lands; a bare
+   `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" staged T-<n> --note "<branch, commit>" --ref <report path>`, and you land it
+   by id, `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" land T-<n>... --note "<merge commit>"`, when its branch lands; a bare
    `land` closes every staged entry, other branches' too), and the review task with the verdicts
    and the review file paths (`--ref`), then run `research-kit:waste` (`waste.sh lead "<reason>" <paths>`)
    once for all of them; the user approves that one call. Offer to stop teammates that will

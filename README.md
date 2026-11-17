@@ -127,7 +127,11 @@ From 0.2.1: a ledger that holds a shelved entry needs kit 0.2.1 or newer in
 every session that opens the repo. An older kit refuses it with an
 unknown-status error: update the kit, do not edit the ledger line.
 
-From 0.2.5: a ledger with a planned stage or a staged entry needs kit 0.2.5 or newer in every session (plugin update per session); an older kit refuses it with an unknown-status error. Ledgers that use neither stay readable by 0.2.4, but open entries of an imported shelved stage now show as shelved and leave the open list.
+From 0.2.5: a ledger with a planned stage or a staged entry needs kit 0.2.5 or
+newer in every session (plugin update per session); an older kit refuses it with
+an unknown-status error. Ledgers that use neither stay readable by 0.2.4, but
+open entries of an imported shelved stage now show as shelved and leave the
+open list.
 
 ## Kinds
 
@@ -197,7 +201,7 @@ stage opens in a fresh session named after its folder (`/rename`).
 
 | Session | You type | What happens |
 |---|---|---|
-| setup | `/rk-init` (kinds: paper; full; user commits) | `pm/` tree, appendix, `.gitignore` block. Paper first-session steps: ARS check, library tag asked (e.g. `mypaper`), appendix lines (title, venue, authors, topic) |
+| setup | `/rk-init` (kinds: paper; full; user commits) | `pm/` tree, appendix, `.gitignore` block (local-only: `pm/config.json` and an exclude block instead). Paper first-session steps: ARS check, library tag asked (e.g. `mypaper`), appendix lines (title, venue, authors, topic) |
 | 01 | `/rename MYP_01_paper_goal-scan`, then "open stage: goal + lit-scan" | Lead writes `BRIEF.md` with a `Done when`. Lead runs the GOALS dialogue (`deep-research`, `socratic`) and writes `pm/living/GOALS.md`; you confirm. `/team`: a teammate runs `deep-research` `three-way-scan` into `deliverables/`; `crit1` + a disposable critic review into `notes/` |
 | | "close stage" (or `/rk-close 01`) | Close checklist: `Done when` output pasted; every stage task done, dropped, shelved, re-staged or deferred; `pm/README.md` numbers and traps; handoffs closed; kind freeze steps; chat archive (main transcript copied last); your sign-off asked with the `rk doctor --stage` output and logged as a decision; `rk stage-close` last. Stage is frozen |
 | 02 | "open stage: source sync" | `/team` with `research-kit-lit:zotero-worker` teammates: preflight, import, tag, ledger = PDFs = library entries; corpus passport rebuilt for ARS |
@@ -330,7 +334,7 @@ show` names the stored and the shown status.
 
 ```
 rk add <type> <title>       log a task, decision, deferred item, ...
-rk add stage <kind>-<topic> plan a stage (--open: open now; --follows, --before, --after)
+rk add stage <kind>-<topic> plan a stage (--open: open now (refused while a stage of its kind is open, 3.1); --follows, --before, --after)
 rk start|close|drop|reopen  change status (close and drop take --note)
 rk shelve                   known, not planned now: leaves the open list (needs --note)
 rk staged ID... --note T    work done, not landed (--ref R); stays open-listed, shown by rk list --status staged
@@ -355,11 +359,15 @@ rk render                   rebuild pm/STATUS.md
 rk brief-check              the brief gate the hook calls
 ```
 
+Design step (AGENTS.md 3.3): the user's yes to a stage's spec is a user decision labelled `<stage code>/SPEC` (e.g. `03/SPEC`); while an open stage has none, the session start block prints `spec: S-<n> <stage> has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)`. No command is refused.
+
 `rk-init` also appends a marked block to `.gitignore` (`pm/waste/`,
 `pm/handoffs/compact/`, `pm/scratch/`, `pm/reviews/`, `pm/stages/*/chat/`,
 `pm/STATUS.md`, `_dry/`); rerunning it never duplicates the block or touches your lines.
 It also writes a marked block into `.gitattributes` with `pm/ledger.jsonl merge=union`,
 so branch merges of the append-only ledger do not conflict.
+
+With `--pm local` (the local-only `/rk-init` question, asked with the kinds, mode and git policy questions, yes; `rk init` and `rk sync <repo_dir> --pm local|tracked [--write]` take the same flag), `pm/config.json` holds `{"pm": "local"}` and a `research-kit (local only)` block goes into git's exclude file (`.git/info/exclude`) instead of `.gitignore` and `.gitattributes`. `sync --pm local` is refused while `pm/` has files in git. In a local-only repo `rk doctor` starts with `pm: local only (pm/config.json): git checks on pm/ skipped`. Note: git's exclude file only hides untracked files, so an `AGENTS.md` or `CLAUDE.md` that is already in git keeps showing its changes.
 
 ### The ledger viewer
 
@@ -368,34 +376,41 @@ so branch merges of the append-only ledger do not conflict.
 timeline; a search box (also Ctrl/Cmd-K) finds an entry by id, title or note, and
 a detail pane shows one entry with its history. The stages tab is one table:
 its first column `no.` holds the order number (the real NN, or for a planned stage
-the kit's `~NN` forecast, not computed in the viewer) and sorts the rows, lowest
-first, stages without a number last; the status `staged` (done, not
-landed) has its own amber badge, filter entry and board column between running and
-done, is in the default list filter with open and running, and is not counted as open.
-Every badge, filter, count and board column uses the status the kit shows for an
-entry (`shown`): an open entry of a planned stage reads `planned`, of a shelved
-stage `shelved` (the detail pane says what is stored), and the planned and shelved
-board columns list each stage card followed by its entries. It reads the ledger fresh on
-every request and reloads when the tab regains focus; it never writes the ledger
-or `pm/STATUS.md`. It listens on 127.0.0.1 only and has no login, so any user
-logged in on the same machine can read the ledger while it runs. Port 8765 by
-default, or the next free one up to 8774 when it is taken, but the start stops if a viewer of
-the same repo already answers on one of those ports (`--port N` names
-one; `--no-open`
-skips the browser; `--repo DIR` names the repo). `/rk-viewer stop` ends the
-viewer this session started; as a background task of the session it is expected
-to end with it. It needs Python only: the built frontend is committed under
+the kit's `~NN` forecast, not computed in the viewer) and sorts the stage
+rows, lowest first, stages without a number last among them; the row
+`unstaged / backlog` is always the first row, above all stage rows; when a stage filter is set the tab still lists every stage,
+marks the filtered ones and says so in one line (the timeline shows only the
+filtered stages); the status `staged` (done, not landed) has its own amber badge,
+filter entry and board column between running and done, is in the default list
+filter with open and running, and is not counted as open. Every badge, filter,
+count and board column uses the status the kit shows for an entry (`shown`): an
+open entry of a planned stage reads `planned`, of a shelved stage `shelved` (the
+detail pane says what is stored), and the planned and shelved board columns list
+each stage card followed by its entries, in the chosen sort; the planned column is
+on the board by default only when the ledger holds something planned (it then
+stays while you filter), and a column you switched yourself stays as you set it.
+In the timeline a planned stage has a hollow dot and its place in the queue, no
+dates. `all` in a filter menu means all, also for owners or stages that appear
+later. It reads the ledger fresh on every request and reloads when the tab
+regains focus; it never writes the ledger or `pm/STATUS.md`. It listens on
+127.0.0.1 only and has no login, so any user logged in on the same machine can
+read the ledger while it runs. Port 8765 by default, or the next free one up to
+8774 when it is taken, but the start stops if a viewer of the same repo already
+answers on one of those ports (`--port N` names one; `--no-open` skips the
+browser; `--repo DIR` names the repo). `/rk-viewer stop` ends the viewer this
+session started; as a background task of the session it is expected to end with
+it. It needs Python only: the built frontend is committed under
 `skills/research-kit/ui/dist/`, and npm is needed only to rebuild it from
 `skills/research-kit/ui/`. The build writes a hash of the source files into
-`dist/src.sha256`; `test_ui.py` fails when that hash no longer matches the
-source (it does not compare the bundle itself).
+`dist/src.sha256`; `test_ui.py` fails when that hash no longer matches the source
+(it does not compare the bundle itself).
 
 While it serves, the viewer keeps a small state file
 `~/.cache/research-kit/ui/<port>.json` (pid, port, repo) and removes it when it
 ends, also on SIGTERM. `rk ui --status` uses these files to list the running
 viewers, one line `<port>  <repo>` each, or `no viewer runs`; it only reports a
 viewer whose pid is alive and whose port answers as a viewer of that repo, and it
-starts nothing. The browser tab is titled `rk ui · <repo folder> · :<port>`.
+starts nothing. The browser tab is titled `rk-ui · <repo folder>`.
 
 To see the viewer in Claude Code, use this line, the same on every machine, as
 your status line command, or append its output to the one you have:
@@ -430,7 +445,7 @@ the full name `/research-kit:<name>`, for example `/research-kit:rk-viewer`.
 | Command | Does |
 |---|---|
 | `/rk` | menu: shows the options below for the repo's state and runs your choice (start here). Full name `/research-kit:rk`; on first use it offers a personal `/rk` shortcut (`~/.claude/commands/rk.md`) so it ranks first in the slash menu |
-| `/rk-init` | asks kinds, mode and git policy, then creates `pm/`, the appendix fields, the kinds block, the `.gitignore` block |
+| `/rk-init` | asks kinds, mode, git policy and local-only (`--pm local\|tracked`, file `pm/config.json`), then creates `pm/`, the appendix fields, the kinds block, the `.gitignore` block (local-only: the exclude block instead) |
 | `/rk-add-kind <kind>` | activates another kind (no-op if already active; unknown kind lists the valid ids) |
 | `/rk-upgrade` | light to full: adds `pm/stages/`, flips `Mode:` |
 | `/rk-sync` | updates `AGENTS.md` and the kind files from the plugin templates (see below) |
