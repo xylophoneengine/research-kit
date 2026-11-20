@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib.util
 import io
@@ -19,6 +20,7 @@ from collections.abc import Iterator
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
+from typing import TextIO
 
 # -I drops the script dir from sys.path, so load rk.py by path.
 _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
@@ -1738,6 +1740,111 @@ def test_local_sync_note_only_for_tracked_files() -> None:
         _g(repo, "add", ".gitattributes")
         code, out = run(rk.cmd_sync, repo, False, False)
         assert "note: .gitattributes holds a research-kit block; remove it" in out, out
+
+
+def test_text_io_names_utf8() -> None:
+    """Every text read names encoding=, every text write goes through the UTF-8
+    LF helper: the Windows default is the code page (cp1252) and \\r\\n. A source
+    check, because here (UTF-8 mode, \\n) a missing encoding= cannot fail."""
+    names: list[str] = ["rk.py", "ledger.py", "ui.py"]
+    for name in names:
+        tree: ast.Module = ast.parse(RK_PY.with_name(name).read_text("utf-8"))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)):
+                continue
+            attr: str = node.func.attr
+            kws: set[str | None] = {k.arg for k in node.keywords}
+            where: str = f"{name}:{node.lineno}"
+            if attr == "read_text":
+                assert "encoding" in kws, where
+            elif attr == "write_text":
+                raise AssertionError(f"{where}: write_text; use write_utf8")
+            elif attr == "open" and not (
+                isinstance(node.func.value, ast.Name)
+                and node.func.value.id in ("os", "webbrowser")
+            ):
+                mode: object = next(
+                    (a.value for a in node.args[:1] if isinstance(a, ast.Constant)),
+                    "r",
+                )
+                assert (isinstance(mode, str) and "b" in mode) or "encoding" in kws, (
+                    where
+                )
+
+
+def test_windows_text_io_and_stdio() -> None:
+    """Simulated Windows: files are written UTF-8 with \\n; a cp1252 pipe on
+    stdin/stdout becomes UTF-8 (a title with an arrow would not encode); off
+    Windows the streams are left alone."""
+    led: ModuleType = rk.ledger
+    with tempfile.TemporaryDirectory() as d:
+        f: Path = Path(d) / "x.md"
+        rk._write(f, "a\nü →\n")
+        assert f.read_bytes() == "a\nü →\n".encode("utf-8"), f.read_bytes()
+        assert rk._read(f) == "a\nü →\n"
+    saved: tuple[TextIO, TextIO, TextIO] = (sys.stdin, sys.stdout, sys.stderr)
+    old: bool = led.WINDOWS
+    try:
+        for windows in (True, False):
+            led.WINDOWS = windows
+            out: io.BytesIO = io.BytesIO()
+            sys.stdout = io.TextIOWrapper(out, encoding="cp1252")
+            sys.stdin = io.TextIOWrapper(io.BytesIO("T-1 →".encode()), "cp1252")
+            sys.stderr = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+            rk._utf8_stdio()
+            if windows:
+                assert sys.stdin.read() == "T-1 →"
+                print("T-1 → ü", end="")
+                sys.stdout.flush()
+                assert out.getvalue() == "T-1 → ü".encode("utf-8"), out.getvalue()
+            else:
+                assert sys.stdout.encoding == "cp1252" == sys.stdin.encoding
+    finally:
+        led.WINDOWS = old
+        sys.stdin, sys.stdout, sys.stderr = saved
+
+
+WIN_START: str = '''\
+"""rk.py with no fcntl at all (as on Windows, DB-81) and a no-op msvcrt:
+argv[1] = rk.py, argv[2] = an empty repo dir. Prints "<command> -> <rc>"."""
+import importlib.util, sys, types
+sys.modules["fcntl"] = None  # any "import fcntl" now raises ImportError
+rk_py, repo = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location("rk", rk_py)
+rk = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rk)  # first: subprocess takes a msvcrt for Windows
+m = types.ModuleType("msvcrt")
+m.LK_UNLCK, m.LK_LOCK, m.LK_NBLCK = 0, 1, 2
+m.locking = lambda fd, mode, n: None
+sys.modules["msvcrt"] = m
+rk.ledger.WINDOWS = True
+for argv in (["init", repo, "--kinds", "software", "--mode", "light"],
+             ["add", "task", "t", "--note", "n", "--repo", repo],
+             ["list", "--repo", repo], ["doctor", "--repo", repo],
+             ["ui", "--status"]):
+    sys.argv = [rk_py, *argv]
+    print(f"{argv[0]} -> {rk.main()}", flush=True)
+'''
+
+
+def test_windows_start_without_fcntl() -> None:
+    """DB-81: with fcntl unimportable and the Windows paths on, init, add,
+    list, doctor and ui --status run (simulated: no real Windows here)."""
+    with tempfile.TemporaryDirectory() as d:
+        sim: Path = Path(d) / "win_start.py"
+        sim.write_text(WIN_START, encoding="utf-8")
+        repo: Path = Path(d) / "repo"
+        repo.mkdir()
+        r: subprocess.CompletedProcess[str] = subprocess.run(
+            [sys.executable, "-I", str(sim), str(RK_PY), str(repo)],
+            capture_output=True, text=True, timeout=120,
+        )
+        rcs: list[str] = [ln for ln in r.stdout.splitlines() if " -> " in ln]
+        assert r.returncode == 0 and rcs == [
+            f"{c} -> 0" for c in ("init", "add", "list", "doctor", "ui")
+        ], (r.stdout, r.stderr)
+        assert b"\r" not in (repo / "pm" / "ledger.jsonl").read_bytes()
 
 
 def _ledger_tests() -> list[tuple[str, Callable[[], None]]]:
