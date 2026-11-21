@@ -1,4 +1,4 @@
-<!-- research-kit-kind experiment: 2026-11-14a -->
+<!-- research-kit-kind experiment: 2026-11-21a -->
 # Kind: experiment
 
 Rules for projects that measure something (rig, instrument, simulator, lab
@@ -77,5 +77,5 @@ or calibration-source change. "Operator-run" means the user runs it.
 
 29. List assistant-originated claims that had no source under `pm/README.md` "Do not quote" too. Why: they read as fact when they return.
 30. Add quoting rules beside each result block (per target, never a ranking, floors next to what they bound). Why: the critic who read the data writes the safest wording.
-31. Log each shortcut as `rk add debt "<what>" --note "pay when: <trigger>"`; when paid, `rk close DB-<n> --note "<evidence>"`. Why: shortcuts otherwise rot into "later means never".
+31. Log each shortcut as `rk add debt "<what>" --note "pay when: <trigger>"`; when paid, `rk close DB-<n> --note "<evidence>" --desc "<what paid it, for a human>"`. Why: shortcuts otherwise rot into "later means never".
 32. Log runs and lab-day steps under `pm/logs/` (step, command, log, start, end, status); pull data back from the rig into an ignored folder first, then import. Why: the record must show what really ran.

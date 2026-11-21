@@ -6,8 +6,9 @@ rewritten. Reached through rk.py (store subcommands). Every event also carries
 "kit" (plugin version) and, when the session id is known, "sid"; a stage's add
 and close carry "rules" (stamps of the repo's rule files). Readers ignore
 unknown top-level keys. git: read-only commands in doctor (and in the checks
-stage-close borrows from it) and in close's uncommitted-ref warning (`status`)
-only; every other command never runs git.
+stage-close borrows from it), in close's uncommitted-ref warning (`status`) and
+in the file tracing of staged, land and close --commit (`diff`, `show`,
+`rev-parse`) only; every other command never runs git.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from fractions import Fraction
 from pathlib import Path
@@ -99,8 +100,15 @@ ANY_ID_RE: re.Pattern[str] = re.compile(r"\b[A-Z]{1,3}-[1-9][0-9]*\b")
 HINT: str = (
     "fix the line by hand outside Claude (agents' edits of the ledger are blocked)"
 )
-STR_FIELDS: tuple[str, ...] = ("type", "title", "status", "owner", "stage", "note")
-LIST_FIELDS: tuple[str, ...] = ("links", "refs")
+STR_FIELDS: tuple[str, ...] = (
+    "type", "title", "status", "owner", "stage", "note", "desc", "branch"
+)
+LIST_FIELDS: tuple[str, ...] = ("links", "refs", "commits")
+FILE_STATUSES: tuple[str, ...] = ("A", "M", "D", "R")
+FILE_KEYS: tuple[str, ...] = ("path", "old", "status", "add", "del", "commit")
+# names the git reads of rk take (branch, base): no option, no space (DB-89)
+GITNAME_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$")
+HASH_RE: re.Pattern[str] = re.compile(r"^[0-9a-fA-F]{4,40}$")
 LIST_LIMIT: int = 30
 SEARCH_LIMIT: int = 20
 LINE_MAX: int = 80
@@ -159,6 +167,11 @@ class Entry:
     extra: dict[str, str | bool]
     lines: list[int]
     started: str = ""  # ts of the newest event that set status running
+    desc: str = ""  # for humans: full sentences (DB-89); `note` is the agent trace
+    # files a task changed (DB-89): {path, old, status A/M/D/R, add, del, commit}
+    files: list[dict[str, object]] = field(default_factory=list)
+    branch: str = ""  # the task branch the files were read from
+    commits: list[str] = field(default_factory=list)  # short hashes
 
 
 # ---- reading and folding ----------------------------------------------------
@@ -264,6 +277,27 @@ def read_events(repo: Path) -> list[tuple[int, dict[str, object]]]:
     return _parse((repo / LEDGER_REL).read_bytes())
 
 
+def _check_files(val: object, n: int) -> list[dict[str, object]]:
+    """The `files` field of an event: a list of {path, old, status, add, del,
+    commit} (add and del ints, -1 for a binary file); a bad shape is refused."""
+    if not isinstance(val, list):
+        raise _bad(n, "field files must be a list of file objects")
+    for x in val:
+        if not (
+            isinstance(x, dict)
+            and set(x) == set(FILE_KEYS)
+            and all(isinstance(x[k], str) for k in ("path", "old", "commit"))
+            and x["status"] in FILE_STATUSES
+            and all(isinstance(x[k], int) and not isinstance(x[k], bool)
+                    for k in ("add", "del"))
+        ):
+            raise _bad(
+                n, f"field files: each file needs {', '.join(FILE_KEYS)} "
+                "(status A, M, D or R; add and del integers)"
+            )
+    return [dict(x) for x in val]
+
+
 def _apply(e: Entry, f: dict[str, object], n: int) -> None:
     for key, val in f.items():
         if key in STR_FIELDS:
@@ -274,6 +308,8 @@ def _apply(e: Entry, f: dict[str, object], n: int) -> None:
             if not isinstance(val, list) or not all(isinstance(v, str) for v in val):
                 raise _bad(n, f"field {key} must be a list of strings")
             setattr(e, key, [str(v) for v in val])
+        elif key == "files":
+            e.files = _check_files(val, n)
         elif isinstance(val, (str, bool)):
             e.extra[key] = val
             if key == "date" and isinstance(val, str):
@@ -1439,6 +1475,8 @@ def _add_step(
         }
         if label is not None:
             f["legacy_id"] = label
+        if _desc_of(a):
+            f["desc"] = _desc_of(a)
         if status == "planned":
             f["queue"] = _queue_slot(state, a.before, a.after)
             if a.follows is not None:  # stage-open falls back to it
@@ -1724,6 +1762,20 @@ def _cut(note: str) -> str:
     return note.splitlines()[0][:60]
 
 
+def _desc_of(a: argparse.Namespace) -> str:
+    """The stripped --desc of a command ('' when not given)."""
+    return (getattr(a, "desc", None) or "").strip()
+
+
+def _need_desc(cmd: str, e: Entry, desc: str) -> None:
+    """DB-89: an ending command needs a desc, given now or earlier on `e`."""
+    if not desc and not e.desc:
+        raise LedgerError(
+            f"{cmd} {e.id} needs --desc: full sentences for a human reader (what "
+            "was done, why, which files in words); --note stays the agent trace"
+        )
+
+
 def _union(old: list[str], new: list[str]) -> list[str]:
     return list(dict.fromkeys([*old, *new]))
 
@@ -1732,6 +1784,8 @@ def _cmd_start(a: argparse.Namespace) -> int:
     repo: Path = _repo(a)
     who: str = _name(a.who, "--who")
     owner: str | None = _name(a.owner, "--owner") if a.owner else None
+    if a.branch is not None and not GITNAME_RE.match(a.branch):
+        raise LedgerError(f"--branch {a.branch}: not a branch name")
     out: list[str] = []
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
@@ -1743,6 +1797,9 @@ def _cmd_start(a: argparse.Namespace) -> int:
             )
         if e.status == "running":
             out.append(f"{e.id} already running")
+            if a.branch is not None and a.branch != e.branch:  # only the branch
+                out[-1] += f"; branch {a.branch} recorded"
+                return [make_event(who, "set", e.id, {"branch": a.branch})]
             return []
         if e.status not in ("open", "staged"):  # staged: more work, a fix round
             raise LedgerError(f"{e.id} is {e.status}: use reopen first")
@@ -1754,6 +1811,8 @@ def _cmd_start(a: argparse.Namespace) -> int:
         f: dict[str, object] = {"status": "running"}
         if owner is not None:
             f["owner"] = owner
+        if a.branch is not None:
+            f["branch"] = a.branch
         out.append(f"started {e.id}: {e.title}")
         return [make_event(who, "set", e.id, f)]
 
@@ -1768,6 +1827,7 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
     note: str = _need_note(a)
     a.ref = _check_refs(repo, a.ref)
     cmd: str = a.cmd
+    desc: str = _desc_of(a)
     new: str = {
         "close": "done", "drop": "dropped", "shelve": "shelved", "reopen": "open"
     }[cmd]
@@ -1832,11 +1892,17 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
                     "imported or folderless stage); restore it or add a new stage"
                 )
             _check_one_per_kind(state, e.title, f"reopen {e.id}")
+        if cmd != "reopen":
+            _need_desc(cmd, e, desc)
         f: dict[str, object] = {
             "status": new,
             "note": _note_plus(e.note, note),
             "reason": note,  # why it has this status now; the next one replaces it
         }
+        if desc:
+            f["desc"] = desc
+        if cmd == "close":
+            f.update(trace_fields(repo, state, e, a))  # --commit: its files
         if a.ref:
             f["refs"] = _union(e.refs, a.ref)
         links: list[str] = _links(state, [] if cmd == "reopen" else a.link)
@@ -1864,6 +1930,7 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
     note: str = _need_note(a)
     a.ref = _check_refs(repo, a.ref)
     staging: bool = a.cmd == "staged"
+    desc: str = _desc_of(a)
     ids: list[str] = []
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
@@ -1907,12 +1974,20 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
                 _check_stage_open(
                     state, e.stage, e.type, "staged", "pick an open stage"
                 )
+            _need_desc(a.cmd, e, desc)
+        if (a.branch or a.commit) and len(named) != 1:
+            raise LedgerError(
+                "--branch and --commit name the work of one entry: give one ID"
+            )
         ids[:] = named
         return [
             make_event(who, "set", i, {
                 "status": "staged" if staging else "done",
                 "note": _note_plus(state[i].note, note),
                 "reason": note,  # where the work sits / where it landed
+                # staged/land fill a missing desc; rk set --desc replaces one
+                **({"desc": desc} if desc and not state[i].desc else {}),
+                **trace_fields(repo, state, state[i], a),
                 **({"refs": _union(state[i].refs, a.ref)} if a.ref else {}),
             })
             for i in named
@@ -1989,6 +2064,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
         or a.stage is not None
         or a.note is not None
         or a.note_replace is not None
+        or a.desc is not None
         or a.link
         or a.ref
         or a.ref_drop
@@ -1998,8 +2074,11 @@ def _cmd_set(a: argparse.Namespace) -> int:
     ):
         raise LedgerError(
             "nothing to set (give --title, --owner, --label, --stage, --status, "
-            "--note, --note-replace, --link, --ref, --ref-drop, --before or --after)"
+            "--note, --note-replace, --desc, --link, --ref, --ref-drop, --before "
+            "or --after)"
         )
+    if a.desc is not None and not a.desc.strip():
+        raise LedgerError("--desc needs text: full sentences for a human reader")
     if a.status in ("shelved", "dropped") and a.note is None:  # Q4
         raise LedgerError(
             f"--status {a.status} needs --note: why (it is stored as the reason)"
@@ -2064,6 +2143,8 @@ def _cmd_set(a: argparse.Namespace) -> int:
             f["note"] = _note_plus(e.note, a.note)
         elif a.note_replace is not None:
             f["note"] = a.note_replace
+        if a.desc is not None:
+            f["desc"] = a.desc.strip()
         links: list[str] = _links(state, a.link)
         if links:
             f["links"] = _union(e.links, links)
@@ -2449,12 +2530,30 @@ def _cmd_show(a: argparse.Namespace) -> int:
     return 0
 
 
+def _work_line(e: Entry) -> str:
+    """`branch t/T-1, commits a1b2c3d, ...` of an entry with traced files."""
+    parts: list[str] = [f"branch {e.branch}"] * bool(e.branch)
+    parts += [f"commits {', '.join(e.commits)}"] * bool(e.commits)
+    return "; ".join(parts) or "no branch or commit"
+
+
+def _file_line(x: dict[str, object]) -> str:
+    """One file of the `files:` block of show, like `git diff --stat`: status
+    letter, path (`old -> new` for a rename), +add -del or `binary`."""
+    name: str = f"{x['old']} -> {x['path']}" if x["status"] == "R" else str(x["path"])
+    count: str = "binary" if x["add"] == -1 else f"+{x['add']} -{x['del']}"
+    at: str = f" ({x['commit']})" if x["commit"] else ""
+    return f"  {x['status']} {name}  {count}{at}"
+
+
 def _show_one(
     e: Entry, state: dict[str, Entry], events: list[tuple[int, dict[str, object]]]
 ) -> None:
     fields: list[tuple[str, str]] = [  # the legacy_id field shows as label
         ("id", e.id), ("label", str(e.extra.get("legacy_id", ""))),
-        ("type", e.type), ("title", e.title), ("status", e.status),
+        ("type", e.type), ("title", e.title),
+        *([("desc", e.desc.replace("\n", "\\n"))] if e.desc else []),
+        ("status", e.status),
         *(  # D-56: one line when the shown status differs
             [("shown", f"{s} (stage {e.stage} is {s})")]
             if (s := shown_status(state, e)) != e.status else []
@@ -2471,6 +2570,10 @@ def _show_one(
     ]
     for k, v in fields:
         print(f"{k}: {v}")
+    if e.files or e.branch or e.commits:
+        print(f"files: ({_work_line(e)})")
+        for x in e.files:
+            print(_file_line(x))
     linked: list[str] = _union(
         e.links, [x.id for x in state.values() if e.id in x.links]
     )
@@ -2496,23 +2599,36 @@ def _show_one(
             print(f"    {meta}")
 
 
+def _names_file(e: Entry, path: str) -> bool:
+    """`path` (normalized) is a traced file of `e` (also the old name of a
+    rename) or one of its refs."""
+    return any(
+        path in (posixpath.normpath(str(x["path"])), posixpath.normpath(str(x["old"])))
+        for x in e.files
+    ) or any(posixpath.normpath(r) == path for r in e.refs)
+
+
 def _cmd_search(a: argparse.Namespace) -> int:
     repo: Path = _repo(a)
     state: dict[str, Entry] = load(repo)
     typ: str | None = check_type(a.type, known_types(repo)) if a.type else None
-    exact: bool = a.source is not None or a.legacy_id is not None
+    exact: bool = (
+        a.source is not None or a.legacy_id is not None or a.file is not None
+    )
     if a.text is None and not exact:
-        raise LedgerError("search needs TEXT, --source or --label")
+        raise LedgerError("search needs TEXT, --source, --label or --file")
     needle: str = (a.text or "").lower()
+    path: str | None = None if a.file is None else posixpath.normpath(a.file)
     hits: list[Entry] = [
         e
         for e in state.values()
         if (typ is None or e.type == typ)
         and (a.source is None or e.extra.get("source") == a.source)
         and (a.legacy_id is None or e.extra.get("legacy_id") == a.legacy_id)
+        and (path is None or _names_file(e, path))
         and any(
             needle in str(s).lower()
-            for s in (e.title, e.note, e.extra.get("legacy_id", ""),
+            for s in (e.title, e.note, e.desc, e.extra.get("legacy_id", ""),
                       e.extra.get("source", ""))
         )
     ]
@@ -3022,6 +3138,9 @@ def read_config(repo: Path) -> dict[str, object]:
     cfg.setdefault("pm", "tracked")
     if cfg["pm"] not in ("local", "tracked"):
         raise LedgerError(f'{_CONFIG_REL}: "pm" must be "local" or "tracked"')
+    base: object = cfg.get("base", "main")  # the branch rk staged/land diff against
+    if not (isinstance(base, str) and GITNAME_RE.match(base)):
+        raise LedgerError(f'{_CONFIG_REL}: "base" must be a branch name')
     return cfg
 
 
@@ -3121,6 +3240,193 @@ def _warn_uncommitted(repo: Path, e: Entry) -> None:
             f"rk reopen {e.id}, then rk staged {e.id}, and rk land when it lands",
             file=sys.stderr,
         )
+
+
+def _diff_tokens(raw: bytes) -> list[str]:
+    """NUL-separated `git ... -z` output as text tokens (a leading newline of a
+    `git show` record dropped)."""
+    return [os.fsdecode(t).lstrip("\n") for t in raw.split(b"\0")]
+
+
+def _parse_diff(
+    name_status: bytes, numstat: bytes, commit: str
+) -> list[dict[str, object]]:
+    """Files of one `git diff|show --name-status -M -z` and `--numstat -M -z`
+    pair, as {path, old, status, add, del, commit}. A binary file has add = del
+    = -1; a status other than A/M/D/R (type change, copy) reads as M (A for a
+    copy)."""
+    counts: dict[str, tuple[int, int]] = {}
+    tok: list[str] = _diff_tokens(numstat)
+    i: int = 0
+    while i < len(tok):
+        parts: list[str] = tok[i].split("\t", 2)
+        if len(parts) < 3:
+            i += 1
+            continue
+        add, dele, p = parts
+        if p == "" and i + 2 < len(tok):  # a rename: the paths follow
+            p = tok[i + 2]
+            i += 2
+        counts[p] = (-1, -1) if add == "-" else (int(add), int(dele))
+        i += 1
+    out: list[dict[str, object]] = []
+    tok = _diff_tokens(name_status)
+    i = 0
+    while i < len(tok):
+        st: str = tok[i]
+        if not st:
+            i += 1
+            continue
+        old: str = ""
+        if st[0] in "RC" and i + 2 < len(tok):
+            old, path = tok[i + 1], tok[i + 2]
+            i += 3
+        elif i + 1 < len(tok):
+            path = tok[i + 1]
+            i += 2
+        else:
+            break
+        letter: str = "R" if st[0] == "R" else "A" if st[0] in "AC" else (
+            "D" if st[0] == "D" else "M"
+        )
+        add_n, del_n = counts.get(path, (0, 0))
+        out.append({
+            "path": path, "old": old if letter == "R" else "", "status": letter,
+            "add": add_n, "del": del_n, "commit": commit,
+        })
+    return out
+
+
+def _git_ok(
+    repo: Path, args: list[str]
+) -> subprocess.CompletedProcess[bytes] | None:
+    """`_git` result when git ran and exited 0 with output, else None."""
+    res: subprocess.CompletedProcess[bytes] | None = _git(repo, args)
+    return res if res is not None and res.returncode == 0 and res.stdout else None
+
+
+def _short(repo: Path, rev: str) -> str:
+    """The short hash of commit `rev`, '' when git cannot say."""
+    res: subprocess.CompletedProcess[bytes] | None = _git_ok(
+        repo, ["show", "-s", "--format=%h", rev, "--"]
+    )
+    return res.stdout.decode(errors="replace").split()[0] if res else ""
+
+
+def _trace_commits(
+    repo: Path, hashes: list[str]
+) -> tuple[list[dict[str, object]], list[str]]:
+    """(files, short hashes) of `--commit HASH`...: each commit's files. A hash
+    git does not know is refused; without git nothing is stored."""
+    files: list[dict[str, object]] = []
+    shorts: list[str] = []
+    for h in hashes:
+        if not HASH_RE.match(h):
+            raise LedgerError(f"--commit {h}: want a commit hash (4 to 40 hex digits)")
+        if _git_skip(repo):
+            return [], []
+        sh: str = _short(repo, h)
+        if not sh:
+            raise LedgerError(f"--commit {h}: no such commit in this repo")
+        ns: subprocess.CompletedProcess[bytes] | None = _git_ok(
+            repo, ["show", "--format=", "--name-status", "-M", "-z", sh, "--"]
+        )
+        nu: subprocess.CompletedProcess[bytes] | None = _git(
+            repo, ["show", "--format=", "--numstat", "-M", "-z", sh, "--"]
+        )
+        shorts.append(sh)
+        if ns is not None and nu is not None and nu.returncode == 0:
+            files += _parse_diff(ns.stdout, nu.stdout, sh)
+    return files, shorts
+
+
+def _trace_branch(
+    repo: Path, e: Entry, branch: str | None, base: str | None
+) -> dict[str, object]:
+    """Fields (files, branch, commits) from `<base>...<branch>` for entry `e`:
+    branch = the argument, else the recorded one, else t/<id>; base = the
+    argument, else pm/config.json `base`, else main. {} when there is no git or
+    no such branch; a stderr note when the branch is there but the diff fails."""
+    br: str = branch or e.branch or f"t/{e.id}"
+    if not GITNAME_RE.match(br):
+        raise LedgerError(f"--branch {br}: not a branch name")
+    if base is not None and not GITNAME_RE.match(base):
+        raise LedgerError(f"--base {base}: not a branch name")
+    if _git_skip(repo) or _git_ok(
+        repo, ["rev-parse", "--verify", "--quiet", f"refs/heads/{br}"]
+    ) is None:
+        return {}
+    bs: str = base or str(read_config(repo).get("base", "main"))
+    rng: str = f"{bs}...{br}"
+    res: list[subprocess.CompletedProcess[bytes] | None] = [
+        _git(repo, ["diff", "--name-status", "-M", "-z", rng, "--"]),
+        _git(repo, ["diff", "--numstat", "-M", "-z", rng, "--"]),
+        _git(repo, ["show", "-s", "--format=%h", f"{bs}..{br}", "--"]),
+    ]
+    if any(r is None or r.returncode != 0 for r in res):
+        print(
+            f"note: no files recorded for {e.id}: git cannot diff {rng} (is "
+            f"'{bs}' the base branch? set it with --base or pm/config.json "
+            '{"base": "..."})',
+            file=sys.stderr,
+        )
+        return {"branch": br} if br != e.branch else {}
+    ns, nu, sh = res
+    assert ns is not None and nu is not None and sh is not None
+    files: list[dict[str, object]] = _parse_diff(ns.stdout, nu.stdout, "")
+    shorts: list[str] = sh.stdout.decode(errors="replace").split()[::-1]  # oldest first
+    f: dict[str, object] = {"branch": br} if br != e.branch else {}
+    if files or shorts:  # a merged branch diffs empty: keep what was recorded
+        f.update({"files": files, "commits": shorts})
+    return f
+
+
+def _warn_reused(
+    state: dict[str, Entry], e: Entry, trace: dict[str, object]
+) -> None:
+    """stderr warning when the branch or a commit of `trace` is on another entry."""
+    br: object = trace.get("branch")
+    raw: object = trace.get("commits")
+    commits: list[str] = raw if isinstance(raw, list) else []
+    for x in state.values():
+        if x.id == e.id:
+            continue
+        same: list[str] = [
+            c for c in commits for y in x.commits if c.startswith(y) or y.startswith(c)
+        ]
+        if (isinstance(br, str) and br and x.branch == br) or same:
+            what: str = f"branch {br}" if x.branch == br else f"commit {same[0]}"
+            print(
+                f"warning: {what} is already recorded on {x.id}: two entries "
+                "share one piece of work",
+                file=sys.stderr,
+            )
+
+
+def trace_fields(
+    repo: Path, state: dict[str, Entry], e: Entry, a: argparse.Namespace
+) -> dict[str, object]:
+    """Event fields for the files of `e` from the options of close, staged or
+    land (`--commit` repeated; `--branch`, `--base` on staged and land). Reads
+    git only; {} when there is nothing to record."""
+    hashes: list[str] = getattr(a, "commit", None) or []
+    f: dict[str, object]
+    if hashes:
+        new: tuple[list[dict[str, object]], list[str]] = _trace_commits(repo, hashes)
+        if new[1]:  # more commits join those already recorded
+            keep: list[dict[str, object]] = [
+                x for x in e.files if x["commit"] not in new[1]
+            ]
+            f = {"files": [*keep, *new[0]], "commits": _union(e.commits, new[1])}
+        else:
+            f = {}
+    elif a.cmd in ("staged", "land"):
+        f = _trace_branch(repo, e, getattr(a, "branch", None), getattr(a, "base", None))
+    else:
+        f = {}
+    if f:
+        _warn_reused(state, e, f)
+    return f
 
 
 def _head_lines(repo: Path, raw: bytes) -> tuple[int, int | None]:
@@ -3623,6 +3929,17 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
     return 0
 
 
+DESC_HELP: str = (
+    "for a human reader, full sentences: what was done, why, which files in "
+    "words (--note is the agent trace)"
+)
+DESC_NEEDED_HELP: str = "required unless the entry has a desc: " + DESC_HELP
+COMMIT_HELP: str = (
+    "a commit that holds the work (repeatable): its files are stored; for a "
+    "fix made without a task branch"
+)
+
+
 def _parser() -> argparse.ArgumentParser:
     common: argparse.ArgumentParser = argparse.ArgumentParser(add_help=False)
     common.add_argument("--repo", type=Path, default=None)
@@ -3635,6 +3952,7 @@ def _parser() -> argparse.ArgumentParser:
     pa.add_argument("--owner", default=None)
     pa.add_argument("--stage", default=None)
     pa.add_argument("--note", default="")
+    pa.add_argument("--desc", default="", help=DESC_HELP)
     pa.add_argument("--link", action="append", default=[])
     pa.add_argument("--ref", action="append", default=[])
     pa.add_argument("--status", choices=STATUSES, default=None)
@@ -3652,6 +3970,10 @@ def _parser() -> argparse.ArgumentParser:
     ps: argparse.ArgumentParser = sub.add_parser("start", parents=[common])
     ps.add_argument("id")
     ps.add_argument("--owner", default=None)
+    ps.add_argument(
+        "--branch", default=None,
+        help="the task branch, when it is not t/<ID>; staged and land read it",
+    )
     for name in ("close", "drop", "shelve", "reopen"):
         pc: argparse.ArgumentParser = sub.add_parser(name, parents=[common])
         pc.add_argument("id")
@@ -3663,6 +3985,9 @@ def _parser() -> argparse.ArgumentParser:
         pc.add_argument("--ref", action="append", default=[])
         if name != "reopen":
             pc.add_argument("--link", action="append", default=[])
+            pc.add_argument("--desc", default=None, help=DESC_NEEDED_HELP)
+        if name == "close":
+            pc.add_argument("--commit", action="append", default=[], help=COMMIT_HELP)
     for name in ("staged", "land"):  # D-50, D-51
         pg: argparse.ArgumentParser = sub.add_parser(name, parents=[common])
         pg.add_argument("ids", nargs="+" if name == "staged" else "*", metavar="ID")
@@ -3671,6 +3996,20 @@ def _parser() -> argparse.ArgumentParser:
             help="required: where the work sits (staged) or landed (land); "
             "added to the note and stored as `reason`",
         )
+        pg.add_argument(
+            "--desc", default=None,
+            help=DESC_NEEDED_HELP + "; stored only on an entry that has none",
+        )
+        pg.add_argument(
+            "--branch", default=None,
+            help="read the files from this branch, not the recorded one or t/<ID>",
+        )
+        pg.add_argument(
+            "--base", default=None,
+            help="diff against this branch (default: pm/config.json `base`, "
+            "else main)",
+        )
+        pg.add_argument("--commit", action="append", default=[], help=COMMIT_HELP)
         pg.add_argument("--ref", action="append", default=[])
         if name == "land":
             pg.add_argument("--stage", default=None, help="only this stage's")
@@ -3688,6 +4027,7 @@ def _parser() -> argparse.ArgumentParser:
     notes.add_argument(
         "--note-replace", default=None, help="replaces the whole note ('' clears it)"
     )
+    pt.add_argument("--desc", default=None, help="replaces the desc: " + DESC_HELP)
     pt.add_argument("--link", action="append", default=[])
     pt.add_argument("--ref", action="append", default=[])
     pt.add_argument(
@@ -3719,6 +4059,10 @@ def _parser() -> argparse.ArgumentParser:
     pq.add_argument(
         "--label", "--legacy-id", dest="legacy_id", default=None, metavar="LABEL",
         help="exact label (= legacy id)",
+    )
+    pq.add_argument(
+        "--file", default=None, metavar="PATH",
+        help="entries whose traced files (or old names) or refs name this path",
     )
     pq.add_argument("--type", default=None)
     pq.add_argument("--limit", type=int, default=SEARCH_LIMIT)

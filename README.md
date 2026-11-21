@@ -344,10 +344,11 @@ show` names the stored and the shown status.
 ```
 rk add <type> <title>       log a task, decision, deferred item, ...
 rk add stage <kind>-<topic> plan a stage (--open: open now (refused while a stage of its kind is open, 3.1); --follows, --before, --after)
-rk start|close|drop|reopen  change status (close and drop take --note)
-rk shelve                   known, not planned now: leaves the open list (needs --note)
-rk staged ID... --note T    work done, not landed (--ref R); stays open-listed, shown by rk list --status staged
+rk start|close|drop|reopen  change status (close and drop take --note and --desc: --desc is full sentences for a human, --note the agent trace; an entry without a desc cannot be closed, dropped, shelved, staged or landed)
+rk shelve                   known, not planned now: leaves the open list (needs --note and --desc)
+rk staged ID... --note T    work done, not landed (--ref R); stays open-listed, shown by rk list --status staged; records the files of branch t/<ID> against the base branch (read-only git)
 rk land [ID...] --note T    close every staged entry, or the named ones (--stage S-n limits it)
+rk search --file PATH       the entries that touched a file
 rk set | rk supersede       edit fields (--ref-drop PATH removes a wrong ref); replace a decision
                             --stage of every type but task and stage (e.g. debt, deferred, fetch,
                             handoff) = raised in: while open it may be put into a closed

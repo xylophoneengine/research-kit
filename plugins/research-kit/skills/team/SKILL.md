@@ -237,13 +237,17 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    (plus the stage notes when critics listed some;
    never read whole reports for this; a line already in `pm/waste/LEDGER.md`
    is done), then close each task on its report
-   (`python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" close T-<n> --note "<outcome>" --ref <report path>`; after a
+   (`python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" close T-<n> --note "<outcome>" --desc "<for a human: what was done, why, which files in words>" --ref <report path>`; after a
    critic NO the task stays running; a task whose work is not on the base branch is staged instead:
-   `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" staged T-<n> --note "<branch, commit>" --ref <report path>`, and you land it
+   `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" staged T-<n> --note "<branch, commit>" --desc "<same>" --ref <report path>`, and you land it
    by id, `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" land T-<n>... --note "<merge commit>"`, when its branch lands; a bare
    `land` closes every staged entry, other branches' too; the lifecycle is
    `start -> staged -> land`, or `close` when the work is on the base branch;
-   `--link` is repeated per id, `--link D-1 --link D-2`), and the review task with the verdicts
+   `--link` is repeated per id, `--link D-1 --link D-2`; close, drop, shelve, staged and land
+   refuse an entry with no `--desc`, which is full sentences for a human, while `--note` is the
+   agent trace; one worker = one task branch `t/<T-id>` = one worktree, and `staged` reads the
+   files it changed from that branch, or `close --commit HASH` for a fix made without one),
+   and the review task with the verdicts
    and the review file paths (`--ref`), then run `research-kit:waste` (`waste.sh lead "<reason>" <paths>`)
    once for all of them; the user approves that one call. Offer to stop teammates that will
    not be reused.

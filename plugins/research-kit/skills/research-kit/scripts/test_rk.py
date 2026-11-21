@@ -501,7 +501,11 @@ def test_help_usage_lists_staged_and_land() -> None:  # spec-staged-status, D-50
     usage: str = r.stdout.split("\n\n", 1)[0]
     for cmd in ("staged", "land"):
         assert re.search(rf"[{{,]{cmd}[,}}]", usage), usage
-    assert "rk.py staged ID [ID ...] --note TEXT [--ref PATH]..." in r.stdout
+    assert "rk.py staged ID [ID ...] --note TEXT --desc TEXT [--ref PATH]..." in (
+        r.stdout
+    )  # DB-89: --desc
+    for flag in ("--desc", "--branch", "--commit", "--file"):
+        assert flag in r.stdout, flag
     assert "rk.py land --note TEXT [--ref PATH]... [--stage S] [ID ...]" in r.stdout
 
 
@@ -752,7 +756,8 @@ def test_ledger_end_to_end() -> None:
         tool("supersede", "D-1", "metric dE00", "--owner", "user")
         assert not marker.exists(), "the tool called git"
         # a close with a --ref file reads git (uncommitted-ref warning, DB-78)
-        tool("close", "T-1", "--note", "done", "--ref", "AGENTS.md")  # must exist
+        tool("close", "T-1", "--note", "done", "--ref", "AGENTS.md",
+             "--desc", "Done.")  # the ref must exist; DB-89: an ending needs --desc
         assert marker.exists(), "close with --ref did not check git status"
         status: str = (repo / "pm" / "STATUS.md").read_text()
         recent: str = status.split("## Recent decisions", 1)[1].split("\n## ", 1)[0]
