@@ -29,7 +29,7 @@ R="$(mktemp -d)"
 mkdir -p "$R/pm" && : > "$R/pm/ledger.jsonl"
 python3 -I "$RK" add task "work" --owner sr1 --note n --repo "$R" >/dev/null
 python3 -I "$RK" add task "old" --note n --repo "$R" >/dev/null
-python3 -I "$RK" close T-2 --note done --repo "$R" >/dev/null
+python3 -I "$RK" close T-2 --note done --desc "Test task closed." --repo "$R" >/dev/null
 export CLAUDE_PROJECT_DIR="$R"
 
 deny_cases() {
