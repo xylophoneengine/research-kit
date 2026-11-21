@@ -71,6 +71,11 @@ WRAPPERS: dict[str, frozenset[str]] = {
     "builtin": frozenset(),
     "nohup": frozenset(),
     "time": frozenset(),
+    "setsid": frozenset(),
+    "caffeinate": frozenset({"-t", "-w"}),
+    "flock": frozenset({"-w", "-E", "--timeout", "--conflict-exit-code"}),
+    "script": frozenset({"-F", "-t", "-T"}),  # macOS: script [-q] file command
+    "parallel": frozenset({"-j", "--jobs", "-S", "--sshlogin", "-a", "--arg-file"}),
 }
 # a heredoc body is data when every command of the line only shows or writes text
 TEXT_ONLY: frozenset[str] = frozenset({
@@ -82,7 +87,12 @@ GIT_ARG: frozenset[str] = frozenset({
     "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
     "--config-env", "--super-prefix",
 })
-SSH_ARG: str = "BbcDEeFIiJLlmOoPpQRSWw"  # ssh -X <value>
+# git -c keys whose value git runs as a shell command (endings, lower case)
+GIT_CMD_KEYS: tuple[str, ...] = (
+    "pager", "editor", "command", "program", "helper", "textconv", "clean",
+    "smudge", "process", "driver", "difffilter", "external",
+)
+SSH_ARG: str ="BbcDEeFIiJLlmOoPpQRSWw"  # ssh -X <value>
 FIND_EXEC: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 NET: frozenset[str] = DELETERS | {"git", "find"}  # see _net
 DEPTH: int = 8  # bash -c / eval / heredoc levels judged again
@@ -609,40 +619,35 @@ def _argv(words: list[str], win: bool) -> list[str]:
             if words[i - 1] == "--":
                 break
             i += 1 if words[i - 1] in takes else 0
-        if name == "timeout" and i < len(words):
-            i += 1  # the duration
+        if name in ("timeout", "flock", "script") and i < len(words):
+            i += 1  # the duration / lock file / typescript file
     return []
 
 
 def _net(words: list[str], argv: list[str], win: bool) -> list[str]:
-    """When the command word is a wrapper (sudo, env, xargs, ...) that runs a command
-    (argv): the words from the first later rm / rmdir / unlink / git / find on, so a
-    wrapper option missing from WRAPPERS cannot hide it (old rule: wrapper, anything,
-    rm)."""
-    if not argv:
+    """When the command word is a wrapper (sudo, env, xargs, ...) and argv's second
+    word is rm / rmdir / unlink / git / find: argv from there, so the value of a
+    wrapper option missing from WRAPPERS (sudo --x VAL rm f) cannot hide the command.
+    Only argv[1]: a later bare rm is an argument (crit1 m4)."""
+    if len(argv) < 2 or _name(argv[1], win) not in NET:
         return []
     i: int = 0
     while i < len(words) and (
         ASSIGN.match(words[i]) or _name(words[i], win) in RESERVED
     ):
         i += 1
-    if i == len(words) or _name(words[i], win) not in WRAPPERS:
-        return []
-    m: int = next(
-        (m for m in range(i + 1, len(words)) if _name(words[m], win) in NET),
-        len(words),
-    )
-    return words[m:]
+    return argv[1:] if i < len(words) and _name(words[i], win) in WRAPPERS else []
 
 
-def _git_split(args: list[str]) -> tuple[list[str], list[str]]:
-    """(the values of -c key=value, the words from the subcommand on) of git's args."""
-    vals: list[str] = []
+def _git_split(args: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
+    """((key, value) of each -c key=value, the words from the subcommand on)."""
+    vals: list[tuple[str, str]] = []
     i: int = 0
     while i < len(args) and args[i].startswith("-"):
         if args[i] in GIT_ARG and i + 1 < len(args):
             if args[i] == "-c":
-                vals.append(args[i + 1].partition("=")[2])
+                key, _, val = args[i + 1].partition("=")
+                vals.append((key.lower(), val))
             i += 1
         i += 1
     return vals, args[i:]
@@ -749,8 +754,11 @@ class _Judge:
                     for b in c.bodies:
                         self._code(b, depth, py[k])
             if fed:  # piped into a shell or Python: what comes before is code
-                self._code("\n".join(w for c in pipe[:fed[-1]] for w in c.argv),
-                           depth, any(py[f] for f in fed))
+                # each word, and each command's arguments as one line (crit1 m2)
+                lines: list[str] = [
+                    ln for c in pipe[:fed[-1]] for ln in [*c.argv, " ".join(c.argv[1:])]
+                ]
+                self._code("\n".join(lines), depth, any(py[f] for f in fed))
 
     def _code(self, text: str, depth: int, py: bool) -> None:
         """`text` is run by a shell or (py) by Python. Unreadable as a whole, it is
@@ -779,6 +787,8 @@ class _Judge:
         names: list[str] = [_name(w, win) for w in argv]
         args: list[str] = argv[1:]
         i: int
+        if any(ch in argv[0] for ch in "*?[{") and names[0] not in ("[", "[["):
+            self.unread = self.unread or "a pattern as the command word"  # {rm,x}
         if names[0] in DELETERS or (win and names[0] in PS_DELETERS):
             self.deny = True
         elif names[0] == "find":
@@ -830,8 +840,14 @@ class _Judge:
 
     def _git(self, args: list[str], depth: int) -> None:
         vals, rest = _git_split(args)
-        for v in vals:  # -c alias.x='!sh', core.pager=..., ...: shell commands
-            self.line(v.lstrip("!"), depth + 1)
+        for key, v in vals:  # only aliases and command-valued keys run (blind1 F6)
+            if key.startswith("alias.") and not v.startswith("!"):
+                try:  # a git subcommand line (crit1 m2)
+                    self._git(shlex.split(v), depth + 1)
+                except ValueError as e:
+                    raise _Unreadable(str(e).lower()) from None
+            elif key.startswith(("alias.", "pager.")) or key.endswith(GIT_CMD_KEYS):
+                self.line(v.lstrip("!"), depth + 1)
         sub: str = rest[0] if rest else ""
         more: list[str] = rest[1:]
         if sub in ("rm", "clean") or (sub == "worktree" and more[:1] == ["prune"]):
@@ -963,8 +979,8 @@ def guard_delete() -> int:
     if decision == "unread" and agent:
         return _deny(
             f"{why}. A teammate/subagent gets no prompt, so it is denied. Rewrite it "
-            "so it parses (close the quote; write file content with the Write tool), or "
-            "hand it to the lead as a plain line."
+            "so it parses (close the quote; write file content with the Write tool), "
+            "or hand it to the lead as a plain line."
         )
     if decision == "unread":
         return _deny(f"{why}; approve it only if it deletes nothing.", "ask")
