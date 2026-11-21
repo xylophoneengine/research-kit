@@ -143,7 +143,7 @@ open entries of an imported shelved stage now show as shelved and leave the
 open list.
 
 From 0.2.8: entries carry `desc`, `files`, `branch` and `commits`. A 0.2.7 `rk`
-that meets such a ledger fails with "field files must be ..."; update every
+that meets such a ledger fails with "field files must be a string or boolean"; update every
 machine and restart old sessions. A newer `rk` meeting a line written by a still
 newer kit stops with "line N was written by kit X, newer than this rk (Y): update
 research-kit, then run rk-sync and rk-doctor".

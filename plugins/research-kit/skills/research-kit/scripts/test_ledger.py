@@ -2619,6 +2619,15 @@ def test_newer_kit_line_gives_one_clear_error() -> None:  # D-139: clean break
                 ), out
             else:
                 assert "field files must be a list" in out, out
+        # an unknown list field of a future kit (the case an old rk meets)
+        fut: dict[str, object] = L.make_event("lead", "set", "T-1", {"zzz": ["a"]})
+        fut["kit"] = "99.0.0"
+        (repo / L.LEDGER_REL).write_text(ok + json.dumps(fut) + "\n")
+        out = lrun(repo, "list")[1]
+        assert out.startswith("error: pm/ledger.jsonl line 2 was written by kit 99"), out
+        fut["kit"] = L.kit_version()  # the same kit: the plain field error
+        (repo / L.LEDGER_REL).write_text(ok + json.dumps(fut) + "\n")
+        assert "field zzz must be a string or boolean" in lrun(repo, "list")[1]
         assert L._version("0.2.10") > L._version("0.2.9") and L._version("x") == ()
 
 
