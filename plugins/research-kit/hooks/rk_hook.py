@@ -778,16 +778,21 @@ class _Judge:
             return
         names: list[str] = [_name(w, win) for w in argv]
         args: list[str] = argv[1:]
+        i: int
         if names[0] in DELETERS or (win and names[0] in PS_DELETERS):
             self.deny = True
         elif names[0] == "find":
             self._find(args, depth, win)
         elif names[0] == "git":
             self._git(args, depth)
-        elif names[0] in ("eval", "watch"):
-            self.line(" ".join(args), depth + 1)
+        elif names[0] in ("eval", "watch"):  # options skipped (crit1 B3)
+            i = 0
+            while i < len(args) and args[i][:1] == "-" and names[0] == "watch":
+                i += 2 if args[i] in ("-n", "--interval") else 1
+            i += 1 if args[i:i + 1] == ["--"] else 0
+            self.line(" ".join(args[i:]), depth + 1)
         elif names[0] == "ssh":  # ssh [options] host command...
-            i: int = 0
+            i = 0
             while i < len(args) and args[i].startswith("-"):
                 i += 2 if len(args[i]) == 2 and args[i][1] in SSH_ARG else 1
             self.line(" ".join(args[i + 1:]), depth + 1)
@@ -801,8 +806,14 @@ class _Judge:
             (m for m in range(k + 1, len(argv)) if SHELL_C.fullmatch(argv[m])),
             len(argv),
         )
-        if c + 1 < len(argv):
-            self.line(argv[c + 1], depth + 1)
+        i = c + 1  # bash takes the first word after its options (crit1 B3)
+        while i < len(argv) and argv[i][:1] in ("-", "+") and len(argv[i]) > 1:
+            i += 1
+            if argv[i - 1] == "--":
+                break
+            i += 1 if argv[i - 1] in ("-o", "+o", "-O", "+O") else 0
+        if c < len(argv) and i < len(argv):
+            self.line(argv[i], depth + 1)
 
     def _find(self, args: list[str], depth: int, win: bool) -> None:
         if "-delete" in args:
