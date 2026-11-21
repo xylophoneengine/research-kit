@@ -2481,7 +2481,19 @@ def test_commit_fallback_and_reuse_warning() -> None:  # D2
         lrun(repo, "add", "task", "w", "--note", "n")
         out = refused(repo, "close", "T-3", "--note", "x", "--desc", "x",
                       "--commit", "deadbeef")
-        assert out == "error: --commit deadbeef: no such commit in this repo\n", out
+        no: str = "error: --commit {}: no such commit in this repo (a blob or " \
+                  "tree hash is no commit)\n"
+        assert out == no.format("deadbeef"), out
+        blob: str = head_of(repo, "HEAD:fix.txt")  # a blob is no commit
+        assert refused(repo, "close", "T-3", "--note", "x", "--desc", "x",
+                       "--commit", blob) == no.format(blob)
+        git(repo, "tag", "-a", "v1", "-m", "tag")  # an annotated tag peels to its commit
+        code, out = lrun(repo, "close", "T-3", "--note", "x", "--commit",
+                         head_of(repo, "v1"))
+        e3: Entry = L.load(repo)["T-3"]
+        assert code == 0 and len(e3.commits) == 1, out
+        assert head_of(repo).startswith(e3.commits[0]), e3.commits
+        lrun(repo, "reopen", "T-3", "--note", "again")
         out = refused(repo, "close", "T-3", "--note", "x", "--desc", "x",
                       "--commit", "zz")
         assert "want a commit hash" in out, out

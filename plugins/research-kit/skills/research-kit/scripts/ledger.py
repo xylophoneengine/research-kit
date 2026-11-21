@@ -3368,9 +3368,10 @@ def _git_ok(
 
 
 def _short(repo: Path, rev: str) -> str:
-    """The short hash of commit `rev`, '' when git cannot say."""
+    """The short hash of commit `rev`, '' when git cannot say or `rev` names a
+    blob, tree or tag, not a commit (`^{commit}`: a tag hash is not a commit)."""
     res: subprocess.CompletedProcess[bytes] | None = _git_ok(
-        repo, ["show", "-s", "--format=%h", rev, "--"]
+        repo, ["rev-parse", "--verify", "--quiet", "--short", f"{rev}^{{commit}}"]
     )
     return res.stdout.decode(errors="replace").split()[0] if res else ""
 
@@ -3389,7 +3390,8 @@ def _trace_commits(
             return [], []
         sh: str = _short(repo, h)
         if not sh:
-            raise LedgerError(f"--commit {h}: no such commit in this repo")
+            raise LedgerError(f"--commit {h}: no such commit in this repo (a blob "
+                              "or tree hash is no commit)")
         # --relative: paths as refs are, below the git top; a merge commit is
         # diffed against its first parent (what it brought into the base)
         opts: list[str] = ["--format=", "--diff-merges=first-parent", "--relative",
