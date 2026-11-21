@@ -126,6 +126,9 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    on what does not wait for it. Commit in your own worktree only when this
    brief says so. Change files with the Edit/Write tools, never with a shell
    heredoc, sed -i or a script. Prefix scratch files with your name.
+   Keep each shell command under 4000 characters: split long work into several
+   calls, and put long text (commit messages, notes) in a file in your scratch
+   folder (e.g. `git commit -F <file>`).
    Full report → write to <REPORTS>/<name>-r<round>.md (a required
    deliverable; overrides any "no report/documentation files" rule): paths
    produced, how verified, open points. Then explicit SendMessage to the
