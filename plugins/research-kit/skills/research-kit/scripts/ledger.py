@@ -1421,6 +1421,16 @@ def _add_step(
         import_only.append(f"--status {a.status}")
     if import_only and not a.imported:
         raise LedgerError(f"{', '.join(import_only)}: only with --imported")
+    if (
+        a.status in ("done", "dropped")
+        and not a.imported
+        and typ != "decision"
+        and not _desc_of(a)
+    ):  # an entry added already ended is an ending too (DB-89)
+        raise LedgerError(
+            f"--status {a.status} ends the entry at once: it needs --desc (full "
+            "sentences for a human reader)"
+        )
     if a.imported and not a.source:
         raise LedgerError("--imported needs --source FILE:LINE")
     if a.date is not None:
@@ -1803,6 +1813,12 @@ def _desc_of(a: argparse.Namespace) -> str:
 def _need_desc(cmd: str, e: Entry, desc: str) -> None:
     """DB-89: an ending command needs a desc, given now or earlier on `e`."""
     if not desc and not e.desc:
+        if cmd in ("drop", "shelve"):
+            raise LedgerError(
+                f"{cmd} {e.id} needs --desc: one or two sentences for a human "
+                f"reader, why it is {'dropped' if cmd == 'drop' else 'shelved'}; "
+                "--note stays the agent trace"
+            )
         raise LedgerError(
             f"{cmd} {e.id} needs --desc: full sentences for a human reader (what "
             "was done, why, which files in words); --note stays the agent trace"
@@ -1851,6 +1867,12 @@ def _cmd_start(a: argparse.Namespace) -> int:
 
     append(repo, build)
     print(out[0])
+    if out[0].startswith("started"):  # stderr: the receipt line stays as pinned
+        print(
+            "note: running ends with rk staged, then rk land (work on a branch), "
+            "or rk close (work on the base branch); each needs --desc",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -2013,6 +2035,10 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
                 "--branch and --commit name the work of one entry: give one ID"
             )
         ids[:] = named
+        for i in named:
+            if desc and state[i].desc and desc != state[i].desc:
+                print(f"note: {i} keeps its desc; rk set {i} --desc replaces it",
+                      file=sys.stderr)
         return [
             make_event(who, "set", i, {
                 "status": "staged" if staging else "done",
@@ -3364,18 +3390,54 @@ def _trace_commits(
         sh: str = _short(repo, h)
         if not sh:
             raise LedgerError(f"--commit {h}: no such commit in this repo")
+        # --relative: paths as refs are, below the git top; a merge commit is
+        # diffed against its first parent (what it brought into the base)
+        opts: list[str] = ["--format=", "--diff-merges=first-parent", "--relative",
+                           "-M", "-z"]
         ns: subprocess.CompletedProcess[bytes] | None = _git_ok(
-            repo, ["show", "--format=", "--name-status", "--relative", "-M", "-z",
-                   sh, "--"]  # --relative: paths as refs are, below the git top
+            repo, ["show", "--name-status", *opts, sh, "--"]
         )
         nu: subprocess.CompletedProcess[bytes] | None = _git(
-            repo, ["show", "--format=", "--numstat", "--relative", "-M", "-z", sh,
-                   "--"]
+            repo, ["show", "--numstat", *opts, sh, "--"]
         )
         shorts.append(sh)
+        got: list[dict[str, object]] = []
         if ns is not None and nu is not None and nu.returncode == 0:
-            files += _parse_diff(ns.stdout, nu.stdout, sh)
+            got = _parse_diff(ns.stdout, nu.stdout, sh)
+        if not got:
+            print(
+                f"warning: commit {sh} changes no files here (an empty commit, "
+                "or a path outside this repo): no files stored for it",
+                file=sys.stderr,
+            )
+        files += got
     return files, shorts
+
+
+def _warn_unmerged(repo: Path, e: Entry) -> None:
+    """close without --commit: a stderr warning when the entry's branch (the
+    recorded one, else t/<id>) exists and has commits that are not on the base,
+    since close reads no branch: rk staged does. Silent otherwise."""
+    br: str = e.branch or f"t/{e.id}"
+    try:
+        bs: str = str(read_config(repo).get("base", "main"))
+    except LedgerError:
+        return
+    if _git_skip(repo) or _git_ok(
+        repo, ["rev-parse", "--verify", "--quiet", f"refs/heads/{br}"]
+    ) is None:
+        return
+    res: subprocess.CompletedProcess[bytes] | None = _git_ok(
+        repo, ["show", "-s", "--format=%h", f"{bs}..{br}", "--"]
+    )
+    if res is not None:
+        print(
+            f"warning: branch {br} has {len(res.stdout.split())} commits that are "
+            f"not on {bs}, and close records no files from it: rk reopen {e.id}, "
+            f"then rk staged {e.id} (it records them); once merged, close "
+            "--commit <merge commit> records them too",
+            file=sys.stderr,
+        )
 
 
 def _trace_branch(
@@ -3461,6 +3523,8 @@ def trace_fields(
     elif a.cmd in ("staged", "land"):
         f = _trace_branch(repo, e, getattr(a, "branch", None), getattr(a, "base", None))
     else:
+        if a.cmd == "close":
+            _warn_unmerged(repo, e)
         f = {}
     if f:
         _warn_reused(state, e, f)
