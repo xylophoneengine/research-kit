@@ -1,4 +1,11 @@
+// one file an entry changed (the kit's `files`, D2): `old` only for status R; add and
+// del are -1 for a binary file; `commit` is the short hash for a `--commit` entry
+export type FileChange = {
+  path: string; old: string; status: "A" | "M" | "D" | "R"; add: number; del: number; commit: string;
+};
 export type Entry = {
+  // from a kit with human descriptions and file tracing (0.2.8); all absent in older ledgers
+  desc?: string; files?: FileChange[]; branch?: string; commits?: string[];
   id: string; type: string; title: string; status: string;
   owner: string; stage: string; note: string; links: string[]; refs: string[];
   created: string; updated: string; started: string;
@@ -22,6 +29,7 @@ export type Route = {
   tab: Tab; status: string[] | null; type: string[];
   stage: string[]; owner: string[]; q: string; idOnly: boolean; exact: boolean;
   sort: SortKey; desc: boolean; e: string | null;
+  file: string; // "" = no file filter; else only the entries that touched this path (touches)
 };
 // the table's columns (same names), then the two timestamps that have no column
 export const SORT_KEYS = [
@@ -200,6 +208,7 @@ export function parseRoute(hash: string): Route {
     sort: SORT_KEYS.find((k) => k === raw("sort")) ?? "default",
     desc: raw("dir") === "desc",
     e: eq ? dec(eq) : ID_ONLY.test(path) ? path : null,
+    file: dec(raw("file") ?? ""),
   };
 }
 
@@ -215,6 +224,7 @@ export function formatRoute(r: Route): string {
   if (r.idOnly && r.exact) p.push("exact=1"); // exact belongs to id mode
   if (r.sort !== "default") p.push(`sort=${r.sort}`);
   if (r.desc) p.push("dir=desc");
+  if (r.file) p.push(`file=${encodeURIComponent(r.file)}`);
   if (r.e) p.push(`e=${encodeURIComponent(r.e)}`);
   return `#/${r.tab}${p.length ? "?" + p.join("&") : ""}`;
 }
@@ -365,6 +375,21 @@ export function matches(e: Entry, q: string, idOnly = false, exact = false): boo
   return hay.some((h) => typeof h === "string" && h.toLowerCase().includes(n));
 }
 
+// Did the entry touch `path`: one of its files (as new path or, for a rename, old
+// path), or a ref that is the path or the path plus `:line` / `#anchor`.
+export function touches(e: Entry, path: string): boolean {
+  if (!path) return true;
+  return (
+    (e.files ?? []).some((f) => f.path === path || f.old === path) ||
+    e.refs.some((r) => r === path || r.startsWith(path + ":") || r.startsWith(path + "#"))
+  );
+}
+
+// "+12 -3" for a file's line counts; "binary" when the kit sent -1
+export function fileStat(f: FileChange): string {
+  return f.add < 0 || f.del < 0 ? "binary" : `+${f.add} -${f.del}`;
+}
+
 function pick(sel: string[], v: string): boolean {
   return sel.length === 0 || sel.includes(v === "" ? NONE : v);
 }
@@ -388,6 +413,7 @@ export function visible(l: Ledger, r: Route): Entry[] {
       (sStage.length === 0 || e.type !== "stage" || e.stage !== "") && // a stage entry is never "-" (see backlog)
       pick(sStage, e.stage) &&
       pick(sOwner, e.owner) &&
+      touches(e, r.file) &&
       matches(e, q, r.idOnly, r.exact),
   );
   // the sort (header click and menu alike) applies on the list and board tabs; the others keep the default order

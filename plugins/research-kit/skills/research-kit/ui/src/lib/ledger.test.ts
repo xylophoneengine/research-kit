@@ -36,6 +36,7 @@ import {
   earlierTitles,
   orderStages,
   stageNumber,
+  touches,
   sortDefault,
   sortGroups,
   STATUSES,
@@ -554,6 +555,29 @@ test("board column order: default, normOrder, moveCol, dropCol (T-124, C3)", () 
   expect(dropCol(o, "d", "b")).toEqual(["a", "d", "b", "c"]);
   expect(dropCol(o, "b", "b")).toEqual(o);
   expect(o).toEqual(["a", "b", "c", "d"]); // inputs are not changed
+});
+
+// T-126 D4: the file filter ("entries" button): a route param, applied by visible()
+test("file filter: route round trip, touches (files, old path, refs), visible (T-126, D4)", () => {
+  const f = (path: string, o: Partial<lib.FileChange> = {}): lib.FileChange =>
+    ({ path, old: "", status: "M", add: 1, del: 0, commit: "", ...o });
+  const a: Entry = { ...t1, id: "T-1", files: [f("src/a.ts")] };
+  const b: Entry = { ...t2, id: "T-2", files: [f("src/b.ts", { status: "R", old: "src/a.ts" })] };
+  const c: Entry = { ...d1, id: "D-1", refs: ["src/a.ts:12"] };
+  const d: Entry = { ...s1, id: "S-9", refs: ["src/a.tsx"] }; // another file with the same prefix
+  const LF: Ledger = { ...L, entries: [a, b, c, d, t1] };
+  expect(route("#/list?file=src%2Fa.ts").file).toBe("src/a.ts");
+  expect(route("#/list").file).toBe("");
+  expect(formatRoute({ ...route("#/list"), file: "src/a b.ts" })).toBe("#/list?file=src%2Fa%20b.ts");
+  expect(touches(a, "src/a.ts")).toBe(true);
+  expect(touches(b, "src/a.ts")).toBe(true); // the old path of a rename
+  expect(touches(c, "src/a.ts")).toBe(true); // a ref with :line
+  expect(touches(d, "src/a.ts")).toBe(false); // not a prefix match on the name
+  expect(touches({ ...t1 }, "src/a.ts")).toBe(false); // an old ledger: no files field
+  expect(touches(t1, "")).toBe(true);
+  expect(ids(visible(LF, route("#/list?status=all&file=src%2Fa.ts"))).sort()).toEqual(["D-1", "T-1", "T-2"]);
+  expect(lib.fileStat(f("x"))).toBe("+1 -0");
+  expect(lib.fileStat(f("x", { add: -1, del: -1 }))).toBe("binary");
 });
 
 // T-124 C2: chip `NN` for an opened or done stage, `~NN` for a planned one, none for the

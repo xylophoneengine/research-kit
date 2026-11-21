@@ -11,7 +11,7 @@ import { Filters } from "@/components/Filters";
 import { Storyline } from "@/components/timeline/Storyline";
 import { EntryDetail } from "@/components/EntryDetail";
 import { Split } from "@/components/Split";
-import { paneBelow, parseRoute, type Entry, type Ev, type Ledger, type Tab } from "@/lib/ledger";
+import { paneBelow, parseRoute, type Entry, type Ev, type FileChange, type Ledger, type Tab } from "@/lib/ledger";
 
 const base = {
   note: "", links: [], refs: [], started: "", extra: {},
@@ -294,6 +294,53 @@ test("detail: a stage shows its updated line", () => {
   const ledger: Ledger = { repo: "/r", entries: [s], events: [], types: { stage: "S" } };
   const html = renderToStaticMarkup(<EntryDetail ledger={ledger} id="S-4" />);
   expect(html).toMatch(/<dt[^>]*>updated<\/dt><dd[^>]*>2026-11-20<\/dd>/);
+});
+
+// T-126 D4: desc on top, the agent note folded below it, then the Files list
+test("detail: desc, folded agent note, files like a diff stat (T-126, D4)", () => {
+  const fc = (path: string, status: "A" | "M" | "D" | "R", add: number, del: number, o: Partial<FileChange> = {}): FileChange =>
+    ({ path, old: "", status, add, del, commit: "", ...o });
+  const t = task("T-7", "", {
+    desc: "Board cards show their stage.\nSecond line, see T-8.",
+    note: "agent trace here",
+    files: [
+      fc("a/New.tsx", "A", 10, 0), fc("a/Board.tsx", "M", 42, 7, { commit: "5b11ed3" }),
+      fc("a/Old.tsx", "D", 0, 9), fc("a/Moved.tsx", "R", 1, 1, { old: "a/Was.tsx" }),
+      fc("a/logo.png", "M", -1, -1),
+    ],
+    branch: "t/T-7", commits: ["5b11ed3"],
+  });
+  const ledger: Ledger = { repo: "/r", entries: [t, task("T-8", "")], events: [], types: { task: "T" } };
+  const render = (id: string, onFile?: (p: string) => void): string =>
+    renderToStaticMarkup(<EntryDetail ledger={ledger} id={id} onFile={onFile} />);
+  const html = render("T-7", () => {});
+  // order: description, agent note (a closed <details>), Files
+  const at = ["data-desc", "<details", "agent note", "Files"].map((s) => html.indexOf(s));
+  expect(at.every((i) => i > 0)).toBe(true);
+  expect([...at].sort((a, b) => a - b)).toEqual(at);
+  expect(html).not.toMatch(/<details[^>]*\sopen/);
+  // plain text, line breaks kept (pre-wrap), an id in it is a link
+  expect(html).toMatch(/<p data-desc="true" class="[^"]*whitespace-pre-wrap[^"]*"><span>Board cards show their stage\.\nSecond line, see <\/span><a /);
+  // each file: coloured status letter, path (old -> new for R), counts, short commit
+  const li = (p: string, h: string = html): string => {
+    const x = h.split("<li").find((y) => y.includes(`data-file="${p}"`));
+    return x === undefined ? "" : "<li" + x.split("</li>")[0] + "</li>";
+  };
+  const letter = (p: string): string => li(p).match(/data-status="(.)" class="([^"]*)"/)?.slice(1).join("|") ?? "";
+  expect(letter("a/New.tsx")).toMatch(/^A\|.*text-green-600/);
+  expect(letter("a/Board.tsx")).toMatch(/^M\|.*text-amber-600/);
+  expect(letter("a/Old.tsx")).toMatch(/^D\|.*text-red-600/);
+  expect(letter("a/Moved.tsx")).toMatch(/^R\|.*text-blue-600/);
+  expect(txt(li("a/Board.tsx"))).toBe("M a/Board.tsx +42 -7 5b11ed3 entries");
+  expect(txt(li("a/Moved.tsx"))).toContain("a/Was.tsx -&gt; a/Moved.tsx"); // markup text, > escaped
+  expect(txt(li("a/logo.png"))).toContain("binary");
+  expect(html).toContain("t/T-7 5b11ed3"); // branch and commits
+  // without the callback there is no entries button
+  expect(txt(li("a/New.tsx", render("T-7")))).not.toContain("entries");
+  // no desc, no files (an old ledger): the placeholder, no Files section
+  const old = render("T-8");
+  expect(old).toMatch(/data-desc[^>]*>no description</);
+  expect(old).not.toContain("Files");
 });
 
 // ---- Header ---------------------------------------------------------------------

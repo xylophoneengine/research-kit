@@ -9,10 +9,12 @@ import {
   byId,
   earlierTitles,
   evMeta,
+  fileStat,
   shownStatus,
   stageCodeOf,
   storedLine,
   type Entry,
+  type FileChange,
   type Ev,
   type Ledger,
 } from "@/lib/ledger";
@@ -89,7 +91,68 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-export function EntryDetail({ ledger, id }: { ledger: Ledger; id: string }) {
+// the status letter of a file, in colour: A green, M amber, D red, R blue
+const LETTER: Record<FileChange["status"], string> = {
+  A: "text-green-600 dark:text-green-400",
+  M: "text-amber-600 dark:text-amber-400",
+  D: "text-red-600 dark:text-red-400",
+  R: "text-blue-600 dark:text-blue-400",
+};
+
+// one line of the Files list, like a line of `git diff --stat`: letter, path (a rename:
+// old -> new), +add -del, short commit. A click on the path copies it; "entries" asks
+// for the list of every entry that touched the path.
+function FileLine({ f, onFile }: { f: FileChange; onFile?: (path: string) => void }) {
+  const [copied, setCopied] = useState(false);
+  const copy = (): void => {
+    try {
+      void navigator.clipboard?.writeText(f.path).then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      }, () => {});
+    } catch {
+      // no clipboard (insecure context, blocked): nothing to copy to
+    }
+  };
+  return (
+    <li data-file={f.path} className="flex flex-wrap items-baseline gap-x-2 text-xs">
+      <span data-status={f.status} className={"w-3 shrink-0 font-mono font-semibold " + LETTER[f.status]}>
+        {f.status}
+      </span>
+      <button
+        type="button"
+        title="copy path"
+        className="min-w-0 break-all text-left font-mono hover:underline"
+        onClick={copy}
+      >
+        {f.status === "R" && f.old ? `${f.old} -> ${f.path}` : f.path}
+      </button>
+      {copied && <span className="text-muted-foreground">copied</span>}
+      <span className="font-mono text-muted-foreground">{fileStat(f)}</span>
+      {f.commit && <span className="font-mono text-muted-foreground">{f.commit}</span>}
+      {onFile && (
+        <button
+          type="button"
+          title="list every entry that touched this file"
+          className="text-primary hover:underline"
+          onClick={() => onFile(f.path)}
+        >
+          entries
+        </button>
+      )}
+    </li>
+  );
+}
+
+export function EntryDetail({
+  ledger,
+  id,
+  onFile,
+}: {
+  ledger: Ledger;
+  id: string;
+  onFile?: (path: string) => void;
+}) {
   const idx = useMemo(() => byId(ledger), [ledger]);
   const back = useMemo(() => backlinks(ledger), [ledger]);
   const ids = useMemo(() => new Set(idx.keys()), [idx]);
@@ -204,6 +267,13 @@ export function EntryDetail({ ledger, id }: { ledger: Ledger; id: string }) {
             earlier: {t.title} (until {t.until})
           </p>
         ))}
+      {e.desc ? (
+        <p data-desc className="mt-2 break-words whitespace-pre-wrap text-sm">
+          <Linked text={e.desc} ledgerIds={ids} own={own} />
+        </p>
+      ) : (
+        <p data-desc className="mt-2 text-sm text-muted-foreground">no description</p>
+      )}
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
         {fields.map(([k, v]) => (
           <div key={k} className="contents">
@@ -212,15 +282,32 @@ export function EntryDetail({ ledger, id }: { ledger: Ledger; id: string }) {
           </div>
         ))}
       </dl>
-      <Section title="note">
+      <details data-note className="mt-4">
+        <summary className="cursor-pointer text-xs font-semibold uppercase text-muted-foreground">
+          agent note
+        </summary>
         {e.note ? (
-          <p className="break-words whitespace-pre-wrap text-sm">
+          <p className="mt-1 break-words whitespace-pre-wrap text-sm">
             <Linked text={e.note} ledgerIds={ids} own={own} />
           </p>
         ) : (
-          <p className="text-sm text-muted-foreground">(no note)</p>
+          <p className="mt-1 text-sm text-muted-foreground">(no note)</p>
         )}
-      </Section>
+      </details>
+      {(e.files ?? []).length > 0 && (
+        <Section title="Files">
+          {(e.branch || (e.commits ?? []).length > 0) && (
+            <p className="mb-1 font-mono text-xs text-muted-foreground">
+              {[e.branch, ...(e.commits ?? [])].filter(Boolean).join(" ")}
+            </p>
+          )}
+          <ul className="space-y-0.5">
+            {(e.files ?? []).map((f, i) => (
+              <FileLine key={`${f.path}:${i}`} f={f} onFile={onFile} />
+            ))}
+          </ul>
+        </Section>
+      )}
       {e.links.length > 0 && <Section title="links"><ul>{e.links.map((x) => line("links", x))}</ul></Section>}
       {from.length > 0 && <Section title="linked from"><ul>{from.map((x) => line("from", x))}</ul></Section>}
       {e.refs.length > 0 && (

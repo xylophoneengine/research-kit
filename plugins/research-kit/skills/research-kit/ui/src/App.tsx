@@ -233,7 +233,15 @@ export default function App() {
                   >
                     {"\u2715"}
                   </button>
-                  <EntryDetail key={route.e} ledger={ledger} id={route.e} />
+                  <EntryDetail
+                    key={route.e}
+                    ledger={ledger}
+                    id={route.e}
+                    // the list of every entry that touched the file: all statuses, no other filter
+                    onFile={(file) =>
+                      patch({ tab: "list", file, status: [], type: [], stage: [], owner: [], q: "" })
+                    }
+                  />
                 </div>
               ) : null
             }
