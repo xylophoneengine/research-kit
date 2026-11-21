@@ -118,9 +118,14 @@ has wt-post "fresh in main" "$out"; has wt-post "Decisions and done work" "$out"
 # Local-only worktree: pm is absent here, the .git file names .git/worktrees/: the main ledger still counts.
 W2="$(mktemp -d)"; cp "$W/.git" "$W2/.git"
 out="$(CLAUDE_PROJECT_DIR="$W2" bash "$H" start)"; has wt-local "fresh in main" "$out"
-# A submodule's .git file does not name .git/worktrees/: no ledger lines, even though rk could answer
-S2="$(mktemp -d)"; printf 'gitdir: %s/.git/modules/sub\n' "$M" > "$S2/.git"
-out="$(CLAUDE_PROJECT_DIR="$S2" bash "$H" start)"; lacks submodule-local "fresh in main" "$out"
+# A submodule's .git file does not name .git/worktrees/: no ledger lines, even though rk could
+# answer (A5, DB-80): the submodule sits inside $M, so rk finds $M's ledger through the parent
+# folders; without the skip in _worktree_ledger this prints it, and the test fails.
+mkdir -p "$M/sub"; printf 'gitdir: ../.git/modules/sub\n' > "$M/sub/.git"
+( cd "$M/sub" && python3 -I "$RK" list ) | grep -q "fresh in main" ||
+  { echo "FAIL submodule setup: rk cannot see the parent ledger (the test would prove nothing)"; fail=1; }
+out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" start)"; lacks submodule-local "fresh in main" "$out"
+out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" post)"; lacks submodule-local-post "fresh in main" "$out"
 # stub plugin: doctor --start prints a stale-stamp report (a stub with a fixed output, so the cut at 3 lines is testable)
 P="$(mktemp -d)"; mkdir -p "$P/skills/research-kit/scripts"
 cat > "$P/skills/research-kit/scripts/rk.py" <<'EOF'

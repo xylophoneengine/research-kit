@@ -11,6 +11,6 @@
 # Thin wrapper (D-131): the rules live in rk_hook.py (ledger-guard); this file only finds
 # a Python 3. Without one: a systemMessage warning (exit 0), the guard is OFF.
 case "$0" in */*) here="${0%/*}" ;; *) here=. ;; esac
-. "$here/find-python.sh"
+. "$here/find-python.sh" 2>/dev/null || { echo "research-kit: $here/find-python.sh not found, hook off" >&2; exit 0; }
 rk_find_python || rk_no_python_guard
 exec "${RK_PY[@]}" -I "$here/rk_hook.py" ledger-guard

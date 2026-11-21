@@ -13,6 +13,6 @@
 # a Python 3. Without one it prints that the kit's tools and guards are OFF, so the
 # session sees it, and exits 0.
 case "$0" in */*) here="${0%/*}" ;; *) here=. ;; esac
-. "$here/find-python.sh"
+. "$here/find-python.sh" 2>/dev/null || { echo "research-kit: $here/find-python.sh not found, hook off" >&2; exit 0; }
 rk_find_python || { echo "$RK_NO_PYTHON"; exit 0; }
 exec "${RK_PY[@]}" -I "$here/rk_hook.py" handoff "$@"

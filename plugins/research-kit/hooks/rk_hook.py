@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import json
+import ntpath
 import os
 import re
 import shlex
@@ -22,7 +23,14 @@ import sys
 import time
 from pathlib import Path, PureWindowsPath
 
-WINDOWS: bool = sys.platform == "win32"  # the hook's Python runs natively there
+# The hook's Python runs on Windows: native (win32), or MSYS / Cygwin under Git Bash
+# (their sys.platform is "msys" / "cygwin" and os.name is "posix").
+WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name == "nt"
+# ponytail: the PS_* rules (PowerShell, cmd) read the text of the command, so
+# obfuscation passes: Re`move-Item, & (Get-Command Remove-Item), a base64 string through
+# Invoke-Expression, Start-Process cmd -ArgumentList '/c del x', wsl rm, pwsh /ec. The
+# same class as bash `"rm" x`: the ceiling of a text heuristic, not a bug; a PowerShell
+# AST parse (or a sandbox) would lift it, if an agent ever tries it.
 # Delete guard (A1, DB-86): the command is read the way bash reads it. _Lexer makes one
 # quote-aware pass (heredoc bodies, $( ) / backtick / <( ) bodies, $'..', ${..},
 # comments; a newline is ";"), shlex splits the rest into words and operators, and only
@@ -188,7 +196,8 @@ def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
 
     try:
         r: subprocess.CompletedProcess[bytes] = subprocess.run(
-            args, cwd=cwd, input=stdin.encode("utf-8"), env=env,
+            # "replace": a lone surrogate in the text must not crash the hook
+            args, cwd=cwd, input=stdin.encode("utf-8", "replace"), env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT if merge else subprocess.DEVNULL,
         )
@@ -949,8 +958,18 @@ def guard_delete() -> int:
 def guarded_file(file_path: str) -> str | None:
     """"ledger" for pm/ledger.jsonl or pm/STATUS.md, "record" for
     pm/stages/<one folder>/LEDGER.md, else None. Any case, / or \\, doubled
-    separators and . components (PureWindowsPath reads both separators)."""
-    parts: list[str] = [p.lower() for p in PureWindowsPath(file_path).parts]
+    separators, . and .. components (ntpath.normpath, PureWindowsPath reads both
+    separators), and the spellings Win32 resolves to the same file: trailing dots and
+    spaces on a part, an NTFS stream suffix (::$DATA), the 8.3 short name
+    LEDGER~1.JSO; a \\\\?\\ prefix is read as the drive it names."""
+    parts: list[str] = [
+        p.lower() for p in PureWindowsPath(ntpath.normpath(file_path)).parts
+    ]
+    if parts:
+        parts[-1] = parts[-1].split(":")[0]  # a stream suffix (the drive has no name)
+    parts = [p.rstrip(". ") or p for p in parts]
+    if parts and re.fullmatch(r"ledger~\d+\.jso", parts[-1]):  # 8.3 of ledger.jsonl
+        parts[-1] = "ledger.jsonl"
     if parts[-2:] in (["pm", "ledger.jsonl"], ["pm", "status.md"]):
         return "ledger"
     if len(parts) >= 4 and parts[-4:-2] == ["pm", "stages"]:
