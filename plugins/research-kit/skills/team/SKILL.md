@@ -44,9 +44,10 @@ worker reports anchor a critic on their framing; a fresh one judges the outcome.
 meet at an interface (one consumes what another produces), or when the task
 changes or relaxes a rule that tests, code or texts already encode. These
 triggers are your recommendation in the design-step question (AGENTS.md
-3.3), not the choice: the user's answer wins. With only one such
-interface or rule, recommend no. On a no, you plan and write the blocks
-into the briefs yourself instead: `INTERFACES:` (producer, consumer, exact format, example) and
+3.3), not the choice: the user's answer wins. With none of these
+triggers (no interface between two workers, no changed rule), recommend no.
+On a no, you plan and write the blocks into the briefs yourself instead:
+`INTERFACES:` (producer, consumer, exact format, example) and
 `CHANGE IMPACT:` (each changed rule, every place that encodes it, owner).
 Brief `arch1` from `architect-brief.md` in this folder. It thinks and
 designs: one design file at the path you give, before any worker starts.
@@ -90,7 +91,7 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    workers start once its design file exists, each brief with its design-file blocks.
 
    In a repo with `pm/ledger.jsonl`, every work item has one task before its
-   brief. An item the stage BRIEF lists already has it (opened with its label
+   brief. (Windows without `python3`: write `py -3 -I` for `python3 -I` in every command below; the hook-printed `rk()` line already finds it.) An item the stage BRIEF lists already has it (opened with its label
    when the stage opened): hand it out with `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" set <label> --owner <name>`,
    and add no second task. Any other item gets a new one: `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" add task "<work item>" --owner <name> --note "<the brief's DELIVERABLE and NOT IN SCOPE lines>" [--ref <brief file>] [--label <stage code>/<item>] [--stage S-<n>] [--link D-<n>]...`.
    The note is required (a task without one is refused): the deliverable and
@@ -189,7 +190,8 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    also gets the worker report paths (not their contents), the disposable
    critic only the diff or deliverable paths. With `arch1`, `crit1` also
    gets the design file and checks the result against its REQUIREMENTS AND
-   CHECKS block. Each review round is one `task`
+   CHECKS block. A critic's npm or vitest run names the absolute folder
+   too (`npm --prefix <abs ui folder> test`), as in the worker brief. Each review round is one `task`
    entry: open it before briefing (`python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" add task "review round <n>: <what>" --owner lead --note "<what is reviewed, round <n>>"`); both critic briefs carry its `TASK: T-<n>`, never the
    work task under review. Critics write the full review below
    to `<REVIEWS>/<file>` (that file is their report file, no second copy),

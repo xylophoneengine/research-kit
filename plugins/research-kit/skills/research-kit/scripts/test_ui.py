@@ -1772,6 +1772,28 @@ def test_start_line_unencodable_repo() -> None:
         ), raw.getvalue()
 
 
+def test_status_line_unencodable_repo() -> None:
+    """DB-77 F2: `--status` prints `<port>  <repo>` the same way as the start line:
+    a repo path the terminal cannot encode shows `?`, nothing raises."""
+    repo: str = "/tmp/répø"
+    raw: io.BytesIO = io.BytesIO()
+    out: io.TextIOWrapper = io.TextIOWrapper(
+        raw, encoding="ascii", errors="strict", write_through=True
+    )
+
+    def states(prune: bool) -> list[tuple[int, int, str]]:
+        return [(8765, 1, repo)]
+
+    def is_viewer(port: int, r: Path) -> bool:
+        return True
+
+    with contextlib.redirect_stdout(out):
+        with patched(_read_states=states, _is_viewer_of=is_viewer):
+            rc: int = ui._status()
+    assert rc == 0, rc
+    assert raw.getvalue().decode("ascii") == "8765  /tmp/r?p?\n", raw.getvalue()
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

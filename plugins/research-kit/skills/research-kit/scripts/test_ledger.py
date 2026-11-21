@@ -6792,6 +6792,11 @@ def test_add_stage_open_receipt_names_an_existing_folder() -> None:
         assert out.count(said) == 1, out
         assert "folder pm/stages/01-software-x/" in out, out
         assert (repo / "pm/stages/01-software-x/notes").is_dir()
+        # DB-77 L2: only `--open` says it; a planned add with a folder there is plain
+        queued: Path = new_repo(root / "queued")
+        (queued / "pm/stages/P-1-paper-b").mkdir(parents=True)
+        code, out = lrun(queued, "add", "stage", "paper-b")
+        assert code == 0 and said not in out, out
         # the same stage planned, its NN folder there: stage-open refuses as before
         other: Path = new_repo(root / "plan")
         assert lrun(other, "add", "stage", "paper-b")[0] == 0  # S-1 planned

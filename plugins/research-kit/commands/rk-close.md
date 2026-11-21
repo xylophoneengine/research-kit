@@ -5,7 +5,7 @@ argument-hint: "[stage]"
 
 Close a stage. The steps are here, so no second skill load is needed. Arguments: $ARGUMENTS
 
-Full mode only (light has no stage entries: say so and stop). `rk` below = `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py"`, run from the repo root.
+Full mode only (light has no stage entries: say so and stop). `rk` below = `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py"`, run from the repo root. On Windows without `python3`, use `py -3 -I` in its place.
 
 1. Name the stage: open stages are `rk list --type stage`; its folder is `pm/stages/NN-<kind>-<topic>/`. Several open: ask which (AskUserQuestion). A legacy stage path from the appendix is read-only: do not close it.
 2. Check the stage's Done when mechanically. Not met: stop and tell the user what is missing. Sign-off is not part of it.

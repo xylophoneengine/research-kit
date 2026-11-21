@@ -16,6 +16,7 @@ live in the appendix.
 Kinds: `paper`, `software`, `reverse-eng`, `experiment`, `thesis`.
 
 Script (every mode below): `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" <mode> <repo_dir> ...`
+On Windows without `python3`, use `py -3 -I` in its place (the hook-printed `rk()` line already finds it).
 
 The ledger commands use the same script (`rk.py add|start|close|list|import|...`); the
 reference is core AGENTS.md 4.2. `add` and `set` take `--label L` (form
