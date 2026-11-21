@@ -385,9 +385,10 @@ def test_windows_refs_stored_with_slashes() -> None:
 
 
 def test_no_git_call() -> None:
-    """Only doctor, stage-close and a close with --ref files (DB-78) run git,
-    only read-only subcommands, all through ledger._git; every other command
-    never runs git."""
+    """Only doctor, stage-close, close (the unmerged-branch look, --ref files,
+    --commit), staged and land (file tracing; DB-78, DB-89) run git, only
+    read-only subcommands, all through ledger._git; every other command never
+    runs git."""
     for src in (RK_PY, RK_PY.with_name("ledger.py")):
         text: str = src.read_text()
         bad: tuple[str, ...] = ("os.system", "os.exec", "os.popen", "import pty")
@@ -6106,7 +6107,7 @@ def test_staged_command() -> None:
         out = refused(repo, "add", "debt", "y", "--status", "staged")
         assert out == (
             "error: --status staged: an entry is staged by rk staged ID --note "
-            "TEXT, no add sets it\n"
+            "TEXT --desc TEXT, no add sets it\n"
         ), out
 
 

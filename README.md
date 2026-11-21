@@ -337,7 +337,7 @@ A stage closed too early comes back with `rk reopen S-n --note "<why>"`
 folder); its next `stage-close` needs a new sign-off and writes the record
 again, with each open span and each reopen. Statuses of an entry: open,
 running, staged (work done on a branch, not landed: `rk staged ID --note
-"<branch, commit>"`; it stays in the open list, `rk list --status staged` shows
+"<branch, commit>" --desc "<for a human>"`; it stays in the open list, `rk list --status staged` shows
 only those), done, dropped, shelved, superseded; a stage also planned. Staged
 work lands with `rk close` (each) or `rk land` (all staged, or the named ones);
 a staged task blocks `rk stage-close` like an open one. An open entry in a
@@ -352,8 +352,8 @@ rk add <type> <title>       log a task, decision, deferred item, ...
 rk add stage <kind>-<topic> plan a stage (--open: open now (refused while a stage of its kind is open, 3.1); --follows, --before, --after)
 rk start|close|drop|reopen  change status (close and drop take --note and --desc: --desc is full sentences for a human, --note the agent trace; an entry without a desc cannot be closed, dropped, shelved, staged or landed)
 rk shelve                   known, not planned now: leaves the open list (needs --note and --desc)
-rk staged ID... --note T    work done, not landed (--ref R); stays open-listed, shown by rk list --status staged; records the files of branch t/<ID> against the base branch (read-only git)
-rk land [ID...] --note T    close every staged entry, or the named ones (--stage S-n limits it)
+rk staged ID... --note T --desc T  work done, not landed (--ref R); stays open-listed, shown by rk list --status staged; records the files of branch t/<ID> against the base branch (read-only git)
+rk land [ID...] --note T    close every staged entry, or the named ones (--stage S-n limits it; the desc comes from staged)
 rk search --file PATH       the entries that touched a file
 rk set | rk supersede       edit fields (--ref-drop PATH removes a wrong ref); replace a decision
                             --stage of every type but task and stage (e.g. debt, deferred, fetch,

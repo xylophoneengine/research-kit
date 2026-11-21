@@ -1414,8 +1414,8 @@ def _add_step(
         )
     if a.status == "staged":  # D-50: one way in
         raise LedgerError(
-            "--status staged: an entry is staged by rk staged ID --note TEXT, no "
-            "add sets it"
+            "--status staged: an entry is staged by rk staged ID --note TEXT --desc "
+            "TEXT, no add sets it"
         )
     if a.status in ("superseded", "shelved"):  # shelved needs a reason: rk shelve
         import_only.append(f"--status {a.status}")
