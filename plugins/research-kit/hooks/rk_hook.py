@@ -52,13 +52,20 @@ RESERVED: frozenset[str] = frozenset({
 # words that run their arguments as a command: their options that take a value
 WRAPPERS: dict[str, frozenset[str]] = {
     "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
-    "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-R", "-r", "-T", "-U"}),
+    "sudo": frozenset({
+        "-u", "-g", "-C", "-D", "-h", "-p", "-R", "-r", "-T", "-t", "-U", "--user",
+        "--group", "--chdir", "--host", "--prompt", "--role", "--type", "--other-user",
+        "--close-from", "--chroot", "--command-timeout",
+    }),
     "doas": frozenset({"-u", "-C"}),
-    "xargs": frozenset({"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"}),
-    "nice": frozenset({"-n"}),
-    "ionice": frozenset({"-c", "-n", "-p"}),
-    "stdbuf": frozenset({"-i", "-o", "-e"}),
-    "timeout": frozenset({"-s", "-k"}),
+    "xargs": frozenset({
+        "-a", "-d", "-E", "-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "--arg-file",
+        "--delimiter", "--max-args", "--max-procs", "--max-chars", "--max-lines",
+    }),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "ionice": frozenset({"-c", "-n", "-p", "--class", "--classdata"}),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+    "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
     "exec": frozenset({"-a"}),
     "command": frozenset(),
     "builtin": frozenset(),
@@ -77,6 +84,7 @@ GIT_ARG: frozenset[str] = frozenset({
 })
 SSH_ARG: str = "BbcDEeFIiJLlmOoPpQRSWw"  # ssh -X <value>
 FIND_EXEC: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+NET: frozenset[str] = DELETERS | {"git", "find"}  # see _net
 DEPTH: int = 8  # bash -c / eval / heredoc levels judged again
 NEST: int = 40  # $( ) / quote levels inside one pass (Python's stack)
 MAX_CMD: int = 100_000  # longer: not parsed (shlex is quadratic in one long word)
@@ -219,6 +227,10 @@ class _Unreadable(Exception):
     """The guard cannot read the command as the shell would: ask the lead."""
 
 
+class _TooDeep(_Unreadable):
+    """Nesting over DEPTH / NEST: never skipped, even inside a body."""
+
+
 class _Lexer:
     """One left-to-right pass over a command, quoted as bash (or PowerShell) quotes it.
     run(): the shlex input of the top level, and `skels`, that of every $( ) /
@@ -243,7 +255,7 @@ class _Lexer:
     def _scan(self, i: int, sub: bool, nest: int) -> tuple[str, int]:
         """Command text from i to the ) closing a $( / <( (sub), else to the end."""
         if nest > NEST:
-            raise _Unreadable("nested too deep")
+            raise _TooDeep("nested too deep")
         s: str = self.s
         n: int = len(s)
         out: list[str] = []
@@ -352,7 +364,7 @@ class _Lexer:
         """A "..." body from i (quoted), or an expanded heredoc body up to stop: the
         text for shlex; $( ), backtick and ${ } bodies are judged as commands."""
         if nest > NEST:
-            raise _Unreadable("nested too deep")
+            raise _TooDeep("nested too deep")
         s: str = self.s
         out: list[str] = []
         while i < stop:
@@ -405,7 +417,7 @@ class _Lexer:
     def _param(self, i: int, nest: int) -> int:
         """${...} from i: only the $( ) / backtick bodies inside it run."""
         if nest > NEST:
-            raise _Unreadable("nested too deep")
+            raise _TooDeep("nested too deep")
         s: str = self.s
         while i < len(s):
             c: str = s[i]
@@ -527,6 +539,9 @@ def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]
                 cur.bodies.append(docs[int(t[1:])])
             elif ">" in redir and redir[-1] != "&" and not t.startswith("/dev/"):
                 cur.writes = True
+            elif not redir and t == "{" and (cur.words or cur.bodies):
+                pipe.append(cur)  # function f { / coproc n {: a command follows
+                cur = _Cmd()
             elif not redir:
                 cur.words.append(t)
             redir = ""
@@ -582,6 +597,27 @@ def _argv(words: list[str], win: bool) -> list[str]:
         if name == "timeout" and i < len(words):
             i += 1  # the duration
     return []
+
+
+def _net(words: list[str], argv: list[str], win: bool) -> list[str]:
+    """When the command word is a wrapper (sudo, env, xargs, ...) that runs a command
+    (argv): the words from the first later rm / rmdir / unlink / git / find on, so a
+    wrapper option missing from WRAPPERS cannot hide it (old rule: wrapper, anything,
+    rm)."""
+    if not argv:
+        return []
+    i: int = 0
+    while i < len(words) and (
+        ASSIGN.match(words[i]) or _name(words[i], win) in RESERVED
+    ):
+        i += 1
+    if i == len(words) or _name(words[i], win) not in WRAPPERS:
+        return []
+    m: int = next(
+        (m for m in range(i + 1, len(words)) if _name(words[m], win) in NET),
+        len(words),
+    )
+    return words[m:]
 
 
 def _git_split(args: list[str]) -> tuple[list[str], list[str]]:
@@ -648,7 +684,7 @@ class _Judge:
         writes a file and a command of the line does more than show text (it may run
         that file: crit5 F1); else it is data."""
         if depth > DEPTH:
-            raise _Unreadable("nested too deep")
+            raise _TooDeep("nested too deep")
         win: bool = self.win or ps
         lx: _Lexer = _Lexer(text, ps)
         top, subs = lx.run()
@@ -670,29 +706,46 @@ class _Judge:
             runs: list[bool] = [_runs_code(c.argv, win) for c in pipe]
             py: list[bool] = [_is_py(_name(c.argv[0], win), win) if c.argv else False
                               for c in pipe]
+            # from k on: something runs code / writes a file (one pass, not per k)
+            runs_on: list[bool] = runs[:]
+            writes_on: list[bool] = [c.writes for c in pipe]
+            for k in range(len(pipe) - 2, -1, -1):
+                runs_on[k] = runs_on[k] or runs_on[k + 1]
+                writes_on[k] = writes_on[k] or writes_on[k + 1]
             fed: list[int] = [k for k in range(1, len(pipe)) if runs[k]]
             for k, c in enumerate(pipe):
                 self._simple(c.argv, depth, win)
-                if fed and k < fed[-1]:  # piped into a shell or Python
-                    for w in c.argv:
-                        self._code(w, depth, any(py[f] for f in fed))
+                net: list[str] = _net(c.words, c.argv, win)
+                if net != c.argv:
+                    self._simple(net, depth, win)
                 if c.bodies and (
-                    live or any(runs[k:]) or (insub and runner)
-                    or (not plain and any(m.writes for m in pipe[k:]))
+                    live or runs_on[k] or (insub and runner)
+                    or (not plain and writes_on[k])
                 ):
                     for b in c.bodies:
                         self._code(b, depth, py[k])
+            if fed:  # piped into a shell or Python: what comes before is code
+                self._code("\n".join(w for c in pipe[:fed[-1]] for w in c.argv),
+                           depth, any(py[f] for f in fed))
 
     def _code(self, text: str, depth: int, py: bool) -> None:
-        """`text` is run by a shell or (py) by Python."""
+        """`text` is run by a shell or (py) by Python. A line that does not read as
+        shell is skipped (bash stops there with a syntax error; Python need not)."""
         if PYDEL.search(text):
             self.deny = True
             return
         try:
             self.line(text, depth + 1, live=True)
+        except _TooDeep:
+            raise
         except _Unreadable:
-            if not py:  # Python source need not read as shell
-                raise
+            for ln in [] if py else text.split("\n"):
+                try:
+                    self.line(ln, depth + 1, live=True)
+                except _TooDeep:
+                    raise
+                except _Unreadable:
+                    pass
 
     def _simple(self, argv: list[str], depth: int, win: bool) -> None:
         if not argv:

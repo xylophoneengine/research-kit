@@ -239,6 +239,12 @@ t deny $'docker exec -i c sh <<\'EOF\'\nrm f\nEOF'; t deny $'gh pr create --body
 t ask "echo 'unclosed"; ta deny "echo 'unclosed"; t ask 'echo $(ls'; t ask "$(printf '$(%.0s' $(seq 60))"
 t ask $'cat > f <<EOF\nno end line'; t ask 'cat <<'
 t none 'echo $((1<<2)) "$(( (3) ))"'; t deny 'echo $((rm f) )'  # bash reads the second as $( (rm f) )
+# wrapper options the table lacks must not hide the command (the old "wrapper, anything, rm")
+t deny 'sudo --user root rm f'; t deny 'timeout --signal KILL 5 rm x'; t deny 'xargs -J % rm %'; t deny 'sudo -t t rm f'
+t deny 'sudo --weird v git clean -fd'; t ask 'sudo --weird v git branch -d b'; t none 'sudo apt install git'
+t deny 'function f { rm x; }; f'; t deny 'coproc n { rm f; }'
+# a body bound for a file is judged line by line; a line that is no shell is skipped
+t none $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test'; t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'
 # A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays
 t ask 'git worktree remove w'; ta deny 'git worktree remove w'; t ask 'git -C r worktree remove ../w'
 t deny 'git worktree remove --force w'; t deny 'git worktree remove -f w'; t deny 'git worktree prune'
@@ -265,5 +271,9 @@ quick none $'git commit -m "$(cat <<\'EOF\'\n'"$msg"$'\nEOF\n)"'
 quick none $'cat > notes.md <<\'EOF\'\n'"$msg"$'\nEOF'
 quick deny $'cat > x.sh <<\'EOF\'\n'"$msg"$'\nrm f\nEOF\nsh x.sh'
 quick deny "echo \"$(printf '%099000d' 0)\"; rm f"
+quick deny "$(printf 'sh|%.0s' $(seq 30000))rm f"; quick deny "echo $(printf 'a %.0s' $(seq 40000))| sh; rm f"
+quick none "$(printf 'cat<<A|%.0s' $(seq 9000))cat"$'\n'"$(printf 'A\n%.0s' $(seq 9000))"
+quick deny "$(printf 'cat<<A|%.0s' $(seq 9000))sh"$'\n'"$(printf 'rm f\nA\n%.0s' $(seq 9000))"
+quick ask "$(printf 'eval %.0s' $(seq 12))rm f"; t deny 'eval eval eval rm f'  # over DEPTH: ask
 [ "$fail" = 0 ] && echo "guard tests ok"
 exit "$fail"
