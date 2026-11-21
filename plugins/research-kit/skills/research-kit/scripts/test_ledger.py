@@ -2599,6 +2599,37 @@ def test_land_desc_fills_only_missing() -> None:  # D1
         assert (st["T-1"].desc, st["T-2"].desc) == ("One.", "Two.")
 
 
+def test_newer_kit_line_gives_one_clear_error() -> None:  # D-139: clean break
+    """A line that fails to load and was written by a newer kit names the kit
+    and the fix, not the field; the same line from an older kit does not."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        ok: str = ev_line("T-1", "t")
+        bad: dict[str, object] = L.make_event("lead", "set", "T-1", {"files": "x"})
+        for kit, newer in (("99.0.0", True), ("0.0.1", False), ("junk", False)):
+            bad["kit"] = kit
+            (repo / L.LEDGER_REL).write_text(ok + json.dumps(bad) + "\n")
+            code, out = lrun(repo, "list")
+            assert code == 1, out
+            if newer:
+                assert out.startswith(
+                    "error: pm/ledger.jsonl line 2 was written by kit 99.0.0, newer "
+                    f"than this rk ({L.kit_version()}): update research-kit, then "
+                    "run rk-sync and rk-doctor"
+                ), out
+            else:
+                assert "field files must be a list" in out, out
+        assert L._version("0.2.10") > L._version("0.2.9") and L._version("x") == ()
+
+
+def test_search_file_matches_ref_suffix() -> None:  # as the viewer does
+    refs: list[str] = ["a/b.py:12", "c.md#s", "d.py"]
+    e: Entry = Entry("T-1", "task", "t", "open", "x", "", "", [], refs, "", "", {}, [])
+    for p, want in (("a/b.py", True), ("c.md", True), ("d.py", True),
+                    ("a/b.p", False), ("b.py", False), ("a/b.py:12", False)):
+        assert L._names_file(e, p) is want, p
+
+
 def test_files_field_shape_refused_on_load() -> None:  # D2: the stored shape
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))

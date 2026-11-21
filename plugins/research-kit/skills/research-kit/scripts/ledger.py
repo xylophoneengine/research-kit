@@ -318,11 +318,44 @@ def _apply(e: Entry, f: dict[str, object], n: int) -> None:
             raise _bad(n, f"field {key} must be a string or boolean")
 
 
+def _version(v: str) -> tuple[int, ...]:
+    """`0.2.8` as (0, 2, 8); () when it is no dotted number."""
+    return tuple(map(int, v.split("."))) if re.fullmatch(r"\d+(\.\d+)*", v) else ()
+
+
+def _newer_kit(events: list[tuple[int, dict[str, object]]], err: LedgerError) -> None:
+    """Raise the clear error when the line `err` names was written by a kit newer
+    than this one (its fields may be unknown here); else return."""
+    m: re.Match[str] | None = re.match(rf"{re.escape(LEDGER_REL)}:(\d+): ", str(err))
+    mine: tuple[int, ...] = _version(kit_version())
+    for n, ev in events:
+        kit: object = ev.get("kit")
+        if m and n == int(m[1]) and isinstance(kit, str) and mine:
+            if _version(kit) > mine:
+                raise LedgerError(
+                    f"{LEDGER_REL} line {n} was written by kit {kit}, newer than "
+                    f"this rk ({kit_version()}): update research-kit, then run "
+                    "rk-sync and rk-doctor"
+                ) from None
+
+
 def fold(
     events: list[tuple[int, dict[str, object]]],
     state: dict[str, Entry] | None = None,
 ) -> dict[str, Entry]:
-    """Fold events into a new state, or into `state` in place when given."""
+    """Fold events into a new state, or into `state` in place when given. A line
+    that fails and was written by a newer kit says so (`_newer_kit`)."""
+    try:
+        return _fold(events, state)
+    except LedgerError as err:
+        _newer_kit(events, err)
+        raise
+
+
+def _fold(
+    events: list[tuple[int, dict[str, object]]],
+    state: dict[str, Entry] | None,
+) -> dict[str, Entry]:
     state = {} if state is None else state
     for n, ev in events:
         ts, who, kind, eid, f = (ev.get(k) for k in ("ts", "who", "ev", "id", "f"))
@@ -2605,7 +2638,10 @@ def _names_file(e: Entry, path: str) -> bool:
     return any(
         path in (posixpath.normpath(str(x["path"])), posixpath.normpath(str(x["old"])))
         for x in e.files
-    ) or any(posixpath.normpath(r) == path for r in e.refs)
+    ) or any(  # a ref may carry a :line or #anchor suffix (the viewer matches so)
+        posixpath.normpath(re.split(r"[:#]", r, maxsplit=1)[0]) == path
+        for r in e.refs
+    )
 
 
 def _cmd_search(a: argparse.Namespace) -> int:
