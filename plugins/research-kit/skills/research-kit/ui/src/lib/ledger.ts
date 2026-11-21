@@ -704,7 +704,9 @@ export function stageGroups(all: Entry[], entries: Entry[]): Group[] {
 // Opened: the day of its stage-open event (stageOpens), else its own day (entryDay).
 // To: `now` while live; else the day of the last event that set its status (done,
 // shelved, dropped, ...), the group's last day when no event did. The last update is
-// not in it (the detail pane has it). The unstaged group: the days of its entries.
+// not in it (the detail pane has it). An imported stage's own `add` is no close (it
+// carries the import day): without a later status event the span is the start alone
+// (DB-77 L1/F1). The unstaged group: the days of its entries.
 // "no date" without a start day.
 export function stageSpan(g: Group, queue: string[] | undefined, events: Ev[]): string {
   const st = g.stage;
@@ -718,8 +720,11 @@ export function stageSpan(g: Group, queue: string[] | undefined, events: Ev[]): 
   const start = day([...stageOpens(own)].pop()) || entryDay(st);
   if (!start) return "no date";
   if (g.live) return `${shortDay(start)} – now`;
-  const end = day(own.filter((ev) => ev.f.status === st.status).pop()) || g.last || start;
-  return `${shortDay(start)} – ${shortDay(end)}`;
+  // an imported stage's `add` sets its status on the import day: that is no close
+  const imported = st.extra.imported === true;
+  const closed = day(own.filter((ev) => ev.f.status === st.status && !(imported && ev.ev === "add")).pop());
+  if (imported && !closed) return shortDay(start); // no close known (g.last holds the import day)
+  return `${shortDay(start)} – ${shortDay(closed || g.last || start)}`;
 }
 
 // What a stage block's reveal reaches: the stage itself, or one card and its place

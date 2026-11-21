@@ -669,6 +669,15 @@ test("stageSpan: opened to closed, from the stage's own events (T-105, R18)", ()
   expect(span(stg("S-4", "dropped", "02-paper-b"), [born4, ev(11, at("09"), "set", "S-4", { status: "dropped" })])).toBe(
     "Nov 02 – Nov 09",
   );
+  // (DB-77 L1/F1) an imported stage: its add (import day Nov 17, date Mar 02) is no close;
+  // a later status event is
+  const imp = (status: string): Entry => ({
+    ...stg("S-6", status, "2026-retro", "2026-03-02T09:00:00+01:00"), extra: { imported: true, date: "2026-03-02" },
+  });
+  const impAdd = ev(13, at("17"), "add", "S-6", { title: "2026-retro", status: "done", date: "2026-03-02" });
+  expect(span(imp("done"), [impAdd])).toBe("Mar 02");
+  expect(span(imp("done"), [impAdd, ev(14, at("19"), "set", "S-6", { status: "done" })])).toBe("Mar 02 – Nov 19");
+  expect(span(imp("open"), [{ ...impAdd, f: { ...impAdd.f, status: "open" } }])).toBe("Mar 02 – now");
   // a planned stage keeps its queue place, with or without events
   expect(span(stg("S-9", "planned", "paper-y"), [ev(12, at("05"), "add", "S-9", { title: "paper-y", status: "planned" })])).toBe(
     "queue 1 of 1",
