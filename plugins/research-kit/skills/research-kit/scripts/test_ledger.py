@@ -55,7 +55,11 @@ def lrun_raw(repo: Path, *argv: str) -> tuple[int, str]:
 def lrun(repo: Path, *argv: str) -> tuple[int, str]:
     """lrun_raw; an ending command (close, drop, shelve, staged, land) gets
     `--desc d` unless it has one, so tests of other rules need not repeat it."""
-    if argv and argv[0] in ENDING_CMDS and "--desc" not in argv:
+    ended_add: bool = (  # add --status done|dropped ends the entry at once
+        argv[:1] == ("add",) and "--imported" not in argv
+        and any(x in argv for x in ("done", "dropped")) and "--status" in argv
+    )
+    if argv and (argv[0] in ENDING_CMDS or ended_add) and "--desc" not in argv:
         argv = (*argv, "--desc", "d")
     return lrun_raw(repo, *argv)
 
@@ -2601,10 +2605,23 @@ def test_desc_ending_commands_need_one() -> None:  # D1
         lrun(repo, "add", "task", "b", "--note", "n")
         lrun(repo, "add", "debt", "c")
         why: str = "needs --desc: full sentences for a human reader"
-        for argv in (("close", "T-1"), ("drop", "T-1"), ("shelve", "T-1"),
-                     ("staged", "T-1"), ("drop", "DB-1")):
+        for argv in (("close", "T-1"), ("staged", "T-1")):
             out = raw_refused(repo, *argv, "--note", "x")
             assert out.startswith(f"error: {argv[0]} {argv[1]} {why}"), (argv, out)
+        for argv, word in ((("drop", "T-1"), "dropped"), (("shelve", "DB-1"), "shelved"),
+                           (("drop", "DB-1"), "dropped")):
+            out = raw_refused(repo, *argv, "--note", "x")
+            assert out == (
+                f"error: {argv[0]} {argv[1]} needs --desc: one or two sentences for a "
+                f"human reader, why it is {word}; --note stays the agent trace\n"
+            ), out
+        # added already ended: an ending too (imports and decisions exempt)
+        for st in ("done", "dropped"):
+            out = raw_refused(repo, "add", "task", "z", "--note", "n", "--status", st)
+            assert out.startswith(f"error: --status {st} ends the entry at once"), out
+        code, out = lrun_raw(repo, "add", "task", "z", "--note", "n", "--status",
+                             "done", "--desc", "Did it myself.")
+        assert code == 0 and L.load(repo)["T-3"].desc == "Did it myself.", out
         lrun(repo, "staged", "T-2", "--note", "w", "--desc", "Staged it.")
         assert lrun_raw(repo, "land", "--note", "m")[0] == 0  # desc from staged
         # a later desc counts; --desc on staged/land fills, rk set replaces
@@ -2625,7 +2642,7 @@ def test_desc_ending_commands_need_one() -> None:  # D1
         out = raw_refused(repo, "set", "T-1", "--desc", "  ")
         assert out.startswith("error: --desc needs text"), out
         code, out = lrun_raw(repo, "add", "task", "n", "--note", "n", "--desc", "At.")
-        assert code == 0 and L.load(repo)["T-3"].desc == "At.", out
+        assert code == 0 and L.load(repo)["T-4"].desc == "At.", out
 
 
 def test_land_desc_fills_only_missing() -> None:  # D1
@@ -2634,7 +2651,9 @@ def test_land_desc_fills_only_missing() -> None:  # D1
         lrun(repo, "add", "task", "b", "--note", "n")
         assert lrun_raw(repo, "staged", "T-1", "--note", "s", "--desc", "One.")[0] == 0
         assert lrun_raw(repo, "staged", "T-2", "--note", "s", "--desc", "Two.")[0] == 0
-        assert lrun_raw(repo, "land", "--note", "m", "--desc", "Land text.")[0] == 0
+        code, out, err = raw_err(repo, "land", "--note", "m", "--desc", "Land text.")
+        assert code == 0, out
+        assert "note: T-1 keeps its desc; rk set T-1 --desc replaces it" in err, err
         st: dict[str, Entry] = L.load(repo)
         assert (st["T-1"].desc, st["T-2"].desc) == ("One.", "Two.")
 

@@ -1421,6 +1421,16 @@ def _add_step(
         import_only.append(f"--status {a.status}")
     if import_only and not a.imported:
         raise LedgerError(f"{', '.join(import_only)}: only with --imported")
+    if (
+        a.status in ("done", "dropped")
+        and not a.imported
+        and typ != "decision"
+        and not _desc_of(a)
+    ):  # an entry added already ended is an ending too (DB-89)
+        raise LedgerError(
+            f"--status {a.status} ends the entry at once: it needs --desc (full "
+            "sentences for a human reader)"
+        )
     if a.imported and not a.source:
         raise LedgerError("--imported needs --source FILE:LINE")
     if a.date is not None:
@@ -1803,6 +1813,12 @@ def _desc_of(a: argparse.Namespace) -> str:
 def _need_desc(cmd: str, e: Entry, desc: str) -> None:
     """DB-89: an ending command needs a desc, given now or earlier on `e`."""
     if not desc and not e.desc:
+        if cmd in ("drop", "shelve"):
+            raise LedgerError(
+                f"{cmd} {e.id} needs --desc: one or two sentences for a human "
+                f"reader, why it is {'dropped' if cmd == 'drop' else 'shelved'}; "
+                "--note stays the agent trace"
+            )
         raise LedgerError(
             f"{cmd} {e.id} needs --desc: full sentences for a human reader (what "
             "was done, why, which files in words); --note stays the agent trace"
@@ -2013,6 +2029,10 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
                 "--branch and --commit name the work of one entry: give one ID"
             )
         ids[:] = named
+        for i in named:
+            if desc and state[i].desc and desc != state[i].desc:
+                print(f"note: {i} keeps its desc; rk set {i} --desc replaces it",
+                      file=sys.stderr)
         return [
             make_event(who, "set", i, {
                 "status": "staged" if staging else "done",
