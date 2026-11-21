@@ -420,7 +420,6 @@ def test_no_git_call() -> None:
             ("add", "stage", "software-x", "--open"),
             ("add", "task", "x", "--note", "n"),
             ("start", "T-1", "--branch", "t/x"),  # records a name, reads no git
-            ("close", "T-1", "--note", "ok", "--desc", "d"),
             ("set", "T-1", "--owner", "sr1", "--desc", "d"),
             ("list", "--all"),
             ("show", "T-1"),
@@ -428,11 +427,16 @@ def test_no_git_call() -> None:
             ("add", "decision", "ok", "--owner", "user", "--link", "S-1"),
         ):
             assert tool(*argv) == [], argv
+        # close looks for an unmerged branch (DB-89 B2): no branch in the fake git
+        assert tool("close", "T-1", "--note", "ok", "--desc", "d") == [
+            "ls-files", "rev-parse"
+        ]
         (repo / "w.py").write_text("x")
         assert tool("add", "task", "y", "--note", "n") == []
         assert tool("close", "T-2", "--note", "ok", "--desc", "d",
                     "--ref", "w.py") == [
-            "status"  # DB-78: the uncommitted-ref check; the fake git prints
+            "ls-files", "rev-parse",  # the unmerged-branch look
+            "status",  # DB-78: the uncommitted-ref check; the fake git prints
         ]  # nothing, so no names and no warning
         assert tool("add", "task", "z", "--note", "n") == []
         # DB-89: staged reads the branch (the fake git has none: no files)
@@ -2492,6 +2496,42 @@ def test_commit_fallback_and_reuse_warning() -> None:  # D2
         out = refused(repo, "staged", "T-5", "T-6", "--note", "b", "--desc", "x",
                       "--branch", "t/T-1")
         assert "give one ID" in out, out
+
+
+def test_merge_commit_files_and_unmerged_close_warning() -> None:  # B2
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = traced_repo(Path(d))
+        # close over an unmerged t/T-1: closes, and says what close does not do
+        lrun(repo, "add", "task", "u", "--note", "n")
+        git(repo, "branch", "t/T-2", "t/T-1")
+        code, out, err = raw_err(repo, "close", "T-2", "--note", "n", "--desc", "x")
+        assert code == 0 and L.load(repo)["T-2"].files == [], (out, err)
+        assert err.startswith("warning: branch t/T-2 has 2 commits that are not on "
+                              "main, and close records no files from it: rk reopen "
+                              "T-2, then rk staged T-2"), err
+        # merged: no warning; --commit <merge> stores the files of the merge
+        git(repo, "merge", "-q", "--no-ff", "-m", "merge", "t/T-1")
+        merge: str = head_of(repo)
+        code, out, err = raw_err(repo, "close", "T-1", "--note", "n", "--desc", "x",
+                                 "--commit", merge)
+        e: Entry = L.load(repo)["T-1"]
+        assert code == 0 and "unmerged" not in err and "not on main" not in err, err
+        got: dict[str, tuple[str, str, int, int]] = {
+            str(x["path"]): (
+                str(x["status"]), str(x["old"]), int(str(x["add"])), int(str(x["del"]))
+            )
+            for x in e.files
+        }
+        assert got == {**TRACED, "new.txt": ("A", "", 2, 0)}, got
+        assert err == "", err
+        # an empty commit yields no files: a warning, the hash is still stored
+        git(repo, "commit", "-q", "--allow-empty", "-m", "empty")
+        lrun(repo, "add", "task", "w", "--note", "n")
+        code, out, err = raw_err(repo, "close", "T-3", "--note", "n", "--desc", "x",
+                                 "--commit", head_of(repo))
+        e = L.load(repo)["T-3"]
+        assert code == 0 and "changes no files here" in err, err
+        assert e.files == [] and len(e.commits) == 1
 
 
 def test_no_branch_or_no_git_no_files_no_error() -> None:  # D2

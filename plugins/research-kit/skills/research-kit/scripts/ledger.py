@@ -3364,18 +3364,54 @@ def _trace_commits(
         sh: str = _short(repo, h)
         if not sh:
             raise LedgerError(f"--commit {h}: no such commit in this repo")
+        # --relative: paths as refs are, below the git top; a merge commit is
+        # diffed against its first parent (what it brought into the base)
+        opts: list[str] = ["--format=", "--diff-merges=first-parent", "--relative",
+                           "-M", "-z"]
         ns: subprocess.CompletedProcess[bytes] | None = _git_ok(
-            repo, ["show", "--format=", "--name-status", "--relative", "-M", "-z",
-                   sh, "--"]  # --relative: paths as refs are, below the git top
+            repo, ["show", "--name-status", *opts, sh, "--"]
         )
         nu: subprocess.CompletedProcess[bytes] | None = _git(
-            repo, ["show", "--format=", "--numstat", "--relative", "-M", "-z", sh,
-                   "--"]
+            repo, ["show", "--numstat", *opts, sh, "--"]
         )
         shorts.append(sh)
+        got: list[dict[str, object]] = []
         if ns is not None and nu is not None and nu.returncode == 0:
-            files += _parse_diff(ns.stdout, nu.stdout, sh)
+            got = _parse_diff(ns.stdout, nu.stdout, sh)
+        if not got:
+            print(
+                f"warning: commit {sh} changes no files here (an empty commit, "
+                "or a path outside this repo): no files stored for it",
+                file=sys.stderr,
+            )
+        files += got
     return files, shorts
+
+
+def _warn_unmerged(repo: Path, e: Entry) -> None:
+    """close without --commit: a stderr warning when the entry's branch (the
+    recorded one, else t/<id>) exists and has commits that are not on the base,
+    since close reads no branch: rk staged does. Silent otherwise."""
+    br: str = e.branch or f"t/{e.id}"
+    try:
+        bs: str = str(read_config(repo).get("base", "main"))
+    except LedgerError:
+        return
+    if _git_skip(repo) or _git_ok(
+        repo, ["rev-parse", "--verify", "--quiet", f"refs/heads/{br}"]
+    ) is None:
+        return
+    res: subprocess.CompletedProcess[bytes] | None = _git_ok(
+        repo, ["show", "-s", "--format=%h", f"{bs}..{br}", "--"]
+    )
+    if res is not None:
+        print(
+            f"warning: branch {br} has {len(res.stdout.split())} commits that are "
+            f"not on {bs}, and close records no files from it: rk reopen {e.id}, "
+            f"then rk staged {e.id} (it records them); once merged, close "
+            "--commit <merge commit> records them too",
+            file=sys.stderr,
+        )
 
 
 def _trace_branch(
@@ -3461,6 +3497,8 @@ def trace_fields(
     elif a.cmd in ("staged", "land"):
         f = _trace_branch(repo, e, getattr(a, "branch", None), getattr(a, "base", None))
     else:
+        if a.cmd == "close":
+            _warn_unmerged(repo, e)
         f = {}
     if f:
         _warn_reused(state, e, f)
