@@ -110,7 +110,7 @@ export function Filters({
   const set = (k: Key) => (v: string[]) => patch({ [k]: v });
   const any =
     route.status !== null || route.type.length > 0 ||
-    route.stage.length > 0 || route.owner.length > 0;
+    route.stage.length > 0 || route.owner.length > 0 || route.file !== "";
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Multi
@@ -122,11 +122,22 @@ export function Filters({
       <Multi label="type" options={plain(f.type)} selected={route.type} onChange={set("type")} />
       <Multi label="stage" options={stages} selected={route.stage} onChange={set("stage")} />
       <Multi label="owner" options={plain(f.owner)} selected={route.owner} onChange={set("owner")} />
+      {route.file && (
+        <Button
+          variant="secondary"
+          size="sm"
+          data-filter="file"
+          title="remove the file filter"
+          onClick={() => patch({ file: "" })}
+        >
+          <span className="max-w-[40ch] truncate font-mono text-xs">file: {route.file}</span> {"✕"}
+        </Button>
+      )}
       {any && (
         <Button
           variant="ghost"
           size="sm"
-          onClick={() => patch({ status: null, type: [], stage: [], owner: [] })}
+          onClick={() => patch({ status: null, type: [], stage: [], owner: [], file: "" })}
         >
           clear
         </Button>
