@@ -1,4 +1,4 @@
-<!-- research-kit-kind paper: 2026-11-14b -->
+<!-- research-kit-kind paper: 2026-11-21a -->
 # Kind: paper
 
 Rules for writing a research paper: literature, writing stages, citations. They add to the core `AGENTS.md`; they never relax it. Stage folders are `pm/stages/NN-paper-<topic>/` (full mode); in light mode the stage table is a checklist only. Evidence tags (CONFIRMED / LIKELY / GUESS), Done when, the ledger (core 4.2) works as in core. Placeholder `<ID>` = paper id from the appendix.
@@ -110,7 +110,7 @@ Rules to paste into every brief that touches the manager (the skill has the proc
 2. Unpaywall / publisher OA link via curl.
 3. Browser automation (downloads land in `~/Downloads`; move into `paper/library/pdfs/`).
 4. On failure: `rk add fetch "<key>: <title>" --note "DOI ...; URL ...; file <target filename>; manager <key>" --link <task id> --who <name>`. Open fetch entries are what the user still fetches by hand (STATUS.md "Open fetches"). When the PDF arrives, the import teammate attaches it, flips the paper_ledger status, and runs `rk close F-<n> --note "attached"`. No pointer row anywhere else.
-A fetch the user cannot obtain and accepts as unread: `rk drop F-<n> --note "<what was tried>" --link D-<m>` (D-<m> = the user's decision; AGENTS.md 5.4). Why: given up = dropped plus the user's decision; shelved (`rk shelve`, known, not planned now) is not given up, and either tells a later session it was not forgotten.
+A fetch the user cannot obtain and accepts as unread: `rk drop F-<n> --note "<what was tried>" --desc "<why it is given up, for a human>" --link D-<m>` (D-<m> = the user's decision; AGENTS.md 5.4). Why: given up = dropped plus the user's decision; shelved (`rk shelve`, known, not planned now) is not given up, and either tells a later session it was not forgotten.
 Never use paywall-circumvention sites, nor a tool that falls back to one: `paper_download` (paper-download MCP) routes to a shadow-library fallback, so nobody calls it, and every fetcher brief says so. Why: its reply does not show which route it took; a call can already be the violation.
 A file the user supplied (their own download, a forwarded PDF): before briefing its import, check page 1 and the last page for a site stamp (`pdftotext -f 1 -l 1`, then the last page) and ask the user once if one shows. No import until they answered. Why: the user may not know a first search hit was a circumvention site, and an import done before the answer made the later decision false.
 Fetcher reporting `FAILED` for a PDF already in the manager = brief error.

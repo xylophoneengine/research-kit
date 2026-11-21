@@ -282,11 +282,15 @@ def test_real_ledger_staged_entry() -> None:
     with tmpdir() as tmp:
         repo: Path = kit_repo(tmp)
         rk_run(repo, "add", "task", "tt", "--owner", "lead", "--note", "a task")
-        rk_run(repo, "staged", "T-1", "--note", "built, not landed")
+        rk_run(repo, "staged", "T-1", "--note", "built, not landed", "--desc", "Built.")
         p: dict[str, Any] = ui.payload(repo)
     json.dumps(p)
     t1: dict[str, Any] = {e["id"]: e for e in p["entries"]}["T-1"]
     assert (t1["status"], t1["shown"]) == ("staged", "staged"), t1
+    # DB-89 INTERFACES: desc, files, branch, commits are top-level entry fields
+    assert (t1["desc"], t1["files"], t1["branch"], t1["commits"]) == (
+        "Built.", [], "", []
+    ), t1
 
 
 def test_ts_statuses_match_core() -> None:
