@@ -1,6 +1,6 @@
 #!/bin/bash
-# Self-check for guard-delete.sh: t <deny|none> '<command>' (main thread),
-# ta <deny|none> '<command>' (subagent: hook input carries agent_id). Prints FAIL lines, exits 1 on any.
+# Self-check for guard-delete.sh: t <deny|ask|none> '<command>' (main thread),
+# ta <deny|ask|none> '<command>' (subagent: hook input carries agent_id). Prints FAIL lines, exits 1 on any.
 G="$(cd "$(dirname "$0")" && pwd)/guard-delete.sh"
 export CLAUDE_PLUGIN_ROOT=/PLUG
 W=/PLUG/skills/waste/waste.sh
@@ -21,7 +21,7 @@ t deny "python3 -c \"import shutil; shutil.rmtree('x')\""; t deny 'git rm f'; t 
 t deny 'xargs -0 rm'; t deny 'sudo rm -rf /x'; t deny 'FOO=1 rm f'; t deny '/bin/rm f'; t deny 'rmdir d'
 t deny 'unlink f'; t deny 'find . -exec rm {} \;'; t deny 'for f in *; do rm $f; done'
 t deny 'git -C d rm f'; t deny 'ls; (rm f)'; t deny 'echo $(rm f)'; t deny 'git clean -fdx'
-t deny 'git worktree remove w'; t deny 'timeout 5 rm x'; t deny 'nice rm x'
+t deny 'timeout 5 rm x'; t deny 'nice rm x'  # git worktree remove w: ask since A2 (DB-22), below
 t deny "bash -c 'rm -rf x'"; t deny 'sh -c "rm -rf x"'; t deny 'eval rm x'
 t deny '/opt/py/bin/python -c "import shutil; shutil.rmtree(1)"'
 t deny "$W sr1 \"t\" f && rm g"
@@ -36,20 +36,21 @@ t none "bash \"$W\" sr1 t f"; t none 'bash ${CLAUDE_PLUGIN_ROOT}/skills/waste/wa
 t none "bash -c 'x' /x/skills/waste/waste.sh y"; t none 'bash /x/skills/waste/waste.sh sr1 t f'
 t none "chmod -R 000 . $W y"; t none "echo $W y"; t none "bash -x $W sr1 t f"
 t none "$W a b /r/*"; t none "$W a b ~/p/.env"
-# heredocs are not parsed: a delete word at line start inside a heredoc body is denied too (hint in the reason says: use the Write tool)
-t deny $'cat > f.md <<\'EOF\'\nrm src/App.css\ngit clean -fd\nEOF'
-t deny $'cat > f.md <<EOF\nrm -rf dist\nEOF'
-t deny $'cat <<\'EOF\' | tee f.md\nrm a\nEOF'
-t deny $'cat >> f.md <<-EOF\n\trm a\n\tEOF'
-t deny $'tee f.md <<"EOF" >/dev/null\nfind . -delete\nEOF'
-t deny $'cat > f.md <<\\EOF\nrm a\nEOF\necho done'
-t deny $'cat > f.md <<\'EOF\'\n$(rm a)\nEOF'
+# DB-86 (was DB-5's false hit): heredocs are parsed; a body written by text-only commands
+# (cat, tee, echo, git commit, ...) is data, so these six were deny and are none now
+t none $'cat > f.md <<\'EOF\'\nrm src/App.css\ngit clean -fd\nEOF'
+t none $'cat > f.md <<EOF\nrm -rf dist\nEOF'
+t none $'cat <<\'EOF\' | tee f.md\nrm a\nEOF'
+t none $'cat >> f.md <<-EOF\n\trm a\n\tEOF'
+t none $'tee f.md <<"EOF" >/dev/null\nfind . -delete\nEOF'
+t none $'cat > f.md <<\\EOF\nrm a\nEOF\necho done'
+t none $'cat > f.md <<\'EOF\'\n$(rm a)\nEOF'  # quoted word: no expansion (DB-86, was deny)
 t deny $'cat > f.md <<EOF\n$(rm a)\nEOF'
 t deny $'cat > f.md <<EOF\n`rm a`\nEOF'
 t deny $'cat > f <<\'EOF\'\nx\nEOF\nrm f'
 t deny $'cat > f <<\'EOF\' ; rm f\nx\nEOF'
 t deny $'cat <<\'EOF\' \\\n; rm f\nx\nEOF'
-t deny $'cat > f.md <<\'EOF\'\nx\nrm f'
+t ask $'cat > f.md <<\'EOF\'\nx\nrm f'  # no end line: bash reads rm f as data; DB-86: cannot read -> ask (was deny)
 t deny $'cat <<\'EOF\' > f && rm f\nx\nEOF'
 t deny $'cat <<\'EOF\' | bash\nrm f\nEOF'
 t deny $'cat <<\'EOF\' | tee f | sh -s\nrm f\nEOF'
@@ -62,7 +63,7 @@ t deny $'ssh h <<\'EOF\'\nrm f\nEOF'
 t deny $'xargs sh <<\'EOF\'\nrm f\nEOF'
 t deny $'eval "$(cat <<\'EOF\'\nrm f\nEOF\n)"'
 t deny $'source <(cat <<\'EOF\'\nrm f\nEOF\n)'
-t deny $'cat <<A <<B\nrm f\nA\nB'
+t none $'cat <<A <<B\nrm f\nA\nB'  # both bodies data (DB-86, was deny)
 # crit5 F1: write a script with a heredoc, then run it in the same command
 for run in 'sh x.sh' 'bash x.sh' '. ./x.sh' 'source x.sh' 'chmod +x x.sh && ./x.sh' 'env sh x.sh' 'sh<x.sh' 'xargs -a x.sh sh -c' 'make' 'crontab x.sh'; do
   t deny $'cat > x.sh <<\'EOF\'\nrm f\nEOF\n'"$run"
@@ -92,7 +93,7 @@ t deny $'cat > f <<\'E\'OF\nx\nEOF\nrm f\nE'
 t deny $'cat <<\'EOF\' <<\'X\'\na\nEOF\nb\nX\nrm f'
 t deny $'cat <<\'EOF\'\nhi\nEOF\nrm f'
 t deny $'cat <<\'EOF\' ||\nx\nEOF\nrm f'
-t deny $'git commit -m "$(cat <<\'EOF\'\ncleanup\nrm stale files\nEOF\n)"'
+t none $'git commit -m "$(cat <<\'EOF\'\ncleanup\nrm stale files\nEOF\n)"'  # a commit message (DB-86, was deny)
 # P9: a separator inside a quoted argument of a text/read command is not a command position
 t none 'grep -E "a|b|unlink|rmtree" file'; t none 'grep -E "a\|b\|unlink" f';t none "grep -E 'x|unlink|y' f"; t none "grep -rnE 'rmtree|unlink|rm -rf' . | head -20"
 t none 'echo "a; rm b"'; t none "git commit -m 'fix: x; rm stale y'"; t none 'git commit -m "a (rm b)"'
@@ -100,14 +101,15 @@ t none "git --no-pager log --format='%h|rm' -n 3"; t none 'grep -E "a|rm" f 2>&1
 t none "printf '%s\n' 'x && git clean -f' >&2"; t none "cd d && grep -c 'a;rm' f"
 # P9 bypass probes: every one must still deny
 t deny "echo 'a'; rm f"; t deny 'echo "a" && rm f'; t deny 'echo "a" || rm f'; t deny "grep 'a' f & rm f"
-t deny 'echo "$(rm f)"'; t deny 'echo "`rm f`"'; t deny 'echo "${x:-a; rm b}"'; t deny "echo \$'a\\'b'; rm f; echo 'x'"
+t deny 'echo "$(rm f)"'; t deny 'echo "`rm f`"'; t deny "echo \$'a\\'b'; rm f; echo 'x'"
+t none 'echo "${x:-a; rm b}"'; t deny 'echo "${x:-$(rm b)}"'  # a default value is text (DB-86, was deny)
 t deny "echo a\\'; rm f; echo \\'"; t deny 'echo "a\\"; rm f; echo ""'; t deny $'echo "x"\nrm f'; t deny $'echo x # it\'s\nrm f'
 t deny "echo 'a; rm b' | sh"; t deny 'echo "a; rm b" | bash'; t deny "FOO=1 echo 'a'; rm f"; t deny "echo 'a' | xargs rm"
 t deny "echo 'a'; command rm f"; t deny "echo 'a'; builtin rm f"; t deny "echo 'a'; /bin/rm f"; t deny "echo 'a'; \\rm f"
 t deny "{ echo 'a'; rm f; }"; t deny '(echo "a"; rm f)'; t deny "git -c alias.x='!a; rm f' x"; t deny "ssh h 'cd x; rm f'"
 t deny "docker exec c sh -c 'x; rm y'"; t deny 'git commit -m "a; rm b" && rm c'; t deny "echo 'a' >&2; rm f"
 t deny "find . -name 'a;b' -delete"; t deny "git log --format='%h'; git clean -f"; t deny "git --no-pager log -S 'a; rm b' | sh"
-t deny "cat <<<'a; rm b'"; t deny "eval 'a; rm b'"; t deny "watch 'a; rm b'"; t deny "awk '{print}'; rm f"
+t none "cat <<<'a; rm b'"; t deny "bash <<<'a; rm b'"; t deny "eval 'a; rm b'"  # cat: DB-86, was deny; t deny "watch 'a; rm b'"; t deny "awk '{print}'; rm f"
 # the rules live in rk_hook.py (D-131): neither file may allow
 grep -qE 'permissionDecision(":|:) *"allow"' "$G" "${G%/*}/rk_hook.py" && { echo "FAIL guard still has an allow branch"; fail=1; }
 reason="$(jq -n --arg c 'rm f' '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
@@ -203,7 +205,65 @@ for c in 'Get-ChildItem' 'git status' 'Get-Content rm.txt' 'echo "Remove-Item"' 
   '$x = Get-Item rm.txt' 'cmd /c dir' 'gci | % Name' 'Write-Output "% done, delete later"'; do
   tp none "$c"
 done
+# A1: PowerShell is parsed with its own quoting (backtick escape, '' in '...', here-strings)
+for c in 'Write-Host "it'"'"'s"' "Write-Host 'it''s'" 'Write-Host "a`"b"' 'Copy-Item C:\a\b.txt C:\c\' \
+  $'$s = @\'\nit\'s about rm x\n\'@' "Get-Content x # it's" "<# it's #> Get-Date"; do
+  tp none "$c"
+done
+for c in $'$s = @"\n$(Remove-Item x)\n"@' $'Remove-Item `\n x' 'Write-Host "a`"; rm x'; do tp deny "$c"; done
 reason="$(jq -n '{tool_input:{command:"waste.sh a b c"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"Lead:"*|"") echo "FAIL subagent reason text: $reason"; fail=1;; esac
+# crit1 m1: the waste.sh read-only exception reads bash quoting; PowerShell closes "a\" there
+tpa() {
+  local got
+  got="$(jq -n --arg c "$2" '{tool_name:"PowerShell",agent_id:"a1",tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
+  [ "${got:-none}" = "$1" ] || { echo "FAIL want=$1 got=${got:-none} PowerShell subagent: $2"; fail=1; }
+}
+tpa deny 'cat "a\"; bash C:/k/skills/waste/waste.sh me r x; echo \"b"'; tpa deny 'grep x C:/k/skills/waste/waste.sh'
+ta none 'grep x C:/k/skills/waste/waste.sh'
+# A1 (DB-86): the command is parsed; only command words decide
+t none 'git commit -m "remove the rm wrapper"'; t none 'echo ";"; echo rm'; t none "printf '%s\n' rm unlink rmdir"
+t none $'git commit -F - <<\'EOF\'\nrm the wrapper; git clean it up\nEOF'; t none 'git log --grep="rm -rf"'
+t deny 'echo a\ #; rm f'; t deny 'X=1 env -u Y sudo -u root nice -n 5 rm f'; t deny 'command -p rm f'; t none 'command -v rm'
+t deny '2>/dev/null rm f'; t deny 'RM -rf x'; t deny 'f() { rm x; }'; t deny 'echo x | xargs -I{} rm {}'
+t deny 'find . -name x -exec sh -c "rm -f \"\$1\"" _ {} \;'; t deny 'find . -execdir git rm {} +'
+t none 'find . -name rm -print'; t none 'find . -exec grep -l rm {} +'
+t deny "git -c core.pager='rm f' log"; t deny 'kubectl exec p -- bash -lc "rm -rf /tmp/x"'
+t deny 'echo "rm f" | sh'; t deny 'printf "%s" rm | bash -s'; t none 'echo rm | cat'; t deny "echo 'import shutil; shutil.rmtree(1)' | python3"
+t deny 'sh -c "sh -c \"rm f\""'; t deny $'bash -c \'cat > x <<EOF\nrm f\nEOF\nsh x\''
+t deny $'cat <<EOF | sh\n`rm f`\nEOF'; t none $'cat > f.md <<\'EOF\'\nuse `rm` with care; eval it\nEOF'
+t none $'python3 - <<\'EOF\'\n\'\'\'it\'s a docstring\'\'\'\nprint(1)\nEOF'  # Python body need not read as shell
+t none $'gh pr create --title t --body "$(cat <<\'EOF\'\n## Summary\n- don\'t keep it\nrm is guarded; git clean too\nEOF\n)"'
+t none $'cat <<\'EOF\' | gh issue create --body-file -\nrm a; it\'s\nEOF'; t none $'grep -c sh <<<\'rm f\''
+t deny $'docker exec -i c sh <<\'EOF\'\nrm f\nEOF'; t deny $'gh pr create --body "$(cat <<\'EOF\'\nx\nEOF\n)"; rm f'
+t ask "echo 'unclosed"; ta deny "echo 'unclosed"; t ask 'echo $(ls'; t ask "$(printf '$(%.0s' $(seq 60))"
+t ask $'cat > f <<EOF\nno end line'; t ask 'cat <<'
+t none 'echo $((1<<2)) "$(( (3) ))"'; t deny 'echo $((rm f) )'  # bash reads the second as $( (rm f) )
+# A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays
+t ask 'git worktree remove w'; ta deny 'git worktree remove w'; t ask 'git -C r worktree remove ../w'
+t deny 'git worktree remove --force w'; t deny 'git worktree remove -f w'; t deny 'git worktree prune'
+t ask 'git branch -d b'; t ask 'git branch --delete b c'; ta deny 'git branch -d b'
+t deny 'git branch -D b'; t deny 'git branch -df b'; t deny 'git branch -d -f b'; t deny 'git branch --delete --force b'
+t none 'git branch -m a b'; t none 'git worktree list'; t none 'git worktree add ../w -b x'
+t deny 'git worktree remove w; rm f'
+reason="$(jq -n '{tool_input:{command:"git worktree remove ../w"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+[ "$reason" = "removes worktree ../w (git refuses if it has uncommitted changes); keeps its branch and all files outside it" ] \
+  || { echo "FAIL worktree ask reason: $reason"; fail=1; }
+reason="$(jq -n '{tool_input:{command:"git branch -d b"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+case "$reason" in "deletes branch b "*"TO-WASTE:"*) ;; *) echo "FAIL subagent branch reason: $reason"; fail=1;; esac
+# DB-86 timing: each under 1 s (a hook past its timeout gives no decision: the command runs)
+TIMEFORMAT=%R
+quick() {
+  local tf; tf="$(mktemp)"
+  { time t "$1" "$2"; } 2>"$tf"
+  case "$(tail -n 1 "$tf")" in 0.*) ;; *) echo "FAIL took $(tail -n 1 "$tf") s: ${2:0:60}"; fail=1;; esac
+  rm -f "$tf"
+}
+quick none "$(printf '(env find %.0s' $(seq 999))"
+msg="$(for i in $(seq 950); do printf 'remove the rm wrapper\n'; done)"
+quick none $'git commit -m "$(cat <<\'EOF\'\n'"$msg"$'\nEOF\n)"'
+quick none $'cat > notes.md <<\'EOF\'\n'"$msg"$'\nEOF'
+quick deny $'cat > x.sh <<\'EOF\'\n'"$msg"$'\nrm f\nEOF\nsh x.sh'
+quick deny "echo \"$(printf '%099000d' 0)\"; rm f"
 [ "$fail" = 0 ] && echo "guard tests ok"
 exit "$fail"
