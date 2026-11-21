@@ -383,15 +383,18 @@ With `--pm local` (the local-only `/rk-init` question, asked with the kinds, mod
 `/rk-viewer` (or `rk ui` in a terminal) serves a read-only web page for
 `pm/ledger.jsonl` and opens it in your browser. Tabs: list, board, stages and
 timeline; a search box (also Ctrl/Cmd-K) finds an entry by id, title or note, and
-a detail pane shows one entry with its history. The stages tab is one table:
-its first column `no.` holds the order number (the real NN, the title code of an
-imported stage such as `2026` for `2026-retro`, or for a planned stage the kit's
-`~NN` forecast, not computed in the viewer) and sorts the stage
-rows, lowest first, stages without a number last among them; the row
-`unstaged / backlog` is always the first row, above all stage rows; when a stage
-filter is set the tab still lists every stage,
-marks the filtered ones and says so in one line (the timeline shows only the
-filtered stages); the status `staged` (done, not landed) has its own amber badge,
+a detail pane shows one entry with its history. The stages tab shows one block
+per stage, and one for `unstaged / backlog`, each with its entries as cards, in
+the sort chosen in its sort menu; a block gives the stage's span of days, and a
+planned stage its place in the queue instead. When a stage filter is set the
+tab shows only the filtered stages. The timeline tab is the log of events.
+On the board a card of a staged entry carries a stage chip: `NN` for an opened
+or done stage, `~NN` (the kit's forecast, not computed in the viewer) for a
+planned one, none for backlog; cards of a planned or shelved stage are dimmed.
+Reorder the board columns by dragging a column header or with the arrow buttons
+in it; "reset order" restores the default; the order is kept in the browser
+(`localStorage`; without it the default order is used). The status `staged`
+(done, not landed) has its own amber badge,
 filter entry and board column between running and done, is in the default list
 filter with open and running, and is not counted as open. Every badge, filter,
 count and board column uses the status the kit shows for an entry (`shown`): an
@@ -400,8 +403,7 @@ detail pane says what is stored), and the planned and shelved board columns list
 each stage card followed by its entries, in the chosen sort; the planned column is
 on the board by default only when the ledger holds something planned (it then
 stays while you filter), and a column you switched yourself stays as you set it.
-In the timeline a planned stage has a hollow dot and its place in the queue, no
-dates. `all` in a filter menu means all, also for owners or stages that appear
+`all` in a filter menu means all, also for owners or stages that appear
 later. It reads the ledger fresh on every request and reloads when the tab
 regains focus; it never writes the ledger or `pm/STATUS.md`. It listens on
 127.0.0.1 only and has no login, so any user logged in on the same machine can
