@@ -748,10 +748,12 @@ def test_ledger_end_to_end() -> None:
             "brief-check", "--who", "hook",
             stdin="You are sr1\nDELIVERABLE: d\nTASK: T-1\n",
         )  # fmt: skip
-        tool("close", "T-1", "--note", "done", "--ref", "AGENTS.md")  # must exist
         tool("add", "decision", "metric dE76", "--owner", "user")
         tool("supersede", "D-1", "metric dE00", "--owner", "user")
         assert not marker.exists(), "the tool called git"
+        # a close with a --ref file reads git (uncommitted-ref warning, DB-78)
+        tool("close", "T-1", "--note", "done", "--ref", "AGENTS.md")  # must exist
+        assert marker.exists(), "close with --ref did not check git status"
         status: str = (repo / "pm" / "STATUS.md").read_text()
         recent: str = status.split("## Recent decisions", 1)[1].split("\n## ", 1)[0]
         assert "D-2" in recent and "D-1" not in status and "T-1" not in status, status

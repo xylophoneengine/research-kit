@@ -122,6 +122,8 @@ WASTE_DIRS: tuple[str, ...] = ("pm/waste/", "WASTE/")
 # (stage chat archive, AGENTS 3.4 step 6: transcripts stay local): no finding.
 # pm/reviews/ (older repos; team reviews now go to pm/logs/team/) stays a finding.
 KIT_IGNORED_RE: re.Pattern[str] = re.compile(r"^pm/stages/[^/]+/chat(/|$)")
+# rule files the local-only exclude block hides on purpose (rk.py _EXCL_LINES)
+RULE_FILES: frozenset[str] = frozenset({"AGENTS.md", "CLAUDE.md"})
 # git environment that would point git at another repo or index (crit6 m1);
 # the list of `git rev-parse --local-env-vars`
 GIT_LOCAL_ENV: tuple[str, ...] = (
@@ -1846,6 +1848,8 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
         "close": "closed", "drop": "dropped", "shelve": "shelved", "reopen": "reopened"
     }[cmd]
     print(f"{verb} {ids[0]}: {_cut(note)}{_in_stage(state[ids[0]])}")
+    if cmd == "close":
+        _warn_uncommitted(repo, state[ids[0]])
     return 0
 
 
@@ -1932,7 +1936,7 @@ def _stage_status(
     if e.type != "stage":
         raise LedgerError(
             f"--status {status}: set gives a status to a stage only; for {e.id} "
-            "use close, drop, shelve, staged or reopen"
+            "use start, staged, land, close, drop, shelve or reopen"
         )
     if status == "open":
         raise LedgerError(f"--status open: only stage-open opens: rk stage-open {e.id}")
@@ -3087,6 +3091,37 @@ def git_tracked(repo: Path, rel: str) -> bool:
     return r is not None and r.returncode == 0 and bool(r.stdout)
 
 
+def _warn_uncommitted(repo: Path, e: Entry) -> None:
+    """Close with uncommitted `--ref` files (DB-78): a stderr warning that names
+    them and `rk staged`. Reads git only (`status`); silent outside a git repo
+    or when git cannot run. Local-only: refs under pm/ are in no git, skipped."""
+    try:
+        local: bool = read_config(repo)["pm"] == "local"
+    except LedgerError:  # a broken config was refused before the write
+        local = False
+    refs: list[str] = [
+        r for r in e.refs
+        if _is_path(r) and not _outside(r) and not (local and _under_pm(r))
+    ]
+    res: subprocess.CompletedProcess[bytes] | None = None
+    if refs:
+        res = _git(
+            repo, ["status", "--porcelain", "-z", "--no-renames", "--", *refs]
+        )
+    if res is None or res.returncode != 0:
+        return
+    raw: list[bytes] = [x[3:] for x in res.stdout.split(b"\0") if x[3:]]
+    if raw:
+        pre: str = git_prefix(repo) or ""  # porcelain paths start at the git top
+        names: list[str] = [os.fsdecode(x).removeprefix(pre) for x in raw]
+        print(
+            f"warning: {e.id} is closed, but its refs are not committed: "
+            f"{', '.join(names)}; work that is not on the base branch yet: "
+            f"rk reopen {e.id}, then rk staged {e.id}, and rk land when it lands",
+            file=sys.stderr,
+        )
+
+
 def _head_lines(repo: Path, raw: bytes) -> tuple[int, int | None]:
     """(ledger lines that are in HEAD, first line that differs from HEAD or None).
 
@@ -3253,6 +3288,8 @@ def _findings(
         (i, r) for i, r in present
         if not _waste(r) and not KIT_IGNORED_RE.match(posixpath.normpath(r))
         and not local_pm(r)
+        # local-only: the kit's own exclude block hides the rule files (DB-64)
+        and not (local and posixpath.normpath(r) in RULE_FILES)
     ]
     if not skip and cand:
         ignored: set[str] = _ignored(repo, [r for _, r in cand])

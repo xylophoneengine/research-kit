@@ -357,8 +357,9 @@ def test_windows_refs_stored_with_slashes() -> None:
 
 
 def test_no_git_call() -> None:
-    """Only doctor and stage-close run git, only read-only subcommands, all
-    through ledger._git; every other command never runs git."""
+    """Only doctor, stage-close and a close with --ref files (DB-78) run git,
+    only read-only subcommands, all through ledger._git; every other command
+    never runs git."""
     for src in (RK_PY, RK_PY.with_name("ledger.py")):
         text: str = src.read_text()
         bad: tuple[str, ...] = ("os.system", "os.exec", "os.popen", "import pty")
@@ -414,6 +415,11 @@ def test_no_git_call() -> None:
             ("add", "decision", "ok", "--owner", "user", "--link", "S-1"),
         ):
             assert tool(*argv) == [], argv
+        (repo / "w.py").write_text("x")
+        assert tool("add", "task", "y", "--note", "n") == []
+        assert tool("close", "T-2", "--note", "ok", "--ref", "w.py") == [
+            "status"  # DB-78: the uncommitted-ref check; the fake git prints
+        ]  # nothing, so no names and no warning
         for argv in (("doctor",), ("stage-close", "S-1", "--sign-off", "D-1")):
             envlog.write_text("")
             env["GIT_DIR"] = str(Path(d) / "other.git")  # must not reach git
@@ -2231,6 +2237,58 @@ def test_doctor_kit_ignored_places_not_flagged() -> None:
         ]
 
 
+def close_err(repo: Path, *argv: str) -> tuple[int, str, str]:
+    """(code, stdout, stderr) of a command run in-process with git available."""
+    err: io.StringIO = io.StringIO()
+    with contextlib.redirect_stderr(err), env(**GIT_ENV):
+        code, out = lrun(repo, *argv)
+    return code, out, err.getvalue()
+
+
+def test_close_warns_on_uncommitted_refs() -> None:  # DB-78
+    """close still closes, but names uncommitted --ref files and rk staged;
+    committed refs, a non-git repo and local-only pm/ refs give no warning."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        commit_all(repo)
+        (repo / "work.py").write_text("x")
+        code, out, err = close_err(repo, "close", "T-1", "--note", "ok",
+                                   "--ref", "work.py")
+        assert code == 0 and out.startswith("closed T-1"), (code, out)
+        assert L.load(repo)["T-1"].status == "done"
+        assert err.startswith("warning: T-1 is closed, but its refs are not "
+                              "committed: work.py;"), err
+        assert "rk staged T-1" in err, err
+        # committed: silent; drop never warns
+        commit_all(repo)
+        lrun(repo, "add", "task", "u", "--note", "n")
+        (repo / "w2.py").write_text("x")
+        assert close_err(repo, "drop", "T-2", "--note", "no", "--ref", "w2.py")[2] == ""
+        lrun(repo, "add", "task", "v", "--note", "n")
+        assert close_err(repo, "close", "T-3", "--note", "ok", "--ref", "w2.py")[2]
+        commit_all(repo)
+        lrun(repo, "add", "task", "w", "--note", "n")
+        assert close_err(repo, "close", "T-4", "--note", "ok", "--ref", "w2.py")[2] == ""
+
+
+def test_close_no_warning_outside_git_or_local_pm() -> None:  # DB-78
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))  # no git repo at all
+        (repo / "work.py").write_text("x")
+        code, _, err = close_err(repo, "close", "T-1", "--note", "ok",
+                                 "--ref", "work.py")
+        assert code == 0 and err == "", (code, err)
+    with tempfile.TemporaryDirectory() as d:
+        repo = staged_repo(Path(d))
+        commit_all(repo)
+        make_local(repo)
+        (repo / "pm/logs").mkdir()
+        (repo / "pm/logs/r.md").write_text("x")  # untracked, under pm/
+        code, _, err = close_err(repo, "close", "T-1", "--note", "ok",
+                                 "--ref", "pm/logs/r.md")
+        assert code == 0 and err == "", (code, err)
+
+
 def test_doctor_done_stage_not_in_head() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = staged_repo(Path(d))
@@ -3424,7 +3482,8 @@ def test_set_status_stage_transitions() -> None:
             out = refused(repo, "set", "T-1", "--status", status, "--note", "x")
             assert out == (
                 f"error: --status {status}: set gives a status to a stage only; "
-                "for T-1 use close, drop, shelve, staged or reopen\n"  # R19 (T-82)
+                # R19 (T-82); names start, staged, land (DB-78)
+                "for T-1 use start, staged, land, close, drop, shelve or reopen\n"
             ), out
         # imported shelved -> planned (Q5), and what the table does not list
         out = refused(repo, "set", "S-5", "--status", "planned")
@@ -6074,6 +6133,25 @@ def test_local_doctor_ignored_refs_under_pm() -> None:
         assert out.splitlines()[0] == LOCAL_NOTICE, out
         assert code == 0, out  # a ref outside pm/ stays as in 0.2.5
         assert group(out, L.G_IGNORED) == [waste, outside], out
+
+
+def test_local_doctor_rule_file_refs_not_flagged() -> None:  # DB-64
+    """Local-only: the kit's exclude block hides AGENTS.md and CLAUDE.md, so a
+    ref to them is no ignored-folder finding; tracked mode and other refs stay."""
+    with tempfile.TemporaryDirectory() as d:
+        rels: list[str] = ["AGENTS.md", "CLAUDE.md", "./CLAUDE.md", "notes.md"]
+        repo: Path = committed_refs_repo(Path(d), rels, "AGENTS.md\nCLAUDE.md\n")
+        agents: str = "T-1 AGENTS.md (ignored)"  # tracked: 0.2.5 behaviour
+        assert agents in group(doctor(repo)[1], L.G_IGNORED), doctor(repo)[1]
+        make_local(repo)
+        code, out = doctor(repo)
+        assert out.splitlines()[0] == LOCAL_NOTICE, out
+        assert code == 0 and group(out, L.G_IGNORED) == [], out
+        (repo / "build").mkdir()  # another ignored ref still is a finding
+        (repo / "build/out.md").write_text("x")
+        (repo / ".gitignore").write_text("AGENTS.md\nCLAUDE.md\nbuild/\n")
+        assert lrun(repo, "set", "T-1", "--ref", "build/out.md")[0] == 0
+        assert group(doctor(repo)[1], L.G_IGNORED) == ["T-1 build/out.md (ignored)"]
 
 
 # R5 table row "ref to a git-ignored file that is not here": under pm/ (chat/
