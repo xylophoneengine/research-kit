@@ -8,7 +8,6 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "@/App";
 import { Board } from "@/components/Board";
 import { Filters } from "@/components/Filters";
-import { Stages } from "@/components/Stages";
 import { Storyline } from "@/components/timeline/Storyline";
 import { EntryDetail } from "@/components/EntryDetail";
 import { parseRoute, type Entry, type Ev, type Ledger } from "@/lib/ledger";
@@ -37,110 +36,11 @@ const store = (items: Record<string, string>): void =>
   });
 // text of a markup piece: tags dropped, white space squeezed
 const txt = (s: string): string => s.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-// table rows: each piece starts with the attributes of its <tr
-const trs = (html: string): string[] => html.split("<tr").slice(1);
 const openTag = (s: string): string => s.slice(0, s.indexOf(">") + 1);
 const attr = (tag: string, name: string): string | undefined =>
   new RegExp(`${name}="([^"]*)"`).exec(tag)?.[1];
 
-// ---- Stages ---------------------------------------------------------------------
-
 const S1 = stage("S-1", "open", "01-software-a");
-const S2 = stage("S-2", "open", "02-paper-b");
-const S3 = stage("S-3", "open", "03-paper-c");
-const stagesAll = [S1, S2, S3, task("T-1", "S-1"), task("T-2", ""), task("T-3", "")];
-
-const stages = (o: Partial<ComponentProps<typeof Stages>> = {}): string =>
-  renderToStaticMarkup(
-    <Stages
-      all={stagesAll}
-      entries={stagesAll}
-      ledgerIds={new Set(stagesAll.map((e) => e.id))}
-      status={null}
-      forecast={undefined}
-      stageFilter={[]}
-      patch={() => {}}
-      {...o}
-    />,
-  );
-
-const HINT = (n: number): string =>
-  `stage filter set (${n}): the marked rows are in it; this tab lists every stage`;
-const hintOf = (html: string): string | undefined =>
-  /<p[^>]*data-hint="stage-filter"[^>]*>([^<]*)<\/p>/.exec(html)?.[1];
-
-// R1: a set stage filter hides no row and changes no count; it marks its rows (the
-// backlog row for `-`) and one hint line says it is set, above the table
-test("stages: a stage filter marks its rows and shows the hint, no row is hidden", () => {
-  const html = stages({ stageFilter: ["S-1", "S-3"] });
-  for (const t of ["01-software-a", "02-paper-b", "03-paper-c", "unstaged / backlog"]) {
-    expect(html, t).toContain(t); // nothing is hidden
-  }
-  const marks: Record<string, boolean> = {};
-  for (const r of trs(html)) {
-    const tag = openTag(r);
-    const id = attr(tag, "data-row");
-    if (id) marks[id] = attr(tag, "data-filtered") === "true";
-  }
-  expect(marks).toEqual({ backlog: false, "S-1": true, "S-2": false, "S-3": true });
-  expect(hintOf(html)).toBe(HINT(2));
-  expect(html.indexOf('data-hint="stage-filter"')).toBeLessThan(html.indexOf("<table"));
-  // the backlog row is the filtered one for `-`
-  const dash = stages({ stageFilter: ["-"] });
-  const rows = trs(dash).filter((r) => attr(openTag(r), "data-row") !== undefined);
-  expect(rows.filter((r) => attr(openTag(r), "data-filtered") === "true").map((r) => attr(openTag(r), "data-row")))
-    .toEqual(["backlog"]);
-  expect(hintOf(dash)).toBe(HINT(1));
-  // no filter, or all: no hint, no mark
-  for (const f of [[], ["*"]]) {
-    const plain = stages({ stageFilter: f });
-    expect(hintOf(plain), String(f)).toBeUndefined();
-    expect(plain, String(f)).not.toContain("data-filtered");
-  }
-});
-
-// R2: the backlog row is the first body row, the stage rows follow in their order
-test("stages: backlog is the first body row", () => {
-  const html = stages();
-  expect(html.indexOf("unstaged / backlog")).toBeLessThan(html.indexOf("01-software-a"));
-  const body = html.slice(html.indexOf("<tbody"));
-  expect([...body.matchAll(/data-row="([^"]+)"/g)].map((m) => m[1])).toEqual(["backlog", "S-1", "S-2", "S-3"]);
-});
-
-// R7a (guard): a stage is one row of the one table, a planned and a shelved one too
-test("stages: each stage is one row", () => {
-  const p = stage("S-4", "planned", "paper-d");
-  const h = stage("S-5", "shelved", "paper-e");
-  const all = [...stagesAll, p, h];
-  const html = stages({ all, entries: all, forecast: { "S-4": "~04" } });
-  for (const t of ["01-software-a", "02-paper-b", "paper-d", "paper-e"]) {
-    expect(html.split(`>${t}<`).length - 1, t).toBe(1);
-  }
-  expect(trs(html)).toHaveLength(1 + 5 + 1); // head, five stages, the backlog row
-});
-
-// R15a (guard): the defaults of the Stages tab
-test("stages: defaults", () => {
-  const p = stage("S-4", "planned", "paper-d");
-  const all = [stage("S-5", "open", "03-paper-e"), S1, S2, p, task("T-1", "S-2"), task("T-2", ""),
-    task("T-3", "", { shown: "open" }), task("T-4", "", { status: "done" })];
-  const html = stages({ all, entries: all, forecast: { "S-4": "~04" } });
-  const heads = [...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((m) => m[1].trim());
-  expect(heads).toEqual(["no. ▲", "id", "title", "status", "entries"]); // ascending first
-  const at = ["01-software-a", "02-paper-b", "03-paper-e", "paper-d"].map((t) => html.indexOf(`>${t}<`));
-  expect(at.every((i) => i > 0)).toBe(true);
-  expect([...at].sort((a, b) => a - b)).toEqual(at); // rows by number, the planned one at its forecast
-  const row = (title: string): string => txt(trs(html).find((r) => r.includes(title)) ?? "");
-  expect(row("unstaged / backlog")).toMatch(/open 2\b/); // the backlog: T-2 and T-3 ...
-  expect(row("unstaged / backlog")).toMatch(/done 1\b/); // ... and T-4; no stage entry in it
-  expect(row("unstaged / backlog")).not.toMatch(/open 3\b/);
-  expect(row("02-paper-b")).toMatch(/open 1\b/); // T-1
-  // (T-105, DB-74) the planned stage's own cell is the forecast as sent, and its badge says planned
-  expect(html).toContain(">~04<");
-  expect(trs(html).find((r) => r.includes(">paper-d<"))).toContain(">~04<");
-  expect(row("paper-d")).toMatch(/\bplanned\b/);
-  expect(row("paper-d")).toMatch(/~04/);
-});
 
 // ---- Board ----------------------------------------------------------------------
 
@@ -148,6 +48,7 @@ const board = (o: Partial<ComponentProps<typeof Board>> = {}): string =>
   renderToStaticMarkup(
     <Board
       entries={[]}
+      all={o.entries ?? []}
       sort="default"
       desc={false}
       statusFilter={null}
@@ -256,6 +157,51 @@ test("board: planned and shelved columns are grouped and follow the sort inside 
   // sort=id: visible() delivers the entries in id order; a group keeps that order
   const byId = [...entries].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
   expect(rowsIn(show({ sort: "id", entries: byId }), "planned")).toEqual(["S-3", "T-4", "T-5", "S-2", "T-3", "T-9"]);
+});
+
+// T-124 C2: each card of a staged entry has the stage chip (`NN` opened or done, `~NN`
+// planned, none for backlog); cards of a planned or shelved stage are dimmed
+test("board: stage chip and dimmed cards (T-124, C2)", () => {
+  store({ "rk-ui-board-cols": '{"planned":true,"shelved":true}' });
+  const entries = [
+    stage("S-1", "open", "01-software-a"), task("T-1", "S-1"), task("T-2", ""),
+    stage("S-2", "done", "02-paper-b"), task("T-3", "S-2", { status: "done" }),
+    stage("S-3", "planned", "paper-c"), task("T-4", "S-3", { shown: "planned" }),
+    stage("S-4", "shelved", "paper-d"), task("T-5", "S-4", { shown: "shelved" }),
+  ];
+  const html = board({ entries, forecast: { "S-3": "~03" }, planned: 2 });
+  const card = (id: string): string => html.split("<button").find((b) => b.includes(`data-row="${id}"`)) ?? "";
+  const chip = (id: string): string | undefined => attr(card(id), "data-chip");
+  const dim = (id: string): boolean => /class="[^"]*opacity-60/.test(card(id));
+  expect(["T-1", "T-3", "T-4", "T-5", "T-2"].map(chip)).toEqual(["01", "02", "~03", undefined, undefined]);
+  expect(chip("S-3")).toBe("~03"); // a stage card shows its own number
+  expect(["T-1", "T-2", "T-3", "S-1"].map(dim)).toEqual([false, false, false, false]);
+  expect(["T-4", "S-3", "T-5", "S-4"].map(dim)).toEqual([true, true, true, true]);
+});
+
+// T-124 C3: the stored order sets the columns (chips and board); garbage and a partial
+// value fall back to the default for what they lack; the arrows stop at the edges and
+// the reset button is off while the order is the default
+test("board: column order from storage, arrow buttons, reset (T-124, C3)", () => {
+  const es = [task("T-1", "")];
+  const dflt = ["running", "open", "staged", "deferred", "done"]; // planned and the folded ones are off
+  expect(colsOf(board({ entries: es }))).toEqual(dflt);
+  store({ "rk-ui-board-order": '["done","open","nope"]' });
+  expect(colsOf(board({ entries: es }))).toEqual(["done", "open", "running", "staged", "deferred"]);
+  store({ "rk-ui-board-order": "{not json" });
+  expect(colsOf(board({ entries: es }))).toEqual(dflt);
+  store({ "rk-ui-board-order": '["done","open"]' });
+  const html = board({ entries: es });
+  const btn = (label: string): string => new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`).exec(html)?.[0] ?? "";
+  const off = (tag: string): boolean => / disabled=""/.test(tag); // the attribute, not the disabled: class
+  expect(off(btn("move done column left"))).toBe(true); // first shown
+  expect(off(btn("move done column right"))).toBe(false);
+  expect(off(btn("move deferred column right"))).toBe(true); // last shown
+  expect(off(btn("move open column left"))).toBe(false);
+  const reset = (h: string): string => /<button[^>]*>reset order<\/button>/.exec(h)?.[0] ?? "";
+  expect(off(reset(html))).toBe(false);
+  vi.stubGlobal("localStorage", undefined);
+  expect(off(reset(board({ entries: es })))).toBe(true); // no stored order
 });
 
 // ---- Filters --------------------------------------------------------------------

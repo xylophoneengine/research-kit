@@ -15,8 +15,8 @@ import { EntryTable } from "@/components/EntryTable";
 import { Filters } from "@/components/Filters";
 import { Palette } from "@/components/Palette";
 import { Split } from "@/components/Split";
-import { Stages } from "@/components/Stages";
-import { Timeline } from "@/components/Timeline";
+import { Log } from "@/components/timeline/Log";
+import { Storyline } from "@/components/timeline/Storyline";
 import {
   byId,
   exactHit,
@@ -70,12 +70,7 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [patch]);
 
-  // Stages counts ignore the stage filter, like the row click that replaces it
-  const rows = useMemo(
-    () =>
-      ledger ? visible(ledger, route.tab === "stages" ? { ...route, stage: [] } : route) : [],
-    [ledger, route],
-  );
+  const rows = useMemo(() => (ledger ? visible(ledger, route) : []), [ledger, route]);
   const index = useMemo(
     () => ({
       entries: ledger ? byId(ledger) : new Map(),
@@ -84,6 +79,8 @@ export default function App() {
     }),
     [ledger],
   );
+  // the tab -> the sort menu's tab (the log has no sort)
+  const sortTab = route.tab === "list" || route.tab === "board" || route.tab === "stages" ? route.tab : null;
   const ids = useMemo(() => new Set(ledger?.entries.map((e) => e.id)), [ledger]);
   return (
     <EntryIndex.Provider value={index}>
@@ -135,9 +132,7 @@ export default function App() {
             )}
           </InputGroupAddon>
         </InputGroup>
-        {(route.tab === "list" || route.tab === "board") && (
-          <SortMenu tab={route.tab} route={route} patch={patch} />
-        )}
+        {sortTab && <SortMenu tab={sortTab} route={route} patch={patch} />}
         <Button variant="outline" size="sm" aria-label="reload" title="reload" onClick={reload}>
           <RefreshCwIcon />
         </Button>
@@ -198,6 +193,7 @@ export default function App() {
                     desc={route.desc}
                     statusFilter={route.status}
                     forecast={ledger.plan?.forecast}
+                    all={ledger.entries}
                     // the whole ledger, before the filters: the planned column stays put while filtering
                     planned={ledger.entries.filter((e) => shownStatus(e) === "planned").length}
                     selected={route.e}
@@ -205,18 +201,7 @@ export default function App() {
                   />
                 )}
                 {route.tab === "stages" && (
-                  <Stages
-                    all={ledger.entries}
-                    entries={rows}
-                    ledgerIds={ids}
-                    status={route.status}
-                    forecast={ledger.plan?.forecast}
-                    stageFilter={route.stage}
-                    patch={patch}
-                  />
-                )}
-                {route.tab === "timeline" && (
-                  <Timeline
+                  <Storyline
                     all={ledger.entries}
                     entries={rows}
                     events={ledger.events}
@@ -226,8 +211,10 @@ export default function App() {
                     sort={route.sort}
                     desc={route.desc}
                     queue={ledger.plan?.queue}
-                    patch={patch}
                   />
+                )}
+                {route.tab === "timeline" && (
+                  <Log entries={rows} events={ledger.events} ledgerIds={ids} />
                 )}
               </>
             }

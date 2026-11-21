@@ -30,11 +30,11 @@ export const SORT_KEYS = [
 ] as const;
 export type SortKey = (typeof SORT_KEYS)[number];
 // what `default` means on each tab that has the sort menu (the one place for these texts)
-export type SortTab = "list" | "board" | "timeline";
+export type SortTab = "list" | "board" | "stages";
 export const DEFAULT_ORDER: Record<SortTab, string> = {
   list: "status (running, open, rest), then type, then id",
   board: "newest update first",
-  timeline: "oldest day first (imported date, else created), then id; no day last",
+  stages: "oldest day first (imported date, else created), then id; no day last",
 };
 
 export const NONE = "-"; // filter token for an empty owner / stage
@@ -46,7 +46,48 @@ export function narrowed(sel: string[]): string[] {
 }
 export const STATUSES = ["open", "running", "staged", "done", "dropped", "superseded", "shelved", "planned"];
 
-export const BOARD_COLS = ["running", "open", "deferred", "planned", "shelved", "staged", "done", "dropped", "superseded"];
+// the default column order; the hand order (normOrder) is a permutation of it
+export const BOARD_COLS = ["running", "open", "staged", "planned", "deferred", "done", "shelved", "superseded", "dropped"];
+
+// The column order from a stored value: its known columns once each in stored order,
+// then the ones it lacks in default order; anything but an array counts as none.
+export function normOrder(v: unknown): string[] {
+  const got = Array.isArray(v) ? v.filter((c, i): c is string => BOARD_COLS.includes(c) && v.indexOf(c) === i) : [];
+  return [...got, ...BOARD_COLS.filter((c) => !got.includes(c))];
+}
+
+// `order` with `col` swapped with its neighbour among the `shown` columns (in order's
+// order) on side `dir`; unchanged at the edge, so a hidden column never eats a click.
+export function moveCol(order: string[], col: string, dir: -1 | 1, shown: string[]): string[] {
+  const other = shown[shown.indexOf(col) + dir];
+  if (other === undefined || !order.includes(col)) return order;
+  const out = [...order];
+  out[order.indexOf(col)] = other;
+  out[order.indexOf(other)] = col;
+  return out;
+}
+
+// `order` with `col` dragged onto `onto`: it takes that column's place, the ones
+// between shift by one.
+export function dropCol(order: string[], col: string, onto: string): string[] {
+  if (col === onto || !order.includes(col) || !order.includes(onto)) return order;
+  const out = order.filter((c) => c !== col);
+  out.splice(order.indexOf(onto), 0, col);
+  return out;
+}
+
+// A board card's stage chip and dimming: the stage of the entry (a stage card is its
+// own), its number as stageNumber gives it (`NN` opened or done, `~NN` planned) and
+// whether that stage is planned or shelved. No stage (backlog): no chip, not dimmed.
+export function cardStage(
+  e: Entry,
+  stages: Map<string, Entry>,
+  forecast: Record<string, string> | undefined,
+): { chip: string; dim: boolean } {
+  const st = e.type === "stage" ? e : stages.get(e.stage);
+  if (!st) return { chip: "", dim: false };
+  return { chip: stageNumber(st, forecast), dim: ["planned", "shelved"].includes(shownStatus(st)) };
+}
 
 // The status shown for an entry (badge, filter, counts, board, sort): the kit's
 // `shown`, which differs from `status` for an open entry in a planned or shelved
@@ -198,7 +239,7 @@ export function backlinks(l: Ledger): Map<string, string[]> {
 // the kit's stage title form NN[letter]-<kind>-<topic> (ledger.STAGE_RE)
 const STAGE_RE = /^[0-9]{2,}[a-z]?-[a-z][a-z0-9]*-[A-Za-z0-9_.-]+$/;
 
-// The number a stage shows in the Stages table: the kit's forecast string as sent
+// The number a stage shows (board chip, stage order): the kit's forecast string as sent
 // (`~02`) for a planned stage ("" when `forecast` lacks it); else the code of its
 // title as the core reads it (ledger._matches): for an imported stage the title up
 // to the first "-" ("2026-retro" -> "2026"), for a kit-made one the NN[letter] code
@@ -234,20 +275,6 @@ export function orderStages(
     })
     .map((x) => x.e);
 }
-
-// The Stages table's body rows: `null` (the "unstaged / backlog" row) first under both
-// directions, then the stage entries by number (orderStages; `dir` orders them only).
-export function stageRows(
-  all: Entry[],
-  forecast: Record<string, string> | undefined,
-  dir: 1 | -1,
-): (Entry | null)[] {
-  return [null, ...orderStages(all.filter((e) => e.type === "stage"), forecast, dir)];
-}
-
-// the hint above the Stages table while a stage filter is set (it only marks rows)
-export const stageFilterHint = (n: number): string =>
-  `stage filter set (${n}): the marked rows are in it; this tab lists every stage`;
 
 // A board column's entries with the stages grouped: the stage entries in no. order
 // (orderStages, lowest first), each followed directly by the entries of that stage in
@@ -341,12 +368,6 @@ function pick(sel: string[], v: string): boolean {
 // the list's status filter when the route names none: the kit's open list (staged is
 // work done but not landed; the red open badge does not count it)
 export const DEFAULT_STATUS = ["open", "running", "staged"];
-
-// the entries of the Stages table's "unstaged / backlog" row: no stage, and a stage
-// entry is never backlog
-export function backlog(es: Entry[]): Entry[] {
-  return es.filter((e) => e.stage === "" && e.type !== "stage");
-}
 
 export function visible(l: Ledger, r: Route): Entry[] {
   const q = r.q.trim();
