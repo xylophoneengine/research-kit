@@ -43,7 +43,7 @@ In a repo with `pm/ledger.jsonl` the PreCompact hook also writes `pm/handoffs/co
 2. If an agent does not answer in time, record its worktree, `git status --short` file count and the word "uncommitted" under In flight. Never commit, stash or reset in a worktree an agent may still be using.
 3. Re-read the handoff file against the template and fill every slot that is stale.
 4. Tell the user the handoff file path and anything that could not be saved.
-5. With a ledger: list the decisions and the work reported done this session that have no receipt, log them now (`... rk.py add decision ...`, `... rk.py close ...`) and show each receipt. Ask the user only where the wording is unclear.
+5. With a ledger: list the decisions and the work reported done this session that have no receipt, log them now (`... rk.py add decision ...`, `... rk.py close ... --desc "<for a human>"`) and show each receipt. Ask the user only where the wording is unclear.
 6. End with the line the user must type, since only they can start a compact: `/compact Read <handoff file path> first.`
 
 ## Resume (session starts from a summary, or after a break)
