@@ -22,6 +22,7 @@ import {
   exactHit,
   idHint,
   labelIndex,
+  paneBelow,
   projectName,
   shownStatus,
   stageCodes,
@@ -168,6 +169,8 @@ export default function App() {
             <Filters ledger={ledger} route={route} patch={patch} />
           </div>
           <Split
+            key={paneBelow(route.tab) ? "below" : "right"} // the orientation is fixed per instance
+            vertical={paneBelow(route.tab)}
             left={
               <>
                 {route.tab === "list" && (

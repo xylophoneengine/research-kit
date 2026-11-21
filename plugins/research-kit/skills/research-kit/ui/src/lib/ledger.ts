@@ -138,6 +138,10 @@ export function choiceFromFolded(folded: string[]): Record<string, boolean> {
   return out;
 }
 
+// The detail pane opens below the board (the columns need the width), at the right of
+// every other tab (DB-90)
+export const paneBelow = (tab: Tab): boolean => tab === "board";
+
 const TABS: readonly string[] = ["list", "board", "stages", "timeline"];
 const ID_ONLY = /^[A-Z]{1,3}-[1-9][0-9]*$/;
 const ID_TOKEN = /\b[A-Z]{1,3}-[1-9][0-9]*\b/g;

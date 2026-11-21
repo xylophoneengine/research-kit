@@ -10,7 +10,8 @@ import { Board } from "@/components/Board";
 import { Filters } from "@/components/Filters";
 import { Storyline } from "@/components/timeline/Storyline";
 import { EntryDetail } from "@/components/EntryDetail";
-import { parseRoute, type Entry, type Ev, type Ledger } from "@/lib/ledger";
+import { Split } from "@/components/Split";
+import { paneBelow, parseRoute, type Entry, type Ev, type Ledger, type Tab } from "@/lib/ledger";
 
 const base = {
   note: "", links: [], refs: [], started: "", extra: {},
@@ -202,6 +203,28 @@ test("board: column order from storage, arrow buttons, reset (T-124, C3)", () =>
   expect(off(reset(html))).toBe(false);
   vi.stubGlobal("localStorage", undefined);
   expect(off(reset(board({ entries: es })))).toBe(true); // no stored order
+});
+
+// T-124 DB-90: the detail pane is below the board, at the right of the other tabs; the
+// stacked split has a horizontal divider and its own stored size
+test("split: board -> pane below, other tabs -> pane right (T-124, DB-90)", () => {
+  expect(["list", "board", "stages", "timeline"].map((t) => paneBelow(t as Tab))).toEqual([false, true, false, false]);
+  const html = (vertical: boolean, right: string | null): string =>
+    renderToStaticMarkup(<Split vertical={vertical} left="L" right={right} />);
+  const v = html(true, "R");
+  expect(v).toContain('data-split="vertical"');
+  expect(v).toContain("flex-col");
+  expect(v).toContain('aria-orientation="horizontal"');
+  expect(v).toMatch(/style="height:55%"/);
+  const h = html(false, "R");
+  expect(h).toContain('data-split="horizontal"');
+  expect(h).not.toContain("flex-col");
+  expect(h).toContain('aria-orientation="vertical"');
+  expect(h).toMatch(/style="width:55%"/);
+  expect(html(true, null)).not.toContain("separator"); // no entry open: no pane, no divider
+  store({ "rk-ui-split-v": "40", "rk-ui-split": "70" });
+  expect(html(true, "R")).toMatch(/style="height:40%"/);
+  expect(html(false, "R")).toMatch(/style="width:70%"/);
 });
 
 // ---- Filters --------------------------------------------------------------------
