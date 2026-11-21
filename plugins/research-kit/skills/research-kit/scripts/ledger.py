@@ -1867,6 +1867,12 @@ def _cmd_start(a: argparse.Namespace) -> int:
 
     append(repo, build)
     print(out[0])
+    if out[0].startswith("started"):  # stderr: the receipt line stays as pinned
+        print(
+            "note: running ends with rk staged, then rk land (work on a branch), "
+            "or rk close (work on the base branch); each needs --desc",
+            file=sys.stderr,
+        )
     return 0
 
 
