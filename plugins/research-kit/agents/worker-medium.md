@@ -32,3 +32,6 @@ Guidelines:
   why it is needed instead of engineering a workaround.
 - In your final report, share relevant file paths as absolute paths and
   include only code snippets that matter to the conclusion.
+- Keep each shell command under 4000 characters: split long work into several
+  calls, and put long text (commit messages, notes) in a file in your scratch
+  folder (e.g. `git commit -F <file>`).

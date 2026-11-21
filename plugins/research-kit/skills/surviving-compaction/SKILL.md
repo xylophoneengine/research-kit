@@ -31,7 +31,7 @@ In a repo with `pm/ledger.jsonl` the PreCompact hook also writes `pm/handoffs/co
 | When | Do |
 |---|---|
 | Spawning an agent | Save its brief to a file first; append every later clarification to that file |
-| User decides something | In a repo with `pm/ledger.jsonl`, log it at once (`python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" add decision <title> --owner user`, call it `rk.py` below) and show the receipt. Without a ledger, quote it into the handoff file |
+| User decides something | In a repo with `pm/ledger.jsonl`, log it at once (`python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" add decision <title> --owner user`, call it `rk.py` below; Windows without `python3`: `py -3 -I`) and show the receipt. Without a ledger, quote it into the handoff file |
 | User sets a rule | Quote it into the handoff file |
 | A run proves something (tests, build) | Redirect output to a log file; put the path under Done |
 | You give the user steps to follow | Write them to a file; chat only points at it |
