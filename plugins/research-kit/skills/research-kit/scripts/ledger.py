@@ -3329,10 +3329,12 @@ def _trace_commits(
         if not sh:
             raise LedgerError(f"--commit {h}: no such commit in this repo")
         ns: subprocess.CompletedProcess[bytes] | None = _git_ok(
-            repo, ["show", "--format=", "--name-status", "-M", "-z", sh, "--"]
+            repo, ["show", "--format=", "--name-status", "--relative", "-M", "-z",
+                   sh, "--"]  # --relative: paths as refs are, below the git top
         )
         nu: subprocess.CompletedProcess[bytes] | None = _git(
-            repo, ["show", "--format=", "--numstat", "-M", "-z", sh, "--"]
+            repo, ["show", "--format=", "--numstat", "--relative", "-M", "-z", sh,
+                   "--"]
         )
         shorts.append(sh)
         if ns is not None and nu is not None and nu.returncode == 0:
@@ -3359,8 +3361,8 @@ def _trace_branch(
     bs: str = base or str(read_config(repo).get("base", "main"))
     rng: str = f"{bs}...{br}"
     res: list[subprocess.CompletedProcess[bytes] | None] = [
-        _git(repo, ["diff", "--name-status", "-M", "-z", rng, "--"]),
-        _git(repo, ["diff", "--numstat", "-M", "-z", rng, "--"]),
+        _git(repo, ["diff", "--name-status", "--relative", "-M", "-z", rng, "--"]),
+        _git(repo, ["diff", "--numstat", "--relative", "-M", "-z", rng, "--"]),
         _git(repo, ["show", "-s", "--format=%h", f"{bs}..{br}", "--"]),
     ]
     if any(r is None or r.returncode != 0 for r in res):

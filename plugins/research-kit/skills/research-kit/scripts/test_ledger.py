@@ -2462,7 +2462,7 @@ def test_commit_fallback_and_reuse_warning() -> None:  # D2
         assert code == 0 and err == "" and e.branch == "", (out, err)
         assert len(e.commits) == 1 and full.startswith(e.commits[0]), e.commits
         paths: set[str] = {str(x["path"]) for x in e.files}
-        assert "fix.txt" in paths and {x["commit"] for x in e.files} == {e.commits[0]}
+        assert paths == {"fix.txt"} and {x["commit"] for x in e.files} == {e.commits[0]}
         # the same commit on another entry: closed, with a warning
         code, out, err = raw_err(
             repo, "close", "T-2", "--note", "same", "--desc", "Again.",
@@ -2509,6 +2509,34 @@ def test_no_branch_or_no_git_no_files_no_error() -> None:  # D2
             repo, "land", "T-1", "--note", "m", "--commit", "abcd1234"
         )  # git cannot run: nothing stored, not an error
         assert code == 0 and L.load(repo)["T-1"].files == [], (out, err)
+
+
+def test_files_relative_to_a_repo_below_the_git_top() -> None:  # D2
+    """The repo is a subfolder of the git repo: paths read as refs do, files of
+    sibling folders are left out (both branch and --commit reads)."""
+    with tempfile.TemporaryDirectory() as d:
+        top: Path = Path(d)
+        repo: Path = staged_repo(top)  # top/repo
+        git(top, "init", "-q")
+        (repo / "a.txt").write_text("a\n")
+        (top / "outside.txt").write_text("o\n")
+        git(top, "add", "-A")
+        git(top, "commit", "-q", "-m", "base")
+        git(top, "branch", "-M", "main")
+        git(top, "checkout", "-q", "-b", "t/T-1")
+        (repo / "a.txt").write_text("a\nb\n")
+        (top / "outside.txt").write_text("o\np\n")
+        git(top, "commit", "-q", "-am", "work")
+        git(top, "checkout", "-q", "main")
+        code, out, err = raw_err(repo, "staged", "T-1", "--note", "b", "--desc", "x")
+        e: Entry = L.load(repo)["T-1"]
+        assert code == 0 and [x["path"] for x in e.files] == ["a.txt"], (err, e.files)
+        lrun(repo, "add", "task", "u", "--note", "n")
+        full: str = head_of(top, "t/T-1")
+        code, out, err = raw_err(repo, "close", "T-2", "--note", "n", "--desc", "x",
+                                 "--commit", full)
+        e = L.load(repo)["T-2"]
+        assert code == 0 and [x["path"] for x in e.files] == ["a.txt"], (err, e.files)
 
 
 def test_parse_diff_shapes() -> None:  # D2: no git needed
