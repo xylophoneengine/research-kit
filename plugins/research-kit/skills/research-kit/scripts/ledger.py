@@ -6,7 +6,8 @@ rewritten. Reached through rk.py (store subcommands). Every event also carries
 "kit" (plugin version) and, when the session id is known, "sid"; a stage's add
 and close carry "rules" (stamps of the repo's rule files). Readers ignore
 unknown top-level keys. git: read-only commands in doctor (and in the checks
-stage-close borrows from it) only; every other command never runs git.
+stage-close borrows from it) and in close's uncommitted-ref warning (`status`)
+only; every other command never runs git.
 """
 
 from __future__ import annotations
