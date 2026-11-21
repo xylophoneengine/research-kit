@@ -109,11 +109,11 @@ t deny "echo 'a'; command rm f"; t deny "echo 'a'; builtin rm f"; t deny "echo '
 t deny "{ echo 'a'; rm f; }"; t deny '(echo "a"; rm f)'; t deny "git -c alias.x='!a; rm f' x"; t deny "ssh h 'cd x; rm f'"
 t deny "docker exec c sh -c 'x; rm y'"; t deny 'git commit -m "a; rm b" && rm c'; t deny "echo 'a' >&2; rm f"
 t deny "find . -name 'a;b' -delete"; t deny "git log --format='%h'; git clean -f"; t deny "git --no-pager log -S 'a; rm b' | sh"
-t none "cat <<<'a; rm b'"; t deny "bash <<<'a; rm b'"; t deny "eval 'a; rm b'"  # cat: DB-86, was deny; t deny "watch 'a; rm b'"; t deny "awk '{print}'; rm f"
+t none "cat <<<'a; rm b'"; t deny "bash <<<'a; rm b'"; t deny "eval 'a; rm b'"; t deny "watch 'a; rm b'"; t deny "awk '{print}'; rm f"  # cat: DB-86, was deny
 # the rules live in rk_hook.py (D-131): neither file may allow
 grep -qE 'permissionDecision(":|:) *"allow"' "$G" "${G%/*}/rk_hook.py" && { echo "FAIL guard still has an allow branch"; fail=1; }
 reason="$(jq -n --arg c 'rm f' '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-case "$reason" in "Deleting is off. Subagent/teammate: put one line per item at column 0 of your report: TO-WASTE: <path> -- <reason>; the lead moves it. Lead: run the research-kit waste helper (bash /PLUG/skills/waste/waste.sh"*"it asks the user. Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message), write that file with the Write tool instead of a heredoc. Never rephrase the delete to get around this.") ;;
+case "$reason" in "Deleting is off. Subagent/teammate: put one line per item at column 0 of your report: TO-WASTE: <path> -- <reason>; the lead moves it. Lead: run the research-kit waste helper (bash /PLUG/skills/waste/waste.sh"*"it asks the user. Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with the Write tool instead of a heredoc. Never rephrase the delete to get around this.") ;;
   *) echo "FAIL deny reason text: $reason"; fail=1;; esac
 case "$reason" in *"write that file with the Write tool"*"TO-WASTE:"*|*"TO-WASTE:"*"write that file with the Write tool"*) ;; *) echo "FAIL deny hint missing: $reason"; fail=1;; esac
 # subagent (agent_id set): waste helper denied, deletes denied, other commands untouched
@@ -210,7 +210,13 @@ for c in 'Write-Host "it'"'"'s"' "Write-Host 'it''s'" 'Write-Host "a`"b"' 'Copy-
   $'$s = @\'\nit\'s about rm x\n\'@' "Get-Content x # it's" "<# it's #> Get-Date"; do
   tp none "$c"
 done
-for c in $'$s = @"\n$(Remove-Item x)\n"@' $'Remove-Item `\n x' 'Write-Host "a`"; rm x'; do tp deny "$c"; done
+for c in $'$s = @"\n$(Remove-Item x)\n"@' $'Remove-Item `\n x' 'Write-Host "a`"b"; rm x'; do tp deny "$c"; done
+tp ask 'Write-Host "a`"; rm x'  # the string never closes: PowerShell runs nothing (was deny on raw text)
+# crit1 m1: on Windows the PowerShell regexes see the lexed text, quoted separators hidden
+for c in 'git commit -m "fix; rm wrapper"' 'git commit -m "notes (del key) fixed"' 'echo "a | del b"' "grep -n '; rm ' f.txt" \
+  "Write-Output 'x; Remove-Item y'"; do
+  tp none "$c"
+done
 reason="$(jq -n '{tool_input:{command:"waste.sh a b c"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"Lead:"*|"") echo "FAIL subagent reason text: $reason"; fail=1;; esac
 # crit1 m1: the waste.sh read-only exception reads bash quoting; PowerShell closes "a\" there
@@ -243,8 +249,21 @@ t none 'echo $((1<<2)) "$(( (3) ))"'; t deny 'echo $((rm f) )'  # bash reads the
 t deny 'sudo --user root rm f'; t deny 'timeout --signal KILL 5 rm x'; t deny 'xargs -J % rm %'; t deny 'sudo -t t rm f'
 t deny 'sudo --weird v git clean -fd'; t ask 'sudo --weird v git branch -d b'; t none 'sudo apt install git'
 t deny 'function f { rm x; }; f'; t deny 'coproc n { rm f; }'
-# a body bound for a file is judged line by line; a line that is no shell is skipped
-t none $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test'; t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'
+# crit1 B3: options between -c / eval / watch and the command
+t deny "bash -c -- 'rm -rf x'"; t deny "sh -c -- 'rm x'"; t deny "bash -c -x 'rm -rf x'"; t deny "bash -c -o errexit 'rm -rf x'"
+t deny 'eval -- rm -rf x'; t deny 'watch -n 5 rm x'; t deny "watch -n 5 'rm x'"; t none "bash -c -x 'ls' rm"
+# crit1 m2-m4, blind1 F6
+t deny 'echo git clean -fdx | sh'; t deny 'echo find . -delete | sh'; t deny "git -c alias.x='clean -fdx' x"
+t none $'git -c user.name="it\'s me" commit -m x'; t none "git -c user.name='a; rm' commit -m x"
+t deny 'setsid rm x'; t deny 'flock /tmp/l rm x'; t deny 'caffeinate rm x'; t deny 'script -q /dev/null rm x'
+t deny 'parallel rm ::: a b'; t ask '{rm,-rf,x}'; t ask '/bin/r[m] -rf x'; t none '[ -f x ] && echo y'
+t none 'timeout 60 grep -rn rm .'; t none 'xargs grep -l rm < files'; t none 'sudo grep -r rm /etc/x'
+t none 'nohup python3 app.py --mode rm'
+# a judged body that does not read is judged line by line: a readable delete line denies, an
+# unreadable line asks (crit1 B2: bash runs line 1 here before its syntax error)
+t ask $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test'; t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'
+t ask $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho \'open\nEOF'; t ask $'cat <<\'EOF\' | sh\nrm -rf x \'a\nb\'\necho \'open\nEOF'
+ta deny $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho \'open\nEOF'
 # A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays
 t ask 'git worktree remove w'; ta deny 'git worktree remove w'; t ask 'git -C r worktree remove ../w'
 t deny 'git worktree remove --force w'; t deny 'git worktree remove -f w'; t deny 'git worktree prune'
@@ -253,10 +272,13 @@ t deny 'git branch -D b'; t deny 'git branch -df b'; t deny 'git branch -d -f b'
 t none 'git branch -m a b'; t none 'git worktree list'; t none 'git worktree add ../w -b x'
 t deny 'git worktree remove w; rm f'
 reason="$(jq -n '{tool_input:{command:"git worktree remove ../w"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-[ "$reason" = "removes worktree ../w (git refuses if it has uncommitted changes); keeps its branch and all files outside it" ] \
+[ "$reason" = "removes worktree ../w and the ignored files in it (git refuses if it has changed or untracked files); keeps files outside it." ] \
   || { echo "FAIL worktree ask reason: $reason"; fail=1; }
 reason="$(jq -n '{tool_input:{command:"git branch -d b"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-case "$reason" in "deletes branch b "*"TO-WASTE:"*) ;; *) echo "FAIL subagent branch reason: $reason"; fail=1;; esac
+case "$reason" in "deletes branch b "*"branches. A teammate"*"TO-WASTE:"*) ;; *) echo "FAIL subagent branch reason: $reason"; fail=1;; esac
+reason="$(jq -n '{tool_input:{command:"echo '"'"'x"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+case "$reason" in *"cannot read"*"Rewrite it so it parses"*) case "$reason" in *TO-WASTE*|*approve*) echo "FAIL subagent unread reason: $reason"; fail=1;; esac;;
+  *) echo "FAIL subagent unread reason: $reason"; fail=1;; esac
 # DB-86 timing: each under 1 s (a hook past its timeout gives no decision: the command runs)
 TIMEFORMAT=%R
 quick() {
@@ -275,5 +297,10 @@ quick deny "$(printf 'sh|%.0s' $(seq 30000))rm f"; quick deny "echo $(printf 'a 
 quick none "$(printf 'cat<<A|%.0s' $(seq 9000))cat"$'\n'"$(printf 'A\n%.0s' $(seq 9000))"
 quick deny "$(printf 'cat<<A|%.0s' $(seq 9000))sh"$'\n'"$(printf 'rm f\nA\n%.0s' $(seq 9000))"
 quick ask "$(printf 'eval %.0s' $(seq 12))rm f"; t deny 'eval eval eval rm f'  # over DEPTH: ask
+# crit1 B1: a sh -c body reached three ways per level was judged 3^depth times; B1b/B4: $(( probes
+fill="$(printf 'a %.0s' $(seq 10000))"; p="rm -rf x; echo $fill"
+for d in 1 2 3 4 5 6 7 8; do p="env foo find . -exec sh -c '$(printf '%s' "$p" | sed "s/'/'\\\\''/g")' \\;"; done
+quick deny "$p"
+quick ask "$(printf "\$(('((')) %.0s" $(seq 9000))"; t deny ': $(( $(rm -rf x) ))'; t none ': $(( 1 + 2 ))'
 [ "$fail" = 0 ] && echo "guard tests ok"
 exit "$fail"
