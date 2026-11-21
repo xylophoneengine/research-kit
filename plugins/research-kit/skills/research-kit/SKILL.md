@@ -56,7 +56,7 @@ shelve, reopen, supersede, stage-close) must name an existing file, relative to 
 root (a `://` URL, `doi:` or `arXiv:` passes; a path outside the repo is refused;
 imports exempt; checked against the main checkout, so in a worktree merge first):
 write the report first.
-`shelve ID --note "<why>" [--ref P] [--link ID]` moves an open or running entry
+`shelve ID --note "<why>" --desc "<why, for a human>" [--ref P] [--link ID]` moves an open or running entry
 (any type but decision and stage) to `shelved`: known, not planned now (deferred
 = parked, waits on something). A shelved entry leaves every open count and view:
 no `rk list` row unless `--all`, no stage-close block, its own `## Shelved`
@@ -64,13 +64,13 @@ section in STATUS.md. Out of shelved: `reopen` (open; the closed-stage rule
 applies) or `drop`; `close`, `start` and a second `shelve` are refused. `add
 --status shelved` only with `--imported`. Why: the reason is required, so
 "not now" is a decision with its why, not a silent open item.
-`staged ID... --note "<where: branch, commit>" [--ref P]` moves open or running
+`staged ID... --note "<where: branch, commit>" --desc "<for a human>" [--ref P]` moves open or running
 entries (any type but stage and decision) to `staged`: work done, not landed;
 one write, one receipt line each; refused in a planned or shelved stage. A
 staged entry stays in the open list (`list --status staged` shows only those),
 is not running, and a staged task blocks `stage-close` and dropping a planned
 stage like an open one. Out of staged: `close` or `land` (done), `start`
-(running, more work), `reopen` (open), `shelve` or `drop`. `land --note N [--ref P] [--stage S-n]
+(running, more work), `reopen` (open), `shelve` or `drop`. `land --note N [--desc T] [--ref P] [--stage S-n]
 [ID...]` closes every staged entry, or the named ones (a named entry that is
 not staged refuses the whole call); `landed 0` when there is none. `set --status
 staged` is not offered. Why: DB-29 stayed `open` while its fix sat on a branch;
