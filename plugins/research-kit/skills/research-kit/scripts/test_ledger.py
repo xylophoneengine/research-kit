@@ -8,6 +8,7 @@ import contextlib
 import errno
 import importlib.util
 import io
+import itertools
 import json
 import os
 import shutil
@@ -60,7 +61,17 @@ def lrun(repo: Path, *argv: str) -> tuple[int, str]:
         and any(x in argv for x in ("done", "dropped")) and "--status" in argv
     )
     if argv and (argv[0] in ENDING_CMDS or ended_add) and "--desc" not in argv:
-        argv = (*argv, "--desc", "d")
+        ids: list[str] = list(itertools.takewhile(lambda x: x[0] != "-", argv[1:]))
+        if argv[0] == "staged" and len(ids) > 1:  # one --desc cannot go to several
+            for i in ids:  # only an entry without one; a bad id: staged refuses it
+                try:
+                    bare: bool = not L.load(repo)[i].desc
+                except (KeyError, L.LedgerError):
+                    bare = False
+                if bare:
+                    lrun_raw(repo, "set", i, "--desc", "d")
+        else:
+            argv = (*argv, "--desc", "d")
     return lrun_raw(repo, *argv)
 
 
@@ -2548,6 +2559,43 @@ def test_merge_commit_files_and_unmerged_close_warning() -> None:  # B2
         e = L.load(repo)["T-3"]
         assert code == 0 and "changes no files here" in err, err
         assert e.files == [] and len(e.commits) == 1
+
+
+def test_tracing_minors_crit1_m4() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = traced_repo(Path(d))
+        assert raw_err(repo, "staged", "T-1", "--note", "b", "--desc", "x")[0] == 0
+        # a commit of the branch adds no second row for a file the branch trace has
+        tip: str = head_of(repo, "t/T-1")
+        code, out, err = raw_err(repo, "land", "T-1", "--note", "m", "--commit", tip)
+        e: Entry = L.load(repo)["T-1"]
+        assert code == 0 and len(e.files) == 4, [x["path"] for x in e.files]
+        assert sorted(str(x["path"]) for x in e.files) == sorted(TRACED), e.files
+        # a branch with no commits beyond the base: staged says so, land does not
+        lrun(repo, "add", "task", "u", "--note", "n")
+        git(repo, "branch", "t/T-2", "main")
+        code, out, err = raw_err(repo, "staged", "T-2", "--note", "b", "--desc", "x")
+        assert code == 0 and "branch t/T-2 has no commits beyond main" in err, err
+        code, out, err = raw_err(repo, "land", "T-2", "--note", "m")
+        assert code == 0 and "no commits beyond" not in err, err
+        # search --file: a folder or empty name is refused; "" old names never match
+        assert "needs a file path" in lrun(repo, "search", "--file", ".")[1]
+        assert lrun(repo, "search", "--file", "")[0] == 1
+
+
+def test_desc_with_several_ids_is_refused() -> None:  # crit1 m5
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        lrun(repo, "add", "task", "b", "--note", "n")
+        out = raw_refused(repo, "staged", "T-1", "T-2", "--note", "s", "--desc", "Both.")
+        assert out == (
+            "error: --desc describes one entry: give one ID, or `rk set ID --desc` "
+            "for each\n"
+        ), out
+        assert lrun_raw(repo, "staged", "T-1", "--note", "s", "--desc", "One.")[0] == 0
+        assert lrun_raw(repo, "staged", "T-2", "--note", "s", "--desc", "Two.")[0] == 0
+        # every entry has one: a --desc over several ids is only a (kept) no-op
+        assert lrun_raw(repo, "land", "--note", "m", "--desc", "Kept.")[0] == 0
 
 
 def test_no_branch_or_no_git_no_files_no_error() -> None:  # D2
@@ -6023,8 +6071,10 @@ def test_staged_command() -> None:
         (repo / "notes.md").write_text("x")
         out: str = refused(repo, "staged", "DB-1")
         assert out == "error: staged needs --note\n", out
+        for i in ("T-1", "DB-1"):  # one --desc cannot go to two entries
+            assert lrun(repo, "set", i, "--desc", "d")[0] == 0
         n: int = len(jl(repo))
-        code, out = lrun(
+        code, out = lrun_raw(
             repo, "staged", "T-1", "DB-1", "--note", "on w1 at abc1234",
             "--ref", "notes.md",
         )  # fmt: skip
@@ -6041,7 +6091,7 @@ def test_staged_command() -> None:
             assert st[i].note.endswith("on w1 at abc1234") and "notes.md" in st[i].refs
         # not again, not a stage, not a decision, not done; the whole call refused
         assert lrun(repo, "add", "decision", "use x", "--owner", "user")[0] == 0
-        assert lrun(repo, "add", "debt", "other")[0] == 0  # DB-2, open
+        assert lrun(repo, "add", "debt", "other", "--desc", "o")[0] == 0  # DB-2, open
         for argv, want in (
             (("DB-2", "DB-1"), "cannot stage DB-1: it is staged"),
             (("S-1",), "S-1 is a stage: a stage closes with stage-close"),
