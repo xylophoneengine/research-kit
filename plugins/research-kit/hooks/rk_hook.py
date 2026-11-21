@@ -88,6 +88,7 @@ NET: frozenset[str] = DELETERS | {"git", "find"}  # see _net
 DEPTH: int = 8  # bash -c / eval / heredoc levels judged again
 NEST: int = 40  # $( ) / quote levels inside one pass (Python's stack)
 MAX_CMD: int = 100_000  # longer: not parsed (shlex is quadratic in one long word)
+WORK: int = 4 * MAX_CMD  # characters scanned over all levels of one command
 BIG_DEL: str = r"(^|[^\w.-])(rm|rmdir|unlink|clean|remove|prune|-delete|rmtree)\b"
 # PowerShell (case-insensitive): Remove-Item and its aliases at a command position
 # (also behind & or .), cmd /c del|rd, and .NET Delete() calls
@@ -237,13 +238,21 @@ class _Lexer:
     backtick / <( ) body; `docs`: heredoc bodies, numbered where their operator stood
     (DOC<n>). Quoted ; & | ( ) < > are hidden (HIDE): a word of them is no operator."""
 
-    def __init__(self, text: str, ps: bool, skels: list[str] | None = None,
-                 docs: list[str] | None = None) -> None:
+    def __init__(self, text: str, ps: bool, work: list[int],
+                 skels: list[str] | None = None, docs: list[str] | None = None) -> None:
         self.s: str = text
         self.ps: bool = ps
+        self.work: list[int] = work  # characters scanned so far, shared per command
         self.esc: str = "`" if ps else "\\"
         self.skels: list[str] = [] if skels is None else skels
         self.docs: list[str] = [] if docs is None else docs
+
+    def spend(self, n: int) -> None:
+        """Count n scanned characters; over WORK the command is not judged (crit1 B1:
+        a hook past its timeout lets the command run)."""
+        self.work[0] += n
+        if self.work[0] > WORK:
+            raise _TooDeep(f"over {WORK} characters to scan")
 
     def run(self) -> tuple[str, list[str]]:
         return self._scan(0, False, 0)[0], self.skels
@@ -350,12 +359,15 @@ class _Lexer:
         """$( / <( / >( / @( at i: its body is kept; the index after its )."""
         if self.s.startswith("$((", i):  # arithmetic, if its parens close with ))
             depth: int = 2
-            for j in range(i + 3, len(self.s)):
+            j: int = i + 3
+            while j < len(self.s) and depth > 1:
                 depth += 1 if self.s[j] == "(" else -1 if self.s[j] == ")" else 0
-                if depth == 1:
-                    if self.s[j + 1:j + 2] == ")":  # ponytail: $( ) inside not judged
-                        return j + 2
-                    break  # bash reads $( (...) ...) then
+                j += 1
+            self.spend(j - i)  # crit1 B1b: each probe may scan far ahead
+            if depth == 1 and self.s[j:j + 1] == ")":  # $( ) / backticks inside run
+                self._dq(i + 3, False, nest + 1, j - 1)
+                return j + 1
+            # else bash reads $( (...) ...): a command
         skel, i = self._scan(i + 2, True, nest + 1)
         self._keep(skel)
         return i
@@ -410,7 +422,10 @@ class _Lexer:
                 i += 1
         if i >= len(s):
             raise _Unreadable("no closing backtick")
-        inner: _Lexer = _Lexer("".join(buf), self.ps, self.skels, self.docs)
+        self.spend(len(buf))
+        inner: _Lexer = _Lexer(
+            "".join(buf), self.ps, self.work, self.skels, self.docs
+        )
         self._keep(inner._scan(0, False, nest + 1)[0])
         return i + 1
 
@@ -676,6 +691,9 @@ class _Judge:
         self.win: bool = win
         self.deny: bool = False
         self.asks: list[str] = []
+        self.unread: str = ""  # why a part could not be read (ask), when no deny
+        self.work: list[int] = [0]
+        self.seen: set[tuple[str, bool, bool]] = set()  # judged once (crit1 B1)
 
     def line(self, text: str, depth: int, ps: bool = False, live: bool = False) -> None:
         """Judge `text` as a command line. A heredoc body is a command when `live`
@@ -686,8 +704,14 @@ class _Judge:
         if depth > DEPTH:
             raise _TooDeep("nested too deep")
         win: bool = self.win or ps
-        lx: _Lexer = _Lexer(text, ps)
+        if (text, ps, live) in self.seen:
+            return
+        self.seen.add((text, ps, live))
+        lx: _Lexer = _Lexer(text, ps, self.work)
+        lx.spend(len(text))
         top, subs = lx.run()
+        if win and any(_ps_del(s) for s in [top, *subs]):
+            self.deny = True
         pipes: list[tuple[bool, list[_Cmd]]] = [
             (insub, p) for insub, skel in [(False, top), *((True, s) for s in subs)]
             for p in _pipelines(_words(skel), lx.docs)
@@ -729,8 +753,10 @@ class _Judge:
                            depth, any(py[f] for f in fed))
 
     def _code(self, text: str, depth: int, py: bool) -> None:
-        """`text` is run by a shell or (py) by Python. A line that does not read as
-        shell is skipped (bash stops there with a syntax error; Python need not)."""
+        """`text` is run by a shell or (py) by Python. Unreadable as a whole, it is
+        judged line by line (a delete on a readable line still denies); a line that
+        does not read makes the command ask (crit1 B2: bash may run a delete whose
+        quote spans lines before it hits the syntax error). Python need not read."""
         if PYDEL.search(text):
             self.deny = True
             return
@@ -744,8 +770,8 @@ class _Judge:
                     self.line(ln, depth + 1, live=True)
                 except _TooDeep:
                     raise
-                except _Unreadable:
-                    pass
+                except _Unreadable as e:
+                    self.unread = self.unread or str(e)
 
     def _simple(self, argv: list[str], depth: int, win: bool) -> None:
         if not argv:
@@ -804,8 +830,9 @@ class _Judge:
                 self.deny = True
             else:
                 self.asks.append(
-                    f"removes worktree {_operands(more[1:])} (git refuses if it has "
-                    "uncommitted changes); keeps its branch and all files outside it"
+                    f"removes worktree {_operands(more[1:])} and the ignored files in "
+                    "it (git refuses if it has changed or untracked files); keeps "
+                    "files outside it"
                 )
         elif sub == "branch" and any(_flag(w, "dD", "--delete") for w in more):
             if any(_flag(w, "Df", "--force") for w in more):
@@ -872,18 +899,22 @@ def _waste_read_only(cmd: str) -> bool:
     )
 
 
+def _ps_del(skel: str) -> bool:
+    """The PowerShell regexes, on a lexed skeleton: quoted separators are hidden there,
+    so `git commit -m "fix; rm x"` is text (crit1 m1)."""
+    return (
+        any(_hit(p, skel) for p in PS_DEL)
+        or any(_hit(a, skel) and _hit(b, skel) for a, b in PS_PAIRS)
+        or (_hit(PS_WRAP, skel) and _hit(PS_WORD, skel))
+    )
+
+
 def verdict(cmd: str, powershell: bool = False) -> tuple[str, str]:
     """("deny", "") for a delete; ("ask", one-line reason) for a worktree or branch
-    removal git guards (A2) or a command the guard cannot read; else ("", ""). The
-    PowerShell rules and the py launcher apply to the PowerShell tool and on Windows
-    only."""
+    removal git guards (A2); ("unread", reason) for a command the guard cannot read;
+    else ("", ""). The PowerShell rules and the py launcher apply to the PowerShell
+    tool and on Windows only."""
     win: bool = powershell or WINDOWS
-    if win and (  # PowerShell keeps its regexes on the raw text beside the words
-        any(_hit(p, cmd) for p in PS_DEL)
-        or any(_hit(a, cmd) and _hit(b, cmd) for a, b in PS_PAIRS)
-        or (_hit(PS_WRAP, cmd) and _hit(PS_WORD, cmd))
-    ):
-        return "deny", ""
     judge: _Judge = _Judge(win)
     why: str = ""
     try:
@@ -895,14 +926,12 @@ def verdict(cmd: str, powershell: bool = False) -> tuple[str, str]:
         why = str(e)
     except Exception as e:  # a crashed hook gives no decision: the command would run
         why = f"guard error {type(e).__name__}"
+    why = why or judge.unread
     if judge.deny:
         return "deny", ""
     if why:
-        return "ask", (
-            f"The research-kit delete guard cannot read this command ({why}); approve "
-            "it only if it deletes nothing."
-        )
-    return ("ask", "; ".join(judge.asks)) if judge.asks else ("", "")
+        return "unread", f"The research-kit delete guard cannot read this ({why})"
+    return ("ask", "; ".join(judge.asks) + ".") if judge.asks else ("", "")
 
 
 def deletes(cmd: str, powershell: bool = False) -> bool:
@@ -919,7 +948,16 @@ def guard_delete() -> int:
     powershell: bool = _field(data, "tool_name") == "PowerShell"
     agent: bool = bool(_field(data, "agent_id"))
     decision, why = verdict(cmd, powershell)
-    if decision == "ask" and agent:  # a teammate's prompt may never reach the user
+    # a teammate's prompt may never reach the user: what would ask is denied
+    if decision == "unread" and agent:
+        return _deny(
+            f"{why}. A teammate/subagent gets no prompt, so it is denied. Rewrite it "
+            "so it parses (close the quote; write file content with the Write tool), or "
+            "hand it to the lead as a plain line."
+        )
+    if decision == "unread":
+        return _deny(f"{why}; approve it only if it deletes nothing.", "ask")
+    if decision == "ask" and agent:
         return _deny(f"{why} A teammate/subagent gets no prompt: denied. {TO_WASTE}")
     if decision == "ask":
         return _deny(why, "ask")
@@ -928,8 +966,9 @@ def guard_delete() -> int:
             f"{TO_WASTE} Lead: run the research-kit waste helper (bash {_plugin()}"
             '/skills/waste/waste.sh <who> "<reason>" <path>); it asks the user. '
             "Temp/scratchpad files: leave them. If the delete word is only text (a "
-            "report, a doc, a commit message), write that file with the Write tool "
-            "instead of a heredoc. Never rephrase the delete to get around this."
+            "report, a doc, a commit message) and the same command also runs "
+            "something, split it, or write that file with the Write tool instead of "
+            "a heredoc. Never rephrase the delete to get around this."
         )
     # Subagents never run the waste helper: the lead does, so its prompt reaches the
     # user. (Naming it in a plain line of read commands is not running it; that
