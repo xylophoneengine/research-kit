@@ -221,7 +221,8 @@ done
 for c in $'iex @\'\nRemove-Item x\n\'@' $'Invoke-Expression @"\nRemove-Item x\n"@' $'$c = @\'\nRemove-Item x\n\'@\niex $c'; do
   tp deny "$c"
 done
-tp none $'git commit -m @\'\nfix: drop the rm wrapper; it\'s done\n\'@'
+tp none $'git commit -m @\'\nfix: drop the rm wrapper; it\'s done\n\'@'; tp none 'Get-ChildItem *.json | pwsh -File x.ps1'
+tp none 'Write-Output "it'"'"'s done" | pwsh -File x.ps1'; tp deny $'& ([scriptblock]::Create(@\'\nRemove-Item x\n\'@))'
 reason="$(jq -n '{tool_input:{command:"waste.sh a b c"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"Lead:"*|"") echo "FAIL subagent reason text: $reason"; fail=1;; esac
 # crit1 m1: the waste.sh read-only exception reads bash quoting; PowerShell closes "a\" there
@@ -263,16 +264,19 @@ t none $'git -c user.name="it\'s me" commit -m x'; t none "git -c user.name='a; 
 t deny "git -c difftool.x.cmd='rm -rf y' difftool -y --tool x HEAD"; t deny "git -c remote.origin.uploadpack='rm -rf y;' fetch origin"
 t deny "git -c core.fsmonitor='rm -rf y' status"; t none 'git -c core.fsmonitor=true status'  # crit1 n2
 t deny 'setsid rm x'; t deny 'flock /tmp/l rm x'; t deny 'caffeinate rm x'; t deny 'script -q /dev/null rm x'
-t deny 'parallel rm ::: a b'; t ask '{rm,-rf,x}'; t ask '/bin/r[m] -rf x'; t none '[ -f x ] && echo y'
+t deny 'parallel rm ::: a b'; t none '[ -f x ] && echo y'
 t none 'timeout 60 grep -rn rm .'; t none 'xargs grep -l rm < files'; t none 'sudo grep -r rm /etc/x'
 t none 'nohup python3 app.py --mode rm'
-# crit1 N1: a pattern in what Python reads is no command word (a pipe into a shell still asks)
+# crit1 N1: a pattern as the command word no longer asks (it misfired on globs fed to python,
+# case patterns, heredoc bodies); {rm,-rf,x} and /bin/r[m] pass, as on dev (a ceiling)
 for c in 'cat *.json | python3 -m json.tool' 'ls *.csv | python3 parse.py' "find . -name '*.md' | python3 count.py" \
   "git diff -- '*.py' | python3 x.py" "jq '.[]' f.json | python3 x.py" "curl -s 'https://x.org/a?b=[1]' | python3 -c 'import sys'" \
-  'grep -l foo src/*.py | xargs -n1 python3 lint.py' $'python3 - <<\'EOF\'\n[print(x) for x in range(3)]\nEOF'; do
+  'grep -l foo src/*.py | xargs -n1 python3 lint.py' $'python3 - <<\'EOF\'\n[print(x) for x in range(3)]\nEOF' \
+  $'cat <<\'EOF\' | python3\nd["k"] = 1\nEOF' $'cat > x.py <<\'EOF\'\nimport sys\nprint(sys.argv[1])\nEOF\npython3 x.py' \
+  'case $x in a) echo 1;; *) echo 2;; esac'; do
   t none "$c"; ta none "$c"
 done
-t ask "echo '{rm,-rf,x}' | sh"; t deny 'echo rm f | python3'
+t deny 'echo rm f | python3'
 # a judged body that does not read is judged line by line: a readable delete line denies, an
 # unreadable line asks (crit1 B2: bash runs line 1 here before its syntax error)
 t ask $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test'; t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'

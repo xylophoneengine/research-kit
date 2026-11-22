@@ -705,8 +705,7 @@ class _Judge:
         self.asks: list[str] = []
         self.unread: str = ""  # why a part could not be read (ask), when no deny
         self.work: list[int] = [0]
-        self.seen: set[tuple[str, bool, bool, bool]] = set()  # judged once (crit1 B1)
-        self.glob: bool = True  # a pattern as the command word asks (off for Python)
+        self.seen: set[tuple[str, bool, bool]] = set()  # judged once (crit1 B1)
 
     def line(self, text: str, depth: int, ps: bool = False, live: bool = False) -> None:
         """Judge `text` as a command line. A heredoc body is a command when `live`
@@ -717,9 +716,9 @@ class _Judge:
         if depth > DEPTH:
             raise _TooDeep("nested too deep")
         win: bool = self.win or ps
-        if (text, ps, live, self.glob) in self.seen:
+        if (text, ps, live) in self.seen:
             return
-        self.seen.add((text, ps, live, self.glob))
+        self.seen.add((text, ps, live))
         lx: _Lexer = _Lexer(text, ps, self.work)
         lx.spend(len(text))
         top, subs = lx.run()
@@ -772,13 +771,10 @@ class _Judge:
         """`text` is run by a shell or (py) by Python. Unreadable as a whole, it is
         judged line by line (a delete on a readable line still denies); a line that
         does not read makes the command ask (crit1 B2: bash may run a delete whose
-        quote spans lines before it hits the syntax error). Python need not read, and
-        a pattern there is no command word (crit1 N1: `cat *.json | python3 x.py`)."""
+        quote spans lines before it hits the syntax error). Python need not read."""
         if PYDEL.search(text):
             self.deny = True
             return
-        glob: bool = self.glob
-        self.glob = not py
         try:
             self.line(text, depth + 1, live=True)
         except _TooDeep:
@@ -791,8 +787,6 @@ class _Judge:
                     raise
                 except _Unreadable as e:
                     self.unread = self.unread or str(e)
-        finally:
-            self.glob = glob
 
     def _simple(self, argv: list[str], depth: int, win: bool) -> None:
         if not argv:
@@ -800,10 +794,9 @@ class _Judge:
         names: list[str] = [_name(w, win) for w in argv]
         args: list[str] = argv[1:]
         i: int
-        if self.glob and any(ch in argv[0] for ch in "*?[{") and names[0] not in (
-            "[", "[["
-        ):
-            self.unread = self.unread or "a pattern as the command word"  # {rm,x}
+        # ponytail: a pattern as the command word ({rm,-rf,x}, /bin/r[m]) is not
+        # expanded; asking for it misfired on globs in text fed to python, case
+        # patterns and heredoc bodies (crit1 N1). Expand braces/globs to catch it.
         if names[0] in DELETERS or (win and names[0] in PS_DELETERS):
             self.deny = True
         elif names[0] == "find":
