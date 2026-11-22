@@ -996,8 +996,7 @@ def guard_delete() -> int:
     if decision == "unread" and agent:
         return _deny(
             f"{why}. A teammate/subagent gets no prompt, so it is denied. Rewrite it "
-            "so it parses (close the quote; write file content with the Write tool), "
-            "or hand it to the lead as a plain line."
+            "so the guard can read it, or hand it to the lead as a plain line."
         )
     if decision == "unread":
         return _deny(f"{why}; approve it only if it deletes nothing.", "ask")
