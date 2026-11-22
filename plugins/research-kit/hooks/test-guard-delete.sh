@@ -259,6 +259,13 @@ t deny 'setsid rm x'; t deny 'flock /tmp/l rm x'; t deny 'caffeinate rm x'; t de
 t deny 'parallel rm ::: a b'; t ask '{rm,-rf,x}'; t ask '/bin/r[m] -rf x'; t none '[ -f x ] && echo y'
 t none 'timeout 60 grep -rn rm .'; t none 'xargs grep -l rm < files'; t none 'sudo grep -r rm /etc/x'
 t none 'nohup python3 app.py --mode rm'
+# crit1 N1: a pattern in what Python reads is no command word (a pipe into a shell still asks)
+for c in 'cat *.json | python3 -m json.tool' 'ls *.csv | python3 parse.py' "find . -name '*.md' | python3 count.py" \
+  "git diff -- '*.py' | python3 x.py" "jq '.[]' f.json | python3 x.py" "curl -s 'https://x.org/a?b=[1]' | python3 -c 'import sys'" \
+  'grep -l foo src/*.py | xargs -n1 python3 lint.py' $'python3 - <<\'EOF\'\n[print(x) for x in range(3)]\nEOF'; do
+  t none "$c"; ta none "$c"
+done
+t ask "echo '{rm,-rf,x}' | sh"; t deny 'echo rm f | python3'
 # a judged body that does not read is judged line by line: a readable delete line denies, an
 # unreadable line asks (crit1 B2: bash runs line 1 here before its syntax error)
 t ask $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test'; t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'
