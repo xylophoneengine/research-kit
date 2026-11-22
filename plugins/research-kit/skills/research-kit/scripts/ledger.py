@@ -1943,6 +1943,8 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
             g for g, v in (("--desc", desc), ("--commit", getattr(a, "commit", [])))
             if v and cmd == "close"
         ])  # fmt: skip
+        if len(ids) > 1 and cmd != "reopen":  # a bad --link: one line, not per id
+            _links(state, a.link)
         reopened: list[Entry] = []  # stages this call reopens: one per kind
         return _all_or_none(ids, lambda i: one(state, state[i], reopened))
 
@@ -2241,6 +2243,10 @@ def _cmd_set(a: argparse.Namespace) -> int:
                 ("--before", a.before), ("--after", a.after), ("--desc", a.desc),
             ) if v is not None
         ] + (["--ref-drop"] if a.ref_drop else []))  # fmt: skip
+        if len(ids) > 1:  # a bad shared value: one line, not one per id
+            _links(state, a.link)
+            if a.stage is not None:
+                resolve(state, a.stage, stage=True)
         return [ev for evs in _all_or_none(ids, lambda i: one(state, state[i]))
                 for ev in evs]
 

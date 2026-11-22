@@ -6254,7 +6254,11 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
             "reopened T-1: again (stage S-1)\nreopened DB-1: again (stage S-1)\n"
         ), out
         assert len(jl(repo)) == n + 4
+        # a bad shared value is one line, not one per id
+        out = raw_refused(repo, "close", "T-1", "DB-1", "--note", "n", "--link", "X-9")
+        assert out == "error: --link X-9: no such entry X-9\n", out
         # shelve / drop: one shared --desc fills a missing one, an entry's own stays
+        n = len(jl(repo))
         code, out, err = raw_err(
             repo, "shelve", "DB-3", "DB-1", "--note", "later", "--desc", "Shared."
         )
@@ -6264,10 +6268,14 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
         assert err == "note: DB-1 keeps its desc; rk set DB-1 --desc replaces it\n"
         st: Any = L.load(repo)
         assert (st["DB-3"].desc, st["DB-1"].desc) == ("Shared.", "own DB-1")
+        assert len(jl(repo)) == n + 2
         code, out, err = raw_err(  # the same text again: no note
             repo, "drop", "DB-3", "DB-4", "--note", "gone", "--desc", "Shared."
         )
-        assert code == 0 and err == "" and out.count("dropped DB-") == 2, (out, err)
+        assert code == 0 and err == "" and out == (
+            "dropped DB-3: gone (stage S-1)\ndropped DB-4: gone (stage S-1)\n"
+        ), (out, err)
+        assert len(jl(repo)) == n + 4
         st = L.load(repo)
         assert [st[i].status for i in ("DB-3", "DB-4")] == ["dropped"] * 2
         assert st["DB-4"].desc == "Shared."
@@ -6337,6 +6345,12 @@ def test_multi_id_set() -> None:
         assert len(jl(repo)) == n + 2
         out = raw_refused(repo, "set", "T-1", "T-99", "D-99", "--note", "n")
         assert out == "error: no such entry T-99\nerror: no such entry D-99\n", out
+        for argv, want in (  # a bad shared value is one line, not one per id
+            (("--stage", "S-99"), "no stage 'S-99'"),
+            (("--link", "X-9"), "--link X-9: no such entry X-9"),
+        ):
+            out = raw_refused(repo, "set", "T-1", "D-1", *argv)
+            assert out == f"error: {want}\n", out
         # --stage backfill: debts go into a closed stage, an open task cannot
         lrun(repo, "close", "T-1", "--note", "ok")
         assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
