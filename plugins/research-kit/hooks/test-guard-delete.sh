@@ -314,6 +314,7 @@ fill="$(printf 'a %.0s' $(seq 10000))"; p="rm -rf x; echo $fill"
 for d in 1 2 3 4 5 6 7 8; do p="env foo find . -exec sh -c '$(printf '%s' "$p" | sed "s/'/'\\\\''/g")' \\;"; done
 quick deny "$p"
 quick ask "$(printf "\$(('((')) %.0s" $(seq 9000))"; t deny ': $(( $(rm -rf x) ))'; t none ': $(( 1 + 2 ))'
+quick deny $'rm -rf x\n'"$(printf "\$(('((')) %.0s" $(seq 9000))"  # crit1 n1: over the budget, a delete word denies
 quick deny "iex @'"$'\n'"$(printf 'Get-Date\n%.0s' $(seq 11000))"$'\nRemove-Item x\n\'@' tp  # crit1 N2
 [ "$fail" = 0 ] && echo "guard tests ok"
 exit "$fail"

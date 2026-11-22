@@ -965,6 +965,8 @@ def verdict(cmd: str, powershell: bool = False) -> tuple[str, str]:
         judge.line(cmd, 0, powershell)
     except _Unreadable as e:
         why = str(e)
+        if judge.work[0] > WORK:  # as over MAX_CMD (D-140; crit1 n1)
+            judge.deny = judge.deny or bool(re.search(BIG_DEL, cmd, re.A))
     except Exception as e:  # a crashed hook gives no decision: the command would run
         why = f"guard error {type(e).__name__}"
     why = why or judge.unread
