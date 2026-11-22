@@ -491,7 +491,7 @@ def test_help_usage_lists_ledger_commands() -> None:
     for cmd in cmds:
         assert re.search(rf"[{{,]{cmd}[,}}]", usage), usage
         assert re.search(rf"[{{,]{cmd}[,}}]", positional), positional
-    assert "rk.py shelve ID --note TEXT" in r.stdout, r.stdout  # the reference
+    assert "rk.py shelve ID [ID ...] --note TEXT" in r.stdout, r.stdout  # reference
 
 
 def test_help_usage_lists_staged_and_land() -> None:  # spec-staged-status, D-50/51
@@ -501,7 +501,11 @@ def test_help_usage_lists_staged_and_land() -> None:  # spec-staged-status, D-50
     usage: str = r.stdout.split("\n\n", 1)[0]
     for cmd in ("staged", "land"):
         assert re.search(rf"[{{,]{cmd}[,}}]", usage), usage
-    assert "rk.py staged ID [ID ...] --note TEXT [--ref PATH]..." in r.stdout
+    assert "rk.py staged ID [ID ...] --note TEXT --desc TEXT [--ref PATH]..." in (
+        r.stdout
+    )  # DB-89: --desc
+    for flag in ("--desc", "--branch", "--commit", "--file"):
+        assert flag in r.stdout, flag
     assert "rk.py land --note TEXT [--ref PATH]... [--stage S] [ID ...]" in r.stdout
 
 
@@ -748,10 +752,13 @@ def test_ledger_end_to_end() -> None:
             "brief-check", "--who", "hook",
             stdin="You are sr1\nDELIVERABLE: d\nTASK: T-1\n",
         )  # fmt: skip
-        tool("close", "T-1", "--note", "done", "--ref", "AGENTS.md")  # must exist
         tool("add", "decision", "metric dE76", "--owner", "user")
         tool("supersede", "D-1", "metric dE00", "--owner", "user")
         assert not marker.exists(), "the tool called git"
+        # a close with a --ref file reads git (uncommitted-ref warning, DB-78)
+        tool("close", "T-1", "--note", "done", "--ref", "AGENTS.md",
+             "--desc", "Done.")  # the ref must exist; DB-89: an ending needs --desc
+        assert marker.exists(), "close with --ref did not check git status"
         status: str = (repo / "pm" / "STATUS.md").read_text()
         recent: str = status.split("## Recent decisions", 1)[1].split("\n## ", 1)[0]
         assert "D-2" in recent and "D-1" not in status and "T-1" not in status, status
@@ -1845,6 +1852,76 @@ def test_windows_start_without_fcntl() -> None:
             f"{c} -> 0" for c in ("init", "add", "list", "doctor", "ui")
         ], (r.stdout, r.stderr)
         assert b"\r" not in (repo / "pm" / "ledger.jsonl").read_bytes()
+
+
+HOOKS: Path = RK_PY.parents[3] / "hooks"
+
+
+def _hook_module() -> ModuleType:
+    """hooks/rk_hook.py, loaded by path (D-131: the hooks' one implementation)."""
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+        "rk_hook", HOOKS / "rk_hook.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod: ModuleType = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_hook_windows_bash_rules() -> None:
+    """Simulated Windows (the hook's Python runs natively there): a Bash command with
+    py -3, cmd /c del or Remove-Item is denied; on macOS/Linux the same text is judged
+    as by the bash version (not denied)."""
+    h: ModuleType = _hook_module()
+    cases: list[str] = [
+        'py -3 -c "import shutil; shutil.rmtree(1)"', "cmd //c del x",
+        'pwsh -c "Remove-Item x"', "Remove-Item x",
+        # crit1 N2: a heredoc into powershell / cmd is code they run
+        "powershell -Command - <<'EOF'\nRemove-Item x\nEOF",
+        "cmd <<'EOF'\ndel /q x\nEOF",
+    ]
+    for windows in (True, False):
+        h.WINDOWS = windows
+        got: list[bool] = [h.deletes(c) for c in cases]
+        assert got == [windows] * len(cases), (windows, got)
+    assert h.deletes("rm -rf x") and not h.deletes("ls -la")
+    assert h.guarded_file("C:\\proj\\pat\\r\\PM\\Ledger.JSONL") == "ledger"
+    assert h.guarded_file("C:/r\\pm\\stages\\03b/LEDGER.md") == "record"
+    assert h.guarded_file("C:\\r\\pm\\README.md") is None
+
+
+def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
+    """A Windows pipe defaults to cp1252: session start with a ledger title holding an
+    arrow must not crash the hook, and Claude Code gets UTF-8."""
+    h: ModuleType = _hook_module()
+    saved: TextIO = sys.stdout
+    old: dict[str, str | None] = {
+        k: os.environ.get(k) for k in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT")
+    }
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = Path(d)
+        (repo / "pm").mkdir()
+        (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
+        assert rk.ledger.main(["add", "task", "a → b", "--note", "n",
+                               "--repo", str(repo)]) == 0
+        out: io.BytesIO = io.BytesIO()
+        pipe: io.TextIOWrapper = io.TextIOWrapper(out, encoding="cp1252")
+        got: bytes = b""
+        os.environ["CLAUDE_PROJECT_DIR"] = str(repo)
+        os.environ["CLAUDE_PLUGIN_ROOT"] = str(HOOKS.parent)
+        try:
+            sys.stdout = pipe
+            assert h.main(["handoff", "start"]) == 0
+            pipe.flush()
+            got = out.getvalue()
+        finally:
+            sys.stdout = saved
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        assert "a → b".encode("utf-8") in got, got[-300:]
 
 
 def _ledger_tests() -> list[tuple[str, Callable[[], None]]]:

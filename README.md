@@ -63,11 +63,14 @@ Code's docs promise only the prefixed name.
 
 From a local clone instead: `/plugin marketplace add /path/to/research-kit`.
 
-Then restart Claude Code (or `/reload-plugins`). Requirements: `bash`, `jq`,
-`python3` (stdlib only), `git`.
+Then restart Claude Code (or `/reload-plugins`). Requirements: `bash`,
+Python 3.9+ (stdlib only; `python3`, `python` or `py -3`), `git`.
 
-Windows: `rk` (ledger, doctor, viewer) runs there; verified in simulation, not
-yet on a Windows machine. A repo inside a cloud-synced folder (OneDrive, Dropbox and the like)
+Windows: `rk` (ledger, doctor, viewer) and the hooks run there; verified in
+simulation, not yet on a Windows machine. Install Git for Windows: the hooks
+need its Git Bash (an unusual install location goes in
+`CLAUDE_CODE_GIT_BASH_PATH`). Without Git Bash, Claude Code runs hooks in
+PowerShell, where they do not start. A repo inside a cloud-synced folder (OneDrive, Dropbox and the like)
 can keep `pm/STATUS.md` locked while the sync client reads it. Then `rk` still
 writes the ledger and prints `warning: ledger written, but pm/STATUS.md is
 locked ...`; `rk render` refreshes `STATUS.md` once the lock is gone.
@@ -138,6 +141,12 @@ newer in every session (plugin update per session); an older kit refuses it with
 an unknown-status error. Ledgers that use neither stay readable by 0.2.4, but
 open entries of an imported shelved stage now show as shelved and leave the
 open list.
+
+From 0.2.8: entries carry `desc`, `files`, `branch` and `commits`. A 0.2.7
+`rk` that meets such a ledger fails with "field files must be a string or
+boolean"; update every machine and restart old sessions. A newer `rk` meeting a
+line written by a still newer kit stops with "line N was written by kit X,
+newer than this rk (Y): update research-kit, then run rk-sync and rk-doctor".
 
 ## Kinds
 
@@ -328,7 +337,7 @@ A stage closed too early comes back with `rk reopen S-n --note "<why>"`
 folder); its next `stage-close` needs a new sign-off and writes the record
 again, with each open span and each reopen. Statuses of an entry: open,
 running, staged (work done on a branch, not landed: `rk staged ID --note
-"<branch, commit>"`; it stays in the open list, `rk list --status staged` shows
+"<branch, commit>" --desc "<for a human>"`; it stays in the open list, `rk list --status staged` shows
 only those), done, dropped, shelved, superseded; a stage also planned. Staged
 work lands with `rk close` (each) or `rk land` (all staged, or the named ones);
 a staged task blocks `rk stage-close` like an open one. An open entry in a
@@ -341,10 +350,14 @@ show` names the stored and the shown status.
 ```
 rk add <type> <title>       log a task, decision, deferred item, ...
 rk add stage <kind>-<topic> plan a stage (--open: open now (refused while a stage of its kind is open, 3.1); --follows, --before, --after)
-rk start|close|drop|reopen  change status (close and drop take --note)
-rk shelve                   known, not planned now: leaves the open list (needs --note)
-rk staged ID... --note T    work done, not landed (--ref R); stays open-listed, shown by rk list --status staged
-rk land [ID...] --note T    close every staged entry, or the named ones (--stage S-n limits it)
+rk start|close|drop|reopen  change status (close and drop take --note and --desc: --desc is full sentences for a human, --note the agent trace; an entry without a desc cannot be closed, dropped, shelved, staged or landed)
+rk shelve                   known, not planned now: leaves the open list (needs --note and --desc)
+rk close|drop|shelve|reopen|set ID...  several ids: one write, one receipt line each, one bad id refuses all;
+                            shared options only (--note, --ref, --link; set: --owner, --stage; drop/shelve:
+                            --desc fills entries without one)
+rk staged ID... --note T --desc T  work done, not landed (--ref R); stays open-listed, shown by rk list --status staged; records the files of branch t/<ID> against the base branch (read-only git)
+rk land [ID...] --note T [--desc T]  close every staged entry, or the named ones (--stage S-n limits it; the desc comes from staged unless given)
+rk search --file PATH       the entries that touched a file
 rk set | rk supersede       edit fields (--ref-drop PATH removes a wrong ref); replace a decision
                             --stage of every type but task and stage (e.g. debt, deferred, fetch,
                             handoff) = raised in: while open it may be put into a closed
@@ -380,13 +393,20 @@ With `--pm local` (the local-only `/rk-init` question, asked with the kinds, mod
 `/rk-viewer` (or `rk ui` in a terminal) serves a read-only web page for
 `pm/ledger.jsonl` and opens it in your browser. Tabs: list, board, stages and
 timeline; a search box (also Ctrl/Cmd-K) finds an entry by id, title or note, and
-a detail pane shows one entry with its history. The stages tab is one table:
-its first column `no.` holds the order number (the real NN, or for a planned stage
-the kit's `~NN` forecast, not computed in the viewer) and sorts the stage
-rows, lowest first, stages without a number last among them; the row
-`unstaged / backlog` is always the first row, above all stage rows; when a stage filter is set the tab still lists every stage,
-marks the filtered ones and says so in one line (the timeline shows only the
-filtered stages); the status `staged` (done, not landed) has its own amber badge,
+a detail pane shows one entry with its history. The stages tab shows one block
+per stage, and one for `unstaged / backlog`, each with its entries as cards, in
+the sort chosen in its sort menu; a block gives the stage's span of days, and a
+planned stage its place in the queue instead. When a stage filter is set the
+tab shows only the filtered stages. The timeline tab is the log of events.
+On the board a card of a staged entry carries a stage chip: the stage id
+(`S-5`, its title as tooltip; dashed border for a planned stage), none for
+backlog; cards of a planned or shelved stage are dimmed. Each card also shows the
+day it entered its column: `created` (open, planned, deferred), `started`,
+`staged` or `closed` (done, dropped, shelved, superseded) with a short date.
+Reorder the board columns by dragging a column header or with the arrow buttons
+in it; "reset order" restores the default; the order is kept in the browser
+(`localStorage`; without it the default order is used). The status `staged`
+(done, not landed) has its own amber badge,
 filter entry and board column between running and done, is in the default list
 filter with open and running, and is not counted as open. Every badge, filter,
 count and board column uses the status the kit shows for an entry (`shown`): an
@@ -395,8 +415,7 @@ detail pane says what is stored), and the planned and shelved board columns list
 each stage card followed by its entries, in the chosen sort; the planned column is
 on the board by default only when the ledger holds something planned (it then
 stays while you filter), and a column you switched yourself stays as you set it.
-In the timeline a planned stage has a hollow dot and its place in the queue, no
-dates. `all` in a filter menu means all, also for owners or stages that appear
+`all` in a filter menu means all, also for owners or stages that appear
 later. It reads the ledger fresh on every request and reloads when the tab
 regains focus; it never writes the ledger or `pm/STATUS.md`. It listens on
 127.0.0.1 only and has no login, so any user logged in on the same machine can

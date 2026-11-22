@@ -1,69 +1,92 @@
 import { useRef, useState } from "react";
 
 const KEY = "rk-ui-split";
+const KEY_V = "rk-ui-split-v"; // the stacked layout keeps its own size
 const DEFAULT = 55;
 const MIN = 25;
 const MAX = 75;
 
-function load(): number {
+function load(key: string): number {
   try {
-    const v = Number(localStorage.getItem(KEY));
+    const v = Number(localStorage.getItem(key));
     return Number.isFinite(v) && v >= MIN && v <= MAX ? v : DEFAULT;
   } catch {
     return DEFAULT; // storage blocked
   }
 }
 
-function save(v: number): void {
+function save(key: string, v: number): void {
   try {
-    localStorage.setItem(KEY, String(v));
+    localStorage.setItem(key, String(v));
   } catch {
     // storage blocked: the split just does not persist
   }
 }
 
-// Left pane | draggable handle | right pane. Pointer events, no library.
-// `right` null: no pane, no divider, left takes the full width
-export function Split({ left, right }: { left: React.ReactNode; right: React.ReactNode }) {
+// Left pane | draggable handle | right pane; with `vertical`: top pane over bottom
+// pane (`left` = top, `right` = bottom). Pointer events, no library. The orientation
+// is fixed for the life of the component (the caller keys it on `vertical`).
+// `right` null: no pane, no divider, left takes the full area
+export function Split({
+  left,
+  right,
+  vertical = false,
+}: {
+  left: React.ReactNode;
+  right: React.ReactNode;
+  vertical?: boolean;
+}) {
   const box = useRef<HTMLDivElement>(null);
-  const [pct, setPct] = useState<number>(load);
+  const key: string = vertical ? KEY_V : KEY;
+  const [pct, setPct] = useState<number>(() => load(key));
   const [drag, setDrag] = useState(false);
 
-  const move = (x: number): void => {
+  const move = (ev: React.PointerEvent): void => {
     const r = box.current?.getBoundingClientRect();
-    if (!r || r.width === 0) return;
-    setPct(Math.min(MAX, Math.max(MIN, ((x - r.left) / r.width) * 100)));
+    const size = vertical ? r?.height : r?.width;
+    if (!r || !size) return;
+    const at = vertical ? ev.clientY - r.top : ev.clientX - r.left;
+    setPct(Math.min(MAX, Math.max(MIN, (at / size) * 100)));
   };
 
   // same tree with and without `right`: the left side must not remount (it holds view state)
   const solo: boolean = right == null;
+  const first = solo ? "100%" : `${pct}%`;
   return (
-    <div ref={box} className={"flex min-h-0 flex-1 " + (drag ? "select-none" : "")}>
-      <div className="min-h-0 min-w-0 overflow-auto" style={{ width: solo ? "100%" : `${pct}%` }}>
+    <div
+      ref={box}
+      data-split={vertical ? "vertical" : "horizontal"}
+      className={"flex min-h-0 flex-1 " + (vertical ? "flex-col " : "") + (drag ? "select-none" : "")}
+    >
+      <div
+        className="min-h-0 min-w-0 overflow-auto"
+        style={vertical ? { height: first } : { width: first }}
+      >
         {left}
       </div>
       {!solo && (
       <div
         role="separator"
-        aria-orientation="vertical"
+        aria-orientation={vertical ? "horizontal" : "vertical"}
         title="drag to resize, double-click to reset"
         className={
-          "w-1.5 shrink-0 cursor-col-resize touch-none border-l transition-colors hover:bg-primary/30 " +
+          "shrink-0 touch-none transition-colors hover:bg-primary/30 " +
+          (vertical ? "h-1.5 cursor-row-resize border-t " : "w-1.5 cursor-col-resize border-l ") +
           (drag ? "bg-primary/40" : "")
         }
         onPointerDown={(ev) => {
           ev.currentTarget.setPointerCapture(ev.pointerId);
           setDrag(true);
         }}
-        onPointerMove={(ev) => drag && move(ev.clientX)}
+        onPointerMove={(ev) => drag && move(ev)}
         onPointerUp={(ev) => {
           ev.currentTarget.releasePointerCapture(ev.pointerId);
           setDrag(false);
-          save(pct);
+          save(key, pct);
         }}
         onDoubleClick={() => {
           setPct(DEFAULT);
-          save(DEFAULT);
+          save(key, DEFAULT);
         }}
       />
       )}

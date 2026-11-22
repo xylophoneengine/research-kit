@@ -1,0 +1,1286 @@
+"""research-kit hooks: the one implementation of their rules (D-131).
+
+    rk_hook.py guard-delete     PreToolUse Bash|PowerShell: deny deletes, ask for some
+    rk_hook.py ledger-guard     PreToolUse Agent|SendMessage|Edit|Write|MultiEdit
+    rk_hook.py handoff MODE     PreCompact / SessionStart: pre | post | start
+    rk_hook.py prompt           UserPromptSubmit: a compact was announced
+
+Run by the thin .sh wrappers next to this file, which find a Python 3 (find-python.sh)
+and pass its command words in RK_PY_CMD for the lines agents paste (rk() and the deny
+texts). Hook input is JSON on stdin; unparsable input means no opinion (exit 0).
+stdlib only, json instead of jq, PureWindowsPath for paths. Python 3.9 (macOS system).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import ntpath
+import os
+import re
+import shlex
+import sys
+import time
+from pathlib import Path, PureWindowsPath
+
+# The hook's Python runs on Windows: native (win32), or MSYS / Cygwin under Git Bash
+# (their sys.platform is "msys" / "cygwin" and os.name is "posix").
+WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name == "nt"
+# ponytail: the PS_* rules (PowerShell, cmd) read the text of the command, so
+# obfuscation passes: Re`move-Item, & (Get-Command Remove-Item), a base64 string through
+# Invoke-Expression, Start-Process cmd -ArgumentList '/c del x', wsl rm, pwsh /ec. The
+# same class as bash `"rm" x`: the ceiling of a text heuristic, not a bug; a PowerShell
+# AST parse (or a sandbox) would lift it, if an agent ever tries it.
+# Delete guard (A1, DB-86): the command is read the way bash reads it. _Lexer makes one
+# quote-aware pass (heredoc bodies, $( ) / backtick / <( ) bodies, $'..', ${..},
+# comments; a newline is ";"), shlex splits the rest into words and operators, and only
+# the command word of each simple command decides. Linear time: no regex runs over the
+# whole command (Python's re backtracks; a hook past its timeout lets the command run).
+SEPS: str = ";&|()<>"
+HIDE: dict[int, int] = {ord(c): 0xE000 + ord(c) for c in SEPS}  # quoted: a word char
+SHOW: dict[int, int] = {v: k for k, v in HIDE.items()}
+SUB: str = ""  # stands in a word for a $( ) / backtick / ${ } body (judged apart)
+DOC: str = ""  # DOC<n>: the redirection target of heredoc n
+OPS: re.Pattern[str] = re.compile(r"&>>?|[<>]{1,3}[&|]?|\|\||&&|\|&|;;&?|;&|[;&|()]")
+ASSIGN: re.Pattern[str] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=", re.A)
+SHELL_C: re.Pattern[str] = re.compile(r"-[A-Za-z]*c[A-Za-z]*")  # -c, -lc, -xc
+PY: re.Pattern[str] = re.compile(r"python[0-9.]*")
+PYDEL: re.Pattern[str] = re.compile(
+    r"rmtree|os\.remove|os\.unlink|os\.rmdir|\.unlink\("
+)
+DELETERS: frozenset[str] = frozenset({"rm", "rmdir", "unlink"})
+PS_DELETERS: frozenset[str] = frozenset({"remove-item", "ri", "rd", "del", "erase"})
+SHELLS: frozenset[str] = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+# a pipeline into one of these runs what the commands before it print
+RUNNERS: frozenset[str] = SHELLS | {"eval", "source", ".", "ssh", "xargs", "parallel"}
+WIN_RUNNERS: frozenset[str] = frozenset({"powershell", "pwsh", "cmd"})  # on Windows
+RESERVED: frozenset[str] = frozenset({
+    "!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done",
+    "esac", "coproc",
+})
+# words that run their arguments as a command: their options that take a value
+WRAPPERS: dict[str, frozenset[str]] = {
+    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+    "sudo": frozenset({
+        "-u", "-g", "-C", "-D", "-h", "-p", "-R", "-r", "-T", "-t", "-U", "--user",
+        "--group", "--chdir", "--host", "--prompt", "--role", "--type", "--other-user",
+        "--close-from", "--chroot", "--command-timeout",
+    }),
+    "doas": frozenset({"-u", "-C"}),
+    "xargs": frozenset({
+        "-a", "-d", "-E", "-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "--arg-file",
+        "--delimiter", "--max-args", "--max-procs", "--max-chars", "--max-lines",
+    }),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "ionice": frozenset({"-c", "-n", "-p", "--class", "--classdata"}),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+    "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
+    "exec": frozenset({"-a"}),
+    "command": frozenset(),
+    "builtin": frozenset(),
+    "nohup": frozenset(),
+    "time": frozenset(),
+    "setsid": frozenset(),
+    "caffeinate": frozenset({"-t", "-w"}),
+    "flock": frozenset({"-w", "-E", "--timeout", "--conflict-exit-code"}),
+    "script": frozenset({"-F", "-t", "-T"}),  # macOS: script [-q] file command
+    "parallel": frozenset({"-j", "--jobs", "-S", "--sshlogin", "-a", "--arg-file"}),
+}
+# a heredoc body is data when every command of the line only shows or writes text
+TEXT_ONLY: frozenset[str] = frozenset({
+    "cat", "tee", "echo", "printf", "true", ":", "cd", "mkdir", "ls", "wc", "head",
+    "tail", "grep",
+})
+GIT_TEXT: frozenset[str] = frozenset({"add", "commit", "diff", "log", "show", "status"})
+GIT_ARG: frozenset[str] = frozenset({
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
+    "--config-env", "--super-prefix",
+})
+# git -c keys whose value git runs as a shell command (endings, lower case)
+GIT_CMD_KEYS: tuple[str, ...] = (
+    "pager", "editor", "command", "program", "helper", "textconv", "clean",
+    "smudge", "process", "driver", "difffilter", "external", "cmd", "uploadpack",
+    "receivepack", "fsmonitor", "askpass", "hook",
+)
+SSH_ARG: str ="BbcDEeFIiJLlmOoPpQRSWw"  # ssh -X <value>
+FIND_EXEC: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+NET: frozenset[str] = DELETERS | {"git", "find"}  # see _net
+DEPTH: int = 8  # bash -c / eval / heredoc levels judged again
+NEST: int = 40  # $( ) / quote levels inside one pass (Python's stack)
+MAX_CMD: int = 100_000  # longer: not parsed (shlex is quadratic in one long word)
+WORK: int = 4 * MAX_CMD  # characters scanned over all levels of one command
+BIG_DEL: str = r"(^|[^\w.-])(rm|rmdir|unlink|clean|remove|prune|-delete|rmtree)\b"
+# PowerShell (case-insensitive): Remove-Item and its aliases at a command position
+# (also behind & or .), cmd /c del|rd, and .NET Delete() calls
+PS_DEL: tuple[str, ...] = (
+    r"(?i)(^|[;|&({=,]|\$\(|@\()\s*([&.]\s*)?(microsoft\.powershell\.management\\)?"
+    r"(remove-item|ri|rm|rmdir|rd|del|erase)(\s|$|[;|&()}])",
+    r"(?i)(::|\.)delete\s*\(",
+)
+# pairs (both somewhere on one line; two searches, no `.*` between them): cmd /c|/k|/r
+# (after other /x switches) with del|rd, % / ForEach-Object calling a Delete member,
+# and PowerShell with an encoded command (it cannot be read: deny it)
+PS_PAIRS: tuple[tuple[str, str], ...] = (
+    (
+        r"(?i)(^|[^\w.-])cmd(\.exe)?(\s+//?\w)*\s+//?[ckr]\b",
+        r"(?i)\b(del|erase|rd|rmdir)\b",
+    ),
+    (
+        r"(?i)(^|[;|&({]|\$\()\s*(%|foreach-object|foreach)\s",
+        r"(?i)(^|[^\w.-])delete\b",
+    ),
+    (r"(?i)(^|[^\w.-])(powershell|pwsh)(\.exe)?\s", r"(?i)\s-(e|ec|enc\w*)(\s|$)"),
+)
+# PowerShell run by another word (powershell / pwsh with -Command or a positional
+# command, iex) around a delete word
+PS_WRAP: str = (
+    r"(?i)(^|[^\w.-])(powershell(\.exe)?|pwsh(\.exe)?|iex|invoke-expression)\b"
+)
+PS_WORD: str = r"(?i)(^|[^\w.-])(remove-item|ri|rm|rmdir|rd|del|erase)(\s|$|[;|&)}'\"])"
+SEP: str = ";&|(){}"
+CAP: int = 2000  # above it the waste.sh read-only exception is not tried (deny)
+READ: str = (
+    r"(grep|egrep|fgrep|wc|head|tail|cat|ls|cd"
+    r"|git(\s+(-C\s+\S+|--no-pager))*\s+(diff|log|show))(\s.*)?"
+    r"|sed\s+-n\s+[\"']?[0-9][0-9,$p_]*[\"']?(\s+[^-\s]\S*)*\s*"
+)
+TO_WASTE: str = (
+    "Deleting is off. Subagent/teammate: put one line per item at column 0 of your "
+    "report: TO-WASTE: <path> -- <reason>; the lead moves it."
+)
+COMPACT_RE: re.Pattern[str] = re.compile(
+    r"get ready for (a |the )?compact|ready for compaction"
+    r"|prepare (for )?(a |the )?compact|i.?m stopping here",
+    re.I,
+)
+HANDOFF_RE: re.Pattern[str] = re.compile(r"handoff-[0-9]{4}-[0-9]{2}-[0-9]{2}\.md")
+PRUNE: frozenset[str] = frozenset(
+    {".git", "node_modules", ".build", ".worktrees", ".venv", "WASTE"}
+)
+
+
+# ---- shared -------------------------------------------------------------------
+
+
+def _plugin() -> str:
+    return os.environ.get("CLAUDE_PLUGIN_ROOT") or str(
+        Path(__file__).resolve().parent.parent
+    )
+
+
+def _rk() -> str:
+    return f"{_plugin()}/skills/research-kit/scripts/rk.py"
+
+
+def _py_cmd() -> str:
+    """The Python command words agents paste (find-python.sh decides them)."""
+    return os.environ.get("RK_PY_CMD") or "python3"
+
+
+def _deny(reason: str, decision: str = "deny") -> int:
+    out: dict[str, object] = {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": decision,
+        "permissionDecisionReason": reason,
+    }}
+    print(json.dumps(out))
+    return 0
+
+
+def _stdin_json() -> dict[str, object] | None:
+    try:
+        data: object = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _field(data: dict[str, object], *keys: str) -> str:
+    """data[k1][k2]... when it is a string, else "" (jq's `// empty` / `strings`)."""
+    v: object = data
+    for k in keys:
+        v = v.get(k) if isinstance(v, dict) else None
+    return v if isinstance(v, str) else ""
+
+
+def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
+         env: dict[str, str] | None = None) -> tuple[int, str]:
+    """(exit code, stdout[+stderr]) of a command; (127, message) if it cannot start."""
+    import subprocess  # here: the guard-delete path never needs it (one start per call)
+
+    try:
+        r: subprocess.CompletedProcess[bytes] = subprocess.run(
+            # "replace": a lone surrogate in the text must not crash the hook
+            args, cwd=cwd, input=stdin.encode("utf-8", "replace"), env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT if merge else subprocess.DEVNULL,
+        )
+    except OSError as e:
+        return 127, f"{args[0]}: {e.strerror}\n"
+    return r.returncode, r.stdout.decode("utf-8", "replace")
+
+
+def _rk_run(args: list[str], cwd: str, merge: bool = True) -> tuple[int, str]:
+    return _run([sys.executable, "-I", _rk(), *args], cwd, merge=merge)
+
+
+def _worktree_ledger(root: str) -> bool:
+    """A linked worktree (a .git file naming .git/worktrees/, not a submodule) whose
+    rk finds the main checkout's ledger (pm/ local-only: none of its own)."""
+    git: Path = Path(root) / ".git"
+    try:
+        text: str = git.read_text(encoding="utf-8", errors="replace")
+    except OSError:  # a .git folder, or none
+        return False
+    if not re.search(r"^gitdir: .*[/\\]worktrees[/\\]", text, re.M):
+        return False
+    return _rk_run(["list", "--limit", "1"], root)[0] == 0
+
+
+# ---- guard-delete -------------------------------------------------------------
+
+
+def _hit(pattern: str, text: str) -> bool:
+    """grep -Eq: a match on some line of `text`. re.ASCII: \\s is grep's C-locale
+    [[:space:]]; bash does not split words at U+00A0 etc."""
+    return any(re.search(pattern, ln, re.A) for ln in text.split("\n"))
+
+
+class _Unreadable(Exception):
+    """The guard cannot read the command as the shell would: ask the lead."""
+
+
+class _TooDeep(_Unreadable):
+    """Nesting over DEPTH / NEST: never skipped, even inside a body."""
+
+
+class _Lexer:
+    """One left-to-right pass over a command, quoted as bash (or PowerShell) quotes it.
+    run(): the shlex input of the top level, and `skels`, that of every $( ) /
+    backtick / <( ) body; `docs`: heredoc bodies, numbered where their operator stood
+    (DOC<n>). Quoted ; & | ( ) < > are hidden (HIDE): a word of them is no operator."""
+
+    def __init__(self, text: str, ps: bool, work: list[int],
+                 skels: list[str] | None = None, docs: list[str] | None = None) -> None:
+        self.s: str = text
+        self.ps: bool = ps
+        self.work: list[int] = work  # characters scanned so far, shared per command
+        self.esc: str = "`" if ps else "\\"
+        self.skels: list[str] = [] if skels is None else skels
+        self.docs: list[str] = [] if docs is None else docs
+
+    def spend(self, n: int) -> None:
+        """Count n scanned characters; over WORK the command is not judged (crit1 B1:
+        a hook past its timeout lets the command run)."""
+        self.work[0] += n
+        if self.work[0] > WORK:
+            raise _TooDeep(f"over {WORK} characters to scan")
+
+    def run(self) -> tuple[str, list[str]]:
+        return self._scan(0, False, 0)[0], self.skels
+
+    def _keep(self, skel: str) -> None:
+        if skel.strip():
+            self.skels.append(skel)
+
+    def _scan(self, i: int, sub: bool, nest: int) -> tuple[str, int]:
+        """Command text from i to the ) closing a $( / <( (sub), else to the end."""
+        if nest > NEST:
+            raise _TooDeep("nested too deep")
+        s: str = self.s
+        n: int = len(s)
+        out: list[str] = []
+        pend: list[tuple[str, bool, bool, int]] = []  # heredocs waiting for the newline
+        depth: int = 0
+        boundary: bool = True  # a word starts here (so a # starts a comment)
+        while i < n:
+            c: str = s[i]
+            two: str = s[i:i + 2]
+            if c == ")" and sub and depth == 0:
+                if pend:
+                    raise _Unreadable("here-document without its end line")
+                return "".join(out), i + 1
+            if c == "\n":
+                out.append(" ; ")
+                i = self._bodies(i + 1, pend, nest)
+                boundary = True
+                continue
+            if c == "#" and boundary:
+                j: int = s.find("\n", i)
+                i = n if j < 0 else j
+                continue
+            if self.ps and two == "<#":
+                j = s.find("#>", i + 2)
+                if j < 0:
+                    raise _Unreadable("no closing #>")
+                out.append(" ")
+                i = j + 2
+                continue
+            boundary = c in " \t" + SEPS
+            if c == self.esc:
+                if i + 1 >= n:
+                    raise _Unreadable("an escape at the end")
+                if s[i + 1] != "\n":  # backslash-newline joins the lines
+                    out.append("\\" + s[i + 1].translate(HIDE))
+                i += 2
+            elif self.ps and c == "\\":
+                out.append("\\\\")
+                i += 1
+            elif self.ps and two in ("@'", '@"'):  # here-string, to a line '@ / "@
+                j = s.find("\n" + s[i + 1] + "@", i + 2)
+                if j < 0:
+                    raise _Unreadable("no closing here-string")
+                body: str = (
+                    self._dq(i + 2, False, nest + 1, j)[0] if two == '@"'
+                    else s[i + 2:j]
+                )  # text, as a '...' string: the PS rules see it (crit1 N2: iex @'..'@)
+                out.append(shlex.quote(body.translate(HIDE)))
+                i = j + 3
+            elif c == "'":
+                j = s.find("'", i + 1)
+                if j < 0:
+                    raise _Unreadable("no closing quotation")
+                out.append(s[i:j + 1].translate(HIDE))
+                i = j + 1
+            elif c == '"':
+                body, i = self._dq(i + 1, True, nest + 1, n)
+                out.append('"' + body + '"')
+            elif two == "$'" and not self.ps:  # ANSI-C quoting: escapes kept literally
+                j = i + 2
+                while j < n and s[j] != "'":
+                    j += 2 if s[j] == "\\" else 1
+                if j >= n:
+                    raise _Unreadable("no closing quotation")
+                text: str = re.sub(r"\\(.)", r"\1", s[i + 2:j], flags=re.S)
+                out.append(shlex.quote(text.translate(HIDE)))
+                i = j + 1
+            elif two == "$(" or (two == "@(" if self.ps else two in ("<(", ">(")):
+                i = self._sub(i, nest)
+                out.append(SUB)
+            elif c == "`":
+                i = self._backtick(i + 1, nest)
+                out.append(SUB)
+            elif two == "${":
+                i = self._param(i + 2, nest)
+                out.append(SUB)
+            elif s.startswith("<<<", i):
+                out.append("<<<")
+                i += 3
+            elif two == "<<" and not self.ps:
+                i, slot = self._heredoc(i + 2, pend)
+                out.append(f" <{DOC}{slot} ")
+            else:
+                depth += 1 if c == "(" else -1 if c == ")" else 0
+                out.append(c)
+                i += 1
+        if sub:
+            raise _Unreadable("no closing )")
+        if pend:
+            raise _Unreadable("here-document without its end line")
+        return "".join(out), i
+
+    def _sub(self, i: int, nest: int) -> int:
+        """$( / <( / >( / @( at i: its body is kept; the index after its )."""
+        if self.s.startswith("$((", i):  # arithmetic, if its parens close with ))
+            depth: int = 2
+            j: int = i + 3
+            while j < len(self.s) and depth > 1:
+                depth += 1 if self.s[j] == "(" else -1 if self.s[j] == ")" else 0
+                j += 1
+            self.spend(j - i)  # crit1 B1b: each probe may scan far ahead
+            if depth == 1 and self.s[j:j + 1] == ")":  # $( ) / backticks inside run
+                self._dq(i + 3, False, nest + 1, j - 1)
+                return j + 1
+            # else bash reads $( (...) ...): a command
+        skel, i = self._scan(i + 2, True, nest + 1)
+        self._keep(skel)
+        return i
+
+    def _dq(self, i: int, quoted: bool, nest: int, stop: int) -> tuple[str, int]:
+        """A "..." body from i (quoted), or an expanded heredoc body up to stop: the
+        text for shlex; $( ), backtick and ${ } bodies are judged as commands."""
+        if nest > NEST:
+            raise _TooDeep("nested too deep")
+        s: str = self.s
+        out: list[str] = []
+        while i < stop:
+            c: str = s[i]
+            two: str = s[i:i + 2]
+            if quoted and c == '"':
+                return "".join(out), i + 1
+            if c == self.esc:
+                if i + 1 >= stop:
+                    raise _Unreadable("an escape at the end")
+                if s[i + 1] != "\n":
+                    out.append("\\" + s[i + 1].translate(HIDE))
+                i += 2
+            elif self.ps and c == "\\":
+                out.append("\\\\")
+                i += 1
+            elif two == "$(":
+                i = self._sub(i, nest)
+                out.append(SUB)
+            elif c == "`":
+                i = self._backtick(i + 1, nest)
+                out.append(SUB)
+            elif two == "${":
+                i = self._param(i + 2, nest)
+                out.append(SUB)
+            else:
+                out.append(c.translate(HIDE))
+                i += 1
+        if quoted:
+            raise _Unreadable("no closing quotation")
+        return "".join(out), i
+
+    def _backtick(self, i: int, nest: int) -> int:
+        """`...` from i: its body, unescaped as bash does, is lexed on its own."""
+        s: str = self.s
+        buf: list[str] = []
+        while i < len(s) and s[i] != "`":
+            if s[i] == "\\" and s[i + 1:i + 2] in ("`", "$", "\\"):
+                buf.append(s[i + 1])
+                i += 2
+            else:
+                buf.append(s[i])
+                i += 1
+        if i >= len(s):
+            raise _Unreadable("no closing backtick")
+        self.spend(len(buf))
+        inner: _Lexer = _Lexer(
+            "".join(buf), self.ps, self.work, self.skels, self.docs
+        )
+        self._keep(inner._scan(0, False, nest + 1)[0])
+        return i + 1
+
+    def _param(self, i: int, nest: int) -> int:
+        """${...} from i: only the $( ) / backtick bodies inside it run."""
+        if nest > NEST:
+            raise _TooDeep("nested too deep")
+        s: str = self.s
+        while i < len(s):
+            c: str = s[i]
+            two: str = s[i:i + 2]
+            if c == "}":
+                return i + 1
+            if c == self.esc:
+                i += 2
+            elif c == '"':
+                i = self._dq(i + 1, True, nest + 1, len(s))[1]
+            elif two == "$(":
+                i = self._sub(i, nest)
+            elif c == "`" and not self.ps:
+                i = self._backtick(i + 1, nest)
+            elif two == "${":
+                i = self._param(i + 2, nest + 1)
+            else:
+                i += 1
+        raise _Unreadable("no closing }")
+
+    def _heredoc(self, i: int, pend: list[tuple[str, bool, bool, int]]) -> tuple[
+            int, int]:
+        """<<[-]word from i (after <<): bash ends the body at the whole word, quotes
+        removed; a quoted word means no expansion in the body."""
+        s: str = self.s
+        n: int = len(s)
+        strip: bool = s.startswith("-", i)
+        i += 1 if strip else 0
+        while i < n and s[i] in " \t":
+            i += 1
+        word: list[str] = []
+        quoted: bool = False
+        while i < n and s[i] not in " \t\n" + SEPS:
+            c: str = s[i]
+            if c == "\\":
+                word.append(s[i + 1:i + 2])
+                quoted, i = True, i + 2
+            elif c in "'\"":
+                j: int = s.find(c, i + 1)
+                if j < 0:
+                    raise _Unreadable("no closing quotation")
+                word.append(s[i + 1:j])
+                quoted, i = True, j + 1
+            else:
+                word.append(c)
+                i += 1
+        if not word and not quoted:
+            raise _Unreadable("here-document without its word")
+        slot: int = len(self.docs)
+        self.docs.append("")
+        pend.append(("".join(word), strip, not quoted, slot))
+        return i, slot
+
+    def _bodies(self, i: int, pend: list[tuple[str, bool, bool, int]],
+                nest: int) -> int:
+        """Read the bodies of this line's heredocs from i; the index after them."""
+        s: str = self.s
+        n: int = len(s)
+        for word, strip, expand, slot in pend:
+            start: int = i
+            while True:
+                if i >= n:
+                    raise _Unreadable(f"here-document without its end line {word}")
+                j: int = s.find("\n", i)
+                j = n if j < 0 else j
+                if (s[i:j].lstrip("\t") if strip else s[i:j]) == word:
+                    break
+                i = j + 1
+            if expand:  # $( ) and backticks in it run
+                self._dq(start, False, nest + 1, i)
+            self.docs[slot] = s[start:i]
+            i = j + 1
+        pend.clear()
+        return min(i, n)
+
+
+def _words(skel: str) -> list[tuple[bool, str]]:
+    """shlex tokens of a skeleton as (operator?, text); quoted separators shown."""
+    lx: shlex.shlex = shlex.shlex(skel, posix=True, punctuation_chars=SEPS)
+    lx.whitespace_split = True
+    lx.whitespace = " \t\n"  # bash splits words at these only
+    lx.commenters = ""  # _Lexer cut the comments
+    try:
+        toks: list[str] = list(lx)
+    except ValueError as e:
+        raise _Unreadable(str(e).lower()) from None
+    out: list[tuple[bool, str]] = []
+    for t in toks:
+        if t and not t.strip(SEPS):
+            out.extend((True, op) for op in OPS.findall(t))
+        else:
+            out.append((False, t.translate(SHOW)))
+    return out
+
+
+class _Cmd:
+    """A simple command: its words, heredoc / here-string bodies, whether a
+    redirection writes a file, and (filled in later) its argv."""
+
+    def __init__(self) -> None:
+        self.words: list[str] = []
+        self.bodies: list[str] = []
+        self.writes: bool = False
+        self.argv: list[str] = []
+
+
+def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]]:
+    """Simple commands grouped into pipelines; redirections are left out of the words,
+    a heredoc or here-string becomes a body of its command."""
+    pipes: list[list[_Cmd]] = []
+    pipe: list[_Cmd] = []
+    cur: _Cmd = _Cmd()
+    redir: str = ""
+    for op, t in toks:
+        if not op:
+            if redir == "<<<":
+                cur.bodies.append(t)
+            elif redir and t[:1] == DOC and t[1:].isdigit() and int(t[1:]) < len(docs):
+                cur.bodies.append(docs[int(t[1:])])
+            elif ">" in redir and redir[-1] != "&" and not t.startswith("/dev/"):
+                cur.writes = True
+            elif not redir and t == "{" and (cur.words or cur.bodies):
+                pipe.append(cur)  # function f { / coproc n {: a command follows
+                cur = _Cmd()
+            elif not redir:
+                cur.words.append(t)
+            redir = ""
+        elif "<" in t or ">" in t:
+            if cur.words and cur.words[-1].isascii() and cur.words[-1].isdigit():
+                cur.words.pop()  # 2>&1: the fd number is no word
+            redir = t
+        else:
+            redir = ""
+            if cur.words or cur.bodies:
+                pipe.append(cur)
+                cur = _Cmd()
+            if t not in ("|", "|&") and pipe:
+                pipes.append(pipe)
+                pipe = []
+    if cur.words or cur.bodies:
+        pipe.append(cur)
+    if pipe:
+        pipes.append(pipe)
+    return pipes
+
+
+def _name(word: str, win: bool) -> str:
+    """The command name of a word: last path part, lower case (macOS and Windows file
+    systems ignore case), no .exe on Windows."""
+    n: str = word.rsplit("/", 1)[-1].lower()
+    if win:
+        n = n.rsplit("\\", 1)[-1]
+        n = n[:-4] if n.endswith(".exe") else n
+    return n
+
+
+def _argv(words: list[str], win: bool) -> list[str]:
+    """The words from the command word on: assignments, reserved words and wrappers
+    (env, sudo, xargs, ... with their options) skipped; [] if there is none."""
+    i: int = 0
+    while i < len(words):
+        name: str = _name(words[i], win)
+        if ASSIGN.match(words[i]) or name in RESERVED:
+            i += 1
+            continue
+        takes: frozenset[str] | None = WRAPPERS.get(name)
+        if takes is None:
+            return words[i:]
+        i += 1
+        if name == "command" and words[i:i + 1] in (["-v"], ["-V"]):
+            return []  # only looks the name up
+        while i < len(words) and words[i].startswith("-") and words[i] != "-":
+            i += 1
+            if words[i - 1] == "--":
+                break
+            i += 1 if words[i - 1] in takes else 0
+        if name in ("timeout", "flock", "script") and i < len(words):
+            i += 1  # the duration / lock file / typescript file
+    return []
+
+
+def _net(words: list[str], argv: list[str], win: bool) -> list[str]:
+    """When the command word is a wrapper (sudo, env, xargs, ...) and argv's second
+    word is rm / rmdir / unlink / git / find: argv from there, so the value of a
+    wrapper option missing from WRAPPERS (sudo --x VAL rm f) cannot hide the command.
+    Only argv[1]: a later bare rm is an argument (crit1 m4)."""
+    if len(argv) < 2 or _name(argv[1], win) not in NET:
+        return []
+    i: int = 0
+    while i < len(words) and (
+        ASSIGN.match(words[i]) or _name(words[i], win) in RESERVED
+    ):
+        i += 1
+    return argv[1:] if i < len(words) and _name(words[i], win) in WRAPPERS else []
+
+
+def _git_split(args: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
+    """((key, value) of each -c key=value, the words from the subcommand on)."""
+    vals: list[tuple[str, str]] = []
+    i: int = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] in GIT_ARG and i + 1 < len(args):
+            if args[i] == "-c":
+                key, _, val = args[i + 1].partition("=")
+                vals.append((key.lower(), val))
+            i += 1
+        i += 1
+    return vals, args[i:]
+
+
+def _text_only(argv: list[str], win: bool) -> bool:
+    if not argv:
+        return True
+    if _name(argv[0], win) == "git":
+        vals, rest = _git_split(argv[1:])
+        return not vals and rest[:1] != [] and rest[0] in GIT_TEXT
+    return _name(argv[0], win) in TEXT_ONLY
+
+
+def _is_py(name: str, win: bool) -> bool:
+    return bool(PY.fullmatch(name)) or (win and name == "py")
+
+
+def _runs_code(argv: list[str], win: bool) -> bool:
+    """argv runs code it reads: a shell, Python, eval, ssh, ... as the command, or
+    named by a command that does more than show text (docker exec -i c sh)."""
+    names: list[str] = [_name(w, win) for w in argv]
+    if names[:1] and (
+        names[0] in RUNNERS or _is_py(names[0], win)
+        or (win and names[0] in WIN_RUNNERS)  # cmd <<EOF del x (crit1 N2)
+    ):
+        return True
+    return not _text_only(argv, win) and any(
+        n in SHELLS or _is_py(n, win) for n in names[1:]
+    )
+
+
+def _flag(word: str, short: str, long: str) -> bool:
+    """`word` is option `long`, or a short-option cluster holding one of `short`."""
+    return word == long or (
+        word[:1] == "-" and word[1:2] != "-" and any(c in short for c in word[1:])
+    )
+
+
+def _operands(words: list[str]) -> str:
+    return " ".join(w for w in words if not w.startswith("-")) or "?"
+
+
+class _Judge:
+    """Walks a command: `deny` for a delete, `asks` for a worktree or branch removal
+    that git itself guards (A2). Raises _Unreadable."""
+
+    def __init__(self, win: bool) -> None:
+        self.win: bool = win
+        self.deny: bool = False
+        self.asks: list[str] = []
+        self.unread: str = ""  # why a part could not be read (ask), when no deny
+        self.work: list[int] = [0]
+        self.seen: set[tuple[str, bool, bool]] = set()  # judged once (crit1 B1)
+
+    def line(self, text: str, depth: int, ps: bool = False, live: bool = False) -> None:
+        """Judge `text` as a command line. A heredoc body is a command when `live`
+        (something outside runs it), when its command or one it is piped into runs
+        code, when it sits in a $( ) and the line runs code, or when its pipeline
+        writes a file and a command of the line does more than show text (it may run
+        that file: crit5 F1); else it is data."""
+        if depth > DEPTH:
+            raise _TooDeep("nested too deep")
+        win: bool = self.win or ps
+        if (text, ps, live) in self.seen:
+            return
+        self.seen.add((text, ps, live))
+        lx: _Lexer = _Lexer(text, ps, self.work)
+        lx.spend(len(text))
+        top, subs = lx.run()
+        if win and any(_ps_del(s) for s in [top, *subs]):
+            self.deny = True
+        pipes: list[tuple[bool, list[_Cmd]]] = [
+            (insub, p) for insub, skel in [(False, top), *((True, s) for s in subs)]
+            for p in _pipelines(_words(skel), lx.docs)
+        ]
+        for _, pipe in pipes:
+            for c in pipe:
+                c.argv = _argv(c.words, win)
+                tee: bool = bool(c.argv) and _name(c.argv[0], win) == "tee"
+                c.writes = c.writes or tee and any(
+                    not a.startswith(("-", "/dev/")) for a in c.argv[1:]
+                )
+        cmds: list[_Cmd] = [c for _, pipe in pipes for c in pipe]
+        plain: bool = all(_text_only(c.argv, win) for c in cmds)
+        runner: bool = any(_runs_code(c.argv, win) for c in cmds)
+        for insub, pipe in pipes:
+            runs: list[bool] = [_runs_code(c.argv, win) for c in pipe]
+            py: list[bool] = [_is_py(_name(c.argv[0], win), win) if c.argv else False
+                              for c in pipe]
+            # from k on: something runs code / writes a file (one pass, not per k)
+            runs_on: list[bool] = runs[:]
+            writes_on: list[bool] = [c.writes for c in pipe]
+            for k in range(len(pipe) - 2, -1, -1):
+                runs_on[k] = runs_on[k] or runs_on[k + 1]
+                writes_on[k] = writes_on[k] or writes_on[k + 1]
+            fed: list[int] = [k for k in range(1, len(pipe)) if runs[k]]
+            for k, c in enumerate(pipe):
+                self._simple(c.argv, depth, win)
+                net: list[str] = _net(c.words, c.argv, win)
+                if net != c.argv:
+                    self._simple(net, depth, win)
+                if c.bodies and (
+                    live or runs_on[k] or (insub and runner)
+                    or (not plain and writes_on[k])
+                ):
+                    for b in c.bodies:
+                        self._code(b, depth, py[k])
+            if fed:  # piped into a shell or Python: what comes before is code
+                # each word, and each command's arguments as one line (crit1 m2)
+                lines: list[str] = [
+                    ln for c in pipe[:fed[-1]] for ln in [*c.argv, " ".join(c.argv[1:])]
+                ]
+                self._code("\n".join(lines), depth, any(py[f] for f in fed))
+
+    def _code(self, text: str, depth: int, py: bool) -> None:
+        """`text` is run by a shell or (py) by Python. Unreadable as a whole, it is
+        judged line by line (a delete on a readable line still denies); a line that
+        does not read makes the command ask (crit1 B2: bash may run a delete whose
+        quote spans lines before it hits the syntax error). Python need not read."""
+        if PYDEL.search(text):
+            self.deny = True
+            return
+        try:
+            self.line(text, depth + 1, live=True)
+        except _TooDeep:
+            raise
+        except _Unreadable:
+            for ln in [] if py else text.split("\n"):
+                try:
+                    self.line(ln, depth + 1, live=True)
+                except _TooDeep:
+                    raise
+                except _Unreadable as e:
+                    self.unread = self.unread or str(e)
+
+    def _simple(self, argv: list[str], depth: int, win: bool) -> None:
+        if not argv:
+            return
+        names: list[str] = [_name(w, win) for w in argv]
+        args: list[str] = argv[1:]
+        i: int
+        # ponytail: a pattern as the command word ({rm,-rf,x}, /bin/r[m]) is not
+        # expanded; asking for it misfired on globs in text fed to python, case
+        # patterns and heredoc bodies (crit1 N1). Expand braces/globs to catch it.
+        if names[0] in DELETERS or (win and names[0] in PS_DELETERS):
+            self.deny = True
+        elif names[0] == "find":
+            self._find(args, depth, win)
+        elif names[0] == "git":
+            self._git(args, depth)
+        elif names[0] in ("eval", "watch"):  # options skipped (crit1 B3)
+            i = 0
+            while i < len(args) and args[i][:1] == "-" and names[0] == "watch":
+                i += 2 if args[i] in ("-n", "--interval") else 1
+            i += 1 if args[i:i + 1] == ["--"] else 0
+            self.line(" ".join(args[i:]), depth + 1)
+        elif names[0] == "ssh":  # ssh [options] host command...
+            i = 0
+            while i < len(args) and args[i].startswith("-"):
+                i += 2 if len(args[i]) == 2 and args[i][1] in SSH_ARG else 1
+            self.line(" ".join(args[i + 1:]), depth + 1)
+        if any(_is_py(n, win) for n in names) and any(
+            PYDEL.search(w) for w in argv
+        ):
+            self.deny = True
+        # sh / bash ... -c 'cmd' anywhere in the words (docker exec c sh -c ...)
+        k: int = next((k for k, n in enumerate(names) if n in SHELLS), len(argv))
+        c: int = next(
+            (m for m in range(k + 1, len(argv)) if SHELL_C.fullmatch(argv[m])),
+            len(argv),
+        )
+        i = c + 1  # bash takes the first word after its options (crit1 B3)
+        while i < len(argv) and argv[i][:1] in ("-", "+") and len(argv[i]) > 1:
+            i += 1
+            if argv[i - 1] == "--":
+                break
+            i += 1 if argv[i - 1] in ("-o", "+o", "-O", "+O") else 0
+        if c < len(argv) and i < len(argv):
+            self.line(argv[i], depth + 1)
+
+    def _find(self, args: list[str], depth: int, win: bool) -> None:
+        if "-delete" in args:
+            self.deny = True
+        seg: list[str] | None = None  # the command of an -exec, up to ; or +
+        for a in [*args, ";"]:
+            if seg is not None and a in (";", "+", *FIND_EXEC):
+                self._simple(_argv(seg, win), depth, win)
+                seg = None
+            if a in FIND_EXEC:
+                seg = []
+            elif seg is not None:
+                seg.append(a)
+
+    def _git(self, args: list[str], depth: int) -> None:
+        vals, rest = _git_split(args)
+        for key, v in vals:  # only aliases and command-valued keys run (blind1 F6)
+            if key.startswith("alias.") and not v.startswith("!"):
+                try:  # a git subcommand line (crit1 m2)
+                    self._git(shlex.split(v), depth + 1)
+                except ValueError as e:
+                    raise _Unreadable(str(e).lower()) from None
+            elif key.startswith(("alias.", "pager.")) or key.endswith(GIT_CMD_KEYS):
+                self.line(v.lstrip("!"), depth + 1)
+        sub: str = rest[0] if rest else ""
+        more: list[str] = rest[1:]
+        if sub in ("rm", "clean") or (sub == "worktree" and more[:1] == ["prune"]):
+            self.deny = True
+        elif sub == "worktree" and more[:1] == ["remove"]:
+            if any(_flag(w, "f", "--force") for w in more):
+                self.deny = True
+            else:
+                self.asks.append(
+                    f"removes worktree {_operands(more[1:])} and the ignored files in "
+                    "it (git refuses if it has changed or untracked files); keeps "
+                    "files outside it"
+                )
+        elif sub == "branch" and any(_flag(w, "dD", "--delete") for w in more):
+            if any(_flag(w, "Df", "--force") for w in more):
+                self.deny = True
+            else:
+                self.asks.append(
+                    f"deletes branch {_operands(more)} (git refuses if it is not "
+                    "merged); keeps the files and the commits on other branches"
+                )
+
+
+def _blank_quoted(cmd: str) -> str:
+    """`cmd` with ; & | ( ) { } inside '...' and "..." replaced by _ (bash quoting)."""
+    out: list[str] = []
+    q: str = ""
+    i: int = 0
+    while i < len(cmd):
+        c: str = cmd[i]
+        if not q:
+            if c == "\\":
+                out.append(c + cmd[i + 1:i + 2])
+                i += 1
+            else:
+                q = c if c in "\"'" else ""
+                out.append(c)
+        elif c == q:
+            q = ""
+            out.append(c)
+        elif q == '"' and c == "\\":
+            out.append("__")
+            i += 1
+        else:
+            out.append("_" if c in SEP else c)
+        i += 1
+    return "".join(out)
+
+
+def _plain_line_of(cmd: str, pattern: str) -> str | None:
+    """`cmd` with quoted separators blanked when it is one plain line of at most CAP
+    characters (no newline, heredoc, $( ), backtick, $'', ${ }) and every command in it
+    matches `pattern` in full; else None."""
+    if len(cmd) > CAP or any(t in cmd for t in ("\n", "<<", "$(", "`", "$'", "${")):
+        return None
+    s: str = _blank_quoted(cmd).replace(">&", ">_").replace("<&", "<_")
+    s = s.replace("&>", "_>")
+    parts: list[str] = [
+        m.group(0) for m in re.finditer(r"([;&|(){}]|^)[^;&|(){}]*", s) if m.group(0)
+    ]
+    if any(
+        not re.fullmatch(r"[;&|(){}]?\s*(" + pattern + r")?", p, re.A) for p in parts
+    ):
+        return None
+    return s
+
+
+def _waste_read_only(cmd: str) -> bool:
+    """P9: naming waste.sh in one plain line of read commands, with no redirection
+    other than 2>/dev/null, >/dev/null, 2>&1, >&2."""
+    s: str | None = _plain_line_of(cmd, READ)
+    if s is None or "--output" in s:
+        return False
+    return all(
+        re.fullmatch(r">(_[12]|/dev/null)", r) for r in re.findall(r">\S*", s, re.A)
+    )
+
+
+def _ps_del(skel: str) -> bool:
+    """The PowerShell regexes, on a lexed skeleton: quoted separators are hidden there,
+    so `git commit -m "fix; rm x"` is text (crit1 m1)."""
+    return (
+        any(_hit(p, skel) for p in PS_DEL)
+        or any(_hit(a, skel) and _hit(b, skel) for a, b in PS_PAIRS)
+        or (_hit(PS_WRAP, skel) and _hit(PS_WORD, skel))
+    )
+
+
+def verdict(cmd: str, powershell: bool = False) -> tuple[str, str]:
+    """("deny", "") for a delete; ("ask", one-line reason) for a worktree or branch
+    removal git guards (A2); ("unread", reason) for a command the guard cannot read;
+    else ("", ""). The PowerShell rules and the py launcher apply to the PowerShell
+    tool and on Windows only."""
+    win: bool = powershell or WINDOWS
+    judge: _Judge = _Judge(win)
+    why: str = ""
+    try:
+        if len(cmd) > MAX_CMD:  # ponytail: judged by delete words alone (errs on deny)
+            judge.deny = bool(re.search(BIG_DEL, cmd, re.A))
+            raise _Unreadable(f"over {MAX_CMD} characters")
+        judge.line(cmd, 0, powershell)
+    except _Unreadable as e:
+        why = str(e)
+        if judge.work[0] > WORK:  # as over MAX_CMD (D-140; crit1 n1)
+            judge.deny = judge.deny or bool(re.search(BIG_DEL, cmd, re.A))
+    except Exception as e:  # a crashed hook gives no decision: the command would run
+        why = f"guard error {type(e).__name__}"
+    why = why or judge.unread
+    if judge.deny:
+        return "deny", ""
+    if why:
+        return "unread", f"The research-kit delete guard cannot read this ({why})"
+    return ("ask", "; ".join(judge.asks) + ".") if judge.asks else ("", "")
+
+
+def deletes(cmd: str, powershell: bool = False) -> bool:
+    return verdict(cmd, powershell)[0] == "deny"
+
+
+def guard_delete() -> int:
+    data: dict[str, object] | None = _stdin_json()
+    if data is None:
+        return 0
+    cmd: str = _field(data, "tool_input", "command")
+    if not cmd:
+        return 0
+    powershell: bool = _field(data, "tool_name") == "PowerShell"
+    agent: bool = bool(_field(data, "agent_id"))
+    decision, why = verdict(cmd, powershell)
+    # a teammate's prompt may never reach the user: what would ask is denied
+    if decision == "unread" and agent:
+        return _deny(
+            f"{why}. A teammate/subagent gets no prompt, so it is denied. Rewrite it "
+            "so the guard can read it, or hand it to the lead as a plain line."
+        )
+    if decision == "unread":
+        return _deny(f"{why}; approve it only if it deletes nothing.", "ask")
+    if decision == "ask" and agent:
+        return _deny(f"{why} A teammate/subagent gets no prompt: denied. {TO_WASTE}")
+    if decision == "ask":
+        return _deny(why, "ask")
+    if decision == "deny":
+        return _deny(
+            f"{TO_WASTE} Lead: run the research-kit waste helper (bash {_plugin()}"
+            '/skills/waste/waste.sh <who> "<reason>" <path>); it asks the user. '
+            "Temp/scratchpad files: leave them. If the delete word is only text (a "
+            "report, a doc, a commit message) and the same command also runs "
+            "something, split it, or write that file with the Write tool instead of "
+            "a heredoc. Never rephrase the delete to get around this."
+        )
+    # Subagents never run the waste helper: the lead does, so its prompt reaches the
+    # user. (Naming it in a plain line of read commands is not running it; that
+    # reading uses bash quoting, so not for PowerShell: crit1 m1.)
+    if (
+        agent
+        and _hit(r"(^|[^A-Za-z0-9_.-])waste\.sh([^A-Za-z0-9_.-]|$)", cmd)
+        and (powershell or not _waste_read_only(cmd))
+    ):
+        return _deny(f"{TO_WASTE} Never rephrase the delete to get around this.")
+    return 0
+
+
+# ---- ledger-guard -------------------------------------------------------------
+
+
+def guarded_file(file_path: str) -> str | None:
+    """"ledger" for pm/ledger.jsonl or pm/STATUS.md, "record" for
+    pm/stages/<one folder>/LEDGER.md, else None. Any case, / or \\, doubled
+    separators, . and .. components (ntpath.normpath, PureWindowsPath reads both
+    separators), and the spellings Win32 resolves to the same file: trailing dots and
+    spaces on a part, an NTFS stream suffix (::$DATA), the 8.3 short name
+    LEDGER~1.JSO; a \\\\?\\ prefix is read as the drive it names."""
+    parts: list[str] = [
+        p.lower() for p in PureWindowsPath(ntpath.normpath(file_path)).parts
+    ]
+    if parts:
+        parts[-1] = parts[-1].split(":")[0]  # a stream suffix (the drive has no name)
+    parts = [p.rstrip(". ") or p for p in parts]
+    if parts and re.fullmatch(r"ledger~\d+\.jso", parts[-1]):  # 8.3 of ledger.jsonl
+        parts[-1] = "ledger.jsonl"
+    if parts[-2:] in (["pm", "ledger.jsonl"], ["pm", "status.md"]):
+        return "ledger"
+    if len(parts) >= 4 and parts[-4:-2] == ["pm", "stages"]:
+        return "record" if parts[-1] == "ledger.md" else None
+    return None
+
+
+def ledger_guard() -> int:
+    data: dict[str, object] | None = _stdin_json()
+    if data is None:
+        return 0
+    tool: str = _field(data, "tool_name")
+    root: str = os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd")
+    if not tool or not root:
+        return 0
+    ledger: bool = (Path(root) / "pm" / "ledger.jsonl").is_file()
+    if not ledger and not _worktree_ledger(root):
+        return 0
+    rk: str = f'{_py_cmd()} -I "{_rk()}"'
+    if tool in ("Edit", "Write", "MultiEdit"):
+        what: str | None = guarded_file(_field(data, "tool_input", "file_path"))
+        if what == "ledger":
+            return _deny(
+                "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool: "
+                f"{rk} <add|start|close|drop|shelve|reopen|set|supersede|reref|"
+                "stage-close|import> ... STATUS.md is regenerated after every write "
+                "(render rebuilds it). A broken ledger line: run doctor "
+                f"({rk} doctor), it names the line; the fix is by hand outside Claude, "
+                "so ask the user."
+            )
+        if what == "record":
+            return _deny(
+                "pm/stages/<stage>/LEDGER.md is generated and written once by "
+                f"stage-close ({rk} stage-close <S-n> ...), never by hand: an edit "
+                "would make it differ from the ledger it records. A correction is a "
+                "new ledger entry in the current stage (rk add, rk set), not a change "
+                "to this file."
+            )
+        return 0
+    if tool not in ("Agent", "SendMessage") or _field(data, "agent_id"):
+        return 0  # only the lead hands out work
+    text: str = _field(data, "tool_input", "prompt" if tool == "Agent" else "message")
+    if "DELIVERABLE:" not in text:  # cheap pre-filter; brief-check applies the rule
+        return 0
+    env: dict[str, str] = dict(os.environ)
+    if not env.get("CLAUDE_CODE_SESSION_ID") and _field(data, "session_id"):
+        env["CLAUDE_CODE_SESSION_ID"] = _field(data, "session_id")  # sid on its event
+    rc, out = _run(
+        [sys.executable, "-I", _rk(), "brief-check", "--who", "hook"], root,
+        stdin=text.rstrip("\n") + "\n", env=env,
+    )
+    if rc == 0:
+        return 0
+    out = out.rstrip("\n") or f"ledger brief check failed (rk.py brief-check exit {rc})"
+    return _deny(out[:1000])
+
+
+# ---- handoff ------------------------------------------------------------------
+
+
+def _ledger_block(root: str) -> None:
+    rk: str = _rk()
+    # The function line ends at "}" (a trailing comment would swallow a joined command).
+    print(f'rk() {{ {_py_cmd()} -I "{rk}" "$@"; }}')
+    print(
+        '# [research-kit] Ledger tool: a Bash call keeps no shell state; start each '
+        'Bash call that uses "rk" with the line above joined to the command by ";" '
+        "(rk() {...}; rk list); zsh does not word-split a $RK variable; run from the "
+        "repo root, teammates add --who <name>"
+    )
+    # doctor --start: its first 3 lines not starting with "spec: ", then every "spec: "
+    # line; only on exit 0 (an older rk.py or any failure prints nothing)
+    rc, d = _rk_run(["doctor", "--start"], root, merge=False)
+    d = d.rstrip("\n")
+    if rc == 0 and d:
+        lines: list[str] = d.split("\n")
+        print("\n".join(
+            [ln for ln in lines if not ln.startswith("spec: ")][:3]
+            + [ln for ln in lines if ln.startswith("spec: ")]
+        ))
+    print(_rk_run(["list"], root)[1], end="")  # no --repo: a worktree reads the main
+
+
+def _auto_state(root: str) -> None:
+    """pm/handoffs/compact/auto-<UTC stamp>.md at PreCompact; any failure is silent."""
+    try:
+        d: Path = Path(root) / "pm" / "handoffs" / "compact"
+        d.mkdir(parents=True, exist_ok=True)
+        now: time.struct_time = time.gmtime()
+        parts: list[str] = [
+            f"# Auto state {time.strftime('%Y-%m-%d %H:%M:%S', now)} UTC (written by "
+            "the PreCompact hook, not hand-kept)\n",
+            "## rk list\n", _rk_run(["list"], root)[1],
+            "## rk recent -n 30\n", _rk_run(["recent", "-n", "30"], root)[1],
+            "## git status --short\n", _run(["git", "-C", root, "status", "--short"],
+                                            root)[1],
+        ]
+        f: Path = d / f"auto-{time.strftime('%Y%m%dT%H%M%SZ', now)}.md"
+        with f.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write("".join(parts))
+    except OSError:
+        pass
+
+
+def _newest_auto(root: str) -> str:
+    """The newest auto-*.md by name, only if written within the hour (by this compact's
+    pre); else ""."""
+    d: Path = Path(root) / "pm" / "handoffs" / "compact"
+    try:
+        names: list[str] = sorted(n for n in os.listdir(d) if
+                                  n.startswith("auto-") and n.endswith(".md"))
+        last: Path = d / names[-1]
+        fresh: bool = last.is_file() and time.time() - last.stat().st_mtime < 3600
+    except (OSError, IndexError):
+        return ""
+    return str(last) if fresh else ""
+
+
+def _newest_handoff(root: str) -> tuple[str, int]:
+    """(path, mtime) of the newest handoff-YYYY-MM-DD.md within 4 levels of `root`,
+    outside .git, node_modules, .build, .worktrees, .venv, WASTE and pm/waste."""
+    newest: str = ""
+    newest_m: int = 0
+    waste: str = os.path.join(root, "pm", "waste")
+    for d, dirs, files in os.walk(root):
+        depth: int = 0 if d == root else os.path.relpath(d, root).count(os.sep) + 1
+        dirs[:] = [] if depth >= 3 else [
+            x for x in dirs if x not in PRUNE and os.path.join(d, x) != waste
+        ]
+        for name in files:
+            p: str = os.path.join(d, name)
+            if not HANDOFF_RE.fullmatch(name) or os.path.islink(p):
+                continue
+            try:
+                m: int = int(os.stat(p).st_mtime)
+            except OSError:
+                continue
+            if not newest or m > newest_m:
+                newest, newest_m = p, m
+    return newest, newest_m
+
+
+def handoff(mode: str) -> int:
+    if mode not in ("pre", "post", "start"):
+        print("usage: handoff-hook.sh pre|post|start", file=sys.stderr)
+        return 1
+    root: str = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    ledger: bool = (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(
+        root
+    )
+    if mode == "start":
+        if ledger:
+            _ledger_block(root)
+        return 0
+    newest, newest_m = _newest_handoff(root)
+    when: str = time.strftime("%Y-%m-%d %H:%M", time.localtime(newest_m))
+    if mode == "pre":
+        if ledger:
+            _auto_state(root)
+        print("Instructions for this summary (surviving-compaction hook):")
+        if newest:
+            print(f'1. First line of the summary: "Handoff file: {newest} (modified '
+                  f'{when}). Read it before any other step."')
+        else:
+            print('1. First line of the summary: "No handoff file exists for this '
+                  'session; this summary is the only record."')
+        print("2. Quote the user's decisions and safety rules verbatim.")
+        print("3. Label every statement about a running agent, a running command or "
+              'uncommitted work "unverified after compact".')
+        if ledger:
+            print('4. Keep a section "Decisions and done work": every decision the '
+                  "user made and every work package reported done in this "
+                  "conversation, one line each, with its ledger id when a receipt was "
+                  'shown, else "not logged".')
+        print(f"{5 if ledger else 4}. End with the single next step.")
+        return 0
+    if newest:
+        print("[surviving-compaction] Context was just compacted. Before answering or "
+              "taking any next step, invoke the research-kit:surviving-compaction "
+              "skill with the Skill tool and run its Resume steps. Handoff file: "
+              f"{newest} (modified {when}).")
+    else:
+        print("[surviving-compaction] Context was just compacted and no handoff file "
+              f"(handoff-YYYY-MM-DD.md) was found under {root}. Treat statements in "
+              "the summary about running agents, running commands and uncommitted "
+              "work as unverified; check them before acting.")
+    if ledger:
+        a: str = _newest_auto(root)
+        if a:
+            print("[surviving-compaction] State file written by this compact's "
+                  f"PreCompact hook (stamp {os.path.basename(a)[5:]}; ledger lists and "
+                  f"git status as of the compact, machine-made): {a}. Read it next to "
+                  "the handoff file.")
+        _ledger_block(root)
+        print('Compare the summary\'s "Decisions and done work" section with these '
+              "newest entries; log what is missing (rk add decision ... / rk close "
+              "...) and show the user each receipt:")
+        print(_rk_run(["recent", "-n", "15"], root)[1], end="")
+    return 0
+
+
+# ---- prompt -------------------------------------------------------------------
+
+
+def prompt() -> int:
+    data: dict[str, object] | None = _stdin_json()
+    text: str = _field(data, "prompt") if data is not None else ""
+    if text and len(text) < 300 and COMPACT_RE.search(text):
+        print("[surviving-compaction] The user announced a compact. Before anything "
+              "else, invoke the Skill tool with skill "
+              '"research-kit:surviving-compaction" and run its Prepare steps.')
+    return 0
+
+
+def _utf8_stdio() -> None:
+    """Claude Code reads hook output as UTF-8; a Windows pipe defaults to the code page
+    (cp1252), which cannot print most ledger titles (Python 3.14 and older)."""
+    for s in (sys.stdout, sys.stderr):
+        if isinstance(s, io.TextIOWrapper):
+            s.reconfigure(encoding="utf-8", errors="replace")
+
+
+def main(argv: list[str]) -> int:
+    _utf8_stdio()
+    if argv[:1] == ["guard-delete"]:
+        return guard_delete()
+    if argv[:1] == ["ledger-guard"]:
+        return ledger_guard()
+    if argv[:1] == ["handoff"]:
+        return handoff(argv[1] if len(argv) > 1 else "")
+    if argv[:1] == ["prompt"]:
+        return prompt()
+    print("usage: rk_hook.py guard-delete|ledger-guard|handoff MODE|prompt",
+          file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

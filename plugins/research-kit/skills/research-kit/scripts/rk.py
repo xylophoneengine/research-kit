@@ -25,8 +25,11 @@ repo-relative; a path outside the repo (absolute or ../) and an empty ref are
 refused; a URL (://), doi:... and arXiv:... (any case) pass unchecked; imported
 entries are exempt):
   python3 -I rk.py add <type> <title> [--owner NAME] [--label L] [--stage S]
-      [--note TEXT] [--link ID]... [--ref PATH]... [--status STATUS]
+      [--note TEXT] [--desc TEXT] [--link ID]... [--ref PATH]...
+      [--status STATUS]
       [--imported --source FILE:LINE [--legacy-id OLD] [--date YYYY-MM-DD]]
+      (--desc is for a human reader: full sentences, what was done, why, which
+      files in words; --note is the agent trace)
       (title: one line, at most 160 characters; --label L is unique; a stage's
       title is its folder name, changed only by stage-rename; add task without
       --note is refused, imports exempt; add stage "kind-topic" plans a stage:
@@ -34,34 +37,54 @@ entries are exempt):
       recorded as ref; [--open] opens it at once, [--follows S-m] gives it a
       suffix letter, [--before S-n | --after S-n] place it among the planned
       stages)
-  python3 -I rk.py start ID [--owner NAME]
-      (refused for an entry of a planned or shelved stage)
-  python3 -I rk.py close ID --note TEXT [--ref PATH]... [--link ID]...
-  python3 -I rk.py drop ID --note TEXT [--ref PATH]... [--link ID]...
-  python3 -I rk.py shelve ID --note TEXT [--ref PATH]... [--link ID]...
+  python3 -I rk.py start ID [--owner NAME] [--branch NAME]
+      (refused for an entry of a planned or shelved stage; lifecycle: start ->
+      staged -> land, or close when the work is on the base branch; one worker
+      = one task branch t/<ID> = one worktree, --branch names another)
+  python3 -I rk.py close ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
+      [--link ID]... [--commit HASH]...
+  python3 -I rk.py drop ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
+      [--link ID]...
+  python3 -I rk.py shelve ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
+      [--link ID]...
       (known, not planned now; out of it: reopen or drop)
-  python3 -I rk.py reopen ID --note TEXT [--ref PATH]...
-  python3 -I rk.py staged ID [ID ...] --note TEXT [--ref PATH]...
+      (close, drop, shelve, staged and land are refused for an entry without a
+      desc, given now or earlier; --commit stores the files of that commit, for
+      a fix made without a task branch; git is only read; several IDs: one
+      write, one receipt line each, any refusal refuses all; close then takes
+      no --desc or --commit, drop and shelve store --desc only where none is)
+  python3 -I rk.py reopen ID [ID ...] --note TEXT [--ref PATH]...
+  python3 -I rk.py staged ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
+      [--branch NAME] [--base NAME] [--commit HASH]...
       (work done, not landed: open or running -> staged; the note says where it
       sits; not for stages and decisions, not in a planned or shelved stage;
+      stores the files, branch and commits of <base>...<branch> (branch: t/<ID>
+      or the recorded one; base: pm/config.json "base", else main), none when
+      there is no git or no branch; --desc fills a missing desc only;
       out of it: land or close (done), start (more work), reopen)
   python3 -I rk.py land --note TEXT [--ref PATH]... [--stage S] [ID ...]
+      [--desc TEXT] [--branch NAME] [--base NAME] [--commit HASH]...
       (staged -> done: every staged entry, the named ones, or one stage's; a
-      named entry that is not staged refuses the whole call)
-  python3 -I rk.py set ID [--title T] [--owner N] [--label L] [--stage S]
-      [--note T | --note-replace T] [--link ID]... [--ref PATH]...
-      [--ref-drop PATH]... [--status planned|shelved|dropped]
+      named entry that is not staged refuses the whole call; the desc comes
+      from staged; files are read again when the branch still differs from
+      the base, else the recorded ones stay)
+  python3 -I rk.py set ID [ID ...] [--title T] [--owner N] [--label L]
+      [--stage S] [--note T | --note-replace T] [--desc T] [--link ID]...
+      [--ref PATH]... [--ref-drop PATH]... [--status planned|shelved|dropped]
       [--before S-n | --after S-n]   (--ref-drop removes a ref; the history
       keeps it; --status and --before/--after are for stages: shelved and
-      dropped need --note; only stage-open opens, only stage-close closes)
+      dropped need --note; only stage-open opens, only stage-close closes;
+      several IDs take only --owner, --stage, --note, --link and --ref)
   python3 -I rk.py supersede ID TITLE --owner NAME [--note T] [--link ID]...
       [--ref PATH]...
   python3 -I rk.py list [--type T] [--owner N] [--stage S] [--status STATUS]
       [--limit N] [--all]   (planned stages add a line "planned N: ~NN title
       (n entries), ..."; an open entry of a planned or shelved stage shows as
       planned / shelved and is out of the open list; --status and --stage show it)
-  python3 -I rk.py show ID [ID ...]   (a shown status that differs: "shown:")
-  python3 -I rk.py search [TEXT] [--source S] [--label L] [--type T] [--limit N]
+  python3 -I rk.py show ID [ID ...]   (a shown status that differs: "shown:";
+      the desc after the title; a files block: status letter, path, +add -del)
+  python3 -I rk.py search [TEXT] [--source S] [--label L] [--file PATH]
+      [--type T] [--limit N]   (--file: entries whose traced files or refs name PATH)
   python3 -I rk.py recent [-n N]
   python3 -I rk.py render
   python3 -I rk.py stage-open S-n [--follows S-m]   (a planned stage gets the

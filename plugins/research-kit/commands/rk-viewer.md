@@ -21,6 +21,7 @@ The words `start` and `stop` are for you; never pass them to the script.
    shell then expands nothing in it):
 
    `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" ui`
+   (Windows without `python3`: `py -3 -I` in its place, here and below.)
 
    Without `--port` it takes the first free port from 8765 up (ten tried), and
    stops instead if a viewer of this repo answers on any of the ten ports (one

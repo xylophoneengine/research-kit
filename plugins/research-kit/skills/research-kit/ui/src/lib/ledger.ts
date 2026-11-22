@@ -1,4 +1,11 @@
+// one file an entry changed (the kit's `files`, D2): `old` only for status R; add and
+// del are -1 for a binary file; `commit` is the short hash for a `--commit` entry
+export type FileChange = {
+  path: string; old: string; status: "A" | "M" | "D" | "R"; add: number; del: number; commit: string;
+};
 export type Entry = {
+  // from a kit with human descriptions and file tracing (0.2.8); all absent in older ledgers
+  desc?: string; files?: FileChange[]; branch?: string; commits?: string[];
   id: string; type: string; title: string; status: string;
   owner: string; stage: string; note: string; links: string[]; refs: string[];
   created: string; updated: string; started: string;
@@ -22,6 +29,7 @@ export type Route = {
   tab: Tab; status: string[] | null; type: string[];
   stage: string[]; owner: string[]; q: string; idOnly: boolean; exact: boolean;
   sort: SortKey; desc: boolean; e: string | null;
+  file: string; // "" = no file filter; else only the entries that touched this path (touches)
 };
 // the table's columns (same names), then the two timestamps that have no column
 export const SORT_KEYS = [
@@ -30,11 +38,11 @@ export const SORT_KEYS = [
 ] as const;
 export type SortKey = (typeof SORT_KEYS)[number];
 // what `default` means on each tab that has the sort menu (the one place for these texts)
-export type SortTab = "list" | "board" | "timeline";
+export type SortTab = "list" | "board" | "stages";
 export const DEFAULT_ORDER: Record<SortTab, string> = {
   list: "status (running, open, rest), then type, then id",
   board: "newest update first",
-  timeline: "oldest day first (imported date, else created), then id; no day last",
+  stages: "oldest day first (imported date, else created), then id; no day last",
 };
 
 export const NONE = "-"; // filter token for an empty owner / stage
@@ -46,7 +54,81 @@ export function narrowed(sel: string[]): string[] {
 }
 export const STATUSES = ["open", "running", "staged", "done", "dropped", "superseded", "shelved", "planned"];
 
-export const BOARD_COLS = ["running", "open", "deferred", "planned", "shelved", "staged", "done", "dropped", "superseded"];
+// the default column order; the hand order (normOrder) is a permutation of it
+export const BOARD_COLS = ["running", "open", "staged", "planned", "deferred", "done", "shelved", "superseded", "dropped"];
+
+// The column order from a stored value: its known columns once each in stored order,
+// then the ones it lacks in default order; anything but an array counts as none.
+export function normOrder(v: unknown): string[] {
+  const got = Array.isArray(v) ? v.filter((c, i): c is string => BOARD_COLS.includes(c) && v.indexOf(c) === i) : [];
+  return [...got, ...BOARD_COLS.filter((c) => !got.includes(c))];
+}
+
+// `order` with `col` swapped with its neighbour among the `shown` columns (in order's
+// order) on side `dir`; unchanged at the edge, so a hidden column never eats a click.
+export function moveCol(order: string[], col: string, dir: -1 | 1, shown: string[]): string[] {
+  const other = shown[shown.indexOf(col) + dir];
+  if (other === undefined || !order.includes(col)) return order;
+  const out = [...order];
+  out[order.indexOf(col)] = other;
+  out[order.indexOf(other)] = col;
+  return out;
+}
+
+// `order` with `col` dragged onto `onto`: it takes that column's place, the ones
+// between shift by one.
+export function dropCol(order: string[], col: string, onto: string): string[] {
+  if (col === onto || !order.includes(col) || !order.includes(onto)) return order;
+  const out = order.filter((c) => c !== col);
+  out.splice(order.indexOf(onto), 0, col);
+  return out;
+}
+
+// A board card's stage chip and dimming: the stage of the entry (a stage card is its
+// own), its id as the chip (`S-5`), its title for the chip's tooltip, whether it is
+// planned (dashed chip) and whether it is planned or shelved (dimmed card). No stage
+// (backlog): no chip, not dimmed.
+export function cardStage(
+  e: Entry,
+  stages: Map<string, Entry>,
+): { chip: string; stageTitle: string; planned: boolean; dim: boolean } {
+  const st = e.type === "stage" ? e : stages.get(e.stage);
+  if (!st) return { chip: "", stageTitle: "", planned: false, dim: false };
+  const s = shownStatus(st);
+  return { chip: st.id, stageTitle: st.title, planned: s === "planned", dim: s === "planned" || s === "shelved" };
+}
+
+// the word before a board card's date, by column; every other column is "closed"
+const DATE_WORD: Record<string, string> = {
+  open: "created", planned: "created", deferred: "created", running: "started", staged: "staged",
+};
+
+// "22 Nov" for "2026-11-22"; the year is added when it is not that of `now`
+function cardDay(day: string, now: Date): string {
+  const y = Number(day.slice(0, 4));
+  return `${+day.slice(8, 10)} ${MONTHS[+day.slice(5, 7) - 1]}${y === now.getFullYear() ? "" : ` ${y}`}`;
+}
+
+// A board card's date line, "<word> <short day>": created (open, planned, deferred),
+// started, staged, or closed (done, dropped, shelved, superseded), the day of the last
+// event that set the column's status. An entry shown with its stage's status (open in a
+// shelved stage) takes the stage's event. Without such an event (an imported entry's own
+// `add` is none: it carries the import day) the day it was created (entryDay), for a
+// running one its `started`.
+export function cardDate(e: Entry, events: Ev[], stages: Map<string, Entry>, now: Date): string {
+  const word = DATE_WORD[boardCol(e)] ?? "closed";
+  const shown = shownStatus(e);
+  const src = shown !== e.status ? (stages.get(e.stage) ?? e) : e;
+  const ok = (s: string): boolean => DAY_RE.test(s.slice(0, 10));
+  const ev = events
+    .filter((x) => x.id === src.id && x.f.status === shown && !(x.ev === "add" && src.extra.imported === true))
+    .pop();
+  const day =
+    word === "created"
+      ? entryDay(e)
+      : ev && ok(ev.ts) ? ev.ts.slice(0, 10) : word === "started" && ok(e.started) ? e.started.slice(0, 10) : entryDay(e);
+  return day ? `${word} ${cardDay(day, now)}` : word;
+}
 
 // The status shown for an entry (badge, filter, counts, board, sort): the kit's
 // `shown`, which differs from `status` for an open entry in a planned or shelved
@@ -96,6 +178,10 @@ export function choiceFromFolded(folded: string[]): Record<string, boolean> {
   }
   return out;
 }
+
+// The detail pane opens below the board (the columns need the width), at the right of
+// every other tab (DB-90)
+export const paneBelow = (tab: Tab): boolean => tab === "board";
 
 const TABS: readonly string[] = ["list", "board", "stages", "timeline"];
 const ID_ONLY = /^[A-Z]{1,3}-[1-9][0-9]*$/;
@@ -155,6 +241,7 @@ export function parseRoute(hash: string): Route {
     sort: SORT_KEYS.find((k) => k === raw("sort")) ?? "default",
     desc: raw("dir") === "desc",
     e: eq ? dec(eq) : ID_ONLY.test(path) ? path : null,
+    file: dec(raw("file") ?? ""),
   };
 }
 
@@ -170,6 +257,7 @@ export function formatRoute(r: Route): string {
   if (r.idOnly && r.exact) p.push("exact=1"); // exact belongs to id mode
   if (r.sort !== "default") p.push(`sort=${r.sort}`);
   if (r.desc) p.push("dir=desc");
+  if (r.file) p.push(`file=${encodeURIComponent(r.file)}`);
   if (r.e) p.push(`e=${encodeURIComponent(r.e)}`);
   return `#/${r.tab}${p.length ? "?" + p.join("&") : ""}`;
 }
@@ -198,7 +286,7 @@ export function backlinks(l: Ledger): Map<string, string[]> {
 // the kit's stage title form NN[letter]-<kind>-<topic> (ledger.STAGE_RE)
 const STAGE_RE = /^[0-9]{2,}[a-z]?-[a-z][a-z0-9]*-[A-Za-z0-9_.-]+$/;
 
-// The number a stage shows in the Stages table: the kit's forecast string as sent
+// The number a stage shows (board chip, stage order): the kit's forecast string as sent
 // (`~02`) for a planned stage ("" when `forecast` lacks it); else the code of its
 // title as the core reads it (ledger._matches): for an imported stage the title up
 // to the first "-" ("2026-retro" -> "2026"), for a kit-made one the NN[letter] code
@@ -234,20 +322,6 @@ export function orderStages(
     })
     .map((x) => x.e);
 }
-
-// The Stages table's body rows: `null` (the "unstaged / backlog" row) first under both
-// directions, then the stage entries by number (orderStages; `dir` orders them only).
-export function stageRows(
-  all: Entry[],
-  forecast: Record<string, string> | undefined,
-  dir: 1 | -1,
-): (Entry | null)[] {
-  return [null, ...orderStages(all.filter((e) => e.type === "stage"), forecast, dir)];
-}
-
-// the hint above the Stages table while a stage filter is set (it only marks rows)
-export const stageFilterHint = (n: number): string =>
-  `stage filter set (${n}): the marked rows are in it; this tab lists every stage`;
 
 // A board column's entries with the stages grouped: the stage entries in no. order
 // (orderStages, lowest first), each followed directly by the entries of that stage in
@@ -334,6 +408,21 @@ export function matches(e: Entry, q: string, idOnly = false, exact = false): boo
   return hay.some((h) => typeof h === "string" && h.toLowerCase().includes(n));
 }
 
+// Did the entry touch `path`: one of its files (as new path or, for a rename, old
+// path), or a ref that is the path or the path plus `:line` / `#anchor`.
+export function touches(e: Entry, path: string): boolean {
+  if (!path) return true;
+  return (
+    (e.files ?? []).some((f) => f.path === path || f.old === path) ||
+    e.refs.some((r) => r === path || r.startsWith(path + ":") || r.startsWith(path + "#"))
+  );
+}
+
+// "+12 -3" for a file's line counts; "binary" when the kit sent -1
+export function fileStat(f: FileChange): string {
+  return f.add < 0 || f.del < 0 ? "binary" : `+${f.add} -${f.del}`;
+}
+
 function pick(sel: string[], v: string): boolean {
   return sel.length === 0 || sel.includes(v === "" ? NONE : v);
 }
@@ -341,12 +430,6 @@ function pick(sel: string[], v: string): boolean {
 // the list's status filter when the route names none: the kit's open list (staged is
 // work done but not landed; the red open badge does not count it)
 export const DEFAULT_STATUS = ["open", "running", "staged"];
-
-// the entries of the Stages table's "unstaged / backlog" row: no stage, and a stage
-// entry is never backlog
-export function backlog(es: Entry[]): Entry[] {
-  return es.filter((e) => e.stage === "" && e.type !== "stage");
-}
 
 export function visible(l: Ledger, r: Route): Entry[] {
   const q = r.q.trim();
@@ -363,6 +446,7 @@ export function visible(l: Ledger, r: Route): Entry[] {
       (sStage.length === 0 || e.type !== "stage" || e.stage !== "") && // a stage entry is never "-" (see backlog)
       pick(sStage, e.stage) &&
       pick(sOwner, e.owner) &&
+      touches(e, r.file) &&
       matches(e, q, r.idOnly, r.exact),
   );
   // the sort (header click and menu alike) applies on the list and board tabs; the others keep the default order
@@ -683,7 +767,9 @@ export function stageGroups(all: Entry[], entries: Entry[]): Group[] {
 // Opened: the day of its stage-open event (stageOpens), else its own day (entryDay).
 // To: `now` while live; else the day of the last event that set its status (done,
 // shelved, dropped, ...), the group's last day when no event did. The last update is
-// not in it (the detail pane has it). The unstaged group: the days of its entries.
+// not in it (the detail pane has it). An imported stage's own `add` is no close (it
+// carries the import day): without a later status event the span is the start alone
+// (DB-77 L1/F1). The unstaged group: the days of its entries.
 // "no date" without a start day.
 export function stageSpan(g: Group, queue: string[] | undefined, events: Ev[]): string {
   const st = g.stage;
@@ -697,8 +783,11 @@ export function stageSpan(g: Group, queue: string[] | undefined, events: Ev[]): 
   const start = day([...stageOpens(own)].pop()) || entryDay(st);
   if (!start) return "no date";
   if (g.live) return `${shortDay(start)} – now`;
-  const end = day(own.filter((ev) => ev.f.status === st.status).pop()) || g.last || start;
-  return `${shortDay(start)} – ${shortDay(end)}`;
+  // an imported stage's `add` sets its status on the import day: that is no close
+  const imported = st.extra.imported === true;
+  const closed = day(own.filter((ev) => ev.f.status === st.status && !(imported && ev.ev === "add")).pop());
+  if (imported && !closed) return shortDay(start); // no close known (g.last holds the import day)
+  return `${shortDay(start)} – ${shortDay(closed || g.last || start)}`;
 }
 
 // What a stage block's reveal reaches: the stage itself, or one card and its place

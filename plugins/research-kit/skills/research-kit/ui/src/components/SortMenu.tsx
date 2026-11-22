@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { DEFAULT_ORDER, SORT_KEYS, type Route, type SortKey, type SortTab } from "@/lib/ledger";
 
-// sort key and direction (list, board and the timeline's storyline); both live in the route
+// sort key and direction (list, board and the stages storyline); both live in the route
 export function SortMenu({
   tab,
   route,

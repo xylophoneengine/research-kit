@@ -282,11 +282,15 @@ def test_real_ledger_staged_entry() -> None:
     with tmpdir() as tmp:
         repo: Path = kit_repo(tmp)
         rk_run(repo, "add", "task", "tt", "--owner", "lead", "--note", "a task")
-        rk_run(repo, "staged", "T-1", "--note", "built, not landed")
+        rk_run(repo, "staged", "T-1", "--note", "built, not landed", "--desc", "Built.")
         p: dict[str, Any] = ui.payload(repo)
     json.dumps(p)
     t1: dict[str, Any] = {e["id"]: e for e in p["entries"]}["T-1"]
     assert (t1["status"], t1["shown"]) == ("staged", "staged"), t1
+    # DB-89 INTERFACES: desc, files, branch, commits are top-level entry fields
+    assert (t1["desc"], t1["files"], t1["branch"], t1["commits"]) == (
+        "Built.", [], "", []
+    ), t1
 
 
 def test_ts_statuses_match_core() -> None:
@@ -1770,6 +1774,28 @@ def test_start_line_unencodable_repo() -> None:
         assert raw.getvalue().decode("ascii") == (
             f"rk ui: {shown} at http://127.0.0.1:{ports[0]}/\n"
         ), raw.getvalue()
+
+
+def test_status_line_unencodable_repo() -> None:
+    """DB-77 F2: `--status` prints `<port>  <repo>` the same way as the start line:
+    a repo path the terminal cannot encode shows `?`, nothing raises."""
+    repo: str = "/tmp/répø"
+    raw: io.BytesIO = io.BytesIO()
+    out: io.TextIOWrapper = io.TextIOWrapper(
+        raw, encoding="ascii", errors="strict", write_through=True
+    )
+
+    def states(prune: bool) -> list[tuple[int, int, str]]:
+        return [(8765, 1, repo)]
+
+    def is_viewer(port: int, r: Path) -> bool:
+        return True
+
+    with contextlib.redirect_stdout(out):
+        with patched(_read_states=states, _is_viewer_of=is_viewer):
+            rc: int = ui._status()
+    assert rc == 0, rc
+    assert raw.getvalue().decode("ascii") == "8765  /tmp/r?p?\n", raw.getvalue()
 
 
 def main() -> int:

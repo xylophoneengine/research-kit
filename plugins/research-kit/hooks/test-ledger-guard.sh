@@ -29,7 +29,7 @@ R="$(mktemp -d)"
 mkdir -p "$R/pm" && : > "$R/pm/ledger.jsonl"
 python3 -I "$RK" add task "work" --owner sr1 --note n --repo "$R" >/dev/null
 python3 -I "$RK" add task "old" --note n --repo "$R" >/dev/null
-python3 -I "$RK" close T-2 --note done --repo "$R" >/dev/null
+python3 -I "$RK" close T-2 --note done --desc "Test task closed." --repo "$R" >/dev/null
 export CLAUDE_PROJECT_DIR="$R"
 
 deny_cases() {
@@ -100,6 +100,69 @@ t none Write file_path "$R/pm/stages/03b/notes.md"
 t none Write file_path "$R/xpm/stages/03b/LEDGER.md"
 t none Write file_path "$R/pm/stages/a/xpm/stages/b/LEDGER.md"
 
+# Windows spellings (D-131, PureWindowsPath): backslashes, drive letters, UNC, mixed
+# separators, any case, doubled separators and . components
+t deny Edit file_path 'C:\proj\pat\repo\pm\ledger.jsonl'
+t deny Write file_path 'C:/proj/pat/repo\PM\Status.MD'
+t deny MultiEdit file_path 'c:\r\pm\\.\ledger.jsonl'
+t deny Write file_path 'pm\ledger.jsonl'
+t deny Edit file_path '\\server\share\repo\pm\stages\03b\LEDGER.md'
+t deny Edit file_path 'C:\r\PM\Stages\03b\ledger.md'
+t deny Write file_path 'C:\r/pm\stages/03b\\LEDGER.md'
+t none Write file_path 'C:\proj\pat\repo\pm\README.md'
+t none Write file_path 'C:\r\pm\stages\03b\notes\LEDGER.md'
+t none Write file_path 'C:\r\xpm\ledger.jsonl'
+t none Write file_path 'C:\r\pm\stages\LEDGER.md'
+t none Write file_path 'C:\r\pm\ledger.jsonl.bak'
+case "$(reason Edit file_path 'C:\r\pm\ledger.jsonl')" in
+  *"python3 -I \"$RK\" doctor"*) ;; *) echo "FAIL windows path: reason text"; fail=1;; esac
+
+# Windows aliases of the guarded files (A4 m3, DB-85): Win32 resolves them to the same
+# file. Trailing dots/spaces, NTFS stream, 8.3 short name, \\?\ prefix, .. components
+t deny Edit file_path 'C:\r\pm\ledger.jsonl.'
+t deny Edit file_path 'C:\r\pm\ledger.jsonl '
+t deny Write file_path 'C:\r\pm\ledger.jsonl. .'
+t deny Write file_path 'C:\r\pm\STATUS.md.'
+t deny Edit file_path 'C:\r\pm\ledger.jsonl::$DATA'
+t deny Edit file_path 'C:\r\pm\ledger.jsonl:stream'
+t deny Edit file_path 'C:\r\pm\LEDGER~1.JSO'
+t deny Edit file_path 'C:\r\pm.\ledger.jsonl'
+t deny Edit file_path 'C:\r\pm\stages\03b\LEDGER.md.'
+t deny Edit file_path 'C:\r\pm\stages.\03b \LEDGER.md'
+t deny Edit file_path '\\?\C:\r\pm\ledger.jsonl'
+t deny Edit file_path '\\?\UNC\server\share\r\pm\stages\03b\LEDGER.md'
+t deny Edit file_path 'C:\r\pm\x\..\ledger.jsonl'
+t deny Edit file_path '/repo/pm/x/../ledger.jsonl'
+t none Write file_path 'C:\r\pm\ledger.jsonl.bak'
+t none Write file_path 'C:\r\pm\LEDGER~1.BAK'
+t none Write file_path 'C:\r\pm\x\..\README.md'
+t none Write file_path 'C:\r\pm\..\ledger.jsonl'
+t none Write file_path 'C:\r\pm\ledger.jsonl.x\README.md'
+t none Write file_path '\\?\C:\r\pm\README.md'
+
+# a lone surrogate in a brief (A4 m2, DB-85) must not crash the hook: the check still runs
+# (T-9 does not exist: refused). The JSON is written raw, jq cannot make a lone surrogate.
+got="$(printf '%s' '{"tool_name":"Agent","tool_input":{"prompt":"DELIVERABLE: x \ud800\nTASK: T-9"},"cwd":"/nowhere"}' | decision)"
+[ "$got" = deny ] || { echo "FAIL lone surrogate in a brief: got=${got:-none}"; fail=1; }
+
+# a wrapper without find-python.sh next to it (A4 m4, DB-85): exit 0 and one stderr line,
+# never 2 (exit 2 blocks the tool call)
+L="$(mktemp -d)"
+for w in guard-delete ledger-guard handoff-hook prompt-hook; do
+  cp "$HOOKS/$w.sh" "$L/$w.sh"
+  err="$("$BASH" "$L/$w.sh" start </dev/null 2>&1 >/dev/null)"; rc=$?
+  [ "$rc" = 0 ] || { echo "FAIL $w.sh without find-python.sh: exit $rc"; fail=1; }
+  [ "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" = 1 ] && case "$err" in *find-python.sh*) ;; *) false;; esac ||
+    { echo "FAIL $w.sh without find-python.sh: stderr is not one line naming it: $err"; fail=1; }
+done
+
+# WINDOWS (A4 m6, DB-85): true for MSYS / Cygwin / native Python (os.name is posix on the first two)
+for p in win32 msys cygwin; do
+  python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); sys.platform = sys.argv[2]
+import rk_hook; sys.exit(not rk_hook.WINDOWS)' "$HOOKS" "$p" ||
+    { echo "FAIL rk_hook.WINDOWS is false for sys.platform=$p"; fail=1; }
+done
+
 # tabs and CRLF in a brief: open T-3 passes (and runs), done T-2 is refused
 python3 -I "$RK" add task "crlf" --note n --repo "$R" >/dev/null
 t none Agent prompt $'\t\tDELIVERABLE: x\r\n\tTASK: T-3\r\n'
@@ -141,6 +204,35 @@ python3 -I "$RK" show T-1 --repo "$M" | grep -q '^status: running' ||
 CLAUDE_PROJECT_DIR="$W" t deny Edit file_path "$M/pm/ledger.jsonl"
 CLAUDE_PROJECT_DIR="$W" t deny Write file_path "$M/pm/STATUS.md"
 CLAUDE_PROJECT_DIR="$W" t deny Edit file_path "$W/pm/ledger.jsonl"
+
+# A5 (DB-80): a real linked worktree whose pm/ is local-only (untracked: the worktree has
+# no pm/ at all); the hook still guards, and the brief check reads the main ledger
+if command -v git >/dev/null 2>&1; then
+  GM="$(mktemp -d)"; GW="$(mktemp -d)/wt"
+  git -C "$GM" init -q &&
+    git -C "$GM" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q --allow-empty -m init &&
+    mkdir -p "$GM/pm" && : > "$GM/pm/ledger.jsonl" && printf 'pm/\n' >> "$GM/.git/info/exclude" &&
+    git -C "$GM" worktree add -q "$GW" -b wt ||
+    { echo "FAIL linked worktree setup"; fail=1; }
+  python3 -I "$RK" add task "wt job" --note n --repo "$GM" >/dev/null
+  [ ! -e "$GW/pm" ] || { echo "FAIL local-only worktree has a pm/"; fail=1; }
+  CLAUDE_PROJECT_DIR="$GW" t none Agent prompt $'DELIVERABLE: x\nTASK: T-1'
+  python3 -I "$RK" show T-1 --repo "$GM" | grep -q '^status: running' ||
+    { echo "FAIL local-only worktree brief did not run T-1 in the main ledger"; fail=1; }
+  CLAUDE_PROJECT_DIR="$GW" t deny Agent prompt $'DELIVERABLE: x\nTASK: T-9'
+  CLAUDE_PROJECT_DIR="$GW" t deny Edit file_path "$GM/pm/ledger.jsonl"
+  CLAUDE_PROJECT_DIR="$GW" t deny Write file_path "$GW/pm/STATUS.md"
+  CLAUDE_PROJECT_DIR="$GW" t deny Edit file_path "$GW/pm/stages/03b/LEDGER.md"
+  [ ! -e "$GW/pm" ] || { echo "FAIL the hook created pm/ in the worktree"; fail=1; }
+  # A5: a submodule (.git file naming .git/modules/) inside that checkout is not a worktree:
+  # the hook stays silent there even though rk finds $GM's ledger through the parent folders.
+  # Without the skip in _worktree_ledger these two come out as deny, and the test fails.
+  mkdir -p "$GM/sub"; printf 'gitdir: ../.git/modules/sub\n' > "$GM/sub/.git"
+  ( cd "$GM/sub" && python3 -I "$RK" list --limit 1 >/dev/null ) ||
+    { echo "FAIL submodule setup: rk cannot see the parent ledger (the test would prove nothing)"; fail=1; }
+  CLAUDE_PROJECT_DIR="$GM/sub" t none Agent prompt $'DELIVERABLE: x\nTASK: T-9'
+  CLAUDE_PROJECT_DIR="$GM/sub" t none Edit file_path "$GM/pm/ledger.jsonl"
+fi
 
 # CLAUDE_PROJECT_DIR unset: the payload's cwd is the root
 got="$(env -u CLAUDE_PROJECT_DIR "$BASH" -c "jq -n --arg c '$R' '{tool_name:\"Agent\",tool_input:{prompt:\"DELIVERABLE: x\"},cwd:\$c}' | '$BASH' '$G'" |

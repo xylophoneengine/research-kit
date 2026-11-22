@@ -16,6 +16,7 @@ live in the appendix.
 Kinds: `paper`, `software`, `reverse-eng`, `experiment`, `thesis`.
 
 Script (every mode below): `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" <mode> <repo_dir> ...`
+On Windows without `python3`, use `py -3 -I` in its place (the hook-printed `rk()` line already finds it).
 
 The ledger commands use the same script (`rk.py add|start|close|list|import|...`); the
 reference is core AGENTS.md 4.2. `add` and `set` take `--label L` (form
@@ -55,7 +56,7 @@ shelve, reopen, supersede, stage-close) must name an existing file, relative to 
 root (a `://` URL, `doi:` or `arXiv:` passes; a path outside the repo is refused;
 imports exempt; checked against the main checkout, so in a worktree merge first):
 write the report first.
-`shelve ID --note "<why>" [--ref P] [--link ID]` moves an open or running entry
+`shelve ID --note "<why>" --desc "<why, for a human>" [--ref P] [--link ID]` moves an open or running entry
 (any type but decision and stage) to `shelved`: known, not planned now (deferred
 = parked, waits on something). A shelved entry leaves every open count and view:
 no `rk list` row unless `--all`, no stage-close block, its own `## Shelved`
@@ -63,17 +64,28 @@ section in STATUS.md. Out of shelved: `reopen` (open; the closed-stage rule
 applies) or `drop`; `close`, `start` and a second `shelve` are refused. `add
 --status shelved` only with `--imported`. Why: the reason is required, so
 "not now" is a decision with its why, not a silent open item.
-`staged ID... --note "<where: branch, commit>" [--ref P]` moves open or running
-entries (any type but stage and decision) to `staged`: work done, not landed;
-one write, one receipt line each; refused in a planned or shelved stage. A
+`staged ID... --note "<where: branch, commit>" --desc "<for a human>" [--ref P]`
+moves open or running entries (any type but stage and decision) to `staged`:
+work done, not landed; one write, one receipt line each; refused in a planned
+or shelved stage; it also stores the files of the task branch (`t/<ID>`, else
+`--branch`) against the base (`--base`, else `pm/config.json` `base`, else
+`main`), read-only git. `--desc` (full sentences for a human) is required by
+close, drop, shelve, staged and land alike; `--note` stays the agent trace. A
 staged entry stays in the open list (`list --status staged` shows only those),
 is not running, and a staged task blocks `stage-close` and dropping a planned
 stage like an open one. Out of staged: `close` or `land` (done), `start`
-(running, more work), `reopen` (open), `shelve` or `drop`. `land --note N [--ref P] [--stage S-n]
+(running, more work), `reopen` (open), `shelve` or `drop`. `land --note N [--desc T] [--ref P] [--stage S-n]
 [ID...]` closes every staged entry, or the named ones (a named entry that is
 not staged refuses the whole call); `landed 0` when there is none. `set --status
 staged` is not offered. Why: DB-29 stayed `open` while its fix sat on a branch;
 close only what is on the base branch.
+`close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
+write, one receipt line each; every id is checked first and one bad id refuses
+the whole call (one error line each). With several ids only shared options
+pass: `--note`, `--ref`, `--link`, on `set` also `--owner` and `--stage`; one
+`--desc` of drop or shelve fills only entries without one (others keep theirs,
+with a note); `close` then takes no `--desc` or `--commit`. Why: twins,
+backfills and triage verdicts in one call (DB-92).
 `close`, `drop`, `shelve` and `reopen` also store their `--note` as the field
 `reason` (why the entry has its current status; the next one replaces it; the
 note still appends as before); `show` prints `reason: ...`, the stage record
@@ -103,8 +115,9 @@ record only, no ledger line. Why: the stage's record on one page, read without
 the ledger.
 `doctor --start` feeds the SessionStart block (`kit <version>`, `pm: local only` in a local-only repo, a line per stale
 rule file: run `/rk-sync` between stages, not inside one); the block also prints
-the line `rk() { python3 -I "<path>/rk.py" "$@"; }` and a notice when `jq` is
-missing. Design step (AGENTS.md 3.3): the user's yes to a stage's spec is a user decision labelled `<stage code>/SPEC` (e.g. `03/SPEC`); while an open stage has none, the session start block prints `spec: S-<n> <stage> has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)`. No command is refused. A Bash call keeps no shell state: start each call that uses `rk` with
+the line `rk() { python3 -I "<path>/rk.py" "$@"; }` (on Windows the Python the hooks
+found: `python3`, `python` or `py -3`) and a notice when no Python 3.9+ is found (then
+the ledger tool and all hooks are off). Design step (AGENTS.md 3.3): the user's yes to a stage's spec is a user decision labelled `<stage code>/SPEC` (e.g. `03/SPEC`); while an open stage has none, the session start block prints `spec: S-<n> <stage> has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)`. No command is refused. A Bash call keeps no shell state: start each call that uses `rk` with
 that line joined to the command by `;` (`rk() {...}; rk list`); `rk` in rule
 text means that command.
 

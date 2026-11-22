@@ -440,6 +440,12 @@ def _read_states(prune: bool) -> list[tuple[int, int, str]]:
     return sorted(out)
 
 
+def _say(text: str) -> None:
+    """Print to stdout; what the terminal cannot encode becomes "?" (DB-73)."""
+    enc: str = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(text.encode(enc, "replace").decode(enc), flush=True)
+
+
 def _status() -> int:
     """One line per live viewer, `<port>  <repo>`, by port; else `no viewer runs`.
     Live: typed state file, live pid, and the port confirmed as a viewer of that
@@ -453,7 +459,7 @@ def _status() -> int:
             )
         )
     lines: list[str] = [f"{s[0]}  {s[2]}" for s, good in zip(states, ok) if good]
-    print("\n".join(lines) if lines else "no viewer runs")
+    _say("\n".join(lines) if lines else "no viewer runs")
     return 0
 
 
@@ -609,9 +615,7 @@ def main(argv: list[str]) -> int:
     try:
         state = _write_state(server.server_port, repo)
         # what the terminal cannot encode in the repo path becomes "?" (DB-73)
-        enc: str = getattr(sys.stdout, "encoding", None) or "utf-8"
-        line: str = f"rk ui: {repo} at {url}"
-        print(line.encode(enc, "replace").decode(enc), flush=True)
+        _say(f"rk ui: {repo} at {url}")
         if state is None:  # after the first line, which is the one that is read
             print(
                 f"warning: cannot write a state file in {STATE_DIR}; --status "
