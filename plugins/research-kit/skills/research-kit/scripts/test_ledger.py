@@ -2537,9 +2537,24 @@ def test_merge_commit_files_and_unmerged_close_warning() -> None:  # B2
         assert err.startswith("warning: branch t/T-2 has 2 commits that are not on "
                               "main, and close records no files from it: rk reopen "
                               "T-2, then rk staged T-2"), err
-        # merged: no warning; --commit <merge> stores the files of the merge
+        # one commit: singular (DB-101 n4)
+        lrun(repo, "add", "task", "v", "--note", "n")  # T-3
+        git(repo, "branch", "t/T-3", "t/T-1~1")
+        code, out, err = raw_err(repo, "close", "T-3", "--note", "n", "--desc", "x")
+        assert code == 0 and err.startswith(
+            "warning: branch t/T-3 has 1 commit that is not on main, and close"
+        ), err
+        # merged, then a plain close: no files, a note that names --commit (DB-101)
         git(repo, "merge", "-q", "--no-ff", "-m", "merge", "t/T-1")
         merge: str = head_of(repo)
+        code, out, err = raw_err(repo, "close", "T-1", "--note", "n", "--desc", "x")
+        assert code == 0 and err == (
+            "note: branch t/T-1 has no commits beyond main and T-1 records no "
+            "files: if its work is merged, rk reopen T-1, then rk close T-1 "
+            "--commit <merge commit> records it\n"
+        ), err
+        assert lrun(repo, "reopen", "T-1", "--note", "record the files")[0] == 0
+        # --commit <merge> stores the files of the merge
         code, out, err = raw_err(repo, "close", "T-1", "--note", "n", "--desc", "x",
                                  "--commit", merge)
         e: Entry = L.load(repo)["T-1"]
@@ -2552,12 +2567,24 @@ def test_merge_commit_files_and_unmerged_close_warning() -> None:  # B2
         }
         assert got == {**TRACED, "new.txt": ("A", "", 2, 0)}, got
         assert err == "", err
+        # no note when the entry has files, or when there is no branch
+        assert lrun(repo, "reopen", "T-1", "--note", "again")[0] == 0
+        code, out, err = raw_err(repo, "close", "T-1", "--note", "n", "--desc", "x")
+        assert code == 0 and err == "", err
+        lrun(repo, "add", "task", "nb", "--note", "n")  # T-4
+        code, out, err = raw_err(repo, "start", "T-4")  # the start note (n4)
+        assert err == (
+            "note: running ends with rk staged, then rk land (work on a branch), "
+            "or rk close (work on the base branch); staged and close need --desc\n"
+        ), err
+        code, out, err = raw_err(repo, "close", "T-4", "--note", "n", "--desc", "x")
+        assert code == 0 and err == "", err
         # an empty commit yields no files: a warning, the hash is still stored
         git(repo, "commit", "-q", "--allow-empty", "-m", "empty")
-        lrun(repo, "add", "task", "w", "--note", "n")
-        code, out, err = raw_err(repo, "close", "T-3", "--note", "n", "--desc", "x",
+        lrun(repo, "add", "task", "w", "--note", "n")  # T-5
+        code, out, err = raw_err(repo, "close", "T-5", "--note", "n", "--desc", "x",
                                  "--commit", head_of(repo))
-        e = L.load(repo)["T-3"]
+        e = L.load(repo)["T-5"]
         assert code == 0 and "changes no files here" in err, err
         assert e.files == [] and len(e.commits) == 1
 
@@ -6172,6 +6199,170 @@ def test_land() -> None:
         assert st["DB-5"].status == "open"
         out = refused(repo, "land", "--note", "")
         assert out == "error: land needs --note\n", out
+
+
+NEED_CLOSE_DESC: str = (
+    "needs --desc: full sentences for a human reader (what was done, why, which "
+    "files in words); --note stays the agent trace"
+)
+
+
+# DB-92 (S-6 W1): close, drop, shelve, reopen take several ids; all or nothing
+def test_multi_id_close_drop_shelve_reopen() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = work_repo(Path(d))  # S-1, T-1 running, DB-1 open
+        for t in ("d2", "d3", "d4", "d5"):  # DB-2 .. DB-5
+            assert lrun(repo, "add", "debt", t)[0] == 0
+        # close: every entry needs its own desc; the refusal names each one
+        out: str = raw_refused(repo, "close", "T-1", "DB-1", "--note", "n")
+        assert out == (
+            f"error: close T-1 {NEED_CLOSE_DESC}\nerror: close DB-1 {NEED_CLOSE_DESC}\n"
+        ), out
+        out = raw_refused(repo, "close", "T-1", "DB-1", "--note", "n", "--desc", "x")
+        assert out == (
+            "error: --desc describes one entry: give one ID, or `rk set ID --desc` "
+            "for each\n"
+        ), out
+        out = raw_refused(
+            repo, "close", "T-1", "DB-1", "--note", "n", "--commit", "abc1234"
+        )
+        assert out == "error: --commit names the work of one entry: give one ID\n"
+        for i in ("T-1", "DB-1"):
+            assert lrun(repo, "set", i, "--desc", "own " + i)[0] == 0
+        # one bad id refuses the whole call: one error line per bad id
+        out = raw_refused(repo, "close", "T-1", "X-9", "DB-1", "T-99", "--note", "n")
+        assert out == "error: no such entry X-9\nerror: no such entry T-99\n", out
+        assert lrun(repo, "close", "DB-2", "--note", "n")[0] == 0
+        out = raw_refused(repo, "close", "T-1", "DB-2", "S-1", "--note", "n")
+        assert out == (
+            "error: cannot close DB-2: it is done\n"
+            "error: S-1 is a stage: use stage-close\n"
+        ), out
+        # one write, one receipt line each; a duplicate id (or its label) collapses
+        assert lrun(repo, "set", "DB-1", "--label", "01/W1")[0] == 0
+        n: int = len(jl(repo))
+        code, out = lrun_raw(
+            repo, "close", "T-1", "DB-1", "T-1", "01/W1", "--note", "on main"
+        )
+        assert code == 0 and out == (
+            "closed T-1: on main (stage S-1)\nclosed DB-1: on main (stage S-1)\n"
+        ), out
+        assert len(jl(repo)) == n + 2
+        assert [L.load(repo)[i].status for i in ("T-1", "DB-1")] == ["done"] * 2
+        code, out = lrun_raw(repo, "reopen", "T-1", "DB-1", "--note", "again")
+        assert code == 0 and out == (
+            "reopened T-1: again (stage S-1)\nreopened DB-1: again (stage S-1)\n"
+        ), out
+        assert len(jl(repo)) == n + 4
+        # shelve / drop: one shared --desc fills a missing one, an entry's own stays
+        code, out, err = raw_err(
+            repo, "shelve", "DB-3", "DB-1", "--note", "later", "--desc", "Shared."
+        )
+        assert code == 0 and out == (
+            "shelved DB-3: later (stage S-1)\nshelved DB-1: later (stage S-1)\n"
+        ), out
+        assert err == "note: DB-1 keeps its desc; rk set DB-1 --desc replaces it\n"
+        st: Any = L.load(repo)
+        assert (st["DB-3"].desc, st["DB-1"].desc) == ("Shared.", "own DB-1")
+        code, out, err = raw_err(  # the same text again: no note
+            repo, "drop", "DB-3", "DB-4", "--note", "gone", "--desc", "Shared."
+        )
+        assert code == 0 and err == "" and out.count("dropped DB-") == 2, (out, err)
+        st = L.load(repo)
+        assert [st[i].status for i in ("DB-3", "DB-4")] == ["dropped"] * 2
+        assert st["DB-4"].desc == "Shared."
+        # one id: --desc replaces as before
+        assert lrun_raw(repo, "drop", "DB-1", "--note", "x", "--desc", "New.")[0] == 0
+        assert L.load(repo)["DB-1"].desc == "New."
+        # shared --ref and --link reach every entry
+        (repo / "notes.md").write_text("x")
+        assert lrun(repo, "add", "debt", "d6", "--desc", "six")[0] == 0  # DB-6
+        code, out = lrun_raw(
+            repo, "shelve", "DB-5", "DB-6", "--note", "n", "--desc", "Five.",
+            "--ref", "notes.md", "--link", "T-1",
+        )  # fmt: skip
+        assert code == 0, out
+        st = L.load(repo)
+        for i in ("DB-5", "DB-6"):
+            assert st[i].refs == ["notes.md"] and st[i].links == ["T-1"], st[i]
+    with tempfile.TemporaryDirectory() as d:  # reopen: one open stage per kind
+        repo = new_repo(Path(d))
+        for t in ("01-software-old", "02-software-older", "03-paper-old"):
+            lrun(repo, "add", "stage", t, "--imported", "--status", "done",
+                 "--source", "old.md:1")
+            (repo / "pm/stages" / t).mkdir(parents=True)
+        out = raw_refused(repo, "reopen", "S-1", "S-3", "S-2", "--note", "x")
+        assert out == (
+            "error: cannot reopen S-2: S-1 (01-software-old) is reopened too, and "
+            "at most one software stage may be open\n"
+        ), out
+        code, out = lrun_raw(repo, "reopen", "S-1", "S-3", "--note", "x")
+        assert code == 0 and out == "reopened S-1: x\nreopened S-3: x\n", out
+
+
+# DB-92 (S-6 W1): set takes several ids; shared options only
+def test_multi_id_set() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))  # S-1 01-paper-x, T-1, D-1
+        (repo / "notes.md").write_text("x")
+        # per-entry options refuse several ids, one line per option
+        for argv in (
+            ("--label", "01/W9"), ("--title", "t"), ("--note-replace", "x"),
+            ("--ref-drop", "notes.md"), ("--status", "planned"),
+            ("--before", "S-1"), ("--after", "S-1"),
+        ):
+            out: str = raw_refused(repo, "set", "T-1", "D-1", *argv)
+            assert out == f"error: {argv[0]} sets one entry: give one ID\n", out
+        out = raw_refused(repo, "set", "T-1", "D-1", "--desc", "d")
+        assert out == (
+            "error: --desc describes one entry: give one ID, or `rk set ID --desc` "
+            "for each\n"
+        ), out
+        out = raw_refused(repo, "set", "T-1", "D-1", "--title", "t", "--label", "01/W9")
+        assert out == (
+            "error: --label sets one entry: give one ID\n"
+            "error: --title sets one entry: give one ID\n"
+        ), out
+        assert lrun_raw(repo, "set", "T-1", "T-1", "--title", "one")[0] == 0  # dup
+        # shared options: one receipt line per entry
+        n: int = len(jl(repo))
+        code, out = lrun_raw(
+            repo, "set", "T-1", "D-1", "--owner", "user", "--note", "n",
+            "--ref", "notes.md", "--link", "S-1",
+        )  # fmt: skip
+        assert code == 0 and out == (
+            "updated T-1: owner, note, links, refs (stage S-1)\n"
+            "updated D-1: owner, note, links, refs (stage S-1)\n"
+        ), out
+        assert len(jl(repo)) == n + 2
+        out = raw_refused(repo, "set", "T-1", "T-99", "D-99", "--note", "n")
+        assert out == "error: no such entry T-99\nerror: no such entry D-99\n", out
+        # --stage backfill: debts go into a closed stage, an open task cannot
+        lrun(repo, "close", "T-1", "--note", "ok")
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
+        assert lrun(repo, "add", "stage", "software-z", "--open")[0] == 0  # S-2
+        for t in ("a", "b", "c"):  # DB-1 .. DB-3, in S-2
+            assert lrun(repo, "add", "debt", t)[0] == 0
+        assert lrun(repo, "add", "task", "t2", "--note", "n")[0] == 0  # T-2
+        n = len(jl(repo))
+        code, out = lrun_raw(repo, "set", "DB-1", "DB-2", "--stage", "S-1")
+        assert code == 0 and out == (
+            "updated DB-1: stage (stage S-1)\nupdated DB-2: stage (stage S-1)\n"
+        ), out
+        assert len(jl(repo)) == n + 2
+        out = raw_refused(repo, "set", "DB-3", "T-2", "--stage", "S-1")
+        assert out == (
+            "error: T-2: S-1 is closed (done); an open task cannot go into it: "
+            "pick an open stage\n"
+        ), out
+        assert L.load(repo)["DB-3"].stage == "S-2"
+        # an entry already there: unchanged, no event; the others write
+        n = len(jl(repo))
+        code, out = lrun_raw(repo, "set", "DB-1", "DB-3", "--stage", "S-1")
+        assert code == 0 and out == (
+            "unchanged DB-1 (stage S-1)\nupdated DB-3: stage (stage S-1)\n"
+        ), out
+        assert len(jl(repo)) == n + 1
 
 
 # spec "What staged counts as": not done for stage-close (text names rk land)

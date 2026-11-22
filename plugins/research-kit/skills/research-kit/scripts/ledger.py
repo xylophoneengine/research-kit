@@ -36,8 +36,9 @@ from datetime import date, datetime
 from fractions import Fraction
 from pathlib import Path
 from types import ModuleType
-from typing import BinaryIO
+from typing import BinaryIO, TypeVar
 
+_T = TypeVar("_T")
 LEDGER_REL: str = "pm/ledger.jsonl"
 STATUS_REL: str = "pm/STATUS.md"
 STAGE_RECORD: str = "LEDGER.md"  # in the stage folder, written by stage-close
@@ -1826,6 +1827,52 @@ def _need_desc(cmd: str, e: Entry, desc: str) -> None:
         )
 
 
+def _refuse(msgs: list[str]) -> LedgerError:
+    """One error for several refusals: main prints each as its own `error:` line."""
+    return LedgerError("\nerror: ".join(dict.fromkeys(msgs)))
+
+
+def _all_or_none(items: list[str], one: Callable[[str], _T]) -> list[_T]:
+    """DB-92: `one` of every item, all checked before anything is written; each
+    refusal is one error line, led by its item when there are several and the
+    text does not name it, and any refuses the whole call."""
+    out: list[_T] = []
+    errs: list[str] = []
+    for x in items:
+        try:
+            out.append(one(x))
+        except LedgerError as err:
+            msg: str = str(err)
+            errs.append(msg if len(items) == 1 or x in msg else f"{x}: {msg}")
+    if errs:
+        raise _refuse(errs)
+    return out
+
+
+def _ids(state: dict[str, Entry], refs: list[str]) -> list[str]:
+    """The ids `refs` name, duplicates collapsed (an id and its label too)."""
+    found: list[str] = _all_or_none(
+        list(dict.fromkeys(refs)), lambda r: resolve(state, r)
+    )
+    return list(dict.fromkeys(found))
+
+
+ONE_ID: dict[str, str] = {
+    "--desc": "--desc describes one entry: give one ID, or `rk set ID --desc` "
+    "for each",
+    "--commit": "--commit names the work of one entry: give one ID",
+}
+
+
+def _one_id(ids: list[str], given: list[str]) -> None:
+    """DB-92 Q2: with several ids, an option that sets one entry's own value is
+    refused, one error line per option."""
+    if len(ids) > 1 and given:
+        raise _refuse(
+            [ONE_ID.get(g, f"{g} sets one entry: give one ID") for g in given]
+        )
+
+
 def _union(old: list[str], new: list[str]) -> list[str]:
     return list(dict.fromkeys([*old, *new]))
 
@@ -1871,7 +1918,7 @@ def _cmd_start(a: argparse.Namespace) -> int:
     if out[0].startswith("started"):  # stderr: the receipt line stays as pinned
         print(
             "note: running ends with rk staged, then rk land (work on a branch), "
-            "or rk close (work on the base branch); each needs --desc",
+            "or rk close (work on the base branch); staged and close need --desc",
             file=sys.stderr,
         )
     return 0
@@ -1888,10 +1935,20 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
         "close": "done", "drop": "dropped", "shelve": "shelved", "reopen": "open"
     }[cmd]
     ids: list[str] = []
+    keeps: list[str] = []  # entries that keep their own desc (several ids)
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
-        e: Entry = _entry(state, a.id)
-        ids.append(e.id)
+        ids[:] = _ids(state, a.ids)
+        _one_id(ids, [
+            g for g, v in (("--desc", desc), ("--commit", getattr(a, "commit", [])))
+            if v and cmd == "close"
+        ])  # fmt: skip
+        reopened: list[Entry] = []  # stages this call reopens: one per kind
+        return _all_or_none(ids, lambda i: one(state, state[i], reopened))
+
+    def one(
+        state: dict[str, Entry], e: Entry, reopened: list[Entry]
+    ) -> dict[str, object]:
         if e.type == "stage" and cmd != "reopen" and e.status == "planned":
             raise LedgerError(
                 f"{e.id} is a planned stage: use rk set {e.id} --status "
@@ -1948,6 +2005,14 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
                     "imported or folderless stage); restore it or add a new stage"
                 )
             _check_one_per_kind(state, e.title, f"reopen {e.id}")
+            kind: str | None = _stage_kind(e.title)
+            for x in reopened:
+                if kind is not None and _stage_kind(x.title) == kind:
+                    raise LedgerError(
+                        f"cannot reopen {e.id}: {x.id} ({x.title}) is reopened "
+                        f"too, and at most one {kind} stage may be open"
+                    )
+            reopened.append(e)
         if cmd != "reopen":
             _need_desc(cmd, e, desc)
         f: dict[str, object] = {
@@ -1955,7 +2020,10 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
             "note": _note_plus(e.note, note),
             "reason": note,  # why it has this status now; the next one replaces it
         }
-        if desc:
+        if desc and len(ids) > 1 and e.desc:  # Q3: a shared desc fills, keeps
+            if desc != e.desc:
+                keeps.append(e.id)
+        elif desc:
             f["desc"] = desc
         if cmd == "close":
             f.update(trace_fields(repo, state, e, a))  # --commit: its files
@@ -1964,15 +2032,21 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
         links: list[str] = _links(state, [] if cmd == "reopen" else a.link)
         if links:
             f["links"] = _union(e.links, links)
-        return [make_event(who, "set", e.id, f)]
+        return make_event(who, "set", e.id, f)
 
     state: dict[str, Entry] = append(repo, build)
     verb: str = {
         "close": "closed", "drop": "dropped", "shelve": "shelved", "reopen": "reopened"
     }[cmd]
-    print(f"{verb} {ids[0]}: {_cut(note)}{_in_stage(state[ids[0]])}")
-    if cmd == "close":
-        _warn_uncommitted(repo, state[ids[0]])
+    for i in ids:
+        print(f"{verb} {i}: {_cut(note)}{_in_stage(state[i])}")
+    for i in keeps:
+        print(f"note: {i} keeps its desc; rk set {i} --desc replaces it",
+              file=sys.stderr)
+    for i in ids if cmd == "close" else []:
+        if not a.commit:  # close reads no branch: say so when one has work
+            _warn_unmerged(repo, state[i])
+        _warn_uncommitted(repo, state[i])
     return 0
 
 
@@ -2155,12 +2229,22 @@ def _cmd_set(a: argparse.Namespace) -> int:
             "--note adds a line to the note and needs text; "
             "--note-replace '' clears the note"
         )
-    keys: list[str] = []
+    keys: dict[str, list[str]] = {}
     ids: list[str] = []
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
-        e: Entry = _entry(state, a.id)
-        ids.append(e.id)
+        ids[:] = _ids(state, a.ids)
+        _one_id(ids, [  # DB-92 Q2: --note, --ref, --link, --owner, --stage are shared
+            g for g, v in (
+                ("--label", a.label), ("--title", a.title),
+                ("--note-replace", a.note_replace), ("--status", a.status),
+                ("--before", a.before), ("--after", a.after), ("--desc", a.desc),
+            ) if v is not None
+        ] + (["--ref-drop"] if a.ref_drop else []))  # fmt: skip
+        return [ev for evs in _all_or_none(ids, lambda i: one(state, state[i]))
+                for ev in evs]
+
+    def one(state: dict[str, Entry], e: Entry) -> list[dict[str, object]]:
         f: dict[str, object] = {}
         if a.status is not None:
             f.update(_stage_status(state, e, a.status))
@@ -2223,14 +2307,15 @@ def _cmd_set(a: argparse.Namespace) -> int:
                 )
             kept: list[str] = [r for r in e.refs if r not in a.ref_drop]
             f["refs"] = _union(kept, a.ref)
-        keys.extend("label" if k == "legacy_id" else k for k in f)
+        keys[e.id] = ["label" if k == "legacy_id" else k for k in f]
         return [make_event(who, "set", e.id, f)] if f else []
 
     state: dict[str, Entry] = append(repo, build)
-    tail: str = _in_stage(state[ids[0]])
-    print(f"updated {ids[0]}: {', '.join(keys)}{tail}" if keys
-          else f"unchanged {ids[0]}{tail}")
-    folder: str = _stage_dir(state[ids[0]])
+    for i in ids:
+        tail: str = _in_stage(state[i])
+        print(f"updated {i}: {', '.join(keys[i])}{tail}" if keys[i]
+              else f"unchanged {i}{tail}")
+    folder: str = _stage_dir(state[ids[0]])  # --status: one id
     if a.status == "dropped" and "/P-" in folder and (repo / folder).is_dir():
         print(f"folder {folder} is left: move it to pm/waste")  # the waste step
     return 0
@@ -3426,9 +3511,11 @@ def _trace_commits(
 
 
 def _warn_unmerged(repo: Path, e: Entry) -> None:
-    """close without --commit: a stderr warning when the entry's branch (the
-    recorded one, else t/<id>) exists and has commits that are not on the base,
-    since close reads no branch: rk staged does. Silent otherwise."""
+    """close without --commit, after the write: a stderr warning when the
+    entry's branch (the recorded one, else t/<id>) exists and has commits that
+    are not on the base, since close reads no branch: rk staged does; a note
+    when it has none and the entry records no files (merged: --commit records
+    them, DB-101). Silent otherwise."""
     br: str = e.branch or f"t/{e.id}"
     try:
         bs: str = str(read_config(repo).get("base", "main"))
@@ -3438,15 +3525,25 @@ def _warn_unmerged(repo: Path, e: Entry) -> None:
         repo, ["rev-parse", "--verify", "--quiet", f"refs/heads/{br}"]
     ) is None:
         return
-    res: subprocess.CompletedProcess[bytes] | None = _git_ok(
+    res: subprocess.CompletedProcess[bytes] | None = _git(
         repo, ["show", "-s", "--format=%h", f"{bs}..{br}", "--"]
     )
-    if res is not None:
+    if res is None or res.returncode != 0:
+        return
+    n: int = len(res.stdout.split())
+    if n:
         print(
-            f"warning: branch {br} has {len(res.stdout.split())} commits that are "
-            f"not on {bs}, and close records no files from it: rk reopen {e.id}, "
-            f"then rk staged {e.id} (it records them); once merged, close "
-            "--commit <merge commit> records them too",
+            f"warning: branch {br} has {n} commit{'s' if n > 1 else ''} that "
+            f"{'are' if n > 1 else 'is'} not on {bs}, and close records no files "
+            f"from it: rk reopen {e.id}, then rk staged {e.id} (it records "
+            "them); once merged, close --commit <merge commit> records them too",
+            file=sys.stderr,
+        )
+    elif not e.files:
+        print(
+            f"note: branch {br} has no commits beyond {bs} and {e.id} records no "
+            f"files: if its work is merged, rk reopen {e.id}, then rk close {e.id} "
+            "--commit <merge commit> records it",
             file=sys.stderr,
         )
 
@@ -3546,9 +3643,7 @@ def trace_fields(
             repo, e, getattr(a, "branch", None), getattr(a, "base", None),
             a.cmd == "staged",
         )
-    else:
-        if a.cmd == "close":
-            _warn_unmerged(repo, e)
+    else:  # close: _warn_unmerged after the write
         f = {}
     if f:
         _warn_reused(state, e, f)
@@ -4102,7 +4197,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     for name in ("close", "drop", "shelve", "reopen"):
         pc: argparse.ArgumentParser = sub.add_parser(name, parents=[common])
-        pc.add_argument("id")
+        pc.add_argument("ids", nargs="+", metavar="ID")
         pc.add_argument(
             "--note", default=None,
             help="required: added as a new line of the note and stored as the "
@@ -4142,7 +4237,7 @@ def _parser() -> argparse.ArgumentParser:
         else:
             pg.set_defaults(stage=None)
     pt: argparse.ArgumentParser = sub.add_parser("set", parents=[common])
-    pt.add_argument("id")
+    pt.add_argument("ids", nargs="+", metavar="ID")
     pt.add_argument("--title", default=None)
     pt.add_argument("--owner", default=None)
     pt.add_argument("--label", default=None, help="unique; e.g. 03b/W4")

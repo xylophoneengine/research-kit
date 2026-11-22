@@ -491,7 +491,7 @@ def test_help_usage_lists_ledger_commands() -> None:
     for cmd in cmds:
         assert re.search(rf"[{{,]{cmd}[,}}]", usage), usage
         assert re.search(rf"[{{,]{cmd}[,}}]", positional), positional
-    assert "rk.py shelve ID --note TEXT" in r.stdout, r.stdout  # the reference
+    assert "rk.py shelve ID [ID ...] --note TEXT" in r.stdout, r.stdout  # reference
 
 
 def test_help_usage_lists_staged_and_land() -> None:  # spec-staged-status, D-50/51

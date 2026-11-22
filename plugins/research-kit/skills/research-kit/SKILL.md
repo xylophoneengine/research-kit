@@ -79,6 +79,13 @@ stage like an open one. Out of staged: `close` or `land` (done), `start`
 not staged refuses the whole call); `landed 0` when there is none. `set --status
 staged` is not offered. Why: DB-29 stayed `open` while its fix sat on a branch;
 close only what is on the base branch.
+`close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
+write, one receipt line each; every id is checked first and one bad id refuses
+the whole call (one error line each). With several ids only shared options
+pass: `--note`, `--ref`, `--link`, on `set` also `--owner` and `--stage`; one
+`--desc` of drop or shelve fills only entries without one (others keep theirs,
+with a note); `close` then takes no `--desc` or `--commit`. Why: twins,
+backfills and triage verdicts in one call (DB-92).
 `close`, `drop`, `shelve` and `reopen` also store their `--note` as the field
 `reason` (why the entry has its current status; the next one replaces it; the
 note still appends as before); `show` prints `reason: ...`, the stage record
