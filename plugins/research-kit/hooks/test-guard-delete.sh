@@ -217,6 +217,11 @@ for c in 'git commit -m "fix; rm wrapper"' 'git commit -m "notes (del key) fixed
   "Write-Output 'x; Remove-Item y'"; do
   tp none "$c"
 done
+# crit1 N2: a here-string body is text the PS rules see, as a '...' string (dev denied these)
+for c in $'iex @\'\nRemove-Item x\n\'@' $'Invoke-Expression @"\nRemove-Item x\n"@' $'$c = @\'\nRemove-Item x\n\'@\niex $c'; do
+  tp deny "$c"
+done
+tp none $'git commit -m @\'\nfix: drop the rm wrapper; it\'s done\n\'@'
 reason="$(jq -n '{tool_input:{command:"waste.sh a b c"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"Lead:"*|"") echo "FAIL subagent reason text: $reason"; fail=1;; esac
 # crit1 m1: the waste.sh read-only exception reads bash quoting; PowerShell closes "a\" there
@@ -288,9 +293,9 @@ case "$reason" in *"cannot read"*"Rewrite it so it parses"*) case "$reason" in *
   *) echo "FAIL subagent unread reason: $reason"; fail=1;; esac
 # DB-86 timing: each under 1 s (a hook past its timeout gives no decision: the command runs)
 TIMEFORMAT=%R
-quick() {
+quick() {  # quick <want> <command> [tp]: the PowerShell tool with tp
   local tf; tf="$(mktemp)"
-  { time t "$1" "$2"; } 2>"$tf"
+  { time "${3:-t}" "$1" "$2"; } 2>"$tf"
   case "$(tail -n 1 "$tf")" in 0.*) ;; *) echo "FAIL took $(tail -n 1 "$tf") s: ${2:0:60}"; fail=1;; esac
   rm -f "$tf"
 }
@@ -309,5 +314,6 @@ fill="$(printf 'a %.0s' $(seq 10000))"; p="rm -rf x; echo $fill"
 for d in 1 2 3 4 5 6 7 8; do p="env foo find . -exec sh -c '$(printf '%s' "$p" | sed "s/'/'\\\\''/g")' \\;"; done
 quick deny "$p"
 quick ask "$(printf "\$(('((')) %.0s" $(seq 9000))"; t deny ': $(( $(rm -rf x) ))'; t none ': $(( 1 + 2 ))'
+quick deny "iex @'"$'\n'"$(printf 'Get-Date\n%.0s' $(seq 11000))"$'\nRemove-Item x\n\'@' tp  # crit1 N2
 [ "$fail" = 0 ] && echo "guard tests ok"
 exit "$fail"

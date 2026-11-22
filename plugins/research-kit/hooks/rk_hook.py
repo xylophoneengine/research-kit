@@ -45,6 +45,7 @@ PS_DELETERS: frozenset[str] = frozenset({"remove-item", "ri", "rd", "del", "eras
 SHELLS: frozenset[str] = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 # a pipeline into one of these runs what the commands before it print
 RUNNERS: frozenset[str] = SHELLS | {"eval", "source", ".", "ssh", "xargs", "parallel"}
+WIN_RUNNERS: frozenset[str] = frozenset({"powershell", "pwsh", "cmd"})  # on Windows
 RESERVED: frozenset[str] = frozenset({
     "!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done",
     "esac", "coproc",
@@ -318,9 +319,11 @@ class _Lexer:
                 j = s.find("\n" + s[i + 1] + "@", i + 2)
                 if j < 0:
                     raise _Unreadable("no closing here-string")
-                if two == '@"':
-                    self._dq(i + 2, False, nest + 1, j)
-                out.append(SUB)
+                body: str = (
+                    self._dq(i + 2, False, nest + 1, j)[0] if two == '@"'
+                    else s[i + 2:j]
+                )  # text, as a '...' string: the PS rules see it (crit1 N2: iex @'..'@)
+                out.append(shlex.quote(body.translate(HIDE)))
                 i = j + 3
             elif c == "'":
                 j = s.find("'", i + 1)
@@ -670,7 +673,10 @@ def _runs_code(argv: list[str], win: bool) -> bool:
     """argv runs code it reads: a shell, Python, eval, ssh, ... as the command, or
     named by a command that does more than show text (docker exec -i c sh)."""
     names: list[str] = [_name(w, win) for w in argv]
-    if names[:1] and (names[0] in RUNNERS or _is_py(names[0], win)):
+    if names[:1] and (
+        names[0] in RUNNERS or _is_py(names[0], win)
+        or (win and names[0] in WIN_RUNNERS)  # cmd <<EOF del x (crit1 N2)
+    ):
         return True
     return not _text_only(argv, win) and any(
         n in SHELLS or _is_py(n, win) for n in names[1:]

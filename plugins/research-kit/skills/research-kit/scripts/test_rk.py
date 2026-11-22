@@ -1869,6 +1869,9 @@ def test_hook_windows_bash_rules() -> None:
     cases: list[str] = [
         'py -3 -c "import shutil; shutil.rmtree(1)"', "cmd //c del x",
         'pwsh -c "Remove-Item x"', "Remove-Item x",
+        # crit1 N2: a heredoc into powershell / cmd is code they run
+        "powershell -Command - <<'EOF'\nRemove-Item x\nEOF",
+        "cmd <<'EOF'\ndel /q x\nEOF",
     ]
     for windows in (True, False):
         h.WINDOWS = windows
