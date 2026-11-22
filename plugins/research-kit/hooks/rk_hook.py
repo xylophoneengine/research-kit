@@ -91,7 +91,8 @@ GIT_ARG: frozenset[str] = frozenset({
 # git -c keys whose value git runs as a shell command (endings, lower case)
 GIT_CMD_KEYS: tuple[str, ...] = (
     "pager", "editor", "command", "program", "helper", "textconv", "clean",
-    "smudge", "process", "driver", "difffilter", "external",
+    "smudge", "process", "driver", "difffilter", "external", "cmd", "uploadpack",
+    "receivepack", "fsmonitor", "askpass", "hook",
 )
 SSH_ARG: str ="BbcDEeFIiJLlmOoPpQRSWw"  # ssh -X <value>
 FIND_EXEC: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir"})

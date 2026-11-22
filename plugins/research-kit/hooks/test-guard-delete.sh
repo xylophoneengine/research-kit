@@ -260,6 +260,8 @@ t deny 'eval -- rm -rf x'; t deny 'watch -n 5 rm x'; t deny "watch -n 5 'rm x'";
 # crit1 m2-m4, blind1 F6
 t deny 'echo git clean -fdx | sh'; t deny 'echo find . -delete | sh'; t deny "git -c alias.x='clean -fdx' x"
 t none $'git -c user.name="it\'s me" commit -m x'; t none "git -c user.name='a; rm' commit -m x"
+t deny "git -c difftool.x.cmd='rm -rf y' difftool -y --tool x HEAD"; t deny "git -c remote.origin.uploadpack='rm -rf y;' fetch origin"
+t deny "git -c core.fsmonitor='rm -rf y' status"; t none 'git -c core.fsmonitor=true status'  # crit1 n2
 t deny 'setsid rm x'; t deny 'flock /tmp/l rm x'; t deny 'caffeinate rm x'; t deny 'script -q /dev/null rm x'
 t deny 'parallel rm ::: a b'; t ask '{rm,-rf,x}'; t ask '/bin/r[m] -rf x'; t none '[ -f x ] && echo y'
 t none 'timeout 60 grep -rn rm .'; t none 'xargs grep -l rm < files'; t none 'sudo grep -r rm /etc/x'
