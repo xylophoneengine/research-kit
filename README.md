@@ -395,9 +395,11 @@ per stage, and one for `unstaged / backlog`, each with its entries as cards, in
 the sort chosen in its sort menu; a block gives the stage's span of days, and a
 planned stage its place in the queue instead. When a stage filter is set the
 tab shows only the filtered stages. The timeline tab is the log of events.
-On the board a card of a staged entry carries a stage chip: `NN` for an opened
-or done stage, `~NN` (the kit's forecast, not computed in the viewer) for a
-planned one, none for backlog; cards of a planned or shelved stage are dimmed.
+On the board a card of a staged entry carries a stage chip: the stage id
+(`S-5`, its title as tooltip; dashed border for a planned stage), none for
+backlog; cards of a planned or shelved stage are dimmed. Each card also shows the
+day it entered its column: `created` (open, planned, deferred), `started`,
+`staged` or `closed` (done, dropped, shelved, superseded) with a short date.
 Reorder the board columns by dragging a column header or with the arrow buttons
 in it; "reset order" restores the default; the order is kept in the browser
 (`localStorage`; without it the default order is used). The status `staged`

@@ -5,6 +5,7 @@ import {
   NONE,
   age,
   backlinks,
+  cardDate,
   cardStage,
   dropCol,
   moveCol,
@@ -580,24 +581,60 @@ test("file filter: route round trip, touches (files, old path, refs), visible (T
   expect(lib.fileStat(f("x", { add: -1, del: -1 }))).toBe("binary");
 });
 
-// T-124 C2: chip `NN` for an opened or done stage, `~NN` for a planned one, none for the
-// backlog; a planned or shelved stage dims its cards
-test("cardStage: chip and dimming (T-124, C2)", () => {
+// T-133 (D-143): the chip is the stage id with the stage title as tooltip; a planned
+// stage's chip is dashed (planned); a planned or shelved stage dims its cards
+test("cardStage: chip, tooltip, planned, dimming (T-133)", () => {
   const stg = (id: string, status: string, title: string): Entry => ({ ...s1, id, status, title });
   const all = [
     stg("S-1", "open", "01-software-a"), stg("S-2", "done", "02-paper-b"),
     stg("S-3", "planned", "paper-c"), stg("S-4", "shelved", "paper-d"),
   ];
   const by = new Map(all.map((e) => [e.id, e]));
-  const fc = { "S-3": "~03" };
-  const of = (stage: string): { chip: string; dim: boolean } => cardStage({ ...t2, stage }, by, fc);
-  expect(of("S-1")).toEqual({ chip: "01", dim: false });
-  expect(of("S-2")).toEqual({ chip: "02", dim: false });
-  expect(of("S-3")).toEqual({ chip: "~03", dim: true });
-  expect(of("S-4")).toEqual({ chip: "", dim: true }); // shelved: a plan name has no number
-  expect(of("")).toEqual({ chip: "", dim: false }); // backlog
-  expect(of("S-9")).toEqual({ chip: "", dim: false }); // a stage the ledger lacks
-  expect(cardStage(all[2], by, fc)).toEqual({ chip: "~03", dim: true }); // a stage card is its own
+  const of = (stage: string): ReturnType<typeof cardStage> => cardStage({ ...t2, stage }, by);
+  const tag = (i: number, planned: boolean, dim: boolean): ReturnType<typeof cardStage> =>
+    ({ chip: all[i].id, stageTitle: all[i].title, planned, dim });
+  expect(of("S-1")).toEqual(tag(0, false, false));
+  expect(of("S-2")).toEqual(tag(1, false, false));
+  expect(of("S-3")).toEqual(tag(2, true, true));
+  expect(of("S-4")).toEqual(tag(3, false, true)); // shelved: dimmed, not dashed
+  expect(of("")).toEqual({ chip: "", stageTitle: "", planned: false, dim: false }); // backlog
+  expect(of("S-9")).toEqual({ chip: "", stageTitle: "", planned: false, dim: false }); // a stage the ledger lacks
+  expect(cardStage(all[2], by)).toEqual(tag(2, true, true)); // a stage card is its own
+});
+
+// T-133 (D-143): the card's date line by column
+test("cardDate: word and day by column (T-133)", () => {
+  const now = new Date(2026, 10, 22);
+  const ev = (line: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
+    ({ line, ts, who: "lead", ev: e, id, f });
+  const e = (o: Partial<Entry>): Entry => ({ ...t2, created: "2026-11-05T09:00:00+01:00", ...o });
+  const none = new Map<string, Entry>();
+  const events = [
+    ev(1, "2026-11-06T10:00:00+01:00", "set", "T-2", { status: "running" }),
+    ev(2, "2026-11-07T10:00:00+01:00", "set", "T-2", { status: "staged" }),
+    ev(3, "2026-11-08T10:00:00+01:00", "set", "T-2", { status: "running" }), // the last one counts
+    ev(4, "2026-11-09T10:00:00+01:00", "set", "T-2", { status: "done" }),
+    ev(5, "2025-12-24T10:00:00+01:00", "add", "T-6", { status: "done" }),
+    ev(6, "2026-11-20T10:00:00+01:00", "add", "T-7", { status: "done" }), // an imported add: no close
+  ];
+  const d = (x: Entry): string => cardDate(x, events, none, now);
+  expect(d(e({ status: "open" }))).toBe("created 5 Nov");
+  expect(d(e({ status: "planned" }))).toBe("created 5 Nov");
+  expect(d(e({ status: "open", type: "deferred" }))).toBe("created 5 Nov"); // the deferred column
+  expect(d(e({ status: "running" }))).toBe("started 8 Nov");
+  expect(d(e({ status: "staged" }))).toBe("staged 7 Nov");
+  expect(d(e({ status: "done" }))).toBe("closed 9 Nov");
+  expect(d(e({ id: "T-6", status: "done" }))).toBe("closed 24 Dec 2025"); // an `add` closes a direct entry
+  expect(d(e({ id: "T-8", status: "dropped" }))).toBe("closed 5 Nov"); // no event: created
+  expect(d(e({ id: "T-9", status: "running", started: "2026-11-12T08:00:00+01:00" }))).toBe("started 12 Nov");
+  expect(d(e({ id: "T-7", status: "done", extra: { imported: true, date: "2026-03-02" } }))).toBe("closed 2 Mar");
+  expect(d(e({ id: "T-7", status: "done", created: "" }))).toBe("closed 20 Nov"); // no day, but an event
+  expect(d(e({ id: "T-8", status: "done", created: "" }))).toBe("closed"); // no day at all
+  // an open entry shown as shelved with its stage: the stage's shelve event
+  const stg: Entry = { ...s1, id: "S-4", status: "shelved" };
+  const st = new Map([[stg.id, stg]]);
+  const more = [...events, ev(7, "2026-11-15T10:00:00+01:00", "set", "S-4", { status: "shelved" })];
+  expect(cardDate(e({ stage: "S-4", shown: "shelved" }), more, st, now)).toBe("closed 15 Nov");
 });
 
 // R3 (D-108, D-112, I3, I4): default per column, a hand choice wins, the old stored value

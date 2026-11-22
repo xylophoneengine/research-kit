@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import {
   BOARD_COLS,
   boardCol,
+  cardDate,
   cardStage,
   choiceFromFolded,
   colShown,
@@ -15,6 +16,7 @@ import {
   sortBy,
   underStages,
   type Entry,
+  type Ev,
   type SortKey,
 } from "@/lib/ledger";
 
@@ -25,15 +27,23 @@ const OLD_KEY = "rk-ui-board-folded";
 const ORDER_KEY = "rk-ui-board-order"; // the column order by hand: an array of column names
 const PAGE = 30;
 
+type Tag = ReturnType<typeof cardStage>;
+
 function Card({
   e,
+  date,
   chip,
+  stageTitle,
+  planned,
   dim,
   selected,
   onSelect,
 }: {
   e: Entry;
-  chip: string; // the stage chip text, "" for none
+  date: string; // "created 22 Nov" (cardDate)
+  chip: string; // the stage chip text (the stage id), "" for none
+  stageTitle: string; // the chip's tooltip
+  planned: boolean; // the card's stage is planned: dashed chip
   dim: boolean; // the card's stage is planned or shelved
   selected: boolean;
   onSelect: (id: string) => void;
@@ -53,13 +63,23 @@ function Card({
         <span className="font-mono font-semibold">{e.id}</span>
         <TypeBadge type={e.type} />
         {chip && (
-          <span data-chip={chip} className="ml-auto rounded bg-secondary px-1 font-mono text-secondary-foreground">
+          <span
+            data-chip={chip}
+            title={stageTitle}
+            className={
+              "ml-auto rounded border bg-secondary px-1 font-mono text-secondary-foreground " +
+              (planned ? "border-dashed border-muted-foreground" : "border-transparent")
+            }
+          >
             {chip}
           </span>
         )}
       </div>
       <div className="mt-1 line-clamp-2 break-words">{e.title}</div>
-      <div className="mt-1 text-muted-foreground">{e.owner || "-"}</div>
+      <div className="mt-1 flex justify-between gap-2 text-muted-foreground">
+        <span>{e.owner || "-"}</span>
+        <span data-date={date}>{date}</span>
+      </div>
     </button>
   );
 }
@@ -67,11 +87,13 @@ function Card({
 function Cards({
   entries,
   stageOf,
+  dateOf,
   selected,
   onSelect,
 }: {
   entries: Entry[]; // in the column's order
-  stageOf: (e: Entry) => { chip: string; dim: boolean };
+  stageOf: (e: Entry) => Tag;
+  dateOf: (e: Entry) => string;
   selected: string | null;
   onSelect: (id: string) => void;
 }) {
@@ -79,7 +101,7 @@ function Cards({
   return (
     <div className="space-y-2">
       {entries.slice(0, n).map((e) => (
-        <Card key={e.id} e={e} {...stageOf(e)} selected={e.id === selected} onSelect={onSelect} />
+        <Card key={e.id} e={e} date={dateOf(e)} {...stageOf(e)} selected={e.id === selected} onSelect={onSelect} />
       ))}
       {entries.length > n && (
         <Button variant="outline" size="sm" onClick={() => setN(n + PAGE)}>
@@ -145,6 +167,7 @@ function saveOrder(order: string[]): void {
 export function Board({
   entries,
   all,
+  events,
   sort,
   desc,
   statusFilter,
@@ -156,6 +179,7 @@ export function Board({
   forecast: Record<string, string> | undefined; // the kit's plan.forecast, for the stage order
   entries: Entry[];
   all: Entry[];
+  events: Ev[]; // the ledger's, for the date of a card
   sort: SortKey;
   desc: boolean;
   statusFilter: string[] | null;
@@ -185,7 +209,9 @@ export function Board({
     }
   };
   const stages = useMemo(() => new Map(all.filter((e) => e.type === "stage").map((e) => [e.id, e])), [all]);
-  const stageOf = (e: Entry): { chip: string; dim: boolean } => cardStage(e, stages, forecast);
+  const stageOf = (e: Entry): Tag => cardStage(e, stages);
+  const now = new Date();
+  const dateOf = (e: Entry): string => cardDate(e, events, stages, now);
   const sel = statusFilter && narrowed(statusFilter);
   const pass = (s: string): boolean => !sel || sel.length === 0 || sel.includes(s);
   const cols = order.filter((c) =>
@@ -295,7 +321,7 @@ export function Board({
                   </button>
                 </span>
               </div>
-              <Cards entries={es} stageOf={stageOf} selected={selected} onSelect={onSelect} />
+              <Cards entries={es} stageOf={stageOf} dateOf={dateOf} selected={selected} onSelect={onSelect} />
             </div>
           );
         })}

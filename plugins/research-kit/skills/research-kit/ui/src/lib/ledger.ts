@@ -85,16 +85,49 @@ export function dropCol(order: string[], col: string, onto: string): string[] {
 }
 
 // A board card's stage chip and dimming: the stage of the entry (a stage card is its
-// own), its number as stageNumber gives it (`NN` opened or done, `~NN` planned) and
-// whether that stage is planned or shelved. No stage (backlog): no chip, not dimmed.
+// own), its id as the chip (`S-5`), its title for the chip's tooltip, whether it is
+// planned (dashed chip) and whether it is planned or shelved (dimmed card). No stage
+// (backlog): no chip, not dimmed.
 export function cardStage(
   e: Entry,
   stages: Map<string, Entry>,
-  forecast: Record<string, string> | undefined,
-): { chip: string; dim: boolean } {
+): { chip: string; stageTitle: string; planned: boolean; dim: boolean } {
   const st = e.type === "stage" ? e : stages.get(e.stage);
-  if (!st) return { chip: "", dim: false };
-  return { chip: stageNumber(st, forecast), dim: ["planned", "shelved"].includes(shownStatus(st)) };
+  if (!st) return { chip: "", stageTitle: "", planned: false, dim: false };
+  const s = shownStatus(st);
+  return { chip: st.id, stageTitle: st.title, planned: s === "planned", dim: s === "planned" || s === "shelved" };
+}
+
+// the word before a board card's date, by column; every other column is "closed"
+const DATE_WORD: Record<string, string> = {
+  open: "created", planned: "created", deferred: "created", running: "started", staged: "staged",
+};
+
+// "22 Nov" for "2026-11-22"; the year is added when it is not that of `now`
+function cardDay(day: string, now: Date): string {
+  const y = Number(day.slice(0, 4));
+  return `${+day.slice(8, 10)} ${MONTHS[+day.slice(5, 7) - 1]}${y === now.getFullYear() ? "" : ` ${y}`}`;
+}
+
+// A board card's date line, "<word> <short day>": created (open, planned, deferred),
+// started, staged, or closed (done, dropped, shelved, superseded), the day of the last
+// event that set the column's status. An entry shown with its stage's status (open in a
+// shelved stage) takes the stage's event. Without such an event (an imported entry's own
+// `add` is none: it carries the import day) the day it was created (entryDay), for a
+// running one its `started`.
+export function cardDate(e: Entry, events: Ev[], stages: Map<string, Entry>, now: Date): string {
+  const word = DATE_WORD[boardCol(e)] ?? "closed";
+  const shown = shownStatus(e);
+  const src = shown !== e.status ? (stages.get(e.stage) ?? e) : e;
+  const ok = (s: string): boolean => DAY_RE.test(s.slice(0, 10));
+  const ev = events
+    .filter((x) => x.id === src.id && x.f.status === shown && !(x.ev === "add" && src.extra.imported === true))
+    .pop();
+  const day =
+    word === "created"
+      ? entryDay(e)
+      : ev && ok(ev.ts) ? ev.ts.slice(0, 10) : word === "started" && ok(e.started) ? e.started.slice(0, 10) : entryDay(e);
+  return day ? `${word} ${cardDay(day, now)}` : word;
 }
 
 // The status shown for an entry (badge, filter, counts, board, sort): the kit's

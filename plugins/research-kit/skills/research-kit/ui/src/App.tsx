@@ -197,6 +197,7 @@ export default function App() {
                     statusFilter={route.status}
                     forecast={ledger.plan?.forecast}
                     all={ledger.entries}
+                    events={ledger.events}
                     // the whole ledger, before the filters: the planned column stays put while filtering
                     planned={ledger.entries.filter((e) => shownStatus(e) === "planned").length}
                     selected={route.e}

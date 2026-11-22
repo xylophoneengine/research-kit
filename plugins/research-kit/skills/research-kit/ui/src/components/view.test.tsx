@@ -50,6 +50,7 @@ const board = (o: Partial<ComponentProps<typeof Board>> = {}): string =>
     <Board
       entries={[]}
       all={o.entries ?? []}
+      events={[]}
       sort="default"
       desc={false}
       statusFilter={null}
@@ -160,9 +161,10 @@ test("board: planned and shelved columns are grouped and follow the sort inside 
   expect(rowsIn(show({ sort: "id", entries: byId }), "planned")).toEqual(["S-3", "T-4", "T-5", "S-2", "T-3", "T-9"]);
 });
 
-// T-124 C2: each card of a staged entry has the stage chip (`NN` opened or done, `~NN`
-// planned, none for backlog); cards of a planned or shelved stage are dimmed
-test("board: stage chip and dimmed cards (T-124, C2)", () => {
+// T-133 (D-143): each card of a staged entry has the stage chip (the stage id, title as
+// tooltip, dashed for a planned stage, none for backlog); cards of a planned or shelved
+// stage are dimmed; every card shows "<word> <day>" by its column
+test("board: stage chip and dimmed cards, card date (T-133)", () => {
   store({ "rk-ui-board-cols": '{"planned":true,"shelved":true}' });
   const entries = [
     stage("S-1", "open", "01-software-a"), task("T-1", "S-1"), task("T-2", ""),
@@ -170,12 +172,25 @@ test("board: stage chip and dimmed cards (T-124, C2)", () => {
     stage("S-3", "planned", "paper-c"), task("T-4", "S-3", { shown: "planned" }),
     stage("S-4", "shelved", "paper-d"), task("T-5", "S-4", { shown: "shelved" }),
   ];
-  const html = board({ entries, forecast: { "S-3": "~03" }, planned: 2 });
+  const year = new Date().getFullYear();
+  const events: Ev[] = [
+    { line: 1, ts: `${year}-02-03T10:00:00+01:00`, who: "lead", ev: "set", id: "T-3", f: { status: "done" } },
+  ];
+  const html = board({ entries, events, forecast: { "S-3": "~03" }, planned: 2 });
   const card = (id: string): string => html.split("<button").find((b) => b.includes(`data-row="${id}"`)) ?? "";
   const chip = (id: string): string | undefined => attr(card(id), "data-chip");
   const dim = (id: string): boolean => /class="[^"]*opacity-60/.test(card(id));
-  expect(["T-1", "T-3", "T-4", "T-5", "T-2"].map(chip)).toEqual(["01", "02", "~03", undefined, undefined]);
-  expect(chip("S-3")).toBe("~03"); // a stage card shows its own number
+  expect(["T-1", "T-3", "T-4", "T-5", "T-2"].map(chip)).toEqual(["S-1", "S-2", "S-3", "S-4", undefined]);
+  expect(chip("S-3")).toBe("S-3"); // a stage card shows its own id
+  const tip = (id: string): string | undefined => attr(/<span data-chip[^>]*>/.exec(card(id))?.[0] ?? "", "title");
+  expect(["T-1", "T-4", "S-3"].map(tip)).toEqual(["01-software-a", "paper-c", "paper-c"]); // the stage title
+  const dashed = (id: string): boolean => /data-chip[^>]*class="[^"]*border-dashed/.test(card(id));
+  expect(["T-4", "S-3"].map(dashed)).toEqual([true, true]);
+  expect(["T-1", "T-3", "T-5", "S-4"].map(dashed)).toEqual([false, false, false, false]);
+  const date = (id: string): string | undefined => attr(card(id), "data-date");
+  const y26 = year === 2026 ? "" : " 2026"; // base's created day is in 2026
+  expect(["T-1", "T-3", "T-4", "T-2"].map(date)).toEqual([`created 13 Nov${y26}`, "closed 3 Feb", `created 13 Nov${y26}`, `created 13 Nov${y26}`]);
+  expect(date("T-5")).toBe(`closed 13 Nov${y26}`); // shown shelved, no event: created
   expect(["T-1", "T-2", "T-3", "S-1"].map(dim)).toEqual([false, false, false, false]);
   expect(["T-4", "S-3", "T-5", "S-4"].map(dim)).toEqual([true, true, true, true]);
 });
