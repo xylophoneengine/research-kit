@@ -217,6 +217,12 @@ for c in 'git commit -m "fix; rm wrapper"' 'git commit -m "notes (del key) fixed
   "Write-Output 'x; Remove-Item y'"; do
   tp none "$c"
 done
+# crit1 N2: a here-string body is text the PS rules see, as a '...' string (dev denied these)
+for c in $'iex @\'\nRemove-Item x\n\'@' $'Invoke-Expression @"\nRemove-Item x\n"@' $'$c = @\'\nRemove-Item x\n\'@\niex $c'; do
+  tp deny "$c"
+done
+tp none $'git commit -m @\'\nfix: drop the rm wrapper; it\'s done\n\'@'; tp none 'Get-ChildItem *.json | pwsh -File x.ps1'
+tp none 'Write-Output "it'"'"'s done" | pwsh -File x.ps1'; tp deny $'& ([scriptblock]::Create(@\'\nRemove-Item x\n\'@))'
 reason="$(jq -n '{tool_input:{command:"waste.sh a b c"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"Lead:"*|"") echo "FAIL subagent reason text: $reason"; fail=1;; esac
 # crit1 m1: the waste.sh read-only exception reads bash quoting; PowerShell closes "a\" there
@@ -255,10 +261,22 @@ t deny 'eval -- rm -rf x'; t deny 'watch -n 5 rm x'; t deny "watch -n 5 'rm x'";
 # crit1 m2-m4, blind1 F6
 t deny 'echo git clean -fdx | sh'; t deny 'echo find . -delete | sh'; t deny "git -c alias.x='clean -fdx' x"
 t none $'git -c user.name="it\'s me" commit -m x'; t none "git -c user.name='a; rm' commit -m x"
+t deny "git -c difftool.x.cmd='rm -rf y' difftool -y --tool x HEAD"; t deny "git -c remote.origin.uploadpack='rm -rf y;' fetch origin"
+t deny "git -c core.fsmonitor='rm -rf y' status"; t none 'git -c core.fsmonitor=true status'  # crit1 n2
 t deny 'setsid rm x'; t deny 'flock /tmp/l rm x'; t deny 'caffeinate rm x'; t deny 'script -q /dev/null rm x'
-t deny 'parallel rm ::: a b'; t ask '{rm,-rf,x}'; t ask '/bin/r[m] -rf x'; t none '[ -f x ] && echo y'
+t deny 'parallel rm ::: a b'; t none '[ -f x ] && echo y'
 t none 'timeout 60 grep -rn rm .'; t none 'xargs grep -l rm < files'; t none 'sudo grep -r rm /etc/x'
 t none 'nohup python3 app.py --mode rm'
+# crit1 N1: a pattern as the command word no longer asks (it misfired on globs fed to python,
+# case patterns, heredoc bodies); {rm,-rf,x} and /bin/r[m] pass, as on dev (a ceiling)
+for c in 'cat *.json | python3 -m json.tool' 'ls *.csv | python3 parse.py' "find . -name '*.md' | python3 count.py" \
+  "git diff -- '*.py' | python3 x.py" "jq '.[]' f.json | python3 x.py" "curl -s 'https://x.org/a?b=[1]' | python3 -c 'import sys'" \
+  'grep -l foo src/*.py | xargs -n1 python3 lint.py' $'python3 - <<\'EOF\'\n[print(x) for x in range(3)]\nEOF' \
+  $'cat <<\'EOF\' | python3\nd["k"] = 1\nEOF' $'cat > x.py <<\'EOF\'\nimport sys\nprint(sys.argv[1])\nEOF\npython3 x.py' \
+  'case $x in a) echo 1;; *) echo 2;; esac'; do
+  t none "$c"; ta none "$c"
+done
+t deny 'echo rm f | python3'
 # a judged body that does not read is judged line by line: a readable delete line denies, an
 # unreadable line asks (crit1 B2: bash runs line 1 here before its syntax error)
 t ask $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test'; t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'
@@ -277,13 +295,13 @@ reason="$(jq -n '{tool_input:{command:"git worktree remove ../w"}}' | "$BASH" "$
 reason="$(jq -n '{tool_input:{command:"git branch -d b"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in "deletes branch b "*"branches. A teammate"*"TO-WASTE:"*) ;; *) echo "FAIL subagent branch reason: $reason"; fail=1;; esac
 reason="$(jq -n '{tool_input:{command:"echo '"'"'x"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-case "$reason" in *"cannot read"*"Rewrite it so it parses"*) case "$reason" in *TO-WASTE*|*approve*) echo "FAIL subagent unread reason: $reason"; fail=1;; esac;;
+case "$reason" in *"cannot read this (no closing quotation)"*"Rewrite it so the guard can read it,"*) case "$reason" in *TO-WASTE*|*approve*) echo "FAIL subagent unread reason: $reason"; fail=1;; esac;;
   *) echo "FAIL subagent unread reason: $reason"; fail=1;; esac
 # DB-86 timing: each under 1 s (a hook past its timeout gives no decision: the command runs)
 TIMEFORMAT=%R
-quick() {
+quick() {  # quick <want> <command> [tp]: the PowerShell tool with tp
   local tf; tf="$(mktemp)"
-  { time t "$1" "$2"; } 2>"$tf"
+  { time "${3:-t}" "$1" "$2"; } 2>"$tf"
   case "$(tail -n 1 "$tf")" in 0.*) ;; *) echo "FAIL took $(tail -n 1 "$tf") s: ${2:0:60}"; fail=1;; esac
   rm -f "$tf"
 }
@@ -302,5 +320,7 @@ fill="$(printf 'a %.0s' $(seq 10000))"; p="rm -rf x; echo $fill"
 for d in 1 2 3 4 5 6 7 8; do p="env foo find . -exec sh -c '$(printf '%s' "$p" | sed "s/'/'\\\\''/g")' \\;"; done
 quick deny "$p"
 quick ask "$(printf "\$(('((')) %.0s" $(seq 9000))"; t deny ': $(( $(rm -rf x) ))'; t none ': $(( 1 + 2 ))'
+quick deny $'rm -rf x\n'"$(printf "\$(('((')) %.0s" $(seq 9000))"  # crit1 n1: over the budget, a delete word denies
+quick deny "iex @'"$'\n'"$(printf 'Get-Date\n%.0s' $(seq 11000))"$'\nRemove-Item x\n\'@' tp  # crit1 N2
 [ "$fail" = 0 ] && echo "guard tests ok"
 exit "$fail"

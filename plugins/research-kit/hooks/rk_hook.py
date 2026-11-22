@@ -53,6 +53,7 @@ PS_DELETERS: frozenset[str] = frozenset({"remove-item", "ri", "rd", "del", "eras
 SHELLS: frozenset[str] = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 # a pipeline into one of these runs what the commands before it print
 RUNNERS: frozenset[str] = SHELLS | {"eval", "source", ".", "ssh", "xargs", "parallel"}
+WIN_RUNNERS: frozenset[str] = frozenset({"powershell", "pwsh", "cmd"})  # on Windows
 RESERVED: frozenset[str] = frozenset({
     "!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done",
     "esac", "coproc",
@@ -98,7 +99,8 @@ GIT_ARG: frozenset[str] = frozenset({
 # git -c keys whose value git runs as a shell command (endings, lower case)
 GIT_CMD_KEYS: tuple[str, ...] = (
     "pager", "editor", "command", "program", "helper", "textconv", "clean",
-    "smudge", "process", "driver", "difffilter", "external",
+    "smudge", "process", "driver", "difffilter", "external", "cmd", "uploadpack",
+    "receivepack", "fsmonitor", "askpass", "hook",
 )
 SSH_ARG: str ="BbcDEeFIiJLlmOoPpQRSWw"  # ssh -X <value>
 FIND_EXEC: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
@@ -327,9 +329,11 @@ class _Lexer:
                 j = s.find("\n" + s[i + 1] + "@", i + 2)
                 if j < 0:
                     raise _Unreadable("no closing here-string")
-                if two == '@"':
-                    self._dq(i + 2, False, nest + 1, j)
-                out.append(SUB)
+                body: str = (
+                    self._dq(i + 2, False, nest + 1, j)[0] if two == '@"'
+                    else s[i + 2:j]
+                )  # text, as a '...' string: the PS rules see it (crit1 N2: iex @'..'@)
+                out.append(shlex.quote(body.translate(HIDE)))
                 i = j + 3
             elif c == "'":
                 j = s.find("'", i + 1)
@@ -679,7 +683,10 @@ def _runs_code(argv: list[str], win: bool) -> bool:
     """argv runs code it reads: a shell, Python, eval, ssh, ... as the command, or
     named by a command that does more than show text (docker exec -i c sh)."""
     names: list[str] = [_name(w, win) for w in argv]
-    if names[:1] and (names[0] in RUNNERS or _is_py(names[0], win)):
+    if names[:1] and (
+        names[0] in RUNNERS or _is_py(names[0], win)
+        or (win and names[0] in WIN_RUNNERS)  # cmd <<EOF del x (crit1 N2)
+    ):
         return True
     return not _text_only(argv, win) and any(
         n in SHELLS or _is_py(n, win) for n in names[1:]
@@ -796,8 +803,9 @@ class _Judge:
         names: list[str] = [_name(w, win) for w in argv]
         args: list[str] = argv[1:]
         i: int
-        if any(ch in argv[0] for ch in "*?[{") and names[0] not in ("[", "[["):
-            self.unread = self.unread or "a pattern as the command word"  # {rm,x}
+        # ponytail: a pattern as the command word ({rm,-rf,x}, /bin/r[m]) is not
+        # expanded; asking for it misfired on globs in text fed to python, case
+        # patterns and heredoc bodies (crit1 N1). Expand braces/globs to catch it.
         if names[0] in DELETERS or (win and names[0] in PS_DELETERS):
             self.deny = True
         elif names[0] == "find":
@@ -960,6 +968,8 @@ def verdict(cmd: str, powershell: bool = False) -> tuple[str, str]:
         judge.line(cmd, 0, powershell)
     except _Unreadable as e:
         why = str(e)
+        if judge.work[0] > WORK:  # as over MAX_CMD (D-140; crit1 n1)
+            judge.deny = judge.deny or bool(re.search(BIG_DEL, cmd, re.A))
     except Exception as e:  # a crashed hook gives no decision: the command would run
         why = f"guard error {type(e).__name__}"
     why = why or judge.unread
@@ -988,8 +998,7 @@ def guard_delete() -> int:
     if decision == "unread" and agent:
         return _deny(
             f"{why}. A teammate/subagent gets no prompt, so it is denied. Rewrite it "
-            "so it parses (close the quote; write file content with the Write tool), "
-            "or hand it to the lead as a plain line."
+            "so the guard can read it, or hand it to the lead as a plain line."
         )
     if decision == "unread":
         return _deny(f"{why}; approve it only if it deletes nothing.", "ask")
