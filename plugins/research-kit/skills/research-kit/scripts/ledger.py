@@ -1414,8 +1414,8 @@ def _add_step(
         )
     if a.status == "staged":  # D-50: one way in
         raise LedgerError(
-            "--status staged: an entry is staged by rk staged ID --note TEXT, no "
-            "add sets it"
+            "--status staged: an entry is staged by rk staged ID --note TEXT --desc "
+            "TEXT, no add sets it"
         )
     if a.status in ("superseded", "shelved"):  # shelved needs a reason: rk shelve
         import_only.append(f"--status {a.status}")
@@ -2033,6 +2033,11 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
         if (a.branch or a.commit) and len(named) != 1:
             raise LedgerError(
                 "--branch and --commit name the work of one entry: give one ID"
+            )
+        if desc and len(named) > 1 and any(not state[i].desc for i in named):
+            raise LedgerError(  # one text must not land on several entries
+                "--desc describes one entry: give one ID, or `rk set ID --desc` "
+                "for each"
             )
         ids[:] = named
         for i in named:
@@ -2662,7 +2667,8 @@ def _names_file(e: Entry, path: str) -> bool:
     """`path` (normalized) is a traced file of `e` (also the old name of a
     rename) or one of its refs."""
     return any(
-        path in (posixpath.normpath(str(x["path"])), posixpath.normpath(str(x["old"])))
+        path in (posixpath.normpath(str(x["path"])),
+                 posixpath.normpath(str(x["old"])) if x["old"] else "")
         for x in e.files
     ) or any(  # a ref may carry a :line or #anchor suffix (the viewer matches so)
         posixpath.normpath(re.split(r"[:#]", r, maxsplit=1)[0]) == path
@@ -2681,6 +2687,8 @@ def _cmd_search(a: argparse.Namespace) -> int:
         raise LedgerError("search needs TEXT, --source, --label or --file")
     needle: str = (a.text or "").lower()
     path: str | None = None if a.file is None else posixpath.normpath(a.file)
+    if path == ".":
+        raise LedgerError("--file needs a file path, not a folder or empty")
     hits: list[Entry] = [
         e
         for e in state.values()
@@ -3368,9 +3376,10 @@ def _git_ok(
 
 
 def _short(repo: Path, rev: str) -> str:
-    """The short hash of commit `rev`, '' when git cannot say."""
+    """The short hash of commit `rev`, '' when git cannot say or `rev` names a
+    blob, tree or tag, not a commit (`^{commit}`: a tag hash is not a commit)."""
     res: subprocess.CompletedProcess[bytes] | None = _git_ok(
-        repo, ["show", "-s", "--format=%h", rev, "--"]
+        repo, ["rev-parse", "--verify", "--quiet", "--short", f"{rev}^{{commit}}"]
     )
     return res.stdout.decode(errors="replace").split()[0] if res else ""
 
@@ -3389,7 +3398,8 @@ def _trace_commits(
             return [], []
         sh: str = _short(repo, h)
         if not sh:
-            raise LedgerError(f"--commit {h}: no such commit in this repo")
+            raise LedgerError(f"--commit {h}: no such commit in this repo (a blob "
+                              "or tree hash is no commit)")
         # --relative: paths as refs are, below the git top; a merge commit is
         # diffed against its first parent (what it brought into the base)
         opts: list[str] = ["--format=", "--diff-merges=first-parent", "--relative",
@@ -3441,7 +3451,7 @@ def _warn_unmerged(repo: Path, e: Entry) -> None:
 
 
 def _trace_branch(
-    repo: Path, e: Entry, branch: str | None, base: str | None
+    repo: Path, e: Entry, branch: str | None, base: str | None, staging: bool = False
 ) -> dict[str, object]:
     """Fields (files, branch, commits) from `<base>...<branch>` for entry `e`:
     branch = the argument, else the recorded one, else t/<id>; base = the
@@ -3478,6 +3488,12 @@ def _trace_branch(
     f: dict[str, object] = {"branch": br} if br != e.branch else {}
     if files or shorts:  # a merged branch diffs empty: keep what was recorded
         f.update({"files": files, "commits": shorts})
+    elif staging and not e.files:  # the worker forgot to commit, most likely
+        print(
+            f"note: branch {br} has no commits beyond {bs}: no files recorded for "
+            f"{e.id} (is the work committed there?)",
+            file=sys.stderr,
+        )
     return f
 
 
@@ -3517,11 +3533,18 @@ def trace_fields(
             keep: list[dict[str, object]] = [
                 x for x in e.files if x["commit"] not in new[1]
             ]
-            f = {"files": [*keep, *new[0]], "commits": _union(e.commits, new[1])}
+            traced: set[object] = {x["path"] for x in keep if not x["commit"]}
+            fresh: list[dict[str, object]] = [  # the branch trace has the file
+                x for x in new[0] if x["path"] not in traced
+            ]
+            f = {"files": [*keep, *fresh], "commits": _union(e.commits, new[1])}
         else:
             f = {}
     elif a.cmd in ("staged", "land"):
-        f = _trace_branch(repo, e, getattr(a, "branch", None), getattr(a, "base", None))
+        f = _trace_branch(
+            repo, e, getattr(a, "branch", None), getattr(a, "base", None),
+            a.cmd == "staged",
+        )
     else:
         if a.cmd == "close":
             _warn_unmerged(repo, e)

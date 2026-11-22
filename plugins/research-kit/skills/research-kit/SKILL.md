@@ -64,9 +64,13 @@ section in STATUS.md. Out of shelved: `reopen` (open; the closed-stage rule
 applies) or `drop`; `close`, `start` and a second `shelve` are refused. `add
 --status shelved` only with `--imported`. Why: the reason is required, so
 "not now" is a decision with its why, not a silent open item.
-`staged ID... --note "<where: branch, commit>" --desc "<for a human>" [--ref P]` moves open or running
-entries (any type but stage and decision) to `staged`: work done, not landed;
-one write, one receipt line each; refused in a planned or shelved stage. A
+`staged ID... --note "<where: branch, commit>" --desc "<for a human>" [--ref P]`
+moves open or running entries (any type but stage and decision) to `staged`:
+work done, not landed; one write, one receipt line each; refused in a planned
+or shelved stage; it also stores the files of the task branch (`t/<ID>`, else
+`--branch`) against the base (`--base`, else `pm/config.json` `base`, else
+`main`), read-only git. `--desc` (full sentences for a human) is required by
+close, drop, shelve, staged and land alike; `--note` stays the agent trace. A
 staged entry stays in the open list (`list --status staged` shows only those),
 is not running, and a staged task blocks `stage-close` and dropping a planned
 stage like an open one. Out of staged: `close` or `land` (done), `start`
