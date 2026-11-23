@@ -105,7 +105,7 @@ export default function App() {
             <SearchIcon />
           </InputGroupAddon>
           <InputGroupInput
-            placeholder="search id, title, note..."
+            placeholder="search id, title, desc, note..."
             value={route.q}
             onChange={(ev) => patch({ q: ev.target.value })}
             onKeyDown={(ev) => ev.key === "Enter" && onEnter()}

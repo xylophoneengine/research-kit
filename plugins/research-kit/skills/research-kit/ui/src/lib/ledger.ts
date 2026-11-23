@@ -381,7 +381,7 @@ export const idHint = (exact: boolean): string =>
 
 // the search box placeholder; `exact` belongs to id mode
 export const searchPlaceholder = (idOnly: boolean, exact: boolean): string =>
-  !idOnly ? "search id, title, note..." : exact ? "whole ids and labels" : "id prefixes, whole labels";
+  !idOnly ? "search id, title, desc, note..." : exact ? "whole ids and labels" : "id prefixes, whole labels";
 
 // the detail pane's `stored:` line: "" unless the stored and the shown status differ;
 // the stage is named only when its status is the shown one (it explains the difference)
@@ -404,7 +404,7 @@ export function matches(e: Entry, q: string, idOnly = false, exact = false): boo
     const id = e.id.toLowerCase();
     return terms.some((t) => (exact ? id === t : id.startsWith(t))) || terms.includes(labelOf(e).toLowerCase());
   }
-  const hay = [e.id, e.title, e.note, e.extra.legacy_id, e.extra.source];
+  const hay = [e.id, e.title, e.desc, e.note, e.extra.legacy_id, e.extra.source];
   return hay.some((h) => typeof h === "string" && h.toLowerCase().includes(n));
 }
 

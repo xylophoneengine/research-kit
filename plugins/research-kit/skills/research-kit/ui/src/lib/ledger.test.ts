@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { typeClasses } from "./typeColor";
-import * as lib from "./ledger"; // the names of the viewer batch (T-96): absent until the build, so only these tests are red
+import * as lib from "./ledger"; // the names of the viewer batch (T-96), reached as `lib.<name>`
 import {
   NONE,
   age,
@@ -86,6 +86,10 @@ test("matches", () => {
   expect(matches(d1, "OLD.MD")).toBe(true);    // source
   expect(matches(d1, "utf-8")).toBe(true);     // note
   expect(matches(d1, "zzz")).toBe(false);
+  // text mode also searches the description (CX1, T-141); id mode does not
+  const withDesc: Entry = { ...d1, desc: "Rotate the Quokka keys" };
+  expect(matches(withDesc, "quokka")).toBe(true);
+  expect(matches(withDesc, "quokka", true)).toBe(false);
 });
 test("id-only search: id prefix or exact label, terms split on spaces and commas", () => {
   const t12: Entry = { ...base, id: "T-12", type: "task", title: "twelve", status: "open",
@@ -340,7 +344,7 @@ test("exactHit: id first, else a unique exact label, case-insensitive", () => {
   expect(exactHit([w1], "")).toBeUndefined();
 });
 
-// ---- timeline layout ----
+// ---- stage and board layout ----
 test("entryDay: extra.date of an imported entry, else created, else empty", () => {
   expect(entryDay(d1)).toBe("2026-10-01");
   expect(entryDay(t2)).toBe("2026-11-13");
@@ -854,12 +858,12 @@ test("storedLine: only on a difference, the stage named only when it explains it
 
 // R11 (I4): the texts of id mode
 test("idHint / searchPlaceholder: the texts of id mode (T-96, R11)", () => {
-  expect(lib.idHint(false)).toBe("ids match by prefix, labels match whole"); // guard: exists today
+  expect(lib.idHint(false)).toBe("ids match by prefix, labels match whole"); // the id-mode hint text
   expect(lib.idHint(true)).toBe("ids match whole, labels match whole");
-  expect(lib.searchPlaceholder(false, false)).toBe("search id, title, note...");
+  expect(lib.searchPlaceholder(false, false)).toBe("search id, title, desc, note...");
   expect(lib.searchPlaceholder(true, false)).toBe("id prefixes, whole labels");
   expect(lib.searchPlaceholder(true, true)).toBe("whole ids and labels");
-  expect(lib.searchPlaceholder(false, true)).toBe("search id, title, note..."); // exact belongs to id mode
+  expect(lib.searchPlaceholder(false, true)).toBe("search id, title, desc, note..."); // exact belongs to id mode
 });
 
 // R15d (I4): a number only for a title in the kit's stage form

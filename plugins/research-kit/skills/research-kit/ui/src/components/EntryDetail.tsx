@@ -209,6 +209,8 @@ export function EntryDetail({
   const stage = e.stage ? idx.get(e.stage) : undefined;
   // stage code of the entry shown (a stage: its own code): resolves a bare work item (W6b)
   const own: string | undefined = stageCodeOf(e.type === "stage" ? e.title : stage?.title ?? "");
+  const files = e.files ?? [];
+  const gitTrace = [e.branch, ...(e.commits ?? [])].filter(Boolean).join(" ");
   const fields: [string, React.ReactNode][] = [
     ["owner", e.owner || "-"],
     [
@@ -294,18 +296,22 @@ export function EntryDetail({
           <p className="mt-1 text-sm text-muted-foreground">(no note)</p>
         )}
       </details>
-      {(e.files ?? []).length > 0 && (
+      {(files.length > 0 || gitTrace) && (
         <Section title="Files">
-          {(e.branch || (e.commits ?? []).length > 0) && (
+          {gitTrace && (
             <p className="mb-1 font-mono text-xs text-muted-foreground">
-              {[e.branch, ...(e.commits ?? [])].filter(Boolean).join(" ")}
+              {gitTrace}
             </p>
           )}
-          <ul className="space-y-0.5">
-            {(e.files ?? []).map((f, i) => (
-              <FileLine key={`${f.path}:${i}`} f={f} onFile={onFile} />
-            ))}
-          </ul>
+          {files.length > 0 ? (
+            <ul className="space-y-0.5">
+              {files.map((f, i) => (
+                <FileLine key={`${f.path}:${i}`} f={f} onFile={onFile} />
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-muted-foreground">no files recorded</p>
+          )}
         </Section>
       )}
       {e.links.length > 0 && <Section title="links"><ul>{e.links.map((x) => line("links", x))}</ul></Section>}

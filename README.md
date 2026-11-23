@@ -392,7 +392,7 @@ With `--pm local` (the local-only `/rk-init` question, asked with the kinds, mod
 
 `/rk-viewer` (or `rk ui` in a terminal) serves a read-only web page for
 `pm/ledger.jsonl` and opens it in your browser. Tabs: list, board, stages and
-timeline; a search box (also Ctrl/Cmd-K) finds an entry by id, title or note, and
+timeline; a search box (also Ctrl/Cmd-K) finds an entry by id, title, desc or note, and
 a detail pane shows one entry with its history. The stages tab shows one block
 per stage, and one for `unstaged / backlog`, each with its entries as cards, in
 the sort chosen in its sort menu; a block gives the stage's span of days, and a

@@ -260,7 +260,7 @@ test("filters: a facet set to all reads (all)", () => {
 
 // R4: a planned stage has the hollow dot (a solid border on the background fill, not
 // the dashed dot of the unstaged group), the planned badge, its queue place and no dates
-test("timeline: a planned stage has the hollow dot, the badge and its queue place", () => {
+test("stages: a planned stage has the hollow dot, the badge and its queue place", () => {
   // (T-105, R18) S-4 was updated long after its close: its span ends at the close event
   const late = { created: "2026-11-02T09:00:00+01:00", updated: "2026-11-20T09:00:00+01:00" };
   const events: Ev[] = [
@@ -302,7 +302,7 @@ test("timeline: a planned stage has the hollow dot, the badge and its queue plac
   expect(blocks(render("S-2")).map(dotOf)).toEqual(["live", "selected", "planned", "closed", "planned", "unstaged"]);
 });
 
-// T-105 R18 (guard): the last-updated date is not in the timeline span, it is in the
+// T-105 R18 (guard): the last-updated date is not in the stages span, it is in the
 // stage detail
 test("detail: a stage shows its updated line", () => {
   const s = stage("S-4", "done", "02-paper-d", { updated: "2026-11-20" });
@@ -356,6 +356,23 @@ test("detail: desc, folded agent note, files like a diff stat (T-126, D4)", () =
   const old = render("T-8");
   expect(old).toMatch(/data-desc[^>]*>no description</);
   expect(old).not.toContain("Files");
+});
+
+// CX1 (T-141): the Files section shows for commits or a branch alone
+test("detail: commits without files show the commits and 'no files recorded' (CX1)", () => {
+  const ledger: Ledger = {
+    repo: "/r", types: { task: "T" }, events: [],
+    entries: [task("T-9", "", { commits: ["abc1234"] }), task("T-10", "")],
+  };
+  const render = (id: string): string => renderToStaticMarkup(<EntryDetail ledger={ledger} id={id} />);
+  const html = render("T-9");
+  expect(html).toContain("Files");
+  expect(html).toContain("abc1234");
+  expect(html).toContain("no files recorded");
+  // none of files, commits, branch: no Files section
+  const bare = render("T-10");
+  expect(bare).not.toContain("Files");
+  expect(bare).not.toContain("no files recorded");
 });
 
 // ---- Header ---------------------------------------------------------------------
