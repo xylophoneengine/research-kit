@@ -417,8 +417,33 @@ test("id-only search: a prefix of an id lists every id that starts with it (T-34
   expect(r("db-30")).toEqual(["DB-30"]);
   expect(r("db-3, t-")).toEqual(["DB-3", "DB-30", "DB-31", "T-1", "T-2"]); // each term is a prefix
   expect(r("03b/w1")).toEqual(["T-2"]);                    // labels stay exact
-  expect(r("03b")).toEqual([]);                            // a label prefix is not a match
+  expect(r("03b")).toEqual(["T-2"]);                       // a label prefix is a match (CX2, T-142)
   expect(es.filter((e) => matches(e, "db-3", false)).map((e) => e.id)).toEqual(["DB-3", "DB-30", "DB-31"]); // text mode unchanged
+});
+
+// CX2 (T-142, DF-5): id mode, exact off: a term is a prefix of the id OR of the label
+test("id-only search: a label prefix lists the labels that start with it, exact on keeps whole labels (CX2)", () => {
+  const mk = (id: string, label: string): Entry => ({ ...t1, id, extra: { legacy_id: label } });
+  const es = [mk("T-1", "02/T1"), mk("T-2", "02/R1"), mk("T-3", "02/T10"), mk("T-4", "03b/W1"), mk("DB-5", "")];
+  const r = (q: string, exact = false): string[] => es.filter((e) => matches(e, q, true, exact)).map((e) => e.id);
+  expect(r("02/")).toEqual(["T-1", "T-2", "T-3"]);         // every 02/... label
+  expect(r("03b")).toEqual(["T-4"]);
+  expect(r("02/T")).toEqual(["T-1", "T-3"]);
+  expect(r("02/T1")).toEqual(["T-1", "T-3"]);              // 02/T1 and 02/T10
+  expect(r("02/t")).toEqual(["T-1", "T-3"]);               // label prefix is case-insensitive
+  expect(r("02/, 03B")).toEqual(["T-1", "T-2", "T-3", "T-4"]); // each term is a label prefix
+  expect(r("zz/")).toEqual([]);
+  expect(r("db-")).toEqual(["DB-5"]);                      // an entry without a label: id prefix as before
+  // exact on: whole id or whole label only
+  expect(r("02/", true)).toEqual([]);
+  expect(r("02/T1", true)).toEqual(["T-1"]);               // not 02/T10
+  expect(r("02/t1", true)).toEqual(["T-1"]);               // whole label, case-insensitive
+  // Enter and ranking stay whole-only
+  expect(exactHit(es, "02/")).toBeUndefined();
+  expect(exactHit(es, "02/T1")?.id).toBe("T-1");
+  const rev = [...es].reverse();
+  expect(ids(pinExact(rev, "02/T1"))).toEqual(["T-1", "DB-5", "T-4", "T-3", "T-2"]);
+  expect(ids(pinExact(rev, "02/"))).toEqual(["DB-5", "T-4", "T-3", "T-2", "T-1"]); // a prefix pins nothing
 });
 
 test("id-only search with exact on: the whole id or label, as before the prefix change (T-34)", () => {
@@ -523,7 +548,7 @@ test("earlierTitles: a rename with status open is no stage-open unless the title
   expect(earlierTitles(evs, "S-7")).toEqual([]); // the stage-open shape stays hidden
 });
 
-// ---- viewer batch (T-96): red first; the names come from `lib` (see the import) ----
+// ---- viewer batch (T-96): the names come from `lib` (see the import) ----
 
 const vst = (id: string, status: string, title: string): Entry => ({ ...s1, id, status, title });
 
@@ -858,10 +883,10 @@ test("storedLine: only on a difference, the stage named only when it explains it
 
 // R11 (I4): the texts of id mode
 test("idHint / searchPlaceholder: the texts of id mode (T-96, R11)", () => {
-  expect(lib.idHint(false)).toBe("ids match by prefix, labels match whole"); // the id-mode hint text
-  expect(lib.idHint(true)).toBe("ids match whole, labels match whole");
+  expect(lib.idHint(false)).toBe("ids and labels match by prefix"); // the id-mode hint text
+  expect(lib.idHint(true)).toBe("ids and labels match whole");
   expect(lib.searchPlaceholder(false, false)).toBe("search id, title, desc, note...");
-  expect(lib.searchPlaceholder(true, false)).toBe("id prefixes, whole labels");
+  expect(lib.searchPlaceholder(true, false)).toBe("id or label prefixes");
   expect(lib.searchPlaceholder(true, true)).toBe("whole ids and labels");
   expect(lib.searchPlaceholder(false, true)).toBe("search id, title, desc, note..."); // exact belongs to id mode
 });

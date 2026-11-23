@@ -377,11 +377,11 @@ export function earlierTitles(events: Ev[], id: string): { title: string; until:
 
 // the one text for what id mode matches (id button, exact button, palette hint)
 export const idHint = (exact: boolean): string =>
-  `ids match ${exact ? "whole" : "by prefix"}, labels match whole`;
+  `ids and labels match ${exact ? "whole" : "by prefix"}`;
 
 // the search box placeholder; `exact` belongs to id mode
 export const searchPlaceholder = (idOnly: boolean, exact: boolean): string =>
-  !idOnly ? "search id, title, desc, note..." : exact ? "whole ids and labels" : "id prefixes, whole labels";
+  !idOnly ? "search id, title, desc, note..." : exact ? "whole ids and labels" : "id or label prefixes";
 
 // the detail pane's `stored:` line: "" unless the stored and the shown status differ;
 // the stage is named only when its status is the shown one (it explains the difference)
@@ -394,15 +394,15 @@ export function storedLine(e: Entry, stage: Entry | undefined): string {
 }
 
 // idOnly: the query is a list of ids / labels (split on spaces and commas);
-// an entry matches when its id starts with one of them (equals one, with `exact`)
-// or its label equals one exactly
+// an entry matches when its id or label starts with a term (equals it with `exact`).
 export function matches(e: Entry, q: string, idOnly = false, exact = false): boolean {
   const n = q.trim().toLowerCase();
   if (!n) return true;
   if (idOnly) {
     const terms = n.split(/[\s,]+/).filter(Boolean);
     const id = e.id.toLowerCase();
-    return terms.some((t) => (exact ? id === t : id.startsWith(t))) || terms.includes(labelOf(e).toLowerCase());
+    const label = labelOf(e).toLowerCase();
+    return terms.some((t) => exact ? id === t || label === t : id.startsWith(t) || label.startsWith(t));
   }
   const hay = [e.id, e.title, e.desc, e.note, e.extra.legacy_id, e.extra.source];
   return hay.some((h) => typeof h === "string" && h.toLowerCase().includes(n));

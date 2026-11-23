@@ -256,7 +256,7 @@ test("filters: a facet set to all reads (all)", () => {
   expect(buttons).toEqual(["status (all)", "type (2)", "stage", "owner (all)"]);
 });
 
-// ---- Timeline -------------------------------------------------------------------
+// ---- Stages -------------------------------------------------------------------
 
 // R4: a planned stage has the hollow dot (a solid border on the background fill, not
 // the dashed dot of the unstaged group), the planned badge, its queue place and no dates
@@ -390,11 +390,11 @@ test("header: exact button only in id mode, pressed state and label", () => {
   expect(exactTag(app("#/list"))).toBeUndefined();
   const prefix = app("#/list?q=T-1&idonly=1");
   const t1 = exactTag(prefix) ?? "";
-  expect(attr(t1, "aria-label")).toBe("exact match only: ids match by prefix, labels match whole");
+  expect(attr(t1, "aria-label")).toBe("exact match only: ids and labels match by prefix");
   expect(attr(t1, "aria-pressed")).toBe("false");
   expect(prefix).toContain(">exact</button>");
   const whole = app("#/list?q=T-1&idonly=1&exact=1");
   const t2 = exactTag(whole) ?? "";
-  expect(attr(t2, "aria-label")).toBe("exact match only: ids match whole, labels match whole");
+  expect(attr(t2, "aria-label")).toBe("exact match only: ids and labels match whole");
   expect(attr(t2, "aria-pressed")).toBe("true");
 });
