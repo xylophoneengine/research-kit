@@ -750,6 +750,157 @@ def test_api_diff_bad_id_400() -> None:
         assert got == {"error": "no such entry T-01"}, got
 
 
+def test_api_diff_ledger_values_are_no_git_options() -> None:
+    """Hostile values stored in the ledger (a hand-written line passes the ledger's
+    checks): a commit, a branch and a file path that look like git options. 200,
+    nothing is run as an option, so nothing is written (crit1 F1)."""
+    if no_git("test_api_diff_ledger_values_are_no_git_options"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, h2 = git_repo(tmp)
+        out_x: Path = tmp / "x"
+        out_y: Path = tmp / "y"
+        evil_commit: str = f"--output={out_x}"
+        led: list[str] = [
+            entry_line("T-1", commits=[evil_commit]),
+            entry_line("T-2", branch="-x"),
+            entry_line(
+                "T-3", commits=[h2], files=[fchange(f"--output={out_y}", h2)]
+            ),
+            entry_line("T-4", commits=[h2], files=[fchange("*", h2)]),  # no glob
+        ]
+        with serving(repo, led) as base:
+            status1, got1 = get_diff(base, "/api/diff?id=T-1")
+            status2, got2 = get_diff(base, "/api/diff?id=T-2")
+            status3, got3 = get_diff(base, "/api/diff?id=T-3")
+            status4, got4 = get_diff(base, "/api/diff?id=T-4")
+        written: list[str] = [p.name for p in (out_x, out_y) if p.exists()]
+    assert (status1, status2, status3, status4) == (200,) * 4, (got1, got2, got3, got4)
+    assert diff_ok(got1, "T-1", "commits") == [], got1
+    assert got1["missing"] == [evil_commit], got1  # not a hash: never given to git
+    assert diff_ok(got2, "T-2", "none") == [], got2
+    assert got2["note"] == "branch -x not found", got2
+    assert diff_ok(got3, "T-3", "commits") == [], got3  # a literal path, no match
+    # "*" is a literal name, not a glob: commit h2 touches a.txt and b.txt, no match
+    assert diff_ok(got4, "T-4", "commits") == [] and got4["missing"] == [], got4
+    assert written == [], written
+
+
+def test_api_diff_merge_commit_first_parent() -> None:
+    """A clean merge commit, no files recorded: its diff against the first parent
+    (git show alone prints nothing for it; crit1 F2)."""
+    if no_git("test_api_diff_merge_commit_first_parent"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        git(repo, "checkout", "-q", "-b", "feat")
+        commit(repo, {"f.txt": "feature\n"}, "on feat")
+        git(repo, "checkout", "-q", "main")
+        commit(repo, {"g.txt": "main side\n"}, "on main")
+        git(repo, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
+        hm: str = git(repo, "rev-parse", "--short", "HEAD")
+        assert len(git(repo, "rev-list", "--parents", "-n", "1", "HEAD").split()) == 3
+        with serving(repo, [entry_line("T-1", commits=[hm])]) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    files: list[dict[str, Any]] = diff_ok(got, "T-1", "commits")
+    assert got["missing"] == [], got
+    # first parent = main before the merge: what the merge brought in is f.txt only
+    assert [f["header"] for f in files] == ["diff --git a/f.txt b/f.txt"], got
+    assert files[0]["commit"] == hm, files[0]
+    assert "+feature" in files[0]["patch"].splitlines(), files[0]
+
+
+def test_api_diff_rename_is_one_block() -> None:
+    """A recorded rename (status R, path = new, old = old name): one block that
+    names both sides, not a new file (crit1 F2)."""
+    if no_git("test_api_diff_rename_is_one_block"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        git(repo, "mv", "b.txt", "c.txt")
+        git(repo, "commit", "-q", "-m", "rename b to c")
+        h3: str = git(repo, "rev-parse", "--short", "HEAD")
+        renamed: dict[str, object] = {
+            **fchange("c.txt", h3), "old": "b.txt", "status": "R",
+        }
+        led: list[str] = [entry_line("T-1", commits=[h3], files=[renamed])]
+        with serving(repo, led) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    files: list[dict[str, Any]] = diff_ok(got, "T-1", "commits")
+    assert got["missing"] == [], got
+    assert [f["header"] for f in files] == ["diff --git a/b.txt b/c.txt"], got
+    plines: list[str] = files[0]["patch"].splitlines()
+    assert "rename from b.txt" in plines and "rename to c.txt" in plines, files[0]
+
+
+def test_api_diff_relative_to_repo_dir() -> None:
+    """The rk repo is a folder below the git top: headers are relative to it and a
+    change outside it is left out, with and without recorded files (crit1 F2)."""
+    if no_git("test_api_diff_relative_to_repo_dir"):
+        return
+    with tmpdir() as tmp:
+        top, _h1, _h2 = git_repo(tmp)
+        sub: Path = top / "sub"
+        (sub / "pm").mkdir(parents=True)
+        h3: str = commit(top, {"sub/s.txt": "inside\n", "root.txt": "outside\n"}, "3")
+        led: list[str] = [
+            entry_line("T-1", commits=[h3]),
+            entry_line("T-2", commits=[h3], files=[fchange("s.txt", h3)]),
+        ]
+        with serving(sub, led) as base:
+            status1, got1 = get_diff(base, "/api/diff?id=T-1")
+            status2, got2 = get_diff(base, "/api/diff?id=T-2")
+    assert (status1, status2) == (200, 200), (got1, got2)
+    for got in (got1, got2):
+        files: list[dict[str, Any]] = diff_ok(got, got["id"], "commits")
+        assert got["missing"] == [], got
+        assert [f["header"] for f in files] == ["diff --git a/s.txt b/s.txt"], got
+        assert "+inside" in files[0]["patch"].splitlines(), files[0]
+
+
+def test_api_diff_branch_not_found_note() -> None:
+    """A branch the checkout does not have: source none, no blocks, and exactly the
+    note `branch <name> not found` (D-159; crit1 F2)."""
+    if no_git("test_api_diff_branch_not_found_note"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        with serving(repo, [entry_line("T-1", branch="t/gone")]) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    assert diff_ok(got, "T-1", "none") == [], got
+    assert got["missing"] == [] and got["note"] == "branch t/gone not found", got
+
+
+def test_api_diff_cap_counts_bytes_not_characters() -> None:
+    """A multi-byte line in a big file: the cut is 100_000 bytes (then decoded), so
+    the patch's UTF-8 length stays within the cap (crit1 F2). The multi-byte line
+    comes first, so the cut falls inside ASCII text."""
+    if no_git("test_api_diff_cap_counts_bytes_not_characters"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        wide: str = "line wide " + "é" * 48 + "\n"  # 2 bytes per character
+        rest: str = "".join(f"line {i:05d} {'x' * 48}\n" for i in range(1, 3000))
+        h3: str = commit(repo, {"big.txt": wide + rest}, "third")
+        led: list[str] = [
+            entry_line("T-1", commits=[h3], files=[fchange("big.txt", h3)])
+        ]
+        with serving(repo, led) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    files: list[dict[str, Any]] = diff_ok(got, "T-1", "commits")
+    assert len(files) == 1, [f["header"] for f in files]
+    b: dict[str, Any] = files[0]
+    size: int = len(b["patch"].encode("utf-8"))
+    assert b["truncated"] is True, {k: b[k] for k in ("header", "truncated")}
+    assert size <= DIFF_CAP, size
+    assert "+line wide " + "é" * 48 in b["patch"].splitlines(), b["patch"][:400]
+    assert "�" not in b["patch"], "the cut is in ASCII text here"
+
+
 def test_missing_bundle_exit_1() -> None:
     with tmpdir() as tmp:
         repo: Path = mk_repo(tmp, TWO)
