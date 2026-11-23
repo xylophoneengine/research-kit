@@ -187,8 +187,8 @@ const TABS: readonly string[] = ["list", "board", "stages", "timeline"];
 const ID_ONLY = /^[A-Z]{1,3}-[1-9][0-9]*$/;
 const ID_TOKEN = /\b[A-Z]{1,3}-[1-9][0-9]*\b/g;
 
-export async function fetchLedger(): Promise<Ledger> {
-  const res = await fetch("/api/ledger", { cache: "no-store" });
+async function fetchJson<T>(path: string): Promise<T> {
+  const res = await fetch(path, { cache: "no-store" });
   const text = await res.text();
   if (!res.ok) {
     let msg = text;
@@ -200,7 +200,31 @@ export async function fetchLedger(): Promise<Ledger> {
     }
     throw new Error(msg || `HTTP ${res.status}`);
   }
-  return JSON.parse(text) as Ledger;
+  return JSON.parse(text) as T;
+}
+
+export function fetchLedger(): Promise<Ledger> {
+  return fetchJson<Ledger>("/api/ledger");
+}
+
+export type DiffResponse = {
+  id: string;
+  source: "commits" | "branch" | "none";
+  files: { commit: string; header: string; patch: string; truncated: boolean }[];
+  missing: string[];
+  note: string;
+};
+
+export function fetchDiff(id: string): Promise<DiffResponse> {
+  return fetchJson<DiffResponse>("/api/diff?id=" + encodeURIComponent(id));
+}
+
+export function diffLineClass(line: string): "add" | "del" | "hunk" | "meta" | "context" {
+  if (/^(diff --git |index |--- |\+\+\+ )/.test(line)) return "meta";
+  if (line.startsWith("@@")) return "hunk";
+  if (line.startsWith("+")) return "add";
+  if (line.startsWith("-")) return "del";
+  return "context";
 }
 
 function dec(v: string): string {

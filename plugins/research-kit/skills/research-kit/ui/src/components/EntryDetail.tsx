@@ -1,5 +1,7 @@
 import { useContext, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { DiffView } from "@/components/DiffView";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EntryIndex, IdLink, Linked } from "@/components/IdLink";
 import { TypeBadge } from "@/components/TypeBadge";
@@ -9,10 +11,12 @@ import {
   byId,
   earlierTitles,
   evMeta,
+  fetchDiff,
   fileStat,
   shownStatus,
   stageCodeOf,
   storedLine,
+  type DiffResponse,
   type Entry,
   type FileChange,
   type Ev,
@@ -144,6 +148,41 @@ function FileLine({ f, onFile }: { f: FileChange; onFile?: (path: string) => voi
   );
 }
 
+type DiffState =
+  | { status: "loading" }
+  | { status: "error"; message: string }
+  | { status: "ready"; data: DiffResponse };
+
+function DetailTabs({ id, children }: { id: string; children: React.ReactNode }) {
+  const [diff, setDiff] = useState<DiffState>();
+
+  function load(tab: string): void {
+    if (tab !== "diff" || diff) return;
+    setDiff({ status: "loading" });
+    void fetchDiff(id).then(
+      (data) => setDiff({ status: "ready", data }),
+      (error: unknown) => setDiff({
+        status: "error", message: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
+
+  return (
+    <Tabs defaultValue="details" onValueChange={load}>
+      <TabsList>
+        <TabsTrigger value="details">Details</TabsTrigger>
+        <TabsTrigger value="diff">Diff</TabsTrigger>
+      </TabsList>
+      <TabsContent value="details">{children}</TabsContent>
+      <TabsContent value="diff">
+        {diff?.status === "loading" && <p role="status">loading diff...</p>}
+        {diff?.status === "error" && <p role="alert">could not load diff: {diff.message}</p>}
+        {diff?.status === "ready" && <DiffView diff={diff.data} />}
+      </TabsContent>
+    </Tabs>
+  );
+}
+
 export function EntryDetail({
   ledger,
   id,
@@ -251,8 +290,8 @@ export function EntryDetail({
   const events = ledger.events.filter((v) => v.id === e.id);
   const stored = storedLine(e, stage); // "" when stored and shown status agree
 
-  return (
-    <div className="p-4">
+  const detail = (
+    <>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-lg font-semibold">{e.id}</span>
         <TypeBadge type={e.type} />
@@ -332,6 +371,13 @@ export function EntryDetail({
           ))}
         </ul>
       </Section>
+    </>
+  );
+  return (
+    <div className="p-4">
+      {files.length > 0 || gitTrace ? (
+        <DetailTabs key={`${ledger.repo}:${id}`} id={id}>{detail}</DetailTabs>
+      ) : detail}
     </div>
   );
 }

@@ -375,6 +375,27 @@ test("detail: commits without files show the commits and 'no files recorded' (CX
   expect(bare).not.toContain("no files recorded");
 });
 
+// CX3 (T-143, D-159): the detail has the tabs Details and Diff; Diff only for an
+// entry with files, commits or a branch (first paint: the diff fetch is not run)
+test("detail: Diff tab only for an entry with files, commits or a branch (CX3)", () => {
+  const f: FileChange = { path: "a.txt", old: "", status: "M", add: 1, del: 0, commit: "" };
+  const ledger: Ledger = {
+    repo: "/r", types: { task: "T" }, events: [],
+    entries: [
+      task("T-11", "", { commits: ["abc1234"] }), task("T-12", "", { files: [f] }),
+      task("T-13", "", { branch: "t/T-13" }), task("T-14", ""),
+    ],
+  };
+  // the text of each tab trigger (a button with role="tab")
+  const tabs = (id: string): string[] =>
+    [...renderToStaticMarkup(<EntryDetail ledger={ledger} id={id} />)
+      .matchAll(/<button[^>]*\brole="tab"[^>]*>([\s\S]*?)<\/button>/g)].map((m) => txt(m[1]));
+  expect(tabs("T-11")).toEqual(["Details", "Diff"]);
+  expect(tabs("T-12")).toContain("Diff");
+  expect(tabs("T-13")).toContain("Diff");
+  expect(tabs("T-14")).not.toContain("Diff");
+});
+
 // ---- Header ---------------------------------------------------------------------
 
 // R11 (guard): the exact button shows only in id mode; it carries its pressed state

@@ -430,6 +430,11 @@ it. It needs Python only: the built frontend is committed under
 `dist/src.sha256`; `test_ui.py` fails when that hash no longer matches the source
 (it does not compare the bundle itself).
 
+In the detail pane, **Diff** opens read-only Git patches for the entry's
+recorded commits or branch, limited to its recorded files when present.
+The viewer loads patches only when you open the tab and caps each file's
+patch at 100,000 bytes.
+
 While it serves, the viewer keeps a small state file
 `~/.cache/research-kit/ui/<port>.json` (pid, port, repo) and removes it when it
 ends, also on SIGTERM. `rk ui --status` uses these files to list the running
