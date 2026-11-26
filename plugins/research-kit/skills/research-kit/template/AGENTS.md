@@ -9,7 +9,7 @@ Generic working method for every project kind (paper, software, reverse engineer
 
 1. Read every kind file named in the appendix kinds block. Why: kind rules are not loaded automatically.
 2. Read `pm/living/GOALS.md`, then `pm/README.md` "Load-bearing numbers" and "Do not quote / known traps". Why: facts established in later stages override earlier ones.
-3. Read the open list (4.2): the research-kit SessionStart hook prints it; else `rk list`; full view `pm/STATUS.md` (generated). After a compaction also the newest `pm/handoffs/compact/handoff-*.md`. Note the appendix `Mode:` and `Git policy:` values: sections 3, 7 and 9 branch on them.
+3. Read the open list (4.2): the research-kit SessionStart hook prints it; else `rk list`; full view `pm/STATUS.md` (generated). After a compaction also this session's newest `pm/handoffs/compact/handoff-<date>-<token>.md` (the hook names it; token: `rk token`). Note the appendix `Mode:` and `Git policy:` values: sections 3, 7 and 9 branch on them.
 
 ### 0.2 First session in a new repo
 
@@ -90,7 +90,7 @@ Then SendMessage to lead, max ~500 chars: DONE / BLOCKED, report path, blocking 
 Subagents you start: research-kit:fetcher for lookups, else a type that can Write; in the foreground, full result to <REPORTS>/<name>-r<round>-sub<k>.md. The file is the result (the Agent call may return only "no report delivered"); read it yourself.
 ```
 
-`<REPORTS>` (absolute path in the brief): full mode with a stage open = `pm/stages/<stage folder>/notes/team/`; light mode or no open stage = `pm/logs/team/<run>/` (`<run>` = `YYYY-MM-DD-HHMM` of the first spawn); repo without `pm/` = the lead's scratchpad. `<round>` = next free number for that name there: never overwrite a report. Reports are tracked with the repo, never in `pm/waste/` (the user empties it; a ref to a report must outlive it).
+`<REPORTS>` (absolute path in the brief): full mode with a stage this session claims = `pm/stages/<stage folder>/notes/team/`; light mode or no claimed stage = `pm/logs/team/<run>-<token>/` (`<run>` = `YYYY-MM-DD-HHMM` of the first spawn; `<token>` = `rk token`, the session's sid8 then, so parallel sessions never share a folder); repo without `pm/` = the lead's scratchpad. `<round>` = next free number for that name there: never overwrite a report. Reports are tracked with the repo, never in `pm/waste/` (the user empties it; a ref to a report must outlive it).
 
 Reusing an idle teammate via `SendMessage`: restate DELIVERABLE, TASK with its `rk show` lines, NOT IN SCOPE and the report lines with the new `<round>` (its first brief may predate them). Lead reads a report file only when a decision needs it. Report files are team comms (stage `notes/`: kept, never cited as a result), not deliverables.
 
@@ -167,8 +167,8 @@ pm/
   kinds/             active kind files (replaced on sync; never edit locally)
   stages/            section 3 (full mode only)
   handoffs/open/     work packages for later sessions (HANDOFF_<topic>.md), committed; handoffs/done/ at close step 4
-  handoffs/compact/  compaction handoffs (handoff-YYYY-MM-DD.md; hook-made auto-<stamp>.md), gitignored
-  logs/              run and impl logs, committed; team/<run>/ = teammate reports and critic reviews outside a stage (2.3)
+  handoffs/compact/  compaction handoffs (handoff-YYYY-MM-DD-<token>.md; hook-made auto-<stamp>-<token>.md), gitignored
+  logs/              run and impl logs, committed; team/<run>-<token>/ = teammate reports and critic reviews outside a stage (2.3)
   reviews/           older critic reviews made outside stages (light mode), gitignored
   scratch/           throwaway work, gitignored
   waste/             discarded files + LEDGER.md (section 7), gitignored
@@ -202,11 +202,11 @@ Kind-specific folders (e.g. a paper's library and manuscript) are named in the k
 ### 4.3 Handoffs
 
 - Work package `HANDOFF_<topic>.md` in `pm/handoffs/open/`: self-contained package for a later or side session. Goal, inputs (exact paths), spec of deliverable, Done when, what is out of scope, what feeds it. One `handoff` entry per open handoff: `rk add handoff "<topic>" --ref pm/handoffs/open/HANDOFF_<topic>.md`, closed when executed (move the file, `rk reref`, then `rk close`). Declined by the user: `rk drop H-<n> --note "<user decision>" --desc "<what was declined, for a human>"` (file stays parked, never deleted).
-- Compaction handoff `pm/handoffs/compact/handoff-YYYY-MM-DD.md`: session state for the next context, written by the `research-kit:surviving-compaction` skill and hooks. Gitignored; never cite it. Why: it is a memory aid, not a record.
+- Compaction handoff `pm/handoffs/compact/handoff-YYYY-MM-DD-<token>.md`: session state for the next context, written by the `research-kit:surviving-compaction` skill and hooks. `<token>` (`rk token`) = the code of the stage the session claims, else the first 8 characters of its session id: sessions sharing a repo never take each other's file. Gitignored; never cite it. Why: it is a memory aid, not a record.
 
 ### 4.4 Notes, critic reviews, logs
 
-- Filenames carry a date: `critic_review_<what>_v2_<date>.md`, `run_log_<date>.md`, `impl_log_<date>.md`. Critic reviews kept in stage `notes/` (no open stage: `pm/logs/team/<run>/`) with version suffix. Owner's fix log sits beside them (`fix_round_<what>_<date>.md`). Run and impl logs outside a stage go to `pm/logs/`.
+- Filenames carry a date: `critic_review_<what>_v2_<date>.md`, `run_log_<date>.md`, `impl_log_<date>.md`. Critic reviews kept in stage `notes/` (no claimed stage: `pm/logs/team/<run>-<token>/`) with version suffix. Owner's fix log sits beside them (`fix_round_<what>_<date>.md`). Run and impl logs outside a stage go to `pm/logs/`.
 - Labels must match what code computes. Critics check every table column and legend name against code (two experiments in the source project needed 9 and 10 label/provenance fixes after results).
 - Docs ASCII-only if repo has pre-commit transliteration hook (appendix). Write `->`, `<=`, `x`, `Delta`, `+/-`, `[x]` directly. Unmapped character blocks commit.
 

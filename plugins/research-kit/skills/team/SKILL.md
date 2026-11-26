@@ -153,8 +153,10 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
 
    `<REPORTS>` = absolute path, tracked with the repo, never `pm/waste/`
    (a ref to a report must outlive the waste folder):
-   - `pm/` repo in full mode with an open stage: `<repo>/pm/stages/NN-<kind>-<topic>/notes/team/`;
-   - `pm/` repo in light mode or with no open stage: `<repo>/pm/logs/team/<run>/`;
+   - `pm/` repo in full mode with a stage this session claims: `<repo>/pm/stages/NN-<kind>-<topic>/notes/team/`;
+   - `pm/` repo in light mode or with no claimed stage: `<repo>/pm/logs/team/<run>-<token>/`
+     (`<token>` = `rk token`: the first 8 characters of the session id when no
+     stage is claimed, so two sessions never share a folder);
    - no `pm/`: `team-reports/<run>/` in the lead's scratchpad directory
      (fallback `$TMPDIR/team-reports/<run>/`).
 
@@ -202,9 +204,9 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    the three verdict lines, BLOCKING findings (location, owner), report path.
    Final text: the single line `Reported to lead (report file: <path>).`
 
-   `<REVIEWS>`: repo with `pm/` in full mode and an open stage = that
-   stage's `<repo>/pm/stages/NN-<kind>-<topic>/notes/`; otherwise (light mode,
-   no open stage, no `pm/`) = `<REPORTS>`, in a `pm/` repo `<repo>/pm/logs/team/<run>/`.
+   `<REVIEWS>`: repo with `pm/` in full mode and a stage this session claims =
+   that stage's `<repo>/pm/stages/NN-<kind>-<topic>/notes/`; otherwise (light mode,
+   no claimed stage, no `pm/`) = `<REPORTS>`, in a `pm/` repo `<repo>/pm/logs/team/<run>-<token>/`.
    Why: `pm/reviews/` is git-ignored, so a ref to a review there is a doctor finding.
    `<file>`: with `pm/`, core AGENTS.md 4.4 naming
    `critic_review_<name>-<what>_v<round>_<YYYY-MM-DD>.md` (`<what>` = short

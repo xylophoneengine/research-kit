@@ -153,7 +153,14 @@ COMPACT_RE: re.Pattern[str] = re.compile(
     r"|prepare (for )?(a |the )?compact|i.?m stopping here",
     re.I,
 )
-HANDOFF_RE: re.Pattern[str] = re.compile(r"handoff-[0-9]{4}-[0-9]{2}-[0-9]{2}\.md")
+# handoff-<date>[-<token>].md, auto-<UTC stamp>[-<token>].md (S-6 R7: token = the code
+# of the session's claimed stage, else its sid8; no token: an older kit's file)
+HANDOFF_RE: re.Pattern[str] = re.compile(
+    r"handoff-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-([A-Za-z0-9_.-]+))?\.md"
+)
+AUTO_RE: re.Pattern[str] = re.compile(
+    r"auto-[0-9]{8}T[0-9]{6}Z(?:-([A-Za-z0-9_.-]+))?\.md"
+)
 PRUNE: frozenset[str] = frozenset(
     {".git", "node_modules", ".build", ".worktrees", ".venv", "WASTE"}
 )
@@ -1149,10 +1156,73 @@ def _ledger_block(root: str, sid: str = "") -> None:
     print(_rk_run(["list"], root)[1], end="")  # no --repo: a worktree reads the main
 
 
-def _auto_state(root: str) -> None:
-    """pm/handoffs/compact/auto-<UTC stamp>.md at PreCompact; any failure is silent."""
+def _compact_dir(root: str) -> Path:
+    return Path(root) / "pm" / "handoffs" / "compact"
+
+
+def _sid_env(sid: str) -> dict[str, str] | None:
+    """The environment for an rk child that must see session `sid`."""
+    return {**os.environ, "CLAUDE_CODE_SESSION_ID": sid} if sid else None
+
+
+def _token(root: str, sid: str) -> str:
+    """This session's file token (`rk token`: its claimed stage's code, else its
+    sid8); sid8 when rk cannot tell (no ledger, an older rk); '' without an id."""
+    if not sid:
+        return ""
+    rc, out = _rk_run(["token"], root, merge=False, env=_sid_env(sid))
+    tok: str = out.strip() if rc == 0 else ""
+    return tok if re.fullmatch(r"[A-Za-z0-9_.-]+", tok) else sid[:8]
+
+
+def _files(root: str, pat: re.Pattern[str]) -> list[tuple[str, str, float]]:
+    """(path, token or '', mtime) of each file whose name fully matches `pat`, in
+    pm/handoffs/compact/ only when `root` has pm/ (DB-95); without pm/ within 4
+    levels of `root` (the folder the project names), outside .git,
+    node_modules, .build, .worktrees, .venv and WASTE. Symlinks skipped."""
+    out: list[tuple[str, str, float]] = []
+    if (Path(root) / "pm").is_dir():
+        d: Path = _compact_dir(root)
+        try:
+            found: list[str] = [str(d / n) for n in os.listdir(d)]
+        except OSError:
+            found = []
+    else:
+        found = []
+        for w, dirs, names in os.walk(root):
+            depth: int = 0 if w == root else os.path.relpath(w, root).count(os.sep) + 1
+            dirs[:] = [] if depth >= 3 else [x for x in dirs if x not in PRUNE]
+            found += [os.path.join(w, n) for n in names]
+    for p in found:
+        m: re.Match[str] | None = pat.fullmatch(os.path.basename(p))
+        if m is None or os.path.islink(p):
+            continue
+        try:
+            out.append((p, m.group(1) or "", os.stat(p).st_mtime))
+        except OSError:
+            continue
+    return out
+
+
+def _pick(
+    files: list[tuple[str, str, float]], mine: set[str]
+) -> tuple[str, float]:
+    """The newest (mtime; a tie: the later name) file tagged with a token in
+    `mine`; none: the newest without a token (an older kit's); ('', 0) when
+    neither."""
+    for keep in (lambda t: t in mine, lambda t: t == ""):
+        hits: list[tuple[str, str, float]] = [x for x in files if keep(x[1])]
+        if hits:
+            best: tuple[str, str, float] = max(hits, key=lambda x: (x[2], x[0]))
+            return best[0], best[2]
+    return "", 0.0
+
+
+def _auto_state(root: str, tok: str) -> None:
+    """pm/handoffs/compact/auto-<UTC stamp>[-<token>].md at PreCompact; any failure is
+    silent."""
     try:
-        d: Path = Path(root) / "pm" / "handoffs" / "compact"
+        d: Path = _compact_dir(root)
         d.mkdir(parents=True, exist_ok=True)
         now: time.struct_time = time.gmtime()
         parts: list[str] = [
@@ -1163,49 +1233,39 @@ def _auto_state(root: str) -> None:
             "## git status --short\n", _run(["git", "-C", root, "status", "--short"],
                                             root)[1],
         ]
-        f: Path = d / f"auto-{time.strftime('%Y%m%dT%H%M%SZ', now)}.md"
+        tail: str = f"-{tok}" if tok else ""
+        f: Path = d / f"auto-{time.strftime('%Y%m%dT%H%M%SZ', now)}{tail}.md"
         with f.open("w", encoding="utf-8", newline="\n") as fh:
             fh.write("".join(parts))
     except OSError:
         pass
 
 
-def _newest_auto(root: str) -> str:
-    """The newest auto-*.md by name, only if written within the hour (by this compact's
-    pre); else ""."""
-    d: Path = Path(root) / "pm" / "handoffs" / "compact"
-    try:
-        names: list[str] = sorted(n for n in os.listdir(d) if
-                                  n.startswith("auto-") and n.endswith(".md"))
-        last: Path = d / names[-1]
-        fresh: bool = last.is_file() and time.time() - last.stat().st_mtime < 3600
-    except (OSError, IndexError):
-        return ""
-    return str(last) if fresh else ""
+def _newest_auto(root: str, mine: set[str]) -> str:
+    """The newest auto-*.md of this session (`_pick`), only if written within the
+    hour (by this compact's pre); else ""."""
+    p, m = _pick(_files(root, AUTO_RE), mine)
+    return p if p and time.time() - m < 3600 else ""
 
 
-def _newest_handoff(root: str) -> tuple[str, int]:
-    """(path, mtime) of the newest handoff-YYYY-MM-DD.md within 4 levels of `root`,
-    outside .git, node_modules, .build, .worktrees, .venv, WASTE and pm/waste."""
-    newest: str = ""
-    newest_m: int = 0
-    waste: str = os.path.join(root, "pm", "waste")
-    for d, dirs, files in os.walk(root):
-        depth: int = 0 if d == root else os.path.relpath(d, root).count(os.sep) + 1
-        dirs[:] = [] if depth >= 3 else [
-            x for x in dirs if x not in PRUNE and os.path.join(d, x) != waste
-        ]
-        for name in files:
-            p: str = os.path.join(d, name)
-            if not HANDOFF_RE.fullmatch(name) or os.path.islink(p):
-                continue
-            try:
-                m: int = int(os.stat(p).st_mtime)
-            except OSError:
-                continue
-            if not newest or m > newest_m:
-                newest, newest_m = p, m
-    return newest, newest_m
+def _stage_handoffs(root: str, sid: str) -> list[str]:
+    """Start of a session that claims no stage (S-6 R8): for each open stage with
+    a handoff file of its code, one line naming the newest and the take-over."""
+    rc, out = _rk_run(["token", "--stages"], root, merge=False, env=_sid_env(sid))
+    rows: list[list[str]] = [ln.split() for ln in out.splitlines()] if rc == 0 else []
+    if any(len(r) == 3 and r[2] == sid[:8] for r in rows):
+        return []  # it has a claim: its own files are found by its token
+    files: list[tuple[str, str, float]] = _files(root, HANDOFF_RE)
+    lines: list[str] = []
+    for r in rows:
+        if len(r) != 3:
+            continue
+        p, m = _pick([x for x in files if x[1] == r[1]], {r[1]})
+        if p:
+            when: str = time.strftime("%Y-%m-%d %H:%M", time.localtime(m))
+            lines.append(f"handoff {r[0]} {r[1]}: {p} (modified {when}); take over: "
+                         f"rk stage-claim {r[0]}")
+    return lines
 
 
 def handoff(mode: str) -> int:
@@ -1216,15 +1276,21 @@ def handoff(mode: str) -> int:
     ledger: bool = (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(
         root
     )
+    sid: str = _hook_sid()
     if mode == "start":
         if ledger:
-            _ledger_block(root, _hook_sid())
+            _ledger_block(root, sid)
+            if sid:
+                for line in _stage_handoffs(root, sid):
+                    print(line)
         return 0
-    newest, newest_m = _newest_handoff(root)
+    tok: str = _token(root, sid) if ledger else sid[:8]
+    mine: set[str] = {tok, sid[:8]} - {""}
+    newest, newest_m = _pick(_files(root, HANDOFF_RE), mine)
     when: str = time.strftime("%Y-%m-%d %H:%M", time.localtime(newest_m))
     if mode == "pre":
         if ledger:
-            _auto_state(root)
+            _auto_state(root, tok)
         print("Instructions for this summary (surviving-compaction hook):")
         if newest:
             print(f'1. First line of the summary: "Handoff file: {newest} (modified '
@@ -1248,18 +1314,23 @@ def handoff(mode: str) -> int:
               "skill with the Skill tool and run its Resume steps. Handoff file: "
               f"{newest} (modified {when}).")
     else:
+        where: str = (
+            f"in {_compact_dir(root)}" if (Path(root) / "pm").is_dir()
+            else f"under {root}"
+        )
         print("[surviving-compaction] Context was just compacted and no handoff file "
-              f"(handoff-YYYY-MM-DD.md) was found under {root}. Treat statements in "
-              "the summary about running agents, running commands and uncommitted "
-              "work as unverified; check them before acting.")
+              "of this session (handoff-YYYY-MM-DD-<token>.md, token: "
+              f"{tok or 'none, no session id'}) was found {where}. Treat statements "
+              "in the summary about running agents, running commands and "
+              "uncommitted work as unverified; check them before acting.")
     if ledger:
-        a: str = _newest_auto(root)
+        a: str = _newest_auto(root, mine)
         if a:
             print("[surviving-compaction] State file written by this compact's "
                   f"PreCompact hook (stamp {os.path.basename(a)[5:]}; ledger lists and "
                   f"git status as of the compact, machine-made): {a}. Read it next to "
                   "the handoff file.")
-        _ledger_block(root)
+        _ledger_block(root, sid)
         print('Compare the summary\'s "Decisions and done work" section with these '
               "newest entries; log what is missing (rk add decision ... / rk close "
               "...) and show the user each receipt:")

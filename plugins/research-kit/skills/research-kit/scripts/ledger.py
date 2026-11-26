@@ -96,7 +96,7 @@ COMMANDS: frozenset[str] = frozenset(
         "add", "start", "close", "drop", "shelve", "reopen", "set", "supersede",
         "list", "show", "search", "recent", "render", "stage-close", "brief-check",
         "import", "doctor", "reref", "stage-open", "stage-rename", "staged", "land",
-        "stage-claim",
+        "stage-claim", "token",
     }
 )
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
@@ -2559,6 +2559,33 @@ def _cmd_stage_claim(a: argparse.Namespace) -> int:
     return 0
 
 
+def _code(st: Entry) -> str:
+    """A stage's code (`03b` of `03b-paper-x`); its id for a title without one."""
+    return st.title.split("-", 1)[0] if STAGE_RE.match(st.title) else st.id
+
+
+def token(state: dict[str, Entry], sess: str) -> str:
+    """The file token of session `sess` (D-154, R7): the code of the stage it
+    claims, else the first 8 characters of its id; '' without an id."""
+    mine: Entry | None = _claimed(state, sess)
+    return _code(mine) if mine is not None else sess[:8]
+
+
+def _cmd_token(a: argparse.Namespace) -> int:
+    """Read-only: the calling session's file token (nothing without a session
+    id); --stages: `S-n <code> <claiming sid8 or ->` per open stage (hooks)."""
+    state: dict[str, Entry] = load(_repo(a))
+    if not a.stages:
+        tok: str = token(state, _session())
+        if tok:
+            print(tok)
+        return 0
+    for st in sorted(state.values(), key=lambda x: x.lines[0]):
+        if st.type == "stage" and st.status == "open":
+            print(f"{st.id} {_code(st)} {st.claim[:8] or '-'}")
+    return 0
+
+
 def _folder_move_refs(
     repo: Path, state: dict[str, Entry], what: str, old: str, new: str
 ) -> tuple[dict[str, list[str]], int]:
@@ -4412,6 +4439,17 @@ def _parser() -> argparse.ArgumentParser:
     pr: argparse.ArgumentParser = sub.add_parser("recent", parents=[common])
     pr.add_argument("-n", type=int, default=10)
     sub.add_parser("render", parents=[common])
+    sub.add_parser(
+        "token",
+        parents=[common],
+        description="Read-only: the file token of the calling session (the code of "
+        f"the stage it claims, else the first 8 characters of {SID_ENV}; nothing "
+        "without one), for handoff-<date>-<token>.md, auto-<stamp>-<token>.md and "
+        "pm/logs/team/<run>-<token>/.",
+    ).add_argument(
+        "--stages", action="store_true",
+        help="one line per open stage: S-n, its code, the claiming sid8 or -",
+    )
     pz: argparse.ArgumentParser = sub.add_parser("stage-close", parents=[common])
     pz.add_argument("id")
     pz.add_argument("--sign-off", default=None)
@@ -4495,6 +4533,7 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "reref": _cmd_reref,
     "stage-open": _cmd_stage_open,
     "stage-claim": _cmd_stage_claim,
+    "token": _cmd_token,
     "stage-rename": _cmd_stage_rename,
 }
 

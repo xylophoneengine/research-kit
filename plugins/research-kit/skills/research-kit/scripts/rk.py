@@ -97,6 +97,10 @@ entries are exempt):
       also from another session; one stage per session, its old claim ends;
       stage-close ends a claim; a claimed stage shows "running <sid8>"; add
       without --stage goes to the session's stage, else the single open one)
+  python3 -I rk.py token [--stages]   (read-only: the session's file token, the
+      code of its claimed stage, else its first 8 characters, nothing without a
+      session id; names handoff-<date>-<token>.md, auto-<stamp>-<token>.md,
+      pm/logs/team/<run>-<token>/; --stages: "S-n <code> <sid8|->" per open stage)
   python3 -I rk.py stage-rename S-n kind-topic [--note TEXT]   (changes the
       kind-topic part of a title; folder and refs follow; a done stage needs
       --note)

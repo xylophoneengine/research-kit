@@ -20,6 +20,9 @@ export CLAUDE_PROJECT_DIR="$(mktemp -d)"
 out="$(bash "$H" start)"; [ -z "$out" ] || { echo "FAIL start without ledger printed: $out"; fail=1; }
 out="$(bash "$H" pre)"; lacks pre "Decisions and done work" "$out"; last pre "4. End with the single next step." "$out"
 out="$(bash "$H" post)"; has post "[surviving-compaction]" "$out"; lacks post "Ledger tool" "$out"
+# no pm/: the handoff lives in the folder the project names, found within 4 levels (S-6 R8)
+mkdir -p "$CLAUDE_PROJECT_DIR/notes/s"; printf '# h\n' > "$CLAUDE_PROJECT_DIR/notes/s/handoff-2026-01-01.md"
+out="$(bash "$H" post)"; has nopm-walk "Handoff file: $CLAUDE_PROJECT_DIR/notes/s/handoff-2026-01-01.md" "$out"
 
 # ledger with T-1 open
 R="$(mktemp -d)"
@@ -201,6 +204,35 @@ has input-sid "stage: S-1 pm/stages/01-paper-x/ (claimed by this session)" "$out
 lacks input-sid "take over" "$out"
 out="$(printf '%s' '{"hook_event_name": "SessionStart"}' | CLAUDE_PROJECT_DIR="$C" bash "$H" start)"
 lacks no-sid "stage: " "$out"; lacks no-sid "take over" "$out"; has no-sid "S-1   running cccccccc" "$out"
+# S-6 R7/R8: per-session files in pm/handoffs/compact/ only, token = claimed stage code, else sid8
+K="$C/pm/handoffs/compact"; mkdir -p "$K" "$C/notes"
+ina='{"session_id": "cccccccc-hook-test"}'; inb='{"session_id": "eeeeeeee-hook-test"}'
+inn='{"session_id": "ffffffff-hook-test"}'
+printf '# h\n' > "$K/handoff-2026-01-01.md"; touch -t 202601010000 "$K/handoff-2026-01-01.md"
+printf '# h\n' > "$K/handoff-2026-01-02-01.md"; touch -t 202601020000 "$K/handoff-2026-01-02-01.md"
+printf '# h\n' > "$K/handoff-2026-01-03-eeeeeeee.md"; touch -t 202601030000 "$K/handoff-2026-01-03-eeeeeeee.md"
+printf '# h\n' > "$C/notes/handoff-2027-01-01.md"  # outside the folder: never found (DB-95)
+out="$(printf '%s' "$ina" | CLAUDE_PROJECT_DIR="$C" bash "$H" pre)"
+has tok-pre "Handoff file: $K/handoff-2026-01-02-01.md" "$out"
+ls "$K" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-01\.md$' || { echo "FAIL tok-pre: no auto-<stamp>-01.md in $K"; fail=1; }
+out="$(printf '%s' "$ina" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"
+has tok-post "Handoff file: $K/handoff-2026-01-02-01.md" "$out"; has tok-post "-01.md; ledger lists" "$out"
+out="$(printf '%s' "$inb" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"  # no claim: its sid8
+has tok-sid8 "Handoff file: $K/handoff-2026-01-03-eeeeeeee.md" "$out"; lacks tok-sid8 "State file" "$out"
+out="$(printf '%s' "$inn" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"  # none of its own: the old kit's
+has tok-legacy "Handoff file: $K/handoff-2026-01-01.md" "$out"; lacks tok-legacy "notes/handoff" "$out"
+out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" pre)"  # no session id: the token-less file
+has tok-none "Handoff file: $K/handoff-2026-01-01.md" "$out"
+ls "$K" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z\.md$' || { echo "FAIL tok-none: no token-less auto file"; fail=1; }
+mv "$K/handoff-2026-01-01.md" "$C/notes/old-handoff.txt"
+out="$(printf '%s' "$inn" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"
+has tok-nofile "no handoff file of this session (handoff-YYYY-MM-DD-<token>.md, token: ffffffff)" "$out"
+# start: a session without a claim sees the newest handoff of each open stage and its take-over
+out="$(printf '%s' "$inb" | CLAUDE_PROJECT_DIR="$C" bash "$H" start)"
+has start-stage "handoff S-1 01: $K/handoff-2026-01-02-01.md (modified " "$out"
+has start-stage "; take over: rk stage-claim S-1" "$out"
+out="$(printf '%s' "$ina" | CLAUDE_PROJECT_DIR="$C" bash "$H" start)"; lacks start-own "handoff S-1" "$out"
+out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" start)"; lacks start-nosid "handoff S-1" "$out"
 # doctor fails (exit 2, text on stdout): nothing from it, the rest intact, exit 0
 cat > "$P/skills/research-kit/scripts/rk.py" <<'EOF'
 import sys

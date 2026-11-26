@@ -2981,6 +2981,27 @@ def test_reopen_of_several_stages_claims_the_last() -> None:  # R2 (lead: one li
         assert [st[i].claim for i in ("S-1", "S-2", "S-3")] == ["", SA, ""]
 
 
+def test_token() -> None:  # S-6 R7 (D-154): file token of the calling session
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        assert lrun(repo, "token") == (0, "")  # no session id: nothing
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            assert lrun(repo, "token") == (0, "aaaaaaaa\n")  # no claim: sid8
+            assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0  # S-1
+            assert lrun(repo, "token") == (0, "01\n")  # the claimed stage's code
+        lrun(repo, "add", "stage", "old-x", "--imported", "--source", "a:1",
+             "--status", "open")  # S-2: no NN code, its id stands in
+        with env(CLAUDE_CODE_SESSION_ID=SB):
+            code, out = lrun(repo, "stage-claim", "S-2")
+            assert code == 0, out
+            assert lrun(repo, "token") == (0, "S-2\n"), lrun(repo, "token")
+            code, out = lrun(repo, "token", "--stages")
+        assert code == 0 and out == "S-1 01 aaaaaaaa\nS-2 S-2 bbbbbbbb\n", out
+        assert lrun(repo, "add", "stage", "paper-y", "--open")[0] == 0  # S-3
+        out = lrun(repo, "token", "--stages")[1]
+        assert out.endswith("\nS-3 02 -\n"), out  # unclaimed: -
+
+
 def test_stage_close_checks_again_under_the_lock() -> None:  # R5, DB-21
     """A HARD finding that appears after the pre-lock checks (another session
     moved the stage folder away) refuses the close inside the lock."""

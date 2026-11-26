@@ -11,7 +11,7 @@ Compaction can arrive unannounced, so the handoff file is kept current during th
 
 ## The handoff file
 
-One file per session, named `handoff-<YYYY-MM-DD>.md`, in `pm/handoffs/compact/` when the repo has a `pm/` folder, else in the folder the project names for session notes (ask once if it names none); at most four levels below the project root: the compact hooks (this plugin's `hooks/handoff-hook.sh`) find it by that name. Every slot is REQUIRED; write "none" when empty.
+One file per session, named `handoff-<YYYY-MM-DD>-<token>.md`. The token names the session, so sessions that share a repo never overwrite or read each other's file: the code of the stage the session claims (`03b`), else the first 8 characters of its session id; with a ledger `... rk.py token` prints it (it changes after a `stage-claim`: write the next file under the new token). With a `pm/` folder the file goes in `pm/handoffs/compact/`, the only folder the compact hooks (this plugin's `hooks/handoff-hook.sh`) search there; without `pm/`, in the folder the project names for session notes (ask once if it names none), at most four levels below the project root. The hooks pick the newest file with this session's token or sid8, else the newest without a token (an older kit's). Every slot is REQUIRED; write "none" when empty.
 
 ```markdown
 # Handoff <date>
@@ -24,7 +24,7 @@ One file per session, named `handoff-<YYYY-MM-DD>.md`, in `pm/handoffs/compact/`
 ## Next step                  (one action, with its precondition)
 ```
 
-In a repo with `pm/ledger.jsonl` the PreCompact hook also writes `pm/handoffs/compact/auto-<UTC stamp>.md` (`rk list`, `rk recent -n 30`, `git status --short`) and the post-compact hook names the newest one; it is machine-made, never edit it, and it does not replace the hand-kept file. Why: a compact nobody announced still leaves the ledger state on disk.
+In a repo with `pm/ledger.jsonl` the PreCompact hook also writes `pm/handoffs/compact/auto-<UTC stamp>-<token>.md` (`rk list`, `rk recent -n 30`, `git status --short`) and the post-compact hook names this session's newest one; a new session that claims no stage gets, at start, the newest handoff of each open stage with its take-over command (`rk stage-claim S-n`); it is machine-made, never edit it, and it does not replace the hand-kept file. Why: a compact nobody announced still leaves the ledger state on disk.
 
 ## As you go
 
