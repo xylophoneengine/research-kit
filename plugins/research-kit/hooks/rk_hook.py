@@ -1115,16 +1115,20 @@ def _ledger_block(root: str) -> None:
         "(rk() {...}; rk list); zsh does not word-split a $RK variable; run from the "
         "repo root, teammates add --who <name>"
     )
-    # doctor --start: its first 3 lines not starting with "spec: ", then every "spec: "
-    # line; only on exit 0 (an older rk.py or any failure prints nothing)
+    # doctor --start: its first 3 kit lines (the rest: not "spec: ", "stage: ", "S-n
+    # claimed by "), then every claim line (S-6 R4), then every "spec: " line; only on
+    # exit 0 (an older rk.py or any failure prints nothing)
     rc, d = _rk_run(["doctor", "--start"], root, merge=False)
     d = d.rstrip("\n")
     if rc == 0 and d:
         lines: list[str] = d.split("\n")
-        print("\n".join(
-            [ln for ln in lines if not ln.startswith("spec: ")][:3]
-            + [ln for ln in lines if ln.startswith("spec: ")]
-        ))
+        claim: list[str] = [
+            ln for ln in lines
+            if ln.startswith("stage: ") or re.match(r"S-[0-9]+ claimed by ", ln)
+        ]
+        spec: list[str] = [ln for ln in lines if ln.startswith("spec: ")]
+        kit: list[str] = [ln for ln in lines if ln not in claim and ln not in spec]
+        print("\n".join(kit[:3] + claim + spec))
     print(_rk_run(["list"], root)[1], end="")  # no --repo: a worktree reads the main
 
 

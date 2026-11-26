@@ -31,6 +31,9 @@ rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
 L: ModuleType = rk.ledger
 Entry = L.Entry
+# no session id unless a test sets one (env(...)): claims, the default stage and
+# the session start lines depend on it, and the gate may run inside a session
+os.environ.pop(L.SID_ENV, None)
 CLOSED_D1: str = "closed S-1: sign-off D-1\nwrote pm/stages/"  # stage-close receipt
 
 
@@ -2778,6 +2781,218 @@ def test_newer_kit_line_gives_one_clear_error() -> None:  # D-139: clean break
         assert L._version("0.2.10") > L._version("0.2.9") and L._version("x") == ()
 
 
+# ---- S-6 W3: claims (R2-R4, D-153, D-165) -------------------------------------
+SA: str = "aaaaaaaa-session-a"  # two sessions (no real id form: anon_check)
+SB: str = "bbbbbbbb-session-b"
+
+
+def test_claim_line_stops_an_older_reader() -> None:  # R2, D-165: clean break
+    """A reader that knows only add and set (0.2.8) meets a claim line of a
+    newer kit: its newer-kit error, not a field error."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0
+        assert [e["ev"] for e in jl(repo)] == ["add", "claim"]
+        kit: Callable[[], str] = L.kit_version
+        events: tuple[str, ...] = L.EVENTS
+        try:
+            L.kit_version, L.EVENTS = (lambda: "0.0.1"), ("add", "set")
+            code, out = lrun(repo, "list")
+        finally:
+            L.kit_version, L.EVENTS = kit, events
+        assert code == 1 and out.startswith(
+            f"error: pm/ledger.jsonl line 2 was written by kit {kit()}, newer than "
+            "this rk (0.0.1): update research-kit, then run rk-sync and rk-doctor"
+        ), out
+
+
+def test_claim_fold_rules() -> None:  # R2
+    """fold takes a claim only on an open stage, f {"session": id} only; a
+    second claim of a session moves it; a status other than open ends it."""
+    stage: str = ev_line("S-1", "01-paper-x", typ="stage")
+    task: str = ev_line("T-1", "t")
+
+    def claim(eid: str, f: dict[str, object]) -> str:
+        return json.dumps(L.make_event("lead", "claim", eid, f)) + "\n"
+
+    def fold(text: str) -> dict[str, Entry]:
+        return L.fold(L._parse(text.encode()))
+
+    for text, want in (
+        (task + claim("T-1", {"session": SA}), "claim on T-1: not an open stage"),
+        (claim("S-9", {"session": SA}), "claim on S-9: not an open stage"),
+        (stage + claim("S-1", {}), 'a claim needs f {"session": <session id>}'),
+        (stage + claim("S-1", {"session": ""}), "a claim needs f"),
+        (stage + claim("S-1", {"session": SA, "x": "y"}), "a claim needs f"),
+        (ev_line("S-1", "p", typ="stage", status="planned") + claim(
+            "S-1", {"session": SA}), "claim on S-1: not an open stage"),
+    ):
+        try:
+            fold(text)
+            raise AssertionError(f"folded: {text}")
+        except L.LedgerError as err:
+            assert want in str(err), err
+    two: str = stage + ev_line("S-2", "02-paper-y", typ="stage")
+    st: dict[str, Entry] = fold(two + claim("S-1", {"session": SA}))
+    assert (st["S-1"].claim, st["S-1"].status, st["S-2"].claim) == (SA, "open", "")
+    st = fold(two + claim("S-1", {"session": SA}) + claim("S-2", {"session": SA}))
+    assert (st["S-1"].claim, st["S-2"].claim) == ("", SA)  # one per session
+    st = fold(two + claim("S-1", {"session": SA}) + claim("S-1", {"session": SB}))
+    assert st["S-1"].claim == SB  # taken over
+    done: str = json.dumps(L.make_event("lead", "set", "S-1", {"status": "done"}))
+    st = fold(stage + claim("S-1", {"session": SA}) + done + "\n")
+    assert st["S-1"].claim == "" and L.shown_status(st, st["S-1"]) == "done"
+
+
+def test_claim_commands_and_display() -> None:  # R1, R3, R4
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            code, out = lrun(repo, "add", "stage", "paper-x", "--open")  # S-1
+        assert code == 0 and out.endswith(
+            "\nclaimed S-1 for session aaaaaaaa\n"
+        ), out
+        ev: dict[str, Any] = jl(repo)[-1]
+        assert (ev["ev"], ev["id"], ev["f"], ev["sid"]) == (
+            "claim", "S-1", {"session": SA}, SA
+        ), ev
+        with env(CLAUDE_CODE_SESSION_ID=SB):
+            assert lrun(repo, "add", "stage", "paper-y")[0] == 0  # S-2 planned
+            code, out = lrun(repo, "stage-open", "S-2")
+        assert code == 0 and out == (
+            "opened S-2: 02-paper-y\n"
+            "folder pm/stages/P-2-paper-y/ -> pm/stages/02-paper-y/\n"
+            "refs: 1 rewritten\nclaimed S-2 for session bbbbbbbb\n"
+        ), out
+        # the default stage: the caller's claim; no claim and two open: none
+        for sess, want in ((SA, "stage S-1"), (SB, "stage S-2"), (None, "no stage")):
+            with env(CLAUDE_CODE_SESSION_ID=sess):
+                out = lrun(repo, "add", "task", "t", "--note", "n")[1]
+            assert out.endswith(f"({want})\n"), (sess, out)
+        # display: running <sid8>, stored status open
+        out = lrun(repo, "list")[1]
+        assert "\nS-1   running aaaaaaaa lead" in out, out
+        assert out.startswith("open 5 (running 2): "), out
+        out = lrun(repo, "list", "--status", "running")[1]  # the shown status
+        assert "\nS-2   running bbbbbbbb" in out, out
+        assert L.shown_status(L.load(repo), L.load(repo)["S-2"]) == "running"
+        status: str = (repo / L.STATUS_REL).read_text()
+        assert "- S-1 01-paper-x (running aaaaaaaa 0m; tasks: 1 open)" in status, status
+        out = lrun(repo, "show", "S-1")[1]
+        assert "\nstatus: open\nshown: running aaaaaaaa (claimed by session " \
+            f"{SA})\n" in out, out
+        assert f" lead claim session={SA}\n" in out, out  # history
+        # stage-claim: take over, move, again, refusals
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            code, out = lrun(repo, "stage-claim", "S-2")
+            assert code == 0 and out == (
+                "claimed S-2 for session aaaaaaaa (taken over from bbbbbbbb); S-1 "
+                "is unclaimed now\n"
+            ), out
+            n: int = len(jl(repo))
+            code, out = lrun(repo, "stage-claim", "02")  # by code
+            assert code == 0 and out == "S-2 is claimed by this session already\n"
+            assert len(jl(repo)) == n
+            assert lrun(repo, "add", "stage", "paper-z")[0] == 0  # S-3 planned
+            out = raw_refused(repo, "stage-claim", "S-3")
+            assert out == (
+                "error: S-3 is planned: only an open stage is claimed: rk "
+                "stage-open S-3\n"
+            ), out
+            out = raw_refused(repo, "stage-claim", "T-1")
+            assert out == "error: T-1 is a task, not a stage\n", out
+        st: dict[str, Entry] = L.load(repo)
+        assert (st["S-1"].claim, st["S-2"].claim) == ("", SA)
+        with env(CLAUDE_CODE_SESSION_ID=None):
+            out = raw_refused(repo, "stage-claim", "S-1")
+            assert out.startswith(
+                "error: stage-claim S-1: no session id (CLAUDE_CODE_SESSION_ID "
+                "unset)"
+            ), out
+            code, out, err = raw_err(repo, "stage-open", "S-3")  # opens, no claim
+        assert code == 0 and out.endswith("refs: 1 rewritten\n"), out
+        assert err == (
+            "note: S-3 not claimed: no session id (CLAUDE_CODE_SESSION_ID unset); "
+            "a session takes it with rk stage-claim S-3\n"
+        ), err
+        assert L.load(repo)["S-3"].claim == "" and jl(repo)[-1]["ev"] == "set"
+        # stage-close ends the claim; reopen claims it for the reopening session
+        for t in ("T-2", "T-3"):
+            lrun(repo, "close", t, "--note", "ok")
+        sign_off_close(repo, "S-2")
+        assert L.load(repo)["S-2"].claim == ""
+        record: str = (repo / "pm/stages/02-paper-y/LEDGER.md").read_text()
+        assert "running" not in record and "\nsid: bbbbbbbb-" in record, record
+        with env(CLAUDE_CODE_SESSION_ID=SB):
+            code, out = lrun(repo, "reopen", "S-2", "--note", "more")
+        assert code == 0 and out == (
+            "reopened S-2: more\nclaimed S-2 for session bbbbbbbb\n"
+        ), out
+        assert L.load(repo)["S-2"].claim == SB
+        # session start lines
+        with env(CLAUDE_CODE_SESSION_ID=SB):
+            lines: list[str] = start_lines(repo)
+        assert lines[1:] == [
+            "stage: S-2 pm/stages/02-paper-y/ (claimed by this session)",
+        ] + [x for x in lines[2:] if x.startswith("spec: ")], lines
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            lines = start_lines(repo)
+        assert lines[1:3] == [
+            "stage: none claimed by this session",
+            "S-2 claimed by bbbbbbbb; take over: rk stage-claim S-2",
+        ], lines
+        with env(CLAUDE_CODE_SESSION_ID=None):
+            assert not any(x.startswith("stage:") for x in start_lines(repo))
+
+
+def test_reopen_of_several_stages_claims_each_in_turn() -> None:  # R2
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for t in ("01-software-old", "02-paper-old"):
+            lrun(repo, "add", "stage", t, "--imported", "--status", "done",
+                 "--source", "old.md:1")
+            (repo / "pm/stages" / t).mkdir(parents=True)
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0  # S-3
+            code, out = lrun_raw(repo, "reopen", "S-1", "S-2", "--note", "x")
+        assert code == 0 and out == (
+            "reopened S-1: x\nreopened S-2: x\n"
+            "claimed S-1 for session aaaaaaaa; S-3 is unclaimed now\n"
+            "claimed S-2 for session aaaaaaaa; S-1 is unclaimed now\n"
+        ), out
+        assert [e["ev"] for e in jl(repo)[-2:]] == ["claim", "claim"]
+        st: dict[str, Entry] = L.load(repo)
+        assert [st[i].claim for i in ("S-1", "S-2", "S-3")] == ["", SA, ""]
+
+
+def test_stage_close_checks_again_under_the_lock() -> None:  # R5, DB-21
+    """A HARD finding that appears after the pre-lock checks (another session
+    moved the stage folder away) refuses the close inside the lock."""
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = staged_repo(root)  # S-1 01-paper-x, T-1, D-1
+        lrun(repo, "close", "T-1", "--note", "ok")
+        real: Callable[..., dict[str, Entry]] = L.append
+
+        def racing(*args: Any, **kw: Any) -> dict[str, Entry]:
+            (repo / "pm/stages/01-paper-x").rename(root / "moved")
+            return real(*args, **kw)
+
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        L.append = racing
+        try:
+            code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        finally:
+            L.append = real
+        assert code == 1 and "HARD missing stage folder (1)" in out, out
+        assert "error: stage-close S-1 refused: 1 HARD finding(s) above" in out, out
+        assert (repo / L.LEDGER_REL).read_bytes() == before
+        (root / "moved").rename(repo / "pm/stages/01-paper-x")
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        assert code == 0 and out.startswith(CLOSED_D1), out
+
+
 def test_search_file_matches_ref_suffix() -> None:  # as the viewer does
     refs: list[str] = ["a/b.py:12", "c.md#s", "d.py"]
     e: Entry = Entry("T-1", "task", "t", "open", "x", "", "", [], refs, "", "", {}, [])
@@ -2843,10 +3058,6 @@ def test_reopen_stage() -> None:  # a stage closed too early
         assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
         first: str = rec.read_text()
         lrun(repo, "add", "stage", "paper-y", "--open")  # S-2, same kind
-        n: int = len(jl(repo))
-        code, out = lrun(repo, "reopen", "S-1", "--note", "x")
-        assert code == 1 and "cannot reopen S-1: S-2 (02-paper-y) is open" in out, out
-        assert "stage-close S-2 first" in out and len(jl(repo)) == n, out
         lrun(repo, "add", "decision", "ok2", "--owner", "user", "--link", "S-2")
         assert lrun(repo, "stage-close", "S-2", "--sign-off", "D-2")[0] == 0
         lrun(repo, "add", "stage", "software-z", "--open")  # S-3, other kind: no block
@@ -3115,20 +3326,25 @@ def test_record_of_reopened_stage_imported_closed() -> None:  # blind13 F1
         assert rec.read_text() == text
 
 
-def test_add_stage_one_per_kind() -> None:  # brief 025 fix 3
+def test_several_open_stages_of_one_kind() -> None:  # R1 (D-152)
+    """add --open, stage-open, reopen and stage-rename no longer refuse a stage
+    of a kind that has an open stage."""
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        lrun(repo, "add", "stage", "paper-x", "--open")
-        n: int = len(jl(repo))
-        code, out = lrun(repo, "add", "stage", "paper-y", "--open")
-        assert code == 1 and out == (
-            "error: cannot add stage 02-paper-y: S-1 (01-paper-x) is open, and at "
-            "most one paper stage may be open: stage-close S-1 first\n"
-        ), out
-        assert len(jl(repo)) == n and not (repo / "pm/stages/02-paper-y").exists()
-        assert lrun(repo, "add", "stage", "software-y", "--open")[0] == 0  # other kind
-        assert lrun(repo, "add", "stage", "03-paper-z", "--imported",
-                    "--source", "a:1")[0] == 0  # imported history: not checked
+        assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0  # S-1
+        code, out = lrun(repo, "add", "stage", "paper-y", "--open")  # S-2
+        assert code == 0 and out.startswith("logged S-2: 02-paper-y\n"), out
+        assert lrun(repo, "add", "stage", "paper-z")[0] == 0  # S-3 planned
+        assert lrun(repo, "stage-open", "S-3")[0] == 0  # 03-paper-z
+        code, out = lrun(repo, "stage-rename", "S-3", "paper-w")
+        assert code == 0, out
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
+        code, out = lrun(repo, "reopen", "S-1", "--note", "x")
+        assert code == 0 and out == "reopened S-1: x\n", out
+        st: dict[str, Entry] = L.load(repo)
+        assert [st[i].status for i in ("S-1", "S-2", "S-3")] == ["open"] * 3
+        assert L._default_stage(st, "task", False) == ""  # several open: none
 
 
 def test_add_stage_open_computes_nn() -> None:  # W1 T1, Q2, Q11, Q12
@@ -3162,20 +3378,6 @@ def test_add_stage_open_computes_nn() -> None:  # W1 T1, Q2, Q11, Q12
         assert L._max_nn(L.load(repo)) == 99
         out = lrun(repo, "add", "stage", "reverse-v", "--open")[1]
         assert out.startswith("logged S-7: 100-reverse-v\n"), out
-
-
-def test_add_stage_open_one_per_kind() -> None:  # W1 T1
-    with tempfile.TemporaryDirectory() as d:
-        repo: Path = new_repo(Path(d))
-        assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0
-        n: int = len(jl(repo))
-        code, out = lrun(repo, "add", "stage", "paper-y", "--open")
-        assert code == 1 and out == (
-            "error: cannot add stage 02-paper-y: S-1 (01-paper-x) is open, and at "
-            "most one paper stage may be open: stage-close S-1 first\n"
-        ), out
-        assert len(jl(repo)) == n
-        assert [p.name for p in (repo / "pm/stages").iterdir()] == ["01-paper-x"]
 
 
 def test_add_stage_open_refuses_nn_title() -> None:  # W1 T1, Q1
@@ -3436,7 +3638,7 @@ def test_stage_open_basic() -> None:
         assert code == 0 and "HARD" not in out, out
 
 
-# T4, D-29/Q7: only a planned stage opens, one per kind, no merge of folders; red: same
+# T4, D-29/Q7: only a planned stage opens, no merge of folders; red: same
 def test_stage_open_refusals() -> None:
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d)
@@ -3455,11 +3657,6 @@ def test_stage_open_refusals() -> None:
             assert lrun(repo, "add", "stage", title)[0] == 0
         assert lrun(repo, "stage-open", "S-1")[0] == 0  # 01-paper-a
         refuse(["stage-open", "S-1"], f"error: S-1 is open{only}")
-        refuse(  # the form of _check_one_per_kind, what = "stage-open S-2"
-            ["stage-open", "S-2"],
-            "error: cannot stage-open S-2: S-1 (01-paper-a) is open, and at most "
-            "one paper stage may be open: stage-close S-1 first\n",
-        )
         sign_off_close(repo, "S-1")
         refuse(["stage-open", "S-1"], f"error: S-1 is done{only}")
         code, out = lrun(
@@ -4315,11 +4512,6 @@ def test_stage_rename_refusals() -> None:
             ["stage-rename", "S-3", "paper-c"],
             "stage 'paper-c': 'paper-c' already names S-4 (paper-c); stage codes, "
             "stage titles and labels are unique",
-        )
-        refuse(  # kind change onto a kind with an open stage
-            ["stage-rename", "S-2", "software-e"],
-            "cannot stage-rename S-2: S-5 (02-software-d) is open, and at most one "
-            "software stage may be open: stage-close S-5 first",
         )
         (stages / "01-paper-z").mkdir()  # the target folder exists: no merge
         refuse(
@@ -6293,19 +6485,16 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
         st = L.load(repo)
         for i in ("DB-5", "DB-6"):
             assert st[i].refs == ["notes.md"] and st[i].links == ["T-1"], st[i]
-    with tempfile.TemporaryDirectory() as d:  # reopen: one open stage per kind
+    with tempfile.TemporaryDirectory() as d:  # reopen: several stages, one kind
         repo = new_repo(Path(d))
         for t in ("01-software-old", "02-software-older", "03-paper-old"):
             lrun(repo, "add", "stage", t, "--imported", "--status", "done",
                  "--source", "old.md:1")
             (repo / "pm/stages" / t).mkdir(parents=True)
-        out = raw_refused(repo, "reopen", "S-1", "S-3", "S-2", "--note", "x")
-        assert out == (
-            "error: cannot reopen S-2: S-1 (01-software-old) is reopened too, and "
-            "at most one software stage may be open\n"
+        code, out = lrun_raw(repo, "reopen", "S-1", "S-3", "S-2", "--note", "x")
+        assert code == 0 and out == (
+            "reopened S-1: x\nreopened S-3: x\nreopened S-2: x\n"
         ), out
-        code, out = lrun_raw(repo, "reopen", "S-1", "S-3", "--note", "x")
-        assert code == 0 and out == "reopened S-1: x\nreopened S-3: x\n", out
 
 
 # DB-92 (S-6 W1): set takes several ids; shared options only

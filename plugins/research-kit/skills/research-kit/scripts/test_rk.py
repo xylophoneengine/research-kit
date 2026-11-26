@@ -166,6 +166,35 @@ def test_init_light_has_no_stages() -> None:
         assert rk.get_field(app, "Git policy") == "orchestrator commits"
 
 
+def test_git_policy_integrator() -> None:  # R5a (D-155): init and sync --git
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = setup(Path(d))
+        code, out = run(rk.cmd_init, repo, ["software"], "full", "integrator")
+        assert code == 0 and "git policy 'integrator commits'" in out, out
+        both: str = "Git policy: integrator commits\nIntegrator: <session name>\n"
+        assert both in appendix(repo), appendix(repo)
+        assert "up to date" in run(rk.cmd_sync, repo, False, False)[1]
+        # sync --git: the line changes; Integrator stays, filled in or not
+        code, out = run(rk.cmd_sync, repo, True, False, None, "user")
+        assert code == 0 and "-Git policy: integrator commits" in out, out
+        app: str = appendix(repo)
+        assert rk.get_field(app, "Git policy") == "user commits", app
+        assert rk.get_field(app, "Integrator") == "<session name>", app
+        agents: Path = repo / "AGENTS.md"
+        agents.write_text(agents.read_text().replace("<session name>", "S6_core"))
+        assert run(rk.cmd_sync, repo, True, False, None, "integrator")[0] == 0
+        app = appendix(repo)
+        assert rk.get_field(app, "Git policy") == "integrator commits", app
+        assert app.count("Integrator:") == 1 and "Integrator: S6_core" in app, app
+        code, out = run(rk.cmd_sync, repo, True, False, None, "x")
+        assert code == 1 and "git must be one of" in out, out
+        # an appendix without the line: integrator adds both
+        agents.write_text(agents.read_text().replace("Integrator: S6_core\n", "")
+                          .replace("Git policy: integrator commits\n", ""))
+        assert run(rk.cmd_sync, repo, True, False, None, "integrator")[0] == 0
+        assert both in appendix(repo), appendix(repo)
+
+
 def test_init_refuses_existing() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))

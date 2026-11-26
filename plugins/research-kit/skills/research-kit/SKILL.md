@@ -24,10 +24,10 @@ reference is core AGENTS.md 4.2. `add` and `set` take `--label L` (form
 title is its folder name, changed only by `stage-rename`; every ID argument also takes a
 label or a stage code (`03b`); receipts print the real ID and the entry's stage
 (or `(no stage)`); `set --stage` with the stage the entry already has writes
-nothing (`unchanged`); an `add` gets the single open stage by default; when there
-is none (no stage open, or several) and the new entry is closed (a decision) and `--link`s a closed
-stage, the receipt says `(no stage: S-n is closed)` (an open entry gets the plain
-`(no stage)`). Only open tasks block a stage close, so for every type but task
+nothing (`unchanged`); an `add` gets the stage the session claims by default, else
+the single open stage; when there is none (no stage open, or several) and the
+new entry is closed (a decision) and `--link`s a closed stage, the receipt says
+`(no stage: S-n is closed)` (an open entry gets the plain `(no stage)`). Only open tasks block a stage close, so for every type but task
 and stage (debt, deferred, fetch, handoff, declared types) `stage` means "raised
 in": an open one may be put into a closed stage (`add --stage`, `set --stage`,
 an import row), and one already there may `start` or `reopen` (neither changes
@@ -244,7 +244,8 @@ Full mode only (light has no stage entries: say so and stop).
 
 1. Name the stage being closed: the open stages are
    `rk.py list --type stage`; its folder is `pm/stages/NN-<kind>-<topic>/`.
-   Several open stages (at most one per kind): ask which. A legacy stage path from the
+   The stage this session claims (`running <sid8>` in the list; the session start
+   block names it); none or another one: ask which. A legacy stage path from the
    appendix is read-only: do not close it.
 2. First check the stage's **Done when** condition mechanically; if it does
    not hold, stop and tell the user what is missing. (Sign-off is not part of

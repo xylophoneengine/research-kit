@@ -163,6 +163,35 @@ out="$(CLAUDE_PLUGIN_ROOT="$P" bash "$H" start)"
 has stub-spec "kit line three" "$out"; lacks stub-spec "kit line four" "$out"
 has stub-spec "spec: S-4 03-software-local-only-mode" "$out"; has stub-spec "spec: S-5 04-paper-x" "$out"
 [ "$(printf '%s\n' "$out" | grep -c '^spec: ')" = 2 ] || { echo "FAIL stub-spec: not exactly 2 spec: lines"; fail=1; }
+# S-6 R4: 4 kit lines, then the claim lines: the cut keeps 3 kit lines, every claim line passes, before spec:
+cat > "$P/skills/research-kit/scripts/rk.py" <<'EOF'
+import sys
+a = sys.argv[1:]
+if a[:2] == ["doctor", "--start"]:
+    print("kit 0.9.0 (stub)")
+    print("kit line two")
+    print("kit line three")
+    print("kit line four")
+    print("stage: none claimed by this session")
+    print("S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4")
+    print("spec: S-4 03-software-x has no user decision labelled 03/SPEC (AGENTS.md 3.3)")
+elif a[:1] == ["list"]:
+    print("open 0 (stub list)")
+EOF
+out="$(CLAUDE_PLUGIN_ROOT="$P" bash "$H" start)"
+lacks stub-claim "kit line four" "$out"; has stub-claim "stage: none claimed by this session" "$out"
+has stub-claim "S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4" "$out"
+[ "$(printf '%s\n' "$out" | grep -A2 '^kit line three$' | tr '\n' '|')" = "kit line three|stage: none claimed by this session|S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4|" ] ||
+  { echo "FAIL stub-claim: claim lines not right after the kit lines"; fail=1; }
+# real rk.py with a session id: the stage this session claims is named in the start block
+C="$(mktemp -d)"; mkdir -p "$C/pm" && : > "$C/pm/ledger.jsonl"
+CLAUDE_CODE_SESSION_ID=cccccccc-hook-test python3 -I "$RK" add stage paper-x --open --repo "$C" >/dev/null
+out="$(CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=cccccccc-hook-test bash "$H" start)"
+has real-claim "stage: S-1 pm/stages/01-paper-x/ (claimed by this session)" "$out"
+has real-claim "S-1   running cccccccc" "$out"
+out="$(CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=dddddddd-hook-test bash "$H" start)"
+has real-claim-other "stage: none claimed by this session" "$out"
+has real-claim-other "S-1 claimed by cccccccc; take over: rk stage-claim S-1" "$out"
 # doctor fails (exit 2, text on stdout): nothing from it, the rest intact, exit 0
 cat > "$P/skills/research-kit/scripts/rk.py" <<'EOF'
 import sys
