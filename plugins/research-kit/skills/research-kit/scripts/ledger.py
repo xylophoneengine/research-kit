@@ -425,13 +425,17 @@ def _claim(
     state: dict[str, Entry], eid: str, f: dict[str, object], n: int
 ) -> Entry:
     """A claim line (D-153, D-165): session f["session"] takes open stage `eid`;
-    its claim on any other stage ends (one stage per session)."""
+    its claim on any other stage ends (one stage per session). A claim on a
+    stage that is not open has no effect: a union merge of two branches can put
+    it after the stage's close (crit1 W3 F2)."""
     sess: object = f.get("session")
     if set(f) != {"session"} or not isinstance(sess, str) or not sess:
         raise _bad(n, 'a claim needs f {"session": <session id>} only')
     e: Entry | None = state.get(eid)
-    if e is None or e.type != "stage" or e.status != "open":
-        raise _bad(n, f"claim on {eid}: not an open stage")
+    if e is None or e.type != "stage":
+        raise _bad(n, f"claim on {eid}: not a stage")
+    if e.status != "open":
+        return e
     for x in state.values():
         if x.claim == sess:
             x.claim = ""

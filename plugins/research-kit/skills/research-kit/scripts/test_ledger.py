@@ -2808,8 +2808,9 @@ def test_claim_line_stops_an_older_reader() -> None:  # R2, D-165: clean break
 
 
 def test_claim_fold_rules() -> None:  # R2
-    """fold takes a claim only on an open stage, f {"session": id} only; a
-    second claim of a session moves it; a status other than open ends it."""
+    """fold takes a claim on a stage, f {"session": id} only; on a stage that is
+    not open it has no effect (F2: a union merge); a second claim of a session
+    moves it; a status other than open ends it."""
     stage: str = ev_line("S-1", "01-paper-x", typ="stage")
     task: str = ev_line("T-1", "t")
 
@@ -2820,13 +2821,13 @@ def test_claim_fold_rules() -> None:  # R2
         return L.fold(L._parse(text.encode()))
 
     for text, want in (
-        (task + claim("T-1", {"session": SA}), "claim on T-1: not an open stage"),
-        (claim("S-9", {"session": SA}), "claim on S-9: not an open stage"),
+        (task + claim("T-1", {"session": SA}), "claim on T-1: not a stage"),
+        (claim("S-9", {"session": SA}), "claim on S-9: not a stage"),
         (stage + claim("S-1", {}), 'a claim needs f {"session": <session id>}'),
         (stage + claim("S-1", {"session": ""}), "a claim needs f"),
         (stage + claim("S-1", {"session": SA, "x": "y"}), "a claim needs f"),
         (ev_line("S-1", "p", typ="stage", status="planned") + claim(
-            "S-1", {"session": SA}), "claim on S-1: not an open stage"),
+            "S-1", {}), "a claim needs f"),  # bad f: refused on any stage
     ):
         try:
             fold(text)
@@ -2843,6 +2844,20 @@ def test_claim_fold_rules() -> None:  # R2
     done: str = json.dumps(L.make_event("lead", "set", "S-1", {"status": "done"}))
     st = fold(stage + claim("S-1", {"session": SA}) + done + "\n")
     assert st["S-1"].claim == "" and L.shown_status(st, st["S-1"]) == "done"
+    # F2: a claim on a stage that is not open (planned, done, dropped, shelved):
+    # no claim, no error, and the session keeps its claim elsewhere
+    for status in ("planned", "done", "dropped", "shelved"):
+        other: str = ev_line("S-3", "p", typ="stage", status=status)
+        st = fold(two + other + claim("S-2", {"session": SA})
+                  + claim("S-3", {"session": SA}))
+        assert (st["S-3"].claim, st["S-3"].status, st["S-2"].claim) == (
+            "", status, SA
+        ), status
+    # [close, claim]: a union merge of a branch that closed S-1 and one that
+    # claimed it; the ledger still loads, S-1 stays done and unclaimed
+    st = fold(stage + done + "\n" + claim("S-1", {"session": SB}))
+    assert (st["S-1"].status, st["S-1"].claim) == ("done", ""), st["S-1"]
+    assert L.shown_status(st, st["S-1"]) == "done"
 
 
 def test_claim_commands_and_display() -> None:  # R1, R3, R4
