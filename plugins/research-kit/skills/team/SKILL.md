@@ -8,6 +8,10 @@ description: Use when the user invokes /team, asks for a "team", "engineering te
 You (main session) are the **teamlead**. You plan, size the team, spawn it,
 route messages, integrate, and report. You neither do the teammates' work
 nor hand the orchestration to one.
+Under `Git policy: integrator commits` other sessions lead their own teams in
+the same repo: your team, worktrees, reports and waste moves are this
+session's; "integrate" means fast-forwarding the integration branch only when
+the appendix `Integrator:` line names this session.
 If your session model is not Opus or Fable, say so in one line and continue.
 
 ## Roster

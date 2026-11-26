@@ -1,4 +1,4 @@
-<!-- research-kit-kind experiment: 2026-11-21a -->
+<!-- research-kit-kind experiment: 2026-11-26a -->
 # Kind: experiment
 
 Rules for projects that measure something (rig, instrument, simulator, lab
@@ -19,7 +19,7 @@ Agents never touch hardware unless the user explicitly tells them to.
 
 ## Stage table
 
-Number stages with the shared NN; at most one open stage per kind. Re-open
+Number stages with the shared NN; several stages may be open, one per session (core 3.1). Re-open
 stages 4-5 before every new lab day, and stage 6 after any hardware, firmware
 or calibration-source change. "Operator-run" means the user runs it.
 

@@ -136,14 +136,18 @@ The command argument says the mode: init, add-kind, upgrade, sync or close.
    - kinds (`multiSelect: true`; the five ids above);
    - mode: `full` (stage folders, close checklist) or `light` (no stage
      folders; critics, the ledger, logs, handoffs stay);
-   - git policy: `user` (the user commits) or `orchestrator` (the lead commits
-     and merges);
+   - git policy: `user` (the user commits), `orchestrator` (the lead commits
+     and merges) or `integrator` (several sessions share the repo, each commits
+     in its own worktree; one named session fast-forwards the integration
+     branch; it needs local-only pm/, so it implies yes to the local-only
+     question below; then also ask, as plain text, that session's name for
+     the appendix line `Integrator: <session name>`);
    - local only: "Keep pm/ and the rule files out of git (local only)?" no
      (recommended) / yes; yes gives `--pm local` in step 2;
    - global note: "Add the research-kit team-roles note to your global
      `~/.claude/CLAUDE.md`?" yes (recommended) / no. Run `global-rules` (dry
      run) first; if it prints "up to date", drop this question and step 5.
-2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator> --pm <local|tracked>` (`tracked` unless the local-only answer is yes).
+2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator|integrator> --pm <local|tracked>` (`tracked` unless the local-only answer is yes). With `integrator` (only with `--pm local`; init refuses it otherwise), init writes `Integrator: <session name>` below `Git policy:`; put the name in. An existing repo switches with `sync --git <policy> --write` (to `integrator` only when pm/ is local or the same call has `--pm local`).
    Exit 1 = repo already initialised or unknown kind: tell the user, stop.
 3. Follow each kind file's first-session section with the user where it has
    one (no section = nothing to ask), then the appendix lines (project name,

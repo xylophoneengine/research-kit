@@ -12,7 +12,8 @@ Usage:
   python3 -I rk.py upgrade <repo_dir>
   python3 -I rk.py sync <repo_dir> [--write] [--accept-drop] [--pm local|tracked]
       [--git user|orchestrator|integrator]  (sets the appendix Git policy line;
-      integrator also adds an `Integrator: <session name>` line when missing)
+      integrator also adds an `Integrator: <session name>` line when missing;
+      init and sync refuse integrator unless pm/ is local, D-170)
       (--pm local: pm/ stays out of git: pm/config.json {"pm": "local"} and a
       block in git's exclude file instead of .gitignore/.gitattributes)
 
@@ -182,6 +183,10 @@ _NO_GIT: str = "no git repo: exclude block not written"
 _REFUSAL: str = (
     "pm/ has files in git; local-only needs them untracked first "
     "(git rm -r --cached pm/ is yours to run)"
+)
+_INTEGRATOR_REFUSAL: str = (  # D-170
+    "--git integrator needs a local-only pm/ (sessions share one ledger that no "
+    "branch carries): add --pm local, or use --git user or orchestrator"
 )
 _EXCL_LABEL: str = ".git/info/exclude"
 _PM_MODES: tuple[str, ...] = ("local", "tracked")
@@ -591,6 +596,9 @@ def cmd_init(
     if cfg is None:
         return 1
     local: bool = (pm or cfg["pm"]) == "local"  # the flag wins over the file
+    if git_policy == "integrator" and not local:
+        print(_INTEGRATOR_REFUSAL)
+        return 1
     if pm == "local" and ledger.git_tracked(repo_dir, "pm/"):
         print(_REFUSAL)
         return 1
@@ -714,6 +722,9 @@ def cmd_sync(
     if repo is None:
         return 1
     local: bool = (pm or cfg["pm"]) == "local"
+    if git_policy == "integrator" and not local:
+        print(_INTEGRATOR_REFUSAL)
+        return 1
     if pm == "local" and ledger.git_tracked(repo_dir, "pm/"):
         print(_REFUSAL)
         return 1

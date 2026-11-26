@@ -167,9 +167,27 @@ def test_init_light_has_no_stages() -> None:
 
 
 def test_git_policy_integrator() -> None:  # R5a (D-155): init and sync --git
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory() as d:  # D-170: integrator needs pm/ local
         repo: Path = setup(Path(d))
+        before: dict[str, bytes | None] = snapshot(repo)
         code, out = run(rk.cmd_init, repo, ["software"], "full", "integrator")
+        assert code == 1 and out == rk._INTEGRATOR_REFUSAL + "\n", out
+        code, out = run(rk.cmd_init, repo, ["software"], "full", "integrator",
+                        "tracked")
+        assert code == 1 and "needs a local-only pm/" in out, out
+        assert snapshot(repo) == before
+        assert run(rk.cmd_init, repo, ["software"], "full", "user")[0] == 0
+        before = snapshot(repo)
+        code, out = run(rk.cmd_sync, repo, True, False, None, "integrator")
+        assert code == 1 and out.endswith(rk._INTEGRATOR_REFUSAL + "\n"), out
+        assert snapshot(repo) == before  # tracked pm/: nothing written
+        code, out = run(rk.cmd_sync, repo, True, False, "local", "integrator")
+        assert code == 0, out  # --pm local in the same call
+        assert rk.get_field(appendix(repo), "Git policy") == "integrator commits"
+    with tempfile.TemporaryDirectory() as d:
+        repo = setup(Path(d))
+        code, out = run(rk.cmd_init, repo, ["software"], "full", "integrator",
+                        "local")
         assert code == 0 and "git policy 'integrator commits'" in out, out
         both: str = "Git policy: integrator commits\nIntegrator: <session name>\n"
         assert both in appendix(repo), appendix(repo)
