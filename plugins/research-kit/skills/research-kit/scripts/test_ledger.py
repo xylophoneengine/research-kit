@@ -2946,22 +2946,22 @@ def test_claim_commands_and_display() -> None:  # R1, R3, R4
             assert not any(x.startswith("stage:") for x in start_lines(repo))
 
 
-def test_reopen_of_several_stages_claims_each_in_turn() -> None:  # R2
+def test_reopen_of_several_stages_claims_the_last() -> None:  # R2 (lead: one line)
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         for t in ("01-software-old", "02-paper-old"):
             lrun(repo, "add", "stage", t, "--imported", "--status", "done",
                  "--source", "old.md:1")
             (repo / "pm/stages" / t).mkdir(parents=True)
-        with env(CLAUDE_CODE_SESSION_ID=SA):
+        with env(CLAUDE_CODE_SESSION_ID=SA):  # no stage open: no claim lines
+            assert not any(x.startswith("stage:") for x in start_lines(repo))
             assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0  # S-3
             code, out = lrun_raw(repo, "reopen", "S-1", "S-2", "--note", "x")
         assert code == 0 and out == (
             "reopened S-1: x\nreopened S-2: x\n"
-            "claimed S-1 for session aaaaaaaa; S-3 is unclaimed now\n"
-            "claimed S-2 for session aaaaaaaa; S-1 is unclaimed now\n"
+            "claimed S-2 for session aaaaaaaa; S-3 is unclaimed now\n"
         ), out
-        assert [e["ev"] for e in jl(repo)[-2:]] == ["claim", "claim"]
+        assert [e["ev"] for e in jl(repo)[-3:]] == ["set", "set", "claim"]
         st: dict[str, Entry] = L.load(repo)
         assert [st[i].claim for i in ("S-1", "S-2", "S-3")] == ["", SA, ""]
 

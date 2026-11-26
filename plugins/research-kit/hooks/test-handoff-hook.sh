@@ -7,6 +7,8 @@ H="$HOOKS/handoff-hook.sh"
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
 RK="$CLAUDE_PLUGIN_ROOT/skills/research-kit/scripts/rk.py"
 fail=0
+exec </dev/null  # the start hook reads its input JSON from stdin: never wait on the caller's
+unset CLAUDE_CODE_SESSION_ID  # hermetic: the runner's session must not claim (S-6 R2)
 # "bash" below means the interpreter running this suite: /bin/bash <suite> tests the hook under 3.2
 bash() { "$BASH" "$@"; }
 has() { case "$3" in *"$2"*) ;; *) echo "FAIL $1 lacks: $2"; fail=1;; esac; }
@@ -192,6 +194,13 @@ has real-claim "S-1   running cccccccc" "$out"
 out="$(CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=dddddddd-hook-test bash "$H" start)"
 has real-claim-other "stage: none claimed by this session" "$out"
 has real-claim-other "S-1 claimed by cccccccc; take over: rk stage-claim S-1" "$out"
+# the session id from the hook input (session_id) wins over the env; no id at all: no claim lines
+out="$(printf '%s' '{"session_id": "cccccccc-hook-test", "hook_event_name": "SessionStart"}' |
+  CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=dddddddd-hook-test bash "$H" start)"
+has input-sid "stage: S-1 pm/stages/01-paper-x/ (claimed by this session)" "$out"
+lacks input-sid "take over" "$out"
+out="$(printf '%s' '{"hook_event_name": "SessionStart"}' | CLAUDE_PROJECT_DIR="$C" bash "$H" start)"
+lacks no-sid "stage: " "$out"; lacks no-sid "take over" "$out"; has no-sid "S-1   running cccccccc" "$out"
 # doctor fails (exit 2, text on stdout): nothing from it, the rest intact, exit 0
 cat > "$P/skills/research-kit/scripts/rk.py" <<'EOF'
 import sys

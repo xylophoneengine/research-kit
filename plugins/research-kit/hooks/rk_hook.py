@@ -219,8 +219,10 @@ def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
     return r.returncode, r.stdout.decode("utf-8", "replace")
 
 
-def _rk_run(args: list[str], cwd: str, merge: bool = True) -> tuple[int, str]:
-    return _run([sys.executable, "-I", _rk(), *args], cwd, merge=merge)
+def _rk_run(
+    args: list[str], cwd: str, merge: bool = True, env: dict[str, str] | None = None
+) -> tuple[int, str]:
+    return _run([sys.executable, "-I", _rk(), *args], cwd, merge=merge, env=env)
 
 
 def _worktree_ledger(root: str) -> bool:
@@ -1105,7 +1107,19 @@ def ledger_guard() -> int:
 # ---- handoff ------------------------------------------------------------------
 
 
-def _ledger_block(root: str) -> None:
+def _hook_sid() -> str:
+    """The session id of the hook input (stdin JSON `session_id`), else
+    CLAUDE_CODE_SESSION_ID; '' for neither. A terminal on stdin is not read."""
+    data: dict[str, object] | None = (
+        None if sys.stdin is None or sys.stdin.isatty() else _stdin_json()
+    )
+    return _field(data or {}, "session_id").strip() or os.environ.get(
+        "CLAUDE_CODE_SESSION_ID", ""
+    ).strip()
+
+
+def _ledger_block(root: str, sid: str = "") -> None:
+    """`sid`: the session id the doctor --start child gets (its claim lines)."""
     rk: str = _rk()
     # The function line ends at "}" (a trailing comment would swallow a joined command).
     print(f'rk() {{ {_py_cmd()} -I "{rk}" "$@"; }}')
@@ -1118,7 +1132,10 @@ def _ledger_block(root: str) -> None:
     # doctor --start: its first 3 kit lines (the rest: not "spec: ", "stage: ", "S-n
     # claimed by "), then every claim line (S-6 R4), then every "spec: " line; only on
     # exit 0 (an older rk.py or any failure prints nothing)
-    rc, d = _rk_run(["doctor", "--start"], root, merge=False)
+    env: dict[str, str] | None = (
+        {**os.environ, "CLAUDE_CODE_SESSION_ID": sid} if sid else None
+    )
+    rc, d = _rk_run(["doctor", "--start"], root, merge=False, env=env)
     d = d.rstrip("\n")
     if rc == 0 and d:
         lines: list[str] = d.split("\n")
@@ -1201,7 +1218,7 @@ def handoff(mode: str) -> int:
     )
     if mode == "start":
         if ledger:
-            _ledger_block(root)
+            _ledger_block(root, _hook_sid())
         return 0
     newest, newest_m = _newest_handoff(root)
     when: str = time.strftime("%Y-%m-%d %H:%M", time.localtime(newest_m))

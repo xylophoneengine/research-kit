@@ -524,16 +524,11 @@ def _claimed(state: dict[str, Entry], sess: str) -> Entry | None:
 
 
 def _claim_event(
-    who: str,
-    state: dict[str, Entry],
-    stage: str,
-    said: list[str],
-    held_now: str | None = None,
+    who: str, state: dict[str, Entry], stage: str, said: list[str]
 ) -> list[dict[str, object]]:
     """The claim line of open stage `stage` for the calling session (R3), its
     receipt line in `said`; without a session id [] and a `note: ` line (`_say`
-    prints it on stderr). `held_now`: the stage the session claims after the
-    earlier lines of the same write (None: as in `state`)."""
+    prints it on stderr)."""
     sess: str = _session()
     if not sess:
         said.append(
@@ -545,10 +540,9 @@ def _claim_event(
     line: str = f"claimed {stage} for session {sess[:8]}"
     if old and old != sess:
         line += f" (taken over from {old[:8]})"
-    mine: Entry | None = _claimed(state, sess)
-    held: str = held_now if held_now is not None else mine.id if mine else ""
-    if held and held != stage:
-        line += f"; {held} is unclaimed now"
+    held: Entry | None = _claimed(state, sess)
+    if held is not None and held.id != stage:
+        line += f"; {held.id} is unclaimed now"
     said.append(line)
     return [make_event(who, "claim", stage, {"session": sess})]
 
@@ -2015,10 +2009,8 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
         evs: list[dict[str, object]] = _all_or_none(
             ids, lambda i: one(state, state[i], reopened)
         )
-        held: str | None = None  # R2: the session claims each in turn (it ends
-        for st in reopened:  # with the last one named; each receipt says so)
-            evs += _claim_event(who, state, st.id, said, held)
-            held = st.id
+        if reopened:  # R2: the session claims it (several: the last one named)
+            evs += _claim_event(who, state, reopened[-1].id, said)
         return evs
 
     def one(
@@ -4112,9 +4104,11 @@ def _doctor_start(a: argparse.Namespace) -> int:
 
 def _claim_lines(state: dict[str, Entry], sess: str) -> list[str]:
     """R4: the stage this session claims, or none, then each open stage another
-    session claims with its take-over command; [] in a ledger without stages
-    and without a session id (it can claim nothing)."""
-    if not sess or not any(x.type == "stage" for x in state.values()):
+    session claims with its take-over command; [] when no stage is open and
+    without a session id (it can claim nothing)."""
+    if not sess or not any(
+        x.type == "stage" and x.status == "open" for x in state.values()
+    ):
         return []
     mine: Entry | None = _claimed(state, sess)
     out: list[str] = [
