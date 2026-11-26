@@ -322,6 +322,49 @@ def test_payload_shown_equals_status() -> None:  # D-56: nothing inherited here
     assert all(e["shown"] == e["status"] for e in p["entries"])
 
 
+CLAIMED: list[str] = [
+    '{"ts":"2026-11-20T09:00:00+01:00","who":"lead","ev":"add","id":"S-1","f":'
+    '{"type":"stage","title":"01-software-a","status":"open","owner":"lead",'
+    '"stage":"","note":"","links":[],"refs":[]}}',
+    '{"ts":"2026-11-20T09:01:00+01:00","who":"lead","ev":"add","id":"S-2","f":'
+    '{"type":"stage","title":"02-software-b","status":"open","owner":"lead",'
+    '"stage":"","note":"","links":[],"refs":[]}}',
+    '{"ts":"2026-11-20T09:02:00+01:00","who":"lead","ev":"claim","id":"S-1","f":'
+    '{"session":"aaaaaaaa-session-a"}}',
+]
+
+
+def test_payload_claimed_stage() -> None:
+    """S-6 R10: the payload of a claimed open stage carries the full session id
+    as entry `claim` and shows `running`; the claim event is passed unchanged;
+    an unclaimed open stage has an empty claim and shows `open`."""
+    with tmpdir() as tmp:
+        p: dict[str, Any] = ui.payload(mk_repo(tmp, CLAIMED))
+    es: dict[str, dict[str, Any]] = {e["id"]: e for e in p["entries"]}
+    assert es["S-1"]["claim"] == "aaaaaaaa-session-a", es["S-1"]
+    assert (es["S-1"]["status"], es["S-1"]["shown"]) == ("open", "running")
+    assert (es["S-2"]["claim"], es["S-2"]["shown"]) == ("", "open"), es["S-2"]
+    ev: dict[str, Any] = p["events"][2]
+    assert (ev["line"], ev["who"], ev["ev"], ev["id"]) == (3, "lead", "claim", "S-1")
+    assert ev["f"] == {"session": "aaaaaaaa-session-a"}
+    assert set(ev) == {"line", "ts", "who", "ev", "id", "f"}
+    json.dumps(p)
+
+
+def test_ts_events_match_core() -> None:
+    """S-6 R10: the `Ev.ev` union in ui/src/lib/ledger.ts holds the same event
+    kinds as the core (`claim` included)."""
+    src: str = (REAL_DIST.parent / "src" / "lib" / "ledger.ts").read_text(
+        encoding="utf-8"
+    )
+    t: re.Match[str] | None = re.search(r"export type Ev = \{(.*?)\n\};", src, re.S)
+    assert t is not None, "no `export type Ev = {...};` in ledger.ts"
+    m: re.Match[str] | None = re.search(r"\bev:\s*([^;]+);", t.group(1))
+    assert m is not None, "no `ev: ...;` field in type Ev"
+    ts: list[str] = re.findall(r'"([^"]*)"', m.group(1))
+    assert set(ts) == set(ui.ledger.EVENTS), (sorted(ts), ui.ledger.EVENTS)
+
+
 def test_plan_empty_without_planned_stage() -> None:
     with tmpdir() as tmp:
         p: dict[str, Any] = ui.payload(mk_repo(tmp, TWO))

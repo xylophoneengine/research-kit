@@ -48,6 +48,7 @@ function Card({
   selected: boolean;
   onSelect: (id: string) => void;
 }) {
+  const claim = e.claim?.slice(0, 8);
   return (
     <button
       type="button"
@@ -72,6 +73,11 @@ function Card({
             }
           >
             {chip}
+          </span>
+        )}
+        {claim && (
+          <span data-claim={claim} className="ml-auto rounded bg-secondary px-1 font-mono text-secondary-foreground">
+            {claim}
           </span>
         )}
       </div>

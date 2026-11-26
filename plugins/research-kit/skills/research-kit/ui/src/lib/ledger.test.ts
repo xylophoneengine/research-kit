@@ -266,6 +266,21 @@ test("evMeta: kit, sid cut to 8, rules; parts omitted when absent, none for empt
   expect(evMeta({ ...ev, rules: {} })).toBe("rules=none");
 });
 
+// S-6 R10: Ev.ev takes "claim" (a type check: tsc, in `npm run build`); the label of a
+// claimed stage is its shown status and the first 8 characters of the session id
+test("shownLabel: a claimed stage reads `running <sid8>`, any other entry its shown status (R10)", () => {
+  const claim: Ev = { line: 5, ts: "2026-11-20T09:02:00+01:00", who: "lead", ev: "claim", id: "S-1",
+    f: { session: "aaaaaaaa-session-a" } };
+  expect(evMeta(claim)).toBe("");
+  const claimed: Entry = { ...s1, claim: "aaaaaaaa-session-a", shown: "running" };
+  expect(lib.shownLabel(claimed)).toBe("running aaaaaaaa");
+  expect(lib.shownLabel(s1)).toBe("open");                              // unclaimed open stage: unchanged
+  expect(lib.shownLabel({ ...s1, claim: "", shown: "open" })).toBe("open"); // the kit sends "" for none
+  expect(lib.shownLabel(t1)).toBe("running");                            // running, not claimed: no sid
+  expect(lib.shownLabel({ ...t2, shown: "planned" })).toBe("planned");
+  expect(shownStatus(claimed)).toBe("running");                          // the status stays plain: filters, counts
+});
+
 // labels: kit 0.2.0 names an entry by extra.legacy_id; "<stage code>/<work item>"
 const lab = (id: string, legacy: string, stage = ""): Entry =>
   ({ ...base, id, type: "task", title: `t ${id}`, status: "open", owner: "", stage, extra: { legacy_id: legacy } });

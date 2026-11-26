@@ -13,6 +13,7 @@ import {
   evMeta,
   fetchDiff,
   fileStat,
+  shownLabel,
   shownStatus,
   stageCodeOf,
   storedLine,
@@ -66,6 +67,15 @@ function Val({ v, ids, own }: { v: unknown; ids: Set<string>; own?: string }) {
 }
 
 function HistoryLine({ ev, ids, own }: { ev: Ev; ids: Set<string>; own?: string }) {
+  if (ev.ev === "claim") {
+    const session = typeof ev.f.session === "string" ? ev.f.session : "";
+    return (
+      <li className="text-xs">
+        <span className="font-mono text-muted-foreground">{fmtTs(ev.ts)}</span> {ev.who}{" "}
+        <span className="font-semibold">claimed by {session.slice(0, 8)}</span>
+      </li>
+    );
+  }
   const meta = evMeta(ev);
   return (
     <li className="text-xs">
@@ -295,7 +305,7 @@ export function EntryDetail({
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-lg font-semibold">{e.id}</span>
         <TypeBadge type={e.type} />
-        <StatusBadge status={shownStatus(e)} />
+        <StatusBadge status={shownStatus(e)}>{shownLabel(e)}</StatusBadge>
         {e.extra.imported === true && <Badge variant="outline">imported</Badge>}
       </div>
       {stored && <p className="mt-1 text-xs text-muted-foreground">{stored}</p>}

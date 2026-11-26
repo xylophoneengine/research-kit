@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "@/App";
 import { Board } from "@/components/Board";
+import { EntryTable } from "@/components/EntryTable";
 import { Filters } from "@/components/Filters";
 import { Storyline } from "@/components/timeline/Storyline";
 import { EntryDetail } from "@/components/EntryDetail";
@@ -240,6 +241,55 @@ test("split: board -> pane below, other tabs -> pane right (T-124, DB-90)", () =
   store({ "rk-ui-split-v": "40", "rk-ui-split": "70" });
   expect(html(true, "R")).toMatch(/style="height:40%"/);
   expect(html(false, "R")).toMatch(/style="width:70%"/);
+});
+
+// ---- Stage claims (S-6 R10) -----------------------------------------------------
+// The kit sends a claimed open stage as `claim` (the full session id) with shown "running";
+// the viewer shows `running <sid8>` (shownLabel) and, on a board card, data-claim="<sid8>".
+
+const CL = stage("S-1", "open", "01-software-a", { claim: "aaaaaaaa-session-a", shown: "running" });
+const OP = stage("S-2", "open", "02-software-b", { claim: "", shown: "open" }); // unclaimed: the kit sends ""
+const claimEv: Ev = {
+  line: 3, ts: "2026-11-20T09:02:00+01:00", who: "lead", ev: "claim", id: "S-1",
+  f: { session: "aaaaaaaa-session-a" },
+};
+const addEv: Ev = { line: 1, ts: "2026-11-20T09:00:00+01:00", who: "lead", ev: "add", id: "S-1", f: {} };
+
+test("board: a claimed stage is a running card with its sid8, an unclaimed open stage is unchanged (R10)", () => {
+  const html = board({ entries: [CL, OP] });
+  expect(rowsIn(html, "running")).toEqual(["S-1"]);
+  expect(rowsIn(html, "open")).toEqual(["S-2"]);
+  const card = (id: string): string => html.split("<button").find((b) => b.includes(`data-row="${id}"`)) ?? "";
+  expect(attr(card("S-1"), "data-claim")).toBe("aaaaaaaa");
+  expect(txt(card("S-1"))).toContain("aaaaaaaa");
+  expect(attr(card("S-2"), "data-claim")).toBeUndefined();
+  expect(txt(card("S-2"))).not.toContain("aaaaaaaa");
+});
+
+test("list: the status cell of a claimed stage reads `running aaaaaaaa`, an unclaimed one `open` (R10)", () => {
+  const html = renderToStaticMarkup(
+    <EntryTable entries={[CL, OP]} sort="default" desc={false} onSort={() => {}} selected={null}
+      onSelect={() => {}} onStep={() => {}} />,
+  );
+  const row = (id: string): string => txt(html.split("<tr").find((r) => r.includes(`data-row="${id}"`)) ?? "");
+  expect(row("S-1")).toContain("running aaaaaaaa");
+  expect(row("S-2")).toContain("open");
+  expect(row("S-2")).not.toContain("aaaaaaaa");
+});
+
+test("detail: a claimed stage shows `running aaaaaaaa`; its claim event is the history line `claimed by aaaaaaaa` (R10)", () => {
+  const ledger: Ledger = { repo: "/r", entries: [CL, OP], events: [addEv, claimEv], types: { stage: "S" } };
+  const html = renderToStaticMarkup(<EntryDetail ledger={ledger} id="S-1" />);
+  expect(txt(html)).toContain("running aaaaaaaa");
+  const lis = html.split("<li").slice(1).map((l) => txt(l.slice(0, l.indexOf("</li>"))));
+  const line = lis.find((l) => l.includes("claimed by"));
+  expect(line).toMatch(/2026.* lead claimed by aaaaaaaa$/); // time, who, the text; no `session=` pair, no full id
+  expect(line).not.toContain("session=");
+  expect(line).not.toContain("aaaaaaaa-session-a");
+  expect(lis.some((l) => /lead add$/.test(l))).toBe(true);    // other history lines unchanged
+  const plain: Ledger = { ...ledger, events: [addEv] };
+  const open = renderToStaticMarkup(<EntryDetail ledger={plain} id="S-2" />);
+  expect(txt(open)).not.toContain("aaaaaaaa");
 });
 
 // ---- Filters --------------------------------------------------------------------

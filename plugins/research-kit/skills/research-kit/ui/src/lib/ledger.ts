@@ -11,9 +11,10 @@ export type Entry = {
   created: string; updated: string; started: string;
   extra: Record<string, string | boolean>; lines: number[];
   shown?: string; // the kit's status to display (an open entry of a planned stage: planned); see shownStatus
+  claim?: string; // full session id, empty when unclaimed
 };
 export type Ev = {
-  line: number; ts: string; who: string; ev: "add" | "set";
+  line: number; ts: string; who: string; ev: "add" | "set" | "claim";
   id: string; f: Record<string, unknown>;
   kit?: string; sid?: string; rules?: Record<string, string>;
 };
@@ -135,6 +136,11 @@ export function cardDate(e: Entry, events: Ev[], stages: Map<string, Entry>, now
 // stage; `status` when the kit sends none. Nothing is inherited here.
 export function shownStatus(e: Entry): string {
   return e.shown ?? e.status;
+}
+
+export function shownLabel(e: Entry): string {
+  const status = shownStatus(e);
+  return e.claim ? `${status} ${e.claim.slice(0, 8)}` : status;
 }
 
 // [status, entries shown with it] for each status in STATUSES that has entries
