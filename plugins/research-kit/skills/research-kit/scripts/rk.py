@@ -188,6 +188,11 @@ _INTEGRATOR_REFUSAL: str = (  # D-170
     "--git integrator needs a local-only pm/ (sessions share one ledger that no "
     "branch carries): add --pm local, or use --git user or orchestrator"
 )
+_INTEGRATOR_APPENDIX_REFUSAL: str = (  # D-170, DB-113 F2: no --git given
+    "this AGENTS.md has Git policy: integrator commits, which needs a local-only "
+    "pm/ (sessions share one ledger that no branch carries): add --pm local, or "
+    "set the policy with --git user or orchestrator"
+)
 _EXCL_LABEL: str = ".git/info/exclude"
 _PM_MODES: tuple[str, ...] = ("local", "tracked")
 
@@ -725,11 +730,15 @@ def cmd_sync(
     if repo is None:
         return 1
     local: bool = (pm or cfg["pm"]) == "local"
-    now_policy: str | None = (  # DB-113 F2: the appendix's own policy counts too
-        GIT_POLICIES[git_policy] if git_policy else get_field(repo, "Git policy")
+    head_end: re.Match[str] | None = re.search(rf"^{re.escape(APPENDIX)}", repo, re.M)
+    app_policy: str | None = (  # DB-113 F2: the appendix's own policy counts too
+        get_field(repo[head_end.start():], "Git policy") if head_end else None
     )
-    if now_policy == GIT_POLICIES["integrator"] and not local:
+    if not local and git_policy == "integrator":
         print(_INTEGRATOR_REFUSAL)
+        return 1
+    if not local and git_policy is None and app_policy == GIT_POLICIES["integrator"]:
+        print(_INTEGRATOR_APPENDIX_REFUSAL)
         return 1
     if pm == "local" and ledger.git_tracked(repo_dir, "pm/"):
         print(_REFUSAL)

@@ -221,8 +221,20 @@ def test_sync_pm_tracked_refused_on_integrator_appendix() -> None:  # DB-113 F2
         assert code == 0, out
         before: dict[str, bytes | None] = snapshot(repo)
         code, out = run(rk.cmd_sync, repo, True, False, "tracked")
-        assert code == 1 and out.endswith(rk._INTEGRATOR_REFUSAL + "\n"), out
+        # DB-113 F2: the policy is the appendix's, the user typed no --git
+        assert code == 1 and out.endswith(rk._INTEGRATOR_APPENDIX_REFUSAL + "\n"), out
+        assert "--git integrator" not in out and "Git policy: integrator" in out, out
         assert snapshot(repo) == before  # nothing written
+        # a `Git policy:` line above the appendix heading is not the appendix's
+        agents: Path = repo / "AGENTS.md"
+        text: str = agents.read_text()
+        agents.write_text(
+            text.replace("Git policy: integrator commits", "Git policy: user commits")
+            .replace(rk.APPENDIX, f"Git policy: integrator commits\n{rk.APPENDIX}", 1)
+        )
+        code, out = run(rk.cmd_sync, repo, False, False, "tracked")
+        assert "needs a local-only pm/" not in out, out
+        agents.write_text(text)
         # leaving integrator in the same call is allowed
         code, out = run(rk.cmd_sync, repo, True, False, "tracked", "user")
         assert code == 0, out
