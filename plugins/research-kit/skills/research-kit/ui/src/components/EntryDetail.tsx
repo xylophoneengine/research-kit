@@ -260,8 +260,17 @@ export function EntryDetail({
   const own: string | undefined = stageCodeOf(e.type === "stage" ? e.title : stage?.title ?? "");
   const files = e.files ?? [];
   const gitTrace = [e.branch, ...(e.commits ?? [])].filter(Boolean).join(" ");
+  // the claim row (R17-R19): exactly when `claim` is set, the condition of the badge
+  // `running <sid8>`; since = the last claim event of that session (events are in log order)
+  const claimTs: string | undefined = ledger.events
+    .filter((v) => v.id === e.id && v.ev === "claim" && v.f.session === e.claim)
+    .pop()?.ts;
+  const claimRow: [string, React.ReactNode][] = e.claim
+    ? [["claimed", `${e.claim.slice(0, 8)} (session ${e.claim}${claimTs ? `, since ${fmtTs(claimTs)}` : ""})`]]
+    : [];
   const fields: [string, React.ReactNode][] = [
     ["owner", e.owner || "-"],
+    ...claimRow,
     [
       "stage",
       e.stage ? (
