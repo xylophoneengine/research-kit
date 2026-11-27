@@ -704,6 +704,7 @@ Not bundled; install what your kinds use.
 ```
 git config core.hooksPath scripts/githooks   # once per clone: a push to main or a tag runs the gate, other branches the anon check
 bash scripts/release_check.sh                # the gate by hand (default: what a push of this branch would send)
+bash scripts/anon_check.sh origin/dev..dev   # the anon check by hand, as a push of dev or another branch runs it
 bash scripts/test-release-check.sh           # tests for the gate
 claude --plugin-dir plugins/research-kit     # try it without installing
 ```

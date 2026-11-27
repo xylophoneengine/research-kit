@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks each pushed ref and refuses the whole push at the first failure. The
 # remote ref picks the check: main and tags get scripts/release_check.sh (after
-# the anon check of the ref names), every other branch scripts/anon_check.sh
-# alone, a deletion nothing. Enable once per clone:
+# the anon check of the range and the ref names), every other branch
+# scripts/anon_check.sh alone, a deletion nothing. Enable once per clone:
 #   git config core.hooksPath scripts/githooks
 # git passes the remote name and URL as arguments and one line per ref on stdin:
 #   <local ref> <local sha> <remote ref> <remote sha>
@@ -13,7 +13,8 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 unset $(git rev-parse --local-env-vars)
 gate="$PWD/scripts/release_check.sh"
-remote="$1"
+url="$2" # argument 1 is the remote name, 2 the URL this push goes to
+listed="" # git ls-remote runs at most once per push
 while read -r lref lsha rref rsha; do
   case "$lsha" in *[!0]*) ;; *) continue ;; esac # branch deletion
   case "$rref" in
@@ -22,12 +23,27 @@ while read -r lref lsha rref rsha; do
   esac
   case "$rsha" in
     *[!0]*) range=("$rsha..$lsha") ;;
-    *) # new on the remote; main and dev share no history, so an other ref
-      # gets the commits on no tracking ref of this remote, not origin/main..
+    *) # new on the remote
       if [ "$check" = release_check ]; then
         range=("origin/main..$lsha")
       else
-        range=("$lsha" --not "--remotes=$remote")
+        # main and dev share no history, so not origin/main..; and not the
+        # tracking refs either: a stale one names commits the remote no longer
+        # holds. Exclude what the remote holds now and this repo has; a failed
+        # or empty listing excludes nothing (scans more, never less).
+        if [ -z "$listed" ]; then
+          listed=1
+          heads="$(git ls-remote --heads --tags "$url" </dev/null)" || {
+            heads=""
+            echo "pre-push: git ls-remote $url failed; scanning all history" >&2
+          }
+          excl=""
+          for sha in $(printf '%s\n' "$heads" | cut -f1); do
+            git cat-file -e "$sha" 2>/dev/null && excl="$excl $sha"
+          done
+        fi
+        range=("$lsha")
+        [ -z "$excl" ] || range=("$lsha" --not $excl) # shas hold no spaces
       fi
       ;;
   esac
@@ -38,7 +54,7 @@ while read -r lref lsha rref rsha; do
   case "$lref" in refs/tags/*) tag="--tag $lref" ;; esac
   bash "$PWD/scripts/anon_check.sh" --allow-from "$lsha" --name "$lref" \
     --name "$rref" $tag "${range[@]}" </dev/null || {
-    echo "pre-push: push refused ($lref): anon check" >&2
+    echo "pre-push: push refused ($lref); rerun: scripts/anon_check.sh ${range[*]}" >&2
     exit 1
   }
   [ "$check" = release_check ] || continue
