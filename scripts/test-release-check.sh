@@ -345,6 +345,68 @@ expect nz 'push refused' 'hook refuses a branch name with a term' git push -q or
 expect nz 'push refused' 'hook refuses a remote ref name with a term' \
   git push -q origin clean:refs/heads/zorblax-x
 
+# per ref: main and tags get the release gate, every other ref the anon check
+# alone, a deletion no check; one failing ref refuses the whole push
+# push_chk <ERE the output must not match, or -> [<ERE it must match>...] -- <git push args>
+push_chk() {
+  local forbid="$1" o rc=0 p
+  local -a req=()
+  shift
+  while [ "$1" != -- ]; do
+    req+=("$1")
+    shift
+  done
+  shift
+  o="$(git push -q "$@" 2>&1)" || rc=$?
+  printf '%s\n' "$o"
+  [ "$rc" -eq 0 ] || return "$rc"
+  for p in ${req[@]+"${req[@]}"}; do
+    printf '%s\n' "$o" | grep -qE -- "$p" || { echo "missing: $p"; return 1; }
+  done
+  [ "$forbid" = - ] || ! printf '%s\n' "$o" | grep -qE -- "$forbid"
+}
+main_unmoved() { [ "$(git --git-dir="$T/remote.git" rev-parse refs/heads/main)" = "$(git rev-parse origin/main)" ]; }
+branch relonly # fails only the version rule: plugin changed, version as on main
+commit plugins/research-kit/README.md 'readme' 'plugin: readme, no bump'
+expect nz 'release_check: FAIL plugins/' 'hook: version rule refuses a push to main' \
+  git push -q origin relonly:main
+git tag relv relonly
+expect nz 'release_check: FAIL plugins/' 'hook: version rule refuses a tag' git push -q origin relv
+git tag -d relv >/dev/null
+expect 0 - 'hook: other branch skips the release gate, gets the anon check' \
+  push_chk 'release_check:' 'refs/heads/relonly -> refs/heads/relonly: anon_check ' -- origin relonly
+branch termref
+commit notes.txt 'quuxington' 'notes: term on an other ref'
+expect nz 'HIT denylist' 'hook: other branch with a term is refused' git push -q origin termref
+branch delme
+commit notes.txt 'delete me' 'notes: to delete'
+expect 0 - 'hook: other branch, clean, is pushed' git push -q origin delme
+expect 0 - 'hook: deletion runs no check' \
+  push_chk 'pre-push:|anon_check|release_check' -- origin :delme
+branch gbase
+commit notes.txt 'gbase' 'notes: gbase'
+expect 0 - 'hook: base branch is pushed' git push -q origin gbase
+git checkout -q -b gnew # new on the remote, cut from the pushed gbase
+commit notes.txt 'gnew' 'notes: gnew'
+expect 0 'anon_check: 1 commits' 'hook: new branch checks only its own commit' git push -q origin gnew
+# several refs in one push; the earlier ref passes, the later one fails
+branch cleanmain
+commit notes.txt 'clean main update' 'notes: main update'
+branch okother
+commit notes.txt 'clean other' 'notes: other branch'
+branch relonly2 # an other ref that would fail the version rule
+commit plugins/research-kit/README.md 'readme two' 'plugin: readme two, no bump'
+expect nz 'HIT denylist' 'hook: a failing other ref refuses the whole push' \
+  git push -q origin cleanmain:main termref
+expect 0 - 'hook: the refused push left main alone' main_unmoved
+expect nz 'release_check: FAIL plugins/' 'hook: a failing main refuses the whole push' \
+  git push -q origin okother relonly:main
+expect 1 - 'hook: the refused push left the clean ref out' \
+  git --git-dir="$T/remote.git" rev-parse -q --verify refs/heads/okother
+expect 0 - 'hook: main update and other ref in one push, each its own check' \
+  push_chk - '-> refs/heads/main: release_check ' '-> refs/heads/relonly2: anon_check ' \
+  -- origin cleanmain:main relonly2
+
 # the gate never acts on the repo named by inherited GIT_* variables: a suite
 # that runs git in its own temp dir must not commit into the pushing repo
 branch probe
@@ -355,9 +417,9 @@ expect 0 'suite ok scripts/test-probe.sh' 'gate with GIT_DIR, GIT_WORK_TREE, GIT
   env GIT_DIR="$R/.git" GIT_WORK_TREE="$R" GIT_INDEX_FILE="$R/.git/index" bash scripts/release_check.sh
 [ "$(snap)" = "$before" ] || { failed=$((failed + 1)); echo "FAIL: gate changed the repo it was run on"; }
 # the same through a real push from a linked worktree (git sets GIT_DIR there)
-git -C "$T/wt" checkout -q -b probe-wt probe
+git -C "$T/wt" tag probe-wt probe # a tag push runs the gate; a branch push does not
 before="$(cd "$T/wt" && snap)"
-expect 0 - 'push from a linked worktree runs the suites safely' git -C "$T/wt" push -q origin probe-wt
+expect 0 'suite ok scripts/test-probe.sh' 'push from a linked worktree runs the suites safely' git -C "$T/wt" push -q origin probe-wt
 [ "$(cd "$T/wt" && snap)" = "$before" ] || { failed=$((failed + 1)); echo "FAIL: push from a worktree changed the repo"; }
 
 echo "test-release-check: $passed passed, $failed failed"
