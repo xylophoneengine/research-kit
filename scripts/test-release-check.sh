@@ -344,6 +344,18 @@ git branch -q quuxington-notes clean
 expect nz 'push refused' 'hook refuses a branch name with a term' git push -q origin quuxington-notes
 expect nz 'push refused' 'hook refuses a remote ref name with a term' \
   git push -q origin clean:refs/heads/zorblax-x
+# a refusal prints the anon call as the hook ran it, so a refusal caused by a
+# ref name or a tag text repeats by hand: allowlist ref, both names, range
+branch quuxington-r16
+commit notes.txt 'plain, term only in the branch name' 'notes: r16 branch'
+L="$(git rev-parse HEAD)"
+expect nz "rerun: scripts/anon_check\.sh --allow-from $L --name refs/heads/quuxington-r16 --name refs/heads/quuxington-r16 .*$L" \
+  'hook: the rerun line of a refused ref name holds the whole anon call' git push -q origin quuxington-r16
+git tag -a r16tag -m 'release for quuxington' origin/main
+L="$(git rev-parse r16tag)"
+expect nz "rerun: scripts/anon_check\.sh --allow-from $L --name refs/tags/r16tag --name refs/tags/r16tag --tag refs/tags/r16tag " \
+  'hook: the rerun line of a refused tag text holds the whole anon call' git push -q origin r16tag
+git tag -d r16tag >/dev/null
 
 # per ref: main and tags get the release gate, every other ref the anon check
 # alone, a deletion no check; one failing ref refuses the whole push
