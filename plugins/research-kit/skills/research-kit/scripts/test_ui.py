@@ -488,9 +488,10 @@ def test_read_only() -> None:
 
 ROUTES: dict[str, dict[str, object]] = {  # each route with a body it accepts
     "/api/notes/add": {"text": "t", "links": ["T-1"]},
-    "/api/notes/edit": {"id": "N-1", "text": "t2", "links": []},
+    "/api/notes/edit": {"id": "N-1", "text": "t2"},  # blind7 F7: no links
     "/api/notes/remove": {"id": "N-1"},
     "/api/inbox/add": {"type": "debt", "title": "t", "text": "x", "links": []},
+    "/api/inbox/withdraw": {"id": "I-1"},  # D-211
 }
 
 
@@ -581,13 +582,87 @@ def test_notes_viewer_writes_as_user() -> None:
         assert status == 400 and set(got) == {"error"}, got
         ui.notes.add_note(repo, "sr1", "agent note", [])  # N-2
         before = pm_snapshot(repo)
-        status, got = post_json(
-            base, "/api/notes/edit", {"id": "N-2", "text": "x", "links": []}
-        )
+        status, got = post_json(base, "/api/notes/edit", {"id": "N-2", "text": "x"})
         assert status == 400 and set(got) == {"error"}, got
         assert pm_snapshot(repo) == before
         status, got = post_json(base, "/api/notes/remove", {"id": "N-2"})
         assert status == 200 and [n["id"] for n in got["notes"]] == ["N-1"], got
+
+
+def test_viewer_lines_carry_no_sid() -> None:
+    """crit2 m3 / blind7 F4: a viewer started from a session stores no sid on
+    its `user` lines, on any route."""
+    os.environ["CLAUDE_CODE_SESSION_ID"] = "sess-of-the-launcher"
+    try:
+        with running(TWO) as (repo, _dist, base):
+            for path, obj in ROUTES.items():
+                status, got = post_json(base, path, obj)
+                assert status == 200, (path, got)
+            evs: list[dict[str, Any]] = [
+                json.loads(x) for name in ("viewer-notes.jsonl", "inbox.jsonl")
+                for x in (repo / "pm" / name).read_text().splitlines()
+            ]
+    finally:
+        del os.environ["CLAUDE_CODE_SESSION_ID"]
+    assert len(evs) == 5 and all(e["who"] == "user" for e in evs), evs
+    assert not any("sid" in e for e in evs), evs
+
+
+def test_withdraw_route() -> None:
+    """D-211: POST /api/inbox/withdraw {id} dismisses a pending item with the
+    reason `withdrawn by user`; a migrated, dismissed or unknown item is 400."""
+    with running(TWO) as (repo, _dist, base):
+        for _ in range(2):
+            assert post_json(base, "/api/inbox/add", ROUTES["/api/inbox/add"])[0] == 200
+        status, got = post_json(base, "/api/inbox/withdraw", {"id": "I-1"})
+        assert status == 200, got
+        it: dict[str, Any] = got["inbox"][0]
+        assert it["status"] == "dismissed" and it["entry"] == "", it
+        last: dict[str, Any] = it["history"][-1]
+        assert (last["who"], last["ev"]) == ("user", "dismiss"), last
+        assert last["f"]["note"] == "withdrawn by user" and last["f"]["desc"], last
+        assert got["inbox"][1]["status"] == "pending", got
+        ui.notes.add_item(repo, "user", "debt", "t3", "x", [])  # I-3
+        line: str = json.dumps(ui.ledger.make_event(
+            "lead", "take", "I-3", {"entry": "T-1"}
+        ))
+        with (repo / "pm" / "inbox.jsonl").open("a") as fh:
+            fh.write(line + "\n")
+        before: dict[str, bytes] = pm_snapshot(repo)
+        for iid in ("I-1", "I-3", "I-9", "N-1"):
+            status, got = post_json(base, "/api/inbox/withdraw", {"id": iid})
+            assert status == 400 and set(got) == {"error"}, (iid, got)
+        assert pm_snapshot(repo) == before
+
+
+def test_post_deep_json_400() -> None:
+    """crit2 m1: a deeply nested body (RecursionError in Python 3.9's decoder) is
+    a 400, the handler answers and the server keeps serving."""
+    with running(TWO) as (repo, _dist, base):
+        body: bytes = b"[" * 30000 + b"]" * 30000
+        before: dict[str, bytes] = pm_snapshot(repo)
+        err: io.StringIO = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            status, _h, raw = post_raw(base, "/api/notes/add", body, good(base, body))
+        assert status == 400 and set(json.loads(raw)) == {"error"}, (status, raw)
+        assert pm_snapshot(repo) == before
+        assert req(base, "/api/notes")[0] == 200
+        assert "Traceback" not in err.getvalue(), err.getvalue()
+
+
+def test_post_broken_ledger_500() -> None:
+    """crit2 m6: a ledger that does not parse during the link check is a server
+    fault: 500 {"error"}, nothing written."""
+    with running(TWO) as (repo, _dist, base):
+        with (repo / "pm" / "ledger.jsonl").open("a") as fh:
+            fh.write("not json\n")
+        before: dict[str, bytes] = pm_snapshot(repo)
+        for path, obj in (("/api/notes/add", {"text": "a", "links": ["T-1"]}),
+                          ("/api/inbox/add", {**ROUTES["/api/inbox/add"],
+                                              "links": ["T-1"]})):
+            status, got = post_json(base, path, obj)
+            assert status == 500 and "pm/ledger.jsonl:" in got["error"], (path, got)
+        assert pm_snapshot(repo) == before
 
 
 def test_notes_post_refused_values_400() -> None:
@@ -599,7 +674,7 @@ def test_notes_post_refused_values_400() -> None:
             ("/api/notes/add", {"text": "a", "links": ["D-07"]}),
             ("/api/notes/add", {"text": "  ", "links": []}),
             ("/api/notes/add", {"text": "x" * 10001, "links": []}),
-            ("/api/notes/edit", {"id": "N-9", "text": "a", "links": []}),
+            ("/api/notes/edit", {"id": "N-9", "text": "a"}),
             ("/api/notes/remove", {"id": "N-9"}),
             ("/api/inbox/add", {"type": "idea", "title": "t", "text": "x",
                                 "links": []}),
@@ -732,7 +807,7 @@ def test_post_never_writes_the_ledger() -> None:
         assert hashlib.sha256(led.read_bytes()).hexdigest() == before
         assert not (repo / "pm" / "STATUS.md").exists()
         assert len((repo / "pm" / "viewer-notes.jsonl").read_text().splitlines()) == 3
-        assert len((repo / "pm" / "inbox.jsonl").read_text().splitlines()) == 1
+        assert len((repo / "pm" / "inbox.jsonl").read_text().splitlines()) == 2
 
 
 # ---- /api/diff (CX3 = T-143, D-159) -------------------------------------------------

@@ -20,6 +20,7 @@ import {
   shownStatus,
   stageCodeOf,
   storedLine,
+  supersededBy,
   type DiffResponse,
   type Entry,
   type FileChange,
@@ -401,7 +402,16 @@ export function EntryDetail({
           </ul>
         </Section>
       )}
-      {onNotes && <EntryNotes id={e.id} notes={notes} error={notesError} onNotes={onNotes} />}
+      {onNotes && (
+        <EntryNotes
+          id={e.id}
+          notes={notes}
+          error={notesError}
+          onNotes={onNotes}
+          before={supersededBy(ledger.entries, e.id)}
+          ids={ids}
+        />
+      )}
       <Section title="history">
         <ul className="space-y-1">
           {events.map((v) => (

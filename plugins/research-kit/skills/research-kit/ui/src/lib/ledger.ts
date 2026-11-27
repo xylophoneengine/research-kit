@@ -241,7 +241,21 @@ export type InboxItem = {
 export type NotesData = { notes: Note[]; inbox: InboxItem[] };
 export const USER = "user";
 export const ITEM_TYPES = ["debt", "task", "deferred", "fetch"] as const;
-export type NotesRoute = "/api/notes/add" | "/api/notes/edit" | "/api/notes/remove" | "/api/inbox/add";
+export type NotesRoute =
+  | "/api/notes/add" | "/api/notes/edit" | "/api/notes/remove" | "/api/inbox/add" | "/api/inbox/withdraw";
+
+// D-210: the ids entry `id` supersedes, directly or down a chain, nearest first (the
+// kit's `superseded_by` on each old entry); their notes show on `id` too
+export function supersededBy(entries: Entry[], id: string): string[] {
+  const out: string[] = [];
+  for (let i = -1; i < out.length; i++) {
+    const cur = i < 0 ? id : out[i];
+    for (const e of entries) {
+      if (e.extra.superseded_by === cur && e.id !== id && !out.includes(e.id)) out.push(e.id);
+    }
+  }
+  return out;
+}
 
 export function fetchNotes(): Promise<NotesData> {
   return fetchJson<NotesData>("/api/notes");

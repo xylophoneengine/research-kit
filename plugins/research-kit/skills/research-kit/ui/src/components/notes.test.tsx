@@ -168,6 +168,37 @@ test("R11: a failed /api/notes shows its error in the Notes section and the note
   expect(detail(null)).not.toContain('role="alert"');
 });
 
+test("D-210 detail: the successor lists the notes of the entries it supersedes, marked `from <id>`", () => {
+  const html = detail(DATA, null, "D-2"); // D-1 is superseded by D-2; N-2 links T-1 and D-1
+  const lis = noteLis(html);
+  expect(lis.map(([id]) => id)).toEqual(["N-2"]);
+  expect(txt(lis[0][1])).toContain("from D-1");
+  // a chain: D-3 supersedes D-2, which superseded D-1
+  const chain: Ledger = {
+    ...LEDGER,
+    entries: [
+      ...LEDGER.entries.filter((e) => e.id !== "D-2"),
+      entry("D-2", "superseded", { type: "decision", extra: { superseded_by: "D-3" } }),
+      entry("D-3", "done", { type: "decision" }),
+    ],
+  };
+  const three = renderToStaticMarkup(
+    <EntryDetail ledger={chain} id="D-3" notes={DATA} notesError={null} onNotes={() => {}} />,
+  );
+  expect(noteLis(three).map(([id]) => id)).toEqual(["N-2"]);
+  expect(txt(noteLis(three)[0][1])).toContain("from D-1");
+  // on the entry itself: no `from`
+  expect(txt(noteLis(detail(DATA, null, "T-1"))[0][1])).not.toContain("from");
+});
+
+test("D-211 tab: a pending item has a withdraw button, a migrated or dismissed one none", () => {
+  const html = tab(DATA);
+  const items = [...html.matchAll(/<li[^>]*data-item="([^"]+)"[^>]*>([\s\S]*?)<\/li>/g)];
+  expect(items.map((m) => [m[1], buttons(m[2])])).toEqual([
+    ["I-1", ["withdraw"]], ["I-2", []], ["I-3", []],
+  ]);
+});
+
 test("parseLinks: ids split on spaces and commas, empty parts dropped", () => {
   expect(parseLinks(" T-1, D-2  S-3,,")).toEqual(["T-1", "D-2", "S-3"]);
   expect(parseLinks("")).toEqual([]);

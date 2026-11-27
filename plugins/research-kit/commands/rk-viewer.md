@@ -6,8 +6,8 @@ argument-hint: "[start|stop] [--port N] [--repo DIR]"
 The ledger viewer is a local web page for `pm/ledger.jsonl`. It listens on
 127.0.0.1 only and never writes the ledger; it writes only the user's viewer
 notes and inbox suggestions (`pm/viewer-notes.jsonl`, `pm/inbox.jsonl`). It has
-no login: while it runs, any user logged in on this machine can read the ledger
-and add notes and inbox items through it.
+no login: while it runs, any user logged in on this machine can read the ledger,
+add, edit and remove notes, and add and withdraw inbox items through it.
 
 Arguments: $ARGUMENTS. No argument, or `start`: start it. `stop`: stop it.
 The words `start` and `stop` are for you; never pass them to the script.

@@ -89,10 +89,12 @@ function NoteItem({
   n,
   onNotes,
   links,
+  from,
 }: {
   n: Note;
   onNotes: OnNotes;
   links?: { entries: Map<string, Entry>; ids: Set<string> };
+  from?: { id: string; ids: Set<string> }; // D-210: a note on an entry this one supersedes
 }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(n.text);
@@ -111,8 +113,21 @@ function NoteItem({
           {day(n.created)}
           {n.updated !== n.created && " (changed)"}
         </span>
+        {from && (
+          <span>
+            from <IdLink id={from.id} ledgerIds={from.ids} />
+          </span>
+        )}
         {n.author === USER && !editing && (
-          <button type="button" className={linkBtn} disabled={w.busy} onClick={() => setEditing(true)}>
+          <button
+            type="button"
+            className={linkBtn}
+            disabled={w.busy}
+            onClick={() => {
+              setText(n.text); // crit2 m4: the note as it is now, not as it was at mount
+              setEditing(true);
+            }}
+          >
             edit
           </button>
         )}
@@ -127,7 +142,7 @@ function NoteItem({
           className="mt-1 space-y-1"
           onSubmit={(ev) => {
             ev.preventDefault();
-            w.send("/api/notes/edit", { id: n.id, text, links: n.links }, () => setEditing(false));
+            w.send("/api/notes/edit", { id: n.id, text }, () => setEditing(false)); // links stay
           }}
         >
           <Textarea aria-label={`edit ${n.id}`} value={text} onChange={(ev) => setText(ev.target.value)} />
@@ -169,36 +184,41 @@ export function EntryNotes({
   notes,
   error,
   onNotes,
+  before = [],
+  ids = new Set(),
 }: {
   id: string;
   notes: NotesData | null;
   error: string | null;
   onNotes: OnNotes;
+  before?: string[]; // D-210: the ids this entry supersedes, nearest first
+  ids?: Set<string>; // the ledger's ids, for the `from` links
 }) {
   const [text, setText] = useState("");
   const w = useWrite(onNotes);
-  const on = (notes?.notes ?? []).filter((n) => n.links.includes(id));
+  // a note on this entry, else on one it supersedes: `from` names that one
+  const fromOf = (n: Note): string | undefined =>
+    n.links.includes(id) ? id : before.find((b) => n.links.includes(b));
+  const on = (notes?.notes ?? []).filter((n) => fromOf(n) !== undefined);
   const user = on.filter((n) => n.author === USER);
   const agent = on.filter((n) => n.author !== USER);
+  const item = (n: Note) => {
+    const src = fromOf(n);
+    return (
+      <NoteItem key={n.id} n={n} onNotes={onNotes} from={src && src !== id ? { id: src, ids } : undefined} />
+    );
+  };
   return (
     <section data-notes className="mt-4">
       <h3 className="mb-1 text-xs font-semibold uppercase text-muted-foreground">Notes</h3>
       {error && <LoadError what="notes" error={error} />}
       {user.length > 0 && (
-        <ul className="space-y-2">
-          {user.map((n) => (
-            <NoteItem key={n.id} n={n} onNotes={onNotes} />
-          ))}
-        </ul>
+        <ul className="space-y-2">{user.map(item)}</ul>
       )}
       {agent.length > 0 && (
         <>
           <h4 className="mt-3 mb-1 text-xs font-semibold text-muted-foreground">agent notes</h4>
-          <ul className="space-y-2">
-            {agent.map((n) => (
-              <NoteItem key={n.id} n={n} onNotes={onNotes} />
-            ))}
-          </ul>
+          <ul className="space-y-2">{agent.map(item)}</ul>
         </>
       )}
       <form
@@ -226,7 +246,14 @@ export function EntryNotes({
 
 const ITEM_ORDER: InboxItem["status"][] = ["pending", "migrated", "dismissed"];
 
-function ItemLine({ it, ids }: { it: InboxItem; ids: Set<string> }) {
+function ItemLine({ it, ids, onNotes }: { it: InboxItem; ids: Set<string>; onNotes: OnNotes }) {
+  const w = useWrite(onNotes);
+  // D-211: the user withdraws their own pending suggestion (dismissed, kept)
+  const withdraw = (): void => {
+    if (window.confirm(`Withdraw ${it.id}? It is kept as dismissed.`)) {
+      w.send("/api/inbox/withdraw", { id: it.id });
+    }
+  };
   return (
     <li data-item={it.id} data-status={it.status} className="text-sm">
       <div className="flex flex-wrap items-center gap-2">
@@ -241,7 +268,13 @@ function ItemLine({ it, ids }: { it: InboxItem; ids: Set<string> }) {
             as <IdLink id={it.entry} ledgerIds={ids} />
           </span>
         )}
+        {it.status === "pending" && (
+          <button type="button" className={"text-xs " + linkBtn} disabled={w.busy} onClick={withdraw}>
+            withdraw
+          </button>
+        )}
       </div>
+      <Refused error={w.error} />
       {it.status === "dismissed" && (
         <p className="text-xs text-muted-foreground">reason: {dismissReason(it)}</p>
       )}
@@ -331,7 +364,8 @@ export function NotesTab({
       <section data-block="inbox">
         <h2 className="text-base font-medium">Inbox</h2>
         <p className="text-xs text-muted-foreground">
-          suggestions for the ledger: the lead turns one into an entry, or dismisses it after asking you
+          suggestions for the ledger: the lead turns one into an entry, or dismisses it after asking you;
+          withdraw your own while it is pending (to change one, withdraw it and add a new one)
         </p>
         <ItemForm onNotes={onNotes} />
         {error ? (
@@ -339,7 +373,7 @@ export function NotesTab({
         ) : (
           <ul className="mt-3 space-y-2">
             {items.map((it) => (
-              <ItemLine key={it.id} it={it} ids={ids} />
+              <ItemLine key={it.id} it={it} ids={ids} onNotes={onNotes} />
             ))}
           </ul>
         )}

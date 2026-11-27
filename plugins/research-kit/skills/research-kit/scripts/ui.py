@@ -5,9 +5,9 @@ the viewer notes and the inbox (DF-3).
 Serves GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
 (read-only git for a recorded entry), GET /api/notes (notes and inbox items),
 and the built frontend bundle in ../ui/dist on 127.0.0.1. Writes go through
-notes.py only: POST /api/notes/add, /api/notes/edit, /api/notes/remove and
-/api/inbox/add, each behind WRITE-GUARD (`_guard`): own Host and Origin, a
-same-origin fetch, a small JSON body. Never writes the ledger or STATUS.md.
+notes.py only: POST /api/notes/add, /api/notes/edit, /api/notes/remove,
+/api/inbox/add and /api/inbox/withdraw, each behind WRITE-GUARD (`_guard`):
+own Host and Origin, a same-origin fetch, a small JSON body. Never writes the ledger or STATUS.md.
 
 Usage:
   python3 -I rk.py ui [--repo DIR] [--port N] [--no-open]
@@ -92,9 +92,10 @@ BODY_MAX: int = 65536  # WRITE-GUARD (e): the largest POST body read
 # WRITE-GUARD (f): each POST route and the exact keys and types of its body
 WRITE_ROUTES: dict[str, dict[str, type]] = {
     "/api/notes/add": {"text": str, "links": list},
-    "/api/notes/edit": {"id": str, "text": str, "links": list},
+    "/api/notes/edit": {"id": str, "text": str},  # an edit keeps the links
     "/api/notes/remove": {"id": str},
     "/api/inbox/add": {"type": str, "title": str, "text": str, "links": list},
+    "/api/inbox/withdraw": {"id": str},  # D-211
 }
 
 
@@ -103,9 +104,11 @@ def _write(repo: Path, path: str, b: dict[str, Any]) -> None:
     if path == "/api/notes/add":
         notes.add_note(repo, notes.USER, b["text"], b["links"])
     elif path == "/api/notes/edit":
-        notes.edit_note(repo, b["id"], b["text"], b["links"])
+        notes.edit_note(repo, b["id"], b["text"])
     elif path == "/api/notes/remove":
         notes.remove_note(repo, b["id"])
+    elif path == "/api/inbox/withdraw":
+        notes.withdraw_item(repo, b["id"])
     else:
         notes.add_item(repo, notes.USER, b["type"], b["title"], b["text"], b["links"])
 
@@ -410,7 +413,7 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
                 return None
             try:  # (f)
                 body: object = json.loads(self.rfile.read(int(size)).decode("utf-8"))
-            except (UnicodeDecodeError, ValueError):
+            except (UnicodeDecodeError, ValueError, RecursionError):  # crit2 m1
                 body = None
             if not (
                 isinstance(body, dict)

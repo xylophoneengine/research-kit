@@ -2936,7 +2936,7 @@ def _cmd_show(a: argparse.Namespace) -> int:
     for i, e in enumerate(entries):
         if i:
             print()
-        _show_one(e, state, events, _notes().show_lines(repo, e.id))
+        _show_one(e, state, events, _notes().show_lines(repo, e.id, state))
     return 0
 
 
