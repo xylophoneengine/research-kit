@@ -443,6 +443,33 @@ branch unknowntip
 commit notes.txt 'plain, unknown tip on the remote' 'notes: unknown tip'
 expect 0 'anon_check: 1 commits' 'hook: a remote tip the local repo lacks does not refuse a new branch' \
   git push -q origin unknowntip
+# a stale origin/main must not hide a commit from a tag or from a new main:
+# a term commit reached the remote's main unchecked (--no-verify), the remote's
+# main was then moved back, the local origin/main kept
+m1="$(rmain)"
+branch kleak
+commit notes.txt 'quuxington' 'notes: term on a stale origin/main'
+git push -q --no-verify origin kleak:main
+git --git-dir="$T/remote.git" update-ref refs/heads/main "$m1"
+commit notes.txt 'plain child' 'notes: clean child of the term commit'
+git tag leaktag kleak
+expect nz 'HIT denylist' 'hook: a stale origin/main does not hide a commit from a new tag' \
+  git push -q origin leaktag
+git init -q --bare "$T/remote3.git"
+git remote add third "$T/remote3.git"
+expect nz 'HIT denylist' 'hook: a stale origin/main does not hide a commit from a new main' \
+  git push -q third kleak:main
+git update-ref refs/remotes/origin/main "$m1" # later cases cut from a clean origin/main
+# a failed ls-remote: the hook says so and scans the whole history
+branch nolist
+commit notes.txt 'plain, listing fails' 'notes: listing fails'
+n="$(git rev-list --count HEAD)"
+nolist() { # the hook called directly, with a URL ls-remote cannot reach
+  printf 'refs/heads/nolist %s refs/heads/nolist %040d\n' "$(git rev-parse HEAD)" 0 |
+    bash scripts/githooks/pre-push nowhere "$T/missing.git"
+}
+expect 0 'ls-remote .* failed; scanning all history' 'hook: a failed ls-remote is reported' nolist
+expect 0 "anon_check: $n commits" 'hook: a failed ls-remote scans the whole history' nolist
 
 # the gate never acts on the repo named by inherited GIT_* variables: a suite
 # that runs git in its own temp dir must not commit into the pushing repo
