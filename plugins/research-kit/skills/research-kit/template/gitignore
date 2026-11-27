@@ -5,3 +5,5 @@ pm/reviews/
 pm/stages/*/chat/
 _dry/
 pm/STATUS.md
+pm/viewer-notes.jsonl
+pm/inbox.jsonl

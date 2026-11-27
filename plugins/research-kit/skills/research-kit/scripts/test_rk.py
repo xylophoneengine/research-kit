@@ -272,6 +272,8 @@ def test_gitignore_block_idempotent() -> None:
             assert text.count(rk.GI_END) == 1, text
             assert "pm/waste/" in text and "_dry/" in text, text
             assert "pm/STATUS.md" in text, text
+            # D-206: the viewer's two stores are never in git
+            assert "pm/viewer-notes.jsonl\n" in text and "pm/inbox.jsonl\n" in text, text
 
         assert run(rk.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         check()
@@ -305,6 +307,8 @@ def test_gitignore_keeps_team_reports_tracked() -> None:
             return r.returncode == 0
 
         assert ignored("pm/waste/team/x/sr1-r1.md")
+        for rel in ("pm/viewer-notes.jsonl", "pm/inbox.jsonl"):  # D-206
+            assert ignored(rel), rel
         for rel in ("pm/logs/team/2026-11-14-1916/sr1-r1.md",
                     "pm/stages/03b-paper-scan/notes/team/sr1-r1.md"):
             assert not ignored(rel), rel
@@ -1607,6 +1611,28 @@ PLUGIN_ROOT: Path = RK_PY.resolve().parents[3]  # plugins/research-kit
 REPO_ROOT: Path = RK_PY.resolve().parents[5]  # the repo that holds README.md
 
 
+def test_shipped_add_examples_carry_desc() -> None:
+    """DB-106 (D-162): every example `rk add <type> "<title>" ...` or
+    `rk supersede ...` in the shipped rule texts shows --desc."""
+    root: Path = REAL_TEMPLATE.parents[1]  # skills/
+    files: list[Path] = [
+        *REAL_TEMPLATE.glob("*.md"), *REAL_TEMPLATE.glob("kinds/*.md"),
+        root / "research-kit" / "SKILL.md", root / "team" / "SKILL.md",
+        root / "surviving-compaction" / "SKILL.md",
+    ]
+    call: re.Pattern[str] = re.compile(
+        r"`[^`\n]*\brk(?:\.py\")? (?:add (?:task|decision|debt|deferred|fetch|handoff"
+        r"|stage) \"?[<\w]|supersede )[^`\n]*`"
+    )
+    bad: list[str] = [
+        f"{f.name}: {m.group(0)[:70]}"
+        for f in files
+        for m in call.finditer(f.read_text())
+        if "--desc" not in m.group(0) and "--imported" not in m.group(0)
+    ]
+    assert not bad, bad
+
+
 # R1: the core rule line of the design step (AGENTS.md 3.3), I3 verbatim in its
 # key strings; the file stays at 300 lines and its stamp moved
 def test_template_design_step() -> None:
@@ -1623,7 +1649,7 @@ def test_template_design_step() -> None:
         "(3) the spec is a file in the stage `notes/`; no code and no implementer "
         "brief before the user said yes to it",
         '(4) the yes is logged as `rk add decision "<spec approved>" --owner user '
-        "--label <stage code>/SPEC --ref <spec file>`",
+        '--desc "<for a human>" --label <stage code>/SPEC --ref <spec file>`',
         "(03, 03b)",  # (T-88) was "(stage code = NN of the stage folder, ...)"
         "has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)",
         "no `rk` command is refused",
