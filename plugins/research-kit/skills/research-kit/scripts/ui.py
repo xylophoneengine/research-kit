@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Read-only local browser for pm/ledger.jsonl (rk.py ui).
+"""Local browser for pm/ledger.jsonl (rk.py ui): reads the ledger, writes only
+the viewer notes and the inbox (DF-3).
 
 Serves GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
-(read-only git for a recorded entry), and the built frontend bundle in ../ui/dist
-on 127.0.0.1. Never writes the ledger or STATUS.md.
+(read-only git for a recorded entry), GET /api/notes (notes and inbox items),
+and the built frontend bundle in ../ui/dist on 127.0.0.1. Writes go through
+notes.py only: POST /api/notes/add, /api/notes/edit, /api/notes/remove and
+/api/inbox/add, each behind WRITE-GUARD (`_guard`): own Host and Origin, a
+same-origin fetch, a small JSON body. Never writes the ledger or STATUS.md.
 
 Usage:
   python3 -I rk.py ui [--repo DIR] [--port N] [--no-open]
@@ -65,13 +69,12 @@ HANGUP_ERRNOS: frozenset[int] = frozenset(
 )
 
 
-def _load_ledger() -> ModuleType:
-    """ledger.py next to this file: python3 -I drops the script dir from sys.path."""
-    name: str = "rk_ledger"
+def _load_ledger(name: str = "rk_ledger", file: str = "ledger.py") -> ModuleType:
+    """`file` next to this file: python3 -I drops the script dir from sys.path."""
     if name in sys.modules:
         return sys.modules[name]
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        name, Path(__file__).with_name("ledger.py")
+        name, Path(__file__).with_name(file)
     )
     assert spec is not None and spec.loader is not None
     mod: ModuleType = importlib.util.module_from_spec(spec)
@@ -81,6 +84,27 @@ def _load_ledger() -> ModuleType:
 
 
 ledger: ModuleType = _load_ledger()
+notes: ModuleType = _load_ledger("rk_notes", "notes.py")
+BODY_MAX: int = 65536  # WRITE-GUARD (e): the largest POST body read
+# WRITE-GUARD (f): each POST route and the exact keys and types of its body
+WRITE_ROUTES: dict[str, dict[str, type]] = {
+    "/api/notes/add": {"text": str, "links": list},
+    "/api/notes/edit": {"id": str, "text": str, "links": list},
+    "/api/notes/remove": {"id": str},
+    "/api/inbox/add": {"type": str, "title": str, "text": str, "links": list},
+}
+
+
+def _write(repo: Path, path: str, b: dict[str, Any]) -> None:
+    """The route's write through notes.py; every viewer write is by `user`."""
+    if path == "/api/notes/add":
+        notes.add_note(repo, notes.USER, b["text"], b["links"])
+    elif path == "/api/notes/edit":
+        notes.edit_note(repo, b["id"], b["text"], b["links"])
+    elif path == "/api/notes/remove":
+        notes.remove_note(repo, b["id"])
+    else:
+        notes.add_item(repo, notes.USER, b["type"], b["title"], b["text"], b["links"])
 
 
 def _read(
@@ -271,10 +295,12 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
             if not self._host_ok():
                 return
             path, _, query = self.path.split("#", 1)[0].partition("?")
-            if path in ("/api/ledger", "/api/diff"):
+            if path in ("/api/ledger", "/api/diff", "/api/notes"):
                 try:
                     if path == "/api/diff":
                         code, data = _diff_payload(repo, query)
+                    elif path == "/api/notes":
+                        code, data = 200, notes.payload(repo)
                     else:
                         code, data = 200, payload(repo)
                 except ledger.LedgerError as e:
@@ -304,7 +330,66 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
             if self._host_ok():
                 self.send_error(405)
 
-        do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _not_allowed
+        do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _not_allowed
+
+        def _guard(self, keys: dict[str, type]) -> dict[str, Any] | None:
+            """WRITE-GUARD (a)-(f) in order; the first failure answers and gives
+            None. Nothing under pm/ is opened before it passes."""
+            if not self._host_ok():  # (a) 403
+                return None
+            h = self.headers
+            if h.get("Origin") != f"http://{h.get('Host')}":  # (b)
+                self.send_error(403, "bad Origin header")
+                return None
+            if h.get("Sec-Fetch-Site", "same-origin") != "same-origin":  # (c)
+                self.send_error(403, "not a same-origin request")
+                return None
+            ctype: str = h.get("Content-Type", "").split(";")[0].strip().lower()
+            if ctype != "application/json":  # (d)
+                self.send_error(415, "want application/json")
+                return None
+            size: str = h.get("Content-Length", "")
+            if "Transfer-Encoding" in h or not re.fullmatch(r"[0-9]+", size):  # (e)
+                self.send_error(411, "want a Content-Length, no chunked body")
+                return None
+            if int(size) > BODY_MAX:
+                self.send_error(413, f"body over {BODY_MAX} bytes")
+                return None
+            try:  # (f)
+                body: object = json.loads(self.rfile.read(int(size)).decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                body = None
+            if not (
+                isinstance(body, dict)
+                and set(body) == set(keys)
+                and all(isinstance(body[k], t) for k, t in keys.items())
+            ):
+                want: str = ", ".join(f"{k} ({t.__name__})" for k, t in keys.items())
+                self._json(400, {"error": f"want a JSON object with exactly {want}"})
+                return None
+            return body
+
+        def do_POST(self) -> None:
+            path: str = self.path
+            if path not in WRITE_ROUTES:
+                self._not_allowed()
+                return
+            body: dict[str, Any] | None = self._guard(WRITE_ROUTES[path])
+            if body is None:
+                return
+            try:
+                _write(repo, path, body)
+                data: dict[str, object] = notes.payload(repo)
+            except notes.StoreError as e:  # R8: a store that does not parse
+                self._json(500, {"error": str(e)})
+                return
+            except ledger.LedgerError as e:  # a refused value
+                self._json(400, {"error": str(e)})
+                return
+            except Exception as e:  # e.g. pm/ not writable
+                self._json(500, {"error": f"{type(e).__name__}: {e}"})
+                return
+            self._json(200, data)
 
     return Handler
 
@@ -621,7 +706,8 @@ def _on_term(signum: int, frame: FrameType | None) -> None:
 def main(argv: list[str]) -> int:
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk.py ui",
-        description="Serve a read-only browser for pm/ledger.jsonl on 127.0.0.1.",
+        description="Serve a browser view of pm/ledger.jsonl on 127.0.0.1; it "
+        "writes only the viewer notes and the inbox, never the ledger.",
     )
     p.add_argument("--repo", type=Path, help="dir holding pm/ledger.jsonl")
     p.add_argument(

@@ -4,6 +4,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DiffView } from "@/components/DiffView";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EntryIndex, IdLink, Linked } from "@/components/IdLink";
+import { EntryNotes } from "@/components/Notes";
 import { TypeBadge } from "@/components/TypeBadge";
 import {
   age,
@@ -22,6 +23,7 @@ import {
   type FileChange,
   type Ev,
   type Ledger,
+  type NotesData,
 } from "@/lib/ledger";
 
 const pad = (n: number): string => String(n).padStart(2, "0");
@@ -197,10 +199,17 @@ export function EntryDetail({
   ledger,
   id,
   onFile,
+  notes = null,
+  notesError = null,
+  onNotes,
 }: {
   ledger: Ledger;
   id: string;
   onFile?: (path: string) => void;
+  // the viewer notes (DF-3); the Notes section shows when `onNotes` is given
+  notes?: NotesData | null;
+  notesError?: string | null;
+  onNotes?: (d: NotesData) => void;
 }) {
   const idx = useMemo(() => byId(ledger), [ledger]);
   const back = useMemo(() => backlinks(ledger), [ledger]);
@@ -383,6 +392,7 @@ export function EntryDetail({
           </ul>
         </Section>
       )}
+      {onNotes && <EntryNotes id={e.id} notes={notes} error={notesError} onNotes={onNotes} />}
       <Section title="history">
         <ul className="space-y-1">
           {events.map((v) => (

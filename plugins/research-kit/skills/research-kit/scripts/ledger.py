@@ -20,6 +20,8 @@ import difflib
 import errno
 import functools
 import importlib
+import importlib.machinery
+import importlib.util
 import itertools
 import json
 import math
@@ -1638,6 +1640,12 @@ def _add_step(
 
 
 def _cmd_add(a: argparse.Namespace) -> int:
+    add_entry(a)
+    return 0
+
+
+def add_entry(a: argparse.Namespace) -> str:
+    """rk add: log the entry, print its receipt; the new id (rk inbox take)."""
     repo: Path = _repo(a)
     who: str = _name(a.who, "--who")
     if not a.imported:  # imported history may name files that are gone
@@ -1676,7 +1684,7 @@ def _cmd_add(a: argparse.Namespace) -> int:
         dirs: str = " ".join(f"{s}/" for s in STAGE_DIRS)
         print(f"folder {_stage_dir(e)} ({dirs}){there}")
     _say(said)
-    return 0
+    return e.id
 
 
 IMPORT_STR_KEYS: tuple[str, ...] = (
@@ -2926,8 +2934,23 @@ def _cmd_show(a: argparse.Namespace) -> int:
     for i, e in enumerate(entries):
         if i:
             print()
-        _show_one(e, state, events)
+        _show_one(e, state, events, _notes().show_lines(repo, e.id))
     return 0
+
+
+def _notes() -> ModuleType:
+    """notes.py next to this file (SHOW-NOTES), loaded on first use: it imports
+    this module. python3 -I drops the script dir from sys.path."""
+    name: str = "rk_notes"
+    if name not in sys.modules:
+        spec: importlib.machinery.ModuleSpec | None = (
+            importlib.util.spec_from_file_location(name, SCRIPT.with_name("notes.py"))
+        )
+        assert spec is not None and spec.loader is not None
+        mod: ModuleType = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
 
 
 def _work_line(e: Entry) -> str:
@@ -2947,7 +2970,10 @@ def _file_line(x: dict[str, object]) -> str:
 
 
 def _show_one(
-    e: Entry, state: dict[str, Entry], events: list[tuple[int, dict[str, object]]]
+    e: Entry,
+    state: dict[str, Entry],
+    events: list[tuple[int, dict[str, object]]],
+    notes: list[str],
 ) -> None:
     fields: list[tuple[str, str]] = [  # the legacy_id field shows as label
         ("id", e.id), ("label", str(e.extra.get("legacy_id", ""))),
@@ -2987,6 +3013,8 @@ def _show_one(
                 _clip(f"  {lid} {_shown_with_claim(state, x)}: {x.title}") if x
                 else f"  {lid} unknown"
             )
+    for line in notes:  # SHOW-NOTES: the live viewer notes linking this entry
+        print(line)
     print("history:")
     for _, ev in events:
         if ev.get("id") != e.id:

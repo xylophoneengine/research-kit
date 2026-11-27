@@ -1040,7 +1040,8 @@ def guard_delete() -> int:
 
 
 def guarded_file(file_path: str) -> str | None:
-    """"ledger" for pm/ledger.jsonl or pm/STATUS.md, "record" for
+    """"ledger" for pm/ledger.jsonl or pm/STATUS.md, "notes" for the viewer
+    stores pm/viewer-notes.jsonl and pm/inbox.jsonl (DF-3), "record" for
     pm/stages/<one folder>/LEDGER.md, else None. Any case, / or \\, doubled
     separators, . and .. components (ntpath.normpath, PureWindowsPath reads both
     separators), and the spellings Win32 resolves to the same file: trailing dots and
@@ -1052,10 +1053,13 @@ def guarded_file(file_path: str) -> str | None:
     if parts:
         parts[-1] = parts[-1].split(":")[0]  # a stream suffix (the drive has no name)
     parts = [p.rstrip(". ") or p for p in parts]
-    if parts and re.fullmatch(r"ledger~\d+\.jso", parts[-1]):  # 8.3 of ledger.jsonl
-        parts[-1] = "ledger.jsonl"
+    for name in ("ledger", "viewer", "inbox"):  # the 8.3 short names of the stores
+        if parts and re.fullmatch(rf"{name}~\d+\.jso", parts[-1]):
+            parts[-1] = "viewer-notes.jsonl" if name == "viewer" else f"{name}.jsonl"
     if parts[-2:] in (["pm", "ledger.jsonl"], ["pm", "status.md"]):
         return "ledger"
+    if parts[-2:] in (["pm", "viewer-notes.jsonl"], ["pm", "inbox.jsonl"]):
+        return "notes"
     if len(parts) >= 4 and parts[-4:-2] == ["pm", "stages"]:
         return "record" if parts[-1] == "ledger.md" else None
     return None
@@ -1083,6 +1087,14 @@ def ledger_guard() -> int:
                 "(render rebuilds it). A broken ledger line: run doctor "
                 f"({rk} doctor), it names the line; the fix is by hand outside Claude, "
                 "so ask the user."
+            )
+        if what == "notes":
+            return _deny(
+                "pm/viewer-notes.jsonl and pm/inbox.jsonl are written only through "
+                f'rk: {rk} note add "<text>" [--link ID]... --who <your name> (agents '
+                f"add notes, never edit or remove one; read with {rk} note list), "
+                f"{rk} inbox [take|dismiss] ... for the inbox. The viewer writes the "
+                "user's notes and suggestions."
             )
         if what == "record":
             return _deny(

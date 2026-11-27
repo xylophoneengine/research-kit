@@ -33,13 +33,15 @@ import {
 import { MoonIcon, RefreshCwIcon, SearchIcon, SunIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
-import { useLedger } from "@/useLedger";
+import { useLedger, useNotes } from "@/useLedger";
+import { NotesTab } from "@/components/Notes";
 import { useRoute } from "@/useRoute";
 
-const TAB_NAMES: Tab[] = ["list", "board", "stages", "timeline"];
+const TAB_NAMES: Tab[] = ["list", "board", "stages", "timeline", "notes"];
 
 export default function App() {
   const { ledger, error, reload } = useLedger();
+  const { notes, error: notesError, reload: reloadNotes, set: setNotes } = useNotes();
   const { route, open, patch } = useRoute();
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const flip = (): void => {
@@ -135,7 +137,16 @@ export default function App() {
           </InputGroupAddon>
         </InputGroup>
         {sortTab && <SortMenu tab={sortTab} route={route} patch={patch} />}
-        <Button variant="outline" size="sm" aria-label="reload" title="reload" onClick={reload}>
+        <Button
+          variant="outline"
+          size="sm"
+          aria-label="reload"
+          title="reload"
+          onClick={() => {
+            reload();
+            reloadNotes();
+          }}
+        >
           <RefreshCwIcon />
         </Button>
         <Tabs value={route.tab} onValueChange={(v) => patch({ tab: v as Tab })}>
@@ -221,6 +232,9 @@ export default function App() {
                 {route.tab === "timeline" && (
                   <Log entries={rows} events={ledger.events} ledgerIds={ids} />
                 )}
+                {route.tab === "notes" && (
+                  <NotesTab ledger={ledger} notes={notes} error={notesError} onNotes={setNotes} />
+                )}
               </>
             }
             right={
@@ -239,6 +253,9 @@ export default function App() {
                     key={route.e}
                     ledger={ledger}
                     id={route.e}
+                    notes={notes}
+                    notesError={notesError}
+                    onNotes={setNotes}
                     // the list of every entry that touched the file: all statuses, no other filter
                     onFile={(file) =>
                       patch({ tab: "list", file, status: [], type: [], stage: [], owner: [], q: "" })

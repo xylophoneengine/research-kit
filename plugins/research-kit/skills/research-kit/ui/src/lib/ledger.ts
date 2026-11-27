@@ -25,7 +25,7 @@ export type Ledger = {
   // missing from an older kit
   plan?: { queue: string[]; forecast: Record<string, string> };
 };
-export type Tab = "list" | "board" | "stages" | "timeline";
+export type Tab = "list" | "board" | "stages" | "timeline" | "notes";
 export type Route = {
   tab: Tab; status: string[] | null; type: string[];
   stage: string[]; owner: string[]; q: string; idOnly: boolean; exact: boolean;
@@ -189,12 +189,12 @@ export function choiceFromFolded(folded: string[]): Record<string, boolean> {
 // every other tab (DB-90)
 export const paneBelow = (tab: Tab): boolean => tab === "board";
 
-const TABS: readonly string[] = ["list", "board", "stages", "timeline"];
+const TABS: readonly string[] = ["list", "board", "stages", "timeline", "notes"];
 const ID_ONLY = /^[A-Z]{1,3}-[1-9][0-9]*$/;
 const ID_TOKEN = /\b[A-Z]{1,3}-[1-9][0-9]*\b/g;
 
-async function fetchJson<T>(path: string): Promise<T> {
-  const res = await fetch(path, { cache: "no-store" });
+async function fetchJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(path, { cache: "no-store", ...init });
   const text = await res.text();
   if (!res.ok) {
     let msg = text;
@@ -223,6 +223,55 @@ export type DiffResponse = {
 
 export function fetchDiff(id: string): Promise<DiffResponse> {
   return fetchJson<DiffResponse>("/api/diff?id=" + encodeURIComponent(id));
+}
+
+// ---- viewer notes and inbox (DF-3): GET /api/notes, the four POST routes ----------
+// one line of a note's or item's store, as the kit folds it
+export type StoreEv = { ts: string; who: string; ev: string; f: Record<string, unknown> };
+// a live note; author "user" = written in the viewer, any other name = an agent (rk note add)
+export type Note = {
+  id: string; text: string; links: string[]; author: string;
+  created: string; updated: string; history: StoreEv[];
+};
+export type InboxItem = {
+  id: string; type: string; title: string; text: string; links: string[];
+  status: "pending" | "migrated" | "dismissed"; entry: string; // entry: the id it became
+  created: string; updated: string; history: StoreEv[];
+};
+export type NotesData = { notes: Note[]; inbox: InboxItem[] };
+export const USER = "user";
+export const ITEM_TYPES = ["debt", "task", "deferred", "fetch"] as const;
+export type NotesRoute = "/api/notes/add" | "/api/notes/edit" | "/api/notes/remove" | "/api/inbox/add";
+
+export function fetchNotes(): Promise<NotesData> {
+  return fetchJson<NotesData>("/api/notes");
+}
+
+// a write; the server answers with the GET /api/notes body after it. The browser adds
+// Origin and Sec-Fetch-Site, which the server's write guard checks.
+export function postNotes(path: NotesRoute, body: Record<string, unknown>): Promise<NotesData> {
+  return fetchJson<NotesData>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+// newest first (created), the higher id first on a tie
+export function newestFirst(notes: Note[]): Note[] {
+  const k = (n: Note): number => Number(n.id.slice(2));
+  return [...notes].sort((a, b) => b.created.localeCompare(a.created) || k(b) - k(a));
+}
+
+// the ids typed into a links field: split on spaces and commas
+export function parseLinks(s: string): string[] {
+  return s.split(/[\s,]+/).filter(Boolean);
+}
+
+// why an item was dismissed: its dismiss line's note
+export function dismissReason(it: InboxItem): string {
+  const f = it.history.find((h) => h.ev === "dismiss")?.f;
+  return typeof f?.note === "string" ? f.note : "";
 }
 
 export function diffLineClass(line: string): "add" | "del" | "hunk" | "meta" | "context" {

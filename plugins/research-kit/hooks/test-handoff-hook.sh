@@ -52,6 +52,12 @@ lacks expl "defines" "$ex"
 # real rk.py: doctor --start prints its kit line (never "usage:"); jq on PATH: no notice
 has start-doctor "kit " "$out"; lacks start-doctor "usage:" "$out"
 command -v jq >/dev/null 2>&1 && lacks start-jq "jq not found" "$out"
+# DF-3 R7: a pending inbox item shows in the start block (rk list's merged stderr), else nothing
+lacks start-inbox "inbox:" "$out"
+printf '%s\n' '{"ts": "2026-11-27T10:00:00+01:00", "who": "user", "ev": "add", "id": "I-1", "f": {"type": "debt", "title": "t", "text": "x", "links": []}, "kit": "0.2.9"}' > "$R/pm/inbox.jsonl"
+out="$(bash "$H" start)"; has start-inbox "inbox: 1 pending (rk inbox)" "$out"
+: > "$R/pm/inbox.jsonl"  # nothing pending again for the cases below
+out="$(bash "$H" start)"; lacks start-inbox-empty "inbox:" "$out"
 out="$(bash "$H" post)"; has post "[surviving-compaction]" "$out"; has post "Decisions and done work" "$out"
 has post "T-1" "$out"; has post "Ledger tool" "$out"
 out="$(bash "$H" pre)"; has pre "Decisions and done work" "$out"; last pre "5. End with the single next step." "$out"

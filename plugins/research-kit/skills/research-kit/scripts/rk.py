@@ -895,12 +895,44 @@ def cmd_sync(
     return 0
 
 
+NOTES_COMMANDS: tuple[str, ...] = ("note", "inbox")  # dispatched to notes.py
+
+
+def _inbox_notice(notes: ModuleType, argv: list[str]) -> None:
+    """R7: one stderr line while inbox items are pending (or the store is
+    broken); never on stdout, never a changed exit code; nothing without a
+    ledger."""
+    p: argparse.ArgumentParser = argparse.ArgumentParser(
+        add_help=False, allow_abbrev=False
+    )
+    p.add_argument("--repo", type=Path, default=None)
+    try:
+        repo_arg: Path | None = p.parse_known_args(argv)[0].repo
+        repo: Path = (
+            ledger.find_repo(repo_arg, explicit=True) if repo_arg
+            else ledger.find_repo(Path.cwd())
+        )
+    except (ledger.LedgerError, SystemExit):
+        return
+    line: str = notes.notice(repo)
+    if line:
+        sys.stdout.flush()  # a merged pipe shows it after the command's output
+        print(line, file=sys.stderr)
+
+
 def main() -> int:
     _utf8_stdio()
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
         return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] in ledger.COMMANDS:
-        return ledger.main(sys.argv[1:])
+    if len(sys.argv) > 1 and sys.argv[1] in (*ledger.COMMANDS, *NOTES_COMMANDS):
+        notes: ModuleType = _load_sibling("rk_notes", "notes.py")
+        rc: int = (
+            notes.main(sys.argv[1:]) if sys.argv[1] in NOTES_COMMANDS
+            else ledger.main(sys.argv[1:])
+        )
+        if sys.argv[1] != "brief-check":  # its output is the hook's refusal text
+            _inbox_notice(notes, sys.argv[2:])
+        return rc
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -926,7 +958,7 @@ def main() -> int:
     pg: argparse.ArgumentParser = sub.add_parser("global-rules")
     pg.add_argument("--claude-md", type=Path, default=Path("~/.claude/CLAUDE.md"))
     pg.add_argument("--write", action="store_true")
-    for name in sorted(ledger.COMMANDS):  # listed in --help; main() dispatches them
+    for name in sorted({*ledger.COMMANDS, *NOTES_COMMANDS}):  # main() dispatches
         sub.add_parser(name, add_help=False)
     sub.add_parser("ui", add_help=False)  # dispatched in main() to ui.py
     a: argparse.Namespace = p.parse_args()

@@ -140,6 +140,24 @@ t none Write file_path 'C:\r\pm\..\ledger.jsonl'
 t none Write file_path 'C:\r\pm\ledger.jsonl.x\README.md'
 t none Write file_path '\\?\C:\r\pm\README.md'
 
+# DF-3 R18: the viewer stores are written only through rk note / rk inbox, in every
+# spelling the ledger guard covers
+for f in viewer-notes.jsonl inbox.jsonl Viewer-Notes.JSONL INBOX.jsonl; do
+  t deny Write file_path "$R/pm/$f"; t deny Edit file_path "$R/pm/$f"
+  t deny MultiEdit file_path "$R/pm/$f"
+done
+t deny Write file_path "$R/pm/./inbox.jsonl"
+t deny Edit file_path 'C:\r\pm\inbox.jsonl.'
+t deny Edit file_path 'C:\r\pm\viewer-notes.jsonl::$DATA'
+t deny Edit file_path 'C:\r\pm\VIEWER~1.JSO'
+t deny Edit file_path 'C:\r\pm\INBOX~1.JSO'
+t none Write file_path "$R/pm/notes.md"
+t none Write file_path "$R/pm/inbox.jsonl.bak"
+t none Write file_path "$R/inbox.jsonl"
+nr="$(reason Write file_path "$R/pm/inbox.jsonl")"
+case "$nr" in *"$RK\" note add"*) ;; *) echo "FAIL store reason lacks rk note: $nr"; fail=1;; esac
+case "$nr" in *"$RK\" inbox"*) ;; *) echo "FAIL store reason lacks rk inbox: $nr"; fail=1;; esac
+
 # a lone surrogate in a brief (A4 m2, DB-85) must not crash the hook: the check still runs
 # (T-9 does not exist: refused). The JSON is written raw, jq cannot make a lone surrogate.
 got="$(printf '%s' '{"tool_name":"Agent","tool_input":{"prompt":"DELIVERABLE: x \ud800\nTASK: T-9"},"cwd":"/nowhere"}' | decision)"

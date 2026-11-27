@@ -241,7 +241,7 @@ def test_ui_uses_public_core_names() -> None:
     src: str = Path(ui.__file__).read_text(encoding="utf-8")
     allowed: set[str] = {"ledger._git", "ledger._git_skip"}
     private: list[str] = [
-        n for n in re.findall(r"\bledger\._\w+", src) if n not in allowed
+        n for n in re.findall(r"\b(?:ledger|notes)\._\w+", src) if n not in allowed
     ]
     assert private == [], private
     for name in ("plan_queue", "plan_forecast"):
@@ -478,9 +478,261 @@ def test_read_only() -> None:
         listing: list[str] = sorted(p.name for p in (repo / "pm").iterdir())
         for _ in range(3):
             assert req(base, "/api/ledger")[0] == 200
+            assert req(base, "/api/notes")[0] == 200
         assert hashlib.sha256(led.read_bytes()).hexdigest() == before
         assert not (repo / "pm" / "STATUS.md").exists()
         assert sorted(p.name for p in (repo / "pm").iterdir()) == listing
+
+
+# ---- notes and inbox routes (DF-3: arch1-r2 R3, R4, R8-R10, HTTP-API, WRITE-GUARD)
+
+ROUTES: dict[str, dict[str, object]] = {  # each route with a body it accepts
+    "/api/notes/add": {"text": "t", "links": ["T-1"]},
+    "/api/notes/edit": {"id": "N-1", "text": "t2", "links": []},
+    "/api/notes/remove": {"id": "N-1"},
+    "/api/inbox/add": {"type": "debt", "title": "t", "text": "x", "links": []},
+}
+
+
+def post_raw(
+    base: str, path: str, body: bytes, headers: dict[str, str]
+) -> tuple[int, dict[str, str], bytes]:
+    """POST with exactly `headers` (no Host, Content-Length or encoding added)."""
+    u = urlsplit(base)
+    conn: http.client.HTTPConnection = http.client.HTTPConnection(
+        u.hostname or "", u.port, timeout=5
+    )
+    try:
+        conn.putrequest("POST", path, skip_host=True, skip_accept_encoding=True)
+        for k, v in headers.items():
+            conn.putheader(k, v)
+        conn.endheaders()
+        if body:
+            conn.send(body)
+        r: http.client.HTTPResponse = conn.getresponse()
+        return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
+    finally:
+        conn.close()
+
+
+def good(base: str, body: bytes) -> dict[str, str]:
+    """Headers that pass WRITE-GUARD for `body`."""
+    host: str = f"127.0.0.1:{urlsplit(base).port}"
+    return {"Host": host, "Origin": f"http://{host}",
+            "Content-Type": "application/json", "Content-Length": str(len(body))}
+
+
+def post_json(base: str, path: str, obj: object) -> tuple[int, dict[str, Any]]:
+    body: bytes = json.dumps(obj).encode()
+    status, headers, raw = post_raw(base, path, body, good(base, body))
+    assert not any(k.startswith("access-control-") for k in headers), headers
+    return status, json.loads(raw) if raw.startswith(b"{") else {}
+
+
+def pm_snapshot(repo: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in sorted((repo / "pm").iterdir())
+            if p.is_file()}
+
+
+def test_notes_get_empty_makes_no_file() -> None:
+    with running(TWO) as (repo, _dist, base):
+        before: dict[str, bytes] = pm_snapshot(repo)
+        status, headers, body = req(base, "/api/notes")
+        assert status == 200 and json.loads(body) == {"notes": [], "inbox": []}, body
+        assert not any(k.startswith("access-control-") for k in headers), headers
+        assert pm_snapshot(repo) == before
+
+
+def test_notes_post_routes_answer_get_body() -> None:
+    """HTTP-API: 200 with the body of GET /api/notes after the write."""
+    with running(TWO) as (repo, _dist, base):
+        for path in ("/api/notes/add", "/api/inbox/add"):
+            status, got = post_json(base, path, ROUTES[path])
+            assert status == 200, (path, got)
+            assert got == json.loads(req(base, "/api/notes")[2]), (path, got)
+        status, got = post_json(base, "/api/notes/edit", ROUTES["/api/notes/edit"])
+        assert status == 200 and got["notes"][0]["text"] == "t2", got
+        note: dict[str, Any] = got["notes"][0]
+        assert set(note) == {"id", "text", "links", "author", "created", "updated",
+                             "history"}, note
+        assert [h["ev"] for h in note["history"]] == ["add", "edit"], note
+        it: dict[str, Any] = got["inbox"][0]
+        assert (it["id"], it["type"], it["status"], it["entry"]) == (
+            "I-1", "debt", "pending", ""), it
+        status, got = post_json(base, "/api/notes/remove", ROUTES["/api/notes/remove"])
+        assert status == 200 and got["notes"] == [], got
+        assert len((repo / "pm" / "viewer-notes.jsonl").read_text().splitlines()) == 3
+
+
+def test_notes_viewer_writes_as_user() -> None:
+    """R4: every viewer write is stored with who `user`; a body naming who is
+    refused; the viewer edits only `user` notes and removes any."""
+    with running(TWO) as (repo, _dist, base):
+        assert post_json(base, "/api/notes/add", {"text": "a", "links": []})[0] == 200
+        assert post_json(base, "/api/inbox/add", ROUTES["/api/inbox/add"])[0] == 200
+        for name in ("viewer-notes.jsonl", "inbox.jsonl"):
+            whos: list[object] = [json.loads(x)["who"] for x in
+                                  (repo / "pm" / name).read_text().splitlines()]
+            assert whos == ["user"], (name, whos)
+        before: dict[str, bytes] = pm_snapshot(repo)
+        status, got = post_json(
+            base, "/api/notes/add", {"text": "a", "links": [], "who": "sr1"}
+        )
+        assert status == 400 and set(got) == {"error"}, got
+        ui.notes.add_note(repo, "sr1", "agent note", [])  # N-2
+        before = pm_snapshot(repo)
+        status, got = post_json(
+            base, "/api/notes/edit", {"id": "N-2", "text": "x", "links": []}
+        )
+        assert status == 400 and set(got) == {"error"}, got
+        assert pm_snapshot(repo) == before
+        status, got = post_json(base, "/api/notes/remove", {"id": "N-2"})
+        assert status == 200 and [n["id"] for n in got["notes"]] == ["N-1"], got
+
+
+def test_notes_post_refused_values_400() -> None:
+    """R3, R5, STORE-LINE limits: 400 {"error"}, the store bytes unchanged; a label
+    (D-07 names D-1) or an unknown id is refused, ids only."""
+    with running(TWO) as (repo, _dist, base):
+        bad: list[tuple[str, dict[str, object]]] = [
+            ("/api/notes/add", {"text": "a", "links": ["T-9"]}),
+            ("/api/notes/add", {"text": "a", "links": ["D-07"]}),
+            ("/api/notes/add", {"text": "  ", "links": []}),
+            ("/api/notes/add", {"text": "x" * 10001, "links": []}),
+            ("/api/notes/edit", {"id": "N-9", "text": "a", "links": []}),
+            ("/api/notes/remove", {"id": "N-9"}),
+            ("/api/inbox/add", {"type": "idea", "title": "t", "text": "x",
+                                "links": []}),
+            ("/api/inbox/add", {"type": "debt", "title": "a\nb", "text": "x",
+                                "links": []}),
+            ("/api/inbox/add", {"type": "debt", "title": "t", "text": "x",
+                                "links": ["D-07"]}),
+        ]
+        before: dict[str, bytes] = pm_snapshot(repo)
+        for path, body in bad:
+            status, got = post_json(base, path, body)
+            assert status == 400 and set(got) == {"error"}, (path, body, got)
+            assert pm_snapshot(repo) == before, (path, body)
+        status, got = post_json(base, "/api/notes/add", {"text": "a", "links": ["D-1"]})
+        assert status == 200, got
+
+
+def test_write_guard() -> None:
+    """R9: WRITE-GUARD (a)-(f) on each route, the status named there; a refusal
+    opens no file under pm/ (listing and bytes unchanged)."""
+    with running(TWO) as (repo, _dist, base):
+        ui.notes.add_note(repo, "user", "seed", [])  # N-1 for edit and remove
+        port: int | None = urlsplit(base).port
+        for path, obj in ROUTES.items():
+            body: bytes = json.dumps(obj).encode()
+            ok_h: dict[str, str] = good(base, body)
+            cases: list[tuple[int, dict[str, str | None], bytes]] = [
+                (403, {"Host": f"evil.example:{port}"}, body),  # (a)
+                (403, {"Host": None}, body),
+                (403, {"Origin": None}, body),  # (b)
+                (403, {"Origin": "null"}, body),
+                (403, {"Origin": f"http://127.0.0.1:{port}1"}, body),
+                (403, {"Origin": f"https://127.0.0.1:{port}"}, body),
+                (403, {"Origin": f"http://localhost:{port}"}, body),
+                (403, {"Origin": "http://evil.example"}, body),
+                (403, {"Sec-Fetch-Site": "cross-site"}, body),  # (c)
+                (403, {"Sec-Fetch-Site": "same-site"}, body),
+                (403, {"Sec-Fetch-Site": "none"}, body),
+                (415, {"Content-Type": "text/plain"}, body),  # (d)
+                (415, {"Content-Type": None}, body),
+                (415, {"Content-Type": "application/x-www-form-urlencoded"}, body),
+                (411, {"Content-Length": None}, b""),  # (e)
+                (411, {"Content-Length": "+5"}, b""),
+                (411, {"Content-Length": "1e3"}, b""),
+                (411, {"Content-Length": None, "Transfer-Encoding": "chunked"},
+                 b"0\r\n\r\n"),
+                (413, {"Content-Length": "65537"}, b""),
+                (400, {"Content-Length": "3"}, b"\xff\xfe{"),  # (f)
+                (400, {"Content-Length": "3"}, b"{x}"),
+                (400, {"Content-Length": "2"}, b"[]"),
+            ]
+            for key in obj:  # a missing key, an extra key, a wrong type
+                less: bytes = json.dumps(
+                    {k: v for k, v in obj.items() if k != key}
+                ).encode()
+                cases.append((400, {"Content-Length": str(len(less))}, less))
+                wrong: bytes = json.dumps({**obj, key: 5}).encode()
+                cases.append((400, {"Content-Length": str(len(wrong))}, wrong))
+            more: bytes = json.dumps({**obj, "extra": 1}).encode()
+            cases.append((400, {"Content-Length": str(len(more))}, more))
+            before: dict[str, bytes] = pm_snapshot(repo)
+            for want, change, data in cases:
+                h: dict[str, str] = {
+                    k: v for k, v in {**ok_h, **change}.items() if v is not None
+                }
+                status, headers, _b = post_raw(base, path, data, h)
+                assert status == want, (path, change, data[:20], status)
+                assert not any(k.startswith("access-control-") for k in headers)
+                assert pm_snapshot(repo) == before, (path, change)
+            for ctype in ("application/json; charset=utf-8", "Application/JSON"):
+                h = {**ok_h, "Content-Type": ctype, "Sec-Fetch-Site": "same-origin",
+                     "Host": f"localhost:{port}", "Origin": f"http://localhost:{port}"}
+                status, _h, raw = post_raw(base, "/api/notes/add",
+                                           b'{"text": "c", "links": []}',
+                                           {**h, "Content-Length": "26"})
+                assert status == 200, (ctype, raw)
+
+
+def test_post_other_paths_and_methods_405() -> None:
+    """R9: POST to any other path, and PUT, DELETE, PATCH, HEAD, OPTIONS on the
+    new routes stay 405, also with headers that pass WRITE-GUARD."""
+    with running(TWO) as (repo, _dist, base):
+        before: dict[str, bytes] = pm_snapshot(repo)
+        body: bytes = b'{"text": "a", "links": []}'
+        for path in ("/api/ledger", "/api/notes", "/api/notes/add/", "/api/note/add",
+                     "/api/notes/add?x=1", "/api/inbox/take", "/"):
+            status, headers, _b = post_raw(base, path, body, good(base, body))
+            assert status == 405, (path, status)
+            assert not any(k.startswith("access-control-") for k in headers)
+        for method in ("PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
+            for path in ROUTES:
+                status, headers, _b = req(base, path, method)
+                assert status == 405, (method, path, status)
+                assert not any(k.startswith("access-control-") for k in headers)
+        assert pm_snapshot(repo) == before
+
+
+def test_notes_broken_store_500() -> None:
+    """R8: a store that does not parse: GET and POST answer 500 {"error"} and
+    nothing is written; /api/ledger is unaffected."""
+    with running(TWO) as (repo, _dist, base):
+        (repo / "pm" / "viewer-notes.jsonl").write_text("not json\n")
+        (repo / "pm" / "inbox.jsonl").write_text('{"ev": "add"}\n')
+        before: dict[str, bytes] = pm_snapshot(repo)
+        status, _h, body = req(base, "/api/notes")
+        assert status == 500 and "pm/viewer-notes.jsonl:1" in json.loads(body)["error"]
+        for path, obj in ROUTES.items():
+            status, got = post_json(base, path, obj)
+            assert status == 500 and set(got) == {"error"}, (path, got)
+        assert pm_snapshot(repo) == before
+        assert req(base, "/api/ledger")[0] == 200
+
+
+def test_post_never_writes_the_ledger() -> None:
+    """R10: with pm/ledger.jsonl at mode 0444 every POST route answers 200, the
+    store gets its line and the ledger's sha256 is unchanged."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        print("SKIP test_post_never_writes_the_ledger: root ignores mode 0444")
+        return
+    with running(TWO) as (repo, _dist, base):
+        led: Path = repo / "pm" / "ledger.jsonl"
+        before: str = hashlib.sha256(led.read_bytes()).hexdigest()
+        led.chmod(0o444)
+        try:
+            for path, obj in ROUTES.items():
+                status, got = post_json(base, path, obj)
+                assert status == 200, (path, got)
+        finally:
+            led.chmod(0o644)
+        assert hashlib.sha256(led.read_bytes()).hexdigest() == before
+        assert not (repo / "pm" / "STATUS.md").exists()
+        assert len((repo / "pm" / "viewer-notes.jsonl").read_text().splitlines()) == 3
+        assert len((repo / "pm" / "inbox.jsonl").read_text().splitlines()) == 1
 
 
 # ---- /api/diff (CX3 = T-143, D-159) -------------------------------------------------

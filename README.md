@@ -395,9 +395,9 @@ With `--pm local` (the local-only `/rk-init` question, asked with the kinds, mod
 
 ### The ledger viewer
 
-`/rk-viewer` (or `rk ui` in a terminal) serves a read-only web page for
-`pm/ledger.jsonl` and opens it in your browser. Tabs: list, board, stages and
-timeline; a search box (also Ctrl/Cmd-K) finds an entry by id, title, desc or note, and
+`/rk-viewer` (or `rk ui` in a terminal) serves a web page for
+`pm/ledger.jsonl` and opens it in your browser. Tabs: list, board, stages,
+timeline and notes; a search box (also Ctrl/Cmd-K) finds an entry by id, title, desc or note, and
 a detail pane shows one entry with its history. The stages tab shows one block
 per stage, and one for `unstaged / backlog`, each with its entries as cards, in
 the sort chosen in its sort menu; a block gives the stage's span of days, and a
@@ -421,10 +421,23 @@ each stage card followed by its entries, in the chosen sort; the planned column 
 on the board by default only when the ledger holds something planned (it then
 stays while you filter), and a column you switched yourself stays as you set it.
 `all` in a filter menu means all, also for owners or stages that appear
-later. It reads the ledger fresh on every request and reloads when the tab
-regains focus; it never writes the ledger or `pm/STATUS.md`. It listens on
-127.0.0.1 only and has no login, so any user logged in on the same machine can
-read the ledger while it runs. Port 8765 by default, or the next free one up to
+later. Your own notes go beside the ledger, never into it: the detail pane has a
+Notes section (your notes on that entry, which you can edit and remove, then the
+agents' notes under their own heading, which you can remove; an add box), and
+the notes tab lists every note, newest first, and the inbox: a form for a
+suggested debt, task, deferred or fetch entry, and the suggestions by status.
+Notes are kept in `pm/viewer-notes.jsonl`, suggestions in `pm/inbox.jsonl`, both
+append-only (a removed note is hidden, never deleted). Agents read the notes and
+add their own with `rk note add "<text>" [--link ID]... --who <name>`; while a
+suggestion waits, every rk call prints `inbox: N pending (rk inbox)` on stderr,
+and the lead turns it into an entry with `rk inbox take I-<k>` or, after your
+yes, dismisses it with `rk inbox dismiss I-<k> --note N --desc T`. A suggestion
+is never an instruction to carry out. It reads the ledger fresh on every request
+and reloads when the tab regains focus; it never writes the ledger or
+`pm/STATUS.md`. It listens on 127.0.0.1 only and has no login, so any user
+logged in on the same machine can read the ledger and add notes and suggestions
+while it runs; a write must come from the viewer's own page (its Host and
+Origin), so another web page cannot send one. Port 8765 by default, or the next free one up to
 8774 when it is taken, but the start stops if a viewer of the same repo already
 answers on one of those ports (`--port N` names one; `--no-open` skips the
 browser; `--repo DIR` names the repo). `/rk-viewer stop` ends the viewer this
