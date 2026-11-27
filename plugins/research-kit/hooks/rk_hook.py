@@ -1356,8 +1356,8 @@ def handoff(mode: str) -> int:
                   "the handoff file.")
         _ledger_block(root, sid)
         print('Compare the summary\'s "Decisions and done work" section with these '
-              "newest entries; log what is missing (rk add decision ... / rk close "
-              "...) and show the user each receipt:")
+              "newest entries; log what is missing (rk add decision ... --desc T "
+              "/ rk close ...) and show the user each receipt:")
         print(_rk_run(["recent", "-n", "15"], root)[1], end="")
     return 0
 

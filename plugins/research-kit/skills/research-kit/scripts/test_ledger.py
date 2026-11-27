@@ -58,11 +58,11 @@ def lrun_raw(repo: Path, *argv: str) -> tuple[int, str]:
 
 
 def lrun(repo: Path, *argv: str) -> tuple[int, str]:
-    """lrun_raw; an ending command (close, drop, shelve, staged, land) gets
-    `--desc d` unless it has one, so tests of other rules need not repeat it."""
-    ended_add: bool = (  # add --status done|dropped ends the entry at once
-        argv[:1] == ("add",) and "--imported" not in argv
-        and any(x in argv for x in ("done", "dropped")) and "--status" in argv
+    """lrun_raw; an ending command (close, drop, shelve, staged, land), add and
+    supersede (not an import add) get `--desc d` unless they have one, so tests of
+    other rules need not repeat it."""
+    ended_add: bool = (  # DB-106: add and supersede need --desc, imports do not
+        argv[:1] in (("add",), ("supersede",)) and "--imported" not in argv
     )
     if argv and (argv[0] in ENDING_CMDS or ended_add) and "--desc" not in argv:
         ids: list[str] = list(itertools.takewhile(lambda x: x[0] != "-", argv[1:]))
@@ -77,6 +77,27 @@ def lrun(repo: Path, *argv: str) -> tuple[int, str]:
         else:
             argv = (*argv, "--desc", "d")
     return lrun_raw(repo, *argv)
+
+
+def add_bare(
+    repo: Path, typ: str, title: str, stage: str = "S-1", note: str = "n",
+    status: str = "open",
+) -> str:
+    """An open entry without a desc (an old ledger's), written as the add event
+    itself: `rk add` needs --desc since DB-106. Returns the new id."""
+    made: list[str] = []
+
+    def build(state: dict[str, Entry]) -> list[dict[str, object]]:
+        eid: str = L.next_id(state, L.BUILTIN_TYPES[typ])
+        made.append(eid)
+        f: dict[str, object] = {
+            "type": typ, "title": title, "status": status, "owner": "lead",
+            "stage": stage, "note": note, "links": [], "refs": [],
+        }
+        return [L.make_event("lead", "add", eid, f)]
+
+    L.append(repo, build)
+    return made[0]
 
 
 def jl(repo: Path) -> list[dict[str, Any]]:
@@ -167,7 +188,7 @@ def test_concurrent_appends() -> None:
         procs: list[subprocess.Popen[bytes]] = [
             subprocess.Popen(
                 [sys.executable, "-I", str(RK_PY), "add", "task", f"p{i}",
-                 "--note", "n", "--repo", str(repo)],
+                 "--note", "n", "--desc", "d", "--repo", str(repo)],
                 stdout=subprocess.DEVNULL,
             )
             for i in range(20)
@@ -303,7 +324,7 @@ def test_windows_lock_concurrent_appends() -> None:
         procs: list[subprocess.Popen[bytes]] = [
             subprocess.Popen(
                 [sys.executable, "-I", str(sim), str(RK_PY), "add", "task", f"p{i}",
-                 "--note", "n", "--repo", str(repo)],
+                 "--note", "n", "--desc", "d", "--repo", str(repo)],
                 stdout=subprocess.DEVNULL,
             )
             for i in range(20)
@@ -358,7 +379,9 @@ def test_windows_replace_retries() -> None:
                 assert lrun(repo, "render")[0] == 0  # released: catches up
                 assert "T-2" in status.read_text(encoding="utf-8")
             refusals[0] = 1
-            assert raises("add", "task", "c", "--note", "n")  # POSIX unchanged
+            assert raises(
+                "add", "task", "c", "--note", "n", "--desc", "d"
+            )  # POSIX unchanged
         finally:
             setattr(os, "replace", real)
         assert [e["f"]["title"] for e in jl(repo)] == ["a", "b", "c"]
@@ -437,14 +460,15 @@ def test_no_git_call() -> None:
             return log.read_text().split()
 
         for argv in (
-            ("add", "stage", "software-x", "--open"),
-            ("add", "task", "x", "--note", "n"),
+            ("add", "stage", "software-x", "--open", "--desc", "d"),
+            ("add", "task", "x", "--note", "n", "--desc", "d"),
             ("start", "T-1", "--branch", "t/x"),  # records a name, reads no git
             ("set", "T-1", "--owner", "sr1", "--desc", "d"),
             ("list", "--all"),
             ("show", "T-1"),
             ("doctor", "--start"),
-            ("add", "decision", "ok", "--owner", "user", "--link", "S-1"),
+            ("add", "decision", "ok", "--owner", "user", "--link", "S-1",
+             "--desc", "d"),
         ):
             assert tool(*argv) == [], argv
         # close looks for an unmerged branch (DB-89 B2): no branch in the fake git
@@ -452,13 +476,13 @@ def test_no_git_call() -> None:
             "ls-files", "rev-parse"
         ]
         (repo / "w.py").write_text("x")
-        assert tool("add", "task", "y", "--note", "n") == []
+        assert tool("add", "task", "y", "--note", "n", "--desc", "d") == []
         assert tool("close", "T-2", "--note", "ok", "--desc", "d",
                     "--ref", "w.py") == [
             "ls-files", "rev-parse",  # the unmerged-branch look
             "status",  # DB-78: the uncommitted-ref check; the fake git prints
         ]  # nothing, so no names and no warning
-        assert tool("add", "task", "z", "--note", "n") == []
+        assert tool("add", "task", "z", "--note", "n", "--desc", "d") == []
         # DB-89: staged reads the branch (the fake git has none: no files)
         assert tool("staged", "T-3", "--note", "b", "--desc", "d") == [
             "ls-files", "rev-parse"
@@ -519,7 +543,8 @@ def test_worktree_uses_main_ledger() -> None:
         (w / ".git").write_text(f"gitdir: {lone}/.git/worktrees/w\n")
         assert L.find_repo(w) == w
         r: subprocess.CompletedProcess[str] = subprocess.run(
-            [sys.executable, "-I", str(RK_PY), "add", "task", "from wt", "--note", "n"],
+            [sys.executable, "-I", str(RK_PY), "add", "task", "from wt", "--note", "n",
+             "--desc", "d"],
             cwd=wt / "pm", capture_output=True, text=True,
         )
         assert r.returncode == 0 and r.stdout == "logged T-1: from wt (no stage)\n", r
@@ -2269,7 +2294,7 @@ def staged_repo(root: Path) -> Path:
     """Stage S-1 with task T-1 and a user sign-off D-1."""
     repo: Path = new_repo(root)
     lrun(repo, "add", "stage", "paper-x", "--open")
-    lrun(repo, "add", "task", "t", "--note", "n")
+    add_bare(repo, "task", "t")  # DB-106: add needs --desc; T-1 has none
     lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
     return repo
 
@@ -2753,7 +2778,7 @@ def test_desc_with_several_ids_is_refused() -> None:  # crit1 m5
 def test_no_branch_or_no_git_no_files_no_error() -> None:  # D2
     with tempfile.TemporaryDirectory() as d:
         repo: Path = traced_repo(Path(d))
-        lrun(repo, "add", "task", "u", "--note", "n")
+        add_bare(repo, "task", "u")
         code, out, err = raw_err(repo, "staged", "T-2", "--note", "b", "--desc", "x")
         e: Entry = L.load(repo)["T-2"]
         assert code == 0 and err == "" and e.files == [] and e.branch == "", (e, err)
@@ -2814,8 +2839,8 @@ def test_parse_diff_shapes() -> None:  # D2: no git needed
 def test_desc_ending_commands_need_one() -> None:  # D1
     with tempfile.TemporaryDirectory() as d:
         repo: Path = staged_repo(Path(d))
-        lrun(repo, "add", "task", "b", "--note", "n")
-        lrun(repo, "add", "debt", "c")
+        add_bare(repo, "task", "b")
+        add_bare(repo, "debt", "c", note="")
         why: str = "needs --desc: full sentences for a human reader"
         for argv in (("close", "T-1"), ("staged", "T-1")):
             out = raw_refused(repo, *argv, "--note", "x")
@@ -2827,10 +2852,10 @@ def test_desc_ending_commands_need_one() -> None:  # D1
                 f"error: {argv[0]} {argv[1]} needs --desc: one or two sentences for a "
                 f"human reader, why it is {word}; --note stays the agent trace\n"
             ), out
-        # added already ended: an ending too (imports and decisions exempt)
+        # added already ended: needs --desc like every add (DB-106; imports exempt)
         for st in ("done", "dropped"):
             out = raw_refused(repo, "add", "task", "z", "--note", "n", "--status", st)
-            assert out.startswith(f"error: --status {st} ends the entry at once"), out
+            assert out.startswith("error: an entry needs --desc"), out
         code, out = lrun_raw(repo, "add", "task", "z", "--note", "n", "--status",
                              "done", "--desc", "Did it myself.")
         assert code == 0 and L.load(repo)["T-3"].desc == "Did it myself.", out
@@ -2844,7 +2869,7 @@ def test_desc_ending_commands_need_one() -> None:  # D1
         assert code == 0
         assert L.load(repo)["DB-1"].desc == "New."
         # a decision is dropped with a desc too; reopen needs none
-        lrun(repo, "add", "decision", "q", "--owner", "user")
+        add_bare(repo, "decision", "q", status="done")
         out = raw_refused(repo, "drop", "D-2", "--note", "x")
         assert "needs --desc" in out, out
         assert lrun_raw(repo, "reopen", "T-1", "--note", "again")[0] == 0
@@ -2860,7 +2885,7 @@ def test_desc_ending_commands_need_one() -> None:  # D1
 def test_land_desc_fills_only_missing() -> None:  # D1
     with tempfile.TemporaryDirectory() as d:
         repo: Path = staged_repo(Path(d))
-        lrun(repo, "add", "task", "b", "--note", "n")
+        add_bare(repo, "task", "b")
         assert lrun_raw(repo, "staged", "T-1", "--note", "s", "--desc", "One.")[0] == 0
         assert lrun_raw(repo, "staged", "T-2", "--note", "s", "--desc", "Two.")[0] == 0
         code, out, err = raw_err(repo, "land", "--note", "m", "--desc", "Land text.")
@@ -3660,7 +3685,7 @@ def test_add_stage_refuses_nn_title() -> None:
             assert code == 1 and out == (
                 f"error: stage title '{title}' has an NN: use <kind>-<topic>; "
                 "the NN comes at stage-open; to open it now: rk add stage "
-                "<kind>-<topic> --open\n"
+                "<kind>-<topic> --open --desc T\n"
             ), out
             assert snapshot(root) == before, title  # nothing written, no folder
         assert not (repo / "pm/stages").exists()
@@ -5392,9 +5417,12 @@ def test_ref_from_worktree_only() -> None:
         try:
             os.chdir(wt)
             for argv in (
-                ["add", "task", "a", "--note", "n", "--ref", "only.md"],
-                ["add", "task", "b", "--note", "n", "--ref", str(wt / "only.md")],
-                ["add", "task", "c", "--note", "n", "--ref", str(wt / "both.md")],
+                ["add", "task", "a", "--note", "n", "--desc", "d",
+                 "--ref", "only.md"],
+                ["add", "task", "b", "--note", "n", "--desc", "d",
+                 "--ref", str(wt / "only.md")],
+                ["add", "task", "c", "--note", "n", "--desc", "d",
+                 "--ref", str(wt / "both.md")],
             ):
                 buf: io.StringIO = io.StringIO()
                 with contextlib.redirect_stdout(buf):
@@ -5855,8 +5883,8 @@ def test_shelve_stage_close() -> None:  # R4, R7, D1
         code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
         assert code == 1 and (
             "T-1 open, T-2 open: close, drop, shelve, re-stage (set T-1 --stage "
-            "S-<x>) or defer them (add deferred ... --link T-1, then drop T-1 "
-            '--note "deferred as DF-<k>")'
+            "S-<x>) or defer them (add deferred ... --desc T --link T-1, then drop "
+            'T-1 --note "deferred as DF-<k>")'
         ) in out, out
         long: str = "x" * 70 + "\nsecond line"
         lrun(repo, "shelve", "T-1", "--note", long)
@@ -6436,9 +6464,9 @@ def work_repo(root: Path) -> Path:
     """Open stage S-1 (01-paper-x), T-1 running, DB-1 open, both in S-1."""
     repo: Path = new_repo(root)
     assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0
-    assert lrun(repo, "add", "task", "run", "--note", "n")[0] == 0
+    add_bare(repo, "task", "run")  # DB-106: bare, as an old ledger's
     assert lrun(repo, "start", "T-1")[0] == 0
-    assert lrun(repo, "add", "debt", "fix it")[0] == 0
+    add_bare(repo, "debt", "fix it", note="")
     return repo
 
 
@@ -6562,7 +6590,7 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = work_repo(Path(d))  # S-1, T-1 running, DB-1 open
         for t in ("d2", "d3", "d4", "d5"):  # DB-2 .. DB-5
-            assert lrun(repo, "add", "debt", t)[0] == 0
+            add_bare(repo, "debt", t, note="")
         # close: every entry needs its own desc; the refusal names each one
         out: str = raw_refused(repo, "close", "T-1", "DB-1", "--note", "n")
         assert out == (
@@ -8436,6 +8464,63 @@ def test_ignored_claim_does_not_move_entry_and_doctor_names_it() -> None:  # DB-
         assert code == 0, out  # soft
         assert "SOFT" in out and "claim line" in out and "S-1 line 2" in out, out
         assert "S-1 line 2" in lrun(repo, "doctor", "--stage", "S-1")[1]
+
+
+# ---- DB-106 (R14, D-162): add and supersede need --desc, imports exempt -----
+
+
+def test_add_requires_desc_every_type() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for typ in L.BUILTIN_TYPES:
+            argv: list[str] = ["add", typ, f"{typ} title", "--owner", "ann",
+                               "--note", "n"]
+            before: bytes = (repo / L.LEDGER_REL).read_bytes()
+            code, out, err = raw_err(repo, *argv)
+            assert code == 1 and "--desc" in out, (typ, code, out, err)
+            assert (repo / L.LEDGER_REL).read_bytes() == before, typ
+            for bad in ("", "  "):  # empty or blank is missing
+                code, out, err = raw_err(repo, *argv, "--desc", bad)
+                assert code == 1 and "--desc" in out, (typ, bad, code, out)
+            assert (repo / L.LEDGER_REL).read_bytes() == before, typ
+        code, out, err = raw_err(
+            repo, "add", "task", "t", "--note", "n", "--desc", "Why and what."
+        )
+        assert code == 0 and L.load(repo)["T-1"].desc == "Why and what.", (out, err)
+
+
+def test_add_imported_needs_no_desc() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        code, out, err = raw_err(
+            repo, "add", "task", "old", "--imported", "--source", "P.md:1"
+        )
+        assert code == 0 and not L.load(repo)["T-1"].desc, (out, err)
+        rows: Path = write_rows(root, [
+            {"type": "task", "title": "t2", "source": "P.md:2", "status": "done"},
+        ])
+        code, out, err = raw_err(repo, "import", str(rows))
+        assert code == 0 and not L.load(repo)["T-2"].desc, (out, err)
+        # an ending still demands a desc of an entry that has none (old ledgers)
+        code, out, err = raw_err(repo, "close", "T-1", "--note", "ok")
+        assert code == 1 and "--desc" in out, (code, out, err)
+
+
+def test_supersede_requires_desc() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        assert lrun(repo, "add", "decision", "old", "--owner", "user")[0] == 0
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        argv: list[str] = ["supersede", "D-1", "new", "--owner", "user"]
+        for extra in ([], ["--desc", ""], ["--desc", "  "]):
+            code, out, err = raw_err(repo, *argv, *extra)
+            assert code == 1 and "--desc" in out, (extra, code, out)
+            assert (repo / L.LEDGER_REL).read_bytes() == before, extra
+        code, out, err = raw_err(repo, *argv, "--desc", "Replaces the old one.")
+        assert code == 0, (out, err)
+        e: Entry = L.load(repo)["D-2"]
+        assert e.desc == "Replaces the old one." and e.extra["supersedes"] == "D-1", e
 
 
 def main() -> int:

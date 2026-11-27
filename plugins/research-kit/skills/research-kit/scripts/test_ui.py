@@ -180,7 +180,8 @@ def test_real_ledger_planned_stages() -> None:
 
         def rk(*argv: str) -> None:
             r: subprocess.CompletedProcess[str] = subprocess.run(
-                [sys.executable, "-I", str(RK_PY), "add", *argv, "--repo", str(repo)],
+                [sys.executable, "-I", str(RK_PY), "add", *argv, "--desc", "d",
+                 "--repo", str(repo)],
                 capture_output=True,
                 text=True,
             )
@@ -221,7 +222,10 @@ def kit_repo(tmp: Path) -> Path:
 
 
 def rk_run(repo: Path, *argv: str) -> None:
-    """rk.py <argv> --repo <repo>; any non-zero exit fails the test."""
+    """rk.py <argv> --repo <repo>; any non-zero exit fails the test. An add or
+    supersede gets `--desc d` unless it has one (DB-106)."""
+    if argv[:1] in (("add",), ("supersede",)) and "--desc" not in argv:
+        argv = (*argv, "--desc", "d")
     r: subprocess.CompletedProcess[str] = subprocess.run(
         [sys.executable, "-I", str(RK_PY), *argv, "--repo", str(repo)],
         capture_output=True,
@@ -286,8 +290,9 @@ def test_real_ledger_staged_entry() -> None:
     status and shown both `staged`."""
     with tmpdir() as tmp:
         repo: Path = kit_repo(tmp)
-        rk_run(repo, "add", "task", "tt", "--owner", "lead", "--note", "a task")
-        rk_run(repo, "staged", "T-1", "--note", "built, not landed", "--desc", "Built.")
+        rk_run(repo, "add", "task", "tt", "--owner", "lead", "--note", "a task",
+               "--desc", "Built.")  # DB-106: the add's desc stays through staged
+        rk_run(repo, "staged", "T-1", "--note", "built, not landed")
         p: dict[str, Any] = ui.payload(repo)
     json.dumps(p)
     t1: dict[str, Any] = {e["id"]: e for e in p["entries"]}["T-1"]

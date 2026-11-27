@@ -840,14 +840,14 @@ def test_ledger_end_to_end() -> None:
             assert r.returncode == 0, (argv, r.stdout, r.stderr)
             return r.stdout
 
-        tool("add", "stage", "software-x", "--open")
-        tool("add", "task", "build", "--owner", "sr1", "--note", "n")
+        tool("add", "stage", "software-x", "--open", "--desc", "d")
+        tool("add", "task", "build", "--owner", "sr1", "--note", "n", "--desc", "d")
         tool(
             "brief-check", "--who", "hook",
             stdin="You are sr1\nDELIVERABLE: d\nTASK: T-1\n",
         )  # fmt: skip
-        tool("add", "decision", "metric dE76", "--owner", "user")
-        tool("supersede", "D-1", "metric dE00", "--owner", "user")
+        tool("add", "decision", "metric dE76", "--owner", "user", "--desc", "d")
+        tool("supersede", "D-1", "metric dE00", "--owner", "user", "--desc", "d")
         assert not marker.exists(), "the tool called git"
         # a close with a --ref file reads git (uncommitted-ref warning, DB-78)
         tool("close", "T-1", "--note", "done", "--ref", "AGENTS.md",
@@ -1921,7 +1921,7 @@ m.locking = lambda fd, mode, n: None
 sys.modules["msvcrt"] = m
 rk.ledger.WINDOWS = True
 for argv in (["init", repo, "--kinds", "software", "--mode", "light"],
-             ["add", "task", "t", "--note", "n", "--repo", repo],
+             ["add", "task", "t", "--note", "n", "--desc", "d", "--repo", repo],
              ["list", "--repo", repo], ["doctor", "--repo", repo],
              ["ui", "--status"]):
     sys.argv = [rk_py, *argv]
@@ -1997,7 +1997,7 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
         (repo / "pm").mkdir()
         (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
         assert rk.ledger.main(["add", "task", "a → b", "--note", "n",
-                               "--repo", str(repo)]) == 0
+                               "--desc", "d", "--repo", str(repo)]) == 0
         out: io.BytesIO = io.BytesIO()
         pipe: io.TextIOWrapper = io.TextIOWrapper(out, encoding="cp1252")
         got: bytes = b""

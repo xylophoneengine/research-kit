@@ -91,6 +91,10 @@ TASK_NOTE: str = (
     "(what comes out and where, what is not in it); the title alone does not "
     "explain the task later"
 )
+NO_DESC: str = (  # DB-106, D-162: add and supersede, imports exempt
+    "an entry needs --desc: full sentences for a human reader (what, why, which "
+    "files in words); --note stays the agent trace"
+)
 COMMANDS: frozenset[str] = frozenset(
     {
         "add", "start", "close", "drop", "shelve", "reopen", "set", "supersede",
@@ -1515,16 +1519,8 @@ def _add_step(
         import_only.append(f"--status {a.status}")
     if import_only and not a.imported:
         raise LedgerError(f"{', '.join(import_only)}: only with --imported")
-    if (
-        a.status in ("done", "dropped")
-        and not a.imported
-        and typ != "decision"
-        and not _desc_of(a)
-    ):  # an entry added already ended is an ending too (DB-89)
-        raise LedgerError(
-            f"--status {a.status} ends the entry at once: it needs --desc (full "
-            "sentences for a human reader)"
-        )
+    if not a.imported and not _desc_of(a):  # DB-106, D-162: every add; imports exempt
+        raise LedgerError(NO_DESC)
     if a.imported and not a.source:
         raise LedgerError("--imported needs --source FILE:LINE")
     if a.date is not None:
@@ -1538,7 +1534,8 @@ def _add_step(
     if typ == "decision" and status in OPEN_STATUSES:
         raise LedgerError(
             "a decision is in force when logged (status done); an open question "
-            'for the user is a deferred entry: add deferred "<question>" --owner user'
+            'for the user is a deferred entry: add deferred "<question>" --owner '
+            'user --desc "<text>"'
         )
     if new_stage and status != plain:
         raise LedgerError(
@@ -1566,7 +1563,7 @@ def _add_step(
     if new_stage and not a.open and STAGE_RE.match(title):
         raise LedgerError(
             f"stage title '{title}' has an NN: use <kind>-<topic>; the NN comes at "
-            "stage-open; to open it now: rk add stage <kind>-<topic> --open"
+            "stage-open; to open it now: rk add stage <kind>-<topic> --open --desc T"
         )
     if new_stage and not PLAN_RE.match(title):
         raise LedgerError(
@@ -2466,6 +2463,8 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
             "supersede needs --owner (who decided: user, lead or a teammate name)"
         )
     owner: str = _name(a.owner, "--owner")
+    if not _desc_of(a):  # DB-106, D-162
+        raise LedgerError(NO_DESC)
     a.ref = _check_refs(repo, a.ref)
     made: list[str] = []
 
@@ -2484,6 +2483,7 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
             "owner": owner,
             "stage": _default_stage(state, "decision", False),
             "note": a.note or "",
+            "desc": _desc_of(a),
             "links": _union([old.id], links),
             "refs": _union([], a.ref),
             "supersedes": old.id,
@@ -3053,8 +3053,8 @@ def _sign_off_problems(
     sign-off logged before it signed off the earlier close, not this one."""
     fix: str = (
         f"ask the user to sign off {sid}; only after the user has given it, log "
-        f'it (add decision "sign-off: {state[sid].title}" --owner user --link '
-        f"{sid}) and pass its id. Never log a sign-off the user has not given"
+        f'it (add decision "sign-off: {state[sid].title}" --owner user --desc <text> '
+        f"--link {sid}) and pass its id. Never log a sign-off the user has not given"
     )
     if not sign:
         return [f"needs --sign-off D-<m>, a user decision with --link {sid}; {fix}"]
@@ -3396,8 +3396,8 @@ def _cmd_stage_close(a: argparse.Namespace) -> int:
             problems.append(
                 ", ".join(f"{e.id} {e.status}" for e in busy)
                 + f": {land}close, drop, shelve, re-stage (set {t} --stage S-<x>) or "
-                f"defer them (add deferred ... --link {t}, then drop {t} --note"
-                ' "deferred as DF-<k>")'
+                f"defer them (add deferred ... --desc T --link {t}, then drop {t} "
+                '--note "deferred as DF-<k>")'
             )
         reopened: int = _reopen_line(read_events(repo), sid)  # under append's lock
         problems += _sign_off_problems(state, sid, sign, reopened)
@@ -4415,7 +4415,7 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
             "A work item that already has a task is reused, not added again: "
             f"python3 -I {rk_py} set <label> --owner <teammate>. Else open one: "
             f'python3 -I {rk_py} add task "<work item>" --owner <teammate> '
-            '--note "<deliverable and scope, 1-3 lines>" --label '
+            '--note "<deliverable and scope, 1-3 lines>" --desc "<text>" --label '
             "<stage code>/<item> [--stage S-n]. Messages without a DELIVERABLE: "
             "line are not checked."
         )
@@ -4430,6 +4430,7 @@ DESC_HELP: str = (
     "words (--note is the agent trace)"
 )
 DESC_NEEDED_HELP: str = "required unless the entry has a desc: " + DESC_HELP
+DESC_REQUIRED_HELP: str = "required (imports exempt): " + DESC_HELP
 COMMIT_HELP: str = (
     "a commit that holds the work (repeatable): its files are stored; for a "
     "fix made without a task branch"
@@ -4448,7 +4449,7 @@ def _parser() -> argparse.ArgumentParser:
     pa.add_argument("--owner", default=None)
     pa.add_argument("--stage", default=None)
     pa.add_argument("--note", default="")
-    pa.add_argument("--desc", default="", help=DESC_HELP)
+    pa.add_argument("--desc", default="", help=DESC_REQUIRED_HELP)
     pa.add_argument("--link", action="append", default=[])
     pa.add_argument("--ref", action="append", default=[])
     pa.add_argument("--status", choices=STATUSES, default=None)
@@ -4538,6 +4539,7 @@ def _parser() -> argparse.ArgumentParser:
     pu.add_argument("title")
     pu.add_argument("--owner", default=None)
     pu.add_argument("--note", default="")
+    pu.add_argument("--desc", default="", help=DESC_REQUIRED_HELP)
     pu.add_argument("--link", action="append", default=[])
     pu.add_argument("--ref", action="append", default=[])
     pl: argparse.ArgumentParser = sub.add_parser("list", parents=[common])

@@ -27,8 +27,8 @@ reason() {
 
 R="$(mktemp -d)"
 mkdir -p "$R/pm" && : > "$R/pm/ledger.jsonl"
-python3 -I "$RK" add task "work" --owner sr1 --note n --repo "$R" >/dev/null
-python3 -I "$RK" add task "old" --note n --repo "$R" >/dev/null
+python3 -I "$RK" add task "work" --owner sr1 --note n --desc d --repo "$R" >/dev/null
+python3 -I "$RK" add task "old" --note n --desc d --repo "$R" >/dev/null
 python3 -I "$RK" close T-2 --note done --desc "Test task closed." --repo "$R" >/dev/null
 export CLAUDE_PROJECT_DIR="$R"
 
@@ -164,7 +164,7 @@ import rk_hook; sys.exit(not rk_hook.WINDOWS)' "$HOOKS" "$p" ||
 done
 
 # tabs and CRLF in a brief: open T-3 passes (and runs), done T-2 is refused
-python3 -I "$RK" add task "crlf" --note n --repo "$R" >/dev/null
+python3 -I "$RK" add task "crlf" --note n --desc d --repo "$R" >/dev/null
 t none Agent prompt $'\t\tDELIVERABLE: x\r\n\tTASK: T-3\r\n'
 python3 -I "$RK" show T-3 --repo "$R" | grep -q '^status: running' ||
   { echo "FAIL T-3 not running after a CRLF/tab brief"; fail=1; }
@@ -196,7 +196,7 @@ M="$(mktemp -d)"; W="$(mktemp -d)"
 mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$W/pm"
 : > "$M/pm/ledger.jsonl"; : > "$W/pm/ledger.jsonl"
 printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$W/.git"
-(cd "$W" && python3 -I "$RK" add task "fresh in main" --note n >/dev/null)
+(cd "$W" && python3 -I "$RK" add task "fresh in main" --note n --desc d >/dev/null)
 CLAUDE_PROJECT_DIR="$W" t none Agent prompt $'DELIVERABLE: x\nTASK: T-1'
 python3 -I "$RK" show T-1 --repo "$M" | grep -q '^status: running' ||
   { echo "FAIL worktree brief did not run T-1 in the main ledger"; fail=1; }
@@ -214,7 +214,7 @@ if command -v git >/dev/null 2>&1; then
     mkdir -p "$GM/pm" && : > "$GM/pm/ledger.jsonl" && printf 'pm/\n' >> "$GM/.git/info/exclude" &&
     git -C "$GM" worktree add -q "$GW" -b wt ||
     { echo "FAIL linked worktree setup"; fail=1; }
-  python3 -I "$RK" add task "wt job" --note n --repo "$GM" >/dev/null
+  python3 -I "$RK" add task "wt job" --note n --desc d --repo "$GM" >/dev/null
   [ ! -e "$GW/pm" ] || { echo "FAIL local-only worktree has a pm/"; fail=1; }
   CLAUDE_PROJECT_DIR="$GW" t none Agent prompt $'DELIVERABLE: x\nTASK: T-1'
   python3 -I "$RK" show T-1 --repo "$GM" | grep -q '^status: running' ||
@@ -242,8 +242,8 @@ got="$(env -u CLAUDE_PROJECT_DIR "$BASH" -c "jq -n --arg c '$R' '{tool_name:\"Ag
 # sid: the event a passing brief writes carries the session id; the hook's env may lack
 # CLAUDE_CODE_SESSION_ID, then the input's session_id is used; an env value wins over it
 S="$(mktemp -d)"; mkdir -p "$S/pm" && : > "$S/pm/ledger.jsonl"
-python3 -I "$RK" add task "sid one" --note n --repo "$S" >/dev/null
-python3 -I "$RK" add task "sid two" --note n --repo "$S" >/dev/null
+python3 -I "$RK" add task "sid one" --note n --desc d --repo "$S" >/dev/null
+python3 -I "$RK" add task "sid two" --note n --desc d --repo "$S" >/dev/null
 jq -n '{tool_name:"Agent",tool_input:{prompt:"DELIVERABLE: x\nTASK: T-1"},session_id:"sess-from-json",cwd:"/nowhere"}' |
   env -u CLAUDE_CODE_SESSION_ID CLAUDE_PROJECT_DIR="$S" "$BASH" "$G" >/dev/null
 grep -q 'sess-from-json' "$S/pm/ledger.jsonl" || { echo "FAIL hook event lacks sid from the input's session_id"; fail=1; }
