@@ -1682,13 +1682,13 @@ list of strings):
   source     where the row came from, e.g. "pm/living/TASKS.md:44"
   status     open (default; a decision: done), running, done, dropped,
              superseded or shelved (known, not planned now)
-  owner      name, default lead; a decision needs it (who decided)
+  owner      name, required (who did or decided it; no default)
   stage      a stage id, the exact title of one stage, its code (03b) or
              its label; default: no stage. A done (closed) stage refuses
              only a task or stage row that is open or running (such a row
              fails the whole batch); every other row may name it
              (backfill)
-  note       free text
+  note       free text; required for a done or dropped row (why it ended)
   legacy_id  the row's id in the old system; it is the entry's label
   label      same as legacy_id (give one of them): letters, digits, _ . - /,
              at most 40 characters; not checked for uniqueness
@@ -1702,10 +1702,10 @@ list of strings):
 A row already imported (same source and legacy_id, or same source and title
 when it has no legacy_id), in the ledger or earlier in the batch, is refused.
 Example FILE, one row per line (the task links the fetch by its key):
-  {"type": "stage", "title": "01-pilot", "source": "A.md:3", "status": "done"}
-  {"type": "task", "title": "port", "source": "A.md:5", "link": ["@s20"]}
-  {"type": "fetch", "title": "smith2020", "source": "A.md:9", "key": "s20"}
-"""
+  {"type": "stage", "title": "01-pilot", "source": "A.md:3", "status": "done", "owner": "ann", "note": "ok"}
+  {"type": "task", "title": "port", "source": "A.md:5", "owner": "ann", "link": ["@s20"]}
+  {"type": "fetch", "title": "smith2020", "source": "A.md:9", "owner": "ann", "key": "s20"}
+"""  # noqa: E501 (example rows stay one per line)
 
 
 def _import_row(obj: object, who: str) -> argparse.Namespace:
@@ -1727,6 +1727,15 @@ def _import_row(obj: object, who: str) -> argparse.Namespace:
             raise LedgerError(f"{key} must be a list of strings")
     if obj.get("status", "open") not in STATUSES:
         raise LedgerError(f"status '{obj['status']}': one of {', '.join(STATUSES)}")
+    why: list[str] = []  # DB-93: no silent `lead`, no ending without a reason
+    if not str(obj.get("owner", "")).strip():
+        why.append("owner is required (who did or decided it; there is no default)")
+    if obj.get("status") in ("done", "dropped") and not str(
+        obj.get("note", "")
+    ).strip():
+        why.append(f"a {obj['status']} row needs a note: why it ended")
+    if why:
+        raise LedgerError("; ".join(why))
     if "key" in obj:
         _name(obj["key"], "key")
     row: dict[str, object] = dict(obj)
@@ -1781,6 +1790,7 @@ def _cmd_import(a: argparse.Namespace) -> int:
             errs.append((len(rows), f"{file}: no rows"))
         rows.extend(lines)
     made: list[tuple[str, str, str]] = []
+    titles: list[str] = []  # DB-97: `<ID> <status> <title>` per entry, for --dry-run
 
     def plan(state: dict[str, Entry]) -> list[dict[str, object]]:
         events: list[dict[str, object]] = []
@@ -1819,6 +1829,7 @@ def _cmd_import(a: argparse.Namespace) -> int:
                 fold([(i + 1, ev)], state)
                 events.append(ev)
                 made.append((str(f["type"]), str(f["status"]), eid))
+                titles.append(f"{eid} {f['status']} {f['title']}")
                 linked.append((i, f, ns.link))
             except LedgerError as e:
                 errs.append((i, f"{where}: {e}"))
@@ -1844,6 +1855,8 @@ def _cmd_import(a: argparse.Namespace) -> int:
             raise
         print("\n".join(m for _, m in sorted(errs, key=lambda x: x[0])))
         return 1
+    if a.dry_run:
+        print("\n".join(titles))
     print("\n".join(_import_summary(made, a.dry_run)))
     return 0
 
@@ -3426,6 +3439,10 @@ G_IMPORTED: str = (
     "missing refs of imported entries (rk set ID --ref-drop PATH, or rk reref "
     "after a move)"
 )
+G_SOURCES: str = (
+    "imported entries whose source file is gone (where the row came from, kept "
+    "as history; nothing to fix, rk search --source finds them)"
+)
 G_WASTE_GONE: str = (
     "ref into the waste folder, file gone (rk set ID --ref-drop PATH)"
 )
@@ -4020,6 +4037,16 @@ def _findings(
         n: int = len({i for i, _ in imp})
         out.append((False, G_IMPORTED, f"{len(imp)} refs of {n} imported entries "
                     f"missing, e.g. {imp[0][0]} {imp[0][1]}"))
+    imported: list[Entry] = [e for e in entries if _imported(e)]
+    lost: list[tuple[str, str]] = []  # DB-94: (id, source file) that is not here
+    for e in imported:
+        src: str = re.sub(r":\d[\d,-]*$", "", str(e.extra.get("source", "")))
+        if src and _is_path(src) and not _outside(src) and not _there(repo / src):
+            lost.append((e.id, src))
+    if lost:  # history, not damage: one soft line, whatever the count
+        out.append((False, G_SOURCES, f"{len(lost)} sources of {len(imported)} "
+                    f"imported entries point at missing files, e.g. "
+                    f"{lost[0][0]} {lost[0][1]}"))
     for st in stages:
         folder: str = _stage_dir(st)
         if (repo / folder).is_dir():

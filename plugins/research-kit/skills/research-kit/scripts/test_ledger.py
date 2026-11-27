@@ -1246,11 +1246,23 @@ def test_running_age_counts_from_start() -> None:
         assert "(sr1, 0m) Slow" in sec["## Running"], sec["## Running"]
 
 
-def write_rows(root: Path, rows: list[dict[str, object] | str]) -> Path:
+def write_rows(
+    root: Path, rows: list[dict[str, object] | str], strict: bool = False
+) -> Path:
+    """A JSONL file of import rows. DB-93: an import row needs an owner and, done
+    or dropped, a note; unless `strict`, a dict row without them gets `lead` and
+    `n`, so tests of other rules need not repeat them."""
+
+    def fill(r: dict[str, object] | str) -> dict[str, object] | str:
+        if strict or isinstance(r, str):
+            return r
+        ended: bool = r.get("status") in ("done", "dropped")
+        return {"owner": "lead", **({"note": "n"} if ended else {}), **r}
+
     path: Path = root / "rows.jsonl"
-    path.write_text(
-        "".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in rows)
-    )
+    path.write_text("".join(
+        (r if isinstance(r, str) else json.dumps(r)) + "\n" for r in map(fill, rows)
+    ))
     return path
 
 
@@ -1259,13 +1271,14 @@ def no_ts(repo: Path) -> list[dict[str, Any]]:
 
 
 IMPORT_ROWS: list[dict[str, object] | str] = [
-    {"type": "stage", "title": "Old stage", "source": "P.md:1", "status": "done"},
+    {"type": "stage", "title": "Old stage", "source": "P.md:1", "status": "done",
+     "owner": "lead", "note": "n"},
     "",
     {"type": "task", "title": "t1", "source": "P.md:2", "stage": "S-1",
      "status": "done", "legacy_id": "07-1", "date": "2025-03-04", "note": "n",
      "link": ["S-1"], "ref": ["a.md"], "owner": "ann"},
     {"type": "task", "title": "t2", "source": "P.md:3", "stage": "Old stage",
-     "status": "dropped"},
+     "status": "dropped", "owner": "lead", "note": "n"},
     {"type": "decision", "title": "d1", "source": "P.md:4", "owner": "user"},
 ]
 
@@ -1289,12 +1302,13 @@ def test_import_happy_and_equals_add() -> None:
         assert (repo / L.STATUS_REL).is_file()
         other: Path = new_repo(root / "o")
         for argv in (
-            ("stage", "Old stage", "--status", "done", "--source", "P.md:1"),
+            ("stage", "Old stage", "--status", "done", "--source", "P.md:1",
+             "--owner", "lead", "--note", "n"),
             ("task", "t1", "--stage", "S-1", "--status", "done", "--legacy-id",
              "07-1", "--date", "2025-03-04", "--note", "n", "--link", "S-1",
              "--ref", "a.md", "--owner", "ann", "--source", "P.md:2"),
             ("task", "t2", "--stage", "Old stage", "--status", "dropped",
-             "--source", "P.md:3"),
+             "--source", "P.md:3", "--owner", "lead", "--note", "n"),
             ("decision", "d1", "--owner", "user", "--source", "P.md:4"),
         ):
             assert lrun(other, "add", *argv, "--imported")[0] == 0
@@ -1323,6 +1337,112 @@ def test_import_failure_writes_nothing() -> None:
         assert "at most 160" in lines[0] and "not a JSON line" in lines[1], out
         assert "unknown key 'bogus'" in lines[2] and "T-9" in lines[3], out
         assert snapshot(root) == before
+
+
+# DB-93 (R16): no silent `lead`, no ending without a reason; every row named
+def test_import_refuses_missing_owner_and_ending_without_note() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: Path = write_rows(root, [
+            {"type": "task", "title": "ok", "source": "A:1", "owner": "ann"},
+            {"type": "task", "title": "no owner", "source": "A:2"},
+            {"type": "task", "title": "no reason", "source": "A:3", "owner": "ann",
+             "status": "done"},
+            {"type": "task", "title": "blank reason", "source": "A:4",
+             "owner": "ann", "status": "dropped", "note": "  "},
+            {"type": "task", "title": "neither", "source": "A:5",
+             "status": "done"},
+            {"type": "task", "title": "open, no note", "source": "A:6",
+             "owner": "ann", "status": "open"},
+            {"type": "decision", "title": "dec", "source": "A:7", "owner": "user"},
+        ], strict=True)
+        before: dict[str, bytes | None] = snapshot(root)
+        for extra in ((), ("--dry-run",)):
+            code, out = lrun(repo, "import", str(rows), *extra)
+            out = out.replace(f"{root}/", "")
+            assert code == 1 and out == (
+                "rows.jsonl:2: owner is required (who did or decided it; there is "
+                "no default)\n"
+                "rows.jsonl:3: a done row needs a note: why it ended\n"
+                "rows.jsonl:4: a dropped row needs a note: why it ended\n"
+                "rows.jsonl:5: owner is required (who did or decided it; there is "
+                "no default); a done row needs a note: why it ended\n"
+            ), out
+            assert snapshot(root) == before  # nothing written
+        fixed: Path = write_rows(root, [
+            {"type": "task", "title": "a", "source": "A:2", "owner": "ann",
+             "status": "done", "note": "shipped"},
+        ], strict=True)
+        assert lrun(repo, "import", str(fixed))[0] == 0
+        assert L.load(repo)["T-1"].owner == "ann"
+
+
+# DB-97: --dry-run lists every would-be entry, then the counts as before
+def test_import_dry_run_lists_entries() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: Path = write_rows(root, IMPORT_ROWS)
+        code, out = lrun(repo, "import", str(rows), "--dry-run")
+        assert code == 0, out
+        lines: list[str] = out.splitlines()
+        assert lines[:4] == [
+            "S-1 done Old stage", "T-1 done t1", "T-2 dropped t2", "D-1 done d1",
+        ], out
+        assert lines[4:] == [  # the summary as before
+            "stage: 1 (done 1) S-1..S-1", "task: 2 (done 1, dropped 1) T-1..T-2",
+            "decision: 1 (done 1) D-1..D-1",
+            "total 4 would be imported (dry run, nothing written)",
+        ], out
+        code, out = lrun(repo, "import", str(rows))  # a real run: counts only
+        assert code == 0 and out.splitlines() == lines[4:-1] + [
+            "total 4 imported"
+        ], out
+
+
+# DB-94: doctor says once that imported sources point at missing files
+def test_doctor_imported_missing_sources_one_soft_line() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        (repo / "there.md").write_text("x\n")
+        rows: Path = write_rows(root, [
+            *({"type": "task", "title": f"g{k}", "source": f"gone{k}.md:{k + 1}",
+               "ref": ["gone0.md"]} for k in range(3)),
+            {"type": "task", "title": "kept", "source": "there.md:7"},
+            {"type": "task", "title": "bare", "source": "gone9.md"},
+            {"type": "task", "title": "outside", "source": "/nowhere/x.md:1"},
+        ])
+        assert lrun(repo, "import", str(rows))[0] == 0
+        assert lrun(repo, "add", "task", "own", "--note", "n")[0] == 0
+        code, out = doctor(repo)
+        assert code == 0, out  # never HARD
+        assert len(group(out, L.G_SOURCES)) == 1, out
+        assert group(out, L.G_SOURCES) == [
+            "4 sources of 6 imported entries point at missing files, e.g. "
+            "T-1 gone0.md"
+        ], out
+        assert f"SOFT {L.G_SOURCES}" in out and f"HARD {L.G_SOURCES}" not in out
+        # reref leaves `source` alone (it is where the row came from)
+        before: list[str | bool] = [
+            L.load(repo)[f"T-{k}"].extra["source"] for k in range(1, 6)
+        ]
+        assert lrun(repo, "reref", "gone0.md", "there.md")[0] == 0
+        assert L.load(repo)["T-1"].refs == ["there.md"]  # the ref moved
+        after: list[str | bool] = [
+            L.load(repo)[f"T-{k}"].extra["source"] for k in range(1, 6)
+        ]
+        assert after == before, (before, after)  # the source did not
+    with tempfile.TemporaryDirectory() as d:  # all sources there: no line
+        root = Path(d)
+        repo = new_repo(root)
+        (repo / "there.md").write_text("x\n")
+        rows = write_rows(root, [
+            {"type": "task", "title": "kept", "source": "there.md:7"},
+        ])
+        assert lrun(repo, "import", str(rows))[0] == 0
+        assert group(doctor(repo)[1], L.G_SOURCES) == []
 
 
 def test_import_dry_run() -> None:
@@ -3193,6 +3313,7 @@ def test_doctor_reopened_imported_stage() -> None:  # blind14 F1, crit8-r12 m1
         lrun(repo, "add", "stage", "01-paper-old", "--imported", "--source",
              "old.md:1", "--status", "done")  # line 1
         (repo / "pm/stages/01-paper-old").mkdir(parents=True)
+        (repo / "old.md").write_text("x\n")  # its source is there (DB-94)
         lrun(repo, "add", "stage", "software-x", "--open")  # line 2
         lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-2")
         lrun(repo, "stage-close", "S-2", "--sign-off", "D-1")  # line 4
