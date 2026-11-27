@@ -148,6 +148,10 @@ boolean"; update every machine and restart old sessions. A newer `rk` meeting a
 line written by a still newer kit stops with "line N was written by kit X,
 newer than this rk (Y): update research-kit, then run rk-sync and rk-doctor".
 
+From 0.2.9: `rk stage-open`, `rk add stage --open`, a stage `rk reopen` and
+`rk stage-claim` write claim lines (session id set). A 0.2.8 `rk` stops on one
+with the "written by kit X" message above: update machines, restart old sessions.
+
 ## Kinds
 
 One file per kind, copied to `pm/kinds/<kind>.md` in your repo. Add kinds as
