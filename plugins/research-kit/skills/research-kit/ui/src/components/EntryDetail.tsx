@@ -10,10 +10,12 @@ import {
   age,
   backlinks,
   byId,
+  diffKey,
   earlierTitles,
   evMeta,
   fetchDiff,
   fileStat,
+  loadDiff,
   shownLabel,
   shownStatus,
   stageCodeOf,
@@ -69,26 +71,25 @@ function Val({ v, ids, own }: { v: unknown; ids: Set<string>; own?: string }) {
 }
 
 function HistoryLine({ ev, ids, own }: { ev: Ev; ids: Set<string>; own?: string }) {
-  if (ev.ev === "claim") {
-    const session = typeof ev.f.session === "string" ? ev.f.session : "";
-    return (
-      <li className="text-xs">
-        <span className="font-mono text-muted-foreground">{fmtTs(ev.ts)}</span> {ev.who}{" "}
-        <span className="font-semibold">claimed by {session.slice(0, 8)}</span>
-      </li>
-    );
-  }
   const meta = evMeta(ev);
+  const session = typeof ev.f.session === "string" ? ev.f.session : "";
   return (
     <li className="text-xs">
       <span className="font-mono text-muted-foreground">{fmtTs(ev.ts)}</span> {ev.who}{" "}
-      <span className="font-semibold">{ev.ev}</span>
-      {Object.entries(ev.f).map(([k, v]) => (
-        <span key={k} className="ml-2">
-          <span className="text-muted-foreground">{k}=</span>
-          <Val v={v} ids={ids} own={own} />
-        </span>
-      ))}
+      {ev.ev === "claim" ? (
+        // DB-112 F1, F2: the claim line keeps its meta; an empty session is said
+        <span className="font-semibold">{session ? `claimed by ${session.slice(0, 8)}` : "claimed (no session)"}</span>
+      ) : (
+        <>
+          <span className="font-semibold">{ev.ev}</span>
+          {Object.entries(ev.f).map(([k, v]) => (
+            <span key={k} className="ml-2">
+              <span className="text-muted-foreground">{k}=</span>
+              <Val v={v} ids={ids} own={own} />
+            </span>
+          ))}
+        </>
+      )}
       {meta && (
         <span className="ml-2 text-[10px] text-muted-foreground" title={ev.sid ? `sid=${ev.sid}` : undefined}>
           {meta}
@@ -169,7 +170,7 @@ function DetailTabs({ id, children }: { id: string; children: React.ReactNode })
   const [diff, setDiff] = useState<DiffState>();
 
   function load(tab: string): void {
-    if (tab !== "diff" || diff) return;
+    if (!loadDiff(tab, diff?.status)) return; // DB-108 F8: an error loads again
     setDiff({ status: "loading" });
     void fetchDiff(id).then(
       (data) => setDiff({ status: "ready", data }),
@@ -188,7 +189,14 @@ function DetailTabs({ id, children }: { id: string; children: React.ReactNode })
       <TabsContent value="details">{children}</TabsContent>
       <TabsContent value="diff">
         {diff?.status === "loading" && <p role="status">loading diff...</p>}
-        {diff?.status === "error" && <p role="alert">could not load diff: {diff.message}</p>}
+        {diff?.status === "error" && (
+          <p role="alert">
+            could not load diff: {diff.message}{" "}
+            <button type="button" className="text-primary hover:underline" onClick={() => load("diff")}>
+              retry
+            </button>
+          </p>
+        )}
         {diff?.status === "ready" && <DiffView diff={diff.data} />}
       </TabsContent>
     </Tabs>
@@ -347,7 +355,8 @@ export function EntryDetail({
         {fields.map(([k, v]) => (
           <div key={k} className="contents">
             <dt className="text-muted-foreground">{k}</dt>
-            <dd className="break-words">{v}</dd>
+            {/* the claimed row holds a 36-character session id: it may break anywhere */}
+            <dd className={k === "claimed" ? "break-all" : "break-words"}>{v}</dd>
           </div>
         ))}
       </dl>
@@ -405,7 +414,7 @@ export function EntryDetail({
   return (
     <div className="p-4">
       {files.length > 0 || gitTrace ? (
-        <DetailTabs key={`${ledger.repo}:${id}`} id={id}>{detail}</DetailTabs>
+        <DetailTabs key={`${ledger.repo}:${id}:${diffKey(e)}`} id={id}>{detail}</DetailTabs>
       ) : detail}
     </div>
   );

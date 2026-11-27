@@ -10,7 +10,9 @@ unknown top-level keys. git: read-only commands in doctor (and in the checks
 stage-close borrows from it), in close's warnings (uncommitted refs:
 `status`; an unmerged task branch: `ls-files`, `rev-parse`) and in the file
 tracing of staged, land and close --commit (`diff`, `show`, `rev-parse`)
-only; every other command never runs git.
+only; every other command never runs git. Outside rk's commands, the viewer's
+GET /api/diff (ui.py) runs read-only `show`, `diff`, `rev-parse` and
+`ls-files` through `_git` and `_git_skip`.
 """
 
 from __future__ import annotations

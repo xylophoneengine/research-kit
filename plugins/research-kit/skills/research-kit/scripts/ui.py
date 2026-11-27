@@ -58,6 +58,9 @@ STATE_BYTES: int = 1 << 16  # a state file is a few hundred bytes; read at most 
 DEFAULT_PORT: int = 8765  # first port tried when no --port is given
 PORT_TRIES: int = 10  # ports tried from DEFAULT_PORT upward without --port
 DIFF_BLOCK_BYTES: int = 100_000
+# all blocks of one /api/diff answer (DB-108 F5); git's own output is still read
+# whole per commit (ledger._git captures it)
+DIFF_TOTAL_BYTES: int = 2_000_000
 DIFF_OPTIONS: tuple[str, ...] = (
     "--no-color", "--no-textconv", "--no-ext-diff", "--relative", "-M",
 )
@@ -159,27 +162,47 @@ def payload(repo: Path) -> dict[str, object]:
     }
 
 
-def _diff_paths(files: list[dict[str, object]]) -> list[str]:
-    """Git pathspecs for the recorded paths, including both sides of a rename."""
+def _usable(path: str) -> bool:
+    """A recorded path git can take: relative, inside the repo, no NUL."""
+    if not path or "\x00" in path or os.path.isabs(path):
+        return False
+    norm: str = os.path.normpath(path)
+    return norm != ".." and not norm.startswith(".." + os.sep)
+
+
+def _diff_paths(
+    files: list[dict[str, object]], skipped: dict[str, None]
+) -> list[str]:
+    """Git pathspecs for the recorded paths, including both sides of a rename; a
+    path git cannot use is added to `skipped` instead (DB-108 F4, F7)."""
     paths: dict[str, None] = {}
     for file in files:
         keys: tuple[str, ...] = ("path", "old") if file["status"] == "R" else ("path",)
         for key in keys:
             path: object = file[key]
-            if isinstance(path, str) and path:
+            if key == "old" and path == "":
+                continue  # a rename without its old name: nothing to add
+            if isinstance(path, str) and _usable(path):
                 paths[f":(literal){path}"] = None
+            else:
+                skipped[repr(path)[1:-1] if path else '""'] = None
     return list(paths)
 
 
 def _diff_blocks(raw: bytes, commit: str) -> list[dict[str, object]]:
+    """One block per file of git's output, each cut at DIFF_BLOCK_BYTES on a
+    character boundary: its UTF-8 form never exceeds the cap (DB-108 cap edge)."""
     blocks: list[dict[str, object]] = []
     starts: list[int] = [
         m.start() for m in re.finditer(rb"^diff --git ", raw, re.MULTILINE)
     ]
     for start, end in zip(starts, starts[1:] + [len(raw)]):
-        patch: str = raw[start:min(end, start + DIFF_BLOCK_BYTES)].decode(
-            "utf-8", errors="replace"
-        )
+        cut: int = min(end, start + DIFF_BLOCK_BYTES)
+        while cut < end and cut > start and raw[cut] & 0xC0 == 0x80:
+            cut -= 1  # raw[cut] continues a character begun before the cut
+        patch: str = raw[start:cut].decode("utf-8", errors="replace")
+        # a byte that is no UTF-8 grew to a 3-byte U+FFFD: cut again, whole chars
+        patch = patch.encode("utf-8")[:DIFF_BLOCK_BYTES].decode("utf-8", "ignore")
         blocks.append({
             "commit": commit,
             "header": patch.partition("\n")[0],
@@ -208,6 +231,26 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
     if note:
         return 200, data
 
+    skipped: dict[str, None] = {}  # recorded paths git cannot use (DB-108 F4, F7)
+    notes: list[str] = []
+    used: int = 0
+
+    def fits(blocks: list[dict[str, object]]) -> bool:
+        """Add `blocks` while the answer stays within DIFF_TOTAL_BYTES; False at
+        the first that does not fit: it and all later changes are left out."""
+        nonlocal used
+        for b in blocks:
+            size: int = len(str(b["patch"]).encode("utf-8"))
+            if used + size > DIFF_TOTAL_BYTES:
+                notes.append(
+                    f"diff cut: more changes than {DIFF_TOTAL_BYTES} bytes; "
+                    f"{len(files)} files shown"
+                )
+                return False
+            used += size
+            files.append(b)
+        return True
+
     if entry.commits:
         data["source"] = "commits"
         for commit in entry.commits:
@@ -217,9 +260,9 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
             selected: list[dict[str, object]] = [
                 f for f in entry.files if f["commit"] == commit
             ] or entry.files
-            paths: list[str] = _diff_paths(selected)
+            paths: list[str] = _diff_paths(selected, skipped)
             if selected and not paths:
-                continue  # an empty recorded path must not select the whole commit
+                continue  # an unusable recorded path must not select the whole commit
             args: list[str] = [
                 "show", "--format=", "--patch", "--diff-merges=first-parent",
                 *DIFF_OPTIONS, commit, "--", *paths,
@@ -227,8 +270,8 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
             result = ledger._git(repo, args)
             if result is None or result.returncode != 0:
                 missing.append(commit)
-            else:
-                files.extend(_diff_blocks(result.stdout, commit))
+            elif not fits(_diff_blocks(result.stdout, commit)):
+                break
     elif entry.branch:
         branch: str = entry.branch
         ref: str = f"refs/heads/{branch}"
@@ -241,13 +284,18 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
             return 200, data
         base: str = str(ledger.read_config(repo).get("base", "main"))
         data["source"] = "branch"
-        paths = _diff_paths(entry.files)
+        paths = _diff_paths(entry.files, skipped)
         if paths or not entry.files:
             result = ledger._git(
                 repo, ["diff", *DIFF_OPTIONS, f"{base}...{ref}", "--", *paths]
             )
-            if result is not None and result.returncode == 0:
-                files.extend(_diff_blocks(result.stdout, ""))
+            if result is None or result.returncode != 0:  # DB-108 F3
+                notes.append(f"git cannot diff {base}...{branch}")
+            else:
+                fits(_diff_blocks(result.stdout, ""))
+    if skipped:
+        notes.insert(0, "skipped recorded paths git cannot use: " + ", ".join(skipped))
+    data["note"] = "; ".join(notes)
     return 200, data
 
 
@@ -295,6 +343,11 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
             if not self._host_ok():
                 return
             path, _, query = self.path.split("#", 1)[0].partition("?")
+            site: str = self.headers.get("Sec-Fetch-Site", "none")
+            if path.startswith("/api/") and site not in ("same-origin", "none"):
+                # DB-108 F6: another site's page must not make git run (no-cors)
+                self.send_error(403, "cross-site request")
+                return
             if path in ("/api/ledger", "/api/diff", "/api/notes"):
                 try:
                     if path == "/api/diff":

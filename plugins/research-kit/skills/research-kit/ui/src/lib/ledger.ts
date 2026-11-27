@@ -274,6 +274,18 @@ export function dismissReason(it: InboxItem): string {
   return typeof f?.note === "string" ? f.note : "";
 }
 
+// the Diff tab fetches when it opens with nothing loaded yet or after a failed fetch
+// (a retry, DB-108 F8); a loaded diff stays until diffKey changes
+export function loadDiff(tab: string, status: "loading" | "error" | "ready" | undefined): boolean {
+  return tab === "diff" && (status === undefined || status === "error");
+}
+
+// what the entry's diff is made of: a ledger reload that changes it (a new commit, a
+// branch, files) gives a fresh Diff tab (DB-108 F8)
+export function diffKey(e: Entry): string {
+  return JSON.stringify([e.commits ?? [], e.branch ?? "", (e.files ?? []).map((f) => [f.path, f.old, f.commit])]);
+}
+
 export function diffLineClass(line: string): "add" | "del" | "hunk" | "meta" | "context" {
   if (/^(diff --git |index |--- |\+\+\+ )/.test(line)) return "meta";
   if (line.startsWith("@@")) return "hunk";
@@ -464,9 +476,10 @@ export const searchPlaceholder = (idOnly: boolean, exact: boolean): string =>
 
 // the detail pane's `stored:` line: "" unless the stored and the shown status differ;
 // the stage is named only when its status is the shown one (it explains the difference)
+// a claimed stage gets none: its `claimed` row says why it shows running (DB-112 F3)
 export function storedLine(e: Entry, stage: Entry | undefined): string {
   const shown = shownStatus(e);
-  if (shown === e.status) return "";
+  if (shown === e.status || e.claim) return "";
   return stage && stage.status === shown
     ? `stored: ${e.status} (stage ${stage.id} is ${shown})`
     : `stored: ${e.status}`;

@@ -1082,6 +1082,10 @@ def test_api_diff_ledger_values_are_no_git_options() -> None:
     assert diff_ok(got2, "T-2", "none") == [], got2
     assert got2["note"] == "branch -x not found", got2
     assert diff_ok(got3, "T-3", "commits") == [], got3  # a literal path, no match
+    assert got3["missing"] == [], got3  # DB-108 R2
+    # Not pinned on purpose (DB-108 R1, defence in depth): the `--` before the paths
+    # and the GITNAME_RE re-check of the branch. A :(literal) path never starts with
+    # `-`, and the branch reaches git only as refs/heads/<branch>.
     # "*" is a literal name, not a glob: commit h2 touches a.txt and b.txt, no match
     assert diff_ok(got4, "T-4", "commits") == [] and got4["missing"] == [], got4
     assert written == [], written
@@ -1200,6 +1204,181 @@ def test_api_diff_cap_counts_bytes_not_characters() -> None:
     assert size <= DIFF_CAP, size
     assert "+line wide " + "é" * 48 in b["patch"].splitlines(), b["patch"][:400]
     assert "�" not in b["patch"], "the cut is in ASCII text here"
+
+
+# ---- DB-108 (F3-F8, cap edge, F2 leftovers) -------------------------------------
+
+
+def test_diff_blocks_cut_at_a_character_boundary() -> None:
+    """DB-108 cap edge: a cut inside a multi-byte character drops the partial
+    character, it does not become U+FFFD, and the patch stays within the cap in
+    UTF-8 bytes, also when the text holds bytes that are no UTF-8."""
+    head: bytes = b"diff --git a/x b/x\n"  # 19 bytes: the cut falls inside an e-acute
+    for body in (b"\xc3\xa9" * 60000, b"\xff" + b"\xc3\xa9" * 60000):
+        got: list[dict[str, object]] = ui._diff_blocks(head + body, "abc1234")
+        assert len(got) == 1 and got[0]["truncated"] is True, got[0]["header"]
+        patch: object = got[0]["patch"]
+        assert isinstance(patch, str)
+        assert len(patch.encode("utf-8")) <= DIFF_CAP, len(patch.encode("utf-8"))
+        assert patch.count("�") == (1 if body.startswith(b"\xff") else 0)
+        assert patch.endswith("é"), repr(patch[-3:])
+
+
+def test_api_diff_branch_git_failure_note() -> None:
+    """DB-108 F3: a failing `git diff <base>...<branch>` (base not in the checkout)
+    is not silent: source branch, no blocks, a note naming the range."""
+    if no_git("test_api_diff_branch_git_failure_note"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        git(repo, "branch", "t/T-1")
+        (repo / "pm" / "config.json").write_text('{"base": "nosuch"}')
+        with serving(repo, [entry_line("T-1", branch="t/T-1")]) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    assert diff_ok(got, "T-1", "branch") == [], got
+    assert got["missing"] == [], got
+    assert got["note"] == "git cannot diff nosuch...t/T-1", got
+
+
+def test_api_diff_unusable_paths_are_skipped() -> None:
+    """DB-108 F4, F7 and the F2 empty-path leftover: a recorded path git cannot use
+    (empty, absolute, outside the repo, holding a NUL) is left out and named in the
+    note; the commit's good blocks stay and it is not called missing. A commit with
+    no usable path is not diffed whole."""
+    if no_git("test_api_diff_unusable_paths_are_skipped"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, h2 = git_repo(tmp)
+        bad: list[str] = ["", "/etc/hosts", "../x", "sub/../../y", "a\x00b"]
+        led: list[str] = [
+            entry_line("T-1", commits=[h2], files=[
+                fchange("b.txt", h2), *(fchange(p, h2) for p in bad)
+            ]),
+            entry_line("T-2", commits=[h2], files=[fchange("", h2)]),
+        ]
+        with serving(repo, led) as base:
+            status1, got1 = get_diff(base, "/api/diff?id=T-1")
+            status2, got2 = get_diff(base, "/api/diff?id=T-2")
+    assert (status1, status2) == (200, 200), (got1, got2)
+    files: list[dict[str, Any]] = diff_ok(got1, "T-1", "commits")
+    assert [f["header"] for f in files] == ["diff --git a/b.txt b/b.txt"], got1
+    assert got1["missing"] == [], got1
+    note: str = got1["note"]
+    assert note.startswith("skipped recorded paths git cannot use: "), note
+    for p in ('""', "/etc/hosts", "../x", "sub/../../y", "a\\x00b"):
+        assert p in note, (p, note)
+    assert diff_ok(got2, "T-2", "commits") == [] and got2["missing"] == [], got2
+    assert got2["note"] == 'skipped recorded paths git cannot use: ""', got2
+
+
+def test_api_diff_total_cap() -> None:
+    """DB-108 F5: the blocks of one answer stay within DIFF_TOTAL_BYTES; a block
+    that does not fit and every later commit are left out, and the note says so."""
+    if no_git("test_api_diff_total_cap"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, h2 = git_repo(tmp)
+        text: str = "".join(f"row {i:04d}\n" for i in range(100))  # 900 bytes
+        h3: str = commit(repo, {"p.txt": text, "q.txt": text, "r.txt": text}, "3")
+        led: list[str] = [entry_line("T-1", commits=[h3, h2])]
+        real: int = ui.DIFF_TOTAL_BYTES
+        ui.DIFF_TOTAL_BYTES = 2500  # two blocks of about 1100 bytes fit
+        try:
+            with serving(repo, led) as base:
+                status, got = get_diff(base, "/api/diff?id=T-1")
+        finally:
+            ui.DIFF_TOTAL_BYTES = real
+    assert real >= 10 * DIFF_CAP, real
+    assert status == 200, (status, got)
+    files: list[dict[str, Any]] = diff_ok(got, "T-1", "commits")
+    assert [f["header"] for f in files] == [
+        "diff --git a/p.txt b/p.txt", "diff --git a/q.txt b/q.txt"
+    ], got
+    assert sum(len(f["patch"].encode("utf-8")) for f in files) <= 2500
+    assert got["missing"] == [], got
+    assert got["note"] == "diff cut: more changes than 2500 bytes; 2 files shown", got
+
+
+def test_api_get_refuses_cross_site_fetch() -> None:
+    """DB-108 F6 (WRITE-GUARD, GET side): GET /api/* answers 403 when
+    Sec-Fetch-Site is present and neither same-origin nor none; the bundle and a
+    request without the header are served as before."""
+    with running(TWO) as (_repo, _dist, base):
+        port: int | None = urlsplit(base).port
+        for path in ("/api/ledger", "/api/diff?id=T-1", "/api/notes"):
+            for site, want in (("cross-site", 403), ("same-site", 403),
+                               ("same-origin", 200), ("none", 200), (None, 200)):
+                u = urlsplit(base)
+                conn: http.client.HTTPConnection = http.client.HTTPConnection(
+                    u.hostname or "", u.port, timeout=5
+                )
+                try:
+                    conn.putrequest("GET", path, skip_host=True)
+                    conn.putheader("Host", f"127.0.0.1:{port}")
+                    if site is not None:
+                        conn.putheader("Sec-Fetch-Site", site)
+                    conn.endheaders()
+                    r: http.client.HTTPResponse = conn.getresponse()
+                    body: bytes = r.read()
+                finally:
+                    conn.close()
+                assert r.status == want, (path, site, r.status)
+                if want == 403:
+                    assert b"entries" not in body and b"notes" not in body, body
+        assert req(base, "/")[0] == 200
+
+
+def test_api_diff_exception_is_json_500() -> None:
+    """DB-108 F2 leftover: an exception inside the route is a JSON 500 naming it,
+    no traceback, the server keeps serving."""
+
+    def boom(repo: Path, query: str) -> tuple[int, dict[str, object]]:
+        raise RuntimeError("bad state")
+
+    real: Callable[..., tuple[int, dict[str, object]]] = ui._diff_payload
+    setattr(ui, "_diff_payload", boom)
+    try:
+        err: io.StringIO = io.StringIO()
+        with running(TWO) as (_repo, _dist, base), contextlib.redirect_stderr(err):
+            status, got = get_diff(base, "/api/diff?id=T-1")
+            assert req(base, "/api/ledger")[0] == 200
+    finally:
+        setattr(ui, "_diff_payload", real)
+    assert status == 500 and got == {"error": "RuntimeError: bad state"}, got
+    assert "Traceback" not in err.getvalue(), err.getvalue()
+
+
+def test_api_diff_runs_no_textconv_or_external_diff() -> None:
+    """DB-108 F2 leftover: a repo's diff.external and textconv driver never run
+    (--no-ext-diff, --no-textconv), for commits and for a branch."""
+    if no_git("test_api_diff_runs_no_textconv_or_external_diff"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, h2 = git_repo(tmp)
+        git(repo, "branch", "t/T-2", "HEAD")
+        git(repo, "reset", "-q", "--hard", "HEAD~1")  # main = commit 1, branch = 2
+        ext: Path = tmp / "ext-ran"
+        tc: Path = tmp / "tc-ran"
+        git(repo, "config", "diff.external", f"f() {{ touch '{ext}'; }}; f")
+        conv: str = f"f() {{ touch '{tc}'; cat \"$1\"; }}; f"
+        git(repo, "config", "diff.tc.textconv", conv)
+        (repo / ".git" / "info").mkdir(exist_ok=True)
+        (repo / ".git" / "info" / "attributes").write_text("*.txt diff=tc\n")
+        led: list[str] = [
+            entry_line("T-1", commits=[h2]), entry_line("T-2", branch="t/T-2"),
+        ]
+        with serving(repo, led) as base:
+            got: list[dict[str, Any]] = []
+            for id_ in ("T-1", "T-2"):
+                status, one = get_diff(base, f"/api/diff?id={id_}")
+                assert status == 200, (id_, one)
+                got.append(one)
+        ran: list[str] = [p.name for p in (ext, tc) if p.exists()]
+    assert ran == [], ran
+    for one in got:
+        files: list[dict[str, Any]] = diff_ok(one, one["id"], None)
+        assert "+bee" in block(files, "b.txt")["patch"].splitlines(), one
 
 
 def test_missing_bundle_exit_1() -> None:

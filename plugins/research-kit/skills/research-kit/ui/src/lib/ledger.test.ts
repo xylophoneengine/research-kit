@@ -91,7 +91,7 @@ test("matches", () => {
   expect(matches(withDesc, "quokka")).toBe(true);
   expect(matches(withDesc, "quokka", true)).toBe(false);
 });
-test("id-only search: id prefix or exact label, terms split on spaces and commas", () => {
+test("id-only search: id or label prefix, terms split on spaces and commas", () => {
   const t12: Entry = { ...base, id: "T-12", type: "task", title: "twelve", status: "open",
     owner: "x", stage: "", extra: { legacy_id: "03b/W1" } };
   const L12: Ledger = { ...L, entries: [t1, t12, d1] };
@@ -431,7 +431,7 @@ test("id-only search: a prefix of an id lists every id that starts with it (T-34
   expect(r("DB-3")).toEqual(["DB-3", "DB-30", "DB-31"]);
   expect(r("db-30")).toEqual(["DB-30"]);
   expect(r("db-3, t-")).toEqual(["DB-3", "DB-30", "DB-31", "T-1", "T-2"]); // each term is a prefix
-  expect(r("03b/w1")).toEqual(["T-2"]);                    // labels stay exact
+  expect(r("03b/w1")).toEqual(["T-2"]);                    // a whole label is also a prefix of itself
   expect(r("03b")).toEqual(["T-2"]);                       // a label prefix is a match (CX2, T-142)
   expect(es.filter((e) => matches(e, "db-3", false)).map((e) => e.id)).toEqual(["DB-3", "DB-30", "DB-31"]); // text mode unchanged
 });
