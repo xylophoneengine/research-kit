@@ -691,11 +691,14 @@ def cmd_upgrade(repo_dir: Path) -> int:
 
 
 def _diff(old: str, new: str, name: str) -> str:
-    return "\n".join(
+    out: str = "\n".join(
         difflib.unified_diff(
             old.splitlines(), new.splitlines(), name, "synced", lineterm="", n=1
         )
     )
+    if not out and old != new:  # splitlines drops line ends: DB-96
+        return f"{name}: whitespace-only change (line endings or final newline)"
+    return out
 
 
 def cmd_sync(
@@ -732,6 +735,14 @@ def cmd_sync(
     writes: dict[Path, str] = {}
     drops: list[tuple[str, str]] = []
     legacy: bool = is_legacy(repo)
+    if not legacy and not re.search(rf"^{re.escape(APPENDIX)}", repo, re.M):
+        print(  # DB-98 (D-202): no adoption of an unstamped file
+            f"error: {repo_dir / 'AGENTS.md'} has no '{APPENDIX}' heading (and no "
+            "paper-playbook stamp), so rk cannot tell the rules it owns from "
+            f"yours. Add a line '{APPENDIX}' by hand above your own project "
+            "rules, then run sync again. Nothing was written."
+        )
+        return 1
     print(f"template stamp: {stamp(template)}  repo stamp: {stamp(repo)}")
 
     if legacy:

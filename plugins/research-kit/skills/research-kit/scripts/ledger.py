@@ -32,7 +32,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 from fractions import Fraction
 from pathlib import Path
@@ -1364,17 +1364,17 @@ def _more(k: int) -> str:
     return f"+{k} more: narrow with --type/--owner/--stage, or --limit 0"
 
 
-def format_list(
+def list_rows(
     state: dict[str, Entry],
-    now: datetime,
     *,
     type_: str | None,
     owner: str | None,
     stage: str | None,
-    limit: int,
     include_closed: bool,
     status: str | None = None,
-) -> str:
+) -> tuple[list[Entry], list[Entry]]:
+    """The selection of `rk list`, before its limit: (the shown-open entries,
+    the entries the list shows, in its order). `list --json` uses it too."""
     rows: list[Entry] = [
         e
         for e in state.values()
@@ -1391,7 +1391,6 @@ def format_list(
         rows if include_closed or status is not None else listed,
         key=lambda e: _list_key(state, e),
     )
-    fc: dict[str, str] = _forecast(state)
     if status in ("planned", "shelved"):  # each stage, then its entries (D-56)
         order: list[str] = (
             [x.id for x in _queue(state)] if status == "planned"  # queue order
@@ -1404,6 +1403,25 @@ def format_list(
             return (pos, 0 if e.type == "stage" else 1)
 
         shown.sort(key=at)  # stable: the list order within one stage
+    return opens, shown
+
+
+def format_list(
+    state: dict[str, Entry],
+    now: datetime,
+    *,
+    type_: str | None,
+    owner: str | None,
+    stage: str | None,
+    limit: int,
+    include_closed: bool,
+    status: str | None = None,
+) -> str:
+    opens, shown = list_rows(
+        state, type_=type_, owner=owner, stage=stage,
+        include_closed=include_closed, status=status,
+    )
+    fc: dict[str, str] = _forecast(state)
     # --status of a not-open status: its own head, counts in list order (DB-41)
     closed_view: bool = status is not None and status not in OPEN_STATUSES
     counts: dict[str, int] = {}
@@ -1895,29 +1913,46 @@ def _refuse(msgs: list[str]) -> LedgerError:
     return LedgerError("\nerror: ".join(dict.fromkeys(msgs)))
 
 
-def _all_or_none(items: list[str], one: Callable[[str], _T]) -> list[_T]:
+def _all_or_none(
+    items: list[str], one: Callable[[str], _T], prior: list[str] | None = None
+) -> list[_T]:
     """DB-92: `one` of every item, all checked before anything is written; each
     refusal is one error line, led by its item when there are several and the
-    text does not name it, and any refuses the whole call."""
+    text does not name it (as a whole id: T-1 is not named by T-10), and any
+    refuses the whole call. `prior`: refusals found earlier (DB-104), listed
+    first."""
     out: list[_T] = []
-    errs: list[str] = []
+    errs: list[str] = list(prior or [])
+    many: bool = len(items) > 1 or bool(errs)
     for x in items:
         try:
             out.append(one(x))
         except LedgerError as err:
             msg: str = str(err)
-            errs.append(msg if len(items) == 1 or x in msg else f"{x}: {msg}")
+            named: bool = bool(
+                re.search(rf"(?<![\w.-]){re.escape(x)}(?![\w-]|\.\w)", msg)
+            )
+            errs.append(msg if not many or named else f"{x}: {msg}")
     if errs:
         raise _refuse(errs)
     return out
 
 
-def _ids(state: dict[str, Entry], refs: list[str]) -> list[str]:
-    """The ids `refs` name, duplicates collapsed (an id and its label too)."""
-    found: list[str] = _all_or_none(
-        list(dict.fromkeys(refs)), lambda r: resolve(state, r)
-    )
-    return list(dict.fromkeys(found))
+def _ids(
+    state: dict[str, Entry], refs: list[str]
+) -> tuple[list[str], list[str]]:
+    """The ids `refs` name, duplicates collapsed (an id and its label too), and
+    one refusal line per ref that names none (DB-104: the caller checks the
+    known ids too, then raises both sets together)."""
+    uniq: list[str] = list(dict.fromkeys(refs))
+    found: list[str] = []
+    bad: list[str] = []
+    for r in uniq:
+        try:
+            found.append(resolve(state, r))
+        except LedgerError as err:
+            bad.append(str(err) if len(uniq) == 1 or r in str(err) else f"{r}: {err}")
+    return list(dict.fromkeys(found)), bad
 
 
 ONE_ID: dict[str, str] = {
@@ -2002,7 +2037,7 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
     said: list[str] = []  # the claim of a reopened stage
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
-        ids[:] = _ids(state, a.ids)
+        ids[:], bad = _ids(state, a.ids)
         _one_id(ids, [
             g for g, v in (("--desc", desc), ("--commit", getattr(a, "commit", [])))
             if v and cmd == "close"
@@ -2011,7 +2046,7 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
             _links(state, a.link)
         reopened: list[Entry] = []  # stages this call reopens
         evs: list[dict[str, object]] = _all_or_none(
-            ids, lambda i: one(state, state[i], reopened)
+            ids, lambda i: one(state, state[i], reopened), bad
         )
         if reopened:  # R2: the session claims it (several: the last one named)
             evs += _claim_event(who, state, reopened[-1].id, said)
@@ -2057,7 +2092,10 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
                     f"stage-open {e.id}",
                 }.get(e.status, "")
             raise LedgerError(f"cannot {cmd} {e.id}: it is {e.status}{how}")
-        if cmd == "reopen":
+        stage_e: Entry | None = state.get(e.stage) if e.stage else None
+        if cmd == "reopen" and not (  # DB-103 m4: its closed stage reopens here too
+            stage_e is not None and stage_e.id in ids and stage_e.status == "done"
+        ):
             _check_stage_open(
                 state, e.stage, e.type, "open",
                 f"re-stage it first: set {e.id} --stage S-<x>",
@@ -2129,14 +2167,15 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
         sid: str = resolve(state, a.stage, stage=True) if a.stage else ""
-        named: list[str] = list(dict.fromkeys(resolve(state, i) for i in a.ids))
-        if not staging and not named:
+        named: list[str]
+        named, bad = _ids(state, a.ids)  # DB-102: every bad id is listed
+        if not staging and not named and not bad:
             named = [
                 e.id
                 for e in sorted(state.values(), key=lambda x: x.lines[0])
                 if e.status == "staged" and (not sid or e.stage == sid)
             ]
-        for i in named:
+        def check(i: str) -> str:
             e: Entry = state[i]
             if staging and e.type == "stage":
                 raise LedgerError(f"{i} is a stage: a stage closes with stage-close")
@@ -2169,6 +2208,9 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
                     state, e.stage, e.type, "staged", "pick an open stage"
                 )
             _need_desc(a.cmd, e, desc)
+            return i
+
+        _all_or_none(named, check, bad)
         if (a.branch or a.commit) and len(named) != 1:
             raise LedgerError(
                 "--branch and --commit name the work of one entry: give one ID"
@@ -2297,7 +2339,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
     ids: list[str] = []
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
-        ids[:] = _ids(state, a.ids)
+        ids[:], bad = _ids(state, a.ids)
         _one_id(ids, [  # DB-92 Q2: --note, --ref, --link, --owner, --stage are shared
             g for g, v in (
                 ("--label", a.label), ("--title", a.title),
@@ -2309,7 +2351,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
             _links(state, a.link)
             if a.stage is not None:
                 resolve(state, a.stage, stage=True)
-        return [ev for evs in _all_or_none(ids, lambda i: one(state, state[i]))
+        return [ev for evs in _all_or_none(ids, lambda i: one(state, state[i]), bad)
                 for ev in evs]
 
     def one(state: dict[str, Entry], e: Entry) -> list[dict[str, object]]:
@@ -2753,11 +2795,31 @@ def _nonneg(value: int, flag: str) -> int:
     return value
 
 
+def entry_json(state: dict[str, Entry], e: Entry) -> dict[str, object]:
+    """JSON-OUT: every field of the entry plus `shown`, the status to display;
+    the object `rk ui` serves in /api/ledger `entries[]` (a new `Entry` field
+    shows up in both by itself)."""
+    return {**asdict(e), "shown": shown_status(state, e)}
+
+
+def _print_json(entries: list[dict[str, object]]) -> None:
+    """`--json`: one line, one ASCII object `{"entries": [...]}`, nothing else."""
+    print(json.dumps({"entries": entries}))
+
+
 def _cmd_list(a: argparse.Namespace) -> int:
     repo: Path = _repo(a)
     state: dict[str, Entry] = load(repo)
     typ: str | None = check_type(a.type, known_types(repo)) if a.type else None
     stage: str | None = resolve(state, a.stage, stage=True) if a.stage else None
+    if a.json:  # the text list's selection; cut only by an explicit --limit
+        _, shown = list_rows(
+            state, type_=typ, owner=a.owner, stage=stage,
+            include_closed=a.all, status=a.status,
+        )
+        cut: int = _nonneg(a.limit, "--limit") if a.limit is not None else 0
+        _print_json([entry_json(state, e) for e in (shown[:cut] if cut else shown)])
+        return 0
     print(
         format_list(
             state,
@@ -2765,7 +2827,7 @@ def _cmd_list(a: argparse.Namespace) -> int:
             type_=typ,
             owner=a.owner,
             stage=stage,
-            limit=_nonneg(a.limit, "--limit"),
+            limit=_nonneg(LIST_LIMIT if a.limit is None else a.limit, "--limit"),
             include_closed=a.all,
             status=a.status,
         )
@@ -2795,6 +2857,9 @@ def _cmd_show(a: argparse.Namespace) -> int:
     events: list[tuple[int, dict[str, object]]] = read_events(repo)
     state: dict[str, Entry] = fold(events)
     entries: list[Entry] = [_entry(state, ref) for ref in a.id]  # all or none
+    if a.json:  # JSON-OUT: argument order, no history (the events are the ledger)
+        _print_json([entry_json(state, e) for e in entries])
+        return 0
     for i, e in enumerate(entries):
         if i:
             print()
@@ -4419,10 +4484,12 @@ def _parser() -> argparse.ArgumentParser:
     pl.add_argument("--owner", default=None)
     pl.add_argument("--stage", default=None)
     pl.add_argument("--status", choices=STATUSES, default=None)
-    pl.add_argument("--limit", type=int, default=LIST_LIMIT)
+    pl.add_argument("--limit", type=int, default=None)  # text: LIST_LIMIT; --json: all
     pl.add_argument("--all", action="store_true")
+    pl.add_argument("--json", action="store_true", help="entries as one JSON line")
     ph: argparse.ArgumentParser = sub.add_parser("show", parents=[common])
     ph.add_argument("id", nargs="+")
+    ph.add_argument("--json", action="store_true", help="entries as one JSON line")
     pq: argparse.ArgumentParser = sub.add_parser("search", parents=[common])
     pq.add_argument("text", nargs="?", default=None)
     pq.add_argument("--source", default=None, help="exact source of an imported entry")

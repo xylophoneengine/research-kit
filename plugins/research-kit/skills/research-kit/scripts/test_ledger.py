@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import errno
 import importlib.util
 import io
@@ -6531,6 +6532,186 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
         assert code == 0 and out == (
             "reopened S-1: x\nreopened S-3: x\nreopened S-2: x\n"
         ), out
+
+
+def json_out(repo: Path, *argv: str) -> dict[str, Any]:
+    """stdout of a `--json` call: one line, one JSON object, ASCII only."""
+    code, out = lrun_raw(repo, *argv, "--json")
+    assert code == 0, out
+    assert out.endswith("\n") and out.count("\n") == 1 and out.isascii(), out
+    obj: dict[str, Any] = json.loads(out)
+    assert isinstance(obj, dict) and list(obj) == ["entries"], out
+    return obj
+
+
+# DB-91 / R13 / JSON-OUT: `show` and `list` with --json
+def test_show_list_json() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = work_repo(Path(d))  # S-1, T-1 running, DB-1 open
+        title: str = "déjà \"vu\""
+        assert lrun(repo, "add", "debt", title, "--desc", "x\ny")[0] == 0
+        assert lrun(repo, "add", "stage", "paper-y")[0] == 0  # S-2 planned
+        assert lrun(
+            repo, "add", "task", "in planned", "--stage", "S-2", "--note", "n"
+        )[0] == 0
+        assert lrun(repo, "close", "DB-1", "--note", "n", "--desc", "done")[0] == 0
+        for i in range(32):  # more than the default list limit
+            assert lrun(repo, "add", "debt", f"bulk {i}", "--desc", "b")[0] == 0
+        state: dict[str, Entry] = L.load(repo)
+        keys: set[str] = {f.name for f in dataclasses.fields(L.Entry)} | {"shown"}
+        # show: argument order, every field, no history, shown = the shown status
+        obj: dict[str, Any] = json_out(repo, "show", "DB-2", "T-1", "T-2")
+        assert [e["id"] for e in obj["entries"]] == ["DB-2", "T-1", "T-2"]
+        assert all(set(e) == keys for e in obj["entries"]), obj
+        assert obj["entries"][0]["title"] == title
+        assert obj["entries"][0]["desc"] == "x\ny"
+        assert [e["shown"] for e in obj["entries"]] == ["open", "running", "planned"]
+        assert obj["entries"][0] == {
+            **dataclasses.asdict(state["DB-2"]), "shown": "open"
+        }
+        # an unknown id: no JSON, `error:` on stdout, exit 1 (as without --json)
+        code, out = lrun_raw(repo, "show", "T-1", "X-9", "--json")
+        assert code == 1 and out == "error: no such entry X-9\n", out
+        # list: the same ids as the text list without a limit, for every option set
+        for opts in ((), ("--all",), ("--status", "done"), ("--stage", "S-1"),
+                     ("--type", "debt"), ("--owner", "lead"),
+                     ("--status", "planned"), ("--type", "debt", "--all")):
+            code, text = lrun_raw(repo, "list", *opts, "--limit", "0")
+            want: list[str] = [
+                ln.split()[0] for ln in text.splitlines()[1:]
+                if ln.split() and ln.split()[0] in state
+            ]
+            got: list[dict[str, Any]] = json_out(repo, "list", *opts)["entries"]
+            assert [e["id"] for e in got] == want, (opts, want, got)
+            assert all(set(e) == keys for e in got)
+        assert len(json_out(repo, "list")["entries"]) > L.LIST_LIMIT
+        # an explicit --limit cuts, as for the text list
+        got = json_out(repo, "list", "--limit", "3")["entries"]
+        assert len(got) == 3, got
+        # no entry: an empty list, still valid JSON
+        with tempfile.TemporaryDirectory() as d2:
+            assert json_out(new_repo(Path(d2)), "list")["entries"] == []
+
+
+# DB-104: an unknown id does not hide the refusals of the known ones
+def test_multi_id_unknown_and_refused_together() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = work_repo(Path(d))  # S-1, T-1 running, DB-1 open
+        assert lrun(repo, "add", "debt", "d2", "--desc", "two")[0] == 0  # DB-2
+        assert lrun(repo, "close", "DB-2", "--note", "n")[0] == 0
+        out: str = raw_refused(repo, "close", "DB-2", "X-9", "--note", "n")
+        assert out == (
+            "error: no such entry X-9\nerror: cannot close DB-2: it is done\n"
+        ), out
+        out = raw_refused(repo, "close", "X-9", "DB-2", "--note", "n")  # any order
+        assert "cannot close DB-2: it is done" in out and "X-9" in out, out
+        assert lrun(repo, "set", "DB-1", "--desc", "one")[0] == 0
+        out = raw_refused(repo, "drop", "T-99", "DB-2", "DB-1", "--note", "n")
+        assert out == (
+            "error: no such entry T-99\nerror: cannot drop DB-2: it is done\n"
+        ), out
+        # set: the same, for a refusal of one entry (a dropped stage takes no entry)
+        assert lrun(repo, "add", "stage", "paper-y")[0] == 0  # S-2, planned
+        assert lrun(repo, "set", "S-2", "--status", "dropped", "--note", "x")[0] == 0
+        out = raw_refused(repo, "set", "DB-1", "X-9", "--stage", "S-2")
+        assert out == (
+            "error: no such entry X-9\n"
+            "error: DB-1: S-2 is dropped and takes no entry: pick an open stage\n"
+        ), out
+        # one unknown id alone: as before, no prefix
+        assert raw_refused(repo, "close", "X-9", "--note", "n") == (
+            "error: no such entry X-9\n"
+        )
+
+
+# DB-102: staged and land list every bad id, as close and set do
+def test_staged_land_list_every_bad_id() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = work_repo(Path(d))  # S-1, T-1 running, DB-1 open
+        assert lrun(repo, "add", "debt", "d2", "--desc", "two")[0] == 0  # DB-2
+        assert lrun(repo, "close", "DB-2", "--note", "n")[0] == 0
+        assert lrun(
+            repo, "add", "decision", "dd", "--owner", "user", "--desc", "d"
+        )[0] == 0
+        for i in ("T-1", "DB-1"):
+            assert lrun(repo, "set", i, "--desc", "own " + i)[0] == 0
+        out: str = raw_refused(
+            repo, "staged", "T-1", "X-9", "DB-2", "D-1", "T-99", "--note", "n"
+        )
+        assert out == (
+            "error: no such entry X-9\nerror: no such entry T-99\n"
+            "error: cannot stage DB-2: it is done\n"
+            "error: D-1 is a decision: decisions are in force when logged\n"
+        ), out
+        out = raw_refused(repo, "land", "T-1", "DB-1", "X-9", "--note", "n")
+        assert out == (
+            "error: no such entry X-9\n"
+            "error: cannot land T-1: it is running, not staged\n"
+            "error: cannot land DB-1: it is open, not staged\n"
+        ), out
+        # one bad id alone: one line as before; good ids still go in one write
+        assert raw_refused(repo, "staged", "X-9", "--note", "n") == (
+            "error: no such entry X-9\n"
+        )
+        code, out = lrun_raw(repo, "staged", "T-1", "DB-1", "--note", "n")
+        assert code == 0 and out == (
+            "staged T-1: n (stage S-1)\nstaged DB-1: n (stage S-1)\n"
+        ), out
+
+
+# DB-103 m5: the "<ID>: " prefix is decided by the whole id, not a substring
+def test_all_or_none_prefix_whole_id() -> None:
+    def one(x: str) -> str:
+        raise L.LedgerError("cannot do T-10: no")  # names only T-10
+
+    try:
+        L._all_or_none(["T-1", "T-10"], one)
+    except L.LedgerError as err:
+        assert str(err) == "T-1: cannot do T-10: no\nerror: cannot do T-10: no", err
+    else:
+        raise AssertionError("no refusal")
+
+
+# DB-103 m3: a multi-id close warns about each unmerged branch, a refused call not
+def test_multi_id_close_branch_warnings() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = traced_repo(Path(d))  # T-1 (open), branch t/T-1: 2 commits
+        for t in ("u", "v"):  # T-2, T-3
+            assert lrun(repo, "add", "task", t, "--note", "n")[0] == 0
+        for i in ("T-2", "T-3"):
+            git(repo, "branch", f"t/{i}", "t/T-1")
+            assert lrun(repo, "set", i, "--desc", "own " + i)[0] == 0
+        # refused (X-9): nothing written, no warning
+        code, out, err = raw_err(repo, "close", "T-2", "T-3", "X-9", "--note", "n")
+        assert code == 1 and err == "", (out, err)
+        code, out, err = raw_err(repo, "close", "T-2", "T-3", "--note", "n")
+        assert code == 0, (out, err)
+        assert out == "closed T-2: n (stage S-1)\nclosed T-3: n (stage S-1)\n", out
+        warns: list[str] = [x for x in err.splitlines() if x.startswith("warning: ")]
+        assert [w.split()[2] for w in warns] == ["t/T-2", "t/T-3"], err
+
+
+# DB-103 m4: a task and its closed stage, reopened in one call
+def test_reopen_stage_and_its_task_together() -> None:
+    for order in (("S-1", "T-1"), ("T-1", "S-1")):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = new_repo(Path(d))
+            assert lrun(
+                repo, "add", "stage", "01-software-old", "--imported",
+                "--status", "done", "--source", "old.md:1",
+            )[0] == 0  # S-1
+            (repo / "pm/stages/01-software-old").mkdir(parents=True)
+            assert lrun(
+                repo, "add", "task", "old", "--imported", "--status", "done",
+                "--stage", "S-1", "--source", "old.md:2",
+            )[0] == 0  # T-1
+            # the task alone is refused, with its hint
+            out: str = raw_refused(repo, "reopen", "T-1", "--note", "again")
+            assert "re-stage it first: set T-1 --stage S-<x>" in out, out
+            code, out = lrun_raw(repo, "reopen", *order, "--note", "again")
+            assert code == 0, out
+            st: Any = L.load(repo)
+            assert (st["S-1"].status, st["T-1"].status) == ("open", "open"), out
 
 
 # DB-92 (S-6 W1): set takes several ids; shared options only

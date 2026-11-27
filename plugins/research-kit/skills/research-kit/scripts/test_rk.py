@@ -754,6 +754,37 @@ def test_global_rules() -> None:
         assert rk.CB_START not in text
 
 
+def test_diff_whitespace_only_change() -> None:
+    """DB-96: a change that splitlines hides (final newline, CRLF) is not blank."""
+    note: str = "whitespace-only change"
+    assert rk._diff("a\nb\n", "a\nb", "f").count(note) == 1
+    assert rk._diff("a\r\nb\r\n", "a\nb\n", "f").count(note) == 1
+    assert note not in rk._diff("a\nb\n", "a\nc\n", "f")  # a real diff stays as is
+    with tempfile.TemporaryDirectory() as d:  # the global-rules dry run shows it
+        setup(Path(d))
+        f: Path = Path(d) / "home" / "CLAUDE.md"
+        assert run(rk.cmd_global_rules, f, True)[0] == 0
+        f.write_text(f.read_text().rstrip("\n"))  # no final newline on disk
+        code, out = run(rk.cmd_global_rules, f, False)
+        assert code == 0 and note in out and "dry run" in out, out
+
+
+def test_sync_unstamped_agents_without_appendix() -> None:
+    """DB-98: an AGENTS.md with no stamp and no appendix heading is an error that
+    names the file, the heading and the way out; nothing is written."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = setup(Path(d))
+        assert run(rk.cmd_init, repo, ["software"], "full", "user")[0] == 0
+        (repo / "AGENTS.md").write_text("# my old rules\nrule X\n")
+        before: dict[str, bytes | None] = snapshot(Path(d))
+        for write in (False, True):
+            code, out = run(rk.cmd_sync, repo, write, False)
+            assert code == 1 and out.startswith("error: "), out
+            assert str(repo / "AGENTS.md") in out and rk.APPENDIX in out, out
+            assert "by hand" in out, out
+            assert snapshot(Path(d)) == before
+
+
 def test_ledger_end_to_end() -> None:
     """Spec 9: open, spawn, close, decide, supersede; no git call; one file dirty."""
     real_git: str | None = shutil.which("git")
