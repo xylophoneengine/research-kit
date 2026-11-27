@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Read-only local browser for pm/ledger.jsonl (rk.py ui).
 
-Serves GET /api/ledger (the whole ledger, read fresh per request) and the built
-frontend bundle in ../ui/dist on 127.0.0.1. Never writes the ledger or STATUS.md.
+Serves GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
+(read-only git for a recorded entry), and the built frontend bundle in ../ui/dist
+on 127.0.0.1. Never writes the ledger or STATUS.md.
 
 Usage:
   python3 -I rk.py ui [--repo DIR] [--port N] [--no-open]
@@ -22,6 +23,7 @@ import json
 import errno
 import mimetypes
 import os
+import re
 import select
 import signal
 import socket
@@ -35,7 +37,7 @@ from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import FrameType, ModuleType
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote
 
 DIST: Path = Path(__file__).resolve().parent.parent / "ui" / "dist"
 # One <port>.json per running viewer, for --status and --statusline.
@@ -51,6 +53,10 @@ MAX_REPO_CHARS: int = 4096  # longest repo path --status will print
 STATE_BYTES: int = 1 << 16  # a state file is a few hundred bytes; read at most this
 DEFAULT_PORT: int = 8765  # first port tried when no --port is given
 PORT_TRIES: int = 10  # ports tried from DEFAULT_PORT upward without --port
+DIFF_BLOCK_BYTES: int = 100_000
+DIFF_OPTIONS: tuple[str, ...] = (
+    "--no-color", "--no-textconv", "--no-ext-diff", "--relative", "-M",
+)
 # A write to a socket whose peer is gone. macOS is said to report EPROTOTYPE or
 # EINVAL for it instead of EPIPE / ECONNRESET (not reproduced here; covered by
 # a unit test); ConnectionError covers the usual two.
@@ -129,6 +135,98 @@ def payload(repo: Path) -> dict[str, object]:
     }
 
 
+def _diff_paths(files: list[dict[str, object]]) -> list[str]:
+    """Git pathspecs for the recorded paths, including both sides of a rename."""
+    paths: dict[str, None] = {}
+    for file in files:
+        keys: tuple[str, ...] = ("path", "old") if file["status"] == "R" else ("path",)
+        for key in keys:
+            path: object = file[key]
+            if isinstance(path, str) and path:
+                paths[f":(literal){path}"] = None
+    return list(paths)
+
+
+def _diff_blocks(raw: bytes, commit: str) -> list[dict[str, object]]:
+    blocks: list[dict[str, object]] = []
+    starts: list[int] = [
+        m.start() for m in re.finditer(rb"^diff --git ", raw, re.MULTILINE)
+    ]
+    for start, end in zip(starts, starts[1:] + [len(raw)]):
+        patch: str = raw[start:min(end, start + DIFF_BLOCK_BYTES)].decode(
+            "utf-8", errors="replace"
+        )
+        blocks.append({
+            "commit": commit,
+            "header": patch.partition("\n")[0],
+            "patch": patch,
+            "truncated": end - start > DIFF_BLOCK_BYTES,
+        })
+    return blocks
+
+
+def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
+    ids: list[str] = parse_qs(query, keep_blank_values=True).get("id", [])
+    if len(ids) != 1 or not re.fullmatch(r"[A-Z]+-[0-9]+", ids[0]):
+        return 400, {"error": "expected one entry id"}
+    entry_id: str = ids[0]
+    entry: ledger.Entry | None = ledger.load(repo).get(entry_id)
+    if entry is None:
+        return 404, {"error": f"no such entry {entry_id}"}
+
+    files: list[dict[str, object]] = []
+    missing: list[str] = []
+    note: str = ledger._git_skip(repo)
+    data: dict[str, object] = {
+        "id": entry_id, "source": "none", "files": files, "missing": missing,
+        "note": note,
+    }
+    if note:
+        return 200, data
+
+    if entry.commits:
+        data["source"] = "commits"
+        for commit in entry.commits:
+            if not ledger.HASH_RE.fullmatch(commit):
+                missing.append(commit)
+                continue
+            selected: list[dict[str, object]] = [
+                f for f in entry.files if f["commit"] == commit
+            ] or entry.files
+            paths: list[str] = _diff_paths(selected)
+            if selected and not paths:
+                continue  # an empty recorded path must not select the whole commit
+            args: list[str] = [
+                "show", "--format=", "--patch", "--diff-merges=first-parent",
+                *DIFF_OPTIONS, commit, "--", *paths,
+            ]
+            result = ledger._git(repo, args)
+            if result is None or result.returncode != 0:
+                missing.append(commit)
+            else:
+                files.extend(_diff_blocks(result.stdout, commit))
+    elif entry.branch:
+        branch: str = entry.branch
+        ref: str = f"refs/heads/{branch}"
+        exists = (
+            ledger._git(repo, ["rev-parse", "--verify", "--quiet", ref])
+            if ledger.GITNAME_RE.fullmatch(branch) else None
+        )
+        if exists is None or exists.returncode != 0:
+            data["note"] = f"branch {branch} not found"
+            return 200, data
+        base: str = str(ledger.read_config(repo).get("base", "main"))
+        data["source"] = "branch"
+        paths = _diff_paths(entry.files)
+        if paths or not entry.files:
+            result = ledger._git(
+                repo, ["diff", *DIFF_OPTIONS, f"{base}...{ref}", "--", *paths]
+            )
+            if result is not None and result.returncode == 0:
+                files.extend(_diff_blocks(result.stdout, ""))
+    return 200, data
+
+
 def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
     root: Path = dist.resolve()
 
@@ -172,17 +270,20 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             if not self._host_ok():
                 return
-            path: str = self.path.split("?", 1)[0].split("#", 1)[0]
-            if path == "/api/ledger":
+            path, _, query = self.path.split("#", 1)[0].partition("?")
+            if path in ("/api/ledger", "/api/diff"):
                 try:
-                    data: dict[str, object] = payload(repo)
+                    if path == "/api/diff":
+                        code, data = _diff_payload(repo, query)
+                    else:
+                        code, data = 200, payload(repo)
                 except ledger.LedgerError as e:
                     self._json(500, {"error": str(e)})
                     return
                 except Exception as e:  # e.g. a non-UTF-8 pm/kinds file
                     self._json(500, {"error": f"{type(e).__name__}: {e}"})
                     return
-                self._json(200, data)
+                self._json(code, data)
                 return
             rel: str = unquote(path).lstrip("/") or "index.html"
             try:

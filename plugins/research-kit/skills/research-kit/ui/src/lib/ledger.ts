@@ -11,9 +11,10 @@ export type Entry = {
   created: string; updated: string; started: string;
   extra: Record<string, string | boolean>; lines: number[];
   shown?: string; // the kit's status to display (an open entry of a planned stage: planned); see shownStatus
+  claim?: string; // full session id, empty when unclaimed
 };
 export type Ev = {
-  line: number; ts: string; who: string; ev: "add" | "set";
+  line: number; ts: string; who: string; ev: "add" | "set" | "claim";
   id: string; f: Record<string, unknown>;
   kit?: string; sid?: string; rules?: Record<string, string>;
 };
@@ -137,6 +138,11 @@ export function shownStatus(e: Entry): string {
   return e.shown ?? e.status;
 }
 
+export function shownLabel(e: Entry): string {
+  const status = shownStatus(e);
+  return e.claim ? `${status} ${e.claim.slice(0, 8)}` : status;
+}
+
 // [status, entries shown with it] for each status in STATUSES that has entries
 export function statusCounts(es: Entry[]): [string, number][] {
   return STATUSES.map((s): [string, number] => [s, es.filter((e) => shownStatus(e) === s).length]).filter(
@@ -187,8 +193,8 @@ const TABS: readonly string[] = ["list", "board", "stages", "timeline"];
 const ID_ONLY = /^[A-Z]{1,3}-[1-9][0-9]*$/;
 const ID_TOKEN = /\b[A-Z]{1,3}-[1-9][0-9]*\b/g;
 
-export async function fetchLedger(): Promise<Ledger> {
-  const res = await fetch("/api/ledger", { cache: "no-store" });
+async function fetchJson<T>(path: string): Promise<T> {
+  const res = await fetch(path, { cache: "no-store" });
   const text = await res.text();
   if (!res.ok) {
     let msg = text;
@@ -200,7 +206,31 @@ export async function fetchLedger(): Promise<Ledger> {
     }
     throw new Error(msg || `HTTP ${res.status}`);
   }
-  return JSON.parse(text) as Ledger;
+  return JSON.parse(text) as T;
+}
+
+export function fetchLedger(): Promise<Ledger> {
+  return fetchJson<Ledger>("/api/ledger");
+}
+
+export type DiffResponse = {
+  id: string;
+  source: "commits" | "branch" | "none";
+  files: { commit: string; header: string; patch: string; truncated: boolean }[];
+  missing: string[];
+  note: string;
+};
+
+export function fetchDiff(id: string): Promise<DiffResponse> {
+  return fetchJson<DiffResponse>("/api/diff?id=" + encodeURIComponent(id));
+}
+
+export function diffLineClass(line: string): "add" | "del" | "hunk" | "meta" | "context" {
+  if (/^(diff --git |index |--- |\+\+\+ )/.test(line)) return "meta";
+  if (line.startsWith("@@")) return "hunk";
+  if (line.startsWith("+")) return "add";
+  if (line.startsWith("-")) return "del";
+  return "context";
 }
 
 function dec(v: string): string {
@@ -377,11 +407,11 @@ export function earlierTitles(events: Ev[], id: string): { title: string; until:
 
 // the one text for what id mode matches (id button, exact button, palette hint)
 export const idHint = (exact: boolean): string =>
-  `ids match ${exact ? "whole" : "by prefix"}, labels match whole`;
+  `ids and labels match ${exact ? "whole" : "by prefix"}`;
 
 // the search box placeholder; `exact` belongs to id mode
 export const searchPlaceholder = (idOnly: boolean, exact: boolean): string =>
-  !idOnly ? "search id, title, note..." : exact ? "whole ids and labels" : "id prefixes, whole labels";
+  !idOnly ? "search id, title, desc, note..." : exact ? "whole ids and labels" : "id or label prefixes";
 
 // the detail pane's `stored:` line: "" unless the stored and the shown status differ;
 // the stage is named only when its status is the shown one (it explains the difference)
@@ -394,17 +424,17 @@ export function storedLine(e: Entry, stage: Entry | undefined): string {
 }
 
 // idOnly: the query is a list of ids / labels (split on spaces and commas);
-// an entry matches when its id starts with one of them (equals one, with `exact`)
-// or its label equals one exactly
+// an entry matches when its id or label starts with a term (equals it with `exact`).
 export function matches(e: Entry, q: string, idOnly = false, exact = false): boolean {
   const n = q.trim().toLowerCase();
   if (!n) return true;
   if (idOnly) {
     const terms = n.split(/[\s,]+/).filter(Boolean);
     const id = e.id.toLowerCase();
-    return terms.some((t) => (exact ? id === t : id.startsWith(t))) || terms.includes(labelOf(e).toLowerCase());
+    const label = labelOf(e).toLowerCase();
+    return terms.some((t) => exact ? id === t || label === t : id.startsWith(t) || label.startsWith(t));
   }
-  const hay = [e.id, e.title, e.note, e.extra.legacy_id, e.extra.source];
+  const hay = [e.id, e.title, e.desc, e.note, e.extra.legacy_id, e.extra.source];
   return hay.some((h) => typeof h === "string" && h.toLowerCase().includes(n));
 }
 

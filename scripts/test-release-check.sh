@@ -344,6 +344,144 @@ git branch -q quuxington-notes clean
 expect nz 'push refused' 'hook refuses a branch name with a term' git push -q origin quuxington-notes
 expect nz 'push refused' 'hook refuses a remote ref name with a term' \
   git push -q origin clean:refs/heads/zorblax-x
+# a refusal prints the anon call as the hook ran it, so a refusal caused by a
+# ref name or a tag text repeats by hand: allowlist ref, both names, range
+branch quuxington-r16
+commit notes.txt 'plain, term only in the branch name' 'notes: r16 branch'
+L="$(git rev-parse HEAD)"
+expect nz "rerun: scripts/anon_check\.sh --allow-from $L --name refs/heads/quuxington-r16 --name refs/heads/quuxington-r16 .*$L" \
+  'hook: the rerun line of a refused ref name holds the whole anon call' git push -q origin quuxington-r16
+git tag -a r16tag -m 'release for quuxington' origin/main
+L="$(git rev-parse r16tag)"
+expect nz "rerun: scripts/anon_check\.sh --allow-from $L --name refs/tags/r16tag --name refs/tags/r16tag --tag refs/tags/r16tag " \
+  'hook: the rerun line of a refused tag text holds the whole anon call' git push -q origin r16tag
+git tag -d r16tag >/dev/null
+
+# per ref: main and tags get the release gate, every other ref the anon check
+# alone, a deletion no check; one failing ref refuses the whole push
+# push_chk <ERE the output must not match, or -> [<ERE it must match>...] -- <git push args>
+push_chk() {
+  local forbid="$1" o rc=0 p
+  local -a req=()
+  shift
+  while [ "$1" != -- ]; do
+    req+=("$1")
+    shift
+  done
+  shift
+  o="$(git push -q "$@" 2>&1)" || rc=$?
+  printf '%s\n' "$o"
+  [ "$rc" -eq 0 ] || return "$rc"
+  for p in ${req[@]+"${req[@]}"}; do
+    printf '%s\n' "$o" | grep -qE -- "$p" || { echo "missing: $p"; return 1; }
+  done
+  [ "$forbid" = - ] || ! printf '%s\n' "$o" | grep -qE -- "$forbid"
+}
+rmain() { git --git-dir="$T/remote.git" rev-parse refs/heads/main; }
+# main_is <sha>: the bare remote's main is <sha>; a pushed main would move it
+# (the local origin/main moves with it, so it is no reference)
+main_is() { [ "$(rmain)" = "$1" ]; }
+branch relonly # fails only the version rule: plugin changed, version as on main
+commit plugins/research-kit/README.md 'readme' 'plugin: readme, no bump'
+expect nz 'release_check: FAIL plugins/' 'hook: version rule refuses a push to main' \
+  git push -q origin relonly:main
+git tag relv relonly
+expect nz 'release_check: FAIL plugins/' 'hook: version rule refuses a tag' git push -q origin relv
+git tag -d relv >/dev/null
+expect 0 - 'hook: other branch skips the release gate, gets the anon check' \
+  push_chk 'release_check:' 'refs/heads/relonly -> refs/heads/relonly: anon_check ' -- origin relonly
+branch termref
+commit notes.txt 'quuxington' 'notes: term on an other ref'
+expect nz 'HIT denylist' 'hook: other branch with a term is refused' git push -q origin termref
+branch delme
+commit notes.txt 'delete me' 'notes: to delete'
+expect 0 - 'hook: other branch, clean, is pushed' git push -q origin delme
+expect 0 - 'hook: deletion runs no check' \
+  push_chk 'pre-push:|anon_check|release_check' -- origin :delme
+branch gbase
+commit notes.txt 'gbase' 'notes: gbase'
+expect 0 - 'hook: base branch is pushed' git push -q origin gbase
+git checkout -q -b gnew # new on the remote, cut from the pushed gbase
+commit notes.txt 'gnew' 'notes: gnew'
+expect 0 'anon_check: 1 commits' 'hook: new branch checks only its own commit' git push -q origin gnew
+# several refs in one push; the earlier ref passes, the later one fails
+branch cleanmain
+commit notes.txt 'clean main update' 'notes: main update'
+branch okother
+commit notes.txt 'clean other' 'notes: other branch'
+branch relonly2 # an other ref that would fail the version rule
+commit plugins/research-kit/README.md 'readme two' 'plugin: readme two, no bump'
+m0="$(rmain)" # the remote's main before the refused pushes
+expect nz 'HIT denylist' 'hook: a failing other ref refuses the whole push' \
+  git push -q origin cleanmain:main termref
+expect 0 - 'hook: the refused push left main alone' main_is "$m0"
+expect nz 'release_check: FAIL plugins/' 'hook: a failing main refuses the whole push' \
+  git push -q origin okother relonly:main
+expect 0 - 'hook: the second refused push left main alone' main_is "$m0"
+expect 1 - 'hook: the refused push left the clean ref out' \
+  git --git-dir="$T/remote.git" rev-parse -q --verify refs/heads/okother
+expect 0 - 'hook: main update and other ref in one push, each its own check' \
+  push_chk - '-> refs/heads/main: release_check ' '-> refs/heads/relonly2: anon_check ' \
+  -- origin cleanmain:main relonly2
+expect 1 - 'hook: main_is can fail once main moved' main_is "$m0"
+# a new branch is scanned for every commit not yet on the remote
+branch ancterm # a term in an unpushed ancestor; the tip commit is clean
+commit notes.txt 'quuxington' 'notes: term in an ancestor'
+commit notes.txt 'plain again' 'notes: clean tip'
+expect nz 'HIT denylist' 'hook: a term in an unpushed ancestor of a new branch is refused' \
+  git push -q origin ancterm
+# a stale tracking ref: the term commit once reached the remote unchecked
+# (--no-verify), its branch is gone there, the local origin/leak is kept
+branch leak
+commit notes.txt 'quuxington' 'notes: term pushed unchecked'
+expect 0 - 'hook: --no-verify pushes the term commit' git push -q --no-verify origin leak
+git --git-dir="$T/remote.git" update-ref -d refs/heads/leak
+git branch -q stale leak
+expect nz 'HIT denylist' 'hook: a stale tracking ref does not hide a commit from a new branch' \
+  git push -q origin stale
+# an empty second remote lists nothing to exclude: every commit is scanned
+git init -q --bare "$T/remote2.git"
+git remote add second "$T/remote2.git"
+branch newrem
+commit notes.txt 'plain, second remote' 'notes: second remote'
+n="$(git rev-list --count HEAD)"
+expect 0 "anon_check: $n commits" 'hook: new branch on an empty remote is scanned in full' \
+  git push -q second newrem
+# the remote holds a tip the local repo lacks (pushed from a second clone)
+git clone -q -b main "$T/remote.git" "$T/clone2"
+git -C "$T/clone2" commit -q --allow-empty -m 'theirs'
+git -C "$T/clone2" push -q origin HEAD:refs/heads/theirs
+branch unknowntip
+commit notes.txt 'plain, unknown tip on the remote' 'notes: unknown tip'
+expect 0 'anon_check: 1 commits' 'hook: a remote tip the local repo lacks does not refuse a new branch' \
+  git push -q origin unknowntip
+# a stale origin/main must not hide a commit from a tag or from a new main:
+# a term commit reached the remote's main unchecked (--no-verify), the remote's
+# main was then moved back, the local origin/main kept
+m1="$(rmain)"
+branch kleak
+commit notes.txt 'quuxington' 'notes: term on a stale origin/main'
+git push -q --no-verify origin kleak:main
+git --git-dir="$T/remote.git" update-ref refs/heads/main "$m1"
+commit notes.txt 'plain child' 'notes: clean child of the term commit'
+git tag leaktag kleak
+expect nz 'HIT denylist' 'hook: a stale origin/main does not hide a commit from a new tag' \
+  git push -q origin leaktag
+git init -q --bare "$T/remote3.git"
+git remote add third "$T/remote3.git"
+expect nz 'HIT denylist' 'hook: a stale origin/main does not hide a commit from a new main' \
+  git push -q third kleak:main
+git update-ref refs/remotes/origin/main "$m1" # later cases cut from a clean origin/main
+# a failed ls-remote: the hook says so and scans the whole history
+branch nolist
+commit notes.txt 'plain, listing fails' 'notes: listing fails'
+n="$(git rev-list --count HEAD)"
+nolist() { # the hook called directly, with a URL ls-remote cannot reach
+  printf 'refs/heads/nolist %s refs/heads/nolist %040d\n' "$(git rev-parse HEAD)" 0 |
+    bash scripts/githooks/pre-push nowhere "$T/missing.git"
+}
+expect 0 'ls-remote .* failed; scanning all history' 'hook: a failed ls-remote is reported' nolist
+expect 0 "anon_check: $n commits" 'hook: a failed ls-remote scans the whole history' nolist
 
 # the gate never acts on the repo named by inherited GIT_* variables: a suite
 # that runs git in its own temp dir must not commit into the pushing repo
@@ -355,9 +493,9 @@ expect 0 'suite ok scripts/test-probe.sh' 'gate with GIT_DIR, GIT_WORK_TREE, GIT
   env GIT_DIR="$R/.git" GIT_WORK_TREE="$R" GIT_INDEX_FILE="$R/.git/index" bash scripts/release_check.sh
 [ "$(snap)" = "$before" ] || { failed=$((failed + 1)); echo "FAIL: gate changed the repo it was run on"; }
 # the same through a real push from a linked worktree (git sets GIT_DIR there)
-git -C "$T/wt" checkout -q -b probe-wt probe
+git -C "$T/wt" tag probe-wt probe # a tag push runs the gate; a branch push does not
 before="$(cd "$T/wt" && snap)"
-expect 0 - 'push from a linked worktree runs the suites safely' git -C "$T/wt" push -q origin probe-wt
+expect 0 'suite ok scripts/test-probe.sh' 'push from a linked worktree runs the suites safely' git -C "$T/wt" push -q origin probe-wt
 [ "$(cd "$T/wt" && snap)" = "$before" ] || { failed=$((failed + 1)); echo "FAIL: push from a worktree changed the repo"; }
 
 echo "test-release-check: $passed passed, $failed failed"

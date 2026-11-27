@@ -24,6 +24,7 @@ import {
   labelIndex,
   paneBelow,
   projectName,
+  searchPlaceholder,
   shownStatus,
   stageCodes,
   visible,
@@ -105,7 +106,7 @@ export default function App() {
             <SearchIcon />
           </InputGroupAddon>
           <InputGroupInput
-            placeholder="search id, title, note..."
+            placeholder={searchPlaceholder(route.idOnly, route.exact)}
             value={route.q}
             onChange={(ev) => patch({ q: ev.target.value })}
             onKeyDown={(ev) => ev.key === "Enter" && onEnter()}

@@ -41,6 +41,7 @@ _spec.loader.exec_module(ui)
 
 REAL_DIST: Path = ui.DIST
 RK_PY: Path = Path(__file__).with_name("rk.py")
+os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # hermetic: no claims (S-6 R2)
 
 # main() writes a state file: never into the real ~/.cache, whatever a test does.
 _STATE_ROOT: str = tempfile.mkdtemp(prefix="rk-ui-state-")
@@ -231,9 +232,13 @@ def rk_run(repo: Path, *argv: str) -> None:
 
 def test_ui_uses_public_core_names() -> None:
     """R13a: ledger.py exports plan_queue and plan_forecast (the results of the
-    private _queue and _forecast); ui.py names no underscore name of the core."""
+    private _queue and _forecast); ui.py names no underscore name of the core,
+    except the git runners the diff route reuses (D-159; public names: DB-105)."""
     src: str = Path(ui.__file__).read_text(encoding="utf-8")
-    private: list[str] = re.findall(r"\bledger\._\w+", src)
+    allowed: set[str] = {"ledger._git", "ledger._git_skip"}
+    private: list[str] = [
+        n for n in re.findall(r"\bledger\._\w+", src) if n not in allowed
+    ]
     assert private == [], private
     for name in ("plan_queue", "plan_forecast"):
         assert callable(getattr(ui.ledger, name, None)), f"ledger.{name} is missing"
@@ -317,6 +322,49 @@ def test_payload_shown_equals_status() -> None:  # D-56: nothing inherited here
     assert all(e["shown"] == e["status"] for e in p["entries"])
 
 
+CLAIMED: list[str] = [
+    '{"ts":"2026-11-20T09:00:00+01:00","who":"lead","ev":"add","id":"S-1","f":'
+    '{"type":"stage","title":"01-software-a","status":"open","owner":"lead",'
+    '"stage":"","note":"","links":[],"refs":[]}}',
+    '{"ts":"2026-11-20T09:01:00+01:00","who":"lead","ev":"add","id":"S-2","f":'
+    '{"type":"stage","title":"02-software-b","status":"open","owner":"lead",'
+    '"stage":"","note":"","links":[],"refs":[]}}',
+    '{"ts":"2026-11-20T09:02:00+01:00","who":"lead","ev":"claim","id":"S-1","f":'
+    '{"session":"aaaaaaaa-session-a"}}',
+]
+
+
+def test_payload_claimed_stage() -> None:
+    """S-6 R10: the payload of a claimed open stage carries the full session id
+    as entry `claim` and shows `running`; the claim event is passed unchanged;
+    an unclaimed open stage has an empty claim and shows `open`."""
+    with tmpdir() as tmp:
+        p: dict[str, Any] = ui.payload(mk_repo(tmp, CLAIMED))
+    es: dict[str, dict[str, Any]] = {e["id"]: e for e in p["entries"]}
+    assert es["S-1"]["claim"] == "aaaaaaaa-session-a", es["S-1"]
+    assert (es["S-1"]["status"], es["S-1"]["shown"]) == ("open", "running")
+    assert (es["S-2"]["claim"], es["S-2"]["shown"]) == ("", "open"), es["S-2"]
+    ev: dict[str, Any] = p["events"][2]
+    assert (ev["line"], ev["who"], ev["ev"], ev["id"]) == (3, "lead", "claim", "S-1")
+    assert ev["f"] == {"session": "aaaaaaaa-session-a"}
+    assert set(ev) == {"line", "ts", "who", "ev", "id", "f"}
+    json.dumps(p)
+
+
+def test_ts_events_match_core() -> None:
+    """S-6 R10: the `Ev.ev` union in ui/src/lib/ledger.ts holds the same event
+    kinds as the core (`claim` included)."""
+    src: str = (REAL_DIST.parent / "src" / "lib" / "ledger.ts").read_text(
+        encoding="utf-8"
+    )
+    t: re.Match[str] | None = re.search(r"export type Ev = \{(.*?)\n\};", src, re.S)
+    assert t is not None, "no `export type Ev = {...};` in ledger.ts"
+    m: re.Match[str] | None = re.search(r"\bev:\s*([^;]+);", t.group(1))
+    assert m is not None, "no `ev: ...;` field in type Ev"
+    ts: list[str] = re.findall(r'"([^"]*)"', m.group(1))
+    assert set(ts) == set(ui.ledger.EVENTS), (sorted(ts), ui.ledger.EVENTS)
+
+
 def test_plan_empty_without_planned_stage() -> None:
     with tmpdir() as tmp:
         p: dict[str, Any] = ui.payload(mk_repo(tmp, TWO))
@@ -362,7 +410,7 @@ def test_kinds_not_utf8_500() -> None:
 def test_host_check_403() -> None:
     with running(TWO) as (_repo, _dist, base):
         port: int | None = urlsplit(base).port
-        for path in ("/api/ledger", "/", "/assets/app.js"):
+        for path in ("/api/ledger", "/", "/assets/app.js", "/api/diff?id=T-1"):
             assert req(base, path, host=f"localhost:{port}")[0] == 200, path
             for host in (f"evil.example:{port}", "127.0.0.1", f"localhost:{port}1", ""):
                 status, _h, body = req(base, path, host=host)
@@ -373,7 +421,7 @@ def test_host_check_403() -> None:
 def test_post_405() -> None:
     with running(TWO) as (_repo, _dist, base):
         for method in ("POST", "PUT", "DELETE", "PATCH", "HEAD"):
-            for path in ("/api/ledger", "/"):
+            for path in ("/api/ledger", "/", "/api/diff?id=T-1"):
                 status, _h, _b = req(base, path, method)
                 assert status == 405, (method, path, status)
 
@@ -428,6 +476,473 @@ def test_read_only() -> None:
         assert hashlib.sha256(led.read_bytes()).hexdigest() == before
         assert not (repo / "pm" / "STATUS.md").exists()
         assert sorted(p.name for p in (repo / "pm").iterdir()) == listing
+
+
+# ---- /api/diff (CX3 = T-143, D-159) -------------------------------------------------
+
+DIFF_KEYS: frozenset[str] = frozenset({"id", "source", "files", "missing", "note"})
+DIFF_FILE_KEYS: frozenset[str] = frozenset({"commit", "header", "patch", "truncated"})
+DIFF_CAP: int = 100_000  # bytes of patch per file block
+# the test's own git calls: no inherited GIT_DIR & co. (a gate run from a git hook)
+GIT_TEST_ENV: dict[str, str] = {
+    k: v for k, v in os.environ.items() if not k.startswith("GIT_")
+}
+
+
+def no_git(name: str) -> bool:
+    """True, with a printed reason, when git is not on PATH: the test is skipped."""
+    if shutil.which("git") is None:
+        print(f"SKIP {name}: git is not on PATH")
+        return True
+    return False
+
+
+def git(repo: Path, *args: str) -> str:
+    """git in `repo` for a test's setup (never the server's); stdout, stripped."""
+    r: subprocess.CompletedProcess[bytes] = subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, env=GIT_TEST_ENV,
+        timeout=60,
+    )
+    assert r.returncode == 0, (args, r.stderr)
+    return r.stdout.decode("utf-8").strip()
+
+
+def commit(repo: Path, files: dict[str, str], msg: str) -> str:
+    """Write `files` (name -> text), add them by name, commit; the short hash."""
+    for name, text in files.items():
+        (repo / name).write_text(text)
+    git(repo, "add", "--", *files)
+    git(repo, "commit", "-q", "-m", msg)
+    return git(repo, "rev-parse", "--short", "HEAD")
+
+
+def git_repo(tmp: Path) -> tuple[Path, str, str]:
+    """mk_repo's dir as a git repo on branch main (user, no signing, no hooks set
+    locally): commit 1 adds a.txt, commit 2 adds a line to a.txt and adds b.txt.
+    pm/ is never added. Returns the repo and the two short hashes."""
+    repo: Path = mk_repo(tmp, [])
+    git(repo, "init", "-q")
+    git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
+    git(repo, "config", "user.name", "rk test")
+    git(repo, "config", "user.email", "t@example.invalid")
+    git(repo, "config", "commit.gpgsign", "false")
+    git(repo, "config", "core.hooksPath", str(tmp / "no-hooks"))
+    h1: str = commit(repo, {"a.txt": "one\n"}, "first")
+    h2: str = commit(repo, {"a.txt": "one\nadded line\n", "b.txt": "bee\n"}, "second")
+    return repo, h1, h2
+
+
+def entry_line(id_: str, **f: object) -> str:
+    """A ledger line: add task `id_` with extra fields `f` (files, commits, branch)."""
+    fields: dict[str, object] = {
+        "type": "task", "title": "t", "status": "open", "owner": "x", "stage": "",
+        "note": "", "links": [], "refs": [], **f,
+    }
+    return json.dumps(
+        {"ts": "2026-11-23T12:00:00+01:00", "who": "lead", "ev": "add", "id": id_,
+         "f": fields}
+    )
+
+
+def fchange(path: str, commit_: str) -> dict[str, object]:
+    """One item of an entry's `files` (exactly ledger.FILE_KEYS)."""
+    return {"path": path, "old": "", "status": "M", "add": 1, "del": 0,
+            "commit": commit_}
+
+
+@contextlib.contextmanager
+def serving(repo: Path, lines: list[str]) -> Iterator[str]:
+    """Write `lines` as repo's ledger and serve repo; the base URL."""
+    (repo / "pm" / "ledger.jsonl").write_text("".join(ln + "\n" for ln in lines))
+    server, base = serve(repo, mk_dist(repo.parent))
+    try:
+        yield base
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def get_diff(base: str, path: str) -> tuple[int, dict[str, Any]]:
+    """GET `path`: status and JSON object; JSON content type, no-store on a 200."""
+    status, headers, body = req(base, path)
+    ctype: str = headers.get("content-type", "")
+    assert ctype.startswith("application/json"), (path, status, headers, body[:200])
+    if status == 200:
+        assert headers.get("cache-control") == "no-store", headers
+    got: object = json.loads(body)
+    assert isinstance(got, dict), got
+    return status, got
+
+
+def diff_ok(
+    got: dict[str, Any], id_: str, source: str | None
+) -> list[dict[str, Any]]:
+    """A 200 body: exactly the spec's keys and types (source checked unless None);
+    its file blocks, each patch starting with its header line."""
+    assert set(got) == DIFF_KEYS, got
+    assert got["id"] == id_, got
+    assert got["source"] in ("commits", "branch", "none"), got
+    if source is not None:
+        assert got["source"] == source, got
+    assert isinstance(got["note"], str), got
+    assert isinstance(got["missing"], list), got
+    assert all(isinstance(h, str) for h in got["missing"]), got
+    files: list[dict[str, Any]] = got["files"]
+    assert isinstance(files, list), got
+    for f in files:
+        assert set(f) == DIFF_FILE_KEYS, f
+        assert all(isinstance(f[k], str) for k in ("commit", "header", "patch")), f
+        assert isinstance(f["truncated"], bool), f
+        assert f["patch"].split("\n", 1)[0] == f["header"], f
+    return files
+
+
+def block(files: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    """The one file block whose header names `name` (not renamed)."""
+    hits: list[dict[str, Any]] = [
+        f for f in files if f["header"] == f"diff --git a/{name} b/{name}"
+    ]
+    assert len(hits) == 1, (name, [f["header"] for f in files])
+    return hits[0]
+
+
+def test_api_diff_commits() -> None:
+    """The entry's stored commit, limited to its files; no files: whole commit."""
+    if no_git("test_api_diff_commits"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, h2 = git_repo(tmp)
+        led: list[str] = [
+            entry_line("T-1", commits=[h2], files=[fchange("a.txt", h2)]),
+            entry_line("T-2", commits=[h2]),
+        ]
+        with serving(repo, led) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+            assert status == 200, (status, got)
+            files: list[dict[str, Any]] = diff_ok(got, "T-1", "commits")
+            assert got["missing"] == [] and got["note"] == "", got
+            # b.txt is in the commit but not in the entry's files
+            assert [f["header"] for f in files] == ["diff --git a/a.txt b/a.txt"], got
+            a: dict[str, Any] = files[0]
+            assert a["commit"] == h2 and a["truncated"] is False, a
+            plines: list[str] = a["patch"].splitlines()
+            assert "+added line" in plines and "+one" not in plines, a  # commit 2 only
+            status, got = get_diff(base, "/api/diff?id=T-2")
+            assert status == 200, (status, got)
+            files = diff_ok(got, "T-2", "commits")
+            assert sorted(f["header"] for f in files) == [
+                "diff --git a/a.txt b/a.txt", "diff --git a/b.txt b/b.txt"
+            ], got
+            assert all(f["commit"] == h2 for f in files), got
+            assert "+bee" in block(files, "b.txt")["patch"].splitlines(), got
+
+
+def test_api_diff_per_file_cap() -> None:
+    """Each file block is capped at 100_000 bytes (head kept); the others whole."""
+    if no_git("test_api_diff_per_file_cap"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        big: str = "".join(f"line {i:05d} {'x' * 48}\n" for i in range(3000))  # 183 kB
+        h3: str = commit(repo, {"big.txt": big, "small.txt": "small\n"}, "third")
+        led: list[str] = [entry_line(
+            "T-1", commits=[h3],
+            files=[fchange("big.txt", h3), fchange("small.txt", h3)],
+        )]
+        with serving(repo, led) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    files: list[dict[str, Any]] = diff_ok(got, "T-1", "commits")
+    assert len(files) == 2, [f["header"] for f in files]
+    b: dict[str, Any] = block(files, "big.txt")
+    assert b["truncated"] is True, {k: b[k] for k in ("header", "truncated")}
+    assert len(b["patch"].encode("utf-8")) <= DIFF_CAP, len(b["patch"].encode("utf-8"))
+    assert "+line 00000 " + "x" * 48 in b["patch"].splitlines(), b["patch"][:300]
+    assert "+line 02999 " + "x" * 48 not in b["patch"].splitlines()
+    s: dict[str, Any] = block(files, "small.txt")
+    assert s["truncated"] is False and "+small" in s["patch"].splitlines(), s
+
+
+def test_api_diff_missing_hash() -> None:
+    """A stored hash the checkout does not have is listed in `missing`."""
+    if no_git("test_api_diff_missing_hash"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, h2 = git_repo(tmp)
+        led: list[str] = [entry_line(
+            "T-1", commits=[h2, "deadbee"], files=[fchange("a.txt", h2)]
+        )]
+        with serving(repo, led) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    files: list[dict[str, Any]] = diff_ok(got, "T-1", "commits")
+    assert got["missing"] == ["deadbee"], got
+    assert [(f["header"], f["commit"]) for f in files] == [
+        ("diff --git a/a.txt b/a.txt", h2)
+    ], got
+
+
+def test_api_diff_branch() -> None:
+    """No commits, a branch: `<base>...<branch>` (base main), the branch's own
+    changes only; block commit ""."""
+    if no_git("test_api_diff_branch"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        git(repo, "checkout", "-q", "-b", "t/T-1")
+        commit(repo, {"a.txt": "one\nadded line\nbranch line\n"}, "on the branch")
+        git(repo, "checkout", "-q", "main")
+        commit(repo, {"b.txt": "bee\nmain line\n"}, "on main after the branch")
+        led: list[str] = [entry_line(
+            "T-1", branch="t/T-1", files=[fchange("a.txt", ""), fchange("b.txt", "")]
+        )]
+        with serving(repo, led) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    files: list[dict[str, Any]] = diff_ok(got, "T-1", "branch")
+    assert got["missing"] == [] and got["note"] == "", got
+    # three dots: main's later b.txt change is not the branch's
+    assert [f["header"] for f in files] == ["diff --git a/a.txt b/a.txt"], got
+    a: dict[str, Any] = files[0]
+    plines: list[str] = a["patch"].splitlines()
+    assert a["commit"] == "" and a["truncated"] is False, a
+    assert "+branch line" in plines and "+added line" not in plines, a
+
+
+def test_api_diff_none() -> None:
+    """No files, commits or branch: source none, no blocks."""
+    if no_git("test_api_diff_none"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        with serving(repo, [entry_line("T-1")]) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    assert diff_ok(got, "T-1", "none") == [], got
+    assert got["missing"] == [] and got["note"] == "", got
+
+
+def test_api_diff_ignores_client_git_args() -> None:
+    """The browser sends only the id: other query keys change nothing, and the
+    route writes nothing (ledger, index, HEAD)."""
+    if no_git("test_api_diff_ignores_client_git_args"):
+        return
+    with tmpdir() as tmp:
+        repo, h1, h2 = git_repo(tmp)
+        led: list[str] = [
+            entry_line("T-1", commits=[h2], files=[fchange("a.txt", h2)])
+        ]
+        with serving(repo, led) as base:
+            ledger_file: Path = repo / "pm" / "ledger.jsonl"
+            before: tuple[bytes, str, str] = (
+                ledger_file.read_bytes(), git(repo, "rev-parse", "HEAD"),
+                git(repo, "status", "--porcelain"),
+            )
+            status, _h, plain = req(base, "/api/diff?id=T-1")
+            assert status == 200, (status, plain[:300])
+            for extra in (
+                f"&commit={h1}", "&commit=HEAD~1", "&path=b.txt", "&paths=b.txt",
+                "&base=t%2Fx&branch=main", "&args=--output%3D%2Ftmp%2Fx",
+            ):
+                status, _h, body = req(base, "/api/diff?id=T-1" + extra)
+                assert (status, body) == (200, plain), (extra, status, body[:300])
+            after: tuple[bytes, str, str] = (
+                ledger_file.read_bytes(), git(repo, "rev-parse", "HEAD"),
+                git(repo, "status", "--porcelain"),
+            )
+    assert after == before
+
+
+def test_api_diff_git_unusable_note() -> None:
+    """Not a git work tree: 200, no blocks, note = ledger._git_skip's reason."""
+    line: str = entry_line(
+        "T-1", commits=["abc1234"], files=[fchange("a.txt", "abc1234")]
+    )
+    with running([line]) as (repo, _dist, base):
+        status, got = get_diff(base, "/api/diff?id=T-1")
+        reason: str = ui.ledger._git_skip(repo)
+    assert reason != "", "the temp repo is inside a git work tree"
+    assert status == 200, (status, got)
+    assert diff_ok(got, "T-1", None) == [], got
+    assert got["note"] == reason, got
+
+
+def test_api_diff_unknown_id_404() -> None:
+    """Exact ids only: an unknown id and a legacy id (D-1's D-07) are 404."""
+    with running(TWO) as (_repo, _dist, base):
+        for id_ in ("T-99", "D-07"):
+            status, got = get_diff(base, f"/api/diff?id={id_}")
+            assert status == 404, (id_, status, got)
+            assert got == {"error": f"no such entry {id_}"}, got
+
+
+def test_api_diff_bad_id_400() -> None:
+    """id must match ^[A-Z]+-[0-9]+$; a missing or empty id is 400 too."""
+    with running(TWO) as (_repo, _dist, base):
+        for path in (
+            "/api/diff?id=../x", "/api/diff?id=..%2Fx", "/api/diff?id=T-1;ls",
+            "/api/diff?id=T-1%3Bls", "/api/diff?id=", "/api/diff",
+            "/api/diff?id=T-1%0A",  # full match: a trailing newline is no id (lead)
+            "/api/diff?id=T-1&id=T-1", "/api/diff?id=T-1&id=D-1",  # one id only
+        ):
+            status, got = get_diff(base, path)
+            assert status == 400, (path, status, got)
+            assert set(got) == {"error"} and isinstance(got["error"], str), got
+        # T-01 passes the check; there is no such entry
+        status, got = get_diff(base, "/api/diff?id=T-01")
+        assert status == 404, (status, got)
+        assert got == {"error": "no such entry T-01"}, got
+
+
+def test_api_diff_ledger_values_are_no_git_options() -> None:
+    """Hostile values stored in the ledger (a hand-written line passes the ledger's
+    checks): a commit, a branch and a file path that look like git options. 200,
+    nothing is run as an option, so nothing is written (crit1 F1)."""
+    if no_git("test_api_diff_ledger_values_are_no_git_options"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, h2 = git_repo(tmp)
+        out_x: Path = tmp / "x"
+        out_y: Path = tmp / "y"
+        evil_commit: str = f"--output={out_x}"
+        led: list[str] = [
+            entry_line("T-1", commits=[evil_commit]),
+            entry_line("T-2", branch="-x"),
+            entry_line(
+                "T-3", commits=[h2], files=[fchange(f"--output={out_y}", h2)]
+            ),
+            entry_line("T-4", commits=[h2], files=[fchange("*", h2)]),  # no glob
+        ]
+        with serving(repo, led) as base:
+            status1, got1 = get_diff(base, "/api/diff?id=T-1")
+            status2, got2 = get_diff(base, "/api/diff?id=T-2")
+            status3, got3 = get_diff(base, "/api/diff?id=T-3")
+            status4, got4 = get_diff(base, "/api/diff?id=T-4")
+        written: list[str] = [p.name for p in (out_x, out_y) if p.exists()]
+    assert (status1, status2, status3, status4) == (200,) * 4, (got1, got2, got3, got4)
+    assert diff_ok(got1, "T-1", "commits") == [], got1
+    assert got1["missing"] == [evil_commit], got1  # not a hash: never given to git
+    assert diff_ok(got2, "T-2", "none") == [], got2
+    assert got2["note"] == "branch -x not found", got2
+    assert diff_ok(got3, "T-3", "commits") == [], got3  # a literal path, no match
+    # "*" is a literal name, not a glob: commit h2 touches a.txt and b.txt, no match
+    assert diff_ok(got4, "T-4", "commits") == [] and got4["missing"] == [], got4
+    assert written == [], written
+
+
+def test_api_diff_merge_commit_first_parent() -> None:
+    """A clean merge commit, no files recorded: its diff against the first parent
+    (git show alone prints nothing for it; crit1 F2)."""
+    if no_git("test_api_diff_merge_commit_first_parent"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        git(repo, "checkout", "-q", "-b", "feat")
+        commit(repo, {"f.txt": "feature\n"}, "on feat")
+        git(repo, "checkout", "-q", "main")
+        commit(repo, {"g.txt": "main side\n"}, "on main")
+        git(repo, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
+        hm: str = git(repo, "rev-parse", "--short", "HEAD")
+        assert len(git(repo, "rev-list", "--parents", "-n", "1", "HEAD").split()) == 3
+        with serving(repo, [entry_line("T-1", commits=[hm])]) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    files: list[dict[str, Any]] = diff_ok(got, "T-1", "commits")
+    assert got["missing"] == [], got
+    # first parent = main before the merge: what the merge brought in is f.txt only
+    assert [f["header"] for f in files] == ["diff --git a/f.txt b/f.txt"], got
+    assert files[0]["commit"] == hm, files[0]
+    assert "+feature" in files[0]["patch"].splitlines(), files[0]
+
+
+def test_api_diff_rename_is_one_block() -> None:
+    """A recorded rename (status R, path = new, old = old name): one block that
+    names both sides, not a new file (crit1 F2)."""
+    if no_git("test_api_diff_rename_is_one_block"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        git(repo, "mv", "b.txt", "c.txt")
+        git(repo, "commit", "-q", "-m", "rename b to c")
+        h3: str = git(repo, "rev-parse", "--short", "HEAD")
+        renamed: dict[str, object] = {
+            **fchange("c.txt", h3), "old": "b.txt", "status": "R",
+        }
+        led: list[str] = [entry_line("T-1", commits=[h3], files=[renamed])]
+        with serving(repo, led) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    files: list[dict[str, Any]] = diff_ok(got, "T-1", "commits")
+    assert got["missing"] == [], got
+    assert [f["header"] for f in files] == ["diff --git a/b.txt b/c.txt"], got
+    plines: list[str] = files[0]["patch"].splitlines()
+    assert "rename from b.txt" in plines and "rename to c.txt" in plines, files[0]
+
+
+def test_api_diff_relative_to_repo_dir() -> None:
+    """The rk repo is a folder below the git top: headers are relative to it and a
+    change outside it is left out, with and without recorded files (crit1 F2)."""
+    if no_git("test_api_diff_relative_to_repo_dir"):
+        return
+    with tmpdir() as tmp:
+        top, _h1, _h2 = git_repo(tmp)
+        sub: Path = top / "sub"
+        (sub / "pm").mkdir(parents=True)
+        h3: str = commit(top, {"sub/s.txt": "inside\n", "root.txt": "outside\n"}, "3")
+        led: list[str] = [
+            entry_line("T-1", commits=[h3]),
+            entry_line("T-2", commits=[h3], files=[fchange("s.txt", h3)]),
+        ]
+        with serving(sub, led) as base:
+            status1, got1 = get_diff(base, "/api/diff?id=T-1")
+            status2, got2 = get_diff(base, "/api/diff?id=T-2")
+    assert (status1, status2) == (200, 200), (got1, got2)
+    for got in (got1, got2):
+        files: list[dict[str, Any]] = diff_ok(got, got["id"], "commits")
+        assert got["missing"] == [], got
+        assert [f["header"] for f in files] == ["diff --git a/s.txt b/s.txt"], got
+        assert "+inside" in files[0]["patch"].splitlines(), files[0]
+
+
+def test_api_diff_branch_not_found_note() -> None:
+    """A branch the checkout does not have: source none, no blocks, and exactly the
+    note `branch <name> not found` (D-159; crit1 F2)."""
+    if no_git("test_api_diff_branch_not_found_note"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        with serving(repo, [entry_line("T-1", branch="t/gone")]) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    assert diff_ok(got, "T-1", "none") == [], got
+    assert got["missing"] == [] and got["note"] == "branch t/gone not found", got
+
+
+def test_api_diff_cap_counts_bytes_not_characters() -> None:
+    """A multi-byte line in a big file: the cut is 100_000 bytes (then decoded), so
+    the patch's UTF-8 length stays within the cap (crit1 F2). The multi-byte line
+    comes first, so the cut falls inside ASCII text."""
+    if no_git("test_api_diff_cap_counts_bytes_not_characters"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        wide: str = "line wide " + "é" * 48 + "\n"  # 2 bytes per character
+        rest: str = "".join(f"line {i:05d} {'x' * 48}\n" for i in range(1, 3000))
+        h3: str = commit(repo, {"big.txt": wide + rest}, "third")
+        led: list[str] = [
+            entry_line("T-1", commits=[h3], files=[fchange("big.txt", h3)])
+        ]
+        with serving(repo, led) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    files: list[dict[str, Any]] = diff_ok(got, "T-1", "commits")
+    assert len(files) == 1, [f["header"] for f in files]
+    b: dict[str, Any] = files[0]
+    size: int = len(b["patch"].encode("utf-8"))
+    assert b["truncated"] is True, {k: b[k] for k in ("header", "truncated")}
+    assert size <= DIFF_CAP, size
+    assert "+line wide " + "é" * 48 in b["patch"].splitlines(), b["patch"][:400]
+    assert "�" not in b["patch"], "the cut is in ASCII text here"
 
 
 def test_missing_bundle_exit_1() -> None:

@@ -1,6 +1,7 @@
 """Ledger store for research-kit: pm/ledger.jsonl, an append-only event log.
 
-Each line is one event on one entry: {"ts", "who", "ev": "add"|"set", "id", "f"}.
+Each line is one event on one entry: {"ts", "who", "ev": "add"|"set", "id", "f"};
+"ev": "claim" with f {"session": <id>} gives an open stage to a session (D-153).
 Current state of an entry = its events folded in file order. Nothing is ever
 rewritten. Reached through rk.py (store subcommands). Every event also carries
 "kit" (plugin version) and, when the session id is known, "sid"; a stage's add
@@ -60,6 +61,7 @@ STATUSES: tuple[str, ...] = (
     "shelved",
 )
 OPEN_STATUSES: tuple[str, ...] = ("open", "running", "staged")  # not done
+EVENTS: tuple[str, ...] = ("add", "set", "claim")  # the `ev` values fold knows
 BUILTIN_TYPES: dict[str, str] = {
     "task": "T",
     "decision": "D",
@@ -94,6 +96,7 @@ COMMANDS: frozenset[str] = frozenset(
         "add", "start", "close", "drop", "shelve", "reopen", "set", "supersede",
         "list", "show", "search", "recent", "render", "stage-close", "brief-check",
         "import", "doctor", "reref", "stage-open", "stage-rename", "staged", "land",
+        "stage-claim", "token",
     }
 )
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
@@ -174,6 +177,7 @@ class Entry:
     files: list[dict[str, object]] = field(default_factory=list)
     branch: str = ""  # the task branch the files were read from
     commits: list[str] = field(default_factory=list)  # short hashes
+    claim: str = ""  # an open stage: the session id that claims it (D-153)
 
 
 # ---- reading and folding ----------------------------------------------------
@@ -368,7 +372,7 @@ def _fold(
             and isinstance(f, dict)
         ):
             raise _bad(n, "needs string ts, who, id and an object f")
-        if kind not in ("add", "set"):
+        if kind not in EVENTS:
             raise _bad(n, f"unknown ev {kind!r}")
         if not ID_RE.match(eid):
             raise _bad(n, f"bad id {eid!r}")
@@ -383,7 +387,9 @@ def _fold(
                 raise _bad(
                     n, f"bad queue {queue!r}: want a number like 2 or 3/2"
                 ) from None
-        if kind == "add":
+        if kind == "claim":
+            entry = _claim(state, eid, f, n)
+        elif kind == "add":
             if eid in state:
                 raise LedgerError(
                     f"{LEDGER_REL}: duplicate id {eid}: lines "
@@ -404,12 +410,37 @@ def _fold(
             if found is None:
                 raise _bad(n, f"set on unknown id {eid}")
             entry = found
-        _apply(entry, f, n)
+        if kind != "claim":
+            _apply(entry, f, n)
         if status == "running":
             entry.started = ts
+        if entry.status != "open":  # stage-close, drop or shelve end a claim
+            entry.claim = ""
         entry.updated = ts
         entry.lines.append(n)
     return state
+
+
+def _claim(
+    state: dict[str, Entry], eid: str, f: dict[str, object], n: int
+) -> Entry:
+    """A claim line (D-153, D-165): session f["session"] takes open stage `eid`;
+    its claim on any other stage ends (one stage per session). A claim on a
+    stage that is not open has no effect: a union merge of two branches can put
+    it after the stage's close (crit1 W3 F2)."""
+    sess: object = f.get("session")
+    if set(f) != {"session"} or not isinstance(sess, str) or not sess:
+        raise _bad(n, 'a claim needs f {"session": <session id>} only')
+    e: Entry | None = state.get(eid)
+    if e is None or e.type != "stage":
+        raise _bad(n, f"claim on {eid}: not a stage")
+    if e.status != "open":
+        return e
+    for x in state.values():
+        if x.claim == sess:
+            x.claim = ""
+    e.claim = sess
+    return e
 
 
 def load(repo: Path) -> dict[str, Entry]:
@@ -480,10 +511,50 @@ def make_event(
     out: dict[str, object] = {
         "ts": ts, "who": who, "ev": ev, "id": eid, "f": fields, "kit": kit_version()
     }
-    sid: str = os.environ.get(SID_ENV, "").strip()
+    sid: str = _session()
     if sid:
         out["sid"] = sid
     return out
+
+
+def _session() -> str:
+    """The calling session's id ('' when unset)."""
+    return os.environ.get(SID_ENV, "").strip()
+
+
+def _claimed(state: dict[str, Entry], sess: str) -> Entry | None:
+    """The stage session `sess` claims (none for '')."""
+    return next((x for x in state.values() if sess and x.claim == sess), None)
+
+
+def _claim_event(
+    who: str, state: dict[str, Entry], stage: str, said: list[str]
+) -> list[dict[str, object]]:
+    """The claim line of open stage `stage` for the calling session (R3), its
+    receipt line in `said`; without a session id [] and a `note: ` line (`_say`
+    prints it on stderr)."""
+    sess: str = _session()
+    if not sess:
+        said.append(
+            f"note: {stage} not claimed: no session id ({SID_ENV} unset); a "
+            f"session takes it with rk stage-claim {stage}"
+        )
+        return []
+    old: str = state[stage].claim if stage in state else ""  # add stage --open
+    line: str = f"claimed {stage} for session {sess[:8]}"
+    if old and old != sess:
+        line += f" (taken over from {old[:8]})"
+    held: Entry | None = _claimed(state, sess)
+    if held is not None and held.id != stage:
+        line += f"; {held.id} is unclaimed now"
+    said.append(line)
+    return [make_event(who, "claim", stage, {"session": sess})]
+
+
+def _say(lines: list[str]) -> None:
+    """Receipt lines on stdout, `note: ` lines on stderr."""
+    for x in lines:
+        print(x, file=sys.stderr if x.startswith("note: ") else sys.stdout)
 
 
 def _lock(fh: BinaryIO) -> None:
@@ -629,9 +700,13 @@ def resolve(state: dict[str, Entry], ref: str, stage: bool = False) -> str:
 
 
 def _default_stage(state: dict[str, Entry], typ: str, imported: bool) -> str:
-    """The single open stage, if exactly one; else ''."""
+    """The stage the calling session claims; else the single open stage, if
+    exactly one; else '' (R1)."""
     if imported or typ == "stage":
         return ""
+    mine: Entry | None = _claimed(state, _session())
+    if mine is not None:
+        return mine.id
     open_: list[str] = [
         e.id for e in state.values() if e.type == "stage" and e.status == "open"
     ]
@@ -899,12 +974,6 @@ def _check_stage_startable(state: dict[str, Entry], e: Entry) -> None:
     raise LedgerError(f"stage {st.id} is shelved{way}")
 
 
-def _stage_kind(title: str) -> str | None:
-    """The <kind> of a stage title NN[letter]-<kind>-<topic>; None for another
-    title (an imported stage may have any)."""
-    return title.split("-")[1] if STAGE_RE.match(title) else None
-
-
 def _max_nn(state: dict[str, Entry]) -> int:
     """The highest NN of a stage title NN[letter]-<kind>-<topic>, imported stages
     too (else the next NN can hit a legacy folder); 0 if none."""
@@ -1027,24 +1096,6 @@ def _open_title(state: dict[str, Entry], topic: str, follows: str | None) -> str
     raise LedgerError(f"--follows {follows}: the letters b to z are all taken")
 
 
-def _check_one_per_kind(state: dict[str, Entry], title: str, what: str) -> None:
-    """Refuse `what` ("reopen S-n", "add stage T") for a stage titled `title`
-    while another stage of its kind is open (at most one open stage per kind,
-    template AGENTS.md 3.1)."""
-    kind: str | None = _stage_kind(title)
-    for x in state.values():
-        if (
-            kind is not None
-            and x.type == "stage"
-            and x.status == "open"
-            and _stage_kind(x.title) == kind
-        ):
-            raise LedgerError(
-                f"cannot {what}: {x.id} ({x.title}) is open, and at most "
-                f"one {kind} stage may be open: stage-close {x.id} first"
-            )
-
-
 def _repo(a: argparse.Namespace) -> Path:
     return find_repo(a.repo, explicit=True) if a.repo else find_repo(Path.cwd())
 
@@ -1083,12 +1134,21 @@ def _is_open(e: Entry) -> bool:
 def shown_status(state: dict[str, Entry], e: Entry) -> str:
     """The status shown (D-56; display only, nothing stored): an open entry
     that is not a stage, in a planned or shelved stage, shows that stage's
-    status; any other entry its stored status."""
+    status; a claimed (open) stage shows running (R4); any other entry its
+    stored status."""
+    if e.claim:
+        return "running"
     st: Entry | None = state.get(e.stage) if e.stage else None
     if e.type != "stage" and e.status == "open" and st is not None:
         if st.status in ("planned", "shelved"):
             return st.status
     return e.status
+
+
+def _shown_with_claim(state: dict[str, Entry], e: Entry) -> str:
+    """`shown_status`, and for a claimed stage the 8-character session id:
+    `running aaaaaaaa` (R4: rk list, STATUS.md)."""
+    return shown_status(state, e) + (f" {e.claim[:8]}" if e.claim else "")
 
 
 def _shown_open(state: dict[str, Entry], e: Entry) -> bool:
@@ -1142,7 +1202,8 @@ def _stage_line(e: Entry, state: dict[str, Entry], now: datetime) -> str:
     ]
     tasks: str = ", ".join(parts) or "none"
     return _clip(
-        f"- {e.id} {e.title} ({e.status} {age(_since(e), now)}; tasks: {tasks})"
+        f"- {e.id} {e.title} ({_shown_with_claim(state, e)} {age(_since(e), now)}; "
+        f"tasks: {tasks})"
     )
 
 
@@ -1348,7 +1409,7 @@ def format_list(
     counts: dict[str, int] = {}
     for e in shown if closed_view else sorted(opens, key=_sort_key):
         counts[e.type] = counts.get(e.type, 0) + 1
-    running: int = sum(1 for e in opens if e.status == "running")
+    running: int = sum(1 for e in opens if shown_status(state, e) == "running")
     staged: int = sum(1 for e in opens if e.status == "staged")
     parts: list[str] = [f"{t} {c}" for t, c in counts.items()]
     head: str = ""
@@ -1375,7 +1436,7 @@ def format_list(
             title = f"{fc.get(e.id, '~?')} {title} ({m} entr{'y' if m == 1 else 'ies'})"
         lines.append(
             _clip(
-                f"{e.id:<5} {shown_status(state, e):<7} {e.owner[:8]:<8} "
+                f"{e.id:<5} {_shown_with_claim(state, e):<7} {e.owner[:8]:<8} "
                 f"{age(_since(e), now):>4}  {title}"
             )
         )
@@ -1506,8 +1567,6 @@ def _add_step(
         if label is not None:
             _check_label(state, label, eid)
         _check_names(state, typ, name, a)
-        if typ == "stage" and not a.imported:  # imported history: as it was
-            _check_one_per_kind(state, name, f"add stage {name}")
         f: dict[str, object] = {
             "type": typ,
             "title": name,
@@ -1548,6 +1607,7 @@ def _cmd_add(a: argparse.Namespace) -> int:
         a, known_types(repo)
     )
     made: list[str] = []
+    said: list[str] = []
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
         eid, f = step(state)
@@ -1555,6 +1615,8 @@ def _cmd_add(a: argparse.Namespace) -> int:
         ev: dict[str, object] = make_event(who, "add", eid, f)
         if f["type"] == "stage" and not a.imported:
             ev["rules"] = rule_stamps(repo)
+        if f["type"] == "stage" and f["status"] == "open" and not a.imported:
+            return [ev, *_claim_event(who, state, eid, said)]  # R3
         return [ev]
 
     state: dict[str, Entry] = append(repo, build)
@@ -1574,6 +1636,7 @@ def _cmd_add(a: argparse.Namespace) -> int:
             ) from None
         dirs: str = " ".join(f"{s}/" for s in STAGE_DIRS)
         print(f"folder {_stage_dir(e)} ({dirs}){there}")
+    _say(said)
     return 0
 
 
@@ -1936,6 +1999,7 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
     }[cmd]
     ids: list[str] = []
     keeps: list[str] = []  # entries that keep their own desc (several ids)
+    said: list[str] = []  # the claim of a reopened stage
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
         ids[:] = _ids(state, a.ids)
@@ -1945,8 +2009,13 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
         ])  # fmt: skip
         if len(ids) > 1 and cmd != "reopen":  # a bad --link: one line, not per id
             _links(state, a.link)
-        reopened: list[Entry] = []  # stages this call reopens: one per kind
-        return _all_or_none(ids, lambda i: one(state, state[i], reopened))
+        reopened: list[Entry] = []  # stages this call reopens
+        evs: list[dict[str, object]] = _all_or_none(
+            ids, lambda i: one(state, state[i], reopened)
+        )
+        if reopened:  # R2: the session claims it (several: the last one named)
+            evs += _claim_event(who, state, reopened[-1].id, said)
+        return evs
 
     def one(
         state: dict[str, Entry], e: Entry, reopened: list[Entry]
@@ -2006,14 +2075,6 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
                     f"cannot reopen {e.id}: no folder {_stage_dir(e)} (an "
                     "imported or folderless stage); restore it or add a new stage"
                 )
-            _check_one_per_kind(state, e.title, f"reopen {e.id}")
-            kind: str | None = _stage_kind(e.title)
-            for x in reopened:
-                if kind is not None and _stage_kind(x.title) == kind:
-                    raise LedgerError(
-                        f"cannot reopen {e.id}: {x.id} ({x.title}) is reopened "
-                        f"too, and at most one {kind} stage may be open"
-                    )
             reopened.append(e)
         if cmd != "reopen":
             _need_desc(cmd, e, desc)
@@ -2042,6 +2103,7 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
     }[cmd]
     for i in ids:
         print(f"{verb} {i}: {_cut(note)}{_in_stage(state[i])}")
+    _say(said)
     for i in keeps:
         print(f"note: {i} keeps its desc; rk set {i} --desc replaces it",
               file=sys.stderr)
@@ -2446,7 +2508,6 @@ def _cmd_stage_open(a: argparse.Namespace) -> int:
         )
         title: str = _title(_open_title(state, st.title, follows))
         _check_names(state, "stage", title, a)
-        _check_one_per_kind(state, title, f"stage-open {sid}")
         old: str = _stage_dir(st)
         new: str = f"pm/stages/{title}/"
         refs, k = _folder_move_refs(repo, state, f"stage-open {sid}", old, new)
@@ -2455,16 +2516,73 @@ def _cmd_stage_open(a: argparse.Namespace) -> int:
             {"status": "open", "title": title, "refs": refs.pop(sid, st.refs)},
         )  # fmt: skip
         ev["rules"] = rule_stamps(repo)
-        evs: list[dict[str, object]] = [ev] + [
-            make_event(who, "set", i, {"refs": r}) for i, r in refs.items()
-        ]
-        _rename_folder(repo, f"stage-open {sid}", old, new, moves)
         said[:] = [f"opened {sid}: {title}", f"folder {old} -> {new}"]
         said.append(f"refs: {k} rewritten")
+        evs: list[dict[str, object]] = [ev] + [
+            make_event(who, "set", i, {"refs": r}) for i, r in refs.items()
+        ] + _claim_event(who, state, sid, said)
+        _rename_folder(repo, f"stage-open {sid}", old, new, moves)
         return evs
 
     _append_renaming(repo, build, moves)
-    print("\n".join(said))
+    _say(said)
+    return 0
+
+
+def _cmd_stage_claim(a: argparse.Namespace) -> int:
+    """The calling session claims open stage S-n (R3): one claim line; it takes
+    the stage over from another session and ends its own claim elsewhere."""
+    repo: Path = _repo(a)
+    who: str = _name(a.who, "--who")
+    if not _session():
+        raise LedgerError(
+            f"stage-claim {a.id}: no session id ({SID_ENV} unset); run it from "
+            "the Claude Code session that takes the stage"
+        )
+    said: list[str] = []
+
+    def build(state: dict[str, Entry]) -> list[dict[str, object]]:
+        sid: str = resolve(state, a.id, stage=True)
+        st: Entry = state[sid]
+        if st.status != "open":
+            how: str = f": rk stage-open {sid}" if st.status == "planned" else ""
+            raise LedgerError(
+                f"{sid} is {st.status}: only an open stage is claimed{how}"
+            )
+        if st.claim == _session():
+            said.append(f"{sid} is claimed by this session already")
+            return []
+        return _claim_event(who, state, sid, said)
+
+    append(repo, build)
+    _say(said)
+    return 0
+
+
+def _code(st: Entry) -> str:
+    """A stage's code (`03b` of `03b-paper-x`); its id for a title without one."""
+    return st.title.split("-", 1)[0] if STAGE_RE.match(st.title) else st.id
+
+
+def token(state: dict[str, Entry], sess: str) -> str:
+    """The file token of session `sess` (D-154, R7): the code of the stage it
+    claims, else the first 8 characters of its id; '' without an id."""
+    mine: Entry | None = _claimed(state, sess)
+    return _code(mine) if mine is not None else sess[:8]
+
+
+def _cmd_token(a: argparse.Namespace) -> int:
+    """Read-only: the calling session's file token (nothing without a session
+    id); --stages: `S-n <code> <claiming sid8 or ->` per open stage (hooks)."""
+    state: dict[str, Entry] = load(_repo(a))
+    if not a.stages:
+        tok: str = token(state, _session())
+        if tok:
+            print(tok)
+        return 0
+    for st in sorted(state.values(), key=lambda x: x.lines[0]):
+        if st.type == "stage" and st.status == "open":
+            print(f"{st.id} {_code(st)} {st.claim[:8] or '-'}")
     return 0
 
 
@@ -2549,8 +2667,6 @@ def _cmd_stage_rename(a: argparse.Namespace) -> int:
             raise LedgerError(f"{sid} is named {title} already: nothing to rename")
         others: dict[str, Entry] = {k: v for k, v in state.items() if k != sid}
         _check_names(others, "stage", title, a)  # its own code stays its own
-        if st.status == "open":
-            _check_one_per_kind(others, title, f"stage-rename {sid}")
         old: str = _stage_dir(st)
         new: str = _stage_dir(replace(st, title=title))
         refs, k = _folder_move_refs(repo, state, f"stage-rename {sid}", old, new)
@@ -2710,8 +2826,10 @@ def _show_one(
         ("type", e.type), ("title", e.title),
         *([("desc", e.desc.replace("\n", "\\n"))] if e.desc else []),
         ("status", e.status),
-        *(  # D-56: one line when the shown status differs
-            [("shown", f"{s} (stage {e.stage} is {s})")]
+        *(  # D-56: one line when the shown status differs; R4: a claimed stage
+            [("shown", f"running {e.claim[:8]} (claimed by session {e.claim})")]
+            if e.claim
+            else [("shown", f"{s} (stage {e.stage} is {s})")]
             if (s := shown_status(state, e)) != e.status else []
         ),
         ("owner", e.owner), ("stage", e.stage),
@@ -2858,7 +2976,7 @@ def _sign_off_problems(
     if d.status != "done":
         out.append(f"{sign} is {d.status}, not in force")
     if sid not in d.links:  # its stage field alone is not enough: decisions
-        # default to the single open stage, so any user decision would pass
+        # default to the caller's open stage, so any user decision would pass
         out.append(f"{sign} does not link {sid} (--link {sid}); {fix}")
     if d.lines[0] < reopened:
         out.append(
@@ -2883,10 +3001,11 @@ def _reopen_line(events: list[tuple[int, dict[str, object]]], sid: str) -> int:
     return line
 
 
-def _stage_checks(repo: Path, ref: str, local: bool) -> None:
+def _stage_checks(repo: Path, ref: str, local: bool, hard_only: bool = False) -> None:
     """The doctor checks of one open stage, before it is closed: prints what
     they find; refuses (LedgerError) on a missing ref or stage folder.
-    `local`: pm/ is local only (`_findings`)."""
+    `local`: pm/ is local only (`_findings`). `hard_only`: the rerun under the
+    lock (DB-21), silent unless it refuses."""
     raw: bytes = (repo / LEDGER_REL).read_bytes()
     events: list[tuple[int, dict[str, object]]] = _parse(raw)
     state: dict[str, Entry] = fold(events)
@@ -2894,8 +3013,8 @@ def _stage_checks(repo: Path, ref: str, local: bool) -> None:
     if state[sid].status != "open":
         return  # refused below, with the reason
     found, notes = _findings(repo, raw, events, state, sid, False, local)
-    if not found:  # the git and pm notes alone are not worth a line (D-73)
-        return
+    if not found or (hard_only and not any(h for h, _, _ in found)):
+        return  # the git and pm notes alone are not worth a line (D-73)
     n_hard: int = _print_findings(found, notes, f"checks {sid}")
     if n_hard:
         raise LedgerError(
@@ -3167,6 +3286,7 @@ def _cmd_stage_close(a: argparse.Namespace) -> int:
             raise LedgerError(
                 f"stage-close {sid} refused: {sid} is {stage.status}, not open"
             )
+        _stage_checks(repo, sid, local, hard_only=True)  # R5, DB-21: the lock's view
         problems: list[str] = []
         busy: list[Entry] = sorted(
             (
@@ -3226,10 +3346,11 @@ G_IGNORED: str = (
 )
 G_UNCOMMITTED: str = "done stage not in HEAD (the user commits it)"
 G_NOSTAGE: str = (
-    "entry without stage, made while a stage was open (set ID --stage S-n)"
+    "entry without stage, made while one or more stages were open (set ID "
+    "--stage S-n)"
 )
 G_LATE: str = (
-    "entry without stage, made after a stage closed, before the next opened "
+    "entry without stage, made while no stage was open, after one closed "
     "(set ID --stage S-n; an open task only into an open stage)"
 )
 G_RUNNING: str = (
@@ -3980,7 +4101,8 @@ def _doctor_start(a: argparse.Namespace) -> int:
     """Session start. The kit part, at most 3 lines (the hook cuts it at 3): kit
     line, then up to two rule files behind the kit; with more than two, one and
     '+N more'. A local or broken pm/config.json takes line 2, leaving one line
-    (D-71). Then the `spec: ` lines (`_spec_lines`)."""
+    (D-71). Then the claim lines (`_claim_lines`) and the `spec: ` lines
+    (`_spec_lines`)."""
     print(f"kit {kit_version()}")
     try:
         repo: Path = _repo(a)
@@ -4006,9 +4128,30 @@ def _doctor_start(a: argparse.Namespace) -> int:
         state: dict[str, Entry] = load(repo)
     except (LedgerError, OSError):
         return 0
-    for line in _spec_lines(state):
+    for line in _claim_lines(state, _session()) + _spec_lines(state):
         print(line)
     return 0
+
+
+def _claim_lines(state: dict[str, Entry], sess: str) -> list[str]:
+    """R4: the stage this session claims, or none, then each open stage another
+    session claims with its take-over command; [] when no stage is open and
+    without a session id (it can claim nothing)."""
+    if not sess or not any(
+        x.type == "stage" and x.status == "open" for x in state.values()
+    ):
+        return []
+    mine: Entry | None = _claimed(state, sess)
+    out: list[str] = [
+        f"stage: {mine.id} {_stage_dir(mine)} (claimed by this session)"
+        if mine is not None else "stage: none claimed by this session"
+    ]
+    for st in sorted(state.values(), key=lambda x: x.lines[0]):
+        if st.claim and st.claim != sess:
+            out.append(
+                f"{st.id} claimed by {st.claim[:8]}; take over: rk stage-claim {st.id}"
+            )
+    return out
 
 
 def _spec_lines(state: dict[str, Entry]) -> list[str]:
@@ -4296,6 +4439,17 @@ def _parser() -> argparse.ArgumentParser:
     pr: argparse.ArgumentParser = sub.add_parser("recent", parents=[common])
     pr.add_argument("-n", type=int, default=10)
     sub.add_parser("render", parents=[common])
+    sub.add_parser(
+        "token",
+        parents=[common],
+        description="Read-only: the file token of the calling session (the code of "
+        f"the stage it claims, else the first 8 characters of {SID_ENV}; nothing "
+        "without one), for handoff-<date>-<token>.md, auto-<stamp>-<token>.md and "
+        "pm/logs/team/<run>-<token>/.",
+    ).add_argument(
+        "--stages", action="store_true",
+        help="one line per open stage: S-n, its code, the claiming sid8 or -",
+    )
     pz: argparse.ArgumentParser = sub.add_parser("stage-close", parents=[common])
     pz.add_argument("id")
     pz.add_argument("--sign-off", default=None)
@@ -4304,6 +4458,12 @@ def _parser() -> argparse.ArgumentParser:
     po.add_argument("id")
     po.add_argument("--follows", default=None)
     po.set_defaults(imported=False, legacy_id=None)  # for _check_names
+    sub.add_parser(
+        "stage-claim",
+        parents=[common],
+        description=f"The calling session ({SID_ENV}) claims open stage ID, also "
+        "one another session claims; its claim on another stage ends.",
+    ).add_argument("id")
     pr: argparse.ArgumentParser = sub.add_parser("stage-rename", parents=[common])
     pr.add_argument("id")
     pr.add_argument("topic")
@@ -4372,6 +4532,8 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "doctor": _cmd_doctor,
     "reref": _cmd_reref,
     "stage-open": _cmd_stage_open,
+    "stage-claim": _cmd_stage_claim,
+    "token": _cmd_token,
     "stage-rename": _cmd_stage_rename,
 }
 

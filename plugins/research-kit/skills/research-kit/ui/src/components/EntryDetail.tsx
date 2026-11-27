@@ -1,5 +1,7 @@
 import { useContext, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { DiffView } from "@/components/DiffView";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EntryIndex, IdLink, Linked } from "@/components/IdLink";
 import { TypeBadge } from "@/components/TypeBadge";
@@ -9,10 +11,13 @@ import {
   byId,
   earlierTitles,
   evMeta,
+  fetchDiff,
   fileStat,
+  shownLabel,
   shownStatus,
   stageCodeOf,
   storedLine,
+  type DiffResponse,
   type Entry,
   type FileChange,
   type Ev,
@@ -62,6 +67,15 @@ function Val({ v, ids, own }: { v: unknown; ids: Set<string>; own?: string }) {
 }
 
 function HistoryLine({ ev, ids, own }: { ev: Ev; ids: Set<string>; own?: string }) {
+  if (ev.ev === "claim") {
+    const session = typeof ev.f.session === "string" ? ev.f.session : "";
+    return (
+      <li className="text-xs">
+        <span className="font-mono text-muted-foreground">{fmtTs(ev.ts)}</span> {ev.who}{" "}
+        <span className="font-semibold">claimed by {session.slice(0, 8)}</span>
+      </li>
+    );
+  }
   const meta = evMeta(ev);
   return (
     <li className="text-xs">
@@ -144,6 +158,41 @@ function FileLine({ f, onFile }: { f: FileChange; onFile?: (path: string) => voi
   );
 }
 
+type DiffState =
+  | { status: "loading" }
+  | { status: "error"; message: string }
+  | { status: "ready"; data: DiffResponse };
+
+function DetailTabs({ id, children }: { id: string; children: React.ReactNode }) {
+  const [diff, setDiff] = useState<DiffState>();
+
+  function load(tab: string): void {
+    if (tab !== "diff" || diff) return;
+    setDiff({ status: "loading" });
+    void fetchDiff(id).then(
+      (data) => setDiff({ status: "ready", data }),
+      (error: unknown) => setDiff({
+        status: "error", message: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
+
+  return (
+    <Tabs defaultValue="details" onValueChange={load}>
+      <TabsList>
+        <TabsTrigger value="details">Details</TabsTrigger>
+        <TabsTrigger value="diff">Diff</TabsTrigger>
+      </TabsList>
+      <TabsContent value="details">{children}</TabsContent>
+      <TabsContent value="diff">
+        {diff?.status === "loading" && <p role="status">loading diff...</p>}
+        {diff?.status === "error" && <p role="alert">could not load diff: {diff.message}</p>}
+        {diff?.status === "ready" && <DiffView diff={diff.data} />}
+      </TabsContent>
+    </Tabs>
+  );
+}
+
 export function EntryDetail({
   ledger,
   id,
@@ -209,8 +258,19 @@ export function EntryDetail({
   const stage = e.stage ? idx.get(e.stage) : undefined;
   // stage code of the entry shown (a stage: its own code): resolves a bare work item (W6b)
   const own: string | undefined = stageCodeOf(e.type === "stage" ? e.title : stage?.title ?? "");
+  const files = e.files ?? [];
+  const gitTrace = [e.branch, ...(e.commits ?? [])].filter(Boolean).join(" ");
+  // the claim row (R17-R19): exactly when `claim` is set, the condition of the badge
+  // `running <sid8>`; since = the last claim event of that session (events are in log order)
+  const claimTs: string | undefined = ledger.events
+    .filter((v) => v.id === e.id && v.ev === "claim" && v.f.session === e.claim)
+    .pop()?.ts;
+  const claimRow: [string, React.ReactNode][] = e.claim
+    ? [["claimed", `${e.claim.slice(0, 8)} (session ${e.claim}${claimTs ? `, since ${fmtTs(claimTs)}` : ""})`]]
+    : [];
   const fields: [string, React.ReactNode][] = [
     ["owner", e.owner || "-"],
+    ...claimRow,
     [
       "stage",
       e.stage ? (
@@ -249,12 +309,12 @@ export function EntryDetail({
   const events = ledger.events.filter((v) => v.id === e.id);
   const stored = storedLine(e, stage); // "" when stored and shown status agree
 
-  return (
-    <div className="p-4">
+  const detail = (
+    <>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-lg font-semibold">{e.id}</span>
         <TypeBadge type={e.type} />
-        <StatusBadge status={shownStatus(e)} />
+        <StatusBadge status={shownStatus(e)}>{shownLabel(e)}</StatusBadge>
         {e.extra.imported === true && <Badge variant="outline">imported</Badge>}
       </div>
       {stored && <p className="mt-1 text-xs text-muted-foreground">{stored}</p>}
@@ -294,18 +354,22 @@ export function EntryDetail({
           <p className="mt-1 text-sm text-muted-foreground">(no note)</p>
         )}
       </details>
-      {(e.files ?? []).length > 0 && (
+      {(files.length > 0 || gitTrace) && (
         <Section title="Files">
-          {(e.branch || (e.commits ?? []).length > 0) && (
+          {gitTrace && (
             <p className="mb-1 font-mono text-xs text-muted-foreground">
-              {[e.branch, ...(e.commits ?? [])].filter(Boolean).join(" ")}
+              {gitTrace}
             </p>
           )}
-          <ul className="space-y-0.5">
-            {(e.files ?? []).map((f, i) => (
-              <FileLine key={`${f.path}:${i}`} f={f} onFile={onFile} />
-            ))}
-          </ul>
+          {files.length > 0 ? (
+            <ul className="space-y-0.5">
+              {files.map((f, i) => (
+                <FileLine key={`${f.path}:${i}`} f={f} onFile={onFile} />
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-muted-foreground">no files recorded</p>
+          )}
         </Section>
       )}
       {e.links.length > 0 && <Section title="links"><ul>{e.links.map((x) => line("links", x))}</ul></Section>}
@@ -326,6 +390,13 @@ export function EntryDetail({
           ))}
         </ul>
       </Section>
+    </>
+  );
+  return (
+    <div className="p-4">
+      {files.length > 0 || gitTrace ? (
+        <DetailTabs key={`${ledger.repo}:${id}`} id={id}>{detail}</DetailTabs>
+      ) : detail}
     </div>
   );
 }

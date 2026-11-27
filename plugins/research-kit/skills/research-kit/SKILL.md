@@ -24,10 +24,10 @@ reference is core AGENTS.md 4.2. `add` and `set` take `--label L` (form
 title is its folder name, changed only by `stage-rename`; every ID argument also takes a
 label or a stage code (`03b`); receipts print the real ID and the entry's stage
 (or `(no stage)`); `set --stage` with the stage the entry already has writes
-nothing (`unchanged`); an `add` gets the single open stage by default; when there
-is none (no stage open, or several) and the new entry is closed (a decision) and `--link`s a closed
-stage, the receipt says `(no stage: S-n is closed)` (an open entry gets the plain
-`(no stage)`). Only open tasks block a stage close, so for every type but task
+nothing (`unchanged`); an `add` gets the stage the session claims by default, else
+the single open stage; when there is none (no stage open, or several) and the
+new entry is closed (a decision) and `--link`s a closed stage, the receipt says
+`(no stage: S-n is closed)` (an open entry gets the plain `(no stage)`). Only open tasks block a stage close, so for every type but task
 and stage (debt, deferred, fetch, handoff, declared types) `stage` means "raised
 in": an open one may be put into a closed stage (`add --stage`, `set --stage`,
 an import row), and one already there may `start` or `reopen` (neither changes
@@ -51,7 +51,13 @@ planned or shelved stage; such an entry stays stored `open` but is shown as
 `planned` (`shelved`): out of the open list and counts, found by `list --status
 planned` or `list --stage S-n`, open again by itself at `stage-open`; the
 `planned N:` line of `list` gives each stage's entry count `(k entries)` and
-`show` names the stored and the shown status). Every `--ref` (add, set, close, drop,
+`show` names the stored and the shown status). `stage-claim S-n` gives an open
+stage to the calling session (stage-open, `add stage --open` and a stage's
+reopen claim it too); `token [--stages]` (read-only) prints the session's file
+token, the code of its claimed stage, else the first 8 characters of its session
+id, used in `handoff-<date>-<token>.md`, `auto-<stamp>-<token>.md` and
+`pm/logs/team/<run>-<token>/` (`--stages`: one line `S-n <code> <sid8|->` per
+open stage, for the hooks). Every `--ref` (add, set, close, drop,
 shelve, reopen, supersede, stage-close) must name an existing file, relative to the repo
 root (a `://` URL, `doi:` or `arXiv:` passes; a path outside the repo is refused;
 imports exempt; checked against the main checkout, so in a worktree merge first):
@@ -130,14 +136,18 @@ The command argument says the mode: init, add-kind, upgrade, sync or close.
    - kinds (`multiSelect: true`; the five ids above);
    - mode: `full` (stage folders, close checklist) or `light` (no stage
      folders; critics, the ledger, logs, handoffs stay);
-   - git policy: `user` (the user commits) or `orchestrator` (the lead commits
-     and merges);
+   - git policy: `user` (the user commits), `orchestrator` (the lead commits
+     and merges) or `integrator` (several sessions share the repo, each commits
+     in its own worktree; one named session fast-forwards the integration
+     branch; it needs local-only pm/, so it implies yes to the local-only
+     question below; then also ask, as plain text, that session's name for
+     the appendix line `Integrator: <session name>`);
    - local only: "Keep pm/ and the rule files out of git (local only)?" no
      (recommended) / yes; yes gives `--pm local` in step 2;
    - global note: "Add the research-kit team-roles note to your global
      `~/.claude/CLAUDE.md`?" yes (recommended) / no. Run `global-rules` (dry
      run) first; if it prints "up to date", drop this question and step 5.
-2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator> --pm <local|tracked>` (`tracked` unless the local-only answer is yes).
+2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator|integrator> --pm <local|tracked>` (`tracked` unless the local-only answer is yes). With `integrator` (only with `--pm local`; init refuses it otherwise), init writes `Integrator: <session name>` below `Git policy:`; put the name in. An existing repo switches with `sync --git <policy> --write` (to `integrator` only when pm/ is local or the same call has `--pm local`).
    Exit 1 = repo already initialised or unknown kind: tell the user, stop.
 3. Follow each kind file's first-session section with the user where it has
    one (no section = nothing to ask), then the appendix lines (project name,
@@ -244,7 +254,8 @@ Full mode only (light has no stage entries: say so and stop).
 
 1. Name the stage being closed: the open stages are
    `rk.py list --type stage`; its folder is `pm/stages/NN-<kind>-<topic>/`.
-   Several open stages (at most one per kind): ask which. A legacy stage path from the
+   The stage this session claims (`running <sid8>` in the list; the session start
+   block names it); none or another one: ask which. A legacy stage path from the
    appendix is read-only: do not close it.
 2. First check the stage's **Done when** condition mechanically; if it does
    not hold, stop and tell the user what is missing. (Sign-off is not part of

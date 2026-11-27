@@ -7,7 +7,7 @@ Close a stage. The steps are here, so no second skill load is needed. Arguments:
 
 Full mode only (light has no stage entries: say so and stop). `rk` below = `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py"`, run from the repo root. On Windows without `python3`, use `py -3 -I` in its place.
 
-1. Name the stage: open stages are `rk list --type stage`; its folder is `pm/stages/NN-<kind>-<topic>/`. Several open: ask which (AskUserQuestion). A legacy stage path from the appendix is read-only: do not close it.
+1. Name the stage: open stages are `rk list --type stage`; its folder is `pm/stages/NN-<kind>-<topic>/`. The default is the stage this session claims (`running <sid8>`; the session start block names it). None claimed, or the user names another: ask which (AskUserQuestion). A legacy stage path from the appendix is read-only: do not close it.
 2. Check the stage's Done when mechanically. Not met: stop and tell the user what is missing. Sign-off is not part of it.
 3. Read the repo's `AGENTS.md` section 3.4 "Stage close" and run its 8 steps in the order given there, one todo per step, with the owner the checklist names. Why: 3.4 is the single source; never work from memory or a copy.
 4. Confirm each step's output exists before the next. The chat archive and the stage README file index come before the sign-off question; sign-off and `stage-close` come last and are not in the archive.

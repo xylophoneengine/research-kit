@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "@/App";
 import { Board } from "@/components/Board";
+import { EntryTable } from "@/components/EntryTable";
 import { Filters } from "@/components/Filters";
 import { Storyline } from "@/components/timeline/Storyline";
 import { EntryDetail } from "@/components/EntryDetail";
@@ -242,6 +243,120 @@ test("split: board -> pane below, other tabs -> pane right (T-124, DB-90)", () =
   expect(html(false, "R")).toMatch(/style="width:70%"/);
 });
 
+// ---- Stage claims (S-6 R10) -----------------------------------------------------
+// The kit sends a claimed open stage as `claim` (the full session id) with shown "running";
+// the viewer shows `running <sid8>` (shownLabel) and, on a board card, data-claim="<sid8>".
+
+const CL = stage("S-1", "open", "01-software-a", { claim: "aaaaaaaa-session-a", shown: "running" });
+const OP = stage("S-2", "open", "02-software-b", { claim: "", shown: "open" }); // unclaimed: the kit sends ""
+const claimEv: Ev = {
+  line: 3, ts: "2026-11-20T09:02:00+01:00", who: "lead", ev: "claim", id: "S-1",
+  f: { session: "aaaaaaaa-session-a" },
+};
+const addEv: Ev = { line: 1, ts: "2026-11-20T09:00:00+01:00", who: "lead", ev: "add", id: "S-1", f: {} };
+
+test("board: a claimed stage is a running card with its sid8, an unclaimed open stage is unchanged (R10)", () => {
+  const html = board({ entries: [CL, OP] });
+  expect(rowsIn(html, "running")).toEqual(["S-1"]);
+  expect(rowsIn(html, "open")).toEqual(["S-2"]);
+  const card = (id: string): string => html.split("<button").find((b) => b.includes(`data-row="${id}"`)) ?? "";
+  expect(attr(card("S-1"), "data-claim")).toBe("aaaaaaaa");
+  expect(txt(card("S-1"))).toContain("aaaaaaaa");
+  expect(attr(card("S-2"), "data-claim")).toBeUndefined();
+  expect(txt(card("S-2"))).not.toContain("aaaaaaaa");
+});
+
+test("list: the status cell of a claimed stage reads `running aaaaaaaa`, an unclaimed one `open` (R10)", () => {
+  const html = renderToStaticMarkup(
+    <EntryTable entries={[CL, OP]} sort="default" desc={false} onSort={() => {}} selected={null}
+      onSelect={() => {}} onStep={() => {}} />,
+  );
+  const row = (id: string): string => txt(html.split("<tr").find((r) => r.includes(`data-row="${id}"`)) ?? "");
+  expect(row("S-1")).toContain("running aaaaaaaa");
+  expect(row("S-2")).toContain("open");
+  expect(row("S-2")).not.toContain("aaaaaaaa");
+});
+
+test("detail: a claimed stage shows `running aaaaaaaa`; its claim event is the history line `claimed by aaaaaaaa` (R10)", () => {
+  const ledger: Ledger = { repo: "/r", entries: [CL, OP], events: [addEv, claimEv], types: { stage: "S" } };
+  const html = renderToStaticMarkup(<EntryDetail ledger={ledger} id="S-1" />);
+  expect(txt(html)).toContain("running aaaaaaaa");
+  const lis = html.split("<li").slice(1).map((l) => txt(l.slice(0, l.indexOf("</li>"))));
+  const line = lis.find((l) => l.includes("claimed by"));
+  expect(line).toMatch(/2026.* lead claimed by aaaaaaaa$/); // time, who, the text; no `session=` pair, no full id
+  expect(line).not.toContain("session=");
+  expect(line).not.toContain("aaaaaaaa-session-a");
+  expect(lis.some((l) => /lead add$/.test(l))).toBe(true);    // other history lines unchanged
+  const plain: Ledger = { ...ledger, events: [addEv] };
+  const open = renderToStaticMarkup(<EntryDetail ledger={plain} id="S-2" />);
+  expect(txt(open)).not.toContain("aaaaaaaa");
+});
+
+// ---- Claim row in the detail pane (06/W2, R17-R21) ---------------------------------
+// A claimed open stage (`claim` set) shows a `claimed` pair in the dl, directly after `owner`:
+// `<sid8> (session <full id>, since <ts of the last claim event of that session>)`; V6 is the
+// R10 detail case above, unchanged. No case pins an hour or a day: the time form is read off the
+// `created` row of a stub entry (fmtTs is local time, no TZ is fixed).
+
+// the label/value pairs of the detail pane's first dl, in order
+const dlRows = (html: string): [string, string][] =>
+  [...html.matchAll(/<dt[^>]*>(.*?)<\/dt><dd[^>]*>(.*?)<\/dd>/g)].map((m) => [txt(m[1]), txt(m[2])]);
+const detailRows = (entries: Entry[], events: Ev[], id: string): [string, string][] =>
+  dlRows(renderToStaticMarkup(<EntryDetail ledger={{ repo: "/r", entries, events, types: { stage: "S" } }} id={id} />));
+// a timestamp in the form of the `created` row
+const asCreated = (ts: string): string =>
+  detailRows([stage("S-9", "open", "09-x", { created: ts })], [], "S-9").find(([k]) => k === "created")?.[1] ?? "";
+const claimAt = (id: string, session: string, ts: string, line: number): Ev =>
+  ({ line, ts, who: "lead", ev: "claim", id, f: { session } });
+
+test("V1 detail: a claimed open stage shows `claimed <sid8> (session <id>, since <ts>)` right after owner", () => {
+  const ts = "2026-11-27T14:07:00+01:00";
+  const s = stage("S-1", "open", "01-software-a", { claim: "aaaaaaaa-1111", shown: "running", created: ts });
+  const rows = detailRows([s], [addEv, claimAt("S-1", "aaaaaaaa-1111", ts, 2)], "S-1");
+  const i = rows.findIndex(([k]) => k === "owner");
+  expect(i).toBeGreaterThanOrEqual(0);
+  expect(rows[i + 1]).toEqual(["claimed", `aaaaaaaa (session aaaaaaaa-1111, since ${asCreated(ts)})`]);
+  expect(rows[i + 2][0]).toBe("stage");
+});
+
+test("V2 detail: no `claimed` row for an open stage with claim \"\" nor for an entry without a claim", () => {
+  const open = stage("S-2", "open", "02-software-b", { claim: "", shown: "open" });
+  const t = task("T-1", "S-2");
+  const ev = [claimAt("S-2", "aaaaaaaa-1111", "2026-11-20T09:02:00+01:00", 2)];
+  expect(detailRows([open, t], ev, "S-2").map(([k]) => k)).not.toContain("claimed");
+  expect(detailRows([open, t], ev, "T-1").map(([k]) => k)).not.toContain("claimed");
+});
+
+test("V3 detail: after a takeover the row names the last claim's session and its time", () => {
+  const t1 = "2026-11-20T09:02:00+01:00";
+  const t2 = "2026-11-25T11:30:00+01:00"; // days later: the date differs in every time zone
+  const s = stage("S-1", "open", "01-software-a", { claim: "bbbbbbbb-2222", shown: "running" });
+  const ev = [addEv, claimAt("S-1", "aaaaaaaa-1111", t1, 2), claimAt("S-1", "bbbbbbbb-2222", t2, 3)];
+  const row = detailRows([s], ev, "S-1").find(([k]) => k === "claimed")?.[1];
+  expect(row).toBe(`bbbbbbbb (session bbbbbbbb-2222, since ${asCreated(t2)})`);
+  expect(row).not.toContain(asCreated(t1));
+  expect(row).not.toContain("aaaaaaaa");
+});
+
+test("V4 detail: a closed stage keeps its claim history line but shows no `claimed` row", () => {
+  const s = stage("S-1", "done", "01-software-a", { claim: "" });
+  const ev = [addEv, claimAt("S-1", "aaaaaaaa-1111", "2026-11-20T09:02:00+01:00", 2)];
+  const html = renderToStaticMarkup(
+    <EntryDetail ledger={{ repo: "/r", entries: [s], events: ev, types: { stage: "S" } }} id="S-1" />,
+  );
+  expect(dlRows(html).map(([k]) => k)).not.toContain("claimed");
+  expect(txt(html)).toContain("claimed by aaaaaaaa");
+});
+
+test("V5 detail: a claim without a claim event of that session reads `<sid8> (session <id>)`, no since", () => {
+  const s = stage("S-1", "open", "01-software-a", { claim: "aaaaaaaa-1111", shown: "running" });
+  const other = claimAt("S-1", "cccccccc-3333", "2026-11-20T09:02:00+01:00", 2); // another session's
+  for (const ev of [[addEv], [addEv, other]]) {
+    const row = detailRows([s], ev, "S-1").find(([k]) => k === "claimed")?.[1];
+    expect(row).toBe("aaaaaaaa (session aaaaaaaa-1111)");
+  }
+});
+
 // ---- Filters --------------------------------------------------------------------
 
 // R6: a facet set to all reads (all); a list reads its count
@@ -256,11 +371,11 @@ test("filters: a facet set to all reads (all)", () => {
   expect(buttons).toEqual(["status (all)", "type (2)", "stage", "owner (all)"]);
 });
 
-// ---- Timeline -------------------------------------------------------------------
+// ---- Stages -------------------------------------------------------------------
 
 // R4: a planned stage has the hollow dot (a solid border on the background fill, not
 // the dashed dot of the unstaged group), the planned badge, its queue place and no dates
-test("timeline: a planned stage has the hollow dot, the badge and its queue place", () => {
+test("stages: a planned stage has the hollow dot, the badge and its queue place", () => {
   // (T-105, R18) S-4 was updated long after its close: its span ends at the close event
   const late = { created: "2026-11-02T09:00:00+01:00", updated: "2026-11-20T09:00:00+01:00" };
   const events: Ev[] = [
@@ -302,7 +417,7 @@ test("timeline: a planned stage has the hollow dot, the badge and its queue plac
   expect(blocks(render("S-2")).map(dotOf)).toEqual(["live", "selected", "planned", "closed", "planned", "unstaged"]);
 });
 
-// T-105 R18 (guard): the last-updated date is not in the timeline span, it is in the
+// T-105 R18 (guard): the last-updated date is not in the stages span, it is in the
 // stage detail
 test("detail: a stage shows its updated line", () => {
   const s = stage("S-4", "done", "02-paper-d", { updated: "2026-11-20" });
@@ -358,6 +473,44 @@ test("detail: desc, folded agent note, files like a diff stat (T-126, D4)", () =
   expect(old).not.toContain("Files");
 });
 
+// CX1 (T-141): the Files section shows for commits or a branch alone
+test("detail: commits without files show the commits and 'no files recorded' (CX1)", () => {
+  const ledger: Ledger = {
+    repo: "/r", types: { task: "T" }, events: [],
+    entries: [task("T-9", "", { commits: ["abc1234"] }), task("T-10", "")],
+  };
+  const render = (id: string): string => renderToStaticMarkup(<EntryDetail ledger={ledger} id={id} />);
+  const html = render("T-9");
+  expect(html).toContain("Files");
+  expect(html).toContain("abc1234");
+  expect(html).toContain("no files recorded");
+  // none of files, commits, branch: no Files section
+  const bare = render("T-10");
+  expect(bare).not.toContain("Files");
+  expect(bare).not.toContain("no files recorded");
+});
+
+// CX3 (T-143, D-159): the detail has the tabs Details and Diff; Diff only for an
+// entry with files, commits or a branch (first paint: the diff fetch is not run)
+test("detail: Diff tab only for an entry with files, commits or a branch (CX3)", () => {
+  const f: FileChange = { path: "a.txt", old: "", status: "M", add: 1, del: 0, commit: "" };
+  const ledger: Ledger = {
+    repo: "/r", types: { task: "T" }, events: [],
+    entries: [
+      task("T-11", "", { commits: ["abc1234"] }), task("T-12", "", { files: [f] }),
+      task("T-13", "", { branch: "t/T-13" }), task("T-14", ""),
+    ],
+  };
+  // the text of each tab trigger (a button with role="tab")
+  const tabs = (id: string): string[] =>
+    [...renderToStaticMarkup(<EntryDetail ledger={ledger} id={id} />)
+      .matchAll(/<button[^>]*\brole="tab"[^>]*>([\s\S]*?)<\/button>/g)].map((m) => txt(m[1]));
+  expect(tabs("T-11")).toEqual(["Details", "Diff"]);
+  expect(tabs("T-12")).toContain("Diff");
+  expect(tabs("T-13")).toContain("Diff");
+  expect(tabs("T-14")).not.toContain("Diff");
+});
+
 // ---- Header ---------------------------------------------------------------------
 
 // R11 (guard): the exact button shows only in id mode; it carries its pressed state
@@ -373,11 +526,11 @@ test("header: exact button only in id mode, pressed state and label", () => {
   expect(exactTag(app("#/list"))).toBeUndefined();
   const prefix = app("#/list?q=T-1&idonly=1");
   const t1 = exactTag(prefix) ?? "";
-  expect(attr(t1, "aria-label")).toBe("exact match only: ids match by prefix, labels match whole");
+  expect(attr(t1, "aria-label")).toBe("exact match only: ids and labels match by prefix");
   expect(attr(t1, "aria-pressed")).toBe("false");
   expect(prefix).toContain(">exact</button>");
   const whole = app("#/list?q=T-1&idonly=1&exact=1");
   const t2 = exactTag(whole) ?? "";
-  expect(attr(t2, "aria-label")).toBe("exact match only: ids match whole, labels match whole");
+  expect(attr(t2, "aria-label")).toBe("exact match only: ids and labels match whole");
   expect(attr(t2, "aria-pressed")).toBe("true");
 });

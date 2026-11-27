@@ -119,7 +119,7 @@ Teammates may start their own subagents (web lookups, fetches). `/team`
 briefs make them use an agent type that can write files, run it in the
 foreground and write results next to the teammate's report as
 `<name>-r<round>-sub<k>.md` (the open stage's `notes/team/`; light mode or no
-open stage: `pm/logs/team/<run>/`), so long results never land in the lead's
+claimed stage: `pm/logs/team/<run>-<token>/`), so long results never land in the lead's
 context.
 
 Start Claude in a project folder you have trusted before: teammates start in
@@ -147,6 +147,10 @@ From 0.2.8: entries carry `desc`, `files`, `branch` and `commits`. A 0.2.7
 boolean"; update every machine and restart old sessions. A newer `rk` meeting a
 line written by a still newer kit stops with "line N was written by kit X,
 newer than this rk (Y): update research-kit, then run rk-sync and rk-doctor".
+
+From 0.2.9: `rk stage-open`, `rk add stage --open`, a stage `rk reopen` and
+`rk stage-claim` write claim lines (session id set). A 0.2.8 `rk` stops on one
+with the "written by kit X" message above: update machines, restart old sessions.
 
 ## Kinds
 
@@ -242,7 +246,7 @@ paper/library/pdfs/                 (manuscript/ appears at the draft stage)
 ```
 
 Light mode works the same without stage folders: `/team` tasks, critics into
-`pm/logs/team/<run>/`, the stage tables as a checklist.
+`pm/logs/team/<run>-<token>/`, the stage tables as a checklist.
 
 ## Zotero (`research-kit-lit`)
 
@@ -307,8 +311,8 @@ pm/
     README.md BRIEF.md LEDGER.md deliverables/ notes/ code/ chat/                 chat/ gitignored
   handoffs/open/    work packages for later sessions                              committed
   handoffs/done/    executed work packages                                        committed
-  handoffs/compact/ compaction handoffs + hook-made auto-<stamp>.md state files   gitignored
-  logs/             run and implementation logs; team/<run>/ = teammate reports   committed
+  handoffs/compact/ handoff-<date>-<token>.md + hook-made auto-<stamp>-<token>.md  gitignored
+  logs/             run and implementation logs; team/<run>-<token>/ = reports      committed
                     and critic reviews outside a stage (in a stage: notes/)
   reviews/          older critic reviews outside stages (light mode)              gitignored
   scratch/          throwaway work                                                gitignored
@@ -392,7 +396,7 @@ With `--pm local` (the local-only `/rk-init` question, asked with the kinds, mod
 
 `/rk-viewer` (or `rk ui` in a terminal) serves a read-only web page for
 `pm/ledger.jsonl` and opens it in your browser. Tabs: list, board, stages and
-timeline; a search box (also Ctrl/Cmd-K) finds an entry by id, title or note, and
+timeline; a search box (also Ctrl/Cmd-K) finds an entry by id, title, desc or note, and
 a detail pane shows one entry with its history. The stages tab shows one block
 per stage, and one for `unstaged / backlog`, each with its entries as cards, in
 the sort chosen in its sort menu; a block gives the stage's span of days, and a
@@ -429,6 +433,11 @@ it. It needs Python only: the built frontend is committed under
 `skills/research-kit/ui/`. The build writes a hash of the source files into
 `dist/src.sha256`; `test_ui.py` fails when that hash no longer matches the source
 (it does not compare the bundle itself).
+
+In the detail pane, **Diff** opens read-only Git patches for the entry's
+recorded commits or branch, limited to its recorded files when present.
+The viewer loads patches only when you open the tab and caps each file's
+patch at 100,000 bytes.
 
 While it serves, the viewer keeps a small state file
 `~/.cache/research-kit/ui/<port>.json` (pid, port, repo) and removes it when it
@@ -581,8 +590,8 @@ flowchart TD
 - The lead orchestrates and never does the legwork.
 - Briefs open with `DELIVERABLE:` (artifact + exact path) and `NOT IN SCOPE:`.
 - Teammates run only one-line read commands, the named check, one-line `rk` commands and one-line writes in their own scratch folder; anything else goes to the lead as plain lines in a file, which the lead runs inline, never as a script (a teammate's permission prompt may never reach you).
-- Full reports go to `<REPORTS>/<name>-r<round>.md`: the open stage's `notes/team/` in full mode, `pm/logs/team/<run>/` in light mode or with no open stage (`<run>` = start time `YYYY-MM-DD-HHMM`), outside a `pm/` repo the session scratchpad. `<round>` is the next free number for that name, so a report is never overwritten. Reports are committed, never in `pm/waste/`: a ledger ref to a report must outlive the waste folder. The lead gets a message of 500 chars or fewer, and the teammate's final text is one line with the report path. Each report reaches the lead twice: once as the message and once as the idle notification.
-- Critics write their review to the open stage's `notes/` (committed) or, with no open stage, `pm/logs/team/<run>/` (committed).
+- Full reports go to `<REPORTS>/<name>-r<round>.md`: the open stage's `notes/team/` in full mode, `pm/logs/team/<run>-<token>/` in light mode or with no claimed stage (`<run>` = start time `YYYY-MM-DD-HHMM`, `<token>` = `rk token`), outside a `pm/` repo the session scratchpad. `<round>` is the next free number for that name, so a report is never overwritten. Reports are committed, never in `pm/waste/`: a ledger ref to a report must outlive the waste folder. The lead gets a message of 500 chars or fewer, and the teammate's final text is one line with the report path. Each report reaches the lead twice: once as the message and once as the idle notification.
+- Critics write their review to the open stage's `notes/` (committed) or, with no claimed stage, `pm/logs/team/<run>-<token>/` (committed).
 - Files to discard: teammates list `TO-WASTE:` lines in their report; the lead collects them with one grep (see Deleting is off).
 - When reusing an idle teammate, restate the deliverable and the report lines.
 - Critics never fix; owners fix; max 2 rounds, then ask the user.
@@ -603,8 +612,12 @@ its work uncommitted. The fix: **files and commits are the store; the summary
 is only an index**, and after a compact it is a hypothesis until checked.
 
 **What.** One handoff file per session,
-`pm/handoffs/compact/handoff-YYYY-MM-DD.md` (gitignored), with six required
-slots (write "none" when empty):
+`pm/handoffs/compact/handoff-YYYY-MM-DD-<token>.md` (gitignored), with six
+required slots (write "none" when empty). The token keeps sessions that share a
+repo apart: it is the code of the stage the session claims (`03b`), else the
+first 8 characters of its session id; `rk token` prints it. The hooks pick this
+session's newest file (a token-less file of an older kit is the fallback) and
+look only in `pm/handoffs/compact/` when the repo has `pm/`.
 
 | Slot | Holds |
 |---|---|
@@ -639,7 +652,7 @@ sequenceDiagram
   L->>U: what matched, what differed, then Next step
 ```
 
-- In a repo with `pm/ledger.jsonl` the PreCompact hook itself also writes `pm/handoffs/compact/auto-<stamp>.md` (`rk list`, `rk recent -n 30`, `git status --short`), so a compact nobody announced still leaves a state file; the resume line names the newest one next to your handoff. A failed write is silent.
+- In a repo with `pm/ledger.jsonl` the PreCompact hook itself also writes `pm/handoffs/compact/auto-<stamp>-<token>.md` (`rk list`, `rk recent -n 30`, `git status --short`), so a compact nobody announced still leaves a state file; the resume line names this session's newest one next to your handoff. A new session that claims no stage sees, at start, the newest handoff of each open stage with its take-over command (`rk stage-claim S-n`). A failed write is silent.
 - rk-init/rk-sync keep a marked `## Compact Instructions` block in CLAUDE.md; Claude Code reads it on every compact, including auto-compact.
 - Trigger phrases: "get ready for compact", "ready for compaction",
   "prepare for compact", "I'm stopping here" (short messages only, so a pasted
@@ -693,8 +706,9 @@ Not bundled; install what your kinds use.
 ## Development
 
 ```
-git config core.hooksPath scripts/githooks   # once per clone: every push runs the gate
+git config core.hooksPath scripts/githooks   # once per clone: a push to main or a tag runs the gate, other branches the anon check
 bash scripts/release_check.sh                # the gate by hand (default: what a push of this branch would send)
+bash scripts/anon_check.sh origin/dev..dev   # the anon check by hand, as a push of dev or another branch runs it
 bash scripts/test-release-check.sh           # tests for the gate
 claude --plugin-dir plugins/research-kit     # try it without installing
 ```

@@ -7,6 +7,8 @@ H="$HOOKS/handoff-hook.sh"
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
 RK="$CLAUDE_PLUGIN_ROOT/skills/research-kit/scripts/rk.py"
 fail=0
+exec </dev/null  # the start hook reads its input JSON from stdin: never wait on the caller's
+unset CLAUDE_CODE_SESSION_ID  # hermetic: the runner's session must not claim (S-6 R2)
 # "bash" below means the interpreter running this suite: /bin/bash <suite> tests the hook under 3.2
 bash() { "$BASH" "$@"; }
 has() { case "$3" in *"$2"*) ;; *) echo "FAIL $1 lacks: $2"; fail=1;; esac; }
@@ -18,6 +20,9 @@ export CLAUDE_PROJECT_DIR="$(mktemp -d)"
 out="$(bash "$H" start)"; [ -z "$out" ] || { echo "FAIL start without ledger printed: $out"; fail=1; }
 out="$(bash "$H" pre)"; lacks pre "Decisions and done work" "$out"; last pre "4. End with the single next step." "$out"
 out="$(bash "$H" post)"; has post "[surviving-compaction]" "$out"; lacks post "Ledger tool" "$out"
+# no pm/: the handoff lives in the folder the project names, found within 4 levels (S-6 R8)
+mkdir -p "$CLAUDE_PROJECT_DIR/notes/s"; printf '# h\n' > "$CLAUDE_PROJECT_DIR/notes/s/handoff-2026-01-01.md"
+out="$(bash "$H" post)"; has nopm-walk "Handoff file: $CLAUDE_PROJECT_DIR/notes/s/handoff-2026-01-01.md" "$out"
 
 # ledger with T-1 open
 R="$(mktemp -d)"
@@ -163,6 +168,71 @@ out="$(CLAUDE_PLUGIN_ROOT="$P" bash "$H" start)"
 has stub-spec "kit line three" "$out"; lacks stub-spec "kit line four" "$out"
 has stub-spec "spec: S-4 03-software-local-only-mode" "$out"; has stub-spec "spec: S-5 04-paper-x" "$out"
 [ "$(printf '%s\n' "$out" | grep -c '^spec: ')" = 2 ] || { echo "FAIL stub-spec: not exactly 2 spec: lines"; fail=1; }
+# S-6 R4: 4 kit lines, then the claim lines: the cut keeps 3 kit lines, every claim line passes, before spec:
+cat > "$P/skills/research-kit/scripts/rk.py" <<'EOF'
+import sys
+a = sys.argv[1:]
+if a[:2] == ["doctor", "--start"]:
+    print("kit 0.9.0 (stub)")
+    print("kit line two")
+    print("kit line three")
+    print("kit line four")
+    print("stage: none claimed by this session")
+    print("S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4")
+    print("spec: S-4 03-software-x has no user decision labelled 03/SPEC (AGENTS.md 3.3)")
+elif a[:1] == ["list"]:
+    print("open 0 (stub list)")
+EOF
+out="$(CLAUDE_PLUGIN_ROOT="$P" bash "$H" start)"
+lacks stub-claim "kit line four" "$out"; has stub-claim "stage: none claimed by this session" "$out"
+has stub-claim "S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4" "$out"
+[ "$(printf '%s\n' "$out" | grep -A2 '^kit line three$' | tr '\n' '|')" = "kit line three|stage: none claimed by this session|S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4|" ] ||
+  { echo "FAIL stub-claim: claim lines not right after the kit lines"; fail=1; }
+# real rk.py with a session id: the stage this session claims is named in the start block
+C="$(mktemp -d)"; mkdir -p "$C/pm" && : > "$C/pm/ledger.jsonl"
+CLAUDE_CODE_SESSION_ID=cccccccc-hook-test python3 -I "$RK" add stage paper-x --open --repo "$C" >/dev/null
+out="$(CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=cccccccc-hook-test bash "$H" start)"
+has real-claim "stage: S-1 pm/stages/01-paper-x/ (claimed by this session)" "$out"
+has real-claim "S-1   running cccccccc" "$out"
+out="$(CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=dddddddd-hook-test bash "$H" start)"
+has real-claim-other "stage: none claimed by this session" "$out"
+has real-claim-other "S-1 claimed by cccccccc; take over: rk stage-claim S-1" "$out"
+# the session id from the hook input (session_id) wins over the env; no id at all: no claim lines
+out="$(printf '%s' '{"session_id": "cccccccc-hook-test", "hook_event_name": "SessionStart"}' |
+  CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=dddddddd-hook-test bash "$H" start)"
+has input-sid "stage: S-1 pm/stages/01-paper-x/ (claimed by this session)" "$out"
+lacks input-sid "take over" "$out"
+out="$(printf '%s' '{"hook_event_name": "SessionStart"}' | CLAUDE_PROJECT_DIR="$C" bash "$H" start)"
+lacks no-sid "stage: " "$out"; lacks no-sid "take over" "$out"; has no-sid "S-1   running cccccccc" "$out"
+# S-6 R7/R8: per-session files in pm/handoffs/compact/ only, token = claimed stage code, else sid8
+K="$C/pm/handoffs/compact"; mkdir -p "$K" "$C/notes"
+ina='{"session_id": "cccccccc-hook-test"}'; inb='{"session_id": "eeeeeeee-hook-test"}'
+inn='{"session_id": "ffffffff-hook-test"}'
+printf '# h\n' > "$K/handoff-2026-01-01.md"; touch -t 202601010000 "$K/handoff-2026-01-01.md"
+printf '# h\n' > "$K/handoff-2026-01-02-01.md"; touch -t 202601020000 "$K/handoff-2026-01-02-01.md"
+printf '# h\n' > "$K/handoff-2026-01-03-eeeeeeee.md"; touch -t 202601030000 "$K/handoff-2026-01-03-eeeeeeee.md"
+printf '# h\n' > "$C/notes/handoff-2027-01-01.md"  # outside the folder: never found (DB-95)
+out="$(printf '%s' "$ina" | CLAUDE_PROJECT_DIR="$C" bash "$H" pre)"
+has tok-pre "Handoff file: $K/handoff-2026-01-02-01.md" "$out"
+ls "$K" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-01\.md$' || { echo "FAIL tok-pre: no auto-<stamp>-01.md in $K"; fail=1; }
+out="$(printf '%s' "$ina" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"
+has tok-post "Handoff file: $K/handoff-2026-01-02-01.md" "$out"; has tok-post "-01.md; ledger lists" "$out"
+out="$(printf '%s' "$inb" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"  # no claim: its sid8
+has tok-sid8 "Handoff file: $K/handoff-2026-01-03-eeeeeeee.md" "$out"; lacks tok-sid8 "State file" "$out"
+out="$(printf '%s' "$inn" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"  # none of its own: the old kit's
+has tok-legacy "Handoff file: $K/handoff-2026-01-01.md" "$out"; lacks tok-legacy "notes/handoff" "$out"
+out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" pre)"  # no session id: the token-less file
+has tok-none "Handoff file: $K/handoff-2026-01-01.md" "$out"
+ls "$K" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z\.md$' || { echo "FAIL tok-none: no token-less auto file"; fail=1; }
+mv "$K/handoff-2026-01-01.md" "$C/notes/old-handoff.txt"
+out="$(printf '%s' "$inn" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"
+has tok-nofile "no handoff file of this session (handoff-YYYY-MM-DD-<token>.md, token: ffffffff)" "$out"
+# start: a session without a claim sees the newest handoff of each open stage and its take-over
+out="$(printf '%s' "$inb" | CLAUDE_PROJECT_DIR="$C" bash "$H" start)"
+has start-stage "handoff S-1 01: $K/handoff-2026-01-02-01.md (modified " "$out"
+has start-stage "; take over: rk stage-claim S-1" "$out"
+out="$(printf '%s' "$ina" | CLAUDE_PROJECT_DIR="$C" bash "$H" start)"; lacks start-own "handoff S-1" "$out"
+out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" start)"; lacks start-nosid "handoff S-1" "$out"
 # doctor fails (exit 2, text on stdout): nothing from it, the rest intact, exit 0
 cat > "$P/skills/research-kit/scripts/rk.py" <<'EOF'
 import sys

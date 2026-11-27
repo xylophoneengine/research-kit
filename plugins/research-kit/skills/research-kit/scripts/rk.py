@@ -6,11 +6,14 @@ AGENTS.md = template generic part (everything above "## Project appendix")
 Kind files pm/kinds/<kind>.md are generic as a whole.
 
 Usage:
-  python3 -I rk.py init <repo_dir> --kinds paper,software --mode full --git user
-      [--pm local|tracked]
+  python3 -I rk.py init <repo_dir> --kinds paper,software --mode full
+      --git user|orchestrator|integrator [--pm local|tracked]
   python3 -I rk.py add-kind <repo_dir> <kind>
   python3 -I rk.py upgrade <repo_dir>
   python3 -I rk.py sync <repo_dir> [--write] [--accept-drop] [--pm local|tracked]
+      [--git user|orchestrator|integrator]  (sets the appendix Git policy line;
+      integrator also adds an `Integrator: <session name>` line when missing;
+      init and sync refuse integrator unless pm/ is local, D-170)
       (--pm local: pm/ stays out of git: pm/config.json {"pm": "local"} and a
       block in git's exclude file instead of .gitignore/.gitattributes)
 
@@ -88,13 +91,24 @@ entries are exempt):
   python3 -I rk.py recent [-n N]
   python3 -I rk.py render
   python3 -I rk.py stage-open S-n [--follows S-m]   (a planned stage gets the
-      next NN, its folder P-<n>-... is renamed, refs are rewritten)
+      next NN, its folder P-<n>-... is renamed, refs are rewritten; several
+      stages may be open, also of one kind; stage-open, add stage --open and
+      reopen of a stage claim it for the calling session, CLAUDE_CODE_SESSION_ID)
+  python3 -I rk.py stage-claim S-n   (the calling session claims open stage S-n,
+      also from another session; one stage per session, its old claim ends;
+      stage-close ends a claim; a claimed stage shows "running <sid8>"; add
+      without --stage goes to the session's stage, else the single open one)
+  python3 -I rk.py token [--stages]   (read-only: the session's file token, the
+      code of its claimed stage, else its first 8 characters, nothing without a
+      session id; names handoff-<date>-<token>.md, auto-<stamp>-<token>.md,
+      pm/logs/team/<run>-<token>/; --stages: "S-n <code> <sid8|->" per open stage)
   python3 -I rk.py stage-rename S-n kind-topic [--note TEXT]   (changes the
       kind-topic part of a title; folder and refs follow; a done stage needs
       --note)
   python3 -I rk.py stage-close S-n --sign-off D-m [--ref PATH]...
       (runs the doctor checks of S-n first: refuses on a missing ref or
-      stage folder, prints the soft findings, then closes)
+      stage folder, prints the soft findings, then closes; the hard checks
+      run again under the ledger lock)
   python3 -I rk.py reref OLD NEW [--dry-run]   (after moving files: every ref
       starting with OLD gets NEW instead, on all entries incl. imported and
       done ones; all or nothing, refused if a new path does not exist)
@@ -142,7 +156,18 @@ MODES: tuple[str, ...] = ("light", "full")
 GIT_POLICIES: dict[str, str] = {
     "user": "user commits",
     "orchestrator": "orchestrator commits",
+    "integrator": "integrator commits",  # D-155: each session in its worktree
 }
+INTEGRATOR: str = "<session name>"  # `Integrator:` placeholder, filled by hand
+
+
+def set_git(appendix: str, policy: str) -> str:
+    """`Git policy:` set to `policy`; for integrator also an `Integrator:` line
+    below it when the appendix has none (D-155)."""
+    value: str = GIT_POLICIES[policy]
+    if policy == "integrator" and get_field(appendix, "Integrator") is None:
+        value += f"\nIntegrator: {INTEGRATOR}"
+    return set_field(appendix, "Git policy", value)
 CORE_STAMP_RE: re.Pattern[str] = re.compile(r"<!-- research-kit: \S+ -->")
 LEGACY_STAMP_RE: re.Pattern[str] = re.compile(r"<!-- paper-playbook: \S+ -->")
 KINDS_RE: re.Pattern[str] = re.compile(
@@ -158,6 +183,10 @@ _NO_GIT: str = "no git repo: exclude block not written"
 _REFUSAL: str = (
     "pm/ has files in git; local-only needs them untracked first "
     "(git rm -r --cached pm/ is yours to run)"
+)
+_INTEGRATOR_REFUSAL: str = (  # D-170
+    "--git integrator needs a local-only pm/ (sessions share one ledger that no "
+    "branch carries): add --pm local, or use --git user or orchestrator"
 )
 _EXCL_LABEL: str = ".git/info/exclude"
 _PM_MODES: tuple[str, ...] = ("local", "tracked")
@@ -567,13 +596,16 @@ def cmd_init(
     if cfg is None:
         return 1
     local: bool = (pm or cfg["pm"]) == "local"  # the flag wins over the file
+    if git_policy == "integrator" and not local:
+        print(_INTEGRATOR_REFUSAL)
+        return 1
     if pm == "local" and ledger.git_tracked(repo_dir, "pm/"):
         print(_REFUSAL)
         return 1
     template: str = _read(TEMPLATE_DIR / "AGENTS.md")
     head, app = split(template, "template")
     app = set_field(app, "Mode", mode)
-    app = set_field(app, "Git policy", GIT_POLICIES[git_policy])
+    app = set_git(app, git_policy)
     app = set_kinds(app, kinds)
     _write(target, head + app)
     dirs, files = _missing(repo_dir, mode)
@@ -667,13 +699,21 @@ def _diff(old: str, new: str, name: str) -> str:
 
 
 def cmd_sync(
-    repo_dir: Path, write: bool, accept_drop: bool, pm: str | None = None
+    repo_dir: Path,
+    write: bool,
+    accept_drop: bool,
+    pm: str | None = None,
+    git_policy: str | None = None,
 ) -> int:
     """Dry-run by default; one combined report and one write decision.
 
-    `pm` None: the mode is read from pm/config.json."""
+    `pm` None: the mode is read from pm/config.json. `git_policy` None: the
+    appendix `Git policy:` line stays."""
     if pm is not None and pm not in _PM_MODES:
         print(f"pm must be one of {_PM_MODES}")
+        return 1
+    if git_policy is not None and git_policy not in GIT_POLICIES:
+        print(f"git must be one of {tuple(GIT_POLICIES)}")
         return 1
     cfg: dict[str, object] | None = _config(repo_dir)
     if cfg is None:
@@ -682,6 +722,9 @@ def cmd_sync(
     if repo is None:
         return 1
     local: bool = (pm or cfg["pm"]) == "local"
+    if git_policy == "integrator" and not local:
+        print(_INTEGRATOR_REFUSAL)
+        return 1
     if pm == "local" and ledger.git_tracked(repo_dir, "pm/"):
         print(_REFUSAL)
         return 1
@@ -706,6 +749,9 @@ def cmd_sync(
     else:
         new = merge(template, repo)
         agent_drops = dropped_lines(template, repo)
+    if git_policy is not None:
+        new_head, new_app = split(new, "repo AGENTS.md")
+        new = new_head + set_git(new_app, git_policy)
     drops += [("AGENTS.md", ln) for ln in agent_drops]
     if new != repo:
         writes[repo_dir / "AGENTS.md"] = new
@@ -853,6 +899,7 @@ def main() -> int:
     ps.add_argument("--write", action="store_true")
     ps.add_argument("--accept-drop", action="store_true")
     ps.add_argument("--pm", choices=_PM_MODES)
+    ps.add_argument("--git", default=None, choices=tuple(GIT_POLICIES))
     pg: argparse.ArgumentParser = sub.add_parser("global-rules")
     pg.add_argument("--claude-md", type=Path, default=Path("~/.claude/CLAUDE.md"))
     pg.add_argument("--write", action="store_true")
@@ -869,7 +916,7 @@ def main() -> int:
         return cmd_upgrade(a.repo_dir)
     if a.cmd == "global-rules":
         return cmd_global_rules(a.claude_md.expanduser(), a.write)
-    return cmd_sync(a.repo_dir, a.write, a.accept_drop, a.pm)
+    return cmd_sync(a.repo_dir, a.write, a.accept_drop, a.pm, a.git)
 
 
 if __name__ == "__main__":

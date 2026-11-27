@@ -1,4 +1,4 @@
-<!-- research-kit-kind software: 2026-11-22a -->
+<!-- research-kit-kind software: 2026-11-26a -->
 # Kind: software
 
 Applies to an app, library, tool or driver built with an orchestrator plus
@@ -70,10 +70,11 @@ fit; without them, run each stage by hand from the rules below.
 
 ## Git policy
 
-Read `Git policy:` in the appendix of `AGENTS.md`; core section 7 defines both values (`user commits`, `orchestrator commits`). Software additions:
+Read `Git policy:` in the appendix of `AGENTS.md`; core section 7 defines the three values (`user commits`, `orchestrator commits`, `integrator commits`). Software additions:
 
 - `user commits`: implementers work in the working tree on disjoint file sets, so parallel tasks never edit the same file.
 - `orchestrator commits`: only the lead merges into main (after no BLOCKING critic finding is open and minors are logged as debt, the Done when check passes, and a named teammate has run the full suite with the lead reading the tail); one `task` entry per plan task; its note records Tests / Impl / Review / Merged, one `--note` line per step (`rk set T-<n> --note ...`; notes append). There is one ledger per repo, in the main checkout: `rk` run inside a git worktree finds the main checkout's `pm/ledger.jsonl` by itself, so nobody passes a path and implementers in worktrees update their task as above. The lead merges with `git merge --no-ff --no-commit <branch>`, then `git add pm/ledger.jsonl`, then `git commit`, so each merge commit carries the ledger; no ledger-only commits; never commit `pm/ledger.jsonl` on a worktree branch.
+- `integrator commits`: as `orchestrator commits` within each session (its own tasks, worktree branches, gate, suite run), with these changes: each session's branch is cut from the integration branch and reaches it only by a fast-forward the session named in `Integrator:` makes (rebase onto the moved branch first when it went ahead; never a merge commit); the full suite runs on the integration branch after each fast-forward; main moves only on the user's "release" (one version bump, full gate first). `pm/` is local only there (core 7), so no commit carries `pm/ledger.jsonl` and nobody merges it.
 
 ## Benchmarks / computational experiments
 
