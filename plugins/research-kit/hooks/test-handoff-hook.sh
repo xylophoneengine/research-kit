@@ -334,7 +334,7 @@ out="$(printf '%s' "$inn" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"; lacks auto
 out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" post)"; has auto-no-sid "State file written" "$out"
 # DB-113 F6: a stage without an NN code has the token S-<n>: handoff and auto file carry it
 Q="$(mktemp -d)"; mkdir -p "$Q/pm/handoffs/compact" && : > "$Q/pm/ledger.jsonl"
-python3 -I "$RK" add stage old-x --imported --source a:1 --status open --repo "$Q" >/dev/null
+python3 -I "$RK" add stage old-x --imported --source a:1 --status open --owner lead --repo "$Q" >/dev/null
 CLAUDE_CODE_SESSION_ID=hhhhhhhh-hook-test python3 -I "$RK" stage-claim S-1 --repo "$Q" >/dev/null
 printf '# h\n' > "$Q/pm/handoffs/compact/handoff-2026-01-04-S-1.md"
 inh='{"session_id": "hhhhhhhh-hook-test"}'

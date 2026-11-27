@@ -64,6 +64,13 @@ def lrun(repo: Path, *argv: str) -> tuple[int, str]:
     ended_add: bool = (  # DB-106: add and supersede need --desc, imports do not
         argv[:1] in (("add",), ("supersede",)) and "--imported" not in argv
     )
+    if argv[:1] == ("add",) and "--imported" in argv:  # D-209: an import row needs
+        if "--owner" not in argv:  # an owner and, done or dropped, a note
+            argv = (*argv, "--owner", "lead")
+        end: str = argv[argv.index("--status") + 1] if "--status" in argv else (
+            "done" if argv[1:2] == ("decision",) else "")
+        if end in ("done", "dropped") and "--note" not in argv:
+            argv = (*argv, "--note", "n")
     if argv and (argv[0] in ENDING_CMDS or ended_add) and "--desc" not in argv:
         ids: list[str] = list(itertools.takewhile(lambda x: x[0] != "-", argv[1:]))
         if argv[0] == "staged" and len(ids) > 1:  # one --desc cannot go to several
@@ -1281,7 +1288,8 @@ def write_rows(
     def fill(r: dict[str, object] | str) -> dict[str, object] | str:
         if strict or isinstance(r, str):
             return r
-        ended: bool = r.get("status") in ("done", "dropped")
+        status: object = r.get("status", "done" if r.get("type") == "decision" else "")
+        ended: bool = status in ("done", "dropped")  # D-209: decision: done default
         return {"owner": "lead", **({"note": "n"} if ended else {}), **r}
 
     path: Path = root / "rows.jsonl"
@@ -1304,7 +1312,8 @@ IMPORT_ROWS: list[dict[str, object] | str] = [
      "link": ["S-1"], "ref": ["a.md"], "owner": "ann"},
     {"type": "task", "title": "t2", "source": "P.md:3", "stage": "Old stage",
      "status": "dropped", "owner": "lead", "note": "n"},
-    {"type": "decision", "title": "d1", "source": "P.md:4", "owner": "user"},
+    {"type": "decision", "title": "d1", "source": "P.md:4", "owner": "user",
+     "note": "n"},
 ]
 
 
@@ -1334,7 +1343,8 @@ def test_import_happy_and_equals_add() -> None:
              "--ref", "a.md", "--owner", "ann", "--source", "P.md:2"),
             ("task", "t2", "--stage", "Old stage", "--status", "dropped",
              "--source", "P.md:3", "--owner", "lead", "--note", "n"),
-            ("decision", "d1", "--owner", "user", "--source", "P.md:4"),
+            ("decision", "d1", "--owner", "user", "--source", "P.md:4",
+             "--note", "n"),
         ):
             assert lrun(other, "add", *argv, "--imported")[0] == 0
         assert no_ts(repo) == no_ts(other)
@@ -1380,7 +1390,13 @@ def test_import_refuses_missing_owner_and_ending_without_note() -> None:
              "status": "done"},
             {"type": "task", "title": "open, no note", "source": "A:6",
              "owner": "ann", "status": "open"},
+            # D-209: a decision is done by default; the effective status counts
             {"type": "decision", "title": "dec", "source": "A:7", "owner": "user"},
+            {"type": "decision", "title": "dec2", "source": "A:8", "owner": "user",
+             "status": "done"},
+            {"type": "decision", "title": "dec3", "source": "A:9", "owner": "user",
+             "note": "why"},
+            {"type": "decision", "title": "dec4", "source": "A:10"},
         ], strict=True)
         before: dict[str, bytes | None] = snapshot(root)
         for extra in ((), ("--dry-run",)):
@@ -1393,6 +1409,10 @@ def test_import_refuses_missing_owner_and_ending_without_note() -> None:
                 "rows.jsonl:4: a dropped row needs a note: why it ended\n"
                 "rows.jsonl:5: owner is required (who did or decided it; there is "
                 "no default); a done row needs a note: why it ended\n"
+                "rows.jsonl:7: a done row needs a note: why it ended\n"
+                "rows.jsonl:8: a done row needs a note: why it ended\n"
+                "rows.jsonl:10: owner is required (who did or decided it; there is "
+                "no default); a done row needs a note: why it ended\n"
             ), out
             assert snapshot(root) == before  # nothing written
         fixed: Path = write_rows(root, [
@@ -1401,6 +1421,76 @@ def test_import_refuses_missing_owner_and_ending_without_note() -> None:
         ], strict=True)
         assert lrun(repo, "import", str(fixed))[0] == 0
         assert L.load(repo)["T-1"].owner == "ann"
+
+
+# D-209, blind6 F1: `rk add --imported` passes the same owner and note checks
+def test_add_imported_needs_owner_and_ending_note() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        base: tuple[str, ...] = ("add", "task", "old", "--imported", "--source", "a:1")
+        owner: str = "owner is required (who did or decided it; there is no default)"
+        ended: str = "a done row needs a note: why it ended"
+        for argv, want in (
+            (base, owner),
+            ((*base, "--owner", "ann", "--status", "done"), ended),
+            ((*base, "--status", "done"), f"{owner}; {ended}"),
+            ((*base, "--owner", "ann", "--status", "dropped", "--note", " "),
+             "a dropped row needs a note: why it ended"),
+            (("add", "decision", "d", "--imported", "--source", "a:2",
+              "--owner", "user"), ended),  # implicit done counts
+        ):
+            out: str = raw_refused(repo, *argv)
+            assert out == f"error: {want}\n", (argv, out)
+        for k, argv in enumerate((
+            (*base, "--owner", "ann"),  # open: no note needed
+            (*base, "--owner", "ann", "--status", "done", "--note", "shipped"),
+            ("add", "decision", "d", "--imported", "--source", "a:2",
+             "--owner", "user", "--note", "why"),
+        )):
+            code, out = lrun_raw(repo, *argv, "--legacy-id", f"L{k}")
+            assert code == 0, (argv, out)
+
+
+# crit1 minor 1: call-level refusals do not hide unknown ids or other refusals
+def test_multi_id_call_refusals_listed_with_the_rest() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = work_repo(Path(d))  # S-1, T-1 running, DB-1 open
+        assert lrun(repo, "add", "debt", "d2")[0] == 0  # DB-2
+        assert lrun(repo, "set", "DB-1", "--desc", "one")[0] == 0
+        assert lrun(repo, "close", "DB-1", "--note", "n")[0] == 0
+        desc: str = (
+            "error: --desc describes one entry: give one ID, or `rk set ID --desc` "
+            "for each\n"
+        )
+        out: str = raw_refused(
+            repo, "close", "DB-1", "DB-2", "X-9", "--note", "n", "--desc", "y"
+        )
+        assert out == (
+            "error: no such entry X-9\n" + desc
+            + "error: cannot close DB-1: it is done\n"
+        ), out
+        # a shared --link that does not exist
+        out = raw_refused(
+            repo, "close", "DB-1", "DB-2", "X-9", "--note", "n", "--link", "L-9"
+        )
+        assert out == (
+            "error: no such entry X-9\nerror: --link L-9: no such entry L-9\n"
+            "error: cannot close DB-1: it is done\n"
+        ), out
+        # one resolved id and one unknown: the one-id options still count both
+        out = raw_refused(
+            repo, "close", "DB-2", "X-9", "--note", "n", "--desc", "y"
+        )
+        assert out == "error: no such entry X-9\n" + desc, out
+        # set: the same
+        out = raw_refused(repo, "set", "DB-1", "DB-2", "X-9", "--title", "t")
+        assert out == (
+            "error: no such entry X-9\nerror: --title sets one entry: give one ID\n"
+        ), out
+        out = raw_refused(repo, "set", "DB-2", "X-9", "--stage", "S-9")
+        assert out == (
+            "error: no such entry X-9\nerror: no stage 'S-9'\n"
+        ), out
 
 
 # DB-97: --dry-run lists every would-be entry, then the counts as before
@@ -5898,7 +5988,8 @@ def test_shelve_stage_close() -> None:  # R4, R7, D1
         code, out = lrun(repo, "reopen", "T-1", "--note", "again")
         assert code == 1 and out == (
             "error: S-1 is closed (done); an open task cannot go into it: "
-            "re-stage it first: set T-1 --stage S-<x>\n"
+            "re-stage it first: set T-1 --stage S-<x>, or reopen its stage with "
+            "it: rk reopen S-1 T-1\n"
         ), out
         lrun(repo, "add", "stage", "paper-y", "--open")  # S-2
         code, out = lrun(repo, "set", "T-1", "--stage", "S-2")  # any stage is fine
@@ -6604,7 +6695,10 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
         out = raw_refused(
             repo, "close", "T-1", "DB-1", "--note", "n", "--commit", "abc1234"
         )
-        assert out == "error: --commit names the work of one entry: give one ID\n"
+        assert out == (  # the entries' own refusals (no desc yet) are listed too
+            "error: --commit names the work of one entry: give one ID\n"
+            f"error: close T-1 {NEED_CLOSE_DESC}\nerror: close DB-1 {NEED_CLOSE_DESC}\n"
+        ), out
         for i in ("T-1", "DB-1"):
             assert lrun(repo, "set", i, "--desc", "own " + i)[0] == 0
         # one bad id refuses the whole call: one error line per bad id
@@ -6847,16 +6941,19 @@ def test_reopen_stage_and_its_task_together() -> None:
             repo: Path = new_repo(Path(d))
             assert lrun(
                 repo, "add", "stage", "01-software-old", "--imported",
-                "--status", "done", "--source", "old.md:1",
+                "--status", "done", "--source", "old.md:1", "--owner", "lead",
+                "--note", "n",
             )[0] == 0  # S-1
             (repo / "pm/stages/01-software-old").mkdir(parents=True)
             assert lrun(
                 repo, "add", "task", "old", "--imported", "--status", "done",
-                "--stage", "S-1", "--source", "old.md:2",
+                "--stage", "S-1", "--source", "old.md:2", "--owner", "lead",
+                "--note", "n",
             )[0] == 0  # T-1
-            # the task alone is refused, with its hint
+            # the task alone is refused, with its hints (blind6 F3: both ways)
             out: str = raw_refused(repo, "reopen", "T-1", "--note", "again")
             assert "re-stage it first: set T-1 --stage S-<x>" in out, out
+            assert "or reopen its stage with it: rk reopen S-1 T-1" in out, out
             code, out = lrun_raw(repo, "reopen", *order, "--note", "again")
             assert code == 0, out
             st: Any = L.load(repo)
@@ -8494,7 +8591,8 @@ def test_add_imported_needs_no_desc() -> None:
         root: Path = Path(d)
         repo: Path = new_repo(root)
         code, out, err = raw_err(
-            repo, "add", "task", "old", "--imported", "--source", "P.md:1"
+            repo, "add", "task", "old", "--imported", "--source", "P.md:1",
+            "--owner", "ann",  # D-209: an import row names its owner
         )
         assert code == 0 and not L.load(repo)["T-1"].desc, (out, err)
         rows: Path = write_rows(root, [

@@ -1491,6 +1491,17 @@ def _add_step(
     import. `key_links`: links "@KEY" pass unchecked (import resolves them)."""
     typ: str = check_type(a.type, types)
     title: str = _title(a.title)
+    if a.imported:  # DB-93, D-209: no silent `lead`, no ending without a reason
+        why: list[str] = []
+        if not (a.owner or "").strip():
+            why.append(
+                "owner is required (who did or decided it; there is no default)"
+            )
+        end: str = a.status or ("done" if typ == "decision" else "open")
+        if end in ("done", "dropped") and not (a.note or "").strip():
+            why.append(f"a {end} row needs a note: why it ended")
+        if why:
+            raise LedgerError("; ".join(why))
     if typ == "decision" and a.owner is None:
         raise LedgerError(
             "a decision needs --owner (who decided: user, lead or a teammate name)"
@@ -1698,7 +1709,9 @@ list of strings):
              only a task or stage row that is open or running (such a row
              fails the whole batch); every other row may name it
              (backfill)
-  note       free text; required for a done or dropped row (why it ended)
+  note       free text; required for a done or dropped row, a decision
+             without a status included (it is done): why it ended. The
+             same two rules hold for rk add --imported
   legacy_id  the row's id in the old system; it is the entry's label
   label      same as legacy_id (give one of them): letters, digits, _ . - /,
              at most 40 characters; not checked for uniqueness
@@ -1737,15 +1750,6 @@ def _import_row(obj: object, who: str) -> argparse.Namespace:
             raise LedgerError(f"{key} must be a list of strings")
     if obj.get("status", "open") not in STATUSES:
         raise LedgerError(f"status '{obj['status']}': one of {', '.join(STATUSES)}")
-    why: list[str] = []  # DB-93: no silent `lead`, no ending without a reason
-    if not str(obj.get("owner", "")).strip():
-        why.append("owner is required (who did or decided it; there is no default)")
-    if obj.get("status") in ("done", "dropped") and not str(
-        obj.get("note", "")
-    ).strip():
-        why.append(f"a {obj['status']} row needs a note: why it ended")
-    if why:
-        raise LedgerError("; ".join(why))
     if "key" in obj:
         _name(obj["key"], "key")
     row: dict[str, object] = dict(obj)
@@ -1952,6 +1956,8 @@ def _all_or_none(
             out.append(one(x))
         except LedgerError as err:
             msg: str = str(err)
+            if msg in errs:  # a call-level refusal already listed (DB-104)
+                continue
             named: bool = bool(
                 re.search(rf"(?<![\w.-]){re.escape(x)}(?![\w-]|\.\w)", msg)
             )
@@ -1985,13 +1991,25 @@ ONE_ID: dict[str, str] = {
 }
 
 
-def _one_id(ids: list[str], given: list[str]) -> None:
-    """DB-92 Q2: with several ids, an option that sets one entry's own value is
-    refused, one error line per option."""
-    if len(ids) > 1 and given:
+def _one_id(count: int, given: list[str]) -> None:
+    """DB-92 Q2: with several ids (`count`: the refs named, known or not), an
+    option that sets one entry's own value is refused, one error line per
+    option."""
+    if count > 1 and given:
         raise _refuse(
             [ONE_ID.get(g, f"{g} sets one entry: give one ID") for g in given]
         )
+
+
+def _refusal(check: Callable[[], object]) -> list[str]:
+    """The refusal `check` raises, as lines for `_all_or_none` (DB-104: a
+    call-level refusal is listed with the unknown ids and the per-entry ones,
+    not raised ahead of them); no lines when it passes."""
+    try:
+        check()
+    except LedgerError as err:
+        return [str(err)]
+    return []
 
 
 def _union(old: list[str], new: list[str]) -> list[str]:
@@ -2060,13 +2078,19 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
     said: list[str] = []  # the claim of a reopened stage
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
+        nonlocal desc
         ids[:], bad = _ids(state, a.ids)
-        _one_id(ids, [
+        n: int = len(ids) + len(bad)
+        given: list[str] = [
             g for g, v in (("--desc", desc), ("--commit", getattr(a, "commit", [])))
             if v and cmd == "close"
-        ])  # fmt: skip
-        if len(ids) > 1 and cmd != "reopen":  # a bad --link: one line, not per id
-            _links(state, a.link)
+        ]  # fmt: skip
+        bad += _refusal(lambda: _one_id(n, given))
+        if n > 1 and given:  # the entries are checked without what was refused
+            desc = "-" if desc else ""  # (a stand-in: no "needs --desc" per entry)
+            a.commit = []
+        if n > 1 and cmd != "reopen":  # a bad --link: one line, not per id
+            bad += _refusal(lambda: _links(state, a.link))
         reopened: list[Entry] = []  # stages this call reopens
         evs: list[dict[str, object]] = _all_or_none(
             ids, lambda i: one(state, state[i], reopened), bad
@@ -2119,9 +2143,14 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
         if cmd == "reopen" and not (  # DB-103 m4: its closed stage reopens here too
             stage_e is not None and stage_e.id in ids and stage_e.status == "done"
         ):
+            both: str = (  # D-207: a closed stage reopens in the same call
+                f", or reopen its stage with it: rk reopen {e.stage} {e.id}"
+                if stage_e is not None and stage_e.type == "stage"
+                and stage_e.status == "done" else ""
+            )
             _check_stage_open(
                 state, e.stage, e.type, "open",
-                f"re-stage it first: set {e.id} --stage S-<x>",
+                f"re-stage it first: set {e.id} --stage S-<x>{both}",
             )
         if cmd == "reopen" and e.type == "stage":
             if e.title in (".", "..") or not NAME_RE.match(e.title):
@@ -2198,6 +2227,7 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
                 for e in sorted(state.values(), key=lambda x: x.lines[0])
                 if e.status == "staged" and (not sid or e.stage == sid)
             ]
+
         def check(i: str) -> str:
             e: Entry = state[i]
             if staging and e.type == "stage":
@@ -2362,18 +2392,25 @@ def _cmd_set(a: argparse.Namespace) -> int:
     ids: list[str] = []
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
+        nonlocal title, label
         ids[:], bad = _ids(state, a.ids)
-        _one_id(ids, [  # DB-92 Q2: --note, --ref, --link, --owner, --stage are shared
+        n: int = len(ids) + len(bad)
+        given: list[str] = [  # DB-92 Q2: --note, --ref, --link, --owner, --stage shared
             g for g, v in (
                 ("--label", a.label), ("--title", a.title),
                 ("--note-replace", a.note_replace), ("--status", a.status),
                 ("--before", a.before), ("--after", a.after), ("--desc", a.desc),
             ) if v is not None
-        ] + (["--ref-drop"] if a.ref_drop else []))  # fmt: skip
-        if len(ids) > 1:  # a bad shared value: one line, not one per id
-            _links(state, a.link)
+        ] + (["--ref-drop"] if a.ref_drop else [])  # fmt: skip
+        bad += _refusal(lambda: _one_id(n, given))
+        if n > 1 and given:  # the entries are checked without what was refused
+            title = label = None
+            a.note_replace = a.status = a.before = a.after = a.desc = None
+            a.ref_drop = []
+        if n > 1:  # a bad shared value: one line, not one per id
+            bad += _refusal(lambda: _links(state, a.link))
             if a.stage is not None:
-                resolve(state, a.stage, stage=True)
+                bad += _refusal(lambda: resolve(state, a.stage, stage=True))
         return [ev for evs in _all_or_none(ids, lambda i: one(state, state[i]), bad)
                 for ev in evs]
 
