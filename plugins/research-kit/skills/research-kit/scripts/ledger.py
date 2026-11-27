@@ -388,7 +388,10 @@ def _fold(
                     n, f"bad queue {queue!r}: want a number like 2 or 3/2"
                 ) from None
         if kind == "claim":
-            entry = _claim(state, eid, f, n)
+            claimed: Entry | None = _claim(state, eid, f, n)
+            if claimed is None:  # ignored: the entry's age and lines stay (DB-113)
+                continue
+            entry = claimed
         elif kind == "add":
             if eid in state:
                 raise LedgerError(
@@ -423,11 +426,12 @@ def _fold(
 
 def _claim(
     state: dict[str, Entry], eid: str, f: dict[str, object], n: int
-) -> Entry:
+) -> Entry | None:
     """A claim line (D-153, D-165): session f["session"] takes open stage `eid`;
     its claim on any other stage ends (one stage per session). A claim on a
-    stage that is not open has no effect: a union merge of two branches can put
-    it after the stage's close (crit1 W3 F2)."""
+    stage that is not open has no effect (None: fold skips the line, `updated`
+    and `lines` stay; doctor names it, `_ignored_claims`): a union merge of two
+    branches can put it after the stage's close (crit1 W3 F2)."""
     sess: object = f.get("session")
     if set(f) != {"session"} or not isinstance(sess, str) or not sess:
         raise _bad(n, 'a claim needs f {"session": <session id>} only')
@@ -435,7 +439,7 @@ def _claim(
     if e is None or e.type != "stage":
         raise _bad(n, f"claim on {eid}: not a stage")
     if e.status != "open":
-        return e
+        return None
     for x in state.values():
         if x.claim == sess:
             x.claim = ""
@@ -1151,6 +1155,12 @@ def _shown_with_claim(state: dict[str, Entry], e: Entry) -> str:
     return shown_status(state, e) + (f" {e.claim[:8]}" if e.claim else "")
 
 
+def _has_status(state: dict[str, Entry], e: Entry, status: str) -> bool:
+    """`--status` match: the shown status; a claimed stage shows running but is
+    stored open, so --status open lists it too (DB-111 F3)."""
+    return shown_status(state, e) == status or (bool(e.claim) and e.status == status)
+
+
 def _shown_open(state: dict[str, Entry], e: Entry) -> bool:
     """In the open list and its counts (rk list, STATUS.md): shown open."""
     return shown_status(state, e) in OPEN_STATUSES
@@ -1381,7 +1391,7 @@ def list_rows(
         if (type_ is None or e.type == type_)
         and (owner is None or e.owner == owner)
         and (stage is None or e.stage == stage)
-        and (status is None or shown_status(state, e) == status)
+        and (status is None or _has_status(state, e, status))
     ]
     opens: list[Entry] = [e for e in rows if _shown_open(state, e)]  # D-56
     listed: list[Entry] = opens if stage is None else [  # --stage: its entries too
@@ -1447,6 +1457,9 @@ def format_list(
     if planned:  # line 2: the session-start hook prints this list as it is
         lines.append(planned)
     cap: list[Entry] = shown[:limit] if limit else shown
+    sw: int = max(  # DB-111 F6: the status column fits `running <sid8>`
+        [7, *(len(_shown_with_claim(state, e)) for e in cap)]
+    )
     for e in cap:
         title: str = ("[imp] " if _imported(e) else "") + e.title
         if e.status == "planned":  # forecast and entries, as in STATUS.md (D-56)
@@ -1454,7 +1467,7 @@ def format_list(
             title = f"{fc.get(e.id, '~?')} {title} ({m} entr{'y' if m == 1 else 'ies'})"
         lines.append(
             _clip(
-                f"{e.id:<5} {_shown_with_claim(state, e):<7} {e.owner[:8]:<8} "
+                f"{e.id:<5} {_shown_with_claim(state, e):<{sw}} {e.owner[:8]:<8} "
                 f"{age(_since(e), now):>4}  {title}"
             )
         )
@@ -2934,7 +2947,7 @@ def _show_one(
         for lid in linked:
             x: Entry | None = state.get(lid)
             print(
-                _clip(f"  {lid} {shown_status(state, x)}: {x.title}") if x
+                _clip(f"  {lid} {_shown_with_claim(state, x)}: {x.title}") if x
                 else f"  {lid} unknown"
             )
     print("history:")
@@ -2994,7 +3007,7 @@ def _cmd_search(a: argparse.Namespace) -> int:
     cap: list[Entry] = hits[:limit] if limit else hits
     for e in cap:
         src: str = f" [src {e.extra['source']}]" if _imported(e) else ""
-        print(f"{e.id} {shown_status(state, e)}: {e.title}{src}")
+        print(f"{e.id} {_shown_with_claim(state, e)}: {e.title}{src}")
     if len(cap) < len(hits):
         print(_more(len(hits) - len(cap)))
     return 0
@@ -3442,6 +3455,10 @@ G_IMPORTED: str = (
 G_SOURCES: str = (
     "imported entries whose source file is gone (where the row came from, kept "
     "as history; nothing to fix, rk search --source finds them)"
+)
+G_CLAIM_IGNORED: str = (
+    "claim line on a stage that is not open, ignored (harmless after a union "
+    "merge that put it behind the stage's close; otherwise a damaged line)"
 )
 G_WASTE_GONE: str = (
     "ref into the waste folder, file gone (rk set ID --ref-drop PATH)"
@@ -3946,6 +3963,21 @@ def _waste(ref: str) -> bool:
     return (posixpath.normpath(ref) + "/").startswith(WASTE_DIRS)
 
 
+def _ignored_claims(
+    events: list[tuple[int, dict[str, object]]],
+) -> list[tuple[int, str]]:
+    """(ledger line, stage id) of each claim line the fold ignores (the stage is
+    not open when the line comes). `events` must fold."""
+    state: dict[str, Entry] = {}
+    out: list[tuple[int, str]] = []
+    for n, ev in events:
+        e: Entry | None = state.get(str(ev.get("id")))
+        if ev.get("ev") == "claim" and e is not None and e.status != "open":
+            out.append((n, e.id))
+        _fold([(n, ev)], state)
+    return out
+
+
 def _findings(
     repo: Path,
     raw: bytes,
@@ -4146,6 +4178,8 @@ def _findings(
             out.append((False, G_STATUS_WORD, _clip(f"{e.id} ({e.status}) {e.title}")))
         elif e.status == "done" and DONE_OPEN_RE.match(e.title):
             out.append((False, G_DONE_OPEN, _clip(f"{e.id} {e.title}")))
+    out += [(False, G_CLAIM_IGNORED, f"{sid} line {n}")  # DB-113 F1
+            for n, sid in _ignored_claims(events) if only in (None, sid)]
     if ledger_wide:
         out += [(False, G_STAMPS, f"{rel} {have}, kit {want}")
                 for rel, have, want in stamps_behind(repo)]

@@ -8373,20 +8373,89 @@ def test_forecast_matches_stage_open() -> None:
             sign_off_close(repo, head)
 
 
+# ---- T-178: DB-111 F3, F6, F7 and DB-113 F1 (claimed stage display, ignored claim)
+
+
+def claimed_repo(root: Path) -> Path:
+    """S-1 claimed by session SA (shown running), T-1 in it; S-2 planned."""
+    repo: Path = new_repo(root)
+    with env(CLAUDE_CODE_SESSION_ID=SA):
+        assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0
+    assert lrun(repo, "add", "task", "t", "--note", "n", "--link", "S-1")[0] == 0
+    assert lrun(repo, "add", "stage", "paper-y")[0] == 0
+    return repo
+
+
+def test_list_status_open_lists_claimed_stage() -> None:  # DB-111 F3, R13
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = claimed_repo(Path(d))
+        code, out = lrun(repo, "list", "--status", "open")
+        assert code == 0 and "S-1 " in out and "T-1 " in out, out
+        assert "S-2 " not in out, out  # planned: not open
+        ids: list[str] = [e["id"] for e in json.loads(
+            lrun(repo, "list", "--status", "open", "--json")[1])["entries"]]
+        assert "S-1" in ids and "T-1" in ids and "S-2" not in ids, ids
+        out = lrun(repo, "list", "--status", "running")[1]  # shown status: as before
+        assert "S-1 " in out and "T-1 " not in out, out
+
+
+def test_list_status_column_fits_claim() -> None:  # DB-111 F6
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = claimed_repo(Path(d))
+        lrun(repo, "set", "T-1", "--owner", "zed")
+        lines: list[str] = lrun(repo, "list")[1].splitlines()
+        rows: list[str] = [ln for ln in lines if ln.startswith(("S-1", "T-1"))]
+        assert len(rows) == 2 and "running aaaaaaaa" in rows[0], rows
+        owners: list[int] = [ln.index(o, 6) for ln, o in zip(rows, ("lead", "zed"))]
+        assert owners[0] == owners[1], rows  # the owner column does not shift
+
+
+def test_linked_and_search_lines_show_claim() -> None:  # DB-111 F7
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = claimed_repo(Path(d))
+        shown: str = lrun(repo, "show", "T-1")[1]
+        assert "  S-1 running aaaaaaaa: 01-paper-x" in shown, shown
+        found: str = lrun(repo, "search", "paper-x")[1]
+        assert "S-1 running aaaaaaaa: 01-paper-x" in found, found
+
+
+def test_ignored_claim_does_not_move_entry_and_doctor_names_it() -> None:  # DB-113 F1
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "old-x", "--imported", "--source", "a:1",
+             "--status", "done")
+        before: Entry = L.load(repo)["S-1"]
+        late: dict[str, object] = L.make_event("lead", "claim", "S-1", {"session": SA})
+        late["ts"] = "2031-01-01T00:00:00+00:00"
+        with (repo / L.LEDGER_REL).open("a") as fh:
+            fh.write(json.dumps(late) + "\n")
+        after: Entry = L.load(repo)["S-1"]
+        assert after.claim == "" and after.status == "done", after
+        assert (after.updated, after.lines) == (before.updated, before.lines), after
+        code, out = lrun(repo, "doctor")
+        assert code == 0, out  # soft
+        assert "SOFT" in out and "claim line" in out and "S-1 line 2" in out, out
+        assert "S-1 line 2" in lrun(repo, "doctor", "--stage", "S-1")[1]
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
     ]
     failed: list[str] = []
     for name, fn in tests:
+        noise: io.StringIO = io.StringIO()  # DB-111 F8: the commands' note: lines
         try:
-            fn()
+            with contextlib.redirect_stderr(noise):
+                fn()
             print(f"PASS {name}")
         except KeyboardInterrupt:
             raise
         except BaseException as e:
             failed.append(name)
             print(f"FAIL {name}: {type(e).__name__}: {e}")
+            if noise.getvalue():  # shown only for a failing test
+                print(f"stderr of {name}:\n{noise.getvalue()}", end="")
             if not isinstance(e, AssertionError):
                 traceback.print_exc(limit=3, file=sys.stdout)
     if failed:

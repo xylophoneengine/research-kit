@@ -316,6 +316,45 @@ out="$(OSTYPE=msys PATH="$FS" /bin/bash "$H" start)"; has finder-stub-only "No P
 printf '#!/bin/sh\necho x >> "%s/probes"\nexec "%s" "$@"\n' "$FS" "$REALPY" > "$FS/python3"
 out="$(OSTYPE=darwin23 PATH="$FS" /bin/bash -c '. "$1/find-python.sh"; rk_find_python; echo "$RK_PY_CMD"' _ "$HOOKS")"
 [ "$out" = python3 ] && [ ! -e "$FS/probes" ] || { echo "FAIL finder off Windows: $out, probes: $(cat "$FS/probes" 2>/dev/null)"; fail=1; }
+# DB-113 F3: a session in a local-only linked worktree uses the main checkout's pm/handoffs/compact
+WK="$M/pm/handoffs/compact"; mkdir -p "$WK"
+printf '# h\n' > "$WK/handoff-2026-01-05-gggggggg.md"
+ing='{"session_id": "gggggggg-hook-test"}'
+out="$(printf '%s' "$ing" | CLAUDE_PROJECT_DIR="$W2" bash "$H" post)"
+has wt-handoff "Handoff file: $WK/handoff-2026-01-05-gggggggg.md" "$out"
+out="$(printf '%s' "$ing" | CLAUDE_PROJECT_DIR="$W2" bash "$H" pre)"
+has wt-pre "Handoff file: $WK/handoff-2026-01-05-gggggggg.md" "$out"
+ls "$WK" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-gggggggg\.md$' || { echo "FAIL wt-pre: no auto file in the main checkout $WK"; fail=1; }
+[ ! -e "$W2/pm" ] || { echo "FAIL wt-pre: a pm/ was made in the worktree $W2"; fail=1; }
+out="$(printf '%s' "$ing" | CLAUDE_PROJECT_DIR="$W2" bash "$H" post)"
+has wt-auto "State file written by this compact" "$out"; has wt-auto "$WK/auto-" "$out"
+# DB-113 F4: a session with an id never takes a token-less auto file (it is a session without an id's)
+printf '# a\n' > "$K/auto-20300101T000000Z.md"; touch "$K/auto-20300101T000000Z.md"
+out="$(printf '%s' "$inn" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"; lacks auto-other-session "State file written" "$out"
+out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" post)"; has auto-no-sid "State file written" "$out"
+# DB-113 F6: a stage without an NN code has the token S-<n>: handoff and auto file carry it
+Q="$(mktemp -d)"; mkdir -p "$Q/pm/handoffs/compact" && : > "$Q/pm/ledger.jsonl"
+python3 -I "$RK" add stage old-x --imported --source a:1 --status open --repo "$Q" >/dev/null
+CLAUDE_CODE_SESSION_ID=hhhhhhhh-hook-test python3 -I "$RK" stage-claim S-1 --repo "$Q" >/dev/null
+printf '# h\n' > "$Q/pm/handoffs/compact/handoff-2026-01-04-S-1.md"
+inh='{"session_id": "hhhhhhhh-hook-test"}'
+out="$(printf '%s' "$inh" | CLAUDE_PROJECT_DIR="$Q" bash "$H" pre)"
+has tok-sn "Handoff file: $Q/pm/handoffs/compact/handoff-2026-01-04-S-1.md" "$out"
+ls "$Q/pm/handoffs/compact" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-S-1\.md$' || { echo "FAIL tok-sn: no auto-<stamp>-S-1.md"; fail=1; }
+# DB-113 F6: rk token fails (an older rk): the token falls back to the sid8
+P2="$(mktemp -d)"; mkdir -p "$P2/skills/research-kit/scripts"
+cat > "$P2/skills/research-kit/scripts/rk.py" <<'EOF'
+import sys
+a = sys.argv[1:]
+if a[:1] == ["token"]:
+    print("usage: rk.py ... (error: invalid choice: 'token')"); sys.exit(2)
+if a[:1] == ["list"]:
+    print("open 0 (stub list)")
+EOF
+printf '# h\n' > "$Q/pm/handoffs/compact/handoff-2026-01-06-iiiiiiii.md"
+ini='{"session_id": "iiiiiiii-hook-test"}'
+out="$(printf '%s' "$ini" | CLAUDE_PLUGIN_ROOT="$P2" CLAUDE_PROJECT_DIR="$Q" bash "$H" post)"
+has tok-rk-fails "Handoff file: $Q/pm/handoffs/compact/handoff-2026-01-06-iiiiiiii.md" "$out"
 bash "$H" bogus >/dev/null 2>&1 && { echo "FAIL unknown mode exits 0"; fail=1; }
 
 [ "$fail" = 0 ] && echo "handoff hook tests ok"

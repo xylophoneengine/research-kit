@@ -725,7 +725,10 @@ def cmd_sync(
     if repo is None:
         return 1
     local: bool = (pm or cfg["pm"]) == "local"
-    if git_policy == "integrator" and not local:
+    now_policy: str | None = (  # DB-113 F2: the appendix's own policy counts too
+        GIT_POLICIES[git_policy] if git_policy else get_field(repo, "Git policy")
+    )
+    if now_policy == GIT_POLICIES["integrator"] and not local:
         print(_INTEGRATOR_REFUSAL)
         return 1
     if pm == "local" and ledger.git_tracked(repo_dir, "pm/"):

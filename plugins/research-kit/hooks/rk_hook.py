@@ -1156,8 +1156,31 @@ def _ledger_block(root: str, sid: str = "") -> None:
     print(_rk_run(["list"], root)[1], end="")  # no --repo: a worktree reads the main
 
 
+def _pm_root(root: str) -> str:
+    """The folder whose pm/ holds this session's files: `root` when it has a pm/;
+    a linked worktree without one (pm/ local-only: its ledger is the main
+    checkout's) takes the main checkout's (DB-113 F3, `.git` file: `gitdir:
+    <main>/.git/worktrees/<name>`); else `root`."""
+    if (Path(root) / "pm").is_dir():
+        return root
+    try:
+        text: str = (Path(root) / ".git").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return root
+    m: re.Match[str] | None = re.search(
+        r"^gitdir: (.*[/\\]worktrees[/\\][^/\\\r\n]+)[ \t]*$", text, re.M
+    )
+    if m is None:
+        return root
+    gitdir: Path = Path(root, m.group(1))  # an absolute gitdir wins over root
+    main: Path = gitdir.parent.parent.parent
+    return str(main) if gitdir.parent.parent.name == ".git" and (
+        main / "pm"
+    ).is_dir() else root
+
+
 def _compact_dir(root: str) -> Path:
-    return Path(root) / "pm" / "handoffs" / "compact"
+    return Path(_pm_root(root)) / "pm" / "handoffs" / "compact"
 
 
 def _sid_env(sid: str) -> dict[str, str] | None:
@@ -1181,7 +1204,7 @@ def _files(root: str, pat: re.Pattern[str]) -> list[tuple[str, str, float]]:
     levels of `root` (the folder the project names), outside .git,
     node_modules, .build, .worktrees, .venv and WASTE. Symlinks skipped."""
     out: list[tuple[str, str, float]] = []
-    if (Path(root) / "pm").is_dir():
+    if (Path(_pm_root(root)) / "pm").is_dir():
         d: Path = _compact_dir(root)
         try:
             found: list[str] = [str(d / n) for n in os.listdir(d)]
@@ -1205,12 +1228,12 @@ def _files(root: str, pat: re.Pattern[str]) -> list[tuple[str, str, float]]:
 
 
 def _pick(
-    files: list[tuple[str, str, float]], mine: set[str]
+    files: list[tuple[str, str, float]], mine: set[str], legacy: bool = True
 ) -> tuple[str, float]:
     """The newest (mtime; a tie: the later name) file tagged with a token in
-    `mine`; none: the newest without a token (an older kit's); ('', 0) when
-    neither."""
-    for keep in (lambda t: t in mine, lambda t: t == ""):
+    `mine`; none: when `legacy`, the newest without a token (an older kit's);
+    ('', 0) when neither."""
+    for keep in (lambda t: t in mine, lambda t: legacy and t == ""):
         hits: list[tuple[str, str, float]] = [x for x in files if keep(x[1])]
         if hits:
             best: tuple[str, str, float] = max(hits, key=lambda x: (x[2], x[0]))
@@ -1243,8 +1266,9 @@ def _auto_state(root: str, tok: str) -> None:
 
 def _newest_auto(root: str, mine: set[str]) -> str:
     """The newest auto-*.md of this session (`_pick`), only if written within the
-    hour (by this compact's pre); else ""."""
-    p, m = _pick(_files(root, AUTO_RE), mine)
+    hour (by this compact's pre); else "". A session with an id takes only a file
+    with its token: a token-less one is a session without an id's (DB-113 F4)."""
+    p, m = _pick(_files(root, AUTO_RE), mine, legacy=not mine)
     return p if p and time.time() - m < 3600 else ""
 
 
@@ -1315,7 +1339,7 @@ def handoff(mode: str) -> int:
               f"{newest} (modified {when}).")
     else:
         where: str = (
-            f"in {_compact_dir(root)}" if (Path(root) / "pm").is_dir()
+            f"in {_compact_dir(root)}" if (Path(_pm_root(root)) / "pm").is_dir()
             else f"under {root}"
         )
         print("[surviving-compaction] Context was just compacted and no handoff file "
