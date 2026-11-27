@@ -427,6 +427,22 @@ git --git-dir="$T/remote.git" update-ref -d refs/heads/leak
 git branch -q stale leak
 expect nz 'HIT denylist' 'hook: a stale tracking ref does not hide a commit from a new branch' \
   git push -q origin stale
+# an empty second remote lists nothing to exclude: every commit is scanned
+git init -q --bare "$T/remote2.git"
+git remote add second "$T/remote2.git"
+branch newrem
+commit notes.txt 'plain, second remote' 'notes: second remote'
+n="$(git rev-list --count HEAD)"
+expect 0 "anon_check: $n commits" 'hook: new branch on an empty remote is scanned in full' \
+  git push -q second newrem
+# the remote holds a tip the local repo lacks (pushed from a second clone)
+git clone -q -b main "$T/remote.git" "$T/clone2"
+git -C "$T/clone2" commit -q --allow-empty -m 'theirs'
+git -C "$T/clone2" push -q origin HEAD:refs/heads/theirs
+branch unknowntip
+commit notes.txt 'plain, unknown tip on the remote' 'notes: unknown tip'
+expect 0 'anon_check: 1 commits' 'hook: a remote tip the local repo lacks does not refuse a new branch' \
+  git push -q origin unknowntip
 
 # the gate never acts on the repo named by inherited GIT_* variables: a suite
 # that runs git in its own temp dir must not commit into the pushing repo
