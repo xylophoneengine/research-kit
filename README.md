@@ -149,8 +149,9 @@ line written by a still newer kit stops with "line N was written by kit X,
 newer than this rk (Y): update research-kit, then run rk-sync and rk-doctor".
 
 From 0.2.9: `rk stage-open`, `rk add stage --open`, a stage `rk reopen` and
-`rk stage-claim` write claim lines (session id set). A 0.2.8 `rk` stops on one
-with the "written by kit X" message above: update machines, restart old sessions.
+`rk stage-claim` write claim lines (session id set). A 0.2.8 `rk` refuses the
+whole ledger once one such line is in it, with the "written by kit X" message
+above: update every machine first, then restart old sessions.
 
 ## Kinds
 
@@ -708,7 +709,7 @@ Not bundled; install what your kinds use.
 ```
 git config core.hooksPath scripts/githooks   # once per clone: a push to main or a tag runs the gate, other branches the anon check
 bash scripts/release_check.sh                # the gate by hand (default: what a push of this branch would send)
-bash scripts/anon_check.sh origin/dev..dev   # the anon check by hand, as a push of dev or another branch runs it
+bash scripts/anon_check.sh origin/dev..dev   # by hand: dev as shown, an existing branch as origin/<branch>..<branch>; a branch new on GitHub: git fetch, then no range (commits on no origin/* ref)
 bash scripts/test-release-check.sh           # tests for the gate
 claude --plugin-dir plugins/research-kit     # try it without installing
 ```
