@@ -365,7 +365,10 @@ push_chk() {
   done
   [ "$forbid" = - ] || ! printf '%s\n' "$o" | grep -qE -- "$forbid"
 }
-main_unmoved() { [ "$(git --git-dir="$T/remote.git" rev-parse refs/heads/main)" = "$(git rev-parse origin/main)" ]; }
+rmain() { git --git-dir="$T/remote.git" rev-parse refs/heads/main; }
+# main_is <sha>: the bare remote's main is <sha>; a pushed main would move it
+# (the local origin/main moves with it, so it is no reference)
+main_is() { [ "$(rmain)" = "$1" ]; }
 branch relonly # fails only the version rule: plugin changed, version as on main
 commit plugins/research-kit/README.md 'readme' 'plugin: readme, no bump'
 expect nz 'release_check: FAIL plugins/' 'hook: version rule refuses a push to main' \
@@ -396,16 +399,34 @@ branch okother
 commit notes.txt 'clean other' 'notes: other branch'
 branch relonly2 # an other ref that would fail the version rule
 commit plugins/research-kit/README.md 'readme two' 'plugin: readme two, no bump'
+m0="$(rmain)" # the remote's main before the refused pushes
 expect nz 'HIT denylist' 'hook: a failing other ref refuses the whole push' \
   git push -q origin cleanmain:main termref
-expect 0 - 'hook: the refused push left main alone' main_unmoved
+expect 0 - 'hook: the refused push left main alone' main_is "$m0"
 expect nz 'release_check: FAIL plugins/' 'hook: a failing main refuses the whole push' \
   git push -q origin okother relonly:main
+expect 0 - 'hook: the second refused push left main alone' main_is "$m0"
 expect 1 - 'hook: the refused push left the clean ref out' \
   git --git-dir="$T/remote.git" rev-parse -q --verify refs/heads/okother
 expect 0 - 'hook: main update and other ref in one push, each its own check' \
   push_chk - '-> refs/heads/main: release_check ' '-> refs/heads/relonly2: anon_check ' \
   -- origin cleanmain:main relonly2
+expect 1 - 'hook: main_is can fail once main moved' main_is "$m0"
+# a new branch is scanned for every commit not yet on the remote
+branch ancterm # a term in an unpushed ancestor; the tip commit is clean
+commit notes.txt 'quuxington' 'notes: term in an ancestor'
+commit notes.txt 'plain again' 'notes: clean tip'
+expect nz 'HIT denylist' 'hook: a term in an unpushed ancestor of a new branch is refused' \
+  git push -q origin ancterm
+# a stale tracking ref: the term commit once reached the remote unchecked
+# (--no-verify), its branch is gone there, the local origin/leak is kept
+branch leak
+commit notes.txt 'quuxington' 'notes: term pushed unchecked'
+expect 0 - 'hook: --no-verify pushes the term commit' git push -q --no-verify origin leak
+git --git-dir="$T/remote.git" update-ref -d refs/heads/leak
+git branch -q stale leak
+expect nz 'HIT denylist' 'hook: a stale tracking ref does not hide a commit from a new branch' \
+  git push -q origin stale
 
 # the gate never acts on the repo named by inherited GIT_* variables: a suite
 # that runs git in its own temp dir must not commit into the pushing repo
