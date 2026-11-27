@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Runs scripts/release_check.sh over exactly the commits being pushed and
-# refuses the push on failure. Enable once per clone:
+# Checks each pushed ref and refuses the whole push at the first failure. The
+# remote ref picks the check: main and tags get scripts/release_check.sh (after
+# the anon check of the ref names), every other branch scripts/anon_check.sh
+# alone, a deletion nothing. Enable once per clone:
 #   git config core.hooksPath scripts/githooks
-# git passes one line per ref on stdin:
+# git passes the remote name and URL as arguments and one line per ref on stdin:
 #   <local ref> <local sha> <remote ref> <remote sha>
 set -euo pipefail
 # git hands hooks of a linked worktree GIT_DIR (and may set more); drop them,
@@ -11,24 +13,37 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 unset $(git rev-parse --local-env-vars)
 gate="$PWD/scripts/release_check.sh"
+remote="$1"
 while read -r lref lsha rref rsha; do
   case "$lsha" in *[!0]*) ;; *) continue ;; esac # branch deletion
-  case "$rsha" in
-    *[!0]*) range="$rsha..$lsha" ;;
-    *) range="origin/main..$lsha" ;; # new branch
+  case "$rref" in
+    refs/heads/main | refs/tags/*) check=release_check ;;
+    *) check=anon_check ;;
   esac
-  echo "pre-push: $lref -> $rref: release_check $range"
+  case "$rsha" in
+    *[!0]*) range=("$rsha..$lsha") ;;
+    *) # new on the remote; main and dev share no history, so an other ref
+      # gets the commits on no tracking ref of this remote, not origin/main..
+      if [ "$check" = release_check ]; then
+        range=("origin/main..$lsha")
+      else
+        range=("$lsha" --not "--remotes=$remote")
+      fi
+      ;;
+  esac
+  echo "pre-push: $lref -> $rref: $check ${range[*]}"
   # Ref names are published too; a tag may point at an already public commit.
   # Ref names hold no spaces, so $tag splits safely.
   tag=""
   case "$lref" in refs/tags/*) tag="--tag $lref" ;; esac
   bash "$PWD/scripts/anon_check.sh" --allow-from "$lsha" --name "$lref" \
-    --name "$rref" $tag "$range" </dev/null || {
-    echo "pre-push: push refused ($lref): ref name or tag text" >&2
+    --name "$rref" $tag "${range[@]}" </dev/null || {
+    echo "pre-push: push refused ($lref): anon check" >&2
     exit 1
   }
-  bash "$gate" "$range" </dev/null || {
-    echo "pre-push: push refused ($lref); rerun: scripts/release_check.sh $range" >&2
+  [ "$check" = release_check ] || continue
+  bash "$gate" "${range[@]}" </dev/null || {
+    echo "pre-push: push refused ($lref); rerun: scripts/release_check.sh ${range[*]}" >&2
     exit 1
   }
 done

@@ -702,7 +702,7 @@ Not bundled; install what your kinds use.
 ## Development
 
 ```
-git config core.hooksPath scripts/githooks   # once per clone: every push runs the gate
+git config core.hooksPath scripts/githooks   # once per clone: a push to main or a tag runs the gate, other branches the anon check
 bash scripts/release_check.sh                # the gate by hand (default: what a push of this branch would send)
 bash scripts/test-release-check.sh           # tests for the gate
 claude --plugin-dir plugins/research-kit     # try it without installing
