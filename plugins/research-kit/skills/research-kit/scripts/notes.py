@@ -382,7 +382,7 @@ def _pending(state: dict[str, Obj], iid: str) -> Obj:
 def _take(repo: Path, a: argparse.Namespace) -> str:
     """rk add with the item's fields through the one add path (every add check);
     then the take line. Under the inbox lock: a refused add writes nothing."""
-    who: str = ledger._name(a.who, "--who")
+    who: str = _agent(a.who)
     made: list[str] = []
 
     def build(state: dict[str, Obj]) -> Obj:
@@ -408,7 +408,7 @@ def _take(repo: Path, a: argparse.Namespace) -> str:
 
 
 def _dismiss(repo: Path, a: argparse.Namespace) -> None:
-    who: str = ledger._name(a.who, "--who")
+    who: str = _agent(a.who)
     note: str = _text(a.note, "--note")
     desc: str = _text(a.desc, "--desc")
 
@@ -489,15 +489,21 @@ def _out(obj: object) -> None:
     print(json.dumps(obj))
 
 
+def _agent(raw: object) -> str:
+    """--who of an agent's store write; `user` is the viewer's alone (crit2
+    r2-m1: note add, inbox take and dismiss)."""
+    who: str = ledger._name(raw, "--who")
+    if who == USER:
+        raise ledger.LedgerError(
+            f"--who {USER} is the viewer's author name (the user's own notes and "
+            "withdraws); pass your own name"
+        )
+    return who
+
+
 def _cmd_note(repo: Path, a: argparse.Namespace) -> int:
     if a.op == "add":
-        who: str = ledger._name(a.who, "--who")
-        if who == USER:
-            raise ledger.LedgerError(
-                f"--who {USER} is the viewer's author name (the user's own notes); "
-                "pass your own name"
-            )
-        x: Obj = add_note(repo, who, a.text, a.link, labels=True)
+        x: Obj = add_note(repo, _agent(a.who), a.text, a.link, labels=True)
         links: str = f" (links {', '.join(x['links'])})" if x["links"] else ""
         print(f"added {x['id']}{links}")
         return 0

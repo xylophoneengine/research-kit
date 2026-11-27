@@ -1,4 +1,4 @@
-import { useContext, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DiffView } from "@/components/DiffView";
@@ -11,6 +11,7 @@ import {
   backlinks,
   byId,
   diffKey,
+  diffNow,
   earlierTitles,
   evMeta,
   fetchDiff,
@@ -167,22 +168,35 @@ type DiffState =
   | { status: "error"; message: string }
   | { status: "ready"; data: DiffResponse };
 
-function DetailTabs({ id, children }: { id: string; children: React.ReactNode }) {
-  const [diff, setDiff] = useState<DiffState>();
+function DetailTabs({ id, dkey, children }: { id: string; dkey: string; children: React.ReactNode }) {
+  const [tab, setTab] = useState("details");
+  const [stored, setStored] = useState<{ key: string; state: DiffState }>();
+  const diff = diffNow(stored, dkey); // blind8 v2 1: a new git trace resets the diff only
 
-  function load(tab: string): void {
-    if (!loadDiff(tab, diff?.status)) return; // DB-108 F8: an error loads again
-    setDiff({ status: "loading" });
+  function fetchNow(): void {
+    const key = dkey;
+    // a late answer for an older key is dropped
+    const put = (state: DiffState) => setStored((s) => (s?.key === key ? { key, state } : s));
+    setStored({ key, state: { status: "loading" } });
     void fetchDiff(id).then(
-      (data) => setDiff({ status: "ready", data }),
-      (error: unknown) => setDiff({
+      (data) => put({ status: "ready", data }),
+      (error: unknown) => put({
         status: "error", message: error instanceof Error ? error.message : String(error),
       }),
     );
   }
 
+  function load(next: string): void {
+    setTab(next);
+    if (loadDiff(next, diff?.status)) fetchNow(); // DB-108 F8: an error loads again
+  }
+
+  useEffect(() => {
+    if (tab === "diff") fetchNow(); // the trace changed while the Diff tab is open
+  }, [dkey]); // dkey only: a tab click loads through load()
+
   return (
-    <Tabs defaultValue="details" onValueChange={load}>
+    <Tabs value={tab} onValueChange={load}>
       <TabsList>
         <TabsTrigger value="details">Details</TabsTrigger>
         <TabsTrigger value="diff">Diff</TabsTrigger>
@@ -424,7 +438,7 @@ export function EntryDetail({
   return (
     <div className="p-4">
       {files.length > 0 || gitTrace ? (
-        <DetailTabs key={`${ledger.repo}:${id}:${diffKey(e)}`} id={id}>{detail}</DetailTabs>
+        <DetailTabs key={`${ledger.repo}:${id}`} id={id} dkey={diffKey(e)}>{detail}</DetailTabs>
       ) : detail}
     </div>
   );

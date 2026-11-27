@@ -7,7 +7,8 @@ Serves GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
 and the built frontend bundle in ../ui/dist on 127.0.0.1. Writes go through
 notes.py only: POST /api/notes/add, /api/notes/edit, /api/notes/remove,
 /api/inbox/add and /api/inbox/withdraw, each behind WRITE-GUARD (`_guard`):
-own Host and Origin, a same-origin fetch, a small JSON body. Never writes the ledger or STATUS.md.
+own Host and Origin, a same-origin fetch, a small JSON body. Never writes the
+ledger or STATUS.md.
 
 Usage:
   python3 -I rk.py ui [--repo DIR] [--port N] [--no-open]

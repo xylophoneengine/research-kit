@@ -6,7 +6,7 @@ import { DiffView } from "@/components/DiffView";
 import { EntryDetail } from "@/components/EntryDetail";
 import { Log } from "@/components/timeline/Log";
 import { Storyline } from "@/components/timeline/Storyline";
-import { diffKey, loadDiff, storedLine, type DiffResponse, type Entry, type Ev, type Ledger } from "@/lib/ledger";
+import { diffKey, diffNow, loadDiff, storedLine, type DiffResponse, type Entry, type Ev, type Ledger } from "@/lib/ledger";
 
 const base = {
   note: "", links: [], refs: [], started: "", extra: {}, lines: [], owner: "lead", stage: "",
@@ -100,4 +100,11 @@ test("DB-108 F8: a failed diff loads again; a changed git trace makes a fresh di
   expect(diffKey({ ...t, branch: "t/T-1" })).not.toBe(diffKey(t));
   const f = { path: "a.txt", old: "", status: "M" as const, add: 1, del: 0, commit: "abc1234" };
   expect(diffKey({ ...t, files: [f] })).not.toBe(diffKey(t));
+});
+
+test("blind8 v2 1: a changed git trace drops only the stored diff, not the detail pane", () => {
+  const ready = { key: "k1", state: "ready" };
+  expect(diffNow(ready, "k1")).toBe("ready");
+  expect(diffNow(ready, "k2")).toBeUndefined(); // the Diff tab loads afresh
+  expect(diffNow(undefined, "k1")).toBeUndefined();
 });

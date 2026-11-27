@@ -294,6 +294,13 @@ export function loadDiff(tab: string, status: "loading" | "error" | "ready" | un
   return tab === "diff" && (status === undefined || status === "error");
 }
 
+// the stored diff state while it belongs to the current diffKey; after a change it is
+// gone and the Diff tab loads afresh, while the detail pane (a Notes draft, the open
+// tab) stays mounted (blind8 v2 1)
+export function diffNow<T>(stored: { key: string; state: T } | undefined, key: string): T | undefined {
+  return stored?.key === key ? stored.state : undefined;
+}
+
 // what the entry's diff is made of: a ledger reload that changes it (a new commit, a
 // branch, files) gives a fresh Diff tab (DB-108 F8)
 export function diffKey(e: Entry): string {

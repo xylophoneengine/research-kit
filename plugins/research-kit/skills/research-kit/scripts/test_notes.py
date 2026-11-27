@@ -255,11 +255,8 @@ def test_r3_note_stays_on_superseded_entry() -> None:
     with repo_dir() as repo:
         seeded(repo)
         ok(repo, "note", "add", "about d1", "--link", "D-1", "--who", "sr1")
-        # --desc on supersede: arch1-r2 R15 asks for it; it exists only from DB-106
-        desc: list[str] = ["--desc", "Changed."] * (
-            "--desc" in rk(repo, "supersede", "-h").stdout
-        )
-        ok(repo, "supersede", "D-1", "pick b", "--owner", "user", "--note", "n", *desc)
+        ok(repo, "supersede", "D-1", "pick b", "--owner", "user", "--note", "n",
+           "--desc", "Changed.")
         out: str = ok(repo, "note", "list", "--link", "D-1")
         assert "about d1" in out, out
         assert "about d1" in ok(repo, "show", "D-1")
@@ -390,6 +387,11 @@ def test_r5_take_and_dismiss_refusals() -> None:
                      ("--note", "n", "--desc", "")):
             r = rk(repo, "inbox", "dismiss", "I-3", *argv)
             assert r.returncode != 0, (argv, r)
+        # crit2 r2-m1: only the viewer writes as `user`, as for `note add`
+        for argv in (("take", "I-3"), ("dismiss", "I-3", "--note", "n", "--desc", "d")):
+            r = rk(repo, "inbox", *argv, "--who", "user")
+            assert r.returncode == 1 and "--who user" in r.stdout, (argv, r)
+        assert sha(repo / "pm" / "ledger.jsonl") == led
         assert notes.read_inbox(repo)[2]["status"] == "pending"
         dis: dict[str, object] = notes.read_inbox(repo)[1]
         assert dis["status"] == "dismissed" and dis["entry"] == "", dis
@@ -468,8 +470,8 @@ def test_r7_notice_on_stderr_only() -> None:
     with repo_dir() as repo:
         seeded(repo)
         calls: list[tuple[str, ...]] = [
-            ("list",), ("show", "T-1"), ("token",), ("doctor", "--start"),
-            ("note", "list"),
+            ("list",), ("show", "T-1"), ("show", "T-1", "--json"),
+            ("list", "--json"), ("token",), ("doctor", "--start"), ("note", "list"),
         ]
         plain: list[subprocess.CompletedProcess[str]] = [rk(repo, *c) for c in calls]
         for c, r in zip(calls, plain):
@@ -599,12 +601,9 @@ def test_d210_successor_shows_the_notes_of_what_it_supersedes() -> None:
     with repo_dir() as repo:
         seeded(repo)
         ok(repo, "note", "add", "about d1", "--link", "D-1", "--who", "sr1")
-        desc: list[str] = ["--desc", "Changed."] * (
-            "--desc" in rk(repo, "supersede", "-h").stdout
-        )
         for old in ("D-1", "D-2"):
             ok(repo, "supersede", old, f"after {old}", "--owner", "user", "--note",
-               "n", *desc)
+               "n", "--desc", "Changed.")
         notes.add_note(repo, "user", "about d3", ["D-3"])
         day: str = str(lines_of(store(repo))[0]["ts"])[:10]
         out: list[str] = ok(repo, "show", "D-3").splitlines()
