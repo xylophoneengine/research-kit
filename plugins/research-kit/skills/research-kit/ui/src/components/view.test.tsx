@@ -292,6 +292,71 @@ test("detail: a claimed stage shows `running aaaaaaaa`; its claim event is the h
   expect(txt(open)).not.toContain("aaaaaaaa");
 });
 
+// ---- Claim row in the detail pane (06/W2, R17-R21) ---------------------------------
+// A claimed open stage (`claim` set) shows a `claimed` pair in the dl, directly after `owner`:
+// `<sid8> (session <full id>, since <ts of the last claim event of that session>)`; V6 is the
+// R10 detail case above, unchanged. No case pins an hour or a day: the time form is read off the
+// `created` row of a stub entry (fmtTs is local time, no TZ is fixed).
+
+// the label/value pairs of the detail pane's first dl, in order
+const dlRows = (html: string): [string, string][] =>
+  [...html.matchAll(/<dt[^>]*>(.*?)<\/dt><dd[^>]*>(.*?)<\/dd>/g)].map((m) => [txt(m[1]), txt(m[2])]);
+const detailRows = (entries: Entry[], events: Ev[], id: string): [string, string][] =>
+  dlRows(renderToStaticMarkup(<EntryDetail ledger={{ repo: "/r", entries, events, types: { stage: "S" } }} id={id} />));
+// a timestamp in the form of the `created` row
+const asCreated = (ts: string): string =>
+  detailRows([stage("S-9", "open", "09-x", { created: ts })], [], "S-9").find(([k]) => k === "created")?.[1] ?? "";
+const claimAt = (id: string, session: string, ts: string, line: number): Ev =>
+  ({ line, ts, who: "lead", ev: "claim", id, f: { session } });
+
+test("V1 detail: a claimed open stage shows `claimed <sid8> (session <id>, since <ts>)` right after owner", () => {
+  const ts = "2026-11-27T14:07:00+01:00";
+  const s = stage("S-1", "open", "01-software-a", { claim: "aaaaaaaa-1111", shown: "running", created: ts });
+  const rows = detailRows([s], [addEv, claimAt("S-1", "aaaaaaaa-1111", ts, 2)], "S-1");
+  const i = rows.findIndex(([k]) => k === "owner");
+  expect(i).toBeGreaterThanOrEqual(0);
+  expect(rows[i + 1]).toEqual(["claimed", `aaaaaaaa (session aaaaaaaa-1111, since ${asCreated(ts)})`]);
+  expect(rows[i + 2][0]).toBe("stage");
+});
+
+test("V2 detail: no `claimed` row for an open stage with claim \"\" nor for an entry without a claim", () => {
+  const open = stage("S-2", "open", "02-software-b", { claim: "", shown: "open" });
+  const t = task("T-1", "S-2");
+  const ev = [claimAt("S-2", "aaaaaaaa-1111", "2026-11-20T09:02:00+01:00", 2)];
+  expect(detailRows([open, t], ev, "S-2").map(([k]) => k)).not.toContain("claimed");
+  expect(detailRows([open, t], ev, "T-1").map(([k]) => k)).not.toContain("claimed");
+});
+
+test("V3 detail: after a takeover the row names the last claim's session and its time", () => {
+  const t1 = "2026-11-20T09:02:00+01:00";
+  const t2 = "2026-11-25T11:30:00+01:00"; // days later: the date differs in every time zone
+  const s = stage("S-1", "open", "01-software-a", { claim: "bbbbbbbb-2222", shown: "running" });
+  const ev = [addEv, claimAt("S-1", "aaaaaaaa-1111", t1, 2), claimAt("S-1", "bbbbbbbb-2222", t2, 3)];
+  const row = detailRows([s], ev, "S-1").find(([k]) => k === "claimed")?.[1];
+  expect(row).toBe(`bbbbbbbb (session bbbbbbbb-2222, since ${asCreated(t2)})`);
+  expect(row).not.toContain(asCreated(t1));
+  expect(row).not.toContain("aaaaaaaa");
+});
+
+test("V4 detail: a closed stage keeps its claim history line but shows no `claimed` row", () => {
+  const s = stage("S-1", "done", "01-software-a", { claim: "" });
+  const ev = [addEv, claimAt("S-1", "aaaaaaaa-1111", "2026-11-20T09:02:00+01:00", 2)];
+  const html = renderToStaticMarkup(
+    <EntryDetail ledger={{ repo: "/r", entries: [s], events: ev, types: { stage: "S" } }} id="S-1" />,
+  );
+  expect(dlRows(html).map(([k]) => k)).not.toContain("claimed");
+  expect(txt(html)).toContain("claimed by aaaaaaaa");
+});
+
+test("V5 detail: a claim without a claim event of that session reads `<sid8> (session <id>)`, no since", () => {
+  const s = stage("S-1", "open", "01-software-a", { claim: "aaaaaaaa-1111", shown: "running" });
+  const other = claimAt("S-1", "cccccccc-3333", "2026-11-20T09:02:00+01:00", 2); // another session's
+  for (const ev of [[addEv], [addEv, other]]) {
+    const row = detailRows([s], ev, "S-1").find(([k]) => k === "claimed")?.[1];
+    expect(row).toBe("aaaaaaaa (session aaaaaaaa-1111)");
+  }
+});
+
 // ---- Filters --------------------------------------------------------------------
 
 // R6: a facet set to all reads (all); a list reads its count
