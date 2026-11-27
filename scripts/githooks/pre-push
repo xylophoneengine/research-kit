@@ -21,45 +21,49 @@ while read -r lref lsha rref rsha; do
     refs/heads/main | refs/tags/*) check=release_check ;;
     *) check=anon_check ;;
   esac
+  # arange: the anon call's range; grange: the gate call's range (main, tags)
   case "$rsha" in
-    *[!0]*) range=("$rsha..$lsha") ;;
-    *) # new on the remote
-      if [ "$check" = release_check ]; then
-        range=("origin/main..$lsha")
-      else
-        # main and dev share no history, so not origin/main..; and not the
-        # tracking refs either: a stale one names commits the remote no longer
-        # holds. Exclude what the remote holds now and this repo has; a failed
-        # or empty listing excludes nothing (scans more, never less).
-        if [ -z "$listed" ]; then
-          listed=1
-          heads="$(git ls-remote --heads --tags "$url" </dev/null)" || {
-            heads=""
-            echo "pre-push: git ls-remote $url failed; scanning all history" >&2
-          }
-          excl=""
-          for sha in $(printf '%s\n' "$heads" | cut -f1); do
-            git cat-file -e "$sha" 2>/dev/null && excl="$excl $sha"
-          done
-        fi
-        range=("$lsha")
-        [ -z "$excl" ] || range=("$lsha" --not $excl) # shas hold no spaces
+    *[!0]*)
+      arange=("$rsha..$lsha")
+      grange=("$rsha..$lsha")
+      ;;
+    *) # new on the remote. Not origin/main.. (main and dev share no history)
+      # and no tracking ref: a stale one names commits the remote no longer
+      # holds. Exclude what the remote holds now and this repo has; a failed
+      # or empty listing excludes nothing (scans more, never less).
+      # Limit (D-187): ls-remote applies url.insteadOf, the push pushInsteadOf;
+      # pairs naming different repositories list another repository (accepted).
+      if [ -z "$listed" ]; then
+        listed=1
+        heads="$(git ls-remote --heads --tags "$url" </dev/null)" || {
+          heads=""
+          echo "pre-push: git ls-remote $url failed; scanning all history" >&2
+        }
+        excl=""
+        for sha in $(printf '%s\n' "$heads" | cut -f1); do
+          git cat-file -e "$sha" 2>/dev/null && excl="$excl $sha"
+        done
       fi
+      arange=("$lsha")
+      [ -z "$excl" ] || arange=("$lsha" --not $excl) # shas hold no spaces
+      # the version rule compares with origin/main, so the gate keeps it
+      grange=("origin/main..$lsha")
       ;;
   esac
-  echo "pre-push: $lref -> $rref: $check ${range[*]}"
+  echo "pre-push: $lref -> $rref: $check ${arange[*]}"
   # Ref names are published too; a tag may point at an already public commit.
   # Ref names hold no spaces, so $tag splits safely.
   tag=""
   case "$lref" in refs/tags/*) tag="--tag $lref" ;; esac
   bash "$PWD/scripts/anon_check.sh" --allow-from "$lsha" --name "$lref" \
-    --name "$rref" $tag "${range[@]}" </dev/null || {
-    echo "pre-push: push refused ($lref); rerun: scripts/anon_check.sh ${range[*]}" >&2
+    --name "$rref" $tag "${arange[@]}" </dev/null || {
+    echo "pre-push: push refused ($lref); rerun: scripts/anon_check.sh" \
+      "--allow-from $lsha --name $lref --name $rref ${tag:+$tag }${arange[*]}" >&2
     exit 1
   }
   [ "$check" = release_check ] || continue
-  bash "$gate" "${range[@]}" </dev/null || {
-    echo "pre-push: push refused ($lref); rerun: scripts/release_check.sh ${range[*]}" >&2
+  bash "$gate" "${grange[@]}" </dev/null || {
+    echo "pre-push: push refused ($lref); rerun: scripts/release_check.sh ${grange[*]}" >&2
     exit 1
   }
 done
