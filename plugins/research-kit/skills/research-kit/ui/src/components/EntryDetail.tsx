@@ -321,11 +321,12 @@ export function EntryDetail({
     ["updated", fmtTs(e.updated)],
     ["age", age(e, new Date())],
   ];
-  // crit3 m7: a stage's pause reason only while it is unclaimed, as rk show
-  const stalePause: boolean = !e.unclaimed && pausedReason(e, ledger.events);
+  // a stage's pause reason shows once: in the claim row while unclaimed (`unclaimed by ...:
+  // <reason>`, blind10 6), nowhere after a retake (crit3 m7, as rk show)
+  const hideReason: boolean = un !== undefined || (!e.unclaimed && pausedReason(e, ledger.events));
   for (const k of ["reason", "source", "legacy_id", "date"]) {
     const v = e.extra[k];
-    if (typeof v !== "string" || (k === "reason" && stalePause)) continue;
+    if (typeof v !== "string" || (k === "reason" && hideReason)) continue;
     // a label "<stage code>/<item>": the code links to its stage when known
     const cut = v.indexOf("/");
     const sid = k === "legacy_id" && cut > 0 ? codes.get(v.slice(0, cut)) : undefined;

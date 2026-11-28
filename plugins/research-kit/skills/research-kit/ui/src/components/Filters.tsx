@@ -15,6 +15,7 @@ import {
   STATUSES,
   byId,
   facets,
+  groupToggle,
   itemStatus,
   noteFacets,
   type Entry,
@@ -189,7 +190,7 @@ export function NoteFilters({
         size="sm"
         aria-pressed={route.group}
         title="rows are the items the notes are on; a click opens the item with its notes"
-        onClick={() => patch({ group: !route.group })}
+        onClick={() => patch(groupToggle(route))}
       >
         group by item
       </Button>

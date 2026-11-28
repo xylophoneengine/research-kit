@@ -329,7 +329,9 @@ function linkKeys(n: Note, entries: Map<string, Entry>): string[] {
 }
 
 // the notes tab grouped by item (T-193, the user): each ledger entry the notes link, with
-// its note count, in the list tab's default order; `none` = the notes with no such link
+// its note count, in the list tab's default order; `none` = the notes with no such link.
+// The count is what the entry's Notes section shows (blind10 7): a note on an entry also
+// counts under each entry that supersedes it, up the chain (D-210 `from <id>`)
 export function noteGroups(
   notes: Note[],
   entries: Map<string, Entry>,
@@ -338,9 +340,16 @@ export function noteGroups(
   const count = new Map<string, number>();
   let none = 0;
   for (const n of notes) {
-    const known = [...new Set(n.links.filter((x) => entries.has(x)))];
+    const known = n.links.filter((x) => entries.has(x));
     if (known.length === 0) none++;
-    for (const x of known) count.set(x, (count.get(x) ?? 0) + 1); // under each linked entry
+    const under = new Set<string>(); // once per entry, also with several links on one chain
+    for (const x of known) {
+      for (let cur: unknown = x; typeof cur === "string" && entries.has(cur) && !under.has(cur); ) {
+        under.add(cur);
+        cur = entries.get(cur)?.extra.superseded_by;
+      }
+    }
+    for (const x of under) count.set(x, (count.get(x) ?? 0) + 1); // under each linked entry
   }
   const es = sortDefault([...count.keys()].map((x) => entries.get(x) as Entry), types);
   return { rows: es.map((e) => ({ id: e.id, e, n: count.get(e.id) ?? 0 })), none };
@@ -367,6 +376,40 @@ export function noteFacets(notes: Note[], entries: Map<string, Entry>): { author
     author: [...new Set(notes.map((n) => n.author))].sort(nat),
     link: [...[...link].sort(nat), ...(none ? [NONE] : [])],
   };
+}
+
+// crit3 m8: the selection a tab switch keeps: a ledger id on every tab, a note id on the
+// notes tab, an item id on the inbox tab; anything else would read "no such ..." there
+export function keptSelection(tab: Tab, e: string | null, notes: NotesData | null, ids: Set<string>): string | null {
+  if (!e || ids.has(e)) return e;
+  if (tab === "notes" && notes?.notes.some((n) => n.id === e)) return e;
+  if (tab === "inbox" && notes?.inbox.some((x) => x.id === e)) return e;
+  return null;
+}
+
+// Enter in the search box: the exact note or item id on its tab, else (crit3 m9, as on
+// the list tab) the exact ledger id or label
+export function enterHit(tab: Tab, q: string, notes: NotesData | null, entries: Entry[]): string | undefined {
+  const n = q.trim().toLowerCase();
+  const own: { id: string }[] = tab === "notes" ? notes?.notes ?? [] : tab === "inbox" ? notes?.inbox ?? [] : [];
+  return (own.find((x) => x.id.toLowerCase() === n) ?? exactHit(entries, q))?.id;
+}
+
+// crit3 m10: the row the pane moves to when row `id` goes away (a removed note): the next
+// one, else the one before, else none
+export function neighbour(rows: { id: string }[], id: string): string | null {
+  const i = rows.findIndex((r) => r.id === id);
+  return i < 0 ? null : rows[i + 1]?.id ?? rows[i - 1]?.id ?? null;
+}
+
+// blind10 5: the pane scrolls to the Notes section only for the entry a group row asked
+// for (`pending`), not for a link followed inside the pane
+export const notesTarget = (pending: string | null, e: string | null): boolean => pending !== null && pending === e;
+
+// the `group by item` toggle; turning it on drops the `(no link)` filter that the `no item`
+// row set, so grouping shows every item again (blind10 4)
+export function groupToggle(r: Route): Partial<Route> {
+  return r.group ? { group: false } : { group: true, link: r.link.filter((x) => x !== NONE) };
 }
 
 // the inbox tab's status filter: the route's, else pending (none while searching, as on the list tab)

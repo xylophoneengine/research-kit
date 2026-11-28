@@ -95,18 +95,20 @@ function NoteItem({
   onNotes,
   from,
   bare = false,
+  onRemoved,
 }: {
   n: Note;
   onNotes: OnNotes;
   from?: { id: string; ids: Set<string> }; // D-210: a note on an entry this one supersedes
   bare?: boolean;
+  onRemoved?: () => void; // after a remove went through (the notes tab's pane moves on)
 }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(n.text);
   const w = useWrite(onNotes);
   const remove = (): void => {
     if (window.confirm(`Remove ${n.id}? It is hidden, never deleted.`)) {
-      w.send("/api/notes/remove", { id: n.id });
+      w.send("/api/notes/remove", { id: n.id }, onRemoved);
     }
   };
   return (
@@ -395,11 +397,13 @@ export function NoteDetail({
   entries,
   ids,
   onNotes,
+  onRemoved,
 }: {
   n: Note;
   entries: Map<string, Entry>;
   ids: Set<string>;
   onNotes: OnNotes;
+  onRemoved?: () => void;
 }) {
   return (
     <div data-note-detail={n.id} className="p-4">
@@ -419,7 +423,7 @@ export function NoteDetail({
         ]}
       />
       <ul className="mt-3">
-        <NoteItem n={n} onNotes={onNotes} bare />
+        <NoteItem n={n} onNotes={onNotes} bare onRemoved={onRemoved} />
       </ul>
     </div>
   );

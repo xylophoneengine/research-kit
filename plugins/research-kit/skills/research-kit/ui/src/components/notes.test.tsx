@@ -9,12 +9,18 @@ import { NoteFilters } from "@/components/Filters";
 import { InboxTab, ItemDetail, NoteDetail, NoteGroupsTab, NotesTab } from "@/components/Notes";
 import {
   byId,
+  enterHit,
   formatRoute,
+  groupToggle,
   itemRows,
   itemStatus,
+  keptSelection,
+  neighbour,
   newestFirst,
   noteFacets,
+  noteGroups,
   noteRows,
+  notesTarget,
   parseLinks,
   parseRoute,
   type Entry,
@@ -238,16 +244,73 @@ test("T-193 group by item: rows are the linked entries in the list tab's order w
   expect(parseRoute("#/notes").group).toBe(false);
   const html = grouped("#/notes?group=item");
   expect([...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((m) => m[1])).toEqual(["id", "type", "status", "title", "notes"]);
-  expect(rowIds(html)).toEqual(["T-1", "T-2", "D-1", "-"]); // running/open first, then by type, then id
+  // running/open first, then by type, then id; D-2 holds N-2 `from D-1` (blind10 7)
+  expect(rowIds(html)).toEqual(["T-1", "T-2", "D-1", "D-2", "-"]);
   const tr = (id: string): string => txt(new RegExp(`<tr[^>]*data-row="${id}"[^>]*>([\\s\\S]*?)</tr>`).exec(html)?.[1] ?? "");
   expect(tr("T-1")).toBe("T-1 task open title T-1 2"); // N-1 and N-2
   expect(tr("D-1")).toBe("D-1 decision superseded title D-1 1"); // N-2 counts under each of its links
   expect(tr("-")).toBe("- no item 1"); // N-4
-  expect(txt(html)).toContain("3 items with 4 notes");
+  expect(txt(html)).toContain("4 items with 4 notes");
+});
+
+test("blind10 7: a group row's count is what the entry's Notes section shows, `from <old id>` notes included", () => {
+  const html = grouped("#/notes?group=item");
+  const count = (id: string): string =>
+    txt(new RegExp(`<tr[^>]*data-row="${id}"[^>]*>([\\s\\S]*?)</tr>`).exec(html)?.[1] ?? "").split(" ").pop() ?? "";
+  for (const id of ["T-1", "T-2", "D-1", "D-2"]) {
+    expect(count(id)).toBe(String(noteLis(detail(DATA, null, id)).length)); // pane = count
+  }
+  expect(count("D-2")).toBe("1");
+  // a note on both ends of a chain counts once under the successor
+  const both: Note[] = [note("N-7", "user", "both", ["D-1", "D-2"], "2026-11-28T09:00:00+01:00")];
+  expect(noteGroups(both, ENTRIES, LEDGER.types).rows.map((r) => [r.id, r.n])).toEqual([["D-1", 1], ["D-2", 1]]);
+});
+
+test("crit3 m8: a tab switch keeps a ledger id, a note id only on notes, an item id only on inbox", () => {
+  expect(keptSelection("list", "T-1", DATA, IDS)).toBe("T-1");
+  expect(keptSelection("inbox", "T-1", DATA, IDS)).toBe("T-1");
+  expect(keptSelection("list", "N-2", DATA, IDS)).toBeNull();
+  expect(keptSelection("inbox", "N-2", DATA, IDS)).toBeNull();
+  expect(keptSelection("notes", "N-2", DATA, IDS)).toBe("N-2");
+  expect(keptSelection("notes", "I-1", DATA, IDS)).toBeNull();
+  expect(keptSelection("inbox", "I-1", DATA, IDS)).toBe("I-1");
+  expect(keptSelection("board", null, DATA, IDS)).toBeNull();
+});
+
+test("crit3 m9: Enter on the notes and inbox tabs opens an exact note or item id, else an exact ledger id", () => {
+  expect(enterHit("notes", "n-2", DATA, LEDGER.entries)).toBe("N-2");
+  expect(enterHit("inbox", "I-3", DATA, LEDGER.entries)).toBe("I-3");
+  expect(enterHit("notes", "T-1", DATA, LEDGER.entries)).toBe("T-1");
+  expect(enterHit("inbox", " d-2 ", DATA, LEDGER.entries)).toBe("D-2");
+  expect(enterHit("list", "T-1", DATA, LEDGER.entries)).toBe("T-1");
+  expect(enterHit("list", "N-2", DATA, LEDGER.entries)).toBeUndefined(); // a note id is no entry
+  expect(enterHit("notes", "T", DATA, LEDGER.entries)).toBeUndefined();
+});
+
+test("crit3 m10: a removed note's pane moves to the next row, else the one before, else closes", () => {
+  const rows = [{ id: "N-4" }, { id: "N-3" }, { id: "N-2" }];
+  expect(neighbour(rows, "N-3")).toBe("N-2");
+  expect(neighbour(rows, "N-2")).toBe("N-3");
+  expect(neighbour([{ id: "N-1" }], "N-1")).toBeNull();
+  expect(neighbour(rows, "N-9")).toBeNull();
+});
+
+test("blind10 4: turning grouping on again drops the `(no link)` filter that `no item` set", () => {
+  const after = parseRoute("#/notes?link=-,T-1"); // after `no item`, plus a hand-picked link
+  expect(groupToggle(after)).toEqual({ group: true, link: ["T-1"] });
+  expect(groupToggle(parseRoute("#/notes?group=item&link=-"))).toEqual({ group: false });
+  const on = { ...after, ...groupToggle(after) };
+  expect(rowIds(grouped(formatRoute(on)))).toEqual(["T-1", "D-1", "D-2"]); // N-1, N-2: no `no item` row
+});
+
+test("blind10 5: only the entry a group row asked for opens at its Notes section, not a link followed in the pane", () => {
+  expect(notesTarget("T-1", "T-1")).toBe(true); // the group row's entry arrived
+  expect(notesTarget("T-1", "S-1")).toBe(false); // a link in the pane went elsewhere
+  expect(notesTarget(null, "T-1")).toBe(false); // no group row asked
 });
 
 test("T-193 group by item: the author and text filters apply to the notes before grouping; a link not in the ledger is no item", () => {
-  expect(rowIds(grouped("#/notes?group=item&author=user"))).toEqual(["T-1", "T-2", "D-1"]); // N-2, N-3: no `no item`
+  expect(rowIds(grouped("#/notes?group=item&author=user"))).toEqual(["T-1", "T-2", "D-1", "D-2"]); // N-2, N-3: no `no item`
   expect(rowIds(grouped("#/notes?group=item&q=agent"))).toEqual(["T-1"]);
   const stray: Note[] = [note("N-9", "user", "gone", ["X-9"], "2026-11-28T09:00:00+01:00")];
   expect(rowIds(grouped("#/notes?group=item", stray))).toEqual(["-"]);

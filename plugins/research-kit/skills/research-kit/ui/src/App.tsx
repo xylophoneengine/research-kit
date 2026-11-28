@@ -19,12 +19,15 @@ import { Log } from "@/components/timeline/Log";
 import { Storyline } from "@/components/timeline/Storyline";
 import {
   byId,
-  exactHit,
+  enterHit,
   idHint,
   itemRows,
+  keptSelection,
   labelIndex,
+  neighbour,
   NONE,
   noteRows,
+  notesTarget,
   paneBelow,
   projectName,
   searchPlaceholder,
@@ -34,7 +37,7 @@ import {
   type Tab,
 } from "@/lib/ledger";
 import { MoonIcon, RefreshCwIcon, SearchIcon, SunIcon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
 import { useLedger, useNotes } from "@/useLedger";
 import { InboxTab, ItemDetail, NoteDetail, NoteGroupsTab, NotesTab } from "@/components/Notes";
@@ -55,15 +58,11 @@ export default function App() {
   };
 
   const onEnter = (): void => {
-    // the notes and inbox tabs: an exact note or item id opens it (T-193)
-    const own: { id: string }[] | null =
-      route.tab === "notes" ? notes?.notes ?? [] : route.tab === "inbox" ? notes?.inbox ?? [] : null;
-    const hit = own
-      ? own.find((x) => x.id.toLowerCase() === route.q.trim().toLowerCase())
-      : ledger && exactHit(ledger.entries, route.q);
+    // an exact note or item id on its tab (T-193), else an exact ledger id or label
+    const hit = ledger && enterHit(route.tab, route.q, notes, ledger.entries);
     if (!hit) return;
     patch({ q: "" });
-    open(hit.id);
+    open(hit);
   };
 
   // tab title: whose ledger this is and on which port, once the payload is in
@@ -101,11 +100,22 @@ export default function App() {
   const item = route.tab === "inbox" ? notes?.inbox.find((x) => x.id === route.e) : undefined;
   const ownTab = route.tab === "notes" || route.tab === "inbox";
   const walk = { selected: route.e, onSelect: open, onStep: (id: string) => patch({ e: id }) };
-  // grouped by item: the entry opens at its Notes section
-  const toNotes: boolean = route.tab === "notes" && route.group && !!route.e && ids.has(route.e);
+  // grouped by item: a group row (click or Up / Down) opens its entry at the Notes section;
+  // only that row: a link followed inside the pane opens as anywhere else (blind10 5)
+  const pendingNotes = useRef<string | null>(null);
+  const scrollNotes = (): void => document.querySelector("[data-notes]")?.scrollIntoView({ block: "start" });
+  const atNotes =
+    (go: (id: string) => void) =>
+    (id: string): void => {
+      if (id === route.e) return scrollNotes(); // already open: no route change to wait for
+      pendingNotes.current = id;
+      go(id);
+    };
   useEffect(() => {
-    if (toNotes) document.querySelector("[data-notes]")?.scrollIntoView({ block: "start" });
-  }, [toNotes, route.e]);
+    if (!notesTarget(pendingNotes.current, route.e)) return;
+    pendingNotes.current = null;
+    scrollNotes();
+  }, [route.e]);
   return (
     <EntryIndex.Provider value={index}>
     <div className="flex h-screen flex-col text-sm">
@@ -169,7 +179,11 @@ export default function App() {
         >
           <RefreshCwIcon />
         </Button>
-        <Tabs value={route.tab} onValueChange={(v) => patch({ tab: v as Tab })}>
+        <Tabs
+          value={route.tab}
+          // crit3 m8: a note or item id does not follow to a tab that cannot show it
+          onValueChange={(v) => patch({ tab: v as Tab, e: keptSelection(v as Tab, route.e, notes, ids) })}
+        >
           <TabsList>
             {TAB_NAMES.map((t) => (
               <TabsTrigger key={t} value={t}>
@@ -266,7 +280,9 @@ export default function App() {
                       types={ledger.types}
                       // `no item`: the plain list of the notes without a ledger link
                       onNone={() => patch({ group: false, link: [NONE], e: null })}
-                      {...walk}
+                      selected={route.e}
+                      onSelect={atNotes(open)}
+                      onStep={atNotes((id) => patch({ e: id }))}
                     />
                   ) : (
                     <NotesTab rows={nRows} total={notes?.notes.length ?? 0} error={notesError} {...walk} />
@@ -296,7 +312,15 @@ export default function App() {
                   </button>
                   {/* the notes and inbox tabs show their own note or item; a link in it opens the entry here */}
                   {note ? (
-                    <NoteDetail key={note.id} n={note} entries={index.entries} ids={ids} onNotes={setNotes} />
+                    <NoteDetail
+                      key={note.id}
+                      n={note}
+                      entries={index.entries}
+                      ids={ids}
+                      onNotes={setNotes}
+                      // crit3 m10: a removed note leaves the rows: the pane moves on, no "no such note"
+                      onRemoved={() => patch({ e: neighbour(nRows, note.id) })}
+                    />
                   ) : item ? (
                     <ItemDetail key={item.id} it={item} ids={ids} onNotes={setNotes} />
                   ) : ownTab && !ids.has(route.e) ? (

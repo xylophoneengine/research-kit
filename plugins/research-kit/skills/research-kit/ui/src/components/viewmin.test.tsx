@@ -65,7 +65,11 @@ test("crit3 m7: a stage's pause reason shows only while it is unclaimed (as rk s
   const paused = [addEv, claimEv(SID), setEv(3, "pause for data"), claimEv("", { line: 4 })];
   const view = (events: Ev[], e: Entry): string =>
     renderToStaticMarkup(<EntryDetail ledger={ledgerOf(events, [e])} id="S-1" />);
-  expect(row(view(paused, UN), "reason")).toBe("pause for data");
+  // blind10 6: while unclaimed the reason shows once, in the claim row, not again as `reason`
+  const un = view(paused, UN);
+  expect(row(un, "claimed")).toMatch(/^unclaimed by aaaaaaaa .*: pause for data$/);
+  expect(un).not.toMatch(/<dt[^>]*>reason<\/dt>/);
+  expect(txt(un.slice(un.indexOf("<dl"), un.indexOf("</dl>"))).split("pause for data").length).toBe(2);
   // retaken: claimed again, `unclaimed` cleared by the kit; the reason is stale
   const back: Entry = { ...UN, claim: SID, shown: "running", unclaimed: "" };
   expect(view([...paused, claimEv(SID, { line: 5 })], back)).not.toMatch(/<dt[^>]*>reason<\/dt>/);
