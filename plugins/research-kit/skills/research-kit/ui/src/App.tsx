@@ -12,16 +12,22 @@ import { Board } from "@/components/Board";
 import { EntryIndex } from "@/components/IdLink";
 import { EntryDetail } from "@/components/EntryDetail";
 import { EntryTable } from "@/components/EntryTable";
-import { Filters } from "@/components/Filters";
+import { Filters, InboxFilters, NoteFilters } from "@/components/Filters";
 import { Palette } from "@/components/Palette";
 import { Split } from "@/components/Split";
 import { Log } from "@/components/timeline/Log";
 import { Storyline } from "@/components/timeline/Storyline";
 import {
   byId,
-  exactHit,
+  enterHit,
   idHint,
+  itemRows,
+  keptSelection,
   labelIndex,
+  neighbour,
+  NONE,
+  noteRows,
+  notesTarget,
   paneBelow,
   projectName,
   searchPlaceholder,
@@ -31,15 +37,17 @@ import {
   type Tab,
 } from "@/lib/ledger";
 import { MoonIcon, RefreshCwIcon, SearchIcon, SunIcon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
-import { useLedger } from "@/useLedger";
+import { useLedger, useNotes } from "@/useLedger";
+import { InboxTab, ItemDetail, NoteDetail, NoteGroupsTab, NotesTab } from "@/components/Notes";
 import { useRoute } from "@/useRoute";
 
-const TAB_NAMES: Tab[] = ["list", "board", "stages", "timeline"];
+const TAB_NAMES: Tab[] = ["list", "board", "stages", "timeline", "notes", "inbox"];
 
 export default function App() {
   const { ledger, error, reload } = useLedger();
+  const { notes, error: notesError, reload: reloadNotes, set: setNotes } = useNotes();
   const { route, open, patch } = useRoute();
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const flip = (): void => {
@@ -50,10 +58,11 @@ export default function App() {
   };
 
   const onEnter = (): void => {
-    const hit = ledger && exactHit(ledger.entries, route.q);
+    // an exact note or item id on its tab (T-193), else an exact ledger id or label
+    const hit = ledger && enterHit(route.tab, route.q, notes, ledger.entries);
     if (!hit) return;
     patch({ q: "" });
-    open(hit.id);
+    open(hit);
   };
 
   // tab title: whose ledger this is and on which port, once the payload is in
@@ -84,6 +93,29 @@ export default function App() {
   // the tab -> the sort menu's tab (the log has no sort)
   const sortTab = route.tab === "list" || route.tab === "board" || route.tab === "stages" ? route.tab : null;
   const ids = useMemo(() => new Set(ledger?.entries.map((e) => e.id)), [ledger]);
+  // T-193: the notes and inbox tabs' rows, and the note or item the pane shows there
+  const nRows = useMemo(() => noteRows(notes?.notes ?? [], index.entries, route), [notes, index, route]);
+  const iRows = useMemo(() => itemRows(notes?.inbox ?? [], route), [notes, route]);
+  const note = route.tab === "notes" ? notes?.notes.find((n) => n.id === route.e) : undefined;
+  const item = route.tab === "inbox" ? notes?.inbox.find((x) => x.id === route.e) : undefined;
+  const ownTab = route.tab === "notes" || route.tab === "inbox";
+  const walk = { selected: route.e, onSelect: open, onStep: (id: string) => patch({ e: id }) };
+  // grouped by item: a group row (click or Up / Down) opens its entry at the Notes section;
+  // only that row: a link followed inside the pane opens as anywhere else (blind10 5)
+  const pendingNotes = useRef<string | null>(null);
+  const scrollNotes = (): void => document.querySelector("[data-notes]")?.scrollIntoView({ block: "start" });
+  const atNotes =
+    (go: (id: string) => void) =>
+    (id: string): void => {
+      if (id === route.e) return scrollNotes(); // already open: no route change to wait for
+      pendingNotes.current = id;
+      go(id);
+    };
+  useEffect(() => {
+    if (!notesTarget(pendingNotes.current, route.e)) return;
+    pendingNotes.current = null;
+    scrollNotes();
+  }, [route.e]);
   return (
     <EntryIndex.Provider value={index}>
     <div className="flex h-screen flex-col text-sm">
@@ -135,10 +167,23 @@ export default function App() {
           </InputGroupAddon>
         </InputGroup>
         {sortTab && <SortMenu tab={sortTab} route={route} patch={patch} />}
-        <Button variant="outline" size="sm" aria-label="reload" title="reload" onClick={reload}>
+        <Button
+          variant="outline"
+          size="sm"
+          aria-label="reload"
+          title="reload"
+          onClick={() => {
+            reload();
+            reloadNotes();
+          }}
+        >
           <RefreshCwIcon />
         </Button>
-        <Tabs value={route.tab} onValueChange={(v) => patch({ tab: v as Tab })}>
+        <Tabs
+          value={route.tab}
+          // crit3 m8: a note or item id does not follow to a tab that cannot show it
+          onValueChange={(v) => patch({ tab: v as Tab, e: keptSelection(v as Tab, route.e, notes, ids) })}
+        >
           <TabsList>
             {TAB_NAMES.map((t) => (
               <TabsTrigger key={t} value={t}>
@@ -167,7 +212,13 @@ export default function App() {
       {ledger && (
         <>
           <div className="border-b px-3 py-2">
-            <Filters ledger={ledger} route={route} patch={patch} />
+            {route.tab === "notes" ? (
+              <NoteFilters notes={notes} entries={index.entries} route={route} patch={patch} />
+            ) : route.tab === "inbox" ? (
+              <InboxFilters route={route} patch={patch} />
+            ) : (
+              <Filters ledger={ledger} route={route} patch={patch} />
+            )}
           </div>
           <Split
             key={paneBelow(route.tab) ? "below" : "right"} // the orientation is fixed per instance
@@ -221,6 +272,30 @@ export default function App() {
                 {route.tab === "timeline" && (
                   <Log entries={rows} events={ledger.events} ledgerIds={ids} />
                 )}
+                {route.tab === "notes" &&
+                  (route.group && !notesError ? (
+                    <NoteGroupsTab
+                      notes={nRows}
+                      entries={index.entries}
+                      types={ledger.types}
+                      // `no item`: the plain list of the notes without a ledger link
+                      onNone={() => patch({ group: false, link: [NONE], e: null })}
+                      selected={route.e}
+                      onSelect={atNotes(open)}
+                      onStep={atNotes((id) => patch({ e: id }))}
+                    />
+                  ) : (
+                    <NotesTab rows={nRows} total={notes?.notes.length ?? 0} error={notesError} {...walk} />
+                  ))}
+                {route.tab === "inbox" && (
+                  <InboxTab
+                    rows={iRows}
+                    total={notes?.inbox.length ?? 0}
+                    error={notesError}
+                    onNotes={setNotes}
+                    {...walk}
+                  />
+                )}
               </>
             }
             right={
@@ -235,15 +310,36 @@ export default function App() {
                   >
                     {"\u2715"}
                   </button>
-                  <EntryDetail
-                    key={route.e}
-                    ledger={ledger}
-                    id={route.e}
-                    // the list of every entry that touched the file: all statuses, no other filter
-                    onFile={(file) =>
-                      patch({ tab: "list", file, status: [], type: [], stage: [], owner: [], q: "" })
-                    }
-                  />
+                  {/* the notes and inbox tabs show their own note or item; a link in it opens the entry here */}
+                  {note ? (
+                    <NoteDetail
+                      key={note.id}
+                      n={note}
+                      entries={index.entries}
+                      ids={ids}
+                      onNotes={setNotes}
+                      // crit3 m10: a removed note leaves the rows: the pane moves on, no "no such note"
+                      onRemoved={() => patch({ e: neighbour(nRows, note.id) })}
+                    />
+                  ) : item ? (
+                    <ItemDetail key={item.id} it={item} ids={ids} onNotes={setNotes} />
+                  ) : ownTab && !ids.has(route.e) ? (
+                    // not loaded yet, or gone (a removed note): say so, not "no such entry"
+                    notes && <p className="p-4 text-sm">no such {route.tab === "notes" ? "note" : "item"}: {route.e}</p>
+                  ) : (
+                    <EntryDetail
+                      key={route.e}
+                      ledger={ledger}
+                      id={route.e}
+                      notes={notes}
+                      notesError={notesError}
+                      onNotes={setNotes}
+                      // the list of every entry that touched the file: all statuses, no other filter
+                      onFile={(file) =>
+                        patch({ tab: "list", file, status: [], type: [], stage: [], owner: [], q: "" })
+                      }
+                    />
+                  )}
                 </div>
               ) : null
             }

@@ -213,6 +213,34 @@ def test_git_policy_integrator() -> None:  # R5a (D-155): init and sync --git
         assert both in appendix(repo), appendix(repo)
 
 
+def test_sync_pm_tracked_refused_on_integrator_appendix() -> None:  # DB-113 F2
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = setup(Path(d))
+        code, out = run(rk.cmd_init, repo, ["software"], "full", "integrator",
+                        "local")
+        assert code == 0, out
+        before: dict[str, bytes | None] = snapshot(repo)
+        code, out = run(rk.cmd_sync, repo, True, False, "tracked")
+        # DB-113 F2: the policy is the appendix's, the user typed no --git
+        assert code == 1 and out.endswith(rk._INTEGRATOR_APPENDIX_REFUSAL + "\n"), out
+        assert "--git integrator" not in out and "Git policy: integrator" in out, out
+        assert snapshot(repo) == before  # nothing written
+        # a `Git policy:` line above the appendix heading is not the appendix's
+        agents: Path = repo / "AGENTS.md"
+        text: str = agents.read_text()
+        agents.write_text(
+            text.replace("Git policy: integrator commits", "Git policy: user commits")
+            .replace(rk.APPENDIX, f"Git policy: integrator commits\n{rk.APPENDIX}", 1)
+        )
+        code, out = run(rk.cmd_sync, repo, False, False, "tracked")
+        assert "needs a local-only pm/" not in out, out
+        agents.write_text(text)
+        # leaving integrator in the same call is allowed
+        code, out = run(rk.cmd_sync, repo, True, False, "tracked", "user")
+        assert code == 0, out
+        assert rk.get_field(appendix(repo), "Git policy") == "user commits"
+
+
 def test_init_refuses_existing() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
@@ -244,6 +272,8 @@ def test_gitignore_block_idempotent() -> None:
             assert text.count(rk.GI_END) == 1, text
             assert "pm/waste/" in text and "_dry/" in text, text
             assert "pm/STATUS.md" in text, text
+            # D-206: the viewer's two stores are never in git
+            assert "pm/viewer-notes.jsonl\n" in text and "pm/inbox.jsonl\n" in text, text
 
         assert run(rk.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         check()
@@ -277,6 +307,8 @@ def test_gitignore_keeps_team_reports_tracked() -> None:
             return r.returncode == 0
 
         assert ignored("pm/waste/team/x/sr1-r1.md")
+        for rel in ("pm/viewer-notes.jsonl", "pm/inbox.jsonl"):  # D-206
+            assert ignored(rel), rel
         for rel in ("pm/logs/team/2026-11-14-1916/sr1-r1.md",
                     "pm/stages/03b-paper-scan/notes/team/sr1-r1.md"):
             assert not ignored(rel), rel
@@ -754,6 +786,37 @@ def test_global_rules() -> None:
         assert rk.CB_START not in text
 
 
+def test_diff_whitespace_only_change() -> None:
+    """DB-96: a change that splitlines hides (final newline, CRLF) is not blank."""
+    note: str = "whitespace-only change"
+    assert rk._diff("a\nb\n", "a\nb", "f").count(note) == 1
+    assert rk._diff("a\r\nb\r\n", "a\nb\n", "f").count(note) == 1
+    assert note not in rk._diff("a\nb\n", "a\nc\n", "f")  # a real diff stays as is
+    with tempfile.TemporaryDirectory() as d:  # the global-rules dry run shows it
+        setup(Path(d))
+        f: Path = Path(d) / "home" / "CLAUDE.md"
+        assert run(rk.cmd_global_rules, f, True)[0] == 0
+        f.write_text(f.read_text().rstrip("\n"))  # no final newline on disk
+        code, out = run(rk.cmd_global_rules, f, False)
+        assert code == 0 and note in out and "dry run" in out, out
+
+
+def test_sync_unstamped_agents_without_appendix() -> None:
+    """DB-98: an AGENTS.md with no stamp and no appendix heading is an error that
+    names the file, the heading and the way out; nothing is written."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = setup(Path(d))
+        assert run(rk.cmd_init, repo, ["software"], "full", "user")[0] == 0
+        (repo / "AGENTS.md").write_text("# my old rules\nrule X\n")
+        before: dict[str, bytes | None] = snapshot(Path(d))
+        for write in (False, True):
+            code, out = run(rk.cmd_sync, repo, write, False)
+            assert code == 1 and out.startswith("error: "), out
+            assert str(repo / "AGENTS.md") in out and rk.APPENDIX in out, out
+            assert "by hand" in out, out
+            assert snapshot(Path(d)) == before
+
+
 def test_ledger_end_to_end() -> None:
     """Spec 9: open, spawn, close, decide, supersede; no git call; one file dirty."""
     real_git: str | None = shutil.which("git")
@@ -793,14 +856,14 @@ def test_ledger_end_to_end() -> None:
             assert r.returncode == 0, (argv, r.stdout, r.stderr)
             return r.stdout
 
-        tool("add", "stage", "software-x", "--open")
-        tool("add", "task", "build", "--owner", "sr1", "--note", "n")
+        tool("add", "stage", "software-x", "--open", "--desc", "d")
+        tool("add", "task", "build", "--owner", "sr1", "--note", "n", "--desc", "d")
         tool(
             "brief-check", "--who", "hook",
             stdin="You are sr1\nDELIVERABLE: d\nTASK: T-1\n",
         )  # fmt: skip
-        tool("add", "decision", "metric dE76", "--owner", "user")
-        tool("supersede", "D-1", "metric dE00", "--owner", "user")
+        tool("add", "decision", "metric dE76", "--owner", "user", "--desc", "d")
+        tool("supersede", "D-1", "metric dE00", "--owner", "user", "--desc", "d")
         assert not marker.exists(), "the tool called git"
         # a close with a --ref file reads git (uncommitted-ref warning, DB-78)
         tool("close", "T-1", "--note", "done", "--ref", "AGENTS.md",
@@ -1548,6 +1611,35 @@ PLUGIN_ROOT: Path = RK_PY.resolve().parents[3]  # plugins/research-kit
 REPO_ROOT: Path = RK_PY.resolve().parents[5]  # the repo that holds README.md
 
 
+def test_shipped_add_examples_carry_desc() -> None:
+    """DB-106 (D-162): every example `rk add <type> "<title>" ...` or
+    `rk supersede ...` in the shipped rule texts shows --desc."""
+    root: Path = REAL_TEMPLATE.parents[1]  # skills/
+    files: list[Path] = [
+        *REAL_TEMPLATE.glob("*.md"), *REAL_TEMPLATE.glob("kinds/*.md"),
+        root / "research-kit" / "SKILL.md", root / "team" / "SKILL.md",
+        root / "surviving-compaction" / "SKILL.md",
+    ]
+    call: re.Pattern[str] = re.compile(
+        r"`[^`\n]*\brk(?:\.py\")? (?:add (?:task|decision|debt|deferred|fetch|handoff"
+        r"|stage) \"?[<\w]|supersede )[^`\n]*`"
+    )
+    readme: Path = REAL_TEMPLATE.parents[4] / "README.md"  # crit3 m2: its rows too
+    row: re.Pattern[str] = re.compile(r"^rk (?:add \S+ \S+|supersede ).*$", re.M)
+    found: list[tuple[str, str]] = [
+        (f.name, m.group(0))
+        for f in [*files, readme]
+        for m in call.finditer(f.read_text())
+    ] + [("README.md", m.group(0)) for m in row.finditer(readme.read_text())]
+    assert any(s.startswith("rk add stage ") for _, s in found)  # the rows are seen
+    bad: list[str] = [
+        f"{name}: {s[:70]}"
+        for name, s in found
+        if "--desc" not in s and "--imported" not in s
+    ]
+    assert not bad, bad
+
+
 # R1: the core rule line of the design step (AGENTS.md 3.3), I3 verbatim in its
 # key strings; the file stays at 300 lines and its stamp moved
 def test_template_design_step() -> None:
@@ -1564,7 +1656,7 @@ def test_template_design_step() -> None:
         "(3) the spec is a file in the stage `notes/`; no code and no implementer "
         "brief before the user said yes to it",
         '(4) the yes is logged as `rk add decision "<spec approved>" --owner user '
-        "--label <stage code>/SPEC --ref <spec file>`",
+        '--desc "<for a human>" --label <stage code>/SPEC --ref <spec file>`',
         "(03, 03b)",  # (T-88) was "(stage code = NN of the stage folder, ...)"
         "has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)",
         "no `rk` command is refused",
@@ -1874,7 +1966,7 @@ m.locking = lambda fd, mode, n: None
 sys.modules["msvcrt"] = m
 rk.ledger.WINDOWS = True
 for argv in (["init", repo, "--kinds", "software", "--mode", "light"],
-             ["add", "task", "t", "--note", "n", "--repo", repo],
+             ["add", "task", "t", "--note", "n", "--desc", "d", "--repo", repo],
              ["list", "--repo", repo], ["doctor", "--repo", repo],
              ["ui", "--status"]):
     sys.argv = [rk_py, *argv]
@@ -1950,7 +2042,7 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
         (repo / "pm").mkdir()
         (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
         assert rk.ledger.main(["add", "task", "a → b", "--note", "n",
-                               "--repo", str(repo)]) == 0
+                               "--desc", "d", "--repo", str(repo)]) == 0
         out: io.BytesIO = io.BytesIO()
         pipe: io.TextIOWrapper = io.TextIOWrapper(out, encoding="cp1252")
         got: bytes = b""

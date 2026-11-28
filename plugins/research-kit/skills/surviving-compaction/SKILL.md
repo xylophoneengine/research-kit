@@ -24,14 +24,14 @@ One file per session, named `handoff-<YYYY-MM-DD>-<token>.md`. The token names t
 ## Next step                  (one action, with its precondition)
 ```
 
-In a repo with `pm/ledger.jsonl` the PreCompact hook also writes `pm/handoffs/compact/auto-<UTC stamp>-<token>.md` (`rk list`, `rk recent -n 30`, `git status --short`) and the post-compact hook names this session's newest one; a new session that claims no stage gets, at start, the newest handoff of each open stage with its take-over command (`rk stage-claim S-n`); it is machine-made, never edit it, and it does not replace the hand-kept file. Why: a compact nobody announced still leaves the ledger state on disk.
+In a repo with `pm/ledger.jsonl` the PreCompact hook also writes `pm/handoffs/compact/auto-<UTC stamp>-<token>.md` (`rk list`, `rk recent -n 30`, `git status --short`) and the post-compact hook names this session's newest one; a new session that claims no stage gets, at start, the newest handoff of each open stage with its take-over command (`rk stage-claim S-n`). The state file is machine-made, never edit it, and it does not replace the hand-kept file; a session with an id names only its own state file, never a token-less one, and in a linked worktree with a local-only `pm/` the handoff and state files are the main checkout's `pm/handoffs/compact/`. Why: a compact nobody announced still leaves the ledger state on disk.
 
 ## As you go
 
 | When | Do |
 |---|---|
 | Spawning an agent | Save its brief to a file first; append every later clarification to that file |
-| User decides something | In a repo with `pm/ledger.jsonl`, log it at once (`python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" add decision <title> --owner user`, call it `rk.py` below; Windows without `python3`: `py -3 -I`) and show the receipt. Without a ledger, quote it into the handoff file |
+| User decides something | In a repo with `pm/ledger.jsonl`, log it at once (`python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" add decision <title> --owner user --desc "<for a human>"`, call it `rk.py` below; Windows without `python3`: `py -3 -I`) and show the receipt. Without a ledger, quote it into the handoff file |
 | User sets a rule | Quote it into the handoff file |
 | A run proves something (tests, build) | Redirect output to a log file; put the path under Done |
 | You give the user steps to follow | Write them to a file; chat only points at it |
@@ -43,7 +43,7 @@ In a repo with `pm/ledger.jsonl` the PreCompact hook also writes `pm/handoffs/co
 2. If an agent does not answer in time, record its worktree, `git status --short` file count and the word "uncommitted" under In flight. Never commit, stash or reset in a worktree an agent may still be using.
 3. Re-read the handoff file against the template and fill every slot that is stale.
 4. Tell the user the handoff file path and anything that could not be saved.
-5. With a ledger: list the decisions and the work reported done this session that have no receipt, log them now (`... rk.py add decision ...`, `... rk.py close ... --desc "<for a human>"`) and show each receipt. Ask the user only where the wording is unclear.
+5. With a ledger: list the decisions and the work reported done this session that have no receipt, log them now (`... rk.py add decision ... --desc "<for a human>"`, `... rk.py close ... --desc "<for a human>"`) and show each receipt. Ask the user only where the wording is unclear.
 6. End with the line the user must type, since only they can start a compact: `/compact Read <handoff file path> first.`
 
 ## Resume (session starts from a summary, or after a break)

@@ -24,6 +24,11 @@ while read -r lref lsha rref rsha; do
   # arange: the anon call's range; grange: the gate call's range (main, tags)
   case "$rsha" in
     *[!0]*)
+      # a remote tip this clone lacks (a force push over it): no range holds it
+      git cat-file -e "$rsha" 2>/dev/null || {
+        echo "pre-push: remote tip $rsha is unknown here: git fetch first" >&2
+        exit 1
+      }
       arange=("$rsha..$lsha")
       grange=("$rsha..$lsha")
       ;;

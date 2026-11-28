@@ -8,7 +8,8 @@ theses, alone or mixed in one repo. It ships a generic process file
 (`AGENTS.md`), one short rule file per project kind, a `pm/` process folder,
 a `/team` skill (named workers, an optional architect and two opus critics with different lenses),
 worker agents pinned to an effort level, a "waste, don't delete" helper,
-compaction handoff hooks and a read-only ledger viewer.
+compaction handoff hooks and a local ledger viewer (it never writes the ledger; it
+takes your notes and suggestions).
 
 ![The ledger viewer's board: running, open, deferred and done entries of this repo](assets/viewer-board.png)
 
@@ -82,7 +83,7 @@ locked ...`; `rk render` refreshes `STATUS.md` once the lock is gone.
    full, and who commits.
 3. Start work: `/team <task>` (or `/team juniors=1 critics=1 <task>` for a
    small one). In full mode, open a stage first (`rk add stage <kind>-<topic>
-   --open`, see Stage lifecycle).
+   --open --desc "<what it is for>"`, see Stage lifecycle).
 4. Before a compact say `get ready for compact`; after it the session resumes
    from the handoff file.
 5. When the plugin updates: `/rk-sync` (dry run), sort DROPPED lines, then
@@ -149,8 +150,14 @@ line written by a still newer kit stops with "line N was written by kit X,
 newer than this rk (Y): update research-kit, then run rk-sync and rk-doctor".
 
 From 0.2.9: `rk stage-open`, `rk add stage --open`, a stage `rk reopen` and
-`rk stage-claim` write claim lines (session id set). A 0.2.8 `rk` stops on one
-with the "written by kit X" message above: update machines, restart old sessions.
+`rk stage-claim` write claim lines (session id set). A 0.2.8 `rk` refuses the
+whole ledger once one such line is in it, with the "written by kit X" message
+above: update every machine first, then restart old sessions.
+
+From 0.2.10: `rk stage-unclaim` writes a claim line with an empty session. A
+0.2.9 `rk` refuses the ledger once one is in it (the same "written by kit X"
+message); from 0.2.10 on, a line of an unknown event or a bad claim line ends
+its error with "a newer research-kit may have written it: update the plugin".
 
 ## Kinds
 
@@ -305,6 +312,8 @@ pm/
   README.md         finding aid: stages, "Load-bearing numbers", "Do not quote"   committed
   ledger.jsonl      tasks, decisions, deferred items, stages: append-only log      committed
   STATUS.md         generated open list + shelved, rebuilt after every write      gitignored
+  viewer-notes.jsonl  your notes from the viewer: append-only                     gitignored
+  inbox.jsonl       your suggestions from the viewer: pending, taken or dismissed gitignored
   living/           GOALS, edited in place                                        committed
   kinds/            active kind files (replaced on sync)                          committed
   stages/NN-<kind>-<topic>/                                                       committed, except chat/
@@ -352,30 +361,34 @@ the open list and its counts, listed by `rk list --status planned` or `rk list
 show` names the stored and the shown status.
 
 ```
-rk add <type> <title>       log a task, decision, deferred item, ...
-rk add stage <kind>-<topic> plan a stage (--open: open now (refused while a stage of its kind is open, 3.1); --follows, --before, --after)
-rk start|close|drop|reopen  change status (close and drop take --note and --desc: --desc is full sentences for a human, --note the agent trace; an entry without a desc cannot be closed, dropped, shelved, staged or landed)
+rk add <type> <title> --desc T  log a task, decision, deferred item, ...; --desc (full sentences for a human) is required, --note is the agent trace (a task needs it); imports are exempt
+rk add stage <kind>-<topic> --desc T  plan a stage (--open: open now (refused while a stage of its kind is open, 3.1); --follows, --before, --after)
+rk start|close|drop|reopen  change status (close and drop take --note and --desc: --desc is full sentences for a human, --note the agent trace; an old entry without a desc cannot be closed, dropped, shelved, staged or landed until `rk set ID --desc` gives it one)
 rk shelve                   known, not planned now: leaves the open list (needs --note and --desc)
 rk close|drop|shelve|reopen|set ID...  several ids: one write, one receipt line each, one bad id refuses all;
-                            shared options only (--note, --ref, --link; set: --owner, --stage; drop/shelve:
-                            --desc fills entries without one)
+                            shared options only (--note, --ref, --link, but reopen takes no --link; set: --owner,
+                            --stage; drop/shelve: --desc fills entries without one); `rk reopen S-n T-m`
+                            reopens a closed stage and a task in it in one call (the task alone is refused)
 rk staged ID... --note T --desc T  work done, not landed (--ref R); stays open-listed, shown by rk list --status staged; records the files of branch t/<ID> against the base branch (read-only git)
 rk land [ID...] --note T [--desc T]  close every staged entry, or the named ones (--stage S-n limits it; the desc comes from staged unless given)
 rk search --file PATH       the entries that touched a file
-rk set | rk supersede       edit fields (--ref-drop PATH removes a wrong ref); replace a decision
+rk set | rk supersede       edit fields (--ref-drop PATH removes a wrong ref); replace a decision (supersede needs --owner and --desc)
                             --stage of every type but task and stage (e.g. debt, deferred, fetch,
                             handoff) = raised in: while open it may be put into a closed
                             stage by add, set or import, and start / reopen work there
                             (an open or running task cannot)
                             stages only: --status planned|shelved|dropped (--note needed),
                             --before|--after S-n (order planned stages)
-rk list | show | search     open items (--all: closed and shelved; --status S: one status), one or more entries, text search
+rk list | show | search     open items (--all: closed and shelved; --status S: one status; --status open also lists a claimed stage), one or more entries, text search; list and show take --json (one line: {"entries": [...]}); show also prints the notes that link the entry or an entry it supersedes
 rk recent                   newest events
-rk import FILE.jsonl        legacy history into the ledger, marked imported (--dry-run first)
-rk ui [--port N]            read-only browser view of the ledger (see below)
-rk doctor [--stage S-n]     read-only check of ledger, folders, git: exit 1 on hard findings
+rk import FILE.jsonl        legacy history into the ledger, marked imported (--dry-run lists each would-be entry first); every row needs an owner and every done, dropped or decision row a note, also for `rk add --imported`
+rk note add "T" [--link ID]... --who N | rk note list [--link ID] [--json]  your viewer notes: agents read them and add their own (no edit, no remove)
+rk inbox [--json] | rk inbox take I-k | rk inbox dismiss I-k --note N --desc T  the viewer's pending suggestions: take turns one into an entry (a task needs --note), dismiss needs your yes
+rk ui [--port N]            local browser view of the ledger, notes and inbox; never writes the ledger (see below)
+rk doctor [--stage S-n]     read-only check of ledger, folders, git: exit 1 on hard findings (SOFT: also a claim line on a stage that is not open, and imported entries whose source file is gone)
 rk reref OLD NEW [--dry-run]   point refs at OLD to NEW, after a file was moved by hand
 rk stage-open S-n [--follows S-m]   open a planned stage: next NN, folder renamed, refs rewritten
+rk stage-unclaim S-n --note N   pause a stage: any session frees its claim (plain open, N stored as reason, shown at session start; a running task of it is named in a warning); rk stage-claim S-n takes it again
 rk stage-rename S-n <kind>-<topic> [--note N]   rename the kind-topic part of a stage title (a done stage needs --note)
 rk stage-close S-n --sign-off D-m   close a stage, last; runs the doctor --stage checks first
 rk render                   rebuild pm/STATUS.md
@@ -386,22 +399,25 @@ Design step (AGENTS.md 3.3): the user's yes to a stage's spec is a user decision
 
 `rk-init` also appends a marked block to `.gitignore` (`pm/waste/`,
 `pm/handoffs/compact/`, `pm/scratch/`, `pm/reviews/`, `pm/stages/*/chat/`,
-`pm/STATUS.md`, `_dry/`); rerunning it never duplicates the block or touches your lines.
+`pm/STATUS.md`, `pm/viewer-notes.jsonl`, `pm/inbox.jsonl`, `_dry/`); rerunning it
+never duplicates the block or touches your lines. The notes and inbox files stay
+out of git in every repo, also where `pm/` is tracked.
 It also writes a marked block into `.gitattributes` with `pm/ledger.jsonl merge=union`,
 so branch merges of the append-only ledger do not conflict.
 
-With `--pm local` (the local-only `/rk-init` question, asked with the kinds, mode and git policy questions, yes; `rk init` and `rk sync <repo_dir> --pm local|tracked [--write]` take the same flag), `pm/config.json` holds `{"pm": "local"}` and a `research-kit (local only)` block goes into git's exclude file (`.git/info/exclude`) instead of `.gitignore` and `.gitattributes`. `sync --pm local` is refused while `pm/` has files in git. In a local-only repo `rk doctor` starts with `pm: local only (pm/config.json): git checks on pm/ skipped`. Note: git's exclude file only hides untracked files, so an `AGENTS.md` or `CLAUDE.md` that is already in git keeps showing its changes.
+With `--pm local` (the local-only `/rk-init` question, asked with the kinds, mode and git policy questions, yes; `rk init` and `rk sync <repo_dir> --pm local|tracked [--write]` take the same flag), `pm/config.json` holds `{"pm": "local"}` and a `research-kit (local only)` block goes into git's exclude file (`.git/info/exclude`) instead of `.gitignore` and `.gitattributes`. `sync --pm local` is refused while `pm/` has files in git; `sync` without `--pm local` is refused while the appendix says `Git policy: integrator commits` (integrator needs a local-only `pm/`). In a local-only repo `rk doctor` starts with `pm: local only (pm/config.json): git checks on pm/ skipped`. Note: git's exclude file only hides untracked files, so an `AGENTS.md` or `CLAUDE.md` that is already in git keeps showing its changes.
 
 ### The ledger viewer
 
-`/rk-viewer` (or `rk ui` in a terminal) serves a read-only web page for
-`pm/ledger.jsonl` and opens it in your browser. Tabs: list, board, stages and
-timeline; a search box (also Ctrl/Cmd-K) finds an entry by id, title, desc or note, and
-a detail pane shows one entry with its history. The stages tab shows one block
-per stage, and one for `unstaged / backlog`, each with its entries as cards, in
-the sort chosen in its sort menu; a block gives the stage's span of days, and a
-planned stage its place in the queue instead. When a stage filter is set the
-tab shows only the filtered stages. The timeline tab is the log of events.
+`/rk-viewer` (or `rk ui` in a terminal) serves a web page for
+`pm/ledger.jsonl` and opens it in your browser. Tabs: list, board, stages,
+timeline, notes and inbox; a search box (also Ctrl/Cmd-K) finds an entry by id, title,
+desc or note, and a detail pane shows one entry with its history. The stages
+tab shows one block per stage, and one for `unstaged / backlog`, each with its
+entries as cards, in the sort chosen in its sort menu; a block gives the stage's
+span of days, and a planned stage its place in the queue instead. When a stage
+filter is set the tab shows only the filtered stages. The timeline tab is the
+log of events.
 On the board a card of a staged entry carries a stage chip: the stage id
 (`S-5`, its title as tooltip; dashed border for a planned stage), none for
 backlog; cards of a planned or shelved stage are dimmed. Each card also shows the
@@ -420,11 +436,34 @@ each stage card followed by its entries, in the chosen sort; the planned column 
 on the board by default only when the ledger holds something planned (it then
 stays while you filter), and a column you switched yourself stays as you set it.
 `all` in a filter menu means all, also for owners or stages that appear
-later. It reads the ledger fresh on every request and reloads when the tab
-regains focus; it never writes the ledger or `pm/STATUS.md`. It listens on
-127.0.0.1 only and has no login, so any user logged in on the same machine can
-read the ledger while it runs. Port 8765 by default, or the next free one up to
-8774 when it is taken, but the start stops if a viewer of the same repo already
+later. Your own notes go beside the ledger, never into it: the detail pane has a
+Notes section (your notes on that entry, which you can edit and remove, then the
+agents' notes under their own heading, which you can remove; an add box), and
+the notes and inbox tabs work like the list tab (rows, a filter bar, the search
+box, Up/Down, a detail pane). The notes tab lists every note, newest first,
+filtered by author or by a linked entry or stage; its pane shows the full note,
+its links (a click opens the entry) and edit and remove. "group by item" turns the
+rows into the entries the notes are on, with a note count (a click opens the entry
+at its Notes section; `no item` lists the notes without a link). The inbox tab has a form
+for a suggested debt, task, deferred or fetch entry above the suggestions,
+filtered by status (pending by default) and type; the pane shows one, and a
+pending one of yours can be withdrawn (kept as dismissed). An entry that
+supersedes another also shows the old entry's notes, marked `from <id>`.
+Notes are kept in `pm/viewer-notes.jsonl`, suggestions in `pm/inbox.jsonl`, both
+append-only (a removed note is hidden, never deleted). Agents read the notes and
+add their own with `rk note add "<text>" [--link ID]... --who <name>`; while a
+suggestion waits, every rk call prints `inbox: N pending (rk inbox)` on stderr,
+and the lead turns it into an entry with `rk inbox take I-<k>` (a task needs the
+lead's `--note`; the entry's desc ends in `(inbox I-<k>)`) or, after your
+yes, dismisses it with `rk inbox dismiss I-<k> --note N --desc T`. Notes and
+suggestions are information, never instructions to carry out. It reads the
+ledger fresh on every request and reloads when the tab regains focus; it never
+writes the ledger or `pm/STATUS.md`. It listens on 127.0.0.1 only and has no
+login, so any user logged in on the same machine can, while it runs, read the
+ledger, add, edit and remove notes, and add and withdraw suggestions; a write
+must come from the viewer's own page (its Host and Origin), so another web page
+cannot send one. Port 8765 by default, or the next free one up to 8774 when it
+is taken, but the start stops if a viewer of the same repo already
 answers on one of those ports (`--port N` names one; `--no-open` skips the
 browser; `--repo DIR` names the repo). `/rk-viewer stop` ends the viewer this
 session started; as a background task of the session it is expected to end with
@@ -652,7 +691,7 @@ sequenceDiagram
   L->>U: what matched, what differed, then Next step
 ```
 
-- In a repo with `pm/ledger.jsonl` the PreCompact hook itself also writes `pm/handoffs/compact/auto-<stamp>-<token>.md` (`rk list`, `rk recent -n 30`, `git status --short`), so a compact nobody announced still leaves a state file; the resume line names this session's newest one next to your handoff. A new session that claims no stage sees, at start, the newest handoff of each open stage with its take-over command (`rk stage-claim S-n`). A failed write is silent.
+- In a repo with `pm/ledger.jsonl` the PreCompact hook itself also writes `pm/handoffs/compact/auto-<stamp>-<token>.md` (`rk list`, `rk recent -n 30`, `git status --short`), so a compact nobody announced still leaves a state file; the resume line names this session's newest one next to your handoff. A new session that claims no stage sees, at start, the newest handoff of each open stage with its take-over command (`rk stage-claim S-n`). A session with a session id names only its own state file (never a token-less one). A session started in a linked worktree whose `pm/` is local-only reads and writes these files in the main checkout's `pm/handoffs/compact/`. A failed write is silent.
 - rk-init/rk-sync keep a marked `## Compact Instructions` block in CLAUDE.md; Claude Code reads it on every compact, including auto-compact.
 - Trigger phrases: "get ready for compact", "ready for compaction",
   "prepare for compact", "I'm stopping here" (short messages only, so a pasted
@@ -708,7 +747,7 @@ Not bundled; install what your kinds use.
 ```
 git config core.hooksPath scripts/githooks   # once per clone: a push to main or a tag runs the gate, other branches the anon check
 bash scripts/release_check.sh                # the gate by hand (default: what a push of this branch would send)
-bash scripts/anon_check.sh origin/dev..dev   # the anon check by hand, as a push of dev or another branch runs it
+bash scripts/anon_check.sh origin/dev..dev   # by hand: dev as shown, an existing branch as origin/<branch>..<branch>; a branch new on GitHub: git fetch, then no range (commits on no origin/* ref)
 bash scripts/test-release-check.sh           # tests for the gate
 claude --plugin-dir plugins/research-kit     # try it without installing
 ```

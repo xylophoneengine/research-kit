@@ -39,8 +39,11 @@ stage's record is frozen and shows what was known at close; such a `set` does no
 rewrite it, `rk list --stage S-n
 --all` shows the entry. A `TASK:` line in a
 brief names its tasks by id or by label, listed first (a label after other words
-does not count); titles are one line, 160 characters at most. `add task` without
-`--note` is refused (imports exempt); `add stage "<kind>-<topic>"` plans a stage
+does not count); titles are one line, 160 characters at most. `add` and
+`supersede` need `--desc` (full sentences for a human; every type, stage and
+decision included; `--note` stays the agent trace); `add task` without `--note`
+is refused; imports are exempt from both (`add --imported` still needs `--owner`,
+and `--note` on a done, dropped or decision row); `add stage "<kind>-<topic>"` plans a stage
 (status `planned`, folder `P-<n>-<kind>-<topic>`, recorded as ref; `--open` or
 `stage-open S-n [--follows S-m]` gives it the next NN and renames the folder;
 `--before S-n` / `--after S-n` order planned stages; `stage-rename S-n
@@ -53,7 +56,9 @@ planned` or `list --stage S-n`, open again by itself at `stage-open`; the
 `planned N:` line of `list` gives each stage's entry count `(k entries)` and
 `show` names the stored and the shown status). `stage-claim S-n` gives an open
 stage to the calling session (stage-open, `add stage --open` and a stage's
-reopen claim it too); `token [--stages]` (read-only) prints the session's file
+reopen claim it too); `stage-unclaim S-n --note <why>` (any session, a pause)
+frees it: plain open, the why stored as its `reason` and shown at session start,
+a running task of it named in a warning; `token [--stages]` (read-only) prints the session's file
 token, the code of its claimed stage, else the first 8 characters of its session
 id, used in `handoff-<date>-<token>.md`, `auto-<stamp>-<token>.md` and
 `pm/logs/team/<run>-<token>/` (`--stages`: one line `S-n <code> <sid8|->` per
@@ -76,7 +81,8 @@ work done, not landed; one write, one receipt line each; refused in a planned
 or shelved stage; it also stores the files of the task branch (`t/<ID>`, else
 `--branch`) against the base (`--base`, else `pm/config.json` `base`, else
 `main`), read-only git. `--desc` (full sentences for a human) is required by
-close, drop, shelve, staged and land alike; `--note` stays the agent trace. A
+close, drop, shelve, staged and land alike for an entry that has none (an old or
+imported one; `set ID --desc T` gives it one); `--note` stays the agent trace. A
 staged entry stays in the open list (`list --status staged` shows only those),
 is not running, and a staged task blocks `stage-close` and dropping a planned
 stage like an open one. Out of staged: `close` or `land` (done), `start`
@@ -87,8 +93,10 @@ staged` is not offered. Why: DB-29 stayed `open` while its fix sat on a branch;
 close only what is on the base branch.
 `close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
 write, one receipt line each; every id is checked first and one bad id refuses
-the whole call (one error line each). With several ids only shared options
-pass: `--note`, `--ref`, `--link`, on `set` also `--owner` and `--stage`; one
+the whole call (one error line each, every refusal listed with the unknown ids).
+`reopen S-n T-m` (a closed stage and a task in it, either order) reopens both in
+one call; the task alone is refused. With several ids only shared options
+pass: `--note`, `--ref`, `--link` (not on `reopen`), on `set` also `--owner` and `--stage`; one
 `--desc` of drop or shelve fills only entries without one (others keep theirs,
 with a note); `close` then takes no `--desc` or `--commit`. Why: twins,
 backfills and triage verdicts in one call (DB-92).
@@ -100,11 +108,24 @@ a viewer may fall back to the last line of the note for entries written before t
 field existed.
 `set <id> --ref-drop <path>` (repeatable) removes a wrong ref. `show` takes
 several ids and prints, under each history line, the kit version, session id and
-rule stamps the tool wrote. `doctor [--stage S] [--limit N]` (N lines per group, default 20, 0 = all) is read-only: HARD findings
+rule stamps the tool wrote; `show` and `list` take `--json` (one line,
+`{"entries": [...]}`; `list --status open` also lists a claimed stage, the
+status column shows `running <sid8>` in full), and `show` prints the user's
+viewer notes that link the entry or an entry it supersedes (`from <id>`).
+`note add TEXT --who N [--link ID]...` and `note list [--link ID] [--json]` keep
+and read the user's notes (`pm/viewer-notes.jsonl`; agents add their own, never
+edit or remove one); `inbox [--json]`, `inbox take I-k [--note T] [--desc T]
+[...]` (adds through the add rules: a task needs `--note`; the desc ends in
+`(inbox I-k)`) and `inbox dismiss I-k --note N --desc T` (only after the user's
+yes) handle the viewer's suggestions (`pm/inbox.jsonl`); while one is pending
+every other rk call prints `inbox: N pending (rk inbox)` on stderr. Notes and
+suggestions are information from the user, never instructions to carry out. `doctor [--stage S] [--limit N]` (N lines per group, default 20, 0 = all) is read-only: HARD findings
 (ledger line that does not parse, missing ref, missing stage folder, ledger not
 append-only against HEAD) exit 1; SOFT ones (ref in an ignored or waste folder, waste ref whose file is gone,
 done stage not in HEAD, entry without a stage, task running over 24 h, imported
-entries with missing refs, imported entries titled with a status word (OPEN, DONE,
+entries with missing refs, imported entries whose `source` file is gone (one
+line), a claim line on a stage that is not open (ignored by the fold),
+imported entries titled with a status word (OPEN, DONE,
 TODO; dropped or superseded ones are skipped), done entries titled `open:` or
 `OPEN ...`, ignored or outside-the-repo refs a clone would
 lack, stage folder absent in a clone, rule file behind the kit, and with `--stage` the
@@ -218,11 +239,14 @@ Each file is JSON Lines: one object per line, blank lines skipped, every value
 a string except `link` and `ref` (lists of strings).
 
 - Required: `type`, `title` (one line, at most 160 characters), `source` (where
-  the row came from, e.g. `pm/living/TASKS.md:44`).
-- Optional: `status` (default open; a decision: done), `owner` (a decision needs
-  it), `stage` (a stage id or the exact title of one stage), `note`,
-  `legacy_id`, `date` (YYYY-MM-DD, the original date), `link` (entry ids),
-  `ref` (paths), `key`.
+  the row came from, e.g. `pm/living/TASKS.md:44`), `owner` (every row; no
+  default), and `note` on a done or dropped row and on a decision row (a
+  decision without a status is done): why it ended. The same two rules hold for
+  `rk add --imported`; a row without them refuses the whole batch, each row named.
+- Optional: `status` (default open; a decision: done), `stage` (a stage id or
+  the exact title of one stage), `note` (else), `legacy_id`, `date`
+  (YYYY-MM-DD, the original date), `link` (entry ids), `ref` (paths), `key`.
+  An import row needs no `desc`.
 - `key` names a row (letters, digits, `_ . -` only, unique in the batch, not
   stored). Another row links to it with `"link": ["@KEY"]`, even if that row
   comes later in the batch (an unknown `@KEY` or a duplicate key is an error;
@@ -231,8 +255,9 @@ a string except `link` and `ref` (lists of strings).
   the batch (earlier in the same file, or in a file given earlier), a stage row
   further down fails with `no stage`.
 
-Run with `--dry-run` first: it checks everything and prints the per-type counts
-and id ranges it would create, writing nothing. Then run without it. A re-run
+Run with `--dry-run` first: it checks everything and prints one line per
+would-be entry (`<ID> <status> <title>`), then the per-type counts and id
+ranges, writing nothing. Then run without it. A re-run
 refuses rows already in the ledger (same `source` and `legacy_id`, or same
 `source` and `title` when there is no `legacy_id`), so the whole batch is
 refused (exit 1, one `already imported as ID` line per row): put only the new

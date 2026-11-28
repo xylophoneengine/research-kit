@@ -27,7 +27,7 @@ out="$(bash "$H" post)"; has nopm-walk "Handoff file: $CLAUDE_PROJECT_DIR/notes/
 # ledger with T-1 open
 R="$(mktemp -d)"
 mkdir -p "$R/pm" && : > "$R/pm/ledger.jsonl"
-python3 -I "$RK" add task "first job" --owner sr1 --note n --repo "$R" >/dev/null
+python3 -I "$RK" add task "first job" --owner sr1 --note n --desc d --repo "$R" >/dev/null
 export CLAUDE_PROJECT_DIR="$R"
 out="$(bash "$H" start)"; has start "Ledger tool" "$out"; has start "$RK" "$out"; has start "T-1" "$out"
 # the function line: pasteable as given, real path, a function (a $RK variable does not word-split in zsh)
@@ -52,6 +52,12 @@ lacks expl "defines" "$ex"
 # real rk.py: doctor --start prints its kit line (never "usage:"); jq on PATH: no notice
 has start-doctor "kit " "$out"; lacks start-doctor "usage:" "$out"
 command -v jq >/dev/null 2>&1 && lacks start-jq "jq not found" "$out"
+# DF-3 R7: a pending inbox item shows in the start block (rk list's merged stderr), else nothing
+lacks start-inbox "inbox:" "$out"
+printf '%s\n' '{"ts": "2026-11-27T10:00:00+01:00", "who": "user", "ev": "add", "id": "I-1", "f": {"type": "debt", "title": "t", "text": "x", "links": []}, "kit": "0.2.9"}' > "$R/pm/inbox.jsonl"
+out="$(bash "$H" start)"; has start-inbox "inbox: 1 pending (rk inbox)" "$out"
+: > "$R/pm/inbox.jsonl"  # nothing pending again for the cases below
+out="$(bash "$H" start)"; lacks start-inbox-empty "inbox:" "$out"
 out="$(bash "$H" post)"; has post "[surviving-compaction]" "$out"; has post "Decisions and done work" "$out"
 has post "T-1" "$out"; has post "Ledger tool" "$out"
 out="$(bash "$H" pre)"; has pre "Decisions and done work" "$out"; last pre "5. End with the single next step." "$out"
@@ -116,7 +122,7 @@ M="$(mktemp -d)"; W="$(mktemp -d)"
 mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$W/pm"
 : > "$M/pm/ledger.jsonl"; : > "$W/pm/ledger.jsonl"
 printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$W/.git"
-python3 -I "$RK" add task "fresh in main" --note n --repo "$M" >/dev/null
+python3 -I "$RK" add task "fresh in main" --note n --desc d --repo "$M" >/dev/null
 out="$(CLAUDE_PROJECT_DIR="$W" bash "$H" start)"; has wt-start "fresh in main" "$out"
 out="$(CLAUDE_PROJECT_DIR="$W" bash "$H" post)"
 has wt-post "fresh in main" "$out"; has wt-post "Decisions and done work" "$out"
@@ -179,6 +185,7 @@ if a[:2] == ["doctor", "--start"]:
     print("kit line four")
     print("stage: none claimed by this session")
     print("S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4")
+    print("S-6 unclaimed by cccccccc: pause; take it: rk stage-claim S-6")
     print("spec: S-4 03-software-x has no user decision labelled 03/SPEC (AGENTS.md 3.3)")
 elif a[:1] == ["list"]:
     print("open 0 (stub list)")
@@ -186,17 +193,23 @@ EOF
 out="$(CLAUDE_PLUGIN_ROOT="$P" bash "$H" start)"
 lacks stub-claim "kit line four" "$out"; has stub-claim "stage: none claimed by this session" "$out"
 has stub-claim "S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4" "$out"
-[ "$(printf '%s\n' "$out" | grep -A2 '^kit line three$' | tr '\n' '|')" = "kit line three|stage: none claimed by this session|S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4|" ] ||
+[ "$(printf '%s\n' "$out" | grep -A3 '^kit line three$' | tr '\n' '|')" = "kit line three|stage: none claimed by this session|S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4|S-6 unclaimed by cccccccc: pause; take it: rk stage-claim S-6|" ] ||
   { echo "FAIL stub-claim: claim lines not right after the kit lines"; fail=1; }
 # real rk.py with a session id: the stage this session claims is named in the start block
 C="$(mktemp -d)"; mkdir -p "$C/pm" && : > "$C/pm/ledger.jsonl"
-CLAUDE_CODE_SESSION_ID=cccccccc-hook-test python3 -I "$RK" add stage paper-x --open --repo "$C" >/dev/null
+CLAUDE_CODE_SESSION_ID=cccccccc-hook-test python3 -I "$RK" add stage paper-x --open --desc d --repo "$C" >/dev/null
 out="$(CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=cccccccc-hook-test bash "$H" start)"
 has real-claim "stage: S-1 pm/stages/01-paper-x/ (claimed by this session)" "$out"
 has real-claim "S-1   running cccccccc" "$out"
 out="$(CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=dddddddd-hook-test bash "$H" start)"
 has real-claim-other "stage: none claimed by this session" "$out"
 has real-claim-other "S-1 claimed by cccccccc; take over: rk stage-claim S-1" "$out"
+# D-214: another session unclaims S-1; the start block names the old holder and the reason
+CLAUDE_CODE_SESSION_ID=dddddddd-hook-test python3 -I "$RK" stage-unclaim S-1 --note "pause for data" --repo "$C" >/dev/null
+out="$(CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=dddddddd-hook-test bash "$H" start)"
+has real-unclaim "S-1 unclaimed by cccccccc: pause for data; take it: rk stage-claim S-1" "$out"
+lacks real-unclaim "S-1   running" "$out"
+CLAUDE_CODE_SESSION_ID=cccccccc-hook-test python3 -I "$RK" stage-claim S-1 --repo "$C" >/dev/null
 # the session id from the hook input (session_id) wins over the env; no id at all: no claim lines
 out="$(printf '%s' '{"session_id": "cccccccc-hook-test", "hook_event_name": "SessionStart"}' |
   CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=dddddddd-hook-test bash "$H" start)"
@@ -316,6 +329,45 @@ out="$(OSTYPE=msys PATH="$FS" /bin/bash "$H" start)"; has finder-stub-only "No P
 printf '#!/bin/sh\necho x >> "%s/probes"\nexec "%s" "$@"\n' "$FS" "$REALPY" > "$FS/python3"
 out="$(OSTYPE=darwin23 PATH="$FS" /bin/bash -c '. "$1/find-python.sh"; rk_find_python; echo "$RK_PY_CMD"' _ "$HOOKS")"
 [ "$out" = python3 ] && [ ! -e "$FS/probes" ] || { echo "FAIL finder off Windows: $out, probes: $(cat "$FS/probes" 2>/dev/null)"; fail=1; }
+# DB-113 F3: a session in a local-only linked worktree uses the main checkout's pm/handoffs/compact
+WK="$M/pm/handoffs/compact"; mkdir -p "$WK"
+printf '# h\n' > "$WK/handoff-2026-01-05-gggggggg.md"
+ing='{"session_id": "gggggggg-hook-test"}'
+out="$(printf '%s' "$ing" | CLAUDE_PROJECT_DIR="$W2" bash "$H" post)"
+has wt-handoff "Handoff file: $WK/handoff-2026-01-05-gggggggg.md" "$out"
+out="$(printf '%s' "$ing" | CLAUDE_PROJECT_DIR="$W2" bash "$H" pre)"
+has wt-pre "Handoff file: $WK/handoff-2026-01-05-gggggggg.md" "$out"
+ls "$WK" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-gggggggg\.md$' || { echo "FAIL wt-pre: no auto file in the main checkout $WK"; fail=1; }
+[ ! -e "$W2/pm" ] || { echo "FAIL wt-pre: a pm/ was made in the worktree $W2"; fail=1; }
+out="$(printf '%s' "$ing" | CLAUDE_PROJECT_DIR="$W2" bash "$H" post)"
+has wt-auto "State file written by this compact" "$out"; has wt-auto "$WK/auto-" "$out"
+# DB-113 F4: a session with an id never takes a token-less auto file (it is a session without an id's)
+printf '# a\n' > "$K/auto-20300101T000000Z.md"; touch "$K/auto-20300101T000000Z.md"
+out="$(printf '%s' "$inn" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"; lacks auto-other-session "State file written" "$out"
+out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" post)"; has auto-no-sid "State file written" "$out"
+# DB-113 F6: a stage without an NN code has the token S-<n>: handoff and auto file carry it
+Q="$(mktemp -d)"; mkdir -p "$Q/pm/handoffs/compact" && : > "$Q/pm/ledger.jsonl"
+python3 -I "$RK" add stage old-x --imported --source a:1 --status open --owner lead --repo "$Q" >/dev/null
+CLAUDE_CODE_SESSION_ID=hhhhhhhh-hook-test python3 -I "$RK" stage-claim S-1 --repo "$Q" >/dev/null
+printf '# h\n' > "$Q/pm/handoffs/compact/handoff-2026-01-04-S-1.md"
+inh='{"session_id": "hhhhhhhh-hook-test"}'
+out="$(printf '%s' "$inh" | CLAUDE_PROJECT_DIR="$Q" bash "$H" pre)"
+has tok-sn "Handoff file: $Q/pm/handoffs/compact/handoff-2026-01-04-S-1.md" "$out"
+ls "$Q/pm/handoffs/compact" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-S-1\.md$' || { echo "FAIL tok-sn: no auto-<stamp>-S-1.md"; fail=1; }
+# DB-113 F6: rk token fails (an older rk): the token falls back to the sid8
+P2="$(mktemp -d)"; mkdir -p "$P2/skills/research-kit/scripts"
+cat > "$P2/skills/research-kit/scripts/rk.py" <<'EOF'
+import sys
+a = sys.argv[1:]
+if a[:1] == ["token"]:
+    print("usage: rk.py ... (error: invalid choice: 'token')"); sys.exit(2)
+if a[:1] == ["list"]:
+    print("open 0 (stub list)")
+EOF
+printf '# h\n' > "$Q/pm/handoffs/compact/handoff-2026-01-06-iiiiiiii.md"
+ini='{"session_id": "iiiiiiii-hook-test"}'
+out="$(printf '%s' "$ini" | CLAUDE_PLUGIN_ROOT="$P2" CLAUDE_PROJECT_DIR="$Q" bash "$H" post)"
+has tok-rk-fails "Handoff file: $Q/pm/handoffs/compact/handoff-2026-01-06-iiiiiiii.md" "$out"
 bash "$H" bogus >/dev/null 2>&1 && { echo "FAIL unknown mode exits 0"; fail=1; }
 
 [ "$fail" = 0 ] && echo "handoff hook tests ok"

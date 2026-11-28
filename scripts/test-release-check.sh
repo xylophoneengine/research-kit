@@ -237,6 +237,14 @@ branch pushed
 commit notes.txt 'zorblax once' 'notes: old'
 git update-ref refs/remotes/origin/pushed HEAD
 expect 0 'anon_check: 0 commits' 'default range skips pushed commits' anon
+# the default range uses local tracking refs: one warning line says so; an
+# explicit range prints none
+expect 0 'uses local tracking refs: git fetch first or give a range' 'default range warns' anon
+out="$(anon origin/main..HEAD 2>&1 || true)" # this branch holds a hit: exit 1 is fine
+if printf '%s\n' "$out" | grep -q 'tracking refs'; then
+  failed=$((failed + 1))
+  echo "FAIL: explicit range prints the default-range warning"
+fi
 expect 1 'HIT denylist' '--all scans all history' anon --all
 git update-ref -d refs/remotes/origin/pushed
 
@@ -390,6 +398,11 @@ expect nz 'release_check: FAIL plugins/' 'hook: version rule refuses a tag' git 
 git tag -d relv >/dev/null
 expect 0 - 'hook: other branch skips the release gate, gets the anon check' \
   push_chk 'release_check:' 'refs/heads/relonly -> refs/heads/relonly: anon_check ' -- origin relonly
+# an update of that existing branch with a commit that fails the version rule:
+# still the anon check alone, the release gate runs on main and tags only
+commit plugins/research-kit/README.md 'readme again' 'plugin: readme again, no bump'
+expect 0 - 'hook: update of an existing other branch gets the anon check only' \
+  push_chk 'release_check:' 'refs/heads/relonly -> refs/heads/relonly: anon_check ' -- origin relonly
 branch termref
 commit notes.txt 'quuxington' 'notes: term on an other ref'
 expect nz 'HIT denylist' 'hook: other branch with a term is refused' git push -q origin termref
@@ -455,6 +468,9 @@ branch unknowntip
 commit notes.txt 'plain, unknown tip on the remote' 'notes: unknown tip'
 expect 0 'anon_check: 1 commits' 'hook: a remote tip the local repo lacks does not refuse a new branch' \
   git push -q origin unknowntip
+# a force push over a remote tip this clone lacks: the hook says to fetch first
+expect nz 'git fetch' 'hook: a force push over an unknown remote tip says git fetch first' \
+  git push -q -f origin unknowntip:refs/heads/theirs
 # a stale origin/main must not hide a commit from a tag or from a new main:
 # a term commit reached the remote's main unchecked (--no-verify), the remote's
 # main was then moved back, the local origin/main kept

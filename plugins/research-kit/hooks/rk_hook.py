@@ -1040,7 +1040,8 @@ def guard_delete() -> int:
 
 
 def guarded_file(file_path: str) -> str | None:
-    """"ledger" for pm/ledger.jsonl or pm/STATUS.md, "record" for
+    """"ledger" for pm/ledger.jsonl or pm/STATUS.md, "notes" for the viewer
+    stores pm/viewer-notes.jsonl and pm/inbox.jsonl (DF-3), "record" for
     pm/stages/<one folder>/LEDGER.md, else None. Any case, / or \\, doubled
     separators, . and .. components (ntpath.normpath, PureWindowsPath reads both
     separators), and the spellings Win32 resolves to the same file: trailing dots and
@@ -1052,10 +1053,13 @@ def guarded_file(file_path: str) -> str | None:
     if parts:
         parts[-1] = parts[-1].split(":")[0]  # a stream suffix (the drive has no name)
     parts = [p.rstrip(". ") or p for p in parts]
-    if parts and re.fullmatch(r"ledger~\d+\.jso", parts[-1]):  # 8.3 of ledger.jsonl
-        parts[-1] = "ledger.jsonl"
+    for name in ("ledger", "viewer", "inbox"):  # the 8.3 short names of the stores
+        if parts and re.fullmatch(rf"{name}~\d+\.jso", parts[-1]):
+            parts[-1] = "viewer-notes.jsonl" if name == "viewer" else f"{name}.jsonl"
     if parts[-2:] in (["pm", "ledger.jsonl"], ["pm", "status.md"]):
         return "ledger"
+    if parts[-2:] in (["pm", "viewer-notes.jsonl"], ["pm", "inbox.jsonl"]):
+        return "notes"
     if len(parts) >= 4 and parts[-4:-2] == ["pm", "stages"]:
         return "record" if parts[-1] == "ledger.md" else None
     return None
@@ -1083,6 +1087,14 @@ def ledger_guard() -> int:
                 "(render rebuilds it). A broken ledger line: run doctor "
                 f"({rk} doctor), it names the line; the fix is by hand outside Claude, "
                 "so ask the user."
+            )
+        if what == "notes":
+            return _deny(
+                "pm/viewer-notes.jsonl and pm/inbox.jsonl are written only through "
+                f'rk: {rk} note add "<text>" [--link ID]... --who <your name> (agents '
+                f"add notes, never edit or remove one; read with {rk} note list), "
+                f"{rk} inbox [take|dismiss] ... for the inbox. The viewer writes the "
+                "user's notes and suggestions."
             )
         if what == "record":
             return _deny(
@@ -1137,8 +1149,8 @@ def _ledger_block(root: str, sid: str = "") -> None:
         "repo root, teammates add --who <name>"
     )
     # doctor --start: its first 3 kit lines (the rest: not "spec: ", "stage: ", "S-n
-    # claimed by "), then every claim line (S-6 R4), then every "spec: " line; only on
-    # exit 0 (an older rk.py or any failure prints nothing)
+    # claimed by ", "S-n unclaimed by "), then every claim line (S-6 R4, D-214), then
+    # every "spec: " line; only on exit 0 (an older rk.py or any failure prints nothing)
     env: dict[str, str] | None = (
         {**os.environ, "CLAUDE_CODE_SESSION_ID": sid} if sid else None
     )
@@ -1148,7 +1160,7 @@ def _ledger_block(root: str, sid: str = "") -> None:
         lines: list[str] = d.split("\n")
         claim: list[str] = [
             ln for ln in lines
-            if ln.startswith("stage: ") or re.match(r"S-[0-9]+ claimed by ", ln)
+            if ln.startswith("stage: ") or re.match(r"S-[0-9]+ (un)?claimed by ", ln)
         ]
         spec: list[str] = [ln for ln in lines if ln.startswith("spec: ")]
         kit: list[str] = [ln for ln in lines if ln not in claim and ln not in spec]
@@ -1156,8 +1168,31 @@ def _ledger_block(root: str, sid: str = "") -> None:
     print(_rk_run(["list"], root)[1], end="")  # no --repo: a worktree reads the main
 
 
+def _pm_root(root: str) -> str:
+    """The folder whose pm/ holds this session's files: `root` when it has a pm/;
+    a linked worktree without one (pm/ local-only: its ledger is the main
+    checkout's) takes the main checkout's (DB-113 F3, `.git` file: `gitdir:
+    <main>/.git/worktrees/<name>`); else `root`."""
+    if (Path(root) / "pm").is_dir():
+        return root
+    try:
+        text: str = (Path(root) / ".git").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return root
+    m: re.Match[str] | None = re.search(
+        r"^gitdir: (.*[/\\]worktrees[/\\][^/\\\r\n]+)[ \t]*$", text, re.M
+    )
+    if m is None:
+        return root
+    gitdir: Path = Path(root, m.group(1))  # an absolute gitdir wins over root
+    main: Path = gitdir.parent.parent.parent
+    return str(main) if gitdir.parent.parent.name == ".git" and (
+        main / "pm"
+    ).is_dir() else root
+
+
 def _compact_dir(root: str) -> Path:
-    return Path(root) / "pm" / "handoffs" / "compact"
+    return Path(_pm_root(root)) / "pm" / "handoffs" / "compact"
 
 
 def _sid_env(sid: str) -> dict[str, str] | None:
@@ -1181,7 +1216,7 @@ def _files(root: str, pat: re.Pattern[str]) -> list[tuple[str, str, float]]:
     levels of `root` (the folder the project names), outside .git,
     node_modules, .build, .worktrees, .venv and WASTE. Symlinks skipped."""
     out: list[tuple[str, str, float]] = []
-    if (Path(root) / "pm").is_dir():
+    if (Path(_pm_root(root)) / "pm").is_dir():
         d: Path = _compact_dir(root)
         try:
             found: list[str] = [str(d / n) for n in os.listdir(d)]
@@ -1205,12 +1240,12 @@ def _files(root: str, pat: re.Pattern[str]) -> list[tuple[str, str, float]]:
 
 
 def _pick(
-    files: list[tuple[str, str, float]], mine: set[str]
+    files: list[tuple[str, str, float]], mine: set[str], legacy: bool = True
 ) -> tuple[str, float]:
     """The newest (mtime; a tie: the later name) file tagged with a token in
-    `mine`; none: the newest without a token (an older kit's); ('', 0) when
-    neither."""
-    for keep in (lambda t: t in mine, lambda t: t == ""):
+    `mine`; none: when `legacy`, the newest without a token (an older kit's);
+    ('', 0) when neither."""
+    for keep in (lambda t: t in mine, lambda t: legacy and t == ""):
         hits: list[tuple[str, str, float]] = [x for x in files if keep(x[1])]
         if hits:
             best: tuple[str, str, float] = max(hits, key=lambda x: (x[2], x[0]))
@@ -1243,8 +1278,9 @@ def _auto_state(root: str, tok: str) -> None:
 
 def _newest_auto(root: str, mine: set[str]) -> str:
     """The newest auto-*.md of this session (`_pick`), only if written within the
-    hour (by this compact's pre); else ""."""
-    p, m = _pick(_files(root, AUTO_RE), mine)
+    hour (by this compact's pre); else "". A session with an id takes only a file
+    with its token: a token-less one is a session without an id's (DB-113 F4)."""
+    p, m = _pick(_files(root, AUTO_RE), mine, legacy=not mine)
     return p if p and time.time() - m < 3600 else ""
 
 
@@ -1315,7 +1351,7 @@ def handoff(mode: str) -> int:
               f"{newest} (modified {when}).")
     else:
         where: str = (
-            f"in {_compact_dir(root)}" if (Path(root) / "pm").is_dir()
+            f"in {_compact_dir(root)}" if (Path(_pm_root(root)) / "pm").is_dir()
             else f"under {root}"
         )
         print("[surviving-compaction] Context was just compacted and no handoff file "
@@ -1332,8 +1368,8 @@ def handoff(mode: str) -> int:
                   "the handoff file.")
         _ledger_block(root, sid)
         print('Compare the summary\'s "Decisions and done work" section with these '
-              "newest entries; log what is missing (rk add decision ... / rk close "
-              "...) and show the user each receipt:")
+              "newest entries; log what is missing (rk add decision ... --desc T "
+              "/ rk close ...) and show the user each receipt:")
         print(_rk_run(["recent", "-n", "15"], root)[1], end="")
     return 0
 

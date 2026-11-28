@@ -1,7 +1,8 @@
 """Ledger store for research-kit: pm/ledger.jsonl, an append-only event log.
 
 Each line is one event on one entry: {"ts", "who", "ev": "add"|"set", "id", "f"};
-"ev": "claim" with f {"session": <id>} gives an open stage to a session (D-153).
+"ev": "claim" with f {"session": <id>} gives an open stage to a session (D-153),
+with f {"session": ""} ends its claim (rk stage-unclaim, D-217).
 Current state of an entry = its events folded in file order. Nothing is ever
 rewritten. Reached through rk.py (store subcommands). Every event also carries
 "kit" (plugin version) and, when the session id is known, "sid"; a stage's add
@@ -10,7 +11,9 @@ unknown top-level keys. git: read-only commands in doctor (and in the checks
 stage-close borrows from it), in close's warnings (uncommitted refs:
 `status`; an unmerged task branch: `ls-files`, `rev-parse`) and in the file
 tracing of staged, land and close --commit (`diff`, `show`, `rev-parse`)
-only; every other command never runs git.
+only; every other command never runs git. Outside rk's commands, the viewer's
+GET /api/diff (ui.py) runs read-only `show`, `diff`, `rev-parse` and
+`ls-files` through `_git` and `_git_skip`.
 """
 
 from __future__ import annotations
@@ -20,6 +23,8 @@ import difflib
 import errno
 import functools
 import importlib
+import importlib.machinery
+import importlib.util
 import itertools
 import json
 import math
@@ -32,7 +37,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 from fractions import Fraction
 from pathlib import Path
@@ -91,20 +96,26 @@ TASK_NOTE: str = (
     "(what comes out and where, what is not in it); the title alone does not "
     "explain the task later"
 )
+NO_DESC: str = (  # DB-106, D-162: add and supersede, imports exempt
+    "an entry needs --desc: full sentences for a human reader (what, why, which "
+    "files in words); --note stays the agent trace"
+)
 COMMANDS: frozenset[str] = frozenset(
     {
         "add", "start", "close", "drop", "shelve", "reopen", "set", "supersede",
         "list", "show", "search", "recent", "render", "stage-close", "brief-check",
         "import", "doctor", "reref", "stage-open", "stage-rename", "staged", "land",
-        "stage-claim", "token",
+        "stage-claim", "stage-unclaim", "token",
     }
 )
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
 TASK_LINE_RE: re.Pattern[str] = re.compile(r"^[ \t]*TASK:(.*)$", re.M)
 ANY_ID_RE: re.Pattern[str] = re.compile(r"\b[A-Z]{1,3}-[1-9][0-9]*\b")
+PLACEHOLDER_RE: re.Pattern[str] = re.compile(r"<[^<>]*>")  # a whole --desc "<...>"
 HINT: str = (
     "fix the line by hand outside Claude (agents' edits of the ledger are blocked)"
 )
+NEWER: str = "a newer research-kit may have written it: update the plugin"  # D-217
 STR_FIELDS: tuple[str, ...] = (
     "type", "title", "status", "owner", "stage", "note", "desc", "branch"
 )
@@ -178,13 +189,14 @@ class Entry:
     branch: str = ""  # the task branch the files were read from
     commits: list[str] = field(default_factory=list)  # short hashes
     claim: str = ""  # an open stage: the session id that claims it (D-153)
+    unclaimed: str = ""  # an open stage rk stage-unclaim freed: the old holder
 
 
 # ---- reading and folding ----------------------------------------------------
 
 
-def _bad(n: int, what: str) -> LedgerError:
-    return LedgerError(f"{LEDGER_REL}:{n}: {what}; {HINT}")
+def _bad(n: int, what: str, hint: str = HINT) -> LedgerError:
+    return LedgerError(f"{LEDGER_REL}:{n}: {what}; {hint}")
 
 
 def _main_checkout(d: Path) -> Path:
@@ -373,7 +385,7 @@ def _fold(
         ):
             raise _bad(n, "needs string ts, who, id and an object f")
         if kind not in EVENTS:
-            raise _bad(n, f"unknown ev {kind!r}")
+            raise _bad(n, f"unknown ev {kind!r}", NEWER)
         if not ID_RE.match(eid):
             raise _bad(n, f"bad id {eid!r}")
         status: object = f.get("status")
@@ -388,7 +400,10 @@ def _fold(
                     n, f"bad queue {queue!r}: want a number like 2 or 3/2"
                 ) from None
         if kind == "claim":
-            entry = _claim(state, eid, f, n)
+            claimed: Entry | None = _claim(state, eid, f, n)
+            if claimed is None:  # ignored: the entry's age and lines stay (DB-113)
+                continue
+            entry = claimed
         elif kind == "add":
             if eid in state:
                 raise LedgerError(
@@ -415,7 +430,7 @@ def _fold(
         if status == "running":
             entry.started = ts
         if entry.status != "open":  # stage-close, drop or shelve end a claim
-            entry.claim = ""
+            entry.claim = entry.unclaimed = ""
         entry.updated = ts
         entry.lines.append(n)
     return state
@@ -423,23 +438,29 @@ def _fold(
 
 def _claim(
     state: dict[str, Entry], eid: str, f: dict[str, object], n: int
-) -> Entry:
+) -> Entry | None:
     """A claim line (D-153, D-165): session f["session"] takes open stage `eid`;
     its claim on any other stage ends (one stage per session). A claim on a
-    stage that is not open has no effect: a union merge of two branches can put
-    it after the stage's close (crit1 W3 F2)."""
+    stage that is not open has no effect (None: fold skips the line, `updated`
+    and `lines` stay; doctor names it, `_ignored_claims`): a union merge of two
+    branches can put it after the stage's close (crit1 W3 F2). An empty session
+    (rk stage-unclaim, D-217) ends the stage's claim; `unclaimed` keeps the
+    holder until the next claim or status change."""
     sess: object = f.get("session")
-    if set(f) != {"session"} or not isinstance(sess, str) or not sess:
-        raise _bad(n, 'a claim needs f {"session": <session id>} only')
+    if set(f) != {"session"} or not isinstance(sess, str):
+        raise _bad(n, 'a claim needs f {"session": <session id>} only', NEWER)
     e: Entry | None = state.get(eid)
     if e is None or e.type != "stage":
         raise _bad(n, f"claim on {eid}: not a stage")
     if e.status != "open":
+        return None
+    if not sess:  # a stage that holds no claim keeps `unclaimed` (crit3 m1)
+        e.unclaimed, e.claim = e.claim or e.unclaimed, ""
         return e
     for x in state.values():
         if x.claim == sess:
             x.claim = ""
-    e.claim = sess
+    e.claim, e.unclaimed = sess, ""
     return e
 
 
@@ -1151,6 +1172,12 @@ def _shown_with_claim(state: dict[str, Entry], e: Entry) -> str:
     return shown_status(state, e) + (f" {e.claim[:8]}" if e.claim else "")
 
 
+def _has_status(state: dict[str, Entry], e: Entry, status: str) -> bool:
+    """`--status` match: the shown status; a claimed stage shows running but is
+    stored open, so --status open lists it too (DB-111 F3)."""
+    return shown_status(state, e) == status or (bool(e.claim) and e.status == status)
+
+
 def _shown_open(state: dict[str, Entry], e: Entry) -> bool:
     """In the open list and its counts (rk list, STATUS.md): shown open."""
     return shown_status(state, e) in OPEN_STATUSES
@@ -1364,24 +1391,24 @@ def _more(k: int) -> str:
     return f"+{k} more: narrow with --type/--owner/--stage, or --limit 0"
 
 
-def format_list(
+def list_rows(
     state: dict[str, Entry],
-    now: datetime,
     *,
     type_: str | None,
     owner: str | None,
     stage: str | None,
-    limit: int,
     include_closed: bool,
     status: str | None = None,
-) -> str:
+) -> tuple[list[Entry], list[Entry]]:
+    """The selection of `rk list`, before its limit: (the shown-open entries,
+    the entries the list shows, in its order). `list --json` uses it too."""
     rows: list[Entry] = [
         e
         for e in state.values()
         if (type_ is None or e.type == type_)
         and (owner is None or e.owner == owner)
         and (stage is None or e.stage == stage)
-        and (status is None or shown_status(state, e) == status)
+        and (status is None or _has_status(state, e, status))
     ]
     opens: list[Entry] = [e for e in rows if _shown_open(state, e)]  # D-56
     listed: list[Entry] = opens if stage is None else [  # --stage: its entries too
@@ -1391,7 +1418,6 @@ def format_list(
         rows if include_closed or status is not None else listed,
         key=lambda e: _list_key(state, e),
     )
-    fc: dict[str, str] = _forecast(state)
     if status in ("planned", "shelved"):  # each stage, then its entries (D-56)
         order: list[str] = (
             [x.id for x in _queue(state)] if status == "planned"  # queue order
@@ -1404,6 +1430,25 @@ def format_list(
             return (pos, 0 if e.type == "stage" else 1)
 
         shown.sort(key=at)  # stable: the list order within one stage
+    return opens, shown
+
+
+def format_list(
+    state: dict[str, Entry],
+    now: datetime,
+    *,
+    type_: str | None,
+    owner: str | None,
+    stage: str | None,
+    limit: int,
+    include_closed: bool,
+    status: str | None = None,
+) -> str:
+    opens, shown = list_rows(
+        state, type_=type_, owner=owner, stage=stage,
+        include_closed=include_closed, status=status,
+    )
+    fc: dict[str, str] = _forecast(state)
     # --status of a not-open status: its own head, counts in list order (DB-41)
     closed_view: bool = status is not None and status not in OPEN_STATUSES
     counts: dict[str, int] = {}
@@ -1429,6 +1474,9 @@ def format_list(
     if planned:  # line 2: the session-start hook prints this list as it is
         lines.append(planned)
     cap: list[Entry] = shown[:limit] if limit else shown
+    sw: int = max(  # DB-111 F6: the status column fits `running <sid8>`
+        [7, *(len(_shown_with_claim(state, e)) for e in cap)]
+    )
     for e in cap:
         title: str = ("[imp] " if _imported(e) else "") + e.title
         if e.status == "planned":  # forecast and entries, as in STATUS.md (D-56)
@@ -1436,7 +1484,7 @@ def format_list(
             title = f"{fc.get(e.id, '~?')} {title} ({m} entr{'y' if m == 1 else 'ies'})"
         lines.append(
             _clip(
-                f"{e.id:<5} {_shown_with_claim(state, e):<7} {e.owner[:8]:<8} "
+                f"{e.id:<5} {_shown_with_claim(state, e):<{sw}} {e.owner[:8]:<8} "
                 f"{age(_since(e), now):>4}  {title}"
             )
         )
@@ -1456,6 +1504,17 @@ def _add_step(
     import. `key_links`: links "@KEY" pass unchecked (import resolves them)."""
     typ: str = check_type(a.type, types)
     title: str = _title(a.title)
+    if a.imported:  # DB-93, D-209: no silent `lead`, no ending without a reason
+        why: list[str] = []
+        if not (a.owner or "").strip():
+            why.append(
+                "owner is required (who did or decided it; there is no default)"
+            )
+        end: str = a.status or ("done" if typ == "decision" else "open")
+        if end in ("done", "dropped") and not (a.note or "").strip():
+            why.append(f"a {end} row needs a note: why it ended")
+        if why:
+            raise LedgerError("; ".join(why))
     if typ == "decision" and a.owner is None:
         raise LedgerError(
             "a decision needs --owner (who decided: user, lead or a teammate name)"
@@ -1484,16 +1543,8 @@ def _add_step(
         import_only.append(f"--status {a.status}")
     if import_only and not a.imported:
         raise LedgerError(f"{', '.join(import_only)}: only with --imported")
-    if (
-        a.status in ("done", "dropped")
-        and not a.imported
-        and typ != "decision"
-        and not _desc_of(a)
-    ):  # an entry added already ended is an ending too (DB-89)
-        raise LedgerError(
-            f"--status {a.status} ends the entry at once: it needs --desc (full "
-            "sentences for a human reader)"
-        )
+    if not a.imported and not _desc_of(a):  # DB-106, D-162: every add; imports exempt
+        raise LedgerError(NO_DESC)
     if a.imported and not a.source:
         raise LedgerError("--imported needs --source FILE:LINE")
     if a.date is not None:
@@ -1507,7 +1558,8 @@ def _add_step(
     if typ == "decision" and status in OPEN_STATUSES:
         raise LedgerError(
             "a decision is in force when logged (status done); an open question "
-            'for the user is a deferred entry: add deferred "<question>" --owner user'
+            'for the user is a deferred entry: add deferred "<question>" --owner '
+            'user --desc "<text>"'
         )
     if new_stage and status != plain:
         raise LedgerError(
@@ -1535,7 +1587,7 @@ def _add_step(
     if new_stage and not a.open and STAGE_RE.match(title):
         raise LedgerError(
             f"stage title '{title}' has an NN: use <kind>-<topic>; the NN comes at "
-            "stage-open; to open it now: rk add stage <kind>-<topic> --open"
+            "stage-open; to open it now: rk add stage <kind>-<topic> --open --desc T"
         )
     if new_stage and not PLAN_RE.match(title):
         raise LedgerError(
@@ -1599,6 +1651,12 @@ def _add_step(
 
 
 def _cmd_add(a: argparse.Namespace) -> int:
+    add_entry(a)
+    return 0
+
+
+def add_entry(a: argparse.Namespace) -> str:
+    """rk add: log the entry, print its receipt; the new id (rk inbox take)."""
     repo: Path = _repo(a)
     who: str = _name(a.who, "--who")
     if not a.imported:  # imported history may name files that are gone
@@ -1637,7 +1695,7 @@ def _cmd_add(a: argparse.Namespace) -> int:
         dirs: str = " ".join(f"{s}/" for s in STAGE_DIRS)
         print(f"folder {_stage_dir(e)} ({dirs}){there}")
     _say(said)
-    return 0
+    return e.id
 
 
 IMPORT_STR_KEYS: tuple[str, ...] = (
@@ -1664,13 +1722,15 @@ list of strings):
   source     where the row came from, e.g. "pm/living/TASKS.md:44"
   status     open (default; a decision: done), running, done, dropped,
              superseded or shelved (known, not planned now)
-  owner      name, default lead; a decision needs it (who decided)
+  owner      name, required (who did or decided it; no default)
   stage      a stage id, the exact title of one stage, its code (03b) or
              its label; default: no stage. A done (closed) stage refuses
              only a task or stage row that is open or running (such a row
              fails the whole batch); every other row may name it
              (backfill)
-  note       free text
+  note       free text; required for a done or dropped row, a decision
+             without a status included (it is done): why it ended. The
+             same two rules hold for rk add --imported
   legacy_id  the row's id in the old system; it is the entry's label
   label      same as legacy_id (give one of them): letters, digits, _ . - /,
              at most 40 characters; not checked for uniqueness
@@ -1684,10 +1744,10 @@ list of strings):
 A row already imported (same source and legacy_id, or same source and title
 when it has no legacy_id), in the ledger or earlier in the batch, is refused.
 Example FILE, one row per line (the task links the fetch by its key):
-  {"type": "stage", "title": "01-pilot", "source": "A.md:3", "status": "done"}
-  {"type": "task", "title": "port", "source": "A.md:5", "link": ["@s20"]}
-  {"type": "fetch", "title": "smith2020", "source": "A.md:9", "key": "s20"}
-"""
+  {"type": "stage", "title": "01-pilot", "source": "A.md:3", "status": "done", "owner": "ann", "note": "ok"}
+  {"type": "task", "title": "port", "source": "A.md:5", "owner": "ann", "link": ["@s20"]}
+  {"type": "fetch", "title": "smith2020", "source": "A.md:9", "owner": "ann", "key": "s20"}
+"""  # noqa: E501 (example rows stay one per line)
 
 
 def _import_row(obj: object, who: str) -> argparse.Namespace:
@@ -1763,6 +1823,7 @@ def _cmd_import(a: argparse.Namespace) -> int:
             errs.append((len(rows), f"{file}: no rows"))
         rows.extend(lines)
     made: list[tuple[str, str, str]] = []
+    titles: list[str] = []  # DB-97: `<ID> <status> <title>` per entry, for --dry-run
 
     def plan(state: dict[str, Entry]) -> list[dict[str, object]]:
         events: list[dict[str, object]] = []
@@ -1801,6 +1862,7 @@ def _cmd_import(a: argparse.Namespace) -> int:
                 fold([(i + 1, ev)], state)
                 events.append(ev)
                 made.append((str(f["type"]), str(f["status"]), eid))
+                titles.append(f"{eid} {f['status']} {f['title']}")
                 linked.append((i, f, ns.link))
             except LedgerError as e:
                 errs.append((i, f"{where}: {e}"))
@@ -1826,6 +1888,8 @@ def _cmd_import(a: argparse.Namespace) -> int:
             raise
         print("\n".join(m for _, m in sorted(errs, key=lambda x: x[0])))
         return 1
+    if a.dry_run:
+        print("\n".join(titles))
     print("\n".join(_import_summary(made, a.dry_run)))
     return 0
 
@@ -1871,8 +1935,21 @@ def _cut(note: str) -> str:
 
 
 def _desc_of(a: argparse.Namespace) -> str:
-    """The stripped --desc of a command ('' when not given)."""
-    return (getattr(a, "desc", None) or "").strip()
+    """The stripped --desc of a command ('' when not given); a placeholder is
+    refused (`no_placeholder`), except on an import."""
+    desc: str = (getattr(a, "desc", None) or "").strip()
+    return desc if getattr(a, "imported", False) else no_placeholder(desc)
+
+
+def no_placeholder(desc: str) -> str:
+    """`desc`, unless all of it is an example's `<...>` placeholder (blind9 2):
+    an agent that copied `--desc "<for a human>"` as is."""
+    if PLACEHOLDER_RE.fullmatch(desc.strip()):
+        raise LedgerError(
+            f"--desc {desc.strip()!r} is a placeholder from an example: replace "
+            "it with full sentences for a human reader"
+        )
+    return desc
 
 
 def _need_desc(cmd: str, e: Entry, desc: str) -> None:
@@ -1895,29 +1972,48 @@ def _refuse(msgs: list[str]) -> LedgerError:
     return LedgerError("\nerror: ".join(dict.fromkeys(msgs)))
 
 
-def _all_or_none(items: list[str], one: Callable[[str], _T]) -> list[_T]:
+def _all_or_none(
+    items: list[str], one: Callable[[str], _T], prior: list[str] | None = None
+) -> list[_T]:
     """DB-92: `one` of every item, all checked before anything is written; each
     refusal is one error line, led by its item when there are several and the
-    text does not name it, and any refuses the whole call."""
+    text does not name it (as a whole id: T-1 is not named by T-10), and any
+    refuses the whole call. `prior`: refusals found earlier (DB-104), listed
+    first."""
     out: list[_T] = []
-    errs: list[str] = []
+    errs: list[str] = list(prior or [])
+    many: bool = len(items) > 1 or bool(errs)
     for x in items:
         try:
             out.append(one(x))
         except LedgerError as err:
             msg: str = str(err)
-            errs.append(msg if len(items) == 1 or x in msg else f"{x}: {msg}")
+            if msg in errs:  # a call-level refusal already listed (DB-104)
+                continue
+            named: bool = bool(
+                re.search(rf"(?<![\w.-]){re.escape(x)}(?![\w-]|\.\w)", msg)
+            )
+            errs.append(msg if not many or named else f"{x}: {msg}")
     if errs:
         raise _refuse(errs)
     return out
 
 
-def _ids(state: dict[str, Entry], refs: list[str]) -> list[str]:
-    """The ids `refs` name, duplicates collapsed (an id and its label too)."""
-    found: list[str] = _all_or_none(
-        list(dict.fromkeys(refs)), lambda r: resolve(state, r)
-    )
-    return list(dict.fromkeys(found))
+def _ids(
+    state: dict[str, Entry], refs: list[str]
+) -> tuple[list[str], list[str]]:
+    """The ids `refs` name, duplicates collapsed (an id and its label too), and
+    one refusal line per ref that names none (DB-104: the caller checks the
+    known ids too, then raises both sets together)."""
+    uniq: list[str] = list(dict.fromkeys(refs))
+    found: list[str] = []
+    bad: list[str] = []
+    for r in uniq:
+        try:
+            found.append(resolve(state, r))
+        except LedgerError as err:
+            bad.append(str(err) if len(uniq) == 1 or r in str(err) else f"{r}: {err}")
+    return list(dict.fromkeys(found)), bad
 
 
 ONE_ID: dict[str, str] = {
@@ -1927,13 +2023,25 @@ ONE_ID: dict[str, str] = {
 }
 
 
-def _one_id(ids: list[str], given: list[str]) -> None:
-    """DB-92 Q2: with several ids, an option that sets one entry's own value is
-    refused, one error line per option."""
-    if len(ids) > 1 and given:
+def _one_id(count: int, given: list[str]) -> None:
+    """DB-92 Q2: with several ids (`count`: the refs named, known or not), an
+    option that sets one entry's own value is refused, one error line per
+    option."""
+    if count > 1 and given:
         raise _refuse(
             [ONE_ID.get(g, f"{g} sets one entry: give one ID") for g in given]
         )
+
+
+def _refusal(check: Callable[[], object]) -> list[str]:
+    """The refusal `check` raises, as lines for `_all_or_none` (DB-104: a
+    call-level refusal is listed with the unknown ids and the per-entry ones,
+    not raised ahead of them); no lines when it passes."""
+    try:
+        check()
+    except LedgerError as err:
+        return [str(err)]
+    return []
 
 
 def _union(old: list[str], new: list[str]) -> list[str]:
@@ -2002,16 +2110,22 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
     said: list[str] = []  # the claim of a reopened stage
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
-        ids[:] = _ids(state, a.ids)
-        _one_id(ids, [
+        nonlocal desc
+        ids[:], bad = _ids(state, a.ids)
+        n: int = len(ids) + len(bad)
+        given: list[str] = [
             g for g, v in (("--desc", desc), ("--commit", getattr(a, "commit", [])))
             if v and cmd == "close"
-        ])  # fmt: skip
-        if len(ids) > 1 and cmd != "reopen":  # a bad --link: one line, not per id
-            _links(state, a.link)
+        ]  # fmt: skip
+        bad += _refusal(lambda: _one_id(n, given))
+        if n > 1 and given:  # the entries are checked without what was refused
+            desc = "-" if desc else ""  # (a stand-in: no "needs --desc" per entry)
+            a.commit = []
+        if n > 1 and cmd != "reopen":  # a bad --link: one line, not per id
+            bad += _refusal(lambda: _links(state, a.link))
         reopened: list[Entry] = []  # stages this call reopens
         evs: list[dict[str, object]] = _all_or_none(
-            ids, lambda i: one(state, state[i], reopened)
+            ids, lambda i: one(state, state[i], reopened), bad
         )
         if reopened:  # R2: the session claims it (several: the last one named)
             evs += _claim_event(who, state, reopened[-1].id, said)
@@ -2057,10 +2171,18 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
                     f"stage-open {e.id}",
                 }.get(e.status, "")
             raise LedgerError(f"cannot {cmd} {e.id}: it is {e.status}{how}")
-        if cmd == "reopen":
+        stage_e: Entry | None = state.get(e.stage) if e.stage else None
+        if cmd == "reopen" and not (  # DB-103 m4: its closed stage reopens here too
+            stage_e is not None and stage_e.id in ids and stage_e.status == "done"
+        ):
+            both: str = (  # D-207: a closed stage reopens in the same call
+                f", or reopen its stage with it: rk reopen {e.stage} {e.id}"
+                if stage_e is not None and stage_e.type == "stage"
+                and stage_e.status == "done" else ""
+            )
             _check_stage_open(
                 state, e.stage, e.type, "open",
-                f"re-stage it first: set {e.id} --stage S-<x>",
+                f"re-stage it first: set {e.id} --stage S-<x>{both}",
             )
         if cmd == "reopen" and e.type == "stage":
             if e.title in (".", "..") or not NAME_RE.match(e.title):
@@ -2129,14 +2251,16 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
         sid: str = resolve(state, a.stage, stage=True) if a.stage else ""
-        named: list[str] = list(dict.fromkeys(resolve(state, i) for i in a.ids))
-        if not staging and not named:
+        named: list[str]
+        named, bad = _ids(state, a.ids)  # DB-102: every bad id is listed
+        if not staging and not named and not bad:
             named = [
                 e.id
                 for e in sorted(state.values(), key=lambda x: x.lines[0])
                 if e.status == "staged" and (not sid or e.stage == sid)
             ]
-        for i in named:
+
+        def check(i: str) -> str:
             e: Entry = state[i]
             if staging and e.type == "stage":
                 raise LedgerError(f"{i} is a stage: a stage closes with stage-close")
@@ -2169,6 +2293,9 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
                     state, e.stage, e.type, "staged", "pick an open stage"
                 )
             _need_desc(a.cmd, e, desc)
+            return i
+
+        _all_or_none(named, check, bad)
         if (a.branch or a.commit) and len(named) != 1:
             raise LedgerError(
                 "--branch and --commit name the work of one entry: give one ID"
@@ -2282,6 +2409,8 @@ def _cmd_set(a: argparse.Namespace) -> int:
         )
     if a.desc is not None and not a.desc.strip():
         raise LedgerError("--desc needs text: full sentences for a human reader")
+    if a.desc is not None:
+        no_placeholder(a.desc)
     if a.status in ("shelved", "dropped") and a.note is None:  # Q4
         raise LedgerError(
             f"--status {a.status} needs --note: why (it is stored as the reason)"
@@ -2297,19 +2426,26 @@ def _cmd_set(a: argparse.Namespace) -> int:
     ids: list[str] = []
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
-        ids[:] = _ids(state, a.ids)
-        _one_id(ids, [  # DB-92 Q2: --note, --ref, --link, --owner, --stage are shared
+        nonlocal title, label
+        ids[:], bad = _ids(state, a.ids)
+        n: int = len(ids) + len(bad)
+        given: list[str] = [  # DB-92 Q2: --note, --ref, --link, --owner, --stage shared
             g for g, v in (
                 ("--label", a.label), ("--title", a.title),
                 ("--note-replace", a.note_replace), ("--status", a.status),
                 ("--before", a.before), ("--after", a.after), ("--desc", a.desc),
             ) if v is not None
-        ] + (["--ref-drop"] if a.ref_drop else []))  # fmt: skip
-        if len(ids) > 1:  # a bad shared value: one line, not one per id
-            _links(state, a.link)
+        ] + (["--ref-drop"] if a.ref_drop else [])  # fmt: skip
+        bad += _refusal(lambda: _one_id(n, given))
+        if n > 1 and given:  # the entries are checked without what was refused
+            title = label = None
+            a.note_replace = a.status = a.before = a.after = a.desc = None
+            a.ref_drop = []
+        if n > 1:  # a bad shared value: one line, not one per id
+            bad += _refusal(lambda: _links(state, a.link))
             if a.stage is not None:
-                resolve(state, a.stage, stage=True)
-        return [ev for evs in _all_or_none(ids, lambda i: one(state, state[i]))
+                bad += _refusal(lambda: resolve(state, a.stage, stage=True))
+        return [ev for evs in _all_or_none(ids, lambda i: one(state, state[i]), bad)
                 for ev in evs]
 
     def one(state: dict[str, Entry], e: Entry) -> list[dict[str, object]]:
@@ -2398,6 +2534,8 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
             "supersede needs --owner (who decided: user, lead or a teammate name)"
         )
     owner: str = _name(a.owner, "--owner")
+    if not _desc_of(a):  # DB-106, D-162
+        raise LedgerError(NO_DESC)
     a.ref = _check_refs(repo, a.ref)
     made: list[str] = []
 
@@ -2416,6 +2554,7 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
             "owner": owner,
             "stage": _default_stage(state, "decision", False),
             "note": a.note or "",
+            "desc": _desc_of(a),
             "links": _union([old.id], links),
             "refs": _union([], a.ref),
             "supersedes": old.id,
@@ -2556,6 +2695,47 @@ def _cmd_stage_claim(a: argparse.Namespace) -> int:
 
     append(repo, build)
     _say(said)
+    return 0
+
+
+def _cmd_stage_unclaim(a: argparse.Namespace) -> int:
+    """Any session frees open stage S-n (D-214..D-216): the set of reason and
+    note, then a claim line with an empty session; the stage is plain open. A
+    running task of the stage gets a warning line, never a refusal."""
+    repo: Path = _repo(a)
+    who: str = _name(a.who, "--who")
+    note: str = _need_note(a)
+    said: list[str] = []
+    warn: list[str] = []
+
+    def build(state: dict[str, Entry]) -> list[dict[str, object]]:
+        sid: str = resolve(state, a.id, stage=True)
+        st: Entry = state[sid]
+        if st.status != "open":
+            raise LedgerError(
+                f"{sid} is {st.status}: only an open stage is unclaimed"
+            )
+        if not st.claim:
+            said[:] = [f"{sid} is not claimed"]
+            return []
+        said[:] = [f"unclaimed {sid} from session {st.claim[:8]}: {_cut(note)}"]
+        warn[:] = [
+            f"warning: {x.id} running (owner {x.owner}): rk staged, shelve or close "
+            f"{x.id}"
+            for x in sorted(state.values(), key=lambda x: x.lines[0])
+            if x.stage == sid and x.status == "running"
+        ]
+        return [
+            make_event(
+                who, "set", sid, {"note": _note_plus(st.note, note), "reason": note}
+            ),
+            make_event(who, "claim", sid, {"session": ""}),
+        ]
+
+    append(repo, build)
+    _say(said)
+    for line in warn:
+        print(line, file=sys.stderr)
     return 0
 
 
@@ -2753,11 +2933,31 @@ def _nonneg(value: int, flag: str) -> int:
     return value
 
 
+def entry_json(state: dict[str, Entry], e: Entry) -> dict[str, object]:
+    """JSON-OUT: every field of the entry plus `shown`, the status to display;
+    the object `rk ui` serves in /api/ledger `entries[]` (a new `Entry` field
+    shows up in both by itself)."""
+    return {**asdict(e), "shown": shown_status(state, e)}
+
+
+def _print_json(entries: list[dict[str, object]]) -> None:
+    """`--json`: one line, one ASCII object `{"entries": [...]}`, nothing else."""
+    print(json.dumps({"entries": entries}))
+
+
 def _cmd_list(a: argparse.Namespace) -> int:
     repo: Path = _repo(a)
     state: dict[str, Entry] = load(repo)
     typ: str | None = check_type(a.type, known_types(repo)) if a.type else None
     stage: str | None = resolve(state, a.stage, stage=True) if a.stage else None
+    if a.json:  # the text list's selection; cut only by an explicit --limit
+        _, shown = list_rows(
+            state, type_=typ, owner=a.owner, stage=stage,
+            include_closed=a.all, status=a.status,
+        )
+        cut: int = _nonneg(a.limit, "--limit") if a.limit is not None else 0
+        _print_json([entry_json(state, e) for e in (shown[:cut] if cut else shown)])
+        return 0
     print(
         format_list(
             state,
@@ -2765,7 +2965,7 @@ def _cmd_list(a: argparse.Namespace) -> int:
             type_=typ,
             owner=a.owner,
             stage=stage,
-            limit=_nonneg(a.limit, "--limit"),
+            limit=_nonneg(LIST_LIMIT if a.limit is None else a.limit, "--limit"),
             include_closed=a.all,
             status=a.status,
         )
@@ -2795,11 +2995,29 @@ def _cmd_show(a: argparse.Namespace) -> int:
     events: list[tuple[int, dict[str, object]]] = read_events(repo)
     state: dict[str, Entry] = fold(events)
     entries: list[Entry] = [_entry(state, ref) for ref in a.id]  # all or none
+    if a.json:  # JSON-OUT: argument order, no history (the events are the ledger)
+        _print_json([entry_json(state, e) for e in entries])
+        return 0
     for i, e in enumerate(entries):
         if i:
             print()
-        _show_one(e, state, events)
+        _show_one(e, state, events, _notes().show_lines(repo, e.id, state))
     return 0
+
+
+def _notes() -> ModuleType:
+    """notes.py next to this file (SHOW-NOTES), loaded on first use: it imports
+    this module. python3 -I drops the script dir from sys.path."""
+    name: str = "rk_notes"
+    if name not in sys.modules:
+        spec: importlib.machinery.ModuleSpec | None = (
+            importlib.util.spec_from_file_location(name, SCRIPT.with_name("notes.py"))
+        )
+        assert spec is not None and spec.loader is not None
+        mod: ModuleType = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
 
 
 def _work_line(e: Entry) -> str:
@@ -2818,9 +3036,29 @@ def _file_line(x: dict[str, object]) -> str:
     return f"  {x['status']} {name}  {count}{at}"
 
 
+def _paused_reason(e: Entry, events: list[tuple[int, dict[str, object]]]) -> bool:
+    """`e`'s reason was set by rk stage-unclaim: the last line that sets a
+    reason is followed by an empty claim (blind9 3: show prints it only while
+    the stage is `unclaimed`)."""
+    mine: list[dict[str, object]] = [ev for _, ev in events if ev.get("id") == e.id]
+    k: int = max(
+        (i for i, ev in enumerate(mine)
+         if isinstance(f := ev.get("f"), dict) and "reason" in f),
+        default=-1,
+    )
+    nxt: dict[str, object] | None = mine[k + 1] if 0 <= k < len(mine) - 1 else None
+    return nxt is not None and nxt.get("ev") == "claim" and nxt.get("f") == {
+        "session": ""
+    }
+
+
 def _show_one(
-    e: Entry, state: dict[str, Entry], events: list[tuple[int, dict[str, object]]]
+    e: Entry,
+    state: dict[str, Entry],
+    events: list[tuple[int, dict[str, object]]],
+    notes: list[str],
 ) -> None:
+    hide: str = "" if e.unclaimed or not _paused_reason(e, events) else "reason"
     fields: list[tuple[str, str]] = [  # the legacy_id field shows as label
         ("id", e.id), ("label", str(e.extra.get("legacy_id", ""))),
         ("type", e.type), ("title", e.title),
@@ -2839,7 +3077,7 @@ def _show_one(
         *(
             (k, str(v).replace("\n", "\\n"))
             for k, v in e.extra.items()
-            if k != "legacy_id" and (k != "queue" or e.status == "planned")
+            if k not in ("legacy_id", hide) and (k != "queue" or e.status == "planned")
         ),
     ]
     for k, v in fields:
@@ -2856,10 +3094,13 @@ def _show_one(
         for lid in linked:
             x: Entry | None = state.get(lid)
             print(
-                _clip(f"  {lid} {shown_status(state, x)}: {x.title}") if x
+                _clip(f"  {lid} {_shown_with_claim(state, x)}: {x.title}") if x
                 else f"  {lid} unknown"
             )
+    for line in notes:  # SHOW-NOTES: the live viewer notes linking this entry
+        print(line)
     print("history:")
+    held: str = ""  # the last claiming session: an unclaim names it (D-215)
     for _, ev in events:
         if ev.get("id") != e.id:
             continue
@@ -2867,6 +3108,12 @@ def _show_one(
         pairs: str = ", ".join(
             f"{k}={_val(v)}" for k, v in (f.items() if isinstance(f, dict) else [])
         )
+        if ev.get("ev") == "claim" and isinstance(f, dict):
+            sess: object = f.get("session")
+            if sess == "":
+                pairs += f" (unclaimed from session {held or '-'})"
+            elif isinstance(sess, str):
+                held = sess
         print(f"  {ev.get('ts')} {ev.get('who')} {ev.get('ev')} {pairs}")
         meta: str = _meta(ev)
         if meta:
@@ -2916,7 +3163,7 @@ def _cmd_search(a: argparse.Namespace) -> int:
     cap: list[Entry] = hits[:limit] if limit else hits
     for e in cap:
         src: str = f" [src {e.extra['source']}]" if _imported(e) else ""
-        print(f"{e.id} {shown_status(state, e)}: {e.title}{src}")
+        print(f"{e.id} {_shown_with_claim(state, e)}: {e.title}{src}")
     if len(cap) < len(hits):
         print(_more(len(hits) - len(cap)))
     return 0
@@ -2962,8 +3209,8 @@ def _sign_off_problems(
     sign-off logged before it signed off the earlier close, not this one."""
     fix: str = (
         f"ask the user to sign off {sid}; only after the user has given it, log "
-        f'it (add decision "sign-off: {state[sid].title}" --owner user --link '
-        f"{sid}) and pass its id. Never log a sign-off the user has not given"
+        f'it (add decision "sign-off: {state[sid].title}" --owner user --desc <text> '
+        f"--link {sid}) and pass its id. Never log a sign-off the user has not given"
     )
     if not sign:
         return [f"needs --sign-off D-<m>, a user decision with --link {sid}; {fix}"]
@@ -3305,8 +3552,8 @@ def _cmd_stage_close(a: argparse.Namespace) -> int:
             problems.append(
                 ", ".join(f"{e.id} {e.status}" for e in busy)
                 + f": {land}close, drop, shelve, re-stage (set {t} --stage S-<x>) or "
-                f"defer them (add deferred ... --link {t}, then drop {t} --note"
-                ' "deferred as DF-<k>")'
+                f"defer them (add deferred ... --desc T --link {t}, then drop {t} "
+                '--note "deferred as DF-<k>")'
             )
         reopened: int = _reopen_line(read_events(repo), sid)  # under append's lock
         problems += _sign_off_problems(state, sid, sign, reopened)
@@ -3360,6 +3607,14 @@ G_RUNNING: str = (
 G_IMPORTED: str = (
     "missing refs of imported entries (rk set ID --ref-drop PATH, or rk reref "
     "after a move)"
+)
+G_SOURCES: str = (
+    "imported entries whose source file is gone (where the row came from, kept "
+    "as history; nothing to fix, rk search --source finds them)"
+)
+G_CLAIM_IGNORED: str = (
+    "claim line on a stage that is not open, ignored (harmless after a union "
+    "merge that put it behind the stage's close; otherwise a damaged line)"
 )
 G_WASTE_GONE: str = (
     "ref into the waste folder, file gone (rk set ID --ref-drop PATH)"
@@ -3864,6 +4119,21 @@ def _waste(ref: str) -> bool:
     return (posixpath.normpath(ref) + "/").startswith(WASTE_DIRS)
 
 
+def _ignored_claims(
+    events: list[tuple[int, dict[str, object]]],
+) -> list[tuple[int, str]]:
+    """(ledger line, stage id) of each claim line the fold ignores (the stage is
+    not open when the line comes). `events` must fold."""
+    state: dict[str, Entry] = {}
+    out: list[tuple[int, str]] = []
+    for n, ev in events:
+        e: Entry | None = state.get(str(ev.get("id")))
+        if ev.get("ev") == "claim" and e is not None and e.status != "open":
+            out.append((n, e.id))
+        _fold([(n, ev)], state)
+    return out
+
+
 def _findings(
     repo: Path,
     raw: bytes,
@@ -3955,6 +4225,16 @@ def _findings(
         n: int = len({i for i, _ in imp})
         out.append((False, G_IMPORTED, f"{len(imp)} refs of {n} imported entries "
                     f"missing, e.g. {imp[0][0]} {imp[0][1]}"))
+    imported: list[Entry] = [e for e in entries if _imported(e)]
+    lost: list[tuple[str, str]] = []  # DB-94: (id, source file) that is not here
+    for e in imported:
+        src: str = re.sub(r":\d[\d,-]*$", "", str(e.extra.get("source", "")))
+        if src and _is_path(src) and not _outside(src) and not _there(repo / src):
+            lost.append((e.id, src))
+    if lost:  # history, not damage: one soft line, whatever the count
+        out.append((False, G_SOURCES, f"{len(lost)} sources of {len(imported)} "
+                    f"imported entries point at missing files, e.g. "
+                    f"{lost[0][0]} {lost[0][1]}"))
     for st in stages:
         folder: str = _stage_dir(st)
         if (repo / folder).is_dir():
@@ -4054,6 +4334,8 @@ def _findings(
             out.append((False, G_STATUS_WORD, _clip(f"{e.id} ({e.status}) {e.title}")))
         elif e.status == "done" and DONE_OPEN_RE.match(e.title):
             out.append((False, G_DONE_OPEN, _clip(f"{e.id} {e.title}")))
+    out += [(False, G_CLAIM_IGNORED, f"{sid} line {n}")  # DB-113 F1
+            for n, sid in _ignored_claims(events) if only in (None, sid)]
     if ledger_wide:
         out += [(False, G_STAMPS, f"{rel} {have}, kit {want}")
                 for rel, have, want in stamps_behind(repo)]
@@ -4135,8 +4417,9 @@ def _doctor_start(a: argparse.Namespace) -> int:
 
 def _claim_lines(state: dict[str, Entry], sess: str) -> list[str]:
     """R4: the stage this session claims, or none, then each open stage another
-    session claims with its take-over command; [] when no stage is open and
-    without a session id (it can claim nothing)."""
+    session claims with its take-over command, and each one rk stage-unclaim
+    freed with its reason (D-214); [] when no stage is open and without a
+    session id (it can claim nothing)."""
     if not sess or not any(
         x.type == "stage" and x.status == "open" for x in state.values()
     ):
@@ -4150,6 +4433,12 @@ def _claim_lines(state: dict[str, Entry], sess: str) -> list[str]:
         if st.claim and st.claim != sess:
             out.append(
                 f"{st.id} claimed by {st.claim[:8]}; take over: rk stage-claim {st.id}"
+            )
+        elif st.unclaimed:
+            why: str = _cut(str(st.extra.get("reason") or "-"))
+            out.append(
+                f"{st.id} unclaimed by {st.unclaimed[:8]}: {why}; take it: rk "
+                f"stage-claim {st.id}"
             )
     return out
 
@@ -4289,7 +4578,7 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
             "A work item that already has a task is reused, not added again: "
             f"python3 -I {rk_py} set <label> --owner <teammate>. Else open one: "
             f'python3 -I {rk_py} add task "<work item>" --owner <teammate> '
-            '--note "<deliverable and scope, 1-3 lines>" --label '
+            '--note "<deliverable and scope, 1-3 lines>" --desc "<text>" --label '
             "<stage code>/<item> [--stage S-n]. Messages without a DELIVERABLE: "
             "line are not checked."
         )
@@ -4304,6 +4593,7 @@ DESC_HELP: str = (
     "words (--note is the agent trace)"
 )
 DESC_NEEDED_HELP: str = "required unless the entry has a desc: " + DESC_HELP
+DESC_REQUIRED_HELP: str = "required (imports exempt): " + DESC_HELP
 COMMIT_HELP: str = (
     "a commit that holds the work (repeatable): its files are stored; for a "
     "fix made without a task branch"
@@ -4322,7 +4612,7 @@ def _parser() -> argparse.ArgumentParser:
     pa.add_argument("--owner", default=None)
     pa.add_argument("--stage", default=None)
     pa.add_argument("--note", default="")
-    pa.add_argument("--desc", default="", help=DESC_HELP)
+    pa.add_argument("--desc", default="", help=DESC_REQUIRED_HELP)
     pa.add_argument("--link", action="append", default=[])
     pa.add_argument("--ref", action="append", default=[])
     pa.add_argument("--status", choices=STATUSES, default=None)
@@ -4412,6 +4702,7 @@ def _parser() -> argparse.ArgumentParser:
     pu.add_argument("title")
     pu.add_argument("--owner", default=None)
     pu.add_argument("--note", default="")
+    pu.add_argument("--desc", default="", help=DESC_REQUIRED_HELP)
     pu.add_argument("--link", action="append", default=[])
     pu.add_argument("--ref", action="append", default=[])
     pl: argparse.ArgumentParser = sub.add_parser("list", parents=[common])
@@ -4419,10 +4710,12 @@ def _parser() -> argparse.ArgumentParser:
     pl.add_argument("--owner", default=None)
     pl.add_argument("--stage", default=None)
     pl.add_argument("--status", choices=STATUSES, default=None)
-    pl.add_argument("--limit", type=int, default=LIST_LIMIT)
+    pl.add_argument("--limit", type=int, default=None)  # text: LIST_LIMIT; --json: all
     pl.add_argument("--all", action="store_true")
+    pl.add_argument("--json", action="store_true", help="entries as one JSON line")
     ph: argparse.ArgumentParser = sub.add_parser("show", parents=[common])
     ph.add_argument("id", nargs="+")
+    ph.add_argument("--json", action="store_true", help="entries as one JSON line")
     pq: argparse.ArgumentParser = sub.add_parser("search", parents=[common])
     pq.add_argument("text", nargs="?", default=None)
     pq.add_argument("--source", default=None, help="exact source of an imported entry")
@@ -4464,6 +4757,17 @@ def _parser() -> argparse.ArgumentParser:
         description=f"The calling session ({SID_ENV}) claims open stage ID, also "
         "one another session claims; its claim on another stage ends.",
     ).add_argument("id")
+    pf: argparse.ArgumentParser = sub.add_parser(
+        "stage-unclaim",
+        parents=[common],
+        description="Any session frees open stage ID (a pause): plain open, no "
+        "session; a running task of it is named, not refused.",
+    )
+    pf.add_argument("id")
+    pf.add_argument(
+        "--note", default=None,
+        help="required: why; added to the note and stored as the stage's `reason`",
+    )
     pr: argparse.ArgumentParser = sub.add_parser("stage-rename", parents=[common])
     pr.add_argument("id")
     pr.add_argument("topic")
@@ -4533,6 +4837,7 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "reref": _cmd_reref,
     "stage-open": _cmd_stage_open,
     "stage-claim": _cmd_stage_claim,
+    "stage-unclaim": _cmd_stage_unclaim,
     "token": _cmd_token,
     "stage-rename": _cmd_stage_rename,
 }

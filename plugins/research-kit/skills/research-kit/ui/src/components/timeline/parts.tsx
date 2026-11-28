@@ -25,12 +25,15 @@ export function statusClass(status: string): string {
   return "text-muted-foreground/60 line-through";
 }
 
-export function StatusBadge({ status }: { status: string }) {
+// `label`: the text when it differs from the status (`running <sid8>` of a claimed stage)
+export function StatusBadge({ status, label }: { status: string; label?: string }) {
   return (
     <SharedBadge
       status={status}
       className={"shrink-0 " + (status === "open" || status === "running" ? "" : "text-muted-foreground")}
-    />
+    >
+      {label}
+    </SharedBadge>
   );
 }
 

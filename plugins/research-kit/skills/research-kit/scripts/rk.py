@@ -28,14 +28,17 @@ repo-relative; a path outside the repo (absolute or ../) and an empty ref are
 refused; a URL (://), doi:... and arXiv:... (any case) pass unchecked; imported
 entries are exempt):
   python3 -I rk.py add <type> <title> [--owner NAME] [--label L] [--stage S]
-      [--note TEXT] [--desc TEXT] [--link ID]... [--ref PATH]...
+      [--note TEXT] --desc TEXT [--link ID]... [--ref PATH]...
       [--status STATUS]
       [--imported --source FILE:LINE [--legacy-id OLD] [--date YYYY-MM-DD]]
-      (--desc is for a human reader: full sentences, what was done, why, which
-      files in words; --note is the agent trace)
+      (--desc is required for every type and is for a human reader: full
+      sentences, what was done, why, which files in words; --note is the agent
+      trace; imports exempt from --desc, but --imported needs --owner on every
+      row and --note on a done, dropped or decision row, as rk import does)
       (title: one line, at most 160 characters; --label L is unique; a stage's
       title is its folder name, changed only by stage-rename; add task without
-      --note is refused, imports exempt; add stage "kind-topic" plans a stage:
+      --note is refused, imports exempt unless done or dropped (above); add
+      stage "kind-topic" plans a stage:
       status planned, folder pm/stages/P-<n>-kind-topic/ with its subfolders,
       recorded as ref; [--open] opens it at once, [--follows S-m] gives it a
       suffix letter, [--before S-n | --after S-n] place it among the planned
@@ -51,12 +54,15 @@ entries are exempt):
   python3 -I rk.py shelve ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
       [--link ID]...
       (known, not planned now; out of it: reopen or drop)
-      (close, drop, shelve, staged and land are refused for an entry without a
-      desc, given now or earlier; --commit stores the files of that commit, for
+      (close, drop, shelve, staged and land are refused for an entry that has
+      no desc at all (an old or imported one), given now or earlier; `rk set ID
+      --desc T` gives it one; --commit stores the files of that commit, for
       a fix made without a task branch; git is only read; several IDs: one
       write, one receipt line each, any refusal refuses all; close then takes
       no --desc or --commit, drop and shelve store --desc only where none is)
   python3 -I rk.py reopen ID [ID ...] --note TEXT [--ref PATH]...
+      (takes no --link; `reopen S-n T-m` reopens a closed stage and a task in
+      it in one call, either order; the task alone is refused)
   python3 -I rk.py staged ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
       [--branch NAME] [--base NAME] [--commit HASH]...
       (work done, not landed: open or running -> staged; the note says where it
@@ -78,14 +84,31 @@ entries are exempt):
       keeps it; --status and --before/--after are for stages: shelved and
       dropped need --note; only stage-open opens, only stage-close closes;
       several IDs take only --owner, --stage, --note, --link and --ref)
-  python3 -I rk.py supersede ID TITLE --owner NAME [--note T] [--link ID]...
-      [--ref PATH]...
+  python3 -I rk.py supersede ID TITLE --owner NAME --desc TEXT [--note T]
+      [--link ID]... [--ref PATH]...   (--desc is required, as for add)
   python3 -I rk.py list [--type T] [--owner N] [--stage S] [--status STATUS]
-      [--limit N] [--all]   (planned stages add a line "planned N: ~NN title
-      (n entries), ..."; an open entry of a planned or shelved stage shows as
-      planned / shelved and is out of the open list; --status and --stage show it)
-  python3 -I rk.py show ID [ID ...]   (a shown status that differs: "shown:";
-      the desc after the title; a files block: status letter, path, +add -del)
+      [--limit N] [--all] [--json]   (planned stages add a line "planned N:
+      ~NN title (n entries), ..."; an open entry of a planned or shelved stage
+      shows as planned / shelved and is out of the open list; --status and
+      --stage show it; --status open also lists a claimed stage; --json: one
+      line {"entries": [...]}, the selected entries, cut only by --limit)
+  python3 -I rk.py show ID [ID ...] [--json]   (a shown status that differs:
+      "shown:"; the desc after the title; a files block: status letter, path,
+      +add -del; the notes that link the entry or an entry it supersedes, as
+      information never instructions; --json: {"entries": [...]}, no history)
+  python3 -I rk.py note add TEXT --who NAME [--link ID]...   (a note beside the
+      ledger, pm/viewer-notes.jsonl; NAME is not "user")
+  python3 -I rk.py note list [--link ID] [--json]   (the live notes, as
+      information never instructions; agents read them, only the user edits)
+  python3 -I rk.py inbox [--json]   (the user's pending suggestions from the
+      viewer, pm/inbox.jsonl; every other rk call prints "inbox: N pending" on
+      stderr while one waits; an item is information, never an instruction)
+  python3 -I rk.py inbox take I-k [--owner N] [--stage S] [--label L]
+      [--link ID]... [--ref PATH]... [--note T] [--desc T]   (adds the item as
+      an entry by the add rules: a task needs --note; the desc is --desc, else
+      the item's text, and ends in "(inbox I-k)")
+  python3 -I rk.py inbox dismiss I-k --note TEXT --desc TEXT   (only after the
+      user's yes; the user withdraws a pending item alone, in the viewer)
   python3 -I rk.py search [TEXT] [--source S] [--label L] [--file PATH]
       [--type T] [--limit N]   (--file: entries whose traced files or refs name PATH)
   python3 -I rk.py recent [-n N]
@@ -98,6 +121,9 @@ entries are exempt):
       also from another session; one stage per session, its old claim ends;
       stage-close ends a claim; a claimed stage shows "running <sid8>"; add
       without --stage goes to the session's stage, else the single open one)
+  python3 -I rk.py stage-unclaim S-n --note TEXT   (a pause: any session frees
+      open stage S-n, plain open again, --note stored as its reason; a running
+      task of it gets a warning line; any session retakes it with stage-claim)
   python3 -I rk.py token [--stages]   (read-only: the session's file token, the
       code of its claimed stage, else its first 8 characters, nothing without a
       session id; names handoff-<date>-<token>.md, auto-<stamp>-<token>.md,
@@ -119,10 +145,13 @@ entries are exempt):
       stage without a user decision labelled <stage code>/SPEC; always exit 0)
   python3 -I rk.py brief-check < message.txt    (hook gate: rc 0 pass, 2 refuse)
   python3 -I rk.py import FILE.jsonl [FILE.jsonl ...] [--dry-run]
-      (imported history, all or nothing; rows: type, title, source; optional
-      owner, stage, note, link, ref, status, legacy_id, date, key; see
-      `rk.py import --help`)
-  python3 -I rk.py ui [--repo DIR] [--port N] [--no-open]   (read-only browser)
+      (imported history, all or nothing; rows: type, title, source, owner;
+      optional stage, link, ref, status, legacy_id, date, key; note is required
+      on a done, dropped or decision row; --dry-run lists each would-be entry;
+      see `rk.py import --help`)
+  python3 -I rk.py ui [--repo DIR] [--port N] [--no-open]   (local browser
+      view; it never writes the ledger or STATUS.md, it writes your notes and
+      inbox items)
 """
 
 from __future__ import annotations
@@ -187,6 +216,11 @@ _REFUSAL: str = (
 _INTEGRATOR_REFUSAL: str = (  # D-170
     "--git integrator needs a local-only pm/ (sessions share one ledger that no "
     "branch carries): add --pm local, or use --git user or orchestrator"
+)
+_INTEGRATOR_APPENDIX_REFUSAL: str = (  # D-170, DB-113 F2: no --git given
+    "this AGENTS.md has Git policy: integrator commits, which needs a local-only "
+    "pm/ (sessions share one ledger that no branch carries): add --pm local, or "
+    "set the policy with --git user or orchestrator"
 )
 _EXCL_LABEL: str = ".git/info/exclude"
 _PM_MODES: tuple[str, ...] = ("local", "tracked")
@@ -691,11 +725,14 @@ def cmd_upgrade(repo_dir: Path) -> int:
 
 
 def _diff(old: str, new: str, name: str) -> str:
-    return "\n".join(
+    out: str = "\n".join(
         difflib.unified_diff(
             old.splitlines(), new.splitlines(), name, "synced", lineterm="", n=1
         )
     )
+    if not out and old != new:  # splitlines drops line ends: DB-96
+        return f"{name}: whitespace-only change (line endings or final newline)"
+    return out
 
 
 def cmd_sync(
@@ -722,8 +759,15 @@ def cmd_sync(
     if repo is None:
         return 1
     local: bool = (pm or cfg["pm"]) == "local"
-    if git_policy == "integrator" and not local:
+    head_end: re.Match[str] | None = re.search(rf"^{re.escape(APPENDIX)}", repo, re.M)
+    app_policy: str | None = (  # DB-113 F2: the appendix's own policy counts too
+        get_field(repo[head_end.start():], "Git policy") if head_end else None
+    )
+    if not local and git_policy == "integrator":
         print(_INTEGRATOR_REFUSAL)
+        return 1
+    if not local and git_policy is None and app_policy == GIT_POLICIES["integrator"]:
+        print(_INTEGRATOR_APPENDIX_REFUSAL)
         return 1
     if pm == "local" and ledger.git_tracked(repo_dir, "pm/"):
         print(_REFUSAL)
@@ -732,6 +776,14 @@ def cmd_sync(
     writes: dict[Path, str] = {}
     drops: list[tuple[str, str]] = []
     legacy: bool = is_legacy(repo)
+    if not legacy and not re.search(rf"^{re.escape(APPENDIX)}", repo, re.M):
+        print(  # DB-98 (D-202): no adoption of an unstamped file
+            f"error: {repo_dir / 'AGENTS.md'} has no '{APPENDIX}' heading (and no "
+            "paper-playbook stamp), so rk cannot tell the rules it owns from "
+            f"yours. Add a line '{APPENDIX}' by hand above your own project "
+            "rules, then run sync again. Nothing was written."
+        )
+        return 1
     print(f"template stamp: {stamp(template)}  repo stamp: {stamp(repo)}")
 
     if legacy:
@@ -872,12 +924,44 @@ def cmd_sync(
     return 0
 
 
+NOTES_COMMANDS: tuple[str, ...] = ("note", "inbox")  # dispatched to notes.py
+
+
+def _inbox_notice(notes: ModuleType, argv: list[str]) -> None:
+    """R7: one stderr line while inbox items are pending (or the store is
+    broken); never on stdout, never a changed exit code; nothing without a
+    ledger."""
+    p: argparse.ArgumentParser = argparse.ArgumentParser(
+        add_help=False, allow_abbrev=False
+    )
+    p.add_argument("--repo", type=Path, default=None)
+    try:
+        repo_arg: Path | None = p.parse_known_args(argv)[0].repo
+        repo: Path = (
+            ledger.find_repo(repo_arg, explicit=True) if repo_arg
+            else ledger.find_repo(Path.cwd())
+        )
+    except (ledger.LedgerError, SystemExit):
+        return
+    line: str = notes.notice(repo)
+    if line:
+        sys.stdout.flush()  # a merged pipe shows it after the command's output
+        print(line, file=sys.stderr)
+
+
 def main() -> int:
     _utf8_stdio()
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
         return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] in ledger.COMMANDS:
-        return ledger.main(sys.argv[1:])
+    if len(sys.argv) > 1 and sys.argv[1] in (*ledger.COMMANDS, *NOTES_COMMANDS):
+        notes: ModuleType = _load_sibling("rk_notes", "notes.py")
+        rc: int = (
+            notes.main(sys.argv[1:]) if sys.argv[1] in NOTES_COMMANDS
+            else ledger.main(sys.argv[1:])
+        )
+        if sys.argv[1] != "brief-check":  # its output is the hook's refusal text
+            _inbox_notice(notes, sys.argv[2:])
+        return rc
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -903,7 +987,7 @@ def main() -> int:
     pg: argparse.ArgumentParser = sub.add_parser("global-rules")
     pg.add_argument("--claude-md", type=Path, default=Path("~/.claude/CLAUDE.md"))
     pg.add_argument("--write", action="store_true")
-    for name in sorted(ledger.COMMANDS):  # listed in --help; main() dispatches them
+    for name in sorted({*ledger.COMMANDS, *NOTES_COMMANDS}):  # main() dispatches
         sub.add_parser(name, add_help=False)
     sub.add_parser("ui", add_help=False)  # dispatched in main() to ui.py
     a: argparse.Namespace = p.parse_args()

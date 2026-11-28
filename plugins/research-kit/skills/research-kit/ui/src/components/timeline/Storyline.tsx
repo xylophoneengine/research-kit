@@ -7,6 +7,7 @@ import {
   nextReveal,
   revealTarget,
   shortDay,
+  shownLabel,
   shownStatus,
   sortGroups,
   stageGroups,
@@ -218,7 +219,7 @@ function Block({
               >
                 {g.stage.title}
               </span>
-              <StatusBadge status={shownStatus(g.stage)} />
+              <StatusBadge status={shownStatus(g.stage)} label={shownLabel(g.stage)} />
             </>
           ) : (
             <span className="font-semibold">unstaged / backlog</span>
@@ -360,7 +361,7 @@ function Card({
       <div className={"line-clamp-2 break-words " + statusClass(shownStatus(e))} title={e.title}>
         {e.title}
       </div>
-      <div className="text-[0.8em] text-muted-foreground">{shownStatus(e)}</div>
+      <div className="text-[0.8em] text-muted-foreground">{shownLabel(e)}</div>
     </div>
   );
 }

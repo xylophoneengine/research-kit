@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Read-only local browser for pm/ledger.jsonl (rk.py ui).
+"""Local browser for pm/ledger.jsonl (rk.py ui): reads the ledger, writes only
+the viewer notes and the inbox (DF-3).
 
 Serves GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
-(read-only git for a recorded entry), and the built frontend bundle in ../ui/dist
-on 127.0.0.1. Never writes the ledger or STATUS.md.
+(read-only git for a recorded entry), GET /api/notes (notes and inbox items),
+and the built frontend bundle in ../ui/dist on 127.0.0.1. Writes go through
+notes.py only: POST /api/notes/add, /api/notes/edit, /api/notes/remove,
+/api/inbox/add and /api/inbox/withdraw, each behind WRITE-GUARD (`_guard`):
+own Host and Origin, a same-origin fetch, a small JSON body. Never writes the
+ledger or STATUS.md.
 
 Usage:
   python3 -I rk.py ui [--repo DIR] [--port N] [--no-open]
@@ -54,6 +59,9 @@ STATE_BYTES: int = 1 << 16  # a state file is a few hundred bytes; read at most 
 DEFAULT_PORT: int = 8765  # first port tried when no --port is given
 PORT_TRIES: int = 10  # ports tried from DEFAULT_PORT upward without --port
 DIFF_BLOCK_BYTES: int = 100_000
+# all blocks of one /api/diff answer (DB-108 F5); git's own output is still read
+# whole per commit (ledger._git captures it)
+DIFF_TOTAL_BYTES: int = 2_000_000
 DIFF_OPTIONS: tuple[str, ...] = (
     "--no-color", "--no-textconv", "--no-ext-diff", "--relative", "-M",
 )
@@ -65,13 +73,12 @@ HANGUP_ERRNOS: frozenset[int] = frozenset(
 )
 
 
-def _load_ledger() -> ModuleType:
-    """ledger.py next to this file: python3 -I drops the script dir from sys.path."""
-    name: str = "rk_ledger"
+def _load_ledger(name: str = "rk_ledger", file: str = "ledger.py") -> ModuleType:
+    """`file` next to this file: python3 -I drops the script dir from sys.path."""
     if name in sys.modules:
         return sys.modules[name]
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        name, Path(__file__).with_name("ledger.py")
+        name, Path(__file__).with_name(file)
     )
     assert spec is not None and spec.loader is not None
     mod: ModuleType = importlib.util.module_from_spec(spec)
@@ -81,6 +88,30 @@ def _load_ledger() -> ModuleType:
 
 
 ledger: ModuleType = _load_ledger()
+notes: ModuleType = _load_ledger("rk_notes", "notes.py")
+BODY_MAX: int = 65536  # WRITE-GUARD (e): the largest POST body read
+# WRITE-GUARD (f): each POST route and the exact keys and types of its body
+WRITE_ROUTES: dict[str, dict[str, type]] = {
+    "/api/notes/add": {"text": str, "links": list},
+    "/api/notes/edit": {"id": str, "text": str},  # an edit keeps the links
+    "/api/notes/remove": {"id": str},
+    "/api/inbox/add": {"type": str, "title": str, "text": str, "links": list},
+    "/api/inbox/withdraw": {"id": str},  # D-211
+}
+
+
+def _write(repo: Path, path: str, b: dict[str, Any]) -> None:
+    """The route's write through notes.py; every viewer write is by `user`."""
+    if path == "/api/notes/add":
+        notes.add_note(repo, notes.USER, b["text"], b["links"])
+    elif path == "/api/notes/edit":
+        notes.edit_note(repo, b["id"], b["text"])
+    elif path == "/api/notes/remove":
+        notes.remove_note(repo, b["id"])
+    elif path == "/api/inbox/withdraw":
+        notes.withdraw_item(repo, b["id"])
+    else:
+        notes.add_item(repo, notes.USER, b["type"], b["title"], b["text"], b["links"])
 
 
 def _read(
@@ -135,27 +166,47 @@ def payload(repo: Path) -> dict[str, object]:
     }
 
 
-def _diff_paths(files: list[dict[str, object]]) -> list[str]:
-    """Git pathspecs for the recorded paths, including both sides of a rename."""
+def _usable(path: str) -> bool:
+    """A recorded path git can take: relative, inside the repo, no NUL."""
+    if not path or "\x00" in path or os.path.isabs(path):
+        return False
+    norm: str = os.path.normpath(path)
+    return norm != ".." and not norm.startswith(".." + os.sep)
+
+
+def _diff_paths(
+    files: list[dict[str, object]], skipped: dict[str, None]
+) -> list[str]:
+    """Git pathspecs for the recorded paths, including both sides of a rename; a
+    path git cannot use is added to `skipped` instead (DB-108 F4, F7)."""
     paths: dict[str, None] = {}
     for file in files:
         keys: tuple[str, ...] = ("path", "old") if file["status"] == "R" else ("path",)
         for key in keys:
             path: object = file[key]
-            if isinstance(path, str) and path:
+            if key == "old" and path == "":
+                continue  # a rename without its old name: nothing to add
+            if isinstance(path, str) and _usable(path):
                 paths[f":(literal){path}"] = None
+            else:
+                skipped[repr(path)[1:-1] if path else '""'] = None
     return list(paths)
 
 
 def _diff_blocks(raw: bytes, commit: str) -> list[dict[str, object]]:
+    """One block per file of git's output, each cut at DIFF_BLOCK_BYTES on a
+    character boundary: its UTF-8 form never exceeds the cap (DB-108 cap edge)."""
     blocks: list[dict[str, object]] = []
     starts: list[int] = [
         m.start() for m in re.finditer(rb"^diff --git ", raw, re.MULTILINE)
     ]
     for start, end in zip(starts, starts[1:] + [len(raw)]):
-        patch: str = raw[start:min(end, start + DIFF_BLOCK_BYTES)].decode(
-            "utf-8", errors="replace"
-        )
+        cut: int = min(end, start + DIFF_BLOCK_BYTES)
+        while cut < end and cut > start and raw[cut] & 0xC0 == 0x80:
+            cut -= 1  # raw[cut] continues a character begun before the cut
+        patch: str = raw[start:cut].decode("utf-8", errors="replace")
+        # a byte that is no UTF-8 grew to a 3-byte U+FFFD: cut again, whole chars
+        patch = patch.encode("utf-8")[:DIFF_BLOCK_BYTES].decode("utf-8", "ignore")
         blocks.append({
             "commit": commit,
             "header": patch.partition("\n")[0],
@@ -184,6 +235,26 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
     if note:
         return 200, data
 
+    skipped: dict[str, None] = {}  # recorded paths git cannot use (DB-108 F4, F7)
+    notes: list[str] = []
+    used: int = 0
+
+    def fits(blocks: list[dict[str, object]]) -> bool:
+        """Add `blocks` while the answer stays within DIFF_TOTAL_BYTES; False at
+        the first that does not fit: it and all later changes are left out."""
+        nonlocal used
+        for b in blocks:
+            size: int = len(str(b["patch"]).encode("utf-8"))
+            if used + size > DIFF_TOTAL_BYTES:
+                notes.append(
+                    f"diff cut: more changes than {DIFF_TOTAL_BYTES} bytes; "
+                    f"{len(files)} files shown"
+                )
+                return False
+            used += size
+            files.append(b)
+        return True
+
     if entry.commits:
         data["source"] = "commits"
         for commit in entry.commits:
@@ -193,9 +264,9 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
             selected: list[dict[str, object]] = [
                 f for f in entry.files if f["commit"] == commit
             ] or entry.files
-            paths: list[str] = _diff_paths(selected)
+            paths: list[str] = _diff_paths(selected, skipped)
             if selected and not paths:
-                continue  # an empty recorded path must not select the whole commit
+                continue  # an unusable recorded path must not select the whole commit
             args: list[str] = [
                 "show", "--format=", "--patch", "--diff-merges=first-parent",
                 *DIFF_OPTIONS, commit, "--", *paths,
@@ -203,8 +274,8 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
             result = ledger._git(repo, args)
             if result is None or result.returncode != 0:
                 missing.append(commit)
-            else:
-                files.extend(_diff_blocks(result.stdout, commit))
+            elif not fits(_diff_blocks(result.stdout, commit)):
+                break
     elif entry.branch:
         branch: str = entry.branch
         ref: str = f"refs/heads/{branch}"
@@ -217,13 +288,18 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
             return 200, data
         base: str = str(ledger.read_config(repo).get("base", "main"))
         data["source"] = "branch"
-        paths = _diff_paths(entry.files)
+        paths = _diff_paths(entry.files, skipped)
         if paths or not entry.files:
             result = ledger._git(
                 repo, ["diff", *DIFF_OPTIONS, f"{base}...{ref}", "--", *paths]
             )
-            if result is not None and result.returncode == 0:
-                files.extend(_diff_blocks(result.stdout, ""))
+            if result is None or result.returncode != 0:  # DB-108 F3
+                notes.append(f"git cannot diff {base}...{branch}")
+            else:
+                fits(_diff_blocks(result.stdout, ""))
+    if skipped:
+        notes.insert(0, "skipped recorded paths git cannot use: " + ", ".join(skipped))
+    data["note"] = "; ".join(notes)
     return 200, data
 
 
@@ -271,10 +347,17 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
             if not self._host_ok():
                 return
             path, _, query = self.path.split("#", 1)[0].partition("?")
-            if path in ("/api/ledger", "/api/diff"):
+            site: str = self.headers.get("Sec-Fetch-Site", "none")
+            if path.startswith("/api/") and site not in ("same-origin", "none"):
+                # DB-108 F6: another site's page must not make git run (no-cors)
+                self.send_error(403, "cross-site request")
+                return
+            if path in ("/api/ledger", "/api/diff", "/api/notes"):
                 try:
                     if path == "/api/diff":
                         code, data = _diff_payload(repo, query)
+                    elif path == "/api/notes":
+                        code, data = 200, notes.payload(repo)
                     else:
                         code, data = 200, payload(repo)
                 except ledger.LedgerError as e:
@@ -304,7 +387,66 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
             if self._host_ok():
                 self.send_error(405)
 
-        do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _not_allowed
+        do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _not_allowed
+
+        def _guard(self, keys: dict[str, type]) -> dict[str, Any] | None:
+            """WRITE-GUARD (a)-(f) in order; the first failure answers and gives
+            None. Nothing under pm/ is opened before it passes."""
+            if not self._host_ok():  # (a) 403
+                return None
+            h = self.headers
+            if h.get("Origin") != f"http://{h.get('Host')}":  # (b)
+                self.send_error(403, "bad Origin header")
+                return None
+            if h.get("Sec-Fetch-Site", "same-origin") != "same-origin":  # (c)
+                self.send_error(403, "not a same-origin request")
+                return None
+            ctype: str = h.get("Content-Type", "").split(";")[0].strip().lower()
+            if ctype != "application/json":  # (d)
+                self.send_error(415, "want application/json")
+                return None
+            size: str = h.get("Content-Length", "")
+            if "Transfer-Encoding" in h or not re.fullmatch(r"[0-9]+", size):  # (e)
+                self.send_error(411, "want a Content-Length, no chunked body")
+                return None
+            if int(size) > BODY_MAX:
+                self.send_error(413, f"body over {BODY_MAX} bytes")
+                return None
+            try:  # (f)
+                body: object = json.loads(self.rfile.read(int(size)).decode("utf-8"))
+            except (UnicodeDecodeError, ValueError, RecursionError):  # crit2 m1
+                body = None
+            if not (
+                isinstance(body, dict)
+                and set(body) == set(keys)
+                and all(isinstance(body[k], t) for k, t in keys.items())
+            ):
+                want: str = ", ".join(f"{k} ({t.__name__})" for k, t in keys.items())
+                self._json(400, {"error": f"want a JSON object with exactly {want}"})
+                return None
+            return body
+
+        def do_POST(self) -> None:
+            path: str = self.path
+            if path not in WRITE_ROUTES:
+                self._not_allowed()
+                return
+            body: dict[str, Any] | None = self._guard(WRITE_ROUTES[path])
+            if body is None:
+                return
+            try:
+                _write(repo, path, body)
+                data: dict[str, object] = notes.payload(repo)
+            except notes.StoreError as e:  # R8: a store that does not parse
+                self._json(500, {"error": str(e)})
+                return
+            except ledger.LedgerError as e:  # a refused value
+                self._json(400, {"error": str(e)})
+                return
+            except Exception as e:  # e.g. pm/ not writable
+                self._json(500, {"error": f"{type(e).__name__}: {e}"})
+                return
+            self._json(200, data)
 
     return Handler
 
@@ -621,7 +763,8 @@ def _on_term(signum: int, frame: FrameType | None) -> None:
 def main(argv: list[str]) -> int:
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk.py ui",
-        description="Serve a read-only browser for pm/ledger.jsonl on 127.0.0.1.",
+        description="Serve a browser view of pm/ledger.jsonl on 127.0.0.1; it "
+        "writes only the viewer notes and the inbox, never the ledger.",
     )
     p.add_argument("--repo", type=Path, help="dir holding pm/ledger.jsonl")
     p.add_argument(

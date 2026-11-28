@@ -477,13 +477,18 @@ test("detail: desc, folded agent note, files like a diff stat (T-126, D4)", () =
 test("detail: commits without files show the commits and 'no files recorded' (CX1)", () => {
   const ledger: Ledger = {
     repo: "/r", types: { task: "T" }, events: [],
-    entries: [task("T-9", "", { commits: ["abc1234"] }), task("T-10", "")],
+    entries: [task("T-9", "", { commits: ["abc1234"] }), task("T-10", ""), task("T-11", "", { branch: "cx/x" })],
   };
   const render = (id: string): string => renderToStaticMarkup(<EntryDetail ledger={ledger} id={id} />);
   const html = render("T-9");
   expect(html).toContain("Files");
   expect(html).toContain("abc1234");
   expect(html).toContain("no files recorded");
+  // a branch alone (DB-107 F4): the Files section with the branch and no files
+  const branch = render("T-11");
+  expect(branch).toContain("Files");
+  expect(branch).toContain("cx/x");
+  expect(branch).toContain("no files recorded");
   // none of files, commits, branch: no Files section
   const bare = render("T-10");
   expect(bare).not.toContain("Files");
@@ -509,6 +514,7 @@ test("detail: Diff tab only for an entry with files, commits or a branch (CX3)",
   expect(tabs("T-12")).toContain("Diff");
   expect(tabs("T-13")).toContain("Diff");
   expect(tabs("T-14")).not.toContain("Diff");
+  expect(tabs("T-14")).toEqual([]); // no tab list at all, not a lone Details tab (DB-108 F2)
 });
 
 // ---- Header ---------------------------------------------------------------------
@@ -533,4 +539,8 @@ test("header: exact button only in id mode, pressed state and label", () => {
   const t2 = exactTag(whole) ?? "";
   expect(attr(t2, "aria-label")).toBe("exact match only: ids and labels match whole");
   expect(attr(t2, "aria-pressed")).toBe("true");
+  // the search box placeholder follows id mode (DB-107 F1)
+  expect(app("#/list")).toContain('placeholder="search id, title, desc, note..."');
+  expect(prefix).toContain('placeholder="id or label prefixes"');
+  expect(whole).toContain('placeholder="whole ids and labels"');
 });

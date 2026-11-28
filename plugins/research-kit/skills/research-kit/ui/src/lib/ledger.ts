@@ -12,6 +12,7 @@ export type Entry = {
   extra: Record<string, string | boolean>; lines: number[];
   shown?: string; // the kit's status to display (an open entry of a planned stage: planned); see shownStatus
   claim?: string; // full session id, empty when unclaimed
+  unclaimed?: string; // an open stage rk stage-unclaim freed: the old holder's session id (0.2.10)
 };
 export type Ev = {
   line: number; ts: string; who: string; ev: "add" | "set" | "claim";
@@ -25,12 +26,16 @@ export type Ledger = {
   // missing from an older kit
   plan?: { queue: string[]; forecast: Record<string, string> };
 };
-export type Tab = "list" | "board" | "stages" | "timeline";
+export type Tab = "list" | "board" | "stages" | "timeline" | "notes" | "inbox";
 export type Route = {
   tab: Tab; status: string[] | null; type: string[];
   stage: string[]; owner: string[]; q: string; idOnly: boolean; exact: boolean;
   sort: SortKey; desc: boolean; e: string | null;
   file: string; // "" = no file filter; else only the entries that touched this path (touches)
+  // T-193: the notes tab's filters (author; a linked entry or stage) and the inbox tab's
+  // (status, null = the default `pending`; type); own keys, so the ledger filters stay apart
+  author: string[]; link: string[]; istatus: string[] | null; itype: string[];
+  group: boolean; // the notes tab: rows are the linked entries (`group=item`), not the notes
 };
 // the table's columns (same names), then the two timestamps that have no column
 export const SORT_KEYS = [
@@ -189,12 +194,12 @@ export function choiceFromFolded(folded: string[]): Record<string, boolean> {
 // every other tab (DB-90)
 export const paneBelow = (tab: Tab): boolean => tab === "board";
 
-const TABS: readonly string[] = ["list", "board", "stages", "timeline"];
+const TABS: readonly string[] = ["list", "board", "stages", "timeline", "notes", "inbox"];
 const ID_ONLY = /^[A-Z]{1,3}-[1-9][0-9]*$/;
 const ID_TOKEN = /\b[A-Z]{1,3}-[1-9][0-9]*\b/g;
 
-async function fetchJson<T>(path: string): Promise<T> {
-  const res = await fetch(path, { cache: "no-store" });
+async function fetchJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(path, { cache: "no-store", ...init });
   const text = await res.text();
   if (!res.ok) {
     let msg = text;
@@ -223,6 +228,226 @@ export type DiffResponse = {
 
 export function fetchDiff(id: string): Promise<DiffResponse> {
   return fetchJson<DiffResponse>("/api/diff?id=" + encodeURIComponent(id));
+}
+
+// ---- viewer notes and inbox (DF-3): GET /api/notes, the four POST routes ----------
+// one line of a note's or item's store, as the kit folds it
+export type StoreEv = { ts: string; who: string; ev: string; f: Record<string, unknown> };
+// a live note; author "user" = written in the viewer, any other name = an agent (rk note add)
+export type Note = {
+  id: string; text: string; links: string[]; author: string;
+  created: string; updated: string; history: StoreEv[];
+};
+export type InboxItem = {
+  id: string; type: string; title: string; text: string; links: string[];
+  status: "pending" | "migrated" | "dismissed"; entry: string; // entry: the id it became
+  created: string; updated: string; history: StoreEv[];
+};
+export type NotesData = { notes: Note[]; inbox: InboxItem[] };
+export const USER = "user";
+export const ITEM_TYPES = ["debt", "task", "deferred", "fetch"] as const;
+export type NotesRoute =
+  | "/api/notes/add" | "/api/notes/edit" | "/api/notes/remove" | "/api/inbox/add" | "/api/inbox/withdraw";
+
+// D-210: the ids entry `id` supersedes, directly or down a chain, nearest first (the
+// kit's `superseded_by` on each old entry); their notes show on `id` too
+export function supersededBy(entries: Entry[], id: string): string[] {
+  const out: string[] = [];
+  for (let i = -1; i < out.length; i++) {
+    const cur = i < 0 ? id : out[i];
+    for (const e of entries) {
+      if (e.extra.superseded_by === cur && e.id !== id && !out.includes(e.id)) out.push(e.id);
+    }
+  }
+  return out;
+}
+
+export function fetchNotes(): Promise<NotesData> {
+  return fetchJson<NotesData>("/api/notes");
+}
+
+// a write; the server answers with the GET /api/notes body after it. The browser adds
+// Origin and Sec-Fetch-Site, which the server's write guard checks.
+export function postNotes(path: NotesRoute, body: Record<string, unknown>): Promise<NotesData> {
+  return fetchJson<NotesData>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+// newest first (created), the higher id first on a tie
+export function newestFirst(notes: Note[]): Note[] {
+  const k = (n: Note): number => Number(n.id.slice(2));
+  return [...notes].sort((a, b) => b.created.localeCompare(a.created) || k(b) - k(a));
+}
+
+// the ids typed into a links field: split on spaces and commas
+export function parseLinks(s: string): string[] {
+  return s.split(/[\s,]+/).filter(Boolean);
+}
+
+// why an item was dismissed: its dismiss line's note
+export function dismissReason(it: InboxItem): string {
+  const f = it.history.find((h) => h.ev === "dismiss")?.f;
+  return typeof f?.note === "string" ? f.note : "";
+}
+
+const pad = (n: number): string => String(n).padStart(2, "0");
+
+// local time "YYYY-MM-DD HH:MM"; a date-only or unparsable value stays as is (the detail panes)
+export function fmtTs(ts: string): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(ts)) return ts;
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// ---- the notes and inbox tabs (T-193): rows and filters as on the list tab ----------
+export const ITEM_STATUSES: InboxItem["status"][] = ["pending", "migrated", "dismissed"];
+export const DEFAULT_ITEM_STATUS = ["pending"]; // the inbox tab's status filter when none is set
+export const firstLine = (s: string): string => s.split("\n", 1)[0];
+
+// the search box on a note or item: id mode as `matches` (id prefixes, exact: whole ids), else text
+function hit(id: string, texts: string[], r: Route): boolean {
+  const n = r.q.trim().toLowerCase();
+  if (!n) return true;
+  if (r.idOnly) {
+    const lid = id.toLowerCase();
+    return n.split(/[\s,]+/).filter(Boolean).some((t) => (r.exact ? lid === t : lid.startsWith(t)));
+  }
+  return [id, ...texts].some((s) => s.toLowerCase().includes(n));
+}
+
+// what a note's link filter can match: each linked id and the stage of each linked entry;
+// NONE = a note without links
+function linkKeys(n: Note, entries: Map<string, Entry>): string[] {
+  const known = n.links.filter((x) => entries.has(x)); // an id not in the ledger opens nothing
+  if (known.length === 0) return [NONE];
+  const stages = known.map((x) => entries.get(x)?.stage ?? "").filter(Boolean);
+  return [...new Set([...known, ...stages])];
+}
+
+// the notes tab grouped by item (T-193, the user): each ledger entry the notes link, with
+// its note count, in the list tab's default order; `none` = the notes with no such link.
+// The count is what the entry's Notes section shows (blind10 7): a note on an entry also
+// counts under each entry that supersedes it, up the chain (D-210 `from <id>`)
+export function noteGroups(
+  notes: Note[],
+  entries: Map<string, Entry>,
+  types: Record<string, string>,
+): { rows: { id: string; e: Entry; n: number }[]; none: number } {
+  const count = new Map<string, number>();
+  let none = 0;
+  for (const n of notes) {
+    const known = n.links.filter((x) => entries.has(x));
+    if (known.length === 0) none++;
+    const under = new Set<string>(); // once per entry, also with several links on one chain
+    for (const x of known) {
+      for (let cur: unknown = x; typeof cur === "string" && entries.has(cur) && !under.has(cur); ) {
+        under.add(cur);
+        cur = entries.get(cur)?.extra.superseded_by;
+      }
+    }
+    for (const x of under) count.set(x, (count.get(x) ?? 0) + 1); // under each linked entry
+  }
+  const es = sortDefault([...count.keys()].map((x) => entries.get(x) as Entry), types);
+  return { rows: es.map((e) => ({ id: e.id, e, n: count.get(e.id) ?? 0 })), none };
+}
+
+// the notes tab's rows: author, link (an entry or a stage) and search, newest first
+export function noteRows(notes: Note[], entries: Map<string, Entry>, r: Route): Note[] {
+  const by = narrowed(r.author);
+  const ln = narrowed(r.link);
+  return newestFirst(notes).filter(
+    (n) =>
+      (by.length === 0 || by.includes(n.author)) &&
+      (ln.length === 0 || linkKeys(n, entries).some((k) => ln.includes(k))) &&
+      hit(n.id, [n.author, n.text], r),
+  );
+}
+
+// the notes tab's filter options: authors, and the linked ids plus their stages (sorted)
+export function noteFacets(notes: Note[], entries: Map<string, Entry>): { author: string[]; link: string[] } {
+  const nat = (a: string, b: string): number => a.localeCompare(b, undefined, { numeric: true });
+  const link = new Set(notes.flatMap((n) => linkKeys(n, entries)));
+  const none = link.delete(NONE);
+  return {
+    author: [...new Set(notes.map((n) => n.author))].sort(nat),
+    link: [...[...link].sort(nat), ...(none ? [NONE] : [])],
+  };
+}
+
+// crit3 m8: the selection a tab switch keeps: a ledger id on every tab, a note id on the
+// notes tab, an item id on the inbox tab; anything else would read "no such ..." there
+export function keptSelection(tab: Tab, e: string | null, notes: NotesData | null, ids: Set<string>): string | null {
+  if (!e || ids.has(e)) return e;
+  if (tab === "notes" && notes?.notes.some((n) => n.id === e)) return e;
+  if (tab === "inbox" && notes?.inbox.some((x) => x.id === e)) return e;
+  return null;
+}
+
+// Enter in the search box: the exact note or item id on its tab, else (crit3 m9, as on
+// the list tab) the exact ledger id or label
+export function enterHit(tab: Tab, q: string, notes: NotesData | null, entries: Entry[]): string | undefined {
+  const n = q.trim().toLowerCase();
+  const own: { id: string }[] = tab === "notes" ? notes?.notes ?? [] : tab === "inbox" ? notes?.inbox ?? [] : [];
+  return (own.find((x) => x.id.toLowerCase() === n) ?? exactHit(entries, q))?.id;
+}
+
+// crit3 m10: the row the pane moves to when row `id` goes away (a removed note): the next
+// one, else the one before, else none
+export function neighbour(rows: { id: string }[], id: string): string | null {
+  const i = rows.findIndex((r) => r.id === id);
+  return i < 0 ? null : rows[i + 1]?.id ?? rows[i - 1]?.id ?? null;
+}
+
+// blind10 5: the pane scrolls to the Notes section only for the entry a group row asked
+// for (`pending`), not for a link followed inside the pane
+export const notesTarget = (pending: string | null, e: string | null): boolean => pending !== null && pending === e;
+
+// the `group by item` toggle; turning it on drops the `(no link)` filter that the `no item`
+// row set, so grouping shows every item again (blind10 4)
+export function groupToggle(r: Route): Partial<Route> {
+  return r.group ? { group: false } : { group: true, link: r.link.filter((x) => x !== NONE) };
+}
+
+// the inbox tab's status filter: the route's, else pending (none while searching, as on the list tab)
+export const itemStatus = (r: Route): string[] =>
+  r.istatus ?? (r.q.trim() ? [] : DEFAULT_ITEM_STATUS);
+
+// the inbox tab's rows: status, type and search; pending, migrated, dismissed, then newest first
+export function itemRows(inbox: InboxItem[], r: Route): InboxItem[] {
+  const st = narrowed(itemStatus(r));
+  const ty = narrowed(r.itype);
+  const rank = (it: InboxItem): number => ITEM_STATUSES.indexOf(it.status);
+  return inbox
+    .filter(
+      (it) =>
+        (st.length === 0 || st.includes(it.status)) &&
+        (ty.length === 0 || ty.includes(it.type)) &&
+        hit(it.id, [it.title, it.text], r),
+    )
+    .sort((a, b) => rank(a) - rank(b) || b.updated.localeCompare(a.updated) || Number(b.id.slice(2)) - Number(a.id.slice(2)));
+}
+
+// the Diff tab fetches when it opens with nothing loaded yet or after a failed fetch
+// (a retry, DB-108 F8); a loaded diff stays until diffKey changes
+export function loadDiff(tab: string, status: "loading" | "error" | "ready" | undefined): boolean {
+  return tab === "diff" && (status === undefined || status === "error");
+}
+
+// the stored diff state while it belongs to the current diffKey; after a change it is
+// gone and the Diff tab loads afresh, while the detail pane (a Notes draft, the open
+// tab) stays mounted (blind8 v2 1)
+export function diffNow<T>(stored: { key: string; state: T } | undefined, key: string): T | undefined {
+  return stored?.key === key ? stored.state : undefined;
+}
+
+// what the entry's diff is made of: a ledger reload that changes it (a new commit, a
+// branch, files) gives a fresh Diff tab (DB-108 F8)
+export function diffKey(e: Entry): string {
+  return JSON.stringify([e.commits ?? [], e.branch ?? "", (e.files ?? []).map((f) => [f.path, f.old, f.commit])]);
 }
 
 export function diffLineClass(line: string): "add" | "del" | "hunk" | "meta" | "context" {
@@ -258,6 +483,7 @@ export function parseRoute(hash: string): Route {
   const multi = (k: string): string[] =>
     (raw(k) ?? "").split(",").filter((s) => s !== "").map(dec);
   const status = raw("status");
+  const istatus = raw("istatus");
   const eq = raw("e");
   return {
     tab: TABS.includes(path) ? (path as Tab) : "list",
@@ -272,6 +498,11 @@ export function parseRoute(hash: string): Route {
     desc: raw("dir") === "desc",
     e: eq ? dec(eq) : ID_ONLY.test(path) ? path : null,
     file: dec(raw("file") ?? ""),
+    author: multi("author"),
+    link: multi("link"),
+    istatus: !istatus ? null : istatus === "all" ? [] : multi("istatus"),
+    itype: multi("itype"),
+    group: raw("group") === "item",
   };
 }
 
@@ -288,6 +519,11 @@ export function formatRoute(r: Route): string {
   if (r.sort !== "default") p.push(`sort=${r.sort}`);
   if (r.desc) p.push("dir=desc");
   if (r.file) p.push(`file=${encodeURIComponent(r.file)}`);
+  if (r.author.length) p.push(`author=${enc(r.author)}`);
+  if (r.link.length) p.push(`link=${enc(r.link)}`);
+  if (r.istatus !== null) p.push(`istatus=${r.istatus.length ? enc(r.istatus) : "all"}`);
+  if (r.itype.length) p.push(`itype=${enc(r.itype)}`);
+  if (r.group) p.push("group=item");
   if (r.e) p.push(`e=${encodeURIComponent(r.e)}`);
   return `#/${r.tab}${p.length ? "?" + p.join("&") : ""}`;
 }
@@ -415,12 +651,43 @@ export const searchPlaceholder = (idOnly: boolean, exact: boolean): string =>
 
 // the detail pane's `stored:` line: "" unless the stored and the shown status differ;
 // the stage is named only when its status is the shown one (it explains the difference)
+// a claimed stage gets none: its `claimed` row says why it shows running (DB-112 F3)
 export function storedLine(e: Entry, stage: Entry | undefined): string {
   const shown = shownStatus(e);
-  if (shown === e.status) return "";
+  if (shown === e.status || e.claim) return "";
   return stage && stage.status === shown
     ? `stored: ${e.status} (stage ${stage.id} is ${shown})`
     : `stored: ${e.status}`;
+}
+
+// a claim line in words (DB-112 F4): `claimed by <sid8>`; an empty session is rk
+// stage-unclaim (D-217): `unclaimed by <sid8>` of the last session that claimed the stage before it
+export function claimText(events: Ev[], v: Ev): string {
+  const session = typeof v.f.session === "string" ? v.f.session : "";
+  if (session) return `claimed by ${session.slice(0, 8)}`;
+  const held = events
+    .filter((x) => x.id === v.id && x.ev === "claim" && x.line < v.line && x.f.session)
+    .pop()?.f.session;
+  return typeof held === "string" ? `unclaimed by ${held.slice(0, 8)}` : "unclaimed";
+}
+
+// the entry's reason was set by rk stage-unclaim: the last event that sets a reason is
+// followed by a claim with an empty session (as the kit's `_paused_reason`); the detail
+// pane shows such a reason only while the stage is `unclaimed` (crit3 m7)
+export function pausedReason(e: Entry, events: Ev[]): boolean {
+  const mine = events.filter((v) => v.id === e.id);
+  const k = mine.findLastIndex((v) => "reason" in v.f);
+  const next = k >= 0 ? mine[k + 1] : undefined;
+  return next?.ev === "claim" && next.f.session === "" && Object.keys(next.f).length === 1;
+}
+
+// the unclaimed stage's claim row (D-214, D-189): the old holder, the unclaim line's ts and the reason;
+// undefined unless the kit says the stage is unclaimed (`unclaimed`, cleared by a claim or a status change)
+export function unclaimInfo(e: Entry, events: Ev[]): { by: string; ts: string; reason: string } | undefined {
+  if (!e.unclaimed || e.claim) return undefined;
+  const ts = events.filter((v) => v.id === e.id && v.ev === "claim" && v.f.session === "").pop()?.ts ?? "";
+  const reason = typeof e.extra.reason === "string" ? e.extra.reason : "";
+  return { by: e.unclaimed.slice(0, 8), ts, reason };
 }
 
 // idOnly: the query is a list of ids / labels (split on spaces and commas);

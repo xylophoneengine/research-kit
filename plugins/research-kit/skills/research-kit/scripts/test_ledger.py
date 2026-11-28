@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import errno
 import importlib.util
 import io
@@ -57,12 +58,19 @@ def lrun_raw(repo: Path, *argv: str) -> tuple[int, str]:
 
 
 def lrun(repo: Path, *argv: str) -> tuple[int, str]:
-    """lrun_raw; an ending command (close, drop, shelve, staged, land) gets
-    `--desc d` unless it has one, so tests of other rules need not repeat it."""
-    ended_add: bool = (  # add --status done|dropped ends the entry at once
-        argv[:1] == ("add",) and "--imported" not in argv
-        and any(x in argv for x in ("done", "dropped")) and "--status" in argv
+    """lrun_raw; an ending command (close, drop, shelve, staged, land), add and
+    supersede (not an import add) get `--desc d` unless they have one, so tests of
+    other rules need not repeat it."""
+    ended_add: bool = (  # DB-106: add and supersede need --desc, imports do not
+        argv[:1] in (("add",), ("supersede",)) and "--imported" not in argv
     )
+    if argv[:1] == ("add",) and "--imported" in argv:  # D-209: an import row needs
+        if "--owner" not in argv:  # an owner and, done or dropped, a note
+            argv = (*argv, "--owner", "lead")
+        end: str = argv[argv.index("--status") + 1] if "--status" in argv else (
+            "done" if argv[1:2] == ("decision",) else "")
+        if end in ("done", "dropped") and "--note" not in argv:
+            argv = (*argv, "--note", "n")
     if argv and (argv[0] in ENDING_CMDS or ended_add) and "--desc" not in argv:
         ids: list[str] = list(itertools.takewhile(lambda x: x[0] != "-", argv[1:]))
         if argv[0] == "staged" and len(ids) > 1:  # one --desc cannot go to several
@@ -76,6 +84,27 @@ def lrun(repo: Path, *argv: str) -> tuple[int, str]:
         else:
             argv = (*argv, "--desc", "d")
     return lrun_raw(repo, *argv)
+
+
+def add_bare(
+    repo: Path, typ: str, title: str, stage: str = "S-1", note: str = "n",
+    status: str = "open",
+) -> str:
+    """An open entry without a desc (an old ledger's), written as the add event
+    itself: `rk add` needs --desc since DB-106. Returns the new id."""
+    made: list[str] = []
+
+    def build(state: dict[str, Entry]) -> list[dict[str, object]]:
+        eid: str = L.next_id(state, L.BUILTIN_TYPES[typ])
+        made.append(eid)
+        f: dict[str, object] = {
+            "type": typ, "title": title, "status": status, "owner": "lead",
+            "stage": stage, "note": note, "links": [], "refs": [],
+        }
+        return [L.make_event("lead", "add", eid, f)]
+
+    L.append(repo, build)
+    return made[0]
 
 
 def jl(repo: Path) -> list[dict[str, Any]]:
@@ -166,7 +195,7 @@ def test_concurrent_appends() -> None:
         procs: list[subprocess.Popen[bytes]] = [
             subprocess.Popen(
                 [sys.executable, "-I", str(RK_PY), "add", "task", f"p{i}",
-                 "--note", "n", "--repo", str(repo)],
+                 "--note", "n", "--desc", "d", "--repo", str(repo)],
                 stdout=subprocess.DEVNULL,
             )
             for i in range(20)
@@ -302,7 +331,7 @@ def test_windows_lock_concurrent_appends() -> None:
         procs: list[subprocess.Popen[bytes]] = [
             subprocess.Popen(
                 [sys.executable, "-I", str(sim), str(RK_PY), "add", "task", f"p{i}",
-                 "--note", "n", "--repo", str(repo)],
+                 "--note", "n", "--desc", "d", "--repo", str(repo)],
                 stdout=subprocess.DEVNULL,
             )
             for i in range(20)
@@ -357,7 +386,9 @@ def test_windows_replace_retries() -> None:
                 assert lrun(repo, "render")[0] == 0  # released: catches up
                 assert "T-2" in status.read_text(encoding="utf-8")
             refusals[0] = 1
-            assert raises("add", "task", "c", "--note", "n")  # POSIX unchanged
+            assert raises(
+                "add", "task", "c", "--note", "n", "--desc", "d"
+            )  # POSIX unchanged
         finally:
             setattr(os, "replace", real)
         assert [e["f"]["title"] for e in jl(repo)] == ["a", "b", "c"]
@@ -436,14 +467,15 @@ def test_no_git_call() -> None:
             return log.read_text().split()
 
         for argv in (
-            ("add", "stage", "software-x", "--open"),
-            ("add", "task", "x", "--note", "n"),
+            ("add", "stage", "software-x", "--open", "--desc", "d"),
+            ("add", "task", "x", "--note", "n", "--desc", "d"),
             ("start", "T-1", "--branch", "t/x"),  # records a name, reads no git
             ("set", "T-1", "--owner", "sr1", "--desc", "d"),
             ("list", "--all"),
             ("show", "T-1"),
             ("doctor", "--start"),
-            ("add", "decision", "ok", "--owner", "user", "--link", "S-1"),
+            ("add", "decision", "ok", "--owner", "user", "--link", "S-1",
+             "--desc", "d"),
         ):
             assert tool(*argv) == [], argv
         # close looks for an unmerged branch (DB-89 B2): no branch in the fake git
@@ -451,13 +483,13 @@ def test_no_git_call() -> None:
             "ls-files", "rev-parse"
         ]
         (repo / "w.py").write_text("x")
-        assert tool("add", "task", "y", "--note", "n") == []
+        assert tool("add", "task", "y", "--note", "n", "--desc", "d") == []
         assert tool("close", "T-2", "--note", "ok", "--desc", "d",
                     "--ref", "w.py") == [
             "ls-files", "rev-parse",  # the unmerged-branch look
             "status",  # DB-78: the uncommitted-ref check; the fake git prints
         ]  # nothing, so no names and no warning
-        assert tool("add", "task", "z", "--note", "n") == []
+        assert tool("add", "task", "z", "--note", "n", "--desc", "d") == []
         # DB-89: staged reads the branch (the fake git has none: no files)
         assert tool("staged", "T-3", "--note", "b", "--desc", "d") == [
             "ls-files", "rev-parse"
@@ -518,7 +550,8 @@ def test_worktree_uses_main_ledger() -> None:
         (w / ".git").write_text(f"gitdir: {lone}/.git/worktrees/w\n")
         assert L.find_repo(w) == w
         r: subprocess.CompletedProcess[str] = subprocess.run(
-            [sys.executable, "-I", str(RK_PY), "add", "task", "from wt", "--note", "n"],
+            [sys.executable, "-I", str(RK_PY), "add", "task", "from wt", "--note", "n",
+             "--desc", "d"],
             cwd=wt / "pm", capture_output=True, text=True,
         )
         assert r.returncode == 0 and r.stdout == "logged T-1: from wt (no stage)\n", r
@@ -1245,11 +1278,24 @@ def test_running_age_counts_from_start() -> None:
         assert "(sr1, 0m) Slow" in sec["## Running"], sec["## Running"]
 
 
-def write_rows(root: Path, rows: list[dict[str, object] | str]) -> Path:
+def write_rows(
+    root: Path, rows: list[dict[str, object] | str], strict: bool = False
+) -> Path:
+    """A JSONL file of import rows. DB-93: an import row needs an owner and, done
+    or dropped, a note; unless `strict`, a dict row without them gets `lead` and
+    `n`, so tests of other rules need not repeat them."""
+
+    def fill(r: dict[str, object] | str) -> dict[str, object] | str:
+        if strict or isinstance(r, str):
+            return r
+        status: object = r.get("status", "done" if r.get("type") == "decision" else "")
+        ended: bool = status in ("done", "dropped")  # D-209: decision: done default
+        return {"owner": "lead", **({"note": "n"} if ended else {}), **r}
+
     path: Path = root / "rows.jsonl"
-    path.write_text(
-        "".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in rows)
-    )
+    path.write_text("".join(
+        (r if isinstance(r, str) else json.dumps(r)) + "\n" for r in map(fill, rows)
+    ))
     return path
 
 
@@ -1258,14 +1304,16 @@ def no_ts(repo: Path) -> list[dict[str, Any]]:
 
 
 IMPORT_ROWS: list[dict[str, object] | str] = [
-    {"type": "stage", "title": "Old stage", "source": "P.md:1", "status": "done"},
+    {"type": "stage", "title": "Old stage", "source": "P.md:1", "status": "done",
+     "owner": "lead", "note": "n"},
     "",
     {"type": "task", "title": "t1", "source": "P.md:2", "stage": "S-1",
      "status": "done", "legacy_id": "07-1", "date": "2025-03-04", "note": "n",
      "link": ["S-1"], "ref": ["a.md"], "owner": "ann"},
     {"type": "task", "title": "t2", "source": "P.md:3", "stage": "Old stage",
-     "status": "dropped"},
-    {"type": "decision", "title": "d1", "source": "P.md:4", "owner": "user"},
+     "status": "dropped", "owner": "lead", "note": "n"},
+    {"type": "decision", "title": "d1", "source": "P.md:4", "owner": "user",
+     "note": "n"},
 ]
 
 
@@ -1288,13 +1336,15 @@ def test_import_happy_and_equals_add() -> None:
         assert (repo / L.STATUS_REL).is_file()
         other: Path = new_repo(root / "o")
         for argv in (
-            ("stage", "Old stage", "--status", "done", "--source", "P.md:1"),
+            ("stage", "Old stage", "--status", "done", "--source", "P.md:1",
+             "--owner", "lead", "--note", "n"),
             ("task", "t1", "--stage", "S-1", "--status", "done", "--legacy-id",
              "07-1", "--date", "2025-03-04", "--note", "n", "--link", "S-1",
              "--ref", "a.md", "--owner", "ann", "--source", "P.md:2"),
             ("task", "t2", "--stage", "Old stage", "--status", "dropped",
-             "--source", "P.md:3"),
-            ("decision", "d1", "--owner", "user", "--source", "P.md:4"),
+             "--source", "P.md:3", "--owner", "lead", "--note", "n"),
+            ("decision", "d1", "--owner", "user", "--source", "P.md:4",
+             "--note", "n"),
         ):
             assert lrun(other, "add", *argv, "--imported")[0] == 0
         assert no_ts(repo) == no_ts(other)
@@ -1322,6 +1372,192 @@ def test_import_failure_writes_nothing() -> None:
         assert "at most 160" in lines[0] and "not a JSON line" in lines[1], out
         assert "unknown key 'bogus'" in lines[2] and "T-9" in lines[3], out
         assert snapshot(root) == before
+
+
+# DB-93 (R16): no silent `lead`, no ending without a reason; every row named
+def test_import_refuses_missing_owner_and_ending_without_note() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: Path = write_rows(root, [
+            {"type": "task", "title": "ok", "source": "A:1", "owner": "ann"},
+            {"type": "task", "title": "no owner", "source": "A:2"},
+            {"type": "task", "title": "no reason", "source": "A:3", "owner": "ann",
+             "status": "done"},
+            {"type": "task", "title": "blank reason", "source": "A:4",
+             "owner": "ann", "status": "dropped", "note": "  "},
+            {"type": "task", "title": "neither", "source": "A:5",
+             "status": "done"},
+            {"type": "task", "title": "open, no note", "source": "A:6",
+             "owner": "ann", "status": "open"},
+            # D-209: a decision is done by default; the effective status counts
+            {"type": "decision", "title": "dec", "source": "A:7", "owner": "user"},
+            {"type": "decision", "title": "dec2", "source": "A:8", "owner": "user",
+             "status": "done"},
+            {"type": "decision", "title": "dec3", "source": "A:9", "owner": "user",
+             "note": "why"},
+            {"type": "decision", "title": "dec4", "source": "A:10"},
+        ], strict=True)
+        before: dict[str, bytes | None] = snapshot(root)
+        for extra in ((), ("--dry-run",)):
+            code, out = lrun(repo, "import", str(rows), *extra)
+            out = out.replace(f"{root}/", "")
+            assert code == 1 and out == (
+                "rows.jsonl:2: owner is required (who did or decided it; there is "
+                "no default)\n"
+                "rows.jsonl:3: a done row needs a note: why it ended\n"
+                "rows.jsonl:4: a dropped row needs a note: why it ended\n"
+                "rows.jsonl:5: owner is required (who did or decided it; there is "
+                "no default); a done row needs a note: why it ended\n"
+                "rows.jsonl:7: a done row needs a note: why it ended\n"
+                "rows.jsonl:8: a done row needs a note: why it ended\n"
+                "rows.jsonl:10: owner is required (who did or decided it; there is "
+                "no default); a done row needs a note: why it ended\n"
+            ), out
+            assert snapshot(root) == before  # nothing written
+        fixed: Path = write_rows(root, [
+            {"type": "task", "title": "a", "source": "A:2", "owner": "ann",
+             "status": "done", "note": "shipped"},
+        ], strict=True)
+        assert lrun(repo, "import", str(fixed))[0] == 0
+        assert L.load(repo)["T-1"].owner == "ann"
+
+
+# D-209, blind6 F1: `rk add --imported` passes the same owner and note checks
+def test_add_imported_needs_owner_and_ending_note() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        base: tuple[str, ...] = ("add", "task", "old", "--imported", "--source", "a:1")
+        owner: str = "owner is required (who did or decided it; there is no default)"
+        ended: str = "a done row needs a note: why it ended"
+        for argv, want in (
+            (base, owner),
+            ((*base, "--owner", "ann", "--status", "done"), ended),
+            ((*base, "--status", "done"), f"{owner}; {ended}"),
+            ((*base, "--owner", "ann", "--status", "dropped", "--note", " "),
+             "a dropped row needs a note: why it ended"),
+            (("add", "decision", "d", "--imported", "--source", "a:2",
+              "--owner", "user"), ended),  # implicit done counts
+        ):
+            out: str = raw_refused(repo, *argv)
+            assert out == f"error: {want}\n", (argv, out)
+        for k, argv in enumerate((
+            (*base, "--owner", "ann"),  # open: no note needed
+            (*base, "--owner", "ann", "--status", "done", "--note", "shipped"),
+            ("add", "decision", "d", "--imported", "--source", "a:2",
+             "--owner", "user", "--note", "why"),
+        )):
+            code, out = lrun_raw(repo, *argv, "--legacy-id", f"L{k}")
+            assert code == 0, (argv, out)
+
+
+# crit1 minor 1: call-level refusals do not hide unknown ids or other refusals
+def test_multi_id_call_refusals_listed_with_the_rest() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = work_repo(Path(d))  # S-1, T-1 running, DB-1 open
+        assert lrun(repo, "add", "debt", "d2")[0] == 0  # DB-2
+        assert lrun(repo, "set", "DB-1", "--desc", "one")[0] == 0
+        assert lrun(repo, "close", "DB-1", "--note", "n")[0] == 0
+        desc: str = (
+            "error: --desc describes one entry: give one ID, or `rk set ID --desc` "
+            "for each\n"
+        )
+        out: str = raw_refused(
+            repo, "close", "DB-1", "DB-2", "X-9", "--note", "n", "--desc", "y"
+        )
+        assert out == (
+            "error: no such entry X-9\n" + desc
+            + "error: cannot close DB-1: it is done\n"
+        ), out
+        # a shared --link that does not exist
+        out = raw_refused(
+            repo, "close", "DB-1", "DB-2", "X-9", "--note", "n", "--link", "L-9"
+        )
+        assert out == (
+            "error: no such entry X-9\nerror: --link L-9: no such entry L-9\n"
+            "error: cannot close DB-1: it is done\n"
+        ), out
+        # one resolved id and one unknown: the one-id options still count both
+        out = raw_refused(
+            repo, "close", "DB-2", "X-9", "--note", "n", "--desc", "y"
+        )
+        assert out == "error: no such entry X-9\n" + desc, out
+        # set: the same
+        out = raw_refused(repo, "set", "DB-1", "DB-2", "X-9", "--title", "t")
+        assert out == (
+            "error: no such entry X-9\nerror: --title sets one entry: give one ID\n"
+        ), out
+        out = raw_refused(repo, "set", "DB-2", "X-9", "--stage", "S-9")
+        assert out == (
+            "error: no such entry X-9\nerror: no stage 'S-9'\n"
+        ), out
+
+
+# DB-97: --dry-run lists every would-be entry, then the counts as before
+def test_import_dry_run_lists_entries() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: Path = write_rows(root, IMPORT_ROWS)
+        code, out = lrun(repo, "import", str(rows), "--dry-run")
+        assert code == 0, out
+        lines: list[str] = out.splitlines()
+        assert lines[:4] == [
+            "S-1 done Old stage", "T-1 done t1", "T-2 dropped t2", "D-1 done d1",
+        ], out
+        assert lines[4:] == [  # the summary as before
+            "stage: 1 (done 1) S-1..S-1", "task: 2 (done 1, dropped 1) T-1..T-2",
+            "decision: 1 (done 1) D-1..D-1",
+            "total 4 would be imported (dry run, nothing written)",
+        ], out
+        code, out = lrun(repo, "import", str(rows))  # a real run: counts only
+        assert code == 0 and out.splitlines() == lines[4:-1] + [
+            "total 4 imported"
+        ], out
+
+
+# DB-94: doctor says once that imported sources point at missing files
+def test_doctor_imported_missing_sources_one_soft_line() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        (repo / "there.md").write_text("x\n")
+        rows: Path = write_rows(root, [
+            *({"type": "task", "title": f"g{k}", "source": f"gone{k}.md:{k + 1}",
+               "ref": ["gone0.md"]} for k in range(3)),
+            {"type": "task", "title": "kept", "source": "there.md:7"},
+            {"type": "task", "title": "bare", "source": "gone9.md"},
+            {"type": "task", "title": "outside", "source": "/nowhere/x.md:1"},
+        ])
+        assert lrun(repo, "import", str(rows))[0] == 0
+        assert lrun(repo, "add", "task", "own", "--note", "n")[0] == 0
+        code, out = doctor(repo)
+        assert code == 0, out  # never HARD
+        assert len(group(out, L.G_SOURCES)) == 1, out
+        assert group(out, L.G_SOURCES) == [
+            "4 sources of 6 imported entries point at missing files, e.g. "
+            "T-1 gone0.md"
+        ], out
+        assert f"SOFT {L.G_SOURCES}" in out and f"HARD {L.G_SOURCES}" not in out
+        # reref leaves `source` alone (it is where the row came from)
+        before: list[str | bool] = [
+            L.load(repo)[f"T-{k}"].extra["source"] for k in range(1, 6)
+        ]
+        assert lrun(repo, "reref", "gone0.md", "there.md")[0] == 0
+        assert L.load(repo)["T-1"].refs == ["there.md"]  # the ref moved
+        after: list[str | bool] = [
+            L.load(repo)[f"T-{k}"].extra["source"] for k in range(1, 6)
+        ]
+        assert after == before, (before, after)  # the source did not
+    with tempfile.TemporaryDirectory() as d:  # all sources there: no line
+        root = Path(d)
+        repo = new_repo(root)
+        (repo / "there.md").write_text("x\n")
+        rows = write_rows(root, [
+            {"type": "task", "title": "kept", "source": "there.md:7"},
+        ])
+        assert lrun(repo, "import", str(rows))[0] == 0
+        assert group(doctor(repo)[1], L.G_SOURCES) == []
 
 
 def test_import_dry_run() -> None:
@@ -2148,7 +2384,7 @@ def staged_repo(root: Path) -> Path:
     """Stage S-1 with task T-1 and a user sign-off D-1."""
     repo: Path = new_repo(root)
     lrun(repo, "add", "stage", "paper-x", "--open")
-    lrun(repo, "add", "task", "t", "--note", "n")
+    add_bare(repo, "task", "t")  # DB-106: add needs --desc; T-1 has none
     lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
     return repo
 
@@ -2632,7 +2868,7 @@ def test_desc_with_several_ids_is_refused() -> None:  # crit1 m5
 def test_no_branch_or_no_git_no_files_no_error() -> None:  # D2
     with tempfile.TemporaryDirectory() as d:
         repo: Path = traced_repo(Path(d))
-        lrun(repo, "add", "task", "u", "--note", "n")
+        add_bare(repo, "task", "u")
         code, out, err = raw_err(repo, "staged", "T-2", "--note", "b", "--desc", "x")
         e: Entry = L.load(repo)["T-2"]
         assert code == 0 and err == "" and e.files == [] and e.branch == "", (e, err)
@@ -2693,8 +2929,8 @@ def test_parse_diff_shapes() -> None:  # D2: no git needed
 def test_desc_ending_commands_need_one() -> None:  # D1
     with tempfile.TemporaryDirectory() as d:
         repo: Path = staged_repo(Path(d))
-        lrun(repo, "add", "task", "b", "--note", "n")
-        lrun(repo, "add", "debt", "c")
+        add_bare(repo, "task", "b")
+        add_bare(repo, "debt", "c", note="")
         why: str = "needs --desc: full sentences for a human reader"
         for argv in (("close", "T-1"), ("staged", "T-1")):
             out = raw_refused(repo, *argv, "--note", "x")
@@ -2706,10 +2942,10 @@ def test_desc_ending_commands_need_one() -> None:  # D1
                 f"error: {argv[0]} {argv[1]} needs --desc: one or two sentences for a "
                 f"human reader, why it is {word}; --note stays the agent trace\n"
             ), out
-        # added already ended: an ending too (imports and decisions exempt)
+        # added already ended: needs --desc like every add (DB-106; imports exempt)
         for st in ("done", "dropped"):
             out = raw_refused(repo, "add", "task", "z", "--note", "n", "--status", st)
-            assert out.startswith(f"error: --status {st} ends the entry at once"), out
+            assert out.startswith("error: an entry needs --desc"), out
         code, out = lrun_raw(repo, "add", "task", "z", "--note", "n", "--status",
                              "done", "--desc", "Did it myself.")
         assert code == 0 and L.load(repo)["T-3"].desc == "Did it myself.", out
@@ -2723,7 +2959,7 @@ def test_desc_ending_commands_need_one() -> None:  # D1
         assert code == 0
         assert L.load(repo)["DB-1"].desc == "New."
         # a decision is dropped with a desc too; reopen needs none
-        lrun(repo, "add", "decision", "q", "--owner", "user")
+        add_bare(repo, "decision", "q", status="done")
         out = raw_refused(repo, "drop", "D-2", "--note", "x")
         assert "needs --desc" in out, out
         assert lrun_raw(repo, "reopen", "T-1", "--note", "again")[0] == 0
@@ -2739,7 +2975,7 @@ def test_desc_ending_commands_need_one() -> None:  # D1
 def test_land_desc_fills_only_missing() -> None:  # D1
     with tempfile.TemporaryDirectory() as d:
         repo: Path = staged_repo(Path(d))
-        lrun(repo, "add", "task", "b", "--note", "n")
+        add_bare(repo, "task", "b")
         assert lrun_raw(repo, "staged", "T-1", "--note", "s", "--desc", "One.")[0] == 0
         assert lrun_raw(repo, "staged", "T-2", "--note", "s", "--desc", "Two.")[0] == 0
         code, out, err = raw_err(repo, "land", "--note", "m", "--desc", "Land text.")
@@ -2824,7 +3060,7 @@ def test_claim_fold_rules() -> None:  # R2
         (task + claim("T-1", {"session": SA}), "claim on T-1: not a stage"),
         (claim("S-9", {"session": SA}), "claim on S-9: not a stage"),
         (stage + claim("S-1", {}), 'a claim needs f {"session": <session id>}'),
-        (stage + claim("S-1", {"session": ""}), "a claim needs f"),
+        (stage + claim("S-1", {"session": 7}), "a claim needs f"),
         (stage + claim("S-1", {"session": SA, "x": "y"}), "a claim needs f"),
         (ev_line("S-1", "p", typ="stage", status="planned") + claim(
             "S-1", {}), "a claim needs f"),  # bad f: refused on any stage
@@ -2858,6 +3094,52 @@ def test_claim_fold_rules() -> None:  # R2
     st = fold(stage + done + "\n" + claim("S-1", {"session": SB}))
     assert (st["S-1"].status, st["S-1"].claim) == ("done", ""), st["S-1"]
     assert L.shown_status(st, st["S-1"]) == "done"
+
+
+def test_unclaim_fold_and_upgrade_hint() -> None:  # D-217
+    """An empty-session claim ends the stage's claim and keeps the holder in
+    `unclaimed` until the next claim or status change; on a stage that is not
+    open it is ignored like any claim. An unknown ev and a bad claim line end
+    with the upgrade hint."""
+    stage: str = ev_line("S-1", "01-paper-x", typ="stage")
+
+    def claim(eid: str, sess: object) -> str:
+        return json.dumps(L.make_event("lead", "claim", eid, {"session": sess})) + "\n"
+
+    def fold(text: str) -> dict[str, Entry]:
+        return L.fold(L._parse(text.encode()))
+
+    st: dict[str, Entry] = fold(stage + claim("S-1", SA) + claim("S-1", ""))
+    assert (st["S-1"].claim, st["S-1"].unclaimed, st["S-1"].status) == (
+        "", SA, "open"
+    ), st["S-1"]
+    assert L.shown_status(st, st["S-1"]) == "open" and st["S-1"].lines == [1, 2, 3]
+    # crit3 m1: a second empty claim (a union merge) keeps the holder
+    st = fold(stage + claim("S-1", SA) + claim("S-1", "") + claim("S-1", ""))
+    assert (st["S-1"].claim, st["S-1"].unclaimed) == ("", SA), st["S-1"]
+    st = fold(stage + claim("S-1", SA) + claim("S-1", "") + claim("S-1", SB))
+    assert (st["S-1"].claim, st["S-1"].unclaimed) == (SB, "")  # retaken
+    done: str = json.dumps(L.make_event("lead", "set", "S-1", {"status": "done"}))
+    st = fold(stage + claim("S-1", SA) + claim("S-1", "") + done + "\n")
+    assert (st["S-1"].claim, st["S-1"].unclaimed) == ("", "")
+    st = fold(stage + done + "\n" + claim("S-1", ""))  # ignored: not open
+    assert (st["S-1"].status, st["S-1"].lines) == ("done", [1, 2])
+    events: list[tuple[int, dict[str, object]]] = L._parse(
+        (stage + done + "\n" + claim("S-1", "")).encode()
+    )
+    assert L._ignored_claims(events) == [(3, "S-1")]
+    unknown: str = json.dumps(L.make_event("lead", "pause", "S-1", {}))
+    for text, want in (
+        (stage + unknown + "\n", "unknown ev 'pause'"),
+        (stage + claim("S-1", 7), 'a claim needs f {"session": <session id>} only'),
+    ):
+        try:
+            fold(text)
+            raise AssertionError(f"folded: {text}")
+        except L.LedgerError as err:
+            assert want in str(err) and str(err).endswith(
+                "; a newer research-kit may have written it: update the plugin"
+            ), err
 
 
 def test_claim_commands_and_display() -> None:  # R1, R3, R4
@@ -2959,6 +3241,125 @@ def test_claim_commands_and_display() -> None:  # R1, R3, R4
         ], lines
         with env(CLAUDE_CODE_SESSION_ID=None):
             assert not any(x.startswith("stage:") for x in start_lines(repo))
+
+
+def test_stage_unclaim() -> None:  # B5, D-214..D-216
+    """Another session frees a claimed stage: set of reason and note, then an
+    empty-session claim; a running task warns; a stage not claimed writes
+    nothing; one not open is refused; any session retakes it."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0  # S-1
+            assert lrun(repo, "add", "task", "t", "--note", "n")[0] == 0  # T-1
+            assert lrun(repo, "add", "task", "u", "--note", "n")[0] == 0  # T-2
+            assert lrun(repo, "start", "T-1")[0] == 0
+        n: int = len(jl(repo))
+        with env(CLAUDE_CODE_SESSION_ID=SB):  # take-over unclaim (D-215)
+            code, out, err = raw_err(
+                repo, "stage-unclaim", "01", "--note", "pause: wait for data"
+            )
+        assert code == 0 and out == (
+            "unclaimed S-1 from session aaaaaaaa: pause: wait for data\n"
+        ), out
+        assert err == (
+            "warning: T-1 running (owner lead): rk staged, shelve or close T-1\n"
+        ), err
+        evs: list[dict[str, Any]] = jl(repo)[n:]
+        assert [(e["ev"], e["id"], e["f"], e["sid"]) for e in evs] == [
+            ("set", "S-1", {"note": "pause: wait for data",
+                            "reason": "pause: wait for data"}, SB),
+            ("claim", "S-1", {"session": ""}, SB),
+        ], evs
+        st: Entry = L.load(repo)["S-1"]
+        assert (st.claim, st.unclaimed, st.status) == ("", SA, "open"), st
+        assert "\nS-1   open " in lrun(repo, "list")[1]
+        out = lrun(repo, "show", "S-1")[1]
+        assert "\nreason: pause: wait for data\n" in out, out
+        assert "\nshown:" not in out, out
+        assert f" lead claim session= (unclaimed from session {SA})\n" in out, out
+        assert lrun(repo, "token", "--stages")[1] == "S-1 01 -\n"
+        with env(CLAUDE_CODE_SESSION_ID=SB):
+            assert start_lines(repo)[1:3] == [
+                "stage: none claimed by this session",
+                "S-1 unclaimed by aaaaaaaa: pause: wait for data; take it: rk "
+                "stage-claim S-1",
+            ]
+        n = len(jl(repo))
+        assert lrun(repo, "stage-unclaim", "S-1", "--note", "x") == (
+            0, "S-1 is not claimed\n"
+        )
+        assert len(jl(repo)) == n
+        assert raw_refused(repo, "stage-unclaim", "S-1") == (
+            "error: stage-unclaim needs --note\n"
+        )
+        assert lrun(repo, "add", "stage", "paper-z")[0] == 0  # S-2 planned
+        assert raw_refused(repo, "stage-unclaim", "S-2", "--note", "x") == (
+            "error: S-2 is planned: only an open stage is unclaimed\n"
+        )
+        with env(CLAUDE_CODE_SESSION_ID=SB):  # retaken by any session
+            assert lrun(repo, "stage-claim", "S-1") == (
+                0, "claimed S-1 for session bbbbbbbb\n"
+            )
+            assert not any("unclaimed by" in x for x in start_lines(repo))
+        st = L.load(repo)["S-1"]
+        assert (st.claim, st.unclaimed) == (SB, "")
+        # blind9 3: the pause reason is shown only while the stage is unclaimed
+        out = lrun(repo, "show", "S-1")[1]
+        assert "\nreason:" not in out and "pause: wait for data" in out, out  # note
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            lrun(repo, "stage-unclaim", "S-1", "--note", "again")
+        assert "\nreason: again\n" in lrun(repo, "show", "S-1")[1]
+
+
+def test_show_keeps_a_reason_not_from_unclaim() -> None:  # blind9 3
+    """A claimed stage's reason from a reopen is no pause reason: show keeps it."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0
+            assert lrun(repo, "stage-unclaim", "S-1", "--note", "pause")[0] == 0
+            assert lrun(repo, "stage-claim", "S-1")[0] == 0
+        sign_off_close(repo, "S-1")
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            assert lrun(repo, "reopen", "S-1", "--note", "more work")[0] == 0
+        st: Entry = L.load(repo)["S-1"]
+        assert st.claim == SA and st.extra["reason"] == "more work", st
+        assert "\nreason: more work\n" in lrun(repo, "show", "S-1")[1]
+
+
+def test_desc_placeholder_refused() -> None:  # blind9 2
+    """A --desc that is only an example's `<...>` placeholder is refused on
+    every command that takes --desc; an import is exempt."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        want: str = (
+            "error: --desc '<for a human>' is a placeholder from an example: "
+            "replace it with full sentences for a human reader\n"
+        )
+        ph: tuple[str, str] = ("--desc", " <for a human> ")
+        assert lrun(repo, "add", "task", "t", "--note", "n")[0] == 0  # T-1
+        for argv in (
+            ("add", "decision", "x", "--owner", "user", *ph),
+            ("supersede", "T-1", "u", "--owner", "user", *ph),
+            ("set", "T-1", *ph),
+            ("close", "T-1", "--note", "ok", *ph),
+            ("drop", "T-1", "--note", "no", *ph),
+            ("shelve", "T-1", "--note", "later", *ph),
+            ("staged", "T-1", "--note", "s", *ph),
+        ):
+            assert raw_refused(repo, *argv) == want, argv
+        assert raw_refused(repo, "set", "T-1", "--desc", "<text>").startswith(
+            "error: --desc '<text>' is a placeholder"
+        )
+        # a desc that only holds a placeholder among words is a desc
+        assert lrun_raw(repo, "set", "T-1", "--desc", "Keeps <x> as is.")[0] == 0
+        code, out = lrun_raw(
+            repo, "add", "decision", "old", "--imported", "--source", "a:1",
+            "--status", "done", "--owner", "user", "--note", "n",
+            "--desc", "<for a human>",
+        )
+        assert code == 0, out  # imports exempt
 
 
 def test_reopen_of_several_stages_claims_the_last() -> None:  # R2 (lead: one line)
@@ -3192,6 +3593,7 @@ def test_doctor_reopened_imported_stage() -> None:  # blind14 F1, crit8-r12 m1
         lrun(repo, "add", "stage", "01-paper-old", "--imported", "--source",
              "old.md:1", "--status", "done")  # line 1
         (repo / "pm/stages/01-paper-old").mkdir(parents=True)
+        (repo / "old.md").write_text("x\n")  # its source is there (DB-94)
         lrun(repo, "add", "stage", "software-x", "--open")  # line 2
         lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-2")
         lrun(repo, "stage-close", "S-2", "--sign-off", "D-1")  # line 4
@@ -3538,7 +3940,7 @@ def test_add_stage_refuses_nn_title() -> None:
             assert code == 1 and out == (
                 f"error: stage title '{title}' has an NN: use <kind>-<topic>; "
                 "the NN comes at stage-open; to open it now: rk add stage "
-                "<kind>-<topic> --open\n"
+                "<kind>-<topic> --open --desc T\n"
             ), out
             assert snapshot(root) == before, title  # nothing written, no folder
         assert not (repo / "pm/stages").exists()
@@ -5270,9 +5672,12 @@ def test_ref_from_worktree_only() -> None:
         try:
             os.chdir(wt)
             for argv in (
-                ["add", "task", "a", "--note", "n", "--ref", "only.md"],
-                ["add", "task", "b", "--note", "n", "--ref", str(wt / "only.md")],
-                ["add", "task", "c", "--note", "n", "--ref", str(wt / "both.md")],
+                ["add", "task", "a", "--note", "n", "--desc", "d",
+                 "--ref", "only.md"],
+                ["add", "task", "b", "--note", "n", "--desc", "d",
+                 "--ref", str(wt / "only.md")],
+                ["add", "task", "c", "--note", "n", "--desc", "d",
+                 "--ref", str(wt / "both.md")],
             ):
                 buf: io.StringIO = io.StringIO()
                 with contextlib.redirect_stdout(buf):
@@ -5733,8 +6138,8 @@ def test_shelve_stage_close() -> None:  # R4, R7, D1
         code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
         assert code == 1 and (
             "T-1 open, T-2 open: close, drop, shelve, re-stage (set T-1 --stage "
-            "S-<x>) or defer them (add deferred ... --link T-1, then drop T-1 "
-            '--note "deferred as DF-<k>")'
+            "S-<x>) or defer them (add deferred ... --desc T --link T-1, then drop "
+            'T-1 --note "deferred as DF-<k>")'
         ) in out, out
         long: str = "x" * 70 + "\nsecond line"
         lrun(repo, "shelve", "T-1", "--note", long)
@@ -5748,7 +6153,8 @@ def test_shelve_stage_close() -> None:  # R4, R7, D1
         code, out = lrun(repo, "reopen", "T-1", "--note", "again")
         assert code == 1 and out == (
             "error: S-1 is closed (done); an open task cannot go into it: "
-            "re-stage it first: set T-1 --stage S-<x>\n"
+            "re-stage it first: set T-1 --stage S-<x>, or reopen its stage with "
+            "it: rk reopen S-1 T-1\n"
         ), out
         lrun(repo, "add", "stage", "paper-y", "--open")  # S-2
         code, out = lrun(repo, "set", "T-1", "--stage", "S-2")  # any stage is fine
@@ -6314,9 +6720,9 @@ def work_repo(root: Path) -> Path:
     """Open stage S-1 (01-paper-x), T-1 running, DB-1 open, both in S-1."""
     repo: Path = new_repo(root)
     assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0
-    assert lrun(repo, "add", "task", "run", "--note", "n")[0] == 0
+    add_bare(repo, "task", "run")  # DB-106: bare, as an old ledger's
     assert lrun(repo, "start", "T-1")[0] == 0
-    assert lrun(repo, "add", "debt", "fix it")[0] == 0
+    add_bare(repo, "debt", "fix it", note="")
     return repo
 
 
@@ -6440,7 +6846,7 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = work_repo(Path(d))  # S-1, T-1 running, DB-1 open
         for t in ("d2", "d3", "d4", "d5"):  # DB-2 .. DB-5
-            assert lrun(repo, "add", "debt", t)[0] == 0
+            add_bare(repo, "debt", t, note="")
         # close: every entry needs its own desc; the refusal names each one
         out: str = raw_refused(repo, "close", "T-1", "DB-1", "--note", "n")
         assert out == (
@@ -6454,7 +6860,10 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
         out = raw_refused(
             repo, "close", "T-1", "DB-1", "--note", "n", "--commit", "abc1234"
         )
-        assert out == "error: --commit names the work of one entry: give one ID\n"
+        assert out == (  # the entries' own refusals (no desc yet) are listed too
+            "error: --commit names the work of one entry: give one ID\n"
+            f"error: close T-1 {NEED_CLOSE_DESC}\nerror: close DB-1 {NEED_CLOSE_DESC}\n"
+        ), out
         for i in ("T-1", "DB-1"):
             assert lrun(repo, "set", i, "--desc", "own " + i)[0] == 0
         # one bad id refuses the whole call: one error line per bad id
@@ -6531,6 +6940,189 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
         assert code == 0 and out == (
             "reopened S-1: x\nreopened S-3: x\nreopened S-2: x\n"
         ), out
+
+
+def json_out(repo: Path, *argv: str) -> dict[str, Any]:
+    """stdout of a `--json` call: one line, one JSON object, ASCII only."""
+    code, out = lrun_raw(repo, *argv, "--json")
+    assert code == 0, out
+    assert out.endswith("\n") and out.count("\n") == 1 and out.isascii(), out
+    obj: dict[str, Any] = json.loads(out)
+    assert isinstance(obj, dict) and list(obj) == ["entries"], out
+    return obj
+
+
+# DB-91 / R13 / JSON-OUT: `show` and `list` with --json
+def test_show_list_json() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = work_repo(Path(d))  # S-1, T-1 running, DB-1 open
+        title: str = "déjà \"vu\""
+        assert lrun(repo, "add", "debt", title, "--desc", "x\ny")[0] == 0
+        assert lrun(repo, "add", "stage", "paper-y")[0] == 0  # S-2 planned
+        assert lrun(
+            repo, "add", "task", "in planned", "--stage", "S-2", "--note", "n"
+        )[0] == 0
+        assert lrun(repo, "close", "DB-1", "--note", "n", "--desc", "done")[0] == 0
+        for i in range(32):  # more than the default list limit
+            assert lrun(repo, "add", "debt", f"bulk {i}", "--desc", "b")[0] == 0
+        state: dict[str, Entry] = L.load(repo)
+        keys: set[str] = {f.name for f in dataclasses.fields(L.Entry)} | {"shown"}
+        # show: argument order, every field, no history, shown = the shown status
+        obj: dict[str, Any] = json_out(repo, "show", "DB-2", "T-1", "T-2")
+        assert [e["id"] for e in obj["entries"]] == ["DB-2", "T-1", "T-2"]
+        assert all(set(e) == keys for e in obj["entries"]), obj
+        assert obj["entries"][0]["title"] == title
+        assert obj["entries"][0]["desc"] == "x\ny"
+        assert [e["shown"] for e in obj["entries"]] == ["open", "running", "planned"]
+        assert obj["entries"][0] == {
+            **dataclasses.asdict(state["DB-2"]), "shown": "open"
+        }
+        # an unknown id: no JSON, `error:` on stdout, exit 1 (as without --json)
+        code, out = lrun_raw(repo, "show", "T-1", "X-9", "--json")
+        assert code == 1 and out == "error: no such entry X-9\n", out
+        # list: the same ids as the text list without a limit, for every option set
+        for opts in ((), ("--all",), ("--status", "done"), ("--stage", "S-1"),
+                     ("--type", "debt"), ("--owner", "lead"),
+                     ("--status", "planned"), ("--type", "debt", "--all")):
+            code, text = lrun_raw(repo, "list", *opts, "--limit", "0")
+            want: list[str] = [
+                ln.split()[0] for ln in text.splitlines()[1:]
+                if ln.split() and ln.split()[0] in state
+            ]
+            got: list[dict[str, Any]] = json_out(repo, "list", *opts)["entries"]
+            assert [e["id"] for e in got] == want, (opts, want, got)
+            assert all(set(e) == keys for e in got)
+        assert len(json_out(repo, "list")["entries"]) > L.LIST_LIMIT
+        # an explicit --limit cuts, as for the text list
+        got = json_out(repo, "list", "--limit", "3")["entries"]
+        assert len(got) == 3, got
+        # no entry: an empty list, still valid JSON
+        with tempfile.TemporaryDirectory() as d2:
+            assert json_out(new_repo(Path(d2)), "list")["entries"] == []
+
+
+# DB-104: an unknown id does not hide the refusals of the known ones
+def test_multi_id_unknown_and_refused_together() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = work_repo(Path(d))  # S-1, T-1 running, DB-1 open
+        assert lrun(repo, "add", "debt", "d2", "--desc", "two")[0] == 0  # DB-2
+        assert lrun(repo, "close", "DB-2", "--note", "n")[0] == 0
+        out: str = raw_refused(repo, "close", "DB-2", "X-9", "--note", "n")
+        assert out == (
+            "error: no such entry X-9\nerror: cannot close DB-2: it is done\n"
+        ), out
+        out = raw_refused(repo, "close", "X-9", "DB-2", "--note", "n")  # any order
+        assert "cannot close DB-2: it is done" in out and "X-9" in out, out
+        assert lrun(repo, "set", "DB-1", "--desc", "one")[0] == 0
+        out = raw_refused(repo, "drop", "T-99", "DB-2", "DB-1", "--note", "n")
+        assert out == (
+            "error: no such entry T-99\nerror: cannot drop DB-2: it is done\n"
+        ), out
+        # set: the same, for a refusal of one entry (a dropped stage takes no entry)
+        assert lrun(repo, "add", "stage", "paper-y")[0] == 0  # S-2, planned
+        assert lrun(repo, "set", "S-2", "--status", "dropped", "--note", "x")[0] == 0
+        out = raw_refused(repo, "set", "DB-1", "X-9", "--stage", "S-2")
+        assert out == (
+            "error: no such entry X-9\n"
+            "error: DB-1: S-2 is dropped and takes no entry: pick an open stage\n"
+        ), out
+        # one unknown id alone: as before, no prefix
+        assert raw_refused(repo, "close", "X-9", "--note", "n") == (
+            "error: no such entry X-9\n"
+        )
+
+
+# DB-102: staged and land list every bad id, as close and set do
+def test_staged_land_list_every_bad_id() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = work_repo(Path(d))  # S-1, T-1 running, DB-1 open
+        assert lrun(repo, "add", "debt", "d2", "--desc", "two")[0] == 0  # DB-2
+        assert lrun(repo, "close", "DB-2", "--note", "n")[0] == 0
+        assert lrun(
+            repo, "add", "decision", "dd", "--owner", "user", "--desc", "d"
+        )[0] == 0
+        for i in ("T-1", "DB-1"):
+            assert lrun(repo, "set", i, "--desc", "own " + i)[0] == 0
+        out: str = raw_refused(
+            repo, "staged", "T-1", "X-9", "DB-2", "D-1", "T-99", "--note", "n"
+        )
+        assert out == (
+            "error: no such entry X-9\nerror: no such entry T-99\n"
+            "error: cannot stage DB-2: it is done\n"
+            "error: D-1 is a decision: decisions are in force when logged\n"
+        ), out
+        out = raw_refused(repo, "land", "T-1", "DB-1", "X-9", "--note", "n")
+        assert out == (
+            "error: no such entry X-9\n"
+            "error: cannot land T-1: it is running, not staged\n"
+            "error: cannot land DB-1: it is open, not staged\n"
+        ), out
+        # one bad id alone: one line as before; good ids still go in one write
+        assert raw_refused(repo, "staged", "X-9", "--note", "n") == (
+            "error: no such entry X-9\n"
+        )
+        code, out = lrun_raw(repo, "staged", "T-1", "DB-1", "--note", "n")
+        assert code == 0 and out == (
+            "staged T-1: n (stage S-1)\nstaged DB-1: n (stage S-1)\n"
+        ), out
+
+
+# DB-103 m5: the "<ID>: " prefix is decided by the whole id, not a substring
+def test_all_or_none_prefix_whole_id() -> None:
+    def one(x: str) -> str:
+        raise L.LedgerError("cannot do T-10: no")  # names only T-10
+
+    try:
+        L._all_or_none(["T-1", "T-10"], one)
+    except L.LedgerError as err:
+        assert str(err) == "T-1: cannot do T-10: no\nerror: cannot do T-10: no", err
+    else:
+        raise AssertionError("no refusal")
+
+
+# DB-103 m3: a multi-id close warns about each unmerged branch, a refused call not
+def test_multi_id_close_branch_warnings() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = traced_repo(Path(d))  # T-1 (open), branch t/T-1: 2 commits
+        for t in ("u", "v"):  # T-2, T-3
+            assert lrun(repo, "add", "task", t, "--note", "n")[0] == 0
+        for i in ("T-2", "T-3"):
+            git(repo, "branch", f"t/{i}", "t/T-1")
+            assert lrun(repo, "set", i, "--desc", "own " + i)[0] == 0
+        # refused (X-9): nothing written, no warning
+        code, out, err = raw_err(repo, "close", "T-2", "T-3", "X-9", "--note", "n")
+        assert code == 1 and err == "", (out, err)
+        code, out, err = raw_err(repo, "close", "T-2", "T-3", "--note", "n")
+        assert code == 0, (out, err)
+        assert out == "closed T-2: n (stage S-1)\nclosed T-3: n (stage S-1)\n", out
+        warns: list[str] = [x for x in err.splitlines() if x.startswith("warning: ")]
+        assert [w.split()[2] for w in warns] == ["t/T-2", "t/T-3"], err
+
+
+# DB-103 m4: a task and its closed stage, reopened in one call
+def test_reopen_stage_and_its_task_together() -> None:
+    for order in (("S-1", "T-1"), ("T-1", "S-1")):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = new_repo(Path(d))
+            assert lrun(
+                repo, "add", "stage", "01-software-old", "--imported",
+                "--status", "done", "--source", "old.md:1", "--owner", "lead",
+                "--note", "n",
+            )[0] == 0  # S-1
+            (repo / "pm/stages/01-software-old").mkdir(parents=True)
+            assert lrun(
+                repo, "add", "task", "old", "--imported", "--status", "done",
+                "--stage", "S-1", "--source", "old.md:2", "--owner", "lead",
+                "--note", "n",
+            )[0] == 0  # T-1
+            # the task alone is refused, with its hints (blind6 F3: both ways)
+            out: str = raw_refused(repo, "reopen", "T-1", "--note", "again")
+            assert "re-stage it first: set T-1 --stage S-<x>" in out, out
+            assert "or reopen its stage with it: rk reopen S-1 T-1" in out, out
+            code, out = lrun_raw(repo, "reopen", *order, "--note", "again")
+            assert code == 0, out
+            st: Any = L.load(repo)
+            assert (st["S-1"].status, st["T-1"].status) == ("open", "open"), out
 
 
 # DB-92 (S-6 W1): set takes several ids; shared options only
@@ -8071,20 +8663,147 @@ def test_forecast_matches_stage_open() -> None:
             sign_off_close(repo, head)
 
 
+# ---- T-178: DB-111 F3, F6, F7 and DB-113 F1 (claimed stage display, ignored claim)
+
+
+def claimed_repo(root: Path) -> Path:
+    """S-1 claimed by session SA (shown running), T-1 in it; S-2 planned."""
+    repo: Path = new_repo(root)
+    with env(CLAUDE_CODE_SESSION_ID=SA):
+        assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0
+    assert lrun(repo, "add", "task", "t", "--note", "n", "--link", "S-1")[0] == 0
+    assert lrun(repo, "add", "stage", "paper-y")[0] == 0
+    return repo
+
+
+def test_list_status_open_lists_claimed_stage() -> None:  # DB-111 F3, R13
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = claimed_repo(Path(d))
+        code, out = lrun(repo, "list", "--status", "open")
+        assert code == 0 and "S-1 " in out and "T-1 " in out, out
+        assert "S-2 " not in out, out  # planned: not open
+        ids: list[str] = [e["id"] for e in json.loads(
+            lrun(repo, "list", "--status", "open", "--json")[1])["entries"]]
+        assert "S-1" in ids and "T-1" in ids and "S-2" not in ids, ids
+        out = lrun(repo, "list", "--status", "running")[1]  # shown status: as before
+        assert "S-1 " in out and "T-1 " not in out, out
+
+
+def test_list_status_column_fits_claim() -> None:  # DB-111 F6
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = claimed_repo(Path(d))
+        lrun(repo, "set", "T-1", "--owner", "zed")
+        lines: list[str] = lrun(repo, "list")[1].splitlines()
+        rows: list[str] = [ln for ln in lines if ln.startswith(("S-1", "T-1"))]
+        assert len(rows) == 2 and "running aaaaaaaa" in rows[0], rows
+        owners: list[int] = [ln.index(o, 6) for ln, o in zip(rows, ("lead", "zed"))]
+        assert owners[0] == owners[1], rows  # the owner column does not shift
+
+
+def test_linked_and_search_lines_show_claim() -> None:  # DB-111 F7
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = claimed_repo(Path(d))
+        shown: str = lrun(repo, "show", "T-1")[1]
+        assert "  S-1 running aaaaaaaa: 01-paper-x" in shown, shown
+        found: str = lrun(repo, "search", "paper-x")[1]
+        assert "S-1 running aaaaaaaa: 01-paper-x" in found, found
+
+
+def test_ignored_claim_does_not_move_entry_and_doctor_names_it() -> None:  # DB-113 F1
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "old-x", "--imported", "--source", "a:1",
+             "--status", "done")
+        before: Entry = L.load(repo)["S-1"]
+        late: dict[str, object] = L.make_event("lead", "claim", "S-1", {"session": SA})
+        late["ts"] = "2031-01-01T00:00:00+00:00"
+        with (repo / L.LEDGER_REL).open("a") as fh:
+            fh.write(json.dumps(late) + "\n")
+        after: Entry = L.load(repo)["S-1"]
+        assert after.claim == "" and after.status == "done", after
+        assert (after.updated, after.lines) == (before.updated, before.lines), after
+        code, out = lrun(repo, "doctor")
+        assert code == 0, out  # soft
+        assert "SOFT" in out and "claim line" in out and "S-1 line 2" in out, out
+        assert "S-1 line 2" in lrun(repo, "doctor", "--stage", "S-1")[1]
+
+
+# ---- DB-106 (R14, D-162): add and supersede need --desc, imports exempt -----
+
+
+def test_add_requires_desc_every_type() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for typ in L.BUILTIN_TYPES:
+            argv: list[str] = ["add", typ, f"{typ} title", "--owner", "ann",
+                               "--note", "n"]
+            before: bytes = (repo / L.LEDGER_REL).read_bytes()
+            code, out, err = raw_err(repo, *argv)
+            assert code == 1 and "--desc" in out, (typ, code, out, err)
+            assert (repo / L.LEDGER_REL).read_bytes() == before, typ
+            for bad in ("", "  "):  # empty or blank is missing
+                code, out, err = raw_err(repo, *argv, "--desc", bad)
+                assert code == 1 and "--desc" in out, (typ, bad, code, out)
+            assert (repo / L.LEDGER_REL).read_bytes() == before, typ
+        code, out, err = raw_err(
+            repo, "add", "task", "t", "--note", "n", "--desc", "Why and what."
+        )
+        assert code == 0 and L.load(repo)["T-1"].desc == "Why and what.", (out, err)
+
+
+def test_add_imported_needs_no_desc() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        code, out, err = raw_err(
+            repo, "add", "task", "old", "--imported", "--source", "P.md:1",
+            "--owner", "ann",  # D-209: an import row names its owner
+        )
+        assert code == 0 and not L.load(repo)["T-1"].desc, (out, err)
+        rows: Path = write_rows(root, [
+            {"type": "task", "title": "t2", "source": "P.md:2", "status": "done"},
+        ])
+        code, out, err = raw_err(repo, "import", str(rows))
+        assert code == 0 and not L.load(repo)["T-2"].desc, (out, err)
+        # an ending still demands a desc of an entry that has none (old ledgers)
+        code, out, err = raw_err(repo, "close", "T-1", "--note", "ok")
+        assert code == 1 and "--desc" in out, (code, out, err)
+
+
+def test_supersede_requires_desc() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        assert lrun(repo, "add", "decision", "old", "--owner", "user")[0] == 0
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        argv: list[str] = ["supersede", "D-1", "new", "--owner", "user"]
+        for extra in ([], ["--desc", ""], ["--desc", "  "]):
+            code, out, err = raw_err(repo, *argv, *extra)
+            assert code == 1 and "--desc" in out, (extra, code, out)
+            assert (repo / L.LEDGER_REL).read_bytes() == before, extra
+        code, out, err = raw_err(repo, *argv, "--desc", "Replaces the old one.")
+        assert code == 0, (out, err)
+        e: Entry = L.load(repo)["D-2"]
+        assert e.desc == "Replaces the old one." and e.extra["supersedes"] == "D-1", e
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
     ]
     failed: list[str] = []
     for name, fn in tests:
+        noise: io.StringIO = io.StringIO()  # DB-111 F8: the commands' note: lines
         try:
-            fn()
+            with contextlib.redirect_stderr(noise):
+                fn()
             print(f"PASS {name}")
         except KeyboardInterrupt:
             raise
         except BaseException as e:
             failed.append(name)
             print(f"FAIL {name}: {type(e).__name__}: {e}")
+            if noise.getvalue():  # shown only for a failing test
+                print(f"stderr of {name}:\n{noise.getvalue()}", end="")
             if not isinstance(e, AssertionError):
                 traceback.print_exc(limit=3, file=sys.stdout)
     if failed:

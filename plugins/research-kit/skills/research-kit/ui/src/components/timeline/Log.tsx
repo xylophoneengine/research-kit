@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { IdLink, Linked } from "@/components/IdLink";
-import { eventDay, type Entry, type Ev } from "@/lib/ledger";
+import { claimText, eventDay, type Entry, type Ev } from "@/lib/ledger";
 
 const PAGE = 200;
 
@@ -49,7 +49,8 @@ export function Log({
               <span className="min-w-0">
                 <IdLink id={e.id} ledgerIds={ledgerIds} /> <Linked text={e.title} ledgerIds={ledgerIds} />{" "}
                 <span className="text-muted-foreground">
-                  {v.ev === "add" ? "added" : Object.keys(v.f).join(", ")}
+                  {/* a claim line as the detail pane's history says it (DB-112 F4, D-217) */}
+                  {v.ev === "add" ? "added" : v.ev === "claim" ? claimText(events, v) : Object.keys(v.f).join(", ")}
                 </span>
               </span>
             </div>

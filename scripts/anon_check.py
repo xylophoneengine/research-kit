@@ -6,7 +6,8 @@ usage: anon_check.sh [--no-denylist] [--allow-from REV] [--name TEXT]...
 
 Scans every commit of a range: added lines (as text, also files marked -diff),
 added file names, the message, author and committer. Default range: commits on
-HEAD that are on no origin/* ref. --all: all history. REV-LIST-ARGS: e.g.
+HEAD that are on no origin/* ref (local tracking refs: git fetch first; a
+warning on stderr says so). --all: all history. REV-LIST-ARGS: e.g.
 origin/main..HEAD. A multi-word denylist term is also found across a line wrap
 (within one hunk or message, also into unchanged neighbour lines, line prefixes
 such as "# ", "> ", "* ", "// ", "% " dropped). An added file that is not UTF-8
@@ -401,6 +402,12 @@ def main(argv: list[str]) -> int:
         else:
             rng = [a, *args]
             break
+    if not rng:
+        print(
+            "anon_check: default range HEAD --not --remotes=origin uses local "
+            "tracking refs: git fetch first or give a range",
+            file=sys.stderr,
+        )
     rng = rng or ["HEAD", "--not", "--remotes=origin"]
 
     top: Path = Path(git("rev-parse", "--show-toplevel").strip())

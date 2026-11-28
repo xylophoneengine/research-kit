@@ -180,7 +180,8 @@ def test_real_ledger_planned_stages() -> None:
 
         def rk(*argv: str) -> None:
             r: subprocess.CompletedProcess[str] = subprocess.run(
-                [sys.executable, "-I", str(RK_PY), "add", *argv, "--repo", str(repo)],
+                [sys.executable, "-I", str(RK_PY), "add", *argv, "--desc", "d",
+                 "--repo", str(repo)],
                 capture_output=True,
                 text=True,
             )
@@ -221,7 +222,10 @@ def kit_repo(tmp: Path) -> Path:
 
 
 def rk_run(repo: Path, *argv: str) -> None:
-    """rk.py <argv> --repo <repo>; any non-zero exit fails the test."""
+    """rk.py <argv> --repo <repo>; any non-zero exit fails the test. An add or
+    supersede gets `--desc d` unless it has one (DB-106)."""
+    if argv[:1] in (("add",), ("supersede",)) and "--desc" not in argv:
+        argv = (*argv, "--desc", "d")
     r: subprocess.CompletedProcess[str] = subprocess.run(
         [sys.executable, "-I", str(RK_PY), *argv, "--repo", str(repo)],
         capture_output=True,
@@ -237,7 +241,7 @@ def test_ui_uses_public_core_names() -> None:
     src: str = Path(ui.__file__).read_text(encoding="utf-8")
     allowed: set[str] = {"ledger._git", "ledger._git_skip"}
     private: list[str] = [
-        n for n in re.findall(r"\bledger\._\w+", src) if n not in allowed
+        n for n in re.findall(r"\b(?:ledger|notes)\._\w+", src) if n not in allowed
     ]
     assert private == [], private
     for name in ("plan_queue", "plan_forecast"):
@@ -286,8 +290,9 @@ def test_real_ledger_staged_entry() -> None:
     status and shown both `staged`."""
     with tmpdir() as tmp:
         repo: Path = kit_repo(tmp)
-        rk_run(repo, "add", "task", "tt", "--owner", "lead", "--note", "a task")
-        rk_run(repo, "staged", "T-1", "--note", "built, not landed", "--desc", "Built.")
+        rk_run(repo, "add", "task", "tt", "--owner", "lead", "--note", "a task",
+               "--desc", "Built.")  # DB-106: the add's desc stays through staged
+        rk_run(repo, "staged", "T-1", "--note", "built, not landed")
         p: dict[str, Any] = ui.payload(repo)
     json.dumps(p)
     t1: dict[str, Any] = {e["id"]: e for e in p["entries"]}["T-1"]
@@ -473,9 +478,336 @@ def test_read_only() -> None:
         listing: list[str] = sorted(p.name for p in (repo / "pm").iterdir())
         for _ in range(3):
             assert req(base, "/api/ledger")[0] == 200
+            assert req(base, "/api/notes")[0] == 200
         assert hashlib.sha256(led.read_bytes()).hexdigest() == before
         assert not (repo / "pm" / "STATUS.md").exists()
         assert sorted(p.name for p in (repo / "pm").iterdir()) == listing
+
+
+# ---- notes and inbox routes (DF-3: arch1-r2 R3, R4, R8-R10, HTTP-API, WRITE-GUARD)
+
+ROUTES: dict[str, dict[str, object]] = {  # each route with a body it accepts
+    "/api/notes/add": {"text": "t", "links": ["T-1"]},
+    "/api/notes/edit": {"id": "N-1", "text": "t2"},  # blind7 F7: no links
+    "/api/notes/remove": {"id": "N-1"},
+    "/api/inbox/add": {"type": "debt", "title": "t", "text": "x", "links": []},
+    "/api/inbox/withdraw": {"id": "I-1"},  # D-211
+}
+
+
+def post_raw(
+    base: str, path: str, body: bytes, headers: dict[str, str]
+) -> tuple[int, dict[str, str], bytes]:
+    """POST with exactly `headers` (no Host, Content-Length or encoding added)."""
+    u = urlsplit(base)
+    conn: http.client.HTTPConnection = http.client.HTTPConnection(
+        u.hostname or "", u.port, timeout=5
+    )
+    try:
+        conn.putrequest("POST", path, skip_host=True, skip_accept_encoding=True)
+        for k, v in headers.items():
+            conn.putheader(k, v)
+        conn.endheaders()
+        if body:
+            conn.send(body)
+        r: http.client.HTTPResponse = conn.getresponse()
+        return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
+    finally:
+        conn.close()
+
+
+def good(base: str, body: bytes) -> dict[str, str]:
+    """Headers that pass WRITE-GUARD for `body`."""
+    host: str = f"127.0.0.1:{urlsplit(base).port}"
+    return {"Host": host, "Origin": f"http://{host}",
+            "Content-Type": "application/json", "Content-Length": str(len(body))}
+
+
+def post_json(base: str, path: str, obj: object) -> tuple[int, dict[str, Any]]:
+    body: bytes = json.dumps(obj).encode()
+    status, headers, raw = post_raw(base, path, body, good(base, body))
+    assert not any(k.startswith("access-control-") for k in headers), headers
+    return status, json.loads(raw) if raw.startswith(b"{") else {}
+
+
+def pm_snapshot(repo: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in sorted((repo / "pm").iterdir())
+            if p.is_file()}
+
+
+def test_notes_get_empty_makes_no_file() -> None:
+    with running(TWO) as (repo, _dist, base):
+        before: dict[str, bytes] = pm_snapshot(repo)
+        status, headers, body = req(base, "/api/notes")
+        assert status == 200 and json.loads(body) == {"notes": [], "inbox": []}, body
+        assert not any(k.startswith("access-control-") for k in headers), headers
+        assert pm_snapshot(repo) == before
+
+
+def test_notes_post_routes_answer_get_body() -> None:
+    """HTTP-API: 200 with the body of GET /api/notes after the write."""
+    with running(TWO) as (repo, _dist, base):
+        for path in ("/api/notes/add", "/api/inbox/add"):
+            status, got = post_json(base, path, ROUTES[path])
+            assert status == 200, (path, got)
+            assert got == json.loads(req(base, "/api/notes")[2]), (path, got)
+        status, got = post_json(base, "/api/notes/edit", ROUTES["/api/notes/edit"])
+        assert status == 200 and got["notes"][0]["text"] == "t2", got
+        note: dict[str, Any] = got["notes"][0]
+        assert set(note) == {"id", "text", "links", "author", "created", "updated",
+                             "history"}, note
+        assert [h["ev"] for h in note["history"]] == ["add", "edit"], note
+        it: dict[str, Any] = got["inbox"][0]
+        assert (it["id"], it["type"], it["status"], it["entry"]) == (
+            "I-1", "debt", "pending", ""), it
+        status, got = post_json(base, "/api/notes/remove", ROUTES["/api/notes/remove"])
+        assert status == 200 and got["notes"] == [], got
+        assert len((repo / "pm" / "viewer-notes.jsonl").read_text().splitlines()) == 3
+
+
+def test_notes_viewer_writes_as_user() -> None:
+    """R4: every viewer write is stored with who `user`; a body naming who is
+    refused; the viewer edits only `user` notes and removes any."""
+    with running(TWO) as (repo, _dist, base):
+        assert post_json(base, "/api/notes/add", {"text": "a", "links": []})[0] == 200
+        assert post_json(base, "/api/inbox/add", ROUTES["/api/inbox/add"])[0] == 200
+        for name in ("viewer-notes.jsonl", "inbox.jsonl"):
+            whos: list[object] = [json.loads(x)["who"] for x in
+                                  (repo / "pm" / name).read_text().splitlines()]
+            assert whos == ["user"], (name, whos)
+        before: dict[str, bytes] = pm_snapshot(repo)
+        status, got = post_json(
+            base, "/api/notes/add", {"text": "a", "links": [], "who": "sr1"}
+        )
+        assert status == 400 and set(got) == {"error"}, got
+        ui.notes.add_note(repo, "sr1", "agent note", [])  # N-2
+        before = pm_snapshot(repo)
+        status, got = post_json(base, "/api/notes/edit", {"id": "N-2", "text": "x"})
+        assert status == 400 and set(got) == {"error"}, got
+        assert pm_snapshot(repo) == before
+        status, got = post_json(base, "/api/notes/remove", {"id": "N-2"})
+        assert status == 200 and [n["id"] for n in got["notes"]] == ["N-1"], got
+
+
+def test_viewer_lines_carry_no_sid() -> None:
+    """crit2 m3 / blind7 F4: a viewer started from a session stores no sid on
+    its `user` lines, on any route."""
+    os.environ["CLAUDE_CODE_SESSION_ID"] = "sess-of-the-launcher"
+    try:
+        with running(TWO) as (repo, _dist, base):
+            for path, obj in ROUTES.items():
+                status, got = post_json(base, path, obj)
+                assert status == 200, (path, got)
+            evs: list[dict[str, Any]] = [
+                json.loads(x) for name in ("viewer-notes.jsonl", "inbox.jsonl")
+                for x in (repo / "pm" / name).read_text().splitlines()
+            ]
+    finally:
+        del os.environ["CLAUDE_CODE_SESSION_ID"]
+    assert len(evs) == 5 and all(e["who"] == "user" for e in evs), evs
+    assert not any("sid" in e for e in evs), evs
+
+
+def test_withdraw_route() -> None:
+    """D-211: POST /api/inbox/withdraw {id} dismisses a pending item with the
+    reason `withdrawn by user`; a migrated, dismissed or unknown item is 400."""
+    with running(TWO) as (repo, _dist, base):
+        for _ in range(2):
+            assert post_json(base, "/api/inbox/add", ROUTES["/api/inbox/add"])[0] == 200
+        status, got = post_json(base, "/api/inbox/withdraw", {"id": "I-1"})
+        assert status == 200, got
+        it: dict[str, Any] = got["inbox"][0]
+        assert it["status"] == "dismissed" and it["entry"] == "", it
+        last: dict[str, Any] = it["history"][-1]
+        assert (last["who"], last["ev"]) == ("user", "dismiss"), last
+        assert last["f"]["note"] == "withdrawn by user" and last["f"]["desc"], last
+        assert got["inbox"][1]["status"] == "pending", got
+        ui.notes.add_item(repo, "user", "debt", "t3", "x", [])  # I-3
+        line: str = json.dumps(ui.ledger.make_event(
+            "lead", "take", "I-3", {"entry": "T-1"}
+        ))
+        with (repo / "pm" / "inbox.jsonl").open("a") as fh:
+            fh.write(line + "\n")
+        before: dict[str, bytes] = pm_snapshot(repo)
+        for iid in ("I-1", "I-3", "I-9", "N-1"):
+            status, got = post_json(base, "/api/inbox/withdraw", {"id": iid})
+            assert status == 400 and set(got) == {"error"}, (iid, got)
+        assert pm_snapshot(repo) == before
+
+
+def test_post_deep_json_400() -> None:
+    """crit2 m1: a deeply nested body (RecursionError in Python 3.9's decoder) is
+    a 400, the handler answers and the server keeps serving."""
+    with running(TWO) as (repo, _dist, base):
+        body: bytes = b"[" * 30000 + b"]" * 30000
+        before: dict[str, bytes] = pm_snapshot(repo)
+        err: io.StringIO = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            status, _h, raw = post_raw(base, "/api/notes/add", body, good(base, body))
+        assert status == 400 and set(json.loads(raw)) == {"error"}, (status, raw)
+        assert pm_snapshot(repo) == before
+        assert req(base, "/api/notes")[0] == 200
+        assert "Traceback" not in err.getvalue(), err.getvalue()
+
+
+def test_post_broken_ledger_500() -> None:
+    """crit2 m6: a ledger that does not parse during the link check is a server
+    fault: 500 {"error"}, nothing written."""
+    with running(TWO) as (repo, _dist, base):
+        with (repo / "pm" / "ledger.jsonl").open("a") as fh:
+            fh.write("not json\n")
+        before: dict[str, bytes] = pm_snapshot(repo)
+        for path, obj in (("/api/notes/add", {"text": "a", "links": ["T-1"]}),
+                          ("/api/inbox/add", {**ROUTES["/api/inbox/add"],
+                                              "links": ["T-1"]})):
+            status, got = post_json(base, path, obj)
+            assert status == 500 and "pm/ledger.jsonl:" in got["error"], (path, got)
+        assert pm_snapshot(repo) == before
+
+
+def test_notes_post_refused_values_400() -> None:
+    """R3, R5, STORE-LINE limits: 400 {"error"}, the store bytes unchanged; a label
+    (D-07 names D-1) or an unknown id is refused, ids only."""
+    with running(TWO) as (repo, _dist, base):
+        bad: list[tuple[str, dict[str, object]]] = [
+            ("/api/notes/add", {"text": "a", "links": ["T-9"]}),
+            ("/api/notes/add", {"text": "a", "links": ["D-07"]}),
+            ("/api/notes/add", {"text": "  ", "links": []}),
+            ("/api/notes/add", {"text": "x" * 10001, "links": []}),
+            ("/api/notes/edit", {"id": "N-9", "text": "a"}),
+            ("/api/notes/remove", {"id": "N-9"}),
+            ("/api/inbox/add", {"type": "idea", "title": "t", "text": "x",
+                                "links": []}),
+            ("/api/inbox/add", {"type": "debt", "title": "a\nb", "text": "x",
+                                "links": []}),
+            ("/api/inbox/add", {"type": "debt", "title": "t", "text": "x",
+                                "links": ["D-07"]}),
+        ]
+        before: dict[str, bytes] = pm_snapshot(repo)
+        for path, body in bad:
+            status, got = post_json(base, path, body)
+            assert status == 400 and set(got) == {"error"}, (path, body, got)
+            assert pm_snapshot(repo) == before, (path, body)
+        status, got = post_json(base, "/api/notes/add", {"text": "a", "links": ["D-1"]})
+        assert status == 200, got
+
+
+def test_write_guard() -> None:
+    """R9: WRITE-GUARD (a)-(f) on each route, the status named there; a refusal
+    opens no file under pm/ (listing and bytes unchanged)."""
+    with running(TWO) as (repo, _dist, base):
+        ui.notes.add_note(repo, "user", "seed", [])  # N-1 for edit and remove
+        port: int | None = urlsplit(base).port
+        for path, obj in ROUTES.items():
+            body: bytes = json.dumps(obj).encode()
+            ok_h: dict[str, str] = good(base, body)
+            cases: list[tuple[int, dict[str, str | None], bytes]] = [
+                (403, {"Host": f"evil.example:{port}"}, body),  # (a)
+                (403, {"Host": None}, body),
+                (403, {"Origin": None}, body),  # (b)
+                (403, {"Origin": "null"}, body),
+                (403, {"Origin": f"http://127.0.0.1:{port}1"}, body),
+                (403, {"Origin": f"https://127.0.0.1:{port}"}, body),
+                (403, {"Origin": f"http://localhost:{port}"}, body),
+                (403, {"Origin": "http://evil.example"}, body),
+                (403, {"Sec-Fetch-Site": "cross-site"}, body),  # (c)
+                (403, {"Sec-Fetch-Site": "same-site"}, body),
+                (403, {"Sec-Fetch-Site": "none"}, body),
+                (415, {"Content-Type": "text/plain"}, body),  # (d)
+                (415, {"Content-Type": None}, body),
+                (415, {"Content-Type": "application/x-www-form-urlencoded"}, body),
+                (411, {"Content-Length": None}, b""),  # (e)
+                (411, {"Content-Length": "+5"}, b""),
+                (411, {"Content-Length": "1e3"}, b""),
+                (411, {"Content-Length": None, "Transfer-Encoding": "chunked"},
+                 b"0\r\n\r\n"),
+                (413, {"Content-Length": "65537"}, b""),
+                (400, {"Content-Length": "3"}, b"\xff\xfe{"),  # (f)
+                (400, {"Content-Length": "3"}, b"{x}"),
+                (400, {"Content-Length": "2"}, b"[]"),
+            ]
+            for key in obj:  # a missing key, an extra key, a wrong type
+                less: bytes = json.dumps(
+                    {k: v for k, v in obj.items() if k != key}
+                ).encode()
+                cases.append((400, {"Content-Length": str(len(less))}, less))
+                wrong: bytes = json.dumps({**obj, key: 5}).encode()
+                cases.append((400, {"Content-Length": str(len(wrong))}, wrong))
+            more: bytes = json.dumps({**obj, "extra": 1}).encode()
+            cases.append((400, {"Content-Length": str(len(more))}, more))
+            before: dict[str, bytes] = pm_snapshot(repo)
+            for want, change, data in cases:
+                h: dict[str, str] = {
+                    k: v for k, v in {**ok_h, **change}.items() if v is not None
+                }
+                status, headers, _b = post_raw(base, path, data, h)
+                assert status == want, (path, change, data[:20], status)
+                assert not any(k.startswith("access-control-") for k in headers)
+                assert pm_snapshot(repo) == before, (path, change)
+            for ctype in ("application/json; charset=utf-8", "Application/JSON"):
+                h = {**ok_h, "Content-Type": ctype, "Sec-Fetch-Site": "same-origin",
+                     "Host": f"localhost:{port}", "Origin": f"http://localhost:{port}"}
+                status, _h, raw = post_raw(base, "/api/notes/add",
+                                           b'{"text": "c", "links": []}',
+                                           {**h, "Content-Length": "26"})
+                assert status == 200, (ctype, raw)
+
+
+def test_post_other_paths_and_methods_405() -> None:
+    """R9: POST to any other path, and PUT, DELETE, PATCH, HEAD, OPTIONS on the
+    new routes stay 405, also with headers that pass WRITE-GUARD."""
+    with running(TWO) as (repo, _dist, base):
+        before: dict[str, bytes] = pm_snapshot(repo)
+        body: bytes = b'{"text": "a", "links": []}'
+        for path in ("/api/ledger", "/api/notes", "/api/notes/add/", "/api/note/add",
+                     "/api/notes/add?x=1", "/api/inbox/take", "/"):
+            status, headers, _b = post_raw(base, path, body, good(base, body))
+            assert status == 405, (path, status)
+            assert not any(k.startswith("access-control-") for k in headers)
+        for method in ("PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
+            for path in ROUTES:
+                status, headers, _b = req(base, path, method)
+                assert status == 405, (method, path, status)
+                assert not any(k.startswith("access-control-") for k in headers)
+        assert pm_snapshot(repo) == before
+
+
+def test_notes_broken_store_500() -> None:
+    """R8: a store that does not parse: GET and POST answer 500 {"error"} and
+    nothing is written; /api/ledger is unaffected."""
+    with running(TWO) as (repo, _dist, base):
+        (repo / "pm" / "viewer-notes.jsonl").write_text("not json\n")
+        (repo / "pm" / "inbox.jsonl").write_text('{"ev": "add"}\n')
+        before: dict[str, bytes] = pm_snapshot(repo)
+        status, _h, body = req(base, "/api/notes")
+        assert status == 500 and "pm/viewer-notes.jsonl:1" in json.loads(body)["error"]
+        for path, obj in ROUTES.items():
+            status, got = post_json(base, path, obj)
+            assert status == 500 and set(got) == {"error"}, (path, got)
+        assert pm_snapshot(repo) == before
+        assert req(base, "/api/ledger")[0] == 200
+
+
+def test_post_never_writes_the_ledger() -> None:
+    """R10: with pm/ledger.jsonl at mode 0444 every POST route answers 200, the
+    store gets its line and the ledger's sha256 is unchanged."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        print("SKIP test_post_never_writes_the_ledger: root ignores mode 0444")
+        return
+    with running(TWO) as (repo, _dist, base):
+        led: Path = repo / "pm" / "ledger.jsonl"
+        before: str = hashlib.sha256(led.read_bytes()).hexdigest()
+        led.chmod(0o444)
+        try:
+            for path, obj in ROUTES.items():
+                status, got = post_json(base, path, obj)
+                assert status == 200, (path, got)
+        finally:
+            led.chmod(0o644)
+        assert hashlib.sha256(led.read_bytes()).hexdigest() == before
+        assert not (repo / "pm" / "STATUS.md").exists()
+        assert len((repo / "pm" / "viewer-notes.jsonl").read_text().splitlines()) == 3
+        assert len((repo / "pm" / "inbox.jsonl").read_text().splitlines()) == 2
 
 
 # ---- /api/diff (CX3 = T-143, D-159) -------------------------------------------------
@@ -825,6 +1157,10 @@ def test_api_diff_ledger_values_are_no_git_options() -> None:
     assert diff_ok(got2, "T-2", "none") == [], got2
     assert got2["note"] == "branch -x not found", got2
     assert diff_ok(got3, "T-3", "commits") == [], got3  # a literal path, no match
+    assert got3["missing"] == [], got3  # DB-108 R2
+    # Not pinned on purpose (DB-108 R1, defence in depth): the `--` before the paths
+    # and the GITNAME_RE re-check of the branch. A :(literal) path never starts with
+    # `-`, and the branch reaches git only as refs/heads/<branch>.
     # "*" is a literal name, not a glob: commit h2 touches a.txt and b.txt, no match
     assert diff_ok(got4, "T-4", "commits") == [] and got4["missing"] == [], got4
     assert written == [], written
@@ -943,6 +1279,181 @@ def test_api_diff_cap_counts_bytes_not_characters() -> None:
     assert size <= DIFF_CAP, size
     assert "+line wide " + "é" * 48 in b["patch"].splitlines(), b["patch"][:400]
     assert "�" not in b["patch"], "the cut is in ASCII text here"
+
+
+# ---- DB-108 (F3-F8, cap edge, F2 leftovers) -------------------------------------
+
+
+def test_diff_blocks_cut_at_a_character_boundary() -> None:
+    """DB-108 cap edge: a cut inside a multi-byte character drops the partial
+    character, it does not become U+FFFD, and the patch stays within the cap in
+    UTF-8 bytes, also when the text holds bytes that are no UTF-8."""
+    head: bytes = b"diff --git a/x b/x\n"  # 19 bytes: the cut falls inside an e-acute
+    for body in (b"\xc3\xa9" * 60000, b"\xff" + b"\xc3\xa9" * 60000):
+        got: list[dict[str, object]] = ui._diff_blocks(head + body, "abc1234")
+        assert len(got) == 1 and got[0]["truncated"] is True, got[0]["header"]
+        patch: object = got[0]["patch"]
+        assert isinstance(patch, str)
+        assert len(patch.encode("utf-8")) <= DIFF_CAP, len(patch.encode("utf-8"))
+        assert patch.count("�") == (1 if body.startswith(b"\xff") else 0)
+        assert patch.endswith("é"), repr(patch[-3:])
+
+
+def test_api_diff_branch_git_failure_note() -> None:
+    """DB-108 F3: a failing `git diff <base>...<branch>` (base not in the checkout)
+    is not silent: source branch, no blocks, a note naming the range."""
+    if no_git("test_api_diff_branch_git_failure_note"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        git(repo, "branch", "t/T-1")
+        (repo / "pm" / "config.json").write_text('{"base": "nosuch"}')
+        with serving(repo, [entry_line("T-1", branch="t/T-1")]) as base:
+            status, got = get_diff(base, "/api/diff?id=T-1")
+    assert status == 200, (status, got)
+    assert diff_ok(got, "T-1", "branch") == [], got
+    assert got["missing"] == [], got
+    assert got["note"] == "git cannot diff nosuch...t/T-1", got
+
+
+def test_api_diff_unusable_paths_are_skipped() -> None:
+    """DB-108 F4, F7 and the F2 empty-path leftover: a recorded path git cannot use
+    (empty, absolute, outside the repo, holding a NUL) is left out and named in the
+    note; the commit's good blocks stay and it is not called missing. A commit with
+    no usable path is not diffed whole."""
+    if no_git("test_api_diff_unusable_paths_are_skipped"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, h2 = git_repo(tmp)
+        bad: list[str] = ["", "/etc/hosts", "../x", "sub/../../y", "a\x00b"]
+        led: list[str] = [
+            entry_line("T-1", commits=[h2], files=[
+                fchange("b.txt", h2), *(fchange(p, h2) for p in bad)
+            ]),
+            entry_line("T-2", commits=[h2], files=[fchange("", h2)]),
+        ]
+        with serving(repo, led) as base:
+            status1, got1 = get_diff(base, "/api/diff?id=T-1")
+            status2, got2 = get_diff(base, "/api/diff?id=T-2")
+    assert (status1, status2) == (200, 200), (got1, got2)
+    files: list[dict[str, Any]] = diff_ok(got1, "T-1", "commits")
+    assert [f["header"] for f in files] == ["diff --git a/b.txt b/b.txt"], got1
+    assert got1["missing"] == [], got1
+    note: str = got1["note"]
+    assert note.startswith("skipped recorded paths git cannot use: "), note
+    for p in ('""', "/etc/hosts", "../x", "sub/../../y", "a\\x00b"):
+        assert p in note, (p, note)
+    assert diff_ok(got2, "T-2", "commits") == [] and got2["missing"] == [], got2
+    assert got2["note"] == 'skipped recorded paths git cannot use: ""', got2
+
+
+def test_api_diff_total_cap() -> None:
+    """DB-108 F5: the blocks of one answer stay within DIFF_TOTAL_BYTES; a block
+    that does not fit and every later commit are left out, and the note says so."""
+    if no_git("test_api_diff_total_cap"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, h2 = git_repo(tmp)
+        text: str = "".join(f"row {i:04d}\n" for i in range(100))  # 900 bytes
+        h3: str = commit(repo, {"p.txt": text, "q.txt": text, "r.txt": text}, "3")
+        led: list[str] = [entry_line("T-1", commits=[h3, h2])]
+        real: int = ui.DIFF_TOTAL_BYTES
+        ui.DIFF_TOTAL_BYTES = 2500  # two blocks of about 1100 bytes fit
+        try:
+            with serving(repo, led) as base:
+                status, got = get_diff(base, "/api/diff?id=T-1")
+        finally:
+            ui.DIFF_TOTAL_BYTES = real
+    assert real >= 10 * DIFF_CAP, real
+    assert status == 200, (status, got)
+    files: list[dict[str, Any]] = diff_ok(got, "T-1", "commits")
+    assert [f["header"] for f in files] == [
+        "diff --git a/p.txt b/p.txt", "diff --git a/q.txt b/q.txt"
+    ], got
+    assert sum(len(f["patch"].encode("utf-8")) for f in files) <= 2500
+    assert got["missing"] == [], got
+    assert got["note"] == "diff cut: more changes than 2500 bytes; 2 files shown", got
+
+
+def test_api_get_refuses_cross_site_fetch() -> None:
+    """DB-108 F6 (WRITE-GUARD, GET side): GET /api/* answers 403 when
+    Sec-Fetch-Site is present and neither same-origin nor none; the bundle and a
+    request without the header are served as before."""
+    with running(TWO) as (_repo, _dist, base):
+        port: int | None = urlsplit(base).port
+        for path in ("/api/ledger", "/api/diff?id=T-1", "/api/notes"):
+            for site, want in (("cross-site", 403), ("same-site", 403),
+                               ("same-origin", 200), ("none", 200), (None, 200)):
+                u = urlsplit(base)
+                conn: http.client.HTTPConnection = http.client.HTTPConnection(
+                    u.hostname or "", u.port, timeout=5
+                )
+                try:
+                    conn.putrequest("GET", path, skip_host=True)
+                    conn.putheader("Host", f"127.0.0.1:{port}")
+                    if site is not None:
+                        conn.putheader("Sec-Fetch-Site", site)
+                    conn.endheaders()
+                    r: http.client.HTTPResponse = conn.getresponse()
+                    body: bytes = r.read()
+                finally:
+                    conn.close()
+                assert r.status == want, (path, site, r.status)
+                if want == 403:
+                    assert b"entries" not in body and b"notes" not in body, body
+        assert req(base, "/")[0] == 200
+
+
+def test_api_diff_exception_is_json_500() -> None:
+    """DB-108 F2 leftover: an exception inside the route is a JSON 500 naming it,
+    no traceback, the server keeps serving."""
+
+    def boom(repo: Path, query: str) -> tuple[int, dict[str, object]]:
+        raise RuntimeError("bad state")
+
+    real: Callable[..., tuple[int, dict[str, object]]] = ui._diff_payload
+    setattr(ui, "_diff_payload", boom)
+    try:
+        err: io.StringIO = io.StringIO()
+        with running(TWO) as (_repo, _dist, base), contextlib.redirect_stderr(err):
+            status, got = get_diff(base, "/api/diff?id=T-1")
+            assert req(base, "/api/ledger")[0] == 200
+    finally:
+        setattr(ui, "_diff_payload", real)
+    assert status == 500 and got == {"error": "RuntimeError: bad state"}, got
+    assert "Traceback" not in err.getvalue(), err.getvalue()
+
+
+def test_api_diff_runs_no_textconv_or_external_diff() -> None:
+    """DB-108 F2 leftover: a repo's diff.external and textconv driver never run
+    (--no-ext-diff, --no-textconv), for commits and for a branch."""
+    if no_git("test_api_diff_runs_no_textconv_or_external_diff"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, h2 = git_repo(tmp)
+        git(repo, "branch", "t/T-2", "HEAD")
+        git(repo, "reset", "-q", "--hard", "HEAD~1")  # main = commit 1, branch = 2
+        ext: Path = tmp / "ext-ran"
+        tc: Path = tmp / "tc-ran"
+        git(repo, "config", "diff.external", f"f() {{ touch '{ext}'; }}; f")
+        conv: str = f"f() {{ touch '{tc}'; cat \"$1\"; }}; f"
+        git(repo, "config", "diff.tc.textconv", conv)
+        (repo / ".git" / "info").mkdir(exist_ok=True)
+        (repo / ".git" / "info" / "attributes").write_text("*.txt diff=tc\n")
+        led: list[str] = [
+            entry_line("T-1", commits=[h2]), entry_line("T-2", branch="t/T-2"),
+        ]
+        with serving(repo, led) as base:
+            got: list[dict[str, Any]] = []
+            for id_ in ("T-1", "T-2"):
+                status, one = get_diff(base, f"/api/diff?id={id_}")
+                assert status == 200, (id_, one)
+                got.append(one)
+        ran: list[str] = [p.name for p in (ext, tc) if p.exists()]
+    assert ran == [], ran
+    for one in got:
+        files: list[dict[str, Any]] = diff_ok(one, one["id"], None)
+        assert "+bee" in block(files, "b.txt")["patch"].splitlines(), one
 
 
 def test_missing_bundle_exit_1() -> None:

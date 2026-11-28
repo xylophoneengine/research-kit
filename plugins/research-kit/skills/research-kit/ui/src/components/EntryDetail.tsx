@@ -1,38 +1,38 @@
-import { useContext, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DiffView } from "@/components/DiffView";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EntryIndex, IdLink, Linked } from "@/components/IdLink";
+import { EntryNotes } from "@/components/Notes";
 import { TypeBadge } from "@/components/TypeBadge";
 import {
   age,
   backlinks,
   byId,
+  claimText,
+  diffKey,
+  diffNow,
   earlierTitles,
   evMeta,
   fetchDiff,
   fileStat,
+  fmtTs,
+  loadDiff,
+  pausedReason,
   shownLabel,
   shownStatus,
   stageCodeOf,
   storedLine,
+  supersededBy,
+  unclaimInfo,
   type DiffResponse,
   type Entry,
   type FileChange,
   type Ev,
   type Ledger,
+  type NotesData,
 } from "@/lib/ledger";
-
-const pad = (n: number): string => String(n).padStart(2, "0");
-
-// local time "YYYY-MM-DD HH:MM"; a date-only or unparsable value stays as is
-function fmtTs(ts: string): string {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(ts)) return ts;
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return ts;
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 
 // cut at 80 characters, but never inside an id (T-20 would be a different entry)
 function cut80(s: string): number {
@@ -66,27 +66,25 @@ function Val({ v, ids, own }: { v: unknown; ids: Set<string>; own?: string }) {
   );
 }
 
-function HistoryLine({ ev, ids, own }: { ev: Ev; ids: Set<string>; own?: string }) {
-  if (ev.ev === "claim") {
-    const session = typeof ev.f.session === "string" ? ev.f.session : "";
-    return (
-      <li className="text-xs">
-        <span className="font-mono text-muted-foreground">{fmtTs(ev.ts)}</span> {ev.who}{" "}
-        <span className="font-semibold">claimed by {session.slice(0, 8)}</span>
-      </li>
-    );
-  }
+function HistoryLine({ ev, events, ids, own }: { ev: Ev; events: Ev[]; ids: Set<string>; own?: string }) {
   const meta = evMeta(ev);
   return (
     <li className="text-xs">
       <span className="font-mono text-muted-foreground">{fmtTs(ev.ts)}</span> {ev.who}{" "}
-      <span className="font-semibold">{ev.ev}</span>
-      {Object.entries(ev.f).map(([k, v]) => (
-        <span key={k} className="ml-2">
-          <span className="text-muted-foreground">{k}=</span>
-          <Val v={v} ids={ids} own={own} />
-        </span>
-      ))}
+      {ev.ev === "claim" ? (
+        // DB-112 F1: the claim line keeps its meta; D-217: an empty session is an unclaim
+        <span className="font-semibold">{claimText(events, ev)}</span>
+      ) : (
+        <>
+          <span className="font-semibold">{ev.ev}</span>
+          {Object.entries(ev.f).map(([k, v]) => (
+            <span key={k} className="ml-2">
+              <span className="text-muted-foreground">{k}=</span>
+              <Val v={v} ids={ids} own={own} />
+            </span>
+          ))}
+        </>
+      )}
       {meta && (
         <span className="ml-2 text-[10px] text-muted-foreground" title={ev.sid ? `sid=${ev.sid}` : undefined}>
           {meta}
@@ -163,22 +161,35 @@ type DiffState =
   | { status: "error"; message: string }
   | { status: "ready"; data: DiffResponse };
 
-function DetailTabs({ id, children }: { id: string; children: React.ReactNode }) {
-  const [diff, setDiff] = useState<DiffState>();
+function DetailTabs({ id, dkey, children }: { id: string; dkey: string; children: React.ReactNode }) {
+  const [tab, setTab] = useState("details");
+  const [stored, setStored] = useState<{ key: string; state: DiffState }>();
+  const diff = diffNow(stored, dkey); // blind8 v2 1: a new git trace resets the diff only
 
-  function load(tab: string): void {
-    if (tab !== "diff" || diff) return;
-    setDiff({ status: "loading" });
+  function fetchNow(): void {
+    const key = dkey;
+    // a late answer for an older key is dropped
+    const put = (state: DiffState) => setStored((s) => (s?.key === key ? { key, state } : s));
+    setStored({ key, state: { status: "loading" } });
     void fetchDiff(id).then(
-      (data) => setDiff({ status: "ready", data }),
-      (error: unknown) => setDiff({
+      (data) => put({ status: "ready", data }),
+      (error: unknown) => put({
         status: "error", message: error instanceof Error ? error.message : String(error),
       }),
     );
   }
 
+  function load(next: string): void {
+    setTab(next);
+    if (loadDiff(next, diff?.status)) fetchNow(); // DB-108 F8: an error loads again
+  }
+
+  useEffect(() => {
+    if (tab === "diff") fetchNow(); // the trace changed while the Diff tab is open
+  }, [dkey]); // dkey only: a tab click loads through load()
+
   return (
-    <Tabs defaultValue="details" onValueChange={load}>
+    <Tabs value={tab} onValueChange={load}>
       <TabsList>
         <TabsTrigger value="details">Details</TabsTrigger>
         <TabsTrigger value="diff">Diff</TabsTrigger>
@@ -186,7 +197,14 @@ function DetailTabs({ id, children }: { id: string; children: React.ReactNode })
       <TabsContent value="details">{children}</TabsContent>
       <TabsContent value="diff">
         {diff?.status === "loading" && <p role="status">loading diff...</p>}
-        {diff?.status === "error" && <p role="alert">could not load diff: {diff.message}</p>}
+        {diff?.status === "error" && (
+          <p role="alert">
+            could not load diff: {diff.message}{" "}
+            <button type="button" className="text-primary hover:underline" onClick={() => load("diff")}>
+              retry
+            </button>
+          </p>
+        )}
         {diff?.status === "ready" && <DiffView diff={diff.data} />}
       </TabsContent>
     </Tabs>
@@ -197,10 +215,17 @@ export function EntryDetail({
   ledger,
   id,
   onFile,
+  notes = null,
+  notesError = null,
+  onNotes,
 }: {
   ledger: Ledger;
   id: string;
   onFile?: (path: string) => void;
+  // the viewer notes (DF-3); the Notes section shows when `onNotes` is given
+  notes?: NotesData | null;
+  notesError?: string | null;
+  onNotes?: (d: NotesData) => void;
 }) {
   const idx = useMemo(() => byId(ledger), [ledger]);
   const back = useMemo(() => backlinks(ledger), [ledger]);
@@ -265,9 +290,13 @@ export function EntryDetail({
   const claimTs: string | undefined = ledger.events
     .filter((v) => v.id === e.id && v.ev === "claim" && v.f.session === e.claim)
     .pop()?.ts;
+  // D-214: a stage rk stage-unclaim freed keeps the row: `unclaimed by <sid8> <when>: <reason>`
+  const un = unclaimInfo(e, ledger.events);
   const claimRow: [string, React.ReactNode][] = e.claim
     ? [["claimed", `${e.claim.slice(0, 8)} (session ${e.claim}${claimTs ? `, since ${fmtTs(claimTs)}` : ""})`]]
-    : [];
+    : un
+      ? [["claimed", `unclaimed by ${un.by}${un.ts ? ` ${fmtTs(un.ts)}` : ""}${un.reason ? `: ${un.reason}` : ""}`]]
+      : [];
   const fields: [string, React.ReactNode][] = [
     ["owner", e.owner || "-"],
     ...claimRow,
@@ -281,13 +310,23 @@ export function EntryDetail({
         "-"
       ),
     ],
+    // the supersede chain up top, each id opens its entry (the user at the D-204 hand check)
+    ...(["superseded_by", "supersedes"] as const).flatMap((k): [string, React.ReactNode][] => {
+      const v = e.extra[k];
+      return typeof v === "string" && v
+        ? [[k === "superseded_by" ? "superseded by" : "supersedes", <IdLink id={v} ledgerIds={ids} />]]
+        : [];
+    }),
     ["created", fmtTs(e.created)],
     ["updated", fmtTs(e.updated)],
     ["age", age(e, new Date())],
   ];
+  // a stage's pause reason shows once: in the claim row while unclaimed (`unclaimed by ...:
+  // <reason>`, blind10 6), nowhere after a retake (crit3 m7, as rk show)
+  const hideReason: boolean = un !== undefined || (!e.unclaimed && pausedReason(e, ledger.events));
   for (const k of ["reason", "source", "legacy_id", "date"]) {
     const v = e.extra[k];
-    if (typeof v !== "string") continue;
+    if (typeof v !== "string" || (k === "reason" && hideReason)) continue;
     // a label "<stage code>/<item>": the code links to its stage when known
     const cut = v.indexOf("/");
     const sid = k === "legacy_id" && cut > 0 ? codes.get(v.slice(0, cut)) : undefined;
@@ -338,7 +377,8 @@ export function EntryDetail({
         {fields.map(([k, v]) => (
           <div key={k} className="contents">
             <dt className="text-muted-foreground">{k}</dt>
-            <dd className="break-words">{v}</dd>
+            {/* the claimed row holds a 36-character session id: it may break anywhere */}
+            <dd className={k === "claimed" ? "break-all" : "break-words"}>{v}</dd>
           </div>
         ))}
       </dl>
@@ -383,10 +423,20 @@ export function EntryDetail({
           </ul>
         </Section>
       )}
+      {onNotes && (
+        <EntryNotes
+          id={e.id}
+          notes={notes}
+          error={notesError}
+          onNotes={onNotes}
+          before={supersededBy(ledger.entries, e.id)}
+          ids={ids}
+        />
+      )}
       <Section title="history">
         <ul className="space-y-1">
           {events.map((v) => (
-            <HistoryLine key={v.line} ev={v} ids={ids} own={own} />
+            <HistoryLine key={v.line} ev={v} events={events} ids={ids} own={own} />
           ))}
         </ul>
       </Section>
@@ -395,7 +445,7 @@ export function EntryDetail({
   return (
     <div className="p-4">
       {files.length > 0 || gitTrace ? (
-        <DetailTabs key={`${ledger.repo}:${id}`} id={id}>{detail}</DetailTabs>
+        <DetailTabs key={`${ledger.repo}:${id}`} id={id} dkey={diffKey(e)}>{detail}</DetailTabs>
       ) : detail}
     </div>
   );
