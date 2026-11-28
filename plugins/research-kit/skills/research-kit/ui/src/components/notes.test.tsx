@@ -5,10 +5,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "@/App";
 import { EntryDetail } from "@/components/EntryDetail";
-import { NotesTab } from "@/components/Notes";
+import { InboxTab, ItemDetail, NoteDetail, NotesTab } from "@/components/Notes";
 import {
+  byId,
   formatRoute,
+  itemRows,
+  itemStatus,
   newestFirst,
+  noteFacets,
+  noteRows,
   parseLinks,
   parseRoute,
   type Entry,
@@ -73,8 +78,25 @@ const detail = (notes: NotesData | null, error: string | null = null, id = "T-1"
   renderToStaticMarkup(
     <EntryDetail ledger={LEDGER} id={id} notes={notes} notesError={error} onNotes={() => {}} />,
   );
-const tab = (notes: NotesData | null, error: string | null = null): string =>
-  renderToStaticMarkup(<NotesTab ledger={LEDGER} notes={notes} error={error} onNotes={() => {}} />);
+// T-193: the notes and inbox tabs as App renders them: rows from noteRows / itemRows of a route
+const ENTRIES = byId(LEDGER);
+const IDS = new Set(ENTRIES.keys());
+const walk = { selected: null, onSelect: () => {}, onStep: () => {} };
+const notesTab = (hash: string, error: string | null = null): string =>
+  renderToStaticMarkup(
+    <NotesTab rows={noteRows(DATA.notes, ENTRIES, parseRoute(hash))} total={DATA.notes.length} error={error} {...walk} />,
+  );
+const inboxTab = (hash: string, error: string | null = null): string =>
+  renderToStaticMarkup(
+    <InboxTab rows={itemRows(DATA.inbox, parseRoute(hash))} total={DATA.inbox.length} error={error} onNotes={() => {}} {...walk} />,
+  );
+const rowIds = (html: string): string[] => [...html.matchAll(/<tr[^>]*data-row="([^"]+)"/g)].map((m) => m[1]);
+const noteDetail = (id: string): string =>
+  renderToStaticMarkup(
+    <NoteDetail n={DATA.notes.find((n) => n.id === id) as Note} entries={ENTRIES} ids={IDS} onNotes={() => {}} />,
+  );
+const itemDetail = (id: string): string =>
+  renderToStaticMarkup(<ItemDetail it={DATA.inbox.find((x) => x.id === id) as InboxItem} ids={IDS} onNotes={() => {}} />);
 // the markup of each <li data-note="..."> in order: [id, markup]
 const noteLis = (html: string): [string, string][] =>
   [...html.matchAll(/<li[^>]*data-note="([^"]+)"[^>]*>([\s\S]*?)<\/li>/g)].map((m) => [m[1], m[2]]);
@@ -117,53 +139,115 @@ test("R11 (1) detail: an add box whose note links to this entry", () => {
   expect(detail({ notes: [], inbox: [] })).toContain('data-add-note="T-1"');
 });
 
-test("R11 (2) tab: `notes` is the fifth tab, #/notes", () => {
+test("T-193 tabs: `notes` and `inbox` are tabs five and six, #/notes and #/inbox", () => {
   expect(parseRoute("#/notes").tab).toBe("notes");
+  expect(parseRoute("#/inbox").tab).toBe("inbox");
   expect(formatRoute(parseRoute("#/notes?e=T-1"))).toBe("#/notes?e=T-1");
   vi.stubGlobal("window", {});
   vi.stubGlobal("location", { hash: "#/notes" });
   const html = renderToStaticMarkup(<App />);
   const tabs = [...html.matchAll(/<button[^>]*role="tab"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
-  expect(tabs).toEqual(["list", "board", "stages", "timeline", "notes"]);
+  expect(tabs).toEqual(["list", "board", "stages", "timeline", "notes", "inbox"]);
 });
 
-test("R11 (2) tab: the Inbox block: add form (type, title, text, links), pending, migrated with its entry, dismissed with its reason", () => {
-  const html = tab(DATA);
-  const inbox = html.slice(html.indexOf('data-block="inbox"'), html.indexOf('data-block="notes"'));
-  expect(inbox).toContain(">Inbox</h2>");
-  const form = /<form[^>]*data-add-item[^>]*>([\s\S]*?)<\/form>/.exec(inbox)?.[1] ?? "";
-  expect([...form.matchAll(/<option[^>]*>([^<]*)<\/option>/g)].map((m) => m[1])).toEqual([
+test("T-193 route: the notes and inbox filters have their own keys and round-trip", () => {
+  const h = "#/inbox?author=user,sr1&link=S-1,-&istatus=pending,dismissed&itype=debt&e=I-1";
+  const r = parseRoute(h);
+  expect([r.author, r.link, r.istatus, r.itype]).toEqual([["user", "sr1"], ["S-1", "-"], ["pending", "dismissed"], ["debt"]]);
+  expect(formatRoute(r)).toBe(h);
+  expect(parseRoute("#/inbox").istatus).toBeNull();
+  expect(formatRoute({ ...r, istatus: [] })).toContain("istatus=all");
+  expect(parseRoute("#/inbox?istatus=all").istatus).toEqual([]);
+  expect([r.status, r.owner]).toEqual([null, []]); // the ledger filters stay apart
+});
+
+test("T-193 inbox tab: add form (type, title, text, links) above a row table: id, type, date, status, title", () => {
+  const html = inboxTab("#/inbox?istatus=all");
+  const form = /<form[^>]*data-add-item[^>]*>([\s\S]*?)<\/form>/.exec(html);
+  expect(form?.index).toBeLessThan(html.indexOf("<table"));
+  expect([...(form?.[1] ?? "").matchAll(/<option[^>]*>([^<]*)<\/option>/g)].map((m) => m[1])).toEqual([
     "debt", "task", "deferred", "fetch",
   ]);
-  for (const f of ["type", "title", "text", "links"]) expect(form).toContain(`aria-label="${f}"`);
-  const items = [...inbox.matchAll(/<li[^>]*data-item="([^"]+)"[^>]*data-status="([^"]+)"[^>]*>([\s\S]*?)<\/li>/g)];
-  expect(items.map((m) => [m[1], m[2]])).toEqual([["I-1", "pending"], ["I-2", "migrated"], ["I-3", "dismissed"]]);
-  expect(txt(items[0][3])).toContain("item I-1");
-  expect(items[1][3]).toMatch(/href="#\/[^"]*e=T-2"/); // the entry it became, as a link
-  expect(txt(items[2][3])).toContain("dup of I-1");
+  for (const f of ["type", "title", "text", "links"]) expect(form?.[1]).toContain(`aria-label="${f}"`);
+  expect([...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((m) => m[1])).toEqual(["id", "type", "date", "status", "title"]);
+  expect(rowIds(html)).toEqual(["I-1", "I-2", "I-3"]); // pending, migrated, dismissed
+  expect(txt(html)).toContain("3 of 3 items");
 });
 
-test("R11 (2) tab: the Notes block: every live note, unlinked too, newest first; a link as id plus shown status, a superseded entry with its successor", () => {
-  const html = tab(DATA);
-  const block = html.slice(html.indexOf('data-block="notes"'));
-  expect(block).toContain(">Notes</h2>");
-  expect(noteLis(block).map(([id]) => id)).toEqual(["N-4", "N-3", "N-2", "N-1"]);
-  const n2 = txt(new Map(noteLis(block)).get("N-2") ?? "");
-  expect(n2).toMatch(/T-1 open/);
-  expect(n2).toMatch(/D-1 superseded by D-2/);
+test("T-193 inbox tab: pending by default (all while searching), filters by status and type", () => {
+  expect(rowIds(inboxTab("#/inbox"))).toEqual(["I-1"]);
+  expect(txt(inboxTab("#/inbox"))).toContain("1 of 3 items");
+  expect(itemStatus(parseRoute("#/inbox"))).toEqual(["pending"]);
+  expect(itemStatus(parseRoute("#/inbox?q=item"))).toEqual([]);
+  expect(rowIds(inboxTab("#/inbox?q=item"))).toEqual(["I-1", "I-2", "I-3"]);
+  expect(rowIds(inboxTab("#/inbox?istatus=dismissed"))).toEqual(["I-3"]);
+  expect(rowIds(inboxTab("#/inbox?istatus=all&itype=task"))).toEqual([]);
+  expect(rowIds(inboxTab("#/inbox?q=i-2&idonly=1"))).toEqual(["I-2"]);
+});
+
+test("T-193 inbox detail: the body, the entry an item became, a dismissed item's reason, withdraw only while pending", () => {
+  const one = itemDetail("I-1");
+  expect(one).toMatch(/data-item="I-1" data-status="pending"/);
+  expect(txt(one)).toContain("item I-1");
+  expect(txt(one)).toContain("text I-1");
+  expect(itemDetail("I-2")).toMatch(/href="#\/[^"]*e=T-2"/); // the entry it became, as a link
+  expect(txt(itemDetail("I-3"))).toContain("dup of I-1");
+  expect(["I-1", "I-2", "I-3"].map((id) => buttons(itemDetail(id)))).toEqual([["withdraw"], [], []]);
+});
+
+test("T-193 notes tab: every live note, unlinked too, newest first: id, author, date, linked, first line", () => {
+  const html = notesTab("#/notes");
+  expect([...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((m) => m[1])).toEqual(["id", "author", "date", "linked", "text"]);
+  expect(rowIds(html)).toEqual(["N-4", "N-3", "N-2", "N-1"]);
   expect(newestFirst(DATA.notes).map((n) => n.id)).toEqual(["N-4", "N-3", "N-2", "N-1"]);
+  const n2 = /<tr[^>]*data-row="N-2"[^>]*>([\s\S]*?)<\/tr>/.exec(html)?.[1] ?? "";
+  expect(txt(n2)).toBe("N-2 user 2026-11-27 T-1 D-1 mine");
+  expect(txt(html)).toContain("4 of 4 notes");
 });
 
-test("R11: a failed /api/notes shows its error in the Notes section and the notes tab only", () => {
+test("T-193 notes tab: filters by author, by a linked entry or its stage, by text", () => {
+  const stageOf: Ledger = { ...LEDGER, entries: LEDGER.entries.map((e) => (e.id === "T-2" ? { ...e, stage: "S-1" } : e)) };
+  const rows = (hash: string, l: Ledger = LEDGER): string[] =>
+    noteRows(DATA.notes, byId(l), parseRoute(hash)).map((n) => n.id);
+  expect(rows("#/notes?author=user")).toEqual(["N-3", "N-2"]);
+  expect(rows("#/notes?link=T-1")).toEqual(["N-2", "N-1"]);
+  expect(rows("#/notes?link=-")).toEqual(["N-4"]); // no link
+  expect(rows("#/notes?link=S-1", stageOf)).toEqual(["N-3"]); // a note on an entry of the stage
+  expect(rows("#/notes?q=agent")).toEqual(["N-1"]);
+  expect(rows("#/notes?q=n-4&idonly=1&exact=1")).toEqual(["N-4"]);
+  expect(noteFacets(DATA.notes, byId(stageOf))).toEqual({
+    author: ["crit1", "sr1", "user"], link: ["D-1", "S-1", "T-1", "T-2", "-"],
+  });
+});
+
+test("T-193 notes detail: author and dates as fields, links as id plus shown status (a superseded one with its successor), the full text", () => {
+  const html = noteDetail("N-2");
+  expect(html).toContain('data-note-detail="N-2"');
+  const t = txt(html);
+  expect(t).toMatch(/T-1 open/);
+  expect(t).toMatch(/D-1 superseded by D-2/);
+  expect(t).toContain("mine");
+  expect(html).toMatch(/href="#\/[^"]*e=T-1"/); // a link opens the entry
+});
+
+test("T-193 notes detail: edit and remove on a user note, remove only on an agent note", () => {
+  expect(buttons(noteDetail("N-2"))).toEqual(["edit", "remove"]);
+  expect(buttons(noteDetail("N-1"))).toEqual(["remove"]);
+});
+
+test("R11: a failed /api/notes shows its error in the Notes section and on the notes and inbox tabs", () => {
   const html = detail(null, "pm/viewer-notes.jsonl:3: not a JSON line");
   const at = html.indexOf(">Notes</h3>");
   const alert = /<p role="alert"[^>]*>([^<]*)/.exec(html.slice(at));
   expect(alert?.[1]).toContain("pm/viewer-notes.jsonl:3: not a JSON line");
   expect(html).toContain(">history</h3>"); // the rest of the detail as today
   expect(txt(html)).toContain("title T-1");
-  const t = tab(null, "boom");
-  expect(t.match(/role="alert"/g)?.length).toBe(2); // the Inbox block and the Notes block
-  expect(txt(t)).toContain("boom");
+  for (const t of [notesTab("#/notes", "boom"), inboxTab("#/inbox", "boom")]) {
+    expect(t.match(/role="alert"/g)?.length).toBe(1);
+    expect(txt(t)).toContain("boom");
+    expect(t).not.toContain("<table");
+  }
+  expect(inboxTab("#/inbox", "boom")).toContain("data-add-item"); // the form stays (its draft too)
   // no notes data and no error (not loaded yet): no alert anywhere
   expect(detail(null)).not.toContain('role="alert"');
 });
@@ -189,14 +273,6 @@ test("D-210 detail: the successor lists the notes of the entries it supersedes, 
   expect(txt(noteLis(three)[0][1])).toContain("from D-1");
   // on the entry itself: no `from`
   expect(txt(noteLis(detail(DATA, null, "T-1"))[0][1])).not.toContain("from");
-});
-
-test("D-211 tab: a pending item has a withdraw button, a migrated or dismissed one none", () => {
-  const html = tab(DATA);
-  const items = [...html.matchAll(/<li[^>]*data-item="([^"]+)"[^>]*>([\s\S]*?)<\/li>/g)];
-  expect(items.map((m) => [m[1], buttons(m[2])])).toEqual([
-    ["I-1", ["withdraw"]], ["I-2", []], ["I-3", []],
-  ]);
 });
 
 test("parseLinks: ids split on spaces and commas, empty parts dropped", () => {

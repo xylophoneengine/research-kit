@@ -2,25 +2,27 @@
 // and the `notes` tab. Writes go to the four POST routes; the answer is the new data.
 // The user's notes (author "user") are edited and removed here; agent notes (rk note add)
 // are removed only. Inbox items are suggestions the lead takes into the ledger.
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { useRowWalk } from "@/components/EntryTable";
 import { IdLink } from "@/components/IdLink";
 import { StatusBadge } from "@/components/StatusBadge";
 import { TypeBadge } from "@/components/TypeBadge";
 import {
-  byId,
   dismissReason,
+  firstLine,
+  fmtTs,
   ITEM_TYPES,
-  newestFirst,
   parseLinks,
   postNotes,
   shownStatus,
   USER,
   type Entry,
   type InboxItem,
-  type Ledger,
   type Note,
   type NotesData,
   type NotesRoute,
@@ -83,18 +85,18 @@ function LinkLine({ id, entries, ids }: { id: string; entries: Map<string, Entry
   );
 }
 
-// one note: who and when, the text; edit (the user's notes only) and remove; its links
-// when `links` (the tab) is given
+// one note: who and when, the text; edit (the user's notes only) and remove; `bare` (the
+// notes tab's detail pane, whose fields say who and when): the actions and the text only
 function NoteItem({
   n,
   onNotes,
-  links,
   from,
+  bare = false,
 }: {
   n: Note;
   onNotes: OnNotes;
-  links?: { entries: Map<string, Entry>; ids: Set<string> };
   from?: { id: string; ids: Set<string> }; // D-210: a note on an entry this one supersedes
+  bare?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(n.text);
@@ -107,12 +109,16 @@ function NoteItem({
   return (
     <li data-note={n.id} data-author={n.author} className="text-sm">
       <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
-        <span className="font-mono">{n.id}</span>
-        <span className={n.author === USER ? "" : "font-semibold text-foreground"}>{n.author}</span>
-        <span>
-          {day(n.created)}
-          {n.updated !== n.created && " (changed)"}
-        </span>
+        {!bare && (
+          <>
+            <span className="font-mono">{n.id}</span>
+            <span className={n.author === USER ? "" : "font-semibold text-foreground"}>{n.author}</span>
+            <span>
+              {day(n.created)}
+              {n.updated !== n.created && " (changed)"}
+            </span>
+          </>
+        )}
         {from && (
           <span>
             from <IdLink id={from.id} ledgerIds={from.ids} />
@@ -164,13 +170,6 @@ function NoteItem({
         </form>
       ) : (
         <p className="break-words whitespace-pre-wrap">{n.text}</p>
-      )}
-      {links && n.links.length > 0 && (
-        <div className="mt-1">
-          {n.links.map((x) => (
-            <LinkLine key={x} id={x} {...links} />
-          ))}
-        </div>
       )}
       <Refused error={w.error} />
     </li>
@@ -244,9 +243,144 @@ export function EntryNotes({
   );
 }
 
-const ITEM_ORDER: InboxItem["status"][] = ["pending", "migrated", "dismissed"];
+// ---- the notes and inbox tabs (T-193): a row table, a filter bar (Filters.tsx) and the
+// detail pane, as on the list tab; the pane shows the note or item `route.e` names
 
-function ItemLine({ it, ids, onNotes }: { it: InboxItem; ids: Set<string>; onNotes: OnNotes }) {
+type Rows = { selected: string | null; onSelect: (id: string) => void; onStep: (id: string) => void };
+
+// the list tab's row table without sorting: `data-row` rows, click to open, Up / Down to
+// walk (useRowWalk); column `wide` takes the rest of the width and truncates
+function RowTable<T extends { id: string }>({
+  cols,
+  wide,
+  rows,
+  cells,
+  selected,
+  onSelect,
+  onStep,
+}: Rows & { cols: string[]; wide: number; rows: T[]; cells: (r: T) => React.ReactNode[] }) {
+  useRowWalk(rows, selected, onStep);
+  return (
+    <Table className="text-xs">
+      <TableHeader>
+        <TableRow>
+          {cols.map((c) => (
+            <TableHead key={c}>{c}</TableHead>
+          ))}
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((r) => (
+          <TableRow
+            key={r.id}
+            data-row={r.id}
+            data-state={r.id === selected ? "selected" : undefined}
+            aria-selected={r.id === selected}
+            className="cursor-pointer"
+            onClick={() => onSelect(r.id)}
+          >
+            {cells(r).map((c, i) => (
+              <TableCell key={cols[i]} className={i === 0 ? "font-mono" : i === wide ? "max-w-0 w-full truncate" : ""}>
+                {c}
+              </TableCell>
+            ))}
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+function Count({ n, of, what }: { n: number; of: number; what: string }) {
+  return (
+    <div className="px-3 py-1 text-xs text-muted-foreground">
+      {n} of {of} {what}
+    </div>
+  );
+}
+
+// the detail pane's field list, as in EntryDetail
+function Fields({ rows }: { rows: [string, React.ReactNode][] }) {
+  return (
+    <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+      {rows.map(([k, v]) => (
+        <div key={k} className="contents">
+          <dt className="text-muted-foreground">{k}</dt>
+          <dd className="break-words">{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+// the notes tab: every live note (filtered by `noteRows`), newest first
+export function NotesTab({
+  rows,
+  total,
+  error,
+  ...walk
+}: Rows & { rows: Note[]; total: number; error: string | null }) {
+  if (error) return <div className="p-3"><LoadError what="notes" error={error} /></div>;
+  return (
+    <div data-block="notes">
+      <Count n={rows.length} of={total} what="notes" />
+      <RowTable
+        cols={["id", "author", "date", "linked", "text"]}
+        wide={4}
+        rows={rows}
+        cells={(n) => [
+          n.id,
+          <span className={n.author === USER ? "" : "font-semibold"}>{n.author}</span>,
+          `${day(n.created)}${n.updated !== n.created ? " (changed)" : ""}`,
+          <span className="font-mono">{n.links.join(" ") || "-"}</span>,
+          <span title={n.text}>{firstLine(n.text)}</span>,
+        ]}
+        {...walk}
+      />
+    </div>
+  );
+}
+
+// a note in the detail pane: who, when, the links (each opens its entry), the full text with
+// edit (the user's notes only) and remove
+export function NoteDetail({
+  n,
+  entries,
+  ids,
+  onNotes,
+}: {
+  n: Note;
+  entries: Map<string, Entry>;
+  ids: Set<string>;
+  onNotes: OnNotes;
+}) {
+  return (
+    <div data-note-detail={n.id} className="p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-mono text-lg font-semibold">{n.id}</span>
+        <Badge variant="outline">{n.author === USER ? "your note" : "agent note"}</Badge>
+      </div>
+      <Fields
+        rows={[
+          ["author", n.author],
+          ["created", fmtTs(n.created)],
+          ...(n.updated !== n.created ? [["changed", fmtTs(n.updated)] as [string, string]] : []),
+          [
+            "links",
+            n.links.length ? n.links.map((x) => <LinkLine key={x} id={x} entries={entries} ids={ids} />) : "-",
+          ],
+        ]}
+      />
+      <ul className="mt-3">
+        <NoteItem n={n} onNotes={onNotes} bare />
+      </ul>
+    </div>
+  );
+}
+
+// an inbox item in the detail pane: type, status, the entry it became or why it was
+// dismissed, links, the full text; withdraw while pending (D-211)
+export function ItemDetail({ it, ids, onNotes }: { it: InboxItem; ids: Set<string>; onNotes: OnNotes }) {
   const w = useWrite(onNotes);
   // D-211: the user withdraws their own pending suggestion (dismissed, kept)
   const withdraw = (): void => {
@@ -254,42 +388,39 @@ function ItemLine({ it, ids, onNotes }: { it: InboxItem; ids: Set<string>; onNot
       w.send("/api/inbox/withdraw", { id: it.id });
     }
   };
-  return (
-    <li data-item={it.id} data-status={it.status} className="text-sm">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-xs">{it.id}</span>
-        <TypeBadge type={it.type} />
-        <span className="font-medium">{it.title}</span>
-        <span className="text-xs text-muted-foreground">
-          {it.status} {day(it.updated)}
-        </span>
-        {it.status === "migrated" && (
-          <span className="text-xs">
-            as <IdLink id={it.entry} ledgerIds={ids} />
+  const fields: [string, React.ReactNode][] = [
+    ["created", fmtTs(it.created)],
+    ["updated", fmtTs(it.updated)],
+  ];
+  if (it.status === "migrated") fields.push(["entry", <IdLink id={it.entry} ledgerIds={ids} />]);
+  if (it.status === "dismissed") fields.push(["reason", dismissReason(it) || "-"]);
+  fields.push([
+    "links",
+    it.links.length
+      ? it.links.map((x) => (
+          <span key={x} className="mr-2">
+            <IdLink id={x} ledgerIds={ids} />
           </span>
-        )}
+        ))
+      : "-",
+  ]);
+  return (
+    <div data-item={it.id} data-status={it.status} className="p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-mono text-lg font-semibold">{it.id}</span>
+        <TypeBadge type={it.type} />
+        <StatusBadge status={it.status} />
         {it.status === "pending" && (
-          <button type="button" className={"text-xs " + linkBtn} disabled={w.busy} onClick={withdraw}>
+          <Button size="sm" variant="outline" className="ml-auto mr-6" disabled={w.busy} onClick={withdraw}>
             withdraw
-          </button>
+          </Button>
         )}
       </div>
       <Refused error={w.error} />
-      {it.status === "dismissed" && (
-        <p className="text-xs text-muted-foreground">reason: {dismissReason(it)}</p>
-      )}
-      <p className="break-words whitespace-pre-wrap text-xs">{it.text}</p>
-      {it.links.length > 0 && (
-        <p className="text-xs text-muted-foreground">
-          links:{" "}
-          {it.links.map((x) => (
-            <span key={x} className="mr-1">
-              <IdLink id={x} ledgerIds={ids} />
-            </span>
-          ))}
-        </p>
-      )}
-    </li>
+      <h2 className="mt-2 text-base font-medium">{it.title}</h2>
+      <Fields rows={fields} />
+      <p className="mt-3 break-words whitespace-pre-wrap text-sm">{it.text}</p>
+    </div>
   );
 }
 
@@ -344,52 +475,46 @@ function ItemForm({ onNotes }: { onNotes: OnNotes }) {
   );
 }
 
-// the `notes` tab: the inbox (add form, items by status) and every live note, newest first
-export function NotesTab({
-  ledger,
-  notes,
+// the inbox tab: the add form above the rows (the list tab has no add flow to copy), then
+// the items (filtered by `itemRows`: pending first by default)
+export function InboxTab({
+  rows,
+  total,
   error,
   onNotes,
-}: {
-  ledger: Ledger;
-  notes: NotesData | null;
-  error: string | null;
-  onNotes: OnNotes;
-}) {
-  const entries = useMemo(() => byId(ledger), [ledger]);
-  const ids = useMemo(() => new Set(entries.keys()), [entries]);
-  const items = ITEM_ORDER.flatMap((s) => (notes?.inbox ?? []).filter((it) => it.status === s));
+  ...walk
+}: Rows & { rows: InboxItem[]; total: number; error: string | null; onNotes: OnNotes }) {
   return (
-    <div className="space-y-6 p-3">
-      <section data-block="inbox">
-        <h2 className="text-base font-medium">Inbox</h2>
+    <div data-block="inbox">
+      <div className="border-b px-3 pb-3 pt-2">
         <p className="text-xs text-muted-foreground">
           suggestions for the ledger: the lead turns one into an entry, or dismisses it after asking you;
           withdraw your own while it is pending (to change one, withdraw it and add a new one)
         </p>
         <ItemForm onNotes={onNotes} />
-        {error ? (
+      </div>
+      {error ? (
+        <div className="p-3">
           <LoadError what="the inbox" error={error} />
-        ) : (
-          <ul className="mt-3 space-y-2">
-            {items.map((it) => (
-              <ItemLine key={it.id} it={it} ids={ids} onNotes={onNotes} />
-            ))}
-          </ul>
-        )}
-      </section>
-      <section data-block="notes">
-        <h2 className="text-base font-medium">Notes</h2>
-        {error ? (
-          <LoadError what="notes" error={error} />
-        ) : (
-          <ul className="mt-2 space-y-3">
-            {newestFirst(notes?.notes ?? []).map((n) => (
-              <NoteItem key={n.id} n={n} onNotes={onNotes} links={{ entries, ids }} />
-            ))}
-          </ul>
-        )}
-      </section>
+        </div>
+      ) : (
+        <>
+          <Count n={rows.length} of={total} what="items" />
+          <RowTable
+            cols={["id", "type", "date", "status", "title"]}
+            wide={4}
+            rows={rows}
+            cells={(it) => [
+              it.id,
+              <TypeBadge type={it.type} />,
+              day(it.updated),
+              <StatusBadge status={it.status} />,
+              <span title={it.title}>{it.title}</span>,
+            ]}
+            {...walk}
+          />
+        </>
+      )}
     </div>
   );
 }

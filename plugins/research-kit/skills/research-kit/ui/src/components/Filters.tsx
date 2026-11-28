@@ -9,11 +9,17 @@ import {
 import {
   ALL,
   DEFAULT_STATUS,
+  ITEM_STATUSES,
+  ITEM_TYPES,
   NONE,
   STATUSES,
   byId,
   facets,
+  itemStatus,
+  noteFacets,
+  type Entry,
   type Ledger,
+  type NotesData,
   type Route,
 } from "@/lib/ledger";
 
@@ -24,7 +30,7 @@ function effectiveStatus(r: Route): string[] {
   return r.status ?? (r.tab === "list" && !r.q.trim() ? DEFAULT_STATUS : []);
 }
 
-function Multi({
+export function Multi({
   label,
   options,
   selected,
@@ -142,6 +148,59 @@ export function Filters({
           clear
         </Button>
       )}
+    </div>
+  );
+}
+
+const plainOpts = (vs: readonly string[]) => vs.map((v) => ({ value: v, text: v === NONE ? "(none)" : v }));
+
+function Clear({ show, onClick }: { show: boolean; onClick: () => void }) {
+  return show ? (
+    <Button variant="ghost" size="sm" onClick={onClick}>
+      clear
+    </Button>
+  ) : null;
+}
+
+// the notes tab's filter bar (T-193): author, and a linked entry or stage (a stage also
+// picks the notes on its entries)
+export function NoteFilters({
+  notes,
+  entries,
+  route,
+  patch,
+}: {
+  notes: NotesData | null;
+  entries: Map<string, Entry>;
+  route: Route;
+  patch: (p: Partial<Route>) => void;
+}) {
+  const f = noteFacets(notes?.notes ?? [], entries);
+  const link = f.link.map((v) => ({
+    value: v,
+    text: v === NONE ? "(no link)" : `${v} ${entries.get(v)?.title ?? ""}`.trim(),
+  }));
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Multi label="author" options={plainOpts(f.author)} selected={route.author} onChange={(v) => patch({ author: v })} />
+      <Multi label="linked" options={link} selected={route.link} onChange={(v) => patch({ link: v })} />
+      <Clear show={route.author.length > 0 || route.link.length > 0} onClick={() => patch({ author: [], link: [] })} />
+    </div>
+  );
+}
+
+// the inbox tab's filter bar (T-193): status (pending by default) and type
+export function InboxFilters({ route, patch }: { route: Route; patch: (p: Partial<Route>) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Multi
+        label="status"
+        options={plainOpts(ITEM_STATUSES)}
+        selected={itemStatus(route)}
+        onChange={(v) => patch({ istatus: v })}
+      />
+      <Multi label="type" options={plainOpts(ITEM_TYPES)} selected={route.itype} onChange={(v) => patch({ itype: v })} />
+      <Clear show={route.istatus !== null || route.itype.length > 0} onClick={() => patch({ istatus: null, itype: [] })} />
     </div>
   );
 }

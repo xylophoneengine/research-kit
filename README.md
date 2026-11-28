@@ -411,7 +411,7 @@ With `--pm local` (the local-only `/rk-init` question, asked with the kinds, mod
 
 `/rk-viewer` (or `rk ui` in a terminal) serves a web page for
 `pm/ledger.jsonl` and opens it in your browser. Tabs: list, board, stages,
-timeline and notes; a search box (also Ctrl/Cmd-K) finds an entry by id, title,
+timeline, notes and inbox; a search box (also Ctrl/Cmd-K) finds an entry by id, title,
 desc or note, and a detail pane shows one entry with its history. The stages
 tab shows one block per stage, and one for `unstaged / backlog`, each with its
 entries as cards, in the sort chosen in its sort menu; a block gives the stage's
@@ -439,8 +439,12 @@ stays while you filter), and a column you switched yourself stays as you set it.
 later. Your own notes go beside the ledger, never into it: the detail pane has a
 Notes section (your notes on that entry, which you can edit and remove, then the
 agents' notes under their own heading, which you can remove; an add box), and
-the notes tab lists every note, newest first, and the inbox: a form for a
-suggested debt, task, deferred or fetch entry, and the suggestions by status; a
+the notes and inbox tabs work like the list tab (rows, a filter bar, the search
+box, Up/Down, a detail pane). The notes tab lists every note, newest first,
+filtered by author or by a linked entry or stage; its pane shows the full note,
+its links (a click opens the entry) and edit and remove. The inbox tab has a form
+for a suggested debt, task, deferred or fetch entry above the suggestions,
+filtered by status (pending by default) and type; the pane shows one, and a
 pending one of yours can be withdrawn (kept as dismissed). An entry that
 supersedes another also shows the old entry's notes, marked `from <id>`.
 Notes are kept in `pm/viewer-notes.jsonl`, suggestions in `pm/inbox.jsonl`, both

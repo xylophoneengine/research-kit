@@ -26,12 +26,15 @@ export type Ledger = {
   // missing from an older kit
   plan?: { queue: string[]; forecast: Record<string, string> };
 };
-export type Tab = "list" | "board" | "stages" | "timeline" | "notes";
+export type Tab = "list" | "board" | "stages" | "timeline" | "notes" | "inbox";
 export type Route = {
   tab: Tab; status: string[] | null; type: string[];
   stage: string[]; owner: string[]; q: string; idOnly: boolean; exact: boolean;
   sort: SortKey; desc: boolean; e: string | null;
   file: string; // "" = no file filter; else only the entries that touched this path (touches)
+  // T-193: the notes tab's filters (author; a linked entry or stage) and the inbox tab's
+  // (status, null = the default `pending`; type); own keys, so the ledger filters stay apart
+  author: string[]; link: string[]; istatus: string[] | null; itype: string[];
 };
 // the table's columns (same names), then the two timestamps that have no column
 export const SORT_KEYS = [
@@ -190,7 +193,7 @@ export function choiceFromFolded(folded: string[]): Record<string, boolean> {
 // every other tab (DB-90)
 export const paneBelow = (tab: Tab): boolean => tab === "board";
 
-const TABS: readonly string[] = ["list", "board", "stages", "timeline", "notes"];
+const TABS: readonly string[] = ["list", "board", "stages", "timeline", "notes", "inbox"];
 const ID_ONLY = /^[A-Z]{1,3}-[1-9][0-9]*$/;
 const ID_TOKEN = /\b[A-Z]{1,3}-[1-9][0-9]*\b/g;
 
@@ -289,6 +292,82 @@ export function dismissReason(it: InboxItem): string {
   return typeof f?.note === "string" ? f.note : "";
 }
 
+const pad = (n: number): string => String(n).padStart(2, "0");
+
+// local time "YYYY-MM-DD HH:MM"; a date-only or unparsable value stays as is (the detail panes)
+export function fmtTs(ts: string): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(ts)) return ts;
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// ---- the notes and inbox tabs (T-193): rows and filters as on the list tab ----------
+export const ITEM_STATUSES: InboxItem["status"][] = ["pending", "migrated", "dismissed"];
+export const DEFAULT_ITEM_STATUS = ["pending"]; // the inbox tab's status filter when none is set
+export const firstLine = (s: string): string => s.split("\n", 1)[0];
+
+// the search box on a note or item: id mode as `matches` (id prefixes, exact: whole ids), else text
+function hit(id: string, texts: string[], r: Route): boolean {
+  const n = r.q.trim().toLowerCase();
+  if (!n) return true;
+  if (r.idOnly) {
+    const lid = id.toLowerCase();
+    return n.split(/[\s,]+/).filter(Boolean).some((t) => (r.exact ? lid === t : lid.startsWith(t)));
+  }
+  return [id, ...texts].some((s) => s.toLowerCase().includes(n));
+}
+
+// what a note's link filter can match: each linked id and the stage of each linked entry;
+// NONE = a note without links
+function linkKeys(n: Note, entries: Map<string, Entry>): string[] {
+  if (n.links.length === 0) return [NONE];
+  const stages = n.links.map((x) => entries.get(x)?.stage ?? "").filter(Boolean);
+  return [...new Set([...n.links, ...stages])];
+}
+
+// the notes tab's rows: author, link (an entry or a stage) and search, newest first
+export function noteRows(notes: Note[], entries: Map<string, Entry>, r: Route): Note[] {
+  const by = narrowed(r.author);
+  const ln = narrowed(r.link);
+  return newestFirst(notes).filter(
+    (n) =>
+      (by.length === 0 || by.includes(n.author)) &&
+      (ln.length === 0 || linkKeys(n, entries).some((k) => ln.includes(k))) &&
+      hit(n.id, [n.author, n.text], r),
+  );
+}
+
+// the notes tab's filter options: authors, and the linked ids plus their stages (sorted)
+export function noteFacets(notes: Note[], entries: Map<string, Entry>): { author: string[]; link: string[] } {
+  const nat = (a: string, b: string): number => a.localeCompare(b, undefined, { numeric: true });
+  const link = new Set(notes.flatMap((n) => linkKeys(n, entries)));
+  const none = link.delete(NONE);
+  return {
+    author: [...new Set(notes.map((n) => n.author))].sort(nat),
+    link: [...[...link].sort(nat), ...(none ? [NONE] : [])],
+  };
+}
+
+// the inbox tab's status filter: the route's, else pending (none while searching, as on the list tab)
+export const itemStatus = (r: Route): string[] =>
+  r.istatus ?? (r.q.trim() ? [] : DEFAULT_ITEM_STATUS);
+
+// the inbox tab's rows: status, type and search; pending, migrated, dismissed, then newest first
+export function itemRows(inbox: InboxItem[], r: Route): InboxItem[] {
+  const st = narrowed(itemStatus(r));
+  const ty = narrowed(r.itype);
+  const rank = (it: InboxItem): number => ITEM_STATUSES.indexOf(it.status);
+  return inbox
+    .filter(
+      (it) =>
+        (st.length === 0 || st.includes(it.status)) &&
+        (ty.length === 0 || ty.includes(it.type)) &&
+        hit(it.id, [it.title, it.text], r),
+    )
+    .sort((a, b) => rank(a) - rank(b) || b.updated.localeCompare(a.updated) || Number(b.id.slice(2)) - Number(a.id.slice(2)));
+}
+
 // the Diff tab fetches when it opens with nothing loaded yet or after a failed fetch
 // (a retry, DB-108 F8); a loaded diff stays until diffKey changes
 export function loadDiff(tab: string, status: "loading" | "error" | "ready" | undefined): boolean {
@@ -341,6 +420,7 @@ export function parseRoute(hash: string): Route {
   const multi = (k: string): string[] =>
     (raw(k) ?? "").split(",").filter((s) => s !== "").map(dec);
   const status = raw("status");
+  const istatus = raw("istatus");
   const eq = raw("e");
   return {
     tab: TABS.includes(path) ? (path as Tab) : "list",
@@ -355,6 +435,10 @@ export function parseRoute(hash: string): Route {
     desc: raw("dir") === "desc",
     e: eq ? dec(eq) : ID_ONLY.test(path) ? path : null,
     file: dec(raw("file") ?? ""),
+    author: multi("author"),
+    link: multi("link"),
+    istatus: !istatus ? null : istatus === "all" ? [] : multi("istatus"),
+    itype: multi("itype"),
   };
 }
 
@@ -371,6 +455,10 @@ export function formatRoute(r: Route): string {
   if (r.sort !== "default") p.push(`sort=${r.sort}`);
   if (r.desc) p.push("dir=desc");
   if (r.file) p.push(`file=${encodeURIComponent(r.file)}`);
+  if (r.author.length) p.push(`author=${enc(r.author)}`);
+  if (r.link.length) p.push(`link=${enc(r.link)}`);
+  if (r.istatus !== null) p.push(`istatus=${r.istatus.length ? enc(r.istatus) : "all"}`);
+  if (r.itype.length) p.push(`itype=${enc(r.itype)}`);
   if (r.e) p.push(`e=${encodeURIComponent(r.e)}`);
   return `#/${r.tab}${p.length ? "?" + p.join("&") : ""}`;
 }

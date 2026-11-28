@@ -17,6 +17,7 @@ import {
   evMeta,
   fetchDiff,
   fileStat,
+  fmtTs,
   loadDiff,
   shownLabel,
   shownStatus,
@@ -31,16 +32,6 @@ import {
   type Ledger,
   type NotesData,
 } from "@/lib/ledger";
-
-const pad = (n: number): string => String(n).padStart(2, "0");
-
-// local time "YYYY-MM-DD HH:MM"; a date-only or unparsable value stays as is
-function fmtTs(ts: string): string {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(ts)) return ts;
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return ts;
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 
 // cut at 80 characters, but never inside an id (T-20 would be a different entry)
 function cut80(s: string): number {

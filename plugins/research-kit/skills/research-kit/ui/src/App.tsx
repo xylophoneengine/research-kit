@@ -12,7 +12,7 @@ import { Board } from "@/components/Board";
 import { EntryIndex } from "@/components/IdLink";
 import { EntryDetail } from "@/components/EntryDetail";
 import { EntryTable } from "@/components/EntryTable";
-import { Filters } from "@/components/Filters";
+import { Filters, InboxFilters, NoteFilters } from "@/components/Filters";
 import { Palette } from "@/components/Palette";
 import { Split } from "@/components/Split";
 import { Log } from "@/components/timeline/Log";
@@ -21,7 +21,9 @@ import {
   byId,
   exactHit,
   idHint,
+  itemRows,
   labelIndex,
+  noteRows,
   paneBelow,
   projectName,
   searchPlaceholder,
@@ -34,10 +36,10 @@ import { MoonIcon, RefreshCwIcon, SearchIcon, SunIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
 import { useLedger, useNotes } from "@/useLedger";
-import { NotesTab } from "@/components/Notes";
+import { InboxTab, ItemDetail, NoteDetail, NotesTab } from "@/components/Notes";
 import { useRoute } from "@/useRoute";
 
-const TAB_NAMES: Tab[] = ["list", "board", "stages", "timeline", "notes"];
+const TAB_NAMES: Tab[] = ["list", "board", "stages", "timeline", "notes", "inbox"];
 
 export default function App() {
   const { ledger, error, reload } = useLedger();
@@ -52,7 +54,12 @@ export default function App() {
   };
 
   const onEnter = (): void => {
-    const hit = ledger && exactHit(ledger.entries, route.q);
+    // the notes and inbox tabs: an exact note or item id opens it (T-193)
+    const own: { id: string }[] | null =
+      route.tab === "notes" ? notes?.notes ?? [] : route.tab === "inbox" ? notes?.inbox ?? [] : null;
+    const hit = own
+      ? own.find((x) => x.id.toLowerCase() === route.q.trim().toLowerCase())
+      : ledger && exactHit(ledger.entries, route.q);
     if (!hit) return;
     patch({ q: "" });
     open(hit.id);
@@ -86,6 +93,13 @@ export default function App() {
   // the tab -> the sort menu's tab (the log has no sort)
   const sortTab = route.tab === "list" || route.tab === "board" || route.tab === "stages" ? route.tab : null;
   const ids = useMemo(() => new Set(ledger?.entries.map((e) => e.id)), [ledger]);
+  // T-193: the notes and inbox tabs' rows, and the note or item the pane shows there
+  const nRows = useMemo(() => noteRows(notes?.notes ?? [], index.entries, route), [notes, index, route]);
+  const iRows = useMemo(() => itemRows(notes?.inbox ?? [], route), [notes, route]);
+  const note = route.tab === "notes" ? notes?.notes.find((n) => n.id === route.e) : undefined;
+  const item = route.tab === "inbox" ? notes?.inbox.find((x) => x.id === route.e) : undefined;
+  const ownTab = route.tab === "notes" || route.tab === "inbox";
+  const walk = { selected: route.e, onSelect: open, onStep: (id: string) => patch({ e: id }) };
   return (
     <EntryIndex.Provider value={index}>
     <div className="flex h-screen flex-col text-sm">
@@ -178,7 +192,13 @@ export default function App() {
       {ledger && (
         <>
           <div className="border-b px-3 py-2">
-            <Filters ledger={ledger} route={route} patch={patch} />
+            {route.tab === "notes" ? (
+              <NoteFilters notes={notes} entries={index.entries} route={route} patch={patch} />
+            ) : route.tab === "inbox" ? (
+              <InboxFilters route={route} patch={patch} />
+            ) : (
+              <Filters ledger={ledger} route={route} patch={patch} />
+            )}
           </div>
           <Split
             key={paneBelow(route.tab) ? "below" : "right"} // the orientation is fixed per instance
@@ -233,7 +253,16 @@ export default function App() {
                   <Log entries={rows} events={ledger.events} ledgerIds={ids} />
                 )}
                 {route.tab === "notes" && (
-                  <NotesTab ledger={ledger} notes={notes} error={notesError} onNotes={setNotes} />
+                  <NotesTab rows={nRows} total={notes?.notes.length ?? 0} error={notesError} {...walk} />
+                )}
+                {route.tab === "inbox" && (
+                  <InboxTab
+                    rows={iRows}
+                    total={notes?.inbox.length ?? 0}
+                    error={notesError}
+                    onNotes={setNotes}
+                    {...walk}
+                  />
                 )}
               </>
             }
@@ -249,18 +278,28 @@ export default function App() {
                   >
                     {"\u2715"}
                   </button>
-                  <EntryDetail
-                    key={route.e}
-                    ledger={ledger}
-                    id={route.e}
-                    notes={notes}
-                    notesError={notesError}
-                    onNotes={setNotes}
-                    // the list of every entry that touched the file: all statuses, no other filter
-                    onFile={(file) =>
-                      patch({ tab: "list", file, status: [], type: [], stage: [], owner: [], q: "" })
-                    }
-                  />
+                  {/* the notes and inbox tabs show their own note or item; a link in it opens the entry here */}
+                  {note ? (
+                    <NoteDetail key={note.id} n={note} entries={index.entries} ids={ids} onNotes={setNotes} />
+                  ) : item ? (
+                    <ItemDetail key={item.id} it={item} ids={ids} onNotes={setNotes} />
+                  ) : ownTab && !ids.has(route.e) ? (
+                    // not loaded yet, or gone (a removed note): say so, not "no such entry"
+                    notes && <p className="p-4 text-sm">no such {route.tab === "notes" ? "note" : "item"}: {route.e}</p>
+                  ) : (
+                    <EntryDetail
+                      key={route.e}
+                      ledger={ledger}
+                      id={route.e}
+                      notes={notes}
+                      notesError={notesError}
+                      onNotes={setNotes}
+                      // the list of every entry that touched the file: all statuses, no other filter
+                      onFile={(file) =>
+                        patch({ tab: "list", file, status: [], type: [], stage: [], owner: [], q: "" })
+                      }
+                    />
+                  )}
                 </div>
               ) : null
             }

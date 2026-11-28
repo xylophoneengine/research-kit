@@ -23,6 +23,36 @@ function inField(t: EventTarget | null): boolean {
   );
 }
 
+// the row table's keys and scroll (also the notes and inbox tabs, T-193): Up / Down walk the
+// rows (each with a `data-row` id) when focus is not in an input or a menu; the selected
+// row scrolls into view
+export function useRowWalk(rows: { id: string }[], selected: string | null, onStep: (id: string) => void): void {
+  useEffect(() => {
+    const on = (ev: KeyboardEvent): void => {
+      if (ev.defaultPrevented || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+      if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+      if (inField(ev.target) || rows.length === 0) return;
+      // read the hash, not the prop: key repeat can outrun a re-render
+      const cur = parseRoute(location.hash).e;
+      const i = rows.findIndex((r) => r.id === cur);
+      const j = ev.key === "ArrowDown" ? Math.min(i + 1, rows.length - 1) : Math.max(i - 1, 0);
+      ev.preventDefault();
+      if (i < 0 && ev.key === "ArrowUp") return;
+      if (rows[j].id !== cur) onStep(rows[j].id);
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, [rows, onStep]);
+
+  useEffect(() => {
+    if (selected) {
+      document
+        .querySelector(`[data-row="${CSS.escape(selected)}"]`)
+        ?.scrollIntoView({ block: "nearest" });
+    }
+  }, [selected]);
+}
+
 export function EntryTable({
   entries,
   sort,
@@ -50,32 +80,7 @@ export function EntryTable({
     const n = clickSort(sort, desc, c);
     onSort(n.sort, n.desc);
   };
-
-  // Up / Down walk the rows when focus is not in an input or a menu
-  useEffect(() => {
-    const on = (ev: KeyboardEvent): void => {
-      if (ev.defaultPrevented || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
-      if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
-      if (inField(ev.target) || rows.length === 0) return;
-      // read the hash, not the prop: key repeat can outrun a re-render
-      const cur = parseRoute(location.hash).e;
-      const i = rows.findIndex((r) => r.id === cur);
-      const j = ev.key === "ArrowDown" ? Math.min(i + 1, rows.length - 1) : Math.max(i - 1, 0);
-      ev.preventDefault();
-      if (i < 0 && ev.key === "ArrowUp") return;
-      if (rows[j].id !== cur) onStep(rows[j].id);
-    };
-    window.addEventListener("keydown", on);
-    return () => window.removeEventListener("keydown", on);
-  }, [rows, onStep]);
-
-  useEffect(() => {
-    if (selected) {
-      document
-        .querySelector(`[data-row="${CSS.escape(selected)}"]`)
-        ?.scrollIntoView({ block: "nearest" });
-    }
-  }, [selected]);
+  useRowWalk(rows, selected, onStep);
 
   return (
     <Table className="text-xs">
