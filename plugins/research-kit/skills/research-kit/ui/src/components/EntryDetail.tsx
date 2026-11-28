@@ -19,6 +19,7 @@ import {
   fileStat,
   fmtTs,
   loadDiff,
+  pausedReason,
   shownLabel,
   shownStatus,
   stageCodeOf,
@@ -309,13 +310,22 @@ export function EntryDetail({
         "-"
       ),
     ],
+    // the supersede chain up top, each id opens its entry (the user at the D-204 hand check)
+    ...(["superseded_by", "supersedes"] as const).flatMap((k): [string, React.ReactNode][] => {
+      const v = e.extra[k];
+      return typeof v === "string" && v
+        ? [[k === "superseded_by" ? "superseded by" : "supersedes", <IdLink id={v} ledgerIds={ids} />]]
+        : [];
+    }),
     ["created", fmtTs(e.created)],
     ["updated", fmtTs(e.updated)],
     ["age", age(e, new Date())],
   ];
+  // crit3 m7: a stage's pause reason only while it is unclaimed, as rk show
+  const stalePause: boolean = !e.unclaimed && pausedReason(e, ledger.events);
   for (const k of ["reason", "source", "legacy_id", "date"]) {
     const v = e.extra[k];
-    if (typeof v !== "string") continue;
+    if (typeof v !== "string" || (k === "reason" && stalePause)) continue;
     // a label "<stage code>/<item>": the code links to its stage when known
     const cut = v.indexOf("/");
     const sid = k === "legacy_id" && cut > 0 ? codes.get(v.slice(0, cut)) : undefined;

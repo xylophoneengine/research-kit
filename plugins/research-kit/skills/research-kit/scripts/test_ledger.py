@@ -3263,7 +3263,7 @@ def test_stage_unclaim() -> None:  # B5, D-214..D-216
             "unclaimed S-1 from session aaaaaaaa: pause: wait for data\n"
         ), out
         assert err == (
-            "warning: T-1 running (owner lead): rk staged, reopen or close T-1\n"
+            "warning: T-1 running (owner lead): rk staged, shelve or close T-1\n"
         ), err
         evs: list[dict[str, Any]] = jl(repo)[n:]
         assert [(e["ev"], e["id"], e["f"], e["sid"]) for e in evs] == [

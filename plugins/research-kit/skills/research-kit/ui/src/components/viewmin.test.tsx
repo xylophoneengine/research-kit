@@ -55,6 +55,47 @@ test("D-217: an empty-session claim reads `unclaimed by <sid8 of the old holder>
   expect(lis(bare).find((l) => l.includes("unclaimed"))).toMatch(/dev unclaimed$/);
 });
 
+// a field row's text by its dt, "" when there is none
+const row = (html: string, k: string): string =>
+  txt(new RegExp(`<dt[^>]*>${k}</dt><dd[^>]*>([\\s\\S]*?)</dd>`).exec(html)?.[1] ?? "");
+
+test("crit3 m7: a stage's pause reason shows only while it is unclaimed (as rk show); another reason stays", () => {
+  const setEv = (line: number, reason: string): Ev =>
+    ({ line, ts: "2026-11-20T10:05:00+01:00", who: "dev", ev: "set", id: "S-1", f: { note: reason, reason } });
+  const paused = [addEv, claimEv(SID), setEv(3, "pause for data"), claimEv("", { line: 4 })];
+  const view = (events: Ev[], e: Entry): string =>
+    renderToStaticMarkup(<EntryDetail ledger={ledgerOf(events, [e])} id="S-1" />);
+  expect(row(view(paused, UN), "reason")).toBe("pause for data");
+  // retaken: claimed again, `unclaimed` cleared by the kit; the reason is stale
+  const back: Entry = { ...UN, claim: SID, shown: "running", unclaimed: "" };
+  expect(view([...paused, claimEv(SID, { line: 5 })], back)).not.toMatch(/<dt[^>]*>reason<\/dt>/);
+  // a reason set by anything else (a reopen, then its claim) is no pause reason
+  const reopened = [addEv, setEv(2, "more work"), claimEv(SID, { line: 3 })];
+  expect(row(view(reopened, { ...back, extra: { reason: "more work" } }), "reason")).toBe("more work");
+});
+
+test("D-204 hand check: a superseded entry has a `superseded by` row that opens the successor", () => {
+  const old: Entry = { ...base, id: "D-1", type: "decision", title: "old", status: "superseded", extra: { superseded_by: "D-2" } };
+  const now: Entry = { ...base, id: "D-2", type: "decision", title: "new", status: "done", extra: { supersedes: "D-1" } };
+  const html = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv], [old, now])} id="D-1" />);
+  expect(row(html, "superseded by")).toBe("D-2");
+  expect(html).toMatch(/<dt[^>]*>superseded by<\/dt><dd[^>]*><a[^>]*href="#\/[^"]*e=D-2"/);
+  // up top: before created, after owner
+  expect(html.indexOf(">superseded by</dt>")).toBeGreaterThan(html.indexOf(">owner</dt>"));
+  expect(html.indexOf(">superseded by</dt>")).toBeLessThan(html.indexOf(">created</dt>"));
+  expect(html).not.toContain(">supersedes</dt>");
+});
+
+test("D-204 hand check: the successor has a `supersedes` row that opens the old entry", () => {
+  const old: Entry = { ...base, id: "D-1", type: "decision", title: "old", status: "superseded", extra: { superseded_by: "D-2" } };
+  const now: Entry = { ...base, id: "D-2", type: "decision", title: "new", status: "done", extra: { supersedes: "D-1" } };
+  const html = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv], [old, now])} id="D-2" />);
+  expect(row(html, "supersedes")).toBe("D-1");
+  expect(html).toMatch(/<dt[^>]*>supersedes<\/dt><dd[^>]*><a[^>]*href="#\/[^"]*e=D-1"/);
+  expect(html.indexOf(">supersedes</dt>")).toBeLessThan(html.indexOf(">created</dt>"));
+  expect(html).not.toContain(">superseded by</dt>");
+});
+
 test("D-214: the claim row of an unclaimed stage: `unclaimed by <sid8> <when>: <reason>`", () => {
   const html = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv, claimEv(SID), unEv], [UN])} id="S-1" />);
   const row = /<dt[^>]*>claimed<\/dt><dd[^>]*>([^<]*)</.exec(html)?.[1] ?? "";

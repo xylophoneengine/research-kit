@@ -2720,7 +2720,7 @@ def _cmd_stage_unclaim(a: argparse.Namespace) -> int:
             return []
         said[:] = [f"unclaimed {sid} from session {st.claim[:8]}: {_cut(note)}"]
         warn[:] = [
-            f"warning: {x.id} running (owner {x.owner}): rk staged, reopen or close "
+            f"warning: {x.id} running (owner {x.owner}): rk staged, shelve or close "
             f"{x.id}"
             for x in sorted(state.values(), key=lambda x: x.lines[0])
             if x.stage == sid and x.status == "running"

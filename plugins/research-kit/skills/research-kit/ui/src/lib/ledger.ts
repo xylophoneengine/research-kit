@@ -606,6 +606,16 @@ export function claimText(events: Ev[], v: Ev): string {
   return typeof held === "string" ? `unclaimed by ${held.slice(0, 8)}` : "unclaimed";
 }
 
+// the entry's reason was set by rk stage-unclaim: the last event that sets a reason is
+// followed by a claim with an empty session (as the kit's `_paused_reason`); the detail
+// pane shows such a reason only while the stage is `unclaimed` (crit3 m7)
+export function pausedReason(e: Entry, events: Ev[]): boolean {
+  const mine = events.filter((v) => v.id === e.id);
+  const k = mine.findLastIndex((v) => "reason" in v.f);
+  const next = k >= 0 ? mine[k + 1] : undefined;
+  return next?.ev === "claim" && next.f.session === "" && Object.keys(next.f).length === 1;
+}
+
 // the unclaimed stage's claim row (D-214, D-189): the old holder, the unclaim line's ts and the reason;
 // undefined unless the kit says the stage is unclaimed (`unclaimed`, cleared by a claim or a status change)
 export function unclaimInfo(e: Entry, events: Ev[]): { by: string; ts: string; reason: string } | undefined {
