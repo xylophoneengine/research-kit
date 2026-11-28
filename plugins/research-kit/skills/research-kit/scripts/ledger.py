@@ -337,7 +337,9 @@ def _apply(e: Entry, f: dict[str, object], n: int) -> None:
 
 
 def _version(v: str) -> tuple[int, ...]:
-    """`0.2.8` as (0, 2, 8); () when it is no dotted number."""
+    """`0.2.8` as (0, 2, 8); semver build metadata (`0.2.10+hotfix`) is dropped;
+    () when it is no dotted number."""
+    v = v.split("+", 1)[0]
     return tuple(map(int, v.split("."))) if re.fullmatch(r"\d+(\.\d+)*", v) else ()
 
 

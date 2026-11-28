@@ -3015,6 +3015,7 @@ def test_newer_kit_line_gives_one_clear_error() -> None:  # D-139: clean break
         (repo / L.LEDGER_REL).write_text(ok + json.dumps(fut) + "\n")
         assert "field zzz must be a string or boolean" in lrun(repo, "list")[1]
         assert L._version("0.2.10") > L._version("0.2.9") and L._version("x") == ()
+        assert L._version("0.2.10+hotfix") == (0, 2, 10)
 
 
 # ---- S-6 W3: claims (R2-R4, D-153, D-165) -------------------------------------
