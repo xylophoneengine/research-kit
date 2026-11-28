@@ -270,9 +270,26 @@ jq -n '{tool_name:"Agent",tool_input:{prompt:"DELIVERABLE: x\nTASK: T-2"},sessio
 grep -q 'sess-from-env' "$S/pm/ledger.jsonl" && ! grep -q 'sess-from-json-2' "$S/pm/ledger.jsonl" ||
   { echo "FAIL env session id does not win over the input's"; fail=1; }
 
+# T-197: a file name Claude Code refuses a subagent to Write (REPORT*/SUMMARY*/
+# FINDINGS*/ANALYSIS*.md, any case) in any Agent/SendMessage text: deny unless it exists
+t deny Agent prompt 'look up X, write it to out/report.md'
+t deny Agent prompt 'Full report -> write to `/tmp/x/SUMMARY-x.md`.'
+t deny SendMessage message 'put it in "Findings.md"'
+[ "$(sub Agent prompt 'write analysis.MD')" = deny ] ||
+  { echo "FAIL subagent brief naming analysis.MD not denied"; fail=1; }
+mkdir -p "$R/out" && : > "$R/out/REPORT.md"
+t none Agent prompt 'read out/REPORT.md and fix it'
+t none Agent prompt "read $R/out/REPORT.md"
+t none Agent prompt 'write to pm/logs/exp1-r1.md, my-report.md or report.txt'
+t none Agent prompt 'never name a file REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*.md'
+case "$(reason Agent prompt 'write report.md')" in
+  "report.md: Claude Code refuses"*"<name>-r<round>.md"*"Bash"*) ;;
+  *) echo "FAIL report-name reason text"; fail=1;; esac
+
 # repo without a ledger: the hook does nothing
 CLAUDE_PROJECT_DIR="$(mktemp -d)"
 deny_cases none
+t none Agent prompt 'write it to out/report.md'
 
 [ "$fail" = 0 ] && echo "ledger guard tests ok"
 exit "$fail"

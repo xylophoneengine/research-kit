@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-11-27a -->
+<!-- research-kit: 2026-11-28a -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 Generic working method for every project kind (paper, software, reverse engineering, experiment, thesis), distilled from completed projects. Installed and updated by the `research-kit` plugin (`/rk-init`, `/rk-add-kind`, `/rk-upgrade`, `/rk-sync`, `/rk-close`). Everything above "Project appendix" is generic and replaced on sync: never edit it in a repo copy; repo-specific lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one file per active kind, listed in the kinds block of the appendix; they add to this file, never relax it. Every rule carries a one-clause reason so a later session can judge an edge case instead of obeying blind. Placeholders: `<ID>` = short project id (session prefix, appendix), `NN` = stage number, `<kind>` = kind id, `<topic>` = stage topic.
@@ -90,7 +90,7 @@ Then SendMessage to lead, max ~500 chars: DONE / BLOCKED, report path, blocking 
 Subagents you start: research-kit:fetcher for lookups, else a type that can Write; in the foreground, full result to <REPORTS>/<name>-r<round>-sub<k>.md. The file is the result (the Agent call may return only "no report delivered"); read it yourself.
 ```
 
-`<REPORTS>` (absolute path in the brief): full mode with a stage this session claims = `pm/stages/<stage folder>/notes/team/`; light mode or no claimed stage = `pm/logs/team/<run>-<token>/` (`<run>` = `YYYY-MM-DD-HHMM` of the first spawn; `<token>` = `rk token`, the session's sid8 then, so parallel sessions never share a folder); repo without `pm/` = the lead's scratchpad. `<round>` = next free number for that name there: never overwrite a report. Reports are tracked with the repo, never in `pm/waste/` (the user empties it; a ref to a report must outlive it).
+`<REPORTS>` (absolute path in the brief): full mode with a stage this session claims = `pm/stages/<stage folder>/notes/team/`; light mode or no claimed stage = `pm/logs/team/<run>-<token>/` (`<run>` = `YYYY-MM-DD-HHMM` of the first spawn; `<token>` = `rk token`, the session's sid8 then, so parallel sessions never share a folder); repo without `pm/` = the lead's scratchpad. `<round>` = next free number for that name there: never overwrite a report. Never name a file an agent writes REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*.md (any case): Claude Code refuses a subagent's Write of those names; the ledger-guard hook denies such a brief. Reports are tracked with the repo, never in `pm/waste/` (the user empties it; a ref to a report must outlive it).
 
 Reusing an idle teammate via `SendMessage`: restate DELIVERABLE, TASK with its `rk show` lines, NOT IN SCOPE and the report lines with the new `<round>` (its first brief may predate them). Lead reads a report file only when a decision needs it. Report files are team comms (stage `notes/`: kept, never cited as a result), not deliverables.
 

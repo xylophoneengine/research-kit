@@ -8,6 +8,9 @@
 #  - Agent prompt / SendMessage message with a DELIVERABLE: line (a team brief): rk.py
 #    brief-check; refused -> deny with its text. A passing brief marks its task running.
 #    Not checked inside a subagent (.agent_id set): only the lead hands out work.
+#  - Any Agent prompt / SendMessage message (subagents too) naming a not-yet-existing
+#    file REPORT*/SUMMARY*/FINDINGS*/ANALYSIS*.md (any case): deny; Claude Code refuses
+#    a subagent's Write of such a name.
 # Thin wrapper (D-131): the rules live in rk_hook.py (ledger-guard); this file only finds
 # a Python 3. Without one: a systemMessage warning (exit 0), the guard is OFF.
 case "$0" in */*) here="${0%/*}" ;; *) here=. ;; esac
