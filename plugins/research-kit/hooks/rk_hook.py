@@ -1065,6 +1065,30 @@ def guarded_file(file_path: str) -> str | None:
     return None
 
 
+# Claude Code (seen in the 2.1.332 binary) refuses a Write inside a subagent when the
+# file's basename matches this JS regex /^(REPORT|SUMMARY|FINDINGS|ANALYSIS).*\.md$/i.
+REFUSED_REPORT_NAME: re.Pattern[str] = re.compile(
+    r"(REPORT|SUMMARY|FINDINGS|ANALYSIS).*\.md", re.IGNORECASE
+)
+
+
+def _refused_report_name(text: str, bases: list[str]) -> str | None:
+    """The first path token in `text` (split on whitespace, quotes, backticks) whose
+    basename Claude Code refuses a subagent to Write and that exists under none of
+    `bases` (an existing file is something to read); else None. Globs (*) and URLs
+    are skipped: a rule quoting REPORT*.md names no file."""
+    for tok in re.split(r"[\s'\"`]+", text):
+        tok = tok.lstrip("([{<").rstrip(")]}>,.;:!?")
+        if "*" in tok or "://" in tok:
+            continue
+        if not REFUSED_REPORT_NAME.fullmatch(re.split(r"[/\\]", tok)[-1]):
+            continue
+        path: str = os.path.expanduser(tok)
+        if not any(os.path.exists(os.path.join(b, path)) for b in bases):
+            return tok
+    return None
+
+
 def ledger_guard() -> int:
     data: dict[str, object] | None = _stdin_json()
     if data is None:
@@ -1105,9 +1129,20 @@ def ledger_guard() -> int:
                 "to this file."
             )
         return 0
-    if tool not in ("Agent", "SendMessage") or _field(data, "agent_id"):
-        return 0  # only the lead hands out work
+    if tool not in ("Agent", "SendMessage"):
+        return 0
     text: str = _field(data, "tool_input", "prompt" if tool == "Agent" else "message")
+    bases: list[str] = [_field(data, "cwd") or root, root]
+    if bad := _refused_report_name(text, bases):
+        return _deny(
+            f"{bad}: Claude Code refuses a subagent's Write of a file named REPORT*, "
+            "SUMMARY*, FINDINGS* or ANALYSIS*.md (any case, any folder), so the "
+            "agent's work would be lost. Rename the deliverable, e.g. "
+            "<name>-r<round>.md or notes.md. Do not tell the agent to work around "
+            "it via Bash."
+        )
+    if _field(data, "agent_id"):
+        return 0  # only the lead hands out work
     if "DELIVERABLE:" not in text:  # cheap pre-filter; brief-check applies the rule
         return 0
     env: dict[str, str] = dict(os.environ)
