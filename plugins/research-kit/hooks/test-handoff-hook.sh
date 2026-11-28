@@ -185,6 +185,7 @@ if a[:2] == ["doctor", "--start"]:
     print("kit line four")
     print("stage: none claimed by this session")
     print("S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4")
+    print("S-6 unclaimed by cccccccc: pause; take it: rk stage-claim S-6")
     print("spec: S-4 03-software-x has no user decision labelled 03/SPEC (AGENTS.md 3.3)")
 elif a[:1] == ["list"]:
     print("open 0 (stub list)")
@@ -192,7 +193,7 @@ EOF
 out="$(CLAUDE_PLUGIN_ROOT="$P" bash "$H" start)"
 lacks stub-claim "kit line four" "$out"; has stub-claim "stage: none claimed by this session" "$out"
 has stub-claim "S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4" "$out"
-[ "$(printf '%s\n' "$out" | grep -A2 '^kit line three$' | tr '\n' '|')" = "kit line three|stage: none claimed by this session|S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4|" ] ||
+[ "$(printf '%s\n' "$out" | grep -A3 '^kit line three$' | tr '\n' '|')" = "kit line three|stage: none claimed by this session|S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4|S-6 unclaimed by cccccccc: pause; take it: rk stage-claim S-6|" ] ||
   { echo "FAIL stub-claim: claim lines not right after the kit lines"; fail=1; }
 # real rk.py with a session id: the stage this session claims is named in the start block
 C="$(mktemp -d)"; mkdir -p "$C/pm" && : > "$C/pm/ledger.jsonl"
@@ -203,6 +204,12 @@ has real-claim "S-1   running cccccccc" "$out"
 out="$(CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=dddddddd-hook-test bash "$H" start)"
 has real-claim-other "stage: none claimed by this session" "$out"
 has real-claim-other "S-1 claimed by cccccccc; take over: rk stage-claim S-1" "$out"
+# D-214: another session unclaims S-1; the start block names the old holder and the reason
+CLAUDE_CODE_SESSION_ID=dddddddd-hook-test python3 -I "$RK" stage-unclaim S-1 --note "pause for data" --repo "$C" >/dev/null
+out="$(CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=dddddddd-hook-test bash "$H" start)"
+has real-unclaim "S-1 unclaimed by cccccccc: pause for data; take it: rk stage-claim S-1" "$out"
+lacks real-unclaim "S-1   running" "$out"
+CLAUDE_CODE_SESSION_ID=cccccccc-hook-test python3 -I "$RK" stage-claim S-1 --repo "$C" >/dev/null
 # the session id from the hook input (session_id) wins over the env; no id at all: no claim lines
 out="$(printf '%s' '{"session_id": "cccccccc-hook-test", "hook_event_name": "SessionStart"}' |
   CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=dddddddd-hook-test bash "$H" start)"

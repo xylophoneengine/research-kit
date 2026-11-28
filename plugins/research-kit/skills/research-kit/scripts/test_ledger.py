@@ -3060,7 +3060,7 @@ def test_claim_fold_rules() -> None:  # R2
         (task + claim("T-1", {"session": SA}), "claim on T-1: not a stage"),
         (claim("S-9", {"session": SA}), "claim on S-9: not a stage"),
         (stage + claim("S-1", {}), 'a claim needs f {"session": <session id>}'),
-        (stage + claim("S-1", {"session": ""}), "a claim needs f"),
+        (stage + claim("S-1", {"session": 7}), "a claim needs f"),
         (stage + claim("S-1", {"session": SA, "x": "y"}), "a claim needs f"),
         (ev_line("S-1", "p", typ="stage", status="planned") + claim(
             "S-1", {}), "a claim needs f"),  # bad f: refused on any stage
@@ -3094,6 +3094,49 @@ def test_claim_fold_rules() -> None:  # R2
     st = fold(stage + done + "\n" + claim("S-1", {"session": SB}))
     assert (st["S-1"].status, st["S-1"].claim) == ("done", ""), st["S-1"]
     assert L.shown_status(st, st["S-1"]) == "done"
+
+
+def test_unclaim_fold_and_upgrade_hint() -> None:  # D-217
+    """An empty-session claim ends the stage's claim and keeps the holder in
+    `unclaimed` until the next claim or status change; on a stage that is not
+    open it is ignored like any claim. An unknown ev and a bad claim line end
+    with the upgrade hint."""
+    stage: str = ev_line("S-1", "01-paper-x", typ="stage")
+
+    def claim(eid: str, sess: object) -> str:
+        return json.dumps(L.make_event("lead", "claim", eid, {"session": sess})) + "\n"
+
+    def fold(text: str) -> dict[str, Entry]:
+        return L.fold(L._parse(text.encode()))
+
+    st: dict[str, Entry] = fold(stage + claim("S-1", SA) + claim("S-1", ""))
+    assert (st["S-1"].claim, st["S-1"].unclaimed, st["S-1"].status) == (
+        "", SA, "open"
+    ), st["S-1"]
+    assert L.shown_status(st, st["S-1"]) == "open" and st["S-1"].lines == [1, 2, 3]
+    st = fold(stage + claim("S-1", SA) + claim("S-1", "") + claim("S-1", SB))
+    assert (st["S-1"].claim, st["S-1"].unclaimed) == (SB, "")  # retaken
+    done: str = json.dumps(L.make_event("lead", "set", "S-1", {"status": "done"}))
+    st = fold(stage + claim("S-1", SA) + claim("S-1", "") + done + "\n")
+    assert (st["S-1"].claim, st["S-1"].unclaimed) == ("", "")
+    st = fold(stage + done + "\n" + claim("S-1", ""))  # ignored: not open
+    assert (st["S-1"].status, st["S-1"].lines) == ("done", [1, 2])
+    events: list[tuple[int, dict[str, object]]] = L._parse(
+        (stage + done + "\n" + claim("S-1", "")).encode()
+    )
+    assert L._ignored_claims(events) == [(3, "S-1")]
+    unknown: str = json.dumps(L.make_event("lead", "pause", "S-1", {}))
+    for text, want in (
+        (stage + unknown + "\n", "unknown ev 'pause'"),
+        (stage + claim("S-1", 7), 'a claim needs f {"session": <session id>} only'),
+    ):
+        try:
+            fold(text)
+            raise AssertionError(f"folded: {text}")
+        except L.LedgerError as err:
+            assert want in str(err) and str(err).endswith(
+                "; a newer research-kit may have written it: update the plugin"
+            ), err
 
 
 def test_claim_commands_and_display() -> None:  # R1, R3, R4
@@ -3195,6 +3238,69 @@ def test_claim_commands_and_display() -> None:  # R1, R3, R4
         ], lines
         with env(CLAUDE_CODE_SESSION_ID=None):
             assert not any(x.startswith("stage:") for x in start_lines(repo))
+
+
+def test_stage_unclaim() -> None:  # B5, D-214..D-216
+    """Another session frees a claimed stage: set of reason and note, then an
+    empty-session claim; a running task warns; a stage not claimed writes
+    nothing; one not open is refused; any session retakes it."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0  # S-1
+            assert lrun(repo, "add", "task", "t", "--note", "n")[0] == 0  # T-1
+            assert lrun(repo, "add", "task", "u", "--note", "n")[0] == 0  # T-2
+            assert lrun(repo, "start", "T-1")[0] == 0
+        n: int = len(jl(repo))
+        with env(CLAUDE_CODE_SESSION_ID=SB):  # take-over unclaim (D-215)
+            code, out, err = raw_err(
+                repo, "stage-unclaim", "01", "--note", "pause: wait for data"
+            )
+        assert code == 0 and out == (
+            "unclaimed S-1 from session aaaaaaaa: pause: wait for data\n"
+        ), out
+        assert err == (
+            "warning: T-1 running (owner lead): stage, reopen or close it\n"
+        ), err
+        evs: list[dict[str, Any]] = jl(repo)[n:]
+        assert [(e["ev"], e["id"], e["f"], e["sid"]) for e in evs] == [
+            ("set", "S-1", {"note": "pause: wait for data",
+                            "reason": "pause: wait for data"}, SB),
+            ("claim", "S-1", {"session": ""}, SB),
+        ], evs
+        st: Entry = L.load(repo)["S-1"]
+        assert (st.claim, st.unclaimed, st.status) == ("", SA, "open"), st
+        assert "\nS-1   open " in lrun(repo, "list")[1]
+        out = lrun(repo, "show", "S-1")[1]
+        assert "\nreason: pause: wait for data\n" in out, out
+        assert "\nshown:" not in out, out
+        assert f" lead claim session= (unclaimed from session {SA})\n" in out, out
+        assert lrun(repo, "token", "--stages")[1] == "S-1 01 -\n"
+        with env(CLAUDE_CODE_SESSION_ID=SB):
+            assert start_lines(repo)[1:3] == [
+                "stage: none claimed by this session",
+                "S-1 unclaimed by aaaaaaaa: pause: wait for data; take it: rk "
+                "stage-claim S-1",
+            ]
+        n = len(jl(repo))
+        assert lrun(repo, "stage-unclaim", "S-1", "--note", "x") == (
+            0, "S-1 is not claimed\n"
+        )
+        assert len(jl(repo)) == n
+        assert raw_refused(repo, "stage-unclaim", "S-1") == (
+            "error: stage-unclaim needs --note\n"
+        )
+        assert lrun(repo, "add", "stage", "paper-z")[0] == 0  # S-2 planned
+        assert raw_refused(repo, "stage-unclaim", "S-2", "--note", "x") == (
+            "error: S-2 is planned: only an open stage is unclaimed\n"
+        )
+        with env(CLAUDE_CODE_SESSION_ID=SB):  # retaken by any session
+            assert lrun(repo, "stage-claim", "S-1") == (
+                0, "claimed S-1 for session bbbbbbbb\n"
+            )
+            assert not any("unclaimed by" in x for x in start_lines(repo))
+        st = L.load(repo)["S-1"]
+        assert (st.claim, st.unclaimed) == (SB, "")
 
 
 def test_reopen_of_several_stages_claims_the_last() -> None:  # R2 (lead: one line)

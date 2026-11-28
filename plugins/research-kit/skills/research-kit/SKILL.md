@@ -56,7 +56,9 @@ planned` or `list --stage S-n`, open again by itself at `stage-open`; the
 `planned N:` line of `list` gives each stage's entry count `(k entries)` and
 `show` names the stored and the shown status). `stage-claim S-n` gives an open
 stage to the calling session (stage-open, `add stage --open` and a stage's
-reopen claim it too); `token [--stages]` (read-only) prints the session's file
+reopen claim it too); `stage-unclaim S-n --note <why>` (any session, a pause)
+frees it: plain open, the why stored as its `reason` and shown at session start,
+a running task of it named in a warning; `token [--stages]` (read-only) prints the session's file
 token, the code of its claimed stage, else the first 8 characters of its session
 id, used in `handoff-<date>-<token>.md`, `auto-<stamp>-<token>.md` and
 `pm/logs/team/<run>-<token>/` (`--stages`: one line `S-n <code> <sid8|->` per

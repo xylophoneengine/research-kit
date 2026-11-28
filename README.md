@@ -154,6 +154,11 @@ From 0.2.9: `rk stage-open`, `rk add stage --open`, a stage `rk reopen` and
 whole ledger once one such line is in it, with the "written by kit X" message
 above: update every machine first, then restart old sessions.
 
+From 0.2.10: `rk stage-unclaim` writes a claim line with an empty session. A
+0.2.9 `rk` refuses the ledger once one is in it (the same "written by kit X"
+message); from 0.2.10 on, a line of an unknown event or a bad claim line ends
+its error with "a newer research-kit may have written it: update the plugin".
+
 ## Kinds
 
 One file per kind, copied to `pm/kinds/<kind>.md` in your repo. Add kinds as
@@ -383,6 +388,7 @@ rk ui [--port N]            local browser view of the ledger, notes and inbox; n
 rk doctor [--stage S-n]     read-only check of ledger, folders, git: exit 1 on hard findings (SOFT: also a claim line on a stage that is not open, and imported entries whose source file is gone)
 rk reref OLD NEW [--dry-run]   point refs at OLD to NEW, after a file was moved by hand
 rk stage-open S-n [--follows S-m]   open a planned stage: next NN, folder renamed, refs rewritten
+rk stage-unclaim S-n --note N   pause a stage: any session frees its claim (plain open, N stored as reason, shown at session start; a running task of it is named in a warning); rk stage-claim S-n takes it again
 rk stage-rename S-n <kind>-<topic> [--note N]   rename the kind-topic part of a stage title (a done stage needs --note)
 rk stage-close S-n --sign-off D-m   close a stage, last; runs the doctor --stage checks first
 rk render                   rebuild pm/STATUS.md

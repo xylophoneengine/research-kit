@@ -1149,8 +1149,8 @@ def _ledger_block(root: str, sid: str = "") -> None:
         "repo root, teammates add --who <name>"
     )
     # doctor --start: its first 3 kit lines (the rest: not "spec: ", "stage: ", "S-n
-    # claimed by "), then every claim line (S-6 R4), then every "spec: " line; only on
-    # exit 0 (an older rk.py or any failure prints nothing)
+    # claimed by ", "S-n unclaimed by "), then every claim line (S-6 R4, D-214), then
+    # every "spec: " line; only on exit 0 (an older rk.py or any failure prints nothing)
     env: dict[str, str] | None = (
         {**os.environ, "CLAUDE_CODE_SESSION_ID": sid} if sid else None
     )
@@ -1160,7 +1160,7 @@ def _ledger_block(root: str, sid: str = "") -> None:
         lines: list[str] = d.split("\n")
         claim: list[str] = [
             ln for ln in lines
-            if ln.startswith("stage: ") or re.match(r"S-[0-9]+ claimed by ", ln)
+            if ln.startswith("stage: ") or re.match(r"S-[0-9]+ (un)?claimed by ", ln)
         ]
         spec: list[str] = [ln for ln in lines if ln.startswith("spec: ")]
         kit: list[str] = [ln for ln in lines if ln not in claim and ln not in spec]

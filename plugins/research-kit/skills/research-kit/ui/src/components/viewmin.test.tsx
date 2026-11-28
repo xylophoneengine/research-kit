@@ -39,11 +39,29 @@ test("DB-112 F1: a claim history line keeps its kit and sid meta", () => {
   expect(line).toMatch(/lead claimed by aaaaaaaa kit=0\.2\.9 sid=aaaaaaaa$/);
 });
 
-test("DB-112 F2: a claim event with an empty session reads `claimed (no session)`", () => {
-  const html = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv, claimEv("")])} id="S-1" />);
-  const line = lis(html).find((l) => l.includes("claimed"));
-  expect(line).toMatch(/lead claimed \(no session\)$/);
+// D-214, D-217: rk stage-unclaim writes a claim with an empty session; the kit sends the old holder as `unclaimed`
+const UN: Entry = { ...CL, claim: "", shown: "open", unclaimed: SID, extra: { reason: "pause for data" } };
+const unEv: Ev = claimEv("", { line: 3, ts: "2026-11-20T10:05:00+01:00", who: "dev" });
+
+test("D-217: an empty-session claim reads `unclaimed by <sid8 of the old holder>`, never a claim by ''", () => {
+  const html = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv, claimEv(SID), unEv], [UN])} id="S-1" />);
+  const line = lis(html).find((l) => l.includes("unclaimed"));
+  expect(line).toMatch(/dev unclaimed by aaaaaaaa$/);
   expect(html).not.toMatch(/claimed by\s*</);
+  const log = renderToStaticMarkup(<Log entries={[UN]} events={[addEv, claimEv(SID), unEv]} ledgerIds={new Set(["S-1"])} />);
+  expect(txt(log)).toContain("unclaimed by aaaaaaaa");
+  // no claim before it (a hand-made line): plain `unclaimed`
+  const bare = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv, unEv], [UN])} id="S-1" />);
+  expect(lis(bare).find((l) => l.includes("unclaimed"))).toMatch(/dev unclaimed$/);
+});
+
+test("D-214: the claim row of an unclaimed stage: `unclaimed by <sid8> <when>: <reason>`", () => {
+  const html = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv, claimEv(SID), unEv], [UN])} id="S-1" />);
+  const row = /<dt[^>]*>claimed<\/dt><dd[^>]*>([^<]*)</.exec(html)?.[1] ?? "";
+  expect(row).toMatch(/^unclaimed by aaaaaaaa 2026-11-\d\d \d\d:05: pause for data$/); // local time
+  // a stage never unclaimed (no `unclaimed`, or an older kit) has no claim row
+  const plain = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv], [{ ...UN, unclaimed: undefined }])} id="S-1" />);
+  expect(plain).not.toMatch(/<dt[^>]*>claimed<\/dt>/);
 });
 
 test("DB-112 F3: no `stored:` line for a claimed stage (the claimed row explains running)", () => {

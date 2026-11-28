@@ -121,6 +121,9 @@ entries are exempt):
       also from another session; one stage per session, its old claim ends;
       stage-close ends a claim; a claimed stage shows "running <sid8>"; add
       without --stage goes to the session's stage, else the single open one)
+  python3 -I rk.py stage-unclaim S-n --note TEXT   (a pause: any session frees
+      open stage S-n, plain open again, --note stored as its reason; a running
+      task of it gets a warning line; any session retakes it with stage-claim)
   python3 -I rk.py token [--stages]   (read-only: the session's file token, the
       code of its claimed stage, else its first 8 characters, nothing without a
       session id; names handoff-<date>-<token>.md, auto-<stamp>-<token>.md,

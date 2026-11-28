@@ -10,6 +10,7 @@ import {
   age,
   backlinks,
   byId,
+  claimText,
   diffKey,
   diffNow,
   earlierTitles,
@@ -22,6 +23,7 @@ import {
   stageCodeOf,
   storedLine,
   supersededBy,
+  unclaimInfo,
   type DiffResponse,
   type Entry,
   type FileChange,
@@ -72,15 +74,14 @@ function Val({ v, ids, own }: { v: unknown; ids: Set<string>; own?: string }) {
   );
 }
 
-function HistoryLine({ ev, ids, own }: { ev: Ev; ids: Set<string>; own?: string }) {
+function HistoryLine({ ev, events, ids, own }: { ev: Ev; events: Ev[]; ids: Set<string>; own?: string }) {
   const meta = evMeta(ev);
-  const session = typeof ev.f.session === "string" ? ev.f.session : "";
   return (
     <li className="text-xs">
       <span className="font-mono text-muted-foreground">{fmtTs(ev.ts)}</span> {ev.who}{" "}
       {ev.ev === "claim" ? (
-        // DB-112 F1, F2: the claim line keeps its meta; an empty session is said
-        <span className="font-semibold">{session ? `claimed by ${session.slice(0, 8)}` : "claimed (no session)"}</span>
+        // DB-112 F1: the claim line keeps its meta; D-217: an empty session is an unclaim
+        <span className="font-semibold">{claimText(events, ev)}</span>
       ) : (
         <>
           <span className="font-semibold">{ev.ev}</span>
@@ -297,9 +298,13 @@ export function EntryDetail({
   const claimTs: string | undefined = ledger.events
     .filter((v) => v.id === e.id && v.ev === "claim" && v.f.session === e.claim)
     .pop()?.ts;
+  // D-214: a stage rk stage-unclaim freed keeps the row: `unclaimed by <sid8> <when>: <reason>`
+  const un = unclaimInfo(e, ledger.events);
   const claimRow: [string, React.ReactNode][] = e.claim
     ? [["claimed", `${e.claim.slice(0, 8)} (session ${e.claim}${claimTs ? `, since ${fmtTs(claimTs)}` : ""})`]]
-    : [];
+    : un
+      ? [["claimed", `unclaimed by ${un.by}${un.ts ? ` ${fmtTs(un.ts)}` : ""}${un.reason ? `: ${un.reason}` : ""}`]]
+      : [];
   const fields: [string, React.ReactNode][] = [
     ["owner", e.owner || "-"],
     ...claimRow,
@@ -429,7 +434,7 @@ export function EntryDetail({
       <Section title="history">
         <ul className="space-y-1">
           {events.map((v) => (
-            <HistoryLine key={v.line} ev={v} ids={ids} own={own} />
+            <HistoryLine key={v.line} ev={v} events={events} ids={ids} own={own} />
           ))}
         </ul>
       </Section>

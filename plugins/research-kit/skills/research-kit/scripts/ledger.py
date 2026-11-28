@@ -1,7 +1,8 @@
 """Ledger store for research-kit: pm/ledger.jsonl, an append-only event log.
 
 Each line is one event on one entry: {"ts", "who", "ev": "add"|"set", "id", "f"};
-"ev": "claim" with f {"session": <id>} gives an open stage to a session (D-153).
+"ev": "claim" with f {"session": <id>} gives an open stage to a session (D-153),
+with f {"session": ""} ends its claim (rk stage-unclaim, D-217).
 Current state of an entry = its events folded in file order. Nothing is ever
 rewritten. Reached through rk.py (store subcommands). Every event also carries
 "kit" (plugin version) and, when the session id is known, "sid"; a stage's add
@@ -104,7 +105,7 @@ COMMANDS: frozenset[str] = frozenset(
         "add", "start", "close", "drop", "shelve", "reopen", "set", "supersede",
         "list", "show", "search", "recent", "render", "stage-close", "brief-check",
         "import", "doctor", "reref", "stage-open", "stage-rename", "staged", "land",
-        "stage-claim", "token",
+        "stage-claim", "stage-unclaim", "token",
     }
 )
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
@@ -113,6 +114,7 @@ ANY_ID_RE: re.Pattern[str] = re.compile(r"\b[A-Z]{1,3}-[1-9][0-9]*\b")
 HINT: str = (
     "fix the line by hand outside Claude (agents' edits of the ledger are blocked)"
 )
+NEWER: str = "a newer research-kit may have written it: update the plugin"  # D-217
 STR_FIELDS: tuple[str, ...] = (
     "type", "title", "status", "owner", "stage", "note", "desc", "branch"
 )
@@ -186,13 +188,14 @@ class Entry:
     branch: str = ""  # the task branch the files were read from
     commits: list[str] = field(default_factory=list)  # short hashes
     claim: str = ""  # an open stage: the session id that claims it (D-153)
+    unclaimed: str = ""  # an open stage rk stage-unclaim freed: the old holder
 
 
 # ---- reading and folding ----------------------------------------------------
 
 
-def _bad(n: int, what: str) -> LedgerError:
-    return LedgerError(f"{LEDGER_REL}:{n}: {what}; {HINT}")
+def _bad(n: int, what: str, hint: str = HINT) -> LedgerError:
+    return LedgerError(f"{LEDGER_REL}:{n}: {what}; {hint}")
 
 
 def _main_checkout(d: Path) -> Path:
@@ -381,7 +384,7 @@ def _fold(
         ):
             raise _bad(n, "needs string ts, who, id and an object f")
         if kind not in EVENTS:
-            raise _bad(n, f"unknown ev {kind!r}")
+            raise _bad(n, f"unknown ev {kind!r}", NEWER)
         if not ID_RE.match(eid):
             raise _bad(n, f"bad id {eid!r}")
         status: object = f.get("status")
@@ -426,7 +429,7 @@ def _fold(
         if status == "running":
             entry.started = ts
         if entry.status != "open":  # stage-close, drop or shelve end a claim
-            entry.claim = ""
+            entry.claim = entry.unclaimed = ""
         entry.updated = ts
         entry.lines.append(n)
     return state
@@ -439,19 +442,24 @@ def _claim(
     its claim on any other stage ends (one stage per session). A claim on a
     stage that is not open has no effect (None: fold skips the line, `updated`
     and `lines` stay; doctor names it, `_ignored_claims`): a union merge of two
-    branches can put it after the stage's close (crit1 W3 F2)."""
+    branches can put it after the stage's close (crit1 W3 F2). An empty session
+    (rk stage-unclaim, D-217) ends the stage's claim; `unclaimed` keeps the
+    holder until the next claim or status change."""
     sess: object = f.get("session")
-    if set(f) != {"session"} or not isinstance(sess, str) or not sess:
-        raise _bad(n, 'a claim needs f {"session": <session id>} only')
+    if set(f) != {"session"} or not isinstance(sess, str):
+        raise _bad(n, 'a claim needs f {"session": <session id>} only', NEWER)
     e: Entry | None = state.get(eid)
     if e is None or e.type != "stage":
         raise _bad(n, f"claim on {eid}: not a stage")
     if e.status != "open":
         return None
+    if not sess:
+        e.unclaimed, e.claim = e.claim, ""
+        return e
     for x in state.values():
         if x.claim == sess:
             x.claim = ""
-    e.claim = sess
+    e.claim, e.unclaimed = sess, ""
     return e
 
 
@@ -2674,6 +2682,46 @@ def _cmd_stage_claim(a: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_stage_unclaim(a: argparse.Namespace) -> int:
+    """Any session frees open stage S-n (D-214..D-216): the set of reason and
+    note, then a claim line with an empty session; the stage is plain open. A
+    running task of the stage gets a warning line, never a refusal."""
+    repo: Path = _repo(a)
+    who: str = _name(a.who, "--who")
+    note: str = _need_note(a)
+    said: list[str] = []
+    warn: list[str] = []
+
+    def build(state: dict[str, Entry]) -> list[dict[str, object]]:
+        sid: str = resolve(state, a.id, stage=True)
+        st: Entry = state[sid]
+        if st.status != "open":
+            raise LedgerError(
+                f"{sid} is {st.status}: only an open stage is unclaimed"
+            )
+        if not st.claim:
+            said[:] = [f"{sid} is not claimed"]
+            return []
+        said[:] = [f"unclaimed {sid} from session {st.claim[:8]}: {_cut(note)}"]
+        warn[:] = [
+            f"warning: {x.id} running (owner {x.owner}): stage, reopen or close it"
+            for x in sorted(state.values(), key=lambda x: x.lines[0])
+            if x.stage == sid and x.status == "running"
+        ]
+        return [
+            make_event(
+                who, "set", sid, {"note": _note_plus(st.note, note), "reason": note}
+            ),
+            make_event(who, "claim", sid, {"session": ""}),
+        ]
+
+    append(repo, build)
+    _say(said)
+    for line in warn:
+        print(line, file=sys.stderr)
+    return 0
+
+
 def _code(st: Entry) -> str:
     """A stage's code (`03b` of `03b-paper-x`); its id for a title without one."""
     return st.title.split("-", 1)[0] if STAGE_RE.match(st.title) else st.id
@@ -3018,6 +3066,7 @@ def _show_one(
     for line in notes:  # SHOW-NOTES: the live viewer notes linking this entry
         print(line)
     print("history:")
+    held: str = ""  # the last claiming session: an unclaim names it (D-215)
     for _, ev in events:
         if ev.get("id") != e.id:
             continue
@@ -3025,6 +3074,12 @@ def _show_one(
         pairs: str = ", ".join(
             f"{k}={_val(v)}" for k, v in (f.items() if isinstance(f, dict) else [])
         )
+        if ev.get("ev") == "claim" and isinstance(f, dict):
+            sess: object = f.get("session")
+            if sess == "":
+                pairs += f" (unclaimed from session {held or '-'})"
+            elif isinstance(sess, str):
+                held = sess
         print(f"  {ev.get('ts')} {ev.get('who')} {ev.get('ev')} {pairs}")
         meta: str = _meta(ev)
         if meta:
@@ -4328,8 +4383,9 @@ def _doctor_start(a: argparse.Namespace) -> int:
 
 def _claim_lines(state: dict[str, Entry], sess: str) -> list[str]:
     """R4: the stage this session claims, or none, then each open stage another
-    session claims with its take-over command; [] when no stage is open and
-    without a session id (it can claim nothing)."""
+    session claims with its take-over command, and each one rk stage-unclaim
+    freed with its reason (D-214); [] when no stage is open and without a
+    session id (it can claim nothing)."""
     if not sess or not any(
         x.type == "stage" and x.status == "open" for x in state.values()
     ):
@@ -4343,6 +4399,12 @@ def _claim_lines(state: dict[str, Entry], sess: str) -> list[str]:
         if st.claim and st.claim != sess:
             out.append(
                 f"{st.id} claimed by {st.claim[:8]}; take over: rk stage-claim {st.id}"
+            )
+        elif st.unclaimed:
+            why: str = _cut(str(st.extra.get("reason") or "-"))
+            out.append(
+                f"{st.id} unclaimed by {st.unclaimed[:8]}: {why}; take it: rk "
+                f"stage-claim {st.id}"
             )
     return out
 
@@ -4661,6 +4723,17 @@ def _parser() -> argparse.ArgumentParser:
         description=f"The calling session ({SID_ENV}) claims open stage ID, also "
         "one another session claims; its claim on another stage ends.",
     ).add_argument("id")
+    pf: argparse.ArgumentParser = sub.add_parser(
+        "stage-unclaim",
+        parents=[common],
+        description="Any session frees open stage ID (a pause): plain open, no "
+        "session; a running task of it is named, not refused.",
+    )
+    pf.add_argument("id")
+    pf.add_argument(
+        "--note", default=None,
+        help="required: why; added to the note and stored as the stage's `reason`",
+    )
     pr: argparse.ArgumentParser = sub.add_parser("stage-rename", parents=[common])
     pr.add_argument("id")
     pr.add_argument("topic")
@@ -4730,6 +4803,7 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "reref": _cmd_reref,
     "stage-open": _cmd_stage_open,
     "stage-claim": _cmd_stage_claim,
+    "stage-unclaim": _cmd_stage_unclaim,
     "token": _cmd_token,
     "stage-rename": _cmd_stage_rename,
 }

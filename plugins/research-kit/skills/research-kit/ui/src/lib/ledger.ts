@@ -12,6 +12,7 @@ export type Entry = {
   extra: Record<string, string | boolean>; lines: number[];
   shown?: string; // the kit's status to display (an open entry of a planned stage: planned); see shownStatus
   claim?: string; // full session id, empty when unclaimed
+  unclaimed?: string; // an open stage rk stage-unclaim freed: the old holder's session id (0.2.10)
 };
 export type Ev = {
   line: number; ts: string; who: string; ev: "add" | "set" | "claim";
@@ -504,6 +505,26 @@ export function storedLine(e: Entry, stage: Entry | undefined): string {
   return stage && stage.status === shown
     ? `stored: ${e.status} (stage ${stage.id} is ${shown})`
     : `stored: ${e.status}`;
+}
+
+// a claim line in words (DB-112 F4): `claimed by <sid8>`; an empty session is rk
+// stage-unclaim (D-217): `unclaimed by <sid8>` of the last session that claimed the stage before it
+export function claimText(events: Ev[], v: Ev): string {
+  const session = typeof v.f.session === "string" ? v.f.session : "";
+  if (session) return `claimed by ${session.slice(0, 8)}`;
+  const held = events
+    .filter((x) => x.id === v.id && x.ev === "claim" && x.line < v.line && x.f.session)
+    .pop()?.f.session;
+  return typeof held === "string" ? `unclaimed by ${held.slice(0, 8)}` : "unclaimed";
+}
+
+// the unclaimed stage's claim row (D-214, D-189): the old holder, the unclaim line's ts and the reason;
+// undefined unless the kit says the stage is unclaimed (`unclaimed`, cleared by a claim or a status change)
+export function unclaimInfo(e: Entry, events: Ev[]): { by: string; ts: string; reason: string } | undefined {
+  if (!e.unclaimed || e.claim) return undefined;
+  const ts = events.filter((v) => v.id === e.id && v.ev === "claim" && v.f.session === "").pop()?.ts ?? "";
+  const reason = typeof e.extra.reason === "string" ? e.extra.reason : "";
+  return { by: e.unclaimed.slice(0, 8), ts, reason };
 }
 
 // idOnly: the query is a list of ids / labels (split on spaces and commas);
