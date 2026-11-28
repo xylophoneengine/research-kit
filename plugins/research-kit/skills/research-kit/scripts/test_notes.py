@@ -391,6 +391,13 @@ def test_r5_take_and_dismiss_refusals() -> None:
         for argv in (("take", "I-3"), ("dismiss", "I-3", "--note", "n", "--desc", "d")):
             r = rk(repo, "inbox", *argv, "--who", "user")
             assert r.returncode == 1 and "--who user" in r.stdout, (argv, r)
+        # blind9 2: a placeholder --desc is refused on take and dismiss
+        for argv in (("take", "I-3", "--desc", "<for a human>"),
+                     ("dismiss", "I-3", "--note", "n", "--desc", "<text>")):
+            r = rk(repo, "inbox", *argv)
+            assert r.returncode == 1 and "is a placeholder from an example" in (
+                r.stdout
+            ), (argv, r)
         assert sha(repo / "pm" / "ledger.jsonl") == led
         assert notes.read_inbox(repo)[2]["status"] == "pending"
         dis: dict[str, object] = notes.read_inbox(repo)[1]

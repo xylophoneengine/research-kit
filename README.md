@@ -362,7 +362,7 @@ show` names the stored and the shown status.
 
 ```
 rk add <type> <title> --desc T  log a task, decision, deferred item, ...; --desc (full sentences for a human) is required, --note is the agent trace (a task needs it); imports are exempt
-rk add stage <kind>-<topic> plan a stage (--open: open now (refused while a stage of its kind is open, 3.1); --follows, --before, --after)
+rk add stage <kind>-<topic> --desc T  plan a stage (--open: open now (refused while a stage of its kind is open, 3.1); --follows, --before, --after)
 rk start|close|drop|reopen  change status (close and drop take --note and --desc: --desc is full sentences for a human, --note the agent trace; an old entry without a desc cannot be closed, dropped, shelved, staged or landed until `rk set ID --desc` gives it one)
 rk shelve                   known, not planned now: leaves the open list (needs --note and --desc)
 rk close|drop|shelve|reopen|set ID...  several ids: one write, one receipt line each, one bad id refuses all;

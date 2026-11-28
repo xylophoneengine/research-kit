@@ -3114,6 +3114,9 @@ def test_unclaim_fold_and_upgrade_hint() -> None:  # D-217
         "", SA, "open"
     ), st["S-1"]
     assert L.shown_status(st, st["S-1"]) == "open" and st["S-1"].lines == [1, 2, 3]
+    # crit3 m1: a second empty claim (a union merge) keeps the holder
+    st = fold(stage + claim("S-1", SA) + claim("S-1", "") + claim("S-1", ""))
+    assert (st["S-1"].claim, st["S-1"].unclaimed) == ("", SA), st["S-1"]
     st = fold(stage + claim("S-1", SA) + claim("S-1", "") + claim("S-1", SB))
     assert (st["S-1"].claim, st["S-1"].unclaimed) == (SB, "")  # retaken
     done: str = json.dumps(L.make_event("lead", "set", "S-1", {"status": "done"}))
@@ -3260,7 +3263,7 @@ def test_stage_unclaim() -> None:  # B5, D-214..D-216
             "unclaimed S-1 from session aaaaaaaa: pause: wait for data\n"
         ), out
         assert err == (
-            "warning: T-1 running (owner lead): stage, reopen or close it\n"
+            "warning: T-1 running (owner lead): rk staged, reopen or close T-1\n"
         ), err
         evs: list[dict[str, Any]] = jl(repo)[n:]
         assert [(e["ev"], e["id"], e["f"], e["sid"]) for e in evs] == [
@@ -3301,6 +3304,62 @@ def test_stage_unclaim() -> None:  # B5, D-214..D-216
             assert not any("unclaimed by" in x for x in start_lines(repo))
         st = L.load(repo)["S-1"]
         assert (st.claim, st.unclaimed) == (SB, "")
+        # blind9 3: the pause reason is shown only while the stage is unclaimed
+        out = lrun(repo, "show", "S-1")[1]
+        assert "\nreason:" not in out and "pause: wait for data" in out, out  # note
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            lrun(repo, "stage-unclaim", "S-1", "--note", "again")
+        assert "\nreason: again\n" in lrun(repo, "show", "S-1")[1]
+
+
+def test_show_keeps_a_reason_not_from_unclaim() -> None:  # blind9 3
+    """A claimed stage's reason from a reopen is no pause reason: show keeps it."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            assert lrun(repo, "add", "stage", "paper-x", "--open")[0] == 0
+            assert lrun(repo, "stage-unclaim", "S-1", "--note", "pause")[0] == 0
+            assert lrun(repo, "stage-claim", "S-1")[0] == 0
+        sign_off_close(repo, "S-1")
+        with env(CLAUDE_CODE_SESSION_ID=SA):
+            assert lrun(repo, "reopen", "S-1", "--note", "more work")[0] == 0
+        st: Entry = L.load(repo)["S-1"]
+        assert st.claim == SA and st.extra["reason"] == "more work", st
+        assert "\nreason: more work\n" in lrun(repo, "show", "S-1")[1]
+
+
+def test_desc_placeholder_refused() -> None:  # blind9 2
+    """A --desc that is only an example's `<...>` placeholder is refused on
+    every command that takes --desc; an import is exempt."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        want: str = (
+            "error: --desc '<for a human>' is a placeholder from an example: "
+            "replace it with full sentences for a human reader\n"
+        )
+        ph: tuple[str, str] = ("--desc", " <for a human> ")
+        assert lrun(repo, "add", "task", "t", "--note", "n")[0] == 0  # T-1
+        for argv in (
+            ("add", "decision", "x", "--owner", "user", *ph),
+            ("supersede", "T-1", "u", "--owner", "user", *ph),
+            ("set", "T-1", *ph),
+            ("close", "T-1", "--note", "ok", *ph),
+            ("drop", "T-1", "--note", "no", *ph),
+            ("shelve", "T-1", "--note", "later", *ph),
+            ("staged", "T-1", "--note", "s", *ph),
+        ):
+            assert raw_refused(repo, *argv) == want, argv
+        assert raw_refused(repo, "set", "T-1", "--desc", "<text>").startswith(
+            "error: --desc '<text>' is a placeholder"
+        )
+        # a desc that only holds a placeholder among words is a desc
+        assert lrun_raw(repo, "set", "T-1", "--desc", "Keeps <x> as is.")[0] == 0
+        code, out = lrun_raw(
+            repo, "add", "decision", "old", "--imported", "--source", "a:1",
+            "--status", "done", "--owner", "user", "--note", "n",
+            "--desc", "<for a human>",
+        )
+        assert code == 0, out  # imports exempt
 
 
 def test_reopen_of_several_stages_claims_the_last() -> None:  # R2 (lead: one line)

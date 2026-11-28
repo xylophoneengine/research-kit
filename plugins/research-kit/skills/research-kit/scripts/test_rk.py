@@ -1624,11 +1624,18 @@ def test_shipped_add_examples_carry_desc() -> None:
         r"`[^`\n]*\brk(?:\.py\")? (?:add (?:task|decision|debt|deferred|fetch|handoff"
         r"|stage) \"?[<\w]|supersede )[^`\n]*`"
     )
-    bad: list[str] = [
-        f"{f.name}: {m.group(0)[:70]}"
-        for f in files
+    readme: Path = REAL_TEMPLATE.parents[4] / "README.md"  # crit3 m2: its rows too
+    row: re.Pattern[str] = re.compile(r"^rk (?:add \S+ \S+|supersede ).*$", re.M)
+    found: list[tuple[str, str]] = [
+        (f.name, m.group(0))
+        for f in [*files, readme]
         for m in call.finditer(f.read_text())
-        if "--desc" not in m.group(0) and "--imported" not in m.group(0)
+    ] + [("README.md", m.group(0)) for m in row.finditer(readme.read_text())]
+    assert any(s.startswith("rk add stage ") for _, s in found)  # the rows are seen
+    bad: list[str] = [
+        f"{name}: {s[:70]}"
+        for name, s in found
+        if "--desc" not in s and "--imported" not in s
     ]
     assert not bad, bad
 

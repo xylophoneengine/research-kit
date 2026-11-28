@@ -391,7 +391,10 @@ def _take(repo: Path, a: argparse.Namespace) -> str:
             ["add", x["type"], "t", "--desc=t"]  # placeholders, set below
         )
         add.title = x["title"]
-        desc: str = a.desc.strip() if a.desc and a.desc.strip() else x["text"]
+        desc: str = (
+            ledger.no_placeholder(a.desc.strip())
+            if a.desc and a.desc.strip() else x["text"]
+        )
         # blind7 F2: the item reference is the desc's tail (`rk search "inbox
         # I-k"` finds it, arch1 D1); --note is the lead's alone, so `add task
         # needs --note` applies as to any add
@@ -410,7 +413,7 @@ def _take(repo: Path, a: argparse.Namespace) -> str:
 def _dismiss(repo: Path, a: argparse.Namespace) -> None:
     who: str = _agent(a.who)
     note: str = _text(a.note, "--note")
-    desc: str = _text(a.desc, "--desc")
+    desc: str = ledger.no_placeholder(_text(a.desc, "--desc"))
 
     def build(state: dict[str, Obj]) -> Obj:
         x: Obj = _pending(state, a.id)

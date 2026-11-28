@@ -111,6 +111,7 @@ COMMANDS: frozenset[str] = frozenset(
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
 TASK_LINE_RE: re.Pattern[str] = re.compile(r"^[ \t]*TASK:(.*)$", re.M)
 ANY_ID_RE: re.Pattern[str] = re.compile(r"\b[A-Z]{1,3}-[1-9][0-9]*\b")
+PLACEHOLDER_RE: re.Pattern[str] = re.compile(r"<[^<>]*>")  # a whole --desc "<...>"
 HINT: str = (
     "fix the line by hand outside Claude (agents' edits of the ledger are blocked)"
 )
@@ -453,8 +454,8 @@ def _claim(
         raise _bad(n, f"claim on {eid}: not a stage")
     if e.status != "open":
         return None
-    if not sess:
-        e.unclaimed, e.claim = e.claim, ""
+    if not sess:  # a stage that holds no claim keeps `unclaimed` (crit3 m1)
+        e.unclaimed, e.claim = e.claim or e.unclaimed, ""
         return e
     for x in state.values():
         if x.claim == sess:
@@ -1934,8 +1935,21 @@ def _cut(note: str) -> str:
 
 
 def _desc_of(a: argparse.Namespace) -> str:
-    """The stripped --desc of a command ('' when not given)."""
-    return (getattr(a, "desc", None) or "").strip()
+    """The stripped --desc of a command ('' when not given); a placeholder is
+    refused (`no_placeholder`), except on an import."""
+    desc: str = (getattr(a, "desc", None) or "").strip()
+    return desc if getattr(a, "imported", False) else no_placeholder(desc)
+
+
+def no_placeholder(desc: str) -> str:
+    """`desc`, unless all of it is an example's `<...>` placeholder (blind9 2):
+    an agent that copied `--desc "<for a human>"` as is."""
+    if PLACEHOLDER_RE.fullmatch(desc.strip()):
+        raise LedgerError(
+            f"--desc {desc.strip()!r} is a placeholder from an example: replace "
+            "it with full sentences for a human reader"
+        )
+    return desc
 
 
 def _need_desc(cmd: str, e: Entry, desc: str) -> None:
@@ -2395,6 +2409,8 @@ def _cmd_set(a: argparse.Namespace) -> int:
         )
     if a.desc is not None and not a.desc.strip():
         raise LedgerError("--desc needs text: full sentences for a human reader")
+    if a.desc is not None:
+        no_placeholder(a.desc)
     if a.status in ("shelved", "dropped") and a.note is None:  # Q4
         raise LedgerError(
             f"--status {a.status} needs --note: why (it is stored as the reason)"
@@ -2704,7 +2720,8 @@ def _cmd_stage_unclaim(a: argparse.Namespace) -> int:
             return []
         said[:] = [f"unclaimed {sid} from session {st.claim[:8]}: {_cut(note)}"]
         warn[:] = [
-            f"warning: {x.id} running (owner {x.owner}): stage, reopen or close it"
+            f"warning: {x.id} running (owner {x.owner}): rk staged, reopen or close "
+            f"{x.id}"
             for x in sorted(state.values(), key=lambda x: x.lines[0])
             if x.stage == sid and x.status == "running"
         ]
@@ -3019,12 +3036,29 @@ def _file_line(x: dict[str, object]) -> str:
     return f"  {x['status']} {name}  {count}{at}"
 
 
+def _paused_reason(e: Entry, events: list[tuple[int, dict[str, object]]]) -> bool:
+    """`e`'s reason was set by rk stage-unclaim: the last line that sets a
+    reason is followed by an empty claim (blind9 3: show prints it only while
+    the stage is `unclaimed`)."""
+    mine: list[dict[str, object]] = [ev for _, ev in events if ev.get("id") == e.id]
+    k: int = max(
+        (i for i, ev in enumerate(mine)
+         if isinstance(f := ev.get("f"), dict) and "reason" in f),
+        default=-1,
+    )
+    nxt: dict[str, object] | None = mine[k + 1] if 0 <= k < len(mine) - 1 else None
+    return nxt is not None and nxt.get("ev") == "claim" and nxt.get("f") == {
+        "session": ""
+    }
+
+
 def _show_one(
     e: Entry,
     state: dict[str, Entry],
     events: list[tuple[int, dict[str, object]]],
     notes: list[str],
 ) -> None:
+    hide: str = "" if e.unclaimed or not _paused_reason(e, events) else "reason"
     fields: list[tuple[str, str]] = [  # the legacy_id field shows as label
         ("id", e.id), ("label", str(e.extra.get("legacy_id", ""))),
         ("type", e.type), ("title", e.title),
@@ -3043,7 +3077,7 @@ def _show_one(
         *(
             (k, str(v).replace("\n", "\\n"))
             for k, v in e.extra.items()
-            if k != "legacy_id" and (k != "queue" or e.status == "planned")
+            if k not in ("legacy_id", hide) and (k != "queue" or e.status == "planned")
         ),
     ]
     for k, v in fields:
