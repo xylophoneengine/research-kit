@@ -184,6 +184,15 @@ export function NoteFilters({
     <div className="flex flex-wrap items-center gap-2">
       <Multi label="author" options={plainOpts(f.author)} selected={route.author} onChange={(v) => patch({ author: v })} />
       <Multi label="linked" options={link} selected={route.link} onChange={(v) => patch({ link: v })} />
+      <Button
+        variant={route.group ? "secondary" : "outline"}
+        size="sm"
+        aria-pressed={route.group}
+        title="rows are the items the notes are on; a click opens the item with its notes"
+        onClick={() => patch({ group: !route.group })}
+      >
+        group by item
+      </Button>
       <Clear show={route.author.length > 0 || route.link.length > 0} onClick={() => patch({ author: [], link: [] })} />
     </div>
   );

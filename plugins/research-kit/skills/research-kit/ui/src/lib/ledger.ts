@@ -35,6 +35,7 @@ export type Route = {
   // T-193: the notes tab's filters (author; a linked entry or stage) and the inbox tab's
   // (status, null = the default `pending`; type); own keys, so the ledger filters stay apart
   author: string[]; link: string[]; istatus: string[] | null; itype: string[];
+  group: boolean; // the notes tab: rows are the linked entries (`group=item`), not the notes
 };
 // the table's columns (same names), then the two timestamps that have no column
 export const SORT_KEYS = [
@@ -321,9 +322,28 @@ function hit(id: string, texts: string[], r: Route): boolean {
 // what a note's link filter can match: each linked id and the stage of each linked entry;
 // NONE = a note without links
 function linkKeys(n: Note, entries: Map<string, Entry>): string[] {
-  if (n.links.length === 0) return [NONE];
-  const stages = n.links.map((x) => entries.get(x)?.stage ?? "").filter(Boolean);
-  return [...new Set([...n.links, ...stages])];
+  const known = n.links.filter((x) => entries.has(x)); // an id not in the ledger opens nothing
+  if (known.length === 0) return [NONE];
+  const stages = known.map((x) => entries.get(x)?.stage ?? "").filter(Boolean);
+  return [...new Set([...known, ...stages])];
+}
+
+// the notes tab grouped by item (T-193, the user): each ledger entry the notes link, with
+// its note count, in the list tab's default order; `none` = the notes with no such link
+export function noteGroups(
+  notes: Note[],
+  entries: Map<string, Entry>,
+  types: Record<string, string>,
+): { rows: { id: string; e: Entry; n: number }[]; none: number } {
+  const count = new Map<string, number>();
+  let none = 0;
+  for (const n of notes) {
+    const known = [...new Set(n.links.filter((x) => entries.has(x)))];
+    if (known.length === 0) none++;
+    for (const x of known) count.set(x, (count.get(x) ?? 0) + 1); // under each linked entry
+  }
+  const es = sortDefault([...count.keys()].map((x) => entries.get(x) as Entry), types);
+  return { rows: es.map((e) => ({ id: e.id, e, n: count.get(e.id) ?? 0 })), none };
 }
 
 // the notes tab's rows: author, link (an entry or a stage) and search, newest first
@@ -439,6 +459,7 @@ export function parseRoute(hash: string): Route {
     link: multi("link"),
     istatus: !istatus ? null : istatus === "all" ? [] : multi("istatus"),
     itype: multi("itype"),
+    group: raw("group") === "item",
   };
 }
 
@@ -459,6 +480,7 @@ export function formatRoute(r: Route): string {
   if (r.link.length) p.push(`link=${enc(r.link)}`);
   if (r.istatus !== null) p.push(`istatus=${r.istatus.length ? enc(r.istatus) : "all"}`);
   if (r.itype.length) p.push(`itype=${enc(r.itype)}`);
+  if (r.group) p.push("group=item");
   if (r.e) p.push(`e=${encodeURIComponent(r.e)}`);
   return `#/${r.tab}${p.length ? "?" + p.join("&") : ""}`;
 }

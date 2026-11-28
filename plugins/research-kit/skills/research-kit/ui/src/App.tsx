@@ -23,6 +23,7 @@ import {
   idHint,
   itemRows,
   labelIndex,
+  NONE,
   noteRows,
   paneBelow,
   projectName,
@@ -36,7 +37,7 @@ import { MoonIcon, RefreshCwIcon, SearchIcon, SunIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
 import { useLedger, useNotes } from "@/useLedger";
-import { InboxTab, ItemDetail, NoteDetail, NotesTab } from "@/components/Notes";
+import { InboxTab, ItemDetail, NoteDetail, NoteGroupsTab, NotesTab } from "@/components/Notes";
 import { useRoute } from "@/useRoute";
 
 const TAB_NAMES: Tab[] = ["list", "board", "stages", "timeline", "notes", "inbox"];
@@ -100,6 +101,11 @@ export default function App() {
   const item = route.tab === "inbox" ? notes?.inbox.find((x) => x.id === route.e) : undefined;
   const ownTab = route.tab === "notes" || route.tab === "inbox";
   const walk = { selected: route.e, onSelect: open, onStep: (id: string) => patch({ e: id }) };
+  // grouped by item: the entry opens at its Notes section
+  const toNotes: boolean = route.tab === "notes" && route.group && !!route.e && ids.has(route.e);
+  useEffect(() => {
+    if (toNotes) document.querySelector("[data-notes]")?.scrollIntoView({ block: "start" });
+  }, [toNotes, route.e]);
   return (
     <EntryIndex.Provider value={index}>
     <div className="flex h-screen flex-col text-sm">
@@ -252,9 +258,19 @@ export default function App() {
                 {route.tab === "timeline" && (
                   <Log entries={rows} events={ledger.events} ledgerIds={ids} />
                 )}
-                {route.tab === "notes" && (
-                  <NotesTab rows={nRows} total={notes?.notes.length ?? 0} error={notesError} {...walk} />
-                )}
+                {route.tab === "notes" &&
+                  (route.group && !notesError ? (
+                    <NoteGroupsTab
+                      notes={nRows}
+                      entries={index.entries}
+                      types={ledger.types}
+                      // `no item`: the plain list of the notes without a ledger link
+                      onNone={() => patch({ group: false, link: [NONE], e: null })}
+                      {...walk}
+                    />
+                  ) : (
+                    <NotesTab rows={nRows} total={notes?.notes.length ?? 0} error={notesError} {...walk} />
+                  ))}
                 {route.tab === "inbox" && (
                   <InboxTab
                     rows={iRows}

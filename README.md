@@ -442,7 +442,9 @@ agents' notes under their own heading, which you can remove; an add box), and
 the notes and inbox tabs work like the list tab (rows, a filter bar, the search
 box, Up/Down, a detail pane). The notes tab lists every note, newest first,
 filtered by author or by a linked entry or stage; its pane shows the full note,
-its links (a click opens the entry) and edit and remove. The inbox tab has a form
+its links (a click opens the entry) and edit and remove. "group by item" turns the
+rows into the entries the notes are on, with a note count (a click opens the entry
+at its Notes section; `no item` lists the notes without a link). The inbox tab has a form
 for a suggested debt, task, deferred or fetch entry above the suggestions,
 filtered by status (pending by default) and type; the pane shows one, and a
 pending one of yours can be withdrawn (kept as dismissed). An entry that

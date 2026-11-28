@@ -17,8 +17,11 @@ import {
   firstLine,
   fmtTs,
   ITEM_TYPES,
+  NONE,
+  noteGroups,
   parseLinks,
   postNotes,
+  shownLabel,
   shownStatus,
   USER,
   type Entry,
@@ -336,6 +339,50 @@ export function NotesTab({
           <span title={n.text}>{firstLine(n.text)}</span>,
         ]}
         {...walk}
+      />
+    </div>
+  );
+}
+
+// the notes tab grouped by item (`group=item`): one row per linked entry with its note
+// count, in the list tab's order, then `no item` for the notes without a ledger link; a row
+// opens the entry (App scrolls the pane to its Notes section), `no item` the plain list of
+// those notes (`onNone`)
+export function NoteGroupsTab({
+  notes,
+  entries,
+  types,
+  onNone,
+  ...walk
+}: Rows & {
+  notes: Note[]; // filtered (author, linked, search) before grouping
+  entries: Map<string, Entry>;
+  types: Record<string, string>;
+  onNone: () => void;
+}) {
+  const g = noteGroups(notes, entries, types);
+  type Row = { id: string; e?: Entry; n: number };
+  const rows: Row[] = [...g.rows, ...(g.none ? [{ id: NONE, n: g.none }] : [])];
+  const pick = (id: string, go: (id: string) => void): void => (id === NONE ? onNone() : go(id));
+  return (
+    <div data-block="notes" data-group="item">
+      <div className="px-3 py-1 text-xs text-muted-foreground">
+        {g.rows.length} items with {notes.length} notes
+      </div>
+      <RowTable
+        cols={["id", "type", "status", "title", "notes"]}
+        wide={3}
+        rows={rows}
+        cells={(r) => [
+          r.e ? r.id : "-",
+          r.e && <TypeBadge type={r.e.type} />,
+          r.e && <StatusBadge status={shownStatus(r.e)}>{shownLabel(r.e)}</StatusBadge>,
+          r.e ? <span title={r.e.title}>{r.e.title}</span> : <span className="text-muted-foreground">no item</span>,
+          r.n,
+        ]}
+        selected={walk.selected}
+        onSelect={(id) => pick(id, walk.onSelect)}
+        onStep={(id) => id !== NONE && walk.onStep(id)} // Up / Down never leave the grouped view
       />
     </div>
   );

@@ -5,7 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "@/App";
 import { EntryDetail } from "@/components/EntryDetail";
-import { InboxTab, ItemDetail, NoteDetail, NotesTab } from "@/components/Notes";
+import { NoteFilters } from "@/components/Filters";
+import { InboxTab, ItemDetail, NoteDetail, NoteGroupsTab, NotesTab } from "@/components/Notes";
 import {
   byId,
   formatRoute,
@@ -218,6 +219,47 @@ test("T-193 notes tab: filters by author, by a linked entry or its stage, by tex
   expect(noteFacets(DATA.notes, byId(stageOf))).toEqual({
     author: ["crit1", "sr1", "user"], link: ["D-1", "S-1", "T-1", "T-2", "-"],
   });
+});
+
+const grouped = (hash: string, notes: Note[] = DATA.notes): string =>
+  renderToStaticMarkup(
+    <NoteGroupsTab
+      notes={noteRows(notes, ENTRIES, parseRoute(hash))}
+      entries={ENTRIES}
+      types={LEDGER.types}
+      onNone={() => {}}
+      {...walk}
+    />,
+  );
+
+test("T-193 group by item: rows are the linked entries in the list tab's order with their note count, then `no item`", () => {
+  expect(parseRoute("#/notes?group=item").group).toBe(true);
+  expect(formatRoute(parseRoute("#/notes?group=item&e=T-1"))).toBe("#/notes?group=item&e=T-1");
+  expect(parseRoute("#/notes").group).toBe(false);
+  const html = grouped("#/notes?group=item");
+  expect([...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((m) => m[1])).toEqual(["id", "type", "status", "title", "notes"]);
+  expect(rowIds(html)).toEqual(["T-1", "T-2", "D-1", "-"]); // running/open first, then by type, then id
+  const tr = (id: string): string => txt(new RegExp(`<tr[^>]*data-row="${id}"[^>]*>([\\s\\S]*?)</tr>`).exec(html)?.[1] ?? "");
+  expect(tr("T-1")).toBe("T-1 task open title T-1 2"); // N-1 and N-2
+  expect(tr("D-1")).toBe("D-1 decision superseded title D-1 1"); // N-2 counts under each of its links
+  expect(tr("-")).toBe("- no item 1"); // N-4
+  expect(txt(html)).toContain("3 items with 4 notes");
+});
+
+test("T-193 group by item: the author and text filters apply to the notes before grouping; a link not in the ledger is no item", () => {
+  expect(rowIds(grouped("#/notes?group=item&author=user"))).toEqual(["T-1", "T-2", "D-1"]); // N-2, N-3: no `no item`
+  expect(rowIds(grouped("#/notes?group=item&q=agent"))).toEqual(["T-1"]);
+  const stray: Note[] = [note("N-9", "user", "gone", ["X-9"], "2026-11-28T09:00:00+01:00")];
+  expect(rowIds(grouped("#/notes?group=item", stray))).toEqual(["-"]);
+  expect(noteRows(stray, ENTRIES, parseRoute("#/notes?link=-")).map((n) => n.id)).toEqual(["N-9"]); // `no item` opens these
+});
+
+test("T-193 group by item: off shows the note rows as before; the toggle sits in the filter bar", () => {
+  expect(rowIds(notesTab("#/notes"))).toEqual(["N-4", "N-3", "N-2", "N-1"]);
+  const bar = (hash: string): string =>
+    renderToStaticMarkup(<NoteFilters notes={DATA} entries={ENTRIES} route={parseRoute(hash)} patch={() => {}} />);
+  expect(bar("#/notes")).toMatch(/<button[^>]*aria-pressed="false"[^>]*>group by item<\/button>/);
+  expect(bar("#/notes?group=item")).toMatch(/<button[^>]*aria-pressed="true"[^>]*>group by item<\/button>/);
 });
 
 test("T-193 notes detail: author and dates as fields, links as id plus shown status (a superseded one with its successor), the full text", () => {
