@@ -1,10 +1,11 @@
-<!-- research-kit-kind software: 2026-11-27a -->
+<!-- research-kit-kind software: 2026-12-01a -->
 # Kind: software
 
-Applies to an app, library, tool or driver built with an orchestrator plus
-implementer agents. Read at session start and after every compact. Core
-`AGENTS.md` still applies: evidence tags (CONFIRMED / LIKELY / GUESS),
-the ledger (core 4.2), critics, waste. These rules add to it,
+Applies to an app, library, tool or driver built by the lead one-on-one or
+with an orchestrator plus implementer agents (`/team`, core 1). Read at session
+start and after every compact. Core `AGENTS.md` still applies: evidence tags
+(CONFIRMED / LIKELY / GUESS), the ledger (core 4.2), critics when a team runs,
+waste. These rules add to it,
 never relax it.
 
 Stage folder: `pm/stages/NN-software-<topic>/` (full mode). Light mode: use the
@@ -20,17 +21,17 @@ fit; without them, run each stage by hand from the rules below.
 |---|-------|--------------|-----------|
 | 1 | Design: goal, non-goals, why not an existing tool, interfaces; run as the design step of core 3.3 | optional aids: `superpowers:brainstorming` or `grilling` | Spec written in stage notes and the user's yes logged with the label `<stage code>/SPEC` (core 3.3) |
 | 2 | Plan: tasks sized to one sitting, signatures copied in | `superpowers:writing-plans` | Every task names its files, frozen signatures and a failing test; user approved the plan |
-| 3 | Tests first: failing tests for each task | a `/team` teammate | Test command output shows the new tests red for the stated reason |
-| 4 | Build: one task per implementer | `superpowers:subagent-driven-development` or `/team` | A named teammate ran the gate and the lead read the pasted tail: green |
-| 5 | Review: the loop critic and the round's disposable critic (core 2.1) | `/team` critics | No BLOCKING open and minors logged as debt (core 2.2), or every BLOCKING finding has an owner |
-| 6 | Fix and re-review | `/team` | Re-review read the raw diff; no BLOCKING open, minors logged as debt, or leftovers escalated after 2 rounds |
+| 3 | Tests first: failing tests for each task | the lead one-on-one, or a `/team` teammate | Test command output shows the new tests red for the stated reason |
+| 4 | Build: one task per implementer | the lead one-on-one, `superpowers:subagent-driven-development` or `/team` | The gate is green: the lead's own run one-on-one, else a named teammate ran it and the lead read the pasted tail |
+| 5 | Review: one-on-one the reviewer the user picks (user, a critic or the lead; core 1); with a team the loop critic and the round's disposable critic (core 2.1) | per the user's pick, or `/team` critics | No BLOCKING open and minors logged as debt (core 2.2), or every BLOCKING finding has an owner |
+| 6 | Fix and re-review | the lead one-on-one, or `/team` | Re-review read the raw diff; no BLOCKING open, minors logged as debt, or leftovers escalated after 2 rounds |
 | 7 | Verify on the real thing | the user | Hand-check list ticked by the user, failures turned into tasks |
-| 8 | Package and release | the lead plus teammates | README, CHANGELOG, CI green; the user published |
+| 8 | Package and release | the lead (plus teammates when a team runs) | README, CHANGELOG, CI green; the user published |
 
 ## Spec and tests
 
 1. Spec before code: no implementer starts without its spec section and signatures in the brief; cheap models make tests green, they do not decide what is correct.
-2. Failing test first: a teammate writes red tests before any implementation; a test that was never red proves nothing.
+2. Failing test first: the lead (one-on-one) or a teammate writes red tests before any implementation; a test that was never red proves nothing.
 3. Implementers may add test cases, never weaken, delete or reinterpret an assertion; if spec or test looks wrong they STOP and report (file, spec section, decision needed) because a precise stop beats a creative completion.
 4. Size a task to one sitting (roughly 10 to 40 assertions) and give "read exactly these files": long context lists make agents wander.
 5. Every brief carries a scope line ("you are doing task NN only; stage and stop"): neighbouring edits are the most common implementer failure.
@@ -41,7 +42,7 @@ fit; without them, run each stage by hand from the rules below.
 
 ## Gate and review
 
-10. Gate script, not trust: allowed-files list, test files may only gain lines, boundary lint for forbidden imports and calls, the test filter must match at least one test; a named teammate runs it and the lead reads the pasted tail; an agent's success report is not evidence.
+10. Gate script, not trust: allowed-files list, test files may only gain lines, boundary lint for forbidden imports and calls, the test filter must match at least one test; a named teammate runs it and the lead reads the pasted tail (one-on-one: the lead runs it and pastes the tail); an agent's success report is not evidence.
 11. Three failed gate runs on one task means escalate with the output (`ESCALATE BLOCKED`, core 5.3), not a fourth try: loops hide a bad brief.
 12. Frozen contracts file (public signatures, formats): only a task whose brief names it edits it, with a migration note, so parallel work stays mergeable.
 13. Critics re-read the code and raw evidence, not the earlier review notes: shared assumptions between code and its fake are invisible to tests.
@@ -73,7 +74,7 @@ fit; without them, run each stage by hand from the rules below.
 Read `Git policy:` in the appendix of `AGENTS.md`; core section 7 defines the three values (`user commits`, `orchestrator commits`, `integrator commits`). Software additions:
 
 - `user commits`: implementers work in the working tree on disjoint file sets, so parallel tasks never edit the same file.
-- `orchestrator commits`: only the lead merges into main (after no BLOCKING critic finding is open and minors are logged as debt, the Done when check passes, and a named teammate has run the full suite with the lead reading the tail); one `task` entry per plan task; its note records Tests / Impl / Review / Merged, one `--note` line per step (`rk set T-<n> --note ...`; notes append). There is one ledger per repo, in the main checkout: `rk` run inside a git worktree finds the main checkout's `pm/ledger.jsonl` by itself, so nobody passes a path and implementers in worktrees update their task as above. The lead merges with `git merge --no-ff --no-commit <branch>`, then `git add pm/ledger.jsonl`, then `git commit`, so each merge commit carries the ledger; no ledger-only commits; never commit `pm/ledger.jsonl` on a worktree branch.
+- `orchestrator commits`: only the lead merges into main (after no BLOCKING critic finding is open and minors are logged as debt, the Done when check passes, and a named teammate has run the full suite with the lead reading the tail, or one-on-one the lead ran it); one `task` entry per plan task; its note records Tests / Impl / Review / Merged, one `--note` line per step (`rk set T-<n> --note ...`; notes append). There is one ledger per repo, in the main checkout: `rk` run inside a git worktree finds the main checkout's `pm/ledger.jsonl` by itself, so nobody passes a path and implementers in worktrees update their task as above. The lead merges with `git merge --no-ff --no-commit <branch>`, then `git add pm/ledger.jsonl`, then `git commit`, so each merge commit carries the ledger; no ledger-only commits; never commit `pm/ledger.jsonl` on a worktree branch.
 - `integrator commits`: as `orchestrator commits` within each session (its own tasks, worktree branches, gate, suite run), with these changes: each session's branch is cut from the integration branch and reaches it only by a fast-forward the session named in `Integrator:` makes (rebase onto the moved branch first when it went ahead; never a merge commit); the full suite runs on the integration branch after each fast-forward; main moves only on the user's "release" (one version bump, full gate first). `pm/` is local only there (core 7), so no commit carries `pm/ledger.jsonl` and nobody merges it.
 
 ## Benchmarks / computational experiments

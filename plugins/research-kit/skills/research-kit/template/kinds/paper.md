@@ -1,4 +1,4 @@
-<!-- research-kit-kind paper: 2026-11-27a -->
+<!-- research-kit-kind paper: 2026-12-01a -->
 # Kind: paper
 
 Rules for writing a research paper: literature, writing stages, citations. They add to the core `AGENTS.md`; they never relax it. Stage folders are `pm/stages/NN-paper-<topic>/` (full mode); in light mode the stage table is a checklist only. Evidence tags (CONFIRMED / LIKELY / GUESS), Done when, the ledger (core 4.2) works as in core. Placeholder `<ID>` = paper id from the appendix.
@@ -10,7 +10,7 @@ Paper pipeline runs on the ARS plugin. First session in a paper repo: lead check
 ARS = default tool for every literature and writing stage. Use it, don't reinvent. Which step in which stage: table in P2 (only stage -> mode map). Mode names: plugin `MODE_REGISTRY.md` (single source of truth); check names there when opening a stage.
 
 - Invoke PARENT skill with mode arg on session model. Most light `/ars-*` slash commands pin a small model (frontmatter `model: sonnet`), so can't run on session model; check the command file before relying on it. Use pinned ones only for jobs fine on Sonnet (abstract, format convert).
-- ARS runs inside team model, not beside it. Interactive modes (plan, Socratic dialogue) = user dialogue, run in lead session. Every mode writing a deliverable file (scan, outline, full, revision) is driven by a named teammate. Output still goes through critic loop (core 2.2) and, for literature, cross-audit (P5.6). ARS plugin agents (`synthesis_agent`, `research_architect_agent`, `report_compiler_agent`) are dispatched by the skill itself; they don't replace the roster and aren't addressed via `SendMessage`.
+- ARS runs inside the working mode (one-on-one or team, core 1), not beside it. Interactive modes (plan, Socratic dialogue) = user dialogue, run in lead session. Every mode writing a deliverable file (scan, outline, full, revision) is driven by the lead one-on-one, or by a named teammate when a team runs. Output still goes through the critic loop (core 2.2) when a team runs and, for literature, always the cross-audit (P5.6). ARS plugin agents (`synthesis_agent`, `research_architect_agent`, `report_compiler_agent`) are dispatched by the skill itself; they don't replace the roster and aren't addressed via `SendMessage`.
 - ARS outputs land in the stage folder named in `BRIEF.md`, never in `paper/` or `pm/` root.
 - Record in stage README which ARS skill + mode + version produced each deliverable. Why: reruns must be reproducible.
 
@@ -23,11 +23,11 @@ ARS = default tool for every literature and writing stage. Use it, don't reinven
 5. Appendix lines for this kind: working title + venue + length; authors (first/main, co-authors, supervisor); reference manager + repo tag; paper topic (3 lines, for scoping literature work).
 6. Existing material (thesis, draft, reference list)? -> open a seed stage (row 1, P3). Else -> open the goal + lit-scan stage (row 2). First ARS deliverable either way = `pm/living/GOALS.md`, agreed with user before any scan starts.
 
-Roles for this kind: user = first/main author; co-authors and supervisors get neutral wording in text. `pm/living/paper_ledger.md` is a teammate file: the lead never edits it. Why: one writer per paper_ledger keeps it in sync with the library.
+Roles for this kind: user = first/main author; co-authors and supervisors get neutral wording in text. `pm/living/paper_ledger.md` is the import teammate's file when a team runs: the lead never edits it then; one-on-one the lead is its one writer. Why: one writer per paper_ledger keeps it in sync with the library.
 
 ## P2. Stage table
 
-Column `#` = order, not stage number (NN is the next free number, core 3.1). Adapt the stage set per paper; ARS skill + mode per stage kind stays. Lead names skill + mode in `BRIEF.md` when opening the stage. Stage with no ARS entry = no ARS, never invent one.
+Column `#` = order, not stage number (NN is the next free number, core 3.1). Adapt the stage set per paper; ARS skill + mode per stage kind stays. Lead names skill + mode in `BRIEF.md` when opening the stage. Stage with no ARS entry = no ARS, never invent one. Driver column and "teammates" in it = team roles when a team runs; one-on-one the lead drives every row (core 1).
 
 | # | stage | ARS skill (mode) | consumes | driver | deliverable | Done when |
 |---|-------|------------------|----------|--------|-------------|-----------|
@@ -89,7 +89,7 @@ Claims (in addition to core 5.1-5.2):
 - PDF naming: `Author et al. - YEAR - Title.pdf`, in `paper/library/pdfs/`.
 - First line of paper_ledger = `Repo tag: <tag>` (P1 step 4). Every source filed in the reference manager and tagged with it. Tag = only link library entry <-> repo. Teammate adding an item sets the tag in the same call; item without tag = sync-check failure. Item already in library (other repo's tag): ADD this repo's tag (items carry several repo tags). Never remove or rename another repo's tag, never create a duplicate item.
 - paper_ledger row, PDF, reference-manager entry stay in sync. Each import pass appends `## Sync check (<date>)` (PDFs <-> `ok` rows 1:1; manager tag set = paper_ledger set; counts asserted by per-key checks, never from a capped search result). The checker is a script frozen in the stage's `code/`; it checks per key via the manager's local API across all libraries, accepts a PDF or EPUB child, and exempts group items from the file-child test.
-- Single writer on paper_ledger at any time (import teammate). Scans and audits end with `## Candidates for paper_ledger.md` in row format; every candidate row (any work named that is not yet in paper_ledger) carries the result of a manager lookup by DOI, then title, across all libraries, in the `reference-manager key/tag` cell: `<manager key>, PDF yes/no` or `not in manager`. The scanner only reports it. Never a new item for a work already in the manager: with a PDF/EPUB child no fetch (copy from manager storage); without a file, retrieval ladder from step 2 and attach to the existing item. Tagging and paper_ledger rows stay with the import teammate, who merges the candidates.
+- Single writer on paper_ledger at any time (import teammate; one-on-one the lead). Scans and audits end with `## Candidates for paper_ledger.md` in row format; every candidate row (any work named that is not yet in paper_ledger) carries the result of a manager lookup by DOI, then title, across all libraries, in the `reference-manager key/tag` cell: `<manager key>, PDF yes/no` or `not in manager`. The scanner only reports it. Never a new item for a work already in the manager: with a PDF/EPUB child no fetch (copy from manager storage); without a file, retrieval ladder from step 2 and attach to the existing item. Tagging and paper_ledger rows stay with the import teammate, who merges the candidates.
 - Open-access substitutes: separate paper_ledger row + separate manager item, cross-referenced. Cite original, read and quote substitute.
 
 ### P5.2 Reference manager (Zotero)
@@ -125,7 +125,7 @@ Give BOTH PDF page index and printed page (`PDF p. 7 / printed p. 569`). State c
 
 ### P5.6 Literature scan pipeline
 
-Scan -> cross-audit by a teammate on a DIFFERENT model (expert read -> senior audit; senior scan -> full expert sweep, then senior audit). Audit written to a side file. Audit wins on conflict -> user check -> import teammate (paper_ledger + manager) -> sync check. No expert edits a deliverable without that cross-audit. Why: one model's blind spots repeat across its own passes.
+Scan -> cross-audit by a teammate (one-on-one: a one-off subagent) on a DIFFERENT model (expert read -> senior audit; senior scan -> full expert sweep, then senior audit). Audit written to a side file. Audit wins on conflict -> user check -> import teammate (paper_ledger + manager) -> sync check. No expert edits a deliverable without that cross-audit. Why: one model's blind spots repeat across its own passes.
 
 ### P5.7 Corpus saturation
 
@@ -145,4 +145,4 @@ ARS reads our sources only as `literature_corpus[]` in a Material Passport (`pas
 
 - Plan stage: Socratic chapter-by-chapter (lead session, user dialogue), argument stress test on goals + numbers. Output `chapter_plan.md`, `insight_collection.md`. Each user decision is a decision entry (`rk add decision ... --owner user --desc "<for a human>"`, the user's words in `--note`).
 - Outline stage: structure, word budget per section, figure/table plan, evidence map (every claim -> source key), transitions, open items carried to draft; `claims_register.md`. Phase 0 confirms genre, venue, citation style, abstract language, length.
-- Every written deliverable runs the critic loop (core 2.2) before the user sees it: writer teammate (expert) -> loop critic `crit1` + the round's disposable critic -> fix -> v2 -> v3 at most (two fix rounds), then escalate. Keep every version. Why: the user's reading time is the scarcest review.
+- With a team, every written deliverable runs the critic loop (core 2.2) before the user sees it: writer teammate (expert) -> loop critic `crit1` + the round's disposable critic -> fix -> v2 -> v3 at most (two fix rounds), then escalate. One-on-one: the lead writes and reviews it against `claims_register.md`; a critic only on the user's ask (core 1). Keep every version. Why: the user's reading time is the scarcest review.

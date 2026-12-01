@@ -1,4 +1,4 @@
-<!-- research-kit-kind experiment: 2026-11-27a -->
+<!-- research-kit-kind experiment: 2026-12-01a -->
 # Kind: experiment
 
 Rules for projects that measure something (rig, instrument, simulator, lab
@@ -14,7 +14,7 @@ Agents never touch hardware unless the user explicitly tells them to.
   operator flashes, connects, runs and swaps parts. Why: rig time and device
   state are irreversible, and an agent cannot see the bench.
 - A task that needs a device call is parked as `rk add deferred ... --owner user --note "<exact command; operator; what to bring back>" --desc "<for a human>"`. Why: it must not block work.
-- Teammates get no device access and make no commits; the lead briefs the user
+- Teammates (when a team runs) get no device access and make no commits; the lead briefs the user
   for lab steps. Why: one accountable operator per lab session.
 
 ## Stage table
