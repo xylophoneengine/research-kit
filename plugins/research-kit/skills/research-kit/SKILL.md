@@ -156,7 +156,7 @@ The command argument says the mode: init, add-kind, upgrade, sync or close.
    questions): the first four in one call, then the global note in a second:
    - kinds (`multiSelect: true`; the five ids above);
    - mode: `full` (stage folders, close checklist) or `light` (no stage
-     folders; critics, the ledger, logs, handoffs stay);
+     folders; the ledger, logs, handoffs stay);
    - git policy: `user` (the user commits), `orchestrator` (the lead commits
      and merges) or `integrator` (several sessions share the repo, each commits
      in its own worktree; one named session fast-forwards the integration
@@ -295,7 +295,8 @@ Full mode only (light has no stage entries: say so and stop).
    order given there. A `stage-close` refusal prints what is missing: fix it
    and rerun. Do not work from memory or a copy: 3.4 is the single source.
 4. One todo per step, with the owner the checklist names. Lead steps: the lead
-   does them. Teammate steps: brief a named teammate.
+   does them. Teammate steps: brief a named teammate when a team runs;
+   one-on-one (the default, core section 1) the lead does them too.
 5. Confirm each step's output exists before the next step. The archive and its
    README file index come before the sign-off question, so the user sees the
    finished record; the sign-off and `stage-close` events are not in the

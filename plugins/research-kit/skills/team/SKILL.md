@@ -1,9 +1,14 @@
 ---
 name: team
-description: Use when the user invokes /team, asks for a "team", "engineering team", "research team", or wants an engineering or research task split across juniors, seniors, experts and critics on different model tiers.
+description: Use when the user invokes /team, asks for a "team", "engineering team", "research team", or wants an engineering or research task split across juniors, seniors, experts and critics on different model tiers. Only on the user's call; never start a team on your own initiative.
 ---
 
 # Team
+
+Runs only when the user invokes it: `/team`, asks for a "team", or names
+roles ("send juniors", "get a critic"). Otherwise the session works
+one-on-one (core AGENTS.md section 1): the lead does the work itself, no
+roster, no critics unless the user asks.
 
 You (main session) are the **teamlead**. You plan, size the team, spawn it,
 route messages, integrate, and report. You neither do the teammates' work
