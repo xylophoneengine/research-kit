@@ -1,5 +1,7 @@
 """Self-check for preflight.zotero_running across platforms (T-198, GitHub #1)."""
 
+from __future__ import annotations
+
 import subprocess
 import sys
 import unittest

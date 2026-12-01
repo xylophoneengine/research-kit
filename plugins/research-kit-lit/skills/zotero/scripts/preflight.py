@@ -7,6 +7,8 @@ Read-only. Stdlib only. Never prints or writes an API key (presence only).
 Exit 0 = verdict OK, 1 = ASK_USER.
 """
 
+from __future__ import annotations
+
 import argparse
 import glob
 import json
