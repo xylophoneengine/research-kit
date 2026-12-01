@@ -56,7 +56,7 @@ def mcp_env_blocks() -> list[tuple[str, dict[str, str]]]:
     out: list[tuple[str, dict[str, str]]] = []
     cj: Path = HOME / ".claude.json"
     if cj.exists():
-        d: dict = json.loads(cj.read_text())
+        d: dict = json.loads(cj.read_text(encoding="utf-8"))
         if "zotero" in d.get("mcpServers", {}):
             out.append(("~/.claude.json global", d["mcpServers"]["zotero"].get("env", {})))
         for proj, pd in d.get("projects", {}).items():
@@ -65,25 +65,41 @@ def mcp_env_blocks() -> list[tuple[str, dict[str, str]]]:
                 out.append((f"~/.claude.json project {proj}", srv.get("env", {})))
     pm: Path = Path.cwd() / ".mcp.json"
     if pm.exists():
-        srv2: dict = json.loads(pm.read_text()).get("mcpServers", {}).get("zotero") or {}
+        pj: dict = json.loads(pm.read_text(encoding="utf-8"))
+        srv2: dict = pj.get("mcpServers", {}).get("zotero") or {}
         if srv2:
             out.append((str(pm), srv2.get("env", {})))
     return out
+
+
+def zotero_running() -> bool | None:
+    """Is a Zotero process up? None = no process tool on this machine."""
+    try:
+        if sys.platform == "win32":
+            out: str = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq zotero.exe", "/NH"],
+                check=False, capture_output=True, text=True,
+            ).stdout
+            return "zotero.exe" in out.lower()
+        # process name is lowercase "zotero" on macOS
+        return subprocess.run(
+            ["pgrep", "-i", "zotero"], check=False, capture_output=True, text=True
+        ).returncode == 0
+    except FileNotFoundError:
+        return None
 
 
 def checks() -> list[tuple[str, str, str]]:
     """Return (level, name, message); level PASS / FAIL / WARN / INFO."""
     res: list[tuple[str, str, str]] = []
 
-    # 1 Zotero desktop running (process name is lowercase "zotero" on macOS)
-    p: subprocess.CompletedProcess[str] = subprocess.run(
-        ["pgrep", "-i", "zotero"], check=False, capture_output=True, text=True
-    )
-    res.append(
-        ("PASS", "desktop", "Zotero process running")
-        if p.returncode == 0
-        else ("FAIL", "desktop", "Zotero desktop not running: ask the user to start it")
-    )
+    # 1 Zotero desktop running
+    desktop: dict[bool | None, tuple[str, str, str]] = {
+        True: ("PASS", "desktop", "Zotero process running"),
+        False: ("FAIL", "desktop", "Zotero desktop not running: ask the user to start it"),
+        None: ("WARN", "desktop", "no pgrep/tasklist: process unchecked, see local-api"),
+    }
+    res.append(desktop[zotero_running()])
 
     # 2 local API reachable
     code: int
@@ -103,15 +119,18 @@ def checks() -> list[tuple[str, str, str]]:
     )
 
     # 3 desktop file sync target (prefs.js snapshot, written on change / exit)
+    win_profiles: str = "Zotero/Zotero/Profiles/*/prefs.js"
     prefs: list[str] = glob.glob(
         str(HOME / "Library/Application Support/Zotero/Profiles/*/prefs.js")
-    ) + glob.glob(str(HOME / ".zotero/zotero/*/prefs.js"))
+    ) + glob.glob(str(HOME / ".zotero/zotero/*/prefs.js")) + glob.glob(
+        str(Path(os.environ.get("APPDATA", HOME / "AppData/Roaming")) / win_profiles)
+    )
     if not prefs:
         res.append(("FAIL", "sync-target", "no Zotero prefs.js found: cannot see sync target"))
     for pf in prefs:
         m: re.Match[str] | None = re.search(
             r'"extensions\.zotero\.sync\.storage\.protocol",\s*"(\w+)"',
-            Path(pf).read_text(errors="replace"),
+            Path(pf).read_text(encoding="utf-8", errors="replace"),
         )
         proto: str = m.group(1) if m else "zotero (default, line absent)"
         res.append(
@@ -151,7 +170,11 @@ def checks() -> list[tuple[str, str, str]]:
 
     # 5 local write key held (presence only)
     cfg: Path = HOME / ".config/zotero-mcp/config.json"
-    la: dict = json.loads(cfg.read_text()).get("local_api", {}) if cfg.exists() else {}
+    la: dict = (
+        json.loads(cfg.read_text(encoding="utf-8")).get("local_api", {})
+        if cfg.exists()
+        else {}
+    )
     res.append(
         ("PASS", "local-write-key", "zotero-mcp config holds a granted local write key")
         if la.get("granted") and la.get("key")
