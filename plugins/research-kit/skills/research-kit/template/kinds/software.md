@@ -1,4 +1,4 @@
-<!-- research-kit-kind software: 2026-12-01a -->
+<!-- research-kit-kind software: 2026-12-09a -->
 # Kind: software
 
 Applies to an app, library, tool or driver built by the lead one-on-one or
@@ -19,7 +19,7 @@ fit; without them, run each stage by hand from the rules below.
 
 | # | Stage | Skill / tool | Done when |
 |---|-------|--------------|-----------|
-| 1 | Design: goal, non-goals, why not an existing tool, interfaces; run as the design step of core 3.3 | optional aids: `superpowers:brainstorming` or `grilling` | Spec written in stage notes and the user's yes logged with the label `<stage code>/SPEC` (core 3.3) |
+| 1 | Design: goal, non-goals, why not an existing tool, interfaces; run as the design step of core 3.3 | optional aids: `superpowers:brainstorming` or `grilling`; each user decision in them logged at once with `rk add decision ... --owner user`, receipt shown, the spec cites the D-ids (core 3.3) | Spec written in stage notes and the user's yes logged with the label `<stage code>/SPEC` (core 3.3) |
 | 2 | Plan: tasks sized to one sitting, signatures copied in | `superpowers:writing-plans` | Every task names its files, frozen signatures and a failing test; user approved the plan |
 | 3 | Tests first: failing tests for each task | the lead one-on-one, or a `/team` teammate | Test command output shows the new tests red for the stated reason |
 | 4 | Build: one task per implementer | the lead one-on-one, `superpowers:subagent-driven-development` or `/team` | The gate is green: the lead's own run one-on-one, else a named teammate ran it and the lead read the pasted tail |

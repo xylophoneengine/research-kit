@@ -1716,6 +1716,16 @@ def test_software_kind_design_row() -> None:
     assert "2026-11-14b" not in stamp_line, stamp_line
 
 
+# T-200: a brainstorm's user decisions go to the ledger at once, not only the doc
+def test_design_talk_logs_decisions_at_once() -> None:
+    core: str = (REAL_TEMPLATE / "AGENTS.md").read_text()
+    assert "logged at once, also inside `superpowers:brainstorming`" in core
+    assert "the spec cites those D-ids" in core
+    kind: str = (REAL_TEMPLATE / "kinds/software.md").read_text()
+    row: str = next(ln for ln in kind.splitlines() if ln.startswith("| 1 |"))
+    assert "rk add decision" in row and "D-ids" in row, row
+
+
 # R7: SKILL.md and README.md name the label form and the start line once
 def test_design_step_named_in_skill_and_readme() -> None:
     for path in (PLUGIN_ROOT / "skills/research-kit/SKILL.md", REPO_ROOT / "README.md"):
