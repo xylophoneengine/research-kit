@@ -2841,6 +2841,149 @@ def test_status_line_unencodable_repo() -> None:
     assert raw.getvalue().decode("ascii") == "8765  /tmp/r?p?\n", raw.getvalue()
 
 
+STORY: list[str] = CLAIMED + [
+    '{"ts":"2026-11-20T09:05:00+01:00","who":"lead","ev":"add","id":"T-1","f":'
+    '{"type":"task","title":"x <b>bold</b>","status":"running","owner":"arch",'
+    '"stage":"S-1","note":"","links":[],"refs":[]}}',
+]
+
+
+@contextlib.contextmanager
+def story_running(lines: list[str]) -> Iterator[tuple[Path, str]]:
+    """A served temp repo whose index lives in a temp dir (RK_INDEX_DIR): the
+    story routes build the derived index, which never goes under pm/ or ~/."""
+    old: str | None = os.environ.get("RK_INDEX_DIR")
+    with tmpdir() as idx:
+        os.environ["RK_INDEX_DIR"] = str(idx)
+        try:
+            with running(lines) as (repo, _dist, base):
+                yield repo, base
+        finally:
+            if old is None:
+                os.environ.pop("RK_INDEX_DIR", None)
+            else:
+                os.environ["RK_INDEX_DIR"] = old
+
+
+def get_json(base: str, path: str) -> tuple[int, dict[str, Any]]:
+    status, _h, body = req(base, path)
+    return status, json.loads(body)
+
+
+def test_api_story_200() -> None:
+    """T-221: GET /api/story is the story of the ledger as JSON (story.build)."""
+    with story_running(STORY) as (repo, base):
+        status, headers, body = req(base, "/api/story")
+        assert status == 200, (status, body)
+        assert headers["content-type"].startswith("application/json"), headers
+        assert headers["cache-control"] == "no-store", headers
+        got: dict[str, Any] = json.loads(body)
+        story: Any = ui._load_ledger("rk_story", "story.py")
+        con: Any = ui._load_ledger("rk_index", "rkindex.py").open_index(repo)
+        try:
+            want: dict[str, Any] = json.loads(json.dumps(story.build(con)))
+        finally:
+            con.close()
+    assert got == want, (got, want)
+    assert set(got) >= {"project", "now", "stages", "unstaged"}, set(got)
+    assert [s["id"] for s in got["stages"]] == ["S-1", "S-2"], got["stages"]
+    s1: dict[str, Any] = got["stages"][0]
+    assert (s1["open"], s1["claim8"], s1["entries"]) == (True, "aaaaaaaa", 1), s1
+    assert got["now"]["stages"][0]["running"][0]["title"] == "x <b>bold</b>"
+
+
+def test_api_story_query() -> None:
+    with story_running(STORY) as (_repo, base):
+        status, one = get_json(base, "/api/story?stage=S-2")
+        assert status == 200 and [s["id"] for s in one["stages"]] == ["S-2"], one
+        status, err = get_json(base, "/api/story?stage=S-99")
+        assert status == 404 and "S-99" in err["error"], (status, err)
+        for bad in ("stage=x", "stage=S-1&stage=S-2", "since=yesterday",
+                    "since=2026-13-45", "since=2026-11-20&since=2026-11-21"):
+            status, err = get_json(base, "/api/story?" + bad)
+            assert status == 400 and set(err) == {"error"}, (bad, status, err)
+        status, late = get_json(base, "/api/story?since=2099-01-01")
+        assert status == 200, status
+        assert [s["id"] for s in late["stages"]] == ["S-1", "S-2"], late  # open
+
+
+def test_story_page() -> None:
+    """T-221: GET /story is one HTML page, ledger strings escaped, ids link into
+    the viewer."""
+    with story_running(STORY) as (_repo, base):
+        status, headers, body = req(base, "/story")
+        assert status == 200, (status, body)
+        assert headers["content-type"] == "text/html; charset=utf-8", headers
+        assert headers["cache-control"] == "no-store", headers
+        assert "default-src 'none'" in headers["content-security-policy"], headers
+        page: str = body.decode("utf-8")
+        status, _h, one = req(base, "/story?stage=S-2")
+        assert status == 200, status
+        status, _h, bad = req(base, "/story?stage=nope")
+    assert page.startswith("<!doctype html>"), page[:50]
+    for want in ("S-1", "aaaaaaaa", 'href="/#/T-1"', "x &lt;b&gt;bold&lt;/b&gt;"):
+        assert want in page, want
+    assert "<b>bold" not in page, "unescaped ledger string"
+    assert "http://" not in page and "https://" not in page
+    assert b'id="stage-S-2"' in one, one[:200]
+    assert status == 400, status
+
+
+def test_story_routes_same_origin_rule() -> None:
+    """Like GET /api/*: a cross-site fetch or navigation gets 403 and no data; the
+    host check holds; the index is read, so only GET and HEAD-less verbs exist."""
+    with story_running(STORY) as (_repo, base):
+        port: int | None = urlsplit(base).port
+        for path in ("/api/story", "/story"):
+            for site, want in (("cross-site", 403), ("same-site", 403),
+                               ("same-origin", 200), ("none", 200), (None, 200)):
+                u = urlsplit(base)
+                conn: http.client.HTTPConnection = http.client.HTTPConnection(
+                    u.hostname or "", u.port, timeout=5
+                )
+                try:
+                    conn.putrequest("GET", path, skip_host=True)
+                    conn.putheader("Host", f"127.0.0.1:{port}")
+                    if site is not None:
+                        conn.putheader("Sec-Fetch-Site", site)
+                    conn.endheaders()
+                    r: http.client.HTTPResponse = conn.getresponse()
+                    body: bytes = r.read()
+                finally:
+                    conn.close()
+                assert r.status == want, (path, site, r.status)
+                if want == 403:
+                    assert b"stages" not in body and b"S-1" not in body, body
+            assert req(base, path, host="evil.example")[0] == 403, path
+            assert req(base, path, method="POST")[0] == 405, path
+            assert req(base, path, method="PUT")[0] == 405, path
+
+
+def test_story_broken_ledger_500() -> None:
+    with story_running(STORY + ["not json"]) as (_repo, base):
+        status, err = get_json(base, "/api/story")
+        assert status == 500 and "pm/ledger.jsonl:" in err["error"], (status, err)
+        status, headers, body = req(base, "/story")
+    assert status == 500, status
+    assert headers["content-type"].startswith("text/plain"), headers
+    assert b"pm/ledger.jsonl:" in body, body
+
+
+def test_story_routes_write_nothing_under_pm() -> None:
+    with story_running(STORY) as (repo, base):
+        before: dict[str, bytes] = {
+            str(p.relative_to(repo)): p.read_bytes()
+            for p in repo.rglob("*") if p.is_file()
+        }
+        for path in ("/api/story", "/story", "/api/story?stage=S-1"):
+            assert req(base, path)[0] == 200, path
+        after: dict[str, bytes] = {
+            str(p.relative_to(repo)): p.read_bytes()
+            for p in repo.rglob("*") if p.is_file()
+        }
+    assert before == after, (sorted(before), sorted(after))
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

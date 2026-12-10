@@ -4,6 +4,8 @@ the viewer notes and the inbox (DF-3).
 
 Serves GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
 (read-only git for a recorded entry), GET /api/notes (notes and inbox items),
+GET /api/story (the project's evolution stage by stage, story.py, from the
+derived index) and GET /story (the same as one HTML page, no build needed),
 and the built frontend bundle in ../ui/dist on 127.0.0.1. Writes go through
 notes.py only: POST /api/notes/add, /api/notes/edit, /api/notes/remove,
 /api/inbox/add and /api/inbox/withdraw, each behind WRITE-GUARD (`_guard`):
@@ -22,6 +24,7 @@ for the two options above and removes it on exit (SIGTERM included).
 from __future__ import annotations
 
 import argparse
+import datetime
 import importlib.util
 import json
 import errno
@@ -161,6 +164,47 @@ def payload(repo: Path) -> dict[str, object]:
             "forecast": ledger.plan_forecast(state),
         },
     }
+
+
+def _story_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
+    """The story for /api/story and /story: `?stage=S-n` (one stage) and
+    `?since=YYYY-MM-DD`, each at most once. Reads the derived index, which sits
+    outside the repo (rkindex.index_dir), never under pm/. story.py and rkindex.py
+    load on first use, so a viewer without them still serves everything else."""
+    q: dict[str, list[str]] = parse_qs(query, keep_blank_values=True)
+    stages: list[str] = q.get("stage", [])
+    sinces: list[str] = q.get("since", [])
+    if len(stages) > 1 or (stages and not re.fullmatch(r"[A-Z]+-[0-9]+", stages[0])):
+        return 400, {"error": "expected one stage id"}
+    if len(sinces) > 1 or (sinces and not _is_day(sinces[0])):
+        return 400, {"error": "expected since=YYYY-MM-DD"}
+    since: str = sinces[0] if sinces else ""
+    stage: str = stages[0] if stages else ""
+    story: Any = _load_ledger("rk_story", "story.py")
+    rkindex: Any = _load_ledger("rk_index", "rkindex.py")
+    data: dict[str, Any] = {}
+    for attempt in (0, 1):
+        con: Any = rkindex.open_index(repo)
+        try:
+            data = story.build(con, stage, since)
+            break
+        except ledger.LedgerError:
+            if attempt:
+                raise
+            time.sleep(0.05)  # a half-written last line, as in payload()
+        finally:
+            con.close()
+    if stage and not data["stages"]:
+        return 404, {"error": f"no such stage {stage}"}
+    return 200, data
+
+
+def _is_day(text: str) -> bool:
+    try:
+        datetime.date.fromisoformat(text)
+    except ValueError:
+        return False
+    return re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) is not None
 
 
 def _usable(path: str) -> bool:
@@ -317,11 +361,16 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
                     raise  # e.g. a failing file read is not a hang-up
                 self.close_connection = True
 
-        def _send(self, code: int, ctype: str, body: bytes) -> None:
+        def _send(
+            self, code: int, ctype: str, body: bytes,
+            extra: tuple[tuple[str, str], ...] = (),
+        ) -> None:
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            for name, value in extra:
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
 
@@ -345,16 +394,24 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
                 return
             path, _, query = self.path.split("#", 1)[0].partition("?")
             site: str = self.headers.get("Sec-Fetch-Site", "none")
-            if path.startswith("/api/") and site not in ("same-origin", "none"):
-                # DB-108 F6: another site's page must not make git run (no-cors)
+            if (path.startswith("/api/") or path == "/story") and site not in (
+                "same-origin", "none"
+            ):
+                # DB-108 F6: another site's page must not make git run (no-cors);
+                # /story builds the index file, so it gets the same rule
                 self.send_error(403, "cross-site request")
                 return
-            if path in ("/api/ledger", "/api/diff", "/api/notes"):
+            if path == "/story":
+                self._story_page(query)
+                return
+            if path in ("/api/ledger", "/api/diff", "/api/notes", "/api/story"):
                 try:
                     if path == "/api/diff":
                         code, data = _diff_payload(repo, query)
                     elif path == "/api/notes":
                         code, data = 200, notes.payload(repo)
+                    elif path == "/api/story":
+                        code, data = _story_data(repo, query)
                     else:
                         code, data = 200, payload(repo)
                 except ledger.LedgerError as e:
@@ -379,6 +436,28 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
             )
             ctype: str = guess or "application/octet-stream"
             self._send(200, ctype, target.read_bytes())
+
+        def _story_page(self, query: str) -> None:
+            """GET /story: story.render_html, one page; errors as plain text."""
+            plain: str = "text/plain; charset=utf-8"
+            try:
+                code, data = _story_data(repo, query)
+                if code != 200:
+                    self._send(code, plain, (str(data["error"]) + "\n").encode())
+                    return
+                page: str = _load_ledger("rk_story", "story.py").render_html(data)
+            except ledger.LedgerError as e:
+                self._send(500, plain, (str(e) + "\n").encode())
+                return
+            except Exception as e:  # e.g. an index that cannot be read
+                self._send(500, plain, f"{type(e).__name__}: {e}\n".encode())
+                return
+            # the page has no script and no external file: a policy that says so
+            csp: str = "default-src 'none'; style-src 'unsafe-inline'"
+            self._send(
+                200, "text/html; charset=utf-8", page.encode("utf-8"),
+                (("Content-Security-Policy", csp),),
+            )
 
         def _not_allowed(self) -> None:
             if self._host_ok():
