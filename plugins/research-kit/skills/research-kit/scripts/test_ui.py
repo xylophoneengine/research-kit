@@ -356,6 +356,23 @@ def test_payload_claimed_stage() -> None:
     json.dumps(p)
 
 
+def test_api_entries_are_ledger_entry_json() -> None:
+    """DB-119: each `entries[]` object of /api/ledger is what `ledger.entry_json`
+    gives for that entry (one shape for `rk list --json` and the viewer). CLAIMED
+    has `shown` != `status` (S-1: open, shown running), so a `shown` that the
+    viewer computed by itself would be caught too."""
+    with running(CLAIMED) as (repo, _dist, base):
+        status, _h, body = req(base, "/api/ledger")
+        assert status == 200, status
+        state: dict[str, Any] = ui.ledger.load(repo)  # Any: ledger.Entry values
+    got: list[dict[str, Any]] = json.loads(body)["entries"]
+    want: list[dict[str, Any]] = [
+        json.loads(json.dumps(ui.ledger.entry_json(state, e))) for e in state.values()
+    ]
+    assert got == want, (got, want)
+    assert [e["shown"] for e in got] == ["running", "open"], got
+
+
 def test_ts_events_match_core() -> None:
     """S-6 R10: the `Ev.ev` union in ui/src/lib/ledger.ts holds the same event
     kinds as the core (`claim` included)."""

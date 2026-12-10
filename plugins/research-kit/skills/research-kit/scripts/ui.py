@@ -22,7 +22,6 @@ for the two options above and removes it on exit (SIGTERM included).
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import importlib.util
 import json
 import errno
@@ -146,10 +145,8 @@ def payload(repo: Path) -> dict[str, object]:
         events, state = _read(repo)
     return {
         "repo": str(repo),  # first key on purpose: the port probe reads a prefix
-        "entries": [  # shown: the status to display (D-56); equal to status
-            {**dataclasses.asdict(e), "shown": ledger.shown_status(state, e)}
-            for e in state.values()
-        ],
+        # shown: the status to display (D-56); the shape is the core's (DB-119)
+        "entries": [ledger.entry_json(state, e) for e in state.values()],
         "events": [
             {
                 "line": n,
