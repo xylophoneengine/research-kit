@@ -278,6 +278,7 @@ def check_type(name: str, types: dict[str, str]) -> str:
 
 def _parse(raw: bytes) -> list[tuple[int, dict[str, object]]]:
     out: list[tuple[int, dict[str, object]]] = []
+    raw = raw.removeprefix(b"\xef\xbb\xbf")  # an editor's BOM (bughunt L4)
     for n, bline in enumerate(raw.split(b"\n"), 1):
         if not bline.strip():
             continue
@@ -904,6 +905,15 @@ def _posix_ref(ref: str) -> str:
     return ref.replace("\\", "/") if WINDOWS and _is_path(ref) else ref
 
 
+def _norm_ref(ref: str) -> str:
+    """A path ref in one spelling (`./pm//x/../y/` -> `pm/y/`, a trailing /
+    kept); a URL, doi:... or an empty ref as given (bughunt L1)."""
+    if not ref or not _is_path(ref):
+        return ref
+    n: str = posixpath.normpath(ref)
+    return n + "/" if ref.endswith("/") and n not in (".", "/") else n
+
+
 def _outside(ref: str) -> bool:
     """A stored path ref that breaks in a clone: absolute, or above the root.
     On Windows also /x (rooted, no drive) and C:x (a drive prefix): `repo / ref`
@@ -934,6 +944,7 @@ def _rel_refs(
         if _is_path(r) and Path(r).is_absolute():
             wt: Path | None = _linked_wt(repo, Path(r))
             rel = _abs_rel(r, [repo] if wt is None else [wt]) or r
+        rel = _norm_ref(rel)
         if strict and _outside(rel):
             raise LedgerError(
                 f"{flag} {given}: outside the repo {repo.resolve()}; a ref is a path "
@@ -2572,6 +2583,8 @@ def _cmd_set(a: argparse.Namespace) -> int:
             f["legacy_id"] = label
         if a.stage is not None:
             sid: str = resolve(state, a.stage, stage=True)
+            if sid == e.id:  # bughunt L2
+                raise LedgerError(f"{e.id} cannot be in itself: --stage names {sid}")
             if sid != e.stage:  # the same stage again: no event
                 _check_stage_open(state, sid, e.type, e.status, "pick an open stage")
                 f["stage"] = sid
@@ -2585,14 +2598,16 @@ def _cmd_set(a: argparse.Namespace) -> int:
         if links:
             f["links"] = _union(e.links, links)
         if a.ref or a.ref_drop:
-            unknown: list[str] = [r for r in a.ref_drop if r not in e.refs]
+            # compared normalised: an old ref may be stored as typed (L1)
+            mine: set[str] = {_norm_ref(r) for r in e.refs}
+            unknown: list[str] = [r for r in a.ref_drop if r not in mine]
             if unknown:
                 have: str = ", ".join(e.refs) or "none"
                 raise LedgerError(
                     f"--ref-drop {', '.join(unknown)}: not a ref of {e.id} "
                     f"(refs: {have})"
                 )
-            kept: list[str] = [r for r in e.refs if r not in a.ref_drop]
+            kept: list[str] = [r for r in e.refs if _norm_ref(r) not in a.ref_drop]
             f["refs"] = _union(kept, a.ref)
         keys[e.id] = ["label" if k == "legacy_id" else k for k in f]
         return [make_event(who, "set", e.id, f)] if f else []

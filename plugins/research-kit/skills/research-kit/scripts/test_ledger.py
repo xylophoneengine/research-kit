@@ -5923,6 +5923,43 @@ def test_set_same_stage_is_unchanged() -> None:
         assert out == "updated T-1: stage (stage S-2)\n", out
 
 
+# bughunt L1: a relative ref is stored normalised; --ref-drop matches by the
+# normalised form, also an old ref stored as typed (never rewritten)
+def test_relative_ref_stored_normalised() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / "pm" / "x").mkdir()
+        (repo / "a.md").write_text("x")
+        lrun(repo, "add", "task", "a", "--note", "n", "--ref", "./pm/x/../x/",
+             "--ref", "pm//kinds")
+        assert L.load(repo)["T-1"].refs == ["pm/x/", "pm/kinds"]
+
+        def old(state: dict[str, Entry]) -> list[dict[str, object]]:
+            return [L.make_event("lead", "set", "T-1", {"refs": ["./a.md"]})]
+
+        L.append(repo, old)  # as an older rk stored it
+        assert lrun(repo, "set", "T-1", "--owner", "ann")[0] == 0
+        assert L.load(repo)["T-1"].refs == ["./a.md"]  # not rewritten
+        code, out = lrun(repo, "set", "T-1", "--ref", "a.md", "--ref-drop", "a.md")
+        assert code == 0, out
+        assert L.load(repo)["T-1"].refs == ["a.md"]
+        assert lrun(repo, "set", "T-1", "--ref-drop", "./a.md")[0] == 0
+        assert L.load(repo)["T-1"].refs == []
+
+
+# bughunt L2: a stage is not its own stage
+def test_set_stage_into_itself_is_refused() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "paper-x", "--open")
+        for ref in ("S-1", "01"):
+            out: str = refused(repo, "set", "S-1", "--stage", ref)
+            assert out == "error: S-1 cannot be in itself: --stage names S-1\n", out
+        lrun(repo, "add", "stage", "software-y", "--open")
+        code, out = lrun(repo, "set", "S-2", "--stage", "S-1")  # another: as before
+        assert code == 0 and out == "updated S-2: stage\n", out
+
+
 def test_add_receipt_closed_stage_link() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
