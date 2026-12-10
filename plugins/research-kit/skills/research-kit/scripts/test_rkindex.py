@@ -219,13 +219,14 @@ def test_index_dir_rule() -> None:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert Path(db_file(con)).resolve() == (base / key / "index.sqlite")
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 7
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 8
             # 3: denied wordings are no link (crit1 N1); 4: a denial anywhere in
             # the clause, narrower "no longer" and "was D-n" (DB-138); 5: "instead
             # of", e.g., questions, conditions, quotes (DB-139..DB-143); 6: one
             # field at a time, "May" the month (DB-145, DB-146); 7: "May" only by
-            # a date, a quote ends at its clause, passive "by" (DB-154, 144, 147)
-            assert rkindex.SCHEMA == 7
+            # a date, a quote ends at its clause, passive "by" (DB-154, 144, 147);
+            # 8: a quote ends on its line again, passive "by" over a line end
+            assert rkindex.SCHEMA == 8
             if os.name == "posix":
                 assert (base / key).stat().st_mode & 0o777 == 0o700
         finally:
@@ -1109,20 +1110,23 @@ def test_suspects_not_across_fields() -> None:
 
 
 def test_suspects_may_quote_passive() -> None:
-    """T-250: Title Case "May" is no month (DB-154), a quote ends at its
-    clause (DB-144), "was replaced in practice by D-n" claims nothing (DB-147)."""
+    """T-250: Title Case "May" is no month (DB-154), a quote runs across a
+    clause end on its line (crit1 fix2 F1), "was replaced in practice by D-n"
+    claims nothing, also over a line end (DB-147, F2)."""
     with repo_dir() as repo:
         fixture(repo)
         put(repo, [
             add(20, "D-6", "decision", "Panels May Replace D-1 Later", "done"),
             add(21, "D-7", "decision", "rock", "done",
-                desc="Rock 'n roll is out. This replaces D-2; the bands' view stays."),
+                desc="The note 'Done. This replaces D-2' was wrong."),
             add(22, "D-8", "decision", "tabs", "done",
                 desc="This was replaced in practice by D-5."),
+            add(23, "D-9", "decision", "spaces", "done",
+                note="replaced in\npractice by D-4"),
         ])
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
-            assert rkindex.suspects(con) == [("D-2", "D-7")], rkindex.suspects(con)
+            assert rkindex.suspects(con) == [], rkindex.suspects(con)
         finally:
             con.close()
 

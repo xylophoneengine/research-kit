@@ -1757,11 +1757,13 @@ SAYS_REPLACES_RE: re.Pattern[str] = re.compile(
     rf"(?i:no\s+longer\s+{_SAYS_HOLDS})\b"
 )
 SAYS_VERB_RE: re.Pattern[str] = re.compile(r"\b(?:supersed|replac|overrid)\w*", re.I)
-# a passive "replaced ... by D-n" names the newer one, no claim (DB-147)
+# a passive "replaced ... by D-n" names the newer one, no claim (DB-147), also
+# over a line end (re.S)
 SAYS_PASSIVE_RE: re.Pattern[str] = re.compile(
-    r"(?:supersed|replac|overrid)(?:ed|den)\b.*\bby\b", re.I
+    r"(?:supersed|replac|overrid)(?:ed|den)\b.*\bby\b", re.I | re.S
 )
-# "May" is the month, no denial, before a number or after one of these (DB-154)
+# "May" is the month, no denial, next to a number ("May 2027", "5 May") or
+# after one of these (DB-154)
 _MONTH_BEFORE: frozenset[str] = frozenset(
     {"in", "from", "since", "until", "of", "by", "early", "late", "mid"}
 )
@@ -1782,10 +1784,12 @@ _CLAUSE_END: str = (
 )
 CLAUSE_END_RE: re.Pattern[str] = re.compile(_CLAUSE_END, re.I)
 # words in quotes are a mention, not a claim; an apostrophe inside a word, as
-# in doesn't or D-1's, opens no quote (DB-143), and a single quote ends at its
-# clause, so "Rock 'n roll. ... the bands' view" is no quote (DB-144)
+# in doesn't or D-1's, opens no quote (DB-143). A quote runs to its closing
+# mark on the line, across a clause end too ("'Done. This replaces D-3'"), so
+# "Rock 'n roll. This replaces D-3; the bands' view" hides the claim: the
+# accepted miss of DB-144 (D-244, the safe direction)
 QUOTED_RE: re.Pattern[str] = re.compile(
-    rf"\"[^\"\n]*\"|`[^`\n]*`|(?<!\w)'(?:(?!{_CLAUSE_END}).)*?'(?!\w)", re.I
+    r"\"[^\"\n]*\"|`[^`\n]*`|(?<!\w)'[^\n]*?'(?!\w)"
 )
 
 
@@ -1800,8 +1804,8 @@ def says_denied(text: str, start: int, end: int) -> bool:
     clause: "never push (replaces D-1)" is a claim. Unclear wording counts as
     denied (D-244: showing an older rule once too often beats hiding it), so
     "not only replaces D-1 but also D-2" is denied too. "May" next to a date
-    is the month, no denial: before a number ("May 2027") or after one of
-    _MONTH_BEFORE ("from May on", "mid-May"); Title Case "Panels May Replace
+    is the month, no denial: next to a number ("May 2027", "5 May") or after
+    one of _MONTH_BEFORE ("from May on", "mid-May"); Title Case "Panels May Replace
     D-3" stays denied (DB-146, DB-154). One rule for the add-time note and for
     what the index shows as replaced (says_replaces)."""
     verb: re.Match[str] | None = SAYS_VERB_RE.search(text, start, end)
@@ -1814,7 +1818,9 @@ def says_denied(text: str, start: int, end: int) -> bool:
         """words[i] is "May" next to a date."""
         return words[i] == "May" and (
             (i + 1 < len(words) and words[i + 1][0].isdigit())
-            or (i > 0 and words[i - 1].lower() in _MONTH_BEFORE)
+            or (i > 0 and (
+                words[i - 1][0].isdigit() or words[i - 1].lower() in _MONTH_BEFORE
+            ))
         )
 
     tail: re.Match[str] | None = CLAUSE_END_RE.search(text, end)

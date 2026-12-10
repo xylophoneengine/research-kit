@@ -6119,21 +6119,30 @@ def test_may_the_month_is_no_denial() -> None:
         assert L.says_replaces(text) == said, (text, L.says_replaces(text))
 
 
-# T-250: "May" is the month only next to a date (DB-154); a single quote stops
-# at the end of its clause (DB-144); a passive "replaced ... by D-n" names the
-# newer one, no claim (DB-147)
-def test_may_by_a_date_quote_in_its_clause_passive_by() -> None:
+# T-250: "May" is the month only next to a date (DB-154); a passive "replaced
+# ... by D-n" names the newer one, no claim, also over a line end (DB-147,
+# crit1 fix2 F2). A quote runs to its closing mark on the line, even across a
+# clause end (crit1 fix2 F1, F5), so a stray apostrophe pair can hide a claim
+# in between: the accepted miss of DB-144 under D-244 (the safe direction).
+def test_may_by_a_date_quote_on_its_line_passive_by() -> None:
     for text, said in (
         ("Panels May Replace D-3 Later", []),  # DB-154
         ("Panels May Soon Replace D-3", []),
         ("May 2027: panels replace D-3.", ["D-3"]),
         ("Since mid-May panels replace D-3.", ["D-3"]),
         ("Until May 5 panels replace D-3.", ["D-3"]),
+        ("On 5 May panels replace D-3.", ["D-3"]),  # blind3 F2(a)
+        ("The note 'Done. This replaces D-3' was wrong.", []),  # F1
+        ("The rule 'tabs only; replaces D-3' is a draft.", []),
         ("Rock 'n roll is out. This replaces D-3; the bands' view stays.",
-         ["D-3"]),  # DB-144
+         []),  # DB-144: the accepted miss
         ("A wording such as 'supersedes D-3' is reliable.", []),  # DB-143 stays
         ("This was replaced in practice by D-5.", []),  # DB-147
         ("Replaced, in the end, by D-5.", []),
+        ("Replaced\nin practice by D-5.", []),  # F2
+        ("replaced in\npractice by D-5.", []),
+        # an active past tense with "by" in the gap is no claim on purpose
+        ("We replaced the tabs by D-5.", []),  # blind3 F3
         ("This replaces D-5.", ["D-5"]),
         ("Panels, replacing D-5 in practice.", ["D-5"]),
         ("Replaces rules set by D-5.", ["D-5"]),  # active: "by" names the old

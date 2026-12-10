@@ -45,7 +45,9 @@ _T = TypeVar("_T")
 #    month (DB-145, DB-146)
 # 7: "May" is the month only next to a date, a single quote ends at its clause,
 #    a passive "replaced ... by D-n" is no claim (DB-154, DB-144, DB-147)
-SCHEMA: int = 7
+# 8: a single quote runs to its mark on the line again (DB-144 an accepted
+#    miss), the passive "by" also over a line end, "5 May" is the month
+SCHEMA: int = 8
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
