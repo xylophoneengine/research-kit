@@ -37,7 +37,9 @@ _T = TypeVar("_T")
 # 2: entries.milestone, entries.cited, link kind says-replaces
 # 3: no says-replaces link for a denied wording ("does not replace D-1"): same
 #    tables, other rows, so an index of 2 is rebuilt
-SCHEMA: int = 3
+# 4: a denial anywhere in the clause, "no longer" and "was D-n" only in their
+#    explicit forms (DB-138): other rows again
+SCHEMA: int = 4
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
@@ -103,18 +105,23 @@ _NON_PATH_RE: re.Pattern[str] = re.compile(r"^(doi|arxiv):", re.I)
 # A decision's own words that it replaces another one (link kind says-replaces):
 # "supersedes D-3", "replacing D-3 and D-4", "instead of the rule of D-3",
 # "(was D-3)", "no longer as D-3 said", "D-3 no longer holds". Up to SAYS_GAP
-# plain words may stand between the wording and the id; "replaced by D-3"
-# (this one is the replaced one) is no claim, and neither is a denied wording
-# ("does not replace D-3": ledger.says_denied, checked where the regex is used).
+# plain words may stand between a verb or "instead of" and the id; "replaced
+# by D-3" (this one is the replaced one) is no claim, and neither is a denied
+# wording ("does not replace D-3": ledger.says_denied, checked where the regex
+# is used). Only explicit wording (D-244, DB-138): "no longer" and "was" take
+# no free words, so a cause is no claim ("no longer needed because D-3 ...",
+# "the trigger was D-3", "with D-3 we no longer hold ...").
 _ID: str = r"D-[1-9][0-9]*"
 _IDS: str = rf"{_ID}(?:\s*(?:,|/|&|\+|\band\b|\bor\b)\s*{_ID})*"
 _SEP: str = r"[^\w.;]+"  # never across a sentence end
 _GAP: str = rf"(?:{_SEP}[A-Za-z']+){{0,{SAYS_GAP}}}{_SEP}"
+_HOLDS: str = r"(?:holds?|appl(?:y|ies)|valid|in\s+force|stands?)"
 _SAYS_RE: re.Pattern[str] = re.compile(
-    rf"(?i:\b(?:supersed|replac|overrid)\w*|\binstead\s+of|\bno\s+longer)"
+    rf"(?i:\b(?:supersed|replac|overrid)\w*|\binstead\s+of)"
     rf"(?!\s+by\b){_GAP}({_IDS})\b"
-    rf"|(?i:\bwas)\s+({_IDS})\b"
-    rf"|\b({_IDS})\b(?:{_SEP}[A-Za-z']+)?{_SEP}(?i:no\s+longer\b)"
+    rf"|(?i:\bno\s+longer\s+as)\s+(?i:in\s+)?({_IDS})\b"
+    rf"|(?<=\()(?i:was)\s+({_IDS})\b"
+    rf"|\b({_IDS})\b{_SEP}(?i:(?:is|are)\s+)?(?i:no\s+longer\s+{_HOLDS})\b"
 )
 _ID_RE_D: re.Pattern[str] = re.compile(_ID)
 # after a shared title start: a number or a commit hash marks one-off records

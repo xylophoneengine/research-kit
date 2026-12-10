@@ -5988,6 +5988,49 @@ def test_decision_that_denies_replacing_gets_no_note() -> None:
             assert code == 0 and " says it replaces D-1, " in err, (desc, err)
 
 
+# DB-138 (fix round 3, crit1 R1): a denial anywhere in the clause before the
+# verb counts, not only in the last three words. Unclear wording is no
+# replacement (D-244), so the false denial "not only replaces D-1 but also
+# widens it" is accepted. A denial after the verb, in an earlier sentence or
+# before the parenthesis the wording stands in leaves the claim standing.
+def test_denial_anywhere_in_the_clause_gets_no_note() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "decision", "old rule", "--owner", "user")  # D-1
+        for desc in (
+            "This does not in any way replace D-1.",
+            "It is not the case that this rule now fully supersedes D-1.",
+            "Nor does this new and longer rule override D-1.",
+            "This does not (in any way) replace D-1.",
+            "This rule not only replaces D-1 but also widens it.",  # accepted
+        ):
+            code, out, err = raw_err(
+                repo, "add", "decision", "another rule", "--owner", "user",
+                "--desc", desc,
+            )
+            assert code == 0 and err == "", (desc, err)
+        for desc in (
+            "Replaces D-1.",
+            "Planning goes back to the architect role (supersedes D-1)",
+            "D-9 replaces D-1, which never worked.",
+            "We did not agree before. This replaces D-1.",
+            "Agents never push to the main branch (replaces D-1).",
+        ):
+            code, out, err = raw_err(
+                repo, "add", "decision", "a newer rule", "--owner", "user",
+                "--desc", desc,
+            )
+            assert code == 0 and " says it replaces D-1, " in err, (desc, err)
+        for text, said in (  # the guard itself, as the index calls it
+            ("This does not in any way replace D-1", True),
+            ("we no longer follow this; it replaces D-1", False),
+            ("see v0.3 notes, this does not replace D-1", True),
+            ("This is not it (see D-2) and so it replaces D-1", True),
+        ):
+            at: int = text.index("replace")
+            assert L.says_denied(text, at, len(text)) is said, text
+
+
 # T-222, design v2 3.1 (flag `pin`, lead calls 1): --pin / --no-pin, --milestone
 def test_pin_and_milestone_flags() -> None:
     with tempfile.TemporaryDirectory() as d:

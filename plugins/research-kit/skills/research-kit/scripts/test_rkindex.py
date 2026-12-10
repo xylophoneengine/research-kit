@@ -219,8 +219,10 @@ def test_index_dir_rule() -> None:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert Path(db_file(con)).resolve() == (base / key / "index.sqlite")
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 3
-            assert rkindex.SCHEMA == 3  # 3: denied wordings are no link (crit1 N1)
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 4
+            # 3: denied wordings are no link (crit1 N1); 4: a denial anywhere in
+            # the clause, narrower "no longer" and "was D-n" (DB-138)
+            assert rkindex.SCHEMA == 4
             if os.name == "posix":
                 assert (base / key).stat().st_mode & 0o777 == 0o700
         finally:
@@ -971,8 +973,8 @@ def test_suspects_wording() -> None:
 
 def test_suspects_not_for_a_denied_claim() -> None:
     """crit1 N1: "does not replace D-1" is the opposite of a claim. A not, n't,
-    never, no or without within the three words before the verb (in the same
-    sentence) is no says-replaces link."""
+    never, no or without before the verb (in the same clause) is no
+    says-replaces link."""
     with repo_dir() as repo:
         fixture(repo)
         put(repo, [
@@ -994,6 +996,50 @@ def test_suspects_not_for_a_denied_claim() -> None:
         try:
             assert rkindex.suspects(con) == [("D-1", "D-11"), ("D-2", "D-12")], (
                 rkindex.suspects(con))
+        finally:
+            con.close()
+
+
+def test_suspects_need_explicit_wording() -> None:
+    """DB-138 (crit1 R1): a denial anywhere in the clause before the verb is
+    no claim, and neither is a cause ("no longer needed because D-n", "the
+    trigger was D-n", "with D-n we no longer ..."). Unclear wording is no
+    replacement (D-244): showing an older rule once too often beats hiding it,
+    so the false denial "not only replaces D-1 but also D-2" is accepted."""
+    with repo_dir() as repo:
+        fixture(repo)
+        put(repo, [
+            add(20, "D-6", "decision", "changelog format", "done",
+                desc="This does not in any way replace D-1."),
+            add(21, "D-7", "decision",
+                "The lint hook is no longer needed because D-2 keeps agents off main",
+                "done"),
+            add(22, "D-8", "decision", "hook timing", "done",
+                note="the trigger was D-4, see the talk"),
+            add(23, "D-9", "decision", "with D-5 we no longer hold a weekly review",
+                "done"),
+            add(24, "D-10", "decision", "not only replaces D-1 but also D-2",
+                "done"),  # the accepted false denial
+            add(25, "D-11", "decision", "spacing", "done",
+                desc="This does not (in any way) replace D-4."),
+            # still claims: no denial, or the denial is after the verb, in an
+            # earlier sentence, or before the parenthesis the claim stands in
+            add(26, "D-12", "decision", "Replaces D-1.", "done"),
+            add(27, "D-13", "decision",
+                "Planning goes back to the architect role (supersedes D-2)", "done"),
+            add(28, "D-14", "decision", "new layout", "done",
+                desc="D-14 replaces D-4, which never worked"),
+            add(29, "D-15", "decision", "tabs", "done",
+                desc="We did not agree before. This replaces D-5."),
+            add(30, "D-16", "decision", "agents never push to main (replaces D-1)",
+                "done"),
+        ])
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            assert rkindex.suspects(con) == [
+                ("D-1", "D-12"), ("D-1", "D-16"), ("D-2", "D-13"), ("D-4", "D-14"),
+                ("D-5", "D-15"),
+            ], rkindex.suspects(con)
         finally:
             con.close()
 

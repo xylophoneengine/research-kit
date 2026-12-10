@@ -1737,19 +1737,29 @@ SAYS_REPLACES_RE: re.Pattern[str] = re.compile(
     r"\b(?:supersed|replac|overrid)\w* (D-[1-9][0-9]*)\b", re.I
 )
 SAYS_VERB_RE: re.Pattern[str] = re.compile(r"\b(?:supersed|replac|overrid)\w*", re.I)
-DENIALS: frozenset[str] = frozenset({"not", "never", "no", "without", "cannot"})
+DENIALS: frozenset[str] = frozenset(
+    {"not", "never", "no", "without", "cannot", "neither", "nor"}
+)
+# a clause ends at ; or a line end, and at . ! ? before a blank ("v0.3" is none)
+CLAUSE_END_RE: re.Pattern[str] = re.compile(r"[.!?](?=\s|$)|[;\n]")
 
 
 def says_denied(text: str, start: int, end: int) -> bool:
     """The replaces-wording found at text[start:end] is denied: "does not
-    replace D-1", "never supersedes D-4", "no longer replaces D-2", "without
-    replacing D-1", "doesn't override D-5". One of not, n't, never, no, without
-    stands within the three words before the verb (before the wording, when it
-    holds no such verb), in the same sentence. Also used by the lookup index:
+    replace D-1", "does not in any way replace D-1", "never supersedes D-4",
+    "no longer replaces D-2", "without replacing D-1", "doesn't override D-5".
+    One of not, n't, never, no, without, cannot, neither, nor stands anywhere
+    in the clause before the verb (before the wording, when it holds no such
+    verb). A parenthesis still open at the verb starts its own clause: "never
+    push (replaces D-1)" is a claim. Unclear wording counts as denied (D-244:
+    showing an older rule once too often beats hiding it), so "not only
+    replaces D-1 but also D-2" is denied too. Also used by the lookup index:
     one rule for the add-time note and for what is shown as replaced."""
     verb: re.Match[str] | None = SAYS_VERB_RE.search(text, start, end)
-    head: str = re.split(r"[.;\n]", text[: verb.start() if verb else start])[-1]
-    words: list[str] = re.findall(r"[a-z']+", head.lower())[-3:]
+    head: str = CLAUSE_END_RE.split(text[: verb.start() if verb else start])[-1]
+    if head.rfind("(") > head.rfind(")"):
+        head = head[head.rfind("(") + 1:]
+    words: list[str] = re.findall(r"[a-z']+", head.lower())
     return any(w in DENIALS or w.endswith("n't") for w in words)
 
 
