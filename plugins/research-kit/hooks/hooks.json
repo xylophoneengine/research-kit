@@ -31,7 +31,7 @@
         ]
       },
       {
-        "matcher": "startup|resume|clear",
+        "matcher": "startup|resume|clear|fork",
         "hooks": [
           {
             "type": "command",
@@ -51,7 +51,7 @@
         ]
       },
       {
-        "matcher": "Agent|SendMessage|Edit|Write|MultiEdit",
+        "matcher": "Agent|SendMessage|Edit|Write|MultiEdit|AskUserQuestion",
         "hooks": [
           {
             "type": "command",

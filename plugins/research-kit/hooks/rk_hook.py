@@ -1,7 +1,8 @@
 """research-kit hooks: the one implementation of their rules (D-131).
 
     rk_hook.py guard-delete     PreToolUse Bash|PowerShell: deny deletes, ask for some
-    rk_hook.py ledger-guard     PreToolUse Agent|SendMessage|Edit|Write|MultiEdit
+    rk_hook.py ledger-guard     PreToolUse Agent|SendMessage|Edit|Write|MultiEdit|
+                                AskUserQuestion (and recall's file / question pointers)
     rk_hook.py handoff MODE     PreCompact / SessionStart: pre | post | start
     rk_hook.py prompt           UserPromptSubmit: a compact was announced
 
@@ -13,6 +14,7 @@ stdlib only, json instead of jq, PureWindowsPath for paths. Python 3.9 (macOS sy
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import ntpath
@@ -22,6 +24,7 @@ import shlex
 import sys
 import time
 from pathlib import Path, PureWindowsPath
+from types import ModuleType
 
 # The hook's Python runs on Windows: native (win32), or MSYS / Cygwin under Git Bash
 # (their sys.platform is "msys" / "cygwin" and os.name is "posix").
@@ -243,6 +246,168 @@ def _worktree_ledger(root: str) -> bool:
     if not re.search(r"^gitdir: .*[/\\]worktrees[/\\]", text, re.M):
         return False
     return _rk_run(["list", "--limit", "1"], root)[0] == 0
+
+
+# ---- recall (v0.3 context injection, design 3.7) ------------------------------
+
+CEILING: int = 9500  # characters of one hook's output (Claude Code cuts at 10,000)
+RECALL_WAIT: float = 3.0  # seconds a hook waits for recall.py; then it says nothing
+_LATE: list[bool] = [False]  # a recall call still runs: main() exits without joining
+
+
+def _recall_path() -> Path:
+    return Path(_plugin()) / "skills" / "research-kit" / "scripts" / "recall.py"
+
+
+def _recall_module() -> ModuleType:
+    """recall.py loaded by file location (python3 -I drops the script dir from
+    sys.path; as ui.py loads ledger.py)."""
+    import importlib.util
+    from importlib.machinery import ModuleSpec
+
+    name: str = "rk_recall"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+        name, _recall_path()
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("recall.py")
+    mod: ModuleType = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod  # dataclasses look the module up here
+    try:
+        spec.loader.exec_module(mod)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return mod
+
+
+def _fit(text: str, budget: int) -> str:
+    """`text` cut at a line end to `budget` characters, its printed newline counted."""
+    text = text.rstrip("\n")
+    if len(text) < budget:
+        return text
+    cut: str = text[:max(budget - 1, 0)]
+    return cut[:cut.rfind("\n")] if "\n" in cut else ""
+
+
+def _recall(func: str, budget: int, *args: object) -> str:
+    """recall.<func>(*args, budget) as text fit to `budget`; '' when recall.py is
+    missing, raises, exits, returns no str or takes over RECALL_WAIT (R12: a hook
+    never fails or changes today's output because of recall). Its stdout and stderr
+    are held while it runs, so nothing it prints reaches the hook output."""
+    import threading
+
+    if budget <= 0 or not _recall_path().is_file():
+        return ""
+    box: list[object] = [""]
+
+    def run() -> None:
+        try:
+            box[0] = getattr(_recall_module(), func)(*args, budget)
+        except BaseException:  # SystemExit and KeyboardInterrupt in recall too
+            box[0] = ""
+
+    out, err = sys.stdout, sys.stderr
+    sys.stdout = sys.stderr = io.StringIO()
+    # ponytail: a call over RECALL_WAIT is abandoned, not killed (Python cannot kill a
+    # thread); main() then leaves with os._exit. What it prints after that is lost.
+    t: threading.Thread = threading.Thread(target=run, daemon=True)
+    try:
+        t.start()
+        t.join(RECALL_WAIT)
+    finally:
+        sys.stdout, sys.stderr = out, err
+    if t.is_alive():
+        _LATE[0] = True
+        return ""
+    res: object = box[0]
+    return _fit(res, budget) if isinstance(res, str) else ""
+
+
+def _recall_off(root: str) -> bool:
+    """RK_RECALL=off, or pm/config.json "recall": "off": no prompt or file pointers."""
+    if os.environ.get("RK_RECALL", "").strip().lower() == "off":
+        return True
+    try:
+        cfg: object = json.loads(
+            (Path(_pm_root(root)) / "pm" / "config.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return False
+    return isinstance(cfg, dict) and str(cfg.get("recall", "")).lower() == "off"
+
+
+def _repo_rel(root: str, base: str, path: str) -> str:
+    """`path` (absolute, or relative to `base`) relative to `root` with / separators;
+    '' when it lies outside `root`."""
+    try:
+        rel: str = os.path.relpath(
+            os.path.realpath(os.path.join(base, path)), os.path.realpath(root)
+        )
+    except ValueError:  # Windows: another drive
+        return ""
+    if rel in (os.curdir, os.pardir) or rel.startswith(os.pardir + os.sep):
+        return ""
+    return "" if os.path.isabs(rel) else rel.replace(os.sep, "/")
+
+
+def _file_pointers(data: dict[str, object], root: str) -> int:
+    """PreToolUse Edit / Write / MultiEdit of a file in the repo that no deny branch
+    took: recall's pointers as additionalContext (3.7 d); lead sessions only."""
+    sid: str = _hook_sid(data)
+    if _field(data, "agent_id") or not sid or _recall_off(root):
+        return 0
+    rel: str = _repo_rel(
+        root, _field(data, "cwd") or root, _field(data, "tool_input", "file_path")
+    )
+    text: str = _recall("file_pointers", 500, Path(root), sid, rel) if rel else ""
+    return _context(text) if text else 0
+
+
+def _context(text: str) -> int:
+    """PreToolUse output that adds `text` and decides nothing."""
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "additionalContext": text,
+    }}))
+    return 0
+
+
+def _strings(v: object) -> list[str]:
+    """Every string in a JSON value, in order."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, dict):
+        return [s for x in v.values() for s in _strings(x)]
+    if isinstance(v, list):
+        return [s for x in v for s in _strings(x)]
+    return []
+
+
+ASK_AGAIN: str = (
+    "Read them, then ask again if the question still stands: the same question "
+    "passes now."
+)
+
+
+def _question_pointers(data: dict[str, object], root: str) -> int:
+    """PreToolUse AskUserQuestion (3.7 d): earlier decisions on the question. Sent as
+    additionalContext; with RK_RECALL_ASK=deny (or first) the call is refused once with
+    them as the reason (recall marks the question, so the same one then passes)."""
+    sid: str = _hook_sid(data)
+    if _field(data, "agent_id") or not sid or _recall_off(root):
+        return 0
+    text: str = "\n".join(_strings(data.get("tool_input")))[:2000]
+    found: str = (
+        _recall("pointers", 600, Path(root), sid, text, "question") if text.strip()
+        else ""
+    )
+    if not found:
+        return 0
+    if os.environ.get("RK_RECALL_ASK", "").strip().lower() in ("deny", "first"):
+        return _deny(f"{found}\n{ASK_AGAIN}")
+    return _context(found)
 
 
 # ---- guard-delete -------------------------------------------------------------
@@ -1128,7 +1293,9 @@ def ledger_guard() -> int:
                 "new ledger entry in the current stage (rk add, rk set), not a change "
                 "to this file."
             )
-        return 0
+        return _file_pointers(data, root)
+    if tool == "AskUserQuestion":
+        return _question_pointers(data, root)
     if tool not in ("Agent", "SendMessage"):
         return 0
     text: str = _field(data, "tool_input", "prompt" if tool == "Agent" else "message")
@@ -1161,13 +1328,17 @@ def ledger_guard() -> int:
 # ---- handoff ------------------------------------------------------------------
 
 
-def _hook_sid() -> str:
-    """The session id of the hook input (stdin JSON `session_id`), else
-    CLAUDE_CODE_SESSION_ID; '' for neither. A terminal on stdin is not read."""
-    data: dict[str, object] | None = (
-        None if sys.stdin is None or sys.stdin.isatty() else _stdin_json()
-    )
-    return _field(data or {}, "session_id").strip() or os.environ.get(
+def _hook_input() -> dict[str, object]:
+    """The hook input (stdin JSON); {} for none. A terminal on stdin is not read."""
+    if sys.stdin is None or sys.stdin.isatty():
+        return {}
+    return _stdin_json() or {}
+
+
+def _hook_sid(data: dict[str, object]) -> str:
+    """The session id of the hook input (`session_id`), else CLAUDE_CODE_SESSION_ID;
+    '' for neither."""
+    return _field(data, "session_id").strip() or os.environ.get(
         "CLAUDE_CODE_SESSION_ID", ""
     ).strip()
 
@@ -1347,14 +1518,32 @@ def handoff(mode: str) -> int:
     ledger: bool = (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(
         root
     )
-    sid: str = _hook_sid()
+    data: dict[str, object] = _hook_input()
+    sid: str = _hook_sid(data)
+    buf: io.StringIO = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        _handoff_text(mode, root, ledger, sid)
+    today: str = buf.getvalue()
+    sys.stdout.write(today)
+    sys.stdout.flush()  # out before recall runs: a slow recall cannot hold it back
+    if ledger and mode != "pre":  # 3.7 (a), (b): the session block after today's
+        src: str = _field(data, "source")
+        how: str = "compact" if mode == "post" else "clear" if src == "clear" else "start"
+        text: str = _recall("session_block", CEILING - len(today), Path(root), sid, how)
+        if text:
+            print(text)
+    return 0
+
+
+def _handoff_text(mode: str, root: str, ledger: bool, sid: str) -> None:
+    """Today's (0.2.10) output of `handoff MODE`."""
     if mode == "start":
         if ledger:
             _ledger_block(root, sid)
             if sid:
                 for line in _stage_handoffs(root, sid):
                     print(line)
-        return 0
+        return
     tok: str = _token(root, sid) if ledger else sid[:8]
     mine: set[str] = {tok, sid[:8]} - {""}
     newest, newest_m = _pick(_files(root, HANDOFF_RE), mine)
@@ -1378,7 +1567,7 @@ def handoff(mode: str) -> int:
                   "conversation, one line each, with its ledger id when a receipt was "
                   'shown, else "not logged".')
         print(f"{5 if ledger else 4}. End with the single next step.")
-        return 0
+        return
     if newest:
         print("[surviving-compaction] Context was just compacted. Before answering or "
               "taking any next step, invoke the research-kit:surviving-compaction "
@@ -1406,19 +1595,33 @@ def handoff(mode: str) -> int:
               "newest entries; log what is missing (rk add decision ... --desc T "
               "/ rk close ...) and show the user each receipt:")
         print(_rk_run(["recent", "-n", "15"], root)[1], end="")
-    return 0
 
 
 # ---- prompt -------------------------------------------------------------------
 
 
 def prompt() -> int:
-    data: dict[str, object] | None = _stdin_json()
-    text: str = _field(data, "prompt") if data is not None else ""
+    data: dict[str, object] = _stdin_json() or {}
+    text: str = _field(data, "prompt")
     if text and len(text) < 300 and COMPACT_RE.search(text):
         print("[surviving-compaction] The user announced a compact. Before anything "
               "else, invoke the Skill tool with skill "
               '"research-kit:surviving-compaction" and run its Prepare steps.')
+    # 3.7 (c): pointers (slash commands too), skipped without any lookup for a short
+    # prompt, a teammate, no session id, recall off, or a folder without a ledger
+    root: str = (
+        os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
+    )
+    sid: str = _hook_sid(data)
+    if (
+        len(text.strip()) < 12 or _field(data, "agent_id") or not sid
+        or not (Path(_pm_root(root)) / "pm" / "ledger.jsonl").is_file()
+        or _recall_off(root)
+    ):
+        return 0
+    found: str = _recall("pointers", 600, Path(root), sid, text[:2000], "prompt")
+    if found:
+        print(found)
     return 0
 
 
@@ -1446,4 +1649,9 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    code: int = main(sys.argv[1:])
+    if _LATE[0]:  # a recall call still runs (maybe inside an import): do not wait
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+    sys.exit(code)
