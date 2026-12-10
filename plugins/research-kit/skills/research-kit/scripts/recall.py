@@ -426,13 +426,16 @@ def focus(
     """Where this session stands, from the ledger alone: its stage, what runs
     (one line per task, owner and age), what is staged, what waits on the user,
     its last events. Empty parts are left out. `compact`: the first line says
-    that what was running may no longer run."""
+    that what was running may no longer run. Without a session id: '' (no id
+    can claim, run or log anything, and the hooks promise no `stage: ` line
+    at such a start)."""
+    if not sid:
+        return ""
     ix: ModuleType = _index()
     now: datetime = datetime.now().astimezone()
-    stage: str = ix.claimed_stage(con, sid) if sid else ""
+    stage: str = ix.claimed_stage(con, sid)
     note: str = f"ledger records; {FOCUS_COMPACT}" if compact else "ledger records"
-    who: str = f"session {sid[:8]}" if sid else "no session id"
-    head: list[str] = [f"[rk focus] {who} ({note})"]
+    head: list[str] = [f"[rk focus] session {sid[:8]} ({note})"]
     if stage:
         row: sqlite3.Row | None = con.execute(
             "SELECT title FROM entries WHERE id = ?", (stage,)
@@ -464,7 +467,7 @@ def focus(
     ]
     last: list[str] = [
         f"{_when(e['ts'], now)} {_verb(e['ev'], e['status'], e['keys'])} {e['id']}"
-        for e in (ix.session_events(con, sid, LAST_EVENTS) if sid else [])
+        for e in ix.session_events(con, sid, LAST_EVENTS)
     ]
     parts: list[tuple[str, list[str], str]] = [
         ("running", running, "rk list --status running"),

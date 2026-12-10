@@ -711,8 +711,15 @@ def test_focus_lines() -> None:
         two: list[str] = ok(repo, "focus", "--sid", S2).splitlines()
         assert two[1] == "stage: S-2 02-software-viewer (claimed by this session)"
         assert len(two) == 3 and two[2].startswith("last: "), two  # empty parts: out
-        assert ok(repo, "focus", "--sid", "").splitlines() == [
-            "[rk focus] no session id (ledger records)", "stage: none claimed"]
+        # no session id: nobody can claim, run or log, so focus says nothing
+        # (the hooks promise no `stage: ` line at a start without a session id)
+        assert ok(repo, "focus", "--sid", "") == ""
+        con: object = index_of(repo)
+        try:
+            assert recall.focus(con, "") == ""
+            assert recall.focus(con, "", compact=True) == ""
+        finally:
+            con.close()  # type: ignore[attr-defined]
 
 
 def test_focus_stays_in_budget_and_counts_what_it_leaves_out() -> None:
@@ -805,9 +812,12 @@ def test_session_block_budget_and_no_sid() -> None:
             assert text.startswith("[rk focus]") and text.endswith(recall.LOOKUP)
         assert "- D-7 lead: " in recall.session_block(repo, S1, "start", 1200)
         assert recall.session_block(repo, S1, "start", 150) == ""
-        nosid: str = recall.session_block(repo, "", "compact", 9500)
-        assert nosid.startswith("[rk focus] no session id") and "[rk anchor]" not in (
-            nosid) and recall.BRIEF_HEAD in nosid, nosid[:200]
+        for mode in ("start", "clear", "compact"):  # no session id: brief only
+            nosid: list[str] = recall.session_block(repo, "", mode, 9500).splitlines()
+            assert nosid[0] == recall.BRIEF_HEAD and nosid[-1] == recall.LOOKUP, nosid
+            assert not any(
+                x.startswith(("stage: ", "[rk focus]", "[rk anchor]")) for x in nosid
+            ), nosid
     with repo_dir() as repo:
         assert recall.session_block(repo, S1, "start", 9500) == ""  # empty ledger
 
