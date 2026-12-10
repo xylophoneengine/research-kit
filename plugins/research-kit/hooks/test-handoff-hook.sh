@@ -6,6 +6,7 @@ HOOKS="$(cd "$(dirname "$0")" && pwd)"
 H="$HOOKS/handoff-hook.sh"
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
 RK="$CLAUDE_PLUGIN_ROOT/skills/research-kit/scripts/rk.py"
+export RK_INDEX_DIR="$(mktemp -d)"  # the hooks call recall: never the user's cache (crit1 F4)
 fail=0
 exec </dev/null  # the start hook reads its input JSON from stdin: never wait on the caller's
 unset CLAUDE_CODE_SESSION_ID  # hermetic: the runner's session must not claim (S-6 R2)

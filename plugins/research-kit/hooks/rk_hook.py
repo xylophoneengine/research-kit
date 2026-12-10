@@ -323,6 +323,10 @@ def _recall(func: str, budget: int, *args: object) -> str:
     sys.stdout = sys.stderr = io.StringIO()
     # ponytail: a call over RECALL_WAIT is abandoned, not killed (Python cannot kill a
     # thread); main() then leaves with os._exit. What it prints after that is lost.
+    # Known window (crit1 F6): recall may have marked its entries (and a q: / f: key)
+    # shown just after the wait gave up, so they are never pointed at in this session
+    # and a question passes unannounced; fix: recall marks shown only on a hook's
+    # confirm call after the text was printed.
     t: threading.Thread = threading.Thread(target=run, daemon=True)
     try:
         t.start()
@@ -372,7 +376,11 @@ def _file_pointers(data: dict[str, object], root: str) -> int:
     rel: str = _repo_rel(
         root, _field(data, "cwd") or root, _field(data, "tool_input", "file_path")
     )
-    text: str = _recall("file_pointers", 500, Path(root), sid, rel) if rel else ""
+    # recall gets the folder that holds the ledger (a linked worktree's main checkout,
+    # crit1 F2); the path stays relative to this checkout's root
+    text: str = (
+        _recall("file_pointers", 500, Path(_pm_root(root)), sid, rel) if rel else ""
+    )
     return _context(text) if text else 0
 
 
@@ -410,8 +418,8 @@ def _question_pointers(data: dict[str, object], root: str) -> int:
         return 0
     text: str = "\n".join(_strings(data.get("tool_input")))[:2000]
     found: str = (
-        _recall("pointers", 600, Path(root), sid, text, "question") if text.strip()
-        else ""
+        _recall("pointers", 600, Path(_pm_root(root)), sid, text, "question")
+        if text.strip() else ""
     )
     if not found:
         return 0
@@ -1591,7 +1599,7 @@ def handoff(mode: str) -> int:
             "compact" if mode == "post" else "clear" if src == "clear" else "start"
         )
         text: str = _recall(
-            "session_block", CEILING - len(today), Path(root), sid, how
+            "session_block", CEILING - len(today), Path(_pm_root(root)), sid, how
         )
         if text:
             print(text)
@@ -1685,7 +1693,9 @@ def prompt() -> int:
         or _recall_off(root)
     ):
         return 0
-    found: str = _recall("pointers", 600, Path(root), sid, text[:2000], "prompt")
+    found: str = _recall(
+        "pointers", 600, Path(_pm_root(root)), sid, text[:2000], "prompt"
+    )
     if found:
         print(found)
     return 0

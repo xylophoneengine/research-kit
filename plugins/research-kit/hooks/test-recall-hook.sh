@@ -243,6 +243,22 @@ for m in raise garbage print exit slow empty; do
   out="$(RECALL_STUB=$m RK_RECALL_ASK=deny ask)"; rc0 "ask-$m" $?
   [ -z "$out" ] || { echo "FAIL ask-$m printed: $out"; fail=1; }
 done
+# crit1 F2: a session in a linked worktree without its own pm/ (pm local only): recall gets
+# the main checkout, which holds the ledger; a file path stays relative to the worktree
+M="$(mktemp -d)"; WT="$(mktemp -d)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$WT/src"
+cp "$R/pm/ledger.jsonl" "$M/pm/ledger.jsonl"; printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$WT/.git"
+: > "$L"; out="$(CLAUDE_PROJECT_DIR="$WT" start "$SID")"
+last wt-start "[rk focus] STUB start s1aaaaaa-recall-test" "$out"; has wt-start "session_block $M s1aaaaaa-recall-test start" "$(cat "$L")"
+: > "$L"; out="$(CLAUDE_PROJECT_DIR="$WT" pin "$Q")"
+has wt-prompt "[rk recall] STUB prompt" "$out"; has wt-prompt "pointers $M s1aaaaaa-recall-test prompt" "$(cat "$L")"
+: > "$L"; out="$(printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"cwd\": \"$WT\", \"tool_name\": \"Edit\", \"tool_input\": {\"file_path\": \"$WT/src/a.py\"}}" | CLAUDE_PROJECT_DIR="$WT" bash "$LG")"
+has wt-file "[rk recall] src/a.py: STUB" "$(ctx "$out")"; has wt-file "file_pointers $M s1aaaaaa-recall-test src/a.py 500" "$(cat "$L")"
+: > "$L"; out="$(CLAUDE_PROJECT_DIR="$WT" ask)"
+has wt-ask "[rk recall] STUB question" "$(ctx "$out")"; has wt-ask "pointers $M s1aaaaaa-recall-test question" "$(cat "$L")"
+: > "$L"; out="$(printf '%s' "$SID" | CLAUDE_PROJECT_DIR="$WT" bash "$H" post)"
+last wt-post "[rk focus] STUB compact s1aaaaaa-recall-test" "$out"; has wt-post "session_block $M " "$(cat "$L")"
+printf '{"recall": "off"}\n' > "$M/pm/config.json"   # the switch lives in the main checkout's pm/
+out="$(CLAUDE_PROJECT_DIR="$WT" pin "$Q")"; [ -z "$out" ] || { echo "FAIL wt-config-off printed: $out"; fail=1; }
 # hooks.json: the ledger guard sees AskUserQuestion; a forked session gets the start block
 J="$(cat "$HOOKS/hooks.json")"
 has hooks-json '"matcher": "Agent|SendMessage|Edit|Write|MultiEdit|AskUserQuestion"' "$J"
