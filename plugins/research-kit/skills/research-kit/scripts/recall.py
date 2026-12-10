@@ -22,6 +22,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import posixpath
 import sqlite3
@@ -61,7 +62,12 @@ TEXT_MIN: int = 12  # a shorter prompt or question is not looked up
 TEXT_READ: int = 2000
 ALL: int = 1_000_000  # "no limit" for rkindex.search
 GATE_REL: float = 0.34  # the pointer gate's floor; rkindex.GATE_REL wins when set
-GATE_TERMS: int = 2  # matched terms a pointer needs without a mention or a pin
+GATE_TERMS: int = 2  # matched terms a pointer needs without a mention
+# idf = ln(1 + entries / entries holding the term). Read on a copy of one real
+# ledger (621 entries, 2026-12-10): `team` 2.12, `write` 2.34, `viewer` 1.26,
+# `ledger` 1.39, `squash` 3.75, `main` 2.18, `description` 4.25.
+RARE_IDF: float = 2.0  # a title term this rare carries a pin when nothing passes
+PIN_MASS: float = 4.0  # idf sum of a pinned decision's own matched terms to pass
 REPOINT_S: int = 30 * 60  # a pinned decision is pointed at again after this (D-243)
 MENTION: str = "="  # rkindex: prefix in Hit.terms of an exact mention
 
@@ -104,6 +110,7 @@ NO_MATCH: str = (
 )
 BRIEF_COLD: str = "no pinned decisions yet: rk pin --suggest"
 SUSPECT: str = "suspect: {old} still in force, {new} says it replaces it"
+NEWER_NOTE: str = " (newer than {olds} on this subject; not formally superseded)"
 # rk pin --suggest: a decision worded as a rule, or one that other entries link
 RULE_WORDS: tuple[str, ...] = ("always", "never", "only", "every", "must", "default")
 RULE_WEIGHT: int = 3  # one rule word in a title counts like three links
@@ -142,6 +149,7 @@ class Line:
     terms: tuple[str, ...]
     why: str = ""  # about a file: "ref" or "via <ID>"
     head: tuple[str, ...] = ()  # those of `terms` matched in title or label
+    newer: str = ""  # the newest decision that replaces this one in words
 
 
 # ---- modules, repo, small helpers ---------------------------------------------
@@ -252,9 +260,13 @@ def _from_row(r: sqlite3.Row) -> Line:
 
 
 def _hit_line(x: Line) -> str:
-    """The frozen line shape: <ID> <state> <rel> <title><flags>[ <why>]."""
+    """The frozen line shape: <ID> <state> <rel> <title><flags>[ <why>]; flags:
+    pin, the stage, `replaced? by <ID>` (a newer decision replaces it in words)."""
     state: str = "in-force" if x.inforce else x.status
-    parts: list[str] = [p for p in ("pin" if x.pin else "", x.stage) if p]
+    parts: list[str] = [
+        p for p in ("pin" if x.pin else "", x.stage,
+                    f"replaced? by {x.newer}" if x.newer else "") if p
+    ]
     flags: str = f" [{','.join(parts)}]" if parts else ""
     return f"{x.id} {state} {x.rel:.2f} {x.title}{flags}{' ' + x.why if x.why else ''}"
 
@@ -274,6 +286,80 @@ def _suspects(con: sqlite3.Connection) -> list[tuple[str, str]]:
     """(decision still in force, decision that says it replaces it) pairs."""
     found: list[tuple[str, str]] = _index().suspects(con)
     return found
+
+
+def _newest(con: sqlite3.Connection) -> dict[str, str]:
+    """Old decision in force -> the newest member of what replaces it in words:
+    the index's suspect pairs (a newer decision says so) and same-subject
+    chains, followed to their end. The one place that reads those pairs: both
+    lists are (old, new), the last pair of an old one wins."""
+    ix: ModuleType = _index()
+    chains: Callable[[sqlite3.Connection], list[tuple[str, str]]] = getattr(
+        ix, "chains", lambda con: []
+    )
+    step: dict[str, str] = {
+        old: new for old, new in [*ix.suspects(con), *chains(con)] if old != new
+    }
+    out: dict[str, str] = {}
+    for old, new in step.items():
+        for _ in step:  # follow the chain; a loop of claims ends by count
+            if new not in step:
+                break
+            new = step[new]
+        if new not in step:
+            out[old] = new
+    return out
+
+
+def _older(newest: dict[str, str]) -> dict[str, list[str]]:
+    """Newest member -> the ids it is newer than, the highest number first."""
+    out: dict[str, list[str]] = {}
+    for old, new in newest.items():
+        out.setdefault(new, []).append(old)
+    for olds in out.values():
+        olds.sort(key=lambda i: -int(i.rsplit("-", 1)[-1]))
+    return out
+
+
+def _newer_note(older: dict[str, list[str]], eid: str) -> str:
+    return NEWER_NOTE.format(olds=", ".join(older[eid])) if eid in older else ""
+
+
+def _current(
+    con: sqlite3.Connection, lines: list[Line], newest: dict[str, str]
+) -> list[Line]:
+    """`lines` with every replaced decision swapped for the newest member (at
+    its place, with its match), each entry once."""
+    out: list[Line] = []
+    for x in lines:
+        if x.id in newest:
+            row: sqlite3.Row | None = con.execute(
+                "SELECT * FROM entries WHERE id = ?", (newest[x.id],)
+            ).fetchone()
+            if row is None:
+                continue
+            y: Line = _from_row(row)
+            y.rel, y.score, y.terms, y.head, y.why = (
+                x.rel, x.score, x.terms, x.head, x.why
+            )
+            x = y
+        if all(x.id != o.id for o in out):
+            out.append(x)
+    return out
+
+
+def _demote(found: list[Line], newest: dict[str, str]) -> list[Line]:
+    """`found` for a listing: a replaced decision is flagged and comes after
+    the newest member when the list holds both."""
+    place: dict[str, int] = {x.id: i for i, x in enumerate(found)}
+    for x in found:
+        x.newer = newest.get(x.id, "")
+
+    def key(x: Line) -> tuple[int, int, int]:
+        mine: int = place[x.id]
+        return (max(mine, place.get(x.newer, -1)), 1 if x.newer else 0, mine)
+
+    return sorted(found, key=key)
 
 
 def _stage_ref(con: sqlite3.Connection, ref: str) -> str:
@@ -356,21 +442,30 @@ def brief(
     if not rows:
         return "", []
     stage: str = _index().claimed_stage(con, sid) if sid else ""
-    said: dict[str, str] = {old: new for old, new in _suspects(con)}
+    newest: dict[str, str] = _newest(con)
+    older: dict[str, list[str]] = _older(newest)
+    by_id: dict[str, sqlite3.Row] = {r["id"]: r for r in rows}
     reserve: int = len(BRIEF_MORE.format(n=len(rows))) + 1
     room: int = budget - len(BRIEF_HEAD) - reserve
     if room < 0:
         return "", []
 
+    def current(seq: list[sqlite3.Row]) -> list[sqlite3.Row]:
+        """`seq` with a replaced decision swapped for the newest, each once."""
+        got: dict[str, sqlite3.Row] = {}
+        for r in seq:
+            r = by_id.get(newest.get(r["id"], ""), r)
+            got.setdefault(r["id"], r)
+        return list(got.values())
+
     def line(r: sqlite3.Row, pinned: bool = False, dated: bool = False) -> str:
-        by: str = said.get(r["id"], "")
-        note: str = f" ({by} says it replaces this)" if by else ""
         date: str = f" {r['created'][:10]}" if dated else ""
         title: str = clip(r["title"], ALL if pinned else DECISION_CLIP)
+        note: str = _newer_note(older, r["id"])
         return f"- {r['id']} {r['owner']}{date}: {title}{note}"
 
     pins: list[sqlite3.Row] = sorted(
-        (r for r in rows if r["pin"]), key=lambda r: -int(r["cited"])
+        current([r for r in rows if r["pin"]]), key=lambda r: -int(r["cited"])
     )
     out: list[str] = []
     ids: list[str] = []
@@ -390,7 +485,9 @@ def brief(
             if desc and len(desc) + 5 <= room:
                 out.append(f"    {desc}")
                 room -= len(desc) + 5
-    rest: list[sqlite3.Row] = [r for r in rows if r["id"] not in ids and not r["pin"]]
+    rest: list[sqlite3.Row] = [
+        r for r in current([r for r in rows if not r["pin"]]) if r["id"] not in ids
+    ]
     mine: list[sqlite3.Row] = [r for r in rest if stage and r["stage"] == stage]
     tiers: list[tuple[str, list[str], list[str]]] = [
         (f"stage {stage}:", [line(r) for r in mine], [r["id"] for r in mine]),
@@ -512,19 +609,26 @@ def focus(
 
 
 def _anchor(con: sqlite3.Connection, sid: str, budget: int) -> tuple[str, list[str]]:
-    """The decisions this session added that are still in force, newest first:
-    what a compaction summary must not contradict. ('', []) when there is none
-    or no room."""
-    rows: list[sqlite3.Row] = con.execute(
-        "SELECT e.id, e.owner, e.title FROM events v JOIN entries e ON e.id = v.id "
-        "WHERE v.sid = ? AND v.ev = 'add' AND e.inforce = 1 "
-        "ORDER BY v.line DESC LIMIT ?", (sid, ANCHOR_MAX),
-    ).fetchall()
+    """The decisions this session added that are still in force and that no
+    newer one replaces in words, newest first: what a compaction summary must
+    not contradict. ('', []) when there is none or no room."""
+    newest: dict[str, str] = _newest(con)
+    older: dict[str, list[str]] = _older(newest)
+    rows: list[sqlite3.Row] = [
+        r for r in con.execute(
+            "SELECT e.id, e.owner, e.title FROM events v JOIN entries e ON e.id = "
+            "v.id WHERE v.sid = ? AND v.ev = 'add' AND e.inforce = 1 "
+            "ORDER BY v.line DESC", (sid,),
+        ) if r["id"] not in newest
+    ][:ANCHOR_MAX]
     lines: list[str] = [ANCHOR_HEAD]
     ids: list[str] = []
     used: int = len(ANCHOR_HEAD)
     for r in rows:
-        line: str = f"- {r['id']} {r['owner']}: {clip(r['title'], DECISION_CLIP)}"
+        line: str = (
+            f"- {r['id']} {r['owner']}: {clip(r['title'], DECISION_CLIP)}"
+            f"{_newer_note(older, r['id'])}"
+        )
         if used + 1 + len(line) > budget:
             break
         lines.append(line)
@@ -591,21 +695,76 @@ def _forgetful(con: sqlite3.Connection) -> bool:
     return bool(_index().is_memory(con))
 
 
-def _gate(h: Line, min_rel: float, command: frozenset[str] = frozenset()) -> bool:
-    """The pointer gate (design 3.3): in force, relevant enough, and carried by
-    two or more matched terms, or an exact mention of the entry (its id, label
-    or a path of it), or one term in its title when the entry is pinned or the
-    term is a word of the slash command's name (`command`)."""
-    words: list[str] = _words(h)
-    return (
-        h.inforce
-        and h.rel >= min_rel
-        and (
-            len(words) >= GATE_TERMS
-            or len(words) < len(h.terms)
-            or any(w in h.head and (h.pin or w in command) for w in words)
+class _Gate:
+    """The pointer gate for one prompt or question (design 3.3, narrowed for
+    pinned decisions in fix round 1).
+
+    `passes`: in force and an exact mention of the entry (its id, label or a
+    path of it); or relevant enough (`min_rel`) and carried by two or more
+    matched terms, or by one title term that is a word of the slash command's
+    name. A pinned decision is held to its own words: only terms in its title
+    or desc count (never its note), and together they must be rare enough
+    (PIN_MASS): it is printed first and with authority, so a few common words
+    must not carry it.
+
+    `rare_pin`: used only when nothing passes: a pinned decision in force
+    whose title holds one matched term that is rare in this ledger (RARE_IDF).
+    A standing rule is often named by one word of the prompt ("team") while
+    the rest of the prompt is about something else.
+    """
+
+    def __init__(
+        self, con: sqlite3.Connection, min_rel: float, command: frozenset[str]
+    ) -> None:
+        self.con: sqlite3.Connection = con
+        self.min_rel: float = min_rel
+        self.command: frozenset[str] = command
+        self._idf: dict[str, float] = {}
+
+    def idf(self, term: str) -> float:
+        """ln(1 + N / df), as the index weighs a term: df = the entries it
+        matches anywhere; 0.0 for a term no entry holds."""
+        if term not in self._idf:
+            n: int = self.con.execute("SELECT count(*) FROM entries").fetchone()[0]
+            df: int = len(_index().search(self.con, term, limit=ALL))
+            self._idf[term] = math.log(1.0 + n / df) if df else 0.0
+        return self._idf[term]
+
+    def own(self, h: Line) -> list[str]:
+        """The matched terms that sit in the entry's title, label or desc.
+        ponytail: the desc is checked with the index's crude stemmer, also
+        when FTS5 matched by its own; exact needs the index to say so."""
+        row: sqlite3.Row | None = self.con.execute(
+            "SELECT json FROM entries WHERE id = ?", (h.id,)
+        ).fetchone()
+        desc: str = str(json.loads(row["json"]).get("desc") or "") if row else ""
+        stem: Callable[[str], str] = getattr(_index(), "_stem", str)
+        said: set[str] = {
+            stem(w) for w in
+            "".join(c if c.isalnum() else " " for c in desc.lower()).split()
+        }
+        return [w for w in _words(h) if w in h.head or stem(w) in said]
+
+    def passes(self, h: Line) -> bool:
+        if not h.inforce:
+            return False
+        words: list[str] = _words(h)
+        if len(words) < len(h.terms):  # an exact mention
+            return True
+        if h.rel < self.min_rel:
+            return False
+        if h.pin:
+            words = self.own(h)
+        if any(w in h.head and w in self.command for w in words):
+            return True
+        return len(words) >= GATE_TERMS and (
+            not h.pin or sum(self.idf(w) for w in words) >= PIN_MASS
         )
-    )
+
+    def rare_pin(self, h: Line) -> bool:
+        return h.inforce and h.pin and any(
+            self.idf(w) >= RARE_IDF for w in _words(h) if w in h.head
+        )
 
 
 def _command(text: str) -> tuple[str, frozenset[str]]:
@@ -671,12 +830,18 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
     try:
         if _forgetful(con) or (asked and ix.shown(con, sid, [asked])):
             return ""
-        cands: list[Line] = [
-            h for h in map(_from_hit, ix.search(
+        gate: _Gate = _Gate(con, min_rel, command)
+        hits: list[Line] = [
+            _from_hit(h) for h in ix.search(
                 con, text, ctx_stage=ix.claimed_stage(con, sid), limit=ALL
-            ))
-            if _gate(h, min_rel, command)
+            )
         ]
+        cands: list[Line] = [h for h in hits if gate.passes(h)]
+        if not cands:  # the ledger has nothing better: a pin by one rare word
+            cands = [h for h in hits if gate.rare_pin(h)]
+        newest: dict[str, str] = _newest(con)
+        older: dict[str, list[str]] = _older(newest)
+        cands = _current(con, cands, newest)  # never a replaced decision
         seen: set[str] = ix.shown(con, sid, [f"e:{h.id}" for h in cands])
         told: set[str] = _lately(con, sid, [f"p:{h.id}" for h in cands if h.pin])
         pins: list[Line] = [h for h in cands if h.pin and f"p:{h.id}" not in told]
@@ -690,7 +855,10 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
             ).fetchone()
             date: str = f" {row['created'][:10]}" if row is not None else ""
             mark: str = " [pin]" if h.pin else ""
-            line: str = f"- {h.id}{mark} {h.owner}{date}: {clip(h.title, ALL)}"
+            line: str = (
+                f"- {h.id}{mark} {h.owner}{date}: {clip(h.title, ALL)}"
+                f"{_newer_note(older, h.id)}"
+            )
             if used + 1 + len(line) > budget:
                 continue  # never a cut title: it comes with a later prompt
             lines.append(line)
@@ -736,7 +904,9 @@ def _file_pointers(repo: Path, sid: str, path: str, budget: int) -> str:
         if _forgetful(con) or ix.shown(con, sid, [key]):
             return ""
         name, hits = _about(con, repo, rel)
-        hits = _of_the_file(hits)
+        newest: dict[str, str] = _newest(con)
+        older: dict[str, list[str]] = _older(newest)
+        hits = _current(con, _of_the_file(hits), newest)  # never a replaced one
         seen: set[str] = ix.shown(con, sid, [f"e:{h.id}" for h in hits])
         told: set[str] = _lately(con, sid, [f"p:{h.id}" for h in hits if h.pin])
         lines: list[str] = [FILE_HEAD.format(path=name)]
@@ -747,7 +917,10 @@ def _file_pointers(repo: Path, sid: str, path: str, budget: int) -> str:
             if (f"p:{h.id}" not in told if h.pin else f"e:{h.id}" not in seen)
         ][:POINTER_MAX]:
             mark: str = " [pin]" if h.pin else ""
-            line: str = f"- {h.id}{mark} {h.owner}: {clip(h.title, ALL)}"
+            line: str = (
+                f"- {h.id}{mark} {h.owner}: {clip(h.title, ALL)}"
+                f"{_newer_note(older, h.id)}"
+            )
             if used + 1 + len(line) > budget:
                 continue  # never a cut title
             lines.append(line)
@@ -776,9 +949,11 @@ def _print_lines(
             d: dict[str, object] = asdict(x)
             d["rel"], d["score"] = round(x.rel, 4), round(x.score, 4)
             d["terms"] = list(x.terms)
-            del d["head"]  # the frozen keys; `why` only where there is one
+            del d["head"], d["newer"]  # the frozen keys, then the optional ones
             if not x.why:
                 del d["why"]
+            if x.newer:
+                d["replaced_by"] = x.newer
             hits.append(d)
         out: dict[str, object] = {
             "hits": hits, "total": len(found), "backend": backend
@@ -814,8 +989,9 @@ def _cmd_find(a: argparse.Namespace) -> int:
             ctx_stage=ix.claimed_stage(con, _sid(a)), limit=ALL,
         )
         return _print_lines(
-            [_from_hit(h) for h in hits], a.limit, ix.backend(con), a.json, text,
-            a.explain, "(--limit 0: all; --explain: matched terms)",
+            _demote([_from_hit(h) for h in hits], _newest(con)), a.limit,
+            ix.backend(con), a.json, text, a.explain,
+            "(--limit 0: all; --explain: matched terms)",
         )
     finally:
         con.close()
@@ -853,10 +1029,10 @@ def _cmd_inforce(a: argparse.Namespace) -> int:
                 )
             ]
             what = "decisions in force"
-        found = [
+        found = _demote([
             x for x in found
             if x.inforce and (not a.pinned or x.pin) and (not stage or x.stage == stage)
-        ]
+        ], _newest(con))
         listed: set[str] = {x.id for x in (found if a.limit <= 0 else found[:a.limit])}
         pairs: list[tuple[str, str]] = [
             p for p in _suspects(con) if p[0] in listed or p[1] in listed

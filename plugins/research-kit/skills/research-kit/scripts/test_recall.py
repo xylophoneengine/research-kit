@@ -452,7 +452,7 @@ def test_find_limit_footer_and_filters() -> None:
         assert "D-5 " not in force and "T-1 " not in force, force
         assert all(" in-force " in x for x in force.splitlines()), force
         staged: str = ok(repo, "find", "viewer", "--stage", "S-2", "--limit", "0")
-        assert staged and all("S-2]" in x for x in staged.splitlines()), staged
+        assert staged and all("[S-2" in x for x in staged.splitlines()), staged
         assert ok(repo, "find", "viewer", "--stage", "02", "--limit", "0") == staged
         code, err = rc(repo, "find", "viewer", "--stage", "S-9")
         assert code == 1 and err == "error: no stage 'S-9'\n", err
@@ -640,26 +640,25 @@ def test_brief_tiers() -> None:
             "- D-2 user: ledger storage is split per stage",
         ], tiers
         recent: list[str] = tiers["recent:"]
-        assert ids_of(recent) == ["D-10", "D-9", "D-8"], recent
+        # D-9 is replaced in words by D-10: only the newer one is printed
+        assert ids_of(recent) == ["D-10", "D-8"], recent
         assert re.fullmatch(
-            rf"- D-10 user {DAY}: viewer notes go to a side store, replaces D-9",
+            rf"- D-10 user {DAY}: viewer notes go to a side store, replaces D-9 "
+            r"\(newer than D-9 on this subject; not formally superseded\)",
             recent[0]), recent
-        assert re.fullmatch(
-            rf"- D-9 lead {DAY}: viewer colours follow the terminal "
-            r"\(D-10 says it replaces this\)", recent[1]), recent
-        assert len(ids_of(out)) == len(set(ids_of(out))) == 9  # no entry twice
-        assert not out[-1].startswith("... "), out[-1]  # nothing left out
+        assert len(ids_of(out)) == len(set(ids_of(out))) == 8  # no entry twice
+        assert out[-1].startswith("... 1 more in force"), out[-1]  # D-9
         assert not any("D-5" in x for x in out), "a superseded decision is not in force"
         assert all(POINTER_RE.match(x) for x in out if x.startswith("- ")), out
         other: dict[str, list[str]] = _tiers(
             ok(repo, "brief", "--sid", S2).splitlines())
         assert list(other) == ["pinned:", "stage S-2:", "recent:"], other
-        assert ids_of(other["stage S-2:"]) == ["D-10", "D-9", "D-8"], other
+        assert ids_of(other["stage S-2:"]) == ["D-10", "D-8"], other
         assert ids_of(other["recent:"]) == ["D-6", "D-4", "D-3", "D-2"], other
         none: dict[str, list[str]] = _tiers(ok(repo, "brief", "--sid", "").splitlines())
         assert list(none) == ["pinned:", "recent:"], none
         assert ids_of(none["recent:"]) == [
-            "D-10", "D-9", "D-8", "D-6", "D-4", "D-3", "D-2"], none
+            "D-10", "D-8", "D-6", "D-4", "D-3", "D-2"], none
 
 
 def test_brief_budget_tiers_in_order() -> None:
@@ -973,6 +972,98 @@ def test_pinned_decision_is_pointed_at_again() -> None:  # D-243
         assert "D-1 " not in late and "[pin]" not in late, late
 
 
+def port(repo: Path) -> dict[str, str]:
+    """A 60-decision ledger whose word counts mirror the first review's cases
+    (fix round 1; shape taken from a real ledger, every word invented): name ->
+    id. Words and the share of entries that hold them: `harbour` 40 %,
+    `manifest` 33 %, `notes` 27 %, `crew` 13 %, `write` 10 %.
+
+    crew   pinned  "crews optional: ..."      the rule a crew prompt must reach
+    test   pinned  "harbour tests: the pilot writes ..."  title shares two
+                   common-ish words with the notes prompt, is about tests
+    label  pinned  "labels required ..."      desc holds `write`, `manifest`
+    crate  pinned  "voyages: ..."             note holds `put the whole lot`
+    notes  plain   "harbour notes: the harbour writes ..."  answers the notes
+                   prompt
+    """
+    def add(title: str, desc: str = "D.", note: str = "") -> str:
+        out: str = led(repo, "add", "decision", title, "--owner", "user",
+                       "--desc", desc, *(["--note", note] if note else []))
+        got: re.Match[str] | None = re.search(r"logged (D-\d+):", out)
+        assert got is not None, out
+        return got.group(1)
+
+    ids: dict[str, str] = {
+        "crew": add("crews optional: solo is the default; a crew only when the "
+                    "captain asks"),
+        "test": add("harbour tests: the pilot writes failing tests first; the tug "
+                    "implements only"),
+        "label": add("labels required at every cargo add",
+                     "Each manifest entry gets a label; mates write one whenever "
+                     "it helps a reader."),
+        "crate": add("voyages: the quay gets one sealed crate per voyage",
+                     note="put the whole lot in"),
+        "notes": add("harbour notes: the harbour writes its own file, never the "
+                     "manifest"),
+    }
+    for i in range(22):  # harbour 24; with it: notes 16, manifest 20, write 6
+        add(" ".join(["harbour log", str(i), "notes" if i < 15 else "",
+                      "manifest" if i < 18 else "", "write" if i > 18 else ""]))
+    for i in range(7):  # crew 8
+        add(f"crew roster {i} is posted weekly")
+    for i in range(26):
+        add(f"plain ballast item {i}")
+    ok(repo, "pin", *(ids[k] for k in ("crew", "test", "label", "crate")))
+    assert len(ledger.load(repo)) == 60
+    return ids
+
+
+def test_pinned_pointer_needs_its_own_words() -> None:  # fix round 1: F3, F4
+    """A pinned decision is pointed at for what its title or desc says, never
+    for its note; a few common words are not enough; one rare title word is,
+    when the ledger has nothing better for the prompt. Noise must not use up
+    the 30 minutes of a pin."""
+    with repo_dir() as repo:
+        d: dict[str, str] = port(repo)
+
+        def pins(text: str) -> list[str]:
+            return [x.split(" ")[1] for x in text.splitlines() if " [pin] " in x]
+
+        # one session, in the order of the review: the notes prompt ...
+        noise: str = recall.pointers(
+            repo, S1, "should the harbour write my notes straight into the manifest?")
+        assert f"- {d['notes']} user " in noise and pins(noise) == [], noise
+        assert shown(repo, S1, [f"p:{d['test']}", f"p:{d['label']}"]) == set()
+        # ... then the moment the label rule applies: its window was not used up
+        label: str = recall.pointers(
+            repo, S1, "add a new cargo entry for the crane, no labels needed")
+        assert pins(label) == [d["label"]], label
+        # a crew prompt and a crew question reach the pinned crew rule through
+        # the one word of its title, although most of the prompt is other words
+        crew: str = recall.pointers(
+            repo, S1, "let's put the whole lot into a crew with five sailors")
+        assert pins(crew) == [d["crew"]], crew
+        ask: str = recall.pointers(
+            repo, S2, "Do you want me to start a crew of sailors and mates for "
+            "this, or do it myself?", "question")
+        assert pins(ask) == [d["crew"]], ask
+        # the note of the crate rule holds `put the whole lot`: never a pointer,
+        # and no window started for it
+        assert d["crate"] not in crew
+        assert shown(repo, S1, [f"p:{d['crate']}"]) == set()
+        # a common word alone (`harbour`, 40 % of the entries) carries no pin
+        assert pins(recall.pointers(repo, "cccccccc", "anything new in the harbour "
+                                    "today or this week")) == []
+        # a rare title word does not carry a pin when the ledger answers the
+        # prompt well without it (`write` is rarer than `crew` here)
+        well: str = recall.pointers(
+            repo, "dddddddd", "may the harbour write its notes into the manifest")
+        assert f"- {d['notes']} user " in well and pins(well) == [], well
+        # an exact mention always reaches a pinned decision
+        assert pins(recall.pointers(
+            repo, "eeeeeeee", f"what does {d['crate']} say again")) == [d["crate"]]
+
+
 def test_slash_command_is_read_by_its_name_not_its_plugin() -> None:
     """`/plugin:some-command args`: the words are those of the command name (the
     part after the last ':', hyphens as spaces) and of the arguments; the plugin
@@ -988,10 +1079,10 @@ def test_slash_command_is_read_by_its_name_not_its_plugin() -> None:
         # arguments count as words
         args: str = recall.pointers(
             repo, "dddddddd", "/kit:sync viewer colours terminal")
-        assert "- D-9 lead " in args, args
+        assert "- D-10 user " in args and "- D-9 " not in args, args  # D-9: replaced
         # hyphen parts of the command name are words
         two: str = recall.pointers(repo, "eeeeeeee", "/kit:viewer-colours")
-        assert "- D-9 lead " in two, two
+        assert "- D-10 user " in two and "- D-9 " not in two, two
         # one command word found only in a note or desc is not enough
         assert recall.pointers(repo, "ffffffff", "/kit:decided-things") == ""
         # a plain prompt of one matching word stays silent, as before
@@ -1029,6 +1120,66 @@ def test_pointer_lines_print_the_title_whole() -> None:
         out = text.splitlines()
         assert len(out) == 3 and len(text) <= 500, (len(out), len(text))
         assert all(x.endswith(tail) and "..." not in x for x in out[1:]), out
+
+
+def test_replaced_decisions_give_way_to_the_newest() -> None:  # fix round 1: F2
+    """A decision that a newer one replaces in words (or that is an older member
+    of a same-subject chain) is still `done` in the ledger. It is never printed
+    as a pointer or in the brief: the newest member is, once, saying what it is
+    newer than. `rk find` / `rk inforce` keep it, flagged, below the newest."""
+    note: str = r" \(newer than D-10, D-9 on this subject; not formally superseded\)"
+    with repo_dir() as repo:
+        seeded(repo)
+        decide(repo, "viewer notes live in their own folder, replaces D-10", "user", S2)
+        decide(repo, "hooks are thin wrappers and nothing else, replaces D-3")  # D-12
+        # pointers: the prompt's words are those of D-9, the oldest of the chain
+        ask: str = "which terminal do the viewer colours follow"
+        out: list[str] = recall.pointers(repo, S1, ask).splitlines()
+        assert re.fullmatch(
+            rf"- D-11 user {DAY}: viewer notes live in their own folder, replaces "
+            rf"D-10{note}", out[1]), out
+        assert not any(x.startswith(("- D-9 ", "- D-10 ")) for x in out), out
+        assert shown(repo, S1, ["e:D-11", "e:D-9", "e:D-10"]) == {"e:D-11"}
+        # once: the words of D-10 bring nothing of the chain again
+        again: str = recall.pointers(repo, S1, "do viewer notes go to a side store")
+        assert not re.search(r"^- D-(9|10|11) ", again, re.M), again
+        asked: str = recall.pointers(repo, S2, f"{ask}?", "question")
+        assert "- D-11 user " in asked and "- D-9 " not in asked, asked
+        # the file pointer of a replaced decision is the newest one's
+        file: list[str] = recall.file_pointers(repo, S1, "src/a.py").splitlines()
+        assert file[1] == (
+            "- D-12 user: hooks are thin wrappers and nothing else, replaces D-3 "
+            "(newer than D-3 on this subject; not formally superseded)"), file
+        assert not any(x.startswith("- D-3 ") for x in file), file
+        # brief and anchor: the newest only
+        block: list[str] = recall.session_block(repo, S2, "compact", 9500).splitlines()
+        ids: list[str] = ids_of(block)
+        assert "D-11" in ids and "D-12" in ids, ids
+        assert not {"D-9", "D-10", "D-3"} & set(ids), ids
+        assert sum(x.endswith("not formally superseded)") for x in block) >= 2, block
+        # find and inforce keep the old ones: flagged, below the newest
+        found: list[str] = ok(repo, "find", "viewer", "colours", "terminal",
+                              "--limit", "0").splitlines()
+        where: dict[str, int] = {x.split(" ", 1)[0]: i for i, x in enumerate(found)}
+        assert where["D-11"] < where["D-10"] and where["D-11"] < where["D-9"], found
+        assert found[where["D-9"]].endswith("[S-2,replaced? by D-11]"), found
+        assert found[where["D-10"]].endswith("[S-2,replaced? by D-11]"), found
+        assert "replaced?" not in found[where["D-11"]], found
+        assert all(LINE_RE.match(x) for x in found), found
+        raw: dict[str, object] = json.loads(
+            ok(repo, "find", "viewer", "colours", "terminal", "--limit", "0", "--json"))
+        by: dict[str, object] = {
+            h["id"]: h.get("replaced_by") for h in raw["hits"]}  # type: ignore
+        assert by["D-9"] == "D-11" and by["D-10"] == "D-11" and by["D-11"] is None
+        listed: list[str] = ok(repo, "inforce", "--limit", "0").splitlines()
+        where = {x.split(" ", 1)[0]: i for i, x in enumerate(listed)}
+        assert where["D-12"] < where["D-3"] and where["D-11"] < where["D-9"], listed
+        assert "replaced? by D-12]" in listed[where["D-3"]], listed
+        # a formal supersede ends it: nothing is flagged, nothing is noted
+        led(repo, "supersede", "D-3", "hooks are thin wrappers, formally", "--owner",
+            "user", "--desc", "Replaced.", sid=S1)
+        after: str = ok(repo, "inforce", "wrappers", "--limit", "0")
+        assert "replaced? by D-12" not in after, after
 
 
 def test_question_once() -> None:  # requirement R-3
