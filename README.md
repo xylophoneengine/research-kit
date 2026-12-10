@@ -717,6 +717,35 @@ a compaction. A human can see how the project evolved: releases, stages, what wa
 decided and replaced. **Status: a prototype on the branch `v0.3` (kit version
 0.2.99), not a release.** This section describes what that branch does today.
 
+**Not built.** The wish for 0.3.0 was to split the ledger into files per function
+and to add a database with vector lookup and a local embedding model. Neither is in
+this prototype. The split is deferred (ledger decision D-237): the problem named on
+2026-12-10 is getting decisions into the agent's context, which a split does not
+touch; the per-function views come from the index instead, and one ledger file
+keeps older kits and git merges working. Vector lookup is not built (D-235, D-239):
+the kit is standard-library Python with nothing to install, and an existing memory
+tool we looked at uses no vector database or search cache either, only full-text
+search plus brute-force comparison, and pushes its memory by pinned pages at session
+start, not by search. The prototype follows that idea (pins at session start) and
+adds pointers when a prompt, a question or a file matches. An opt-in semantic layer
+would later add what word matching cannot: prompts that mean a decision without
+sharing a word with it (the misses of the replays I-3 and I-6). Read the reasons with
+`rk show D-237` in this project's ledger.
+
+**Nothing here is useful until something is pinned.** The start block leads with
+pinned decisions; with none pinned it shows the newest decisions, which is noise.
+`rk pin --suggest` lists candidates (rule-like wording, many citations; a rough
+guess, read before accepting) and `rk pin D-n ...` pins them.
+
+**What is meant to stay, and what is scaffolding.** If the idea is kept, these are
+the parts meant to stay: the `pin` and `milestone` fields, the index, recall and the
+hook wiring, `rk story` and `rk trace`. These are scaffolding for the prototype day:
+the scenario runner under `plugins/research-kit/scenarios/` (a second test tool next
+to the unit tests), `RK_RECALL_ASK=deny` (a speculative mode), and the viewer JSON
+routes `/api/find` and `/api/trace`, which no viewer screen uses yet. The core bug
+fixes (reopening a running task, kit version compare, `rk land`) ride on the same
+branch and can be taken to dev separately.
+
 **Compatibility.** The ledger file format is unchanged: no new event kind. Two
 optional fields are written by ordinary `add` and `set` events: `pin` (a boolean:
 "matters beyond its moment", a standing rule) and `milestone` (a string: a release
@@ -737,12 +766,13 @@ rk find TEXT... [--type T] [--in-force] [--stage S] [--limit N] [--json] [--expl
   <text>; try other words, rk inforce (decisions in force), or rk search <exact
   substring>`
 rk inforce [TEXT...] [--file PATH] [--stage S] [--pinned] [--limit N] [--json]
-  decisions in force (type decision, status done), pinned first; --file lists those
+  decisions in force (type decision, status done: "in force" means not formally
+  superseded, a rule replaced only in words still counts), pinned first; --file lists those
   that name the file or are linked to a task that changed it (`ref`, `via <ID>`).
   Last: a decision that says it replaces another one still in force:
     suspect: D-12 still in force, D-31 says it replaces it
-rk pin ID... [--note WHY] | rk unpin ID... [--note WHY]
-  set or clear `pin` (receipt `pinned D-12: <title>`; a second pin: `D-12 is
+rk pin ID... [--note WHY] | rk unpin ID... [--note WHY] | rk pin --suggest
+  (--suggest lists candidates for a first pin and pins nothing); set or clear `pin` (receipt `pinned D-12: <title>`; a second pin: `D-12 is
   already pinned`); also `--pin` / `--no-pin` on rk add, rk supersede (the new
   decision inherits the pin) and rk set
 rk set ID --milestone 0.4.0   (also on rk add): mark the entry that is a release
