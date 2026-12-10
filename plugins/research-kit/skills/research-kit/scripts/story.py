@@ -9,7 +9,7 @@ self-contained page, no script, no external URL).
 
 Usage:
   python3 -I rk.py story [--repo DIR] [--stage S-n] [--since YYYY-MM-DD]
-                         [--format text|json|html] [--full]
+                         [--format text|json|html] [--full | --all]
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ TEXT_SHORT_CLOSED: int = 6  # the next ones: two lines each; older: one line
 HTML_OPEN_CLOSED: int = 3  # newest closed stages unfolded in the page
 HTML_MONTHS: int = 12  # older months fold to one line each
 STRIP_STAGES: int = 40  # stage bars in the page's time strip
+RELEASES_SHOWN: int = 4  # in the `releases:` line; --all lists them all
 
 
 def _sibling(name: str, file: str) -> ModuleType:
@@ -107,6 +108,60 @@ def _brief(e: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _releases(
+    ents: list[dict[str, Any]],
+    events: dict[str, list[dict[str, Any]]],
+    rows: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Releases, newest first, and what happened since the newest.
+
+    A release is an entry whose `extra` holds a string `milestone` (its name; set
+    with `rk add|set --milestone`). Its date is its `date` field, else the day of
+    the event that set the milestone. One record per name, the earliest entry.
+    Since the newest: tasks that went done and decisions added on ledger lines
+    after the event that marked it."""
+    found: dict[str, dict[str, Any]] = {}
+    for e in ents:
+        name: object = e["extra"].get("milestone")
+        if not isinstance(name, str) or not name:
+            continue
+        marks: list[dict[str, Any]] = [
+            v for v in events.get(e["id"], []) if "milestone" in v["keys"].split(",")
+        ]
+        if not marks:
+            continue
+        date: object = e["extra"].get("date")
+        rec: dict[str, Any] = {
+            "name": name, "id": e["id"], "line": marks[-1]["line"],
+            "date": date if isinstance(date, str) and DAY_RE.match(date)
+            else _day(marks[-1]["ts"]),
+            "stage": e["id"] if e["type"] == "stage" else e["stage"],
+        }
+        if name not in found or marks[0]["line"] < found[name]["first"]:
+            found[name] = {**rec, "first": marks[0]["line"]}
+    ordered: list[dict[str, Any]] = sorted(
+        found.values(), key=lambda r: (r["date"], r["line"]), reverse=True
+    )
+    if not ordered:
+        return [], {}
+    kind: dict[str, str] = {e["id"]: e["type"] for e in ents}
+    at: int = ordered[0]["line"]
+    done: int = sum(
+        1 for v in rows
+        if v["line"] > at and v["status"] == "done" and kind.get(v["id"]) == "task"
+    )
+    decided: int = sum(
+        1 for v in rows
+        if v["line"] > at and v["ev"] == "add" and kind.get(v["id"]) == "decision"
+    )
+    since: dict[str, Any] = {
+        "name": ordered[0]["name"], "done": done, "decisions": decided,
+    }
+    return [
+        {k: r[k] for k in ("name", "date", "id", "stage")} for r in ordered
+    ], since
+
+
 def build(
     con: sqlite3.Connection, stage: str = "", since: str = ""
 ) -> dict[str, Any]:
@@ -114,19 +169,19 @@ def build(
 
     `stage`: only that stage's block (`stages` is empty for an unknown id).
     `since`: only stages that are open or planned, or have an event on or after
-    that day. `now`, `project` and `unstaged` always describe the whole ledger.
-    Stages are in ledger order (oldest first); a renderer may reverse them."""
+    that day. `releases`, `now`, `project` and `unstaged` always describe the
+    whole ledger. Stages are in ledger order (oldest first); a renderer may
+    reverse them."""
     rows: list[dict[str, Any]] = _all(
         con,
-        "SELECT id, type, title, status, owner, stage, created, updated, pin, "
+        "SELECT id, type, title, status, owner, stage, created, updated, "
         "json FROM entries ORDER BY first_line",
     )
     ents: list[dict[str, Any]] = []
     for r in rows:
         e: dict[str, Any] = json.loads(r["json"])
-        e["pin"] = bool(r["pin"])
+        e["pin"] = e["extra"].get("pin") is True  # the ledger field itself
         ents.append(e)
-    by_id: dict[str, dict[str, Any]] = {e["id"]: e for e in ents}
     imported: set[str] = {e["id"] for e in ents if e["extra"].get("imported")}
     cites: dict[str, int] = {}
     for e in ents:
@@ -137,11 +192,10 @@ def build(
     events: dict[str, list[dict[str, Any]]] = {}
     sessions: set[str] = set()
     days: set[str] = set()
-    n_events: int = 0
-    for v in _all(
-        con, "SELECT line, ts, ev, id, sid, status FROM events ORDER BY line"
-    ):
-        n_events += 1
+    ev_rows: list[dict[str, Any]] = _all(
+        con, "SELECT line, ts, ev, id, sid, status, keys FROM events ORDER BY line"
+    )
+    for v in ev_rows:
         events.setdefault(v["id"], []).append(v)
         if v["sid"]:
             sessions.add(v["sid"])
@@ -154,10 +208,12 @@ def build(
         if e["type"] != "stage":
             members.setdefault(e["stage"], []).append(e)
     stage_entries: list[dict[str, Any]] = [e for e in ents if e["type"] == "stage"]
-    blocks: list[dict[str, Any]] = [
-        _block(s, members.get(s["id"], []), events, imported, cites, by_id)
+    releases, since_release = _releases(ents, events, ev_rows)
+    all_blocks: list[dict[str, Any]] = [
+        _block(s, members.get(s["id"], []), events, imported, cites, releases)
         for s in stage_entries
     ]
+    blocks: list[dict[str, Any]] = all_blocks
     if stage:
         blocks = [b for b in blocks if b["id"] == stage]
     if since:
@@ -169,16 +225,18 @@ def build(
         d for d in (_day(e["created"]) for e in ents) if d
     ]
     return {
-        "version": 1,
+        "version": 2,
         "query": {"stage": stage, "since": since},
         "project": {
-            "entries": len(ents), "events": n_events,
+            "entries": len(ents), "events": len(ev_rows),
             "stages": len(stage_entries),
             "first": min(firsts) if firsts else "",
             "last": max(days) if days else "",
             "active_days": len(days), "sessions": len(sessions),
         },
-        "now": _now(stage_entries, members, events),
+        "releases": releases,
+        "since_release": since_release,
+        "now": _now(stage_entries, members, events, all_blocks),
         "stages": blocks,
         "unstaged": {
             "entries": len(members.get("", [])),
@@ -199,7 +257,7 @@ def _block(
     events: dict[str, list[dict[str, Any]]],
     imported: set[str],
     cites: dict[str, int],
-    by_id: dict[str, dict[str, Any]],
+    releases: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """The digest of one stage: window, counts, decisions, what is left."""
     sid: str = s["id"]
@@ -293,6 +351,7 @@ def _block(
         "reopened": reopened,
         "goal": _sentence(s.get("desc") or ""),
         "reason": _clip(str(s["extra"].get("reason", ""))),
+        "releases": [r["name"] for r in releases if r["stage"] == sid],
         "made": {
             "done": sum(1 for t in tasks if t["status"] == "done"),
             # dropped, superseded, shelved: closed without being done
@@ -326,10 +385,13 @@ def _now(
     stages: list[dict[str, Any]],
     members: dict[str, list[dict[str, Any]]],
     events: dict[str, list[dict[str, Any]]],
+    blocks: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Open stages with who claims them, what runs and what waits for the user;
-    planned stages; running entries that belong to no open stage."""
+    """Open stages with who claims them, what runs, what waits for the user and
+    their decisions (pinned first); planned stages; running entries that belong
+    to no open stage."""
     open_ids: set[str] = {s["id"] for s in stages if s["status"] == "open"}
+    digest: dict[str, dict[str, Any]] = {b["id"]: b for b in blocks}
     out: list[dict[str, Any]] = []
     for s in stages:
         if s["id"] not in open_ids:
@@ -354,6 +416,8 @@ def _now(
             "since": _day(claims[-1]["ts"]) if claim and claims else "",
             "running": running[:RUNNING_MAX], "running_total": len(running),
             "needs_you": waits[:LIST_MAX], "needs_you_total": len(waits),
+            "decided": digest[s["id"]]["decided"][:TEXT_MAX],
+            "decided_total": digest[s["id"]]["decided_total"],
         })
     loose: list[dict[str, Any]] = [
         {**_brief(m), "stage": k}
@@ -390,14 +454,20 @@ def first_line(b: dict[str, Any]) -> str:
     return line
 
 
-def _tag(d: dict[str, Any]) -> str:
+def _tags(d: dict[str, Any]) -> list[str]:
+    """Why a decision is listed: `pin`, `<n> cites`, `replaced by D-n`."""
     tags: list[str] = []
     if d.get("pin"):
-        tags.append("pinned")
+        tags.append("pin")
     if d.get("cites"):
         tags.append(f"{d['cites']} cite" + ("" if d["cites"] == 1 else "s"))
     if d.get("replaced_by"):
         tags.append(f"replaced by {d['replaced_by']}")
+    return tags
+
+
+def _tag(d: dict[str, Any]) -> str:
+    tags: list[str] = _tags(d)
     return f" [{', '.join(tags)}]" if tags else ""
 
 
@@ -429,6 +499,8 @@ def _detail(b: dict[str, Any]) -> list[str]:
         if b["reopened"]:
             facts.append(f"reopened {b['reopened']}x")
         out.append("  made: " + "; ".join(facts))
+    if b["releases"]:
+        out.append("  released: " + ", ".join(b["releases"]))
     if b["reason"] and not b["open"]:  # on an open stage it is a pause note
         out.append(f"  ended: {b['reason']}")
     out += _listing(
@@ -472,8 +544,9 @@ def _short(b: dict[str, Any]) -> list[str]:
     out: list[str] = []
     if b["entries"]:
         m: dict[str, int] = b["made"]
+        rel: str = f"; released {', '.join(b['releases'])}" if b["releases"] else ""
         out.append(f"  made: tasks {m['done']} done, {m['dropped']} dropped, "
-                   f"{m['open']} open")
+                   f"{m['open']} open{rel}")
     if b["decided"]:
         d: dict[str, Any] = b["decided"][0]
         more: str = (
@@ -483,12 +556,30 @@ def _short(b: dict[str, Any]) -> list[str]:
     return out
 
 
+def _releases_line(story: dict[str, Any], everything: bool) -> str:
+    """`releases: 0.2.10 2026-12-01 (D-223) | 0.2.9 ... | +2: rk story --all;
+    since 0.2.10: 14 done, 9 decisions`; newest first."""
+    rel: list[dict[str, Any]] = story["releases"]
+    if not rel:
+        return "releases: none marked (rk set <ID> --milestone <name>)"
+    shown: list[dict[str, Any]] = rel if everything else rel[:RELEASES_SHOWN]
+    parts: list[str] = [f"{r['name']} {r['date']} ({r['id']})" for r in shown]
+    if len(rel) > len(shown):
+        parts.append(f"+{len(rel) - len(shown)}: rk story --all")
+    sr: dict[str, Any] = story["since_release"]
+    n: int = sr["decisions"]
+    return (f"releases: {' | '.join(parts)}; since {sr['name']}: {sr['done']} done, "
+            f"{n} decision" + ("" if n == 1 else "s"))
+
+
 def render_text(story: dict[str, Any], full: bool = False) -> str:
     """The story as text, stages in ledger order (oldest first). Open stages and
     the newest closed one in full, the next six in two lines, older ones as their
-    first line; `full` (or a `--stage` query) prints every block in full."""
+    first line; `full` (or a `--stage` query) prints every block in full, with
+    every release."""
     stages: list[dict[str, Any]] = story["stages"]
     one: bool = bool(story["query"]["stage"])
+    everything: bool = full
     full = full or one
     closed: list[str] = [b["id"] for b in stages if not b["open"] and b["entries"]]
     newest: list[str] = closed[::-1]  # newest first
@@ -504,6 +595,7 @@ def render_text(story: dict[str, Any], full: bool = False) -> str:
             f"{p['first'] or '?'} .. {p['last'] or '?'}, {p['active_days']} active "
             f"days, {p['sessions']} sessions"
         )
+        out.append(_releases_line(story, everything))
         out += _now_text(story["now"])
         out.append("")
     for b in stages:
@@ -558,9 +650,10 @@ def _now_text(now: dict[str, Any]) -> list[str]:
 
 CSS: str = """
 :root{color-scheme:light dark;--fg:#1c1c1c;--bg:#fafaf8;--mute:#6a6a66;--line:#d8d6cf;
---card:#fff;--acc:#2a5db0;--ok:#3a7d44;--warn:#b5651d;--bar:#9db7e0}
+--card:#fff;--acc:#2a5db0;--ok:#3a7d44;--warn:#b5651d;--bar:#9db7e0;--pin:#8a4fd0}
 @media (prefers-color-scheme:dark){:root{--fg:#e6e6e2;--bg:#161618;--mute:#9a9a94;
---line:#34343a;--card:#1e1e22;--acc:#7aa7ec;--ok:#74c083;--warn:#e0a060;--bar:#3e5c8f}}
+--line:#34343a;--card:#1e1e22;--acc:#7aa7ec;--ok:#74c083;--warn:#e0a060;--bar:#3e5c8f;
+--pin:#b48af0}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
 main{max-width:70rem;margin:0 auto;padding:1rem 1.2rem 4rem}
@@ -582,6 +675,12 @@ ul{margin:.1rem 0;padding-left:1.1rem}li{margin:.1rem 0}
 .tag{font-size:12px;color:var(--mute)}.st-done{color:var(--ok)}
 .st-open{color:var(--warn)}
 .st-planned,.st-dropped,.st-shelved,.st-superseded{color:var(--mute)}
+.pin{font-size:11px;font-weight:600;color:#fff;background:var(--pin);
+border-radius:3px;padding:0 .35rem}
+.rel{font-size:12px;font-weight:600;border:1px solid var(--ok);color:var(--ok);
+border-radius:3px;padding:0 .35rem}
+.rels{display:flex;flex-wrap:wrap;gap:.5rem;margin:.4rem 0}
+.rels .card{margin:0;padding:.3rem .7rem}
 .strip{position:relative;margin:.6rem 0;border:1px solid var(--line);border-radius:6px;
 background:var(--card);padding:.4rem 0}.row{position:relative;height:16px;margin:2px 0}
 .row a{position:absolute;top:0;height:14px;border-radius:3px;background:var(--bar);
@@ -607,11 +706,15 @@ def _id(eid: str, links: bool) -> str:
 def _items(lst: list[dict[str, Any]], links: bool, show: str = "") -> str:
     out: list[str] = []
     for x in lst:
-        tag: str = _tag(x)
+        tags: str = " ".join(
+            '<span class="pin">pin</span>' if t == "pin"
+            else f'<span class="tag">{_e(t)}</span>'
+            for t in _tags(x)
+        )
         out.append(
             f"<li>{_id(x['id'], links)} <span class=\"mute\">{_e(x['owner'] or '-')}"
             f"</span> {_e(x['title'])}"
-            f"{' <span class=tag>' + _e(tag.strip()) + '</span>' if tag else ''}"
+            f"{' ' + tags if tags else ''}"
             f"{' <b>needs you</b>' if show == 'wait' and x['owner'] == 'user' else ''}"
             "</li>"
         )
@@ -632,10 +735,12 @@ def _head(b: dict[str, Any], links: bool) -> str:
     )
     kinds: str = ", ".join(f"{n} {_e(p)}" for p, n in b["by_type"].items())
     claim: str = f", claimed {_e(b['claim8'])}" if b["open"] and b["claim8"] else ""
+    rels: str = "".join(
+        f' <span class="rel">release {_e(r)}</span>' for r in b["releases"])
     return (
         f"{_id(b['id'], links)} <b>{_e(b['title'])}</b> "
         f"<span class=\"mute\">({win}, <span class=\"st-{_e(b['status'])}\">"
-        f"{_e(b['status'])}</span>{claim})</span>"
+        f"{_e(b['status'])}</span>{claim})</span>{rels}"
         + (f" <span class=\"tag\">{b['entries']} entries: {kinds}</span>"
            if b["entries"] else "")
     )
@@ -658,6 +763,9 @@ def _body(b: dict[str, Any], links: bool) -> str:
         if b["reopened"]:
             facts.append(f"reopened {b['reopened']}x")
         rows.append(("made", "; ".join(facts)))
+    if b["releases"]:
+        rows.append(("released", " ".join(
+            f'<span class="rel">{_e(r)}</span>' for r in b["releases"])))
     if b["reason"] and not b["open"]:
         rows.append(("ended", _e(b["reason"])))
     if b["decided"]:
@@ -721,6 +829,34 @@ def _strip(stages: list[dict[str, Any]], last: str) -> str:
     )
 
 
+def _releases_html(story: dict[str, Any], links: bool) -> str:
+    """The Releases strip: one card per release, newest first, with its date, its
+    entry and the stage it belongs to; and what happened since the newest."""
+    rel: list[dict[str, Any]] = story["releases"]
+    if not rel:
+        return ('<section id="releases"><h2>Releases</h2><p class="mute">No release '
+                "marked. Mark one with <code>rk set &lt;ID&gt; --milestone "
+                "&lt;name&gt;</code>.</p></section>")
+    cards: str = "".join(
+        '<div class="card"><span class="rel">' + _e(r["name"]) + "</span> "
+        f"{_e(r['date'])} {_id(r['id'], links)}"
+        + (f' <a class="id" href="#stage-{_e(r["stage"])}">{_e(r["stage"])}</a>'
+           if r["stage"] else "")
+        + "</div>"
+        for r in rel[:HTML_MONTHS]
+    )
+    more: str = (f'<p class="tag">+{len(rel) - HTML_MONTHS} older: '
+                 "<code>rk story --all</code></p>" if len(rel) > HTML_MONTHS else "")
+    sr: dict[str, Any] = story["since_release"]
+    n: int = sr["decisions"]
+    return (
+        f'<section id="releases"><h2>Releases</h2><div class="rels">{cards}</div>'
+        f'{more}<p class="mute">Since {_e(sr["name"])}: {sr["done"]} '
+        f'{"task" if sr["done"] == 1 else "tasks"} done, '
+        f'{n} decision{"" if n == 1 else "s"}.</p></section>'
+    )
+
+
 def _now_html(now: dict[str, Any], links: bool) -> str:
     out: list[str] = ['<section id="now"><h2>Now</h2>']
     for s in now["stages"]:
@@ -745,6 +881,11 @@ def _now_html(now: dict[str, Any], links: bool) -> str:
                 s["needs_you"], links) + _more(
                     len(s["needs_you"]), s["needs_you_total"],
                     f"rk list --stage {s['id']} --owner user"))
+        if s["decided"]:
+            out.append("<h3>Decided (pinned first)</h3>" + _items(
+                s["decided"], links) + _more(
+                    len(s["decided"]), s["decided_total"],
+                    f"rk list --stage {s['id']} --type decision --all"))
         out.append("</div>")
     if now["other_running"]:
         out.append('<div class="card live"><h3>Running outside an open stage</h3>'
@@ -764,9 +905,9 @@ def _month(b: dict[str, Any]) -> str:
 
 
 def render_html(story: dict[str, Any], app_links: bool = True) -> str:
-    """One self-contained page: summary, time strip, the now block, then the
-    closed stages newest first by month; older stages fold, the oldest months to
-    one line. `app_links`: ids link to the viewer (`/#/<ID>`); without them
+    """One self-contained page: summary, releases, time strip, the now block, then
+    the closed stages newest first by month; older stages fold, the oldest months
+    to one line. `app_links`: ids link to the viewer (`/#/<ID>`); without them
     (a saved file) an id is text with `rk show <ID>` as its hint."""
     p: dict[str, Any] = story["project"]
     stages: list[dict[str, Any]] = story["stages"]
@@ -789,6 +930,7 @@ def render_html(story: dict[str, Any], app_links: bool = True) -> str:
         f'active days, {p["sessions"]} sessions. Find any entry with '
         "<code>rk show &lt;ID&gt;</code>"
         + (" or click its id." if app_links else ".") + "</p>",
+        _releases_html(story, app_links),
         _strip(stages, p["last"]),
         _now_html(story["now"], app_links),
         '<section id="past"><h2>Past stages, newest first</h2>',
@@ -839,6 +981,9 @@ def _since(value: str) -> str:
 
 
 def main(argv: list[str]) -> int:
+    """`rk story ...`; `argv[0]` is the command name when rk.py passes it."""
+    if argv and argv[0] in COMMANDS:
+        argv = argv[1:]
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk story",
         description="How the project evolved, stage by stage, and where it is "
@@ -850,8 +995,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("--since", type=_since, default="", metavar="YYYY-MM-DD",
                    help="only stages open, planned or active since that day")
     p.add_argument("--format", choices=("text", "json", "html"), default="text")
-    p.add_argument("--full", action="store_true",
-                   help="every stage in full (text)")
+    p.add_argument("--full", "--all", dest="full", action="store_true",
+                   help="every stage in full, every release (text)")
     a: argparse.Namespace = p.parse_args(argv)
     ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     try:

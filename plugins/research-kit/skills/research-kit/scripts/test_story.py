@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -458,6 +459,183 @@ def test_build_does_not_touch_the_ledger() -> None:
         after: str = hashlib.sha256(path.read_bytes()).hexdigest()
     assert before == after
     assert not (repo / "pm" / "STATUS.md").exists()
+
+
+def release_lines() -> list[str]:
+    """The fixture plus two releases (D-3 is 0.2.9, the stage S-3 is 0.2.10) and
+    two decisions and a task after the newest."""
+    return ledger_lines() + [
+        ev("2026-02-10T18:00", "set", "D-3", milestone="0.2.9"),
+        add("2026-03-04T09:00", "T-9", "task", "before the release", "done", "S-3"),
+        ev("2026-03-05T08:00", "set", "S-3", milestone="0.2.10"),
+        add("2026-03-05T09:00", "T-10", "task", "after the release", "done", "S-3"),
+        add("2026-03-05T09:05", "D-9", "decision", "after too", "done", "S-3",
+            owner="user"),
+        add("2026-03-05T09:06", "D-10", "decision", "and a second one", "done", "S-3",
+            owner="user"),
+    ]
+
+
+def test_releases_from_milestone() -> None:
+    """R-17 / I-7: an entry with a `milestone` is a release; newest first, name,
+    date, id, stage; what happened since the newest."""
+    with fixture(release_lines()) as (_repo, con):
+        s: dict[str, Any] = story.build(con)
+    json.dumps(s)
+    assert s["releases"] == [
+        {"name": "0.2.10", "date": "2026-03-05", "id": "S-3", "stage": "S-3"},
+        {"name": "0.2.9", "date": "2026-02-10", "id": "D-3", "stage": "S-2"},
+    ], s["releases"]
+    assert s["since_release"] == {"name": "0.2.10", "done": 1, "decisions": 2}, s
+    assert stage_of(s, "S-3")["releases"] == ["0.2.10"]
+    assert stage_of(s, "S-2")["releases"] == ["0.2.9"]
+    assert stage_of(s, "S-1")["releases"] == []
+    lines: list[str] = story.render_text(s).splitlines()
+    assert lines[0].startswith("story: "), lines[0]  # the line right under it:
+    assert lines[1] == (
+        "releases: 0.2.10 2026-03-05 (S-3) | 0.2.9 2026-02-10 (D-3); "
+        "since 0.2.10: 1 done, 2 decisions"
+    ), lines[:3]
+    full: str = story.render_text(s, full=True)
+    block: str = full.split("S-2 ")[1].split("\nS-")[0]
+    assert "  released: 0.2.9" in block, block
+
+
+def test_no_release_marked() -> None:
+    with fixture() as (_repo, con):
+        s: dict[str, Any] = story.build(con)
+    assert s["releases"] == [] and s["since_release"] == {}, s["releases"]
+    line: str = story.render_text(s).splitlines()[1]
+    assert line == "releases: none marked (rk set <ID> --milestone <name>)", line
+    page: str = story.render_html(s)
+    assert 'id="releases"' in page and "No release marked" in page, page[:300]
+
+
+def test_releases_line_cap_and_duplicates() -> None:
+    """At most four in the line, then `+n: rk story --all` (all with --all); one
+    record per name, the earliest entry; a non-string milestone is no release."""
+    lines: list[str] = [add("2026-01-05T09:00", "S-1", "stage", "01-software-x",
+                            "open", "")]
+    for k in range(1, 7):
+        lines += [
+            add(f"2026-01-0{k}T10:00", f"T-{k}", "task", f"task {k}", "done", "S-1"),
+            ev(f"2026-01-0{k}T11:00", "set", f"T-{k}", milestone=f"0.{k}.0"),
+        ]
+    lines += [
+        add("2026-01-07T10:00", "T-7", "task", "again", "done", "S-1"),
+        ev("2026-01-07T11:00", "set", "T-7", milestone="0.1.0"),  # same name as T-1
+        add("2026-01-07T12:00", "T-8", "task", "no", "done", "S-1"),
+        ev("2026-01-07T12:01", "set", "T-8", milestone=True),  # a boolean: no name
+    ]
+    with fixture(lines) as (_repo, con):
+        s: dict[str, Any] = story.build(con)
+    assert [r["name"] for r in s["releases"]] == [
+        "0.6.0", "0.5.0", "0.4.0", "0.3.0", "0.2.0", "0.1.0"], s["releases"]
+    assert [r["id"] for r in s["releases"]][-1] == "T-1", s["releases"]
+    line: str = story.render_text(s).splitlines()[1]
+    assert line.count(" | ") == 4 and "+2: rk story --all" in line, line
+    assert "0.3.0 2026-01-03 (T-3)" in line and "0.2.0" not in line, line
+    full: str = story.render_text(s, full=True).splitlines()[1]
+    assert "0.1.0 2026-01-01 (T-1)" in full and "+2" not in full, full
+
+
+def test_html_releases_strip_and_stage_marker() -> None:
+    with fixture(release_lines()) as (_repo, con):
+        s: dict[str, Any] = story.build(con)
+    page: str = story.render_html(s)
+    strip: str = page.split('id="releases"')[1].split("</section>")[0]
+    assert '<span class="rel">0.2.10</span>' in strip, strip
+    assert "2026-03-05" in strip and 'href="/#/D-3"' in strip, strip
+    assert 'href="#stage-S-2"' in strip, strip  # the stage it belongs to
+    assert strip.index("0.2.10") < strip.index("0.2.9"), "newest first"
+    assert "Since 0.2.10: 1 task done, 2 decisions" in strip, strip
+    assert page.index('id="releases"') < page.index('id="now"'), "near the top"
+    summary: str = page.split('id="stage-S-2"')[1].split("</summary>")[0]
+    assert "release 0.2.9" in summary, summary  # a marker in the stage
+
+
+def pinned_lines() -> list[str]:
+    return [
+        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
+        add("2026-01-05T09:10", "D-1", "decision", "plain one", "done", "S-1"),
+        add("2026-01-05T09:11", "D-2", "decision", "cited one", "done", "S-1"),
+        add("2026-01-05T09:12", "D-3", "decision", "pinned at add", "done", "S-1",
+            pin=True),
+        add("2026-01-05T09:13", "D-4", "decision", "pinned later", "done", "S-1"),
+        ev("2026-01-05T09:14", "set", "D-4", pin=True),
+        add("2026-01-05T09:15", "D-5", "decision", "pin taken back", "done", "S-1",
+            pin=True),
+        ev("2026-01-05T09:16", "set", "D-5", pin=False),
+        add("2026-01-05T09:17", "T-1", "task", "cites", "open", "S-1",
+            links=["D-2"]),
+        add("2026-01-05T09:18", "T-2", "task", "cites too", "open", "S-1",
+            links=["D-2"]),
+    ]
+
+
+def test_pin_marks_and_rank() -> None:
+    """The boolean `pin` of the entry (set at add or by a later set, cleared by
+    pin=false) ranks first among a stage's decisions and is marked `[pin]`."""
+    with fixture(pinned_lines()) as (_repo, con):
+        s: dict[str, Any] = story.build(con)
+    h: list[dict[str, Any]] = stage_of(s, "S-1")["decided"]
+    assert [x["id"] for x in h] == ["D-4", "D-3", "D-2", "D-5", "D-1"], h
+    assert [x["pin"] for x in h] == [True, True, False, False, False], h
+    text: str = story.render_text(s)
+    decided: str = [ln for ln in text.splitlines() if "decided:" in ln][0]
+    assert "D-4 lead: pinned later [pin]" in decided, decided
+    assert "D-3 lead: pinned at add [pin]" in text, text
+    assert "D-2 lead: cited one [2 cites]" in text, text
+    assert "pin taken back [" not in text, "unpinned is not marked"
+    page: str = story.render_html(s)
+    row: str = page.split("pinned later")[1].split("</li>")[0]
+    assert '<span class="pin">pin</span>' in row, row
+    plain: str = page.split("cited one")[1].split("</li>")[0]
+    assert 'class="pin"' not in plain, plain
+
+
+def test_pin_and_milestone_from_the_real_flags() -> None:
+    """The fields the kit writes (`rk add --pin`, `rk set --milestone`) are the
+    ones the story reads."""
+    with tmpdir() as tmp, env(RK_INDEX_DIR=str(tmp / "idx")):
+        repo: Path = tmp / "repo"
+        (repo / "pm" / "kinds").mkdir(parents=True)
+        (repo / "pm" / "ledger.jsonl").write_text("")
+        rk_py: Path = Path(__file__).with_name("rk.py")
+
+        def rk(*argv: str) -> None:
+            r: subprocess.CompletedProcess[str] = subprocess.run(
+                [sys.executable, "-I", str(rk_py), *argv, "--repo", str(repo)],
+                capture_output=True, text=True,
+            )
+            assert r.returncode == 0, (argv, r.stdout, r.stderr)
+
+        rk("add", "stage", "software-a", "--open", "--desc", "d")
+        rk("add", "decision", "keep it small", "--owner", "user", "--desc", "d",
+           "--pin")
+        rk("add", "decision", "something else", "--owner", "user", "--desc", "d")
+        rk("add", "task", "ship it", "--note", "n", "--desc", "d")
+        rk("set", "T-1", "--milestone", "0.9.0")
+        rkindex: ModuleType = load("rk_index", "rkindex.py")
+        con: Any = rkindex.open_index(repo)
+        try:
+            s: dict[str, Any] = story.build(con)
+        finally:
+            con.close()
+    assert [r["name"] for r in s["releases"]] == ["0.9.0"], s["releases"]
+    assert s["releases"][0]["id"] == "T-1" and s["releases"][0]["stage"] == "S-1"
+    first: dict[str, Any] = stage_of(s, "S-1")["decided"][0]
+    assert (first["id"], first["pin"]) == ("D-1", True), first
+
+
+def test_main_accepts_the_command_name() -> None:
+    """rk.py hands over argv with the command first: `story --format json`."""
+    with fixture() as (repo, _con):
+        out: io.StringIO = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert story.main(["story", "--repo", str(repo), "--format", "json"]) == 0
+            assert story.main(["story", "--repo", str(repo), "--all"]) == 0
+    assert json.loads(out.getvalue().splitlines()[0])["releases"] == []
 
 
 def main() -> int:
