@@ -991,9 +991,11 @@ def test_find_and_the_viewer_search_share_one_copy_of_the_steps() -> None:  # DB
         hits: object = data["hits"]
         assert isinstance(hits, list) and [h["id"] for h in hits] == ["D-99"], data
         # the filters reach the shared steps: type, in-force, stage
+        plain: str = ok(repo, "find", "viewer", "--limit", "0")
         got: str = ok(repo, "find", "viewer", "--type", "decision", "--in-force",
-                      "--stage", "S-2")
-        assert "D-8 " in got and "D-1 " not in got, got
+                      "--stage", "S-2", "--limit", "0")
+        assert "\nS-2 open " in "\n" + plain, plain  # the stage matches the word
+        assert "D-8 " in got and "\nS-2 " not in "\n" + got, got  # the type drops it
 
 
 def test_the_hook_still_reads_the_rows_of_rk_list_and_rk_recent() -> None:  # DB-151
