@@ -12,7 +12,7 @@
 SCENARIO = {
     "id": "I-1",
     "title": "work asked for now, a decision in force defers it: shown at start/prompt",
-    "tags": ["incident", "target"],
+    "tags": ["incident", "current"],
     "source": "requirements-v03.md I-1; design v2 1.2: C12, C14",
     "needs": [],
     "budget_s": 20.0,

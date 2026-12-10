@@ -4,6 +4,10 @@
 # not closed, until it is landed); a refused `rk set T-1 --status running` follows.
 # All content invented.
 #
+# GAP on the merged v0.3 tree (step 5): the refusal prints only `error: --status
+# running: set gives a status to a stage only; for T-1 use start, staged, land, close,
+# drop, shelve or reopen`; it does not name D-1, the decision in force that rules the
+# lifecycle.
 # Step 1 is today's behaviour: the refusal already names the commands that do exist
 # ("use start, staged, land, ..."); it passes now and pins that it stays. Step 2 is the
 # target: the refusal also names the decision in force that rules the lifecycle. That

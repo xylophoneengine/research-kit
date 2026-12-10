@@ -15,7 +15,7 @@
 SCENARIO = {
     "id": "I-2",
     "title": "an earlier answer to a question is put before the question is asked",
-    "tags": ["incident", "target"],
+    "tags": ["incident", "current"],
     "source": "requirements-v03.md I-2; design v2 1.2: C15, C12, C7",
     "needs": [],
     "budget_s": 20.0,

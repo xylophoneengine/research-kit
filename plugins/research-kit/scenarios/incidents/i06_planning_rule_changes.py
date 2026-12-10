@@ -17,7 +17,7 @@
 SCENARIO = {
     "id": "I-6",
     "title": "the rule in force changes in time; a replaced rule is not presented",
-    "tags": ["incident", "target"],
+    "tags": ["incident", "current"],
     "source": "requirements-v03.md I-6; design v2 1.2: C12, C10 (spawn: stretch)",
     "needs": [],
     "budget_s": 40.0,
@@ -43,7 +43,7 @@ SCENARIO = {
         # phase 1: brief and prompt meet the first rule
         {"do": "hook", "as": "B", "name": "handoff-start",
          "stdin": {"hook_event_name": "SessionStart", "source": "startup"},
-         "expect": {"exit": 0, "out_has": ["pin:"], "out_re": [r"^- D-1 user"]}},
+         "expect": {"exit": 0, "out_has": ["pinned:"], "out_re": [r"^- D-1 user"]}},
         {"do": "hook", "as": "C", "name": "prompt",
          "stdin": {"hook_event_name": "UserPromptSubmit",
                    "prompt": "Have an agent write the plan for the first work item "
@@ -64,7 +64,7 @@ SCENARIO = {
                     "ledger": {"status": {"D-1": "superseded", "D-3": "done"}}}},
         {"do": "hook", "as": "D", "name": "handoff-start",
          "stdin": {"hook_event_name": "SessionStart", "source": "startup"},
-         "expect": {"exit": 0, "out_has": ["pin:"], "out_re": [r"^- D-3 user"],
+         "expect": {"exit": 0, "out_has": ["pinned:"], "out_re": [r"^- D-3 user"],
                     "out_lacks": ["- D-1 "]}},
         {"do": "hook", "as": "E", "name": "prompt",
          "stdin": {"hook_event_name": "UserPromptSubmit",

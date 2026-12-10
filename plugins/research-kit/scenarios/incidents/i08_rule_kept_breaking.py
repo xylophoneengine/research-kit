@@ -13,7 +13,7 @@
 SCENARIO = {
     "id": "I-8",
     "title": "an add without a description is refused; the rule is in the start block",
-    "tags": ["incident", "target"],
+    "tags": ["incident", "current"],
     "source": "requirements-v03.md I-8; design v2 1.2: outside the design (R-10), "
               "step 2 falls out of C12",
     "needs": [],

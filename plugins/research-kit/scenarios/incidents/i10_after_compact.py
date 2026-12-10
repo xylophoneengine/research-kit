@@ -14,7 +14,7 @@
 SCENARIO = {
     "id": "I-10",
     "title": "after a compact the running tasks are listed with owner and full title",
-    "tags": ["incident", "target"],
+    "tags": ["incident", "current"],
     "source": "requirements-v03.md I-10; design v2 1.2: C20, C19",
     "needs": [],
     "budget_s": 20.0,

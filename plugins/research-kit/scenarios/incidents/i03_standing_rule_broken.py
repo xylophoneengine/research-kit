@@ -4,7 +4,7 @@
 # plan goes against it. All content invented.
 #
 # Mechanism (design v2 1.2): (a) the rule is a pinned decision (`--pin`): the start
-# brief lists it under `pin:` (C12); a prompt that plans against it, in other words,
+# brief lists it under `pinned:` (C12); a prompt that plans against it, in other words,
 # gets a [rk recall] pointer (C14); `rk find merge commit` finds it first (C7), and
 # `rk inforce` lists it.
 # STRETCH, not steps here (the design marks them stretch and nothing builds them
@@ -14,7 +14,7 @@
 SCENARIO = {
     "id": "I-3",
     "title": "a plan against a standing rule meets the rule; search finds it",
-    "tags": ["incident", "target"],
+    "tags": ["incident", "current"],
     "source": "requirements-v03.md I-3; design v2 1.2: C12, C14, C7 (b, c stretch)",
     "needs": [],
     "budget_s": 20.0,
@@ -39,10 +39,10 @@ SCENARIO = {
                   "--owner", "user", "--note", "n",
                   "--desc", "Colour choice for the browser view."],
          "expect": {"exit": 0, "out_has": ["logged D-2"]}},
-        # C12: a fresh session starts; the pinned rule is in the `pin:` tier
+        # C12: a fresh session starts; the pinned rule is in the `pinned:` tier
         {"do": "hook", "as": "B", "name": "handoff-start",
          "stdin": {"hook_event_name": "SessionStart", "source": "startup"},
-         "expect": {"exit": 0, "out_has": ["[rk brief]", "pin:"],
+         "expect": {"exit": 0, "out_has": ["[rk brief]", "pinned:"],
                     "out_re": [r"^- D-1 user"], "out_bytes_max": 9500}},
         # C14 (a): another fresh session plans against the rule, in other words
         {"do": "hook", "as": "C", "name": "prompt",
