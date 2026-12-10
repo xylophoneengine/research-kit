@@ -39,7 +39,9 @@ _T = TypeVar("_T")
 #    tables, other rows, so an index of 2 is rebuilt
 # 4: a denial anywhere in the clause, "no longer" and "was D-n" only in their
 #    explicit forms (DB-138): other rows again
-SCHEMA: int = 4
+# 5: "instead of / rather than replacing", e.g., questions, conditions and
+#    quoted wording are no claim (ledger.says_replaces, DB-139..DB-143)
+SCHEMA: int = 5
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
@@ -60,8 +62,8 @@ W_CITED: float = 0.1  # per entry that links to it, CITED_CAP at most
 CITED_CAP: int = 5
 BODY: float = 0.6  # a term matched outside title and label
 GATE_REL: float = 0.34  # the prompt hook's floor on `rel`
-# replaced only in words (reported by suspects() and chains(), never changed)
-SAYS_GAP: int = 3  # words allowed between "replaces" and the id it names
+# replaced only in words (reported by suspects() and chains(), never changed);
+# the wording itself: ledger.says_replaces
 CHAIN_WORDS: int = 4  # same subject: titles share this many leading words
 CHAIN_CHARS: int = 25  # and that shared start is at least this long
 TERM_MIN: int = 3
@@ -102,28 +104,6 @@ _FTS_DDL: str = (
 )
 _REF_TAIL_RE: re.Pattern[str] = re.compile(r"(#.*|:\d+(-\d+)?)$")
 _NON_PATH_RE: re.Pattern[str] = re.compile(r"^(doi|arxiv):", re.I)
-# A decision's own words that it replaces another one (link kind says-replaces):
-# "supersedes D-3", "replacing D-3 and D-4", "instead of the rule of D-3",
-# "(was D-3)", "no longer as D-3 said", "D-3 no longer holds". Up to SAYS_GAP
-# plain words may stand between a verb or "instead of" and the id; "replaced
-# by D-3" (this one is the replaced one) is no claim, and neither is a denied
-# wording ("does not replace D-3": ledger.says_denied, checked where the regex
-# is used). Only explicit wording (D-244, DB-138): "no longer" and "was" take
-# no free words, so a cause is no claim ("no longer needed because D-3 ...",
-# "the trigger was D-3", "with D-3 we no longer hold ...").
-_ID: str = r"D-[1-9][0-9]*"
-_IDS: str = rf"{_ID}(?:\s*(?:,|/|&|\+|\band\b|\bor\b)\s*{_ID})*"
-_SEP: str = r"[^\w.;]+"  # never across a sentence end
-_GAP: str = rf"(?:{_SEP}[A-Za-z']+){{0,{SAYS_GAP}}}{_SEP}"
-_HOLDS: str = r"(?:holds?|appl(?:y|ies)|valid|in\s+force|stands?)"
-_SAYS_RE: re.Pattern[str] = re.compile(
-    rf"(?i:\b(?:supersed|replac|overrid)\w*|\binstead\s+of)"
-    rf"(?!\s+by\b){_GAP}({_IDS})\b"
-    rf"|(?i:\bno\s+longer\s+as)\s+(?i:in\s+)?({_IDS})\b"
-    rf"|(?<=\()(?i:was)\s+({_IDS})\b"
-    rf"|\b({_IDS})\b{_SEP}(?i:(?:is|are)\s+)?(?i:no\s+longer\s+{_HOLDS})\b"
-)
-_ID_RE_D: re.Pattern[str] = re.compile(_ID)
 # after a shared title start: a number or a commit hash marks one-off records
 _ONE_OFF_RE: re.Pattern[str] = re.compile(r"\d+|(?=[0-9a-f]*\d)[0-9a-f]{7,40}")
 CITING: str = "('link', 'supersedes')"  # link kinds that count for `cited`
@@ -403,12 +383,9 @@ def _rows(
             links.append((eid, old, "supersedes"))
         if d["type"] == "decision":  # whether both are in force: suspects()
             said: str = f"{d['title']}\n{d['note']}\n{d['desc']}"
-            denied: Callable[[str, int, int], bool] = _ledger().says_denied
             links += [
                 (eid, x, "says-replaces")
-                for m in _SAYS_RE.finditer(said)
-                if not denied(said, m.start(), m.end())  # "does not replace D-1"
-                for x in _ID_RE_D.findall(" ".join(g for g in m.groups() if g))
+                for x in _ledger().says_replaces(said)  # same as the add-time note
                 if x != eid
             ]
         for x in d["files"]:

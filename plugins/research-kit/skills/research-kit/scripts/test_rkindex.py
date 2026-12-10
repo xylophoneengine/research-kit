@@ -219,10 +219,11 @@ def test_index_dir_rule() -> None:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert Path(db_file(con)).resolve() == (base / key / "index.sqlite")
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 4
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 5
             # 3: denied wordings are no link (crit1 N1); 4: a denial anywhere in
-            # the clause, narrower "no longer" and "was D-n" (DB-138)
-            assert rkindex.SCHEMA == 4
+            # the clause, narrower "no longer" and "was D-n" (DB-138); 5: "instead
+            # of", e.g., questions, conditions, quotes (DB-139..DB-143)
+            assert rkindex.SCHEMA == 5
             if os.name == "posix":
                 assert (base / key).stat().st_mode & 0o777 == 0o700
         finally:
@@ -1039,6 +1040,43 @@ def test_suspects_need_explicit_wording() -> None:
             assert rkindex.suspects(con) == [
                 ("D-1", "D-12"), ("D-1", "D-16"), ("D-2", "D-13"), ("D-4", "D-14"),
                 ("D-5", "D-15"),
+            ], rkindex.suspects(con)
+        finally:
+            con.close()
+
+
+def test_suspects_not_for_unclear_or_quoted_wording() -> None:
+    """T-242 (crit1 v4, DB-139..DB-143): "instead of / rather than replacing
+    D-n", a denial before an "e.g.", a question or condition, a wording in
+    quotes and "instead of <-ing> D-n" are no claim (D-244); "replaces the
+    rule of D-n" and an apostrophe inside a word still leave a claim."""
+    with repo_dir() as repo:
+        fixture(repo)
+        put(repo, [
+            add(20, "D-6", "decision", "Keep the review step instead of replacing D-1",
+                "done"),
+            add(21, "D-7", "decision", "spacing", "done",
+                desc="This does not, e.g. for hotfixes, replace D-2."),
+            add(22, "D-8", "decision", "Should this replace D-4? Undecided", "done"),
+            add(23, "D-9", "decision", "hooks", "done",
+                note="if this replaces D-5 we lose X"),
+            add(24, "D-10", "decision", "explicit wording only", "done",
+                desc="An explicit wording such as 'supersedes D-1' is reliable."),
+            add(25, "D-11", "decision", "tabs", "done",
+                desc="Go on instead of waiting for D-2; rather than replacing D-4."),
+            # still claims
+            add(26, "D-12", "decision", "margins", "done",
+                desc="This replaces the rule of D-1."),
+            add(27, "D-13", "decision", "No force pushes; this replaces D-2", "done"),
+            add(28, "D-14", "decision", "Squash merges only (supersedes D-4)",
+                "done"),
+            add(29, "D-15", "decision", "colours", "done",
+                desc="It doesn't matter what D-5's text says; this replaces D-5."),
+        ])
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            assert rkindex.suspects(con) == [
+                ("D-1", "D-12"), ("D-2", "D-13"), ("D-4", "D-14"), ("D-5", "D-15"),
             ], rkindex.suspects(con)
         finally:
             con.close()

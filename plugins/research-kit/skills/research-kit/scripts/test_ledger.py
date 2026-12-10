@@ -6031,6 +6031,59 @@ def test_denial_anywhere_in_the_clause_gets_no_note() -> None:
             assert L.says_denied(text, at, len(text)) is said, text
 
 
+# T-242 (crit1 v4 F1-F3, DB-139..DB-143): "instead of / rather than replacing",
+# a denial before "e.g.", a question or condition and a quoted wording are no
+# claim (D-244: unclear = no replacement). The note reads the index's wording
+# (DB-142), so "replaces the rule of D-1" and "D-1 no longer holds" warn too.
+def test_unclear_or_quoted_wording_gets_no_note() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "decision", "old rule", "--owner", "user")  # D-1
+        for desc in (
+            "Keep the review step instead of replacing D-1.",  # DB-139
+            "Keep it rather than replacing D-1.",
+            "This does not, e.g. for hotfixes, replace D-1.",  # DB-140
+            "This does not, i.e. in no case, replace D-1.",
+            "It does not cover tabs, spaces etc. and replace D-1.",
+            "This is not, vs. the old rule, a way to replace D-1.",
+            "This does not, approx. speaking, supersede D-1.",
+            "Should this replace D-1? Undecided.",  # DB-141
+            "If this replaces D-1 we lose the review.",
+            "We asked whether it overrides D-1.",
+            "This would replace D-1 once tested.",
+            "It could supersede D-1 later.",
+            "It might replace D-1.",
+            "It may replace D-1 in 0.4.",
+            "This replaces D-1?",
+            "An explicit wording such as 'supersedes D-1' is reliable.",  # DB-143
+            'An explicit wording such as "supersedes D-1" is reliable.',
+            "An explicit wording such as `replaces D-1` is reliable.",
+            "Wait for it instead of waiting for D-1.",  # -ing after "instead of"
+        ):
+            code, out, err = raw_err(
+                repo, "add", "decision", "another rule", "--owner", "user",
+                "--desc", desc,
+            )
+            assert code == 0 and err == "", (desc, err)
+        for desc in (
+            "No force pushes; this replaces D-1.",
+            "Squash merges only (supersedes D-1)",
+            "This replaces the rule of D-1.",  # DB-142: the index's gap
+            "Viewer is green (was D-1)",
+            "D-1 no longer holds for big ledgers.",
+            "Layout as before, no longer as D-1 said.",
+            "Two spaces instead of the tabs of D-1.",
+            "It doesn't matter what D-1's text says; this replaces D-1.",
+            "The team's call: supersedes D-1 (see the 'tabs' talk).",
+        ):
+            code, out, err = raw_err(
+                repo, "add", "decision", "a newer rule", "--owner", "user",
+                "--desc", desc,
+            )
+            assert code == 0 and " says it replaces D-1, " in err, (desc, err)
+        assert L.says_replaces("replaces D-1 and D-2, not D-3") == ["D-1", "D-2"]
+
+
 # T-222, design v2 3.1 (flag `pin`, lead calls 1): --pin / --no-pin, --milestone
 def test_pin_and_milestone_flags() -> None:
     with tempfile.TemporaryDirectory() as d:

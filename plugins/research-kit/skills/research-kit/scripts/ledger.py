@@ -1733,34 +1733,87 @@ def _add_step(
     return step
 
 
+# A decision's own words that it replaces another one (index link kind
+# says-replaces, and the add-time note): "supersedes D-3", "replacing D-3 and
+# D-4", "replaces the rule of D-3", "instead of the tabs of D-3", "(was D-3)",
+# "no longer as D-3 said", "D-3 no longer holds". Up to SAYS_GAP plain words may
+# stand between a verb or "instead of" and the id. No claim: "replaced by D-3"
+# (this one is the replaced one), "instead of waiting for D-3", and a cause,
+# since "no longer" and "was" take no free words ("no longer needed because
+# D-3 ...", "the trigger was D-3"). Only explicit wording (D-244, DB-138).
+SAYS_GAP: int = 3  # words allowed between "replaces" and the id it names
+_SAYS_ID: str = r"D-[1-9][0-9]*"
+_SAYS_IDS: str = rf"{_SAYS_ID}(?:\s*(?:,|/|&|\+|\band\b|\bor\b)\s*{_SAYS_ID})*"
+_SAYS_SEP: str = r"[^\w.;]+"  # never across a sentence end
+_SAYS_WORDS: str = rf"(?:{_SAYS_SEP}[A-Za-z']+){{0,{SAYS_GAP}}}{_SAYS_SEP}"
+_SAYS_HOLDS: str = r"(?:holds?|appl(?:y|ies)|valid|in\s+force|stands?)"
 SAYS_REPLACES_RE: re.Pattern[str] = re.compile(
-    r"\b(?:supersed|replac|overrid)\w* (D-[1-9][0-9]*)\b", re.I
+    rf"(?i:\b(?:supersed|replac|overrid)\w*"
+    rf"|\binstead\s+of(?!{_SAYS_SEP}[A-Za-z']*ing\b))"
+    rf"(?!\s+by\b){_SAYS_WORDS}({_SAYS_IDS})\b"
+    rf"|(?i:\bno\s+longer\s+as)\s+(?i:in\s+)?({_SAYS_IDS})\b"
+    rf"|(?<=\()(?i:was)\s+({_SAYS_IDS})\b"
+    rf"|\b({_SAYS_IDS})\b{_SAYS_SEP}(?i:(?:is|are)\s+)?"
+    rf"(?i:no\s+longer\s+{_SAYS_HOLDS})\b"
 )
 SAYS_VERB_RE: re.Pattern[str] = re.compile(r"\b(?:supersed|replac|overrid)\w*", re.I)
-DENIALS: frozenset[str] = frozenset(
-    {"not", "never", "no", "without", "cannot", "neither", "nor"}
+# a denial, a contrast ("instead of / rather than replacing"), a question or a
+# condition before the verb: no claim (D-244, DB-139, DB-141)
+DENIALS: frozenset[str] = frozenset({
+    "not", "never", "no", "without", "cannot", "neither", "nor", "instead",
+    "rather", "if", "whether", "should", "would", "could", "might", "may",
+})
+# a clause ends at ; or a line end, and at . ! ? before a blank ("v0.3" is
+# none), but not at the dot of an abbreviation such as "e.g." (DB-140)
+_ABBREVIATIONS: tuple[str, ...] = (
+    "e.g", "i.e", "etc", "vs", "cf", "approx", "incl", "resp", "esp", "viz",
 )
-# a clause ends at ; or a line end, and at . ! ? before a blank ("v0.3" is none)
-CLAUSE_END_RE: re.Pattern[str] = re.compile(r"[.!?](?=\s|$)|[;\n]")
+CLAUSE_END_RE: re.Pattern[str] = re.compile(
+    "".join(rf"(?<!\b{re.escape(a)})" for a in _ABBREVIATIONS)
+    + r"[.!?](?=\s|$)|[;\n]",
+    re.I,
+)
+# words in quotes are a mention, not a claim; an apostrophe inside a word, as
+# in doesn't or D-1's, opens no quote (DB-143)
+QUOTED_RE: re.Pattern[str] = re.compile(
+    r"\"[^\"\n]*\"|`[^`\n]*`|(?<!\w)'[^\n]*?'(?!\w)"
+)
 
 
 def says_denied(text: str, start: int, end: int) -> bool:
     """The replaces-wording found at text[start:end] is denied: "does not
     replace D-1", "does not in any way replace D-1", "never supersedes D-4",
-    "no longer replaces D-2", "without replacing D-1", "doesn't override D-5".
-    One of not, n't, never, no, without, cannot, neither, nor stands anywhere
-    in the clause before the verb (before the wording, when it holds no such
-    verb). A parenthesis still open at the verb starts its own clause: "never
-    push (replaces D-1)" is a claim. Unclear wording counts as denied (D-244:
-    showing an older rule once too often beats hiding it), so "not only
-    replaces D-1 but also D-2" is denied too. Also used by the lookup index:
-    one rule for the add-time note and for what is shown as replaced."""
+    "no longer replaces D-2", "without replacing D-1", "doesn't override D-5",
+    "instead of replacing D-1", "should this replace D-1", "if this replaces
+    D-1". One of DENIALS or a word ending in n't stands anywhere in the clause
+    before the verb (before the wording, when it holds no such verb), or the
+    clause ends with "?". A parenthesis still open at the verb starts its own
+    clause: "never push (replaces D-1)" is a claim. Unclear wording counts as
+    denied (D-244: showing an older rule once too often beats hiding it), so
+    "not only replaces D-1 but also D-2" is denied too. One rule for the
+    add-time note and for what the index shows as replaced (says_replaces)."""
     verb: re.Match[str] | None = SAYS_VERB_RE.search(text, start, end)
     head: str = CLAUSE_END_RE.split(text[: verb.start() if verb else start])[-1]
     if head.rfind("(") > head.rfind(")"):
         head = head[head.rfind("(") + 1:]
     words: list[str] = re.findall(r"[a-z']+", head.lower())
-    return any(w in DENIALS or w.endswith("n't") for w in words)
+    tail: re.Match[str] | None = CLAUSE_END_RE.search(text, end)
+    return (tail is not None and tail.group() == "?") or any(
+        w in DENIALS or w.endswith("n't") for w in words
+    )
+
+
+def says_replaces(text: str) -> list[str]:
+    """The decision ids `text` says it replaces, in order (SAYS_REPLACES_RE),
+    minus denied, asked or conditional wording (says_denied) and wording in
+    quotes. The one reading of the add-time note and of the index (DB-142)."""
+    plain: str = QUOTED_RE.sub(lambda m: " " * len(m.group()), text)
+    return [
+        x
+        for m in SAYS_REPLACES_RE.finditer(plain)
+        if not says_denied(plain, m.start(), m.end())
+        for x in re.findall(_SAYS_ID, " ".join(g for g in m.groups() if g))
+    ]
 
 
 def _note_replaces(state: dict[str, Entry], e: Entry) -> None:
@@ -1770,12 +1823,7 @@ def _note_replaces(state: dict[str, Entry], e: Entry) -> None:
     if e.type != "decision":
         return
     named: list[str] = sorted(
-        {
-            m.group(1)
-            for text in (e.title, e.note, e.desc)
-            for m in SAYS_REPLACES_RE.finditer(text)
-            if not says_denied(text, m.start(), m.end())
-        },
+        {x for text in (e.title, e.note, e.desc) for x in says_replaces(text)},
         key=_num,
     )
     live: list[str] = [
