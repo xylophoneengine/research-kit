@@ -1597,7 +1597,6 @@ def _add_step(
         raise LedgerError(
             "a decision needs --owner (who decided: user, lead or a teammate name)"
         )
-    owner: str = _name(a.owner or "lead", "--owner")
     import_only: list[str] = [
         flag
         for flag, val in (
@@ -1674,6 +1673,8 @@ def _add_step(
         )
     label: str | None = _label(a.label, "--label") if a.label is not None else None
     milestone: str | None = _milestone(a.milestone)
+    # the stand-in owner (DB-120) only here, after every refusal above
+    owner: str = _name(a.owner or "lead", "--owner")
 
     def step(state: dict[str, Entry]) -> tuple[str, dict[str, object]]:
         name: str = _title(_open_title(state, title, a.follows)) if a.open else title

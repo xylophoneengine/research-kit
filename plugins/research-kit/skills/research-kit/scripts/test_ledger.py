@@ -9394,6 +9394,40 @@ def test_add_imported_needs_no_desc() -> None:
         assert code == 1 and "--desc" in out, (code, out, err)
 
 
+def test_add_builds_the_stand_in_owner_only_after_every_refusal() -> None:  # DB-120
+    """No `lead` stand-in is made for an entry that is refused (the order of
+    checks in `_add_step`); an accepted add without --owner still gets it."""
+    real: Callable[[str, str], str] = L._name
+    made: list[str] = []
+
+    def spy(value: str, flag: str) -> str:
+        if flag == "--owner":  # not the author's name (--who)
+            made.append(value)
+        return real(value, flag)
+
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        L._name = spy
+        try:
+            for argv in (
+                ("add", "task", "no desc", "--note", "n"),  # NO_DESC
+                ("add", "task", "x", "--imported", "--status", "done"),  # owner
+                ("add", "task", "x", "--status", "planned", "--desc", "d",
+                 "--note", "n"),  # a status no add sets
+                ("add", "task", "x", "--desc", "d", "--date", "2026-01-01"),
+            ):
+                code, out, err = raw_err(repo, *argv)
+                assert code == 1, (argv, code, out, err)
+                assert "lead" not in made, (argv, made)
+            code, out, err = raw_err(
+                repo, "add", "task", "fine", "--desc", "d", "--note", "n"
+            )
+            assert code == 0 and "lead" in made, (out, err, made)
+        finally:
+            L._name = real
+        assert L.load(repo)["T-1"].owner == "lead"
+
+
 def test_supersede_requires_desc() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
