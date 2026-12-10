@@ -1804,23 +1804,25 @@ def says_denied(text: str, start: int, end: int) -> bool:
     clause: "never push (replaces D-1)" is a claim. Unclear wording counts as
     denied (D-244: showing an older rule once too often beats hiding it), so
     "not only replaces D-1 but also D-2" is denied too. "May" next to a date
-    is the month, no denial: next to a number ("May 2027", "5 May") or after
-    one of _MONTH_BEFORE ("from May on", "mid-May"); Title Case "Panels May Replace
-    D-3" stays denied (DB-146, DB-154). One rule for the add-time note and for
-    what the index shows as replaced (says_replaces)."""
+    is the month, no denial: before a number ("May 2027"), after a day number
+    standing alone ("5 May", not "D-5 May" or "v0.3 May": DB-156) or after
+    one of _MONTH_BEFORE ("from May on", "mid-May"); Title Case "Panels May
+    Replace D-3" stays denied (DB-146, DB-154). One rule for the add-time note
+    and for what the index shows as replaced (says_replaces)."""
     verb: re.Match[str] | None = SAYS_VERB_RE.search(text, start, end)
     head: str = CLAUSE_END_RE.split(text[: verb.start() if verb else start])[-1]
     if head.rfind("(") > head.rfind(")"):
         head = head[head.rfind("(") + 1:]
-    words: list[str] = re.findall(r"[A-Za-z0-9']+", head)
+    toks: list[re.Match[str]] = list(re.finditer(r"[A-Za-z0-9']+", head))
+    words: list[str] = [t.group() for t in toks]
 
     def month(i: int) -> bool:
         """words[i] is "May" next to a date."""
         return words[i] == "May" and (
             (i + 1 < len(words) and words[i + 1][0].isdigit())
-            or (i > 0 and (
-                words[i - 1][0].isdigit() or words[i - 1].lower() in _MONTH_BEFORE
-            ))
+            or (i > 0 and words[i - 1].lower() in _MONTH_BEFORE)
+            or re.search(r"(?<![\w.-])\d{1,2}\s+$", head[: toks[i].start()])
+            is not None
         )
 
     tail: re.Match[str] | None = CLAUSE_END_RE.search(text, end)

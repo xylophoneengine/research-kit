@@ -219,14 +219,15 @@ def test_index_dir_rule() -> None:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert Path(db_file(con)).resolve() == (base / key / "index.sqlite")
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 8
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 9
             # 3: denied wordings are no link (crit1 N1); 4: a denial anywhere in
             # the clause, narrower "no longer" and "was D-n" (DB-138); 5: "instead
             # of", e.g., questions, conditions, quotes (DB-139..DB-143); 6: one
             # field at a time, "May" the month (DB-145, DB-146); 7: "May" only by
             # a date, a quote ends at its clause, passive "by" (DB-154, 144, 147);
-            # 8: a quote ends on its line again, passive "by" over a line end
-            assert rkindex.SCHEMA == 8
+            # 8: a quote ends on its line again, passive "by" over a line end;
+            # 9: only a stand-alone day number before "May" is a date (DB-156)
+            assert rkindex.SCHEMA == 9
             if os.name == "posix":
                 assert (base / key).stat().st_mode & 0o777 == 0o700
         finally:

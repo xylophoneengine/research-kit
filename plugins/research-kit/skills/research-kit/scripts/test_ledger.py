@@ -6132,6 +6132,10 @@ def test_may_by_a_date_quote_on_its_line_passive_by() -> None:
         ("Since mid-May panels replace D-3.", ["D-3"]),
         ("Until May 5 panels replace D-3.", ["D-3"]),
         ("On 5 May panels replace D-3.", ["D-3"]),  # blind3 F2(a)
+        ("5 May: panels replace D-3", ["D-3"]),
+        ("D-5 May Replace D-3 Later", []),  # DB-156: an id is no day
+        ("Agents In v0.3 May Replace D-3", []),  # nor a version
+        ("Build 2027 May Replace D-3", []),  # nor a longer number
         ("The note 'Done. This replaces D-3' was wrong.", []),  # F1
         ("The rule 'tabs only; replaces D-3' is a draft.", []),
         ("Rock 'n roll is out. This replaces D-3; the bands' view stays.",
@@ -6141,8 +6145,10 @@ def test_may_by_a_date_quote_on_its_line_passive_by() -> None:
         ("Replaced, in the end, by D-5.", []),
         ("Replaced\nin practice by D-5.", []),  # F2
         ("replaced in\npractice by D-5.", []),
-        # an active past tense with "by" in the gap is no claim on purpose
-        ("We replaced the tabs by D-5.", []),  # blind3 F3
+        # an active past tense with "by" in the gap is no claim on purpose (the
+        # safe side under D-244), blind3 F3
+        ("D-9 superseded rules set by D-5.", []),
+        ("We replaced the tabs by D-5.", []),
         ("This replaces D-5.", ["D-5"]),
         ("Panels, replacing D-5 in practice.", ["D-5"]),
         ("Replaces rules set by D-5.", ["D-5"]),  # active: "by" names the old
