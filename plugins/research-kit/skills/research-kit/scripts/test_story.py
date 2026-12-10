@@ -168,6 +168,14 @@ def fixture(lines: list[str] | None = None) -> Iterator[tuple[Path, Any]]:
             con.close()
 
 
+def make(
+    lines: list[str] | None = None, stage: str = "", since: str = ""
+) -> dict[str, Any]:
+    """story.build over a temp repo made from `lines` (the standard fixture)."""
+    with fixture(lines) as (_repo, con):
+        return story.build(con, stage, since)
+
+
 def stage_of(s: dict[str, Any], sid: str) -> dict[str, Any]:
     (one,) = [x for x in s["stages"] if x["id"] == sid]
     return one
@@ -188,7 +196,8 @@ def test_build_shape() -> None:
     assert s1["entries"] == 5 and s1["by_type"] == {"D": 2, "T": 2, "DB": 1}, s1
     assert list(s1["by_type"]) == ["D", "T", "DB"], s1  # count, then prefix
     assert s1["open"] is False and s1["claim"] == "", s1
-    assert s1["goal"] == "Build the core.", s1
+    # the desc is too thin to say what the stage was for: its first user decision
+    assert (s1["goal"], s1["goal_id"]) == ("use plain text files", "D-1"), s1
     assert s1["reason"] == "all shipped", s1
     assert s1["active_days"] == 5, s1  # 01-05 .. 01-08 and 01-20
     s4: dict[str, Any] = stage_of(s, "S-4")
@@ -212,12 +221,13 @@ def test_stage_digest() -> None:
     assert s1["made"] == {"done": 1, "dropped": 1, "open": 0}, s1["made"]
     assert [x["id"] for x in s1["left_open"]] == ["DB-1"], s1["left_open"]
     assert s1["left_open_total"] == 1, s1
-    assert s1["files"] == [{"path": "src/a.py", "add": 120, "del": 0}], s1["files"]
+    assert s1["files"] == [], s1["files"]  # one new file: says nothing to a human
     assert s1["files_more"] == 0 and s1["files_coverage"] == [1, 1], s1
     s2: dict[str, Any] = stage_of(s, "S-2")
     assert s2["replaced"] == [{"old": "D-1", "new": "D-3"}], s2["replaced"]
     assert s2["replaced_total"] == 1, s2
-    assert [f["path"] for f in s2["files"]] == ["src/b.py", "src/a.py"], s2["files"]
+    # only the file that was changed (both added to and cut), not the new b.py
+    assert s2["files"] == [{"path": "src/a.py", "add": 10, "del": 3}], s2["files"]
     assert s2["sessions"] == ["aaaaaaaa", "bbbbbbbb"], s2["sessions"]
 
 
@@ -265,7 +275,7 @@ def test_text_first_lines_frozen() -> None:  # R21
         "S-4 software-later (planned)",
     ], firsts
     assert all(len(ln) <= 160 for ln in lines), max(lines, key=len)
-    assert "unstaged: 1 entries" in text, text
+    assert "no stage: 1 entries" in text and "unstaged" not in text, text
     assert "rk show" in text, text  # how to read an entry
 
 
@@ -283,7 +293,8 @@ def test_text_indented_lines() -> None:
     assert "D-1 user: use plain text files" in joined, joined
     assert "2 cites" in joined and "replaced by D-3" in joined, joined
     assert "DB-1" in joined and "no retry on failure" in joined, joined
-    assert "src/a.py" in joined, joined
+    assert "files:" not in joined, joined  # the only file is a new one
+    assert "  goal: use plain text files (D-1)" in joined, joined
     assert "ended: all shipped" in joined, joined
     assert "D-1 user: use plain text files [2 cites" in joined, joined
 
@@ -664,6 +675,200 @@ def test_pin_and_milestone_from_the_real_flags() -> None:
     assert s["releases"][0]["id"] == "T-1" and s["releases"][0]["stage"] == "S-1"
     first: dict[str, Any] = stage_of(s, "S-1")["decided"][0]
     assert (first["id"], first["pin"]) == ("D-1", True), first
+
+
+def stage_lines(desc: str, decisions: list[tuple[str, str, str]]) -> list[str]:
+    """One open stage S-1 with `desc` and decisions (id, owner, title)."""
+    lines: list[str] = [add("2026-01-05T09:00", "S-1", "stage", "01-software-x",
+                            "open", "", desc=desc)]
+    for k, (eid, owner, title) in enumerate(decisions):
+        lines.append(add(f"2026-01-05T09:{10 + k:02d}", eid, "decision", title,
+                         "done", "S-1", owner=owner))
+    return lines
+
+
+def test_goal_line_sources() -> None:
+    """Every stage opens with what it was for: its own desc; when that is too thin
+    (`Stage after S-6.`), its spec approval or first user decision; never filler
+    when a better source exists."""
+    good: str = "Add the local-only mode so a repo works without git history."
+    decisions: list[tuple[str, str, str]] = [
+        ("D-1", "lead", "a lead call first"),
+        ("D-2", "user", "an early user call"),
+        ("D-3", "user", "S-1 spec approved: notes and inbox in the viewer"),
+        ("D-4", "user", "a later user call"),
+    ]
+    cases: list[tuple[str, list[tuple[str, str, str]], str, str]] = [
+        (good, decisions, good, ""),  # a real desc wins
+        ("Stage after S-6.", decisions,
+         "S-1 spec approved: notes and inbox in the viewer", "D-3"),
+        ("Stage after S-6.", [d for d in decisions if d[0] != "D-3"],
+         "an early user call", "D-2"),  # no spec: the first user decision
+        ("", decisions[:1] + decisions[3:], "a later user call", "D-4"),
+        ("", decisions[:1], "", ""),  # only a lead decision: nothing to say
+        ("Stage after S-6.", [], "Stage after S-6.", ""),  # nothing better: keep it
+    ]
+    for desc, decs, goal, gid in cases:
+        s: dict[str, Any] = make(stage_lines(desc, decs))
+        b: dict[str, Any] = stage_of(s, "S-1")
+        assert (b["goal"], b["goal_id"]) == (goal, gid), (desc, b["goal"], b["goal_id"])
+    s = make(stage_lines("Stage after S-6.", decisions))
+    text: str = story.render_text(s)
+    assert "  goal: S-1 spec approved: notes and inbox in the viewer (D-3)" in text
+    assert "Stage after" not in text and "Stage after" not in story.render_html(s)
+    page: str = story.render_html(s)
+    assert "S-1 spec approved: notes and inbox in the viewer" in page, "goal in page"
+
+
+def test_goal_in_every_form_of_a_block() -> None:
+    """The goal opens the full block, the two-line form and the folded stage's
+    summary on the page."""
+    lines: list[str] = []
+    for n in range(1, 4):
+        lines += [
+            add(f"2026-0{n}-01T09:00", f"S-{n}", "stage", f"0{n}-software-s{n}",
+                "open", "", desc=f"Stage number {n} exists to do the thing {n}."),
+            add(f"2026-0{n}-01T09:10", f"T-{n}", "task", f"task {n}", "done",
+                f"S-{n}"),
+            ev(f"2026-0{n}-02T09:00", "set", f"S-{n}", status="done"),
+        ]
+    s: dict[str, Any] = make(lines)
+    text: str = story.render_text(s)
+    for n in (1, 2, 3):
+        assert f"  goal: Stage number {n} exists to do the thing {n}." in text, text
+    page: str = story.render_html(s)
+    summary: str = page.split('id="stage-S-1"')[1].split("</summary>")[0]
+    assert "Stage number 1 exists to do the thing 1." in summary, summary
+    assert stage_of(s, "S-1")["goal"] == "Stage number 1 exists to do the thing 1."
+
+
+def test_key_decisions_whole_title_and_owner() -> None:
+    """The full block prints up to three decisions with their whole title (a title
+    is at most 160 characters), pinned first, then the most cited, each with its
+    owner; the two-line form keeps one, cut at a word end at 110 or more."""
+    words: str = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo"
+    title: str = " ".join([words] * 3)[:158]  # 158 characters, no cut wanted
+    assert len(title) == 158
+    lines: list[str] = [add("2026-01-05T09:00", "S-1", "stage", "01-software-x",
+                            "open", "", desc="A long enough description here.")]
+    for k, (owner, pin) in enumerate([("lead", False), ("user", False),
+                                      ("user", True), ("lead", False)]):
+        extra: dict[str, Any] = {"pin": True} if pin else {}
+        lines.append(add(f"2026-01-05T09:{10 + k:02d}", f"D-{k + 1}", "decision",
+                         f"{k + 1} {title}"[:160], "done", "S-1", owner=owner,
+                         **extra))
+    lines.append(add("2026-01-05T09:30", "T-1", "task", "cites", "open", "S-1",
+                     links=["D-2", "D-2"]))
+    lines.append(add("2026-01-05T09:31", "T-2", "task", "cites too", "open", "S-1",
+                     links=["D-2"]))
+    s: dict[str, Any] = make(lines)
+    decided: list[dict[str, Any]] = stage_of(s, "S-1")["decided"]
+    assert [d["id"] for d in decided] == ["D-3", "D-2", "D-4", "D-1"], decided
+    assert all(len(d["title"]) == 160 or len(d["title"]) == 158 or
+               d["title"].startswith(str(d["id"][2:]) + " ") for d in decided)
+    assert all(not d["title"].endswith("...") for d in decided), decided  # whole
+    text: str = story.render_text(s)
+    block: list[str] = [ln for ln in text.splitlines() if "decided:" in ln
+                        or ln.startswith("           D-")]
+    assert len(block) == 3, block  # three, the rest as `+ n more`
+    assert block[0].startswith("  decided: D-3 user: 3 alpha bravo"), block
+    assert block[0].endswith("[pin]"), block[0]  # whole title, then the tags
+    assert block[1].startswith("           D-2 user: 2 alpha"), block
+    assert "[2 cites]" in block[1], block[1]
+    assert block[2].startswith("           D-4 lead: 4 alpha"), block
+    assert "..." not in "".join(block), block
+    assert "(+1 more:" in text, text
+    # a closed stage that is only the second newest gets the two-line form
+    lines2: list[str] = []
+    for n in (1, 2):
+        lines2 += [
+            add(f"2026-0{n}-01T09:00", f"S-{n}", "stage", f"0{n}-software-s{n}",
+                "open", "", desc="A long enough description here."),
+            add(f"2026-0{n}-01T09:10", f"D-{n}", "decision", f"{n} {title}", "done",
+                f"S-{n}", owner="user"),
+            ev(f"2026-0{n}-02T09:00", "set", f"S-{n}", status="done"),
+        ]
+    short: list[str] = [
+        ln for ln in story.render_text(make(lines2)).splitlines()
+        if ln.startswith("  decided: D-1")]
+    assert len(short) == 1, short
+    cut: str = short[0].split("user: ", 1)[1]
+    assert cut.endswith("..."), cut
+    kept: str = cut[:-3]
+    assert len(kept) >= 110 and f"1 {title}".startswith(kept), (len(kept), cut)
+    assert f"1 {title}"[len(kept)] == " ", "cut at a word end"
+
+
+def test_files_only_where_a_human_learns_something() -> None:
+    """A file shows only when it gained and lost lines, both under a few hundred;
+    a new file of thousands of lines says nothing."""
+    def f(path: str, add_: int, del_: int, commit: str) -> dict[str, object]:
+        return {"path": path, "old": "", "status": "M", "add": add_, "del": del_,
+                "commit": commit}
+
+    lines: list[str] = [
+        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", "",
+            desc="A long enough description here."),
+        add("2026-01-05T09:10", "T-1", "task", "work", "done", "S-1",
+            files=[f("big_new.py", 4753, 0, "a1"), f("small.py", 15, 3, "a1"),
+                   f("huge_edit.py", 900, 700, "a1"), f("only_add.py", 40, 0, "a1")]),
+    ]
+    s: dict[str, Any] = make(lines)
+    assert stage_of(s, "S-1")["files"] == [
+        {"path": "small.py", "add": 15, "del": 3}], stage_of(s, "S-1")["files"]
+    text: str = story.render_text(s)
+    assert "files: small.py +15 -3" in text, text
+    for nope in ("big_new.py", "huge_edit.py", "only_add.py"):
+        assert nope not in text and nope not in story.render_html(s), nope
+    none: list[str] = [ln.replace("small.py", "x.py").replace('"add": 15', '"add": 0')
+                       for ln in lines]
+    s2: dict[str, Any] = make(none)
+    assert "files:" not in story.render_text(s2), story.render_text(s2)
+    assert "<dt>files</dt>" not in story.render_html(s2)
+
+
+def test_trace_path_one_commit_printed_once() -> None:
+    """Several integrating tasks that carry one commit's +/- are one line."""
+    one: dict[str, object] = {"path": "src/x.py", "old": "", "status": "M",
+                              "add": 15, "del": 3, "commit": "c0ffee1"}
+    other: dict[str, object] = {"path": "src/x.py", "old": "", "status": "M",
+                                "add": 7, "del": 1, "commit": "bad1dea"}
+    lines: list[str] = [
+        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
+        add("2026-01-05T09:01", "D-1", "decision", "the ruling", "done", "S-1",
+            owner="user"),
+        add("2026-01-05T09:02", "T-1", "task", "first", "done", "S-1",
+            files=[one], links=["D-1"]),
+        add("2026-01-05T09:03", "T-2", "task", "integration 1", "done", "S-1",
+            files=[one], links=["D-1"]),
+        add("2026-01-05T09:04", "T-3", "task", "integration 2", "done", "S-1",
+            files=[one]),
+        add("2026-01-05T09:05", "T-4", "task", "own change", "done", "S-1",
+            files=[other]),
+    ]
+    with fixture(lines) as (_repo, con):
+        tr: dict[str, Any] = story.trace(con, "src/x.py")
+        text: str = story.render_trace(tr)
+    assert [n["id"] for n in tr["nodes"] if n["depth"] == 1] == [
+        "T-4", "T-3", "T-2", "T-1"], tr["nodes"]  # the data keeps every entry
+    changed: list[str] = [ln for ln in text.splitlines() if "CHANGED BY" in ln]
+    assert len(changed) == 2, text
+    assert changed[0].startswith("  CHANGED BY  T-4 ") and "+7 -1" in changed[0]
+    assert changed[1].count("+15 -3") == 1, changed[1]
+    assert "same commit c0ffee1: T-2, T-1" in changed[1], changed[1]
+    assert text.count("RULED BY: D-1 ") == 1, text  # the ruling once, not per task
+
+
+def test_no_stage_wording_and_saved_page_note() -> None:
+    s: dict[str, Any] = make()
+    text: str = story.render_text(s)
+    assert "no stage: 1 entries" in text and "unstaged" not in text, text
+    served: str = story.render_html(s)
+    saved: str = story.render_html(s, app_links=False)
+    assert "No stage: 1 entries" in served and "unstaged" not in served.lower()
+    note: str = "open it through <code>rk ui</code> and /story to get clickable ids"
+    assert note in saved and note not in served, "only the saved file says it"
+    assert saved.index("<h1>") < saved.index(note) < saved.index('id="releases"')
 
 
 def test_html_trace_links() -> None:

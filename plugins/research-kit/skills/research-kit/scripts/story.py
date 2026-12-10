@@ -96,6 +96,43 @@ def _sentence(text: str) -> str:
     return _clip(m.group(1) if m else one, 160)
 
 
+CUT_MIN: int = 110  # a shortened title keeps at least this many characters
+CUT_MAX: int = 140  # and is cut at a word end before this
+FILE_LINES: int = 300  # a file shows only with added and removed lines below this
+SPEC_RE: re.Pattern[str] = re.compile(r"\b(spec|approv)", re.I)
+
+
+def _cut(text: str, keep: int = CUT_MIN, hard: int = CUT_MAX) -> str:
+    """`text` as is when short; else cut at the first word end at `keep` or more
+    characters (no later than `hard`) and closed with `...`."""
+    one: str = " ".join(text.split())
+    if len(one) <= keep:
+        return one
+    at: int = one.find(" ", keep)
+    return one[: at if 0 < at <= hard else hard].rstrip() + "..."
+
+
+def _thin(desc: str) -> bool:
+    """A description too short to say what a stage was for (`Stage after S-6.`)."""
+    return len(desc.split()) < 5 or len(desc) < 25
+
+
+def _goal(s: dict[str, Any], mem: list[dict[str, Any]]) -> tuple[str, str]:
+    """(text, entry id) of what a stage was for: its own description; when that is
+    too thin, the title of its spec approval or else its first user decision (the
+    id says where it came from); the thin description when nothing is better."""
+    desc: str = _sentence(s.get("desc") or "")
+    if desc and not _thin(desc):
+        return desc, ""
+    user: list[dict[str, Any]] = [
+        m for m in mem if m["type"] == "decision" and m["owner"] == "user"
+    ]
+    pick: list[dict[str, Any]] = [m for m in user if SPEC_RE.search(m["title"])] or user
+    if pick:
+        return _clip(pick[0]["title"], 160), pick[0]["id"]
+    return desc, ""
+
+
 def _counts(ids: list[str]) -> dict[str, int]:
     """Entries per id prefix (T, D, DB ...): most first, then by prefix."""
     n: dict[str, int] = {}
@@ -329,12 +366,16 @@ def _block(
             )
             c["add"] += max(f["add"], 0)  # -1 is a binary file: no lines
             c["del"] += max(f["del"], 0)
+    # only a file that gained and lost lines, both under FILE_LINES, tells a human
+    # something: a new file of thousands of lines does not
     top_files: list[dict[str, Any]] = [
         {"path": p, **c}
         for p, c in sorted(
             changed.items(), key=lambda kv: (-(kv[1]["add"] + kv[1]["del"]), kv[0])
         )
+        if 0 < c["add"] < FILE_LINES and 0 < c["del"] < FILE_LINES
     ]
+    goal, goal_id = _goal(s, mem)
 
     decisions: list[dict[str, Any]] = sorted(
         [m for m in mem if m["type"] == "decision"],
@@ -361,7 +402,7 @@ def _block(
         "active_days": len(window_days),
         "sessions": sess,
         "reopened": reopened,
-        "goal": _sentence(s.get("desc") or ""),
+        "goal": goal, "goal_id": goal_id,
         "reason": _clip(str(s["extra"].get("reason", ""))),
         "releases": [r["name"] for r in releases if r["stage"] == sid],
         "made": {
@@ -375,7 +416,8 @@ def _block(
         },
         "decided": [
             {
-                **_brief(m), "cites": cites.get(m["id"], 0), "pin": m["pin"],
+                **_brief(m), "title": _clip(m["title"], 160),  # the whole title
+                "cites": cites.get(m["id"], 0), "pin": m["pin"],
                 "replaced_by": str(m["extra"].get("superseded_by", "")),
             }
             for m in decisions[:LIST_MAX]
@@ -428,6 +470,7 @@ def _now(
             "since": _day(claims[-1]["ts"]) if claim and claims else "",
             "running": running[:RUNNING_MAX], "running_total": len(running),
             "needs_you": waits[:LIST_MAX], "needs_you_total": len(waits),
+            "goal": digest[s["id"]]["goal"], "goal_id": digest[s["id"]]["goal_id"],
             "decided": digest[s["id"]]["decided"][:TEXT_MAX],
             "decided_total": digest[s["id"]]["decided_total"],
         })
@@ -494,12 +537,17 @@ def _listing(label: str, items: list[str], total: int, more: str) -> list[str]:
     return out
 
 
+def _goal_line(b: dict[str, Any]) -> list[str]:
+    """`  goal: <what the stage was for>`; a goal taken from a decision names it."""
+    if not b["goal"]:
+        return []
+    return [f"  goal: {b['goal']}" + (f" ({b['goal_id']})" if b["goal_id"] else "")]
+
+
 def _detail(b: dict[str, Any]) -> list[str]:
     """The indented lines of a full block."""
     sid: str = b["id"]
-    out: list[str] = []
-    if b["goal"]:
-        out.append(f"  goal: {b['goal']}")
+    out: list[str] = _goal_line(b)
     if b["entries"]:
         m: dict[str, int] = b["made"]
         facts: list[str] = [
@@ -552,8 +600,9 @@ def _detail(b: dict[str, Any]) -> list[str]:
 
 
 def _short(b: dict[str, Any]) -> list[str]:
-    """Two lines at most: what was made and the best decision."""
-    out: list[str] = []
+    """What the stage was for, what was made and the best decision (its title cut
+    at a word end, 110 characters or more)."""
+    out: list[str] = _goal_line(b)
     if b["entries"]:
         m: dict[str, int] = b["made"]
         rel: str = f"; released {', '.join(b['releases'])}" if b["releases"] else ""
@@ -564,7 +613,8 @@ def _short(b: dict[str, Any]) -> list[str]:
         more: str = (
             f" (+{b['decided_total'] - 1} decisions)" if b["decided_total"] > 1 else ""
         )
-        out.append(f"  key: {d['id']} {_clip(d['title'], 70)}{_tag(d)}{more}")
+        out.append(f"  decided: {d['id']} {d['owner'] or '-'}: {_cut(d['title'])}"
+                   f"{_tag(d)}{more}")
     return out
 
 
@@ -622,7 +672,7 @@ def render_text(story: dict[str, Any], full: bool = False) -> str:
     u: dict[str, Any] = story["unstaged"]
     if u["entries"] and not one:
         kinds: str = ", ".join(f"{n} {k}" for k, n in u["by_type"].items())
-        out.append(f"unstaged: {u['entries']} entries: {kinds} (rk list --all)")
+        out.append(f"no stage: {u['entries']} entries: {kinds} (rk list --all)")
         out += [f"  {x['id']} {x['status']} {x['title']}" for x in u["items"]]
     if not one:
         out.append("")
@@ -762,14 +812,22 @@ def _head(b: dict[str, Any], links: bool) -> str:
         f"{_e(b['status'])}</span>{claim})</span>{rels}"
         + (f" <span class=\"tag\">{b['entries']} entries: {kinds}</span>"
            if b["entries"] else "")
+        + _goal_html(b, links)
     )
+
+
+def _goal_html(b: dict[str, Any], links: bool) -> str:
+    """What the stage was for, under its head (also when the stage is folded); a
+    goal taken from a decision names it."""
+    if not b["goal"]:
+        return ""
+    src: str = f" ({_id(b['goal_id'], links)})" if b["goal_id"] else ""
+    return f'<br><span class="goal">{_e(b["goal"])}{src}</span>'
 
 
 def _body(b: dict[str, Any], links: bool) -> str:
     sid: str = b["id"]
     rows: list[tuple[str, str]] = []
-    if b["goal"]:
-        rows.append(("goal", _e(b["goal"])))
     if b["entries"]:
         m: dict[str, int] = b["made"]
         facts: list[str] = [
@@ -887,7 +945,7 @@ def _now_html(now: dict[str, Any], links: bool) -> str:
         out.append(
             f'<div class="card live" id="stage-{_e(s["id"])}">'
             f"{_id(s['id'], links)} <b>{_e(s['title'])}</b> "
-            f'<span class="mute">{who}</span>'
+            f'<span class="mute">{who}</span>{_goal_html(s, links)}'
         )
         if s["running"]:
             out.append("<h3>Running</h3>" + _items(s["running"], links) + _more(
@@ -944,6 +1002,9 @@ def render_html(story: dict[str, Any], app_links: bool = True) -> str:
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>Project story</title><style>{CSS}</style></head><body><main>",
         "<h1>Project story</h1>",
+        "" if app_links else (
+            '<p class="mute">A saved copy, its ids are plain text: open it through '
+            "<code>rk ui</code> and /story to get clickable ids.</p>"),
         f'<p class="mute">{p["stages"]} stages, {p["entries"]} entries, '
         f'{_e(p["first"] or "?")} .. {_e(p["last"] or "?")}, {p["active_days"]} '
         f'active days, {p["sessions"]} sessions. Find any entry with '
@@ -977,7 +1038,7 @@ def render_html(story: dict[str, Any], app_links: bool = True) -> str:
     u: dict[str, Any] = story["unstaged"]
     if u["entries"]:
         kinds: str = ", ".join(f"{n} {_e(k)}" for k, n in u["by_type"].items())
-        parts.append(f'<p class="mute">Without a stage: {u["entries"]} entries '
+        parts.append(f'<p class="mute">No stage: {u["entries"]} entries '
                      f"({kinds}). <code>rk list --all</code></p>"
                      + _items(u["items"], app_links))
     parts.append("</section></main></body></html>\n")
@@ -1252,9 +1313,12 @@ def render_trace(tr: dict[str, Any]) -> str:
     h: dict[str, Any] = tr["head"]
     nodes: list[dict[str, Any]] = tr["nodes"]
 
+    printed: set[str] = set()  # a node hanging under several parents prints once
+
     def below(pid: str, indent: int) -> None:
         """The nodes hanging under `pid`, each deeper step two columns in."""
-        for k in (x for x in nodes if x["parent"] == pid):
+        for k in (x for x in nodes if x["parent"] == pid and x["id"] not in printed):
+            printed.add(k["id"])
             out.append(f"{' ' * indent}{k['label']}: {_tline(k)}")
             below(k["id"], indent + 2)
         up: dict[str, Any] = next((x for x in nodes if x["id"] == pid), {})
@@ -1267,10 +1331,26 @@ def render_trace(tr: dict[str, Any]) -> str:
             f"{h['named_by']} {'entry' if h['named_by'] == 1 else 'entries'} "
             f"(file trail: {h['traced']} traced, {h['named_by'] - h['traced']} "
             "by reference only)")
+        # tasks that carry one commit's +/- (integration lines) print it once
+        groups: list[list[dict[str, Any]]] = []
+        by_commit: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
         for n in (x for x in nodes if x["depth"] == 1):
+            key: tuple[str, int, int] = (n["commit"], n["add"], n["del"])
+            if n["label"] != "NAMED BY" and n["commit"] and key in by_commit:
+                by_commit[key].append(n)
+                continue
+            groups.append([n])
+            if n["label"] != "NAMED BY" and n["commit"]:
+                by_commit[key] = groups[-1]
+        for grp in groups:
+            n = grp[0]
             size: str = f" +{n['add']} -{n['del']}" if n["label"] != "NAMED BY" else ""
-            out.append(f"  {n['label']}  {_tline(n)}{size} {n['date']}")
-            below(n["id"], 6)
+            same: str = (f" (same commit {n['commit']}: "
+                         f"{', '.join(x['id'] for x in grp[1:])})"
+                         if len(grp) > 1 else "")
+            out.append(f"  {n['label']}  {_tline(n)}{size} {n['date']}{same}")
+            for x in grp:
+                below(x["id"], 6)
         if not nodes:
             out.append("  no entry names this path (file trail: traced tasks only)")
     else:
