@@ -790,7 +790,7 @@ rk story [--stage S-n] [--since YYYY-MM-DD] [--full] [--format text|json|html]
   in full, key decisions marked `[pin]`. `--format html` is one self-contained
   page; `rk ui` serves it at /story (and JSON at /api/story)
 rk trace ID|PATH [--up | --down] [--depth N] [--json]   what led to an entry and
-  what came of it, or which entries touched a file (the viewer serves /api/trace):
+  what came of it, or which entries touched a file (the viewer serves /api/trace, and /trace as a readable page):
     rk trace D-12
       D-12 decision done (user) in S-3 ..., created 2026-11-22
       DOWN: what came of it
@@ -802,7 +802,8 @@ rk index status | rebuild | drop | path   the derived index (below), e.g.
     index: 627 entries, 1536 events, fts5, fresh (ledger 1004 KB)
 ```
 
-`rk search` and `rk recent` are unchanged. `rk brief` and `rk focus` print exactly
+`rk recent` is unchanged; `rk search` is the plain text match, but lists the newest
+hits first and takes `--file` as an absolute path too. `rk brief` and `rk focus` print exactly
 what the hooks inject, so you can read it without a session.
 
 ### What the hooks add
@@ -852,7 +853,7 @@ of what a session was already shown. If it cannot be written, lookup runs from
 memory. To remove everything: delete the folder `pm/.index/` (`rk index drop`
 empties it but keeps its `.gitignore`), stop using the branch, and, if you set
 pins or milestones in a real project, leave them (inert in 0.2.10) or clear the
-pins with `rk unpin`. The viewer's `/story` and `/api/find` also create the index
+pins with `rk unpin`. The viewer's `/story`, `/trace` and `/api/find` also create the index
 on first use. Nothing else is written: no file under `pm/` outside `pm/.index/`
 beyond the ledger lines your own `rk` calls add, no git configuration, no hook
 outside the plugin.

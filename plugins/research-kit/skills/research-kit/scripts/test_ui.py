@@ -2967,6 +2967,10 @@ def test_story_broken_ledger_500() -> None:
     assert status == 500, status
     assert headers["content-type"].startswith("text/plain"), headers
     assert b"pm/ledger.jsonl:" in body, body
+    with story_running(LINEAGE + ["not json"]) as (_repo, base):
+        status, headers, body = req(base, "/trace?id=T-1")
+    assert status == 500 and headers["content-type"].startswith("text/plain"), status
+    assert b"pm/ledger.jsonl:" in body, body
 
 
 def test_story_routes_write_nothing_under_pm() -> None:
@@ -3065,10 +3069,60 @@ def test_api_find() -> None:
         assert status == 200 and odd["hits"] == [], (status, odd)
 
 
+def test_api_find_leaves_stdout_alone() -> None:
+    """DB-132: stdout is process-wide, so a search must never swap it (another
+    request printing at that moment would be lost, or end up in the answer)."""
+    with story_running(LINEAGE) as (_repo, base):
+        assert get_json(base, "/api/find?q=plain")[0] == 200  # modules load
+        real: Any = sys.stdout
+        seen: list[bool] = []
+        patched: list[tuple[ModuleType, Any]] = []
+        for name in ("rk_rkindex", "rk_index"):
+            mod: ModuleType | None = sys.modules.get(name)
+            if mod is None:
+                continue
+
+            def spy(*a: Any, _orig: Any = mod.search, **k: Any) -> Any:
+                seen.append(sys.stdout is real)
+                return _orig(*a, **k)
+
+            patched.append((mod, mod.search))
+            mod.search = spy
+        try:
+            status, got = get_json(base, "/api/find?q=plain+text")
+        finally:
+            for mod, orig in patched:
+                mod.search = orig
+        assert status == 200 and got["hits"], (status, got)
+        assert seen and all(seen), "stdout was swapped while searching"
+
+
+def test_trace_page() -> None:
+    """DB-137: /trace is the readable lineage (what `rk trace` prints), the page
+    the /story links open; /api/trace stays the JSON."""
+    with story_running(LINEAGE) as (_repo, base):
+        status, headers, body = req(base, "/trace?id=T-1")
+        assert status == 200, (status, body)
+        assert headers["content-type"] == "text/html; charset=utf-8", headers
+        assert "default-src 'none'" in headers["content-security-policy"], headers
+        page: str = body.decode("utf-8")
+        assert "<pre>" in page and "RULED BY" in page, page
+        assert 'href="/#/D-1"' in page and "use plain text files" in page, page
+        assert '"nodes"' not in page, "no raw JSON"
+        status, _h, one = req(base, "/trace?path=src/a.py&depth=1&side=up")
+        assert status == 200 and b"src/a.py" in one, (status, one)
+        assert req(base, "/trace?id=T-99")[0] == 404
+        for bad in ("", "id=nope", "id=T-1&path=x", "id=T-1&depth=9"):
+            status, _h, err = req(base, "/trace?" + bad)
+            assert status == 400 and b"expected" in err, (bad, status, err)
+        status, _h, err = req(base, "/trace?id=T-1&depth=9")
+        assert _h["content-type"].startswith("text/plain"), _h
+
+
 def test_trace_and_find_same_origin_rule() -> None:
     with story_running(LINEAGE) as (_repo, base):
         port: int | None = urlsplit(base).port
-        for path in ("/api/trace?id=T-1", "/api/find?q=plain"):
+        for path in ("/api/trace?id=T-1", "/api/find?q=plain", "/trace?id=T-1"):
             for site, want in (("cross-site", 403), ("same-site", 403),
                                ("same-origin", 200), ("none", 200), (None, 200)):
                 u = urlsplit(base)
@@ -3107,7 +3161,7 @@ def test_trace_and_find_write_nothing_under_pm() -> None:
             for p in repo.rglob("*") if p.is_file()
         }
         for path in ("/api/trace?id=T-1", "/api/trace?path=src/a.py",
-                     "/api/find?q=plain"):
+                     "/api/find?q=plain", "/trace?id=T-1"):
             assert req(base, path)[0] == 200, path
         after: dict[str, bytes] = {
             str(p.relative_to(repo)): p.read_bytes()

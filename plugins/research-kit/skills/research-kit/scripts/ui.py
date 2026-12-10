@@ -24,10 +24,8 @@ for the two options above and removes it on exit (SIGTERM included).
 from __future__ import annotations
 
 import argparse
-import contextlib
 import datetime
 import importlib.util
-import io
 import json
 import errno
 import mimetypes
@@ -38,7 +36,6 @@ import signal
 import socket
 import stat
 import sys
-import threading
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
@@ -232,11 +229,6 @@ def _trace_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
         con.close()
 
 
-# ponytail: redirect_stdout is process-wide, so concurrent /api/find requests take
-# turns here; call rkindex.search directly if that ever shows up as latency.
-_FIND_LOCK: threading.Lock = threading.Lock()
-
-
 def _find_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
     """/api/find: `?q=<words>&limit=<1..100>` answers with what `rk find --json`
     prints (recall.py is the one implementation of the lookup)."""
@@ -249,16 +241,12 @@ def _find_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
             re.fullmatch(r"[0-9]{1,3}", limits[0]) and 1 <= int(limits[0]) <= 100)):
         return 400, {"error": "expected limit 1 to 100"}
     recall: Any = _load_ledger("rk_recall", "recall.py")
-    out: io.StringIO = io.StringIO()
-    with _FIND_LOCK, contextlib.redirect_stdout(out):
-        rc: int = recall.main([
-            "find", "--repo", str(repo), "--limit", limits[0] if limits else "10",
-            "--json", "--", *texts[0].split(),
-        ])
-    text: str = out.getvalue().strip()
-    if rc != 0:
-        return 500, {"error": text.removeprefix("error: ") or "find failed"}
-    data: dict[str, Any] = json.loads(text)
+    try:  # DB-132: returned, not printed: stdout is process-wide, a lock is not
+        data: dict[str, Any] = recall.find_data(
+            repo, " ".join(texts[0].split()), int(limits[0]) if limits else 10
+        )
+    except recall.RecallError as e:
+        return 500, {"error": str(e) or "find failed"}
     return 200, data
 
 
@@ -457,15 +445,15 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
                 return
             path, _, query = self.path.split("#", 1)[0].partition("?")
             site: str = self.headers.get("Sec-Fetch-Site", "none")
-            if (path.startswith("/api/") or path == "/story") and site not in (
-                "same-origin", "none"
+            if (path.startswith("/api/") or path in ("/story", "/trace")) and (
+                site not in ("same-origin", "none")
             ):
                 # DB-108 F6: another site's page must not make git run (no-cors);
-                # /story builds the index file, so it gets the same rule
+                # /story and /trace build the index file, so they get the same rule
                 self.send_error(403, "cross-site request")
                 return
-            if path == "/story":
-                self._story_page(query)
+            if path in ("/story", "/trace"):
+                self._page(path, query)
                 return
             if path in ("/api/ledger", "/api/diff", "/api/notes", "/api/story",
                         "/api/trace", "/api/find"):
@@ -505,15 +493,24 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
             ctype: str = guess or "application/octet-stream"
             self._send(200, ctype, target.read_bytes())
 
-        def _story_page(self, query: str) -> None:
-            """GET /story: story.render_html, one page; errors as plain text."""
+        def _page(self, route: str, query: str) -> None:
+            """GET /story (story.render_html) and /trace (story.render_trace_html,
+            the page the /story trace links open): one page; errors as plain
+            text."""
             plain: str = "text/plain; charset=utf-8"
             try:
-                code, data = _story_data(repo, query)
+                code, data = (
+                    _story_data(repo, query) if route == "/story"
+                    else _trace_data(repo, query)
+                )
                 if code != 200:
                     self._send(code, plain, (str(data["error"]) + "\n").encode())
                     return
-                page: str = _load_ledger("rk_story", "story.py").render_html(data)
+                story: Any = _load_ledger("rk_story", "story.py")
+                page: str = (
+                    story.render_html(data) if route == "/story"
+                    else story.render_trace_html(data)
+                )
             except ledger.LedgerError as e:
                 self._send(500, plain, (str(e) + "\n").encode())
                 return

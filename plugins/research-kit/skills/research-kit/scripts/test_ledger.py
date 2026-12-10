@@ -1121,6 +1121,28 @@ def test_search() -> None:
         assert lrun(repo, "search", "x", "--type", "tsak")[0] == 1
 
 
+def test_search_file_absolute_and_newest_first() -> None:  # DB-133 (M4, M5)
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / "pm" / "notes").mkdir()
+        (repo / "pm" / "notes" / "n.md").write_text("x\n")
+        lrun(repo, "add", "task", "first task", "--note", "n")
+        lrun(repo, "set", "T-1", "--ref", "./pm/notes/n.md")
+        # M4: the repo-relative, ./ and absolute spellings find the same entry
+        for p in ("pm/notes/n.md", "./pm/notes/n.md", str(repo / "pm/notes/n.md"),
+                  str(repo.resolve() / "pm" / "notes" / ".." / "notes" / "n.md")):
+            assert lrun(repo, "search", "--file", p)[1].startswith("T-1 "), p
+        assert lrun(repo, "search", "--file", "/elsewhere/n.md")[1] == ""
+        assert lrun(repo, "search", "--file", "")[0] == 1
+        # M5: more hits than the limit: the newest are listed, newest first
+        for i in range(2, 26):
+            lrun(repo, "add", "task", f"match {i}", "--note", "n")
+        out: list[str] = lrun(repo, "search", "match")[1].splitlines()
+        assert out[0].startswith("T-25 ") and out[19].startswith("T-6 "), out
+        assert out[20].startswith("+4 more"), out
+        assert len(lrun(repo, "search", "match", "--limit", "0")[1].splitlines()) == 24
+
+
 def test_recent() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))

@@ -973,6 +973,62 @@ def _file_pointers(repo: Path, sid: str, path: str, budget: int) -> str:
 # ---- commands -------------------------------------------------------------------
 
 
+def _numbers(found: list[Line]) -> dict[str, float]:
+    """The number of each line: its score as a share of the first line's, never
+    more than the line above it."""
+    top: float = found[0].score if found else 0.0
+    nums: dict[str, float] = {}
+    last: float = 1.0
+    for x in found:
+        last = min(last, x.score / top if top > 0 else 0.0)
+        nums[x.id] = last
+    return nums
+
+
+def _json_block(
+    found: list[Line], limit: int, backend: str,
+    suspects: list[tuple[str, str]] | None = None,
+    alike: list[list[str]] | None = None,
+) -> dict[str, object]:
+    """What `--json` prints: the first `limit` lines (0: all) as dicts."""
+    nums: dict[str, float] = _numbers(found)
+    hits: list[dict[str, object]] = []
+    for x in found if limit <= 0 else found[:limit]:
+        d: dict[str, object] = asdict(x)
+        d["rel"], d["score"] = round(x.rel, 4), round(nums[x.id], 2)
+        d["terms"] = list(x.terms)
+        del d["head"], d["newer"], d["alike"]  # frozen keys, then optional ones
+        if not x.why:
+            del d["why"]
+        if x.newer:
+            d["replaced_by"] = x.newer
+        if x.alike:
+            d["same_subject_as"] = x.alike
+        hits.append(d)
+    out: dict[str, object] = {"hits": hits, "total": len(found), "backend": backend}
+    if suspects is not None:
+        out["suspects"] = [list(p) for p in suspects]
+        out["same_subject"] = alike or []
+    return out
+
+
+def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
+    """What `rk find --json --limit <limit> -- <text>` prints, returned (the
+    viewer's /api/find); no type, stage or in-force filter."""
+    ix: ModuleType = _index()
+    con: sqlite3.Connection = ix.open_index(repo)
+    try:
+        hits: list[Any] = ix.search(
+            con, text, types=(), inforce=False, stage="",
+            ctx_stage=ix.claimed_stage(con, os.environ.get(SID_ENV, "").strip()),
+            limit=ALL,
+        )
+        found: list[Line] = _demote(con, [_from_hit(h) for h in hits])
+        return _json_block(found, limit, ix.backend(con))
+    finally:
+        con.close()
+
+
 def _print_lines(
     found: list[Line], limit: int, backend: str, as_json: bool, what: str,
     explain: bool = False, footer: str = "(--limit 0: all)",
@@ -987,33 +1043,9 @@ def _print_lines(
     decision) never shows more than the line above it. `rel` stays the plain
     match."""
     shown: list[Line] = found if limit <= 0 else found[:limit]
-    top: float = found[0].score if found else 0.0
-    nums: dict[str, float] = {}
-    last: float = 1.0
-    for x in found:
-        last = min(last, x.score / top if top > 0 else 0.0)
-        nums[x.id] = last
+    nums: dict[str, float] = _numbers(found)
     if as_json:
-        hits: list[dict[str, object]] = []
-        for x in shown:
-            d: dict[str, object] = asdict(x)
-            d["rel"], d["score"] = round(x.rel, 4), round(nums[x.id], 2)
-            d["terms"] = list(x.terms)
-            del d["head"], d["newer"], d["alike"]  # frozen keys, then optional ones
-            if not x.why:
-                del d["why"]
-            if x.newer:
-                d["replaced_by"] = x.newer
-            if x.alike:
-                d["same_subject_as"] = x.alike
-            hits.append(d)
-        out: dict[str, object] = {
-            "hits": hits, "total": len(found), "backend": backend
-        }
-        if suspects is not None:
-            out["suspects"] = [list(p) for p in suspects]
-            out["same_subject"] = alike or []
-        print(json.dumps(out))
+        print(json.dumps(_json_block(found, limit, backend, suspects, alike)))
         return 0
     if not found:
         print(NO_MATCH.format(what=what))

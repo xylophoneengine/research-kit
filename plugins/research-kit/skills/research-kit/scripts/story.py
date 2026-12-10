@@ -757,7 +757,7 @@ a.tr{font-size:11px;color:var(--mute);text-decoration:none;border-bottom:1px dot
 background:var(--card);padding:.4rem 0}.row{position:relative;height:16px;margin:2px 0}
 .row a{position:absolute;top:0;height:14px;border-radius:3px;background:var(--bar);
 font-size:10px;line-height:14px;color:#fff;overflow:hidden;white-space:nowrap;
-text-decoration:none;padding:0 3px;min-width:6px}.row a.open{background:var(--ok)}
+text-decoration:none;padding:0 3px;min-width:3.4em}.row a.open{background:var(--ok)}
 .axis{display:flex;justify-content:space-between;font-size:11px;color:var(--mute);
 padding:0 .4rem}
 """
@@ -783,10 +783,11 @@ def _items(lst: list[dict[str, Any]], links: bool, show: str = "") -> str:
             else f'<span class="tag">{_e(t)}</span>'
             for t in _tags(x)
         )
-        # a served page can ask for the lineage (JSON); a saved file has no server
+        # a served page can ask for the lineage (/trace, readable); a saved file
+        # has no server
         trace: str = (
-            f' <a class="tr" href="/api/trace?id={_e(x["id"])}" '
-            f'title="what led to {_e(x["id"])} and what came of it (JSON)">trace</a>'
+            f' <a class="tr" href="/trace?id={_e(x["id"])}" '
+            f'title="what led to {_e(x["id"])} and what came of it">trace</a>'
             if links else ""
         )
         out.append(
@@ -903,9 +904,11 @@ def _strip(stages: list[dict[str, Any]], last: str) -> str:
         left: float = (o - lo) * 100.0 / span
         width: float = max((stop - o) * 100.0 / span, 0.8)
         cls: str = "open" if b["open"] else "done"
+        # DB-137: a short bar keeps CSS min-width (the id fits); `min()` keeps a
+        # late one from running past the strip's right end
         rows.append(
             f'<div class="row"><a class="{cls}" href="#stage-{_e(b["id"])}" '
-            f'style="left:{left:.2f}%;width:{width:.2f}%" '
+            f'style="left:min({left:.2f}%,calc(100% - 3.4em));width:{width:.2f}%" '
             f'title="{_e(b["id"])} {_e(b["title"])} {_e(b["from"])} .. '
             f'{_e(b["to"] or "now")}">{_e(b["id"])}</a></div>'
         )
@@ -1413,6 +1416,29 @@ def render_trace(tr: dict[str, Any]) -> str:
         out = out[: room - 1] + [
             f"... {len(out) - room + 1} more lines: rk trace {tr['root']} --json"]
     return "\n".join(out + foot) + "\n"
+
+
+def render_trace_html(tr: dict[str, Any]) -> str:
+    """The page behind a /story `trace` link: render_trace's text in one <pre>,
+    escaped, each entry id a link into the viewer. No script, no external file."""
+
+    def link(m: re.Match[str]) -> str:
+        return f'<a class="id" href="/#/{m[0]}">{m[0]}</a>'
+
+    text: str = re.sub(
+        r"\b[A-Z]{1,3}-[1-9][0-9]*\b", link, _e(render_trace(tr))
+    )
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f"<title>Trace {_e(tr['root'])}</title><style>{CSS}"
+        "pre{font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap}"
+        "</style></head><body><main><h1>Trace "
+        f"{_e(tr['root'])}</h1>"
+        '<p class="mute"><a class="id" href="/story">project story</a> &middot; '
+        "the same as <code>rk trace</code></p>"
+        f"<pre>{text}</pre></main></body></html>\n"
+    )
 
 
 # ---- cli -------------------------------------------------------------------

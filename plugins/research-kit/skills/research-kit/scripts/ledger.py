@@ -3378,12 +3378,14 @@ def _cmd_search(a: argparse.Namespace) -> int:
     if a.text is None and not exact:
         raise LedgerError("search needs TEXT, --source, --label or --file")
     needle: str = (a.text or "").lower()
-    path: str | None = None if a.file is None else posixpath.normpath(a.file)
+    path: str | None = None if a.file is None else posixpath.normpath(
+        _rel_refs(repo, [a.file], "--file", strict=False)[0]  # DB-133: absolute too
+    )
     if path == ".":
         raise LedgerError("--file needs a file path, not a folder or empty")
-    hits: list[Entry] = [
+    hits: list[Entry] = [  # newest first (DB-133): the limit cuts the oldest
         e
-        for e in state.values()
+        for e in reversed(list(state.values()))
         if (typ is None or e.type == typ)
         and (a.source is None or e.extra.get("source") == a.source)
         and (a.legacy_id is None or e.extra.get("legacy_id") == a.legacy_id)

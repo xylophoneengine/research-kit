@@ -891,10 +891,36 @@ def test_html_trace_links() -> None:
     with fixture() as (_repo, con):
         s: dict[str, Any] = story.build(con)
     page: str = story.render_html(s)
-    assert 'href="/api/trace?id=T-4"' in page, "a running task in the now block"
-    assert 'href="/api/trace?id=D-1"' in page, "a decision of a closed stage"
-    assert 'class="tr"' in page
-    assert "/api/trace" not in story.render_html(s, app_links=False)
+    assert 'href="/trace?id=T-4"' in page, "a running task in the now block"
+    assert 'href="/trace?id=D-1"' in page, "a decision of a closed stage"
+    assert 'class="tr"' in page and "/api/trace" not in page, "DB-137: no raw JSON"
+    assert "/trace?" not in story.render_html(s, app_links=False)
+
+
+def test_html_strip_labels_are_not_cut() -> None:
+    """DB-137: a stage bar shorter than its label keeps the whole label: every
+    bar has a minimum width that fits it and never starts so late that it runs
+    past the strip's right end."""
+    with fixture() as (_repo, con):
+        s: dict[str, Any] = story.build(con)
+    page: str = story.render_html(s)
+    strip: str = page.split('class="strip"')[1].split('<div class="axis">')[0]
+    bars: list[str] = re.findall(r'<a class="(?:open|done)"[^>]*>', strip)
+    assert bars and all('style="left:min(' in b for b in bars), bars
+    assert "min-width:3.4em" in story.CSS.split(".row a{")[1].split("}")[0]
+
+
+def test_render_trace_html() -> None:
+    """DB-137: the readable trace page: the text of `rk trace`, escaped, with its
+    ids linking into the viewer."""
+    with fixture(trace_lines()) as (_repo, con):
+        tr: dict[str, Any] = story.trace(con, "T-1")
+    page: str = story.render_trace_html(tr)
+    assert page.startswith("<!doctype html>") and "<pre>" in page, page[:80]
+    assert 'href="/#/D-2"' in page and "RULED BY" in page, page
+    assert "<script" not in page and "http://" not in page
+    tr["nodes"][0]["title"] = "x <b>bold</b>"
+    assert "x &lt;b&gt;bold&lt;/b&gt;" in story.render_trace_html(tr)
 
 
 def test_main_accepts_the_command_name() -> None:
