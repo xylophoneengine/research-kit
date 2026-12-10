@@ -722,15 +722,19 @@ and to add a database with vector lookup and a local embedding model. Neither is
 this prototype. The split is deferred (ledger decision D-237): the problem named on
 2026-12-10 is getting decisions into the agent's context, which a split does not
 touch; the per-function views come from the index instead, and one ledger file
-keeps older kits and git merges working. Vector lookup is not built (D-235, D-239):
-the kit is standard-library Python with nothing to install, and an existing memory
-tool we looked at uses no vector database or search cache either, only full-text
-search plus brute-force comparison, and pushes its memory by pinned pages at session
-start, not by search. The prototype follows that idea (pins at session start) and
-adds pointers when a prompt, a question or a file matches. An opt-in semantic layer
-would later add what word matching cannot: prompts that mean a decision without
-sharing a word with it (the misses of the replays I-3 and I-6). Read the reasons with
-`rk show D-237` in this project's ledger.
+keeps older kits and git merges working. Vector lookup is not built (D-235, D-239).
+An existing memory tool we looked at does use local embeddings: a small embedding
+model, downloaded on first start, whose vectors it compares by brute force inside its
+SQLite index next to full-text search; it has no vector database and no search cache.
+Even so, what it pushes into an agent's context is chosen by pins and structure, not
+by search. This prototype built that second part (pins at session start, plus pointers
+when a prompt, a question or a file matches) and left the embeddings out, because the
+kit installs nothing: an embedding model needs a package and a model download, which
+is the user's decision (open item DF-8, an optional dependency). The seam for it exists
+in the index (`semantic=` in `rkindex.search`). An opt-in semantic layer would add what
+word matching cannot: prompts that mean a decision without sharing a word with it (the
+misses of the replays I-3 and I-6). Read the reasons with `rk show D-237` in this
+project's ledger.
 
 **Nothing here is useful until something is pinned.** The start block leads with
 pinned decisions; with none pinned it shows the newest decisions, which is noise.
