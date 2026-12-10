@@ -1,0 +1,31 @@
+# S-03: a superseded decision is never shown as in force. All content invented.
+SCENARIO = {
+    "id": "S-03",
+    "title": "a superseded decision is not in force; its replacement is shown",
+    "tags": ["current"],
+    "source": "ledger supersede; rk list --all; design C10",
+    "needs": [],
+    "budget_s": 20.0,
+    "setup": {"preset": "stage-open"},
+    "steps": [
+        {"do": "rk", "as": "A",
+         "argv": ["add", "decision", "Use sqlite for the search index",
+                  "--owner", "user", "--note", "n",
+                  "--desc", "The search index is a sqlite file."],
+         "expect": {"exit": 0, "out_has": ["logged D-1"]}},
+        {"do": "rk", "as": "A",
+         "argv": ["supersede", "D-1", "Use full-text tables for the search index",
+                  "--owner", "user", "--note", "n",
+                  "--desc", "Replaces the plain sqlite choice: ranked lookup needs "
+                            "full-text tables."],
+         "expect": {"exit": 0, "out_has": ["logged D-2", "supersedes D-1"],
+                    "ledger": {"status": {"D-1": "superseded", "D-2": "done"}}}},
+        {"do": "rk", "argv": ["list", "--all"],
+         "expect": {"out_re": [r"^D-1\s+superseded", r"^D-2\s+done"]}},
+        {"do": "rk", "argv": ["list"], "expect": {"out_lacks": ["D-1 "]}},
+        {"do": "hook", "as": "B", "name": "handoff-post",
+         "stdin": {"hook_event_name": "SessionStart", "source": "compact"},
+         "expect": {"out_has": ["D-2", "Use full-text tables for the search index"],
+                    "out_max_chars": 6000}},
+    ],
+}
