@@ -438,6 +438,15 @@ def test_repo_is_kept_on_failure_only() -> None:
                 R.remove_tree(Path(bad.kept))
 
 
+def test_discard_removes_a_failed_repo() -> None:
+    with stub_plugin() as root:
+        scn: dict[str, Any] = {"id": "T-3", "title": "d", "tags": ["current"],
+                               "steps": [{"do": "rk", "argv": ["exit", "1"]}]}
+        res: Any = R.run_scenario(scn, root, discard=True)
+        assert res.status == "fail" and res.kept is None, res.kept
+        assert "repo kept" not in res.report
+
+
 def test_variants_expand_into_scenarios() -> None:
     base: dict[str, Any] = {"id": "V", "title": "t", "tags": ["current"],
                             "steps": [], "variants": [
@@ -472,6 +481,95 @@ def test_big_preset_is_valid_jsonl() -> None:
         assert len(set(ids)) == 300 and ids[0] == "T-1", ids[:3]
 
 
+def _events(*stamps: str) -> str:
+    return "".join(json.dumps({"ts": ts, "ev": "add", "id": f"T-{i}", "f": {}}) + "\n"
+                   for i, ts in enumerate(stamps, 1))
+
+
+def test_ledger_file_cut_at_a_time() -> None:
+    """exp1's replay rule: keep the events with ts <= cut_at, other offsets compared
+    as instants (10:30+01:00 is 09:30 UTC)."""
+    with stub_plugin() as root, tempfile.TemporaryDirectory() as d:
+        src: Path = Path(d) / "ledger.jsonl"
+        src.write_text(_events("2026-01-01T10:00:00+01:00", "2026-01-01T10:30:00+01:00",
+                               "2026-01-01T10:30:01+01:00", "2026-01-02T00:00:00+01:00"))
+        before: bytes = src.read_bytes()
+        res: Any = play([{"do": "check", "expect": {"ledger": {"lines": 4}}}], root,
+                        setup={"preset": {"ledger_file": str(src)}})
+        assert res.status == "pass", res.report  # no cut: everything
+        for cut, n in (("2026-01-01T10:30:00+01:00", 2),
+                       ("2026-01-01T09:30:00+00:00", 2),
+                       ("2026-01-01T09:30:00Z", 2),
+                       ("2026-01-01T09:15:00+00:00", 1),
+                       ("2026-01-01T09:30:01+00:00", 3),
+                       ("2025-12-31T00:00:00+01:00", 0)):
+            res = play([{"do": "check", "expect": {"ledger": {"lines": n}}}],
+                       root, setup={"preset": {"ledger_file": str(src),
+                                               "cut_at": cut}})
+            assert res.status == "pass", (cut, n, res.report)
+        assert src.read_bytes() == before  # the source is only read
+
+
+def test_ledger_file_missing_or_bad_cut_is_a_setup_error() -> None:
+    with stub_plugin() as root:
+        res: Any = play([], root, setup={"preset": {"ledger_file": "/no/such/file"}})
+        assert res.status == "fail" and "ledger_file" in res.report, res.report
+        with tempfile.TemporaryDirectory() as d:
+            src: Path = Path(d) / "l.jsonl"
+            src.write_text(_events("2026-01-01T10:00:00+01:00"))
+            res = play([], root, setup={"preset": {"ledger_file": str(src),
+                                                   "cut_at": "yesterday"}})
+            assert res.status == "fail" and "cut_at" in res.report, res.report
+
+
+def test_ledger_file_relative_to_the_scenario_file() -> None:
+    with stub_plugin() as root, tempfile.TemporaryDirectory() as d:
+        (Path(d) / "l.jsonl").write_text(_events("2026-01-01T10:00:00+01:00"))
+        scn: dict[str, Any] = {
+            "id": "T-9", "title": "rel", "tags": ["current"],
+            "setup": {"preset": {"ledger_file": "l.jsonl"}},
+            "steps": [{"do": "check", "expect": {"ledger": {"lines": 1}}}]}
+        res: Any = R.run_scenario(scn, root, source=Path(d) / "i01_x.py")
+        assert res.status == "pass", res.report
+
+
+def test_scenarios_dir_loads_external_files() -> None:
+    body: str = ('SCENARIO = {"id": "X-1", "title": "t", "tags": ["current"], '
+                 '"steps": [{"do": "rk", "argv": ["echo", "hi"], '
+                 '"expect": {"out_has": ["hi"]}}]}\n')
+    with stub_plugin() as root, tempfile.TemporaryDirectory() as d:
+        (Path(d) / "helper_x.py").write_text("WORD = 'hi'\n")  # a sibling to import
+        (Path(d) / "i01_x.py").write_text(
+            "import helper_x\n" + body.replace('["hi"]', "[helper_x.WORD]"))
+        (Path(d) / "notes.py").write_text("raise SystemExit('not a scenario')\n")
+        found: list[tuple[dict[str, Any], Path]] = R.load_scenarios_dir(Path(d))
+        assert [s["id"] for s, _ in found] == ["X-1"], found
+        opts: Any = R.parse_args(["--scenarios-dir", d, "--plugin-root", str(root)])
+        assert opts.scenarios_dir == [d] and not opts.builtin
+        assert R.run_all(HERE, opts) == 0  # only X-1 ran (the stub has no real rk)
+        both: Any = R.parse_args(["--scenarios-dir", d, "--builtin",
+                                  "--plugin-root", str(root), "--list"])
+        assert both.builtin
+
+
+def test_trace_option_prints_every_step() -> None:
+    import contextlib as cl
+    import io
+    body: str = ('SCENARIO = {"id": "X-2", "title": "t", "tags": ["current"], '
+                 '"steps": [{"do": "rk", "argv": ["echo", "line one"]}, '
+                 '{"do": "hook", "name": "prompt", "as": "A"}]}\n')
+    with stub_plugin() as root, tempfile.TemporaryDirectory() as d:
+        (Path(d) / "i02_x.py").write_text(body)
+        buf: io.StringIO = io.StringIO()
+        opts: Any = R.parse_args(["--scenarios-dir", d, "--plugin-root", str(root),
+                                  "--trace", "3"])
+        with cl.redirect_stdout(buf):
+            assert R.run_all(HERE, opts) == 0
+        text: str = buf.getvalue()
+        assert "step 1 [rk echo line one]" in text and "line one" in text, text
+        assert "step 2 [hook prompt as A]" in text and "mode=prompt" in text, text
+
+
 def test_scenario_files_are_well_formed() -> None:
     """Every scenario file imports and carries the required keys (a typo here would
     otherwise show up as one cryptic FAIL, or not at all)."""
@@ -491,7 +589,7 @@ def main(argv: list[str]) -> int:
     opts: Any = R.parse_args(argv)
     failed: list[str] = []
     tests: list[tuple[str, Callable[[], None]]] = _own_tests()
-    if not (opts.only or opts.list):
+    if not (opts.only or opts.list or opts.scenarios_dir):
         for name, fn in tests:
             try:
                 fn()

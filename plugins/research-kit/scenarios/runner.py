@@ -31,6 +31,7 @@ import traceback
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,7 @@ SCENARIO_KEYS: frozenset[str] = frozenset({
     "variants", "_error",
 })
 SETUP_KEYS: frozenset[str] = frozenset({"preset", "git", "worktree"})
+PRESET_KEYS: frozenset[str] = frozenset({"fixture", "big", "ledger_file", "cut_at"})
 TAGS: frozenset[str] = frozenset({"current", "target"})
 BASE_ENV: tuple[str, ...] = (
     "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SystemDrive", "WINDIR", "COMSPEC",
@@ -89,6 +91,7 @@ class Result:
     elapsed: float = 0.0
     prompt_times: list[float] = field(default_factory=list)
     kept: str | None = None
+    trace: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
 
 
@@ -153,6 +156,32 @@ def write_big_ledger(path: Path, n: int) -> None:
             f.write(json.dumps(ev) + "\n")
 
 
+def parse_ts(text: str) -> datetime:
+    """An ISO timestamp as an aware datetime (a trailing Z or no offset = UTC)."""
+    t: datetime = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    return t if t.tzinfo is not None else t.replace(tzinfo=timezone.utc)
+
+
+def cut_ledger(src: Path, dst: Path, cut_at: str | None) -> int:
+    """Copy `src` to `dst` keeping only the events with ts <= cut_at ("state at T",
+    file order kept; a line without a readable ts is kept as it is). Returns the
+    number of lines written. `src` is only read."""
+    limit: datetime | None = parse_ts(cut_at) if cut_at else None
+    kept: int = 0
+    with open(src, "rb") as fin, open(dst, "wb") as fout:
+        for raw in fin:
+            if limit is not None and raw.strip():
+                try:
+                    ts: str = json.loads(raw.decode("utf-8"))["ts"]
+                    if parse_ts(ts) > limit:
+                        continue
+                except (ValueError, KeyError, TypeError):
+                    pass
+            fout.write(raw)
+            kept += 1
+    return kept
+
+
 def subst(obj: Any, values: dict[str, str]) -> Any:
     """Replace {name} in every string leaf (keys are left alone)."""
     if isinstance(obj, str):
@@ -193,12 +222,21 @@ def expand(scn: dict[str, Any]) -> list[dict[str, Any]]:
 def load_scenarios(root: Path) -> list[tuple[dict[str, Any], Path]]:
     """Every scenarios/s<nn>_*.py and scenarios/incidents/i<nn>_*.py (SCENARIO or
     SCENARIOS), in name order. A file that does not import becomes a failing entry."""
-    files: list[str] = sorted(glob.glob(str(root / "s[0-9]*_*.py"))) + sorted(
+    return _load_files(sorted(glob.glob(str(root / "s[0-9]*_*.py"))) + sorted(
         glob.glob(str(root / "incidents" / "i[0-9]*_*.py"))
-    )
+    ))
+
+
+def load_scenarios_dir(folder: Path) -> list[tuple[dict[str, Any], Path]]:
+    """Scenario files of any folder (`--scenarios-dir`): <letter><nn>_*.py in it."""
+    return _load_files(sorted(glob.glob(str(folder / "[a-z][0-9]*_*.py"))))
+
+
+def _load_files(files: list[str]) -> list[tuple[dict[str, Any], Path]]:
     found: list[tuple[dict[str, Any], Path]] = []
     for name in files:
         path: Path = Path(name)
+        sys.path.insert(0, str(path.parent))  # a scenario file may import a sibling
         try:
             spec = importlib.util.spec_from_file_location("scn_file_" + path.stem, path)
             assert spec is not None and spec.loader is not None
@@ -211,6 +249,8 @@ def load_scenarios(root: Path) -> list[tuple[dict[str, Any], Path]]:
             found.append(({"id": path.stem, "title": "import error", "tags": ["current"],
                            "steps": [], "_error": traceback.format_exc(limit=3)}, path))
             continue
+        finally:
+            sys.path.remove(str(path.parent))
         for s in raw:
             found.extend((x, path) for x in expand(s))
     return found
@@ -249,6 +289,9 @@ def validate(scn: dict[str, Any]) -> list[str]:
         return [f"import error: {scn['_error']}"]
     errs: list[str] = _check_keys("scenario", scn, SCENARIO_KEYS)
     errs += _check_keys("setup", scn.get("setup") or {}, SETUP_KEYS)
+    pre: Any = (scn.get("setup") or {}).get("preset")
+    if isinstance(pre, dict):
+        errs += _check_keys("setup.preset", pre, PRESET_KEYS)
     for k in ("id", "title", "steps"):
         if k not in scn:
             errs.append(f"missing key '{k}'")
@@ -290,6 +333,7 @@ class Play:
         self.prompt_times: list[float] = []
         self.total: int = len(scn["steps"])
         self.last: Out | None = None
+        self.trace: list[str] = []
 
     def _session_names(self) -> set[str]:
         text: str = json.dumps(self.scn)
@@ -362,7 +406,7 @@ class Play:
     def fixture(self, name: str) -> Path:
         cands: list[Path] = [HERE / "fixtures" / name]
         if self.source is not None:
-            cands.insert(0, self.source.parent / "fixtures" / name)
+            cands[:0] = [self.source.parent / "fixtures" / name, self.source.parent / name]
         for c in cands:
             if c.is_file():
                 return c
@@ -385,6 +429,16 @@ class Play:
             shutil.copyfile(self.fixture(preset["fixture"]), ledger)
         elif isinstance(preset, dict) and "big" in preset:
             write_big_ledger(ledger, int(preset["big"]))
+        elif isinstance(preset, dict) and "ledger_file" in preset:
+            src: Path = Path(preset["ledger_file"])
+            if not src.is_absolute() and self.source is not None:
+                src = self.source.parent / src
+            if not src.is_file():
+                raise ScenarioError(f"ledger_file {src} is not a file")
+            try:
+                cut_ledger(src, ledger, preset.get("cut_at"))
+            except ValueError as e:
+                raise ScenarioError(f"cut_at {preset.get('cut_at')!r}: {e}") from e
         elif preset in ("empty", "stage-open"):
             ledger.write_text("", encoding="utf-8")
         else:
@@ -667,10 +721,19 @@ class Play:
         else:
             raise ScenarioError("edit step needs append, write or replace")
 
+    def note(self, label: str, step: dict[str, Any], o: Out) -> None:
+        """Record what a step printed (shown by --trace)."""
+        what: str = step.get("name") or " ".join(map(str, step.get("argv", [])[:3]))
+        who: str = f" as {step['as']}" if step.get("as") else ""
+        head: str = (f"  step {label} [{step['do']} {what}{who}] exit {o.rc}, "
+                     f"{o.secs * 1000:.0f} ms, {len(o.out)} chars")
+        self.trace.append("\n".join([head] + ["      " + x for x in o.out.splitlines()]))
+
     def one(self, step: dict[str, Any], label: str, run_no: int | None) -> list[str]:
         """Run one rk / hook step once; failure texts (empty = ok)."""
         before: bytes = self.ledger_bytes()
         o: Out = self.invoke(step, run_no)
+        self.note(label, step, o)
         self.last = o
         self.outs[label] = o.out
         bad: list[str] = self.check(step, o, before)
@@ -734,6 +797,7 @@ class Play:
             try:
                 s = subst(s, self.vals)
                 o: Out = self.invoke(s, None)
+                self.note(f"{label}.{k}", s, o)
                 done[k] = (o, self.check(s, o, before))
                 self.outs[f"{label}.{k}"] = o.out
             except ScenarioError as e:
@@ -783,7 +847,8 @@ class Play:
 
 
 def run_scenario(scn: dict[str, Any], plugin_root: Path, via: str = "py",
-                 keep: bool = False, source: Path | None = None) -> Result:
+                 keep: bool = False, source: Path | None = None,
+                 discard: bool = False) -> Result:
     sid: str = str(scn.get("id", "?"))
     title: str = str(scn.get("title", ""))
     tags: list[str] = list(scn.get("tags") or [])
@@ -815,6 +880,7 @@ def run_scenario(scn: dict[str, Any], plugin_root: Path, via: str = "py",
         where, bad = "runner", ["runner crashed: " + traceback.format_exc(limit=4)]
     res.elapsed = time.monotonic() - t0
     res.prompt_times = p.prompt_times
+    res.trace = p.trace
     budget: Any = scn.get("budget_s")
     if not bad and budget is not None and res.elapsed > float(budget):
         where, bad = "end", [f"budget_s: the scenario took {res.elapsed:.1f} s, "
@@ -827,7 +893,7 @@ def run_scenario(scn: dict[str, Any], plugin_root: Path, via: str = "py",
         res.status = "xfail" if failed else "xpass"
     else:
         res.status = "fail" if failed else "pass"
-    if failed or keep:
+    if (failed and not discard) or keep:
         res.kept = str(p.tmp)
         if failed:
             res.report += f"\n  repo kept: {p.tmp}"
@@ -845,8 +911,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     ap.add_argument("--only", action="append", default=[],
                     help="scenario id, comma list ok, repeatable (skips the self-tests)")
+    ap.add_argument("--scenarios-dir", action="append", default=[],
+                    help="load <letter><nn>_*.py scenario files from this folder "
+                         "(repeatable) instead of the built-in ones; skips the self-tests")
+    ap.add_argument("--builtin", action="store_true",
+                    help="with --scenarios-dir: also load the built-in scenarios")
     ap.add_argument("--list", action="store_true", help="list scenarios and stop")
     ap.add_argument("--keep", action="store_true", help="keep every temp repo")
+    ap.add_argument("--discard", action="store_true",
+                    help="remove the temp repos of failing scenarios too (many expected "
+                         "failures, e.g. replays on a ledger copy)")
+    ap.add_argument("--trace", nargs="?", type=int, const=14, default=None,
+                    metavar="LINES", help="print every step's command, time and the "
+                    "first LINES lines of its stdout (default 14)")
     ap.add_argument("--timing", action="store_true",
                     help="median prompt-hook time; would-pass state of target scenarios")
     ap.add_argument("--plugin-root", default=None,
@@ -863,7 +940,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def run_all(root: Path, opts: argparse.Namespace) -> int:
     """Run the scenario files under `root`; the number of failures (0 = fine)."""
     plugin: Path = resolve_plugin_root(opts.plugin_root, os.environ)
-    found: list[tuple[dict[str, Any], Path]] = load_scenarios(root)
+    found: list[tuple[dict[str, Any], Path]] = []
+    for d in opts.scenarios_dir:
+        found += load_scenarios_dir(Path(d))
+    if opts.builtin or not opts.scenarios_dir:
+        found += load_scenarios(root)
     if opts.only:
         found = [(s, p) for s, p in found if s.get("id") in opts.only]
     if opts.list:
@@ -873,9 +954,15 @@ def run_all(root: Path, opts: argparse.Namespace) -> int:
     results: list[Result] = []
     t0: float = time.monotonic()
     for scn, path in found:
-        r: Result = run_scenario(scn, plugin, opts.via, opts.keep, path)
+        r: Result = run_scenario(scn, plugin, opts.via, opts.keep, path, opts.discard)
         results.append(r)
         tail: str = f" ({r.elapsed:.1f} s)"
+        if opts.trace is not None:
+            print(f"--- {r.id} {r.title}")
+            for block in r.trace:
+                rows: list[str] = block.split("\n")
+                print("\n".join([rows[0]] + [x[:400] for x in rows[1:1 + opts.trace]]
+                                + (["      ..."] if len(rows) - 1 > opts.trace else [])))
         if r.status == "pass":
             print(f"PASS scenario {r.id} {r.title}{tail}")
         elif r.status == "fail":

@@ -30,6 +30,10 @@ test_...`), then every scenario (`PASS scenario S-01 ...`), prints a summary lin
 | `--plugin-root DIR` | plugin under test (the folder with `hooks/` and `skills/`); default: the tree this file lives in; also env `RK_SCENARIO_PLUGIN_ROOT` |
 | `--via sh` | hooks through the bash wrappers (`hooks/*.sh`) instead of `rk_hook.py` directly |
 | `--strict-xpass` | a `target` scenario that passes counts as a failure |
+| `--scenarios-dir DIR` | load `<letter><nn>_*.py` scenario files from DIR (repeatable) instead of the built-in ones; skips the self-test. Files may import a sibling module of their folder. Use it for scenarios that must not live in this tree |
+| `--builtin` | with `--scenarios-dir`: also load the built-in scenarios |
+| `--trace [N]` | print every step's command, time and the first N lines (default 14) of its stdout |
+| `--discard` | remove the temp repos of failing scenarios too (many expected failures) |
 
 ## Result words
 
@@ -67,7 +71,10 @@ SCENARIO = {
 `setup`: `preset` is `"empty"` (pm/ledger.jsonl empty), `"stage-open"` (empty plus one
 open stage made through `rk add stage ... --open`, unclaimed), `{"fixture": "name.jsonl"}`
 (copied from `fixtures/` next to the scenario file, else from `scenarios/fixtures/`), or
-`{"big": 5000}` (generated). `"git": True` runs `git init` and one commit;
+`{"big": 5000}` (generated), or `{"ledger_file": PATH, "cut_at": "2026-01-01T10:00:00+01:00"}`
+(a copy of the ledger at PATH, absolute or relative to the scenario file, keeping only the
+events with `ts` <= `cut_at`, compared as instants; without `cut_at` the whole file; the
+source is only read). `"git": True` runs `git init` and one commit;
 `"worktree": "wt"` also adds a linked worktree `wt` next to the repo (the worktree has
 no `pm/`). The repo is `<temp>/repo`.
 
@@ -106,6 +113,9 @@ Other variables: `{repo}`, `{wt}`, `{T}` (the temp dir), `{n}` (run number of a
 Hook names: `handoff-start`, `handoff-pre`, `handoff-post`, `prompt`, `guard-delete`,
 `ledger-guard`. Hooks get `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PROJECT_DIR` (= the step's cwd).
 Every step gets `RK_INDEX_DIR` inside the temp dir, so nothing is written to a home cache.
+A tool-call hook is a `ledger-guard` step with the tool's stdin, for example
+`{"tool_name": "AskUserQuestion", "tool_input": {...}}`; switches such as
+`RK_RECALL_ASK=deny` go in the step's `env`.
 Other step keys: `repeat: N` (run N times in a row; prompt steps feed `--timing`),
 `timeout_s` (default 30; a step that hangs is killed and fails as "hung").
 
