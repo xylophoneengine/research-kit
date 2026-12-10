@@ -196,8 +196,10 @@ def test_build_shape() -> None:
     assert s1["entries"] == 5 and s1["by_type"] == {"D": 2, "T": 2, "DB": 1}, s1
     assert list(s1["by_type"]) == ["D", "T", "DB"], s1  # count, then prefix
     assert s1["open"] is False and s1["claim"] == "", s1
-    # the desc is too thin to say what the stage was for: its first user decision
-    assert (s1["goal"], s1["goal_id"]) == ("use plain text files", "D-1"), s1
+    # the desc is too thin to be a goal; no spec approval; the first user decision
+    # is data only (`first_decision`), never printed under `goal:`
+    assert s1["goal"] == "" and s1["spec"] == {}, s1
+    assert s1["first_decision"] == {"id": "D-1", "title": "use plain text files"}, s1
     assert s1["reason"] == "all shipped", s1
     assert s1["active_days"] == 5, s1  # 01-05 .. 01-08 and 01-20
     s4: dict[str, Any] = stage_of(s, "S-4")
@@ -294,7 +296,7 @@ def test_text_indented_lines() -> None:
     assert "2 cites" in joined and "replaced by D-3" in joined, joined
     assert "DB-1" in joined and "no retry on failure" in joined, joined
     assert "files:" not in joined, joined  # the only file is a new one
-    assert "  goal: use plain text files (D-1)" in joined, joined
+    assert "goal:" not in joined and "spec:" not in joined, joined  # no real source
     assert "ended: all shipped" in joined, joined
     assert "D-1 user: use plain text files [2 cites" in joined, joined
 
@@ -688,36 +690,48 @@ def stage_lines(desc: str, decisions: list[tuple[str, str, str]]) -> list[str]:
 
 
 def test_goal_line_sources() -> None:
-    """Every stage opens with what it was for: its own desc; when that is too thin
-    (`Stage after S-6.`), its spec approval or first user decision; never filler
-    when a better source exists."""
+    """`goal:` is only ever the stage entry's own description (a thin one such as
+    `Stage after S-6.` is left out); a spec-approval decision prints as `spec:`
+    with its id; a stage with neither prints no such line. The first user decision
+    is data (`first_decision`), not a line: it is not the stage's goal."""
     good: str = "Add the local-only mode so a repo works without git history."
+    spec: str = "S-1 spec approved: notes and inbox in the viewer"
     decisions: list[tuple[str, str, str]] = [
         ("D-1", "lead", "a lead call first"),
         ("D-2", "user", "an early user call"),
-        ("D-3", "user", "S-1 spec approved: notes and inbox in the viewer"),
+        ("D-3", "user", spec),
         ("D-4", "user", "a later user call"),
     ]
-    cases: list[tuple[str, list[tuple[str, str, str]], str, str]] = [
-        (good, decisions, good, ""),  # a real desc wins
-        ("Stage after S-6.", decisions,
-         "S-1 spec approved: notes and inbox in the viewer", "D-3"),
-        ("Stage after S-6.", [d for d in decisions if d[0] != "D-3"],
-         "an early user call", "D-2"),  # no spec: the first user decision
-        ("", decisions[:1] + decisions[3:], "a later user call", "D-4"),
-        ("", decisions[:1], "", ""),  # only a lead decision: nothing to say
-        ("Stage after S-6.", [], "Stage after S-6.", ""),  # nothing better: keep it
+    no_spec: list[tuple[str, str, str]] = [d for d in decisions if d[0] != "D-3"]
+    # desc, decisions, goal, spec id, first decision id
+    cases: list[tuple[str, list[tuple[str, str, str]], str, str, str]] = [
+        (good, decisions, good, "D-3", "D-2"),  # both lines
+        ("Stage after S-6.", decisions, "", "D-3", "D-2"),  # filler stays out
+        ("Stage after S-6.", no_spec, "", "", "D-2"),  # neither: no line
+        ("", no_spec[:1] + no_spec[2:], "", "", "D-4"),
+        ("", decisions[:1], "", "", ""),  # only a lead decision
+        ("Stage after S-6.", [], "", "", ""),
+        (good, [], good, "", ""),
     ]
-    for desc, decs, goal, gid in cases:
+    for desc, decs, goal, sid, fid in cases:
         s: dict[str, Any] = make(stage_lines(desc, decs))
         b: dict[str, Any] = stage_of(s, "S-1")
-        assert (b["goal"], b["goal_id"]) == (goal, gid), (desc, b["goal"], b["goal_id"])
+        got: tuple[str, str, str] = (
+            b["goal"], b["spec"].get("id", ""), b["first_decision"].get("id", ""))
+        assert got == (goal, sid, fid), (desc, got)
     s = make(stage_lines("Stage after S-6.", decisions))
     text: str = story.render_text(s)
-    assert "  goal: S-1 spec approved: notes and inbox in the viewer (D-3)" in text
-    assert "Stage after" not in text and "Stage after" not in story.render_html(s)
     page: str = story.render_html(s)
-    assert "S-1 spec approved: notes and inbox in the viewer" in page, "goal in page"
+    assert f"  spec: {spec} (D-3)" in text, text
+    assert "goal:" not in text and "first decision" not in text, text
+    assert "Stage after" not in text and "Stage after" not in page
+    assert f"spec: {spec} (" in page and "goal:" not in page, "spec only, in page"
+    assert "first decision" not in page
+    assert stage_of(s, "S-1")["spec"] == {"id": "D-3", "title": spec}
+    none: str = story.render_text(make(stage_lines("Stage after S-6.", no_spec)))
+    assert "goal:" not in none and "spec:" not in none, none
+    both: str = story.render_text(make(stage_lines(good, decisions)))
+    assert f"  goal: {good}\n  spec: {spec} (D-3)" in both, both
 
 
 def test_goal_in_every_form_of_a_block() -> None:

@@ -99,7 +99,8 @@ def _sentence(text: str) -> str:
 CUT_MIN: int = 110  # a shortened title keeps at least this many characters
 CUT_MAX: int = 140  # and is cut at a word end before this
 FILE_LINES: int = 300  # a file shows only with added and removed lines below this
-SPEC_RE: re.Pattern[str] = re.compile(r"\b(spec|approv)", re.I)
+SPEC_WORD_RE: re.Pattern[str] = re.compile(r"\bspec(s|ification)?\b", re.I)
+APPROVED_RE: re.Pattern[str] = re.compile(r"approv", re.I)
 
 
 def _cut(text: str, keep: int = CUT_MIN, hard: int = CUT_MAX) -> str:
@@ -117,20 +118,26 @@ def _thin(desc: str) -> bool:
     return len(desc.split()) < 5 or len(desc) < 25
 
 
-def _goal(s: dict[str, Any], mem: list[dict[str, Any]]) -> tuple[str, str]:
-    """(text, entry id) of what a stage was for: its own description; when that is
-    too thin, the title of its spec approval or else its first user decision (the
-    id says where it came from); the thin description when nothing is better."""
+def _ref(m: dict[str, Any] | None) -> dict[str, str]:
+    return {"id": m["id"], "title": _clip(m["title"], 160)} if m else {}
+
+
+def _goal(
+    s: dict[str, Any], mem: list[dict[str, Any]]
+) -> tuple[str, dict[str, str], dict[str, str]]:
+    """(goal, spec, first decision). The goal is only ever the stage entry's own
+    description, and only when it says something (not `Stage after S-6.`). The
+    spec is the stage's first user decision that approves a spec; the first
+    decision is its first user decision: data for a reader, not a goal. Each of
+    the two is {id, title}, or {} when there is none."""
     desc: str = _sentence(s.get("desc") or "")
-    if desc and not _thin(desc):
-        return desc, ""
     user: list[dict[str, Any]] = [
         m for m in mem if m["type"] == "decision" and m["owner"] == "user"
     ]
-    pick: list[dict[str, Any]] = [m for m in user if SPEC_RE.search(m["title"])] or user
-    if pick:
-        return _clip(pick[0]["title"], 160), pick[0]["id"]
-    return desc, ""
+    spec: dict[str, Any] | None = next(
+        (m for m in user if SPEC_WORD_RE.search(m["title"])
+         and APPROVED_RE.search(m["title"])), None)
+    return ("" if _thin(desc) else desc), _ref(spec), _ref(user[0] if user else None)
 
 
 def _counts(ids: list[str]) -> dict[str, int]:
@@ -375,7 +382,7 @@ def _block(
         )
         if 0 < c["add"] < FILE_LINES and 0 < c["del"] < FILE_LINES
     ]
-    goal, goal_id = _goal(s, mem)
+    goal, spec, first_decision = _goal(s, mem)
 
     decisions: list[dict[str, Any]] = sorted(
         [m for m in mem if m["type"] == "decision"],
@@ -402,7 +409,7 @@ def _block(
         "active_days": len(window_days),
         "sessions": sess,
         "reopened": reopened,
-        "goal": goal, "goal_id": goal_id,
+        "goal": goal, "spec": spec, "first_decision": first_decision,
         "reason": _clip(str(s["extra"].get("reason", ""))),
         "releases": [r["name"] for r in releases if r["stage"] == sid],
         "made": {
@@ -470,7 +477,7 @@ def _now(
             "since": _day(claims[-1]["ts"]) if claim and claims else "",
             "running": running[:RUNNING_MAX], "running_total": len(running),
             "needs_you": waits[:LIST_MAX], "needs_you_total": len(waits),
-            "goal": digest[s["id"]]["goal"], "goal_id": digest[s["id"]]["goal_id"],
+            "goal": digest[s["id"]]["goal"], "spec": digest[s["id"]]["spec"],
             "decided": digest[s["id"]]["decided"][:TEXT_MAX],
             "decided_total": digest[s["id"]]["decided_total"],
         })
@@ -538,10 +545,12 @@ def _listing(label: str, items: list[str], total: int, more: str) -> list[str]:
 
 
 def _goal_line(b: dict[str, Any]) -> list[str]:
-    """`  goal: <what the stage was for>`; a goal taken from a decision names it."""
-    if not b["goal"]:
-        return []
-    return [f"  goal: {b['goal']}" + (f" ({b['goal_id']})" if b["goal_id"] else "")]
+    """`  goal: <the stage's own description>` and `  spec: <title> (D-n)` for its
+    spec approval; a stage with neither gets no such line."""
+    out: list[str] = [f"  goal: {b['goal']}"] if b["goal"] else []
+    if b["spec"]:
+        out.append(f"  spec: {b['spec']['title']} ({b['spec']['id']})")
+    return out
 
 
 def _detail(b: dict[str, Any]) -> list[str]:
@@ -817,12 +826,15 @@ def _head(b: dict[str, Any], links: bool) -> str:
 
 
 def _goal_html(b: dict[str, Any], links: bool) -> str:
-    """What the stage was for, under its head (also when the stage is folded); a
-    goal taken from a decision names it."""
-    if not b["goal"]:
-        return ""
-    src: str = f" ({_id(b['goal_id'], links)})" if b["goal_id"] else ""
-    return f'<br><span class="goal">{_e(b["goal"])}{src}</span>'
+    """Under the stage's head (also when it is folded): `goal` = its own
+    description, `spec` = its spec approval with the id; nothing for neither."""
+    out: str = ""
+    if b["goal"]:
+        out += f'<br><span class="goal">goal: {_e(b["goal"])}</span>'
+    if b["spec"]:
+        out += (f'<br><span class="goal">spec: {_e(b["spec"]["title"])} '
+                f'({_id(b["spec"]["id"], links)})</span>')
+    return out
 
 
 def _body(b: dict[str, Any], links: bool) -> str:
