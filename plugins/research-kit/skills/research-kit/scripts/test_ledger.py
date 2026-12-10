@@ -3130,17 +3130,41 @@ def test_unclaim_fold_and_upgrade_hint() -> None:  # D-217
     )
     assert L._ignored_claims(events) == [(3, "S-1")]
     unknown: str = json.dumps(L.make_event("lead", "pause", "S-1", {}))
-    for text, want in (
-        (stage + unknown + "\n", "unknown ev 'pause'"),
-        (stage + claim("S-1", 7), 'a claim needs f {"session": <session id>} only'),
-    ):
+    try:  # an unknown ev keeps the upgrade hint
+        fold(stage + unknown + "\n")
+        raise AssertionError("folded an unknown ev")
+    except L.LedgerError as err:
+        assert "unknown ev 'pause'" in str(err) and str(err).endswith(
+            "; a newer research-kit may have written it: update the plugin"
+        ), err
+    # DB-124 m3: a bad claim line of this kit gets the plain hint; the upgrade hint
+    # only when the line's kit is newer (fold then names the kit, as for any line)
+    bad: str = claim("S-1", 7)
+    try:
+        fold(stage + bad)
+        raise AssertionError("folded a bad claim")
+    except L.LedgerError as err:
+        want: str = 'a claim needs f {"session": <session id>} only'
+        assert want in str(err) and str(err).endswith(f"; {L.HINT}"), err
+        assert "newer" not in str(err), err
+    for kit in ("", "unknown", None):  # no kit stamp, or no version: plain hint
+        row: dict[str, Any] = json.loads(bad)
+        if kit is None:
+            del row["kit"]
+        else:
+            row["kit"] = kit
         try:
-            fold(text)
-            raise AssertionError(f"folded: {text}")
+            fold(stage + json.dumps(row) + "\n")
+            raise AssertionError(f"folded a bad claim, kit {kit!r}")
         except L.LedgerError as err:
-            assert want in str(err) and str(err).endswith(
-                "; a newer research-kit may have written it: update the plugin"
-            ), err
+            assert str(err).endswith(f"; {L.HINT}"), (kit, err)
+    row = json.loads(bad)
+    row["kit"] = "99.0.0"
+    try:
+        fold(stage + json.dumps(row) + "\n")
+        raise AssertionError("folded a bad claim of a newer kit")
+    except L.LedgerError as err:
+        assert "was written by kit 99.0.0, newer than this rk" in str(err), err
 
 
 def test_claim_commands_and_display() -> None:  # R1, R3, R4
@@ -3186,7 +3210,7 @@ def test_claim_commands_and_display() -> None:  # R1, R3, R4
             code, out = lrun(repo, "stage-claim", "S-2")
             assert code == 0 and out == (
                 "claimed S-2 for session aaaaaaaa (taken over from bbbbbbbb); S-1 "
-                "is unclaimed now\n"
+                "is no longer claimed by this session\n"
             ), out
             n: int = len(jl(repo))
             code, out = lrun(repo, "stage-claim", "02")  # by code
@@ -3376,7 +3400,8 @@ def test_reopen_of_several_stages_claims_the_last() -> None:  # R2 (lead: one li
             code, out = lrun_raw(repo, "reopen", "S-1", "S-2", "--note", "x")
         assert code == 0 and out == (
             "reopened S-1: x\nreopened S-2: x\n"
-            "claimed S-2 for session aaaaaaaa; S-3 is unclaimed now\n"
+            "claimed S-2 for session aaaaaaaa; S-3 is no longer claimed by this "
+            "session\n"
         ), out
         assert [e["ev"] for e in jl(repo)[-3:]] == ["set", "set", "claim"]
         st: dict[str, Entry] = L.load(repo)
@@ -8347,6 +8372,45 @@ def test_reopen_and_open_planned_shelved_texts() -> None:
         assert refused(repo, "stage-open", "S-3") == (
             "error: S-3 is shelved: only a planned stage opens\n"
         )
+
+
+def test_reopen_a_running_task() -> None:  # DB-127, D-234
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        assert lrun(repo, "add", "task", "job", "--note", "n")[0] == 0  # T-1
+        assert lrun(repo, "add", "task", "idle", "--note", "n")[0] == 0  # T-2
+        assert lrun(repo, "start", "T-1")[0] == 0
+        started: str = L.load(repo)["T-1"].started
+        assert started and L.load(repo)["T-1"].status == "running"
+        code, out = lrun(repo, "reopen", "T-1", "--note", "blocked by X")
+        assert code == 0 and out == "reopened T-1: blocked by X (no stage)\n", out
+        t1: Entry = L.load(repo)["T-1"]
+        assert (t1.status, t1.started) == ("open", started), t1  # the stamp stays
+        assert t1.extra["reason"] == "blocked by X", t1.extra
+        ev: dict[str, Any] = jl(repo)[-1]
+        assert (ev["ev"], ev["id"], ev["f"]["status"]) == ("set", "T-1", "open"), ev
+        assert "set status=open" in lrun(repo, "show", "T-1")[1]  # in the history
+        # it can start again
+        assert lrun(repo, "start", "T-1")[1] == "started T-1: job\n"
+        assert L.load(repo)["T-1"].status == "running"
+        # several ids: a running and a closed one reopen together
+        assert lrun(repo, "start", "T-2")[0] == 0
+        assert lrun(repo, "close", "T-2", "--note", "ok")[0] == 0
+        code, out = lrun(repo, "reopen", "T-1", "T-2", "--note", "again")
+        assert code == 0 and out == (
+            "reopened T-1: again (no stage)\nreopened T-2: again (no stage)\n"
+        ), out
+        # unchanged: an open entry still refuses, and so does a missing note
+        assert refused(repo, "reopen", "T-1", "--note", "x") == (
+            "error: cannot reopen T-1: it is open\n"
+        )
+        assert lrun(repo, "start", "T-1")[0] == 0
+        assert refused(repo, "reopen", "T-1").startswith("error: ")
+        assert L.load(repo)["T-1"].status == "running"
+        # the hint of `set --status` names a command that works for it now
+        out = refused(repo, "set", "T-1", "--status", "open", "--note", "x")
+        assert "use start, staged, land, close, drop, shelve or reopen" in out, out
+        assert lrun(repo, "reopen", "T-1", "--note", "x")[0] == 0
 
 
 # T-105 R7 (DB-69, guard): an imported shelved stage is never planned again, so its

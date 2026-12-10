@@ -343,6 +343,14 @@ def _version(v: str) -> tuple[int, ...]:
     return tuple(map(int, v.split("."))) if re.fullmatch(r"\d+(\.\d+)*", v) else ()
 
 
+def _hint_for(kit: object) -> str:
+    """The upgrade hint when `kit` (a line's `kit` stamp) is newer than this rk,
+    else the plain hand-fix hint (DB-124 m3)."""
+    mine: tuple[int, ...] = _version(kit_version())
+    newer: bool = isinstance(kit, str) and bool(mine) and _version(kit) > mine
+    return NEWER if newer else HINT
+
+
 def _newer_kit(events: list[tuple[int, dict[str, object]]], err: LedgerError) -> None:
     """Raise the clear error when the line `err` names was written by a kit newer
     than this one (its fields may be unknown here); else return."""
@@ -402,7 +410,7 @@ def _fold(
                     n, f"bad queue {queue!r}: want a number like 2 or 3/2"
                 ) from None
         if kind == "claim":
-            claimed: Entry | None = _claim(state, eid, f, n)
+            claimed: Entry | None = _claim(state, eid, f, n, ev.get("kit"))
             if claimed is None:  # ignored: the entry's age and lines stay (DB-113)
                 continue
             entry = claimed
@@ -439,7 +447,7 @@ def _fold(
 
 
 def _claim(
-    state: dict[str, Entry], eid: str, f: dict[str, object], n: int
+    state: dict[str, Entry], eid: str, f: dict[str, object], n: int, kit: object = None
 ) -> Entry | None:
     """A claim line (D-153, D-165): session f["session"] takes open stage `eid`;
     its claim on any other stage ends (one stage per session). A claim on a
@@ -450,7 +458,9 @@ def _claim(
     holder until the next claim or status change."""
     sess: object = f.get("session")
     if set(f) != {"session"} or not isinstance(sess, str):
-        raise _bad(n, 'a claim needs f {"session": <session id>} only', NEWER)
+        raise _bad(
+            n, 'a claim needs f {"session": <session id>} only', _hint_for(kit)
+        )
     e: Entry | None = state.get(eid)
     if e is None or e.type != "stage":
         raise _bad(n, f"claim on {eid}: not a stage")
@@ -569,7 +579,7 @@ def _claim_event(
         line += f" (taken over from {old[:8]})"
     held: Entry | None = _claimed(state, sess)
     if held is not None and held.id != stage:
-        line += f"; {held.id} is unclaimed now"
+        line += f"; {held.id} is no longer claimed by this session"
     said.append(line)
     return [make_event(who, "claim", stage, {"session": sess})]
 
@@ -2161,7 +2171,7 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
             "shelve": OPEN_STATUSES,
             "reopen": (
                 ("done",) if e.type == "stage"
-                else ("done", "dropped", "shelved", "staged")
+                else ("done", "dropped", "shelved", "staged", "running")  # DB-127
             ),
         }[cmd]
         if e.status not in allowed:
