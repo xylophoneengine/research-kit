@@ -1,12 +1,12 @@
-# S-02 (target): the same decision is shown to session B at plain session start.
-# Today the start block holds the kit line, claim lines, `spec:` lines and the open
-# list only. The design (3.7 a) adds a `[rk brief]` block with decisions in force.
-# Flips to XPASS when the hooks lane lands it; then change the tag to "current".
+# S-02: the same decision is shown to session B at plain session start.
+# Kit 0.2.10 printed the kit line, claim lines, `spec:` lines and the open list only;
+# the v0.3 hooks add a `[rk focus]` and a `[rk brief]` block with decisions in force
+# (design 3.7 a). Was tagged "target" until the hooks landed; now "current".
 SCENARIO = {
     "id": "S-02",
     "title": "decision in session A is shown to session B at session start",
-    "tags": ["target"],
-    "source": "design-v03-prototype.md 3.7 (a); C12, C13",
+    "tags": ["current"],
+    "source": "design-v03-prototype.md 3.7 (a); R-1",
     "needs": [],
     "budget_s": 20.0,
     "setup": {"preset": "stage-open"},
