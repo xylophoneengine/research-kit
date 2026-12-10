@@ -38,6 +38,7 @@ License: MIT (see `LICENSE`).
 - [/team flow](#team-flow)
 - [Best practices for teams](#best-practices-for-teams)
 - [Surviving compaction](#surviving-compaction)
+- [The v0.3 prototype](#the-v03-prototype)
 - [Deleting is off](#deleting-is-off)
 - [Optional external tools](#optional-external-tools)
 - [Development](#development)
@@ -393,6 +394,7 @@ rk stage-rename S-n <kind>-<topic> [--note N]   rename the kind-topic part of a 
 rk stage-close S-n --sign-off D-m   close a stage, last; runs the doctor --stage checks first
 rk render                   rebuild pm/STATUS.md
 rk brief-check              the brief gate the hook calls
+rk find | inforce | pin | brief | focus | story | trace | index   v0.3 prototype: see "The v0.3 prototype" below
 ```
 
 Design step (AGENTS.md 3.3): the user's yes to a stage's spec is a user decision labelled `<stage code>/SPEC` (e.g. `03/SPEC`); while an open stage has none, the session start block prints `spec: S-<n> <stage> has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)`. No command is refused.
@@ -705,6 +707,99 @@ sequenceDiagram
 - Cost tip: the lead's context is the main cost driver; compacting
   deliberately at a stage boundary is cheaper than letting it auto-compact
   mid-task.
+
+## The v0.3 prototype
+
+**What it is for.** Decisions reach the agent without anyone searching for them:
+the hooks put the ones that matter in front of it at the right moment. A session
+knows where it stands: the stage, the running tasks and who owns them, also after
+a compaction. A human can see how the project evolved: releases, stages, what was
+decided and replaced. **Status: a prototype on a branch, not a release.** Texts
+below that the design has not frozen say "may still change"; the rest is fixed.
+
+**Compatibility.** The ledger file format is unchanged: no new event kind. Two
+optional fields are written by ordinary `add` and `set` events: `pin` (a boolean:
+"matters beyond its moment", a standing rule) and `milestone` (a string: a release
+name). The released 0.2.10 reads such a ledger and shows both as extra fields
+(`rk show` prints `pin: True`); to it they are inert. Lookup reads a derived index
+outside the repo; `pm/ledger.jsonl` stays the only source of truth.
+
+### New commands
+
+All take `--repo DIR` like the others. Ids and titles are invented.
+
+```
+rk find TEXT... [--type T] [--in-force] [--stage S] [--limit N] [--json] [--explain]
+  ranked lookup by words, not exact text:   rk find when to sync the rules
+    D-12 in-force 0.71 Rule files are synced at stage close [pin,S-3]
+    T-40 done 0.38 Sync the rule files after the template change [S-3]
+  no hit: one line `no match for: ...` naming the other ways (inforce, search)
+rk inforce [TEXT...] [--file PATH] [--stage S] [--pinned] [--limit N]
+  decisions in force (type decision, status done), pinned first; --file lists those
+  that name the file or are linked to a task that changed it. A decision that says
+  it replaces another one still in force is reported last:
+    suspect: D-12 still in force, D-31 says it replaces it
+rk pin ID... [--note WHY] | rk unpin ID... [--note WHY]
+  set or clear `pin`; also `--pin` / `--no-pin` on rk add, rk supersede (the new
+  decision inherits the pin) and rk set
+rk set ID --milestone 0.4.0   (also on rk add): mark the entry that is a release
+rk brief [--sid SID] [--budget N]      what the session-start hook adds: pinned
+  decisions, then those of the claimed stage, then the newest in force
+rk focus [--sid SID]                    where this session stands (stage, running
+  tasks with owner and age, staged work, items waiting for the user, last events)
+rk story [S-n] [--since YYYY-MM-DD] [--all] [--format text|json|html]
+  releases first (`releases: 0.4.0 2026-11-02 (D-80) | ...`), then one block per
+  stage, newest in full. `--format html` is one self-contained page; `rk ui` serves
+  it at /story. Lines under the first of each block may still change.
+rk trace ID|PATH [--up | --down] [--depth N]   what led to an entry or a file and
+  what followed it (may still change)
+rk index status | rebuild | drop | path   the derived index (below)
+```
+
+`rk search` and `rk recent` are unchanged. `rk brief` and `rk focus` print exactly
+what the hooks inject, so you can read it without a session.
+
+### What the hooks add
+
+Everything below is text added to the context, marked at line start and worded as
+a record with its owner, never as an order. Each hook output stays under 9,500
+characters; a text that does not fit is cut at a line end and says how many were
+left out. Nothing is shown twice in one session; after `/clear` or a compaction it
+may be shown again.
+
+| Moment | What is added | Limit |
+|---|---|---|
+| Session start (startup, resume, clear) | the existing block, then `[rk focus]` and `[rk brief]` (pinned, claimed stage, newest in force) | focus 1,400, brief 3,000 characters |
+| After a compaction | the same; the focus line warns that whether teammates and commands still run is unknown; plus `[rk anchor]`: decisions this session logged before the compact | up to 10 anchors |
+| A prompt (slash commands too) | `[rk recall]`: up to three records that match the words | 600 characters |
+| A question to the user (`AskUserQuestion`) | `[rk recall]`: earlier decisions on the same question, with the user's answer | once per question |
+| First edit of a file | `[rk recall]`: decisions in force that name the file, after the edit | 3 lines, 500 characters, once per file |
+
+Prompts under 12 characters, prompts of teammates and sessions without an id are
+not looked up. A matching decision is a pointer, not a ruling: read it with
+`rk show <ID>` before relying on it.
+
+### Switches
+
+- `RK_RECALL=off` or `"recall": "off"` in `pm/config.json`: no prompt, question or
+  file pointers (the session block stays).
+- `RK_RECALL_ASK=deny`: the first question to the user that an earlier decision
+  answers is refused once, the decisions as the reason; the same question then
+  passes. Default: the decisions arrive with the user's answer.
+- `RK_INDEX_DIR=DIR`: keep the index there instead of the default.
+- `RK_INDEX_FTS=0`: skip SQLite full-text search (used automatically when the
+  Python build has none); results are the same, ranking by a scan.
+
+### The index, and removing every trace
+
+The index is `~/.cache/research-kit/index/<key>/` (`rk index path` prints the
+directory; `<key>` is derived from the ledger's absolute path). It is rebuilt from
+the ledger whenever the ledger changed, so deleting it loses nothing, except the
+note of what a session was already shown. If it cannot be written, lookup runs
+from memory. To remove everything: `rk index drop` (or delete the directory),
+stop using the branch, and, if you set pins or milestones in a real project, leave
+them (inert in 0.2.10) or clear the pins with `rk unpin`. Nothing else is written: no file under `pm/` beyond the ledger lines your own `rk`
+calls add, no git configuration, no hook outside the plugin.
 
 ## Deleting is off
 
