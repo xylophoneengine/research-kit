@@ -1706,9 +1706,10 @@ def handoff(mode: str) -> int:
             "compact" if mode == "post" else "clear" if src == "clear" else "start"
         )
         text = _recall(
-            "session_block", CEILING - len(today), Path(_pm_root(root)), sid, how
+            "session_block", CEILING - len(_cut_recent(today.split("\n"))),
+            Path(_pm_root(root)), sid, how,
         )
-        today, text = _once(today, text)  # what the session block says, said once
+        today, text = _once(today, text, root)  # what the session block says, once
     sys.stdout.write(today)
     if text:
         print(text)
@@ -1721,10 +1722,75 @@ EVENT_ROW_RE: re.Pattern[str] = re.compile(  # rk recent
 )
 
 
-def _once(today: str, text: str) -> tuple[str, str]:
+RECENT_N: int = 15  # rows of rk recent after a compact
+# rk recent is asked for RECENT_SPARE more: the rows _once drops (at most the running
+# part's lines, recall.LIST_MAX = 8) are filled from older events (DB-157)
+RECENT_SPARE: int = 15
+RECENT_ROW_RE: re.Pattern[str] = re.compile(  # any rk recent row
+    r"\d{4}-\d\d-\d\dT\d\d:\d\d \S+ \S+ [A-Z]+-\d+ "
+)
+LIST_HEAD_RE: re.Pattern[str] = re.compile(  # rk list's first line
+    r"open (\d+) \(running (\d+)(, staged \d+)?\)(?:: (.*))?"
+)
+
+
+def _cut_recent(lines: list[str]) -> str:
+    """`lines` joined, with the rk recent rows after the first RECENT_N left out."""
+    out: list[str] = []
+    n: int = 0
+    for ln in lines:
+        if RECENT_ROW_RE.match(ln):
+            n += 1
+            if n > RECENT_N:
+                continue
+        out.append(ln)
+    return "\n".join(out)
+
+
+def _prefix_types(root: str) -> dict[str, str]:
+    """{id prefix: type} of the repo (rk's own table, pm/kinds included); {} when it
+    cannot be read."""
+    try:
+        led: ModuleType = _recall_module()._ledger()
+        types: dict[str, str] = led.known_types(Path(_pm_root(root)))
+    except Exception:
+        return {}
+    return {p: t for t, p in types.items()}
+
+
+def _recount(head: str, gone: list[str], root: str) -> str:
+    """rk list's header `head` without the running entries `gone` (DB-157): open and
+    running less len(gone), each type's count less its entries (a type at 0 leaves)."""
+    m: re.Match[str] | None = LIST_HEAD_RE.fullmatch(head)
+    if m is None or not gone:
+        return head
+    kinds: dict[str, str] = _prefix_types(root)
+    less: dict[str, int] = {}
+    for i in gone:
+        t: str = kinds.get(i.split("-")[0], "")
+        less[t] = less.get(t, 0) + 1
+    parts: list[str] = []
+    for p in m.group(4).split(", ") if m.group(4) else []:
+        t, _, c = p.rpartition(" ")
+        if t and c.isdigit():
+            c = str(int(c) - less.get(t, 0))
+            if c == "0":
+                continue
+            p = f"{t} {c}"
+        parts.append(p)
+    out: str = (
+        f"open {int(m.group(1)) - len(gone)} "
+        f"(running {int(m.group(2)) - len(gone)}{m.group(3) or ''})"
+    )
+    return out + (": " + ", ".join(parts) if parts else "")
+
+
+def _once(today: str, text: str, root: str = "") -> tuple[str, str]:
     """(today, text) with nothing said twice (DB-129, DB-130): a task that the session
     block's `running` part lists leaves today's open list and newest entries, and the
-    session block's own `stage:` line goes when today's block names the stage."""
+    session block's own `stage:` line goes when today's block names the stage. The
+    open list's header then counts what is left, and the newest entries keep RECENT_N
+    rows from older ones (DB-157)."""
     lines: list[str] = text.split("\n")
     listed: set[str] = set()
     inside: bool = False
@@ -1744,12 +1810,18 @@ def _once(today: str, text: str) -> tuple[str, str]:
         return any(x is not None and x.group(1) in listed for x in found)
 
     old: list[str] = [ln for ln in today.split("\n") if not dup(ln)]
+    gone: list[str] = [
+        m.group(1) for ln in today.split("\n") if dup(ln)
+        for m in [RUN_ROW_RE.match(ln)] if m is not None
+    ]
+    old = [ln if LIST_HEAD_RE.fullmatch(ln) is None else _recount(ln, gone, root)
+           for ln in old]
     if any(ln.startswith("stage: ") for ln in old):
         for i, ln in enumerate(lines[:3]):
             if ln.startswith("stage: "):
                 del lines[i]
                 break
-    return "\n".join(old), "\n".join(lines)
+    return _cut_recent(old), "\n".join(lines)
 
 
 def _handoff_text(mode: str, root: str, ledger: bool, sid: str) -> None:
@@ -1814,7 +1886,8 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str) -> None:
         print('Compare the summary\'s "Decisions and done work" section with these '
               "newest entries; log what is missing (rk add decision ... --desc T "
               "/ rk close ...) and show the user each receipt:")
-        print(_rk_run(["recent", "-n", "15"], root)[1], end="")
+        n: int = RECENT_N + RECENT_SPARE  # _once keeps RECENT_N (DB-157)
+        print(_rk_run(["recent", "-n", str(n)], root)[1], end="")
 
 
 # ---- prompt -------------------------------------------------------------------

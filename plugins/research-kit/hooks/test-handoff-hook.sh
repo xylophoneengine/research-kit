@@ -397,6 +397,32 @@ printf '# h\n' > "$Q/pm/handoffs/compact/handoff-2026-01-06-iiiiiiii.md"
 ini='{"session_id": "iiiiiiii-hook-test"}'
 out="$(printf '%s' "$ini" | CLAUDE_PLUGIN_ROOT="$P2" CLAUDE_PROJECT_DIR="$Q" bash "$H" post)"
 has tok-rk-fails "Handoff file: $Q/pm/handoffs/compact/handoff-2026-01-06-iiiiiiii.md" "$out"
+# DB-157: rows the session block's running part names leave the open list and the recent
+# events; (a) the list's header counts what is left, (b) the recent list still shows 15 rows,
+# taken from older events
+DQ="$(mktemp -d)"; mkdir -p "$DQ/pm" && : > "$DQ/pm/ledger.jsonl"
+python3 -I "$RK" add debt "old wart" --desc d --repo "$DQ" >/dev/null
+for i in $(seq 1 18); do python3 -I "$RK" add task "job $i" --note n --desc d --repo "$DQ" >/dev/null; done
+for i in 1 2; do CLAUDE_CODE_SESSION_ID=kkkkkkkk-hook-test python3 -I "$RK" start T-$i --repo "$DQ" >/dev/null 2>&1; done
+ink='{"session_id": "kkkkkkkk-hook-test"}'
+out="$(CLAUDE_PROJECT_DIR="$DQ" bash "$H" start)"  # no session id: nothing removed, rk's own header
+has db157-nosid "open 19 (running 2): task 18, debt 1" "$out"
+for m in start post; do
+  out="$(printf '%s' "$ink" | CLAUDE_PROJECT_DIR="$DQ" bash "$H" $m)"
+  has "db157-$m-focus" "- T-1 " "$out"  # the running part names T-1 and T-2 (the premise)
+  has "db157-$m" "open 17 (running 0): task 16, debt 1" "$out"
+  lacks "db157-$m" "open 19 (running 2)" "$out"
+  [ "$(printf '%s\n' "$out" | grep -c '^T-[0-9]* ')" = 16 ] ||
+    { echo "FAIL db157-$m: open list rows are not 16 (18 tasks, 2 named above)"; fail=1; }
+done
+rows="$(printf '%s\n' "$out" | grep -c '^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9] ')"
+[ "$rows" = 15 ] || { echo "FAIL db157-post: $rows recent rows, want 15"; fail=1; }
+lacks db157-post " T-1 running: " "$out"; has db157-post " add T-4 open: job 4" "$out"
+lacks db157-post " add T-3 open: job 3" "$out"  # the 16th: beyond the window
+out="$(CLAUDE_PROJECT_DIR="$DQ" bash "$H" post)"  # no session id: rk recent -n 15 as is
+rows="$(printf '%s\n' "$out" | grep -c '^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9] ')"
+[ "$rows" = 15 ] || { echo "FAIL db157-post-nosid: $rows recent rows, want 15"; fail=1; }
+has db157-post-nosid " T-1 running: " "$out"; lacks db157-post-nosid " add T-4 open" "$out"
 bash "$H" bogus >/dev/null 2>&1 && { echo "FAIL unknown mode exits 0"; fail=1; }
 
 [ "$fail" = 0 ] && echo "handoff hook tests ok"
