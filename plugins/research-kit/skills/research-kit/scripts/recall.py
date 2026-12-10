@@ -68,6 +68,7 @@ GATE_TERMS: int = 2  # matched terms a pointer needs without a mention
 # `ledger` 1.39, `squash` 3.75, `main` 2.18, `description` 4.25.
 RARE_IDF: float = 2.0  # a title term this rare carries a pin when nothing passes
 PIN_MASS: float = 4.0  # idf sum of a pinned decision's own matched terms to pass
+PIN_MASS_FROM: int = 50  # entries in the ledger from which PIN_MASS is asked
 REPOINT_S: int = 30 * 60  # a pinned decision is pointed at again after this (D-243)
 MENTION: str = "="  # rkindex: prefix in Hit.terms of an exact mention
 
@@ -111,6 +112,7 @@ NO_MATCH: str = (
 BRIEF_COLD: str = "no pinned decisions yet: rk pin --suggest"
 SUSPECT: str = "suspect: {old} still in force, {new} says it replaces it"
 NEWER_NOTE: str = " (says it replaces {olds}; not formally superseded)"
+OLDER_HINT: str = " ({new} says it replaces this)"  # on a pinned decision only
 SAME_SUBJECT: str = (
     "same subject?: {ids} (newest {new}): if one replaced the other, rk supersede"
 )
@@ -332,18 +334,28 @@ def _older(newest: dict[str, str]) -> dict[str, list[str]]:
     return out
 
 
-def _newer_note(older: dict[str, list[str]], eid: str) -> str:
-    return NEWER_NOTE.format(olds=", ".join(older[eid])) if eid in older else ""
+def _remark(
+    newest: dict[str, str], older: dict[str, list[str]], eid: str, pinned: bool
+) -> str:
+    """What a pointer or brief line adds about a replacement in words: the
+    newest decision names what it says it replaces; a pinned decision that a
+    newer one says it replaces (printed all the same) names that one."""
+    out: str = NEWER_NOTE.format(olds=", ".join(older[eid])) if eid in older else ""
+    if pinned and eid in newest:
+        out += OLDER_HINT.format(new=newest[eid])
+    return out
 
 
 def _current(
     con: sqlite3.Connection, lines: list[Line], newest: dict[str, str]
 ) -> list[Line]:
     """`lines` with every replaced decision swapped for the newest member (at
-    its place, with its match), each entry once."""
+    its place, with its match), each entry once. A pinned decision is never
+    swapped: the user pinned that rule, so it is printed itself (with a hint,
+    `_remark`), whatever a newer decision says."""
     out: list[Line] = []
     for x in lines:
-        if x.id in newest:
+        if x.id in newest and not x.pin:
             row: sqlite3.Row | None = con.execute(
                 "SELECT * FROM entries WHERE id = ?", (newest[x.id],)
             ).fetchone()
@@ -469,17 +481,19 @@ def brief(
         return "", []
 
     def current(seq: list[sqlite3.Row]) -> list[sqlite3.Row]:
-        """`seq` with a replaced decision swapped for the newest, each once."""
+        """`seq` with a replaced decision swapped for the newest, each once; a
+        pinned one is never swapped, so nothing unpinned enters `pinned:`."""
         got: dict[str, sqlite3.Row] = {}
         for r in seq:
-            r = by_id.get(newest.get(r["id"], ""), r)
+            if not r["pin"]:
+                r = by_id.get(newest.get(r["id"], ""), r)
             got.setdefault(r["id"], r)
         return list(got.values())
 
     def line(r: sqlite3.Row, pinned: bool = False, dated: bool = False) -> str:
         date: str = f" {r['created'][:10]}" if dated else ""
         title: str = clip(r["title"], ALL if pinned else DECISION_CLIP)
-        note: str = _newer_note(older, r["id"])
+        note: str = _remark(newest, older, r["id"], bool(r["pin"]))
         return f"- {r['id']} {r['owner']}{date}: {title}{note}"
 
     pins: list[sqlite3.Row] = sorted(
@@ -629,16 +643,17 @@ def focus(
 
 def _anchor(con: sqlite3.Connection, sid: str, budget: int) -> tuple[str, list[str]]:
     """The decisions this session added that are still in force and that no
-    newer one replaces in words, newest first: what a compaction summary must
-    not contradict. ('', []) when there is none or no room."""
+    newer one replaces in words (a pinned one stays whatever is said), newest
+    first: what a compaction summary must not contradict. ('', []) when there
+    is none or no room."""
     newest: dict[str, str] = _newest(con)
     older: dict[str, list[str]] = _older(newest)
     rows: list[sqlite3.Row] = [
         r for r in con.execute(
-            "SELECT e.id, e.owner, e.title FROM events v JOIN entries e ON e.id = "
-            "v.id WHERE v.sid = ? AND v.ev = 'add' AND e.inforce = 1 "
+            "SELECT e.id, e.owner, e.title, e.pin FROM events v JOIN entries e ON "
+            "e.id = v.id WHERE v.sid = ? AND v.ev = 'add' AND e.inforce = 1 "
             "ORDER BY v.line DESC", (sid,),
-        ) if r["id"] not in newest
+        ) if r["pin"] or r["id"] not in newest
     ][:ANCHOR_MAX]
     lines: list[str] = [ANCHOR_HEAD]
     ids: list[str] = []
@@ -646,7 +661,7 @@ def _anchor(con: sqlite3.Connection, sid: str, budget: int) -> tuple[str, list[s
     for r in rows:
         line: str = (
             f"- {r['id']} {r['owner']}: {clip(r['title'], DECISION_CLIP)}"
-            f"{_newer_note(older, r['id'])}"
+            f"{_remark(newest, older, r['id'], bool(r['pin']))}"
         )
         if used + 1 + len(line) > budget:
             break
@@ -722,9 +737,11 @@ class _Gate:
     path of it); or relevant enough (`min_rel`) and carried by two or more
     matched terms, or by one title term that is a word of the slash command's
     name. A pinned decision is held to its own words: only terms in its title
-    or desc count (never its note), and together they must be rare enough
-    (PIN_MASS): it is printed first and with authority, so a few common words
-    must not carry it.
+    or desc count (never its note), and on a ledger of PIN_MASS_FROM entries
+    or more they must together be rare enough (PIN_MASS): it is printed first
+    and with authority, so a few common words must not carry it. On a smaller
+    ledger no word is rare (idf grows with the ledger), and the sum would make
+    a pin harder to reach than an unpinned decision: there it is not asked.
 
     `rare_pin`: used only when nothing passes: a pinned decision in force
     whose title holds one matched term that is rare in this ledger (RARE_IDF).
@@ -738,15 +755,15 @@ class _Gate:
         self.con: sqlite3.Connection = con
         self.min_rel: float = min_rel
         self.command: frozenset[str] = command
+        self.n: int = con.execute("SELECT count(*) FROM entries").fetchone()[0]
         self._idf: dict[str, float] = {}
 
     def idf(self, term: str) -> float:
         """ln(1 + N / df), as the index weighs a term: df = the entries it
         matches anywhere; 0.0 for a term no entry holds."""
         if term not in self._idf:
-            n: int = self.con.execute("SELECT count(*) FROM entries").fetchone()[0]
             df: int = len(_index().search(self.con, term, limit=ALL))
-            self._idf[term] = math.log(1.0 + n / df) if df else 0.0
+            self._idf[term] = math.log(1.0 + self.n / df) if df else 0.0
         return self._idf[term]
 
     def own(self, h: Line) -> list[str]:
@@ -777,7 +794,9 @@ class _Gate:
         if any(w in h.head and w in self.command for w in words):
             return True
         return len(words) >= GATE_TERMS and (
-            not h.pin or sum(self.idf(w) for w in words) >= PIN_MASS
+            not h.pin
+            or self.n < PIN_MASS_FROM  # a small ledger: as an unpinned one
+            or sum(self.idf(w) for w in words) >= PIN_MASS
         )
 
     def rare_pin(self, h: Line) -> bool:
@@ -876,7 +895,7 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
             mark: str = " [pin]" if h.pin else ""
             line: str = (
                 f"- {h.id}{mark} {h.owner}{date}: {clip(h.title, ALL)}"
-                f"{_newer_note(older, h.id)}"
+                f"{_remark(newest, older, h.id, h.pin)}"
             )
             if used + 1 + len(line) > budget:
                 continue  # never a cut title: it comes with a later prompt
@@ -938,7 +957,7 @@ def _file_pointers(repo: Path, sid: str, path: str, budget: int) -> str:
             mark: str = " [pin]" if h.pin else ""
             line: str = (
                 f"- {h.id}{mark} {h.owner}: {clip(h.title, ALL)}"
-                f"{_newer_note(older, h.id)}"
+                f"{_remark(newest, older, h.id, h.pin)}"
             )
             if used + 1 + len(line) > budget:
                 continue  # never a cut title

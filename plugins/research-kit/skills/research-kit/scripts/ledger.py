@@ -1736,6 +1736,21 @@ def _add_step(
 SAYS_REPLACES_RE: re.Pattern[str] = re.compile(
     r"\b(?:supersed|replac|overrid)\w* (D-[1-9][0-9]*)\b", re.I
 )
+SAYS_VERB_RE: re.Pattern[str] = re.compile(r"\b(?:supersed|replac|overrid)\w*", re.I)
+DENIALS: frozenset[str] = frozenset({"not", "never", "no", "without", "cannot"})
+
+
+def says_denied(text: str, start: int, end: int) -> bool:
+    """The replaces-wording found at text[start:end] is denied: "does not
+    replace D-1", "never supersedes D-4", "no longer replaces D-2", "without
+    replacing D-1", "doesn't override D-5". One of not, n't, never, no, without
+    stands within the three words before the verb (before the wording, when it
+    holds no such verb), in the same sentence. Also used by the lookup index:
+    one rule for the add-time note and for what is shown as replaced."""
+    verb: re.Match[str] | None = SAYS_VERB_RE.search(text, start, end)
+    head: str = re.split(r"[.;\n]", text[: verb.start() if verb else start])[-1]
+    words: list[str] = re.findall(r"[a-z']+", head.lower())[-3:]
+    return any(w in DENIALS or w.endswith("n't") for w in words)
 
 
 def _note_replaces(state: dict[str, Entry], e: Entry) -> None:
@@ -1749,6 +1764,7 @@ def _note_replaces(state: dict[str, Entry], e: Entry) -> None:
             m.group(1)
             for text in (e.title, e.note, e.desc)
             for m in SAYS_REPLACES_RE.finditer(text)
+            if not says_denied(text, m.start(), m.end())
         },
         key=_num,
     )

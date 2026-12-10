@@ -5962,6 +5962,32 @@ def test_decision_that_says_it_replaces_one_in_force() -> None:
             assert code == 0 and err == "", (argv, err)
 
 
+# crit1 N1 (fix round 2): a decision that says it does NOT replace another one
+# gets no note; a denial in an earlier sentence does not hide a real claim
+def test_decision_that_denies_replacing_gets_no_note() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "decision", "old rule", "--owner", "user")  # D-1
+        for desc in (
+            "Keep it short; this does not replace D-1, which still holds.",
+            "It never supersedes D-1.",
+            "No longer overrides D-1.",
+            "This doesn't replace D-1.",
+            "A new rule without replacing D-1.",
+        ):
+            code, out, err = raw_err(
+                repo, "add", "decision", "another rule", "--owner", "user",
+                "--desc", desc,
+            )
+            assert code == 0 and err == "", (desc, err)
+        for desc in ("This now replaces D-1.", "Not final. Replaces D-1."):
+            code, out, err = raw_err(
+                repo, "add", "decision", "a newer rule", "--owner", "user",
+                "--desc", desc,
+            )
+            assert code == 0 and " says it replaces D-1, " in err, (desc, err)
+
+
 # T-222, design v2 3.1 (flag `pin`, lead calls 1): --pin / --no-pin, --milestone
 def test_pin_and_milestone_flags() -> None:
     with tempfile.TemporaryDirectory() as d:

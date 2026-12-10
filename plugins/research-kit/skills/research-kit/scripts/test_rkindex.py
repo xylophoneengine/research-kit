@@ -218,8 +218,8 @@ def test_index_dir_rule() -> None:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert Path(db_file(con)).resolve() == (base / key / "index.sqlite")
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 2
-            assert rkindex.SCHEMA == 2
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 3
+            assert rkindex.SCHEMA == 3  # 3: denied wordings are no link (crit1 N1)
             if os.name == "posix":
                 assert (base / key).stat().st_mode & 0o777 == 0o700
         finally:
@@ -855,6 +855,35 @@ def test_suspects_wording() -> None:
             con.close()
 
 
+def test_suspects_not_for_a_denied_claim() -> None:
+    """crit1 N1: "does not replace D-1" is the opposite of a claim. A not, n't,
+    never, no or without within the three words before the verb (in the same
+    sentence) is no says-replaces link."""
+    with repo_dir() as repo:
+        fixture(repo)
+        put(repo, [
+            add(20, "D-6", "decision", "changelog format: one line per release",
+                "done", desc="Keep it short; this does not replace D-1, which holds."),
+            add(21, "D-7", "decision", "tabs never supersede D-4", "done"),
+            add(22, "D-8", "decision", "layout note", "done",
+                note="checked: no longer replaces D-2"),
+            add(23, "D-9", "decision", "colours", "done",
+                desc="It doesn't override D-5 and won't ever replace D-4."),
+            add(24, "D-10", "decision", "spacing", "done",
+                desc="A new rule without replacing D-1."),
+            # still claims: no denial, or the denial is in another sentence
+            add(25, "D-11", "decision", "this now replaces D-1", "done"),
+            add(26, "D-12", "decision", "margins", "done",
+                desc="Not final. Replaces D-2."),
+        ])
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            assert rkindex.suspects(con) == [("D-1", "D-11"), ("D-2", "D-12")], (
+                rkindex.suspects(con))
+        finally:
+            con.close()
+
+
 def test_chains() -> None:
     """blind1 F2 (b): decisions in force whose titles start with the same
     words are one subject; every older one is a suspect of the newest.
@@ -1038,7 +1067,7 @@ def test_shown_survives_rebuild() -> None:
             con.close()
         con = rkindex.open_index(repo)
         try:
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 2
+            assert con.execute("PRAGMA user_version").fetchone()[0] == rkindex.SCHEMA
             assert dump(con) == fresh_dump(repo)
             assert rkindex.shown(con, S1, keys) == {"e:D-2", "f:src/a.py"}
             rkindex.forget_shown(con, S1)

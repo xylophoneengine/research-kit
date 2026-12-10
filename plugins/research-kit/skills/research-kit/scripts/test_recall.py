@@ -1261,6 +1261,91 @@ def test_same_subject_is_a_hint_and_hides_nothing() -> None:  # fix round 1: F2
         assert "same_subject_as" not in hits[1] and "replaced_by" not in hits[0]
 
 
+PUSH_RULE: str = "agents never push to the main branch"
+PUSH_ASK: str = "can the agents push to the main branch today?"
+
+
+def test_a_denied_replacement_hides_nothing() -> None:  # fix round 2: crit1 N1
+    """A decision that says it does NOT replace a rule leaves that rule where
+    it was: in the brief, in the pointers, pinned or not, with no remark."""
+    with repo_dir() as repo:
+        decide(repo, PUSH_RULE, sid="")  # D-1
+        led(repo, "add", "decision", "changelog format: one line per release",
+            "--owner", "user", "--desc",
+            "Keep the changelog short; this does not replace D-1, which still holds.")
+        for pinned in (False, True):
+            sid: str = f"sid-{pinned}"
+            out: list[str] = recall.pointers(repo, sid, PUSH_ASK).splitlines()
+            mark: str = r" \[pin\]" if pinned else ""
+            assert re.fullmatch(rf"- D-1{mark} user {DAY}: {PUSH_RULE}", out[1]), out
+            assert not any(x.startswith("- D-2 ") for x in out), out
+            text: list[str] = ok(repo, "brief").splitlines()
+            assert sum(x.endswith(f": {PUSH_RULE}") for x in text) == 1, text
+            assert "replace" not in "".join(x for x in text if x.startswith("- ")), text
+            listed: str = ok(repo, "inforce", "--limit", "0")
+            assert "suspect" not in listed and "replaced?" not in listed, listed
+            ok(repo, "pin", "D-1")
+        tiers: dict[str, list[str]] = _tiers(ok(repo, "brief").splitlines())
+        assert tiers["pinned:"] == [f"- D-1 user: {PUSH_RULE}"], tiers
+
+
+def test_a_pinned_decision_is_never_swapped_out() -> None:  # fix round 2: crit1 N1
+    """A pinned rule that a newer decision truly says it replaces is still
+    printed itself, with a hint, in the pinned tier, the pointers, the file
+    pointer and the anchor; the newer one is never promoted into `pinned:`."""
+    hint: str = " (D-2 says it replaces this)"
+    with repo_dir() as repo:
+        (repo / "src").mkdir()
+        (repo / "src" / "a.py").write_text("x = 1\n")
+        decide(repo, PUSH_RULE, "user", S1, "--ref", "src/a.py")  # D-1
+        decide(repo, "pushes go through the release script, replaces D-1", sid=S1)
+        ok(repo, "pin", "D-1")
+        tiers: dict[str, list[str]] = _tiers(ok(repo, "brief").splitlines())
+        assert tiers["pinned:"] == [f"- D-1 user: {PUSH_RULE}{hint}"], tiers
+        assert ids_of(tiers["recent:"]) == ["D-2"], tiers
+        assert tiers["recent:"][0].endswith(
+            " (says it replaces D-1; not formally superseded)"), tiers
+        out: list[str] = recall.pointers(repo, "cccccccc", PUSH_ASK).splitlines()
+        assert out[1].startswith("- D-1 [pin] user ") and out[1].endswith(
+            f": {PUSH_RULE}{hint}"), out
+        file: list[str] = recall.file_pointers(
+            repo, "dddddddd", "src/a.py").splitlines()
+        assert file[1:] == [f"- D-1 [pin] user: {PUSH_RULE}{hint}"], file
+        block: list[str] = recall.session_block(repo, S1, "compact", 9500).splitlines()
+        a: int = block.index(recall.ANCHOR_HEAD)
+        anchor: list[str] = block[a + 1:block.index(recall.BRIEF_HEAD)]
+        assert f"- D-1 user: {PUSH_RULE}{hint}" in anchor, anchor
+        # the listing keeps its flag: nothing is hidden there
+        listed: str = ok(repo, "inforce", "--limit", "0")
+        assert "D-1 in-force " in listed and "replaced? by D-2]" in listed, listed
+        # unpinned again, the old rule gives way as before
+        ok(repo, "unpin", "D-1")
+        late: list[str] = recall.pointers(repo, "eeeeeeee", PUSH_ASK).splitlines()
+        assert late[1].startswith("- D-2 user ") and not any(
+            x.startswith("- D-1 ") for x in late), late
+
+
+def test_pin_is_not_stricter_on_a_small_ledger() -> None:  # fix round 2: crit1 N2
+    """On a ledger of one or ten entries a pinned rule whose title holds three
+    words of the prompt is pointed at, as it would be unpinned: the rarity sum
+    asked of a pinned decision is a rule for ledgers of fifty entries and more."""
+    ask: str = "should we push the main branch now from this agent session?"
+    rule: str = "never push the main branch from an agent session"
+    for fillers in (0, 9):
+        with repo_dir() as repo:
+            decide(repo, rule, sid="")  # D-1
+            for i in range(fillers):  # common words: push, main, branch in 6 of 10
+                decide(repo, f"note {i}: " + (
+                    "we push the main branch on fridays" if i < 5 else "ballast"),
+                    sid="")
+            plain: str = recall.pointers(repo, "sid-plain", ask)
+            assert "- D-1 user " in plain and f": {rule}" in plain, (fillers, plain)
+            ok(repo, "pin", "D-1")
+            pinned: list[str] = recall.pointers(repo, "sid-pinned", ask).splitlines()
+            assert pinned[1].startswith("- D-1 [pin] user ") and pinned[1].endswith(
+                f": {rule}"), (fillers, pinned)
+
+
 def test_question_once() -> None:  # requirement R-3
     with repo_dir() as repo:
         seeded(repo)

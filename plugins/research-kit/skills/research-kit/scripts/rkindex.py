@@ -33,7 +33,10 @@ from types import ModuleType
 from typing import Any, TypeVar
 
 _T = TypeVar("_T")
-SCHEMA: int = 2  # 2: entries.milestone, entries.cited, link kind says-replaces
+# 2: entries.milestone, entries.cited, link kind says-replaces
+# 3: no says-replaces link for a denied wording ("does not replace D-1"): same
+#    tables, other rows, so an index of 2 is rebuilt
+SCHEMA: int = 3
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
@@ -98,7 +101,8 @@ _NON_PATH_RE: re.Pattern[str] = re.compile(r"^(doi|arxiv):", re.I)
 # "supersedes D-3", "replacing D-3 and D-4", "instead of the rule of D-3",
 # "(was D-3)", "no longer as D-3 said", "D-3 no longer holds". Up to SAYS_GAP
 # plain words may stand between the wording and the id; "replaced by D-3"
-# (this one is the replaced one) is no claim.
+# (this one is the replaced one) is no claim, and neither is a denied wording
+# ("does not replace D-3": ledger.says_denied, checked where the regex is used).
 _ID: str = r"D-[1-9][0-9]*"
 _IDS: str = rf"{_ID}(?:\s*(?:,|/|&|\+|\band\b|\bor\b)\s*{_ID})*"
 _SEP: str = r"[^\w.;]+"  # never across a sentence end
@@ -383,9 +387,11 @@ def _rows(
             links.append((eid, old, "supersedes"))
         if d["type"] == "decision":  # whether both are in force: suspects()
             said: str = f"{d['title']}\n{d['note']}\n{d['desc']}"
+            denied: Callable[[str, int, int], bool] = _ledger().says_denied
             links += [
                 (eid, x, "says-replaces")
                 for m in _SAYS_RE.finditer(said)
+                if not denied(said, m.start(), m.end())  # "does not replace D-1"
                 for x in _ID_RE_D.findall(" ".join(g for g in m.groups() if g))
                 if x != eid
             ]
