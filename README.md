@@ -394,7 +394,7 @@ rk stage-rename S-n <kind>-<topic> [--note N]   rename the kind-topic part of a 
 rk stage-close S-n --sign-off D-m   close a stage, last; runs the doctor --stage checks first
 rk render                   rebuild pm/STATUS.md
 rk brief-check              the brief gate the hook calls
-rk find | inforce | pin | brief | focus | story | index   v0.3 prototype: see "The v0.3 prototype" below
+rk find | inforce | pin | brief | focus | story | trace | index   v0.3 prototype: see "The v0.3 prototype" below
 ```
 
 Design step (AGENTS.md 3.3): the user's yes to a stage's spec is a user decision labelled `<stage code>/SPEC` (e.g. `03/SPEC`); while an open stage has none, the session start block prints `spec: S-<n> <stage> has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)`. No command is refused.
@@ -715,8 +715,7 @@ the hooks put the ones that matter in front of it at the right moment. A session
 knows where it stands: the stage, the running tasks and who owns them, also after
 a compaction. A human can see how the project evolved: releases, stages, what was
 decided and replaced. **Status: a prototype on the branch `v0.3` (kit version
-0.2.99), not a release.** This section describes what that branch does today;
-`rk trace` and `rk pin --suggest` are still being built and are not described.
+0.2.99), not a release.** This section describes what that branch does today.
 
 **Compatibility.** The ledger file format is unchanged: no new event kind. Two
 optional fields are written by ordinary `add` and `set` events: `pin` (a boolean:
@@ -752,10 +751,19 @@ rk brief [--sid SID] [--budget N]   what the session-start hook adds: `pinned:`
 rk focus [--sid SID] [--compact]   where this session stands: stage, running tasks
   with owner and age, staged work, items waiting for the user, last events
 rk story [--stage S-n] [--since YYYY-MM-DD] [--full] [--format text|json|html]
-  a summary line, then `releases: 0.4.0 2026-11-02 (D-80) | ...` (the date is the
-  day the milestone was set), then one block per stage, newest in full, key
-  decisions marked `[pin]`. `--format html` is one self-contained page; `rk ui`
-  serves it at /story (and JSON at /api/story)
+  a summary line, then `releases: 0.4.0 2026-11-02 (D-80) | ...` (each release
+  dated by the entry that carries the milestone), then one block per stage, newest
+  in full, key decisions marked `[pin]`. `--format html` is one self-contained
+  page; `rk ui` serves it at /story (and JSON at /api/story)
+rk trace ID|PATH [--up | --down] [--depth N] [--json]   what led to an entry and
+  what came of it, or which entries touched a file (the viewer serves /api/trace):
+    rk trace D-12
+      D-12 decision done (user) in S-3 ..., created 2026-11-22
+      DOWN: what came of it
+        DECIDED AFTER
+          D-31 decision done (user) keep rule files synced ...; supersedes D-12
+    rk trace hooks/rk_hook.py     `CHANGED BY` the tasks that changed the file, each
+      with the decisions that `RULED BY` it
 rk index status | rebuild | drop | path   the derived index (below), e.g.
     index: 627 entries, 1536 events, fts5, fresh (ledger 1004 KB)
 ```
