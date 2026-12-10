@@ -2985,6 +2985,22 @@ def test_land_desc_fills_only_missing() -> None:  # D1
         assert (st["T-1"].desc, st["T-2"].desc) == ("One.", "Two.")
 
 
+# bughunt L4: an editor's UTF-8 BOM before line 1 is read past, never written
+def test_ledger_with_a_bom_reads() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        path: Path = repo / L.LEDGER_REL
+        path.write_bytes(b"\xef\xbb\xbf" + ev_line("T-1", "first").encode())
+        code, out = lrun(repo, "show", "T-1")
+        assert code == 0 and "title: first" in out, out
+        assert lrun(repo, "add", "task", "second", "--note", "n")[0] == 0
+        assert doctor(repo)[0] == 0
+        raw: bytes = path.read_bytes()
+        assert raw.startswith(b"\xef\xbb\xbf{") and raw.count(b"\xef\xbb\xbf") == 1
+        assert [e.id for e in L.load(repo).values()] == ["T-1", "T-2"]
+        assert L.load(repo)["T-2"].lines == [2]  # line numbers as before
+
+
 def test_newer_kit_line_gives_one_clear_error() -> None:  # D-139: clean break
     """A line that fails to load and was written by a newer kit names the kit
     and the fix, not the field; the same line from an older kit does not."""
@@ -5794,6 +5810,67 @@ def test_ref_from_worktree_only() -> None:
         assert jl(wt) == []
 
 
+def wt_hint(wt: Path, main: Path) -> str:
+    """The worktree part of a --ref refusal (bughunt H1, M3)."""
+    return (
+        f"a ref is checked against the main checkout {main}, which holds the "
+        f"ledger, not against the worktree {wt}: merge first, or give the path "
+        "relative to the repo root once the file is there"
+    )
+
+
+# bughunt H1, M3: a worktree with no pm/ (pm local), nested in the repo
+# (pm/worktrees/) or beside it; a ref is never stored as a path into it
+def test_ref_into_a_linked_worktree() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d).resolve()
+        main: Path = new_repo(root)
+        nest: Path = main / "pm" / "worktrees" / "wtn"
+        side: Path = root / "wtb"
+        for wt in (nest, side):
+            wt.mkdir(parents=True)
+            (wt / ".git").write_text(f"gitdir: {main}/.git/worktrees/{wt.name}\n")
+            (wt / "only.md").write_text("x")
+            (wt / "both.md").write_text("x")
+        (main / "both.md").write_text("x")
+
+        def at(cwd: Path, ref: str) -> tuple[int, str]:
+            old: Path = Path.cwd()
+            buf: io.StringIO = io.StringIO()
+            try:
+                os.chdir(cwd)
+                with contextlib.redirect_stdout(buf):
+                    code: int = L.main(["add", "debt", "x", "--desc", "d", "--ref",
+                                        ref, "--repo", str(main)])
+            finally:
+                os.chdir(old)
+            return code, buf.getvalue()
+
+        for cwd, wt in ((main, nest), (nest, nest), (main, side), (side, side)):
+            code, out = at(cwd, str(wt / "only.md"))  # absolute, only in the worktree
+            here: str = "this" if cwd == wt else "the"
+            assert code == 1 and out == (
+                f"error: --ref only.md: exists in {here} worktree {wt} but not in the "
+                f"main checkout; {wt_hint(wt, main)}\n"
+            ), (cwd, out)
+        for wt in (nest, side):  # relative, typed inside the worktree
+            code, out = at(wt, "only.md")
+            assert code == 1 and out == (
+                f"error: --ref only.md: exists in this worktree {wt} but not in the "
+                f"main checkout; {wt_hint(wt, main)}\n"
+            ), out
+            code, out = at(wt, "gone.md")
+            assert code == 1 and out == (
+                f"error: --ref gone.md: no such file or folder (relative to the repo "
+                f"root {main}); write it first, or give a URL (://) or doi:...; "
+                f"{wt_hint(wt, main)}\n"
+            ), out
+        assert jl(main) == []
+        for cwd, wt in ((main, nest), (nest, nest), (main, side), (side, side)):
+            assert at(cwd, str(wt / "both.md"))[0] == 0  # the main checkout has it
+        assert [e["f"]["refs"] for e in jl(main)] == [["both.md"]] * 4
+
+
 # ---- 0.2.1: receipts, status-word titles, stage record ----------------------
 
 
@@ -6330,6 +6407,34 @@ def test_stage_record_of_retitled_imported_stage() -> None:
         new.write_text(head + "\nWindow: stale\n")  # a generated head, old window
         assert lrun(repo, "stage-close", "S-1")[0] == 0  # F5: head as of the close
         assert "stale" not in new.read_text()
+
+
+# bughunt M1: close, reopen, rename while open, close: the old record (its head
+# names the old title) is the stage's own and is rewritten, not refused in a loop
+def test_stage_close_after_reopen_and_rename() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        assert lrun(repo, "add", "stage", "software-alpha", "--open")[0] == 0
+        sign_off_close(repo, "S-1")
+        assert lrun(repo, "reopen", "S-1", "--note", "more")[0] == 0
+        assert lrun(repo, "stage-rename", "S-1", "software-beta")[0] == 0
+        rec: Path = repo / "pm/stages/01-software-beta/LEDGER.md"
+        old: str = "# Ledger of stage S-1 01-software-alpha (generated)"
+        assert rec.read_text().startswith(old + "\n")
+        code, out = lrun(repo, "add", "decision", "ok 2", "--owner", "user",
+                         "--link", "S-1")
+        assert code == 0, out
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")
+        assert code == 0 and out == (
+            "closed S-1: sign-off D-2\nwrote pm/stages/01-software-beta/LEDGER.md\n"
+        ), out
+        assert rec.read_text().startswith(
+            "# Ledger of stage S-1 01-software-beta (generated)\n"
+        )
+        # another stage's generated head is still not this stage's record
+        rec.write_text("# Ledger of stage S-12 01-software-beta (generated)\n")
+        code, out = lrun(repo, "stage-close", "S-1")
+        assert code == 1 and "not overwritten" in out, out
 
 
 def test_stage_record_not_over_a_hand_made_file() -> None:
@@ -6925,7 +7030,10 @@ def test_land() -> None:
             "landed DB-3: on dev 3c4d (stage S-2)\n"
             "landed DB-4: on dev 3c4d (stage S-2)\n"
         ), out
-        code, out = lrun(repo, "land", "--note", "on dev 5e6f")
+        # D-240: no session, two stages open: a bare land is refused
+        out = refused(repo, "land", "--note", "on dev 5e6f")
+        assert out.startswith(BARE_LAND) and "staged: S-1: T-1;" in out, out
+        code, out = lrun(repo, "land", "--stage", "S-1", "--note", "on dev 5e6f")
         assert code == 0 and out == "landed T-1: on dev 5e6f (stage S-1)\n", out
         st: Any = L.load(repo)
         assert [st[i].status for i in ("T-1", "DB-1", "DB-2", "DB-3", "DB-4")] == [
@@ -6935,6 +7043,54 @@ def test_land() -> None:
         assert st["DB-5"].status == "open"
         out = refused(repo, "land", "--note", "")
         assert out == "error: land needs --note\n", out
+
+
+BARE_LAND: str = (
+    "error: a bare land lands the staged entries of this session's stage only: "
+)
+
+
+# D-240 (bughunt H2): a bare land never lands another session's staged work
+def test_bare_land_lands_only_the_sessions_stage() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        with env(**{L.SID_ENV: "aaaaaaaa-1"}):
+            assert lrun(repo, "add", "stage", "software-a", "--open")[0] == 0  # S-1
+            assert lrun(repo, "add", "task", "a", "--note", "n")[0] == 0  # T-1, S-1
+        with env(**{L.SID_ENV: "bbbbbbbb-2"}):
+            assert lrun(repo, "add", "stage", "software-b", "--open")[0] == 0  # S-2
+            assert lrun(repo, "add", "task", "b", "--note", "n")[0] == 0  # T-2, S-2
+            assert lrun(repo, "add", "debt", "c")[0] == 0  # DB-1, S-2
+        assert lrun(repo, "staged", "T-1", "T-2", "DB-1", "--note", "w")[0] == 0
+        assert lrun(repo, "add", "stage", "paper-c", "--open")[0] == 0  # S-3
+        assert lrun(repo, "add", "debt", "none", "--stage", "S-3")[0] == 0  # DB-2
+        assert lrun(repo, "staged", "DB-2", "--note", "w")[0] == 0
+        with env(**{L.SID_ENV: "aaaaaaaa-1"}):
+            code, out = lrun(repo, "land", "--note", "merged a")
+        assert code == 0 and out == "landed T-1: merged a (stage S-1)\n", out
+        st: dict[str, Entry] = L.load(repo)
+        assert [st[i].status for i in ("T-2", "DB-1", "DB-2")] == ["staged"] * 3
+        # no claim, three stages open: refused, the staged ids listed per stage
+        out = refused(repo, "land", "--note", "m")
+        assert out == (
+            f"{BARE_LAND}no session id ({L.SID_ENV} unset) and 3 stages are open; "
+            "staged: S-2: T-2, DB-1; S-3: DB-2; name them (rk land ID... --note T) "
+            "or pass --stage S-<n>\n"
+        ), out
+        with env(**{L.SID_ENV: "cccccccc-3"}):  # a session that claims none
+            out = refused(repo, "land", "--note", "m")
+        assert out.startswith(f"{BARE_LAND}this session claims no stage and 3"), out
+        # ids and --stage are unchanged
+        code, out = lrun(repo, "land", "--stage", "S-3", "--note", "m3")
+        assert code == 0 and out == "landed DB-2: m3 (stage S-3)\n", out
+        with env(**{L.SID_ENV: "bbbbbbbb-2"}):
+            code, out = lrun(repo, "land", "--note", "merged b")
+        assert code == 0 and out == (
+            "landed T-2: merged b (stage S-2)\nlanded DB-1: merged b (stage S-2)\n"
+        ), out
+        # nothing staged anywhere: landed 0, whatever the stages
+        code, out = lrun(repo, "land", "--note", "m")
+        assert code == 0 and out == "landed 0\n", out
 
 
 NEED_CLOSE_DESC: str = (
@@ -7363,7 +7519,10 @@ def test_staged_probe() -> None:
         out = lrun(repo, "list")[1]
         assert out.splitlines()[0] == "open 1 (running 0, staged 1): debt 1", out
         assert "DB-1  staged " in out, out
-        code, out = lrun(repo, "land", "--note", "merged to dev")
+        out = refused(repo, "land", "--note", "merged to dev")  # D-240: no stage
+        assert out.endswith("staged: no stage: DB-1; name them (rk land ID... "
+                            "--note T) or pass --stage S-<n>\n"), out
+        code, out = lrun(repo, "land", "DB-1", "--note", "merged to dev")
         assert code == 0 and out == "landed DB-1: merged to dev (no stage)\n", out
         assert L.load(repo)["DB-1"].status == "done"
 

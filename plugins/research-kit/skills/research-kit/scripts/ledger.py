@@ -857,14 +857,33 @@ def _is_path(ref: str) -> bool:
     return "://" not in ref and not NON_PATH_RE.match(ref)
 
 
-def _worktree(repo: Path) -> Path | None:
-    """The git worktree checkout the cwd is in, when its ledger was redirected
-    to `repo`, the main checkout (find_repo); else None."""
-    for d in [Path.cwd().resolve(), *Path.cwd().resolve().parents]:
-        if (d / LEDGER_REL).is_file():
-            main: Path = _main_checkout(d).resolve()
-            return d if d != repo.resolve() and main == repo.resolve() else None
+def _linked_wt(repo: Path, p: Path) -> Path | None:
+    """The linked git worktree of main checkout `repo` that path `p` lies in,
+    nested in the repo (pm/worktrees/) or beside it, with or without a pm/ of
+    its own: the nearest folder from `p` up with a `.git`, when that `.git`
+    points at `repo` (`_main_checkout`); else None (bughunt H1, M3)."""
+    top: Path = repo.resolve()
+    p = p.resolve()
+    for d in [p, *p.parents]:
+        if d == top:
+            return None
+        if os.path.lexists(d / ".git"):
+            return d if _main_checkout(d).resolve() == top else None
     return None
+
+
+def _worktree(repo: Path) -> Path | None:
+    """The linked worktree of `repo` the cwd is in (find_repo sends its ledger
+    calls to `repo`, the main checkout); else None."""
+    return _linked_wt(repo, Path.cwd())
+
+
+def _wt_hint(repo: Path, wt: Path) -> str:
+    return (
+        f"a ref is checked against the main checkout {repo}, which holds the "
+        f"ledger, not against the worktree {wt}: merge first, or give the path "
+        "relative to the repo root once the file is there"
+    )
 
 
 def _abs_rel(r: str, roots: list[Path]) -> str | None:
@@ -900,13 +919,12 @@ def _outside(ref: str) -> bool:
 def _rel_refs(
     repo: Path, refs: list[str], flag: str = "--ref", strict: bool = True
 ) -> list[str]:
-    """`refs` with absolute paths under the repo root (or under the worktree the
-    cwd is in) made repo-relative (the ledger is committed: no home paths in
-    it). `strict`: refuse an empty ref and a path outside the repo (absolute or
-    ../); else such a ref stays as given (--ref-drop must be able to name an
-    old bad ref). Windows separators become / first (_posix_ref)."""
-    wt: Path | None = _worktree(repo)
-    roots: list[Path] = [repo] if wt is None else [repo, wt]
+    """`refs` with absolute paths under the repo root made repo-relative (the
+    ledger is committed: no home paths in it); an absolute path into a linked
+    worktree of the repo (`_linked_wt`) relative to that worktree, never as a
+    path into it. `strict`: refuse an empty ref and a path outside the repo
+    (absolute or ../); else such a ref stays as given (--ref-drop must be able
+    to name an old bad ref). Windows separators become / first (_posix_ref)."""
     out: list[str] = []
     for given in refs:
         if strict and not given.strip():
@@ -914,7 +932,8 @@ def _rel_refs(
         r: str = _posix_ref(given)
         rel: str = r
         if _is_path(r) and Path(r).is_absolute():
-            rel = _abs_rel(r, roots) or r
+            wt: Path | None = _linked_wt(repo, Path(r))
+            rel = _abs_rel(r, [repo] if wt is None else [wt]) or r
         if strict and _outside(rel):
             raise LedgerError(
                 f"{flag} {given}: outside the repo {repo.resolve()}; a ref is a path "
@@ -934,23 +953,35 @@ def _there(p: Path) -> bool:
 
 def _check_refs(repo: Path, refs: list[str]) -> list[str]:
     """`refs` made repo-relative (_rel_refs); refused if a path does not exist
-    in the checkout that holds the ledger."""
-    refs = _rel_refs(repo, refs)
-    missing: list[str] = [r for r in refs if _is_path(r) and not _there(repo / r)]
-    wt: Path | None = _worktree(repo)
-    only_wt: list[str] = [r for r in missing if wt is not None and _there(wt / r)]
+    in the checkout that holds the ledger. A ref given in or into a linked
+    worktree (the cwd's, or an absolute path into one) says so (H1, M3)."""
+    out: list[str] = _rel_refs(repo, refs)
+    here: Path | None = _worktree(repo)
+    wts: list[Path | None] = [
+        _linked_wt(repo, Path(p)) if _is_path(p) and Path(p).is_absolute() else here
+        for p in map(_posix_ref, refs)
+    ]
+    missing: list[tuple[str, Path | None]] = [
+        (r, wt) for r, wt in zip(out, wts) if _is_path(r) and not _there(repo / r)
+    ]
+    only_wt: list[tuple[str, Path]] = [
+        (r, wt) for r, wt in missing if wt is not None and _there(wt / r)
+    ]
     if only_wt:
+        wt: Path = only_wt[0][1]
+        this: str = "this" if wt == here else "the"
         raise LedgerError(
-            f"--ref {', '.join(only_wt)}: exists in this worktree {wt} but not in "
-            f"the main checkout {repo}, which holds the ledger: merge first, then "
-            "add the ref"
+            f"--ref {', '.join(r for r, _ in only_wt)}: exists in {this} worktree "
+            f"{wt} but not in the main checkout; {_wt_hint(repo, wt)}"
         )
     if missing:
+        in_wt: Path | None = next((wt for _, wt in missing if wt is not None), None)
         raise LedgerError(
-            f"--ref {', '.join(missing)}: no such file or folder (relative to the "
-            f"repo root {repo}); write it first, or give a URL (://) or doi:..."
+            f"--ref {', '.join(r for r, _ in missing)}: no such file or folder "
+            f"(relative to the repo root {repo}); write it first, or give a URL "
+            "(://) or doi:..." + (f"; {_wt_hint(repo, in_wt)}" if in_wt else "")
         )
-    return refs
+    return out
 
 
 def _note_plus(old: str, text: str) -> str:
@@ -2261,6 +2292,37 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
     return 0
 
 
+def _bare_land(state: dict[str, Entry], sid: str) -> list[str]:
+    """The staged entries a `land` without ids lands (D-240): those of stage
+    `sid` (--stage), else of the stage the calling session claims, else of the
+    single open stage. Without such a stage it refuses and lists every staged
+    id per stage, unless nothing is staged (landed 0)."""
+    staged: list[Entry] = sorted(
+        (e for e in state.values() if e.status == "staged"), key=lambda x: x.lines[0]
+    )
+    scope: str = sid or _default_stage(state, "task", False)
+    if scope or not staged:
+        return [e.id for e in staged if e.stage == scope]
+    sess: str = _session()
+    who: str = (
+        "this session claims no stage" if sess
+        else f"no session id ({SID_ENV} unset)"
+    )
+    k: int = sum(1 for e in state.values() if e.type == "stage" and e.status == "open")
+    opens: str = "no stage is open" if not k else f"{k} stages are open"
+    by: dict[str, list[str]] = {}
+    for e in staged:
+        by.setdefault(e.stage, []).append(e.id)
+    parts: str = "; ".join(
+        f"{s or 'no stage'}: {', '.join(ids)}" for s, ids in by.items()
+    )
+    raise LedgerError(
+        "a bare land lands the staged entries of this session's stage only: "
+        f"{who} and {opens}; staged: {parts}; name them (rk land ID... --note T) "
+        "or pass --stage S-<n>"
+    )
+
+
 def _cmd_staged_land(a: argparse.Namespace) -> int:
     """`staged ID...`: open or running -> staged (D-49/D-50, work done, not
     landed). `land [ID...] [--stage S]`: staged -> done, all staged entries or
@@ -2279,11 +2341,7 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
         named: list[str]
         named, bad = _ids(state, a.ids)  # DB-102: every bad id is listed
         if not staging and not named and not bad:
-            named = [
-                e.id
-                for e in sorted(state.values(), key=lambda x: x.lines[0])
-                if e.status == "staged" and (not sid or e.stage == sid)
-            ]
+            named = _bare_land(state, sid)
 
         def check(i: str) -> str:
             e: Entry = state[i]
@@ -3506,7 +3564,11 @@ def _write_stage_record(repo: Path, st: Entry) -> str:
     try:
         text: str = render_stage_record(read_events(repo), st.id)
         have: str | None = _first_line(folder / STAGE_RECORD)
-        if have is not None and have != text.split("\n", 1)[0]:
+        # its own record under any title (a rename between closes, bughunt M1)
+        own: re.Pattern[str] = re.compile(
+            rf"# Ledger of stage {re.escape(st.id)} \S+ \(generated\)"
+        )
+        if have is not None and not own.fullmatch(have):
             raise LedgerError(
                 f"{st.id} is closed, but {rel} is there and is not a generated "
                 f"record: not overwritten; move it away{again}"
