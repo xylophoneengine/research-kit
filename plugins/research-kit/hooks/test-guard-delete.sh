@@ -25,6 +25,15 @@ t deny 'timeout 5 rm x'; t deny 'nice rm x'  # git worktree remove w: ask since 
 t deny "bash -c 'rm -rf x'"; t deny 'sh -c "rm -rf x"'; t deny 'eval rm x'
 t deny '/opt/py/bin/python -c "import shutil; shutil.rmtree(1)"'
 t deny "$W sr1 \"t\" f && rm g"
+# hunt finding 2: the arguments of a Python script or module are data (the AGENTS.md rk
+# form); the code of -c still is, wherever the Python stands in the words
+t none 'python3 -I /k/scripts/rk.py add debt "waste helper should replace shutil.rmtree in tests" --who exp4 --desc x'
+ta none 'python3 -I /k/scripts/rk.py search rmtree'; t none 'python3 -m pytest -k "not os.remove"'
+t none 'grep -n python3 notes.txt -e rmtree'; t none 'python3 -c "print(1)" os.unlink'
+t deny 'python3 -W ignore -c "import shutil; shutil.rmtree(1)"'; t deny "python3 -Ic 'import os; os.unlink(\"f\")'"
+t deny "python3 -c'import shutil; shutil.rmtree(1)'"; t deny 'docker exec c python3 -c "import shutil; shutil.rmtree(1)"'
+t deny 'uv run python -X dev -c "import os; os.rmdir(\"d\")"'; t deny 'ls | xargs python3 -c "import os, sys; os.remove(sys.argv[1])"'
+ta deny 'find . -name "*.tmp" -exec python3 -c "import os, sys; os.remove(sys.argv[1])" {} \;'
 # none
 t none 'git --no-pager log -S clean'; t none 'git log -S rm'; t none 'git -C d diff -G clean'; t none 'git grep clean'; t none 'git show HEAD:rm'; t none 'git blame -L 1,2 clean'
 t none 'echo confirm'; t none 'grep -rn rmdir .'; t none 'docker run --rm img'; t none 'ls -la'
@@ -223,6 +232,10 @@ for c in $'iex @\'\nRemove-Item x\n\'@' $'Invoke-Expression @"\nRemove-Item x\n"
 done
 tp none $'git commit -m @\'\nfix: drop the rm wrapper; it\'s done\n\'@'; tp none 'Get-ChildItem *.json | pwsh -File x.ps1'
 tp none 'Write-Output "it'"'"'s done" | pwsh -File x.ps1'; tp deny $'& ([scriptblock]::Create(@\'\nRemove-Item x\n\'@))'
+# DB-100 m5: [scriptblock]::Create runs its string like iex: a delete word in it denies, a
+# script block without one passes
+tp deny "& ([scriptblock]::Create('Remove-Item x'))"; tp deny '[ScriptBlock]::Create("del x").Invoke()'
+tp none "& ([scriptblock]::Create('Get-ChildItem'))"; tp none '[scriptblock]::Create("Write-Output 3").Invoke()'
 reason="$(jq -n '{tool_input:{command:"waste.sh a b c"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"Lead:"*|"") echo "FAIL subagent reason text: $reason"; fail=1;; esac
 # crit1 m1: the waste.sh read-only exception reads bash quoting; PowerShell closes "a\" there
@@ -277,6 +290,9 @@ for c in 'cat *.json | python3 -m json.tool' 'ls *.csv | python3 parse.py' "find
   t none "$c"; ta none "$c"
 done
 t deny 'echo rm f | python3'
+# DB-100 m1: a quoted command word is read with its quotes removed (no ceiling); the
+# ceiling is an expansion at the command word
+t deny '"rm" x'; t deny "'rm' -rf x"; t deny 'r"m" x'; t deny '"/bin/rm" x'
 # a judged body that does not read is judged line by line: a readable delete line denies, an
 # unreadable line asks (crit1 B2: bash runs line 1 here before its syntax error)
 t ask $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test'; t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'

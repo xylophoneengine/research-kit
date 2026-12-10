@@ -82,7 +82,8 @@ touch -t 202001010000 "$A3/pm/handoffs/compact/auto-20300101T000000Z.md" "$A3/pm
 out="$(CLAUDE_PROJECT_DIR="$A3" bash "$H" post)"; lacks post-stale "auto-" "$out"; lacks post-stale "State file written" "$out"
 has post-stale "[surviving-compaction]" "$out"
 touch "$A3/pm/handoffs/compact/auto-20300101T000000Z.md"
-out="$(CLAUDE_PROJECT_DIR="$A3" bash "$H" post)"; has post-fresh "stamp 20300101T000000Z.md" "$out"
+# hunt finding 11: the stamp is the UTC time only, not the file name's tail
+out="$(CLAUDE_PROJECT_DIR="$A3" bash "$H" post)"; has post-fresh "(stamp 20300101T000000Z; ledger lists" "$out"
 # the file is named next to the hand-kept handoff
 printf '# h\n' > "$A3/pm/handoffs/compact/handoff-2026-01-01.md"
 out="$(CLAUDE_PROJECT_DIR="$A3" bash "$H" post)"
@@ -229,11 +230,17 @@ out="$(printf '%s' "$ina" | CLAUDE_PROJECT_DIR="$C" bash "$H" pre)"
 has tok-pre "Handoff file: $K/handoff-2026-01-02-01.md" "$out"
 ls "$K" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-01\.md$' || { echo "FAIL tok-pre: no auto-<stamp>-01.md in $K"; fail=1; }
 out="$(printf '%s' "$ina" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"
-has tok-post "Handoff file: $K/handoff-2026-01-02-01.md" "$out"; has tok-post "-01.md; ledger lists" "$out"
+has tok-post "Handoff file: $K/handoff-2026-01-02-01.md" "$out"; has tok-post "-01.md. Read it next" "$out"
+lacks tok-post "-01.md; ledger lists" "$out"; has tok-post "Z; ledger lists" "$out"  # hunt finding 11
 out="$(printf '%s' "$inb" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"  # no claim: its sid8
 has tok-sid8 "Handoff file: $K/handoff-2026-01-03-eeeeeeee.md" "$out"; lacks tok-sid8 "State file" "$out"
-out="$(printf '%s' "$inn" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"  # none of its own: the old kit's
-has tok-legacy "Handoff file: $K/handoff-2026-01-01.md" "$out"; lacks tok-legacy "notes/handoff" "$out"
+# none of its own: never another session's token-less file (hunt finding 1: a weeks-old
+# handoff-2026-11-27.md of an older kit was named to every new session; DB-113 F4 for auto files)
+out="$(printf '%s' "$inn" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"
+lacks tok-legacy "handoff-2026-01-01.md" "$out"; lacks tok-legacy "notes/handoff" "$out"
+has tok-legacy "no handoff file of this session (handoff-YYYY-MM-DD-<token>.md, token: ffffffff)" "$out"
+out="$(printf '%s' '{"session_id": "jjjjjjjj-hook-test"}' | CLAUDE_PROJECT_DIR="$C" bash "$H" pre)"
+lacks tok-legacy-pre "handoff-2026-01-01.md" "$out"; has tok-legacy-pre "No handoff file exists for this session" "$out"
 out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" pre)"  # no session id: the token-less file
 has tok-none "Handoff file: $K/handoff-2026-01-01.md" "$out"
 ls "$K" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z\.md$' || { echo "FAIL tok-none: no token-less auto file"; fail=1; }
@@ -280,6 +287,18 @@ g="$(PATH="$NJ" /bin/bash "$HOOKS/prompt-hook.sh" <<<'{"prompt":"ok, Get ready f
 has prompt-no-jq "research-kit:surviving-compaction" "$g"
 g="$(PATH="$NJ" /bin/bash "$HOOKS/prompt-hook.sh" <<<'{"prompt":"compact the table"}')"
 [ -z "$g" ] || { echo "FAIL prompt hook fired on: compact the table"; fail=1; }
+# hunt finding 8: "compact" as an adjective is no announcement; common announcements fire
+for p in "Prepare a compact table of the open debts, one row each." "prepare the compact summary for sr2" \
+  "let's compact the table first" "claim stopping here is wrong"; do
+  g="$(bash "$HOOKS/prompt-hook.sh" <<<"{\"prompt\":\"$p\"}")"
+  [ -z "$g" ] || { echo "FAIL prompt hook fired on: $p"; fail=1; }
+done
+for p in "ok, time to compact now, write the handoff" "let's compact" "we are about to compact." \
+  "compact now please" "prepare for compaction" "prepare for a compact" "Prepare the compact." \
+  "I'm stopping here" "ready for compaction?" "going to compact the session"; do
+  g="$(bash "$HOOKS/prompt-hook.sh" <<<"{\"prompt\":\"$p\"}")"
+  has "prompt-fires: $p" "research-kit:surviving-compaction" "$g"
+done
 long="$(printf '%0300d' 0)"
 g="$(PATH="$NJ" /bin/bash "$HOOKS/prompt-hook.sh" <<<"{\"prompt\":\"get ready for compact $long\"}")"
 [ -z "$g" ] || { echo "FAIL prompt hook fired on a prompt of 300+ characters"; fail=1; }

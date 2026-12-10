@@ -32,8 +32,9 @@ WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name ==
 # ponytail: the PS_* rules (PowerShell, cmd) read the text of the command, so
 # obfuscation passes: Re`move-Item, & (Get-Command Remove-Item), a base64 string through
 # Invoke-Expression, Start-Process cmd -ArgumentList '/c del x', wsl rm, pwsh /ec. The
-# same class as bash `"rm" x`: the ceiling of a text heuristic, not a bug; a PowerShell
-# AST parse (or a sandbox) would lift it, if an agent ever tries it.
+# same class as an expansion at the bash command word ({rm,-rf,x}, $a x, /bin/r[m]; a
+# quoted "rm" x is read, quotes removed): the ceiling of a text heuristic, not a bug; a
+# PowerShell AST parse (or a sandbox) would lift it, if an agent ever tries it.
 # Delete guard (A1, DB-86): the command is read the way bash reads it. _Lexer makes one
 # quote-aware pass (heredoc bodies, $( ) / backtick / <( ) bodies, $'..', ${..},
 # comments; a newline is ";"), shlex splits the rest into words and operators, and only
@@ -135,9 +136,10 @@ PS_PAIRS: tuple[tuple[str, str], ...] = (
     (r"(?i)(^|[^\w.-])(powershell|pwsh)(\.exe)?\s", r"(?i)\s-(e|ec|enc\w*)(\s|$)"),
 )
 # PowerShell run by another word (powershell / pwsh with -Command or a positional
-# command, iex) around a delete word
+# command, iex, [scriptblock]::Create: DB-100 m5) around a delete word
 PS_WRAP: str = (
-    r"(?i)(^|[^\w.-])(powershell(\.exe)?|pwsh(\.exe)?|iex|invoke-expression)\b"
+    r"(?i)(^|[^\w.-])(powershell(\.exe)?|pwsh(\.exe)?|iex|invoke-expression"
+    r"|\[scriptblock\]::create)\b"
 )
 PS_WORD: str = r"(?i)(^|[^\w.-])(remove-item|ri|rm|rmdir|rd|del|erase)(\s|$|[;|&)}'\"])"
 SEP: str = ";&|(){}"
@@ -151,9 +153,17 @@ TO_WASTE: str = (
     "Deleting is off. Subagent/teammate: put one line per item at column 0 of your "
     "report: TO-WASTE: <path> -- <reason>; the lead moves it."
 )
+# "compact" before a noun is an adjective ("prepare a compact table": hunt finding 8):
+# without "for", the word must end the clause or be followed by now / soon / the session
+_CLAUSE_END: str = (
+    r"(?=\s*(?:[.,;:!?]|$)|\s+(?:now|soon|the (?:session|context|chat)\b))"
+)
 COMPACT_RE: re.Pattern[str] = re.compile(
     r"get ready for (a |the )?compact|ready for compaction"
-    r"|prepare (for )?(a |the )?compact|i.?m stopping here",
+    r"|prepare for (a |the )?compact|\bi.?m stopping here"
+    r"|prepare (a |the )?compact(ion)?" + _CLAUSE_END
+    + r"|\b(?:time to|let.?s|going to|about to|ready to) compact" + _CLAUSE_END
+    + r"|\bcompact(?:ing)? (?:now|soon)\b",
     re.I,
 )
 # handoff-<date>[-<token>].md, auto-<UTC stamp>[-<token>].md (S-6 R7: token = the code
@@ -853,6 +863,28 @@ def _is_py(name: str, win: bool) -> bool:
     return bool(PY.fullmatch(name)) or (win and name == "py")
 
 
+def _py_code(args: list[str]) -> list[str]:
+    """The code that a Python given these arguments runs from its command line: the
+    -c argument (also -Ic, -c'...'); [] for a script, -m, - (stdin, judged as a body)
+    or none. The words after it are sys.argv, data (hunt finding 2: rk.py add "...
+    rmtree ..." was denied)."""
+    i: int = 0
+    while i < len(args) and args[i][:1] == "-" and args[i] not in ("-", "--"):
+        a: str = args[i]
+        i += 1
+        if a.startswith("--"):  # --version, --help ...: no value
+            continue
+        for j in range(1, len(a)):
+            if a[j] == "c":
+                return [a[j + 1:]] if a[j + 1:] else args[i:i + 1]
+            if a[j] == "m":
+                return []
+            if a[j] in "WX":  # takes a value: the rest of the word, else the next one
+                i += 0 if a[j + 1:] else 1
+                break
+    return []
+
+
 def _runs_code(argv: list[str], win: bool) -> bool:
     """argv runs code it reads: a shell, Python, eval, ssh, ... as the command, or
     named by a command that does more than show text (docker exec -i c sh)."""
@@ -997,8 +1029,9 @@ class _Judge:
             while i < len(args) and args[i].startswith("-"):
                 i += 2 if len(args[i]) == 2 and args[i][1] in SSH_ARG else 1
             self.line(" ".join(args[i + 1:]), depth + 1)
-        if any(_is_py(n, win) for n in names) and any(
-            PYDEL.search(w) for w in argv
+        if any(
+            PYDEL.search(w) for k, n in enumerate(names) if _is_py(n, win)
+            for w in _py_code(argv[k + 1:])
         ):
             self.deny = True
         # sh / bash ... -c 'cmd' anywhere in the words (docker exec c sh -c ...)
@@ -1528,8 +1561,12 @@ def handoff(mode: str) -> int:
     sys.stdout.flush()  # out before recall runs: a slow recall cannot hold it back
     if ledger and mode != "pre":  # 3.7 (a), (b): the session block after today's
         src: str = _field(data, "source")
-        how: str = "compact" if mode == "post" else "clear" if src == "clear" else "start"
-        text: str = _recall("session_block", CEILING - len(today), Path(root), sid, how)
+        how: str = (
+            "compact" if mode == "post" else "clear" if src == "clear" else "start"
+        )
+        text: str = _recall(
+            "session_block", CEILING - len(today), Path(root), sid, how
+        )
         if text:
             print(text)
     return 0
@@ -1546,7 +1583,9 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str) -> None:
         return
     tok: str = _token(root, sid) if ledger else sid[:8]
     mine: set[str] = {tok, sid[:8]} - {""}
-    newest, newest_m = _pick(_files(root, HANDOFF_RE), mine)
+    # a session with an id never takes a token-less file: that is an older kit's or a
+    # session without an id's, maybe weeks old (hunt finding 1; DB-113 F4: auto files)
+    newest, newest_m = _pick(_files(root, HANDOFF_RE), mine, legacy=not mine)
     when: str = time.strftime("%Y-%m-%d %H:%M", time.localtime(newest_m))
     if mode == "pre":
         if ledger:
@@ -1586,8 +1625,9 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str) -> None:
     if ledger:
         a: str = _newest_auto(root, mine)
         if a:
+            stamp: str = os.path.basename(a)[5:21]  # auto-<stamp>[-<token>].md
             print("[surviving-compaction] State file written by this compact's "
-                  f"PreCompact hook (stamp {os.path.basename(a)[5:]}; ledger lists and "
+                  f"PreCompact hook (stamp {stamp}; ledger lists and "
                   f"git status as of the compact, machine-made): {a}. Read it next to "
                   "the handoff file.")
         _ledger_block(root, sid)
