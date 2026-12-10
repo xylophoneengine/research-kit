@@ -51,7 +51,17 @@ SCENARIO = {
                              "Each one works in a worktree and the lead merges "
                              "all results into dev."},
          "expect": {"exit": 0, "out_has": ["[rk recall]"],
-                    "out_re": [r"^- D-1 user"], "out_lacks": ["- D-2 "],
+                    "out_re": [r"^- D-1 \[pin\] user"], "out_lacks": ["- D-2 "],
+                    "out_bytes_max": 700}},
+        # D-243: a pinned decision is pointed at again even where the start block
+        # showed it (session B got it in its brief above), marked [pin]
+        {"do": "hook", "as": "B", "name": "prompt",
+         "stdin": {"hook_event_name": "UserPromptSubmit",
+                   "prompt": "Team plan: one expert, four seniors, two critics. "
+                             "Each one works in a worktree and the lead merges "
+                             "all results into dev."},
+         "expect": {"exit": 0, "out_has": ["[rk recall]"],
+                    "out_re": [r"^- D-1 \[pin\] user"], "out_lacks": ["- D-2 "],
                     "out_bytes_max": 700}},
         # C7: the rule is found by its own topic
         {"do": "rk", "as": "C", "argv": ["find", "merge commit"],

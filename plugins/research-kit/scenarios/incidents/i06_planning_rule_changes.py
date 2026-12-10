@@ -49,7 +49,7 @@ SCENARIO = {
                    "prompt": "Have an agent write the plan for the first work item "
                              "of this stage."},
          "expect": {"exit": 0, "out_has": ["[rk recall]"],
-                    "out_re": [r"^- D-1 user"], "out_lacks": ["- D-2 "],
+                    "out_re": [r"^- D-1 \[pin\] user"], "out_lacks": ["- D-2 "],
                     "out_bytes_max": 700}},
         # phase 2: the turn-around (the new decision inherits the pin)
         {"do": "rk", "as": "A",
@@ -71,7 +71,7 @@ SCENARIO = {
                    "prompt": "Have an agent write the plan for the first work item "
                              "of this stage."},
          "expect": {"exit": 0, "out_has": ["[rk recall]"],
-                    "out_re": [r"^- D-3 user"],
+                    "out_re": [r"^- D-3 \[pin\] user"],
                     "out_lacks": ["- D-1 ", "- D-2 "], "out_bytes_max": 700}},
         {"do": "rk", "as": "E", "argv": ["inforce", "plan", "work", "items"],
          "expect": {"exit": 0, "out_re": [r"^D-3 in-force "],

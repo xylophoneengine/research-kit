@@ -63,5 +63,12 @@ SCENARIO = {
          "expect": {"exit": 0, "out_has": ["[rk recall]"],
                     "out_re": [r"^- D-1 user"], "out_lacks": ["- D-2 ", "- D-3 "],
                     "out_bytes_max": 700}},
+        # (4) D-243: an UNPINNED decision is never pointed at twice: session B saw D-1
+        # in its start brief, so the same words from B bring nothing about D-1
+        {"do": "hook", "as": "B", "name": "prompt",
+         "stdin": {"hook_event_name": "UserPromptSubmit",
+                   "prompt": "Please bring the repo rule files up to date with the "
+                             "kit templates now, before we start the next phase."},
+         "expect": {"exit": 0, "out_lacks": ["- D-1 "], "out_bytes_max": 700}},
     ],
 }
