@@ -160,13 +160,17 @@ DERIVED: tuple[str, ...] = ("entries", "events", "links", "files")
 
 
 def dump(con: sqlite3.Connection) -> dict[str, list[tuple[object, ...]]]:
-    """Every derived table as sorted rows; meta without the build time."""
+    """Every derived table as sorted rows; meta without the build time and
+    the ledger's mtime (the tests rewrite the file)."""
     out: dict[str, list[tuple[object, ...]]] = {
         t: sorted(tuple(r) for r in con.execute(f"SELECT * FROM {t}"))
         for t in DERIVED
     }
     out["meta"] = sorted(
-        tuple(r) for r in con.execute("SELECT * FROM meta WHERE key != 'built'")
+        tuple(r)
+        for r in con.execute(
+            "SELECT * FROM meta WHERE key NOT IN ('built', 'mtime')"
+        )
     )
     if rkindex.backend(con) == "fts5":
         out["fts"] = sorted(
@@ -295,7 +299,8 @@ def test_rebuild_tables() -> None:
             }
             path: Path = repo / "pm" / "ledger.jsonl"
             assert set(meta) == {
-                "ledger_path", "size", "lines", "guard", "kit", "built", "fts"
+                "ledger_path", "size", "mtime", "lines", "guard", "kit", "built",
+                "fts",
             }, set(meta)
             assert meta["ledger_path"] == str(path.resolve())
             assert int(meta["size"]) == path.stat().st_size
@@ -487,6 +492,42 @@ def test_midfile_insert_rebuilds() -> None:
             assert rkindex.sync(con, repo) == "rebuild"
             assert dump(con) == fresh_dump(repo)
             assert rkindex.entry(con, "T-1") is None
+        finally:
+            con.close()
+
+
+def test_same_length_edit_rebuilds() -> None:
+    """A hand fix that keeps the file length (crit1 F5): the changed mtime
+    makes the next sync a rebuild, not 'fresh'."""
+    with repo_dir() as repo:
+        fixture(repo)
+        path: Path = repo / "pm" / "ledger.jsonl"
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            assert rkindex.sync(con, repo) == "fresh"
+            stored: str = con.execute(
+                "SELECT value FROM meta WHERE key = 'mtime'"
+            ).fetchone()[0]
+            assert stored == str(path.stat().st_mtime_ns)
+            raw: bytes = path.read_bytes()
+            fixed: bytes = raw.replace(b"build the splitter", b"build the splatter")
+            assert fixed != raw and len(fixed) == len(raw)
+            before: os.stat_result = path.stat()
+            path.write_bytes(fixed)
+            # two seconds later, also on a file system with coarse time stamps
+            later: int = before.st_mtime_ns + 2_000_000_000
+            os.utime(path, ns=(later, later))
+            assert rkindex.sync(con, repo) == "rebuild"
+            got: dict[str, object] | None = rkindex.entry(con, "T-1")
+            assert got is not None and got["title"] == "build the splatter"
+            assert dump(con) == fresh_dump(repo)
+            assert rkindex.sync(con, repo) == "fresh"
+            os.utime(path, ns=(later + 1, later + 1))  # touched, same bytes
+            assert rkindex.sync(con, repo) == "rebuild"
+            assert rkindex.sync(con, repo) == "fresh"
+            put(repo, [add(20, "D-6", "decision", "one more ruling", "done")])
+            assert rkindex.sync(con, repo) == "tail"  # a grown file still tails
+            assert dump(con) == fresh_dump(repo)
         finally:
             con.close()
 
@@ -779,6 +820,137 @@ def test_suspects() -> None:
             assert rkindex.suspects(con) == []
             assert says(con) == {("D-6", "D-1"), ("D-8", "D-3")}
             assert dump(con) == fresh_dump(repo)
+        finally:
+            con.close()
+
+
+def test_suspects_wording() -> None:
+    """blind1 F2 (a): more ways a decision says it replaces another one."""
+    with repo_dir() as repo:
+        fixture(repo)
+        put(repo, [
+            add(20, "D-6", "decision", "two spaces instead of the tabs of D-1",
+                "done"),
+            add(21, "D-7", "decision", "viewer is green (was D-5)", "done"),
+            add(22, "D-8", "decision", "big ledgers get one file", "done",
+                note="D-2 no longer holds for big ledgers"),
+            add(23, "D-9", "decision", "one layout for all", "done",
+                desc="Replacing D-2 and D-4 in one go."),
+            # none of these is a claim
+            add(24, "D-10", "decision", "kept as is; replaced by D-2 later", "done"),
+            add(25, "D-11", "decision", "tabs stay", "done",
+                desc="This replaces nothing. D-5 stays."),
+            add(26, "D-12", "decision", "replaces T-1 in D-4", "done"),
+            add(27, "D-13", "decision", "layout as before", "done",
+                note="no longer as D-4 said"),
+            add(28, "D-14", "decision", "D-13 was right, D-5 was fine", "done"),
+        ])
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            assert rkindex.suspects(con) == [
+                ("D-1", "D-6"), ("D-2", "D-8"), ("D-2", "D-9"), ("D-4", "D-9"),
+                ("D-4", "D-13"), ("D-5", "D-7"),
+            ], rkindex.suspects(con)
+        finally:
+            con.close()
+
+
+def test_chains() -> None:
+    """blind1 F2 (b): decisions in force whose titles start with the same
+    words are one subject; every older one is a suspect of the newest.
+    Releases and short or numbered prefixes are no chain."""
+    with repo_dir() as repo:
+        fixture(repo)
+        put(repo, [
+            add(20, "D-20", "decision", "core session that moves dev: the first",
+                "done"),
+            add(21, "D-21", "decision", "core session that moves dev: the second",
+                "done", owner="user"),
+            add(22, "D-22", "decision", "Core session that moves DEV - the third",
+                "done"),
+            add(23, "D-23", "decision", "core session that moves dev: the zeroth",
+                "superseded"),
+            add(24, "T-20", "task", "core session that moves dev: write it down",
+                "open", note="n"),
+            # one-off records: a version or a commit hash follows the prefix
+            add(25, "D-24", "decision", "the kit goes out to main as 1.2.0 today",
+                "done"),
+            add(26, "D-25", "decision", "the kit goes out to main as 1.3.0 today",
+                "done"),
+            add(27, "D-26", "decision", "main moved to the squash commit abc1234",
+                "done"),
+            add(28, "D-27", "decision", "main moved to the squash commit def5678",
+                "done"),
+            # four words but short; and two milestones
+            add(29, "D-28", "decision", "rk ui stage 1 layout is a list", "done"),
+            add(30, "D-29", "decision", "rk ui stage 1 ships no docs", "done"),
+            add(31, "D-30", "decision", "ship the new kit to the users: first",
+                "done", milestone="1.0"),
+            add(32, "D-31", "decision", "ship the new kit to the users: second",
+                "done", milestone="1.1"),
+        ])
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            def stored() -> set[tuple[object, ...]]:
+                return {
+                    tuple(r)
+                    for r in con.execute(
+                        "SELECT src, dst FROM links WHERE kind = 'chain'"
+                    )
+                }
+
+            # (older one in force, the newest of its subject), oldest first
+            assert rkindex.chains(con) == [("D-20", "D-22"), ("D-21", "D-22")], (
+                rkindex.chains(con)
+            )
+            assert stored() == {("D-22", "D-20"), ("D-22", "D-21")}
+            assert rkindex.suspects(con) == []  # wording is the other list
+            assert con.execute(
+                "SELECT cited FROM entries WHERE id = 'D-20'"
+            ).fetchone()[0] == 0  # a chain is no citation
+            put(repo, [
+                add(40, "D-32", "decision", "core session that moves dev: fourth",
+                    "done"),
+            ])
+            assert rkindex.sync(con, repo) == "tail"
+            assert rkindex.chains(con) == [
+                ("D-20", "D-32"), ("D-21", "D-32"), ("D-22", "D-32")
+            ]
+            assert dump(con) == fresh_dump(repo)
+            put(repo, [  # the lead settles two of them
+                ev(41, "set", "D-20", {"status": "superseded"}),
+                ev(42, "set", "D-21", {"status": "superseded"}),
+            ])
+            assert rkindex.sync(con, repo) == "tail"
+            assert rkindex.chains(con) == [("D-22", "D-32")]
+            assert dump(con) == fresh_dump(repo)
+        finally:
+            con.close()
+
+
+def test_suspects_on_given_ledger() -> None:
+    """RK_TEST_LEDGER=<a ledger.jsonl copy>: prints how many pairs each rule
+    finds and RK_TEST_SHOW (default 5) of each, for a look at false chains.
+    Skipped when the variable is unset."""
+    given: str = os.environ.get("RK_TEST_LEDGER", "")
+    if not given:
+        return
+    show: int = int(os.environ.get("RK_TEST_SHOW", "5"))
+    with repo_dir() as repo:
+        (repo / "pm" / "ledger.jsonl").write_bytes(Path(given).read_bytes())
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            def title(eid: str) -> str:
+                got: dict[str, object] | None = rkindex.entry(con, eid)
+                return str(got["title"])[:60] if got else "?"
+
+            for name, pairs in (
+                ("says-replaces", rkindex.suspects(con)),
+                ("chain", rkindex.chains(con)),
+            ):
+                print(f"  {name}: {len(pairs)} pairs (old in force <- new)")
+                for old, new in pairs[:show]:
+                    print(f"    {old} {title(old)!r} <- {new} {title(new)!r}")
         finally:
             con.close()
 

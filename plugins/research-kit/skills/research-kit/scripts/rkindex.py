@@ -52,6 +52,10 @@ W_CITED: float = 0.1  # per entry that links to it, CITED_CAP at most
 CITED_CAP: int = 5
 BODY: float = 0.6  # a term matched outside title and label
 GATE_REL: float = 0.34  # the prompt hook's floor on `rel`
+# replaced only in words (reported by suspects() and chains(), never changed)
+SAYS_GAP: int = 3  # words allowed between "replaces" and the id it names
+CHAIN_WORDS: int = 4  # same subject: titles share this many leading words
+CHAIN_CHARS: int = 25  # and that shared start is at least this long
 TERM_MIN: int = 3
 TERMS_MAX: int = 40
 TERMS_KEPT: int = 12
@@ -90,10 +94,24 @@ _FTS_DDL: str = (
 )
 _REF_TAIL_RE: re.Pattern[str] = re.compile(r"(#.*|:\d+(-\d+)?)$")
 _NON_PATH_RE: re.Pattern[str] = re.compile(r"^(doi|arxiv):", re.I)
-# a decision's own words that it replaces another one: "supersedes D-3"
+# A decision's own words that it replaces another one (link kind says-replaces):
+# "supersedes D-3", "replacing D-3 and D-4", "instead of the rule of D-3",
+# "(was D-3)", "no longer as D-3 said", "D-3 no longer holds". Up to SAYS_GAP
+# plain words may stand between the wording and the id; "replaced by D-3"
+# (this one is the replaced one) is no claim.
+_ID: str = r"D-[1-9][0-9]*"
+_IDS: str = rf"{_ID}(?:\s*(?:,|/|&|\+|\band\b|\bor\b)\s*{_ID})*"
+_SEP: str = r"[^\w.;]+"  # never across a sentence end
+_GAP: str = rf"(?:{_SEP}[A-Za-z']+){{0,{SAYS_GAP}}}{_SEP}"
 _SAYS_RE: re.Pattern[str] = re.compile(
-    r"(?i:supersed|replac|overrid)\w*\W+(D-[1-9][0-9]*)\b"
+    rf"(?i:\b(?:supersed|replac|overrid)\w*|\binstead\s+of|\bno\s+longer)"
+    rf"(?!\s+by\b){_GAP}({_IDS})\b"
+    rf"|(?i:\bwas)\s+({_IDS})\b"
+    rf"|\b({_IDS})\b(?:{_SEP}[A-Za-z']+)?{_SEP}(?i:no\s+longer\b)"
 )
+_ID_RE_D: re.Pattern[str] = re.compile(_ID)
+# after a shared title start: a number or a commit hash marks one-off records
+_ONE_OFF_RE: re.Pattern[str] = re.compile(r"\d+|(?=[0-9a-f]*\d)[0-9a-f]{7,40}")
 CITING: str = "('link', 'supersedes')"  # link kinds that count for `cited`
 
 
@@ -272,7 +290,14 @@ def _same_ledger(meta: dict[str, str], path: Path) -> bool:
 
 
 def _fresh(meta: dict[str, str], path: Path) -> bool:
-    return _same_ledger(meta, path) and meta.get("size") == str(os.stat(path).st_size)
+    """Same size and same mtime as when it was indexed (a hand fix that keeps
+    the length still moves the mtime)."""
+    st: os.stat_result = os.stat(path)
+    return (
+        _same_ledger(meta, path)
+        and meta.get("size") == str(st.st_size)
+        and meta.get("mtime") == str(st.st_mtime_ns)
+    )
 
 
 def _begin(con: sqlite3.Connection) -> bool:
@@ -360,7 +385,9 @@ def _rows(
             said: str = f"{d['title']}\n{d['note']}\n{d['desc']}"
             links += [
                 (eid, x, "says-replaces")
-                for x in _SAYS_RE.findall(said) if x != eid
+                for m in _SAYS_RE.finditer(said)
+                for x in _ID_RE_D.findall(" ".join(g for g in m.groups() if g))
+                if x != eid
             ]
         for x in d["files"]:
             files.append((eid, _norm(str(x["path"])), "file"))
@@ -445,24 +472,74 @@ def _recount(con: sqlite3.Connection, ids: Iterable[str] | None = None) -> None:
 
 
 def _set_meta(
-    con: sqlite3.Connection, path: Path, size: int, lines: int, last: bytes,
-    with_fts: bool,
+    con: sqlite3.Connection, path: Path, size: int, mtime: int, lines: int,
+    last: bytes, with_fts: bool,
 ) -> None:
-    """`size` bytes and `lines` newlines of the ledger are indexed; `last` =
-    the indexed bytes' end, the guard a later tail fold checks."""
+    """`size` bytes and `lines` newlines of the ledger are indexed, read when
+    its mtime was `mtime`; `last` = the indexed bytes' end, the guard a later
+    tail fold checks."""
     now: datetime = datetime.now(timezone.utc)
     con.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [
-        ("ledger_path", str(path)), ("size", str(size)), ("lines", str(lines)),
+        ("ledger_path", str(path)), ("size", str(size)), ("mtime", str(mtime)),
+        ("lines", str(lines)),
         ("guard", hashlib.sha256(last[-GUARD_BYTES:]).hexdigest()),
         ("kit", _kit()), ("built", now.isoformat(timespec="seconds")),
         ("fts", "1" if with_fts else "0"),
     ])
 
 
+def _same_subject(
+    a: tuple[tuple[str, ...], sqlite3.Row], b: tuple[tuple[str, ...], sqlite3.Row]
+) -> bool:
+    """Two titles (as word tuples) start alike enough to be one subject, and
+    are no one-off records (a number or commit hash follows the shared start,
+    or the two carry different milestones)."""
+    k: int = 0
+    while k < min(len(a[0]), len(b[0])) and a[0][k] == b[0][k]:
+        k += 1
+    if k < CHAIN_WORDS or len(" ".join(a[0][:k])) < CHAIN_CHARS:
+        return False
+    if any(len(t) > k and _ONE_OFF_RE.fullmatch(t[k]) for t in (a[0], b[0])):
+        return False
+    marks: set[str] = {a[1]["milestone"], b[1]["milestone"]}
+    return not (len(marks) == 2 and "" not in marks)
+
+
+def _rechain(con: sqlite3.Connection) -> None:
+    """Rewrite the `chain` links: among the decisions in force whose titles
+    share a start (`_same_subject`), newest -> each older one."""
+    # ponytail: every chain recomputed on each sync (one sort of the titles in
+    # force); a keyed table when that shows in the sync timings
+    con.execute("DELETE FROM links WHERE kind = 'chain'")
+    items: list[tuple[tuple[str, ...], sqlite3.Row]] = sorted(
+        (
+            (tuple(_WORD_RE.findall(r["title"].lower())), r)
+            for r in con.execute(
+                "SELECT rid, id, title, created, milestone FROM entries "
+                "WHERE inforce = 1"
+            )
+        ),
+        key=lambda x: (x[0], x[1]["rid"]),
+    )
+    groups: list[list[sqlite3.Row]] = []
+    for k, item in enumerate(items):  # sorted: one subject stands side by side
+        if k and _same_subject(items[k - 1], item):
+            groups[-1].append(item[1])
+        else:
+            groups.append([item[1]])
+    links: list[tuple[str, str, str]] = []
+    for g in groups:
+        newest: sqlite3.Row = max(g, key=lambda r: (r["created"], r["rid"]))
+        links += [(newest["id"], r["id"], "chain") for r in g if r is not newest]
+    con.executemany("INSERT OR IGNORE INTO links VALUES (?, ?, ?)", links)
+
+
 def _refill(con: sqlite3.Connection, path: Path) -> None:
     """The full rebuild, inside the caller's write transaction."""
     led: ModuleType = _ledger()
-    raw: bytes = path.read_bytes()
+    with path.open("rb") as fh:
+        mtime: int = os.fstat(fh.fileno()).st_mtime_ns
+        raw: bytes = fh.read()
     raw = raw[: _whole(raw)]
     events: list[tuple[int, dict[str, Any]]] = led._parse(raw)
     state: dict[str, Any] = led.fold(events)
@@ -478,11 +555,12 @@ def _refill(con: sqlite3.Connection, path: Path) -> None:
             with_fts = False  # the table is from a Python that had FTS5
     _write(con, enumerate(state.values(), 1), events, with_fts)
     _recount(con)
+    _rechain(con)
     cutoff: datetime = datetime.now(timezone.utc) - timedelta(days=SHOWN_DAYS)
     con.execute(
         "DELETE FROM shown WHERE ts < ?", (cutoff.isoformat(timespec="seconds"),)
     )
-    _set_meta(con, path, len(raw), raw.count(b"\n"), raw, with_fts)
+    _set_meta(con, path, len(raw), mtime, raw.count(b"\n"), raw, with_fts)
 
 
 def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
@@ -501,11 +579,14 @@ def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
         return ""
     keep: int = min(GUARD_BYTES, size)
     with path.open("rb") as fh:
+        mtime: int = os.fstat(fh.fileno()).st_mtime_ns
         fh.seek(size - keep)
         data: bytes = fh.read()
     head: bytes = data[:keep]
     if len(head) < keep or hashlib.sha256(head).hexdigest() != guard:
         return ""  # shrunk, or the indexed part was edited (a union merge)
+    if len(data) == keep:
+        return ""  # not grown, yet not fresh: touched or edited at equal length
     tail: bytes = data[keep:]
     tail = tail[: _whole(tail)]
     if not tail:
@@ -558,8 +639,10 @@ def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
         con, [(rids[eid], e) for eid, e in state.items()], events, with_fts
     )
     _recount(con, sorted(recount))
+    _rechain(con)
     _set_meta(
-        con, path, size + len(tail), base + tail.count(b"\n"), head + tail, with_fts
+        con, path, size + len(tail), mtime, base + tail.count(b"\n"), head + tail,
+        with_fts,
     )
     return "tail"
 
@@ -901,16 +984,32 @@ def about_file(
 
 
 def suspects(con: sqlite3.Connection) -> list[tuple[str, str]]:
-    """(decision still in force, decision in force that says it replaces it)
-    pairs, the oldest first: the `says-replaces` links (kept for every such
-    claim in a decision's title, note or desc) whose two ends are in force.
-    Reported, never resolved here: the fix is `rk supersede`."""
+    """Replaced in so many words: (decision still in force, newer decision in
+    force that says it replaces it) pairs, the oldest first. These are the
+    `says-replaces` links (kept for every such claim in a decision's title,
+    note or desc) whose two ends are in force. Reported, never resolved
+    here: the fix is `rk supersede`."""
     return [
         (r["dst"], r["src"])
         for r in con.execute(
             "SELECT l.dst, l.src FROM links l JOIN entries o ON o.id = l.dst "
             "JOIN entries n ON n.id = l.src WHERE l.kind = 'says-replaces' "
-            "AND o.inforce = 1 AND n.inforce = 1 ORDER BY o.rid, n.rid"
+            "AND o.inforce = 1 AND n.inforce = 1 AND n.rid > o.rid "
+            "ORDER BY o.rid, n.rid"
+        )
+    ]
+
+
+def chains(con: sqlite3.Connection) -> list[tuple[str, str]]:
+    """Same subject, said again: (older decision in force, the newest decision
+    in force whose title starts with the same words) pairs, the oldest first
+    (the `chain` links). A hint to look, weaker than suspects(): two rulings
+    on one subject can both hold."""
+    return [
+        (r["dst"], r["src"])
+        for r in con.execute(
+            "SELECT l.dst, l.src FROM links l JOIN entries o ON o.id = l.dst "
+            "WHERE l.kind = 'chain' ORDER BY o.rid"
         )
     ]
 
