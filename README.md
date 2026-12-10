@@ -815,7 +815,13 @@ left out. A decision is shown once per session; after `/clear` or a compaction i
 may be shown again. The exception is a pinned decision: when it matches a later
 prompt or question it is pointed at again, first in the list and marked `[pin]`
 (`- D-184 [pin] user 2026-11-27: <title>`), at most once every 30 minutes per
-decision and session.
+decision and session. A record is marked as shown only when the hook printed it:
+a lookup that takes longer than 3 seconds prints nothing and marks nothing. What
+`[rk focus]` lists is not said twice: a running task it names leaves the old open
+list and the newest entries, and its `stage:` line is left out when the old block
+already names the stage. After a compaction the pinned decisions come first, with
+their descriptions; `[rk anchor]` lists this session's other decisions, and the
+brief does not repeat them.
 
 | Moment | What is added | Limit |
 |---|---|---|
@@ -837,6 +843,7 @@ with `rk show <ID>` before relying on it.
 - `RK_RECALL_ASK=deny`: the first question to the user that an earlier decision
   answers is refused once, the decisions as the reason; the same question then
   passes. Default: the decisions arrive as context with the question.
+- `RK_RECALL_WAIT=SECONDS`: how long a hook waits for the lookup (default 3).
 - `RK_INDEX_DIR=DIR`: keep the index there instead of the default.
 - `RK_INDEX_FTS=0`: skip SQLite full-text search (used automatically when the
   Python build has none); results are the same, ranking by a scan.

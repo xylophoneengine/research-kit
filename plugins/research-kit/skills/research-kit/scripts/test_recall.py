@@ -789,7 +789,7 @@ def test_focus_lines() -> None:
         seeded(repo)
         out: list[str] = ok(repo, "focus", "--sid", S1).splitlines()
         assert out[0] == "[rk focus] session aaaaaaaa (ledger records)", out
-        assert out[1] == "stage: S-1 01-software-storage (claimed by this session)"
+        assert out[1] == "stage: S-1 01-software-storage (claimed by aaaaaaaa)"
         assert re.fullmatch(r"- T-2 lead \d+[mhd]: build the index module", out[3])
         assert out[2:3] + out[4:8] == [
             "running (1):",
@@ -808,7 +808,7 @@ def test_focus_lines() -> None:
             "after a compact" in after[0] and "is unknown" in after[0]), after[0]
         assert after[1:] == out[1:]
         two: list[str] = ok(repo, "focus", "--sid", S2).splitlines()
-        assert two[1] == "stage: S-2 02-software-viewer (claimed by this session)"
+        assert two[1] == "stage: S-2 02-software-viewer (claimed by bbbbbbbb)"
         assert len(two) == 3 and two[2].startswith("last: "), two  # empty parts: out
         # no session id: nobody can claim, run or log, so focus says nothing
         # (the hooks promise no `stage: ` line at a start without a session id)
@@ -874,15 +874,16 @@ def test_session_block_modes() -> None:
         a: int = lines.index(recall.ANCHOR_HEAD)
         b: int = lines.index(recall.BRIEF_HEAD)
         assert 1 < a < b, lines
-        assert lines[a + 1:b] == [  # this session's own, in force, newest first
-            "- D-7 lead: the index lives outside the repo",
-            "- D-6 user: new wrapper rule replaces the old one",
-            "- D-4 lead: the wrapper keeps no state",
-            "- D-3 user: hooks stay thin wrappers",
+        assert lines[a + 1:b] == [  # this session's own, in force, newest first;
+            "- D-6 user: new wrapper rule replaces the old one",  # not the pinned
+            "- D-4 lead: the wrapper keeps no state",  # D-7 and D-1: the brief
+            "- D-3 user: hooks stay thin wrappers",  # has them with their descs
             "- D-2 user: ledger storage is split per stage",
-            "- D-1 user: keep the event log as the only record",
         ], lines[a:b]
-        assert lines[b:] == out[out.index(recall.BRIEF_HEAD):], lines[b:]
+        ob: int = out.index(recall.BRIEF_HEAD)
+        stage: int = out.index("stage S-1:")
+        assert lines[b:b + 1 + stage - ob - 1] == out[ob:stage], lines[b:]  # pinned
+        assert ids_of(lines).count("D-6") == 1 and ids_of(lines).count("D-7") == 1
         # compact forgot the earlier marks, then marked what it printed
         assert shown(repo, S1, ["e:T-1", "f:src/a.py", "e:D-1"]) == {"e:D-1"}
         mark(repo, S1, ["e:T-1"])
@@ -919,6 +920,132 @@ def test_session_block_budget_and_no_sid() -> None:
             ), nosid
     with repo_dir() as repo:
         assert recall.session_block(repo, S1, "start", 9500) == ""  # empty ledger
+
+
+def test_compact_block_names_a_decision_once() -> None:  # DB-129
+    with repo_dir() as repo:
+        seeded(repo)
+        lines: list[str] = recall.session_block(repo, S1, "compact", 9500).splitlines()
+        ids: list[str] = [x for x in ids_of(lines) if x.startswith("D-")]
+        dup: list[str] = sorted({x for x in ids if ids.count(x) > 1})
+        # the anchor's decisions (this session's own) are not repeated by the brief
+        assert not dup, dup
+        assert "- D-7 lead: the index lives outside the repo" in lines, lines
+        # what no tier names still counts in the brief's last line
+        con: sqlite3.Connection = recall._index().open_index(repo)
+        try:
+            total: int = con.execute(
+                "SELECT count(*) FROM entries WHERE inforce = 1"
+            ).fetchone()[0]
+        finally:
+            con.close()
+        more: list[str] = [x for x in lines if x.startswith("... ")]
+        left: int = total - len(set(ids))
+        assert more == ([recall.BRIEF_MORE.format(n=left)] if left else []), more
+
+
+def test_compact_block_keeps_the_pinned_descriptions_first() -> None:  # DB-129
+    with repo_dir() as repo:
+        seeded(repo)
+        for i in range(8):  # this session's own decisions: a long anchor
+            decide(repo, f"own ruling {i} " + "about the thing " * 6, "lead", S1)
+        con: sqlite3.Connection = recall._index().open_index(repo)
+        try:
+            pins: list[str] = recall.brief(con, S1, 9500)[0].splitlines()
+            focus: str = recall.focus(con, S1, compact=True)
+        finally:
+            con.close()
+        end: int = next(
+            i for i, x in enumerate(pins) if x.startswith(("stage ", "recent"))
+        )
+        need: int = len("\n".join(pins[:end])) + 1  # the pinned tier with its descs
+        assert any(x.startswith("    D-1: ") for x in pins[:end]), pins
+        # room for the focus, the lookup line, the pinned tier and a little more:
+        # the anchor and the other tiers share the little, the pins lose nothing
+        budget: int = len(focus) + len(recall.LOOKUP) + 2 + need + 250
+        out: list[str] = recall.session_block(repo, S1, "compact", budget).splitlines()
+        assert len("\n".join(out)) <= budget
+        for pin in ("D-1", "D-7"):
+            assert any(x.startswith(f"    {pin}: ") for x in out), (pin, out)
+
+
+def test_rk_focus_without_a_session_id_says_so() -> None:  # DB-130
+    with repo_dir() as repo:
+        seeded(repo)
+        done: subprocess.CompletedProcess[str] = cli(repo, "focus")
+        assert done.returncode == 0 and done.stdout == "", done
+        assert "no session id" in done.stderr and "--sid" in done.stderr, done.stderr
+        assert "claimed" not in done.stderr
+        got: subprocess.CompletedProcess[str] = cli(repo, "focus", "--sid", S2)
+        assert "claimed by this session" not in got.stdout, got.stdout
+        assert "(claimed by bbbbbbbb)" in got.stdout, got.stdout
+
+
+def _hook() -> ModuleType:
+    """rk_hook.py (the hooks' implementation), loaded by path; its recall
+    calls go to the `recall` module of this test."""
+    path: Path = Path(__file__).resolve().parents[3] / "hooks" / "rk_hook.py"
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk_hook_t", path)
+    assert spec is not None and spec.loader is not None
+    mod: ModuleType = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _shown_rows(repo: Path) -> int:
+    con: sqlite3.Connection = recall._index().open_index(repo)
+    try:
+        return int(con.execute("SELECT count(*) FROM shown").fetchone()[0])
+    finally:
+        con.close()
+
+
+def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
+    import time
+
+    hook: ModuleType = _hook()
+    hook.RECALL_WAIT = 0.3
+    ix: ModuleType = recall._index()
+    real: Callable[..., object] = ix.search
+
+    def slow(*a: object, **k: object) -> object:
+        time.sleep(0.6)  # past the hook's wait
+        return real(*a, **k)
+
+    plugin: str = str(Path(hook.__file__).resolve().parent.parent)
+    with repo_dir() as repo, env(CLAUDE_PLUGIN_ROOT=plugin):
+        seeded(repo)
+        ix.search = slow
+        try:
+            assert hook._recall("pointers", 600, repo, S1, PROMPT, "prompt") == ""
+            time.sleep(0.8)  # the abandoned call has finished by now
+        finally:
+            ix.search = real
+        assert _shown_rows(repo) == 0  # nothing was printed: nothing is shown
+        # in time: the hook has the text, then the entries count as shown
+        got: str = hook._recall("pointers", 600, repo, S1, PROMPT, "prompt")
+        assert got.startswith("[rk recall]"), got
+        assert _shown_rows(repo) > 0
+        assert hook._recall("pointers", 600, repo, S1, PROMPT, "prompt") == ""
+
+
+def test_a_deferred_mark_waits_for_confirm() -> None:  # DB-131
+    with repo_dir() as repo:
+        seeded(repo)
+        recall.DEFER = True
+        try:
+            assert recall.pointers(repo, S1, PROMPT).startswith("[rk recall]")
+            assert recall.file_pointers(repo, S1, "src/a.py")
+            assert recall.session_block(repo, S2, "start", 9500)
+            assert _shown_rows(repo) == 0
+            recall.confirm()
+            assert _shown_rows(repo) > 0
+            n: int = _shown_rows(repo)
+            recall.confirm()  # nothing left to mark
+            assert _shown_rows(repo) == n
+        finally:
+            recall.DEFER = False
+            recall.PENDING.clear()
 
 
 def test_pointers_gate_and_dedup() -> None:  # requirement R-2
@@ -1312,9 +1439,10 @@ def test_a_pinned_decision_is_never_swapped_out() -> None:  # fix round 2: crit1
             repo, "dddddddd", "src/a.py").splitlines()
         assert file[1:] == [f"- D-1 [pin] user: {PUSH_RULE}{hint}"], file
         block: list[str] = recall.session_block(repo, S1, "compact", 9500).splitlines()
-        a: int = block.index(recall.ANCHOR_HEAD)
-        anchor: list[str] = block[a + 1:block.index(recall.BRIEF_HEAD)]
-        assert f"- D-1 user: {PUSH_RULE}{hint}" in anchor, anchor
+        # named once: by the pinned tier of the brief, not again by the anchor
+        assert block.count(f"- D-1 user: {PUSH_RULE}{hint}") == 1, block
+        assert block.index(recall.BRIEF_HEAD) < block.index(
+            f"- D-1 user: {PUSH_RULE}{hint}"), block
         # the listing keeps its flag: nothing is hidden there
         listed: str = ok(repo, "inforce", "--limit", "0")
         assert "D-1 in-force " in listed and "replaced? by D-2]" in listed, listed

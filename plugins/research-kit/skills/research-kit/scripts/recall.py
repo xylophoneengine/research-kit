@@ -28,7 +28,7 @@ import posixpath
 import sqlite3
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from importlib.machinery import ModuleSpec
@@ -71,6 +71,11 @@ PIN_MASS: float = 4.0  # idf sum of a pinned decision's own matched terms to pas
 PIN_MASS_FROM: int = 50  # entries in the ledger from which PIN_MASS is asked
 REPOINT_S: int = 30 * 60  # a pinned decision is pointed at again after this (D-243)
 MENTION: str = "="  # rkindex: prefix in Hit.terms of an exact mention
+# What a hook function showed is marked in the index at once, or (DEFER, set by
+# the hook that waits for it) only when the hook calls `confirm()` after it has
+# the text: a call that outlives the hook's wait marks nothing (DB-131).
+DEFER: bool = False
+PENDING: list[tuple[Path, str, list[str]]] = []  # (repo, sid, keys) not yet marked
 
 FOCUS_COMPACT: str = (
     "after a compact: whether teammates and commands still run is unknown, "
@@ -456,15 +461,18 @@ def _recall_off(repo: Path) -> bool:
 
 
 def brief(
-    con: sqlite3.Connection, sid: str, budget: int = BRIEF_BUDGET
+    con: sqlite3.Connection, sid: str, budget: int = BRIEF_BUDGET,
+    skip: Collection[str] = (), pins_only: bool = False,
 ) -> tuple[str, list[str]]:
     """The decisions in force, most binding first, within `budget` characters:
     (text, ids it names). Tiers: `pinned:` (most cited first, whole title, up to
     200 characters of desc), `stage S-n:` (the session's claimed stage, newest
     first), `recent:` (the newest in force anywhere, with their date); no entry
-    twice, the owner on every line. Under a small budget the last tier goes
-    first, then the stage tier, then the desc lines. The last line counts what
-    was left out."""
+    twice, the owner on every line. `skip`: ids another block names (the
+    anchor): the stage and recent tiers leave them out, the last line still
+    counts them; `pins_only`: the pinned tier alone. Under a small budget the
+    last tier goes first, then the stage tier, then the desc lines. The last
+    line counts what was left out."""
     rows: list[sqlite3.Row] = con.execute(
         "SELECT id, title, owner, stage, pin, created, json, cited FROM entries "
         "WHERE inforce = 1 ORDER BY created DESC, rid DESC"
@@ -518,8 +526,11 @@ def brief(
             if desc and len(more) + 1 <= room:
                 out.append(more)
                 room -= len(more) + 1
+    if pins_only:
+        return ("\n".join([BRIEF_HEAD, *out]), ids) if ids else ("", [])
     rest: list[sqlite3.Row] = [
-        r for r in current([r for r in rows if not r["pin"]]) if r["id"] not in ids
+        r for r in current([r for r in rows if not r["pin"]])
+        if r["id"] not in ids and r["id"] not in skip
     ]
     mine: list[sqlite3.Row] = [r for r in rest if stage and r["stage"] == stage]
     tiers: list[tuple[str, list[str], list[str]]] = [
@@ -541,7 +552,7 @@ def brief(
             out += [name, text] if k == 0 else [text]
             ids.append(names[k])
             room -= need
-    left: int = len(rows) - len(ids)
+    left: int = len(rows) - len(set(ids) | (set(skip) & by_id.keys()))
     if not ids:
         return "", []
     tail: list[str] = [BRIEF_MORE.format(n=left)] if left else []
@@ -585,7 +596,7 @@ def focus(
             "SELECT title FROM entries WHERE id = ?", (stage,)
         ).fetchone()
         name: str = clip(row["title"] if row is not None else "", TITLE_CLIP)
-        head.append(f"stage: {stage} {name} (claimed by this session)")
+        head.append(f"stage: {stage} {name} (claimed by {sid[:8]})")
     else:
         head.append("stage: none claimed")
 
@@ -641,11 +652,13 @@ def focus(
     return text if len(text) <= budget else ""
 
 
-def _anchor(con: sqlite3.Connection, sid: str, budget: int) -> tuple[str, list[str]]:
+def _anchor(
+    con: sqlite3.Connection, sid: str, budget: int, skip: Collection[str] = ()
+) -> tuple[str, list[str]]:
     """The decisions this session added that are still in force and that no
     newer one replaces in words (a pinned one stays whatever is said), newest
-    first: what a compaction summary must not contradict. ('', []) when there
-    is none or no room."""
+    first: what a compaction summary must not contradict. `skip`: ids the
+    pinned tier of the brief names. ('', []) when there is none or no room."""
     newest: dict[str, str] = _newest(con)
     older: dict[str, list[str]] = _older(newest)
     rows: list[sqlite3.Row] = [
@@ -653,7 +666,7 @@ def _anchor(con: sqlite3.Connection, sid: str, budget: int) -> tuple[str, list[s
             "SELECT e.id, e.owner, e.title, e.pin FROM events v JOIN entries e ON "
             "e.id = v.id WHERE v.sid = ? AND v.ev = 'add' AND e.inforce = 1 "
             "ORDER BY v.line DESC", (sid,),
-        ) if r["pin"] or r["id"] not in newest
+        ) if (r["pin"] or r["id"] not in newest) and r["id"] not in skip
     ][:ANCHOR_MAX]
     lines: list[str] = [ANCHOR_HEAD]
     ids: list[str] = []
@@ -672,6 +685,30 @@ def _anchor(con: sqlite3.Connection, sid: str, budget: int) -> tuple[str, list[s
 
 
 # ---- the functions the hooks call ----------------------------------------------
+
+
+def _mark(con: sqlite3.Connection, repo: Path, sid: str, keys: list[str]) -> None:
+    """Mark `keys` as shown to `sid` now, or (DEFER) when `confirm()` is called."""
+    if DEFER:
+        PENDING.append((repo, sid, keys))
+    else:
+        _index().mark_shown(con, sid, keys)
+
+
+def confirm() -> None:
+    """Mark what the last hook call returned as shown (DEFER); never raises."""
+    todo: list[tuple[Path, str, list[str]]] = PENDING[:]
+    PENDING.clear()
+    for repo, sid, keys in todo:
+        try:
+            ix: ModuleType = _index()
+            con: sqlite3.Connection = ix.open_index(repo, sync=False)
+            try:
+                ix.mark_shown(con, sid, keys)
+            finally:
+                con.close()
+        except Exception:  # noqa: BLE001 - a lost mark only repeats a pointer
+            pass
 
 
 def _quiet(fn: Callable[[], str]) -> str:
@@ -706,18 +743,25 @@ def _session_block(repo: Path, sid: str, mode: str, budget: int) -> str:
         left -= len(parts[0]) + 1
         ids: list[str] = []
         if compact and sid:
-            text, ids = _anchor(con, sid, left)
+            # the pinned tier with its descriptions comes first: the anchor gets
+            # what is left of the budget after it, and the brief leaves out what
+            # the anchor names
+            pinned, pin_ids = brief(con, sid, min(BRIEF_BUDGET, left), pins_only=True)
+            hold: int = len(BRIEF_MORE.format(n=ALL)) + 2  # its last line, a gap
+            text, ids = _anchor(
+                con, sid, left - (len(pinned) + hold if pinned else 0), pin_ids
+            )
             if text:
                 parts.append(text)
                 left -= len(text) + 1
-        text, named = brief(con, sid, min(BRIEF_BUDGET, left))
+        text, named = brief(con, sid, min(BRIEF_BUDGET, left), skip=ids)
         parts += [text, LOOKUP]
         out: str = "\n".join(p for p in parts if p)
         if len(out) > budget:
             return ""
         if sid:
             keys: list[str] = [f"e:{i}" for i in dict.fromkeys([*ids, *named])]
-            ix.mark_shown(con, sid, [*keys, "focus"])
+            _mark(con, repo, sid, [*keys, "focus"])
         return out
     finally:
         con.close()
@@ -904,7 +948,7 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
             used += 1 + len(line)
         if not keys:
             return ""
-        ix.mark_shown(con, sid, [*keys, *([asked] if asked else [])])
+        _mark(con, repo, sid, [*keys, *([asked] if asked else [])])
         return "\n".join(lines)
     finally:
         con.close()
@@ -964,7 +1008,7 @@ def _file_pointers(repo: Path, sid: str, path: str, budget: int) -> str:
             lines.append(line)
             keys += [f"e:{h.id}", *([f"p:{h.id}"] if h.pin else [])]
             used += 1 + len(line)
-        ix.mark_shown(con, sid, keys)
+        _mark(con, repo, sid, keys)
         return "\n".join(lines) if len(lines) > 1 else ""
     finally:
         con.close()
@@ -1150,6 +1194,10 @@ def _cmd_brief(a: argparse.Namespace) -> int:
 
 
 def _cmd_focus(a: argparse.Namespace) -> int:
+    if not _sid(a):  # nobody can be said to claim, run or log anything
+        print(f"rk focus: no session id ({SID_ENV} is not set); give --sid SID",
+              file=sys.stderr)
+        return 0
     con: sqlite3.Connection = _index().open_index(_repo(a))
     try:
         text: str = focus(con, _sid(a), compact=a.compact)

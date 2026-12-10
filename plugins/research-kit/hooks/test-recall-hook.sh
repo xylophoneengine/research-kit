@@ -35,6 +35,17 @@ if M == "slowimport":
     time.sleep(30)
 
 
+DEFER: bool = False  # the hook sets it: marks wait for confirm()
+PENDING: list[object] = []
+
+
+def confirm() -> None:
+    p: str = os.environ.get("RECALL_CONFIRM", "")
+    if p:
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(f"confirm {DEFER}\n")
+
+
 def _log(*a: object) -> None:
     p: str = os.environ.get("RECALL_LOG", "")
     if p:
@@ -59,6 +70,12 @@ def _ret(text: str) -> object:
         return "\n".join(["- D-1 " + "x" * 90] * 400)
     if M == "empty":
         return ""
+    if M == "focus":  # what the real focus prints for a session of a claimed stage
+        return (
+            "[rk focus] session s1aaaaaa (ledger records)\n"
+            "stage: S-1 01-x (claimed by s1aaaaaa)\nrunning (1):\n"
+            "- T-1 sr1 1m: first job\nlast: 10:00 add D-1"
+        )
     return text
 
 
@@ -127,6 +144,22 @@ for m in slow slowimport; do
   t0=$SECONDS; out="$(RECALL_STUB=$m start "$SID")"; rc0 "start-$m" $?
   same "start-$m" "$out" "$today"; [ $((SECONDS - t0)) -le 10 ] || { echo "FAIL start-$m took $((SECONDS - t0)) s"; fail=1; }
 done
+# DB-131: recall marks what it showed only when the hook confirms it has the text, and
+# the hook confirms only a text it prints whole; a call over the wait never confirms
+C="$(mktemp -d)/confirm"
+: > "$C"; out="$(RECALL_CONFIRM="$C" start "$SID")"; rc0 confirm $?
+[ "$(cat "$C")" = "confirm True" ] || { echo "FAIL confirm-text: got '$(cat "$C")'"; fail=1; }
+for m in raise garbage print exit empty long; do
+  : > "$C"; out="$(RECALL_CONFIRM="$C" RECALL_STUB=$m start "$SID")"
+  case $m in
+    empty|print) want="confirm True";;   # nothing to say: nothing is held back either
+    *) want="";;
+  esac
+  [ "$(cat "$C")" = "$want" ] || { echo "FAIL confirm-$m: got '$(cat "$C")', want '$want'"; fail=1; }
+done
+: > "$C"; t0=$SECONDS; out="$(RK_RECALL_WAIT=0.3 RECALL_CONFIRM="$C" RECALL_STUB=slow start "$SID")"
+[ -s "$C" ] && { echo "FAIL confirm-slow: confirmed a call that was abandoned"; fail=1; }
+[ $((SECONDS - t0)) -le 2 ] || { echo "FAIL confirm-slow waited $((SECONDS - t0)) s"; fail=1; }
 # R10: one hook output stays under the ceiling even when recall overshoots its budget
 out="$(RECALL_STUB=long start "$SID")"; n="$(printf '%s\n' "$out" | wc -m | tr -d ' ')"
 [ "$n" -le 9500 ] || { echo "FAIL start-long: $n characters"; fail=1; }
@@ -149,6 +182,28 @@ for m in raise garbage print exit; do
 done
 # pre is untouched by recall
 : > "$L"; printf '%s' "$SID" | bash "$H" pre >/dev/null; [ -s "$L" ] && { echo "FAIL pre asked recall"; fail=1; }
+# DB-129 / DB-130: a running task and the stage are named once. T-1 runs and the focus
+# block lists it, T-2 runs and the focus block does not: T-1 leaves the open list and
+# the newest entries (today's block), T-2 stays; the stage is named by today's `stage:`
+# line, not again by the focus block
+R2="$(mktemp -d)"; mkdir -p "$R2/pm"; : > "$R2/pm/ledger.jsonl"
+CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test python3 -I "$REAL/skills/research-kit/scripts/rk.py" add stage paper-x --open --desc d --repo "$R2" >/dev/null || { echo "FAIL once-setup: no stage"; fail=1; }
+for n in 1 2; do
+  printf '%s\n' "{\"ts\": \"2026-01-01T10:0$n:00+01:00\", \"who\": \"lead\", \"ev\": \"add\", \"id\": \"T-$n\", \"f\": {\"type\": \"task\", \"title\": \"job $n\", \"status\": \"running\", \"owner\": \"sr$n\", \"note\": \"\", \"links\": [], \"refs\": []}}"
+done >> "$R2/pm/ledger.jsonl"
+for m in post start; do
+  off; plain="$(printf '%s' "$SID" | CLAUDE_PROJECT_DIR="$R2" bash "$H" $m)"; on
+  [ "$(printf '%s\n' "$plain" | grep -c '^T-1 \|^T-2 ')" = 2 ] || { echo "FAIL once-$m: today's list lacks the rows: $plain"; fail=1; }
+  out="$(printf '%s' "$SID" | CLAUDE_PROJECT_DIR="$R2" RECALL_STUB=focus bash "$H" $m)"; rc0 "once-$m" $?
+  [ "$(printf '%s\n' "$out" | grep -c 'T-1')" = 1 ] || { echo "FAIL once-$m: T-1 is not named once: $out"; fail=1; }
+  [ "$(printf '%s\n' "$out" | grep -c '^T-2 ')" = 1 ] || { echo "FAIL once-$m: T-2 left the list: $out"; fail=1; }
+  has "once-$m" "- T-1 sr1 1m: first job" "$out"
+  [ "$(printf '%s\n' "$out" | grep -c '^stage: ')" = 1 ] || { echo "FAIL once-$m: the stage is named more than once: $out"; fail=1; }
+  last "once-$m" "last: 10:00 add D-1" "$out"
+done
+# recall says nothing or fails: today's block is whole (R12)
+out="$(printf '%s' "$SID" | CLAUDE_PROJECT_DIR="$R2" RECALL_STUB=raise bash "$H" post)"
+same once-raise "$out" "$(off; printf '%s' "$SID" | CLAUDE_PROJECT_DIR="$R2" bash "$H" post; on)"
 
 # ---- HOOKS 2: prompt pointers ----------------------------------------------
 pin() { printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"prompt\": \"$1\"$2}" | bash "$PR"; }

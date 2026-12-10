@@ -306,38 +306,58 @@ def _recall(func: str, budget: int, *args: object) -> str:
     """recall.<func>(*args, budget) as text fit to `budget`; '' when recall.py is
     missing, raises, exits, returns no str or takes over RECALL_WAIT (R12: a hook
     never fails or changes today's output because of recall). Its stdout and stderr
-    are held while it runs, so nothing it prints reaches the hook output."""
+    are held while it runs, so nothing it prints reaches the hook output.
+    Recall marks what it showed only when told (DB-131): `confirm()` runs here, in
+    the hook's own thread, once the text is in hand and fits; a call that outlives
+    the wait is abandoned with its marks unwritten."""
     import threading
 
     if budget <= 0 or not _recall_path().is_file():
         return ""
-    box: list[object] = [""]
+    box: list[object] = [None]  # None: nothing came back (a failure, or too slow)
 
     def run() -> None:
         try:
-            box[0] = getattr(_recall_module(), func)(*args, budget)
+            mod: ModuleType = _recall_module()
+            mod.DEFER = True
+            getattr(mod, "PENDING", []).clear()  # a stub recall has none
+            box[0] = getattr(mod, func)(*args, budget)
         except BaseException:  # SystemExit and KeyboardInterrupt in recall too
-            box[0] = ""
+            box[0] = None
 
     out, err = sys.stdout, sys.stderr
     sys.stdout = sys.stderr = io.StringIO()
     # ponytail: a call over RECALL_WAIT is abandoned, not killed (Python cannot kill a
     # thread); main() then leaves with os._exit. What it prints after that is lost.
-    # Known window (crit1 F6): recall may have marked its entries (and a q: / f: key)
-    # shown just after the wait gave up, so they are never pointed at in this session
-    # and a question passes unannounced; fix: recall marks shown only on a hook's
-    # confirm call after the text was printed.
     t: threading.Thread = threading.Thread(target=run, daemon=True)
     try:
         t.start()
-        t.join(RECALL_WAIT)
+        t.join(_wait())
     finally:
         sys.stdout, sys.stderr = out, err
     if t.is_alive():
         _LATE[0] = True
         return ""
     res: object = box[0]
-    return _fit(res, budget) if isinstance(res, str) else ""
+    if not isinstance(res, str):
+        return ""
+    text: str = _fit(res, budget)
+    if text == res.rstrip("\n"):  # all of it is printed: only then it counts as shown
+        confirm: object = getattr(sys.modules.get("rk_recall"), "confirm", None)
+        if callable(confirm):
+            try:
+                confirm()
+            except Exception:  # noqa: BLE001 - never fails the hook
+                pass
+    return text
+
+
+def _wait() -> float:
+    """RECALL_WAIT, or RK_RECALL_WAIT (seconds) when that is a number (tests)."""
+    try:
+        return float(os.environ.get("RK_RECALL_WAIT", "")) or RECALL_WAIT
+    except ValueError:
+        return RECALL_WAIT
 
 
 def _recall_off(root: str) -> bool:
@@ -1591,19 +1611,57 @@ def handoff(mode: str) -> int:
     with contextlib.redirect_stdout(buf):
         _handoff_text(mode, root, ledger, sid)
     today: str = buf.getvalue()
-    sys.stdout.write(today)
-    sys.stdout.flush()  # out before recall runs: a slow recall cannot hold it back
+    text: str = ""
     if ledger and mode != "pre":  # 3.7 (a), (b): the session block after today's
         src: str = _field(data, "source")
         how: str = (
             "compact" if mode == "post" else "clear" if src == "clear" else "start"
         )
-        text: str = _recall(
+        text = _recall(
             "session_block", CEILING - len(today), Path(_pm_root(root)), sid, how
         )
-        if text:
-            print(text)
+        today, text = _once(today, text)  # what the session block says, said once
+    sys.stdout.write(today)
+    if text:
+        print(text)
     return 0
+
+
+RUN_ROW_RE: re.Pattern[str] = re.compile(r"(?!S-)([A-Z]+-\d+)\s+running\s")  # rk list
+EVENT_ROW_RE: re.Pattern[str] = re.compile(  # rk recent
+    r"\d{4}-\d\d-\d\dT\d\d:\d\d \S+ \S+ ([A-Z]+-\d+) running: "
+)
+
+
+def _once(today: str, text: str) -> tuple[str, str]:
+    """(today, text) with nothing said twice (DB-129, DB-130): a task that the session
+    block's `running` part lists leaves today's open list and newest entries, and the
+    session block's own `stage:` line goes when today's block names the stage."""
+    lines: list[str] = text.split("\n")
+    listed: set[str] = set()
+    inside: bool = False
+    for ln in lines:
+        m: re.Match[str] | None = re.match(r"- ([A-Z]+-\d+) ", ln)
+        if ln.startswith("running ("):
+            inside = True
+        elif inside and m is not None:
+            listed.add(m.group(1))
+        else:
+            inside = False
+
+    def dup(ln: str) -> bool:
+        found: list[re.Match[str] | None] = [
+            rx.match(ln) for rx in (RUN_ROW_RE, EVENT_ROW_RE)
+        ]
+        return any(x is not None and x.group(1) in listed for x in found)
+
+    old: list[str] = [ln for ln in today.split("\n") if not dup(ln)]
+    if any(ln.startswith("stage: ") for ln in old):
+        for i, ln in enumerate(lines[:3]):
+            if ln.startswith("stage: "):
+                del lines[i]
+                break
+    return "\n".join(old), "\n".join(lines)
 
 
 def _handoff_text(mode: str, root: str, ledger: bool, sid: str) -> None:
