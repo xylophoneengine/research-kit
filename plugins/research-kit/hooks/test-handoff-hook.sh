@@ -73,6 +73,15 @@ body="$(cat "$af" 2>/dev/null)"
 has auto-file "## rk list" "$body"; has auto-file "T-1" "$body"
 has auto-file "## rk recent -n 30" "$body"; has auto-file "## git status --short" "$body"
 out="$(bash "$H" post)"; has post-auto "$af" "$out"; has post-auto "PreCompact hook" "$out"
+# hunt finding 3: a session started in a subfolder of the repo (CLAUDE_PROJECT_DIR is the
+# launch folder) gets the same blocks; pre writes into the repo's pm/, never a new one
+mkdir -p "$R/paper/draft"
+out="$(CLAUDE_PROJECT_DIR="$R/paper/draft" bash "$H" start)"
+has sub-start "Ledger tool" "$out"; has sub-start "T-1" "$out"
+out="$(CLAUDE_PROJECT_DIR="$R/paper/draft" bash "$H" post)"
+has sub-post "Decisions and done work" "$out"; has sub-post "T-1" "$out"
+out="$(CLAUDE_PROJECT_DIR="$R/paper/draft" bash "$H" pre)"; has sub-pre "Decisions and done work" "$out"
+[ ! -e "$R/paper/draft/pm" ] || { echo "FAIL sub-pre: a pm/ was made in the subfolder"; fail=1; }
 # newest by name wins, an older one is not named
 A3="$(mktemp -d)"; mkdir -p "$A3/pm" "$A3/pm/handoffs/compact"; : > "$A3/pm/ledger.jsonl"
 : > "$A3/pm/handoffs/compact/auto-20200101T000000Z.md"; : > "$A3/pm/handoffs/compact/auto-20300101T000000Z.md"

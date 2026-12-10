@@ -4,6 +4,8 @@
 G="$(cd "$(dirname "$0")" && pwd)/guard-delete.sh"
 export CLAUDE_PLUGIN_ROOT=/PLUG
 W=/PLUG/skills/waste/waste.sh
+# the ledger rule (hunt finding 6) reads the project folder: a scratch repo, never the caller's
+export CLAUDE_PROJECT_DIR="$(mktemp -d)"; mkdir -p "$CLAUDE_PROJECT_DIR/pm" && : > "$CLAUDE_PROJECT_DIR/pm/ledger.jsonl"
 fail=0
 t() {
   local got
@@ -160,6 +162,16 @@ ta deny "cat $V >> /tmp/x"; ta deny "git show HEAD:$V --output=/tmp/x"; ta deny 
 ta deny "grep x $V & $V a"; ta deny "FOO=1 grep x $V"; ta deny "grep x $V \$(id)"
 ta none "grep -n x $V 2>/dev/null"; ta none "sed -n '1,5p;9p' $V"; ta none "git -C d --no-pager log --oneline -- $V | head -3"
 ta none "cd skills && grep -c x $V >&2"
+# hunt finding 5: rg, find, shellcheck, diff and bash -n read the helper; their run / write
+# options (rg --pre / --hostname-bin, find -exec / -ok / -delete / -fprint) still deny
+ta none "rg -n 'reason' $V"; ta none "find skills -name waste.sh"; ta none "find . -name '*.sh' -path '*waste*' -print"
+ta none "shellcheck $V"; ta none "diff $V /tmp/old-waste.sh"; ta none "bash -n $V"; ta none "sh -n $V"
+ta none "rg -c x $V 2>/dev/null | head -3"
+ta deny "rg --pre bash x $V"; ta deny "rg --pre=sh x $V"; ta deny "rg -n x --pre sh $V"; ta deny "rg --hostname-bin=$V x f"
+ta deny "find skills -name waste.sh -execdir sh {} \\;"; ta deny "find skills -name waste.sh -ok bash {} \\;"
+ta deny "find skills -name waste.sh -fprint /tmp/x"; ta deny "find $V -delete"
+ta deny "bash -n $V && bash $V a b c"; ta deny "bash -n -c x $V"; ta deny "bash -x $V a"; ta deny "shellcheck $V; $V a"
+ta deny "diff $V x > /tmp/w"; ta deny "BASH_ENV=$V bash -n x"
 # crit8 B2: blank_quoted is quadratic; a long line takes the old path at once (deny) instead of
 # running past the hook timeout (a timeout gives no decision and the command runs)
 long="$(printf '%040000d' 0)"; s0=$SECONDS
@@ -305,7 +317,17 @@ t deny 'echo rm f | python3'
 t deny '"rm" x'; t deny "'rm' -rf x"; t deny 'r"m" x'; t deny '"/bin/rm" x'
 # a judged body that does not read is judged line by line: a readable delete line denies, an
 # unreadable line asks (crit1 B2: bash runs line 1 here before its syntax error)
-t ask $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test'; t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'
+t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'
+# hunt finding 4: an unreadable line without a delete word is data (bash stops at it before
+# running anything after the quote); one with a delete word still asks (crit1 B2, below)
+for c in $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test' \
+  $'python3 -m pytest -q && git commit -m "$(cat <<\'EOF\'\nhooks: don\'t print the list twice\nEOF\n)"' \
+  $'cat > notes/plan.md <<\'EOF\'\nThe user\'s call: keep the viewer.\nEOF\nrk list' \
+  $'echo "don\'t" | bash'; do
+  t none "$c"; ta none "$c"
+done
+t ask $'cat > x.sh <<\'EOF\'\nit\'s\necho \'a\nb\'; rm f\nEOF\nsh x.sh'; ta deny $'cat > x.sh <<\'EOF\'\nit\'s\necho \'a\nb\'; rm f\nEOF\nsh x.sh'
+t ask $'cat > notes.md <<\'EOF\'\nit\'s time to rm the cache\nEOF\nnpm test'
 t ask $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho \'open\nEOF'; t ask $'cat <<\'EOF\' | sh\nrm -rf x \'a\nb\'\necho \'open\nEOF'
 ta deny $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho \'open\nEOF'
 # A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays
@@ -348,5 +370,30 @@ quick deny "$p"
 quick ask "$(printf "\$(('((')) %.0s" $(seq 9000))"; t deny ': $(( $(rm -rf x) ))'; t none ': $(( 1 + 2 ))'
 quick deny $'rm -rf x\n'"$(printf "\$(('((')) %.0s" $(seq 9000))"  # crit1 n1: over the budget, a delete word denies
 quick deny "iex @'"$'\n'"$(printf 'Get-Date\n%.0s' $(seq 11000))"$'\nRemove-Item x\n\'@' tp  # crit1 N2
+# hunt finding 6: a Bash write to a file only rk writes (redirection, tee, sed -i, perl -i,
+# the target of cp / ln / install, any mv operand, dd of=, truncate) is denied with the
+# ledger guard's text, as an Edit is; reading or copying it out is not
+for c in 'echo x >> pm/ledger.jsonl' "sed -i '' 's/open/done/' pm/ledger.jsonl" 'sed -i.bak -e s/a/b/ pm/ledger.jsonl' \
+  'printf x > ./pm/STATUS.md' 'echo x | tee -a pm/ledger.jsonl' 'cp /tmp/l.jsonl pm/ledger.jsonl' \
+  'mv pm/ledger.jsonl /tmp/old' 'mv new.jsonl pm/ledger.jsonl' "perl -pi -e 's/a/b/' pm/ledger.jsonl" \
+  'cat x &> pm/ledger.jsonl' 'echo x >| pm/inbox.jsonl' 'echo x >> pm/viewer-notes.jsonl' \
+  'echo x > pm/stages/07-x/LEDGER.md' 'dd if=x of=pm/ledger.jsonl' 'truncate -s 0 pm/ledger.jsonl' \
+  "bash -c 'echo x >> pm/ledger.jsonl'" $'cat >> pm/ledger.jsonl <<\'EOF\'\n{"id": "T-1"}\nEOF' \
+  'cd /r && echo x >> "/r/pm/ledger.jsonl"' 'install -m 644 x /r/PM/Ledger.jsonl' 'echo x >& pm/ledger.jsonl' \
+  'sudo tee pm/ledger.jsonl < x' 'echo x 1> pm/ledger.jsonl'; do
+  t deny "$c"; ta deny "$c"
+done
+reason="$(jq -n --arg c 'echo x >> pm/ledger.jsonl' '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+case "$reason" in "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool"*"doctor"*) ;;
+  *) echo "FAIL ledger write reason: $reason"; fail=1;; esac
+for c in 'grep x pm/ledger.jsonl' 'cat pm/ledger.jsonl | head' 'cp pm/ledger.jsonl /tmp/copy.jsonl' 'sed -n 1p pm/ledger.jsonl' \
+  'wc -l pm/ledger.jsonl > /tmp/n' 'diff pm/ledger.jsonl /tmp/x' 'echo pm/ledger.jsonl' 'echo x > pm/ledger.jsonl.bak' \
+  'sed s/a/b/ pm/ledger.jsonl > /tmp/x' "git commit -m 'fix > pm/ledger.jsonl'" 'echo x 2>&1 >/dev/null' \
+  $'cat > notes.md <<\'EOF\'\necho x >> pm/ledger.jsonl\nEOF'; do
+  t none "$c"
+done
+# outside a repo with a ledger the rule is off, as the ledger guard is; in a subfolder it holds
+CLAUDE_PROJECT_DIR="$(mktemp -d)" t none 'echo x >> pm/ledger.jsonl'
+mkdir -p "$CLAUDE_PROJECT_DIR/paper"; CLAUDE_PROJECT_DIR="$CLAUDE_PROJECT_DIR/paper" t deny 'echo x >> ../pm/ledger.jsonl'
 [ "$fail" = 0 ] && echo "guard tests ok"
 exit "$fail"

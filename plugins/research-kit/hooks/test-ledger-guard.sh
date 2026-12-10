@@ -43,6 +43,10 @@ deny_cases() {
   t "$1" MultiEdit file_path "$R/pm/ledger.jsonl"
 }
 deny_cases deny
+# hunt finding 3: a session started in a subfolder of the repo (CLAUDE_PROJECT_DIR is the
+# launch folder): the guard finds the ledger above it, as rk does
+mkdir -p "$R/paper/draft"
+CLAUDE_PROJECT_DIR="$R/paper/draft" deny_cases deny
 
 # pass: open task named, chat without DELIVERABLE, object message, other files, other tools
 t none Agent prompt $'You are sr1\nDELIVERABLE: x\nTASK: T-1'
@@ -65,6 +69,12 @@ case "$er" in *"$RK\" doctor"*"names the line"*) ;; *) echo "FAIL edit reason do
 case "$er" in *"by hand outside Claude"*) ;; *) echo "FAIL edit reason lacks the by-hand clause"; fail=1;; esac
 case "$(reason Agent prompt $'DELIVERABLE: x')" in
   "refused:"*"TASK: T-"*) ;; *) echo "FAIL brief reason text"; fail=1;; esac
+
+# hunt finding 10: an edit through a symlink to a guarded file, or through a linked folder
+ln -s "$R/pm/ledger.jsonl" "$R/entries.jsonl"; ln -s "$R/pm" "$R/data"; ln -s "$R/pm/stages" "$R/st"
+t deny Edit file_path "$R/entries.jsonl"; t deny Write file_path "$R/data/STATUS.md"
+t deny MultiEdit file_path "$R/data/inbox.jsonl"; t deny Edit file_path "$R/st/03b/LEDGER.md"
+t none Edit file_path "$R/data/README.md"; t none Write file_path "$R/entries2.jsonl"
 
 # path spellings: relative, doubled slash, /./ (normalised before matching)
 t deny Edit file_path "pm/ledger.jsonl"
@@ -286,6 +296,16 @@ t none Agent prompt 'never name a file REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*
 case "$(reason Agent prompt 'write report.md')" in
   "report.md: Claude Code refuses"*"<name>-r<round>.md"*"Bash"*) ;;
   *) echo "FAIL report-name reason text"; fail=1;; esac
+# hunt finding 9: markdown emphasis around a name is no glob (it slipped through); a glob
+# inside the emphasis still names no file; a name given only to forbid it is still denied,
+# and the deny text says the brief need not name it at all
+t deny Agent prompt 'Look up the Python 3.9 release date. Output file: **notes/SUMMARY.md**'
+t deny Agent prompt 'Output file: __notes/REPORT-x.md__.'; t deny SendMessage message 'write *analysis.md*, then stop'
+t none Agent prompt 'never name a file **REPORT*.md** or *SUMMARY*.md*'; t none Agent prompt 'keep _summary.md and _report_ apart'
+l1='Look up the Python 3.9 release date. Write the answer to notes/py39.md (never to SUMMARY.md, Claude Code refuses that name).'
+t deny Agent prompt "$l1"
+case "$(reason Agent prompt "$l1")" in *"or do not name the file at all"*) ;;
+  *) echo "FAIL report-name reason lacks: or do not name the file at all"; fail=1;; esac
 
 # repo without a ledger: the hook does nothing
 CLAUDE_PROJECT_DIR="$(mktemp -d)"

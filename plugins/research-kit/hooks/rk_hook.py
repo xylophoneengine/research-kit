@@ -145,9 +145,13 @@ PS_WORD: str = r"(?i)(^|[^\w.-])(remove-item|ri|rm|rmdir|rd|del|erase)(\s|$|[;|&
 SEP: str = ";&|(){}"
 CAP: int = 2000  # above it the waste.sh read-only exception is not tried (deny)
 READ: str = (
-    r"(grep|egrep|fgrep|wc|head|tail|cat|ls|cd"
+    r"(grep|egrep|fgrep|wc|head|tail|cat|ls|cd|shellcheck|diff"
     r"|git(\s+(-C\s+\S+|--no-pager))*\s+(diff|log|show))(\s.*)?"
     r"|sed\s+-n\s+[\"']?[0-9][0-9,$p_]*[\"']?(\s+[^-\s]\S*)*\s*"
+    # hunt finding 5: these read too, without the options that run or write a file
+    r"|rg(?!.*\s--(pre|hostname-bin)\b)(\s.*)?"
+    r"|find(?!.*\s-(exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)\b)(\s.*)?"
+    r"|(ba)?sh\s+-n(\s+[^-\s]\S*)+\s*"
 )
 TO_WASTE: str = (
     "Deleting is off. Subagent/teammate: put one line per item at column 0 of your "
@@ -256,6 +260,20 @@ def _worktree_ledger(root: str) -> bool:
     if not re.search(r"^gitdir: .*[/\\]worktrees[/\\]", text, re.M):
         return False
     return _rk_run(["list", "--limit", "1"], root)[0] == 0
+
+
+def _kit_root(root: str) -> str:
+    """The session's repo folder: `root` or the nearest parent holding
+    pm/ledger.jsonl (a session started in a subfolder, hunt finding 3; rk finds the
+    ledger the same way). The walk stops at the nearest git top level (a .git file or
+    folder): a submodule or nested repo is not the kit repo. Else `root`."""
+    start: Path = Path(os.path.abspath(root))
+    for d in (start, *start.parents):
+        if (d / "pm" / "ledger.jsonl").is_file():
+            return root if d == start else str(d)
+        if os.path.lexists(d / ".git"):
+            break
+    return root
 
 
 # ---- recall (v0.3 context injection, design 3.7) ------------------------------
@@ -775,12 +793,14 @@ def _words(skel: str) -> list[tuple[bool, str]]:
 
 class _Cmd:
     """A simple command: its words, heredoc / here-string bodies, whether a
-    redirection writes a file, and (filled in later) its argv."""
+    redirection writes a file, the files its redirections write, and (filled in
+    later) its argv."""
 
     def __init__(self) -> None:
         self.words: list[str] = []
         self.bodies: list[str] = []
         self.writes: bool = False
+        self.targets: list[str] = []
         self.argv: list[str] = []
 
 
@@ -799,6 +819,9 @@ def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]
                 cur.bodies.append(docs[int(t[1:])])
             elif ">" in redir and redir[-1] != "&" and not t.startswith("/dev/"):
                 cur.writes = True
+                cur.targets.append(t)
+            elif ">" in redir:  # >& word: a file unless an fd (>&2, >&-)
+                cur.targets.append(t)
             elif not redir and t == "{" and (cur.words or cur.bodies):
                 pipe.append(cur)  # function f { / coproc n {: a command follows
                 cur = _Cmd()
@@ -973,6 +996,27 @@ def _operands(words: list[str]) -> str:
     return " ".join(w for w in words if not w.startswith("-")) or "?"
 
 
+def _written(argv: list[str], win: bool) -> list[str]:
+    """The operands a command writes or moves (hunt finding 6): tee's and
+    truncate's files, sed -i / perl -i's files, every mv operand, the last operand of
+    cp / ln / install / rsync, dd's of=. Redirections are _Cmd.targets."""
+    if not argv:
+        return []
+    n: str = _name(argv[0], win)
+    ops: list[str] = [a for a in argv[1:] if a[:1] != "-"]
+    if n in ("tee", "mv", "truncate"):
+        return ops
+    if n in ("sed", "gsed", "perl") and any(
+        a.startswith("--in-place") or _flag(a, "i", "--in-place") for a in argv[1:]
+    ):
+        return ops
+    if n in ("cp", "ln", "install", "rsync"):
+        return ops[-1:]
+    if n == "dd":
+        return [a[3:] for a in argv[1:] if a.startswith("of=")]
+    return []
+
+
 class _Judge:
     """Walks a command: `deny` for a delete, `asks` for a worktree or branch removal
     that git itself guards (A2). Raises _Unreadable."""
@@ -982,6 +1026,7 @@ class _Judge:
         self.deny: bool = False
         self.asks: list[str] = []
         self.unread: str = ""  # why a part could not be read (ask), when no deny
+        self.ledger: str = ""  # guarded_file of a file the command writes (finding 6)
         self.work: list[int] = [0]
         self.seen: set[tuple[str, bool, bool]] = set()  # judged once (crit1 B1)
 
@@ -1013,6 +1058,8 @@ class _Judge:
                 c.writes = c.writes or tee and any(
                     not a.startswith(("-", "/dev/")) for a in c.argv[1:]
                 )
+                for f in [*c.targets, *_written(c.argv, win)]:
+                    self.ledger = self.ledger or guarded_file(f) or ""
         cmds: list[_Cmd] = [c for _, pipe in pipes for c in pipe]
         plain: bool = all(_text_only(c.argv, win) for c in cmds)
         runner: bool = any(_runs_code(c.argv, win) for c in cmds)
@@ -1048,8 +1095,10 @@ class _Judge:
     def _code(self, text: str, depth: int, py: bool) -> None:
         """`text` is run by a shell or (py) by Python. Unreadable as a whole, it is
         judged line by line (a delete on a readable line still denies); a line that
-        does not read makes the command ask (crit1 B2: bash may run a delete whose
-        quote spans lines before it hits the syntax error). Python need not read."""
+        does not read and holds a delete word makes the command ask (crit1 B2: bash
+        may run a delete whose quote spans lines before it hits the syntax error);
+        without one it is data (hunt finding 4: "it's" in a heredoc body asked).
+        Python need not read."""
         if PYDEL.search(text):
             self.deny = True
             return
@@ -1064,7 +1113,8 @@ class _Judge:
                 except _TooDeep:
                     raise
                 except _Unreadable as e:
-                    self.unread = self.unread or str(e)
+                    if re.search(BIG_DEL, ln, re.A):
+                        self.unread = self.unread or str(e)
 
     def _simple(self, argv: list[str], depth: int, win: bool) -> None:
         if not argv:
@@ -1224,11 +1274,14 @@ def _ps_del(skel: str) -> bool:
     )
 
 
-def verdict(cmd: str, powershell: bool = False) -> tuple[str, str]:
-    """("deny", "") for a delete; ("ask", one-line reason) for a worktree or branch
-    removal git guards (A2); ("unread", reason) for a command the guard cannot read;
-    else ("", ""). The PowerShell rules and the py launcher apply to the PowerShell
-    tool and on Windows only."""
+def verdict(
+    cmd: str, powershell: bool = False, ledger: bool = True
+) -> tuple[str, str]:
+    """("deny", "") for a delete; with `ledger`, ("ledger", what guarded_file says)
+    for a write to a file only rk writes; ("ask", one-line reason) for a worktree or
+    branch removal git guards (A2); ("unread", reason) for a command the guard cannot
+    read; else ("", ""). The PowerShell rules and the py launcher apply to the
+    PowerShell tool and on Windows only."""
     win: bool = powershell or WINDOWS
     judge: _Judge = _Judge(win)
     why: str = ""
@@ -1246,6 +1299,8 @@ def verdict(cmd: str, powershell: bool = False) -> tuple[str, str]:
     why = why or judge.unread
     if judge.deny:
         return "deny", ""
+    if ledger and judge.ledger:
+        return "ledger", judge.ledger
     if why:
         return "unread", f"The research-kit delete guard cannot read this ({why})"
     return ("ask", "; ".join(judge.asks) + ".") if judge.asks else ("", "")
@@ -1265,6 +1320,13 @@ def guard_delete() -> int:
     powershell: bool = _field(data, "tool_name") == "PowerShell"
     agent: bool = bool(_field(data, "agent_id"))
     decision, why = verdict(cmd, powershell)
+    if decision == "ledger":  # hunt finding 6: as the ledger guard, in its repos only
+        root: str = (
+            os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
+        )
+        if _ledger_root(root) is not None:
+            return _deny(_guarded_reason(why))
+        decision, why = verdict(cmd, powershell, ledger=False)
     # a teammate's prompt may never reach the user: what would ask is denied
     if decision == "unread" and agent:
         return _deny(
@@ -1334,13 +1396,54 @@ REFUSED_REPORT_NAME: re.Pattern[str] = re.compile(
 )
 
 
+def _guarded_reason(what: str) -> str:
+    """The deny text for a write to a file guarded_file names `what`."""
+    rk: str = f'{_py_cmd()} -I "{_rk()}"'
+    if what == "notes":
+        return (
+            "pm/viewer-notes.jsonl and pm/inbox.jsonl are written only through "
+            f'rk: {rk} note add "<text>" [--link ID]... --who <your name> (agents '
+            f"add notes, never edit or remove one; read with {rk} note list), "
+            f"{rk} inbox [take|dismiss] ... for the inbox. The viewer writes the "
+            "user's notes and suggestions."
+        )
+    if what == "record":
+        return (
+            "pm/stages/<stage>/LEDGER.md is generated and written once by "
+            f"stage-close ({rk} stage-close <S-n> ...), never by hand: an edit "
+            "would make it differ from the ledger it records. A correction is a "
+            "new ledger entry in the current stage (rk add, rk set), not a change "
+            "to this file."
+        )
+    return (
+        "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool: "
+        f"{rk} <add|start|close|drop|shelve|reopen|set|supersede|reref|"
+        "stage-close|import> ... STATUS.md is regenerated after every write "
+        "(render rebuilds it). A broken ledger line: run doctor "
+        f"({rk} doctor), it names the line; the fix is by hand outside Claude, "
+        "so ask the user."
+    )
+
+
+def _ledger_root(root: str) -> str | None:
+    """The session's repo folder (_kit_root) when it has a ledger or is a linked
+    worktree whose rk finds one; else None: the ledger rules are off."""
+    root = _kit_root(root)
+    if (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(root):
+        return root
+    return None
+
+
 def _refused_report_name(text: str, bases: list[str]) -> str | None:
     """The first path token in `text` (split on whitespace, quotes, backticks) whose
     basename Claude Code refuses a subagent to Write and that exists under none of
     `bases` (an existing file is something to read); else None. Globs (*) and URLs
-    are skipped: a rule quoting REPORT*.md names no file."""
+    are skipped: a rule quoting REPORT*.md names no file. Markdown emphasis around a
+    token (**x**, _x_) is taken off first (hunt finding 9)."""
     for tok in re.split(r"[\s'\"`]+", text):
         tok = tok.lstrip("([{<").rstrip(")]}>,.;:!?")
+        while len(tok) > 1 and tok[0] == tok[-1] and tok[0] in "*_":
+            tok = tok[1:-1].lstrip("([{<").rstrip(")]}>,.;:!?")
         if "*" in tok or "://" in tok:
             continue
         if not REFUSED_REPORT_NAME.fullmatch(re.split(r"[/\\]", tok)[-1]):
@@ -1359,37 +1462,18 @@ def ledger_guard() -> int:
     root: str = os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd")
     if not tool or not root:
         return 0
-    ledger: bool = (Path(root) / "pm" / "ledger.jsonl").is_file()
-    if not ledger and not _worktree_ledger(root):
+    found: str | None = _ledger_root(root)
+    if found is None:
         return 0
-    rk: str = f'{_py_cmd()} -I "{_rk()}"'
+    root = found
     if tool in ("Edit", "Write", "MultiEdit"):
-        what: str | None = guarded_file(_field(data, "tool_input", "file_path"))
-        if what == "ledger":
-            return _deny(
-                "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool: "
-                f"{rk} <add|start|close|drop|shelve|reopen|set|supersede|reref|"
-                "stage-close|import> ... STATUS.md is regenerated after every write "
-                "(render rebuilds it). A broken ledger line: run doctor "
-                f"({rk} doctor), it names the line; the fix is by hand outside Claude, "
-                "so ask the user."
-            )
-        if what == "notes":
-            return _deny(
-                "pm/viewer-notes.jsonl and pm/inbox.jsonl are written only through "
-                f'rk: {rk} note add "<text>" [--link ID]... --who <your name> (agents '
-                f"add notes, never edit or remove one; read with {rk} note list), "
-                f"{rk} inbox [take|dismiss] ... for the inbox. The viewer writes the "
-                "user's notes and suggestions."
-            )
-        if what == "record":
-            return _deny(
-                "pm/stages/<stage>/LEDGER.md is generated and written once by "
-                f"stage-close ({rk} stage-close <S-n> ...), never by hand: an edit "
-                "would make it differ from the ledger it records. A correction is a "
-                "new ledger entry in the current stage (rk add, rk set), not a change "
-                "to this file."
-            )
+        path: str = _field(data, "tool_input", "file_path")
+        # a symlink to a guarded file or a linked folder (hunt finding 10)
+        what: str | None = guarded_file(path) or (
+            guarded_file(os.path.realpath(path)) if path else None
+        )
+        if what:
+            return _deny(_guarded_reason(what))
         return _file_pointers(data, root)
     if tool == "AskUserQuestion":
         return _question_pointers(data, root)
@@ -1402,8 +1486,9 @@ def ledger_guard() -> int:
             f"{bad}: Claude Code refuses a subagent's Write of a file named REPORT*, "
             "SUMMARY*, FINDINGS* or ANALYSIS*.md (any case, any folder), so the "
             "agent's work would be lost. Rename the deliverable, e.g. "
-            "<name>-r<round>.md or notes.md. Do not tell the agent to work around "
-            "it via Bash."
+            "<name>-r<round>.md or notes.md, or do not name the file at all (a "
+            "brief that names one only to forbid it is refused too). Do not tell "
+            "the agent to work around it via Bash."
         )
     if _field(data, "agent_id"):
         return 0  # only the lead hands out work
@@ -1611,7 +1696,7 @@ def handoff(mode: str) -> int:
     if mode not in ("pre", "post", "start"):
         print("usage: handoff-hook.sh pre|post|start", file=sys.stderr)
         return 1
-    root: str = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    root: str = _kit_root(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     ledger: bool = (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(
         root
     )
@@ -1751,7 +1836,7 @@ def prompt() -> int:
               '"research-kit:surviving-compaction" and run its Prepare steps.')
     # 3.7 (c): pointers (slash commands too), skipped without any lookup for a short
     # prompt, a teammate, no session id, recall off, or a folder without a ledger
-    root: str = (
+    root: str = _kit_root(
         os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
     )
     sid: str = _hook_sid(data)

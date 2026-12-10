@@ -232,6 +232,10 @@ has prompt-text "pointers $R s1aaaaaa-recall-test prompt ${#Q} 599" "$(cat "$L")
 # v2 3.7 (c): a slash-command prompt is looked up too (I-1: /research-kit:rk-sync)
 : > "$L"; out="$(pin "/research-kit:rk-sync")"; has prompt-slash "[rk recall] STUB prompt" "$out"
 has prompt-slash "pointers $R s1aaaaaa-recall-test prompt 21 599" "$(cat "$L")"
+# hunt finding 3: a session started in a subfolder of the repo looks up the repo's ledger
+mkdir -p "$R/paper"; : > "$L"; out="$(CLAUDE_PROJECT_DIR="$R/paper" pin "$Q")"
+has prompt-subfolder "[rk recall] STUB prompt" "$out"
+has prompt-subfolder "pointers $R s1aaaaaa-recall-test prompt ${#Q} 599" "$(cat "$L")"
 # skip rules of 3.7 (c): no lookup at all
 : > "$L"
 out="$(pin "ok thanks")"; [ -z "$out" ] || { echo "FAIL prompt-skip short printed: $out"; fail=1; }
