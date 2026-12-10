@@ -35,6 +35,9 @@ Entry = L.Entry
 # no session id unless a test sets one (env(...)): claims, the default stage and
 # the session start lines depend on it, and the gate may run inside a session
 os.environ.pop(L.SID_ENV, None)
+# the hooks build a lookup index: in a temp dir, never under the user's home cache
+_INDEX_TMP: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
+os.environ["RK_INDEX_DIR"] = _INDEX_TMP.name
 CLOSED_D1: str = "closed S-1: sign-off D-1\nwrote pm/stages/"  # stage-close receipt
 
 

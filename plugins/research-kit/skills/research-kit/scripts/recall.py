@@ -110,7 +110,10 @@ NO_MATCH: str = (
 )
 BRIEF_COLD: str = "no pinned decisions yet: rk pin --suggest"
 SUSPECT: str = "suspect: {old} still in force, {new} says it replaces it"
-NEWER_NOTE: str = " (newer than {olds} on this subject; not formally superseded)"
+NEWER_NOTE: str = " (says it replaces {olds}; not formally superseded)"
+SAME_SUBJECT: str = (
+    "same subject?: {ids} (newest {new}): if one replaced the other, rk supersede"
+)
 # rk pin --suggest: a decision worded as a rule, or one that other entries link
 RULE_WORDS: tuple[str, ...] = ("always", "never", "only", "every", "must", "default")
 RULE_WEIGHT: int = 3  # one rule word in a title counts like three links
@@ -149,7 +152,8 @@ class Line:
     terms: tuple[str, ...]
     why: str = ""  # about a file: "ref" or "via <ID>"
     head: tuple[str, ...] = ()  # those of `terms` matched in title or label
-    newer: str = ""  # the newest decision that replaces this one in words
+    newer: str = ""  # the newest decision that says it replaces this one
+    alike: str = ""  # the newest decision whose title starts like this one's
 
 
 # ---- modules, repo, small helpers ---------------------------------------------
@@ -259,16 +263,19 @@ def _from_row(r: sqlite3.Row) -> Line:
     )
 
 
-def _hit_line(x: Line) -> str:
-    """The frozen line shape: <ID> <state> <rel> <title><flags>[ <why>]; flags:
-    pin, the stage, `replaced? by <ID>` (a newer decision replaces it in words)."""
+def _hit_line(x: Line, num: float) -> str:
+    """The frozen line shape: <ID> <state> <num> <title><flags>[ <why>]. `num`
+    (0.00 to 1.00) is what the list is ordered by, not the plain match. Flags:
+    pin, the stage, `replaced? by <ID>` (a newer decision says it replaces this
+    one) or `same subject as <ID>?` (a newer title starts alike: a hint)."""
     state: str = "in-force" if x.inforce else x.status
     parts: list[str] = [
         p for p in ("pin" if x.pin else "", x.stage,
-                    f"replaced? by {x.newer}" if x.newer else "") if p
+                    f"replaced? by {x.newer}" if x.newer else "",
+                    f"same subject as {x.alike}?" if x.alike else "") if p
     ]
     flags: str = f" [{','.join(parts)}]" if parts else ""
-    return f"{x.id} {state} {x.rel:.2f} {x.title}{flags}{' ' + x.why if x.why else ''}"
+    return f"{x.id} {state} {num:.2f} {x.title}{flags}{' ' + x.why if x.why else ''}"
 
 
 def _tagged(x: Line) -> str:
@@ -289,16 +296,12 @@ def _suspects(con: sqlite3.Connection) -> list[tuple[str, str]]:
 
 
 def _newest(con: sqlite3.Connection) -> dict[str, str]:
-    """Old decision in force -> the newest member of what replaces it in words:
-    the index's suspect pairs (a newer decision says so) and same-subject
-    chains, followed to their end. The one place that reads those pairs: both
-    lists are (old, new), the last pair of an old one wins."""
-    ix: ModuleType = _index()
-    chains: Callable[[sqlite3.Connection], list[tuple[str, str]]] = getattr(
-        ix, "chains", lambda con: []
-    )
+    """Old decision in force -> the newest decision that says, in so many
+    words, that it replaces it: the index's suspect pairs (old, new) followed
+    to their end; the last pair of an old one wins. Only these change what is
+    shown. Same-subject chains (`_same_subject`) never do: they are a hint."""
     step: dict[str, str] = {
-        old: new for old, new in [*ix.suspects(con), *chains(con)] if old != new
+        old: new for old, new in _index().suspects(con) if old != new
     }
     out: dict[str, str] = {}
     for old, new in step.items():
@@ -309,6 +312,14 @@ def _newest(con: sqlite3.Connection) -> dict[str, str]:
         if new not in step:
             out[old] = new
     return out
+
+
+def _same_subject(con: sqlite3.Connection) -> dict[str, str]:
+    """Older decision in force -> the newest one whose title starts with the
+    same words (the index's chains). One rule said twice, or two rules that
+    both hold: the index cannot tell, so this is only ever shown as a hint."""
+    pairs: list[tuple[str, str]] = getattr(_index(), "chains", lambda con: [])(con)
+    return {old: new for old, new in pairs if old != new}
 
 
 def _older(newest: dict[str, str]) -> dict[str, list[str]]:
@@ -348,12 +359,16 @@ def _current(
     return out
 
 
-def _demote(found: list[Line], newest: dict[str, str]) -> list[Line]:
-    """`found` for a listing: a replaced decision is flagged and comes after
-    the newest member when the list holds both."""
+def _demote(con: sqlite3.Connection, found: list[Line]) -> list[Line]:
+    """`found` for a listing: a decision a newer one says it replaces is
+    flagged and comes after that one when the list holds both; an older
+    decision of a same-subject chain is only flagged, never moved."""
+    newest: dict[str, str] = _newest(con)
+    alike: dict[str, str] = _same_subject(con)
     place: dict[str, int] = {x.id: i for i, x in enumerate(found)}
     for x in found:
         x.newer = newest.get(x.id, "")
+        x.alike = "" if x.newer else alike.get(x.id, "")
 
     def key(x: Line) -> tuple[int, int, int]:
         mine: int = place[x.id]
@@ -400,7 +415,10 @@ def _about(con: sqlite3.Connection, repo: Path, rel: str) -> tuple[str, list[Lin
     index finds the same file in a worktree under the repo."""
     found: list[Line] = []
     key: str = rel
-    for h in _index().about_file(con, (repo / rel).as_posix(), inforce=True):
+    # resolved: the index compares with the resolved ledger path (a symlinked
+    # project dir, /tmp on macOS)
+    where: str = (repo.resolve() / rel).as_posix()
+    for h in _index().about_file(con, where, inforce=True):
         x: Line = _from_hit(h)
         key = next((t[len(MENTION):] for t in x.terms if t.startswith(MENTION)), key)
         x.why = x.why or "ref"
@@ -482,9 +500,10 @@ def brief(
             out.append(head)
             ids.append(r["id"])
             desc: str = clip(str(json.loads(r["json"]).get("desc") or ""), DESC_CLIP)
-            if desc and len(desc) + 5 <= room:
-                out.append(f"    {desc}")
-                room -= len(desc) + 5
+            more: str = f"    {r['id']}: {desc}"  # ledger text: framed by its id
+            if desc and len(more) + 1 <= room:
+                out.append(more)
+                room -= len(more) + 1
     rest: list[sqlite3.Row] = [
         r for r in current([r for r in rows if not r["pin"]]) if r["id"] not in ids
     ]
@@ -939,33 +958,48 @@ def _print_lines(
     found: list[Line], limit: int, backend: str, as_json: bool, what: str,
     explain: bool = False, footer: str = "(--limit 0: all)",
     suspects: list[tuple[str, str]] | None = None,
+    alike: list[list[str]] | None = None,
 ) -> int:
     """The result block of find and inforce (frozen shapes, design 3.5).
-    `suspects`: inforce only; in --json the extra key "suspects"."""
+    `suspects` and `alike` (same-subject groups, the newest last): inforce
+    only; in --json the extra keys "suspects" and "same_subject".
+    The number of a line (--json: `score`) is the value the list is ordered
+    by, as a share of the first line's; a line moved down (a replaced
+    decision) never shows more than the line above it. `rel` stays the plain
+    match."""
     shown: list[Line] = found if limit <= 0 else found[:limit]
+    top: float = found[0].score if found else 0.0
+    nums: dict[str, float] = {}
+    last: float = 1.0
+    for x in found:
+        last = min(last, x.score / top if top > 0 else 0.0)
+        nums[x.id] = last
     if as_json:
         hits: list[dict[str, object]] = []
         for x in shown:
             d: dict[str, object] = asdict(x)
-            d["rel"], d["score"] = round(x.rel, 4), round(x.score, 4)
+            d["rel"], d["score"] = round(x.rel, 4), round(nums[x.id], 2)
             d["terms"] = list(x.terms)
-            del d["head"], d["newer"]  # the frozen keys, then the optional ones
+            del d["head"], d["newer"], d["alike"]  # frozen keys, then optional ones
             if not x.why:
                 del d["why"]
             if x.newer:
                 d["replaced_by"] = x.newer
+            if x.alike:
+                d["same_subject_as"] = x.alike
             hits.append(d)
         out: dict[str, object] = {
             "hits": hits, "total": len(found), "backend": backend
         }
         if suspects is not None:
             out["suspects"] = [list(p) for p in suspects]
+            out["same_subject"] = alike or []
         print(json.dumps(out))
         return 0
     if not found:
         print(NO_MATCH.format(what=what))
     for x in shown:
-        print(_hit_line(x))
+        print(_hit_line(x, nums[x.id]))
         if explain:
             print(f"  terms: {_tagged(x)}")
     if len(shown) < len(found):
@@ -974,6 +1008,8 @@ def _print_lines(
         print(f"backend: {backend}")
     for old, new in suspects or []:
         print(SUSPECT.format(old=old, new=new))
+    for group in alike or []:
+        print(SAME_SUBJECT.format(ids=", ".join(group), new=group[-1]))
     return 0
 
 
@@ -989,7 +1025,7 @@ def _cmd_find(a: argparse.Namespace) -> int:
             ctx_stage=ix.claimed_stage(con, _sid(a)), limit=ALL,
         )
         return _print_lines(
-            _demote([_from_hit(h) for h in hits], _newest(con)), a.limit,
+            _demote(con, [_from_hit(h) for h in hits]), a.limit,
             ix.backend(con), a.json, text, a.explain,
             "(--limit 0: all; --explain: matched terms)",
         )
@@ -1000,7 +1036,8 @@ def _cmd_find(a: argparse.Namespace) -> int:
 def _cmd_inforce(a: argparse.Namespace) -> int:
     """Decisions in force: all (pinned first, then the most cited, then the
     newest), those matching TEXT, or those about a file; then one `suspect:`
-    line per listed decision that another one says it replaces."""
+    line per listed decision that another one says it replaces, and one `same
+    subject?:` line per group of listed decisions whose titles start alike."""
     repo: Path = _repo(a)
     ix: ModuleType = _index()
     con: sqlite3.Connection = ix.open_index(repo)
@@ -1029,16 +1066,22 @@ def _cmd_inforce(a: argparse.Namespace) -> int:
                 )
             ]
             what = "decisions in force"
-        found = _demote([
+        found = _demote(con, [
             x for x in found
             if x.inforce and (not a.pinned or x.pin) and (not stage or x.stage == stage)
-        ], _newest(con))
+        ])
         listed: set[str] = {x.id for x in (found if a.limit <= 0 else found[:a.limit])}
         pairs: list[tuple[str, str]] = [
             p for p in _suspects(con) if p[0] in listed or p[1] in listed
         ]
+        groups: list[list[str]] = [
+            [*reversed(olds), new]  # the oldest first, the newest last
+            for new, olds in _older(_same_subject(con)).items()
+            if listed & {new, *olds}
+        ]
         return _print_lines(
-            found, a.limit, ix.backend(con), a.json, what, suspects=pairs
+            found, a.limit, ix.backend(con), a.json, what, suspects=pairs,
+            alike=groups,
         )
     finally:
         con.close()
@@ -1097,8 +1140,7 @@ def _suggest(repo: Path) -> int:
         print(SUGGEST_NONE)
         return 0
     for score, x in scored[:SUGGEST_MAX]:
-        x.rel = score / scored[0][0]
-        print(_hit_line(x))
+        print(_hit_line(x, score / scored[0][0]))
     print(SUGGEST_HINT)
     return 0
 

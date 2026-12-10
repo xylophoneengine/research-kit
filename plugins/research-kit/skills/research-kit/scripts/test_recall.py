@@ -572,13 +572,47 @@ def test_inforce_suspect_line() -> None:  # requirement R-6
         assert ok(repo, "inforce", "--stage", "S-2").splitlines()[-1] == line
         assert ok(repo, "inforce", "viewer", "colours").splitlines()[-1] == line
         raw: dict[str, object] = json.loads(ok(repo, "inforce", "--json"))
-        assert set(raw) == {"hits", "total", "backend", "suspects"}, set(raw)
+        assert set(raw) == {
+            "hits", "total", "backend", "suspects", "same_subject"}, set(raw)
+        assert raw["same_subject"] == [], raw
         assert raw["total"] == 9 and raw["suspects"] == [["D-9", "D-10"]], raw
         # a real supersede ends it: the old one is no longer in force
         led(repo, "supersede", "D-9", "viewer colours are fixed", "--owner", "user",
             "--desc", "Replaced.", sid=S2)
         after: list[str] = ok(repo, "inforce", "--limit", "0").splitlines()
         assert not any(x.startswith(("suspect", "D-9 ")) for x in after), after
+
+
+def test_number_printed_is_the_order() -> None:  # fix round 1: F7
+    """The number in a find / inforce line is what the list is ordered by,
+    scaled so the first line reads 1.00; it never rises down the list, also
+    where a replaced decision was moved below its successor. --json: `score`
+    is that number, `rel` stays the plain match."""
+    with repo_dir() as repo:
+        seeded(repo)
+        rises: int = 0
+        for argv in (
+            ["find", "index", "outside", "viewer", "read", "only"],
+            ["find", "viewer", "colours", "terminal", "notes"],
+            ["find", "wrapper", "ledger", "storage", "event", "log"],
+            ["inforce", "viewer", "index", "repo", "wrapper"],
+            ["inforce"],
+        ):
+            out: list[str] = [
+                x for x in ok(repo, *argv, "--limit", "0").splitlines()
+                if LINE_RE.match(x)
+            ]
+            nums: list[float] = [float(x.split(" ")[2]) for x in out]
+            assert len(nums) >= 3 and nums[0] == 1.0, (argv, out)
+            assert nums == sorted(nums, reverse=True), (argv, out)
+            hits: list[dict[str, object]] = json.loads(
+                ok(repo, *argv, "--limit", "0", "--json"))["hits"]
+            assert [x.split(" ", 1)[0] for x in out] == [h["id"] for h in hits]
+            assert [f"{h['score']:.2f}" for h in hits] == [f"{n:.2f}" for n in nums]
+            rels: list[float] = [float(str(h["rel"])) for h in hits]
+            assert all(0.0 <= r <= 1.0 for r in rels), rels
+            rises += rels != sorted(rels, reverse=True)
+        assert rises, "no query here has a match order that differs from the list's"
 
 
 def test_index_status_rebuild_path() -> None:
@@ -632,7 +666,11 @@ def test_brief_tiers() -> None:
             "- D-1 user: keep the event log as the only record",
         ], tiers
         assert out[out.index(tiers["pinned:"][1]) + 1] == (
-            "    Decided: keep the event log as the only record."), out
+            "    D-1: Decided: keep the event log as the only record."), out
+        # a desc is ledger text too: every such line names its entry (F9)
+        descs: list[str] = [x for x in out if x.startswith("  ")]
+        assert len(descs) == 2 and all(
+            re.match(r"    D-\d+: \S", x) for x in descs), out
         assert tiers["stage S-1:"] == [
             "- D-6 user: new wrapper rule replaces the old one",
             "- D-4 lead: the wrapper keeps no state",
@@ -644,7 +682,7 @@ def test_brief_tiers() -> None:
         assert ids_of(recent) == ["D-10", "D-8"], recent
         assert re.fullmatch(
             rf"- D-10 user {DAY}: viewer notes go to a side store, replaces D-9 "
-            r"\(newer than D-9 on this subject; not formally superseded\)",
+            r"\(says it replaces D-9; not formally superseded\)",
             recent[0]), recent
         assert len(ids_of(out)) == len(set(ids_of(out))) == 8  # no entry twice
         assert out[-1].startswith("... 1 more in force"), out[-1]  # D-9
@@ -693,8 +731,7 @@ def test_brief_budget_tiers_in_order() -> None:
             assert len(text) <= 3000 and named == ids_of(text.splitlines()), named[:4]
             assert recall.brief(con, S1, 50) == ("", [])
             tiny, few = recall.brief(con, S1, 330)  # desc lines go before a title
-            assert few[:2] == ["D-7", "D-1"] and "    Decided" not in tiny.split(
-                "- D-1 ")[1], tiny
+            assert few[:2] == ["D-7", "D-1"] and "    D-1: " not in tiny, tiny
         finally:
             con.close()  # type: ignore[attr-defined]
 
@@ -1123,11 +1160,11 @@ def test_pointer_lines_print_the_title_whole() -> None:
 
 
 def test_replaced_decisions_give_way_to_the_newest() -> None:  # fix round 1: F2
-    """A decision that a newer one replaces in words (or that is an older member
-    of a same-subject chain) is still `done` in the ledger. It is never printed
-    as a pointer or in the brief: the newest member is, once, saying what it is
-    newer than. `rk find` / `rk inforce` keep it, flagged, below the newest."""
-    note: str = r" \(newer than D-10, D-9 on this subject; not formally superseded\)"
+    """A decision that a newer one says it replaces is still `done` in the
+    ledger. It is never printed as a pointer or in the brief: the newest of
+    them is, once, saying what it replaces. `rk find` / `rk inforce` keep the
+    old one, flagged, below the newest."""
+    note: str = r" \(says it replaces D-10, D-9; not formally superseded\)"
     with repo_dir() as repo:
         seeded(repo)
         decide(repo, "viewer notes live in their own folder, replaces D-10", "user", S2)
@@ -1149,7 +1186,7 @@ def test_replaced_decisions_give_way_to_the_newest() -> None:  # fix round 1: F2
         file: list[str] = recall.file_pointers(repo, S1, "src/a.py").splitlines()
         assert file[1] == (
             "- D-12 user: hooks are thin wrappers and nothing else, replaces D-3 "
-            "(newer than D-3 on this subject; not formally superseded)"), file
+            "(says it replaces D-3; not formally superseded)"), file
         assert not any(x.startswith("- D-3 ") for x in file), file
         # brief and anchor: the newest only
         block: list[str] = recall.session_block(repo, S2, "compact", 9500).splitlines()
@@ -1180,6 +1217,48 @@ def test_replaced_decisions_give_way_to_the_newest() -> None:  # fix round 1: F2
             "user", "--desc", "Replaced.", sid=S1)
         after: str = ok(repo, "inforce", "wrappers", "--limit", "0")
         assert "replaced? by D-12" not in after, after
+
+
+def test_same_subject_is_a_hint_and_hides_nothing() -> None:  # fix round 1: F2
+    """Two decisions in force whose titles start alike may be one rule said
+    twice, or two rules that both hold. The index cannot tell, so nothing is
+    swapped, hidden or moved: both are pointed at, both are in the brief; `rk
+    inforce` adds one hint line, `rk find` a flag on the older one."""
+    with repo_dir() as repo:
+        (repo / "src").mkdir()
+        (repo / "src" / "a.py").write_text("x = 1\n")
+        north: str = "review batch three keeps the findings of the north quay open"
+        south: str = "review batch three keeps the findings of the south quay shut"
+        decide(repo, north, "user", "", "--ref", "src/a.py")  # D-1: still holds
+        decide(repo, south, sid="")  # D-2: another ruling of the same batch
+        decide(repo, "an unrelated ruling about ballast", sid="")
+        hint: str = ("same subject?: D-1, D-2 (newest D-2): if one replaced the "
+                     "other, rk supersede")
+        # the older one is still pointed at, without a remark, also at its file
+        out: list[str] = recall.pointers(
+            repo, S1, "are the findings of the north quay still open").splitlines()
+        assert re.fullmatch(rf"- D-1 user {DAY}: {north}", out[1]), out
+        assert recall.file_pointers(repo, "cccccccc", "src/a.py").splitlines()[1:] == [
+            f"- D-1 user: {north}"]
+        text: str = recall.session_block(repo, S2, "start", 9500)
+        assert f": {north}\n" in text and f": {south}\n" in text, text
+        assert "same subject" not in text and "replaces" not in text, text
+        # inforce: both listed in their order, then the hint; none without them
+        listed: list[str] = ok(repo, "inforce", "--limit", "0").splitlines()
+        assert [x.split(" ", 1)[0] for x in listed[:3]] == ["D-3", "D-2", "D-1"]
+        assert listed[3:] == [hint] and "replaced?" not in "".join(listed), listed
+        assert hint not in ok(repo, "inforce", "ballast")
+        raw: dict[str, object] = json.loads(ok(repo, "inforce", "--json"))
+        assert raw["same_subject"] == [["D-1", "D-2"]] and raw["suspects"] == [], raw
+        # find: a flag on the older one, its place by its score
+        found: list[str] = ok(repo, "find", "north", "quay", "findings").splitlines()
+        assert found[0].startswith("D-1 in-force ") and found[0].endswith(
+            " [same subject as D-2?]"), found
+        assert found[1].startswith("D-2 ") and "same subject" not in found[1], found
+        hits: object = json.loads(
+            ok(repo, "find", "north", "quay", "findings", "--json"))["hits"]
+        assert isinstance(hits, list) and hits[0]["same_subject_as"] == "D-2"
+        assert "same_subject_as" not in hits[1] and "replaced_by" not in hits[0]
 
 
 def test_question_once() -> None:  # requirement R-3
@@ -1247,6 +1326,28 @@ def test_file_pointers_once() -> None:
         sid: str = "dddddddd"
         assert "D-3" in recall.session_block(repo, sid, "start", 9500)
         assert "D-3" not in recall.file_pointers(repo, sid, "src/a.py")
+
+
+def test_file_pointer_through_a_symlinked_path() -> None:  # fix round 1: crit1 F3
+    """The project path may run through a symlink (/tmp on macOS, a linked
+    home): a file at the repo's top level is still found."""
+    with repo_dir() as repo:
+        (repo / "README.md").write_text("one page\n")
+        decide(repo, "the readme stays one page", "user", "", "--ref", "README.md")
+        link: Path = repo.parent / "link"
+        try:
+            os.symlink(repo, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            print("  (skipped: this system makes no symlinks)")
+            return
+        want: list[str] = ["- D-1 user: the readme stays one page"]
+        assert recall.file_pointers(link, "s1", "README.md").splitlines()[1:] == want
+        assert recall.file_pointers(
+            link, "s2", str(link / "README.md")).splitlines()[1:] == want
+        assert recall.file_pointers(
+            repo, "s3", str(link / "README.md")).splitlines()[1:] == want
+        code, out = rc(link, "inforce", "--file", "README.md")
+        assert code == 0 and out.startswith("D-1 in-force "), out
 
 
 def test_file_pointers_name_the_file_or_are_pinned() -> None:

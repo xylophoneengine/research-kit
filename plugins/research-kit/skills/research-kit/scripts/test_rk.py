@@ -32,6 +32,9 @@ _spec.loader.exec_module(rk)
 
 REAL_TEMPLATE: Path = rk.TEMPLATE_DIR
 RK_PY: Path = Path(__file__).with_name("rk.py")
+# the hooks build a lookup index: in a temp dir, never under the user's home cache
+_INDEX_TMP: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
+os.environ["RK_INDEX_DIR"] = _INDEX_TMP.name
 
 FAKE_CORE: str = (
     "<!-- research-kit: T1 -->\n# core\nrule A\nrule B\n"
@@ -2091,22 +2094,15 @@ def test_find_help_reaches_recall() -> None:  # v0.3 CORE-B item 1
         assert r.returncode == 0 and "usage:" in r.stdout, (cmd, r.stdout, r.stderr)
 
 
-def test_story_and_trace_help_reach_story_or_say_what_is_missing() -> None:
-    """`rk story --help` and `rk trace --help` reach story.py; while the file, or
-    the command in it, does not exist yet: one clear line, exit 1, no traceback."""
-    have: tuple[str, ...] = ()
-    if RK_PY.with_name("story.py").is_file():
-        have = rk._load_sibling("rk_story", "story.py").COMMANDS
+def test_story_and_trace_help_reach_story() -> None:
+    """`rk story --help` and `rk trace --help` reach story.py, which ships with
+    the kit and holds every command rk.py hands to it."""
+    assert RK_PY.with_name("story.py").is_file(), "story.py is part of the kit"
+    have: tuple[str, ...] = rk._load_sibling("rk_story", "story.py").COMMANDS
+    assert set(have) == set(rk.STORY_COMMANDS), (have, rk.STORY_COMMANDS)
     for cmd in rk.STORY_COMMANDS:
         r: subprocess.CompletedProcess[str] = _rk_cli(cmd, "--help")
-        if cmd in have:
-            assert r.returncode == 0 and "usage:" in r.stdout, (cmd, r.stdout, r.stderr)
-            continue
-        assert r.returncode == 1 and "Traceback" not in r.stderr, (cmd, r.stderr)
-        assert r.stdout.splitlines() in (
-            [f"error: rk {cmd} needs story.py, which this kit does not have yet"],
-            [f"error: rk {cmd}: story.py of this kit does not have it yet"],
-        ), r.stdout
+        assert r.returncode == 0 and "usage:" in r.stdout, (cmd, r.stdout, r.stderr)
 
 
 def test_help_usage_lists_recall_and_story_commands() -> None:
@@ -2125,9 +2121,8 @@ def test_recall_command_names_match_the_modules() -> None:
     assert rk.RECALL_COMMANDS == recall.COMMANDS, recall.COMMANDS
     taken: set[str] = {*rk.ledger.COMMANDS, *rk.NOTES_COMMANDS, "ui"}
     assert not {*rk.RECALL_COMMANDS, *rk.STORY_COMMANDS} & taken
-    if RK_PY.with_name("story.py").is_file():
-        story: ModuleType = rk._load_sibling("rk_story", "story.py")
-        assert set(story.COMMANDS) <= set(rk.STORY_COMMANDS), story.COMMANDS
+    story: ModuleType = rk._load_sibling("rk_story", "story.py")
+    assert set(story.COMMANDS) == set(rk.STORY_COMMANDS), story.COMMANDS
 
 
 def test_search_is_still_the_ledger_command() -> None:  # contract 5
