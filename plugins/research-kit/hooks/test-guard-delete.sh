@@ -34,6 +34,16 @@ t deny 'python3 -W ignore -c "import shutil; shutil.rmtree(1)"'; t deny "python3
 t deny "python3 -c'import shutil; shutil.rmtree(1)'"; t deny 'docker exec c python3 -c "import shutil; shutil.rmtree(1)"'
 t deny 'uv run python -X dev -c "import os; os.rmdir(\"d\")"'; t deny 'ls | xargs python3 -c "import os, sys; os.remove(sys.argv[1])"'
 ta deny 'find . -name "*.tmp" -exec python3 -c "import os, sys; os.remove(sys.argv[1])" {} \;'
+# crit1 F1: an option whose value is unknown never hides the -c code (0.2.10 denied these):
+# known value options take their value, anything else falls back to every word
+t deny "python3 --check-hash-based-pycs default -c \"import shutil; shutil.rmtree('pm')\""
+t deny 'python3 --future-opt val -c "import os; os.remove(\"f\")"'; t deny 'python3 -Z val -c "import shutil; shutil.rmtree(1)"'
+t deny 'python3 -X importtime -W error -c "import shutil; shutil.rmtree(1)"'; t deny 'python3 -Wdefault -Xdev -Ic "import os; os.unlink(1)"'
+t deny 'python3 -V:3.11 -c "import shutil; shutil.rmtree(1)"'; t deny 'python3 --check-hash-based-pycs=always -c "import os; os.rmdir(1)"'
+t none 'python3 -I -X utf8 rk.py search rmtree'; t none 'python3 --check-hash-based-pycs never rk.py search os.remove'
+# a value that looks like an option, - and --: not read for certain, so every word (0.2.10)
+t deny 'python3 -W -c "import shutil; shutil.rmtree(1)"'; t deny 'python3 -- -c "import os; os.remove(1)"'
+t deny 'python3 - -c "import shutil; shutil.rmtree(1)"'; t deny 'python3 --check-hash-based-pycs -c "import os; os.unlink(1)"'
 # none
 t none 'git --no-pager log -S clean'; t none 'git log -S rm'; t none 'git -C d diff -G clean'; t none 'git grep clean'; t none 'git show HEAD:rm'; t none 'git blame -L 1,2 clean'
 t none 'echo confirm'; t none 'grep -rn rmdir .'; t none 'docker run --rm img'; t none 'ls -la'

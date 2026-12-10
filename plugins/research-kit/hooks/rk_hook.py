@@ -863,16 +863,36 @@ def _is_py(name: str, win: bool) -> bool:
     return bool(PY.fullmatch(name)) or (win and name == "py")
 
 
-def _py_code(args: list[str]) -> list[str]:
+# Python's options (3.9-3.15): short ones without a value (digits, "." and "-" for the
+# Windows launcher's py -3 / -3.11 / -3-64), the long ones without and with a value
+PY_FLAGS: str = "bBdEhiIOPqRsSuvVx?0123456789.-"
+PY_LONG: frozenset[str] = frozenset(
+    {"--help", "--version", "--help-env", "--help-xoptions", "--help-all"}
+)
+PY_LONG_ARG: frozenset[str] = frozenset({"--check-hash-based-pycs"})
+
+
+def _py_code(args: list[str]) -> list[str] | None:
     """The code that a Python given these arguments runs from its command line: the
     -c argument (also -Ic, -c'...'); [] for a script, -m, - (stdin, judged as a body)
     or none. The words after it are sys.argv, data (hunt finding 2: rk.py add "...
-    rmtree ..." was denied)."""
+    rmtree ..." was denied). None where the reading is not certain: an option it does
+    not know, a value that looks like an option (-W -c ...), - or --; the caller then
+    searches every word, as 0.2.10 did (crit1 F1: a value could hide the -c)."""
     i: int = 0
-    while i < len(args) and args[i][:1] == "-" and args[i] not in ("-", "--"):
+    while i < len(args) and args[i][:1] == "-":
         a: str = args[i]
         i += 1
-        if a.startswith("--"):  # --version, --help ...: no value
+        if a in ("-", "--"):
+            return None
+        if a.startswith("--"):
+            name: str = a.split("=", 1)[0]
+            if name in PY_LONG_ARG and "=" not in a:
+                if args[i:i + 1] and args[i][:1] == "-":
+                    return None
+                i += 1
+            elif not (name in PY_LONG_ARG or (name in PY_LONG and "=" not in a)):
+                return None
             continue
         for j in range(1, len(a)):
             if a[j] == "c":
@@ -880,8 +900,13 @@ def _py_code(args: list[str]) -> list[str]:
             if a[j] == "m":
                 return []
             if a[j] in "WX":  # takes a value: the rest of the word, else the next one
-                i += 0 if a[j + 1:] else 1
+                if not a[j + 1:]:
+                    if args[i:i + 1] and args[i][:1] == "-":
+                        return None
+                    i += 1
                 break
+            if a[j] not in PY_FLAGS:
+                return None
     return []
 
 
@@ -1029,11 +1054,12 @@ class _Judge:
             while i < len(args) and args[i].startswith("-"):
                 i += 2 if len(args[i]) == 2 and args[i][1] in SSH_ARG else 1
             self.line(" ".join(args[i + 1:]), depth + 1)
-        if any(
-            PYDEL.search(w) for k, n in enumerate(names) if _is_py(n, win)
-            for w in _py_code(argv[k + 1:])
-        ):
-            self.deny = True
+        for k, n in enumerate(names):
+            if _is_py(n, win):
+                code: list[str] | None = _py_code(argv[k + 1:])
+                # an option _py_code does not know: every word, the 0.2.10 rule
+                if any(PYDEL.search(w) for w in (argv if code is None else code)):
+                    self.deny = True
         # sh / bash ... -c 'cmd' anywhere in the words (docker exec c sh -c ...)
         k: int = next((k for k, n in enumerate(names) if n in SHELLS), len(argv))
         c: int = next(
