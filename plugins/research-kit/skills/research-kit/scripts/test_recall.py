@@ -13,11 +13,13 @@ import io
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import traceback
 from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta, timezone
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
@@ -188,6 +190,21 @@ def mark(repo: Path, sid: str, keys: list[str]) -> None:
         recall._index().mark_shown(con, sid, keys)
     finally:
         con.close()  # type: ignore[attr-defined]
+
+
+def age_shown(repo: Path, sid: str, key: str, minutes: int) -> None:
+    """Make the `shown` row of `key` look `minutes` old."""
+    then: str = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(
+        timespec="seconds"
+    )
+    con: sqlite3.Connection = recall._index().open_index(repo)
+    try:
+        done: int = con.execute(
+            "UPDATE shown SET ts = ? WHERE sid = ? AND key = ?", (then, sid, key)
+        ).rowcount
+        assert done == 1, (sid, key, done)
+    finally:
+        con.close()
 
 
 def ids_of(lines: list[str]) -> list[str]:
@@ -831,6 +848,51 @@ def test_pointers_skip_what_the_session_block_showed() -> None:
         assert "D-8" not in recall.pointers(repo, S1, PROMPT)
 
 
+def test_pinned_decision_is_pointed_at_again() -> None:  # D-243
+    """A pinned decision in force that a prompt or a question calls for comes
+    first, marked [pin], also when the start block already showed it; then at
+    most once per 30 minutes; a compaction resets; unpinned ones never twice."""
+    with repo_dir() as repo:
+        seeded(repo)
+        assert "- D-1 user: keep the event log" in recall.session_block(
+            repo, S1, "start", 9500)
+        ask: str = "may we drop the event log and keep some other record instead"
+        pin_re: str = (
+            rf"- D-1 \[pin\] user {DAY}: keep the event log as the only record"
+        )
+        out: list[str] = recall.pointers(repo, S1, ask).splitlines()
+        assert out[0] == recall.POINTER_HEADS["prompt"] and re.fullmatch(
+            pin_re, out[1]), out
+        assert POINTER_RE.match(out[1]) and len(out) <= 4, out
+        assert "D-1" not in recall.pointers(repo, S1, ask)  # not on every prompt
+        assert "D-1" not in recall.pointers(repo, S1, ask, "question")
+        age_shown(repo, S1, "p:D-1", 29)
+        assert "D-1" not in recall.pointers(repo, S1, ask)
+        age_shown(repo, S1, "p:D-1", 31)
+        again: list[str] = recall.pointers(
+            repo, S1, f"{ask} ?", "question").splitlines()
+        assert again[0] == recall.POINTER_HEADS["question"] and re.fullmatch(
+            pin_re, again[1]), again
+        assert "D-1" not in recall.pointers(repo, S1, ask)  # the clock restarted
+        # a compaction (or a clear) forgets, as for every pointer
+        recall.session_block(repo, S1, "compact", 9500)
+        assert re.fullmatch(pin_re, recall.pointers(repo, S1, ask).splitlines()[1])
+        # pinned ones lead, whatever the score; the cap of three lines stays
+        both: str = "should the viewer stay read only when the index lives outside"
+        mixed: list[str] = recall.pointers(repo, S2, both).splitlines()
+        assert mixed[1].startswith("- D-7 [pin] lead ") and len(mixed) <= 4, mixed
+        assert any(x.startswith("- D-8 user ") for x in mixed[2:]), mixed
+        # an unpinned decision keeps the never-twice rule, however old its mark
+        age_shown(repo, S2, "e:D-8", 600)
+        assert "D-8" not in recall.pointers(repo, S2, both)
+        # a pinned decision that is no longer in force is not pointed at
+        led(repo, "supersede", "D-1", "the event log moves to a database",
+            "--owner", "user", "--desc", "Replaced.", sid=S1)
+        ok(repo, "unpin", "D-11")  # in case the successor inherits the pin
+        late: str = recall.pointers(repo, "cccccccc", ask)
+        assert "D-1 " not in late and "[pin]" not in late, late
+
+
 def test_question_once() -> None:  # requirement R-3
     with repo_dir() as repo:
         seeded(repo)
@@ -897,6 +959,45 @@ def test_file_pointers_once() -> None:
         sid: str = "dddddddd"
         assert "D-3" in recall.session_block(repo, sid, "start", 9500)
         assert "D-3" not in recall.file_pointers(repo, sid, "src/a.py")
+
+
+def _linked_tasks(repo: Path, target: str, count: int, ref: str) -> None:
+    """`count` tasks that link `target`; the first one names the file `ref`."""
+    for i in range(count):
+        led(repo, "add", "task", f"chore {i} under {target}", "--note", "n",
+            "--desc", "A task.", "--link", target,
+            *(["--ref", ref] if i == 0 else []), sid=S1)
+
+
+def test_file_pointers_leave_out_hub_decisions() -> None:
+    """A decision that reaches the file only through a linked task is left out
+    when more than 12 entries link it (it is about the day, not about the file);
+    decisions that name the file come first; nothing left: nothing said."""
+    with repo_dir() as repo:
+        seeded(repo)
+        (repo / "src" / "b.py").write_text("y = 2\n")
+        decide(repo, "sprint day: everything runs on one branch")  # D-11, the hub
+        _linked_tasks(repo, "D-11", 13, "src/a.py")  # T-4..T-16
+        decide(repo, "wrappers are written in one style")  # D-12: 12 links, no hub
+        _linked_tasks(repo, "D-12", 12, "src/a.py")  # T-17..T-28
+        led(repo, "add", "task", "touch the other file", "--note", "n",
+            "--desc", "A task.", "--link", "D-11", "--ref", "src/b.py", sid=S1)
+        listed: str = ok(repo, "inforce", "--file", "src/a.py", "--limit", "0")
+        assert "D-11 in-force " in listed and "D-12 in-force " in listed, listed
+        out: list[str] = recall.file_pointers(repo, S2, "src/a.py").splitlines()
+        assert len(out) == 4, out
+        assert out[1] == "- D-3 user: hooks stay thin wrappers", out  # ref: first
+        assert ids_of(out[2:]) in (["D-12", "D-4"], ["D-4", "D-12"]), out
+        assert not any("D-11" in x for x in out), out
+        # only the hub would be left: say nothing, and the file counts as handled
+        assert "D-11 in-force " in ok(repo, "inforce", "--file", "src/b.py")
+        assert recall.file_pointers(repo, S2, "src/b.py") == ""
+        assert shown(repo, S2, ["f:src/b.py", "e:D-11"]) == {"f:src/b.py"}
+        # a hub that names the file itself stays: it is about the file
+        (repo / "src" / "c.py").write_text("z = 3\n")
+        led(repo, "set", "D-11", "--ref", "src/c.py", sid=S1)
+        assert recall.file_pointers(repo, S2, "src/c.py").splitlines()[1:] == [
+            "- D-11 user: sprint day: everything runs on one branch"]
 
 
 def test_hook_functions_never_raise() -> None:  # contract 4

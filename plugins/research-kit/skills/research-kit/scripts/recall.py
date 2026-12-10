@@ -29,7 +29,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
@@ -58,6 +58,8 @@ TEXT_READ: int = 2000
 ALL: int = 1_000_000  # "no limit" for rkindex.search
 GATE_REL: float = 0.34  # the pointer gate's floor; rkindex.GATE_REL wins when set
 GATE_TERMS: int = 2  # matched terms a pointer needs without a mention or a pin
+REPOINT_S: int = 30 * 60  # a pinned decision is pointed at again after this (D-243)
+HUB_LINKS: int = 12  # more entries linking a decision: a hub, no file pointer via
 MENTION: str = "="  # rkindex: prefix in Hit.terms of an exact mention
 
 FOCUS_COMPACT: str = (
@@ -590,10 +592,32 @@ def pointers(
     budget: int = POINTER_BUDGET,
 ) -> str:
     """At most three decisions in force that the words of a prompt (`kind`
-    'prompt') or of a question to the user ('question') point at and this
-    session was not shown yet; a question is handled once. Returns '' for "say
-    nothing" and never raises."""
+    'prompt') or of a question to the user ('question') point at. A pinned one
+    comes first, marked `[pin]`, also when this session was shown it before
+    (the moment its rule matters is the prompt), at most once per REPOINT_S;
+    an unpinned one is never shown twice; a question is handled once. Returns
+    '' for "say nothing" and never raises."""
     return _quiet(lambda: _pointers(repo, sid, text, kind, budget))
+
+
+def _lately(con: sqlite3.Connection, sid: str, keys: list[str]) -> set[str]:
+    """Those of `keys` marked as shown to `sid` within the last REPOINT_S (the
+    `ts` of their `shown` rows; UTC text of one format, so text order = time)."""
+    if not keys:
+        return set()
+    floor: str = (
+        datetime.now(timezone.utc) - timedelta(seconds=REPOINT_S)
+    ).isoformat(timespec="seconds")
+    marks: str = ", ".join("?" * len(keys))
+    try:
+        return {
+            r["key"] for r in con.execute(
+                f"SELECT key FROM shown WHERE sid = ? AND ts >= ? AND key IN ({marks})",
+                (sid, floor, *keys),
+            )
+        }
+    except sqlite3.Error:
+        return set()
 
 
 def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
@@ -619,35 +643,59 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
             if _gate(h, min_rel)
         ]
         seen: set[str] = ix.shown(con, sid, [f"e:{h.id}" for h in cands])
+        told: set[str] = _lately(con, sid, [f"p:{h.id}" for h in cands if h.pin])
+        pins: list[Line] = [h for h in cands if h.pin and f"p:{h.id}" not in told]
+        rest: list[Line] = [h for h in cands if not h.pin and f"e:{h.id}" not in seen]
         lines: list[str] = [POINTER_HEADS[kind]]
-        ids: list[str] = []
+        keys: list[str] = []
         used: int = len(lines[0])
-        for h in [h for h in cands if f"e:{h.id}" not in seen][:POINTER_MAX]:
+        for h in [*pins, *rest][:POINTER_MAX]:
             row: sqlite3.Row | None = con.execute(
                 "SELECT created FROM entries WHERE id = ?", (h.id,)
             ).fetchone()
             date: str = f" {row['created'][:10]}" if row is not None else ""
-            head: str = f"- {h.id} {h.owner}{date}: "
+            head: str = f"- {h.id}{' [pin]' if h.pin else ''} {h.owner}{date}: "
             room: int = budget - used - 1 - len(head)
             if room < 40:
                 break
             line: str = head + clip(h.title, min(room, ALL if h.pin else TITLE_CLIP))
             lines.append(line)
-            ids.append(h.id)
+            keys += [f"e:{h.id}", *([f"p:{h.id}"] if h.pin else [])]
             used += 1 + len(line)
-        if not ids:
+        if not keys:
             return ""
-        ix.mark_shown(con, sid, [*(f"e:{i}" for i in ids), *([asked] if asked else [])])
+        ix.mark_shown(con, sid, [*keys, *([asked] if asked else [])])
         return "\n".join(lines)
     finally:
         con.close()
 
 
 def file_pointers(repo: Path, sid: str, path: str, budget: int = FILE_BUDGET) -> str:
-    """The decisions in force that name `path` (repo-relative, or absolute inside
-    the repo), once per file and session, at most three. Returns '' for "say
-    nothing" and never raises."""
+    """The decisions in force about `path` (repo-relative, or absolute inside
+    the repo), once per file and session, at most three: those that name the
+    file first, then those linked with an entry that names it, unless they are
+    hubs (`_of_the_file`). Returns '' for "say nothing" and never raises."""
     return _quiet(lambda: _file_pointers(repo, sid, path, budget))
+
+
+def _of_the_file(con: sqlite3.Connection, hits: list[Line]) -> list[Line]:
+    """`hits` of `_about` for a pointer: decisions that name the file (`ref`)
+    first; one that reaches it only through a linked entry (`via`) is left out
+    when more than HUB_LINKS entries link it: it is about a day or a stage, not
+    about the file. `rk inforce --file` still lists it."""
+    if not hits:
+        return []
+    marks: str = ", ".join("?" * len(hits))
+    cited: dict[str, int] = {
+        r["id"]: r["cited"] for r in con.execute(
+            f"SELECT id, cited FROM entries WHERE id IN ({marks})",
+            [h.id for h in hits],
+        )
+    }
+    kept: list[Line] = [
+        h for h in hits if h.why == "ref" or cited.get(h.id, 0) <= HUB_LINKS
+    ]
+    return sorted(kept, key=lambda h: h.why != "ref")  # stable: ref first
 
 
 def _file_pointers(repo: Path, sid: str, path: str, budget: int) -> str:
@@ -663,6 +711,7 @@ def _file_pointers(repo: Path, sid: str, path: str, budget: int) -> str:
         if _forgetful(con) or ix.shown(con, sid, [key]):
             return ""
         name, hits = _about(con, repo, rel)
+        hits = _of_the_file(con, hits)
         seen: set[str] = ix.shown(con, sid, [f"e:{h.id}" for h in hits])
         lines: list[str] = [FILE_HEAD.format(path=name)]
         ids: list[str] = []
