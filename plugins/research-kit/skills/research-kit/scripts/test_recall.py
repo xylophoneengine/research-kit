@@ -659,16 +659,23 @@ def test_no_cut_inside_word() -> None:  # requirement R-12, contract 7
             "measure " * 11) + "and ends here"
         assert 100 < len(long) <= 160
         decide(repo, long, sid="")
-        decide(repo, "an unpinned ruling with a long title " + "syllable " * 12,
+        decide(repo, "an unpinned ruling with a long title " + "syllable " * 13,
                sid="")
+        mid: str = "an unpinned ruling of 130 characters keeps its end: " + (
+            "measure " * 8) + "not before phase"
+        assert 125 < len(mid) <= 140
+        decide(repo, mid, sid="")
         ok(repo, "pin", "D-1")
         out: list[str] = ok(repo, "brief").splitlines()
         assert f"- D-1 user: {long}" in out, out  # a pinned title is never cut
         cut: str = next(x for x in out if x.startswith("- D-2 "))
         body: str = cut.split(": ", 1)[1]
-        assert body.endswith("...") and 80 < len(body) <= 100, cut
+        # the other tiers cut at 140, not sooner: the ruling part of a title
+        # is often its end
+        assert body.endswith("...") and 125 < len(body) <= 140, cut
         assert set(body[:-3].split()) <= {
             "an", "unpinned", "ruling", "with", "a", "long", "title", "syllable"}, cut
+        assert any(x.endswith(f": {mid}") for x in out), out
 
 
 def test_brief_empty_ledger_says_nothing() -> None:
@@ -893,6 +900,64 @@ def test_pinned_decision_is_pointed_at_again() -> None:  # D-243
         assert "D-1 " not in late and "[pin]" not in late, late
 
 
+def test_slash_command_is_read_by_its_name_not_its_plugin() -> None:
+    """`/plugin:some-command args`: the words are those of the command name (the
+    part after the last ':', hyphens as spaces) and of the arguments; the plugin
+    name is no query word. One word of the command name in a title is enough."""
+    with repo_dir() as repo:
+        seeded(repo)
+        # `storage` and `ledger` are D-2's title; the command is about wrappers
+        out: list[str] = recall.pointers(
+            repo, S2, "/storage-ledger:wrapper").splitlines()
+        assert out[0] == recall.POINTER_HEADS["prompt"], out
+        assert set(ids_of(out)) == {"D-6", "D-4", "D-3"}, out
+        assert "D-2" not in recall.pointers(repo, "cccccccc", "/storage-ledger:wrapper")
+        # arguments count as words
+        args: str = recall.pointers(
+            repo, "dddddddd", "/kit:sync viewer colours terminal")
+        assert "- D-9 lead " in args, args
+        # hyphen parts of the command name are words
+        two: str = recall.pointers(repo, "eeeeeeee", "/kit:viewer-colours")
+        assert "- D-9 lead " in two, two
+        # one command word found only in a note or desc is not enough
+        assert recall.pointers(repo, "ffffffff", "/kit:decided-things") == ""
+        # a plain prompt of one matching word stays silent, as before
+        assert recall.pointers(repo, "gggggggg", "wrapper wrapper wrapper") == ""
+        # a question is never read as a command
+        assert recall.pointers(
+            repo, "hhhhhhhh", "/storage-ledger:wrapper", "question") != (
+            recall.pointers(repo, "iiiiiiii", "/storage-ledger:wrapper"))
+
+
+def test_pointer_lines_print_the_title_whole() -> None:
+    """A pointer line never cuts a title (its end is often the ruling); a line
+    that does not fit the budget is left for the next time."""
+    with repo_dir() as repo:
+        (repo / "src").mkdir()
+        (repo / "src" / "a.py").write_text("x = 1\n")
+        tail: str = " and the ruling part comes last: not before phase two"
+        for i in range(3):
+            title: str = (f"harbour crane number {i} is serviced on a fixed "
+                          "schedule " + "padding " * 6).rstrip() + tail
+            assert 150 < len(title) <= 160, len(title)
+            decide(repo, title, "user", "", "--ref", "src/a.py")
+        ask: str = "when is the harbour crane serviced"
+        for kind in ("prompt", "question"):
+            sid: str = f"sid-{kind}"
+            text: str = recall.pointers(repo, sid, ask, kind)
+            out: list[str] = text.splitlines()
+            assert len(out) == 3 and len(text) <= 600, (len(out), len(text))
+            assert all(x.endswith(tail) and "..." not in x for x in out[1:]), out
+            rest: list[str] = recall.pointers(
+                repo, sid, f"{ask} now", kind).splitlines()
+            assert len(rest) == 2 and rest[1].endswith(tail), rest
+            assert len(set(ids_of(out + rest))) == 3, (out, rest)
+        text = recall.file_pointers(repo, "sid-file", "src/a.py")
+        out = text.splitlines()
+        assert len(out) == 3 and len(text) <= 500, (len(out), len(text))
+        assert all(x.endswith(tail) and "..." not in x for x in out[1:]), out
+
+
 def test_question_once() -> None:  # requirement R-3
     with repo_dir() as repo:
         seeded(repo)
@@ -942,9 +1007,8 @@ def test_file_pointers_once() -> None:
             "[rk recall] src/a.py: decisions in force that name this file "
             "(records; all: rk inforce --file <path>):"), out
         assert 2 <= len(out) <= 4 and len(got) <= 500, out
-        assert "- D-3 user: hooks stay thin wrappers" in out, out
-        assert "- D-4 lead: the wrapper keeps no state" in out, out
-        assert not any("D-5" in x for x in out), out
+        assert out[1] == "- D-3 user: hooks stay thin wrappers", out
+        assert not any("D-4" in x or "D-5" in x for x in out), out  # via; superseded
         assert recall.file_pointers(repo, S1, "src/a.py") == ""  # once per session
         assert recall.file_pointers(repo, S1, str(repo / "src" / "a.py")) == ""
         assert recall.file_pointers(repo, S2, str(repo / "src" / "a.py")) == got
@@ -961,43 +1025,43 @@ def test_file_pointers_once() -> None:
         assert "D-3" not in recall.file_pointers(repo, sid, "src/a.py")
 
 
-def _linked_tasks(repo: Path, target: str, count: int, ref: str) -> None:
-    """`count` tasks that link `target`; the first one names the file `ref`."""
-    for i in range(count):
-        led(repo, "add", "task", f"chore {i} under {target}", "--note", "n",
-            "--desc", "A task.", "--link", target,
-            *(["--ref", ref] if i == 0 else []), sid=S1)
-
-
-def test_file_pointers_leave_out_hub_decisions() -> None:
-    """A decision that reaches the file only through a linked task is left out
-    when more than 12 entries link it (it is about the day, not about the file);
-    decisions that name the file come first; nothing left: nothing said."""
+def test_file_pointers_name_the_file_or_are_pinned() -> None:
+    """A file pointer shows a decision only when it names the file itself, or
+    when it is pinned and an entry that names the file links it. A decision a
+    task merely links, while the task also touched the file, is noise. Nothing
+    left: nothing said. `rk inforce --file` still lists them all."""
     with repo_dir() as repo:
         seeded(repo)
         (repo / "src" / "b.py").write_text("y = 2\n")
-        decide(repo, "sprint day: everything runs on one branch")  # D-11, the hub
-        _linked_tasks(repo, "D-11", 13, "src/a.py")  # T-4..T-16
-        decide(repo, "wrappers are written in one style")  # D-12: 12 links, no hub
-        _linked_tasks(repo, "D-12", 12, "src/a.py")  # T-17..T-28
-        led(repo, "add", "task", "touch the other file", "--note", "n",
-            "--desc", "A task.", "--link", "D-11", "--ref", "src/b.py", sid=S1)
+        decide(repo, "wrappers are written in one style")  # D-11
+        for title, ref in (("restyle the wrapper", "src/a.py"),
+                           ("touch the other file", "src/b.py")):
+            led(repo, "add", "task", title, "--note", "n", "--desc", "A task.",
+                "--link", "D-11", "--ref", ref, sid=S1)
         listed: str = ok(repo, "inforce", "--file", "src/a.py", "--limit", "0")
-        assert "D-11 in-force " in listed and "D-12 in-force " in listed, listed
+        for eid in ("D-3", "D-4", "D-11"):
+            assert f"{eid} in-force " in listed, listed
         out: list[str] = recall.file_pointers(repo, S2, "src/a.py").splitlines()
-        assert len(out) == 4, out
-        assert out[1] == "- D-3 user: hooks stay thin wrappers", out  # ref: first
-        assert ids_of(out[2:]) in (["D-12", "D-4"], ["D-4", "D-12"]), out
-        assert not any("D-11" in x for x in out), out
-        # only the hub would be left: say nothing, and the file counts as handled
+        assert out[1] == "- D-3 user: hooks stay thin wrappers", out
+        assert not any("D-4" in x or "D-11" in x for x in out), out
+        # only linked decisions: say nothing, and the file counts as handled
         assert "D-11 in-force " in ok(repo, "inforce", "--file", "src/b.py")
         assert recall.file_pointers(repo, S2, "src/b.py") == ""
         assert shown(repo, S2, ["f:src/b.py", "e:D-11"]) == {"f:src/b.py"}
-        # a hub that names the file itself stays: it is about the file
-        (repo / "src" / "c.py").write_text("z = 3\n")
-        led(repo, "set", "D-11", "--ref", "src/c.py", sid=S1)
-        assert recall.file_pointers(repo, S2, "src/c.py").splitlines()[1:] == [
-            "- D-11 user: sprint day: everything runs on one branch"]
+        # pinned: shown after those that name the file, marked [pin]
+        ok(repo, "pin", "D-11")
+        pin: str = "- D-11 [pin] user: wrappers are written in one style"
+        got: list[str] = recall.file_pointers(repo, "cccccccc", "src/a.py").splitlines()
+        assert got[1] == out[1] and got[-1] == pin and len(got) <= 4, got
+        assert POINTER_RE.match(pin)
+        # ... but not at every file: at most once per 30 minutes, as for prompts
+        assert recall.file_pointers(repo, "cccccccc", "src/b.py") == ""
+        assert recall.file_pointers(repo, "dddddddd", "src/b.py").splitlines()[1:] == [
+            pin]
+        # the start block showed it: it is still pointed at when the file is touched
+        sid: str = "eeeeeeee"
+        assert "- D-11 user: wrappers" in recall.session_block(repo, sid, "start", 9500)
+        assert recall.file_pointers(repo, sid, "src/b.py").splitlines()[1:] == [pin]
 
 
 def test_hook_functions_never_raise() -> None:  # contract 4

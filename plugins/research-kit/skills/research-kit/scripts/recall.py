@@ -46,7 +46,11 @@ BRIEF_BUDGET: int = 3000
 POINTER_BUDGET: int = 600
 FILE_BUDGET: int = 500
 MIN_BLOCK: int = 200  # a session block below this says nothing
-TITLE_CLIP: int = 100  # titles are cut at a word end (pinned ones never)
+TITLE_CLIP: int = 100  # focus: titles of tasks are cut at a word end
+# a decision's title often ends in its ruling ("..., not before phase 2"): the
+# brief's stage and recent tiers and the anchor cut it no sooner than this; the
+# pinned tier and every pointer line print it whole (160 at most in a ledger)
+DECISION_CLIP: int = 140
 DESC_CLIP: int = 200
 POINTER_MAX: int = 3
 ANCHOR_MAX: int = 10
@@ -352,7 +356,7 @@ def brief(
         by: str = said.get(r["id"], "")
         note: str = f" ({by} says it replaces this)" if by else ""
         date: str = f" {r['created'][:10]}" if dated else ""
-        title: str = clip(r["title"], ALL if pinned else TITLE_CLIP)
+        title: str = clip(r["title"], ALL if pinned else DECISION_CLIP)
         return f"- {r['id']} {r['owner']}{date}: {title}{note}"
 
     pins: list[sqlite3.Row] = sorted(
@@ -504,7 +508,7 @@ def _anchor(con: sqlite3.Connection, sid: str, budget: int) -> tuple[str, list[s
     ids: list[str] = []
     used: int = len(ANCHOR_HEAD)
     for r in rows:
-        line: str = f"- {r['id']} {r['owner']}: {clip(r['title'], TITLE_CLIP)}"
+        line: str = f"- {r['id']} {r['owner']}: {clip(r['title'], DECISION_CLIP)}"
         if used + 1 + len(line) > budget:
             break
         lines.append(line)
@@ -571,10 +575,11 @@ def _forgetful(con: sqlite3.Connection) -> bool:
     return bool(_index().is_memory(con))
 
 
-def _gate(h: Line, min_rel: float) -> bool:
+def _gate(h: Line, min_rel: float, command: frozenset[str] = frozenset()) -> bool:
     """The pointer gate (design 3.3): in force, relevant enough, and carried by
     two or more matched terms, or an exact mention of the entry (its id, label
-    or a path of it), or one term in the title of a pinned entry."""
+    or a path of it), or one term in its title when the entry is pinned or the
+    term is a word of the slash command's name (`command`)."""
     words: list[str] = _words(h)
     return (
         h.inforce
@@ -582,9 +587,20 @@ def _gate(h: Line, min_rel: float) -> bool:
         and (
             len(words) >= GATE_TERMS
             or len(words) < len(h.terms)
-            or (h.pin and any(w in h.head for w in words))
+            or any(w in h.head and (h.pin or w in command) for w in words)
         )
     )
+
+
+def _command(text: str) -> tuple[str, frozenset[str]]:
+    """A slash command as query text: `/plugin:some-command args` gives
+    ("some command args", {"some", "command"}). The plugin name is no query
+    word: it matches entries about the plugin, not about what the command does."""
+    parts: list[str] = text[1:].split(None, 1)
+    name: str = parts[0].rsplit(":", 1)[-1] if parts else ""
+    name = name.replace("-", " ").replace("_", " ")
+    args: str = parts[1] if len(parts) > 1 else ""
+    return f"{name} {args}".strip(), frozenset(name.lower().split())
 
 
 def pointers(
@@ -632,6 +648,9 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
         "q:" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
         if kind == "question" else ""
     )
+    command: frozenset[str] = frozenset()
+    if kind == "prompt" and text.startswith("/"):
+        text, command = _command(text)
     con: sqlite3.Connection = ix.open_index(repo)
     try:
         if _forgetful(con) or (asked and ix.shown(con, sid, [asked])):
@@ -640,7 +659,7 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
             h for h in map(_from_hit, ix.search(
                 con, text, ctx_stage=ix.claimed_stage(con, sid), limit=ALL
             ))
-            if _gate(h, min_rel)
+            if _gate(h, min_rel, command)
         ]
         seen: set[str] = ix.shown(con, sid, [f"e:{h.id}" for h in cands])
         told: set[str] = _lately(con, sid, [f"p:{h.id}" for h in cands if h.pin])
@@ -654,11 +673,10 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
                 "SELECT created FROM entries WHERE id = ?", (h.id,)
             ).fetchone()
             date: str = f" {row['created'][:10]}" if row is not None else ""
-            head: str = f"- {h.id}{' [pin]' if h.pin else ''} {h.owner}{date}: "
-            room: int = budget - used - 1 - len(head)
-            if room < 40:
-                break
-            line: str = head + clip(h.title, min(room, ALL if h.pin else TITLE_CLIP))
+            mark: str = " [pin]" if h.pin else ""
+            line: str = f"- {h.id}{mark} {h.owner}{date}: {clip(h.title, ALL)}"
+            if used + 1 + len(line) > budget:
+                continue  # never a cut title: it comes with a later prompt
             lines.append(line)
             keys += [f"e:{h.id}", *([f"p:{h.id}"] if h.pin else [])]
             used += 1 + len(line)
@@ -717,11 +735,9 @@ def _file_pointers(repo: Path, sid: str, path: str, budget: int) -> str:
         ids: list[str] = []
         used: int = len(lines[0])
         for h in [h for h in hits if f"e:{h.id}" not in seen][:POINTER_MAX]:
-            head: str = f"- {h.id} {h.owner}: "
-            room: int = budget - used - 1 - len(head)
-            if room < 40:
-                break
-            line: str = head + clip(h.title, min(room, TITLE_CLIP))
+            line: str = f"- {h.id} {h.owner}: {clip(h.title, ALL)}"
+            if used + 1 + len(line) > budget:
+                continue  # never a cut title
             lines.append(line)
             ids.append(h.id)
             used += 1 + len(line)
