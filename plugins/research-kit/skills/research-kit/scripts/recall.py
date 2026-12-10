@@ -63,7 +63,6 @@ ALL: int = 1_000_000  # "no limit" for rkindex.search
 GATE_REL: float = 0.34  # the pointer gate's floor; rkindex.GATE_REL wins when set
 GATE_TERMS: int = 2  # matched terms a pointer needs without a mention or a pin
 REPOINT_S: int = 30 * 60  # a pinned decision is pointed at again after this (D-243)
-HUB_LINKS: int = 12  # more entries linking a decision: a hub, no file pointer via
 MENTION: str = "="  # rkindex: prefix in Hit.terms of an exact mention
 
 FOCUS_COMPACT: str = (
@@ -691,28 +690,19 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
 def file_pointers(repo: Path, sid: str, path: str, budget: int = FILE_BUDGET) -> str:
     """The decisions in force about `path` (repo-relative, or absolute inside
     the repo), once per file and session, at most three: those that name the
-    file first, then those linked with an entry that names it, unless they are
-    hubs (`_of_the_file`). Returns '' for "say nothing" and never raises."""
+    file, then pinned ones (marked `[pin]`) that an entry naming the file links
+    (`_of_the_file`). Returns '' for "say nothing" and never raises."""
     return _quiet(lambda: _file_pointers(repo, sid, path, budget))
 
 
-def _of_the_file(con: sqlite3.Connection, hits: list[Line]) -> list[Line]:
-    """`hits` of `_about` for a pointer: decisions that name the file (`ref`)
-    first; one that reaches it only through a linked entry (`via`) is left out
-    when more than HUB_LINKS entries link it: it is about a day or a stage, not
-    about the file. `rk inforce --file` still lists it."""
-    if not hits:
-        return []
-    marks: str = ", ".join("?" * len(hits))
-    cited: dict[str, int] = {
-        r["id"]: r["cited"] for r in con.execute(
-            f"SELECT id, cited FROM entries WHERE id IN ({marks})",
-            [h.id for h in hits],
-        )
-    }
-    kept: list[Line] = [
-        h for h in hits if h.why == "ref" or cited.get(h.id, 0) <= HUB_LINKS
-    ]
+def _of_the_file(hits: list[Line]) -> list[Line]:
+    """`hits` of `_about` for a pointer: the decisions that name the file
+    (`ref`) first, then the pinned ones an entry naming the file links (`via`).
+    An unpinned `via` decision is left out: a task that changed many files
+    links its stage's decisions, which says nothing about this file (on a real
+    ledger: 27 such decisions for one hook file, none about it). `rk inforce
+    --file` still lists them."""
+    kept: list[Line] = [h for h in hits if h.why == "ref" or h.pin]
     return sorted(kept, key=lambda h: h.why != "ref")  # stable: ref first
 
 
@@ -729,20 +719,25 @@ def _file_pointers(repo: Path, sid: str, path: str, budget: int) -> str:
         if _forgetful(con) or ix.shown(con, sid, [key]):
             return ""
         name, hits = _about(con, repo, rel)
-        hits = _of_the_file(con, hits)
+        hits = _of_the_file(hits)
         seen: set[str] = ix.shown(con, sid, [f"e:{h.id}" for h in hits])
+        told: set[str] = _lately(con, sid, [f"p:{h.id}" for h in hits if h.pin])
         lines: list[str] = [FILE_HEAD.format(path=name)]
-        ids: list[str] = []
+        keys: list[str] = [key]
         used: int = len(lines[0])
-        for h in [h for h in hits if f"e:{h.id}" not in seen][:POINTER_MAX]:
-            line: str = f"- {h.id} {h.owner}: {clip(h.title, ALL)}"
+        for h in [  # a pinned one: again after REPOINT_S; others: never twice
+            h for h in hits
+            if (f"p:{h.id}" not in told if h.pin else f"e:{h.id}" not in seen)
+        ][:POINTER_MAX]:
+            mark: str = " [pin]" if h.pin else ""
+            line: str = f"- {h.id}{mark} {h.owner}: {clip(h.title, ALL)}"
             if used + 1 + len(line) > budget:
                 continue  # never a cut title
             lines.append(line)
-            ids.append(h.id)
+            keys += [f"e:{h.id}", *([f"p:{h.id}"] if h.pin else [])]
             used += 1 + len(line)
-        ix.mark_shown(con, sid, [key, *(f"e:{i}" for i in ids)])
-        return "\n".join(lines) if ids else ""
+        ix.mark_shown(con, sid, keys)
+        return "\n".join(lines) if len(lines) > 1 else ""
     finally:
         con.close()
 
