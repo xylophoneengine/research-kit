@@ -43,7 +43,9 @@ _T = TypeVar("_T")
 #    quoted wording are no claim (ledger.says_replaces, DB-139..DB-143)
 # 6: title, note and desc are read one at a time; "May" inside a clause is the
 #    month (DB-145, DB-146)
-SCHEMA: int = 6
+# 7: "May" is the month only next to a date, a single quote ends at its clause,
+#    a passive "replaced ... by D-n" is no claim (DB-154, DB-144, DB-147)
+SCHEMA: int = 7
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"

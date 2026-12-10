@@ -1757,6 +1757,14 @@ SAYS_REPLACES_RE: re.Pattern[str] = re.compile(
     rf"(?i:no\s+longer\s+{_SAYS_HOLDS})\b"
 )
 SAYS_VERB_RE: re.Pattern[str] = re.compile(r"\b(?:supersed|replac|overrid)\w*", re.I)
+# a passive "replaced ... by D-n" names the newer one, no claim (DB-147)
+SAYS_PASSIVE_RE: re.Pattern[str] = re.compile(
+    r"(?:supersed|replac|overrid)(?:ed|den)\b.*\bby\b", re.I
+)
+# "May" is the month, no denial, before a number or after one of these (DB-154)
+_MONTH_BEFORE: frozenset[str] = frozenset(
+    {"in", "from", "since", "until", "of", "by", "early", "late", "mid"}
+)
 # a denial, a contrast ("instead of / rather than replacing"), a question or a
 # condition before the verb: no claim (D-244, DB-139, DB-141)
 DENIALS: frozenset[str] = frozenset({
@@ -1768,15 +1776,16 @@ DENIALS: frozenset[str] = frozenset({
 _ABBREVIATIONS: tuple[str, ...] = (
     "e.g", "i.e", "etc", "vs", "cf", "approx", "incl", "resp", "esp", "viz",
 )
-CLAUSE_END_RE: re.Pattern[str] = re.compile(
+_CLAUSE_END: str = (
     "".join(rf"(?<!\b{re.escape(a)})" for a in _ABBREVIATIONS)
-    + r"[.!?](?=\s|$)|[;\n]",
-    re.I,
+    + r"[.!?](?=\s|$)|[;\n]"
 )
+CLAUSE_END_RE: re.Pattern[str] = re.compile(_CLAUSE_END, re.I)
 # words in quotes are a mention, not a claim; an apostrophe inside a word, as
-# in doesn't or D-1's, opens no quote (DB-143)
+# in doesn't or D-1's, opens no quote (DB-143), and a single quote ends at its
+# clause, so "Rock 'n roll. ... the bands' view" is no quote (DB-144)
 QUOTED_RE: re.Pattern[str] = re.compile(
-    r"\"[^\"\n]*\"|`[^`\n]*`|(?<!\w)'[^\n]*?'(?!\w)"
+    rf"\"[^\"\n]*\"|`[^`\n]*`|(?<!\w)'(?:(?!{_CLAUSE_END}).)*?'(?!\w)", re.I
 )
 
 
@@ -1790,32 +1799,42 @@ def says_denied(text: str, start: int, end: int) -> bool:
     clause ends with "?". A parenthesis still open at the verb starts its own
     clause: "never push (replaces D-1)" is a claim. Unclear wording counts as
     denied (D-244: showing an older rule once too often beats hiding it), so
-    "not only replaces D-1 but also D-2" is denied too. "May" past the first
-    word of the clause is the month ("from May on"), no denial (DB-146). One
-    rule for the add-time note and for what the index shows as replaced
-    (says_replaces)."""
+    "not only replaces D-1 but also D-2" is denied too. "May" next to a date
+    is the month, no denial: before a number ("May 2027") or after one of
+    _MONTH_BEFORE ("from May on", "mid-May"); Title Case "Panels May Replace
+    D-3" stays denied (DB-146, DB-154). One rule for the add-time note and for
+    what the index shows as replaced (says_replaces)."""
     verb: re.Match[str] | None = SAYS_VERB_RE.search(text, start, end)
     head: str = CLAUSE_END_RE.split(text[: verb.start() if verb else start])[-1]
     if head.rfind("(") > head.rfind(")"):
         head = head[head.rfind("(") + 1:]
-    words: list[str] = re.findall(r"[A-Za-z']+", head)
+    words: list[str] = re.findall(r"[A-Za-z0-9']+", head)
+
+    def month(i: int) -> bool:
+        """words[i] is "May" next to a date."""
+        return words[i] == "May" and (
+            (i + 1 < len(words) and words[i + 1][0].isdigit())
+            or (i > 0 and words[i - 1].lower() in _MONTH_BEFORE)
+        )
+
     tail: re.Match[str] | None = CLAUSE_END_RE.search(text, end)
     return (tail is not None and tail.group() == "?") or any(
-        (w.lower() in DENIALS and (w != "May" or i == 0))
-        or w.lower().endswith("n't")
+        (w.lower() in DENIALS and not month(i)) or w.lower().endswith("n't")
         for i, w in enumerate(words)
     )
 
 
 def says_replaces(text: str) -> list[str]:
     """The decision ids `text` says it replaces, in order (SAYS_REPLACES_RE),
-    minus denied, asked or conditional wording (says_denied) and wording in
-    quotes. The one reading of the add-time note and of the index (DB-142)."""
+    minus denied, asked or conditional wording (says_denied), a passive
+    "replaced ... by D-n" and wording in quotes. The one reading of the
+    add-time note and of the index (DB-142)."""
     plain: str = QUOTED_RE.sub(lambda m: " " * len(m.group()), text)
     return [
         x
         for m in SAYS_REPLACES_RE.finditer(plain)
         if not says_denied(plain, m.start(), m.end())
+        and not SAYS_PASSIVE_RE.match(plain, m.start(), m.end())
         for x in re.findall(_SAYS_ID, " ".join(g for g in m.groups() if g))
     ]
 

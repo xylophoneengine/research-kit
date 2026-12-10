@@ -6119,6 +6119,28 @@ def test_may_the_month_is_no_denial() -> None:
         assert L.says_replaces(text) == said, (text, L.says_replaces(text))
 
 
+# T-250: "May" is the month only next to a date (DB-154); a single quote stops
+# at the end of its clause (DB-144); a passive "replaced ... by D-n" names the
+# newer one, no claim (DB-147)
+def test_may_by_a_date_quote_in_its_clause_passive_by() -> None:
+    for text, said in (
+        ("Panels May Replace D-3 Later", []),  # DB-154
+        ("Panels May Soon Replace D-3", []),
+        ("May 2027: panels replace D-3.", ["D-3"]),
+        ("Since mid-May panels replace D-3.", ["D-3"]),
+        ("Until May 5 panels replace D-3.", ["D-3"]),
+        ("Rock 'n roll is out. This replaces D-3; the bands' view stays.",
+         ["D-3"]),  # DB-144
+        ("A wording such as 'supersedes D-3' is reliable.", []),  # DB-143 stays
+        ("This was replaced in practice by D-5.", []),  # DB-147
+        ("Replaced, in the end, by D-5.", []),
+        ("This replaces D-5.", ["D-5"]),
+        ("Panels, replacing D-5 in practice.", ["D-5"]),
+        ("Replaces rules set by D-5.", ["D-5"]),  # active: "by" names the old
+    ):
+        assert L.says_replaces(text) == said, (text, L.says_replaces(text))
+
+
 # T-222, design v2 3.1 (flag `pin`, lead calls 1): --pin / --no-pin, --milestone
 def test_pin_and_milestone_flags() -> None:
     with tempfile.TemporaryDirectory() as d:
