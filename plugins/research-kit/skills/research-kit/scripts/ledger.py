@@ -1790,16 +1790,20 @@ def says_denied(text: str, start: int, end: int) -> bool:
     clause ends with "?". A parenthesis still open at the verb starts its own
     clause: "never push (replaces D-1)" is a claim. Unclear wording counts as
     denied (D-244: showing an older rule once too often beats hiding it), so
-    "not only replaces D-1 but also D-2" is denied too. One rule for the
-    add-time note and for what the index shows as replaced (says_replaces)."""
+    "not only replaces D-1 but also D-2" is denied too. "May" past the first
+    word of the clause is the month ("from May on"), no denial (DB-146). One
+    rule for the add-time note and for what the index shows as replaced
+    (says_replaces)."""
     verb: re.Match[str] | None = SAYS_VERB_RE.search(text, start, end)
     head: str = CLAUSE_END_RE.split(text[: verb.start() if verb else start])[-1]
     if head.rfind("(") > head.rfind(")"):
         head = head[head.rfind("(") + 1:]
-    words: list[str] = re.findall(r"[a-z']+", head.lower())
+    words: list[str] = re.findall(r"[A-Za-z']+", head)
     tail: re.Match[str] | None = CLAUSE_END_RE.search(text, end)
     return (tail is not None and tail.group() == "?") or any(
-        w in DENIALS or w.endswith("n't") for w in words
+        (w.lower() in DENIALS and (w != "May" or i == 0))
+        or w.lower().endswith("n't")
+        for i, w in enumerate(words)
     )
 
 

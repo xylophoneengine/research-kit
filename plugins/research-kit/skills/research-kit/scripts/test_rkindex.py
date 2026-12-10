@@ -219,11 +219,12 @@ def test_index_dir_rule() -> None:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert Path(db_file(con)).resolve() == (base / key / "index.sqlite")
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 5
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 6
             # 3: denied wordings are no link (crit1 N1); 4: a denial anywhere in
             # the clause, narrower "no longer" and "was D-n" (DB-138); 5: "instead
-            # of", e.g., questions, conditions, quotes (DB-139..DB-143)
-            assert rkindex.SCHEMA == 5
+            # of", e.g., questions, conditions, quotes (DB-139..DB-143); 6: one
+            # field at a time, "May" the month (DB-145, DB-146)
+            assert rkindex.SCHEMA == 6
             if os.name == "posix":
                 assert (base / key).stat().st_mode & 0o777 == 0o700
         finally:
@@ -1078,6 +1079,30 @@ def test_suspects_not_for_unclear_or_quoted_wording() -> None:
             assert rkindex.suspects(con) == [
                 ("D-1", "D-12"), ("D-2", "D-13"), ("D-4", "D-14"), ("D-5", "D-15"),
             ], rkindex.suspects(con)
+        finally:
+            con.close()
+
+
+def test_suspects_not_across_fields() -> None:
+    """T-248 (DB-145): a claim does not run from the title into the note (the
+    add-time note reads each field alone, so the index does too); one inside
+    a field still counts. "From May on" names the month (DB-146)."""
+    with repo_dir() as repo:
+        fixture(repo)
+        put(repo, [
+            add(20, "D-6", "decision", "Panels for the viewer, replacing", "done",
+                note="D-4 as a whole"),
+            add(21, "D-7", "decision", "Tabs of D-5", "done",
+                note="no longer hold since panels came"),
+            # still claims
+            add(22, "D-8", "decision", "panels", "done",
+                note="Panels for the viewer, replacing D-1 as a whole"),
+            add(23, "D-9", "decision", "From May on, panels replace D-2", "done"),
+        ])
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            assert rkindex.suspects(con) == [("D-1", "D-8"), ("D-2", "D-9")], (
+                rkindex.suspects(con))
         finally:
             con.close()
 

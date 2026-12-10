@@ -41,7 +41,9 @@ _T = TypeVar("_T")
 #    explicit forms (DB-138): other rows again
 # 5: "instead of / rather than replacing", e.g., questions, conditions and
 #    quoted wording are no claim (ledger.says_replaces, DB-139..DB-143)
-SCHEMA: int = 5
+# 6: title, note and desc are read one at a time; "May" inside a clause is the
+#    month (DB-145, DB-146)
+SCHEMA: int = 6
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
@@ -382,10 +384,10 @@ def _rows(
         if isinstance(old, str) and old:
             links.append((eid, old, "supersedes"))
         if d["type"] == "decision":  # whether both are in force: suspects()
-            said: str = f"{d['title']}\n{d['note']}\n{d['desc']}"
-            links += [
+            links += [  # one field at a time, as the add-time note (DB-145)
                 (eid, x, "says-replaces")
-                for x in _ledger().says_replaces(said)  # same as the add-time note
+                for f in ("title", "note", "desc")
+                for x in _ledger().says_replaces(str(d[f]))
                 if x != eid
             ]
         for x in d["files"]:

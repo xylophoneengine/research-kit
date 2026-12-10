@@ -6106,6 +6106,19 @@ def test_unclear_or_quoted_wording_gets_no_note() -> None:
         assert L.says_replaces("replaces D-1 and D-2, not D-3") == ["D-1", "D-2"]
 
 
+# T-248 (DB-146, the month only): "May" with a capital M inside a clause is the
+# month, no denial; "may" and a clause that starts with "May" stay one
+def test_may_the_month_is_no_denial() -> None:
+    for text, said in (
+        ("From May on, panels replace D-3.", ["D-3"]),
+        ("Panels, as agreed in May, replace D-3.", ["D-3"]),
+        ("It may replace D-3.", []),
+        ("We may later replace D-3.", []),
+        ("May we replace D-3 later.", []),
+    ):
+        assert L.says_replaces(text) == said, (text, L.says_replaces(text))
+
+
 # T-222, design v2 3.1 (flag `pin`, lead calls 1): --pin / --no-pin, --milestone
 def test_pin_and_milestone_flags() -> None:
     with tempfile.TemporaryDirectory() as d:
