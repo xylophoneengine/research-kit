@@ -483,22 +483,60 @@ def test_releases_from_milestone() -> None:
         s: dict[str, Any] = story.build(con)
     json.dumps(s)
     assert s["releases"] == [
-        {"name": "0.2.10", "date": "2026-03-05", "id": "S-3", "stage": "S-3"},
-        {"name": "0.2.9", "date": "2026-02-10", "id": "D-3", "stage": "S-2"},
+        {"name": "0.2.10", "date": "2026-03-02", "id": "S-3", "stage": "S-3"},
+        {"name": "0.2.9", "date": "2026-02-02", "id": "D-3", "stage": "S-2"},
     ], s["releases"]
-    assert s["since_release"] == {"name": "0.2.10", "done": 1, "decisions": 2}, s
+    # after S-3's own add (its date): T-9, T-10 done; D-4, D-9, D-10 made
+    assert s["since_release"] == {"name": "0.2.10", "done": 2, "decisions": 3}, s
     assert stage_of(s, "S-3")["releases"] == ["0.2.10"]
     assert stage_of(s, "S-2")["releases"] == ["0.2.9"]
     assert stage_of(s, "S-1")["releases"] == []
     lines: list[str] = story.render_text(s).splitlines()
     assert lines[0].startswith("story: "), lines[0]  # the line right under it:
     assert lines[1] == (
-        "releases: 0.2.10 2026-03-05 (S-3) | 0.2.9 2026-02-10 (D-3); "
-        "since 0.2.10: 1 done, 2 decisions"
+        "releases: 0.2.10 2026-03-02 (S-3) | 0.2.9 2026-02-02 (D-3); "
+        "since 0.2.10: 2 done, 3 decisions"
     ), lines[:3]
     full: str = story.render_text(s, full=True)
     block: str = full.split("S-2 ")[1].split("\nS-")[0]
     assert "  released: 0.2.9" in block, block
+
+
+def test_release_date_is_the_entrys_own() -> None:
+    """A milestone is usually marked after the fact: the release is dated when
+    the entry reached its final status (done, or its add for a decision added
+    done), not when `set --milestone` ran; `since` follows from that date."""
+    lines: list[str] = [
+        add("2026-01-01T09:00", "S-1", "stage", "01-software-x", "open", ""),
+        add("2026-01-01T10:00", "T-1", "task", "first build", "open", "S-1"),
+        ev("2026-01-01T11:00", "set", "T-1", status="running"),
+        ev("2026-01-01T12:00", "set", "T-1", status="done"),  # done on day 1
+        add("2026-01-03T10:00", "D-1", "decision", "release 2 was a go", "done",
+            "S-1", owner="user"),  # a decision: its add
+        add("2026-01-04T10:00", "T-2", "task", "after both", "done", "S-1"),
+        ev("2026-01-05T09:00", "set", "T-1", milestone="1.0"),  # marked on day 5
+        ev("2026-01-05T09:01", "set", "D-1", milestone="2.0"),
+        ev("2026-01-05T09:02", "set", "T-1", note="touched again"),  # no status
+        add("2026-01-06T10:00", "T-3", "task", "unreleased", "done", "S-1"),
+    ]
+    with fixture(lines) as (_repo, con):
+        s: dict[str, Any] = story.build(con)
+    assert [(r["name"], r["date"], r["id"]) for r in s["releases"]] == [
+        ("2.0", "2026-01-03", "D-1"), ("1.0", "2026-01-01", "T-1"),
+    ], s["releases"]
+    # after the newest release (2.0, the line of D-1's add): T-2 and T-3 went done
+    assert s["since_release"] == {"name": "2.0", "done": 2, "decisions": 0}, s
+    text: str = story.render_text(s)
+    assert "releases: 2.0 2026-01-03 (D-1) | 1.0 2026-01-01 (T-1); since 2.0: " in (
+        text), text
+    # the stage's only status event is its add: that is its date
+    odd: list[str] = [
+        add("2026-02-01T09:00", "S-1", "stage", "01-software-x", "open", ""),
+        ev("2026-02-09T09:00", "set", "S-1", milestone="3.0"),
+    ]
+    with fixture(odd) as (_repo, con):
+        s2: dict[str, Any] = story.build(con)
+    assert s2["releases"][0]["date"] == "2026-02-01", s2["releases"]
 
 
 def test_no_release_marked() -> None:
@@ -545,10 +583,10 @@ def test_html_releases_strip_and_stage_marker() -> None:
     page: str = story.render_html(s)
     strip: str = page.split('id="releases"')[1].split("</section>")[0]
     assert '<span class="rel">0.2.10</span>' in strip, strip
-    assert "2026-03-05" in strip and 'href="/#/D-3"' in strip, strip
+    assert "2026-03-02" in strip and 'href="/#/D-3"' in strip, strip
     assert 'href="#stage-S-2"' in strip, strip  # the stage it belongs to
     assert strip.index("0.2.10") < strip.index("0.2.9"), "newest first"
-    assert "Since 0.2.10: 1 task done, 2 decisions" in strip, strip
+    assert "Since 0.2.10: 2 tasks done, 3 decisions" in strip, strip
     assert page.index('id="releases"') < page.index('id="now"'), "near the top"
     summary: str = page.split('id="stage-S-2"')[1].split("</summary>")[0]
     assert "release 0.2.9" in summary, summary  # a marker in the stage

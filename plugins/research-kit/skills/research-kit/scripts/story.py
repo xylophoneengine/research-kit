@@ -135,11 +135,18 @@ def _releases(
         ]
         if not marks:
             continue
+        # a milestone is marked after the fact: the entry's own moment is its last
+        # status event up to the mark (done; a decision added done: its add)
+        settled: list[dict[str, Any]] = [
+            v for v in events.get(e["id"], [])
+            if v["status"] and v["line"] <= marks[-1]["line"]
+        ]
+        anchor: dict[str, Any] = settled[-1] if settled else marks[-1]
         date: object = e["extra"].get("date")
         rec: dict[str, Any] = {
-            "name": name, "id": e["id"], "line": marks[-1]["line"],
+            "name": name, "id": e["id"], "line": anchor["line"],
             "date": date if isinstance(date, str) and DAY_RE.match(date)
-            else _day(marks[-1]["ts"]),
+            else _day(anchor["ts"]),
             "stage": e["id"] if e["type"] == "stage" else e["stage"],
         }
         if name not in found or marks[0]["line"] < found[name]["first"]:
