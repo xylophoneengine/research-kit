@@ -262,6 +262,10 @@ def _worktree_ledger(root: str) -> bool:
 
 CEILING: int = 9500  # characters of one hook's output (Claude Code cuts at 10,000)
 RECALL_WAIT: float = 3.0  # seconds a hook waits for recall.py; then it says nothing
+# RK_RECALL_WAIT is cut here: hooks.json sets no timeout, so Claude Code's default for
+# a command hook (60 s) applies, and a stalled lookup must not get the hook stopped
+# before today's block is printed
+RECALL_WAIT_MAX: float = 30.0
 _LATE: list[bool] = [False]  # a recall call still runs: main() exits without joining
 
 
@@ -356,13 +360,14 @@ def _recall(func: str, budget: int, *args: object) -> str:
 
 
 def _wait() -> float:
-    """RECALL_WAIT, or RK_RECALL_WAIT (seconds) when that is a finite number above
-    zero (nan, inf, 0, a negative number or text: RECALL_WAIT)."""
+    """RECALL_WAIT, or RK_RECALL_WAIT (seconds, at most RECALL_WAIT_MAX) when that
+    is a finite number above zero (nan, inf, 0, a negative number or text:
+    RECALL_WAIT)."""
     try:
         wait: float = float(os.environ.get("RK_RECALL_WAIT", ""))
     except ValueError:
         return RECALL_WAIT
-    return min(wait, 3600.0) if 0 < wait < float("inf") else RECALL_WAIT  # join max
+    return min(wait, RECALL_WAIT_MAX) if 0 < wait < float("inf") else RECALL_WAIT
 
 
 def _recall_off(root: str) -> bool:

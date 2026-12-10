@@ -845,7 +845,8 @@ with `rk show <ID>` before relying on it.
   answers is refused once, the decisions as the reason; the same question then
   passes. Default: the decisions arrive as context with the question.
 - `RK_RECALL_WAIT=SECONDS`: how long a hook waits for the lookup (default 3); a
-  positive number, anything else counts as the default.
+  positive number, at most 30 (larger values count as 30, so a stalled lookup cannot
+  get the hook stopped); anything else counts as the default.
 - `RK_INDEX_DIR=DIR`: keep the index there instead of the default.
 - `RK_INDEX_FTS=0`: skip SQLite full-text search (used automatically when the
   Python build has none); results are the same, ranking by a scan.

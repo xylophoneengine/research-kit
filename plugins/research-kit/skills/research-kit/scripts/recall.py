@@ -1056,18 +1056,32 @@ def _json_block(
     return out
 
 
+def find_lines(
+    con: sqlite3.Connection, text: str, types: tuple[str, ...] = (),
+    inforce: bool = False, stage: str = "", sid: str = "",
+) -> list[Line]:
+    """The lines `rk find` and the viewer's search list, best first: the index
+    search (`stage`: a stage reference or '', `sid`: the session whose claimed
+    stage ranks first), a replaced decision moved below its newest. The one
+    copy of these steps."""
+    ix: ModuleType = _index()
+    hits: list[Any] = ix.search(
+        con, text, types=types, inforce=inforce,
+        stage=_stage_ref(con, stage) if stage else "",
+        ctx_stage=ix.claimed_stage(con, sid), limit=ALL,
+    )
+    return _demote(con, [_from_hit(h) for h in hits])
+
+
 def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
     """What `rk find --json --limit <limit> -- <text>` prints, returned (the
     viewer's /api/find); no type, stage or in-force filter."""
     ix: ModuleType = _index()
     con: sqlite3.Connection = ix.open_index(repo)
     try:
-        hits: list[Any] = ix.search(
-            con, text, types=(), inforce=False, stage="",
-            ctx_stage=ix.claimed_stage(con, os.environ.get(SID_ENV, "").strip()),
-            limit=ALL,
+        found: list[Line] = find_lines(
+            con, text, sid=os.environ.get(SID_ENV, "").strip()
         )
-        found: list[Line] = _demote(con, [_from_hit(h) for h in hits])
         return _json_block(found, limit, ix.backend(con))
     finally:
         con.close()
@@ -1114,14 +1128,12 @@ def _cmd_find(a: argparse.Namespace) -> int:
     con: sqlite3.Connection = ix.open_index(repo)
     try:
         text: str = " ".join(a.text)
-        hits: list[Any] = ix.search(
-            con, text, types=(a.type,) if a.type else (),
-            inforce=a.in_force, stage=_stage_ref(con, a.stage) if a.stage else "",
-            ctx_stage=ix.claimed_stage(con, _sid(a)), limit=ALL,
+        found: list[Line] = find_lines(
+            con, text, (a.type,) if a.type else (), a.in_force, a.stage or "",
+            _sid(a),
         )
         return _print_lines(
-            _demote(con, [_from_hit(h) for h in hits]), a.limit,
-            ix.backend(con), a.json, text, a.explain,
+            found, a.limit, ix.backend(con), a.json, text, a.explain,
             "(--limit 0: all; --explain: matched terms)",
         )
     finally:

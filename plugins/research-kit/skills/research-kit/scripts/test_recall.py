@@ -969,6 +969,63 @@ def test_compact_block_keeps_the_pinned_descriptions_first() -> None:  # DB-129
             assert any(x.startswith(f"    {pin}: ") for x in out), (pin, out)
 
 
+def test_find_and_the_viewer_search_share_one_copy_of_the_steps() -> None:  # DB-148
+    stub: object = recall.Line(
+        id="D-99", type="decision", status="done", inforce=True, pin=False,
+        owner="user", stage="S-1", title="the stub hit", rel=1.0, score=1.0,
+        terms=("stub",),
+    )
+    real: object = getattr(recall, "find_lines", None)
+    with repo_dir() as repo:
+        seeded(repo)
+        recall.find_lines = lambda *a, **k: [stub]
+        try:
+            text: str = ok(repo, "find", "anything at all")
+            data: dict[str, object] = recall.find_data(repo, "anything at all", 5)
+        finally:
+            if real is None:
+                del recall.find_lines
+            else:
+                recall.find_lines = real
+        assert text.startswith("D-99 ") and "the stub hit" in text, text
+        hits: object = data["hits"]
+        assert isinstance(hits, list) and [h["id"] for h in hits] == ["D-99"], data
+        # the filters reach the shared steps: type, in-force, stage
+        got: str = ok(repo, "find", "viewer", "--type", "decision", "--in-force",
+                      "--stage", "S-2")
+        assert "D-8 " in got and "D-1 " not in got, got
+
+
+def test_the_hook_still_reads_the_rows_of_rk_list_and_rk_recent() -> None:  # DB-151
+    """A tripwire: the hook cuts repeated rows by matching what `rk list` and
+    `rk recent` print; if one of those formats changes, this fails."""
+    hook: ModuleType = _hook()
+    with repo_dir() as repo:
+        seeded(repo)  # T-2 runs (started by S1); S-1 is a running stage
+        rows: list[str] = led(repo, "list", sid=S1).splitlines()
+        task: list[str] = [x for x in rows if x.startswith("T-2 ")]
+        assert len(task) == 1, rows
+        m: re.Match[str] | None = hook.RUN_ROW_RE.match(task[0])
+        assert m is not None and m.group(1) == "T-2", task
+        stage: list[str] = [x for x in rows if x.startswith("S-1 ")]
+        assert stage and hook.RUN_ROW_RE.match(stage[0]) is None, rows  # not a task
+        recent: list[str] = led(repo, "recent", "-n", "30", sid=S1).splitlines()
+        hit: list[str] = [x for x in recent if " T-2 running: " in x]
+        assert hit, recent
+        e: re.Match[str] | None = hook.EVENT_ROW_RE.match(hit[0])
+        assert e is not None and e.group(1) == "T-2", hit
+
+
+def test_the_hook_wait_is_capped_well_under_the_hook_timeout() -> None:  # DB-155
+    hook: ModuleType = _hook()
+    for given, want in (
+        ("1e9", 30.0), ("31", 30.0), ("30", 30.0), ("2.5", 2.5),
+        ("nan", hook.RECALL_WAIT), ("0", hook.RECALL_WAIT), ("", hook.RECALL_WAIT),
+    ):
+        with env(RK_RECALL_WAIT=given):
+            assert hook._wait() == want, (given, hook._wait())
+
+
 def test_rk_focus_without_a_session_id_says_so() -> None:  # DB-130
     with repo_dir() as repo:
         seeded(repo)
