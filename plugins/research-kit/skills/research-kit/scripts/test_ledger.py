@@ -4800,7 +4800,8 @@ def test_set_status_stage_transitions() -> None:
         assert out == (
             "error: nothing to set (give --title, --owner, --label, --stage, "
             "--status, --note, --note-replace, --desc, --link, --ref, --ref-drop, "
-            "--before or --after)\n"  # --desc: DB-89
+            "--before, --after, --pin, --no-pin or --milestone)\n"  # --desc: DB-89
+            # --pin, --no-pin, --milestone: T-222
         ), out
 
 
@@ -5921,6 +5922,95 @@ def test_set_same_stage_is_unchanged() -> None:
         lrun(repo, "add", "stage", "software-y", "--open")  # another kind: both open
         out = lrun(repo, "set", "T-1", "--stage", "S-2")[1]
         assert out == "updated T-1: stage (stage S-2)\n", out
+
+
+# T-222 stretch (CORE-L 2, QW-1): a decision that says it replaces one still in
+# force gets one stderr note naming rk supersede; nothing is refused
+def test_decision_that_says_it_replaces_one_in_force() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for t in ("old rule", "other rule", "gone rule"):  # D-1, D-2, D-3
+            lrun(repo, "add", "decision", t, "--owner", "user")
+        lrun(repo, "drop", "D-3", "--note", "x")
+        code, out, err = raw_err(
+            repo, "add", "decision", "new rule", "--owner", "user", "--desc",
+            "This Supersedes D-1 and replaces D-3.", "--note", "overrides D-2",
+        )
+        assert code == 0 and out == "logged D-4: new rule (no stage)\n", out
+        assert err == (
+            "note: D-4 says it replaces D-1, D-2, still in force: rk supersede "
+            "D-<n> \"<title>\" --owner NAME --desc TEXT replaces one and marks it "
+            "superseded\n"
+        ), err
+        assert L.load(repo)["D-1"].status == "done"  # nothing acted on
+        code, out, err = raw_err(  # the one it supersedes is no longer in force
+            repo, "supersede", "D-1", "rule v2", "--owner", "user", "--desc",
+            "Replaces D-1.",
+        )
+        assert code == 0 and err == "", err
+        code, out, err = raw_err(
+            repo, "supersede", "D-5", "rule v3", "--owner", "user", "--desc",
+            "Replaces D-5, also overrides D-2.",
+        )
+        assert code == 0 and err.startswith("note: D-6 says it replaces D-2, "), err
+        for argv in (("add", "task", "t", "--note", "replaces D-2"),
+                     ("add", "decision", "plain", "--owner", "user")):
+            code, out, err = raw_err(repo, *argv, "--desc", "d")
+            assert code == 0 and err == "", (argv, err)
+
+
+# T-222, design v2 3.1 (flag `pin`, lead calls 1): --pin / --no-pin, --milestone
+def test_pin_and_milestone_flags() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "paper-x", "--open")
+        code, out = lrun(repo, "add", "decision", "rule", "--owner", "user",
+                         "--pin", "--milestone", " 0.3.0 ")
+        assert code == 0 and out == "logged D-1: rule (stage S-1)\n", out
+        assert jl(repo)[-1]["f"]["pin"] is True
+        assert jl(repo)[-1]["f"]["milestone"] == "0.3.0"
+        lrun(repo, "add", "task", "t", "--note", "n")  # T-1
+        assert "pin" not in jl(repo)[-1]["f"] and "milestone" not in jl(repo)[-1]["f"]
+        lrun(repo, "add", "debt", "x")  # DB-1
+        code, out = lrun(repo, "set", "T-1", "DB-1", "--pin", "--milestone", "m1")
+        assert code == 0 and out == (
+            "updated T-1: pin, milestone (stage S-1)\n"
+            "updated DB-1: pin, milestone (stage S-1)\n"
+        ), out
+        code, out = lrun(repo, "set", "T-1", "--no-pin")
+        assert code == 0 and out == "updated T-1: pin (stage S-1)\n", out
+        assert jl(repo)[-1]["f"] == {"pin": False}
+        n: int = len(jl(repo))
+        code, out = lrun(repo, "set", "T-1", "--no-pin", "--milestone", "m1")
+        assert code == 0 and out == "unchanged T-1 (stage S-1)\n", out
+        assert len(jl(repo)) == n  # nothing changed: no event
+        for bad in ("", "  ", "a\nb"):
+            out = refused(repo, "set", "T-1", "--milestone", bad)
+            assert out == "error: --milestone: one non-empty line, e.g. 0.3.0\n", out
+        st: dict[str, Entry] = L.load(repo)
+        assert st["D-1"].extra["pin"] is True and st["T-1"].extra["pin"] is False
+        assert (st["DB-1"].extra["pin"], st["DB-1"].extra["milestone"]) == (True, "m1")
+        # supersede: the new decision inherits pin; --pin pins it anyway
+        code, out = lrun(repo, "supersede", "D-1", "rule v2", "--owner", "user")
+        assert code == 0 and out.startswith("logged D-2: rule v2 (supersedes D-1"), out
+        assert jl(repo)[-2]["f"]["pin"] is True
+        assert "milestone" not in jl(repo)[-2]["f"]  # a release mark is not inherited
+        lrun(repo, "add", "decision", "plain", "--owner", "user")  # D-3
+        lrun(repo, "supersede", "D-3", "plain v2", "--owner", "user")  # D-4
+        assert "pin" not in jl(repo)[-2]["f"]
+        lrun(repo, "supersede", "D-4", "plain v3", "--owner", "user", "--pin")  # D-5
+        assert L.load(repo)["D-5"].extra["pin"] is True
+        out = lrun(repo, "show", "D-2")[1]
+        assert "\npin: True\n" in out, out
+        out = lrun(repo, "show", "DB-1")[1]
+        assert "\npin: True\n" in out and "\nmilestone: m1\n" in out, out
+        # the 0.2.10 reader's rule (its _apply): a field outside its known ones must
+        # be a string or a boolean; no new `ev`
+        known: set[str] = {*L.STR_FIELDS, *L.LIST_FIELDS, "files"}
+        for ev in jl(repo):
+            assert ev["ev"] in ("add", "set", "claim"), ev
+            for k, v in ev["f"].items():
+                assert k in known or isinstance(v, (str, bool)), (k, v)
 
 
 # bughunt L1: a relative ref is stored normalised; --ref-drop matches by the

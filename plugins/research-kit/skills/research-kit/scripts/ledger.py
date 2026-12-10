@@ -778,6 +778,17 @@ def _title(value: str) -> str:
     return title
 
 
+def _milestone(value: str | None) -> str | None:
+    """--milestone NAME (design v2 3.1): a release or submission name, one
+    non-empty line, stripped; None when not given."""
+    if value is None:
+        return None
+    name: str = value.strip()
+    if not name or "\n" in name or "\r" in name:
+        raise LedgerError("--milestone: one non-empty line, e.g. 0.3.0")
+    return name
+
+
 def _label(value: str, flag: str) -> str:
     if not LABEL_RE.match(value):
         raise LedgerError(
@@ -1662,6 +1673,7 @@ def _add_step(
             "(letters, digits, _ . - in the topic)"
         )
     label: str | None = _label(a.label, "--label") if a.label is not None else None
+    milestone: str | None = _milestone(a.milestone)
 
     def step(state: dict[str, Entry]) -> tuple[str, dict[str, object]]:
         name: str = _title(_open_title(state, title, a.follows)) if a.open else title
@@ -1696,6 +1708,10 @@ def _add_step(
             "links": list(dict.fromkeys(links)),
             "refs": refs,
         }
+        if a.pin:  # design v2 3.1: a boolean and a string field, no new event
+            f["pin"] = True
+        if milestone is not None:
+            f["milestone"] = milestone
         if label is not None:
             f["legacy_id"] = label
         if _desc_of(a):
@@ -1715,6 +1731,39 @@ def _add_step(
         return eid, f
 
     return step
+
+
+SAYS_REPLACES_RE: re.Pattern[str] = re.compile(
+    r"\b(?:supersed|replac|overrid)\w* (D-[1-9][0-9]*)\b", re.I
+)
+
+
+def _note_replaces(state: dict[str, Entry], e: Entry) -> None:
+    """T-222 stretch (CORE-L 2, QW-1): decision `e` whose title, note or desc
+    says it supersedes, replaces or overrides a decision still in force gets one
+    stderr `note:` line naming rk supersede. Information only, never refused."""
+    if e.type != "decision":
+        return
+    named: list[str] = sorted(
+        {
+            m.group(1)
+            for text in (e.title, e.note, e.desc)
+            for m in SAYS_REPLACES_RE.finditer(text)
+        },
+        key=_num,
+    )
+    live: list[str] = [
+        i for i in named
+        if i != e.id and (x := state.get(i)) is not None
+        and x.type == "decision" and x.status == "done"
+    ]
+    if live:
+        print(
+            f"note: {e.id} says it replaces {', '.join(live)}, still in force: rk "
+            'supersede D-<n> "<title>" --owner NAME --desc TEXT replaces one and '
+            "marks it superseded",
+            file=sys.stderr,
+        )
 
 
 def _cmd_add(a: argparse.Namespace) -> int:
@@ -1747,6 +1796,8 @@ def add_entry(a: argparse.Namespace) -> str:
     state: dict[str, Entry] = append(repo, build)
     e: Entry = state[made[0]]
     print(f"logged {e.id}: {e.title}{_add_tail(e, state)}")
+    if not a.imported:
+        _note_replaces(state, e)
     if e.type == "stage" and not a.imported:  # after the write: a refused add
         folder: Path = repo / _stage_dir(e)  # makes no folder
         # D-119: `add stage --open` uses an NN folder that is there; say so
@@ -1847,7 +1898,7 @@ def _import_row(obj: object, who: str) -> argparse.Namespace:
         "who": who, "imported": True, "owner": None, "stage": None, "note": "",
         "link": [], "ref": [], "status": None, "legacy_id": None, "label": None,
         "date": None, "key": None, "open": False, "follows": None, "before": None,
-        "after": None,
+        "after": None, "pin": False, "milestone": None,  # add's flags, no row keys
     }
     return argparse.Namespace(**{**fields, **row})
 
@@ -2481,6 +2532,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
     title: str | None = _title(a.title) if a.title is not None else None
     owner: str | None = _name(a.owner, "--owner") if a.owner is not None else None
     label: str | None = _label(a.label, "--label") if a.label is not None else None
+    milestone: str | None = _milestone(a.milestone)
     if not (
         title is not None
         or owner is not None
@@ -2495,11 +2547,13 @@ def _cmd_set(a: argparse.Namespace) -> int:
         or a.before is not None
         or a.after is not None
         or a.status is not None
+        or a.pin is not None
+        or milestone is not None
     ):
         raise LedgerError(
             "nothing to set (give --title, --owner, --label, --stage, --status, "
-            "--note, --note-replace, --desc, --link, --ref, --ref-drop, --before "
-            "or --after)"
+            "--note, --note-replace, --desc, --link, --ref, --ref-drop, --before, "
+            "--after, --pin, --no-pin or --milestone)"
         )
     if a.desc is not None and not a.desc.strip():
         raise LedgerError("--desc needs text: full sentences for a human reader")
@@ -2594,6 +2648,11 @@ def _cmd_set(a: argparse.Namespace) -> int:
             f["note"] = a.note_replace
         if a.desc is not None:
             f["desc"] = a.desc.strip()
+        # T-222: written only when it changes the entry (unset pin = False)
+        if a.pin is not None and e.extra.get("pin", False) is not a.pin:
+            f["pin"] = a.pin
+        if milestone is not None and e.extra.get("milestone") != milestone:
+            f["milestone"] = milestone
         links: list[str] = _links(state, a.link)
         if links:
             f["links"] = _union(e.links, links)
@@ -2657,6 +2716,8 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
             "refs": _union([], a.ref),
             "supersedes": old.id,
         }
+        if a.pin or old.extra.get("pin") is True:  # T-222: inherits the pin
+            f["pin"] = True
         made.extend([eid, old.id])
         return [
             make_event(who, "add", eid, f),
@@ -2665,8 +2726,10 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
             ),
         ]
 
-    new: Entry = append(repo, build)[made[0]]
+    state: dict[str, Entry] = append(repo, build)
+    new: Entry = state[made[0]]
     print(f"logged {made[0]}: {title} (supersedes {made[1]}; {_stage_word(new)})")
+    _note_replaces(state, new)
     return 0
 
 
@@ -4702,6 +4765,12 @@ COMMIT_HELP: str = (
 )
 
 
+PIN_HELP: str = (
+    "pin it: it matters beyond its moment (a standing rule, a change of direction)"
+)
+MILESTONE_HELP: str = "a release or submission this entry marks, e.g. 0.3.0"
+
+
 def _parser() -> argparse.ArgumentParser:
     common: argparse.ArgumentParser = argparse.ArgumentParser(add_help=False)
     common.add_argument("--repo", type=Path, default=None)
@@ -4729,6 +4798,8 @@ def _parser() -> argparse.ArgumentParser:
     place = pa.add_mutually_exclusive_group()
     place.add_argument("--before", default=None, metavar="S")
     place.add_argument("--after", default=None, metavar="S")
+    pa.add_argument("--pin", action="store_true", help=PIN_HELP)
+    pa.add_argument("--milestone", default=None, metavar="NAME", help=MILESTONE_HELP)
     ps: argparse.ArgumentParser = sub.add_parser("start", parents=[common])
     ps.add_argument("id")
     ps.add_argument("--owner", default=None)
@@ -4799,6 +4870,15 @@ def _parser() -> argparse.ArgumentParser:
     moveto = pt.add_mutually_exclusive_group()
     moveto.add_argument("--before", default=None, metavar="S")
     moveto.add_argument("--after", default=None, metavar="S")
+    pins = pt.add_mutually_exclusive_group()
+    pins.add_argument(
+        "--pin", dest="pin", action="store_const", const=True, default=None,
+        help=PIN_HELP,
+    )
+    pins.add_argument(
+        "--no-pin", dest="pin", action="store_const", const=False, help="unpin it"
+    )
+    pt.add_argument("--milestone", default=None, metavar="NAME", help=MILESTONE_HELP)
     pu: argparse.ArgumentParser = sub.add_parser("supersede", parents=[common])
     pu.add_argument("id")
     pu.add_argument("title")
@@ -4807,6 +4887,9 @@ def _parser() -> argparse.ArgumentParser:
     pu.add_argument("--desc", default="", help=DESC_REQUIRED_HELP)
     pu.add_argument("--link", action="append", default=[])
     pu.add_argument("--ref", action="append", default=[])
+    pu.add_argument(
+        "--pin", action="store_true", help=PIN_HELP + " (inherited from the old one)"
+    )
     pl: argparse.ArgumentParser = sub.add_parser("list", parents=[common])
     pl.add_argument("--type", default=None)
     pl.add_argument("--owner", default=None)
