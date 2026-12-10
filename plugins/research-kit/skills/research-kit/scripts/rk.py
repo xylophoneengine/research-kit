@@ -170,6 +170,7 @@ each command prints its options with --help):
       [--sid SID] [--compact]   (the text the session-start hook adds)
   python3 -I rk.py pin ID... [--note WHY]   python3 -I rk.py unpin ID...
       [--note WHY]   (a pinned decision in force leads the brief)
+  python3 -I rk.py pin --suggest   (read-only: up to 15 candidates to pin)
   python3 -I rk.py index status|rebuild|drop|path
   python3 -I rk.py story ...   python3 -I rk.py trace <ID | PATH> ...
       (the project's story by stage and release; why an entry exists and what

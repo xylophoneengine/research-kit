@@ -361,6 +361,53 @@ def test_pin_old_kit_reads() -> None:
         assert all(e["ev"] in ("add", "set", "claim") for e in events(repo))
 
 
+def test_pin_suggest_lists_candidates_and_writes_nothing() -> None:
+    """`rk pin --suggest`: unpinned decisions in force that others link or that
+    are worded as a rule (always, never, only, every, must, default), best
+    first, at most 15, in the find line shape, then how to pin one."""
+    hint: str = 'rk pin <ID> --note "<why>"'
+    with repo_dir() as repo:
+        seeded(repo)
+        decide(repo, "always ask before the release moves", "user", S2)  # D-11
+        decide(repo, "notes never go into the ledger and must stay local", "user", S2)
+        for i in range(13):  # four tasks link D-2, nine link D-3 (a hub)
+            led(repo, "add", "task", f"chore {i}", "--note", "n", "--desc", "A task.",
+                "--link", "D-2" if i < 4 else "D-3", sid=S1)
+        n: int = len(events(repo))
+        out: list[str] = ok(repo, "pin", "--suggest").splitlines()
+        assert out[-1] == hint and all(LINE_RE.match(x) for x in out[:-1]), out
+        ids: list[str] = [x.split(" ", 1)[0] for x in out[:-1]]
+        # D-12: two rule words (6); D-3: cited 9, counted as 5 at most: a hub of
+        # links does not beat a rule; D-2: cited 4; D-11, D-8 (`only`): one word
+        assert ids == ["D-12", "D-3", "D-2", "D-11", "D-8"], out
+        assert out[0].startswith("D-12 in-force 1.00 notes never go into the ledger")
+        assert out[0].endswith(" [S-2] never, must"), out[0]
+        assert out[1].startswith("D-3 in-force 0.83 ") and out[1].endswith(
+            " [S-1] cited 9"), out[1]
+        assert out[2].endswith(" [S-1] cited 4"), out[2]
+        assert all(" in-force " in x for x in out[:-1]), out
+        assert not {"D-1", "D-7", "D-5"} & set(ids)  # pinned; superseded
+        assert len(events(repo)) == n, "--suggest writes nothing"
+        ok(repo, "pin", "D-12", "--note", "standing")
+        assert "D-12" not in ok(repo, "pin", "--suggest")  # pinned: no candidate
+        for i in range(20):
+            decide(repo, f"every build number {i} runs the gate", "user", S2)
+        many: list[str] = ok(repo, "pin", "--suggest").splitlines()
+        assert len(many) == 16 and many[-1] == hint, len(many)
+        r: subprocess.CompletedProcess[str] = cli(repo, "pin", "--suggest")
+        assert r.returncode == 0 and r.stdout.splitlines() == many, (r.stdout, r.stderr)
+        code, err = rc(repo, "pin")
+        assert code == 1 and err.startswith("error: ") and "--suggest" in err, err
+        code, err = rc(repo, "pin", "D-2", "--suggest")
+        assert code == 1 and err.startswith("error: --suggest takes no ID"), err
+        assert len(events(repo)) == n + 21, "an error writes nothing"
+    with repo_dir() as repo:
+        decide(repo, "a plain choice of words", sid="")
+        assert ok(repo, "pin", "--suggest").splitlines() == [
+            "no candidates: no unpinned decision in force is linked by another "
+            "entry or worded as a rule"]
+
+
 # ---- find, inforce, index ---------------------------------------------------------
 
 
@@ -676,6 +723,22 @@ def test_no_cut_inside_word() -> None:  # requirement R-12, contract 7
         assert set(body[:-3].split()) <= {
             "an", "unpinned", "ruling", "with", "a", "long", "title", "syllable"}, cut
         assert any(x.endswith(f": {mid}") for x in out), out
+
+
+def test_brief_says_how_to_start_when_nothing_is_pinned() -> None:
+    cold: str = "no pinned decisions yet: rk pin --suggest"
+    with repo_dir() as repo:
+        decide(repo, "first rule", sid="")
+        decide(repo, "second rule", sid="")
+        out: list[str] = ok(repo, "brief").splitlines()
+        assert out[0] == recall.BRIEF_HEAD and out[1:3] == [cold, "recent:"], out
+        assert ids_of(out) == ["D-2", "D-1"], out
+        for budget in (3000, 260, 200):
+            text: str = ok(repo, "brief", "--budget", str(budget))
+            assert len(text.rstrip("\n")) <= budget, (budget, len(text))
+        ok(repo, "pin", "D-1")
+        out = ok(repo, "brief").splitlines()
+        assert cold not in out and out[1] == "pinned:", out
 
 
 def test_brief_empty_ledger_says_nothing() -> None:

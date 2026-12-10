@@ -102,7 +102,18 @@ NO_MATCH: str = (
     "no match for: {what}; try other words, rk inforce (decisions in force), "
     "or rk search <exact substring>"
 )
+BRIEF_COLD: str = "no pinned decisions yet: rk pin --suggest"
 SUSPECT: str = "suspect: {old} still in force, {new} says it replaces it"
+# rk pin --suggest: a decision worded as a rule, or one that other entries link
+RULE_WORDS: tuple[str, ...] = ("always", "never", "only", "every", "must", "default")
+RULE_WEIGHT: int = 3  # one rule word in a title counts like three links
+LINKS_CAP: int = 5  # links counted at most: a spec approval every task links is no rule
+SUGGEST_MAX: int = 15
+SUGGEST_HINT: str = 'rk pin <ID> --note "<why>"'
+SUGGEST_NONE: str = (
+    "no candidates: no unpinned decision in force is linked by another entry or "
+    "worded as a rule"
+)
 VERBS: dict[str, str] = {
     "done": "close", "running": "start", "staged": "staged", "dropped": "drop",
     "shelved": "shelve", "open": "reopen", "superseded": "supersede",
@@ -363,6 +374,9 @@ def brief(
     )
     out: list[str] = []
     ids: list[str] = []
+    if not pins and len(BRIEF_COLD) + 1 <= room:  # a ledger nobody pinned in yet
+        out.append(BRIEF_COLD)
+        room -= len(BRIEF_COLD) + 1
     heads: list[str] = [line(r, pinned=True) for r in pins]
     while heads and len("pinned:") + 1 + sum(len(x) + 1 for x in heads) > room:
         heads.pop()  # a tiny budget: the least cited pinned ones are counted only
@@ -876,12 +890,58 @@ def _cmd_focus(a: argparse.Namespace) -> int:
     return 0
 
 
+def _suggest(repo: Path) -> int:
+    """`rk pin --suggest`: read-only. The unpinned decisions in force that speak
+    for a pin, best first: score = entries linking it (LINKS_CAP at most) +
+    RULE_WEIGHT per rule word in its title; the newest first among equals;
+    SUGGEST_MAX at most. Each
+    in the find line shape (rel = its share of the best score), then why.
+    ponytail: a word list and a link count, no judgement; the user picks."""
+    con: sqlite3.Connection = _index().open_index(repo)
+    try:
+        rows: list[sqlite3.Row] = con.execute(
+            "SELECT * FROM entries WHERE inforce = 1 AND pin = 0 "
+            "ORDER BY created DESC, rid DESC"
+        ).fetchall()
+    finally:
+        con.close()
+    scored: list[tuple[int, Line]] = []
+    for r in rows:
+        said: set[str] = {w.strip(".,;:!?()'\"") for w in r["title"].lower().split()}
+        words: list[str] = [w for w in RULE_WORDS if w in said]
+        score: int = min(int(r["cited"]), LINKS_CAP) + RULE_WEIGHT * len(words)
+        if score:
+            x: Line = _from_row(r)
+            x.why = ", ".join(
+                [*([f"cited {r['cited']}"] if r["cited"] else []), *words]
+            )
+            scored.append((score, x))
+    scored.sort(key=lambda p: -p[0])  # stable: the newest stays first among equals
+    if not scored:
+        print(SUGGEST_NONE)
+        return 0
+    for score, x in scored[:SUGGEST_MAX]:
+        x.rel = score / scored[0][0]
+        print(_hit_line(x))
+    print(SUGGEST_HINT)
+    return 0
+
+
 def _cmd_pin(a: argparse.Namespace) -> int:
     """pin / unpin: one `set` event {"pin": true|false} per entry that changes;
     an unknown id refuses the whole call, an entry already in that state writes
-    nothing."""
+    nothing. `pin --suggest` lists candidates instead (`_suggest`)."""
     led: ModuleType = _ledger()
     repo: Path = _repo(a)
+    if getattr(a, "suggest", False):
+        if a.ids:
+            raise RecallError("--suggest takes no ID: it lists candidates to pin")
+        return _suggest(repo)
+    if not a.ids:
+        raise RecallError(
+            f"rk {a.cmd} needs an ID" + (
+                "; rk pin --suggest lists candidates" if a.cmd == "pin" else "")
+        )
     who: str = led._name(a.who, "--who")
     want: bool = a.cmd == "pin"
     if a.note is not None and not a.note.strip():
@@ -1015,8 +1075,14 @@ def _parser() -> argparse.ArgumentParser:
             name, "A pinned decision in force leads every session brief; "
             "written as a set event with the boolean field pin."
         )
-        pn.add_argument("ids", nargs="+", metavar="ID")
+        pn.add_argument("ids", nargs="*", metavar="ID")
         pn.add_argument("--note", default=None, metavar="WHY")
+        if name == "pin":
+            pn.add_argument(
+                "--suggest", action="store_true",
+                help="list candidates (decisions others link or worded as a "
+                "rule); writes nothing",
+            )
     x: argparse.ArgumentParser = cmd(
         "index", "The derived index outside the repo: status, rebuild, drop, path."
     )
