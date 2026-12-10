@@ -1013,20 +1013,24 @@ def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
         return real(*a, **k)
 
     plugin: str = str(Path(hook.__file__).resolve().parent.parent)
-    with repo_dir() as repo, env(CLAUDE_PLUGIN_ROOT=plugin):
-        seeded(repo)
-        ix.search = slow
-        try:
+    try:
+        with repo_dir() as repo, env(CLAUDE_PLUGIN_ROOT=plugin):
+            seeded(repo)
+            ix.search = slow
+            try:
+                assert hook._recall("pointers", 600, repo, S1, PROMPT, "prompt") == ""
+                time.sleep(0.8)  # the abandoned call has finished by now
+            finally:
+                ix.search = real
+            assert _shown_rows(repo) == 0  # nothing was printed: nothing is shown
+            # in time: the hook has the text, then the entries count as shown
+            got: str = hook._recall("pointers", 600, repo, S1, PROMPT, "prompt")
+            assert got.startswith("[rk recall]"), got
+            assert _shown_rows(repo) > 0
             assert hook._recall("pointers", 600, repo, S1, PROMPT, "prompt") == ""
-            time.sleep(0.8)  # the abandoned call has finished by now
-        finally:
-            ix.search = real
-        assert _shown_rows(repo) == 0  # nothing was printed: nothing is shown
-        # in time: the hook has the text, then the entries count as shown
-        got: str = hook._recall("pointers", 600, repo, S1, PROMPT, "prompt")
-        assert got.startswith("[rk recall]"), got
-        assert _shown_rows(repo) > 0
-        assert hook._recall("pointers", 600, repo, S1, PROMPT, "prompt") == ""
+    finally:  # the hook switched recall to deferred marks: not for the next test
+        recall.DEFER = False
+        recall.PENDING.clear()
 
 
 def test_a_deferred_mark_waits_for_confirm() -> None:  # DB-131

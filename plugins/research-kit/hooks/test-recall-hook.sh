@@ -81,6 +81,8 @@ def _ret(text: str) -> object:
 
 def session_block(repo: Path, sid: str, mode: str, budget: int) -> object:
     _log("session_block", repo, sid, mode, budget)
+    if M == "exact":  # two lines that fill the budget it was given, to the character
+        return "[rk focus] STUB exact\n" + "y" * (budget - len("[rk focus] STUB exact\n"))
     return _ret(f"[rk focus] STUB {mode} {sid}")
 
 
@@ -118,8 +120,9 @@ off; today="$(start "$SID")"; on
 has today "rk() " "$today"; has today "T-1" "$today"
 : > "$L"; out="$(start "$SID")"; rc0 start-text $?
 has start-text "$today" "$out"; last start-text "[rk focus] STUB start s1aaaaaa-recall-test" "$out"
-# the budget is what is left of 9,500 after today's block (its characters + the newline)
-want="session_block $R s1aaaaaa-recall-test start $((9500 - ${#today} - 1))"
+# recall gets what is left of 9,500 after today's block (its characters + the newline)
+# and the newline that ends its own text (DB-150): the printed output never exceeds it
+want="session_block $R s1aaaaaa-recall-test start $((9500 - ${#today} - 2))"
 [ "$(cat "$L")" = "$want" ] || { echo "FAIL start-budget: got '$(cat "$L")', want '$want'"; fail=1; }
 for src in resume fork; do
   out="$(start "{\"session_id\": \"s1aaaaaa-recall-test\", \"source\": \"$src\"}")"
@@ -160,6 +163,20 @@ done
 : > "$C"; t0=$SECONDS; out="$(RK_RECALL_WAIT=0.3 RECALL_CONFIRM="$C" RECALL_STUB=slow start "$SID")"
 [ -s "$C" ] && { echo "FAIL confirm-slow: confirmed a call that was abandoned"; fail=1; }
 [ $((SECONDS - t0)) -le 2 ] || { echo "FAIL confirm-slow waited $((SECONDS - t0)) s"; fail=1; }
+# DB-149: RK_RECALL_WAIT that is no finite positive number is ignored (3 s): the hook
+# exits 0, prints today's block and the session block
+for v in nan inf -inf -1 0 abc ""; do
+  out="$(RK_RECALL_WAIT="$v" start "$SID")"; rc0 "wait-$v" $?
+  has "wait-$v" "$today" "$out"; last "wait-$v" "[rk focus] STUB start s1aaaaaa-recall-test" "$out"
+done
+# DB-150: a text that fills the budget recall was given is printed whole (the printed
+# newline counted, the output within 9,500) and confirmed
+: > "$C"; out="$(RECALL_CONFIRM="$C" RECALL_STUB=exact start "$SID")"; rc0 exact $?
+has exact "$today" "$out"; has exact "[rk focus] STUB exact" "$out"
+n="$(printf '%s\n' "$out" | wc -m | tr -d ' ')"
+[ "$n" -le 9500 ] || { echo "FAIL exact: $n characters"; fail=1; }
+[ "$(printf '%s\n' "$out" | tail -n 1 | cut -c1-3)" = yyy ] || { echo "FAIL exact: the last line was cut"; fail=1; }
+[ "$(cat "$C")" = "confirm True" ] || { echo "FAIL exact: got '$(cat "$C")', want a confirm"; fail=1; }
 # R10: one hook output stays under the ceiling even when recall overshoots its budget
 out="$(RECALL_STUB=long start "$SID")"; n="$(printf '%s\n' "$out" | wc -m | tr -d ' ')"
 [ "$n" -le 9500 ] || { echo "FAIL start-long: $n characters"; fail=1; }
@@ -174,7 +191,7 @@ off; today="$(printf '%s' "$SID" | bash "$H" post)"; on
 has post-today "[surviving-compaction]" "$today"
 : > "$L"; out="$(printf '%s' "$SID" | bash "$H" post)"; rc0 post-text $?
 has post-text "$today" "$out"; last post-text "[rk focus] STUB compact s1aaaaaa-recall-test" "$out"
-want="session_block $R s1aaaaaa-recall-test compact $((9500 - ${#today} - 1))"
+want="session_block $R s1aaaaaa-recall-test compact $((9500 - ${#today} - 2))"
 [ "$(cat "$L")" = "$want" ] || { echo "FAIL post-budget: got '$(cat "$L")', want '$want'"; fail=1; }
 for m in raise garbage print exit; do
   out="$(printf '%s' "$SID" | RECALL_STUB=$m bash "$H" post)"; rc0 "post-$m" $?
@@ -211,10 +228,10 @@ Q="which decisions bear on the ledger split per stage?"
 : > "$L"; out="$(pin "$Q")"; rc0 prompt-text $?
 [ "$(printf '%s\n' "$out" | head -n 1)" = "[rk recall] STUB prompt" ] || { echo "FAIL prompt-text header: $out"; fail=1; }
 [ "$(printf '%s\n' "$out" | grep -c '^- D-')" -le 3 ] || { echo "FAIL prompt-text: more than 3 pointer lines"; fail=1; }
-has prompt-text "pointers $R s1aaaaaa-recall-test prompt ${#Q} 600" "$(cat "$L")"
+has prompt-text "pointers $R s1aaaaaa-recall-test prompt ${#Q} 599" "$(cat "$L")"
 # v2 3.7 (c): a slash-command prompt is looked up too (I-1: /research-kit:rk-sync)
 : > "$L"; out="$(pin "/research-kit:rk-sync")"; has prompt-slash "[rk recall] STUB prompt" "$out"
-has prompt-slash "pointers $R s1aaaaaa-recall-test prompt 21 600" "$(cat "$L")"
+has prompt-slash "pointers $R s1aaaaaa-recall-test prompt 21 599" "$(cat "$L")"
 # skip rules of 3.7 (c): no lookup at all
 : > "$L"
 out="$(pin "ok thanks")"; [ -z "$out" ] || { echo "FAIL prompt-skip short printed: $out"; fail=1; }
@@ -228,7 +245,7 @@ out="$(CLAUDE_PROJECT_DIR="$(mktemp -d)" pin "$Q")"; [ -z "$out" ] || { echo "FA
 [ -s "$L" ] && { echo "FAIL prompt-skip asked recall: $(cat "$L")"; fail=1; }
 # only the first 2,000 characters are read
 long="$(printf '%02500d' 0)"; : > "$L"; pin "look at $long" >/dev/null
-has prompt-2000 "pointers $R s1aaaaaa-recall-test prompt 2000 600" "$(cat "$L")"
+has prompt-2000 "pointers $R s1aaaaaa-recall-test prompt 2000 599" "$(cat "$L")"
 # the compact announcement keeps its line, first; the pointers follow
 out="$(pin "get ready for compact, then check the ledger split")"
 [ "$(printf '%s\n' "$out" | head -n 1)" = '[surviving-compaction] The user announced a compact. Before anything else, invoke the Skill tool with skill "research-kit:surviving-compaction" and run its Prepare steps.' ] ||
@@ -246,7 +263,7 @@ for t in Edit Write MultiEdit; do
   : > "$L"; out="$(edit $t "$R/src/a.py")"; rc0 "file-$t" $?
   [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] || { echo "FAIL file-$t: not one line: $out"; fail=1; }
   has "file-$t" "[rk recall] src/a.py: STUB" "$(ctx "$out")"
-  has "file-$t" "file_pointers $R s1aaaaaa-recall-test src/a.py 500" "$(cat "$L")"
+  has "file-$t" "file_pointers $R s1aaaaaa-recall-test src/a.py 499" "$(cat "$L")"
 done
 out="$(edit Edit "src/b.py")"; has file-relative "[rk recall] src/b.py: STUB" "$(ctx "$out")"
 : > "$L"
@@ -307,7 +324,7 @@ last wt-start "[rk focus] STUB start s1aaaaaa-recall-test" "$out"; has wt-start 
 : > "$L"; out="$(CLAUDE_PROJECT_DIR="$WT" pin "$Q")"
 has wt-prompt "[rk recall] STUB prompt" "$out"; has wt-prompt "pointers $M s1aaaaaa-recall-test prompt" "$(cat "$L")"
 : > "$L"; out="$(printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"cwd\": \"$WT\", \"tool_name\": \"Edit\", \"tool_input\": {\"file_path\": \"$WT/src/a.py\"}}" | CLAUDE_PROJECT_DIR="$WT" bash "$LG")"
-has wt-file "[rk recall] src/a.py: STUB" "$(ctx "$out")"; has wt-file "file_pointers $M s1aaaaaa-recall-test src/a.py 500" "$(cat "$L")"
+has wt-file "[rk recall] src/a.py: STUB" "$(ctx "$out")"; has wt-file "file_pointers $M s1aaaaaa-recall-test src/a.py 499" "$(cat "$L")"
 : > "$L"; out="$(CLAUDE_PROJECT_DIR="$WT" ask)"
 has wt-ask "[rk recall] STUB question" "$(ctx "$out")"; has wt-ask "pointers $M s1aaaaaa-recall-test question" "$(cat "$L")"
 : > "$L"; out="$(printf '%s' "$SID" | CLAUDE_PROJECT_DIR="$WT" bash "$H" post)"

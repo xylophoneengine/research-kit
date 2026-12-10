@@ -312,16 +312,19 @@ def _recall(func: str, budget: int, *args: object) -> str:
     the wait is abandoned with its marks unwritten."""
     import threading
 
-    if budget <= 0 or not _recall_path().is_file():
+    if budget <= 1 or not _recall_path().is_file():
         return ""
-    box: list[object] = [None]  # None: nothing came back (a failure, or too slow)
+    # [text, the module's confirm]; text None: nothing came back (failure, too slow)
+    box: list[object] = [None, None]
 
     def run() -> None:
         try:
             mod: ModuleType = _recall_module()
             mod.DEFER = True
             getattr(mod, "PENDING", []).clear()  # a stub recall has none
-            box[0] = getattr(mod, func)(*args, budget)
+            box[1] = getattr(mod, "confirm", None)
+            # the printed newline counts: recall may fill up to budget - 1 characters
+            box[0] = getattr(mod, func)(*args, budget - 1)
         except BaseException:  # SystemExit and KeyboardInterrupt in recall too
             box[0] = None
 
@@ -343,7 +346,7 @@ def _recall(func: str, budget: int, *args: object) -> str:
         return ""
     text: str = _fit(res, budget)
     if text == res.rstrip("\n"):  # all of it is printed: only then it counts as shown
-        confirm: object = getattr(sys.modules.get("rk_recall"), "confirm", None)
+        confirm: object = box[1]  # of the module this call loaded
         if callable(confirm):
             try:
                 confirm()
@@ -353,11 +356,13 @@ def _recall(func: str, budget: int, *args: object) -> str:
 
 
 def _wait() -> float:
-    """RECALL_WAIT, or RK_RECALL_WAIT (seconds) when that is a number (tests)."""
+    """RECALL_WAIT, or RK_RECALL_WAIT (seconds) when that is a finite number above
+    zero (nan, inf, 0, a negative number or text: RECALL_WAIT)."""
     try:
-        return float(os.environ.get("RK_RECALL_WAIT", "")) or RECALL_WAIT
+        wait: float = float(os.environ.get("RK_RECALL_WAIT", ""))
     except ValueError:
         return RECALL_WAIT
+    return min(wait, 3600.0) if 0 < wait < float("inf") else RECALL_WAIT  # join max
 
 
 def _recall_off(root: str) -> bool:

@@ -819,9 +819,10 @@ decision and session. A record is marked as shown only when the hook printed it:
 a lookup that takes longer than 3 seconds prints nothing and marks nothing. What
 `[rk focus]` lists is not said twice: a running task it names leaves the old open
 list and the newest entries, and its `stage:` line is left out when the old block
-already names the stage. After a compaction the pinned decisions come first, with
-their descriptions; `[rk anchor]` lists this session's other decisions, and the
-brief does not repeat them.
+already names the stage. After a compaction `[rk anchor]` prints above the brief,
+but the pinned decisions get their room first: when room is short, the anchor
+shrinks and the pinned decisions keep their descriptions. The anchor lists this
+session's other decisions; the brief does not repeat them.
 
 | Moment | What is added | Limit |
 |---|---|---|
@@ -843,7 +844,8 @@ with `rk show <ID>` before relying on it.
 - `RK_RECALL_ASK=deny`: the first question to the user that an earlier decision
   answers is refused once, the decisions as the reason; the same question then
   passes. Default: the decisions arrive as context with the question.
-- `RK_RECALL_WAIT=SECONDS`: how long a hook waits for the lookup (default 3).
+- `RK_RECALL_WAIT=SECONDS`: how long a hook waits for the lookup (default 3); a
+  positive number, anything else counts as the default.
 - `RK_INDEX_DIR=DIR`: keep the index there instead of the default.
 - `RK_INDEX_FTS=0`: skip SQLite full-text search (used automatically when the
   Python build has none); results are the same, ranking by a scan.
