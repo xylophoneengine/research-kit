@@ -145,13 +145,9 @@ PS_WORD: str = r"(?i)(^|[^\w.-])(remove-item|ri|rm|rmdir|rd|del|erase)(\s|$|[;|&
 SEP: str = ";&|(){}"
 CAP: int = 2000  # above it the waste.sh read-only exception is not tried (deny)
 READ: str = (
-    r"(grep|egrep|fgrep|wc|head|tail|cat|ls|cd|shellcheck|diff"
+    r"(grep|egrep|fgrep|wc|head|tail|cat|ls|cd"
     r"|git(\s+(-C\s+\S+|--no-pager))*\s+(diff|log|show))(\s.*)?"
     r"|sed\s+-n\s+[\"']?[0-9][0-9,$p_]*[\"']?(\s+[^-\s]\S*)*\s*"
-    # hunt finding 5: these read too, without the options that run or write a file
-    r"|rg(?!.*\s--(pre|hostname-bin)\b)(\s.*)?"
-    r"|find(?!.*\s-(exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)\b)(\s.*)?"
-    r"|(ba)?sh\s+-n(\s+[^-\s]\S*)+\s*"
 )
 TO_WASTE: str = (
     "Deleting is off. Subagent/teammate: put one line per item at column 0 of your "
@@ -1095,10 +1091,8 @@ class _Judge:
     def _code(self, text: str, depth: int, py: bool) -> None:
         """`text` is run by a shell or (py) by Python. Unreadable as a whole, it is
         judged line by line (a delete on a readable line still denies); a line that
-        does not read and holds a delete word makes the command ask (crit1 B2: bash
-        may run a delete whose quote spans lines before it hits the syntax error);
-        without one it is data (hunt finding 4: "it's" in a heredoc body asked).
-        Python need not read."""
+        does not read makes the command ask (crit1 B2: bash may run a delete whose
+        quote spans lines before it hits the syntax error). Python need not read."""
         if PYDEL.search(text):
             self.deny = True
             return
@@ -1113,8 +1107,7 @@ class _Judge:
                 except _TooDeep:
                     raise
                 except _Unreadable as e:
-                    if re.search(BIG_DEL, ln, re.A):
-                        self.unread = self.unread or str(e)
+                    self.unread = self.unread or str(e)
 
     def _simple(self, argv: list[str], depth: int, win: bool) -> None:
         if not argv:

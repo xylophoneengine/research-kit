@@ -162,16 +162,13 @@ ta deny "cat $V >> /tmp/x"; ta deny "git show HEAD:$V --output=/tmp/x"; ta deny 
 ta deny "grep x $V & $V a"; ta deny "FOO=1 grep x $V"; ta deny "grep x $V \$(id)"
 ta none "grep -n x $V 2>/dev/null"; ta none "sed -n '1,5p;9p' $V"; ta none "git -C d --no-pager log --oneline -- $V | head -3"
 ta none "cd skills && grep -c x $V >&2"
-# hunt finding 5: rg, find, shellcheck, diff and bash -n read the helper; their run / write
-# options (rg --pre / --hostname-bin, find -exec / -ok / -delete / -fprint) still deny
-ta none "rg -n 'reason' $V"; ta none "find skills -name waste.sh"; ta none "find . -name '*.sh' -path '*waste*' -print"
-ta none "shellcheck $V"; ta none "diff $V /tmp/old-waste.sh"; ta none "bash -n $V"; ta none "sh -n $V"
-ta none "rg -c x $V 2>/dev/null | head -3"
-ta deny "rg --pre bash x $V"; ta deny "rg --pre=sh x $V"; ta deny "rg -n x --pre sh $V"; ta deny "rg --hostname-bin=$V x f"
-ta deny "find skills -name waste.sh -execdir sh {} \\;"; ta deny "find skills -name waste.sh -ok bash {} \\;"
-ta deny "find skills -name waste.sh -fprint /tmp/x"; ta deny "find $V -delete"
-ta deny "bash -n $V && bash $V a b c"; ta deny "bash -n -c x $V"; ta deny "bash -x $V a"; ta deny "shellcheck $V; $V a"
-ta deny "diff $V x > /tmp/w"; ta deny "BASH_ENV=$V bash -n x"
+# T-256 r1 probes (blind4 B2-B4, crit1 M1): a waste.sh run hidden from a raw-text read rule
+# (quoted or escaped -exec / --pre, bash -n +n) stays refused for agents (finding 5 is debt
+# DB-159); the lead gets the normal prompt, as for any run of the helper
+for c in "find pm/old -type f '-exec' bash $W lead r '{}' ';'" "find pm/old -type f -e\\xec bash $W lead r '{}' \\;" \
+  "rg '--pre' $W x ." "rg '--pre' bash x $W" "rg \\--pre bash x $W" "bash -n +n $W lead r pm/x"; do
+  t none "$c"; ta deny "$c"
+done
 # crit8 B2: blank_quoted is quadratic; a long line takes the old path at once (deny) instead of
 # running past the hook timeout (a timeout gives no decision and the command runs)
 long="$(printf '%040000d' 0)"; s0=$SECONDS
@@ -317,19 +314,18 @@ t deny 'echo rm f | python3'
 t deny '"rm" x'; t deny "'rm' -rf x"; t deny 'r"m" x'; t deny '"/bin/rm" x'
 # a judged body that does not read is judged line by line: a readable delete line denies, an
 # unreadable line asks (crit1 B2: bash runs line 1 here before its syntax error)
-t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'
-# hunt finding 4: an unreadable line without a delete word is data (bash stops at it before
-# running anything after the quote); one with a delete word still asks (crit1 B2, below)
-for c in $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test' \
-  $'python3 -m pytest -q && git commit -m "$(cat <<\'EOF\'\nhooks: don\'t print the list twice\nEOF\n)"' \
-  $'cat > notes/plan.md <<\'EOF\'\nThe user\'s call: keep the viewer.\nEOF\nrk list' \
-  $'echo "don\'t" | bash'; do
-  t none "$c"; ta none "$c"
-done
-t ask $'cat > x.sh <<\'EOF\'\nit\'s\necho \'a\nb\'; rm f\nEOF\nsh x.sh'; ta deny $'cat > x.sh <<\'EOF\'\nit\'s\necho \'a\nb\'; rm f\nEOF\nsh x.sh'
-t ask $'cat > notes.md <<\'EOF\'\nit\'s time to rm the cache\nEOF\nnpm test'
+t ask $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test'; t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'
 t ask $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho \'open\nEOF'; t ask $'cat <<\'EOF\' | sh\nrm -rf x \'a\nb\'\necho \'open\nEOF'
 ta deny $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho \'open\nEOF'
+# T-256 r1 probes (blind4 B1, crit1 B1): a line that closes a quote opened on the line before
+# runs its delete before bash hits the syntax error, also when the delete word is spelled so a
+# raw-text check misses it; the body stays unreadable: ask, agents denied (finding 4: DB-158)
+for c in $'bash <<\'EOF\'\necho "a\n"; rm -rf x; echo "\n"\necho \'\nEOF' \
+  $'bash <<\'EOF\'\nx="a\n"; \'r\'m -rf y\necho \'open\nEOF' $'bash <<\'EOF\'\nx="a\n"; r\\m -rf y\necho \'open\nEOF' \
+  $'bash <<\'EOF\'\nx="a\n"; git branch --delete old\necho \'open\nEOF' \
+  $'bash <<\'EOF\'\nx="a\n"; git branch -D old\necho \'open\nEOF'; do
+  t ask "$c"; ta deny "$c"
+done
 # A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays
 t ask 'git worktree remove w'; ta deny 'git worktree remove w'; t ask 'git -C r worktree remove ../w'
 t deny 'git worktree remove --force w'; t deny 'git worktree remove -f w'; t deny 'git worktree prune'
@@ -372,7 +368,11 @@ quick deny $'rm -rf x\n'"$(printf "\$(('((')) %.0s" $(seq 9000))"  # crit1 n1: o
 quick deny "iex @'"$'\n'"$(printf 'Get-Date\n%.0s' $(seq 11000))"$'\nRemove-Item x\n\'@' tp  # crit1 N2
 # hunt finding 6: a Bash write to a file only rk writes (redirection, tee, sed -i, perl -i,
 # the target of cp / ln / install, any mv operand, dd of=, truncate) is denied with the
-# ledger guard's text, as an Edit is; reading or copying it out is not
+# ledger guard's text, as an Edit is; reading or copying it out is not. Ceiling (blind4 m1,
+# crit1 M3): the path text alone is judged, so these pass: cd into pm/ and a relative name
+# (cd pm && echo x >> ledger.jsonl), a symlink (echo x >> entries.jsonl), a name in a
+# variable, writers such as python3 -c "open('pm/ledger.jsonl', 'a')", cp -t DIR, and cp
+# into the folder (cp x pm/)
 for c in 'echo x >> pm/ledger.jsonl' "sed -i '' 's/open/done/' pm/ledger.jsonl" 'sed -i.bak -e s/a/b/ pm/ledger.jsonl' \
   'printf x > ./pm/STATUS.md' 'echo x | tee -a pm/ledger.jsonl' 'cp /tmp/l.jsonl pm/ledger.jsonl' \
   'mv pm/ledger.jsonl /tmp/old' 'mv new.jsonl pm/ledger.jsonl' "perl -pi -e 's/a/b/' pm/ledger.jsonl" \
