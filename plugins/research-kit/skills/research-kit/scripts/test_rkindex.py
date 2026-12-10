@@ -143,7 +143,7 @@ def fixture_events() -> list[dict[str, object]]:
         ev(13, "set", "T-2", {"status": "done", "files": [frow("src/a.py")]},
            sid=S2),
         add(14, "D-5", "decision", "colour scheme of the viewer is blue", "done",
-            owner="user", stage="", sid=""),
+            owner="user", stage="", sid="", milestone="0.1.0"),
     ]
 
 
@@ -214,8 +214,8 @@ def test_index_dir_rule() -> None:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert Path(db_file(con)).resolve() == (base / key / "index.sqlite")
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 1
-            assert rkindex.SCHEMA == 1
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 2
+            assert rkindex.SCHEMA == 2
             if os.name == "posix":
                 assert (base / key).stat().st_mode & 0o777 == 0o700
         finally:
@@ -244,6 +244,13 @@ def test_rebuild_tables() -> None:
             assert t1["created"].startswith("2026-01-01T10:04")
             assert t1["updated"].startswith("2026-01-01T10:06")
             assert [r["id"] for r in rows if r["pin"]] == ["D-2"]
+            assert {r["id"]: r["milestone"] for r in rows if r["milestone"]} == {
+                "D-5": "0.1.0"
+            }
+            assert by["D-1"]["milestone"] == ""
+            assert {r["id"]: r["cited"] for r in rows if r["cited"]} == {
+                "D-1": 1, "D-2": 1, "D-3": 1, "T-1": 1  # D-4 cites D-3 once
+            }
             assert sorted(r["id"] for r in rows if r["inforce"]) == [
                 "D-1", "D-2", "D-4", "D-5"
             ]
@@ -553,6 +560,8 @@ def test_terms() -> None:
     many: str = " ".join(f"word{k}" for k in range(60))
     assert rkindex.terms(many) == [f"word{k}" for k in range(40)]
     assert rkindex.terms("") == [] and rkindex.terms("a an of to") == []
+    # a slash command is text like any other
+    assert rkindex.terms("/research-kit:rk-sync") == ["research", "kit", "sync"]
 
 
 def test_find_stems() -> None:
@@ -568,14 +577,17 @@ def test_find_stems() -> None:
         )
         assert top.title == "ledger storage is split per stage"
         assert top.pin is True and top.inforce is True
-        assert near(top.rel, 1.0) and near(top.score, 2.75), (top.rel, top.score)
+        # weight: 1 + pin 1.0 + in force 0.25 + cited once 0.1 (owner weighs nothing)
+        assert near(top.rel, 1.0) and near(top.score, 2.35), (top.rel, top.score)
+        assert top.why == "" and top.head == ("splitting", "ledgers"), top
+        assert second.head == ()  # "ledger" is in D-4's desc only
         assert top.terms == ("splitting", "ledgers"), top.terms
         # D-4 has "ledger" in its desc only: 0.6 * idf(ledger) / (idf + idf)
         assert second.terms == ("ledgers",) and second.pin is False
         # 9 entries: "split" is in 1 (idf ln 10), "ledger" in 2 (idf ln 5.5)
         want: float = 0.6 * math.log(5.5) / (math.log(10.0) + math.log(5.5))
         assert near(second.rel, want), (second.rel, want)
-        assert near(second.score, second.rel * 1.75), second.score
+        assert near(second.score, second.rel * 1.25), second.score
         assert all(0.0 <= h.rel <= 1.0 for h in hits)
 
 
@@ -608,20 +620,23 @@ def test_scan_backend_same_top() -> None:
 def test_search_filters_and_order() -> None:
     with index() as con:
         all3: list[Any] = rkindex.search(con, "splitter")
-        # equal score: newest update first
-        assert ids(all3) == ["T-2", "DB-1", "T-1"], ids(all3)
-        assert all(near(h.rel, 1.0) and near(h.score, 1.0) for h in all3)
-        assert ids(rkindex.search(con, "splitter", types=("task",))) == ["T-2", "T-1"]
-        assert ids(rkindex.search(con, "splitter", types=("task", "debt"),
-                                  limit=1)) == ["T-2"]
+        # T-1 is cited once; equal score: newest update first
+        assert ids(all3) == ["T-1", "T-2", "DB-1"], ids(all3)
+        assert all(near(h.rel, 1.0) for h in all3)
+        assert [round(h.score, 6) for h in all3] == [1.1, 1.0, 1.0]
+        assert ids(rkindex.search(con, "splitter", types=("task",))) == ["T-1", "T-2"]
+        assert ids(rkindex.search(con, "splitter", types=("debt", "stage"))) == [
+            "DB-1"
+        ]
+        assert ids(rkindex.search(con, "splitter", limit=1)) == ["T-1"]
         staged: list[Any] = rkindex.search(con, "splitter", ctx_stage="S-1")
-        assert all(near(h.score, 1.5) for h in staged), staged
+        assert [round(h.score, 6) for h in staged] == [1.6, 1.5, 1.5], staged
         assert ids(rkindex.search(con, "storage")) == ["D-2", "D-4", "D-3"]
         assert ids(rkindex.search(con, "storage", inforce=True)) == ["D-2", "D-4"]
         assert ids(rkindex.search(con, "viewer colour")) == ["D-5"]
         assert rkindex.search(con, "viewer colour", stage="S-1") == []
         blank: list[Any] = rkindex.search(con, "viewer colour", ctx_stage="")
-        assert near(blank[0].score, 1.75), blank  # '' is no stage to share
+        assert near(blank[0].score, 1.25), blank  # '' is no stage to share
         assert rkindex.search(con, "") == [] and rkindex.search(con, "of the") == []
 
 
@@ -641,7 +656,7 @@ def test_gate_inputs() -> None:
         by_path: list[Any] = rkindex.search(con, "please fix src/a.py.")
         assert sorted(ids(by_path)) == ["D-3", "D-4", "T-1", "T-2"], ids(by_path)
         assert all(h.terms == ("=src/a.py",) and near(h.rel, 1.0) for h in by_path)
-        assert ids(by_path)[0] == "D-4"  # user + in force outranks the rest
+        assert ids(by_path)[0] == "D-4"  # in force outranks the rest
         both: list[Any] = rkindex.search(con, "D-4 storage splitting ledgers")
         d4: Any = next(h for h in both if h.id == "D-4")
         assert d4.terms == ("=D-4", "storage", "ledgers"), d4.terms
@@ -690,14 +705,15 @@ def test_about_file_inforce() -> None:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             hits: list[Any] = rkindex.about_file(con, "src/a.py")
-            assert ids(hits) == ["D-4", "D-2", "D-1"], ids(hits)
+            # pinned D-2 (via a task) outranks D-4, which names the file itself
+            assert ids(hits) == ["D-2", "D-4", "D-1"], ids(hits)
             assert all(h.type == "decision" and h.status == "done" for h in hits)
-            assert hits[0].terms == ("=src/a.py",) and near(hits[0].rel, 1.0)
-            assert hits[1].terms == ("=src/a.py", "via T-1"), hits[1].terms
-            assert hits[2].terms == ("=src/a.py", "via T-2"), hits[2].terms
-            assert near(hits[1].rel, 0.6) and near(hits[1].score, 0.6 * 2.75)
+            assert all(h.terms == ("=src/a.py",) for h in hits), hits
+            assert [h.why for h in hits] == ["via T-1", "ref", "via T-2"]
+            assert near(hits[1].rel, 1.0) and near(hits[1].score, 1.25)
+            assert near(hits[0].rel, 0.6) and near(hits[0].score, 0.6 * 2.35)
             every: list[Any] = rkindex.about_file(con, "src/a.py", inforce=False)
-            assert ids(every) == ["D-4", "D-2", "D-1", "T-2", "D-3", "T-1"], ids(every)
+            assert ids(every) == ["D-2", "D-4", "D-3", "T-1", "T-2", "D-1"], ids(every)
             # the old name of a renamed file, a ref with a :line suffix
             assert ids(rkindex.about_file(con, "src/old.py")) == ["D-2"]
             assert ids(rkindex.about_file(con, "src/old.py", inforce=False)) == [
@@ -708,7 +724,7 @@ def test_about_file_inforce() -> None:
             ]
             # the same file said in other ways: ./, backslashes, absolute in the
             # repo, absolute in another checkout (a worktree)
-            want: list[str] = ["D-4", "D-2", "D-1"]
+            want: list[str] = ["D-2", "D-4", "D-1"]
             assert ids(rkindex.about_file(con, "./src/a.py")) == want
             assert ids(rkindex.about_file(con, "src\\a.py")) == want
             assert ids(rkindex.about_file(con, str(repo / "src" / "a.py"))) == want
@@ -721,34 +737,80 @@ def test_about_file_inforce() -> None:
             con.close()
 
 
-def test_related_groups() -> None:
-    """R8: four groups, ids only from the expected sets."""
-    keys: list[str] = ["links", "supersedes", "same files", "similar"]
-    with index() as con:
-        t1: dict[str, list[Any]] = rkindex.related(con, "T-1")
-        assert list(t1) == keys, list(t1)
-        assert ids(t1["links"]) == ["D-2", "DB-1"], ids(t1["links"])
-        assert [h.terms for h in t1["links"]] == [("out",), ("in",)]
-        assert t1["supersedes"] == []
-        assert ids(t1["same files"]) == ["D-4", "T-2", "D-3"], ids(t1["same files"])
-        assert t1["same files"][0].terms == ("src/a.py",)
-        assert near(t1["same files"][0].rel, 0.25)
-        assert t1["similar"] == []  # the similar ones are already in a group
-        d3: dict[str, list[Any]] = rkindex.related(con, "D-3")
-        assert ids(d3["links"]) == ["D-4"] and d3["links"][0].terms == ("in",)
-        assert ids(d3["supersedes"]) == ["D-4"]
-        assert d3["supersedes"][0].terms == ("superseded by",)
-        assert ids(d3["same files"]) == ["D-4", "T-2", "T-1"], ids(d3["same files"])
-        assert ids(d3["similar"]) == ["D-2", "D-1"], ids(d3["similar"])
-        d4: dict[str, list[Any]] = rkindex.related(con, "D-4")
-        assert ids(d4["supersedes"]) == ["D-3"]
-        assert d4["supersedes"][0].terms == ("supersedes",)
-        d2: dict[str, list[Any]] = rkindex.related(con, "D-2")
-        assert ids(d2["links"]) == ["T-1"] and d2["same files"] == []
-        assert ids(d2["similar"]) == ["D-4", "D-3"], ids(d2["similar"])
-        assert ids(rkindex.related(con, "D-3", limit=1)["same files"]) == ["D-4"]
-        none: dict[str, list[Any]] = rkindex.related(con, "D-99")
-        assert list(none) == keys and not any(none.values())
+def says(con: sqlite3.Connection) -> set[tuple[object, ...]]:
+    return {
+        tuple(r)
+        for r in con.execute(
+            "SELECT src, dst FROM links WHERE kind = 'says-replaces'"
+        )
+    }
+
+
+def test_suspects() -> None:
+    """A decision whose title, note or desc says it replaces D-n while D-n is
+    still in force: a `says-replaces` link and a pair in suspects()."""
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            assert rkindex.suspects(con) == [] and says(con) == set()
+            put(repo, [
+                add(20, "D-6", "decision", "indent with two spaces; replaces D-1",
+                    "done", owner="user"),
+                add(21, "D-7", "decision", "viewer is green", "done",
+                    desc="This supersedes D-5 for the viewer."),
+                add(22, "D-8", "decision", "one file again", "done",
+                    note="overriding D-3, see the talk"),  # D-3 is not in force
+                add(23, "T-9", "task", "tidy up", "open",
+                    note="DELIVERABLE: a note; replaces D-2"),  # no decision
+                add(24, "D-9", "decision", "about D-2 and how D-4 replaced things",
+                    "done"),  # names ids, claims nothing
+            ])
+            assert rkindex.sync(con, repo) == "tail"
+            assert says(con) == {("D-6", "D-1"), ("D-7", "D-5"), ("D-8", "D-3")}
+            # (still in force, says it replaces it), the oldest old one first
+            assert rkindex.suspects(con) == [("D-1", "D-6"), ("D-5", "D-7")]
+            assert dump(con) == fresh_dump(repo)
+            put(repo, [  # the lead settles the first pair, drops the second claim
+                ev(25, "set", "D-1", {"status": "superseded", "superseded_by": "D-6"}),
+                ev(26, "set", "D-7", {"desc": "The viewer is green."}),
+            ])
+            assert rkindex.sync(con, repo) == "tail"
+            assert rkindex.suspects(con) == []
+            assert says(con) == {("D-6", "D-1"), ("D-8", "D-3")}
+            assert dump(con) == fresh_dump(repo)
+        finally:
+            con.close()
+
+
+def test_cited_counts_and_weight() -> None:
+    """`cited` = entries that link to it; it weighs 0.1 each, 5 at most."""
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            def cited() -> dict[str, int]:
+                return {
+                    r["id"]: r["cited"]
+                    for r in con.execute("SELECT id, cited FROM entries WHERE cited")
+                }
+
+            assert cited() == {"D-1": 1, "D-2": 1, "D-3": 1, "T-1": 1}, cited()
+            put(repo, [
+                add(20 + k, f"T-{10 + k}", "task", f"paint step {k}", "open",
+                    note="n", links=["D-5", "D-5"])
+                for k in range(7)
+            ])
+            assert rkindex.sync(con, repo) == "tail"
+            assert cited()["D-5"] == 7 and cited()["D-2"] == 1
+            top: Any = rkindex.search(con, "viewer colour")[0]
+            assert top.id == "D-5" and near(top.score, 1.0 + 0.25 + 0.5), top
+            put(repo, [ev(30, "set", "T-10", {"links": ["D-2"]})])  # moves a link
+            assert rkindex.sync(con, repo) == "tail"
+            assert cited()["D-5"] == 6 and cited()["D-2"] == 2
+            assert dump(con) == fresh_dump(repo)
+        finally:
+            con.close()
 
 
 def test_session_reads() -> None:
@@ -785,9 +847,11 @@ def test_shown_survives_rebuild() -> None:
             assert rkindex.shown(con, S1, keys) == set()
             rkindex.mark_shown(con, S1, ["e:D-2", "f:src/a.py"])
             rkindex.mark_shown(con, S1, ["e:D-2"])  # again: no error, one row
-            rkindex.mark_shown(con, S2, ["e:D-4", "focus"])
+            rkindex.mark_shown(con, S2, ["e:D-4", "focus", "q:0a1b2c3d4e5f"])
             assert rkindex.shown(con, S1, keys) == {"e:D-2", "f:src/a.py"}
-            assert rkindex.shown(con, S2, keys + ["focus"]) == {"e:D-4", "focus"}
+            assert rkindex.shown(con, S2, keys + ["focus", "q:0a1b2c3d4e5f"]) == {
+                "e:D-4", "focus", "q:0a1b2c3d4e5f"
+            }
             assert rkindex.shown(con, S1, []) == set()
             old: str = "2020-01-01T00:00:00+00:00"
             con.execute("INSERT INTO shown VALUES ('sess-old', 'e:D-1', ?)", (old,))
@@ -802,7 +866,7 @@ def test_shown_survives_rebuild() -> None:
             con.close()
         con = rkindex.open_index(repo)
         try:
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 1
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 2
             assert dump(con) == fresh_dump(repo)
             assert rkindex.shown(con, S1, keys) == {"e:D-2", "f:src/a.py"}
             rkindex.forget_shown(con, S1)
@@ -840,7 +904,7 @@ builtins.open = io.open = guarded(io.open)
 os.open = guarded(os.open)
 con = mod.open_index(repo)
 assert [h.id for h in mod.search(con, "splitting the ledgers")][:1] == ["D-2"]
-assert [h.id for h in mod.about_file(con, "src/a.py")][:1] == ["D-4"]
+assert [h.id for h in mod.about_file(con, "src/a.py")][:1] == ["D-2"]
 assert mod.sync(con, repo) == "fresh"
 assert not mod.is_memory(con)
 loaded = [m for m in sys.modules if m in ("ledger", "rk_ledger")]
@@ -915,7 +979,7 @@ def worker(repo: Path, k: int) -> int:
         try:
             rkindex.search(con, "splitting the ledgers of the plan")
             rkindex.about_file(con, "src/a.py")
-            rkindex.related(con, "T-1")
+            rkindex.suspects(con)
             rkindex.session_events(con, f"w{k}")
             rkindex.mark_shown(con, f"w{k}", [f"e:T-{i}"])
             memory += rkindex.is_memory(con)

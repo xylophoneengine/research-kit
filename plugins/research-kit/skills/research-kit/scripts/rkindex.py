@@ -33,7 +33,7 @@ from types import ModuleType
 from typing import Any, TypeVar
 
 _T = TypeVar("_T")
-SCHEMA: int = 1
+SCHEMA: int = 2  # 2: entries.milestone, entries.cited, link kind says-replaces
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
@@ -46,9 +46,10 @@ GUARD_BYTES: int = 256
 DERIVED: tuple[str, ...] = ("entries", "events", "links", "files")
 # the six ranking constants (design 3.3); only the scenario lane tunes them
 W_PIN: float = 1.0
-W_USER: float = 0.5
 W_STAGE: float = 0.5
 W_INFORCE: float = 0.25
+W_CITED: float = 0.1  # per entry that links to it, CITED_CAP at most
+CITED_CAP: int = 5
 BODY: float = 0.6  # a term matched outside title and label
 GATE_REL: float = 0.34  # the prompt hook's floor on `rel`
 TERM_MIN: int = 3
@@ -56,7 +57,7 @@ TERMS_MAX: int = 40
 TERMS_KEPT: int = 12
 RRF_K: int = 60  # reciprocal-rank fusion with a semantic provider (design 3.6)
 MENTION: str = "="  # prefix in Hit.terms of an exact mention (id, label, path)
-VIA: str = "via "  # prefix in Hit.terms: the linked entry that names the file
+VIA: str = "via "  # prefix of Hit.why: the linked entry that names the file
 
 _DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -65,6 +66,7 @@ _DDL: tuple[str, ...] = (
     "title TEXT NOT NULL, status TEXT NOT NULL, owner TEXT NOT NULL, "
     "stage TEXT NOT NULL, label TEXT NOT NULL, created TEXT NOT NULL, "
     "updated TEXT NOT NULL, pin INTEGER NOT NULL, inforce INTEGER NOT NULL, "
+    "milestone TEXT NOT NULL, cited INTEGER NOT NULL, "
     "first_line INTEGER NOT NULL, last_line INTEGER NOT NULL, json TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS entries_type ON entries(type, status)",
     "CREATE TABLE IF NOT EXISTS events("
@@ -75,6 +77,7 @@ _DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS events_id ON events(id, line)",
     "CREATE TABLE IF NOT EXISTS links(src TEXT NOT NULL, dst TEXT NOT NULL, "
     "kind TEXT NOT NULL, PRIMARY KEY(src, dst, kind))",
+    "CREATE INDEX IF NOT EXISTS links_dst ON links(dst)",
     "CREATE TABLE IF NOT EXISTS files(id TEXT NOT NULL, path TEXT NOT NULL, "
     "kind TEXT NOT NULL, PRIMARY KEY(id, path, kind))",
     "CREATE INDEX IF NOT EXISTS files_path ON files(path)",
@@ -87,6 +90,11 @@ _FTS_DDL: str = (
 )
 _REF_TAIL_RE: re.Pattern[str] = re.compile(r"(#.*|:\d+(-\d+)?)$")
 _NON_PATH_RE: re.Pattern[str] = re.compile(r"^(doi|arxiv):", re.I)
+# a decision's own words that it replaces another one: "supersedes D-3"
+_SAYS_RE: re.Pattern[str] = re.compile(
+    r"(?i:supersed|replac|overrid)\w*\W+(D-[1-9][0-9]*)\b"
+)
+CITING: str = "('link', 'supersedes')"  # link kinds that count for `cited`
 
 
 @dataclass(frozen=True)
@@ -102,6 +110,8 @@ class Hit:
     rel: float
     score: float
     terms: tuple[str, ...]
+    why: str = ""  # about_file: "ref" (it names the file) or "via <ID>"
+    head: tuple[str, ...] = ()  # those of `terms` matched in title or label
 
 
 SemanticProvider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]]]
@@ -334,16 +344,24 @@ def _rows(
         raw_label: object = d["extra"].get("legacy_id")
         label: str = raw_label if isinstance(raw_label, str) else ""
         eid: str = str(d["id"])
+        mark: object = d["extra"].get("milestone")
         entries.append((
             rid, eid, d["type"], d["title"], d["status"], d["owner"], d["stage"],
             label, d["created"], d["updated"], int(d["extra"].get("pin") is True),
             int(d["type"] == "decision" and d["status"] == "done"),
+            mark if isinstance(mark, str) else "", 0,  # cited: _recount fills it
             d["lines"][0], d["lines"][-1], json.dumps(d, sort_keys=True),
         ))
         links += [(eid, str(x), "link") for x in d["links"]]
         old: object = d["extra"].get("supersedes")
         if isinstance(old, str) and old:
             links.append((eid, old, "supersedes"))
+        if d["type"] == "decision":  # whether both are in force: suspects()
+            said: str = f"{d['title']}\n{d['note']}\n{d['desc']}"
+            links += [
+                (eid, x, "says-replaces")
+                for x in _SAYS_RE.findall(said) if x != eid
+            ]
         for x in d["files"]:
             files.append((eid, _norm(str(x["path"])), "file"))
             files.append((eid, _norm(str(x["old"])), "old"))
@@ -384,9 +402,10 @@ def _whole(raw: bytes) -> int:
 def _write(
     con: sqlite3.Connection, pairs: Iterable[tuple[int, Any]],
     events: list[tuple[int, dict[str, Any]]], with_fts: bool,
-) -> None:
+) -> set[str]:
     """Insert the rows of (rid, Entry) pairs and of `events` (inside the
-    caller's transaction; rows they replace are already deleted)."""
+    caller's transaction; rows they replace are already deleted). Returns
+    the ids the pairs link to: their `cited` is to be recounted."""
     entries, links, files, fts = _rows(pairs)
     ev_rows: list[tuple[object, ...]] = []
     for n, ev in events:
@@ -400,7 +419,7 @@ def _write(
         ))
     con.executemany(
         "INSERT OR REPLACE INTO entries "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", entries,
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", entries,
     )
     con.executemany("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ev_rows)
     con.executemany("INSERT OR IGNORE INTO links VALUES (?, ?, ?)", links)
@@ -410,6 +429,19 @@ def _write(
             "INSERT INTO fts(rowid, title, label, desc, note) VALUES (?, ?, ?, ?, ?)",
             fts,
         )
+    return {dst for _, dst, _ in links}
+
+
+def _recount(con: sqlite3.Connection, ids: Iterable[str] | None = None) -> None:
+    """Set `cited` (the entries that link to it) for `ids`, or for all."""
+    sql: str = (
+        "UPDATE entries SET cited = (SELECT count(DISTINCT src) FROM links "
+        f"WHERE dst = entries.id AND src != dst AND kind IN {CITING})"
+    )
+    if ids is None:
+        con.execute(sql)
+    else:
+        con.executemany(sql + " WHERE id = ?", [(i,) for i in ids])
 
 
 def _set_meta(
@@ -445,6 +477,7 @@ def _refill(con: sqlite3.Connection, path: Path) -> None:
                 raise
             with_fts = False  # the table is from a Python that had FTS5
     _write(con, enumerate(state.values(), 1), events, with_fts)
+    _recount(con)
     cutoff: datetime = datetime.now(timezone.utc) - timedelta(days=SHOWN_DAYS)
     con.execute(
         "DELETE FROM shown WHERE ts < ?", (cutoff.isoformat(timespec="seconds"),)
@@ -508,6 +541,12 @@ def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
             if "fts5" not in str(e):
                 raise
             return ""
+    recount: set[str] = set(state)  # their rows are rewritten with cited 0
+    for eid in rids:  # and what they linked to before may lose a citation
+        recount.update(
+            r["dst"]
+            for r in con.execute("SELECT dst FROM links WHERE src = ?", (eid,))
+        )
     con.executemany("DELETE FROM links WHERE src = ?", [(eid,) for eid in rids])
     con.executemany("DELETE FROM files WHERE id = ?", [(eid,) for eid in rids])
     top: int = con.execute("SELECT coalesce(max(rid), 0) FROM entries").fetchone()[0]
@@ -515,7 +554,10 @@ def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
         if eid not in rids:  # new entries follow in fold order, as in a rebuild
             top += 1
             rids[eid] = top
-    _write(con, [(rids[eid], e) for eid, e in state.items()], events, with_fts)
+    recount |= _write(
+        con, [(rids[eid], e) for eid, e in state.items()], events, with_fts
+    )
+    _recount(con, sorted(recount))
     _set_meta(
         con, path, size + len(tail), base + tail.count(b"\n"), head + tail, with_fts
     )
@@ -554,7 +596,9 @@ _WORD_RE: re.Pattern[str] = re.compile(r"[^\W_]+")
 _ID_RE: re.Pattern[str] = re.compile(r"\b[A-Z]{1,3}-[1-9][0-9]*\b")
 _SPLIT_RE: re.Pattern[str] = re.compile(r"[\s,;()\[\]{}<>\"'`]+")
 PATH_LOOKUPS: int = 50  # path-like tokens of one text looked up in `files`
-_COLS: str = "rid, id, type, title, status, owner, stage, label, updated, pin, inforce"
+_COLS: str = (
+    "rid, id, type, title, status, owner, stage, label, updated, pin, inforce, cited"
+)
 
 
 def _snapshot(fn: Callable[..., _T]) -> Callable[..., _T]:
@@ -677,15 +721,19 @@ def _mentions(
     return found, rest
 
 
-def _hit(r: sqlite3.Row, rel: float, matched: Iterable[str], ctx_stage: str) -> Hit:
+def _hit(
+    r: sqlite3.Row, rel: float, matched: Iterable[str], ctx_stage: str,
+    why: str = "", head: Iterable[str] = (),
+) -> Hit:
     weight: float = (
-        1.0 + W_PIN * bool(r["pin"]) + W_USER * (r["owner"] == "user")
+        1.0 + W_PIN * bool(r["pin"])
         + W_STAGE * bool(ctx_stage and r["stage"] == ctx_stage)
-        + W_INFORCE * bool(r["inforce"])
+        + W_INFORCE * bool(r["inforce"]) + W_CITED * min(r["cited"], CITED_CAP)
     )
     return Hit(
         r["id"], r["type"], r["status"], r["owner"], r["stage"], r["title"],
         bool(r["pin"]), bool(r["inforce"]), rel, rel * weight, tuple(matched),
+        why, tuple(head),
     )
 
 
@@ -730,7 +778,8 @@ def search(
     """Entries ranked for `text` by the one formula of design 3.3, on either
     backend. `types`, `inforce` and `stage` filter; `ctx_stage` only weighs.
     An exact mention (id, label, a path in `files`) gives rel 1 and leads
-    Hit.terms with the MENTION prefix; the matched query terms follow."""
+    Hit.terms with the MENTION prefix; the matched query terms follow, and
+    Hit.head holds those of them that matched in the title or label."""
     rows: dict[int, sqlite3.Row] = {
         r["rid"]: r for r in con.execute(f"SELECT {_COLS} FROM entries")
     }
@@ -746,12 +795,16 @@ def search(
     total: float = sum(idf[t] for t in kept)
     acc: dict[int, float] = {}
     matched: dict[int, list[str]] = {rid: list(m) for rid, m in mentions.items()}
+    heads: dict[int, list[str]] = {}
     for t in ts:  # query order, so Hit.terms reads like the query
         if t not in kept:
             continue
         for rid in sets[t][0]:
-            acc[rid] = acc.get(rid, 0.0) + idf[t] * (1.0 if rid in sets[t][1] else BODY)
+            in_head: bool = rid in sets[t][1]
+            acc[rid] = acc.get(rid, 0.0) + idf[t] * (1.0 if in_head else BODY)
             matched.setdefault(rid, []).append(t)
+            if in_head:
+                heads.setdefault(rid, []).append(t)
     cand: dict[str, sqlite3.Row] = {
         r["id"]: r
         for r in rows.values()
@@ -764,7 +817,7 @@ def search(
             _hit(
                 rows[rid],
                 1.0 if rid in mentions else min(1.0, acc[rid] / total),
-                found, ctx_stage,
+                found, ctx_stage, head=heads.get(rid, ()),
             )
             for rid, found in matched.items()
             if rows[rid]["id"] in cand
@@ -813,9 +866,9 @@ def _file_key(con: sqlite3.Connection, path: str) -> str:
 def about_file(
     con: sqlite3.Connection, path: str, *, inforce: bool = True
 ) -> list[Hit]:
-    """Entries naming `path` (a changed file, its old name, a ref: rel 1) plus
-    the decisions linked to or from them, one hop (rel BODY, Hit.terms ends
-    with "via <ID>"). `inforce`: only decisions in force."""
+    """Entries naming `path` (a changed file, its old name, a ref: rel 1,
+    Hit.why "ref") plus the decisions linked to or from them, one hop (rel
+    BODY, Hit.why "via <ID>"). `inforce`: only decisions in force."""
     key: str = _file_key(con, path)
     if not key:
         return []
@@ -827,82 +880,39 @@ def about_file(
         )
         if r["id"] in rows
     ]
-    found: dict[str, tuple[float, tuple[str, ...]]] = {
-        d: (1.0, (MENTION + key,)) for d in direct
-    }
+    found: dict[str, tuple[float, str]] = {d: (1.0, "ref") for d in direct}
     for d in direct:
         for r in con.execute(
-            "SELECT dst AS x FROM links WHERE src = ? UNION "
-            "SELECT src FROM links WHERE dst = ? ORDER BY 1", (d, d),
+            f"SELECT dst AS x FROM links WHERE src = ? AND kind IN {CITING} UNION "
+            f"SELECT src FROM links WHERE dst = ? AND kind IN {CITING} ORDER BY 1",
+            (d, d),
         ):
             x: str = r["x"]
             if x in rows and x not in found and rows[x]["type"] == "decision":
-                found[x] = (BODY, (MENTION + key, VIA + d))
+                found[x] = (BODY, VIA + d)
     return _ordered(
         [
-            _hit(rows[i], rel, said, "")
-            for i, (rel, said) in found.items()
+            _hit(rows[i], rel, (MENTION + key,), "", why)
+            for i, (rel, why) in found.items()
             if not inforce or rows[i]["inforce"]
         ],
         rows,
     )
 
 
-@_snapshot
-def related(con: sqlite3.Connection, eid: str, limit: int = 10) -> dict[str, list[Hit]]:
-    """What hangs together with entry `eid`, at most `limit` per group:
-    'links' (Hit.terms "out" or "in"), 'supersedes' ("supersedes" or
-    "superseded by"), 'same files' (terms: the shared paths; rel: their share
-    of `eid`'s paths), 'similar' (a search on its title, minus the other
-    groups)."""
-    out: dict[str, list[Hit]] = {
-        "links": [], "supersedes": [], "same files": [], "similar": []
-    }
-    rows: dict[str, sqlite3.Row] = _by_id(con)
-    if eid not in rows:
-        return out
-
-    def group(found: dict[str, tuple[float, tuple[str, ...]]]) -> list[Hit]:
-        return _ordered(
-            [
-                _hit(rows[i], rel, said, "")
-                for i, (rel, said) in found.items()
-                if i in rows and i != eid
-            ],
-            rows,
-        )[: max(limit, 0)]
-
-    for name, kind, ways in (
-        ("links", "link", ("out", "in")),
-        ("supersedes", "supersedes", ("supersedes", "superseded by")),
-    ):
-        found: dict[str, tuple[float, tuple[str, ...]]] = {}
+def suspects(con: sqlite3.Connection) -> list[tuple[str, str]]:
+    """(decision still in force, decision in force that says it replaces it)
+    pairs, the oldest first: the `says-replaces` links (kept for every such
+    claim in a decision's title, note or desc) whose two ends are in force.
+    Reported, never resolved here: the fix is `rk supersede`."""
+    return [
+        (r["dst"], r["src"])
         for r in con.execute(
-            "SELECT dst AS x, 0 AS way FROM links WHERE src = ? AND kind = ? "
-            "UNION ALL SELECT src, 1 FROM links WHERE dst = ? AND kind = ? "
-            "ORDER BY 2, 1", (eid, kind, eid, kind),
-        ):
-            found.setdefault(r["x"], (1.0, (ways[r["way"]],)))
-        out[name] = group(found)
-    own: int = con.execute(
-        "SELECT count(DISTINCT path) FROM files WHERE id = ?", (eid,)
-    ).fetchone()[0]
-    shared: dict[str, list[str]] = {}
-    for r in con.execute(
-        "SELECT DISTINCT id, path FROM files WHERE id != ? AND path IN "
-        "(SELECT path FROM files WHERE id = ?) ORDER BY id, path", (eid, eid),
-    ):
-        shared.setdefault(r["id"], []).append(r["path"])
-    out["same files"] = group(
-        {i: (len(ps) / own, tuple(ps[:3])) for i, ps in shared.items()}
-    )
-    taken: set[str] = {eid, *(h.id for hits in out.values() for h in hits)}
-    out["similar"] = [
-        h
-        for h in search(con, rows[eid]["title"], limit=max(limit, 0) + len(taken))
-        if h.id not in taken
-    ][: max(limit, 0)]
-    return out
+            "SELECT l.dst, l.src FROM links l JOIN entries o ON o.id = l.dst "
+            "JOIN entries n ON n.id = l.src WHERE l.kind = 'says-replaces' "
+            "AND o.inforce = 1 AND n.inforce = 1 ORDER BY o.rid, n.rid"
+        )
+    ]
 
 
 def session_events(
