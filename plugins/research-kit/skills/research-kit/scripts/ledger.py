@@ -42,7 +42,7 @@ from datetime import date, datetime
 from fractions import Fraction
 from pathlib import Path
 from types import ModuleType
-from typing import BinaryIO, TypeVar
+from typing import Any, BinaryIO, TypeVar
 
 _T = TypeVar("_T")
 LEDGER_REL: str = "pm/ledger.jsonl"
@@ -336,17 +336,30 @@ def _apply(e: Entry, f: dict[str, object], n: int) -> None:
             raise _bad(n, f"field {key} must be a string or boolean")
 
 
-def _version(v: str) -> tuple[int, ...]:
-    """`0.2.8` as (0, 2, 8); semver build metadata (`0.2.10+hotfix`) is dropped;
-    () when it is no dotted number."""
-    v = v.split("+", 1)[0]
-    return tuple(map(int, v.split("."))) if re.fullmatch(r"\d+(\.\d+)*", v) else ()
+VERSION_RE: re.Pattern[str] = re.compile(
+    r"(\d+(?:\.\d+)*)(?:([+-])([0-9A-Za-z.-]+))?"
+)
+
+
+def _version(v: str) -> tuple[Any, ...]:
+    """A kit version as a key that sorts the way versions do (T-213): the dotted
+    numbers first, then `-<suffix>` (a pre-release: below the release), no suffix,
+    `+<suffix>` (a build after the release: above it, below the next number); two
+    suffixes compare by the number they end in (none = 0), then by text. Returns
+    () for a string that is neither form (never compared as newer)."""
+    m: re.Match[str] | None = VERSION_RE.fullmatch(v)
+    if m is None:
+        return ()
+    nums: tuple[int, ...] = tuple(map(int, m[1].split(".")))
+    rank: int = {"-": 0, None: 1, "+": 2}[m[2]]
+    tail: re.Match[str] | None = re.search(r"\d+$", m[3] or "")
+    return nums, rank, int(tail[0]) if tail else 0, m[3] or ""
 
 
 def _hint_for(kit: object) -> str:
     """The upgrade hint when `kit` (a line's `kit` stamp) is newer than this rk,
     else the plain hand-fix hint (DB-124 m3)."""
-    mine: tuple[int, ...] = _version(kit_version())
+    mine: tuple[Any, ...] = _version(kit_version())
     newer: bool = isinstance(kit, str) and bool(mine) and _version(kit) > mine
     return NEWER if newer else HINT
 
@@ -355,7 +368,7 @@ def _newer_kit(events: list[tuple[int, dict[str, object]]], err: LedgerError) ->
     """Raise the clear error when the line `err` names was written by a kit newer
     than this one (its fields may be unknown here); else return."""
     m: re.Match[str] | None = re.match(rf"{re.escape(LEDGER_REL)}:(\d+): ", str(err))
-    mine: tuple[int, ...] = _version(kit_version())
+    mine: tuple[Any, ...] = _version(kit_version())
     for n, ev in events:
         kit: object = ev.get("kit")
         if m and n == int(m[1]) and isinstance(kit, str) and mine:

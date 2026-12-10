@@ -3015,7 +3015,83 @@ def test_newer_kit_line_gives_one_clear_error() -> None:  # D-139: clean break
         (repo / L.LEDGER_REL).write_text(ok + json.dumps(fut) + "\n")
         assert "field zzz must be a string or boolean" in lrun(repo, "list")[1]
         assert L._version("0.2.10") > L._version("0.2.9") and L._version("x") == ()
-        assert L._version("0.2.10+hotfix") == (0, 2, 10)
+        assert L._version("0.2.10+hotfix") > L._version("0.2.10")  # T-213
+
+
+KIT_ORDER: tuple[str, ...] = (  # T-213: strictly ascending
+    "0.2.9", "0.2.10", "0.2.10+hotfix", "0.2.10+hotfix2", "0.2.10+hotfix3",
+    "0.2.10+hotfix10", "0.2.11", "0.3.0-dev", "0.3.0", "0.3.0+hotfix",
+)
+
+
+def test_kit_version_order() -> None:  # T-213
+    for i, low in enumerate(KIT_ORDER):
+        for high in KIT_ORDER[i + 1:]:
+            assert L._version(low) < L._version(high), (low, high)
+            assert not L._version(low) >= L._version(high), (low, high)
+        assert L._version(low) == L._version(low) and L._version(low), low
+    # a number at the end decides, then the text; a pre-release stays below its release
+    assert L._version("0.2.10+a2") < L._version("0.2.10+b2")
+    assert L._version("0.3.0-dev") < L._version("0.3.0-rc1") < L._version("0.3.0")
+    assert L._version("0.3.0-dev") > L._version("0.2.99+hotfix9")
+    # neither form: not comparable, as before
+    for junk in ("", "x", "unknown", "0.2.", "0.2.10+", "0.2.10-", "v0.2.10", "0.2 .1",
+                 "0.2.10+a b", "0.2.10+hot_fix", "-dev", "+hotfix"):
+        assert L._version(junk) == (), junk
+
+
+@contextlib.contextmanager
+def as_kit(version: str) -> Iterator[None]:
+    """`L.kit_version()` answers `version` for the block."""
+    real: Callable[[], str] = L.kit_version
+    L.kit_version = lambda: version
+    try:
+        yield
+    finally:
+        L.kit_version = real
+
+
+def test_newer_kit_with_suffixed_versions() -> None:  # T-213
+    """This kit is 0.2.10+hotfix2: lines of 0.2.10+hotfix3, 0.2.11, 0.3.0-dev and
+    0.3.0 are newer (clear error, upgrade hint); 0.2.10+hotfix2, 0.2.10+hotfix and
+    0.2.10 are not."""
+    newer: tuple[str, ...] = ("0.2.10+hotfix3", "0.2.11", "0.3.0-dev", "0.3.0")
+    not_newer: tuple[str, ...] = (
+        "0.2.10+hotfix2", "0.2.10+hotfix", "0.2.10", "0.2.9", "junk", "",
+    )
+    stage: str = ev_line("S-1", "01-paper-x", typ="stage")
+    bad_claim: dict[str, object] = L.make_event(
+        "lead", "claim", "S-1", {"session": 7}
+    )
+    with tempfile.TemporaryDirectory() as d, as_kit("0.2.10+hotfix2"):
+        repo: Path = new_repo(Path(d))
+        ok: str = ev_line("T-1", "t")
+        bad: dict[str, object] = L.make_event("lead", "set", "T-1", {"files": "x"})
+        for kit in (*newer, *not_newer):
+            bad["kit"] = bad_claim["kit"] = kit
+            (repo / L.LEDGER_REL).write_text(ok + json.dumps(bad) + "\n")
+            code, out = lrun(repo, "list")
+            assert code == 1, (kit, out)
+            if kit in newer:
+                assert out.startswith(
+                    f"error: pm/ledger.jsonl line 2 was written by kit {kit}, newer "
+                    "than this rk (0.2.10+hotfix2): update research-kit, then run "
+                    "rk-sync and rk-doctor"
+                ), (kit, out)
+            else:
+                assert "field files must be a list" in out, (kit, out)
+            # the bad claim line: the same four get the upgrade hint through fold
+            text: str = stage + json.dumps(bad_claim) + "\n"
+            try:
+                L.fold(L._parse(text.encode()))
+                raise AssertionError(f"folded a bad claim, kit {kit!r}")
+            except L.LedgerError as err:
+                if kit in newer:  # fold names the kit; the hint is the helper's
+                    assert f"written by kit {kit}" in str(err), (kit, err)
+                    assert L._hint_for(kit) == L.NEWER, kit
+                else:
+                    assert str(err).endswith(f"; {L.HINT}"), (kit, err)
+                    assert L._hint_for(kit) == L.HINT, kit
 
 
 # ---- S-6 W3: claims (R2-R4, D-153, D-165) -------------------------------------
