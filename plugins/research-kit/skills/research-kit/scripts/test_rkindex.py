@@ -12,6 +12,7 @@ import importlib.util
 import json
 import math
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -225,6 +226,119 @@ def test_index_dir_rule() -> None:
         finally:
             con.close()
         assert not list(repo.rglob("*.sqlite*")), "nothing new inside the repo"
+        assert not (repo / "pm" / ".index").exists(), "RK_INDEX_DIR wins"
+
+
+SIDE_FILES: frozenset[str] = frozenset({
+    ".gitignore", "index.sqlite", "index.sqlite-wal", "index.sqlite-shm",
+    "index.sqlite-journal",
+})
+
+
+def test_default_index_is_in_the_project() -> None:  # D-245
+    """Without RK_INDEX_DIR the index is <ledger folder>/.index/index.sqlite, no
+    key folder; the folder ignores itself for git (a `.gitignore` holding `*`,
+    written once); SQLite's side files stay in it; nothing else in pm/ changes."""
+    with repo_dir() as repo:
+        base: Path = Path(os.environ.pop("RK_INDEX_DIR"))
+        fixture(repo)
+        before: set[str] = {p.name for p in (repo / "pm").iterdir()}
+        home: Path = repo / "pm" / ".index"
+        assert rkindex.index_dir(repo) == home, rkindex.index_dir(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            assert Path(db_file(con)).resolve() == home / "index.sqlite"
+            assert not rkindex.is_memory(con)
+            rkindex.mark_shown(con, S1, ["e:D-1"])  # a write: side files appear
+            names: set[str] = {p.name for p in home.iterdir()}
+            assert {".gitignore", "index.sqlite"} <= names <= SIDE_FILES, names
+        finally:
+            con.close()
+        assert (home / ".gitignore").read_text(encoding="utf-8") == "*\n"
+        if os.name == "posix":
+            assert home.stat().st_mode & 0o777 == 0o700
+        after: set[str] = {p.name for p in (repo / "pm").iterdir()}
+        assert after == before | {".index"}, after
+        assert not base.exists(), "nothing at the place RK_INDEX_DIR named before"
+        # a .gitignore that is there is left as it is
+        (home / ".gitignore").write_text("# mine\n*\n", encoding="utf-8")
+        rkindex.open_index(repo).close()
+        assert (home / ".gitignore").read_text(encoding="utf-8") == "# mine\n*\n"
+        # RK_INDEX_DIR, once set, wins again: <base>/<key>, as before
+        os.environ["RK_INDEX_DIR"] = str(base)
+        key: str = hashlib.sha256(
+            str((repo / "pm" / "ledger.jsonl").resolve()).encode("utf-8")
+        ).hexdigest()[:16]
+        assert rkindex.index_dir(repo) == base / key
+        rkindex.open_index(repo).close()
+        assert (base / key / "index.sqlite").is_file()
+        assert not (base / key / ".gitignore").exists()
+
+
+def test_default_index_is_invisible_to_git() -> None:  # D-245
+    """A repo that tracks pm/: after a sync `git status` names nothing of
+    pm/.index (it ignores itself; no tracked file was touched for it)."""
+    if shutil.which("git") is None:
+        print("  (skipped: no git here)")
+        return
+    with repo_dir() as repo:
+        os.environ.pop("RK_INDEX_DIR")
+        fixture(repo)
+        git: list[str] = ["git", "-C", str(repo)]
+        clean: dict[str, str] = {
+            k: v for k, v in os.environ.items() if not k.startswith("GIT_")
+        }
+        subprocess.run([*git, "init", "-q"], check=True, env=clean)
+        subprocess.run([*git, "add", "pm/ledger.jsonl"], check=True, env=clean)
+
+        def status() -> str:
+            return subprocess.run(
+                [*git, "status", "--short", "--untracked-files=all"], check=True,
+                env=clean, capture_output=True, text=True,
+            ).stdout
+
+        before: str = status()
+        assert "A  pm/ledger.jsonl" in before.splitlines(), before
+        rkindex.open_index(repo).close()
+        assert (repo / "pm" / ".index" / "index.sqlite").is_file()
+        assert status() == before, status()
+        assert not (repo / ".gitignore").exists(), "no tracked ignore file written"
+
+
+def test_default_index_follows_the_ledger_of_a_worktree() -> None:  # D-245
+    """In a linked worktree the ledger is the main checkout's, and so is the
+    index: nothing is made under the worktree."""
+    with repo_dir() as repo:
+        os.environ.pop("RK_INDEX_DIR")
+        fixture(repo)
+        tree: Path = repo.parent / "tree"
+        tree.mkdir()
+        gitdir: Path = repo / ".git" / "worktrees" / "tree"
+        gitdir.mkdir(parents=True)
+        (tree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+        found: Path = ledger.find_repo(tree)
+        assert found == repo, found
+        assert rkindex.index_dir(found) == repo / "pm" / ".index"
+        rkindex.open_index(found).close()
+        assert (repo / "pm" / ".index" / "index.sqlite").is_file()
+        assert [p.name for p in tree.iterdir()] == [".git"]
+
+
+def test_default_index_dir_unusable_uses_memory() -> None:  # D-245
+    """pm/.index cannot be made (here: a file has that name): the in-memory
+    index answers, as for any unusable index dir; nothing is written elsewhere."""
+    with repo_dir() as repo:
+        base: Path = Path(os.environ.pop("RK_INDEX_DIR"))
+        fixture(repo)
+        (repo / "pm" / ".index").write_text("not a folder", encoding="utf-8")
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            assert rkindex.is_memory(con)
+            assert con.execute("SELECT count(*) FROM entries").fetchone()[0] > 0
+        finally:
+            con.close()
+        assert (repo / "pm" / ".index").read_text(encoding="utf-8") == "not a folder"
+        assert not base.exists() and not list(repo.rglob("*.sqlite*"))
 
 
 def test_rebuild_tables() -> None:

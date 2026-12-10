@@ -2,8 +2,9 @@
 one row per ledger line, link and file tables, a full-text table when this
 Python's SQLite has FTS5, and the per-session `shown` table.
 
-The ledger stays the only source of truth: the index lives outside the repo
-(`index_dir`) and can be deleted at any time. `sync` compares the ledger's size
+The ledger stays the only source of truth: the index lives next to it in
+`pm/.index/` (`index_dir`; the folder ignores itself for git; $RK_INDEX_DIR
+moves it elsewhere) and can be deleted at any time. `sync` compares the ledger's size
 with the size the index was built from: equal means fresh (one stat, the
 ledger is not read); a grown ledger whose indexed part is untouched gets only
 its new lines folded; anything else is a full rebuild. The fold is the kit's
@@ -40,6 +41,8 @@ SCHEMA: int = 3
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
+LOCAL_DIR: str = ".index"  # next to the ledger when $RK_INDEX_DIR is unset
+IGNORE_FILE: str = ".gitignore"
 FTS_ENV: str = "RK_INDEX_FTS"  # "0" forces the scan backend
 SCRIPT: Path = Path(__file__).resolve()
 KIT_JSON: Path = SCRIPT.parents[3] / ".claude-plugin" / "plugin.json"
@@ -173,14 +176,15 @@ def _ledger_path(repo: Path) -> Path:
 
 
 def index_dir(repo: Path) -> Path:
-    """`<base>/<key>`: base = $RK_INDEX_DIR, else ~/.cache/research-kit/index;
-    key = first 16 hex of sha256 of the ledger's resolved absolute path."""
+    """`.index` next to the ledger (`pm/.index`, one per project, shared by its
+    worktrees). With $RK_INDEX_DIR set: `<that>/<key>`, key = first 16 hex of
+    sha256 of the ledger's resolved absolute path."""
+    ledger: Path = _ledger_path(repo)
     base: str = os.environ.get(DIR_ENV, "").strip()
-    root: Path = (
-        Path(base) if base else Path.home() / ".cache" / "research-kit" / "index"
-    )
-    key: str = hashlib.sha256(str(_ledger_path(repo)).encode("utf-8")).hexdigest()
-    return root / key[:16]
+    if not base:
+        return ledger.parent / LOCAL_DIR
+    key: str = hashlib.sha256(str(ledger).encode("utf-8")).hexdigest()
+    return Path(base) / key[:16]
 
 
 def _connect(target: str) -> sqlite3.Connection:
@@ -228,7 +232,12 @@ def _open_file(repo: Path) -> sqlite3.Connection:
     """The index file's connection, schema in place. sqlite3.Error or OSError
     when it cannot be had; a file that is no database is replaced once."""
     folder: Path = index_dir(repo)
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    local: bool = not os.environ.get(DIR_ENV, "").strip()
+    # in the project: pm/ is there already (the ledger is in it), never made here
+    folder.mkdir(mode=0o700, parents=not local, exist_ok=True)
+    ignore: Path = folder / IGNORE_FILE
+    if local and not ignore.exists():
+        ignore.write_bytes(b"*\n")  # git sees nothing in here, this file included
     path: Path = folder / INDEX_FILE
     for attempt in (0, 1):
         con: sqlite3.Connection = _connect(str(path))
@@ -276,7 +285,7 @@ def open_index(repo: Path, sync: bool = True) -> sqlite3.Connection:
             con.close()
             raise
         con.close()  # locked before its first build: nothing to query yet
-    except (sqlite3.Error, OSError, RuntimeError):  # RuntimeError: no home dir
+    except (sqlite3.Error, OSError):
         pass
     return _memory(repo)
 
