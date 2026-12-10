@@ -73,7 +73,9 @@ entries are exempt):
       out of it: land or close (done), start (more work), reopen)
   python3 -I rk.py land --note TEXT [--ref PATH]... [--stage S] [ID ...]
       [--desc TEXT] [--branch NAME] [--base NAME] [--commit HASH]...
-      (staged -> done: every staged entry, the named ones, or one stage's; a
+      (staged -> done: the named ones, or one stage's (--stage); bare, the
+      staged entries of the calling session's stage, else of the single open
+      stage, else it refuses and lists them; a
       named entry that is not staged refuses the whole call; the desc comes
       from staged; files are read again when the branch still differs from
       the base, else the recorded ones stay)
@@ -152,6 +154,26 @@ entries are exempt):
   python3 -I rk.py ui [--repo DIR] [--port N] [--no-open]   (local browser
       view; it never writes the ledger or STATUS.md, it writes your notes and
       inbox items)
+
+Lookup (recall.py reads a derived index outside the repo that is rebuilt from
+pm/ledger.jsonl whenever in doubt; story.py reads the ledger; only pin and
+unpin write the ledger, as a `set` event; `rk search` above is unchanged;
+each command prints its options with --help):
+  python3 -I rk.py find TEXT... [--type T] [--in-force] [--stage S] [--limit N]
+      [--json] [--explain]   (ranked; a line is `<ID> <state> <0.00-1.00>
+      <title> [pin,S-n]`; no hit: one line `no match for: ...` naming what to
+      try)
+  python3 -I rk.py inforce [TEXT...] [--file PATH] [--stage S] [--pinned]
+      [--limit N] [--json]   (decisions in force: type decision, status done;
+      a `suspect:` line per one that another decision says it replaces)
+  python3 -I rk.py brief [--sid SID] [--budget N]   python3 -I rk.py focus
+      [--sid SID] [--compact]   (the text the session-start hook adds)
+  python3 -I rk.py pin ID... [--note WHY]   python3 -I rk.py unpin ID...
+      [--note WHY]   (a pinned decision in force leads the brief)
+  python3 -I rk.py index status|rebuild|drop|path
+  python3 -I rk.py story ...   python3 -I rk.py trace <ID | PATH> ...
+      (the project's story by stage and release; why an entry exists and what
+      came of it)
 """
 
 from __future__ import annotations
@@ -925,6 +947,28 @@ def cmd_sync(
 
 
 NOTES_COMMANDS: tuple[str, ...] = ("note", "inbox")  # dispatched to notes.py
+# dispatched to recall.py and story.py; the names are their COMMANDS, kept as
+# literals so no other command loads either file (test_rk pins the equality)
+RECALL_COMMANDS: tuple[str, ...] = (
+    "find", "inforce", "brief", "focus", "index", "pin", "unpin"
+)
+STORY_COMMANDS: tuple[str, ...] = ("story", "trace")
+
+
+def _lookup(argv: list[str]) -> int:
+    """`rk <recall or story command> ...`: the sibling module's main(argv); one
+    clear line when the kit does not hold the file or the file not the command."""
+    file: str = "story.py" if argv[0] in STORY_COMMANDS else "recall.py"
+    if not Path(__file__).with_name(file).is_file():
+        print(f"error: rk {argv[0]} needs {file}, which this kit does not have yet")
+        return 1
+    mod: ModuleType = _load_sibling(f"rk_{file[:-3]}", file)
+    if argv[0] not in mod.COMMANDS:
+        print(f"error: rk {argv[0]}: {file} of this kit does not have it yet")
+        return 1
+    rc: int = mod.main(argv)
+    _inbox_notice(_load_sibling("rk_notes", "notes.py"), argv[1:])
+    return rc
 
 
 def _inbox_notice(notes: ModuleType, argv: list[str]) -> None:
@@ -953,6 +997,8 @@ def main() -> int:
     _utf8_stdio()
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
         return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] in (*RECALL_COMMANDS, *STORY_COMMANDS):
+        return _lookup(sys.argv[1:])
     if len(sys.argv) > 1 and sys.argv[1] in (*ledger.COMMANDS, *NOTES_COMMANDS):
         notes: ModuleType = _load_sibling("rk_notes", "notes.py")
         rc: int = (
@@ -988,6 +1034,8 @@ def main() -> int:
     pg.add_argument("--claude-md", type=Path, default=Path("~/.claude/CLAUDE.md"))
     pg.add_argument("--write", action="store_true")
     for name in sorted({*ledger.COMMANDS, *NOTES_COMMANDS}):  # main() dispatches
+        sub.add_parser(name, add_help=False)
+    for name in (*RECALL_COMMANDS, *STORY_COMMANDS):  # main() dispatches
         sub.add_parser(name, add_help=False)
     sub.add_parser("ui", add_help=False)  # dispatched in main() to ui.py
     a: argparse.Namespace = p.parse_args()

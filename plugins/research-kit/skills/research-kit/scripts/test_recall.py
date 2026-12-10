@@ -1,0 +1,987 @@
+#!/usr/bin/env python3
+"""Tests for recall.py: pin / unpin, the lookup commands' line shapes, the session
+brief and focus, and the functions the hooks call (design-v03 v2 with the lead's
+calls page, lane CORE-B). Every ledger here is synthetic.
+Run: python3 -I test_recall.py (prints PASS/FAIL per test)."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import traceback
+from collections.abc import Callable, Iterator
+from importlib.machinery import ModuleSpec
+from pathlib import Path
+from types import ModuleType
+
+# -I drops the script dir from sys.path: load rk.py by path; it loads the rest
+_spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+    "rk", Path(__file__).with_name("rk.py")
+)
+assert _spec is not None and _spec.loader is not None
+rk: ModuleType = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rk)
+ledger: ModuleType = rk.ledger
+recall: ModuleType = rk._load_sibling("rk_recall", "recall.py")
+
+RK_PY: Path = Path(__file__).with_name("rk.py")
+SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
+OLD_RK_ENV: str = "RK_OLD_RK"  # path of a released rk.py: can it read a pin?
+os.environ.pop(SID_ENV, None)  # hermetic: a session id only where a test sets one
+os.environ.pop("RK_RECALL", None)
+S1: str = "aaaaaaaa-1111-4111-8111-111111111111"
+S2: str = "bbbbbbbb-2222-4222-8222-222222222222"
+LINE_RE: re.Pattern[str] = re.compile(
+    r"^[A-Z]{1,3}-\d+ [a-z-]+ (0\.\d\d|1\.00) \S.*$"
+)
+POINTER_RE: re.Pattern[str] = re.compile(r"^- [A-Z]{1,3}-[0-9]+ \S+")  # id, owner
+MARKS: tuple[str, ...] = (
+    "[rk focus]", "[rk brief]", "[rk anchor]", "[rk recall]", "[rk lookup]"
+)
+DAY: str = r"\d{4}-\d\d-\d\d"
+PROMPT: str = "should the viewer stay read only or may it write the ledger"
+
+
+@contextlib.contextmanager
+def env(**values: str) -> Iterator[None]:
+    """Environment variables set for a block, restored after it."""
+    old: dict[str, str | None] = {k: os.environ.get(k) for k in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+@contextlib.contextmanager
+def repo_dir() -> Iterator[Path]:
+    """A temp repo with an empty ledger, pm/kinds/ and its own RK_INDEX_DIR."""
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d).resolve()
+        repo: Path = root / "repo"
+        (repo / "pm" / "kinds").mkdir(parents=True)
+        (repo / "pm" / "ledger.jsonl").write_text("")
+        with env(RK_INDEX_DIR=str(root / "index")):
+            yield repo
+
+
+def _run(fn: Callable[[list[str]], int], argv: list[str]) -> tuple[int, str]:
+    buf: io.StringIO = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        code: int = fn(argv)
+    return code, buf.getvalue()
+
+
+def led(repo: Path, *argv: str, sid: str = "") -> str:
+    """A ledger command in-process (fast); must exit 0. `sid`: the session."""
+    with env(**({SID_ENV: sid} if sid else {})):
+        code, out = _run(ledger.main, [*argv, "--repo", str(repo)])
+    assert code == 0, (argv, out)
+    return out
+
+
+def rc(repo: Path, *argv: str, sid: str = "") -> tuple[int, str]:
+    """A recall command in-process: (exit code, stdout)."""
+    with env(**({SID_ENV: sid} if sid else {})):
+        return _run(recall.main, [*argv, "--repo", str(repo)])
+
+
+def ok(repo: Path, *argv: str, sid: str = "") -> str:
+    code, out = rc(repo, *argv, sid=sid)
+    assert code == 0, (argv, out)
+    return out
+
+
+def cli(repo: Path, *argv: str) -> subprocess.CompletedProcess[str]:
+    """rk.py <argv> --repo <repo> as a child process (the real dispatch)."""
+    return subprocess.run(
+        [sys.executable, "-I", str(RK_PY), *argv, "--repo", str(repo)],
+        capture_output=True, text=True,
+        env={k: v for k, v in os.environ.items() if k != SID_ENV},
+    )
+
+
+def events(repo: Path) -> list[dict[str, object]]:
+    text: str = (repo / "pm" / "ledger.jsonl").read_text(encoding="utf-8")
+    return [json.loads(x) for x in text.splitlines() if x.strip()]
+
+
+def decide(repo: Path, title: str, owner: str = "user", sid: str = S1,
+           *more: str) -> None:
+    led(repo, "add", "decision", title, "--owner", owner,
+        "--desc", f"Decided: {title}.", *more, sid=sid)
+
+
+def seeded(repo: Path) -> None:
+    """Two open stages, each claimed by a session, with decisions, tasks, a
+    question to the user, a file ref, one superseded decision, one decision
+    that only says it replaces another, and two pins.
+
+    S-1 (session S1): D-1 user pinned, D-2 user, D-3 user ref src/a.py,
+      T-1 ref src/a.py, D-4 lead links T-1, D-5 superseded by D-6 (user),
+      DF-1 user open, T-2 running (S1), T-3 staged (S1), D-7 lead pinned.
+    S-2 (session S2): D-8 user links D-7, D-9 lead, D-10 user "... replaces
+      D-9" (added, not superseded: D-9 stays in force).
+    In force: D-1 D-2 D-3 D-4 D-6 D-7 D-8 D-9 D-10 (nine).
+    """
+    (repo / "src").mkdir()
+    (repo / "src" / "a.py").write_text("x = 1\n")
+    led(repo, "add", "stage", "software-storage", "--open",
+        "--desc", "The storage stage.", sid=S1)
+    decide(repo, "keep the event log as the only record")
+    decide(repo, "ledger storage is split per stage")
+    decide(repo, "hooks stay thin wrappers", "user", S1, "--ref", "src/a.py")
+    led(repo, "add", "task", "rewrite the hook wrapper", "--note", "n",
+        "--desc", "A task.", "--ref", "src/a.py", sid=S1)
+    decide(repo, "the wrapper keeps no state", "lead", S1, "--link", "T-1")
+    decide(repo, "old wrapper rule", "user", S1, "--ref", "src/a.py")
+    led(repo, "supersede", "D-5", "new wrapper rule replaces the old one",
+        "--owner", "user", "--desc", "Replaced.", sid=S1)
+    led(repo, "add", "deferred", "which embedding model to ship", "--owner", "user",
+        "--note", "needs: the user", "--desc", "An open question.", sid=S1)
+    led(repo, "add", "task", "build the index module", "--note", "n",
+        "--desc", "A task.", sid=S1)
+    led(repo, "start", "T-2", sid=S1)
+    led(repo, "add", "task", "draft the migration notes", "--note", "n",
+        "--desc", "A task.", sid=S1)
+    led(repo, "staged", "T-3", "--note", "on a branch", "--desc", "Drafted.", sid=S1)
+    decide(repo, "the index lives outside the repo", "lead")
+    led(repo, "add", "stage", "software-viewer", "--open",
+        "--desc", "The viewer stage.", sid=S2)
+    decide(repo, "the viewer stays read only", "user", S2, "--link", "D-7")
+    decide(repo, "viewer colours follow the terminal", "lead", S2)
+    decide(repo, "viewer notes go to a side store, replaces D-9", "user", S2)
+    ok(repo, "pin", "D-1", "--note", "standing rule")
+    ok(repo, "pin", "D-7")
+
+
+def index_of(repo: Path) -> object:
+    """An open, synced index connection (caller closes)."""
+    return recall._index().open_index(repo)
+
+
+def shown(repo: Path, sid: str, keys: list[str]) -> set[str]:
+    """Those of `keys` the index holds as shown to `sid`."""
+    con: object = index_of(repo)
+    try:
+        got: set[str] = recall._index().shown(con, sid, keys)
+        return got
+    finally:
+        con.close()  # type: ignore[attr-defined]
+
+
+def mark(repo: Path, sid: str, keys: list[str]) -> None:
+    con: object = index_of(repo)
+    try:
+        recall._index().mark_shown(con, sid, keys)
+    finally:
+        con.close()  # type: ignore[attr-defined]
+
+
+def ids_of(lines: list[str]) -> list[str]:
+    """The entry ids of the `- <ID> ...` lines, in order."""
+    return [x.split(" ")[1] for x in lines if x.startswith("- ")]
+
+
+# ---- no index needed ------------------------------------------------------------
+
+
+def test_clip_never_cuts_a_word() -> None:
+    text: str = "alpha beta gamma delta epsilon"
+    assert recall.clip(text, 100) == text
+    got: str = recall.clip(text, 20)
+    assert got == "alpha beta gamma..." and len(got) <= 20, got
+    assert recall.clip("alpha beta gamma delta", 13) == "alpha beta..."
+    assert recall.clip("a  b\n c", 10) == "a b c"
+    for width in range(8, 40):
+        cut: str = recall.clip(text, width)
+        assert len(cut) <= width, (width, cut)
+        body: str = cut[:-3] if cut.endswith("...") else cut
+        assert all(w in text.split() for w in body.split()), (width, cut)
+
+
+def test_verb_names_the_command() -> None:
+    assert recall._verb("add", "open", "status,title,type") == "add"
+    assert recall._verb("set", "done", "status") == "close"
+    assert recall._verb("set", "running", "status") == "start"
+    assert recall._verb("set", "", "pin") == "pin"
+    assert recall._verb("set", "", "note") == "set"
+    assert recall._verb("claim", "", "session") == "claim"
+
+
+def test_rel_path_stays_inside_the_repo() -> None:
+    with repo_dir() as repo:
+        assert recall._rel_path(repo, "src/./a.py") == "src/a.py"
+        assert recall._rel_path(repo, str(repo / "src" / "a.py")) == "src/a.py"
+        assert recall._rel_path(repo, "../x.py") is None
+        assert recall._rel_path(repo, str(repo.parent / "x.py")) is None
+        assert recall._rel_path(repo, "") is None
+
+
+def test_commands_and_budgets_are_the_frozen_ones() -> None:  # contracts 5, 7
+    assert recall.COMMANDS == (
+        "find", "inforce", "brief", "focus", "index", "pin", "unpin"
+    )
+    assert set(recall.HANDLERS) == set(recall.COMMANDS)
+    assert (recall.FOCUS_BUDGET, recall.BRIEF_BUDGET, recall.POINTER_BUDGET,
+            recall.FILE_BUDGET, recall.TITLE_CLIP) == (1400, 3000, 600, 500, 100)
+    heads: list[str] = [
+        recall.BRIEF_HEAD, recall.ANCHOR_HEAD, recall.FILE_HEAD,
+        *recall.POINTER_HEADS.values(),
+    ]
+    assert all("records" in h and h.startswith(MARKS) for h in heads), heads
+    assert set(recall.POINTER_HEADS) == {"prompt", "question"}
+
+
+# ---- pin / unpin ------------------------------------------------------------------
+
+
+def test_pin_receipts() -> None:
+    with repo_dir() as repo:
+        decide(repo, "first rule", sid="")
+        decide(repo, "second rule", sid="")
+        n: int = len(events(repo))
+        assert ok(repo, "pin", "D-2", "--note", "why") == "pinned D-2: second rule\n"
+        assert len(events(repo)) == n + 1
+        assert ok(repo, "pin", "D-2", "--note", "why") == "D-2 is already pinned\n"
+        assert len(events(repo)) == n + 1, "a second pin writes no line"
+        assert ok(repo, "unpin", "D-2") == "unpinned D-2: second rule\n"
+        assert ok(repo, "unpin", "D-2") == "D-2 is not pinned\n"
+        assert len(events(repo)) == n + 2
+
+
+def test_pin_is_a_set_event_with_a_boolean() -> None:  # contract 1
+    with repo_dir() as repo:
+        decide(repo, "first rule", sid="")
+        ok(repo, "pin", "D-1", sid=S1)
+        ev: dict[str, object] = events(repo)[-1]
+        assert ev["ev"] == "set" and ev["id"] == "D-1" and ev["f"] == {"pin": True}, ev
+        assert ev["sid"] == S1 and ev["who"] == "lead" and "kit" in ev, ev
+        ok(repo, "unpin", "D-1", "--note", "no longer standing", "--who", "exp1")
+        ev = events(repo)[-1]
+        assert ev["f"] == {"pin": False, "note": "no longer standing"}, ev
+        assert ev["who"] == "exp1", ev
+        assert all(e["ev"] in ("add", "set") for e in events(repo))
+        assert ledger.load(repo)["D-1"].extra["pin"] is False
+
+
+def test_pin_note_is_appended_like_set_note() -> None:
+    with repo_dir() as repo:
+        led(repo, "add", "decision", "first rule", "--owner", "user",
+            "--note", "the first line", "--desc", "D.")
+        ok(repo, "pin", "D-1", "--note", "standing for every session")
+        assert ledger.load(repo)["D-1"].note == (
+            "the first line\nstanding for every session"
+        )
+        code, out = rc(repo, "pin", "D-1", "--note", "  ")
+        assert code == 1 and out.startswith("error: --note needs text"), out
+
+
+def test_pin_several_ids_and_one_bad_refuses_all() -> None:
+    with repo_dir() as repo:
+        decide(repo, "first rule", sid="")
+        decide(repo, "second rule", sid="")
+        n: int = len(events(repo))
+        code, out = rc(repo, "pin", "D-1", "D-9", "D-2")
+        assert code == 1 and "no such entry D-9" in out, out
+        assert out.startswith("error: ") and len(out.splitlines()) == 1, out
+        assert len(events(repo)) == n
+        assert ok(repo, "pin", "D-1", "D-2", "D-1").splitlines() == [
+            "pinned D-1: first rule", "pinned D-2: second rule"
+        ]
+        assert len(events(repo)) == n + 2
+
+
+def test_pin_takes_a_label() -> None:
+    with repo_dir() as repo:
+        led(repo, "add", "stage", "software-a", "--open", "--desc", "A stage.")
+        led(repo, "add", "decision", "spec approved", "--owner", "user",
+            "--label", "01/SPEC", "--desc", "D.")
+        assert ok(repo, "pin", "01/SPEC") == "pinned D-1: spec approved\n"
+
+
+def test_pin_through_rk_py_and_other_commands_still_read() -> None:
+    with repo_dir() as repo:
+        decide(repo, "first rule", sid="")
+        r: subprocess.CompletedProcess[str] = cli(repo, "pin", "D-1", "--note", "x")
+        assert r.returncode == 0 and r.stdout == "pinned D-1: first rule\n", (
+            r.stdout, r.stderr)
+        for argv in (["list", "--all"], ["show", "D-1"], ["doctor"]):
+            r = cli(repo, *argv)
+            assert r.returncode == 0, (argv, r.stdout, r.stderr)
+        assert "pin: True" in cli(repo, "show", "D-1").stdout
+
+
+def test_pin_old_kit_reads() -> None:
+    """A released rk.py (path in $RK_OLD_RK) lists and shows a ledger that
+    holds pin events. Without the variable the test only says so."""
+    old: str = os.environ.get(OLD_RK_ENV, "")
+    if not old:
+        print(f"  (skipped: set {OLD_RK_ENV} to a released rk.py)")
+        return
+    with repo_dir() as repo:
+        decide(repo, "first rule", sid="")
+        ok(repo, "pin", "D-1", "--note", "x")
+        for argv in (["list"], ["show", "D-1"]):
+            r: subprocess.CompletedProcess[str] = subprocess.run(
+                [sys.executable, "-I", old, *argv, "--repo", str(repo)],
+                capture_output=True, text=True,
+            )
+            assert r.returncode == 0, (argv, r.stdout, r.stderr)
+        assert "pin: True" in r.stdout, r.stdout
+        assert all(e["ev"] in ("add", "set", "claim") for e in events(repo))
+
+
+# ---- find, inforce, index ---------------------------------------------------------
+
+
+def test_find_line_shape() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        out: list[str] = ok(repo, "find", "splitting", "the", "ledgers").splitlines()
+        assert out[0].startswith("D-2 in-force "), out
+        assert out[0].endswith(" ledger storage is split per stage [S-1]"), out
+        hits: list[str] = [x for x in out if not re.match(r"\d+ of \d+ ", x)]
+        assert hits and all(LINE_RE.match(x) for x in hits), out
+        pinned: str = ok(repo, "find", "event", "log", "record").splitlines()[0]
+        assert pinned.startswith("D-1 in-force ") and pinned.endswith(
+            " [pin,S-1]"), pinned
+        task: str = ok(repo, "find", "index", "module", "--type", "task")
+        assert task.splitlines()[0].startswith("T-2 running "), task
+
+
+def test_find_no_match_says_what_to_try() -> None:  # requirement R-9
+    with repo_dir() as repo:
+        seeded(repo)
+        out: list[str] = ok(repo, "find", "qqqzzz").splitlines()
+        assert len(out) == 1 and out[0].startswith("no match for: qqqzzz;"), out
+        assert "rk search" in out[0] and "rk inforce" in out[0], out
+        assert ok(repo, "find", "qqqzzz", "--explain").splitlines() == out
+        assert ok(repo, "inforce", "qqqzzz", "words").startswith(
+            "no match for: qqqzzz words;")
+
+
+def test_find_limit_footer_and_filters() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        out: list[str] = ok(repo, "find", "wrapper", "--limit", "1").splitlines()
+        assert len(out) == 2, out
+        m: re.Match[str] | None = re.fullmatch(
+            r"1 of (\d+) \(--limit 0: all; --explain: matched terms\)", out[1])
+        assert m is not None and int(m.group(1)) >= 3, out
+        every: list[str] = ok(repo, "find", "wrapper", "--limit", "0").splitlines()
+        assert len(every) == int(m.group(1)) and all(LINE_RE.match(x) for x in every)
+        assert any(x.startswith("D-5 superseded ") for x in every), every
+        force: str = ok(repo, "find", "wrapper", "--in-force", "--limit", "0")
+        assert "D-5 " not in force and "T-1 " not in force, force
+        assert all(" in-force " in x for x in force.splitlines()), force
+        staged: str = ok(repo, "find", "viewer", "--stage", "S-2", "--limit", "0")
+        assert staged and all("S-2]" in x for x in staged.splitlines()), staged
+        assert ok(repo, "find", "viewer", "--stage", "02", "--limit", "0") == staged
+        code, err = rc(repo, "find", "viewer", "--stage", "S-9")
+        assert code == 1 and err == "error: no stage 'S-9'\n", err
+
+
+def test_find_json_keys() -> None:  # contract 6
+    with repo_dir() as repo:
+        seeded(repo)
+        raw: str = ok(repo, "find", "splitting", "the", "ledgers", "--json")
+        assert raw.count("\n") == 1, raw
+        got: dict[str, object] = json.loads(raw)
+        assert set(got) == {"hits", "total", "backend"}, got
+        assert got["backend"] in ("fts5", "scan") and isinstance(got["total"], int)
+        hits: object = got["hits"]
+        assert isinstance(hits, list) and hits, got
+        assert set(hits[0]) == {
+            "id", "type", "status", "inforce", "pin", "owner", "stage", "title",
+            "rel", "score", "terms",
+        }, hits[0]
+        assert hits[0]["id"] == "D-2" and hits[0]["inforce"] is True, hits[0]
+        assert 0.0 <= hits[0]["rel"] <= 1.0 and isinstance(hits[0]["terms"], list)
+        none: dict[str, object] = json.loads(ok(repo, "find", "qqqzzz", "--json"))
+        assert none["hits"] == [] and none["total"] == 0, none
+
+
+def test_find_explain() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        out: list[str] = ok(
+            repo, "find", "splitting", "the", "ledgers", "--explain", "--limit", "1"
+        ).splitlines()
+        assert out[0].startswith("D-2 ") and out[1].startswith("  terms: "), out
+        assert re.fullmatch(r"  terms: (\S+\([tn]\) ?)+", out[1]), out[1]
+        assert "splitting(t)" in out[1] and "ledgers(t)" in out[1], out[1]
+        assert out[-1] in ("backend: fts5", "backend: scan"), out
+        body: str = ok(repo, "find", "decided", "wrapper", "--explain", "--limit", "0")
+        assert re.search(r"  terms: decided\(n\) wrapper\(t\)", body), body
+        named: list[str] = ok(repo, "find", "D-3", "--explain").splitlines()
+        assert named[0].startswith("D-3 in-force 1.00 ") and named[1] == (
+            "  terms: =D-3(t)"), named
+
+
+def test_find_same_with_scan_backend_and_after_drop() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        first: str = ok(repo, "find", "splitting", "the", "ledgers")
+        assert ok(repo, "index", "drop") == "index: dropped\n"
+        assert ok(repo, "index", "drop") == "index: nothing to drop\n"
+        assert ok(repo, "find", "splitting", "the", "ledgers") == first
+        with env(RK_INDEX_FTS="0"):
+            ok(repo, "index", "rebuild")
+            scan: str = ok(repo, "find", "splitting", "the", "ledgers")
+            assert scan.splitlines()[0].startswith("D-2 "), scan
+            assert ", scan, " in ok(repo, "index", "status")
+
+
+def test_inforce_file() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        out: list[str] = ok(repo, "inforce", "--file", "src/a.py").splitlines()
+        by_id: dict[str, str] = {x.split(" ", 1)[0]: x for x in out}
+        assert "D-3" in by_id and "D-4" in by_id and "D-5" not in by_id, out
+        assert all(x.split(" ")[1] == "in-force" for x in out), out
+        assert all(x.startswith("D-") for x in out), out
+        assert by_id["D-3"].endswith(" hooks stay thin wrappers [S-1] ref"), out
+        assert by_id["D-4"].endswith(" the wrapper keeps no state [S-1] via T-1"), out
+        same: str = ok(repo, "inforce", "--file", str(repo / "src" / "a.py"))
+        assert same.splitlines() == out
+        tree: str = "pm/worktrees/w1/src/a.py"  # the same file in a worktree
+        assert ok(repo, "inforce", "--file", tree).splitlines() == out
+        assert ok(repo, "inforce", "--file", "src/none.py").startswith(
+            "no match for: --file src/none.py;")
+        code, err = rc(repo, "inforce", "--file", "../outside.py")
+        assert code == 1 and err.startswith("error: --file ../outside.py"), err
+        raw: dict[str, object] = json.loads(
+            ok(repo, "inforce", "--file", "src/a.py", "--json"))
+        whys: dict[str, str] = {
+            h["id"]: h["why"] for h in raw["hits"]}  # type: ignore[union-attr]
+        assert whys["D-3"] == "ref" and whys["D-4"] == "via T-1", whys
+
+
+def test_inforce_lists_pinned_first_and_filters() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        out: list[str] = [
+            x for x in ok(repo, "inforce", "--limit", "0").splitlines()
+            if not x.startswith("suspect: ")
+        ]
+        ids: list[str] = [x.split(" ", 1)[0] for x in out]
+        assert set(ids) == {
+            "D-1", "D-2", "D-3", "D-4", "D-6", "D-7", "D-8", "D-9", "D-10"}, ids
+        assert ids[:2] == ["D-7", "D-1"], ids  # pinned first; D-7 is cited (D-8)
+        assert all(LINE_RE.match(x) and " in-force " in x for x in out), out
+        assert [x.split(" ", 1)[0] for x in ok(
+            repo, "inforce", "--pinned").splitlines()] == ["D-7", "D-1"]
+        two: list[str] = ok(repo, "inforce", "--stage", "S-2").splitlines()
+        assert {x.split(" ", 1)[0] for x in two if x.startswith("D-")} == {
+            "D-8", "D-9", "D-10"}, two
+        cut: list[str] = ok(repo, "inforce", "--limit", "3").splitlines()
+        assert len(cut) == 5 and cut[3] == "3 of 9 (--limit 0: all)", cut
+        assert cut[4].startswith("suspect: D-9 "), cut  # D-10 is listed
+        text: list[str] = ok(repo, "inforce", "wrapper", "--limit", "0").splitlines()
+        got: set[str] = {x.split(" ", 1)[0] for x in text}
+        assert "D-5" not in got and {"D-3", "D-4", "D-6"} <= got, text
+
+
+def test_inforce_suspect_line() -> None:  # requirement R-6
+    with repo_dir() as repo:
+        seeded(repo)
+        line: str = "suspect: D-9 still in force, D-10 says it replaces it"
+        out: list[str] = ok(repo, "inforce", "--limit", "0").splitlines()
+        assert out[-1] == line and out.count(line) == 1, out[-3:]
+        assert sum(x.startswith("suspect: ") for x in out) == 1, out
+        # only for listed entries: the pinned two are not part of the pair
+        assert not any(x.startswith("suspect") for x in ok(
+            repo, "inforce", "--pinned").splitlines())
+        assert ok(repo, "inforce", "--stage", "S-2").splitlines()[-1] == line
+        assert ok(repo, "inforce", "viewer", "colours").splitlines()[-1] == line
+        raw: dict[str, object] = json.loads(ok(repo, "inforce", "--json"))
+        assert set(raw) == {"hits", "total", "backend", "suspects"}, set(raw)
+        assert raw["total"] == 9 and raw["suspects"] == [["D-9", "D-10"]], raw
+        # a real supersede ends it: the old one is no longer in force
+        led(repo, "supersede", "D-9", "viewer colours are fixed", "--owner", "user",
+            "--desc", "Replaced.", sid=S2)
+        after: list[str] = ok(repo, "inforce", "--limit", "0").splitlines()
+        assert not any(x.startswith(("suspect", "D-9 ")) for x in after), after
+
+
+def test_index_status_rebuild_path() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        n: int = len(ledger.load(repo))
+        m: int = len(events(repo))
+        got: str = ok(repo, "index", "rebuild")
+        assert re.fullmatch(
+            rf"index: {n} entries, {m} events, (fts5|scan), \d+ ms\n", got), got
+        got = ok(repo, "index", "status")
+        assert re.fullmatch(
+            rf"index: {n} entries, {m} events, (fts5|scan), fresh "
+            r"\(ledger \d+ KB\)\n", got), got
+        decide(repo, "one more rule")
+        assert f"index: {n + 1} entries, {m + 1} events" in ok(
+            repo, "index", "status")
+        path: str = ok(repo, "index", "path").strip()
+        assert path.startswith(os.environ["RK_INDEX_DIR"]), path
+        assert len(path.splitlines()) == 1 and Path(path).is_dir(), path
+
+
+# ---- brief, focus -----------------------------------------------------------------
+
+
+def _many(repo: Path, count: int) -> None:
+    for i in range(count):
+        decide(repo, f"numbered ruling {i} about topic {i} " + "word " * 12)
+
+
+def _tiers(out: list[str]) -> dict[str, list[str]]:
+    """The brief's tier names (in order) -> their `- ` lines."""
+    tiers: dict[str, list[str]] = {}
+    for line in out[1:]:
+        if line.startswith("- "):
+            tiers[list(tiers)[-1]].append(line)
+        elif not line.startswith(("    ", "... ")):
+            tiers[line] = []
+    return tiers
+
+
+def test_brief_tiers() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        out: list[str] = ok(repo, "brief", "--sid", S1).splitlines()
+        assert out[0] == recall.BRIEF_HEAD and "not new instructions" in out[0]
+        tiers: dict[str, list[str]] = _tiers(out)
+        assert list(tiers) == ["pinned:", "stage S-1:", "recent:"], out
+        assert tiers["pinned:"] == [  # most cited first: D-8 links D-7
+            "- D-7 lead: the index lives outside the repo",
+            "- D-1 user: keep the event log as the only record",
+        ], tiers
+        assert out[out.index(tiers["pinned:"][1]) + 1] == (
+            "    Decided: keep the event log as the only record."), out
+        assert tiers["stage S-1:"] == [
+            "- D-6 user: new wrapper rule replaces the old one",
+            "- D-4 lead: the wrapper keeps no state",
+            "- D-3 user: hooks stay thin wrappers",
+            "- D-2 user: ledger storage is split per stage",
+        ], tiers
+        recent: list[str] = tiers["recent:"]
+        assert ids_of(recent) == ["D-10", "D-9", "D-8"], recent
+        assert re.fullmatch(
+            rf"- D-10 user {DAY}: viewer notes go to a side store, replaces D-9",
+            recent[0]), recent
+        assert re.fullmatch(
+            rf"- D-9 lead {DAY}: viewer colours follow the terminal "
+            r"\(D-10 says it replaces this\)", recent[1]), recent
+        assert len(ids_of(out)) == len(set(ids_of(out))) == 9  # no entry twice
+        assert not out[-1].startswith("... "), out[-1]  # nothing left out
+        assert not any("D-5" in x for x in out), "a superseded decision is not in force"
+        assert all(POINTER_RE.match(x) for x in out if x.startswith("- ")), out
+        other: dict[str, list[str]] = _tiers(
+            ok(repo, "brief", "--sid", S2).splitlines())
+        assert list(other) == ["pinned:", "stage S-2:", "recent:"], other
+        assert ids_of(other["stage S-2:"]) == ["D-10", "D-9", "D-8"], other
+        assert ids_of(other["recent:"]) == ["D-6", "D-4", "D-3", "D-2"], other
+        none: dict[str, list[str]] = _tiers(ok(repo, "brief", "--sid", "").splitlines())
+        assert list(none) == ["pinned:", "recent:"], none
+        assert ids_of(none["recent:"]) == [
+            "D-10", "D-9", "D-8", "D-6", "D-4", "D-3", "D-2"], none
+
+
+def test_brief_budget_tiers_in_order() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        _many(repo, 60)  # D-11..D-70 in S-1: 69 in force
+        seen: list[int] = []
+        for budget in (3000, 2000, 1200, 400):
+            text: str = ok(repo, "brief", "--sid", S1, "--budget", str(budget))
+            assert 0 < len(text.rstrip("\n")) <= budget, (budget, len(text))
+            out: list[str] = text.splitlines()
+            m: re.Match[str] | None = re.match(
+                r"\.\.\. (\d+) more in force: rk inforce", out[-1])
+            assert m is not None and "rk story" in out[-1], out[-1]
+            ids: list[str] = ids_of(out)
+            assert len(ids) + int(m.group(1)) == 69, (budget, len(ids), out[-1])
+            assert ids[:2] == ["D-7", "D-1"], (budget, ids[:4])
+            names: list[str] = list(_tiers(out))
+            assert names == ["pinned:", "stage S-1:", "recent:"][:len(names)], names
+            seen.append(len(ids))
+        assert seen == sorted(seen, reverse=True) and seen[0] > seen[-1], seen
+        # the stage tier (64 decisions) takes the room before `recent:` gets any
+        full: dict[str, list[str]] = _tiers(
+            ok(repo, "brief", "--sid", S1).splitlines())
+        assert "recent:" not in full and len(full["stage S-1:"]) > 10, list(full)
+        wide: dict[str, list[str]] = _tiers(
+            ok(repo, "brief", "--sid", S2).splitlines())
+        assert len(wide["recent:"]) == 8, wide["recent:"]  # the 8 newest elsewhere
+        con: object = index_of(repo)
+        try:
+            text, named = recall.brief(con, S1, 3000)
+            assert len(text) <= 3000 and named == ids_of(text.splitlines()), named[:4]
+            assert recall.brief(con, S1, 50) == ("", [])
+            tiny, few = recall.brief(con, S1, 330)  # desc lines go before a title
+            assert few[:2] == ["D-7", "D-1"] and "    Decided" not in tiny.split(
+                "- D-1 ")[1], tiny
+        finally:
+            con.close()  # type: ignore[attr-defined]
+
+
+def test_no_cut_inside_word() -> None:  # requirement R-12, contract 7
+    with repo_dir() as repo:
+        long: str = "a pinned ruling whose title runs well past the clip " + (
+            "measure " * 11) + "and ends here"
+        assert 100 < len(long) <= 160
+        decide(repo, long, sid="")
+        decide(repo, "an unpinned ruling with a long title " + "syllable " * 12,
+               sid="")
+        ok(repo, "pin", "D-1")
+        out: list[str] = ok(repo, "brief").splitlines()
+        assert f"- D-1 user: {long}" in out, out  # a pinned title is never cut
+        cut: str = next(x for x in out if x.startswith("- D-2 "))
+        body: str = cut.split(": ", 1)[1]
+        assert body.endswith("...") and 80 < len(body) <= 100, cut
+        assert set(body[:-3].split()) <= {
+            "an", "unpinned", "ruling", "with", "a", "long", "title", "syllable"}, cut
+
+
+def test_brief_empty_ledger_says_nothing() -> None:
+    with repo_dir() as repo:
+        assert ok(repo, "brief") == ""
+        led(repo, "add", "stage", "software-a", "--open", "--desc", "A stage.")
+        assert ok(repo, "brief") == ""
+
+
+def test_focus_lines() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        out: list[str] = ok(repo, "focus", "--sid", S1).splitlines()
+        assert out[0] == "[rk focus] session aaaaaaaa (ledger records)", out
+        assert out[1] == "stage: S-1 01-software-storage (claimed by this session)"
+        assert re.fullmatch(r"- T-2 lead \d+[mhd]: build the index module", out[3])
+        assert out[2:3] + out[4:8] == [
+            "running (1):",
+            "staged (1):", "- T-3 lead: draft the migration notes",
+            "needs you (1):", "- DF-1 user: which embedding model to ship",
+        ], out
+        assert out[8].startswith("last: ") and len(out) == 9, out
+        last: list[str] = out[8][len("last: "):].split(" | ")
+        assert len(last) == 5, last
+        assert all(re.fullmatch(r"\d\d:\d\d [a-z]+ [A-Z]{1,3}-\d+", x) for x in last)
+        assert last[0].endswith(" add D-7") and last[1].endswith(" staged T-3"), last
+        assert all(POINTER_RE.match(x) for x in out if x.startswith("- ")), out
+        assert len("\n".join(out)) <= 1400
+        after: list[str] = ok(repo, "focus", "--sid", S1, "--compact").splitlines()
+        assert after[0].startswith("[rk focus] session aaaaaaaa (") and (
+            "after a compact" in after[0] and "is unknown" in after[0]), after[0]
+        assert after[1:] == out[1:]
+        two: list[str] = ok(repo, "focus", "--sid", S2).splitlines()
+        assert two[1] == "stage: S-2 02-software-viewer (claimed by this session)"
+        assert len(two) == 3 and two[2].startswith("last: "), two  # empty parts: out
+        assert ok(repo, "focus", "--sid", "").splitlines() == [
+            "[rk focus] no session id (ledger records)", "stage: none claimed"]
+
+
+def test_focus_stays_in_budget_and_counts_what_it_leaves_out() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        for i in range(12):
+            led(repo, "add", "task", f"task number {i} with a rather long title "
+                "that keeps going on", "--note", "n", "--desc", "A task.", sid=S1)
+            led(repo, "start", f"T-{4 + i}", sid=S1)
+            led(repo, "add", "deferred", f"open question number {i} for the user",
+                "--owner", "user", "--note", "needs: user", "--desc", "Q.", sid=S1)
+        con: object = index_of(repo)
+        try:
+            for budget in (1400, 900, 500):
+                text: str = recall.focus(con, S1, budget)
+                assert 0 < len(text) <= budget, (budget, len(text))
+                assert text.splitlines()[0].startswith("[rk focus] session aaaaaaaa")
+                assert "running (13):" in text and "needs you (13):" in text, text
+            full: list[str] = recall.focus(con, S1).splitlines()
+            assert recall.focus(con, S1, 60) == ""
+        finally:
+            con.close()  # type: ignore[attr-defined]
+        a: int = full.index("running (13):")
+        b: int = full.index("staged (1):")
+        assert b - a - 1 == 9 and full[b - 1] == "+5: rk list --status running", full
+        asks: int = full.index("needs you (13):")
+        more: str = next(x for x in full[asks:] if x.startswith("+"))
+        assert re.fullmatch(r"\+\d+: rk list --owner user", more), more
+
+
+# ---- the functions the hooks call -------------------------------------------------
+
+
+def test_session_block_modes() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        start: str = recall.session_block(repo, S1, "start", 9500)
+        out: list[str] = start.splitlines()
+        assert out[0] == "[rk focus] session aaaaaaaa (ledger records)", out[0]
+        assert out.index(recall.BRIEF_HEAD) > 2 and "[rk anchor]" not in start
+        assert out[-1] == recall.LOOKUP, out[-1]
+        for word in ("rk find", "rk inforce", "rk trace", "rk story", "rk pin"):
+            assert word in out[-1], out[-1]
+        assert len(start) <= 9500
+        assert shown(repo, S1, ["e:D-1", "e:D-2", "e:D-5", "focus"]) == {
+            "e:D-1", "e:D-2", "focus"}
+        mark(repo, S1, ["e:T-1", "f:src/a.py"])
+        assert recall.session_block(repo, S1, "start", 9500) == start
+        assert shown(repo, S1, ["e:T-1"]) == {"e:T-1"}  # start keeps what was shown
+        compact: str = recall.session_block(repo, S1, "compact", 9500)
+        lines: list[str] = compact.splitlines()
+        assert "after a compact" in lines[0] and lines[1] == out[1], lines[:2]
+        a: int = lines.index(recall.ANCHOR_HEAD)
+        b: int = lines.index(recall.BRIEF_HEAD)
+        assert 1 < a < b, lines
+        assert lines[a + 1:b] == [  # this session's own, in force, newest first
+            "- D-7 lead: the index lives outside the repo",
+            "- D-6 user: new wrapper rule replaces the old one",
+            "- D-4 lead: the wrapper keeps no state",
+            "- D-3 user: hooks stay thin wrappers",
+            "- D-2 user: ledger storage is split per stage",
+            "- D-1 user: keep the event log as the only record",
+        ], lines[a:b]
+        assert lines[b:] == out[out.index(recall.BRIEF_HEAD):], lines[b:]
+        # compact forgot the earlier marks, then marked what it printed
+        assert shown(repo, S1, ["e:T-1", "f:src/a.py", "e:D-1"]) == {"e:D-1"}
+        mark(repo, S1, ["e:T-1"])
+        assert recall.session_block(repo, S1, "clear", 9500) == start
+        assert shown(repo, S1, ["e:T-1"]) == set()
+        assert shown(repo, S2, ["e:D-1"]) == set()  # another session: untouched
+        heads: list[str] = [x for x in lines if x.startswith("[")]
+        assert [x.split("]")[0] for x in heads] == [
+            "[rk focus", "[rk anchor", "[rk brief", "[rk lookup"], heads
+        assert all("records" in x for x in heads), heads
+
+
+def test_session_block_budget_and_no_sid() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        _many(repo, 60)
+        for mode in ("start", "compact"):
+            full: str = recall.session_block(repo, S1, mode, 9500)
+            head: int = full.index(recall.BRIEF_HEAD)
+            assert len(full[head:]) - len(recall.LOOKUP) - 1 <= 3000, (mode, len(full))
+            assert len(full[:head]) <= 1400 + (3000 if mode == "compact" else 0)
+            assert len(full) <= 9500
+        for budget in (4500, 2000, 1200, 700):
+            text: str = recall.session_block(repo, S1, "compact", budget)
+            assert 0 < len(text) <= budget, (budget, len(text))
+            assert text.startswith("[rk focus]") and text.endswith(recall.LOOKUP)
+        assert "- D-7 lead: " in recall.session_block(repo, S1, "start", 1200)
+        assert recall.session_block(repo, S1, "start", 150) == ""
+        nosid: str = recall.session_block(repo, "", "compact", 9500)
+        assert nosid.startswith("[rk focus] no session id") and "[rk anchor]" not in (
+            nosid) and recall.BRIEF_HEAD in nosid, nosid[:200]
+    with repo_dir() as repo:
+        assert recall.session_block(repo, S1, "start", 9500) == ""  # empty ledger
+
+
+def test_pointers_gate_and_dedup() -> None:  # requirement R-2
+    with repo_dir() as repo:
+        seeded(repo)
+        got: str = recall.pointers(repo, S1, PROMPT)
+        out: list[str] = got.splitlines()
+        assert out[0] == recall.POINTER_HEADS["prompt"], out
+        assert 2 <= len(out) <= 4 and len(got) <= 600, out
+        assert all(re.match(rf"- D-\d+ \S+ {DAY}: ", x) for x in out[1:]), out
+        assert re.fullmatch(rf"- D-8 user {DAY}: the viewer stays read only", out[1])
+        assert recall.pointers(repo, S1, PROMPT) == ""  # never repeated
+        assert recall.pointers(repo, S1, PROMPT, "prompt") == ""
+        assert "- D-8 " in recall.pointers(repo, S2, PROMPT)  # per session
+        for n, quiet in enumerate((
+            "zzzqqq xxxyyy wwwvvv uuuttt sssrrr",  # no ledger word
+            "wrapper",  # shorter than 12 characters
+            "something about the terminal please",  # one term, entry not pinned
+            "tell me about the old wrapper rule",  # D-5 is superseded ...
+        )):
+            said: str = recall.pointers(repo, f"quiet{n}", quiet)
+            assert "D-5" not in said and "D-9" not in said, (quiet, said)
+            assert n == 3 or said == "", (quiet, said)
+        assert recall.pointers(repo, "", PROMPT) == ""  # no session id
+        assert recall.pointers(repo, "cccccccc", PROMPT, "no-such-kind") == ""
+        named: str = recall.pointers(repo, "dddddddd", "what did D-3 rule again")
+        assert re.search(rf"- D-3 user {DAY}: hooks stay thin wrappers", named), named
+        # a slash command is looked up like any other prompt (incident I-1)
+        slash: str = recall.pointers(repo, "eeeeeeee", "/kit:viewer stays read only")
+        assert "- D-8 user " in slash, slash
+        # one matched term is enough when it is in the title of a pinned decision
+        one: str = recall.pointers(repo, "ffffffff", "tell me about the repo layout")
+        assert ids_of(one.splitlines()) == ["D-7"], one
+
+
+def test_pointers_skip_what_the_session_block_showed() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        assert "D-8" in recall.session_block(repo, S1, "start", 9500)
+        assert "D-8" not in recall.pointers(repo, S1, PROMPT)
+        recall.session_block(repo, S1, "compact", 9500)
+        # the compact brief printed D-8 again, so it is still not repeated
+        assert "D-8" not in recall.pointers(repo, S1, PROMPT)
+
+
+def test_question_once() -> None:  # requirement R-3
+    with repo_dir() as repo:
+        seeded(repo)
+        ask: str = "May the viewer write the ledger? Options: stays read only, writes"
+        key: str = "q:" + hashlib.sha1(ask.encode("utf-8")).hexdigest()[:12]
+        got: str = recall.pointers(repo, S1, ask, "question")
+        out: list[str] = got.splitlines()
+        assert out[0] == recall.POINTER_HEADS["question"], out
+        assert "earlier decisions on this question" in out[0] and len(got) <= 600
+        assert any(x.startswith("- D-8 user ") for x in out[1:]), out
+        assert 2 <= len(out) <= 4 and all(POINTER_RE.match(x) for x in out[1:]), out
+        assert shown(repo, S1, [key, "e:D-8"]) == {key, "e:D-8"}
+        assert recall.pointers(repo, S1, ask, "question") == ""  # asked again: passes
+        assert recall.pointers(repo, S1, f"  {ask} ", "question") == ""  # same text
+        # a question nothing answers is never touched, and not remembered
+        void: str = "Which colour should the zzzqqq xxxyyy button have?"
+        void_key: str = "q:" + hashlib.sha1(void.encode("utf-8")).hexdigest()[:12]
+        assert recall.pointers(repo, S1, void, "question") == ""
+        assert shown(repo, S1, [void_key]) == set()
+        # the question mark belongs to the session
+        assert "- D-8 user " in recall.pointers(repo, S2, ask, "question")
+        # the prompt of the same words is another moment, but D-8 was shown
+        assert "D-8" not in recall.pointers(repo, S1, ask, "prompt")
+
+
+def test_recall_off_silences_pointers_only() -> None:  # contract 2
+    with repo_dir() as repo:
+        seeded(repo)
+        with env(RK_RECALL="off"):
+            assert recall.pointers(repo, S1, PROMPT) == ""
+            assert recall.pointers(repo, S1, PROMPT, "question") == ""
+            assert recall.file_pointers(repo, S1, "src/a.py") == ""
+            assert recall.session_block(repo, S1, "start", 9500) != ""
+        (repo / "pm" / "config.json").write_text('{"recall": "off"}')
+        assert recall.pointers(repo, S2, PROMPT) == ""
+        assert recall.file_pointers(repo, S2, "src/a.py") == ""
+        (repo / "pm" / "config.json").write_text('{"pm": "local"}')
+        assert recall.pointers(repo, S2, PROMPT) != ""
+
+
+def test_file_pointers_once() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        got: str = recall.file_pointers(repo, S1, "src/a.py")
+        out: list[str] = got.splitlines()
+        assert out[0] == (
+            "[rk recall] src/a.py: decisions in force that name this file "
+            "(records; all: rk inforce --file <path>):"), out
+        assert 2 <= len(out) <= 4 and len(got) <= 500, out
+        assert "- D-3 user: hooks stay thin wrappers" in out, out
+        assert "- D-4 lead: the wrapper keeps no state" in out, out
+        assert not any("D-5" in x for x in out), out
+        assert recall.file_pointers(repo, S1, "src/a.py") == ""  # once per session
+        assert recall.file_pointers(repo, S1, str(repo / "src" / "a.py")) == ""
+        assert recall.file_pointers(repo, S2, str(repo / "src" / "a.py")) == got
+        assert recall.file_pointers(repo, "cccccccc", "src/unknown.py") == ""
+        assert recall.file_pointers(repo, "cccccccc", "../outside.py") == ""
+        assert recall.file_pointers(repo, "", "src/a.py") == ""
+        # the same file edited in a worktree under the repo is the ledger's file
+        tree: str = "pm/worktrees/w1/src/a.py"
+        assert recall.file_pointers(repo, "eeeeeeee", tree).splitlines() == out
+        assert recall.file_pointers(repo, "eeeeeeee", tree) == ""
+        # what the session block showed is not pointed at again
+        sid: str = "dddddddd"
+        assert "D-3" in recall.session_block(repo, sid, "start", 9500)
+        assert "D-3" not in recall.file_pointers(repo, sid, "src/a.py")
+
+
+def test_hook_functions_never_raise() -> None:  # contract 4
+    calls: list[Callable[[Path], str]] = [
+        lambda r: recall.session_block(r, S1, "start", 9500),
+        lambda r: recall.session_block(r, S1, "compact", 9500),
+        lambda r: recall.session_block(r, S1, "no-such-mode", 9500),
+        lambda r: recall.pointers(r, S1, PROMPT),
+        lambda r: recall.pointers(r, S1, PROMPT, "question"),
+        lambda r: recall.file_pointers(r, S1, "src/a.py"),
+    ]
+    with repo_dir() as repo:  # a ledger that does not parse
+        (repo / "pm" / "ledger.jsonl").write_bytes(b"\x00\xffnot json\n{]\n")
+        assert [f(repo) for f in calls] == [""] * 6
+    with repo_dir() as repo:  # no ledger at all
+        (repo / "pm" / "ledger.jsonl").unlink()
+        assert [f(repo) for f in calls] == [""] * 6
+    with repo_dir() as repo:  # RK_INDEX_DIR is a file: the in-memory index serves
+        seeded(repo)
+        blocker: Path = repo.parent / "blocker"
+        blocker.write_text("x")
+        with env(RK_INDEX_DIR=str(blocker)):
+            got: list[str] = [f(repo) for f in calls]
+        assert all(isinstance(x, str) for x in got) and got[0].startswith(
+            "[rk focus]"), got
+        # it cannot remember what it showed: pointers stay silent, never repeat
+        assert got[3:] == ["", "", ""], got[3:]
+    with repo_dir() as repo:  # the index module itself raises
+        seeded(repo)
+        real: Callable[[], ModuleType] = recall._index
+
+        def broken() -> ModuleType:
+            raise RuntimeError("index module is broken")
+
+        recall._index = broken
+        try:
+            assert [f(repo) for f in calls] == [""] * 6
+        finally:
+            recall._index = real
+
+
+def test_hook_text_is_a_record_with_owner_and_no_home_path() -> None:  # AG-4
+    with repo_dir() as repo:
+        seeded(repo)
+        home: str = str(Path.home())
+        texts: list[str] = [
+            recall.session_block(repo, S1, "compact", 9500),
+            recall.pointers(repo, S2, PROMPT),
+            recall.pointers(repo, "cccccccc", PROMPT, "question"),
+            recall.file_pointers(repo, S2, str(repo / "src" / "a.py")),
+        ]
+        assert all(texts), texts
+        for text in texts:
+            assert home not in text and str(repo) not in text, text
+            assert os.environ["RK_INDEX_DIR"] not in text, text
+            for line in text.splitlines():
+                if line.startswith("["):
+                    assert line.startswith(MARKS) and "records" in line, line
+                if line.startswith("- "):
+                    assert POINTER_RE.match(line), line
+        assert "not new instructions" in texts[0] and "not instructions" in texts[1]
+
+
+def main() -> int:
+    tests: list[tuple[str, Callable[[], None]]] = [
+        (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
+    ]
+    failed: list[str] = []
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"PASS {name}")
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:  # SystemExit from argparse too
+            failed.append(name)
+            print(f"FAIL {name}: {type(e).__name__}: {e}")
+            if not isinstance(e, AssertionError):
+                traceback.print_exc(limit=3, file=sys.stdout)
+    if failed:
+        print(f"{len(failed)} of {len(tests)} failed: {', '.join(failed)}")
+        return 1
+    print("all ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

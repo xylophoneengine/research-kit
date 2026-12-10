@@ -2075,6 +2075,65 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
         assert "a → b".encode("utf-8") in got, got[-300:]
 
 
+def _rk_cli(*argv: str) -> subprocess.CompletedProcess[str]:
+    """rk.py <argv> as a child process, output captured."""
+    return subprocess.run(
+        [sys.executable, "-I", str(RK_PY), *argv], capture_output=True, text=True
+    )
+
+
+def test_find_help_reaches_recall() -> None:  # v0.3 CORE-B item 1
+    r: subprocess.CompletedProcess[str] = _rk_cli("find", "--help")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "--in-force" in r.stdout and "--explain" in r.stdout, r.stdout
+    for cmd in ("inforce", "brief", "focus", "pin", "unpin", "index"):
+        r = _rk_cli(cmd, "--help")
+        assert r.returncode == 0 and "usage:" in r.stdout, (cmd, r.stdout, r.stderr)
+
+
+def test_story_and_trace_help_reach_story_or_say_what_is_missing() -> None:
+    """`rk story --help` and `rk trace --help` reach story.py; while the file, or
+    the command in it, does not exist yet: one clear line, exit 1, no traceback."""
+    have: tuple[str, ...] = ()
+    if RK_PY.with_name("story.py").is_file():
+        have = rk._load_sibling("rk_story", "story.py").COMMANDS
+    for cmd in rk.STORY_COMMANDS:
+        r: subprocess.CompletedProcess[str] = _rk_cli(cmd, "--help")
+        if cmd in have:
+            assert r.returncode == 0 and "usage:" in r.stdout, (cmd, r.stdout, r.stderr)
+            continue
+        assert r.returncode == 1 and "Traceback" not in r.stderr, (cmd, r.stderr)
+        assert r.stdout.splitlines() in (
+            [f"error: rk {cmd} needs story.py, which this kit does not have yet"],
+            [f"error: rk {cmd}: story.py of this kit does not have it yet"],
+        ), r.stdout
+
+
+def test_help_usage_lists_recall_and_story_commands() -> None:
+    r: subprocess.CompletedProcess[str] = _rk_cli("--help")
+    usage: str = r.stdout.split("\n\n", 1)[0]
+    for cmd in (*rk.RECALL_COMMANDS, *rk.STORY_COMMANDS):
+        assert re.search(rf"[{{,]{cmd}[,}}]", usage), (cmd, usage)
+    assert "rk.py find TEXT..." in r.stdout, r.stdout  # the reference text
+
+
+def test_recall_command_names_match_the_modules() -> None:
+    """rk.py keeps the names as literals (no module load for other commands):
+    they must equal recall.COMMANDS and hold every name of story.COMMANDS
+    (story.py may still lack one: rk.py then says so)."""
+    recall: ModuleType = rk._load_sibling("rk_recall", "recall.py")
+    assert rk.RECALL_COMMANDS == recall.COMMANDS, recall.COMMANDS
+    taken: set[str] = {*rk.ledger.COMMANDS, *rk.NOTES_COMMANDS, "ui"}
+    assert not {*rk.RECALL_COMMANDS, *rk.STORY_COMMANDS} & taken
+    if RK_PY.with_name("story.py").is_file():
+        story: ModuleType = rk._load_sibling("rk_story", "story.py")
+        assert set(story.COMMANDS) <= set(rk.STORY_COMMANDS), story.COMMANDS
+
+
+def test_search_is_still_the_ledger_command() -> None:  # contract 5
+    assert "search" in rk.ledger.COMMANDS and "search" not in rk.RECALL_COMMANDS
+
+
 def _ledger_tests() -> list[tuple[str, Callable[[], None]]]:
     """The test_* functions of test_ledger.py (loaded by path, like rk.py)."""
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(

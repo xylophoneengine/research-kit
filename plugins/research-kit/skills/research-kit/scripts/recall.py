@@ -1,0 +1,981 @@
+#!/usr/bin/env python3
+"""What the ledger says to the agent: ranked lookup, decisions in force, the
+session brief and focus, pins, and the functions the hooks call.
+
+Reads go through the derived index (rkindex.py); only `pin` / `unpin` write the
+ledger, as a plain `set` event with the boolean field `pin` (no new event type,
+so an older kit still reads the file). Run through rk.py:
+
+  rk find TEXT... [--type T] [--in-force] [--stage S] [--limit N] [--json] [--explain]
+  rk inforce [TEXT...] [--file PATH] [--stage S] [--pinned] [--limit N] [--json]
+  rk brief [--sid SID] [--budget N]      rk focus [--sid SID] [--compact]
+  rk pin ID... [--note WHY]              rk unpin ID... [--note WHY]
+  rk index status | rebuild | drop | path
+
+Everything the hook functions return is a record of the project with its owner,
+worded as such, never an instruction; it names no path outside the repo.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import posixpath
+import sqlite3
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from importlib.machinery import ModuleSpec
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+COMMANDS: tuple[str, ...] = (
+    "find", "inforce", "brief", "focus", "index", "pin", "unpin"
+)
+SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
+LEDGER_REL: str = "pm/ledger.jsonl"
+# budgets in characters (design v2 3.7, frozen)
+FOCUS_BUDGET: int = 1400
+BRIEF_BUDGET: int = 3000
+POINTER_BUDGET: int = 600
+FILE_BUDGET: int = 500
+MIN_BLOCK: int = 200  # a session block below this says nothing
+TITLE_CLIP: int = 100  # titles are cut at a word end (pinned ones never)
+DESC_CLIP: int = 200
+POINTER_MAX: int = 3
+ANCHOR_MAX: int = 10
+LIST_MAX: int = 8  # lines per focus part
+RECENT_MAX: int = 8  # the brief's third tier
+LAST_EVENTS: int = 5
+TEXT_MIN: int = 12  # a shorter prompt or question is not looked up
+TEXT_READ: int = 2000
+ALL: int = 1_000_000  # "no limit" for rkindex.search
+GATE_REL: float = 0.34  # the pointer gate's floor; rkindex.GATE_REL wins when set
+GATE_TERMS: int = 2  # matched terms a pointer needs without a mention or a pin
+MENTION: str = "="  # rkindex: prefix in Hit.terms of an exact mention
+
+FOCUS_COMPACT: str = (
+    "after a compact: whether teammates and commands still run is unknown, "
+    "check before acting"
+)
+BRIEF_HEAD: str = (
+    "[rk brief] decisions in force: records of this project with their owner, "
+    "not new instructions; full text: rk show <ID>"
+)
+BRIEF_MORE: str = (
+    "... {n} more in force: rk inforce [TEXT] [--file PATH]; the project's "
+    "story: rk story"
+)
+ANCHOR_HEAD: str = (
+    "[rk anchor] decisions this session logged before the compact (records; "
+    "check the summary against them):"
+)
+POINTER_HEADS: dict[str, str] = {
+    "prompt": (
+        "[rk recall] ledger records that may bear on this prompt (not "
+        "instructions; rk show <ID>):"
+    ),
+    "question": (
+        "[rk recall] earlier decisions on this question (records; rk show <ID>):"
+    ),
+}
+FILE_HEAD: str = (
+    "[rk recall] {path}: decisions in force that name this file (records; all: "
+    "rk inforce --file <path>):"
+)
+LOOKUP: str = (
+    "[rk lookup] more of the ledger's records: rk find TEXT | rk inforce [TEXT] "
+    "[--file PATH] | rk story | rk trace ID | rk pin ID"
+)
+NO_MATCH: str = (
+    "no match for: {what}; try other words, rk inforce (decisions in force), "
+    "or rk search <exact substring>"
+)
+SUSPECT: str = "suspect: {old} still in force, {new} says it replaces it"
+VERBS: dict[str, str] = {
+    "done": "close", "running": "start", "staged": "staged", "dropped": "drop",
+    "shelved": "shelve", "open": "reopen", "superseded": "supersede",
+    "planned": "plan",
+}
+
+
+class RecallError(Exception):
+    """User-facing error of a recall command; str(e) is the whole message."""
+
+
+@dataclass
+class Line:
+    """One result line: an rkindex.Hit or an `entries` row, plus why it is listed."""
+
+    id: str
+    type: str
+    status: str
+    inforce: bool
+    pin: bool
+    owner: str
+    stage: str
+    title: str
+    rel: float
+    score: float
+    terms: tuple[str, ...]
+    why: str = ""  # about a file: "ref" or "via <ID>"
+    head: tuple[str, ...] = ()  # those of `terms` matched in title or label
+
+
+# ---- modules, repo, small helpers ---------------------------------------------
+
+
+def _sibling(name: str, file: str) -> ModuleType:
+    """`file` next to this file: python3 -I drops the script dir from sys.path."""
+    if name in sys.modules:
+        return sys.modules[name]
+    path: Path = Path(__file__).with_name(file)
+    if not path.is_file():
+        raise RecallError(f"this kit has no {file} yet")
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod: ModuleType = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod  # dataclasses look the module up here
+    try:
+        spec.loader.exec_module(mod)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return mod
+
+
+def _index() -> ModuleType:
+    return _sibling("rk_rkindex", "rkindex.py")
+
+
+def _ledger() -> ModuleType:
+    return _sibling("rk_ledger", "ledger.py")
+
+
+def _repo(a: argparse.Namespace) -> Path:
+    led: ModuleType = _ledger()
+    found: Path = (
+        led.find_repo(a.repo, explicit=True) if a.repo else led.find_repo(Path.cwd())
+    )
+    return found
+
+
+def _sid(a: argparse.Namespace) -> str:
+    given: str | None = getattr(a, "sid", None)
+    return (given if given is not None else os.environ.get(SID_ENV, "")).strip()
+
+
+def clip(text: str, width: int) -> str:
+    """`text` on one line, at most `width` characters; a cut falls on a word end
+    and shows as `...`. ponytail: one word longer than `width` is cut inside."""
+    text = " ".join(text.split())
+    if len(text) <= width:
+        return text
+    keep: int = max(width - 3, 1)
+    cut: str = text[:keep]
+    if text[keep] != " " and " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,;:.(-") + "..."
+
+
+def _age(ts: str, now: datetime) -> str:
+    """'45m', '5h' or '3d' since `ts`; '?' when it is no timestamp."""
+    try:
+        then: datetime = datetime.fromisoformat(ts).astimezone()
+    except ValueError:
+        return "?"
+    mins: int = max(int((now - then).total_seconds() // 60), 0)
+    if mins < 60:
+        return f"{mins}m"
+    return f"{mins // 60}h" if mins < 24 * 60 else f"{mins // (24 * 60)}d"
+
+
+def _when(ts: str, now: datetime) -> str:
+    """HH:MM for today's events, MM-DD HH:MM for older ones."""
+    if ts[:10] == now.date().isoformat():
+        return ts[11:16]
+    return f"{ts[5:10]} {ts[11:16]}".strip()
+
+
+def _verb(ev: str, status: str, keys: str) -> str:
+    """The command an event came from, as far as its fields tell."""
+    if ev in ("add", "claim"):
+        return ev
+    if status in VERBS:
+        return VERBS[status]
+    return "pin" if "pin" in keys.split(",") else "set"
+
+
+def _words(x: Line) -> list[str]:
+    """The matched query terms of a hit, without its exact mentions."""
+    return [t for t in x.terms if not t.startswith(MENTION)]
+
+
+def _from_hit(h: Any) -> Line:
+    """An rkindex.Hit as a Line."""
+    return Line(
+        id=h.id, type=h.type, status=h.status, inforce=bool(h.inforce),
+        pin=bool(h.pin), owner=h.owner, stage=h.stage, title=h.title,
+        rel=float(h.rel), score=float(h.score), terms=tuple(h.terms),
+        why=h.why, head=tuple(h.head),
+    )
+
+
+def _from_row(r: sqlite3.Row) -> Line:
+    return Line(
+        id=r["id"], type=r["type"], status=r["status"], inforce=bool(r["inforce"]),
+        pin=bool(r["pin"]), owner=r["owner"], stage=r["stage"], title=r["title"],
+        rel=1.0, score=1.0, terms=(),
+    )
+
+
+def _hit_line(x: Line) -> str:
+    """The frozen line shape: <ID> <state> <rel> <title><flags>[ <why>]."""
+    state: str = "in-force" if x.inforce else x.status
+    parts: list[str] = [p for p in ("pin" if x.pin else "", x.stage) if p]
+    flags: str = f" [{','.join(parts)}]" if parts else ""
+    return f"{x.id} {state} {x.rel:.2f} {x.title}{flags}{' ' + x.why if x.why else ''}"
+
+
+def _tagged(x: Line) -> str:
+    """`split(t) ledger(t) file(n)`: t = the term matched in the title or the
+    label, n = only in the note or desc; an exact mention reads
+    `=<id, label or path>(t)`."""
+    out: list[str] = [
+        f"{t}(t)" if t.startswith(MENTION) or t in x.head else f"{t}(n)"
+        for t in x.terms
+    ]
+    return " ".join(out) or "-"
+
+
+def _suspects(con: sqlite3.Connection) -> list[tuple[str, str]]:
+    """(decision still in force, decision that says it replaces it) pairs."""
+    found: list[tuple[str, str]] = _index().suspects(con)
+    return found
+
+
+def _stage_ref(con: sqlite3.Connection, ref: str) -> str:
+    """S-n for `ref`: a stage id, its title, or its code (`07` of `07-kind-topic`)."""
+    rows: list[sqlite3.Row] = con.execute(
+        "SELECT id, title FROM entries WHERE type = 'stage'"
+    ).fetchall()
+    hits: list[str] = [
+        r["id"] for r in rows
+        if ref in (r["id"], r["title"]) or r["title"].split("-", 1)[0] == ref
+    ]
+    if len(hits) != 1:
+        raise RecallError(
+            f"no stage '{ref}'" if not hits
+            else f"'{ref}' names more than one stage ({', '.join(hits)}); pass the id"
+        )
+    return hits[0]
+
+
+def _rel_path(repo: Path, path: str) -> str | None:
+    """`path` relative to the repo, posix, normalised; None when it is outside."""
+    if not path.strip():
+        return None
+    p: Path = Path(path)
+    if p.is_absolute():
+        try:
+            p = p.resolve().relative_to(repo.resolve())
+        except (ValueError, OSError):
+            return None
+    rel: str = posixpath.normpath(p.as_posix())
+    return None if rel in (".", "..") or rel.startswith("../") else rel
+
+
+def _about(con: sqlite3.Connection, repo: Path, rel: str) -> tuple[str, list[Line]]:
+    """The decisions in force about repo-relative `rel`, each with its reason:
+    `ref` (it names the file) or `via <ID>` (an entry that names the file links
+    it). Also the path as the ledger knows it: asked by absolute path, the
+    index finds the same file in a worktree under the repo."""
+    found: list[Line] = []
+    key: str = rel
+    for h in _index().about_file(con, (repo / rel).as_posix(), inforce=True):
+        x: Line = _from_hit(h)
+        key = next((t[len(MENTION):] for t in x.terms if t.startswith(MENTION)), key)
+        x.why = x.why or "ref"
+        if x.inforce:
+            found.append(x)
+    return key, found
+
+
+def _recall_off(repo: Path) -> bool:
+    """RK_RECALL=off, or pm/config.json {"recall": "off"}: no pointers."""
+    if os.environ.get("RK_RECALL", "").strip().lower() == "off":
+        return True
+    try:
+        cfg: object = json.loads(
+            (repo / "pm" / "config.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return False
+    return isinstance(cfg, dict) and cfg.get("recall") == "off"
+
+
+# ---- brief, focus, anchor -------------------------------------------------------
+
+
+def brief(
+    con: sqlite3.Connection, sid: str, budget: int = BRIEF_BUDGET
+) -> tuple[str, list[str]]:
+    """The decisions in force, most binding first, within `budget` characters:
+    (text, ids it names). Tiers: `pinned:` (most cited first, whole title, up to
+    200 characters of desc), `stage S-n:` (the session's claimed stage, newest
+    first), `recent:` (the newest in force anywhere, with their date); no entry
+    twice, the owner on every line. Under a small budget the last tier goes
+    first, then the stage tier, then the desc lines. The last line counts what
+    was left out."""
+    rows: list[sqlite3.Row] = con.execute(
+        "SELECT id, title, owner, stage, pin, created, json, cited FROM entries "
+        "WHERE inforce = 1 ORDER BY created DESC, rid DESC"
+    ).fetchall()
+    if not rows:
+        return "", []
+    stage: str = _index().claimed_stage(con, sid) if sid else ""
+    said: dict[str, str] = {old: new for old, new in _suspects(con)}
+    reserve: int = len(BRIEF_MORE.format(n=len(rows))) + 1
+    room: int = budget - len(BRIEF_HEAD) - reserve
+    if room < 0:
+        return "", []
+
+    def line(r: sqlite3.Row, pinned: bool = False, dated: bool = False) -> str:
+        by: str = said.get(r["id"], "")
+        note: str = f" ({by} says it replaces this)" if by else ""
+        date: str = f" {r['created'][:10]}" if dated else ""
+        title: str = clip(r["title"], ALL if pinned else TITLE_CLIP)
+        return f"- {r['id']} {r['owner']}{date}: {title}{note}"
+
+    pins: list[sqlite3.Row] = sorted(
+        (r for r in rows if r["pin"]), key=lambda r: -int(r["cited"])
+    )
+    out: list[str] = []
+    ids: list[str] = []
+    heads: list[str] = [line(r, pinned=True) for r in pins]
+    while heads and len("pinned:") + 1 + sum(len(x) + 1 for x in heads) > room:
+        heads.pop()  # a tiny budget: the least cited pinned ones are counted only
+    if heads:
+        room -= len("pinned:") + 1 + sum(len(x) + 1 for x in heads)
+        out.append("pinned:")
+        for r, head in zip(pins, heads):
+            out.append(head)
+            ids.append(r["id"])
+            desc: str = clip(str(json.loads(r["json"]).get("desc") or ""), DESC_CLIP)
+            if desc and len(desc) + 5 <= room:
+                out.append(f"    {desc}")
+                room -= len(desc) + 5
+    rest: list[sqlite3.Row] = [r for r in rows if r["id"] not in ids and not r["pin"]]
+    mine: list[sqlite3.Row] = [r for r in rest if stage and r["stage"] == stage]
+    tiers: list[tuple[str, list[str], list[str]]] = [
+        (f"stage {stage}:", [line(r) for r in mine], [r["id"] for r in mine]),
+    ]
+    late: list[sqlite3.Row] = [
+        r for r in rest if not (stage and r["stage"] == stage)
+    ][:RECENT_MAX]
+    tiers.append(
+        ("recent:", [line(r, dated=True) for r in late], [r["id"] for r in late])
+    )
+    full: bool = len(heads) < len(pins)
+    for name, texts, names in tiers:
+        for k, text in enumerate(texts):
+            need: int = len(text) + 1 + (len(name) + 1 if k == 0 else 0)
+            if full or need > room:
+                full = True
+                break
+            out += [name, text] if k == 0 else [text]
+            ids.append(names[k])
+            room -= need
+    left: int = len(rows) - len(ids)
+    if not ids:
+        return "", []
+    tail: list[str] = [BRIEF_MORE.format(n=left)] if left else []
+    return "\n".join([BRIEF_HEAD, *out, *tail]), ids
+
+
+def _mine(
+    con: sqlite3.Connection, status: str, stage: str, sid: str
+) -> list[sqlite3.Row]:
+    """Entries of `status` in the claimed stage, plus those whose last event
+    carries this session id; newest first."""
+    found: list[sqlite3.Row] = con.execute(
+        "SELECT id, title, owner, updated, json FROM entries WHERE status = ? "
+        "AND type != 'stage' AND ((? != '' AND stage = ?) OR (? != '' AND "
+        "last_line IN (SELECT line FROM events WHERE sid = ?))) "
+        "ORDER BY updated DESC, rid DESC",
+        (status, stage, stage, sid, sid),
+    ).fetchall()
+    return found
+
+
+def focus(
+    con: sqlite3.Connection, sid: str, budget: int = FOCUS_BUDGET,
+    compact: bool = False,
+) -> str:
+    """Where this session stands, from the ledger alone: its stage, what runs
+    (one line per task, owner and age), what is staged, what waits on the user,
+    its last events. Empty parts are left out. `compact`: the first line says
+    that what was running may no longer run."""
+    ix: ModuleType = _index()
+    now: datetime = datetime.now().astimezone()
+    stage: str = ix.claimed_stage(con, sid) if sid else ""
+    note: str = f"ledger records; {FOCUS_COMPACT}" if compact else "ledger records"
+    who: str = f"session {sid[:8]}" if sid else "no session id"
+    head: list[str] = [f"[rk focus] {who} ({note})"]
+    if stage:
+        row: sqlite3.Row | None = con.execute(
+            "SELECT title FROM entries WHERE id = ?", (stage,)
+        ).fetchone()
+        name: str = clip(row["title"] if row is not None else "", TITLE_CLIP)
+        head.append(f"stage: {stage} {name} (claimed by this session)")
+    else:
+        head.append("stage: none claimed")
+
+    def title(r: sqlite3.Row) -> str:
+        return clip(r["title"], TITLE_CLIP)
+
+    running: list[str] = []
+    for r in _mine(con, "running", stage, sid):
+        since: str = str(json.loads(r["json"]).get("started") or r["updated"])
+        running.append(f"- {r['id']} {r['owner']} {_age(since, now)}: {title(r)}")
+    staged: list[str] = []
+    for r in _mine(con, "staged", stage, sid):
+        branch: str = str(json.loads(r["json"]).get("branch") or "")
+        where: str = f"on {branch}" if branch else r["owner"]
+        staged.append(f"- {r['id']} {where}: {title(r)}")
+    asks: list[str] = [
+        f"- {r['id']} user: {title(r)}"
+        for r in con.execute(
+            "SELECT id, title FROM entries WHERE status = 'open' AND owner = 'user' "
+            "AND type != 'stage' AND stage = ? AND ? != '' "
+            "ORDER BY created DESC, rid DESC", (stage, stage),
+        )
+    ]
+    last: list[str] = [
+        f"{_when(e['ts'], now)} {_verb(e['ev'], e['status'], e['keys'])} {e['id']}"
+        for e in (ix.session_events(con, sid, LAST_EVENTS) if sid else [])
+    ]
+    parts: list[tuple[str, list[str], str]] = [
+        ("running", running, "rk list --status running"),
+        ("staged", staged, "rk list --status staged"),
+        ("needs you", asks, "rk list --owner user"),
+    ]
+    caps: list[int] = [min(len(lines), LIST_MAX) for _, lines, _ in parts]
+
+    def render() -> str:
+        out: list[str] = list(head)
+        for (name, lines, more), cap in zip(parts, caps):
+            if not lines:
+                continue
+            out.append(f"{name} ({len(lines)}):")
+            out += lines[:cap]
+            if cap < len(lines):
+                out.append(f"+{len(lines) - cap}: {more}")
+        if last:
+            out.append("last: " + " | ".join(last))
+        return "\n".join(out)
+
+    text: str = render()
+    while len(text) > budget and max(caps, default=0) > 0:
+        k: int = max(range(len(caps)), key=lambda i: (caps[i], i))  # longest part
+        caps[k] -= 1
+        text = render()
+    return text if len(text) <= budget else ""
+
+
+def _anchor(con: sqlite3.Connection, sid: str, budget: int) -> tuple[str, list[str]]:
+    """The decisions this session added that are still in force, newest first:
+    what a compaction summary must not contradict. ('', []) when there is none
+    or no room."""
+    rows: list[sqlite3.Row] = con.execute(
+        "SELECT e.id, e.owner, e.title FROM events v JOIN entries e ON e.id = v.id "
+        "WHERE v.sid = ? AND v.ev = 'add' AND e.inforce = 1 "
+        "ORDER BY v.line DESC LIMIT ?", (sid, ANCHOR_MAX),
+    ).fetchall()
+    lines: list[str] = [ANCHOR_HEAD]
+    ids: list[str] = []
+    used: int = len(ANCHOR_HEAD)
+    for r in rows:
+        line: str = f"- {r['id']} {r['owner']}: {clip(r['title'], TITLE_CLIP)}"
+        if used + 1 + len(line) > budget:
+            break
+        lines.append(line)
+        ids.append(r["id"])
+        used += 1 + len(line)
+    return ("\n".join(lines), ids) if ids else ("", [])
+
+
+# ---- the functions the hooks call ----------------------------------------------
+
+
+def _quiet(fn: Callable[[], str]) -> str:
+    """fn(), or '' when it raises: a hook never fails for the recall part."""
+    try:
+        return fn()
+    except Exception:  # noqa: BLE001 - by contract (design 4.4)
+        return ""
+
+
+def session_block(repo: Path, sid: str, mode: str, budget: int) -> str:
+    """Focus, (after a compaction) the session's own decisions, the brief and one
+    line of lookup commands, within `budget` characters. `mode`: 'start',
+    'clear' or 'compact'; the last two forget what this session was shown.
+    Returns '' for "say nothing" and never raises."""
+    return _quiet(lambda: _session_block(repo, sid, mode, budget))
+
+
+def _session_block(repo: Path, sid: str, mode: str, budget: int) -> str:
+    if budget < MIN_BLOCK:
+        return ""
+    ix: ModuleType = _index()
+    con: sqlite3.Connection = ix.open_index(repo)
+    try:
+        if con.execute("SELECT 1 FROM entries LIMIT 1").fetchone() is None:
+            return ""
+        if sid and mode in ("clear", "compact"):
+            ix.forget_shown(con, sid)
+        compact: bool = mode == "compact"
+        left: int = budget - len(LOOKUP) - 1
+        parts: list[str] = [focus(con, sid, min(FOCUS_BUDGET, left), compact)]
+        left -= len(parts[0]) + 1
+        ids: list[str] = []
+        if compact and sid:
+            text, ids = _anchor(con, sid, left)
+            if text:
+                parts.append(text)
+                left -= len(text) + 1
+        text, named = brief(con, sid, min(BRIEF_BUDGET, left))
+        parts += [text, LOOKUP]
+        out: str = "\n".join(p for p in parts if p)
+        if len(out) > budget:
+            return ""
+        if sid:
+            keys: list[str] = [f"e:{i}" for i in dict.fromkeys([*ids, *named])]
+            ix.mark_shown(con, sid, [*keys, "focus"])
+        return out
+    finally:
+        con.close()
+
+
+def _forgetful(con: sqlite3.Connection) -> bool:
+    """The in-memory fallback index: what was shown is not kept, so a pointer
+    would come again on every prompt; pointers stay silent then."""
+    return bool(_index().is_memory(con))
+
+
+def _gate(h: Line, min_rel: float) -> bool:
+    """The pointer gate (design 3.3): in force, relevant enough, and carried by
+    two or more matched terms, or an exact mention of the entry (its id, label
+    or a path of it), or one term in the title of a pinned entry."""
+    words: list[str] = _words(h)
+    return (
+        h.inforce
+        and h.rel >= min_rel
+        and (
+            len(words) >= GATE_TERMS
+            or len(words) < len(h.terms)
+            or (h.pin and any(w in h.head for w in words))
+        )
+    )
+
+
+def pointers(
+    repo: Path, sid: str, text: str, kind: str = "prompt",
+    budget: int = POINTER_BUDGET,
+) -> str:
+    """At most three decisions in force that the words of a prompt (`kind`
+    'prompt') or of a question to the user ('question') point at and this
+    session was not shown yet; a question is handled once. Returns '' for "say
+    nothing" and never raises."""
+    return _quiet(lambda: _pointers(repo, sid, text, kind, budget))
+
+
+def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
+    text = text.strip()[:TEXT_READ]
+    if not sid or kind not in POINTER_HEADS or len(text) < TEXT_MIN:
+        return ""
+    if _recall_off(repo):
+        return ""
+    ix: ModuleType = _index()
+    min_rel: float = float(getattr(ix, "GATE_REL", GATE_REL))
+    asked: str = (
+        "q:" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+        if kind == "question" else ""
+    )
+    con: sqlite3.Connection = ix.open_index(repo)
+    try:
+        if _forgetful(con) or (asked and ix.shown(con, sid, [asked])):
+            return ""
+        cands: list[Line] = [
+            h for h in map(_from_hit, ix.search(
+                con, text, ctx_stage=ix.claimed_stage(con, sid), limit=ALL
+            ))
+            if _gate(h, min_rel)
+        ]
+        seen: set[str] = ix.shown(con, sid, [f"e:{h.id}" for h in cands])
+        lines: list[str] = [POINTER_HEADS[kind]]
+        ids: list[str] = []
+        used: int = len(lines[0])
+        for h in [h for h in cands if f"e:{h.id}" not in seen][:POINTER_MAX]:
+            row: sqlite3.Row | None = con.execute(
+                "SELECT created FROM entries WHERE id = ?", (h.id,)
+            ).fetchone()
+            date: str = f" {row['created'][:10]}" if row is not None else ""
+            head: str = f"- {h.id} {h.owner}{date}: "
+            room: int = budget - used - 1 - len(head)
+            if room < 40:
+                break
+            line: str = head + clip(h.title, min(room, ALL if h.pin else TITLE_CLIP))
+            lines.append(line)
+            ids.append(h.id)
+            used += 1 + len(line)
+        if not ids:
+            return ""
+        ix.mark_shown(con, sid, [*(f"e:{i}" for i in ids), *([asked] if asked else [])])
+        return "\n".join(lines)
+    finally:
+        con.close()
+
+
+def file_pointers(repo: Path, sid: str, path: str, budget: int = FILE_BUDGET) -> str:
+    """The decisions in force that name `path` (repo-relative, or absolute inside
+    the repo), once per file and session, at most three. Returns '' for "say
+    nothing" and never raises."""
+    return _quiet(lambda: _file_pointers(repo, sid, path, budget))
+
+
+def _file_pointers(repo: Path, sid: str, path: str, budget: int) -> str:
+    if not sid or _recall_off(repo):
+        return ""
+    rel: str | None = _rel_path(repo, path)
+    if rel is None:
+        return ""
+    ix: ModuleType = _index()
+    con: sqlite3.Connection = ix.open_index(repo)
+    try:
+        key: str = f"f:{rel}"
+        if _forgetful(con) or ix.shown(con, sid, [key]):
+            return ""
+        name, hits = _about(con, repo, rel)
+        seen: set[str] = ix.shown(con, sid, [f"e:{h.id}" for h in hits])
+        lines: list[str] = [FILE_HEAD.format(path=name)]
+        ids: list[str] = []
+        used: int = len(lines[0])
+        for h in [h for h in hits if f"e:{h.id}" not in seen][:POINTER_MAX]:
+            head: str = f"- {h.id} {h.owner}: "
+            room: int = budget - used - 1 - len(head)
+            if room < 40:
+                break
+            line: str = head + clip(h.title, min(room, TITLE_CLIP))
+            lines.append(line)
+            ids.append(h.id)
+            used += 1 + len(line)
+        ix.mark_shown(con, sid, [key, *(f"e:{i}" for i in ids)])
+        return "\n".join(lines) if ids else ""
+    finally:
+        con.close()
+
+
+# ---- commands -------------------------------------------------------------------
+
+
+def _print_lines(
+    found: list[Line], limit: int, backend: str, as_json: bool, what: str,
+    explain: bool = False, footer: str = "(--limit 0: all)",
+    suspects: list[tuple[str, str]] | None = None,
+) -> int:
+    """The result block of find and inforce (frozen shapes, design 3.5).
+    `suspects`: inforce only; in --json the extra key "suspects"."""
+    shown: list[Line] = found if limit <= 0 else found[:limit]
+    if as_json:
+        hits: list[dict[str, object]] = []
+        for x in shown:
+            d: dict[str, object] = asdict(x)
+            d["rel"], d["score"] = round(x.rel, 4), round(x.score, 4)
+            d["terms"] = list(x.terms)
+            del d["head"]  # the frozen keys; `why` only where there is one
+            if not x.why:
+                del d["why"]
+            hits.append(d)
+        out: dict[str, object] = {
+            "hits": hits, "total": len(found), "backend": backend
+        }
+        if suspects is not None:
+            out["suspects"] = [list(p) for p in suspects]
+        print(json.dumps(out))
+        return 0
+    if not found:
+        print(NO_MATCH.format(what=what))
+    for x in shown:
+        print(_hit_line(x))
+        if explain:
+            print(f"  terms: {_tagged(x)}")
+    if len(shown) < len(found):
+        print(f"{len(shown)} of {len(found)} {footer}")
+    if explain and found:
+        print(f"backend: {backend}")
+    for old, new in suspects or []:
+        print(SUSPECT.format(old=old, new=new))
+    return 0
+
+
+def _cmd_find(a: argparse.Namespace) -> int:
+    repo: Path = _repo(a)
+    ix: ModuleType = _index()
+    con: sqlite3.Connection = ix.open_index(repo)
+    try:
+        text: str = " ".join(a.text)
+        hits: list[Any] = ix.search(
+            con, text, types=(a.type,) if a.type else (),
+            inforce=a.in_force, stage=_stage_ref(con, a.stage) if a.stage else "",
+            ctx_stage=ix.claimed_stage(con, _sid(a)), limit=ALL,
+        )
+        return _print_lines(
+            [_from_hit(h) for h in hits], a.limit, ix.backend(con), a.json, text,
+            a.explain, "(--limit 0: all; --explain: matched terms)",
+        )
+    finally:
+        con.close()
+
+
+def _cmd_inforce(a: argparse.Namespace) -> int:
+    """Decisions in force: all (pinned first, then the most cited, then the
+    newest), those matching TEXT, or those about a file; then one `suspect:`
+    line per listed decision that another one says it replaces."""
+    repo: Path = _repo(a)
+    ix: ModuleType = _index()
+    con: sqlite3.Connection = ix.open_index(repo)
+    try:
+        stage: str = _stage_ref(con, a.stage) if a.stage else ""
+        found: list[Line]
+        what: str = " ".join(a.text)
+        if a.file is not None:
+            rel: str | None = _rel_path(repo, a.file)
+            if rel is None:
+                raise RecallError(f"--file {a.file}: not a path inside the repo")
+            found = _about(con, repo, rel)[1]
+            what = f"--file {rel}"
+        elif a.text:
+            found = [
+                _from_hit(h) for h in ix.search(
+                    con, what, types=("decision",), inforce=True,
+                    stage=stage, ctx_stage=ix.claimed_stage(con, _sid(a)), limit=ALL,
+                )
+            ]
+        else:
+            found = [
+                _from_row(r) for r in con.execute(
+                    "SELECT * FROM entries WHERE inforce = 1 ORDER BY pin DESC, "
+                    "cited DESC, created DESC, rid DESC"
+                )
+            ]
+            what = "decisions in force"
+        found = [
+            x for x in found
+            if x.inforce and (not a.pinned or x.pin) and (not stage or x.stage == stage)
+        ]
+        listed: set[str] = {x.id for x in (found if a.limit <= 0 else found[:a.limit])}
+        pairs: list[tuple[str, str]] = [
+            p for p in _suspects(con) if p[0] in listed or p[1] in listed
+        ]
+        return _print_lines(
+            found, a.limit, ix.backend(con), a.json, what, suspects=pairs
+        )
+    finally:
+        con.close()
+
+
+def _cmd_brief(a: argparse.Namespace) -> int:
+    con: sqlite3.Connection = _index().open_index(_repo(a))
+    try:
+        text: str = brief(con, _sid(a), a.budget)[0]
+    finally:
+        con.close()
+    if text:
+        print(text)
+    return 0
+
+
+def _cmd_focus(a: argparse.Namespace) -> int:
+    con: sqlite3.Connection = _index().open_index(_repo(a))
+    try:
+        text: str = focus(con, _sid(a), compact=a.compact)
+    finally:
+        con.close()
+    if text:
+        print(text)
+    return 0
+
+
+def _cmd_pin(a: argparse.Namespace) -> int:
+    """pin / unpin: one `set` event {"pin": true|false} per entry that changes;
+    an unknown id refuses the whole call, an entry already in that state writes
+    nothing."""
+    led: ModuleType = _ledger()
+    repo: Path = _repo(a)
+    who: str = led._name(a.who, "--who")
+    want: bool = a.cmd == "pin"
+    if a.note is not None and not a.note.strip():
+        raise RecallError("--note needs text: why it is pinned or unpinned")
+    said: list[str] = []
+
+    def build(state: dict[str, Any]) -> list[dict[str, object]]:
+        said.clear()
+        ids: list[str] = []
+        bad: list[str] = []
+        for ref in a.ids:
+            try:
+                eid: str = led.resolve(state, ref)
+            except led.LedgerError as e:
+                bad.append(str(e))
+                continue
+            if eid not in ids:
+                ids.append(eid)
+        if bad:
+            raise led.LedgerError("; ".join(bad) + "; nothing written")
+        events: list[dict[str, object]] = []
+        for eid in ids:
+            e: Any = state[eid]
+            if bool(e.extra.get("pin")) == want:
+                said.append(f"{eid} is {'already' if want else 'not'} pinned")
+                continue
+            f: dict[str, object] = {"pin": want}
+            if a.note is not None:
+                f["note"] = led._note_plus(e.note, a.note.strip())
+            events.append(led.make_event(who, "set", eid, f))
+            said.append(f"{'pinned' if want else 'unpinned'} {eid}: {e.title}")
+        return events
+
+    led.append(repo, build)
+    for line in said:
+        print(line)
+    return 0
+
+
+def _cmd_index(a: argparse.Namespace) -> int:
+    repo: Path = _repo(a)
+    ix: ModuleType = _index()
+    folder: Path = ix.index_dir(repo)
+    if a.action == "path":
+        print(folder)
+        return 0
+    if a.action == "drop":  # the index is derived: the next read rebuilds it
+        gone: int = 0
+        for f in sorted(folder.glob("index.sqlite*")) if folder.is_dir() else []:
+            f.unlink()
+            gone += 1
+        if gone:
+            try:
+                folder.rmdir()
+            except OSError:
+                pass  # something else lives there: leave it
+        print("index: dropped" if gone else "index: nothing to drop")
+        return 0
+    con: sqlite3.Connection = ix.open_index(repo, sync=False)
+    try:
+        t0: float = time.monotonic()
+        if a.action == "rebuild":
+            ix.rebuild(con, repo)
+            last: str = f"{int((time.monotonic() - t0) * 1000)} ms"
+        else:
+            state: str = ix.sync(con, repo)
+            kb: int = round((repo / LEDGER_REL).stat().st_size / 1024)
+            last = f"{state} (ledger {kb} KB)"
+        n: int = con.execute("SELECT count(*) FROM entries").fetchone()[0]
+        m: int = con.execute("SELECT count(*) FROM events").fetchone()[0]
+        print(f"index: {n} entries, {m} events, {ix.backend(con)}, {last}")
+    finally:
+        con.close()
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    common: argparse.ArgumentParser = argparse.ArgumentParser(
+        add_help=False, allow_abbrev=False
+    )
+    common.add_argument("--repo", type=Path, default=None)
+    common.add_argument("--who", default="lead")
+    p: argparse.ArgumentParser = argparse.ArgumentParser(
+        prog="rk.py", allow_abbrev=False
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def cmd(name: str, text: str) -> argparse.ArgumentParser:
+        made: argparse.ArgumentParser = sub.add_parser(
+            name, parents=[common], allow_abbrev=False, description=text
+        )
+        return made
+
+    f: argparse.ArgumentParser = cmd(
+        "find", "Ranked lookup over every entry; a line is "
+        "<ID> <state> <0.00-1.00> <title> [pin,S-n]."
+    )
+    f.add_argument("text", nargs="+", metavar="TEXT")
+    f.add_argument("--type", default="")
+    f.add_argument("--in-force", action="store_true",
+                   help="only decisions in force (status done)")
+    f.add_argument("--stage", default="")
+    f.add_argument("--limit", type=int, default=10, help="0: all")
+    f.add_argument("--json", action="store_true")
+    f.add_argument("--explain", action="store_true",
+                   help="the matched terms per hit, and the backend")
+    i: argparse.ArgumentParser = cmd(
+        "inforce", "Decisions in force: all, those matching TEXT, or those "
+        "that name a file (ref: directly; via <ID>: through a linked entry); "
+        "then a suspect: line per decision another one says it replaces."
+    )
+    i.add_argument("text", nargs="*", metavar="TEXT")
+    i.add_argument("--file", default=None, metavar="PATH")
+    i.add_argument("--stage", default="")
+    i.add_argument("--pinned", action="store_true")
+    i.add_argument("--limit", type=int, default=20, help="0: all")
+    i.add_argument("--json", action="store_true")
+    b: argparse.ArgumentParser = cmd(
+        "brief", "The decisions in force as the session-start hook prints them."
+    )
+    b.add_argument("--sid", default=None, help=f"default: ${SID_ENV}")
+    b.add_argument("--budget", type=int, default=BRIEF_BUDGET, help="characters")
+    fo: argparse.ArgumentParser = cmd(
+        "focus", "Where a session stands: stage, running, staged, needs you, last."
+    )
+    fo.add_argument("--sid", default=None, help=f"default: ${SID_ENV}")
+    fo.add_argument("--compact", action="store_true",
+                    help="as printed after a compaction")
+    for name in ("pin", "unpin"):
+        pn: argparse.ArgumentParser = cmd(
+            name, "A pinned decision in force leads every session brief; "
+            "written as a set event with the boolean field pin."
+        )
+        pn.add_argument("ids", nargs="+", metavar="ID")
+        pn.add_argument("--note", default=None, metavar="WHY")
+    x: argparse.ArgumentParser = cmd(
+        "index", "The derived index outside the repo: status, rebuild, drop, path."
+    )
+    x.add_argument("action", choices=("status", "rebuild", "drop", "path"))
+    return p
+
+
+HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
+    "find": _cmd_find, "inforce": _cmd_inforce, "brief": _cmd_brief,
+    "focus": _cmd_focus, "pin": _cmd_pin, "unpin": _cmd_pin, "index": _cmd_index,
+}
+
+
+def main(argv: list[str]) -> int:
+    a: argparse.Namespace = _parser().parse_args(argv)
+    led: ModuleType = _ledger()
+    try:
+        return HANDLERS[a.cmd](a)
+    except (RecallError, led.LedgerError) as e:
+        print(f"error: {e}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
