@@ -2984,6 +2984,138 @@ def test_story_routes_write_nothing_under_pm() -> None:
     assert before == after, (sorted(before), sorted(after))
 
 
+def _ev(n: int, kind: str, eid: str, **f: Any) -> str:
+    return json.dumps({
+        "ts": f"2026-11-20T09:{n:02d}:00+01:00", "who": "lead", "ev": kind,
+        "id": eid, "f": f,
+    })
+
+
+def _add(n: int, eid: str, typ: str, title: str, status: str, stage: str,
+         **f: Any) -> str:
+    return _ev(n, "add", eid, type=typ, title=title, status=status, owner="user",
+               stage=stage, note="n", links=f.pop("links", []), refs=[], **f)
+
+
+FILE_A: dict[str, object] = {
+    "path": "src/a.py", "old": "", "status": "A", "add": 12, "del": 0,
+    "commit": "abc1234",
+}
+LINEAGE: list[str] = [
+    _add(0, "S-1", "stage", "01-software-a", "open", ""),
+    _add(1, "D-1", "decision", "use plain text files", "done", "S-1"),
+    _add(2, "T-1", "task", "parse the input", "running", "S-1", links=["D-1"],
+         files=[FILE_A], commits=["abc1234"]),
+    _add(3, "DB-1", "debt", "no retry", "open", "S-1", links=["T-1"]),
+]
+
+
+def test_api_trace() -> None:
+    """T-226: GET /api/trace walks one entry or lists the entries of one file."""
+    with story_running(LINEAGE) as (repo, base):
+        status, tr = get_json(base, "/api/trace?id=T-1")
+        assert status == 200, (status, tr)
+        story: Any = ui._load_ledger("rk_story", "story.py")
+        con: Any = ui._load_ledger("rk_index", "rkindex.py").open_index(repo)
+        try:
+            want: dict[str, Any] = json.loads(json.dumps(story.trace(con, "T-1")))
+        finally:
+            con.close()
+        assert tr == want, (tr, want)
+        assert [(n["id"], n["side"]) for n in tr["nodes"]] == [
+            ("D-1", "up"), ("DB-1", "down")], tr["nodes"]
+        status, up = get_json(base, "/api/trace?id=T-1&side=up&depth=1")
+        assert status == 200 and [n["id"] for n in up["nodes"]] == ["D-1"], up
+        status, path = get_json(base, "/api/trace?path=src/a.py")
+        assert status == 200 and path["kind"] == "path", (status, path)
+        assert [n["id"] for n in path["nodes"]] == ["T-1", "D-1"], path["nodes"]
+        status, err = get_json(base, "/api/trace?id=T-99")
+        assert status == 404 and "T-99" in err["error"], (status, err)
+        for bad in ("", "id=nope", "id=T-1&path=src/a.py", "path=", "id=T-1&depth=0",
+                    "id=T-1&depth=9", "id=T-1&depth=x", "id=T-1&side=sideways",
+                    "id=T-1&id=D-1", "path=a%00b"):
+            status, err = get_json(base, "/api/trace?" + bad)
+            assert status == 400 and set(err) == {"error"}, (bad, status, err)
+
+
+def test_api_find() -> None:
+    """T-226: GET /api/find is what `rk find --json` prints (recall.py)."""
+    with story_running(LINEAGE) as (repo, base):
+        status, got = get_json(base, "/api/find?q=plain+text+files")
+        assert status == 200, (status, got)
+        recall: Any = ui._load_ledger("rk_recall", "recall.py")
+        out: io.StringIO = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc: int = recall.main(["find", "--repo", str(repo), "--limit", "10",
+                                   "--json", "--", "plain", "text", "files"])
+        assert rc == 0, out.getvalue()
+        assert got == json.loads(out.getvalue()), (got, out.getvalue())
+        assert set(got) >= {"hits", "total", "backend"}, set(got)
+        assert got["hits"][0]["id"] == "D-1", got["hits"]
+        status, one = get_json(base, "/api/find?q=plain&limit=1")
+        assert status == 200 and len(one["hits"]) <= 1, one
+        status, none = get_json(base, "/api/find?q=qqqzzz")
+        assert status == 200 and none["hits"] == [], (status, none)
+        for bad in ("", "q=", "q=%20%20", "q=a&q=b", "q=a&limit=0", "q=a&limit=x",
+                    "q=a&limit=101", "q=a&limit=1&limit=2"):
+            status, err = get_json(base, "/api/find?" + bad)
+            assert status == 400 and set(err) == {"error"}, (bad, status, err)
+        # words that look like options are words (`--` before them), not flags
+        status, odd = get_json(base, "/api/find?q=--json+--limit")
+        assert status == 200 and odd["hits"] == [], (status, odd)
+
+
+def test_trace_and_find_same_origin_rule() -> None:
+    with story_running(LINEAGE) as (_repo, base):
+        port: int | None = urlsplit(base).port
+        for path in ("/api/trace?id=T-1", "/api/find?q=plain"):
+            for site, want in (("cross-site", 403), ("same-site", 403),
+                               ("same-origin", 200), ("none", 200), (None, 200)):
+                u = urlsplit(base)
+                conn: http.client.HTTPConnection = http.client.HTTPConnection(
+                    u.hostname or "", u.port, timeout=5
+                )
+                try:
+                    conn.putrequest("GET", path, skip_host=True)
+                    conn.putheader("Host", f"127.0.0.1:{port}")
+                    if site is not None:
+                        conn.putheader("Sec-Fetch-Site", site)
+                    conn.endheaders()
+                    r: http.client.HTTPResponse = conn.getresponse()
+                    body: bytes = r.read()
+                finally:
+                    conn.close()
+                assert r.status == want, (path, site, r.status)
+                if want == 403:
+                    assert b"nodes" not in body and b"hits" not in body, body
+            assert req(base, path, host="evil.example")[0] == 403, path
+            assert req(base, path, method="POST")[0] == 405, path
+
+
+def test_trace_and_find_broken_ledger_500() -> None:
+    with story_running(LINEAGE + ["not json"]) as (_repo, base):
+        for path in ("/api/trace?id=T-1", "/api/find?q=plain"):
+            status, err = get_json(base, path)
+            assert status == 500 and "pm/ledger.jsonl:" in err["error"], (
+                path, status, err)
+
+
+def test_trace_and_find_write_nothing_under_pm() -> None:
+    with story_running(LINEAGE) as (repo, base):
+        before: dict[str, bytes] = {
+            str(p.relative_to(repo)): p.read_bytes()
+            for p in repo.rglob("*") if p.is_file()
+        }
+        for path in ("/api/trace?id=T-1", "/api/trace?path=src/a.py",
+                     "/api/find?q=plain"):
+            assert req(base, path)[0] == 200, path
+        after: dict[str, bytes] = {
+            str(p.relative_to(repo)): p.read_bytes()
+            for p in repo.rglob("*") if p.is_file()
+        }
+    assert before == after, (sorted(before), sorted(after))
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

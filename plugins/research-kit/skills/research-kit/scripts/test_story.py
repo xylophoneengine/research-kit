@@ -628,6 +628,18 @@ def test_pin_and_milestone_from_the_real_flags() -> None:
     assert (first["id"], first["pin"]) == ("D-1", True), first
 
 
+def test_html_trace_links() -> None:
+    """A served page links each listed entry to its lineage (/api/trace); a saved
+    file has no server to ask."""
+    with fixture() as (_repo, con):
+        s: dict[str, Any] = story.build(con)
+    page: str = story.render_html(s)
+    assert 'href="/api/trace?id=T-4"' in page, "a running task in the now block"
+    assert 'href="/api/trace?id=D-1"' in page, "a decision of a closed stage"
+    assert 'class="tr"' in page
+    assert "/api/trace" not in story.render_html(s, app_links=False)
+
+
 def test_main_accepts_the_command_name() -> None:
     """rk.py hands over argv with the command first: `story --format json`."""
     with fixture() as (repo, _con):
@@ -636,6 +648,242 @@ def test_main_accepts_the_command_name() -> None:
             assert story.main(["story", "--repo", str(repo), "--format", "json"]) == 0
             assert story.main(["story", "--repo", str(repo), "--all"]) == 0
     assert json.loads(out.getvalue().splitlines()[0])["releases"] == []
+
+
+def trace_lines() -> list[str]:
+    """A small lineage: DF-1 led to D-1, which led to D-2 (replaced by D-3), which
+    T-1 built; T-2 followed T-1 (running), DB-1 was raised by T-1 (open), D-4
+    came after T-2 and D-3."""
+    store: dict[str, object] = {
+        "path": "src/store.py", "old": "", "status": "A", "add": 50, "del": 0,
+        "commit": "abc1234",
+    }
+    fix: dict[str, object] = {
+        "path": "src/store.py", "old": "", "status": "M", "add": 5, "del": 2,
+        "commit": "def5678",
+    }
+    return [
+        add("2026-01-05T09:00", "S-1", "stage", "01-software-core", "open", "",
+            desc="Build the core."),
+        add("2026-01-05T09:01", "DF-1", "deferred", "no storage yet", "open", "S-1"),
+        add("2026-01-05T09:02", "D-1", "decision", "use plain files", "done", "S-1",
+            owner="user", links=["DF-1"], desc="First sentence. Second one. Third."),
+        add("2026-01-05T09:03", "D-2", "decision", "keep one writer", "superseded",
+            "S-1", owner="user", links=["D-1"], superseded_by="D-3"),
+        add("2026-01-05T09:04", "T-1", "task", "write the store", "done", "S-1",
+            links=["D-2"], branch="task-store", commits=["abc1234"], files=[store]),
+        add("2026-01-06T09:00", "T-2", "task", "fix the store", "running", "S-1",
+            links=["T-1"], files=[fix], commits=["def5678"]),
+        add("2026-01-06T09:01", "DB-1", "debt", "no locking", "open", "S-1",
+            links=["T-1"]),
+        add("2026-01-06T09:02", "D-3", "decision", "one writer per file", "done",
+            "S-1", owner="user", links=["D-2"], supersedes="D-2"),
+        add("2026-01-07T09:00", "D-4", "decision", "later ruling", "done", "S-1",
+            owner="user", links=["D-3", "T-2"], pin=True),
+    ]
+
+
+def ids(tr: dict[str, Any], side: str = "") -> list[str]:
+    return [n["id"] for n in tr["nodes"] if not side or n["side"] == side]
+
+
+def node_of(tr: dict[str, Any], eid: str) -> dict[str, Any]:
+    (one,) = [n for n in tr["nodes"] if n["id"] == eid]
+    return one
+
+
+def test_trace_entry_up_and_down() -> None:  # C25
+    with fixture(trace_lines()) as (_repo, con):
+        tr: dict[str, Any] = story.trace(con, "T-1")
+    json.dumps(tr)
+    assert (tr["root"], tr["kind"]) == ("T-1", "entry"), tr["root"]
+    assert ids(tr, "up") == ["D-2", "D-1"], tr["nodes"]  # D-2, then behind it
+    d2, d1 = node_of(tr, "D-2"), node_of(tr, "D-1")
+    assert (d2["depth"], d2["label"], d2["parent"]) == (1, "RULED BY", "T-1"), d2
+    assert (d1["depth"], d1["label"], d1["parent"]) == (2, "RULED BY", "D-2"), d1
+    assert sorted(ids(tr, "down")) == ["D-4", "DB-1", "T-2"], tr["nodes"]
+    assert node_of(tr, "T-2")["label"] == "THEN", "a task after a task"
+    assert node_of(tr, "DB-1")["label"] == "RAISED"
+    d4: dict[str, Any] = node_of(tr, "D-4")
+    assert (d4["depth"], d4["label"], d4["parent"]) == (2, "DECIDED AFTER", "T-2"), d4
+    assert d4["pin"] is True, d4
+    assert "D-3" not in ids(tr), "D-3 only replaces D-2: a chain, not a branch"
+    assert tr["open_ends"] == ["T-2", "DB-1"], tr["open_ends"]
+    assert {(e["a"], e["b"]) for e in tr["edges"]} == {
+        ("D-2", "T-1"), ("D-1", "D-2"), ("T-1", "T-2"), ("T-1", "DB-1"),
+        ("T-2", "D-4")}, tr["edges"]
+    h: dict[str, Any] = tr["head"]
+    assert (h["id"], h["status"], h["stage"]["id"]) == ("T-1", "done", "S-1"), h
+    assert tr["cut"] == [], tr["cut"]
+
+
+def test_trace_depth_and_side() -> None:
+    with fixture(trace_lines()) as (_repo, con):
+        one: dict[str, Any] = story.trace(con, "T-1", depth=1)
+        up: dict[str, Any] = story.trace(con, "T-1", side="up")
+        down: dict[str, Any] = story.trace(con, "T-1", side="down")
+    assert sorted(ids(one)) == ["D-2", "DB-1", "T-2"], one["nodes"]
+    assert ids(up) == ["D-2", "D-1"], up["nodes"]
+    assert sorted(ids(down)) == ["D-4", "DB-1", "T-2"], down["nodes"]
+
+
+def test_trace_superseded_root_points_to_the_end() -> None:
+    with fixture(trace_lines()) as (_repo, con):
+        tr: dict[str, Any] = story.trace(con, "D-2")
+        end: dict[str, Any] = story.trace(con, "D-3")
+    h: dict[str, Any] = tr["head"]
+    assert h["chain"] == ["D-2", "D-3"], h
+    assert (h["superseded_by"], h["in_force"]) == ("D-3", "D-3"), h
+    first: list[str] = story.render_trace(tr).splitlines()[:3]
+    assert first[0] == (
+        "D-2 decision superseded (user) in S-1 (open), created 2026-01-05"), first
+    assert first[1] == "  SUPERSEDED by D-3; in force now: D-3", first
+    assert first[2] == "  chain: D-2 -> D-3", first
+    assert ids(tr, "up") == ["D-1", "DF-1"], tr["nodes"]
+    assert "T-1" in ids(tr, "down"), tr["nodes"]
+    # the entry that replaced another: the chain names both, no branch for it
+    assert end["head"]["chain"] == ["D-2", "D-3"] and "D-2" not in ids(end), end
+
+
+def test_trace_text_shape() -> None:
+    with fixture(trace_lines()) as (_repo, con):
+        text: str = story.render_trace(story.trace(con, "T-1"))
+    assert text.splitlines() == [
+        "T-1 task done (lead) in S-1 (open), created 2026-01-05",
+        "  write the store",
+        "UP: why it exists",
+        "  RULED BY",
+        "    D-2 decision superseded (user) keep one writer",
+        "      RULED BY: D-1 decision done (user) use plain files",
+        "DOWN: what came of it",
+        "  THEN",
+        "    T-2 task running (lead) fix the store [1 commit, 1 file]",
+        "      DECIDED AFTER: D-4 decision done (user) later ruling [pin]",
+        "  RAISED",
+        "    DB-1 debt open (lead) no locking",
+        "open ends: T-2, DB-1",
+    ], text
+
+
+def test_trace_hub_guard_and_caps() -> None:
+    """A node with more than 12 links is listed, not walked through; 30 nodes at
+    most; 40 lines at most; a cut says why."""
+    lines: list[str] = [
+        add("2026-01-05T09:00", "S-1", "stage", "01-software-core", "open", ""),
+        add("2026-01-05T09:01", "D-2", "decision", "behind the hub", "done", "S-1"),
+        add("2026-01-05T09:02", "D-1", "decision", "the hub", "done", "S-1",
+            owner="user", links=["D-2"]),
+    ]
+    for k in range(1, 15):
+        lines.append(add(f"2026-01-06T09:{k:02d}", f"T-{k}", "task", f"task {k}",
+                         "done", "S-1", links=["D-1"]))
+    with fixture(lines) as (_repo, con):
+        tr: dict[str, Any] = story.trace(con, "T-3")
+        hub: dict[str, Any] = story.trace(con, "D-1")
+    assert ids(tr) == ["D-1"], tr["nodes"]  # up one step, then no further
+    assert tr["cut"] == [{"id": "D-1", "why": "hub: 15 links"}], tr["cut"]
+    assert "not expanded: D-1 (hub: 15 links)" in story.render_trace(tr)
+    assert len(hub["nodes"]) == 15, len(hub["nodes"])  # the root is always walked
+    chain: list[str] = [add("2026-01-05T09:00", "S-1", "stage", "01-software-x",
+                            "open", "")]
+    for k in range(1, 41):
+        chain.append(add(f"2026-01-05T10:{k:02d}", f"T-{k}", "task", f"step {k}",
+                         "open", "S-1", links=[f"T-{k - 1}"] if k > 1 else []))
+    with fixture(chain) as (_repo, con):
+        big: dict[str, Any] = story.trace(con, "T-1", depth=40)
+    assert len(big["nodes"]) == 30 and big["cut"], (len(big["nodes"]), big["cut"])
+    assert big["cut"][0]["why"] == "node cap", big["cut"]
+    text: str = story.render_trace(big)
+    assert len(text.splitlines()) <= 40, len(text.splitlines())
+    assert "not expanded: T-32 (node cap)" in text, text
+    open_ends: str = [ln for ln in text.splitlines() if ln.startswith("open ends")][0]
+    assert open_ends.endswith(" +22"), open_ends  # 8 ids, then the count
+
+
+def test_trace_line_cap() -> None:
+    """The text ends in the command that shows the rest, the foot stays."""
+    with fixture(trace_lines()) as (_repo, con):
+        tr: dict[str, Any] = story.trace(con, "T-1")
+    old: int = story.TRACE_LINES
+    story.TRACE_LINES = 8
+    try:
+        lines: list[str] = story.render_trace(tr).splitlines()
+    finally:
+        story.TRACE_LINES = old
+    assert len(lines) == 8, lines
+    assert lines[-2] == "... 6 more lines: rk trace T-1 --json", lines
+    assert lines[-1] == "open ends: T-2, DB-1", lines
+
+
+def test_trace_per_parent_cap() -> None:
+    lines: list[str] = [
+        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
+        add("2026-01-05T09:01", "D-1", "decision", "root", "done", "S-1"),
+        add("2026-01-05T09:02", "T-1", "task", "child", "done", "S-1", links=["D-1"]),
+    ]
+    for k in range(2, 8):
+        lines.append(add(f"2026-01-05T09:1{k}", f"DB-{k}", "debt", f"debt {k}",
+                         "done", "S-1", links=["T-1"]))
+    with fixture(lines) as (_repo, con):
+        tr: dict[str, Any] = story.trace(con, "D-1", side="down")
+    assert ids(tr) == ["T-1", "DB-2", "DB-3", "DB-4"], tr["nodes"]  # 3 per parent
+    assert node_of(tr, "T-1")["more"] == 3, node_of(tr, "T-1")
+    assert "      + 3 more" in story.render_trace(tr), story.render_trace(tr)
+
+
+def test_trace_path() -> None:
+    with fixture(trace_lines()) as (_repo, con):
+        tr: dict[str, Any] = story.trace(con, "src/store.py")
+        text: str = story.render_trace(tr)
+        same: dict[str, Any] = story.trace(con, "./src/store.py")
+        none: dict[str, Any] = story.trace(con, "src/nothing.py")
+    assert (tr["root"], tr["kind"]) == ("src/store.py", "path"), tr["root"]
+    assert [n["id"] for n in tr["nodes"] if n["depth"] == 1] == ["T-2", "T-1"], tr
+    t1: dict[str, Any] = node_of(tr, "T-1")
+    assert (t1["add"], t1["del"], t1["commit"]) == (50, 0, "abc1234"), t1
+    d2: dict[str, Any] = node_of(tr, "D-2")
+    assert (d2["parent"], d2["label"]) == ("T-1", "RULED BY"), tr["nodes"]
+    assert [n["id"] for n in same["nodes"]] == [n["id"] for n in tr["nodes"]]
+    assert none["nodes"] == [], none
+    lines: list[str] = text.splitlines()
+    assert lines[0] == (
+        "src/store.py  named by 2 entries (file trail: 2 traced, 0 by reference "
+        "only)"), lines[0]
+    assert lines[1].startswith("  CHANGED BY  T-2 task running (lead) fix the store")
+    assert " +5 -2 " in lines[1] and " +50 -0 " in lines[2], lines[:4]
+    assert "      RULED BY: D-2 decision" in text, text
+    assert "no entry names this path" in story.render_trace(none)
+
+
+def test_trace_main_cli() -> None:
+    with fixture(trace_lines()) as (repo, _con):
+        out: io.StringIO = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert story.main(["trace", "T-1", "--repo", str(repo)]) == 0
+        assert out.getvalue().startswith("T-1 task done"), out.getvalue()[:80]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert story.main(["trace", "T-1", "--up", "--depth", "1", "--json",
+                               "--repo", str(repo)]) == 0
+        raw: str = out.getvalue()
+        assert raw.count("\n") == 1, raw[:80]
+        got: dict[str, Any] = json.loads(raw)
+        assert set(got) >= {"root", "nodes", "edges", "cut"}, set(got)
+        assert [n["id"] for n in got["nodes"]] == ["D-2"], got["nodes"]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert story.main(["trace", "src/store.py", "--repo", str(repo)]) == 0
+        assert out.getvalue().startswith("src/store.py  named by"), out.getvalue()
+        err: io.StringIO = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            assert story.main(["trace", "T-99", "--repo", str(repo)]) == 1
+            assert "T-99" in err.getvalue(), err.getvalue()
+            try:
+                story.main(["trace", "T-1", "--up", "--down", "--repo", str(repo)])
+                raise AssertionError("--up and --down together are refused")
+            except SystemExit as e:
+                assert e.code == 2, e.code
+    assert story.COMMANDS == ("story", "trace"), story.COMMANDS
 
 
 def main() -> int:

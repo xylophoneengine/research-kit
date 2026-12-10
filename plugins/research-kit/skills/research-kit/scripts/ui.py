@@ -24,8 +24,10 @@ for the two options above and removes it on exit (SIGTERM included).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import importlib.util
+import io
 import json
 import errno
 import mimetypes
@@ -36,6 +38,7 @@ import signal
 import socket
 import stat
 import sys
+import threading
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
@@ -196,6 +199,66 @@ def _story_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
             con.close()
     if stage and not data["stages"]:
         return 404, {"error": f"no such stage {stage}"}
+    return 200, data
+
+
+def _trace_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
+    """/api/trace: `?id=<ID>` or `?path=<PATH>` (exactly one), optional `depth`
+    (1 to 6, default 2) and `side` (up, down, both). The lineage of story.trace."""
+    q: dict[str, list[str]] = parse_qs(query, keep_blank_values=True)
+    ids, paths = q.get("id", []), q.get("path", [])
+    depths, sides = q.get("depth", []), q.get("side", [])
+    if len(ids) + len(paths) != 1:
+        return 400, {"error": "expected one of id or path"}
+    root: str = (ids or paths)[0]
+    if ids and not re.fullmatch(r"[A-Z]{1,3}-[1-9][0-9]*", root):
+        return 400, {"error": "expected one entry id"}
+    if paths and (not root.strip() or len(root) > 500 or "\x00" in root):
+        return 400, {"error": "expected one path"}
+    if len(depths) > 1 or (depths and not re.fullmatch(r"[1-6]", depths[0])):
+        return 400, {"error": "expected depth 1 to 6"}
+    if len(sides) > 1 or (sides and sides[0] not in ("up", "down", "both")):
+        return 400, {"error": "expected side up, down or both"}
+    story: Any = _load_ledger("rk_story", "story.py")
+    rkindex: Any = _load_ledger("rk_index", "rkindex.py")
+    con: Any = rkindex.open_index(repo)
+    try:
+        return 200, story.trace(
+            con, root, int(depths[0]) if depths else 2, sides[0] if sides else "both"
+        )
+    except KeyError:
+        return 404, {"error": f"no such entry {root}"}
+    finally:
+        con.close()
+
+
+# ponytail: redirect_stdout is process-wide, so concurrent /api/find requests take
+# turns here; call rkindex.search directly if that ever shows up as latency.
+_FIND_LOCK: threading.Lock = threading.Lock()
+
+
+def _find_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
+    """/api/find: `?q=<words>&limit=<1..100>` answers with what `rk find --json`
+    prints (recall.py is the one implementation of the lookup)."""
+    q: dict[str, list[str]] = parse_qs(query, keep_blank_values=True)
+    texts, limits = q.get("q", []), q.get("limit", [])
+    if len(texts) != 1 or not texts[0].strip() or len(texts[0]) > 200 \
+            or "\x00" in texts[0]:
+        return 400, {"error": "expected one q (1 to 200 characters)"}
+    if len(limits) > 1 or (limits and not (
+            re.fullmatch(r"[0-9]{1,3}", limits[0]) and 1 <= int(limits[0]) <= 100)):
+        return 400, {"error": "expected limit 1 to 100"}
+    recall: Any = _load_ledger("rk_recall", "recall.py")
+    out: io.StringIO = io.StringIO()
+    with _FIND_LOCK, contextlib.redirect_stdout(out):
+        rc: int = recall.main([
+            "find", "--repo", str(repo), "--limit", limits[0] if limits else "10",
+            "--json", "--", *texts[0].split(),
+        ])
+    text: str = out.getvalue().strip()
+    if rc != 0:
+        return 500, {"error": text.removeprefix("error: ") or "find failed"}
+    data: dict[str, Any] = json.loads(text)
     return 200, data
 
 
@@ -404,7 +467,8 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
             if path == "/story":
                 self._story_page(query)
                 return
-            if path in ("/api/ledger", "/api/diff", "/api/notes", "/api/story"):
+            if path in ("/api/ledger", "/api/diff", "/api/notes", "/api/story",
+                        "/api/trace", "/api/find"):
                 try:
                     if path == "/api/diff":
                         code, data = _diff_payload(repo, query)
@@ -412,6 +476,10 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
                         code, data = 200, notes.payload(repo)
                     elif path == "/api/story":
                         code, data = _story_data(repo, query)
+                    elif path == "/api/trace":
+                        code, data = _trace_data(repo, query)
+                    elif path == "/api/find":
+                        code, data = _find_data(repo, query)
                     else:
                         code, data = 200, payload(repo)
                 except ledger.LedgerError as e:
