@@ -155,7 +155,7 @@ entries are exempt):
       view; it never writes the ledger or STATUS.md, it writes your notes and
       inbox items)
 
-Lookup (recall.py reads a derived index outside the repo that is rebuilt from
+Lookup (recall.py reads a derived index in pm/.index, ignored by git, rebuilt from
 pm/ledger.jsonl whenever in doubt; story.py reads the ledger; only pin and
 unpin write the ledger, as a `set` event; `rk search` above is unchanged;
 each command prints its options with --help):

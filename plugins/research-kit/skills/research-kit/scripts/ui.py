@@ -171,8 +171,8 @@ def payload(repo: Path) -> dict[str, object]:
 
 def _story_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
     """The story for /api/story and /story: `?stage=S-n` (one stage) and
-    `?since=YYYY-MM-DD`, each at most once. Reads the derived index, which sits
-    outside the repo (rkindex.index_dir), never under pm/. story.py and rkindex.py
+    `?since=YYYY-MM-DD`, each at most once. Reads the derived index
+    (rkindex.index_dir: pm/.index, made on first use). story.py and rkindex.py
     load on first use, so a viewer without them still serves everything else."""
     q: dict[str, list[str]] = parse_qs(query, keep_blank_values=True)
     stages: list[str] = q.get("stage", [])

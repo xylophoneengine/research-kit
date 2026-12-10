@@ -1321,7 +1321,7 @@ def _parser() -> argparse.ArgumentParser:
                 "rule); writes nothing",
             )
     x: argparse.ArgumentParser = cmd(
-        "index", "The derived index outside the repo: status, rebuild, drop, path."
+        "index", "The derived index (pm/.index): status, rebuild, drop, path."
     )
     x.add_argument("action", choices=("status", "rebuild", "drop", "path"))
     return p

@@ -755,7 +755,7 @@ optional fields are written by ordinary `add` and `set` events: `pin` (a boolean
 "matters beyond its moment", a standing rule) and `milestone` (a string: a release
 name). The released 0.2.10 reads such a ledger and shows both as extra fields
 (`rk show` prints `pin: True`); to it they are inert. Lookup reads a derived index
-outside the repo; `pm/ledger.jsonl` stays the only source of truth.
+in `pm/.index/` (git ignores it); `pm/ledger.jsonl` stays the only source of truth.
 
 ### New commands
 
@@ -842,15 +842,20 @@ with `rk show <ID>` before relying on it.
 
 ### The index, and removing every trace
 
-The index is `~/.cache/research-kit/index/<key>/` (`rk index path` prints the
-directory; `<key>` is derived from the ledger's absolute path). It is rebuilt from
-the ledger whenever the ledger changed, so deleting it loses nothing, except the
-note of what a session was already shown. If it cannot be written, lookup runs
-from memory. To remove everything: `rk index drop` (or delete the directory),
-stop using the branch, and, if you set pins or milestones in a real project, leave
-them (inert in 0.2.10) or clear the pins with `rk unpin`. Nothing else is written:
-no file under `pm/` beyond the ledger lines your own `rk` calls add, no git
-configuration, no hook outside the plugin.
+The index is the folder `pm/.index/` next to the ledger (`rk index path` prints
+it). The folder keeps itself out of git with its own `.gitignore`, so no tracked
+file changes; in a linked worktree of a project with a local-only `pm/` it is the
+main checkout's `pm/.index/`. With `RK_INDEX_DIR=DIR` it is `DIR/<key>/` instead
+(`<key>` is derived from the ledger's absolute path). It is rebuilt from the
+ledger whenever the ledger changed, so deleting it loses nothing, except the note
+of what a session was already shown. If it cannot be written, lookup runs from
+memory. To remove everything: delete the folder `pm/.index/` (`rk index drop`
+empties it but keeps its `.gitignore`), stop using the branch, and, if you set
+pins or milestones in a real project, leave them (inert in 0.2.10) or clear the
+pins with `rk unpin`. The viewer's `/story` and `/api/find` also create the index
+on first use. Nothing else is written: no file under `pm/` outside `pm/.index/`
+beyond the ledger lines your own `rk` calls add, no git configuration, no hook
+outside the plugin.
 
 ## Deleting is off
 
