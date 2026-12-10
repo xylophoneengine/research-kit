@@ -1,0 +1,974 @@
+"""Derived SQLite index of pm/ledger.jsonl for research-kit: folded entries,
+one row per ledger line, link and file tables, a full-text table when this
+Python's SQLite has FTS5, and the per-session `shown` table.
+
+The ledger stays the only source of truth: the index lives outside the repo
+(`index_dir`) and can be deleted at any time. `sync` compares the ledger's size
+with the size the index was built from: equal means fresh (one stat, the
+ledger is not read); a grown ledger whose indexed part is untouched gets only
+its new lines folded; anything else is a full rebuild. The fold is the kit's
+own: ledger.py is loaded lazily and only to fold. A last line still being
+written (no newline, not yet JSON) waits for the next sync. Standard library
+only.
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import importlib.util
+import json
+import math
+import os
+import posixpath
+import re
+import sqlite3
+import sys
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+from importlib.machinery import ModuleSpec
+from pathlib import Path
+from types import ModuleType
+from typing import Any, TypeVar
+
+_T = TypeVar("_T")
+SCHEMA: int = 1
+LEDGER_REL: str = "pm/ledger.jsonl"
+INDEX_FILE: str = "index.sqlite"
+DIR_ENV: str = "RK_INDEX_DIR"
+FTS_ENV: str = "RK_INDEX_FTS"  # "0" forces the scan backend
+SCRIPT: Path = Path(__file__).resolve()
+KIT_JSON: Path = SCRIPT.parents[3] / ".claude-plugin" / "plugin.json"
+LOCK_TIMEOUT_S: float = 0.25  # wait for another session's sync, then go stale
+SHOWN_DAYS: int = 30  # `shown` rows older than this go on a full rebuild
+GUARD_BYTES: int = 256
+DERIVED: tuple[str, ...] = ("entries", "events", "links", "files")
+# the six ranking constants (design 3.3); only the scenario lane tunes them
+W_PIN: float = 1.0
+W_USER: float = 0.5
+W_STAGE: float = 0.5
+W_INFORCE: float = 0.25
+BODY: float = 0.6  # a term matched outside title and label
+GATE_REL: float = 0.34  # the prompt hook's floor on `rel`
+TERM_MIN: int = 3
+TERMS_MAX: int = 40
+TERMS_KEPT: int = 12
+RRF_K: int = 60  # reciprocal-rank fusion with a semantic provider (design 3.6)
+MENTION: str = "="  # prefix in Hit.terms of an exact mention (id, label, path)
+VIA: str = "via "  # prefix in Hit.terms: the linked entry that names the file
+
+_DDL: tuple[str, ...] = (
+    "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS entries("
+    "rid INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, type TEXT NOT NULL, "
+    "title TEXT NOT NULL, status TEXT NOT NULL, owner TEXT NOT NULL, "
+    "stage TEXT NOT NULL, label TEXT NOT NULL, created TEXT NOT NULL, "
+    "updated TEXT NOT NULL, pin INTEGER NOT NULL, inforce INTEGER NOT NULL, "
+    "first_line INTEGER NOT NULL, last_line INTEGER NOT NULL, json TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS entries_type ON entries(type, status)",
+    "CREATE TABLE IF NOT EXISTS events("
+    "line INTEGER PRIMARY KEY, ts TEXT NOT NULL, who TEXT NOT NULL, "
+    "ev TEXT NOT NULL, id TEXT NOT NULL, sid TEXT NOT NULL, status TEXT NOT NULL, "
+    "keys TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS events_sid ON events(sid, line)",
+    "CREATE INDEX IF NOT EXISTS events_id ON events(id, line)",
+    "CREATE TABLE IF NOT EXISTS links(src TEXT NOT NULL, dst TEXT NOT NULL, "
+    "kind TEXT NOT NULL, PRIMARY KEY(src, dst, kind))",
+    "CREATE TABLE IF NOT EXISTS files(id TEXT NOT NULL, path TEXT NOT NULL, "
+    "kind TEXT NOT NULL, PRIMARY KEY(id, path, kind))",
+    "CREATE INDEX IF NOT EXISTS files_path ON files(path)",
+    "CREATE TABLE IF NOT EXISTS shown(sid TEXT NOT NULL, key TEXT NOT NULL, "
+    "ts TEXT NOT NULL, PRIMARY KEY(sid, key))",
+)
+_FTS_DDL: str = (
+    "CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5("
+    "title, label, desc, note, tokenize = 'porter unicode61')"
+)
+_REF_TAIL_RE: re.Pattern[str] = re.compile(r"(#.*|:\d+(-\d+)?)$")
+_NON_PATH_RE: re.Pattern[str] = re.compile(r"^(doi|arxiv):", re.I)
+
+
+@dataclass(frozen=True)
+class Hit:
+    id: str
+    type: str
+    status: str
+    owner: str
+    stage: str
+    title: str
+    pin: bool
+    inforce: bool
+    rel: float
+    score: float
+    terms: tuple[str, ...]
+
+
+SemanticProvider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]]]
+# (query, [(id, text)]) -> [(id, similarity)]; design 3.6
+
+
+# ---- location, schema, open --------------------------------------------------
+
+
+def _ledger() -> ModuleType:
+    """ledger.py next to this file, loaded on first use (a rebuild only) under
+    the name the kit's other modules share, so LedgerError is one class."""
+    name: str = "rk_ledger"
+    if name not in sys.modules:
+        spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+            name, SCRIPT.with_name("ledger.py")
+        )
+        assert spec is not None and spec.loader is not None
+        mod: ModuleType = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod  # dataclasses look the module up here
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+@functools.lru_cache(maxsize=None)
+def _kit() -> str:
+    """The plugin version, read without loading ledger.py ('unknown' if not)."""
+    try:
+        v: object = json.loads(KIT_JSON.read_text(encoding="utf-8")).get("version")
+    except (OSError, ValueError, AttributeError):
+        return "unknown"
+    return v if isinstance(v, str) and v else "unknown"
+
+
+def _ledger_path(repo: Path) -> Path:
+    return (repo / LEDGER_REL).resolve()
+
+
+def index_dir(repo: Path) -> Path:
+    """`<base>/<key>`: base = $RK_INDEX_DIR, else ~/.cache/research-kit/index;
+    key = first 16 hex of sha256 of the ledger's resolved absolute path."""
+    base: str = os.environ.get(DIR_ENV, "").strip()
+    root: Path = (
+        Path(base) if base else Path.home() / ".cache" / "research-kit" / "index"
+    )
+    key: str = hashlib.sha256(str(_ledger_path(repo)).encode("utf-8")).hexdigest()
+    return root / key[:16]
+
+
+def _connect(target: str) -> sqlite3.Connection:
+    con: sqlite3.Connection = sqlite3.connect(
+        target, timeout=LOCK_TIMEOUT_S, isolation_level=None
+    )
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def _has_fts(con: sqlite3.Connection) -> bool:
+    return (
+        con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fts'"
+        ).fetchone()
+        is not None
+    )
+
+
+def _schema(con: sqlite3.Connection) -> None:
+    """Create the tables (derived ones afresh when the stored schema is another
+    version); `shown` is never dropped."""
+    have: int = con.execute("PRAGMA user_version").fetchone()[0]
+    if have == SCHEMA:
+        return
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        if have != 0:
+            for t in (*DERIVED, "meta", "fts"):
+                con.execute(f"DROP TABLE IF EXISTS {t}")
+        for ddl in _DDL:
+            con.execute(ddl)
+        try:
+            con.execute(_FTS_DDL)
+        except sqlite3.OperationalError:
+            pass  # this SQLite has no FTS5: the scan backend answers
+        con.execute(f"PRAGMA user_version = {SCHEMA}")
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+
+
+def _open_file(repo: Path) -> sqlite3.Connection:
+    """The index file's connection, schema in place. sqlite3.Error or OSError
+    when it cannot be had; a file that is no database is replaced once."""
+    folder: Path = index_dir(repo)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path: Path = folder / INDEX_FILE
+    for attempt in (0, 1):
+        con: sqlite3.Connection = _connect(str(path))
+        try:
+            try:
+                con.execute("PRAGMA journal_mode = WAL")  # readers never block
+                con.execute("PRAGMA synchronous = OFF")  # derived data only
+            except sqlite3.OperationalError:
+                pass  # locked or read-only: the default journal works too
+            _schema(con)
+            con.execute("SELECT count(*) FROM meta").fetchone()
+            return con
+        except sqlite3.DatabaseError as e:
+            con.close()
+            if attempt or isinstance(e, sqlite3.OperationalError):
+                raise
+            for tail in ("", "-wal", "-shm"):  # corrupt: derived, so start over
+                Path(str(path) + tail).unlink(missing_ok=True)
+    raise sqlite3.DatabaseError("unreachable")
+
+
+def _memory(repo: Path) -> sqlite3.Connection:
+    con: sqlite3.Connection = _connect(":memory:")
+    _schema(con)
+    rebuild(con, repo)
+    return con
+
+
+def is_memory(con: sqlite3.Connection) -> bool:
+    """True for the in-memory fallback: `shown` does not outlive the process."""
+    return not con.execute("PRAGMA database_list").fetchone()[2]
+
+
+def open_index(repo: Path, sync: bool = True) -> sqlite3.Connection:
+    """The index of `repo`'s ledger, synced unless told not to. Never raises
+    for index trouble (no writable dir, a locked or broken file): it falls
+    back to an in-memory index. Raises ledger.LedgerError only when the ledger
+    itself does not fold. Row factory sqlite3.Row."""
+    try:
+        con: sqlite3.Connection = _open_file(repo)
+        try:
+            if not sync or _sync(con, repo) != "stale" or _meta(con).get("size"):
+                return con
+        except BaseException:
+            con.close()
+            raise
+        con.close()  # locked before its first build: nothing to query yet
+    except (sqlite3.Error, OSError, RuntimeError):  # RuntimeError: no home dir
+        pass
+    return _memory(repo)
+
+
+# ---- sync and rebuild --------------------------------------------------------
+
+
+def _meta(con: sqlite3.Connection) -> dict[str, str]:
+    return {r["key"]: r["value"] for r in con.execute("SELECT key, value FROM meta")}
+
+
+def _same_ledger(meta: dict[str, str], path: Path) -> bool:
+    """The index was built from this ledger file by this kit version."""
+    return meta.get("ledger_path") == str(path) and meta.get("kit") == _kit()
+
+
+def _fresh(meta: dict[str, str], path: Path) -> bool:
+    return _same_ledger(meta, path) and meta.get("size") == str(os.stat(path).st_size)
+
+
+def _begin(con: sqlite3.Connection) -> bool:
+    """Take the write lock; False when another session holds it too long."""
+    try:
+        con.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as e:
+        if "locked" in str(e) or "busy" in str(e):
+            return False
+        raise
+    return True
+
+
+def _sync(con: sqlite3.Connection, repo: Path) -> str:
+    path: Path = _ledger_path(repo)
+    if _fresh(_meta(con), path):
+        return "fresh"
+    if not _begin(con):
+        return "stale"  # another session is writing: the old rows answer
+    try:
+        meta: dict[str, str] = _meta(con)  # again: it may have synced meanwhile
+        how: str = "fresh" if _fresh(meta, path) else _tail(con, path, meta)
+        if not how:
+            _refill(con, path)
+            how = "rebuild"
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+    return how
+
+
+def sync(con: sqlite3.Connection, repo: Path) -> str:
+    """Bring the index up to the ledger: 'fresh' (same size: the ledger is not
+    read), 'tail' (the ledger grew: only the new lines are folded), 'rebuild'
+    (anything else: a shrunk or edited file, another kit, a tail that does
+    not fold), or 'stale' when another session holds the write lock."""
+    return _sync(con, repo)
+
+
+def _norm(path: str, ref: bool = False) -> str:
+    """A stored path in the one form the `files` table keeps: posix, normalised;
+    a ref's `:line` or `#anchor` suffix cut."""
+    p: str = path.replace("\\", "/").strip()
+    if ref:
+        p = _REF_TAIL_RE.sub("", p)
+    p = posixpath.normpath(p) if p else ""
+    return "" if p == "." else p
+
+
+def _is_path(ref: str) -> bool:
+    return "://" not in ref and not _NON_PATH_RE.match(ref)
+
+
+def _rows(
+    pairs: Iterable[tuple[int, Any]],
+) -> tuple[
+    list[tuple[object, ...]], list[tuple[str, str, str]], list[tuple[str, str, str]],
+    list[tuple[object, ...]],
+]:
+    """(entries, links, files, fts) rows of (rid, folded Entry) pairs. The
+    Entry class is ledger.py's, loaded at run time: Any here."""
+    entries: list[tuple[object, ...]] = []
+    links: list[tuple[str, str, str]] = []
+    files: list[tuple[str, str, str]] = []
+    fts: list[tuple[object, ...]] = []
+    for rid, e in pairs:
+        d: dict[str, Any] = asdict(e)
+        raw_label: object = d["extra"].get("legacy_id")
+        label: str = raw_label if isinstance(raw_label, str) else ""
+        eid: str = str(d["id"])
+        entries.append((
+            rid, eid, d["type"], d["title"], d["status"], d["owner"], d["stage"],
+            label, d["created"], d["updated"], int(d["extra"].get("pin") is True),
+            int(d["type"] == "decision" and d["status"] == "done"),
+            d["lines"][0], d["lines"][-1], json.dumps(d, sort_keys=True),
+        ))
+        links += [(eid, str(x), "link") for x in d["links"]]
+        old: object = d["extra"].get("supersedes")
+        if isinstance(old, str) and old:
+            links.append((eid, old, "supersedes"))
+        for x in d["files"]:
+            files.append((eid, _norm(str(x["path"])), "file"))
+            files.append((eid, _norm(str(x["old"])), "old"))
+        files += [
+            (eid, _norm(str(r), ref=True), "ref") for r in d["refs"] if _is_path(str(r))
+        ]
+        fts.append((rid, d["title"], label, d["desc"], d["note"]))
+    return entries, links, [f for f in files if f[1]], fts
+
+
+def rebuild(con: sqlite3.Connection, repo: Path) -> None:
+    """Refill every derived table from the ledger in one transaction; `shown`
+    stays, minus rows older than SHOWN_DAYS. ledger.LedgerError when the
+    ledger does not fold (nothing is changed then)."""
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        _refill(con, _ledger_path(repo))
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+
+
+def _whole(raw: bytes) -> int:
+    """How many leading bytes of `raw` are whole ledger lines: all of it when
+    it ends with a newline or its last line already parses as JSON; else up
+    to the last newline (a line an append is still writing waits)."""
+    if not raw or raw.endswith(b"\n"):
+        return len(raw)
+    cut: int = raw.rfind(b"\n") + 1
+    try:
+        json.loads(raw[cut:].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return len(raw) if not raw[cut:].strip() else cut
+    return len(raw)
+
+
+def _write(
+    con: sqlite3.Connection, pairs: Iterable[tuple[int, Any]],
+    events: list[tuple[int, dict[str, Any]]], with_fts: bool,
+) -> None:
+    """Insert the rows of (rid, Entry) pairs and of `events` (inside the
+    caller's transaction; rows they replace are already deleted)."""
+    entries, links, files, fts = _rows(pairs)
+    ev_rows: list[tuple[object, ...]] = []
+    for n, ev in events:
+        f: dict[str, object] = ev["f"]
+        sid: object = ev.get("sid")
+        status: object = f.get("status")
+        ev_rows.append((
+            n, ev["ts"], ev["who"], ev["ev"], ev["id"],
+            sid if isinstance(sid, str) else "",
+            status if isinstance(status, str) else "", ",".join(sorted(f)),
+        ))
+    con.executemany(
+        "INSERT OR REPLACE INTO entries "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", entries,
+    )
+    con.executemany("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ev_rows)
+    con.executemany("INSERT OR IGNORE INTO links VALUES (?, ?, ?)", links)
+    con.executemany("INSERT OR IGNORE INTO files VALUES (?, ?, ?)", files)
+    if with_fts:
+        con.executemany(
+            "INSERT INTO fts(rowid, title, label, desc, note) VALUES (?, ?, ?, ?, ?)",
+            fts,
+        )
+
+
+def _set_meta(
+    con: sqlite3.Connection, path: Path, size: int, lines: int, last: bytes,
+    with_fts: bool,
+) -> None:
+    """`size` bytes and `lines` newlines of the ledger are indexed; `last` =
+    the indexed bytes' end, the guard a later tail fold checks."""
+    now: datetime = datetime.now(timezone.utc)
+    con.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [
+        ("ledger_path", str(path)), ("size", str(size)), ("lines", str(lines)),
+        ("guard", hashlib.sha256(last[-GUARD_BYTES:]).hexdigest()),
+        ("kit", _kit()), ("built", now.isoformat(timespec="seconds")),
+        ("fts", "1" if with_fts else "0"),
+    ])
+
+
+def _refill(con: sqlite3.Connection, path: Path) -> None:
+    """The full rebuild, inside the caller's write transaction."""
+    led: ModuleType = _ledger()
+    raw: bytes = path.read_bytes()
+    raw = raw[: _whole(raw)]
+    events: list[tuple[int, dict[str, Any]]] = led._parse(raw)
+    state: dict[str, Any] = led.fold(events)
+    for t in (*DERIVED, "meta"):
+        con.execute(f"DELETE FROM {t}")
+    with_fts: bool = _has_fts(con)
+    if with_fts:
+        try:
+            con.execute("DELETE FROM fts")
+        except sqlite3.OperationalError as e:
+            if "fts5" not in str(e):
+                raise
+            with_fts = False  # the table is from a Python that had FTS5
+    _write(con, enumerate(state.values(), 1), events, with_fts)
+    cutoff: datetime = datetime.now(timezone.utc) - timedelta(days=SHOWN_DAYS)
+    con.execute(
+        "DELETE FROM shown WHERE ts < ?", (cutoff.isoformat(timespec="seconds"),)
+    )
+    _set_meta(con, path, len(raw), raw.count(b"\n"), raw, with_fts)
+
+
+def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
+    """Fold only the ledger lines after the indexed bytes, inside the caller's
+    write transaction: 'tail' when done, 'fresh' when no whole new line is
+    there yet, '' when this index cannot be extended (the caller rebuilds).
+    The fold is the kit's own, over a partial state: the entries the new
+    lines name plus every stage (a claim line ends claims on other stages)."""
+    try:
+        size: int = int(meta["size"])
+        base: int = int(meta["lines"])
+        guard: str = meta["guard"]
+    except (KeyError, ValueError):
+        return ""
+    if not _same_ledger(meta, path):
+        return ""
+    keep: int = min(GUARD_BYTES, size)
+    with path.open("rb") as fh:
+        fh.seek(size - keep)
+        data: bytes = fh.read()
+    head: bytes = data[:keep]
+    if len(head) < keep or hashlib.sha256(head).hexdigest() != guard:
+        return ""  # shrunk, or the indexed part was edited (a union merge)
+    tail: bytes = data[keep:]
+    tail = tail[: _whole(tail)]
+    if not tail:
+        return "fresh"
+    led: ModuleType = _ledger()
+    state: dict[str, Any] = {}
+    rids: dict[str, int] = {}
+    try:
+        events: list[tuple[int, dict[str, Any]]] = [
+            (base + n, ev) for n, ev in led._parse(tail)
+        ]
+        named: list[str] = sorted({str(ev.get("id")) for _, ev in events})
+        rows: list[sqlite3.Row] = con.execute(
+            "SELECT rid, id, json FROM entries WHERE type = 'stage'"
+        ).fetchall()
+        for eid in named:
+            rows += con.execute(
+                "SELECT rid, id, json FROM entries WHERE id = ? AND type != 'stage'",
+                (eid,),
+            ).fetchall()
+        for r in rows:
+            state[r["id"]] = led.Entry(**json.loads(r["json"]))
+            rids[r["id"]] = r["rid"]
+        led.fold(events, state)
+    except (led.LedgerError, TypeError, ValueError):
+        return ""  # the rebuild raises the ledger's error with its real line
+    with_fts: bool = meta.get("fts") == "1"
+    old: list[tuple[int]] = [(rid,) for rid in rids.values()]
+    if with_fts:
+        try:
+            con.executemany("DELETE FROM fts WHERE rowid = ?", old)
+        except sqlite3.OperationalError as e:
+            if "fts5" not in str(e):
+                raise
+            return ""
+    con.executemany("DELETE FROM links WHERE src = ?", [(eid,) for eid in rids])
+    con.executemany("DELETE FROM files WHERE id = ?", [(eid,) for eid in rids])
+    top: int = con.execute("SELECT coalesce(max(rid), 0) FROM entries").fetchone()[0]
+    for eid in state:
+        if eid not in rids:  # new entries follow in fold order, as in a rebuild
+            top += 1
+            rids[eid] = top
+    _write(con, [(rids[eid], e) for eid, e in state.items()], events, with_fts)
+    _set_meta(
+        con, path, size + len(tail), base + tail.count(b"\n"), head + tail, with_fts
+    )
+    return "tail"
+
+
+def backend(con: sqlite3.Connection) -> str:
+    """'fts5' when the index has a filled full-text table and $RK_INDEX_FTS is
+    not '0'; else 'scan'."""
+    if os.environ.get(FTS_ENV, "").strip() == "0":
+        return "scan"
+    row: sqlite3.Row | None = con.execute(
+        "SELECT value FROM meta WHERE key = 'fts'"
+    ).fetchone()
+    return "fts5" if row is not None and row["value"] == "1" else "scan"
+
+
+def entry(con: sqlite3.Connection, eid: str) -> dict[str, object] | None:
+    """The stored fold state of one entry (dataclasses.asdict of the kit's
+    Entry), or None."""
+    row: sqlite3.Row | None = con.execute(
+        "SELECT json FROM entries WHERE id = ?", (eid,)
+    ).fetchone()
+    return None if row is None else json.loads(row["json"])
+
+
+# ---- ranked search (design 3.3) ----------------------------------------------
+
+STOP: frozenset[str] = frozenset(
+    "the and for are but not you all any can had her his was one our out has have "
+    "with this that from they will would there their what about which when how "
+    "into than then them these those some could other its also should please does "
+    "did why where who whom been were just only over very each such per via".split()
+)
+_WORD_RE: re.Pattern[str] = re.compile(r"[^\W_]+")
+_ID_RE: re.Pattern[str] = re.compile(r"\b[A-Z]{1,3}-[1-9][0-9]*\b")
+_SPLIT_RE: re.Pattern[str] = re.compile(r"[\s,;()\[\]{}<>\"'`]+")
+PATH_LOOKUPS: int = 50  # path-like tokens of one text looked up in `files`
+_COLS: str = "rid, id, type, title, status, owner, stage, label, updated, pin, inforce"
+
+
+def _snapshot(fn: Callable[..., _T]) -> Callable[..., _T]:
+    """Run `fn(con, ...)` in one read transaction: its queries see one state
+    of the index while another session rebuilds it."""
+
+    @functools.wraps(fn)
+    def run(con: sqlite3.Connection, *args: object, **kwargs: object) -> _T:
+        if con.in_transaction:
+            return fn(con, *args, **kwargs)
+        con.execute("BEGIN")
+        try:
+            return fn(con, *args, **kwargs)
+        finally:
+            con.execute("ROLLBACK")
+
+    return run
+
+
+def terms(text: str) -> list[str]:
+    """The query terms of `text`: lowercase runs of TERM_MIN or more letters
+    and digits, minus the stop list, the first TERMS_MAX distinct."""
+    out: list[str] = []
+    for w in _WORD_RE.findall(text.lower()):
+        if len(w) >= TERM_MIN and w not in STOP and w not in out:
+            out.append(w)
+            if len(out) == TERMS_MAX:
+                break
+    return out
+
+
+def _stem(w: str) -> str:
+    # ponytail: crude suffix stemmer for the scan backend (plural, -ing, -ed,
+    # final e); FTS5's porter is the real one, a few thousand entries the ceiling
+    if len(w) > 4 and w.endswith("ies"):
+        w = w[:-3] + "y"
+    elif len(w) > 3 and w.endswith("s") and w[-2] not in "sui":
+        w = w[:-1]
+    for suffix in ("ing", "ed"):
+        if w.endswith(suffix) and len(w) - len(suffix) >= 3:
+            w = w[: -len(suffix)]
+            if w[-1] == w[-2] and w[-1] not in "lsz":
+                w = w[:-1]
+            break
+    return w[:-1] if len(w) > 3 and w.endswith("e") else w
+
+
+def _sets_fts(
+    con: sqlite3.Connection, ts: list[str]
+) -> dict[str, tuple[set[int], set[int]]]:
+    """Per term: (rids matching anywhere, rids matching in title or label)."""
+    out: dict[str, tuple[set[int], set[int]]] = {}
+    q: str = "SELECT rowid FROM fts WHERE fts MATCH ?"
+    for t in ts:
+        anywhere: set[int] = {r[0] for r in con.execute(q, (f'"{t}"',))}
+        head: set[int] = (
+            {r[0] for r in con.execute(q, (f'{{title label}}: "{t}"',))}
+            if anywhere else set()
+        )
+        out[t] = (anywhere, head)
+    return out
+
+
+def _sets_scan(
+    con: sqlite3.Connection, ts: list[str]
+) -> dict[str, tuple[set[int], set[int]]]:
+    # ponytail: linear scan of every entry per query; upgrade = FTS5
+    stems: dict[str, str] = {t: _stem(t) for t in ts}
+    out: dict[str, tuple[set[int], set[int]]] = {t: (set(), set()) for t in ts}
+    for r in con.execute("SELECT rid, title, label, json FROM entries"):
+        d: dict[str, object] = json.loads(r["json"])
+        head: set[str] = {
+            _stem(w) for w in _WORD_RE.findall(f"{r['title']} {r['label']}".lower())
+        }
+        text: str = f"{d.get('desc', '')} {d.get('note', '')}".lower()
+        body: set[str] = {_stem(w) for w in _WORD_RE.findall(text)}
+        for t, s in stems.items():
+            if s in head:
+                out[t][1].add(r["rid"])
+            if s in head or s in body:
+                out[t][0].add(r["rid"])
+    return out
+
+
+def _mentions(
+    con: sqlite3.Connection, text: str, rows: dict[int, sqlite3.Row]
+) -> tuple[dict[int, list[str]], str]:
+    """Exact mentions in `text`: ids, labels and paths the index knows, as
+    {rid: ["=<mention>", ...]}, and the text without them."""
+    by_id: dict[str, int] = {r["id"]: rid for rid, r in rows.items()}
+    by_label: dict[str, int] = {
+        r["label"]: rid for rid, r in rows.items() if r["label"]
+    }
+    found: dict[int, list[str]] = {}
+    rest: str = text
+    lookups: int = 0
+    for tok in dict.fromkeys(_ID_RE.findall(text) + _SPLIT_RE.split(text)):
+        tok = tok.rstrip(".:!?")
+        rids: list[int] = []
+        name: str = tok
+        if tok in by_id:
+            rids = [by_id[tok]]
+        elif tok in by_label:
+            rids = [by_label[tok]]
+        elif ("/" in tok or "." in tok) and lookups < PATH_LOOKUPS:
+            lookups += 1
+            name = _norm(tok, ref=True)
+            rids = [
+                by_id[r["id"]]
+                for r in con.execute(
+                    "SELECT DISTINCT id FROM files WHERE path = ? ORDER BY id", (name,)
+                )
+                if r["id"] in by_id
+            ]
+        for rid in rids:
+            if MENTION + name not in found.setdefault(rid, []):
+                found[rid].append(MENTION + name)
+        if rids:
+            rest = rest.replace(tok, " ")
+    return found, rest
+
+
+def _hit(r: sqlite3.Row, rel: float, matched: Iterable[str], ctx_stage: str) -> Hit:
+    weight: float = (
+        1.0 + W_PIN * bool(r["pin"]) + W_USER * (r["owner"] == "user")
+        + W_STAGE * bool(ctx_stage and r["stage"] == ctx_stage)
+        + W_INFORCE * bool(r["inforce"])
+    )
+    return Hit(
+        r["id"], r["type"], r["status"], r["owner"], r["stage"], r["title"],
+        bool(r["pin"]), bool(r["inforce"]), rel, rel * weight, tuple(matched),
+    )
+
+
+def _ordered(hits: list[Hit], rows: dict[str, sqlite3.Row]) -> list[Hit]:
+    """score descending, then updated descending, then id."""
+    # ponytail: `updated` compared as text; exact across time zones needs a parse
+    hits = sorted(hits, key=lambda h: h.id)
+    hits.sort(key=lambda h: str(rows[h.id]["updated"]), reverse=True)
+    hits.sort(key=lambda h: h.score, reverse=True)
+    return hits
+
+
+def _fuse(
+    con: sqlite3.Connection, text: str, hits: list[Hit], cand: dict[str, sqlite3.Row],
+    ctx_stage: str, semantic: SemanticProvider,
+) -> list[Hit]:
+    """`hits` reordered by reciprocal-rank fusion with the provider's ranking
+    over the candidates (design 3.6); `rel` and `score` stay lexical."""
+    docs: list[tuple[str, str]] = [
+        (r["id"], f"{r['title']} {json.loads(r['json']).get('desc', '')}".strip())
+        for r in con.execute("SELECT id, title, json FROM entries ORDER BY rid")
+        if r["id"] in cand
+    ]
+    ranked: list[tuple[str, float]] = sorted(
+        (x for x in semantic(text, docs) if x[0] in cand), key=lambda x: -x[1]
+    )
+    fused: dict[str, float] = {h.id: 1.0 / (RRF_K + k) for k, h in enumerate(hits, 1)}
+    out: list[Hit] = list(hits)
+    for k, (eid, _) in enumerate(ranked, 1):
+        if eid not in fused:
+            out.append(_hit(cand[eid], 0.0, (), ctx_stage))
+        fused[eid] = fused.get(eid, 0.0) + 1.0 / (RRF_K + k)
+    return sorted(out, key=lambda h: -fused[h.id])
+
+
+@_snapshot
+def search(
+    con: sqlite3.Connection, text: str, *, types: tuple[str, ...] = (),
+    inforce: bool = False, stage: str = "", ctx_stage: str = "", limit: int = 20,
+    semantic: SemanticProvider | None = None,
+) -> list[Hit]:
+    """Entries ranked for `text` by the one formula of design 3.3, on either
+    backend. `types`, `inforce` and `stage` filter; `ctx_stage` only weighs.
+    An exact mention (id, label, a path in `files`) gives rel 1 and leads
+    Hit.terms with the MENTION prefix; the matched query terms follow."""
+    rows: dict[int, sqlite3.Row] = {
+        r["rid"]: r for r in con.execute(f"SELECT {_COLS} FROM entries")
+    }
+    mentions, rest = _mentions(con, text, rows)
+    ts: list[str] = terms(rest)
+    sets: dict[str, tuple[set[int], set[int]]] = (
+        _sets_fts(con, ts) if backend(con) == "fts5" else _sets_scan(con, ts)
+    ) if ts else {}
+    idf: dict[str, float] = {
+        t: math.log(1.0 + len(rows) / len(sets[t][0])) for t in ts if sets[t][0]
+    }
+    kept: set[str] = set(sorted(idf, key=lambda t: -idf[t])[:TERMS_KEPT])
+    total: float = sum(idf[t] for t in kept)
+    acc: dict[int, float] = {}
+    matched: dict[int, list[str]] = {rid: list(m) for rid, m in mentions.items()}
+    for t in ts:  # query order, so Hit.terms reads like the query
+        if t not in kept:
+            continue
+        for rid in sets[t][0]:
+            acc[rid] = acc.get(rid, 0.0) + idf[t] * (1.0 if rid in sets[t][1] else BODY)
+            matched.setdefault(rid, []).append(t)
+    cand: dict[str, sqlite3.Row] = {
+        r["id"]: r
+        for r in rows.values()
+        if (not types or r["type"] in types)
+        and (not inforce or r["inforce"])
+        and (not stage or r["stage"] == stage)
+    }
+    hits: list[Hit] = _ordered(
+        [
+            _hit(
+                rows[rid],
+                1.0 if rid in mentions else min(1.0, acc[rid] / total),
+                found, ctx_stage,
+            )
+            for rid, found in matched.items()
+            if rows[rid]["id"] in cand
+        ],
+        cand,
+    )
+    if semantic is not None:
+        try:
+            hits = _fuse(con, text, hits, cand, ctx_stage, semantic)
+        except Exception:  # a provider's trouble never costs the lexical answer
+            pass
+    return hits[: max(limit, 0)]
+
+
+# ---- file, related and session lookups ---------------------------------------
+
+
+def _by_id(con: sqlite3.Connection) -> dict[str, sqlite3.Row]:
+    return {r["id"]: r for r in con.execute(f"SELECT {_COLS} FROM entries")}
+
+
+def _file_key(con: sqlite3.Connection, path: str) -> str:
+    """The path in `files` that `path` means: itself (normalised); for an
+    absolute path the one relative to the ledger's repo, else its longest
+    suffix of two or more parts that `files` knows (the same file in a
+    worktree or another checkout). '' when the index knows none."""
+    p: str = _norm(path, ref=True)
+    tries: list[str] = [p]
+    if p.startswith("/") or re.match(r"[A-Za-z]:/", p):
+        row: sqlite3.Row | None = con.execute(
+            "SELECT value FROM meta WHERE key = 'ledger_path'"
+        ).fetchone()
+        root: str = Path(row["value"]).parents[1].as_posix() if row else ""
+        parts: list[str] = [x for x in p.split("/") if x]
+        tries = [p[len(root) + 1:]] if root and p.startswith(root + "/") else []
+        tries += ["/".join(parts[k:]) for k in range(len(parts) - 1)]
+    for t in tries:
+        if t and con.execute(
+            "SELECT 1 FROM files WHERE path = ? LIMIT 1", (t,)
+        ).fetchone():
+            return t
+    return ""
+
+
+@_snapshot
+def about_file(
+    con: sqlite3.Connection, path: str, *, inforce: bool = True
+) -> list[Hit]:
+    """Entries naming `path` (a changed file, its old name, a ref: rel 1) plus
+    the decisions linked to or from them, one hop (rel BODY, Hit.terms ends
+    with "via <ID>"). `inforce`: only decisions in force."""
+    key: str = _file_key(con, path)
+    if not key:
+        return []
+    rows: dict[str, sqlite3.Row] = _by_id(con)
+    direct: list[str] = [
+        r["id"]
+        for r in con.execute(
+            "SELECT DISTINCT id FROM files WHERE path = ? ORDER BY id", (key,)
+        )
+        if r["id"] in rows
+    ]
+    found: dict[str, tuple[float, tuple[str, ...]]] = {
+        d: (1.0, (MENTION + key,)) for d in direct
+    }
+    for d in direct:
+        for r in con.execute(
+            "SELECT dst AS x FROM links WHERE src = ? UNION "
+            "SELECT src FROM links WHERE dst = ? ORDER BY 1", (d, d),
+        ):
+            x: str = r["x"]
+            if x in rows and x not in found and rows[x]["type"] == "decision":
+                found[x] = (BODY, (MENTION + key, VIA + d))
+    return _ordered(
+        [
+            _hit(rows[i], rel, said, "")
+            for i, (rel, said) in found.items()
+            if not inforce or rows[i]["inforce"]
+        ],
+        rows,
+    )
+
+
+@_snapshot
+def related(con: sqlite3.Connection, eid: str, limit: int = 10) -> dict[str, list[Hit]]:
+    """What hangs together with entry `eid`, at most `limit` per group:
+    'links' (Hit.terms "out" or "in"), 'supersedes' ("supersedes" or
+    "superseded by"), 'same files' (terms: the shared paths; rel: their share
+    of `eid`'s paths), 'similar' (a search on its title, minus the other
+    groups)."""
+    out: dict[str, list[Hit]] = {
+        "links": [], "supersedes": [], "same files": [], "similar": []
+    }
+    rows: dict[str, sqlite3.Row] = _by_id(con)
+    if eid not in rows:
+        return out
+
+    def group(found: dict[str, tuple[float, tuple[str, ...]]]) -> list[Hit]:
+        return _ordered(
+            [
+                _hit(rows[i], rel, said, "")
+                for i, (rel, said) in found.items()
+                if i in rows and i != eid
+            ],
+            rows,
+        )[: max(limit, 0)]
+
+    for name, kind, ways in (
+        ("links", "link", ("out", "in")),
+        ("supersedes", "supersedes", ("supersedes", "superseded by")),
+    ):
+        found: dict[str, tuple[float, tuple[str, ...]]] = {}
+        for r in con.execute(
+            "SELECT dst AS x, 0 AS way FROM links WHERE src = ? AND kind = ? "
+            "UNION ALL SELECT src, 1 FROM links WHERE dst = ? AND kind = ? "
+            "ORDER BY 2, 1", (eid, kind, eid, kind),
+        ):
+            found.setdefault(r["x"], (1.0, (ways[r["way"]],)))
+        out[name] = group(found)
+    own: int = con.execute(
+        "SELECT count(DISTINCT path) FROM files WHERE id = ?", (eid,)
+    ).fetchone()[0]
+    shared: dict[str, list[str]] = {}
+    for r in con.execute(
+        "SELECT DISTINCT id, path FROM files WHERE id != ? AND path IN "
+        "(SELECT path FROM files WHERE id = ?) ORDER BY id, path", (eid, eid),
+    ):
+        shared.setdefault(r["id"], []).append(r["path"])
+    out["same files"] = group(
+        {i: (len(ps) / own, tuple(ps[:3])) for i, ps in shared.items()}
+    )
+    taken: set[str] = {eid, *(h.id for hits in out.values() for h in hits)}
+    out["similar"] = [
+        h
+        for h in search(con, rows[eid]["title"], limit=max(limit, 0) + len(taken))
+        if h.id not in taken
+    ][: max(limit, 0)]
+    return out
+
+
+def session_events(
+    con: sqlite3.Connection, sid: str, limit: int = 5
+) -> list[sqlite3.Row]:
+    """The newest `limit` ledger lines of session `sid`, newest first: the
+    columns of `events` plus the entry's `title` and `type`."""
+    if not sid:
+        return []
+    return con.execute(
+        "SELECT e.line, e.ts, e.who, e.ev, e.id, e.sid, e.status, e.keys, "
+        "n.title, n.type FROM events e LEFT JOIN entries n ON n.id = e.id "
+        "WHERE e.sid = ? ORDER BY e.line DESC LIMIT ?", (sid, max(limit, 0)),
+    ).fetchall()
+
+
+def claimed_stage(con: sqlite3.Connection, sid: str) -> str:
+    """The open stage session `sid` claims (S-n), or ''."""
+    if not sid:
+        return ""
+    for r in con.execute(
+        "SELECT id, json FROM entries WHERE type = 'stage' AND status = 'open' "
+        "ORDER BY rid"
+    ):
+        if json.loads(r["json"]).get("claim") == sid:
+            return str(r["id"])
+    return ""
+
+
+# ---- shown: what a session was already told (not derived) --------------------
+# keys: 'e:<ID>' entry put in context, 'f:<path>' file handled, 'focus'.
+# Index trouble never raises here: an unreadable table reads as nothing shown,
+# a write that loses the lock race is dropped (the pointer may come once more).
+
+
+def shown(con: sqlite3.Connection, sid: str, keys: list[str]) -> set[str]:
+    """Those of `keys` already shown to session `sid`."""
+    if not keys:
+        return set()
+    marks: str = ", ".join("?" * len(keys))
+    try:
+        return {
+            r["key"]
+            for r in con.execute(
+                f"SELECT key FROM shown WHERE sid = ? AND key IN ({marks})",
+                (sid, *keys),
+            )
+        }
+    except sqlite3.Error:
+        return set()
+
+
+def mark_shown(con: sqlite3.Connection, sid: str, keys: list[str]) -> None:
+    now: str = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    try:
+        con.executemany(
+            "INSERT OR REPLACE INTO shown VALUES (?, ?, ?)",
+            [(sid, k, now) for k in keys],
+        )
+    except sqlite3.Error:
+        pass
+
+
+def forget_shown(con: sqlite3.Connection, sid: str) -> None:
+    """Drop the session's rows (after a compaction its context is gone)."""
+    try:
+        con.execute("DELETE FROM shown WHERE sid = ?", (sid,))
+    except sqlite3.Error:
+        pass

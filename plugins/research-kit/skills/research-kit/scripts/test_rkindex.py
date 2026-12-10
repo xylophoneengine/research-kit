@@ -1,0 +1,987 @@
+#!/usr/bin/env python3
+"""Tests for rkindex.py: the derived SQLite index of pm/ledger.jsonl (schema,
+rebuild, sync, ranked search on both backends, file and related lookups, the
+per-session shown table). Every test points RK_INDEX_DIR at a temp dir.
+Run: python3 -I test_rkindex.py (prints PASS/FAIL per test)."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import importlib.util
+import json
+import math
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from collections.abc import Callable, Iterator
+from importlib.machinery import ModuleSpec
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+HERE: Path = Path(__file__).resolve().parent
+SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
+os.environ.pop(SID_ENV, None)  # hermetic: no sid on lines the kit stamps itself
+# safety net: a test that forgets its own RK_INDEX_DIR still stays out of the home
+_NET: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
+if sys.argv[1:2] != ["--worker"]:  # a worker shares its parent test's index dir
+    os.environ["RK_INDEX_DIR"] = str(Path(_NET.name) / "net")
+    os.environ.pop("RK_INDEX_FTS", None)
+
+
+def _load(name: str, file: str) -> ModuleType:
+    """`file` next to this one: python3 -I drops the script dir from sys.path."""
+    if name in sys.modules:
+        return sys.modules[name]
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+        name, HERE / file
+    )
+    assert spec is not None and spec.loader is not None
+    mod: ModuleType = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod  # dataclasses look the module up here
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ledger: ModuleType = _load("rk_ledger", "ledger.py")
+rkindex: ModuleType = _load("rkindex", "rkindex.py")
+
+S1: str = "sess-one"
+S2: str = "sess-two"
+
+
+@contextlib.contextmanager
+def repo_dir() -> Iterator[Path]:
+    """A temp repo with an empty ledger; RK_INDEX_DIR points beside it."""
+    old: dict[str, str | None] = {
+        k: os.environ.get(k) for k in ("RK_INDEX_DIR", "RK_INDEX_FTS")
+    }
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = Path(d).resolve() / "repo"
+        (repo / "pm" / "kinds").mkdir(parents=True)
+        (repo / "pm" / "ledger.jsonl").write_text("")
+        os.environ["RK_INDEX_DIR"] = str(Path(d).resolve() / "idx")
+        try:
+            yield repo
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+def ev(
+    n: int, kind: str, eid: str, f: dict[str, object], who: str = "lead",
+    sid: str = S1,
+) -> dict[str, object]:
+    """One ledger event with a fixed time (minute `n`), so dumps are stable."""
+    out: dict[str, object] = {
+        "ts": f"2026-01-{1 + n // 60:02d}T10:{n % 60:02d}:00+00:00",
+        "who": who, "ev": kind, "id": eid, "f": f, "kit": "0.2.10",
+    }
+    if sid:
+        out["sid"] = sid
+    return out
+
+
+def add(
+    n: int, eid: str, typ: str, title: str, status: str, owner: str = "lead",
+    stage: str = "S-1", sid: str = S1, **more: object,
+) -> dict[str, object]:
+    f: dict[str, object] = {
+        "type": typ, "title": title, "status": status, "owner": owner,
+        "stage": stage, "note": "", "links": [], "refs": [],
+    }
+    f.update(more)
+    return ev(n, "add", eid, f, sid=sid)
+
+
+def frow(path: str, old: str = "", status: str = "M") -> dict[str, object]:
+    return {
+        "path": path, "old": old, "status": status, "add": 3, "del": 1,
+        "commit": "abc1234",
+    }
+
+
+def fixture_events() -> list[dict[str, object]]:
+    """A small project: one stage, six decisions (one pinned, one replaced),
+    two tasks with traced files, one debt; two sessions."""
+    return [
+        add(0, "S-1", "stage", "01-software-alpha", "open", stage=""),
+        ev(1, "claim", "S-1", {"session": S1}),
+        add(2, "D-1", "decision", "use tabs for indentation in generated files",
+            "done", owner="user", desc="Generated files are indented with tabs."),
+        add(3, "D-2", "decision", "ledger storage is split per stage", "done",
+            owner="user", desc="Each stage keeps its own file."),
+        add(4, "T-1", "task", "build the splitter", "open", owner="jr1",
+            note="DELIVERABLE: the splitter module", links=["D-2"],
+            refs=["docs/spec.md:12", "https://example.org/x", "doi:10.1/x"],
+            legacy_id="01/W1"),
+        ev(5, "set", "T-1", {"status": "running"}, who="hook"),
+        ev(6, "set", "T-1", {
+            "status": "done", "branch": "t/T-1", "commits": ["abc1234"],
+            "files": [frow("src/a.py"), frow("src/new.py", "src/old.py", "R")],
+        }),
+        add(7, "D-3", "decision", "storage format is one big file", "done",
+            refs=["src/a.py"], sid=S2),
+        add(8, "D-4", "decision", "storage format is one file per stage", "done",
+            owner="user", links=["D-3"], refs=["src/a.py#L3"], supersedes="D-3",
+            desc="The ledger is cut into files.", sid=S2),
+        ev(9, "set", "D-3", {"status": "superseded", "superseded_by": "D-4"},
+           sid=S2),
+        add(10, "DB-1", "debt", "splitter drops the last line", "open",
+            links=["T-1"], sid=S2),
+        ev(11, "set", "D-2", {"pin": True}, sid=S2),
+        add(12, "T-2", "task", "document the splitter", "open", owner="jr2",
+            note="DELIVERABLE: a page", links=["D-1"], sid=S2),
+        ev(13, "set", "T-2", {"status": "done", "files": [frow("src/a.py")]},
+           sid=S2),
+        add(14, "D-5", "decision", "colour scheme of the viewer is blue", "done",
+            owner="user", stage="", sid=""),
+    ]
+
+
+def put(repo: Path, events: list[dict[str, object]]) -> None:
+    """Append through the kit's own writer (it folds and validates them)."""
+    ledger.append(repo, lambda state: events)
+
+
+def fixture(repo: Path) -> None:
+    put(repo, fixture_events())
+
+
+DERIVED: tuple[str, ...] = ("entries", "events", "links", "files")
+
+
+def dump(con: sqlite3.Connection) -> dict[str, list[tuple[object, ...]]]:
+    """Every derived table as sorted rows; meta without the build time."""
+    out: dict[str, list[tuple[object, ...]]] = {
+        t: sorted(tuple(r) for r in con.execute(f"SELECT * FROM {t}"))
+        for t in DERIVED
+    }
+    out["meta"] = sorted(
+        tuple(r) for r in con.execute("SELECT * FROM meta WHERE key != 'built'")
+    )
+    if rkindex.backend(con) == "fts5":
+        out["fts"] = sorted(
+            tuple(r)
+            for r in con.execute("SELECT rowid, title, label, desc, note FROM fts")
+        )
+    return out
+
+
+def fresh_dump(repo: Path) -> dict[str, list[tuple[object, ...]]]:
+    """The dump of a from-scratch rebuild in its own index dir."""
+    keep: str = os.environ["RK_INDEX_DIR"]
+    with tempfile.TemporaryDirectory() as d:
+        os.environ["RK_INDEX_DIR"] = d
+        try:
+            con: sqlite3.Connection = rkindex.open_index(repo)
+            try:
+                return dump(con)
+            finally:
+                con.close()
+        finally:
+            os.environ["RK_INDEX_DIR"] = keep
+
+
+def db_file(con: sqlite3.Connection) -> str:
+    """The file behind `con` ('' for an in-memory index)."""
+    return str(con.execute("PRAGMA database_list").fetchone()[2])
+
+
+def ids(hits: list[Any]) -> list[str]:
+    return [h.id for h in hits]
+
+
+# ---- item 1: location, schema, rebuild, open ---------------------------------
+
+
+def test_index_dir_rule() -> None:
+    with repo_dir() as repo:
+        base: Path = Path(os.environ["RK_INDEX_DIR"])
+        key: str = hashlib.sha256(
+            str((repo / "pm" / "ledger.jsonl").resolve()).encode("utf-8")
+        ).hexdigest()[:16]
+        assert rkindex.index_dir(repo) == base / key, rkindex.index_dir(repo)
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            assert Path(db_file(con)).resolve() == (base / key / "index.sqlite")
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 1
+            assert rkindex.SCHEMA == 1
+            if os.name == "posix":
+                assert (base / key).stat().st_mode & 0o777 == 0o700
+        finally:
+            con.close()
+        assert not list(repo.rglob("*.sqlite*")), "nothing new inside the repo"
+
+
+def test_rebuild_tables() -> None:
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            rows: list[sqlite3.Row] = con.execute(
+                "SELECT * FROM entries ORDER BY rid"
+            ).fetchall()
+            assert [r["id"] for r in rows] == [
+                "S-1", "D-1", "D-2", "T-1", "D-3", "D-4", "DB-1", "T-2", "D-5"
+            ], [r["id"] for r in rows]
+            by: dict[str, sqlite3.Row] = {r["id"]: r for r in rows}
+            t1: sqlite3.Row = by["T-1"]
+            assert (t1["type"], t1["status"], t1["owner"], t1["stage"]) == (
+                "task", "done", "jr1", "S-1"
+            )
+            assert t1["label"] == "01/W1" and by["D-1"]["label"] == ""
+            assert (t1["first_line"], t1["last_line"]) == (5, 7), tuple(t1)
+            assert t1["created"].startswith("2026-01-01T10:04")
+            assert t1["updated"].startswith("2026-01-01T10:06")
+            assert [r["id"] for r in rows if r["pin"]] == ["D-2"]
+            assert sorted(r["id"] for r in rows if r["inforce"]) == [
+                "D-1", "D-2", "D-4", "D-5"
+            ]
+            # the stored json is the fold state: it rebuilds the kit's Entry
+            state: dict[str, object] = ledger.load(repo)
+            for r in rows:
+                assert ledger.Entry(**json.loads(r["json"])) == state[r["id"]], r["id"]
+            assert rkindex.entry(con, "D-2") == json.loads(by["D-2"]["json"])
+            assert rkindex.entry(con, "D-99") is None
+            evs: list[sqlite3.Row] = con.execute(
+                "SELECT * FROM events ORDER BY line"
+            ).fetchall()
+            assert [r["line"] for r in evs] == list(range(1, 16))
+            assert tuple(evs[1]) == (
+                2, "2026-01-01T10:01:00+00:00", "lead", "claim", "S-1", S1, "",
+                "session",
+            ), tuple(evs[1])
+            assert (evs[5]["who"], evs[5]["status"], evs[5]["keys"]) == (
+                "hook", "running", "status"
+            )
+            assert evs[6]["keys"] == "branch,commits,files,status"
+            assert evs[14]["sid"] == ""
+            links: set[tuple[object, ...]] = {
+                tuple(r) for r in con.execute("SELECT src, dst, kind FROM links")
+            }
+            assert links == {
+                ("T-1", "D-2", "link"), ("D-4", "D-3", "link"),
+                ("D-4", "D-3", "supersedes"), ("DB-1", "T-1", "link"),
+                ("T-2", "D-1", "link"),
+            }, links
+            files: set[tuple[object, ...]] = {
+                tuple(r) for r in con.execute("SELECT id, path, kind FROM files")
+            }
+            assert files == {
+                ("T-1", "src/a.py", "file"), ("T-1", "src/new.py", "file"),
+                ("T-1", "src/old.py", "old"), ("T-1", "docs/spec.md", "ref"),
+                ("D-3", "src/a.py", "ref"), ("D-4", "src/a.py", "ref"),
+                ("T-2", "src/a.py", "file"),
+            }, files
+            meta: dict[str, str] = {
+                r["key"]: r["value"] for r in con.execute("SELECT * FROM meta")
+            }
+            path: Path = repo / "pm" / "ledger.jsonl"
+            assert set(meta) == {
+                "ledger_path", "size", "lines", "guard", "kit", "built", "fts"
+            }, set(meta)
+            assert meta["ledger_path"] == str(path.resolve())
+            assert int(meta["size"]) == path.stat().st_size
+            assert meta["lines"] == "15"
+            assert meta["guard"] == hashlib.sha256(
+                path.read_bytes()[-256:]
+            ).hexdigest()
+            assert meta["fts"] in ("0", "1")
+            if meta["fts"] == "1":
+                n: int = con.execute("SELECT count(*) FROM fts").fetchone()[0]
+                assert n == len(rows)
+        finally:
+            con.close()
+
+
+def test_sync_states() -> None:
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo, sync=False)
+        try:
+            assert rkindex.sync(con, repo) == "rebuild"
+            assert rkindex.sync(con, repo) == "fresh"
+            put(repo, [add(20, "D-6", "decision", "one more ruling", "done")])
+            assert rkindex.sync(con, repo) == "tail"
+            assert rkindex.entry(con, "D-6") is not None
+            assert ids(rkindex.search(con, "ruling")) == ["D-6"]
+            assert rkindex.sync(con, repo) == "fresh"
+            assert dump(con) == fresh_dump(repo)
+        finally:
+            con.close()
+        again: sqlite3.Connection = rkindex.open_index(repo)
+        try:  # a second open finds the file fresh and reads the same rows
+            assert rkindex.sync(again, repo) == "fresh"
+            assert dump(again) == fresh_dump(repo)
+        finally:
+            again.close()
+
+
+def test_incremental_equals_rebuild() -> None:
+    """R4: build on a prefix of the ledger, sync on the whole: same tables as
+    a rebuild from scratch, for 20 cut points."""
+    with repo_dir() as repo:
+        fixture(repo)
+        put(repo, [  # a tail that touches entries it does not name (claims)
+            add(20, "S-2", "stage", "02-software-beta", "open", stage=""),
+            ev(21, "claim", "S-2", {"session": S1}),  # ends S1's claim on S-1
+            ev(22, "claim", "S-1", {"session": S2}),
+            add(23, "T-3", "task", "step one of the plan", "open", note="n",
+                links=["D-2"], refs=["docs/plan.md"], stage="S-2"),
+            ev(24, "set", "T-3", {"status": "running"}, who="hook"),
+            ev(25, "set", "D-1", {"pin": True, "note": "the user said so"}),
+            add(26, "D-6", "decision", "tabs are four columns wide", "done",
+                owner="user", links=["D-1"], supersedes="D-1"),
+            ev(27, "set", "D-1", {"status": "superseded", "superseded_by": "D-6"}),
+            ev(28, "set", "T-3", {
+                "status": "done", "links": ["D-2", "D-6"], "refs": [],
+                "files": [frow("src/b.py"), frow("src/a.py")],
+            }),
+            ev(29, "set", "S-1", {"status": "done"}),  # a close ends S2's claim
+            ev(30, "claim", "S-1", {"session": S1}),  # ignored: S-1 is closed
+            ev(31, "claim", "S-2", {"session": ""}),  # unclaim
+            add(32, "DB-2", "debt", "plan page is out of date", "open", stage="S-2",
+                links=["T-3"], sid=""),
+        ])
+        path: Path = repo / "pm" / "ledger.jsonl"
+        whole: bytes = path.read_bytes()
+        lines: list[bytes] = whole.splitlines(keepends=True)
+        want: dict[str, list[tuple[object, ...]]] = fresh_dump(repo)
+        cuts: list[int] = list(range(len(lines) - 20, len(lines)))
+        assert len(cuts) == 20 and cuts[0] >= 1
+        for cut in cuts:
+            path.write_bytes(b"".join(lines[:cut]))
+            con: sqlite3.Connection = rkindex.open_index(repo)
+            try:
+                path.write_bytes(whole)
+                assert rkindex.sync(con, repo) == "tail", cut
+                assert dump(con) == want, cut
+                assert rkindex.sync(con, repo) == "fresh", cut
+            finally:
+                con.close()
+
+
+def test_tail_equals_rebuild_on_given_ledger() -> None:
+    """R4 on a ledger of your own: RK_TEST_LEDGER=<a ledger.jsonl copy>. The
+    file is copied into a temp repo; 20 cut points; timings printed. Skipped
+    when the variable is unset."""
+    given: str = os.environ.get("RK_TEST_LEDGER", "")
+    if not given:
+        return
+    whole: bytes = Path(given).read_bytes()
+    lines: list[bytes] = whole.splitlines(keepends=True)
+    n: int = len(lines)
+    backs: tuple[int, ...] = (
+        1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 10, 50, 100,
+        n // 4, n // 3, n // 2,
+    )
+    cuts: list[int] = sorted({max(1, n - b) for b in backs})
+    with repo_dir() as repo:
+        path: Path = repo / "pm" / "ledger.jsonl"
+        path.write_bytes(whole)
+        t0: float = time.perf_counter()
+        want: dict[str, list[tuple[object, ...]]] = fresh_dump(repo)
+        t_rebuild: float = time.perf_counter() - t0
+        t_tail: list[float] = []
+        for cut in cuts:
+            path.write_bytes(b"".join(lines[:cut]))
+            con: sqlite3.Connection = rkindex.open_index(repo)
+            try:
+                path.write_bytes(whole)
+                t0 = time.perf_counter()
+                assert rkindex.sync(con, repo) == "tail", cut
+                t_tail.append(time.perf_counter() - t0)
+                assert dump(con) == want, cut
+            finally:
+                con.close()
+        t0 = time.perf_counter()
+        con = rkindex.open_index(repo)
+        hits: list[Any] = rkindex.search(con, "storage index search decisions")
+        t_fresh: float = time.perf_counter() - t0
+        con.close()
+        print(
+            f"  ({n} lines, {len(cuts)} cuts: open+rebuild+dump "
+            f"{t_rebuild * 1000:.0f} ms; tail fold of the last line "
+            f"{t_tail[-1] * 1000:.1f} ms, of the last half "
+            f"{t_tail[0] * 1000:.0f} ms; fresh open+search {t_fresh * 1000:.1f} ms, "
+            f"{len(hits)} hits)"
+        )
+
+
+def test_partial_last_line_waits() -> None:
+    """A last line an append is still writing is not indexed until it is whole,
+    on the tail path and on a rebuild; a whole last line without its newline is."""
+    with repo_dir() as repo:
+        fixture(repo)
+        path: Path = repo / "pm" / "ledger.jsonl"
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            before: dict[str, list[tuple[object, ...]]] = dump(con)
+            line: str = json.dumps(add(20, "D-6", "decision", "one more", "done"))
+            with path.open("a") as fh:
+                fh.write(line[:40])
+            assert rkindex.sync(con, repo) == "fresh"
+            assert dump(con) == before and rkindex.entry(con, "D-6") is None
+            assert dump(con) == fresh_dump(repo)  # a rebuild waits the same way
+            with path.open("a") as fh:
+                fh.write(line[40:])  # whole now, no newline yet
+            assert rkindex.sync(con, repo) == "tail"
+            assert rkindex.entry(con, "D-6") is not None
+            assert dump(con) == fresh_dump(repo)
+            assert rkindex.sync(con, repo) == "fresh"
+            put(repo, [add(21, "D-7", "decision", "and another", "done")])
+            assert rkindex.sync(con, repo) == "tail"
+            row: sqlite3.Row = con.execute(
+                "SELECT first_line FROM entries WHERE id = 'D-7'"
+            ).fetchone()
+            assert row[0] == 17, row[0]
+            assert dump(con) == fresh_dump(repo)
+            with path.open("a") as fh:
+                fh.write("\n\n")  # blank lines only: nothing to fold
+            assert rkindex.sync(con, repo) in ("tail", "fresh")
+            assert dump(con) == fresh_dump(repo)
+            assert rkindex.sync(con, repo) == "fresh"
+        finally:
+            con.close()
+
+
+def test_midfile_insert_rebuilds() -> None:
+    """R5: a line inserted mid-file (union merge) or a shrunk file gives a
+    full rebuild and a correct index."""
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            path: Path = repo / "pm" / "ledger.jsonl"
+            lines: list[str] = path.read_text().splitlines()
+            extra: str = json.dumps(
+                ev(4, "set", "D-2", {"note": "merged in from another branch"})
+            )
+            path.write_text("\n".join(lines[:5] + [extra] + lines[5:]) + "\n")
+            assert rkindex.sync(con, repo) == "rebuild"
+            assert dump(con) == fresh_dump(repo)
+            got: dict[str, object] | None = rkindex.entry(con, "D-2")
+            assert got is not None and got["note"] == "merged in from another branch"
+            row: sqlite3.Row = con.execute(
+                "SELECT first_line, last_line FROM entries WHERE id = 'T-1'"
+            ).fetchone()
+            assert tuple(row) == (5, 8), tuple(row)
+            path.write_text("\n".join(lines[:4]) + "\n")  # shrunk
+            assert rkindex.sync(con, repo) == "rebuild"
+            assert dump(con) == fresh_dump(repo)
+            assert rkindex.entry(con, "T-1") is None
+        finally:
+            con.close()
+
+
+def test_unwritable_dir_uses_memory() -> None:
+    """R20: RK_INDEX_DIR that is a file: an in-memory index, same content."""
+    with repo_dir() as repo:
+        fixture(repo)
+        want: dict[str, list[tuple[object, ...]]] = fresh_dump(repo)
+        blocker: Path = repo.parent / "not-a-dir"
+        blocker.write_text("x")
+        os.environ["RK_INDEX_DIR"] = str(blocker)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            assert db_file(con) == "", db_file(con)
+            assert rkindex.is_memory(con)
+            assert dump(con) == want
+            assert blocker.read_text() == "x"
+        finally:
+            con.close()
+
+
+def test_corrupt_index_rebuilds() -> None:
+    with repo_dir() as repo:
+        fixture(repo)
+        want: dict[str, list[tuple[object, ...]]] = fresh_dump(repo)
+        folder: Path = rkindex.index_dir(repo)
+        folder.mkdir(parents=True)
+        (folder / "index.sqlite").write_bytes(b"this is not a database" * 100)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            assert dump(con) == want
+        finally:
+            con.close()
+
+
+def test_ledger_error_propagates() -> None:
+    """A ledger that does not fold raises the kit's own LedgerError."""
+    with repo_dir() as repo:
+        (repo / "pm" / "ledger.jsonl").write_bytes(b"\x00garbage\n{not json\n")
+        try:
+            rkindex.open_index(repo)
+        except ledger.LedgerError as e:
+            assert "pm/ledger.jsonl:1" in str(e), str(e)
+        else:
+            raise AssertionError("no LedgerError")
+
+
+# ---- item 3: terms, ranked search on both backends ---------------------------
+
+
+@contextlib.contextmanager
+def index() -> Iterator[sqlite3.Connection]:
+    """The fixture's index, open."""
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            yield con
+        finally:
+            con.close()
+
+
+def near(a: float, b: float) -> bool:
+    return abs(a - b) < 1e-6
+
+
+def test_terms() -> None:
+    got: list[str] = rkindex.terms("The Ledger, the ledger and Storage of 2026 xy!")
+    assert got == ["ledger", "storage", "2026"], got
+    many: str = " ".join(f"word{k}" for k in range(60))
+    assert rkindex.terms(many) == [f"word{k}" for k in range(40)]
+    assert rkindex.terms("") == [] and rkindex.terms("a an of to") == []
+
+
+def test_find_stems() -> None:
+    """R6: the fixture says "ledger storage is split per stage"; the query
+    says "splitting the ledgers"."""
+    with index() as con:
+        hits: list[Any] = rkindex.search(con, "splitting the ledgers")
+        assert ids(hits) == ["D-2", "D-4"], ids(hits)
+        top, second = hits
+        assert isinstance(top, rkindex.Hit)
+        assert (top.type, top.status, top.owner, top.stage) == (
+            "decision", "done", "user", "S-1"
+        )
+        assert top.title == "ledger storage is split per stage"
+        assert top.pin is True and top.inforce is True
+        assert near(top.rel, 1.0) and near(top.score, 2.75), (top.rel, top.score)
+        assert top.terms == ("splitting", "ledgers"), top.terms
+        # D-4 has "ledger" in its desc only: 0.6 * idf(ledger) / (idf + idf)
+        assert second.terms == ("ledgers",) and second.pin is False
+        # 9 entries: "split" is in 1 (idf ln 10), "ledger" in 2 (idf ln 5.5)
+        want: float = 0.6 * math.log(5.5) / (math.log(10.0) + math.log(5.5))
+        assert near(second.rel, want), (second.rel, want)
+        assert near(second.score, second.rel * 1.75), second.score
+        assert all(0.0 <= h.rel <= 1.0 for h in hits)
+
+
+def test_scan_backend_same_top() -> None:
+    """R19: RK_INDEX_FTS=0 answers from a scan with the same ranking."""
+    queries: tuple[str, ...] = (
+        "splitting the ledgers", "storage", "splitter",
+        "documents about generated indentation", "nothing matches zebra",
+    )
+    with index() as con:
+        first: str = rkindex.backend(con)
+        with_fts: list[list[tuple[str, float]]] = [
+            [(h.id, round(h.rel, 6)) for h in rkindex.search(con, q)]
+            for q in queries
+        ]
+        os.environ["RK_INDEX_FTS"] = "0"
+        assert rkindex.backend(con) == "scan"
+        scan: list[list[tuple[str, float]]] = [
+            [(h.id, round(h.rel, 6)) for h in rkindex.search(con, q)]
+            for q in queries
+        ]
+        assert scan[0][0][0] == "D-2", scan[0]
+        assert scan[4] == []
+        if first == "fts5":
+            assert scan == with_fts, (scan, with_fts)
+        else:
+            print("  (no FTS5 in this SQLite: scan only)")
+
+
+def test_search_filters_and_order() -> None:
+    with index() as con:
+        all3: list[Any] = rkindex.search(con, "splitter")
+        # equal score: newest update first
+        assert ids(all3) == ["T-2", "DB-1", "T-1"], ids(all3)
+        assert all(near(h.rel, 1.0) and near(h.score, 1.0) for h in all3)
+        assert ids(rkindex.search(con, "splitter", types=("task",))) == ["T-2", "T-1"]
+        assert ids(rkindex.search(con, "splitter", types=("task", "debt"),
+                                  limit=1)) == ["T-2"]
+        staged: list[Any] = rkindex.search(con, "splitter", ctx_stage="S-1")
+        assert all(near(h.score, 1.5) for h in staged), staged
+        assert ids(rkindex.search(con, "storage")) == ["D-2", "D-4", "D-3"]
+        assert ids(rkindex.search(con, "storage", inforce=True)) == ["D-2", "D-4"]
+        assert ids(rkindex.search(con, "viewer colour")) == ["D-5"]
+        assert rkindex.search(con, "viewer colour", stage="S-1") == []
+        blank: list[Any] = rkindex.search(con, "viewer colour", ctx_stage="")
+        assert near(blank[0].score, 1.75), blank  # '' is no stage to share
+        assert rkindex.search(con, "") == [] and rkindex.search(con, "of the") == []
+
+
+def test_gate_inputs() -> None:
+    """What the prompt hook's gate reads off a Hit: rel against GATE_REL, the
+    matched terms, an exact mention (MENTION prefix), pin and inforce."""
+    assert rkindex.GATE_REL == 0.34 and rkindex.MENTION == "="
+    with index() as con:
+        one: list[Any] = rkindex.search(con, "storage")
+        assert all(h.terms == ("storage",) for h in one), one  # 1 term: no pointer
+        by_id: list[Any] = rkindex.search(con, "what about D-3 and D-99?")
+        assert ids(by_id) == ["D-3"] and by_id[0].terms == ("=D-3",), by_id
+        assert near(by_id[0].rel, 1.0)
+        assert by_id[0].inforce is False and by_id[0].pin is False
+        by_label: list[Any] = rkindex.search(con, "status of 01/W1, please")
+        assert ids(by_label) == ["T-1"] and by_label[0].terms == ("=01/W1",)
+        by_path: list[Any] = rkindex.search(con, "please fix src/a.py.")
+        assert sorted(ids(by_path)) == ["D-3", "D-4", "T-1", "T-2"], ids(by_path)
+        assert all(h.terms == ("=src/a.py",) and near(h.rel, 1.0) for h in by_path)
+        assert ids(by_path)[0] == "D-4"  # user + in force outranks the rest
+        both: list[Any] = rkindex.search(con, "D-4 storage splitting ledgers")
+        d4: Any = next(h for h in both if h.id == "D-4")
+        assert d4.terms == ("=D-4", "storage", "ledgers"), d4.terms
+        assert near(d4.rel, 1.0)
+        weak: list[Any] = rkindex.search(con, "splitting the ledgers")
+        assert weak[1].rel < rkindex.GATE_REL <= weak[0].rel
+
+
+def test_semantic_fusion() -> None:
+    """Design 3.6: a provider's ranking is fused by reciprocal rank and moves
+    the order only; a provider that raises leaves the lexical result."""
+    seen: list[tuple[str, list[tuple[str, str]]]] = []
+
+    def provider(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
+        seen.append((query, docs))
+        return [("D-5", 0.9), ("D-2", 0.1)]
+
+    def broken(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
+        raise RuntimeError("no model")
+
+    with index() as con:
+        q: str = "splitting the ledgers"
+        hits: list[Any] = rkindex.search(con, q, semantic=provider)
+        assert ids(hits) == ["D-2", "D-5", "D-4"], ids(hits)
+        assert near(hits[1].rel, 0.0) and near(hits[0].rel, 1.0)
+        assert len(seen) == 1 and seen[0][0] == q
+        docs: dict[str, str] = dict(seen[0][1])
+        assert len(docs) == 9 and docs["D-4"].startswith("storage format"), docs
+        assert "The ledger is cut into files." in docs["D-4"]
+        only: list[Any] = rkindex.search(
+            con, q, types=("decision",), inforce=True, semantic=provider
+        )
+        assert set(dict(seen[1][1])) == {"D-1", "D-2", "D-4", "D-5"}
+        assert ids(only) == ["D-2", "D-5", "D-4"]
+        assert ids(rkindex.search(con, q, semantic=broken)) == ["D-2", "D-4"]
+
+
+# ---- item 4: file and related lookups, session reads -------------------------
+
+
+def test_about_file_inforce() -> None:
+    """R7: only decisions in force that name the file or reach it through a
+    linked entry; the replaced one is absent."""
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            hits: list[Any] = rkindex.about_file(con, "src/a.py")
+            assert ids(hits) == ["D-4", "D-2", "D-1"], ids(hits)
+            assert all(h.type == "decision" and h.status == "done" for h in hits)
+            assert hits[0].terms == ("=src/a.py",) and near(hits[0].rel, 1.0)
+            assert hits[1].terms == ("=src/a.py", "via T-1"), hits[1].terms
+            assert hits[2].terms == ("=src/a.py", "via T-2"), hits[2].terms
+            assert near(hits[1].rel, 0.6) and near(hits[1].score, 0.6 * 2.75)
+            every: list[Any] = rkindex.about_file(con, "src/a.py", inforce=False)
+            assert ids(every) == ["D-4", "D-2", "D-1", "T-2", "D-3", "T-1"], ids(every)
+            # the old name of a renamed file, a ref with a :line suffix
+            assert ids(rkindex.about_file(con, "src/old.py")) == ["D-2"]
+            assert ids(rkindex.about_file(con, "src/old.py", inforce=False)) == [
+                "D-2", "T-1"
+            ]
+            assert ids(rkindex.about_file(con, "docs/spec.md", inforce=False)) == [
+                "D-2", "T-1"
+            ]
+            # the same file said in other ways: ./, backslashes, absolute in the
+            # repo, absolute in another checkout (a worktree)
+            want: list[str] = ["D-4", "D-2", "D-1"]
+            assert ids(rkindex.about_file(con, "./src/a.py")) == want
+            assert ids(rkindex.about_file(con, "src\\a.py")) == want
+            assert ids(rkindex.about_file(con, str(repo / "src" / "a.py"))) == want
+            got: list[Any] = rkindex.about_file(con, "/elsewhere/wt/src/a.py")
+            assert ids(got) == want and got[0].terms == ("=src/a.py",)
+            assert rkindex.about_file(con, "src/none.py") == []
+            assert rkindex.about_file(con, "/elsewhere/a.py") == []  # a bare name
+            assert rkindex.about_file(con, "") == []
+        finally:
+            con.close()
+
+
+def test_related_groups() -> None:
+    """R8: four groups, ids only from the expected sets."""
+    keys: list[str] = ["links", "supersedes", "same files", "similar"]
+    with index() as con:
+        t1: dict[str, list[Any]] = rkindex.related(con, "T-1")
+        assert list(t1) == keys, list(t1)
+        assert ids(t1["links"]) == ["D-2", "DB-1"], ids(t1["links"])
+        assert [h.terms for h in t1["links"]] == [("out",), ("in",)]
+        assert t1["supersedes"] == []
+        assert ids(t1["same files"]) == ["D-4", "T-2", "D-3"], ids(t1["same files"])
+        assert t1["same files"][0].terms == ("src/a.py",)
+        assert near(t1["same files"][0].rel, 0.25)
+        assert t1["similar"] == []  # the similar ones are already in a group
+        d3: dict[str, list[Any]] = rkindex.related(con, "D-3")
+        assert ids(d3["links"]) == ["D-4"] and d3["links"][0].terms == ("in",)
+        assert ids(d3["supersedes"]) == ["D-4"]
+        assert d3["supersedes"][0].terms == ("superseded by",)
+        assert ids(d3["same files"]) == ["D-4", "T-2", "T-1"], ids(d3["same files"])
+        assert ids(d3["similar"]) == ["D-2", "D-1"], ids(d3["similar"])
+        d4: dict[str, list[Any]] = rkindex.related(con, "D-4")
+        assert ids(d4["supersedes"]) == ["D-3"]
+        assert d4["supersedes"][0].terms == ("supersedes",)
+        d2: dict[str, list[Any]] = rkindex.related(con, "D-2")
+        assert ids(d2["links"]) == ["T-1"] and d2["same files"] == []
+        assert ids(d2["similar"]) == ["D-4", "D-3"], ids(d2["similar"])
+        assert ids(rkindex.related(con, "D-3", limit=1)["same files"]) == ["D-4"]
+        none: dict[str, list[Any]] = rkindex.related(con, "D-99")
+        assert list(none) == keys and not any(none.values())
+
+
+def test_session_reads() -> None:
+    with index() as con:
+        rows: list[sqlite3.Row] = rkindex.session_events(con, S2)
+        assert [r["line"] for r in rows] == [14, 13, 12, 11, 10], [
+            r["line"] for r in rows
+        ]
+        top: sqlite3.Row = rows[0]
+        assert (top["id"], top["ev"], top["status"], top["sid"]) == (
+            "T-2", "set", "done", S2
+        )
+        assert (top["title"], top["type"]) == ("document the splitter", "task")
+        assert rows[2]["keys"] == "pin" and rows[2]["id"] == "D-2"
+        assert [r["line"] for r in rkindex.session_events(con, S2, limit=2)] == [
+            14, 13
+        ]
+        assert rkindex.session_events(con, "sess-none") == []
+        assert rkindex.session_events(con, "") == []  # lines without a session
+        assert rkindex.claimed_stage(con, S1) == "S-1"
+        assert rkindex.claimed_stage(con, S2) == ""
+        assert rkindex.claimed_stage(con, "") == ""
+
+
+# ---- item 5: shown, the cheap fresh path, locks, concurrent sessions ----------
+
+
+def test_shown_survives_rebuild() -> None:
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            keys: list[str] = ["e:D-2", "e:D-4", "f:src/a.py"]
+            assert rkindex.shown(con, S1, keys) == set()
+            rkindex.mark_shown(con, S1, ["e:D-2", "f:src/a.py"])
+            rkindex.mark_shown(con, S1, ["e:D-2"])  # again: no error, one row
+            rkindex.mark_shown(con, S2, ["e:D-4", "focus"])
+            assert rkindex.shown(con, S1, keys) == {"e:D-2", "f:src/a.py"}
+            assert rkindex.shown(con, S2, keys + ["focus"]) == {"e:D-4", "focus"}
+            assert rkindex.shown(con, S1, []) == set()
+            old: str = "2020-01-01T00:00:00+00:00"
+            con.execute("INSERT INTO shown VALUES ('sess-old', 'e:D-1', ?)", (old,))
+            rkindex.rebuild(con, repo)
+            assert rkindex.shown(con, S1, keys) == {"e:D-2", "f:src/a.py"}
+            assert rkindex.shown(con, "sess-old", ["e:D-1"]) == set()  # > 30 days
+            put(repo, [add(20, "D-6", "decision", "one more ruling", "done")])
+            assert rkindex.sync(con, repo) in ("tail", "rebuild")
+            assert rkindex.shown(con, S1, keys) == {"e:D-2", "f:src/a.py"}
+            con.execute("PRAGMA user_version = 99")  # an index of another schema
+        finally:
+            con.close()
+        con = rkindex.open_index(repo)
+        try:
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 1
+            assert dump(con) == fresh_dump(repo)
+            assert rkindex.shown(con, S1, keys) == {"e:D-2", "f:src/a.py"}
+            rkindex.forget_shown(con, S1)
+            assert rkindex.shown(con, S1, keys) == set()
+            assert rkindex.shown(con, S2, keys) == {"e:D-4"}
+        finally:
+            con.close()
+        os.environ["RK_INDEX_DIR"] = str(repo / "pm" / "ledger.jsonl")  # a file
+        con = rkindex.open_index(repo)
+        try:  # in memory: works for the life of the connection
+            assert rkindex.is_memory(con)
+            rkindex.mark_shown(con, S1, ["e:D-2"])
+            assert rkindex.shown(con, S1, keys) == {"e:D-2"}
+        finally:
+            con.close()
+
+
+FRESH_PROBE: str = """
+import builtins, importlib.util, io, os, sys
+from pathlib import Path
+repo = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("rkindex", sys.argv[2])
+mod = importlib.util.module_from_spec(spec)
+sys.modules["rkindex"] = mod
+spec.loader.exec_module(mod)
+target = os.path.realpath(repo / "pm" / "ledger.jsonl")
+def guarded(real):
+    def call(file, *a, **k):
+        if isinstance(file, (str, bytes, os.PathLike)):
+            if os.path.realpath(os.fsdecode(file)) == target:
+                raise AssertionError("ledger opened")
+        return real(file, *a, **k)
+    return call
+builtins.open = io.open = guarded(io.open)
+os.open = guarded(os.open)
+con = mod.open_index(repo)
+assert [h.id for h in mod.search(con, "splitting the ledgers")][:1] == ["D-2"]
+assert [h.id for h in mod.about_file(con, "src/a.py")][:1] == ["D-4"]
+assert mod.sync(con, repo) == "fresh"
+assert not mod.is_memory(con)
+loaded = [m for m in sys.modules if m in ("ledger", "rk_ledger")]
+assert not loaded, loaded
+print("fresh ok")
+"""
+
+
+def test_fresh_query_skips_ledger() -> None:
+    """R13: on a fresh index a query loads no ledger module and only stats the
+    ledger file; after an append the same probe does read it (the control)."""
+    with repo_dir() as repo:
+        fixture(repo)
+        rkindex.open_index(repo).close()
+        argv: list[str] = [
+            sys.executable, "-I", "-c", FRESH_PROBE, str(repo),
+            str(HERE / "rkindex.py"),
+        ]
+        r: subprocess.CompletedProcess[str] = subprocess.run(
+            argv, capture_output=True, text=True
+        )
+        assert r.returncode == 0 and r.stdout == "fresh ok\n", (r.stdout, r.stderr)
+        put(repo, [add(20, "D-6", "decision", "one more ruling", "done")])
+        r = subprocess.run(argv, capture_output=True, text=True)
+        assert r.returncode != 0 and "ledger opened" in r.stderr, (r.stdout, r.stderr)
+
+
+def test_locked_index_goes_stale() -> None:
+    """Another session holds the write lock: sync says 'stale' and the old
+    rows still answer; an open on a built index does the same."""
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        other: sqlite3.Connection = sqlite3.connect(
+            db_file(con), isolation_level=None
+        )
+        try:
+            put(repo, [add(20, "D-6", "decision", "one more ruling", "done")])
+            other.execute("BEGIN IMMEDIATE")
+            assert rkindex.sync(con, repo) == "stale"
+            assert ids(rkindex.search(con, "splitting the ledgers"))[0] == "D-2"
+            assert rkindex.entry(con, "D-6") is None
+            late: sqlite3.Connection = rkindex.open_index(repo)
+            try:
+                assert not rkindex.is_memory(late)
+                assert rkindex.entry(late, "D-6") is None
+                rkindex.mark_shown(late, S1, ["e:D-2"])  # lost, not raised
+            finally:
+                late.close()
+            other.execute("ROLLBACK")
+            assert rkindex.sync(con, repo) == "tail"
+            assert rkindex.entry(con, "D-6") is not None
+        finally:
+            other.close()
+            con.close()
+
+
+WORKERS: int = 4
+ROUNDS: int = 50
+
+
+def worker(repo: Path, k: int) -> int:
+    """One session of test_concurrent_sync: append, open, query, mark. Prints
+    how many of its opens fell back to memory."""
+    memory: int = 0
+    for i in range(ROUNDS):
+        put(repo, [
+            add(i, f"T-{k}{i:03d}", "task", f"step {i} of plan {k}", "open",
+                note="n", sid=f"w{k}")
+        ])
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            rkindex.search(con, "splitting the ledgers of the plan")
+            rkindex.about_file(con, "src/a.py")
+            rkindex.related(con, "T-1")
+            rkindex.session_events(con, f"w{k}")
+            rkindex.mark_shown(con, f"w{k}", [f"e:T-{i}"])
+            memory += rkindex.is_memory(con)
+        finally:
+            con.close()
+    print(memory)
+    return 0
+
+
+def test_concurrent_sync() -> None:
+    """R18: 4 processes append and query 50 times each; no exception
+    escapes; the index then equals a rebuild from scratch."""
+    with repo_dir() as repo:
+        fixture(repo)
+        procs: list[subprocess.Popen[str]] = [
+            subprocess.Popen(
+                [sys.executable, "-I", str(Path(__file__).resolve()), "--worker",
+                 str(repo), str(k)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            for k in range(1, WORKERS + 1)
+        ]
+        ends: list[tuple[int, str]] = [
+            (p.returncode, out + err) for p in procs for out, err in [p.communicate()]
+        ]
+        assert all(code == 0 for code, _ in ends), ends
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            assert not rkindex.is_memory(con)
+            n: int = con.execute("SELECT count(*) FROM entries").fetchone()[0]
+            assert n == 9 + WORKERS * ROUNDS, n
+            assert dump(con) == fresh_dump(repo)
+            marks: int = con.execute("SELECT count(*) FROM shown").fetchone()[0]
+            # a mark may lose a lock race or land in a memory fallback
+            assert 0 < marks <= WORKERS * ROUNDS, (marks, ends)
+            fell: int = sum(int(out) for _, out in ends)
+            print(f"  ({marks} of {WORKERS * ROUNDS} marks kept, {fell} opens "
+                  "fell back to memory)")
+        finally:
+            con.close()
+
+
+def main() -> int:
+    if sys.argv[1:2] == ["--worker"]:
+        return worker(Path(sys.argv[2]), int(sys.argv[3]))
+    tests: list[tuple[str, Callable[[], None]]] = [
+        (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
+    ]
+    failed: list[str] = []
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"PASS {name}")
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:  # SystemExit from argparse too
+            failed.append(name)
+            print(f"FAIL {name}: {type(e).__name__}: {e}")
+            if not isinstance(e, AssertionError):
+                traceback.print_exc(limit=3, file=sys.stdout)
+    if failed:
+        print(f"{len(failed)} of {len(tests)} failed: {', '.join(failed)}")
+        return 1
+    print("all ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
