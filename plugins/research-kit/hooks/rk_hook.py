@@ -1710,6 +1710,7 @@ def handoff(mode: str) -> int:
             Path(_pm_root(root)), sid, how,
         )
         today, text = _once(today, text, root)  # what the session block says, once
+        today = _fit_recent(today, CEILING - (len(text) + 1 if text else 0))
     sys.stdout.write(today)
     if text:
         print(text)
@@ -1745,6 +1746,20 @@ def _cut_recent(lines: list[str]) -> str:
                 continue
         out.append(ln)
     return "\n".join(out)
+
+
+def _fit_recent(today: str, room: int) -> str:
+    """`today` with its last rk recent rows (the oldest) left out while it is longer
+    than `room` (DB-161: a refilled row can be longer than the one it replaced);
+    unchanged when it fits or holds no such row."""
+    lines: list[str] = today.split("\n")
+    size: int = len(today)
+    while size > room:
+        rows: list[int] = [i for i, ln in enumerate(lines) if RECENT_ROW_RE.match(ln)]
+        if not rows:
+            break
+        size -= len(lines.pop(rows[-1])) + 1
+    return "\n".join(lines)
 
 
 def _prefix_types(root: str) -> dict[str, str]:

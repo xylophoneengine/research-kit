@@ -1018,6 +1018,71 @@ def test_the_hook_still_reads_the_rows_of_rk_list_and_rk_recent() -> None:  # DB
         assert e is not None and e.group(1) == "T-2", hit
 
 
+def test_the_post_block_stays_under_its_ceiling_after_the_refill() -> None:  # DB-161
+    """The recent list refills from older events after the rows the session block
+    names are dropped (DB-157); an older row can be longer than the dropped one, so
+    while the block is over CEILING, recent rows go from the end (oldest first).
+    A block under CEILING keeps all 15 rows. The case of crit1's bound: 30 tasks
+    of another session run, so the named task's list row is past rk list's 30
+    rows (not dropped) while its recent row is."""
+    hook: ModuleType = _hook()
+    plugin: str = str(Path(hook.__file__).resolve().parent.parent)
+    long: str = "an old task with a long title " + "x" * 40
+    with repo_dir() as repo, env(
+        CLAUDE_PLUGIN_ROOT=plugin, CLAUDE_PROJECT_DIR=str(repo)
+    ):
+        for i in range(1, 31):
+            led(repo, "add", "task", f"r{i}", "--note", "n", "--desc", "d")
+            led(repo, "start", f"T-{i}", sid=S2)
+        led(repo, "add", "task", long, "--note", "n", "--desc", "d")  # T-31
+        for i in range(14):
+            led(repo, "add", "task", f"t{i}", "--note", "n", "--desc", "d")
+        led(repo, "add", "task", "z", "--note", "n", "--desc", "d")  # T-46
+        led(repo, "start", "T-46", sid=S1)
+        listed: str = led(repo, "list")
+        assert "T-46 " not in listed and "+16 more" in listed, listed  # the premise
+        for spare in (0, 300):
+
+            def stub(func: str, budget: int, *a: object) -> str:
+                head: str = "[rk focus] session x\nrunning (1):\n- T-46 lead 0m: z\n"
+                # one under the budget: the hook prints a newline after the block
+                return head + "y" * (budget - 1 - len(head) - spare)
+
+            def given() -> dict[str, object]:
+                return {"session_id": S1}
+
+            hook._recall = stub
+            hook._hook_input = given
+            buf: io.StringIO = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                assert hook.handoff("post") == 0
+            out: str = buf.getvalue()
+            rows: list[str] = [
+                x for x in out.split("\n") if hook.RECENT_ROW_RE.match(x)
+            ]
+            assert not [x for x in rows if " T-46 running: " in x], rows
+            if spare:  # under CEILING: 15 rows, the long one refilled
+                assert len(out) < hook.CEILING and len(rows) == 15, (len(out), rows)
+                assert " T-31 open: an old task " in rows[-1], rows
+                # byte for byte what 4444e61 prints: the same run without the cut
+                fit: Callable[[str, int], str] = hook._fit_recent
+
+                def uncut(today: str, room: int) -> str:
+                    return today
+
+                hook._fit_recent = uncut
+                was: io.StringIO = io.StringIO()
+                try:
+                    with contextlib.redirect_stdout(was):
+                        hook.handoff("post")
+                finally:
+                    hook._fit_recent = fit
+                assert was.getvalue() == out
+            else:  # over by the refill on 4444e61: the oldest row goes
+                assert len(out) <= hook.CEILING, len(out) - hook.CEILING
+                assert len(rows) == 14 and " T-31 " not in out, rows
+
+
 def test_the_hook_wait_is_capped_well_under_the_hook_timeout() -> None:  # DB-155
     hook: ModuleType = _hook()
     for given, want in (
