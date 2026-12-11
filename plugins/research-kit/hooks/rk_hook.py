@@ -2818,9 +2818,11 @@ def _kit_now() -> tuple[str, Path]:
     DB-182: one entry per scope; the project/local entry whose projectPath is this
     session's project wins, else the user entry (or one without a scope, an older
     file); another project's entry is never taken. DB-193: a session in a subfolder
-    of projectPath, or in another checkout of its repo (a linked worktree, the same
-    git common folder), takes that entry too; an exact path beats a parent folder,
-    which beats the common folder."""
+    of projectPath, or in another checkout of its repo (a linked worktree), takes
+    that entry too, both only with the same git common folder (none for both counts
+    as the same for a subfolder; crit5 B1: a nested repo or a plain folder above the
+    repo is another project); an exact path beats the nearest parent folder, which
+    beats the common folder."""
     here: Path = Path(_plugin()) / ".claude-plugin" / "plugin.json"
     try:
         conf: str = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
@@ -2834,7 +2836,7 @@ def _kit_now() -> tuple[str, Path]:
             os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
         ).resolve()
         common: list[Path | None] = []  # the project's git common folder, read once
-        near: tuple[int, tuple[str, Path]] | None = None  # (rank, entry), 1 or 2
+        near: tuple[tuple[int, int], tuple[str, Path]] | None = None  # (rank, entry)
         user: tuple[str, Path] | None = None
         plugins: object = data.get("plugins") if isinstance(data, dict) else None
         for key, entries in (plugins.items() if isinstance(plugins, dict) else ()):
@@ -2865,10 +2867,15 @@ def _kit_now() -> tuple[str, Path]:
                     return found
                 if not common:
                     common.append(_git_common(project))
-                rank: int = 1 if at in project.parents else 2 if (
-                    common[0] is not None and _git_common(at) == common[0]
-                ) else 3
-                if rank < 3 and (near is None or rank < near[0]):
+                # crit5 B1: only inside the session's own repo (a nested repo or a
+                # plain folder above the repo is another project); m1: the nearest
+                # parent wins
+                same: bool = _git_common(at) == common[0]
+                rank: tuple[int, int] | None = (
+                    (1, -len(at.parts)) if same and at in project.parents
+                    else (2, 0) if same and common[0] is not None else None
+                )
+                if rank and (near is None or rank < near[0]):
                     near = (rank, found)
         if near:
             return near[1]

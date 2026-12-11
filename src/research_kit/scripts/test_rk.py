@@ -2306,6 +2306,19 @@ def test_session_loads_siblings_through_rk() -> None:  # DB-172
     session: ModuleType = rk._session()
     assert session.LOAD == [rk._load_sibling], session.LOAD
     assert session._sibling("rk_ledger", "ledger.py") is rk.ledger
+    # crit5 m2: loaded some other way, LOAD is empty: a clear ImportError
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+        "rk_session_bare", RK_PY.with_name("session.py")
+    )
+    assert spec is not None and spec.loader is not None
+    bare: ModuleType = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bare)
+    try:
+        bare._sibling("rk_ledger", "ledger.py")
+    except ImportError as e:
+        assert "rk._session()" in str(e), e
+    else:
+        raise AssertionError("no ImportError with LOAD empty")
 
 
 def test_search_is_still_the_ledger_command() -> None:  # contract 5

@@ -670,6 +670,17 @@ kj "$(ke user 0.5.0), $(ke project 0.5.2 "$GW"), $(ke project 0.5.1 "$GM")"
 g="$(KPD="$GM/sub/dir" kpi db193-rank)"; has db193-rank "now 0.5.1; this session started with 0.5.0" "$g"
 kj "$(ke user 0.5.0), $(ke project 0.5.1 "$GO")"
 g="$(KPD="$GW" kpi db193-other)"; lacks db193-other "The kit on disk" "$g"
+# crit5 B1: a parent folder counts only inside the session's own repo: a nested, separate repo
+# (its own .git) and a repo under a plain, non-repo parent folder never take the outer entry
+GP="$(mktemp -d)"; mkdir -p "$GM/nested/.git" "$GP/repo/.git"
+kj "$(ke user 0.5.0)"; KPD="$GM/nested" ksi db193-nested; KPD="$GP/repo" ksi db193-plain
+kj "$(ke user 0.5.0), $(ke project 0.5.1 "$GM"), $(ke project 0.5.2 "$GP")"
+g="$(KPD="$GM/nested" kpi db193-nested)"; lacks db193-nested "The kit on disk" "$g"
+g="$(KPD="$GP/repo" kpi db193-plain)"; lacks db193-plain "The kit on disk" "$g"
+# crit5 m1: of two parent entries the nearest wins, not the first listed
+kj "$(ke user 0.5.0)"; KPD="$GM/sub/dir" ksi db193-nearest
+kj "$(ke user 0.5.0), $(ke project 0.5.1 "$GM"), $(ke project 0.5.2 "$GM/sub")"
+g="$(KPD="$GM/sub/dir" kpi db193-nearest)"; has db193-nearest "now 0.5.2; this session started with 0.5.0" "$g"
 
 # DB-180: session start prunes state files older than 30 days in sessions/, nothing else
 KS="$KC/research-kit/sessions"; mkdir -p "$KS"

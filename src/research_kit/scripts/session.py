@@ -58,7 +58,12 @@ LOAD: list[Callable[[str, str], ModuleType]] = []
 
 
 def _sibling(name: str, file: str) -> ModuleType:
-    """`file` next to this file, as module `name`, through rk.py's loader."""
+    """`file` next to this file, as module `name`, through rk.py's loader; a clear
+    ImportError when this file was loaded some other way (crit5 m2)."""
+    if not LOAD:
+        raise ImportError(
+            f"session.py needs rk.py's loader for {file}: load it with rk._session()"
+        )
     return LOAD[0](name, file)
 
 
