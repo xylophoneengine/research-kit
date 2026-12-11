@@ -8,6 +8,7 @@ export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
 RK="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/rk.py"
 export RK_INDEX_DIR="$(mktemp -d)"  # the guard calls recall: never the user's cache (crit1 F4)
 export XDG_CACHE_HOME="$(mktemp -d)"  # R18 session state: never the user's ~/.cache
+export CLAUDE_CONFIG_DIR="$(mktemp -d)"  # D-313: never the user's installed_plugins.json
 unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID
 # R4: the guard runs the code under test through RK_BIN (I3), never an rk found on PATH
 RK_BIN="$(mktemp -d)/rk"; export RK_BIN

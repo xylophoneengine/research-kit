@@ -2740,14 +2740,70 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
 
 
 def _kit_state(sid: str) -> Path | None:
-    """<cache>/research-kit/sessions/<sid>.json, <cache> = $XDG_CACHE_HOME or
-    ~/.cache: {"version": the plugin's version at session start, "told": the notice
-    was given}; None for no usable id. Outside every repo, JSON (no pickle); one
-    small file per session, never removed."""
+    """<cache>/research-kit/sessions/<sid>.json, <cache> = $XDG_CACHE_HOME when it is
+    absolute (a relative one is ignored, XDG spec), else ~/.cache: {"version": the
+    plugin's version at session start, "told": the notice was given}; None for no
+    usable id or no home. Outside every repo, JSON (no pickle); one small file per
+    session, not pruned (DB-180)."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
         return None
-    cache: Path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    xdg: str = os.environ.get("XDG_CACHE_HOME", "")
+    try:
+        cache: Path = Path(xdg) if os.path.isabs(xdg) else Path.home() / ".cache"
+    except RuntimeError:  # no HOME and no passwd entry (crit1 f4)
+        return None
     return cache / "research-kit" / "sessions" / f"{sid}.json"
+
+
+def _kit_now() -> tuple[str, Path]:
+    """The kit version installed now and its plugin.json (D-313): the research-kit@*
+    entry of Claude Code's plugins/installed_plugins.json ($CLAUDE_CONFIG_DIR, else
+    ~/.claude) whose installPath sits next to this plugin root (a versioned cache
+    folder, `.../<plugin>/<version>`, keeps its old plugin.json after an update);
+    no match, an unreadable file or another shape: this root's plugin.json (read in
+    place, e.g. --plugin-dir). ('', path) when neither names a version."""
+    here: Path = Path(_plugin()) / ".claude-plugin" / "plugin.json"
+    try:
+        conf: str = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
+        data: object = json.loads(
+            (Path(conf) / "plugins" / "installed_plugins.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        parent: Path = Path(_plugin()).resolve().parent
+        plugins: object = data.get("plugins") if isinstance(data, dict) else None
+        for key, entries in (plugins.items() if isinstance(plugins, dict) else ()):
+            if not str(key).startswith("research-kit@") or not isinstance(entries, list):
+                continue
+            for e in entries:
+                if not isinstance(e, dict):
+                    continue
+                v: object = e.get("version")
+                p: object = e.get("installPath")
+                if (
+                    isinstance(v, str) and v and isinstance(p, str) and p
+                    and Path(p).resolve().parent == parent
+                ):
+                    return v, Path(p) / ".claude-plugin" / "plugin.json"
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return _plugin_version(), here
+
+
+def _changed_after_start(plugin_json: Path, transcript: str) -> bool:
+    """D-314: plugin.json changed after the session began (the creation time of its
+    transcript); False when either time cannot be read (Linux has no creation time,
+    and its ctime moves with every transcript write)."""
+    if not transcript:
+        return False
+    try:
+        st: os.stat_result = os.stat(transcript)
+        born: float | None = getattr(st, "st_birthtime", None)
+        if born is None and os.name == "nt":
+            born = st.st_ctime  # creation time on Windows
+        return born is not None and os.stat(plugin_json).st_mtime > born
+    except (OSError, ValueError):
+        return False
 
 
 def _write_kit_state(path: Path, version: str, told: bool) -> bool:
@@ -2772,13 +2828,16 @@ def _note_kit_start(sid: str) -> None:
         _write_kit_state(path, version, False)
 
 
-def _kit_notice(sid: str) -> str:
-    """R18: once per session, a line when plugin.json on disk names another version
-    than the session saw at its start; '' otherwise. A session with no record yet
-    (started before this kit) records the version now. Quiet when plugin.json or
-    the state cannot be read or written (no notice rather than one per prompt)."""
+def _kit_notice(sid: str, transcript: str) -> str:
+    """R18: once per session, a line when the kit installed now (`_kit_now`, D-313)
+    names another version than the session saw at its start; '' otherwise. A session
+    with no record yet (started before this kit) takes its own plugin root's version
+    as its start; when that equals the installed one, it is told only if plugin.json
+    changed after its transcript was created (D-314), else recorded silently. Quiet
+    when nothing can be read or the state cannot be written (no notice rather than
+    one per prompt)."""
     path: Path | None = _kit_state(sid)
-    now: str = _plugin_version()
+    now, src = _kit_now()
     if path is None or not now:
         return ""
     try:
@@ -2787,9 +2846,19 @@ def _kit_notice(sid: str) -> str:
         state = None
     old: object = state.get("version") if isinstance(state, dict) else None
     if not isinstance(old, str) or not old:
-        _write_kit_state(path, now, False)
-        return ""
-    if old == now or (isinstance(state, dict) and state.get("told") is True):
+        old = _plugin_version() or now
+        if old == now:
+            if not _changed_after_start(src, transcript):
+                _write_kit_state(path, now, False)
+                return ""
+            if not _write_kit_state(path, now, True):
+                return ""
+            return (
+                f"[research-kit] The kit on disk ({now}) changed after this session "
+                "started. At your next stop, tell the user to compact or restart the "
+                "session so the new kit's hooks, skills and rules apply."
+            )
+    elif old == now or (isinstance(state, dict) and state.get("told") is True):
         return ""
     if not _write_kit_state(path, old, True):
         return ""
@@ -2813,7 +2882,8 @@ def prompt() -> int:
         if text and len(text) < 300 and COMPACT_RE.search(text) else ""
     )
     sid: str = _hook_sid(data)
-    said = "\n".join(x for x in (said, _kit_notice(sid)) if x)  # R18
+    notice: str = _kit_notice(sid, _field(data, "transcript_path"))  # R18
+    said = "\n".join(x for x in (said, notice) if x)
     if not _rk_bin():  # R6 (D-297): the user sees the install line with each prompt
         out: dict[str, object] = {"systemMessage": INSTALL}
         if said:

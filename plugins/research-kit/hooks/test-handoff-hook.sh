@@ -8,6 +8,7 @@ export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
 RK="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/rk.py"
 export RK_INDEX_DIR="$(mktemp -d)"  # the hooks call recall: never the user's cache (crit1 F4)
 export XDG_CACHE_HOME="$(mktemp -d)"  # R18 session state: never the user's ~/.cache
+export CLAUDE_CONFIG_DIR="$(mktemp -d)"  # D-313: never the user's installed_plugins.json
 fail=0
 exec </dev/null  # the start hook reads its input JSON from stdin: never wait on the caller's
 unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID  # hermetic: the runner's session must not claim (S-6 R2)
@@ -539,6 +540,51 @@ ks kit-w 2>/dev/null; kv 0.3.5; g="$(kp kit-w 2>&1)"; KC="$KCK"
 lacks kit-ro "The kit on disk" "$g"; lacks kit-ro "Traceback" "$g"
 g="$(kp '../evil')"; lacks kit-badsid "The kit on disk" "$g"; lacks kit-badsid "Traceback" "$g"
 [ -e "$KC/research-kit/evil.json" ] && { echo "FAIL kit-badsid wrote outside sessions/"; fail=1; }
+# crit1 f1: a relative XDG_CACHE_HOME is ignored (XDG spec): ~/.cache, never the cwd (the repo)
+KH="$(mktemp -d)"; KW="$(mktemp -d)"
+(cd "$KW" && export HOME="$KH" XDG_CACHE_HOME=relcache CLAUDE_PLUGIN_ROOT="$KP" CLAUDE_PROJECT_DIR="$R" &&
+  bash "$H" start <<<'{"session_id": "kit-rel"}' >/dev/null)
+[ -e "$KW/relcache" ] && { echo "FAIL kit-relxdg wrote under the cwd"; fail=1; }
+[ -f "$KH/.cache/research-kit/sessions/kit-rel.json" ] || { echo "FAIL kit-relxdg no state in ~/.cache"; fail=1; }
+
+# D-314: a session with no record is told once when plugin.json changed after its transcript
+# was created; a kit older than the session is recorded silently (no transcript time: silent)
+KT="$(mktemp)"
+kpt() { (export CLAUDE_PLUGIN_ROOT="$KP" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="$R"
+  bash "$HOOKS/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"transcript_path\": \"$KT\", \"prompt\": \"ok\"}"); }
+kv 0.4.0; touch -t 203001010000 "$KP/.claude-plugin/plugin.json"
+if python3 -c 'import os, sys; sys.exit(not hasattr(os.stat("/"), "st_birthtime"))'; then
+  g="$(kpt kit-seed)"; has kit-seed "The kit on disk (0.4.0) changed after this session started" "$g"
+  has kit-seed "compact or restart" "$g"
+  g="$(kpt kit-seed)"; lacks kit-seed-twice "The kit on disk" "$g"
+fi  # Linux has no creation time: the seed stays silent there (kit-seed-quiet covers it)
+touch -t 200001010000 "$KP/.claude-plugin/plugin.json"
+g="$(kpt kit-seedq)"; lacks kit-seed-quiet "The kit on disk" "$g"
+kv 0.4.1; g="$(kpt kit-seedq)"; has kit-seed-quiet-then "now 0.4.1; this session started with 0.4.0" "$g"
+
+# D-313: a versioned install (cache/<mkt>/<plugin>/<version>/) keeps its old plugin.json after
+# an update; the version installed now comes from installed_plugins.json ($CLAUDE_CONFIG_DIR)
+KM="$(mktemp -d)/research-kit"; KD="$(mktemp -d)"
+mkdir -p "$KM/0.5.0/.claude-plugin" "$KM/0.5.1/.claude-plugin" "$KD/plugins"
+printf '{"version": "0.5.0"}\n' > "$KM/0.5.0/.claude-plugin/plugin.json"
+printf '{"version": "0.5.1"}\n' > "$KM/0.5.1/.claude-plugin/plugin.json"
+ki() { printf '{"version": 2, "plugins": {"research-kit-lit@m": [{"installPath": "%s/9.9.9", "version": "9.9.9"}], "research-kit@m": [{"scope": "user", "installPath": "%s/%s", "version": "%s"}]}}\n' "$KM" "$KM" "$1" "$1" > "$KD/plugins/installed_plugins.json"; }
+kpi() { (export CLAUDE_PLUGIN_ROOT="$KM/0.5.0" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="$R" CLAUDE_CONFIG_DIR="$KD"
+  bash "$HOOKS/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"prompt\": \"ok\"}"); }
+ksi() { (export CLAUDE_PLUGIN_ROOT="$KM/0.5.0" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="$R" CLAUDE_CONFIG_DIR="$KD"
+  bash "$H" start <<<"{\"session_id\": \"$1\", \"source\": \"startup\"}" >/dev/null); }
+ki 0.5.0; ksi inst-a; g="$(kpi inst-a)"; lacks inst-none "The kit on disk" "$g"
+ki 0.5.1; g="$(kpi inst-a)"; has inst-once "now 0.5.1; this session started with 0.5.0" "$g"
+g="$(kpi inst-a)"; lacks inst-twice "The kit on disk" "$g"
+g="$(kpi inst-seed)"; has inst-seed "now 0.5.1; this session started with 0.5.0" "$g"  # no record
+# a malformed or foreign installed_plugins.json: quiet, then today's in-place read
+for bad in 'not json' '[]' '{"plugins": []}' '{"plugins": {"research-kit@m": [{"installPath": 5}]}}' \
+  '{"plugins": {"research-kit@m": "x"}}'; do
+  printf '%s' "$bad" > "$KD/plugins/installed_plugins.json"; g="$(kpi inst-b 2>&1)"
+  lacks "inst-bad $bad" "The kit on disk" "$g"; lacks "inst-bad $bad" "Traceback" "$g"
+done
+printf '{"version": "0.5.2"}\n' > "$KM/0.5.0/.claude-plugin/plugin.json"
+g="$(kpi inst-b)"; has inst-fallback "now 0.5.2; this session started with 0.5.0" "$g"
 
 [ "$fail" = 0 ] && echo "handoff hook tests ok"
 exit "$fail"
