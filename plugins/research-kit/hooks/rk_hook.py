@@ -1247,8 +1247,9 @@ class _Judge:
         judged line by line (a delete on a readable line still denies); a line that
         does not read makes the command ask (crit1 B2: bash may run a delete whose
         quote spans lines before it hits the syntax error). Python need not read.
-        Ceiling (D-270, DB-100 m2): a body PowerShell reads is read with bash quoting
-        too, so a PowerShell body bash cannot read asks the lead (agents: denied)."""
+        Ceiling (D-270, DB-100 m2): a body PowerShell reads is read only with bash
+        quoting, so a PowerShell body bash cannot read asks the lead (agents:
+        denied)."""
         if PYDEL.search(text):
             self.deny = True
             return
