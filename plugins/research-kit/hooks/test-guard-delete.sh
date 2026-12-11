@@ -213,6 +213,29 @@ for c in "rg -n x $V" "find skills -name waste.sh" "diff $V /tmp/y" "shellcheck 
   ta deny "$c | sh"; ta deny "$c > /tmp/x"
 done
 ta deny 'python3 -I rk.py add debt "waste.sh: rg reads it" --who x'
+# DB-167: a line of plain readers only (cat, grep, head, ...: no option runs or writes) reads the
+# helper through $name, ${name}, a glob or a { ...; } group; any other command keeps the
+# expansion check, and the command word is never an expansion. tw: a subagent in a repo without a
+# ledger, so the teammate rule (M) is off and a deny is the waste rule's
+NL="$(mktemp -d)"; tw() { CLAUDE_PROJECT_DIR="$NL" ta "$@"; }
+ta none 'cat $CLAUDE_PLUGIN_ROOT/skills/waste/waste.sh'; ta none 'cat ${CLAUDE_PLUGIN_ROOT}/skills/waste/waste.sh'
+ta none 'cat skills/waste/waste.sh*'; ta none 'head -n 5 skills/*/waste.sh'; ta none '{ cat skills/waste/waste.sh; }'
+ta none 'grep -n reason "$HOME/skills/waste/waste.sh" | head'; ta none 'cd $HOME && wc -l skills/{waste,x}/waste.sh'
+for c in '$X skills/waste/waste.sh a b c' 'c$X skills/waste/waste.sh a b c' '"$X" skills/waste/waste.sh' \
+  '{ bash skills/waste/waste.sh a b c; }' 'cat skills/waste/waste.sh; $X a b c' 'cat ${X:-$(id)}/skills/waste/waste.sh' \
+  'cat ${X:-a}/skills/waste/waste.sh' 'cat ${!X}/skills/waste/waste.sh' 'cat $X/skills/waste/waste.sh | sh' \
+  'cat $X/skills/waste/waste.sh > /tmp/x' 'rg x $X/skills/waste/waste.sh' 'diff $X/skills/waste/waste.sh /tmp/x' \
+  'ca? skills/waste/waste.sh a b c' 'cat skills/waste/waste.sh; ${X} a b c' '{ cat x; } && skills/waste/waste.sh a b c'; do
+  tw deny "$c"
+done
+tw none 'cat $CLAUDE_PLUGIN_ROOT/skills/waste/waste.sh'; tw none '{ cat skills/waste/waste.sh; }'
+# DB-165: rg reads the helper with a short list of common long options; others are refused
+ta none "rg --line-number --ignore-case -e x $V"; ta none "rg --fixed-strings --context 2 --glob '*.sh' x $V"
+ta none "rg --count --word-regexp --type sh x $V"; ta none "rg --files-with-matches --regexp=x $V"
+for o in --stats --json --pretty --sort=path --no-config --passthru --colors=x --type-list --vimgrep --null; do
+  tw deny "rg $o x $V"
+done
+tw none "rg --count --word-regexp --type sh x $V"
 # D-265 (a): git takes a unique prefix of --output, also spelled with quotes or a backslash
 ta deny "git log --outp=/tmp/x -p -- $V"; ta deny "git show HEAD:$V --outpu\\t=/tmp/x"; ta deny "git diff '--out'=/tmp/x $V"
 # crit8 B2: blank_quoted is quadratic; a long line takes the old path at once (deny) instead of
@@ -496,7 +519,7 @@ case "$reason" in "pm/ledger.jsonl and pm/STATUS.md are written only by the ledg
 # make a scratch copy, and that copy passes
 t deny 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl'; ta deny 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl'; t none 'cp -R pm /tmp/s/'
 reason="$(jq -n --arg c 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl' '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-case "$reason" in *"so ask the user. A scratch copy for a test: copy the whole pm folder into a folder outside the repo (cp -R pm <dir>/).") ;;
+case "$reason" in *"so ask the user. A scratch copy for a test: copy the whole pm folder into a folder outside the repo (cp -R pm <dir>/). The copy is guarded by its file names too: change it only through rk with --repo <dir>, never by hand.") ;;
   *) echo "FAIL ledger write reason lacks the scratch copy: $reason"; fail=1;; esac
 for c in 'grep x pm/ledger.jsonl' 'cat pm/ledger.jsonl | head' 'cp pm/ledger.jsonl /tmp/copy.jsonl' 'sed -n 1p pm/ledger.jsonl' \
   'wc -l pm/ledger.jsonl > /tmp/n' 'diff pm/ledger.jsonl /tmp/x' 'echo pm/ledger.jsonl' 'echo x > pm/ledger.jsonl.bak' \
@@ -654,6 +677,20 @@ for c in "env -S 'rm\\_-rf\\_x'" "env -S 'echo \${HOME}'" "env --split-s='rm -rf
   t deny "$c"; ta deny "$c"
 done
 for c in 'npm x -- eslint .' 'yarn workspace a run build' 'pnpm -C d run build'; do
+  t none "$c"
+done
+# DB-166 rest (T-294): pnpm --shell-mode / -c joins the words after it into one shell line (also
+# before exec, and for dlx); bun exec runs a shell line, bun run / bun <bin> run a bin; a global
+# option that may take no value (pnpm -w) leaves the next word a possible verb
+for c in "pnpm exec --shell-mode 'rm -rf x'" "pnpm --shell-mode exec 'rm -rf x'" "pnpm dlx --shell-mode 'rm x'" \
+  "pnpm -r --shell-mode exec 'rm x'" "pnpm exec -c echo 'a; rm x'" "pnpm exec --shell-mode grep 'x; rm y'" \
+  'pnpm -w exec rm x' 'pnpm -w rimraf x' 'pnpm -w run rimraf x' 'pnpm -w dlx rimraf x' 'bun run rimraf dist' \
+  'bun rimraf dist' "bun exec 'rm -rf x'" "bun exec 'echo a && rm x'" 'bun --cwd d run rimraf dist' \
+  'yarn workspace a run rimraf x' 'yarn -w workspace a exec rm x'; do
+  t deny "$c"; ta deny "$c"
+done
+for c in 'bun run build' "bun exec 'echo hi'" "pnpm exec --shell-mode 'echo hi'" 'pnpm -w exec eslint .' 'pnpm -w run build' \
+  "pnpm exec -c echo 'rm is a word'" 'bun test'; do
   t none "$c"
 done
 # R15 (D-292): a single test run, rk command or temp-folder script: no decision (normal flow)

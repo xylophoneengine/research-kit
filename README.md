@@ -902,13 +902,14 @@ outside the plugin.
 
 A `PreToolUse` hook (`hooks/guard-delete.sh`) denies Bash commands that
 delete (`rm`, `rmdir`, `unlink`, `srm` and `rimraf` (also through `npx`,
-`bunx`, `pnpx`, `npm`/`pnpm`/`yarn`/`bun exec|dlx|x`, `yarn`/`pnpm rimraf` and
-`yarn`/`pnpm run rimraf`), `git rm`/`clean`/`worktree prune`, `git worktree
+`bunx`, `pnpx`, `npm`/`pnpm`/`yarn`/`bun exec|dlx|x`, `yarn`/`pnpm`/`bun rimraf`
+and `yarn`/`pnpm`/`bun run rimraf`), `git rm`/`clean`/`worktree prune`, `git worktree
 remove --force`, `git branch -D`, `find -delete`, `rsync --delete*`/`--del`/
 `--remove-source-files`/`--remove-sent-files`, Python `rmtree`/`os.remove`/
 `os.unlink`/`os.rmdir`, `node` code with `rm`/`rmdir`/`unlink(Sync)(`, `perl`
 code with `unlink`/`rmdir`/`rmtree`/`remove_tree`), reads the line of `npx
--c`, `npm exec -c|--call`, `env -S|--split-string`, `flock -c|--command` and
+-c`, `npm exec -c|--call`, `pnpm exec|dlx -c|--shell-mode`, `bun exec`,
+`env -S|--split-string`, `flock -c|--command` and
 `script -c|--command` as a shell line and `npm`/`pnpm`/`yarn exec <cmd>` as
 `<cmd>`, asks before `git worktree remove`, `git branch -d`, `git reset --hard`
 and `git stash drop`/`clear` (a teammate is denied), and never approves

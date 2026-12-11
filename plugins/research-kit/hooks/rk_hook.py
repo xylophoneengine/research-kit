@@ -38,13 +38,14 @@ WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name ==
 # quoted "rm" x is read, quotes removed): the ceiling of a text heuristic, not a bug; a
 # PowerShell AST parse (or a sandbox) would lift it, if an agent ever tries it.
 # The Bash deny set: rm, rmdir, unlink, rimraf (also npx / bunx / pnpx, npm / pnpm /
-# yarn / bun exec|dlx|x, yarn / pnpm rimraf, yarn / pnpm run rimraf), srm, git rm /
-# clean / worktree prune, git worktree remove --force, git branch -D, find -delete,
-# rsync --delete* / --del / --remove-source-files / --remove-sent-files, Python rmtree /
-# os.remove / os.unlink / os.rmdir, node code with rm / rmdir / unlink(Sync)(, perl code
-# with unlink / rmdir / rmtree / remove_tree; the line of npx -c, npm exec -c|--call,
-# env -S|--split-string, flock -c|--command and script -c|--command is judged as bash
-# -c, and npm / pnpm / yarn exec <cmd> as <cmd> (DB-166);
+# yarn / bun exec|dlx|x, yarn / pnpm / bun rimraf, yarn / pnpm / bun run rimraf), srm,
+# git rm / clean / worktree prune, git worktree remove --force, git branch -D, find
+# -delete, rsync --delete* / --del / --remove-source-files / --remove-sent-files, Python
+# rmtree / os.remove / os.unlink / os.rmdir, node code with rm / rmdir / unlink(Sync)(,
+# perl code with unlink / rmdir / rmtree / remove_tree; the line of npx -c, npm exec
+# -c|--call, pnpm exec|dlx -c|--shell-mode, bun exec, env -S|--split-string, flock
+# -c|--command and script -c|--command is judged as bash -c, and npm / pnpm / yarn exec
+# <cmd> as <cmd> (DB-166);
 # asks: git worktree remove, branch -d, reset --hard, stash drop / clear. Ceiling
 # (D-264, DB-100): git checkout -- <path> / -f, git restore, git switch
 # --discard-changes and git reset --merge (they overwrite; a path cannot be told from
@@ -220,21 +221,11 @@ READERS: frozenset[str] = frozenset(
 # that diff / log / show run: a file the command text does not show runs the helper,
 # like a script that calls it (not judged here)
 READ_OPTS: dict[str, tuple[str, str, frozenset[str]]] = {
+    # rg long options: only common ones (DB-165); the short flags cover the rest
     "rg": ("0abcFHhiIlLnNopPqsSuUvVwx.", "ABCdeEfgjmMrtT", frozenset({
-        "--", "--after-context", "--before-context", "--context", "--regexp",
-        "--file", "--glob", "--iglob", "--threads", "--max-count", "--max-columns",
-        "--replace", "--type", "--type-not", "--max-depth", "--encoding", "--count",
-        "--count-matches", "--files", "--files-with-matches", "--files-without-match",
-        "--fixed-strings", "--follow", "--hidden", "--ignore-case", "--smart-case",
-        "--case-sensitive", "--invert-match", "--line-number", "--no-line-number",
-        "--no-filename", "--with-filename", "--no-heading", "--heading",
-        "--only-matching", "--word-regexp", "--line-regexp", "--multiline",
-        "--multiline-dotall", "--pcre2", "--text", "--unrestricted", "--no-ignore",
-        "--no-ignore-vcs", "--no-messages", "--no-config", "--color", "--colors",
-        "--column", "--null", "--quiet", "--sort", "--sortr", "--stats",
-        "--type-list", "--vimgrep", "--json", "--trim", "--passthru",
-        "--max-filesize", "--byte-offset", "--pretty", "--context-separator",
-        "--help", "--version",
+        "--", "--regexp", "--fixed-strings", "--ignore-case", "--word-regexp",
+        "--line-number", "--context", "--after-context", "--before-context",
+        "--glob", "--type", "--count", "--files-with-matches",
     })),
     "diff": ("abBdeEinNpqrsTtuwyZ", "CUWxXILSF", frozenset({  # not -l: it runs pr
         "--", "--brief", "--report-identical-files", "--context", "--unified",
@@ -1073,6 +1064,22 @@ def _pkg_word(args: list[str], i: int, dashdash: bool = False) -> int:
     return i
 
 
+def _pkg_verbs(args: list[str]) -> list[int]:
+    """The indices that may hold the verb of an npm / pnpm / yarn / bun command: the
+    first word that is no option, and the word after each PKG_EXEC_ARG option (npm -w
+    takes a value, pnpm -w none: DB-166)."""
+    ks: list[int] = []
+    i: int = 0
+    while i < len(args) and args[i] != "--":
+        if args[i][:1] != "-" or args[i] == "-":
+            return ks + [i]
+        i += 1
+        if args[i - 1] in PKG_EXEC_ARG and i < len(args):
+            ks.append(i)
+            i += 1
+    return ks
+
+
 def _wrapper_lines(words: list[str], win: bool) -> tuple[list[str], bool]:
     """DB-166: (the values wrappers run as a command line, along the chain _unwrap
     walks: env -S / --split-string, flock -c / --command (before or right after its
@@ -1420,35 +1427,7 @@ class _Judge:
             pat: str = PERL_DEL if names[0] == "perl" else NODE_DEL
             self.deny = self.deny or any(re.search(pat, a, re.A) for a in args)
         elif names[0] in PKG_RUN | PKG_EXEC:
-            bins: bool = names[0] in PKG_RUN or names[1:2] in (
-                ["exec"], ["dlx"], ["x"]
-            )
-            # yarn / pnpm <bin> also run a bin by name (T-267 m2)
-            self.deny = self.deny or any(
-                n.split("@")[0] == "rimraf"
-                for n in (names[1:] if bins else names[1:2])
-            ) and (bins or names[0] in ("yarn", "pnpm"))
-            for j, a in enumerate(args if bins else []):  # -c / --call: a shell line
-                if a in ("-c", "--call") and j + 1 < len(args):
-                    self.line(args[j + 1], depth + 1)
-                elif a.startswith("--call="):
-                    self.line(a[7:], depth + 1)
-            # DB-166: exec <cmd> (npm x too: F6) runs <cmd>; yarn / pnpm run rimraf,
-            # also after global options (pnpm -C d run: F7)
-            sub: int = _pkg_word(args, 0)
-            verb: str = names[1 + sub] if sub < len(args) else ""
-            if names[0] == "yarn" and verb == "workspace":  # yarn workspace <name> ..
-                sub = _pkg_word(args, sub + 2)
-                verb = names[1 + sub] if sub < len(args) else ""
-            if names[0] in ("npm", "pnpm", "yarn") and (
-                verb == "exec" or (names[0] == "npm" and verb == "x")
-            ):
-                self._cmd(args[_pkg_word(args, sub + 1, True):], depth, win)
-            if names[0] in ("yarn", "pnpm") and verb == "run":
-                k: int = _pkg_word(args, sub + 1)
-                self.deny = self.deny or (
-                    k < len(args) and names[1 + k].split("@")[0] == "rimraf"
-                )
+            self._pkg(names[0], args, depth, win)
         for k, n in enumerate(names):
             if _is_py(n, win):
                 code: list[str] | None = _py_code(argv[k + 1:])
@@ -1469,6 +1448,40 @@ class _Judge:
             i += 1 if argv[i - 1] in ("-o", "+o", "-O", "+O") else 0
         if c < len(argv) and i < len(argv):
             self.line(argv[i], depth + 1)
+
+    def _pkg(self, tool: str, args: list[str], depth: int, win: bool) -> None:
+        """npx / bunx / pnpx and npm / pnpm / yarn / bun with arguments `args`
+        (DB-166): the line of -c / --call / --shell-mode, joined with the words after
+        it (pnpm runs them in a shell), a rimraf they run as a bin (exec|dlx|x, yarn /
+        pnpm / bun <bin> and run <bin>), the command exec (npm x too: F6) runs and the
+        line bun exec runs, also after global options (pnpm -C d run: F7), and the word
+        after each option that may take no value (pnpm -w) read as the verb too."""
+        names: list[str] = [_name(w, win) for w in args]
+        for j, a in enumerate(args):
+            if a in ("-c", "--call", "--shell-mode") and j + 1 < len(args):
+                self.line(args[j + 1], depth + 1)
+                self.line(" ".join(args[j + 1:]), depth + 1)
+            elif a.startswith("--call="):
+                self.line(a[7:], depth + 1)
+        if tool in PKG_RUN:
+            self.deny = self.deny or any(n.split("@")[0] == "rimraf" for n in names)
+            return
+        for k in _pkg_verbs(args):
+            verb: str = names[k]
+            rest: int = _pkg_word(args, k + 1)
+            if tool == "yarn" and verb == "workspace":  # yarn workspace <name> ...
+                self._pkg(tool, args[k + 2:], depth, win)
+            elif verb in ("exec", "dlx", "x"):
+                self.deny = self.deny or any(
+                    n.split("@")[0] == "rimraf" for n in names[k + 1:]
+                )
+                if tool == "bun" and verb == "exec":
+                    self.line(" ".join(args[k + 1:]), depth + 1)
+                elif verb == "exec" or (tool == "npm" and verb == "x"):
+                    self._cmd(args[_pkg_word(args, k + 1, True):], depth, win)
+            elif tool != "npm":  # yarn / pnpm / bun <bin> and run <bin> (T-267 m2)
+                bin_: str = names[rest] if verb == "run" and rest < len(args) else verb
+                self.deny = self.deny or bin_.split("@")[0] == "rimraf"
 
     def _find(self, args: list[str], depth: int, win: bool) -> None:
         if "-delete" in args:
@@ -1602,16 +1615,20 @@ def _reads(w: list[str]) -> bool:
 
 def _waste_read_only(cmd: str) -> bool:
     """P9, DB-159: `cmd` is one plain line of at most CAP characters (no newline,
-    heredoc, $( ), backtick, $'', ${ }, process substitution, no expansion left)
-    whose every simple command _reads, with no redirection that writes but
-    >/dev/null (also 2>, &>) and >&1, >&2 (also 2>&1)."""
+    heredoc, $( ), backtick, $'', ${ } but ${name}, process substitution) whose every
+    simple command _reads, with no redirection that writes but >/dev/null (also 2>,
+    &>) and >&1, >&2 (also 2>&1). No expansion may be left, unless every command
+    word is a READERS name as typed (DB-167: none of their options runs or writes,
+    so $name, a glob or a brace in their words is harmless; for rg or diff a
+    variable could become --pre=...); { and } of a group are no command."""
+    line: str = re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", "$V", cmd)  # ${name}: $name
     if (
-        len(cmd) > CAP or "--output" in cmd or _expands(cmd)
-        or any(t in cmd for t in ("\n", "<<", "$(", "`", "$'", "${"))
+        len(cmd) > CAP or "--output" in cmd
+        or any(t in line for t in ("\n", "<<", "$(", "`", "$'", "${"))
     ):
         return False
     try:
-        top, subs = _Lexer(cmd, False, [0]).run()
+        top, subs = _Lexer(line, False, [0]).run()
         toks: list[tuple[bool, str]] = _words(top)
     except _Unreadable:
         return False
@@ -1622,9 +1639,14 @@ def _waste_read_only(cmd: str) -> bool:
             or (t == ">&" and nxt in ("1", "2"))
         ):
             return False
-    return not subs and all(
-        _reads(c.words) for pipe in _pipelines(toks, []) for c in pipe
-    )
+    cmds: list[list[str]] = [
+        c.words[1:] if c.words[:1] == ["{"] else c.words
+        for pipe in _pipelines(toks, []) for c in pipe
+    ]
+    cmds = [w for w in cmds if w not in ([], ["}"])]
+    if not all(w[0] in READERS for w in cmds) and _expands(line):
+        return False
+    return not subs and all(_reads(w) for w in cmds)
 
 
 def _ps_del(skel: str) -> bool:
@@ -2312,10 +2334,12 @@ REFUSED_REPORT_NAME: re.Pattern[str] = re.compile(
 )
 
 
-# DB-160 (D-263): a target is judged by its path text, inside the repo or not
+# DB-160 (D-263): a target is judged by its path text, inside the repo or not, so the
+# copy's files stay guarded too (DB-164)
 SCRATCH_COPY: str = (
     " A scratch copy for a test: copy the whole pm folder into a folder outside the "
-    "repo (cp -R pm <dir>/)."
+    "repo (cp -R pm <dir>/). The copy is guarded by its file names too: change it "
+    "only through rk with --repo <dir>, never by hand."
 )
 
 

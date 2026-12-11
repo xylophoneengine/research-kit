@@ -73,7 +73,8 @@ for w in add start close drop shelve reopen set supersede reref stage-close impo
 done
 case "$er" in *"$RK_BIN\" doctor"*"names the line"*) ;; *) echo "FAIL edit reason does not name rk doctor"; fail=1;; esac
 case "$er" in *"by hand outside Claude"*) ;; *) echo "FAIL edit reason lacks the by-hand clause"; fail=1;; esac
-case "$er" in *"by hand outside Claude, so ask the user. A scratch copy for a test: copy the whole pm folder into a folder outside the repo (cp -R pm <dir>/).") ;;
+# DB-164: the sentence also says the copy stays guarded by its names (no hand edit of it)
+case "$er" in *"by hand outside Claude, so ask the user. A scratch copy for a test: copy the whole pm folder into a folder outside the repo (cp -R pm <dir>/). The copy is guarded by its file names too: change it only through rk with --repo <dir>, never by hand.") ;;
   *) echo "FAIL edit reason lacks the scratch copy (DB-160)"; fail=1;; esac
 case "$(reason Agent prompt $'DELIVERABLE: x')" in
   "refused:"*"TASK: T-"*) ;; *) echo "FAIL brief reason text"; fail=1;; esac
@@ -176,7 +177,7 @@ t none Write file_path "$R/inbox.jsonl"
 nr="$(reason Write file_path "$R/pm/inbox.jsonl")"
 case "$nr" in *"$RK_BIN\" note add"*) ;; *) echo "FAIL store reason lacks rk note: $nr"; fail=1;; esac
 case "$nr" in *"$RK_BIN\" inbox"*) ;; *) echo "FAIL store reason lacks rk inbox: $nr"; fail=1;; esac
-case "$nr" in *"suggestions. A scratch copy for a test: "*"(cp -R pm <dir>/).") ;; *) echo "FAIL store reason lacks the scratch copy: $nr"; fail=1;; esac
+case "$nr" in *"suggestions. A scratch copy for a test: "*"(cp -R pm <dir>/). The copy is guarded by its file names too: "*"never by hand.") ;; *) echo "FAIL store reason lacks the scratch copy: $nr"; fail=1;; esac
 
 # a lone surrogate in a brief (A4 m2, DB-85) must not crash the hook: the check still runs
 # (T-9 does not exist: refused). The JSON is written raw, jq cannot make a lone surrogate.
