@@ -19,6 +19,9 @@ pat@example.invalid
 token": _cmd_token
 token: ffffffff
 # Geist web fonts (OFL) bundled with the ledger browser UI; compressed binary.
+# The first path is where 47bb9eb added them (scanned by --all), the second where
+# T-270 moved them.
 binary:plugins/research-kit/skills/research-kit/ui/dist/assets/geist-*.woff2
+binary:src/research_kit/ui/dist/assets/geist-*.woff2
 # README screenshot of the ledger viewer (PNG); visible words checked by hand against the denylist.
 binary:assets/viewer-board.png

@@ -57,7 +57,7 @@ LOCAL_DIR: str = ".index"  # next to the ledger when $RK_INDEX_DIR is unset
 IGNORE_FILE: str = ".gitignore"
 FTS_ENV: str = "RK_INDEX_FTS"  # "0" forces the scan backend
 SCRIPT: Path = Path(__file__).resolve()
-KIT_JSON: Path = SCRIPT.parents[3] / ".claude-plugin" / "plugin.json"
+KIT_VERSION: Path = SCRIPT.parents[1] / "VERSION"
 LOCK_TIMEOUT_S: float = 0.25  # wait for another session's sync, then go stale
 SHOWN_DAYS: int = 30  # `shown` rows older than this go on a full rebuild
 GUARD_BYTES: int = 256
@@ -158,12 +158,12 @@ def _ledger() -> ModuleType:
 
 @functools.lru_cache(maxsize=None)
 def _kit() -> str:
-    """The plugin version, read without loading ledger.py ('unknown' if not)."""
+    """The kit version (VERSION), read without loading ledger.py ('unknown' if not)."""
     try:
-        v: object = json.loads(KIT_JSON.read_text(encoding="utf-8")).get("version")
-    except (OSError, ValueError, AttributeError):
+        v: str = KIT_VERSION.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
         return "unknown"
-    return v if isinstance(v, str) and v else "unknown"
+    return v or "unknown"
 
 
 def _ledger_path(repo: Path) -> Path:

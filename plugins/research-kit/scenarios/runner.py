@@ -113,12 +113,17 @@ def session_id(name: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, "rk-scenario-" + name))
 
 
+def core_scripts(root: Path) -> Path:
+    """The core's scripts beside a plugin root: <clone>/src/research_kit/scripts for
+    <clone>/plugins/research-kit (T-270 step 0)."""
+    return root.parent.parent / "src" / "research_kit" / "scripts"
+
+
 def resolve_plugin_root(arg: str | None, env: Mapping[str, str]) -> Path:
     """--plugin-root, else RK_SCENARIO_PLUGIN_ROOT, else the tree this file lives in."""
     given: str = arg or env.get("RK_SCENARIO_PLUGIN_ROOT", "") or ""
     root: Path = Path(given).resolve() if given else HERE.parent
-    need: list[Path] = [root / "skills" / "research-kit" / "scripts" / "rk.py",
-                        root / "hooks" / "rk_hook.py"]
+    need: list[Path] = [core_scripts(root) / "rk.py", root / "hooks" / "rk_hook.py"]
     missing: list[str] = [str(p) for p in need if not p.is_file()]
     if missing:
         raise SystemExit(f"plugin root {root} lacks: {', '.join(missing)}")
@@ -196,14 +201,18 @@ def subst(obj: Any, values: dict[str, str]) -> Any:
 
 
 def home_leak(out: str, root: Path, tmp: Path) -> bool:
-    """The user's home prefix in hook output (R24). The plugin's own path is cut out
-    first (the rk() line prints it); a temp dir under HOME makes the check moot."""
+    """The user's home prefix in hook output (R24). The plugin's and the core's own
+    paths are cut out first (the rk() line prints the core's); a temp dir under HOME
+    makes the check moot."""
     home: str = os.path.expanduser("~")
     if len(home) < 4 or home == "~" or str(tmp).startswith(home):
         return False
     text: str = out
+    core: Path = core_scripts(root)
     for p in {str(root), str(root.resolve()), root.as_posix()}:
         text = text.replace(p, "<plugin>")
+    for p in {str(core), str(core.resolve()), core.as_posix()}:
+        text = text.replace(p, "<core>")
     return home in text or home.replace("\\", "/") in text
 
 
@@ -321,7 +330,7 @@ class Play:
         setup: dict[str, Any] = scn.get("setup") or {}
         wt: Any = setup.get("worktree")
         self.wt: Path = self.tmp / (wt if isinstance(wt, str) else "wt")
-        self.rk_py: Path = root / "skills" / "research-kit" / "scripts" / "rk.py"
+        self.rk_py: Path = core_scripts(root) / "rk.py"
         self.hook_py: Path = root / "hooks" / "rk_hook.py"
         self.vals: dict[str, str] = {
             "repo": str(self.repo), "wt": str(self.wt), "T": str(self.tmp),
@@ -468,8 +477,9 @@ class Play:
 
     def show(self, cmd: list[str]) -> str:
         text: str = shlex.join(cmd[2:] if cmd[:1] == [sys.executable] else cmd)
-        for real, name in ((str(self.root), "<plugin>"), (str(self.repo), "<repo>"),
-                           (str(self.tmp), "<T>")):
+        for real, name in ((str(self.root), "<plugin>"),
+                           (str(self.rk_py.parent), "<core>"),
+                           (str(self.repo), "<repo>"), (str(self.tmp), "<T>")):
             text = text.replace(real, name)
         return text
 

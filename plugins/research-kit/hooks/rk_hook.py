@@ -296,8 +296,14 @@ def _plugin() -> str:
     )
 
 
+def _core() -> Path:
+    """The core's scripts: src/research_kit/scripts of the clone that holds the
+    plugin (T-270 step 0; wave 2 reaches rk through RK_BIN, I3)."""
+    return Path(_plugin()).parent.parent / "src" / "research_kit" / "scripts"
+
+
 def _rk() -> str:
-    return f"{_plugin()}/skills/research-kit/scripts/rk.py"
+    return str(_core() / "rk.py")
 
 
 def _py_cmd() -> str:
@@ -392,7 +398,7 @@ _LATE: list[bool] = [False]  # a recall call still runs: main() exits without jo
 
 
 def _recall_path() -> Path:
-    return Path(_plugin()) / "skills" / "research-kit" / "scripts" / "recall.py"
+    return _core() / "recall.py"
 
 
 def _recall_module() -> ModuleType:

@@ -5,7 +5,7 @@
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
 H="$HOOKS/handoff-hook.sh"
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
-RK="$CLAUDE_PLUGIN_ROOT/skills/research-kit/scripts/rk.py"
+RK="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/rk.py"
 export RK_INDEX_DIR="$(mktemp -d)"  # the hooks call recall: never the user's cache (crit1 F4)
 fail=0
 exec </dev/null  # the start hook reads its input JSON from stdin: never wait on the caller's
@@ -149,8 +149,8 @@ mkdir -p "$M/sub"; printf 'gitdir: ../.git/modules/sub\n' > "$M/sub/.git"
 out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" start)"; lacks submodule-local "fresh in main" "$out"
 out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" post)"; lacks submodule-local-post "fresh in main" "$out"
 # stub plugin: doctor --start prints a stale-stamp report (a stub with a fixed output, so the cut at 3 lines is testable)
-P="$(mktemp -d)"; mkdir -p "$P/skills/research-kit/scripts"
-cat > "$P/skills/research-kit/scripts/rk.py" <<'EOF'
+P0="$(mktemp -d)"; P="$P0/plugins/research-kit"; PS="$P0/src/research_kit/scripts"; mkdir -p "$P" "$PS"
+cat > "$PS/rk.py" <<'EOF'
 import sys
 a = sys.argv[1:]
 if a[:2] == ["doctor", "--start"]:
@@ -168,7 +168,7 @@ lacks stub-doctor "fourth line" "$out"; has stub-list "open 0 (stub list)" "$out
 [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" -le 6 ] || { echo "FAIL stub block longer than function + explanation + 3 doctor + list"; fail=1; }
 out="$(CLAUDE_PLUGIN_ROOT="$P" bash "$H" post)"; has stub-post "run /rk-sync" "$out"; has stub-post "[surviving-compaction]" "$out"
 # doctor --start with 4 kit lines then 2 "spec: " lines: the cut keeps 3 kit lines, every spec: line passes
-cat > "$P/skills/research-kit/scripts/rk.py" <<'EOF'
+cat > "$PS/rk.py" <<'EOF'
 import sys
 a = sys.argv[1:]
 if a[:2] == ["doctor", "--start"]:
@@ -186,7 +186,7 @@ has stub-spec "kit line three" "$out"; lacks stub-spec "kit line four" "$out"
 has stub-spec "spec: S-4 03-software-local-only-mode" "$out"; has stub-spec "spec: S-5 04-paper-x" "$out"
 [ "$(printf '%s\n' "$out" | grep -c '^spec: ')" = 2 ] || { echo "FAIL stub-spec: not exactly 2 spec: lines"; fail=1; }
 # S-6 R4: 4 kit lines, then the claim lines: the cut keeps 3 kit lines, every claim line passes, before spec:
-cat > "$P/skills/research-kit/scripts/rk.py" <<'EOF'
+cat > "$PS/rk.py" <<'EOF'
 import sys
 a = sys.argv[1:]
 if a[:2] == ["doctor", "--start"]:
@@ -264,7 +264,7 @@ has start-stage "; take over: rk stage-claim S-1" "$out"
 out="$(printf '%s' "$ina" | CLAUDE_PROJECT_DIR="$C" bash "$H" start)"; lacks start-own "handoff S-1" "$out"
 out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" start)"; lacks start-nosid "handoff S-1" "$out"
 # doctor fails (exit 2, text on stdout): nothing from it, the rest intact, exit 0
-cat > "$P/skills/research-kit/scripts/rk.py" <<'EOF'
+cat > "$PS/rk.py" <<'EOF'
 import sys
 a = sys.argv[1:]
 if a[:1] == ["doctor"]:
@@ -384,8 +384,8 @@ out="$(printf '%s' "$inh" | CLAUDE_PROJECT_DIR="$Q" bash "$H" pre)"
 has tok-sn "Handoff file: $Q/pm/handoffs/compact/handoff-2026-01-04-S-1.md" "$out"
 ls "$Q/pm/handoffs/compact" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-S-1\.md$' || { echo "FAIL tok-sn: no auto-<stamp>-S-1.md"; fail=1; }
 # DB-113 F6: rk token fails (an older rk): the token falls back to the sid8
-P2="$(mktemp -d)"; mkdir -p "$P2/skills/research-kit/scripts"
-cat > "$P2/skills/research-kit/scripts/rk.py" <<'EOF'
+Q0="$(mktemp -d)"; P2="$Q0/plugins/research-kit"; P2S="$Q0/src/research_kit/scripts"; mkdir -p "$P2" "$P2S"
+cat > "$P2S/rk.py" <<'EOF'
 import sys
 a = sys.argv[1:]
 if a[:1] == ["token"]:

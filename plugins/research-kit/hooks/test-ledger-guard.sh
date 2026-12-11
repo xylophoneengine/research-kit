@@ -5,7 +5,7 @@
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
 G="$HOOKS/ledger-guard.sh"
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
-RK="$CLAUDE_PLUGIN_ROOT/skills/research-kit/scripts/rk.py"
+RK="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/rk.py"
 export RK_INDEX_DIR="$(mktemp -d)"  # the guard calls recall: never the user's cache (crit1 F4)
 fail=0
 decision() { "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty'; }

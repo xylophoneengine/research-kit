@@ -2198,7 +2198,7 @@ def test_kit_and_sid_on_events() -> None:
         with env(CLAUDE_CODE_SESSION_ID=""):
             lrun(repo, "close", "T-1", "--note", "ok")
         evs: list[dict[str, Any]] = jl(repo)
-        version: str = json.loads(L.KIT_JSON.read_text())["version"]
+        version: str = L.KIT_VERSION.read_text().strip()
         assert all(e["kit"] == version for e in evs), evs
         assert [e.get("sid") for e in evs] == ["sess-1", "sess-1", None, None], evs
         assert "sid" not in evs[2] and "sid" not in evs[3], evs

@@ -17,9 +17,10 @@ last() { [ "$(printf '%s\n' "$3" | tail -n 1)" = "$2" ] || { echo "FAIL $1 last 
 export RK_INDEX_DIR="$(mktemp -d)"   # a real recall.py must never write the user's cache
 
 # stub plugin root: the kit's scripts, plus recall.py that echoes what it got
-P="$(mktemp -d)"; mkdir -p "$P/skills/research-kit"
-cp -R "$REAL/skills/research-kit/scripts" "$P/skills/research-kit/scripts"
-S="$P/skills/research-kit/scripts/recall.py"
+CORE="$(cd "$REAL/../.." && pwd)/src/research_kit/scripts"
+P0="$(mktemp -d)"; P="$P0/plugins/research-kit"; mkdir -p "$P" "$P0/src/research_kit"
+cp -R "$CORE" "$P0/src/research_kit/scripts"
+S="$P0/src/research_kit/scripts/recall.py"
 cat > "$S" <<'EOF'
 from __future__ import annotations
 
@@ -204,7 +205,7 @@ done
 # the newest entries (today's block), T-2 stays; the stage is named by today's `stage:`
 # line, not again by the focus block
 R2="$(mktemp -d)"; mkdir -p "$R2/pm"; : > "$R2/pm/ledger.jsonl"
-CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test python3 -I "$REAL/skills/research-kit/scripts/rk.py" add stage paper-x --open --desc d --repo "$R2" >/dev/null || { echo "FAIL once-setup: no stage"; fail=1; }
+CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test python3 -I "$CORE/rk.py" add stage paper-x --open --desc d --repo "$R2" >/dev/null || { echo "FAIL once-setup: no stage"; fail=1; }
 for n in 1 2; do
   printf '%s\n' "{\"ts\": \"2026-01-01T10:0$n:00+01:00\", \"who\": \"lead\", \"ev\": \"add\", \"id\": \"T-$n\", \"f\": {\"type\": \"task\", \"title\": \"job $n\", \"status\": \"running\", \"owner\": \"sr$n\", \"note\": \"\", \"links\": [], \"refs\": []}}"
 done >> "$R2/pm/ledger.jsonl"

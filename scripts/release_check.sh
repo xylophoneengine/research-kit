@@ -55,7 +55,7 @@ done
 echo "release_check: version ok"
 
 # 2. stamp rule (stamp line format: STAMP_RE in rk.py)
-tpl=plugins/research-kit/skills/research-kit/template
+tpl=src/research_kit/template
 stamp() { # <rev:path> -> stamp line, or nothing
   git show "$1" 2>/dev/null |
     grep -m1 -oE '<!-- (research-kit|research-kit-kind [^ ]+): [^ ]+ -->' || true
@@ -82,7 +82,7 @@ git archive "$tip" | tar -x -C "$work/tree"
 # would then write into the pushing repo. From here on, no inherited repo.
 unset $(git rev-parse --local-env-vars)
 cd "$work/tree"
-tests="$(for d in plugins scripts; do
+tests="$(for d in plugins scripts src; do
   [ -d "$d" ] && find "$d" -type f \( -name 'test-*.sh' -o -name 'test_*.py' \) \
     -not -path '*/node_modules/*'
 done | sort)"

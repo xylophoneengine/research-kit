@@ -48,7 +48,7 @@ gate() { bash scripts/release_check.sh "$@"; }
 
 # base repo: what origin/main already has
 R="$T/repo"
-TPL=plugins/research-kit/skills/research-kit/template
+TPL=src/research_kit/template
 git init -q -b main "$R"
 cd "$R"
 mkdir -p scripts/githooks docs/private

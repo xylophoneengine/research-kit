@@ -132,7 +132,7 @@ TITLE_MAX: int = 160
 LIST_MAX_BYTES: int = 2600  # proposed bound (spec 9), pinned by test_list_size_bound
 RECENT_DECISIONS: int = 5
 SCRIPT: Path = Path(__file__).resolve()
-KIT_JSON: Path = SCRIPT.parents[3] / ".claude-plugin" / "plugin.json"
+KIT_VERSION: Path = SCRIPT.parents[1] / "VERSION"
 TEMPLATE_DIR: Path = SCRIPT.parents[1] / "template"
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
 # stamp on line 1 of AGENTS.md and kind files (rk.py sync reads the same)
@@ -508,12 +508,12 @@ def next_id(state: dict[str, Entry], prefix: str) -> str:
 
 @functools.cache
 def kit_version() -> str:
-    """The plugin version from .claude-plugin/plugin.json; 'unknown' if unreadable."""
+    """The kit version from the core's VERSION file; 'unknown' if unreadable."""
     try:
-        v: object = json.loads(KIT_JSON.read_text(encoding="utf-8")).get("version")
-    except (OSError, ValueError, AttributeError):
+        v: str = KIT_VERSION.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
         return "unknown"
-    return v if isinstance(v, str) and v else "unknown"
+    return v or "unknown"
 
 
 def _line1_stamp(path: Path) -> str | None:

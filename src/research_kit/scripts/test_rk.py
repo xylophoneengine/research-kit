@@ -1610,14 +1610,14 @@ def test_local_add_kind_upgrade_refresh_exclude() -> None:
 # ---- debt batch (S-4, design-debt-batch R1, R2, R7, R10, R22 to R25; T-82) ----
 # Red first, except R1, R2 and R7 (jr1 writes those texts in parallel).
 
-PLUGIN_ROOT: Path = RK_PY.resolve().parents[3]  # plugins/research-kit
-REPO_ROOT: Path = RK_PY.resolve().parents[5]  # the repo that holds README.md
+REPO_ROOT: Path = RK_PY.resolve().parents[3]  # the repo that holds README.md
+PLUGIN_ROOT: Path = REPO_ROOT / "plugins" / "research-kit"
 
 
 def test_shipped_add_examples_carry_desc() -> None:
     """DB-106 (D-162): every example `rk add <type> "<title>" ...` or
     `rk supersede ...` in the shipped rule texts shows --desc."""
-    root: Path = REAL_TEMPLATE.parents[1]  # skills/
+    root: Path = PLUGIN_ROOT / "skills"
     files: list[Path] = [
         *REAL_TEMPLATE.glob("*.md"), *REAL_TEMPLATE.glob("kinds/*.md"),
         root / "research-kit" / "SKILL.md", root / "team" / "SKILL.md",
@@ -1627,7 +1627,7 @@ def test_shipped_add_examples_carry_desc() -> None:
         r"`[^`\n]*\brk(?:\.py\")? (?:add (?:task|decision|debt|deferred|fetch|handoff"
         r"|stage) \"?[<\w]|supersede )[^`\n]*`"
     )
-    readme: Path = REAL_TEMPLATE.parents[4] / "README.md"  # crit3 m2: its rows too
+    readme: Path = REPO_ROOT / "README.md"  # crit3 m2: its rows too
     row: re.Pattern[str] = re.compile(r"^rk (?:add \S+ \S+|supersede ).*$", re.M)
     found: list[tuple[str, str]] = [
         (f.name, m.group(0))
@@ -2008,7 +2008,7 @@ def test_windows_start_without_fcntl() -> None:
         assert b"\r" not in (repo / "pm" / "ledger.jsonl").read_bytes()
 
 
-HOOKS: Path = RK_PY.parents[3] / "hooks"
+HOOKS: Path = PLUGIN_ROOT / "hooks"
 
 
 def _hook_module() -> ModuleType:

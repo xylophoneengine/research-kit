@@ -96,10 +96,11 @@ elif say == "exit":
 def stub_plugin() -> Iterator[Path]:
     """A plugin root whose rk.py and rk_hook.py are the stubs above."""
     with tempfile.TemporaryDirectory() as d:
-        root: Path = Path(d).resolve() / "plugin"
-        (root / "skills" / "research-kit" / "scripts").mkdir(parents=True)
-        (root / "hooks").mkdir()
-        (root / "skills" / "research-kit" / "scripts" / "rk.py").write_text(STUB_RK)
+        root: Path = Path(d).resolve() / "plugins" / "plugin"
+        core: Path = Path(d).resolve() / "src" / "research_kit" / "scripts"
+        core.mkdir(parents=True)
+        (root / "hooks").mkdir(parents=True)
+        (core / "rk.py").write_text(STUB_RK)
         (root / "hooks" / "rk_hook.py").write_text(STUB_HOOK)
         yield root
 
