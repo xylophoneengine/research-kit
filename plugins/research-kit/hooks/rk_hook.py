@@ -106,7 +106,7 @@ WRAPPERS: dict[str, frozenset[str]] = {
     "setsid": frozenset(),
     "caffeinate": frozenset({"-t", "-w"}),
     "flock": frozenset({"-w", "-E", "--timeout", "--conflict-exit-code"}),
-    "script": frozenset({"-F", "-t", "-T"}),  # macOS: script [-q] file command
+    "script": frozenset({"-t", "-T"}),  # macOS: script [-q] file command
     "parallel": frozenset({"-j", "--jobs", "-S", "--sshlogin", "-a", "--arg-file"}),
 }
 # their flags that take no value, as their manuals list them (T-267 m1); an option in
@@ -136,7 +136,7 @@ FLAGS: dict[str, frozenset[str]] = {
         "-s", "-x", "-n", "-u", "-o", "--shared", "--exclusive", "--nonblock",
         "--unlock", "--close",
     }),
-    "script": frozenset({"-a", "-d", "-e", "-k", "-p", "-q", "-r"}),
+    "script": frozenset({"-a", "-d", "-e", "-F", "-k", "-p", "-q", "-r"}),
 }
 # a heredoc body is data when every command of the line only shows or writes text
 TEXT_ONLY: frozenset[str] = frozenset({
@@ -1213,22 +1213,12 @@ class _Judge:
             runs: list[bool] = [_runs_code(c.argv, win) for c in pipe]
             py: list[bool] = [_is_py(_name(c.argv[0], win), win) if c.argv else False
                               for c in pipe]
-            # from k on: something runs code / writes a file (one pass, not per k).
-            # ps_on: the body's reader is PowerShell, so it has PowerShell quoting
-            # (DB-100 m2): powershell / pwsh is the command, or only text-only commands
-            # (cat) stand between; a shell or Python on the way reads it (T-267 B1)
+            # from k on: something runs code / writes a file (one pass, not per k)
             runs_on: list[bool] = runs[:]
             writes_on: list[bool] = [c.writes for c in pipe]
-            ps_on: list[bool] = [
-                win and _name((c.argv or [""])[0], win) in ("powershell", "pwsh")
-                for c in pipe
-            ]
             for k in range(len(pipe) - 2, -1, -1):
                 runs_on[k] = runs_on[k] or runs_on[k + 1]
                 writes_on[k] = writes_on[k] or writes_on[k + 1]
-                ps_on[k] = ps_on[k] or (
-                    _text_only(pipe[k].argv, win) and ps_on[k + 1]
-                )
             fed: list[int] = [k for k in range(1, len(pipe)) if runs[k]]
             for k, c in enumerate(pipe):
                 self._simple(c.argv, depth, win)
@@ -1244,7 +1234,7 @@ class _Judge:
                     or (not plain and writes_on[k])
                 ):
                     for b in c.bodies:
-                        self._code(b, depth, py[k], ps_on[k])
+                        self._code(b, depth, py[k])
             if fed:  # piped into a shell or Python: what comes before is code
                 # each word, and each command's arguments as one line (crit1 m2)
                 lines: list[str] = [
@@ -1252,23 +1242,24 @@ class _Judge:
                 ]
                 self._code("\n".join(lines), depth, any(py[f] for f in fed))
 
-    def _code(self, text: str, depth: int, py: bool, ps: bool = False) -> None:
-        """`text` is run by a shell, (py) by Python or (ps) by PowerShell. Unreadable
-        as a whole, it is judged line by line (a delete on a readable line still
-        denies); a line that does not read makes the command ask (crit1 B2: bash may
-        run a delete whose quote spans lines before it hits the syntax error). Python
-        need not read."""
+    def _code(self, text: str, depth: int, py: bool) -> None:
+        """`text` is run by a shell or (py) by Python. Unreadable as a whole, it is
+        judged line by line (a delete on a readable line still denies); a line that
+        does not read makes the command ask (crit1 B2: bash may run a delete whose
+        quote spans lines before it hits the syntax error). Python need not read.
+        Ceiling (D-270, DB-100 m2): a body PowerShell reads is read with bash quoting
+        too, so a PowerShell body bash cannot read asks the lead (agents: denied)."""
         if PYDEL.search(text):
             self.deny = True
             return
         try:
-            self.line(text, depth + 1, ps, live=True)
+            self.line(text, depth + 1, live=True)
         except _TooDeep:
             raise
         except _Unreadable:
             for ln in [] if py else text.split("\n"):
                 try:
-                    self.line(ln, depth + 1, ps, live=True)
+                    self.line(ln, depth + 1, live=True)
                 except _TooDeep:
                     raise
                 except _Unreadable as e:

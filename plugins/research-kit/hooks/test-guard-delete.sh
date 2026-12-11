@@ -333,6 +333,7 @@ for c in 'xargs -0 grep -w rm f' 'sudo -E grep -rn rm .' 'ls | xargs -0 grep -l 
   t none "$c"
 done
 t deny 'sudo -Z v grep rm f'; t deny 'xargs -Q x grep rm f'; t deny 'sudo -Eu root rm f'; t deny 'sudo -E -Z v rm f'
+t deny 'script -qF out rm -rf x'; t deny 'script -F out rm -rf x'  # macOS script -F is a flag (crit1 v2 N1)
 # crit1 B3: options between -c / eval / watch and the command
 t deny "bash -c -- 'rm -rf x'"; t deny "sh -c -- 'rm x'"; t deny "bash -c -x 'rm -rf x'"; t deny "bash -c -o errexit 'rm -rf x'"
 t deny 'eval -- rm -rf x'; t deny 'watch -n 5 rm x'; t deny "watch -n 5 'rm x'"; t none "bash -c -x 'ls' rm"

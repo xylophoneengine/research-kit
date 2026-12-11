@@ -2038,43 +2038,57 @@ def test_hook_windows_bash_rules() -> None:
         h.WINDOWS = windows
         got: list[bool] = [h.deletes(c) for c in cases]
         assert got == [windows] * len(cases), (windows, got)
-    # DB-100 m2: a heredoc body powershell / pwsh reads (its own command or one it is
-    # piped into) is read with PowerShell quoting: a backtick-escaped quote reads
-    ps_cases: list[str] = [
-        "powershell -Command - <<'EOF'\nWrite-Host \"a`\"b\"\nEOF",
-        "cat <<'EOF' | pwsh -Command -\nWrite-Host \"a`\"b\"\nEOF",
-    ]
-    for windows in (True, False):
-        h.WINDOWS = windows
-        verdicts: list[tuple[str, str]] = [h.verdict(c) for c in ps_cases]
-        assert verdicts == [("", "")] * len(ps_cases), (windows, verdicts)
+    # D-270 (R9 withdrawn, DB-100 m2 open): on Windows a heredoc body is read with
+    # bash quoting whoever reads it, so a PowerShell body bash cannot read is unread
+    # (the lead is asked, an agent denied): a ceiling
     h.WINDOWS = True
     assert h.deletes("cat <<'EOF' | pwsh -Command -\nRemove-Item x\nEOF")
-    # T-267 B1 (crit1, blind5, arch1): a shell that is the heredoc's command or stands
-    # between it and PowerShell reads the body with bash quoting, as at 6db75ea
+    # keep-asserts (T-267 rounds 1 and 2): a body a shell may run denies, as at 6db75ea
     comment: str = "echo \\<#\nrm -rf y\n#>"
     tick: str = 'echo "a`rm -rf x`b"'
     quote: str = 'echo \\"; rm -rf x; echo \\"'
-    shell_first: list[tuple[str, str]] = [
-        ("bash <<'EOF' | pwsh -Command -", comment),
-        ("cat <<'EOF' | bash | pwsh -Command -", comment),
-        ("cat <<'EOF' | sh | powershell -Command Get-Date", comment),
-        ("bash <<'EOF' | pwsh -Command -", tick),
-        ("cat <<'EOF' | bash | pwsh -Command -", tick),
-        ("cat <<'EOF' | sh | powershell -Command -", tick),
-        ("bash <<'EOF' | pwsh -Command -", quote),
-        ("sh <<'EOF' | powershell -c \"$input\"", quote),
-        ("cat <<'EOF' | bash | pwsh -Command -", quote),
+    shell_first: list[tuple[str, str, str]] = [
+        ("bash <<'EOF' | pwsh -Command -", comment, ""),
+        ("cat <<'EOF' | bash | pwsh -Command -", comment, ""),
+        ("cat <<'EOF' | sh | powershell -Command Get-Date", comment, ""),
+        ("bash <<'EOF' | pwsh -Command -", tick, ""),
+        ("cat <<'EOF' | bash | pwsh -Command -", tick, ""),
+        ("cat <<'EOF' | sh | powershell -Command -", tick, ""),
+        ("bash <<'EOF' | pwsh -Command -", quote, ""),
+        ("sh <<'EOF' | powershell -c \"$input\"", quote, ""),
+        ("cat <<'EOF' | bash | pwsh -Command -", quote, ""),
+        # round 2: crit1 N2, blind6 B1, arch1 B4
+        ("cat <<'EOF' | tee x.sh | pwsh -Command -", comment, "\nbash x.sh"),
+        ("cat <<'EOF' > x.sh | pwsh -Command -", comment, "\nbash x.sh"),
+        ("cat <<'EOF' | pwsh -c '$input | bash'", tick, ""),
+        ("cat <<'EOF' | tee >(bash) | pwsh -Command -", tick, ""),
+        ("pwsh -Command bash <<'EOF'", tick, ""),
+        ("cat <<'EOF' | pwsh -Command bash", tick, ""),
+        ("tee x.sh <<'EOF' | pwsh -Command -", quote, "\nbash x.sh"),
+        ("cat <<'EOF' | tee x.sh | pwsh -Command -", quote, ""),
+        ("cat <<'EOF' | tee x.sh | pwsh -Command -", quote, "\nbash x.sh"),
+        ("cat <<'EOF' > x.sh | pwsh -Command -", quote, "\nbash x.sh"),
+        ("cat <<'EOF' | tee >(bash) | pwsh -Command -", quote, ""),
+        ("cat <<'EOF' | pwsh -Command - | bash", quote, ""),
     ]
     missed: list[tuple[str, tuple[str, str]]] = [
-        (f"{head}\n{body}\nEOF", h.verdict(f"{head}\n{body}\nEOF"))
-        for head, body in shell_first if not h.deletes(f"{head}\n{body}\nEOF")
+        (c, h.verdict(c)) for c in (
+            f"{head}\n{body}\nEOF{tail}" for head, body, tail in shell_first
+        ) if not h.deletes(c)
     ]
     assert not missed, missed
     # crit1's fourth probe: bash quoting does not read this body, as at 6db75ea (the
     # lead is asked, an agent denied); bf9fd89 read it as PowerShell and passed it
     unread: str = "bash <<'EOF' | pwsh -Command -\necho \"x`rm -rf y`\"\"\nEOF"
     assert h.verdict(unread)[0] == "unread", h.verdict(unread)
+    ps_cases: list[str] = [
+        "powershell -Command - <<'EOF'\nWrite-Host \"a`\"b\"\nEOF",
+        "cat <<'EOF' | pwsh -Command -\nWrite-Host \"a`\"b\"\nEOF",
+    ]
+    for windows in (True, False):
+        h.WINDOWS = windows
+        kinds: list[str] = [h.verdict(c)[0] for c in ps_cases]
+        assert kinds == ["unread" if windows else ""] * len(ps_cases), (windows, kinds)
     h.WINDOWS = False
     assert h.deletes("rm -rf x") and not h.deletes("ls -la")
     assert h.guarded_file("C:\\proj\\pat\\r\\PM\\Ledger.JSONL") == "ledger"
