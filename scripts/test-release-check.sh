@@ -274,7 +274,11 @@ expect 1 'FAIL .*plugin.json has version 0.1.0 but src/research_kit/VERSION has 
 branch novers
 git rm -q src/research_kit/VERSION
 git commit -qm 'core: no VERSION'
-expect 1 'FAIL .*src/research_kit/VERSION' 'a missing VERSION file' gate
+expect 1 'FAIL .*src/research_kit/VERSION is missing or empty' 'a missing VERSION file' gate
+branch emptyvers
+put src/research_kit/VERSION ''
+git commit -qm 'core: empty VERSION'
+expect 1 'FAIL .*src/research_kit/VERSION is missing or empty' 'an empty VERSION file' gate
 branch coreonly
 commit src/research_kit/scripts/rk.py '# core' 'core: change, no bump'
 expect 1 'FAIL plugins/research-kit changed .* version 0.1.0' 'core-only change without bump' gate
@@ -299,6 +303,11 @@ tplsize 24576
 expect 0 'release_check: size ok' 'template of 24576 bytes passes' gate
 tplsize 24577
 expect 1 'FAIL .*AGENTS.md is 24577 bytes, over 24576' 'template of 24577 bytes fails' gate
+branch notpl
+bump 0.1.1
+git rm -q "$TPL/AGENTS.md"
+git commit -qm 'template: gone'
+expect 1 'FAIL .*AGENTS.md is missing or empty' 'a missing template fails the size step' gate
 
 # R2: the plugin holds no core file and no text names one by path
 corepath() { # <file> <text> <name>
@@ -313,6 +322,16 @@ corepath plugins/research-kit/commands/rk-doctor.md 'run rk.py doctor' 'a comman
 corepath plugins/research-kit/skills/team/SKILL.md 'python3 -I ".../rk.py" list' 'a skill'
 corepath "$TPL/kinds/paper.md" 'run skills/research-kit/scripts/recall.py' 'the template'
 corepath README.md 'run rk.py' 'the README'
+corepath plugins/research-kit/hooks/rk_hook.py 'return _core() / "recall.py"' 'a by-path loader'
+corepath plugins/research-kit/skills/research-kit/SKILL.md 'see ${CLAUDE_PLUGIN_ROOT}/skills/research-kit/template/' 'a core folder'
+# test files feed such names to the code under test as data; scenarios are not scanned (D-302)
+for f in plugins/research-kit/hooks/test-guard-delete.sh plugins/research-kit/hooks/test_x.py \
+  plugins/research-kit/scenarios/runner.py; do
+  branch corepath
+  bump 0.1.1
+  commit "$f" '# python3 -I "$P/scripts/rk.py" list' 'a test file'
+  expect 0 'release_check: PASS' "a core path in $f is no hit" gate
+done
 branch corepath
 bump 0.1.1
 commit plugins/research-kit/skills/research-kit/scripts/rk.py '# a copy' 'a core copy'

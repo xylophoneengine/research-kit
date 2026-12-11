@@ -7,7 +7,8 @@
 # that shares no history with origin/main (dev), from the last release's dev
 # commit, the newest commit whose tree is origin/main's (a release is a squash
 # of dev, so main's tree is the tree of a dev commit), to HEAD; when no commit
-# has that tree, all history. --all: all history of HEAD, whatever the default.
+# has that tree, all history. --all: all history of HEAD, whatever the default;
+# it has no range boundary, so the stamp rule has no base and checks nothing.
 # The pre-push hook (scripts/githooks/pre-push) passes exactly the pushed range.
 # Checks, in order:
 #   1. version: plugin.json of research-kit equals src/research_kit/VERSION; a
@@ -88,7 +89,7 @@ for p in $plugins; do
 done
 echo "release_check: version ok"
 
-# 2. stamp rule (stamp line format: STAMP_RE in rk.py)
+# 2. stamp rule (stamp line format: STAMP_RE in src/research_kit/scripts/ledger.py)
 tpl=src/research_kit/template
 stamp() { # <rev:path> -> stamp line, or nothing
   git show "$1" 2>/dev/null |
@@ -107,11 +108,14 @@ echo "release_check: stamps ok"
 # 3. size rule (D-295): Codex reads 32 KiB of AGENTS.md, the project appendix needs room
 max=24576
 size="$(git show "$tip:$tpl/AGENTS.md" 2>/dev/null | wc -c | tr -d '[:space:]' || true)"
-[ "${size:-0}" -le "$max" ] || fail "$tpl/AGENTS.md is $size bytes, over $max"
+[ -n "$size" ] && [ "$size" -gt 0 ] || fail "$tpl/AGENTS.md is missing or empty at the tip"
+[ "$size" -le "$max" ] || fail "$tpl/AGENTS.md is $size bytes, over $max"
 echo "release_check: size ok"
 
 # 4. the plugin holds no copy of the core and names no core file by path (D-276):
-# the hooks and texts call rk. A name ends before rk.py, so framework.py is no hit.
+# the hooks and texts call rk. A core module name starts at a word edge, so
+# framework.py is no hit. Test files (test-*.sh, test_*.py) feed such names to the
+# code under test as data and the scenarios folder is not scanned (D-302).
 p=plugins/research-kit
 held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
   $p/skills/research-kit/template $p/skills/research-kit/ui)"
@@ -119,11 +123,13 @@ held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
   printf '%s\n' "$held" >&2
   fail "plugins/research-kit holds core files (the core lives in src/research_kit)"
 }
-hits="$(git grep -n -I -E '(^|[^[:alnum:]_])rk\.py|scripts/recall\.py' "$tip" -- \
-  $p/hooks $p/commands $p/skills "$tpl" README.md | sed "s/^$tip://" || true)"
+core='(rk|recall|ledger|rkindex|story|notes|ui)' # the modules of src/research_kit/scripts
+hits="$(git grep -n -I -E "(^|[^[:alnum:]_])$core\\.py|skills/research-kit/(scripts|template|ui)" "$tip" -- \
+  $p/hooks $p/commands $p/skills "$tpl" README.md \
+  ':(exclude,glob)**/test-*.sh' ':(exclude,glob)**/test_*.py' | sed "s/^$tip://" || true)"
 [ -z "$hits" ] || {
   printf '%s\n' "$hits" >&2
-  fail "a core file is named by path (rk.py, scripts/recall.py; hits above): call rk"
+  fail "a core module or core folder is named by path (hits above): call rk"
 }
 echo "release_check: core paths ok"
 

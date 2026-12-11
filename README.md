@@ -370,7 +370,7 @@ current status; `rk show` prints it). `rk stage-close` writes the stage's
 `pm/stages/<stage>/LEDGER.md`: generated, frozen with the stage, never edited by
 hand; it shows what was known at close and a later `rk set` does not rewrite it.
 A stage closed too early comes back with `rk reopen S-n --note "<why>"`
-(refused while another stage of its kind is open, and for a stage without a
+(refused for a stage without a
 folder); its next `stage-close` needs a new sign-off and writes the record
 again, with each open span and each reopen. Statuses of an entry: open,
 running, staged (work done on a branch, not landed: `rk staged ID --note
@@ -386,7 +386,7 @@ show` names the stored and the shown status.
 
 ```
 rk add <type> <title> --desc T  log a task, decision, deferred item, ...; --desc (full sentences for a human) is required, --note is the agent trace (a task needs it); imports are exempt
-rk add stage <kind>-<topic> --desc T  plan a stage (--open: open now (refused while a stage of its kind is open, 3.1); --follows, --before, --after)
+rk add stage <kind>-<topic> --desc T  plan a stage (--open: open now; --follows, --before, --after)
 rk start|close|drop|reopen  change status (close and drop take --note and --desc: --desc is full sentences for a human, --note the agent trace; an old entry without a desc cannot be closed, dropped, shelved, staged or landed until `rk set ID --desc` gives it one)
 rk shelve                   known, not planned now: leaves the open list (needs --note and --desc)
 rk close|drop|shelve|reopen|set ID...  several ids: one write, one receipt line each, one bad id refuses all;
@@ -516,6 +516,9 @@ your status line command, or append its output to the one you have:
 ```
 rk ui --statusline
 ```
+
+This replaces the 0.2.x line that read `~/.cache/research-kit/ui/rk_path`;
+change an existing status line to the command above.
 
 It runs the installed `rk` command (see Install), so it follows `uv tool upgrade
 research-kit` with no stored path. It reads only the state files above, which the
@@ -754,7 +757,7 @@ SQLite index next to full-text search; it has no vector database and no search c
 Even so, what it pushes into an agent's context is chosen by pins and structure, not
 by search. This prototype built that second part (pins at session start, plus pointers
 when a prompt, a question or a file matches) and left the embeddings out, because the
-kit installs nothing: an embedding model needs a package and a model download, which
+kit has no dependencies: an embedding model needs a package and a model download, which
 is the user's decision (D-250: opt-in embedding models, an optional dependency). The seam for it exists
 in the index (`semantic=` in `rkindex.search`). An opt-in semantic layer would add what
 word matching cannot: prompts that mean a decision without sharing a word with it (the
@@ -896,22 +899,26 @@ outside the plugin.
 ## Deleting is off
 
 A `PreToolUse` hook (`hooks/guard-delete.sh`) denies Bash commands that
-delete (`rm`, `rmdir`, `unlink`, `rimraf` (also through `npx`, `bunx`,
-`pnpx`, `npm`/`pnpm`/`yarn`/`bun exec|dlx|x`, `yarn rimraf`, `pnpm rimraf`),
-`srm`, `git rm`, `git clean`, `git worktree prune`, `git worktree remove
---force`, `git branch -D`, `find -delete`, `rsync --delete*`/`--del`/
+delete (`rm`, `rmdir`, `unlink`, `srm` and `rimraf` (also through `npx`,
+`bunx`, `pnpx`, `npm`/`pnpm`/`yarn`/`bun exec|dlx|x`, `yarn`/`pnpm rimraf` and
+`yarn`/`pnpm run rimraf`), `git rm`/`clean`/`worktree prune`, `git worktree
+remove --force`, `git branch -D`, `find -delete`, `rsync --delete*`/`--del`/
 `--remove-source-files`/`--remove-sent-files`, Python `rmtree`/`os.remove`/
 `os.unlink`/`os.rmdir`, `node` code with `rm`/`rmdir`/`unlink(Sync)(`, `perl`
-code with `unlink`/`rmdir`/`rmtree`/`remove_tree`; the line of `npx -c` and
-`npm exec -c|--call` is judged like `bash -c`), asks before `git worktree
-remove`, `git branch -d`, `git reset --hard` and `git stash drop`/`clear` (a
-teammate is denied), and auto-allows nothing. The check reads the command as
-bash would and errs on the side of denying; it does not catch `git checkout --
-<path>`/`-f`, `git restore`, `git switch --discard-changes`, `git reset
---merge`, `shred -u`, `git update-ref -d`, `bash <(...)`, Python from-imports
-(`from os import remove`), node or perl code in a script file, on stdin or
-under a computed or aliased name, or a command that overwrites a file (`>`,
-`cp`, `mv`). Temp files outside a repo are simply left alone. Instead:
+code with `unlink`/`rmdir`/`rmtree`/`remove_tree`), reads the line of `npx
+-c`, `npm exec -c|--call`, `env -S|--split-string`, `flock -c|--command` and
+`script -c|--command` as a shell line and `npm`/`pnpm`/`yarn exec <cmd>` as
+`<cmd>`, asks before `git worktree remove`, `git branch -d`, `git reset --hard`
+and `git stash drop`/`clear` (a teammate is denied), and allows exactly one
+thing: a teammate's Bash line in a ledger repo that it proves read-only or
+writing only under a temp folder (D-286); it allows nothing else. The check
+reads the command as bash would and errs on the side of denying; it does not
+catch `git checkout -- <path>`/`-f`, `git restore`, `git switch
+--discard-changes`, `git reset --merge`, `shred -u`, `git update-ref -d`,
+`bash <(...)`, Python from-imports (`from os import remove`), node or perl code
+in a script file, on stdin or under a computed or aliased name, or a command
+that overwrites a file (`>`, `cp`, `mv`). Temp files outside a repo are simply
+left alone. Instead:
 
 - Teammates never delete and never run the waste helper (their permission
   prompts do not reach you; the hook also denies the helper for subagent
@@ -952,7 +959,7 @@ core file by path: it calls `rk`.
 ```
 git config core.hooksPath scripts/githooks   # once per clone: a push to main or a tag runs the gate, other branches the anon check
 bash scripts/release_check.sh                # the gate by hand (default: what a push of this branch would send; on dev, since the last release's dev commit)
-bash scripts/release_check.sh --all          # the gate over all history of HEAD
+bash scripts/release_check.sh --all          # the gate over all history of HEAD (no range, so the stamp rule has no base and is skipped)
 bash scripts/anon_check.sh origin/dev..dev   # by hand: dev as shown, an existing branch as origin/<branch>..<branch>; a branch new on GitHub: git fetch, then no range (commits on no origin/* ref)
 bash scripts/test-release-check.sh           # tests for the gate
 claude --plugin-dir plugins/research-kit     # try it without installing
@@ -965,7 +972,8 @@ change under `src/research_kit/` counts as a change of `research-kit`); a change
 template without a new stamp; the AGENTS.md template over 24,576 bytes (24 KiB,
 so a project appendix still fits in Codex's 32 KiB); a core file inside the
 plugin, or a hook, `hooks.json`, command, skill, template file or this README
-naming a core script by path (they call `rk`);
+naming a core script or a core folder of the skill by path (they call `rk`; test
+files and the scenario runner are not scanned);
 the anon check; every `test-*.sh` / `test_*.py` under `plugins/`, `scripts/` and
 `src/`, run on the pushed commit, and again with `/bin/bash` and
 `/usr/bin/python3` in a bare environment when those differ from the ones on PATH;
