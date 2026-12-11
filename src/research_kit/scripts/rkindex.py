@@ -49,7 +49,8 @@ _T = TypeVar("_T")
 #    miss), the passive "by" also over a line end, "5 May" is the month
 # 9: only a stand-alone day number before "May" is a date, not "D-5" or "v0.3"
 #    (DB-156)
-SCHEMA: int = 9
+# 10: an event that sets pin to false has the key `unpin`, not `pin` (DB-162)
+SCHEMA: int = 10
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
@@ -449,7 +450,10 @@ def _write(
         ev_rows.append((
             n, ev["ts"], ev["who"], ev["ev"], ev["id"],
             sid if isinstance(sid, str) else "",
-            status if isinstance(status, str) else "", ",".join(sorted(f)),
+            status if isinstance(status, str) else "",
+            ",".join(sorted(
+                "unpin" if k == "pin" and f[k] is False else k for k in f
+            )),
         ))
     con.executemany(
         "INSERT OR REPLACE INTO entries "

@@ -311,10 +311,7 @@ def start_block(
 
 
 def _sid() -> str:
-    return (
-        os.environ.get("RK_SESSION_ID", "").strip()
-        or os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
-    )
+    return str(_sibling("rk_ledger", "ledger.py").session_id())  # the one lookup
 
 
 def _repo(given: str | None) -> Path | None:

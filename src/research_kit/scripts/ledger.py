@@ -135,6 +135,8 @@ SCRIPT: Path = Path(__file__).resolve()
 KIT_VERSION: Path = SCRIPT.parents[1] / "VERSION"
 TEMPLATE_DIR: Path = SCRIPT.parents[1] / "template"
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
+RK_SID_ENV: str = "RK_SESSION_ID"  # set by the hooks; read first (arch1-r6 I6)
+SID_NAMES: str = f"{RK_SID_ENV} or {SID_ENV}"  # for messages and help texts
 # stamp on line 1 of AGENTS.md and kind files (rk.py sync reads the same)
 STAMP_RE: re.Pattern[str] = re.compile(
     r"<!-- (?:research-kit|research-kit-kind \S+|paper-playbook): (\S+) -->"
@@ -144,7 +146,8 @@ GIT_READ: frozenset[str] = frozenset(  # the only git subcommands the tool runs
 )
 WASTE_DIRS: tuple[str, ...] = ("pm/waste/", "WASTE/")
 # refs the kit prescribes into a folder its .gitignore block ignores on purpose
-# (stage chat archive, AGENTS 3.4 step 6: transcripts stay local): no finding.
+# (stage chat archive, research-kit skill mode close, checklist step 6:
+# transcripts stay local): no finding.
 # pm/reviews/ (older repos; team reviews now go to pm/logs/team/) stays a finding.
 KIT_IGNORED_RE: re.Pattern[str] = re.compile(r"^pm/stages/[^/]+/chat(/|$)")
 # rule files the local-only exclude block hides on purpose (rk.py _EXCL_LINES)
@@ -558,15 +561,18 @@ def make_event(
     out: dict[str, object] = {
         "ts": ts, "who": who, "ev": ev, "id": eid, "f": fields, "kit": kit_version()
     }
-    sid: str = _session()
+    sid: str = session_id()
     if sid:
         out["sid"] = sid
     return out
 
 
-def _session() -> str:
-    """The calling session's id ('' when unset)."""
-    return os.environ.get(SID_ENV, "").strip()
+def session_id() -> str:
+    """The calling session's id: RK_SESSION_ID when not blank, else
+    CLAUDE_CODE_SESSION_ID, else '' (the one lookup of the core, I6)."""
+    return (
+        os.environ.get(RK_SID_ENV, "").strip() or os.environ.get(SID_ENV, "").strip()
+    )
 
 
 def _claimed(state: dict[str, Entry], sess: str) -> Entry | None:
@@ -580,10 +586,10 @@ def _claim_event(
     """The claim line of open stage `stage` for the calling session (R3), its
     receipt line in `said`; without a session id [] and a `note: ` line (`_say`
     prints it on stderr)."""
-    sess: str = _session()
+    sess: str = session_id()
     if not sess:
         said.append(
-            f"note: {stage} not claimed: no session id ({SID_ENV} unset); a "
+            f"note: {stage} not claimed: no session id ({SID_NAMES} unset); a "
             f"session takes it with rk stage-claim {stage}"
         )
         return []
@@ -751,7 +757,7 @@ def _default_stage(state: dict[str, Entry], typ: str, imported: bool) -> str:
     exactly one; else '' (R1)."""
     if imported or typ == "stage":
         return ""
-    mine: Entry | None = _claimed(state, _session())
+    mine: Entry | None = _claimed(state, session_id())
     if mine is not None:
         return mine.id
     open_: list[str] = [
@@ -2471,10 +2477,10 @@ def _bare_land(state: dict[str, Entry], sid: str) -> list[str]:
     scope: str = sid or _default_stage(state, "task", False)
     if scope or not staged:
         return [e.id for e in staged if e.stage == scope]
-    sess: str = _session()
+    sess: str = session_id()
     who: str = (
         "this session claims no stage" if sess
-        else f"no session id ({SID_ENV} unset)"
+        else f"no session id ({SID_NAMES} unset)"
     )
     k: int = sum(1 for e in state.values() if e.type == "stage" and e.status == "open")
     opens: str = "no stage is open" if not k else f"{k} stages are open"
@@ -2940,9 +2946,9 @@ def _cmd_stage_claim(a: argparse.Namespace) -> int:
     the stage over from another session and ends its own claim elsewhere."""
     repo: Path = _repo(a)
     who: str = _name(a.who, "--who")
-    if not _session():
+    if not session_id():
         raise LedgerError(
-            f"stage-claim {a.id}: no session id ({SID_ENV} unset); run it from "
+            f"stage-claim {a.id}: no session id ({SID_NAMES} unset); run it from "
             "the Claude Code session that takes the stage"
         )
     said: list[str] = []
@@ -2955,7 +2961,7 @@ def _cmd_stage_claim(a: argparse.Namespace) -> int:
             raise LedgerError(
                 f"{sid} is {st.status}: only an open stage is claimed{how}"
             )
-        if st.claim == _session():
+        if st.claim == session_id():
             said.append(f"{sid} is claimed by this session already")
             return []
         return _claim_event(who, state, sid, said)
@@ -3023,7 +3029,7 @@ def _cmd_token(a: argparse.Namespace) -> int:
     id); --stages: `S-n <code> <claiming sid8 or ->` per open stage (hooks)."""
     state: dict[str, Entry] = load(_repo(a))
     if not a.stages:
-        tok: str = token(state, _session())
+        tok: str = token(state, session_id())
         if tok:
             print(tok)
         return 0
@@ -4683,7 +4689,7 @@ def _doctor_start(a: argparse.Namespace) -> int:
         state: dict[str, Entry] = load(repo)
     except (LedgerError, OSError):
         return 0
-    for line in _claim_lines(state, _session()) + _spec_lines(state):
+    for line in _claim_lines(state, session_id()) + _spec_lines(state):
         print(line)
     return 0
 
@@ -5028,7 +5034,7 @@ def _parser() -> argparse.ArgumentParser:
         "token",
         parents=[common],
         description="Read-only: the file token of the calling session (the code of "
-        f"the stage it claims, else the first 8 characters of {SID_ENV}; nothing "
+        f"the stage it claims, else the first 8 characters of {SID_NAMES}; nothing "
         "without one), for handoff-<date>-<token>.md, auto-<stamp>-<token>.md and "
         "pm/logs/team/<run>-<token>/.",
     ).add_argument(
@@ -5046,7 +5052,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "stage-claim",
         parents=[common],
-        description=f"The calling session ({SID_ENV}) claims open stage ID, also "
+        description=f"The calling session ({SID_NAMES}) claims open stage ID, also "
         "one another session claims; its claim on another stage ends.",
     ).add_argument("id")
     pf: argparse.ArgumentParser = sub.add_parser(

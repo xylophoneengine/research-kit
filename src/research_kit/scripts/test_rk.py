@@ -1694,6 +1694,27 @@ def test_template_design_step_followup() -> None:
     assert kind is not None and kind.group(1) <= tpl.group(1), (lines[0], kind_line)
 
 
+# arch1-r6 R19: the short template. The flag-by-flag reference is gone, so every
+# command it names must be one `rk --help` lists; team rules live in the team skill
+# only (section 2 is a stub); the size cap is the release check's (D-295)
+def test_short_template_names_only_listed_commands() -> None:
+    text: str = (REAL_TEMPLATE / "AGENTS.md").read_bytes().decode("utf-8")
+    assert len(text.encode("utf-8")) <= 24576, len(text.encode("utf-8"))
+    usage: str = _rk_cli("--help").stdout
+    m: re.Match[str] | None = re.search(r"\{([a-z,-]+)\}", usage)
+    assert m is not None, usage
+    listed: set[str] = set(m.group(1).split(","))
+    named: set[str] = set(re.findall(r"`rk ([a-z][a-z-]*)", text))
+    assert named, "the template names no rk command"
+    assert not named - listed, sorted(named - listed)
+    sec: re.Match[str] | None = re.search(r"(?s)\n## 2\. .*?\n(?=## 3\. )", text)
+    assert sec is not None and len(sec.group(0)) < 900, sec
+    assert "research-kit:team" in sec.group(0), sec.group(0)
+    assert re.fullmatch(
+        r"<!-- research-kit: \d{4}-\d{2}-\d{2}[a-z] -->", text.splitlines()[0]
+    ), text.splitlines()[0]
+
+
 # T-105 (DB-70, crit1 F5 d): 2.1 and the team skill call the architect triggers a
 # recommendation in the design-step question, not the choice (R1 of the follow-up)
 def test_architect_triggers_are_a_recommendation() -> None:
@@ -1702,7 +1723,7 @@ def test_architect_triggers_are_a_recommendation() -> None:
 
     core: str = flat(REAL_TEMPLATE / "AGENTS.md")
     skill: str = flat(PLUGIN_ROOT / "skills/team/SKILL.md")
-    for name, text in (("AGENTS.md 2.1", core), ("team SKILL.md", skill)):
+    for name, text in (("AGENTS.md 3.3", core), ("team SKILL.md", skill)):
         assert "recommendation in the design-step question" in text, name
         assert "not the choice" in text, name
     assert "a step 1 trigger only recommends it" in skill

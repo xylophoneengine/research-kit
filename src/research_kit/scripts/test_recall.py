@@ -6,6 +6,7 @@ Run: python3 -I test_recall.py (prints PASS/FAIL per test)."""
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import hashlib
 import importlib.util
@@ -38,6 +39,7 @@ RK_PY: Path = Path(__file__).with_name("rk.py")
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
 OLD_RK_ENV: str = "RK_OLD_RK"  # path of a released rk.py: can it read a pin?
 os.environ.pop(SID_ENV, None)  # hermetic: a session id only where a test sets one
+os.environ.pop("RK_SESSION_ID", None)
 os.environ.pop("RK_RECALL", None)
 S1: str = "aaaaaaaa-1111-4111-8111-111111111111"
 S2: str = "bbbbbbbb-2222-4222-8222-222222222222"
@@ -234,6 +236,7 @@ def test_verb_names_the_command() -> None:
     assert recall._verb("set", "done", "status") == "close"
     assert recall._verb("set", "running", "status") == "start"
     assert recall._verb("set", "", "pin") == "pin"
+    assert recall._verb("set", "", "note,unpin") == "unpin"  # DB-162
     assert recall._verb("set", "", "note") == "set"
     assert recall._verb("claim", "", "session") == "claim"
 
@@ -277,6 +280,18 @@ def test_pin_receipts() -> None:
         assert ok(repo, "unpin", "D-2") == "unpinned D-2: second rule\n"
         assert ok(repo, "unpin", "D-2") == "D-2 is not pinned\n"
         assert len(events(repo)) == n + 2
+
+
+def test_focus_last_line_says_unpin_for_an_unpin() -> None:  # DB-162
+    with repo_dir() as repo:
+        decide(repo, "first rule", sid="")
+        ok(repo, "pin", "D-1", sid=S1)
+        ok(repo, "unpin", "D-1", sid=S1)
+        last: str = ok(repo, "focus", "--sid", S1).splitlines()[-1]
+        words: list[str] = [
+            x.split(" ", 1)[1] for x in last[len("last: "):].split(" | ")
+        ]
+        assert words == ["unpin D-1", "pin D-1"], last  # newest first
 
 
 def test_pin_is_a_set_event_with_a_boolean() -> None:  # contract 1
@@ -1090,6 +1105,29 @@ def test_the_hook_wait_is_capped_well_under_the_hook_timeout() -> None:  # DB-15
         ):
             with env(RK_RECALL_WAIT=given):
                 assert hook._wait() == want, (given, hook._wait())
+
+
+def test_session_id_lookup() -> None:  # arch1-r6 R12, I6: one lookup in the core
+    """RK_SESSION_ID first, then CLAUDE_CODE_SESSION_ID, stripped; --sid wins."""
+    ns: argparse.Namespace = argparse.Namespace(sid=None)
+    cases: list[tuple[dict[str, str], str]] = [
+        ({"RK_SESSION_ID": S1}, S1),
+        ({SID_ENV: S2}, S2),
+        ({"RK_SESSION_ID": S1, SID_ENV: S2}, S1),  # both: RK_SESSION_ID wins
+        ({"RK_SESSION_ID": "  ", SID_ENV: f" {S2} "}, S2),  # blank falls through
+        ({}, ""),  # none
+    ]
+    for given, want in cases:
+        with env(**given):
+            assert recall._sid(ns) == want, (given, recall._sid(ns))
+    with env(RK_SESSION_ID=S1):
+        assert recall._sid(argparse.Namespace(sid=S2)) == S2
+    with repo_dir() as repo:  # the same lookup reaches the commands
+        seeded(repo)
+        with env(RK_SESSION_ID=S2):
+            got: str = ok(repo, "focus")
+        assert "(claimed by bbbbbbbb)" in got, got
+        assert ok(repo, "focus") == ""  # no variable: no session
 
 
 def test_rk_focus_without_a_session_id_says_so() -> None:  # DB-130

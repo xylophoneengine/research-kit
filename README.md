@@ -83,7 +83,9 @@ Python 3.9+ (stdlib only; `python3`, `python` or `py -3`), `git`, and `uv` or
 `pipx` for the `rk` command.
 
 Without `rk` the plugin tells you, at session start and with each prompt:
-`[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then deletes, writes to the ledger files and team briefs are refused; the start block and decision pointers are off.`
+`[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.`
+
+Deletes and writes to the ledger files are refused with or without `rk`.
 
 Windows: `rk` (ledger, doctor, viewer) and the hooks run there; verified in
 simulation, not yet on a Windows machine. Install Git for Windows: the hooks
@@ -658,7 +660,7 @@ flowchart TD
 - Pick the model by how defined the task is (haiku / sonnet / opus); between two tiers, take the higher.
 - The lead orchestrates and never does the legwork.
 - Briefs open with `DELIVERABLE:` (artifact + exact path) and `NOT IN SCOPE:`.
-- A teammate's read-only commands and writes in the temp folder run without a prompt; a test run and a single rk command go through the normal permission flow; the hook refuses every other shell command: hand it to the lead as plain lines in a file. The lead runs those lines inline, never as a script (a teammate's permission prompt may never reach you).
+- The hook never approves a teammate's line: one it proves read-only or temp-folder-only, a test run or a single rk command gets no decision (the normal permission check, which may still prompt); in a ledger repo every other line is denied: hand it to the lead as plain lines in a file. The lead's lines are unaffected. The lead runs those lines inline, never as a script (a teammate's permission prompt may never reach you).
 - Full reports go to `<REPORTS>/<name>-r<round>.md`: the open stage's `notes/team/` in full mode, `pm/logs/team/<run>-<token>/` in light mode or with no claimed stage (`<run>` = start time `YYYY-MM-DD-HHMM`, `<token>` = `rk token`), outside a `pm/` repo the session scratchpad. `<round>` is the next free number for that name, so a report is never overwritten. Reports are committed, never in `pm/waste/`: a ledger ref to a report must outlive the waste folder. The lead gets a message of 500 chars or fewer, and the teammate's final text is one line with the report path. Each report reaches the lead twice: once as the message and once as the idle notification.
 - Critics write their review to the open stage's `notes/` (committed) or, with no claimed stage, `pm/logs/team/<run>-<token>/` (committed).
 - Files to discard: teammates list `TO-WASTE:` lines in their report; the lead collects them with one grep (see Deleting is off).
@@ -909,9 +911,12 @@ code with `unlink`/`rmdir`/`rmtree`/`remove_tree`), reads the line of `npx
 -c`, `npm exec -c|--call`, `env -S|--split-string`, `flock -c|--command` and
 `script -c|--command` as a shell line and `npm`/`pnpm`/`yarn exec <cmd>` as
 `<cmd>`, asks before `git worktree remove`, `git branch -d`, `git reset --hard`
-and `git stash drop`/`clear` (a teammate is denied), and allows exactly one
-thing: a teammate's Bash line in a ledger repo that it proves read-only or
-writing only under a temp folder (D-286); it allows nothing else. The check
+and `git stash drop`/`clear` (a teammate is denied), and never approves
+anything. A teammate's Bash line in a ledger repo gets no decision (the normal
+permission check, which may still prompt) when the hook proves it read-only or
+writing only under a temp folder, or it is a test run or a single `rk`
+command; every other such line is denied with a hand-over text (D-286,
+D-309). The lead's lines are not affected. The check
 reads the command as bash would and errs on the side of denying; it does not
 catch `git checkout -- <path>`/`-f`, `git restore`, `git switch
 --discard-changes`, `git reset --merge`, `shred -u`, `git update-ref -d`,

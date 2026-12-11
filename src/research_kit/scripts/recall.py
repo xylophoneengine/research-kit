@@ -39,7 +39,6 @@ from typing import Any
 COMMANDS: tuple[str, ...] = (
     "find", "inforce", "brief", "focus", "index", "pin", "unpin"
 )
-SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
 LEDGER_REL: str = "pm/ledger.jsonl"
 # budgets in characters (design v2 3.7, frozen)
 FOCUS_BUDGET: int = 1400
@@ -203,7 +202,7 @@ def _repo(a: argparse.Namespace) -> Path:
 
 def _sid(a: argparse.Namespace) -> str:
     given: str | None = getattr(a, "sid", None)
-    return (given if given is not None else os.environ.get(SID_ENV, "")).strip()
+    return given.strip() if given is not None else _ledger().session_id()
 
 
 def clip(text: str, width: int) -> str:
@@ -244,7 +243,8 @@ def _verb(ev: str, status: str, keys: str) -> str:
         return ev
     if status in VERBS:
         return VERBS[status]
-    return "pin" if "pin" in keys.split(",") else "set"
+    named: list[str] = keys.split(",")  # an unpin sets pin false: key `unpin` (DB-162)
+    return "unpin" if "unpin" in named else "pin" if "pin" in named else "set"
 
 
 def _words(x: Line) -> list[str]:
@@ -1079,9 +1079,7 @@ def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
     ix: ModuleType = _index()
     con: sqlite3.Connection = ix.open_index(repo)
     try:
-        found: list[Line] = find_lines(
-            con, text, sid=os.environ.get(SID_ENV, "").strip()
-        )
+        found: list[Line] = find_lines(con, text, sid=_ledger().session_id())
         return _json_block(found, limit, ix.backend(con))
     finally:
         con.close()
@@ -1207,8 +1205,8 @@ def _cmd_brief(a: argparse.Namespace) -> int:
 
 def _cmd_focus(a: argparse.Namespace) -> int:
     if not _sid(a):  # nobody can be said to claim, run or log anything
-        print(f"rk focus: no session id ({SID_ENV} is not set); give --sid SID",
-              file=sys.stderr)
+        print(f"rk focus: no session id ({_ledger().SID_NAMES} is not set); "
+              "give --sid SID", file=sys.stderr)
         return 0
     con: sqlite3.Connection = _index().open_index(_repo(a))
     try:
@@ -1391,12 +1389,12 @@ def _parser() -> argparse.ArgumentParser:
     b: argparse.ArgumentParser = cmd(
         "brief", "The decisions in force as the session-start hook prints them."
     )
-    b.add_argument("--sid", default=None, help=f"default: ${SID_ENV}")
+    b.add_argument("--sid", default=None, help=f"default: {_ledger().SID_NAMES}")
     b.add_argument("--budget", type=int, default=BRIEF_BUDGET, help="characters")
     fo: argparse.ArgumentParser = cmd(
         "focus", "Where a session stands: stage, running, staged, needs you, last."
     )
-    fo.add_argument("--sid", default=None, help=f"default: ${SID_ENV}")
+    fo.add_argument("--sid", default=None, help=f"default: {_ledger().SID_NAMES}")
     fo.add_argument("--compact", action="store_true",
                     help="as printed after a compaction")
     for name in ("pin", "unpin"):
