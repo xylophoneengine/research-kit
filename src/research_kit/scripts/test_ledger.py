@@ -1239,7 +1239,7 @@ def test_brief_check() -> None:
         assert len(jl(repo)) == n
         code, out = bcheck(repo, "You are sr1\nDELIVERABLE: x at y\n")
         assert code == 2 and out.startswith("refused:"), out
-        assert str(RK_PY.resolve()) in out, out
+        assert "rk set <label>" in out and "rk.py" not in out, out  # R3
         code, out = bcheck(repo, "  DELIVERABLE: x\nTASK: T-9\n")
         assert code == 2 and "T-9 unknown" in out, out
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-1\n")

@@ -6,6 +6,8 @@ export CLAUDE_PLUGIN_ROOT=/PLUG
 W=/PLUG/skills/waste/waste.sh
 # the ledger rule (hunt finding 6) reads the project folder: a scratch repo, never the caller's
 export CLAUDE_PROJECT_DIR="$(mktemp -d)"; mkdir -p "$CLAUDE_PROJECT_DIR/pm" && : > "$CLAUDE_PROJECT_DIR/pm/ledger.jsonl"
+# an installed rk (I3; the guard only looks it up): hermetic, never the caller's rk; rk missing: R5 block at the end
+export RK_BIN="$(mktemp -d)/rk"; printf '#!/bin/sh\n' > "$RK_BIN"; chmod +x "$RK_BIN"
 fail=0
 t() {
   local got
@@ -483,5 +485,25 @@ done
 # outside a repo with a ledger the rule is off, as the ledger guard is; in a subfolder it holds
 CLAUDE_PROJECT_DIR="$(mktemp -d)" t none 'echo x >> pm/ledger.jsonl'
 mkdir -p "$CLAUDE_PROJECT_DIR/paper"; CLAUDE_PROJECT_DIR="$CLAUDE_PROJECT_DIR/paper" t deny 'echo x >> ../pm/ledger.jsonl'
+# ---- exp7 (T-275) R5: rk missing (no RK_BIN file, no rk on PATH, none in ~/.local/bin):
+# the guard needs no rk, every verdict stays; a ledger write's reason ends with the install
+# line (D-284); a linked worktree finds the main checkout's ledger without rk
+I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then deletes, writes to the ledger files and team briefs are refused; the start block and decision pointers are off.'
+NORKPATH=""; oifs=$IFS; IFS=:
+for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
+(
+  export RK_BIN=/nonexistent HOME="$(mktemp -d)" PATH="$NORKPATH"
+  t deny 'rm -rf x'; ta deny 'git clean -fdx'; t deny "python3 -c \"import shutil; shutil.rmtree('x')\""
+  t ask 'git worktree remove w'; t none 'ls'; ta none 'grep -n x pm/ledger.jsonl'
+  t deny 'echo x >> pm/ledger.jsonl'; ta deny 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl'
+  r="$(jq -n '{tool_input:{command:"echo x >> pm/ledger.jsonl"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+  case "$r" in *" $I7") ;; *) echo "FAIL r5 ledger write reason does not end with the install line: $r"; fail=1;; esac
+  r="$(jq -n '{tool_input:{command:"rm -rf x"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+  case "$r" in *"rk is not installed"*) echo "FAIL r5 delete reason names the install line"; fail=1;; esac
+  M="$(mktemp -d)"; WT="$(mktemp -d)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt"; : > "$M/pm/ledger.jsonl"
+  printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$WT/.git"
+  CLAUDE_PROJECT_DIR="$WT" t deny "echo x >> $M/pm/ledger.jsonl"
+  exit "$fail"
+) || fail=1
 [ "$fail" = 0 ] && echo "guard tests ok"
 exit "$fail"

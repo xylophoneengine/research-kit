@@ -9,7 +9,14 @@ RK="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/rk.py"
 export RK_INDEX_DIR="$(mktemp -d)"  # the hooks call recall: never the user's cache (crit1 F4)
 fail=0
 exec </dev/null  # the start hook reads its input JSON from stdin: never wait on the caller's
-unset CLAUDE_CODE_SESSION_ID  # hermetic: the runner's session must not claim (S-6 R2)
+unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID  # hermetic: the runner's session must not claim (S-6 R2)
+# R4: the hooks run the code under test through RK_BIN (I3), never an rk found on PATH
+RK_BIN="$(mktemp -d)/rk"; export RK_BIN
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_BIN"; chmod +x "$RK_BIN"
+# R5: rk missing = no RK_BIN file, no rk on PATH, none in ~/.local/bin
+NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
+for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
+missing() { RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" "$BASH" "$@"; }
 # "bash" below means the interpreter running this suite: /bin/bash <suite> tests the hook under 3.2
 bash() { "$BASH" "$@"; }
 has() { case "$3" in *"$2"*) ;; *) echo "FAIL $1 lacks: $2"; fail=1;; esac; }
@@ -30,12 +37,12 @@ R="$(mktemp -d)"
 mkdir -p "$R/pm" && : > "$R/pm/ledger.jsonl"
 python3 -I "$RK" add task "first job" --owner sr1 --note n --desc d --repo "$R" >/dev/null
 export CLAUDE_PROJECT_DIR="$R"
-out="$(bash "$H" start)"; has start "Ledger tool" "$out"; has start "$RK" "$out"; has start "T-1" "$out"
-# the function line: pasteable as given, real path, a function (a $RK variable does not word-split in zsh)
+out="$(bash "$H" start)"; has start "Ledger tool" "$out"; has start "$RK_BIN" "$out"; has start "T-1" "$out"
+# the function line: pasteable as given, the rk I3 found, a function (a $RK variable does not word-split in zsh)
 fl="$(printf '%s\n' "$out" | grep -m1 '^rk() ')"
-[ "$fl" = 'rk() { python3 -I "'"$RK"'" "$@"; }' ] || { echo "FAIL fn-line is not exactly the function: $fl"; fail=1; }
+[ "$fl" = 'rk() { "'"$RK_BIN"'" "$@"; }' ] || { echo "FAIL fn-line is not exactly the function: $fl"; fail=1; }
 lacks fn-line "#" "$fl"   # nothing after "}": a trailing comment would swallow a joined command
-[ -f "$RK" ] || { echo "FAIL fn-line path does not exist: $RK"; fail=1; }
+[ "$(printf '%s\n' "$out" | head -n 1)" = "$fl" ] || { echo "FAIL fn-line is not the first line"; fail=1; }
 [ "$(printf '%s\n' "$out" | grep -c '^rk() ')" = 1 ] || { echo "FAIL start: not exactly one function line"; fail=1; }
 # the line joined to a command with ";" runs the command, in bash and zsh (the form the text tells)
 for sh in bash zsh; do
@@ -125,9 +132,10 @@ F="$(mktemp -d)"; mkdir -p "$F/pm"; : > "$F/pm/ledger.jsonl"; : > "$F/pm/handoff
 out="$(CLAUDE_PROJECT_DIR="$F" bash "$H" pre 2>&1)"; rc=$?
 [ "$rc" = 0 ] || { echo "FAIL pre with blocked folder exit $rc"; fail=1; }
 has pre-blocked "Instructions for this summary" "$out"; lacks pre-blocked "mkdir" "$out"; lacks pre-blocked "File exists" "$out"
-# rk.py missing: file still written (with the error text inside), hook output unchanged, exit 0
-out="$(CLAUDE_PLUGIN_ROOT="$(mktemp -d)" CLAUDE_PROJECT_DIR="$A3" bash "$H" pre 2>&1)"; rc=$?
-[ "$rc" = 0 ] || { echo "FAIL pre without rk.py exit $rc"; fail=1; }; lacks pre-no-rk "Traceback" "$out"; lacks pre-no-rk "No such file" "$out"
+# rk missing: file still written, hook output unchanged, exit 0
+out="$(CLAUDE_PROJECT_DIR="$A3" missing "$H" pre 2>&1)"; rc=$?
+[ "$rc" = 0 ] || { echo "FAIL pre without rk exit $rc"; fail=1; }; lacks pre-no-rk "Traceback" "$out"; lacks pre-no-rk "No such file" "$out"
+has pre-no-rk "Instructions for this summary" "$out"; lacks pre-no-rk "rk is not installed" "$out"
 # session in a git worktree: the open list and recent entries come from the main ledger
 M="$(mktemp -d)"; W="$(mktemp -d)"
 mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$W/pm"
@@ -148,60 +156,58 @@ mkdir -p "$M/sub"; printf 'gitdir: ../.git/modules/sub\n' > "$M/sub/.git"
   { echo "FAIL submodule setup: rk cannot see the parent ledger (the test would prove nothing)"; fail=1; }
 out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" start)"; lacks submodule-local "fresh in main" "$out"
 out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" post)"; lacks submodule-local-post "fresh in main" "$out"
-# stub plugin: doctor --start prints a stale-stamp report (a stub with a fixed output, so the cut at 3 lines is testable)
-P0="$(mktemp -d)"; P="$P0/plugins/research-kit"; PS="$P0/src/research_kit/scripts"; mkdir -p "$P" "$PS"
-cat > "$PS/rk.py" <<'EOF'
+# stub rk: the real session.py composes the start block (I4) from a stub doctor --start
+# (doctor.txt, exit code doctor.rc) and a stub list, so the cut at 3 lines is testable;
+# ledger.py finds the repo; no recall.py next to them: no session block
+PS="$(mktemp -d)"; cp "$(dirname "$RK")/session.py" "$(dirname "$RK")/ledger.py" "$PS/"
+cat > "$PS/rk" <<'EOF'
+#!/usr/bin/env python3
+import importlib.util
 import sys
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
 a = sys.argv[1:]
-if a[:2] == ["doctor", "--start"]:
-    print("kit 0.9.0 (stub)")
-    print("AGENTS.md 2026-11-01a, kit 2026-11-13e: run /rk-sync")
-    print("pm/kinds/paper.md 2026-11-01a, kit 2026-11-13b: run /rk-sync")
-    print("fourth line")
-elif a[:1] == ["list"]:
-    print("open 0 (stub list)")
+
+
+def run(argv, merge):
+    if argv[:2] == ["doctor", "--start"]:
+        rc = here / "doctor.rc"
+        return int(rc.read_text()) if rc.is_file() else 0, (here / "doctor.txt").read_text()
+    if argv[:1] == ["list"]:
+        return 0, "open 0 (stub list)\n"
+    return 0, ""
+
+
+if a[:1] == ["session-start"]:
+    spec = importlib.util.spec_from_file_location("rk_session", here / "session.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    sys.exit(mod.main(a, run))
 EOF
-out="$(CLAUDE_PLUGIN_ROOT="$P" bash "$H" start)"
+chmod +x "$PS/rk"
+printf '%s\n' "kit 0.9.0 (stub)" "AGENTS.md 2026-11-01a, kit 2026-11-13e: run /rk-sync" \
+  "pm/kinds/paper.md 2026-11-01a, kit 2026-11-13b: run /rk-sync" "fourth line" > "$PS/doctor.txt"
+out="$(RK_BIN="$PS/rk" bash "$H" start)"
 has stub-doctor "kit 0.9.0 (stub)" "$out"; has stub-doctor "run /rk-sync" "$out"
 has stub-doctor "pm/kinds/paper.md 2026-11-01a" "$out"
 lacks stub-doctor "fourth line" "$out"; has stub-list "open 0 (stub list)" "$out"
 [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" -le 6 ] || { echo "FAIL stub block longer than function + explanation + 3 doctor + list"; fail=1; }
-out="$(CLAUDE_PLUGIN_ROOT="$P" bash "$H" post)"; has stub-post "run /rk-sync" "$out"; has stub-post "[surviving-compaction]" "$out"
+out="$(RK_BIN="$PS/rk" bash "$H" post)"; has stub-post "run /rk-sync" "$out"; has stub-post "[surviving-compaction]" "$out"
 # doctor --start with 4 kit lines then 2 "spec: " lines: the cut keeps 3 kit lines, every spec: line passes
-cat > "$PS/rk.py" <<'EOF'
-import sys
-a = sys.argv[1:]
-if a[:2] == ["doctor", "--start"]:
-    print("kit 0.9.0 (stub)")
-    print("kit line two")
-    print("kit line three")
-    print("kit line four")
-    print("spec: S-4 03-software-local-only-mode has no user decision labelled 03/SPEC (AGENTS.md 3.3)")
-    print("spec: S-5 04-paper-x has no user decision labelled 04/SPEC (AGENTS.md 3.3)")
-elif a[:1] == ["list"]:
-    print("open 0 (stub list)")
-EOF
-out="$(CLAUDE_PLUGIN_ROOT="$P" bash "$H" start)"
+printf '%s\n' "kit 0.9.0 (stub)" "kit line two" "kit line three" "kit line four" \
+  "spec: S-4 03-software-local-only-mode has no user decision labelled 03/SPEC (AGENTS.md 3.3)" \
+  "spec: S-5 04-paper-x has no user decision labelled 04/SPEC (AGENTS.md 3.3)" > "$PS/doctor.txt"
+out="$(RK_BIN="$PS/rk" bash "$H" start)"
 has stub-spec "kit line three" "$out"; lacks stub-spec "kit line four" "$out"
 has stub-spec "spec: S-4 03-software-local-only-mode" "$out"; has stub-spec "spec: S-5 04-paper-x" "$out"
 [ "$(printf '%s\n' "$out" | grep -c '^spec: ')" = 2 ] || { echo "FAIL stub-spec: not exactly 2 spec: lines"; fail=1; }
 # S-6 R4: 4 kit lines, then the claim lines: the cut keeps 3 kit lines, every claim line passes, before spec:
-cat > "$PS/rk.py" <<'EOF'
-import sys
-a = sys.argv[1:]
-if a[:2] == ["doctor", "--start"]:
-    print("kit 0.9.0 (stub)")
-    print("kit line two")
-    print("kit line three")
-    print("kit line four")
-    print("stage: none claimed by this session")
-    print("S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4")
-    print("S-6 unclaimed by cccccccc: pause; take it: rk stage-claim S-6")
-    print("spec: S-4 03-software-x has no user decision labelled 03/SPEC (AGENTS.md 3.3)")
-elif a[:1] == ["list"]:
-    print("open 0 (stub list)")
-EOF
-out="$(CLAUDE_PLUGIN_ROOT="$P" bash "$H" start)"
+printf '%s\n' "kit 0.9.0 (stub)" "kit line two" "kit line three" "kit line four" \
+  "stage: none claimed by this session" "S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4" \
+  "S-6 unclaimed by cccccccc: pause; take it: rk stage-claim S-6" \
+  "spec: S-4 03-software-x has no user decision labelled 03/SPEC (AGENTS.md 3.3)" > "$PS/doctor.txt"
+out="$(RK_BIN="$PS/rk" bash "$H" start)"
 lacks stub-claim "kit line four" "$out"; has stub-claim "stage: none claimed by this session" "$out"
 has stub-claim "S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4" "$out"
 [ "$(printf '%s\n' "$out" | grep -A3 '^kit line three$' | tr '\n' '|')" = "kit line three|stage: none claimed by this session|S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4|S-6 unclaimed by cccccccc: pause; take it: rk stage-claim S-6|" ] ||
@@ -264,23 +270,53 @@ has start-stage "; take over: rk stage-claim S-1" "$out"
 out="$(printf '%s' "$ina" | CLAUDE_PROJECT_DIR="$C" bash "$H" start)"; lacks start-own "handoff S-1" "$out"
 out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" start)"; lacks start-nosid "handoff S-1" "$out"
 # doctor fails (exit 2, text on stdout): nothing from it, the rest intact, exit 0
-cat > "$PS/rk.py" <<'EOF'
-import sys
-a = sys.argv[1:]
-if a[:1] == ["doctor"]:
-    print("usage: rk.py ...  (error: invalid choice: 'doctor')"); sys.exit(2)
-if a[:1] == ["list"]:
-    print("open 0 (stub list)")
-EOF
-out="$(CLAUDE_PLUGIN_ROOT="$P" bash "$H" start)"; rc=$?
+printf '%s\n' "usage: rk.py ...  (error: invalid choice: 'doctor')" > "$PS/doctor.txt"; echo 2 > "$PS/doctor.rc"
+out="$(RK_BIN="$PS/rk" bash "$H" start)"; rc=$?
 lacks doctor-fails "invalid choice" "$out"; has doctor-fails "open 0 (stub list)" "$out"; has doctor-fails "rk() " "$out"
 [ "$rc" = 0 ] || { echo "FAIL doctor-fails exit $rc"; fail=1; }
-# rk.py missing: session start still succeeds, function line kept
-NOPLUG="$(mktemp -d)"
-out="$(CLAUDE_PLUGIN_ROOT="$NOPLUG" bash "$H" start)"; rc=$?
-[ "$rc" = 0 ] || { echo "FAIL missing rk.py exit $rc"; fail=1; }; has no-rk "rk() " "$out"
-out="$(CLAUDE_PLUGIN_ROOT="$NOPLUG" bash "$H" post)"; rc=$?
-[ "$rc" = 0 ] || { echo "FAIL missing rk.py post exit $rc"; fail=1; }; has no-rk-post "[surviving-compaction]" "$out"
+# R8: the hook prints its own lines (up to the Ledger tool line), then what rk
+# session-start prints for the budget the hook has left (I4); within 9,500 characters
+for m in start post; do
+  out="$(bash "$H" $m)"
+  n="$(printf '%s\n' "$out" | grep -n '^# \[research-kit\] Ledger tool' | cut -d: -f1)"
+  own="$(printf '%s\n' "$out" | head -n "${n:-0}")"
+  want="$(cd "$R" && "$RK_BIN" session-start --mode $m --budget $((9500 - ${#own} - 1)))"
+  [ -n "$n" ] && [ "$(printf '%s\n' "$out" | tail -n +$((n + 1)))" = "$want" ] ||
+    { echo "FAIL r8-$m: the hook's output past its own lines is not rk session-start's"; fail=1; }
+  has "r8-$m" "T-1" "$want"; [ "${#out}" -lt 9500 ] || { echo "FAIL r8-$m: ${#out} characters"; fail=1; }
+done
+# R7: plugin.json and rk --version differ: one line names both and the two updates; equal: none
+pv="$(jq -r .version "$CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json")"
+VB="$(mktemp -d)/rk"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "rk 9.9.9"; exit 0; }\nexec "%s" "$@"\n' "$RK_BIN" > "$VB"; chmod +x "$VB"
+out="$(RK_BIN="$VB" bash "$H" start)"
+has r7 "[research-kit] the plugin is $pv but rk is 9.9.9: update both" "$out"; has r7 "uv tool upgrade research-kit" "$out"
+[ "$(printf '%s\n' "$out" | grep -c 'the plugin is ')" = 1 ] || { echo "FAIL r7: not one version line"; fail=1; }
+has r7 "T-1" "$out"
+out="$(bash "$H" start)"; lacks r7-same "the plugin is " "$out"
+# R5 / R6 (D-297): rk missing. Start: the user sees the install line (systemMessage) and the
+# session gets it as context; no function line, no start block; exit 0
+I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then deletes, writes to the ledger files and team briefs are refused; the start block and decision pointers are off.'
+for d in "$R" "$(mktemp -d)"; do
+  out="$(CLAUDE_PROJECT_DIR="$d" missing "$H" start)"; rc=$?
+  [ "$rc" = 0 ] || { echo "FAIL r6-start exit $rc"; fail=1; }
+  [ "$(printf '%s' "$out" | jq -r .systemMessage)" = "$I7" ] || { echo "FAIL r6-start: no systemMessage: $out"; fail=1; }
+  [ "$(printf '%s' "$out" | jq -r .hookSpecificOutput.hookEventName)" = SessionStart ] || { echo "FAIL r6-start: no SessionStart output"; fail=1; }
+  has r6-start-context "$I7" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)"
+  lacks r6-start "rk() " "$out"; lacks r6-start "T-1" "$out"
+done
+# after a compact: the compaction lines, then the install line as context; no start block
+out="$(missing "$H" post)"; rc=$?
+[ "$rc" = 0 ] || { echo "FAIL r6-post exit $rc"; fail=1; }
+has r6-post "[surviving-compaction]" "$out"; last r6-post "$I7" "$out"; lacks r6-post "rk() " "$out"
+lacks r6-post "Compare the summary" "$out"; lacks r6-post "systemMessage" "$out"
+# each prompt: the install line as a systemMessage; a compact announcement stays as context
+g="$(missing "$HOOKS/prompt-hook.sh" <<<'{"session_id": "s", "prompt": "which decisions bear on the ledger split?"}')"
+[ "$(printf '%s' "$g" | jq -r .systemMessage)" = "$I7" ] || { echo "FAIL r6-prompt: $g"; fail=1; }
+lacks r6-prompt "hookSpecificOutput" "$g"
+g="$(missing "$HOOKS/prompt-hook.sh" <<<'{"prompt":"ok, Get ready for the compact"}')"
+[ "$(printf '%s' "$g" | jq -r .systemMessage)" = "$I7" ] || { echo "FAIL r6-prompt-compact: $g"; fail=1; }
+has r6-prompt-compact "research-kit:surviving-compaction" "$(printf '%s' "$g" | jq -r .hookSpecificOutput.additionalContext)"
 # PATH without jq (D-131: the hooks no longer use it): no notice, and both guards still decide
 NJ="$(mktemp -d)"
 for t in python3 dirname find stat date head tail cat grep wc tr sed awk; do ln -s "$(command -v $t)" "$NJ/$t" 2>/dev/null; done
@@ -330,8 +366,8 @@ for g in guard-delete ledger-guard; do
   printf '%s' "$out" | jq -e .systemMessage >/dev/null || { echo "FAIL no-python $g not JSON: $out"; fail=1; }
 done
 # the finder on Windows (simulated: OSTYPE=msys): python3 is the Microsoft Store alias stub
-# (install hint on stderr, nothing on stdout), there is no python, py -3 works: py -3 is
-# used, in the rk() line and the deny texts too, and the hooks run through it
+# (install hint on stderr, nothing on stdout), there is no python, py -3 works: the hooks
+# run through it; the rk() line and the deny texts name the rk I3 found (RK_BIN)
 FB="$(mktemp -d)"; FS="$(mktemp -d)"; REALPY="$(command -v python3)"
 printf '#!/bin/sh\necho "Python was not found; run without arguments to install from the Microsoft Store" >&2\nexit 9009\n' > "$FB/python3"
 # py acts as a native Windows Python for the probe: print() ends lines with \r\n in a pipe
@@ -346,12 +382,12 @@ EOF
 cp "$FB/python3" "$FS/python3"; chmod +x "$FB/python3" "$FB/py" "$FS/python3"
 out="$(OSTYPE=msys PATH="$FB" /bin/bash "$H" start)"
 fl="$(printf '%s\n' "$out" | grep -m1 '^rk() ')"
-[ "$fl" = 'rk() { py -3 -I "'"$RK"'" "$@"; }' ] || { echo "FAIL finder: rk() line is not py -3: $fl"; fail=1; }
+[ "$fl" = 'rk() { "'"$RK_BIN"'" "$@"; }' ] || { echo "FAIL finder: rk() line is not the RK_BIN function: $fl"; fail=1; }
 has finder-list "T-1" "$out"; lacks finder-stub "Microsoft Store" "$out"
 g="$(OSTYPE=msys PATH="$FB" /bin/bash "$HOOKS/guard-delete.sh" <<<'{"tool_input":{"command":"rm f"}}')"
 has finder-guard '"permissionDecision": "deny"' "$g"
 g="$(OSTYPE=msys PATH="$FB" /bin/bash "$HOOKS/ledger-guard.sh" <<<'{"tool_name":"Edit","tool_input":{"file_path":"C:\\r\\pm\\ledger.jsonl"}}')"
-has finder-ledger-text 'py -3 -I' "$g"
+has finder-ledger-text '"permissionDecision": "deny"' "$g"; has finder-ledger-text "$RK_BIN" "$g"
 # only the stub on PATH: no Python, said so
 out="$(OSTYPE=msys PATH="$FS" /bin/bash "$H" start)"; has finder-stub-only "No Python 3.9+ found" "$out"
 # not on Windows: python3 on PATH is taken without a probe (no extra process per hook)
@@ -384,8 +420,9 @@ out="$(printf '%s' "$inh" | CLAUDE_PROJECT_DIR="$Q" bash "$H" pre)"
 has tok-sn "Handoff file: $Q/pm/handoffs/compact/handoff-2026-01-04-S-1.md" "$out"
 ls "$Q/pm/handoffs/compact" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-S-1\.md$' || { echo "FAIL tok-sn: no auto-<stamp>-S-1.md"; fail=1; }
 # DB-113 F6: rk token fails (an older rk): the token falls back to the sid8
-Q0="$(mktemp -d)"; P2="$Q0/plugins/research-kit"; P2S="$Q0/src/research_kit/scripts"; mkdir -p "$P2" "$P2S"
-cat > "$P2S/rk.py" <<'EOF'
+P2="$(mktemp -d)/rk"
+cat > "$P2" <<'EOF'
+#!/usr/bin/env python3
 import sys
 a = sys.argv[1:]
 if a[:1] == ["token"]:
@@ -393,9 +430,10 @@ if a[:1] == ["token"]:
 if a[:1] == ["list"]:
     print("open 0 (stub list)")
 EOF
+chmod +x "$P2"
 printf '# h\n' > "$Q/pm/handoffs/compact/handoff-2026-01-06-iiiiiiii.md"
 ini='{"session_id": "iiiiiiii-hook-test"}'
-out="$(printf '%s' "$ini" | CLAUDE_PLUGIN_ROOT="$P2" CLAUDE_PROJECT_DIR="$Q" bash "$H" post)"
+out="$(printf '%s' "$ini" | RK_BIN="$P2" CLAUDE_PROJECT_DIR="$Q" bash "$H" post)"
 has tok-rk-fails "Handoff file: $Q/pm/handoffs/compact/handoff-2026-01-06-iiiiiiii.md" "$out"
 # DB-157: rows the session block's running part names leave the open list and the recent
 # events; (a) the list's header counts what is left, (b) the recent list still shows 15 rows,

@@ -1354,7 +1354,7 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--repo", type=Path, default=None)
     common.add_argument("--who", default="lead")
     p: argparse.ArgumentParser = argparse.ArgumentParser(
-        prog="rk.py", allow_abbrev=False
+        prog="rk", allow_abbrev=False
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 

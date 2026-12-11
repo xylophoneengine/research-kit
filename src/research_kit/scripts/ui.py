@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local browser for pm/ledger.jsonl (rk.py ui): reads the ledger, writes only
+"""Local browser for pm/ledger.jsonl (rk ui): reads the ledger, writes only
 the viewer notes and the inbox (DF-3).
 
 Serves GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
@@ -13,9 +13,9 @@ own Host and Origin, a same-origin fetch, a small JSON body. Never writes the
 ledger or STATUS.md.
 
 Usage:
-  python3 -I rk.py ui [--repo DIR] [--port N] [--no-open]
-  python3 -I rk.py ui --status       list running viewers
-  python3 -I rk.py ui --statusline   segment for a Claude Code status line
+  rk ui [--repo DIR] [--port N] [--no-open]
+  rk ui --status       list running viewers
+  rk ui --statusline   segment for a Claude Code status line
 
 While serving it keeps ~/.cache/research-kit/ui/<port>.json (pid, port, repo)
 for the two options above and removes it on exit (SIGTERM included).
@@ -903,7 +903,7 @@ def _on_term(signum: int, frame: FrameType | None) -> None:
 
 def main(argv: list[str]) -> int:
     p: argparse.ArgumentParser = argparse.ArgumentParser(
-        prog="rk.py ui",
+        prog="rk ui",
         description="Serve a browser view of pm/ledger.jsonl on 127.0.0.1; it "
         "writes only the viewer notes and the inbox, never the ledger.",
     )

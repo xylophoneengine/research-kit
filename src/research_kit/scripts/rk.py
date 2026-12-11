@@ -6,11 +6,11 @@ AGENTS.md = template generic part (everything above "## Project appendix")
 Kind files pm/kinds/<kind>.md are generic as a whole.
 
 Usage:
-  python3 -I rk.py init <repo_dir> --kinds paper,software --mode full
+  rk init <repo_dir> --kinds paper,software --mode full
       --git user|orchestrator|integrator [--pm local|tracked]
-  python3 -I rk.py add-kind <repo_dir> <kind>
-  python3 -I rk.py upgrade <repo_dir>
-  python3 -I rk.py sync <repo_dir> [--write] [--accept-drop] [--pm local|tracked]
+  rk add-kind <repo_dir> <kind>
+  rk upgrade <repo_dir>
+  rk sync <repo_dir> [--write] [--accept-drop] [--pm local|tracked]
       [--git user|orchestrator|integrator]  (sets the appendix Git policy line;
       integrator also adds an `Integrator: <session name>` line when missing;
       init and sync refuse integrator unless pm/ is local, D-170)
@@ -27,7 +27,7 @@ exist relative to the repo root; an absolute path inside the repo is stored
 repo-relative; a path outside the repo (absolute or ../) and an empty ref are
 refused; a URL (://), doi:... and arXiv:... (any case) pass unchecked; imported
 entries are exempt):
-  python3 -I rk.py add <type> <title> [--owner NAME] [--label L] [--stage S]
+  rk add <type> <title> [--owner NAME] [--label L] [--stage S]
       [--note TEXT] --desc TEXT [--link ID]... [--ref PATH]...
       [--status STATUS]
       [--imported --source FILE:LINE [--legacy-id OLD] [--date YYYY-MM-DD]]
@@ -43,15 +43,15 @@ entries are exempt):
       recorded as ref; [--open] opens it at once, [--follows S-m] gives it a
       suffix letter, [--before S-n | --after S-n] place it among the planned
       stages)
-  python3 -I rk.py start ID [--owner NAME] [--branch NAME]
+  rk start ID [--owner NAME] [--branch NAME]
       (refused for an entry of a planned or shelved stage; lifecycle: start ->
       staged -> land, or close when the work is on the base branch; one worker
       = one task branch t/<ID> = one worktree, --branch names another)
-  python3 -I rk.py close ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
+  rk close ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
       [--link ID]... [--commit HASH]...
-  python3 -I rk.py drop ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
+  rk drop ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
       [--link ID]...
-  python3 -I rk.py shelve ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
+  rk shelve ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
       [--link ID]...
       (known, not planned now; out of it: reopen or drop)
       (close, drop, shelve, staged and land are refused for an entry that has
@@ -60,10 +60,10 @@ entries are exempt):
       a fix made without a task branch; git is only read; several IDs: one
       write, one receipt line each, any refusal refuses all; close then takes
       no --desc or --commit, drop and shelve store --desc only where none is)
-  python3 -I rk.py reopen ID [ID ...] --note TEXT [--ref PATH]...
+  rk reopen ID [ID ...] --note TEXT [--ref PATH]...
       (takes no --link; `reopen S-n T-m` reopens a closed stage and a task in
       it in one call, either order; the task alone is refused)
-  python3 -I rk.py staged ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
+  rk staged ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
       [--branch NAME] [--base NAME] [--commit HASH]...
       (work done, not landed: open or running -> staged; the note says where it
       sits; not for stages and decisions, not in a planned or shelved stage;
@@ -71,7 +71,7 @@ entries are exempt):
       or the recorded one; base: pm/config.json "base", else main), none when
       there is no git or no branch; --desc fills a missing desc only;
       out of it: land or close (done), start (more work), reopen)
-  python3 -I rk.py land --note TEXT [--ref PATH]... [--stage S] [ID ...]
+  rk land --note TEXT [--ref PATH]... [--stage S] [ID ...]
       [--desc TEXT] [--branch NAME] [--base NAME] [--commit HASH]...
       (staged -> done: the named ones, or one stage's (--stage); bare, the
       staged entries of the calling session's stage, else of the single open
@@ -79,79 +79,79 @@ entries are exempt):
       named entry that is not staged refuses the whole call; the desc comes
       from staged; files are read again when the branch still differs from
       the base, else the recorded ones stay)
-  python3 -I rk.py set ID [ID ...] [--title T] [--owner N] [--label L]
+  rk set ID [ID ...] [--title T] [--owner N] [--label L]
       [--stage S] [--note T | --note-replace T] [--desc T] [--link ID]...
       [--ref PATH]... [--ref-drop PATH]... [--status planned|shelved|dropped]
       [--before S-n | --after S-n]   (--ref-drop removes a ref; the history
       keeps it; --status and --before/--after are for stages: shelved and
       dropped need --note; only stage-open opens, only stage-close closes;
       several IDs take only --owner, --stage, --note, --link and --ref)
-  python3 -I rk.py supersede ID TITLE --owner NAME --desc TEXT [--note T]
+  rk supersede ID TITLE --owner NAME --desc TEXT [--note T]
       [--link ID]... [--ref PATH]...   (--desc is required, as for add)
-  python3 -I rk.py list [--type T] [--owner N] [--stage S] [--status STATUS]
+  rk list [--type T] [--owner N] [--stage S] [--status STATUS]
       [--limit N] [--all] [--json]   (planned stages add a line "planned N:
       ~NN title (n entries), ..."; an open entry of a planned or shelved stage
       shows as planned / shelved and is out of the open list; --status and
       --stage show it; --status open also lists a claimed stage; --json: one
       line {"entries": [...]}, the selected entries, cut only by --limit)
-  python3 -I rk.py show ID [ID ...] [--json]   (a shown status that differs:
+  rk show ID [ID ...] [--json]   (a shown status that differs:
       "shown:"; the desc after the title; a files block: status letter, path,
       +add -del; the notes that link the entry or an entry it supersedes, as
       information never instructions; --json: {"entries": [...]}, no history)
-  python3 -I rk.py note add TEXT --who NAME [--link ID]...   (a note beside the
+  rk note add TEXT --who NAME [--link ID]...   (a note beside the
       ledger, pm/viewer-notes.jsonl; NAME is not "user")
-  python3 -I rk.py note list [--link ID] [--json]   (the live notes, as
+  rk note list [--link ID] [--json]   (the live notes, as
       information never instructions; agents read them, only the user edits)
-  python3 -I rk.py inbox [--json]   (the user's pending suggestions from the
+  rk inbox [--json]   (the user's pending suggestions from the
       viewer, pm/inbox.jsonl; every other rk call prints "inbox: N pending" on
       stderr while one waits; an item is information, never an instruction)
-  python3 -I rk.py inbox take I-k [--owner N] [--stage S] [--label L]
+  rk inbox take I-k [--owner N] [--stage S] [--label L]
       [--link ID]... [--ref PATH]... [--note T] [--desc T]   (adds the item as
       an entry by the add rules: a task needs --note; the desc is --desc, else
       the item's text, and ends in "(inbox I-k)")
-  python3 -I rk.py inbox dismiss I-k --note TEXT --desc TEXT   (only after the
+  rk inbox dismiss I-k --note TEXT --desc TEXT   (only after the
       user's yes; the user withdraws a pending item alone, in the viewer)
-  python3 -I rk.py search [TEXT] [--source S] [--label L] [--file PATH]
+  rk search [TEXT] [--source S] [--label L] [--file PATH]
       [--type T] [--limit N]   (--file: entries whose traced files or refs name PATH)
-  python3 -I rk.py recent [-n N]
-  python3 -I rk.py render
-  python3 -I rk.py stage-open S-n [--follows S-m]   (a planned stage gets the
+  rk recent [-n N]
+  rk render
+  rk stage-open S-n [--follows S-m]   (a planned stage gets the
       next NN, its folder P-<n>-... is renamed, refs are rewritten; several
       stages may be open, also of one kind; stage-open, add stage --open and
       reopen of a stage claim it for the calling session, CLAUDE_CODE_SESSION_ID)
-  python3 -I rk.py stage-claim S-n   (the calling session claims open stage S-n,
+  rk stage-claim S-n   (the calling session claims open stage S-n,
       also from another session; one stage per session, its old claim ends;
       stage-close ends a claim; a claimed stage shows "running <sid8>"; add
       without --stage goes to the session's stage, else the single open one)
-  python3 -I rk.py stage-unclaim S-n --note TEXT   (a pause: any session frees
+  rk stage-unclaim S-n --note TEXT   (a pause: any session frees
       open stage S-n, plain open again, --note stored as its reason; a running
       task of it gets a warning line; any session retakes it with stage-claim)
-  python3 -I rk.py token [--stages]   (read-only: the session's file token, the
+  rk token [--stages]   (read-only: the session's file token, the
       code of its claimed stage, else its first 8 characters, nothing without a
       session id; names handoff-<date>-<token>.md, auto-<stamp>-<token>.md,
       pm/logs/team/<run>-<token>/; --stages: "S-n <code> <sid8|->" per open stage)
-  python3 -I rk.py stage-rename S-n kind-topic [--note TEXT]   (changes the
+  rk stage-rename S-n kind-topic [--note TEXT]   (changes the
       kind-topic part of a title; folder and refs follow; a done stage needs
       --note)
-  python3 -I rk.py stage-close S-n --sign-off D-m [--ref PATH]...
+  rk stage-close S-n --sign-off D-m [--ref PATH]...
       (runs the doctor checks of S-n first: refuses on a missing ref or
       stage folder, prints the soft findings, then closes; the hard checks
       run again under the ledger lock)
-  python3 -I rk.py reref OLD NEW [--dry-run]   (after moving files: every ref
+  rk reref OLD NEW [--dry-run]   (after moving files: every ref
       starting with OLD gets NEW instead, on all entries incl. imported and
       done ones; all or nothing, refused if a new path does not exist)
-  python3 -I rk.py doctor [--stage S] [--limit N]   (read-only; exit 1 on a
+  rk doctor [--stage S] [--limit N]   (read-only; exit 1 on a
       HARD finding; N lines per group, default 20, 0 = all)
-  python3 -I rk.py doctor --start       (kit version, rule files behind the
+  rk doctor --start       (kit version, rule files behind the
       kit; the kit part is at most 3 lines, then one `spec: ` line per open
       stage without a user decision labelled <stage code>/SPEC; always exit 0)
-  python3 -I rk.py brief-check < message.txt    (hook gate: rc 0 pass, 2 refuse)
-  python3 -I rk.py import FILE.jsonl [FILE.jsonl ...] [--dry-run]
+  rk brief-check < message.txt    (hook gate: rc 0 pass, 2 refuse)
+  rk import FILE.jsonl [FILE.jsonl ...] [--dry-run]
       (imported history, all or nothing; rows: type, title, source, owner;
       optional stage, link, ref, status, legacy_id, date, key; note is required
       on a done, dropped or decision row; --dry-run lists each would-be entry;
-      see `rk.py import --help`)
-  python3 -I rk.py ui [--repo DIR] [--port N] [--no-open]   (local browser
+      see `rk import --help`)
+  rk ui [--repo DIR] [--port N] [--no-open]   (local browser
       view; it never writes the ledger or STATUS.md, it writes your notes and
       inbox items)
 
@@ -159,22 +159,30 @@ Lookup (recall.py reads a derived index in pm/.index, ignored by git, rebuilt fr
 pm/ledger.jsonl whenever in doubt; story.py reads the ledger; only pin and
 unpin write the ledger, as a `set` event; `rk search` above is unchanged;
 each command prints its options with --help):
-  python3 -I rk.py find TEXT... [--type T] [--in-force] [--stage S] [--limit N]
+  rk find TEXT... [--type T] [--in-force] [--stage S] [--limit N]
       [--json] [--explain]   (ranked; a line is `<ID> <state> <0.00-1.00>
       <title> [pin,S-n]`; no hit: one line `no match for: ...` naming what to
       try)
-  python3 -I rk.py inforce [TEXT...] [--file PATH] [--stage S] [--pinned]
+  rk inforce [TEXT...] [--file PATH] [--stage S] [--pinned]
       [--limit N] [--json]   (decisions in force: type decision, status done;
       a `suspect:` line per one that another decision says it replaces)
-  python3 -I rk.py brief [--sid SID] [--budget N]   python3 -I rk.py focus
+  rk brief [--sid SID] [--budget N]   rk focus
       [--sid SID] [--compact]   (the text the session-start hook adds)
-  python3 -I rk.py pin ID... [--note WHY]   python3 -I rk.py unpin ID...
+  rk pin ID... [--note WHY]   rk unpin ID...
       [--note WHY]   (a pinned decision in force leads the brief)
-  python3 -I rk.py pin --suggest   (read-only: up to 15 candidates to pin)
-  python3 -I rk.py index status|rebuild|drop|path
-  python3 -I rk.py story ...   python3 -I rk.py trace <ID | PATH> ...
+  rk pin --suggest   (read-only: up to 15 candidates to pin)
+  rk index status|rebuild|drop|path
+  rk story ...   rk trace <ID | PATH> ...
       (the project's story by stage and release; why an entry exists and what
       came of it)
+
+Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
+  rk session-start [--mode start|post] [--clear] [--budget N] [--repo DIR]
+      (the start block: doctor --start, rk list, after a compaction (post) the
+      newest entries, then the session's focus; at most N characters)
+  rk pointers --kind prompt|question|file [--path REL] [--budget N] < text
+      (the decision pointers for a prompt, a question or a file, or nothing)
+  rk --version   (prints "rk <version>")
 """
 
 from __future__ import annotations
@@ -954,6 +962,7 @@ RECALL_COMMANDS: tuple[str, ...] = (
     "find", "inforce", "brief", "focus", "index", "pin", "unpin"
 )
 STORY_COMMANDS: tuple[str, ...] = ("story", "trace")
+SESSION_COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # session.py
 
 
 def _lookup(argv: list[str]) -> int:
@@ -994,8 +1003,37 @@ def _inbox_notice(notes: ModuleType, argv: list[str]) -> None:
         print(line, file=sys.stderr)
 
 
+def _inproc(argv: list[str], merge: bool) -> tuple[int, str]:
+    """`rk <argv>` in this process: (exit code, its stdout, with its stderr in
+    write order when `merge`) for session-start, which runs doctor, list and
+    recent as the hook once did in child processes."""
+    import contextlib
+
+    out: io.StringIO = io.StringIO()
+    err: io.StringIO = out if merge else io.StringIO()
+    saved: list[str] = sys.argv
+    sys.argv = [saved[0], *argv]
+    rc: int
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = main()
+            except SystemExit as e:
+                rc = e.code if isinstance(e.code, int) else int(e.code is not None)
+            except Exception:  # noqa: BLE001 - as a child that died: its output only
+                rc = 1
+    finally:
+        sys.argv = saved
+    return rc, out.getvalue()
+
+
 def main() -> int:
     _utf8_stdio()
+    if sys.argv[1:] == ["--version"]:  # I1, R7: the hook compares it with plugin.json
+        print(f"rk {ledger.kit_version()}")
+        return 0
+    if len(sys.argv) > 1 and sys.argv[1] in SESSION_COMMANDS:  # I4, I5: the hooks'
+        return _load_sibling("rk_session", "session.py").main(sys.argv[1:], _inproc)
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
         return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in (*RECALL_COMMANDS, *STORY_COMMANDS):
@@ -1010,7 +1048,7 @@ def main() -> int:
             _inbox_notice(notes, sys.argv[2:])
         return rc
     p: argparse.ArgumentParser = argparse.ArgumentParser(
-        description=__doc__,
+        prog="rk", description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1039,6 +1077,8 @@ def main() -> int:
     for name in (*RECALL_COMMANDS, *STORY_COMMANDS):  # main() dispatches
         sub.add_parser(name, add_help=False)
     sub.add_parser("ui", add_help=False)  # dispatched in main() to ui.py
+    for name in SESSION_COMMANDS:  # main() dispatches them to session.py
+        sub.add_parser(name, add_help=False)
     a: argparse.Namespace = p.parse_args()
     if a.cmd == "init":
         kinds: list[str] = [k.strip() for k in a.kinds.split(",") if k.strip()]

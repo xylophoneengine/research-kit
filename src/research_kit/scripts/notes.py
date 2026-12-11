@@ -551,7 +551,7 @@ def _parser() -> argparse.ArgumentParser:
     sub_repo: argparse.ArgumentParser = argparse.ArgumentParser(add_help=False)
     # SUPPRESS: a subcommand's default must not overwrite a --repo given before it
     sub_repo.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
-    p: argparse.ArgumentParser = argparse.ArgumentParser(prog="rk.py")
+    p: argparse.ArgumentParser = argparse.ArgumentParser(prog="rk")
     sub = p.add_subparsers(dest="cmd", required=True)
     pn: argparse.ArgumentParser = sub.add_parser(
         "note", parents=[top],

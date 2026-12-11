@@ -6,9 +6,11 @@
     rk_hook.py handoff MODE     PreCompact / SessionStart: pre | post | start
     rk_hook.py prompt           UserPromptSubmit: a compact was announced
 
-Run by the thin .sh wrappers next to this file, which find a Python 3 (find-python.sh)
-and pass its command words in RK_PY_CMD for the lines agents paste (rk() and the deny
-texts). Hook input is JSON on stdin; unparsable input means no opinion (exit 0).
+Run by the thin .sh wrappers next to this file, which find a Python 3 (find-python.sh).
+The hooks reach the core only by running the installed rk (I3, D-288: $RK_BIN, rk on
+PATH, ~/.local/bin/rk); while it is missing they refuse what a guard protects and say
+so (I7, D-284, D-297). Hook input is JSON on stdin; unparsable input means no opinion
+(exit 0).
 stdlib only, json instead of jq, PureWindowsPath for paths. Python 3.9 (macOS system).
 """
 
@@ -24,7 +26,6 @@ import shlex
 import sys
 import time
 from pathlib import Path, PureWindowsPath
-from types import ModuleType
 
 # The hook's Python runs on Windows: native (win32), or MSYS / Cygwin under Git Bash
 # (their sys.platform is "msys" / "cygwin" and os.name is "posix").
@@ -296,19 +297,46 @@ def _plugin() -> str:
     )
 
 
-def _core() -> Path:
-    """The core's scripts: src/research_kit/scripts of the clone that holds the
-    plugin (T-270 step 0; wave 2 reaches rk through RK_BIN, I3)."""
-    return Path(_plugin()).parent.parent / "src" / "research_kit" / "scripts"
+# I7 (D-284, D-297): what the user and the session are told while rk is missing
+INSTALL: str = (
+    '[research-kit] rk is not installed: run "uv tool install '
+    'git+https://github.com/xylophoneengine/research-kit" (or pipx install with the '
+    "same address), then start a new session. Until then deletes, writes to the "
+    "ledger files and team briefs are refused; the start block and decision pointers "
+    "are off."
+)
 
 
-def _rk() -> str:
-    return str(_core() / "rk.py")
+def _rk_bin() -> str:
+    """I3: the installed rk the hooks run, the first that is a file of $RK_BIN, rk
+    on PATH, ~/.local/bin/rk (rk.exe on Windows); '' when none is (rk missing). The
+    hooks never run or import a core file by path (D-288)."""
+    import shutil
+
+    exe: str = "rk.exe" if WINDOWS else "rk"
+    for c in (
+        os.environ.get("RK_BIN", ""), shutil.which(exe) or "",
+        str(Path.home() / ".local" / "bin" / exe),
+    ):
+        if c and os.path.isfile(c):
+            return c
+    return ""
 
 
-def _py_cmd() -> str:
-    """The Python command words agents paste (find-python.sh decides them)."""
-    return os.environ.get("RK_PY_CMD") or "python3"
+def _on_path(rk: str) -> bool:
+    """`rk` is what a plain `rk` in the session's shell runs."""
+    import shutil
+
+    found: str | None = shutil.which("rk.exe" if WINDOWS else "rk")
+    return bool(rk and found) and os.path.realpath(rk) == os.path.realpath(found or "")
+
+
+def _rk_cmd() -> str:
+    """The rk command words agents paste in a deny text: `rk` when that runs the
+    installed rk (or none is found: the text then names the install line), else its
+    quoted path."""
+    rk: str = _rk_bin()
+    return f'"{rk}"' if rk and not _on_path(rk) else "rk"
 
 
 def _deny(reason: str, decision: str = "deny") -> int:
@@ -337,8 +365,10 @@ def _field(data: dict[str, object], *keys: str) -> str:
 
 
 def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
-         env: dict[str, str] | None = None) -> tuple[int, str]:
-    """(exit code, stdout[+stderr]) of a command; (127, message) if it cannot start."""
+         env: dict[str, str] | None = None,
+         timeout: float | None = None) -> tuple[int, str]:
+    """(exit code, stdout[+stderr]) of a command; (127, message) if it cannot start;
+    (124, '') when it outlives `timeout` seconds (it is killed)."""
     import subprocess  # here: the guard-delete path never needs it (one start per call)
 
     try:
@@ -347,29 +377,48 @@ def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
             args, cwd=cwd, input=stdin.encode("utf-8", "replace"), env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT if merge else subprocess.DEVNULL,
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired:
+        return 124, ""
     except OSError as e:
         return 127, f"{args[0]}: {e.strerror}\n"
     return r.returncode, r.stdout.decode("utf-8", "replace")
 
 
 def _rk_run(
-    args: list[str], cwd: str, merge: bool = True, env: dict[str, str] | None = None
+    args: list[str], cwd: str, merge: bool = True, sid: str = "", stdin: str = "",
+    timeout: float | None = None,
 ) -> tuple[int, str]:
-    return _run([sys.executable, "-I", _rk(), *args], cwd, merge=merge, env=env)
+    """`rk <args>` through I3, in `cwd`, the session id `sid` (when there is one) in
+    RK_SESSION_ID and CLAUDE_CODE_SESSION_ID; (127, '') when rk is missing."""
+    rk: str = _rk_bin()
+    if not rk:
+        return 127, ""
+    env: dict[str, str] | None = (
+        {**os.environ, "RK_SESSION_ID": sid, "CLAUDE_CODE_SESSION_ID": sid}
+        if sid else None
+    )
+    return _run([rk, *args], cwd, stdin, merge, env, timeout)
 
 
 def _worktree_ledger(root: str) -> bool:
-    """A linked worktree (a .git file naming .git/worktrees/, not a submodule) whose
-    rk finds the main checkout's ledger (pm/ local-only: none of its own)."""
-    git: Path = Path(root) / ".git"
+    """A linked worktree (a .git file naming <main>/.git/worktrees/, not a
+    submodule) whose main checkout holds pm/ledger.jsonl (pm/ local-only: none of
+    its own). Read from the .git file, so it holds while rk is missing (R5)."""
     try:
-        text: str = git.read_text(encoding="utf-8", errors="replace")
+        text: str = (Path(root) / ".git").read_text(encoding="utf-8", errors="replace")
     except OSError:  # a .git folder, or none
         return False
-    if not re.search(r"^gitdir: .*[/\\]worktrees[/\\]", text, re.M):
+    m: re.Match[str] | None = re.search(
+        r"^gitdir: (.*[/\\]worktrees[/\\][^/\\\r\n]+)[ \t]*$", text, re.M
+    )
+    if m is None:
         return False
-    return _rk_run(["list", "--limit", "1"], root)[0] == 0
+    gitdir: Path = Path(root, m.group(1))  # an absolute gitdir wins over root
+    return gitdir.parent.parent.name == ".git" and (
+        gitdir.parent.parent.parent / "pm" / "ledger.jsonl"
+    ).is_file()
 
 
 def _kit_root(root: str) -> str:
@@ -389,102 +438,25 @@ def _kit_root(root: str) -> str:
 # ---- recall (v0.3 context injection, design 3.7) ------------------------------
 
 CEILING: int = 9500  # characters of one hook's output (Claude Code cuts at 10,000)
-RECALL_WAIT: float = 3.0  # seconds a hook waits for recall.py; then it says nothing
+RECALL_WAIT: float = 3.0  # seconds a hook waits for rk pointers; then it says nothing
 # RK_RECALL_WAIT is cut here: hooks.json sets no timeout, so Claude Code's default
-# applies (60 s or more, not checked here), and a stalled lookup must not get the
-# hook stopped before today's block is printed
+# applies (60 s or more, not checked here); rk session-start reads the same variable
 RECALL_WAIT_MAX: float = 30.0
-_LATE: list[bool] = [False]  # a recall call still runs: main() exits without joining
 
 
-def _recall_path() -> Path:
-    return _core() / "recall.py"
-
-
-def _recall_module() -> ModuleType:
-    """recall.py loaded by file location (python3 -I drops the script dir from
-    sys.path; as ui.py loads ledger.py)."""
-    import importlib.util
-    from importlib.machinery import ModuleSpec
-
-    name: str = "rk_recall"
-    if name in sys.modules:
-        return sys.modules[name]
-    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        name, _recall_path()
+def _pointers(
+    root: str, sid: str, kind: str, budget: int, text: str = "", path: str = ""
+) -> str:
+    """`rk pointers` (I5) for this session: the text it printed, or '' when rk is
+    missing, fails or outlives the wait (R9: the child is ended, nothing printed;
+    rk marks a pointer as shown only after it wrote it out, DB-131). rk runs in
+    `root` and finds the ledger itself (a linked worktree's main checkout, crit1 F2)."""
+    args: list[str] = ["pointers", "--kind", kind, "--budget", str(budget)]
+    rc, out = _rk_run(
+        args + (["--path", path] if path else []), root, merge=False, sid=sid,
+        stdin=text, timeout=_wait(),
     )
-    if spec is None or spec.loader is None:
-        raise ImportError("recall.py")
-    mod: ModuleType = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod  # dataclasses look the module up here
-    try:
-        spec.loader.exec_module(mod)
-    except BaseException:
-        sys.modules.pop(name, None)
-        raise
-    return mod
-
-
-def _fit(text: str, budget: int) -> str:
-    """`text` cut at a line end to `budget` characters, its printed newline counted."""
-    text = text.rstrip("\n")
-    if len(text) < budget:
-        return text
-    cut: str = text[:max(budget - 1, 0)]
-    return cut[:cut.rfind("\n")] if "\n" in cut else ""
-
-
-def _recall(func: str, budget: int, *args: object) -> str:
-    """recall.<func>(*args, budget) as text fit to `budget`; '' when recall.py is
-    missing, raises, exits, returns no str or takes over RECALL_WAIT (R12: a hook
-    never fails or changes today's output because of recall). Its stdout and stderr
-    are held while it runs, so nothing it prints reaches the hook output.
-    Recall marks what it showed only when told (DB-131): `confirm()` runs here, in
-    the hook's own thread, once the text is in hand and fits; a call that outlives
-    the wait is abandoned with its marks unwritten."""
-    import threading
-
-    if budget <= 1 or not _recall_path().is_file():
-        return ""
-    # [text, the module's confirm]; text None: nothing came back (failure, too slow)
-    box: list[object] = [None, None]
-
-    def run() -> None:
-        try:
-            mod: ModuleType = _recall_module()
-            mod.DEFER = True
-            getattr(mod, "PENDING", []).clear()  # a stub recall has none
-            box[1] = getattr(mod, "confirm", None)
-            # the printed newline counts: recall may fill up to budget - 1 characters
-            box[0] = getattr(mod, func)(*args, budget - 1)
-        except BaseException:  # SystemExit and KeyboardInterrupt in recall too
-            box[0] = None
-
-    out, err = sys.stdout, sys.stderr
-    sys.stdout = sys.stderr = io.StringIO()
-    # ponytail: a call over RECALL_WAIT is abandoned, not killed (Python cannot kill a
-    # thread); main() then leaves with os._exit. What it prints after that is lost.
-    t: threading.Thread = threading.Thread(target=run, daemon=True)
-    try:
-        t.start()
-        t.join(_wait())
-    finally:
-        sys.stdout, sys.stderr = out, err
-    if t.is_alive():
-        _LATE[0] = True
-        return ""
-    res: object = box[0]
-    if not isinstance(res, str):
-        return ""
-    text: str = _fit(res, budget)
-    if text == res.rstrip("\n"):  # all of it is printed: only then it counts as shown
-        confirm: object = box[1]  # of the module this call loaded
-        if callable(confirm):
-            try:
-                confirm()
-            except Exception:  # noqa: BLE001 - never fails the hook
-                pass
-    return text
+    return out.rstrip("\n") if rc == 0 else ""
 
 
 def _wait() -> float:
@@ -534,11 +506,8 @@ def _file_pointers(data: dict[str, object], root: str) -> int:
     rel: str = _repo_rel(
         root, _field(data, "cwd") or root, _field(data, "tool_input", "file_path")
     )
-    # recall gets the folder that holds the ledger (a linked worktree's main checkout,
-    # crit1 F2); the path stays relative to this checkout's root
-    text: str = (
-        _recall("file_pointers", 500, Path(_pm_root(root)), sid, rel) if rel else ""
-    )
+    # the path stays relative to this checkout's root (crit1 F2)
+    text: str = _pointers(root, sid, "file", 500, path=rel) if rel else ""
     return _context(text) if text else 0
 
 
@@ -575,10 +544,7 @@ def _question_pointers(data: dict[str, object], root: str) -> int:
     if _field(data, "agent_id") or not sid or _recall_off(root):
         return 0
     text: str = "\n".join(_strings(data.get("tool_input")))[:2000]
-    found: str = (
-        _recall("pointers", 600, Path(_pm_root(root)), sid, text, "question")
-        if text.strip() else ""
-    )
+    found: str = _pointers(root, sid, "question", 600, text) if text.strip() else ""
     if not found:
         return 0
     if os.environ.get("RK_RECALL_ASK", "").strip().lower() in ("deny", "first"):
@@ -1655,8 +1621,17 @@ SCRATCH_COPY: str = (
 
 
 def _guarded_reason(what: str) -> str:
-    """The deny text for a write to a file guarded_file names `what`."""
-    rk: str = f'{_py_cmd()} -I "{_rk()}"'
+    """The deny text for a write to a file guarded_file names `what`; while rk is
+    missing it ends with the install line (R6)."""
+    return _with_install(_guarded_text(what, _rk_cmd()))
+
+
+def _with_install(text: str) -> str:
+    """`text`, and the install line when rk is missing (a refusal it causes, R6)."""
+    return f"{text} {INSTALL}" if not _rk_bin() else text
+
+
+def _guarded_text(what: str, rk: str) -> str:
     if what == "notes":
         return (
             "pm/viewer-notes.jsonl and pm/inbox.jsonl are written only through "
@@ -1752,16 +1727,17 @@ def ledger_guard() -> int:
         return 0  # only the lead hands out work
     if "DELIVERABLE:" not in text:  # cheap pre-filter; brief-check applies the rule
         return 0
-    env: dict[str, str] = dict(os.environ)
-    if not env.get("CLAUDE_CODE_SESSION_ID") and _field(data, "session_id"):
-        env["CLAUDE_CODE_SESSION_ID"] = _field(data, "session_id")  # sid on its event
-    rc, out = _run(
-        [sys.executable, "-I", _rk(), "brief-check", "--who", "hook"], root,
-        stdin=text.rstrip("\n") + "\n", env=env,
+    if not _rk_bin():  # R5: the brief cannot be checked, so it is refused
+        return _deny(f"A team brief is checked by rk brief-check. {INSTALL}")
+    # the env's session id wins, as before; else the one on its event
+    sid: str = os.environ.get("CLAUDE_CODE_SESSION_ID") or _field(data, "session_id")
+    rc, out = _rk_run(
+        ["brief-check", "--who", "hook"], root, sid=sid,
+        stdin=text.rstrip("\n") + "\n",
     )
     if rc == 0:
         return 0
-    out = out.rstrip("\n") or f"ledger brief check failed (rk.py brief-check exit {rc})"
+    out = out.rstrip("\n") or f"ledger brief check failed (rk brief-check exit {rc})"
     return _deny(out[:1000])
 
 
@@ -1783,35 +1759,45 @@ def _hook_sid(data: dict[str, object]) -> str:
     ).strip()
 
 
-def _ledger_block(root: str, sid: str = "") -> None:
-    """`sid`: the session id the doctor --start child gets (its claim lines)."""
-    rk: str = _rk()
+def _rk_lines(rk: str) -> None:
+    """The start block's first line(s), I3: how the session calls rk, `rk <cmd>`
+    when it is on PATH, else a shell function with the found path."""
+    if _on_path(rk):
+        print(
+            '# [research-kit] Ledger tool: rk is on PATH; run "rk <cmd>" from the repo '
+            "root, teammates add --who <name>"
+        )
+        return
     # The function line ends at "}" (a trailing comment would swallow a joined command).
-    print(f'rk() {{ {_py_cmd()} -I "{rk}" "$@"; }}')
+    print(f'rk() {{ "{rk}" "$@"; }}')
     print(
         '# [research-kit] Ledger tool: a Bash call keeps no shell state; start each '
         'Bash call that uses "rk" with the line above joined to the command by ";" '
         "(rk() {...}; rk list); zsh does not word-split a $RK variable; run from the "
         "repo root, teammates add --who <name>"
     )
-    # doctor --start: its first 3 kit lines (the rest: not "spec: ", "stage: ", "S-n
-    # claimed by ", "S-n unclaimed by "), then every claim line (S-6 R4, D-214), then
-    # every "spec: " line; only on exit 0 (an older rk.py or any failure prints nothing)
-    env: dict[str, str] | None = (
-        {**os.environ, "CLAUDE_CODE_SESSION_ID": sid} if sid else None
+
+
+def _version_line(root: str) -> str:
+    """R7: one line when the plugin's version (its plugin.json) and `rk --version`
+    differ; '' when they match or either cannot be read."""
+    try:
+        pv: object = json.loads(
+            (Path(_plugin()) / ".claude-plugin" / "plugin.json").read_text(
+                encoding="utf-8"
+            )
+        ).get("version")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    rc, out = _rk_run(["--version"], root, merge=False)
+    rv: str = out.strip()[3:] if out.startswith("rk ") else ""
+    if rc != 0 or not isinstance(pv, str) or not rv or rv == pv:
+        return ""
+    return (
+        f"[research-kit] the plugin is {pv} but rk is {rv}: update both (the plugin "
+        'with /plugin, rk with "uv tool upgrade research-kit"), then start a new '
+        "session."
     )
-    rc, d = _rk_run(["doctor", "--start"], root, merge=False, env=env)
-    d = d.rstrip("\n")
-    if rc == 0 and d:
-        lines: list[str] = d.split("\n")
-        claim: list[str] = [
-            ln for ln in lines
-            if ln.startswith("stage: ") or re.match(r"S-[0-9]+ (un)?claimed by ", ln)
-        ]
-        spec: list[str] = [ln for ln in lines if ln.startswith("spec: ")]
-        kit: list[str] = [ln for ln in lines if ln not in claim and ln not in spec]
-        print("\n".join(kit[:3] + claim + spec))
-    print(_rk_run(["list"], root)[1], end="")  # no --repo: a worktree reads the main
 
 
 def _pm_root(root: str) -> str:
@@ -1841,17 +1827,13 @@ def _compact_dir(root: str) -> Path:
     return Path(_pm_root(root)) / "pm" / "handoffs" / "compact"
 
 
-def _sid_env(sid: str) -> dict[str, str] | None:
-    """The environment for an rk child that must see session `sid`."""
-    return {**os.environ, "CLAUDE_CODE_SESSION_ID": sid} if sid else None
-
-
 def _token(root: str, sid: str) -> str:
     """This session's file token (`rk token`: its claimed stage's code, else its
-    sid8); sid8 when rk cannot tell (no ledger, an older rk); '' without an id."""
+    sid8); sid8 when rk cannot tell (no ledger, an older rk, rk missing); '' without
+    an id."""
     if not sid:
         return ""
-    rc, out = _rk_run(["token"], root, merge=False, env=_sid_env(sid))
+    rc, out = _rk_run(["token"], root, merge=False, sid=sid)
     tok: str = out.strip() if rc == 0 else ""
     return tok if re.fullmatch(r"[A-Za-z0-9_.-]+", tok) else sid[:8]
 
@@ -1933,7 +1915,7 @@ def _newest_auto(root: str, mine: set[str]) -> str:
 def _stage_handoffs(root: str, sid: str) -> list[str]:
     """Start of a session that claims no stage (S-6 R8): for each open stage with
     a handoff file of its code, one line naming the newest and the take-over."""
-    rc, out = _rk_run(["token", "--stages"], root, merge=False, env=_sid_env(sid))
+    rc, out = _rk_run(["token", "--stages"], root, merge=False, sid=sid)
     rows: list[list[str]] = [ln.split() for ln in out.splitlines()] if rc == 0 else []
     if any(len(r) == 3 and r[2] == sid[:8] for r in rows):
         return []  # it has a claim: its own files are found by its token
@@ -1960,155 +1942,42 @@ def handoff(mode: str) -> int:
     )
     data: dict[str, object] = _hook_input()
     sid: str = _hook_sid(data)
+    rk: str = _rk_bin()
     buf: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        _handoff_text(mode, root, ledger, sid)
-    today: str = buf.getvalue()
-    text: str = ""
-    if ledger and mode != "pre":  # 3.7 (a), (b): the session block after today's
-        src: str = _field(data, "source")
-        how: str = (
-            "compact" if mode == "post" else "clear" if src == "clear" else "start"
-        )
-        text = _recall(
-            "session_block", CEILING - len(_cut_recent(today.split("\n"))),
-            Path(_pm_root(root)), sid, how,
-        )
-        today, text = _once(today, text, root)  # what the session block says, once
-        today = _fit_recent(today, CEILING - (len(text) + 1 if text else 0))
-    sys.stdout.write(today)
-    if text:
-        print(text)
+        _handoff_text(mode, root, ledger, sid, rk)
+    own: str = buf.getvalue()
+    if mode == "pre":
+        sys.stdout.write(own)
+    elif not rk and mode == "start":  # R6 (D-297): the user sees it, the agent gets it
+        print(json.dumps({"systemMessage": INSTALL, "hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": own + INSTALL,
+        }}))
+    elif not rk:
+        sys.stdout.write(own + INSTALL + "\n")
+    else:
+        sys.stdout.write(own)
+        if ledger:  # I4 (P3): the rest of the start block comes from rk
+            args: list[str] = [  # rk finds the ledger from `root`, as rk list does
+                "session-start", "--mode", mode, "--budget", str(CEILING - len(own)),
+            ]
+            if mode == "start" and _field(data, "source") == "clear":
+                args.append("--clear")
+            rc, out = _rk_run(args, root, merge=False, sid=sid)
+            sys.stdout.write(out if rc == 0 else "")
     return 0
 
 
-RUN_ROW_RE: re.Pattern[str] = re.compile(r"(?!S-)([A-Z]+-\d+)\s+running\s")  # rk list
-EVENT_ROW_RE: re.Pattern[str] = re.compile(  # rk recent
-    r"\d{4}-\d\d-\d\dT\d\d:\d\d \S+ \S+ ([A-Z]+-\d+) running: "
-)
-
-
-RECENT_N: int = 15  # rows of rk recent after a compact
-# rk recent is asked for RECENT_SPARE more: the rows _once drops (at most the running
-# part's lines, recall.LIST_MAX = 8) are filled from older events (DB-157)
-RECENT_SPARE: int = 15
-RECENT_ROW_RE: re.Pattern[str] = re.compile(  # any rk recent row
-    r"\d{4}-\d\d-\d\dT\d\d:\d\d \S+ \S+ [A-Z]+-\d+ "
-)
-LIST_HEAD_RE: re.Pattern[str] = re.compile(  # rk list's first line
-    r"open (\d+) \(running (\d+)(, staged \d+)?\)(?:: (.*))?"
-)
-
-
-def _cut_recent(lines: list[str]) -> str:
-    """`lines` joined, with the rk recent rows after the first RECENT_N left out."""
-    out: list[str] = []
-    n: int = 0
-    for ln in lines:
-        if RECENT_ROW_RE.match(ln):
-            n += 1
-            if n > RECENT_N:
-                continue
-        out.append(ln)
-    return "\n".join(out)
-
-
-def _fit_recent(today: str, room: int) -> str:
-    """`today` with its last rk recent rows (the oldest) left out while it is longer
-    than `room` (DB-161: a refilled row can be longer than the one it replaced);
-    unchanged when it fits or holds no such row."""
-    lines: list[str] = today.split("\n")
-    size: int = len(today)
-    while size > room:
-        rows: list[int] = [i for i, ln in enumerate(lines) if RECENT_ROW_RE.match(ln)]
-        if not rows:
-            break
-        size -= len(lines.pop(rows[-1])) + 1
-    return "\n".join(lines)
-
-
-def _prefix_types(root: str) -> dict[str, str]:
-    """{id prefix: type} of the repo (rk's own table, pm/kinds included); {} when it
-    cannot be read."""
-    try:
-        led: ModuleType = _recall_module()._ledger()
-        types: dict[str, str] = led.known_types(Path(_pm_root(root)))
-    except Exception:
-        return {}
-    return {p: t for t, p in types.items()}
-
-
-def _recount(head: str, gone: list[str], root: str) -> str:
-    """rk list's header `head` without the running entries `gone` (DB-157): open and
-    running less len(gone), each type's count less its entries (a type at 0 leaves)."""
-    m: re.Match[str] | None = LIST_HEAD_RE.fullmatch(head)
-    if m is None or not gone:
-        return head
-    kinds: dict[str, str] = _prefix_types(root)
-    less: dict[str, int] = {}
-    for i in gone:
-        t: str = kinds.get(i.split("-")[0], "")
-        less[t] = less.get(t, 0) + 1
-    parts: list[str] = []
-    for p in m.group(4).split(", ") if m.group(4) else []:
-        t, _, c = p.rpartition(" ")
-        if t and c.isdigit():
-            c = str(int(c) - less.get(t, 0))
-            if c == "0":
-                continue
-            p = f"{t} {c}"
-        parts.append(p)
-    out: str = (
-        f"open {int(m.group(1)) - len(gone)} "
-        f"(running {int(m.group(2)) - len(gone)}{m.group(3) or ''})"
-    )
-    return out + (": " + ", ".join(parts) if parts else "")
-
-
-def _once(today: str, text: str, root: str = "") -> tuple[str, str]:
-    """(today, text) with nothing said twice (DB-129, DB-130): a task that the session
-    block's `running` part lists leaves today's open list and newest entries, and the
-    session block's own `stage:` line goes when today's block names the stage. The
-    open list's header then counts what is left, and the newest entries keep RECENT_N
-    rows from older ones (DB-157)."""
-    lines: list[str] = text.split("\n")
-    listed: set[str] = set()
-    inside: bool = False
-    for ln in lines:
-        m: re.Match[str] | None = re.match(r"- ([A-Z]+-\d+) ", ln)
-        if ln.startswith("running ("):
-            inside = True
-        elif inside and m is not None:
-            listed.add(m.group(1))
-        else:
-            inside = False
-
-    def dup(ln: str) -> bool:
-        found: list[re.Match[str] | None] = [
-            rx.match(ln) for rx in (RUN_ROW_RE, EVENT_ROW_RE)
-        ]
-        return any(x is not None and x.group(1) in listed for x in found)
-
-    old: list[str] = [ln for ln in today.split("\n") if not dup(ln)]
-    gone: list[str] = [
-        m.group(1) for ln in today.split("\n") if dup(ln)
-        for m in [RUN_ROW_RE.match(ln)] if m is not None
-    ]
-    old = [ln if LIST_HEAD_RE.fullmatch(ln) is None else _recount(ln, gone, root)
-           for ln in old]
-    if any(ln.startswith("stage: ") for ln in old):
-        for i, ln in enumerate(lines[:3]):
-            if ln.startswith("stage: "):
-                del lines[i]
-                break
-    return _cut_recent(old), "\n".join(lines)
-
-
-def _handoff_text(mode: str, root: str, ledger: bool, sid: str) -> None:
-    """Today's (0.2.10) output of `handoff MODE`."""
+def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None:
+    """The hook's own lines of `handoff MODE` (the rest of the start block comes from
+    rk session-start, I4): start: how to call rk, a version mismatch (R7), each open
+    stage's newest handoff; pre and post: the compaction lines."""
     if mode == "start":
-        if ledger:
-            _ledger_block(root, sid)
+        if ledger and rk:
+            _rk_lines(rk)
+            line: str = _version_line(root)
+            if line:
+                print(line)
             if sid:
                 for line in _stage_handoffs(root, sid):
                     print(line)
@@ -2162,12 +2031,8 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str) -> None:
                   f"PreCompact hook (stamp {stamp}; ledger lists and "
                   f"git status as of the compact, machine-made): {a}. Read it next to "
                   "the handoff file.")
-        _ledger_block(root, sid)
-        print('Compare the summary\'s "Decisions and done work" section with these '
-              "newest entries; log what is missing (rk add decision ... --desc T "
-              "/ rk close ...) and show the user each receipt:")
-        n: int = RECENT_N + RECENT_SPARE  # _once keeps RECENT_N (DB-157)
-        print(_rk_run(["recent", "-n", str(n)], root)[1], end="")
+        if rk:
+            _rk_lines(rk)
 
 
 # ---- prompt -------------------------------------------------------------------
@@ -2176,10 +2041,22 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str) -> None:
 def prompt() -> int:
     data: dict[str, object] = _stdin_json() or {}
     text: str = _field(data, "prompt")
-    if text and len(text) < 300 and COMPACT_RE.search(text):
-        print("[surviving-compaction] The user announced a compact. Before anything "
-              "else, invoke the Skill tool with skill "
-              '"research-kit:surviving-compaction" and run its Prepare steps.')
+    said: str = (
+        "[surviving-compaction] The user announced a compact. Before anything else, "
+        'invoke the Skill tool with skill "research-kit:surviving-compaction" and '
+        "run its Prepare steps."
+        if text and len(text) < 300 and COMPACT_RE.search(text) else ""
+    )
+    if not _rk_bin():  # R6 (D-297): the user sees the install line with each prompt
+        out: dict[str, object] = {"systemMessage": INSTALL}
+        if said:
+            out["hookSpecificOutput"] = {
+                "hookEventName": "UserPromptSubmit", "additionalContext": said,
+            }
+        print(json.dumps(out))
+        return 0
+    if said:
+        print(said)
     # 3.7 (c): pointers (slash commands too), skipped without any lookup for a short
     # prompt, a teammate, no session id, recall off, or a folder without a ledger
     root: str = _kit_root(
@@ -2192,9 +2069,7 @@ def prompt() -> int:
         or _recall_off(root)
     ):
         return 0
-    found: str = _recall(
-        "pointers", 600, Path(_pm_root(root)), sid, text[:2000], "prompt"
-    )
+    found: str = _pointers(root, sid, "prompt", 600, text[:2000])
     if found:
         print(found)
     return 0
@@ -2224,9 +2099,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    code: int = main(sys.argv[1:])
-    if _LATE[0]:  # a recall call still runs (maybe inside an import): do not wait
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(code)
-    sys.exit(code)
+    sys.exit(main(sys.argv[1:]))

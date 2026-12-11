@@ -239,7 +239,7 @@ def find_repo(start: Path, explicit: bool = False) -> Path:
             break
     where: str = "" if explicit else " or above"
     raise LedgerError(
-        f"no {LEDGER_REL} in {start}{where}; run rk.py init or pass --repo"
+        f"no {LEDGER_REL} in {start}{where}; run rk init or pass --repo"
     )
 
 
@@ -671,7 +671,7 @@ def append(
     """
     path: Path = repo / LEDGER_REL
     if not path.is_file():
-        raise LedgerError(f"no {LEDGER_REL} in {repo}; run rk.py init")
+        raise LedgerError(f"no {LEDGER_REL} in {repo}; run rk init")
     with path.open("ab+") as fh:
         _lock(fh)
         written: bool = False
@@ -4843,14 +4843,13 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
         print(f"refused: {e}")
         return 2
     if problems:
-        rk_py: Path = Path(__file__).resolve().with_name("rk.py")
         print(
             f"refused: {'; '.join(problems)}. A brief (a message with a "
             "DELIVERABLE: line) needs a TASK: line naming an open task by its id "
             "or by its label, first on the line (TASK: T-<n> or TASK: 03b/W2). "
             "A work item that already has a task is reused, not added again: "
-            f"python3 -I {rk_py} set <label> --owner <teammate>. Else open one: "
-            f'python3 -I {rk_py} add task "<work item>" --owner <teammate> '
+            "rk set <label> --owner <teammate>. Else open one: "
+            'rk add task "<work item>" --owner <teammate> '
             '--note "<deliverable and scope, 1-3 lines>" --desc "<text>" --label '
             "<stage code>/<item> [--stage S-n]. Messages without a DELIVERABLE: "
             "line are not checked."
@@ -4883,7 +4882,7 @@ def _parser() -> argparse.ArgumentParser:
     common: argparse.ArgumentParser = argparse.ArgumentParser(add_help=False)
     common.add_argument("--repo", type=Path, default=None)
     common.add_argument("--who", default="lead")
-    p: argparse.ArgumentParser = argparse.ArgumentParser(prog="rk.py")
+    p: argparse.ArgumentParser = argparse.ArgumentParser(prog="rk")
     sub = p.add_subparsers(dest="cmd", required=True)
     pa: argparse.ArgumentParser = sub.add_parser("add", parents=[common])
     pa.add_argument("type")

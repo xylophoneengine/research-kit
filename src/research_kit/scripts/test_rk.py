@@ -573,7 +573,7 @@ def test_help_usage_lists_ledger_commands() -> None:
     for cmd in cmds:
         assert re.search(rf"[{{,]{cmd}[,}}]", usage), usage
         assert re.search(rf"[{{,]{cmd}[,}}]", positional), positional
-    assert "rk.py shelve ID [ID ...] --note TEXT" in r.stdout, r.stdout  # reference
+    assert "  rk shelve ID [ID ...] --note TEXT" in r.stdout, r.stdout  # reference
 
 
 def test_help_usage_lists_staged_and_land() -> None:  # spec-staged-status, D-50/51
@@ -583,12 +583,12 @@ def test_help_usage_lists_staged_and_land() -> None:  # spec-staged-status, D-50
     usage: str = r.stdout.split("\n\n", 1)[0]
     for cmd in ("staged", "land"):
         assert re.search(rf"[{{,]{cmd}[,}}]", usage), usage
-    assert "rk.py staged ID [ID ...] --note TEXT --desc TEXT [--ref PATH]..." in (
+    assert "  rk staged ID [ID ...] --note TEXT --desc TEXT [--ref PATH]..." in (
         r.stdout
     )  # DB-89: --desc
     for flag in ("--desc", "--branch", "--commit", "--file"):
         assert flag in r.stdout, flag
-    assert "rk.py land --note TEXT [--ref PATH]... [--stage S] [ID ...]" in r.stdout
+    assert "  rk land --note TEXT [--ref PATH]... [--stage S] [ID ...]" in r.stdout
 
 
 # ---- Tasks 5-8: real template content (other teammates deliver it) -----------
@@ -2098,15 +2098,21 @@ def test_hook_windows_bash_rules() -> None:
 
 def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
     """A Windows pipe defaults to cp1252: session start with a ledger title holding an
-    arrow must not crash the hook, and Claude Code gets UTF-8."""
+    arrow must not crash the hook, and Claude Code gets UTF-8. The hook runs this
+    rk.py through RK_BIN (I3)."""
     h: ModuleType = _hook_module()
     saved: TextIO = sys.stdout
     old: dict[str, str | None] = {
-        k: os.environ.get(k) for k in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT")
+        k: os.environ.get(k)
+        for k in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "RK_BIN")
     }
     with tempfile.TemporaryDirectory() as d:
-        repo: Path = Path(d)
-        (repo / "pm").mkdir()
+        repo: Path = Path(d) / "repo"
+        (repo / "pm").mkdir(parents=True)
+        bin_: Path = Path(d) / "rk"
+        bin_.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{RK_PY}" "$@"\n')
+        bin_.chmod(0o755)
+        os.environ["RK_BIN"] = str(bin_)
         (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
         assert rk.ledger.main(["add", "task", "a → b", "--note", "n",
                                "--desc", "d", "--repo", str(repo)]) == 0
@@ -2137,6 +2143,36 @@ def _rk_cli(*argv: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def test_rk_version_and_session_commands() -> None:  # T-275 R7, I4, I5
+    """`rk --version` prints `rk <VERSION>` (the hook compares it with plugin.json);
+    rk's help lists session-start and pointers."""
+    want: str = (RK_PY.parent.parent / "VERSION").read_text(encoding="utf-8").strip()
+    got: subprocess.CompletedProcess[str] = _rk_cli("--version")
+    assert got.returncode == 0 and got.stdout == f"rk {want}\n", got
+    usage: str = _rk_cli("--help").stdout
+    for cmd in ("session-start", "pointers"):
+        assert cmd in usage, usage
+        h: subprocess.CompletedProcess[str] = _rk_cli(cmd, "--help")
+        assert h.returncode == 0 and h.stdout.startswith(f"usage: rk {cmd} "), h
+
+
+def test_help_and_error_texts_say_rk_not_rk_py() -> None:  # T-275 R3
+    """rk is the installed command: help, usage and error texts name `rk <cmd>`,
+    never rk.py."""
+    top: subprocess.CompletedProcess[str] = _rk_cli("--help")
+    assert top.stdout.startswith("usage: rk ") and "rk.py" not in top.stdout, top
+    m: re.Match[str] | None = re.search(r"\{([a-z,-]+)\}", top.stdout)
+    assert m is not None, top.stdout
+    for cmd in m.group(1).split(","):
+        h: subprocess.CompletedProcess[str] = _rk_cli(cmd, "--help")
+        assert "rk.py" not in h.stdout + h.stderr, (cmd, h.stdout, h.stderr)
+    with tempfile.TemporaryDirectory() as d:
+        err: subprocess.CompletedProcess[str] = _rk_cli("list", "--repo", d)
+        assert err.returncode != 0 and "run rk init" in err.stdout + err.stderr, err
+        bad: subprocess.CompletedProcess[str] = _rk_cli("no-such-command")
+        assert bad.stderr.startswith("usage: rk ") and "rk.py" not in bad.stderr, bad
+
+
 def test_find_help_reaches_recall() -> None:  # v0.3 CORE-B item 1
     r: subprocess.CompletedProcess[str] = _rk_cli("find", "--help")
     assert r.returncode == 0, (r.stdout, r.stderr)
@@ -2162,7 +2198,7 @@ def test_help_usage_lists_recall_and_story_commands() -> None:
     usage: str = r.stdout.split("\n\n", 1)[0]
     for cmd in (*rk.RECALL_COMMANDS, *rk.STORY_COMMANDS):
         assert re.search(rf"[{{,]{cmd}[,}}]", usage), (cmd, usage)
-    assert "rk.py find TEXT..." in r.stdout, r.stdout  # the reference text
+    assert "  rk find TEXT..." in r.stdout, r.stdout  # the reference text
 
 
 def test_recall_command_names_match_the_modules() -> None:

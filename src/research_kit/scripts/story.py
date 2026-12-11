@@ -8,10 +8,10 @@ GET /api/story) and `render_html` (`--format html`, GET /story: one
 self-contained page, no script, no external URL).
 
 Usage:
-  python3 -I rk.py story [--repo DIR] [--stage S-n] [--since YYYY-MM-DD]
-                         [--format text|json|html] [--full | --all]
-  python3 -I rk.py trace <ID | PATH> [--repo DIR] [--up | --down] [--depth N]
-                         [--json]
+  rk story [--repo DIR] [--stage S-n] [--since YYYY-MM-DD]
+           [--format text|json|html] [--full | --all]
+  rk trace <ID | PATH> [--repo DIR] [--up | --down] [--depth N]
+           [--json]
 
 `rk trace` walks the links of one entry (what led to it, what came of it) or lists
 the entries that touched or named one file; same index, nothing written.

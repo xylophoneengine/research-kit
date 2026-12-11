@@ -999,9 +999,9 @@ def test_find_and_the_viewer_search_share_one_copy_of_the_steps() -> None:  # DB
 
 
 def test_the_hook_still_reads_the_rows_of_rk_list_and_rk_recent() -> None:  # DB-151
-    """A tripwire: the hook cuts repeated rows by matching what `rk list` and
+    """A tripwire: rk session-start cuts repeated rows by matching what `rk list` and
     `rk recent` print; if one of those formats changes, this fails."""
-    hook: ModuleType = _hook()
+    hook: ModuleType = _session()
     with repo_dir() as repo:
         seeded(repo)  # T-2 runs (started by S1); S-1 is a running stage
         rows: list[str] = led(repo, "list", sid=S1).splitlines()
@@ -1024,13 +1024,12 @@ def test_the_post_block_stays_under_its_ceiling_after_the_refill() -> None:  # D
     while the block is over CEILING, recent rows go from the end (oldest first).
     A block under CEILING keeps all 15 rows. The case of crit1's bound: 30 tasks
     of another session run, so the named task's list row is past rk list's 30
-    rows (not dropped) while its recent row is."""
-    hook: ModuleType = _hook()
-    plugin: str = str(Path(hook.__file__).resolve().parent.parent)
+    rows (not dropped) while its recent row is. Since T-275 rk session-start
+    composes the block (I4); the hook gives it the room its own lines leave."""
+    hook: ModuleType = _session()
     long: str = "an old task with a long title " + "x" * 40
-    with repo_dir() as repo, env(
-        CLAUDE_PLUGIN_ROOT=plugin, CLAUDE_PROJECT_DIR=str(repo)
-    ):
+    real: Callable[..., tuple[str, object]] = hook._recall
+    with repo_dir() as repo:
         for i in range(1, 31):
             led(repo, "add", "task", f"r{i}", "--note", "n", "--desc", "d")
             led(repo, "start", f"T-{i}", sid=S2)
@@ -1043,54 +1042,54 @@ def test_the_post_block_stays_under_its_ceiling_after_the_refill() -> None:  # D
         assert "T-46 " not in listed and "+16 more" in listed, listed  # the premise
         for spare in (0, 300):
 
-            def stub(func: str, budget: int, *a: object) -> str:
+            def stub(func: str, budget: int, *a: object) -> tuple[str, None]:
                 head: str = "[rk focus] session x\nrunning (1):\n- T-46 lead 0m: z\n"
-                # one under the budget: the hook prints a newline after the block
-                return head + "y" * (budget - 1 - len(head) - spare)
+                # one under the budget: a newline is printed after the block
+                return head + "y" * (budget - 1 - len(head) - spare), None
 
-            def given() -> dict[str, object]:
-                return {"session_id": S1}
+            def block() -> str:
+                return hook.start_block(
+                    rk._inproc, repo, S1, "post", False, hook.CEILING
+                )[0]
 
             hook._recall = stub
-            hook._hook_input = given
-            buf: io.StringIO = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                assert hook.handoff("post") == 0
-            out: str = buf.getvalue()
-            rows: list[str] = [
-                x for x in out.split("\n") if hook.RECENT_ROW_RE.match(x)
-            ]
-            assert not [x for x in rows if " T-46 running: " in x], rows
-            if spare:  # under CEILING: 15 rows, the long one refilled
-                assert len(out) < hook.CEILING and len(rows) == 15, (len(out), rows)
-                assert " T-31 open: an old task " in rows[-1], rows
-                # byte for byte what 4444e61 prints: the same run without the cut
-                fit: Callable[[str, int], str] = hook._fit_recent
+            try:
+                out: str = block()
+                rows: list[str] = [
+                    x for x in out.split("\n") if hook.RECENT_ROW_RE.match(x)
+                ]
+                assert not [x for x in rows if " T-46 running: " in x], rows
+                if spare:  # under CEILING: 15 rows, the long one refilled
+                    assert len(out) < hook.CEILING and len(rows) == 15, (
+                        len(out), rows
+                    )
+                    assert " T-31 open: an old task " in rows[-1], rows
+                    # byte for byte what 4444e61 prints: the same run without the cut
+                    fit: Callable[[str, int], str] = hook._fit_recent
 
-                def uncut(today: str, room: int) -> str:
-                    return today
+                    def uncut(today: str, room: int) -> str:
+                        return today
 
-                hook._fit_recent = uncut
-                was: io.StringIO = io.StringIO()
-                try:
-                    with contextlib.redirect_stdout(was):
-                        hook.handoff("post")
-                finally:
-                    hook._fit_recent = fit
-                assert was.getvalue() == out
-            else:  # over by the refill on 4444e61: the oldest row goes
-                assert len(out) <= hook.CEILING, len(out) - hook.CEILING
-                assert len(rows) == 14 and " T-31 " not in out, rows
+                    hook._fit_recent = uncut
+                    try:
+                        assert block() == out
+                    finally:
+                        hook._fit_recent = fit
+                else:  # over by the refill on 4444e61: the oldest row goes
+                    assert len(out) <= hook.CEILING, len(out) - hook.CEILING
+                    assert len(rows) == 14 and " T-31 " not in out, rows
+            finally:
+                hook._recall = real
 
 
 def test_the_hook_wait_is_capped_well_under_the_hook_timeout() -> None:  # DB-155
-    hook: ModuleType = _hook()
-    for given, want in (
-        ("1e9", 30.0), ("31", 30.0), ("30", 30.0), ("2.5", 2.5),
-        ("nan", hook.RECALL_WAIT), ("0", hook.RECALL_WAIT), ("", hook.RECALL_WAIT),
-    ):
-        with env(RK_RECALL_WAIT=given):
-            assert hook._wait() == want, (given, hook._wait())
+    for hook in (_hook(), _session()):  # the hook waits for rk, rk for recall
+        for given, want in (
+            ("1e9", 30.0), ("31", 30.0), ("30", 30.0), ("2.5", 2.5),
+            ("nan", hook.RECALL_WAIT), ("0", hook.RECALL_WAIT), ("", hook.RECALL_WAIT),
+        ):
+            with env(RK_RECALL_WAIT=given):
+                assert hook._wait() == want, (given, hook._wait())
 
 
 def test_rk_focus_without_a_session_id_says_so() -> None:  # DB-130
@@ -1119,6 +1118,12 @@ def _hook() -> ModuleType:
     return mod
 
 
+def _session() -> ModuleType:
+    """session.py (rk session-start, rk pointers) as rk.py loads it; its recall calls
+    go to the `recall` module of this test."""
+    return rk._load_sibling("rk_session", "session.py")
+
+
 def _shown_rows(repo: Path) -> int:
     con: sqlite3.Connection = recall._index().open_index(repo)
     try:
@@ -1130,34 +1135,102 @@ def _shown_rows(repo: Path) -> int:
 def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
     import time
 
-    hook: ModuleType = _hook()
+    hook: ModuleType = _session()
+    wait: float = hook.RECALL_WAIT
     hook.RECALL_WAIT = 0.3
     ix: ModuleType = recall._index()
     real: Callable[..., object] = ix.search
 
     def slow(*a: object, **k: object) -> object:
-        time.sleep(0.6)  # past the hook's wait
+        time.sleep(0.6)  # past rk's wait
         return real(*a, **k)
 
-    plugin: str = str(Path(hook.__file__).resolve().parent.parent)
     try:
-        with repo_dir() as repo, env(CLAUDE_PLUGIN_ROOT=plugin):
+        with repo_dir() as repo:
             seeded(repo)
             ix.search = slow
             try:
-                assert hook._recall("pointers", 600, repo, S1, PROMPT, "prompt") == ""
+                got: tuple[str, object] = hook._recall(
+                    "pointers", 600, repo, S1, PROMPT, "prompt"
+                )
+                assert got == ("", None) and hook._LATE[0], got
                 time.sleep(0.8)  # the abandoned call has finished by now
             finally:
                 ix.search = real
+                hook._LATE[0] = False
             assert _shown_rows(repo) == 0  # nothing was printed: nothing is shown
-            # in time: the hook has the text, then the entries count as shown
-            got: str = hook._recall("pointers", 600, repo, S1, PROMPT, "prompt")
-            assert got.startswith("[rk recall]"), got
+            # in time: rk has the text; the entries count as shown once rk confirms
+            # (after writing it out, R9)
+            text, confirm = hook._recall("pointers", 600, repo, S1, PROMPT, "prompt")
+            assert text.startswith("[rk recall]") and callable(confirm), text
+            assert _shown_rows(repo) == 0
+            hook._confirm(confirm)
             assert _shown_rows(repo) > 0
-            assert hook._recall("pointers", 600, repo, S1, PROMPT, "prompt") == ""
-    finally:  # the hook switched recall to deferred marks: not for the next test
+            again: tuple[str, object] = hook._recall(
+                "pointers", 600, repo, S1, PROMPT, "prompt"
+            )
+            assert again[0] == "", again
+    finally:  # rk switched recall to deferred marks: not for the next test
+        hook.RECALL_WAIT = wait
         recall.DEFER = False
         recall.PENDING.clear()
+
+
+def _rk_cmd(repo: Path, *argv: str, stdin: str = "", sid: str = S1,
+            cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    """`rk <argv>` as a child process (the real dispatch), the session id in
+    RK_SESSION_ID, `stdin` on its stdin."""
+    return subprocess.run(
+        [sys.executable, "-I", str(RK_PY), *argv], input=stdin, cwd=cwd or repo,
+        capture_output=True, text=True,
+        env={**{k: v for k, v in os.environ.items() if k != SID_ENV},
+             "RK_SESSION_ID": sid},
+    )
+
+
+def test_rk_session_start_and_pointers_commands() -> None:  # T-275 I4, I5, R8, R9
+    """rk session-start prints the start block within --budget (rk finds the ledger
+    from the current folder, or --repo); rk pointers reads its text on stdin and
+    marks a pointer shown only after printing it; outside a ledger repo both print
+    nothing; both exit 0."""
+    with repo_dir() as repo:
+        seeded(repo)
+        start: subprocess.CompletedProcess[str] = _rk_cmd(
+            repo, "session-start", "--mode", "post"
+        )
+        assert start.returncode == 0 and start.stderr == "", start
+        out: str = start.stdout
+        assert out.startswith("kit ") and "\nopen " in out, out
+        assert hook_compare_line() in out and "[rk focus]" in out, out
+        assert len(out) <= 9500, len(out)
+        small: str = _rk_cmd(
+            repo, "session-start", "--budget", "200", "--repo", str(repo)
+        ).stdout
+        assert 0 < len(small) <= 200, small
+        assert _shown_rows(repo) > 0  # the session block was written out
+        # another session (S1's block showed D-8 already)
+        got: subprocess.CompletedProcess[str] = _rk_cmd(
+            repo, "pointers", "--kind", "prompt", "--budget", "600", stdin=PROMPT,
+            sid=S2,
+        )
+        assert got.returncode == 0 and got.stdout.startswith("[rk recall]"), got
+        assert got.stdout.endswith("\n") and len(got.stdout) <= 600, got.stdout
+        assert "- D-8 " in got.stdout, got.stdout
+        assert _rk_cmd(repo, "pointers", "--kind", "prompt", "--budget", "600",
+                       stdin=PROMPT, sid=S2).stdout == ""  # shown once
+        f: str = _rk_cmd(repo, "pointers", "--kind", "file", "--path", "src/a.py",
+                         "--budget", "600", sid=S2).stdout
+        assert f == "" or f.startswith("[rk recall]"), f
+    with tempfile.TemporaryDirectory() as d:
+        for argv in (("session-start",), ("pointers", "--kind", "question")):
+            none: subprocess.CompletedProcess[str] = _rk_cmd(
+                Path(d), *argv, stdin=PROMPT
+            )
+            assert none.returncode == 0 and none.stdout == "", none
+
+
+def hook_compare_line() -> str:
+    return _session().COMPARE
 
 
 def test_a_deferred_mark_waits_for_confirm() -> None:  # DB-131

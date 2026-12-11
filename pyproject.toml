@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "research-kit"
+dynamic = ["version"]
+description = "rk: the research-kit ledger tool (AGENTS.md template and sync, pm/ ledger, recall, viewer)."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+search = []
+
+[project.scripts]
+rk = "research_kit.scripts.rk:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+packages = ["research_kit", "research_kit.scripts"]
+
+[tool.setuptools.dynamic]
+version = { file = "src/research_kit/VERSION" }
+
+[tool.setuptools.package-data]
+research_kit = ["VERSION", "template/*", "template/**/*", "ui/dist/*", "ui/dist/**/*"]

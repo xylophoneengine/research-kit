@@ -332,6 +332,15 @@ class Play:
         self.wt: Path = self.tmp / (wt if isinstance(wt, str) else "wt")
         self.rk_py: Path = core_scripts(root) / "rk.py"
         self.hook_py: Path = root / "hooks" / "rk_hook.py"
+        # the hooks run rk through RK_BIN (I3): this checkout's rk.py, never an rk
+        # installed on the machine
+        self.rk_bin: Path = self.tmp / "bin" / ("rk.cmd" if os.name == "nt" else "rk")
+        self.rk_bin.parent.mkdir()
+        self.rk_bin.write_text(
+            f'@"{sys.executable}" -I "{self.rk_py}" %*\r\n' if os.name == "nt"
+            else f'#!/bin/sh\nexec "{sys.executable}" -I "{self.rk_py}" "$@"\n'
+        )
+        self.rk_bin.chmod(0o755)
         self.vals: dict[str, str] = {
             "repo": str(self.repo), "wt": str(self.wt), "T": str(self.tmp),
         }
@@ -356,6 +365,7 @@ class Play:
         e: dict[str, str] = {k: os.environ[k] for k in BASE_ENV if k in os.environ}
         e["RK_INDEX_DIR"] = str(self.tmp / "index")  # design: never the home cache
         e["PYTHONIOENCODING"] = "utf-8"
+        e["RK_BIN"] = str(self.rk_bin)
         if sid:
             e[SESSION_ENV] = sid
         e.update(extra or {})

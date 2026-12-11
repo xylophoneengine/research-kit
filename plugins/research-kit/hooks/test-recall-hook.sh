@@ -1,13 +1,15 @@
 #!/bin/bash
 # Self-check for the v0.3 recall wiring in rk_hook.py (design 3.7, R10-R12, R14, R15).
-# A stub plugin root (copy of the kit's scripts + a stub recall.py driven by RECALL_STUB)
-# stands in for the real recall.py. Temp dirs via mktemp -d, left in place.
+# A copy of the core's scripts with a stub recall.py driven by RECALL_STUB stands in for
+# the real recall.py; the hooks run that copy's rk.py through RK_BIN (I3, R4). Temp dirs via
+# mktemp -d (resolved: rk names the repo by its real path), left in place.
 # Prints FAIL lines, exits 1 on any. /bin/bash <suite> tests the hooks under bash 3.2.
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
 REAL="$(cd "$HOOKS/.." && pwd)"
 fail=0
 exec </dev/null
-unset CLAUDE_CODE_SESSION_ID RK_RECALL RECALL_STUB
+unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID RK_RECALL RECALL_STUB
+tmpd() { (cd "$(mktemp -d)" && pwd -P); }
 bash() { "$BASH" "$@"; }
 has() { case "$3" in *"$2"*) ;; *) echo "FAIL $1 lacks: $2"; fail=1;; esac; }
 lacks() { case "$3" in *"$2"*) echo "FAIL $1 has: $2"; fail=1;; esac; }
@@ -16,11 +18,13 @@ rc0() { [ "$2" = 0 ] || { echo "FAIL $1 exit $2"; fail=1; }; }
 last() { [ "$(printf '%s\n' "$3" | tail -n 1)" = "$2" ] || { echo "FAIL $1 last line is not: $2"; fail=1; }; }
 export RK_INDEX_DIR="$(mktemp -d)"   # a real recall.py must never write the user's cache
 
-# stub plugin root: the kit's scripts, plus recall.py that echoes what it got
+# the core's scripts, plus recall.py that echoes what it got; RK_BIN runs this copy
 CORE="$(cd "$REAL/../.." && pwd)/src/research_kit/scripts"
 P0="$(mktemp -d)"; P="$P0/plugins/research-kit"; mkdir -p "$P" "$P0/src/research_kit"
 cp -R "$CORE" "$P0/src/research_kit/scripts"
 S="$P0/src/research_kit/scripts/recall.py"
+RK_BIN="$P0/rk"; export RK_BIN
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$P0/src/research_kit/scripts/rk.py" > "$RK_BIN"; chmod +x "$RK_BIN"
 cat > "$S" <<'EOF'
 from __future__ import annotations
 
@@ -110,7 +114,7 @@ off() { mv "$S" "$S.off"; }   # today: no recall.py
 on() { mv "$S.off" "$S"; }
 
 # a ledger with fixed old timestamps (list ages stay put while the suite runs)
-R="$(mktemp -d)"; mkdir -p "$R/pm" "$R/src"
+R="$(tmpd)"; mkdir -p "$R/pm" "$R/src"
 printf '%s\n' '{"ts": "2026-01-01T10:00:00+01:00", "who": "lead", "ev": "add", "id": "T-1", "f": {"type": "task", "title": "first job", "status": "open", "owner": "sr1", "note": "", "links": [], "refs": []}}' > "$R/pm/ledger.jsonl"
 export CLAUDE_PROJECT_DIR="$R"
 SID='{"session_id": "s1aaaaaa-recall-test", "source": "startup"}'
@@ -322,7 +326,7 @@ for m in raise garbage print exit slow empty; do
 done
 # crit1 F2: a session in a linked worktree without its own pm/ (pm local only): recall gets
 # the main checkout, which holds the ledger; a file path stays relative to the worktree
-M="$(mktemp -d)"; WT="$(mktemp -d)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$WT/src"
+M="$(tmpd)"; WT="$(tmpd)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$WT/src"
 cp "$R/pm/ledger.jsonl" "$M/pm/ledger.jsonl"; printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$WT/.git"
 : > "$L"; out="$(CLAUDE_PROJECT_DIR="$WT" start "$SID")"
 last wt-start "[rk focus] STUB start s1aaaaaa-recall-test" "$out"; has wt-start "session_block $M s1aaaaaa-recall-test start" "$(cat "$L")"
@@ -336,6 +340,36 @@ has wt-ask "[rk recall] STUB question" "$(ctx "$out")"; has wt-ask "pointers $M 
 last wt-post "[rk focus] STUB compact s1aaaaaa-recall-test" "$out"; has wt-post "session_block $M " "$(cat "$L")"
 printf '{"recall": "off"}\n' > "$M/pm/config.json"   # the switch lives in the main checkout's pm/
 out="$(CLAUDE_PROJECT_DIR="$WT" pin "$Q")"; [ -z "$out" ] || { echo "FAIL wt-config-off printed: $out"; fail=1; }
+# R9: an rk that outlives the wait: the hook prints nothing, ends the child, exits 0
+SL="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$SL" > "$SL/rk"; chmod +x "$SL/rk"
+for h in pin edit ask; do
+  : > "$SL/pid"; t0=$SECONDS
+  case $h in
+    pin) out="$(RK_BIN="$SL/rk" RK_RECALL_WAIT=0.5 pin "$Q")";;
+    edit) out="$(RK_BIN="$SL/rk" RK_RECALL_WAIT=0.5 edit Edit "$R/src/a.py")";;
+    ask) out="$(RK_BIN="$SL/rk" RK_RECALL_WAIT=0.5 ask)";;
+  esac
+  rc0 "slow-rk-$h" $?; [ -z "$out" ] || { echo "FAIL slow-rk-$h printed: $out"; fail=1; }
+  [ $((SECONDS - t0)) -le 3 ] || { echo "FAIL slow-rk-$h took $((SECONDS - t0)) s"; fail=1; }
+  pid="$(cat "$SL/pid")"; [ -n "$pid" ] || { echo "FAIL slow-rk-$h: rk was not run"; fail=1; }
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { echo "FAIL slow-rk-$h: the child still runs"; fail=1; kill "$pid"; }
+done
+# R5 / R6: rk missing: the pointer hooks on Edit / Write / AskUserQuestion stay silent (no
+# decision, nothing added); the prompt hook says only the install line (no pointers)
+NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
+for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
+for h in edit-Edit edit-Write ask pin; do
+  case $h in
+    edit-*) out="$(RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" edit "${h#edit-}" "$R/src/a.py")";;
+    ask) out="$(RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" ask)";;
+    pin) out="$(RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" pin "$Q")";;
+  esac
+  rc0 "missing-$h" $?
+  case $h in
+    pin) lacks missing-pin "[rk recall]" "$out"; has missing-pin '"systemMessage": "[research-kit] rk is not installed' "$out";;
+    *) [ -z "$out" ] || { echo "FAIL missing-$h printed: $out"; fail=1; };;
+  esac
+done
 # hooks.json: the ledger guard sees AskUserQuestion; a forked session gets the start block
 J="$(cat "$HOOKS/hooks.json")"
 has hooks-json '"matcher": "Agent|SendMessage|Edit|Write|MultiEdit|AskUserQuestion"' "$J"
