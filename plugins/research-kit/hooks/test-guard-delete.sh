@@ -1,7 +1,7 @@
 #!/bin/bash
 # Self-check for guard-delete.sh: t <deny|ask|none> '<command>' (main thread),
 # ta <deny|ask|none> '<command>' (subagent: hook input carries agent_id; pins the delete, ledger
-# and waste rules), tm <allow|deny|none> '<command>' (subagent: pins the teammate rule M too).
+# and waste rules), tm <deny|none> '<command>' (subagent: pins the teammate rule M too).
 # Prints FAIL lines, exits 1 on any.
 G="$(cd "$(dirname "$0")" && pwd)/guard-delete.sh"
 export CLAUDE_PLUGIN_ROOT=/PLUG
@@ -20,12 +20,15 @@ t() {
   got="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
   got="${got:-none}"
   why="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty')"
+  # D-309 guard: no teammate line in this file gets allow, whatever the row wants
+  [ -n "${3:-}" ] && [ "$got" = allow ] && { echo "FAIL teammate line got allow: $2"; fail=1; }
   # a ta none row says the delete, ledger and waste rules have no opinion (R13): there the
-  # teammate rule (M) may still allow, or deny with its own text; tm rows pin M exactly,
-  # a tm deny row its text too (F8)
+  # teammate rule (M) may still deny with its own text; tm rows pin M exactly, a tm deny row
+  # its text too (F8); a no-allow row takes none or deny
   if [ "$1" = none ] && [ -n "${3:-}" ] && [ -z "${4:-}" ] && [ "$got" != none ]; then
-    case "$got:$why" in allow:*|"deny:Hand it to the lead: "*) got=none;; esac
+    case "$got:$why" in "deny:Hand it to the lead: "*) got=none;; esac
   fi
+  [ "$1" = no-allow ] && case "$got" in none|deny) got=no-allow;; esac
   if [ -n "${4:-}" ] && [ "$got" = deny ]; then
     case "$why" in "Hand it to the lead: "*) ;; *) got="deny-by-another-rule";; esac
   fi
@@ -147,9 +150,9 @@ t deny "{ echo 'a'; rm f; }"; t deny '(echo "a"; rm f)'; t deny "git -c alias.x=
 t deny "docker exec c sh -c 'x; rm y'"; t deny 'git commit -m "a; rm b" && rm c'; t deny "echo 'a' >&2; rm f"
 t deny "find . -name 'a;b' -delete"; t deny "git log --format='%h'; git clean -f"; t deny "git --no-pager log -S 'a; rm b' | sh"
 t none "cat <<<'a; rm b'"; t deny "bash <<<'a; rm b'"; t deny "eval 'a; rm b'"; t deny "watch 'a; rm b'"; t deny "awk '{print}'; rm f"  # cat: DB-86, was deny
-# the rules live in rk_hook.py (D-131); allow exists in one place, the teammate branch of
-# guard_delete (R16, D-286): one "allow" in rk_hook.py, none in the wrappers
-[ "$(grep -c '"allow"' "${G%/*}/rk_hook.py")" = 1 ] || { echo "FAIL rk_hook.py needs exactly one allow site"; fail=1; }
+# the rules live in rk_hook.py (D-131); the hooks never allow (D-309): no "allow" in
+# rk_hook.py, none in the wrappers
+[ "$(grep -c '"allow"' "${G%/*}/rk_hook.py")" = 0 ] || { echo "FAIL rk_hook.py has an allow site"; fail=1; }
 for f in "${G%/*}"/*.sh; do
   case "${f##*/}" in test-*) continue;; esac
   grep -qE '"allow"|permissionDecision.*allow' "$f" && { echo "FAIL wrapper ${f##*/} has an allow"; fail=1; }
@@ -540,8 +543,8 @@ for c in 'env -i ls' 'npm exec -- eslint .' 'yarn run build' "env -S 'ls -l'" "f
 done
 # D-286, D-291 to D-294 (T-271): the teammate command rule (M). In a repo with a ledger a
 # subagent's Bash line that only reads (classes A, B) or writes only under a temp folder (class
-# C) is allowed; a single test run, rk command or temp-folder script gets no decision (the normal
-# permission flow); every other line is denied with the hand-over text. The lead never gets allow.
+# C), and a single test run, rk command or temp-folder script, get no decision (the normal
+# permission flow, D-309: never allow); every other line is denied with the hand-over text.
 tm() { t "$1" "$2" a1b2c3 exact; }
 S="$(mktemp -d)"; ln -s "$CLAUDE_PROJECT_DIR" "$S/repo"; R="$CLAUDE_PROJECT_DIR"
 # class A (any options, globs and plain $name expansions), with if / for / while, !, <, 2>&1,
@@ -555,7 +558,7 @@ for c in 'cat f' 'head -n 3 f' 'tail -5 f' 'wc -l *.py' 'ls -la $HOME' 'stat f' 
   'if grep -q x f; then echo y; else echo n; fi' 'for f in *.md; do wc -l "$f"; done' \
   'while read -r l; do echo "$l"; done < f' '! grep -q x f' 'ls 2>&1 | head' 'ls >/dev/null 2>&1' 'cd d && ls || pwd; echo x' \
   'grep -c x f >&2'; do
-  tm allow "$c"; t none "$c"
+  tm none "$c"; t none "$c"
 done
 # class B (allowlisted options, no expansion, glob or brace in any word)
 for c in 'rg -n x src' 'find . -name "*.py" -type f' 'diff -u a b' 'shellcheck -x f.sh' 'bash -n f.sh' 'sh -n f.sh' \
@@ -564,19 +567,19 @@ for c in 'rg -n x src' 'find . -name "*.py" -type f' 'diff -u a b' 'shellcheck -
   'git branch --list "feat*"' 'git tag' 'git tag -l "v*"' 'git remote' 'git remote -v' 'git remote get-url origin' \
   'git stash list' 'git stash show -p' 'git worktree list' 'git config --get user.name' 'git config --list' \
   'git -C d --no-pager log --oneline' 'git diff HEAD~1 -- f' 'rk --help' 'rk --version'; do
-  tm allow "$c"; t none "$c"
+  tm none "$c"; t none "$c"
 done
 for s in status log diff show blame grep ls-files ls-tree cat-file rev-parse rev-list merge-base describe shortlog \
   for-each-ref show-ref name-rev check-ignore diff-tree count-objects; do
-  tm allow "git $s"
+  tm none "git $s"
 done
 # class C (temp writes: every target an absolute path under a temp folder after links, no ..)
 for c in 'echo x > /tmp/s/f' 'ls >> /tmp/s/f' 'grep x f > /private/tmp/s/o 2>&1' 'ls | tee /tmp/s/f' \
   'ls | tee -a /tmp/s/a /tmp/s/b' 'cp f /tmp/s/' 'cp -R pm /tmp/s/' 'mv /tmp/s/a /tmp/s/b' 'mkdir -p /tmp/s/d' \
   'touch /tmp/s/f' "echo x > $S/f" 'mkdir -p /tmp/s && cp -R pm /tmp/s/'; do
-  tm allow "$c"; t none "$c"
+  tm none "$c"; t none "$c"
 done
-# R14: must not allow (a writer flag of each class B reader, writes into the repo, a pipe into a
+# R14: denied (a writer flag of each class B reader, writes into the repo, a pipe into a
 # non-reader, $( ), backtick, <( ), >( ), heredoc, expansions in class B / C, .., over 4,000
 # characters; ADDENDUM v1 points 4 and 5a)
 for c in 'rg --pre cat x .' 'rg -z x .' 'find . -name x -fprint out' 'find . -exec cat {} \;' 'diff -l a b' \
@@ -609,7 +612,7 @@ for c in "for x in 'a[\$''(touch /tmp/pwned)]'; do echo \${!x}; done" 'read -r x
   tm deny "$c"
 done
 for c in 'echo $x ${y} "$z" $1 $? $# $@' "grep 'a\$' f" 'echo "cost 5$"' "jq '.a | \$x' f.json" 'echo $HOME/x'; do
-  tm allow "$c"
+  tm none "$c"
 done
 t none "for x in 'a[\$''(touch /tmp/pwned)]'; do echo \${!x}; done"  # p13: the lead's verdict stays
 # F2 / B1: git only in the session repo: no cd in the line, cwd and every -C inside the repo
@@ -617,8 +620,8 @@ for c in "mkdir -p /tmp/s/r/.git/objects /tmp/s/r/.git/refs && echo 'ref: refs/h
   'git -C /tmp/s/r diff' 'cd /tmp/s/r && git status' 'cd d; git log' "git -C $S log" 'git -C .. log'; do
   tm deny "$c"
 done
-T_CWD="$S" tm deny 'git status'; T_CWD=/tmp tm deny 'git log'; T_CWD="$R/sub" tm allow 'git status'
-T_CWD=/usr tm allow 'git log'; tm allow 'git -C /usr log'  # outside temp: a repo the user made
+T_CWD="$S" tm deny 'git status'; T_CWD=/tmp tm deny 'git log'; T_CWD="$R/sub" tm none 'git status'
+T_CWD=/usr tm none 'git log'; tm none 'git -C /usr log'  # outside temp: a repo the user made
 # F3: cp checks the name each source gets and copies no link; F4: one cp / mv a line, other
 # writes only in a pipeline before it and outside loops
 mkdir -p "$S/t" "$S/src/d" "$S/dst/pm"; : > "$R/n.txt"; ln -s "$R/n.txt" "$S/t/n.txt"; ln -s /etc "$S/src/d/l"
@@ -631,7 +634,16 @@ for c in "cp /tmp/s/src/n.txt $S/t/" "cp -P $S/lnk /tmp/s/" 'cp -a f /tmp/s/' 'c
   tm deny "$c"
 done
 for c in "cp -RL $S/src /tmp/s/x" "cp $S/lnk /tmp/s/" "mv /tmp/s/a $S/t/"; do
-  tm allow "$c"
+  tm none "$c"
+done
+# D-309 sweep: the round-2 probes (blind10 p01-p05, p09, p11, p16; crit2 R2-B1, R2-B2, R2-m1)
+# get none or deny for a teammate, never allow
+mkdir -p "$S/src2"; : > "$S/src2/n.txt"  # R2-B2: no link in the source, $S/t/n.txt links into the repo
+for c in 'for path in /tmp/s/bin; do ls; done' 'read path < /tmp/s/p; ls' 'read -t PATH < /tmp/s/p; ls' \
+  'cp /bin/ls /tmp/s/bin/ls' "printf '#!/bin/sh\\necho owned\\n' > /tmp/s/bin/ls" 'for cdpath in /tmp/s; do cd bin; done' \
+  'echo /tmp/s/bin | read path; ls' 'for fpath in /tmp/s; do ls; done' $'read -r v < /tmp/s/p #\'\necho "${a[v]}" #\'' \
+  $'read -r v < /tmp/s/p #\'\necho ${(e)v} #\'' "cp -R $S/src2/ $S/t/" "cp -RLH $S/src /tmp/s/y"; do
+  t no-allow "$c" a1b2c3
 done
 # F5-F7, crit2 m1 (DB-166, also the lead): env -S with \ or $, long-option prefixes, npm x,
 # global options before exec / run, yarn workspace <name>

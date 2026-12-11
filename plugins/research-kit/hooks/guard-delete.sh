@@ -1,7 +1,7 @@
 #!/bin/bash
-# PreToolUse hook (matcher Bash|PowerShell): deny deleting commands. Allows only a teammate's
-# read-only or temp-folder Bash line in a ledger repo (D-286; rk_hook.py, its one allow site,
-# also says which other teammate lines it denies); the rest gets the normal permission flow.
+# PreToolUse hook (matcher Bash|PowerShell): deny deleting commands, and a teammate's Bash
+# line in a ledger repo that is not read-only or temp-folder only (D-286, rk_hook.py). It
+# never allows (D-309): the rest gets the normal permission flow.
 # Thin wrapper (D-131): the rules live in rk_hook.py (guard-delete); this file only finds
 # a Python 3. Without one: a systemMessage warning (exit 0), the guard is OFF (and the
 # SessionStart hook says so in the session).

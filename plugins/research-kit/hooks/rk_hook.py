@@ -1664,9 +1664,10 @@ def deletes(cmd: str, powershell: bool = False) -> bool:
 
 # ---- teammate command rule (M: D-286, D-291 to D-294, arch1-r6 I8) ------------
 # A subagent's Bash line in a repo with a ledger, where the delete, ledger and waste
-# rules have no opinion: allowed when it only reads (classes A, B) or writes only under
-# a temp folder (class C); one test run, rk command or temp-folder script gets no
-# decision (the normal permission flow, D-292); every other line is denied (TEAM_DENY).
+# rules have no opinion: a line that only reads (classes A, B) or writes only under a
+# temp folder (class C), and one test run, rk command or temp-folder script (D-292),
+# get no decision: the normal permission check (D-309, the hooks never allow); every
+# other line is denied (TEAM_DENY).
 # The PowerShell tool stays outside (D-293). The proof holds for bash and zsh (the
 # Bash tool may run either). Ceilings: a command found through a relative PATH entry
 # (., bin) after cd; config the line does not show in the session repo (git textconv,
@@ -2049,8 +2050,9 @@ def _team_c(w: list[str], m: list[str], repo: str, cwd: str) -> bool:
 
 
 def _team(cmd: str, repo: str, cwd: str) -> str:
-    """M's verdict on a teammate's Bash line in `repo`, run in `cwd`: "proven", ""
-    (no decision: one test run, rk command or temp-folder script, D-292) or "deny"."""
+    """M's verdict on a teammate's Bash line in `repo`, run in `cwd`: "proven" or ""
+    (one test run, rk command or temp-folder script, D-292), both no hook decision
+    (D-309), or "deny"."""
     try:
         lx: _Lexer = _Lexer(cmd, False, [0])
         top, subs = lx.run()
@@ -2245,11 +2247,8 @@ def guard_delete() -> int:
             os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
         )
         cwd: str = _field(data, "cwd") or os.getcwd()  # git and cp sources (F2, F3)
-        team: str = _team(cmd, repo, cwd) if repo is not None else ""
-        if team == "proven":  # R16: the one allow site of the hooks
-            return _deny("research-kit: a teammate's read-only or temp-folder line "
-                         "(D-286).", "allow")
-        if team == "deny":
+        # D-309: a proven line gets no decision either; the hooks never allow
+        if repo is not None and _team(cmd, repo, cwd) == "deny":
             return _deny(TEAM_DENY)
     return 0
 
