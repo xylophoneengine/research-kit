@@ -2062,26 +2062,27 @@ def _team_c(w: list[str], m: list[str], repo: str, cwd: str) -> bool:
     )
 
 
-def _team(cmd: str, repo: str, cwd: str) -> str:
-    """M's verdict on a teammate's Bash line in `repo`, run in `cwd`: "proven" or ""
-    (one test run, rk command or temp-folder script, D-292), both no hook decision
-    (D-309), or "deny"."""
+def _team_deny(cmd: str, repo: str, cwd: str) -> bool:
+    """M's verdict on a teammate's Bash line in `repo`, run in `cwd`: True = deny;
+    False = no hook decision (D-309) for a proven line or one test run, rk command
+    or temp-folder script (D-292)."""
     try:
         lx: _Lexer = _Lexer(cmd, False, [0])
         top, subs = lx.run()
         toks: list[tuple[bool, str]] = _words(_mask(top))
     except _Unreadable:
-        return "deny"
+        return True
     pipes: list[list[_Cmd]] = _pipelines(toks, lx.docs)
     cmds: list[_Cmd] = [c for p in pipes for c in p]
-    if not subs and _team_proof(cmd, repo, cwd, toks, pipes):
-        return "proven"
-    if (
-        not subs and not lx.docs and len(cmds) == 1 and not any(o for o, _ in toks)
-        and _team_pass(cmds[0].words, repo)
-    ):
-        return ""
-    return "deny"
+    if subs:
+        return True
+    return not (
+        _team_proof(cmd, repo, cwd, toks, pipes)
+        or (
+            not lx.docs and len(cmds) == 1 and not any(o for o, _ in toks)
+            and _team_pass(cmds[0].words, repo)
+        )
+    )
 
 
 def _team_proof(cmd: str, repo: str, cwd: str, toks: list[tuple[bool, str]],
@@ -2261,7 +2262,7 @@ def guard_delete() -> int:
         )
         cwd: str = _field(data, "cwd") or os.getcwd()  # git and cp sources (F2, F3)
         # D-309: a proven line gets no decision either; the hooks never allow
-        if repo is not None and _team(cmd, repo, cwd) == "deny":
+        if repo is not None and _team_deny(cmd, repo, cwd):
             return _deny(TEAM_DENY)
     return 0
 
@@ -2744,7 +2745,7 @@ def _kit_state(sid: str) -> Path | None:
     absolute (a relative one is ignored, XDG spec), else ~/.cache: {"version": the
     plugin's version at session start, "told": the notice was given}; None for no
     usable id or no home. Outside every repo, JSON (no pickle); one small file per
-    session, not pruned (DB-180)."""
+    session, pruned after 30 days at session start (DB-180, `_prune_kit_states`)."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
         return None
     xdg: str = os.environ.get("XDG_CACHE_HOME", "")
@@ -2761,7 +2762,10 @@ def _kit_now() -> tuple[str, Path]:
     ~/.claude) whose installPath sits next to this plugin root (a versioned cache
     folder, `.../<plugin>/<version>`, keeps its old plugin.json after an update);
     no match, an unreadable file or another shape: this root's plugin.json (read in
-    place, e.g. --plugin-dir). ('', path) when neither names a version."""
+    place, e.g. --plugin-dir). ('', path) when neither names a version.
+    DB-182: one entry per scope; the project/local entry whose projectPath is this
+    session's project wins, else the user entry (or one without a scope, an older
+    file); another project's entry is never taken."""
     here: Path = Path(_plugin()) / ".claude-plugin" / "plugin.json"
     try:
         conf: str = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
@@ -2771,6 +2775,10 @@ def _kit_now() -> tuple[str, Path]:
             )
         )
         parent: Path = Path(_plugin()).resolve().parent
+        project: Path = Path(
+            os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        ).resolve()
+        user: tuple[str, Path] | None = None
         plugins: object = data.get("plugins") if isinstance(data, dict) else None
         for key, entries in (plugins.items() if isinstance(plugins, dict) else ()):
             if not str(key).startswith("research-kit@") or not isinstance(entries, list):
@@ -2780,11 +2788,22 @@ def _kit_now() -> tuple[str, Path]:
                     continue
                 v: object = e.get("version")
                 p: object = e.get("installPath")
-                if (
+                if not (
                     isinstance(v, str) and v and isinstance(p, str) and p
                     and Path(p).resolve().parent == parent
                 ):
-                    return v, Path(p) / ".claude-plugin" / "plugin.json"
+                    continue
+                found: tuple[str, Path] = (
+                    v, Path(p) / ".claude-plugin" / "plugin.json"
+                )
+                scope: object = e.get("scope")
+                pp: object = e.get("projectPath")
+                if scope in (None, "user"):
+                    user = user or found
+                elif isinstance(pp, str) and pp and Path(pp).resolve() == project:
+                    return found
+        if user:
+            return user
     except (OSError, ValueError, RuntimeError):
         pass
     return _plugin_version(), here
@@ -2819,13 +2838,57 @@ def _write_kit_state(path: Path, version: str, told: bool) -> bool:
     return True
 
 
+def _prune_kit_states(folder: Path) -> None:
+    """DB-180: remove the state files (*.json, a left-over .tmp) older than 30 days
+    in `folder` only; plain files, no recursion; any error is ignored."""
+    cut: float = time.time() - 30 * 86400
+    try:
+        with os.scandir(folder) as it:
+            for e in it:
+                if (
+                    e.name.endswith((".json", ".tmp"))
+                    and e.is_file(follow_symlinks=False)
+                    and e.stat(follow_symlinks=False).st_mtime < cut
+                ):
+                    try:
+                        os.unlink(e.path)
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+
+
 def _note_kit_start(sid: str) -> None:
     """SessionStart (start, resume, clear, fork, after a compact): this session now
-    runs the kit of plugin.json on disk; a later prompt compares against it."""
+    runs the kit of plugin.json on disk; a later prompt compares against it. The
+    same version as recorded keeps its told flag (DB-183: a compact or clear in a
+    versioned-cache folder still runs the old kit, the notice is not given again)."""
     path: Path | None = _kit_state(sid)
     version: str = _plugin_version()
-    if path is not None and version:
-        _write_kit_state(path, version, False)
+    if path is None or not version:
+        return
+    try:
+        state: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = None
+    told: bool = (
+        isinstance(state, dict) and state.get("version") == version
+        and state.get("told") is True
+    )
+    if _write_kit_state(path, version, told):
+        _prune_kit_states(path.parent)
+
+
+def _older(a: str, b: str) -> bool:
+    """Version `a` is older than `b`, by their numbers in order (0.2.10+hotfix2 is
+    0.2.10.2)."""
+    # ponytail: no semver pre-release order (0.3.0-rc1 counts as newer than 0.3.0)
+    try:
+        return [int(x) for x in re.findall(r"\d+", a)] < [
+            int(x) for x in re.findall(r"\d+", b)
+        ]
+    except ValueError:  # a number too long for int() (Python 3.11+)
+        return False
 
 
 def _kit_notice(sid: str, transcript: str) -> str:
@@ -2835,11 +2898,20 @@ def _kit_notice(sid: str, transcript: str) -> str:
     as its start; when that equals the installed one, it is told only if plugin.json
     changed after its transcript was created (D-314), else recorded silently. Quiet
     when nothing can be read or the state cannot be written (no notice rather than
-    one per prompt)."""
+    one per prompt), and when the installed kit is older than the start (DB-182).
+    A kit read from another folder than this root (a versioned cache) loads only on
+    a restart: the line says restart, not compact (DB-183)."""
     path: Path | None = _kit_state(sid)
     now, src = _kit_now()
     if path is None or not now:
         return ""
+    how: str = (
+        "restart the session"
+        if os.path.realpath(src) != os.path.realpath(
+            Path(_plugin()) / ".claude-plugin" / "plugin.json"
+        )
+        else "compact or restart the session"
+    )
     try:
         state: object = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -2855,17 +2927,17 @@ def _kit_notice(sid: str, transcript: str) -> str:
                 return ""
             return (
                 f"[research-kit] The kit on disk ({now}) changed after this session "
-                "started. At your next stop, tell the user to compact or restart the "
-                "session so the new kit's hooks, skills and rules apply."
+                f"started. At your next stop, tell the user to {how} so the new "
+                "kit's hooks, skills and rules apply."
             )
     elif old == now or (isinstance(state, dict) and state.get("told") is True):
         return ""
-    if not _write_kit_state(path, old, True):
+    if _older(now, old) or not _write_kit_state(path, old, True):
         return ""
     return (
         f"[research-kit] The kit on disk is now {now}; this session started with "
-        f"{old}. At your next stop, tell the user to compact or restart the session "
-        "so the new kit's hooks, skills and rules apply."
+        f"{old}. At your next stop, tell the user to {how} so the new kit's hooks, "
+        "skills and rules apply."
     )
 
 

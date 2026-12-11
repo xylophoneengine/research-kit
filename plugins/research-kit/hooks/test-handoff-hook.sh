@@ -585,6 +585,43 @@ for bad in 'not json' '[]' '{"plugins": []}' '{"plugins": {"research-kit@m": [{"
 done
 printf '{"version": "0.5.2"}\n' > "$KM/0.5.0/.claude-plugin/plugin.json"
 g="$(kpi inst-b)"; has inst-fallback "now 0.5.2; this session started with 0.5.0" "$g"
+printf '{"version": "0.5.0"}\n' > "$KM/0.5.0/.claude-plugin/plugin.json"
+
+# DB-183: a versioned-cache session loads the new folder only on a restart: the notice says
+# restart (not compact), and a compact does not re-base to the old folder (no repeat)
+ksip() { (export CLAUDE_PLUGIN_ROOT="$KM/0.5.0" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="$R" CLAUDE_CONFIG_DIR="$KD"
+  bash "$H" post <<<"{\"session_id\": \"$1\", \"source\": \"compact\"}" >/dev/null); }
+ki 0.5.0; ksi inst-c; ki 0.5.1; g="$(kpi inst-c)"
+has inst-restart "now 0.5.1; this session started with 0.5.0" "$g"
+has inst-restart "restart the session" "$g"; lacks inst-restart "compact" "$g"
+ksip inst-c; g="$(kpi inst-c)"; lacks inst-compact-repeat "The kit on disk" "$g"
+ksip inst-c; ksi inst-c; g="$(kpi inst-c)"; lacks inst-clear-repeat "The kit on disk" "$g"
+
+# DB-182: one entry per scope; take the project entry whose projectPath is the session's project,
+# else the user entry (never another project's); never announce a version older than the start
+kj() { printf '{"version": 2, "plugins": {"research-kit@m": [%s]}}\n' "$1" > "$KD/plugins/installed_plugins.json"; }
+ke() { printf '{"scope": "%s", %s"installPath": "%s/%s", "version": "%s"}' "$1" "${3:+\"projectPath\": \"$3\", }" "$KM" "$2" "$2"; }
+kj "$(ke user 0.5.0)"; ksi sc-a
+kj "$(ke project 0.4.0 /somewhere/else), $(ke user 0.5.0)"; g="$(kpi sc-a)"
+lacks scope-other "The kit on disk" "$g"
+kj "$(ke user 0.5.0), $(ke project 0.5.1 "$R")"; g="$(kpi sc-a)"
+has scope-mine "now 0.5.1; this session started with 0.5.0" "$g"
+kj "$(ke user 0.5.0)"; ksi sc-o; kj "$(ke user 0.4.0)"; g="$(kpi sc-o)"
+lacks scope-older "The kit on disk" "$g"
+kj "$(ke user 0.5.1)"; g="$(kpi sc-o)"; has scope-older-then "now 0.5.1; this session started with 0.5.0" "$g"
+
+# DB-180: session start prunes state files older than 30 days in sessions/, nothing else
+KS="$KC/research-kit/sessions"; mkdir -p "$KS"
+printf '{}' > "$KS/old-sid.json"; printf '{}' > "$KS/.old-sid.json.1.tmp"; printf '{}' > "$KS/new-sid.json"
+printf '{}' > "$KC/research-kit/outside.json"; mkdir -p "$KS/olddir"
+touch -t 200001010000 "$KS/old-sid.json" "$KS/.old-sid.json.1.tmp" "$KC/research-kit/outside.json" "$KS/olddir"
+ks prune-a
+[ -e "$KS/old-sid.json" ] && { echo "FAIL prune: old state file kept"; fail=1; }
+[ -e "$KS/.old-sid.json.1.tmp" ] && { echo "FAIL prune: old temp file kept"; fail=1; }
+[ -f "$KS/new-sid.json" ] || { echo "FAIL prune: fresh state file removed"; fail=1; }
+[ -f "$KS/prune-a.json" ] || { echo "FAIL prune: own state file missing"; fail=1; }
+[ -f "$KC/research-kit/outside.json" ] || { echo "FAIL prune: touched a file outside sessions/"; fail=1; }
+[ -d "$KS/olddir" ] || { echo "FAIL prune: removed a folder"; fail=1; }
 
 [ "$fail" = 0 ] && echo "handoff hook tests ok"
 exit "$fail"

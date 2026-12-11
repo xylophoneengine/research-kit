@@ -150,12 +150,12 @@ t deny "{ echo 'a'; rm f; }"; t deny '(echo "a"; rm f)'; t deny "git -c alias.x=
 t deny "docker exec c sh -c 'x; rm y'"; t deny 'git commit -m "a; rm b" && rm c'; t deny "echo 'a' >&2; rm f"
 t deny "find . -name 'a;b' -delete"; t deny "git log --format='%h'; git clean -f"; t deny "git --no-pager log -S 'a; rm b' | sh"
 t none "cat <<<'a; rm b'"; t deny "bash <<<'a; rm b'"; t deny "eval 'a; rm b'"; t deny "watch 'a; rm b'"; t deny "awk '{print}'; rm f"  # cat: DB-86, was deny
-# the rules live in rk_hook.py (D-131); the hooks never allow (D-309): no "allow" in
-# rk_hook.py, none in the wrappers
-[ "$(grep -c '"allow"' "${G%/*}/rk_hook.py")" = 0 ] || { echo "FAIL rk_hook.py has an allow site"; fail=1; }
+# the rules live in rk_hook.py (D-131); the hooks never allow (D-309): no "allow" or 'allow'
+# in rk_hook.py, none in the wrappers (DB-178: both quote styles)
+[ "$(grep -cE "[\"']allow[\"']" "${G%/*}/rk_hook.py")" = 0 ] || { echo "FAIL rk_hook.py has an allow site"; fail=1; }
 for f in "${G%/*}"/*.sh; do
   case "${f##*/}" in test-*) continue;; esac
-  grep -qE '"allow"|permissionDecision.*allow' "$f" && { echo "FAIL wrapper ${f##*/} has an allow"; fail=1; }
+  grep -qE "[\"']allow[\"']|permissionDecision.*allow" "$f" && { echo "FAIL wrapper ${f##*/} has an allow"; fail=1; }
 done
 reason="$(jq -n --arg c 'rm f' '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in "Deleting is off. Subagent/teammate: put one line per item at column 0 of your report: TO-WASTE: <path> -- <reason>; the lead moves it. Lead: run the research-kit waste helper (bash /PLUG/skills/waste/waste.sh"*"it asks the user. Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with the Write tool instead of a heredoc. Never rephrase the delete to get around this.") ;;
