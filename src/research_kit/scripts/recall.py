@@ -135,8 +135,10 @@ VERBS: dict[str, str] = {
     "shelved": "shelve", "open": "reopen", "superseded": "supersede",
     "planned": "plan",
 }
-# rk find with the `semantic` key: no candidate has a fresh vector (arch3 R13)
-NO_VECTORS: str = "no vectors yet (rk index --embed)"
+# the `semantic` key on the in-memory index: no vectors there (arch3 m5)
+IN_MEMORY: str = "the index is in memory (no writable index folder)"
+# rk find with vectors missing: the word answer, and this (D-349)
+PARTIAL: str = "{fresh} of {n} entries embedded (rk index --embed)"
 # rkindex.SemanticProvider: (query, [(id, text)]) -> [(id, cosine)]
 Provider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]]]
 
@@ -1086,10 +1088,11 @@ def find_lines(
 
 def _semantic(repo: Path, con: sqlite3.Connection) -> tuple[Provider | None, str]:
     """(provider, model) when pm/config.json names a semantic setup that is
-    ready, after embedding up to 64 missing entries (none on an in-memory
-    index); (None, the reason) when it is not; (None, "") without the key or
-    with an unreadable config (D-250: nothing loaded). Only `_cmd_find` calls
-    it: the hooks and the viewer stay word-only (D-303)."""
+    ready and, after embedding up to 64 missing entries, every entry has a
+    fresh vector (D-349: a partial vector list would lift the oldest entries);
+    (None, the reason) when not; (None, "") without the key or with an
+    unreadable config (D-250: nothing loaded). Only `_cmd_find` calls it: the
+    hooks and the viewer stay word-only (D-303)."""
     led: ModuleType = _ledger()
     try:
         setup: object = led.read_config(repo).get("semantic")
@@ -1102,11 +1105,15 @@ def _semantic(repo: Path, con: sqlite3.Connection) -> tuple[Provider | None, str
         folder, why = _sibling("rk_semantic", "semantic.py").ready(setup)
         if folder is None:
             return None, why
+        ix: ModuleType = _index()
+        if ix.is_memory(con):
+            return None, IN_MEMORY
         vx: ModuleType = _sibling("rk_vectors", "vectors.py")
         embed: Callable[[list[str], bool], list[bytes]] = vx.load(folder)
-        ix: ModuleType = _index()
-        if not ix.is_memory(con):
-            vx.embed(con, folder.name, embed, ix.docs(con))
+        docs: list[tuple[str, str]] = ix.docs(con)
+        left: int = vx.embed(con, folder.name, embed, docs)[1]
+        if left:
+            return None, PARTIAL.format(fresh=len(docs) - left, n=len(docs))
         return vx.provider(con, folder.name, embed), folder.name
     except Exception as e:  # never costs the word answer
         return None, clip(str(e) or type(e).__name__, 200)
@@ -1128,11 +1135,12 @@ def _print_lines(
     found: list[Line], limit: int, backend: str, as_json: bool, what: str,
     explain: bool = False, footer: str = "(--limit 0: all)",
     suspects: list[tuple[str, str]] | None = None,
-    alike: list[list[str]] | None = None,
+    alike: list[list[str]] | None = None, semantic: str = "",
 ) -> int:
     """The result block of find and inforce (frozen shapes, design 3.5).
     `suspects` and `alike` (same-subject groups, the newest last): inforce
-    only; in --json the extra keys "suspects" and "same_subject".
+    only; in --json the extra keys "suspects" and "same_subject". `semantic`:
+    why rk find did not blend; --explain ends with it, also on no match.
     The number of a line (--json: `score`) is the value the list is ordered
     by, as a share of the first line's; a line moved down (a replaced
     decision) never shows more than the line above it. `rel` stays the plain
@@ -1154,8 +1162,8 @@ def _print_lines(
             print(f"  ranks: word {x.word or '-'} meaning {x.meaning or '-'} cos {cos}")
     if len(shown) < len(found):
         print(f"{len(shown)} of {len(found)} {footer}")
-    if explain and found:
-        print(f"backend: {backend}")
+    if explain and (found or semantic):
+        print(f"backend: {backend}" + (f"; semantic: {semantic}" if semantic else ""))
     for old, new in suspects or []:
         print(SUSPECT.format(old=old, new=new))
     for group in alike or []:
@@ -1185,14 +1193,14 @@ def _cmd_find(a: argparse.Namespace) -> int:
             _sid(a), guarded if provider else None,
         )
         backend: str = ix.backend(con)
+        why: str = ""  # key set, no blend: --explain says why
         if any(x.meaning for x in found):
             backend += f"+vec:{said}"
-        elif said and not a.json:  # key set, no fusion: --explain says why
-            why: str = failed[0] if failed else NO_VECTORS if provider else said
-            backend += f"; semantic: {why}"
+        elif failed or not provider:
+            why = failed[0] if failed else said
         return _print_lines(
             found, a.limit, backend, a.json, text, a.explain,
-            "(--limit 0: all; --explain: matched terms)",
+            "(--limit 0: all; --explain: matched terms)", semantic=why,
         )
     finally:
         con.close()
@@ -1419,16 +1427,16 @@ def _cmd_index(a: argparse.Namespace) -> int:
             print(f"vectors: {why}")
             return 1
         if ix.is_memory(con):
-            print("vectors: the index is in memory (no writable index folder)")
+            print(f"vectors: {IN_MEMORY}")
             return 1
         vx: ModuleType = _sibling("rk_vectors", "vectors.py")
+        docs: list[tuple[str, str]] = ix.docs(con)
         try:
             emb: Callable[[list[str], bool], list[bytes]] = vx.load(found)
-        except vx.VectorsError as e:
-            print(f"vectors: {e}")
+            written, left = vx.embed(con, found.name, emb, docs, cap=None)
+        except Exception as e:  # a load or embedder error: one line (crit7 F4)
+            print(f"vectors: {clip(str(e) or type(e).__name__, 200)}")
             return 1
-        docs: list[tuple[str, str]] = ix.docs(con)
-        written, left = vx.embed(con, found.name, emb, docs, cap=None)
         fresh: int = vx.count(con, found.name, docs)
         print(f"vectors: {written} new, {fresh} of {len(docs)} entries ({found.name})")
         return 1 if left else 0  # left: another session held the write lock

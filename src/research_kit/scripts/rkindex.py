@@ -1,6 +1,7 @@
 """Derived SQLite index of pm/ledger.jsonl for research-kit: folded entries,
 one row per ledger line, link and file tables, a full-text table when this
-Python's SQLite has FTS5, and the per-session `shown` table.
+Python's SQLite has FTS5, the per-session `shown` table, and the `vectors`
+table of vectors.py (kept like `shown`).
 
 The ledger stays the only source of truth: the index lives next to it in
 `pm/.index/` (`index_dir`; the folder ignores itself for git; $RK_INDEX_DIR

@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -719,7 +720,6 @@ def test_find_with_the_key_but_no_fusion_says_why() -> None:  # arch3 R6, R13
              "model files missing: onnx/model_quantized.onnx"),
             ({"D-9": 0.9}, "", "load", "model files unreadable"),
             ({"D-9": 0.9}, "", "provider", "runtime broke"),
-            ({"X-1": 0.9}, "", "", "no vectors yet (rk index --embed)"),
         ]
         for cos, why, fail, reason in cases:
             with semantic_stubs(repo, cos, why, fail) as calls:
@@ -730,6 +730,108 @@ def test_find_with_the_key_but_no_fusion_says_why() -> None:  # arch3 R6, R13
                 f"{said[-1]}; semantic: {reason}"), (reason, got)
             if why:
                 assert [c[0] for c in calls] == ["ready"] * 3, calls
+
+
+def fake_model(texts: list[str], is_query: bool) -> list[bytes]:
+    """A stand-in embedder: 8 floats from the sha1 of the text, L2-normalised."""
+    out: list[bytes] = []
+    for t in texts:
+        xs: list[float] = [b - 127.5 for b in hashlib.sha1(t.encode()).digest()[:8]]
+        n: float = sum(x * x for x in xs) ** 0.5
+        out.append(struct.pack("<8f", *(x / n for x in xs)))
+    return out
+
+
+@contextlib.contextmanager
+def real_vectors(
+    repo: Path, emb: Callable[[list[str], bool], list[bytes]] = fake_model
+) -> Iterator[None]:
+    """The key set, rk_semantic stubbed (ready: a store folder), and the real
+    vectors.py with load() giving `emb`."""
+    key_set(repo)
+    sem: ModuleType = ModuleType("rk_semantic")
+
+    def ready(setup: str) -> tuple[Path | None, str]:
+        return repo.parent / "models" / MODEL, ""
+
+    def load(where: Path) -> Callable[[list[str], bool], list[bytes]]:
+        return emb
+
+    vars(sem).update(ready=ready)
+    old: ModuleType | None = sys.modules.get("rk_semantic")
+    sys.modules["rk_semantic"] = sem
+    vx: ModuleType = recall._sibling("rk_vectors", "vectors.py")
+    real_load: object = vx.load
+    vx.load = load
+    try:
+        yield
+    finally:
+        vx.load = real_load
+        if old is None:
+            sys.modules.pop("rk_semantic", None)
+        else:
+            sys.modules["rk_semantic"] = old
+
+
+def test_find_blends_only_when_every_entry_has_a_vector() -> None:  # D-349, F1
+    """crit7 F1: with vectors missing (more than one call's 64), rk find gives
+    the word answer and --explain says how many are embedded; the lazy embed
+    goes on, and once every entry has a fresh vector it blends."""
+    with repo_dir() as repo:
+        seeded(repo)
+        _many(repo, 70)
+        n: int = len(ledger.load(repo))
+        assert n - 64 > 0, n
+        q: tuple[str, ...] = ("numbered", "ruling", "topic", "event")
+        said: list[str] = ok(repo, "find", *q, "--explain").splitlines()
+        with real_vectors(repo):
+            got: list[str] = ok(repo, "find", *q, "--explain").splitlines()
+            assert got[:-1] == said[:-1], (got, said)
+            assert got[-1] == (
+                f"{said[-1]}; semantic: 64 of {n} entries embedded (rk index --embed)"
+            ), got[-1]
+            full: dict[str, Any] = json.loads(ok(repo, "find", *q, "--json"))
+            again: list[str] = ok(repo, "find", *q, "--explain").splitlines()
+        assert re.fullmatch(r"(fts5|scan)\+vec:" + re.escape(MODEL), full["backend"])
+        assert any("cos" in h for h in full["hits"]), full
+        assert again[-1] == f"backend: {full['backend']}", again
+        assert any(x.startswith("  ranks: ") for x in again), again
+
+
+def test_in_memory_index_points_to_no_embed() -> None:  # arch3 m5
+    with repo_dir() as repo:
+        seeded(repo)
+        with real_vectors(repo):
+            mem: sqlite3.Connection = recall._index()._memory(repo)
+            try:
+                assert recall._semantic(repo, mem) == (None, recall.IN_MEMORY)
+            finally:
+                mem.close()
+        assert "in memory" in recall.IN_MEMORY, recall.IN_MEMORY
+        assert "rk index --embed" not in recall.IN_MEMORY, recall.IN_MEMORY
+
+
+def test_find_explain_says_why_when_nothing_matches() -> None:  # crit7 F6
+    with repo_dir() as repo:
+        seeded(repo)
+        key_set(repo)
+        with semantic_stubs(repo, {}, why="unknown setup: kitten"):
+            out: list[str] = ok(repo, "find", "qqqzzz", "--explain").splitlines()
+        assert len(out) == 2 and out[0].startswith("no match for: qqqzzz;"), out
+        assert re.fullmatch(
+            r"backend: (fts5|scan); semantic: unknown setup: kitten", out[1]), out
+
+
+def test_index_embed_error_is_one_line() -> None:  # crit7 F4
+    def broken(texts: list[str], is_query: bool) -> list[bytes]:
+        raise RuntimeError("onnxruntime: run failed\n  in node 7")
+
+    with repo_dir() as repo:
+        seeded(repo)
+        with real_vectors(repo, broken):
+            code, out = rc(repo, "index", "--embed")
+        assert code == 1, (code, out)
+        assert out.splitlines()[-1] == "vectors: onnxruntime: run failed in node 7", out
 
 
 def test_inforce_file() -> None:
