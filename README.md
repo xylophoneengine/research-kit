@@ -660,7 +660,7 @@ flowchart TD
 - Pick the model by how defined the task is (haiku / sonnet / opus); between two tiers, take the higher.
 - The lead orchestrates and never does the legwork.
 - Briefs open with `DELIVERABLE:` (artifact + exact path) and `NOT IN SCOPE:`.
-- The hook never approves a teammate's line: one it proves read-only or temp-folder-only, a test run or a single rk command gets no decision (the normal permission check, which may still prompt); in a ledger repo every other line is denied: hand it to the lead as plain lines in a file. The lead's lines are unaffected. The lead runs those lines inline, never as a script (a teammate's permission prompt may never reach you).
+- The hook never approves a teammate's line: one it proves read-only or temp-folder-only, a test run, a single rk command or a script in a temp folder gets no decision (the normal permission check, which may still prompt); in a ledger repo every other line is denied: hand it to the lead as plain lines in a file. The lead's lines are unaffected. The lead runs those lines inline, never as a script (a teammate's permission prompt may never reach you).
 - Full reports go to `<REPORTS>/<name>-r<round>.md`: the open stage's `notes/team/` in full mode, `pm/logs/team/<run>-<token>/` in light mode or with no claimed stage (`<run>` = start time `YYYY-MM-DD-HHMM`, `<token>` = `rk token`), outside a `pm/` repo the session scratchpad. `<round>` is the next free number for that name, so a report is never overwritten. Reports are committed, never in `pm/waste/`: a ledger ref to a report must outlive the waste folder. The lead gets a message of 500 chars or fewer, and the teammate's final text is one line with the report path. Each report reaches the lead twice: once as the message and once as the idle notification.
 - Critics write their review to the open stage's `notes/` (committed) or, with no claimed stage, `pm/logs/team/<run>-<token>/` (committed).
 - Files to discard: teammates list `TO-WASTE:` lines in their report; the lead collects them with one grep (see Deleting is off).
@@ -914,8 +914,8 @@ code with `unlink`/`rmdir`/`rmtree`/`remove_tree`), reads the line of `npx
 and `git stash drop`/`clear` (a teammate is denied), and never approves
 anything. A teammate's Bash line in a ledger repo gets no decision (the normal
 permission check, which may still prompt) when the hook proves it read-only or
-writing only under a temp folder, or it is a test run or a single `rk`
-command; every other such line is denied with a hand-over text (D-286,
+writing only under a temp folder, or it is a test run, a single `rk`
+command or a script in a temp folder; every other such line is denied with a hand-over text (D-286,
 D-309). The lead's lines are not affected. The check
 reads the command as bash would and errs on the side of denying; it does not
 catch `git checkout -- <path>`/`-f`, `git restore`, `git switch

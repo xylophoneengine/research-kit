@@ -42,6 +42,7 @@ _spec.loader.exec_module(ui)
 REAL_DIST: Path = ui.DIST
 RK_PY: Path = Path(__file__).with_name("rk.py")
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # hermetic: no claims (S-6 R2)
+os.environ.pop("RK_SESSION_ID", None)  # read first by the core (arch1-r6 I6)
 
 # main() writes a state file: never into the real ~/.cache, whatever a test does.
 _STATE_ROOT: str = tempfile.mkdtemp(prefix="rk-ui-state-")

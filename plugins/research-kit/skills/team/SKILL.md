@@ -165,9 +165,9 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    test`), never the repo root: a run from the root leaves its cache there.
    Scratch folder: <lead's scratchpad>/<name>/.
    The hook never approves your line: one it proves read-only or
-   temp-folder-only, a test run or a single rk command gets no decision (the
-   normal permission check, which may still prompt); every other line is
-   denied: hand it to the lead as plain lines in a file. Send its path, then work
+   temp-folder-only, a test run, a single rk command or a script in a temp
+   folder gets no decision (the normal permission check, which may still
+   prompt); in a ledger repo every other line is denied: hand it to the lead as plain lines in a file. Send its path, then work
    on what does not wait for it. Never commit: your report lists the files
    ready to commit and the lead commits them in your worktree. Change files with the Edit/Write tools, never with a shell
    heredoc, sed -i or a script. Prefix scratch files with your name.

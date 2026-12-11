@@ -118,7 +118,8 @@ entries are exempt):
   rk stage-open S-n [--follows S-m]   (a planned stage gets the
       next NN, its folder P-<n>-... is renamed, refs are rewritten; several
       stages may be open, also of one kind; stage-open, add stage --open and
-      reopen of a stage claim it for the calling session, RK_SESSION_ID or CLAUDE_CODE_SESSION_ID)
+      reopen of a stage claim it for the calling session, RK_SESSION_ID or
+      CLAUDE_CODE_SESSION_ID)
   rk stage-claim S-n   (the calling session claims open stage S-n,
       also from another session; one stage per session, its old claim ends;
       stage-close ends a claim; a claimed stage shows "running <sid8>"; add

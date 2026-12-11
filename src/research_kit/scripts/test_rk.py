@@ -1715,6 +1715,17 @@ def test_short_template_names_only_listed_commands() -> None:
     ), text.splitlines()[0]
 
 
+# crit2 T-284 B1: the general rule that a decision is logged at once, with the
+# receipt shown, lives in 5.3 (it left 3.3 BRIEF.md when the template was cut)
+def test_decisions_are_logged_at_once_rule_in_5_3() -> None:
+    text: str = (REAL_TEMPLATE / "AGENTS.md").read_text(encoding="utf-8")
+    sec: re.Match[str] | None = re.search(
+        r"(?s)\n### 5\.3 Decisions and escalation\n.*?\n(?=### 5\.4)", text
+    )
+    assert sec is not None, "no section 5.3"
+    assert "logged at once, receipt shown, in force when logged" in sec.group(0)
+
+
 # T-105 (DB-70, crit1 F5 d): 2.1 and the team skill call the architect triggers a
 # recommendation in the design-step question, not the choice (R1 of the follow-up)
 def test_architect_triggers_are_a_recommendation() -> None:
