@@ -72,7 +72,10 @@ Windows: `rk` (ledger, doctor, viewer) and the hooks run there; verified in
 simulation, not yet on a Windows machine. Install Git for Windows: the hooks
 need its Git Bash (an unusual install location goes in
 `CLAUDE_CODE_GIT_BASH_PATH`). Without Git Bash, Claude Code runs hooks in
-PowerShell, where they do not start. A repo inside a cloud-synced folder (OneDrive, Dropbox and the like)
+PowerShell, where they do not start. On Windows the delete guard denies a
+commit whose `-m` message has a line starting with `rm`, `del` or
+`Remove-Item`; write that message to a file and commit with
+`git commit -F <file>`. A repo inside a cloud-synced folder (OneDrive, Dropbox and the like)
 can keep `pm/STATUS.md` locked while the sync client reads it. Then `rk` still
 writes the ledger and prints `warning: ledger written, but pm/STATUS.md is
 locked ...`; `rk render` refreshes `STATUS.md` once the lock is gone.
@@ -871,10 +874,14 @@ outside the plugin.
 ## Deleting is off
 
 A `PreToolUse` hook (`hooks/guard-delete.sh`) denies Bash commands that
-delete (`rm`, `rmdir`, `unlink`, `git rm`, `git clean`, `find -delete`, Python
-`rmtree`/`os.remove`) and nothing is auto-allowed. The check is a text
-heuristic that errs on the side of denying; temp files outside a repo are
-simply left alone. Instead:
+delete (`rm`, `rmdir`, `unlink`, `rimraf`, `srm`, `git rm`, `git clean`,
+`find -delete`, `rsync --delete`, Python `rmtree`/`os.remove`, `node -e` with
+`rmSync`/`unlinkSync`, `perl -e` with `unlink`), asks before `git worktree
+remove`, `git branch -d`, `git reset --hard` and `git stash drop`/`clear` (a
+teammate is denied), and auto-allows nothing. The check reads the command as
+bash would and errs on the side of denying; it does not catch `git checkout --
+<path>`, `git restore`, `shred -u` or a command that overwrites a file (`>`,
+`cp`, `mv`). Temp files outside a repo are simply left alone. Instead:
 
 - Teammates never delete and never run the waste helper (their permission
   prompts do not reach you; the hook also denies the helper for subagent

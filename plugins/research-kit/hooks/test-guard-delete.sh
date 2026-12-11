@@ -163,12 +163,34 @@ ta deny "grep x $V & $V a"; ta deny "FOO=1 grep x $V"; ta deny "grep x $V \$(id)
 ta none "grep -n x $V 2>/dev/null"; ta none "sed -n '1,5p;9p' $V"; ta none "git -C d --no-pager log --oneline -- $V | head -3"
 ta none "cd skills && grep -c x $V >&2"
 # T-256 r1 probes (blind4 B2-B4, crit1 M1): a waste.sh run hidden from a raw-text read rule
-# (quoted or escaped -exec / --pre, bash -n +n) stays refused for agents (finding 5 is debt
-# DB-159); the lead gets the normal prompt, as for any run of the helper
+# (quoted or escaped -exec / --pre, bash -n +n) stays refused for agents: the read rule judges
+# the words with quotes and backslashes removed (DB-159); the lead gets the normal prompt
 for c in "find pm/old -type f '-exec' bash $W lead r '{}' ';'" "find pm/old -type f -e\\xec bash $W lead r '{}' \\;" \
   "rg '--pre' $W x ." "rg '--pre' bash x $W" "rg \\--pre bash x $W" "bash -n +n $W lead r pm/x"; do
   t none "$c"; ta deny "$c"
 done
+# DB-159 (T-265): rg, find, diff, shellcheck, bash -n / sh -n read the helper when every option
+# word is one known to run no program and write no file, and no word has an expansion left
+ta none "rg -n x $V"; ta none "find skills -name waste.sh"; ta none "diff $V /tmp/x"; ta none "shellcheck $V"
+ta none "bash -n $V"; ta none "cd skills && rg -c x $V | head -3"; ta none "sh -n $V 2>/dev/null"
+ta none "rg -n -e 'a|b' -C3 '$V' >/dev/null"; ta none "find . -name waste.sh -type f -mtime -7 -print"
+ta none "rg -n x -g '*.sh' $V"
+ta none "diff -u $V /tmp/x | head"; ta none "shellcheck -x -S warning $V"; ta none "\"grep\" -n x $V"
+ta deny 'rg $X '"$V"; ta deny "rg {--pre,bash} x $V"; ta deny "rg --pre=bash x $V"; ta deny "rg --hostname-bin x $V"
+ta deny "rg x skills/*/waste.sh"; ta deny "rg \"\$X\" $V"; ta deny "/usr/bin/rg x $V"; ta deny "FOO=1 rg x $V"; ta deny "nice rg x $V"
+for f in "-exec sh '{}' \\;" "-execdir sh '{}' +" "-ok sh '{}' \\;" "-okdir sh '{}' \\;" "-delete" "-fprint /tmp/x" "-fprint0 /tmp/x" \
+  "-fprintf /tmp/x %p" "-fls /tmp/x"; do
+  ta deny "find . -name waste.sh $f"
+done
+ta deny "bash -n -o posix $V a b c"; ta deny "bash -n +o posix $V"; ta deny "bash -n -c x $V"; ta deny "bash -nx $V"
+ta deny "sh -n +n $V"; ta deny "bash -n --rcfile x $V"; ta deny "bash -n $V && bash $V a b c"; ta deny "diff $V <(cat x)"
+ta deny "shellcheck -f diff $V | git apply"; ta deny "rg -n x $V 1>/tmp/x"; ta deny "rg -n x $V >> /dev/null"
+for c in "rg -n x $V" "find skills -name waste.sh" "diff $V /tmp/y" "shellcheck $V" "bash -n $V"; do
+  ta deny "$c | sh"; ta deny "$c > /tmp/x"
+done
+ta deny 'python3 -I rk.py add debt "waste.sh: rg reads it" --who x'
+# D-265 (a): git takes a unique prefix of --output, also spelled with quotes or a backslash
+ta deny "git log --outp=/tmp/x -p -- $V"; ta deny "git show HEAD:$V --outpu\\t=/tmp/x"; ta deny "git diff '--out'=/tmp/x $V"
 # crit8 B2: blank_quoted is quadratic; a long line takes the old path at once (deny) instead of
 # running past the hook timeout (a timeout gives no decision and the command runs)
 long="$(printf '%040000d' 0)"; s0=$SECONDS
@@ -264,7 +286,7 @@ tpa() {
   [ "${got:-none}" = "$1" ] || { echo "FAIL want=$1 got=${got:-none} PowerShell subagent: $2"; fail=1; }
 }
 tpa deny 'cat "a\"; bash C:/k/skills/waste/waste.sh me r x; echo \"b"'; tpa deny 'grep x C:/k/skills/waste/waste.sh'
-ta none 'grep x C:/k/skills/waste/waste.sh'
+ta none 'grep x C:/k/skills/waste/waste.sh'; tpa deny 'rg -n x C:/k/skills/waste/waste.sh'  # DB-159: no PowerShell exception
 # A1 (DB-86): the command is parsed; only command words decide
 t none 'git commit -m "remove the rm wrapper"'; t none 'echo ";"; echo rm'; t none "printf '%s\n' rm unlink rmdir"
 t none $'git commit -F - <<\'EOF\'\nrm the wrapper; git clean it up\nEOF'; t none 'git log --grep="rm -rf"'
@@ -287,6 +309,18 @@ t none 'echo $((1<<2)) "$(( (3) ))"'; t deny 'echo $((rm f) )'  # bash reads the
 t deny 'sudo --user root rm f'; t deny 'timeout --signal KILL 5 rm x'; t deny 'xargs -J % rm %'; t deny 'sudo -t t rm f'
 t deny 'sudo --weird v git clean -fd'; t ask 'sudo --weird v git branch -d b'; t none 'sudo apt install git'
 t deny 'function f { rm x; }; f'; t deny 'coproc n { rm f; }'
+# D-265 (b): after a wrapper option the table lacks, every later delete or runner word is read as
+# a command word (its value may be one word, or more); the table still places it exactly (D-267)
+for c in 'sudo --weird v xargs rm' 'sudo --weird v env rm x' 'sudo --weird v nice rm x' 'sudo --weird v ssh h rm x' \
+  "sudo --weird v ssh h 'rm x'" "sudo --weird v eval 'rm x'" 'sudo --a x --b y rm f' 'sudo -E --weird v timeout 5 rm x' \
+  'sudo --weird v env --odd w git clean -fd' 'sudo --weird v rimraf x' "nohup -x v perl -e 'unlink 1'" 'sudo -u root -g wheel rm f'; do
+  t deny "$c"
+done
+for c in 'sudo --weird v echo hi' 'sudo --weird v grep -n x f' 'sudo -E make' 'xargs -0 grep -l x' 'sudo --weird v git log' \
+  'sudo --weird=v ls'; do
+  t none "$c"
+done
+t ask "sudo --weird v $(printf 'git %.0s' $(seq 21))"  # over 20 such words: not read (ask; agents denied)
 # crit1 B3: options between -c / eval / watch and the command
 t deny "bash -c -- 'rm -rf x'"; t deny "sh -c -- 'rm x'"; t deny "bash -c -x 'rm -rf x'"; t deny "bash -c -o errexit 'rm -rf x'"
 t deny 'eval -- rm -rf x'; t deny 'watch -n 5 rm x'; t deny "watch -n 5 'rm x'"; t none "bash -c -x 'ls' rm"
@@ -338,6 +372,34 @@ reason="$(jq -n '{tool_input:{command:"git worktree remove ../w"}}' | "$BASH" "$
   || { echo "FAIL worktree ask reason: $reason"; fail=1; }
 reason="$(jq -n '{tool_input:{command:"git branch -d b"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in "deletes branch b "*"branches. A teammate"*"TO-WASTE:"*) ;; *) echo "FAIL subagent branch reason: $reason"; fail=1;; esac
+# DB-135 (D-264): deleters outside the first word list; git reset --hard and stash drop / clear
+# lose work git keeps no copy of: the lead gets a prompt, a subagent hands the line over
+for c in 'rimraf dist' 'npx rimraf dist' 'npx --yes rimraf@5 dist' 'pnpm dlx rimraf x' 'node_modules/.bin/rimraf x' \
+  'srm -r x' 'rsync -a --delete src/ dst/' 'rsync -a --delete-after src/ dst/' 'rsync -a --del src/ dst/' \
+  'rsync -a --remove-source-files a/ b/' "node -e \"require('fs').rmSync('x', {recursive: true})\"" \
+  "node -e \"fs.unlinkSync('f')\"" "node --eval 'fs.rmdirSync(\"d\")'" "perl -e 'unlink \"f\"'" "perl -e 'unlink glob q(*.tmp)'" \
+  'find . -name x -exec rimraf {} +' 'ls | xargs srm'; do
+  t deny "$c"; ta deny "$c"
+done
+for c in 'rsync -a src/ dst/' 'rsync -a --delay-updates a/ b/' 'git reset --soft HEAD~1' 'git reset HEAD f' 'git stash list' \
+  'git stash' 'git stash pop' 'node -e "console.log(1)"' 'node app.js' 'grep rimraf package.json' 'npm install rimraf' \
+  "perl -ne 'print if /x/' f" 'cat srm.txt'; do
+  t none "$c"
+done
+t ask 'git reset --hard'; t ask 'git reset --hard HEAD~1'; t ask 'git -C r reset --ha'; t ask 'git stash drop'
+t ask 'git stash drop stash@{1}'; t ask 'git stash clear'; ta deny 'git reset --hard'; ta deny 'git stash drop'; ta deny 'git stash clear'
+reason="$(jq -n '{tool_input:{command:"git stash drop"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+[ "$reason" = "drops stash@{0} for good; keeps the working tree and the other stashes." ] || { echo "FAIL stash drop reason: $reason"; fail=1; }
+reason="$(jq -n '{tool_input:{command:"git reset --hard HEAD~1"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+case "$reason" in "drops the uncommitted changes to tracked files for good (resets to HEAD~1); keeps "*) ;; *) echo "FAIL reset reason: $reason"; fail=1;; esac
+reason="$(jq -n '{tool_input:{command:"git stash clear"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+case "$reason" in "drops every stash for good"*"A teammate/subagent gets no prompt: denied. Hand the command to the lead"*) case "$reason" in *TO-WASTE*) echo "FAIL subagent stash reason names TO-WASTE: $reason"; fail=1;; esac;;
+  *) echo "FAIL subagent stash reason: $reason"; fail=1;; esac
+reason="$(jq -n '{tool_input:{command:"git stash drop; git branch -d b"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+case "$reason" in *"TO-WASTE:"*) ;; *) echo "FAIL subagent mixed ask lacks TO-WASTE: $reason"; fail=1;; esac
+# over MAX_CMD a command is judged by its delete words: the new ones too
+big="$(printf '%0100001d' 0)"
+for c in 'rimraf x' 'srm x' 'rsync -a --delete a/ b/' 'rsync --del a/ b/' "node -e 'fs.rmSync(1)'"; do t deny "$c; echo $big"; done
 reason="$(jq -n '{tool_input:{command:"echo '"'"'x"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"cannot read this (no closing quotation)"*"Rewrite it so the guard can read it,"*) case "$reason" in *TO-WASTE*|*approve*) echo "FAIL subagent unread reason: $reason"; fail=1;; esac;;
   *) echo "FAIL subagent unread reason: $reason"; fail=1;; esac
@@ -386,6 +448,12 @@ done
 reason="$(jq -n --arg c 'echo x >> pm/ledger.jsonl' '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool"*"doctor"*) ;;
   *) echo "FAIL ledger write reason: $reason"; fail=1;; esac
+# DB-160 (D-263): a file named pm/ledger.jsonl stays guarded anywhere; the reason says how to
+# make a scratch copy, and that copy passes
+t deny 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl'; ta deny 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl'; t none 'cp -R pm /tmp/s/'
+reason="$(jq -n --arg c 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl' '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+case "$reason" in *"so ask the user. A scratch copy for a test: copy the whole pm folder into a folder outside the repo (cp -R pm <dir>/).") ;;
+  *) echo "FAIL ledger write reason lacks the scratch copy: $reason"; fail=1;; esac
 for c in 'grep x pm/ledger.jsonl' 'cat pm/ledger.jsonl | head' 'cp pm/ledger.jsonl /tmp/copy.jsonl' 'sed -n 1p pm/ledger.jsonl' \
   'wc -l pm/ledger.jsonl > /tmp/n' 'diff pm/ledger.jsonl /tmp/x' 'echo pm/ledger.jsonl' 'echo x > pm/ledger.jsonl.bak' \
   'sed s/a/b/ pm/ledger.jsonl > /tmp/x' "git commit -m 'fix > pm/ledger.jsonl'" 'echo x 2>&1 >/dev/null' \

@@ -35,6 +35,15 @@ WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name ==
 # same class as an expansion at the bash command word ({rm,-rf,x}, $a x, /bin/r[m]; a
 # quoted "rm" x is read, quotes removed): the ceiling of a text heuristic, not a bug; a
 # PowerShell AST parse (or a sandbox) would lift it, if an agent ever tries it.
+# The Bash deny set: rm, rmdir, unlink, rimraf (also npx / bunx / pnpx, npm / pnpm /
+# yarn / bun exec|dlx|x), srm, git rm / clean / worktree prune, find -delete, rsync
+# --delete* / --del / --remove-source-files, Python rmtree / os.remove / os.unlink /
+# os.rmdir, node code with rm / rmdir / unlink(Sync)(, perl code with unlink / rmdir /
+# rmtree / remove_tree; asks: git worktree remove, branch -d, reset --hard, stash drop
+# / clear. Ceiling (D-264, DB-100): git checkout -- <path> and git restore (they
+# overwrite; a path cannot be told from a branch by the words), shred -u, update-ref -d,
+# bash <(...), Python from-imports (from os import remove), node / perl code in a
+# script file or on stdin, and commands that overwrite (>, cp, mv) pass.
 # Delete guard (A1, DB-86): the command is read the way bash reads it. _Lexer makes one
 # quote-aware pass (heredoc bodies, $( ) / backtick / <( ) bodies, $'..', ${..},
 # comments; a newline is ";"), shlex splits the rest into words and operators, and only
@@ -52,7 +61,13 @@ PY: re.Pattern[str] = re.compile(r"python[0-9.]*")
 PYDEL: re.Pattern[str] = re.compile(
     r"rmtree|os\.remove|os\.unlink|os\.rmdir|\.unlink\("
 )
-DELETERS: frozenset[str] = frozenset({"rm", "rmdir", "unlink"})
+DELETERS: frozenset[str] = frozenset({"rm", "rmdir", "unlink", "rimraf", "srm"})
+# DB-135: node / perl code that deletes (also an argument of a script: every word)
+NODE_DEL: str = r"\b(rm|rmdir|unlink)(Sync)?\s*\("
+PERL_DEL: str = r"\b(unlink|rmdir|rmtree|remove_tree)\b"
+# npx / bunx / pnpx, and npm / pnpm / yarn / bun exec|dlx|x: a rimraf word deletes
+PKG_RUN: frozenset[str] = frozenset({"npx", "bunx", "pnpx"})
+PKG_EXEC: frozenset[str] = frozenset({"npm", "pnpm", "yarn", "bun"})
 PS_DELETERS: frozenset[str] = frozenset({"remove-item", "ri", "rd", "del", "erase"})
 SHELLS: frozenset[str] = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 # a pipeline into one of these runs what the commands before it print
@@ -108,12 +123,19 @@ GIT_CMD_KEYS: tuple[str, ...] = (
 )
 SSH_ARG: str ="BbcDEeFIiJLlmOoPpQRSWw"  # ssh -X <value>
 FIND_EXEC: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
-NET: frozenset[str] = DELETERS | {"git", "find"}  # see _net
+# see _net: the words _simple judges as a command word (python and shells are judged
+# anywhere in argv already)
+NET: frozenset[str] = DELETERS | PKG_RUN | PKG_EXEC | {
+    "git", "find", "ssh", "eval", "watch", "rsync", "node", "nodejs", "perl"
+}
 DEPTH: int = 8  # bash -c / eval / heredoc levels judged again
 NEST: int = 40  # $( ) / quote levels inside one pass (Python's stack)
 MAX_CMD: int = 100_000  # longer: not parsed (shlex is quadratic in one long word)
 WORK: int = 4 * MAX_CMD  # characters scanned over all levels of one command
-BIG_DEL: str = r"(^|[^\w.-])(rm|rmdir|unlink|clean|remove|prune|-delete|rmtree)\b"
+BIG_DEL: str = (
+    r"(^|[^\w.-])(rm|rmdir|unlink|clean|remove|prune|-delete|rmtree|rimraf|srm"
+    r"|--del(ete)?|--remove-source-files)\b|(rm|rmdir|unlink)Sync\b"
+)
 # PowerShell (case-insensitive): Remove-Item and its aliases at a command position
 # (also behind & or .), cmd /c del|rd, and .NET Delete() calls
 PS_DEL: tuple[str, ...] = (
@@ -142,13 +164,62 @@ PS_WRAP: str = (
     r"|\[scriptblock\]::create)\b"
 )
 PS_WORD: str = r"(?i)(^|[^\w.-])(remove-item|ri|rm|rmdir|rd|del|erase)(\s|$|[;|&)}'\"])"
-SEP: str = ";&|(){}"
 CAP: int = 2000  # above it the waste.sh read-only exception is not tried (deny)
-READ: str = (
-    r"(grep|egrep|fgrep|wc|head|tail|cat|ls|cd"
-    r"|git(\s+(-C\s+\S+|--no-pager))*\s+(diff|log|show))(\s.*)?"
-    r"|sed\s+-n\s+[\"']?[0-9][0-9,$p_]*[\"']?(\s+[^-\s]\S*)*\s*"
+# the waste.sh read rule (P9, DB-159): commands that only read, with any options
+READERS: frozenset[str] = frozenset(
+    {"grep", "egrep", "fgrep", "wc", "head", "tail", "cat", "ls", "cd"}
 )
+# readers that read only with these options (an allowlist: none runs a program or
+# writes a file): short ones without a value, short ones taking the rest of the word
+# or the next word, long ones (a value after = or in the next word)
+READ_OPTS: dict[str, tuple[str, str, frozenset[str]]] = {
+    "rg": ("0abcFHhiIlLnNopPqsSuUvVwx.", "ABCdeEfgjmMrtT", frozenset({
+        "--", "--after-context", "--before-context", "--context", "--regexp",
+        "--file", "--glob", "--iglob", "--threads", "--max-count", "--max-columns",
+        "--replace", "--type", "--type-not", "--max-depth", "--encoding", "--count",
+        "--count-matches", "--files", "--files-with-matches", "--files-without-match",
+        "--fixed-strings", "--follow", "--hidden", "--ignore-case", "--smart-case",
+        "--case-sensitive", "--invert-match", "--line-number", "--no-line-number",
+        "--no-filename", "--with-filename", "--no-heading", "--heading",
+        "--only-matching", "--word-regexp", "--line-regexp", "--multiline",
+        "--multiline-dotall", "--pcre2", "--text", "--unrestricted", "--no-ignore",
+        "--no-ignore-vcs", "--no-messages", "--no-config", "--color", "--colors",
+        "--column", "--null", "--quiet", "--sort", "--sortr", "--stats",
+        "--type-list", "--vimgrep", "--json", "--trim", "--passthru",
+        "--max-filesize", "--byte-offset", "--pretty", "--context-separator",
+        "--help", "--version",
+    })),
+    "diff": ("abBdeEinNpqrsTtuwyZ", "CUWxXILSF", frozenset({  # not -l: it runs pr
+        "--", "--brief", "--report-identical-files", "--context", "--unified",
+        "--normal", "--side-by-side", "--width", "--text", "--recursive",
+        "--new-file", "--unidirectional-new-file", "--ignore-case",
+        "--ignore-tab-expansion", "--ignore-trailing-space", "--ignore-space-change",
+        "--ignore-all-space", "--ignore-blank-lines", "--ignore-matching-lines",
+        "--strip-trailing-cr", "--label", "--show-c-function", "--show-function-line",
+        "--exclude", "--exclude-from", "--minimal", "--suppress-common-lines",
+        "--left-column", "--color", "--no-dereference", "--expand-tabs",
+        "--initial-tab", "--tabsize", "--from-file", "--to-file", "--help",
+        "--version",
+    })),
+    "shellcheck": ("ahVx", "CeifoPsSW", frozenset({
+        "--", "--check-sourced", "--color", "--include", "--exclude",
+        "--extended-analysis", "--format", "--list-optional", "--norc", "--enable",
+        "--source-path", "--shell", "--severity", "--version", "--wiki-link-count",
+        "--external-sources", "--help",
+    })),
+}
+# find: its tests and options that run nothing and write no file (not -exec*, -ok*,
+# -delete, -fprint*, -fls); a word like -7 (-mtime -7) is a value
+FIND_READ: frozenset[str] = frozenset({
+    "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex",
+    "-iregex", "-regextype", "-type", "-xtype", "-maxdepth", "-mindepth", "-depth",
+    "-d", "-print", "-print0", "-printf", "-ls", "-newer", "-mtime", "-mmin", "-atime",
+    "-amin", "-ctime", "-cmin", "-size", "-empty", "-perm", "-user", "-group", "-uid",
+    "-gid", "-nouser", "-nogroup", "-links", "-lname", "-ilname", "-inum", "-samefile",
+    "-readable", "-writable", "-executable", "-prune", "-not", "-o", "-a", "-or",
+    "-and", "-true", "-false", "-quit", "-follow", "-xdev", "-mount", "-L", "-H", "-P",
+    "-E", "-x", "-s",
+})
 TO_WASTE: str = (
     "Deleting is off. Subagent/teammate: put one line per item at column 0 of your "
     "report: TO-WASTE: <path> -- <reason>; the lead moves it."
@@ -856,7 +927,15 @@ def _name(word: str, win: bool) -> str:
 def _argv(words: list[str], win: bool) -> list[str]:
     """The words from the command word on: assignments, reserved words and wrappers
     (env, sudo, xargs, ... with their options) skipped; [] if there is none."""
+    return _unwrap(words, win)[0]
+
+
+def _unwrap(words: list[str], win: bool) -> tuple[list[str], bool, bool]:
+    """(_argv, a wrapper was skipped, an option missing from its WRAPPERS table was
+    skipped: it may take the next word as its value)."""
     i: int = 0
+    wrapped: bool = False
+    unsure: bool = False
     while i < len(words):
         name: str = _name(words[i], win)
         if ASSIGN.match(words[i]) or name in RESERVED:
@@ -864,33 +943,42 @@ def _argv(words: list[str], win: bool) -> list[str]:
             continue
         takes: frozenset[str] | None = WRAPPERS.get(name)
         if takes is None:
-            return words[i:]
+            return words[i:], wrapped, unsure
+        wrapped = True
         i += 1
         if name == "command" and words[i:i + 1] in (["-v"], ["-V"]):
-            return []  # only looks the name up
+            return [], wrapped, unsure  # only looks the name up
         while i < len(words) and words[i].startswith("-") and words[i] != "-":
+            o: str = words[i]
             i += 1
-            if words[i - 1] == "--":
+            if o == "--":
                 break
-            i += 1 if words[i - 1] in takes else 0
+            i += 1 if o in takes else 0
+            unsure = unsure or not (o in takes or (o[:2] == "--" and "=" in o))
         if name in ("timeout", "flock", "script") and i < len(words):
             i += 1  # the duration / lock file / typescript file
-    return []
+    return [], wrapped, unsure
 
 
-def _net(words: list[str], argv: list[str], win: bool) -> list[str]:
-    """When the command word is a wrapper (sudo, env, xargs, ...) and argv's second
-    word is rm / rmdir / unlink / git / find: argv from there, so the value of a
-    wrapper option missing from WRAPPERS (sudo --x VAL rm f) cannot hide the command.
-    Only argv[1]: a later bare rm is an argument (crit1 m4)."""
-    if len(argv) < 2 or _name(argv[1], win) not in NET:
+def _net(words: list[str], argv: list[str], win: bool) -> list[list[str]]:
+    """Other readings of a command whose command word is a wrapper (sudo, env,
+    xargs, ...): argv from its second word on when that is a NET word, so the value
+    of an option missing from WRAPPERS cannot hide the command (sudo --x VAL rm f);
+    after such an option, from every later NET word on, as its value may be one word
+    or more (D-265: sudo --x v xargs rm). Else only argv[1]: a later bare rm is an
+    argument (crit1 m4). The WRAPPERS tables place the command word exactly where
+    they know the options (sudo -u root -g wheel rm f); _net covers the options they
+    lack; so both stay (D-267)."""
+    _, wrapped, unsure = _unwrap(words, win)
+    if not wrapped:
         return []
-    i: int = 0
-    while i < len(words) and (
-        ASSIGN.match(words[i]) or _name(words[i], win) in RESERVED
-    ):
-        i += 1
-    return argv[1:] if i < len(words) and _name(words[i], win) in WRAPPERS else []
+    out: list[list[str]] = [
+        argv[k:] for k in range(1, len(argv) if unsure else min(2, len(argv)))
+        if _name(argv[k], win) in NET
+    ]
+    if len(out) > 20:  # ponytail: each reading is judged in full (quadratic)
+        raise _Unreadable("over 20 command words after a wrapper option it lacks")
+    return out
 
 
 def _git_split(args: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
@@ -1015,12 +1103,14 @@ def _written(argv: list[str], win: bool) -> list[str]:
 
 class _Judge:
     """Walks a command: `deny` for a delete, `asks` for a worktree or branch removal
-    that git itself guards (A2). Raises _Unreadable."""
+    that git itself guards (A2), a git reset --hard or stash drop / clear (DB-135).
+    Raises _Unreadable."""
 
     def __init__(self, win: bool) -> None:
         self.win: bool = win
         self.deny: bool = False
         self.asks: list[str] = []
+        self.waste: bool = False  # an ask removes a worktree or branch: TO_WASTE text
         self.unread: str = ""  # why a part could not be read (ask), when no deny
         self.ledger: str = ""  # guarded_file of a file the command writes (finding 6)
         self.work: list[int] = [0]
@@ -1063,24 +1153,29 @@ class _Judge:
             runs: list[bool] = [_runs_code(c.argv, win) for c in pipe]
             py: list[bool] = [_is_py(_name(c.argv[0], win), win) if c.argv else False
                               for c in pipe]
-            # from k on: something runs code / writes a file (one pass, not per k)
+            # from k on: something runs code / writes a file / is PowerShell (one pass,
+            # not per k); a body PowerShell reads has its quoting (DB-100 m2)
             runs_on: list[bool] = runs[:]
             writes_on: list[bool] = [c.writes for c in pipe]
+            ps_on: list[bool] = [
+                win and _name((c.argv or [""])[0], win) in ("powershell", "pwsh")
+                for c in pipe
+            ]
             for k in range(len(pipe) - 2, -1, -1):
                 runs_on[k] = runs_on[k] or runs_on[k + 1]
                 writes_on[k] = writes_on[k] or writes_on[k + 1]
+                ps_on[k] = ps_on[k] or ps_on[k + 1]
             fed: list[int] = [k for k in range(1, len(pipe)) if runs[k]]
             for k, c in enumerate(pipe):
                 self._simple(c.argv, depth, win)
-                net: list[str] = _net(c.words, c.argv, win)
-                if net != c.argv:
+                for net in _net(c.words, c.argv, win):
                     self._simple(net, depth, win)
                 if c.bodies and (
                     live or runs_on[k] or (insub and runner)
                     or (not plain and writes_on[k])
                 ):
                     for b in c.bodies:
-                        self._code(b, depth, py[k])
+                        self._code(b, depth, py[k], ps_on[k])
             if fed:  # piped into a shell or Python: what comes before is code
                 # each word, and each command's arguments as one line (crit1 m2)
                 lines: list[str] = [
@@ -1088,22 +1183,23 @@ class _Judge:
                 ]
                 self._code("\n".join(lines), depth, any(py[f] for f in fed))
 
-    def _code(self, text: str, depth: int, py: bool) -> None:
-        """`text` is run by a shell or (py) by Python. Unreadable as a whole, it is
-        judged line by line (a delete on a readable line still denies); a line that
-        does not read makes the command ask (crit1 B2: bash may run a delete whose
-        quote spans lines before it hits the syntax error). Python need not read."""
+    def _code(self, text: str, depth: int, py: bool, ps: bool = False) -> None:
+        """`text` is run by a shell, (py) by Python or (ps) by PowerShell. Unreadable
+        as a whole, it is judged line by line (a delete on a readable line still
+        denies); a line that does not read makes the command ask (crit1 B2: bash may
+        run a delete whose quote spans lines before it hits the syntax error). Python
+        need not read."""
         if PYDEL.search(text):
             self.deny = True
             return
         try:
-            self.line(text, depth + 1, live=True)
+            self.line(text, depth + 1, ps, live=True)
         except _TooDeep:
             raise
         except _Unreadable:
             for ln in [] if py else text.split("\n"):
                 try:
-                    self.line(ln, depth + 1, live=True)
+                    self.line(ln, depth + 1, ps, live=True)
                 except _TooDeep:
                     raise
                 except _Unreadable as e:
@@ -1135,6 +1231,20 @@ class _Judge:
             while i < len(args) and args[i].startswith("-"):
                 i += 2 if len(args[i]) == 2 and args[i][1] in SSH_ARG else 1
             self.line(" ".join(args[i + 1:]), depth + 1)
+        elif names[0] == "rsync":  # --del is --delete-during
+            self.deny = self.deny or any(
+                a == "--del" or a.startswith(("--delete", "--remove-source-files"))
+                for a in args
+            )
+        elif names[0] in ("node", "nodejs", "perl"):
+            pat: str = PERL_DEL if names[0] == "perl" else NODE_DEL
+            self.deny = self.deny or any(re.search(pat, a, re.A) for a in args)
+        elif names[0] in PKG_RUN or (
+            names[0] in PKG_EXEC and names[1:2] in (["exec"], ["dlx"], ["x"])
+        ):
+            self.deny = self.deny or any(
+                n.split("@")[0] == "rimraf" for n in names[1:]
+            )
         for k, n in enumerate(names):
             if _is_py(n, win):
                 code: list[str] | None = _py_code(argv[k + 1:])
@@ -1183,7 +1293,25 @@ class _Judge:
         more: list[str] = rest[1:]
         if sub in ("rm", "clean") or (sub == "worktree" and more[:1] == ["prune"]):
             self.deny = True
+        elif sub == "reset" and any(
+            len(w) > 2 and "--hard".startswith(w) for w in more  # git takes --ha
+        ):
+            to: str = _operands(more)
+            self.asks.append(
+                "drops the uncommitted changes to tracked files for good (resets to "
+                f"{'HEAD' if to == '?' else to}); keeps untracked files and the "
+                "commits (git reflog)"
+            )
+        elif sub == "stash" and more[:1] == ["clear"]:
+            self.asks.append("drops every stash for good; keeps the working tree")
+        elif sub == "stash" and more[:1] == ["drop"]:
+            st: str = _operands(more[1:])
+            st = "stash@{0}" if st == "?" else st
+            self.asks.append(
+                f"drops {st} for good; keeps the working tree and the other stashes"
+            )
         elif sub == "worktree" and more[:1] == ["remove"]:
+            self.waste = True
             if any(_flag(w, "f", "--force") for w in more):
                 self.deny = True
             else:
@@ -1193,6 +1321,7 @@ class _Judge:
                     "files outside it"
                 )
         elif sub == "branch" and any(_flag(w, "dD", "--delete") for w in more):
+            self.waste = True
             if any(_flag(w, "Df", "--force") for w in more):
                 self.deny = True
             else:
@@ -1202,58 +1331,95 @@ class _Judge:
                 )
 
 
-def _blank_quoted(cmd: str) -> str:
-    """`cmd` with ; & | ( ) { } inside '...' and "..." replaced by _ (bash quoting)."""
-    out: list[str] = []
+def _expands(cmd: str) -> bool:
+    """bash would still expand a part of `cmd`: a $ or backtick outside '...', or a
+    glob or brace character (* ? [ {) outside quotes."""
     q: str = ""
     i: int = 0
     while i < len(cmd):
         c: str = cmd[i]
-        if not q:
-            if c == "\\":
-                out.append(c + cmd[i + 1:i + 2])
-                i += 1
-            else:
-                q = c if c in "\"'" else ""
-                out.append(c)
-        elif c == q:
-            q = ""
-            out.append(c)
-        elif q == '"' and c == "\\":
-            out.append("__")
+        if q == "'":
+            q = "" if c == "'" else q
+        elif c == "\\":
             i += 1
-        else:
-            out.append("_" if c in SEP else c)
+        elif c in "$`":
+            return True
+        elif q == '"':
+            q = "" if c == '"' else q
+        elif c in "'\"":
+            q = c
+        elif c in "*?[{":
+            return True
         i += 1
-    return "".join(out)
+    return False
 
 
-def _plain_line_of(cmd: str, pattern: str) -> str | None:
-    """`cmd` with quoted separators blanked when it is one plain line of at most CAP
-    characters (no newline, heredoc, $( ), backtick, $'', ${ }) and every command in it
-    matches `pattern` in full; else None."""
-    if len(cmd) > CAP or any(t in cmd for t in ("\n", "<<", "$(", "`", "$'", "${")):
-        return None
-    s: str = _blank_quoted(cmd).replace(">&", ">_").replace("<&", "<_")
-    s = s.replace("&>", "_>")
-    parts: list[str] = [
-        m.group(0) for m in re.finditer(r"([;&|(){}]|^)[^;&|(){}]*", s) if m.group(0)
-    ]
-    if any(
-        not re.fullmatch(r"[;&|(){}]?\s*(" + pattern + r")?", p, re.A) for p in parts
-    ):
-        return None
-    return s
+def _reads(w: list[str]) -> bool:
+    """The words `w` of a simple command (quotes removed) only read: a READERS
+    command, git diff / log / show without --output or a prefix git takes for it
+    (D-265), sed -n with a print-only script, bash -n / sh -n with no other option,
+    find with FIND_READ words, rg / diff / shellcheck with READ_OPTS options only."""
+    n: str = w[0]
+    i: int = 1
+    if n in READERS:
+        return True
+    if n == "git":
+        while w[i:i + 1] in (["-C"], ["--no-pager"]):
+            i += 2 if w[i] == "-C" else 1
+        return w[i:i + 1] in (["diff"], ["log"], ["show"]) and not any(
+            len(a.split("=")[0]) > 2 and "--output".startswith(a.split("=")[0])
+            for a in w[i + 1:]
+        )
+    if n == "sed":
+        return len(w) > 2 and w[1] == "-n" and bool(
+            re.fullmatch(r"[0-9][0-9,$p;]*", w[2])
+        ) and all(a[:1] != "-" for a in w[3:])
+    if n in ("bash", "sh"):
+        return w[1:2] == ["-n"] and all(a[:1] not in ("-", "+") for a in w[2:])
+    if n == "find":
+        return all(
+            a[:1] != "-" or a in FIND_READ or bool(re.fullmatch(r"-\d+[A-Za-z]?", a))
+            for a in w[1:]
+        )
+    if n not in READ_OPTS:
+        return False
+    flags, vals, longs = READ_OPTS[n]
+    for a in w[1:]:
+        if a[:2] == "--" and a.split("=", 1)[0] not in longs:
+            return False
+        if a[:1] == "-" and a[:2] != "--":
+            for c in a[1:]:  # a cluster: a value option takes the rest of the word
+                if c in vals:
+                    break
+                if c not in flags:
+                    return False
+    return True
 
 
 def _waste_read_only(cmd: str) -> bool:
-    """P9: naming waste.sh in one plain line of read commands, with no redirection
-    other than 2>/dev/null, >/dev/null, 2>&1, >&2."""
-    s: str | None = _plain_line_of(cmd, READ)
-    if s is None or "--output" in s:
+    """P9, DB-159: `cmd` is one plain line of at most CAP characters (no newline,
+    heredoc, $( ), backtick, $'', ${ }, process substitution, no expansion left)
+    whose every simple command _reads, with no redirection that writes but
+    >/dev/null (also 2>, &>) and >&1, >&2 (also 2>&1)."""
+    if (
+        len(cmd) > CAP or "--output" in cmd or _expands(cmd)
+        or any(t in cmd for t in ("\n", "<<", "$(", "`", "$'", "${"))
+    ):
         return False
-    return all(
-        re.fullmatch(r">(_[12]|/dev/null)", r) for r in re.findall(r">\S*", s, re.A)
+    try:
+        top, subs = _Lexer(cmd, False, [0]).run()
+        toks: list[tuple[bool, str]] = _words(top)
+    except _Unreadable:
+        return False
+    for k, (op, t) in enumerate(toks):
+        nxt: str = toks[k + 1][1] if k + 1 < len(toks) and not toks[k + 1][0] else ""
+        if op and ">" in t and not (
+            (t in (">", "&>") and nxt == "/dev/null")
+            or (t == ">&" and nxt in ("1", "2"))
+        ):
+            return False
+    return not subs and all(
+        _reads(c.words) for pipe in _pipelines(toks, []) for c in pipe
     )
 
 
@@ -1272,9 +1438,16 @@ def verdict(
 ) -> tuple[str, str]:
     """("deny", "") for a delete; with `ledger`, ("ledger", what guarded_file says)
     for a write to a file only rk writes; ("ask", one-line reason) for a worktree or
-    branch removal git guards (A2); ("unread", reason) for a command the guard cannot
-    read; else ("", ""). The PowerShell rules and the py launcher apply to the
-    PowerShell tool and on Windows only."""
+    branch removal git guards (A2), a git reset --hard or stash drop / clear
+    (DB-135); ("unread", reason) for a command the guard cannot read; else ("", "").
+    The PowerShell rules and the py launcher apply to the PowerShell tool and on
+    Windows only."""
+    kind, why, _ = _verdict(cmd, powershell, ledger)
+    return kind, why
+
+
+def _verdict(cmd: str, powershell: bool, ledger: bool) -> tuple[str, str, bool]:
+    """verdict, and whether an ask removes a worktree or branch (_Judge.waste)."""
     win: bool = powershell or WINDOWS
     judge: _Judge = _Judge(win)
     why: str = ""
@@ -1291,12 +1464,16 @@ def verdict(
         why = f"guard error {type(e).__name__}"
     why = why or judge.unread
     if judge.deny:
-        return "deny", ""
+        return "deny", "", False
     if ledger and judge.ledger:
-        return "ledger", judge.ledger
+        return "ledger", judge.ledger, False
     if why:
-        return "unread", f"The research-kit delete guard cannot read this ({why})"
-    return ("ask", "; ".join(judge.asks) + ".") if judge.asks else ("", "")
+        return (
+            "unread", f"The research-kit delete guard cannot read this ({why})", False
+        )
+    if judge.asks:
+        return "ask", "; ".join(judge.asks) + ".", judge.waste
+    return "", "", False
 
 
 def deletes(cmd: str, powershell: bool = False) -> bool:
@@ -1312,14 +1489,14 @@ def guard_delete() -> int:
         return 0
     powershell: bool = _field(data, "tool_name") == "PowerShell"
     agent: bool = bool(_field(data, "agent_id"))
-    decision, why = verdict(cmd, powershell)
+    decision, why, waste = _verdict(cmd, powershell, True)
     if decision == "ledger":  # hunt finding 6: as the ledger guard, in its repos only
         root: str = (
             os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
         )
         if _ledger_root(root) is not None:
             return _deny(_guarded_reason(why))
-        decision, why = verdict(cmd, powershell, ledger=False)
+        decision, why, waste = _verdict(cmd, powershell, False)
     # a teammate's prompt may never reach the user: what would ask is denied
     if decision == "unread" and agent:
         return _deny(
@@ -1328,8 +1505,11 @@ def guard_delete() -> int:
         )
     if decision == "unread":
         return _deny(f"{why}; approve it only if it deletes nothing.", "ask")
-    if decision == "ask" and agent:
-        return _deny(f"{why} A teammate/subagent gets no prompt: denied. {TO_WASTE}")
+    if decision == "ask" and agent:  # reset / stash lose work, no file: no TO-WASTE
+        return _deny(
+            f"{why} A teammate/subagent gets no prompt: denied. "
+            + (TO_WASTE if waste else "Hand the command to the lead as a plain line.")
+        )
     if decision == "ask":
         return _deny(why, "ask")
     if decision == "deny":
@@ -1342,8 +1522,9 @@ def guard_delete() -> int:
             "a heredoc. Never rephrase the delete to get around this."
         )
     # Subagents never run the waste helper: the lead does, so its prompt reaches the
-    # user. (Naming it in a plain line of read commands is not running it; that
-    # reading uses bash quoting, so not for PowerShell: crit1 m1.)
+    # user. (Naming it in a plain line whose every command only reads, judged on the
+    # words bash hands over, is not running it: _waste_read_only, DB-159. That reading
+    # uses bash quoting, so not for PowerShell: crit1 m1.)
     if (
         agent
         and _hit(r"(^|[^A-Za-z0-9_.-])waste\.sh([^A-Za-z0-9_.-]|$)", cmd)
@@ -1389,6 +1570,13 @@ REFUSED_REPORT_NAME: re.Pattern[str] = re.compile(
 )
 
 
+# DB-160 (D-263): a target is judged by its path text, inside the repo or not
+SCRATCH_COPY: str = (
+    " A scratch copy for a test: copy the whole pm folder into a folder outside the "
+    "repo (cp -R pm <dir>/)."
+)
+
+
 def _guarded_reason(what: str) -> str:
     """The deny text for a write to a file guarded_file names `what`."""
     rk: str = f'{_py_cmd()} -I "{_rk()}"'
@@ -1398,7 +1586,7 @@ def _guarded_reason(what: str) -> str:
             f'rk: {rk} note add "<text>" [--link ID]... --who <your name> (agents '
             f"add notes, never edit or remove one; read with {rk} note list), "
             f"{rk} inbox [take|dismiss] ... for the inbox. The viewer writes the "
-            "user's notes and suggestions."
+            "user's notes and suggestions." + SCRATCH_COPY
         )
     if what == "record":
         return (
@@ -1406,7 +1594,7 @@ def _guarded_reason(what: str) -> str:
             f"stage-close ({rk} stage-close <S-n> ...), never by hand: an edit "
             "would make it differ from the ledger it records. A correction is a "
             "new ledger entry in the current stage (rk add, rk set), not a change "
-            "to this file."
+            "to this file." + SCRATCH_COPY
         )
     return (
         "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool: "
@@ -1414,7 +1602,7 @@ def _guarded_reason(what: str) -> str:
         "stage-close|import> ... STATUS.md is regenerated after every write "
         "(render rebuilds it). A broken ledger line: run doctor "
         f"({rk} doctor), it names the line; the fix is by hand outside Claude, "
-        "so ask the user."
+        "so ask the user." + SCRATCH_COPY
     )
 
 

@@ -2038,6 +2038,19 @@ def test_hook_windows_bash_rules() -> None:
         h.WINDOWS = windows
         got: list[bool] = [h.deletes(c) for c in cases]
         assert got == [windows] * len(cases), (windows, got)
+    # DB-100 m2: a heredoc body powershell / pwsh reads (its own command or one it is
+    # piped into) is read with PowerShell quoting: a backtick-escaped quote reads
+    ps_cases: list[str] = [
+        "powershell -Command - <<'EOF'\nWrite-Host \"a`\"b\"\nEOF",
+        "cat <<'EOF' | pwsh -Command -\nWrite-Host \"a`\"b\"\nEOF",
+    ]
+    for windows in (True, False):
+        h.WINDOWS = windows
+        verdicts: list[tuple[str, str]] = [h.verdict(c) for c in ps_cases]
+        assert verdicts == [("", "")] * len(ps_cases), (windows, verdicts)
+    h.WINDOWS = True
+    assert h.deletes("cat <<'EOF' | pwsh -Command -\nRemove-Item x\nEOF")
+    h.WINDOWS = False
     assert h.deletes("rm -rf x") and not h.deletes("ls -la")
     assert h.guarded_file("C:\\proj\\pat\\r\\PM\\Ledger.JSONL") == "ledger"
     assert h.guarded_file("C:/r\\pm\\stages\\03b/LEDGER.md") == "record"
