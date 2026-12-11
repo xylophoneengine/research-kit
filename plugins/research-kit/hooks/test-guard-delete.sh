@@ -436,6 +436,28 @@ reason="$(jq -n '{tool_input:{command:"git worktree remove ../w"}}' | "$BASH" "$
   || { echo "FAIL worktree ask reason: $reason"; fail=1; }
 reason="$(jq -n '{tool_input:{command:"git branch -d b"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in "deletes branch b "*"branches. A teammate"*"TO-WASTE:"*) ;; *) echo "FAIL subagent branch reason: $reason"; fail=1;; esac
+# I2 / R8 (T-303, arch2-r1): a line that runs rk teardown with --run (also a prefix argparse takes,
+# --ru) asks the lead, one prompt per run, and is denied for a teammate; the plan (no --run) gets
+# no opinion; the raw git rows above (R9) stay as they are
+for c in 'rk teardown T-1 --run' 'rk teardown --stage S-9 --base v0.3 --run' 'rk teardown --run --branch x' \
+  'rk teardown T-1 --ru' '/opt/kit/bin/rk teardown T-1 --run' 'python3 -I /k/scripts/rk.py teardown T-1 --run' \
+  "bash -c 'rk teardown T-1 --run'" 'cd /r && rk teardown T-1 --run' 'RK_X=1 rk teardown --run' './rk.py teardown --run' \
+  'uv run rk teardown T-1 --run' 'uvx --from research-kit rk teardown --run' \
+  'python3 -m research_kit.scripts.rk teardown --run' 'python -I -mresearch_kit.scripts.rk teardown --run' \
+  'uv run python -m research_kit.scripts.rk teardown T-1 --run'; do
+  t ask "$c"; ta deny "$c"
+done
+for c in 'rk teardown T-1' 'rk teardown --stage S-9 --base v0.3' 'python3 -I /k/scripts/rk.py teardown' \
+  'uv run rk teardown T-1' 'python3 -m research_kit.scripts.rk teardown' 'uv run pytest teardown --run' \
+  'rk land T-1 --note run' 'rk add task "teardown --run docs" --note n' 'rk teardown T-1 --r'; do
+  t none "$c"
+done
+TD="removes the worktrees and branches that rk teardown lists as REMOVE (task finished, branch on the base, worktree clean) and the ignored files in them; run it without --run to see the list."
+reason="$(jq -n '{tool_input:{command:"rk teardown T-1 --run"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+[ "$reason" = "$TD" ] || { echo "FAIL teardown ask reason: $reason"; fail=1; }
+reason="$(jq -n '{tool_input:{command:"rk teardown T-1 --run"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+[ "$reason" = "$TD A teammate/subagent gets no prompt: denied. Hand the command to the lead as a plain line." ] \
+  || { echo "FAIL subagent teardown reason: $reason"; fail=1; }
 # DB-135 (D-264): deleters outside the first word list; git reset --hard and stash drop / clear
 # lose work git keeps no copy of: the lead gets a prompt, a subagent hands the line over
 for c in 'rimraf dist' 'npx rimraf dist' 'npx --yes rimraf@5 dist' 'pnpm dlx rimraf x' 'node_modules/.bin/rimraf x' \

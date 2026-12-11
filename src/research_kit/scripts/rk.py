@@ -79,6 +79,15 @@ entries are exempt):
       named entry that is not staged refuses the whole call; the desc comes
       from staged; files are read again when the branch still differs from
       the base, else the recorded ones stay)
+  rk teardown [ID ...] [--stage S] [--branch NAME...] [--base NAME] [--run]
+      (the worktrees and branches of finished tasks (done, dropped,
+      superseded; none named: all) and of named --branch branches: a plan,
+      one REMOVE or KEEP row each (KEEP says why) and the line to run; with
+      --run every row is judged again, `git worktree remove` and `git branch
+      -D` run for REMOVE rows only (tip on the base, worktree clean, no
+      waste in it), a receipt per row, exit 1 when a step failed; never
+      --force, the main checkout, your cwd's worktree, the base branch or a
+      remote ref; writes no ledger event)
   rk set ID [ID ...] [--title T] [--owner N] [--label L]
       [--stage S] [--note T | --note-replace T] [--desc T] [--link ID]...
       [--ref PATH]... [--ref-drop PATH]... [--status planned|shelved|dropped]

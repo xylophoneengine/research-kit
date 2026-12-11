@@ -450,8 +450,9 @@ def test_no_git_call() -> None:
         log: Path = Path(d) / "git-calls"
         git: Path = fakebin / "git"
         envlog: Path = Path(d) / "git-env"
+        alllog: Path = Path(d) / "git-args"  # every word after -C DIR (teardown)
         git.write_text(
-            f'#!/bin/sh\necho "$3" >> "{log}"\n'
+            f'#!/bin/sh\necho "$3" >> "{log}"\nshift 2; echo "$*" >> "{alllog}"\n'
             f'echo "${{GIT_OPTIONAL_LOCKS:-unset}} ${{GIT_DIR:-nodir}}" >> "{envlog}"\n'
             "exit 0\n"
         )
@@ -499,6 +500,17 @@ def test_no_git_call() -> None:
             "ls-files", "rev-parse"
         ]
         assert tool("land", "T-3", "--note", "m") == ["ls-files", "rev-parse"]
+        # R6 (T-303): the teardown plan runs GIT_READ and `worktree list
+        # --porcelain -z` only (the fake git has no branch: nothing to remove)
+        alllog.write_text("")
+        td_calls: list[str] = tool("teardown")
+        assert "worktree" in td_calls and set(td_calls) <= L.GIT_READ | {"worktree"}, (
+            td_calls
+        )
+        words: list[str] = alllog.read_text().splitlines()
+        assert [w for w in words if w.startswith("worktree")] == [
+            "worktree list --porcelain -z"
+        ], words
         for argv in (("doctor",), ("stage-close", "S-1", "--sign-off", "D-1")):
             envlog.write_text("")
             env["GIT_DIR"] = str(Path(d) / "other.git")  # must not reach git
@@ -9466,6 +9478,375 @@ def test_supersede_requires_desc() -> None:
         assert code == 0, (out, err)
         e: Entry = L.load(repo)["D-2"]
         assert e.desc == "Replaces the old one." and e.extra["supersedes"] == "D-1", e
+
+
+# ---- teardown (T-303, arch2-r1 I1, R1-R7, D-335..D-338) ---------------------
+
+RUN_TAIL: str = " --run   (the user is asked once)"
+
+
+def td_repo(root: Path) -> Path:
+    """A git repo on base `main` (pm/config.json has none: main) with stage S-1
+    and open tasks T-1 to T-4; worktrees, waste folders and .venv ignored."""
+    repo: Path = new_repo(root)
+    git(repo, "init", "-q", "-b", "main")
+    (repo / ".gitignore").write_text("pm/worktrees/\npm/waste/\nWASTE/\n.venv/\n")
+    lrun(repo, "add", "stage", "software-x", "--open")
+    for t in ("a", "b", "c", "d"):
+        lrun(repo, "add", "task", t, "--note", "n")
+    commit_all(repo)
+    return repo
+
+
+def td_branch(repo: Path, name: str, wt: bool = True, ahead: bool = False) -> Path:
+    """Branch `name` from main; `wt`: checked out in pm/worktrees/<name, / as ->;
+    `ahead` (needs `wt`): one commit that is not on main. The worktree path."""
+    path: Path = repo / "pm" / "worktrees" / name.replace("/", "-")
+    if wt:
+        git(repo, "worktree", "add", "-q", "-b", name, str(path))
+    else:
+        git(repo, "branch", name)
+    if ahead:
+        git(path, "commit", "-q", "--allow-empty", "-m", "w")
+    return path
+
+
+def td(repo: Path, *argv: str) -> tuple[int, str]:
+    """(exit code, stdout) of rk teardown, git without the user's config."""
+    code, out, _ = raw_err(repo, "teardown", *argv)
+    return code, out
+
+
+def tip(repo: Path, branch: str) -> str:
+    return L._short(repo, f"refs/heads/{branch}")
+
+
+def has_ref(repo: Path, ref: str) -> bool:
+    exe: str | None = shutil.which("git")
+    assert exe is not None
+    return subprocess.run(
+        [exe, "-C", str(repo), "rev-parse", "--verify", "--quiet", ref],
+        capture_output=True,
+    ).returncode == 0
+
+
+@contextlib.contextmanager
+def git_spy(fail: str = "") -> Iterator[list[list[str]]]:
+    """Every git argument list rk runs (after -C DIR); `fail`: the first two
+    words of a call ("worktree remove") answered with exit 1, not run."""
+    calls: list[list[str]] = []
+    real: Callable[..., subprocess.CompletedProcess[bytes] | None] = L._git_run
+
+    def spy(
+        repo: Path, args: list[str], stdin: bytes = b""
+    ) -> subprocess.CompletedProcess[bytes] | None:
+        calls.append(list(args))
+        if fail and " ".join(args[:2]) == fail:
+            return subprocess.CompletedProcess(args, 1, b"", b"boom\n")
+        return real(repo, args, stdin)
+
+    L._git_run = spy
+    try:
+        yield calls
+    finally:
+        L._git_run = real
+
+
+def test_teardown_keeps_unfinished() -> None:
+    """R1: only done / dropped / superseded tasks are selected; a branch that an
+    unfinished entry records is kept; no id, no stage = every finished task with
+    a branch."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        for b in ("t/T-1", "t/T-2", "t/T-3"):
+            td_branch(repo, b, wt=False)
+        lrun(repo, "close", "T-1", "--note", "ok")
+        lrun(repo, "start", "T-2")
+        lrun(repo, "drop", "T-3", "--note", "no")
+        lrun(repo, "start", "T-4", "--branch", "t/T-3")  # running, records t/T-3
+        h1, h2, h3 = tip(repo, "t/T-1"), tip(repo, "t/T-2"), tip(repo, "t/T-3")
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        want: list[str] = [
+            "teardown plan, base main: 1 remove, 1 keep",
+            f"REMOVE T-1  branch t/T-1 {h1}  worktree -",
+            f"KEEP   T-3  branch t/T-3 {h3}  worktree -  why: T-4 (running) records "
+            "branch t/T-3",
+            "run it: rk teardown T-1 --base main" + RUN_TAIL,
+        ]
+        for argv in ((), ("--stage", "S-1")):
+            code, out = td(repo, *argv)
+            assert (code, out.splitlines()) == (0, want), (argv, out)
+        code, out = td(repo, "T-2")
+        assert code == 0 and out.splitlines() == [
+            "teardown plan, base main: 0 remove, 1 keep",
+            f"KEEP   T-2  branch t/T-2 {h2}  worktree -  why: T-2 is running",
+        ], out
+        code, out = td(repo, "S-1")
+        assert code == 1 and "S-1 is a stage" in out, out
+        assert (repo / L.LEDGER_REL).read_bytes() == before  # no ledger event
+        assert all(has_ref(repo, f"refs/heads/t/T-{n}") for n in (1, 2, 3))
+
+
+def test_teardown_keeps_implied_branch() -> None:
+    """R1 (arch2-r2 B): an unfinished task's branch is the recorded one, else its
+    implied t/<id>: both are kept. The R1 reason comes before `no branch` (I1
+    order R1, R4, R2, R3, R5)."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        td_branch(repo, "t/T-1")  # clean worktree, tip on main
+        lrun(repo, "start", "T-1")  # running, records no branch
+        lrun(repo, "start", "T-2", "--branch", "t/T-1")
+        lrun(repo, "close", "T-2", "--note", "ok")
+        h1: str = tip(repo, "t/T-1")
+        why: str = "why: T-1 (running) works on branch t/T-1"
+        code, out = td(repo, "--branch", "t/T-1")  # arch2 probe 1
+        assert code == 0 and out.splitlines()[1] == (
+            f"KEEP   t/T-1  branch t/T-1 {h1}  worktree pm/worktrees/t-T-1  {why}"
+        ), out
+        code, out = td(repo)  # arch2 probe 2: T-2 (closed) recorded t/T-1
+        assert code == 0 and out.splitlines()[1] == (
+            f"KEEP   T-2  branch t/T-1 {h1}  worktree pm/worktrees/t-T-1  {why}"
+        ), out
+        assert "run it:" not in out, out
+        lrun(repo, "start", "T-3")  # running, and no branch t/T-3 exists
+        code, out = td(repo, "T-3")
+        assert code == 0 and out.splitlines()[1] == (
+            "KEEP   T-3  branch t/T-3 -  worktree -  why: T-3 is running"
+        ), out
+
+
+def test_teardown_keeps_nested_worktree() -> None:
+    """R3 (crit5 B1): a worktree that holds another listed worktree (here in its
+    ignored pm/worktrees/, made from inside it with a relative path) is kept, so
+    the inner one's uncommitted files survive."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        wt1: Path = td_branch(repo, "t/T-1")
+        lrun(repo, "close", "T-1", "--note", "ok")  # done, merged, clean
+        git(wt1, "worktree", "add", "-q", "-b", "t/T-2", "pm/worktrees/t-T-2")
+        draft: Path = wt1 / "pm" / "worktrees" / "t-T-2" / "draft.txt"
+        draft.write_text("x")
+        h1: str = tip(repo, "t/T-1")
+        want: str = (
+            f"KEEP   T-1  branch t/T-1 {h1}  worktree pm/worktrees/t-T-1  why: "
+            "worktree holds another worktree: pm/worktrees/t-T-1/pm/worktrees/t-T-2"
+        )
+        code, out = td(repo)
+        assert code == 0 and out.splitlines()[1] == want, out
+        code, out = td(repo, "T-1", "--run")
+        assert code == 0 and out.splitlines()[0] == want.replace("KEEP  ", "kept  "), out
+        assert draft.is_file() and has_ref(repo, "refs/heads/t/T-1")
+
+
+def test_teardown_newline_path() -> None:
+    """m3 (crit5): `worktree list --porcelain -z` reads a worktree path that
+    holds a newline whole, so its row is judged and removed like any other."""
+    if os.name == "nt":
+        return  # no newline in a Windows path
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        wt: Path = repo / "pm" / "worktrees" / "a\nb"
+        git(repo, "worktree", "add", "-q", "-b", "t/T-1", str(wt))
+        lrun(repo, "close", "T-1", "--note", "ok")
+        code, out = td(repo, "T-1")
+        assert code == 0 and out.splitlines()[1].startswith("REMOVE T-1"), out
+        code, out = td(repo, "T-1", "--run")
+        assert code == 0 and out.startswith("removed T-1"), out
+        assert not wt.exists() and not has_ref(repo, "refs/heads/t/T-1")
+
+
+def test_teardown_keeps_unmerged() -> None:
+    """R2: a branch is removed only when its tip is on the base (--base, else
+    pm/config.json); --run reads it again."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        wt: Path = td_branch(repo, "t/T-1", ahead=True)
+        lrun(repo, "close", "T-1", "--note", "ok")
+        h1: str = tip(repo, "t/T-1")
+        code, out = td(repo)
+        assert code == 0 and out.splitlines()[1] == (
+            f"KEEP   T-1  branch t/T-1 {h1}  worktree pm/worktrees/t-T-1  why: "
+            "1 commit not on main"
+        ), out
+        git(repo, "branch", "rel", "t/T-1")
+        code, out = td(repo, "--base", "rel")
+        assert code == 0 and out.splitlines()[:2] == [
+            "teardown plan, base rel: 1 remove, 0 keep",
+            f"REMOVE T-1  branch t/T-1 {h1}  worktree pm/worktrees/t-T-1",
+        ], out
+        (repo / "pm" / "config.json").write_text('{"base": "rel"}')
+        assert td(repo)[1].splitlines()[0].startswith("teardown plan, base rel:")
+        git(wt, "commit", "-q", "--allow-empty", "-m", "late")  # after the plan
+        code, out = td(repo, "T-1", "--run")
+        assert code == 0 and out.splitlines()[0].startswith(
+            f"kept   T-1  branch t/T-1 {tip(repo, 't/T-1')}  worktree "
+            "pm/worktrees/t-T-1  why: 1 commit not on rel"
+        ), out
+        assert has_ref(repo, "refs/heads/t/T-1") and wt.is_dir()
+        code, out = td(repo, "--base", "a b")
+        assert code == 1 and "--base a b: not a branch name" in out, out
+
+
+def test_teardown_keeps_dirty() -> None:
+    """R3: a worktree goes only when clean and not locked, never with --force."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        wt: Path = td_branch(repo, "t/T-1")
+        lrun(repo, "close", "T-1", "--note", "ok")
+        (wt / "new.txt").write_text("x")
+        assert "why: worktree not clean: 1 uncommitted path" in td(repo)[1]
+        (wt / "new.txt").unlink()
+        (wt / ".gitignore").write_text("changed\n")  # a tracked file changed
+        assert "why: worktree not clean: 1 uncommitted path" in td(repo)[1]
+        git(wt, "checkout", "-q", "--", ".gitignore")
+        git(repo, "worktree", "lock", str(wt))
+        assert "why: worktree is locked" in td(repo)[1]
+        git(repo, "worktree", "unlock", str(wt))
+        assert "REMOVE T-1  branch t/T-1" in td(repo)[1]
+        with git_spy() as calls:
+            code, out = td(repo, "T-1", "--run")
+        assert code == 0 and out.startswith("removed T-1: worktree"), out
+        assert not wt.exists() and not has_ref(repo, "refs/heads/t/T-1")
+        removes: list[list[str]] = [c for c in calls if c[:2] == ["worktree", "remove"]]
+        assert len(removes) == 1 and len(removes[0]) == 3, calls
+        assert Path(removes[0][2]).resolve() == wt.resolve(), calls
+        assert not any("--force" in c or "-f" in c for c in calls), calls
+
+
+def test_teardown_protected() -> None:
+    """R4: never the main checkout, the worktree of the caller's cwd, the base
+    branch (config and --base), a remote ref; the runner takes no other git."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        td_branch(repo, "t/T-1", wt=False)
+        wt2: Path = td_branch(repo, "t/T-2")
+        td_branch(repo, "t/T-3", wt=False)
+        git(repo, "update-ref", "refs/remotes/origin/t/T-3", "t/T-3")
+        for i in ("T-1", "T-2", "T-3"):
+            lrun(repo, "close", i, "--note", "ok")
+        git(repo, "checkout", "-q", "t/T-1")
+        assert "why: checked out in the main checkout" in td(repo, "T-1")[1]
+        git(repo, "checkout", "-q", "main")
+        old: str = os.getcwd()
+        os.chdir(wt2 / "pm")
+        try:
+            assert "why: your cwd is in its worktree" in td(repo, "T-2")[1]
+        finally:
+            os.chdir(old)
+        git(repo, "branch", "rel")
+        for argv in (("--branch", "main"), ("--branch", "main", "--base", "rel"),
+                     ("--branch", "rel", "--base", "rel")):
+            code, out = td(repo, *argv)
+            assert code == 0 and "why: the base branch" in out, (argv, out)
+        code, out = td(repo, "T-3", "--run")
+        assert code == 0 and out.startswith("removed T-3: branch t/T-3"), out
+        assert has_ref(repo, "refs/remotes/origin/t/T-3")
+        for args in (["push"], ["worktree", "prune"], ["gc"], ["fetch"],
+                     ["worktree", "remove", "--force", str(wt2)],
+                     ["branch", "-d", "t/T-2"], ["branch", "-D", "--", "x"],
+                     ["branch", "-D", "-r", "origin/t/T-3"], ["worktree", "list"]):
+            try:
+                L._git_teardown(repo, args)
+            except ValueError:
+                continue
+            raise AssertionError(f"teardown runner ran git {args}")
+
+
+def test_teardown_lists_ignored_keeps_waste() -> None:
+    """R5 (D-335): the plan names a worktree's ignored entries; a non-empty
+    WASTE/ or pm/waste/ keeps it."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        wts: list[Path] = [td_branch(repo, f"t/T-{n}") for n in (1, 2, 3, 4)]
+        (wts[0] / ".venv").mkdir()
+        (wts[0] / ".venv" / "x").write_text("x")
+        (wts[1] / "pm" / "waste").mkdir(parents=True)
+        (wts[1] / "pm" / "waste" / "a.txt").write_text("x")
+        (wts[2] / "WASTE").mkdir()
+        (wts[2] / "WASTE" / "b.txt").write_text("x")
+        (wts[3] / "pm" / "waste").mkdir(parents=True)  # empty: no waste
+        for n in (1, 2, 3, 4):
+            lrun(repo, "close", f"T-{n}", "--note", "ok")
+        lines: list[str] = td(repo)[1].splitlines()
+        assert lines[1].endswith("worktree pm/worktrees/t-T-1  ignored: .venv/"), lines
+        assert lines[2].endswith("why: worktree holds waste in pm/waste/"), lines
+        assert lines[3].endswith("why: worktree holds waste in WASTE/"), lines
+        assert lines[4].startswith("REMOVE T-4") and "ignored" not in lines[4], lines
+        code, out = td(repo, "T-1", "--run")
+        assert code == 0 and out.startswith("removed T-1: worktree"), out
+        assert not wts[0].exists() and wts[1].is_dir()
+
+
+def test_teardown_run_receipt() -> None:
+    """R6, R7: the plan runs only GIT_READ and worktree list --porcelain -z; --run
+    removes exactly the rows it prints as removed, prints each tip, keeps the
+    branch when the worktree step fails, exits 1 then; no ledger event."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        wt1: Path = td_branch(repo, "t/T-1")
+        td_branch(repo, "t/T-2", wt=False)
+        td_branch(repo, "t/T-3", ahead=True)
+        wt4: Path = td_branch(repo, "t/T-4")
+        for n in (1, 2, 3, 4):
+            lrun(repo, "close", f"T-{n}", "--note", "ok")
+        h: dict[int, str] = {n: tip(repo, f"t/T-{n}") for n in (1, 2, 3, 4)}
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        with git_spy() as calls:
+            code, out = td(repo, "T-1", "T-2", "T-3")
+        assert code == 0 and out.splitlines()[-1] == (
+            "run it: rk teardown T-1 T-2 --base main" + RUN_TAIL
+        ), out
+        assert calls and all(
+            c[0] in L.GIT_READ or c == ["worktree", "list", "--porcelain", "-z"]
+            for c in calls
+        ), calls
+        code, out = td(repo, "T-1", "T-2", "T-3", "--run")
+        assert (code, out.splitlines()) == (0, [
+            f"removed T-1: worktree pm/worktrees/t-T-1, branch t/T-1 (was {h[1]})",
+            f"removed T-2: branch t/T-2 (was {h[2]})",
+            f"kept   T-3  branch t/T-3 {h[3]}  worktree pm/worktrees/t-T-3  why: 1 "
+            "commit not on main",
+            "teardown run, base main: 2 removed, 1 kept, 0 failed",
+        ]), out
+        assert not wt1.exists() and not has_ref(repo, "refs/heads/t/T-1")
+        assert not has_ref(repo, "refs/heads/t/T-2") and has_ref(repo, "refs/heads/t/T-3")
+        with git_spy(fail="worktree remove"):
+            code, out = td(repo, "T-4", "--run")
+        assert code == 1 and out.splitlines() == [
+            f"failed T-4  branch t/T-4 {h[4]}  worktree pm/worktrees/t-T-4  why: git "
+            "worktree remove failed: boom; branch kept",
+            "teardown run, base main: 0 removed, 0 kept, 1 failed",
+        ], out
+        assert wt4.is_dir() and has_ref(repo, "refs/heads/t/T-4")
+        assert (repo / L.LEDGER_REL).read_bytes() == before
+
+
+def test_teardown_branch_selector() -> None:
+    """D-336: --branch NAME... takes explicitly named branches without a task,
+    under R2 to R5 and R7 as tasks are."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        td_branch(repo, "t/T-1", wt=False)
+        lrun(repo, "close", "T-1", "--note", "ok")  # not selected: --branch only
+        td_branch(repo, "lane-a", wt=False)
+        td_branch(repo, "lane-b", ahead=True)
+        ha, hb = tip(repo, "lane-a"), tip(repo, "lane-b")
+        code, out = td(repo, "--branch", "lane-a", "lane-b", "nope")
+        assert (code, out.splitlines()) == (0, [
+            "teardown plan, base main: 1 remove, 2 keep",
+            f"REMOVE lane-a  branch lane-a {ha}  worktree -",
+            f"KEEP   lane-b  branch lane-b {hb}  worktree pm/worktrees/lane-b  why: "
+            "1 commit not on main",
+            "KEEP   nope  branch nope -  worktree -  why: no branch nope",
+            "run it: rk teardown --branch lane-a --base main" + RUN_TAIL,
+        ]), out
+        code, out = td(repo, "--branch", "a b")
+        assert code == 1 and "--branch a b: not a branch name" in out, out
+        code, out = td(repo, "--branch", "lane-a", "--run")
+        assert code == 0 and out.splitlines()[0] == (
+            f"removed lane-a: branch lane-a (was {ha})"
+        ), out
+        assert not has_ref(repo, "refs/heads/lane-a") and has_ref(repo, "refs/heads/t/T-1")
 
 
 def main() -> int:

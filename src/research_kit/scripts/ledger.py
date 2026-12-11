@@ -11,7 +11,10 @@ unknown top-level keys. git: read-only commands in doctor (and in the checks
 stage-close borrows from it), in close's warnings (uncommitted refs:
 `status`; an unmerged task branch: `ls-files`, `rev-parse`) and in the file
 tracing of staged, land and close --commit (`diff`, `show`, `rev-parse`)
-only; every other command never runs git. Outside rk's commands, the viewer's
+only; every other command never runs git, except teardown (T-303, arch2-r1 I1):
+its plan reads git and `worktree list --porcelain -z`, and with --run it alone
+runs `worktree remove <path>` and `branch -D <name>` (_git_teardown, after its
+checks R1 to R5). Outside rk's commands, the viewer's
 GET /api/diff (ui.py) runs read-only `show`, `diff`, `rev-parse` and
 `ls-files` through `_git` and `_git_skip`.
 """
@@ -105,7 +108,7 @@ COMMANDS: frozenset[str] = frozenset(
         "add", "start", "close", "drop", "shelve", "reopen", "set", "supersede",
         "list", "show", "search", "recent", "render", "stage-close", "brief-check",
         "import", "doctor", "reref", "stage-open", "stage-rename", "staged", "land",
-        "stage-claim", "stage-unclaim", "token",
+        "stage-claim", "stage-unclaim", "token", "teardown",
     }
 )
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
@@ -3973,6 +3976,32 @@ def _git(
     """A read-only git command run in `repo`; None when git cannot run."""
     if args[0] not in GIT_READ:
         raise ValueError(f"git {args[0]}: not a read-only command")
+    return _git_run(repo, args, stdin)
+
+
+def _git_teardown(
+    repo: Path, args: list[str]
+) -> subprocess.CompletedProcess[bytes] | None:
+    """One of the three git forms rk teardown runs beyond GIT_READ (arch2-r1 I1):
+    `worktree list --porcelain -z`, `worktree remove <path>` (never --force),
+    `branch -D <name>` (only after R2, D-337); anything else raises."""
+    ok: bool = args == ["worktree", "list", "--porcelain", "-z"] or (
+        len(args) == 3 and args[:2] == ["worktree", "remove"]
+        and os.path.isabs(args[2])
+    ) or (
+        len(args) == 3 and args[:2] == ["branch", "-D"]
+        and bool(GITNAME_RE.match(args[2]))
+    )
+    if not ok:
+        raise ValueError(f"git {' '.join(args)}: not a teardown command")
+    return _git_run(repo, args)
+
+
+def _git_run(
+    repo: Path, args: list[str], stdin: bytes = b""
+) -> subprocess.CompletedProcess[bytes] | None:
+    """git `args` in `repo` (callers check them: _git, _git_teardown); None when
+    git cannot run."""
     exe: str | None = shutil.which("git")
     if exe is None:
         return None
@@ -4782,6 +4811,275 @@ def _cmd_doctor(a: argparse.Namespace) -> int:
     )
 
 
+# ---- teardown (T-303, arch2-r1 I1, R1 to R7; D-335 to D-338) ----------------
+
+FINISHED: tuple[str, ...] = ("done", "dropped", "superseded")
+UNFINISHED: tuple[str, ...] = ("open", "running", "staged", "shelved", "planned")
+RUN_ASKED: str = "   (the user is asked once)"
+
+
+@dataclass
+class _Tree:
+    """One block of `git worktree list --porcelain -z`."""
+
+    path: Path
+    branch: str = ""  # refs/heads/ dropped; '' when detached or bare
+    locked: bool = False
+    prunable: bool = False
+
+
+@dataclass
+class _Row:
+    """One teardown row: a task (label = its id) or a --branch name (label =
+    the name). why '' = REMOVE."""
+
+    label: str
+    branch: str
+    task: bool
+    tip: str = ""
+    tree: _Tree | None = None
+    ignored: list[str] = field(default_factory=list)
+    why: str = ""
+
+
+def _git_says(res: subprocess.CompletedProcess[bytes] | None) -> str:
+    """The first line git printed (stderr first), for a failed step."""
+    if res is None:
+        return "git cannot run"
+    text: str = os.fsdecode(res.stderr or res.stdout).strip()
+    return text.splitlines()[0] if text else f"exit {res.returncode}"
+
+
+def _worktrees(repo: Path) -> list[_Tree]:
+    """The worktrees git knows, the main checkout first. -z (git 2.36+; an older
+    git fails the call, nothing removed) keeps a path with a newline whole."""
+    res: subprocess.CompletedProcess[bytes] | None = _git_teardown(
+        repo, ["worktree", "list", "--porcelain", "-z"]
+    )
+    if res is None or res.returncode != 0:
+        raise LedgerError(f"teardown: git worktree list failed: {_git_says(res)}")
+    trees: list[_Tree] = []
+    for ln in os.fsdecode(res.stdout).split("\0"):
+        key, _, val = ln.partition(" ")
+        if key == "worktree":
+            trees.append(_Tree(Path(val)))
+        elif trees and key == "branch":
+            trees[-1].branch = val.removeprefix("refs/heads/")
+        elif trees and key == "locked":
+            trees[-1].locked = True
+        elif trees and key == "prunable":
+            trees[-1].prunable = True
+    return trees
+
+
+def _off_base(repo: Path, base: str, branch: str) -> str:
+    """R2: '' when `git show -s --format=%h <base>..<branch>` prints nothing (the
+    tip is on the base), else why not."""
+    res: subprocess.CompletedProcess[bytes] | None = _git(
+        repo, ["show", "-s", "--format=%h", f"{base}..refs/heads/{branch}", "--"]
+    )
+    if res is None or res.returncode != 0:
+        return f"git cannot compare it with {base}"
+    n: int = len(res.stdout.split())
+    return f"{n} commit{'s' if n > 1 else ''} not on {base}" if n else ""
+
+
+def _why_keep(
+    repo: Path, state: dict[str, Entry], row: _Row, e: Entry | None,
+    trees: list[_Tree], bases: set[str], base: str,
+) -> str:
+    """Fill row.tip, tree and ignored; the first reason to keep the row, in the
+    order R1, R4, R2, R3, R5 (I1; `no branch` before R2), or '' (REMOVE)."""
+    br: str = row.branch
+    if not GITNAME_RE.match(br):
+        return f"{br}: not a branch name"
+    row.tip = _short(repo, f"refs/heads/{br}")
+    mine: list[_Tree] = [t for t in trees if t.branch == br]
+    row.tree = mine[0] if mine else None
+    if e is not None and e.status not in FINISHED:  # R1
+        return f"{e.id} is {e.status}"
+    for x in sorted(state.values(), key=lambda y: y.lines[0]):
+        if x is e or x.status not in UNFINISHED:
+            continue
+        if x.branch == br:  # the recorded branch, else a task's implied t/<id>
+            return f"{x.id} ({x.status}) records branch {br}"
+        if not x.branch and x.type == "task" and br == f"t/{x.id}":
+            return f"{x.id} ({x.status}) works on branch {br}"
+    if br in bases:  # R4
+        return "the base branch"
+    if trees and any(t is trees[0] for t in mine):
+        return "checked out in the main checkout"
+    if len(mine) > 1:
+        return "checked out in more than one worktree"
+    cwd: Path = Path.cwd().resolve()
+    if row.tree is not None and (
+        cwd == row.tree.path.resolve() or row.tree.path.resolve() in cwd.parents
+    ):
+        return "your cwd is in its worktree"
+    if not row.tip:
+        return f"no branch {br}"
+    off: str = _off_base(repo, base, br)  # R2
+    if off:
+        return off
+    t: _Tree | None = row.tree
+    if t is None:
+        return ""
+    if t.locked:  # R3
+        return "worktree is locked"
+    if t.prunable or not t.path.is_dir():
+        return "worktree folder is missing"
+    top: Path = t.path.resolve()  # crit5 B1: remove would take a nested worktree
+    inner: list[Path] = [
+        o.path for o in trees if o is not t and top in o.path.resolve().parents
+    ]
+    if inner:
+        main: Path = trees[0].path.resolve()
+        return f"worktree holds another worktree: {_rel(inner[0], main)}"
+    st: subprocess.CompletedProcess[bytes] | None = _git(
+        t.path, ["status", "--porcelain", "--ignored", "--no-renames", "-z"]
+    )
+    if st is None or st.returncode != 0:
+        return "git status fails in its worktree"
+    toks: list[str] = [x for x in os.fsdecode(st.stdout).split("\0") if x]
+    row.ignored = [x[3:] for x in toks if x.startswith("!! ")]
+    n: int = len(toks) - len(row.ignored)
+    if n:
+        return f"worktree not clean: {n} uncommitted path{'s' if n > 1 else ''}"
+    for w in WASTE_DIRS:  # R5 (D-335: other ignored files go with it)
+        p: Path = t.path / w
+        if p.is_dir() and any(p.iterdir()):
+            return f"worktree holds waste in {w}"
+    return ""
+
+
+def _teardown_rows(
+    repo: Path, state: dict[str, Entry], a: argparse.Namespace
+) -> tuple[str, list[_Row], Path]:
+    """(base, judged rows, main checkout) of rk teardown's selectors: the named
+    tasks, the finished tasks of --stage, the --branch names; none of them =
+    every finished task with an existing branch (R1)."""
+    if a.base is not None and not GITNAME_RE.match(a.base):
+        raise LedgerError(f"--base {a.base}: not a branch name")
+    for b in a.branch:
+        if not GITNAME_RE.match(b):
+            raise LedgerError(f"--branch {b}: not a branch name")
+    cfg_base: str = str(read_config(repo).get("base", "main"))
+    base: str = a.base or cfg_base
+    skip: str = _git_skip(repo)
+    if skip:
+        raise LedgerError(f"teardown needs git: {skip.split(';')[0]}")
+    named, bad = _ids(state, a.ids)
+    bad += [
+        f"{i} is a {state[i].type}: teardown takes task ids"
+        for i in named if state[i].type != "task"
+    ]
+    if bad:
+        raise _refuse(bad)
+    tasks: list[Entry] = sorted(
+        (e for e in state.values() if e.type == "task" and e.status in FINISHED),
+        key=lambda x: x.lines[0],
+    )
+    picks: list[Entry] = [state[i] for i in named]
+    if a.stage:
+        sid: str = resolve(state, a.stage, stage=True)
+        picks += [e for e in tasks if e.stage == sid and e.id not in named]
+    elif not named and not a.branch:
+        picks = tasks
+    trees: list[_Tree] = _worktrees(repo)
+    main: Path = trees[0].path.resolve() if trees else repo.resolve()
+    bases: set[str] = {base, cfg_base}
+    rows: list[_Row] = []
+    seen: set[str] = set()
+    for e in picks:
+        row: _Row = _Row(e.id, e.branch or f"t/{e.id}", True)
+        if row.branch in seen:
+            continue
+        seen.add(row.branch)
+        row.why = _why_keep(repo, state, row, e, trees, bases, base)
+        if row.tip or e.id in named:  # unnamed: only a branch that exists
+            rows.append(row)
+    for b in a.branch:
+        if b not in seen:
+            seen.add(b)
+            row = _Row(b, b, False)
+            row.why = _why_keep(repo, state, row, None, trees, bases, base)
+            rows.append(row)
+    return base, rows, main
+
+
+def _rel(path: Path, main: Path) -> str:
+    """`path` relative to the main checkout (I1), else as it is."""
+    try:
+        return os.path.relpath(path.resolve(), main)
+    except ValueError:  # Windows: another drive
+        return str(path)
+
+
+def _row_text(verdict: str, r: _Row, main: Path) -> str:
+    wt: str = _rel(r.tree.path, main) if r.tree is not None else "-"
+    text: str = (
+        f"{verdict:<6} {r.label}  branch {r.branch} {r.tip or '-'}  worktree {wt}"
+    )
+    if r.why:
+        return f"{text}  why: {r.why}"
+    return f"{text}  ignored: {' '.join(r.ignored)}" if r.ignored else text
+
+
+def _teardown_one(repo: Path, r: _Row, base: str, main: Path) -> str:
+    """Remove row `r` (judged REMOVE just now): its worktree, then, after R2 is
+    read again (D-337), its branch; prints the receipt. '' or why it failed."""
+    gone: str = ""
+    if r.tree is not None:
+        res: subprocess.CompletedProcess[bytes] | None = _git_teardown(
+            repo, ["worktree", "remove", str(r.tree.path)]
+        )
+        if res is None or res.returncode != 0:
+            return f"git worktree remove failed: {_git_says(res)}; branch kept"
+        gone = f"worktree {_rel(r.tree.path, main)}, "
+    tip: str = _short(repo, f"refs/heads/{r.branch}")
+    off: str = _off_base(repo, base, r.branch) if tip else f"no branch {r.branch}"
+    if off:
+        return f"{gone and 'worktree removed; '}branch kept: {off}"
+    res = _git_teardown(repo, ["branch", "-D", r.branch])
+    if res is None or res.returncode != 0:
+        return f"{gone and 'worktree removed; '}git branch -D failed: {_git_says(res)}"
+    print(f"removed {r.label}: {gone}branch {r.branch} (was {tip})")
+    return ""
+
+
+def _cmd_teardown(a: argparse.Namespace) -> int:
+    """rk teardown (arch2-r1 I1): the plan, one row per task or branch; with
+    --run every row is judged again and the REMOVE rows are removed. Writes no
+    ledger event; exit 1 when a step of a run failed."""
+    repo: Path = _repo(a)
+    base, rows, main = _teardown_rows(repo, load(repo), a)
+    if not a.run:
+        rem: list[_Row] = [r for r in rows if not r.why]
+        print(f"teardown plan, base {base}: {len(rem)} remove, "
+              f"{len(rows) - len(rem)} keep")
+        for r in rows:
+            print(_row_text("KEEP" if r.why else "REMOVE", r, main))
+        if rem:
+            ids: str = "".join(f" {r.label}" for r in rem if r.task)
+            brs: list[str] = [r.branch for r in rem if not r.task]
+            more: str = f" --branch {' '.join(brs)}" if brs else ""
+            print(f"run it: rk teardown{ids}{more} --base {base} --run{RUN_ASKED}")
+        return 0
+    n: dict[str, int] = {"removed": 0, "kept": 0, "failed": 0}
+    for r in rows:
+        if r.why:
+            print(_row_text("kept", r, main))
+            n["kept"] += 1
+            continue
+        r.why = _teardown_one(repo, r, base, main)
+        if r.why:
+            print(_row_text("failed", r, main))
+        n["failed" if r.why else "removed"] += 1
+    print(f"teardown run, base {base}: {n['removed']} removed, {n['kept']} kept, "
+          f"{n['failed']} failed")
+    return 1 if n["failed"] else 0
+
+
 def _cmd_brief_check(a: argparse.Namespace) -> int:
     """Hook gate: rc 0 pass (open tasks named on TASK: lines -> running), 2 refuse.
 
@@ -5109,6 +5407,33 @@ def _parser() -> argparse.ArgumentParser:
     )
     pi.add_argument("files", nargs="+", metavar="FILE", help="JSON Lines file")
     pi.add_argument("--dry-run", action="store_true")
+    pw: argparse.ArgumentParser = sub.add_parser(
+        "teardown",
+        parents=[common],
+        description="Remove the worktrees and branches of finished tasks (done, "
+        "dropped, superseded) whose tip is on the base and whose worktree is clean. "
+        "Without --run: the plan, one REMOVE or KEEP row each (KEEP says why), "
+        "the ignored files a removal takes, and the line to run; changes nothing. "
+        "No ID, --stage or --branch: every finished task with a branch. Never "
+        "--force, never the main checkout, the worktree of your cwd, the base "
+        "branch or a remote ref; writes no ledger event.",
+    )
+    pw.add_argument("ids", nargs="*", metavar="ID", help="task ids (before --branch)")
+    pw.add_argument("--stage", default=None, help="the finished tasks of this stage")
+    pw.add_argument(
+        "--branch", nargs="+", default=[], metavar="NAME",
+        help="branches without a task (lane, stage branches), named explicitly",
+    )
+    pw.add_argument(
+        "--base", default=None,
+        help="the branch a tip must be on (default: pm/config.json `base`, "
+        "else main)",
+    )
+    pw.add_argument(
+        "--run", action="store_true",
+        help="judge every row again and remove the REMOVE rows; exit 1 when a "
+        "step fails",
+    )
     return p
 
 
@@ -5138,6 +5463,7 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "stage-unclaim": _cmd_stage_unclaim,
     "token": _cmd_token,
     "stage-rename": _cmd_stage_rename,
+    "teardown": _cmd_teardown,
 }
 
 

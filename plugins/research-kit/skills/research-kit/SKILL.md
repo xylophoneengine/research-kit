@@ -98,6 +98,19 @@ the single open stage, else it refuses and lists every staged id per stage
 `landed 0` when nothing is staged. `set --status
 staged` is not offered. Why: DB-29 stayed `open` while its fix sat on a branch;
 close only what is on the base branch.
+`teardown [ID...] [--stage S-n] [--branch NAME...] [--base NAME] [--run]`
+(lead) removes the worktrees and branches of finished tasks (done, dropped,
+superseded; no ID, stage or branch: all of them) and of explicitly named
+`--branch` branches. Without `--run` it prints a plan, changes nothing: one
+REMOVE or KEEP row each (KEEP says why: task not finished, base or main
+checkout or your cwd, commits not on the base, worktree not clean or locked,
+waste in it), the ignored files a removal takes, and the line to run. `--run`
+judges every row again, runs `git worktree remove` (never `--force`) and
+`git branch -D` (only after the tip is read on the base again), prints one
+receipt per row and exits 1 when a step failed; no ledger event. The guard asks
+the user once per `--run` and denies it to a teammate. Show the plan to the
+user first. Why: `git branch -d` compares with HEAD, so from a checkout off the
+base every finished branch reads unmerged.
 `close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
 write, one receipt line each; every id is checked first and one bad id refuses
 the whole call (one error line each, every refusal listed with the unknown ids).
@@ -311,7 +324,7 @@ Full mode only (light has no stage entries: say so and stop).
    early: `rk reopen S-<n> --note "<why>"`, then the checklist again with a
    new sign-off.
 6. End by telling the user what is left for them: optional `/export` into
-   the stage's chat folder (it holds the tail the archive lacks), and committing (local-only repo: nothing under pm/ is committed).
+   the stage's chat folder (it holds the tail the archive lacks), committing (local-only repo: nothing under pm/ is committed), and the KEEP rows of step 9.
 
 ### Stage close checklist
 
@@ -366,7 +379,7 @@ finished record in front of the user.
    listed, the stage's decisions not owned by the user, each with its owner
    and the decisions it links). Changes asked: redo the steps they touch, ask
    again. Only after the user answered: `rk add decision "<sign-off>" --owner user --link S-<n> --note "<the answer>" --desc "<for a human>"`.
-8. `rk stage-close S-<n> --sign-off D-<m>` (lead), last. It refuses on open
+8. `rk stage-close S-<n> --sign-off D-<m>` (lead), the last ledger step. It refuses on open
    or staged tasks and on a missing ref or stage folder (`rk doctor --stage`
    also checks the ledger against HEAD) and prints the soft findings; fix
    what it names, rerun. Stage table, open list, task view and the stage's
@@ -374,6 +387,13 @@ finished record in front of the user.
    a hand-edited `LEDGER.md` is wrong by definition (a correction is a new
    ledger event in the current stage). It shows what was known at close and
    is not rewritten by a later `set`. Why: a hand-kept copy drifts from the ledger.
+9. Worktrees and branches (lead): `rk teardown --stage S-<n>` prints the plan
+   (add `--base <branch>` when the stage landed on another branch than
+   `pm/config.json` `base`); show it to the user; then the same line with
+   `--run`, only once no live teammate works in a worktree it lists. KEEP rows
+   stay; name them to the user. It writes no ledger event, so it runs after
+   step 8. Why: a finished task's worktree and branch are not left behind, and
+   nothing unmerged or unclean is removed.
 
 Edits made after a critic's YES go into the close note of their task (team
 skill, step 6).

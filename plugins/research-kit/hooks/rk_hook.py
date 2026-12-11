@@ -46,7 +46,8 @@ WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name ==
 # -c|--call, pnpm exec|dlx -c|--shell-mode, bun exec, env -S|--split-string, flock
 # -c|--command and script -c|--command is judged as bash -c, and npm / pnpm / yarn exec
 # <cmd> as <cmd> (DB-166);
-# asks: git worktree remove, branch -d, reset --hard, stash drop / clear. Ceiling
+# asks: git worktree remove, branch -d, reset --hard, stash drop / clear, rk teardown
+# --run (I2, T-303: its plan, without --run, gets no opinion). Ceiling
 # (D-264, DB-100): git checkout -- <path> / -f, git restore, git switch
 # --discard-changes and git reset --merge (they overwrite; a path cannot be told from
 # a branch by the words), shred -u, git update-ref -d, bash <(...), Python
@@ -258,6 +259,12 @@ FIND_READ: frozenset[str] = frozenset({
     "-and", "-true", "-false", "-quit", "-follow", "-xdev", "-mount", "-L", "-H", "-P",
     "-E", "-x", "-s",
 })
+# I2 (T-303): the ask text of rk teardown --run (no closing ".": _verdict adds it)
+TEARDOWN_ASK: str = (
+    "removes the worktrees and branches that rk teardown lists as REMOVE (task "
+    "finished, branch on the base, worktree clean) and the ignored files in them; "
+    "run it without --run to see the list"
+)
 TO_WASTE: str = (
     "Deleting is off. Subagent/teammate: put one line per item at column 0 of your "
     "report: TO-WASTE: <path> -- <reason>; the lead moves it."
@@ -1428,6 +1435,22 @@ class _Judge:
             self.deny = self.deny or any(re.search(pat, a, re.A) for a in args)
         elif names[0] in PKG_RUN | PKG_EXEC:
             self._pkg(names[0], args, depth, win)
+        # I2 (T-303, arch2-r1): rk or its script file (rk with .py), or a Python /
+        # uv / uvx running that file, rk or a module ending .rk (-m
+        # research_kit.scripts.rk; crit5 m2), with teardown and --run (or --ru, a
+        # prefix argparse takes) removes worktrees and branches
+        if (
+            (os.path.splitext(names[0]) in (("rk", ""), ("rk", ".py")) or (
+                (_is_py(names[0], win) or names[0] in ("uv", "uvx"))
+                and any(
+                    os.path.splitext(n) == ("rk", ".py") or n.rsplit(".", 1)[-1] == "rk"
+                    for n in names
+                )
+            ))
+            and "teardown" in args
+            and any(len(a) > 3 and "--run".startswith(a) for a in args)
+        ):
+            self.asks.append(TEARDOWN_ASK)
         for k, n in enumerate(names):
             if _is_py(n, win):
                 code: list[str] | None = _py_code(argv[k + 1:])

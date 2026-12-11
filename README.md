@@ -255,7 +255,7 @@ stage opens in a fresh session named after its folder (`/rename`).
 |---|---|---|
 | setup | `/rk-init` (kinds: paper; full; user commits) | `pm/` tree, appendix, `.gitignore` block (local-only: `pm/config.json` and an exclude block instead). Paper first-session steps: ARS check, library tag asked (e.g. `mypaper`), appendix lines (title, venue, authors, topic) |
 | 01 | `/rename MYP_01_paper_goal-scan`, then "open stage: goal + lit-scan" | Lead writes `BRIEF.md` with a `Done when`. Lead runs the GOALS dialogue (`deep-research`, `socratic`) and writes `pm/living/GOALS.md`; you confirm. `/team`: a teammate runs `deep-research` `three-way-scan` into `deliverables/`; `crit1` + a disposable critic review into `notes/` |
-| | "close stage" (or `/rk-close 01`) | Close checklist: `Done when` output pasted; every stage task done, dropped, shelved, re-staged or deferred; `pm/README.md` numbers and traps; handoffs closed; kind freeze steps; chat archive (main transcript copied last); your sign-off asked with the `rk doctor --stage` output and logged as a decision; `rk stage-close` last. Stage is frozen |
+| | "close stage" (or `/rk-close 01`) | Close checklist: `Done when` output pasted; every stage task done, dropped, shelved, re-staged or deferred; `pm/README.md` numbers and traps; handoffs closed; kind freeze steps; chat archive (main transcript copied last); your sign-off asked with the `rk doctor --stage` output and logged as a decision; `rk stage-close` as the last ledger step; then the `rk teardown --stage` plan shown to you and run with `--run` (worktrees and branches of finished tasks; KEEP rows named). Stage is frozen |
 | 02 | "open stage: source sync" | `/team` with `research-kit-lit:zotero-worker` teammates: preflight, import, tag, ledger = PDFs = library entries; corpus passport rebuilt for ARS |
 | 03 | `/rk-add-kind software`, "open stage: software solver" | Software kind in parallel (one open stage per kind): design via `superpowers:brainstorming` or grilling, plan via `writing-plans`, build via `/team`; numbers stamped at a clean commit go to "Load-bearing numbers" in `pm/README.md` |
 | 04 | "open stage: plan" | `academic-paper` `plan` in the lead session (dialogue with you): `chapter_plan.md`, `insight_collection.md`; your decisions logged in the ledger |
@@ -397,6 +397,7 @@ rk close|drop|shelve|reopen|set ID...  several ids: one write, one receipt line 
                             reopens a closed stage and a task in it in one call (the task alone is refused)
 rk staged ID... --note T --desc T  work done, not landed (--ref R); stays open-listed, shown by rk list --status staged; records the files of branch t/<ID> against the base branch (read-only git)
 rk land [ID...] --note T [--desc T]  close every staged entry, or the named ones (--stage S-n limits it; the desc comes from staged unless given)
+rk teardown [ID...] [--stage S-n] [--branch NAME...] [--base NAME] [--run]   worktrees and branches of finished tasks (and named --branch ones): a plan (REMOVE / KEEP rows, KEEP says why, the ignored files a removal takes); --run removes the REMOVE rows (tip on the base, worktree clean, never --force; you are asked once); no ledger event
 rk search --file PATH       the entries that touched a file
 rk set | rk supersede       edit fields (--ref-drop PATH removes a wrong ref); replace a decision (supersede needs --owner and --desc)
                             --stage of every type but task and stage (e.g. debt, deferred, fetch,
@@ -416,7 +417,7 @@ rk reref OLD NEW [--dry-run]   point refs at OLD to NEW, after a file was moved 
 rk stage-open S-n [--follows S-m]   open a planned stage: next NN, folder renamed, refs rewritten
 rk stage-unclaim S-n --note N   pause a stage: any session frees its claim (plain open, N stored as reason, shown at session start; a running task of it is named in a warning); rk stage-claim S-n takes it again
 rk stage-rename S-n <kind>-<topic> [--note N]   rename the kind-topic part of a stage title (a done stage needs --note)
-rk stage-close S-n --sign-off D-m   close a stage, last; runs the doctor --stage checks first
+rk stage-close S-n --sign-off D-m   close a stage, the last ledger step; runs the doctor --stage checks first
 rk render                   rebuild pm/STATUS.md
 rk brief-check              the brief gate the hook calls
 rk find | inforce | pin | brief | focus | story | trace | index   v0.3 prototype: see "The v0.3 prototype" below
@@ -556,7 +557,8 @@ the full name `/research-kit:<name>`, for example `/research-kit:rk-viewer`.
 ## Stage lifecycle
 
 Every stage opens with a mechanical `Done when` check and ends with the close
-checklist (`rk stage-close` last).
+checklist (`rk stage-close` the last ledger step, then `rk teardown` for the
+stage's worktrees and branches).
 
 ```mermaid
 flowchart TD
@@ -571,8 +573,9 @@ flowchart TD
   S1 --> S2["Kind freeze steps"]
   S2 --> S3["Chat archive, main transcript copied last"]
   S3 --> S4["Sign-off with rk doctor --stage output"]
-  S4 --> S5["rk stage-close LAST (writes the stage's LEDGER.md)"]
-  S5 --> N["Next stage"]
+  S4 --> S5["rk stage-close, last ledger step (writes the stage's LEDGER.md)"]
+  S5 --> S6["rk teardown plan shown, then --run (worktrees and branches)"]
+  S6 --> N["Next stage"]
   N --> O
 ```
 
@@ -911,8 +914,8 @@ code with `unlink`/`rmdir`/`rmtree`/`remove_tree`), reads the line of `npx
 -c`, `npm exec -c|--call`, `pnpm exec|dlx -c|--shell-mode`, `bun exec`,
 `env -S|--split-string`, `flock -c|--command` and
 `script -c|--command` as a shell line and `npm`/`pnpm`/`yarn exec <cmd>` as
-`<cmd>`, asks before `git worktree remove`, `git branch -d`, `git reset --hard`
-and `git stash drop`/`clear` (a teammate is denied), and never approves
+`<cmd>`, asks before `git worktree remove`, `git branch -d`, `git reset --hard`,
+`git stash drop`/`clear` and `rk teardown --run` (a teammate is denied), and never approves
 anything. A teammate's Bash line in a ledger repo gets no decision (the normal
 permission check, which may still prompt) when the hook proves it read-only or
 writing only under a temp folder, or it is a test run, a single `rk`
