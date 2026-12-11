@@ -169,7 +169,7 @@ NET: frozenset[str] = DELETERS | PKG_RUN | PKG_EXEC | {
 # npm / pnpm / yarn exec options that take the next word (DB-166: exec <cmd> wraps)
 PKG_EXEC_ARG: frozenset[str] = frozenset({
     "-p", "--package", "-w", "--workspace", "--filter", "-F", "-C", "--dir", "-c",
-    "--call",
+    "--call", "--cwd", "--prefix",
 })
 DEPTH: int = 8  # bash -c / eval / heredoc levels judged again
 NEST: int = 40  # $( ) / quote levels inside one pass (Python's stack)
@@ -1024,23 +1024,40 @@ def _option(o: str, takes: frozenset[str], flags: frozenset[str]) -> tuple[int, 
 
 def _line_opt(o: str, nxt: list[str], short: str, long: str) -> tuple[str | None, int]:
     """(the command line wrapper option `o` gives, words it takes after it) when `o`
-    is `long`, `long=v` or a short cluster holding `short` (its value: the rest of the
-    word, else the next word); else (None, 0)."""
-    if o.startswith(long + "="):
-        return o[len(long) + 1:], 0
-    if o != long and not (o[:1] == "-" and o[:2] != "--" and short in o[1:]):
+    is `long` or a prefix getopt_long takes for it (--split-s, --comm: F6), with =v
+    or not, or a short cluster holding `short` (its value: the rest of the word, else
+    the next word); else (None, 0)."""
+    if o[:2] == "--":
+        if not _long(o, (long,)):
+            return None, 0
+        if "=" in o:
+            return o.split("=", 1)[1], 0
+    elif not (o[:1] == "-" and short in o[1:]):
         return None, 0
-    rest: str = "" if o == long else o[o.index(short, 1) + 1:]
-    if rest:
-        return rest, 0
+    elif o[o.index(short, 1) + 1:]:
+        return o[o.index(short, 1) + 1:], 0
     return (nxt[0], 1) if nxt else (None, 0)
 
 
-def _wrapper_lines(words: list[str], win: bool) -> list[str]:
-    """DB-166: the values wrappers run as a command line, along the chain _unwrap
+def _pkg_word(args: list[str], i: int, dashdash: bool = False) -> int:
+    """The index of the first word from i on of an npm / pnpm / yarn command that is
+    no option (PKG_EXEC_ARG options take the next word); with `dashdash`, -- ends the
+    options and the index after it is given."""
+    while i < len(args) and args[i][:1] == "-" and args[i] != "-":
+        i += 1
+        if args[i - 1] == "--":
+            return i if dashdash else i - 1
+        i += 1 if args[i - 1] in PKG_EXEC_ARG else 0
+    return i
+
+
+def _wrapper_lines(words: list[str], win: bool) -> tuple[list[str], bool]:
+    """DB-166: (the values wrappers run as a command line, along the chain _unwrap
     walks: env -S / --split-string, flock -c / --command (before or right after its
-    file), script -c / --command (util-linux; also among options after its file)."""
+    file), script -c / --command (util-linux; also among options after its file);
+    an env -S value holds \\ or $, which env splits and substitutes itself: F5)."""
     out: list[str] = []
+    envs: list[str] = []
     i: int = 0
     while i < len(words):
         name: str = _name(words[i], win)
@@ -1063,6 +1080,7 @@ def _wrapper_lines(words: list[str], win: bool) -> list[str]:
             val, used = _line_opt(o, words[i:i + 1], short, long) if line else (None, 0)
             if val is not None:
                 out.append(val)
+                envs += [val] if name == "env" else []
                 i += used
                 continue
             i += _option(o, takes, FLAGS.get(name, frozenset()))[0]
@@ -1077,7 +1095,7 @@ def _wrapper_lines(words: list[str], win: bool) -> list[str]:
                     i += 1 + _option(words[i], takes, FLAGS["script"])[0]
                 else:
                     break
-    return out
+    return out, any("\\" in v or "$" in v for v in envs)
 
 
 def _net(
@@ -1285,7 +1303,9 @@ class _Judge:
                 writes_on[k] = writes_on[k] or writes_on[k + 1]
             fed: list[int] = [k for k in range(1, len(pipe)) if runs[k]]
             for k, c in enumerate(pipe):
-                for ln in _wrapper_lines(c.words, win):
+                wl, opaque = _wrapper_lines(c.words, win)
+                self.deny = self.deny or opaque
+                for ln in wl:
                     self.line(ln, depth + 1)
                 self._simple(c.argv, depth, win)
                 nets, capped = _net(c.words, c.argv, win)
@@ -1335,7 +1355,9 @@ class _Judge:
     def _cmd(self, words: list[str], depth: int, win: bool) -> None:
         """A simple command from its words: the lines its wrappers run (DB-166), then
         its argv."""
-        for ln in _wrapper_lines(words, win):
+        lines, opaque = _wrapper_lines(words, win)
+        self.deny = self.deny or opaque
+        for ln in lines:
             self.line(ln, depth + 1)
         self._simple(_argv(words, win), depth, win)
 
@@ -1389,17 +1411,22 @@ class _Judge:
                     self.line(args[j + 1], depth + 1)
                 elif a.startswith("--call="):
                     self.line(a[7:], depth + 1)
-            if names[0] in ("npm", "pnpm", "yarn") and names[1:2] == ["exec"]:  # DB-166
-                i = 1
-                while i < len(args) and args[i][:1] == "-" and args[i] != "-":
-                    i += 1
-                    if args[i - 1] == "--":
-                        break
-                    i += 1 if args[i - 1] in PKG_EXEC_ARG else 0
-                self._cmd(args[i:], depth, win)
-            run: list[str] = [n for n in names[2:] if n[:1] != "-"][:1]
-            if names[0] in ("yarn", "pnpm") and names[1:2] == ["run"] and run:
-                self.deny = self.deny or run[0].split("@")[0] == "rimraf"
+            # DB-166: exec <cmd> (npm x too: F6) runs <cmd>; yarn / pnpm run rimraf,
+            # also after global options (pnpm -C d run: F7)
+            sub: int = _pkg_word(args, 0)
+            verb: str = names[1 + sub] if sub < len(args) else ""
+            if names[0] == "yarn" and verb == "workspace":  # yarn workspace <name> ..
+                sub = _pkg_word(args, sub + 2)
+                verb = names[1 + sub] if sub < len(args) else ""
+            if names[0] in ("npm", "pnpm", "yarn") and (
+                verb == "exec" or (names[0] == "npm" and verb == "x")
+            ):
+                self._cmd(args[_pkg_word(args, sub + 1, True):], depth, win)
+            if names[0] in ("yarn", "pnpm") and verb == "run":
+                k: int = _pkg_word(args, sub + 1)
+                self.deny = self.deny or (
+                    k < len(args) and names[1 + k].split("@")[0] == "rimraf"
+                )
         for k, n in enumerate(names):
             if _is_py(n, win):
                 code: list[str] | None = _py_code(argv[k + 1:])
@@ -1640,10 +1667,12 @@ def deletes(cmd: str, powershell: bool = False) -> bool:
 # rules have no opinion: allowed when it only reads (classes A, B) or writes only under
 # a temp folder (class C); one test run, rk command or temp-folder script gets no
 # decision (the normal permission flow, D-292); every other line is denied (TEAM_DENY).
-# The PowerShell tool stays outside (D-293). Ceilings: a command found through a
-# relative PATH entry (., bin) after cd, config the line does not show (git textconv,
-# diff.external, RIPGREP_CONFIG_PATH), and a hard link into the repo made by something
-# other than this rule (cp -l / ln are not allowed here).
+# The PowerShell tool stays outside (D-293). The proof holds for bash and zsh (the
+# Bash tool may run either). Ceilings: a command found through a relative PATH entry
+# (., bin) after cd; config the line does not show in the session repo (git textconv,
+# diff.external, fsmonitor: git runs only there, round 2 F2 / B1), RIPGREP_CONFIG_PATH;
+# shell options the user set (zsh GLOB_SUBST makes a plain $v a pattern); a link or
+# hard link into the repo made outside this rule (cp copies no link, ln is not here).
 TEAM_DENY: str = (
     "Hand it to the lead: this command is not on the teammates' read-only list and "
     "writes outside the temp folder. Put it as a plain line with absolute paths in a "
@@ -1670,10 +1699,12 @@ GIT_READ: frozenset[str] = frozenset({
     "show-ref", "name-rev", "check-ignore", "diff-tree", "count-objects",
 })
 GIT_NEVER: tuple[str, ...] = ("--output", "--open-files-in-pager", "--ext-diff")
-CP_OPTS: tuple[str, frozenset[str]] = ("RrpafinvPLHxu", frozenset({
-    "--recursive", "--archive", "--force", "--interactive", "--no-clobber", "--verbose",
-    "--preserve", "--update", "--dereference", "--no-dereference",
+# cp copies no link as a link (no -P, -a, --no-dereference: F3); -R walks its sources
+CP_OPTS: tuple[str, frozenset[str]] = ("RrpfinvLHxu", frozenset({
+    "--recursive", "--force", "--interactive", "--no-clobber", "--verbose",
+    "--preserve", "--update", "--dereference",
 }))
+WALK_CAP: int = 2000  # entries a cp -R check walks; more: not proven
 MV_OPTS: tuple[str, frozenset[str]] = ("finv", frozenset({
     "--force", "--interactive", "--no-clobber", "--verbose",
 }))
@@ -1709,9 +1740,11 @@ def _mask(skel: str) -> str:
 
 
 def _wild(word: str) -> bool:
-    """A masked word bash would still expand: $, a glob, a brace list, a leading ~."""
+    """A masked word bash or zsh would still expand: $, a glob, a brace list, a
+    leading ~ or = (zsh: =cmd is a path from PATH)."""
     return (
         any(c in word for c in "$*?[" + SUB) or word[:1] == "~"
+        or bool(re.match(r"=[\w./-]", word))
         or ("{" in word and ("," in word or ".." in word))
     )
 
@@ -1723,16 +1756,74 @@ def _temp(word: str, repo: str) -> bool:
     p: str = word.translate(UNLIT)
     if _wild(word) or ".." in p or not os.path.isabs(p):
         return False
-    real: str = os.path.realpath(p)
-    under: list[str] = [
-        os.path.realpath(r).rstrip(os.sep) + os.sep
+    return not _inside(p, repo) and _in_temp(p)
+
+
+def _in_temp(path: str) -> bool:
+    """`path` resolves to a temp folder or below it (/tmp, /private/tmp,
+    /var/folders, $TMPDIR, %TEMP%, %TMP%)."""
+    real: str = os.path.realpath(path) + os.sep
+    return any(
+        real.startswith(os.path.realpath(r).rstrip(os.sep) + os.sep)
         for r in ("/tmp", "/private/tmp", "/var/folders", os.environ.get("TMPDIR"),
                   os.environ.get("TEMP"), os.environ.get("TMP"))
         if r and os.path.realpath(r) != os.path.realpath(os.sep)
-    ]
-    if (real + os.sep).startswith(os.path.realpath(repo).rstrip(os.sep) + os.sep):
-        return False
-    return any(real.startswith(r) for r in under)
+    )
+
+
+PLAIN_VAR: re.Pattern[str] = re.compile(
+    r"\$(?:[A-Za-z_][A-Za-z0-9_]*(?![\[:A-Za-z0-9_])|\{[A-Za-z_][A-Za-z0-9_]*\}"
+    r"|[0-9?$!@*-](?![\[{:])|#(?![A-Za-z0-9_{\[:]))"
+)
+
+
+def _plain_vars(cmd: str) -> bool:
+    """F1, B2: every $ bash or zsh (the Bash tool may run zsh) expands in `cmd` is
+    $name, ${name}, $<digit> or a special parameter ($? $# $$ $! $@ $* $-), or a $
+    both read as a plain character. Not proven: $[ ], $( ), ${...} with a flag,
+    operator, subscript or @P, zsh's $name[..] / $name:mod / $~ $= $^ $+, which
+    evaluate a value as arithmetic, a name, a pattern or a prompt."""
+    q: str = ""
+    i: int = 0
+    n: int = len(cmd)
+    while i < n:
+        c: str = cmd[i]
+        if q == "'":
+            q = "" if c == "'" else q
+        elif c == "\\":
+            i += 1
+        elif c == '"':
+            q = "" if q else '"'
+        elif c == "'" and not q:
+            q = "'"
+        elif c == "$" and cmd[i + 1:i + 2] == "'" and not q:  # $'..': literal
+            i += 2
+            while i < n and cmd[i] != "'":
+                i += 2 if cmd[i] == "\\" else 1
+        elif c == "$":
+            var: re.Match[str] | None = PLAIN_VAR.match(cmd, i)
+            if var is not None:
+                i = var.end() - 1
+            elif cmd[i + 1:i + 2] not in ("", " ", "\t", "\n", '"', "/", ".", ",", ";",
+                                          "|", "&", ")", "%"):
+                return False
+        i += 1
+    return True
+
+
+def _links(paths: list[str]) -> bool:
+    """Some path, or an entry below it, is a symlink, or there are over WALK_CAP
+    entries (not proven)."""
+    seen: int = 0
+    for p in paths:
+        if os.path.islink(p):
+            return True
+        for top, dirs, files in os.walk(p) if os.path.isdir(p) else []:
+            for x in dirs + files:
+                seen += 1
+                if seen > WALK_CAP or os.path.islink(os.path.join(top, x)):
+                    return True
+    return False
 
 
 def _read_names(args: list[str]) -> bool:
@@ -1784,12 +1875,23 @@ def _git_listing(more: list[str], flags: set[str], vals: set[str]) -> bool:
     )
 
 
-def _team_git(a: list[str]) -> bool:
-    """I8 class B git: only -C <dir> / --no-pager before a read-only subcommand form."""
+def _inside(path: str, repo: str) -> bool:
+    """`path` resolves to the repo folder or below it."""
+    root: str = os.path.realpath(repo).rstrip(os.sep) + os.sep
+    return (os.path.realpath(path) + os.sep).startswith(root)
+
+
+def _team_git(a: list[str], repo: str, cwd: str) -> bool:
+    """I8 class B git: only -C <dir> / --no-pager before a read-only subcommand form;
+    never in a repo a teammate could have written (F2, B1: git runs that repo's
+    config): the session's cwd and every -C dir resolve inside the session repo or
+    outside every temp folder (the caller refuses git in a line with cd)."""
     i: int = 0
+    dirs: list[str] = [cwd]
     while a[i:i + 1] in (["-C"], ["--no-pager"]):
+        dirs += [os.path.join(dirs[-1], a[i + 1])] if a[i] == "-C" and a[i + 1:] else []
         i += 2 if a[i] == "-C" else 1
-    if i >= len(a):
+    if i >= len(a) or not all(_inside(d, repo) or not _in_temp(d) for d in dirs):
         return False
     sub: str = a[i]
     more: list[str] = a[i + 1:]
@@ -1822,7 +1924,7 @@ def _team_git(a: list[str]) -> bool:
     return False
 
 
-def _team_b(w: list[str]) -> bool:
+def _team_b(w: list[str], repo: str, cwd: str) -> bool:
     """I8 class B on words with no expansion: readers judged by an option allowlist."""
     n: str = w[0]
     a: list[str] = w[1:]
@@ -1831,20 +1933,22 @@ def _team_b(w: list[str]) -> bool:
     if n in ("bash", "sh"):
         return a[:1] == ["-n"] and _reads(w)
     if n == "git":
-        return _team_git(a)
+        return _team_git(a, repo, cwd)
     if n == "rk":  # 5c: list / show / recent / note list wait for a no-write test
         return a in (["--help"], ["-h"], ["--version"])
     if n == "sort":
         for x in a:
             if x == "--":
                 break
-            if x[:2] == "--" and _long(x, ("--output", "--compress-program")):
+            if x[:2] == "--" and _long(
+                x, ("--output", "--compress-program", "--temporary-directory")
+            ):
                 return False
             if x[:1] == "-" and x[:2] != "--":
                 for ch in x[1:]:
-                    if ch == "o":
+                    if ch in "oT":  # -T: its temp files go to any folder
                         return False
-                    if ch in "ktST":  # takes a value
+                    if ch in "ktS":  # takes a value
                         break
         return True
     if n == "uniq":
@@ -1859,9 +1963,10 @@ def _team_b(w: list[str]) -> bool:
             elif x[:1] != "-" or x == "-":
                 ops += 1
         return ops <= 1 and "--" not in a
-    if n == "file":
+    if n == "file":  # not -C (writes a .mgc), not -z / -Z (may run a decompressor)
         return not any(
-            _long(x, ("--compile",)) or (x[:1] == "-" and x[:2] != "--" and "C" in x)
+            _long(x, ("--compile", "--uncompress", "--uncompress-noreport"))
+            or (x[:1] == "-" and x[:2] != "--" and any(ch in "CzZ" for ch in x))
             for x in a
         )
     return False
@@ -1885,9 +1990,12 @@ def _team_a(w: list[str], m: list[str]) -> bool:
     return n != "read" or _read_names(a)
 
 
-def _team_c(w: list[str], m: list[str], repo: str) -> bool:
+def _team_c(w: list[str], m: list[str], repo: str, cwd: str) -> bool:
     """I8 class C on words with no expansion: tee, mkdir, touch write only temp
-    paths; cp writes only its last operand there; mv moves only temp paths (D-294)."""
+    paths; cp writes only under its temp destination, mv moves only temp paths
+    (D-294). F3: the name each source gets there is checked (a link already there is
+    followed), cp copies no link (-R: no link in a source, none in an existing
+    destination tree)."""
     n: str = w[0]
     opts: list[str] = []
     ops: list[str] = []
@@ -1900,7 +2008,11 @@ def _team_c(w: list[str], m: list[str], repo: str) -> bool:
         else:
             opts.append(x)
     if n == "tee":
-        return all(_temp(x, repo) for x in ops)
+        return all(
+            x.split("=", 1)[0] in ("--append", "--ignore-interrupts", "--output-error")
+            if x[:2] == "--" else all(ch in "aip" for ch in x[1:])
+            for x in opts
+        ) and all(_temp(x, repo) for x in ops)
     if n in ("mkdir", "touch"):
         return bool(ops) and all(x in ("-p", "-v") for x in opts) and all(
             _temp(x, repo) for x in ops
@@ -1912,20 +2024,42 @@ def _team_c(w: list[str], m: list[str], repo: str) -> bool:
         for x in opts
     ):
         return False
-    return all(_temp(x, repo) for x in (ops[-1:] if n == "cp" else ops))
+    dest: str = ops[-1]
+    real: str = os.path.realpath(dest.translate(UNLIT))
+    into: bool = len(ops) > 2 or dest.endswith("/") or os.path.isdir(real)
+    # the name each source gets: dest/<its last part> (src/ under -R: its contents)
+    targets: list[str] = [
+        dest.rstrip("/") + "/" + s.rstrip("/").rsplit("/", 1)[-1]
+        if into and s.rstrip("/").rsplit("/", 1)[-1] not in ("", ".") else dest
+        for s in ops[:-1]
+    ]
+    if not all(_temp(x, repo) for x in [dest, *targets]):
+        return False
+    if n == "mv":
+        return all(_temp(s, repo) for s in ops[:-1])
+    if not any(x in ("-R", "-r", "--recursive") or (
+            x[:2] != "--" and any(ch in "Rr" for ch in x)) for x in opts):
+        return True
+    srcs: list[str] = [os.path.join(cwd, s.translate(UNLIT)) for s in ops[:-1]]
+    follow: bool = any(x == "--dereference" or (x[:2] != "--" and "L" in x)
+                       for x in opts)
+    return not (not follow and _links(srcs)) and not _links(
+        [os.path.realpath(t.translate(UNLIT)) for t in targets]
+    )
 
 
-def _team(cmd: str, repo: str) -> str:
-    """M's verdict on a teammate's Bash line in `repo`: "proven", "" (no decision: one
-    test run, rk command or temp-folder script, D-292) or "deny"."""
+def _team(cmd: str, repo: str, cwd: str) -> str:
+    """M's verdict on a teammate's Bash line in `repo`, run in `cwd`: "proven", ""
+    (no decision: one test run, rk command or temp-folder script, D-292) or "deny"."""
     try:
         lx: _Lexer = _Lexer(cmd, False, [0])
         top, subs = lx.run()
         toks: list[tuple[bool, str]] = _words(_mask(top))
     except _Unreadable:
         return "deny"
-    cmds: list[_Cmd] = [c for p in _pipelines(toks, lx.docs) for c in p]
-    if _team_proof(cmd, repo, toks, cmds) and not subs:
+    pipes: list[list[_Cmd]] = _pipelines(toks, lx.docs)
+    cmds: list[_Cmd] = [c for p in pipes for c in p]
+    if not subs and _team_proof(cmd, repo, cwd, toks, pipes):
         return "proven"
     if (
         not subs and not lx.docs and len(cmds) == 1 and not any(o for o, _ in toks)
@@ -1935,37 +2069,50 @@ def _team(cmd: str, repo: str) -> str:
     return "deny"
 
 
-def _team_proof(cmd: str, repo: str, toks: list[tuple[bool, str]],
-                cmds: list[_Cmd]) -> bool:
-    """I8: the line (lexed `toks`, simple commands `cmds`, masked) only reads or writes
-    only under a temp folder."""
-    # 5a: $( backtick <( >( anywhere in the raw text, quotes too; heredocs (<<, <<<)
-    if len(cmd) > TEAM_MAX or any(t in cmd for t in ("$(", "`", "<(", ">(", "<<")):
+def _team_proof(cmd: str, repo: str, cwd: str, toks: list[tuple[bool, str]],
+                pipes: list[list[_Cmd]]) -> bool:
+    """I8: the line (lexed `toks`, its `pipes` of simple commands, masked) only reads
+    or writes only under a temp folder, read as bash or zsh."""
+    # 5a: $( backtick <( >( anywhere in the raw text, quotes too; heredocs (<<, <<<);
+    # F1 / B2: only plain $name / ${name} / special parameters
+    if (
+        len(cmd) > TEAM_MAX or any(t in cmd for t in ("$(", "`", "<(", ">(", "<<"))
+        or not _plain_vars(cmd)
+    ):
         return False
     for k, (op, t) in enumerate(toks):
         nxt: str = toks[k + 1][1] if k + 1 < len(toks) and not toks[k + 1][0] else ""
         if op and not (
-            t in ("|", "&&", "||", ";", "<")
+            t in ("|", "&&", "||", ";")
+            or (t == "<" and not _wild(nxt)  # m2: no network read
+                and not nxt.startswith(("/dev/tcp/", "/dev/udp/")))
             or (t == ">&" and nxt in ("1", "2"))
             or (t in (">", ">>") and (nxt == "/dev/null" or _temp(nxt, repo)))
         ):
             return False
-    copied: bool = False  # a later write could go through a link cp / mv just made
-    for c in cmds:
-        m: list[str] = c.words
-        while m and m[0] in TEAM_FLOW:
-            m = m[1:]
-        if not m:
-            continue
+    rows: list[tuple[int, _Cmd, list[str]]] = []  # (pipeline, command, words)
+    loop: bool = False
+    for p, pipe in enumerate(pipes):
+        for c in pipe:
+            m: list[str] = c.words
+            while m and m[0] in TEAM_FLOW:
+                loop = loop or m[0] in ("while", "do")
+                m = m[1:]
+            if m:
+                rows.append((p, c, m))
+    names: list[str] = [m[0].translate(UNLIT) for _, _, m in rows]
+    copies: list[int] = [p for (p, _, _), n in zip(rows, names) if n in ("cp", "mv")]
+    loop = loop or "for" in names
+    for (p, c, m), n in zip(rows, names):
         w: list[str] = [x.translate(UNLIT) for x in m]
-        if w[0] == "for":
+        if n == "for":
             if not (LOWER_NAME.fullmatch(w[1] if w[1:] else "")
                     and w[2:3] in ([], ["in"])):
                 return False
             continue
         if (
-            (m[0] != "[" and _wild(m[0])) or "/" in w[0] or ASSIGN.match(m[0])
-            or c.bodies
+            (m[0] != "[" and _wild(m[0])) or "/" in n or ASSIGN.match(m[0])
+            or c.bodies or (n == "git" and "cd" in names)  # F2: git where cd went
         ):
             return False
         write: bool = c.writes
@@ -1973,19 +2120,20 @@ def _team_proof(cmd: str, repo: str, toks: list[tuple[bool, str]],
             pass
         elif any(_wild(x) for x in m):
             return False
-        elif w[0] in ("tee", "cp", "mv", "mkdir", "touch"):
-            if not _team_c(w, m, repo):
+        elif n in ("tee", "cp", "mv", "mkdir", "touch"):
+            if not _team_c(w, m, repo, cwd):
                 return False
-            write = True
-        elif w[0] == "xargs":
+            write = n not in ("cp", "mv") or c.writes
+        elif n == "xargs":
             if not _team_xargs(w, m):
                 return False
-        elif not _team_b(w):
+        elif not _team_b(w, repo, cwd):
             return False
-        if write and copied:
+        # F4: one cp / mv a line; any other write runs in a pipeline before it and
+        # outside a loop (a pipeline's commands run at the same time)
+        if write and copies and (loop or p >= copies[0]):
             return False
-        copied = copied or w[0] in ("cp", "mv")
-    return True
+    return len(copies) <= 1
 
 
 def _team_xargs(w: list[str], m: list[str]) -> bool:
@@ -2096,7 +2244,8 @@ def guard_delete() -> int:
         repo: str | None = _ledger_root(
             os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
         )
-        team: str = _team(cmd, repo) if repo is not None else ""
+        cwd: str = _field(data, "cwd") or os.getcwd()  # git and cp sources (F2, F3)
+        team: str = _team(cmd, repo, cwd) if repo is not None else ""
         if team == "proven":  # R16: the one allow site of the hooks
             return _deny("research-kit: a teammate's read-only or temp-folder line "
                          "(D-286).", "allow")

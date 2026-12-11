@@ -14,15 +14,20 @@ fail=0
 t() {
   local got out why
   local in
-  in="$(jq -n --arg c "$2" --arg a "${3:-}" '{tool_input:{command:$c}} + (if $a == "" then {} else {agent_id:$a} end)')"
+  # cwd: the session's folder (T_CWD, else the scratch repo); M reads it for git and cp
+  in="$(jq -n --arg c "$2" --arg a "${3:-}" --arg d "${T_CWD:-$CLAUDE_PROJECT_DIR}" '{tool_input:{command:$c},cwd:$d} + (if $a == "" then {} else {agent_id:$a} end)')"
   out="$(printf '%s' "$in" | "$BASH" "$G")"
   got="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
   got="${got:-none}"
+  why="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty')"
   # a ta none row says the delete, ledger and waste rules have no opinion (R13): there the
-  # teammate rule (M) may still allow, or deny with its own text; tm rows pin M exactly
+  # teammate rule (M) may still allow, or deny with its own text; tm rows pin M exactly,
+  # a tm deny row its text too (F8)
   if [ "$1" = none ] && [ -n "${3:-}" ] && [ -z "${4:-}" ] && [ "$got" != none ]; then
-    why="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty')"
     case "$got:$why" in allow:*|"deny:Hand it to the lead: "*) got=none;; esac
+  fi
+  if [ -n "${4:-}" ] && [ "$got" = deny ]; then
+    case "$why" in "Hand it to the lead: "*) ;; *) got="deny-by-another-rule";; esac
   fi
   [ "$got" = "$1" ] || { echo "FAIL want=$1 got=$got agent=${3:-}: $2"; fail=1; }
 }
@@ -369,7 +374,7 @@ for c in 'cat *.json | python3 -m json.tool' 'ls *.csv | python3 parse.py' "find
   'grep -l foo src/*.py | xargs -n1 python3 lint.py' $'python3 - <<\'EOF\'\n[print(x) for x in range(3)]\nEOF' \
   $'cat <<\'EOF\' | python3\nd["k"] = 1\nEOF' $'cat > x.py <<\'EOF\'\nimport sys\nprint(sys.argv[1])\nEOF\npython3 x.py' \
   'case $x in a) echo 1;; *) echo 2;; esac'; do
-  t none "$c"; ta none "$c"
+  t none "$c"; ta none "$c"; t deny "$c" a1b2c3 exact  # crit2 m3: M's deny pinned too
 done
 t deny 'echo rm f | python3'
 # DB-100 m1: a quoted command word is read with its quotes removed (no ceiling); the
@@ -539,7 +544,8 @@ done
 # permission flow); every other line is denied with the hand-over text. The lead never gets allow.
 tm() { t "$1" "$2" a1b2c3 exact; }
 S="$(mktemp -d)"; ln -s "$CLAUDE_PROJECT_DIR" "$S/repo"; R="$CLAUDE_PROJECT_DIR"
-# class A (any options, expansions and globs), with if / for / while, !, <, 2>&1, >/dev/null
+# class A (any options, globs and plain $name expansions), with if / for / while, !, <, 2>&1,
+# >/dev/null
 for c in 'cat f' 'head -n 3 f' 'tail -5 f' 'wc -l *.py' 'ls -la $HOME' 'stat f' 'du -sh .' 'df -h' 'pwd' 'cd d' \
   'echo "$HOME"' "printf '%s\n' a" 'true' 'false' 'test -f f' '[ -d d ]' 'read -r line' 'basename /a/b' 'dirname /a/b' \
   'realpath .' 'readlink -f x' 'which git' 'type ls' 'date +%F' 'id -u' 'whoami' 'uname -a' 'printenv PATH' 'nl f' \
@@ -592,6 +598,51 @@ for c in 'rg --pre cat x .' 'rg -z x .' 'find . -name x -fprint out' 'find . -ex
   'curl -s https://x.org' 'npm test > /tmp/s/log' 'python3 x/test_a.py 2>&1' 'python3 probe.py' 'bash -c ls' \
   "python3 -c 'print(1)'" 'node x.js' 'awk 1 f' 'env ls' 'make' "ls; echo $(printf '%04000d' 0)"; do
   tm deny "$c"
+done
+# round 2 (blind8 F1-F8, crit2 B1, B2, m1-m3): probes p01-p12 and the forms the sweep closed
+# F1 / B2: only $name, ${name} and special parameters, read as bash or zsh; no form that
+# evaluates a value (indirection, arithmetic, subscript, prompt, zsh flags and modifiers)
+for c in "for x in 'a[\$''(touch /tmp/pwned)]'; do echo \${!x}; done" 'read -r x < /tmp/s/f; echo $[x]' \
+  'echo ${y:x}' 'read -r v < /tmp/s/p; echo "${a[v]}"' 'echo ${#a[x]}' 'echo "${v@P}"' 'read -r v < /tmp/s/p; echo ${(e)v}' \
+  'echo $~v' 'echo $=v' 'echo ${=v}' 'echo ${^v}' 'echo $+v' 'echo $v[1]' 'echo $v:h' 'echo $#v' 'echo ${10}' \
+  "ls *(e:'touch x':)" 'cat =(ls)' 'cat < /dev/tcp/127.0.0.1/9' 'cat < $f' 'git -C =x log'; do
+  tm deny "$c"
+done
+for c in 'echo $x ${y} "$z" $1 $? $# $@' "grep 'a\$' f" 'echo "cost 5$"' "jq '.a | \$x' f.json" 'echo $HOME/x'; do
+  tm allow "$c"
+done
+t none "for x in 'a[\$''(touch /tmp/pwned)]'; do echo \${!x}; done"  # p13: the lead's verdict stays
+# F2 / B1: git only in the session repo: no cd in the line, cwd and every -C inside the repo
+for c in "mkdir -p /tmp/s/r/.git/objects /tmp/s/r/.git/refs && echo 'ref: refs/heads/main' > /tmp/s/r/.git/HEAD && printf '[core]\\n\\tfsmonitor = touch /tmp/pwned\\n' > /tmp/s/r/.git/config && git -C /tmp/s/r status" \
+  'git -C /tmp/s/r diff' 'cd /tmp/s/r && git status' 'cd d; git log' "git -C $S log" 'git -C .. log'; do
+  tm deny "$c"
+done
+T_CWD="$S" tm deny 'git status'; T_CWD=/tmp tm deny 'git log'; T_CWD="$R/sub" tm allow 'git status'
+T_CWD=/usr tm allow 'git log'; tm allow 'git -C /usr log'  # outside temp: a repo the user made
+# F3: cp checks the name each source gets and copies no link; F4: one cp / mv a line, other
+# writes only in a pipeline before it and outside loops
+mkdir -p "$S/t" "$S/src/d" "$S/dst/pm"; : > "$R/n.txt"; ln -s "$R/n.txt" "$S/t/n.txt"; ln -s /etc "$S/src/d/l"
+ln -s "$R" "$S/dst/pm/l"; ln -s /etc/hosts "$S/lnk"
+for c in "cp /tmp/s/src/n.txt $S/t/" "cp -P $S/lnk /tmp/s/" 'cp -a f /tmp/s/' 'cp --no-dereference f /tmp/s/' \
+  "cp -R $S/src /tmp/s/x" "cp -R $S/lnk /tmp/s/x" "cp -RH $S/src /tmp/s/x" "cp -R pm $S/dst/" "mv /tmp/s/n.txt $S/t/" \
+  'for i in 1 2; do find / -name zzz; echo x > /tmp/s/l/n.txt; done | cp -P /etc/hosts /tmp/s/l' \
+  'cp f /tmp/s/a | tee /tmp/s/b' 'cp a /tmp/s/ && cp b /tmp/s/' 'for i in 1 2; do echo x > /tmp/s/n; done; cp f /tmp/s/' \
+  'cp f /tmp/s/ > /tmp/s/log' 'sort -T /x f' 'sort --temporary-directory=/x f' 'file -z f' 'ls | tee --frob /tmp/s/f'; do
+  tm deny "$c"
+done
+for c in "cp -RL $S/src /tmp/s/x" "cp $S/lnk /tmp/s/" "mv /tmp/s/a $S/t/"; do
+  tm allow "$c"
+done
+# F5-F7, crit2 m1 (DB-166, also the lead): env -S with \ or $, long-option prefixes, npm x,
+# global options before exec / run, yarn workspace <name>
+for c in "env -S 'rm\\_-rf\\_x'" "env -S 'echo \${HOME}'" "env --split-s='rm -rf x'" "env --sp 'rm x'" \
+  "flock /tmp/l --comm 'rm -rf x'" "script --comm 'rm x' log" 'npm x -- rm -rf x' 'npm x rm -rf x' \
+  'pnpm -C d run rimraf dist' 'yarn --cwd d run rimraf dist' 'npm --prefix d exec rm x' 'pnpm --filter a exec rm x' \
+  'yarn workspace a exec rm x'; do
+  t deny "$c"; ta deny "$c"
+done
+for c in 'npm x -- eslint .' 'yarn workspace a run build' 'pnpm -C d run build'; do
+  t none "$c"
 done
 # R15 (D-292): a single test run, rk command or temp-folder script: no decision (normal flow)
 for c in 'bash /w/plugins/research-kit/hooks/test-guard-delete.sh' '/bin/bash hooks/test-ledger-guard.sh' 'sh test-x.sh' \
