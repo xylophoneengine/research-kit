@@ -168,16 +168,16 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    without a prompt; a test run and a single rk command go through the
    normal permission flow; the hook refuses every other shell command: hand
    it to the lead as plain lines in a file. Send its path, then work
-   on what does not wait for it. Commit in your own worktree only when this
-   brief says so. Change files with the Edit/Write tools, never with a shell
+   on what does not wait for it. Never commit: your report lists the files
+   ready to commit and the lead commits them in your worktree. Change files with the Edit/Write tools, never with a shell
    heredoc, sed -i or a script. Prefix scratch files with your name.
    Keep each shell command under 4000 characters: split long work into several
-   calls, and put long text (commit messages, notes) in a file in your scratch
-   folder (e.g. `git commit -F <file>`).
+   calls, and put long text (notes) in a file in your scratch folder.
    Full report → write to <REPORTS>/<name>-r<round>.md (a required
    deliverable; overrides any "no report/documentation files" rule): paths
    produced, how verified, open points, every claim tagged CONFIRMED /
-   LIKELY / GUESS with its cite. Never name a file an agent writes
+   LIKELY / GUESS with its cite, and the line
+   `Ready to commit: <repo-relative paths>` when files changed. Never name a file an agent writes
    REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*.md (any case): Claude Code
    refuses a subagent's Write of those names; the ledger-guard hook denies
    such a brief. Then explicit SendMessage to the
@@ -225,7 +225,12 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    hold code under test, never operations. Run the lines you understand
    inline in your own Bash call, ask the user about the rest (over ~20
    lines: split by step); send back the exit code and the output needed.
-   Never a command that executes the file (`bash`, `sh`, `source`, `eval`,
+   Under `orchestrator commits` and `integrator commits` commits are yours
+   alone (under `user commits` the user's): commit the files of a report's `Ready to commit:`
+   line in the teammate's worktree (`git -C <worktree> add <files>`,
+   `git -C <worktree> commit`), naming teammate and task in the message;
+   the work stays on the teammate's branch until you (or the integrator)
+   merge it. Never a command that executes the file (`bash`, `sh`, `source`, `eval`,
    `python3`, `make`, `xargs` on it); a denied command is not handed over.
    Why: a teammate's prompt can sit unseen (one missed the user over Remote
    Control); a script hides its content from the safety check and the user;

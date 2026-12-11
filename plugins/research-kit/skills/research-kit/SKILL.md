@@ -304,8 +304,19 @@ Full mode only (light has no stage entries: say so and stop).
 4. One todo per step, with the owner the checklist names. Lead steps: the lead
    does them. Teammate steps: brief a named teammate when a team runs;
    one-on-one (the default, core section 1) the lead does them too.
+5. Confirm each step's output exists before the next step. The archive and its
+   README file index come before the sign-off question, so the user sees the
+   finished record; the sign-off and `stage-close` events are not in the
+   archive. After closing, the stage folder is frozen; a stage closed too
+   early: `rk reopen S-<n> --note "<why>"`, then the checklist again with a
+   new sign-off.
+6. End by telling the user what is left for them: optional `/export` into
+   the stage's chat folder (it holds the tail the archive lacks), and committing (local-only repo: nothing under pm/ is committed).
 
-**Checklist** (each step with its owner). Ledger events cannot be in the
+### Stage close checklist
+
+The steps below are the ones other texts cite by number ("step 5 of the stage
+close checklist"). Each step names its owner. Ledger events cannot be in the
 archive, so the two that end the stage (sign-off, `stage-close`) come after
 it, and the main transcript is copied last. Why: a step that needs the stage
 open (the archive task) must run before `stage-close`; sign-off needs the
@@ -366,14 +377,6 @@ finished record in front of the user.
 
 Edits made after a critic's YES go into the close note of their task (team
 skill, step 6).
-5. Confirm each step's output exists before the next step. The archive and its
-   README file index come before the sign-off question, so the user sees the
-   finished record; the sign-off and `stage-close` events are not in the
-   archive. After closing, the stage folder is frozen; a stage closed too
-   early: `rk reopen S-<n> --note "<why>"`, then the checklist again with a
-   new sign-off.
-6. End by telling the user what is left for them: optional `/export` into
-   the stage's chat folder (it holds the tail the archive lacks), and committing (local-only repo: nothing under pm/ is committed).
 
 ## Changing a generic rule
 
