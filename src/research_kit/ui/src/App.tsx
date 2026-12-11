@@ -103,6 +103,8 @@ export default function App() {
   // grouped by item: a group row (click or Up / Down) opens its entry at the Notes section;
   // only that row: a link followed inside the pane opens as anywhere else (blind10 5)
   const pendingNotes = useRef<string | null>(null);
+  // the note ids as the notes table shows them (hand sort included), for the pane's step after a remove (DB-190)
+  const shownNotes = useRef<string[]>([]);
   const scrollNotes = (): void => document.querySelector("[data-notes]")?.scrollIntoView({ block: "start" });
   const atNotes =
     (go: (id: string) => void) =>
@@ -297,7 +299,7 @@ export default function App() {
                       onStep={atNotes((id) => patch({ e: id }))}
                     />
                   ) : (
-                    <NotesTab rows={nRows} total={notes?.notes.length ?? 0} error={notesError} {...walk} />
+                    <NotesTab rows={nRows} total={notes?.notes.length ?? 0} error={notesError} shown={shownNotes} {...walk} />
                   ))}
                 {route.tab === "inbox" && (
                   <InboxTab
@@ -331,7 +333,7 @@ export default function App() {
                       ids={ids}
                       onNotes={setNotes}
                       // crit3 m10: a removed note leaves the rows: the pane moves on, no "no such note"
-                      onRemoved={() => patch({ e: neighbour(nRows, note.id) })}
+                      onRemoved={() => patch({ e: neighbour(shownNotes.current.map((id) => ({ id })), note.id) })}
                     />
                   ) : item ? (
                     <ItemDetail key={item.id} it={item} ids={ids} onNotes={setNotes} />

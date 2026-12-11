@@ -203,6 +203,14 @@ test("B4 + DB-125 m11: a mid-chain entry shows both supersede rows and the whole
   expect(two).not.toContain(">chain</dt>");
 });
 
+test("DB-190: a chain whose last entry was dropped does not say `in force`", () => {
+  const d = (id: string, extra: Record<string, string>, status = "superseded"): Entry =>
+    ({ ...base, id, type: "decision", title: id, status, extra });
+  const es = [d("D-1", { superseded_by: "D-2" }), d("D-2", { supersedes: "D-1", superseded_by: "D-3" }), d("D-3", { supersedes: "D-2" }, "dropped")];
+  const html = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv], es)} id="D-2" />);
+  expect(row(html, "chain")).toBe("D-1 → D-2 → D-3 (dropped)");
+});
+
 test("DB-121: an entry gets the same pane tree with or without a git trace (a new trace keeps a Notes draft)", () => {
   const f = { path: "a.txt", old: "", status: "M" as const, add: 1, del: 0, commit: "" };
   const plain: Entry = { ...base, id: "T-1", type: "task", title: "t", status: "open" };

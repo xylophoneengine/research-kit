@@ -109,6 +109,15 @@ const noteLis = (html: string): [string, string][] =>
   [...html.matchAll(/<li[^>]*data-note="([^"]+)"[^>]*>([\s\S]*?)<\/li>/g)].map((m) => [m[1], m[2]]);
 const buttons = (s: string): string[] => [...s.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((m) => m[1].trim());
 
+// DB-190: the notes table hands App the ids as it shows them (a hand sort is a click: DOM test, DB-187)
+test("DB-190: NotesTab gives its shown row order to `shown`, for the pane's step after a remove", () => {
+  const shown = { current: [] as string[] };
+  const rows = noteRows(DATA.notes, ENTRIES, parseRoute("#/notes"));
+  const html = renderToStaticMarkup(<NotesTab rows={rows} total={DATA.notes.length} error={null} shown={shown} {...walk} />);
+  expect(shown.current).toEqual(rowIds(html));
+  expect(shown.current.length).toBe(rows.length);
+});
+
 test("R11 (1) detail: a Notes section between the fields and the history", () => {
   const html = detail(DATA);
   const at = html.indexOf(">Notes</h3>");

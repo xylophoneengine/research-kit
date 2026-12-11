@@ -114,7 +114,7 @@ describe("the poll", () => {
     expect(calls()).toEqual([2, 1, 2]);
   });
 
-  test("a failed reload is fetched again on the next probe, though the stamp did not change (DB-188 F3)", async () => {
+  test("a failed reload is fetched again on the third probe after it, though the stamp did not change (DB-188 F3, DB-192 L2)", async () => {
     const v = render(<Page />);
     await settle();
     server.head = { ledger: "2", notes: "1" };
@@ -123,11 +123,14 @@ describe("the poll", () => {
     expect(calls()).toEqual([2, 2, 1]);
     expect(v.getByTestId("ledger-error").textContent).toBe("ledger read failed");
     expect(v.getByTestId("repo").textContent).toBe("/r"); // the last good data stays
-    await advance(POLL_MS); // same stamps as the probe before
-    expect(calls()).toEqual([3, 3, 1]);
+    await advance(POLL_MS * 2); // same stamps as the probe before: not refetched on every probe
+    expect(calls()).toEqual([4, 2, 1]);
+    expect(v.getByTestId("ledger-error").textContent).toBe("ledger read failed");
+    await advance(POLL_MS); // the third probe after the failure fetches it again
+    expect(calls()).toEqual([5, 3, 1]);
     expect(v.getByTestId("ledger-error").textContent).toBe("ok");
     await advance(POLL_MS); // and now nothing is left to fetch
-    expect(calls()).toEqual([4, 3, 1]);
+    expect(calls()).toEqual([6, 3, 1]);
   });
 });
 

@@ -127,14 +127,13 @@ export function cardDate(e: Entry, events: Ev[], stages: Map<string, Entry>, now
   const word = DATE_WORD[boardCol(e)] ?? "closed";
   const shown = shownStatus(e);
   const src = shown !== e.status ? (stages.get(e.stage) ?? e) : e;
-  const ok = (s: string): boolean => DAY_RE.test(s.slice(0, 10));
   const ev = events
     .filter((x) => x.id === src.id && x.f.status === shown && !(x.ev === "add" && src.extra.imported === true))
     .pop();
   const day =
     word === "created"
       ? entryDay(e)
-      : ev && ok(ev.ts) ? ev.ts.slice(0, 10) : word === "started" && ok(e.started) ? e.started.slice(0, 10) : entryDay(e);
+      : (ev && tsDay(ev.ts)) || (word === "started" && tsDay(e.started)) || entryDay(e);
   return day ? `${word} ${cardDay(day, now)}` : word;
 }
 
@@ -240,7 +239,8 @@ export function makeProbe(
   return (first = false) => {
     if (busy || (!first && !visible())) return Promise.resolve();
     busy = true;
-    return head()
+    // DB-191: a head() that throws at once (no AbortSignal.timeout) is a failed probe too
+    return new Promise<Head>((ok) => ok(head()))
       .then(apply, () => apply(null))
       .finally(() => {
         busy = false;
@@ -248,24 +248,40 @@ export function makeProbe(
   };
 }
 
-// the poll's memory: the last stamp seen, and whether the last probe failed
-export type LiveState = { last: Head | null; down: boolean };
+// the poll's memory: the last stamp seen, whether the last probe failed, and for a part
+// whose reload failed the probes left before it is fetched again (DB-192)
+export type LiveState = { last: Head | null; down: boolean; retry: Partial<Record<keyof Head, number>> };
+export const LIVE_START: LiveState = { last: null, down: false, retry: {} };
 const BOTH: (keyof Head)[] = ["ledger", "notes"];
+// a part whose reload failed is fetched again on every 3rd probe (6 s), sooner when its
+// stamp changes; not on every probe, which would refetch a 1-2 MB ledger every 2 s
+export const RETRY_PROBES = 3;
 
 // One poll step: what to fetch again after probe answer `got` (null: the probe failed).
-// The first answer loads both; then only a part whose stamp changed. A failed probe
-// loads both once (their errors show; the first time it is the page's first load), and
-// the first answer after it loads both again (clears the errors).
+// The first answer loads both; then only a part whose stamp changed, or whose failed
+// reload is due again. A failed probe loads both once (their errors show; the first time
+// it is the page's first load), and the first answer after it loads both again (clears
+// the errors).
+// ponytail: that is two full loads for one timed-out probe on a busy server (DB-192
+// L3); fine for a local single-user server. Fix if it hurts: a probe failing alone
+// (not the data) could load nothing while `last` is known.
 export function nextLoad(s: LiveState, got: Head | null): { state: LiveState; load: (keyof Head)[] } {
-  if (got === null) return { state: { last: s.last, down: true }, load: s.down ? [] : BOTH };
-  const load = s.last === null || s.down ? BOTH : BOTH.filter((k) => got[k] !== s.last?.[k]);
-  return { state: { last: got, down: false }, load };
+  if (got === null) return { state: { ...s, down: true, retry: s.down ? s.retry : {} }, load: s.down ? [] : BOTH };
+  const all = s.last === null || s.down;
+  const retry: LiveState["retry"] = {};
+  const load = BOTH.filter((k) => {
+    const left = s.retry[k];
+    if (all || got[k] !== s.last?.[k] || (left !== undefined && left <= 1)) return true;
+    if (left !== undefined) retry[k] = left - 1;
+    return false;
+  });
+  return { state: { last: got, down: false, retry }, load };
 }
 
-// DB-188 F3: a reload of part `k` failed: forget its stamp, so the next probe fetches it
-// again even when the files did not change ("" is no stamp the server sends)
+// DB-188 F3: a reload of part `k` failed: fetch it again after RETRY_PROBES probes even
+// when the files did not change (DB-192: not on every probe)
 export function loadFailed(s: LiveState, k: keyof Head): LiveState {
-  return s.last ? { ...s, last: { ...s.last, [k]: "" } } : s;
+  return s.last ? { ...s, retry: { ...s.retry, [k]: RETRY_PROBES } } : s;
 }
 
 export type DiffResponse = {
@@ -325,6 +341,12 @@ export function supersedeChain(idx: Map<string, Entry>, id: string): string[] {
   return out;
 }
 
+// DB-190: what the chain row says of its last entry: "in force", except that a dropped
+// one is not (it says "dropped"); a last id the ledger does not hold stays "in force"
+export function chainEnd(idx: Map<string, Entry>, chain: string[]): string {
+  return idx.get(chain[chain.length - 1])?.status === "dropped" ? "dropped" : "in force";
+}
+
 export function fetchNotes(): Promise<NotesData> {
   return fetchJson<NotesData>("/api/notes");
 }
@@ -373,6 +395,13 @@ export function fmtTs(ts: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+// the local day "YYYY-MM-DD" of a timestamp (fmtTs, the detail pane's clock; DB-189: not the
+// day of whoever wrote it); "" when `ts` is no timestamp or day
+export function tsDay(ts: string): string {
+  const d = fmtTs(ts).slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : "";
+}
+
 // ---- the notes and inbox tabs (T-193): rows and filters as on the list tab ----------
 export const ITEM_STATUSES: InboxItem["status"][] = ["pending", "migrated", "dismissed"];
 export const DEFAULT_ITEM_STATUS = ["pending"]; // the inbox tab's status filter when none is set
@@ -406,7 +435,8 @@ function linkKeys(n: Note, entries: Map<string, Entry>): string[] {
 // the notes tab grouped by item (T-193, the user): each ledger entry the notes link, with
 // its note count, in the list tab's default order; `none` = the notes with no such link.
 // The count is what the entry's Notes section shows (blind10 7): a note on an entry also
-// counts under each entry that supersedes it, up the chain (D-210 `from <id>`)
+// counts under each entry that supersedes it, up the chain (D-210 `from <id>`), and under
+// the stage of a linked entry (DB-186: the same notes the `linked=<stage>` filter picks)
 export function noteGroups(
   notes: Note[],
   entries: Map<string, Entry>,
@@ -418,6 +448,11 @@ export function noteGroups(
     const known = n.links.filter((x) => entries.has(x));
     if (known.length === 0) none++;
     const under = new Set<string>(); // once per entry, also with several links on one chain
+    // DB-186: the stage of a linked entry counts it too, as the link filter (linkKeys) matches it
+    for (const x of known) {
+      const st = entries.get(x)?.stage;
+      if (st && entries.has(st)) under.add(st);
+    }
     for (const x of known) {
       for (let cur: unknown = x; typeof cur === "string" && entries.has(cur) && !under.has(cur); ) {
         under.add(cur);
@@ -710,7 +745,7 @@ export function earlierTitles(events: Ev[], id: string): { title: string; until:
   for (const ev of own) {
     const t = ev.f.title;
     if (typeof t !== "string") continue;
-    if (cur !== null && t !== cur && !opens.has(ev)) out.push({ title: cur, until: ev.ts.slice(0, 10) });
+    if (cur !== null && t !== cur && !opens.has(ev)) out.push({ title: cur, until: tsDay(ev.ts) || ev.ts.slice(0, 10) });
     cur = t;
   }
   return out.reverse();
@@ -1056,7 +1091,7 @@ export function age(e: Entry, now: Date): string {
 // detail pane's clock, B6)
 export function eventDay(ev: Ev, entry: Entry | undefined): string {
   const d = ev.ev === "add" ? entry?.extra.date : undefined;
-  return typeof d === "string" ? d : fmtTs(ev.ts).slice(0, 10);
+  return typeof d === "string" ? d : fmtTs(ev.ts).slice(0, 10); // not tsDay: an odd ts shows as it is
 }
 
 // The timeline log's rows: the events of `entries`, newest day first (oldest first with
@@ -1114,10 +1149,10 @@ export function shortDay(day: string): string {
 }
 
 // The day an entry sits on: extra.date of an imported entry, else the day it
-// was created; "" when neither is a YYYY-MM-DD day.
+// was created (its local day, DB-189); "" when neither is a YYYY-MM-DD day.
 export function entryDay(e: Entry): string {
   const d = e.extra.date;
-  for (const s of [typeof d === "string" ? d : "", e.created.slice(0, 10)]) {
+  for (const s of [typeof d === "string" ? d : "", tsDay(e.created)]) {
     if (DAY_RE.test(s)) return s;
   }
   return "";
@@ -1149,7 +1184,7 @@ export function stageGroups(all: Entry[], entries: Entry[], forecast?: Record<st
     );
     const live = stage !== null && !CLOSED.has(stage.status) && stage.status !== "planned";
     const days = [...its, ...(stage ? [stage] : [])].map(entryDay);
-    if (stage && !live && DAY_RE.test(stage.updated.slice(0, 10))) days.push(stage.updated.slice(0, 10));
+    if (stage && !live && tsDay(stage.updated)) days.push(tsDay(stage.updated));
     const real = days.filter(Boolean).sort();
     return { key, stage, items: its, first: real[0] ?? "", last: real[real.length - 1] ?? "", live };
   };
@@ -1176,7 +1211,7 @@ export function stageSpan(g: Group, queue: string[] | undefined, events: Ev[]): 
   }
   if (!st) return g.first ? `${shortDay(g.first)} – ${shortDay(g.last)}` : "no date";
   const own = events.filter((ev) => ev.id === st.id);
-  const day = (ev: Ev | undefined): string => (ev && DAY_RE.test(ev.ts.slice(0, 10)) ? ev.ts.slice(0, 10) : "");
+  const day = (ev: Ev | undefined): string => (ev ? tsDay(ev.ts) : "");
   const start = day([...stageOpens(own)].pop()) || entryDay(st);
   if (!start) return "no date";
   if (g.live) return `${shortDay(start)} – now`;

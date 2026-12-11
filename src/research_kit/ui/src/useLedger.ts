@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  fetchHead, fetchLedger, fetchNotes, loadFailed, makeProbe, nextLoad,
+  fetchHead, fetchLedger, fetchNotes, LIVE_START, loadFailed, makeProbe, nextLoad,
   type Head, type Ledger, type LiveState, type NotesData,
 } from "@/lib/ledger";
 
@@ -50,16 +50,19 @@ export function useFetched<T>(load: () => Promise<T>): {
 
 // B1: the first load, then a probe of GET /api/head every POLL_MS while the page is
 // visible, and at once on focus or when the page shows again; a part is fetched again
-// only when its stamp changed (nextLoad), or when its last reload failed (loadFailed). A
+// only when its stamp changed (nextLoad), or when its last reload failed (loadFailed;
+// retried every RETRY_PROBES probes, not every probe, DB-192 L2). A
 // reload replaces the data in place: nothing remounts, so a typed draft, the selection,
 // filters (the route) and scroll stay. One probe at a time; it times out (makeProbe).
 // ponytail: while agents append every few seconds, each probe that sees a new stamp
 // refetches and refolds the whole 1-2 MB ledger, so up to one full load per POLL_MS.
-// Upgrade path if that hurts: fetch only the events after the last seen line (a
+// Two more cost cases (DB-192): a part that keeps failing with unchanged files is
+// refetched every RETRY_PROBES probes (6 s); a timed-out probe loads both parts once, and
+// both again on the next good probe (nextLoad). Upgrade path if that hurts: fetch only the events after the last seen line (a
 // `since` query on /api/ledger) and fold them in, or poll slower while nothing is typed.
 export function useLive(reloadLedger: () => Promise<boolean>, reloadNotes: () => Promise<boolean>): void {
   useEffect(() => {
-    let state: LiveState = { last: null, down: false };
+    let state: LiveState = LIVE_START;
     let gone = false;
     const apply = (got: Head | null): void => {
       if (gone) return;

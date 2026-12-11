@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "@/App";
 import { NotesTab } from "@/components/Notes";
 import { entry, newServer, stubFetch } from "@/lib/fakeServer";
-import type { Note } from "@/lib/ledger";
+import { neighbour, type Note } from "@/lib/ledger";
 import { POLL_MS } from "@/useLedger";
 
 beforeEach(() => {
@@ -86,4 +86,14 @@ test("a notes column header click sorts: ascending, descending, then the incomin
   expect(th("id").getAttribute("aria-sort")).toBe("ascending");
   expect(th("author").getAttribute("aria-sort")).toBe("none");
   expect(ids()).toEqual(["N-1", "N-2", "N-3"]);
+});
+
+test("a hand-sorted notes table hands App the shown order, so the pane steps by it after a remove (DB-190)", () => {
+  const shown = { current: [] as string[] };
+  const v = render(<NotesTab rows={ROWS} total={3} error={null} shown={shown} selected={null} onSelect={noop} onStep={noop} />);
+  expect(shown.current).toEqual(["N-3", "N-1", "N-2"]);
+  fireEvent.click(within(v.getByRole("columnheader", { name: /author/ })).getByRole("button"));
+  expect(shown.current).toEqual(["N-2", "N-3", "N-1"]); // abe, mia, zed
+  // App removes N-2: the pane moves to the next shown row, N-3 (the default order would give N-1)
+  expect(neighbour(shown.current.map((id) => ({ id })), "N-2")).toBe("N-3");
 });

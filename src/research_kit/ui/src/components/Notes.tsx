@@ -57,7 +57,7 @@ function useWrite(onNotes: OnNotes): { busy: boolean; error: string; send: Send 
   return { busy, error, send };
 }
 
-const day = (ts: string): string => ts.slice(0, 10);
+const day = (ts: string): string => fmtTs(ts).slice(0, 10); // the local day (DB-189)
 const linkBtn = "text-primary hover:underline disabled:opacity-50";
 
 function Refused({ error }: { error: string }) {
@@ -267,7 +267,9 @@ function RowTable<T extends { id: string }>({
   selected,
   onSelect,
   onStep,
+  shown,
 }: Rows & {
+  shown?: React.MutableRefObject<string[]>; // gets the row ids as shown, hand sort included (DB-190)
   cols: string[];
   keys: ((r: T) => string)[]; // one per column
   wide: number;
@@ -278,6 +280,7 @@ function RowTable<T extends { id: string }>({
   const rows = sortRows(incoming, sort ? keys[sort.col] : null, sort?.desc ?? false);
   const header = (col: number): void =>
     setSort(sort?.col !== col ? { col, desc: false } : sort.desc ? null : { col, desc: true });
+  if (shown) shown.current = rows.map((r) => r.id); // same value on every render: safe to set here
   useRowWalk(rows, selected, onStep);
   return (
     <Table className="text-xs">
@@ -348,8 +351,9 @@ export function NotesTab({
   rows,
   total,
   error,
+  shown,
   ...walk
-}: Rows & { rows: Note[]; total: number; error: string | null }) {
+}: Rows & { rows: Note[]; total: number; error: string | null; shown?: React.MutableRefObject<string[]> }) {
   if (error) return <div className="p-3"><LoadError what="notes" error={error} /></div>;
   return (
     <div data-block="notes">
@@ -359,6 +363,7 @@ export function NotesTab({
         keys={[(n) => n.id, (n) => n.author, (n) => n.created, (n) => n.links.join(" "), (n) => n.text]}
         wide={4}
         rows={rows}
+        shown={shown}
         cells={(n) => [
           n.id,
           <span className={n.author === USER ? "" : "font-semibold"}>{n.author}</span>,

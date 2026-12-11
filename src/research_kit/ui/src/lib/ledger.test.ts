@@ -671,7 +671,7 @@ test("cardDate: word and day by column (T-133)", () => {
   expect(d(e({ status: "done" }))).toBe("closed 9 Nov");
   expect(d(e({ id: "T-6", status: "done" }))).toBe("closed 24 Dec 2025"); // an `add` closes a direct entry
   expect(d(e({ id: "T-8", status: "dropped" }))).toBe("closed 5 Nov"); // no event: created
-  expect(d(e({ id: "T-9", status: "running", started: "2026-11-12T08:00:00+01:00" }))).toBe("started 12 Nov");
+  expect(d(e({ id: "T-9", status: "running", started: "2026-11-12T12:00:00+01:00" }))).toBe("started 12 Nov"); // midday: the same local day in any zone (DB-189)
   expect(d(e({ id: "T-7", status: "done", extra: { imported: true, date: "2026-03-02" } }))).toBe("closed 2 Mar");
   expect(d(e({ id: "T-7", status: "done", created: "" }))).toBe("closed 20 Nov"); // no day, but an event
   expect(d(e({ id: "T-8", status: "done", created: "" }))).toBe("closed"); // no day at all
@@ -1152,7 +1152,7 @@ test("DB-125: sortRows: a column key ascending or descending, numbers by value; 
 
 test("B1: nextLoad: load what changed; the first probe loads all; a failed probe loads once, recovery loads all", () => {
   const h = (ledger: string, notes: string): lib.Head => ({ ledger, notes });
-  let s: lib.LiveState = { last: null, down: false };
+  let s: lib.LiveState = lib.LIVE_START;
   const step = (got: lib.Head | null): string[] => {
     const r = lib.nextLoad(s, got);
     s = r.state;
@@ -1167,21 +1167,47 @@ test("B1: nextLoad: load what changed; the first probe loads all; a failed probe
   expect(step(h("b", "y"))).toEqual(["ledger", "notes"]); // back: clear the error
   expect(step(h("b", "y"))).toEqual([]);
   // the very first probe fails: load anyway (the page must show something)
-  s = { last: null, down: false };
+  s = lib.LIVE_START;
   expect(step(null)).toEqual(["ledger", "notes"]);
 });
 
-test("DB-188 F3: a failed reload is tried again on the next probe, though the files did not change", () => {
+test("DB-188 F3, DB-192 L2: a failed reload is tried again every RETRY_PROBES probes, sooner when the stamp changes", () => {
   const h: lib.Head = { ledger: "a", notes: "x" };
-  let s: lib.LiveState = lib.nextLoad({ last: null, down: false }, h).state; // both loaded
-  s = lib.loadFailed(s, "ledger"); // the ledger fetch failed (a 500, a network blip)
-  let r = lib.nextLoad(s, h);
-  expect(r.load).toEqual(["ledger"]); // same stamps, but the ledger is fetched again
-  s = r.state;
-  r = lib.nextLoad(s, h);
-  expect(r.load).toEqual([]); // that one went through: quiet again
+  let s: lib.LiveState = lib.nextLoad(lib.LIVE_START, h).state; // both loaded
+  const step = (got: lib.Head): string[] => {
+    const r = lib.nextLoad(s, got);
+    s = r.state;
+    return r.load;
+  };
+  s = lib.loadFailed(s, "ledger"); // the ledger fetch failed (a 500, a broken line)
+  // unchanged files: the ledger is not refetched on every probe, only on every 3rd
+  expect([step(h), step(h), step(h)]).toEqual([[], [], ["ledger"]]);
+  s = lib.loadFailed(s, "ledger"); // it failed again: the same wait
+  expect([step(h), step(h), step(h)]).toEqual([[], [], ["ledger"]]);
+  expect(step(h)).toEqual([]); // that one went through: quiet again
+  expect(step(h)).toEqual([]);
+  // a changed stamp does not wait
+  s = lib.loadFailed(s, "ledger");
+  expect(step({ ledger: "b", notes: "x" })).toEqual(["ledger"]);
+  expect(step({ ledger: "b", notes: "x" })).toEqual([]); // and the wait is over
+  // the other part is not held back by the failed one
+  s = lib.loadFailed(s, "ledger");
+  expect(step({ ledger: "b", notes: "y" })).toEqual(["notes"]);
   // before any answer there is nothing to forget: the next probe loads both anyway
-  expect(lib.loadFailed({ last: null, down: true }, "notes")).toEqual({ last: null, down: true });
+  expect(lib.loadFailed(lib.LIVE_START, "notes")).toEqual(lib.LIVE_START);
+});
+
+test("DB-191: a head function that throws at once is a failed probe, the poll is not stuck busy", async () => {
+  const head = vi.fn((): Promise<lib.Head> => {
+    throw new TypeError("AbortSignal.timeout is not a function");
+  });
+  const got: (lib.Head | null)[] = [];
+  const probe = lib.makeProbe(head, (x) => got.push(x), () => true);
+  await probe(true);
+  expect(got).toEqual([null]);
+  await probe(true);
+  expect(head).toHaveBeenCalledTimes(2); // busy was cleared
+  expect(got).toEqual([null, null]);
 });
 
 test("DB-188 F4: a probe that never answers times out; the poll is free again and probes on", async () => {
@@ -1209,4 +1235,44 @@ test("DB-188 F4: a probe that never answers times out; the poll is free again an
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+test("DB-189: day slices are the local day, not the writer's: tsDay, entryDay, earlierTitles until, stageGroups, cardDate", () => {
+  // 23:30 at -10:00 is the next day in most zones east of it; every slice must agree with the local clock
+  const late = "2026-11-13T23:30:00-10:00";
+  expect(lib.tsDay(late)).toBe(localDay(late));
+  expect(lib.tsDay("2026-11-13")).toBe("2026-11-13");
+  expect(lib.tsDay("not a time")).toBe("");
+  expect(entryDay({ ...base, id: "T-5", type: "task", title: "t", status: "open", owner: "", stage: "", created: late })).toBe(localDay(late));
+  const ev = (line: number, ts: string, f: Record<string, unknown>): Ev => ({ line, ts, who: "lead", ev: "set", id: "S-2", f });
+  const evs = [ev(1, "2026-11-10T09:00:00+01:00", { title: "a" }), ev(2, late, { title: "b" })];
+  expect(earlierTitles(evs, "S-2")).toEqual([{ title: "a", until: localDay(late) }]);
+  // a closed stage's last day is its update day, in local time
+  const st: Entry = { ...base, id: "S-2", type: "stage", title: "02-x", status: "done", owner: "", stage: "", updated: late };
+  expect(stageGroups([st], [st])[0].last).toBe([localDay(base.created), localDay(late)].sort().pop());
+  // the board card's day: the day of the last status event, local
+  const t: Entry = { ...base, id: "T-6", type: "task", title: "t", status: "done", owner: "", stage: "" };
+  const done: Ev = { line: 3, ts: late, who: "lead", ev: "set", id: "T-6", f: { status: "done" } };
+  const day = localDay(late);
+  expect(cardDate(t, [done], new Map(), new Date(`${day}T12:00:00`))).toBe(`closed ${+day.slice(8)} ${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][+day.slice(5, 7) - 1]}`);
+});
+
+test("DB-186: the notes grouping counts a note on an entry of a stage under that stage, as the linked=<stage> filter picks it", () => {
+  const stage: Entry = { ...base, id: "S-8", type: "stage", title: "08-x", status: "open", owner: "", stage: "" };
+  const task: Entry = { ...base, id: "T-8", type: "task", title: "t", status: "open", owner: "", stage: "S-8" };
+  const other: Entry = { ...base, id: "T-9", type: "task", title: "o", status: "open", owner: "", stage: "S-7" };
+  const ix = new Map([stage, task, other].map((e) => [e.id, e]));
+  const nt = (id: string, links: string[]): lib.Note =>
+    ({ id, text: "x", links, author: "user", created: "2026-11-13", updated: "2026-11-13", history: [] });
+  const notes = [nt("N-1", ["T-8"]), nt("N-2", ["S-8"]), nt("N-3", ["T-9"])];
+  const types = { task: "T", stage: "S" };
+  const filtered = lib.noteRows(notes, ix, parseRoute("#/notes?link=S-8")).map((n) => n.id).sort();
+  expect(filtered).toEqual(["N-1", "N-2"]);
+  const g = lib.noteGroups(notes, ix, types);
+  const count = (id: string): number => g.rows.find((r) => r.id === id)?.n ?? 0;
+  expect(count("S-8")).toBe(filtered.length); // the filter and the group agree
+  expect(count("T-8")).toBe(1); // the task row keeps its own notes
+  expect(count("S-7")).toBe(0); // a stage the ledger does not hold gets no row
+  // one note on the stage and on its task counts once under the stage
+  expect(lib.noteGroups([nt("N-4", ["S-8", "T-8"])], ix, types).rows.find((r) => r.id === "S-8")?.n).toBe(1);
 });

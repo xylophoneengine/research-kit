@@ -24,6 +24,7 @@ import {
   shownStatus,
   stageCodeOf,
   storedLine,
+  chainEnd,
   supersedeChain,
   supersededBy,
   unclaimInfo,
@@ -349,7 +350,7 @@ export function EntryDetail({
                 {x === e.id ? <span className="font-semibold">{x}</span> : <IdLink id={x} ledgerIds={ids} />}
               </span>
             ))}{" "}
-            (in force)
+            ({chainEnd(idx, chain)})
           </>
         )] as [string, React.ReactNode]]
       : []),
