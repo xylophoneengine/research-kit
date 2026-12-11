@@ -354,6 +354,11 @@ for h in pin edit ask; do
   pid="$(cat "$SL/pid")"; [ -n "$pid" ] || { echo "FAIL slow-rk-$h: rk was not run"; fail=1; }
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { echo "FAIL slow-rk-$h: the child still runs"; fail=1; kill "$pid"; }
 done
+# crit1 m2 / blind9 F2: the hook waits one second longer than rk's own recall wait, so
+# rk's cut decides: an rk that answers 0.6 s after RK_RECALL_WAIT=0.5 is still read
+LT="$(mktemp -d)"; printf '#!/bin/sh\nsleep 1.1\necho "[rk recall] late but in time"\n' > "$LT/rk"; chmod +x "$LT/rk"
+out="$(RK_BIN="$LT/rk" RK_RECALL_WAIT=0.5 pin "$Q")"; rc0 late-rk $?
+has late-rk "[rk recall] late but in time" "$out"
 # R5 / R6: rk missing: the pointer hooks on Edit / Write / AskUserQuestion stay silent (no
 # decision, nothing added); the prompt hook says only the install line (no pointers)
 NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:

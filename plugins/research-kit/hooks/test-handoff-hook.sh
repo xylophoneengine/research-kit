@@ -40,7 +40,7 @@ export CLAUDE_PROJECT_DIR="$R"
 out="$(bash "$H" start)"; has start "Ledger tool" "$out"; has start "$RK_BIN" "$out"; has start "T-1" "$out"
 # the function line: pasteable as given, the rk I3 found, a function (a $RK variable does not word-split in zsh)
 fl="$(printf '%s\n' "$out" | grep -m1 '^rk() ')"
-[ "$fl" = 'rk() { "'"$RK_BIN"'" "$@"; }' ] || { echo "FAIL fn-line is not exactly the function: $fl"; fail=1; }
+[ "$fl" = "rk() { '$RK_BIN' \"\$@\"; }" ] || { echo "FAIL fn-line is not exactly the function: $fl"; fail=1; }
 lacks fn-line "#" "$fl"   # nothing after "}": a trailing comment would swallow a joined command
 [ "$(printf '%s\n' "$out" | head -n 1)" = "$fl" ] || { echo "FAIL fn-line is not the first line"; fail=1; }
 [ "$(printf '%s\n' "$out" | grep -c '^rk() ')" = 1 ] || { echo "FAIL start: not exactly one function line"; fail=1; }
@@ -179,6 +179,10 @@ def run(argv, merge):
     return 0, ""
 
 
+if a == ["--version"]:  # the plugin's own version: no R7 line
+    import json, os
+    p = Path(os.environ["CLAUDE_PLUGIN_ROOT"]) / ".claude-plugin" / "plugin.json"
+    print("rk " + json.loads(p.read_text())["version"])
 if a[:1] == ["session-start"]:
     spec = importlib.util.spec_from_file_location("rk_session", here / "session.py")
     mod = importlib.util.module_from_spec(spec)
@@ -294,9 +298,43 @@ has r7 "[research-kit] the plugin is $pv but rk is 9.9.9: update both" "$out"; h
 [ "$(printf '%s\n' "$out" | grep -c 'the plugin is ')" = 1 ] || { echo "FAIL r7: not one version line"; fail=1; }
 has r7 "T-1" "$out"
 out="$(bash "$H" start)"; lacks r7-same "the plugin is " "$out"
+# blind9 F4: an rk that fails --version, or prints no "rk <version>": one line naming its
+# path and the install command
+for v in 'echo "usage: rk [-h]" >&2; exit 2' 'echo "something else"; exit 0'; do
+  OB="$(mktemp -d)/rk"
+  printf '#!/bin/sh\n[ "$1" = --version ] && { %s; }\nexec "%s" "$@"\n' "$v" "$RK_BIN" > "$OB"; chmod +x "$OB"
+  out="$(RK_BIN="$OB" bash "$H" start)"
+  has f4 "[research-kit] rk at $OB is not research-kit's rk or too old: run \"uv tool install git+https://github.com/xylophoneengine/research-kit\"" "$out"
+  lacks f4 "the plugin is " "$out"
+done
+# crit1 m6: the rk() line quotes the path for the shell: a ' " $ or ` in it stays literal
+QD="$(mktemp -d)/it's \"a\" \$HOME \`x\`"; mkdir -p "$QD"; cp "$RK_BIN" "$QD/rk"
+fl="$(RK_BIN="$QD/rk" bash "$H" start | grep -m1 '^rk() ')"
+[ "$(bash -c "$fl; rk --version")" = "$("$RK_BIN" --version)" ] || { echo "FAIL m6: the rk() line does not run the path: $fl"; fail=1; }
+# crit1 m1 / blind9 F1: a hung rk holds no session: each rk call is bounded
+# (RK_HOOK_TIMEOUT), after the first one runs out no further rk call is made and the
+# hook prints nothing more; exit 0, the slow child ended
+HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ >> "%s/pids"\nexec sleep 30\n' "$HB" > "$HB/rk"; chmod +x "$HB/rk"
+for m in start post pre; do
+  : > "$HB/pids"; t0=$SECONDS
+  out="$(printf '{"session_id": "hhhhhhhh-hung"}' | RK_BIN="$HB/rk" RK_HOOK_TIMEOUT=1 bash "$H" $m)"; rc=$?
+  [ "$rc" = 0 ] || { echo "FAIL hung-$m exit $rc"; fail=1; }
+  [ $((SECONDS - t0)) -le 4 ] || { echo "FAIL hung-$m took $((SECONDS - t0)) s"; fail=1; }
+  [ "$(wc -l < "$HB/pids" | tr -d ' ')" = 1 ] || { echo "FAIL hung-$m: rk ran $(wc -l < "$HB/pids") times"; fail=1; }
+  for p in $(cat "$HB/pids"); do kill -0 "$p" 2>/dev/null && { echo "FAIL hung-$m: rk still runs"; fail=1; kill "$p"; }; done
+  lacks "hung-$m" "T-1" "$out"; lacks "hung-$m" "is not research-kit's rk" "$out"
+done
+# crit1 m3: an RK_BIN that is a file but cannot run counts as missing (the install line)
+NX="$(mktemp -d)/rk"; printf '{}\n' > "$NX"
+out="$(RK_BIN="$NX" HOME="$NOHOME" PATH="$NORKPATH" "$BASH" "$H" start)"
+case "$(printf '%s' "$out" | jq -r .systemMessage 2>/dev/null)" in "[research-kit] rk is not installed: "*) ;;
+  *) echo "FAIL m3: not-executable RK_BIN is not missing: $out"; fail=1;; esac
+# crit1 B1 (R2): no hook file names a core module or core folder by path (release check step 4)
+r2="$(grep -n -E '(^|[^[:alnum:]_])(rk|recall|ledger|rkindex|story|notes|ui)\.py|skills/research-kit/(scripts|template|ui)' "$HOOKS"/*.sh "$HOOKS"/*.py "$HOOKS"/hooks.json | grep -v -E '/test-[^/]*\.sh:')"
+[ -z "$r2" ] || { echo "FAIL r2: core path named: $r2"; fail=1; }
 # R5 / R6 (D-297): rk missing. Start: the user sees the install line (systemMessage) and the
 # session gets it as context; no function line, no start block; exit 0
-I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then deletes, writes to the ledger files and team briefs are refused; the start block and decision pointers are off.'
+I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
 for d in "$R" "$(mktemp -d)"; do
   out="$(CLAUDE_PROJECT_DIR="$d" missing "$H" start)"; rc=$?
   [ "$rc" = 0 ] || { echo "FAIL r6-start exit $rc"; fail=1; }
@@ -382,7 +420,7 @@ EOF
 cp "$FB/python3" "$FS/python3"; chmod +x "$FB/python3" "$FB/py" "$FS/python3"
 out="$(OSTYPE=msys PATH="$FB" /bin/bash "$H" start)"
 fl="$(printf '%s\n' "$out" | grep -m1 '^rk() ')"
-[ "$fl" = 'rk() { "'"$RK_BIN"'" "$@"; }' ] || { echo "FAIL finder: rk() line is not the RK_BIN function: $fl"; fail=1; }
+[ "$fl" = "rk() { '$RK_BIN' \"\$@\"; }" ] || { echo "FAIL finder: rk() line is not the RK_BIN function: $fl"; fail=1; }
 has finder-list "T-1" "$out"; lacks finder-stub "Microsoft Store" "$out"
 g="$(OSTYPE=msys PATH="$FB" /bin/bash "$HOOKS/guard-delete.sh" <<<'{"tool_input":{"command":"rm f"}}')"
 has finder-guard '"permissionDecision": "deny"' "$g"
@@ -392,8 +430,9 @@ has finder-ledger-text '"permissionDecision": "deny"' "$g"; has finder-ledger-te
 out="$(OSTYPE=msys PATH="$FS" /bin/bash "$H" start)"; has finder-stub-only "No Python 3.9+ found" "$out"
 # not on Windows: python3 on PATH is taken without a probe (no extra process per hook)
 printf '#!/bin/sh\necho x >> "%s/probes"\nexec "%s" "$@"\n' "$FS" "$REALPY" > "$FS/python3"
-out="$(OSTYPE=darwin23 PATH="$FS" /bin/bash -c '. "$1/find-python.sh"; rk_find_python; echo "$RK_PY_CMD"' _ "$HOOKS")"
-[ "$out" = python3 ] && [ ! -e "$FS/probes" ] || { echo "FAIL finder off Windows: $out, probes: $(cat "$FS/probes" 2>/dev/null)"; fail=1; }
+# (blind9 F5: no RK_PY_CMD export any more, nothing reads it)
+out="$(env -u RK_PY_CMD OSTYPE=darwin23 PATH="$FS" /bin/bash -c '. "$1/find-python.sh"; rk_find_python; echo "${RK_PY[*]}|${RK_PY_CMD-unset}"' _ "$HOOKS")"
+[ "$out" = 'python3|unset' ] && [ ! -e "$FS/probes" ] || { echo "FAIL finder off Windows: $out, probes: $(cat "$FS/probes" 2>/dev/null)"; fail=1; }
 # DB-113 F3: a session in a local-only linked worktree uses the main checkout's pm/handoffs/compact
 WK="$M/pm/handoffs/compact"; mkdir -p "$WK"
 printf '# h\n' > "$WK/handoff-2026-01-05-gggggggg.md"

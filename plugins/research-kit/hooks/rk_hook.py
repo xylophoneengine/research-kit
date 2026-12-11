@@ -297,20 +297,24 @@ def _plugin() -> str:
     )
 
 
-# I7 (D-284, D-297): what the user and the session are told while rk is missing
+INSTALL_CMD: str = (
+    '"uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx '
+    "install with the same address)"
+)
+# I7 (D-284, D-297): what the user and the session are told while rk is missing.
+# Deletes and ledger-file writes are refused with or without rk (blind9 F3).
 INSTALL: str = (
-    '[research-kit] rk is not installed: run "uv tool install '
-    'git+https://github.com/xylophoneengine/research-kit" (or pipx install with the '
-    "same address), then start a new session. Until then deletes, writes to the "
-    "ledger files and team briefs are refused; the start block and decision pointers "
-    "are off."
+    f"[research-kit] rk is not installed: run {INSTALL_CMD}, then start a new "
+    "session. Until then team briefs are refused and the start block and decision "
+    "pointers are off."
 )
 
 
 def _rk_bin() -> str:
-    """I3: the installed rk the hooks run, the first that is a file of $RK_BIN, rk
-    on PATH, ~/.local/bin/rk (rk.exe on Windows); '' when none is (rk missing). The
-    hooks never run or import a core file by path (D-288)."""
+    """I3: the installed rk the hooks run, the first that is an executable file of
+    $RK_BIN, rk on PATH, ~/.local/bin/rk (rk.exe on Windows); '' when none is (rk
+    missing; a file that cannot run counts as missing, crit1 m3). The hooks never run
+    or import a core file by path (D-288)."""
     import shutil
 
     exe: str = "rk.exe" if WINDOWS else "rk"
@@ -318,7 +322,7 @@ def _rk_bin() -> str:
         os.environ.get("RK_BIN", ""), shutil.which(exe) or "",
         str(Path.home() / ".local" / "bin" / exe),
     ):
-        if c and os.path.isfile(c):
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
             return c
     return ""
 
@@ -380,6 +384,7 @@ def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
+        _HUNG[0] = True
         return 124, ""
     except OSError as e:
         return 127, f"{args[0]}: {e.strerror}\n"
@@ -391,10 +396,16 @@ def _rk_run(
     timeout: float | None = None,
 ) -> tuple[int, str]:
     """`rk <args>` through I3, in `cwd`, the session id `sid` (when there is one) in
-    RK_SESSION_ID and CLAUDE_CODE_SESSION_ID; (127, '') when rk is missing."""
+    RK_SESSION_ID and CLAUDE_CODE_SESSION_ID; (127, '') when rk is missing. Each call
+    is bounded (`timeout`, default `_rk_timeout()`, crit1 m1): once one ran out, the
+    hook runs rk no more, (124, '') (a hung rk never holds a session for long)."""
     rk: str = _rk_bin()
     if not rk:
         return 127, ""
+    if _HUNG[0]:
+        return 124, ""
+    if timeout is None:
+        timeout = _rk_timeout()
     env: dict[str, str] | None = (
         {**os.environ, "RK_SESSION_ID": sid, "CLAUDE_CODE_SESSION_ID": sid}
         if sid else None
@@ -442,6 +453,8 @@ RECALL_WAIT: float = 3.0  # seconds a hook waits for rk pointers; then it says n
 # RK_RECALL_WAIT is cut here: hooks.json sets no timeout, so Claude Code's default
 # applies (60 s or more, not checked here); rk session-start reads the same variable
 RECALL_WAIT_MAX: float = 30.0
+RK_TIMEOUT: float = 10.0  # seconds any other rk call may take (RK_HOOK_TIMEOUT)
+_HUNG: list[bool] = [False]  # an rk call ran out of time: no further rk call
 
 
 def _pointers(
@@ -454,20 +467,32 @@ def _pointers(
     args: list[str] = ["pointers", "--kind", kind, "--budget", str(budget)]
     rc, out = _rk_run(
         args + (["--path", path] if path else []), root, merge=False, sid=sid,
-        stdin=text, timeout=_wait(),
+        # rk cuts recall at _wait() itself; the second more lets its cut decide, so a
+        # pointer rk wrote and marked shown is read (DB-131; crit1 m2, blind9 F2)
+        stdin=text, timeout=_wait() + 1,
     )
     return out.rstrip("\n") if rc == 0 else ""
 
 
-def _wait() -> float:
-    """RECALL_WAIT, or RK_RECALL_WAIT (seconds, at most RECALL_WAIT_MAX) when that
-    is a finite number above zero (nan, inf, 0, a negative number or text:
-    RECALL_WAIT)."""
+def _seconds(name: str, default: float) -> float:
+    """$name (seconds, at most RECALL_WAIT_MAX) when it is a finite number above
+    zero; else `default` (nan, inf, 0, a negative number or text)."""
     try:
-        wait: float = float(os.environ.get("RK_RECALL_WAIT", ""))
+        wait: float = float(os.environ.get(name, ""))
     except ValueError:
-        return RECALL_WAIT
-    return min(wait, RECALL_WAIT_MAX) if 0 < wait < float("inf") else RECALL_WAIT
+        return default
+    return min(wait, RECALL_WAIT_MAX) if 0 < wait < float("inf") else default
+
+
+def _wait() -> float:
+    """RECALL_WAIT, or RK_RECALL_WAIT (`_seconds`)."""
+    return _seconds("RK_RECALL_WAIT", RECALL_WAIT)
+
+
+def _rk_timeout() -> float:
+    """RK_TIMEOUT, or RK_HOOK_TIMEOUT (`_seconds`): the bound of an rk call other
+    than the pointers."""
+    return _seconds("RK_HOOK_TIMEOUT", RK_TIMEOUT)
 
 
 def _recall_off(root: str) -> bool:
@@ -1052,7 +1077,7 @@ PY_LONG_ARG: frozenset[str] = frozenset({"--check-hash-based-pycs"})
 def _py_code(args: list[str]) -> list[str] | None:
     """The code that a Python given these arguments runs from its command line: the
     -c argument (also -Ic, -c'...'); [] for a script, -m, - (stdin, judged as a body)
-    or none. The words after it are sys.argv, data (hunt finding 2: rk.py add "...
+    or none. The words after it are sys.argv, data (hunt finding 2: rk add "...
     rmtree ..." was denied). None where the reading is not certain: an option it does
     not know, a value that looks like an option (-W -c ...), - or --; the caller then
     searches every word, as 0.2.10 did (crit1 F1: a value could hide the -c)."""
@@ -1735,6 +1760,11 @@ def ledger_guard() -> int:
         ["brief-check", "--who", "hook"], root, sid=sid,
         stdin=text.rstrip("\n") + "\n",
     )
+    if _HUNG[0]:  # fails closed, as with rk missing (D-284; crit1 m1)
+        return _deny(
+            f"A team brief is checked by rk brief-check; rk did not answer in "
+            f"{_rk_timeout():g} s. {INSTALL}"
+        )
     if rc == 0:
         return 0
     out = out.rstrip("\n") or f"ledger brief check failed (rk brief-check exit {rc})"
@@ -1769,7 +1799,9 @@ def _rk_lines(rk: str) -> None:
         )
         return
     # The function line ends at "}" (a trailing comment would swallow a joined command).
-    print(f'rk() {{ "{rk}" "$@"; }}')
+    # The path in single quotes, a ' in it as '\'' (crit1 m6: " $ ` stay literal).
+    quoted: str = "'" + rk.replace("'", "'\\''") + "'"
+    print(f'rk() {{ {quoted} "$@"; }}')
     print(
         '# [research-kit] Ledger tool: a Bash call keeps no shell state; start each '
         'Bash call that uses "rk" with the line above joined to the command by ";" '
@@ -1780,7 +1812,18 @@ def _rk_lines(rk: str) -> None:
 
 def _version_line(root: str) -> str:
     """R7: one line when the plugin's version (its plugin.json) and `rk --version`
-    differ; '' when they match or either cannot be read."""
+    differ; one line when rk fails --version or does not print `rk <version>` (not
+    research-kit's rk, or too old, blind9 F4); '' when they match, the plugin's
+    cannot be read or rk did not answer in time."""
+    rc, out = _rk_run(["--version"], root, merge=False)
+    m: re.Match[str] | None = re.fullmatch(r"rk (\S+)\n?", out)
+    if _HUNG[0]:
+        return ""
+    if rc != 0 or m is None:
+        return (
+            f"[research-kit] rk at {_rk_bin()} is not research-kit's rk or too old: "
+            f"run {INSTALL_CMD}, then start a new session."
+        )
     try:
         pv: object = json.loads(
             (Path(_plugin()) / ".claude-plugin" / "plugin.json").read_text(
@@ -1789,9 +1832,8 @@ def _version_line(root: str) -> str:
         ).get("version")
     except (OSError, ValueError, AttributeError):
         return ""
-    rc, out = _rk_run(["--version"], root, merge=False)
-    rv: str = out.strip()[3:] if out.startswith("rk ") else ""
-    if rc != 0 or not isinstance(pv, str) or not rv or rv == pv:
+    rv: str = m.group(1)
+    if not isinstance(pv, str) or rv == pv:
         return ""
     return (
         f"[research-kit] the plugin is {pv} but rk is {rv}: update both (the plugin "

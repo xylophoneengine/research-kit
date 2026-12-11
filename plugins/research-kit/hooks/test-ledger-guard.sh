@@ -323,7 +323,7 @@ t none Agent prompt 'write it to out/report.md'
 # A guarded write is still refused, and its reason ends with the install line; a team
 # brief is refused (rk brief-check cannot run) with the install line; a chat message and
 # other files pass; a linked worktree finds the main checkout's ledger without rk
-I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then deletes, writes to the ledger files and team briefs are refused; the start block and decision pointers are off.'
+I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
 NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
 (
@@ -341,8 +341,22 @@ for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done;
   W3="$(mktemp -d)"; printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$W3/.git"
   CLAUDE_PROJECT_DIR="$W3" t deny Edit file_path "$M/pm/ledger.jsonl"
   CLAUDE_PROJECT_DIR="$W3" t deny Agent prompt $'DELIVERABLE: x\nTASK: T-1'
+  # crit1 m3: an RK_BIN that is a file but cannot run counts as missing
+  NX="$(mktemp -d)/rk"; printf '{}\n' > "$NX"
+  r="$(export RK_BIN="$NX"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
+  case "$r" in *"rk brief-check"*"$I7"*) ;; *) echo "FAIL not-executable RK_BIN brief: $r"; fail=1;; esac
   exit "$fail"
 ) || fail=1
+# crit1 m1: a hung rk: the brief check fails closed within the bound (RK_HOOK_TIMEOUT),
+# with the time and the install line; the slow rk is ended
+HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$HB" > "$HB/rk"; chmod +x "$HB/rk"
+t0=$SECONDS
+r="$(export RK_BIN="$HB/rk" RK_HOOK_TIMEOUT=1 CLAUDE_PROJECT_DIR="$R"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
+[ $((SECONDS - t0)) -le 4 ] || { echo "FAIL hung-rk brief took $((SECONDS - t0)) s"; fail=1; }
+case "$r" in "A team brief is checked by rk brief-check; rk did not answer in 1 s. $I7") ;;
+  *) echo "FAIL hung-rk brief reason: $r"; fail=1;; esac
+pid="$(cat "$HB/pid" 2>/dev/null)"
+[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { echo "FAIL hung-rk brief: rk still runs"; fail=1; kill "$pid"; }
 # rk on PATH: the reason names plain "rk", no path
 RP="$(mktemp -d)"; cp "$RK_BIN" "$RP/rk"
 case "$(export RK_BIN= PATH="$RP:$PATH" CLAUDE_PROJECT_DIR="$R"; reason Edit file_path "$R/pm/ledger.jsonl")" in

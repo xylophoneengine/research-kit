@@ -11,15 +11,20 @@ license = "MIT"
 requires-python = ">=3.9"
 dependencies = []
 
-[project.optional-dependencies]
-search = []
-
 [project.scripts]
 rk = "research_kit.scripts.rk:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-packages = ["research_kit", "research_kit.scripts"]
+# the modules one by one: a package would ship its test_*.py too (blind9 F6);
+# test_rk.py checks that this list holds every non-test module
+packages = ["research_kit"]
+py-modules = [
+    "research_kit.scripts.ledger", "research_kit.scripts.notes",
+    "research_kit.scripts.recall", "research_kit.scripts.rk",
+    "research_kit.scripts.rkindex", "research_kit.scripts.session",
+    "research_kit.scripts.story", "research_kit.scripts.ui",
+]
 
 [tool.setuptools.dynamic]
 version = { file = "src/research_kit/VERSION" }

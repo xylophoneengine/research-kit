@@ -2156,6 +2156,22 @@ def test_rk_version_and_session_commands() -> None:  # T-275 R7, I4, I5
         assert h.returncode == 0 and h.stdout.startswith(f"usage: rk {cmd} "), h
 
 
+def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6
+    """pyproject.toml lists every non-test module of scripts/ as a py-module and no
+    test_*.py (a package would ship the tests in the user's install), and holds no
+    empty extra."""
+    text: str = (RK_PY.parents[3] / "pyproject.toml").read_text(encoding="utf-8")
+    m: re.Match[str] | None = re.search(r"(?m)^py-modules = \[(.*?)\]", text, re.S)
+    assert m is not None, "no py-modules list"
+    listed: set[str] = set(re.findall(r'"research_kit\.scripts\.(\w+)"', m.group(1)))
+    want: set[str] = {
+        p.stem for p in RK_PY.parent.glob("*.py") if not p.name.startswith("test_")
+    }
+    assert listed == want, (sorted(listed), sorted(want))
+    assert re.search(r'(?m)^packages = \["research_kit"\]$', text), text
+    assert "optional-dependencies" not in text, text
+
+
 def test_help_and_error_texts_say_rk_not_rk_py() -> None:  # T-275 R3
     """rk is the installed command: help, usage and error texts name `rk <cmd>`,
     never rk.py."""
