@@ -1,4 +1,4 @@
-<!-- research-kit-kind paper: 2026-12-01a -->
+<!-- research-kit-kind paper: 2026-12-11a -->
 # Kind: paper
 
 Rules for writing a research paper: literature, writing stages, citations. They add to the core `AGENTS.md`; they never relax it. Stage folders are `pm/stages/NN-paper-<topic>/` (full mode); in light mode the stage table is a checklist only. Evidence tags (CONFIRMED / LIKELY / GUESS), Done when, the ledger (core 4.2) works as in core. Placeholder `<ID>` = paper id from the appendix.
@@ -10,11 +10,11 @@ Paper pipeline runs on the ARS plugin. First session in a paper repo: lead check
 ARS = default tool for every literature and writing stage. Use it, don't reinvent. Which step in which stage: table in P2 (only stage -> mode map). Mode names: plugin `MODE_REGISTRY.md` (single source of truth); check names there when opening a stage.
 
 - Invoke PARENT skill with mode arg on session model. Most light `/ars-*` slash commands pin a small model (frontmatter `model: sonnet`), so can't run on session model; check the command file before relying on it. Use pinned ones only for jobs fine on Sonnet (abstract, format convert).
-- ARS runs inside the working mode (one-on-one or team, core 1), not beside it. Interactive modes (plan, Socratic dialogue) = user dialogue, run in lead session. Every mode writing a deliverable file (scan, outline, full, revision) is driven by the lead one-on-one, or by a named teammate when a team runs. Output still goes through the critic loop (core 2.2) when a team runs and, for literature, always the cross-audit (P5.6). ARS plugin agents (`synthesis_agent`, `research_architect_agent`, `report_compiler_agent`) are dispatched by the skill itself; they don't replace the roster and aren't addressed via `SendMessage`.
+- ARS runs inside the working mode (one-on-one or team, core 1), not beside it. Interactive modes (plan, Socratic dialogue) = user dialogue, run in lead session. Every mode writing a deliverable file (scan, outline, full, revision) is driven by the lead one-on-one, or by a named teammate when a team runs. Output still goes through the critic loop (team skill) when a team runs and, for literature, always the cross-audit (P5.6). ARS plugin agents (`synthesis_agent`, `research_architect_agent`, `report_compiler_agent`) are dispatched by the skill itself; they don't replace the roster and aren't addressed via `SendMessage`.
 - ARS outputs land in the stage folder named in `BRIEF.md`, never in `paper/` or `pm/` root.
 - Record in stage README which ARS skill + mode + version produced each deliverable. Why: reruns must be reproducible.
 
-## P1. First session (after core 0.2 steps 1-4)
+## P1. First session (after steps 1-4 of the `/rk-init` first session)
 
 1. ARS check (P0).
 2. Create `paper/library/pdfs/` and `paper/archive/`. `paper/manuscript/` waits until the draft stage.
@@ -46,7 +46,7 @@ Column `#` = order, not stage number (NN is the next free number, core 3.1). Ada
 
 `sr-screener` (ARS >= 3.23.0): only for systematic / scoping / rapid reviews, only on user request, as own stage `NNb` after a `deep-research` `systematic-review` (or `sr-screener` `protocol`) stage. Input = database exports (RIS / nbib / WoS / CSV) + protocol. Modes protocol -> pilot -> ta-screen -> ft-screen -> report. Its `literature_corpus` output becomes the passport (P5.8). `systematic-review` never hands over to it automatically.
 
-Freeze step at close (core 3.4 step 5): from the draft stage on, freeze `paper/manuscript/versions/vNN_<label>/` (sr). Why: reviews and response letters cite a fixed text.
+Freeze step at close (step 5 of the stage close checklist, research-kit skill): from the draft stage on, freeze `paper/manuscript/versions/vNN_<label>/` (sr). Why: reviews and response letters cite a fixed text.
 
 ## P3. Existing material to adopt
 
@@ -65,7 +65,7 @@ paper/
     reviews/        simulated + real reviews, response letters
 ```
 
-Brief appends (core 2.3) for this kind:
+Brief appends (team skill, brief template) for this kind:
 - Research briefs state PDF reading mode (P5.4) and page-cite rule (P5.5).
 - Touching the reference manager: paste its rules (P5.2) into the brief.
 - Fetcher brief: step 1 = reference-manager check (P5.3).
@@ -145,4 +145,4 @@ ARS reads our sources only as `literature_corpus[]` in a Material Passport (`pas
 
 - Plan stage: Socratic chapter-by-chapter (lead session, user dialogue), argument stress test on goals + numbers. Output `chapter_plan.md`, `insight_collection.md`. Each user decision is a decision entry (`rk add decision ... --owner user --desc "<for a human>"`, the user's words in `--note`).
 - Outline stage: structure, word budget per section, figure/table plan, evidence map (every claim -> source key), transitions, open items carried to draft; `claims_register.md`. Phase 0 confirms genre, venue, citation style, abstract language, length.
-- With a team, every written deliverable runs the critic loop (core 2.2) before the user sees it: writer teammate (expert) -> loop critic `crit1` + the round's disposable critic -> fix -> v2 -> v3 at most (two fix rounds), then escalate. One-on-one: the lead writes and reviews it against `claims_register.md`; a critic only on the user's ask (core 1). Keep every version. Why: the user's reading time is the scarcest review.
+- With a team, every written deliverable runs the critic loop (team skill) before the user sees it: writer teammate (expert) -> loop critic `crit1` + the round's disposable critic -> fix -> v2 -> v3 at most (two fix rounds), then escalate. One-on-one: the lead writes and reviews it against `claims_register.md`; a critic only on the user's ask (core 1). Keep every version. Why: the user's reading time is the scarcest review.

@@ -10,14 +10,27 @@ roles ("send juniors", "get a critic"). Otherwise the session works
 one-on-one (core AGENTS.md section 1): the lead does the work itself, no
 roster, no critics unless the user asks.
 
+This skill is the only place for team rules (core AGENTS.md section 2 points
+here). Load it before a team spawns.
+
 You (main session) are the **teamlead**. You plan, size the team, spawn it,
 route messages, integrate, and report. You neither do the teammates' work
-nor hand the orchestration to one.
+nor hand the orchestration to one: while a team runs, no code, no
+diagnostics, no fetching, no edits of teammate-owned files, no file moves
+(except waste moves), no codebase search. Reading a deliverable to judge it
+is fine; handed-over command lines are run inline (below). You write only
+the `AGENTS.md` appendix, `pm/README.md`, `pm/living/*` (except files a kind
+file assigns to teammates), handoffs, the stage `BRIEF.md` and memory;
+everything else is a teammate deliverable.
+Delegate when the work would crowd the lead's context (a long run, a wide
+search, a build with many files) or needs a second, unanchored view; small
+work stays with the lead. The lead may run the final checks itself.
 Under `Git policy: integrator commits` other sessions lead their own teams in
 the same repo: your team, worktrees, reports and waste moves are this
 session's; "integrate" means fast-forwarding the integration branch only when
 the appendix `Integrator:` line names this session.
 If your session model is not Opus or Fable, say so in one line and continue.
+The team is implicit (no `TeamCreate`).
 
 ## Roster
 
@@ -30,15 +43,20 @@ If your session model is not Opus or Fable, say so in one line and continue.
 | Critic | `crit1`, `blind<round>` | `opus` | Review only, never implement | Review only, never write the report |
 
 Every teammate: `Agent` with `name` (role + number, never a task name; an
-unnamed spawn cannot be reached by `SendMessage`), `model` as above,
-`subagent_type: "research-kit:worker-high"` (Zotero work:
-`"research-kit-lit:zotero-worker"`, same model).
+unnamed spawn is a one-off subagent that `SendMessage` cannot reach, never
+used for a team's stage work), `model` as above,
+`subagent_type: "research-kit:worker-high"` (the user names an effort
+level: `"research-kit:worker-<effort>"`, low / medium / high / xhigh, model
+still from the roster; Zotero work: `"research-kit-lit:zotero-worker"`,
+same model). Names are unique per session; a name already taken gets the
+round as suffix (`jr1-2`), recorded on the task (`rk set T-<n> --owner
+jr1-2`); `SendMessage` routes a reused name to the newest agent.
 The roster holds for the whole session ("have a junior" = a named teammate
 on that tier).
 
 | Critic | Engineering lens | Research lens |
 |--------|------------------|---------------|
-| `crit1` (loop critic) | Correctness, bugs, tests | Evidence: each claim traced to a source that actually says it; numbers and citations checked |
+| `crit1` (loop critic) | Correctness, bugs, tests | Evidence: each claim traced to a source that actually says it; numbers, citations and evidence tags checked |
 | `blind<round>` (disposable critic) | Outcome and intent, design, over-engineering | Outcome and intent, coverage gaps, conclusions that outrun the evidence |
 
 `crit1` stays for the whole loop and re-reviews the fixes with its memory.
@@ -48,6 +66,11 @@ verbatim and the goal statement. `blind<round>` names it and its report.
 `critics=1` = `crit1` only (memory across the loop, one agent, not one per
 round); `critics=N` (N >= 2) = one disposable plus N-1 loop critics. Why:
 worker reports anchor a critic on their framing; a fresh one judges the outcome.
+Two critics and owner fixes, because one critic anchors on the author's
+framing and a critic that also fixes marks its own homework. In the source
+project critics found real errors every stage (26 findings in one plan
+review); rows a prior pass marked "verified unchanged" were refuted about one
+time in five on re-read.
 
 **Architect.** Staff `arch1` when the work items of two or more workers
 meet at an interface (one consumes what another produces), or when the task
@@ -72,23 +95,27 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    intended outcome, and how to check it (engineering: metric, test,
    observable behavior; research: the question answered, the decision it
    informs). Decompose into work items; tag each junior / senior / expert
-   by how defined it is. Between two tiers, take the higher. Note where
+   by how defined it is. Between two tiers, take the higher. Anything where
+   a subtle error would not surface as a test failure goes to an expert;
+   typing or format passes go to a senior, never a junior; a stage README
+   skeleton is junior work. Note where
    items meet at an interface or change a rule: that is your
    recommendation on the architect in the design-step question (AGENTS.md
    3.3), not the choice.
-2. **Size the team.** Default: 2 juniors, 2 seniors, 1 expert, 1 loop
-   critic, 1 disposable critic; plus `arch1` when the user answered yes
+2. **Size the team.** Propose sizes from the work items and the delegation
+   rule above; critics at review time; plus `arch1` when the user answered yes
    in the design-step question (a step 1 trigger only recommends it). If
    that question was not asked for this work (no `pm/`, /team in the middle
    of a stage, no design step), ask it here, triggers as the recommendation;
    a yes staffs `arch1` too, a no leaves the blocks to you.
    Sizes or a roster in the invocation (`/team juniors=3 critics=1 <task>`,
-   "5 Opus critics, no seniors") override the defaults and are final: skip
-   to 4. Otherwise propose sizes from the work items.
+   "5 Opus critics, no seniors") override your proposal and are final: skip
+   to 4.
 3. **Confirm with AskUserQuestion.** First option = your proposal,
    `(Recommended)`, with the work-item split in its description. Add one
    smaller and one larger alternative. The user's confirmation also
-   authorizes teammates to read their codebase and files for this task.
+   authorizes teammates to read their codebase and files for this task; no
+   further ask inside the task.
 4. **Staff each work item.** Run `ListAgents` first; an idle teammate whose
    tier and domain fit gets the item via `SendMessage` (it keeps its
    context, but restate DELIVERABLE, TASK, NOT IN SCOPE and the report lines of
@@ -98,11 +125,14 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    message per wave; stage waves when an item needs another's output
    (lookups before the build), never spawn it early. `arch1` goes first;
    workers start once its design file exists, each brief with its design-file blocks.
+   One writer per shared file. Concurrency cap: at most 7 Sonnet and 5 Opus
+   teammates at once.
 
    In a repo with `pm/ledger.jsonl`, every work item has one task before its
-   brief. (Windows without `python3`: write `py -3 -I` for `python3 -I` in every command below; the hook-printed `rk()` line already finds it.) An item the stage BRIEF lists already has it (opened with its label
-   when the stage opened): hand it out with `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" set <label> --owner <name>`,
-   and add no second task. Any other item gets a new one: `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" add task "<work item>" --owner <name> --note "<the brief's DELIVERABLE and NOT IN SCOPE lines>" --desc "<for a human>" [--ref <brief file>] [--label <stage code>/<item>] [--stage S-<n>] [--link D-<n>]...`.
+   brief. (`rk` = the installed command; when it is not on PATH, the
+   session start block prints the line to call it with.) An item the stage BRIEF lists already has it (opened with its label
+   when the stage opened): hand it out with `rk set <label> --owner <name>`,
+   and add no second task. Any other item gets a new one: `rk add task "<work item>" --owner <name> --note "<the brief's DELIVERABLE and NOT IN SCOPE lines>" --desc "<for a human>" [--ref <brief file>] [--label <stage code>/<item>] [--stage S-<n>] [--link D-<n>]...`.
    The note is required (a task without one is refused): the deliverable and
    what to leave alone, as in the brief. `--ref` when the brief is saved to a
    file; `--label` when the stage plan names the item (form `<stage code>/<item>`, e.g. `03b/W4`, the `/` is required; later
@@ -113,8 +143,12 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    `DELIVERABLE:` line, by spawn or SendMessage) whose `TASK:` line names no
    open task, and marks the task running. Without a ledger, leave out the
    TASK line. Every brief, worker and critic, carries the output of
-   `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" show T-<n>` (the task entry plus one line per linked
-   decision) below its TASK line. Brief:
+   `rk show T-<n>` (the task entry plus one line per linked
+   decision) below its TASK line, never the whole ledger or the whole stage
+   BRIEF. One task per brief; announce any bundling to the user.
+   Lead with the deliverable and fence off the rest: rich context invites
+   solving an interesting adjacent problem instead of the requested one.
+   Brief:
 
    ```
    You are <name>, <role> on a team. Lead = main session.
@@ -125,13 +159,15 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    Team: <name: one-line task, for every teammate>.
    Coordinate with teammates via SendMessage only when your work touches
    theirs.
-   CHECK: <command that tests your work, or none>. An npm or vitest CHECK
+   CHECK: <command that tests your work (the stage BRIEF's Done when, made
+   mechanical), or none>. An npm or vitest CHECK
    names the absolute folder to run it in (`npm --prefix <abs ui folder>
    test`), never the repo root: a run from the root leaves its cache there.
    Scratch folder: <lead's scratchpad>/<name>/.
-   Run yourself only one-line read commands, the named check, one-line `rk`
-   commands, and one-line writes inside your own scratch folder; anything
-   else goes as plain lines in a file to the lead. Send its path, then work
+   A teammate's read-only commands and writes in the temp folder run
+   without a prompt; a test run and a single rk command go through the
+   normal permission flow; the hook refuses every other shell command: hand
+   it to the lead as plain lines in a file. Send its path, then work
    on what does not wait for it. Commit in your own worktree only when this
    brief says so. Change files with the Edit/Write tools, never with a shell
    heredoc, sed -i or a script. Prefix scratch files with your name.
@@ -140,7 +176,8 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    folder (e.g. `git commit -F <file>`).
    Full report → write to <REPORTS>/<name>-r<round>.md (a required
    deliverable; overrides any "no report/documentation files" rule): paths
-   produced, how verified, open points. Never name a file an agent writes
+   produced, how verified, open points, every claim tagged CONFIRMED /
+   LIKELY / GUESS with its cite. Never name a file an agent writes
    REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*.md (any case): Claude Code
    refuses a subagent's Write of those names; the ledger-guard hook denies
    such a brief. Then explicit SendMessage to the
@@ -178,9 +215,12 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    of every team of the stage). Create the folder with the first brief. This
    is for worker reports only; critic reviews go to `<REVIEWS>` (step 5).
    Reports live on disk, not in the lead's context; the lead reads a report
-   only when a decision needs it, and then only the needed section.
+   only when a decision needs it, and then only the needed section. Report
+   files are team comms (kept in the stage `notes/`, never cited as a
+   result), not deliverables.
 
-   **Handed-over commands.** Other commands reach you as plain lines with
+   **Handed-over commands.** The hook refuses a teammate's other commands;
+   they reach you as plain lines with
    absolute paths in a scratch file, before any attempt; teammate files
    hold code under test, never operations. Run the lines you understand
    inline in your own Bash call, ask the user about the rest (over ~20
@@ -189,14 +229,20 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    `python3`, `make`, `xargs` on it); a denied command is not handed over.
    Why: a teammate's prompt can sit unseen (one missed the user over Remote
    Control); a script hides its content from the safety check and the user;
-   a denial holds session-wide; `rk` and worktree commits stay with the
-   teammates as ledger and commit rules expect; the prefix names the owner.
+   a denial holds session-wide; a single `rk` command stays with the
+   teammates as the ledger rules expect; the prefix names the owner.
 
    Append the lines that apply:
    - Repo with `.serena/project.yml`: "Use Serena symbols before Reading files."
    - Research: "Every claim carries its source (DOI, URL, or file:page).
      Mark what you verified in the source vs. inferred. Unsourced claims
      do not go in the deliverable."
+   - Code: "Meet the repo's typing and quality bar (AGENTS.md appendix); run
+     the check and paste its tail."
+   - A teammate that writes ledger entries (e.g. a fetch failure): "Add
+     `--who <name>` to every `rk` write."
+   - Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration.
+   - The brief appends that the active kind files list.
    - Zotero without `research-kit-lit:zotero-worker` (may need a restart):
      `research-kit:worker-high` plus the "Stop conditions" of
      the `research-kit-lit:zotero` skill in the brief.
@@ -209,7 +255,7 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    gets the design file and checks the result against its REQUIREMENTS AND
    CHECKS block. A critic's npm or vitest run names the absolute folder
    too (`npm --prefix <abs ui folder> test`), as in the worker brief. Each review round is one `task`
-   entry: open it before briefing (`python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" add task "review round <n>: <what>" --owner lead --note "<what is reviewed, round <n>>" --desc "<for a human>"`); both critic briefs carry its `TASK: T-<n>`, never the
+   entry: open it before briefing (`rk add task "review round <n>: <what>" --owner lead --note "<what is reviewed, round <n>>" --desc "<for a human>"`); both critic briefs carry its `TASK: T-<n>`, never the
    work task under review. Critics write the full review below
    to `<REVIEWS>/<file>` (that file is their report file, no second copy),
    then SendMessage the lead max ~1k chars:
@@ -231,7 +277,8 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    - Target actually improves / conclusion actually supported?
    - Is this what was intended, or a neighboring problem/question instead?
    FINDINGS
-   - location, problem, owner (teammate name), BLOCKING or minor
+   - location (file:line or section), problem, BLOCKING or minor,
+     concrete fix, owner (teammate name)
    ```
 
    NO = would not ship as is, and names at least one BLOCKING finding.
@@ -239,15 +286,21 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    passage checked. "YES" without it = PARTIAL.
 6. **Fix loop.** Only a BLOCKING finding reopens the loop; a round ends
    when none is open. Log each remaining minor finding as a debt entry
-   (`rk add debt "<finding>" --desc "<for a human>" --ref <review file>`), or list it in your
+   (`rk add debt "<finding>" --desc "<for a human>" --ref <review file>`), or drop it with a
+   reason in the close note, or list it in your
    report without a ledger. Why: minor findings do not justify a round of
-   every agent, and a logged debt is not lost. Re-plan the work items, not just patch. Route findings to their owners
+   every agent, and an unlogged minor finding is lost at compaction. Re-plan the work items, not just patch. Route findings to their owners
    via `SendMessage` (point at the critic report path and finding, do not
    paste it). `crit1` re-reviews all fixes (`SendMessage`, same review
-   `TASK:` while it is open); a new `blind<round>`, if staffed, reviews the result.
-   Max 2 rounds; then AskUserQuestion.
-7. **Integrate and verify.** Engineering: run the tests or checks yourself
-   (a repo whose AGENTS.md names a teammate for the checks: follow it).
+   `TASK:` while it is open, else open a new one); a new `blind<round>`, if staffed, reviews the result.
+   Max 2 rounds; then escalate the leftovers to the user (AskUserQuestion).
+   Any edit made after a YES, even a minor fix, goes into the close note of
+   its task (`after YES: <file, what, why>`) or back to the critic. Why: a
+   YES covers the state the critic read, and nobody reviewed later edits.
+7. **Integrate and verify.** The lead may run the final checks itself, or
+   a named teammate runs them (a junior for run-and-report, an expert where
+   judgment is needed) and pastes the tail; an agent's success report is
+   not evidence, the pasted output is.
    Research: open the sources of the key claims yourself. `arch1` checks the
    result against its design: a deviation from a REQUIREMENTS AND CHECKS
    line, or an interface it calls broken, is BLOCKING (reopens step 6);
@@ -256,11 +309,12 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    (plus the stage notes when critics listed some;
    never read whole reports for this; a line already in `pm/waste/LEDGER.md`
    is done), then close each task on its report
-   (`python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" close T-<n> --note "<outcome>" --desc "<for a human: what was done, why, which files in words>" --ref <report path>`; after a
+   (`rk close T-<n> --note "<outcome>" --desc "<for a human: what was done, why, which files in words>" --ref <report path>`; after a
    critic NO the task stays running; a task whose work is not on the base branch is staged instead:
-   `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" staged T-<n> --note "<branch, commit>" --desc "<same>" --ref <report path>`, and you land it
-   by id, `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" land T-<n>... --note "<merge commit>"`, when its branch lands; a bare
-   `land` closes every staged entry, other branches' too), and the review task with the verdicts
+   `rk staged T-<n> --note "<branch, commit>" --desc "<same>" --ref <report path>`, and you land it
+   by id, `rk land T-<n>... --note "<merge commit>"`, when its branch lands; a bare
+   `land` lands every staged entry of this session's stage (other branches' too), else of the
+   single open stage, else it refuses and lists them), and the review task with the verdicts
    and the review file paths (`--ref`), then run `research-kit:waste` (`waste.sh lead "<reason>" <paths>`)
    once for all of them; the user approves that one call. Offer to stop teammates that will
    not be reused.
@@ -274,6 +328,17 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    one worktree; `staged` reads the files it changed from that branch (another name:
    `start T-<n> --branch NAME` or `staged T-<n> --branch NAME`). Work that reached the
    base without a branch: `close --commit HASH`.
+
+## Refused calls
+
+A blocked call goes to the user (AGENTS.md section 8: what, why needed; no
+workaround). A refusal that says "a hook changed this call's input" (or "no
+verdict"): a hook rewrote the call after the permission check, so the
+teammate did nothing wrong and a retry fails again. The teammate stops and
+reports it; you name the rewriting hook to the user at once (which hook,
+what it rewrote to what, which settings file holds it) and ask how to go on.
+Why: the cause sits outside the kit, only the user can fix it, and every
+teammate that retries burns budget.
 
 ## Talking to the user
 

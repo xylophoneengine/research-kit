@@ -30,7 +30,9 @@ ${CLAUDE_PLUGIN_ROOT}/skills/waste/waste.sh <who> "<reason>" <path> [<path> ...]
 - Restore: `mv <waste dir>/<stamp>/<rel> <rel>` and note it under the ledger table.
 - `<who>`: the requesting teammate's name (or `lead`, `user`). `<reason>`: one short line. Neither may contain `|`.
 
-Rules:
+Rules (core AGENTS.md section 7 points here for the detail):
+- A legacy `WASTE/` (appendix `Legacy waste:`) stays as is; new waste goes to `pm/waste/`.
+- A file a ledger entry refs: after the move, `rk reref <path> <waste path>` or `rk set ID --ref-drop <path>` (else a HARD finding at stage close).
 - No `rm`, `rmdir`, `git rm`, `git clean`, `rm -rf`, `rimraf`, `find -delete`, `rsync --delete`, or overwriting a file to "clear" it. Use this helper.
 - Files outside any repo (session scratchpad, /tmp): leave them; do not delete.
 - To replace a file (e.g. a newer PDF version): waste the old one first, then write the new one.

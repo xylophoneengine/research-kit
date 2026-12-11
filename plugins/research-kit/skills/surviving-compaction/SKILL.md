@@ -11,7 +11,7 @@ Compaction can arrive unannounced, so the handoff file is kept current during th
 
 ## The handoff file
 
-One file per session, named `handoff-<YYYY-MM-DD>-<token>.md`. The token names the session, so sessions that share a repo never overwrite or read each other's file: the code of the stage the session claims (`03b`), else the first 8 characters of its session id; with a ledger `... rk.py token` prints it (it changes after a `stage-claim`: write the next file under the new token). With a `pm/` folder the file goes in `pm/handoffs/compact/`, the only folder the compact hooks (this plugin's `hooks/handoff-hook.sh`) search there; without `pm/`, in the folder the project names for session notes (ask once if it names none), at most four levels below the project root. The hooks pick the newest file with this session's token or sid8, else the newest without a token (an older kit's). Every slot is REQUIRED; write "none" when empty.
+One file per session, named `handoff-<YYYY-MM-DD>-<token>.md`. The token names the session, so sessions that share a repo never overwrite or read each other's file: the code of the stage the session claims (`03b`), else the first 8 characters of its session id; with a ledger `rk token` prints it (it changes after a `stage-claim`: write the next file under the new token). With a `pm/` folder the file goes in `pm/handoffs/compact/`, the only folder the compact hooks (this plugin's `hooks/handoff-hook.sh`) search there; without `pm/`, in the folder the project names for session notes (ask once if it names none), at most four levels below the project root. The hooks pick the newest file with this session's token or sid8, else the newest without a token (an older kit's); a session with an id never takes a token-less one, and one in a linked worktree uses the main checkout's folder. The file is gitignored and never cited. Why: it is a memory aid, not a record. Every slot is REQUIRED; write "none" when empty.
 
 ```markdown
 # Handoff <date>
@@ -31,7 +31,7 @@ In a repo with `pm/ledger.jsonl` the PreCompact hook also writes `pm/handoffs/co
 | When | Do |
 |---|---|
 | Spawning an agent | Save its brief to a file first; append every later clarification to that file |
-| User decides something | In a repo with `pm/ledger.jsonl`, log it at once (`python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" add decision <title> --owner user --desc "<for a human>"`, call it `rk.py` below; Windows without `python3`: `py -3 -I`) and show the receipt. Without a ledger, quote it into the handoff file |
+| User decides something | In a repo with `pm/ledger.jsonl`, log it at once (`rk add decision <title> --owner user --desc "<for a human>"`; `rk` = the installed command, or the line the session start block prints for it) and show the receipt. Without a ledger, quote it into the handoff file |
 | User sets a rule | Quote it into the handoff file |
 | A run proves something (tests, build) | Redirect output to a log file; put the path under Done |
 | You give the user steps to follow | Write them to a file; chat only points at it |
@@ -43,14 +43,14 @@ In a repo with `pm/ledger.jsonl` the PreCompact hook also writes `pm/handoffs/co
 2. If an agent does not answer in time, record its worktree, `git status --short` file count and the word "uncommitted" under In flight. Never commit, stash or reset in a worktree an agent may still be using.
 3. Re-read the handoff file against the template and fill every slot that is stale.
 4. Tell the user the handoff file path and anything that could not be saved.
-5. With a ledger: list the decisions and the work reported done this session that have no receipt, log them now (`... rk.py add decision ... --desc "<for a human>"`, `... rk.py close ... --desc "<for a human>"`) and show each receipt. Ask the user only where the wording is unclear.
+5. With a ledger: list the decisions and the work reported done this session that have no receipt, log them now (`rk add decision ... --desc "<for a human>"`, `rk close ... --desc "<for a human>"`) and show each receipt. Ask the user only where the wording is unclear.
 6. End with the line the user must type, since only they can start a compact: `/compact Read <handoff file path> first.`
 
 ## Resume (session starts from a summary, or after a break)
 
 Do these before answering "where did we leave off" and before any next step:
 
-1. With a ledger: start from the open list (the SessionStart hook prints it; else `... rk.py list`), compare the summary's "Decisions and done work" section with `... rk.py recent`, and log what is missing with receipts. Then read the handoff file. Without a ledger: read the handoff file.
+1. With a ledger: start from the open list (the SessionStart hook prints it; else `rk list`), compare the summary's "Decisions and done work" section with `rk recent`, and log what is missing with receipts. Then read the handoff file. Without a ledger: read the handoff file.
 2. Check each claim against the repo: `git log`, `git status` per worktree, tags, the files the handoff names.
 3. For each agent under In flight, look at the live agent list:
    - listed: message it and ask for its state;
@@ -58,6 +58,10 @@ Do these before answering "where did we leave off" and before any next step:
 4. Tell the user what matched and what differed, then carry on from Next step.
 
 A detail missing from the handoff file is recovered from the session transcript file, not from memory.
+
+## Work packages (`pm/handoffs/open/`)
+
+Moved here from core AGENTS.md 4.3. A work package `HANDOFF_<topic>.md` in `pm/handoffs/open/` is a self-contained package for a later or side session: goal, inputs (exact paths), spec of the deliverable, Done when, what is out of scope, what feeds it. It is committed. One `handoff` entry per open package: `rk add handoff "<topic>" --desc "<for a human>" --ref pm/handoffs/open/HANDOFF_<topic>.md`, closed when executed (move the file to `pm/handoffs/done/`, `rk reref`, then `rk close`; at a stage close this is step 4 of the research-kit skill's checklist). Declined by the user: `rk drop H-<n> --note "<user decision>" --desc "<what was declined, for a human>"` (the file stays parked, never deleted).
 
 ## Common mistakes
 
