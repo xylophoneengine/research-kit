@@ -160,8 +160,9 @@ out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" start)"; lacks submodule-local "fre
 out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" post)"; lacks submodule-local-post "fresh in main" "$out"
 # stub rk: the real session.py composes the start block (I4) from a stub doctor --start
 # (doctor.txt, exit code doctor.rc) and a stub list, so the cut at 3 lines is testable;
-# ledger.py finds the repo; no recall.py next to them: no session block
-PS="$(mktemp -d)"; cp "$(dirname "$RK")/session.py" "$(dirname "$RK")/ledger.py" "$PS/"
+# ledger.py finds the repo; no recall.py next to them: no session block. session.py comes
+# through rk.py's _session (its loader handed in, DB-172)
+PS="$(mktemp -d)"; cp "$(dirname "$RK")/session.py" "$(dirname "$RK")/ledger.py" "$RK" "$PS/"
 cat > "$PS/rk" <<'EOF'
 #!/usr/bin/env python3
 import importlib.util
@@ -186,10 +187,10 @@ if a == ["--version"]:  # the plugin's own version: no R7 line
     p = Path(os.environ["CLAUDE_PLUGIN_ROOT"]) / ".claude-plugin" / "plugin.json"
     print("rk " + json.loads(p.read_text())["version"])
 if a[:1] == ["session-start"]:
-    spec = importlib.util.spec_from_file_location("rk_session", here / "session.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    sys.exit(mod.main(a, run))
+    spec = importlib.util.spec_from_file_location("rk_stub_main", here / "rk.py")
+    rk = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rk)
+    sys.exit(rk._session().main(a, run))
 EOF
 chmod +x "$PS/rk"
 printf '%s\n' "kit 0.9.0 (stub)" "AGENTS.md 2026-11-01a, kit 2026-11-13e: run /rk-sync" \
@@ -291,6 +292,24 @@ for m in start post; do
     { echo "FAIL r8-$m: the hook's output past its own lines is not rk session-start's"; fail=1; }
   has "r8-$m" "T-1" "$want"; [ "${#out}" -lt 9500 ] || { echo "FAIL r8-$m: ${#out} characters"; fail=1; }
 done
+# DB-171: R8 compares two outputs of the same new code, so a change in both passes. The golden
+# file holds the start and post text of 7d8bc65 (the hook before T-275 moved the start block
+# into rk) for one fixed ledger, so such a drift shows. Normalized: the repo path, the rk()
+# line (I3 changed it on purpose), the kit version and the age column. A wanted change of the
+# text updates the golden file in the same commit.
+GR="$(mktemp -d)"; mkdir -p "$GR/pm"
+printf '%s\n' \
+  '{"ts": "2026-01-05T09:00:00+00:00", "who": "lead", "ev": "add", "id": "T-1", "f": {"type": "task", "title": "first job", "status": "open", "owner": "sr1", "stage": "", "note": "n", "desc": "d", "links": [], "refs": []}}' \
+  '{"ts": "2026-01-05T09:10:00+00:00", "who": "lead", "ev": "add", "id": "DB-1", "f": {"type": "debt", "title": "old wart", "status": "open", "owner": "lead", "stage": "", "note": "", "desc": "d", "links": [], "refs": []}}' \
+  '{"ts": "2026-01-05T09:20:00+00:00", "who": "lead", "ev": "add", "id": "D-1", "f": {"type": "decision", "title": "keep the ledger plain", "status": "open", "owner": "user", "stage": "", "note": "", "desc": "d", "links": [], "refs": []}}' \
+  '{"ts": "2026-01-05T09:30:00+00:00", "who": "lead", "ev": "add", "id": "T-2", "f": {"type": "task", "title": "second job", "status": "open", "owner": "lead", "stage": "", "note": "n", "desc": "d", "links": ["D-1"], "refs": []}}' \
+  '{"ts": "2026-01-05T09:40:00+00:00", "who": "lead", "ev": "set", "id": "T-2", "f": {"status": "done", "note": "n\ndone", "reason": "done"}}' \
+  > "$GR/pm/ledger.jsonl"
+gold() { sed -E -e "s#$GR#<repo>#g" -e 's/^rk\(\) .*/rk() <the found rk>/' -e 's/^kit [^ ]+$/kit <version>/' \
+  -e 's/^([A-Z]+-[0-9]+ +[a-z]+ +[^ ]+) +[0-9]+[a-z]+  /\1 <age>  /'; }
+got="$(for m in start post; do echo "== $m"; CLAUDE_PROJECT_DIR="$GR" TZ=UTC bash "$H" $m | gold; done)"
+[ "$got" = "$(cat "$HOOKS/test-handoff-golden.txt")" ] ||
+  { echo "FAIL golden: start/post text differs from test-handoff-golden.txt:"; diff <(printf '%s\n' "$got") "$HOOKS/test-handoff-golden.txt"; fail=1; }
 # R7: plugin.json and rk --version differ: one line names both and the two updates; equal: none
 pv="$(jq -r .version "$CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json")"
 VB="$(mktemp -d)/rk"
@@ -314,9 +333,11 @@ QD="$(mktemp -d)/it's \"a\" \$HOME \`x\`"; mkdir -p "$QD"; cp "$RK_BIN" "$QD/rk"
 fl="$(RK_BIN="$QD/rk" bash "$H" start | grep -m1 '^rk() ')"
 [ "$(bash -c "$fl; rk --version")" = "$("$RK_BIN" --version)" ] || { echo "FAIL m6: the rk() line does not run the path: $fl"; fail=1; }
 # crit1 m1 / blind9 F1: a hung rk holds no session: each rk call is bounded
-# (RK_HOOK_TIMEOUT), after the first one runs out no further rk call is made and the
-# hook prints nothing more; exit 0, the slow child ended
+# (RK_HOOK_TIMEOUT), after the first one runs out no further rk call is made; exit 0,
+# the slow child ended. DB-175: one line says the start block was cut short (start: the
+# user sees it and the session gets it; post: the session gets it); pre: no such line
 HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ >> "%s/pids"\nexec sleep 30\n' "$HB" > "$HB/rk"; chmod +x "$HB/rk"
+HL="[research-kit] rk did not answer in 1 s: the start block is cut short. Check that \"$HB/rk\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 30) in the environment Claude Code starts from."
 for m in start post pre; do
   : > "$HB/pids"; t0=$SECONDS
   out="$(printf '{"session_id": "hhhhhhhh-hung"}' | RK_BIN="$HB/rk" RK_HOOK_TIMEOUT=1 bash "$H" $m)"; rc=$?
@@ -325,7 +346,17 @@ for m in start post pre; do
   [ "$(wc -l < "$HB/pids" | tr -d ' ')" = 1 ] || { echo "FAIL hung-$m: rk ran $(wc -l < "$HB/pids") times"; fail=1; }
   for p in $(cat "$HB/pids"); do kill -0 "$p" 2>/dev/null && { echo "FAIL hung-$m: rk still runs"; fail=1; kill "$p"; }; done
   lacks "hung-$m" "T-1" "$out"; lacks "hung-$m" "is not research-kit's rk" "$out"
+  lacks "hung-$m" "not installed" "$out"
+  case $m in
+    start) [ "$(printf '%s' "$out" | jq -r .systemMessage 2>/dev/null)" = "$HL" ] || { echo "FAIL hung-start: no systemMessage: $out"; fail=1; }
+      ctx="$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext 2>/dev/null)"
+      has hung-start-context "rk() " "$ctx"; last hung-start-context "$HL" "$ctx";;
+    post) last hung-post "$HL" "$out"; has hung-post "[surviving-compaction]" "$out"; lacks hung-post "systemMessage" "$out";;
+    pre) lacks hung-pre "did not answer" "$out";;
+  esac
 done
+# a normal start says nothing of it
+out="$(bash "$H" start)"; lacks hung-none "did not answer" "$out"; lacks hung-none "systemMessage" "$out"
 # crit1 m3: an RK_BIN that is a file but cannot run counts as missing (the install line)
 NX="$(mktemp -d)/rk"; printf '{}\n' > "$NX"
 out="$(RK_BIN="$NX" HOME="$NOHOME" PATH="$NORKPATH" "$BASH" "$H" start)"
@@ -518,7 +549,9 @@ kv 0.3.1; g="$(kp kit-a)"
 has kit-once "The kit on disk is now 0.3.1; this session started with 0.3.0" "$g"
 has kit-once "compact or restart" "$g"
 g="$(kp kit-a)"; lacks kit-twice "The kit on disk" "$g"
-kv 0.3.2; g="$(kp kit-a)"; lacks kit-twice-newer "The kit on disk" "$g"
+# DB-194: told is per version: a later kit is named once more
+kv 0.3.2; g="$(kp kit-a)"; has kit-twice-newer "now 0.3.2; this session started with 0.3.0" "$g"
+g="$(kp kit-a)"; lacks kit-twice-newer-again "The kit on disk" "$g"
 ks kit-a; g="$(kp kit-a)"; lacks kit-restart "The kit on disk" "$g"  # new start: 0.3.2
 g="$(kp kit-new)"; lacks kit-nostart "The kit on disk" "$g"  # first seen now: recorded
 kv 0.3.3; g="$(kp kit-new)"; has kit-nostart-once "now 0.3.3; this session started with 0.3.2" "$g"
@@ -569,13 +602,18 @@ mkdir -p "$KM/0.5.0/.claude-plugin" "$KM/0.5.1/.claude-plugin" "$KD/plugins"
 printf '{"version": "0.5.0"}\n' > "$KM/0.5.0/.claude-plugin/plugin.json"
 printf '{"version": "0.5.1"}\n' > "$KM/0.5.1/.claude-plugin/plugin.json"
 ki() { printf '{"version": 2, "plugins": {"research-kit-lit@m": [{"installPath": "%s/9.9.9", "version": "9.9.9"}], "research-kit@m": [{"scope": "user", "installPath": "%s/%s", "version": "%s"}]}}\n' "$KM" "$KM" "$1" "$1" > "$KD/plugins/installed_plugins.json"; }
-kpi() { (export CLAUDE_PLUGIN_ROOT="$KM/0.5.0" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="$R" CLAUDE_CONFIG_DIR="$KD"
+# KPD: the session's project folder (default $R); ksi's $2: the SessionStart source
+kpi() { (export CLAUDE_PLUGIN_ROOT="$KM/0.5.0" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="${KPD:-$R}" CLAUDE_CONFIG_DIR="$KD"
   bash "$HOOKS/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"prompt\": \"ok\"}"); }
-ksi() { (export CLAUDE_PLUGIN_ROOT="$KM/0.5.0" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="$R" CLAUDE_CONFIG_DIR="$KD"
-  bash "$H" start <<<"{\"session_id\": \"$1\", \"source\": \"startup\"}" >/dev/null); }
+ksi() { (export CLAUDE_PLUGIN_ROOT="$KM/0.5.0" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="${KPD:-$R}" CLAUDE_CONFIG_DIR="$KD"
+  bash "$H" start <<<"{\"session_id\": \"$1\", \"source\": \"${2:-startup}\"}" >/dev/null); }
 ki 0.5.0; ksi inst-a; g="$(kpi inst-a)"; lacks inst-none "The kit on disk" "$g"
 ki 0.5.1; g="$(kpi inst-a)"; has inst-once "now 0.5.1; this session started with 0.5.0" "$g"
 g="$(kpi inst-a)"; lacks inst-twice "The kit on disk" "$g"
+# DB-194: told is per version: a later install is named once more; a step back is not
+ki 0.5.2; g="$(kpi inst-a)"; has inst-later "now 0.5.2; this session started with 0.5.0" "$g"
+g="$(kpi inst-a)"; lacks inst-later-twice "The kit on disk" "$g"
+ki 0.5.1; g="$(kpi inst-a)"; lacks inst-back "The kit on disk" "$g"
 g="$(kpi inst-seed)"; has inst-seed "now 0.5.1; this session started with 0.5.0" "$g"  # no record
 # a malformed or foreign installed_plugins.json: quiet, then today's in-place read
 for bad in 'not json' '[]' '{"plugins": []}' '{"plugins": {"research-kit@m": [{"installPath": 5}]}}' \
@@ -595,7 +633,12 @@ ki 0.5.0; ksi inst-c; ki 0.5.1; g="$(kpi inst-c)"
 has inst-restart "now 0.5.1; this session started with 0.5.0" "$g"
 has inst-restart "restart the session" "$g"; lacks inst-restart "compact" "$g"
 ksip inst-c; g="$(kpi inst-c)"; lacks inst-compact-repeat "The kit on disk" "$g"
-ksip inst-c; ksi inst-c; g="$(kpi inst-c)"; lacks inst-clear-repeat "The kit on disk" "$g"
+# DB-194: /clear starts a new session id (notes/team/exp14-r1-sub1.md: Claude Code issues
+# 70606, 53037; the docs do not say). The new conversation never saw the notice: it is told
+# once, then no more (one notice per conversation, accepted)
+ksi inst-c2 clear; g="$(kpi inst-c2)"
+has inst-clear-once "now 0.5.1; this session started with 0.5.0" "$g"; has inst-clear-once "restart the session" "$g"
+g="$(kpi inst-c2)"; lacks inst-clear-twice "The kit on disk" "$g"
 
 # DB-182: one entry per scope; take the project entry whose projectPath is the session's project,
 # else the user entry (never another project's); never announce a version older than the start
@@ -609,6 +652,24 @@ has scope-mine "now 0.5.1; this session started with 0.5.0" "$g"
 kj "$(ke user 0.5.0)"; ksi sc-o; kj "$(ke user 0.4.0)"; g="$(kpi sc-o)"
 lacks scope-older "The kit on disk" "$g"
 kj "$(ke user 0.5.1)"; g="$(kpi sc-o)"; has scope-older-then "now 0.5.1; this session started with 0.5.0" "$g"
+# DB-193: a session in a subfolder of projectPath, or in a linked worktree of its repo (the
+# worktree's gitdir names the main .git in commondir), takes that project entry; an exact path
+# beats a parent folder, which beats the common git folder; another repo's entry stays out
+GM="$(mktemp -d)"; GW="$(mktemp -d)"; GO="$(mktemp -d)"
+mkdir -p "$GM/.git/worktrees/wt" "$GM/sub/dir" "$GO/.git"
+printf '../..\n' > "$GM/.git/worktrees/wt/commondir"; printf 'gitdir: %s/.git/worktrees/wt\n' "$GM" > "$GW/.git"
+kj "$(ke user 0.5.0)"
+for s in sub rank; do KPD="$GM/sub/dir" ksi "db193-$s"; done
+for s in wt exact other; do KPD="$GW" ksi "db193-$s"; done
+kj "$(ke user 0.5.0), $(ke project 0.5.1 "$GM")"
+g="$(KPD="$GM/sub/dir" kpi db193-sub)"; has db193-sub "now 0.5.1; this session started with 0.5.0" "$g"
+g="$(KPD="$GW" kpi db193-wt)"; has db193-wt "now 0.5.1; this session started with 0.5.0" "$g"
+kj "$(ke user 0.5.0), $(ke project 0.5.1 "$GM"), $(ke project 0.5.2 "$GW")"
+g="$(KPD="$GW" kpi db193-exact)"; has db193-exact "now 0.5.2; this session started with 0.5.0" "$g"
+kj "$(ke user 0.5.0), $(ke project 0.5.2 "$GW"), $(ke project 0.5.1 "$GM")"
+g="$(KPD="$GM/sub/dir" kpi db193-rank)"; has db193-rank "now 0.5.1; this session started with 0.5.0" "$g"
+kj "$(ke user 0.5.0), $(ke project 0.5.1 "$GO")"
+g="$(KPD="$GW" kpi db193-other)"; lacks db193-other "The kit on disk" "$g"
 
 # DB-180: session start prunes state files older than 30 days in sessions/, nothing else
 KS="$KC/research-kit/sessions"; mkdir -p "$KS"
@@ -622,6 +683,45 @@ ks prune-a
 [ -f "$KS/prune-a.json" ] || { echo "FAIL prune: own state file missing"; fail=1; }
 [ -f "$KC/research-kit/outside.json" ] || { echo "FAIL prune: touched a file outside sessions/"; fail=1; }
 [ -d "$KS/olddir" ] || { echo "FAIL prune: removed a folder"; fail=1; }
+# DB-194: a file that vanishes during the scan (another session pruned it) skips only that
+# file, the scan goes on: a-gone.json is removed right before the scan reaches it
+KV="$(mktemp -d)"; printf '{}' > "$KV/a-gone.json"; printf '{}' > "$KV/b-old.json"
+touch -t 200001010000 "$KV/a-gone.json" "$KV/b-old.json"
+python3 -I - "$HOOKS/rk_hook.py" "$KV" <<'EOF'
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("rk_hook_prune", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+real = os.scandir
+
+
+class Gone:  # the entries in name order; a-gone.json vanishes right before it is seen
+    def __init__(self, p):
+        with real(p) as it:
+            self.es = sorted(it, key=lambda e: e.name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def __iter__(self):
+        for e in self.es:
+            if e.name == "a-gone.json":
+                os.unlink(e.path)
+            yield e
+
+
+mod.os.scandir = Gone
+mod._prune_kit_states(Path(sys.argv[2]))
+EOF
+[ -e "$KV/a-gone.json" ] && { echo "FAIL prune-vanish: setup, a-gone.json still there"; fail=1; }
+[ -e "$KV/b-old.json" ] && { echo "FAIL prune-vanish: the scan stopped at the vanished file"; fail=1; }
 
 [ "$fail" = 0 ] && echo "handoff hook tests ok"
 exit "$fail"

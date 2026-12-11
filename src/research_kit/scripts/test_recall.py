@@ -1159,7 +1159,7 @@ def _hook() -> ModuleType:
 def _session() -> ModuleType:
     """session.py (rk session-start, rk pointers) as rk.py loads it; its recall calls
     go to the `recall` module of this test."""
-    return rk._load_sibling("rk_session", "session.py")
+    return rk._session()
 
 
 def _shown_rows(repo: Path) -> int:

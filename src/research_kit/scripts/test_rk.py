@@ -2298,6 +2298,16 @@ def test_recall_command_names_match_the_modules() -> None:
     assert set(story.COMMANDS) == set(rk.STORY_COMMANDS), story.COMMANDS
 
 
+def test_session_loads_siblings_through_rk() -> None:  # DB-172
+    """session.py keeps no copy of rk.py's load-by-path code: rk.py hands its
+    loader in when it loads session.py."""
+    src: str = RK_PY.with_name("session.py").read_text(encoding="utf-8")
+    assert "spec_from_file_location" not in src
+    session: ModuleType = rk._session()
+    assert session.LOAD == [rk._load_sibling], session.LOAD
+    assert session._sibling("rk_ledger", "ledger.py") is rk.ledger
+
+
 def test_search_is_still_the_ledger_command() -> None:  # contract 5
     assert "search" in rk.ledger.COMMANDS and "search" not in rk.RECALL_COMMANDS
 

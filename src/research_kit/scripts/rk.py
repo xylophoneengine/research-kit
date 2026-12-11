@@ -259,16 +259,31 @@ _PM_MODES: tuple[str, ...] = ("local", "tracked")
 
 
 def _load_sibling(name: str, file: str) -> ModuleType:
-    """`file` next to this file: python3 -I drops the script dir from sys.path."""
+    """`file` next to this file: python3 -I drops the script dir from sys.path; one
+    module is loaded once (`name` in sys.modules), a failed load is not kept.
+    session.py loads through this one too (DB-172, `_session`)."""
     if name in sys.modules:
         return sys.modules[name]
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
         name, Path(__file__).with_name(file)
     )
-    assert spec is not None and spec.loader is not None
+    if spec is None or spec.loader is None:
+        raise ImportError(file)
     mod: ModuleType = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod  # dataclasses look the module up here
-    spec.loader.exec_module(mod)
+    try:
+        spec.loader.exec_module(mod)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return mod
+
+
+def _session() -> ModuleType:
+    """session.py (rk session-start, rk pointers) with this file's loader handed in:
+    it loads ledger.py and recall.py through `_load_sibling` (DB-172: no copy)."""
+    mod: ModuleType = _load_sibling("rk_session", "session.py")
+    mod.LOAD[:] = [_load_sibling]
     return mod
 
 
@@ -1034,7 +1049,7 @@ def main() -> int:
         print(f"rk {ledger.kit_version()}")
         return 0
     if len(sys.argv) > 1 and sys.argv[1] in SESSION_COMMANDS:  # I4, I5: the hooks'
-        return _load_sibling("rk_session", "session.py").main(sys.argv[1:], _inproc)
+        return _session().main(sys.argv[1:], _inproc)
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
         return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in (*RECALL_COMMANDS, *STORY_COMMANDS):

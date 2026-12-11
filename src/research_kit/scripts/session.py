@@ -10,14 +10,12 @@ design 3.7. Neither command ever fails a hook: exit 0, at most `--budget` charac
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import io
 import os
 import re
 import sys
 import threading
 from collections.abc import Callable
-from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
 
@@ -54,24 +52,14 @@ COMPARE: str = (
 Run = Callable[[list[str], bool], tuple[int, str]]
 
 
+# rk.py's loader of a file next to it (`_load_sibling`); rk.py's `_session` puts it
+# here when it loads this file (DB-172: one copy of the load-by-path code)
+LOAD: list[Callable[[str, str], ModuleType]] = []
+
+
 def _sibling(name: str, file: str) -> ModuleType:
-    """`file` next to this file (python3 -I drops the script dir from sys.path);
-    the names are rk.py's, so one module is loaded once."""
-    if name in sys.modules:
-        return sys.modules[name]
-    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        name, Path(__file__).with_name(file)
-    )
-    if spec is None or spec.loader is None:
-        raise ImportError(file)
-    mod: ModuleType = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod  # dataclasses look the module up here
-    try:
-        spec.loader.exec_module(mod)
-    except BaseException:
-        sys.modules.pop(name, None)
-        raise
-    return mod
+    """`file` next to this file, as module `name`, through rk.py's loader."""
+    return LOAD[0](name, file)
 
 
 # ---- recall, held to a wait and a budget ---------------------------------------

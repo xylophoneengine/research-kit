@@ -517,6 +517,15 @@ def _rk_timeout() -> float:
     return _seconds("RK_HOOK_TIMEOUT", RK_TIMEOUT)
 
 
+def _slow_rk() -> str:
+    """What to do when rk is installed but ran out of time (DB-174, DB-175)."""
+    return (
+        f"Check that {_rk_cmd()} --version answers in a terminal; if rk is only "
+        f"slow, set RK_HOOK_TIMEOUT (seconds, at most {RECALL_WAIT_MAX:g}) in the "
+        "environment Claude Code starts from."
+    )
+
+
 def _recall_off(root: str) -> bool:
     """RK_RECALL=off, or pm/config.json "recall": "off": no prompt or file pointers."""
     if os.environ.get("RK_RECALL", "").strip().lower() == "off":
@@ -2426,9 +2435,10 @@ def ledger_guard() -> int:
         stdin=text.rstrip("\n") + "\n",
     )
     if _HUNG[0]:  # fails closed, as with rk missing (D-284; crit1 m1)
-        return _deny(
+        return _deny(  # rk is installed, only slow: no install line (DB-174)
             f"A team brief is checked by rk brief-check; rk did not answer in "
-            f"{_rk_timeout():g} s. {INSTALL}"
+            f"{_rk_timeout():g} s, so the brief is refused; send it again once rk "
+            f"answers. {_slow_rk()}"
         )
     if rc == 0:
         return 0
@@ -2658,7 +2668,6 @@ def handoff(mode: str) -> int:
     elif not rk:
         sys.stdout.write(own + INSTALL + "\n")
     else:
-        sys.stdout.write(own)
         if ledger:  # I4 (P3): the rest of the start block comes from rk
             args: list[str] = [  # rk finds the ledger from `root`, as rk list does
                 "session-start", "--mode", mode, "--budget", str(CEILING - len(own)),
@@ -2666,7 +2675,22 @@ def handoff(mode: str) -> int:
             if mode == "start" and _field(data, "source") == "clear":
                 args.append("--clear")
             rc, out = _rk_run(args, root, merge=False, sid=sid)
-            sys.stdout.write(out if rc == 0 else "")
+            own += out if rc == 0 else ""
+        if not _HUNG[0]:
+            sys.stdout.write(own)
+            return 0
+        # DB-175: an rk call ran out of time, the block is cut short; one line says so,
+        # shown as R6 shows a missing rk (start: to the user too; post: context)
+        hung: str = (
+            f"[research-kit] rk did not answer in {_rk_timeout():g} s: the start "
+            f"block is cut short. {_slow_rk()}"
+        )
+        if mode == "start":
+            print(json.dumps({"systemMessage": hung, "hookSpecificOutput": {
+                "hookEventName": "SessionStart", "additionalContext": own + hung,
+            }}))
+        else:
+            sys.stdout.write(own + hung + "\n")
     return 0
 
 
@@ -2743,7 +2767,8 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
 def _kit_state(sid: str) -> Path | None:
     """<cache>/research-kit/sessions/<sid>.json, <cache> = $XDG_CACHE_HOME when it is
     absolute (a relative one is ignored, XDG spec), else ~/.cache: {"version": the
-    plugin's version at session start, "told": the notice was given}; None for no
+    plugin's version at session start, "told": the version the notice named, '' for
+    none}; None for no
     usable id or no home. Outside every repo, JSON (no pickle); one small file per
     session, pruned after 30 days at session start (DB-180, `_prune_kit_states`)."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
@@ -2756,6 +2781,33 @@ def _kit_state(sid: str) -> Path | None:
     return cache / "research-kit" / "sessions" / f"{sid}.json"
 
 
+def _git_common(d: Path) -> Path | None:
+    """The git common folder of the checkout holding `d` (DB-193): the nearest .git
+    folder; for a .git file (a linked worktree) the folder its gitdir's commondir
+    names, else the gitdir; None outside git or when it cannot be read. Read from the
+    files, git is not run (a prompt may call this)."""
+    for f in (d, *d.parents):
+        g: Path = f / ".git"
+        if g.is_dir():
+            return g.resolve()
+        if not g.is_file():
+            continue
+        try:
+            m: re.Match[str] | None = re.match(
+                r"gitdir: (.+)", g.read_text(encoding="utf-8", errors="replace")
+            )
+            if m is None:
+                return None
+            gitdir: Path = (f / m.group(1).strip()).resolve()  # an absolute one wins
+            cd: Path = gitdir / "commondir"
+            return (gitdir / cd.read_text(encoding="utf-8").strip()).resolve() if (
+                cd.is_file()
+            ) else gitdir
+        except OSError:
+            return None
+    return None
+
+
 def _kit_now() -> tuple[str, Path]:
     """The kit version installed now and its plugin.json (D-313): the research-kit@*
     entry of Claude Code's plugins/installed_plugins.json ($CLAUDE_CONFIG_DIR, else
@@ -2765,7 +2817,10 @@ def _kit_now() -> tuple[str, Path]:
     place, e.g. --plugin-dir). ('', path) when neither names a version.
     DB-182: one entry per scope; the project/local entry whose projectPath is this
     session's project wins, else the user entry (or one without a scope, an older
-    file); another project's entry is never taken."""
+    file); another project's entry is never taken. DB-193: a session in a subfolder
+    of projectPath, or in another checkout of its repo (a linked worktree, the same
+    git common folder), takes that entry too; an exact path beats a parent folder,
+    which beats the common folder."""
     here: Path = Path(_plugin()) / ".claude-plugin" / "plugin.json"
     try:
         conf: str = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
@@ -2778,6 +2833,8 @@ def _kit_now() -> tuple[str, Path]:
         project: Path = Path(
             os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
         ).resolve()
+        common: list[Path | None] = []  # the project's git common folder, read once
+        near: tuple[int, tuple[str, Path]] | None = None  # (rank, entry), 1 or 2
         user: tuple[str, Path] | None = None
         plugins: object = data.get("plugins") if isinstance(data, dict) else None
         for key, entries in (plugins.items() if isinstance(plugins, dict) else ()):
@@ -2800,8 +2857,21 @@ def _kit_now() -> tuple[str, Path]:
                 pp: object = e.get("projectPath")
                 if scope in (None, "user"):
                     user = user or found
-                elif isinstance(pp, str) and pp and Path(pp).resolve() == project:
+                    continue
+                if not isinstance(pp, str) or not pp:
+                    continue
+                at: Path = Path(pp).resolve()
+                if at == project:
                     return found
+                if not common:
+                    common.append(_git_common(project))
+                rank: int = 1 if at in project.parents else 2 if (
+                    common[0] is not None and _git_common(at) == common[0]
+                ) else 3
+                if rank < 3 and (near is None or rank < near[0]):
+                    near = (rank, found)
+        if near:
+            return near[1]
         if user:
             return user
     except (OSError, ValueError, RuntimeError):
@@ -2825,9 +2895,9 @@ def _changed_after_start(plugin_json: Path, transcript: str) -> bool:
         return False
 
 
-def _write_kit_state(path: Path, version: str, told: bool) -> bool:
+def _write_kit_state(path: Path, version: str, told: str) -> bool:
     """Write the state file atomically (a temp file, then replace); False on any
-    failure."""
+    failure. `told`: the version the notice named, '' for none (DB-194)."""
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp: Path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -2840,20 +2910,22 @@ def _write_kit_state(path: Path, version: str, told: bool) -> bool:
 
 def _prune_kit_states(folder: Path) -> None:
     """DB-180: remove the state files (*.json, a left-over .tmp) older than 30 days
-    in `folder` only; plain files, no recursion; any error is ignored."""
+    in `folder` only; plain files, no recursion; any error is ignored, and an error
+    on one file (it vanished: another session pruned it) skips only that file
+    (DB-194)."""
     cut: float = time.time() - 30 * 86400
     try:
         with os.scandir(folder) as it:
             for e in it:
-                if (
-                    e.name.endswith((".json", ".tmp"))
-                    and e.is_file(follow_symlinks=False)
-                    and e.stat(follow_symlinks=False).st_mtime < cut
-                ):
-                    try:
+                try:
+                    if (
+                        e.name.endswith((".json", ".tmp"))
+                        and e.is_file(follow_symlinks=False)
+                        and e.stat(follow_symlinks=False).st_mtime < cut
+                    ):
                         os.unlink(e.path)
-                    except OSError:
-                        pass
+                except OSError:
+                    continue
     except OSError:
         pass
 
@@ -2861,8 +2933,10 @@ def _prune_kit_states(folder: Path) -> None:
 def _note_kit_start(sid: str) -> None:
     """SessionStart (start, resume, clear, fork, after a compact): this session now
     runs the kit of plugin.json on disk; a later prompt compares against it. The
-    same version as recorded keeps its told flag (DB-183: a compact or clear in a
-    versioned-cache folder still runs the old kit, the notice is not given again)."""
+    same version as recorded keeps what it was told (DB-183: a compact in a
+    versioned-cache folder still runs the old kit, the notice is not given again).
+    A /clear starts a new session id (DB-194): the new conversation has no record
+    and is told once, as it never saw the notice."""
     path: Path | None = _kit_state(sid)
     version: str = _plugin_version()
     if path is None or not version:
@@ -2871,11 +2945,11 @@ def _note_kit_start(sid: str) -> None:
         state: object = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         state = None
-    told: bool = (
-        isinstance(state, dict) and state.get("version") == version
-        and state.get("told") is True
-    )
-    if _write_kit_state(path, version, told):
+    keep: str = ""
+    if isinstance(state, dict) and state.get("version") == version:
+        told: object = state.get("told")
+        keep = told if isinstance(told, str) else ""
+    if _write_kit_state(path, version, keep):
         _prune_kit_states(path.parent)
 
 
@@ -2892,7 +2966,8 @@ def _older(a: str, b: str) -> bool:
 
 
 def _kit_notice(sid: str, transcript: str) -> str:
-    """R18: once per session, a line when the kit installed now (`_kit_now`, D-313)
+    """R18: once per session and installed version (DB-194: told about 0.5.1, a later
+    0.5.2 is named too), a line when the kit installed now (`_kit_now`, D-313)
     names another version than the session saw at its start; '' otherwise. A session
     with no record yet (started before this kit) takes its own plugin root's version
     as its start; when that equals the installed one, it is told only if plugin.json
@@ -2917,22 +2992,24 @@ def _kit_notice(sid: str, transcript: str) -> str:
     except (OSError, ValueError):
         state = None
     old: object = state.get("version") if isinstance(state, dict) else None
+    told: object = state.get("told") if isinstance(state, dict) else None
     if not isinstance(old, str) or not old:
         old = _plugin_version() or now
         if old == now:
             if not _changed_after_start(src, transcript):
-                _write_kit_state(path, now, False)
+                _write_kit_state(path, now, "")
                 return ""
-            if not _write_kit_state(path, now, True):
+            if not _write_kit_state(path, now, now):
                 return ""
             return (
                 f"[research-kit] The kit on disk ({now}) changed after this session "
                 f"started. At your next stop, tell the user to {how} so the new "
                 "kit's hooks, skills and rules apply."
             )
-    elif old == now or (isinstance(state, dict) and state.get("told") is True):
+    # told about this version or a newer one: quiet; a later one is named (DB-194)
+    elif old == now or (isinstance(told, str) and told and not _older(told, now)):
         return ""
-    if _older(now, old) or not _write_kit_state(path, old, True):
+    if _older(now, old) or not _write_kit_state(path, old, now):
         return ""
     return (
         f"[research-kit] The kit on disk is now {now}; this session started with "

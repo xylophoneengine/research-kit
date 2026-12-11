@@ -350,13 +350,15 @@ for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done;
   exit "$fail"
 ) || fail=1
 # crit1 m1: a hung rk: the brief check fails closed within the bound (RK_HOOK_TIMEOUT),
-# with the time and the install line; the slow rk is ended
+# with the time and what to do; the slow rk is ended. DB-174: rk is installed, only slow:
+# the reason never says it is not installed
 HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$HB" > "$HB/rk"; chmod +x "$HB/rk"
 t0=$SECONDS
 r="$(export RK_BIN="$HB/rk" RK_HOOK_TIMEOUT=1 CLAUDE_PROJECT_DIR="$R"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
 [ $((SECONDS - t0)) -le 4 ] || { echo "FAIL hung-rk brief took $((SECONDS - t0)) s"; fail=1; }
-case "$r" in "A team brief is checked by rk brief-check; rk did not answer in 1 s. $I7") ;;
+case "$r" in "A team brief is checked by rk brief-check; rk did not answer in 1 s, so the brief is refused; send it again once rk answers. Check that \"$HB/rk\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 30) in the environment Claude Code starts from.") ;;
   *) echo "FAIL hung-rk brief reason: $r"; fail=1;; esac
+case "$r" in *"not installed"*) echo "FAIL hung-rk brief says rk is not installed: $r"; fail=1;; esac
 pid="$(cat "$HB/pid" 2>/dev/null)"
 [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { echo "FAIL hung-rk brief: rk still runs"; fail=1; kill "$pid"; }
 # rk on PATH: the reason names plain "rk", no path
