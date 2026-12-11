@@ -1724,6 +1724,8 @@ def test_decisions_are_logged_at_once_rule_in_5_3() -> None:
     )
     assert sec is not None, "no section 5.3"
     assert "logged at once, receipt shown, in force when logged" in sec.group(0)
+    # DB-181: and the reason, which did not fit back in while the template sat at the cap
+    assert "a conversation is lost at compaction; the ledger is not" in sec.group(0)
 
 
 # T-105 (DB-70, crit1 F5 d): 2.1 and the team skill call the architect triggers a
@@ -2134,6 +2136,7 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
     rk.py through RK_BIN (I3)."""
     h: ModuleType = _hook_module()
     saved: TextIO = sys.stdout
+    saved_in: TextIO = sys.stdin
     old: dict[str, str | None] = {
         k: os.environ.get(k)
         for k in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "RK_BIN")
@@ -2155,17 +2158,51 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
         os.environ["CLAUDE_PLUGIN_ROOT"] = str(HOOKS.parent)
         try:
             sys.stdout = pipe
+            # the hook reads stdin to its end unless it is a terminal: never the
+            # suite's own (an open pipe there hung this test for good, DB-136)
+            sys.stdin = io.TextIOWrapper(io.BytesIO(b""), encoding="utf-8")
             assert h.main(["handoff", "start"]) == 0
             pipe.flush()
             got = out.getvalue()
         finally:
             sys.stdout = saved
+            sys.stdin = saved_in
             for k, v in old.items():
                 if v is None:
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
         assert "a → b".encode("utf-8") in got, got[-300:]
+
+
+def test_hook_in_process_never_waits_on_the_suite_stdin() -> None:  # DB-136
+    """The hook reads its input from stdin unless that is a terminal. A suite started
+    with an open pipe on stdin (several suites side by side, a parent that keeps the
+    pipe) hung for good: the in-process `handoff start` test sat in
+    `sys.stdin.buffer.read()`. That test now gives the hook an empty stdin. Here it
+    runs in a child whose stdin stays open: it must end, not wait."""
+    code: str = (
+        "import importlib.util, sys\n"
+        "s = importlib.util.spec_from_file_location('t', sys.argv[1])\n"
+        "m = importlib.util.module_from_spec(s)\n"
+        "s.loader.exec_module(m)\n"
+        "m.test_hook_stdout_utf8_on_a_cp1252_pipe()\n"
+    )
+    p: subprocess.Popen[bytes] = subprocess.Popen(
+        [sys.executable, "-I", "-c", code, str(Path(__file__))],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )  # stdin stays open: the child gets no EOF
+    try:
+        p.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        raise AssertionError("the hook test waits on the suite's stdin (DB-136)")
+    finally:
+        assert p.stdin is not None and p.stdout is not None
+        p.stdin.close()
+        out: bytes = p.stdout.read()
+        p.stdout.close()
+    assert p.returncode == 0, out[-600:].decode("utf-8", "replace")
 
 
 def _rk_cli(*argv: str) -> subprocess.CompletedProcess[str]:

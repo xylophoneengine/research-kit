@@ -915,8 +915,8 @@ and `git stash drop`/`clear` (a teammate is denied), and never approves
 anything. A teammate's Bash line in a ledger repo gets no decision (the normal
 permission check, which may still prompt) when the hook proves it read-only or
 writing only under a temp folder, or it is a test run, a single `rk`
-command or a script in a temp folder; every other such line is denied with a hand-over text (D-286,
-D-309). The lead's lines are not affected. The check
+command or a script in a temp folder; every other such line is denied with a
+hand-over text (D-286, D-309). The lead's lines are not affected. The check
 reads the command as bash would and errs on the side of denying; it does not
 catch `git checkout -- <path>`/`-f`, `git restore`, `git switch
 --discard-changes`, `git reset --merge`, `shred -u`, `git update-ref -d`,

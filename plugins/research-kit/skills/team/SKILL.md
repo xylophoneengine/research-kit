@@ -167,10 +167,12 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    The hook never approves your line: one it proves read-only or
    temp-folder-only, a test run, a single rk command or a script in a temp
    folder gets no decision (the normal permission check, which may still
-   prompt); in a ledger repo every other line is denied: hand it to the lead as plain lines in a file. Send its path, then work
-   on what does not wait for it. Never commit: your report lists the files
-   ready to commit and the lead commits them in your worktree. Change files with the Edit/Write tools, never with a shell
-   heredoc, sed -i or a script. Prefix scratch files with your name.
+   prompt); in a ledger repo every other line is denied: hand it to the lead
+   as plain lines in a file. Send its path, then work on what does not wait
+   for it. Never commit: your report lists the files ready to commit and the
+   lead commits them in your worktree. Change files with the Edit/Write tools,
+   never with a shell heredoc, sed -i or a script. Prefix scratch files with
+   your name.
    Keep each shell command under 4000 characters: split long work into several
    calls, and put long text (notes) in a file in your scratch folder.
    Full report → write to <REPORTS>/<name>-r<round>.md (a required
