@@ -1,6 +1,8 @@
 #!/bin/bash
 # Self-check for guard-delete.sh: t <deny|ask|none> '<command>' (main thread),
-# ta <deny|ask|none> '<command>' (subagent: hook input carries agent_id). Prints FAIL lines, exits 1 on any.
+# ta <deny|ask|none> '<command>' (subagent: hook input carries agent_id; pins the delete, ledger
+# and waste rules), tm <allow|deny|none> '<command>' (subagent: pins the teammate rule M too).
+# Prints FAIL lines, exits 1 on any.
 G="$(cd "$(dirname "$0")" && pwd)/guard-delete.sh"
 export CLAUDE_PLUGIN_ROOT=/PLUG
 W=/PLUG/skills/waste/waste.sh
@@ -10,11 +12,18 @@ export CLAUDE_PROJECT_DIR="$(mktemp -d)"; mkdir -p "$CLAUDE_PROJECT_DIR/pm" && :
 export RK_BIN="$(mktemp -d)/rk"; printf '#!/bin/sh\n' > "$RK_BIN"; chmod +x "$RK_BIN"
 fail=0
 t() {
-  local got
+  local got out why
   local in
   in="$(jq -n --arg c "$2" --arg a "${3:-}" '{tool_input:{command:$c}} + (if $a == "" then {} else {agent_id:$a} end)')"
-  got="$(printf '%s' "$in" | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
+  out="$(printf '%s' "$in" | "$BASH" "$G")"
+  got="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
   got="${got:-none}"
+  # a ta none row says the delete, ledger and waste rules have no opinion (R13): there the
+  # teammate rule (M) may still allow, or deny with its own text; tm rows pin M exactly
+  if [ "$1" = none ] && [ -n "${3:-}" ] && [ -z "${4:-}" ] && [ "$got" != none ]; then
+    why="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty')"
+    case "$got:$why" in allow:*|"deny:Hand it to the lead: "*) got=none;; esac
+  fi
   [ "$got" = "$1" ] || { echo "FAIL want=$1 got=$got agent=${3:-}: $2"; fail=1; }
 }
 ta() { t "$1" "$2" a1b2c3; }
@@ -133,8 +142,13 @@ t deny "{ echo 'a'; rm f; }"; t deny '(echo "a"; rm f)'; t deny "git -c alias.x=
 t deny "docker exec c sh -c 'x; rm y'"; t deny 'git commit -m "a; rm b" && rm c'; t deny "echo 'a' >&2; rm f"
 t deny "find . -name 'a;b' -delete"; t deny "git log --format='%h'; git clean -f"; t deny "git --no-pager log -S 'a; rm b' | sh"
 t none "cat <<<'a; rm b'"; t deny "bash <<<'a; rm b'"; t deny "eval 'a; rm b'"; t deny "watch 'a; rm b'"; t deny "awk '{print}'; rm f"  # cat: DB-86, was deny
-# the rules live in rk_hook.py (D-131): neither file may allow
-grep -qE 'permissionDecision(":|:) *"allow"' "$G" "${G%/*}/rk_hook.py" && { echo "FAIL guard still has an allow branch"; fail=1; }
+# the rules live in rk_hook.py (D-131); allow exists in one place, the teammate branch of
+# guard_delete (R16, D-286): one "allow" in rk_hook.py, none in the wrappers
+[ "$(grep -c '"allow"' "${G%/*}/rk_hook.py")" = 1 ] || { echo "FAIL rk_hook.py needs exactly one allow site"; fail=1; }
+for f in "${G%/*}"/*.sh; do
+  case "${f##*/}" in test-*) continue;; esac
+  grep -qE '"allow"|permissionDecision.*allow' "$f" && { echo "FAIL wrapper ${f##*/} has an allow"; fail=1; }
+done
 reason="$(jq -n --arg c 'rm f' '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in "Deleting is off. Subagent/teammate: put one line per item at column 0 of your report: TO-WASTE: <path> -- <reason>; the lead moves it. Lead: run the research-kit waste helper (bash /PLUG/skills/waste/waste.sh"*"it asks the user. Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with the Write tool instead of a heredoc. Never rephrase the delete to get around this.") ;;
   *) echo "FAIL deny reason text: $reason"; fail=1;; esac
@@ -505,5 +519,91 @@ for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done;
   CLAUDE_PROJECT_DIR="$WT" t deny "echo x >> $M/pm/ledger.jsonl"
   exit "$fail"
 ) || fail=1
+# DB-166 (D-281): env -S / --split-string, flock -c and script -c run their value as a command
+# line; npm / pnpm / yarn exec run any command; yarn / pnpm run rimraf deletes
+for c in "env -S 'rm -rf x'" "env --split-string='rm -rf x'" "env --split-string 'rm -rf x'" "env -S'rm -rf x'" \
+  "env -iS 'git clean -fd'" "flock /tmp/l -c 'rm -rf x'" "flock -n /tmp/l --command 'rm x'" "script -q -c 'rm -rf x' /dev/null" \
+  "script -c 'rm x' log" "script log -q -c 'rm x'" "script --command='rm x' log" "nice env -S 'rm x'" \
+  "sudo --weird v env -S 'rm x'" 'npm exec -- rm -rf x' 'npm exec rm -rf x' 'pnpm exec rm -rf x' 'yarn exec rm -rf x' \
+  'npm exec --yes -- git clean -fdx' 'npm exec -p pkg -- rm x' 'yarn run rimraf dist' 'pnpm run rimraf dist' \
+  'find . -exec env -S "rm {}" \;'; do
+  t deny "$c"; ta deny "$c"
+done
+for c in 'env -i ls' 'npm exec -- eslint .' 'yarn run build' "env -S 'ls -l'" "flock /tmp/l -c 'echo hi'" 'pnpm run test' \
+  'npm exec -c "echo hi"'; do
+  t none "$c"
+done
+# D-286, D-291 to D-294 (T-271): the teammate command rule (M). In a repo with a ledger a
+# subagent's Bash line that only reads (classes A, B) or writes only under a temp folder (class
+# C) is allowed; a single test run, rk command or temp-folder script gets no decision (the normal
+# permission flow); every other line is denied with the hand-over text. The lead never gets allow.
+tm() { t "$1" "$2" a1b2c3 exact; }
+S="$(mktemp -d)"; ln -s "$CLAUDE_PROJECT_DIR" "$S/repo"; R="$CLAUDE_PROJECT_DIR"
+# class A (any options, expansions and globs), with if / for / while, !, <, 2>&1, >/dev/null
+for c in 'cat f' 'head -n 3 f' 'tail -5 f' 'wc -l *.py' 'ls -la $HOME' 'stat f' 'du -sh .' 'df -h' 'pwd' 'cd d' \
+  'echo "$HOME"' "printf '%s\n' a" 'true' 'false' 'test -f f' '[ -d d ]' 'read -r line' 'basename /a/b' 'dirname /a/b' \
+  'realpath .' 'readlink -f x' 'which git' 'type ls' 'date +%F' 'id -u' 'whoami' 'uname -a' 'printenv PATH' 'nl f' \
+  'cut -d, -f1 f' 'tr a-z A-Z < f' 'comm a b' 'column -t f' 'fold -w 80 f' 'rev f' 'tac f' 'paste a b' 'join a b' \
+  'expand f' 'od -c f' 'hexdump -C f' 'strings f' 'md5 f' 'md5sum f' 'shasum f' 'sha1sum f' 'sha256sum f' 'cksum f' \
+  'cmp a b' "jq '.a' f.json" 'grep -rn x .' 'egrep x f' 'fgrep x f' 'command -v rk' \
+  'if grep -q x f; then echo y; else echo n; fi' 'for f in *.md; do wc -l "$f"; done' \
+  'while read -r l; do echo "$l"; done < f' '! grep -q x f' 'ls 2>&1 | head' 'ls >/dev/null 2>&1' 'cd d && ls || pwd; echo x' \
+  'grep -c x f >&2'; do
+  tm allow "$c"; t none "$c"
+done
+# class B (allowlisted options, no expansion, glob or brace in any word)
+for c in 'rg -n x src' 'find . -name "*.py" -type f' 'diff -u a b' 'shellcheck -x f.sh' 'bash -n f.sh' 'sh -n f.sh' \
+  "sed -n '1,5p' f" 'sort -u f' 'sort -k2,2 -t, f' 'uniq -c f' 'file f' 'git ls-files | xargs grep -l x' 'git reflog' \
+  'git reflog show' 'git branch' 'git branch -a -vv' 'git branch --show-current' 'git branch --contains abc' \
+  'git branch --list "feat*"' 'git tag' 'git tag -l "v*"' 'git remote' 'git remote -v' 'git remote get-url origin' \
+  'git stash list' 'git stash show -p' 'git worktree list' 'git config --get user.name' 'git config --list' \
+  'git -C d --no-pager log --oneline' 'git diff HEAD~1 -- f' 'rk --help' 'rk --version'; do
+  tm allow "$c"; t none "$c"
+done
+for s in status log diff show blame grep ls-files ls-tree cat-file rev-parse rev-list merge-base describe shortlog \
+  for-each-ref show-ref name-rev check-ignore diff-tree count-objects; do
+  tm allow "git $s"
+done
+# class C (temp writes: every target an absolute path under a temp folder after links, no ..)
+for c in 'echo x > /tmp/s/f' 'ls >> /tmp/s/f' 'grep x f > /private/tmp/s/o 2>&1' 'ls | tee /tmp/s/f' \
+  'ls | tee -a /tmp/s/a /tmp/s/b' 'cp f /tmp/s/' 'cp -R pm /tmp/s/' 'mv /tmp/s/a /tmp/s/b' 'mkdir -p /tmp/s/d' \
+  'touch /tmp/s/f' "echo x > $S/f" 'mkdir -p /tmp/s && cp -R pm /tmp/s/'; do
+  tm allow "$c"; t none "$c"
+done
+# R14: must not allow (a writer flag of each class B reader, writes into the repo, a pipe into a
+# non-reader, $( ), backtick, <( ), >( ), heredoc, expansions in class B / C, .., over 4,000
+# characters; ADDENDUM v1 points 4 and 5a)
+for c in 'rg --pre cat x .' 'rg -z x .' 'find . -name x -fprint out' 'find . -exec cat {} \;' 'diff -l a b' \
+  'shellcheck --rcfile=x f' 'bash -n -c ls' 'bash -x f.sh' "sed -n '1w out' f" 'sed -n -i 1p f' 'sort -o out f' \
+  'sort --output=out f' 'sort --compress-program=sh f' 'sort -uo out f' 'uniq in out' 'file -C -m x' 'xargs --frob grep x' \
+  'ls | xargs rg x' 'ls | xargs cp -t /tmp/s' 'git diff --output=out' 'git log --outp=out' 'git diff -Oorder' 'git grep -O x' \
+  'git grep --open-files-in-pager x' 'git diff --ext-diff' 'git -c core.pager=less log' 'git --git-dir=x log' 'git branch new' \
+  'git tag v1' 'git remote add o u' 'git remote show o' 'git config user.name x' 'git stash' 'git stash pop' \
+  'git worktree add w' 'git reflog expire --all' 'git checkout x' 'rk list | head' 'echo x > notes.txt' "echo x > $R/n.txt" \
+  "echo x > $S/repo/n.txt" 'ls | tee out.txt' "ls | tee $R/out.txt" 'echo x >| /tmp/s/f' 'ls &> /tmp/s/f' 'ls | sh' \
+  'cat f | python3' "grep x f | awk '{print}'" 'echo $(date)' "echo '\$(date)'" 'echo `date`' "echo 'a\`b\`'" \
+  'diff <(ls) f' 'ls > >(cat)' $'cat <<EOF\nx\nEOF' 'grep x <<< y' 'rg x $D' 'rg x *.py' 'git log $X' 'find . -name *.py' \
+  'rg {a,b} f' 'find ~ -name x' 'echo x > /tmp/s/../x' 'cp a /tmp/../etc/x' 'mv notes.txt /tmp/x' 'mv /tmp/a notes.txt' \
+  'cp /tmp/a notes.txt' "cp /tmp/a $R/n" "printf -v 'a[\$(id)]' x" "read 'a[\$(id)]'" "test -v 'a[\$(id)]'" 'printf -v x y' \
+  'read PATH' '[ -v x ]' 'test -R x' 'read -a A' '[ $a $b ]' 'for PATH in /tmp/s; do ls; done' 'FOO=1 ls' 'X=1' \
+  '/tmp/s/cat f' '(ls)' '{ ls; }' 'ls &' 'case x in x) ls;; esac' 'until false; do ls; done' 'cp -l f /tmp/s/f' \
+  'cp -s f /tmp/s/f' 'cp -t /tmp/s f' 'cp --suffix=x -b f /tmp/s/f' 'cp -R pm /tmp/s/ && echo x > /tmp/s/pm/y' \
+  'mkdir -m 777 /tmp/s/d' 'touch -r f /tmp/s/f' 'cp *.py /tmp/s/' "cat f > /tmp/s/\$x" 'git log | less' \
+  'curl -s https://x.org' 'npm test > /tmp/s/log' 'python3 x/test_a.py 2>&1' 'python3 probe.py' 'bash -c ls' \
+  "python3 -c 'print(1)'" 'node x.js' 'awk 1 f' 'env ls' 'make' "ls; echo $(printf '%04000d' 0)"; do
+  tm deny "$c"
+done
+# R15 (D-292): a single test run, rk command or temp-folder script: no decision (normal flow)
+for c in 'bash /w/plugins/research-kit/hooks/test-guard-delete.sh' '/bin/bash hooks/test-ledger-guard.sh' 'sh test-x.sh' \
+  'python3 -I /w/scenarios/test_scenarios.py' '/usr/bin/python3 -I -B /w/scripts/test_rk.py' \
+  'RK_INDEX_DIR=/tmp/s/idx python3 -I /w/scripts/test_rk.py' 'pytest -q tests' 'python3 -m pytest -k x' 'npm test' \
+  'rk list' 'rk add task "x" --desc "y"' 'python3 /tmp/s/probe.py' 'bash /tmp/s/p.sh' 'node /tmp/s/p.js' "sh $S/p.sh"; do
+  tm none "$c"
+done
+reason="$(jq -n '{tool_input:{command:"ls | sh"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+[ "$reason" = "Hand it to the lead: this command is not on the teammates' read-only list and writes outside the temp folder. Put it as a plain line with absolute paths in a file, send the path, go on with what does not wait." ] \
+  || { echo "FAIL teammate deny text: $reason"; fail=1; }
+# M only in a repo with a ledger (D-293), never for the PowerShell tool
+CLAUDE_PROJECT_DIR="$S" tm none 'ls | sh'; CLAUDE_PROJECT_DIR="$S" tm none 'cat f'; tpa none 'Get-ChildItem'
 [ "$fail" = 0 ] && echo "guard tests ok"
 exit "$fail"
