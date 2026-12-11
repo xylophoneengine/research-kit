@@ -47,7 +47,7 @@ License: MIT (see `LICENSE`).
 
 | Plugin | Contents |
 |---|---|
-| `research-kit` (core) | skills `research-kit`, `team`, `waste`, `surviving-compaction`; commands `rk-*`, `s-comp`; agents `worker-{low,medium,high,xhigh}`, `fetcher` (lean lookups); hooks; all kind files; the ledger viewer (`rk ui`, its built bundle in `skills/research-kit/ui/dist/`) |
+| `research-kit` (core) | skills `research-kit`, `team`, `waste`, `surviving-compaction`; commands `rk-*`, `s-comp`; agents `worker-{low,medium,high,xhigh}`, `fetcher` (lean lookups); hooks. The `rk` command (ledger, `rk doctor`, the viewer `rk ui` with its built bundle in `src/research_kit/ui/dist/`, the AGENTS.md template and all kind files) is a separate package in this repo's `src/research_kit/`, see Install |
 | `research-kit-lit` (optional) | skill `zotero` (tested Zotero MCP procedure, preflight, stop conditions), agent `zotero-worker`; for the `paper` and `thesis` kinds |
 
 The full name always works: `/research-kit:<name>` for commands and skills,
@@ -56,6 +56,19 @@ unless another command already uses that name; for commands and agents Claude
 Code's docs promise only the prefixed name.
 
 ## Install
+
+Two parts: the `rk` command (the ledger, `rk doctor`, the viewer; one copy per
+machine) and the plugin (skills, commands, agents, hooks). From 0.3.0 on the
+plugin needs the `rk` command: the hooks call it and no longer carry a copy of it.
+
+```
+uv tool install git+https://github.com/xylophoneengine/research-kit
+```
+
+or, with pipx, the same address: `pipx install git+https://github.com/xylophoneengine/research-kit`.
+From a local clone instead: `uv tool install /path/to/research-kit` (or `pipx
+install /path/to/research-kit`). Check with `rk --version`. The hooks look for
+`rk` in `$RK_BIN`, then on `PATH`, then in `~/.local/bin`, where both tools put it.
 
 ```
 /plugin marketplace add xylophoneengine/research-kit
@@ -66,7 +79,11 @@ Code's docs promise only the prefixed name.
 From a local clone instead: `/plugin marketplace add /path/to/research-kit`.
 
 Then restart Claude Code (or `/reload-plugins`). Requirements: `bash`,
-Python 3.9+ (stdlib only; `python3`, `python` or `py -3`), `git`.
+Python 3.9+ (stdlib only; `python3`, `python` or `py -3`), `git`, and `uv` or
+`pipx` for the `rk` command.
+
+Without `rk` the plugin tells you, at session start and with each prompt:
+`[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then deletes, writes to the ledger files and team briefs are refused; the start block and decision pointers are off.`
 
 Windows: `rk` (ledger, doctor, viewer) and the hooks run there; verified in
 simulation, not yet on a Windows machine. Install Git for Windows: the hooks
@@ -134,7 +151,10 @@ the lead's folder, and the home folder asks for trust every time.
 
 Plugins install as a copy. After pulling a new version (or editing a local
 clone), run `claude plugin marketplace update research-kit`, then
-`/plugin` -> update `research-kit` (and `research-kit-lit`), and restart.
+`/plugin` -> update `research-kit` (and `research-kit-lit`), and restart. The
+`rk` command updates on its own: `uv tool upgrade research-kit` (pipx: `pipx
+upgrade research-kit`). Keep the two on the same version; a session start that
+finds them apart prints one line naming both versions and the two commands.
 Then bring each repo along: [After a kit update](#after-a-kit-update).
 
 From 0.2.1: a ledger that holds a shelved entry needs kit 0.2.1 or newer in
@@ -335,8 +355,8 @@ pm/
 ### The ledger
 
 Tasks, decisions, deferred items, fetches, debts, handoffs and stages live in one
-append-only event log, `pm/ledger.jsonl`. Only the `rk.py` subcommands read or
-write it (core AGENTS.md 4.2 defines the shorthand `rk`); a hook blocks hand
+append-only event log, `pm/ledger.jsonl`. Only the `rk` subcommands read or
+write it (the installed `rk` command, see Install); a hook blocks hand
 edits of the log and of `pm/STATUS.md`, and another refuses a team brief whose
 `TASK:` ids are not open tasks. Every write prints a receipt such as
 `logged D-41: ...`, and `pm/STATUS.md` is regenerated after it. Every event
@@ -473,8 +493,8 @@ answers on one of those ports (`--port N` names one; `--no-open` skips the
 browser; `--repo DIR` names the repo). `/rk-viewer stop` ends the viewer this
 session started; as a background task of the session it is expected to end with
 it. It needs Python only: the built frontend is committed under
-`skills/research-kit/ui/dist/`, and npm is needed only to rebuild it from
-`skills/research-kit/ui/`. The build writes a hash of the source files into
+`src/research_kit/ui/dist/`, and npm is needed only to rebuild it from
+`src/research_kit/ui/`. The build writes a hash of the source files into
 `dist/src.sha256`; `test_ui.py` fails when that hash no longer matches the source
 (it does not compare the bundle itself).
 
@@ -490,22 +510,18 @@ viewers, one line `<port>  <repo>` each, or `no viewer runs`; it only reports a
 viewer whose pid is alive and whose port answers as a viewer of that repo, and it
 starts nothing. The browser tab is titled `rk-ui · <repo folder>`.
 
-To see the viewer in Claude Code, use this line, the same on every machine, as
+To see the viewer in Claude Code, use this command, the same on every machine, as
 your status line command, or append its output to the one you have:
 
 ```
-f=~/.cache/research-kit/ui/rk_path; [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && python3 -I "$(cat "$f")" ui --statusline
+rk ui --statusline
 ```
 
-Each viewer start writes the path of its own `rk.py` into that file (next to the
-state files, in a directory only you can write), so the line follows a plugin
-update; it runs the path stored there, and only if the file is a regular file
-owned by you and not a symlink. Nothing is printed until a viewer has been
-started once on the machine. If the stored path no longer exists (a plugin
-version was removed), the line prints a Python error on stderr until the next
-viewer start rewrites the file. The line is safe as long as no other account can
-write your home directory or `~/.cache`; the viewer creates the directories it
-needs (`~/.cache` if missing, `research-kit`, `ui`) private. The line prints `🔍rk:<port>` when a viewer of the repo you are in
+It runs the installed `rk` command (see Install), so it follows `uv tool upgrade
+research-kit` with no stored path. It reads only the state files above, which the
+viewer creates private (`~/.cache` if missing, `research-kit`, `ui`); it is safe
+as long as no other account can write your home directory or `~/.cache`. The
+command prints `🔍rk:<port>` when a viewer of the repo you are in
 runs (the repo is taken from the `workspace.current_dir` or `cwd` of the JSON that
 Claude Code pipes to a status line command, else from the current directory), and
 nothing at all otherwise, so it adds no clutter in other sessions. The segment is
@@ -562,7 +578,7 @@ resume from it (see [Surviving compaction](#surviving-compaction)).
 
 ```mermaid
 flowchart LR
-  T["Plugin templates: AGENTS.md + kinds/*.md"] -->|"generic part"| M["merge"]
+  T["rk package templates: AGENTS.md + kinds/*.md"] -->|"generic part"| M["merge"]
   RA["Repo generic part and pm/kinds files"] -.->|"replaced; lines missing from template listed as DROPPED"| M
   RP["Repo Project appendix"] -->|"kept as is"| M
   M --> NEW["Synced repo files"]
@@ -573,14 +589,20 @@ flowchart LR
 - Legacy single-file repos (older `paper-playbook` stamp) migrate on the same command: the generic part is replaced, the appendix kept, `pm/kinds/paper.md` and the `pm/` tree added. Nothing is moved: old stage folders and `WASTE/` stay put and are recorded as `Legacy stages:` / `Legacy waste:`.
 
 To change a generic rule: edit the template in a clone of this repo, bump the
-stamp (`<!-- research-kit: ... -->`) and the plugin `version` (the release
-gate refuses a push that misses either, see [Development](#development)),
-push, update the plugin, then sync each repo.
+stamp (`<!-- research-kit: ... -->`) and the version (the release gate refuses
+a push that misses either, see [Development](#development)), push, update the
+plugin and the `rk` command, then sync each repo. The template ships inside the
+`rk` package, so `rk sync` reads the installed copy.
 
 ## After a kit update
 
-In every repo, after updating the plugin, in this order (each step is safe to
-repeat):
+The kit version is one number: it lives in `src/research_kit/VERSION` (what
+`rk --version` prints and what the ledger events carry) and in the `version` of
+the plugin's `plugin.json`, which the release gate keeps equal. A repo is brought
+along after both are updated: the plugin and the `rk` command.
+
+In every repo, after updating the plugin and `rk`, in this order (each step is
+safe to repeat):
 
 1. Start from a clean `git status`, so the kit step is one reviewable commit.
 2. Start a session: its start line names the kit version and each rule file
@@ -633,7 +655,7 @@ flowchart TD
 - Pick the model by how defined the task is (haiku / sonnet / opus); between two tiers, take the higher.
 - The lead orchestrates and never does the legwork.
 - Briefs open with `DELIVERABLE:` (artifact + exact path) and `NOT IN SCOPE:`.
-- Teammates run only one-line read commands, the named check, one-line `rk` commands and one-line writes in their own scratch folder; anything else goes to the lead as plain lines in a file, which the lead runs inline, never as a script (a teammate's permission prompt may never reach you).
+- A teammate's read-only commands and writes in the temp folder run without a prompt; a test run and a single rk command go through the normal permission flow; the hook refuses every other shell command: hand it to the lead as plain lines in a file. The lead runs those lines inline, never as a script (a teammate's permission prompt may never reach you).
 - Full reports go to `<REPORTS>/<name>-r<round>.md`: the open stage's `notes/team/` in full mode, `pm/logs/team/<run>-<token>/` in light mode or with no claimed stage (`<run>` = start time `YYYY-MM-DD-HHMM`, `<token>` = `rk token`), outside a `pm/` repo the session scratchpad. `<round>` is the next free number for that name, so a report is never overwritten. Reports are committed, never in `pm/waste/`: a ledger ref to a report must outlive the waste folder. The lead gets a message of 500 chars or fewer, and the teammate's final text is one line with the report path. Each report reaches the lead twice: once as the message and once as the idle notification.
 - Critics write their review to the open stage's `notes/` (committed) or, with no claimed stage, `pm/logs/team/<run>-<token>/` (committed).
 - Files to discard: teammates list `TO-WASTE:` lines in their report; the lead collects them with one grep (see Deleting is off).
@@ -733,7 +755,7 @@ Even so, what it pushes into an agent's context is chosen by pins and structure,
 by search. This prototype built that second part (pins at session start, plus pointers
 when a prompt, a question or a file matches) and left the embeddings out, because the
 kit installs nothing: an embedding model needs a package and a model download, which
-is the user's decision (open item DF-8, an optional dependency). The seam for it exists
+is the user's decision (D-250: opt-in embedding models, an optional dependency). The seam for it exists
 in the index (`semantic=` in `rkindex.search`). An opt-in semantic layer would add what
 word matching cannot: prompts that mean a decision without sharing a word with it (the
 misses of the replays I-3 and I-6). Read the reasons with `rk show D-237` in this
@@ -921,21 +943,39 @@ Not bundled; install what your kinds use.
 
 ## Development
 
+Layout: `src/research_kit/` is the `rk` package (`scripts/` the core modules and
+their tests, `template/` the AGENTS.md and kind files, `ui/` the viewer, `VERSION`);
+`plugins/research-kit/` is the plugin (skills, commands, agents, hooks, their
+tests and the scenario runner). The plugin holds no copy of the core and names no
+core file by path: it calls `rk`.
+
 ```
 git config core.hooksPath scripts/githooks   # once per clone: a push to main or a tag runs the gate, other branches the anon check
-bash scripts/release_check.sh                # the gate by hand (default: what a push of this branch would send)
+bash scripts/release_check.sh                # the gate by hand (default: what a push of this branch would send; on dev, since the last release's dev commit)
+bash scripts/release_check.sh --all          # the gate over all history of HEAD
 bash scripts/anon_check.sh origin/dev..dev   # by hand: dev as shown, an existing branch as origin/<branch>..<branch>; a branch new on GitHub: git fetch, then no range (commits on no origin/* ref)
 bash scripts/test-release-check.sh           # tests for the gate
 claude --plugin-dir plugins/research-kit     # try it without installing
 ```
 
-`scripts/release_check.sh` stops at the first failure: plugin `version` not
-bumped against `origin/main` when `plugins/<name>/` changed; a changed template
-without a new stamp; the anon check; every `test-*.sh` / `test_*.py` under
-`plugins/` and `scripts/`, run on the pushed commit, and again with `/bin/bash` and
+`scripts/release_check.sh` stops at the first failure: the `version` of the
+`research-kit` plugin differs from `src/research_kit/VERSION`; a plugin
+`version` not bumped against `origin/main` when `plugins/<name>/` changed (a
+change under `src/research_kit/` counts as a change of `research-kit`); a changed
+template without a new stamp; the AGENTS.md template over 24,576 bytes (24 KiB,
+so a project appendix still fits in Codex's 32 KiB); a core file inside the
+plugin, or a hook, `hooks.json`, command, skill, template file or this README
+naming a core script by path (they call `rk`);
+the anon check; every `test-*.sh` / `test_*.py` under `plugins/`, `scripts/` and
+`src/`, run on the pushed commit, and again with `/bin/bash` and
 `/usr/bin/python3` in a bare environment when those differ from the ones on PATH;
-`claude plugin validate`
-for the marketplace and each plugin.
+`claude plugin validate` for the marketplace and each plugin.
+
+On dev, which shares no history with `main`, the default range starts at the
+last release's dev commit: a release is a squash of dev, so it is the newest
+commit whose tree is `origin/main`'s (when none is, the gate says so and scans
+all history). A branch with an upstream keeps `@{upstream}..HEAD`. To release a
+version, bump `src/research_kit/VERSION` and the plugin's `version` together.
 
 `scripts/anon_check.sh` scans what a push publishes (added lines of every file,
 also those git treats as binary; added file names; messages, author and
