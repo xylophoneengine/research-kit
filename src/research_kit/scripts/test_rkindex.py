@@ -220,7 +220,7 @@ def test_index_dir_rule() -> None:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert Path(db_file(con)).resolve() == (base / key / "index.sqlite")
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 10
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 11
             # 3: denied wordings are no link (crit1 N1); 4: a denial anywhere in
             # the clause, narrower "no longer" and "was D-n" (DB-138); 5: "instead
             # of", e.g., questions, conditions, quotes (DB-139..DB-143); 6: one
@@ -229,7 +229,8 @@ def test_index_dir_rule() -> None:
             # 8: a quote ends on its line again, passive "by" over a line end;
             # 9: only a stand-alone day number before "May" is a date (DB-156);
             # 10: an event that sets pin to false has the key `unpin` (DB-162)
-            assert rkindex.SCHEMA == 10
+            # 11: vectors table, kept like shown
+            assert rkindex.SCHEMA == 11
             if os.name == "posix":
                 assert (base / key).stat().st_mode & 0o777 == 0o700
         finally:

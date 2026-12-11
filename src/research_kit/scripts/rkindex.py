@@ -50,7 +50,8 @@ _T = TypeVar("_T")
 # 9: only a stand-alone day number before "May" is a date, not "D-5" or "v0.3"
 #    (DB-156)
 # 10: an event that sets pin to false has the key `unpin`, not `pin` (DB-162)
-SCHEMA: int = 10
+# 11: vectors table, kept like shown
+SCHEMA: int = 11
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
@@ -106,6 +107,10 @@ _DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS files_path ON files(path)",
     "CREATE TABLE IF NOT EXISTS shown(sid TEXT NOT NULL, key TEXT NOT NULL, "
     "ts TEXT NOT NULL, PRIMARY KEY(sid, key))",
+    # vectors.py's rows: v = dim float32 LE, text_hash = sha1 of docs()'s text
+    "CREATE TABLE IF NOT EXISTS vectors(id TEXT NOT NULL, model TEXT NOT NULL, "
+    "dim INT NOT NULL, text_hash TEXT NOT NULL, v BLOB NOT NULL, "
+    "PRIMARY KEY(id, model))",
 )
 _FTS_DDL: str = (
     "CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5("
@@ -202,7 +207,7 @@ def _has_fts(con: sqlite3.Connection) -> bool:
 
 def _schema(con: sqlite3.Connection) -> None:
     """Create the tables (derived ones afresh when the stored schema is another
-    version); `shown` is never dropped."""
+    version); `shown` and `vectors` are never dropped."""
     have: int = con.execute("PRAGMA user_version").fetchone()[0]
     if have == SCHEMA:
         return
@@ -409,8 +414,9 @@ def _rows(
 
 def rebuild(con: sqlite3.Connection, repo: Path) -> None:
     """Refill every derived table from the ledger in one transaction; `shown`
-    stays, minus rows older than SHOWN_DAYS. ledger.LedgerError when the
-    ledger does not fold (nothing is changed then)."""
+    stays, minus rows older than SHOWN_DAYS, and `vectors` stays (a row whose
+    text changed is stale: vectors.py embeds it again). ledger.LedgerError
+    when the ledger does not fold (nothing is changed then)."""
     con.execute("BEGIN IMMEDIATE")
     try:
         _refill(con, _ledger_path(repo))
@@ -838,6 +844,15 @@ def _ordered(hits: list[Hit], rows: dict[str, sqlite3.Row]) -> list[Hit]:
     hits.sort(key=lambda h: str(rows[h.id]["updated"]), reverse=True)
     hits.sort(key=lambda h: h.score, reverse=True)
     return hits
+
+
+def docs(con: sqlite3.Connection) -> list[tuple[str, str]]:
+    """(id, title and desc) per entry in rid order: the one text a semantic
+    provider embeds and scores (vectors.py stores its sha1)."""
+    return [
+        (r["id"], f"{r['title']} {json.loads(r['json']).get('desc', '')}".strip())
+        for r in con.execute("SELECT id, title, json FROM entries ORDER BY rid")
+    ]
 
 
 def _fuse(

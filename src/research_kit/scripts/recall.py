@@ -10,7 +10,7 @@ so an older kit still reads the file). Run through rk.py:
   rk inforce [TEXT...] [--file PATH] [--stage S] [--pinned] [--limit N] [--json]
   rk brief [--sid SID] [--budget N]      rk focus [--sid SID] [--compact]
   rk pin ID... [--note WHY]              rk unpin ID... [--note WHY]
-  rk index status | rebuild | drop | path
+  rk index [status | rebuild | drop | path] [--embed]
 
 Everything the hook functions return is a record of the project with its owner,
 worded as such, never an instruction; it names no path outside the repo.
@@ -1312,6 +1312,8 @@ def _cmd_index(a: argparse.Namespace) -> int:
     repo: Path = _repo(a)
     ix: ModuleType = _index()
     folder: Path = ix.index_dir(repo)
+    if a.embed and a.action not in ("status", "rebuild"):
+        raise RecallError("--embed goes with status or rebuild")
     if a.action == "path":
         print(folder)
         return 0
@@ -1340,9 +1342,38 @@ def _cmd_index(a: argparse.Namespace) -> int:
         n: int = con.execute("SELECT count(*) FROM entries").fetchone()[0]
         m: int = con.execute("SELECT count(*) FROM events").fetchone()[0]
         print(f"index: {n} entries, {m} events, {ix.backend(con)}, {last}")
+        if not a.embed:  # loads neither vectors.py nor semantic.py (D-303)
+            return 0
+        led: ModuleType = _ledger()
+        try:
+            setup: object = led.read_config(repo).get("semantic")
+        except led.LedgerError:
+            setup = None
+        if not isinstance(setup, str) or not setup:
+            print('vectors: off (no "semantic" key in pm/config.json; rk semantic on)')
+            return 1
+        found: Path | None
+        why: str
+        found, why = _sibling("rk_semantic", "semantic.py").ready(setup)
+        if found is None:
+            print(f"vectors: {why}")
+            return 1
+        if ix.is_memory(con):
+            print("vectors: the index is in memory (no writable index folder)")
+            return 1
+        vx: ModuleType = _sibling("rk_vectors", "vectors.py")
+        try:
+            emb: Callable[[list[str], bool], list[bytes]] = vx.load(found)
+        except vx.VectorsError as e:
+            print(f"vectors: {e}")
+            return 1
+        docs: list[tuple[str, str]] = ix.docs(con)
+        written, left = vx.embed(con, found.name, emb, docs, cap=None)
+        fresh: int = vx.count(con, found.name, docs)
+        print(f"vectors: {written} new, {fresh} of {len(docs)} entries ({found.name})")
+        return 1 if left else 0  # left: another session held the write lock
     finally:
         con.close()
-    return 0
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1411,9 +1442,14 @@ def _parser() -> argparse.ArgumentParser:
                 "rule); writes nothing",
             )
     x: argparse.ArgumentParser = cmd(
-        "index", "The derived index (pm/.index): status, rebuild, drop, path."
+        "index", "The derived index (pm/.index): status (default), rebuild, drop, "
+        "path."
     )
-    x.add_argument("action", choices=("status", "rebuild", "drop", "path"))
+    x.add_argument("action", nargs="?", default="status",
+                   choices=("status", "rebuild", "drop", "path"))
+    x.add_argument("--embed", action="store_true",
+                   help="then embed every entry without a fresh vector (meaning-"
+                   "based search: the `semantic` key of pm/config.json)")
     return p
 
 
