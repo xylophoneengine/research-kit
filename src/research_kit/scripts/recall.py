@@ -135,6 +135,10 @@ VERBS: dict[str, str] = {
     "shelved": "shelve", "open": "reopen", "superseded": "supersede",
     "planned": "plan",
 }
+# rk find with the `semantic` key: no candidate has a fresh vector (arch3 R13)
+NO_VECTORS: str = "no vectors yet (rk index --embed)"
+# rkindex.SemanticProvider: (query, [(id, text)]) -> [(id, cosine)]
+Provider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]]]
 
 
 class RecallError(Exception):
@@ -160,6 +164,9 @@ class Line:
     head: tuple[str, ...] = ()  # those of `terms` matched in title or label
     newer: str = ""  # the newest decision that says it replaces this one
     alike: str = ""  # the newest decision whose title starts like this one's
+    word: int = 0  # fused only (rkindex.Hit): rank in the word list, 0 none
+    meaning: int = 0  # rank in the vector list, 0 none
+    cos: float | None = None
 
 
 # ---- modules, repo, small helpers ---------------------------------------------
@@ -258,7 +265,7 @@ def _from_hit(h: Any) -> Line:
         id=h.id, type=h.type, status=h.status, inforce=bool(h.inforce),
         pin=bool(h.pin), owner=h.owner, stage=h.stage, title=h.title,
         rel=float(h.rel), score=float(h.score), terms=tuple(h.terms),
-        why=h.why, head=tuple(h.head),
+        why=h.why, head=tuple(h.head), word=h.word, meaning=h.meaning, cos=h.cos,
     )
 
 
@@ -1041,9 +1048,12 @@ def _json_block(
         d: dict[str, object] = asdict(x)
         d["rel"], d["score"] = round(x.rel, 4), round(nums[x.id], 2)
         d["terms"] = list(x.terms)
-        del d["head"], d["newer"], d["alike"]  # frozen keys, then optional ones
+        # frozen keys, then optional ones
+        del d["head"], d["newer"], d["alike"], d["word"], d["meaning"], d["cos"]
         if not x.why:
             del d["why"]
+        if x.meaning and x.cos is not None:
+            d["cos"] = round(x.cos, 4)
         if x.newer:
             d["replaced_by"] = x.newer
         if x.alike:
@@ -1059,18 +1069,47 @@ def _json_block(
 def find_lines(
     con: sqlite3.Connection, text: str, types: tuple[str, ...] = (),
     inforce: bool = False, stage: str = "", sid: str = "",
+    semantic: Provider | None = None,
 ) -> list[Line]:
     """The lines `rk find` and the viewer's search list, best first: the index
     search (`stage`: a stage reference or '', `sid`: the session whose claimed
-    stage ranks first), a replaced decision moved below its newest. The one
-    copy of these steps."""
+    stage ranks first, `semantic`: the provider, only from `_cmd_find`), a
+    replaced decision moved below its newest. The one copy of these steps."""
     ix: ModuleType = _index()
     hits: list[Any] = ix.search(
         con, text, types=types, inforce=inforce,
         stage=_stage_ref(con, stage) if stage else "",
-        ctx_stage=ix.claimed_stage(con, sid), limit=ALL,
+        ctx_stage=ix.claimed_stage(con, sid), limit=ALL, semantic=semantic,
     )
     return _demote(con, [_from_hit(h) for h in hits])
+
+
+def _semantic(repo: Path, con: sqlite3.Connection) -> tuple[Provider | None, str]:
+    """(provider, model) when pm/config.json names a semantic setup that is
+    ready, after embedding up to 64 missing entries (none on an in-memory
+    index); (None, the reason) when it is not; (None, "") without the key or
+    with an unreadable config (D-250: nothing loaded). Only `_cmd_find` calls
+    it: the hooks and the viewer stay word-only (D-303)."""
+    led: ModuleType = _ledger()
+    try:
+        setup: object = led.read_config(repo).get("semantic")
+    except led.LedgerError:
+        return None, ""
+    if not isinstance(setup, str) or not setup:
+        return None, ""
+    try:
+        folder: Path | None
+        folder, why = _sibling("rk_semantic", "semantic.py").ready(setup)
+        if folder is None:
+            return None, why
+        vx: ModuleType = _sibling("rk_vectors", "vectors.py")
+        embed: Callable[[list[str], bool], list[bytes]] = vx.load(folder)
+        ix: ModuleType = _index()
+        if not ix.is_memory(con):
+            vx.embed(con, folder.name, embed, ix.docs(con))
+        return vx.provider(con, folder.name, embed), folder.name
+    except Exception as e:  # never costs the word answer
+        return None, clip(str(e) or type(e).__name__, 200)
 
 
 def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
@@ -1105,10 +1144,14 @@ def _print_lines(
         return 0
     if not found:
         print(NO_MATCH.format(what=what))
+    fused: bool = any(x.meaning for x in found)
     for x in shown:
         print(_hit_line(x, nums[x.id]))
         if explain:
             print(f"  terms: {_tagged(x)}")
+        if explain and fused:
+            cos: str = "-" if x.cos is None else f"{x.cos:.3f}"
+            print(f"  ranks: word {x.word or '-'} meaning {x.meaning or '-'} cos {cos}")
     if len(shown) < len(found):
         print(f"{len(shown)} of {len(found)} {footer}")
     if explain and found:
@@ -1126,12 +1169,29 @@ def _cmd_find(a: argparse.Namespace) -> int:
     con: sqlite3.Connection = ix.open_index(repo)
     try:
         text: str = " ".join(a.text)
+        provider, said = _semantic(repo, con)
+        failed: list[str] = []
+
+        def guarded(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
+            assert provider is not None
+            try:
+                return provider(query, docs)
+            except Exception as e:  # rkindex falls back to words; say why
+                failed.append(clip(str(e) or type(e).__name__, 200))
+                raise
+
         found: list[Line] = find_lines(
             con, text, (a.type,) if a.type else (), a.in_force, a.stage or "",
-            _sid(a),
+            _sid(a), guarded if provider else None,
         )
+        backend: str = ix.backend(con)
+        if any(x.meaning for x in found):
+            backend += f"+vec:{said}"
+        elif said and not a.json:  # key set, no fusion: --explain says why
+            why: str = failed[0] if failed else NO_VECTORS if provider else said
+            backend += f"; semantic: {why}"
         return _print_lines(
-            found, a.limit, ix.backend(con), a.json, text, a.explain,
+            found, a.limit, backend, a.json, text, a.explain,
             "(--limit 0: all; --explain: matched terms)",
         )
     finally:

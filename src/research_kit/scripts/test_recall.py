@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 # -I drops the script dir from sys.path: load rk.py by path; it loads the rest
 _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
@@ -522,6 +523,213 @@ def test_find_same_with_scan_backend_and_after_drop() -> None:
             scan: str = ok(repo, "find", "splitting", "the", "ledgers")
             assert scan.splitlines()[0].startswith("D-2 "), scan
             assert ", scan, " in ok(repo, "index", "status")
+
+
+SETUP: str = "leaf-ir-int8"
+MODEL: str = "leaf-ir-int8@1a2b3c4d"  # the store folder's name
+HEAVY: tuple[str, ...] = (
+    "rk_vectors", "rk_semantic", "onnxruntime", "tokenizers", "numpy"
+)
+
+
+def key_set(repo: Path, raw: str = "") -> None:
+    """pm/config.json names a semantic setup (or holds `raw`)."""
+    (repo / "pm" / "config.json").write_text(
+        raw or json.dumps({"pm": "tracked", "semantic": SETUP}), encoding="utf-8"
+    )
+
+
+@contextlib.contextmanager
+def semantic_stubs(
+    repo: Path, cos: dict[str, float], why: str = "", fail: str = ""
+) -> Iterator[list[tuple[object, ...]]]:
+    """rk_semantic and rk_vectors as stubs in sys.modules (arch3 DECISIONS 4),
+    to the INTERFACES of the design: ready() gives the store folder, or `why`
+    when set; the provider scores the ids of `cos` it is handed; `fail`
+    ("load" or "provider") raises VectorsError there. Yields the calls."""
+    calls: list[tuple[object, ...]] = []
+    folder: Path = repo.parent / "models" / MODEL
+
+    class VectorsError(Exception):
+        pass
+
+    def ready(setup: str) -> tuple[Path | None, str]:
+        calls.append(("ready", setup))
+        return (None, why) if why else (folder, "")
+
+    def embedder(texts: list[str], is_query: bool) -> list[bytes]:
+        raise AssertionError("the stub provider embeds nothing")
+
+    def load(where: Path) -> Callable[[list[str], bool], list[bytes]]:
+        calls.append(("load", where.name))
+        if fail == "load":
+            raise VectorsError("model files unreadable")
+        return embedder
+
+    def embed(
+        con: sqlite3.Connection, model: str, emb: object,
+        docs: list[tuple[str, str]], cap: int | None = 64,
+    ) -> tuple[int, int]:
+        calls.append(("embed", model, docs, cap))
+        return 0, 0
+
+    def provider(
+        con: sqlite3.Connection, model: str, emb: object
+    ) -> Callable[[str, list[tuple[str, str]]], list[tuple[str, float]]]:
+        calls.append(("provider", model))
+
+        def score(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
+            calls.append(("score", query))
+            if fail == "provider":
+                raise VectorsError("runtime broke")
+            return [(i, cos[i]) for i, _ in docs if i in cos]
+
+        return score
+
+    sem: ModuleType = ModuleType("rk_semantic")
+    vars(sem).update(ready=ready)
+    vx: ModuleType = ModuleType("rk_vectors")
+    vars(vx).update(
+        VectorsError=VectorsError, load=load, embed=embed, provider=provider
+    )
+    old: dict[str, ModuleType | None] = {
+        k: sys.modules.get(k) for k in ("rk_semantic", "rk_vectors")
+    }
+    sys.modules.update(rk_semantic=sem, rk_vectors=vx)
+    try:
+        yield calls
+    finally:
+        for k, v in old.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+
+def test_find_without_the_key_loads_nothing() -> None:  # arch3 R1, D-250
+    with repo_dir() as repo:
+        seeded(repo)
+        argv: list[tuple[str, ...]] = [
+            ("find", "wrapper", "--limit", "0"), ("find", "wrapper", "--json"),
+            ("find", "wrapper", "--explain"),
+        ]
+        before: list[str] = [ok(repo, *a) for a in argv]
+        loaded: list[str] = []
+        real: Callable[[str, str], ModuleType] = recall._sibling
+
+        def spy(name: str, file: str) -> ModuleType:
+            loaded.append(name)
+            return real(name, file)
+
+        recall._sibling = spy
+        try:
+            with semantic_stubs(repo, {"D-9": 0.9}) as calls:
+                for raw in ('{"pm": "tracked"}', "not json", '{"semantic": ""}'):
+                    key_set(repo, raw)
+                    assert [ok(repo, *a) for a in argv] == before, raw
+            assert calls == [] and not {"rk_semantic", "rk_vectors"} & set(loaded)
+        finally:
+            recall._sibling = real
+
+
+def test_hook_paths_never_load_the_semantic_modules() -> None:  # arch3 R2, D-303
+    with repo_dir() as repo:
+        seeded(repo)
+        key_set(repo)
+        for name in HEAVY:
+            sys.modules.pop(name, None)
+        loaded: list[str] = []
+        real: Callable[[str, str], ModuleType] = recall._sibling
+
+        def spy(name: str, file: str) -> ModuleType:
+            loaded.append(name)
+            return real(name, file)
+
+        recall._sibling = spy
+        try:
+            assert recall.pointers(repo, S2, PROMPT)
+            assert recall.session_block(repo, S1, "start", 9500)
+            got: dict[str, object] = recall.find_data(repo, "viewer read only", 20)
+            assert got["hits"] and got["backend"] in ("fts5", "scan"), got
+            assert ok(repo, "index", "status").startswith("index: ")
+        finally:
+            recall._sibling = real
+        assert not {"rk_semantic", "rk_vectors"} & set(loaded), loaded
+        assert not [m for m in HEAVY if m in sys.modules], sys.modules.keys()
+
+
+def test_find_fuses_with_a_ready_provider() -> None:  # arch3 R5, R13
+    with repo_dir() as repo:
+        seeded(repo)
+        key_set(repo)
+        cos: dict[str, float] = {"D-9": 0.95, "DF-1": 0.9, "D-10": 0.2}
+        q: tuple[str, ...] = ("keep", "the", "event", "log")
+        with semantic_stubs(repo, cos) as calls:
+            out: list[str] = ok(repo, "find", *q, "--limit", "0").splitlines()
+            got: dict[str, Any] = json.loads(ok(repo, "find", *q, "--json"))
+            said: list[str] = ok(repo, "find", *q, "--explain").splitlines()
+        con: sqlite3.Connection = recall._index().open_index(repo)
+        try:
+            docs: list[tuple[str, str]] = recall._index().docs(con)
+        finally:
+            con.close()
+        assert calls[:4] == [
+            ("ready", SETUP), ("load", MODEL), ("embed", MODEL, docs, 64),
+            ("provider", MODEL),
+        ], calls[:4]
+        assert ("score", "keep the event log") in calls
+        found: list[str] = [x.split(" ")[0] for x in out]
+        # D-1 tops the word list, D-9 the vector list (tie: words first); D-10
+        # says it replaces D-9: _demote still puts D-9 below it
+        assert found[0] == "D-1" and "DF-1" in found, out
+        assert found.index("D-10") < found.index("D-9"), out
+        assert "[S-2,replaced? by D-10]" in out[found.index("D-9")], out
+        nums: list[float] = [float(x.split(" ")[2]) for x in out]
+        assert nums[0] == 1.0 and nums == sorted(nums, reverse=True), out
+        assert re.fullmatch(r"(fts5|scan)\+vec:" + re.escape(MODEL), got["backend"])
+        hits: dict[str, dict[str, Any]] = {h["id"]: h for h in got["hits"]}
+        frozen: set[str] = {
+            "id", "type", "status", "inforce", "pin", "owner", "stage", "title",
+            "rel", "score", "terms",
+        }
+        assert set(hits["D-1"]) == frozen, hits["D-1"]  # no vector rank: no cos
+        assert set(hits["DF-1"]) == frozen | {"cos"}, hits["DF-1"]
+        assert hits["DF-1"]["cos"] == 0.9 and hits["DF-1"]["rel"] == 0.0
+        assert hits["DF-1"]["terms"] == [] and hits["D-9"]["cos"] == 0.95
+        assert hits["D-1"]["rel"] == 1.0 and hits["D-1"]["score"] == 1.0
+        at: dict[str, int] = {x.split(" ")[0]: n for n, x in enumerate(said)}
+        assert said[at["D-1"] + 1].startswith("  terms: "), said
+        assert said[at["D-1"] + 2] == "  ranks: word 1 meaning - cos -", said
+        assert said[at["DF-1"] + 1] == "  terms: -", said
+        assert said[at["DF-1"] + 2] == "  ranks: word - meaning 2 cos 0.900", said
+        assert said[at["D-9"] + 2] == "  ranks: word - meaning 1 cos 0.950", said
+        assert said[-1] == f"backend: {got['backend']}", said
+
+
+def test_find_with_the_key_but_no_fusion_says_why() -> None:  # arch3 R6, R13
+    with repo_dir() as repo:
+        seeded(repo)
+        q: tuple[str, ...] = ("keep", "the", "event", "log")
+        plain: str = ok(repo, "find", *q)
+        js: str = ok(repo, "find", *q, "--json")
+        said: list[str] = ok(repo, "find", *q, "--explain").splitlines()
+        key_set(repo)
+        cases: list[tuple[dict[str, float], str, str, str]] = [
+            ({"D-9": 0.9}, "model files missing: onnx/model_quantized.onnx", "",
+             "model files missing: onnx/model_quantized.onnx"),
+            ({"D-9": 0.9}, "", "load", "model files unreadable"),
+            ({"D-9": 0.9}, "", "provider", "runtime broke"),
+            ({"X-1": 0.9}, "", "", "no vectors yet (rk index --embed)"),
+        ]
+        for cos, why, fail, reason in cases:
+            with semantic_stubs(repo, cos, why, fail) as calls:
+                assert ok(repo, "find", *q) == plain, reason
+                assert ok(repo, "find", *q, "--json") == js, reason
+                got: list[str] = ok(repo, "find", *q, "--explain").splitlines()
+            assert got[:-1] == said[:-1] and got[-1] == (
+                f"{said[-1]}; semantic: {reason}"), (reason, got)
+            if why:
+                assert [c[0] for c in calls] == ["ready"] * 3, calls
 
 
 def test_inforce_file() -> None:

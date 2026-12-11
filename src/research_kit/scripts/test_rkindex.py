@@ -831,32 +831,68 @@ def test_gate_inputs() -> None:
 
 
 def test_semantic_fusion() -> None:
-    """Design 3.6: a provider's ranking is fused by reciprocal rank and moves
-    the order only; a provider that raises leaves the lexical result."""
+    """D-318 (arch3 R5, R6): exact mentions first, in lexical order; the rest
+    by reciprocal-rank fusion (k=60, equal weights) of the lexical list without
+    the stage weight and the candidates with a fresh vector by cosine; ties keep
+    lexical, then vector order. score = the fused value (a mention: the top
+    one), rel and terms stay lexical. A provider that raises, or has a vector
+    for no candidate, leaves today's lexical result, stage weight included."""
     seen: list[tuple[str, list[tuple[str, str]]]] = []
+    cos: dict[str, float] = {
+        "T-2": 0.9, "D-4": 0.8, "D-5": 0.7, "D-3": 0.1, "X-9": 0.99
+    }
 
     def provider(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
         seen.append((query, docs))
-        return [("D-5", 0.9), ("D-2", 0.1)]
+        return list(cos.items())  # X-9 is no entry, others may be no candidate
 
     def broken(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
         raise RuntimeError("no model")
 
+    def empty(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
+        return []
+
+    k: int = rkindex.RRF_K
+    assert k == 60
     with index() as con:
-        q: str = "splitting the ledgers"
-        hits: list[Any] = rkindex.search(con, q, semantic=provider)
-        assert ids(hits) == ["D-2", "D-5", "D-4"], ids(hits)
-        assert near(hits[1].rel, 0.0) and near(hits[0].rel, 1.0)
+        # a mention inside a longer question (retest2 R03); idf blue ln 10,
+        # format ln 5.5; with the stage weight (ctx S-1): D-1 1.85 (mention),
+        # D-4 0.744, D-5 0.718, D-3 0.681; without it: D-1 1.35, D-5 0.718,
+        # D-4 0.532, D-3 0.468
+        q: str = "what is D-1 about? blue format"
+        lexical: list[Any] = rkindex.search(con, q, ctx_stage="S-1")
+        assert ids(lexical) == ["D-1", "D-4", "D-5", "D-3"], ids(lexical)
+        assert ids(rkindex.search(con, q)) == ["D-1", "D-5", "D-4", "D-3"]
+        hits: list[Any] = rkindex.search(con, q, ctx_stage="S-1", semantic=provider)
+        # word list D-1 D-5 D-4 D-3, meaning list T-2 D-4 D-5 D-3: D-5 1/62+1/63
+        # ties D-4 1/63+1/62 (word order wins: D-4's stage weight must not lift
+        # it), D-3 2/64, D-1 1/61 ties the vector-only T-2; D-1 is mentioned
+        assert ids(hits) == ["D-1", "D-5", "D-4", "D-3", "T-2"], ids(hits)
+        top: float = 1 / (k + 2) + 1 / (k + 3)
+        want: list[float] = [top, top, top, 2 / (k + 4), 1 / (k + 1)]
+        assert all(near(h.score, w) for h, w in zip(hits, want)), hits
+        assert [(h.word, h.meaning, h.cos) for h in hits] == [
+            (1, 0, None), (2, 3, 0.7), (3, 2, 0.8), (4, 4, 0.1), (0, 1, 0.9)
+        ], hits
+        assert hits[0].terms == ("=D-1",) and near(hits[0].rel, 1.0)
+        assert hits[1].terms == ("blue",) and near(hits[1].rel, lexical[2].rel)
+        assert hits[4].terms == () and near(hits[4].rel, 0.0)
         assert len(seen) == 1 and seen[0][0] == q
+        assert seen[0][1] == rkindex.docs(con)  # every candidate, docs()' text
         docs: dict[str, str] = dict(seen[0][1])
-        assert len(docs) == 9 and docs["D-4"].startswith("storage format"), docs
-        assert "The ledger is cut into files." in docs["D-4"]
+        assert len(docs) == 9 and docs["D-4"] == (
+            "storage format is one file per stage The ledger is cut into files."
+        ), docs
         only: list[Any] = rkindex.search(
             con, q, types=("decision",), inforce=True, semantic=provider
         )
-        assert set(dict(seen[1][1])) == {"D-1", "D-2", "D-4", "D-5"}
-        assert ids(only) == ["D-2", "D-5", "D-4"]
-        assert ids(rkindex.search(con, q, semantic=broken)) == ["D-2", "D-4"]
+        assert [i for i, _ in seen[1][1]] == ["D-1", "D-2", "D-4", "D-5"]
+        # word D-1 D-5 D-4, meaning D-4 D-5: D-4 1/63+1/61 > D-5 2/62
+        assert ids(only) == ["D-1", "D-4", "D-5"], ids(only)
+        # R6: today's lexical answer, stage weight included
+        assert rkindex.search(con, q, ctx_stage="S-1", semantic=broken) == lexical
+        assert rkindex.search(con, q, ctx_stage="S-1", semantic=empty) == lexical
+        assert rkindex.search(con, q, types=("debt",), semantic=provider) == []
 
 
 # ---- item 4: file and related lookups, session reads -------------------------

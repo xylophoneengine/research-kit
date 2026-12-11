@@ -26,7 +26,7 @@ import re
 import sqlite3
 import sys
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from importlib.machinery import ModuleSpec
 from pathlib import Path
@@ -79,7 +79,8 @@ CHAIN_CHARS: int = 25  # and that shared start is at least this long
 TERM_MIN: int = 3
 TERMS_MAX: int = 40
 TERMS_KEPT: int = 12
-RRF_K: int = 60  # reciprocal-rank fusion with a semantic provider (design 3.6)
+# reciprocal-rank fusion with a semantic provider, equal weights (D-318)
+RRF_K: int = 60
 MENTION: str = "="  # prefix in Hit.terms of an exact mention (id, label, path)
 VIA: str = "via "  # prefix of Hit.why: the linked entry that names the file
 
@@ -138,6 +139,11 @@ class Hit:
     terms: tuple[str, ...]
     why: str = ""  # about_file: "ref" (it names the file) or "via <ID>"
     head: tuple[str, ...] = ()  # those of `terms` matched in title or label
+    # fused with a semantic provider only (D-318): rank in the word list
+    # without the stage weight and in the vector list (0: not in it), cosine
+    word: int = 0
+    meaning: int = 0
+    cos: float | None = None
 
 
 SemanticProvider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]]]
@@ -859,23 +865,49 @@ def _fuse(
     con: sqlite3.Connection, text: str, hits: list[Hit], cand: dict[str, sqlite3.Row],
     ctx_stage: str, semantic: SemanticProvider,
 ) -> list[Hit]:
-    """`hits` reordered by reciprocal-rank fusion with the provider's ranking
-    over the candidates (design 3.6); `rel` and `score` stay lexical."""
-    docs: list[tuple[str, str]] = [
-        (r["id"], f"{r['title']} {json.loads(r['json']).get('desc', '')}".strip())
-        for r in con.execute("SELECT id, title, json FROM entries ORDER BY rid")
-        if r["id"] in cand
-    ]
+    """D-318: hits with an exact mention first, in lexical order; the rest by
+    reciprocal-rank fusion (RRF_K, equal weights) of the lexical ranking
+    without the stage weight and the candidates the provider scores, by
+    cosine; ties keep word, then vector order. score = the fused value (a
+    mention: the top one), rel and terms stay lexical. `hits` unchanged when
+    the provider scores no candidate."""
     ranked: list[tuple[str, float]] = sorted(
-        (x for x in semantic(text, docs) if x[0] in cand), key=lambda x: -x[1]
+        (x for x in semantic(text, [d for d in docs(con) if d[0] in cand])
+         if x[0] in cand),
+        key=lambda x: -x[1],
     )
-    fused: dict[str, float] = {h.id: 1.0 / (RRF_K + k) for k, h in enumerate(hits, 1)}
-    out: list[Hit] = list(hits)
-    for k, (eid, _) in enumerate(ranked, 1):
-        if eid not in fused:
-            out.append(_hit(cand[eid], 0.0, (), ctx_stage))
-        fused[eid] = fused.get(eid, 0.0) + 1.0 / (RRF_K + k)
-    return sorted(out, key=lambda h: -fused[h.id])
+    if not ranked:
+        return hits
+    words: list[str] = [  # the stage only weighs the lexical answer (D-318)
+        h.id for h in _ordered(
+            [_hit(cand[h.id], h.rel, h.terms, "", h.why, h.head) for h in hits], cand
+        )
+    ]
+    vectors: list[str] = [eid for eid, _ in ranked]
+    fused: dict[str, float] = {}
+    for ids in (words, vectors):
+        for k, eid in enumerate(ids, 1):
+            fused[eid] = fused.get(eid, 0.0) + 1.0 / (RRF_K + k)
+    place: dict[str, int] = {eid: n for n, eid in enumerate(fused)}
+    said: list[str] = [
+        h.id for h in hits if any(t.startswith(MENTION) for t in h.terms)
+    ]
+    rest: list[str] = sorted(
+        (eid for eid in fused if eid not in said), key=lambda e: (-fused[e], place[e])
+    )
+    top: float = max(fused.values())
+    word_at: dict[str, int] = {eid: k for k, eid in enumerate(words, 1)}
+    vector_at: dict[str, int] = {eid: k for k, eid in enumerate(vectors, 1)}
+    cos: dict[str, float] = dict(ranked)
+    by_id: dict[str, Hit] = {h.id: h for h in hits}
+    return [
+        replace(
+            by_id[eid] if eid in by_id else _hit(cand[eid], 0.0, (), ctx_stage),
+            score=top if eid in said else fused[eid], word=word_at.get(eid, 0),
+            meaning=vector_at.get(eid, 0), cos=cos.get(eid),
+        )
+        for eid in said + rest
+    ]
 
 
 @_snapshot
