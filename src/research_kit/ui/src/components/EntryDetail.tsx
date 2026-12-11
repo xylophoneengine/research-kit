@@ -24,6 +24,7 @@ import {
   shownStatus,
   stageCodeOf,
   storedLine,
+  supersedeChain,
   supersededBy,
   unclaimInfo,
   type DiffResponse,
@@ -41,7 +42,8 @@ function cut80(s: string): number {
   return n;
 }
 
-function Val({ v, ids, own }: { v: unknown; ids: Set<string>; own?: string }) {
+// one field value of an event, cut at 80 characters with more / less (history, timeline log)
+export function Val({ v, ids, own }: { v: unknown; ids: Set<string>; own?: string }) {
   const [more, setMore] = useState(false);
   const s = typeof v === "string" ? v : JSON.stringify(v);
   const n = cut80(s);
@@ -161,8 +163,23 @@ type DiffState =
   | { status: "error"; message: string }
   | { status: "ready"; data: DiffResponse };
 
-function DetailTabs({ id, dkey, children }: { id: string; dkey: string; children: React.ReactNode }) {
-  const [tab, setTab] = useState("details");
+// DB-121: every entry renders through here, with or without a git trace (`diffable`), and
+// the details stay in one plain div, hidden behind the Diff tab, never unmounted: an
+// entry's first file or commit on a reload, or a look at its Diff tab, keeps the pane's
+// state (a typed note, open notes). Without a trace: no tab list (DB-108 F2).
+function DetailTabs({
+  id,
+  dkey,
+  diffable,
+  children,
+}: {
+  id: string;
+  dkey: string;
+  diffable: boolean;
+  children: React.ReactNode;
+}) {
+  const [picked, setTab] = useState("details");
+  const tab = diffable ? picked : "details";
   const [stored, setStored] = useState<{ key: string; state: DiffState }>();
   const diff = diffNow(stored, dkey); // blind8 v2 1: a new git trace resets the diff only
 
@@ -190,12 +207,16 @@ function DetailTabs({ id, dkey, children }: { id: string; dkey: string; children
 
   return (
     <Tabs value={tab} onValueChange={load}>
-      <TabsList>
-        <TabsTrigger value="details">Details</TabsTrigger>
-        <TabsTrigger value="diff">Diff</TabsTrigger>
-      </TabsList>
-      <TabsContent value="details">{children}</TabsContent>
-      <TabsContent value="diff">
+      {diffable && (
+        <TabsList>
+          <TabsTrigger value="details">Details</TabsTrigger>
+          <TabsTrigger value="diff">Diff</TabsTrigger>
+        </TabsList>
+      )}
+      <div data-detail hidden={tab !== "details"}>
+        {children}
+      </div>
+      {diffable && <TabsContent value="diff">
         {diff?.status === "loading" && <p role="status">loading diff...</p>}
         {diff?.status === "error" && (
           <p role="alert">
@@ -206,7 +227,7 @@ function DetailTabs({ id, dkey, children }: { id: string; dkey: string; children
           </p>
         )}
         {diff?.status === "ready" && <DiffView diff={diff.data} />}
-      </TabsContent>
+      </TabsContent>}
     </Tabs>
   );
 }
@@ -297,6 +318,7 @@ export function EntryDetail({
     : un
       ? [["claimed", `unclaimed by ${un.by}${un.ts ? ` ${fmtTs(un.ts)}` : ""}${un.reason ? `: ${un.reason}` : ""}`]]
       : [];
+  const chain = supersedeChain(idx, e.id);
   const fields: [string, React.ReactNode][] = [
     ["owner", e.owner || "-"],
     ...claimRow,
@@ -317,6 +339,20 @@ export function EntryDetail({
         ? [[k === "superseded_by" ? "superseded by" : "supersedes", <IdLink id={v} ledgerIds={ids} />]]
         : [];
     }),
+    // B4: more than one hop: the whole chain to the entry in force, each other id a link
+    ...(chain.length > 2
+      ? [["chain", (
+          <>
+            {chain.map((x, i) => (
+              <span key={x}>
+                {i > 0 && " → "}
+                {x === e.id ? <span className="font-semibold">{x}</span> : <IdLink id={x} ledgerIds={ids} />}
+              </span>
+            ))}{" "}
+            (in force)
+          </>
+        )] as [string, React.ReactNode]]
+      : []),
     ["created", fmtTs(e.created)],
     ["updated", fmtTs(e.updated)],
     ["age", age(e, new Date())],
@@ -444,9 +480,9 @@ export function EntryDetail({
   );
   return (
     <div className="p-4">
-      {files.length > 0 || gitTrace ? (
-        <DetailTabs key={`${ledger.repo}:${id}`} id={id} dkey={diffKey(e)}>{detail}</DetailTabs>
-      ) : detail}
+      <DetailTabs key={`${ledger.repo}:${id}`} id={id} dkey={diffKey(e)} diffable={files.length > 0 || !!gitTrace}>
+        {detail}
+      </DetailTabs>
     </div>
   );
 }

@@ -4,6 +4,7 @@ the viewer notes and the inbox (DF-3).
 
 Serves GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
 (read-only git for a recorded entry), GET /api/notes (notes and inbox items),
+GET /api/head (a change probe the open viewer polls),
 GET /api/story (the project's evolution stage by stage, story.py, from the
 derived index) and GET /story (the same as one HTML page, no build needed),
 and the built frontend bundle in ../ui/dist on 127.0.0.1. Writes go through
@@ -163,6 +164,31 @@ def payload(repo: Path) -> dict[str, object]:
             "queue": [e.id for e in ledger.plan_queue(state)],
             "forecast": ledger.plan_forecast(state),
         },
+    }
+
+
+def _stamp(paths: list[Path]) -> str:
+    """inode, size and mtime of each file, "-" for a missing one: changes when
+    any of them is written, replaced, added or removed."""
+    parts: list[str] = []
+    for p in paths:
+        try:
+            st: os.stat_result = p.stat()
+            parts.append(f"{st.st_ino}.{st.st_size}.{st.st_mtime_ns}")
+        except OSError:
+            parts.append("-")
+    return " ".join(parts)
+
+
+def head(repo: Path) -> dict[str, str]:
+    """GET /api/head (B1): a few stat calls the open viewer polls, so it fetches
+    /api/ledger or /api/notes again only when what they read has changed."""
+    kinds: Path = repo / "pm" / "kinds"
+    lp: list[Path] = [repo / ledger.LEDGER_REL]
+    lp += sorted(kinds.glob("*.md")) if kinds.is_dir() else []
+    return {
+        "ledger": _stamp(lp),
+        "notes": _stamp([repo / notes.NOTES_REL, repo / notes.INBOX_REL]),
     }
 
 
@@ -456,9 +482,11 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
                 self._page(path, query)
                 return
             if path in ("/api/ledger", "/api/diff", "/api/notes", "/api/story",
-                        "/api/trace", "/api/find"):
+                        "/api/trace", "/api/find", "/api/head"):
                 try:
-                    if path == "/api/diff":
+                    if path == "/api/head":
+                        code, data = 200, head(repo)
+                    elif path == "/api/diff":
                         code, data = _diff_payload(repo, query)
                     elif path == "/api/notes":
                         code, data = 200, notes.payload(repo)

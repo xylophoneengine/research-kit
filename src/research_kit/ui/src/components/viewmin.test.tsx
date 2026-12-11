@@ -2,6 +2,7 @@
 // tests, a static render as in view.test.tsx.
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import App from "@/App";
 import { DiffView } from "@/components/DiffView";
 import { EntryDetail } from "@/components/EntryDetail";
 import { Log } from "@/components/timeline/Log";
@@ -170,4 +171,60 @@ test("blind8 v2 1: a changed git trace drops only the stored diff, not the detai
   expect(diffNow(ready, "k1")).toBe("ready");
   expect(diffNow(ready, "k2")).toBeUndefined(); // the Diff tab loads afresh
   expect(diffNow(undefined, "k1")).toBeUndefined();
+});
+
+// ---- viewer round T-288 ------------------------------------------------------------
+
+test("B2: the timeline log prints what an event set (`status=done`), not only the field names", () => {
+  const t: Entry = { ...base, id: "T-1", type: "task", title: "t", status: "done" };
+  const set: Ev = { line: 2, ts: "2026-11-20T10:00:00+01:00", who: "dev", ev: "set", id: "T-1", f: { status: "done", owner: "sr1" } };
+  const log = txt(renderToStaticMarkup(<Log entries={[t]} events={[set]} ledgerIds={new Set(["T-1"])} />));
+  expect(log).toContain("status= done");
+  expect(log).toContain("owner= sr1");
+});
+
+test("B11: the timeline log has an order switch, newest first by default", () => {
+  const html = renderToStaticMarkup(<Log entries={[CL]} events={[addEv]} ledgerIds={new Set(["S-1"])} />);
+  expect(html).toMatch(/<button[^>]*aria-label="order: newest first"[^>]*>/);
+});
+
+test("B4 + DB-125 m11: a mid-chain entry shows both supersede rows and the whole chain to the entry in force", () => {
+  const d = (id: string, extra: Record<string, string>): Entry =>
+    ({ ...base, id, type: "decision", title: id, status: extra.superseded_by ? "superseded" : "done", extra });
+  const es = [d("D-1", { superseded_by: "D-2" }), d("D-2", { supersedes: "D-1", superseded_by: "D-3" }), d("D-3", { supersedes: "D-2" })];
+  const html = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv], es)} id="D-2" />);
+  expect(row(html, "superseded by")).toBe("D-3");
+  expect(row(html, "supersedes")).toBe("D-1");
+  expect(html.indexOf(">superseded by</dt>")).toBeLessThan(html.indexOf(">supersedes</dt>"));
+  expect(row(html, "chain")).toBe("D-1 → D-2 → D-3 (in force)");
+  expect(html.indexOf(">chain</dt>")).toBeLessThan(html.indexOf(">created</dt>"));
+  // a single hop: the two rows say it all, no chain row
+  const two = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv], es.slice(1).map((e) => e.id === "D-2" ? { ...e, extra: { superseded_by: "D-3" } } : e))} id="D-3" />);
+  expect(two).not.toContain(">chain</dt>");
+});
+
+test("DB-121: an entry gets the same pane tree with or without a git trace (a new trace keeps a Notes draft)", () => {
+  const f = { path: "a.txt", old: "", status: "M" as const, add: 1, del: 0, commit: "" };
+  const plain: Entry = { ...base, id: "T-1", type: "task", title: "t", status: "open" };
+  const view = (e: Entry): string => renderToStaticMarkup(<EntryDetail ledger={ledgerOf([], [e])} id="T-1" onNotes={() => {}} />);
+  // the tags from the pane root down to the description, the tab list taken out
+  const path = (html: string): string[] =>
+    [...html.slice(0, html.indexOf("data-desc"))
+      .replace(/<div[^>]*role="tablist"[\s\S]*?<\/div>/, "")
+      .matchAll(/<(\/?)([a-z0-9]+)/g)].map((m) => m[1] + m[2]);
+  const before = view(plain);
+  const after = view({ ...plain, files: [f] });
+  expect(before).not.toContain('role="tab"');
+  expect(after).toContain('role="tab"');
+  expect(path(after)).toEqual(path(before));
+});
+
+test("DB-137: the tab bar links to the server's /story page (new browser tab: a typed draft stays)", () => {
+  vi.stubGlobal("window", {});
+  vi.stubGlobal("location", { hash: "#/list" });
+  const html = renderToStaticMarkup(<App />);
+  const a = /<a[^>]*href="\/story"[^>]*>([\s\S]*?)<\/a>/.exec(html);
+  expect(a).not.toBeNull();
+  expect(a?.[0]).toContain('target="_blank"');
+  expect(txt(a?.[1] ?? "")).toContain("story");
 });

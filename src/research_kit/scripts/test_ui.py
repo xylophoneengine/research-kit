@@ -172,6 +172,35 @@ def test_payload_shape() -> None:
     json.dumps(p)
 
 
+def test_head_changes_only_with_its_files() -> None:
+    """B1: GET /api/head is the viewer's cheap change probe: `ledger` follows
+    pm/ledger.jsonl and pm/kinds/*.md, `notes` the two notes stores; reading
+    changes neither, and the probe writes nothing."""
+    with running(TWO) as (repo, _dist, base):
+        def head() -> dict[str, str]:
+            status, _h, body = req(base, "/api/head")
+            assert status == 200, body
+            got: dict[str, str] = json.loads(body)
+            assert set(got) == {"ledger", "notes"}, got
+            return got
+
+        before: dict[str, bytes] = pm_snapshot(repo)
+        h0: dict[str, str] = head()
+        assert req(base, "/api/ledger")[0] == 200 and head() == h0
+        assert pm_snapshot(repo) == before  # no store file made by the probe
+        with (repo / "pm" / "ledger.jsonl").open("a") as f:
+            f.write(TWO[1] + "\n")
+        h1: dict[str, str] = head()
+        assert h1["ledger"] != h0["ledger"] and h1["notes"] == h0["notes"]
+        (repo / "pm" / "kinds").mkdir()
+        (repo / "pm" / "kinds" / "x.md").write_text("# x\n")
+        h2: dict[str, str] = head()
+        assert h2["ledger"] != h1["ledger"] and h2["notes"] == h1["notes"]
+        assert post_json(base, "/api/notes/add", {"text": "t", "links": []})[0] == 200
+        h3: dict[str, str] = head()
+        assert h3["notes"] != h2["notes"] and h3["ledger"] == h2["ledger"]
+
+
 def test_real_ledger_planned_stages() -> None:
     """A ledger written by the kit's own rk.py: planned stages, queue, forecast."""
     with tmpdir() as tmp:
@@ -1399,7 +1428,7 @@ def test_api_get_refuses_cross_site_fetch() -> None:
     request without the header are served as before."""
     with running(TWO) as (_repo, _dist, base):
         port: int | None = urlsplit(base).port
-        for path in ("/api/ledger", "/api/diff?id=T-1", "/api/notes"):
+        for path in ("/api/ledger", "/api/diff?id=T-1", "/api/notes", "/api/head"):
             for site, want in (("cross-site", 403), ("same-site", 403),
                                ("same-origin", 200), ("none", 200), (None, 200)):
                 u = urlsplit(base)

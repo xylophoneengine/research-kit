@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchLedger, fetchNotes, type Ledger, type NotesData } from "@/lib/ledger";
+import {
+  fetchHead, fetchLedger, fetchNotes, nextLoad, type Head, type Ledger, type LiveState, type NotesData,
+} from "@/lib/ledger";
 
-// data fetched on mount and on window focus; a failed fetch keeps the last good data
-// and sets `error`; `set` puts in data a write answered with (newer than any fetch in flight)
+// how often an open, visible viewer asks GET /api/head whether the ledger or the notes changed
+export const POLL_MS = 2000;
+
+// data fetched when `reload` is called (useLive calls it); a failed fetch keeps the last
+// good data and sets `error`; `set` puts in data a write answered with (newer than any
+// fetch in flight)
 export function useFetched<T>(load: () => Promise<T>): {
   data: T | null;
   error: string | null;
@@ -35,13 +41,45 @@ export function useFetched<T>(load: () => Promise<T>): {
     setError(null);
   }, []);
 
-  useEffect(() => {
-    reload();
-    window.addEventListener("focus", reload);
-    return () => window.removeEventListener("focus", reload);
-  }, [reload]);
-
   return { data, error, reload, set };
+}
+
+// B1: the first load, then a probe of GET /api/head every POLL_MS while the page is
+// visible, and at once on focus or when the page shows again; a part is fetched again
+// only when its stamp changed (nextLoad). A reload replaces the data in place: nothing
+// remounts, so a typed draft, the selection, filters (the route) and scroll stay.
+export function useLive(reloadLedger: () => void, reloadNotes: () => void): void {
+  useEffect(() => {
+    let state: LiveState = { last: null, down: false };
+    let busy = false; // one probe at a time
+    let gone = false;
+    const apply = (got: Head | null): void => {
+      if (gone) return;
+      const r = nextLoad(state, got);
+      state = r.state;
+      for (const k of r.load) (k === "ledger" ? reloadLedger : reloadNotes)();
+    };
+    const probe = (first = false): void => {
+      if (busy || (!first && document.visibilityState !== "visible")) return;
+      busy = true;
+      fetchHead()
+        .then(apply, () => apply(null))
+        .finally(() => {
+          busy = false;
+        });
+    };
+    const now = (): void => probe();
+    probe(true); // the first load, also in a tab opened in the background
+    const timer = window.setInterval(now, POLL_MS);
+    window.addEventListener("focus", now);
+    document.addEventListener("visibilitychange", now);
+    return () => {
+      gone = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", now);
+      document.removeEventListener("visibilitychange", now);
+    };
+  }, [reloadLedger, reloadNotes]);
 }
 
 export function useLedger(): {

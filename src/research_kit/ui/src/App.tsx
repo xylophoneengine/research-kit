@@ -33,21 +33,21 @@ import {
   searchPlaceholder,
   shownStatus,
   stageCodes,
+  TABS,
   visible,
   type Tab,
 } from "@/lib/ledger";
-import { MoonIcon, RefreshCwIcon, SearchIcon, SunIcon } from "lucide-react";
+import { ExternalLinkIcon, MoonIcon, RefreshCwIcon, SearchIcon, SunIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
-import { useLedger, useNotes } from "@/useLedger";
+import { useLedger, useLive, useNotes } from "@/useLedger";
 import { InboxTab, ItemDetail, NoteDetail, NoteGroupsTab, NotesTab } from "@/components/Notes";
 import { useRoute } from "@/useRoute";
-
-const TAB_NAMES: Tab[] = ["list", "board", "stages", "timeline", "notes", "inbox"];
 
 export default function App() {
   const { ledger, error, reload } = useLedger();
   const { notes, error: notesError, reload: reloadNotes, set: setNotes } = useNotes();
+  useLive(reload, reloadNotes); // B1: first load, then reload only what changed
   const { route, open, patch } = useRoute();
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const flip = (): void => {
@@ -90,7 +90,7 @@ export default function App() {
     }),
     [ledger],
   );
-  // the tab -> the sort menu's tab (the log has no sort)
+  // the tab -> the sort menu's tab (the log has its own newest / oldest switch, B11)
   const sortTab = route.tab === "list" || route.tab === "board" || route.tab === "stages" ? route.tab : null;
   const ids = useMemo(() => new Set(ledger?.entries.map((e) => e.id)), [ledger]);
   // T-193: the notes and inbox tabs' rows, and the note or item the pane shows there
@@ -185,13 +185,24 @@ export default function App() {
           onValueChange={(v) => patch({ tab: v as Tab, e: keptSelection(v as Tab, route.e, notes, ids) })}
         >
           <TabsList>
-            {TAB_NAMES.map((t) => (
+            {TABS.map((t) => (
               <TabsTrigger key={t} value={t}>
                 {t}
               </TabsTrigger>
             ))}
           </TabsList>
         </Tabs>
+        {/* DB-137: the server's story page; a new browser tab, so this one keeps a typed draft */}
+        <a
+          href="/story"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="the project story, stage by stage (opens a new tab)"
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-muted-foreground hover:text-foreground"
+        >
+          story
+          <ExternalLinkIcon className="size-3" aria-hidden="true" />
+        </a>
         <Button
           className="ml-auto"
           variant="outline"
@@ -267,6 +278,7 @@ export default function App() {
                     sort={route.sort}
                     desc={route.desc}
                     queue={ledger.plan?.queue}
+                    forecast={ledger.plan?.forecast}
                   />
                 )}
                 {route.tab === "timeline" && (

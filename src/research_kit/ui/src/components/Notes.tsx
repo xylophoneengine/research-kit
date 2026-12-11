@@ -23,6 +23,7 @@ import {
   postNotes,
   shownLabel,
   shownStatus,
+  sortRows,
   USER,
   type Entry,
   type InboxItem,
@@ -253,24 +254,48 @@ export function EntryNotes({
 
 type Rows = { selected: string | null; onSelect: (id: string) => void; onStep: (id: string) => void };
 
-// the list tab's row table without sorting: `data-row` rows, click to open, Up / Down to
-// walk (useRowWalk); column `wide` takes the rest of the width and truncates
+// the list tab's row table: `data-row` rows, click to open, Up / Down to walk (useRowWalk);
+// column `wide` takes the rest of the width and truncates. A header click sorts by that
+// column's `keys` text (DB-125): ascending, descending, then the incoming order again; the
+// choice is the table's own (a reload keeps it, a tab switch resets it)
 function RowTable<T extends { id: string }>({
   cols,
+  keys,
   wide,
-  rows,
+  rows: incoming,
   cells,
   selected,
   onSelect,
   onStep,
-}: Rows & { cols: string[]; wide: number; rows: T[]; cells: (r: T) => React.ReactNode[] }) {
+}: Rows & {
+  cols: string[];
+  keys: ((r: T) => string)[]; // one per column
+  wide: number;
+  rows: T[];
+  cells: (r: T) => React.ReactNode[];
+}) {
+  const [sort, setSort] = useState<{ col: number; desc: boolean } | null>(null);
+  const rows = sortRows(incoming, sort ? keys[sort.col] : null, sort?.desc ?? false);
+  const header = (col: number): void =>
+    setSort(sort?.col !== col ? { col, desc: false } : sort.desc ? null : { col, desc: true });
   useRowWalk(rows, selected, onStep);
   return (
     <Table className="text-xs">
       <TableHeader>
         <TableRow>
-          {cols.map((c) => (
-            <TableHead key={c}>{c}</TableHead>
+          {cols.map((c, i) => (
+            <TableHead
+              key={c}
+              className="cursor-pointer select-none"
+              aria-sort={sort?.col === i ? (sort.desc ? "descending" : "ascending") : "none"}
+              onClick={() => header(i)}
+            >
+              {/* the button makes the header keyboard sortable; its click bubbles to the th */}
+              <button type="button" className="cursor-pointer select-none">
+                {c}
+                {sort?.col === i && (sort.desc ? " ▼" : " ▲")}
+              </button>
+            </TableHead>
           ))}
         </TableRow>
       </TableHeader>
@@ -331,6 +356,7 @@ export function NotesTab({
       <Count n={rows.length} of={total} what="notes" />
       <RowTable
         cols={["id", "author", "date", "linked", "text"]}
+        keys={[(n) => n.id, (n) => n.author, (n) => n.created, (n) => n.links.join(" "), (n) => n.text]}
         wide={4}
         rows={rows}
         cells={(n) => [
@@ -373,6 +399,8 @@ export function NoteGroupsTab({
       </div>
       <RowTable
         cols={["id", "type", "status", "title", "notes"]}
+        // `no item` (id "-") sorts with the rest by its texts
+        keys={[(r) => r.id, (r) => r.e?.type ?? "", (r) => (r.e ? shownStatus(r.e) : ""), (r) => r.e?.title ?? "", (r) => String(r.n)]}
         wide={3}
         rows={rows}
         cells={(r) => [
@@ -553,6 +581,7 @@ export function InboxTab({
           <Count n={rows.length} of={total} what="items" />
           <RowTable
             cols={["id", "type", "date", "status", "title"]}
+            keys={[(it) => it.id, (it) => it.type, (it) => it.updated, (it) => it.status, (it) => it.title]}
             wide={4}
             rows={rows}
             cells={(it) => [

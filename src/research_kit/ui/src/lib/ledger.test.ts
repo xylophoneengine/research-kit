@@ -369,8 +369,9 @@ test("entryDay: extra.date of an imported entry, else created, else empty", () =
   expect(shortDay("")).toBe("?");
 });
 
-test("stageGroups: stages by id number, unstaged last, items by day", () => {
-  const s2: Entry = { ...s1, id: "S-2", title: "03b-software-parser", status: "done",
+// B3: stages with a number go by it (orderStages, test below); these have none: by id number
+test("stageGroups: stages without a number by id number, unstaged last, items by day", () => {
+  const s2: Entry = { ...s1, id: "S-2", title: "software parser", status: "done",
     created: "2026-11-02T09:00:00+01:00", updated: "2026-11-09T09:00:00+01:00" };
   const s10: Entry = { ...s1, id: "S-10", created: "2026-11-20T09:00:00+01:00" };
   const late: Entry = { ...t2, id: "T-5", created: "2026-11-15T09:00:00+01:00" };
@@ -1060,4 +1061,112 @@ test("diffLineClass: add, del, hunk, meta, context (CX3)", () => {
   expect(cls("+++ /dev/null")).toBe("meta");
   expect(cls(" unchanged line")).toBe("context");
   expect(cls("")).toBe("context");
+});
+
+// ---- viewer round T-288 ------------------------------------------------------------
+
+test("B8: the tab list is one list; every tab parses back to itself", () => {
+  expect(lib.TABS).toEqual(["list", "board", "stages", "timeline", "notes", "inbox"]);
+  for (const t of lib.TABS) expect(parseRoute(`#/${t}`).tab).toBe(t);
+  expect(parseRoute("#/nope").tab).toBe("list");
+});
+
+test("B3: the stage path in plan order (orderStages), not by id; unstaged last", () => {
+  const sg = (id: string, title: string, status: string): Entry =>
+    ({ ...base, id, type: "stage", title, status, owner: "", stage: "" });
+  // S-7 was planned early (low id) but comes after S-8 in the plan
+  const all = [sg("S-7", "paper-later", "planned"), sg("S-8", "08-software-b", "done"),
+    sg("S-5", "07-software-a", "done"), { ...t2, stage: "" }];
+  expect(stageGroups(all, all, { "S-7": "~09" }).map((g) => g.key)).toEqual(["S-5", "S-8", "S-7", ""]);
+  // no forecast for a planned stage (older kit): it has no number, so it goes after the numbered ones
+  expect(stageGroups(all, all).map((g) => g.key)).toEqual(["S-5", "S-8", "S-7", ""]);
+});
+
+test("B4: supersedeChain: the whole chain, oldest first, ending with the entry in force", () => {
+  const dc = (id: string, extra: Record<string, string>): Entry =>
+    ({ ...d1, id, status: extra.superseded_by ? "superseded" : "done", extra });
+  const idx = byId({ ...L, entries: [
+    dc("D-10", { superseded_by: "D-80" }),
+    dc("D-80", { supersedes: "D-10", superseded_by: "D-141" }),
+    dc("D-141", { supersedes: "D-80" }),
+    dc("D-2", {}),
+  ] });
+  const chain = ["D-10", "D-80", "D-141"];
+  for (const id of chain) expect(lib.supersedeChain(idx, id)).toEqual(chain);
+  expect(lib.supersedeChain(idx, "D-2")).toEqual(["D-2"]);
+  expect(lib.supersedeChain(idx, "X-1")).toEqual(["X-1"]); // unknown id
+  // a loop written by hand ends instead of running forever
+  const loop = byId({ ...L, entries: [dc("D-1", { superseded_by: "D-3" }), dc("D-3", { superseded_by: "D-1" })] });
+  expect(lib.supersedeChain(loop, "D-1").length).toBeLessThanOrEqual(2);
+});
+
+// the local calendar day of a timestamp, computed here without fmtTs
+const localDay = (ts: string): string => {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+test("B6: eventDay is the browser's local day (the detail pane's clock); an imported add keeps its date", () => {
+  // 23:30 at -10:00 is the next day in most zones east of it
+  const late: Ev = { ...setOfT1, ts: "2026-11-13T23:30:00-10:00" };
+  expect(eventDay(late, t1)).toBe(localDay(late.ts));
+  expect(eventDay(addOfD1, d1)).toBe("2026-10-01");
+});
+
+test("B6/B11: logRows: newest first by default, oldest first on request; day and time in local time", () => {
+  const evs: Ev[] = [
+    { ...setOfT1, line: 1, ts: "2026-11-13T09:00:00+01:00" },
+    { ...setOfT1, line: 2, ts: "2026-11-14T09:00:00+01:00" },
+    { ...setOfT1, line: 3, ts: "2026-11-13T10:00:00+01:00" },
+    { ...setOfT1, line: 4, id: "X-9" }, // not among the entries: left out
+  ];
+  const lines = (oldest: boolean): number[] => lib.logRows([t1], evs, oldest).map((r) => r.v.line);
+  expect(lines(false)).toEqual([2, 3, 1]);
+  expect(lines(true)).toEqual([1, 3, 2]);
+  const r = lib.logRows([t1], evs, false)[0];
+  expect(r.day).toBe(localDay(evs[1].ts));
+  expect(r.time).toBe(lib.fmtTs(evs[1].ts).slice(11));
+  // an add placed by extra.date has no time of day
+  expect(lib.logRows([d1], [addOfD1], false)[0].time).toBe("");
+});
+
+test("DB-125 m14: the linked filter counts a note on a superseded entry under its successors, as grouping does", () => {
+  const old: Entry = { ...d1, id: "D-1", extra: { superseded_by: "D-2" } };
+  const now: Entry = { ...d1, id: "D-2", extra: { supersedes: "D-1" } };
+  const ix = new Map([old, now].map((e) => [e.id, e]));
+  const n = { id: "N-1", text: "x", links: ["D-1"], author: "user", created: "2026-11-13", updated: "2026-11-13", history: [] };
+  const rows = (hash: string): string[] => lib.noteRows([n], ix, parseRoute(hash)).map((x) => x.id);
+  expect(rows("#/notes?link=D-2")).toEqual(["N-1"]);
+  expect(rows("#/notes?link=D-1")).toEqual(["N-1"]);
+  expect(lib.noteGroups([n], ix, {}).rows.map((g) => g.id).sort()).toEqual(["D-1", "D-2"]);
+});
+
+test("DB-125: sortRows: a column key ascending or descending, numbers by value; null keeps the order", () => {
+  const rs = [{ id: "N-2" }, { id: "N-10" }, { id: "N-1" }];
+  const id = (r: { id: string }): string => r.id;
+  expect(lib.sortRows(rs, id, false).map(id)).toEqual(["N-1", "N-2", "N-10"]);
+  expect(lib.sortRows(rs, id, true).map(id)).toEqual(["N-10", "N-2", "N-1"]);
+  expect(lib.sortRows(rs, null, true).map(id)).toEqual(["N-2", "N-10", "N-1"]);
+  expect(rs.map(id)).toEqual(["N-2", "N-10", "N-1"]); // input untouched
+});
+
+test("B1: nextLoad: load what changed; the first probe loads all; a failed probe loads once, recovery loads all", () => {
+  const h = (ledger: string, notes: string): lib.Head => ({ ledger, notes });
+  let s: lib.LiveState = { last: null, down: false };
+  const step = (got: lib.Head | null): string[] => {
+    const r = lib.nextLoad(s, got);
+    s = r.state;
+    return r.load;
+  };
+  expect(step(h("a", "x"))).toEqual(["ledger", "notes"]); // first probe
+  expect(step(h("a", "x"))).toEqual([]); // nothing changed: no reload
+  expect(step(h("b", "x"))).toEqual(["ledger"]);
+  expect(step(h("b", "y"))).toEqual(["notes"]);
+  expect(step(null)).toEqual(["ledger", "notes"]); // server gone: one load shows the error
+  expect(step(null)).toEqual([]); // and no more while it stays down
+  expect(step(h("b", "y"))).toEqual(["ledger", "notes"]); // back: clear the error
+  expect(step(h("b", "y"))).toEqual([]);
+  // the very first probe fails: load anyway (the page must show something)
+  s = { last: null, down: false };
+  expect(step(null)).toEqual(["ledger", "notes"]);
 });

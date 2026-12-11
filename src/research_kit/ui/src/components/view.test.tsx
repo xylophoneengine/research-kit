@@ -391,6 +391,7 @@ test("stages: a planned stage has the hollow dot, the badge and its queue place"
   const props = {
     all, entries: all, events, ledgerIds: new Set(all.map((e) => e.id)),
     onSelect: () => {}, sort: "default" as const, desc: false, queue: ["S-3", "S-2"],
+    forecast: { "S-3": "~03", "S-2": "~04" }, // S-5 lacks one: no number, last of the stages
   };
   const render = (selected: string | null): string =>
     renderToStaticMarkup(<Storyline {...props} selected={selected} />);
@@ -398,23 +399,24 @@ test("stages: a planned stage has the hollow dot, the badge and its queue place"
   const dotOf = (b: string): string | undefined => attr(openTag(b), "data-dot");
   const html = render(null);
   const bs = blocks(html);
-  expect(bs.map(dotOf)).toEqual(["live", "planned", "planned", "closed", "planned", "unstaged"]);
-  const hollow = openTag(bs[1]);
+  // B3: plan order (01, 02, ~03, ~04, no number), not id order
+  expect(bs.map(dotOf)).toEqual(["live", "closed", "planned", "planned", "planned", "unstaged"]);
+  const hollow = openTag(bs[3]);
   expect(hollow).toContain("bg-background");
   expect(hollow).toMatch(/\bborder\b/);
   expect(hollow).not.toContain("dashed");
   expect(openTag(bs[5])).toContain("dashed"); // the unstaged dot stays dashed
-  expect(txt(bs[1])).toContain("planned"); // the badge
-  expect(txt(bs[1])).toContain("queue 2 of 2");
-  expect(txt(bs[2])).toContain("queue 1 of 2");
-  for (const i of [1, 2, 4]) {
+  expect(txt(bs[3])).toContain("planned"); // the badge
+  expect(txt(bs[3])).toContain("queue 2 of 2"); // S-2
+  expect(txt(bs[2])).toContain("queue 1 of 2"); // S-3
+  for (const i of [2, 3, 4]) {
     expect(txt(bs[i]), String(i)).not.toMatch(/Nov \d\d|no date|now/); // no date span
   }
   expect(txt(bs[4])).not.toContain("queue"); // S-5 is not in plan.queue: no span text
   expect(txt(bs[0])).toContain("Nov 13 – now");
-  expect(txt(bs[3])).toContain("Nov 02 – Nov 09");
+  expect(txt(bs[1])).toContain("Nov 02 – Nov 09");
   // the selected block keeps the selection dot
-  expect(blocks(render("S-2")).map(dotOf)).toEqual(["live", "selected", "planned", "closed", "planned", "unstaged"]);
+  expect(blocks(render("S-2")).map(dotOf)).toEqual(["live", "closed", "planned", "selected", "planned", "unstaged"]);
 });
 
 // T-105 R18 (guard): the last-updated date is not in the stages span, it is in the

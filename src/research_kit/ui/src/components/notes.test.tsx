@@ -176,7 +176,7 @@ test("T-193 inbox tab: add form (type, title, text, links) above a row table: id
     "debt", "task", "deferred", "fetch",
   ]);
   for (const f of ["type", "title", "text", "links"]) expect(form?.[1]).toContain(`aria-label="${f}"`);
-  expect([...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((m) => m[1])).toEqual(["id", "type", "date", "status", "title"]);
+  expect([...html.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((m) => txt(m[1]))).toEqual(["id", "type", "date", "status", "title"]);
   expect(rowIds(html)).toEqual(["I-1", "I-2", "I-3"]); // pending, migrated, dismissed
   expect(txt(html)).toContain("3 of 3 items");
 });
@@ -204,7 +204,9 @@ test("T-193 inbox detail: the body, the entry an item became, a dismissed item's
 
 test("T-193 notes tab: every live note, unlinked too, newest first: id, author, date, linked, first line", () => {
   const html = notesTab("#/notes");
-  expect([...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((m) => m[1])).toEqual(["id", "author", "date", "linked", "text"]);
+  expect([...html.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((m) => txt(m[1]))).toEqual(["id", "author", "date", "linked", "text"]);
+  // DB-125: each column sorts (a header button, as on the list tab); none chosen at first
+  expect([...html.matchAll(/<th[^>]*aria-sort="none"[^>]*><button/g)]).toHaveLength(5);
   expect(rowIds(html)).toEqual(["N-4", "N-3", "N-2", "N-1"]);
   expect(newestFirst(DATA.notes).map((n) => n.id)).toEqual(["N-4", "N-3", "N-2", "N-1"]);
   const n2 = /<tr[^>]*data-row="N-2"[^>]*>([\s\S]*?)<\/tr>/.exec(html)?.[1] ?? "";
@@ -222,9 +224,11 @@ test("T-193 notes tab: filters by author, by a linked entry or its stage, by tex
   expect(rows("#/notes?link=S-1", stageOf)).toEqual(["N-3"]); // a note on an entry of the stage
   expect(rows("#/notes?q=agent")).toEqual(["N-1"]);
   expect(rows("#/notes?q=n-4&idonly=1&exact=1")).toEqual(["N-4"]);
+  // DB-125 m14: D-2 supersedes D-1, so a note on D-1 also matches link=D-2 (as grouping counts it)
   expect(noteFacets(DATA.notes, byId(stageOf))).toEqual({
-    author: ["crit1", "sr1", "user"], link: ["D-1", "S-1", "T-1", "T-2", "-"],
+    author: ["crit1", "sr1", "user"], link: ["D-1", "D-2", "S-1", "T-1", "T-2", "-"],
   });
+  expect(rows("#/notes?link=D-2")).toEqual(rows("#/notes?link=D-1"));
 });
 
 const grouped = (hash: string, notes: Note[] = DATA.notes): string =>
@@ -243,7 +247,7 @@ test("T-193 group by item: rows are the linked entries in the list tab's order w
   expect(formatRoute(parseRoute("#/notes?group=item&e=T-1"))).toBe("#/notes?group=item&e=T-1");
   expect(parseRoute("#/notes").group).toBe(false);
   const html = grouped("#/notes?group=item");
-  expect([...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((m) => m[1])).toEqual(["id", "type", "status", "title", "notes"]);
+  expect([...html.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((m) => txt(m[1]))).toEqual(["id", "type", "status", "title", "notes"]);
   // running/open first, then by type, then id; D-2 holds N-2 `from D-1` (blind10 7)
   expect(rowIds(html)).toEqual(["T-1", "T-2", "D-1", "D-2", "-"]);
   const tr = (id: string): string => txt(new RegExp(`<tr[^>]*data-row="${id}"[^>]*>([\\s\\S]*?)</tr>`).exec(html)?.[1] ?? "");

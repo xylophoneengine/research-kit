@@ -51,10 +51,10 @@ function save(v: number): void {
 
 // A vertical path of stage blocks; an open stage drops one branch of entry
 // cards per type from the path. No time scale.
-export function Storyline({ all, entries, events, ledgerIds, selected, onSelect, sort, desc, queue }: TimelineProps) {
+export function Storyline({ all, entries, events, ledgerIds, selected, onSelect, sort, desc, queue, forecast }: TimelineProps) {
   const groups = useMemo(
-    () => sortGroups(stageGroups(all, entries), sort, desc),
-    [all, entries, sort, desc],
+    () => sortGroups(stageGroups(all, entries, forecast), sort, desc),
+    [all, entries, sort, desc, forecast],
   );
   // key of the group that holds the selected entry (a stage holds itself)
   const selKey = useMemo(() => {

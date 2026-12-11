@@ -14,6 +14,7 @@ export type TimelineProps = {
   sort: SortKey; // the route sort: orders the items inside a stage group (storyline only)
   desc: boolean;
   queue: string[] | undefined; // the kit's plan.queue (a planned stage's place); undefined from an older kit
+  forecast?: Record<string, string>; // the kit's plan.forecast: a planned stage's number, for the path order (B3)
 };
 
 export const PAGE = 200;

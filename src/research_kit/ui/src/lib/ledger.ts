@@ -26,7 +26,9 @@ export type Ledger = {
   // missing from an older kit
   plan?: { queue: string[]; forecast: Record<string, string> };
 };
-export type Tab = "list" | "board" | "stages" | "timeline" | "notes" | "inbox";
+// the tabs in tab-bar order: the one list (B8); the tab bar, the type and parseRoute read it
+export const TABS = ["list", "board", "stages", "timeline", "notes", "inbox"] as const;
+export type Tab = (typeof TABS)[number];
 export type Route = {
   tab: Tab; status: string[] | null; type: string[];
   stage: string[]; owner: string[]; q: string; idOnly: boolean; exact: boolean;
@@ -194,7 +196,6 @@ export function choiceFromFolded(folded: string[]): Record<string, boolean> {
 // every other tab (DB-90)
 export const paneBelow = (tab: Tab): boolean => tab === "board";
 
-const TABS: readonly string[] = ["list", "board", "stages", "timeline", "notes", "inbox"];
 const ID_ONLY = /^[A-Z]{1,3}-[1-9][0-9]*$/;
 const ID_TOKEN = /\b[A-Z]{1,3}-[1-9][0-9]*\b/g;
 
@@ -216,6 +217,26 @@ async function fetchJson<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export function fetchLedger(): Promise<Ledger> {
   return fetchJson<Ledger>("/api/ledger");
+}
+
+// B1: GET /api/head, the server's stamp of the files behind /api/ledger and /api/notes
+export type Head = { ledger: string; notes: string };
+export function fetchHead(): Promise<Head> {
+  return fetchJson<Head>("/api/head");
+}
+
+// the poll's memory: the last stamp seen, and whether the last probe failed
+export type LiveState = { last: Head | null; down: boolean };
+const BOTH: (keyof Head)[] = ["ledger", "notes"];
+
+// One poll step: what to fetch again after probe answer `got` (null: the probe failed).
+// The first answer loads both; then only a part whose stamp changed. A failed probe
+// loads both once (their errors show; the first time it is the page's first load), and
+// the first answer after it loads both again (clears the errors).
+export function nextLoad(s: LiveState, got: Head | null): { state: LiveState; load: (keyof Head)[] } {
+  if (got === null) return { state: { last: s.last, down: true }, load: s.down ? [] : BOTH };
+  const load = s.last === null || s.down ? BOTH : BOTH.filter((k) => got[k] !== s.last?.[k]);
+  return { state: { last: got, down: false }, load };
 }
 
 export type DiffResponse = {
@@ -262,6 +283,19 @@ export function supersededBy(entries: Entry[], id: string): string[] {
   return out;
 }
 
+// B4: the supersede chain through entry `id`, oldest first, ending with the one in force
+// (nothing supersedes it): back along `supersedes`, on along `superseded_by` (rk supersede
+// writes one id each). Just [id] outside a chain; a hand-made loop stops at the repeat.
+export function supersedeChain(idx: Map<string, Entry>, id: string): string[] {
+  const out = [id];
+  const walk = (k: "supersedes" | "superseded_by", add: (x: string) => void): void => {
+    for (let v = idx.get(id)?.extra[k]; typeof v === "string" && v && !out.includes(v); v = idx.get(v)?.extra[k]) add(v);
+  };
+  walk("supersedes", (x) => out.unshift(x));
+  walk("superseded_by", (x) => out.push(x));
+  return out;
+}
+
 export function fetchNotes(): Promise<NotesData> {
   return fetchJson<NotesData>("/api/notes");
 }
@@ -280,6 +314,13 @@ export function postNotes(path: NotesRoute, body: Record<string, unknown>): Prom
 export function newestFirst(notes: Note[]): Note[] {
   const k = (n: Note): number => Number(n.id.slice(2));
   return [...notes].sort((a, b) => b.created.localeCompare(a.created) || k(b) - k(a));
+}
+
+// DB-125: a notes or inbox table sorted by one column's text (numbers by value, `N-2`
+// before `N-10`); ties keep the incoming order; `key` null: the incoming order
+export function sortRows<T>(rows: T[], key: ((r: T) => string) | null, desc: boolean): T[] {
+  if (!key) return [...rows];
+  return [...rows].sort((a, b) => (desc ? -1 : 1) * key(a).localeCompare(key(b), undefined, { numeric: true }));
 }
 
 // the ids typed into a links field: split on spaces and commas
@@ -319,13 +360,18 @@ function hit(id: string, texts: string[], r: Route): boolean {
   return [id, ...texts].some((s) => s.toLowerCase().includes(n));
 }
 
-// what a note's link filter can match: each linked id and the stage of each linked entry;
+// what a note's link filter can match: each linked id, each entry that supersedes one up
+// the chain (as noteGroups counts it, DB-125 m14), and the stage of each linked entry;
 // NONE = a note without links
 function linkKeys(n: Note, entries: Map<string, Entry>): string[] {
   const known = n.links.filter((x) => entries.has(x)); // an id not in the ledger opens nothing
   if (known.length === 0) return [NONE];
   const stages = known.map((x) => entries.get(x)?.stage ?? "").filter(Boolean);
-  return [...new Set([...known, ...stages])];
+  const up = known.flatMap((x) => {
+    const c = supersedeChain(entries, x);
+    return c.slice(c.indexOf(x) + 1).filter((y) => entries.has(y));
+  });
+  return [...new Set([...known, ...up, ...stages])];
 }
 
 // the notes tab grouped by item (T-193, the user): each ledger entry the notes link, with
@@ -486,7 +532,7 @@ export function parseRoute(hash: string): Route {
   const istatus = raw("istatus");
   const eq = raw("e");
   return {
-    tab: TABS.includes(path) ? (path as Tab) : "list",
+    tab: TABS.find((t) => t === path) ?? "list",
     status: !status ? null : status === "all" ? [] : multi("status"),
     type: multi("type"),
     stage: multi("stage"),
@@ -977,9 +1023,35 @@ export function age(e: Entry, now: Date): string {
   return `${Math.floor(secs / 86400)}d`;
 }
 
+// the day of an event: an imported add's extra.date, else its local day (fmtTs, the
+// detail pane's clock, B6)
 export function eventDay(ev: Ev, entry: Entry | undefined): string {
   const d = ev.ev === "add" ? entry?.extra.date : undefined;
-  return typeof d === "string" ? d : ev.ts.slice(0, 10);
+  return typeof d === "string" ? d : fmtTs(ev.ts).slice(0, 10);
+}
+
+// The timeline log's rows: the events of `entries`, newest day first (oldest first with
+// `oldest`, B11), within a day by time; `time` is the local HH:MM as in the detail pane
+// (B6), "" for an add placed by extra.date (no meaningful time of day).
+export function logRows(
+  entries: Entry[],
+  events: Ev[],
+  oldest: boolean,
+): { v: Ev; e: Entry; day: string; time: string }[] {
+  const by = new Map(entries.map((e) => [e.id, e]));
+  const ms = (s: string): number => {
+    const t = Date.parse(s);
+    return Number.isNaN(t) ? 0 : t;
+  };
+  const dir = oldest ? 1 : -1;
+  return events
+    .flatMap((v) => {
+      const e = by.get(v.id);
+      if (!e) return [];
+      const placed = v.ev === "add" && typeof e.extra.date === "string";
+      return [{ v, e, day: eventDay(v, e), time: placed ? "" : fmtTs(v.ts).slice(11) }];
+    })
+    .sort((a, b) => dir * (a.day < b.day ? -1 : a.day > b.day ? 1 : ms(a.v.ts) - ms(b.v.ts)));
 }
 
 // kit, sid and rules of an event as one line ("" when it has none); mirrors ledger._meta
@@ -1031,10 +1103,11 @@ export type Group = {
   live: boolean; // the stage is not closed
 };
 
-// One group per stage by id number, then "unstaged" (stage "" and not a stage)
-// when it has entries. `all` supplies the stages, `entries` (filtered) the
-// items; a stage is listed when it is in `entries` or has an item there.
-export function stageGroups(all: Entry[], entries: Entry[]): Group[] {
+// One group per stage in plan order (orderStages, lowest number first, as the board;
+// B3), then "unstaged" (stage "" and not a stage) when it has entries. `all` supplies
+// the stages, `entries` (filtered) the items; a stage is listed when it is in `entries`
+// or has an item there. `forecast`: the kit's plan.forecast (a planned stage's number).
+export function stageGroups(all: Entry[], entries: Entry[], forecast?: Record<string, string>): Group[] {
   const items = new Map<string, Entry[]>();
   for (const e of entries) {
     if (e.type !== "stage") push(items, e.stage, e);
@@ -1051,10 +1124,8 @@ export function stageGroups(all: Entry[], entries: Entry[]): Group[] {
     const real = days.filter(Boolean).sort();
     return { key, stage, items: its, first: real[0] ?? "", last: real[real.length - 1] ?? "", live };
   };
-  const stages = all
-    .filter((e) => e.type === "stage" && (shown.has(e.id) || items.has(e.id)))
-    .sort((a, b) => num(a.id) - num(b.id))
-    .map((s) => make(s.id, s));
+  const listed = all.filter((e) => e.type === "stage" && (shown.has(e.id) || items.has(e.id)));
+  const stages = orderStages(listed, forecast, 1).map((s) => make(s.id, s));
   return items.has("") ? [...stages, make("", null)] : stages;
 }
 
