@@ -968,7 +968,8 @@ claude --plugin-dir plugins/research-kit     # try it without installing
 `scripts/release_check.sh` stops at the first failure: the `version` of the
 `research-kit` plugin differs from `src/research_kit/VERSION`; a plugin
 `version` not bumped against `origin/main` when `plugins/<name>/` changed (a
-change under `src/research_kit/` counts as a change of `research-kit`); a changed
+change under `src/research_kit/` or of the root `pyproject.toml` counts as a
+change of `research-kit`); a changed
 template without a new stamp; the AGENTS.md template over 24,576 bytes (24 KiB,
 so a project appendix still fits in Codex's 32 KiB); a core file inside the
 plugin, or a hook, `hooks.json`, command, skill, template file or this README

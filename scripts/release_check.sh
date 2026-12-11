@@ -12,8 +12,8 @@
 # The pre-push hook (scripts/githooks/pre-push) passes exactly the pushed range.
 # Checks, in order:
 #   1. version: plugin.json of research-kit equals src/research_kit/VERSION; a
-#      plugin changed under plugins/<name>/ (src/research_kit/ counts for
-#      research-kit) has a plugin.json version that differs from origin/main's
+#      plugin changed under plugins/<name>/ (src/research_kit/ and the root
+#      pyproject.toml count for research-kit) has a plugin.json version that differs from origin/main's
 #   2. stamp: a changed template file with a stamp line has a new stamp
 #   3. size: the AGENTS.md template is at most 24,576 bytes (D-295)
 #   4. the plugin holds no core file (skills/research-kit/{scripts,template,ui})
@@ -75,9 +75,11 @@ if [ -n "$rkv" ]; then # the core's VERSION is the one source, the plugin copies
   [ "$rkv" = "$corev" ] ||
     fail "plugins/research-kit/.claude-plugin/plugin.json has version $rkv but src/research_kit/VERSION has $corev"
 fi
-# src/research_kit/ is the core of the plugin research-kit: a change there is one
+# src/research_kit/ and the root pyproject.toml (entry point, package data) are
+# the core of the plugin research-kit: a change there is a change of it
 plugins="$(git log --format= --name-only --diff-merges=first-parent "$@" |
-  sed -n -e 's#^plugins/\([^/]*\)/.*#\1#p' -e 's#^src/research_kit/.*#research-kit#p' |
+  sed -n -e 's#^plugins/\([^/]*\)/.*#\1#p' \
+    -e 's#^src/research_kit/.*#research-kit#p' -e 's#^pyproject\.toml$#research-kit#p' |
   sort -u)"
 for p in $plugins; do
   pj="plugins/$p/.claude-plugin/plugin.json"
@@ -85,7 +87,7 @@ for p in $plugins; do
   old="$(version "origin/main:$pj")"
   [ -n "$new" ] && [ -n "$old" ] || continue # plugin added or removed
   [ "$new" != "$old" ] ||
-    fail "plugins/$p changed (src/research_kit/ counts for research-kit) but $pj still has version $new, as on origin/main"
+    fail "plugins/$p changed (src/research_kit/ and pyproject.toml count for research-kit) but $pj still has version $new, as on origin/main"
 done
 echo "release_check: version ok"
 

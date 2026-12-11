@@ -285,6 +285,12 @@ expect 1 'FAIL plugins/research-kit changed .* version 0.1.0' 'core-only change 
 bump 0.1.1
 git commit -qm 'core: 0.1.1'
 expect 0 'release_check: PASS' 'core-only change with bump' gate
+branch pyproj # the root pyproject.toml defines the installed package
+commit pyproject.toml '[project]' 'package: pyproject, no bump'
+expect 1 'FAIL plugins/research-kit changed .* version 0.1.0' 'pyproject change without bump' gate
+bump 0.1.1
+git commit -qm 'package: 0.1.1'
+expect 0 'release_check: PASS' 'pyproject change with bump' gate
 branch srcsuite # the gate runs the tests under src/
 bump 0.1.1
 commit src/research_kit/scripts/test_fail.py 'import sys; sys.exit(1)' 'core: failing suite'
