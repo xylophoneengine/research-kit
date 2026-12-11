@@ -306,6 +306,19 @@ def _plugin() -> str:
     )
 
 
+def _plugin_version() -> str:
+    """`version` of this plugin's plugin.json on disk; '' when it cannot be read."""
+    try:
+        v: object = json.loads(
+            (Path(_plugin()) / ".claude-plugin" / "plugin.json").read_text(
+                encoding="utf-8"
+            )
+        ).get("version")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return v if isinstance(v, str) else ""
+
+
 INSTALL_CMD: str = (
     '"uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx '
     "install with the same address)"
@@ -2475,16 +2488,9 @@ def _version_line(root: str) -> str:
             f"[research-kit] rk at {_rk_bin()} is not research-kit's rk or too old: "
             f"run {INSTALL_CMD}, then start a new session."
         )
-    try:
-        pv: object = json.loads(
-            (Path(_plugin()) / ".claude-plugin" / "plugin.json").read_text(
-                encoding="utf-8"
-            )
-        ).get("version")
-    except (OSError, ValueError, AttributeError):
-        return ""
+    pv: str = _plugin_version()
     rv: str = m.group(1)
-    if not isinstance(pv, str) or rv == pv:
+    if not pv or rv == pv:
         return ""
     return (
         f"[research-kit] the plugin is {pv} but rk is {rv}: update both (the plugin "
@@ -2635,6 +2641,8 @@ def handoff(mode: str) -> int:
     )
     data: dict[str, object] = _hook_input()
     sid: str = _hook_sid(data)
+    if mode != "pre":  # SessionStart: the kit this session now runs (R18)
+        _note_kit_start(sid)
     rk: str = _rk_bin()
     buf: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(buf):
@@ -2728,6 +2736,70 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
             _rk_lines(rk)
 
 
+# ---- kit version seen at session start (R18, T-262) ----------------------------
+
+
+def _kit_state(sid: str) -> Path | None:
+    """<cache>/research-kit/sessions/<sid>.json, <cache> = $XDG_CACHE_HOME or
+    ~/.cache: {"version": the plugin's version at session start, "told": the notice
+    was given}; None for no usable id. Outside every repo, JSON (no pickle); one
+    small file per session, never removed."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
+        return None
+    cache: Path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return cache / "research-kit" / "sessions" / f"{sid}.json"
+
+
+def _write_kit_state(path: Path, version: str, told: bool) -> bool:
+    """Write the state file atomically (a temp file, then replace); False on any
+    failure."""
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp: Path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"version": version, "told": told}), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        return False
+    return True
+
+
+def _note_kit_start(sid: str) -> None:
+    """SessionStart (start, resume, clear, fork, after a compact): this session now
+    runs the kit of plugin.json on disk; a later prompt compares against it."""
+    path: Path | None = _kit_state(sid)
+    version: str = _plugin_version()
+    if path is not None and version:
+        _write_kit_state(path, version, False)
+
+
+def _kit_notice(sid: str) -> str:
+    """R18: once per session, a line when plugin.json on disk names another version
+    than the session saw at its start; '' otherwise. A session with no record yet
+    (started before this kit) records the version now. Quiet when plugin.json or
+    the state cannot be read or written (no notice rather than one per prompt)."""
+    path: Path | None = _kit_state(sid)
+    now: str = _plugin_version()
+    if path is None or not now:
+        return ""
+    try:
+        state: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = None
+    old: object = state.get("version") if isinstance(state, dict) else None
+    if not isinstance(old, str) or not old:
+        _write_kit_state(path, now, False)
+        return ""
+    if old == now or (isinstance(state, dict) and state.get("told") is True):
+        return ""
+    if not _write_kit_state(path, old, True):
+        return ""
+    return (
+        f"[research-kit] The kit on disk is now {now}; this session started with "
+        f"{old}. At your next stop, tell the user to compact or restart the session "
+        "so the new kit's hooks, skills and rules apply."
+    )
+
+
 # ---- prompt -------------------------------------------------------------------
 
 
@@ -2740,6 +2812,8 @@ def prompt() -> int:
         "run its Prepare steps."
         if text and len(text) < 300 and COMPACT_RE.search(text) else ""
     )
+    sid: str = _hook_sid(data)
+    said = "\n".join(x for x in (said, _kit_notice(sid)) if x)  # R18
     if not _rk_bin():  # R6 (D-297): the user sees the install line with each prompt
         out: dict[str, object] = {"systemMessage": INSTALL}
         if said:
@@ -2755,7 +2829,6 @@ def prompt() -> int:
     root: str = _kit_root(
         os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
     )
-    sid: str = _hook_sid(data)
     if (
         len(text.strip()) < 12 or _field(data, "agent_id") or not sid
         or not (Path(_pm_root(root)) / "pm" / "ledger.jsonl").is_file()

@@ -364,6 +364,7 @@ class Play:
     def env(self, extra: dict[str, str] | None = None, sid: str = "") -> dict[str, str]:
         e: dict[str, str] = {k: os.environ[k] for k in BASE_ENV if k in os.environ}
         e["RK_INDEX_DIR"] = str(self.tmp / "index")  # design: never the home cache
+        e["XDG_CACHE_HOME"] = str(self.tmp / "cache")  # R18 session state, same
         e["PYTHONIOENCODING"] = "utf-8"
         e["RK_BIN"] = str(self.rk_bin)
         if sid:

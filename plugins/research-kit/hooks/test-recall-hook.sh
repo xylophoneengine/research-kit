@@ -17,6 +17,7 @@ same() { [ "$2" = "$3" ] || { echo "FAIL $1 output differs from today's:"; print
 rc0() { [ "$2" = 0 ] || { echo "FAIL $1 exit $2"; fail=1; }; }
 last() { [ "$(printf '%s\n' "$3" | tail -n 1)" = "$2" ] || { echo "FAIL $1 last line is not: $2"; fail=1; }; }
 export RK_INDEX_DIR="$(mktemp -d)"   # a real recall.py must never write the user's cache
+export XDG_CACHE_HOME="$(mktemp -d)"  # R18 session state: never the user's ~/.cache
 
 # the core's scripts, plus recall.py that echoes what it got; RK_BIN runs this copy
 CORE="$(cd "$REAL/../.." && pwd)/src/research_kit/scripts"

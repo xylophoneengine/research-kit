@@ -7,6 +7,7 @@ H="$HOOKS/handoff-hook.sh"
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
 RK="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/rk.py"
 export RK_INDEX_DIR="$(mktemp -d)"  # the hooks call recall: never the user's cache (crit1 F4)
+export XDG_CACHE_HOME="$(mktemp -d)"  # R18 session state: never the user's ~/.cache
 fail=0
 exec </dev/null  # the start hook reads its input JSON from stdin: never wait on the caller's
 unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID  # hermetic: the runner's session must not claim (S-6 R2)
@@ -501,6 +502,43 @@ rows="$(printf '%s\n' "$out" | grep -c '^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][
 [ "$rows" = 15 ] || { echo "FAIL db157-post-nosid: $rows recent rows, want 15"; fail=1; }
 has db157-post-nosid " T-1 running: " "$out"; lacks db157-post-nosid " add T-4 open" "$out"
 bash "$H" bogus >/dev/null 2>&1 && { echo "FAIL unknown mode exits 0"; fail=1; }
+
+# R18 (T-262): the prompt hook tells a session once that plugin.json on disk names
+# another version than the session started with; quiet when it cannot read it
+KP="$(mktemp -d)"; mkdir -p "$KP/.claude-plugin"; KC="$(mktemp -d)"
+kv() { printf '{"name": "research-kit", "version": "%s"}\n' "$1" > "$KP/.claude-plugin/plugin.json"; }
+kp() { (export CLAUDE_PLUGIN_ROOT="$KP" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="$R"
+  bash "$HOOKS/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"prompt\": \"ok\"}"); }
+ks() { (export CLAUDE_PLUGIN_ROOT="$KP" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="$R"
+  bash "$H" start <<<"{\"session_id\": \"$1\", \"source\": \"startup\"}" >/dev/null); }
+kv 0.3.0; ks kit-a
+g="$(kp kit-a)"; lacks kit-none "[research-kit] The kit on disk" "$g"
+kv 0.3.1; g="$(kp kit-a)"
+has kit-once "The kit on disk is now 0.3.1; this session started with 0.3.0" "$g"
+has kit-once "compact or restart" "$g"
+g="$(kp kit-a)"; lacks kit-twice "The kit on disk" "$g"
+kv 0.3.2; g="$(kp kit-a)"; lacks kit-twice-newer "The kit on disk" "$g"
+ks kit-a; g="$(kp kit-a)"; lacks kit-restart "The kit on disk" "$g"  # new start: 0.3.2
+g="$(kp kit-new)"; lacks kit-nostart "The kit on disk" "$g"  # first seen now: recorded
+kv 0.3.3; g="$(kp kit-new)"; has kit-nostart-once "now 0.3.3; this session started with 0.3.2" "$g"
+kpm() { (export CLAUDE_PLUGIN_ROOT="$KP" XDG_CACHE_HOME="$KC"
+  missing "$HOOKS/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"prompt\": \"ok\"}"); }
+ks kit-m; kv 0.3.4; g="$(kpm kit-m)"  # missing rk: the notice goes into the JSON too
+has kit-nork '"systemMessage"' "$g"; has kit-nork "now 0.3.4; this session started with 0.3.3" "$g"
+# unreadable plugin.json: no notice, no traceback, exit 0, and no notice later either
+ks kit-u; printf 'not json' > "$KP/.claude-plugin/plugin.json"
+g="$(kp kit-u 2>&1)"; rc=$?; [ "$rc" = 0 ] || { echo "FAIL kit-bad rc $rc"; fail=1; }
+lacks kit-bad "The kit on disk" "$g"; lacks kit-bad "Traceback" "$g"
+kv 0.3.9; chmod 000 "$KP/.claude-plugin/plugin.json"; g="$(kp kit-u 2>&1)"
+lacks kit-noread "The kit on disk" "$g"; lacks kit-noread "Traceback" "$g"
+chmod 644 "$KP/.claude-plugin/plugin.json"; kv 0.3.4
+g="$(kp kit-u)"; lacks kit-back "The kit on disk" "$g"
+# state that cannot be written (cache is a file): quiet, no traceback, never a notice per prompt
+KF="$(mktemp)"; kv 0.3.4; KCK="$KC"; KC="$KF"
+ks kit-w 2>/dev/null; kv 0.3.5; g="$(kp kit-w 2>&1)"; KC="$KCK"
+lacks kit-ro "The kit on disk" "$g"; lacks kit-ro "Traceback" "$g"
+g="$(kp '../evil')"; lacks kit-badsid "The kit on disk" "$g"; lacks kit-badsid "Traceback" "$g"
+[ -e "$KC/research-kit/evil.json" ] && { echo "FAIL kit-badsid wrote outside sessions/"; fail=1; }
 
 [ "$fail" = 0 ] && echo "handoff hook tests ok"
 exit "$fail"
