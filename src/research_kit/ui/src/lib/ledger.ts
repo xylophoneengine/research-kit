@@ -221,8 +221,31 @@ export function fetchLedger(): Promise<Ledger> {
 
 // B1: GET /api/head, the server's stamp of the files behind /api/ledger and /api/notes
 export type Head = { ledger: string; notes: string };
-export function fetchHead(): Promise<Head> {
-  return fetchJson<Head>("/api/head");
+// a probe that has not answered after this long counts as failed (DB-188 F4)
+export const HEAD_TIMEOUT_MS = 5000;
+export function fetchHead(ms: number = HEAD_TIMEOUT_MS): Promise<Head> {
+  return fetchJson<Head>("/api/head", { signal: AbortSignal.timeout(ms) });
+}
+
+// The poll's probe (B1): one at a time; a hidden page is not probed, except the `first`
+// probe (the first load, also in a tab opened in the background). `apply` gets the
+// answer, null for a failed or timed-out probe; the probe is free again either way
+// (DB-188 F4: fetchHead times out, so a probe always ends).
+export function makeProbe(
+  head: () => Promise<Head>,
+  apply: (got: Head | null) => void,
+  visible: () => boolean,
+): (first?: boolean) => Promise<void> {
+  let busy = false;
+  return (first = false) => {
+    if (busy || (!first && !visible())) return Promise.resolve();
+    busy = true;
+    return head()
+      .then(apply, () => apply(null))
+      .finally(() => {
+        busy = false;
+      });
+  };
 }
 
 // the poll's memory: the last stamp seen, and whether the last probe failed
@@ -237,6 +260,12 @@ export function nextLoad(s: LiveState, got: Head | null): { state: LiveState; lo
   if (got === null) return { state: { last: s.last, down: true }, load: s.down ? [] : BOTH };
   const load = s.last === null || s.down ? BOTH : BOTH.filter((k) => got[k] !== s.last?.[k]);
   return { state: { last: got, down: false }, load };
+}
+
+// DB-188 F3: a reload of part `k` failed: forget its stamp, so the next probe fetches it
+// again even when the files did not change ("" is no stamp the server sends)
+export function loadFailed(s: LiveState, k: keyof Head): LiveState {
+  return s.last ? { ...s, last: { ...s.last, [k]: "" } } : s;
 }
 
 export type DiffResponse = {

@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { typeClasses } from "./typeColor";
 import * as lib from "./ledger"; // the names of the viewer batch (T-96), reached as `lib.<name>`
 import {
@@ -1169,4 +1169,44 @@ test("B1: nextLoad: load what changed; the first probe loads all; a failed probe
   // the very first probe fails: load anyway (the page must show something)
   s = { last: null, down: false };
   expect(step(null)).toEqual(["ledger", "notes"]);
+});
+
+test("DB-188 F3: a failed reload is tried again on the next probe, though the files did not change", () => {
+  const h: lib.Head = { ledger: "a", notes: "x" };
+  let s: lib.LiveState = lib.nextLoad({ last: null, down: false }, h).state; // both loaded
+  s = lib.loadFailed(s, "ledger"); // the ledger fetch failed (a 500, a network blip)
+  let r = lib.nextLoad(s, h);
+  expect(r.load).toEqual(["ledger"]); // same stamps, but the ledger is fetched again
+  s = r.state;
+  r = lib.nextLoad(s, h);
+  expect(r.load).toEqual([]); // that one went through: quiet again
+  // before any answer there is nothing to forget: the next probe loads both anyway
+  expect(lib.loadFailed({ last: null, down: true }, "notes")).toEqual({ last: null, down: true });
+});
+
+test("DB-188 F4: a probe that never answers times out; the poll is free again and probes on", async () => {
+  // a server that never answers: the fetch settles only through its abort signal
+  vi.stubGlobal("fetch", (_u: string, init: RequestInit) =>
+    new Promise((_ok, fail) => init.signal?.addEventListener("abort", () => fail(new Error("timed out")))));
+  try {
+    const head = vi.fn(() => lib.fetchHead(20));
+    const got: (lib.Head | null)[] = [];
+    const probe = lib.makeProbe(head, (x) => got.push(x), () => true);
+    const first = probe(true);
+    await probe(); // one probe at a time: skipped while the first is open
+    expect(head).toHaveBeenCalledTimes(1);
+    await first;
+    expect(got).toEqual([null]); // the timeout counts as a failed probe
+    void probe();
+    expect(head).toHaveBeenCalledTimes(2); // not stuck busy
+    // a hidden page is not probed, except the first probe (the first load)
+    const hidden = vi.fn(() => Promise.resolve({ ledger: "a", notes: "x" }));
+    const p2 = lib.makeProbe(hidden, () => {}, () => false);
+    await p2();
+    expect(hidden).not.toHaveBeenCalled();
+    await p2(true);
+    expect(hidden).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
