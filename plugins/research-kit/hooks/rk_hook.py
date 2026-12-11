@@ -1475,8 +1475,9 @@ class _Judge:
                 self.deny = self.deny or any(
                     n.split("@")[0] == "rimraf" for n in names[k + 1:]
                 )
-                if tool == "bun" and verb == "exec":
-                    self.line(" ".join(args[k + 1:]), depth + 1)
+                if tool == "bun" and verb == "exec":  # after a leading -- (crit5 m1)
+                    start: int = k + 1 + (args[k + 1:k + 2] == ["--"])
+                    self.line(" ".join(args[start:]), depth + 1)
                 elif verb == "exec" or (tool == "npm" and verb == "x"):
                     self._cmd(args[_pkg_word(args, k + 1, True):], depth, win)
             elif tool != "npm":  # yarn / pnpm / bun <bin> and run <bin> (T-267 m2)
@@ -1620,11 +1621,13 @@ def _waste_read_only(cmd: str) -> bool:
     &>) and >&1, >&2 (also 2>&1). No expansion may be left, unless every command
     word is a READERS name as typed (DB-167: none of their options runs or writes,
     so $name, a glob or a brace in their words is harmless; for rg or diff a
-    variable could become --pre=...); { and } of a group are no command."""
+    variable could become --pre=...), and every $ is a plain one (_plain_vars: no
+    $[ ] or other form that evaluates a value, whose subscript runs $( ): crit5
+    B1); { and } of a group are no command."""
     line: str = re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", "$V", cmd)  # ${name}: $name
     if (
         len(cmd) > CAP or "--output" in cmd
-        or any(t in line for t in ("\n", "<<", "$(", "`", "$'", "${"))
+        or any(t in line for t in ("\n", "<<", "$(", "`", "$'", "${", "$["))
     ):
         return False
     try:
@@ -1644,7 +1647,8 @@ def _waste_read_only(cmd: str) -> bool:
         for pipe in _pipelines(toks, []) for c in pipe
     ]
     cmds = [w for w in cmds if w not in ([], ["}"])]
-    if not all(w[0] in READERS for w in cmds) and _expands(line):
+    plain: bool = all(w[0] in READERS for w in cmds) and _plain_vars(cmd)
+    if not plain and _expands(line):
         return False
     return not subs and all(_reads(w) for w in cmds)
 

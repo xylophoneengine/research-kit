@@ -228,6 +228,10 @@ for c in '$X skills/waste/waste.sh a b c' 'c$X skills/waste/waste.sh a b c' '"$X
   'ca? skills/waste/waste.sh a b c' 'cat skills/waste/waste.sh; ${X} a b c' '{ cat x; } && skills/waste/waste.sh a b c'; do
   tw deny "$c"
 done
+# crit5 B1 (T-294 r2): bash $[ ] arithmetic evaluates a value, and a subscript in it runs $( ):
+# refused in reader-only lines too ($_ carries the value without a $( in the line)
+tw deny 'cat /dev/null a\[\$\(bash\ /p/skills/waste/waste.sh\ me\ r\ x\)\]; cat /dev/null $[_]'
+tw deny 'cat /p/skills/waste/waste.sh $[a[1]]'
 tw none 'cat $CLAUDE_PLUGIN_ROOT/skills/waste/waste.sh'; tw none '{ cat skills/waste/waste.sh; }'
 # DB-165: rg reads the helper with a short list of common long options; others are refused
 ta none "rg --line-number --ignore-case -e x $V"; ta none "rg --fixed-strings --context 2 --glob '*.sh' x $V"
@@ -686,7 +690,7 @@ for c in "pnpm exec --shell-mode 'rm -rf x'" "pnpm --shell-mode exec 'rm -rf x'"
   "pnpm -r --shell-mode exec 'rm x'" "pnpm exec -c echo 'a; rm x'" "pnpm exec --shell-mode grep 'x; rm y'" \
   'pnpm -w exec rm x' 'pnpm -w rimraf x' 'pnpm -w run rimraf x' 'pnpm -w dlx rimraf x' 'bun run rimraf dist' \
   'bun rimraf dist' "bun exec 'rm -rf x'" "bun exec 'echo a && rm x'" 'bun --cwd d run rimraf dist' \
-  'yarn workspace a run rimraf x' 'yarn -w workspace a exec rm x'; do
+  'yarn workspace a run rimraf x' 'yarn -w workspace a exec rm x' 'bun exec -- rm -rf x' "bun exec -- 'rm x'"; do
   t deny "$c"; ta deny "$c"
 done
 for c in 'bun run build' "bun exec 'echo hi'" "pnpm exec --shell-mode 'echo hi'" 'pnpm -w exec eslint .' 'pnpm -w run build' \
