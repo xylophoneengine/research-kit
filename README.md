@@ -810,7 +810,9 @@ rk find TEXT... [--type T] [--in-force] [--stage S] [--limit N] [--json] [--expl
     T-40 done 0.38 Sync the rule files after the template change [S-3]
   a line is `<ID> <state> <0.00-1.00> <title> [pin,S-n]`; no hit: `no match for:
   <text>; try other words, rk inforce (decisions in force), or rk search <exact
-  substring>`
+  substring>`. With meaning on (below) that line appears only when no entry has a
+  word hit or a vector: any other query lists its nearest entries, so read the
+  number as a rank (a share of the first line's score), not as a confidence
 rk semantic on | off | status   opt-in meaning-based search (below): on downloads
   the model once, writes `"semantic": "leaf-ir-int8"` into pm/config.json and
   embeds every entry; off removes the key; status prints four lines
@@ -918,7 +920,11 @@ Off by default (D-250). Word search needs no package and stays what the hooks us
    model MongoDB/mdbr-leaf-ir, int8, Apache-2.0, ~25 MB, pinned to one commit) from
    huggingface.co, checks each file's size and SHA-256 and keeps it per machine,
    not per project; writes `"semantic": "leaf-ir-int8"` into `pm/config.json`
-   (every other key stays); embeds every entry and prints the count. Nothing else
+   (every other key stays, none is added; the file is created if missing, and in a
+   project with tracked `pm/` it then shows in `git status`: committing it turns the
+   key on for every clone, which then needs the extra and `rk semantic on` for
+   the model; in a linked worktree without its own `pm/config.json` run it in the
+   main checkout); embeds every entry and prints the count. Nothing else
    opens a connection: `rk find`, `rk semantic status`, the hooks and the viewer
    never do. If the download fails nothing partial stays and the message lists the
    files and the folder to copy them into by hand.
@@ -928,6 +934,28 @@ Off by default (D-250). Word search needs no package and stays what the hooks us
    why they are missing).
 4. `rk semantic off` removes the key only; the model and the vectors stay, so `on`
    again is quick.
+
+How `rk find` ranks with meaning on (D-318): an id, label or path named in the query
+comes first, in word order; the rest are ordered by an equal blend (reciprocal rank
+fusion, k=60) of two rankings: the word ranking without the stage weight, and the
+meaning ranking (cosine of the query against each entry's title and description). A
+line's number is its blended score as a share of the first line's. `--json` hits then
+carry `cos` (only where the entry has a meaning rank) and `backend` reads
+`fts5+vec:<model>`; `--explain` prints a `ranks: word <n> meaning <n> cos <x>` line
+under each hit.
+
+There is no floor (D-345): no cosine cutoff separates an off-topic query from a real
+answer, so a query that matches nothing lists its nearest entries, the first one at
+1.00. The hooks stay word-only (D-303), where a wrong pointer costs.
+
+The blend runs only when every entry has its vector (D-349). A project's first
+`rk semantic on` embeds all of them. After an `rk index drop`, a bulk import, a
+corrupt index file or on a new machine that already holds the model, vectors are
+missing again: `rk find` gives the word answer, `--explain` ends with `semantic:
+<fresh> of <n> entries embedded (rk index --embed)`, and each call embeds 64 more, so
+the blend returns by itself; `rk index --embed` embeds the rest at once. Any failure
+(no packages, an unsupported machine, a model file gone) leaves the word answer too,
+with the reason in `--explain`.
 
 The model folder is `$RK_MODEL_DIR/leaf-ir-int8@<sha8>/`, else
 `<data>/research-kit/models/leaf-ir-int8@<sha8>/` with `<data>` =
@@ -942,8 +970,9 @@ file changes; in a linked worktree of a project with a local-only `pm/` it is th
 main checkout's `pm/.index/`. With `RK_INDEX_DIR=DIR` it is `DIR/<key>/` instead
 (`<key>` is derived from the ledger's absolute path). It is rebuilt from the
 ledger whenever the ledger changed, so deleting it loses nothing, except the note
-of what a session was already shown and the vectors, which `rk index --embed` or
-the next `rk find` embeds again. If it cannot be written, lookup runs from
+of what a session was already shown and the vectors: until every entry is embedded
+again (64 per `rk find`, or at once with `rk index --embed`) `rk find` gives word
+answers only. If it cannot be written, lookup runs from
 memory. To remove everything: delete the folder `pm/.index/` (`rk index drop`
 empties it but keeps its `.gitignore`), stop using the branch, and, if you set
 pins or milestones in a real project, leave them (inert in 0.2.10) or clear the

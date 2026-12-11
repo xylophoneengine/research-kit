@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -166,8 +167,14 @@ def _cfg(repo: Path) -> dict[str, object]:
     return json.loads((repo / "pm" / "config.json").read_text(encoding="utf-8"))
 
 
+CLOSED: list[int] = []  # one entry per closed stand-in connection
+
+
 class _Con:
     """Stands for the index connection."""
+
+    def close(self) -> None:
+        CLOSED.append(1)
 
 
 @contextlib.contextmanager
@@ -387,9 +394,16 @@ def test_fetch_failures_leave_no_partial_file() -> None:  # R16
     def offline(url: str, timeout: float = 0) -> io.BytesIO:
         raise urllib.error.URLError("no network")
 
+    def incomplete(url: str, timeout: float = 0) -> io.BytesIO:  # F3: not an OSError
+        raise http.client.IncompleteRead(b"abc", 10)
+
+    def bad_status(url: str, timeout: float = 0) -> io.BytesIO:
+        raise http.client.BadStatusLine("")
+
     for label, op in (
         ("bad hash", _opener(bad, [])), ("cut stream", _opener(cut, [])),
         ("too long", _opener(long, [])), ("offline", offline),
+        ("incomplete read", incomplete), ("bad status line", bad_status),
     ):
         with env(opener=op):
             try:
@@ -459,11 +473,11 @@ def test_on_writes_key_fetches_embeds_and_counts() -> None:  # R17
         assert rc == 0 and len(calls) == len(FILES), out
 
 
-def test_on_without_config_file_and_with_broken_one() -> None:  # R17
+def test_on_without_config_file_and_with_broken_one() -> None:  # R17, crit7 F5
     with env(opener=_opener(FILES, [])) as d, stubs():
         repo: Path = _repo(d)
         assert _run("on", "--repo", str(repo))[0] == 0
-        assert _cfg(repo) == {"pm": "tracked", "semantic": SETUP}
+        assert _cfg(repo) == {"semantic": SETUP}  # nothing else added, no "pm"
     with env(opener=_opener(FILES, [])) as d, stubs():
         repo = _repo(d)
         (repo / "pm" / "config.json").write_text("{nope", encoding="utf-8")
@@ -514,6 +528,102 @@ def test_on_with_an_in_memory_index_says_so() -> None:  # R11: nothing is stored
         assert not [c for c in vcalls if c[0] == "embed"], vcalls
 
 
+def test_on_catches_any_embedder_error_and_closes_the_index() -> None:  # crit7 F4
+    class Ort(Exception):  # an onnxruntime error during inference
+        pass
+
+    def infer(con: Any, model: str, emb: Any, docs: Any, cap: Any = 64) -> Any:
+        raise Ort("Non-zero status code returned while running\nnode x")
+
+    with env(opener=_opener(FILES, [])) as d:
+        repo: Path = _repo(d, {"pm": "tracked"})
+        CLOSED.clear()
+        with stubs(embed=infer):
+            rc, out = _run("on", "--repo", str(repo))
+        assert rc == 1 and len(out.splitlines()) == 4, out  # model, semantic, vectors
+        last: str = out.splitlines()[-1]
+        assert last.startswith("vectors: ") and "Ort" in last and "node x" in last
+        assert CLOSED == [1], CLOSED  # closed on the error path
+        CLOSED.clear()
+        with stubs():
+            assert _run("on", "--repo", str(repo))[0] == 0
+        assert CLOSED == [1], CLOSED  # and on the good one
+        led: ModuleType = sys.modules["rk_ledger"]
+
+        def no_ledger(repo: Path, sync: bool = True) -> Any:
+            raise led.LedgerError("pm/ledger.jsonl:3: broken")
+
+        with stubs():
+            sys.modules["rk_rkindex"].open_index = no_ledger
+            rc, out = _run("on", "--repo", str(repo))
+        assert rc == 1 and out.splitlines()[-1].startswith("vectors: "), out
+        assert "broken" in out
+        with stubs():
+            sys.modules["rk_rkindex"].open_index = no_ledger
+            rc, out = _run("status", "--repo", str(repo))
+        assert rc == 0 and len(out.splitlines()) == 4, out  # still four lines
+        assert "broken" in out.splitlines()[2], out
+
+
+def test_status_closes_the_index() -> None:  # crit7 F4
+    with env() as d, stubs():
+        repo: Path = _repo(d, {"semantic": SETUP})
+        CLOSED.clear()
+        assert _run("status", "--repo", str(repo))[0] == 0
+        assert CLOSED == [1], CLOSED
+
+
+def _worktree(root: Path, name: str = "wt") -> tuple[Path, Path]:
+    """(main checkout with pm/ledger.jsonl, a linked worktree of it with its own)."""
+    main: Path = root / "main"
+    (main / "pm").mkdir(parents=True)
+    (main / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
+    (main / ".git" / "worktrees" / name).mkdir(parents=True)
+    wt: Path = root / name
+    (wt / "pm").mkdir(parents=True)
+    (wt / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
+    (wt / ".git").write_text(
+        f"gitdir: {main.resolve()}/.git/worktrees/{name}\n", encoding="utf-8"
+    )
+    return main.resolve(), wt.resolve()
+
+
+def test_key_is_written_to_the_repos_own_config_only() -> None:  # crit7 F5, arch3 m4
+    with env(opener=_opener(FILES, [])) as d, stubs():
+        main, wt = _worktree(d)
+        (main / "pm" / "config.json").write_text(
+            json.dumps({"pm": "local", "base": "dev"}), encoding="utf-8"
+        )
+        rc, out = _run("off", "--repo", str(wt))  # not on anywhere: nothing to do
+        assert rc == 0 and "not on" in out, out
+        rc, out = _run("on", "--repo", str(wt))  # no own config: refused, one line
+        assert rc == 1 and len(out.strip().splitlines()) == 1, out
+        assert str(main) in out and "config.json" in out, out
+        assert not (wt / "pm" / "config.json").exists()
+        assert _cfg(main) == {"pm": "local", "base": "dev"}  # main untouched
+        (main / "pm" / "config.json").write_text(  # on in main: off here is refused
+            json.dumps({"pm": "local", "semantic": SETUP}), encoding="utf-8"
+        )
+        rc, out = _run("off", "--repo", str(wt))
+        assert rc == 1 and str(main) in out and not (wt / "pm" / "config.json").exists()
+        (main / "pm" / "config.json").write_text(
+            json.dumps({"pm": "local", "base": "dev"}), encoding="utf-8"
+        )
+        rc, out = _run("on", "--repo", str(main))  # in the main checkout: written
+        assert rc == 0 and _cfg(main) == {
+            "pm": "local", "base": "dev", "semantic": SETUP
+        }, out
+        (wt / "pm" / "config.json").write_text('{"recall": "off"}', encoding="utf-8")
+        assert _run("on", "--repo", str(wt))[0] == 0  # its own config: used
+        assert _cfg(wt) == {"recall": "off", "semantic": SETUP}  # no "pm" added
+        assert _run("off", "--repo", str(wt))[0] == 0
+        assert _cfg(wt) == {"recall": "off"}
+    with env() as d:  # off in a worktree where the key is not on at all: nothing
+        main, wt = _worktree(d)
+        rc, out = _run("off", "--repo", str(wt))
+        assert rc == 0 and not (wt / "pm" / "config.json").exists(), out
+
+
 def test_off_removes_only_the_key() -> None:  # R17
     with env() as d:
         repo: Path = _repo(d, {"pm": "local", "recall": "off", "semantic": SETUP})
@@ -548,6 +658,17 @@ def test_status_prints_four_lines_and_never_fetches() -> None:  # R17, D-347
         (_folder() / "tokenizer.json").write_bytes(b"z" * len(FILES["tokenizer.json"]))
         line: str = _run("status", "--repo", str(repo))[1].splitlines()[1]
         assert "tokenizer.json" in line and "SHA-256" in line, line  # hash checked
+
+
+def test_status_with_an_unknown_setup_gives_the_reason() -> None:  # crit7 F2
+    with env() as d, stubs():
+        repo: Path = _repo(d, {"pm": "tracked", "semantic": "foo"})
+        rc, out = _run("status", "--repo", str(repo))
+        lines: list[str] = out.splitlines()
+        assert rc == 0 and len(lines) == 4 and lines[0] == "semantic: on (foo)", out
+        reason: str = sem.ready("foo")[1]
+        assert "foo" in reason
+        assert lines[1] == f"model: {reason}" and lines[2] == f"vectors: {reason}", out
 
 
 def test_status_off_and_runtime_reason() -> None:  # R17

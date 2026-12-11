@@ -316,14 +316,18 @@ def missing(setup: str, folder: Path) -> list[ModelFile]:
 def fetch(setup: str, folder: Path) -> list[str]:
     """The `missing` files from huggingface.co into `folder`; the paths fetched.
     SemanticError (the files and the folder to copy them into) on any failure."""
+    import http.client
+
     st: Setup = SETUPS[setup]
     _check_manifest(st)
     got: list[str] = []
     for f in missing(setup, folder):
         try:
             _get(st, f, folder)
-        except (SemanticError, OSError) as e:  # URLError, a timeout, no space
-            raise _failure(st, folder, str(e)) from None
+        except (SemanticError, OSError, http.client.HTTPException) as e:
+            # URLError, a timeout, no space; IncompleteRead and BadStatusLine are
+            # no OSError
+            raise _failure(st, folder, str(e) or type(e).__name__) from None
         got.append(f.path)
     return got
 
@@ -337,11 +341,40 @@ def _runtime() -> str:
     return ", ".join(f"{p} {_version(p) or 'unknown'}" for p in PACKAGES)
 
 
+def _own_config(repo: Path, led: ModuleType, off: bool) -> dict[str, object]:
+    """The object of the repo's own pm/config.json, as the file has it ({} when
+    there is none): no default added, no main checkout's file (ledger.read_config
+    does both). A linked worktree without its own file is refused, one line naming
+    the main checkout, whose file `rk` reads there; `off` passes when the key is
+    not on anyway. SemanticError: the file cannot be used."""
+    path: Path = repo / "pm" / "config.json"
+    try:
+        raw: bytes = path.read_bytes()
+    except FileNotFoundError:
+        main: Path = led._main_checkout(repo)
+        if main == repo or (off and KEY not in led.read_config(repo)):
+            return {}
+        theirs: Path = main / "pm" / "config.json"
+        raise SemanticError(
+            f"pm/config.json: this worktree has none and reads {theirs}: "
+            f"run rk semantic there (--repo {main})"
+        ) from None
+    except OSError as e:
+        raise SemanticError(f"pm/config.json: {e}") from None
+    try:
+        obj: object = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):  # not UTF-8, not JSON, nested too deep
+        obj = None
+    if not isinstance(obj, dict):
+        raise SemanticError("pm/config.json: not a JSON object")
+    return obj
+
+
 def _write_key(repo: Path, led: ModuleType, setup: str | None) -> bool:
-    """pm/config.json with `semantic` set (or removed), every other key kept;
-    False when there was nothing to change. LedgerError: the file is not valid.
+    """The repo's own pm/config.json with `semantic` set (or removed), every other
+    key kept and none added; False when there was nothing to change.
     ponytail: no lock, two simultaneous `rk semantic` calls may lose one write."""
-    cfg: dict[str, object] = led.read_config(repo)
+    cfg: dict[str, object] = _own_config(repo, led, setup is None)
     if setup is None:
         if KEY not in cfg:
             return False
@@ -369,6 +402,15 @@ def _vectors_modules() -> tuple[ModuleType, ModuleType]:
         raise SemanticError(str(e)) from None
 
 
+def _oneline(e: Exception, plain: type) -> str:
+    """`e` as one line of at most 200 characters; a `plain` error (vectors.py's, one
+    line by contract) as its text, any other with its class name."""
+    msg: str = " ".join(str(e).split())
+    if not isinstance(e, plain):
+        msg = f"{type(e).__name__}: {msg}" if msg else type(e).__name__
+    return msg[:200]
+
+
 def _embed_all(repo: Path, folder: Path) -> int:
     """Embed every entry (exp15's provider API) and print the count line."""
     try:
@@ -378,9 +420,10 @@ def _embed_all(repo: Path, folder: Path) -> int:
     except SemanticError as e:
         print(f"vectors: cannot embed: {e}")
         return 1
+    con: Any = None
     try:
         emb: Any = vx.load(folder)
-        con: Any = ix.open_index(repo)
+        con = ix.open_index(repo)
         if ix.is_memory(con):  # its rows would die with the process (as rk index)
             print("vectors: the index is in memory (no writable index folder)")
             return 1
@@ -389,9 +432,13 @@ def _embed_all(repo: Path, folder: Path) -> int:
         left: int
         written, left = vx.embed(con, folder.name, emb, docs, None)
         fresh: int = vx.count(con, folder.name, docs)
-    except vx.VectorsError as e:
-        print(f"vectors: {e}")
+    except Exception as e:  # noqa: BLE001 - VectorsError, an onnxruntime error in
+        # inference, LedgerError from open_index: one line, never a traceback
+        print(f"vectors: {_oneline(e, vx.VectorsError)}")
         return 1
+    finally:
+        if con is not None:
+            con.close()
     print(f"vectors: {written} new, {fresh} of {len(docs)} entries ({folder.name})")
     if left:
         print(f"vectors: {left} entries not embedded (index busy): rk index --embed")
@@ -403,9 +450,10 @@ def _on(repo: Path, led: ModuleType) -> int:
     if not all(_have(p) for p in PACKAGES):
         print(NOT_INSTALLED)
         return 1
-    try:
-        led.read_config(repo)  # a broken config is told before 25 MB are fetched
-    except led.LedgerError as e:
+    try:  # a config that cannot take the key is told before 25 MB are fetched
+        led.read_config(repo)
+        _own_config(repo, led, False)
+    except (led.LedgerError, SemanticError) as e:
         print(e)
         return 1
     folder: Path = model_dir(DEFAULT)
@@ -420,7 +468,11 @@ def _on(repo: Path, led: ModuleType) -> int:
         print(e)
         return 1
     print(f"model: {folder} ok")
-    _write_key(repo, led, DEFAULT)
+    try:
+        _write_key(repo, led, DEFAULT)
+    except SemanticError as e:
+        print(e)
+        return 1
     print(f"semantic: on ({DEFAULT})")
     return _embed_all(repo, folder)
 
@@ -428,7 +480,7 @@ def _on(repo: Path, led: ModuleType) -> int:
 def _off(repo: Path, led: ModuleType) -> int:
     try:
         changed: bool = _write_key(repo, led, None)
-    except led.LedgerError as e:
+    except (led.LedgerError, SemanticError) as e:
         print(e)
         return 1
     print("semantic: off" + ("" if changed else " (it was not on)"))
@@ -442,15 +494,19 @@ def _vectors_line(repo: Path, folder: Path) -> str:
         vx, ix = _vectors_modules()
     except SemanticError as e:
         return f"vectors: unavailable: {e}"
+    con: Any = None
     try:
-        con: Any = ix.open_index(repo)
+        con = ix.open_index(repo)
         docs: list[tuple[str, str]] = ix.docs(con)
         return (
             f"vectors: {vx.count(con, folder.name, docs)} of {len(docs)} entries "
             f"({folder.name})"
         )
-    except vx.VectorsError as e:
-        return f"vectors: {e}"
+    except Exception as e:  # noqa: BLE001 - status stays four lines
+        return f"vectors: {_oneline(e, vx.VectorsError)}"
+    finally:
+        if con is not None:
+            con.close()
 
 
 def _status(repo: Path | None, led: ModuleType) -> int:
@@ -462,9 +518,15 @@ def _status(repo: Path | None, led: ModuleType) -> int:
             print(e)
             return 1
     on: bool = isinstance(key, str)
-    setup: str = key if isinstance(key, str) and key in SETUPS else DEFAULT
-    folder: Path = model_dir(setup)
     print(f"semantic: on ({key})" if on else "semantic: off")
+    if isinstance(key, str) and key not in SETUPS:  # the reason rk find gives too
+        reason: str = ready(key)[1]
+        print(f"model: {reason}")
+        print(f"vectors: {reason}")
+        print(f"runtime: {_runtime()}")
+        return 0
+    setup: str = key if isinstance(key, str) else DEFAULT
+    folder: Path = model_dir(setup)
     print(f"model: {folder} {_first_problem(setup, folder, True) or 'ok'}")
     if repo is None:
         print("vectors: no repo")
