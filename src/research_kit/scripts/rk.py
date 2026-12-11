@@ -181,7 +181,13 @@ each command prints its options with --help):
   rk pin ID... [--note WHY]   rk unpin ID...
       [--note WHY]   (a pinned decision in force leads the brief)
   rk pin --suggest   (read-only: up to 15 candidates to pin)
-  rk index status|rebuild|drop|path
+  rk index [status|rebuild|drop|path] [--embed]   (--embed: embed the entries
+      that have no fresh vector; needs rk semantic on)
+  rk semantic on|off|status [--repo DIR]   (opt-in meaning-based search, D-250:
+      on = fetch the model files once (~25 MB, size and SHA-256 checked), write
+      "semantic" into pm/config.json, embed every entry; off removes the key;
+      status = four lines (semantic, model, vectors, runtime), never fetches;
+      needs the install extra, see README; unsupported machines keep word search)
   rk story ...   rk trace <ID | PATH> ...
       (the project's story by stage and release; why an entry exists and what
       came of it)
@@ -292,6 +298,14 @@ def _session() -> ModuleType:
     """session.py (rk session-start, rk pointers) with this file's loader handed in:
     it loads ledger.py and recall.py through `_load_sibling` (DB-172: no copy)."""
     mod: ModuleType = _load_sibling("rk_session", "session.py")
+    mod.LOAD[:] = [_load_sibling]
+    return mod
+
+
+def _semantic() -> ModuleType:
+    """semantic.py (rk semantic) with this file's loader handed in, as `_session`;
+    only `rk semantic` loads it here (the hooks never do, D-303)."""
+    mod: ModuleType = _load_sibling("rk_semantic", "semantic.py")
     mod.LOAD[:] = [_load_sibling]
     return mod
 
@@ -1061,6 +1075,8 @@ def main() -> int:
         return _session().main(sys.argv[1:], _inproc)
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
         return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "semantic":
+        return _semantic().main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in (*RECALL_COMMANDS, *STORY_COMMANDS):
         return _lookup(sys.argv[1:])
     if len(sys.argv) > 1 and sys.argv[1] in (*ledger.COMMANDS, *NOTES_COMMANDS):
@@ -1102,6 +1118,7 @@ def main() -> int:
     for name in (*RECALL_COMMANDS, *STORY_COMMANDS):  # main() dispatches
         sub.add_parser(name, add_help=False)
     sub.add_parser("ui", add_help=False)  # dispatched in main() to ui.py
+    sub.add_parser("semantic", add_help=False)  # dispatched in main() to semantic.py
     for name in SESSION_COMMANDS:  # main() dispatches them to session.py
         sub.add_parser(name, add_help=False)
     a: argparse.Namespace = p.parse_args()

@@ -70,6 +70,18 @@ From a local clone instead: `uv tool install /path/to/research-kit` (or `pipx
 install /path/to/research-kit`). Check with `rk --version`. The hooks look for
 `rk` in `$RK_BIN`, then on `PATH`, then in `~/.local/bin`, where both tools put it.
 
+Optional, meaning-based search (off unless you turn it on, see "Meaning-based
+search" below): the install extra `semantic` adds three packages (onnxruntime,
+tokenizers, numpy) for a local embedding model:
+
+```
+uv tool install --python 3.12 "research-kit[semantic] @ git+https://github.com/xylophoneengine/research-kit"
+```
+
+It needs Python 3.11 or newer, no Intel Mac and macOS 14 or newer; elsewhere the
+extra installs nothing and `rk semantic status` says why. Word search is the same
+with or without it.
+
 ```
 /plugin marketplace add xylophoneengine/research-kit
 /plugin install research-kit@research-kit
@@ -80,7 +92,8 @@ From a local clone instead: `/plugin marketplace add /path/to/research-kit`.
 
 Then restart Claude Code (or `/reload-plugins`). Requirements: `bash`,
 Python 3.9+ (stdlib only; `python3`, `python` or `py -3`), `git`, and `uv` or
-`pipx` for the `rk` command.
+`pipx` for the `rk` command. The core needs no package; only the optional
+`semantic` extra above adds three.
 
 Without `rk` the plugin tells you, at session start and with each prompt:
 `[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.`
@@ -750,24 +763,19 @@ a compaction. A human can see how the project evolved: releases, stages, what wa
 decided and replaced. **Status: a prototype on the branch `v0.3` (kit version
 0.2.99), not a release.** This section describes what that branch does today.
 
-**Not built.** The wish for 0.3.0 was to split the ledger into files per function
-and to add a database with vector lookup and a local embedding model. Neither is in
-this prototype. The split is deferred (ledger decision D-237): the problem named on
-2026-12-10 is getting decisions into the agent's context, which a split does not
-touch; the per-function views come from the index instead, and one ledger file
-keeps older kits and git merges working. Vector lookup is not built (D-235, D-239).
-An existing memory tool we looked at does use local embeddings: a small embedding
-model, downloaded on first start, whose vectors it compares by brute force inside its
-SQLite index next to full-text search; it has no vector database and no search cache.
-Even so, what it pushes into an agent's context is chosen by pins and structure, not
-by search. This prototype built that second part (pins at session start, plus pointers
-when a prompt, a question or a file matches) and left the embeddings out, because the
-kit has no dependencies: an embedding model needs a package and a model download, which
-is the user's decision (D-250: opt-in embedding models, an optional dependency). The seam for it exists
-in the index (`semantic=` in `rkindex.search`). An opt-in semantic layer would add what
-word matching cannot: prompts that mean a decision without sharing a word with it (the
-misses of the replays I-3 and I-6). Read the reasons with `rk show D-237` in this
-project's ledger.
+**Not built, and built.** The wish for 0.3.0 was to split the ledger into files per
+function and to add a database with vector lookup and a local embedding model. The
+split is deferred (ledger decision D-237): the problem named on 2026-12-10 is getting
+decisions into the agent's context, which a split does not touch; the per-function
+views come from the index instead, and one ledger file keeps older kits and git merges
+working. Vector lookup is built, as an opt-in (D-250, D-318): the kit has no
+dependencies, and an embedding model needs three packages and a model download, which
+stay the user's decision. Turned on with `rk semantic on`, `rk find` adds meaning to
+its words: it finds a decision that a prompt means without sharing a word with it (the
+misses of the replays I-3 and I-6); what it pushes into an agent's context unasked, the
+hooks' pointers, stays chosen by words, pins and structure (D-303). The vectors live in
+the same derived index as the words (see "Meaning-based search" below). Read the
+reasons with `rk show D-237` and `rk show D-318` in this project's ledger.
 
 **Nothing here is useful until something is pinned.** The start block leads with
 pinned decisions; with none pinned it shows the newest decisions, which is noise.
@@ -796,12 +804,16 @@ All take `--repo DIR` like the others. Ids and titles are invented.
 
 ```
 rk find TEXT... [--type T] [--in-force] [--stage S] [--limit N] [--json] [--explain]
-  ranked lookup by words (stemmed, not exact text):   rk find when to sync the rules
+  ranked lookup by words (stemmed, not exact text), plus meaning once `rk semantic
+  on` was run in the project:   rk find when to sync the rules
     D-12 in-force 0.71 Rule files are synced at stage close [pin,S-3]
     T-40 done 0.38 Sync the rule files after the template change [S-3]
   a line is `<ID> <state> <0.00-1.00> <title> [pin,S-n]`; no hit: `no match for:
   <text>; try other words, rk inforce (decisions in force), or rk search <exact
   substring>`
+rk semantic on | off | status   opt-in meaning-based search (below): on downloads
+  the model once, writes `"semantic": "leaf-ir-int8"` into pm/config.json and
+  embeds every entry; off removes the key; status prints four lines
 rk inforce [TEXT...] [--file PATH] [--stage S] [--pinned] [--limit N] [--json]
   decisions in force (type decision, status done: "in force" means not formally
   superseded, a rule replaced only in words still counts), pinned first; --file lists those
@@ -831,8 +843,9 @@ rk trace ID|PATH [--up | --down] [--depth N] [--json]   what led to an entry and
           D-31 decision done (user) keep rule files synced ...; supersedes D-12
     rk trace hooks/rk_hook.py     `CHANGED BY` the tasks that changed the file, each
       with the decisions that `RULED BY` it
-rk index status | rebuild | drop | path   the derived index (below), e.g.
+rk index [status | rebuild | drop | path] [--embed]   the derived index (below), e.g.
     index: 627 entries, 1536 events, fts5, fresh (ledger 1004 KB)
+  --embed embeds the entries that have no fresh vector (needs `rk semantic on`)
 ```
 
 `rk recent` is unchanged; `rk search` is the plain text match, but lists the newest
@@ -883,6 +896,43 @@ with `rk show <ID>` before relying on it.
 - `RK_INDEX_DIR=DIR`: keep the index there instead of the default.
 - `RK_INDEX_FTS=0`: skip SQLite full-text search (used automatically when the
   Python build has none); results are the same, ranking by a scan.
+- `"semantic": "leaf-ir-int8"` in `pm/config.json`: meaning-based search is on in
+  this project; written by `rk semantic on`, removed by `rk semantic off`, never by
+  hand. Absent = off, and `rk find` prints what it printed before.
+- `RK_MODEL_DIR=DIR`: keep the model files there instead of the per-user data
+  folder (see below).
+
+### Meaning-based search (opt-in)
+
+Off by default (D-250). Word search needs no package and stays what the hooks use
+(D-303); meaning is added to `rk find` only, for a project that asked for it.
+
+1. Install the extra `semantic` (see Install): three packages, onnxruntime,
+   tokenizers and numpy. It needs Python 3.11+, no Intel Mac, macOS 14+; on any
+   other machine `rk semantic on` and `rk semantic status` print `meaning-based
+   search needs onnxruntime 1.32: not available on Intel Macs / Python < 3.11 /
+   macOS < 14; word search stays` and write nothing. The `/rk-init` skill offers it
+   ("Download a search model for meaning-based search? (~25 MB, CPU, local)",
+   default no) and prints that line instead of asking on such a machine.
+2. `rk semantic on` in the project: downloads the model once (the small English
+   model MongoDB/mdbr-leaf-ir, int8, Apache-2.0, ~25 MB, pinned to one commit) from
+   huggingface.co, checks each file's size and SHA-256 and keeps it per machine,
+   not per project; writes `"semantic": "leaf-ir-int8"` into `pm/config.json`
+   (every other key stays); embeds every entry and prints the count. Nothing else
+   opens a connection: `rk find`, `rk semantic status`, the hooks and the viewer
+   never do. If the download fails nothing partial stays and the message lists the
+   files and the folder to copy them into by hand.
+3. `rk semantic status` prints four lines: `semantic: on (leaf-ir-int8)` or `off`,
+   `model: <folder> ok` (or what is wrong with it), `vectors: <n> of <entries>
+   entries (<model>)` and `runtime: onnxruntime <v>, tokenizers <v>, numpy <v>` (or
+   why they are missing).
+4. `rk semantic off` removes the key only; the model and the vectors stay, so `on`
+   again is quick.
+
+The model folder is `$RK_MODEL_DIR/leaf-ir-int8@<sha8>/`, else
+`<data>/research-kit/models/leaf-ir-int8@<sha8>/` with `<data>` =
+`~/Library/Application Support` (macOS), `%LOCALAPPDATA%` (Windows), else
+`$XDG_DATA_HOME` or `~/.local/share`. To remove the model, delete that folder.
 
 ### The index, and removing every trace
 
@@ -892,14 +942,17 @@ file changes; in a linked worktree of a project with a local-only `pm/` it is th
 main checkout's `pm/.index/`. With `RK_INDEX_DIR=DIR` it is `DIR/<key>/` instead
 (`<key>` is derived from the ledger's absolute path). It is rebuilt from the
 ledger whenever the ledger changed, so deleting it loses nothing, except the note
-of what a session was already shown. If it cannot be written, lookup runs from
+of what a session was already shown and the vectors, which `rk index --embed` or
+the next `rk find` embeds again. If it cannot be written, lookup runs from
 memory. To remove everything: delete the folder `pm/.index/` (`rk index drop`
 empties it but keeps its `.gitignore`), stop using the branch, and, if you set
 pins or milestones in a real project, leave them (inert in 0.2.10) or clear the
-pins with `rk unpin`. The viewer's `/story`, `/trace` and `/api/find` also create the index
-on first use. Nothing else is written: no file under `pm/` outside `pm/.index/`
-beyond the ledger lines your own `rk` calls add, no git configuration, no hook
-outside the plugin.
+pins with `rk unpin`. If you ran `rk semantic on`, also run `rk semantic off` and
+delete the model folder (above). The viewer's `/story`, `/trace` and `/api/find`
+also create the index on first use. Nothing else is written: no file under `pm/`
+outside `pm/.index/` beyond the ledger lines your own `rk` calls add and the
+`semantic` key of `pm/config.json` (only `rk semantic on|off`), no git
+configuration, no hook outside the plugin.
 
 ## Deleting is off
 

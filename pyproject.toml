@@ -11,6 +11,17 @@ license = "MIT"
 requires-python = ">=3.9"
 dependencies = []
 
+# meaning-based search (D-250, opt-in; rk semantic on). The marker (D-346, read by
+# semantic.MARKER, checked by test_rk.py) keeps pip and uv from resolving these on a
+# machine onnxruntime has no wheel for: Python < 3.11, Intel Mac, macOS < 14. No
+# uv.lock or requirements file: the install resolves on the target machine (R21).
+[project.optional-dependencies]
+semantic = [
+  'onnxruntime>=1.32; python_version >= "3.11" and (sys_platform != "darwin" or (platform_machine != "x86_64" and platform_release >= "23"))',
+  'tokenizers>=0.23; python_version >= "3.11" and (sys_platform != "darwin" or (platform_machine != "x86_64" and platform_release >= "23"))',
+  'numpy; python_version >= "3.11" and (sys_platform != "darwin" or (platform_machine != "x86_64" and platform_release >= "23"))',
+]
+
 [project.scripts]
 rk = "research_kit.scripts.rk:main"
 
@@ -22,7 +33,8 @@ packages = ["research_kit"]
 py-modules = [
     "research_kit.scripts.ledger", "research_kit.scripts.notes",
     "research_kit.scripts.recall", "research_kit.scripts.rk",
-    "research_kit.scripts.rkindex", "research_kit.scripts.session",
+    "research_kit.scripts.rkindex", "research_kit.scripts.semantic",
+    "research_kit.scripts.session",
     "research_kit.scripts.story", "research_kit.scripts.ui",
     "research_kit.scripts.vectors",
 ]

@@ -178,7 +178,8 @@ The command argument says the mode: init, add-kind, upgrade, sync or close.
 ## init (repo has no `AGENTS.md`)
 
 1. Ask the user with AskUserQuestion in two calls (one call takes at most four
-   questions): the first four in one call, then the global note in a second:
+   questions): the first four in one call, then the global note and the search
+   model in a second:
    - kinds (`multiSelect: true`; the five ids above);
    - mode: `full` (stage folders, close checklist) or `light` (no stage
      folders; the ledger, logs, handoffs stay);
@@ -192,9 +193,20 @@ The command argument says the mode: init, add-kind, upgrade, sync or close.
      (recommended) / yes; yes gives `--pm local` in step 2;
    - global note: "Add the research-kit team-roles note to your global
      `~/.claude/CLAUDE.md`?" yes (recommended) / no. Run `global-rules` (dry
-     run) first; if it prints "up to date", drop this question and step 5.
+     run) first; if it prints "up to date", drop this question and step 5;
+   - search model: "Download a search model for meaning-based search? (~25 MB,
+     CPU, local)" no (recommended) / yes. Run `rk semantic status` first (it
+     works outside a repo): when its output is the single line starting
+     `meaning-based search needs onnxruntime`, print that line to the user
+     instead of asking and skip step 2a; otherwise ask once. Default no (opt-in).
 2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator|integrator> --pm <local|tracked>` (`tracked` unless the local-only answer is yes). With `integrator` (only with `--pm local`; init refuses it otherwise), init writes `Integrator: <session name>` below `Git policy:`; put the name in. An existing repo switches with `sync --git <policy> --write` (to `integrator` only when pm/ is local or the same call has `--pm local`).
    Exit 1 = repo already initialised or unknown kind: tell the user, stop.
+   2a. Search model answered yes: run `rk semantic on --repo <repo_dir>` once init
+   succeeded. It downloads the model (checked, once per machine), writes
+   `"semantic": "leaf-ir-int8"` into `pm/config.json` and embeds the entries; show
+   the user its last lines. If it prints the install line for the `semantic` extra
+   (the packages are missing), show it and go on: the repo works with word search
+   and `rk semantic on` can be run later. `rk init` itself takes no flag for this.
 3. Follow each kind file's first-session section with the user where it has
    one (no section = nothing to ask), then the appendix lines (project name,
    repo tag).

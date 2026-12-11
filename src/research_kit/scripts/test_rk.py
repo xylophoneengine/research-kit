@@ -2238,7 +2238,44 @@ def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6
     }
     assert listed == want, (sorted(listed), sorted(want))
     assert re.search(r'(?m)^packages = \["research_kit"\]$', text), text
-    assert "optional-dependencies" not in text, text
+    # T-310 R14: the one extra is `semantic`: three packages, each with marker M
+    ex: re.Match[str] | None = re.search(
+        r"(?ms)^\[project\.optional-dependencies\]\n(.*?)(?=^\[|\Z)", text
+    )
+    assert ex is not None, "no optional-dependencies table"
+    keys: list[str] = re.findall(r"(?m)^(\w+) = \[", ex.group(1))
+    assert keys == ["semantic"], keys
+    sem: ModuleType = rk._semantic()
+    items: list[str] = re.findall(r"(?m)^\s*'([^']+)',?\s*$", ex.group(1))
+    assert [i.split(";")[0] for i in items] == [
+        "onnxruntime>=1.32", "tokenizers>=0.23", "numpy"
+    ], items
+    for i in items:
+        assert i.split(";", 1)[1].strip() == sem.MARKER, i
+    assert re.search(r"(?m)^dependencies = \[\]$", text), text  # core: no packages
+
+
+def test_repo_holds_no_lock_or_compiled_requirements() -> None:  # T-310 R21
+    """The extra resolves on the target machine: a cross-platform lock drops it on
+    Apple silicon (jr3-r2). No uv.lock and no requirements*.txt in the repo."""
+    root: Path = RK_PY.parents[3]
+    found: list[str] = [
+        str(p.relative_to(root))
+        for top in (root, root / "src", root / "src" / "research_kit")
+        for pat in ("uv.lock", "requirements*.txt")
+        for p in top.glob(pat)
+    ]
+    assert not found, found
+
+
+def test_semantic_command_is_dispatched_to_semantic_py() -> None:  # T-310 R17
+    """`rk semantic` is listed and runs semantic.py with rk's loader."""
+    sem: ModuleType = rk._semantic()
+    assert sem.LOAD == [rk._load_sibling], sem.LOAD
+    assert "semantic" in _rk_cli("--help").stdout
+    h: subprocess.CompletedProcess[str] = _rk_cli("semantic", "--help")
+    assert h.returncode == 0 and h.stdout.startswith("usage: rk semantic "), h
+    assert "rk.py" not in h.stdout + h.stderr, h
 
 
 def test_help_and_error_texts_say_rk_not_rk_py() -> None:  # T-275 R3
