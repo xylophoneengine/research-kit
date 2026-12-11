@@ -36,14 +36,17 @@ WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name ==
 # quoted "rm" x is read, quotes removed): the ceiling of a text heuristic, not a bug; a
 # PowerShell AST parse (or a sandbox) would lift it, if an agent ever tries it.
 # The Bash deny set: rm, rmdir, unlink, rimraf (also npx / bunx / pnpx, npm / pnpm /
-# yarn / bun exec|dlx|x), srm, git rm / clean / worktree prune, find -delete, rsync
-# --delete* / --del / --remove-source-files, Python rmtree / os.remove / os.unlink /
+# yarn / bun exec|dlx|x, yarn / pnpm rimraf), srm, git rm / clean / worktree prune,
+# git worktree remove --force, git branch -D, find -delete, rsync --delete* / --del /
+# --remove-source-files / --remove-sent-files, Python rmtree / os.remove / os.unlink /
 # os.rmdir, node code with rm / rmdir / unlink(Sync)(, perl code with unlink / rmdir /
-# rmtree / remove_tree; asks: git worktree remove, branch -d, reset --hard, stash drop
-# / clear. Ceiling (D-264, DB-100): git checkout -- <path> and git restore (they
-# overwrite; a path cannot be told from a branch by the words), shred -u, update-ref -d,
-# bash <(...), Python from-imports (from os import remove), node / perl code in a
-# script file or on stdin, and commands that overwrite (>, cp, mv) pass.
+# rmtree / remove_tree; the line of npx -c and npm exec -c|--call is judged as bash -c;
+# asks: git worktree remove, branch -d, reset --hard, stash drop / clear. Ceiling
+# (D-264, DB-100): git checkout -- <path> / -f, git restore, git switch
+# --discard-changes and git reset --merge (they overwrite; a path cannot be told from
+# a branch by the words), shred -u, git update-ref -d, bash <(...), Python
+# from-imports (from os import remove), node / perl code in a script file, on stdin or
+# under a computed or aliased name, and commands that overwrite (>, cp, mv) pass.
 # Delete guard (A1, DB-86): the command is read the way bash reads it. _Lexer makes one
 # quote-aware pass (heredoc bodies, $( ) / backtick / <( ) bodies, $'..', ${..},
 # comments; a newline is ";"), shlex splits the rest into words and operators, and only
@@ -78,6 +81,7 @@ RESERVED: frozenset[str] = frozenset({
     "esac", "coproc",
 })
 # words that run their arguments as a command: their options that take a value
+# (FLAGS below holds those that take none)
 WRAPPERS: dict[str, frozenset[str]] = {
     "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
     "sudo": frozenset({
@@ -104,6 +108,35 @@ WRAPPERS: dict[str, frozenset[str]] = {
     "flock": frozenset({"-w", "-E", "--timeout", "--conflict-exit-code"}),
     "script": frozenset({"-F", "-t", "-T"}),  # macOS: script [-q] file command
     "parallel": frozenset({"-j", "--jobs", "-S", "--sshlogin", "-a", "--arg-file"}),
+}
+# their flags that take no value, as their manuals list them (T-267 m1); an option in
+# neither table may take the next word as a value, so _net reads further (D-265)
+FLAGS: dict[str, frozenset[str]] = {
+    "env": frozenset({"-i", "-0", "-v", "--ignore-environment", "--null", "--debug"}),
+    "sudo": frozenset({
+        "-A", "-B", "-b", "-E", "-H", "-i", "-K", "-k", "-l", "-n", "-P", "-S", "-s",
+        "-V", "-v", "--askpass", "--bell", "--background", "--preserve-env",
+        "--set-home", "--login", "--remove-timestamp", "--reset-timestamp", "--list",
+        "--non-interactive", "--preserve-groups", "--stdin", "--shell", "--version",
+        "--validate",
+    }),
+    "doas": frozenset({"-n", "-s", "-L"}),
+    "xargs": frozenset({
+        "-0", "-o", "-p", "-r", "-t", "-x", "--null", "--open-tty", "--interactive",
+        "--no-run-if-empty", "--verbose", "--exit",
+    }),
+    "ionice": frozenset({"-t", "--ignore"}),
+    "timeout": frozenset({"-v", "--verbose", "--foreground", "--preserve-status"}),
+    "exec": frozenset({"-c", "-l"}),
+    "command": frozenset({"-p"}),
+    "time": frozenset({"-p"}),
+    "setsid": frozenset({"-c", "-f", "-w", "--ctty", "--fork", "--wait"}),
+    "caffeinate": frozenset({"-d", "-i", "-m", "-s", "-u"}),
+    "flock": frozenset({
+        "-s", "-x", "-n", "-u", "-o", "--shared", "--exclusive", "--nonblock",
+        "--unlock", "--close",
+    }),
+    "script": frozenset({"-a", "-d", "-e", "-k", "-p", "-q", "-r"}),
 }
 # a heredoc body is data when every command of the line only shows or writes text
 TEXT_ONLY: frozenset[str] = frozenset({
@@ -134,7 +167,7 @@ MAX_CMD: int = 100_000  # longer: not parsed (shlex is quadratic in one long wor
 WORK: int = 4 * MAX_CMD  # characters scanned over all levels of one command
 BIG_DEL: str = (
     r"(^|[^\w.-])(rm|rmdir|unlink|clean|remove|prune|-delete|rmtree|rimraf|srm"
-    r"|--del(ete)?|--remove-source-files)\b|(rm|rmdir|unlink)Sync\b"
+    r"|--del(ete)?|--remove-(source|sent)-files)\b|(rm|rmdir|unlink)Sync\b"
 )
 # PowerShell (case-insensitive): Remove-Item and its aliases at a command position
 # (also behind & or .), cmd /c del|rd, and .NET Delete() calls
@@ -171,7 +204,11 @@ READERS: frozenset[str] = frozenset(
 )
 # readers that read only with these options (an allowlist: none runs a program or
 # writes a file): short ones without a value, short ones taking the rest of the word
-# or the next word, long ones (a value after = or in the next word)
+# or the next word, long ones (a value after = or in the next word). Ceiling: rg
+# documents a config file named by RIPGREP_CONFIG_PATH whose lines are options (so
+# --pre), and git documents diff.external / GIT_EXTERNAL_DIFF and textconv drivers
+# that diff / log / show run: a file the command text does not show runs the helper,
+# like a script that calls it (not judged here)
 READ_OPTS: dict[str, tuple[str, str, frozenset[str]]] = {
     "rg": ("0abcFHhiIlLnNopPqsSuUvVwx.", "ABCdeEfgjmMrtT", frozenset({
         "--", "--after-context", "--before-context", "--context", "--regexp",
@@ -953,32 +990,55 @@ def _unwrap(words: list[str], win: bool) -> tuple[list[str], bool, bool]:
             i += 1
             if o == "--":
                 break
-            i += 1 if o in takes else 0
-            unsure = unsure or not (o in takes or (o[:2] == "--" and "=" in o))
+            more, sure = _option(o, takes, FLAGS.get(name, frozenset()))
+            i += more
+            unsure = unsure or not sure
         if name in ("timeout", "flock", "script") and i < len(words):
             i += 1  # the duration / lock file / typescript file
     return [], wrapped, unsure
 
 
-def _net(words: list[str], argv: list[str], win: bool) -> list[list[str]]:
-    """Other readings of a command whose command word is a wrapper (sudo, env,
-    xargs, ...): argv from its second word on when that is a NET word, so the value
-    of an option missing from WRAPPERS cannot hide the command (sudo --x VAL rm f);
-    after such an option, from every later NET word on, as its value may be one word
-    or more (D-265: sudo --x v xargs rm). Else only argv[1]: a later bare rm is an
-    argument (crit1 m4). The WRAPPERS tables place the command word exactly where
-    they know the options (sudo -u root -g wheel rm f); _net covers the options they
-    lack; so both stay (D-267)."""
+def _option(o: str, takes: frozenset[str], flags: frozenset[str]) -> tuple[int, bool]:
+    """(words wrapper option `o` takes after it, whether the tables know that): a
+    value option, a flag, --x=v, or a short cluster of flags that may end in a value
+    option (-0r, -Eu root, -I{}); else (0, False)."""
+    if o in takes:
+        return 1, True
+    if o in flags or (o[:2] == "--" and "=" in o):
+        return 0, True
+    if o[:2] == "--":
+        return 0, False
+    for j in range(1, len(o)):
+        if "-" + o[j] in takes:
+            return (0 if o[j + 1:] else 1), True
+        if "-" + o[j] not in flags:
+            return 0, False
+    return 0, True
+
+
+def _net(
+    words: list[str], argv: list[str], win: bool
+) -> tuple[list[list[str]], bool]:
+    """(other readings, capped) of a command whose command word is a wrapper (sudo,
+    env, xargs, ...): argv from its second word on when that is a NET word, so the
+    value of an option missing from WRAPPERS cannot hide the command (sudo --x VAL
+    rm f); after an option in neither of its tables, from every later NET word on,
+    as its value may be one word or more (D-265: sudo --x v xargs rm). Else only
+    argv[1]: a later bare rm is an argument (crit1 m4). The WRAPPERS and FLAGS tables
+    place the command word exactly where they know the options (sudo -u root -g
+    wheel rm f, xargs -0 grep rm); _net covers the options they lack; so both stay
+    (D-267). Over 20 readings only argv[1]'s is given, as at 6db75ea, and capped is
+    true (T-267 B2: the caller marks the line unread and judges the rest)."""
     _, wrapped, unsure = _unwrap(words, win)
     if not wrapped:
-        return []
-    out: list[list[str]] = [
-        argv[k:] for k in range(1, len(argv) if unsure else min(2, len(argv)))
+        return [], False
+    ks: list[int] = [
+        k for k in range(1, len(argv) if unsure else min(2, len(argv)))
         if _name(argv[k], win) in NET
     ]
-    if len(out) > 20:  # ponytail: each reading is judged in full (quadratic)
-        raise _Unreadable("over 20 command words after a wrapper option it lacks")
-    return out
+    if len(ks) > 20:  # ponytail: each reading is judged in full (quadratic)
+        return ([argv[1:]] if ks[0] == 1 else []), True
+    return [argv[k:] for k in ks], False
 
 
 def _git_split(args: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
@@ -1153,8 +1213,10 @@ class _Judge:
             runs: list[bool] = [_runs_code(c.argv, win) for c in pipe]
             py: list[bool] = [_is_py(_name(c.argv[0], win), win) if c.argv else False
                               for c in pipe]
-            # from k on: something runs code / writes a file / is PowerShell (one pass,
-            # not per k); a body PowerShell reads has its quoting (DB-100 m2)
+            # from k on: something runs code / writes a file (one pass, not per k).
+            # ps_on: the body's reader is PowerShell, so it has PowerShell quoting
+            # (DB-100 m2): powershell / pwsh is the command, or only text-only commands
+            # (cat) stand between; a shell or Python on the way reads it (T-267 B1)
             runs_on: list[bool] = runs[:]
             writes_on: list[bool] = [c.writes for c in pipe]
             ps_on: list[bool] = [
@@ -1164,11 +1226,18 @@ class _Judge:
             for k in range(len(pipe) - 2, -1, -1):
                 runs_on[k] = runs_on[k] or runs_on[k + 1]
                 writes_on[k] = writes_on[k] or writes_on[k + 1]
-                ps_on[k] = ps_on[k] or ps_on[k + 1]
+                ps_on[k] = ps_on[k] or (
+                    _text_only(pipe[k].argv, win) and ps_on[k + 1]
+                )
             fed: list[int] = [k for k in range(1, len(pipe)) if runs[k]]
             for k, c in enumerate(pipe):
                 self._simple(c.argv, depth, win)
-                for net in _net(c.words, c.argv, win):
+                nets, capped = _net(c.words, c.argv, win)
+                if capped:
+                    self.unread = self.unread or (
+                        "over 20 command words after a wrapper option it lacks"
+                    )
+                for net in nets:
                     self._simple(net, depth, win)
                 if c.bodies and (
                     live or runs_on[k] or (insub and runner)
@@ -1233,18 +1302,28 @@ class _Judge:
             self.line(" ".join(args[i + 1:]), depth + 1)
         elif names[0] == "rsync":  # --del is --delete-during
             self.deny = self.deny or any(
-                a == "--del" or a.startswith(("--delete", "--remove-source-files"))
+                a == "--del" or a.startswith(
+                    ("--delete", "--remove-source-files", "--remove-sent-files")
+                )
                 for a in args
             )
         elif names[0] in ("node", "nodejs", "perl"):
             pat: str = PERL_DEL if names[0] == "perl" else NODE_DEL
             self.deny = self.deny or any(re.search(pat, a, re.A) for a in args)
-        elif names[0] in PKG_RUN or (
-            names[0] in PKG_EXEC and names[1:2] in (["exec"], ["dlx"], ["x"])
-        ):
-            self.deny = self.deny or any(
-                n.split("@")[0] == "rimraf" for n in names[1:]
+        elif names[0] in PKG_RUN | PKG_EXEC:
+            bins: bool = names[0] in PKG_RUN or names[1:2] in (
+                ["exec"], ["dlx"], ["x"]
             )
+            # yarn / pnpm <bin> also run a bin by name (T-267 m2)
+            self.deny = self.deny or any(
+                n.split("@")[0] == "rimraf"
+                for n in (names[1:] if bins else names[1:2])
+            ) and (bins or names[0] in ("yarn", "pnpm"))
+            for j, a in enumerate(args if bins else []):  # -c / --call: a shell line
+                if a in ("-c", "--call") and j + 1 < len(args):
+                    self.line(args[j + 1], depth + 1)
+                elif a.startswith("--call="):
+                    self.line(a[7:], depth + 1)
         for k, n in enumerate(names):
             if _is_py(n, win):
                 code: list[str] | None = _py_code(argv[k + 1:])

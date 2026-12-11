@@ -874,13 +874,21 @@ outside the plugin.
 ## Deleting is off
 
 A `PreToolUse` hook (`hooks/guard-delete.sh`) denies Bash commands that
-delete (`rm`, `rmdir`, `unlink`, `rimraf`, `srm`, `git rm`, `git clean`,
-`find -delete`, `rsync --delete`, Python `rmtree`/`os.remove`, `node -e` with
-`rmSync`/`unlinkSync`, `perl -e` with `unlink`), asks before `git worktree
+delete (`rm`, `rmdir`, `unlink`, `rimraf` (also through `npx`, `bunx`,
+`pnpx`, `npm`/`pnpm`/`yarn`/`bun exec|dlx|x`, `yarn rimraf`, `pnpm rimraf`),
+`srm`, `git rm`, `git clean`, `git worktree prune`, `git worktree remove
+--force`, `git branch -D`, `find -delete`, `rsync --delete*`/`--del`/
+`--remove-source-files`/`--remove-sent-files`, Python `rmtree`/`os.remove`/
+`os.unlink`/`os.rmdir`, `node` code with `rm`/`rmdir`/`unlink(Sync)(`, `perl`
+code with `unlink`/`rmdir`/`rmtree`/`remove_tree`; the line of `npx -c` and
+`npm exec -c|--call` is judged like `bash -c`), asks before `git worktree
 remove`, `git branch -d`, `git reset --hard` and `git stash drop`/`clear` (a
 teammate is denied), and auto-allows nothing. The check reads the command as
 bash would and errs on the side of denying; it does not catch `git checkout --
-<path>`, `git restore`, `shred -u` or a command that overwrites a file (`>`,
+<path>`/`-f`, `git restore`, `git switch --discard-changes`, `git reset
+--merge`, `shred -u`, `git update-ref -d`, `bash <(...)`, Python from-imports
+(`from os import remove`), node or perl code in a script file, on stdin or
+under a computed or aliased name, or a command that overwrites a file (`>`,
 `cp`, `mv`). Temp files outside a repo are simply left alone. Instead:
 
 - Teammates never delete and never run the waste helper (their permission

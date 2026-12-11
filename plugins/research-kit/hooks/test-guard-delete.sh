@@ -321,6 +321,18 @@ for c in 'sudo --weird v echo hi' 'sudo --weird v grep -n x f' 'sudo -E make' 'x
   t none "$c"
 done
 t ask "sudo --weird v $(printf 'git %.0s' $(seq 21))"  # over 20 such words: not read (ask; agents denied)
+# T-267 B2: the cap never ends the judging: the argv[1] reading and the rest of the line still decide
+g21="$(printf 'git %.0s' $(seq 21))"
+t deny "sudo --weird v $(printf 'rm %.0s' $(seq 21))"; t deny "sudo --weird v $g21; rm -rf x"; t deny "sudo --weird v $g21 && rm -rf x"
+t deny "sudo --weird v $g21 && git clean -fdx"; t deny "sudo --weird v $g21 | xargs rm"; t ask "sudo --weird v $g21; git branch -d b"
+# T-267 m1: a wrapper flag its manual lists without a value keeps the command word certain; a flag
+# in neither table stays unsure (every later delete or runner word is read as a command word)
+for c in 'xargs -0 grep -w rm f' 'sudo -E grep -rn rm .' 'ls | xargs -0 grep -l unlink' 'sudo -E find . -name rm' \
+  'xargs -I{} grep -n rm {}' 'git ls-files -z | xargs -0 grep -l rm' 'xargs -0 grep -n unlink' 'sudo -E grep -rn rmdir /etc' \
+  'sudo -n grep -r rm /etc/x' 'xargs -0r grep -l rm' 'sudo -Eu root grep -n rm f'; do
+  t none "$c"
+done
+t deny 'sudo -Z v grep rm f'; t deny 'xargs -Q x grep rm f'; t deny 'sudo -Eu root rm f'; t deny 'sudo -E -Z v rm f'
 # crit1 B3: options between -c / eval / watch and the command
 t deny "bash -c -- 'rm -rf x'"; t deny "sh -c -- 'rm x'"; t deny "bash -c -x 'rm -rf x'"; t deny "bash -c -o errexit 'rm -rf x'"
 t deny 'eval -- rm -rf x'; t deny 'watch -n 5 rm x'; t deny "watch -n 5 'rm x'"; t none "bash -c -x 'ls' rm"
@@ -399,7 +411,14 @@ reason="$(jq -n '{tool_input:{command:"git stash drop; git branch -d b"},agent_i
 case "$reason" in *"TO-WASTE:"*) ;; *) echo "FAIL subagent mixed ask lacks TO-WASTE: $reason"; fail=1;; esac
 # over MAX_CMD a command is judged by its delete words: the new ones too
 big="$(printf '%0100001d' 0)"
-for c in 'rimraf x' 'srm x' 'rsync -a --delete a/ b/' 'rsync --del a/ b/' "node -e 'fs.rmSync(1)'"; do t deny "$c; echo $big"; done
+for c in 'rimraf x' 'srm x' 'rsync -a --delete a/ b/' 'rsync --del a/ b/' "node -e 'fs.rmSync(1)'" 'rsync --remove-sent-files a/ b/'; do t deny "$c; echo $big"; done
+# T-267 m2: yarn / pnpm run a bin by name; npx -c and npm exec -c|--call run a shell line;
+# --remove-sent-files is rsync's old name of --remove-source-files
+for c in 'yarn rimraf dist' 'pnpm rimraf dist' "npx -c 'rm -rf dist'" "npm exec -c 'rm -rf dist'" \
+  "npm exec --call 'rm -rf dist'" "npm exec --call='rm -rf dist'" 'rsync -a --remove-sent-files a/ b/'; do
+  t deny "$c"; ta deny "$c"
+done
+t none "npx -c 'echo hi'"; t none 'yarn add rimraf'; t none 'pnpm remove rimraf'
 reason="$(jq -n '{tool_input:{command:"echo '"'"'x"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"cannot read this (no closing quotation)"*"Rewrite it so the guard can read it,"*) case "$reason" in *TO-WASTE*|*approve*) echo "FAIL subagent unread reason: $reason"; fail=1;; esac;;
   *) echo "FAIL subagent unread reason: $reason"; fail=1;; esac
