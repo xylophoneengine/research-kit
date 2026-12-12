@@ -505,7 +505,7 @@ def _teammate(data: dict[str, object]) -> bool:
     teammate (DB-218, D-399). A pane teammate is its own session, so its input has no
     agent_id; its Claude Code process (CLAUDE_PID) was started with --team-name and
     --agent-id (both, D-403; ps gives it two seconds, a timeout is the lead's rules). A
-    lead started with --agent carries agent_type as a teammate does, never that flag.
+    lead started with --agent carries agent_type as a teammate does, never those flags.
     CLAUDE_PID counts only while CLAUDE_CODE_SESSION_ID is the input's session_id
     (Claude Code sets both for its hooks; a test run from inside a session inherits
     them, without that id). No ps (Windows) or no match: False, the lead's rules."""
