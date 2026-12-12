@@ -38,8 +38,8 @@ py-modules = [
     "research_kit.scripts.recall", "research_kit.scripts.rk",
     "research_kit.scripts.rkindex", "research_kit.scripts.semantic",
     "research_kit.scripts.session",
-    "research_kit.scripts.story", "research_kit.scripts.ui",
-    "research_kit.scripts.vectors",
+    "research_kit.scripts.story", "research_kit.scripts.taskbrief",
+    "research_kit.scripts.ui", "research_kit.scripts.vectors",
 ]
 
 [tool.setuptools.dynamic]

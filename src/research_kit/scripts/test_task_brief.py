@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Tests for taskbrief.py (rk task-brief, W8) and the brief texts. Run: python3 -I
+test_task_brief.py (PASS/FAIL per test).
+
+Each run of rk gets a clean environment: no session ids, HOME and the cache folders in
+a temp dir, RK_HARNESS set by the test. The goldens
+(test_task_brief_golden.<harness>.txt) hold the brief of the fixture task for each
+harness with the repo path replaced by <repo>; a wanted change of the template
+updates them in the same commit."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import traceback
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+HERE: Path = Path(__file__).resolve().parent
+PKG: Path = HERE.parent
+RK: Path = HERE / "rk.py"
+TMP: Path = Path(tempfile.mkdtemp(prefix="test_task_brief-"))
+DENY_ENV: tuple[str, ...] = ("CLAUDE_CODE_SESSION_ID", "RK_SESSION_ID", "RK_HARNESS")
+NOTE: str = (
+    "DELIVERABLE: the demo module at src/demo.py NOT IN SCOPE: the other modules "
+    "CHECK: python3 -m unittest"
+)
+SHOWN: str = "status: running"
+
+
+def run(
+    args: list[str], cwd: Path, harness: str = "claude-code", **extra: str
+) -> subprocess.CompletedProcess[str]:
+    env: dict[str, str] = {
+        k: v for k, v in os.environ.items() if k not in DENY_ENV
+    }
+    env.update(
+        HOME=str(TMP), XDG_CACHE_HOME=str(TMP / "c"), RK_INDEX_DIR=str(TMP / "i"),
+        RK_HARNESS=harness, **extra,
+    )
+    return subprocess.run(
+        [sys.executable, "-I", str(RK), *args], cwd=cwd, env=env, check=False,
+        capture_output=True, text=True, timeout=120,
+    )
+
+
+def event(
+    n: int, id_: str, typ: str, title: str, status: str = "open", stage: str = "",
+    note: str = "", links: list[str] | None = None,
+) -> str:
+    row: dict[str, Any] = {
+        "ts": f"2026-01-05T09:{n:02d}:00+00:00", "who": "lead", "ev": "add",
+        "id": id_, "f": {
+            "type": typ, "title": title, "status": status, "owner": "lead",
+            "stage": stage, "note": note, "desc": f"{title}, for a human",
+            "links": links or [], "refs": [],
+        },
+    }
+    return json.dumps(row)
+
+
+def repo(name: str, tasks: list[str] | None = None, agents: str = "") -> Path:
+    """A ledger repo: stage S-1 (open), decision D-1, task T-1 (the fixture task),
+    plus the lines in `tasks`; `agents`: the text of its AGENTS.md."""
+    r: Path = TMP / name
+    (r / "pm" / "stages" / "01-software-demo").mkdir(parents=True)
+    rows: list[str] = [
+        event(0, "S-1", "stage", "01-software-demo"),
+        event(1, "D-1", "decision", "keep the demo small", "done", "S-1"),
+        event(2, "T-1", "task", "build the demo", "open", "S-1", NOTE, ["D-1"]),
+        *(tasks or []),
+    ]
+    (r / "pm" / "ledger.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    if agents:
+        (r / "AGENTS.md").write_text(agents, encoding="utf-8")
+    return r
+
+
+def team_dir(r: Path) -> Path:
+    return r / "pm" / "stages" / "01-software-demo" / "notes" / "team"
+
+
+def status_of(r: Path, tid: str) -> str:
+    p: subprocess.CompletedProcess[str] = run(["show", tid, "--repo", str(r)], TMP)
+    m: re.Match[str] | None = re.search(r"^status: (\S+)", p.stdout, re.M)
+    assert m is not None, p.stdout
+    return m.group(1)
+
+
+def golden(harness: str) -> Path:
+    return HERE / f"test_task_brief_golden.{harness}.txt"
+
+
+# ---- the output: golden per harness, and it passes rk brief-check -----------------
+
+
+def brief_text(r: Path, harness: str) -> str:
+    p: subprocess.CompletedProcess[str] = run(
+        ["task-brief", "T-1", "--to", "sr2"], r, harness
+    )
+    assert p.returncode == 0 and p.stderr == "", (p.returncode, p.stdout, p.stderr)
+    (f,) = team_dir(r).glob("sr2-brief-T-1-r1.md")
+    text: str = f.read_text(encoding="utf-8").replace(str(r.resolve()), "<repo>")
+    # the `rk show` lines of the running task carry the time of the start and the kit
+    text = re.sub(r"\d{4}-\d\d-\d\dT[\d:]{8}[+-]\d\d:\d\d", "<ts>", text)
+    text = re.sub(r"kit=\S+", "kit=<kit>", text)
+    return re.sub(r"[ \t]+$", "", text, flags=re.M)  # `rk show` pads empty fields
+
+
+def test_golden_per_harness() -> None:
+    for harness in ("claude-code", "none"):
+        r: Path = repo(f"gold-{harness}")
+        got: str = brief_text(r, harness)
+        want: str = golden(harness).read_text(encoding="utf-8")
+        assert got == want, f"{harness}: differs from {golden(harness).name}:\n{got}"
+
+
+def test_stdout_lines_and_the_task_is_marked_running() -> None:
+    r: Path = repo("stdout")
+    p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr2"], r)
+    lines: list[str] = p.stdout.splitlines()
+    assert lines[0] == "started T-1: build the demo", lines
+    assert lines[1] == f"brief: {team_dir(r).resolve()}/sr2-brief-T-1-r1.md", lines
+    assert lines[2] == "tier senior: claude, sonnet, effort high", lines
+    assert len(lines) == 3 and status_of(r, "T-1") == "running"
+    p = run(["task-brief", "T-1", "--to", "sr2"], r)  # already running: no started
+    assert p.returncode == 0 and not p.stdout.startswith("started"), p.stdout
+    assert "sr2-brief-T-1-r2.md" in p.stdout, p.stdout
+
+
+def test_the_brief_passes_rk_brief_check() -> None:
+    for harness in ("claude-code", "none"):
+        r: Path = repo(f"check-{harness}", [event(3, "T-2", "task", "other", "open")])
+        run(["task-brief", "T-1", "--to", "sr2"], r, harness)
+        (f,) = team_dir(r).glob("sr2-brief-T-1-r1.md")
+        text: str = f.read_text(encoding="utf-8")
+        p: subprocess.CompletedProcess[str] = subprocess.run(
+            [sys.executable, "-I", str(RK), "brief-check", "--repo", str(r)],
+            input=text, capture_output=True, text=True, check=False, timeout=60,
+            env={**os.environ, "HOME": str(TMP), "RK_HARNESS": harness},
+        )
+        assert p.returncode == 0, (harness, p.stdout)
+        assert text.count("\nTASK: ") == 1 and "T-2" not in text.split("NOT IN")[0]
+
+
+# ---- refusals ----------------------------------------------------------------------
+
+
+def refused(r: Path, args: list[str], needle: str) -> None:
+    before: set[Path] = set(team_dir(r).glob("*")) if team_dir(r).exists() else set()
+    p: subprocess.CompletedProcess[str] = run(["task-brief", *args], r)
+    assert p.returncode == 2 and p.stdout.startswith("refused: "), (args, p.stdout)
+    assert needle in p.stdout, (needle, p.stdout)
+    after: set[Path] = set(team_dir(r).glob("*")) if team_dir(r).exists() else set()
+    assert before == after, "a refused call wrote a file"
+
+
+def test_a_closed_task_is_refused() -> None:
+    r: Path = repo("closed", [event(3, "T-2", "task", "done work", "done", "S-1", NOTE)])
+    refused(r, ["T-2", "--to", "sr1"], "T-2 is done")
+    assert status_of(r, "T-2") == "done"
+
+
+def test_other_entries_and_unknown_ids_are_refused() -> None:
+    r: Path = repo("kinds")
+    refused(r, ["D-1", "--to", "sr1"], "D-1 is a decision")
+    refused(r, ["T-99", "--to", "sr1"], "T-99")
+    refused(r, ["S-1", "--to", "sr1"], "S-1 is a stage")
+
+
+def test_a_task_in_a_planned_or_shelved_stage_is_refused() -> None:
+    for status, word in (("planned", "planned"), ("shelved", "shelved")):
+        r: Path = repo(f"stage-{status}")
+        rows: list[str] = (r / "pm" / "ledger.jsonl").read_text().splitlines()
+        rows[0] = event(0, "S-1", "stage", "01-software-demo", status)
+        (r / "pm" / "ledger.jsonl").write_text("\n".join(rows) + "\n")
+        refused(r, ["T-1", "--to", "sr1"], f"stage S-1 is {word}")
+        assert status_of(r, "T-1") == "open"
+
+
+def test_a_note_without_the_keys_is_refused_naming_the_fix() -> None:
+    bad: dict[str, str] = {
+        "empty": "",
+        "no keys": "just some words",
+        "no scope": "DELIVERABLE: x at y.py",
+        "wrong order": "NOT IN SCOPE: a DELIVERABLE: b",
+        "text first": "hello DELIVERABLE: x NOT IN SCOPE: y",
+        "twice": "DELIVERABLE: x NOT IN SCOPE: y NOT IN SCOPE: z",
+        "check before scope": "DELIVERABLE: x CHECK: c NOT IN SCOPE: y",
+        "empty key": "DELIVERABLE: NOT IN SCOPE: y",
+    }
+    for name, note in bad.items():
+        r: Path = repo(f"note-{name.replace(' ', '-')}")
+        rows: list[str] = (r / "pm" / "ledger.jsonl").read_text().splitlines()
+        rows[2] = event(2, "T-1", "task", "build the demo", "open", "S-1", note)
+        (r / "pm" / "ledger.jsonl").write_text("\n".join(rows) + "\n")
+        refused(r, ["T-1", "--to", "sr1"], 'rk set T-1 --note "DELIVERABLE:')
+        assert status_of(r, "T-1") == "open", name
+
+
+def test_a_note_without_check_says_none() -> None:
+    r: Path = repo("nocheck")
+    rows: list[str] = (r / "pm" / "ledger.jsonl").read_text().splitlines()
+    rows[2] = event(2, "T-1", "task", "x", "open", "S-1", "DELIVERABLE: a NOT IN SCOPE: b")
+    (r / "pm" / "ledger.jsonl").write_text("\n".join(rows) + "\n")
+    assert run(["task-brief", "T-1", "--to", "jr1"], r).returncode == 0
+    text: str = next(team_dir(r).glob("jr1-brief-*")).read_text(encoding="utf-8")
+    assert "\nCHECK: none\n" in text and "\nDELIVERABLE: a\n" in text, text
+
+
+def test_teammate_names() -> None:
+    r: Path = repo("names")
+    for bad in ("worker", "sr", "sr1x", "lead", "SR1", "bob2"):
+        refused(r, ["T-1", "--to", bad], f"--to {bad}")
+    for name, role in (("jr1", "junior"), ("exp3", "expert"), ("arch1", "architect"),
+                       ("crit1", "critic"), ("blind3", "critic"),
+                       ("sr1-2", "senior")):
+        p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", name], r)
+        assert p.returncode == 0 and f"tier {role}: " in p.stdout, (name, p.stdout)
+        head: str = next(team_dir(r).glob(f"{name}-brief-*")).read_text().split("\n")[0]
+        assert head == f"You are {name}, {role} on a team. Lead = main session.", head
+
+
+# ---- rounds and files ------------------------------------------------------------
+
+
+def test_rounds_never_overwrite() -> None:
+    r: Path = repo("rounds")
+    out: list[str] = []
+    for _ in range(2):
+        p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr2"], r)
+        out.append(p.stdout)
+    names: list[str] = sorted(f.name for f in team_dir(r).glob("*"))
+    assert names == ["sr2-brief-T-1-r1.md", "sr2-brief-T-1-r2.md"], names
+    (team_dir(r) / "sr2-r3.md").write_text("report\n")  # a report holds round 3 too
+    p = run(["task-brief", "T-1", "--to", "sr2"], r)
+    assert "sr2-brief-T-1-r4.md" in p.stdout, p.stdout
+    refused(r, ["T-1", "--to", "sr2", "--round", "1"], "round 1 of sr2 is taken")
+    refused(r, ["T-1", "--to", "sr2", "--round", "3"], "round 3 of sr2 is taken")
+    refused(r, ["T-1", "--to", "sr2", "--round", "0"], "--round starts at 1")
+    p = run(["task-brief", "T-1", "--to", "sr2", "--round", "7"], r)
+    assert p.returncode == 0 and "sr2-brief-T-1-r7.md" in p.stdout, p.stdout
+    other: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "jr1"], r)
+    assert "jr1-brief-T-1-r1.md" in other.stdout, other.stdout  # rounds are per name
+
+
+def test_a_task_without_a_stage_goes_to_the_logs_folder() -> None:
+    r: Path = repo("nostage", [event(3, "T-2", "task", "loose", "open", "", NOTE)])
+    p: subprocess.CompletedProcess[str] = run(
+        ["task-brief", "T-2", "--to", "jr1"], r, RK_SESSION_ID="abcdefgh-test-session"
+    )
+    assert p.returncode == 0, p.stdout
+    m: re.Match[str] | None = re.search(r"brief: (\S+)", p.stdout)
+    assert m is not None
+    path: Path = Path(m.group(1))
+    assert path.parent.parent == (r / "pm" / "logs" / "team").resolve(), path
+    assert re.fullmatch(r"\d{4}-\d\d-\d\d-abcdefgh", path.parent.name), path
+    assert path.name == "jr1-brief-T-2-r1.md"
+    assert f"{path.parent}/jr1-r1.md" in path.read_text(encoding="utf-8")
+
+
+def test_a_label_names_the_task() -> None:
+    r: Path = repo("label")
+    rows: list[str] = (r / "pm" / "ledger.jsonl").read_text().splitlines()
+    row: dict[str, Any] = json.loads(rows[2])
+    row["f"]["legacy_id"] = "01/W1"
+    rows[2] = json.dumps(row)
+    (r / "pm" / "ledger.jsonl").write_text("\n".join(rows) + "\n")
+    p: subprocess.CompletedProcess[str] = run(["task-brief", "01/W1", "--to", "sr1"], r)
+    assert p.returncode == 0 and "started T-1:" in p.stdout, (p.stdout, p.stderr)
+
+
+# ---- the tier line -----------------------------------------------------------------
+
+
+APPENDIX: str = "# Rules\n\n## Project appendix\n\nMode: full\nGit policy: user commits\n"
+
+
+def test_the_tier_comes_from_the_appendix_else_the_default() -> None:
+    r: Path = repo("tier", agents=APPENDIX + "Tier senior: codex, gpt-5.1, effort xhigh\n")
+    p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr1"], r)
+    assert p.stdout.splitlines()[-1] == "tier senior: codex, gpt-5.1, effort xhigh"
+    p = run(["task-brief", "T-1", "--to", "exp1"], r)  # no expert line: the default
+    assert p.stdout.splitlines()[-1] == "tier expert: claude, opus, effort high"
+    r2: Path = repo("tier-bad", agents=APPENDIX + "Tier senior: claude sonnet high\n")
+    p = run(["task-brief", "T-1", "--to", "sr1"], r2)
+    assert p.returncode == 0, p.stdout
+    assert p.stdout.splitlines()[-1] == "tier senior: claude, sonnet, effort high"
+    assert p.stderr.count("\n") == 1 and "Tier senior" in p.stderr, p.stderr
+
+
+# ---- R8: the brief text exists once -------------------------------------------------
+
+
+def test_the_brief_text_lives_in_the_template_only() -> None:
+    template: str = (PKG / "template" / "task-brief.md").read_text(encoding="utf-8")
+    marks: tuple[str, ...] = (
+        "You are [[name]]", "Lead adds below", "A final text alone arrives cut",
+        "Never delete or waste files yourself",
+    )
+    for m in marks:
+        assert m in template, m
+        for g in (PKG / "guides").glob("*.md"):
+            assert m not in g.read_text(encoding="utf-8"), (m, g.name)
+    assert "{{" in template and not re.search(r"\[\[(?!name|role|deliverable|task|show|"
+                                              r"scope|check|reports|round)", template)
+
+
+def test_zero_denylist_hits_under_none() -> None:
+    """R10: the brief under `none` names no Claude Code tool (exp23's scan_text, the
+    one denylist the gate uses; no copy here)."""
+    spec = importlib.util.spec_from_file_location("plainshell", HERE / "plainshell.py")
+    assert spec is not None and spec.loader is not None
+    ps: Any = importlib.util.module_from_spec(spec)
+    sys.modules["plainshell"] = ps
+    spec.loader.exec_module(ps)
+    text: str = golden("none").read_text(encoding="utf-8")
+    assert ps.scan_text(text) == [], ps.scan_text(text)
+    assert ps.scan_text(brief_text(repo("deny-none"), "none")) == []
+    assert ps.scan_text(golden("claude-code").read_text(encoding="utf-8")) != []  # sane
+
+
+def test_the_team_and_brief_guides_point_at_the_command_and_name_no_model() -> None:
+    for h in ("claude-code", "none"):
+        for topic in ("team", "brief"):
+            p: subprocess.CompletedProcess[str] = run(["guide", topic, "--for", h], TMP, h)
+            assert p.returncode == 0, p.stderr
+            assert "rk task-brief T-<n> --to" in p.stdout, (topic, h)
+            assert not re.search(r"haiku|sonnet|opus|fable", p.stdout, re.I), (topic, h)
+
+
+def main() -> int:
+    tests: list[tuple[str, Callable[[], None]]] = [
+        (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
+    ]
+    failed: list[str] = []
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"PASS {name}")
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:  # SystemExit from argparse too
+            failed.append(name)
+            print(f"FAIL {name}: {type(e).__name__}: {e}")
+            if not isinstance(e, AssertionError):
+                traceback.print_exc(limit=3, file=sys.stdout)
+    if failed:
+        print(f"{len(failed)} of {len(tests)} failed: {', '.join(failed)}")
+        return 1
+    print("all ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

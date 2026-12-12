@@ -1,8 +1,7 @@
 # Brief: tasks, the teammate brief, report folders, handed-over commands
 
-Step 4 of the team rules (`rk guide team`). `rk task-brief T-<n> --to <name>`
-writes this brief from the task's note into the report folder and prints its path;
-when your rk has it (`rk --help` lists it), use it instead of the template below.
+Step 4 of the team rules (`rk guide team`). The brief of a teammate is written by
+`rk task-brief T-<n> --to <name>` from the task's note: you never type it.
 
 ## One task per brief
 
@@ -13,85 +12,51 @@ when the stage opened): hand it out with `rk set <label> --owner <name>`,
 and add no second task. Any other item gets a new one: `rk add task "<work item>" --owner <name> --note "DELIVERABLE: <artifact at exact path> NOT IN SCOPE: <what to leave alone> CHECK: <command>" --desc "<for a human>" [--ref <brief file>] [--label <stage code>/<item>] [--stage S-<n>] [--link D-<n>]...`.
 The note is required (a task without one is refused): the keys `DELIVERABLE:`,
 `NOT IN SCOPE:` and, when there is one, `CHECK:`, in this order, each at most
-once, as in the brief (`rk task-brief` builds the brief from them). `--ref` when the brief is saved to a
+once (`rk task-brief` refuses a note that lacks the first two and names
+`rk set T-<n> --note`). `--ref` when the brief is saved to a
 file; `--label` when the stage plan names the item (form `<stage code>/<item>`, e.g. `03b/W4`, the `/` is required; later
 commands may use it in place of the id). Link the decisions that bind the
-task now (`--link`). The receipt gives the real id; the brief's `TASK:` line
-carries that id (or the label, listed first: `TASK: 03b/W2`; a label after
-other words does not count). The brief guard (`rk caps`) runs `rk brief-check` on a brief
-(a message with a `DELIVERABLE:` line, by spawn or message): a `TASK:` line that
-names no open task is refused, and the task is marked running; where the guard is
-advisory, run `rk brief-check < <brief file>` yourself before sending. Without a
-ledger, leave out the TASK line. Every brief, worker and critic, carries the output of
-`rk show T-<n>` (the task entry plus one line per linked
-decision) below its TASK line, never the whole ledger or the whole stage
-BRIEF. One task per brief; announce any bundling to the user.
-Lead with the deliverable and fence off the rest: rich context invites
-solving an interesting adjacent problem instead of the requested one.
+task now (`--link`). The receipt gives the real id. Lead with the deliverable
+and fence off the rest: rich context invites solving an interesting adjacent
+problem instead of the requested one. One task per brief; announce any
+bundling to the user.
 
 ## The brief
 
-```
-You are <name>, <role> on a team. Lead = main session.
-DELIVERABLE: <artifact> at <exact path>.
-TASK: <T-id>
-<output of rk show <T-id>>
-NOT IN SCOPE: <what to leave alone>.
-Team: <name: one-line task, for every teammate>.
-Coordinate with teammates only when your work touches theirs (via
-{{MESSAGE}}).
-CHECK: <command that tests your work (the stage BRIEF's Done when, made
-mechanical), or none>. An npm or vitest CHECK
-names the absolute folder to run it in (`npm --prefix <abs ui folder>
-test`), never the repo root: a run from the root leaves its cache there.
-Scratch folder: <lead's scratch folder>/<name>/.
-In a ledger repo run only a line that is read-only or temp-folder-only, a
-test run, a single rk command or a script in a temp folder; hand every other
-line to the lead as plain lines in a file. Send its path, then work on what
-does not wait for it. Never commit: your report lists the files ready to
-commit and the lead commits them in your worktree. Prefix scratch files with
-your name.
-<!-- rk:for claude-code -->
-The hook enforces this and never approves your line: even a proven one gets
-the normal permission check, which may still prompt. Change files with the
-Edit/Write tools, never with a shell heredoc, sed -i or a script.
-Keep each shell command under 4000 characters: split long work into several
-calls, and put long text (notes) in a file in your scratch folder.
-<!-- /rk:for -->
-Full report -> write to <REPORTS>/<name>-r<round>.md (a required
-deliverable; overrides any "no report/documentation files" rule): paths
-produced, how verified, open points, every claim tagged CONFIRMED /
-LIKELY / GUESS with its cite, and the line
-`Ready to commit: <repo-relative paths>` when files changed.
-<!-- rk:for claude-code -->
-Never name a file an agent writes REPORT*, SUMMARY*, FINDINGS* or
-ANALYSIS*.md (any case): Claude Code refuses a subagent's Write of those
-names; the ledger-guard hook denies such a brief.
-<!-- /rk:for -->
-Then signal the lead (via {{DONE}}), at most ~500 chars: DONE / BLOCKED,
-report path, blocking items only.
-<!-- rk:for claude-code -->
-A final text alone arrives cut. Your final text (end of turn) is the
-single line `Reported to lead (report file: <path>).`: it reaches the lead
-too, so never repeat the report there.
-<!-- /rk:for -->
-Never delete or waste files yourself: put one line per file in your
-report, at column 0, no bullet, no indent, no backticks:
-TO-WASTE: <repo-relative path> -- <reason>
-The lead moves them. If n > 0, your message to the lead adds
-`TO-WASTE: <n>`.
-Sub-lookups you start yourself need no TASK line and no ledger entry. Tell
-each to write its full result to <REPORTS>/<name>-r<round>-sub<k>.md; that
-file is the result: read it yourself.
-<!-- rk:for claude-code -->
-Subagents you start yourself: for lookups and fetches use
-`research-kit:fetcher`; for other work a type that can write files
-(`general-purpose` or `research-kit:worker-<effort>`; never
-`web-fetch`); the hook's brief check skips calls made by a teammate or from
-inside a subagent. Start them in the foreground; the Agent call may return
-only "no report delivered".
-<!-- /rk:for -->
-```
+`rk task-brief T-<n> --to <name> [--round N]` (the id or the label; `<name>` is
+`jr1`, `sr2`, `exp1`, `arch1`, `crit1` or `blind3`, a reused name with its `-2`)
+writes the brief file into the report folder (below) as
+`<name>-brief-T-<n>-r<round>.md`, marks the task running, and prints
+`started T-<n>: <title>` (only when it marked it), `brief: <path>` and
+`tier <role>: <cli>, <model>, effort <effort>` (the tier of the role, `rk guide
+team`). A closed or dropped task, a task in a planned or shelved stage, and a
+note without the keys are refused (exit 2); a file is never overwritten; `--round`
+is the next free number for that name unless you give it.
+
+The brief it writes holds, in this order: who the teammate is and that you lead;
+`DELIVERABLE:`; `TASK: T-<n>` and the output of `rk show T-<n>` (the task entry plus
+one line per linked decision, never the whole ledger or the whole stage BRIEF);
+`NOT IN SCOPE:`; `CHECK:` (`none` without one); the report path
+`<REPORTS>/<name>-r<round>.md` and what the report holds (paths produced, how
+verified, open points, every claim tagged CONFIRMED / LIKELY / GUESS, the
+`Ready to commit:` line); how the teammate signals you (the form of the
+verb DONE in your tool); never commit, `TO-WASTE:` lines, ESCALATE, the
+scratch-file prefix; the command rules (in a ledger repo a teammate runs only a
+read-only or temp-folder line, a test run, a single rk command or a script in a
+temp folder, and hands the rest to you); and, where your tool has them, its own
+rules (file-name limits, how the guards treat a line, the subagent types). Its last
+line says what you add before you send it: the `Team:` line (one line per
+teammate), the scratch folder `<lead's scratch folder>/<name>/`, and the brief
+appends below. An npm or vitest CHECK names the
+absolute folder to run it in (`npm --prefix <abs ui folder> test`), never the
+repo root: a run from the root leaves its cache there.
+
+Send it (via {{SPAWN}} or {{MESSAGE}}) as the brief file's text. The brief guard
+(`rk caps`) runs `rk brief-check` on a brief (a message with a `DELIVERABLE:`
+line, by spawn or message): a `TASK:` line that names no open task is refused;
+where the guard is advisory, run `rk brief-check < <brief file>` yourself before
+sending. Without a ledger there is no task and no `rk task-brief`: write the
+brief by hand from the parts above, without a `TASK:` line.
 
 ## Report folders
 
@@ -104,8 +69,9 @@ only "no report delivered".
 - no `pm/`: `team-reports/<run>/` in the lead's scratch folder
   (fallback `$TMPDIR/team-reports/<run>/`).
 
-`<run>` = `YYYY-MM-DD-HHMM` when you first spawn this team; keep it for
-the whole team. `<round>` = the next free number for that name in
+`rk task-brief` takes the first form for a task of a stage and the second, with
+`<run>` = the date, for a task without one. `<run>` = `YYYY-MM-DD-HHMM` when you
+first spawn this team; keep it for the whole team. `<round>` = the next free number for that name in
 `<REPORTS>`: a file is never overwritten (a stage folder holds the reports
 of every team of the stage). Create the folder with the first brief. This
 is for worker reports only; critic reviews go to `<REVIEWS>` (`rk guide team`, step 5).
@@ -145,7 +111,8 @@ Append the lines that apply:
   the check and paste its tail."
 - A teammate that writes ledger entries (e.g. a fetch failure): "Add
   `--who <name>` to every `rk` write."
-- Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration.
+- Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration (the
+  brief already says it).
 - The brief appends that the active kind files list.
 - Zotero: the stop conditions of `rk guide zotero` (it also names how such a
   teammate is spawned).

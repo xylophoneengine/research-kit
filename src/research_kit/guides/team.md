@@ -44,8 +44,10 @@ The team is implicit (no `TeamCreate`).
 | Critic | `crit1`, `blind<round>` | Review only, never implement | Review only, never write the report |
 
 Each role's model and effort come from its tier: the appendix line
-`Tier <role>: <cli>, <model>, effort <effort>`, else rk's default for the role
-(`rk task-brief` prints the tier it uses).
+`Tier <role>: <cli>, <model>, effort <effort>` (role: junior, senior, expert,
+architect or critic; `rk init` writes the five lines into a new repo), else rk's
+default for the role (a repo synced from an older kit has no lines). `rk
+task-brief` prints the tier it used; spawn with that model and effort.
 
 Every teammate is spawned (via {{SPAWN}}); its name is the roster's, never a
 task name (an unnamed spawn is a one-off subagent that a message cannot reach,
@@ -133,8 +135,12 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    expert-tier teammates at once.
    Every work item has one task before its brief; the task, the brief, the
    report folders, the handed-over commands and the brief appends:
-   `rk guide brief`. Context explains how to do the task. It never suggests a
-   bigger task.
+   `rk guide brief`. Write each brief with `rk task-brief T-<n> --to <name>`
+   (the task note carries `DELIVERABLE: ... NOT IN SCOPE: ... CHECK: ...`; it
+   marks the task running and prints the file's path and the tier), add the
+   `Team:` line, the scratch folder and the brief appends to the end of the
+   file, and send the file's text. Context explains how to do the task. It
+   never suggests a bigger task.
 5. **Review.** When workers report, brief the critics in one message.
    Both get the user's request verbatim and the goal statement; `crit1`
    also gets the worker report paths (not their contents), the disposable
@@ -142,8 +148,8 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    gets the design file and checks the result against its REQUIREMENTS AND
    CHECKS block. A critic's npm or vitest run names the absolute folder
    too (`npm --prefix <abs ui folder> test`), as in the worker brief. Each review round is one `task`
-   entry: open it before briefing (`rk add task "review round <n>: <what>" --owner lead --note "DELIVERABLE: critic review of <what>, round <n>, at <REVIEWS>/<file> NOT IN SCOPE: fixing the work under review" --desc "<for a human>"`, the note form of `rk guide brief`); both critic briefs carry its `TASK: T-<n>`, never the
-   work task under review. Critics write the full review below
+   entry: open it before briefing (`rk add task "review round <n>: <what>" --owner lead --note "DELIVERABLE: critic review of <what>, round <n>, at <REVIEWS>/<file> NOT IN SCOPE: fixing the work under review" --desc "<for a human>"`, the note form of `rk guide brief`); both critic briefs (`rk task-brief T-<n> --to crit1`, `--to blind<round>`) carry its
+   `TASK: T-<n>`, never the work task under review. Critics write the full review below
    to `<REVIEWS>/<file>` (that file is their report file, no second copy),
    then signal the lead (via {{DONE}}), at most ~1k chars:
    the three verdict lines, BLOCKING findings (location, owner), report path.

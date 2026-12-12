@@ -1,0 +1,221 @@
+"""rk task-brief T-n --to <name> [--round N]: the teammate brief of one task (W8, D-417).
+
+The lead in any agent tool gets the same brief without a hook: the task's note holds
+`DELIVERABLE: ... NOT IN SCOPE: ...[ CHECK: ...]`, the brief template
+(template/task-brief.md, the guide format of guide.py) holds everything else, and the
+harness parts come from the detected tool. The brief is written to the report folder
+of the task's stage (else pm/logs/team/<date>-<token>/) and the task is marked running
+as `rk brief-check` marks it; the output passes `rk brief-check` (arch4 I4, R10).
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import re
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+COMMANDS: tuple[str, ...] = ("task-brief",)  # rk.py dispatches it
+TEMPLATE: Path = Path(__file__).resolve().parents[1] / "template" / "task-brief.md"
+ROLES: dict[str, str] = {  # name prefix -> role (the roster of `rk guide team`)
+    "jr": "junior", "sr": "senior", "exp": "expert", "arch": "architect",
+    "crit": "critic", "blind": "critic",
+}
+NAME_RE: re.Pattern[str] = re.compile(r"([a-z]+)\d+(?:-\d+)*")
+KEY_RE: re.Pattern[str] = re.compile(r"(?:^|(?<=\s))(DELIVERABLE|NOT IN SCOPE|CHECK):")
+SLOT_RE: re.Pattern[str] = re.compile(r"\[\[([a-z]+)\]\]")
+WORKING: tuple[str, ...] = ("open", "staged", "running")  # what brief-check accepts
+
+# rk.py's loader of a file next to it (`_load_sibling`), put here when rk.py loads
+# this file (DB-172: one copy of the load-by-path code)
+LOAD: list[Callable[[str, str], ModuleType]] = []
+
+# (cli, model, effort) of a role in a repo; rk.py's `repo_tier`
+Tier = Callable[[Path, str], tuple[str, str, str]]
+
+
+def _sibling(name: str, file: str) -> ModuleType:
+    if not LOAD:
+        raise ImportError(f"taskbrief.py needs rk.py's loader for {file}")
+    return LOAD[0](name, file)
+
+
+class Refused(Exception):
+    """A call rk task-brief refuses: its message, exit 2."""
+
+
+def parse_note(note: str, tid: str) -> tuple[str, str, str]:
+    """(deliverable, not in scope, check) of a task note: the keys DELIVERABLE: and
+    NOT IN SCOPE:, then CHECK: when there is one ('none' when not), each once, in
+    this order, the note starting with the first. Refused otherwise, naming the
+    command that fixes it."""
+    fix: str = (
+        f'rk set {tid} --note "DELIVERABLE: <artifact at exact path> NOT IN SCOPE: '
+        '<what to leave alone> CHECK: <command>"'
+    )
+    if not note.strip():
+        raise Refused(f"{tid} has no note, and the brief is built from it: {fix}")
+    hits: list[re.Match[str]] = list(KEY_RE.finditer(note))
+    keys: list[str] = [m.group(1) for m in hits]
+    if keys not in (
+        ["DELIVERABLE", "NOT IN SCOPE"], ["DELIVERABLE", "NOT IN SCOPE", "CHECK"]
+    ) or note[:hits[0].start()].strip():
+        raise Refused(
+            f"{tid}: the task note needs the keys DELIVERABLE: and NOT IN SCOPE: "
+            "(then CHECK: when there is one), in this order, each once, the note "
+            f"starting with DELIVERABLE:; set it with: {fix}"
+        )
+    ends: list[int] = [m.start() for m in hits[1:]] + [len(note)]
+    parts: list[str] = [
+        " ".join(note[m.end():end].split()) for m, end in zip(hits, ends)
+    ]
+    if not all(parts):
+        raise Refused(f"{tid}: a key of the task note has no text; set it with: {fix}")
+    return parts[0], parts[1], parts[2] if len(parts) > 2 else "none"
+
+
+def role_of(name: str) -> str:
+    """The role a teammate name stands for (its prefix: jr, sr, exp, arch, crit or
+    blind, then a number; a reused name has -2 and so on)."""
+    m: re.Match[str] | None = NAME_RE.fullmatch(name)
+    if m is None or m.group(1) not in ROLES:
+        raise Refused(
+            f"--to {name}: a teammate name is jr, sr, exp, arch, crit or blind and a "
+            "number (jr1, sr2, exp1, arch1, crit1, blind3; a reused name gets -2)"
+        )
+    return ROLES[m.group(1)]
+
+
+def reports_dir(ledger: ModuleType, repo: Path, state: dict[str, Any], e: Any) -> Path:
+    """The report folder of task `e`: its stage's notes/team/, else
+    pm/logs/team/<date>-<token>/ (`rk guide brief`, Report folders)."""
+    stage: Any = state.get(e.stage) if e.stage else None
+    if stage is not None:
+        return repo / ledger._stage_dir(stage).rstrip("/") / "notes" / "team"
+    tok: str = ledger.token(state, ledger.session_id())
+    return repo / "pm" / "logs" / "team" / (
+        time.strftime("%Y-%m-%d") + (f"-{tok}" if tok else "")
+    )
+
+
+def pick_round(reports: Path, name: str, given: int | None) -> int:
+    """`given`, else the lowest N >= 1 with no `<name>-r<N>.md` and no
+    `<name>-brief-*-r<N>.md` in `reports`; a given round whose files exist is
+    refused (a file is never overwritten)."""
+
+    def taken(n: int) -> bool:
+        return (reports / f"{name}-r{n}.md").exists() or any(
+            reports.glob(f"{name}-brief-*-r{n}.md")
+        )
+
+    if given is None:
+        n: int = 1
+        while taken(n):
+            n += 1
+        return n
+    if taken(given):
+        raise Refused(
+            f"round {given} of {name} is taken in {reports}: a file is never "
+            "overwritten; leave out --round for the next free one"
+        )
+    return given
+
+
+def _show(ledger: ModuleType, repo: Path, tid: str) -> str:
+    """`rk show <tid>`: the task entry and one line per linked decision."""
+    out: io.StringIO = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc: int = ledger.main(["show", tid, "--repo", str(repo)])
+    if rc != 0:
+        raise Refused(f"rk show {tid} failed")
+    return out.getvalue().rstrip("\n")
+
+
+def render(template: str, harness: str, values: dict[str, str]) -> str:
+    """`template` for `harness` (guide.py: its parts, the verb forms), then each
+    [[key]] filled from `values` in one pass, so a value is never read as a token."""
+    guide: ModuleType = _sibling("rk_guide", "guide.py")
+    return SLOT_RE.sub(lambda m: values[m.group(1)], guide.render(template, harness))
+
+
+def main(argv: list[str], tier: Tier) -> int:
+    """`rk task-brief T-n --to NAME [--round N]`; exit 0, 2 for a refusal, 1 for a
+    template or capability file that cannot be read. `tier(repo, role)` is rk.py's."""
+    p: argparse.ArgumentParser = argparse.ArgumentParser(
+        prog="rk task-brief", allow_abbrev=False,
+        description="Write the teammate brief of one open task into its report "
+        "folder and print its path.",
+    )
+    p.add_argument("task", help="the task: its id or label")
+    p.add_argument("--to", required=True, metavar="NAME",
+                   help="the teammate: jr1, sr2, exp1, arch1, crit1, blind3")
+    p.add_argument("--round", type=int, default=None, metavar="N",
+                   help="the report round (default: the next free one)")
+    p.add_argument("--repo", type=Path, default=None)
+    p.add_argument("--who", default="lead")
+    a: argparse.Namespace = p.parse_args(argv)
+    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
+    try:
+        return _run(ledger, a, tier)
+    except (Refused, ledger.LedgerError) as e:
+        print(f"refused: {e}")
+        return 2
+    except (ValueError, OSError) as e:  # a broken capability file or template
+        print(f"rk task-brief: {e}", file=sys.stderr)
+        return 1
+
+
+def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
+    if a.round is not None and a.round < 1:
+        raise Refused("--round starts at 1")
+    role: str = role_of(a.to)
+    who: str = ledger._name(a.who, "--who")
+    repo: Path = (
+        ledger.find_repo(a.repo, explicit=True) if a.repo
+        else ledger.find_repo(Path.cwd())
+    )
+    state: dict[str, Any] = ledger.load(repo)
+    e: Any = state[ledger.resolve(state, a.task)]
+    if e.type != "task":
+        raise Refused(f"{e.id} is a {e.type}: a brief is for a task")
+    if e.status not in WORKING:
+        raise Refused(
+            f"{e.id} is {e.status}: only an open, staged or running task gets a "
+            "brief (rk reopen it first)"
+        )
+    ledger._check_stage_startable(state, e)  # a planned or shelved stage: refused
+    deliverable, scope, check = parse_note(e.note, e.id)
+    reports: Path = reports_dir(ledger, repo, state, e)
+    rnd: int = pick_round(reports, a.to, a.round)
+    started: list[str] = []
+
+    def build(st: dict[str, Any]) -> list[dict[str, object]]:
+        cur: Any = st[e.id]
+        if cur.status == "running":
+            return []
+        started.append(f"started {cur.id}: {cur.title}")
+        return [ledger.make_event(who, "set", cur.id, {"status": "running"})]
+
+    ledger.append(repo, build)  # first: the brief's `rk show` lines say running
+    caps: ModuleType = _sibling("rk_caps", "caps.py")
+    text: str = render(TEMPLATE.read_text(encoding="utf-8"), caps.detect(), {
+        "name": a.to, "role": role, "deliverable": deliverable, "task": e.id,
+        "show": _show(ledger, repo, e.id), "scope": scope, "check": check,
+        "reports": str(reports), "round": str(rnd),
+    })
+    reports.mkdir(parents=True, exist_ok=True)
+    path: Path = reports / f"{a.to}-brief-{e.id}-r{rnd}.md"
+    with path.open("x", encoding="utf-8", newline="\n") as fh:  # never overwrites
+        fh.write(text)
+    cli, model, effort = tier(repo, role)
+    for line in started:
+        print(line)
+    print(f"brief: {path.resolve()}")
+    print(f"tier {role}: {cli}, {model}, effort {effort}")
+    return 0
