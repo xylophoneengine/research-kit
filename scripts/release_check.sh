@@ -22,8 +22,9 @@
 #   5. anon check (scripts/anon_check.sh) over the range, allowlist read
 #      from the tip being checked, not from the working tree. --anon-done
 #      skips it: only the pre-push hook passes it, right after its own anon
-#      check of the same push (its range holds every commit the push sends,
-#      plus the ref names), so one push scans once
+#      check of the same push, and only for a ref the remote already has (the
+#      range holds every commit the push sends, plus the ref names), so one
+#      push scans once; a new remote ref (tag, first main) scans twice
 #   6. every test-*.sh / test_*.py under plugins/, scripts/ and src/, run on an
 #      export of the range's tip commit (not the working tree); run a second
 #      time with /bin/bash and /usr/bin/python3 in a bare environment when
@@ -36,13 +37,15 @@
 # decides the result: the range's commits with its boundary (base and tip, so
 # the tree the suites run on), origin/main, the annotated tags that point into
 # the range, the denylist and the gate scripts (release_check.sh, anon_check.sh,
-# anon_check.py as run). No stamp from a FAIL, from a working tree with changes
+# anon_check.py as run), the paths and versions of the system bash and python3
+# (/bin/bash, /usr/bin/python3, or RK_SYSTEM_BASH, RK_SYSTEM_PYTHON). No stamp from a FAIL, from a working tree with changes
 # to tracked files or whose tree is not the tip's, or from a run that skipped
 # the system pass or plugin validate. --reuse (the pre-push hook passes it): when
 # the stamp exists, say so in one line and exit 0 without checking. Force the
 # full run: RK_GATE_FULL=1 (e.g. RK_GATE_FULL=1 git push). Not in the key: the
-# versions of bash, python3 and claude; a stamp vouches for the system tools
-# and for the tools on PATH of the run that wrote it.
+# versions of the tools on PATH (bash, python3, claude; the PATH of a GUI
+# client differs from the terminal's); a stamp vouches for the tools on PATH of
+# the run that wrote it.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -91,8 +94,14 @@ echo "release_check: $count commits ($*), tip ${tip:0:8}"
 # pass stamp (DB-217, header): the key, then --reuse, then may this run write one
 common="$(cd "$(git rev-parse --git-common-dir)" && pwd)"
 deny="${ANON_DENYLIST:-${common%/*}/docs/private/denylist.txt}" # as anon_check.py finds it
+# the system tools of the second pass (6); tests and the key see them here
+sys_bash="${RK_SYSTEM_BASH:-/bin/bash}"
+sys_py="${RK_SYSTEM_PYTHON:-/usr/bin/python3}"
 key="$({
   echo "release_check stamp 1"
+  echo "$sys_bash $sys_py" # an override is another pass than the hook runs
+  { "$sys_py" -V 2>&1 || echo "no $sys_py"; }
+  { "$sys_bash" --version 2>&1 || echo "no $sys_bash"; } | sed -n 1p
   git rev-list --boundary "$@"
   git rev-parse origin/main
   git for-each-ref --format='%(objecttype) %(*objectname) %(objectname) %(refname)' refs/tags |
@@ -205,9 +214,8 @@ tests="$(for d in plugins scripts src; do
 done | sort)"
 # Second pass with the system tools (macOS: bash 3.2, Python 3.9). Why: a
 # push from a GUI client runs the hook with them, and they found bugs that
-# every run with the tools on PATH had passed. Tests may point these elsewhere.
-sys_bash="${RK_SYSTEM_BASH:-/bin/bash}"
-sys_py="${RK_SYSTEM_PYTHON:-/usr/bin/python3}"
+# every run with the tools on PATH had passed. Tests may point these elsewhere
+# (sys_bash and sys_py are set before the stamp key, which holds them).
 passes="path"
 if [ ! -x "$sys_bash" ] || [ ! -x "$sys_py" ]; then
   echo "release_check: no $sys_bash or $sys_py, system pass SKIPPED"

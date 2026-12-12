@@ -7,9 +7,10 @@
 # release_check.sh), it says so in one line and skips the rerun; the anon check
 # of the range and the ref names always runs. Force the full gate:
 #   RK_GATE_FULL=1 git push ...
-# and with --anon-done: the anon check above covers every commit the push sends
-# (for a new ref, all the remote lacks) and the ref names, so the gate skips its
-# own and one push scans once (DB-217).
+# and with --anon-done, for a ref the remote already has: the anon check above
+# covers every commit the push sends and the ref names, so the gate skips its
+# own and one push scans once (DB-217). A new remote ref (every tag, a first
+# main) keeps the gate's own scan over origin/main..tip (F4, D-401).
 # Enable once per clone:
 #   git config core.hooksPath scripts/githooks
 # git passes the remote name and URL as arguments and one line per ref on stdin:
@@ -39,6 +40,7 @@ while read -r lref lsha rref rsha; do
       }
       arange=("$rsha..$lsha")
       grange=("$rsha..$lsha")
+      anondone=(--anon-done) # both ranges are one: the gate need not scan again
       ;;
     *) # new on the remote. Not origin/main.. (main and dev share no history)
       # and no tracking ref: a stale one names commits the remote no longer
@@ -61,6 +63,9 @@ while read -r lref lsha rref rsha; do
       [ -z "$excl" ] || arange=("$lsha" --not $excl) # shas hold no spaces
       # the version rule compares with origin/main, so the gate keeps it
       grange=("origin/main..$lsha")
+      # the ranges differ: the gate keeps its own scan, a second net under the
+      # D-187 limit above (a new tag or a first main scans twice, ~3 s)
+      anondone=()
       ;;
   esac
   echo "pre-push: $lref -> $rref: $check ${arange[*]}"
@@ -75,7 +80,7 @@ while read -r lref lsha rref rsha; do
     exit 1
   }
   [ "$check" = release_check ] || continue
-  bash "$gate" --reuse --anon-done "${grange[@]}" </dev/null || {
+  bash "$gate" --reuse ${anondone[@]+"${anondone[@]}"} "${grange[@]}" </dev/null || {
     echo "pre-push: push refused ($lref); rerun: scripts/release_check.sh ${grange[*]}" >&2
     exit 1
   }

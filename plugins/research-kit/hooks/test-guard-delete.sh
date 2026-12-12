@@ -39,8 +39,10 @@ ta() { t "$1" "$2" a1b2c3; }
 # runs. hooks.json sets none, so Claude Code's default holds: 600 s for a command hook. The
 # timed cases took seconds to minutes before their fixes; now at most ~1.3 s CPU each with
 # /usr/bin/python3 3.9. Judged by CPU time (user + sys of the hook, jq and this shell): 16
-# busy loops on 12 cores raised it by a tenth but wall time by half (DB-217). The wall cap
-# (10x) still catches a stall that spends no CPU.
+# busy loops on 12 cores raised it by a tenth but wall time by half (DB-217); on the Apple
+# efficiency cores (taskpolicy -b) it grows about 4.8x (worst: backtracking 6.5 s, q6 3.7 s),
+# so the limits are 8 s (16 s for backtracking), about 2.2x over that. The wall cap (10x the
+# limit: 80 s, 160 s, under the 600 s hook timeout) still catches a stall that spends no CPU.
 TIMEFORMAT='%R %U %S'
 within() { # within <CPU s> <label> <command...>: FAIL over that CPU time or 10x in wall time
   local tf took
@@ -279,7 +281,7 @@ t deny "rm f; echo \"$long\""; t deny "rm f; grep -E 'a|b' \"$long\""; ta deny "
 t none "find . -name x; echo \"$long\""
 near="$(printf '%01940d' 0)"; t none "echo \"x; rm f $near\""; t none "find . -name 'x;$near'"; ta none "grep '$near' $W"
 }
-within 3 'long lines' long_lines  # ~1.1 s CPU (python 3.9)
+within 8 'long lines' long_lines  # ~1.1 s CPU (python 3.9), 2.8 s on efficiency cores
 # D-131: Python's re backtracks where grep did not; these took seconds to minutes before
 # the patterns were made unambiguous (a timed-out hook gives no decision: the command runs)
 backtracking() {
@@ -297,7 +299,7 @@ sp="$(printf '%9990s' '')"; t none "env${sp}x"
 t deny "$(for i in $(seq 20); do printf 'env%strue\n' "$sp"; done)"$'\nrm -rf x'
 t deny "$(for i in $(seq 4); do printf '%s\n' "$(printf '(env find %.0s' $(seq 190))"; done)"$'\nrm -rf x'
 }
-within 6 'backtracking cases' backtracking  # ~2.4 s CPU (python 3.9)
+within 16 'backtracking cases' backtracking  # ~2.4 s CPU (python 3.9), 6.5 s on efficiency cores
 # crit1 B1: bash splits words only at blank, tab, newline; a Unicode blank (U+0085, U+00A0,
 # U+2003, U+3000) or U+001C inside a word must not end it (Python's \s would)
 for u in '\302\205' '\302\240' '\342\200\203' '\343\200\200' '\034'; do
@@ -528,9 +530,9 @@ t none "npx -c 'echo hi'"; t none 'yarn add rimraf'; t none 'pnpm remove rimraf'
 reason="$(jq -n '{tool_input:{command:"echo '"'"'x"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"cannot read this (no closing quotation)"*"Rewrite it so the guard can read it,"*) case "$reason" in *TO-WASTE*|*approve*) echo "FAIL subagent unread reason: $reason"; fail=1;; esac;;
   *) echo "FAIL subagent unread reason: $reason"; fail=1;; esac
-# DB-86 timing: each at most 3 s CPU (the slowest, sh|sh|..., ~1.3 s with python 3.9)
+# DB-86 timing: each at most 8 s CPU (the slowest, sh|sh|..., ~1.3 s with python 3.9, 3.7 s on efficiency cores)
 quick() {  # quick <want> <command> [tp]: the PowerShell tool with tp
-  within 3 "$2" "${3:-t}" "$1" "$2"
+  within 8 "$2" "${3:-t}" "$1" "$2"
 }
 quick none "$(printf '(env find %.0s' $(seq 999))"
 msg="$(for i in $(seq 950); do printf 'remove the rm wrapper\n'; done)"

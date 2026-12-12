@@ -484,6 +484,38 @@ expect 1 'FAIL plugins/research-kit changed' 'a FAIL' gate
 expect 0 "^$n0\$" 'a FAIL writes no stamp' nstamps
 expect 1 'FAIL plugins/research-kit changed' '--reuse after a FAIL runs again' gate --reuse
 
+# the system tools are in the key (crit12 F2, F3): a run with RK_SYSTEM_PYTHON or
+# RK_SYSTEM_BASH set (a pass on other tools) writes a stamp the hook's run, which
+# has no override, does not reuse; so does another version of a system tool
+branch sysstamp
+commit notes.txt 'system tools in the key' 'notes: system tools key'
+mkdir "$T/fake" # links to the PATH tools: another path than /bin/bash, /usr/bin/python3
+pybin="$(command -v python3)"
+ln -s "$pybin" "$T/fake/python3"
+ln -s "$(command -v bash)" "$T/fake/bash"
+expect 0 'PASS, stamp [0-9a-f]{12} written' 'RK_SYSTEM_PYTHON set: the run writes a stamp' \
+  env RK_SYSTEM_PYTHON="$T/fake/python3" bash scripts/release_check.sh
+expect 0 'PASS reused' 'the same override finds its stamp' \
+  env RK_SYSTEM_PYTHON="$T/fake/python3" bash scripts/release_check.sh --reuse
+expect 0 'version ok' 'RK_SYSTEM_PYTHON: a run without it does not reuse that stamp' full
+commit notes.txt 'system bash in the key' 'notes: system bash key'
+expect 0 'PASS, stamp [0-9a-f]{12} written' 'RK_SYSTEM_BASH set: the run writes a stamp' \
+  env RK_SYSTEM_BASH="$T/fake/bash" bash scripts/release_check.sh
+expect 0 'version ok' 'RK_SYSTEM_BASH: a run without it does not reuse that stamp' full
+fakepy() { # <version>: a python3 that reports this version for -V and else runs the real one
+  printf '#!/bin/sh\n[ "$1" = -V ] && { echo "Python %s"; exit 0; }\nexec %s "$@"\n' "$1" "$pybin" >"$T/fake/pyver"
+  chmod +x "$T/fake/pyver"
+}
+commit notes.txt 'system python version in the key' 'notes: system python version'
+fakepy 3.9.6
+expect 0 'PASS, stamp [0-9a-f]{12} written' 'a system python of one version: the run writes a stamp' \
+  env RK_SYSTEM_PYTHON="$T/fake/pyver" bash scripts/release_check.sh
+expect 0 'PASS reused' 'the same system python version finds the stamp' \
+  env RK_SYSTEM_PYTHON="$T/fake/pyver" bash scripts/release_check.sh --reuse
+fakepy 3.9.7
+expect 0 'version ok' 'another version of the system python: no reuse' \
+  lacks 'PASS reused' env RK_SYSTEM_PYTHON="$T/fake/pyver" bash scripts/release_check.sh --reuse
+
 # system pass: suites run again with /bin/bash and /usr/bin/python3 in a bare
 # environment when the tools on PATH are others; PROBE_LEAK marks the PATH pass
 SYSPATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -715,6 +747,19 @@ branch anononce
 commit notes.txt 'scanned once' 'notes: scanned once'
 expect 0 'release_check: anon check done by the pre-push hook' 'hook: a main push runs the anon check once' \
   once '^anon_check: [0-9]+ commits' git push -q origin anononce:main
+# F4 (crit12, D-401): a new remote ref (a tag, a first main) keeps the gate's own scan,
+# a second net under the ls-remote limit (D-187): the hook's check and the gate's
+twice() { # twice <ERE> <cmd...>: the command passes and exactly two output lines match
+  local o n
+  o="$("${@:2}" 2>&1)" || { printf '%s\n' "$o"; return 1; }
+  printf '%s\n' "$o"
+  n="$(printf '%s\n' "$o" | grep -cE -- "$1" || true)"
+  [ "$n" -eq 2 ]
+}
+commit notes.txt 'scanned twice' 'notes: new tag scanned twice'
+git tag anontag
+expect 0 'release_check: PASS' 'hook: a push of a new tag runs the anon check twice' \
+  twice '^anon_check: [0-9]+ commits' git push -q origin anontag
 
 # the gate never acts on the repo named by inherited GIT_* variables: a suite
 # that runs git in its own temp dir must not commit into the pushing repo
