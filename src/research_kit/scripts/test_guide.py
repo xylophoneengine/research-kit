@@ -8,7 +8,9 @@ CLAUDE_CODE_SESSION_ID, no RK_SESSION_ID, HOME and the cache folders in a temp d
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import re
 import shlex
@@ -184,6 +186,40 @@ def test_cli_lists_and_refuses() -> None:
     assert rc == 0 and "rk guide" in out, out
 
 
+def test_cli_broken_install_is_one_line() -> None:
+    """crit14 m5: a script the package lost or a broken capability file gives one
+    stderr line and exit 1, no traceback (guide.main in-process)."""
+    def run(argv: list[str]) -> tuple[int, str, str]:
+        out: io.StringIO = io.StringIO()
+        err: io.StringIO = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc: int = guide.main(argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def lost(name: str) -> str:
+        return str(TMP / "lost" / name)
+
+    def broken(harness: str) -> dict[str, object]:
+        raise ValueError(f"adapters/{harness}.json: Expecting property name")
+
+    shipped: Callable[[str], str] = hook.shipped
+    load: Callable[[str], dict[str, object]] = caps.load
+    try:
+        hook.shipped = lost
+        rc, out, err = run(["waste", "--for", "none"])
+        assert rc == 1 and not out, (rc, out)
+        want: str = "rk guide: {{PATH:waste.sh}}: the package ships no waste.sh\n"
+        assert err == want, err
+        hook.shipped = shipped
+        caps.load = broken
+        rc, out, err = run(["team", "--for", "none"])
+        assert rc == 1 and not out, (rc, out)
+        assert err == "rk guide: adapters/none.json: Expecting property name\n", err
+    finally:
+        hook.shipped = shipped
+        caps.load = load
+
+
 def test_cli_detects_the_harness() -> None:
     """Without --for the detected harness picks the parts (caps.detect)."""
     marker: str = "PreToolUse hook"  # the waste guide's claude-code part
@@ -191,7 +227,9 @@ def test_cli_detects_the_harness() -> None:
     assert rc == 0 and marker in cc, cc
     rc, plain, _ = rk(["guide", "waste"])
     assert rc == 0 and marker not in plain, plain
-    rc, named, _ = rk(["guide", "waste"], RK_HARNESS="none", CLAUDE_CODE_SESSION_ID="s1")
+    rc, named, _ = rk(
+        ["guide", "waste"], RK_HARNESS="none", CLAUDE_CODE_SESSION_ID="s1"
+    )
     assert rc == 0 and named == plain
 
 

@@ -3,7 +3,7 @@
 
 Working method for every project kind (paper, software, reverse engineering, experiment, thesis), from research-kit. Everything above "Project appendix" is replaced on sync: never edit it in a repo copy; repo lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one per kind in the appendix kinds block; they add to this file, never relax it. Details live in `rk guide <topic>`; a moved section leaves a line in its old spot saying where it went. Each rule carries a reason so a later session can judge an edge case. Placeholders: `<ID>` = project id, `NN` = stage number, `<kind>`, `<topic>`.
 
-Verbs: the rules name six acts; the session start block and `rk caps` give each one's form in the tool in use, `rk guide harness` for every tool.
+Verbs: the rules name six acts; the session start block and `rk caps` give each one's form in the tool in use, `rk guide harness` the table.
 
 | Verb | Meaning |
 |---|---|

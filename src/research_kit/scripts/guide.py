@@ -1,4 +1,4 @@
-"""rk guide <topic>: the kit's long texts, printed for the agent tool in use (W5, D-413).
+"""rk guide <topic>: the kit's long texts, for the agent tool in use (W5, D-413).
 
 A topic is a file src/research_kit/guides/<topic>.md (arch4 I2). A harness part is the
 lines between `<!-- rk:for <harness>[ <harness>...] -->` and `<!-- /rk:for -->`, each
@@ -48,7 +48,9 @@ def _caps() -> ModuleType:
 
 def topics() -> list[str]:
     """Every topic: the guide files' stems and the generated `harness`, sorted."""
-    files: set[str] = {p.stem for p in GUIDES.glob("*.md") if TOPIC_RE.fullmatch(p.stem)}
+    files: set[str] = {
+        p.stem for p in GUIDES.glob("*.md") if TOPIC_RE.fullmatch(p.stem)
+    }
     return sorted(files | {GENERATED})
 
 
@@ -147,7 +149,8 @@ def _listing() -> str:
 def main(argv: list[str]) -> int:
     """`rk guide`: the topic list (exit 0); `rk guide <topic> [--for <harness>]`: the
     topic for that harness, else the detected one. Unknown topic: the list on
-    stdout, exit 2; unknown --for: argparse names the known ones on stderr, exit 2."""
+    stdout, exit 2; unknown --for: argparse names the known ones on stderr, exit 2;
+    a broken capability file or a missing shipped script: one stderr line, exit 1."""
     caps: ModuleType = _caps()
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk guide", description="Print a guide topic for the agent tool in use."
@@ -162,5 +165,10 @@ def main(argv: list[str]) -> int:
         print(f"rk guide: unknown topic {a.topic!r}")
         print(_listing())
         return 2
-    sys.stdout.write(text_of(a.topic, a.harness or caps.detect()))
+    try:
+        text: str = text_of(a.topic, a.harness or caps.detect())
+    except ValueError as e:  # a broken capability file, a script the package lost
+        print(f"rk guide: {e}", file=sys.stderr)
+        return 1
+    sys.stdout.write(text)
     return 0

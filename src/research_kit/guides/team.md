@@ -47,18 +47,16 @@ Each role's model and effort come from its tier: the appendix line
 `Tier <role>: <cli>, <model>, effort <effort>`, else rk's default for the role
 (`rk task-brief` prints the tier it uses).
 
-Every teammate is spawned (via {{SPAWN}}) with a name (role + number, never a task
-name; an unnamed spawn is a one-off subagent that a message cannot reach, never
-used for a team's stage work) and the model and effort of its tier. Names are
-unique per session; a name already taken gets the round as suffix (`jr1-2`),
+Every teammate is spawned (via {{SPAWN}}); its name is the roster's, never a
+task name (an unnamed spawn is a one-off subagent that a message cannot reach,
+never used for a team's stage work). Names are unique per session; a name already taken gets the round as suffix (`jr1-2`),
 recorded on the task (`rk set T-<n> --owner jr1-2`).
 The roster holds for the whole session ("have a junior" = a named teammate
 on that tier).
 <!-- rk:for claude-code -->
-Claude Code: the Agent tool with `name`, `model` from the tier and
-`subagent_type: "research-kit:worker-<effort>"` (effort from the tier; the user
-names an effort level: that one); Zotero work: `"research-kit:zotero-worker"`,
-same model. `SendMessage` routes a reused name to the newest agent.
+Claude Code: an effort level the user names overrides the tier's in
+`worker-<effort>`; Zotero work takes `research-kit:zotero-worker` as
+subagent_type, same model. `SendMessage` routes a reused name to the newest agent.
 <!-- /rk:for -->
 
 | Critic | Engineering lens | Research lens |
@@ -144,7 +142,7 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    gets the design file and checks the result against its REQUIREMENTS AND
    CHECKS block. A critic's npm or vitest run names the absolute folder
    too (`npm --prefix <abs ui folder> test`), as in the worker brief. Each review round is one `task`
-   entry: open it before briefing (`rk add task "review round <n>: <what>" --owner lead --note "<what is reviewed, round <n>>" --desc "<for a human>"`); both critic briefs carry its `TASK: T-<n>`, never the
+   entry: open it before briefing (`rk add task "review round <n>: <what>" --owner lead --note "DELIVERABLE: critic review of <what>, round <n>, at <REVIEWS>/<file> NOT IN SCOPE: fixing the work under review" --desc "<for a human>"`, the note form of `rk guide brief`); both critic briefs carry its `TASK: T-<n>`, never the
    work task under review. Critics write the full review below
    to `<REVIEWS>/<file>` (that file is their report file, no second copy),
    then signal the lead (via {{DONE}}), at most ~1k chars:
