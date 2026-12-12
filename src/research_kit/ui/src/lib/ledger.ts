@@ -922,6 +922,12 @@ export function labelOf(e: Entry): string {
   return typeof l === "string" ? l : "";
 }
 
+// the release an entry marks (`rk set ID --milestone NAME`): extra.milestone, "" when none
+export function milestoneOf(e: Entry): string {
+  const m = e.extra.milestone;
+  return typeof m === "string" ? m : "";
+}
+
 function num(id: string): number {
   return Number(id.slice(id.lastIndexOf("-") + 1));
 }

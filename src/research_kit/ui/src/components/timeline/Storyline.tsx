@@ -8,6 +8,7 @@ import {
   revealTarget,
   shortDay,
   shownLabel,
+  milestoneOf,
   shownStatus,
   sortGroups,
   stageGroups,
@@ -31,6 +32,8 @@ const ZOOMS = [
   { w: 260, fs: 14 },
 ];
 const DEFAULT_ZOOM = 2;
+// a release marker (DB-219): the milestone chip of a block and of a card
+const RELEASE = "rounded border border-amber-500 bg-amber-500/15 text-amber-700 dark:text-amber-300";
 
 function load(): number {
   try {
@@ -236,6 +239,15 @@ function Block({
               {t.type} {t.items.length}
             </span>
           ))}
+          {/* DB-219: a release marked in this stage (a marked entry, or the stage itself) */}
+          {[...(g.stage ? [g.stage] : []), ...g.items]
+            .filter((e) => milestoneOf(e))
+            .map((e) => (
+              <span key={e.id} data-release={milestoneOf(e)} className={RELEASE + " px-1.5 text-[10px] whitespace-nowrap"}>
+                release {milestoneOf(e)}
+                {entryDay(e) && ` · ${shortDay(entryDay(e))}`}
+              </span>
+            ))}
         </div>
       </div>
       {open && (
@@ -333,7 +345,7 @@ function Branch({
   );
 }
 
-function Card({
+export function Card({
   e,
   on,
   ledgerIds,
@@ -344,13 +356,15 @@ function Card({
   ledgerIds: Set<string>;
   onSelect: (id: string) => void;
 }) {
+  const release = milestoneOf(e); // DB-219: a card that marks a release stands out
   return (
     <div
       data-eid={e.id}
+      data-release={release || undefined}
       onClick={() => onSelect(e.id)}
       className={
         "relative flex min-w-0 cursor-pointer flex-col justify-between overflow-hidden rounded border py-1.5 pr-2 pl-3 " +
-        (on ? "bg-primary/10 ring-2 ring-primary" : "bg-card")
+        (on ? "bg-primary/10 ring-2 ring-primary" : release ? "border-amber-500 bg-amber-500/10" : "bg-card")
       }
     >
       <span className={"absolute inset-y-0 left-0 w-1 " + typeClasses(e.type).bar} />
@@ -361,7 +375,9 @@ function Card({
       <div className={"line-clamp-2 break-words " + statusClass(shownStatus(e))} title={e.title}>
         {e.title}
       </div>
-      <div className="text-[0.8em] text-muted-foreground">{shownLabel(e)}</div>
+      <div className="text-[0.8em] text-muted-foreground">
+        {release ? <span className={RELEASE + " px-1 font-medium"}>release {release}</span> : shownLabel(e)}
+      </div>
     </div>
   );
 }
