@@ -457,7 +457,10 @@ def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
          timeout: float | None = None) -> tuple[int, str]:
     """(exit code, stdout[+stderr]) of a command; (127, message) if it cannot start;
     (124, '') when it outlives `timeout` seconds (it is killed)."""
-    import subprocess  # here: the guard-delete path never needs it (one start per call)
+    # imported here: a call that starts nothing never pays for it. _teammate starts
+    # ps on every lead Bash, Edit, Write and prompt call: +8 ms with the PATH python,
+    # +15-17 ms with /usr/bin/python3 (crit12; a per-session cache could save it)
+    import subprocess
 
     try:
         r: subprocess.CompletedProcess[bytes] = subprocess.run(
@@ -500,7 +503,8 @@ def _rk_run(
 def _teammate(data: dict[str, object]) -> bool:
     """True for a call from a subagent (its input carries agent_id) or from a pane
     teammate (DB-218, D-399). A pane teammate is its own session, so its input has no
-    agent_id; its Claude Code process (CLAUDE_PID) was started with --team-name. A
+    agent_id; its Claude Code process (CLAUDE_PID) was started with --team-name and
+    --agent-id (both, D-403; ps gives it two seconds, a timeout is the lead's rules). A
     lead started with --agent carries agent_type as a teammate does, never that flag.
     CLAUDE_PID counts only while CLAUDE_CODE_SESSION_ID is the input's session_id
     (Claude Code sets both for its hooks; a test run from inside a session inherits
@@ -511,8 +515,14 @@ def _teammate(data: dict[str, object]) -> bool:
     pid: str = os.environ.get("CLAUDE_PID", "")
     if not sid or sid != os.environ.get("CLAUDE_CODE_SESSION_ID") or not pid.isdigit():
         return False
-    rc, out = _run(["ps", "-o", "args=", "-p", pid], "/", merge=False)
-    return rc == 0 and " --team-name " in out
+    hung: bool = _HUNG[0]
+    # -ww: procps may cut the line at 80 columns when piped, and the flags sit far right
+    rc, out = _run(
+        ["ps", "-ww", "-o", "args=", "-p", pid], "/", merge=False, timeout=2.0
+    )
+    _HUNG[0] = hung  # a slow ps is not a hung rk
+    # both flags (they go together): a prompt that mentions one makes no teammate
+    return rc == 0 and " --team-name " in out and " --agent-id " in out
 
 
 def _worktree_ledger(root: str) -> bool:

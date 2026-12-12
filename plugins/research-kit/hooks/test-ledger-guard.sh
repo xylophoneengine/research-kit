@@ -224,7 +224,8 @@ sub() {
 
 # DB-218, D-399: a pane teammate is its own session: its input has agent_type and no
 # agent_id, as a lead started with --agent has. Its Claude Code process (CLAUDE_PID, counted
-# while CLAUDE_CODE_SESSION_ID is the input's session_id) was started with --team-name.
+# while CLAUDE_CODE_SESSION_ID is the input's session_id) was started with --team-name
+# and --agent-id (both, D-403).
 fake() { # fake <args>: pid of a process whose command line holds the args
   python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
   local p=$! i=0
@@ -251,7 +252,12 @@ mate() { # mate <CLAUDE_PID> <env session id> <tool> <field> <value>
   { echo "FAIL CLAUDE_PID of another session counted"; fail=1; }
 [ "$(mate "" "" Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
   { echo "FAIL agent_type alone skipped the brief check"; fail=1; }
-kill "$TP" "$LP" 2>/dev/null
+# H3: a lead whose command line merely holds --team-name (a prompt that mentions it)
+# has no --agent-id: the lead's rules, its brief without TASK: is refused
+MP="$(fake --team-name t)"
+[ "$(mate "$MP" s-pane Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
+  { echo "FAIL --team-name without --agent-id skipped the brief check"; fail=1; }
+kill "$TP" "$LP" "$MP" 2>/dev/null
 
 # corrupt ledger: a brief is refused and names the line; edits stay denied
 C="$(mktemp -d)"

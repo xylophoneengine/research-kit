@@ -25,7 +25,7 @@ ${CLAUDE_PLUGIN_ROOT}/skills/waste/waste.sh <who> "<reason>" <path> [<path> ...]
   - a symlinked `pm`, `pm/waste`, `WASTE` or ledger, and symlinks in the destination;
   - the plugin dir of the `waste.sh` that runs (its own path, two levels above `skills/waste/`, i.e. `${CLAUDE_PLUGIN_ROOT}`), everything inside it, or a directory holding it. The check is strict on purpose and stays: a file or folder there is never moved by this helper. The way out is the user's, not an agent's: `git clean` for an untracked file, `git restore` for a tracked one, run by the user. A copy of the same files in another checkout or worktree (e.g. `<worktree>/plugins/research-kit/` while the helper runs from the main checkout) is NOT protected and gets moved, so never pass such paths by accident;
   - control characters in who, reason or path (a `|` in a path is escaped in the ledger; `|` in who or reason is refused);
-  - any call from a subagent or teammate: the PreToolUse guard denies running `waste.sh` when the hook input carries an `agent_id` (a line whose every command only reads it, such as `grep`, `rg` or `bash -n`, passes). Only the lead's call goes through (with the owner's approval).
+  - any call from a subagent or teammate: the PreToolUse guard denies running `waste.sh` when the call comes from a subagent or a pane teammate (rk_hook.py `_teammate`; a line whose every command only reads it, such as `grep`, `rg` or `bash -n`, passes). Only the lead's call goes through (with the owner's approval).
   `GIT_*` environment variables are ignored.
 - Restore: `mv <waste dir>/<stamp>/<rel> <rel>` and note it under the ledger table.
 - `<who>`: the requesting teammate's name (or `lead`, `user`). `<reason>`: one short line. Neither may contain `|`.
