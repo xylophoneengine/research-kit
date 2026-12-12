@@ -23,8 +23,8 @@ COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # rk.py dispatches th
 CEILING: int = 9500  # characters of one hook's output (Claude Code cuts at 10,000)
 RECALL_WAIT: float = 3.0  # seconds rk waits for recall; then it says nothing
 # RK_RECALL_WAIT is cut here: a stalled lookup must not get the hook stopped before
-# the start block is printed
-RECALL_WAIT_MAX: float = 30.0
+# the start block is printed (the hook module's cap; hooks.json gives a hook 30 s)
+RECALL_WAIT_MAX: float = 12.0
 _LATE: list[bool] = [False]  # a recall call still runs: main() leaves with os._exit
 POINTER_KINDS: tuple[str, ...] = ("prompt", "question", "file")
 

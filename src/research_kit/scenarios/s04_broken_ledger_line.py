@@ -5,7 +5,7 @@ SCENARIO = {
     "id": "S-04",
     "title": "prompt and start hooks survive a broken ledger line",
     "tags": ["current"],
-    "source": "rk_hook.py prompt / handoff start; test_bad_line_fails_loudly; design C16",
+    "source": "rk-hook.sh prompt / start; test_bad_line_fails_loudly; design C16",
     "needs": [],
     "budget_s": 20.0,
     "setup": {"preset": "stage-open"},

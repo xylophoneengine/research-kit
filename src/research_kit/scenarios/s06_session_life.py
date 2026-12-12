@@ -5,7 +5,7 @@ SCENARIO = {
     "id": "S-06",
     "title": "start, work, compact, resume by a new session, close the stage",
     "tags": ["current"],
-    "source": "handoff-hook.sh pre/post/start; stage-claim; stage-close",
+    "source": "rk-hook.sh pre-compact/post-compact/start; stage-claim; stage-close",
     "needs": [],
     "budget_s": 30.0,
     "setup": {"preset": "empty"},

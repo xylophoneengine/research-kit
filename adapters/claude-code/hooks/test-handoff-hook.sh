@@ -350,7 +350,7 @@ fl="$(RK_BIN="$QD/rk" bash "$H" start | grep -m1 '^rk() ')"
 # the slow child ended. DB-175: one line says the start block was cut short (start: the
 # user sees it and the session gets it; post: the session gets it); pre: no such line
 HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ >> "%s/pids"\nexec sleep 30\n' "$HB" > "$HB/rk"; chmod +x "$HB/rk"
-HL="[research-kit] rk did not answer in 1 s: the start block is cut short. Check that \"$HB/rk\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 30) in the environment Claude Code starts from."
+HL="[research-kit] rk did not answer in 1 s: the start block is cut short. Check that \"$HB/rk\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 12) in the environment Claude Code starts from."
 for m in start post pre; do
   : > "$HB/pids"; t0=$SECONDS
   out="$(printf '{"session_id": "hhhhhhhh-hung"}' | RK_BIN="$HB/rk" RK_HOOK_TIMEOUT=1 bash "$H" $m)"; rc=$?

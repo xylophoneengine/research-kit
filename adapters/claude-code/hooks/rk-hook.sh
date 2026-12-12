@@ -10,9 +10,11 @@
 # and for pre-tool it refuses on its own, by plain text match (D-284, D-297; crude on
 # purpose, it only stands in until rk runs again):
 #  - Bash, PowerShell: deny rm, rmdir, unlink, srm, rimraf, git rm, git clean,
-#    find -delete, Python rmtree / os.remove / os.unlink / os.rmdir, Remove-Item; deny
-#    a write (>, >>, tee, cp, mv, install) onto pm/ledger.jsonl, pm/STATUS.md,
-#    pm/inbox.jsonl, pm/viewer-notes.jsonl or pm/stages/<stage>/LEDGER.md; ask on git
+#    find -delete, Python rmtree / os.remove / os.unlink / os.rmdir, Remove-Item,
+#    rsync --del* / --remove-source-files (quoted or escaped too: "rm", r\m); deny a
+#    write (>, >>, tee, truncate, sed -i, cp, mv, install, ln, dd of=) onto
+#    pm/ledger.jsonl, pm/STATUS.md, pm/inbox.jsonl, pm/viewer-notes.jsonl or
+#    pm/stages/<stage>/LEDGER.md; ask on git
 #    worktree remove (deny for a subagent: it gets no prompt). A delete's reason has
 #    no install line.
 #  - only where a ledger exists (pm/ledger.jsonl in the project folder or a parent up
@@ -155,7 +157,7 @@ guarded() { # G = the reason for a write to a file of kind $1, with the notice
 TO_WASTE='Deleting is off. Subagent/teammate: put one line per item at column 0 of your report: TO-WASTE: <path> -- <reason>; the lead moves it.'
 
 shell_rules() { # $1: the command (JSON escapes kept)
-  local cmd="$1" rest m w words bs=$'\001'
+  local cmd="$1" rest m c w words bs=$'\001'
   # JSON unescape: an escaped backslash first (as \001), so C:\\r stays C:\r
   cmd="${cmd//\\\\/$bs}"
   cmd="${cmd//\\n/ ; }"
@@ -164,17 +166,23 @@ shell_rules() { # $1: the command (JSON escapes kept)
   cmd="${cmd//\\\"/\"}"
   cmd="${cmd//$bs/\\}"
   local b='(^|[^[:alnum:]_.-])' e='([[:space:]]|$)'
-  local del="${b}(rm|rmdir|unlink|srm|rimraf)$e|${b}git[[:space:]](.*[[:space:]])?clean$e|${b}find[[:space:]](.*[[:space:]])?-delete$e|rmtree|os\\.(remove|unlink|rmdir)|\\.unlink\\(|${b}remove-item$e"
+  local del="${b}(rm|rmdir|unlink|srm|rimraf)$e|${b}git[[:space:]](.*[[:space:]])?clean$e|${b}find[[:space:]](.*[[:space:]])?-delete$e|rmtree|os\\.(remove|unlink|rmdir)|\\.unlink\\(|${b}remove-item$e|${b}rsync[[:space:]](.*[[:space:]])?--(del|remove-source-files)"
+  # matched without quotes and backslashes, so "rm", 'rm' and r\m are rm (crit13 m1)
+  local plain="${cmd//\"/}"
+  plain="${plain//\'/}"
+  plain="${plain//\\/}"
   shopt -s nocasematch
-  if [[ $cmd =~ $del ]]; then
+  if [[ $plain =~ $del ]]; then
     shopt -u nocasematch
     decide deny "$TO_WASTE Lead: run the research-kit waste helper (bash ${CLAUDE_PLUGIN_ROOT:-<research-kit plugin folder>}/skills/waste/waste.sh <who> \"<reason>\" <path>); it asks the user. Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with the Write tool instead of a heredoc. Never rephrase the delete to get around this."
   fi
   shopt -u nocasematch
-  # writes onto a file only rk writes: a redirection target, any word after tee, the
-  # last word after cp / mv / install
+  # writes onto a file only rk writes: a redirection target, any word after tee or
+  # truncate (and sed when it has -i), the last word after cp / mv / install / ln, the
+  # of= word of dd
   local redir='>[>|]?[[:space:]]*([^[:space:];&|<>()]+)'
-  local copy="${b}(tee|cp|mv|install)(([[:space:]]+[^[:space:];&|<>()]+)+)"
+  local copy="${b}(tee|truncate|sed|cp|mv|install|ln|dd)(([[:space:]]+[^[:space:];&|<>()]+)+)"
+  local inplace='(^|[[:space:]])(-[[:alpha:]]*i|--in-place)'
   rest="$cmd"
   while [[ $rest =~ $redir ]]; do
     m="${BASH_REMATCH[0]}"
@@ -185,10 +193,18 @@ shell_rules() { # $1: the command (JSON escapes kept)
   rest="$cmd"
   while [[ $rest =~ $copy ]]; do
     m="${BASH_REMATCH[0]}"
+    c="${BASH_REMATCH[2]}"
     words="${BASH_REMATCH[3]}"
-    if [ "${BASH_REMATCH[2]}" != tee ]; then words="${words##*[[:space:]]}"; fi
+    case "$c" in
+      tee | truncate | dd) ;;
+      sed) [[ $words =~ $inplace ]] || words="" ;;
+      *) words="${words##*[[:space:]]}" ;;
+    esac
     set -f
     for w in $words; do
+      if [ "$c" = dd ]; then
+        case "$w" in of=*) w="${w#of=}" ;; *) continue ;; esac
+      fi
       kind_of "$w"
       if [ -n "$KIND" ]; then set +f; guarded "$KIND"; decide deny "$G"; fi
     done

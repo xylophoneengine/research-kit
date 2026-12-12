@@ -17,7 +17,7 @@ SCENARIO = {
     "id": "S-05",
     "title": "two sessions add at once, all ids survive, a reader is not hurt",
     "tags": ["current"],
-    "source": "test_concurrent_appends; rk_hook.py handoff start; design C21",
+    "source": "test_concurrent_appends; rk-hook.sh start; design C21",
     "needs": [],
     "budget_s": 30.0,
     "setup": {"preset": "stage-open"},

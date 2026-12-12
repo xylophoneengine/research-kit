@@ -10,7 +10,7 @@ SCENARIO = {
     "id": "S-07",
     "title": "ledger guard and delete guard deny, rk stays the allowed route",
     "tags": ["current"],
-    "source": "ledger-guard.sh, guard-delete.sh; test-ledger-guard.sh",
+    "source": "rk-hook.sh pre-tool (ledger and delete guard); test-ledger-guard.sh",
     "needs": [],
     "budget_s": 20.0,
     "setup": {"preset": "stage-open"},

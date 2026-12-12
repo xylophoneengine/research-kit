@@ -191,16 +191,8 @@ case "$nr" in *"suggestions. A scratch copy for a test: "*"(cp -R pm <dir>/). Th
 got="$(printf '%s' '{"tool_name":"Agent","tool_input":{"prompt":"DELIVERABLE: x \ud800\nTASK: T-9"},"cwd":"/nowhere"}' | decision)"
 [ "$got" = deny ] || { echo "FAIL lone surrogate in a brief: got=${got:-none}"; fail=1; }
 
-# a wrapper without find-python.sh next to it (A4 m4, DB-85): exit 0 and one stderr line,
-# never 2 (exit 2 blocks the tool call)
-L="$(mktemp -d)"
-for w in guard-delete ledger-guard handoff-hook prompt-hook; do
-  cp "$HOOKS/$w.sh" "$L/$w.sh"
-  err="$("$BASH" "$L/$w.sh" start </dev/null 2>&1 >/dev/null)"; rc=$?
-  [ "$rc" = 0 ] || { echo "FAIL $w.sh without find-python.sh: exit $rc"; fail=1; }
-  [ "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" = 1 ] && case "$err" in *find-python.sh*) ;; *) false;; esac ||
-    { echo "FAIL $w.sh without find-python.sh: stderr is not one line naming it: $err"; fail=1; }
-done
+# 0.3.2 W1: the rows "a wrapper without find-python.sh exits 0" (A4 m4, DB-85) went with
+# the wrappers; test-rk-hook.sh pins the launcher's exit 0 for every event without rk
 
 # WINDOWS (A4 m6, DB-85): true for MSYS / Cygwin / native Python (os.name is posix on the first two)
 for p in win32 msys cygwin; do
@@ -418,7 +410,7 @@ HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$HB"
 t0=$SECONDS
 r="$(export RK_BIN="$HB/rk" RK_HOOK_TIMEOUT=1 CLAUDE_PROJECT_DIR="$R"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
 [ $((SECONDS - t0)) -le 4 ] || { echo "FAIL hung-rk brief took $((SECONDS - t0)) s"; fail=1; }
-case "$r" in "A team brief is checked by rk brief-check; rk did not answer in 1 s, so the brief is refused; send it again once rk answers. Check that \"$HB/rk\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 30) in the environment Claude Code starts from.") ;;
+case "$r" in "A team brief is checked by rk brief-check; rk did not answer in 1 s, so the brief is refused; send it again once rk answers. Check that \"$HB/rk\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 12) in the environment Claude Code starts from.") ;;
   *) echo "FAIL hung-rk brief reason: $r"; fail=1;; esac
 case "$r" in *"not installed"*) echo "FAIL hung-rk brief says rk is not installed: $r"; fail=1;; esac
 pid="$(cat "$HB/pid" 2>/dev/null)"

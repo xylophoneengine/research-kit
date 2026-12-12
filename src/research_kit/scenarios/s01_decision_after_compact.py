@@ -5,7 +5,7 @@ SCENARIO = {
     "id": "S-01",
     "title": "decision in session A is shown to session B after a compact",
     "tags": ["current"],
-    "source": "rk_hook.py handoff post (recent block); design C19",
+    "source": "rk-hook.sh post-compact (recent block); design C19",
     "needs": [],
     "budget_s": 20.0,
     "setup": {"preset": "stage-open"},

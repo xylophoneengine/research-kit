@@ -469,6 +469,12 @@ def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
     # +15-17 ms with /usr/bin/python3 (crit12; a per-session cache could save it)
     import subprocess
 
+    if _START:  # the run's shared budget (HOOK_BUDGET) bounds this call too
+        left: float = HOOK_BUDGET - (time.monotonic() - _START[0])
+        if left <= 0:
+            _HUNG[0] = True
+            return 124, ""
+        timeout = left if timeout is None else min(timeout, left)
     try:
         r: subprocess.CompletedProcess[bytes] = subprocess.run(
             # "replace": a lone surrogate in the text must not crash the hook
@@ -569,10 +575,15 @@ def _kit_root(root: str) -> str:
 
 CEILING: int = 9500  # characters of one hook's output (Claude Code cuts at 10,000)
 RECALL_WAIT: float = 3.0  # seconds a hook waits for rk pointers; then it says nothing
-# RK_RECALL_WAIT is cut here; hooks.json bounds each launcher call at 30 s (Claude
-# Code's default would be 600 s), so a hung rk hook cannot hold a call longer (N1);
-# rk session-start reads the same variable
-RECALL_WAIT_MAX: float = 30.0
+# RK_RECALL_WAIT and RK_HOOK_TIMEOUT are cut here (rk session-start cuts
+# RK_RECALL_WAIT the same). hooks.json gives each launcher call 30 s (N1; Claude Code's
+# default would be 600 s), and the calls of one run share HOOK_BUDGET: the longest
+# path of every event (pre-compact: four bounded calls, start: three) ends within
+# HOOK_BUDGET plus Python's start plus the launcher's 2 s stdin wait, under 28 s at
+# any setting (crit13 m2)
+RECALL_WAIT_MAX: float = 12.0
+HOOK_BUDGET: float = 24.0  # seconds all rk, git and ps calls of one `rk hook` run share
+_START: list[float] = []  # set by main(); a direct call (the tests) has no shared budget
 RK_TIMEOUT: float = 10.0  # seconds any other rk call may take (RK_HOOK_TIMEOUT)
 _HUNG: list[bool] = [False]  # an rk call ran out of time: no further rk call
 
@@ -3340,6 +3351,7 @@ EVENTS: tuple[str, ...] = ("start", "pre-compact", "post-compact", "prompt", "pr
 def main(argv: list[str]) -> int:
     """`rk hook <event>` (D-421): the hook's output, exit 0; exit 2 for an unknown
     event (the launcher then shows its notice and, for pre-tool, refuses on its own)."""
+    _START[:] = [time.monotonic()]  # HOOK_BUDGET counts from here
     _utf8_stdio()
     event: str = argv[0] if len(argv) == 1 else ""
     if event == "pre-tool":

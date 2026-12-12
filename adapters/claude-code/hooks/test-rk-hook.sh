@@ -124,11 +124,16 @@ for c in 'rm -rf x' 'rm f' 'rmdir d' 'unlink f' 'git rm f' 'git rm -r --cached d
   "python3 -c 'from pathlib import Path; Path(\"f\").unlink()'" 'ls; RM -RF x' $'echo x\nrm f' 'srm f' 'npx rimraf d' \
   'echo x > pm/ledger.jsonl' 'echo x >> pm/ledger.jsonl' 'echo x >>pm/STATUS.md' 'date | tee -a pm/inbox.jsonl' \
   'cp /tmp/l pm/ledger.jsonl' 'mv x ./pm//ledger.jsonl' 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl' \
-  'printf x > pm/stages/03b/LEDGER.md' 'echo x > C:\r\pm\ledger.jsonl'; do
+  'printf x > pm/stages/03b/LEDGER.md' 'echo x > C:\r\pm\ledger.jsonl' \
+  '"rm" -rf build' "'rm' -rf build" 'r\m -rf build' 'rsync -a --delete a/ b/' 'rsync -a --remove-source-files a/ b/' \
+  'truncate -s 0 pm/ledger.jsonl' 'sed -i 1d pm/ledger.jsonl' 'sed -i.bak 1d pm/STATUS.md' 'sed -Ei s/a/b/ pm/inbox.jsonl' \
+  'ln -sf /dev/null pm/ledger.jsonl' 'dd if=/dev/null of=pm/ledger.jsonl'; do
   CLAUDE_PROJECT_DIR="$N" dec deny "deny: $c" "$(bash_in "$c")"
 done
 for c in 'ls -la' 'grep -n x pm/ledger.jsonl' 'cat pm/ledger.jsonl > /tmp/x' 'cp pm/ledger.jsonl /tmp/x' \
-  'git commit -m "remove the warm cache"' 'echo a-rm-b' 'python3 -c "print(1)"' 'git worktree list' 'rk list'; do
+  'git commit -m "remove the warm cache"' 'echo a-rm-b' 'python3 -c "print(1)"' 'git worktree list' 'rk list' \
+  'sed -n 1p pm/ledger.jsonl' 'sed --expression=1p pm/ledger.jsonl' 'rsync -a a/ b/' 'ln -s pm/ledger.jsonl /tmp/l' \
+  'dd if=pm/ledger.jsonl of=/tmp/x' 'git add pm/ledger.jsonl'; do
   CLAUDE_PROJECT_DIR="$R" dec none "pass: $c" "$(bash_in "$c")"
 done
 CLAUDE_PROJECT_DIR="$N" dec ask "worktree remove" "$(bash_in 'git worktree remove ../w')"

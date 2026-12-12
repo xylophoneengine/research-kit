@@ -15,5 +15,6 @@
   ],
   "renames": {
     "research-kit-lit": null
-  }
+  },
+  "forceRemoveDeletedPlugins": true
 }

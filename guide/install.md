@@ -49,6 +49,10 @@ and restart. If the two parts differ, the session start names both versions.
 Update every machine: an older `rk` may refuse lines a newer kit wrote
 ("written by kit X, newer than this rk"); update it, never edit the ledger.
 
+From 0.3.1 or older: the Zotero add-on `research-kit-lit` is part of `research-kit`
+since 0.3.2. Claude Code removes the old copy at the next session start; if
+`/plugin` still lists it, run `claude plugin uninstall research-kit-lit@research-kit`.
+
 Then, in each repo, from a clean `git status`:
 
 1. `/rk-sync` shows a dry run. Lines your repo has and the template lacks are

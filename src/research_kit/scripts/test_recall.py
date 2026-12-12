@@ -1517,7 +1517,7 @@ def test_the_post_block_stays_under_its_ceiling_after_the_refill() -> None:  # D
 def test_the_hook_wait_is_capped_well_under_the_hook_timeout() -> None:  # DB-155
     for hook in (_hook(), _session()):  # the hook waits for rk, rk for recall
         for given, want in (
-            ("1e9", 30.0), ("31", 30.0), ("30", 30.0), ("2.5", 2.5),
+            ("1e9", 12.0), ("13", 12.0), ("12", 12.0), ("2.5", 2.5),
             ("nan", hook.RECALL_WAIT), ("0", hook.RECALL_WAIT), ("", hook.RECALL_WAIT),
         ):
             with env(RK_RECALL_WAIT=given):

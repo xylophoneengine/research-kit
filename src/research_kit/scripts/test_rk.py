@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from collections.abc import Callable
 from collections.abc import Iterator
@@ -2269,6 +2270,41 @@ def test_package_data_ships_every_data_file_and_no_test() -> None:  # 0.3.2 W1 m
         str(p.relative_to(pkg)) for p in shipped if p.name.startswith(("test-", "test_"))
     )
     assert not tests, tests
+
+
+def test_hook_caps_fit_the_hooks_json_timeout() -> None:  # 0.3.2 W1, crit13 m2
+    """hooks.json gives every hook 30 s. RK_HOOK_TIMEOUT and RK_RECALL_WAIT are cut at
+    12 s, and all calls of one `rk hook` run share HOOK_BUDGET, so the longest path
+    of every event ends under 28 s (+2 s the launcher's stdin wait, +2 s start)."""
+    text: str = (PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8")
+    timeouts: list[str] = re.findall(r'"timeout":\s*(\d+)', text)
+    assert len(timeouts) == len(re.findall(r'"command":', text)) == 6, timeouts
+    assert set(timeouts) == {"30"}, timeouts
+    h: ModuleType = _hook_module()
+    assert h.RECALL_WAIT_MAX == 12.0 and h.HOOK_BUDGET + 2 + 2 <= 28
+    assert h.RECALL_WAIT_MAX + 1 <= h.HOOK_BUDGET  # one pointers call fits whole
+    old: dict[str, str | None] = {
+        k: os.environ.get(k) for k in ("RK_HOOK_TIMEOUT", "RK_RECALL_WAIT")
+    }
+    os.environ.update({"RK_HOOK_TIMEOUT": "99", "RK_RECALL_WAIT": "99"})
+    try:
+        assert h._rk_timeout() == 12.0 and h._wait() == 12.0
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    # the shared budget: a call is cut where the budget ends, and a call after its
+    # end starts nothing; a direct call (no main(), _START empty) has no budget
+    h._START[:] = [time.monotonic() - h.HOOK_BUDGET + 0.5]
+    t0: float = time.monotonic()
+    rc, _ = h._run([sys.executable, "-c", "import time; time.sleep(5)"], ".", timeout=10)
+    assert rc == 124 and time.monotonic() - t0 < 3, (rc, time.monotonic() - t0)
+    assert h._run([sys.executable, "-c", "pass"], ".")[0] == 124
+    h._START[:] = []
+    h._HUNG[0] = False
+    assert h._run([sys.executable, "-c", "pass"], ".")[0] == 0
 
 
 def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6

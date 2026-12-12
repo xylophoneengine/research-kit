@@ -9,7 +9,7 @@ SCENARIO = {
     "id": "S-08",
     "title": "a brief naming an open task passes; after the close it is refused",
     "tags": ["current"],
-    "source": "rk brief-check; ledger-guard.sh; test-ledger-guard.sh",
+    "source": "rk brief-check; rk-hook.sh pre-tool; test-ledger-guard.sh",
     "needs": [],
     "budget_s": 20.0,
     "setup": {"preset": "stage-open"},

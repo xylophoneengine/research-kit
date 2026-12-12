@@ -6,7 +6,7 @@ SCENARIO = {
     "id": "S-10",
     "title": "a session in a linked worktree uses the main ledger and handoff folder",
     "tags": ["current"],
-    "source": "rk_hook.py _worktree_ledger, _pm_root; test-handoff-hook.sh",
+    "source": "hook.py _worktree_ledger, _pm_root; test-handoff-hook.sh",
     "needs": ["git"],
     "budget_s": 30.0,
     "setup": {"preset": "empty", "git": True, "worktree": "wt"},
