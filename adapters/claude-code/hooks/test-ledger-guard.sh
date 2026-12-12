@@ -428,5 +428,22 @@ for c in "Edit|$R/pm/ledger.jsonl" "Write|$R/pm/inbox.jsonl" "Edit|$R/pm/stages/
   [ "$got" = "$want $I7" ] || { echo "FAIL launcher text differs from rk's for ${c#*|}: $got"; fail=1; }
 done
 
+# 0.3.2 W8 (crit14 B m2): parity with the hook's brief check: the file `rk task-brief` writes
+# passes the guard sent by Agent and by SendMessage; a copy whose TASK line names a missing
+# task (T-9999) is denied (the control: the same text, so the denial is the TASK line's)
+export CLAUDE_PROJECT_DIR="$R"  # the sections above left it on a folder without a ledger
+TBT="$(python3 -I "$RK" add task "briefed" --owner sr5 --note "DELIVERABLE: x NOT IN SCOPE: y" --desc d --repo "$R" | grep -o 'T-[0-9]*' | head -n 1)"
+tbout="$(RK_HARNESS=claude-code python3 -I "$RK" task-brief "$TBT" --to sr5 --repo "$R")" ||
+  { echo "FAIL rk task-brief $TBT: $tbout"; fail=1; }
+tbfile="$(printf '%s\n' "$tbout" | sed -n 's/^brief: //p')"
+[ -f "$tbfile" ] || { echo "FAIL task-brief wrote no file: $tbout"; fail=1; }
+tbtext="$(cat "$tbfile")"
+tbbad="${tbtext/TASK: $TBT/TASK: T-9999}"
+[ "$tbbad" != "$tbtext" ] || { echo "FAIL task-brief text has no TASK: $TBT line"; fail=1; }
+tj none Agent "$(jq -n --arg v "$tbtext" '{prompt:$v}')"
+tj none SendMessage "$(jq -n --arg v "$tbtext" '{message:$v}')"
+tj deny Agent "$(jq -n --arg v "$tbbad" '{prompt:$v}')"
+tj deny SendMessage "$(jq -n --arg v "$tbbad" '{message:$v}')"
+
 [ "$fail" = 0 ] && echo "ledger guard tests ok"
 exit "$fail"

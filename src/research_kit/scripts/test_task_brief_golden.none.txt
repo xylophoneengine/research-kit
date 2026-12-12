@@ -6,7 +6,7 @@ label:
 type: task
 title: build the demo
 desc: build the demo, for a human
-status: running
+status: open
 owner: lead
 stage: S-1
 note: DELIVERABLE: the demo module at src/demo.py NOT IN SCOPE: the other modules CHECK: python3 -m unittest
@@ -18,8 +18,6 @@ linked:
   D-1 done: keep the demo small
 history:
   <ts> lead add type=task, title=build the demo, status=open, owner=lead, stage=S-1, note=DELIVERABLE: the demo module at src/demo.py NOT IN SCOPE: th, desc=build the demo, for a human, links=["D-1"], refs=[]
-  <ts> lead set status=running
-    kit=<kit>
 NOT IN SCOPE: the other modules
 CHECK: python3 -m unittest
 Full report -> write to <repo>/pm/stages/01-software-demo/notes/team/sr2-r1.md (a required deliverable; overrides any "no report/documentation files" rule): paths produced, how verified, open points, every claim tagged CONFIRMED / LIKELY / GUESS with its cite, and the line `Ready to commit: <repo-relative paths>` when files changed.

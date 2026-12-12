@@ -312,6 +312,33 @@ def test_the_brief_text_lives_in_the_template_only() -> None:
                                               r"scope|check|reports|round)", template)
 
 
+def test_a_failed_render_leaves_the_task_open_and_writes_no_file() -> None:
+    """crit14 B m1: the task is marked running only after the brief is written; a
+    template that cannot be read exits 1 with the task open and no file."""
+    def load(name: str, file: str) -> Any:
+        spec = importlib.util.spec_from_file_location(name, HERE / file)
+        assert spec is not None and spec.loader is not None
+        mod: Any = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+    tb: Any = load("rk_taskbrief_t", "taskbrief.py")
+    tb.LOAD.append(load)
+    good: Path = tb.TEMPLATE
+    r: Path = repo("failpath")
+    tb.TEMPLATE = TMP / "no-such-template.md"
+    try:
+        rc: int = tb.main(
+            ["T-1", "--to", "sr2", "--repo", str(r)], lambda *_: ("c", "m", "high")
+        )
+    finally:
+        tb.TEMPLATE = good
+    assert rc == 1, rc
+    assert status_of(r, "T-1") == "open"
+    assert not team_dir(r).exists() or not list(team_dir(r).glob("*")), "wrote a file"
+
+
 def test_zero_denylist_hits_under_none() -> None:
     """R10: the brief under `none` names no Claude Code tool (exp23's scan_text, the
     one denylist the gate uses; no copy here)."""

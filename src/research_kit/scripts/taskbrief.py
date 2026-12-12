@@ -193,16 +193,6 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
     deliverable, scope, check = parse_note(e.note, e.id)
     reports: Path = reports_dir(ledger, repo, state, e)
     rnd: int = pick_round(reports, a.to, a.round)
-    started: list[str] = []
-
-    def build(st: dict[str, Any]) -> list[dict[str, object]]:
-        cur: Any = st[e.id]
-        if cur.status == "running":
-            return []
-        started.append(f"started {cur.id}: {cur.title}")
-        return [ledger.make_event(who, "set", cur.id, {"status": "running"})]
-
-    ledger.append(repo, build)  # first: the brief's `rk show` lines say running
     caps: ModuleType = _sibling("rk_caps", "caps.py")
     text: str = render(TEMPLATE.read_text(encoding="utf-8"), caps.detect(), {
         "name": a.to, "role": role, "deliverable": deliverable, "task": e.id,
@@ -213,6 +203,18 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
     path: Path = reports / f"{a.to}-brief-{e.id}-r{rnd}.md"
     with path.open("x", encoding="utf-8", newline="\n") as fh:  # never overwrites
         fh.write(text)
+    started: list[str] = []
+
+    def build(st: dict[str, Any]) -> list[dict[str, object]]:
+        cur: Any = st[e.id]
+        if cur.status == "running":
+            return []
+        started.append(f"started {cur.id}: {cur.title}")
+        return [ledger.make_event(who, "set", cur.id, {"status": "running"})]
+
+    # last: a failed render or write leaves the task as it was (the brief's `rk show`
+    # lines show it before the start; brief-check marks it running anyway)
+    ledger.append(repo, build)
     cli, model, effort = tier(repo, role)
     for line in started:
         print(line)
