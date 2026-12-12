@@ -132,6 +132,34 @@ def test_guard_events_are_events_the_hook_accepts() -> None:  # R4
     assert set(caps.GUARD_EVENTS) <= set(hook.EVENTS)
 
 
+IMPERATIVES: tuple[str, ...] = (
+    "write", "check", "do", "run", "use", "send", "start", "end", "wait", "poll",
+    "ask", "read", "keep", "put", "make", "call", "list", "stay", "go", "no",
+)
+
+
+def test_forms_are_phrases_that_read_after_via() -> None:  # I1; crit14 B2
+    """`{{ASK}}` renders as `via <form>`: a form is a noun phrase, not a clause that
+    opens with a verb. A word list, not a parser: it catches the usual slip."""
+    for name in caps.known():
+        for v, ent in caps.load(name)["verbs"].items():
+            first: str = ent["form"].split()[0].lower().rstrip(",:;")
+            assert first not in IMPERATIVES, (name, v, ent["form"])
+            assert not ent["form"].endswith("."), (name, v, ent["form"])
+
+
+def test_detect_env_of_each_file_is_what_detect_reads() -> None:  # crit14 m4
+    """detect() names the signal itself; the file's detect.env must be that signal,
+    so the two cannot drift (a file naming another variable fails here)."""
+    for name in caps.known():
+        var: str | None = caps.load(name)["detect"]["env"]
+        if var is None:
+            assert caps.detect({}) == "none" and name == "none", name
+        else:
+            assert caps.detect({var: "x"}) == name, (name, var)
+            assert caps.detect({}) != name, name
+
+
 def test_none_has_no_enforced_guard() -> None:
     for g, ent in caps.load("none")["guards"].items():
         assert ent["event"] is None, g

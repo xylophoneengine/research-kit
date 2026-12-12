@@ -8,11 +8,11 @@
     },
     "SPAWN": {
       "short": "inline",
-      "form": "no teammate tool: do the work in this session, or write a brief file for the user to start elsewhere"
+      "form": "this session itself (no teammate tool): the work stays here, or goes into a brief file the user starts elsewhere"
     },
     "MESSAGE": {
       "short": "plain-text",
-      "form": "write it in the reply to the user; no teammate channel exists"
+      "form": "the reply to the user (no teammate channel exists)"
     },
     "ROSTER": {
       "short": "rk-list",
@@ -20,11 +20,11 @@
     },
     "DONE": {
       "short": "report-file",
-      "form": "write the report file, then end the reply with its path as the last line"
+      "form": "the report file, with its path as the last line of the reply"
     },
     "WAIT": {
       "short": "poll-file",
-      "form": "check the report file or rk list at a capped interval; no background watch tool exists"
+      "form": "a check of the report file or rk list at a capped interval (no background watch tool)"
     }
   },
   "guards": {

@@ -23,9 +23,9 @@ TMP: Path = Path(tempfile.mkdtemp(prefix="test_snapshot-"))
 STAMP: str = r"auto-\d{8}T\d{6}Z"
 
 
-def wrapper(name: str, body: str) -> Path:
-    """An executable `rk` stand-in in its own temp folder."""
-    p: Path = TMP / name / "rk"
+def wrapper(name: str, body: str, exe: str = "rk") -> Path:
+    """An executable stand-in (`rk`, or `exe`) in its own temp folder."""
+    p: Path = TMP / name / exe
     p.parent.mkdir(parents=True)
     p.write_text("#!/bin/sh\n" + body, encoding="utf-8")
     p.chmod(0o755)
@@ -33,18 +33,38 @@ def wrapper(name: str, body: str) -> Path:
 
 
 REAL: Path = wrapper("real", f'exec "{sys.executable}" -I "{RK}" "$@"\n')
+# a console script as uv installs one: sys.argv[0] is the script, an executable file
+CONSOLE: Path = TMP / "console" / "rk"
+CONSOLE.parent.mkdir()
+CONSOLE.write_text(
+    f"#!{sys.executable}\n"
+    "import importlib.util, sys\n"
+    f"spec = importlib.util.spec_from_file_location('rk_main', {str(RK)!r})\n"
+    "mod = importlib.util.module_from_spec(spec)\n"
+    "spec.loader.exec_module(mod)\n"
+    "sys.exit(mod.main())\n", encoding="utf-8",
+)
+CONSOLE.chmod(0o755)
 
 
 def run(
-    args: list[str], cwd: Path, rk: Path = REAL, **extra: str
+    args: list[str], cwd: Path, rk: Path | None = REAL, **extra: str
 ) -> subprocess.CompletedProcess[str]:
+    """`rk <args>` through rk.py; `rk` None: the command is the console script
+    CONSOLE and RK_BIN is not set."""
     env: dict[str, str] = {
         "PATH": "/usr/bin:/bin", "HOME": str(TMP), "XDG_CACHE_HOME": str(TMP / "c"),
-        "RK_INDEX_DIR": str(TMP / "i"), "RK_BIN": str(rk), **extra,
+        "RK_INDEX_DIR": str(TMP / "i"), **extra,
     }
+    if rk is not None:
+        env.setdefault("RK_BIN", str(rk))
+    cmd: list[str] = (
+        [sys.executable, "-I", str(RK), *args] if rk is not None
+        else [str(CONSOLE), *args]
+    )
     return subprocess.run(
-        [sys.executable, "-I", str(RK), *args], cwd=cwd, env=env, check=False,
-        capture_output=True, text=True, timeout=120,
+        cmd, cwd=cwd, env=env, check=False, capture_output=True, text=True,
+        timeout=120,
     )
 
 
@@ -138,6 +158,38 @@ def test_a_hung_rk_leaves_a_line_each_and_ends_in_time() -> None:
     body: str = files(r)[0].read_text(encoding="utf-8")
     want: str = f"## rk list\n{note}\n## rk recent -n 30\n{note}\n## git status"
     assert want in body, body
+
+
+def test_no_inner_rk_leaves_a_line_each() -> None:  # crit14 m2
+    r: Path = repo("norkbin")
+    assert run(["handoff", "snapshot"], r, RK_BIN="/nonexistent/rk").returncode == 0
+    note: str = "(rk not found: nothing from rk here)"
+    body: str = files(r)[0].read_text(encoding="utf-8")
+    want: str = f"## rk list\n{note}\n## rk recent -n 30\n{note}\n## git status"
+    assert want in body, body
+
+
+def test_the_running_rk_is_the_inner_rk_when_rk_bin_is_unset() -> None:  # m2
+    r: Path = repo("console")
+    p: subprocess.CompletedProcess[str] = run(["handoff", "snapshot"], r, rk=None)
+    assert p.returncode == 0, p.stderr
+    body: str = files(r)[0].read_text(encoding="utf-8")
+    assert "rk not found" not in body and "T-1" in body, body
+
+
+def test_git_notes_name_their_cause() -> None:  # crit14 m3
+    nogit: Path = TMP / "emptypath"
+    nogit.mkdir()
+    r: Path = repo("git127", git=True)
+    assert run(["handoff", "snapshot"], r, PATH=str(nogit)).returncode == 0
+    body: str = files(r)[0].read_text(encoding="utf-8")
+    assert "## git status --short\n(git not found: nothing from git here)\n" in body
+    assert "no git repository" not in body, body
+    failing: Path = wrapper("gitfail", "exit 3\n", "git")
+    r2: Path = repo("git3", git=True)
+    assert run(["handoff", "snapshot"], r2, PATH=str(failing.parent)).returncode == 0
+    body = files(r2)[0].read_text(encoding="utf-8")
+    assert "(git status failed, exit 3: nothing from git here)" in body, body
 
 
 def main() -> int:

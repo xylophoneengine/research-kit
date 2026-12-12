@@ -2840,6 +2840,8 @@ def _rk_part(args: list[str], root: str) -> str:
     rc, out = _rk_run(args, root)
     if rc == 124:
         return f"(rk did not answer in {_rk_timeout():g} s: nothing from rk here)\n"
+    if rc == 127 and not out:  # _rk_run found no rk
+        return "(rk not found: nothing from rk here)\n"
     return out
 
 
@@ -2860,13 +2862,18 @@ def snapshot(root: str, tok: str) -> str:
         ]
         # DB-214: bounded as the rk sections are (a hung git sets _HUNG too: pre runs
         # no rk after this)
+        # LC_ALL=C: the "not a git repository" test below reads git's English text
         rc, out = _run(["git", "-C", root, "status", "--short"], root,
-                       timeout=_rk_timeout())
+                       env={**os.environ, "LC_ALL": "C"}, timeout=_rk_timeout())
         if rc == 124:
             wait: float = _rk_timeout()
             out = f"(git did not answer in {wait:g} s: nothing from git here)\n"
-        elif rc != 0:  # no repo (or no git): a line, not git's error text
+        elif rc == 127:
+            out = "(git not found: nothing from git here)\n"
+        elif rc != 0 and "not a git repository" in out:  # a line, not git's text
             out = "(no git repository here: nothing from git)\n"
+        elif rc != 0:
+            out = f"(git status failed, exit {rc}: nothing from git here)\n"
         parts += ["## git status --short\n", out]
         tail: str = f"-{tok}" if tok else ""
         f: Path = d / f"auto-{time.strftime('%Y%m%dT%H%M%SZ', now)}{tail}.md"
@@ -2901,6 +2908,9 @@ def snapshot_main(argv: list[str]) -> int:
         print("error: no ledger here (pm/ledger.jsonl): nothing written",
               file=sys.stderr)
         return 1
+    me: str = os.path.abspath(sys.argv[0])  # the running rk is the inner rk (I3), so a
+    if not os.environ.get("RK_BIN") and os.path.isfile(me) and os.access(me, os.X_OK):
+        os.environ["RK_BIN"] = me  # shell run by path (uvx, a venv) still finds rk
     if tok is None:
         sid: str = (
             os.environ.get("RK_SESSION_ID", "").strip()

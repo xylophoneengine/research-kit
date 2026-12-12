@@ -8,7 +8,7 @@
     },
     "SPAWN": {
       "short": "Agent",
-      "form": "the Agent tool, subagent_type research-kit:worker-<effort> (the tier line names the effort)"
+      "form": "the Agent tool with name (role + number), model and subagent_type research-kit:worker-<effort> (the tier line gives model and effort)"
     },
     "MESSAGE": {
       "short": "SendMessage",
