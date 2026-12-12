@@ -870,6 +870,38 @@ for c in 'read -p "a[1]" x < /tmp/s/p' 'read -p PATH x < /tmp/s/p' 'read -p "pat
   'read -p "path[1]?x: " < /tmp/s/p'; do
   tm deny "$c"
 done
+# DB-218, D-399: a pane teammate's input has agent_type and no agent_id (as a lead started
+# with --agent); its Claude Code process (CLAUDE_PID, counted while CLAUDE_CODE_SESSION_ID is
+# the input's session_id) was started with --team-name. It gets the subagent rules: the waste
+# helper, an ask and M are denied. The --agent lead and another session's pid get the lead's.
+fake() { # fake <args>: pid of a process whose command line holds the args
+  python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
+  local p=$! i=0
+  while [ $i -lt 50 ] && ! ps -o args= -p "$p" | grep -q -e "$1"; do sleep 0.1; i=$((i + 1)); done
+  echo "$p"
+}
+TP="$(fake --team-name t --agent-id m@t --agent-type general-purpose)"
+LP="$(fake --agent general-purpose)"
+pane() { # pane <CLAUDE_PID> <env session id> <command> [reason]: the decision (none for
+  # none), or with a 4th argument its reason
+  local got
+  got="$(jq -n --arg c "$3" --arg d "$CLAUDE_PROJECT_DIR" \
+    '{tool_input:{command:$c},cwd:$d,agent_type:"general-purpose",session_id:"s-pane"}' |
+    env CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID="$2" "$BASH" "$G" |
+    jq -r ".hookSpecificOutput.permissionDecision${4:+Reason} // empty")"
+  [ -n "${4:-}" ] || got="${got:-none}"
+  printf '%s\n' "$got"
+}
+for c in "bash $W sr1 t f" "echo 'unclosed" 'sudo --weird v git branch -d b' 'touch notes.md'; do
+  [ "$(pane "$TP" s-pane "$c")" = deny ] || { echo "FAIL pane teammate not denied: $c"; fail=1; }
+  want="$(pane "" "" "$c")"
+  [ "$want" != deny ] || { echo "FAIL lead denied: $c"; fail=1; }
+  [ "$(pane "$LP" s-pane "$c")" = "$want" ] || { echo "FAIL --agent lead not as the lead: $c"; fail=1; }
+  [ "$(pane "$TP" s-other "$c")" = "$want" ] || { echo "FAIL another session's pid counted: $c"; fail=1; }
+done
+case "$(pane "$TP" s-pane "bash $W sr1 t f" reason)" in
+  *"Lead:"*|"") echo "FAIL pane teammate waste reason text"; fail=1;; esac
+kill "$TP" "$LP" 2>/dev/null
 # DB-197: a hook started with an open stdin that sends nothing returns in time (no decision)
 s0=$SECONDS; out="$("$BASH" "$G" < <(sleep 9))"
 [ $((SECONDS - s0)) -le 6 ] && [ -z "$out" ] || { echo "FAIL silent open stdin: $((SECONDS - s0)) s, out=$out"; fail=1; }

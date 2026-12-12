@@ -497,6 +497,24 @@ def _rk_run(
     return _run([rk, *args], cwd, stdin, merge, env, timeout)
 
 
+def _teammate(data: dict[str, object]) -> bool:
+    """True for a call from a subagent (its input carries agent_id) or from a pane
+    teammate (DB-218, D-399). A pane teammate is its own session, so its input has no
+    agent_id; its Claude Code process (CLAUDE_PID) was started with --team-name. A
+    lead started with --agent carries agent_type as a teammate does, never that flag.
+    CLAUDE_PID counts only while CLAUDE_CODE_SESSION_ID is the input's session_id
+    (Claude Code sets both for its hooks; a test run from inside a session inherits
+    them, without that id). No ps (Windows) or no match: False, the lead's rules."""
+    if _field(data, "agent_id"):
+        return True
+    sid: str = _field(data, "session_id")
+    pid: str = os.environ.get("CLAUDE_PID", "")
+    if not sid or sid != os.environ.get("CLAUDE_CODE_SESSION_ID") or not pid.isdigit():
+        return False
+    rc, out = _run(["ps", "-o", "args=", "-p", pid], "/", merge=False)
+    return rc == 0 and " --team-name " in out
+
+
 def _worktree_ledger(root: str) -> bool:
     """A linked worktree (a .git file naming <main>/.git/worktrees/, not a
     submodule) whose main checkout holds pm/ledger.jsonl (pm/ local-only: none of
@@ -535,7 +553,7 @@ def _kit_root(root: str) -> str:
 CEILING: int = 9500  # characters of one hook's output (Claude Code cuts at 10,000)
 RECALL_WAIT: float = 3.0  # seconds a hook waits for rk pointers; then it says nothing
 # RK_RECALL_WAIT is cut here: hooks.json sets no timeout, so Claude Code's default
-# applies (60 s or more, not checked here); rk session-start reads the same variable
+# applies (600 s for a command hook); rk session-start reads the same variable
 RECALL_WAIT_MAX: float = 30.0
 RK_TIMEOUT: float = 10.0  # seconds any other rk call may take (RK_HOOK_TIMEOUT)
 _HUNG: list[bool] = [False]  # an rk call ran out of time: no further rk call
@@ -619,7 +637,7 @@ def _file_pointers(data: dict[str, object], root: str) -> int:
     """PreToolUse Edit / Write / MultiEdit of a file in the repo that no deny branch
     took: recall's pointers as additionalContext (3.7 d); lead sessions only."""
     sid: str = _hook_sid(data)
-    if _field(data, "agent_id") or not sid or _recall_off(root):
+    if not sid or _recall_off(root) or _teammate(data):
         return 0
     rel: str = _repo_rel(
         root, _field(data, "cwd") or root, _field(data, "tool_input", "file_path")
@@ -659,7 +677,7 @@ def _question_pointers(data: dict[str, object], root: str) -> int:
     additionalContext; with RK_RECALL_ASK=deny (or first) the call is refused once with
     them as the reason (recall marks the question, so the same one then passes)."""
     sid: str = _hook_sid(data)
-    if _field(data, "agent_id") or not sid or _recall_off(root):
+    if not sid or _recall_off(root) or _teammate(data):
         return 0
     text: str = "\n".join(_strings(data.get("tool_input")))[:2000]
     found: str = _pointers(root, sid, "question", 600, text) if text.strip() else ""
@@ -2414,7 +2432,7 @@ def guard_delete() -> int:
     if not cmd:
         return 0
     powershell: bool = _field(data, "tool_name") == "PowerShell"
-    agent: bool = bool(_field(data, "agent_id"))
+    agent: bool = _teammate(data)
     decision, why, waste = _verdict(cmd, powershell, True)
     if decision == "ledger":  # hunt finding 6: as the ledger guard, in its repos only
         root: str = (
@@ -2617,9 +2635,9 @@ def ledger_guard() -> int:
             "brief that names one only to forbid it is refused too). Do not tell "
             "the agent to work around it via Bash."
         )
-    if _field(data, "agent_id"):
-        return 0  # only the lead hands out work
     if "DELIVERABLE:" not in text:  # cheap pre-filter; brief-check applies the rule
+        return 0
+    if _teammate(data):  # only the lead hands out work (DB-218)
         return 0
     if not _rk_bin():  # R5: the brief cannot be checked, so it is refused
         return _deny(f"A team brief is checked by rk brief-check. {INSTALL}")
@@ -3266,9 +3284,9 @@ def prompt() -> int:
         os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
     )
     if (
-        len(text.strip()) < 12 or _field(data, "agent_id") or not sid
+        len(text.strip()) < 12 or not sid
         or not (Path(_pm_root(root)) / "pm" / "ledger.jsonl").is_file()
-        or _recall_off(root)
+        or _recall_off(root) or _teammate(data)
     ):
         return 0
     found: str = _pointers(root, sid, "prompt", 600, text[:2000])

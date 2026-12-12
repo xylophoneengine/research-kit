@@ -222,6 +222,37 @@ sub() {
 [ "$(sub Edit file_path "$R/pm/ledger.jsonl")" = deny ] ||
   { echo "FAIL subagent edit of the ledger not denied"; fail=1; }
 
+# DB-218, D-399: a pane teammate is its own session: its input has agent_type and no
+# agent_id, as a lead started with --agent has. Its Claude Code process (CLAUDE_PID, counted
+# while CLAUDE_CODE_SESSION_ID is the input's session_id) was started with --team-name.
+fake() { # fake <args>: pid of a process whose command line holds the args
+  python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
+  local p=$! i=0
+  while [ $i -lt 50 ] && ! ps -o args= -p "$p" | grep -q -e "$1"; do sleep 0.1; i=$((i + 1)); done
+  echo "$p"
+}
+TP="$(fake --team-name t --agent-id m@t --agent-type general-purpose)"
+LP="$(fake --agent general-purpose)"
+mate() { # mate <CLAUDE_PID> <env session id> <tool> <field> <value>
+  jq -n --arg t "$3" --arg f "$4" --arg v "$5" \
+    '{tool_name:$t,tool_input:{($f):$v},agent_type:"general-purpose",session_id:"s-pane",cwd:"/nowhere"}' |
+    env CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID="$2" "$BASH" "$G" |
+    jq -r '.hookSpecificOutput.permissionDecision // empty'
+}
+[ -z "$(mate "$TP" s-pane Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" ] ||
+  { echo "FAIL pane teammate helper brief without TASK was denied"; fail=1; }
+[ -z "$(mate "$TP" s-pane SendMessage message $'DELIVERABLE: x\nTASK: T-2')" ] ||
+  { echo "FAIL pane teammate SendMessage was checked"; fail=1; }
+[ "$(mate "$TP" s-pane Edit file_path "$R/pm/ledger.jsonl")" = deny ] ||
+  { echo "FAIL pane teammate edit of the ledger not denied"; fail=1; }
+[ "$(mate "$LP" s-pane Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
+  { echo "FAIL a lead started with --agent skipped the brief check"; fail=1; }
+[ "$(mate "$TP" s-other Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
+  { echo "FAIL CLAUDE_PID of another session counted"; fail=1; }
+[ "$(mate "" "" Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
+  { echo "FAIL agent_type alone skipped the brief check"; fail=1; }
+kill "$TP" "$LP" 2>/dev/null
+
 # corrupt ledger: a brief is refused and names the line; edits stay denied
 C="$(mktemp -d)"
 mkdir -p "$C/pm" && printf '<<<<<<< HEAD\n' > "$C/pm/ledger.jsonl"
