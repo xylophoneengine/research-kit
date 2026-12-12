@@ -19,7 +19,7 @@
 #    to its git top level, or a linked worktree's main checkout): deny Edit, Write and
 #    MultiEdit of those files, and a team brief (Agent or SendMessage with
 #    DELIVERABLE:, not from a subagent); these reasons end with the notice.
-#  - every other call passes. Off until rk runs: the teammate command rule, the
+#  - every other call passes (another tool than these: no output). Off until rk runs: the teammate command rule, the
 #    report-name rule, the compaction lines, recall and the kit notice (they need rk).
 # bash 3.2 and up; bash builtins only (cat when on PATH): no jq, no Python, no grep.
 
@@ -219,11 +219,11 @@ pre_tool() {
         decide deny "A team brief is checked by rk brief-check. $notice"
       fi
       ;;
-    AskUserQuestion) ;;
-    *)
+    Bash | PowerShell | '') # none named: the 0.3.1 guard rows send none
       field command
       shell_rules "$F"
       ;;
+    *) ;; # AskUserQuestion and any other tool pass (arch4 I5)
   esac
 }
 

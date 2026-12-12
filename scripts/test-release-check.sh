@@ -424,6 +424,7 @@ corepath adapters/claude-code/hooks/loader.py 'return _core() / "recall.py"' 'a 
 # 0.3.2: the hook module and session.py are core modules too
 corepath adapters/claude-code/hooks/rk-hook.sh 'python3 "$C/hook.py" pre-tool' 'the launcher'
 corepath guide/install.md 'see session.py' 'a guide page naming session.py'
+corepath src/research_kit/guides/waste.md 'run python3 rk.py' 'a packaged guide (W5)'
 corepath adapters/claude-code/skills/research-kit/SKILL.md 'see ${CLAUDE_PLUGIN_ROOT}/skills/research-kit/template/' 'a core folder'
 # test files feed such names to the code under test as data; scenarios are not scanned (D-302)
 for f in adapters/claude-code/hooks/test-guard-delete.sh adapters/claude-code/hooks/test_x.py \

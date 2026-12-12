@@ -3324,11 +3324,13 @@ def _utf8_stdio() -> None:
             s.reconfigure(encoding="utf-8", errors="replace")
 
 
-# PreToolUse: the tools of the ledger guard's matcher; any other tool (Bash, PowerShell,
-# or none named) goes to the delete guard (m14: dispatch by tool_name)
+# PreToolUse, by tool_name (m14, arch4 I5): the tools of the ledger guard's matcher; Bash,
+# PowerShell or none named (the 0.3.1 guard rows send none) go to the delete guard; any
+# other tool: no output
 LEDGER_TOOLS: frozenset[str] = frozenset(
     {"Agent", "SendMessage", "Edit", "Write", "MultiEdit", "AskUserQuestion"}
 )
+SHELL_TOOLS: frozenset[str] = frozenset({"", "Bash", "PowerShell"})
 HANDOFF_EVENTS: dict[str, str] = {
     "start": "start", "pre-compact": "pre", "post-compact": "post",
 }
@@ -3343,7 +3345,9 @@ def main(argv: list[str]) -> int:
     if event == "pre-tool":
         data: dict[str, object] | None = _stdin_json()
         tool: str = _field(data, "tool_name") if data is not None else ""
-        return ledger_guard(data) if tool in LEDGER_TOOLS else guard_delete(data)
+        if tool in LEDGER_TOOLS:
+            return ledger_guard(data)
+        return guard_delete(data) if tool in SHELL_TOOLS else 0
     if event in HANDOFF_EVENTS:
         return handoff(HANDOFF_EVENTS[event])
     if event == "prompt":

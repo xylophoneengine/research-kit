@@ -163,6 +163,9 @@ for t in Agent SendMessage; do
   CLAUDE_PROJECT_DIR="$R" dec none "$t, no brief" "$(jq -n --arg t "$t" '{tool_name: $t, tool_input: {prompt: "look up X"}}')"
 done
 CLAUDE_PROJECT_DIR="$R" dec none "AskUserQuestion" '{"tool_name": "AskUserQuestion", "tool_input": {"questions": []}}'
+# another tool than the matchers' (arch4 I5): no output, whatever its input holds
+CLAUDE_PROJECT_DIR="$R" dec none "another tool" '{"tool_name": "Read", "tool_input": {"command": "rm -rf x", "file_path": "pm/ledger.jsonl"}}'
+CLAUDE_PROJECT_DIR="$N" dec deny "no tool_name: a shell command (0.3.1 rows)" '{"tool_input": {"command": "rm -rf x"}}'
 r="$(CLAUDE_PROJECT_DIR="$R" bash "$L" pre-tool <<<"$(brief Agent)" | jq -r .hookSpecificOutput.permissionDecisionReason)"
 is brief-reason "A team brief is checked by rk brief-check. $I7" "$r"
 # rk answering: its deny (or no decision) is passed on as it is, the fallback does not run

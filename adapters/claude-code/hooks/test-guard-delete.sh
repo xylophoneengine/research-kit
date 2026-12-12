@@ -927,5 +927,18 @@ s0=$SECONDS; out="$("$BASH" "$G" < <(sleep 9))"
 in="$(jq -n '{tool_input:{command:"rm -rf x"}}')"
 got="$({ printf '%s' "${in:0:20}"; sleep 3; printf '%s' "${in:20}"; } | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
 [ "$got" = deny ] || { echo "FAIL input with a 3 s pause: got=${got:-none}"; fail=1; }
+# 0.3.2 (arch4 I5, R6): rk hook pre-tool picks the guard by tool_name. Bash, PowerShell or
+# none named: the delete guard; another tool: no output; a deny is JSON with exit 0
+for c in '{"tool_name":"Bash","tool_input":{"command":"rm x"}}' '{"tool_input":{"command":"rm x"}}'; do
+  out="$(printf '%s' "$c" | "$BASH" "$G")"
+  case "$out" in *'"permissionDecision": "deny"'*) ;; *) echo "FAIL i5 no deny for $c: $out"; fail=1;; esac
+done
+out="$(printf '%s' '{"tool_name":"Read","tool_input":{"command":"rm x","file_path":"pm/ledger.jsonl"}}' | "$RK_HOOK_BIN" hook pre-tool)"; rc=$?
+[ "$rc" = 0 ] && [ -z "$out" ] || { echo "FAIL i5 another tool: exit $rc, output: $out"; fail=1; }
+out="$(printf '%s' 'not json' | "$RK_HOOK_BIN" hook pre-tool)"; rc=$?
+[ "$rc" = 0 ] && [ -z "$out" ] || { echo "FAIL i5 unparsable input: exit $rc, output: $out"; fail=1; }
+printf '%s' '{"tool_input":{"command":"rm x"}}' | "$RK_HOOK_BIN" hook pre-tool >/dev/null
+[ $? = 0 ] || { echo "FAIL r6 rk hook exits non-zero on a deny"; fail=1; }
+
 [ "$fail" = 0 ] && echo "guard tests ok"
 exit "$fail"

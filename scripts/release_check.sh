@@ -18,8 +18,9 @@
 #   2. stamp: a changed template file with a stamp line has a new stamp
 #   3. size: the AGENTS.md template is at most 24,576 bytes (D-295)
 #   4. the plugin holds no core file (skills/research-kit/{scripts,template,ui})
-#      and no hook, hooks.json, command, skill, template file, README or guide page names
-#      one by path (rk.py, scripts/recall.py): they call rk
+#      and no hook, hooks.json, command, skill, template file, packaged guide
+#      (src/research_kit/guides), README or guide page names one by path (rk.py,
+#      scripts/recall.py): they call rk
 #   5. anon check (scripts/anon_check.sh) over the range, allowlist read
 #      from the tip being checked, not from the working tree. --anon-done
 #      skips it: only the pre-push hook passes it, right after its own anon
@@ -193,7 +194,7 @@ held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
 }
 core='(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic|session|hook)' # the modules of src/research_kit/scripts
 hits="$(git grep -n -I -E "(^|[^[:alnum:]_])$core\\.py|skills/research-kit/(scripts|template|ui)" "$tip" -- \
-  $p/hooks $p/commands $p/skills "$tpl" README.md guide \
+  $p/hooks $p/commands $p/skills "$tpl" src/research_kit/guides README.md guide \
   ':(exclude,glob)**/test-*.sh' ':(exclude,glob)**/test_*.py' | sed "s/^$tip://" || true)"
 [ -z "$hits" ] || {
   printf '%s\n' "$hits" >&2
