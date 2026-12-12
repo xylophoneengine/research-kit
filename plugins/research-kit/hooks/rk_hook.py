@@ -2813,7 +2813,8 @@ def _auto_state(root: str, tok: str) -> None:
         rc, out = _run(["git", "-C", root, "status", "--short"], root,
                        timeout=_rk_timeout())
         if rc == 124:
-            out = f"(git did not answer in {_rk_timeout():g} s: nothing from git here)\n"
+            wait: float = _rk_timeout()
+            out = f"(git did not answer in {wait:g} s: nothing from git here)\n"
         parts += ["## git status --short\n", out]
         tail: str = f"-{tok}" if tok else ""
         f: Path = d / f"auto-{time.strftime('%Y%m%dT%H%M%SZ', now)}{tail}.md"

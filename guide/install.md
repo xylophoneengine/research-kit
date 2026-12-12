@@ -72,3 +72,7 @@ cloud-synced folder `pm/STATUS.md` can be locked; `rk render` rebuilds it later.
 `uv tool uninstall research-kit` (or `pipx uninstall research-kit`), remove the
 plugins in `/plugin`, and delete `pm/`, `AGENTS.md` and the marked research-kit
 blocks in `CLAUDE.md`, `.gitignore` and `.gitattributes` if you want them gone.
+A local-only repo also has a `research-kit (local only)` block in
+`.git/info/exclude`. If `/rk` offered a shortcut and you said yes, delete
+`~/.claude/commands/rk.md`. If you turned on meaning-based search, the model
+folder stays too (steps in [decisions-and-search.md](decisions-and-search.md)).
