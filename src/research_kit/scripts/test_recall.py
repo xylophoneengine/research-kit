@@ -732,6 +732,58 @@ def test_find_with_the_key_but_no_fusion_says_why() -> None:  # arch3 R6, R13
                 assert [c[0] for c in calls] == ["ready"] * 3, calls
 
 
+def find_stderr(repo: Path, *argv: str) -> tuple[str, str]:
+    """`rk find` in-process: (stdout, stderr)."""
+    out: io.StringIO = io.StringIO()
+    err: io.StringIO = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code: int = recall.main(["find", *argv, "--repo", str(repo)])
+    assert code == 0, (argv, out.getvalue(), err.getvalue())
+    return out.getvalue(), err.getvalue()
+
+
+def test_find_says_on_stderr_when_meaning_cannot_run() -> None:  # DB-206, blind12 F4
+    """The key is set but ready() gives a reason (runtime, model folder, unknown
+    setup): plain `rk find` prints the word answer on stdout, unchanged, and one
+    line on stderr naming the reason and `rk semantic status`."""
+    with repo_dir() as repo:
+        seeded(repo)
+        q: tuple[str, ...] = ("keep", "the", "event", "log")
+        plain: str = ok(repo, "find", *q)
+        key_set(repo)
+        for why in (
+            "meaning-based search needs onnxruntime, tokenizers and numpy, which "
+            "this rk does not have: uv tool install ...",
+            "model files not in /x: tokenizer.json missing; run rk semantic on",
+            'unknown semantic setup "kitten" in pm/config.json',
+        ):
+            with semantic_stubs(repo, {"D-9": 0.9}, why=why):
+                out, err = find_stderr(repo, *q)
+                assert out == plain, (why, out)
+                lines: list[str] = err.splitlines()
+                assert len(lines) == 1 and why in lines[0], (why, err)
+                assert "rk semantic status" in lines[0], err
+                assert find_stderr(repo, *q, "--json")[1] == err  # stdout is --json's
+        # nothing to say: a fusing provider, a failing provider (--explain has
+        # it), no key
+        with semantic_stubs(repo, {"D-9": 0.9}):
+            assert find_stderr(repo, *q)[1] == ""
+        with semantic_stubs(repo, {"D-9": 0.9}, fail="provider"):
+            assert find_stderr(repo, *q)[1] == ""
+        (repo / "pm" / "config.json").write_text('{"pm": "tracked"}', encoding="utf-8")
+        with semantic_stubs(repo, {"D-9": 0.9}, why="never asked"):
+            assert find_stderr(repo, *q) == (plain, "")
+
+
+def test_find_partial_coverage_stays_silent_on_stderr() -> None:  # DB-206, D-349
+    with repo_dir() as repo:
+        seeded(repo)
+        _many(repo, 70)
+        with real_vectors(repo):
+            out, err = find_stderr(repo, "numbered", "ruling", "topic", "event")
+        assert out and err == "", (out, err)
+
+
 def fake_model(texts: list[str], is_query: bool) -> list[bytes]:
     """A stand-in embedder: 8 floats from the sha1 of the text, L2-normalised."""
     out: list[bytes] = []

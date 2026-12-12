@@ -36,7 +36,6 @@ DEFAULT: str = "leaf-ir-int8"
 PACKAGES: tuple[str, ...] = ("onnxruntime", "tokenizers", "numpy")
 TIMEOUT_S: float = 60.0
 CHUNK: int = 1 << 20
-KINDS: tuple[str, ...] = ("onnx", "onnx_data", "safetensors", "json")  # R16
 
 # D-346: python_version >= "3.11" and not (darwin and (Intel or macOS < 14)) by De
 # Morgan, with no `not` (not PEP 508); pyproject.toml's extra carries the same text
@@ -48,13 +47,12 @@ INSTALL: str = (
     'uv tool install --python 3.12 "research-kit[semantic] @ '
     'git+https://github.com/xylophoneengine/research-kit"'
 )
-UNSUPPORTED: str = (
-    "meaning-based search needs onnxruntime 1.32: not available on Intel Macs / "
-    "Python < 3.11 / macOS < 14; word search stays"
-)
+# the lines of a machine without the runtime: all start with UNSUPPORTED (the
+# words /rk-init matches on, DB-208), then the cause that applies (DB-205)
+UNSUPPORTED: str = "meaning-based search needs onnxruntime 1.32: not available on"
 NOT_INSTALLED: str = (
     "meaning-based search needs onnxruntime, tokenizers and numpy, which this "
-    f"rk does not have: {INSTALL}"
+    f"rk does not have: {INSTALL}; then run rk semantic on again"
 )
 
 
@@ -151,14 +149,22 @@ def _environment() -> dict[str, str]:
     }
 
 
-def supported(env: Mapping[str, str] | None = None) -> bool:
-    """MARKER evaluated for `env` (the four PEP 508 names) or this machine."""
+def unsupported(env: Mapping[str, str] | None = None) -> str:
+    """"" when MARKER holds for `env` (the four PEP 508 names) or this machine,
+    else the one line naming the test that failed: the hardware first (no reinstall
+    helps), then the Python (a 3.12 reinstall does)."""
     e: Mapping[str, str] = env if env is not None else _environment()
+    if e["sys_platform"] == "darwin":
+        if e["platform_machine"] == "x86_64":
+            return f"{UNSUPPORTED} Intel Macs; word search stays"
+        if _ints(e["platform_release"])[0] < 23:
+            return f"{UNSUPPORTED} macOS before 14; word search stays"
     if _ints(e["python_version"])[:2] < (3, 11):
-        return False
-    if e["sys_platform"] != "darwin":
-        return True
-    return e["platform_machine"] != "x86_64" and _ints(e["platform_release"])[0] >= 23
+        return (
+            f"{UNSUPPORTED} Python {e['python_version']} (needs 3.11 or newer); "
+            f"word search stays, or reinstall rk with Python 3.12: {INSTALL}"
+        )
+    return ""
 
 
 # ---- the model folder --------------------------------------------------------
@@ -238,31 +244,21 @@ def ready(setup: str) -> tuple[Path | None, str]:
     import, no connection: rk find asks this), else (None, one reason line)."""
     if setup not in SETUPS:
         return None, f'unknown semantic setup "{setup}" in pm/config.json'
-    if not supported():
-        return None, UNSUPPORTED
+    why: str = unsupported()
+    if why:
+        return None, why
     if not all(_have(p) for p in PACKAGES):
         return None, NOT_INSTALLED
     folder: Path = model_dir(setup)
-    why: str = _first_problem(setup, folder, False)
+    why = _first_problem(setup, folder, False)
     if why:
         return None, f"model files not in {folder}: {why}; run rk semantic on"
     return folder, ""
 
 
 # ---- the checked download (R16) ----------------------------------------------
-
-
-def _check_manifest(st: Setup) -> None:
-    """Only the four file kinds, only paths inside the folder: before any request."""
-    for f in st.files:
-        parts: list[str] = f.path.split("/")
-        if f.path.rsplit(".", 1)[-1] not in KINDS:
-            raise SemanticError(
-                f"{f.path}: only .onnx, .onnx_data, .safetensors and .json files "
-                "are fetched"
-            )
-        if f.path.startswith("/") or ".." in parts or "" in parts or "\\" in f.path:
-            raise SemanticError(f"{f.path}: not a path inside the model folder")
+# SETUPS is a constant of this file: its file kinds and paths are checked once, by
+# test_manifest_is_the_measured_model, not on every fetch
 
 
 def _failure(st: Setup, folder: Path, why: str) -> SemanticError:
@@ -319,7 +315,6 @@ def fetch(setup: str, folder: Path) -> list[str]:
     import http.client
 
     st: Setup = SETUPS[setup]
-    _check_manifest(st)
     got: list[str] = []
     for f in missing(setup, folder):
         try:
@@ -389,15 +384,13 @@ def _write_key(repo: Path, led: ModuleType, setup: str | None) -> bool:
 
 
 def _vectors_modules() -> tuple[ModuleType, ModuleType]:
-    """(vectors, rkindex) through rk's loader; SemanticError when the kit has no
-    vectors module (an install older than this feature)."""
+    """(vectors, rkindex) through rk's loader; SemanticError when one will not
+    load."""
     try:
         return (
             _sibling("rk_vectors", "vectors.py"),
             _sibling("rk_rkindex", "rkindex.py"),
         )
-    except FileNotFoundError:
-        raise SemanticError("this kit has no vectors module") from None
     except (ImportError, OSError) as e:
         raise SemanticError(str(e)) from None
 
@@ -546,8 +539,9 @@ def main(argv: list[str]) -> int:
     p.add_argument("action", choices=COMMANDS)
     p.add_argument("--repo", type=Path, default=None, help="the project (default: cwd)")
     a: argparse.Namespace = p.parse_args(argv)
-    if a.action != "off" and not supported():  # D-307: say it, write nothing
-        print(UNSUPPORTED)
+    cause: str = unsupported()
+    if a.action != "off" and cause:  # D-307: say it, write nothing
+        print(cause)
         return 1 if a.action == "on" else 0
     led: ModuleType = _sibling("rk_ledger", "ledger.py")
     repo: Path | None

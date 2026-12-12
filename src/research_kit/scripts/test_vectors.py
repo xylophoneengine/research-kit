@@ -361,6 +361,45 @@ def test_load_error_is_one_line() -> None:
             raise AssertionError("no VectorsError")
 
 
+def test_real_model_cosines() -> None:  # DB-207, blind12 F7
+    """The one test that runs the real model: it checks pooling, the 2_Dense
+    layer, the query prompt, the padding token and the safetensors offsets, which
+    every fake above skips. Skips itself, printing why, unless semantic.ready()
+    finds the packages and the model folder (RK_MODEL_DIR, else the per-machine
+    folder: `rk semantic on` puts it there). The cosines are measured values of
+    the pinned model (int8 ONNX, CPU), allowed 1e-3 of drift."""
+    sem: ModuleType = _load("rk_semantic", "semantic.py")
+    folder: Path | None
+    why: str
+    folder, why = sem.ready(sem.DEFAULT)
+    if folder is None:
+        print(f"SKIP test_real_model_cosines: {why}")
+        return
+    embed: Callable[[list[str], bool], list[bytes]] = vectors.load(folder)
+
+    def cos(a: bytes, b: bytes) -> float:
+        return sum(x * y for x, y in zip(vectors._floats(a), vectors._floats(b)))
+
+    log: str = "The ledger is an append-only event log."
+    cats: str = "Cats sleep most of the day."
+    q: bytes = embed(["how do I keep a log of every change"], True)[0]
+    d: list[bytes] = embed([log, cats], False)
+    assert len(q) == len(d[0]) == 4 * 768, (len(q), len(d[0]))
+    ql: bytes = embed([log], True)[0]  # the same text with the query prompt
+    want: dict[str, float] = {
+        "query~log": 0.37798, "query~cats": 0.20541, "log~cats": 0.57854,
+        "log~log": 1.0, "query-prompted log~log": 0.67576,
+    }
+    got: dict[str, float] = {
+        "query~log": cos(q, d[0]), "query~cats": cos(q, d[1]),
+        "log~cats": cos(d[0], d[1]), "log~log": cos(d[0], d[0]),
+        "query-prompted log~log": cos(ql, d[0]),
+    }
+    for k, v in want.items():
+        assert abs(got[k] - v) < 1e-3, (k, got[k], v)
+    assert got["query~log"] > got["query~cats"]  # the order that matters
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

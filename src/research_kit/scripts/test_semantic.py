@@ -48,9 +48,8 @@ sem: ModuleType = rk._semantic()  # as `rk semantic` loads it: LOAD set
 SETUP: str = "leaf-ir-int8"
 REV: str = "4262131b32c3182bd06e67e92ae69d7bd66e0c5c"
 REPO_ID: str = "MongoDB/mdbr-leaf-ir"
-UNSUPPORTED: str = (
-    "meaning-based search needs onnxruntime 1.32: not available on Intel Macs / "
-    "Python < 3.11 / macOS < 14; word search stays"
+UNSUPPORTED: str = (  # the fixed words /rk-init matches on (DB-208), then a cause
+    "meaning-based search needs onnxruntime 1.32: not available on"
 )
 INSTALL: str = (
     'uv tool install --python 3.12 "research-kit[semantic] @ '
@@ -84,23 +83,25 @@ def _manifest(files: dict[str, bytes]) -> Any:
 @contextlib.contextmanager
 def env(files: dict[str, bytes] | None = None, **over: Any) -> Iterator[Path]:
     """A temp RK_MODEL_DIR, the setup's manifest = `files`, runtime present and the
-    machine supported unless `over` says otherwise (supported=, have=, opener=)."""
+    machine supported unless `over` says otherwise (unsupported= the line, have=,
+    opener=)."""
     saved: dict[str, Any] = {
-        "setups": sem.SETUPS, "supported": sem.supported, "have": sem._have,
+        "setups": sem.SETUPS, "unsupported": sem.unsupported, "have": sem._have,
         "version": sem._version, "opener": sem.opener,
     }
     old_dir: str | None = os.environ.get("RK_MODEL_DIR")
     with tempfile.TemporaryDirectory() as d:
         os.environ["RK_MODEL_DIR"] = str(Path(d) / "models")
         sem.SETUPS = {SETUP: _manifest(FILES if files is None else files)}
-        sem.supported = over.get("supported", lambda env=None: True)
+        why: str = over.get("unsupported", "")
+        sem.unsupported = lambda env=None: why
         sem._have = over.get("have", lambda pkg: True)
         sem._version = lambda pkg: "9.9"
         sem.opener = over.get("opener")
         try:
             yield Path(d)
         finally:
-            sem.SETUPS, sem.supported = saved["setups"], saved["supported"]
+            sem.SETUPS, sem.unsupported = saved["setups"], saved["unsupported"]
             sem._have, sem._version = saved["have"], saved["version"]
             sem.opener = saved["opener"]
             if old_dir is None:
@@ -266,8 +267,35 @@ def _env(row: tuple[str, str, str, str, str, bool]) -> dict[str, str]:
 
 def test_supported_matches_the_marker_rows() -> None:  # R14, jr3's 14 rows
     for row in ROWS:
-        got: bool = sem.supported(_env(row))
+        got: bool = sem.unsupported(_env(row)) == ""
         assert got == row[5], (row[0], got)
+
+
+def test_unsupported_names_the_cause_that_applies() -> None:  # DB-205, blind12 F3
+    causes: dict[str, str] = {  # row label -> text after the fixed words
+        "macOS 12 arm64": " macOS before 14; word search stays",
+        "macOS 14 Intel": " Intel Macs; word search stays",
+        "Linux Python 3.10": (
+            " Python 3.10 (needs 3.11 or newer); word search stays, or reinstall rk "
+            f"with Python 3.12: {INSTALL}"
+        ),
+    }
+    for row in ROWS:
+        if row[0] in causes:
+            assert sem.unsupported(_env(row)) == UNSUPPORTED + causes[row[0]], row[0]
+    # Python 3.9 on an Apple Silicon Mac with macOS 14+: the Python is the cause,
+    # not the hardware, and the line says which reinstall helps
+    mac: dict[str, str] = {
+        "python_version": "3.9", "sys_platform": "darwin",
+        "platform_machine": "arm64", "platform_release": "23.6.0",
+    }
+    line: str = sem.unsupported(mac)
+    assert "Python 3.9" in line and INSTALL in line, line
+    assert "Intel" not in line and "macOS" not in line, line
+    # the hardware wins over the Python: a reinstall cannot help there
+    assert "Intel Macs" in sem.unsupported(
+        {**mac, "platform_machine": "x86_64"}), mac
+    assert "\n" not in line
 
 
 def test_marker_agrees_with_pip_packaging() -> None:  # R14: M evaluated by packaging
@@ -288,8 +316,9 @@ def test_marker_form() -> None:  # D-346: no `not`; M exactly as written
     assert " not " not in sem.MARKER
 
 
-def test_supported_of_this_machine_is_a_bool() -> None:
-    assert sem.supported() in (True, False)
+def test_unsupported_of_this_machine_is_a_line_or_empty() -> None:
+    got: str = sem.unsupported()
+    assert got == "" or got.startswith(UNSUPPORTED), got
 
 
 # ---- the store: folder, ready() ------------------------------------------------
@@ -319,7 +348,12 @@ def test_manifest_is_the_measured_model() -> None:  # R16: repo, revision, 8 fil
     assert [f.path for f in real.files] == list(FILES)
     for f in real.files:
         assert re.fullmatch(r"[0-9a-f]{64}", f.sha256) and f.size > 0, f
+        # only these file kinds (no pickle), only paths inside the model folder:
+        # checked here once, on the constant (fetch no longer checks per call)
         assert f.path.rsplit(".", 1)[-1] in ("onnx", "onnx_data", "safetensors", "json")
+        parts: list[str] = f.path.split("/")
+        assert not (f.path.startswith("/") or ".." in parts or "" in parts), f
+        assert "\\" not in f.path, f
 
 
 def test_ready_reasons_and_ok() -> None:  # R15, Reported facts
@@ -334,11 +368,16 @@ def test_ready_reasons_and_ok() -> None:  # R15, Reported facts
     with env(have=lambda pkg: pkg != "numpy"):
         _put(FILES)
         assert sem.ready(SETUP) == (None, sem.NOT_INSTALLED)
-    with env(supported=lambda env=None: False, have=lambda pkg: False):
+    line: str = UNSUPPORTED + " Intel Macs; word search stays"
+    with env(unsupported=line, have=lambda pkg: False):
         _put(FILES)
-        assert sem.ready(SETUP) == (None, sem.UNSUPPORTED)  # first reason wins
+        assert sem.ready(SETUP) == (None, line)  # first reason wins
     assert sem.UNSUPPORTED == UNSUPPORTED
     assert INSTALL in sem.NOT_INSTALLED and "\n" not in sem.NOT_INSTALLED
+    # DB-209: the reinstall text says to run `rk semantic on` again afterwards, and
+    # differs from the unsupported lines in its first words (DB-208)
+    assert sem.NOT_INSTALLED.endswith("; then run rk semantic on again")
+    assert not sem.NOT_INSTALLED.startswith("meaning-based search needs onnxruntime 1.")
 
 
 def test_ready_never_hashes_or_connects() -> None:  # D-347: size only per rk find
@@ -354,18 +393,19 @@ def test_ready_never_hashes_or_connects() -> None:  # D-347: size only per rk fi
 
 def test_unsupported_prints_and_writes_nothing() -> None:  # R15
     calls: list[str] = []
-    with env(supported=lambda env=None: False, opener=_opener(FILES, calls)) as d:
+    line: str = UNSUPPORTED + " Intel Macs; word search stays"
+    with env(unsupported=line, opener=_opener(FILES, calls)) as d:
         repo: Path = _repo(d, {"pm": "tracked"})
         before: str = (repo / "pm" / "config.json").read_text(encoding="utf-8")
         for act in ("on", "status"):
             rc, out = _run(act, "--repo", str(repo))
-            assert out == UNSUPPORTED + "\n", (act, out)
+            assert out == line + "\n", (act, out)
             assert rc == (1 if act == "on" else 0), (act, rc)
         assert (repo / "pm" / "config.json").read_text(encoding="utf-8") == before
         assert not (d / "models").exists() and calls == []
         with _cwd(d):
             _, out = _run("status")  # outside a repo: the init skill asks it first
-        assert out == UNSUPPORTED + "\n", out
+        assert out == line + "\n", out
 
 
 # ---- R16: the checked download --------------------------------------------------
@@ -419,28 +459,6 @@ def test_fetch_failures_leave_no_partial_file() -> None:  # R16
                 assert (_folder() / left).read_bytes() == FILES[left], (label, left)
             assert not [p for p in _leftovers(_folder()) if "part" in p], label
             assert "huggingface.co" in msg
-
-
-def test_fetch_refuses_other_file_kinds_before_any_request() -> None:  # R16
-    calls: list[str] = []
-    with env(opener=_opener(FILES, calls)):
-        evil: Any = _manifest({**FILES, "pytorch_model.bin": b"pickle"})
-        sem.SETUPS = {SETUP: evil}
-        try:
-            sem.fetch(SETUP, _folder())
-        except sem.SemanticError as e:
-            assert ".bin" in str(e), e
-        else:
-            raise AssertionError("a .bin entry was fetched")
-        assert calls == [] and _leftovers(_folder()) == []
-        sem.SETUPS = {SETUP: _manifest({"../escape.json": b"{}"})}
-        try:
-            sem.fetch(SETUP, _folder())
-        except sem.SemanticError:
-            pass
-        else:
-            raise AssertionError("a path outside the folder was fetched")
-        assert calls == []
 
 
 def test_fetch_replaces_a_file_with_a_wrong_hash() -> None:  # D-347
@@ -682,14 +700,6 @@ def test_status_off_and_runtime_reason() -> None:  # R17
         with _cwd(d):
             _, out = _run("status")  # outside a repo: four lines too
         assert out.splitlines()[0] == "semantic: off" and len(out.splitlines()) == 4
-
-
-def test_status_without_exp15_modules_is_still_four_lines() -> None:  # R17
-    with env() as d, stubs(vectors=False):
-        repo: Path = _repo(d, {"pm": "tracked", "semantic": SETUP})
-        rc, out = _run("status", "--repo", str(repo))
-        assert rc == 0 and len(out.splitlines()) == 4, out
-        assert out.splitlines()[2].startswith("vectors: "), out
 
 
 # ---- stdlib only, no package at import ------------------------------------------

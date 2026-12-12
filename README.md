@@ -911,9 +911,10 @@ Off by default (D-250). Word search needs no package and stays what the hooks us
 
 1. Install the extra `semantic` (see Install): three packages, onnxruntime,
    tokenizers and numpy. It needs Python 3.11+, no Intel Mac, macOS 14+; on any
-   other machine `rk semantic on` and `rk semantic status` print `meaning-based
-   search needs onnxruntime 1.32: not available on Intel Macs / Python < 3.11 /
-   macOS < 14; word search stays` and write nothing. The `/rk-init` skill offers it
+   other machine `rk semantic on` and `rk semantic status` print one line, `meaning-based
+   search needs onnxruntime 1.32: not available on` and the cause that applies (Intel
+   Macs, macOS before 14, or the Python version, with the `uv tool install --python
+   3.12` reinstall line), and write nothing. The `/rk-init` skill offers it
    ("Download a search model for meaning-based search? (~25 MB, CPU, local)",
    default no) and prints that line instead of asking on such a machine.
 2. `rk semantic on` in the project: downloads the model once (the small English
@@ -955,7 +956,10 @@ missing again: `rk find` gives the word answer, `--explain` ends with `semantic:
 <fresh> of <n> entries embedded (rk index --embed)`, and each call embeds 64 more, so
 the blend returns by itself; `rk index --embed` embeds the rest at once. Any failure
 (no packages, an unsupported machine, a model file gone) leaves the word answer too,
-with the reason in `--explain`.
+with the reason in `--explain`. When the key is set and meaning search cannot run at
+all (no packages, an unsupported machine, a model folder gone, an unknown setup), `rk
+find` also prints one line on stderr, `semantic: word results only (<reason>); rk
+semantic status`; its stdout stays the word answer.
 
 The model folder is `$RK_MODEL_DIR/leaf-ir-int8@<sha8>/`, else
 `<data>/research-kit/models/leaf-ir-int8@<sha8>/` with `<data>` =

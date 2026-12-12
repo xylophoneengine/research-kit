@@ -1090,8 +1090,9 @@ def _semantic(repo: Path, con: sqlite3.Connection) -> tuple[Provider | None, str
     """(provider, model) when pm/config.json names a semantic setup that is
     ready and, after embedding up to 64 missing entries, every entry has a
     fresh vector (D-349: a partial vector list would lift the oldest entries);
-    (None, the reason) when not; (None, "") without the key or with an
-    unreadable config (D-250: nothing loaded). Only `_cmd_find` calls it: the
+    (None, the reason) when not, the reason also as one stderr line when
+    ready() gives one (runtime, model folder, setup); (None, "") without the
+    key or with an unreadable config (D-250: nothing loaded). Only `_cmd_find` calls it: the
     hooks and the viewer stay word-only (D-303)."""
     led: ModuleType = _ledger()
     try:
@@ -1103,7 +1104,9 @@ def _semantic(repo: Path, con: sqlite3.Connection) -> tuple[Provider | None, str
     try:
         folder: Path | None
         folder, why = _sibling("rk_semantic", "semantic.py").ready(setup)
-        if folder is None:
+        if folder is None:  # meaning cannot run: the word answer says so (DB-206)
+            print(f"semantic: word results only ({why}); rk semantic status",
+                  file=sys.stderr)
             return None, why
         ix: ModuleType = _index()
         if ix.is_memory(con):
