@@ -1,0 +1,157 @@
+"""rk caps and the verb line: which agent tool rk runs in (W6, D-412).
+
+One capability file per tool, src/research_kit/adapters/<harness>.json (I1): the six
+verbs (ASK, SPAWN, MESSAGE, ROSTER, DONE, WAIT) with a short name and a form, and the
+five guards with the hook event that enforces each, or null for advisory. Detection is
+the agent axis only: RK_HARNESS, else CLAUDE_CODE_SESSION_ID, else none. The hook
+module never reads these files (arch4 R5): `guards.*.event` says what the hook does,
+test_caps.py compares it with the hook's EVENTS.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from typing import cast
+
+ADAPTERS: Path = Path(__file__).resolve().parents[1] / "adapters"
+VERBS: tuple[str, ...] = ("ASK", "SPAWN", "MESSAGE", "ROSTER", "DONE", "WAIT")
+GUARDS: tuple[str, ...] = (
+    "delete", "ledger", "brief", "teammate-line", "report-name"
+)
+GUARD_EVENTS: tuple[str, ...] = ("pre-tool",)  # the hook events a guard may name
+NAME_RE: re.Pattern[str] = re.compile(r"[a-z0-9-]+")
+SHORT_RE: re.Pattern[str] = re.compile(r"[A-Za-z0-9._:/-]{1,24}")
+FORM_MAX: int = 160
+RULE_MAX: int = 200
+LINE_MAX: int = 200  # bytes of the verb line (I3)
+FALLBACK: str = "none"
+
+
+def known() -> list[str]:
+    """The harnesses with a capability file: the stems of adapters/*.json, sorted."""
+    return sorted(p.stem for p in ADAPTERS.glob("*.json") if NAME_RE.fullmatch(p.stem))
+
+
+def _env(env: Mapping[str, str] | None) -> Mapping[str, str]:
+    return os.environ if env is None else env
+
+
+def detect(env: Mapping[str, str] | None = None) -> str:
+    """RK_HARNESS non-empty and known: that harness; non-empty and unknown: none; else
+    CLAUDE_CODE_SESSION_ID non-empty: claude-code; else none (R2)."""
+    e: Mapping[str, str] = _env(env)
+    named: str = e.get("RK_HARNESS", "")
+    if named:
+        return named if named in known() else FALLBACK
+    return "claude-code" if e.get("CLAUDE_CODE_SESSION_ID") else FALLBACK
+
+
+def check(data: object, stem: str) -> list[str]:
+    """What is wrong with a capability file's content (R1): exactly the keys of I1,
+    the limits of each text; [] when it is right."""
+    if not isinstance(data, dict):
+        return ["not a JSON object"]
+    bad: list[str] = []
+    if sorted(data) != ["detect", "guards", "harness", "verbs"]:
+        return [f"keys {sorted(data)}, want detect, guards, harness, verbs"]
+    if data["harness"] != stem or not NAME_RE.fullmatch(stem):
+        bad.append(f"harness {data['harness']!r} is not the file stem {stem!r}")
+    det: object = data["detect"]
+    if not (isinstance(det, dict) and list(det) == ["env"]
+            and (det["env"] is None or isinstance(det["env"], str))):
+        bad.append("detect is not {'env': <name> or null}")
+    verbs: object = data["verbs"]
+    if not isinstance(verbs, dict) or sorted(verbs) != sorted(VERBS):
+        bad.append(f"verbs are not exactly {', '.join(VERBS)}")
+    else:
+        for v, ent in verbs.items():
+            short: object = ent.get("short") if isinstance(ent, dict) else None
+            form: object = ent.get("form") if isinstance(ent, dict) else None
+            if not (isinstance(ent, dict) and sorted(ent) == ["form", "short"]
+                    and isinstance(short, str) and SHORT_RE.fullmatch(short)
+                    and isinstance(form, str) and 0 < len(form) <= FORM_MAX
+                    and "\n" not in form):
+                bad.append(f"verb {v}: want short ({SHORT_RE.pattern}) and a one-line "
+                           f"form of at most {FORM_MAX} characters")
+    guards: object = data["guards"]
+    if not isinstance(guards, dict) or sorted(guards) != sorted(GUARDS):
+        bad.append(f"guards are not exactly {', '.join(GUARDS)}")
+    else:
+        for g, ent in guards.items():
+            rule: object = ent.get("rule") if isinstance(ent, dict) else None
+            if not (isinstance(ent, dict) and sorted(ent) == ["event", "rule"]
+                    and (ent["event"] is None or ent["event"] in GUARD_EVENTS)
+                    and isinstance(rule, str) and 0 < len(rule) <= RULE_MAX
+                    and "\n" not in rule):
+                bad.append(f"guard {g}: want event ({'/'.join(GUARD_EVENTS)} or null) "
+                           f"and a one-line rule of at most {RULE_MAX} characters")
+    return bad
+
+
+def load(harness: str) -> dict[str, object]:
+    """The capability file of a known `harness`; ValueError for an unknown name, a
+    file that is not JSON or one `check` refuses."""
+    if harness not in known():
+        raise ValueError(f"unknown harness {harness!r}; known: {', '.join(known())}")
+    try:
+        data: object = json.loads(
+            (ADAPTERS / f"{harness}.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError) as e:
+        raise ValueError(f"adapters/{harness}.json: {e}") from e
+    bad: list[str] = check(data, harness)
+    if bad:
+        raise ValueError(f"adapters/{harness}.json: {'; '.join(bad)}")
+    assert isinstance(data, dict)
+    return data
+
+
+def verb_line(harness: str) -> str:
+    """The session-start verb line (I3), at most LINE_MAX bytes; '' when the file
+    cannot be loaded (a start block never fails for it)."""
+    try:
+        verbs: dict[str, dict[str, str]] = cast(
+            "dict[str, dict[str, str]]", load(harness)["verbs"]
+        )
+    except ValueError:
+        return ""
+    row: str = " ".join(f"{v}={verbs[v]['short']}" for v in VERBS)
+    line: str = f"verbs ({harness}): {row}; forms: rk caps"
+    return line if len(line.encode("utf-8")) <= LINE_MAX else ""
+
+
+def render(harness: str, note: str = "") -> str:
+    """What `rk caps` prints (I1): harness, six verb lines, five guard lines."""
+    cap: dict[str, object] = load(harness)
+    verbs: dict[str, dict[str, str]] = cast("dict[str, dict[str, str]]", cap["verbs"])
+    guards: dict[str, dict[str, str | None]] = cast(
+        "dict[str, dict[str, str | None]]", cap["guards"]
+    )
+    out: list[str] = [f"harness: {harness}{note}"]
+    out += [f"verb {v}: {verbs[v]['form']}" for v in VERBS]
+    for g in GUARDS:
+        ev: str | None = guards[g]["event"]
+        out.append(f"guard {g}: " + (f"enforced ({ev})" if ev else "advisory"))
+    return "\n".join(out) + "\n"
+
+
+def main(argv: list[str]) -> int:
+    """`rk caps`: exit 0 always; with an argument it says what it takes."""
+    if argv:
+        print("usage: rk caps  (RK_HARNESS names the tool; else it is detected)")
+        return 0
+    named: str = os.environ.get("RK_HARNESS", "")
+    note: str = ""
+    if named and named not in known():
+        note = (f" (RK_HARNESS={named} is not a known harness; known: "
+                f"{', '.join(known())})")
+    try:
+        sys.stdout.write(render(detect(), note))
+    except ValueError as e:  # a broken file: still exit 0, one line says why
+        print(f"harness: {FALLBACK} (no capability file: {e})")
+    return 0

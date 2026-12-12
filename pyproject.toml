@@ -31,7 +31,7 @@ package-dir = { "" = "src" }
 # test_rk.py checks that this list holds every non-test module
 packages = ["research_kit"]
 py-modules = [
-    "research_kit.scripts.hook",
+    "research_kit.scripts.caps", "research_kit.scripts.hook",
     "research_kit.scripts.ledger", "research_kit.scripts.notes",
     "research_kit.scripts.recall", "research_kit.scripts.rk",
     "research_kit.scripts.rkindex", "research_kit.scripts.semantic",

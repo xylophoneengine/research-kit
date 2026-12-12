@@ -192,7 +192,7 @@ held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
   printf '%s\n' "$held" >&2
   fail "$p holds core files (the core lives in src/research_kit)"
 }
-core='(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic|session|hook)' # the modules of src/research_kit/scripts
+core='(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic|session|hook|caps)' # the modules of src/research_kit/scripts
 hits="$(git grep -n -I -E "(^|[^[:alnum:]_])$core\\.py|skills/research-kit/(scripts|template|ui)" "$tip" -- \
   $p/hooks $p/commands $p/skills "$tpl" src/research_kit/guides README.md guide \
   ':(exclude,glob)**/test-*.sh' ':(exclude,glob)**/test_*.py' | sed "s/^$tip://" || true)"

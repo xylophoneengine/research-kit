@@ -1,0 +1,52 @@
+{
+  "harness": "none",
+  "detect": {"env": null},
+  "verbs": {
+    "ASK": {
+      "short": "numbered-options",
+      "form": "numbered options in plain text (a question that does not block: rk add deferred --owner user)"
+    },
+    "SPAWN": {
+      "short": "inline",
+      "form": "no teammate tool: do the work in this session, or write a brief file for the user to start elsewhere"
+    },
+    "MESSAGE": {
+      "short": "plain-text",
+      "form": "write it in the reply to the user; no teammate channel exists"
+    },
+    "ROSTER": {
+      "short": "rk-list",
+      "form": "rk list (the running tasks and their owners); no agent roster tool exists"
+    },
+    "DONE": {
+      "short": "report-file",
+      "form": "write the report file, then end the reply with its path as the last line"
+    },
+    "WAIT": {
+      "short": "poll-file",
+      "form": "check the report file or rk list at a capped interval; no background watch tool exists"
+    }
+  },
+  "guards": {
+    "delete": {
+      "event": null,
+      "rule": "no rm, rmdir or git rm in a repo: a file goes to pm/waste (the rule holds, nothing enforces it here)"
+    },
+    "ledger": {
+      "event": null,
+      "rule": "no hand edit of pm/ledger.jsonl, pm/STATUS.md or the viewer stores: every ledger write goes through rk"
+    },
+    "brief": {
+      "event": null,
+      "rule": "a team brief (DELIVERABLE: ...) passes rk brief-check before it is sent"
+    },
+    "teammate-line": {
+      "event": null,
+      "rule": "a teammate runs only read-only or temp-folder lines in a ledger repo; the lead runs the rest"
+    },
+    "report-name": {
+      "event": null,
+      "rule": "no file named REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*.md is asked of a subagent (some tools refuse such a name)"
+    }
+  }
+}

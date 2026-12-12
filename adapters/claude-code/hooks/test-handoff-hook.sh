@@ -300,7 +300,7 @@ for m in start post; do
   out="$(bash "$H" $m)"
   n="$(printf '%s\n' "$out" | grep -n '^# \[research-kit\] Ledger tool' | cut -d: -f1)"
   own="$(printf '%s\n' "$out" | head -n "${n:-0}")"
-  want="$(cd "$R" && "$RK_BIN" session-start --mode $m --budget $((9500 - ${#own} - 1)))"
+  want="$(cd "$R" && RK_HARNESS=claude-code "$RK_BIN" session-start --mode $m --budget $((9500 - ${#own} - 1)))"
   [ -n "$n" ] && [ "$(printf '%s\n' "$out" | tail -n +$((n + 1)))" = "$want" ] ||
     { echo "FAIL r8-$m: the hook's output past its own lines is not rk session-start's"; fail=1; }
   has "r8-$m" "T-1" "$want"; [ "${#out}" -lt 9500 ] || { echo "FAIL r8-$m: ${#out} characters"; fail=1; }

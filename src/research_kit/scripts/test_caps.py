@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Tests for caps.py (rk caps, the verb line) and the capability files in adapters/.
+Run: python3 -I test_caps.py (PASS/FAIL per test).
+
+Every process that runs rk gets a clean environment: no RK_HARNESS, no
+CLAUDE_CODE_SESSION_ID, no RK_SESSION_ID, HOME and the cache folders in a temp dir."""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import importlib.util
+import io
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import traceback
+from collections.abc import Callable
+from importlib.machinery import ModuleSpec
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+HERE: Path = Path(__file__).resolve().parent
+RK: Path = HERE / "rk.py"
+TMP: Path = Path(tempfile.mkdtemp(prefix="test_caps-"))
+VERB_LINE_RE: re.Pattern[str] = re.compile(
+    r"verbs \([a-z0-9-]+\): ASK=\S+ SPAWN=\S+ MESSAGE=\S+ ROSTER=\S+ DONE=\S+ WAIT=\S+"
+    r"; forms: rk caps"
+)
+
+
+def load(name: str, file: str) -> ModuleType:
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(name, HERE / file)
+    assert spec is not None and spec.loader is not None
+    mod: ModuleType = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+caps: ModuleType = load("rk_caps", "caps.py")
+
+
+def env(**extra: str) -> dict[str, str]:
+    """The environment of a run: temp HOME and caches, none of the session signals."""
+    e: dict[str, str] = {
+        "PATH": "/usr/bin:/bin", "HOME": str(TMP), "XDG_CACHE_HOME": str(TMP / "c"),
+        "RK_INDEX_DIR": str(TMP / "i"),
+    }
+    e.update(extra)
+    return e
+
+
+def rk(args: list[str], cwd: Path, **extra: str) -> tuple[int, str, str]:
+    p: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, "-I", str(RK), *args], cwd=cwd, env=env(**extra),
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    return p.returncode, p.stdout, p.stderr
+
+
+def ledger_repo(name: str) -> Path:
+    """A temp repo with one open task, found by rk from its folder."""
+    repo: Path = TMP / name
+    (repo / "pm").mkdir(parents=True)
+    row: dict[str, object] = {
+        "ts": "2026-01-05T09:00:00+00:00", "who": "lead", "ev": "add", "id": "T-1",
+        "f": {"type": "task", "title": "first job", "status": "open", "owner": "sr1",
+              "stage": "", "note": "n", "desc": "d", "links": [], "refs": []},
+    }
+    (repo / "pm" / "ledger.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    return repo
+
+
+# ---- R1: the files ---------------------------------------------------------------
+
+
+def test_known_has_both() -> None:
+    assert caps.known() == ["claude-code", "none"], caps.known()
+
+
+def test_every_file_passes_the_schema() -> None:
+    for p in sorted((HERE.parent / "adapters").glob("*.json")):
+        data: object = json.loads(p.read_text(encoding="utf-8"))
+        assert caps.check(data, p.stem) == [], (p.name, caps.check(data, p.stem))
+        assert caps.load(p.stem)["harness"] == p.stem
+
+
+def test_schema_refuses_each_break() -> None:
+    good: dict[str, Any] = caps.load("claude-code")
+    cases: list[Callable[[dict[str, Any]], object]] = [
+        lambda d: d.pop("guards"),
+        lambda d: d.update(extra=1),
+        lambda d: d.update(harness="other"),
+        lambda d: d.update(detect={"env": 5}),
+        lambda d: d["verbs"].pop("WAIT"),
+        lambda d: d["verbs"].update(NEW={"short": "x", "form": "y"}),
+        lambda d: d["verbs"]["ASK"].update(short="has space"),
+        lambda d: d["verbs"]["ASK"].update(short="x" * 25),
+        lambda d: d["verbs"]["ASK"].update(form="x" * 161),
+        lambda d: d["verbs"]["ASK"].update(form="two\nlines"),
+        lambda d: d["verbs"]["ASK"].update(extra="x"),
+        lambda d: d["guards"].pop("brief"),
+        lambda d: d["guards"]["brief"].update(event="start"),
+        lambda d: d["guards"]["brief"].update(rule="x" * 201),
+        lambda d: d["guards"]["brief"].update(rule=""),
+    ]
+    for i, mutate in enumerate(cases):
+        bad: dict[str, Any] = copy.deepcopy(good)
+        mutate(bad)
+        assert caps.check(bad, "claude-code"), f"case {i} passed"
+    assert caps.check([], "x") and caps.check("s", "x")
+
+
+def test_load_refuses_unknown() -> None:
+    try:
+        caps.load("nope")
+    except ValueError:
+        return
+    raise AssertionError("load('nope') did not raise")
+
+
+def test_guard_events_are_events_the_hook_accepts() -> None:  # R4
+    hook: ModuleType = load("rk_hook_for_caps", "hook.py")
+    for name in caps.known():
+        for g, ent in caps.load(name)["guards"].items():
+            if ent["event"] is not None:
+                assert ent["event"] in hook.EVENTS, (name, g, ent["event"])
+    assert set(caps.GUARD_EVENTS) <= set(hook.EVENTS)
+
+
+def test_none_has_no_enforced_guard() -> None:
+    for g, ent in caps.load("none")["guards"].items():
+        assert ent["event"] is None, g
+
+
+# ---- R2: detection, one test per branch, each alone --------------------------------
+
+
+def test_detect_rk_harness_known() -> None:
+    assert caps.detect({"RK_HARNESS": "claude-code"}) == "claude-code"
+    assert caps.detect({"RK_HARNESS": "none"}) == "none"
+
+
+def test_detect_rk_harness_unknown_is_none() -> None:
+    assert caps.detect({"RK_HARNESS": "codex"}) == "none"
+    assert caps.detect({"RK_HARNESS": "codex", "CLAUDE_CODE_SESSION_ID": "s"}) == "none"
+
+
+def test_detect_rk_harness_wins_over_session_id() -> None:
+    assert caps.detect({"RK_HARNESS": "none", "CLAUDE_CODE_SESSION_ID": "s"}) == "none"
+
+
+def test_detect_session_id() -> None:
+    assert caps.detect({"CLAUDE_CODE_SESSION_ID": "abc"}) == "claude-code"
+    assert caps.detect({"RK_HARNESS": "", "CLAUDE_CODE_SESSION_ID": "abc"}) == (
+        "claude-code"
+    )
+
+
+def test_detect_nothing_is_none() -> None:
+    assert caps.detect({}) == "none"
+    assert caps.detect({"RK_HARNESS": "", "CLAUDE_CODE_SESSION_ID": ""}) == "none"
+
+
+def test_detect_reads_the_process_env_by_default() -> None:
+    rc, out, _ = rk(["caps"], TMP, CLAUDE_CODE_SESSION_ID="abc")
+    assert rc == 0 and out.startswith("harness: claude-code\n"), out
+
+
+# ---- R3: rk caps ------------------------------------------------------------------
+
+
+def test_caps_none_is_all_advisory() -> None:
+    rc, out, err = rk(["caps"], TMP, RK_HARNESS="none")
+    lines: list[str] = out.splitlines()
+    assert rc == 0 and err == "", (rc, err)
+    assert lines[0] == "harness: none", lines[0]
+    assert [ln.split(":")[0] for ln in lines[1:7]] == [
+        f"verb {v}" for v in caps.VERBS
+    ]
+    guards: list[str] = [ln for ln in lines if ln.startswith("guard ")]
+    assert len(guards) == 5 and len(lines) == 12, out
+    assert all(re.fullmatch(r"guard .*: advisory", ln) for ln in guards), guards
+    assert "enforced" not in out
+
+
+def test_caps_claude_code_enforces_through_pre_tool() -> None:
+    rc, out, _ = rk(["caps"], TMP, RK_HARNESS="claude-code")
+    guards: list[str] = [ln for ln in out.splitlines() if ln.startswith("guard ")]
+    assert rc == 0 and len(guards) == 5, out
+    assert all(ln.endswith(": enforced (pre-tool)") for ln in guards), guards
+    assert "verb ASK: the AskUserQuestion tool" in out
+
+
+def test_caps_unknown_harness_says_so_and_exits_0() -> None:
+    rc, out, _ = rk(["caps"], TMP, RK_HARNESS="codex")
+    first: str = out.splitlines()[0]
+    assert rc == 0 and first.startswith("harness: none ("), out
+    assert "RK_HARNESS=codex is not a known harness" in first, first
+    assert "known: claude-code, none" in first, first
+    assert "enforced" not in out
+
+
+def test_caps_with_an_argument_still_exits_0() -> None:
+    rc, out, _ = rk(["caps", "--json"], TMP)
+    assert rc == 0 and out.startswith("usage: rk caps"), out
+
+
+def test_caps_survives_a_broken_file() -> None:
+    saved: Path = caps.ADAPTERS
+    broken: Path = TMP / "broken"
+    broken.mkdir()
+    (broken / "none.json").write_text("{", encoding="utf-8")
+    caps.ADAPTERS = broken
+    buf: io.StringIO = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            assert caps.main([]) == 0
+        assert buf.getvalue().startswith("harness: none (no capability file"), buf
+        assert caps.verb_line("none") == ""
+    finally:
+        caps.ADAPTERS = saved
+
+
+# ---- R9: the verb line --------------------------------------------------------------
+
+
+def test_verb_line_format_and_size() -> None:
+    for name in caps.known():
+        line: str = caps.verb_line(name)
+        assert VERB_LINE_RE.fullmatch(line), line
+        assert len(line.encode("utf-8")) <= 200, (name, len(line))
+    assert caps.verb_line("claude-code") == (
+        "verbs (claude-code): ASK=AskUserQuestion SPAWN=Agent MESSAGE=SendMessage "
+        "ROSTER=ListAgents DONE=SendMessage WAIT=background-watch; forms: rk caps"
+    )
+
+
+def test_session_start_leads_with_the_verb_line_in_both_modes() -> None:
+    repo: Path = ledger_repo("r9")
+    for mode in ("start", "post"):
+        rc, out, _ = rk(["session-start", "--mode", mode], repo, RK_HARNESS="none")
+        first: str = out.splitlines()[0]
+        assert rc == 0 and first == caps.verb_line("none"), (mode, out)
+        assert "T-1" in out
+    rc, out, _ = rk(["session-start"], repo, CLAUDE_CODE_SESSION_ID="abc")
+    assert out.startswith("verbs (claude-code): "), out
+
+
+def test_session_start_verb_line_counts_in_the_budget() -> None:
+    repo: Path = ledger_repo("r9b")
+    line: str = caps.verb_line("none")
+    rc, plain, _ = rk(["session-start"], repo, RK_HARNESS="none")
+    for budget in (len(plain) + 5, len(line) + 40, len(line) + 2):
+        rc, out, _ = rk(
+            ["session-start", "--budget", str(budget)], repo, RK_HARNESS="none"
+        )
+        assert rc == 0 and len(out) <= budget, (budget, len(out))
+        assert out.startswith(line + "\n"), (budget, out)
+    rc, out, _ = rk(["session-start", "--budget", "40"], repo, RK_HARNESS="none")
+    assert rc == 0 and len(out) <= 40 and "verbs (" not in out, out
+
+
+def test_session_start_outside_a_ledger_prints_nothing() -> None:
+    bare: Path = TMP / "bare"
+    bare.mkdir()
+    rc, out, _ = rk(["session-start"], bare, RK_HARNESS="none")
+    assert (rc, out) == (0, ""), out
+
+
+def test_help_names_no_hook() -> None:
+    rc, out, _ = rk(["session-start", "--help"], TMP)
+    assert rc == 0 and "SessionStart hook" not in out, out
+    assert "session start block" in out
+
+
+def main() -> int:
+    tests: list[tuple[str, Callable[[], None]]] = [
+        (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
+    ]
+    failed: list[str] = []
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"PASS {name}")
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:  # SystemExit from argparse too
+            failed.append(name)
+            print(f"FAIL {name}: {type(e).__name__}: {e}")
+            if not isinstance(e, AssertionError):
+                traceback.print_exc(limit=3, file=sys.stdout)
+    if failed:
+        print(f"{len(failed)} of {len(tests)} failed: {', '.join(failed)}")
+        return 1
+    print("all ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

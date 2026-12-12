@@ -191,11 +191,18 @@ each command prints its options with --help):
   rk story ...   rk trace <ID | PATH> ...
       (the project's story by stage and release; why an entry exists and what
       came of it)
+  rk caps   (the agent tool rk runs in: RK_HARNESS, else CLAUDE_CODE_SESSION_ID,
+      else none; its six verbs with their forms, its five guards as enforced or
+      advisory; exit 0)
+  rk handoff snapshot [--token TOK]   (write pm/handoffs/compact/auto-<stamp>
+      [-TOK].md: rk list, rk recent -n 30, git status --short; what the PreCompact
+      hook writes, from any shell)
 
 Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk session-start [--mode start|post] [--clear] [--budget N] [--repo DIR]
-      (the start block: doctor --start, rk list, after a compaction (post) the
-      newest entries, then the session's focus; at most N characters)
+      (the start block: the verb line (rk caps), doctor --start, rk list, after a
+      compaction (post) the newest entries, then the session's focus; at most N
+      characters)
   rk pointers --kind prompt|question|file [--path REL] [--budget N] < text
       (the decision pointers for a prompt, a question or a file, or nothing;
       a file's path comes from --path, else from stdin)
@@ -1078,6 +1085,8 @@ def main() -> int:
         return _load_sibling("rk_hook", "hook.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in SESSION_COMMANDS:  # I4, I5: the hooks'
         return _session().main(sys.argv[1:], _inproc)
+    if len(sys.argv) > 1 and sys.argv[1] == "caps":  # W6: the capability files
+        return _load_sibling("rk_caps", "caps.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
         return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "semantic":
@@ -1122,6 +1131,7 @@ def main() -> int:
         sub.add_parser(name, add_help=False)
     for name in (*RECALL_COMMANDS, *STORY_COMMANDS):  # main() dispatches
         sub.add_parser(name, add_help=False)
+    sub.add_parser("caps", add_help=False)  # dispatched in main() to caps.py
     sub.add_parser("ui", add_help=False)  # dispatched in main() to ui.py
     sub.add_parser("semantic", add_help=False)  # dispatched in main() to semantic.py
     sub.add_parser("hook", add_help=False)  # dispatched in main() to hook.py

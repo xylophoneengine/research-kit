@@ -303,6 +303,16 @@ def start_block(
 # ---- the commands ---------------------------------------------------------------
 
 
+def _verb_line() -> str:
+    """The verb line of the detected harness (caps.py, I3), the first line of the
+    start block; '' when caps.py cannot say (a start block never fails for it)."""
+    try:
+        caps: ModuleType = _sibling("rk_caps", "caps.py")
+        return str(caps.verb_line(caps.detect()))
+    except Exception:  # noqa: BLE001 - no line rather than no start block
+        return ""
+
+
 def _sid() -> str:
     return str(_sibling("rk_ledger", "ledger.py").session_id())  # the one lookup
 
@@ -330,9 +340,9 @@ def _parser(cmd: str) -> argparse.ArgumentParser:
                    help=f"most characters printed (default {CEILING})")
     if cmd == "session-start":
         p.description = (
-            "Print the start block the SessionStart hook shows: doctor --start, rk "
-            "list, after a compaction (--mode post) the newest entries, then the "
-            "session's focus. Nothing outside a ledger repo; exit 0."
+            "Print the session start block: the verb line (rk caps), doctor "
+            "--start, rk list, after a compaction (--mode post) the newest entries, "
+            "then the session's focus. Nothing outside a ledger repo; exit 0."
         )
         p.add_argument("--mode", choices=("start", "post"), default="start")
         p.add_argument("--clear", action="store_true",
@@ -357,9 +367,14 @@ def main(argv: list[str], run: Run) -> int:
     found: str = ""
     confirm: Callable[[], None] | None = None
     if repo is not None and argv[0] == "session-start":
+        verbs: str = _verb_line()
+        room: int = a.budget - (len(verbs) + 1 if verbs else 0)
+        if room <= 0:  # a budget the line does not fit in: no line, the block as ever
+            verbs, room = "", a.budget
         found, confirm = start_block(
-            run, repo, _sid(), a.mode, a.clear, a.budget, bool(a.repo)
+            run, repo, _sid(), a.mode, a.clear, room, bool(a.repo)
         )
+        found = f"{verbs}\n{found}" if verbs else found
     elif repo is not None:
         found, confirm = (  # the hook sends the path on stdin (DB-173)
             _recall("file_pointers", a.budget, repo, _sid(), a.path or (

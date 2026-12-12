@@ -1,6 +1,7 @@
 == start
 rk() <the found rk>
 # [research-kit] Ledger tool: a Bash call keeps no shell state; start each Bash call that uses "rk" with the line above joined to the command by ";" (rk() {...}; rk list); zsh does not word-split a $RK variable; run from the repo root, teammates add --who <name>
+verbs (claude-code): ASK=AskUserQuestion SPAWN=Agent MESSAGE=SendMessage ROSTER=ListAgents DONE=SendMessage WAIT=background-watch; forms: rk caps
 kit <version>
 open 3 (running 0): task 1, decision 1, debt 1
 D-1   open    user <age>  keep the ledger plain
@@ -11,6 +12,7 @@ DB-1  open    lead <age>  old wart
 [surviving-compaction] Context was just compacted and no handoff file of this session (handoff-YYYY-MM-DD-<token>.md, token: none, no session id) was found in <repo>/pm/handoffs/compact. Treat statements in the summary about running agents, running commands and uncommitted work as unverified; check them before acting.
 rk() <the found rk>
 # [research-kit] Ledger tool: a Bash call keeps no shell state; start each Bash call that uses "rk" with the line above joined to the command by ";" (rk() {...}; rk list); zsh does not word-split a $RK variable; run from the repo root, teammates add --who <name>
+verbs (claude-code): ASK=AskUserQuestion SPAWN=Agent MESSAGE=SendMessage ROSTER=ListAgents DONE=SendMessage WAIT=background-watch; forms: rk caps
 kit <version>
 open 3 (running 0): task 1, decision 1, debt 1
 D-1   open    user <age>  keep the ledger plain
