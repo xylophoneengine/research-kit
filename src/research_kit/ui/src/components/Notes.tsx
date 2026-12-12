@@ -100,7 +100,8 @@ function NoteItem({
 }: {
   n: Note;
   onNotes: OnNotes;
-  from?: { id: string; ids: Set<string> }; // D-210: a note on an entry this one supersedes
+  // D-210: a note on an entry this one supersedes ("from"); D-340: on a task of this stage ("task")
+  from?: { id: string; ids: Set<string>; word?: string };
   bare?: boolean;
   onRemoved?: () => void; // after a remove went through (the notes tab's pane moves on)
 }) {
@@ -127,7 +128,7 @@ function NoteItem({
         )}
         {from && (
           <span>
-            from <IdLink id={from.id} ledgerIds={from.ids} />
+            {from.word ?? "from"} <IdLink id={from.id} ledgerIds={from.ids} />
           </span>
         )}
         {n.author === USER && !editing && (
@@ -190,6 +191,7 @@ export function EntryNotes({
   error,
   onNotes,
   before = [],
+  tasks = [],
   ids = new Set(),
 }: {
   id: string;
@@ -197,20 +199,27 @@ export function EntryNotes({
   error: string | null;
   onNotes: OnNotes;
   before?: string[]; // D-210: the ids this entry supersedes, nearest first
-  ids?: Set<string>; // the ledger's ids, for the `from` links
+  tasks?: string[]; // D-340: the ids of the entries whose stage this is (their notes show here too)
+  ids?: Set<string>; // the ledger's ids, for the `from` and `task` links
 }) {
   const [text, setText] = useState("");
   const w = useWrite(onNotes);
-  // a note on this entry, else on one it supersedes: `from` names that one
-  const fromOf = (n: Note): string | undefined =>
-    n.links.includes(id) ? id : before.find((b) => n.links.includes(b));
+  // a note on this entry, else on one it supersedes (`from` names it), else on one of its
+  // tasks (`task` names it)
+  const fromOf = (n: Note): { id: string; word?: string } | undefined => {
+    if (n.links.includes(id)) return { id };
+    const b = before.find((x) => n.links.includes(x));
+    if (b) return { id: b };
+    const t = tasks.find((x) => n.links.includes(x));
+    return t ? { id: t, word: "task" } : undefined;
+  };
   const on = (notes?.notes ?? []).filter((n) => fromOf(n) !== undefined);
   const user = on.filter((n) => n.author === USER);
   const agent = on.filter((n) => n.author !== USER);
   const item = (n: Note) => {
     const src = fromOf(n);
     return (
-      <NoteItem key={n.id} n={n} onNotes={onNotes} from={src && src !== id ? { id: src, ids } : undefined} />
+      <NoteItem key={n.id} n={n} onNotes={onNotes} from={src && src.id !== id ? { ...src, ids } : undefined} />
     );
   };
   return (

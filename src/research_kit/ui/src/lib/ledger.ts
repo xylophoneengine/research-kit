@@ -448,16 +448,17 @@ export function noteGroups(
     const known = n.links.filter((x) => entries.has(x));
     if (known.length === 0) none++;
     const under = new Set<string>(); // once per entry, also with several links on one chain
-    // DB-186: the stage of a linked entry counts it too, as the link filter (linkKeys) matches it
-    for (const x of known) {
-      const st = entries.get(x)?.stage;
-      if (st && entries.has(st)) under.add(st);
-    }
     for (const x of known) {
       for (let cur: unknown = x; typeof cur === "string" && entries.has(cur) && !under.has(cur); ) {
         under.add(cur);
         cur = entries.get(cur)?.extra.superseded_by;
       }
+    }
+    // DB-186: the stage of a linked entry counts it too, as the link filter (linkKeys) matches it;
+    // after the chains, so a linked stage keeps its own supersede chain (DB-198)
+    for (const x of known) {
+      const st = entries.get(x)?.stage;
+      if (st && entries.has(st)) under.add(st);
     }
     for (const x of under) count.set(x, (count.get(x) ?? 0) + 1); // under each linked entry
   }

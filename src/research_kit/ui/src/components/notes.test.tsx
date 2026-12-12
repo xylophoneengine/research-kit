@@ -397,3 +397,22 @@ test("parseLinks: ids split on spaces and commas, empty parts dropped", () => {
   expect(parseLinks(" T-1, D-2  S-3,,")).toEqual(["T-1", "D-2", "S-3"]);
   expect(parseLinks("")).toEqual([]);
 });
+
+test("DB-198: the days in the Notes section, the notes table and the inbox table are the local day, not the writer's (DB-189)", () => {
+  // 23:30 at -10:00 is the next day east of it
+  const late = "2026-11-13T23:30:00-10:00";
+  const d = new Date(late);
+  const local = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const nt = note("N-9", "user", "late one", ["T-1"], late);
+  const it = item("I-9", "pending", { created: late, updated: late });
+  const cell = (html: string, id: string): string =>
+    txt(new RegExp(`<tr[^>]*data-row="${id}"[^>]*>([\\s\\S]*?)</tr>`).exec(html)?.[1] ?? "");
+  // the pane's Notes section
+  expect(txt(noteLis(detail({ notes: [nt], inbox: [] }, null, "T-1"))[0][1])).toContain(local);
+  // the notes tab's date cell
+  expect(cell(renderToStaticMarkup(<NotesTab rows={[nt]} total={1} error={null} {...walk} />), "N-9")).toContain(local);
+  // the inbox tab's date cell
+  expect(
+    cell(renderToStaticMarkup(<InboxTab rows={[it]} total={1} error={null} onNotes={() => {}} {...walk} />), "I-9"),
+  ).toContain(local);
+});

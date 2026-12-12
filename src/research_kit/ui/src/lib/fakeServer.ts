@@ -9,6 +9,7 @@ export type FakeServer = {
   notes: NotesData;
   down: boolean; // every request fails like a stopped server (fetch rejects)
   failLedger: number; // the next n GET /api/ledger answer HTTP 500
+  gate: Promise<void> | null; // GET /api/head answers only when this settles (a slow probe)
   calls: Record<string, number>;
 };
 
@@ -26,19 +27,30 @@ export function newServer(entries: Entry[] = [entry("T-1")]): FakeServer {
     notes: { notes: [], inbox: [] },
     down: false,
     failLedger: 0,
+    gate: null,
     calls: { "/api/head": 0, "/api/ledger": 0, "/api/notes": 0 },
   };
 }
 
 // installs the fake as the global fetch; vi.unstubAllGlobals() takes it away
 export function stubFetch(s: FakeServer): void {
-  vi.stubGlobal("fetch", async (path: string): Promise<Response> => {
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit): Promise<Response> => {
     s.calls[path] = (s.calls[path] ?? 0) + 1;
     if (s.down) throw new TypeError("fetch failed");
     const answer = (status: number, body: unknown): Response =>
       ({ ok: status < 400, status, text: async () => JSON.stringify(body) }) as Response;
-    if (path === "/api/head") return answer(200, s.head);
+    if (path === "/api/head") {
+      const stamp = s.head; // the answer is the stamp as of the request, also when the gate holds it
+      if (s.gate) await s.gate;
+      return answer(200, stamp);
+    }
     if (path === "/api/notes") return answer(200, s.notes);
+    if (path === "/api/notes/remove") {
+      // POST {id}: the note leaves the list; the answer is the notes data, as the real server's
+      const id = (JSON.parse(String(init?.body ?? "{}")) as { id?: string }).id;
+      s.notes = { ...s.notes, notes: s.notes.notes.filter((n) => n.id !== id) };
+      return answer(200, s.notes);
+    }
     if (path === "/api/ledger") {
       if (s.failLedger > 0) {
         s.failLedger -= 1;

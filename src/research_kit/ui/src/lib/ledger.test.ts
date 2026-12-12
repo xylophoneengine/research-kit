@@ -1276,3 +1276,24 @@ test("DB-186: the notes grouping counts a note on an entry of a stage under that
   // one note on the stage and on its task counts once under the stage
   expect(lib.noteGroups([nt("N-4", ["S-8", "T-8"])], ix, types).rows.find((r) => r.id === "S-8")?.n).toBe(1);
 });
+
+test("DB-198: a note on a stage and on one of its tasks counts under what supersedes the stage, as the linked filter picks it", () => {
+  const stage: Entry = { ...base, id: "S-8", type: "stage", title: "08-x", status: "superseded", owner: "", stage: "", extra: { superseded_by: "S-9" } };
+  const next: Entry = { ...base, id: "S-9", type: "stage", title: "09-x", status: "open", owner: "", stage: "" };
+  const task: Entry = { ...base, id: "T-8", type: "task", title: "t", status: "open", owner: "", stage: "S-8" };
+  const ix = new Map([stage, next, task].map((e) => [e.id, e]));
+  const n1: lib.Note = { id: "N-1", text: "x", links: ["S-8", "T-8"], author: "user", created: "2026-11-13", updated: "2026-11-13", history: [] };
+  expect(lib.noteRows([n1], ix, parseRoute("#/notes?link=S-9")).map((n) => n.id)).toEqual(["N-1"]);
+  const g = lib.noteGroups([n1], ix, { task: "T", stage: "S" });
+  expect(g.rows.find((r) => r.id === "S-9")?.n).toBe(1); // the filter and the group agree
+});
+
+test("DB-198: stageSpan's open and close days are the local day, not the writer's (DB-189)", () => {
+  // 23:30 at -10:00 is the next day east of it; the span reads the local clock like the detail pane
+  const late = "2026-11-13T23:30:00-10:00";
+  const st: Entry = { ...base, id: "S-1", type: "stage", title: "01-x", status: "done", owner: "", stage: "", created: late, updated: late };
+  const ev = (line: number, f: Record<string, unknown>, kind: Ev["ev"]): Ev => ({ line, ts: late, who: "lead", ev: kind, id: "S-1", f });
+  const evs = [ev(1, { title: "01-x", status: "open" }, "add"), ev(2, { status: "done" }, "set")];
+  const day = lib.shortDay(localDay(late));
+  expect(lib.stageSpan(stageGroups([st], [st])[0], undefined, evs)).toBe(`${day} – ${day}`);
+});

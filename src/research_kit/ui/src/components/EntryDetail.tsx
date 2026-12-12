@@ -467,6 +467,7 @@ export function EntryDetail({
           error={notesError}
           onNotes={onNotes}
           before={supersededBy(ledger.entries, e.id)}
+          tasks={ledger.entries.filter((x) => x.stage === e.id).map((x) => x.id)}
           ids={ids}
         />
       )}

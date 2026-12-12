@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "@/App";
 import { NotesTab } from "@/components/Notes";
 import { entry, newServer, stubFetch } from "@/lib/fakeServer";
-import { neighbour, type Note } from "@/lib/ledger";
+import { neighbour, noteGroups, type Note } from "@/lib/ledger";
 import { POLL_MS } from "@/useLedger";
 
 beforeEach(() => {
@@ -59,7 +59,9 @@ const ROWS = [
 const noop = (): void => {};
 
 test("a notes column header click sorts: ascending, descending, then the incoming order (DB-125)", () => {
-  const v = render(<NotesTab rows={ROWS} total={3} error={null} selected={null} onSelect={noop} onStep={noop} />);
+  // N-10 is there so that the id column's sort by value differs from a sort by text
+  const rows = [...ROWS, note("N-10", "kim", "j", "2026-11-27T09:00:00+01:00")];
+  const v = render(<NotesTab rows={rows} total={4} error={null} selected={null} onSelect={noop} onStep={noop} />);
   const ids = (): string[] =>
     [...v.container.querySelectorAll("tr[data-row]")].map((r) => r.getAttribute("data-row") ?? "");
   const th = (name: string): HTMLElement => v.getByRole("columnheader", { name: new RegExp(name) });
@@ -67,25 +69,25 @@ test("a notes column header click sorts: ascending, descending, then the incomin
     fireEvent.click(within(th(name)).getByRole("button"));
   };
 
-  expect(ids()).toEqual(["N-3", "N-1", "N-2"]);
+  expect(ids()).toEqual(["N-3", "N-1", "N-2", "N-10"]);
   expect(th("author").getAttribute("aria-sort")).toBe("none");
 
   click("author");
   expect(th("author").getAttribute("aria-sort")).toBe("ascending");
-  expect(ids()).toEqual(["N-2", "N-3", "N-1"]); // abe, mia, zed
+  expect(ids()).toEqual(["N-2", "N-10", "N-3", "N-1"]); // abe, kim, mia, zed
 
   click("author");
   expect(th("author").getAttribute("aria-sort")).toBe("descending");
-  expect(ids()).toEqual(["N-1", "N-3", "N-2"]); // zed, mia, abe
+  expect(ids()).toEqual(["N-1", "N-3", "N-10", "N-2"]); // zed, mia, kim, abe
 
   click("author");
   expect(th("author").getAttribute("aria-sort")).toBe("none");
-  expect(ids()).toEqual(["N-3", "N-1", "N-2"]);
+  expect(ids()).toEqual(["N-3", "N-1", "N-2", "N-10"]);
 
-  click("id"); // another column: numbers by value, N-1 before N-3
+  click("id"); // another column: numbers by value, N-2 before N-10 (by text N-10 would come first)
   expect(th("id").getAttribute("aria-sort")).toBe("ascending");
   expect(th("author").getAttribute("aria-sort")).toBe("none");
-  expect(ids()).toEqual(["N-1", "N-2", "N-3"]);
+  expect(ids()).toEqual(["N-1", "N-2", "N-3", "N-10"]);
 });
 
 test("a hand-sorted notes table hands App the shown order, so the pane steps by it after a remove (DB-190)", () => {
@@ -96,4 +98,56 @@ test("a hand-sorted notes table hands App the shown order, so the pane steps by 
   expect(shown.current).toEqual(["N-2", "N-3", "N-1"]); // abe, mia, zed
   // App removes N-2: the pane moves to the next shown row, N-3 (the default order would give N-1)
   expect(neighbour(shown.current.map((id) => ({ id })), "N-2")).toBe("N-3");
+});
+
+// App with the notes ROWS on the fake server; `confirm` says yes to a remove
+const appWithNotes = async (hash: string): Promise<ReturnType<typeof render>> => {
+  const server = newServer([entry("T-1")]);
+  server.notes = { notes: ROWS, inbox: [] };
+  stubFetch(server);
+  vi.stubGlobal("confirm", () => true);
+  location.hash = hash;
+  const v = render(<App />);
+  await act(async () => {});
+  return v;
+};
+const removeFromPane = async (v: ReturnType<typeof render>): Promise<void> => {
+  await act(async () => {
+    fireEvent.click(v.getByRole("button", { name: "remove" }));
+  });
+};
+
+test("App: a removed note's pane moves to the next row of the table as sorted by hand (DB-190, DB-198)", async () => {
+  const v = await appWithNotes("#/notes?e=N-2");
+  fireEvent.click(within(v.getByRole("columnheader", { name: /author/ })).getByRole("button")); // abe, mia, zed
+  await removeFromPane(v);
+  // N-3 follows N-2 in the sorted table; the default order (newest first) would give N-1
+  expect(location.hash).toContain("e=N-3");
+});
+
+test("App: a removed note's pane steps by the default order when the notes table is not mounted (DB-198)", async () => {
+  // grouped by item: the table is not up, so nothing filled the shown order
+  const v = await appWithNotes("#/notes?group=item&e=N-2");
+  await removeFromPane(v);
+  expect(location.hash).toContain("e=N-1"); // newest first: N-3, N-2, N-1
+});
+
+test("a stage's pane lists the notes on its tasks too, marked with the task id, as the row count does (D-340, DB-204)", async () => {
+  const server = newServer([
+    entry("S-8", { type: "stage", title: "08-x" }),
+    entry("T-8", { stage: "S-8" }),
+    entry("T-9", { stage: "S-7" }),
+  ]);
+  const nt = (id: string, links: string[]): Note => ({ ...note(id, "mia", id, "2026-11-27T10:00:00+01:00"), links });
+  server.notes = { notes: [nt("N-1", ["T-8"]), nt("N-2", ["S-8"]), nt("N-3", ["T-9"])], inbox: [] };
+  stubFetch(server);
+  location.hash = "#/S-8";
+  const v = render(<App />);
+  await act(async () => {});
+  const sect = v.container.querySelector("[data-notes]") as HTMLElement;
+  const lis = [...sect.querySelectorAll("li[data-note]")];
+  expect(lis.map((li) => li.getAttribute("data-note"))).toEqual(["N-1", "N-2"]); // not N-3: a task of S-7
+  expect(lis[0].textContent).toContain("task T-8"); // marked with the task id
+  expect(lis[1].textContent).not.toContain("task"); // a note on the stage itself is not
+  expect(lis.length).toBe(noteGroups(server.notes.notes, new Map(server.ledger.entries.map((e) => [e.id, e])), {}).rows.find((r) => r.id === "S-8")?.n);
 });

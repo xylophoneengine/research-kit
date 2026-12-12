@@ -105,6 +105,7 @@ export default function App() {
   const pendingNotes = useRef<string | null>(null);
   // the note ids as the notes table shows them (hand sort included), for the pane's step after a remove (DB-190)
   const shownNotes = useRef<string[]>([]);
+  const tableUp = route.tab === "notes" && !(route.group && !notesError); // NotesTab is mounted: it fills `shownNotes`
   const scrollNotes = (): void => document.querySelector("[data-notes]")?.scrollIntoView({ block: "start" });
   const atNotes =
     (go: (id: string) => void) =>
@@ -333,7 +334,10 @@ export default function App() {
                       ids={ids}
                       onNotes={setNotes}
                       // crit3 m10: a removed note leaves the rows: the pane moves on, no "no such note"
-                      onRemoved={() => patch({ e: neighbour(shownNotes.current.map((id) => ({ id })), note.id) })}
+                      // by the table's own order only while the table is up (else the ref is stale, DB-198)
+                      onRemoved={() =>
+                        patch({ e: neighbour(tableUp ? shownNotes.current.map((id) => ({ id })) : nRows, note.id) })
+                      }
                     />
                   ) : item ? (
                     <ItemDetail key={item.id} it={item} ids={ids} onNotes={setNotes} />
