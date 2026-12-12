@@ -35,6 +35,23 @@ t() {
   [ "$got" = "$1" ] || { echo "FAIL want=$1 got=$got agent=${3:-}: $2"; fail=1; }
 }
 ta() { t "$1" "$2" a1b2c3; }
+# Timing (DB-86, D-131, crit8 B2): a hook past its timeout gives no decision, the command
+# runs. hooks.json sets none, so Claude Code's default holds: 600 s for a command hook. The
+# timed cases took seconds to minutes before their fixes; now at most ~1.3 s CPU each with
+# /usr/bin/python3 3.9. Judged by CPU time (user + sys of the hook, jq and this shell): 16
+# busy loops on 12 cores raised it by a tenth but wall time by half (DB-217). The wall cap
+# (10x) still catches a stall that spends no CPU.
+TIMEFORMAT='%R %U %S'
+within() { # within <CPU s> <label> <command...>: FAIL over that CPU time or 10x in wall time
+  local tf took
+  tf="$(mktemp)"
+  { time "${@:3}"; } 2>"$tf"
+  took="$(tail -n 1 "$tf" | tr , .)" # wall user sys; a decimal comma in some locales
+  rm -f "$tf"
+  awk -v c="$1" -v t="$took" 'BEGIN { split(t, a, " "); exit !(a[2] + a[3] > c || a[1] > 10 * c) }' &&
+    { echo "FAIL took $took s (wall user sys; limit $1 s CPU): ${2:0:60}"; fail=1; }
+  return 0
+}
 # deny
 t deny 'git --no-pager clean -fd'; t deny 'git -c core.x=1 rm f'; t deny 'git -C d clean -fdx'; t deny 'git status; git clean -f'
 t deny 'rm -rf x'; t deny 'cd a && rm f'; t deny "find . -name '*.pyc' -delete"
@@ -256,14 +273,16 @@ tw none "rg --count --word-regexp --type sh x $V"
 ta deny "git log --outp=/tmp/x -p -- $V"; ta deny "git show HEAD:$V --outpu\\t=/tmp/x"; ta deny "git diff '--out'=/tmp/x $V"
 # crit8 B2: blank_quoted is quadratic; a long line takes the old path at once (deny) instead of
 # running past the hook timeout (a timeout gives no decision and the command runs)
-long="$(printf '%040000d' 0)"; s0=$SECONDS
+long_lines() {
+long="$(printf '%040000d' 0)"
 t deny "rm f; echo \"$long\""; t deny "rm f; grep -E 'a|b' \"$long\""; ta deny "grep x $W; echo \"$long\""
 t none "find . -name x; echo \"$long\""
 near="$(printf '%01940d' 0)"; t none "echo \"x; rm f $near\""; t none "find . -name 'x;$near'"; ta none "grep '$near' $W"
-[ $((SECONDS - s0)) -le 2 ] || { echo "FAIL long lines took $((SECONDS - s0)) s"; fail=1; }
+}
+within 3 'long lines' long_lines  # ~1.1 s CPU (python 3.9)
 # D-131: Python's re backtracks where grep did not; these took seconds to minutes before
 # the patterns were made unambiguous (a timed-out hook gives no decision: the command runs)
-s0=$SECONDS
+backtracking() {
 cc="$(printf -- '-C %.0s' $(seq 60))"
 t deny "git ${cc}status; git clean -fd"; t none "git ${cc}status"
 t none "env $(printf 'A=b %.0s' $(seq 10000))ls"
@@ -277,7 +296,8 @@ t none "$(printf '(env find %.0s' $(seq 999))"; t none "$(printf '(xargs find %.
 sp="$(printf '%9990s' '')"; t none "env${sp}x"
 t deny "$(for i in $(seq 20); do printf 'env%strue\n' "$sp"; done)"$'\nrm -rf x'
 t deny "$(for i in $(seq 4); do printf '%s\n' "$(printf '(env find %.0s' $(seq 190))"; done)"$'\nrm -rf x'
-[ $((SECONDS - s0)) -le 4 ] || { echo "FAIL backtracking cases took $((SECONDS - s0)) s"; fail=1; }
+}
+within 6 'backtracking cases' backtracking  # ~2.4 s CPU (python 3.9)
 # crit1 B1: bash splits words only at blank, tab, newline; a Unicode blank (U+0085, U+00A0,
 # U+2003, U+3000) or U+001C inside a word must not end it (Python's \s would)
 for u in '\302\205' '\302\240' '\342\200\203' '\343\200\200' '\034'; do
@@ -508,13 +528,9 @@ t none "npx -c 'echo hi'"; t none 'yarn add rimraf'; t none 'pnpm remove rimraf'
 reason="$(jq -n '{tool_input:{command:"echo '"'"'x"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"cannot read this (no closing quotation)"*"Rewrite it so the guard can read it,"*) case "$reason" in *TO-WASTE*|*approve*) echo "FAIL subagent unread reason: $reason"; fail=1;; esac;;
   *) echo "FAIL subagent unread reason: $reason"; fail=1;; esac
-# DB-86 timing: each under 1 s (a hook past its timeout gives no decision: the command runs)
-TIMEFORMAT=%R
+# DB-86 timing: each at most 3 s CPU (the slowest, sh|sh|..., ~1.3 s with python 3.9)
 quick() {  # quick <want> <command> [tp]: the PowerShell tool with tp
-  local tf; tf="$(mktemp)"
-  { time "${3:-t}" "$1" "$2"; } 2>"$tf"
-  case "$(tail -n 1 "$tf")" in 0.*) ;; *) echo "FAIL took $(tail -n 1 "$tf") s: ${2:0:60}"; fail=1;; esac
-  rm -f "$tf"
+  within 3 "$2" "${3:-t}" "$1" "$2"
 }
 quick none "$(printf '(env find %.0s' $(seq 999))"
 msg="$(for i in $(seq 950); do printf 'remove the rm wrapper\n'; done)"

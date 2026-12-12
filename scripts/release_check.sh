@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release gate over the commits about to be published. Stops at the first
 # failure with a one-line reason. Run from any worktree of this repo.
-#   bash scripts/release_check.sh [--all | REV-LIST-ARGS]
+#   bash scripts/release_check.sh [--reuse] [--anon-done] [--all | REV-LIST-ARGS]
 # Default range: what a push of this branch to its upstream would send
 # (@{upstream}..HEAD). Without an upstream: origin/main..HEAD; but on a branch
 # that shares no history with origin/main (dev), from the last release's dev
@@ -20,13 +20,29 @@
 #      and no hook, hooks.json, command, skill, template file, README or guide page names
 #      one by path (rk.py, scripts/recall.py): they call rk
 #   5. anon check (scripts/anon_check.sh) over the range, allowlist read
-#      from the tip being checked, not from the working tree
+#      from the tip being checked, not from the working tree. --anon-done
+#      skips it: only the pre-push hook passes it, right after its own anon
+#      check of the same push (its range holds every commit the push sends,
+#      plus the ref names), so one push scans once
 #   6. every test-*.sh / test_*.py under plugins/, scripts/ and src/, run on an
 #      export of the range's tip commit (not the working tree); run a second
 #      time with /bin/bash and /usr/bin/python3 in a bare environment when
 #      those differ from the bash and python3 on PATH
 #   7. claude plugin validate for the marketplace and each plugin (skipped
 #      with a warning when the claude binary is absent)
+# Each suite's line ends with its duration in whole seconds.
+# Pass stamps (DB-217): a PASS writes a stamp, <git common dir>/rk-gate/<key>
+# (shared by all worktrees, in no tracked file). The key hashes every input that
+# decides the result: the range's commits with its boundary (base and tip, so
+# the tree the suites run on), origin/main, the annotated tags that point into
+# the range, the denylist and the gate scripts (release_check.sh, anon_check.sh,
+# anon_check.py as run). No stamp from a FAIL, from a working tree with changes
+# to tracked files or whose tree is not the tip's, or from a run that skipped
+# the system pass or plugin validate. --reuse (the pre-push hook passes it): when
+# the stamp exists, say so in one line and exit 0 without checking. Force the
+# full run: RK_GATE_FULL=1 (e.g. RK_GATE_FULL=1 git push). Not in the key: the
+# versions of bash, python3 and claude; a stamp vouches for the system tools
+# and for the tools on PATH of the run that wrote it.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -34,6 +50,16 @@ fail() { echo "release_check: FAIL $*" >&2; exit 1; }
 cd "$(git rev-parse --show-toplevel)"
 git rev-parse -q --verify 'origin/main^{commit}' >/dev/null ||
   fail "no origin/main ref to compare with (git fetch origin)"
+reuse=""
+anon=1
+while :; do
+  case "${1:-}" in
+    --reuse) reuse=1 ;;
+    --anon-done) anon="" ;;
+    *) break ;;
+  esac
+  shift
+done
 if [ "${1:-}" = --all ]; then
   [ $# -eq 1 ] || fail "--all takes no range"
   set -- HEAD
@@ -61,6 +87,28 @@ if [ "$count" -eq 0 ]; then
 fi
 tip="$(git rev-list --topo-order --max-count=1 "$@")"
 echo "release_check: $count commits ($*), tip ${tip:0:8}"
+
+# pass stamp (DB-217, header): the key, then --reuse, then may this run write one
+common="$(cd "$(git rev-parse --git-common-dir)" && pwd)"
+deny="${ANON_DENYLIST:-${common%/*}/docs/private/denylist.txt}" # as anon_check.py finds it
+key="$({
+  echo "release_check stamp 1"
+  git rev-list --boundary "$@"
+  git rev-parse origin/main
+  git for-each-ref --format='%(objecttype) %(*objectname) %(objectname) %(refname)' refs/tags |
+    awk 'NR == FNR { c[$1]; next } $1 == "tag" && $2 in c' <(git rev-list "$@") -
+  if [ -f "$deny" ]; then git hash-object "$deny"; else echo "no denylist"; fi
+  git hash-object "$here/release_check.sh" "$here/anon_check.sh" "$here/anon_check.py"
+} | git hash-object --stdin)"
+stamp="$common/rk-gate/$key"
+if [ -n "$reuse" ] && [ -z "${RK_GATE_FULL:-}" ] && [ -s "$stamp" ]; then
+  echo "release_check: PASS reused: stamp ${key:0:12} $(cat "$stamp"); RK_GATE_FULL=1 runs it in full"
+  exit 0
+fi
+nostamp="" # why this run writes no stamp
+[ -z "$(git status --porcelain --untracked-files=no)" ] || nostamp="the working tree has changes"
+[ -n "$nostamp" ] || [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$tip^{tree}")" ] ||
+  nostamp="the working tree is not the tip's tree"
 
 # 1. version rule
 version() { # <rev:path> -> version, or nothing if the file is absent there
@@ -136,7 +184,11 @@ hits="$(git grep -n -I -E "(^|[^[:alnum:]_])$core\\.py|skills/research-kit/(scri
 echo "release_check: core paths ok"
 
 # 5. anon check
-bash "$here/anon_check.sh" --allow-from "$tip" "$@" || fail "anon check (hits above)"
+if [ -n "$anon" ]; then
+  bash "$here/anon_check.sh" --allow-from "$tip" "$@" || fail "anon check (hits above)"
+else
+  echo "release_check: anon check done by the pre-push hook for this push"
+fi
 
 # 6. suites, on an export of the tip
 work="$(mktemp -d)"
@@ -159,6 +211,7 @@ sys_py="${RK_SYSTEM_PYTHON:-/usr/bin/python3}"
 passes="path"
 if [ ! -x "$sys_bash" ] || [ ! -x "$sys_py" ]; then
   echo "release_check: no $sys_bash or $sys_py, system pass SKIPPED"
+  nostamp="${nostamp:+$nostamp, }system pass skipped"
 elif [ "$(command -v bash)" -ef "$sys_bash" ] &&
   [ "$(command -v python3)" -ef "$sys_py" ]; then
   echo "release_check: bash and python3 on PATH are the system ones, one pass"
@@ -175,11 +228,12 @@ for pass in $passes; do
     esac
     tag=""
     [ "$pass" = path ] || tag=" ($pass)"
+    s0=$SECONDS
     if ! "${run[@]}" >"$work/log" 2>&1 </dev/null; then
       tail -n 20 "$work/log" >&2
-      fail "suite $t$tag (last lines above)"
+      fail "suite $t$tag after $((SECONDS - s0)) s (last lines above)"
     fi
-    echo "release_check: suite ok $t$tag"
+    echo "release_check: suite ok $t$tag $((SECONDS - s0)) s"
   done
 done
 
@@ -195,5 +249,16 @@ if command -v claude >/dev/null 2>&1; then
   done
 else
   echo "release_check: WARNING claude binary not found, plugin validate SKIPPED" >&2
+  nostamp="${nostamp:+$nostamp, }plugin validate skipped"
 fi
-echo "release_check: PASS"
+if [ -n "$nostamp" ]; then
+  echo "release_check: PASS (no stamp: $nostamp)"
+  exit 0
+fi
+if mkdir -p "${stamp%/*}" &&
+  echo "written $(date '+%Y-%m-%d %H:%M %Z') by a run over $* (tip ${tip:0:8})" >"$stamp.$$" &&
+  mv "$stamp.$$" "$stamp"; then
+  echo "release_check: PASS, stamp ${key:0:12} written (the pre-push hook reuses it)"
+else # the checks passed; a stamp that cannot be written only costs a rerun
+  echo "release_check: PASS (WARNING no stamp: cannot write $stamp)"
+fi

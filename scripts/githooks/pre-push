@@ -2,7 +2,15 @@
 # Checks each pushed ref and refuses the whole push at the first failure. The
 # remote ref picks the check: main and tags get scripts/release_check.sh (after
 # the anon check of the range and the ref names), every other branch
-# scripts/anon_check.sh alone, a deletion nothing. Enable once per clone:
+# scripts/anon_check.sh alone, a deletion nothing. The gate runs with --reuse:
+# when a PASS of the same range and inputs is stamped (DB-217, header of
+# release_check.sh), it says so in one line and skips the rerun; the anon check
+# of the range and the ref names always runs. Force the full gate:
+#   RK_GATE_FULL=1 git push ...
+# and with --anon-done: the anon check above covers every commit the push sends
+# (for a new ref, all the remote lacks) and the ref names, so the gate skips its
+# own and one push scans once (DB-217).
+# Enable once per clone:
 #   git config core.hooksPath scripts/githooks
 # git passes the remote name and URL as arguments and one line per ref on stdin:
 #   <local ref> <local sha> <remote ref> <remote sha>
@@ -67,7 +75,7 @@ while read -r lref lsha rref rsha; do
     exit 1
   }
   [ "$check" = release_check ] || continue
-  bash "$gate" "${grange[@]}" </dev/null || {
+  bash "$gate" --reuse --anon-done "${grange[@]}" </dev/null || {
     echo "pre-push: push refused ($lref); rerun: scripts/release_check.sh ${grange[*]}" >&2
     exit 1
   }
