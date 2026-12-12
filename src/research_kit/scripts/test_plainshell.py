@@ -25,18 +25,19 @@ PKG: Path = HERE.parent
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_plainshell-"))
 
 
-def _load() -> ModuleType:
+def _load(name: str, file: str) -> ModuleType:
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        "rk_plainshell", HERE / "plainshell.py"
+        name, HERE / file
     )
     assert spec is not None and spec.loader is not None
     mod: ModuleType = importlib.util.module_from_spec(spec)
-    sys.modules["rk_plainshell"] = mod
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
 
-ps: ModuleType = _load()
+ps: ModuleType = _load("rk_plainshell", "plainshell.py")
+guide: ModuleType = _load("rk_guide", "guide.py")  # topics() needs no rk loader
 
 
 def run(script: Path, *args: str) -> tuple[int, str]:
@@ -66,13 +67,33 @@ def copy_pkg() -> Path:
 def test_every_denylist_name_hits() -> None:
     names: list[str] = [
         "AskUserQuestion", "SendMessage", "ListAgents", "TaskStop", "TaskCreate",
-        "TeamCreate", "subagent_type", "Agent tool", "Skill tool", "mcp__zotero",
-        "superpowers:brainstorming", "CLAUDE_PLUGIN_ROOT", "SessionStart",
+        "TeamCreate", "subagent_type", "Agent tool", "Skill tool", "Bash tool",
+        "mcp__zotero", "superpowers:brainstorming", "CLAUDE_PLUGIN_ROOT",
+        "SessionStart",
     ]
     for name in names:
         hits: list[str] = ps.scan_text(f"use the {name} here\n")
         assert len(hits) == 1 and hits[0].startswith("1: "), (name, hits)
         assert hits[0][3:] in name, (name, hits)
+
+
+def test_two_word_names_hit_across_one_line_break() -> None:
+    # the guides are hard-wrapped, so "the Agent" / "tool" is a real form (crit14 m1)
+    wrapped: dict[str, list[str]] = {
+        "spawn it via the Agent\ntool with a name": ["1: Agent tool"],
+        "x\nload the Skill  \n   tool first": ["2: Skill tool"],
+        "run it with the Bash\n\ttool": ["1: Bash tool"],
+        "SendMessage, then the Agent\ntool": ["1: SendMessage", "1: Agent tool"],
+        "the Agent tool and\nthe Bash tool": ["1: Agent tool", "2: Bash tool"],
+    }
+    for text, want in wrapped.items():
+        assert ps.scan_text(text) == want, (text, ps.scan_text(text))
+    clean: tuple[str, ...] = (
+        "the Agent\n\ntool", "Bash tools", "Agenttool", "the Bash\ntooling",
+        "a Skill\nset", "<!-- /rk:kinds -->", "<!-- /rk:for -->",
+    )
+    for text in clean:
+        assert ps.scan_text(text) == [], (text, ps.scan_text(text))
 
 
 def test_skill_names_and_slash_commands_match_only_as_tokens() -> None:
@@ -120,9 +141,11 @@ def test_scan_covers_template_kinds_and_every_guide_topic() -> None:
     assert [f"template/kinds/{k}" for k in kinds] == [
         x for x in labels if x.startswith("template/kinds/")
     ], labels
-    for topic in ("setup", "team", "brief", "waste", "zotero", "harness"):
-        assert f"rk guide {topic} --for none" in labels, labels
-    assert not any("global-claude" in x or "compact-instr" in x for x in labels)
+    guides: list[str] = [x for x in labels if x.startswith("rk guide ")]
+    want: list[str] = [f"rk guide {t} --for none" for t in guide.topics()]
+    assert guides == want, (guides, want)  # every topic, none dropped by the listing
+    assert "template/compact-instructions.md" in labels, labels
+    assert not any("global-claude" in x for x in labels), labels
 
 
 def test_scan_fails_on_a_planted_hit() -> None:

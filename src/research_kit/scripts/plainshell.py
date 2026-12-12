@@ -27,35 +27,49 @@ RK: Path = PKG / "scripts" / "rk.py"
 DENY: tuple[re.Pattern[str], ...] = tuple(re.compile(p) for p in (
     r"\b(?P<tok>AskUserQuestion|SendMessage|ListAgents|TaskStop|TaskCreate"
     r"|TeamCreate|subagent_type)\b",
-    r"\b(?P<tok>Agent tool|Skill tool)\b",
     r"(?P<tok>mcp__|superpowers:|CLAUDE_PLUGIN_ROOT)",
     r"\b(?P<tok>SessionStart)\b",
     r"(?P<tok>research-kit(?:-lit)?:[a-z])",
     r"(?:^|[^A-Za-z0-9_./<>-])(?P<tok>/(?:team|rk-[a-z-]+))\b",
 ))
+# the two-word tool names, matched on the whole text so a name the hard wrap splits
+# ("the Agent" / "tool") still hits; "Bash tool" by D-437. No bare /rk: it would hit
+# the `<!-- /rk:... -->` markers of the template.
+TOOL_NAME: re.Pattern[str] = re.compile(
+    r"\b(?P<w>Agent|Skill|Bash)[ \t]*\n?[ \t]*\btool\b"
+)
 # a template stamp line is skipped (N4); the form of ledger.STAMP_RE, whole line
 STAMP_LINE: re.Pattern[str] = re.compile(
     r"<!-- (?:research-kit|research-kit-kind \S+): \S+ -->"
 )
-# what a plain-shell session reads of the template: the core file, the kind files
-# and the pm/ skeleton. Not scanned: global-claude.md (the global-rules block, spec
-# W9) and compact-instructions.md (it goes only into a CLAUDE.md, Claude Code's file).
-TEMPLATE_GLOBS: tuple[str, ...] = ("AGENTS.md", "kinds/*.md", "pm/*.md")
+# what a plain-shell session reads of the template: the core file, the kind files,
+# the pm/ skeleton, and the compact block `rk init` writes even under none. Not
+# scanned: global-claude.md (the global-rules block, spec W9).
+TEMPLATE_GLOBS: tuple[str, ...] = (
+    "AGENTS.md", "kinds/*.md", "pm/*.md", "compact-instructions.md",
+)
 GUARDS: int = 5  # guard lines of `rk caps` (arch4 I1, R3)
 
 
 def scan_text(text: str) -> list[str]:
     """The denylist hits of `text`, one `<line>: <token>` per hit, in line order;
-    [] = clean. Stamp lines are skipped."""
-    hits: list[str] = []
-    for n, line in enumerate(text.splitlines(), 1):
-        if STAMP_LINE.fullmatch(line.strip()):
-            continue
-        found: list[tuple[int, str]] = sorted(
-            (m.start("tok"), m.group("tok")) for p in DENY for m in p.finditer(line)
-        )
-        hits += [f"{n}: {tok}" for _, tok in found]
-    return hits
+    [] = clean. Stamp lines are skipped. A two-word name wrapped across one line
+    break counts on the line of its first word, as `<w> tool`."""
+    lines: list[str] = text.split("\n")
+    stamp: set[int] = {
+        n for n, line in enumerate(lines, 1) if STAMP_LINE.fullmatch(line.strip())
+    }
+    found: list[tuple[int, int, str]] = [
+        (n, m.start("tok"), m.group("tok"))
+        for n, line in enumerate(lines, 1) if n not in stamp
+        for p in DENY for m in p.finditer(line)
+    ]
+    for m in TOOL_NAME.finditer(text):
+        n: int = text.count("\n", 0, m.start()) + 1
+        if n not in stamp:
+            col: int = m.start() - text.rfind("\n", 0, m.start()) - 1
+            found.append((n, col, f"{m.group('w')} tool"))
+    return [f"{n}: {tok}" for n, _, tok in sorted(found)]
 
 
 def env(home: Path) -> dict[str, str]:
@@ -64,8 +78,8 @@ def env(home: Path) -> dict[str, str]:
     return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(home), "XDG_CACHE_HOME": str(home / ".cache"),
-        "RK_INDEX_DIR": str(home / "index"), "RK_HARNESS": "none", "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_CONFIG_NOSYSTEM": "1",
+        "RK_INDEX_DIR": str(home / "index"), "RK_HARNESS": "none",
+        "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_AUTHOR_NAME": "pat", "GIT_AUTHOR_EMAIL": "pat@example.invalid",
         "GIT_COMMITTER_NAME": "pat", "GIT_COMMITTER_EMAIL": "pat@example.invalid",
     }
