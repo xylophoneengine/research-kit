@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import math
 import os
@@ -31,7 +30,6 @@ import time
 from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
-from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -174,23 +172,19 @@ class Line:
 # ---- modules, repo, small helpers ---------------------------------------------
 
 
+# rk.py's loader of a file next to it; rk.py's `_load_sibling` (or ui.py's loader)
+# puts it here when it loads this file (DB-199: one copy of the load-by-path code)
+LOAD: list[Callable[[str, str], ModuleType]] = []
+
+
 def _sibling(name: str, file: str) -> ModuleType:
-    """`file` next to this file: python3 -I drops the script dir from sys.path."""
-    if name in sys.modules:
-        return sys.modules[name]
-    path: Path = Path(__file__).with_name(file)
-    if not path.is_file():
+    """`file` next to this file, as module `name`, through the loader in LOAD."""
+    if name not in sys.modules and not Path(__file__).with_name(file).is_file():
         raise RecallError(f"this kit has no {file} yet")
-    spec: ModuleSpec | None = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None and spec.loader is not None
-    mod: ModuleType = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod  # dataclasses look the module up here
-    try:
-        spec.loader.exec_module(mod)
-    except BaseException:
-        sys.modules.pop(name, None)
-        raise
-    return mod
+    if not LOAD:
+        raise ImportError(f"recall.py needs rk.py's loader for {file}: load it "
+                          "with rk._load_sibling()")
+    return LOAD[0](name, file)
 
 
 def _index() -> ModuleType:

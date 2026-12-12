@@ -276,7 +276,8 @@ _PM_MODES: tuple[str, ...] = ("local", "tracked")
 def _load_sibling(name: str, file: str) -> ModuleType:
     """`file` next to this file: python3 -I drops the script dir from sys.path; one
     module is loaded once (`name` in sys.modules), a failed load is not kept.
-    session.py loads through this one too (DB-172, `_session`)."""
+    A module with a LOAD list gets this loader in it: recall.py, story.py,
+    semantic.py and session.py load their siblings through it (DB-172, DB-199)."""
     if name in sys.modules:
         return sys.modules[name]
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
@@ -291,23 +292,21 @@ def _load_sibling(name: str, file: str) -> ModuleType:
     except BaseException:
         sys.modules.pop(name, None)
         raise
+    load: object = getattr(mod, "LOAD", None)
+    if isinstance(load, list):
+        load[:] = [_load_sibling]
     return mod
 
 
 def _session() -> ModuleType:
-    """session.py (rk session-start, rk pointers) with this file's loader handed in:
-    it loads ledger.py and recall.py through `_load_sibling` (DB-172: no copy)."""
-    mod: ModuleType = _load_sibling("rk_session", "session.py")
-    mod.LOAD[:] = [_load_sibling]
-    return mod
+    """session.py (rk session-start, rk pointers), this file's loader in it."""
+    return _load_sibling("rk_session", "session.py")
 
 
 def _semantic() -> ModuleType:
-    """semantic.py (rk semantic) with this file's loader handed in, as `_session`;
-    only `rk semantic` loads it here (the hooks never do, D-303)."""
-    mod: ModuleType = _load_sibling("rk_semantic", "semantic.py")
-    mod.LOAD[:] = [_load_sibling]
-    return mod
+    """semantic.py (rk semantic), this file's loader in it; only `rk semantic`
+    loads it here (the hooks never do, D-303)."""
+    return _load_sibling("rk_semantic", "semantic.py")
 
 
 ledger: ModuleType = _load_sibling("rk_ledger", "ledger.py")

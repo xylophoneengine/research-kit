@@ -22,12 +22,11 @@ from __future__ import annotations
 import argparse
 import datetime
 import html
-import importlib.util
 import json
 import re
 import sqlite3
 import sys
-from importlib.machinery import ModuleSpec
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -49,18 +48,17 @@ STRIP_STAGES: int = 40  # stage bars in the page's time strip
 RELEASES_SHOWN: int = 4  # in the `releases:` line; --all lists them all
 
 
+# rk.py's loader of a file next to it; rk.py's `_load_sibling` (or ui.py's loader)
+# puts it here when it loads this file (DB-199: one copy of the load-by-path code)
+LOAD: list[Callable[[str, str], ModuleType]] = []
+
+
 def _sibling(name: str, file: str) -> ModuleType:
-    """`file` next to this one: python3 -I drops the script dir from sys.path."""
-    if name in sys.modules:
-        return sys.modules[name]
-    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        name, Path(__file__).with_name(file)
-    )
-    assert spec is not None and spec.loader is not None
-    mod: ModuleType = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod  # dataclasses look the module up here
-    spec.loader.exec_module(mod)
-    return mod
+    """`file` next to this one, as module `name`, through the loader in LOAD."""
+    if not LOAD:
+        raise ImportError(f"story.py needs rk.py's loader for {file}: load it "
+                          "with rk._load_sibling()")
+    return LOAD[0](name, file)
 
 
 # ---- build -----------------------------------------------------------------

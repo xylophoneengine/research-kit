@@ -355,6 +355,11 @@ for m in start post pre; do
     pre) lacks hung-pre "did not answer" "$out";;
   esac
 done
+# DB-199: at pre a hung rk leaves the auto state file's rk sections empty: each says why
+HR="$(mktemp -d)"; mkdir -p "$HR/pm"; : > "$HR/pm/ledger.jsonl"
+CLAUDE_PROJECT_DIR="$HR" RK_BIN="$HB/rk" RK_HOOK_TIMEOUT=1 bash "$H" pre </dev/null >/dev/null
+body="$(cat "$HR"/pm/handoffs/compact/auto-*.md 2>/dev/null)"; HN="(rk did not answer in 1 s: nothing from rk here)"
+has hung-auto "## rk list"$'\n'"$HN"$'\n'"## rk recent -n 30"$'\n'"$HN"$'\n'"## git status" "$body"
 # a normal start says nothing of it
 out="$(bash "$H" start)"; lacks hung-none "did not answer" "$out"; lacks hung-none "systemMessage" "$out"
 # crit1 m3: an RK_BIN that is a file but cannot run counts as missing (the install line)

@@ -45,6 +45,7 @@ th: ModuleType = _load("test_rkindex", "test_rkindex.py")  # fixture, repo_dir
 rkindex: ModuleType = th.rkindex
 vectors: ModuleType = _load("rk_vectors", "vectors.py")
 recall: ModuleType = _load("rk_recall", "recall.py")
+recall.LOAD[:] = [_load]  # as rk.py's loader does (DB-199)
 
 MODEL: str = "leaf-ir-int8@abcd1234"
 DIM: int = 4
@@ -329,9 +330,9 @@ def test_index_loads_nothing() -> None:
     neither vectors.py nor semantic.py nor any of the three packages."""
     code: str = (
         "import importlib.util, sys\n"
-        "s = importlib.util.spec_from_file_location('rk_recall', sys.argv[1])\n"
-        "m = importlib.util.module_from_spec(s); sys.modules['rk_recall'] = m\n"
-        "s.loader.exec_module(m)\n"
+        "s = importlib.util.spec_from_file_location('rk', sys.argv[1])\n"
+        "rk = importlib.util.module_from_spec(s); s.loader.exec_module(rk)\n"
+        "m = rk._load_sibling('rk_recall', 'recall.py')\n"
         "for act in ('status', 'rebuild'):\n"
         "    assert m.main(['index', act, '--repo', sys.argv[2]]) == 0\n"
         "names = ('rk_vectors', 'rk_semantic', 'onnxruntime', 'tokenizers', 'numpy')\n"
@@ -341,7 +342,7 @@ def test_index_loads_nothing() -> None:
         th.fixture(repo)
         (repo / "pm" / "config.json").write_text('{"semantic": "leaf-ir-int8"}')
         done: subprocess.CompletedProcess[str] = subprocess.run(
-            [sys.executable, "-I", "-c", code, str(HERE / "recall.py"), str(repo)],
+            [sys.executable, "-I", "-c", code, str(HERE / "rk.py"), str(repo)],
             capture_output=True, text=True, env=dict(os.environ),
         )
         assert done.returncode == 0, done.stdout + done.stderr

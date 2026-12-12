@@ -2761,6 +2761,15 @@ def _pick(
     return "", 0.0
 
 
+def _rk_part(args: list[str], root: str) -> str:
+    """`rk <args>` output for the auto state file; a line saying why when rk did not
+    answer in time (DB-199: never an empty section without a word)."""
+    rc, out = _rk_run(args, root)
+    if rc == 124:
+        return f"(rk did not answer in {_rk_timeout():g} s: nothing from rk here)\n"
+    return out
+
+
 def _auto_state(root: str, tok: str) -> None:
     """pm/handoffs/compact/auto-<UTC stamp>[-<token>].md at PreCompact; any failure is
     silent."""
@@ -2771,8 +2780,8 @@ def _auto_state(root: str, tok: str) -> None:
         parts: list[str] = [
             f"# Auto state {time.strftime('%Y-%m-%d %H:%M:%S', now)} UTC (written by "
             "the PreCompact hook, not hand-kept)\n",
-            "## rk list\n", _rk_run(["list"], root)[1],
-            "## rk recent -n 30\n", _rk_run(["recent", "-n", "30"], root)[1],
+            "## rk list\n", _rk_part(["list"], root),
+            "## rk recent -n 30\n", _rk_part(["recent", "-n", "30"], root),
             "## git status --short\n", _run(["git", "-C", root, "status", "--short"],
                                             root)[1],
         ]

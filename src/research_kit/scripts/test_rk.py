@@ -2133,13 +2133,14 @@ def test_hook_windows_bash_rules() -> None:
 def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
     """A Windows pipe defaults to cp1252: session start with a ledger title holding an
     arrow must not crash the hook, and Claude Code gets UTF-8. The hook runs this
-    rk.py through RK_BIN (I3)."""
+    rk.py through RK_BIN (I3). The session state goes to a temp cache, under a test
+    session id, never the user's ~/.cache or the runner's session (R18)."""
     h: ModuleType = _hook_module()
     saved: TextIO = sys.stdout
-    saved_in: TextIO = sys.stdin
     old: dict[str, str | None] = {
         k: os.environ.get(k)
-        for k in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "RK_BIN")
+        for k in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "RK_BIN",
+                  "XDG_CACHE_HOME", "CLAUDE_CODE_SESSION_ID", "RK_SESSION_ID")
     }
     with tempfile.TemporaryDirectory() as d:
         repo: Path = Path(d) / "repo"
@@ -2156,17 +2157,18 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
         got: bytes = b""
         os.environ["CLAUDE_PROJECT_DIR"] = str(repo)
         os.environ["CLAUDE_PLUGIN_ROOT"] = str(HOOKS.parent)
+        os.environ["XDG_CACHE_HOME"] = str(Path(d) / "cache")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "rk-test-sid"
+        os.environ.pop("RK_SESSION_ID", None)
+        state: Path = Path(d) / "cache" / "research-kit" / "sessions" / "rk-test-sid.json"
         try:
-            sys.stdout = pipe
-            # the hook reads stdin to its end unless it is a terminal: never the
-            # suite's own (an open pipe there hung this test for good, DB-136)
-            sys.stdin = io.TextIOWrapper(io.BytesIO(b""), encoding="utf-8")
+            sys.stdout = pipe  # stdin: the runner's empty one (DB-136, DB-197)
             assert h.main(["handoff", "start"]) == 0
             pipe.flush()
             got = out.getvalue()
+            assert state.is_file(), "the session state is not in the temp cache"
         finally:
             sys.stdout = saved
-            sys.stdin = saved_in
             for k, v in old.items():
                 if v is None:
                     os.environ.pop(k, None)
@@ -2179,14 +2181,19 @@ def test_hook_in_process_never_waits_on_the_suite_stdin() -> None:  # DB-136
     """The hook reads its input from stdin unless that is a terminal. A suite started
     with an open pipe on stdin (several suites side by side, a parent that keeps the
     pipe) hung for good: the in-process `handoff start` test sat in
-    `sys.stdin.buffer.read()`. That test now gives the hook an empty stdin. Here it
-    runs in a child whose stdin stays open: it must end, not wait."""
+    `sys.stdin.buffer.read()`. The runner gives every test an empty stdin (DB-197).
+    Here the runner runs that one test in a child whose stdin stays open: it must
+    end, not wait."""
     code: str = (
         "import importlib.util, sys\n"
         "s = importlib.util.spec_from_file_location('t', sys.argv[1])\n"
         "m = importlib.util.module_from_spec(s)\n"
         "s.loader.exec_module(m)\n"
-        "m.test_hook_stdout_utf8_on_a_cp1252_pipe()\n"
+        "keep = 'test_hook_stdout_utf8_on_a_cp1252_pipe'\n"
+        "for n in [n for n in vars(m) if n.startswith('test_') and n != keep]:\n"
+        "    delattr(m, n)\n"
+        "m._ledger_tests = lambda: []\n"
+        "sys.exit(m.main())\n"
     )
     p: subprocess.Popen[bytes] = subprocess.Popen(
         [sys.executable, "-I", "-c", code, str(Path(__file__))],
@@ -2203,6 +2210,7 @@ def test_hook_in_process_never_waits_on_the_suite_stdin() -> None:  # DB-136
         out: bytes = p.stdout.read()
         p.stdout.close()
     assert p.returncode == 0, out[-600:].decode("utf-8", "replace")
+    assert b"PASS test_hook_stdout_utf8_on_a_cp1252_pipe\nall ok" in out, out[-600:]
 
 
 def _rk_cli(*argv: str) -> subprocess.CompletedProcess[str]:
@@ -2358,6 +2366,18 @@ def test_session_loads_siblings_through_rk() -> None:  # DB-172
         raise AssertionError("no ImportError with LOAD empty")
 
 
+def test_modules_load_siblings_through_rk() -> None:  # DB-199
+    """recall.py, story.py, semantic.py and session.py keep no copy of the
+    load-by-path code: rk.py's loader hands itself to each module it loads that
+    holds a LOAD list."""
+    for file in ("recall.py", "story.py", "semantic.py", "session.py"):
+        src: str = RK_PY.with_name(file).read_text(encoding="utf-8")
+        assert "spec_from_file_location" not in src, file
+        mod: ModuleType = rk._load_sibling(f"rk_{file[:-3]}", file)
+        assert mod.LOAD == [rk._load_sibling], (file, mod.LOAD)
+        assert mod._sibling("rk_ledger", "ledger.py") is rk.ledger, file
+
+
 def test_search_is_still_the_ledger_command() -> None:  # contract 5
     assert "search" in rk.ledger.COMMANDS and "search" not in rk.RECALL_COMMANDS
 
@@ -2380,6 +2400,9 @@ def main() -> int:
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
     ]
     tests += _ledger_tests()
+    # the hook reads stdin to its end unless it is a terminal: no in-process call
+    # gets the suite's own (an open pipe there hung the suite for good, DB-136)
+    sys.stdin = io.TextIOWrapper(io.BytesIO(b""), encoding="utf-8")  # DB-197
     failed: list[str] = []
     for name, fn in tests:
         try:

@@ -9655,6 +9655,70 @@ def test_teardown_newline_path() -> None:
         assert not wt.exists() and not has_ref(repo, "refs/heads/t/T-1")
 
 
+def test_teardown_git_before_2_36() -> None:
+    """DB-203: a git older than 2.36 refuses `worktree list --porcelain -z`;
+    teardown reads the plain list then. That list prints a path raw, so only a
+    worktree whose path holds a newline is kept; the others go as usual."""
+    if os.name == "nt":
+        return  # no newline in a Windows path; the fake git is a sh script
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        wt1: Path = td_branch(repo, "t/T-1")
+        wt2: Path = repo / "pm" / "worktrees" / "a\nb"
+        git(repo, "worktree", "add", "-q", "-b", "t/T-2", str(wt2))
+        for i in ("T-1", "T-2"):
+            lrun(repo, "close", i, "--note", "ok")
+        real: str | None = shutil.which("git")
+        assert real is not None
+        old: Path = Path(d) / "oldgit"
+        old.mkdir()
+        (old / "git").write_text(  # args: -C DIR worktree list --porcelain [-z]
+            "#!/bin/sh\n"
+            'if [ "$3 $4 $5 $6" = "worktree list --porcelain -z" ]; then\n'
+            "  echo \"error: unknown switch \\`z'\" >&2; exit 129\nfi\n"
+            'if [ "$3 $4 $5 $#" = "worktree list --porcelain 5" ]; then\n'
+            f'  "{real}" "$@" -z | tr "\\000" "\\n"; exit 0\nfi\n'
+            f'exec "{real}" "$@"\n'
+        )
+        (old / "git").chmod(0o755)
+        keep: str = "why: worktree path holds a newline (git older than 2.36)"
+        with env(PATH=f"{old}{os.pathsep}{os.environ['PATH']}"):
+            with git_spy() as calls:
+                code, out = td(repo, "T-1", "T-2")
+            assert code == 0, out
+            rows: list[str] = out.splitlines()[1:3]
+            assert rows[0].startswith("REMOVE T-1"), out
+            assert rows[1].startswith("KEEP   T-2") and rows[1].endswith(keep), out
+            lists: list[list[str]] = [c for c in calls if c[:2] == ["worktree", "list"]]
+            assert lists == [["worktree", "list", "--porcelain", "-z"],
+                             ["worktree", "list", "--porcelain"]], calls
+            code, out = td(repo, "T-1", "T-2", "--run")
+        assert code == 0 and out.startswith("removed T-1"), out
+        assert "kept   T-2" in out and out.splitlines()[1].endswith(keep), out
+        assert not wt1.exists() and not has_ref(repo, "refs/heads/t/T-1")
+        assert wt2.is_dir() and has_ref(repo, "refs/heads/t/T-2")
+
+
+def test_teardown_keeps_branch_in_two_worktrees() -> None:
+    """R4 (DB-202): a branch checked out in two worktrees (`git worktree add -f`)
+    is kept, both worktrees stay."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        wt1: Path = td_branch(repo, "t/T-1")
+        wt2: Path = repo / "pm" / "worktrees" / "t-T-1-again"
+        git(repo, "worktree", "add", "-q", "-f", str(wt2), "t/T-1")
+        lrun(repo, "close", "T-1", "--note", "ok")
+        want: str = (
+            f"KEEP   T-1  branch t/T-1 {tip(repo, 't/T-1')}  worktree "
+            "pm/worktrees/t-T-1  why: checked out in more than one worktree"
+        )
+        code, out = td(repo)
+        assert code == 0 and out.splitlines()[1] == want, out
+        code, out = td(repo, "T-1", "--run")
+        assert code == 0 and out.splitlines()[0] == want.replace("KEEP  ", "kept  "), out
+        assert wt1.is_dir() and wt2.is_dir() and has_ref(repo, "refs/heads/t/T-1")
+
+
 def test_teardown_keeps_unmerged() -> None:
     """R2: a branch is removed only when its tip is on the base (--base, else
     pm/config.json); --run reads it again."""
@@ -9744,7 +9808,8 @@ def test_teardown_protected() -> None:
         for args in (["push"], ["worktree", "prune"], ["gc"], ["fetch"],
                      ["worktree", "remove", "--force", str(wt2)],
                      ["branch", "-d", "t/T-2"], ["branch", "-D", "--", "x"],
-                     ["branch", "-D", "-r", "origin/t/T-3"], ["worktree", "list"]):
+                     ["branch", "-D", "-r", "origin/t/T-3"], ["worktree", "list"],
+                     ["worktree", "list", "-z", "--porcelain"]):
             try:
                 L._git_teardown(repo, args)
             except ValueError:

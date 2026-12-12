@@ -40,6 +40,7 @@ def load(name: str, file: str) -> ModuleType:
 
 
 story: ModuleType = load("rk_story", "story.py")
+story.LOAD[:] = [load]  # as rk.py's loader does (DB-199)
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # hermetic: no claims
 os.environ.pop("RK_SESSION_ID", None)  # read first by the core (arch1-r6 I6)
 
