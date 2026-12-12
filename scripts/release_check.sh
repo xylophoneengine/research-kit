@@ -34,6 +34,11 @@
 #      those differ from the bash and python3 on PATH. Suites run side by side,
 #      RK_GATE_JOBS at a time (default the CPU count, at most 8; 1 = one after
 #      another); a failing suite shows its whole output and ends the others
+#  6a. the plain-shell proof (0.3.2 W9, D-418) on the same export, before the
+#      suites: part 1 runs a stage from open to stage-close under RK_HARNESS=none
+#      in a temp repo, part 2 scans the template and `rk guide <topic> --for none`
+#      for Claude Code names (src/research_kit/scripts/plainshell.py); a tip with
+#      no rk core (the gate's own test repos) skips it with a line
 #   7. claude plugin validate for the marketplace and each plugin (skipped
 #      with a warning when the claude binary is absent)
 # Each suite's line ends with its duration in whole seconds.
@@ -192,7 +197,7 @@ held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
   printf '%s\n' "$held" >&2
   fail "$p holds core files (the core lives in src/research_kit)"
 }
-core='(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic|session|hook|caps|guide)' # the modules of src/research_kit/scripts
+core='(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic|session|hook|caps|guide|plainshell)' # the modules of src/research_kit/scripts
 hits="$(git grep -n -I -E "(^|[^[:alnum:]_])$core\\.py|skills/research-kit/(scripts|template|ui)" "$tip" -- \
   $p/hooks $p/commands $p/skills "$tpl" src/research_kit/guides README.md guide \
   ':(exclude,glob)**/test-*.sh' ':(exclude,glob)**/test_*.py' | sed "s/^$tip://" || true)"
@@ -224,6 +229,15 @@ git archive "$tip" | tar -x -C "$work/tree"
 # would then write into the pushing repo. From here on, no inherited repo.
 unset $(git rev-parse --local-env-vars)
 cd "$work/tree"
+# 6a. plain-shell proof (W9, header): each part prints its hits or failed steps
+if [ -f src/research_kit/scripts/rk.py ]; then
+  for part in scenario scan; do
+    python3 -I src/research_kit/scripts/plainshell.py "$part" 2>&1 |
+      sed 's/^/release_check: /' || fail "plain-shell $part (above)"
+  done
+else
+  echo "release_check: no src/research_kit/scripts/rk.py at the tip, plain-shell proof skipped"
+fi
 tests="$(for d in adapters plugins scripts src; do
   [ -d "$d" ] && find "$d" -type f \( -name 'test-*.sh' -o -name 'test_*.py' \) \
     -not -path '*/node_modules/*'

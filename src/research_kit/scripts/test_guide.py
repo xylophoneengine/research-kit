@@ -29,16 +29,6 @@ PKG: Path = HERE.parent
 REPO: Path = HERE.parents[2]
 SKILLS: Path = REPO / "adapters" / "claude-code" / "skills"
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_guide-"))
-# the plain-shell denylist of spec W9 (provisional here until the W9 scan exists):
-# Claude Code tool names, the mcp__ prefix, plugin skill names, slash commands as
-# tokens, the plugin-root variable and the hook event name
-DENY: re.Pattern[str] = re.compile(
-    r"AskUserQuestion|SendMessage|ListAgents|TaskStop|TaskCreate|TeamCreate"
-    r"|subagent_type|Agent tool|Skill tool|mcp__|superpowers:|CLAUDE_PLUGIN_ROOT"
-    r"|SessionStart|research-kit(-lit)?:[a-z]"
-    r"|(^|[^A-Za-z0-9_./<>-])/(team|rk-[a-z-]+)\b",
-    re.M,
-)
 MODELS: re.Pattern[str] = re.compile(r"haiku|sonnet|opus|fable", re.I)
 
 
@@ -55,6 +45,8 @@ rkmod: ModuleType = _load_rk()
 guide: ModuleType = rkmod._load_sibling("rk_guide", "guide.py")
 caps: ModuleType = rkmod._load_sibling("rk_caps", "caps.py")
 hook: ModuleType = rkmod._load_sibling("rk_hook", "hook.py")
+# the W9 denylist scan, one copy (spec W9, N4)
+plain: ModuleType = rkmod._load_sibling("rk_plainshell", "plainshell.py")
 
 
 def env(**extra: str) -> dict[str, str]:
@@ -99,7 +91,7 @@ def test_every_topic_prints_for_every_harness() -> None:
             assert not guide.MARK_RE.search(out), where
             assert "CLAUDE_PLUGIN_ROOT" not in out, where
             if h == caps.FALLBACK:
-                hits: list[str] = [m.group(0) for m in DENY.finditer(out)]
+                hits: list[str] = plain.scan_text(out)
                 assert not hits, (where, hits)
 
 

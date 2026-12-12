@@ -64,8 +64,7 @@ def env(home: Path) -> dict[str, str]:
     return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(home), "XDG_CACHE_HOME": str(home / ".cache"),
-        "RK_INDEX_DIR": str(home / "index"), "TMPDIR": str(home / "tmp"),
-        "RK_HARNESS": "none", "GIT_CONFIG_GLOBAL": "/dev/null",
+        "RK_INDEX_DIR": str(home / "index"), "RK_HARNESS": "none", "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_AUTHOR_NAME": "pat", "GIT_AUTHOR_EMAIL": "pat@example.invalid",
         "GIT_COMMITTER_NAME": "pat", "GIT_COMMITTER_EMAIL": "pat@example.invalid",
@@ -165,7 +164,6 @@ def main(argv: list[str]) -> int:
         return 2
     with tempfile.TemporaryDirectory(prefix="rk-plainshell-") as d:
         home: Path = Path(d)
-        (home / "tmp").mkdir()
         try:
             bad: list[str] = scan(home) if argv == ["scan"] else scenario(home)
         except (RuntimeError, OSError, subprocess.SubprocessError) as err:

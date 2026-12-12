@@ -75,6 +75,8 @@ git update-ref refs/remotes/origin/main HEAD
 branch clean
 commit notes.txt 'more plain notes' 'notes: more'
 expect 0 'release_check: PASS' 'clean range passes' gate
+expect 0 'release_check: no src/research_kit/scripts/rk.py at the tip, plain-shell proof skipped' \
+  'no rk core at the tip: the plain-shell proof (W9) is skipped with a line' gate
 expect 0 'anon_check: clean' 'clean range, explicit range' anon origin/main..HEAD
 
 # denylisted term in content, message, file name; output never repeats it
@@ -279,12 +281,39 @@ branch emptyvers
 put src/research_kit/VERSION ''
 git commit -qm 'core: empty VERSION'
 expect 1 'FAIL .*src/research_kit/VERSION is missing or empty' 'an empty VERSION file' gate
+# 0.3.2 W9: with an rk core at the tip the gate runs the plain-shell proof
+# (plainshell.py scenario, then scan) on the export; a stub stands in for it here
+PSDIR=src/research_kit/scripts
+ps_stub() { # <exit of scenario> <exit of scan>: a plainshell.py that says so
+  printf '%s\n' 'import sys' "rc = {'scenario': $1, 'scan': $2}[sys.argv[1]]" \
+    "print('plain-shell ' + sys.argv[1] + (': template/AGENTS.md:4: SendMessage' if rc else ': ok'))" \
+    'sys.exit(rc)'
+}
 branch coreonly
+put "$PSDIR/plainshell.py" "$(ps_stub 0 0)"
 commit src/research_kit/scripts/rk.py '# core' 'core: change, no bump'
 expect 1 'FAIL adapters/claude-code changed .* version 0.1.0' 'core-only change without bump' gate
 bump 0.1.1
 git commit -qm 'core: 0.1.1'
 expect 0 'release_check: PASS' 'core-only change with bump' gate
+expect 0 'release_check: plain-shell scenario: ok' 'rk core at the tip: the plain-shell scenario runs' gate
+expect 0 'release_check: plain-shell scan: ok' 'rk core at the tip: the plain-shell scan runs' gate
+for ps in '1 0:scenario' '0 1:scan'; do
+  branch "ps-${ps#*:}"
+  bump 0.1.1
+  put "$PSDIR/rk.py" '# core'
+  commit "$PSDIR/plainshell.py" "$(ps_stub ${ps%:*})" "core: plain-shell ${ps#*:} fails"
+  expect 1 "FAIL plain-shell ${ps#*:} \\(above\\)" "a failing plain-shell ${ps#*:} fails the gate" gate
+  expect 1 "release_check: plain-shell ${ps#*:}: template/AGENTS.md:4: SendMessage" \
+    "the gate shows what the plain-shell ${ps#*:} found" gate
+done
+branch ps-export # the proof runs on the tip's export, not the working tree
+bump 0.1.1
+put "$PSDIR/rk.py" '# core'
+commit "$PSDIR/plainshell.py" "$(ps_stub 0 0)" 'core: plain-shell proof passes'
+printf '%s\n' "$(ps_stub 1 1)" >"$PSDIR/plainshell.py"
+expect 0 'release_check: plain-shell scan: ok' 'a dirty working tree does not change the proof' gate
+git checkout -q -- "$PSDIR/plainshell.py"
 branch pyproj # the root pyproject.toml defines the installed package
 commit pyproject.toml '[project]' 'package: pyproject, no bump'
 expect 1 'FAIL adapters/claude-code changed .* version 0.1.0' 'pyproject change without bump' gate
