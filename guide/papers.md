@@ -51,8 +51,8 @@ Setup, once per machine:
 4. Optional, only for the preflight's file check: a read-only `ZOTERO_API_KEY`
    and `ZOTERO_LIBRARY_ID` exported in your shell, never in the MCP env.
 
-The `zotero` skill holds the tested procedure, with a preflight script the
-agent runs before the first write of each session. The script ships with rk;
+The `zotero` skill runs `rk guide zotero`, which holds the tested procedure,
+with a preflight script the agent runs before the first write of each session. The script ships with rk;
 `rk guide zotero` prints its path. Teammates that touch Zotero run as
 `research-kit:zotero-worker`. At any doubt the agent stops and asks
 you. Group libraries get tags, not attachments (WebDAV serves only My Library).

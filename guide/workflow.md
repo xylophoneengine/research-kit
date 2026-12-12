@@ -63,8 +63,9 @@ confirm.
   malformed line falls back to the default, so a repo synced from 0.3.1 works
   unchanged.
 - The lead writes each teammate's brief with `rk task-brief T-n --to NAME`
-  (with `--round N`). It writes the brief into the stage's
-  `notes/team/`, passes `rk brief-check` and marks the task running. It takes
+  (with `--round N`). It writes the brief into the report folder (the stage's
+  `notes/team/`, or `pm/logs/team/` outside a stage), passes `rk brief-check`
+  and marks the task running. It takes
   open, running or staged tasks only.
 - Each teammate writes a full report to a file (the stage's `notes/team/`, or
   `pm/logs/team/` outside a stage) and sends the lead a short message.
@@ -90,6 +91,7 @@ and summaries lose details. research-kit keeps the facts in a handoff file.
 The handoff holds your decisions word for word, what is done (with commits),
 what is in flight per agent, open questions, and the next step. Even a compact
 nobody announced leaves a state file there (`rk list`, recent events,
-`git status`). `rk handoff snapshot` writes that same state file by hand.
+`git status`). `rk handoff snapshot` writes that same state file by hand. Outside a git repo
+its git section keeps its heading and says there is no repository.
 Compacting on purpose at a stage boundary is cheaper than an
 automatic compact in the middle of a task.

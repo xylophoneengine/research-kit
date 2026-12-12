@@ -131,17 +131,19 @@ A team uses much more of your Claude usage than working alone, since every
 teammate is its own session: call one for big or risky jobs.
 
 The models in the diagram are the defaults. The `Tier` lines in the `AGENTS.md`
-appendix change the CLI, model and effort per role, for example
-`Tier senior: claude, sonnet, effort high`; `rk init` writes them. Briefs for
-teammates come from `rk task-brief T-n --to NAME`, which writes the brief into
-the stage's `notes/team/`. Roles and tiers: [guide/workflow.md](guide/workflow.md).
+appendix set the CLI, model and effort per role, for example
+`Tier senior: claude, sonnet, effort high`; `rk init` writes them, and
+`rk task-brief` prints the tier it uses. Briefs for teammates come from
+`rk task-brief T-n --to NAME`, which writes the brief into the team report folder
+(the stage's `notes/team/`, or `pm/logs/team/` outside a stage). Roles and tiers: [guide/workflow.md](guide/workflow.md).
 
 ## Plain shell
 
-Outside Claude Code, or with `RK_HARNESS=none`, the harness is `none` and there
-are no hooks, so every guard is advisory. The rules name six verbs (ASK, SPAWN,
-MESSAGE, ROSTER, DONE, WAIT); `rk caps` prints how each one is done in the
-current harness, and `rk guide <topic>` prints the long texts.
+Outside Claude Code the harness is `none`: no hooks run, so every guard is
+advisory. `RK_HARNESS=none` tells rk which harness it runs in; inside Claude
+Code the plugin's hooks still run and refuse as before. The rules name six verbs
+(ASK, SPAWN, MESSAGE, ROSTER, DONE, WAIT); `rk caps` prints how each one is done
+in the current harness, and `rk guide <topic>` prints the long texts.
 
 ## Where things are kept
 
@@ -173,7 +175,8 @@ The kit's own layout (for contributors, see [guide/development.md](guide/develop
 `adapters/claude-code/` is the Claude Code plugin (hooks, skills, commands,
 agents); it calls `rk`. `src/research_kit/` is the `rk` package: its scripts,
 the `AGENTS.md` and kind templates, the guide texts that `rk guide` prints, and
-the capability files for each harness. research-kit-lit is merged into it.
+the capability files for each harness. research-kit-lit's Zotero skill and agent
+are in the plugin now; its preflight script is in rk's `tools/`.
 
 ## The viewer
 
@@ -232,7 +235,7 @@ harness:
 | `rk caps` | Which agent tool rk runs in here, and how each rule and guard works there. |
 | `rk guide [<topic>]` | The long texts the rules point at; no topic lists them. |
 | `rk handoff snapshot` | Writes the compaction state file by hand. |
-| `rk task-brief T-3 --to jr1` | Writes one task's brief for a teammate into `notes/team/`. |
+| `rk task-brief T-3 --to jr1` | Writes one task's brief for a teammate into the team report folder. |
 
 The agents log and close entries with the rest; every command has `--help`.
 All of them: [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md) and
