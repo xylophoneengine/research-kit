@@ -222,6 +222,58 @@ sub() {
 [ "$(sub Edit file_path "$R/pm/ledger.jsonl")" = deny ] ||
   { echo "FAIL subagent edit of the ledger not denied"; fail=1; }
 
+# DB-218, D-399: a pane teammate is its own session: its input has agent_type and no
+# agent_id, as a lead started with --agent has. Its Claude Code process (CLAUDE_PID, counted
+# while CLAUDE_CODE_SESSION_ID is the input's session_id) was started with --team-name
+# and --agent-id (both, D-403).
+fake() { # fake <args>: pid of a process whose command line holds the args
+  python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
+  local p=$! i=0
+  while [ $i -lt 50 ] && ! ps -o args= -p "$p" | grep -q -e "$1"; do sleep 0.1; i=$((i + 1)); done
+  echo "$p"
+}
+TP="$(fake --team-name t --agent-id m@t --agent-type general-purpose)"
+LP="$(fake --agent general-purpose)"
+mate() { # mate <CLAUDE_PID> <env session id> <tool> <field> <value>
+  jq -n --arg t "$3" --arg f "$4" --arg v "$5" \
+    '{tool_name:$t,tool_input:{($f):$v},agent_type:"general-purpose",session_id:"s-pane",cwd:"/nowhere"}' |
+    env CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID="$2" "$BASH" "$G" |
+    jq -r '.hookSpecificOutput.permissionDecision // empty'
+}
+[ -z "$(mate "$TP" s-pane Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" ] ||
+  { echo "FAIL pane teammate helper brief without TASK was denied"; fail=1; }
+[ -z "$(mate "$TP" s-pane SendMessage message $'DELIVERABLE: x\nTASK: T-2')" ] ||
+  { echo "FAIL pane teammate SendMessage was checked"; fail=1; }
+[ "$(mate "$TP" s-pane Edit file_path "$R/pm/ledger.jsonl")" = deny ] ||
+  { echo "FAIL pane teammate edit of the ledger not denied"; fail=1; }
+[ "$(mate "$LP" s-pane Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
+  { echo "FAIL a lead started with --agent skipped the brief check"; fail=1; }
+[ "$(mate "$TP" s-other Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
+  { echo "FAIL CLAUDE_PID of another session counted"; fail=1; }
+[ "$(mate "" "" Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
+  { echo "FAIL agent_type alone skipped the brief check"; fail=1; }
+# H3: a lead whose command line merely holds --team-name (a prompt that mentions it)
+# has no --agent-id: the lead's rules, its brief without TASK: is refused
+MP="$(fake --team-name t)"
+[ "$(mate "$MP" s-pane Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
+  { echo "FAIL --team-name without --agent-id skipped the brief check"; fail=1; }
+# J1 (DB-225): a slow ps (killed after 2 s) is not a hung rk: the check answers "lead", and
+# rk still runs for the rest of the hook call, so the brief naming an open task passes and
+# starts it. Without the _HUNG restore the brief is refused ("rk did not answer").
+SP="$(mktemp -d)"
+printf '#!/bin/sh\nexec sleep 30\n' >"$SP/ps"
+chmod +x "$SP/ps"
+SLOWT="$(python3 -I "$RK" add task "slow ps" --note n --desc d --repo "$R" | grep -o 'T-[0-9]*' | head -n 1)"
+s0=$SECONDS
+got="$(PATH="$SP:$PATH" mate "$TP" s-pane Agent prompt "DELIVERABLE: x"$'\n'"TASK: $SLOWT")"
+[ -z "$SLOWT" ] || [ -z "$got" ] ||
+  { echo "FAIL a slow ps left rk unusable: the lead's brief got '$got'"; fail=1; }
+[ -n "$SLOWT" ] && python3 -I "$RK" show "$SLOWT" --repo "$R" | grep -q '^status: running' ||
+  { echo "FAIL the brief after a slow ps did not start $SLOWT"; fail=1; }
+[ $((SECONDS - s0)) -le 15 ] ||
+  { echo "FAIL a slow ps held the hook for $((SECONDS - s0)) s (ps is killed after 2 s)"; fail=1; }
+kill "$TP" "$LP" "$MP" 2>/dev/null
+
 # corrupt ledger: a brief is refused and names the line; edits stay denied
 C="$(mktemp -d)"
 mkdir -p "$C/pm" && printf '<<<<<<< HEAD\n' > "$C/pm/ledger.jsonl"

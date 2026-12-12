@@ -35,6 +35,32 @@ t() {
   [ "$got" = "$1" ] || { echo "FAIL want=$1 got=$got agent=${3:-}: $2"; fail=1; }
 }
 ta() { t "$1" "$2" a1b2c3; }
+# Timing (DB-86, D-131, crit8 B2): a hook past its timeout gives no decision, the command
+# runs. hooks.json sets none, so Claude Code's default holds: 600 s for a command hook. The
+# timed cases took seconds to minutes before their fixes; now at most ~1.3 s CPU each with
+# /usr/bin/python3 3.9. Judged by CPU time (user + sys of the hook, jq and this shell): 16
+# busy loops on 12 cores raised it by a tenth but wall time by half (DB-217); on the Apple
+# efficiency cores (taskpolicy -b) it grows about 4.8x (worst: backtracking 6.5 s, q6 3.7 s),
+# so the limits are 8 s (16 s for backtracking), about 2.2x over that. The wall cap (10x the
+# limit: 80 s, 160 s, under the 600 s hook timeout) still catches a stall that spends no CPU.
+within() { # within <CPU s> <label> <command...>: FAIL over that CPU time or 10x in wall time
+  local tf took v TIMEFORMAT='%R %U %S'
+  tf="$(mktemp)"
+  { time "${@:3}"; } 2>"$tf"
+  took="$(tail -n 1 "$tf" | tr , .)" # wall user sys; a decimal comma in some locales
+  rm -f "$tf"
+  v="$(awk -v c="$1" -v t="$took" 'BEGIN {
+    n = split(t, a, " ")
+    if (c !~ /^[0-9]+(\.[0-9]+)?$/ || n != 3) { print "unread"; exit }
+    print (a[2] + a[3] > c + 0 || a[1] > 10 * c) ? "slow" : "ok" }' 2>/dev/null)"
+  case "$v" in
+    ok) ;;
+    slow) echo "FAIL took $took s (wall user sys; limit $1 s CPU): ${2:0:60}"; fail=1 ;;
+    *) echo "FAIL timing unread (limit '${1:0:20}', time '$took'): ${2:0:60}"; fail=1 ;;
+  esac
+  return 0
+}
+(fail=0; within 8x selfcheck true >/dev/null; [ "$fail" = 1 ]) || { echo "FAIL within accepts a bad limit"; fail=1; }
 # deny
 t deny 'git --no-pager clean -fd'; t deny 'git -c core.x=1 rm f'; t deny 'git -C d clean -fdx'; t deny 'git status; git clean -f'
 t deny 'rm -rf x'; t deny 'cd a && rm f'; t deny "find . -name '*.pyc' -delete"
@@ -256,14 +282,16 @@ tw none "rg --count --word-regexp --type sh x $V"
 ta deny "git log --outp=/tmp/x -p -- $V"; ta deny "git show HEAD:$V --outpu\\t=/tmp/x"; ta deny "git diff '--out'=/tmp/x $V"
 # crit8 B2: blank_quoted is quadratic; a long line takes the old path at once (deny) instead of
 # running past the hook timeout (a timeout gives no decision and the command runs)
-long="$(printf '%040000d' 0)"; s0=$SECONDS
+long_lines() {
+long="$(printf '%040000d' 0)"
 t deny "rm f; echo \"$long\""; t deny "rm f; grep -E 'a|b' \"$long\""; ta deny "grep x $W; echo \"$long\""
 t none "find . -name x; echo \"$long\""
 near="$(printf '%01940d' 0)"; t none "echo \"x; rm f $near\""; t none "find . -name 'x;$near'"; ta none "grep '$near' $W"
-[ $((SECONDS - s0)) -le 2 ] || { echo "FAIL long lines took $((SECONDS - s0)) s"; fail=1; }
+}
+within 8 'long lines' long_lines  # ~1.1 s CPU (python 3.9), 2.8 s on efficiency cores
 # D-131: Python's re backtracks where grep did not; these took seconds to minutes before
 # the patterns were made unambiguous (a timed-out hook gives no decision: the command runs)
-s0=$SECONDS
+backtracking() {
 cc="$(printf -- '-C %.0s' $(seq 60))"
 t deny "git ${cc}status; git clean -fd"; t none "git ${cc}status"
 t none "env $(printf 'A=b %.0s' $(seq 10000))ls"
@@ -277,7 +305,8 @@ t none "$(printf '(env find %.0s' $(seq 999))"; t none "$(printf '(xargs find %.
 sp="$(printf '%9990s' '')"; t none "env${sp}x"
 t deny "$(for i in $(seq 20); do printf 'env%strue\n' "$sp"; done)"$'\nrm -rf x'
 t deny "$(for i in $(seq 4); do printf '%s\n' "$(printf '(env find %.0s' $(seq 190))"; done)"$'\nrm -rf x'
-[ $((SECONDS - s0)) -le 4 ] || { echo "FAIL backtracking cases took $((SECONDS - s0)) s"; fail=1; }
+}
+within 16 'backtracking cases' backtracking  # ~2.4 s CPU (python 3.9), 6.5 s on efficiency cores
 # crit1 B1: bash splits words only at blank, tab, newline; a Unicode blank (U+0085, U+00A0,
 # U+2003, U+3000) or U+001C inside a word must not end it (Python's \s would)
 for u in '\302\205' '\302\240' '\342\200\203' '\343\200\200' '\034'; do
@@ -508,13 +537,9 @@ t none "npx -c 'echo hi'"; t none 'yarn add rimraf'; t none 'pnpm remove rimraf'
 reason="$(jq -n '{tool_input:{command:"echo '"'"'x"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"cannot read this (no closing quotation)"*"Rewrite it so the guard can read it,"*) case "$reason" in *TO-WASTE*|*approve*) echo "FAIL subagent unread reason: $reason"; fail=1;; esac;;
   *) echo "FAIL subagent unread reason: $reason"; fail=1;; esac
-# DB-86 timing: each under 1 s (a hook past its timeout gives no decision: the command runs)
-TIMEFORMAT=%R
+# DB-86 timing: each at most 8 s CPU (the slowest, sh|sh|..., ~1.3 s with python 3.9, 3.7 s on efficiency cores)
 quick() {  # quick <want> <command> [tp]: the PowerShell tool with tp
-  local tf; tf="$(mktemp)"
-  { time "${3:-t}" "$1" "$2"; } 2>"$tf"
-  case "$(tail -n 1 "$tf")" in 0.*) ;; *) echo "FAIL took $(tail -n 1 "$tf") s: ${2:0:60}"; fail=1;; esac
-  rm -f "$tf"
+  within 8 "$2" "${3:-t}" "$1" "$2"
 }
 quick none "$(printf '(env find %.0s' $(seq 999))"
 msg="$(for i in $(seq 950); do printf 'remove the rm wrapper\n'; done)"
@@ -845,6 +870,38 @@ for c in 'read -p "a[1]" x < /tmp/s/p' 'read -p PATH x < /tmp/s/p' 'read -p "pat
   'read -p "path[1]?x: " < /tmp/s/p'; do
   tm deny "$c"
 done
+# DB-218, D-399: a pane teammate's input has agent_type and no agent_id (as a lead started
+# with --agent); its Claude Code process (CLAUDE_PID, counted while CLAUDE_CODE_SESSION_ID is
+# the input's session_id) was started with --team-name. It gets the subagent rules: the waste
+# helper, an ask and M are denied. The --agent lead and another session's pid get the lead's.
+fake() { # fake <args>: pid of a process whose command line holds the args
+  python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
+  local p=$! i=0
+  while [ $i -lt 50 ] && ! ps -o args= -p "$p" | grep -q -e "$1"; do sleep 0.1; i=$((i + 1)); done
+  echo "$p"
+}
+TP="$(fake --team-name t --agent-id m@t --agent-type general-purpose)"
+LP="$(fake --agent general-purpose)"
+pane() { # pane <CLAUDE_PID> <env session id> <command> [reason]: the decision (none for
+  # none), or with a 4th argument its reason
+  local got
+  got="$(jq -n --arg c "$3" --arg d "$CLAUDE_PROJECT_DIR" \
+    '{tool_input:{command:$c},cwd:$d,agent_type:"general-purpose",session_id:"s-pane"}' |
+    env CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID="$2" "$BASH" "$G" |
+    jq -r ".hookSpecificOutput.permissionDecision${4:+Reason} // empty")"
+  [ -n "${4:-}" ] || got="${got:-none}"
+  printf '%s\n' "$got"
+}
+for c in "bash $W sr1 t f" "echo 'unclosed" 'sudo --weird v git branch -d b' 'touch notes.md'; do
+  [ "$(pane "$TP" s-pane "$c")" = deny ] || { echo "FAIL pane teammate not denied: $c"; fail=1; }
+  want="$(pane "" "" "$c")"
+  [ "$want" != deny ] || { echo "FAIL lead denied: $c"; fail=1; }
+  [ "$(pane "$LP" s-pane "$c")" = "$want" ] || { echo "FAIL --agent lead not as the lead: $c"; fail=1; }
+  [ "$(pane "$TP" s-other "$c")" = "$want" ] || { echo "FAIL another session's pid counted: $c"; fail=1; }
+done
+case "$(pane "$TP" s-pane "bash $W sr1 t f" reason)" in
+  *"Lead:"*|"") echo "FAIL pane teammate waste reason text"; fail=1;; esac
+kill "$TP" "$LP" 2>/dev/null
 # DB-197: a hook started with an open stdin that sends nothing returns in time (no decision)
 s0=$SECONDS; out="$("$BASH" "$G" < <(sleep 9))"
 [ $((SECONDS - s0)) -le 6 ] && [ -z "$out" ] || { echo "FAIL silent open stdin: $((SECONDS - s0)) s, out=$out"; fail=1; }

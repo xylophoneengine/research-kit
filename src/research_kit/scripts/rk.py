@@ -197,7 +197,8 @@ Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
       (the start block: doctor --start, rk list, after a compaction (post) the
       newest entries, then the session's focus; at most N characters)
   rk pointers --kind prompt|question|file [--path REL] [--budget N] < text
-      (the decision pointers for a prompt, a question or a file, or nothing)
+      (the decision pointers for a prompt, a question or a file, or nothing;
+      a file's path comes from --path, else from stdin)
   rk --version   (prints "rk <version>")
 """
 

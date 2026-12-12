@@ -296,6 +296,79 @@ bump 0.1.1
 commit src/research_kit/scripts/test_fail.py 'import sys; sys.exit(1)' 'core: failing suite'
 expect 1 'FAIL suite src/research_kit/scripts/test_fail.py' 'a failing suite under src is run' gate
 
+# DB-223: suites run side by side (RK_GATE_JOBS, by default the CPU count, at most 8;
+# 1 = one after another). A failing suite fails the gate with its whole output as one
+# block and ends the suites still running, with their processes. RDV is a folder the
+# test suites share; one pass only (no system python), so each suite runs once.
+pgate() { # pgate <rdv> [VAR=value...]: the gate on this branch
+  mkdir -p "$1"
+  env RDV="$1" RK_SYSTEM_PYTHON="$T/none" "${@:2}" bash scripts/release_check.sh
+}
+branch parallel
+meet() { # a suite that passes only while suite <other> runs at the same time
+  printf 'touch "$RDV/%s"; i=0\nuntil [ -f "$RDV/%s" ]; do\n  i=$((i + 1)); [ $i -lt 50 ] || exit 1; sleep 0.1\ndone\n' "$1" "$2"
+}
+put scripts/test-meet-a.sh "$(meet a b)"
+commit scripts/test-meet-b.sh "$(meet b a)" 'scripts: two suites that meet'
+expect 0 'suite ok scripts/test-meet-b\.sh [0-9]+ s$' 'RK_GATE_JOBS=2: two suites side by side' \
+  pgate "$T/rdv1" RK_GATE_JOBS=2
+if [ "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)" -gt 1 ]; then
+  expect 0 'suite ok scripts/test-meet-a\.sh' 'by default suites run side by side' pgate "$T/rdv2"
+fi
+expect 1 'FAIL suite scripts/test-meet-a\.sh' 'RK_GATE_JOBS=1: one after another' \
+  pgate "$T/rdv3" RK_GATE_JOBS=1
+expect 1 'RK_GATE_JOBS=0: give a whole number' 'RK_GATE_JOBS=0 is refused' pgate "$T/rdv4" RK_GATE_JOBS=0
+expect 1 'RK_GATE_JOBS=x: give a whole number' 'RK_GATE_JOBS=x is refused' pgate "$T/rdv4" RK_GATE_JOBS=x
+# K1 (crit12): a leading zero made bash read the count as octal: 08 discarded the whole
+# suite loop and the gate passed with no suite run (and stamped); 00 hung. Both refused.
+capped() { # capped <secs> <cmd...>: the command's output and exit; killed after secs (exit 143)
+  local f="$T/capped.out" p w rc=0
+  "${@:2}" >"$f" 2>&1 &
+  p=$!
+  (sleep "$1"; kill "$p") >/dev/null 2>&1 &
+  w=$!
+  wait "$p" || rc=$?
+  kill "$w" 2>/dev/null || true
+  cat "$f"
+  return "$rc"
+}
+expect 1 'RK_GATE_JOBS=08: give a whole number' 'RK_GATE_JOBS=08 is refused' \
+  capped 20 pgate "$T/rdv4" RK_GATE_JOBS=08
+expect 1 'RK_GATE_JOBS=00: give a whole number' 'RK_GATE_JOBS=00 is refused, no hang' \
+  capped 20 pgate "$T/rdv4" RK_GATE_JOBS=00
+expect 1 'RK_GATE_JOBS=018: give a whole number' 'RK_GATE_JOBS=018 is refused' \
+  capped 20 pgate "$T/rdv4" RK_GATE_JOBS=018
+# a silent abort of the suite loop is a FAIL, never a PASS: a copy of the gate whose pool
+# call has an octal error (the same silent discard) must fail on the suite count
+mkdir "$T/mut"
+cp "$S/anon_check.sh" "$S/anon_check.py" "$T/mut/"
+sed 's/reap \$((jobs - 1))/reap $((jobs - 08))/' "$S/release_check.sh" >"$T/mut/release_check.sh"
+grep -q 'jobs - 08' "$T/mut/release_check.sh" || { failed=$((failed + 1)); echo "FAIL: mutated gate copy not made"; }
+expect 1 'FAIL suite count: 0 ok, [0-9]+ started, 2 expected' 'a suite loop cut short fails the gate' \
+  env RDV="$T/rdv4" RK_SYSTEM_PYTHON="$T/none" RK_GATE_JOBS=2 bash "$T/mut/release_check.sh"
+branch parfail
+put scripts/test-a-slow.sh 'sleep 30 & echo $! >"$RDV/slow.pid"; wait'
+put scripts/test-b-fail.sh 'for i in $(seq -w 1 30); do echo "b-line-$i"; done; exit 1'
+commit scripts/test-c-chatty.sh 'for i in $(seq 1 30); do echo c-line; sleep 0.1; done' \
+  'scripts: a slow, a failing and a chatty suite'
+parfail() { # the gate's exit, its b-/c- lines on one line, the slow suite's sleep, its time
+  local o rc=0 s0=$SECONDS p
+  o="$(pgate "$1" RK_GATE_JOBS=3 2>&1)" || rc=$?
+  printf '%s\n' "$o"
+  echo "rc: $rc"
+  echo "lines: $(printf '%s\n' "$o" | grep -E '^[bc]-line' | tr '\n' ' ')"
+  p="$(cat "$1/slow.pid" 2>/dev/null || echo none)"
+  if kill -0 "$p" 2>/dev/null; then echo "slow: running"; kill "$p"; else echo "slow: gone"; fi
+  echo "took: $((SECONDS - s0)) s"
+}
+pf="$(parfail "$T/rdv5")"
+expect 0 '^rc: 1$' 'a failing suite among others fails the gate' printf '%s\n' "$pf"
+expect 0 'FAIL suite scripts/test-b-fail\.sh' 'the FAIL line names the failing suite' printf '%s\n' "$pf"
+expect 0 "^lines: $(seq -w 1 30 | sed 's/^/b-line-/' | tr '\n' ' ')\$" \
+  'a failing suite: its whole output, one block, no other suite in it' printf '%s\n' "$pf"
+expect 0 '^slow: gone$' 'a failure ends the running suites with their processes' printf '%s\n' "$pf"
+expect 0 '^took: ([0-9]|1[0-9]) s$' 'a failure does not wait for the running suites' printf '%s\n' "$pf"
+
 # R19: the AGENTS.md template is at most 24,576 bytes
 tplsize() { # <bytes>: a template file of exactly that size, new stamp
   local s='<!-- research-kit: 2026-01-03a -->'
@@ -402,6 +475,119 @@ git config branch.devhist2.remote .
 git config branch.devhist2.merge refs/heads/devhist
 expect 0 'no commits in range \(refs/heads/devhist\.\.HEAD\)' 'dev: an upstream still wins' gate
 git config --remove-section branch.devhist2
+
+# DB-217: a PASS writes a stamp under the git common dir, named by a key over
+# every input that decides the result; --reuse (the pre-push hook) skips a run
+# whose stamp exists, RK_GATE_FULL=1 runs it in full; a FAIL, a dirty working
+# tree, a working tree that is not the tip's or a run that skipped a check
+# writes none. Each suite prints its duration.
+lacks() { # lacks <ERE> <cmd...>: the command's output and exit; 9 if a line matches
+  local o rc=0
+  o="$("${@:2}" 2>&1)" || rc=$?
+  printf '%s\n' "$o"
+  if printf '%s\n' "$o" | grep -qE -- "$1"; then return 9; fi
+  return "$rc"
+}
+nstamps() { { ls "$R/.git/rk-gate" 2>/dev/null || true; } | wc -l | tr -d '[:space:]'; }
+reused() { lacks 'version ok' gate --reuse "$@"; } # a reused run checks nothing
+full() { lacks 'PASS reused' gate --reuse "$@"; }  # --reuse, but no stamp matches
+branch reuse
+bump 0.1.1
+git commit -qm 'plugin: 0.1.1'
+commit scripts/test-quick.sh 'true' 'scripts: a quick suite'
+RB="$(git rev-parse origin/main)" # the range's base, kept while origin/main moves
+n0="$(nstamps)"
+expect 0 'release_check: PASS, stamp [0-9a-f]{12} written' 'a PASS writes a stamp' gate "$RB..HEAD"
+expect 0 "^$((n0 + 1))\$" 'the stamp is a file under the git common dir' nstamps
+expect 0 'release_check: suite ok scripts/test-quick\.sh [0-9]+ s$' 'each suite prints its duration' \
+  gate "$RB..HEAD"
+expect 0 'PASS reused: stamp [0-9a-f]{12} written 20' '--reuse skips a run whose stamp exists' \
+  reused "$RB..HEAD"
+expect 0 'PASS reused' '--reuse: the same range spelled with a ref' reused origin/main..HEAD
+expect 0 'version ok' 'RK_GATE_FULL=1 runs in full' lacks 'PASS reused' \
+  env RK_GATE_FULL=1 bash scripts/release_check.sh --reuse "$RB..HEAD"
+# the key: the range's commits with its base and tip, origin/main, the annotated
+# tags into the range, the denylist and the gate scripts
+expect 0 'version ok' 'another base: no reuse' full HEAD~1..HEAD
+printf '# changed\n' >>scripts/anon_check.py
+expect 0 'version ok' 'a changed gate script: no reuse' full "$RB..HEAD"
+git checkout -q -- scripts/anon_check.py
+cp docs/private/denylist.txt "$T/dl.bak"
+printf 'grimwold\n' >>docs/private/denylist.txt
+expect 0 'version ok' 'a changed denylist: no reuse' full "$RB..HEAD"
+mv "$T/dl.bak" docs/private/denylist.txt
+git update-ref refs/remotes/origin/main "$(git commit-tree "$RB^{tree}" -p "$RB" -m 'base again')"
+expect 0 'version ok' 'origin/main moved: no reuse' full "$RB..HEAD"
+git update-ref refs/remotes/origin/main "$RB"
+git tag -a rtag -m 'release' HEAD
+expect 0 'version ok' 'an annotated tag into the range: no reuse' full "$RB..HEAD"
+git tag -d rtag >/dev/null
+expect 0 'PASS reused' 'the stamp holds again once the tag is gone' reused "$RB..HEAD"
+# a linked worktree shares the git common dir, so its stamps
+git worktree add -q --detach "$T/wt2" reuse
+expect 0 'PASS reused' 'a linked worktree finds the stamp' \
+  bash -c 'cd "$1" && bash scripts/release_check.sh --reuse "$2..HEAD"' _ "$T/wt2" "$RB"
+# no stamp: a tip whose tree is not the working tree's, a dirty tree, a skipped check, a FAIL
+expect 0 'PASS \(no stamp: the working tree is not the tip.s tree\)' 'other tree: no stamp' \
+  gate "$RB..HEAD~1"
+expect 0 'version ok' 'other tree: --reuse runs in full' full "$RB..HEAD~1"
+branch nostamp
+bump 0.1.1
+git commit -qm 'plugin: 0.1.1, no stamp'
+n0="$(nstamps)"
+put notes.txt 'staged, not committed'
+expect 0 'PASS \(no stamp: the working tree has changes\)' 'dirty tree: no stamp' gate
+git reset -q --hard
+printf 'unstaged\n' >>notes.txt
+expect 0 'PASS \(no stamp: the working tree has changes\)' 'unstaged change: no stamp' gate
+git checkout -q -- notes.txt
+expect 0 'PASS \(no stamp: .*system pass skipped' 'skipped system pass: no stamp' \
+  env RK_SYSTEM_PYTHON="$T/none" bash scripts/release_check.sh
+mv "$R/.git/rk-gate" "$T/rk-gate.bak"
+: >"$R/.git/rk-gate" # a file where the stamp folder goes: the write fails
+expect 0 'PASS \(WARNING no stamp: cannot write' 'a stamp that cannot be written: PASS, warned' gate
+rm -f "$R/.git/rk-gate"
+mv "$T/rk-gate.bak" "$R/.git/rk-gate"
+expect 0 "^$n0\$" 'no stamp written by these runs' nstamps
+expect 0 'version ok' 'none of them stamped: --reuse runs in full' full
+branch failstamp
+commit plugins/research-kit/README.md 'readme' 'plugin: readme, no bump'
+n0="$(nstamps)"
+expect 1 'FAIL plugins/research-kit changed' 'a FAIL' gate
+expect 0 "^$n0\$" 'a FAIL writes no stamp' nstamps
+expect 1 'FAIL plugins/research-kit changed' '--reuse after a FAIL runs again' gate --reuse
+
+# the system tools are in the key (crit12 F2, F3): a run with RK_SYSTEM_PYTHON or
+# RK_SYSTEM_BASH set (a pass on other tools) writes a stamp the hook's run, which
+# has no override, does not reuse; so does another version of a system tool
+branch sysstamp
+commit notes.txt 'system tools in the key' 'notes: system tools key'
+mkdir "$T/fake" # links to the PATH tools: another path than /bin/bash, /usr/bin/python3
+pybin="$(command -v python3)"
+ln -s "$pybin" "$T/fake/python3"
+ln -s "$(command -v bash)" "$T/fake/bash"
+expect 0 'PASS, stamp [0-9a-f]{12} written' 'RK_SYSTEM_PYTHON set: the run writes a stamp' \
+  env RK_SYSTEM_PYTHON="$T/fake/python3" bash scripts/release_check.sh
+expect 0 'PASS reused' 'the same override finds its stamp' \
+  env RK_SYSTEM_PYTHON="$T/fake/python3" bash scripts/release_check.sh --reuse
+expect 0 'version ok' 'RK_SYSTEM_PYTHON: a run without it does not reuse that stamp' full
+commit notes.txt 'system bash in the key' 'notes: system bash key'
+expect 0 'PASS, stamp [0-9a-f]{12} written' 'RK_SYSTEM_BASH set: the run writes a stamp' \
+  env RK_SYSTEM_BASH="$T/fake/bash" bash scripts/release_check.sh
+expect 0 'version ok' 'RK_SYSTEM_BASH: a run without it does not reuse that stamp' full
+fakepy() { # <version>: a python3 that reports this version for -V and else runs the real one
+  printf '#!/bin/sh\n[ "$1" = -V ] && { echo "Python %s"; exit 0; }\nexec %s "$@"\n' "$1" "$pybin" >"$T/fake/pyver"
+  chmod +x "$T/fake/pyver"
+}
+commit notes.txt 'system python version in the key' 'notes: system python version'
+fakepy 3.9.6
+expect 0 'PASS, stamp [0-9a-f]{12} written' 'a system python of one version: the run writes a stamp' \
+  env RK_SYSTEM_PYTHON="$T/fake/pyver" bash scripts/release_check.sh
+expect 0 'PASS reused' 'the same system python version finds the stamp' \
+  env RK_SYSTEM_PYTHON="$T/fake/pyver" bash scripts/release_check.sh --reuse
+fakepy 3.9.7
+expect 0 'version ok' 'another version of the system python: no reuse' \
+  lacks 'PASS reused' env RK_SYSTEM_PYTHON="$T/fake/pyver" bash scripts/release_check.sh --reuse
 
 # system pass: suites run again with /bin/bash and /usr/bin/python3 in a bare
 # environment when the tools on PATH are others; PROBE_LEAK marks the PATH pass
@@ -614,6 +800,39 @@ nolist() { # the hook called directly, with a URL ls-remote cannot reach
 }
 expect 0 'ls-remote .* failed; scanning all history' 'hook: a failed ls-remote is reported' nolist
 expect 0 "anon_check: $n commits" 'hook: a failed ls-remote scans the whole history' nolist
+# DB-217: a main push whose range already passed the gate reuses the stamp, in one line
+branch hookreuse
+bump 0.1.1
+commit notes.txt 'reused by the hook' 'notes: hook reuse'
+expect 0 'PASS, stamp [0-9a-f]{12} written' 'hook: the gate by hand stamps the range' gate "$(rmain)..HEAD"
+expect 0 - 'hook: a main push reuses the PASS of its range' \
+  push_chk 'version ok' 'release_check: PASS reused: stamp [0-9a-f]{12} written' -- origin hookreuse:main
+# DB-217: one push scans once; the hook's anon check stands for the gate's (a manual
+# gate still scans: 'gate stops on anon hit' above)
+once() { # once <ERE> <cmd...>: the command passes and exactly one output line matches
+  local o n
+  o="$("${@:2}" 2>&1)" || { printf '%s\n' "$o"; return 1; }
+  printf '%s\n' "$o"
+  n="$(printf '%s\n' "$o" | grep -cE -- "$1" || true)"
+  [ "$n" -eq 1 ]
+}
+branch anononce
+commit notes.txt 'scanned once' 'notes: scanned once'
+expect 0 'release_check: anon check done by the pre-push hook' 'hook: a main push runs the anon check once' \
+  once '^anon_check: [0-9]+ commits' git push -q origin anononce:main
+# F4 (crit12, D-401): a new remote ref (a tag, a first main) keeps the gate's own scan,
+# a second net under the ls-remote limit (D-187): the hook's check and the gate's
+twice() { # twice <ERE> <cmd...>: the command passes and exactly two output lines match
+  local o n
+  o="$("${@:2}" 2>&1)" || { printf '%s\n' "$o"; return 1; }
+  printf '%s\n' "$o"
+  n="$(printf '%s\n' "$o" | grep -cE -- "$1" || true)"
+  [ "$n" -eq 2 ]
+}
+commit notes.txt 'scanned twice' 'notes: new tag scanned twice'
+git tag anontag
+expect 0 'release_check: PASS' 'hook: a push of a new tag runs the anon check twice' \
+  twice '^anon_check: [0-9]+ commits' git push -q origin anontag
 
 # the gate never acts on the repo named by inherited GIT_* variables: a suite
 # that runs git in its own temp dir must not commit into the pushing repo
@@ -624,10 +843,12 @@ before="$(snap)"
 expect 0 'suite ok scripts/test-probe.sh' 'gate with GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE set' \
   env GIT_DIR="$R/.git" GIT_WORK_TREE="$R" GIT_INDEX_FILE="$R/.git/index" bash scripts/release_check.sh
 [ "$(snap)" = "$before" ] || { failed=$((failed + 1)); echo "FAIL: gate changed the repo it was run on"; }
-# the same through a real push from a linked worktree (git sets GIT_DIR there)
+# the same through a real push from a linked worktree (git sets GIT_DIR there);
+# RK_GATE_FULL=1: the run above stamped this range
 git -C "$T/wt" tag probe-wt probe # a tag push runs the gate; a branch push does not
 before="$(cd "$T/wt" && snap)"
-expect 0 'suite ok scripts/test-probe.sh' 'push from a linked worktree runs the suites safely' git -C "$T/wt" push -q origin probe-wt
+expect 0 'suite ok scripts/test-probe.sh' 'push from a linked worktree runs the suites safely' \
+  env RK_GATE_FULL=1 git -C "$T/wt" push -q origin probe-wt
 [ "$(cd "$T/wt" && snap)" = "$before" ] || { failed=$((failed + 1)); echo "FAIL: push from a worktree changed the repo"; }
 
 echo "test-release-check: $passed passed, $failed failed"

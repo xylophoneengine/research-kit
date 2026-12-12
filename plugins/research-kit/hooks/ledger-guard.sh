@@ -9,7 +9,8 @@
 #  - Agent prompt / SendMessage message with a DELIVERABLE: line (a team brief): rk
 #    brief-check; refused -> deny with its text. A passing brief marks its task running.
 #    Without an installed rk (I3) every brief is refused, with the install line.
-#    Not checked inside a subagent (.agent_id set): only the lead hands out work.
+#    Not checked for a subagent or a pane teammate (rk_hook.py _teammate, DB-218): only
+#    the lead hands out work.
 #  - Any Agent prompt / SendMessage message (subagents too) naming a not-yet-existing
 #    file REPORT*/SUMMARY*/FINDINGS*/ANALYSIS*.md (any case): deny; Claude Code refuses
 #    a subagent's Write of such a name.

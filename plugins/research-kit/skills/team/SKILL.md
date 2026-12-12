@@ -196,7 +196,7 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    `research-kit:fetcher`; for other work a type that can write files
    (`general-purpose` or `research-kit:worker-<effort>`; never
    `web-fetch`). Such a sub-lookup needs no TASK line and no ledger entry
-   (the hook's brief check skips calls made from inside a subagent). Start them in the foreground, and tell each to write
+   (the hook's brief check skips calls made by a teammate or from inside a subagent). Start them in the foreground, and tell each to write
    its full result to <REPORTS>/<name>-r<round>-sub<k>.md. That file is
    the result: the Agent call
    may return only "no report delivered"; read the file yourself.

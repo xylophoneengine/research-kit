@@ -9,7 +9,7 @@ import App from "@/App";
 import { Board } from "@/components/Board";
 import { EntryTable } from "@/components/EntryTable";
 import { Filters } from "@/components/Filters";
-import { Storyline } from "@/components/timeline/Storyline";
+import { Card, Storyline } from "@/components/timeline/Storyline";
 import { EntryDetail } from "@/components/EntryDetail";
 import { Split } from "@/components/Split";
 import { paneBelow, parseRoute, type Entry, type Ev, type FileChange, type Ledger, type Tab } from "@/lib/ledger";
@@ -417,6 +417,73 @@ test("stages: a planned stage has the hollow dot, the badge and its queue place"
   expect(txt(bs[1])).toContain("Nov 02 – Nov 09");
   // the selected block keeps the selection dot
   expect(blocks(render("S-2")).map(dotOf)).toEqual(["live", "closed", "planned", "selected", "planned", "unstaged"]);
+});
+
+// T-331 (DB-219): an entry with `extra.milestone` is a release (`rk set ID --milestone
+// NAME`): its stage block says `release NAME` with the entry's day, and its card carries
+// the name and stands out; a stage marked itself says it too. Blocks without a marker
+// and cards without one are as before.
+test("stages: a milestone entry is marked as a release in its block and on its card", () => {
+  const rel = (id: string, name: string): Entry =>
+    ({ ...base, id, type: "decision", title: "release go", status: "done", owner: "user",
+       stage: "S-1", extra: { milestone: name, date: "2026-12-12" } });
+  const all = [
+    stage("S-1", "open", "01-software-a"), rel("D-1", "0.3.0"), task("T-1", "S-1"),
+    stage("S-2", "done", "02-software-b", { extra: { milestone: "0.2.9" } }), task("T-2", "S-2"),
+    stage("S-3", "open", "03-software-c"), task("T-3", "S-3"),
+  ];
+  const ids = new Set(all.map((e) => e.id));
+  const html = renderToStaticMarkup(
+    <Storyline all={all} entries={all} events={[]} ledgerIds={ids} selected={null}
+      onSelect={() => {}} sort="default" desc={false} queue={undefined} />,
+  );
+  const bs = html.split(/(?=<[^<>]*data-dot=")/).slice(1);
+  expect(txt(bs[0])).toContain("release 0.3.0 · Dec 12");
+  expect(txt(bs[1])).toContain("release 0.2.9");
+  expect(txt(bs[2])).not.toContain("release");
+  const card = (e: Entry): string =>
+    renderToStaticMarkup(<Card e={e} on={false} ledgerIds={ids} onSelect={() => {}} />);
+  const marked = card(all[1]);
+  expect(attr(openTag(marked), "data-release")).toBe("0.3.0");
+  expect(txt(marked)).toContain("release 0.3.0");
+  expect(txt(marked)).toContain("done"); // T-332 (DB-221 F4): the chip sits next to the label
+  expect(openTag(marked)).toContain("amber");
+  const plain = card(all[2]);
+  expect(openTag(plain)).not.toContain("data-release");
+  expect(openTag(plain)).not.toContain("amber");
+  expect(txt(plain)).not.toContain("release");
+});
+
+// T-332 (DB-221 F3): the chip day is story.py's: the entry's own `date`, else the day of
+// its last status event up to the mark (not the day it was added, not the day of the
+// mark). A task added day 1, done day 2, marked day 3 -> day 2; a `date` wins; a status
+// set after the mark does not move it.
+test("stages: the release chip day is the last status event up to the mark", () => {
+  const ev = (line: number, day: string, f: Record<string, unknown>, id = "T-7"): Ev =>
+    ({ line, ts: `2026-01-0${day}T12:00:00Z`, who: "lead", ev: line === 1 ? "add" : "set", id, f });
+  const marked = (id: string, extra: Record<string, string>): Entry =>
+    task(id, "S-1", { status: "done", created: "2026-01-01T12:00:00Z", extra });
+  const all = [
+    stage("S-1", "open", "01-software-a"),
+    marked("T-7", { milestone: "1.0" }),
+    stage("S-2", "open", "02-software-b"),
+    { ...marked("T-8", { milestone: "2.0", date: "2026-01-09" }), stage: "S-2" },
+  ];
+  const events: Ev[] = [
+    ev(1, "1", { title: "x", status: "open" }),
+    ev(2, "2", { status: "done" }),
+    ev(3, "3", { milestone: "1.0" }),
+    ev(4, "4", { status: "done" }, "T-7"), // after the mark: not the release day
+    { ...ev(5, "2", { status: "done" }, "T-8") },
+    { ...ev(6, "3", { milestone: "2.0" }, "T-8") },
+  ];
+  const html = renderToStaticMarkup(
+    <Storyline all={all} entries={all} events={events} ledgerIds={new Set(all.map((e) => e.id))}
+      selected={null} onSelect={() => {}} sort="default" desc={false} queue={undefined} />,
+  );
+  const bs = html.split(/(?=<[^<>]*data-dot=")/).slice(1);
+  expect(txt(bs[0])).toContain("release 1.0 · Jan 02");
+  expect(txt(bs[1])).toContain("release 2.0 · Jan 09");
 });
 
 // T-105 R18 (guard): the last-updated date is not in the stages span, it is in the

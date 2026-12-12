@@ -27,7 +27,8 @@ the ledger line by line, so branch merges do not conflict. **Local-only `pm/`**
 (a yes at `/rk-init`) keeps all of `pm/`, the ledger included, plus `AGENTS.md`
 and `CLAUDE.md` out of git through `.git/info/exclude`. That file hides only
 files not yet in git, so an existing repo switches only once `pm/` is untracked.
-It is required when several sessions commit in parallel worktrees.
+The policy where each session commits in its own worktree (`integrator
+commits`) needs it.
 
 ## Entries
 

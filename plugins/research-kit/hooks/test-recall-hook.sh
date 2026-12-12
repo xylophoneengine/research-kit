@@ -243,10 +243,25 @@ has prompt-slash "pointers $R s1aaaaaa-recall-test prompt 21 599" "$(cat "$L")"
 mkdir -p "$R/paper"; : > "$L"; out="$(CLAUDE_PROJECT_DIR="$R/paper" pin "$Q")"
 has prompt-subfolder "[rk recall] STUB prompt" "$out"
 has prompt-subfolder "pointers $R s1aaaaaa-recall-test prompt ${#Q} 599" "$(cat "$L")"
+# DB-218, D-399: a pane teammate: agent_type, no agent_id, and its Claude Code process
+# (CLAUDE_PID, counted while CLAUDE_CODE_SESSION_ID is the input's session_id) was started
+# with --team-name. A lead started with --agent has agent_type too, never that flag.
+fake() { # fake <args>: pid of a process whose command line holds the args
+  python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
+  local p=$! i=0
+  while [ $i -lt 50 ] && ! ps -o args= -p "$p" | grep -q -e "$1"; do sleep 0.1; i=$((i + 1)); done
+  echo "$p"
+}
+TP="$(fake --team-name t --agent-id m@t)"; LP="$(fake --agent general-purpose)"
+MATE=', "agent_type": "general-purpose"'
+out="$(CLAUDE_PID="$LP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test pin "$Q" "$MATE")"
+[ -n "$out" ] || { echo "FAIL prompt-agent-lead printed nothing"; fail=1; }
 # skip rules of 3.7 (c): no lookup at all
 : > "$L"
 out="$(pin "ok thanks")"; [ -z "$out" ] || { echo "FAIL prompt-skip short printed: $out"; fail=1; }
 out="$(pin "$Q" ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL prompt-agent printed: $out"; fail=1; }
+out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test pin "$Q" "$MATE")"
+[ -z "$out" ] || { echo "FAIL prompt-pane-teammate printed: $out"; fail=1; }
 out="$(printf '%s' "{\"prompt\": \"$Q\"}" | bash "$PR")"; [ -z "$out" ] || { echo "FAIL prompt-nosid printed: $out"; fail=1; }
 out="$(RK_RECALL=off pin "$Q")"; [ -z "$out" ] || { echo "FAIL prompt-RK_RECALL=off printed: $out"; fail=1; }
 printf '{"recall": "off"}\n' > "$R/pm/config.json"
@@ -280,6 +295,8 @@ out="$(edit Edit "src/b.py")"; has file-relative "[rk recall] src/b.py: STUB" "$
 : > "$L"
 out="$(edit Edit "/etc/hosts")"; [ -z "$out" ] || { echo "FAIL file-outside printed: $out"; fail=1; }
 out="$(edit Edit "$R/src/a.py" ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL file-agent printed: $out"; fail=1; }
+out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test edit Edit "$R/src/a.py" "$MATE")"
+[ -z "$out" ] || { echo "FAIL file-pane-teammate printed: $out"; fail=1; }
 out="$(printf '%s' "{\"cwd\": \"$R\", \"tool_name\": \"Edit\", \"tool_input\": {\"file_path\": \"$R/src/a.py\"}}" | bash "$LG")"
 [ -z "$out" ] || { echo "FAIL file-nosid printed: $out"; fail=1; }
 out="$(RK_RECALL=off edit Edit "$R/src/a.py")"; [ -z "$out" ] || { echo "FAIL file-RK_RECALL=off printed: $out"; fail=1; }
@@ -319,6 +336,8 @@ unset RECALL_ONCE
 # skips: a teammate, no session id, recall off; failures: nothing, exit 0
 : > "$L"
 out="$(ask ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL ask-agent printed: $out"; fail=1; }
+out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test ask "$MATE")"
+[ -z "$out" ] || { echo "FAIL ask-pane-teammate printed: $out"; fail=1; }
 out="$(printf '%s' "{$ASK}" | bash "$LG")"; [ -z "$out" ] || { echo "FAIL ask-nosid printed: $out"; fail=1; }
 out="$(RK_RECALL=off RK_RECALL_ASK=deny ask)"; [ -z "$out" ] || { echo "FAIL ask-RK_RECALL=off printed: $out"; fail=1; }
 [ -s "$L" ] && { echo "FAIL ask-skip asked recall: $(cat "$L")"; fail=1; }
@@ -326,6 +345,22 @@ for m in raise garbage print exit slow empty; do
   out="$(RECALL_STUB=$m RK_RECALL_ASK=deny ask)"; rc0 "ask-$m" $?
   [ -z "$out" ] || { echo "FAIL ask-$m printed: $out"; fail=1; }
 done
+# DB-173: a file path, a prompt and a question reach rk on stdin, never in its argv. On
+# Windows RK_BIN may be a batch file (the scenario runner's rk.cmd) and cmd.exe reparses
+# its arguments (& % ^ ! ( )); an RK_BIN that logs its argv stands in for that shim.
+AV="$(mktemp -d)"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/argv"\nexec "%s" "$@"\n' "$AV" "$RK_BIN" >"$AV/rk"
+chmod +x "$AV/rk"
+odd='src/a&b %PATH% ^!(x).py'
+: > "$L"; out="$(RK_BIN="$AV/rk" edit Edit "$R/$odd")"; rc0 file-odd $?
+has file-odd "[rk recall] $odd: STUB" "$(ctx "$out")"
+has file-odd "file_pointers $R s1aaaaaa-recall-test $odd 499" "$(cat "$L")"
+RK_BIN="$AV/rk" pin "$Q & 100% ^done" >/dev/null; RK_BIN="$AV/rk" ask >/dev/null
+has argv-calls "pointers --kind file" "$(cat "$AV/argv")"
+has argv-calls "pointers --kind prompt" "$(cat "$AV/argv")"
+has argv-calls "pointers --kind question" "$(cat "$AV/argv")"
+bad="$(grep -v -E '^[A-Za-z0-9 _.-]*$' "$AV/argv")"
+[ -z "$bad" ] || { echo "FAIL rk argv holds text a batch file would reparse: $bad"; fail=1; }
 # crit1 F2: a session in a linked worktree without its own pm/ (pm local only): recall gets
 # the main checkout, which holds the ledger; a file path stays relative to the worktree
 M="$(tmpd)"; WT="$(tmpd)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$WT/src"
@@ -381,6 +416,7 @@ done
 J="$(cat "$HOOKS/hooks.json")"
 has hooks-json '"matcher": "Agent|SendMessage|Edit|Write|MultiEdit|AskUserQuestion"' "$J"
 has hooks-json '"matcher": "startup|resume|clear|fork"' "$J"
+kill "$TP" "$LP" 2>/dev/null
 
 [ "$fail" = 0 ] && echo "recall hook tests ok"
 exit "$fail"

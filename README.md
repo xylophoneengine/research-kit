@@ -124,8 +124,8 @@ teammate is its own session: call one for big or risky jobs.
 
 ## Where things are kept
 
-Everything lives in the `pm/` folder of your repo and is committed with it,
-unless you chose local-only `pm/` at `/rk-init`. The ledger is the only source
+Everything lives in the `pm/` folder of your repo and its record is committed
+with it, unless you chose local-only `pm/` at `/rk-init`. The ledger is the only source
 of truth; the rest is read from it.
 
 ```mermaid
@@ -161,7 +161,8 @@ machine that shows the ledger live.
 - **Open an entry.** Its description, full history, linked entries and, for
   code work, the git diff of its commits.
 - **Leave notes for the agents.** Notes go both ways: you leave a note on an
-  entry now, agents read it the next time they work and may add their own.
+  entry now, agents see it when they open that entry or list notes, and may add
+  their own.
 - **Suggest work.** The inbox tab takes a suggestion; the lead turns it into a
   ledger entry.
 - **Read the project story.** The story link shows stages, decisions and

@@ -31,5 +31,26 @@ addresses, secrets); any test suite under `plugins/`, `scripts/` or
 `src/`; `claude plugin validate`. To release, bump `src/research_kit/VERSION`
 and the plugin's `version` together.
 
+Test suites run side by side, as many at a time as the machine has CPUs (at
+most 8). `RK_GATE_JOBS=1` runs them one after another; a larger whole number
+sets the count (not capped). `0` and a number with a leading zero are refused.
+A failing suite shows its whole output and stops the others.
+
+A push to `main` or a tag runs the gate in the pre-push hook. A pass leaves a
+pass stamp in `.git/rk-gate/` (shared by all worktrees, never committed). Its
+name comes from the range's commits, `origin/main`, the annotated tags on those
+commits, the denylist, the gate scripts and the paths and versions of the
+system `bash` and `python3`. A later push of the same range reuses it: the hook
+prints one line (which stamp, when written) instead of running the gate again.
+The gate writes no stamp from a working tree with uncommitted changes or whose
+tree is not the tip's, nor when it skipped a check. To have a push reuse a hand
+run, make the release tag first, then run the gate over the exact range the
+push sends, from a clean checkout of the tip, e.g. after `git fetch` and with
+`main` checked out: `bash scripts/release_check.sh origin/main..main`. The
+plain `bash scripts/release_check.sh` on `dev` covers another range and
+another stamp. `RK_GATE_FULL=1 git push` forces the full run. The hook scans a
+push for personal data once, also when the stamp is reused; for a new tag or a
+first `main` a full gate run scans again.
+
 To change a generic rule, edit the template, bump its stamp line and the
 version, release, then run `/rk-sync` in each repo.
