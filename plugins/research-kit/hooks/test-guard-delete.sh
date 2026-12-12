@@ -764,6 +764,17 @@ for c in 'uv run pytest' 'uvx ruff check .' 'uv run python -m pytest -q' 'uv too
 done
 reason="$(jq -n '{tool_input:{command:"uv run rk teardown T-1 --run"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 [ "$reason" = "$TD" ] || { echo "FAIL uv teardown ask reason: $reason"; fail=1; }
+# crit8 m1: uv tool takes global options before run, and uv tool uvx is uv tool run
+for c in 'uv tool --quiet run rm -rf x' 'uv tool --no-cache run rimraf x' 'uv tool uvx rm -rf x' 'uv tool --quiet uvx rm x'; do
+  t deny "$c"; ta deny "$c"
+done
+t none 'uv tool --quiet list'; t none 'uv tool uvx ruff check .'
+# crit8 m2: -- before the verb ends npm / pnpm options; the verb after it is read
+for c in "npm -- exec node -e \"require('fs').rmSync('x', {recursive: true})\"" 'pnpm -- exec rm -rf x' 'pnpm -- rimraf x' \
+  'yarn -- exec rm x' 'pnpm -- run rimraf x'; do
+  t deny "$c"; ta deny "$c"
+done
+t none 'npm test -- --watch'; t none 'pnpm -- run build'
 # R15 (D-292): a single test run, rk command or temp-folder script: no decision (normal flow)
 for c in 'bash /w/plugins/research-kit/hooks/test-guard-delete.sh' '/bin/bash hooks/test-ledger-guard.sh' 'sh test-x.sh' \
   'python3 -I /w/scenarios/test_scenarios.py' '/usr/bin/python3 -I -B /w/scripts/test_rk.py' \
@@ -813,5 +824,10 @@ done
 # DB-197: a hook started with an open stdin that sends nothing returns in time (no decision)
 s0=$SECONDS; out="$("$BASH" "$G" < <(sleep 9))"
 [ $((SECONDS - s0)) -le 6 ] && [ -z "$out" ] || { echo "FAIL silent open stdin: $((SECONDS - s0)) s, out=$out"; fail=1; }
+# crit8 B1: once a byte has come, a pause past STDIN_WAIT does not end the read (the old hook
+# waited too): input sent in two parts 3 s apart still gets its verdict
+in="$(jq -n '{tool_input:{command:"rm -rf x"}}')"
+got="$({ printf '%s' "${in:0:20}"; sleep 3; printf '%s' "${in:20}"; } | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
+[ "$got" = deny ] || { echo "FAIL input with a 3 s pause: got=${got:-none}"; fail=1; }
 [ "$fail" = 0 ] && echo "guard tests ok"
 exit "$fail"

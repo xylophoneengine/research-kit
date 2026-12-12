@@ -54,7 +54,8 @@ WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name ==
 # --discard-changes and git reset --merge (they overwrite; a path cannot be told from
 # a branch by the words), shred -u, git update-ref -d, bash <(...), Python
 # from-imports (from os import remove), node / perl code in a script file, on stdin or
-# under a computed or aliased name, and commands that overwrite (>, cp, mv) pass.
+# under a computed or aliased name, bun's own delete calls (Bun.$, Bun.file().delete():
+# crit8 m5), and commands that overwrite (>, cp, mv) pass.
 # Delete guard (A1, DB-86): the command is read the way bash reads it. _Lexer makes one
 # quote-aware pass (heredoc bodies, $( ) / backtick / <( ) bodies, $'..', ${..},
 # comments; a newline is ";"), shlex splits the rest into words and operators, and only
@@ -398,27 +399,39 @@ def _deny(reason: str, decision: str = "deny") -> int:
     return 0
 
 
-STDIN_WAIT: float = 2.0  # seconds of silence on stdin after which a hook reads no more
+STDIN_WAIT: float = 2.0  # seconds a hook waits on a stdin that has sent nothing yet
 
 
 def _stdin_json() -> dict[str, object] | None:
-    """The hook input object, else None. DB-197: stdin is read to its end or until it
-    stays silent for STDIN_WAIT seconds, then what came is parsed (a hook started
-    with an open, silent stdin returns instead of hanging); on Windows, where select
-    takes no pipe, to its end."""
-    chunks: list[bytes] = []
+    """The hook input object, else None. DB-197: stdin is read to its end; a silence
+    of STDIN_WAIT seconds ends the read only while no byte has come or the bytes so
+    far parse (a hook started with an open, silent stdin returns instead of hanging;
+    a writer that pauses mid-input is waited for, as before: crit8 B1). On Windows,
+    where select takes no pipe, to its end."""
+    raw: bytearray = bytearray()
     try:
         if WINDOWS:
-            chunks.append(sys.stdin.buffer.read())
+            raw += sys.stdin.buffer.read()
         else:
             fd: int = sys.stdin.fileno()
-            while select.select([fd], [], [], STDIN_WAIT)[0]:
-                chunk: bytes = os.read(fd, 1 << 16)
-                if not chunk:
+            while True:
+                if select.select([fd], [], [], STDIN_WAIT)[0]:
+                    chunk: bytes = os.read(fd, 1 << 16)
+                    if not chunk:
+                        break
+                    raw += chunk
+                elif not raw or _json_obj(raw) is not None:
                     break
-                chunks.append(chunk)
-        data: object = json.loads(b"".join(chunks).decode("utf-8", "replace"))
-    except (ValueError, OSError):
+    except OSError:
+        return None
+    return _json_obj(raw)
+
+
+def _json_obj(raw: bytes | bytearray) -> dict[str, object] | None:
+    """`raw` parsed as a JSON object, else None."""
+    try:
+        data: object = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
         return None
     return data if isinstance(data, dict) else None
 
@@ -1477,14 +1490,17 @@ class _Judge:
             self.deny = self.deny or any(re.search(pat, a, re.A) for a in args)
         elif names[0] in PKG_RUN | PKG_EXEC:
             self._pkg(names[0], args, depth, win)
-        elif names[0] == "uvx":  # uvx / uv run / uv tool run <cmd> (DB-201)
+        elif names[0] == "uvx":  # uvx / uv run / uv tool run|uvx <cmd> (DB-201)
             self._run_from(args, frozenset(), depth, win)
-        elif names[0] == "uv":
+        elif names[0] == "uv":  # uv tool takes options before run (crit8 m1)
             for k in _pkg_verbs(args, frozenset()):
+                self._spend(len(args) - k)
                 if args[k] == "run":
                     self._run_from(args[k + 1:], frozenset(), depth, win)
-                elif args[k:k + 2] == ["tool", "run"]:
-                    self._run_from(args[k + 2:], frozenset(), depth, win)
+                elif args[k] == "tool":
+                    for j in _pkg_verbs(args[k + 1:], frozenset()):
+                        if args[k + 1 + j] in ("run", "uvx"):
+                            self._run_from(args[k + 2 + j:], frozenset(), depth, win)
         # I2 (T-303, arch2-r1): rk or its script file (rk with .py), or a Python /
         # uv / uvx running that file, rk or a module ending .rk (-m
         # research_kit.scripts.rk; crit5 m2), with teardown and --run (or --ru, a
@@ -1543,7 +1559,7 @@ class _Judge:
         if tool == "bun":  # bun runs node code from its command line, as node does
             self.deny = self.deny or any(re.search(NODE_DEL, a, re.A) for a in args)
         sure: frozenset[str] = PKG_SURE[tool]
-        for k in _pkg_verbs(args, sure):
+        for k in _pkg_verbs(args, sure, True):  # npm -- exec rm x (crit8 m2)
             self._spend(len(args) - k)
             verb: str = names[k]
             if tool == "yarn" and verb == "workspace":  # yarn workspace <name> ...
@@ -1561,7 +1577,7 @@ class _Judge:
                     self._run_from(args[k + 1:], sure, depth, win)
             elif tool != "npm":  # yarn / pnpm / bun <bin> and run <bin> (T-267 m2)
                 bins: list[str] = [verb] if verb != "run" else [
-                    names[k + 1 + s] for s in _pkg_verbs(args[k + 1:], sure)
+                    names[k + 1 + s] for s in _pkg_verbs(args[k + 1:], sure, True)
                 ]
                 self.deny = self.deny or any(b.split("@")[0] == "rimraf" for b in bins)
 

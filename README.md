@@ -996,13 +996,14 @@ and `yarn`/`pnpm`/`bun run rimraf`), `git rm`/`clean`/`worktree prune`, `git wor
 remove --force`, `git branch -D`, `find -delete`, `rsync --delete*`/`--del`/
 `--remove-source-files`/`--remove-sent-files`, Python `rmtree`/`os.remove`/
 `os.unlink`/`os.rmdir`, `node` (also `bun -e`, `yarn node`) code with
-`rm`/`rmdir`/`unlink(Sync)(`, `perl`
-code with `unlink`/`rmdir`/`rmtree`/`remove_tree`), reads the line of `npx
--c`, `npm exec -c|--call`, `pnpm exec|dlx -c|--shell-mode`, `bun exec`,
-`env -S|--split-string`, `flock -c|--command` and
-`script -c|--command` as a shell line and `npm`/`pnpm`/`yarn exec <cmd>` and
-`uv run`/`uv tool run`/`uvx <cmd>` as `<cmd>`, asks before `git worktree remove`, `git branch -d`, `git reset --hard`,
-`git stash drop`/`clear` and `rk teardown --run` (a teammate is denied), and never approves
+`rm`/`rmdir`/`unlink(Sync)(`, `perl` code with
+`unlink`/`rmdir`/`rmtree`/`remove_tree`), reads the line of `npx -c`, `npm
+exec -c|--call`, `pnpm exec|dlx -c|--shell-mode`, `bun exec`, `env
+-S|--split-string`, `flock -c|--command` and `script -c|--command` as a shell
+line and `npm`/`pnpm`/`yarn exec <cmd>` and `uv run`/`uv tool run`/`uvx <cmd>`
+as `<cmd>`, asks before `git worktree remove`, `git branch -d`, `git reset
+--hard`, `git stash drop`/`clear` and `rk teardown --run` (a teammate is
+denied), and never approves
 anything. A teammate's Bash line in a ledger repo gets no decision (the normal
 permission check, which may still prompt) when the hook proves it read-only or
 writing only under a temp folder, or it is a test run, a single `rk`
@@ -1012,7 +1013,8 @@ reads the command as bash would and errs on the side of denying; it does not
 catch `git checkout -- <path>`/`-f`, `git restore`, `git switch
 --discard-changes`, `git reset --merge`, `shred -u`, `git update-ref -d`,
 `bash <(...)`, Python from-imports (`from os import remove`), node or perl code
-in a script file, on stdin or under a computed or aliased name, or a command
+in a script file, on stdin or under a computed or aliased name, bun's own
+delete calls (`Bun.$`, `Bun.file().delete()`), or a command
 that overwrites a file (`>`, `cp`, `mv`). Temp files outside a repo are simply
 left alone. Instead:
 
