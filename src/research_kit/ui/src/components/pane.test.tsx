@@ -1,0 +1,182 @@
+// @vitest-environment jsdom
+// DOM tests (DB-187) of what the static-render tests cannot see: a typed note draft that
+// has to survive a live reload (DB-121), and a column sort click in the notes table (DB-125).
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import App from "@/App";
+import { NotesTab } from "@/components/Notes";
+import { entry, newServer, stubFetch } from "@/lib/fakeServer";
+import { neighbour, noteGroups, type Note } from "@/lib/ledger";
+import { POLL_MS } from "@/useLedger";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  Element.prototype.scrollIntoView = (): void => {};
+  location.hash = "";
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+test("a typed note draft survives a live reload in which the entry gets its first file trace (DB-121)", async () => {
+  const server = newServer([entry("T-1")]);
+  stubFetch(server);
+  location.hash = "#/T-1";
+  const v = render(<App />);
+  await act(async () => {});
+  const draft = v.getByLabelText("new note on T-1") as HTMLTextAreaElement;
+  fireEvent.change(draft, { target: { value: "half a thought" } });
+  expect(draft.value).toBe("half a thought");
+  expect(v.queryByRole("tab", { name: "Diff" })).toBeNull(); // no trace yet: no tab list
+
+  // the entry gets a branch and a commit; the stamp of the ledger moves
+  server.ledger = {
+    ...server.ledger,
+    entries: [entry("T-1", { branch: "t/T-1", commits: ["abc1234"], files: [{ path: "a.py", old: "", status: "A", add: 1, del: 0, commit: "abc1234" }] })],
+  };
+  server.head = { ledger: "2", notes: "1" };
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+  });
+
+  expect(server.calls["/api/ledger"]).toBe(2); // the reload did happen
+  expect(v.getByRole("tab", { name: "Diff" })).toBeTruthy(); // and the pane shows the trace
+  const after = v.getByLabelText("new note on T-1") as HTMLTextAreaElement;
+  expect(after).toBe(draft); // the same element: the pane did not remount
+  expect(after.value).toBe("half a thought");
+});
+
+const note = (id: string, author: string, text: string, created: string): Note => ({
+  id, text, links: [], author, created, updated: created, history: [],
+});
+const ROWS = [
+  note("N-3", "mia", "c", "2026-11-27T12:00:00+01:00"),
+  note("N-1", "zed", "a", "2026-11-27T10:00:00+01:00"),
+  note("N-2", "abe", "b", "2026-11-27T11:00:00+01:00"),
+];
+const noop = (): void => {};
+
+test("a notes column header click sorts: ascending, descending, then the incoming order (DB-125)", () => {
+  // N-10 is there so that the id column's sort by value differs from a sort by text
+  const rows = [...ROWS, note("N-10", "kim", "j", "2026-11-27T09:00:00+01:00")];
+  const v = render(<NotesTab rows={rows} total={4} error={null} selected={null} onSelect={noop} onStep={noop} />);
+  const ids = (): string[] =>
+    [...v.container.querySelectorAll("tr[data-row]")].map((r) => r.getAttribute("data-row") ?? "");
+  const th = (name: string): HTMLElement => v.getByRole("columnheader", { name: new RegExp(name) });
+  const click = (name: string): void => {
+    fireEvent.click(within(th(name)).getByRole("button"));
+  };
+
+  expect(ids()).toEqual(["N-3", "N-1", "N-2", "N-10"]);
+  expect(th("author").getAttribute("aria-sort")).toBe("none");
+
+  click("author");
+  expect(th("author").getAttribute("aria-sort")).toBe("ascending");
+  expect(ids()).toEqual(["N-2", "N-10", "N-3", "N-1"]); // abe, kim, mia, zed
+
+  click("author");
+  expect(th("author").getAttribute("aria-sort")).toBe("descending");
+  expect(ids()).toEqual(["N-1", "N-3", "N-10", "N-2"]); // zed, mia, kim, abe
+
+  click("author");
+  expect(th("author").getAttribute("aria-sort")).toBe("none");
+  expect(ids()).toEqual(["N-3", "N-1", "N-2", "N-10"]);
+
+  click("id"); // another column: numbers by value, N-2 before N-10 (by text N-10 would come first)
+  expect(th("id").getAttribute("aria-sort")).toBe("ascending");
+  expect(th("author").getAttribute("aria-sort")).toBe("none");
+  expect(ids()).toEqual(["N-1", "N-2", "N-3", "N-10"]);
+});
+
+test("a hand-sorted notes table hands App the shown order, so the pane steps by it after a remove (DB-190)", () => {
+  const shown = { current: [] as string[] };
+  const v = render(<NotesTab rows={ROWS} total={3} error={null} shown={shown} selected={null} onSelect={noop} onStep={noop} />);
+  expect(shown.current).toEqual(["N-3", "N-1", "N-2"]);
+  fireEvent.click(within(v.getByRole("columnheader", { name: /author/ })).getByRole("button"));
+  expect(shown.current).toEqual(["N-2", "N-3", "N-1"]); // abe, mia, zed
+  // App removes N-2: the pane moves to the next shown row, N-3 (the default order would give N-1)
+  expect(neighbour(shown.current.map((id) => ({ id })), "N-2")).toBe("N-3");
+});
+
+// App with the notes ROWS on the fake server; `confirm` says yes to a remove
+const appWithNotes = async (hash: string): Promise<ReturnType<typeof render>> => {
+  const server = newServer([entry("T-1")]);
+  server.notes = { notes: ROWS, inbox: [] };
+  stubFetch(server);
+  vi.stubGlobal("confirm", () => true);
+  location.hash = hash;
+  const v = render(<App />);
+  await act(async () => {});
+  return v;
+};
+const removeFromPane = async (v: ReturnType<typeof render>): Promise<void> => {
+  await act(async () => {
+    fireEvent.click(v.getByRole("button", { name: "remove" }));
+  });
+};
+
+test("App: a removed note's pane moves to the next row of the table as sorted by hand (DB-190, DB-198)", async () => {
+  const v = await appWithNotes("#/notes?e=N-2");
+  fireEvent.click(within(v.getByRole("columnheader", { name: /author/ })).getByRole("button")); // abe, mia, zed
+  await removeFromPane(v);
+  // N-3 follows N-2 in the sorted table; the default order (newest first) would give N-1
+  expect(location.hash).toContain("e=N-3");
+});
+
+test("App: a removed note's pane steps by the default order when the notes table is not mounted (DB-198)", async () => {
+  // grouped by item: the table is not up, so nothing filled the shown order
+  const v = await appWithNotes("#/notes?group=item&e=N-2");
+  await removeFromPane(v);
+  expect(location.hash).toContain("e=N-1"); // newest first: N-3, N-2, N-1
+});
+
+test("App: after a failed notes reload in item grouping a removed note's pane steps by the default order (DB-210)", async () => {
+  // NotesTab shows its load error there and fills no shown order: tableUp must be false
+  const server = newServer([entry("T-1")]);
+  server.notes = { notes: ROWS, inbox: [] };
+  stubFetch(server);
+  vi.stubGlobal("confirm", () => true);
+  location.hash = "#/notes?group=item&e=N-2";
+  const v = render(<App />);
+  await act(async () => {});
+  server.head = { ledger: "1", notes: "2" };
+  server.failNotes = 1;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+  });
+  expect(server.failNotes).toBe(0); // the reload ran and failed
+  await removeFromPane(v);
+  expect(location.hash).toContain("e=N-1"); // newest first: N-3, N-2, N-1; not a closed pane
+});
+
+test("a stage's pane lists the notes on its entries too, marked with the entry's type and id, as the row count does (D-340, DB-204)", async () => {
+  const server = newServer([
+    entry("S-8", { type: "stage", title: "08-x" }),
+    entry("T-8", { stage: "S-8" }),
+    entry("T-9", { stage: "S-7" }),
+    entry("DB-4", { type: "debt", stage: "S-8" }),
+    entry("D-4", { type: "decision", stage: "S-8" }),
+  ]);
+  const nt = (id: string, links: string[]): Note => ({ ...note(id, "mia", id, "2026-11-27T10:00:00+01:00"), links });
+  server.notes = {
+    notes: [nt("N-1", ["T-8"]), nt("N-2", ["S-8"]), nt("N-3", ["T-9"]), nt("N-4", ["DB-4"]), nt("N-5", ["D-4"])],
+    inbox: [],
+  };
+  stubFetch(server);
+  location.hash = "#/S-8";
+  const v = render(<App />);
+  await act(async () => {});
+  const sect = v.container.querySelector("[data-notes]") as HTMLElement;
+  const lis = [...sect.querySelectorAll("li[data-note]")];
+  expect(lis.map((li) => li.getAttribute("data-note"))).toEqual(["N-1", "N-2", "N-4", "N-5"]); // not N-3: a task of S-7
+  const text = (id: string): string => lis.find((li) => li.getAttribute("data-note") === id)?.textContent ?? "";
+  expect(text("N-1")).toContain("task T-8"); // marked with the id and the type of the entry (DB-210)
+  expect(text("N-4")).toContain("debt DB-4");
+  expect(text("N-4")).not.toContain("task");
+  expect(text("N-5")).toContain("decision D-4");
+  expect(text("N-5")).not.toContain("task");
+  expect(text("N-2")).not.toMatch(/task|debt|decision/); // a note on the stage itself is not
+  expect(lis.length).toBe(noteGroups(server.notes.notes, new Map(server.ledger.entries.map((e) => [e.id, e])), {}).rows.find((r) => r.id === "S-8")?.n);
+});

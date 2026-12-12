@@ -5,8 +5,8 @@ description: Use when starting a research repo (paper, software, reverse-enginee
 
 # research-kit
 
-Canonical generic rules live in this plugin's `template/`
-(`${CLAUDE_PLUGIN_ROOT}/skills/research-kit/template/`): `AGENTS.md` (core) and
+Canonical generic rules live in the template of the installed `rk`
+(`src/research_kit/template/` in the kit's repo): `AGENTS.md` (core) and
 `kinds/<kind>.md`. A repo's `AGENTS.md` = template generic part (above
 `## Project appendix`) + the repo's own appendix. The kind files are copied to
 `pm/kinds/<kind>.md` and announced by the managed `<!-- rk:kinds -->` block in
@@ -15,11 +15,12 @@ live in the appendix.
 
 Kinds: `paper`, `software`, `reverse-eng`, `experiment`, `thesis`.
 
-Script (every mode below): `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/research-kit/scripts/rk.py" <mode> <repo_dir> ...`
-On Windows without `python3`, use `py -3 -I` in its place (the hook-printed `rk()` line already finds it).
+Command (every mode below): `rk <mode> <repo_dir> ...`, where `rk` is the
+installed research-kit command; when it is not on PATH, the session start
+block prints the line to call it with.
 
-The ledger commands use the same script (`rk.py add|start|close|list|import|...`); the
-reference is core AGENTS.md 4.2. `add` and `set` take `--label L` (form
+The ledger commands are the same command (`rk add|start|close|list|import|...`); the
+reference is `rk --help` and `rk <cmd> --help`, the rules are core AGENTS.md 4.2. `add` and `set` take `--label L` (form
 `<stage code>/<item>`, e.g. `03b/W4`, the `/` is required; unique); a stage's
 title is its folder name, changed only by `stage-rename`; every ID argument also takes a
 label or a stage code (`03b`); receipts print the real ID and the entry's stage
@@ -46,6 +47,8 @@ is refused; imports are exempt from both (`add --imported` still needs `--owner`
 and `--note` on a done, dropped or decision row); `add stage "<kind>-<topic>"` plans a stage
 (status `planned`, folder `P-<n>-<kind>-<topic>`, recorded as ref; `--open` or
 `stage-open S-n [--follows S-m]` gives it the next NN and renames the folder;
+`add stage --open` uses an NN folder that is there already, the receipt says
+`(uses the existing folder)`, while `stage-open` refuses one: folders are never merged;
 `--before S-n` / `--after S-n` order planned stages; `stage-rename S-n
 "<kind>-<topic>" [--note N]` renames a stage; `set S-n --status
 planned|shelved|dropped` (`--note` required for shelved and dropped only);
@@ -87,15 +90,35 @@ staged entry stays in the open list (`list --status staged` shows only those),
 is not running, and a staged task blocks `stage-close` and dropping a planned
 stage like an open one. Out of staged: `close` or `land` (done), `start`
 (running, more work), `reopen` (open), `shelve` or `drop`. `land --note N [--desc T] [--ref P] [--stage S-n]
-[ID...]` closes every staged entry, or the named ones (a named entry that is
-not staged refuses the whole call); `landed 0` when there is none. `set --status
+[ID...]` closes the named staged entries (a named entry that is not staged
+refuses the whole call), or with `--stage S-n` that stage's; a bare `land`
+closes the staged entries of the stage the calling session claims, else of
+the single open stage, else it refuses and lists every staged id per stage
+(`a bare land lands the staged entries of this session's stage only: ...`);
+`landed 0` when nothing is staged. `set --status
 staged` is not offered. Why: DB-29 stayed `open` while its fix sat on a branch;
 close only what is on the base branch.
+`teardown [ID...] [--stage S-n] [--branch NAME...] [--base NAME] [--run]`
+(lead) removes the worktrees and branches of finished tasks (done, dropped,
+superseded; no ID, stage or branch: all of them) and of explicitly named
+`--branch` branches. Without `--run` it prints a plan, changes nothing: one
+REMOVE or KEEP row each (KEEP says why: task not finished, base or main
+checkout or your cwd, commits not on the base, worktree not clean or locked,
+waste in it), the ignored files a removal takes, and the line to run. `--run`
+judges every row again, runs `git worktree remove` (never `--force`) and
+`git branch -D` (only after the tip is read on the base again), prints one
+receipt per row and exits 1 when a step failed; no ledger event. The guard asks
+the user once per `--run` and denies it to a teammate. Show the plan to the
+user first. Why: `git branch -d` compares with HEAD, so from a checkout off the
+base every finished branch reads unmerged.
 `close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
 write, one receipt line each; every id is checked first and one bad id refuses
 the whole call (one error line each, every refusal listed with the unknown ids).
 `reopen S-n T-m` (a closed stage and a task in it, either order) reopens both in
-one call; the task alone is refused. With several ids only shared options
+one call; the task alone is refused. A done stage reopens while other stages,
+also of its kind, are open; it is refused when its folder is missing (an
+imported or folderless stage); its next `stage-close` needs a new sign-off
+and rewrites its `LEDGER.md`. With several ids only shared options
 pass: `--note`, `--ref`, `--link` (not on `reopen`), on `set` also `--owner` and `--stage`; one
 `--desc` of drop or shelve fills only entries without one (others keep theirs,
 with a note); `close` then takes no `--desc` or `--commit`. Why: twins,
@@ -136,24 +159,27 @@ not exist: move the files first). `stage-close` runs the stage checks and refuse
 `pm/stages/<stage folder>/LEDGER.md` (the stage's entries and those touched in its
 window, decisions by owner, what stays open, the `kit`, `sid` and rule stamps seen):
 generated, never hand-edited, written by nothing else (an existing file without
-the generated first line is not overwritten). If the write fails after the close
+the generated first line is not overwritten: move it away first with
+`research-kit:waste`). If the write fails after the close
 line, or the file is missing, `stage-close S-n` on the done stage writes the
 record only, no ledger line. Why: the stage's record on one page, read without
 the ledger.
 `doctor --start` feeds the SessionStart block (`kit <version>`, `pm: local only` in a local-only repo, a line per stale
-rule file: run `/rk-sync` between stages, not inside one); the block also prints
-the line `rk() { python3 -I "<path>/rk.py" "$@"; }` (on Windows the Python the hooks
-found: `python3`, `python` or `py -3`) and a notice when no Python 3.9+ is found (then
-the ledger tool and all hooks are off). Design step (AGENTS.md 3.3): the user's yes to a stage's spec is a user decision labelled `<stage code>/SPEC` (e.g. `03/SPEC`); while an open stage has none, the session start block prints `spec: S-<n> <stage> has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)`. No command is refused. A Bash call keeps no shell state: start each call that uses `rk` with
-that line joined to the command by `;` (`rk() {...}; rk list`); `rk` in rule
-text means that command.
+rule file: run `/rk-sync` between stages, not inside one); the block's first
+line says how to call `rk`: plain `rk <cmd>` when it is on PATH, else a line
+`rk() { ...; }` with the path the hook found; a notice says when no Python
+3.9+ is found (then the hooks are off) or when `rk` is not installed (the
+install line). Design step (AGENTS.md 3.3): the user's yes to a stage's spec is a user decision labelled `<stage code>/SPEC` (e.g. `03/SPEC`); a revised spec is approved with `supersede` (the label stays on the old decision; the start line stays away); while an open stage has none, the session start block prints `spec: S-<n> <stage> has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)`. No command is refused. A Bash call keeps no shell state: with the `rk()`
+line, start each call that uses `rk` with that line joined to the command by
+`;` (`rk() {...}; rk list`); `rk` in rule text means that command.
 
 The command argument says the mode: init, add-kind, upgrade, sync or close.
 
 ## init (repo has no `AGENTS.md`)
 
 1. Ask the user with AskUserQuestion in two calls (one call takes at most four
-   questions): the first four in one call, then the global note in a second:
+   questions): the first four in one call, then the global note and the search
+   model in a second:
    - kinds (`multiSelect: true`; the five ids above);
    - mode: `full` (stage folders, close checklist) or `light` (no stage
      folders; the ledger, logs, handoffs stay);
@@ -167,9 +193,26 @@ The command argument says the mode: init, add-kind, upgrade, sync or close.
      (recommended) / yes; yes gives `--pm local` in step 2;
    - global note: "Add the research-kit team-roles note to your global
      `~/.claude/CLAUDE.md`?" yes (recommended) / no. Run `global-rules` (dry
-     run) first; if it prints "up to date", drop this question and step 5.
+     run) first; if it prints "up to date", drop this question and step 5;
+   - search model: "Download a search model for meaning-based search? (~25 MB,
+     CPU, local)" no (recommended) / yes. Run `rk semantic status` first (it
+     works outside a repo): when its first line starts with the words
+     `meaning-based search needs onnxruntime 1.32` (this machine cannot run it;
+     the line names the cause), print that line to the user instead of asking
+     and skip step 2a. Otherwise read its `runtime:` line: when it starts
+     `meaning-based search needs onnxruntime, tokenizers and numpy` (rk was
+     installed without the extra), ask the question with the addition that a
+     reinstall with the extra (the `uv tool install` command on that line) comes
+     first; otherwise ask once. Default no (opt-in).
 2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator|integrator> --pm <local|tracked>` (`tracked` unless the local-only answer is yes). With `integrator` (only with `--pm local`; init refuses it otherwise), init writes `Integrator: <session name>` below `Git policy:`; put the name in. An existing repo switches with `sync --git <policy> --write` (to `integrator` only when pm/ is local or the same call has `--pm local`).
    Exit 1 = repo already initialised or unknown kind: tell the user, stop.
+   2a. Search model answered yes: run `rk semantic on --repo <repo_dir>` once init
+   succeeded. It downloads the model (checked, once per machine), writes
+   `"semantic": "leaf-ir-int8"` into `pm/config.json` and embeds the entries; show
+   the user its last lines. If it prints the install line for the `semantic` extra
+   (the packages are missing), show it and go on: the repo works with word search;
+   after the reinstall with the extra, `rk semantic on --repo <repo_dir>` is run
+   again (the line says so). `rk init` itself takes no flag for this.
 3. Follow each kind file's first-session section with the user where it has
    one (no section = nothing to ask), then the appendix lines (project name,
    repo tag).
@@ -229,7 +272,7 @@ Output "already full" = nothing to do.
 
 ## import (legacy history into the ledger)
 
-`rk.py import FILE.jsonl [FILE.jsonl ...] [--dry-run] [--repo DIR] [--who NAME]`
+`rk import FILE.jsonl [FILE.jsonl ...] [--dry-run] [--repo DIR] [--who NAME]`
 turns the old system's tasks, decisions and stages into ledger entries marked
 `imported` (unverified). All or nothing: every row of every file is checked
 first; one bad row and nothing is written (errors print as `FILE:LINE: message`).
@@ -263,37 +306,32 @@ refuses rows already in the ledger (same `source` and `legacy_id`, or same
 refused (exit 1, one `already imported as ID` line per row): put only the new
 rows in their own file rather than importing twice (a duplicate earlier in the
 same batch is refused too). Look an imported row up afterwards
-with `rk.py search --source S` or `--legacy-id L` (exact match on the stored
+with `rk search --source S` or `--legacy-id L` (exact match on the stored
 value). Later notes on an entry append (`set|close|drop|shelve|reopen --note`);
 `set --note-replace TEXT` replaces.
 After an import, entries from repo-wide lists (debt, deferred, fetch) get their
-origin stage with `rk.py set ID --stage S-n` when it can be traced (the source
+origin stage with `rk set ID --stage S-n` when it can be traced (the source
 line, the git blame date, the stage dates); `stage` of such an entry means
 "raised in" and may point at a closed stage while the entry is open. Why: only
 open tasks block a stage close, and a debt keeps the stage it was raised in.
-`rk.py import --help` has the full key list and example rows.
+`rk import --help` has the full key list and example rows.
 
 ## close (user says "close stage", or `/rk-close`)
 
 Full mode only (light has no stage entries: say so and stop).
 
 1. Name the stage being closed: the open stages are
-   `rk.py list --type stage`; its folder is `pm/stages/NN-<kind>-<topic>/`.
+   `rk list --type stage`; its folder is `pm/stages/NN-<kind>-<topic>/`.
    The stage this session claims (`running <sid8>` in the list; the session start
    block names it); none or another one: ask which. A legacy stage path from the
    appendix is read-only: do not close it.
 2. First check the stage's **Done when** condition mechanically; if it does
    not hold, stop and tell the user what is missing. (Sign-off is not part of
    it: it is step 7 of the checklist.)
-3. Read the repo's `AGENTS.md` section 3.4 "Stage close" (8 steps: 1 Done when
-   check, 2 tasks, 3 `pm/README.md` and appendix state lines, 4 handoffs, 5 the
-   kind's freeze steps from `pm/kinds/<kind>.md`, 6 chat archive with its task
-   opened while the stage is open and the main transcript copied last, 7 user
-   sign-off by AskUserQuestion showing `rk.py doctor --stage S-<n>`, 8
-   `rk.py stage-close S-<n> --sign-off D-<m>` last; a handoff moved at step 4 needs
-   `rk.py reref <old path> <new path>` before it is closed) and run it exactly in the
-   order given there. A `stage-close` refusal prints what is missing: fix it
-   and rerun. Do not work from memory or a copy: 3.4 is the single source.
+3. Run the checklist below (moved here from core AGENTS.md 3.4) exactly in
+   its order. A `stage-close` refusal prints what is missing: fix it and
+   rerun. Do not work from memory or a copy: this checklist is the single
+   source.
 4. One todo per step, with the owner the checklist names. Lead steps: the lead
    does them. Teammate steps: brief a named teammate when a team runs;
    one-on-one (the default, core section 1) the lead does them too.
@@ -304,16 +342,88 @@ Full mode only (light has no stage entries: say so and stop).
    early: `rk reopen S-<n> --note "<why>"`, then the checklist again with a
    new sign-off.
 6. End by telling the user what is left for them: optional `/export` into
-   the stage's chat folder (it holds the tail the archive lacks), and committing (local-only repo: nothing under pm/ is committed).
+   the stage's chat folder (it holds the tail the archive lacks), committing (local-only repo: nothing under pm/ is committed), and the KEEP rows of step 9.
+
+### Stage close checklist
+
+The steps below are the ones other texts cite by number ("step 5 of the stage
+close checklist"). Each step names its owner. Ledger events cannot be in the
+archive, so the two that end the stage (sign-off, `stage-close`) come after
+it, and the main transcript is copied last. Why: a step that needs the stage
+open (the archive task) must run before `stage-close`; sign-off needs the
+finished record in front of the user.
+
+1. Done when check run, output tail pasted into the stage README (the lead
+   may run it itself, or a teammate runs it and the lead reads the tail).
+   Not met -> the stage stays open, or the user accepts the gap, logged as a
+   user decision linking the stage (AGENTS.md 5.3).
+2. Every task of the stage done, dropped, shelved, re-staged or deferred:
+   `rk list --stage S-<n>` shows no open or staged task (lead; land the
+   stage's staged tasks by id once their branch is on the base branch,
+   `rk land T-<n>...`; `--stage S-<n>` lands every staged entry of the
+   stage); shelved tasks (`--all`) are named to the user at sign-off, they do
+   not block the close. A task closed on a report or review carries it as `--ref`.
+3. `pm/README.md`: every quotable number the stage produced or refuted gets a
+   row in "Load-bearing numbers"; update "Do not quote / known traps" and the
+   appendix lines this stage made stale (stage sequence state, current
+   scripts and checkers, gaps now closed) (lead).
+4. Executed handoffs: a junior (one-on-one: the lead) moves the file to
+   `pm/handoffs/done/`, then `rk reref pm/handoffs/open/HANDOFF_<topic>.md
+   pm/handoffs/done/HANDOFF_<topic>.md`, then `rk close H-<n> --note
+   "<outcome>" --desc T` (lead). A moved file with its old ref is a HARD
+   finding at step 8.
+5. Kind-specific freeze steps named in the kind file (owner as named there).
+6. Chat archive into the stage's `chat/` (lead, copy only, never a digest in
+   `notes/`; a teammate copying `~/.claude` transcripts is refused by the
+   permission classifier). Open its task first, while the stage is open:
+   `rk add task "chat archive" --owner lead --stage S-<n> --note "<what is copied>" --desc "<for a human>"`;
+   close it when done.
+   - teammate transcripts `~/.claude/projects/<sanitized-cwd>/<session-id>/subagents/agent-*.jsonl`
+     + `*.meta.json`; plus `tasks/*.output` from any scratchpad `tasks/` dir
+     if present (a team session may have none; write that into `INDEX.md`
+     instead of leaving it silent);
+   - secret scan of every copied file (API keys, tokens; grep the key
+     prefixes listed in the appendix). Scrub in the copy only, record it in `INDEX.md`;
+   - size check: each transcript < 100 MB (push limit of common git hosts;
+     one stage once produced a 112 MB file);
+   - the raw main session JSONL `~/.claude/projects/<sanitized-cwd>/<session-id>.jsonl`
+     last of the transcript copies (snapshot at copy time; sign-off and
+     `stage-close` are not in it; the user may run `/export` into the same folder);
+   - rendered `session.md` and `INDEX.md` (what was copied, what was absent,
+     snapshot time); then the stage README file index (it names `chat/` and
+     every file).
+7. User sign-off (lead): ask with AskUserQuestion; the question shows the
+   output of `rk doctor --stage S-<n>` (hard findings fixed first, soft ones
+   listed, the stage's decisions not owned by the user, each with its owner
+   and the decisions it links). Changes asked: redo the steps they touch, ask
+   again. Only after the user answered: `rk add decision "<sign-off>" --owner user --link S-<n> --note "<the answer>" --desc "<for a human>"`.
+8. `rk stage-close S-<n> --sign-off D-<m>` (lead), the last ledger step. It refuses on open
+   or staged tasks and on a missing ref or stage folder (`rk doctor --stage`
+   also checks the ledger against HEAD) and prints the soft findings; fix
+   what it names, rerun. Stage table, open list, task view and the stage's
+   `LEDGER.md` are generated from the ledger; nothing to rewrite by hand, and
+   a hand-edited `LEDGER.md` is wrong by definition (a correction is a new
+   ledger event in the current stage). It shows what was known at close and
+   is not rewritten by a later `set`. Why: a hand-kept copy drifts from the ledger.
+9. Worktrees and branches (lead): `rk teardown --stage S-<n>` prints the plan
+   (add `--base <branch>` when the stage landed on another branch than
+   `pm/config.json` `base`); show it to the user; then the same line with
+   `--run`, only once no live teammate works in a worktree it lists. KEEP rows
+   stay; name them to the user. It writes no ledger event, so it runs after
+   step 8. Why: a finished task's worktree and branch are not left behind, and
+   nothing unmerged or unclean is removed.
+
+Edits made after a critic's YES go into the close note of their task (team
+skill, step 6).
 
 ## Changing a generic rule
 
-Edit `template/AGENTS.md` or `template/kinds/<kind>.md` in a clone of this
-plugin's repo (never the installed copy under `~/.claude/plugins/`: an update
+Edit `src/research_kit/template/AGENTS.md` or `src/research_kit/template/kinds/<kind>.md`
+in a clone of the kit's repo (never an installed copy: an update
 overwrites it). Bump the version stamp on line 1 of the changed template and the
-`version` in `.claude-plugin/plugin.json` (installed users stay on the old
-version until it changes), push, let users update the plugin (`/plugin` ->
-update), then `/rk-sync` each repo. Never fix a generic rule only in one repo
+version (installed users stay on the old version until it changes), push,
+let users update the plugin (`/plugin` -> update) and `rk`
+(`uv tool upgrade research-kit`), then `/rk-sync` each repo. Never fix a generic rule only in one repo
 copy: the next sync removes it.
 
 ## Common mistakes

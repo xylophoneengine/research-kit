@@ -1,0 +1,490 @@
+import { useContext, useEffect, useMemo, useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { DiffView } from "@/components/DiffView";
+import { StatusBadge } from "@/components/StatusBadge";
+import { EntryIndex, IdLink, Linked } from "@/components/IdLink";
+import { EntryNotes } from "@/components/Notes";
+import { TypeBadge } from "@/components/TypeBadge";
+import {
+  age,
+  backlinks,
+  byId,
+  claimText,
+  diffKey,
+  diffNow,
+  earlierTitles,
+  evMeta,
+  fetchDiff,
+  fileStat,
+  fmtTs,
+  loadDiff,
+  pausedReason,
+  shownLabel,
+  shownStatus,
+  stageCodeOf,
+  storedLine,
+  chainEnd,
+  supersedeChain,
+  supersededBy,
+  unclaimInfo,
+  type DiffResponse,
+  type Entry,
+  type FileChange,
+  type Ev,
+  type Ledger,
+  type NotesData,
+} from "@/lib/ledger";
+
+// cut at 80 characters, but never inside an id (T-20 would be a different entry)
+function cut80(s: string): number {
+  let n = 80;
+  while (n < 92 && n < s.length && /[A-Za-z0-9-]/.test(s[n - 1]) && /[A-Za-z0-9-]/.test(s[n])) n++;
+  return n;
+}
+
+// one field value of an event, cut at 80 characters with more / less (history, timeline log)
+export function Val({ v, ids, own }: { v: unknown; ids: Set<string>; own?: string }) {
+  const [more, setMore] = useState(false);
+  const s = typeof v === "string" ? v : JSON.stringify(v);
+  const n = cut80(s);
+  if (s.length <= n) {
+    return (
+      <span className="whitespace-pre-wrap">
+        <Linked text={s} ledgerIds={ids} own={own} />
+      </span>
+    );
+  }
+  return (
+    <span className="whitespace-pre-wrap">
+      <Linked text={more ? s : s.slice(0, n) + "\u2026"} ledgerIds={ids} own={own} />{" "}
+      <button
+        type="button"
+        className="text-primary hover:underline"
+        onClick={() => setMore(!more)}
+      >
+        {more ? "less" : "more"}
+      </button>
+    </span>
+  );
+}
+
+function HistoryLine({ ev, events, ids, own }: { ev: Ev; events: Ev[]; ids: Set<string>; own?: string }) {
+  const meta = evMeta(ev);
+  return (
+    <li className="text-xs">
+      <span className="font-mono text-muted-foreground">{fmtTs(ev.ts)}</span> {ev.who}{" "}
+      {ev.ev === "claim" ? (
+        // DB-112 F1: the claim line keeps its meta; D-217: an empty session is an unclaim
+        <span className="font-semibold">{claimText(events, ev)}</span>
+      ) : (
+        <>
+          <span className="font-semibold">{ev.ev}</span>
+          {Object.entries(ev.f).map(([k, v]) => (
+            <span key={k} className="ml-2">
+              <span className="text-muted-foreground">{k}=</span>
+              <Val v={v} ids={ids} own={own} />
+            </span>
+          ))}
+        </>
+      )}
+      {meta && (
+        <span className="ml-2 text-[10px] text-muted-foreground" title={ev.sid ? `sid=${ev.sid}` : undefined}>
+          {meta}
+        </span>
+      )}
+    </li>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="mt-4">
+      <h3 className="mb-1 text-xs font-semibold uppercase text-muted-foreground">{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+// the status letter of a file, in colour: A green, M amber, D red, R blue
+const LETTER: Record<FileChange["status"], string> = {
+  A: "text-green-600 dark:text-green-400",
+  M: "text-amber-600 dark:text-amber-400",
+  D: "text-red-600 dark:text-red-400",
+  R: "text-blue-600 dark:text-blue-400",
+};
+
+// one line of the Files list, like a line of `git diff --stat`: letter, path (a rename:
+// old -> new), +add -del, short commit. A click on the path copies it; "entries" asks
+// for the list of every entry that touched the path.
+function FileLine({ f, onFile }: { f: FileChange; onFile?: (path: string) => void }) {
+  const [copied, setCopied] = useState(false);
+  const copy = (): void => {
+    try {
+      void navigator.clipboard?.writeText(f.path).then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      }, () => {});
+    } catch {
+      // no clipboard (insecure context, blocked): nothing to copy to
+    }
+  };
+  return (
+    <li data-file={f.path} className="flex flex-wrap items-baseline gap-x-2 text-xs">
+      <span data-status={f.status} className={"w-3 shrink-0 font-mono font-semibold " + LETTER[f.status]}>
+        {f.status}
+      </span>
+      <button
+        type="button"
+        title="copy path"
+        className="min-w-0 break-all text-left font-mono hover:underline"
+        onClick={copy}
+      >
+        {f.status === "R" && f.old ? `${f.old} -> ${f.path}` : f.path}
+      </button>
+      {copied && <span className="text-muted-foreground">copied</span>}
+      <span className="font-mono text-muted-foreground">{fileStat(f)}</span>
+      {f.commit && <span className="font-mono text-muted-foreground">{f.commit}</span>}
+      {onFile && (
+        <button
+          type="button"
+          title="list every entry that touched this file"
+          className="text-primary hover:underline"
+          onClick={() => onFile(f.path)}
+        >
+          entries
+        </button>
+      )}
+    </li>
+  );
+}
+
+type DiffState =
+  | { status: "loading" }
+  | { status: "error"; message: string }
+  | { status: "ready"; data: DiffResponse };
+
+// DB-121: every entry renders through here, with or without a git trace (`diffable`), and
+// the details stay in one plain div, hidden behind the Diff tab, never unmounted: an
+// entry's first file or commit on a reload, or a look at its Diff tab, keeps the pane's
+// state (a typed note, open notes). Without a trace: no tab list (DB-108 F2).
+function DetailTabs({
+  id,
+  dkey,
+  diffable,
+  children,
+}: {
+  id: string;
+  dkey: string;
+  diffable: boolean;
+  children: React.ReactNode;
+}) {
+  const [picked, setTab] = useState("details");
+  const tab = diffable ? picked : "details";
+  const [stored, setStored] = useState<{ key: string; state: DiffState }>();
+  const diff = diffNow(stored, dkey); // blind8 v2 1: a new git trace resets the diff only
+
+  function fetchNow(): void {
+    const key = dkey;
+    // a late answer for an older key is dropped
+    const put = (state: DiffState) => setStored((s) => (s?.key === key ? { key, state } : s));
+    setStored({ key, state: { status: "loading" } });
+    void fetchDiff(id).then(
+      (data) => put({ status: "ready", data }),
+      (error: unknown) => put({
+        status: "error", message: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
+
+  function load(next: string): void {
+    setTab(next);
+    if (loadDiff(next, diff?.status)) fetchNow(); // DB-108 F8: an error loads again
+  }
+
+  useEffect(() => {
+    if (tab === "diff") fetchNow(); // the trace changed while the Diff tab is open
+  }, [dkey]); // dkey only: a tab click loads through load()
+
+  return (
+    <Tabs value={tab} onValueChange={load}>
+      {diffable && (
+        <TabsList>
+          <TabsTrigger value="details">Details</TabsTrigger>
+          <TabsTrigger value="diff">Diff</TabsTrigger>
+        </TabsList>
+      )}
+      <div data-detail hidden={tab !== "details"}>
+        {children}
+      </div>
+      {diffable && <TabsContent value="diff">
+        {diff?.status === "loading" && <p role="status">loading diff...</p>}
+        {diff?.status === "error" && (
+          <p role="alert">
+            could not load diff: {diff.message}{" "}
+            <button type="button" className="text-primary hover:underline" onClick={() => load("diff")}>
+              retry
+            </button>
+          </p>
+        )}
+        {diff?.status === "ready" && <DiffView diff={diff.data} />}
+      </TabsContent>}
+    </Tabs>
+  );
+}
+
+export function EntryDetail({
+  ledger,
+  id,
+  onFile,
+  notes = null,
+  notesError = null,
+  onNotes,
+}: {
+  ledger: Ledger;
+  id: string;
+  onFile?: (path: string) => void;
+  // the viewer notes (DF-3); the Notes section shows when `onNotes` is given
+  notes?: NotesData | null;
+  notesError?: string | null;
+  onNotes?: (d: NotesData) => void;
+}) {
+  const idx = useMemo(() => byId(ledger), [ledger]);
+  const back = useMemo(() => backlinks(ledger), [ledger]);
+  const ids = useMemo(() => new Set(idx.keys()), [idx]);
+  // which linked rows show their note ("links:D-1", "from:D-1"); per detail view
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const { codes } = useContext(EntryIndex);
+  const e: Entry | undefined = idx.get(id);
+  if (!e) return <p className="p-4 text-sm">no such entry: {id}</p>;
+
+  const toggle = (k: string): void =>
+    setOpen((o) => {
+      const n = new Set(o);
+      if (!n.delete(k)) n.add(k);
+      return n;
+    });
+
+  const line = (sec: string, x: string) => {
+    const t = idx.get(x);
+    const k = `${sec}:${x}`;
+    const shown = open.has(k);
+    return (
+      <li key={x} className="text-sm">
+        {t && (
+          <button
+            type="button"
+            aria-expanded={shown}
+            aria-label={`${shown ? "hide" : "show"} note of ${x}`}
+            title={shown ? "hide note" : "show note"}
+            className="mr-1 inline-block w-3 text-xs text-muted-foreground hover:text-foreground"
+            onClick={() => toggle(k)}
+          >
+            {shown ? "\u25BE" : "\u25B8"}
+          </button>
+        )}
+        <IdLink id={x} ledgerIds={ids} />
+        {t && (
+          <>
+            {" "}
+            <StatusBadge status={shownStatus(t)} /> <Linked text={t.title} ledgerIds={ids} own={own} />
+          </>
+        )}
+        {t && shown && (
+          <div className="mt-1 mb-2 ml-4 border-l pl-2 text-xs break-words whitespace-pre-wrap">
+            {t.note ? (
+              <Linked text={t.note} ledgerIds={ids} own={own} />
+            ) : (
+              <span className="text-muted-foreground">(no note)</span>
+            )}
+          </div>
+        )}
+      </li>
+    );
+  };
+  const stage = e.stage ? idx.get(e.stage) : undefined;
+  // stage code of the entry shown (a stage: its own code): resolves a bare work item (W6b)
+  const own: string | undefined = stageCodeOf(e.type === "stage" ? e.title : stage?.title ?? "");
+  const files = e.files ?? [];
+  const gitTrace = [e.branch, ...(e.commits ?? [])].filter(Boolean).join(" ");
+  // the claim row (R17-R19): exactly when `claim` is set, the condition of the badge
+  // `running <sid8>`; since = the last claim event of that session (events are in log order)
+  const claimTs: string | undefined = ledger.events
+    .filter((v) => v.id === e.id && v.ev === "claim" && v.f.session === e.claim)
+    .pop()?.ts;
+  // D-214: a stage rk stage-unclaim freed keeps the row: `unclaimed by <sid8> <when>: <reason>`
+  const un = unclaimInfo(e, ledger.events);
+  const claimRow: [string, React.ReactNode][] = e.claim
+    ? [["claimed", `${e.claim.slice(0, 8)} (session ${e.claim}${claimTs ? `, since ${fmtTs(claimTs)}` : ""})`]]
+    : un
+      ? [["claimed", `unclaimed by ${un.by}${un.ts ? ` ${fmtTs(un.ts)}` : ""}${un.reason ? `: ${un.reason}` : ""}`]]
+      : [];
+  const chain = supersedeChain(idx, e.id);
+  const fields: [string, React.ReactNode][] = [
+    ["owner", e.owner || "-"],
+    ...claimRow,
+    [
+      "stage",
+      e.stage ? (
+        <>
+          <IdLink id={e.stage} ledgerIds={ids} /> {stage && <Linked text={stage.title} ledgerIds={ids} own={own} />}
+        </>
+      ) : (
+        "-"
+      ),
+    ],
+    // the supersede chain up top, each id opens its entry (the user at the D-204 hand check)
+    ...(["superseded_by", "supersedes"] as const).flatMap((k): [string, React.ReactNode][] => {
+      const v = e.extra[k];
+      return typeof v === "string" && v
+        ? [[k === "superseded_by" ? "superseded by" : "supersedes", <IdLink id={v} ledgerIds={ids} />]]
+        : [];
+    }),
+    // B4: more than one hop: the whole chain to the entry in force, each other id a link
+    ...(chain.length > 2
+      ? [["chain", (
+          <>
+            {chain.map((x, i) => (
+              <span key={x}>
+                {i > 0 && " → "}
+                {x === e.id ? <span className="font-semibold">{x}</span> : <IdLink id={x} ledgerIds={ids} />}
+              </span>
+            ))}{" "}
+            ({chainEnd(idx, chain)})
+          </>
+        )] as [string, React.ReactNode]]
+      : []),
+    ["created", fmtTs(e.created)],
+    ["updated", fmtTs(e.updated)],
+    ["age", age(e, new Date())],
+  ];
+  // a stage's pause reason shows once: in the claim row while unclaimed (`unclaimed by ...:
+  // <reason>`, blind10 6), nowhere after a retake (crit3 m7, as rk show)
+  const hideReason: boolean = un !== undefined || (!e.unclaimed && pausedReason(e, ledger.events));
+  for (const k of ["reason", "source", "legacy_id", "date"]) {
+    const v = e.extra[k];
+    if (typeof v !== "string" || (k === "reason" && hideReason)) continue;
+    // a label "<stage code>/<item>": the code links to its stage when known
+    const cut = v.indexOf("/");
+    const sid = k === "legacy_id" && cut > 0 ? codes.get(v.slice(0, cut)) : undefined;
+    fields.push([
+      k === "legacy_id" ? "label" : k,
+      sid ? (
+        <>
+          <IdLink id={sid} ledgerIds={ids}>
+            {v.slice(0, cut)}
+          </IdLink>
+          {v.slice(cut)}
+        </>
+      ) : (
+        v
+      ),
+    ]);
+  }
+  const from = back.get(e.id) ?? [];
+  const events = ledger.events.filter((v) => v.id === e.id);
+  const stored = storedLine(e, stage); // "" when stored and shown status agree
+
+  const detail = (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-mono text-lg font-semibold">{e.id}</span>
+        <TypeBadge type={e.type} />
+        <StatusBadge status={shownStatus(e)}>{shownLabel(e)}</StatusBadge>
+        {e.extra.imported === true && <Badge variant="outline">imported</Badge>}
+      </div>
+      {stored && <p className="mt-1 text-xs text-muted-foreground">{stored}</p>}
+      <h2 className="mt-2 text-base font-medium">
+        <Linked text={e.title} ledgerIds={ids} own={own} />
+      </h2>
+      {e.type === "stage" &&
+        earlierTitles(ledger.events, e.id).map((t) => (
+          <p key={t.until + t.title} className="text-xs text-muted-foreground">
+            earlier: {t.title} (until {t.until})
+          </p>
+        ))}
+      {e.desc ? (
+        <p data-desc className="mt-2 break-words whitespace-pre-wrap text-sm">
+          <Linked text={e.desc} ledgerIds={ids} own={own} />
+        </p>
+      ) : (
+        <p data-desc className="mt-2 text-sm text-muted-foreground">no description</p>
+      )}
+      <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+        {fields.map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt className="text-muted-foreground">{k}</dt>
+            {/* the claimed row holds a 36-character session id: it may break anywhere */}
+            <dd className={k === "claimed" ? "break-all" : "break-words"}>{v}</dd>
+          </div>
+        ))}
+      </dl>
+      <details data-note className="mt-4">
+        <summary className="cursor-pointer text-xs font-semibold uppercase text-muted-foreground">
+          agent note
+        </summary>
+        {e.note ? (
+          <p className="mt-1 break-words whitespace-pre-wrap text-sm">
+            <Linked text={e.note} ledgerIds={ids} own={own} />
+          </p>
+        ) : (
+          <p className="mt-1 text-sm text-muted-foreground">(no note)</p>
+        )}
+      </details>
+      {(files.length > 0 || gitTrace) && (
+        <Section title="Files">
+          {gitTrace && (
+            <p className="mb-1 font-mono text-xs text-muted-foreground">
+              {gitTrace}
+            </p>
+          )}
+          {files.length > 0 ? (
+            <ul className="space-y-0.5">
+              {files.map((f, i) => (
+                <FileLine key={`${f.path}:${i}`} f={f} onFile={onFile} />
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-muted-foreground">no files recorded</p>
+          )}
+        </Section>
+      )}
+      {e.links.length > 0 && <Section title="links"><ul>{e.links.map((x) => line("links", x))}</ul></Section>}
+      {from.length > 0 && <Section title="linked from"><ul>{from.map((x) => line("from", x))}</ul></Section>}
+      {e.refs.length > 0 && (
+        <Section title="refs">
+          <ul>
+            {e.refs.map((r, i) => (
+              <li key={i} className="break-all font-mono text-xs">{r}</li>
+            ))}
+          </ul>
+        </Section>
+      )}
+      {onNotes && (
+        <EntryNotes
+          id={e.id}
+          notes={notes}
+          error={notesError}
+          onNotes={onNotes}
+          before={supersededBy(ledger.entries, e.id)}
+          tasks={ledger.entries.filter((x) => x.stage === e.id).map((x) => ({ id: x.id, type: x.type }))}
+          ids={ids}
+        />
+      )}
+      <Section title="history">
+        <ul className="space-y-1">
+          {events.map((v) => (
+            <HistoryLine key={v.line} ev={v} events={events} ids={ids} own={own} />
+          ))}
+        </ul>
+      </Section>
+    </>
+  );
+  return (
+    <div className="p-4">
+      <DetailTabs key={`${ledger.repo}:${id}`} id={id} dkey={diffKey(e)} diffable={files.length > 0 || !!gitTrace}>
+        {detail}
+      </DetailTabs>
+    </div>
+  );
+}

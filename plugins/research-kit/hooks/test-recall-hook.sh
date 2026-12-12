@@ -1,0 +1,386 @@
+#!/bin/bash
+# Self-check for the v0.3 recall wiring in rk_hook.py (design 3.7, R10-R12, R14, R15).
+# A copy of the core's scripts with a stub recall.py driven by RECALL_STUB stands in for
+# the real recall.py; the hooks run that copy's rk.py through RK_BIN (I3, R4). Temp dirs via
+# mktemp -d (resolved: rk names the repo by its real path), left in place.
+# Prints FAIL lines, exits 1 on any. /bin/bash <suite> tests the hooks under bash 3.2.
+HOOKS="$(cd "$(dirname "$0")" && pwd)"
+REAL="$(cd "$HOOKS/.." && pwd)"
+fail=0
+exec </dev/null
+unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID RK_RECALL RECALL_STUB
+tmpd() { (cd "$(mktemp -d)" && pwd -P); }
+bash() { "$BASH" "$@"; }
+has() { case "$3" in *"$2"*) ;; *) echo "FAIL $1 lacks: $2"; fail=1;; esac; }
+lacks() { case "$3" in *"$2"*) echo "FAIL $1 has: $2"; fail=1;; esac; }
+same() { [ "$2" = "$3" ] || { echo "FAIL $1 output differs from today's:"; printf '%s\n--- today:\n%s\n' "$2" "$3" | head -n 20; fail=1; }; }
+rc0() { [ "$2" = 0 ] || { echo "FAIL $1 exit $2"; fail=1; }; }
+last() { [ "$(printf '%s\n' "$3" | tail -n 1)" = "$2" ] || { echo "FAIL $1 last line is not: $2"; fail=1; }; }
+export RK_INDEX_DIR="$(mktemp -d)"   # a real recall.py must never write the user's cache
+export XDG_CACHE_HOME="$(mktemp -d)"  # R18 session state: never the user's ~/.cache
+export CLAUDE_CONFIG_DIR="$(mktemp -d)"  # D-313: never the user's installed_plugins.json
+
+# the core's scripts, plus recall.py that echoes what it got; RK_BIN runs this copy
+CORE="$(cd "$REAL/../.." && pwd)/src/research_kit/scripts"
+P0="$(mktemp -d)"; P="$P0/plugins/research-kit"; mkdir -p "$P" "$P0/src/research_kit"
+cp -R "$CORE" "$P0/src/research_kit/scripts"
+S="$P0/src/research_kit/scripts/recall.py"
+RK_BIN="$P0/rk"; export RK_BIN
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$P0/src/research_kit/scripts/rk.py" > "$RK_BIN"; chmod +x "$RK_BIN"
+cat > "$S" <<'EOF'
+from __future__ import annotations
+
+import os
+import sys
+import time
+from pathlib import Path
+
+M: str = os.environ.get("RECALL_STUB", "text")
+if M == "importfail":
+    raise RuntimeError("boom at import")
+if M == "slowimport":
+    time.sleep(30)
+
+
+DEFER: bool = False  # the hook sets it: marks wait for confirm()
+PENDING: list[object] = []
+
+
+def confirm() -> None:
+    p: str = os.environ.get("RECALL_CONFIRM", "")
+    if p:
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(f"confirm {DEFER}\n")
+
+
+def _log(*a: object) -> None:
+    p: str = os.environ.get("RECALL_LOG", "")
+    if p:
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(" ".join(str(x) for x in a) + "\n")
+
+
+def _ret(text: str) -> object:
+    if M == "raise":
+        raise ValueError("boom")
+    if M == "garbage":
+        return 42
+    if M == "print":
+        print("GARBAGE-ON-STDOUT")
+        sys.stderr.write("Traceback (most recent call last):\n")
+        return ""
+    if M == "slow":
+        time.sleep(30)
+    if M == "exit":
+        sys.exit(3)
+    if M == "long":
+        return "\n".join(["- D-1 " + "x" * 90] * 400)
+    if M == "empty":
+        return ""
+    if M == "focus":  # what the real focus prints for a session of a claimed stage
+        return (
+            "[rk focus] session s1aaaaaa (ledger records)\n"
+            "stage: S-1 01-x (claimed by s1aaaaaa)\nrunning (1):\n"
+            "- T-1 sr1 1m: first job\nlast: 10:00 add D-1"
+        )
+    return text
+
+
+def session_block(repo: Path, sid: str, mode: str, budget: int) -> object:
+    _log("session_block", repo, sid, mode, budget)
+    if M == "exact":  # two lines that fill the budget it was given, to the character
+        return "[rk focus] STUB exact\n" + "y" * (budget - len("[rk focus] STUB exact\n"))
+    return _ret(f"[rk focus] STUB {mode} {sid}")
+
+
+def pointers(
+    repo: Path, sid: str, text: str, kind: str = "prompt", budget: int = 600
+) -> object:
+    _log("pointers", repo, sid, kind, len(text), budget, text.replace("\n", "|")[:80])
+    once: Path = Path(os.environ.get("RECALL_ONCE", "/nonexistent")) / kind
+    if kind == "question" and once.parent.is_dir():  # recall marks a question shown
+        if once.exists():
+            return ""
+        once.write_text("x", encoding="utf-8")
+    return _ret(f"[rk recall] STUB {kind}\n- D-1 stub pointer")
+
+
+def file_pointers(repo: Path, sid: str, path: str, budget: int = 500) -> object:
+    _log("file_pointers", repo, sid, path, budget)
+    return _ret(f"[rk recall] {path}: STUB\n- D-1 stub")
+EOF
+export CLAUDE_PLUGIN_ROOT="$P"
+H="$HOOKS/handoff-hook.sh"; LG="$HOOKS/ledger-guard.sh"; PR="$HOOKS/prompt-hook.sh"
+L="$(mktemp -d)/log"; export RECALL_LOG="$L"
+off() { mv "$S" "$S.off"; }   # today: no recall.py
+on() { mv "$S.off" "$S"; }
+
+# a ledger with fixed old timestamps (list ages stay put while the suite runs)
+R="$(tmpd)"; mkdir -p "$R/pm" "$R/src"
+printf '%s\n' '{"ts": "2026-01-01T10:00:00+01:00", "who": "lead", "ev": "add", "id": "T-1", "f": {"type": "task", "title": "first job", "status": "open", "owner": "sr1", "note": "", "links": [], "refs": []}}' > "$R/pm/ledger.jsonl"
+export CLAUDE_PROJECT_DIR="$R"
+SID='{"session_id": "s1aaaaaa-recall-test", "source": "startup"}'
+start() { printf '%s' "$1" | bash "$H" start; }
+
+# ---- HOOKS 1: session start --------------------------------------------------
+off; today="$(start "$SID")"; on
+has today "rk() " "$today"; has today "T-1" "$today"
+: > "$L"; out="$(start "$SID")"; rc0 start-text $?
+has start-text "$today" "$out"; last start-text "[rk focus] STUB start s1aaaaaa-recall-test" "$out"
+# recall gets what is left of 9,500 after today's block (its characters + the newline)
+# and the newline that ends its own text (DB-150): the printed output never exceeds it
+want="session_block $R s1aaaaaa-recall-test start $((9500 - ${#today} - 2))"
+[ "$(cat "$L")" = "$want" ] || { echo "FAIL start-budget: got '$(cat "$L")', want '$want'"; fail=1; }
+for src in resume fork; do
+  out="$(start "{\"session_id\": \"s1aaaaaa-recall-test\", \"source\": \"$src\"}")"
+  last "start-$src" "[rk focus] STUB start s1aaaaaa-recall-test" "$out"
+done
+out="$(start '{"session_id": "s1aaaaaa-recall-test", "source": "clear"}')"
+last start-clear "[rk focus] STUB clear s1aaaaaa-recall-test" "$out"
+out="$(start '{"session_id": "s1aaaaaa-recall-test"}')"
+last start-nosource "[rk focus] STUB start s1aaaaaa-recall-test" "$out"
+# no session id: the block still asks recall (brief and focus print without one)
+out="$(start '{"source": "startup"}')"; last start-nosid "[rk focus] STUB start " "$out"
+# no ledger: nothing at all, recall never asked
+: > "$L"; out="$(CLAUDE_PROJECT_DIR="$(mktemp -d)" bash "$H" start)"
+[ -z "$out" ] || { echo "FAIL start-noledger printed: $out"; fail=1; }
+[ -s "$L" ] && { echo "FAIL start-noledger asked recall"; fail=1; }
+# R12: whatever recall does, exit 0, no traceback, today's output unchanged
+for m in raise garbage print exit importfail empty; do
+  out="$(RECALL_STUB=$m start "$SID")"; rc0 "start-$m" $?
+  same "start-$m" "$out" "$today"; lacks "start-$m" "Traceback" "$out"
+done
+for m in slow slowimport; do
+  t0=$SECONDS; out="$(RECALL_STUB=$m start "$SID")"; rc0 "start-$m" $?
+  same "start-$m" "$out" "$today"; [ $((SECONDS - t0)) -le 10 ] || { echo "FAIL start-$m took $((SECONDS - t0)) s"; fail=1; }
+done
+# DB-131: recall marks what it showed only when the hook confirms it has the text, and
+# the hook confirms only a text it prints whole; a call over the wait never confirms
+C="$(mktemp -d)/confirm"
+: > "$C"; out="$(RECALL_CONFIRM="$C" start "$SID")"; rc0 confirm $?
+[ "$(cat "$C")" = "confirm True" ] || { echo "FAIL confirm-text: got '$(cat "$C")'"; fail=1; }
+for m in raise garbage print exit empty long; do
+  : > "$C"; out="$(RECALL_CONFIRM="$C" RECALL_STUB=$m start "$SID")"
+  case $m in
+    empty|print) want="confirm True";;   # nothing to say: nothing is held back either
+    *) want="";;
+  esac
+  [ "$(cat "$C")" = "$want" ] || { echo "FAIL confirm-$m: got '$(cat "$C")', want '$want'"; fail=1; }
+done
+: > "$C"; t0=$SECONDS; out="$(RK_RECALL_WAIT=0.3 RECALL_CONFIRM="$C" RECALL_STUB=slow start "$SID")"
+[ -s "$C" ] && { echo "FAIL confirm-slow: confirmed a call that was abandoned"; fail=1; }
+[ $((SECONDS - t0)) -le 2 ] || { echo "FAIL confirm-slow waited $((SECONDS - t0)) s"; fail=1; }
+# DB-149: RK_RECALL_WAIT that is no finite positive number is ignored (3 s): the hook
+# exits 0, prints today's block and the session block
+for v in nan inf -inf -1 0 abc ""; do
+  out="$(RK_RECALL_WAIT="$v" start "$SID")"; rc0 "wait-$v" $?
+  has "wait-$v" "$today" "$out"; last "wait-$v" "[rk focus] STUB start s1aaaaaa-recall-test" "$out"
+done
+# DB-150: a text that fills the budget recall was given is printed whole (the printed
+# newline counted, the output within 9,500) and confirmed
+: > "$C"; out="$(RECALL_CONFIRM="$C" RECALL_STUB=exact start "$SID")"; rc0 exact $?
+has exact "$today" "$out"; has exact "[rk focus] STUB exact" "$out"
+n="$(printf '%s\n' "$out" | wc -m | tr -d ' ')"
+[ "$n" -le 9500 ] || { echo "FAIL exact: $n characters"; fail=1; }
+[ "$(printf '%s\n' "$out" | tail -n 1 | cut -c1-3)" = yyy ] || { echo "FAIL exact: the last line was cut"; fail=1; }
+[ "$(cat "$C")" = "confirm True" ] || { echo "FAIL exact: got '$(cat "$C")', want a confirm"; fail=1; }
+# R10: one hook output stays under the ceiling even when recall overshoots its budget
+out="$(RECALL_STUB=long start "$SID")"; n="$(printf '%s\n' "$out" | wc -m | tr -d ' ')"
+[ "$n" -le 9500 ] || { echo "FAIL start-long: $n characters"; fail=1; }
+has start-long "$today" "$out"; has start-long "- D-1 xxx" "$out"
+# a ledger of garbage bytes: exit 0, no traceback
+G="$(mktemp -d)"; mkdir -p "$G/pm"; printf '\377\376garbage\n{not json\n' > "$G/pm/ledger.jsonl"
+out="$(CLAUDE_PROJECT_DIR="$G" RECALL_STUB=raise bash "$H" start 2>&1)"; rc0 start-garbage-ledger $?
+lacks start-garbage-ledger "Traceback" "$out"
+
+# ---- HOOKS 4: after a compaction -------------------------------------------
+off; today="$(printf '%s' "$SID" | bash "$H" post)"; on
+has post-today "[surviving-compaction]" "$today"
+: > "$L"; out="$(printf '%s' "$SID" | bash "$H" post)"; rc0 post-text $?
+has post-text "$today" "$out"; last post-text "[rk focus] STUB compact s1aaaaaa-recall-test" "$out"
+want="session_block $R s1aaaaaa-recall-test compact $((9500 - ${#today} - 2))"
+[ "$(cat "$L")" = "$want" ] || { echo "FAIL post-budget: got '$(cat "$L")', want '$want'"; fail=1; }
+for m in raise garbage print exit; do
+  out="$(printf '%s' "$SID" | RECALL_STUB=$m bash "$H" post)"; rc0 "post-$m" $?
+  same "post-$m" "$out" "$today"
+done
+# pre is untouched by recall
+: > "$L"; printf '%s' "$SID" | bash "$H" pre >/dev/null; [ -s "$L" ] && { echo "FAIL pre asked recall"; fail=1; }
+# DB-129 / DB-130: a running task and the stage are named once. T-1 runs and the focus
+# block lists it, T-2 runs and the focus block does not: T-1 leaves the open list and
+# the newest entries (today's block), T-2 stays; the stage is named by today's `stage:`
+# line, not again by the focus block
+R2="$(mktemp -d)"; mkdir -p "$R2/pm"; : > "$R2/pm/ledger.jsonl"
+CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test python3 -I "$CORE/rk.py" add stage paper-x --open --desc d --repo "$R2" >/dev/null || { echo "FAIL once-setup: no stage"; fail=1; }
+for n in 1 2; do
+  printf '%s\n' "{\"ts\": \"2026-01-01T10:0$n:00+01:00\", \"who\": \"lead\", \"ev\": \"add\", \"id\": \"T-$n\", \"f\": {\"type\": \"task\", \"title\": \"job $n\", \"status\": \"running\", \"owner\": \"sr$n\", \"note\": \"\", \"links\": [], \"refs\": []}}"
+done >> "$R2/pm/ledger.jsonl"
+for m in post start; do
+  off; plain="$(printf '%s' "$SID" | CLAUDE_PROJECT_DIR="$R2" bash "$H" $m)"; on
+  [ "$(printf '%s\n' "$plain" | grep -c '^T-1 \|^T-2 ')" = 2 ] || { echo "FAIL once-$m: today's list lacks the rows: $plain"; fail=1; }
+  out="$(printf '%s' "$SID" | CLAUDE_PROJECT_DIR="$R2" RECALL_STUB=focus bash "$H" $m)"; rc0 "once-$m" $?
+  [ "$(printf '%s\n' "$out" | grep -c 'T-1')" = 1 ] || { echo "FAIL once-$m: T-1 is not named once: $out"; fail=1; }
+  [ "$(printf '%s\n' "$out" | grep -c '^T-2 ')" = 1 ] || { echo "FAIL once-$m: T-2 left the list: $out"; fail=1; }
+  has "once-$m" "- T-1 sr1 1m: first job" "$out"
+  [ "$(printf '%s\n' "$out" | grep -c '^stage: ')" = 1 ] || { echo "FAIL once-$m: the stage is named more than once: $out"; fail=1; }
+  last "once-$m" "last: 10:00 add D-1" "$out"
+done
+# recall says nothing or fails: today's block is whole (R12)
+out="$(printf '%s' "$SID" | CLAUDE_PROJECT_DIR="$R2" RECALL_STUB=raise bash "$H" post)"
+same once-raise "$out" "$(off; printf '%s' "$SID" | CLAUDE_PROJECT_DIR="$R2" bash "$H" post; on)"
+
+# ---- HOOKS 2: prompt pointers ----------------------------------------------
+pin() { printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"prompt\": \"$1\"$2}" | bash "$PR"; }
+Q="which decisions bear on the ledger split per stage?"
+: > "$L"; out="$(pin "$Q")"; rc0 prompt-text $?
+[ "$(printf '%s\n' "$out" | head -n 1)" = "[rk recall] STUB prompt" ] || { echo "FAIL prompt-text header: $out"; fail=1; }
+[ "$(printf '%s\n' "$out" | grep -c '^- D-')" -le 3 ] || { echo "FAIL prompt-text: more than 3 pointer lines"; fail=1; }
+has prompt-text "pointers $R s1aaaaaa-recall-test prompt ${#Q} 599" "$(cat "$L")"
+# v2 3.7 (c): a slash-command prompt is looked up too (I-1: /research-kit:rk-sync)
+: > "$L"; out="$(pin "/research-kit:rk-sync")"; has prompt-slash "[rk recall] STUB prompt" "$out"
+has prompt-slash "pointers $R s1aaaaaa-recall-test prompt 21 599" "$(cat "$L")"
+# hunt finding 3: a session started in a subfolder of the repo looks up the repo's ledger
+mkdir -p "$R/paper"; : > "$L"; out="$(CLAUDE_PROJECT_DIR="$R/paper" pin "$Q")"
+has prompt-subfolder "[rk recall] STUB prompt" "$out"
+has prompt-subfolder "pointers $R s1aaaaaa-recall-test prompt ${#Q} 599" "$(cat "$L")"
+# skip rules of 3.7 (c): no lookup at all
+: > "$L"
+out="$(pin "ok thanks")"; [ -z "$out" ] || { echo "FAIL prompt-skip short printed: $out"; fail=1; }
+out="$(pin "$Q" ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL prompt-agent printed: $out"; fail=1; }
+out="$(printf '%s' "{\"prompt\": \"$Q\"}" | bash "$PR")"; [ -z "$out" ] || { echo "FAIL prompt-nosid printed: $out"; fail=1; }
+out="$(RK_RECALL=off pin "$Q")"; [ -z "$out" ] || { echo "FAIL prompt-RK_RECALL=off printed: $out"; fail=1; }
+printf '{"recall": "off"}\n' > "$R/pm/config.json"
+out="$(pin "$Q")"; [ -z "$out" ] || { echo "FAIL prompt-config-off printed: $out"; fail=1; }
+mv "$R/pm/config.json" "$R/pm/config.off"
+out="$(CLAUDE_PROJECT_DIR="$(mktemp -d)" pin "$Q")"; [ -z "$out" ] || { echo "FAIL prompt-noledger printed: $out"; fail=1; }
+[ -s "$L" ] && { echo "FAIL prompt-skip asked recall: $(cat "$L")"; fail=1; }
+# only the first 2,000 characters are read
+long="$(printf '%02500d' 0)"; : > "$L"; pin "look at $long" >/dev/null
+has prompt-2000 "pointers $R s1aaaaaa-recall-test prompt 2000 599" "$(cat "$L")"
+# the compact announcement keeps its line, first; the pointers follow
+out="$(pin "get ready for compact, then check the ledger split")"
+[ "$(printf '%s\n' "$out" | head -n 1)" = '[surviving-compaction] The user announced a compact. Before anything else, invoke the Skill tool with skill "research-kit:surviving-compaction" and run its Prepare steps.' ] ||
+  { echo "FAIL prompt-compact: first line is not today's: $out"; fail=1; }
+has prompt-compact "[rk recall] STUB" "$out"
+for m in raise garbage print exit slow importfail; do
+  out="$(RECALL_STUB=$m pin "$Q")"; rc0 "prompt-$m" $?
+  [ -z "$out" ] || { echo "FAIL prompt-$m printed: $out"; fail=1; }
+done
+
+# ---- HOOKS 3: file pointers on Edit / Write / MultiEdit ---------------------
+edit() { printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"cwd\": \"$R\", \"tool_name\": \"$1\", \"tool_input\": {\"file_path\": \"$2\"}$3}" | bash "$LG"; }
+ctx() { printf '%s' "$1" | python3 -I -c 'import json, sys; d = json.loads(sys.stdin.read())["hookSpecificOutput"]; assert "permissionDecision" not in d, d; assert d["hookEventName"] == "PreToolUse"; print(d["additionalContext"])' 2>/dev/null; }
+for t in Edit Write MultiEdit; do
+  : > "$L"; out="$(edit $t "$R/src/a.py")"; rc0 "file-$t" $?
+  [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] || { echo "FAIL file-$t: not one line: $out"; fail=1; }
+  has "file-$t" "[rk recall] src/a.py: STUB" "$(ctx "$out")"
+  has "file-$t" "file_pointers $R s1aaaaaa-recall-test src/a.py 499" "$(cat "$L")"
+done
+out="$(edit Edit "src/b.py")"; has file-relative "[rk recall] src/b.py: STUB" "$(ctx "$out")"
+: > "$L"
+out="$(edit Edit "/etc/hosts")"; [ -z "$out" ] || { echo "FAIL file-outside printed: $out"; fail=1; }
+out="$(edit Edit "$R/src/a.py" ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL file-agent printed: $out"; fail=1; }
+out="$(printf '%s' "{\"cwd\": \"$R\", \"tool_name\": \"Edit\", \"tool_input\": {\"file_path\": \"$R/src/a.py\"}}" | bash "$LG")"
+[ -z "$out" ] || { echo "FAIL file-nosid printed: $out"; fail=1; }
+out="$(RK_RECALL=off edit Edit "$R/src/a.py")"; [ -z "$out" ] || { echo "FAIL file-RK_RECALL=off printed: $out"; fail=1; }
+[ -s "$L" ] && { echo "FAIL file-skip asked recall: $(cat "$L")"; fail=1; }
+for m in raise garbage print exit slow empty; do
+  out="$(RECALL_STUB=$m edit Edit "$R/src/a.py")"; rc0 "file-$m" $?
+  [ -z "$out" ] || { echo "FAIL file-$m printed: $out"; fail=1; }
+done
+# the three deny branches: byte-equal to today's text, and recall is never asked
+for f in pm/ledger.jsonl pm/inbox.jsonl pm/stages/01-x/LEDGER.md; do
+  off; today="$(edit Write "$R/$f")"; on
+  : > "$L"; out="$(edit Write "$R/$f")"
+  has "deny-$f" '"permissionDecision": "deny"' "$out"; same "deny-$f" "$out" "$today"
+  [ -s "$L" ] && { echo "FAIL deny-$f asked recall"; fail=1; }
+done
+# other tools: no pointer
+out="$(printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"tool_name\": \"Agent\", \"tool_input\": {\"prompt\": \"look at src/a.py\"}}" | bash "$LG")"
+[ -z "$out" ] || { echo "FAIL file-agent-tool printed: $out"; fail=1; }
+
+# ---- HOOKS 3 (v2 3.7 d): a question to the user -----------------------------
+ASK='"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "sync the repo rule files now or at stage close?", "header": "Sync", "options": [{"label": "now", "description": "before phase 2"}, {"label": "at close"}]}]}'
+ask() { printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", $ASK$1}" | bash "$LG"; }
+reason() { printf '%s' "$1" | python3 -I -c 'import json, sys; d = json.loads(sys.stdin.read())["hookSpecificOutput"]; assert d["permissionDecision"] == "deny", d; print(d["permissionDecisionReason"])' 2>/dev/null; }
+# every string under tool_input is the text; default RK_RECALL_ASK=inform: context, no decision
+: > "$L"; out="$(ask)"; rc0 ask-inform $?
+[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] || { echo "FAIL ask-inform: not one line: $out"; fail=1; }
+has ask-inform "[rk recall] STUB question" "$(ctx "$out")"
+has ask-inform "question" "$(cat "$L")"
+has ask-inform "sync the repo rule files now or at stage close?|Sync|now|before phase 2|at close" "$(cat "$L")"
+# RK_RECALL_ASK=deny: refused once with the records as the reason, the same question then passes
+export RECALL_ONCE="$(mktemp -d)"
+out="$(RK_RECALL_ASK=deny ask)"; rc0 ask-deny $?
+has ask-deny "[rk recall] STUB question" "$(reason "$out")"
+has ask-deny "Read them, then ask again if the question still stands: the same question passes now." "$(reason "$out")"
+out="$(RK_RECALL_ASK=deny ask)"; [ -z "$out" ] || { echo "FAIL ask-deny-again printed: $out"; fail=1; }
+unset RECALL_ONCE
+# skips: a teammate, no session id, recall off; failures: nothing, exit 0
+: > "$L"
+out="$(ask ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL ask-agent printed: $out"; fail=1; }
+out="$(printf '%s' "{$ASK}" | bash "$LG")"; [ -z "$out" ] || { echo "FAIL ask-nosid printed: $out"; fail=1; }
+out="$(RK_RECALL=off RK_RECALL_ASK=deny ask)"; [ -z "$out" ] || { echo "FAIL ask-RK_RECALL=off printed: $out"; fail=1; }
+[ -s "$L" ] && { echo "FAIL ask-skip asked recall: $(cat "$L")"; fail=1; }
+for m in raise garbage print exit slow empty; do
+  out="$(RECALL_STUB=$m RK_RECALL_ASK=deny ask)"; rc0 "ask-$m" $?
+  [ -z "$out" ] || { echo "FAIL ask-$m printed: $out"; fail=1; }
+done
+# crit1 F2: a session in a linked worktree without its own pm/ (pm local only): recall gets
+# the main checkout, which holds the ledger; a file path stays relative to the worktree
+M="$(tmpd)"; WT="$(tmpd)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$WT/src"
+cp "$R/pm/ledger.jsonl" "$M/pm/ledger.jsonl"; printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$WT/.git"
+: > "$L"; out="$(CLAUDE_PROJECT_DIR="$WT" start "$SID")"
+last wt-start "[rk focus] STUB start s1aaaaaa-recall-test" "$out"; has wt-start "session_block $M s1aaaaaa-recall-test start" "$(cat "$L")"
+: > "$L"; out="$(CLAUDE_PROJECT_DIR="$WT" pin "$Q")"
+has wt-prompt "[rk recall] STUB prompt" "$out"; has wt-prompt "pointers $M s1aaaaaa-recall-test prompt" "$(cat "$L")"
+: > "$L"; out="$(printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"cwd\": \"$WT\", \"tool_name\": \"Edit\", \"tool_input\": {\"file_path\": \"$WT/src/a.py\"}}" | CLAUDE_PROJECT_DIR="$WT" bash "$LG")"
+has wt-file "[rk recall] src/a.py: STUB" "$(ctx "$out")"; has wt-file "file_pointers $M s1aaaaaa-recall-test src/a.py 499" "$(cat "$L")"
+: > "$L"; out="$(CLAUDE_PROJECT_DIR="$WT" ask)"
+has wt-ask "[rk recall] STUB question" "$(ctx "$out")"; has wt-ask "pointers $M s1aaaaaa-recall-test question" "$(cat "$L")"
+: > "$L"; out="$(printf '%s' "$SID" | CLAUDE_PROJECT_DIR="$WT" bash "$H" post)"
+last wt-post "[rk focus] STUB compact s1aaaaaa-recall-test" "$out"; has wt-post "session_block $M " "$(cat "$L")"
+printf '{"recall": "off"}\n' > "$M/pm/config.json"   # the switch lives in the main checkout's pm/
+out="$(CLAUDE_PROJECT_DIR="$WT" pin "$Q")"; [ -z "$out" ] || { echo "FAIL wt-config-off printed: $out"; fail=1; }
+# R9: an rk that outlives the wait: the hook prints nothing, ends the child, exits 0
+SL="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$SL" > "$SL/rk"; chmod +x "$SL/rk"
+for h in pin edit ask; do
+  : > "$SL/pid"; t0=$SECONDS
+  case $h in
+    pin) out="$(RK_BIN="$SL/rk" RK_RECALL_WAIT=0.5 pin "$Q")";;
+    edit) out="$(RK_BIN="$SL/rk" RK_RECALL_WAIT=0.5 edit Edit "$R/src/a.py")";;
+    ask) out="$(RK_BIN="$SL/rk" RK_RECALL_WAIT=0.5 ask)";;
+  esac
+  rc0 "slow-rk-$h" $?; [ -z "$out" ] || { echo "FAIL slow-rk-$h printed: $out"; fail=1; }
+  [ $((SECONDS - t0)) -le 3 ] || { echo "FAIL slow-rk-$h took $((SECONDS - t0)) s"; fail=1; }
+  pid="$(cat "$SL/pid")"; [ -n "$pid" ] || { echo "FAIL slow-rk-$h: rk was not run"; fail=1; }
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { echo "FAIL slow-rk-$h: the child still runs"; fail=1; kill "$pid"; }
+done
+# crit1 m2 / blind9 F2: the hook waits one second longer than rk's own recall wait, so
+# rk's cut decides: an rk that answers 0.6 s after RK_RECALL_WAIT=0.5 is still read
+LT="$(mktemp -d)"; printf '#!/bin/sh\nsleep 1.1\necho "[rk recall] late but in time"\n' > "$LT/rk"; chmod +x "$LT/rk"
+out="$(RK_BIN="$LT/rk" RK_RECALL_WAIT=0.5 pin "$Q")"; rc0 late-rk $?
+has late-rk "[rk recall] late but in time" "$out"
+# R5 / R6: rk missing: the pointer hooks on Edit / Write / AskUserQuestion stay silent (no
+# decision, nothing added); the prompt hook says only the install line (no pointers)
+NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
+for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
+for h in edit-Edit edit-Write ask pin; do
+  case $h in
+    edit-*) out="$(RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" edit "${h#edit-}" "$R/src/a.py")";;
+    ask) out="$(RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" ask)";;
+    pin) out="$(RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" pin "$Q")";;
+  esac
+  rc0 "missing-$h" $?
+  case $h in
+    pin) lacks missing-pin "[rk recall]" "$out"; has missing-pin '"systemMessage": "[research-kit] rk is not installed' "$out";;
+    *) [ -z "$out" ] || { echo "FAIL missing-$h printed: $out"; fail=1; };;
+  esac
+done
+# hooks.json: the ledger guard sees AskUserQuestion; a forked session gets the start block
+J="$(cat "$HOOKS/hooks.json")"
+has hooks-json '"matcher": "Agent|SendMessage|Edit|Write|MultiEdit|AskUserQuestion"' "$J"
+has hooks-json '"matcher": "startup|resume|clear|fork"' "$J"
+
+[ "$fail" = 0 ] && echo "recall hook tests ok"
+exit "$fail"

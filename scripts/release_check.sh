@@ -1,33 +1,59 @@
 #!/usr/bin/env bash
 # Release gate over the commits about to be published. Stops at the first
 # failure with a one-line reason. Run from any worktree of this repo.
-#   bash scripts/release_check.sh [REV-LIST-ARGS]
+#   bash scripts/release_check.sh [--all | REV-LIST-ARGS]
 # Default range: what a push of this branch to its upstream would send
-# (@{upstream}..HEAD; origin/main..HEAD when the branch has no upstream).
+# (@{upstream}..HEAD). Without an upstream: origin/main..HEAD; but on a branch
+# that shares no history with origin/main (dev), from the last release's dev
+# commit, the newest commit whose tree is origin/main's (a release is a squash
+# of dev, so main's tree is the tree of a dev commit), to HEAD; when no commit
+# has that tree, all history. --all: all history of HEAD, whatever the default;
+# it has no range boundary, so the stamp rule has no base and checks nothing.
 # The pre-push hook (scripts/githooks/pre-push) passes exactly the pushed range.
 # Checks, in order:
-#   1. version: a plugin changed under plugins/<name>/ has a plugin.json
-#      version that differs from origin/main's
+#   1. version: plugin.json of research-kit equals src/research_kit/VERSION; a
+#      plugin changed under plugins/<name>/ (src/research_kit/ and the root
+#      pyproject.toml count for research-kit) has a plugin.json version that differs from origin/main's
 #   2. stamp: a changed template file with a stamp line has a new stamp
-#   3. anon check (scripts/anon_check.sh) over the range, allowlist read
+#   3. size: the AGENTS.md template is at most 24,576 bytes (D-295)
+#   4. the plugin holds no core file (skills/research-kit/{scripts,template,ui})
+#      and no hook, hooks.json, command, skill, template file, README or guide page names
+#      one by path (rk.py, scripts/recall.py): they call rk
+#   5. anon check (scripts/anon_check.sh) over the range, allowlist read
 #      from the tip being checked, not from the working tree
-#   4. every test-*.sh / test_*.py under plugins/ and scripts/, run on an
+#   6. every test-*.sh / test_*.py under plugins/, scripts/ and src/, run on an
 #      export of the range's tip commit (not the working tree); run a second
 #      time with /bin/bash and /usr/bin/python3 in a bare environment when
 #      those differ from the bash and python3 on PATH
-#   5. claude plugin validate for the marketplace and each plugin (skipped
+#   7. claude plugin validate for the marketplace and each plugin (skipped
 #      with a warning when the claude binary is absent)
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 fail() { echo "release_check: FAIL $*" >&2; exit 1; }
 cd "$(git rev-parse --show-toplevel)"
-if [ $# -eq 0 ]; then
-  up="$(git rev-parse -q --symbolic-full-name '@{upstream}' 2>/dev/null)" || up=""
-  set -- "${up:-origin/main}..HEAD"
-fi
 git rev-parse -q --verify 'origin/main^{commit}' >/dev/null ||
   fail "no origin/main ref to compare with (git fetch origin)"
+if [ "${1:-}" = --all ]; then
+  [ $# -eq 1 ] || fail "--all takes no range"
+  set -- HEAD
+elif [ $# -eq 0 ]; then
+  up="$(git rev-parse -q --symbolic-full-name '@{upstream}' 2>/dev/null)" || up=""
+  if [ -n "$up" ] || git merge-base HEAD origin/main >/dev/null 2>&1; then
+    set -- "${up:-origin/main}..HEAD"
+  else
+    # no shared history (dev): start at the newest commit with main's tree
+    mtree="$(git rev-parse 'origin/main^{tree}')"
+    rel="$(git log --format='%H %T' HEAD | sed -n "s/^\([0-9a-f]*\) $mtree\$/\1/p" | sed -n 1p)"
+    if [ -n "$rel" ]; then
+      echo "release_check: last release's dev commit ${rel:0:8} (its tree is origin/main's); --all scans all history"
+      set -- "$rel..HEAD"
+    else
+      echo "release_check: no commit of HEAD has the tree of origin/main: scanning all history" >&2
+      set -- origin/main..HEAD
+    fi
+  fi
+fi
 count="$(git rev-list --count "$@")" || fail "bad range: $*"
 if [ "$count" -eq 0 ]; then
   echo "release_check: no commits in range ($*), nothing to check"
@@ -42,20 +68,31 @@ version() { # <rev:path> -> version, or nothing if the file is absent there
     python3 -I -c 'import json, sys; print(json.load(sys.stdin)["version"])' \
       2>/dev/null || true
 }
+corev="$(git show "$tip:src/research_kit/VERSION" 2>/dev/null | sed -n 1p | tr -d '[:space:]' || true)"
+rkv="$(version "$tip:plugins/research-kit/.claude-plugin/plugin.json")"
+if [ -n "$rkv" ]; then # the core's VERSION is the one source, the plugin copies it
+  [ -n "$corev" ] || fail "src/research_kit/VERSION is missing or empty at the tip"
+  [ "$rkv" = "$corev" ] ||
+    fail "plugins/research-kit/.claude-plugin/plugin.json has version $rkv but src/research_kit/VERSION has $corev"
+fi
+# src/research_kit/ and the root pyproject.toml (entry point, package data) are
+# the core of the plugin research-kit: a change there is a change of it
 plugins="$(git log --format= --name-only --diff-merges=first-parent "$@" |
-  sed -n 's#^plugins/\([^/]*\)/.*#\1#p' | sort -u)"
+  sed -n -e 's#^plugins/\([^/]*\)/.*#\1#p' \
+    -e 's#^src/research_kit/.*#research-kit#p' -e 's#^pyproject\.toml$#research-kit#p' |
+  sort -u)"
 for p in $plugins; do
   pj="plugins/$p/.claude-plugin/plugin.json"
   new="$(version "$tip:$pj")"
   old="$(version "origin/main:$pj")"
   [ -n "$new" ] && [ -n "$old" ] || continue # plugin added or removed
   [ "$new" != "$old" ] ||
-    fail "plugins/$p changed but $pj still has version $new, as on origin/main"
+    fail "plugins/$p changed (src/research_kit/ and pyproject.toml count for research-kit) but $pj still has version $new, as on origin/main"
 done
 echo "release_check: version ok"
 
-# 2. stamp rule (stamp line format: STAMP_RE in rk.py)
-tpl=plugins/research-kit/skills/research-kit/template
+# 2. stamp rule (stamp line format: STAMP_RE in src/research_kit/scripts/ledger.py)
+tpl=src/research_kit/template
 stamp() { # <rev:path> -> stamp line, or nothing
   git show "$1" 2>/dev/null |
     grep -m1 -oE '<!-- (research-kit|research-kit-kind [^ ]+): [^ ]+ -->' || true
@@ -70,10 +107,38 @@ for base in $(git rev-list --boundary "$@" | sed -n 's/^-//p'); do
 done
 echo "release_check: stamps ok"
 
-# 3. anon check
+# 3. size rule (D-295): Codex reads 32 KiB of AGENTS.md, the project appendix needs room
+max=24576
+size="$(git show "$tip:$tpl/AGENTS.md" 2>/dev/null | wc -c | tr -d '[:space:]' || true)"
+[ -n "$size" ] && [ "$size" -gt 0 ] || fail "$tpl/AGENTS.md is missing or empty at the tip"
+[ "$size" -le "$max" ] || fail "$tpl/AGENTS.md is $size bytes, over $max"
+echo "release_check: size ok"
+
+# 4. the plugin holds no copy of the core and names no core file by path (D-276):
+# the hooks and texts call rk. A core module name starts at a word edge, so
+# framework.py is no hit. Test files (test-*.sh, test_*.py) feed such names to the
+# code under test as data and the scenarios folder is not scanned (D-302).
+p=plugins/research-kit
+held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
+  $p/skills/research-kit/template $p/skills/research-kit/ui)"
+[ -z "$held" ] || {
+  printf '%s\n' "$held" >&2
+  fail "plugins/research-kit holds core files (the core lives in src/research_kit)"
+}
+core='(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic)' # the modules of src/research_kit/scripts
+hits="$(git grep -n -I -E "(^|[^[:alnum:]_])$core\\.py|skills/research-kit/(scripts|template|ui)" "$tip" -- \
+  $p/hooks $p/commands $p/skills "$tpl" README.md guide \
+  ':(exclude,glob)**/test-*.sh' ':(exclude,glob)**/test_*.py' | sed "s/^$tip://" || true)"
+[ -z "$hits" ] || {
+  printf '%s\n' "$hits" >&2
+  fail "a core module or core folder is named by path (hits above): call rk"
+}
+echo "release_check: core paths ok"
+
+# 5. anon check
 bash "$here/anon_check.sh" --allow-from "$tip" "$@" || fail "anon check (hits above)"
 
-# 4. suites, on an export of the tip
+# 6. suites, on an export of the tip
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/tree"
@@ -82,7 +147,7 @@ git archive "$tip" | tar -x -C "$work/tree"
 # would then write into the pushing repo. From here on, no inherited repo.
 unset $(git rev-parse --local-env-vars)
 cd "$work/tree"
-tests="$(for d in plugins scripts; do
+tests="$(for d in plugins scripts src; do
   [ -d "$d" ] && find "$d" -type f \( -name 'test-*.sh' -o -name 'test_*.py' \) \
     -not -path '*/node_modules/*'
 done | sort)"
@@ -118,7 +183,7 @@ for pass in $passes; do
   done
 done
 
-# 5. plugin validate
+# 7. plugin validate
 if command -v claude >/dev/null 2>&1; then
   for d in . plugins/*/; do
     [ -d "$d/.claude-plugin" ] || continue # marketplace (.) and each plugin

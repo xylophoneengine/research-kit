@@ -43,12 +43,17 @@ commit() { # <file> <text> <message>
   git commit -qm "$3"
 }
 branch() { git checkout -q -B "$1" origin/main; }
+bump() { # <version>: plugin.json of research-kit and the core's VERSION, staged
+  put plugins/research-kit/.claude-plugin/plugin.json \
+    "{\"name\": \"research-kit\", \"version\": \"$1\"}"
+  put src/research_kit/VERSION "$1"
+}
 anon() { bash scripts/anon_check.sh "$@"; }
 gate() { bash scripts/release_check.sh "$@"; }
 
 # base repo: what origin/main already has
 R="$T/repo"
-TPL=plugins/research-kit/skills/research-kit/template
+TPL=src/research_kit/template
 git init -q -b main "$R"
 cd "$R"
 mkdir -p scripts/githooks docs/private
@@ -60,6 +65,7 @@ printf '%s\n' '# test identity' 'pat@example.invalid' '# accepted example' "$DEM
 printf 'docs/\n' >.gitignore
 printf '# invented terms\nzorblax\nquuxington\nblue heron farm\n' >docs/private/denylist.txt
 put plugins/research-kit/.claude-plugin/plugin.json '{"name": "research-kit", "version": "0.1.0"}'
+put src/research_kit/VERSION '0.1.0'
 put "$TPL/AGENTS.md" '<!-- research-kit: 2026-01-01a -->'
 printf 'rule one\n' >>"$TPL/AGENTS.md"
 commit notes.txt 'plain notes' 'base'
@@ -252,13 +258,99 @@ git update-ref -d refs/remotes/origin/pushed
 branch version
 commit plugins/research-kit/README.md 'readme' 'plugin: readme'
 expect 1 'FAIL plugins/research-kit changed .* version 0.1.0' 'plugin change without bump' gate
-commit plugins/research-kit/.claude-plugin/plugin.json \
-  '{"name": "research-kit", "version": "0.1.1"}' 'plugin: 0.1.1'
+bump 0.1.1
+git commit -qm 'plugin: 0.1.1'
 expect 0 'release_check: PASS' 'plugin change with bump' gate
+
+# R10: plugin.json of research-kit equals src/research_kit/VERSION; a change
+# under src/research_kit/ counts as a change of the plugin
+branch vmis
+put plugins/research-kit/.claude-plugin/plugin.json '{"name": "research-kit", "version": "0.1.1"}'
+git commit -qm 'plugin: 0.1.1, VERSION left'
+expect 1 'FAIL .*plugin.json has version 0.1.1 but src/research_kit/VERSION has 0.1.0' 'plugin.json bumped alone' gate
+branch vmis2
+commit src/research_kit/VERSION '0.1.1' 'core: VERSION 0.1.1, plugin.json left'
+expect 1 'FAIL .*plugin.json has version 0.1.0 but src/research_kit/VERSION has 0.1.1' 'VERSION bumped alone' gate
+branch novers
+git rm -q src/research_kit/VERSION
+git commit -qm 'core: no VERSION'
+expect 1 'FAIL .*src/research_kit/VERSION is missing or empty' 'a missing VERSION file' gate
+branch emptyvers
+put src/research_kit/VERSION ''
+git commit -qm 'core: empty VERSION'
+expect 1 'FAIL .*src/research_kit/VERSION is missing or empty' 'an empty VERSION file' gate
+branch coreonly
+commit src/research_kit/scripts/rk.py '# core' 'core: change, no bump'
+expect 1 'FAIL plugins/research-kit changed .* version 0.1.0' 'core-only change without bump' gate
+bump 0.1.1
+git commit -qm 'core: 0.1.1'
+expect 0 'release_check: PASS' 'core-only change with bump' gate
+branch pyproj # the root pyproject.toml defines the installed package
+commit pyproject.toml '[project]' 'package: pyproject, no bump'
+expect 1 'FAIL plugins/research-kit changed .* version 0.1.0' 'pyproject change without bump' gate
+bump 0.1.1
+git commit -qm 'package: 0.1.1'
+expect 0 'release_check: PASS' 'pyproject change with bump' gate
+branch srcsuite # the gate runs the tests under src/
+bump 0.1.1
+commit src/research_kit/scripts/test_fail.py 'import sys; sys.exit(1)' 'core: failing suite'
+expect 1 'FAIL suite src/research_kit/scripts/test_fail.py' 'a failing suite under src is run' gate
+
+# R19: the AGENTS.md template is at most 24,576 bytes
+tplsize() { # <bytes>: a template file of exactly that size, new stamp
+  local s='<!-- research-kit: 2026-01-03a -->'
+  { printf '%s\n' "$s"; head -c "$(($1 - ${#s} - 1))" /dev/zero | tr '\0' x; } >"$TPL/AGENTS.md"
+  git add -A
+  git commit -qm "template: $1 bytes"
+}
+branch size
+bump 0.1.1
+tplsize 24576
+expect 0 'release_check: size ok' 'template of 24576 bytes passes' gate
+tplsize 24577
+expect 1 'FAIL .*AGENTS.md is 24577 bytes, over 24576' 'template of 24577 bytes fails' gate
+branch notpl
+bump 0.1.1
+git rm -q "$TPL/AGENTS.md"
+git commit -qm 'template: gone'
+expect 1 'FAIL .*AGENTS.md is missing or empty' 'a missing template fails the size step' gate
+
+# R2: the plugin holds no core file and no text names one by path
+corepath() { # <file> <text> <name>
+  branch corepath
+  bump 0.1.1
+  commit "$1" "$2" 'a core path'
+  expect 1 "^$1:1:" "core path in $3" gate
+}
+corepath plugins/research-kit/hooks/guard-delete.sh 'python3 -I "$P/scripts/rk.py" list' 'a hook'
+corepath plugins/research-kit/hooks/hooks.json '"command": "python3 scripts/recall.py"' 'hooks.json'
+corepath plugins/research-kit/commands/rk-doctor.md 'run rk.py doctor' 'a command'
+corepath plugins/research-kit/skills/team/SKILL.md 'python3 -I ".../rk.py" list' 'a skill'
+corepath "$TPL/kinds/paper.md" 'run skills/research-kit/scripts/recall.py' 'the template'
+corepath README.md 'run rk.py' 'the README'
+corepath guide/install.md 'run rk.py' 'a guide page'
+corepath plugins/research-kit/hooks/rk_hook.py 'return _core() / "recall.py"' 'a by-path loader'
+corepath plugins/research-kit/skills/research-kit/SKILL.md 'see ${CLAUDE_PLUGIN_ROOT}/skills/research-kit/template/' 'a core folder'
+# test files feed such names to the code under test as data; scenarios are not scanned (D-302)
+for f in plugins/research-kit/hooks/test-guard-delete.sh plugins/research-kit/hooks/test_x.py \
+  plugins/research-kit/scenarios/runner.py; do
+  branch corepath
+  bump 0.1.1
+  commit "$f" '# python3 -I "$P/scripts/rk.py" list' 'a test file'
+  expect 0 'release_check: PASS' "a core path in $f is no hit" gate
+done
+branch corepath
+bump 0.1.1
+commit plugins/research-kit/skills/research-kit/scripts/rk.py '# a copy' 'a core copy'
+expect 1 'FAIL plugins/research-kit holds core files' 'a core file inside the plugin' gate
+branch corepath
+bump 0.1.1
+commit README.md 'a framework.py and a rk-py-like word' 'look-alike'
+expect 0 'release_check: PASS' 'a word that only ends in rk.py is no hit' gate
 
 # stamp rule (version bumped, so only the stamp rule can fail)
 branch stamp
-put plugins/research-kit/.claude-plugin/plugin.json '{"name": "research-kit", "version": "0.1.1"}'
+bump 0.1.1
 put "$TPL/AGENTS.md" '<!-- research-kit: 2026-01-01a -->'
 printf 'rule one, changed\n' >>"$TPL/AGENTS.md"
 git add -A
@@ -273,7 +365,7 @@ expect 0 'release_check: PASS' 'template change with stamp' gate
 # default range: what a push to the upstream sends, also commits that another
 # remote branch already holds
 branch held
-put plugins/research-kit/.claude-plugin/plugin.json '{"name": "research-kit", "version": "0.1.1"}'
+bump 0.1.1
 put "$TPL/AGENTS.md" '<!-- research-kit: 2026-01-01a -->'
 printf 'rule one, held\n' >>"$TPL/AGENTS.md"
 git add -A
@@ -286,6 +378,30 @@ git config branch.held.remote .
 git config branch.held.merge refs/heads/upbase
 expect 0 'no commits in range \(refs/heads/upbase\.\.HEAD\)' 'default range starts at the upstream' gate
 git config --remove-section branch.held
+
+# DB-126: a branch with no history shared with origin/main (dev) and no
+# upstream scans from the last release's dev commit, the newest commit whose
+# tree is origin/main's; --all scans all history
+git checkout -q --orphan devhist origin/main
+commit old.txt 'an old dev line with zorblax' 'dev: old history'
+git read-tree -u --reset origin/main
+git commit -qm 'dev: release state'
+bump 0.1.1
+commit notes.txt 'dev work' 'dev: work'
+expect 0 'release_check: 1 commits \([0-9a-f]+\.\.HEAD\)' 'dev: default range starts at the last release commit' gate
+expect 0 'release_check: PASS' 'dev: the old history is not scanned' gate
+expect 1 'FAIL anon check' 'dev: --all scans all history' gate --all
+expect 1 'HIT denylist .* old.txt' 'dev: --all finds the old term' gate --all
+expect 1 'FAIL --all' 'dev: --all takes no range' gate --all origin/main..HEAD
+git checkout -q --orphan devnone origin/main # no commit has origin/main's tree
+bump 0.1.1
+commit old.txt 'no term here' 'dev: only commit'
+expect 0 'no commit of HEAD has the tree of origin/main.*scanning all history' 'dev: no release commit found, scans everything' gate
+git checkout -q -B devhist2 devhist # with an upstream the range is the upstream's, no tree search
+git config branch.devhist2.remote .
+git config branch.devhist2.merge refs/heads/devhist
+expect 0 'no commits in range \(refs/heads/devhist\.\.HEAD\)' 'dev: an upstream still wins' gate
+git config --remove-section branch.devhist2
 
 # system pass: suites run again with /bin/bash and /usr/bin/python3 in a bare
 # environment when the tools on PATH are others; PROBE_LEAK marks the PATH pass

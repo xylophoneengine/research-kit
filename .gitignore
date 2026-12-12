@@ -3,6 +3,10 @@ __pycache__/
 .DS_Store
 node_modules/
 /WASTE/
+# what a package build (pyproject.toml) leaves at the root
+/build/
+/dist/
+*.egg-info/
 
 # private design notes, never published
 /docs/

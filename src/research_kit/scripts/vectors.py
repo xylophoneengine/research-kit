@@ -1,0 +1,224 @@
+"""Vectors for meaning-based search in research-kit: load the local model, turn
+texts into vectors, keep them in the index's `vectors` table, score candidates.
+
+load() is the only place that imports onnxruntime, tokenizers and numpy (the
+`semantic` extra); everything else here is standard library, imports nothing
+from the kit, and runs on Python 3.9. A vector is `dim` float32 values, little
+endian, L2-normalised, stored per (id, model) with the sha1 of the text it was
+made from; a row whose hash differs from the text now is stale: never scored,
+embedded again. Loaded by the kit as `rk_vectors`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import operator
+import sqlite3
+import sys
+from array import array
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+# (texts, is_query) -> one 4*dim-byte little-endian float32 L2-normalised vector each
+Embed = Callable[[list[str], bool], list[bytes]]
+# rkindex.SemanticProvider: (query, [(id, text)]) -> [(id, similarity)]
+Provider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]]]
+CAP: int = 64  # vectors one `rk find` writes at most
+BATCH: int = 8
+MAX_TOKENS: int = 256
+LINE_MAX: int = 200
+ONNX_FILE: str = "onnx/model_quantized.onnx"
+
+
+class VectorsError(Exception):
+    """The model cannot be loaded; str() is one line of at most LINE_MAX chars."""
+
+
+def _line(text: str) -> str:
+    return " ".join(text.split())[:LINE_MAX]
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()
+
+
+def _floats(blob: bytes) -> array[float]:
+    a: array[float] = array("f")
+    a.frombytes(blob)
+    if sys.byteorder == "big":
+        a.byteswap()
+    return a
+
+
+def load(folder: Path) -> Embed:
+    """The embedder of the model in `folder` (the model repo's layout): tokens
+    cut at MAX_TOKENS, mean pooling over the attention mask, the 2_Dense layer,
+    L2 norm; queries get the model's query prompt, documents none; batches of
+    BATCH. VectorsError when the packages or the files are not there."""
+    try:
+        import numpy as np
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+    except ImportError as e:
+        raise VectorsError(_line(
+            f"meaning-based search needs onnxruntime, tokenizers and numpy: {e}"
+        )) from None
+    try:
+        pool: dict[str, Any] = json.loads(
+            (folder / "1_Pooling/config.json").read_text(encoding="utf-8")
+        )
+        if not pool.get("pooling_mode_mean_tokens"):
+            raise VectorsError(_line(f"{folder.name}: not a mean-pooling model"))
+        prompt: str = json.loads(
+            (folder / "config_sentence_transformers.json").read_text(encoding="utf-8")
+        )["prompts"]["query"]
+        tok: Any = Tokenizer.from_file(str(folder / "tokenizer.json"))
+        tok.enable_truncation(max_length=MAX_TOKENS)
+        pad: Any = json.loads(
+            (folder / "special_tokens_map.json").read_text(encoding="utf-8")
+        )["pad_token"]
+        pad = pad["content"] if isinstance(pad, dict) else pad
+        tok.enable_padding(pad_id=tok.token_to_id(pad), pad_token=pad)
+        raw: bytes = (folder / "2_Dense/model.safetensors").read_bytes()
+        size: int = int.from_bytes(raw[:8], "little")
+        head: dict[str, Any] = json.loads(raw[8:8 + size])
+
+        def tensor(key: str) -> Any:
+            """One F32 tensor of the safetensors file (no safetensors package)."""
+            t: dict[str, Any] = head[key]
+            if t["dtype"] != "F32":
+                raise VectorsError(_line(f"2_Dense: {key} is {t['dtype']}, not F32"))
+            a, b = t["data_offsets"]
+            return np.frombuffer(
+                raw, dtype="<f4", count=(b - a) // 4, offset=8 + size + a
+            ).reshape(t["shape"])
+
+        weight: Any = tensor("linear.weight")
+        bias: Any = tensor("linear.bias")
+        opts: Any = ort.SessionOptions()
+        opts.log_severity_level = 3  # errors only: no warnings on stderr
+        sess: Any = ort.InferenceSession(
+            str(folder / ONNX_FILE), opts, providers=["CPUExecutionProvider"]
+        )
+    except VectorsError:
+        raise
+    except Exception as e:  # a missing or broken file, whatever raised it
+        raise VectorsError(_line(f"{folder.name}: model does not load: {e}")) from None
+    names: set[str] = {i.name for i in sess.get_inputs()}
+    hidden: str = sess.get_outputs()[0].name  # last_hidden_state
+
+    def run(texts: list[str], is_query: bool) -> list[bytes]:
+        if is_query:
+            texts = [prompt + t for t in texts]
+        out: list[bytes] = [b""] * len(texts)
+        order: list[int] = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+        for s in range(0, len(texts), BATCH):
+            idx: list[int] = order[s:s + BATCH]
+            encs: list[Any] = tok.encode_batch([texts[i] for i in idx])
+            mask: Any = np.array([e.attention_mask for e in encs], dtype=np.int64)
+            feed: dict[str, Any] = {
+                "input_ids": np.array([e.ids for e in encs], dtype=np.int64),
+                "attention_mask": mask,
+                "token_type_ids": np.array([e.type_ids for e in encs], dtype=np.int64),
+            }
+            feed = {k: v for k, v in feed.items() if k in names}
+            h: Any = sess.run([hidden], feed)[0]
+            m: Any = mask[..., None].astype(np.float32)
+            v: Any = (h * m).sum(1) / np.clip(m.sum(1), 1e-9, None)
+            v = v @ weight.T + bias
+            v = v / np.clip(np.linalg.norm(v, axis=1, keepdims=True), 1e-9, None)
+            for i, row in zip(idx, v.astype("<f4")):
+                out[i] = row.tobytes()
+        return out
+
+    return run
+
+
+def _rows(con: sqlite3.Connection, model: str) -> dict[str, tuple[str, bytes]]:
+    """id -> (text_hash, v) of every row of `model`."""
+    return {
+        r[0]: (r[1], r[2])
+        for r in con.execute(
+            "SELECT id, text_hash, v FROM vectors WHERE model = ?", (model,)
+        ).fetchall()
+    }
+
+
+def _stale(
+    con: sqlite3.Connection, model: str, docs: list[tuple[str, str]]
+) -> list[tuple[str, str, str]]:
+    """(id, text, hash) of the docs without a fresh row."""
+    have: dict[str, str] = {
+        r[0]: r[1]
+        for r in con.execute(
+            "SELECT id, text_hash FROM vectors WHERE model = ?", (model,)
+        ).fetchall()
+    }
+    out: list[tuple[str, str, str]] = []
+    for eid, text in docs:
+        h: str = _hash(text)
+        if have.get(eid) != h:
+            out.append((eid, text, h))
+    return out
+
+
+def embed(
+    con: sqlite3.Connection, model: str, embed: Embed, docs: list[tuple[str, str]],
+    cap: int | None = CAP,
+) -> tuple[int, int]:
+    """Embed the docs without a fresh row (`cap` of them at most, None: all) and
+    store them: (written, left). Computes with no transaction open, then
+    writes in one BEGIN IMMEDIATE; a busy lock writes nothing. Nothing on an
+    in-memory index (its rows would die with the process)."""
+    todo: list[tuple[str, str, str]] = _stale(con, model, docs)
+    if not con.execute("PRAGMA database_list").fetchone()[2] or not todo:
+        return 0, len(todo)
+    part: list[tuple[str, str, str]] = todo if cap is None else todo[:max(cap, 0)]
+    vecs: list[bytes] = embed([text for _, text, _ in part], False) if part else []
+    if len(vecs) != len(part):
+        raise VectorsError(f"the embedder gave {len(vecs)} vectors for {len(part)}")
+    try:
+        con.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as e:
+        if "locked" in str(e) or "busy" in str(e):
+            return 0, len(todo)  # another session writes: the rows we have answer
+        raise
+    try:
+        con.executemany(
+            "INSERT OR REPLACE INTO vectors VALUES (?, ?, ?, ?, ?)",
+            [(eid, model, len(v) // 4, h, v) for (eid, _, h), v in zip(part, vecs)],
+        )
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+    return len(part), len(todo) - len(part)
+
+
+def count(con: sqlite3.Connection, model: str, docs: list[tuple[str, str]]) -> int:
+    """How many of the docs have a fresh row."""
+    return len(docs) - len(_stale(con, model, docs))
+
+
+def provider(con: sqlite3.Connection, model: str, embed: Embed) -> Provider:
+    """rkindex's SemanticProvider over the stored rows: (id, cosine) for each
+    doc with a fresh row, nothing for the rest; the query is embedded only
+    when there is something to score."""
+
+    def score(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
+        rows: dict[str, tuple[str, bytes]] = _rows(con, model)
+        fresh: list[tuple[str, bytes]] = [
+            (eid, rows[eid][1])
+            for eid, text in docs
+            if eid in rows and rows[eid][0] == _hash(text)
+        ]
+        if not fresh:
+            return []
+        q: array[float] = _floats(embed([query], True)[0])
+        # ponytail: a Python dot product (20 ms for 1653 x 768 on 3.15); numpy
+        # from load()'s embedder if a ledger grows past ~50k entries
+        return [(eid, sum(map(operator.mul, q, _floats(v)))) for eid, v in fresh]
+
+    return score

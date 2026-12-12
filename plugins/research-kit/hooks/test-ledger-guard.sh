@@ -5,7 +5,14 @@
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
 G="$HOOKS/ledger-guard.sh"
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
-RK="$CLAUDE_PLUGIN_ROOT/skills/research-kit/scripts/rk.py"
+RK="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/rk.py"
+export RK_INDEX_DIR="$(mktemp -d)"  # the guard calls recall: never the user's cache (crit1 F4)
+export XDG_CACHE_HOME="$(mktemp -d)"  # R18 session state: never the user's ~/.cache
+export CLAUDE_CONFIG_DIR="$(mktemp -d)"  # D-313: never the user's installed_plugins.json
+unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID
+# R4: the guard runs the code under test through RK_BIN (I3), never an rk found on PATH
+RK_BIN="$(mktemp -d)/rk"; export RK_BIN
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_BIN"; chmod +x "$RK_BIN"
 fail=0
 decision() { "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty'; }
 t() {
@@ -42,6 +49,10 @@ deny_cases() {
   t "$1" MultiEdit file_path "$R/pm/ledger.jsonl"
 }
 deny_cases deny
+# hunt finding 3: a session started in a subfolder of the repo (CLAUDE_PROJECT_DIR is the
+# launch folder): the guard finds the ledger above it, as rk does
+mkdir -p "$R/paper/draft"
+CLAUDE_PROJECT_DIR="$R/paper/draft" deny_cases deny
 
 # pass: open task named, chat without DELIVERABLE, object message, other files, other tools
 t none Agent prompt $'You are sr1\nDELIVERABLE: x\nTASK: T-1'
@@ -55,15 +66,24 @@ t none Write file_path "$R/pm/ledger.jsonl.bak"
 t none Bash command 'ls'
 
 case "$(reason Edit file_path "$R/pm/ledger.jsonl")" in
-  *"$RK"*) ;; *) echo "FAIL edit reason lacks the rk.py path"; fail=1;; esac
+  *"\"$RK_BIN\""*) ;; *) echo "FAIL edit reason lacks the rk path"; fail=1;; esac
 er="$(reason Edit file_path "$R/pm/ledger.jsonl")"   # every write command named, doctor named for a broken line
 for w in add start close drop shelve reopen set supersede reref stage-close import; do
   case "$er" in *"|$w|"*|*"<$w|"*|*"|$w>"*) ;; *) echo "FAIL edit reason lacks command: $w"; fail=1;; esac
 done
-case "$er" in *"$RK\" doctor"*"names the line"*) ;; *) echo "FAIL edit reason does not name rk doctor"; fail=1;; esac
+case "$er" in *"$RK_BIN\" doctor"*"names the line"*) ;; *) echo "FAIL edit reason does not name rk doctor"; fail=1;; esac
 case "$er" in *"by hand outside Claude"*) ;; *) echo "FAIL edit reason lacks the by-hand clause"; fail=1;; esac
+# DB-164: the sentence also says the copy stays guarded by its names (no hand edit of it)
+case "$er" in *"by hand outside Claude, so ask the user. A scratch copy for a test: copy the whole pm folder into a folder outside the repo (cp -R pm <dir>/). The copy is guarded by its file names too: change it only through rk with --repo <dir>, never by hand.") ;;
+  *) echo "FAIL edit reason lacks the scratch copy (DB-160)"; fail=1;; esac
 case "$(reason Agent prompt $'DELIVERABLE: x')" in
   "refused:"*"TASK: T-"*) ;; *) echo "FAIL brief reason text"; fail=1;; esac
+
+# hunt finding 10: an edit through a symlink to a guarded file, or through a linked folder
+ln -s "$R/pm/ledger.jsonl" "$R/entries.jsonl"; ln -s "$R/pm" "$R/data"; ln -s "$R/pm/stages" "$R/st"
+t deny Edit file_path "$R/entries.jsonl"; t deny Write file_path "$R/data/STATUS.md"
+t deny MultiEdit file_path "$R/data/inbox.jsonl"; t deny Edit file_path "$R/st/03b/LEDGER.md"
+t none Edit file_path "$R/data/README.md"; t none Write file_path "$R/entries2.jsonl"
 
 # path spellings: relative, doubled slash, /./ (normalised before matching)
 t deny Edit file_path "pm/ledger.jsonl"
@@ -83,7 +103,7 @@ t deny Write file_path "$R/pm/./stages/./03b/./LEDGER.md"
 t deny Edit file_path "$R//pm/stages/03b//LEDGER.md"
 # the deny text says stage-close writes it
 case "$(reason Edit file_path "$R/pm/stages/03b/LEDGER.md")" in
-  *"written once by stage-close"*"$RK"*"new ledger entry in the current stage"*) ;; *) echo "FAIL stage LEDGER.md reason text"; fail=1;; esac
+  *"written once by stage-close"*"$RK_BIN"*"new ledger entry in the current stage"*) ;; *) echo "FAIL stage LEDGER.md reason text"; fail=1;; esac
 # it must not send the reader to run stage-close again (refused on a closed stage)
 case "$(reason Edit file_path "$R/pm/stages/03b/LEDGER.md")" in
   *"again"*) echo "FAIL stage LEDGER.md reason says stage-close again"; fail=1;; esac
@@ -115,7 +135,7 @@ t none Write file_path 'C:\r\xpm\ledger.jsonl'
 t none Write file_path 'C:\r\pm\stages\LEDGER.md'
 t none Write file_path 'C:\r\pm\ledger.jsonl.bak'
 case "$(reason Edit file_path 'C:\r\pm\ledger.jsonl')" in
-  *"python3 -I \"$RK\" doctor"*) ;; *) echo "FAIL windows path: reason text"; fail=1;; esac
+  *"\"$RK_BIN\" doctor"*) ;; *) echo "FAIL windows path: reason text"; fail=1;; esac
 
 # Windows aliases of the guarded files (A4 m3, DB-85): Win32 resolves them to the same
 # file. Trailing dots/spaces, NTFS stream, 8.3 short name, \\?\ prefix, .. components
@@ -155,8 +175,9 @@ t none Write file_path "$R/pm/notes.md"
 t none Write file_path "$R/pm/inbox.jsonl.bak"
 t none Write file_path "$R/inbox.jsonl"
 nr="$(reason Write file_path "$R/pm/inbox.jsonl")"
-case "$nr" in *"$RK\" note add"*) ;; *) echo "FAIL store reason lacks rk note: $nr"; fail=1;; esac
-case "$nr" in *"$RK\" inbox"*) ;; *) echo "FAIL store reason lacks rk inbox: $nr"; fail=1;; esac
+case "$nr" in *"$RK_BIN\" note add"*) ;; *) echo "FAIL store reason lacks rk note: $nr"; fail=1;; esac
+case "$nr" in *"$RK_BIN\" inbox"*) ;; *) echo "FAIL store reason lacks rk inbox: $nr"; fail=1;; esac
+case "$nr" in *"suggestions. A scratch copy for a test: "*"(cp -R pm <dir>/). The copy is guarded by its file names too: "*"never by hand.") ;; *) echo "FAIL store reason lacks the scratch copy: $nr"; fail=1;; esac
 
 # a lone surrogate in a brief (A4 m2, DB-85) must not crash the hook: the check still runs
 # (T-9 does not exist: refused). The JSON is written raw, jq cannot make a lone surrogate.
@@ -285,11 +306,66 @@ t none Agent prompt 'never name a file REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*
 case "$(reason Agent prompt 'write report.md')" in
   "report.md: Claude Code refuses"*"<name>-r<round>.md"*"Bash"*) ;;
   *) echo "FAIL report-name reason text"; fail=1;; esac
+# hunt finding 9: markdown emphasis around a name is no glob (it slipped through); a glob
+# inside the emphasis still names no file; a name given only to forbid it is still denied,
+# and the deny text says the brief need not name it at all
+t deny Agent prompt 'Look up the Python 3.9 release date. Output file: **notes/SUMMARY.md**'
+t deny Agent prompt 'Output file: __notes/REPORT-x.md__.'; t deny SendMessage message 'write *analysis.md*, then stop'
+t none Agent prompt 'never name a file **REPORT*.md** or *SUMMARY*.md*'; t none Agent prompt 'keep _summary.md and _report_ apart'
+l1='Look up the Python 3.9 release date. Write the answer to notes/py39.md (never to SUMMARY.md, Claude Code refuses that name).'
+t deny Agent prompt "$l1"
+case "$(reason Agent prompt "$l1")" in *"or do not name the file at all"*) ;;
+  *) echo "FAIL report-name reason lacks: or do not name the file at all"; fail=1;; esac
 
 # repo without a ledger: the hook does nothing
 CLAUDE_PROJECT_DIR="$(mktemp -d)"
 deny_cases none
 t none Agent prompt 'write it to out/report.md'
+
+# R5 / R6 (D-284, D-297): rk missing (no RK_BIN file, no rk on PATH, none in ~/.local/bin).
+# A guarded write is still refused, and its reason ends with the install line; a team
+# brief is refused (rk brief-check cannot run) with the install line; a chat message and
+# other files pass; a linked worktree finds the main checkout's ledger without rk
+I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
+NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
+for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
+(
+  export RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" CLAUDE_PROJECT_DIR="$R"
+  deny_cases deny
+  t deny Agent prompt $'You are sr1\nDELIVERABLE: x\nTASK: T-1'
+  t none Agent prompt 'look up one fact, no brief'
+  t none Edit file_path "$R/pm/README.md"
+  for c in "Edit|$R/pm/ledger.jsonl" "Write|$R/pm/inbox.jsonl" "Edit|$R/pm/stages/03b/LEDGER.md"; do
+    r="$(reason "${c%%|*}" file_path "${c#*|}")"
+    case "$r" in *" $I7") ;; *) echo "FAIL missing-rk ${c#*|}: reason does not end with the install line: $r"; fail=1;; esac
+  done
+  r="$(reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
+  case "$r" in *"rk brief-check"*"$I7"*) ;; *) echo "FAIL missing-rk brief: $r"; fail=1;; esac
+  W3="$(mktemp -d)"; printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$W3/.git"
+  CLAUDE_PROJECT_DIR="$W3" t deny Edit file_path "$M/pm/ledger.jsonl"
+  CLAUDE_PROJECT_DIR="$W3" t deny Agent prompt $'DELIVERABLE: x\nTASK: T-1'
+  # crit1 m3: an RK_BIN that is a file but cannot run counts as missing
+  NX="$(mktemp -d)/rk"; printf '{}\n' > "$NX"
+  r="$(export RK_BIN="$NX"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
+  case "$r" in *"rk brief-check"*"$I7"*) ;; *) echo "FAIL not-executable RK_BIN brief: $r"; fail=1;; esac
+  exit "$fail"
+) || fail=1
+# crit1 m1: a hung rk: the brief check fails closed within the bound (RK_HOOK_TIMEOUT),
+# with the time and what to do; the slow rk is ended. DB-174: rk is installed, only slow:
+# the reason never says it is not installed
+HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$HB" > "$HB/rk"; chmod +x "$HB/rk"
+t0=$SECONDS
+r="$(export RK_BIN="$HB/rk" RK_HOOK_TIMEOUT=1 CLAUDE_PROJECT_DIR="$R"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
+[ $((SECONDS - t0)) -le 4 ] || { echo "FAIL hung-rk brief took $((SECONDS - t0)) s"; fail=1; }
+case "$r" in "A team brief is checked by rk brief-check; rk did not answer in 1 s, so the brief is refused; send it again once rk answers. Check that \"$HB/rk\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 30) in the environment Claude Code starts from.") ;;
+  *) echo "FAIL hung-rk brief reason: $r"; fail=1;; esac
+case "$r" in *"not installed"*) echo "FAIL hung-rk brief says rk is not installed: $r"; fail=1;; esac
+pid="$(cat "$HB/pid" 2>/dev/null)"
+[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { echo "FAIL hung-rk brief: rk still runs"; fail=1; kill "$pid"; }
+# rk on PATH: the reason names plain "rk", no path
+RP="$(mktemp -d)"; cp "$RK_BIN" "$RP/rk"
+case "$(export RK_BIN= PATH="$RP:$PATH" CLAUDE_PROJECT_DIR="$R"; reason Edit file_path "$R/pm/ledger.jsonl")" in
+  *'ledger tool: rk <add|'*'(rk doctor)'*) ;; *) echo "FAIL rk on PATH: reason does not name plain rk"; fail=1;; esac
 
 [ "$fail" = 0 ] && echo "ledger guard tests ok"
 exit "$fail"

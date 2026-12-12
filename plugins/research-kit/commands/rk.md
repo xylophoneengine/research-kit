@@ -40,7 +40,7 @@ prepare, resume), skip the menu and run it.
      (hide upgrade when `Mode: full`); for "Add a kind", ask which (multiSelect,
      only kinds not yet active).
    - Compaction: "Prepare" or "Resume".
-   - Close a stage: the stage this session claims (`running <sid8>` in `rk.py list --type stage`; the session start block names it); none claimed, or the user names another: ask which.
+   - Close a stage: the stage this session claims (`running <sid8>` in `rk list --type stage`; the session start block names it); none claimed, or the user names another: ask which.
 4. Run it:
    - init / add-kind / upgrade / sync / close: invoke the Skill tool with skill
      `research-kit:research-kit` and the mode (plus the kind or stage) as args.

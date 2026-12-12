@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "research-kit"
+dynamic = ["version"]
+description = "rk: the research-kit ledger tool (AGENTS.md template and sync, pm/ ledger, recall, viewer)."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+dependencies = []
+
+# meaning-based search (D-250, opt-in; rk semantic on). The marker (D-346, read by
+# semantic.MARKER, checked by test_rk.py) keeps pip and uv from resolving these on a
+# machine onnxruntime has no wheel for: Python < 3.11, Intel Mac, macOS < 14. No
+# uv.lock or requirements file: the install resolves on the target machine (R21).
+[project.optional-dependencies]
+semantic = [
+  'onnxruntime>=1.32; python_version >= "3.11" and (sys_platform != "darwin" or (platform_machine != "x86_64" and platform_release >= "23"))',
+  'tokenizers>=0.23; python_version >= "3.11" and (sys_platform != "darwin" or (platform_machine != "x86_64" and platform_release >= "23"))',
+  'numpy; python_version >= "3.11" and (sys_platform != "darwin" or (platform_machine != "x86_64" and platform_release >= "23"))',
+]
+
+[project.scripts]
+rk = "research_kit.scripts.rk:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+# the modules one by one: a package would ship its test_*.py too (blind9 F6);
+# test_rk.py checks that this list holds every non-test module
+packages = ["research_kit"]
+py-modules = [
+    "research_kit.scripts.ledger", "research_kit.scripts.notes",
+    "research_kit.scripts.recall", "research_kit.scripts.rk",
+    "research_kit.scripts.rkindex", "research_kit.scripts.semantic",
+    "research_kit.scripts.session",
+    "research_kit.scripts.story", "research_kit.scripts.ui",
+    "research_kit.scripts.vectors",
+]
+
+[tool.setuptools.dynamic]
+version = { file = "src/research_kit/VERSION" }
+
+[tool.setuptools.package-data]
+research_kit = ["VERSION", "template/*", "template/**/*", "ui/dist/*", "ui/dist/**/*"]

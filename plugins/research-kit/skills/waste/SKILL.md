@@ -25,17 +25,19 @@ ${CLAUDE_PLUGIN_ROOT}/skills/waste/waste.sh <who> "<reason>" <path> [<path> ...]
   - a symlinked `pm`, `pm/waste`, `WASTE` or ledger, and symlinks in the destination;
   - the plugin dir of the `waste.sh` that runs (its own path, two levels above `skills/waste/`, i.e. `${CLAUDE_PLUGIN_ROOT}`), everything inside it, or a directory holding it. The check is strict on purpose and stays: a file or folder there is never moved by this helper. The way out is the user's, not an agent's: `git clean` for an untracked file, `git restore` for a tracked one, run by the user. A copy of the same files in another checkout or worktree (e.g. `<worktree>/plugins/research-kit/` while the helper runs from the main checkout) is NOT protected and gets moved, so never pass such paths by accident;
   - control characters in who, reason or path (a `|` in a path is escaped in the ledger; `|` in who or reason is refused);
-  - any call from a subagent or teammate: the PreToolUse guard denies `waste.sh` when the hook input carries an `agent_id`. Only the lead's call goes through (with the owner's approval).
+  - any call from a subagent or teammate: the PreToolUse guard denies running `waste.sh` when the hook input carries an `agent_id` (a line whose every command only reads it, such as `grep`, `rg` or `bash -n`, passes). Only the lead's call goes through (with the owner's approval).
   `GIT_*` environment variables are ignored.
 - Restore: `mv <waste dir>/<stamp>/<rel> <rel>` and note it under the ledger table.
 - `<who>`: the requesting teammate's name (or `lead`, `user`). `<reason>`: one short line. Neither may contain `|`.
 
-Rules:
-- No `rm`, `rmdir`, `git rm`, `rm -rf`, `find -delete`, or overwriting a file to "clear" it. Use this helper.
+Rules (core AGENTS.md section 7 points here for the detail):
+- A legacy `WASTE/` (appendix `Legacy waste:`) stays as is; new waste goes to `pm/waste/`.
+- A file a ledger entry refs: after the move, `rk reref <path> <waste path>` or `rk set ID --ref-drop <path>` (else a HARD finding at stage close).
+- No `rm`, `rmdir`, `git rm`, `git clean`, `rm -rf`, `rimraf`, `find -delete`, `rsync --delete`, or overwriting a file to "clear" it. Use this helper.
 - Files outside any repo (session scratchpad, /tmp): leave them; do not delete.
 - To replace a file (e.g. a newer PDF version): waste the old one first, then write the new one.
 
 Repo setup (once per repo):
 - `.gitignore`: `rk-init` ignores `pm/waste/` for you. Legacy repos without `pm/`: `WASTE/*` and `!WASTE/LEDGER.md` (ledger tracked, contents not).
 - If the repo uses asciify, the ledger is ASCII as long as paths/reasons are.
-- Permission: the plugin's PreToolUse hook (`hooks/guard-delete.sh`) denies delete commands (`rm`, `rmdir`, `unlink`, `git rm`, `find -delete`, python `rmtree`/`os.remove`/`unlink`). The helper itself is not auto-allowed: the owner approves the lead's call. Do not rephrase a delete to get around the block.
+- Permission: the plugin's PreToolUse hook (`hooks/guard-delete.sh`): The hook denies rm, rmdir, unlink, srm and rimraf (also through npx / bunx / pnpx, npm / pnpm / yarn / bun exec|dlx|x, yarn / pnpm / bun rimraf and yarn / pnpm / bun run rimraf), git rm / clean / worktree prune, git worktree remove --force, git branch -D, find -delete, rsync --delete* / --del / --remove-source-files / --remove-sent-files, Python rmtree / os.remove / os.unlink / os.rmdir, node (also bun -e, yarn node) code with rm / rmdir / unlink(Sync)( and perl code with unlink / rmdir / rmtree / remove_tree, reads the line of npx -c, npm exec -c|--call, pnpm exec|dlx -c|--shell-mode, bun exec, env -S|--split-string, flock -c|--command and script -c|--command as a shell line and npm / pnpm / yarn exec <cmd> and uv run / uv tool run / uvx <cmd> as <cmd>, asks before git worktree remove, git branch -d, git reset --hard, git stash drop / clear and rk teardown --run, and does not catch git checkout -- <path> / -f, git restore, git switch --discard-changes, git reset --merge, shred -u, git update-ref -d, bash <(...), Python from-imports, node / perl code in a script file, on stdin or under a computed or aliased name, or commands that overwrite (>, cp, mv). An ask is a deny for a teammate. The hook never approves a command (a teammate's line it proves read-only or temp-only gets no decision, the normal permission check; every other teammate line is denied), so the helper is never auto-allowed: the owner approves the lead's call. Do not rephrase a delete to get around the block.

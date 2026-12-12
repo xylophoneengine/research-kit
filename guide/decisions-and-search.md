@@ -1,0 +1,78 @@
+# Decisions and search
+
+[Back to the README](../README.md)
+
+Your decisions are only useful if the agent sees them at the right moment.
+The hooks put them in front of it, so nobody has to search.
+
+## What the agent is shown, and when
+
+| Moment | What the hooks add |
+|---|---|
+| Session start | the open list, where the session stands (stage, running tasks, what waits for you), pinned decisions first, then the claimed stage's decisions |
+| After a compaction | the same, plus the decisions this session logged before the compact |
+| A prompt of yours | up to three records that match its words |
+| A question the agent asks you | earlier decisions on the same question |
+| The first edit of a file | decisions in force that name that file |
+
+A decision is shown once per session (a pinned one may come back when a later
+prompt matches it). Matching is by words. `rk brief` and `rk focus` print what
+a session start would show.
+
+**Pin your standing rules.** The start block leads with pinned decisions; with
+none pinned it shows the newest ones, which is mostly noise. `rk pin --suggest`
+lists candidates (read them first), `rk pin D-4 --note "<why>"` pins,
+`rk unpin D-4` clears it.
+
+## Find things
+
+```
+$ rk find drift model          # first lines of the output
+D-7 in-force 1.00 Use a quadratic drift model [S-2]
+D-5 superseded 0.88 Use a linear drift model [S-2]
+T-3 running 0.80 Fit the temperature drift model per buoy [S-2]
+```
+
+- `rk find TEXT` ranks entries by word stems; the number is a rank relative to
+  the first hit, not a confidence (`--type`, `--stage`, `--json`, `--explain`).
+- `rk inforce` lists the decisions in force, pinned first; `--file PATH` those
+  that name a file or are linked to a task that changed it.
+- `rk search TEXT` is a plain substring match, newest first.
+
+## The project story
+
+- `rk story`: what runs now and what needs you, then per stage its goal, spec,
+  results and decisions (`--format html` for one page, also the viewer's
+  story link). `rk set D-12 --milestone 1.0` marks a release in it.
+- `rk trace D-5`: what led to an entry and what came of it (here: superseded
+  by D-7). `rk trace calib/drift.py`: the tasks that changed a file and the
+  decisions behind them.
+
+## Meaning-based search (optional)
+
+Off unless you turn it on. It adds meaning to `rk find` only, so a question
+finds a decision that shares no word with it; the hooks stay word-based.
+Install the `semantic` extra ([install.md](install.md)), then in the project:
+
+- `rk semantic on` downloads a small English model once per machine (about
+  25 MB, checked by SHA-256, runs on the CPU), writes `"semantic"` into
+  `pm/config.json` and embeds every entry. Nothing else opens a connection.
+  If you commit `pm/config.json`, meaning search is on for every clone, and
+  each clone then needs the extra and `rk semantic on`.
+- `rk semantic status` shows the setting, the model, the vectors, the packages.
+- `rk semantic off` turns it off; the model stays for a quick `on`.
+
+With meaning on, `rk find` always lists the nearest entries, even for an
+off-topic query. If anything is missing it gives the word answer, and
+`--explain` says why.
+
+## Switches and cleanup
+
+`RK_RECALL=off` (or `"recall": "off"` in `pm/config.json`) stops the prompt,
+question and file pointers; the session start block stays. `RK_INDEX_DIR` and
+`RK_MODEL_DIR` keep the index or the model files in another folder.
+
+The index in `pm/.index/` is rebuilt from the ledger whenever it changes, so
+deleting it loses nothing that matters (`rk index status|rebuild|drop`). To
+remove meaning-based search: `rk semantic off`, then delete the model folder
+(`research-kit/models/` in your user data folder, or `$RK_MODEL_DIR`).
