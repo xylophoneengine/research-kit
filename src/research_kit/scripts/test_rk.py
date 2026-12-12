@@ -1627,13 +1627,14 @@ def test_shipped_add_examples_carry_desc() -> None:
         r"`[^`\n]*\brk(?:\.py\")? (?:add (?:task|decision|debt|deferred|fetch|handoff"
         r"|stage) \"?[<\w]|supersede )[^`\n]*`"
     )
-    readme: Path = REPO_ROOT / "README.md"  # crit3 m2: its rows too
+    # crit3 m2: its rows too; the command reference left README.md for this page
+    readme: Path = REPO_ROOT / "guide" / "ledger-and-viewer.md"
     row: re.Pattern[str] = re.compile(r"^rk (?:add \S+ \S+|supersede ).*$", re.M)
     found: list[tuple[str, str]] = [
         (f.name, m.group(0))
-        for f in [*files, readme]
+        for f in [*files, REPO_ROOT / "README.md", readme]
         for m in call.finditer(f.read_text())
-    ] + [("README.md", m.group(0)) for m in row.finditer(readme.read_text())]
+    ] + [(readme.name, m.group(0)) for m in row.finditer(readme.read_text())]
     assert any(s.startswith("rk add stage ") for _, s in found)  # the rows are seen
     bad: list[str] = [
         f"{name}: {s[:70]}"

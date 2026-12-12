@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-12-11a -->
+<!-- research-kit: 2026-12-12a -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 Working method for every project kind (paper, software, reverse engineering, experiment, thesis), from the `research-kit` plugin. Everything above "Project appendix" is replaced on sync: never edit it in a repo copy; repo lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one per kind in the appendix kinds block; they add to this file, never relax it. Details live in the kit's skills and commands; a moved section says where. Each rule carries a reason so a later session can judge an edge case. Placeholders: `<ID>` = project id, `NN` = stage number, `<kind>`, `<topic>`.

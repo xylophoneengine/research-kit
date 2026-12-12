@@ -38,7 +38,9 @@ session.
 
 ## The viewer
 
-The viewer listens on 127.0.0.1 only and has no login: anyone logged in to the
-same machine can read the ledger and add notes while it runs. It never writes
-the ledger, and it accepts writes only from its own page, so another website
-cannot send one.
+The viewer listens on 127.0.0.1 only and has no login. While it runs, anyone
+logged in to the same machine can read the ledger, add, edit and remove notes,
+and add or withdraw suggestions, which agents read and the lead may turn into
+entries. On a
+shared machine, run it only while you use it. It never writes the ledger, and
+it accepts writes only from its own page, so another website cannot send one.

@@ -1,4 +1,4 @@
-<!-- research-kit-kind software: 2026-12-11a -->
+<!-- research-kit-kind software: 2026-12-12a -->
 # Kind: software
 
 Applies to an app, library, tool or driver built by the lead one-on-one or
@@ -12,8 +12,8 @@ Stage folder: `pm/stages/NN-software-<topic>/` (full mode). Light mode: use the
 table as a checklist, no folders.
 
 The `superpowers` plugin and the third-party `grilling` skill are optional
-(README, "Optional external tools"). The table names their skills where they
-fit; without them, run each stage by hand from the rules below.
+(research-kit guide/papers.md, "Other optional tools"). The table names their
+skills where they fit; without them, run each stage by hand from the rules below.
 
 ## Stages
 

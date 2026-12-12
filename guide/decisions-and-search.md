@@ -17,19 +17,18 @@ The hooks put them in front of it, so nobody has to search.
 
 Each record names its owner and is never worded as an order. A decision is
 shown once per session (a pinned one may come back when a later prompt matches
-it). Matching is by words. `rk brief` and `rk focus` print the start text.
+it). Matching is by words. `rk brief` and `rk focus` print what a session
+start would show.
 
-## Pin your standing rules
-
-The start block leads with pinned decisions; until you pin something it shows
-the newest ones, which is mostly noise. `rk pin --suggest` lists candidates
-(read them before pinning), `rk pin D-4 --note "<why>"` pins, `rk unpin D-4`
-clears it.
+**Pin your standing rules.** The start block leads with pinned decisions; with
+none pinned it shows the newest ones, which is mostly noise. `rk pin --suggest`
+lists candidates (read them first), `rk pin D-4 --note "<why>"` pins,
+`rk unpin D-4` clears it.
 
 ## Find things
 
 ```
-$ rk find drift model
+$ rk find drift model          # first lines of the output
 D-7 in-force 1.00 Use a quadratic drift model [S-2]
 D-5 superseded 0.88 Use a linear drift model [S-2]
 T-3 running 0.80 Fit the temperature drift model per buoy [S-2]
@@ -59,6 +58,8 @@ Install the `semantic` extra ([install.md](install.md)), then in the project:
 - `rk semantic on` downloads a small English model once per machine (about
   25 MB, checked by SHA-256, runs on the CPU), writes `"semantic"` into
   `pm/config.json` and embeds every entry. Nothing else opens a connection.
+  If you commit `pm/config.json`, meaning search is on for every clone, and
+  each clone then needs the extra and `rk semantic on`.
 - `rk semantic status` shows the setting, the model, the vectors, the packages.
 - `rk semantic off` turns it off; the model stays for a quick `on`.
 

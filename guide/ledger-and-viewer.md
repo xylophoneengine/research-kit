@@ -6,12 +6,12 @@
 
 ```
 pm/
-  README.md            finding aid: stages, "Load-bearing numbers", "Do not quote"  committed
+  README.md            the project's index: stages, key numbers, what not to quote  committed
   ledger.jsonl         tasks, decisions, open questions, stages (append-only)       committed
   STATUS.md            the open list, rebuilt after every write                    ignored
   viewer-notes.jsonl   your notes from the viewer (append-only)                    ignored
   inbox.jsonl          your suggestions from the viewer                            ignored
-  .index/              search index, rebuilt from the ledger                       ignored
+  .index/              search index, rebuilt from the ledger        ignored (own .gitignore)
   living/              GOALS.md and other files edited in place                    committed
   kinds/               the active kind rule files (replaced on sync)               committed
   stages/NN-kind-topic/  BRIEF.md README.md LEDGER.md deliverables/ notes/ code/   committed
@@ -19,14 +19,14 @@ pm/
   handoffs/open/ done/ work packages for later sessions                            committed
   handoffs/compact/    compaction handoffs and state files                         ignored
   logs/                run logs; team/ = reports outside a stage                   committed
-  scratch/  waste/     throwaway work; discarded files                             ignored
+  reviews/ scratch/ waste/  old reviews; throwaway work; discarded files           ignored
 ```
 
-`/rk-init` adds the "ignored" paths to `.gitignore` and marks the ledger
-`merge=union` in `.gitattributes`, so branch merges of the ledger do not
-conflict. To keep `pm/` out of git entirely, answer yes to the local-only
-question at `/rk-init` (`--pm local`): `pm/config.json` then holds
-`{"pm": "local"}` and the paths go into `.git/info/exclude` instead.
+`/rk-init` adds the other "ignored" paths to `.gitignore` and marks the ledger
+`merge=union` in `.gitattributes`, so branch merges do not conflict. Local-only
+`pm/` (a yes at `/rk-init`, `--pm local`) puts them into `.git/info/exclude`
+instead, which hides only untracked files; an existing repo cannot switch while
+`pm/` has files in git. The `integrator` commit policy needs local-only `pm/`.
 
 ## Entries
 
@@ -49,7 +49,7 @@ session id.
 
 ## rk commands
 
-Every command takes `--repo DIR` and `--who NAME`, and has `--help`.
+Every ledger command takes `--repo DIR` and `--who NAME`; every command has `--help`.
 
 ```
 # log and change entries

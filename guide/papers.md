@@ -22,8 +22,8 @@ plugin. The first session in a paper repo checks that it is there.
 
 Dialogue modes run in your session; modes that write a deliverable run in a
 named teammate, and critics review the result like any other work. ARS reads
-your sources through a Material Passport (`passport.yaml`) built from the
-ledger; without it ARS searches external databases instead.
+your sources from a source list (its "Material Passport", `passport.yaml`)
+built from the ledger; without it ARS searches external databases instead.
 
 ## Zotero (research-kit-lit)
 
@@ -47,13 +47,18 @@ Setup, once per machine:
      -- ~/venvs/zotero/bin/zotero-mcp
    ```
 
-The `zotero` skill holds the tested procedure; teammates that touch Zotero run
-as `research-kit-lit:zotero-worker`. At any doubt the agent stops and asks you.
-Group libraries get tags, not attachments (WebDAV serves only My Library).
+4. Optional, only for the preflight's file check: a read-only `ZOTERO_API_KEY`
+   and `ZOTERO_LIBRARY_ID` exported in your shell, never in the MCP env.
+
+The `zotero` skill holds the tested procedure, with a preflight script the
+agent runs before the first write of each session; teammates that touch Zotero
+run as `research-kit-lit:zotero-worker`. At any doubt the agent stops and asks
+you. Group libraries get tags, not attachments (WebDAV serves only My Library).
 
 ## Other optional tools
 
-The `superpowers` plugin (brainstorming, planning) and the `grilling` skill
+The `superpowers` plugin (`/plugin install superpowers@claude-plugins-official`)
+and the third-party [grill-me skill](https://www.skills.sh/mattpocock/skills/grill-me)
 help the `software` kind's design talk; Serena MCP gives teammates symbol
 navigation; [rea](https://github.com/morluto/rea), a static-analysis MCP for
 binaries, can help `reverse-eng` (vet it before installing).

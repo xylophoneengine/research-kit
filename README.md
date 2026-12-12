@@ -8,16 +8,18 @@ the agent a working method, lets you call a team of agents when a job is big,
 and keeps one record of every task and decision that you can browse in your
 browser.
 
-![The viewer's board for a demo project: running, open, staged, planned, deferred and done entries](assets/board.png)
+![The viewer's board for a demo project: what runs, what is open, what waits for you and what is done](assets/board.png)
 
 License: MIT (see `LICENSE`).
 
 ## What it does
 
 - **Rules for your kind of project.** One short rule file per kind (paper,
-  software, experiment, ...) on top of a shared process file, `AGENTS.md`.
-- **Agent teams on request.** `/team <task>` splits a job across workers on
-  three model tiers; critics review the result before you see it.
+  software, experiment, reverse-eng, thesis; see [Project kinds](#project-kinds))
+  on top of a shared process file, `AGENTS.md`.
+- **Agent teams on request.** `/team <task>` splits a job across named agents,
+  smaller models for simple work and stronger ones for hard work; critics
+  review the result before you see it.
 - **One project record.** Tasks, decisions and open questions go into one
   ledger file, written only through the `rk` command.
 - **A viewer.** A local web page shows the ledger as a board, a list, stages
@@ -56,7 +58,8 @@ the optional meaning-based search: [guide/install.md](guide/install.md).
 ## Start a project
 
 1. Open Claude Code in your project folder (it must be a git repo) and type
-   `/rk-init`. Pick the kinds, `full` or `light` mode, and who commits.
+   `/rk-init`. Pick the kinds, `full` or `light` mode, and whether you or the
+   agent makes the git commits.
 2. Start a new session so the rules load.
 3. Open a piece of work: say "open stage: calibration".
 4. Work with the agent alone, or type `/team <task>` for a team.
@@ -69,12 +72,7 @@ repo is in.
 
 A stage is one piece of work, such as "literature scan" or "calibration code".
 It has its own folder, a brief with a **Done when** check, and ends with your
-sign-off. Nothing is built before you approve the spec. When you say "open
-stage: calibration", the agent runs:
-
-```
-rk add stage software-calibration --open --desc "Correct the sensor drift."
-```
+sign-off. Nothing is built before you approve the plan (the spec).
 
 ```mermaid
 flowchart TD
@@ -89,9 +87,6 @@ flowchart TD
   D -. "long session" .-> H["get ready for compact:<br/>handoff file, then /compact"]
   H -.-> D
 ```
-
-Every decision you make along the way is logged in the ledger, so a later
-session (or a later you) can look up why something is the way it is.
 
 **Light or full mode.** Full mode has stage folders and the close checklist.
 Light mode keeps the ledger, teams and critics but drops the stage paperwork,
@@ -108,21 +103,23 @@ alone. Type `/team <task>`, or set the size yourself:
 ```mermaid
 flowchart TD
   U["You: /team task"] --> L["Lead: goal, work items,<br/>team size (you confirm)"]
-  L -.-> A["Architect (optional):<br/>one design file"]
+  L -.-> A["Architect (Fable, optional):<br/>one design file"]
   L --> W["Workers: juniors (Haiku),<br/>seniors (Sonnet), experts (Opus)"]
   A -.-> W
   W --> R["Report files +<br/>short message to the lead"]
-  R --> C["Critics (Opus): a standing critic<br/>+ a fresh one each round"]
-  C --> Q{"Blocking<br/>finding?"}
-  Q -- "yes, rounds 1-2" --> F["Owners fix"]
+  R --> C["Critics (Opus)<br/>review the result"]
+  C --> Q{"Problem<br/>found?"}
+  Q -- yes --> F["The worker fixes it"]
   F --> C
-  Q -- "still after 2 rounds" --> Y["Lead asks you"]
+  Q -- "still there after two fixes" --> Y["Lead asks you"]
   Q -- no --> I["Lead integrates,<br/>checks, reports to you"]
 ```
 
 The lead is your main session: it plans, writes the briefs and reports back.
 Workers write their results to files, so long output never fills the lead's
 context. Critics only review; the worker who made a mistake fixes it.
+A team uses much more of your Claude usage than working alone, since every
+teammate is its own session: call one for big or risky jobs.
 
 ## Where things are kept
 
@@ -132,30 +129,23 @@ of truth; the rest is read from it.
 ```mermaid
 flowchart LR
   U["You"] -->|"decide, ask"| L["Lead + teammates"]
-  L -->|"rk add / close / set"| R["rk"]
+  L -->|"logs work"| R["rk"]
   R -->|"appends"| LG[("pm/ledger.jsonl")]
-  LG -->|"rebuilt on change"| IX[("search index<br/>pm/.index/")]
+  LG -->|"rebuilt on change"| IX[("search index")]
   LG --> ST["pm/STATUS.md<br/>(open list)"]
-  IX -->|"hooks: pinned decisions,<br/>matching records"| L
-  IX -->|"rk find, rk inforce"| L
-  LG -->|"read only"| V["Viewer (rk ui)"]
+  IX -->|"search; hooks bring back<br/>your standing decisions"| L
+  LG -->|"read only"| V["Viewer"]
   U -->|"browse, notes,<br/>suggestions"| V
-  V --> NI[("your notes and suggestions<br/>pm/viewer-notes.jsonl, pm/inbox.jsonl")]
-  NI -->|"rk note list, rk inbox take"| L
+  V --> NI[("your notes and<br/>suggestions")]
+  NI -->|"read by the agents"| L
 ```
 
-```
-pm/
-  ledger.jsonl     every task, decision, open question and stage (append-only)
-  STATUS.md        the open list, rebuilt after every write
-  stages/          one folder per stage: BRIEF.md, deliverables/, notes/, code/
-  handoffs/        work packages and compaction handoffs
-  waste/           files the agents threw away; you empty it
-```
-
-Agents write the ledger only through `rk`; a hook blocks hand edits. Every
-write prints a receipt such as `logged D-7: Use a quadratic drift model`. The
-full folder map is in [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md).
+The rest of `pm/`: `stages/` (one folder per stage), `handoffs/` (work
+packages and compaction handoffs) and `waste/` (files the agents threw away;
+you empty it). Agents write the ledger only through `rk`; a hook blocks hand
+edits. Every write prints a receipt such as
+`logged D-7: Use a quadratic drift model (stage S-2)`. The full folder map is in
+[guide/ledger-and-viewer.md](guide/ledger-and-viewer.md).
 
 ## The viewer
 
@@ -168,17 +158,18 @@ machine that shows the ledger live.
   tabs; filter by status, type, stage or owner; Ctrl/Cmd-K finds any entry.
 - **Open an entry.** Its description, full history, linked entries and, for
   code work, the git diff of its commits.
-- **Talk to the agents without a session.** Leave a note on an entry; agents
-  read your notes and answer with their own.
+- **Talk to the agents without a session.** Notes go both ways: you leave a
+  note on an entry, agents read it and leave their own.
 - **Suggest work.** The inbox tab takes a suggested task, debt, open question
   or fetch; the lead turns it into a ledger entry.
 - **Read the project story.** The story link shows stages, decisions and
   releases as one page.
 
-![The stages tab: a closed, an open and a planned stage, and a decision that replaced an older one](assets/stages.png)
+![The stages tab: a done, an open and a planned stage, and a decision that replaced an older one](assets/stages.png)
 
-The viewer never writes the ledger. It listens on 127.0.0.1 only.
-`/rk-viewer stop` ends it.
+The viewer never writes the ledger. It listens on 127.0.0.1 only but has no
+login: anyone logged in to this machine can reach it while it runs
+([guide/safety.md](guide/safety.md)). `/rk-viewer stop` ends it.
 
 ## Commands
 
@@ -198,7 +189,7 @@ Slash commands (if a short name clashes, the full name
 | `/s-comp prepare`, `/s-comp resume` | Handoff before and after `/compact`. |
 | `/team <task>` | Runs a task with a team. |
 
-`rk` commands you will see the agents run, or run yourself:
+`rk` commands for reading the record yourself:
 
 | Command | Does |
 |---|---|
@@ -206,16 +197,11 @@ Slash commands (if a short name clashes, the full name
 | `rk show T-3` | One entry with its description and history. |
 | `rk find drift model` | Ranked search by words (and by meaning, if turned on). |
 | `rk inforce` | The decisions that are in force now. |
-| `rk add task "Plot residuals" --note "one panel per buoy" --desc "Plot the residuals per buoy."` | Logs a task. |
-| `rk add decision "Use Parquet" --owner user --desc "Readings are stored as Parquet."` | Logs a decision. |
-| `rk close T-3 --note "fit done" --desc "The drift fit runs for all buoys."` | Marks a task done. |
-| `rk pin D-4` | Makes a decision a standing rule, shown at every session start. |
 | `rk story` | How the project evolved, stage by stage. |
-| `rk doctor` | Checks the ledger, folders and git. |
-| `rk ui` | Starts the viewer. |
 
-Every command has `--help`. The full list: [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md)
-and [guide/decisions-and-search.md](guide/decisions-and-search.md).
+The agents log and close entries with the rest; every command has `--help`.
+All of them: [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md) and
+[guide/decisions-and-search.md](guide/decisions-and-search.md).
 
 ## Project kinds
 

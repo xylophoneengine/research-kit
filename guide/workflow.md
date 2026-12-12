@@ -19,9 +19,8 @@ A stage is one piece of work in full mode. Its folder is
 with you, one question at a time, and logs each answer as a decision. The plan
 goes into a spec file in the stage's `notes/`. Your yes to it is logged as a
 decision labelled `<stage code>/SPEC` (for example `02/SPEC`). Until it exists,
-each session start prints
-`spec: S-2 02-software-calibration has no user decision labelled 02/SPEC (AGENTS.md 3.3)`.
-Nothing is refused; the line is a reminder.
+each session start reminds you that the stage has no user decision labelled
+`02/SPEC`; nothing is refused.
 
 **Closing a stage.** Say "close stage" or type `/rk-close`. The agent works
 through a checklist:
@@ -62,12 +61,12 @@ confirm.
 
 - Each teammate writes a full report to a file (the stage's `notes/team/`, or
   `pm/logs/team/` outside a stage) and sends the lead a short message.
-- `crit1` checks correctness and evidence and stays for the whole loop; a fresh
-  `blind` critic each round checks outcome and intent. Owners fix; after two
-  rounds with a blocking finding the lead asks you.
-- In a ledger repo teammates may only run read-only commands, tests, single
-  `rk` commands and scripts in a temp folder themselves. Anything else they hand to the lead as plain lines in a file;
-  the lead runs them, so every permission prompt reaches you.
+- `crit1` checks correctness and evidence and stays for the whole review; a
+  fresh `blind` critic each round checks whether the result does what was
+  asked. The worker fixes; a problem still there after two fixes goes to you.
+- Teammates run only safe commands themselves (reading, tests, single `rk`
+  commands). Anything else they pass to the lead, so every permission prompt
+  reaches you.
 - Teammates never delete. They list files to discard as `TO-WASTE:` lines in
   their report; the lead moves them to `pm/waste/`.
 - One team task per session works best; `/clear` after it.

@@ -17,7 +17,7 @@ uv tool install /path/to/research-kit                                # or from a
 Then in Claude Code: `/plugin marketplace add xylophoneengine/research-kit` (or
 the path of a local clone), `/plugin install research-kit@research-kit`, and
 restart. The hooks find `rk` in `$RK_BIN`, on `PATH` or in `~/.local/bin`;
-without it they say so and refuse team briefs.
+without it they say so, and `/team` cannot hand out work.
 
 ## Agent teams
 
@@ -46,6 +46,8 @@ or newer. Where it cannot run, the extra installs nothing and
 Run `claude plugin marketplace update research-kit`, update the plugins in
 `/plugin`, run `uv tool upgrade research-kit` (or `pipx upgrade research-kit`)
 and restart. If the two parts differ, the session start names both versions.
+Update every machine: an older `rk` refuses a ledger a newer kit wrote to
+("written by kit X, newer than this rk"); update it, never edit the ledger.
 
 Then, in each repo, from a clean `git status`:
 
@@ -59,8 +61,9 @@ Then, in each repo, from a clean `git status`:
 ## Windows
 
 `rk` and the hooks are built to run on Windows (tested in simulation, not yet on
-a Windows machine). Install Git for Windows: the hooks need
-its Git Bash (an unusual install path goes in `CLAUDE_CODE_GIT_BASH_PATH`).
+a Windows machine). Install Git for Windows: the hooks need its Git Bash (an
+unusual install path goes in `CLAUDE_CODE_GIT_BASH_PATH`). Without it the hooks
+do not start, so the delete and ledger guards are off.
 The delete guard refuses a commit whose `-m` message has a line starting with
 `rm`, `del` or `Remove-Item`; write such a message to a file and use
 `git commit -F <file>`. In a cloud-synced folder `pm/STATUS.md` can be locked
