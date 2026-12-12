@@ -9,6 +9,7 @@ import {
   shortDay,
   shownLabel,
   milestoneOf,
+  releaseDay,
   shownStatus,
   sortGroups,
   stageGroups,
@@ -242,12 +243,15 @@ function Block({
           {/* DB-219: a release marked in this stage (a marked entry, or the stage itself) */}
           {[...(g.stage ? [g.stage] : []), ...g.items]
             .filter((e) => milestoneOf(e))
-            .map((e) => (
-              <span key={e.id} data-release={milestoneOf(e)} className={RELEASE + " px-1.5 text-[10px] whitespace-nowrap"}>
-                release {milestoneOf(e)}
-                {entryDay(e) && ` · ${shortDay(entryDay(e))}`}
-              </span>
-            ))}
+            .map((e) => {
+              const day = releaseDay(e, events); // as rk story dates it (DB-221 F3)
+              return (
+                <span key={e.id} data-release={milestoneOf(e)} className={RELEASE + " px-1.5 text-[10px] whitespace-nowrap"}>
+                  release {milestoneOf(e)}
+                  {day && ` · ${shortDay(day)}`}
+                </span>
+              );
+            })}
         </div>
       </div>
       {open && (
@@ -376,7 +380,8 @@ export function Card({
         {e.title}
       </div>
       <div className="text-[0.8em] text-muted-foreground">
-        {release ? <span className={RELEASE + " px-1 font-medium"}>release {release}</span> : shownLabel(e)}
+        {shownLabel(e)}
+        {release && <span className={RELEASE + " ml-1 px-1 font-medium"}>release {release}</span>}
       </div>
     </div>
   );

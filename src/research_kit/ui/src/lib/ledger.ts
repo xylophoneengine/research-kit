@@ -928,6 +928,19 @@ export function milestoneOf(e: Entry): string {
   return typeof m === "string" ? m : "";
 }
 
+// The day of a release as story.py `_releases` gives it: the entry's own `date`, else the
+// day of its last status event up to the (last) event that set the milestone, else the
+// day of that mark; entryDay when it has no mark event. Not the day it was added.
+export function releaseDay(e: Entry, events: Ev[]): string {
+  const d = e.extra.date;
+  if (typeof d === "string" && DAY_RE.test(d)) return d;
+  const own = events.filter((v) => v.id === e.id);
+  const mark = own.filter((v) => "milestone" in v.f).pop();
+  if (!mark) return entryDay(e);
+  const settled = own.filter((v) => typeof v.f.status === "string" && v.line <= mark.line).pop();
+  return tsDay((settled ?? mark).ts);
+}
+
 function num(id: string): number {
   return Number(id.slice(id.lastIndexOf("-") + 1));
 }
