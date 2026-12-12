@@ -2843,16 +2843,18 @@ def _rk_part(args: list[str], root: str) -> str:
     return out
 
 
-def _auto_state(root: str, tok: str) -> None:
-    """pm/handoffs/compact/auto-<UTC stamp>[-<token>].md at PreCompact; any failure is
-    silent."""
+def snapshot(root: str, tok: str) -> str:
+    """`rk handoff snapshot` (W3), also what `rk hook pre-compact` runs in this process:
+    pm/handoffs/compact/auto-<UTC stamp>[-<token>].md with rk list, rk recent -n 30
+    (the inner rk, I3, each bounded) and git status --short; its path, or '' when the
+    file could not be written (a hook ignores that: any failure is silent)."""
     try:
         d: Path = _compact_dir(root)
         d.mkdir(parents=True, exist_ok=True)
         now: time.struct_time = time.gmtime()
         parts: list[str] = [
             f"# Auto state {time.strftime('%Y-%m-%d %H:%M:%S', now)} UTC (written by "
-            "the PreCompact hook, not hand-kept)\n",
+            "rk handoff snapshot, not hand-kept)\n",
             "## rk list\n", _rk_part(["list"], root),
             "## rk recent -n 30\n", _rk_part(["recent", "-n", "30"], root),
         ]
@@ -2863,13 +2865,54 @@ def _auto_state(root: str, tok: str) -> None:
         if rc == 124:
             wait: float = _rk_timeout()
             out = f"(git did not answer in {wait:g} s: nothing from git here)\n"
+        elif rc != 0:  # no repo (or no git): a line, not git's error text
+            out = "(no git repository here: nothing from git)\n"
         parts += ["## git status --short\n", out]
         tail: str = f"-{tok}" if tok else ""
         f: Path = d / f"auto-{time.strftime('%Y%m%dT%H%M%SZ', now)}{tail}.md"
         with f.open("w", encoding="utf-8", newline="\n") as fh:
             fh.write("".join(parts))
+        return str(f)
     except OSError:
-        pass
+        return ""
+
+
+def snapshot_main(argv: list[str]) -> int:
+    """`rk handoff snapshot [--token TOK]`: write the state file of this repo (the
+    ledger repo found from CLAUDE_PROJECT_DIR or the current folder), print its path;
+    TOK defaults to this session's token (`rk token` for RK_SESSION_ID or
+    CLAUDE_CODE_SESSION_ID), none without a session id. Exit 1 when there is no
+    ledger or the file cannot be written, 2 for a bad call."""
+    tok: str | None = None
+    if argv[:1] != ["snapshot"] or len(argv) not in (1, 3) or argv[1:2] not in (
+        [], ["--token"]
+    ):
+        print("usage: rk handoff snapshot [--token TOK]", file=sys.stderr)
+        return 2
+    if len(argv) == 3:
+        tok = argv[2]
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", tok):
+            print("error: --token takes letters, digits, . _ -", file=sys.stderr)
+            return 2
+    root: str = _kit_root(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    if not (
+        (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(root)
+    ):
+        print("error: no ledger here (pm/ledger.jsonl): nothing written",
+              file=sys.stderr)
+        return 1
+    if tok is None:
+        sid: str = (
+            os.environ.get("RK_SESSION_ID", "").strip()
+            or os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+        )
+        tok = _token(root, sid)
+    path: str = snapshot(root, tok)
+    if not path:
+        print("error: the state file could not be written", file=sys.stderr)
+        return 1
+    print(path)
+    return 0
 
 
 def _newest_auto(root: str, mine: set[str]) -> str:
@@ -2974,7 +3017,7 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
     when: str = time.strftime("%Y-%m-%d %H:%M", time.localtime(newest_m))
     if mode == "pre":
         if ledger:
-            _auto_state(root, tok)
+            snapshot(root, tok)
         print("Instructions for this summary (surviving-compaction hook):")
         if newest:
             print(f'1. First line of the summary: "Handoff file: {newest} (modified '

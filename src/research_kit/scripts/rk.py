@@ -1087,6 +1087,8 @@ def main() -> int:
         return _session().main(sys.argv[1:], _inproc)
     if len(sys.argv) > 1 and sys.argv[1] == "caps":  # W6: the capability files
         return _load_sibling("rk_caps", "caps.py").main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "handoff":  # W3: the PreCompact body
+        return _load_sibling("rk_hook", "hook.py").snapshot_main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
         return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "semantic":
@@ -1132,6 +1134,7 @@ def main() -> int:
     for name in (*RECALL_COMMANDS, *STORY_COMMANDS):  # main() dispatches
         sub.add_parser(name, add_help=False)
     sub.add_parser("caps", add_help=False)  # dispatched in main() to caps.py
+    sub.add_parser("handoff", add_help=False)  # dispatched in main() to hook.py
     sub.add_parser("ui", add_help=False)  # dispatched in main() to ui.py
     sub.add_parser("semantic", add_help=False)  # dispatched in main() to semantic.py
     sub.add_parser("hook", add_help=False)  # dispatched in main() to hook.py
