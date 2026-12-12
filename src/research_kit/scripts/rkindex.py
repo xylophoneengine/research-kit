@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import functools
 import hashlib
-import importlib.util
 import json
 import math
 import os
@@ -29,7 +28,6 @@ import sys
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
-from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
 from typing import Any, TypeVar
@@ -154,19 +152,21 @@ SemanticProvider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]
 # ---- location, schema, open --------------------------------------------------
 
 
+# rk.py's loader of a file next to it; rk.py's `_load_sibling` (or ui.py's loader)
+# puts it here when it loads this file (DB-213: one copy of the load-by-path code)
+LOAD: list[Callable[[str, str], ModuleType]] = []
+
+
 def _ledger() -> ModuleType:
-    """ledger.py next to this file, loaded on first use (a rebuild only) under
-    the name the kit's other modules share, so LedgerError is one class."""
-    name: str = "rk_ledger"
-    if name not in sys.modules:
-        spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-            name, SCRIPT.with_name("ledger.py")
-        )
-        assert spec is not None and spec.loader is not None
-        mod: ModuleType = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod  # dataclasses look the module up here
-        spec.loader.exec_module(mod)
-    return sys.modules[name]
+    """ledger.py next to this file, loaded on first use (a rebuild only) through
+    the loader in LOAD under the name the kit's other modules share, so
+    LedgerError is one class."""
+    if "rk_ledger" in sys.modules:
+        return sys.modules["rk_ledger"]
+    if not LOAD:
+        raise ImportError("rkindex.py needs rk.py's loader for ledger.py: load it "
+                          "with rk._load_sibling()")
+    return LOAD[0]("rk_ledger", "ledger.py")
 
 
 @functools.lru_cache(maxsize=None)

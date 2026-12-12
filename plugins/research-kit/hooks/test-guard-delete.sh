@@ -775,6 +775,18 @@ for c in "npm -- exec node -e \"require('fs').rmSync('x', {recursive: true})\"" 
   t deny "$c"; ta deny "$c"
 done
 t none 'npm test -- --watch'; t none 'pnpm -- run build'
+# DB-212 (crit8 A m3): an option the package manager defines without a value (--silent,
+# --verbose, -W, -D) leaves the next word the verb, so an install or remove naming rimraf is
+# none; the verb after such a flag is still judged, and a nopt Boolean takes a true / false after it
+for c in 'yarn --silent add rimraf' 'pnpm --silent add -D rimraf' 'yarn -W add -D rimraf' 'bun --silent add rimraf' \
+  'yarn --verbose remove rimraf' 'npm --silent install rimraf' 'pnpm -D add rimraf' 'bun --verbose remove rimraf'; do
+  t none "$c"
+done
+for c in 'yarn --silent rimraf dist' 'pnpm --silent exec rm x' 'npm --silent exec rm -rf x' 'yarn -W run rimraf x' \
+  'bun --verbose x rimraf dist' 'pnpm --silent true exec rm x' 'npm -D false exec rm x' 'yarn --verbose -- exec rm x' \
+  'pnpm --silent run rimraf x' 'yarn -W workspace a exec rm x'; do
+  t deny "$c"; ta deny "$c"
+done
 # R15 (D-292): a single test run, rk command or temp-folder script: no decision (normal flow)
 for c in 'bash /w/plugins/research-kit/hooks/test-guard-delete.sh' '/bin/bash hooks/test-ledger-guard.sh' 'sh test-x.sh' \
   'python3 -I /w/scenarios/test_scenarios.py' '/usr/bin/python3 -I -B /w/scripts/test_rk.py' \
@@ -820,6 +832,18 @@ done
 for c in 'for file in *.md; do wc -l "$file"; done' 'for d in a b; do ls "$d"; done' 'read -t 5 x < /tmp/s/p' \
   'read -r -n 1 key < /tmp/s/p' 'while read -r line; do echo "$line"; done < f'; do
   tm none "$c"
+done
+# DB-212 (crit8 A m4): common loop names (no zsh special parameter, with every module loaded)
+# and a bash read -p prompt that is no name in zsh (zsh reads -p without a value: an
+# identifier there stays a name, as path above)
+for c in 'for test in a b; do ls $test; done' 'for repo in a b; do ls "$repo"; done' 'read -p "name: " x < /tmp/s/p' \
+  'for branch in a b; do echo $branch; done' 'read -rp "dir? " d < /tmp/s/p' 'for entry in *; do wc -l "$entry"; done'; do
+  tm none "$c"
+done
+for c in 'read -p "a[1]" x < /tmp/s/p' 'read -p PATH x < /tmp/s/p' 'read -p "path[1] x" < /tmp/s/p' 'for status in a; do ls; done' \
+  'for prompt in a; do ls; done' 'for options in a; do ls; done' 'read -p "x: " PATH < /tmp/s/p' 'read -p "PATH?x: " < /tmp/s/p' \
+  'read -p "path[1]?x: " < /tmp/s/p'; do
+  tm deny "$c"
 done
 # DB-197: a hook started with an open stdin that sends nothing returns in time (no decision)
 s0=$SECONDS; out="$("$BASH" "$G" < <(sleep 9))"

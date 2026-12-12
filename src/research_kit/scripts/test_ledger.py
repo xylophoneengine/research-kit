@@ -9705,6 +9705,26 @@ def test_teardown_git_before_2_36() -> None:
         assert wt2.is_dir() and has_ref(repo, "refs/heads/t/T-2")
 
 
+def test_teardown_git_before_2_36_skips_stray_file() -> None:
+    """DB-214 (crit8 D v2 m4): a file in .git/worktrees (a .DS_Store) is no
+    worktree record, as git itself skips it: the plain list is still read and
+    the finished task torn down."""
+    if os.name == "nt":
+        return  # the stand-in git is a sh script
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        wt1: Path = td_branch(repo, "t/T-1")
+        lrun(repo, "close", "T-1", "--note", "ok")
+        (repo / ".git" / "worktrees" / ".DS_Store").write_bytes(b"\x00\x01")
+        old: Path = old_git(Path(d))
+        with env(PATH=f"{old}{os.pathsep}{os.environ['PATH']}"):
+            code, out = td(repo, "T-1")
+            assert code == 0 and out.splitlines()[1].startswith("REMOVE T-1"), out
+            code, out = td(repo, "T-1", "--run")
+        assert code == 0 and out.startswith("removed T-1"), out
+        assert not wt1.exists() and not has_ref(repo, "refs/heads/t/T-1")
+
+
 def test_teardown_git_before_2_36_refuses_on_doubt() -> None:
     """crit8 B1: with git < 2.36 a worktree path that holds a newline can cut
     its block in the plain list and point a row at another worktree. Any doubt

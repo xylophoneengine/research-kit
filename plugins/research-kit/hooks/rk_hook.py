@@ -179,6 +179,14 @@ PKG_SURE: dict[str, frozenset[str]] = {
     "yarn": frozenset({"--cwd"}),
     "bun": frozenset({"--filter", "-F", "--cwd"}),
 }
+# options each tool defines without a value (DB-212: yarn -W add rimraf names a
+# package); only these: an unknown option may take the next word (nopt: npm --foo bar)
+PKG_FLAGS: dict[str, frozenset[str]] = {
+    "npm": frozenset({"--silent", "--verbose", "-D"}),
+    "pnpm": frozenset({"--silent", "-D"}),
+    "yarn": frozenset({"--silent", "--verbose", "-W", "-D"}),
+    "bun": frozenset({"--silent", "--verbose", "-D"}),
+}
 DEPTH: int = 8  # bash -c / eval / heredoc levels judged again
 NEST: int = 40  # $( ) / quote levels inside one pass (Python's stack)
 MAX_CMD: int = 100_000  # longer: not parsed (shlex is quadratic in one long word)
@@ -1116,15 +1124,17 @@ def _line_opt(o: str, nxt: list[str], short: str, long: str) -> tuple[str | None
 
 
 def _pkg_verbs(
-    args: list[str], sure: frozenset[str], dashdash: bool = False
+    args: list[str], sure: frozenset[str], dashdash: bool = False,
+    flags: frozenset[str] = frozenset(),
 ) -> list[int]:
     """The indices that may hold the first word of `args` that is no option (the verb
     of npm / pnpm / yarn / bun, the command of npm exec or uv run): the word after
     each option without = that is followed by no option (it may take no value: pnpm
     -w, npm --yes; DB-166), and the first word that is no option when each such
     option takes the next word (npm -w a, npm --loglevel silent: DB-196). An option
-    in `sure` always takes the next word (pnpm --filter rimraf: a name). With
-    `dashdash`, the word after -- too."""
+    in `sure` always takes the next word (pnpm --filter rimraf: a name), one in
+    `flags` never does unless that word is true / false, which nopt's Booleans take
+    (yarn -W add rimraf: DB-212). With `dashdash`, the word after -- too."""
     ks: list[int] = []
     i: int = 0
     while i < len(args):
@@ -1136,6 +1146,8 @@ def _pkg_verbs(
         i += 1
         if a in sure:
             i += 1
+        elif a in flags and args[i:i + 1] not in (["true"], ["false"]):
+            continue
         elif "=" not in a and i < len(args) and args[i][:1] != "-":
             ks.append(i)
             i += 1
@@ -1559,7 +1571,8 @@ class _Judge:
         if tool == "bun":  # bun runs node code from its command line, as node does
             self.deny = self.deny or any(re.search(NODE_DEL, a, re.A) for a in args)
         sure: frozenset[str] = PKG_SURE[tool]
-        for k in _pkg_verbs(args, sure, True):  # npm -- exec rm x (crit8 m2)
+        flags: frozenset[str] = PKG_FLAGS[tool]
+        for k in _pkg_verbs(args, sure, True, flags):  # npm -- exec rm x (crit8 m2)
             self._spend(len(args) - k)
             verb: str = names[k]
             if tool == "yarn" and verb == "workspace":  # yarn workspace <name> ...
@@ -1881,8 +1894,12 @@ MV_OPTS: tuple[str, frozenset[str]] = ("finv", frozenset({
 LIT: dict[int, int] = {ord(c): 0xE200 + ord(c) for c in "$*?[{~"}
 UNLIT: dict[int, int] = {v: k for k, v in LIT.items()}
 # names a for / read may set (blind10 B1): not PATH, IFS, ..., nor zsh's lower-case
-# specials (path, fpath, cdpath, argv, options, ...: the shortest has 4 letters)
-SAFE_NAME: re.Pattern[str] = re.compile(r"[a-z][a-z0-9_]{0,2}|line|file|item|name|word")
+# specials (path, fpath, cdpath, argv, options, status, prompt, ...: the shortest has 4
+# letters); the nouns are none in zsh 5.9 with all its modules loaded (DB-212)
+SAFE_NAME: re.Pattern[str] = re.compile(
+    r"[a-z][a-z0-9_]{0,2}|line|file|item|name|word|test|repo|host|user|dest|task|note"
+    r"|stage|entry|value|branch|commit|target"
+)
 
 
 def _mask(skel: str) -> str:
@@ -2009,7 +2026,9 @@ def _read_names(args: list[str]) -> bool:
     """read's variable names (also -a's) are SAFE_NAME names (5a, blind10 B1), and so
     is each value of an option bash reads with one, unless it is a number: zsh reads
     -n and -p with none and -t with an optional number, so a word there is a name
-    (blind10 B2: read -t PATH)."""
+    (blind10 B2: read -t PATH). A -p value is bash's prompt and zsh's first name,
+    name?prompt: proven when the part before ? is empty, a SAFE_NAME, or holds no [
+    and a character zsh refuses in a name (read -p "name: " x; DB-212)."""
     names: list[str] = []
     i: int = 0
     while i < len(args):
@@ -2025,7 +2044,13 @@ def _read_names(args: list[str]) -> bool:
             if ch in "adnNptui":  # takes a value: the rest of the word, else the next
                 val: str = x[j + 1:] or (args[i] if i < len(args) else "")
                 i += 0 if x[j + 1:] else 1
-                names += [] if ch != "a" and re.fullmatch(r"[0-9.]+", val) else [val]
+                head: str = val.split("?", 1)[0]  # zsh: name?prompt
+                prompt: bool = ch == "p" and (
+                    not head or bool(SAFE_NAME.fullmatch(head))
+                    or ("[" not in head and bool(re.search(r"\W", head, re.A)))
+                )
+                number: bool = ch != "a" and bool(re.fullmatch(r"[0-9.]+", val))
+                names += [] if number or prompt else [val]
                 break
             if ch not in "rse":
                 return False
@@ -2782,9 +2807,14 @@ def _auto_state(root: str, tok: str) -> None:
             "the PreCompact hook, not hand-kept)\n",
             "## rk list\n", _rk_part(["list"], root),
             "## rk recent -n 30\n", _rk_part(["recent", "-n", "30"], root),
-            "## git status --short\n", _run(["git", "-C", root, "status", "--short"],
-                                            root)[1],
         ]
+        # DB-214: bounded as the rk sections are (a hung git sets _HUNG too: pre runs
+        # no rk after this)
+        rc, out = _run(["git", "-C", root, "status", "--short"], root,
+                       timeout=_rk_timeout())
+        if rc == 124:
+            out = f"(git did not answer in {_rk_timeout():g} s: nothing from git here)\n"
+        parts += ["## git status --short\n", out]
         tail: str = f"-{tok}" if tok else ""
         f: Path = d / f"auto-{time.strftime('%Y%m%dT%H%M%SZ', now)}{tail}.md"
         with f.open("w", encoding="utf-8", newline="\n") as fh:

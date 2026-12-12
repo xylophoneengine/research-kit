@@ -27,8 +27,6 @@ import difflib
 import errno
 import functools
 import importlib
-import importlib.machinery
-import importlib.util
 import itertools
 import json
 import math
@@ -3282,19 +3280,20 @@ def _cmd_show(a: argparse.Namespace) -> int:
     return 0
 
 
+# rk.py's loader of a file next to it; rk.py's `_load_sibling` (or ui.py's loader)
+# puts it here when it loads this file (DB-213: one copy of the load-by-path code)
+LOAD: list[Callable[[str, str], ModuleType]] = []
+
+
 def _notes() -> ModuleType:
-    """notes.py next to this file (SHOW-NOTES), loaded on first use: it imports
-    this module. python3 -I drops the script dir from sys.path."""
-    name: str = "rk_notes"
-    if name not in sys.modules:
-        spec: importlib.machinery.ModuleSpec | None = (
-            importlib.util.spec_from_file_location(name, SCRIPT.with_name("notes.py"))
-        )
-        assert spec is not None and spec.loader is not None
-        mod: ModuleType = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-    return sys.modules[name]
+    """notes.py next to this file (SHOW-NOTES), loaded on first use (it imports
+    this module) through the loader in LOAD."""
+    if "rk_notes" in sys.modules:
+        return sys.modules["rk_notes"]
+    if not LOAD:
+        raise ImportError("ledger.py needs rk.py's loader for notes.py: load it "
+                          "with rk._load_sibling()")
+    return LOAD[0]("rk_notes", "notes.py")
 
 
 def _work_line(e: Entry) -> str:
@@ -4945,6 +4944,8 @@ def _plain_worktrees(repo: Path) -> list[_Tree]:
     try:
         admin: Path = git_dir / "worktrees"
         for a in sorted(admin.iterdir()) if admin.is_dir() else []:
+            if not a.is_dir():  # a .DS_Store: git skips it too (DB-214)
+                continue
             g: str = os.fsdecode((a / "gitdir").read_bytes())
             if "\n" in g[:-1]:
                 raise doubt("a worktree path holds a newline")

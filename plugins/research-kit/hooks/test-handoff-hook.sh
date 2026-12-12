@@ -360,6 +360,16 @@ HR="$(mktemp -d)"; mkdir -p "$HR/pm"; : > "$HR/pm/ledger.jsonl"
 CLAUDE_PROJECT_DIR="$HR" RK_BIN="$HB/rk" RK_HOOK_TIMEOUT=1 bash "$H" pre </dev/null >/dev/null
 body="$(cat "$HR"/pm/handoffs/compact/auto-*.md 2>/dev/null)"; HN="(rk did not answer in 1 s: nothing from rk here)"
 has hung-auto "## rk list"$'\n'"$HN"$'\n'"## rk recent -n 30"$'\n'"$HN"$'\n'"## git status" "$body"
+# DB-214: its git status section has the same bound: a hung git status leaves a line saying so,
+# the hook ends in time and the git child is gone
+HG="$(mktemp -d)"; GR="$(mktemp -d)"; mkdir -p "$GR/pm"; : > "$GR/pm/ledger.jsonl"
+printf '#!/bin/sh\ncase "$*" in *status*) echo $$ >> "%s/pids"; exec sleep 30;; esac\nexec "%s" "$@"\n' "$HG" "$(command -v git)" > "$HG/git"; chmod +x "$HG/git"
+t0=$SECONDS; CLAUDE_PROJECT_DIR="$GR" PATH="$HG:$PATH" RK_HOOK_TIMEOUT=1 bash "$H" pre </dev/null >/dev/null
+[ $((SECONDS - t0)) -le 6 ] || { echo "FAIL hung-git took $((SECONDS - t0)) s"; fail=1; }
+body="$(cat "$GR"/pm/handoffs/compact/auto-*.md 2>/dev/null)"
+last hung-git "(git did not answer in 1 s: nothing from git here)" "$body"
+[ -s "$HG/pids" ] || { echo "FAIL hung-git: git status never ran"; fail=1; }
+for p in $(cat "$HG/pids" 2>/dev/null); do kill -0 "$p" 2>/dev/null && { echo "FAIL hung-git: git still runs"; fail=1; kill "$p"; }; done
 # a normal start says nothing of it
 out="$(bash "$H" start)"; lacks hung-none "did not answer" "$out"; lacks hung-none "systemMessage" "$out"
 # crit1 m3: an RK_BIN that is a file but cannot run counts as missing (the install line)

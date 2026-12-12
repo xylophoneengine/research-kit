@@ -2378,6 +2378,21 @@ def test_modules_load_siblings_through_rk() -> None:  # DB-199
         assert mod._sibling("rk_ledger", "ledger.py") is rk.ledger, file
 
 
+def test_ledger_and_rkindex_load_through_rk() -> None:  # DB-213
+    """ledger.py (notes.py on first use) and rkindex.py (ledger.py on a rebuild)
+    keep no copy of the load-by-path code: rk.py's loader is in their LOAD.
+    ui.py and notes.py keep theirs: they load ledger.py while their own body
+    runs, before rk.py can hand a loader in, and ui.py also runs on its own."""
+    for file in ("ledger.py", "rkindex.py"):
+        src: str = RK_PY.with_name(file).read_text(encoding="utf-8")
+        assert "spec_from_file_location" not in src, file
+    assert rk.ledger.LOAD == [rk._load_sibling], rk.ledger.LOAD
+    assert rk.ledger._notes() is rk._load_sibling("rk_notes", "notes.py")
+    idx: ModuleType = rk._load_sibling("rk_rkindex", "rkindex.py")
+    assert idx.LOAD == [rk._load_sibling], idx.LOAD
+    assert idx._ledger() is rk.ledger
+
+
 def test_search_is_still_the_ledger_command() -> None:  # contract 5
     assert "search" in rk.ledger.COMMANDS and "search" not in rk.RECALL_COMMANDS
 

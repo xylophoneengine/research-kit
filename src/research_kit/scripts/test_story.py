@@ -26,7 +26,8 @@ from typing import Any
 
 
 def load(name: str, file: str) -> ModuleType:
-    """`file` next to this one: -I drops the script dir from sys.path."""
+    """`file` next to this one: -I drops the script dir from sys.path; it hands
+    itself to a module with a LOAD list, as rk.py's loader does (DB-199, DB-213)."""
     if name in sys.modules:
         return sys.modules[name]
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
@@ -36,11 +37,13 @@ def load(name: str, file: str) -> ModuleType:
     mod: ModuleType = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod  # dataclasses look the module up here
     spec.loader.exec_module(mod)
+    lst: object = getattr(mod, "LOAD", None)
+    if isinstance(lst, list):
+        lst[:] = [load]
     return mod
 
 
 story: ModuleType = load("rk_story", "story.py")
-story.LOAD[:] = [load]  # as rk.py's loader does (DB-199)
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # hermetic: no claims
 os.environ.pop("RK_SESSION_ID", None)  # read first by the core (arch1-r6 I6)
 
