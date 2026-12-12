@@ -9,6 +9,7 @@ export type FakeServer = {
   notes: NotesData;
   down: boolean; // every request fails like a stopped server (fetch rejects)
   failLedger: number; // the next n GET /api/ledger answer HTTP 500
+  failNotes: number; // the next n GET /api/notes answer HTTP 500
   gate: Promise<void> | null; // GET /api/head answers only when this settles (a slow probe)
   calls: Record<string, number>;
 };
@@ -27,6 +28,7 @@ export function newServer(entries: Entry[] = [entry("T-1")]): FakeServer {
     notes: { notes: [], inbox: [] },
     down: false,
     failLedger: 0,
+    failNotes: 0,
     gate: null,
     calls: { "/api/head": 0, "/api/ledger": 0, "/api/notes": 0 },
   };
@@ -44,7 +46,13 @@ export function stubFetch(s: FakeServer): void {
       if (s.gate) await s.gate;
       return answer(200, stamp);
     }
-    if (path === "/api/notes") return answer(200, s.notes);
+    if (path === "/api/notes") {
+      if (s.failNotes > 0) {
+        s.failNotes -= 1;
+        return answer(500, { error: "notes read failed" });
+      }
+      return answer(200, s.notes);
+    }
     if (path === "/api/notes/remove") {
       // POST {id}: the note leaves the list; the answer is the notes data, as the real server's
       const id = (JSON.parse(String(init?.body ?? "{}")) as { id?: string }).id;

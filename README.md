@@ -956,10 +956,11 @@ missing again: `rk find` gives the word answer, `--explain` ends with `semantic:
 <fresh> of <n> entries embedded (rk index --embed)`, and each call embeds 64 more, so
 the blend returns by itself; `rk index --embed` embeds the rest at once. Any failure
 (no packages, an unsupported machine, a model file gone) leaves the word answer too,
-with the reason in `--explain`. When the key is set and meaning search cannot run at
-all (no packages, an unsupported machine, a model folder gone, an unknown setup), `rk
+with the reason in `--explain`. When the key is set and meaning search cannot run for a
+cause you can fix (no or broken packages, a model folder gone, an unknown setup), `rk
 find` also prints one line on stderr, `semantic: word results only (<reason>); rk
-semantic status`; its stdout stays the word answer.
+semantic status`; its stdout stays the word answer. On an unsupported machine (Intel
+Mac, macOS before 14, Python before 3.11) nothing is printed: only `--explain` names it.
 
 The model folder is `$RK_MODEL_DIR/leaf-ir-int8@<sha8>/`, else
 `<data>/research-kit/models/leaf-ir-int8@<sha8>/` with `<data>` =

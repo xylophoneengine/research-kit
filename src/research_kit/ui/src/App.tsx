@@ -105,7 +105,7 @@ export default function App() {
   const pendingNotes = useRef<string | null>(null);
   // the note ids as the notes table shows them (hand sort included), for the pane's step after a remove (DB-190)
   const shownNotes = useRef<string[]>([]);
-  const tableUp = route.tab === "notes" && !(route.group && !notesError); // NotesTab is mounted: it fills `shownNotes`
+  const tableUp = route.tab === "notes" && !route.group && !notesError; // the table shows rows (not its LoadError): it fills `shownNotes` (DB-210)
   const scrollNotes = (): void => document.querySelector("[data-notes]")?.scrollIntoView({ block: "start" });
   const atNotes =
     (go: (id: string) => void) =>

@@ -199,19 +199,19 @@ export function EntryNotes({
   error: string | null;
   onNotes: OnNotes;
   before?: string[]; // D-210: the ids this entry supersedes, nearest first
-  tasks?: string[]; // D-340: the ids of the entries whose stage this is (their notes show here too)
+  tasks?: { id: string; type: string }[]; // D-340: the entries whose stage this is, of any type (their notes show here too; `type` is the word that names them, DB-210)
   ids?: Set<string>; // the ledger's ids, for the `from` and `task` links
 }) {
   const [text, setText] = useState("");
   const w = useWrite(onNotes);
   // a note on this entry, else on one it supersedes (`from` names it), else on one of its
-  // tasks (`task` names it)
+  // stage's entries (its type names it: task, debt, decision)
   const fromOf = (n: Note): { id: string; word?: string } | undefined => {
     if (n.links.includes(id)) return { id };
     const b = before.find((x) => n.links.includes(x));
     if (b) return { id: b };
-    const t = tasks.find((x) => n.links.includes(x));
-    return t ? { id: t, word: "task" } : undefined;
+    const t = tasks.find((x) => n.links.includes(x.id));
+    return t ? { id: t.id, word: t.type } : undefined;
   };
   const on = (notes?.notes ?? []).filter((n) => fromOf(n) !== undefined);
   const user = on.filter((n) => n.author === USER);

@@ -29,6 +29,10 @@ from types import ModuleType
 HERE: Path = Path(__file__).resolve().parent
 
 
+class Skip(Exception):
+    """A test that cannot run here: main prints its reason, no PASS."""
+
+
 def _load(name: str, file: str) -> ModuleType:
     """`file` next to this one: python3 -I drops the script dir from sys.path."""
     if name in sys.modules:
@@ -374,8 +378,7 @@ def test_real_model_cosines() -> None:  # DB-207, blind12 F7
     why: str
     folder, why = sem.ready(sem.DEFAULT)
     if folder is None:
-        print(f"SKIP test_real_model_cosines: {why}")
-        return
+        raise Skip(why)
     embed: Callable[[list[str], bool], list[bytes]] = vectors.load(folder)
 
     def cos(a: bytes, b: bytes) -> float:
@@ -412,6 +415,8 @@ def main() -> int:
             print(f"PASS {name}")
         except KeyboardInterrupt:
             raise
+        except Skip as e:
+            print(f"SKIP {name}: {e}")
         except BaseException as e:  # SystemExit from argparse too
             failed.append(name)
             print(f"FAIL {name}: {type(e).__name__}: {e}")

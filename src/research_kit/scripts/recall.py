@@ -1084,10 +1084,11 @@ def _semantic(repo: Path, con: sqlite3.Connection) -> tuple[Provider | None, str
     """(provider, model) when pm/config.json names a semantic setup that is
     ready and, after embedding up to 64 missing entries, every entry has a
     fresh vector (D-349: a partial vector list would lift the oldest entries);
-    (None, the reason) when not, the reason also as one stderr line when
-    ready() gives one (runtime, model folder, setup); (None, "") without the
-    key or with an unreadable config (D-250: nothing loaded). Only `_cmd_find` calls it: the
-    hooks and the viewer stay word-only (D-303)."""
+    (None, the reason) when not, the reason also as one stderr line when the
+    user can fix it: packages missing or broken, model folder, unknown setup
+    (D-356: never on a machine that cannot run the runtime); (None, "") without
+    the key or with an unreadable config (D-250: nothing loaded). Only
+    `_cmd_find` calls it: the hooks and the viewer stay word-only (D-303)."""
     led: ModuleType = _ledger()
     try:
         setup: object = led.read_config(repo).get("semantic")
@@ -1095,12 +1096,18 @@ def _semantic(repo: Path, con: sqlite3.Connection) -> tuple[Provider | None, str
         return None, ""
     if not isinstance(setup, str) or not setup:
         return None, ""
+
+    def hint(why: str) -> None:  # the word answer says why meaning is missing (DB-206)
+        print(f"semantic: word results only ({why}); rk semantic status",
+              file=sys.stderr)
+
     try:
         folder: Path | None
-        folder, why = _sibling("rk_semantic", "semantic.py").ready(setup)
-        if folder is None:  # meaning cannot run: the word answer says so (DB-206)
-            print(f"semantic: word results only ({why}); rk semantic status",
-                  file=sys.stderr)
+        sem: ModuleType = _sibling("rk_semantic", "semantic.py")
+        folder, why = sem.ready(setup)
+        if folder is None:
+            if not why.startswith(sem.UNSUPPORTED):  # nothing to fix there (D-356)
+                hint(why)
             return None, why
         ix: ModuleType = _index()
         if ix.is_memory(con):
@@ -1113,7 +1120,9 @@ def _semantic(repo: Path, con: sqlite3.Connection) -> tuple[Provider | None, str
             return None, PARTIAL.format(fresh=len(docs) - left, n=len(docs))
         return vx.provider(con, folder.name, embed), folder.name
     except Exception as e:  # never costs the word answer
-        return None, clip(str(e) or type(e).__name__, 200)
+        why = clip(str(e) or type(e).__name__, 200)
+        hint(why)  # an installed runtime that breaks is fixable: say so
+        return None, why
 
 
 def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:

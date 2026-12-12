@@ -237,7 +237,7 @@ def stubs(
                 sys.modules[n] = m
 
 
-# ---- R14: the marker and supported() -------------------------------------------
+# ---- R14: the marker and unsupported() -----------------------------------------
 
 # (label, python_version, sys_platform, platform_machine, platform_release, want)
 ROWS: list[tuple[str, str, str, str, str, bool]] = [
@@ -251,7 +251,8 @@ ROWS: list[tuple[str, str, str, str, str, bool]] = [
     ("Linux x86_64 Ubuntu", "3.12", "linux", "x86_64", "6.8.0-45-generic", True),
     ("Linux aarch64 cloud", "3.12", "linux", "aarch64", "6.1.0-23-arm64", True),
     ("Linux old kernel", "3.12", "linux", "x86_64", "4.19.0", True),
-    ("Linux WSL2", "3.12", "linux", "x86_64", "5.15.167.4-microsoft-standard-WSL2", True),
+    ("Linux WSL2", "3.12", "linux", "x86_64",
+     "5.15.167.4-microsoft-standard-WSL2", True),
     ("Windows", "3.12", "win32", "AMD64", "10", True),
     ("Linux Python 3.10", "3.10", "linux", "x86_64", "6.8.0", False),
     ("Linux Python 3.9", "3.9", "linux", "x86_64", "6.8.0", False),
@@ -378,6 +379,21 @@ def test_ready_reasons_and_ok() -> None:  # R15, Reported facts
     # differs from the unsupported lines in its first words (DB-208)
     assert sem.NOT_INSTALLED.endswith("; then run rk semantic on again")
     assert not sem.NOT_INSTALLED.startswith("meaning-based search needs onnxruntime 1.")
+
+
+def test_skill_matches_the_unsupported_words() -> None:  # DB-211: DB-208's contract
+    """/rk-init's init step matches on the UNSUPPORTED words up to the colon: a
+    reworded constant must break this test, not the skill silently."""
+    skill: str = (
+        HERE.parents[2] / "plugins" / "research-kit" / "skills" / "research-kit"
+        / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    words: str = sem.UNSUPPORTED.split(":")[0]
+    assert f"`{words}`" in " ".join(skill.split()), words
+    # recall's stderr hint tells these lines apart by the same words (D-356)
+    for row in ROWS:
+        if not row[5]:
+            assert sem.unsupported(_env(row)).startswith(sem.UNSUPPORTED), row[0]
 
 
 def test_ready_never_hashes_or_connects() -> None:  # D-347: size only per rk find

@@ -104,7 +104,8 @@ test("D-204 hand check: the successor has a `supersedes` row that opens the old 
 test("D-214: the claim row of an unclaimed stage: `unclaimed by <sid8> <when>: <reason>`", () => {
   const html = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv, claimEv(SID), unEv], [UN])} id="S-1" />);
   const row = /<dt[^>]*>claimed<\/dt><dd[^>]*>([^<]*)</.exec(html)?.[1] ?? "";
-  expect(row).toMatch(/^unclaimed by aaaaaaaa 2026-11-\d\d \d\d:05: pause for data$/); // local time
+  const mm = String(new Date("2026-11-20T10:05:00+01:00").getMinutes()).padStart(2, "0"); // :05, :35 in +05:30
+  expect(row).toMatch(new RegExp(`^unclaimed by aaaaaaaa 2026-11-\\d\\d \\d\\d:${mm}: pause for data$`)); // local time
   // a stage never unclaimed (no `unclaimed`, or an older kit) has no claim row
   const plain = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv], [{ ...UN, unclaimed: undefined }])} id="S-1" />);
   expect(plain).not.toMatch(/<dt[^>]*>claimed<\/dt>/);

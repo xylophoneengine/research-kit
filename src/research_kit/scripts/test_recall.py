@@ -528,6 +528,7 @@ def test_find_same_with_scan_backend_and_after_drop() -> None:
 
 SETUP: str = "leaf-ir-int8"
 MODEL: str = "leaf-ir-int8@1a2b3c4d"  # the store folder's name
+UNSUPPORTED: str = "meaning-based search needs onnxruntime 1.32: not available on"
 HEAVY: tuple[str, ...] = (
     "rk_vectors", "rk_semantic", "onnxruntime", "tokenizers", "numpy"
 )
@@ -588,7 +589,7 @@ def semantic_stubs(
         return score
 
     sem: ModuleType = ModuleType("rk_semantic")
-    vars(sem).update(ready=ready)
+    vars(sem).update(ready=ready, UNSUPPORTED=UNSUPPORTED)
     vx: ModuleType = ModuleType("rk_vectors")
     vars(vx).update(
         VectorsError=VectorsError, load=load, embed=embed, provider=provider
@@ -764,6 +765,13 @@ def test_find_says_on_stderr_when_meaning_cannot_run() -> None:  # DB-206, blind
                 assert len(lines) == 1 and why in lines[0], (why, err)
                 assert "rk semantic status" in lines[0], err
                 assert find_stderr(repo, *q, "--json")[1] == err  # stdout is --json's
+        # an installed runtime that breaks while loading is fixable: it hints too
+        with semantic_stubs(repo, {"D-9": 0.9}, fail="load"):
+            out, err = find_stderr(repo, *q)
+            assert out == plain, out
+            lines = err.splitlines()
+            assert len(lines) == 1 and "model files unreadable" in lines[0], err
+            assert "rk semantic status" in lines[0], err
         # nothing to say: a fusing provider, a failing provider (--explain has
         # it), no key
         with semantic_stubs(repo, {"D-9": 0.9}):
@@ -773,6 +781,25 @@ def test_find_says_on_stderr_when_meaning_cannot_run() -> None:  # DB-206, blind
         (repo / "pm" / "config.json").write_text('{"pm": "tracked"}', encoding="utf-8")
         with semantic_stubs(repo, {"D-9": 0.9}, why="never asked"):
             assert find_stderr(repo, *q) == (plain, "")
+
+
+def test_find_stays_silent_on_stderr_on_an_unsupported_machine() -> None:  # D-356
+    """Nothing the user can fix (an Intel Mac, macOS before 14, Python before
+    3.11): no stderr line, whatever the cause text; --explain still names it."""
+    with repo_dir() as repo:
+        seeded(repo)
+        q: tuple[str, ...] = ("keep", "the", "event", "log")
+        plain: str = ok(repo, "find", *q)
+        key_set(repo)
+        for why in (
+            f"{UNSUPPORTED} Intel Macs; word search stays",
+            f"{UNSUPPORTED} Python 3.9 (needs 3.11 or newer); word search stays",
+        ):
+            with semantic_stubs(repo, {"D-9": 0.9}, why=why):
+                assert find_stderr(repo, *q) == (plain, ""), why
+                assert find_stderr(repo, *q, "--json")[1] == ""
+                said: str = ok(repo, "find", *q, "--explain")
+                assert said.splitlines()[-1].endswith(f"; semantic: {why}"), said
 
 
 def test_find_partial_coverage_stays_silent_on_stderr() -> None:  # DB-206, D-349

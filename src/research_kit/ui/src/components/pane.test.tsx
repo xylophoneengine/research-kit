@@ -132,22 +132,51 @@ test("App: a removed note's pane steps by the default order when the notes table
   expect(location.hash).toContain("e=N-1"); // newest first: N-3, N-2, N-1
 });
 
+test("App: after a failed notes reload in item grouping a removed note's pane steps by the default order (DB-210)", async () => {
+  // NotesTab shows its load error there and fills no shown order: tableUp must be false
+  const server = newServer([entry("T-1")]);
+  server.notes = { notes: ROWS, inbox: [] };
+  stubFetch(server);
+  vi.stubGlobal("confirm", () => true);
+  location.hash = "#/notes?group=item&e=N-2";
+  const v = render(<App />);
+  await act(async () => {});
+  server.head = { ledger: "1", notes: "2" };
+  server.failNotes = 1;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+  });
+  expect(server.failNotes).toBe(0); // the reload ran and failed
+  await removeFromPane(v);
+  expect(location.hash).toContain("e=N-1"); // newest first: N-3, N-2, N-1; not a closed pane
+});
+
 test("a stage's pane lists the notes on its tasks too, marked with the task id, as the row count does (D-340, DB-204)", async () => {
   const server = newServer([
     entry("S-8", { type: "stage", title: "08-x" }),
     entry("T-8", { stage: "S-8" }),
     entry("T-9", { stage: "S-7" }),
+    entry("DB-4", { type: "debt", stage: "S-8" }),
+    entry("D-4", { type: "decision", stage: "S-8" }),
   ]);
   const nt = (id: string, links: string[]): Note => ({ ...note(id, "mia", id, "2026-11-27T10:00:00+01:00"), links });
-  server.notes = { notes: [nt("N-1", ["T-8"]), nt("N-2", ["S-8"]), nt("N-3", ["T-9"])], inbox: [] };
+  server.notes = {
+    notes: [nt("N-1", ["T-8"]), nt("N-2", ["S-8"]), nt("N-3", ["T-9"]), nt("N-4", ["DB-4"]), nt("N-5", ["D-4"])],
+    inbox: [],
+  };
   stubFetch(server);
   location.hash = "#/S-8";
   const v = render(<App />);
   await act(async () => {});
   const sect = v.container.querySelector("[data-notes]") as HTMLElement;
   const lis = [...sect.querySelectorAll("li[data-note]")];
-  expect(lis.map((li) => li.getAttribute("data-note"))).toEqual(["N-1", "N-2"]); // not N-3: a task of S-7
-  expect(lis[0].textContent).toContain("task T-8"); // marked with the task id
-  expect(lis[1].textContent).not.toContain("task"); // a note on the stage itself is not
+  expect(lis.map((li) => li.getAttribute("data-note"))).toEqual(["N-1", "N-2", "N-4", "N-5"]); // not N-3: a task of S-7
+  const text = (id: string): string => lis.find((li) => li.getAttribute("data-note") === id)?.textContent ?? "";
+  expect(text("N-1")).toContain("task T-8"); // marked with the id and the type of the entry (DB-210)
+  expect(text("N-4")).toContain("debt DB-4");
+  expect(text("N-4")).not.toContain("task");
+  expect(text("N-5")).toContain("decision D-4");
+  expect(text("N-5")).not.toContain("task");
+  expect(text("N-2")).not.toMatch(/task|debt|decision/); // a note on the stage itself is not
   expect(lis.length).toBe(noteGroups(server.notes.notes, new Map(server.ledger.entries.map((e) => [e.id, e])), {}).rows.find((r) => r.id === "S-8")?.n);
 });
