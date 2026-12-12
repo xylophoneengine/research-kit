@@ -400,12 +400,9 @@ def test_unsupported_machine_wins_over_an_unknown_setup() -> None:  # D-356, cri
 
 
 def test_skill_matches_the_unsupported_words() -> None:  # DB-211: DB-208's contract
-    """/rk-init's init step matches on the UNSUPPORTED words up to the colon: a
-    reworded constant must break this test, not the skill silently."""
-    skill: str = (
-        HERE.parents[2] / "adapters" / "claude-code" / "skills" / "research-kit"
-        / "SKILL.md"
-    ).read_text(encoding="utf-8")
+    """The init step (`rk guide setup`) matches on the UNSUPPORTED words up to the
+    colon: a reworded constant must break this test, not the guide silently (W5)."""
+    skill: str = (HERE.parent / "guides" / "setup.md").read_text(encoding="utf-8")
     words: str = sem.UNSUPPORTED.split(":")[0]
     assert f"`{words}`" in " ".join(skill.split()), words
     # recall's stderr hint tells these lines apart by the same words (D-356)

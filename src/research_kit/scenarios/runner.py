@@ -207,8 +207,8 @@ def subst(obj: Any, values: dict[str, str]) -> Any:
 
 def home_leak(out: str, root: Path, tmp: Path) -> bool:
     """The user's home prefix in hook output (R24). The plugin's and the core's own
-    paths are cut out first (the rk() line prints the core's); a temp dir under HOME
-    makes the check moot."""
+    paths are cut out first (the rk() line prints the core's, the delete refusal the
+    package's tools/waste.sh: W5, D-427); a temp dir under HOME makes the check moot."""
     home: str = os.path.expanduser("~")
     if len(home) < 4 or home == "~" or str(tmp).startswith(home):
         return False
@@ -218,6 +218,9 @@ def home_leak(out: str, root: Path, tmp: Path) -> bool:
         text = text.replace(p, "<plugin>")
     for p in {str(core), str(core.resolve()), core.as_posix()}:
         text = text.replace(p, "<core>")
+    pkg: Path = core.resolve().parent  # research_kit/: tools/ beside scripts/
+    for p in {str(core.parent), str(pkg), pkg.as_posix()}:
+        text = text.replace(p, "<pkg>")
     return home in text or home.replace("\\", "/") in text
 
 

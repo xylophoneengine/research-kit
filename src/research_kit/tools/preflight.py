@@ -1,7 +1,8 @@
 """Zotero preflight: shell-checkable facts before any Zotero MCP write.
 
-Run:  python3 -I <plugin>/skills/zotero/scripts/preflight.py
-      python3 -I <plugin>/skills/zotero/scripts/preflight.py --file-check ATTKEY
+Run:  python3 -I <path>/preflight.py
+      python3 -I <path>/preflight.py --file-check ATTKEY
+(it ships with rk in research_kit/tools/; `rk guide zotero` prints the path)
 
 Read-only. Stdlib only. Never prints or writes an API key (presence only).
 Exit 0 = verdict OK, 1 = ASK_USER.

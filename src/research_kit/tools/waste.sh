@@ -15,7 +15,8 @@
 # refuses the repo root, nested repo roots, anything that is or is inside a .git, .claude,
 # .claude-plugin, .env or .env.* (not .env.example/.sample/.template; names compared
 # case-insensitively), a directory holding any of those, any .gitignore, pm/ itself, the
-# waste dirs and ledger, this script's own plugin dir (or a dir holding it), a symlinked
+# waste dirs and ledger, this script's own package dir (research_kit/, the folder above
+# tools/: rk's code, rules and guides) or a dir holding it, a symlinked
 # pm / pm/waste / WASTE / LEDGER.md or symlinks inside the destination, a waste dir that
 # git does not ignore, and who/reason/path text with control characters ('|' too in
 # who/reason). GIT_* env vars are dropped so git sees the path's own repo.
@@ -34,7 +35,7 @@ case "$who$reason" in
     exit 2;;
 esac
 
-plugin="$(cd "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../.." && pwd -P)"
+pkg="$(cd "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
@@ -116,8 +117,8 @@ for p in "$@"; do
       continue
     fi
   fi
-  if under "$abs" "$plugin" || under "$plugin" "$abs"; then
-    fail "refusing the waste helper's own plugin dir ($plugin)"; continue
+  if under "$abs" "$pkg" || under "$pkg" "$abs"; then
+    fail "refusing the waste helper's own package dir ($pkg)"; continue
   fi
 
   if [ -L "$root/pm" ] || [ -L "$root/pm/waste" ] || [ -L "$root/WASTE" ]; then

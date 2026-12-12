@@ -1,8 +1,8 @@
-<!-- research-kit-kind software: 2026-12-12a -->
+<!-- research-kit-kind software: 2026-12-12c -->
 # Kind: software
 
 Applies to an app, library, tool or driver built by the lead one-on-one or
-with an orchestrator plus implementer agents (`/team`, core 1). Read at session
+with an orchestrator plus implementer agents (a team, core 1). Read at session
 start and after every compact. Core `AGENTS.md` still applies: evidence tags
 (CONFIRMED / LIKELY / GUESS), the ledger (core 4.2), critics when a team runs,
 waste. These rules add to it,
@@ -11,20 +11,20 @@ never relax it.
 Stage folder: `pm/stages/NN-software-<topic>/` (full mode). Light mode: use the
 table as a checklist, no folders.
 
-The `superpowers` plugin and the third-party `grilling` skill are optional
-(research-kit guide/papers.md, "Other optional tools"). The table names their
-skills where they fit; without them, run each stage by hand from the rules below.
+Optional skills of the agent tool (brainstorming, plan writing, grilling) may
+help at some stages; `rk guide setup` names them per tool. Without them, run
+each stage by hand from the rules below.
 
 ## Stages
 
 | # | Stage | Skill / tool | Done when |
 |---|-------|--------------|-----------|
-| 1 | Design: goal, non-goals, why not an existing tool, interfaces; run as the design step of core 3.3 | optional aids: `superpowers:brainstorming` or `grilling`; each user decision in them logged at once with `rk add decision ... --owner user`, receipt shown, the spec cites the D-ids (core 3.3) | Spec written in stage notes and the user's yes logged with the label `<stage code>/SPEC` (core 3.3) |
-| 2 | Plan: tasks sized to one sitting, signatures copied in | `superpowers:writing-plans` | Every task names its files, frozen signatures and a failing test; user approved the plan |
-| 3 | Tests first: failing tests for each task | the lead one-on-one, or a `/team` teammate | Test command output shows the new tests red for the stated reason |
-| 4 | Build: one task per implementer | the lead one-on-one, `superpowers:subagent-driven-development` or `/team` | The gate is green: the lead's own run, or a named teammate ran it and the lead read the pasted tail |
-| 5 | Review: one-on-one the reviewer the user picks (user, a critic or the lead; core 1); with a team the loop critic and the round's disposable critic (team skill) | per the user's pick, or `/team` critics | No BLOCKING open and minors logged as debt (team skill, fix loop), or every BLOCKING finding has an owner |
-| 6 | Fix and re-review | the lead one-on-one, or `/team` | Re-review read the raw diff; no BLOCKING open, minors logged as debt, or leftovers escalated after 2 rounds |
+| 1 | Design: goal, non-goals, why not an existing tool, interfaces; run as the design step of core 3.3 | optional aids: a brainstorming or grilling skill (`rk guide setup`); each user decision in them logged at once with `rk add decision ... --owner user`, receipt shown, the spec cites the D-ids (core 3.3) | Spec written in stage notes and the user's yes logged with the label `<stage code>/SPEC` (core 3.3) |
+| 2 | Plan: tasks sized to one sitting, signatures copied in | the lead; optional: a plan-writing skill (`rk guide setup`) | Every task names its files, frozen signatures and a failing test; user approved the plan |
+| 3 | Tests first: failing tests for each task | the lead one-on-one, or a teammate when a team runs | Test command output shows the new tests red for the stated reason |
+| 4 | Build: one task per implementer | the lead one-on-one (optional: a subagent-driven skill, `rk guide setup`), or teammates when a team runs | The gate is green: the lead's own run, or a named teammate ran it and the lead read the pasted tail |
+| 5 | Review: one-on-one the reviewer the user picks (user, a critic or the lead; core 1); with a team the loop critic and the round's disposable critic (`rk guide team`) | per the user's pick, or the team's critics | No BLOCKING open and minors logged as debt (`rk guide team`, fix loop), or every BLOCKING finding has an owner |
+| 6 | Fix and re-review | the lead one-on-one, or the team | Re-review read the raw diff; no BLOCKING open, minors logged as debt, or leftovers escalated after 2 rounds |
 | 7 | Verify on the real thing | the user | Hand-check list ticked by the user, failures turned into tasks |
 | 8 | Package and release | the lead (plus teammates when a team runs) | README, CHANGELOG, CI green; the user published |
 

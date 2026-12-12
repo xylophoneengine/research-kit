@@ -610,7 +610,7 @@ def test_template_core() -> None:
         "rk stage-close",
         "rk stage-open",
         "TASK: T-",
-        "research-kit:worker-high",
+        "rk guide team",  # W4: names no agent type (was research-kit:worker-high)
     )
     missing: list[str] = [s for s in need if s not in text]
     assert not missing, f"core template lacks: {missing}"
@@ -1618,11 +1618,10 @@ PLUGIN_ROOT: Path = REPO_ROOT / "adapters" / "claude-code"  # 0.3.2 W1 (D-422)
 def test_shipped_add_examples_carry_desc() -> None:
     """DB-106 (D-162): every example `rk add <type> "<title>" ...` or
     `rk supersede ...` in the shipped rule texts shows --desc."""
-    root: Path = PLUGIN_ROOT / "skills"
+    # W5: the skill texts moved into the guides (the skills are stubs)
     files: list[Path] = [
         *REAL_TEMPLATE.glob("*.md"), *REAL_TEMPLATE.glob("kinds/*.md"),
-        root / "research-kit" / "SKILL.md", root / "team" / "SKILL.md",
-        root / "surviving-compaction" / "SKILL.md",
+        *sorted((REAL_TEMPLATE.parent / "guides").glob("*.md")),
     ]
     call: re.Pattern[str] = re.compile(
         r"`[^`\n]*\brk(?:\.py\")? (?:add (?:task|decision|debt|deferred|fetch|handoff"
@@ -1654,10 +1653,11 @@ def test_template_design_step() -> None:
     assert len(lines) <= 300, f"core template has {len(lines)} lines (> 300)"
     need: tuple[str, ...] = (
         "- **Design step** (every kind; before any design or plan work of a stage):",
-        "(1) the lead asks the user via AskUserQuestion whether the architect "
+        # W4: the verb ASK in place of the tool name
+        "(1) the lead asks the user via ASK whether the architect "
         "(`arch1`, 2.1) does the planning",
         "(2) the lead itself holds the design talk with the user: one question at a "
-        "time, discrete options via AskUserQuestion, recommended option first "
+        "time, discrete options via ASK, recommended option first "
         "(section 8)",
         "(3) the spec is a file in the stage `notes/`; no code and no implementer "
         "brief before the user said yes to it",
@@ -1712,7 +1712,7 @@ def test_short_template_names_only_listed_commands() -> None:
     assert not named - listed, sorted(named - listed)
     sec: re.Match[str] | None = re.search(r"(?s)\n## 2\. .*?\n(?=## 3\. )", text)
     assert sec is not None and len(sec.group(0)) < 900, sec
-    assert "research-kit:team" in sec.group(0), sec.group(0)
+    assert "rk guide team" in sec.group(0), sec.group(0)  # W4 (was research-kit:team)
     assert re.fullmatch(
         r"<!-- research-kit: \d{4}-\d{2}-\d{2}[a-z] -->", text.splitlines()[0]
     ), text.splitlines()[0]
@@ -1738,8 +1738,8 @@ def test_architect_triggers_are_a_recommendation() -> None:
         return " ".join(path.read_text().split())  # a wrapped line reads as one
 
     core: str = flat(REAL_TEMPLATE / "AGENTS.md")
-    skill: str = flat(PLUGIN_ROOT / "skills/team/SKILL.md")
-    for name, text in (("AGENTS.md 3.3", core), ("team SKILL.md", skill)):
+    skill: str = flat(REAL_TEMPLATE.parent / "guides/team.md")  # W5: the team guide
+    for name, text in (("AGENTS.md 3.3", core), ("guides/team.md", skill)):
         assert "recommendation in the design-step question" in text, name
         assert "not the choice" in text, name
     assert "a step 1 trigger only recommends it" in skill
@@ -1750,7 +1750,7 @@ def test_software_kind_design_row() -> None:
     text: str = (REAL_TEMPLATE / "kinds/software.md").read_text()
     rows: list[str] = [ln for ln in text.splitlines() if ln.startswith("| 1 |")]
     assert len(rows) == 1, rows
-    for s in ("core 3.3", "/SPEC", "superpowers:brainstorming", "grilling"):
+    for s in ("core 3.3", "/SPEC", "brainstorming", "grilling"):  # W4: no skill name
         assert s in rows[0], (s, rows[0])
     stamp_line: str = text.splitlines()[0]
     assert "2026-11-14b" not in stamp_line, stamp_line
@@ -1759,7 +1759,7 @@ def test_software_kind_design_row() -> None:
 # T-200: a brainstorm's user decisions go to the ledger at once, not only the doc
 def test_design_talk_logs_decisions_at_once() -> None:
     core: str = (REAL_TEMPLATE / "AGENTS.md").read_text()
-    assert "logged at once, also inside `superpowers:brainstorming`" in core
+    assert "logged at once, also inside a brainstorming or grilling skill" in core  # W4
     assert "the spec cites those D-ids" in core
     kind: str = (REAL_TEMPLATE / "kinds/software.md").read_text()
     row: str = next(ln for ln in kind.splitlines() if ln.startswith("| 1 |"))
@@ -1769,7 +1769,7 @@ def test_design_talk_logs_decisions_at_once() -> None:
 # R7: SKILL.md and guide/workflow.md (the README's stage page) name the label form
 # and the start line once
 def test_design_step_named_in_skill_and_readme() -> None:
-    skill: Path = PLUGIN_ROOT / "skills/research-kit/SKILL.md"
+    skill: Path = REAL_TEMPLATE.parent / "guides/ledger.md"  # W5: the ledger guide
     for path in (skill, REPO_ROOT / "guide/workflow.md"):
         text: str = path.read_text()
         n: int = text.count("has no user decision labelled")

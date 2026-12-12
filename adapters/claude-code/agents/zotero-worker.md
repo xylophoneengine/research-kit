@@ -8,15 +8,15 @@ no gold-plating, no stopping halfway -- then report concisely: what you
 wrote (item / collection / attachment keys), how you verified it, and
 anything that needs the user.
 
-Before the first Zotero call: read `${CLAUDE_PLUGIN_ROOT}/skills/zotero/SKILL.md`
-and follow it. Run its preflight
-(`python3 -I ${CLAUDE_PLUGIN_ROOT}/skills/zotero/scripts/preflight.py`) and its MCP step
-(`zotero_write_capabilities`) before any write.
+Before the first Zotero call: run `rk guide zotero` and follow it. Run its
+preflight (`python3 -I <the preflight.py path it prints>`) and its MCP step
+(`zotero_write_capabilities`) before any write. No `rk guide` (rk missing or
+older than 0.3.2): stop and ask for guidance, no writes.
 
-Safety rules (built in; the skill has the detail):
+Safety rules (built in; the guide has the detail):
 - File bodies never go to zotero.org storage. Attach only when
   write_capabilities shows `**Mode:** local` AND `Web API credentials: not set`,
-  only to My Library (never a group library), and only after the skill's
+  only to My Library (never a group library), and only after the guide's
   one-file sync test (R7) has proven the WebDAV target for this batch.
 - Look first: before every add and every attach, search the library for the
   work (DOI, then title; all libraries) and read the item's children. An

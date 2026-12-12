@@ -140,9 +140,10 @@ CLAUDE_PROJECT_DIR="$N" dec ask "worktree remove" "$(bash_in 'git worktree remov
 CLAUDE_PROJECT_DIR="$N" dec deny "worktree remove, subagent" \
   "$(jq -n '{tool_name: "Bash", agent_id: "a1", tool_input: {command: "git worktree remove ../w"}}')"
 dec deny "PowerShell Remove-Item" "$(jq -n '{tool_name: "PowerShell", tool_input: {command: "Remove-Item -Recurse x"}}')"
-# a delete's reason has no install line; it names the plugin's waste helper
+# a delete's reason has no install line; the waste helper ships with rk (W5), so it names
+# rk guide waste for the path
 r="$(bash "$L" pre-tool <<<"$(bash_in 'rm f')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
-lacks delete-reason "rk is not installed" "$r"; has delete-reason "bash /PLUG/skills/waste/waste.sh" "$r"
+lacks delete-reason "rk is not installed" "$r"; has delete-reason "bash <the waste.sh rk ships: rk guide waste> <who>" "$r"
 # Edit, Write, MultiEdit of a ledger file and a team brief: denied only where a ledger is
 # (the project folder, a parent up to its git top level, or a linked worktree's main checkout)
 ed() { jq -n --arg t "$1" --arg p "$2" '{tool_name: $t, tool_input: {file_path: $p}}'; }

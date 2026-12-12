@@ -17,6 +17,8 @@ export HOME="$(mktemp -d)" XDG_CACHE_HOME="$(mktemp -d)"
 unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID
 export CLAUDE_PLUGIN_ROOT=/PLUG
 W=/PLUG/skills/waste/waste.sh
+# the waste.sh the rk under test ships, the path its delete reason names (W5, D-427)
+WP="$(cd "${HOOKPY%/*}/../tools" && pwd -P)/waste.sh"
 # the ledger rule (hunt finding 6) reads the project folder: a scratch repo, never the caller's
 export CLAUDE_PROJECT_DIR="$(mktemp -d)"; mkdir -p "$CLAUDE_PROJECT_DIR/pm" && : > "$CLAUDE_PROJECT_DIR/pm/ledger.jsonl"
 # an installed rk (I3; the guard only looks it up): hermetic, never the caller's rk; rk missing: R5 block at the end
@@ -195,7 +197,7 @@ for f in "$HOOKS"/*.sh; do
   grep -qE "[\"']allow[\"']|permissionDecision.*allow" "$f" && { echo "FAIL wrapper ${f##*/} has an allow"; fail=1; }
 done
 reason="$(jq -n --arg c 'rm f' '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-case "$reason" in "Deleting is off. Subagent/teammate: put one line per item at column 0 of your report: TO-WASTE: <path> -- <reason>; the lead moves it. Lead: run the research-kit waste helper (bash /PLUG/skills/waste/waste.sh"*"it asks the user. Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with the Write tool instead of a heredoc. Never rephrase the delete to get around this.") ;;
+case "$reason" in "Deleting is off. Subagent/teammate: put one line per item at column 0 of your report: TO-WASTE: <path> -- <reason>; the lead moves it. Lead: run the research-kit waste helper (bash $WP <who> \"<reason>\" <path>); it asks the user. Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with the Write tool instead of a heredoc. Never rephrase the delete to get around this.") ;;
   *) echo "FAIL deny reason text: $reason"; fail=1;; esac
 case "$reason" in *"write that file with the Write tool"*"TO-WASTE:"*|*"TO-WASTE:"*"write that file with the Write tool"*) ;; *) echo "FAIL deny hint missing: $reason"; fail=1;; esac
 # tw: a subagent in a repo without a ledger, so the teammate rule (M) is off and a deny is the
@@ -615,9 +617,11 @@ rmwhy="$(jq -n '{tool_input:{command:"rm -rf x"}}' | "$BASH" "$G" | jq -r '.hook
 (
   unset RK_HOOK_BIN
   export RK_BIN=/nonexistent HOME="$(mktemp -d)" PATH="$NORKPATH"
-  # the launcher's delete text is rk's, word for word (one text, two copies: pinned here)
+  # the launcher's delete text is rk's, word for word (one text, two copies: pinned here),
+  # but for the waste.sh path, which only rk knows (W5, D-427): the launcher names rk guide waste
   r="$(jq -n '{tool_input:{command:"rm -rf x"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-  [ "$r" = "$rmwhy" ] || { echo "FAIL r5 the launcher's delete reason differs from rk's: $r"; fail=1; }
+  [ "$r" = "${rmwhy/"(bash $WP <who>"/(bash <the waste.sh rk ships: rk guide waste> <who>}" ] \
+    || { echo "FAIL r5 the launcher's delete reason differs from rk's: $r"; fail=1; }
   t deny 'rm -rf x'; ta deny 'git clean -fdx'; t deny "python3 -c \"import shutil; shutil.rmtree('x')\""
   t ask 'git worktree remove w'; t none 'ls'; ta none 'grep -n x pm/ledger.jsonl'
   t deny 'echo x >> pm/ledger.jsonl'; ta deny 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl'

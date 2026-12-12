@@ -83,19 +83,19 @@ run no F1_waste_dir_case tester t "$r/PM/WASTE"
 run no F1_ledger_case tester t "$r/pm/Waste/ledger.md"
 exists F1_ledger "$r/pm/waste/LEDGER.md"
 
-# ---- F2: the helper's own plugin dir (guard hook lives there) ------------------
-k="$T/kit"; mkrepo "$k"; P="$k/adapters/claude-code"   # the 0.3.2 layout (D-422)
-mkdir -p "$P/skills/waste" "$P/hooks"; cp "$W" "$P/skills/waste/waste.sh"
-echo guard > "$P/hooks/rk-hook.sh"; echo x > "$k/other"
-ln -s "$P/skills/waste/waste.sh" "$T/waste-link.sh"
-for tgt in "$P/hooks/rk-hook.sh" "$P/HOOKS" "$P" "$k/adapters" "$P/skills/waste/waste.sh"; do
-  if bash "$P/skills/waste/waste.sh" a b "$tgt" >"$LOG" 2>&1; then bad "F2_own_plugin: wasted $tgt"; fi
+# ---- F2: the helper's own package dir (the guard's code, hook.py, lives there) --
+k="$T/kit"; mkrepo "$k"; P="$k/src/research_kit"   # 0.3.2 W5: the helper ships in tools/
+mkdir -p "$P/tools" "$P/scripts"; cp "$W" "$P/tools/waste.sh"
+echo guard > "$P/scripts/hook.py"; echo x > "$k/other"
+ln -s "$P/tools/waste.sh" "$T/waste-link.sh"
+for tgt in "$P/scripts/hook.py" "$P/SCRIPTS" "$P" "$k/src" "$P/tools/waste.sh"; do
+  if bash "$P/tools/waste.sh" a b "$tgt" >"$LOG" 2>&1; then bad "F2_own_package: wasted $tgt"; fi
 done
-if bash "$T/waste-link.sh" a b "$P/hooks/rk-hook.sh" >"$LOG" 2>&1; then
+if bash "$T/waste-link.sh" a b "$P/scripts/hook.py" >"$LOG" 2>&1; then
   bad "F2_via_symlinked_script: wasted the guard"
 fi
-exists F2 "$P/hooks/rk-hook.sh"
-bash "$P/skills/waste/waste.sh" a b "$k/other" >"$LOG" 2>&1 || bad "F2: other file in kit repo refused"
+exists F2 "$P/scripts/hook.py"
+bash "$P/tools/waste.sh" a b "$k/other" >"$LOG" 2>&1 || bad "F2: other file in kit repo refused"
 
 # ---- F3: symlinked ledger / waste dirs, control chars ---------------------------
 out="$T/outside"; mkdir -p "$out/.ssh"; echo "OWNERKEY" > "$out/.ssh/authorized_keys"
@@ -139,8 +139,8 @@ for n in p1 p2; do
   for f in .git .gitignore .claude/settings.json .env .env.local; do exists "F4_glob_$n" "$T/projs/$n/$f"; done
 done
 # the delete guard: the launcher (0.3.2, D-421) running this checkout's rk (RK_HOOK_BIN)
-G="$HERE/../../hooks/rk-hook.sh"; RKH="$T/rk-under-test"
-printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$HERE/../../../../src/research_kit/scripts/rk.py" > "$RKH"
+G="$HERE/../../../adapters/claude-code/hooks/rk-hook.sh"; RKH="$T/rk-under-test"
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$HERE/../scripts/rk.py" > "$RKH"
 chmod +x "$RKH"
 for c in "bash $W a b $T/projs/*/*" "bash $W a b ~/*" "$W a b \$HOME/{.[!.],}*"; do
   d="$(jq -n --arg c "$c" '{tool_input:{command:$c}}' | RK_HOOK_BIN="$RKH" bash "$G" pre-tool | jq -r '.hookSpecificOutput.permissionDecision // empty')"

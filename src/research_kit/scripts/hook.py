@@ -343,6 +343,13 @@ def _plugin() -> str:
     return os.environ.get("CLAUDE_PLUGIN_ROOT", "")
 
 
+def shipped(name: str) -> str:
+    """The absolute path of a script the package ships in research_kit/tools/
+    (waste.sh, preflight.py): the one source of the path the delete refusal and
+    `rk guide` name (W5, D-427, arch4 R13)."""
+    return str(Path(__file__).resolve().parents[1] / "tools" / name)
+
+
 def _plugin_version() -> str:
     """`version` of this plugin's plugin.json on disk; '' when it cannot be read or
     no plugin root is set."""
@@ -2487,8 +2494,8 @@ def guard_delete(data: dict[str, object] | None) -> int:
     if decision == "deny":
         return _deny(
             f"{TO_WASTE} Lead: run the research-kit waste helper (bash "
-            f"{_plugin() or '<research-kit plugin folder>'}"
-            '/skills/waste/waste.sh <who> "<reason>" <path>); it asks the user. '
+            f"{shlex.quote(shipped('waste.sh'))}"
+            ' <who> "<reason>" <path>); it asks the user. '
             "Temp/scratchpad files: leave them. If the delete word is only text (a "
             "report, a doc, a commit message) and the same command also runs "
             "something, split it, or write that file with the Write tool instead of "

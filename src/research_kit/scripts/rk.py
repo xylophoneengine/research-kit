@@ -194,6 +194,8 @@ each command prints its options with --help):
   rk caps   (the agent tool rk runs in: RK_HARNESS, else CLAUDE_CODE_SESSION_ID,
       else none; its six verbs with their forms, its five guards as enforced or
       advisory; exit 0)
+  rk guide [<topic>] [--for <harness>]   (the kit's long texts for the agent tool
+      in use, or the one --for names; no topic: the topic list)
   rk handoff snapshot [--token TOK]   (write pm/handoffs/compact/auto-<stamp>
       [-TOK].md: rk list, rk recent -n 30, git status --short; what the PreCompact
       hook writes, from any shell)
@@ -1089,6 +1091,8 @@ def main() -> int:
         return _load_sibling("rk_caps", "caps.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "handoff":  # W3: the PreCompact body
         return _load_sibling("rk_hook", "hook.py").snapshot_main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "guide":  # W5: the guide topics
+        return _load_sibling("rk_guide", "guide.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
         return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "semantic":
@@ -1135,6 +1139,7 @@ def main() -> int:
         sub.add_parser(name, add_help=False)
     sub.add_parser("caps", add_help=False)  # dispatched in main() to caps.py
     sub.add_parser("handoff", add_help=False)  # dispatched in main() to hook.py
+    sub.add_parser("guide", add_help=False)  # dispatched in main() to guide.py
     sub.add_parser("ui", add_help=False)  # dispatched in main() to ui.py
     sub.add_parser("semantic", add_help=False)  # dispatched in main() to semantic.py
     sub.add_parser("hook", add_help=False)  # dispatched in main() to hook.py

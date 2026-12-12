@@ -16,7 +16,8 @@
 #    pm/ledger.jsonl, pm/STATUS.md, pm/inbox.jsonl, pm/viewer-notes.jsonl or
 #    pm/stages/<stage>/LEDGER.md; ask on git
 #    worktree remove (deny for a subagent: it gets no prompt). A delete's reason has
-#    no install line.
+#    no install line and names no waste.sh path: the helper ships with rk (W5), so
+#    only rk knows it (`rk guide waste`); otherwise it is rk's text word for word.
 #  - only where a ledger exists (pm/ledger.jsonl in the project folder or a parent up
 #    to its git top level, or a linked worktree's main checkout): deny Edit, Write and
 #    MultiEdit of those files, and a team brief (Agent or SendMessage with
@@ -174,7 +175,7 @@ shell_rules() { # $1: the command (JSON escapes kept)
   shopt -s nocasematch
   if [[ $plain =~ $del ]]; then
     shopt -u nocasematch
-    decide deny "$TO_WASTE Lead: run the research-kit waste helper (bash ${CLAUDE_PLUGIN_ROOT:-<research-kit plugin folder>}/skills/waste/waste.sh <who> \"<reason>\" <path>); it asks the user. Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with the Write tool instead of a heredoc. Never rephrase the delete to get around this."
+    decide deny "$TO_WASTE Lead: run the research-kit waste helper (bash <the waste.sh rk ships: rk guide waste> <who> \"<reason>\" <path>); it asks the user. Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with the Write tool instead of a heredoc. Never rephrase the delete to get around this."
   fi
   shopt -u nocasematch
   # writes onto a file only rk writes: a redirection target, any word after tee or
