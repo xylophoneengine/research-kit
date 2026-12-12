@@ -5,12 +5,17 @@
 ## Layout
 
 - `src/research_kit/`: the `rk` package: the core modules and their tests
-  (`scripts/`, with the hooks' rules behind `rk hook <event>`), the
-  `AGENTS.md` and kind templates (`template/`), the viewer (`ui/`, built bundle
+  (`scripts/`, with the hooks' rules behind `rk hook <event>`), the `AGENTS.md`,
+  kind and task-brief templates (`template/`), the long texts that `rk guide
+  <topic>` prints (`guides/`), the capability files for each harness
+  (`adapters/`: `claude-code.json`, `none.json`), the tools shipped with rk
+  (`tools/`: `waste.sh` and the Zotero preflight), the viewer (`ui/`, built bundle
   in `ui/dist/`), `VERSION`, and the scenario runner (`scenarios/`, not shipped).
-- `adapters/claude-code/`: the Claude Code plugin: skills (Zotero included),
-  commands, agents, the hook launcher `hooks/rk-hook.sh` and its tests. It holds
-  no copy of the core; it calls `rk`.
+- `adapters/claude-code/`: the Claude Code plugin: the hook launcher
+  `hooks/rk-hook.sh` (every hook runs it) and `hooks/hooks.json`, short skills
+  that point at `rk guide <topic>` (Zotero included), commands, agents, and the
+  hook tests. It holds no copy of the core; it calls `rk`. The root
+  `.claude-plugin/marketplace.json` points the marketplace at this folder.
 
 Try a local change without installing: `claude --plugin-dir adapters/claude-code`.
 The viewer needs only Python to run; npm is needed only to rebuild it from
@@ -31,6 +36,13 @@ path; a scan of what a push publishes for personal data (home paths, email
 addresses, secrets); any test suite under `adapters/`, `scripts/` or
 `src/`, or one outside them; `claude plugin validate`. To release, bump `src/research_kit/VERSION`
 and the plugin's `version` together.
+
+The docs name commands, never core module files: write `rk caps` or
+`rk guide`, not the file behind it. Besides the test suites, the gate runs the
+plain-shell proof: a scenario that runs a stage from open to stage-close with a
+sign-off under `RK_HARNESS=none` in a temp repo and checks that `rk caps` shows
+every guard as advisory; and a scan that fails when a Claude Code tool name
+appears in the template, the kind files or `rk guide <topic> --for none`.
 
 Test suites run side by side, as many at a time as the machine has CPUs (at
 most 8). `RK_GATE_JOBS=1` runs them one after another; a larger whole number

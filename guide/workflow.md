@@ -48,7 +48,7 @@ A team runs only when you ask: `/team <task>`, "get a team", or a role name
 ("send juniors"). The lead proposes the work items and the team size; you
 confirm.
 
-| Role | Names | Model | Gets |
+| Role | Names | Default model | Gets |
 |---|---|---|---|
 | Junior | `jr1`, `jr2`, ... | Haiku | fully defined, checkable work |
 | Senior | `sr1`, ... | Sonnet | a clear goal, some judgment |
@@ -56,6 +56,16 @@ confirm.
 | Architect | `arch1` (optional) | Fable | one design file before the workers start; never code |
 | Critic | `crit1`, `blind1`, ... | Opus | review only |
 
+- The models above are the defaults, all at effort high. The `Tier` lines in
+  the `AGENTS.md` appendix override them, one line per role, for example
+  `Tier senior: claude, sonnet, effort high` (CLI, model, effort). `rk init`
+  writes the five lines and `rk sync` keeps the repo's own. A missing or
+  malformed line falls back to the default, so a repo synced from 0.3.1 works
+  unchanged.
+- The lead writes each teammate's brief with `rk task-brief T-n --to NAME`
+  (with `--round N`). It writes the brief into the stage's
+  `notes/team/`, passes `rk brief-check` and marks the task running. It takes
+  open, running or staged tasks only.
 - Each teammate writes a full report to a file (the stage's `notes/team/`, or
   `pm/logs/team/` outside a stage) and sends the lead a short message.
 - `crit1` checks correctness and evidence and stays for the whole review; a
@@ -80,5 +90,6 @@ and summaries lose details. research-kit keeps the facts in a handoff file.
 The handoff holds your decisions word for word, what is done (with commits),
 what is in flight per agent, open questions, and the next step. Even a compact
 nobody announced leaves a state file there (`rk list`, recent events,
-`git status`). Compacting on purpose at a stage boundary is cheaper than an
+`git status`). `rk handoff snapshot` writes that same state file by hand.
+Compacting on purpose at a stage boundary is cheaper than an
 automatic compact in the middle of a task.

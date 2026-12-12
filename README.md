@@ -56,6 +56,13 @@ The Zotero skill comes with it (0.3.2 merged the old `research-kit-lit` add-on).
 Restart Claude Code and check with `rk --version`. pipx, Windows, updates and
 the optional meaning-based search: [guide/install.md](guide/install.md).
 
+**Updating from 0.3.1 or older:** upgrade `rk` first, then the plugin, then
+restart Claude Code. The 0.3.2 hooks call `rk`, so the plugin needs it. The
+old `research-kit-lit` add-on goes away: Claude Code should remove it at the
+next session start; if `/plugin` still lists it, run
+`claude plugin uninstall research-kit-lit@research-kit`. Steps:
+[guide/install.md](guide/install.md#updating).
+
 ## Start a project
 
 1. Open Claude Code in your project folder (it must be a git repo) and type
@@ -123,6 +130,19 @@ context. Critics only review; the worker who made a mistake fixes it.
 A team uses much more of your Claude usage than working alone, since every
 teammate is its own session: call one for big or risky jobs.
 
+The models in the diagram are the defaults. The `Tier` lines in the `AGENTS.md`
+appendix change the CLI, model and effort per role, for example
+`Tier senior: claude, sonnet, effort high`; `rk init` writes them. Briefs for
+teammates come from `rk task-brief T-n --to NAME`, which writes the brief into
+the stage's `notes/team/`. Roles and tiers: [guide/workflow.md](guide/workflow.md).
+
+## Plain shell
+
+Outside Claude Code, or with `RK_HARNESS=none`, the harness is `none` and there
+are no hooks, so every guard is advisory. The rules name six verbs (ASK, SPAWN,
+MESSAGE, ROSTER, DONE, WAIT); `rk caps` prints how each one is done in the
+current harness, and `rk guide <topic>` prints the long texts.
+
 ## Where things are kept
 
 Everything lives in the `pm/` folder of your repo and its record is committed
@@ -148,6 +168,12 @@ you empty it). Agents write the ledger only through `rk`; a hook blocks hand
 edits. Every write prints a receipt such as
 `logged D-7: Use a quadratic drift model (stage S-2)`. The full folder map is in
 [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md).
+
+The kit's own layout (for contributors, see [guide/development.md](guide/development.md)):
+`adapters/claude-code/` is the Claude Code plugin (hooks, skills, commands,
+agents); it calls `rk`. `src/research_kit/` is the `rk` package: its scripts,
+the `AGENTS.md` and kind templates, the guide texts that `rk guide` prints, and
+the capability files for each harness. research-kit-lit is merged into it.
 
 ## The viewer
 
@@ -193,7 +219,8 @@ Slash commands (if a short name clashes, the full name
 | `/s-comp prepare`, `/s-comp resume` | Handoff before and after `/compact`. |
 | `/team <task>` | Runs a task with a team. |
 
-`rk` commands for reading the record yourself:
+`rk` commands for reading the record yourself, and for the team and the
+harness:
 
 | Command | Does |
 |---|---|
@@ -202,6 +229,10 @@ Slash commands (if a short name clashes, the full name
 | `rk find drift model` | Ranked search by words (and by meaning, if turned on). |
 | `rk inforce` | The decisions still in force ("in force": not replaced by a newer one). |
 | `rk story` | How the project evolved, stage by stage. |
+| `rk caps` | Which agent tool rk runs in here, and how each rule and guard works there. |
+| `rk guide [<topic>]` | The long texts the rules point at; no topic lists them. |
+| `rk handoff snapshot` | Writes the compaction state file by hand. |
+| `rk task-brief T-3 --to jr1` | Writes one task's brief for a teammate into `notes/team/`. |
 
 The agents log and close entries with the rest; every command has `--help`.
 All of them: [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md) and
