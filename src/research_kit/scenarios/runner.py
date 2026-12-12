@@ -40,14 +40,15 @@ OUT_CAP: int = 9500  # design R10: the kit's ceiling for one hook output (host c
 DEFAULT_TIMEOUT_S: float = 30.0
 HUNG: int = -999  # returncode of a step killed at its timeout
 SESSION_ENV: str = "CLAUDE_CODE_SESSION_ID"
-# hook name -> (rk_hook.py arguments, wrapper script and its argument)
-HOOKS: dict[str, tuple[list[str], tuple[str, list[str]]]] = {
-    "handoff-start": (["handoff", "start"], ("handoff-hook.sh", ["start"])),
-    "handoff-pre": (["handoff", "pre"], ("handoff-hook.sh", ["pre"])),
-    "handoff-post": (["handoff", "post"], ("handoff-hook.sh", ["post"])),
-    "prompt": (["prompt"], ("prompt-hook.sh", [])),
-    "guard-delete": (["guard-delete"], ("guard-delete.sh", [])),
-    "ledger-guard": (["ledger-guard"], ("ledger-guard.sh", [])),
+# hook name -> the event of `rk hook <event>` and of the launcher hooks/rk-hook.sh
+# (0.3.2, D-421: one entry; pre-tool picks the guard by tool_name)
+HOOKS: dict[str, str] = {
+    "handoff-start": "start",
+    "handoff-pre": "pre-compact",
+    "handoff-post": "post-compact",
+    "prompt": "prompt",
+    "guard-delete": "pre-tool",
+    "ledger-guard": "pre-tool",
 }
 STEP_KEYS: frozenset[str] = frozenset({
     "do", "as", "argv", "cwd", "expect", "name", "stdin", "env", "via", "save",
@@ -115,15 +116,19 @@ def session_id(name: str) -> str:
 
 def core_scripts(root: Path) -> Path:
     """The core's scripts beside a plugin root: <clone>/src/research_kit/scripts for
-    <clone>/plugins/research-kit (T-270 step 0)."""
+    <clone>/adapters/claude-code (T-270 step 0; 0.3.2 W1 layout, D-422)."""
     return root.parent.parent / "src" / "research_kit" / "scripts"
 
 
 def resolve_plugin_root(arg: str | None, env: Mapping[str, str]) -> Path:
-    """--plugin-root, else RK_SCENARIO_PLUGIN_ROOT, else the tree this file lives in."""
+    """--plugin-root, else RK_SCENARIO_PLUGIN_ROOT, else the clone this file lives in
+    (<clone>/src/research_kit/scenarios: <clone>/adapters/claude-code)."""
     given: str = arg or env.get("RK_SCENARIO_PLUGIN_ROOT", "") or ""
-    root: Path = Path(given).resolve() if given else HERE.parent
-    need: list[Path] = [core_scripts(root) / "rk.py", root / "hooks" / "rk_hook.py"]
+    root: Path = (
+        Path(given).resolve() if given else HERE.parents[2] / "adapters" / "claude-code"
+    )
+    need: list[Path] = [core_scripts(root) / "rk.py", core_scripts(root) / "hook.py",
+                        root / "hooks" / "rk-hook.sh"]
     missing: list[str] = [str(p) for p in need if not p.is_file()]
     if missing:
         raise SystemExit(f"plugin root {root} lacks: {', '.join(missing)}")
@@ -331,7 +336,6 @@ class Play:
         wt: Any = setup.get("worktree")
         self.wt: Path = self.tmp / (wt if isinstance(wt, str) else "wt")
         self.rk_py: Path = core_scripts(root) / "rk.py"
-        self.hook_py: Path = root / "hooks" / "rk_hook.py"
         # the hooks run rk through RK_BIN (I3): this checkout's rk.py, never an rk
         # installed on the machine
         self.rk_bin: Path = self.tmp / "bin" / ("rk.cmd" if os.name == "nt" else "rk")
@@ -522,12 +526,12 @@ class Play:
         extra: dict[str, str] = {"CLAUDE_PLUGIN_ROOT": str(self.root),
                                  "CLAUDE_PROJECT_DIR": str(cwd)}
         extra.update(step.get("env") or {})
-        if via == "sh":
-            script, args = HOOKS[name][1]
+        if via == "sh":  # the launcher, running this checkout's rk (RK_HOOK_BIN, N1)
+            extra.setdefault("RK_HOOK_BIN", str(self.rk_bin))
             cmd: list[str] = [shutil.which("bash") or "bash",
-                              str(self.root / "hooks" / script), *args]
+                              str(self.root / "hooks" / "rk-hook.sh"), HOOKS[name]]
         else:
-            cmd = [sys.executable, "-I", str(self.hook_py), *HOOKS[name][0]]
+            cmd = [sys.executable, "-I", str(self.rk_py), "hook", HOOKS[name]]
         rc, out, err, secs = self.run(cmd, cwd, self.env(extra), text, timeout)
         if name == "prompt":
             self.prompt_times.append(secs)
@@ -951,7 +955,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--plugin-root", default=None,
                     help="plugin under test (default: the tree this file lives in)")
     ap.add_argument("--via", choices=("py", "sh"), default="py",
-                    help="hooks through rk_hook.py (default) or the bash wrappers")
+                    help="hooks through rk hook (default) or the launcher rk-hook.sh")
     ap.add_argument("--strict-xpass", action="store_true",
                     help="a target scenario that passes counts as a failure")
     ns: argparse.Namespace = ap.parse_args(argv)

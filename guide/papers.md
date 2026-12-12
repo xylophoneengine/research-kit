@@ -25,9 +25,10 @@ named teammate, and critics review the result like any other work. ARS reads
 your sources from a source list (its "Material Passport", `passport.yaml`)
 built from the ledger; without it ARS searches external databases instead.
 
-## Zotero (research-kit-lit)
+## Zotero
 
-An optional add-on that drives [Zotero](https://www.zotero.org) through the
+Part of the research-kit plugin since 0.3.2 (before: the `research-kit-lit`
+add-on): a skill that drives [Zotero](https://www.zotero.org) through the
 [Zotero MCP server](https://github.com/54yyyu/zotero-mcp). Its one hard rule:
 **PDFs and other files never go to zotero.org storage** (the quota is small);
 they sync through your own WebDAV server.
@@ -52,7 +53,7 @@ Setup, once per machine:
 
 The `zotero` skill holds the tested procedure, with a preflight script the
 agent runs before the first write of each session; teammates that touch Zotero
-run as `research-kit-lit:zotero-worker`. At any doubt the agent stops and asks
+run as `research-kit:zotero-worker`. At any doubt the agent stops and asks
 you. Group libraries get tags, not attachments (WebDAV serves only My Library).
 
 ## Other optional tools

@@ -1,24 +1,36 @@
 #!/bin/bash
-# Self-check for handoff-hook.sh: ledger lines at session start and around a compaction.
+# Self-check for the handoff hooks (rk hook start|pre-compact|post-compact|prompt through the
+# launcher rk-hook.sh): ledger lines at session start and around a compaction.
 # has / lacks <label> <needle> <text>. Temp dirs via mktemp -d, left in place.
 # Prints FAIL lines, exits 1 on any.
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
-H="$HOOKS/handoff-hook.sh"
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
 RK="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/rk.py"
+# 0.3.2 (D-421): $SHIM/<0.3.1 wrapper name> runs the launcher with that wrapper's event
+# (handoff-hook.sh pre|post|start: pre-compact|post-compact|start), so the rows keep their
+# 0.3.1 calls; the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the inner rk
+SHIM="$(mktemp -d)"
+printf '#!/bin/bash\ncase "$1" in pre|post) set -- "$1-compact";; esac\nexec "$BASH" "%s" "$@"\n' "$HOOKS/rk-hook.sh" > "$SHIM/handoff-hook.sh"
+for w in prompt-hook.sh:prompt guard-delete.sh:pre-tool ledger-guard.sh:pre-tool; do
+  printf '#!/bin/bash\nexec "$BASH" "%s" %s\n' "$HOOKS/rk-hook.sh" "${w#*:}" > "$SHIM/${w%%:*}"
+done
+H="$SHIM/handoff-hook.sh"
+export RK_HOOK_BIN="$(mktemp -d)/rk"
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_HOOK_BIN"; chmod +x "$RK_HOOK_BIN"
 export RK_INDEX_DIR="$(mktemp -d)"  # the hooks call recall: never the user's cache (crit1 F4)
 export XDG_CACHE_HOME="$(mktemp -d)"  # R18 session state: never the user's ~/.cache
 export CLAUDE_CONFIG_DIR="$(mktemp -d)"  # D-313: never the user's installed_plugins.json
+export HOME="$(mktemp -d)"
 fail=0
 exec </dev/null  # the start hook reads its input JSON from stdin: never wait on the caller's
 unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID  # hermetic: the runner's session must not claim (S-6 R2)
 # R4: the hooks run the code under test through RK_BIN (I3), never an rk found on PATH
 RK_BIN="$(mktemp -d)/rk"; export RK_BIN
 printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_BIN"; chmod +x "$RK_BIN"
-# R5: rk missing = no RK_BIN file, no rk on PATH, none in ~/.local/bin
+# R5: rk missing = no RK_BIN file, no rk on PATH, none in ~/.local/bin (0.3.2: no RK_HOOK_BIN)
 NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
-missing() { RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" "$BASH" "$@"; }
+missing() { (unset RK_HOOK_BIN; RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" "$BASH" "$@"); }
 # "bash" below means the interpreter running this suite: /bin/bash <suite> tests the hook under 3.2
 bash() { "$BASH" "$@"; }
 has() { case "$3" in *"$2"*) ;; *) echo "FAIL $1 lacks: $2"; fail=1;; esac; }
@@ -134,10 +146,11 @@ F="$(mktemp -d)"; mkdir -p "$F/pm"; : > "$F/pm/ledger.jsonl"; : > "$F/pm/handoff
 out="$(CLAUDE_PROJECT_DIR="$F" bash "$H" pre 2>&1)"; rc=$?
 [ "$rc" = 0 ] || { echo "FAIL pre with blocked folder exit $rc"; fail=1; }
 has pre-blocked "Instructions for this summary" "$out"; lacks pre-blocked "mkdir" "$out"; lacks pre-blocked "File exists" "$out"
-# rk missing: file still written, hook output unchanged, exit 0
+# rk missing: exit 0, no traceback; 0.3.2 (D-421 "Off without rk"): the compaction
+# instructions need rk, so they are off; the launcher prints the install line instead
 out="$(CLAUDE_PROJECT_DIR="$A3" missing "$H" pre 2>&1)"; rc=$?
 [ "$rc" = 0 ] || { echo "FAIL pre without rk exit $rc"; fail=1; }; lacks pre-no-rk "Traceback" "$out"; lacks pre-no-rk "No such file" "$out"
-has pre-no-rk "Instructions for this summary" "$out"; lacks pre-no-rk "rk is not installed" "$out"
+lacks pre-no-rk "Instructions for this summary" "$out"; has pre-no-rk "rk is not installed" "$out"
 # session in a git worktree: the open list and recent entries come from the main ledger
 M="$(mktemp -d)"; W="$(mktemp -d)"
 mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$W/pm"
@@ -378,15 +391,17 @@ out="$(RK_BIN="$NX" HOME="$NOHOME" PATH="$NORKPATH" "$BASH" "$H" start)"
 case "$(printf '%s' "$out" | jq -r .systemMessage 2>/dev/null)" in "[research-kit] rk is not installed: "*) ;;
   *) echo "FAIL m3: not-executable RK_BIN is not missing: $out"; fail=1;; esac
 # crit1 B1 (R2): no hook file names a core module or core folder by path (release check step 4)
-r2="$(grep -n -E '(^|[^[:alnum:]_])(rk|recall|ledger|rkindex|story|notes|ui)\.py|skills/research-kit/(scripts|template|ui)' "$HOOKS"/*.sh "$HOOKS"/*.py "$HOOKS"/hooks.json | grep -v -E '/test-[^/]*\.sh:')"
+r2="$(grep -n -E '(^|[^[:alnum:]_])(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic|session|hook)\.py|skills/research-kit/(scripts|template|ui)' "$HOOKS"/*.sh "$HOOKS"/hooks.json | grep -v -E '/test-[^/]*\.sh:')"
 [ -z "$r2" ] || { echo "FAIL r2: core path named: $r2"; fail=1; }
 # R5 / R6 (D-297): rk missing. Start: the user sees the install line (systemMessage) and the
 # session gets it as context; no function line, no start block; exit 0
 I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
+# 0.3.2 (D-421 "Off without rk"): the start notice also names what else is off until rk runs
+OFF='Also off until then: the compaction handoff lines, the kit notice, and the teammate command and report-name rules.'
 for d in "$R" "$(mktemp -d)"; do
   out="$(CLAUDE_PROJECT_DIR="$d" missing "$H" start)"; rc=$?
   [ "$rc" = 0 ] || { echo "FAIL r6-start exit $rc"; fail=1; }
-  [ "$(printf '%s' "$out" | jq -r .systemMessage)" = "$I7" ] || { echo "FAIL r6-start: no systemMessage: $out"; fail=1; }
+  [ "$(printf '%s' "$out" | jq -r .systemMessage)" = "$I7 $OFF" ] || { echo "FAIL r6-start: no systemMessage: $out"; fail=1; }
   [ "$(printf '%s' "$out" | jq -r .hookSpecificOutput.hookEventName)" = SessionStart ] || { echo "FAIL r6-start: no SessionStart output"; fail=1; }
   has r6-start-context "$I7" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)"
   lacks r6-start "rk() " "$out"; lacks r6-start "T-1" "$out"
@@ -396,13 +411,14 @@ out="$(missing "$H" post)"; rc=$?
 [ "$rc" = 0 ] || { echo "FAIL r6-post exit $rc"; fail=1; }
 has r6-post "[surviving-compaction]" "$out"; last r6-post "$I7" "$out"; lacks r6-post "rk() " "$out"
 lacks r6-post "Compare the summary" "$out"; lacks r6-post "systemMessage" "$out"
-# each prompt: the install line as a systemMessage; a compact announcement stays as context
-g="$(missing "$HOOKS/prompt-hook.sh" <<<'{"session_id": "s", "prompt": "which decisions bear on the ledger split?"}')"
+# each prompt: the install line as a systemMessage; 0.3.2 (D-421 "Off without rk"): the
+# compact announcement needs rk, so without rk it is off (0.3.1 kept it as context)
+g="$(missing "$SHIM/prompt-hook.sh" <<<'{"session_id": "s", "prompt": "which decisions bear on the ledger split?"}')"
 [ "$(printf '%s' "$g" | jq -r .systemMessage)" = "$I7" ] || { echo "FAIL r6-prompt: $g"; fail=1; }
 lacks r6-prompt "hookSpecificOutput" "$g"
-g="$(missing "$HOOKS/prompt-hook.sh" <<<'{"prompt":"ok, Get ready for the compact"}')"
+g="$(missing "$SHIM/prompt-hook.sh" <<<'{"prompt":"ok, Get ready for the compact"}')"
 [ "$(printf '%s' "$g" | jq -r .systemMessage)" = "$I7" ] || { echo "FAIL r6-prompt-compact: $g"; fail=1; }
-has r6-prompt-compact "research-kit:surviving-compaction" "$(printf '%s' "$g" | jq -r .hookSpecificOutput.additionalContext)"
+lacks r6-prompt-compact "research-kit:surviving-compaction" "$g"
 # PATH without jq (D-131: the hooks no longer use it): no notice, and both guards still decide
 NJ="$(mktemp -d)"
 for t in python3 dirname find stat date head tail cat grep wc tr sed awk; do ln -s "$(command -v $t)" "$NJ/$t" 2>/dev/null; done
@@ -410,77 +426,58 @@ out="$(PATH="$NJ" /bin/bash "$H" start)"; rc=$?
 lacks no-jq "jq not found" "$out"; has no-jq "T-1" "$out"
 [ "$rc" = 0 ] || { echo "FAIL no-jq exit $rc"; fail=1; }
 out="$(PATH="$NJ" /bin/bash "$H" post)"; lacks no-jq-post "jq not found" "$out"; has no-jq-post "T-1" "$out"
-g="$(PATH="$NJ" /bin/bash "$HOOKS/guard-delete.sh" <<<'{"tool_input":{"command":"git clean -fd"}}')"
+g="$(PATH="$NJ" /bin/bash "$SHIM/guard-delete.sh" <<<'{"tool_input":{"command":"git clean -fd"}}')"
 has guard-delete-no-jq '"permissionDecision": "deny"' "$g"
-g="$(PATH="$NJ" /bin/bash "$HOOKS/ledger-guard.sh" <<<'{"tool_name":"Write","tool_input":{"file_path":"x/pm/ledger.jsonl"}}')"
+g="$(PATH="$NJ" /bin/bash "$SHIM/ledger-guard.sh" <<<'{"tool_name":"Write","tool_input":{"file_path":"x/pm/ledger.jsonl"}}')"
 has ledger-guard-no-jq '"permissionDecision": "deny"' "$g"
 # the UserPromptSubmit hook (was an inline jq | grep in hooks.json)
-g="$(PATH="$NJ" /bin/bash "$HOOKS/prompt-hook.sh" <<<'{"prompt":"ok, Get ready for the compact"}')"
+g="$(PATH="$NJ" /bin/bash "$SHIM/prompt-hook.sh" <<<'{"prompt":"ok, Get ready for the compact"}')"
 has prompt-no-jq "research-kit:surviving-compaction" "$g"
-g="$(PATH="$NJ" /bin/bash "$HOOKS/prompt-hook.sh" <<<'{"prompt":"compact the table"}')"
+g="$(PATH="$NJ" /bin/bash "$SHIM/prompt-hook.sh" <<<'{"prompt":"compact the table"}')"
 [ -z "$g" ] || { echo "FAIL prompt hook fired on: compact the table"; fail=1; }
 # hunt finding 8: "compact" as an adjective is no announcement; common announcements fire
 for p in "Prepare a compact table of the open debts, one row each." "prepare the compact summary for sr2" \
   "let's compact the table first" "claim stopping here is wrong"; do
-  g="$(bash "$HOOKS/prompt-hook.sh" <<<"{\"prompt\":\"$p\"}")"
+  g="$(bash "$SHIM/prompt-hook.sh" <<<"{\"prompt\":\"$p\"}")"
   [ -z "$g" ] || { echo "FAIL prompt hook fired on: $p"; fail=1; }
 done
 for p in "ok, time to compact now, write the handoff" "let's compact" "we are about to compact." \
   "compact now please" "prepare for compaction" "prepare for a compact" "Prepare the compact." \
   "I'm stopping here" "ready for compaction?" "going to compact the session"; do
-  g="$(bash "$HOOKS/prompt-hook.sh" <<<"{\"prompt\":\"$p\"}")"
+  g="$(bash "$SHIM/prompt-hook.sh" <<<"{\"prompt\":\"$p\"}")"
   has "prompt-fires: $p" "research-kit:surviving-compaction" "$g"
 done
 long="$(printf '%0300d' 0)"
-g="$(PATH="$NJ" /bin/bash "$HOOKS/prompt-hook.sh" <<<"{\"prompt\":\"get ready for compact $long\"}")"
+g="$(PATH="$NJ" /bin/bash "$SHIM/prompt-hook.sh" <<<"{\"prompt\":\"get ready for compact $long\"}")"
 [ -z "$g" ] || { echo "FAIL prompt hook fired on a prompt of 300+ characters"; fail=1; }
 # no ledger: no function line
 out="$(CLAUDE_PROJECT_DIR="$(mktemp -d)" PATH="$NJ" /bin/bash "$H" start)"; [ -z "$out" ] || { echo "FAIL no ledger, no jq printed: $out"; fail=1; }
 out="$(CLAUDE_PROJECT_DIR="$(mktemp -d)" PATH="$NJ" /bin/bash "$H" post)"; lacks no-ledger-post "jq not found" "$out"; lacks no-ledger-post "rk() " "$out"
-# no Python at all: never a silent guard. start, post and pre tell the session the tools and
-# guards are OFF (exit 0); the guards print it as a systemMessage (exit 0: on Windows any
-# other code than 0 or 2 can block the tool call).
-NP="$(mktemp -d)"   # an empty PATH dir: the wrappers need only bash builtins to get there
+# 0.3.2 (D-421): the launcher replaces the 0.3.1 wrappers and their Python finder
+# (find-python.sh): rk brings its own Python, so "no Python" is "no rk" (R5 rows above).
+# An empty PATH (no cat, no python3, no rk on it): the launcher reads its input with
+# builtins and the hooks run as before (exit 0: on Windows any other code than 0 or 2 can
+# block the tool call); without any rk it refuses on its own
+NP="$(mktemp -d)"
+out="$(PATH="$NP" /bin/bash "$H" start)"; rc=$?
+has empty-path-start "T-1" "$out"; [ "$rc" = 0 ] || { echo "FAIL empty-path start exit $rc"; fail=1; }
+g="$(PATH="$NP" /bin/bash "$SHIM/guard-delete.sh" <<<'{"tool_input":{"command":"rm f"}}')"
+has empty-path-guard '"permissionDecision": "deny"' "$g"
+g="$(PATH="$NP" /bin/bash "$SHIM/ledger-guard.sh" <<<'{"tool_name":"Edit","tool_input":{"file_path":"C:\\r\\pm\\ledger.jsonl"}}')"
+has empty-path-ledger '"permissionDecision": "deny"' "$g"; has empty-path-ledger "$RK_BIN" "$g"
 for m in start post pre; do
-  out="$(PATH="$NP" /bin/bash "$H" $m)"; rc=$?
-  has "no-python-$m" "No Python 3.9+ found" "$out"; [ "$rc" = 0 ] || { echo "FAIL no-python $m exit $rc"; fail=1; }
+  out="$(unset RK_HOOK_BIN; RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NP" /bin/bash "$H" $m)"; rc=$?
+  has "no-rk-empty-path-$m" "[research-kit] rk is not installed" "$out"; [ "$rc" = 0 ] || { echo "FAIL no-rk empty path $m exit $rc"; fail=1; }
 done
-for g in guard-delete ledger-guard; do
-  out="$(PATH="$NP" /bin/bash "$HOOKS/$g.sh" <<<'{"tool_name":"Write","tool_input":{"command":"rm f","file_path":"x/pm/ledger.jsonl"}}' 2>/dev/null)"; rc=$?
-  has "no-python-$g" '{"systemMessage": "[research-kit] No Python 3.9+ found' "$out"
-  has "no-python-$g" "the delete guard, the ledger guard" "$out"; [ "$rc" = 0 ] || { echo "FAIL no-python $g exit $rc"; fail=1; }
-  printf '%s' "$out" | jq -e .systemMessage >/dev/null || { echo "FAIL no-python $g not JSON: $out"; fail=1; }
-done
-# the finder on Windows (simulated: OSTYPE=msys): python3 is the Microsoft Store alias stub
-# (install hint on stderr, nothing on stdout), there is no python, py -3 works: the hooks
-# run through it; the rk() line and the deny texts name the rk I3 found (RK_BIN)
-FB="$(mktemp -d)"; FS="$(mktemp -d)"; REALPY="$(command -v python3)"
-printf '#!/bin/sh\necho "Python was not found; run without arguments to install from the Microsoft Store" >&2\nexit 9009\n' > "$FB/python3"
-# py acts as a native Windows Python for the probe: print() ends lines with \r\n in a pipe
-cat > "$FB/py" <<EOF
-#!/bin/sh
-[ "\$1" = -3 ] && shift
-case "\$*" in
-  *version_info*) "$REALPY" "\$@" | "$REALPY" -c 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read().replace(b"\\n", b"\\r\\n"))' ;;
-  *) exec "$REALPY" "\$@" ;;
-esac
-EOF
-cp "$FB/python3" "$FS/python3"; chmod +x "$FB/python3" "$FB/py" "$FS/python3"
-out="$(OSTYPE=msys PATH="$FB" /bin/bash "$H" start)"
-fl="$(printf '%s\n' "$out" | grep -m1 '^rk() ')"
-[ "$fl" = "rk() { '$RK_BIN' \"\$@\"; }" ] || { echo "FAIL finder: rk() line is not the RK_BIN function: $fl"; fail=1; }
-has finder-list "T-1" "$out"; lacks finder-stub "Microsoft Store" "$out"
-g="$(OSTYPE=msys PATH="$FB" /bin/bash "$HOOKS/guard-delete.sh" <<<'{"tool_input":{"command":"rm f"}}')"
-has finder-guard '"permissionDecision": "deny"' "$g"
-g="$(OSTYPE=msys PATH="$FB" /bin/bash "$HOOKS/ledger-guard.sh" <<<'{"tool_name":"Edit","tool_input":{"file_path":"C:\\r\\pm\\ledger.jsonl"}}')"
-has finder-ledger-text '"permissionDecision": "deny"' "$g"; has finder-ledger-text "$RK_BIN" "$g"
-# only the stub on PATH: no Python, said so
-out="$(OSTYPE=msys PATH="$FS" /bin/bash "$H" start)"; has finder-stub-only "No Python 3.9+ found" "$out"
-# not on Windows: python3 on PATH is taken without a probe (no extra process per hook)
-printf '#!/bin/sh\necho x >> "%s/probes"\nexec "%s" "$@"\n' "$FS" "$REALPY" > "$FS/python3"
-# (blind9 F5: no RK_PY_CMD export any more, nothing reads it)
-out="$(env -u RK_PY_CMD OSTYPE=darwin23 PATH="$FS" /bin/bash -c '. "$1/find-python.sh"; rk_find_python; echo "${RK_PY[*]}|${RK_PY_CMD-unset}"' _ "$HOOKS")"
-[ "$out" = 'python3|unset' ] && [ ! -e "$FS/probes" ] || { echo "FAIL finder off Windows: $out, probes: $(cat "$FS/probes" 2>/dev/null)"; fail=1; }
+g="$(unset RK_HOOK_BIN; RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NP" /bin/bash "$SHIM/ledger-guard.sh" <<<'{"tool_name":"Edit","tool_input":{"file_path":"C:\\r\\pm\\ledger.jsonl"}}')"
+has no-rk-empty-path-ledger '"permissionDecision": "deny"' "$g"; has no-rk-empty-path-ledger "rk is not installed" "$g"
+# Windows (simulated: OSTYPE=msys): the launcher takes rk.exe, never a plain rk beside it
+# (lookup order, old and crashed rk: test-rk-hook.sh)
+FW="$(mktemp -d)"; cp "$RK_HOOK_BIN" "$FW/rk.exe"; printf '#!/bin/sh\nexit 7\n' > "$FW/rk"; chmod +x "$FW/rk.exe" "$FW/rk"
+out="$(unset RK_HOOK_BIN; OSTYPE=msys RK_BIN= HOME="$NOHOME" PATH="$FW:$NORKPATH" /bin/bash "$H" start)"
+has win-exe "[research-kit] Ledger tool" "$out"; lacks win-exe "failed on its hook entry" "$out"
+out="$(unset RK_HOOK_BIN; OSTYPE=darwin23 RK_BIN= HOME="$NOHOME" PATH="$FW:$NORKPATH" /bin/bash "$H" start)"
+has posix-rk "[research-kit] rk at $FW/rk failed on its hook entry (rk hook start, exit 7)" "$out"
 # DB-113 F3: a session in a local-only linked worktree uses the main checkout's pm/handoffs/compact
 WK="$M/pm/handoffs/compact"; mkdir -p "$WK"
 printf '# h\n' > "$WK/handoff-2026-01-05-gggggggg.md"
@@ -548,14 +545,17 @@ out="$(CLAUDE_PROJECT_DIR="$DQ" bash "$H" post)"  # no session id: rk recent -n 
 rows="$(printf '%s\n' "$out" | grep -c '^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9] ')"
 [ "$rows" = 15 ] || { echo "FAIL db157-post-nosid: $rows recent rows, want 15"; fail=1; }
 has db157-post-nosid " T-1 running: " "$out"; lacks db157-post-nosid " add T-4 open" "$out"
-bash "$H" bogus >/dev/null 2>&1 && { echo "FAIL unknown mode exits 0"; fail=1; }
+# 0.3.2 (B1): rk refuses an unknown event (exit 2); the launcher never blocks: exit 0, a notice
+"$RK_HOOK_BIN" hook bogus </dev/null >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL rk hook: unknown event does not exit 2"; fail=1; }
+g="$(bash "$H" bogus 2>/dev/null)"; [ $? = 0 ] || { echo "FAIL launcher: unknown event does not exit 0"; fail=1; }
+has unknown-event '"systemMessage": "[research-kit] rk at ' "$g"
 
 # R18 (T-262): the prompt hook tells a session once that plugin.json on disk names
 # another version than the session started with; quiet when it cannot read it
 KP="$(mktemp -d)"; mkdir -p "$KP/.claude-plugin"; KC="$(mktemp -d)"
 kv() { printf '{"name": "research-kit", "version": "%s"}\n' "$1" > "$KP/.claude-plugin/plugin.json"; }
 kp() { (export CLAUDE_PLUGIN_ROOT="$KP" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="$R"
-  bash "$HOOKS/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"prompt\": \"ok\"}"); }
+  bash "$SHIM/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"prompt\": \"ok\"}"); }
 ks() { (export CLAUDE_PLUGIN_ROOT="$KP" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="$R"
   bash "$H" start <<<"{\"session_id\": \"$1\", \"source\": \"startup\"}" >/dev/null); }
 kv 0.3.0; ks kit-a
@@ -571,9 +571,10 @@ ks kit-a; g="$(kp kit-a)"; lacks kit-restart "The kit on disk" "$g"  # new start
 g="$(kp kit-new)"; lacks kit-nostart "The kit on disk" "$g"  # first seen now: recorded
 kv 0.3.3; g="$(kp kit-new)"; has kit-nostart-once "now 0.3.3; this session started with 0.3.2" "$g"
 kpm() { (export CLAUDE_PLUGIN_ROOT="$KP" XDG_CACHE_HOME="$KC"
-  missing "$HOOKS/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"prompt\": \"ok\"}"); }
-ks kit-m; kv 0.3.4; g="$(kpm kit-m)"  # missing rk: the notice goes into the JSON too
-has kit-nork '"systemMessage"' "$g"; has kit-nork "now 0.3.4; this session started with 0.3.3" "$g"
+  missing "$SHIM/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"prompt\": \"ok\"}"); }
+ks kit-m; kv 0.3.4; g="$(kpm kit-m)"  # missing rk: the install line only
+# 0.3.2 (D-421 "Off without rk"): the kit notice needs rk, so it is off while rk is missing
+has kit-nork '"systemMessage"' "$g"; lacks kit-nork "now 0.3.4; this session started with 0.3.3" "$g"
 # unreadable plugin.json: no notice, no traceback, exit 0, and no notice later either
 ks kit-u; printf 'not json' > "$KP/.claude-plugin/plugin.json"
 g="$(kp kit-u 2>&1)"; rc=$?; [ "$rc" = 0 ] || { echo "FAIL kit-bad rc $rc"; fail=1; }
@@ -599,7 +600,7 @@ KH="$(mktemp -d)"; KW="$(mktemp -d)"
 # was created; a kit older than the session is recorded silently (no transcript time: silent)
 KT="$(mktemp)"
 kpt() { (export CLAUDE_PLUGIN_ROOT="$KP" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="$R"
-  bash "$HOOKS/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"transcript_path\": \"$KT\", \"prompt\": \"ok\"}"); }
+  bash "$SHIM/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"transcript_path\": \"$KT\", \"prompt\": \"ok\"}"); }
 kv 0.4.0; touch -t 203001010000 "$KP/.claude-plugin/plugin.json"
 if python3 -c 'import os, sys; sys.exit(not hasattr(os.stat("/"), "st_birthtime"))'; then
   g="$(kpt kit-seed)"; has kit-seed "The kit on disk (0.4.0) changed after this session started" "$g"
@@ -619,7 +620,7 @@ printf '{"version": "0.5.1"}\n' > "$KM/0.5.1/.claude-plugin/plugin.json"
 ki() { printf '{"version": 2, "plugins": {"research-kit-lit@m": [{"installPath": "%s/9.9.9", "version": "9.9.9"}], "research-kit@m": [{"scope": "user", "installPath": "%s/%s", "version": "%s"}]}}\n' "$KM" "$KM" "$1" "$1" > "$KD/plugins/installed_plugins.json"; }
 # KPD: the session's project folder (default $R); ksi's $2: the SessionStart source
 kpi() { (export CLAUDE_PLUGIN_ROOT="$KM/0.5.0" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="${KPD:-$R}" CLAUDE_CONFIG_DIR="$KD"
-  bash "$HOOKS/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"prompt\": \"ok\"}"); }
+  bash "$SHIM/prompt-hook.sh" <<<"{\"session_id\": \"$1\", \"prompt\": \"ok\"}"); }
 ksi() { (export CLAUDE_PLUGIN_ROOT="$KM/0.5.0" XDG_CACHE_HOME="$KC" CLAUDE_PROJECT_DIR="${KPD:-$R}" CLAUDE_CONFIG_DIR="$KD"
   bash "$H" start <<<"{\"session_id\": \"$1\", \"source\": \"${2:-startup}\"}" >/dev/null); }
 ki 0.5.0; ksi inst-a; g="$(kpi inst-a)"; lacks inst-none "The kit on disk" "$g"
@@ -713,7 +714,7 @@ ks prune-a
 # file, the scan goes on: a-gone.json is removed right before the scan reaches it
 KV="$(mktemp -d)"; printf '{}' > "$KV/a-gone.json"; printf '{}' > "$KV/b-old.json"
 touch -t 200001010000 "$KV/a-gone.json" "$KV/b-old.json"
-python3 -I - "$HOOKS/rk_hook.py" "$KV" <<'EOF'
+python3 -I - "${RK%/*}/hook.py" "$KV" <<'EOF'
 import importlib.util
 import os
 import sys

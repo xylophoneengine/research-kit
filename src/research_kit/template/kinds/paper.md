@@ -1,4 +1,4 @@
-<!-- research-kit-kind paper: 2026-12-11a -->
+<!-- research-kit-kind paper: 2026-12-12a -->
 # Kind: paper
 
 Rules for writing a research paper: literature, writing stages, citations. They add to the core `AGENTS.md`; they never relax it. Stage folders are `pm/stages/NN-paper-<topic>/` (full mode); in light mode the stage table is a checklist only. Evidence tags (CONFIRMED / LIKELY / GUESS), Done when, the ledger (core 4.2) works as in core. Placeholder `<ID>` = paper id from the appendix.
@@ -94,7 +94,7 @@ Claims (in addition to core 5.1-5.2):
 
 ### P5.2 Reference manager (Zotero)
 
-Zotero writes follow the `research-kit-lit:zotero` skill: load it before any write; teammates that touch Zotero spawn as `research-kit-lit:zotero-worker`. Skill absent: ask the user to install the `research-kit-lit` plugin; until then, no attachments. Why: the skill carries the preflight and stop conditions.
+Zotero writes follow the `research-kit:zotero` skill: load it before any write; teammates that touch Zotero spawn as `research-kit:zotero-worker`. Skill absent: ask the user to update the `research-kit` plugin (it carries the Zotero skill since 0.3.2); until then, no attachments. Why: the skill carries the preflight and stop conditions.
 Rules to paste into every brief that touches the manager (the skill has the procedure):
 - Attach files only through the desktop client's own storage sync (WebDAV), never vendor cloud (quota). Write mode hybrid/web: do NOT attach; the tool may silently upload to cloud while its reply claims WebDAV.
 - New batch: attach ONE file first, verify it is not on the cloud (skill's `/file` check). Any error mentioning quota or cloud storage: stop, report exact text.

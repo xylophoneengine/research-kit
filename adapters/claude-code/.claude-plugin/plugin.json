@@ -1,0 +1,17 @@
+{
+  "name": "research-kit",
+  "version": "0.3.1",
+  "description": "Research working method for Claude Code: AGENTS.md template and sync, kind files, /team orchestration, worker agents, waste folder, compaction handoff, Zotero safety skill and zotero-worker agent.",
+  "author": {
+    "name": "xylophoneengine"
+  },
+  "keywords": [
+    "research",
+    "paper",
+    "team",
+    "agents",
+    "zotero",
+    "literature"
+  ],
+  "license": "MIT"
+}

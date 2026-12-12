@@ -215,5 +215,5 @@ new repo, new session; R9 still applies to every attach, this one too):
 - Sonnet: dedupe judgment, matching files to items, R7-R8 batch attach.
 - Opus: taxonomy design, anything where a wrong match is silent.
 
-Teammates that touch Zotero run as agent type `research-kit-lit:zotero-worker`, keep an
+Teammates that touch Zotero run as agent type `research-kit:zotero-worker`, keep an
 append-only journal, and route stop conditions to the lead.

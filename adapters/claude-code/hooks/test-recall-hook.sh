@@ -1,5 +1,5 @@
 #!/bin/bash
-# Self-check for the v0.3 recall wiring in rk_hook.py (design 3.7, R10-R12, R14, R15).
+# Self-check for the v0.3 recall wiring in rk's hook module (design 3.7, R10-R12, R14, R15).
 # A copy of the core's scripts with a stub recall.py driven by RECALL_STUB stands in for
 # the real recall.py; the hooks run that copy's rk.py through RK_BIN (I3, R4). Temp dirs via
 # mktemp -d (resolved: rk names the repo by its real path), left in place.
@@ -110,7 +110,15 @@ def file_pointers(repo: Path, sid: str, path: str, budget: int = 500) -> object:
     return _ret(f"[rk recall] {path}: STUB\n- D-1 stub")
 EOF
 export CLAUDE_PLUGIN_ROOT="$P"
-H="$HOOKS/handoff-hook.sh"; LG="$HOOKS/ledger-guard.sh"; PR="$HOOKS/prompt-hook.sh"
+# 0.3.2 (D-421): $H, $LG, $PR run the launcher as the 0.3.1 wrappers were run (a shim adds
+# the event: handoff pre|post|start = pre-compact|post-compact|start); the copy's rk runs
+# the hook (RK_HOOK_BIN, N1) and stays the inner rk (RK_BIN)
+export RK_HOOK_BIN="$RK_BIN" HOME="$(mktemp -d)"
+SHIM="$(mktemp -d)"
+printf '#!/bin/bash\ncase "$1" in pre|post) set -- "$1-compact";; esac\nexec "$BASH" "%s" "$@"\n' "$HOOKS/rk-hook.sh" > "$SHIM/handoff-hook.sh"
+printf '#!/bin/bash\nexec "$BASH" "%s" pre-tool\n' "$HOOKS/rk-hook.sh" > "$SHIM/ledger-guard.sh"
+printf '#!/bin/bash\nexec "$BASH" "%s" prompt\n' "$HOOKS/rk-hook.sh" > "$SHIM/prompt-hook.sh"
+H="$SHIM/handoff-hook.sh"; LG="$SHIM/ledger-guard.sh"; PR="$SHIM/prompt-hook.sh"
 L="$(mktemp -d)/log"; export RECALL_LOG="$L"
 off() { mv "$S" "$S.off"; }   # today: no recall.py
 on() { mv "$S.off" "$S"; }
@@ -401,10 +409,10 @@ has late-rk "[rk recall] late but in time" "$out"
 NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
 for h in edit-Edit edit-Write ask pin; do
-  case $h in
-    edit-*) out="$(RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" edit "${h#edit-}" "$R/src/a.py")";;
-    ask) out="$(RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" ask)";;
-    pin) out="$(RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" pin "$Q")";;
+  case $h in  # 0.3.2: no RK_HOOK_BIN either (the launcher runs without any rk)
+    edit-*) out="$(unset RK_HOOK_BIN; RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" edit "${h#edit-}" "$R/src/a.py")";;
+    ask) out="$(unset RK_HOOK_BIN; RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" ask)";;
+    pin) out="$(unset RK_HOOK_BIN; RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" pin "$Q")";;
   esac
   rc0 "missing-$h" $?
   case $h in

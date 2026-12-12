@@ -1560,12 +1560,9 @@ def test_rk_focus_without_a_session_id_says_so() -> None:  # DB-130
 
 
 def _hook() -> ModuleType:
-    """rk_hook.py (the hooks' implementation), loaded by path; its recall
-    calls go to the `recall` module of this test."""
-    path: Path = (
-        Path(__file__).resolve().parents[3] / "plugins" / "research-kit" / "hooks"
-        / "rk_hook.py"
-    )
+    """hook.py beside this file (the hooks' implementation), loaded by path; its
+    recall calls go to the `recall` module of this test."""
+    path: Path = Path(__file__).resolve().parent / "hook.py"
     spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk_hook_t", path)
     assert spec is not None and spec.loader is not None
     mod: ModuleType = importlib.util.module_from_spec(spec)

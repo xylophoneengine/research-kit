@@ -47,7 +47,7 @@ unnamed spawn is a one-off subagent that `SendMessage` cannot reach, never
 used for a team's stage work), `model` as above,
 `subagent_type: "research-kit:worker-high"` (the user names an effort
 level: `"research-kit:worker-<effort>"`, low / medium / high / xhigh, model
-still from the roster; Zotero work: `"research-kit-lit:zotero-worker"`,
+still from the roster; Zotero work: `"research-kit:zotero-worker"`,
 same model). Names are unique per session; a name already taken gets the
 round as suffix (`jr1-2`), recorded on the task (`rk set T-<n> --owner
 jr1-2`); `SendMessage` routes a reused name to the newest agent.
@@ -250,9 +250,9 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
      `--who <name>` to every `rk` write."
    - Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration.
    - The brief appends that the active kind files list.
-   - Zotero without `research-kit-lit:zotero-worker` (may need a restart):
+   - Zotero without `research-kit:zotero-worker` (may need a restart):
      `research-kit:worker-high` plus the "Stop conditions" of
-     the `research-kit-lit:zotero` skill in the brief.
+     the `research-kit:zotero` skill in the brief.
 
    Context explains how to do the task. It never suggests a bigger task.
 5. **Review.** When workers report, brief the critics in one message.

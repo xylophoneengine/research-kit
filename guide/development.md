@@ -5,13 +5,14 @@
 ## Layout
 
 - `src/research_kit/`: the `rk` package: the core modules and their tests
-  (`scripts/`), the `AGENTS.md` and kind templates (`template/`), the viewer
-  (`ui/`, built bundle in `ui/dist/`), and `VERSION`.
-- `plugins/research-kit/`: the plugin: skills, commands, agents, hooks, their
-  tests and a scenario runner. It holds no copy of the core; it calls `rk`.
-- `plugins/research-kit-lit/`: the Zotero add-on.
+  (`scripts/`, with the hooks' rules behind `rk hook <event>`), the
+  `AGENTS.md` and kind templates (`template/`), the viewer (`ui/`, built bundle
+  in `ui/dist/`), `VERSION`, and the scenario runner (`scenarios/`, not shipped).
+- `adapters/claude-code/`: the Claude Code plugin: skills (Zotero included),
+  commands, agents, the hook launcher `hooks/rk-hook.sh` and its tests. It holds
+  no copy of the core; it calls `rk`.
 
-Try a local change without installing: `claude --plugin-dir plugins/research-kit`.
+Try a local change without installing: `claude --plugin-dir adapters/claude-code`.
 The viewer needs only Python to run; npm is needed only to rebuild it from
 `src/research_kit/ui/`.
 
@@ -27,8 +28,8 @@ The gate stops at the first failure: plugin and `rk` versions differ or were
 not bumped; a changed template without a new stamp; the `AGENTS.md` template
 over 24 KiB; a plugin file, README or guide page that names a core file by
 path; a scan of what a push publishes for personal data (home paths, email
-addresses, secrets); any test suite under `plugins/`, `scripts/` or
-`src/`; `claude plugin validate`. To release, bump `src/research_kit/VERSION`
+addresses, secrets); any test suite under `adapters/`, `scripts/` or
+`src/`, or one outside them; `claude plugin validate`. To release, bump `src/research_kit/VERSION`
 and the plugin's `version` together.
 
 Test suites run side by side, as many at a time as the machine has CPUs (at

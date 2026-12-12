@@ -5,7 +5,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/prompt-hook.sh\""
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh\" prompt",
+            "timeout": 30
           }
         ]
       }
@@ -15,7 +16,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff-hook.sh\" pre"
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh\" pre-compact",
+            "timeout": 30
           }
         ]
       }
@@ -26,7 +28,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff-hook.sh\" post"
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh\" post-compact",
+            "timeout": 30
           }
         ]
       },
@@ -35,7 +38,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff-hook.sh\" start"
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh\" start",
+            "timeout": 30
           }
         ]
       }
@@ -46,7 +50,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-delete.sh\""
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh\" pre-tool",
+            "timeout": 30
           }
         ]
       },
@@ -55,7 +60,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/ledger-guard.sh\""
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh\" pre-tool",
+            "timeout": 30
           }
         ]
       }

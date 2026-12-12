@@ -3,7 +3,7 @@
 The hooks reach the core only through the rk command (D-288): the start block (the
 doctor --start lines, rk list, after a compaction the compare line and the newest
 entries, then recall's session block) is composed here, and so are the decision
-pointers. Moved from hooks/rk_hook.py (T-275); the rules are those of 0.2.10 plus
+pointers. Moved from the hooks' rk_hook.py, now hook.py (T-275); the rules are those of 0.2.10 plus
 design 3.7. Neither command ever fails a hook: exit 0, at most `--budget` characters.
 """
 

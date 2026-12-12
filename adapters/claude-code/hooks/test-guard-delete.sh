@@ -1,9 +1,20 @@
 #!/bin/bash
-# Self-check for guard-delete.sh: t <deny|ask|none> '<command>' (main thread),
+# Self-check for the delete guard (rk hook pre-tool through the launcher rk-hook.sh):
+# t <deny|ask|none> '<command>' (main thread),
 # ta <deny|ask|none> '<command>' (subagent: hook input carries agent_id; pins the delete, ledger
 # and waste rules), tm <deny|none> '<command>' (subagent: pins the teammate rule M too).
 # Prints FAIL lines, exits 1 on any.
-G="$(cd "$(dirname "$0")" && pwd)/guard-delete.sh"
+HOOKS="$(cd "$(dirname "$0")" && pwd)"
+HOOKPY="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/hook.py"
+# 0.3.2 (D-421): $G is the launcher entered as the 0.3.1 wrapper was (a shim adds the event);
+# the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the fake inner rk below
+G="$(mktemp -d)/guard-delete.sh"
+printf '#!/bin/bash\nexec "$BASH" "%s" pre-tool\n' "$HOOKS/rk-hook.sh" > "$G"
+export RK_HOOK_BIN="$(mktemp -d)/rk"
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "${HOOKPY%/*}/rk.py" > "$RK_HOOK_BIN"
+chmod +x "$RK_HOOK_BIN"
+export HOME="$(mktemp -d)" XDG_CACHE_HOME="$(mktemp -d)"
+unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID
 export CLAUDE_PLUGIN_ROOT=/PLUG
 W=/PLUG/skills/waste/waste.sh
 # the ledger rule (hunt finding 6) reads the project folder: a scratch repo, never the caller's
@@ -176,10 +187,10 @@ t deny "{ echo 'a'; rm f; }"; t deny '(echo "a"; rm f)'; t deny "git -c alias.x=
 t deny "docker exec c sh -c 'x; rm y'"; t deny 'git commit -m "a; rm b" && rm c'; t deny "echo 'a' >&2; rm f"
 t deny "find . -name 'a;b' -delete"; t deny "git log --format='%h'; git clean -f"; t deny "git --no-pager log -S 'a; rm b' | sh"
 t none "cat <<<'a; rm b'"; t deny "bash <<<'a; rm b'"; t deny "eval 'a; rm b'"; t deny "watch 'a; rm b'"; t deny "awk '{print}'; rm f"  # cat: DB-86, was deny
-# the rules live in rk_hook.py (D-131); the hooks never allow (D-309): no "allow" or 'allow'
-# in rk_hook.py, none in the wrappers (DB-178: both quote styles)
-[ "$(grep -cE "[\"']allow[\"']" "${G%/*}/rk_hook.py")" = 0 ] || { echo "FAIL rk_hook.py has an allow site"; fail=1; }
-for f in "${G%/*}"/*.sh; do
+# the rules live in hook.py (D-131); the hooks never allow (D-309): no "allow" or 'allow'
+# in hook.py, none in the launcher (DB-178: both quote styles)
+[ "$(grep -cE "[\"']allow[\"']" "$HOOKPY")" = 0 ] || { echo "FAIL hook.py has an allow site"; fail=1; }
+for f in "$HOOKS"/*.sh; do
   case "${f##*/}" in test-*) continue;; esac
   grep -qE "[\"']allow[\"']|permissionDecision.*allow" "$f" && { echo "FAIL wrapper ${f##*/} has an allow"; fail=1; }
 done
@@ -595,12 +606,18 @@ CLAUDE_PROJECT_DIR="$(mktemp -d)" t none 'echo x >> pm/ledger.jsonl'
 mkdir -p "$CLAUDE_PROJECT_DIR/paper"; CLAUDE_PROJECT_DIR="$CLAUDE_PROJECT_DIR/paper" t deny 'echo x >> ../pm/ledger.jsonl'
 # ---- exp7 (T-275) R5: rk missing (no RK_BIN file, no rk on PATH, none in ~/.local/bin):
 # the guard needs no rk, every verdict stays; a ledger write's reason ends with the install
-# line (D-284); a linked worktree finds the main checkout's ledger without rk
+# line (D-284); a linked worktree finds the main checkout's ledger without rk.
+# 0.3.2 (D-421): no rk at all (no RK_HOOK_BIN either): the launcher refuses on its own
 I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
 NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
+rmwhy="$(jq -n '{tool_input:{command:"rm -rf x"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 (
+  unset RK_HOOK_BIN
   export RK_BIN=/nonexistent HOME="$(mktemp -d)" PATH="$NORKPATH"
+  # the launcher's delete text is rk's, word for word (one text, two copies: pinned here)
+  r="$(jq -n '{tool_input:{command:"rm -rf x"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+  [ "$r" = "$rmwhy" ] || { echo "FAIL r5 the launcher's delete reason differs from rk's: $r"; fail=1; }
   t deny 'rm -rf x'; ta deny 'git clean -fdx'; t deny "python3 -c \"import shutil; shutil.rmtree('x')\""
   t ask 'git worktree remove w'; t none 'ls'; ta none 'grep -n x pm/ledger.jsonl'
   t deny 'echo x >> pm/ledger.jsonl'; ta deny 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl'

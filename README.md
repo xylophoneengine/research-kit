@@ -42,8 +42,9 @@ Then, inside Claude Code:
 ```
 /plugin marketplace add xylophoneengine/research-kit
 /plugin install research-kit@research-kit
-/plugin install research-kit-lit@research-kit     # optional, for Zotero users
 ```
+
+The Zotero skill comes with it (0.3.2 merged the old `research-kit-lit` add-on).
 
 `/team` needs Claude Code's agent teams. Add this to `~/.claude/settings.json`
 (merge it into an existing `env` block):

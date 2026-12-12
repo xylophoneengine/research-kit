@@ -32,6 +32,7 @@ _spec.loader.exec_module(R)
 
 STUB_RK: str = '''\
 import os
+import runpy
 import sys
 import time
 
@@ -41,7 +42,11 @@ for flag in ("--repo", "--who"):
         i = a.index(flag)
         del a[i:i + 2]
 cmd = a[0] if a else ""
-if cmd == "echo":
+if cmd == "hook":  # rk hook <event>: the stub hook.py beside this file
+    hook = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook.py")
+    sys.argv = [hook, *a[1:]]
+    runpy.run_path(hook, run_name="__main__")
+elif cmd == "echo":
     print(" ".join(a[1:]))
 elif cmd == "exit":
     sys.exit(int(a[1]))
@@ -83,7 +88,7 @@ elif say == "chars":
 elif say == "home":
     print(os.path.expanduser("~") + "/leak")
 elif say == "plug":
-    print(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    print(os.environ.get("CLAUDE_PLUGIN_ROOT", "-"))
 elif say == "deny":
     print(json.dumps({"hookSpecificOutput": {
         "permissionDecision": "deny", "permissionDecisionReason": "no way"}}))
@@ -94,14 +99,17 @@ elif say == "exit":
 
 @contextlib.contextmanager
 def stub_plugin() -> Iterator[Path]:
-    """A plugin root whose rk.py and rk_hook.py are the stubs above."""
+    """A plugin root whose core rk.py and hook.py are the stubs above (0.3.2 layout:
+    <clone>/adapters/<harness>, the hook module beside rk.py), with the real launcher."""
     with tempfile.TemporaryDirectory() as d:
-        root: Path = Path(d).resolve() / "plugins" / "plugin"
+        root: Path = Path(d).resolve() / "adapters" / "plugin"
         core: Path = Path(d).resolve() / "src" / "research_kit" / "scripts"
         core.mkdir(parents=True)
         (root / "hooks").mkdir(parents=True)
         (core / "rk.py").write_text(STUB_RK)
-        (root / "hooks" / "rk_hook.py").write_text(STUB_HOOK)
+        (core / "hook.py").write_text(STUB_HOOK)
+        launcher: Path = R.resolve_plugin_root(None, {}) / "hooks" / "rk-hook.sh"
+        (root / "hooks" / "rk-hook.sh").write_bytes(launcher.read_bytes())
         yield root
 
 
@@ -264,7 +272,7 @@ def test_hook_gets_session_id_and_project_dir() -> None:
         res: Any = play([
             {"do": "hook", "name": "handoff-start", "as": "B",
              "stdin": {"source": "startup"},
-             "expect": {"out_has": ["mode=handoff start sid={sid_B}",
+             "expect": {"out_has": ["mode=start sid={sid_B}",
                                     "project={repo}"]}},
         ], root)
         assert res.status == "pass", res.report
@@ -464,7 +472,8 @@ def test_plugin_root_option_and_env() -> None:
         assert R.resolve_plugin_root(str(root), {}) == root
         assert R.resolve_plugin_root(None, {"RK_SCENARIO_PLUGIN_ROOT": str(root)}) == root
         default: Path = R.resolve_plugin_root(None, {})
-        assert (default / "hooks" / "rk_hook.py").is_file(), default
+        assert (default / "hooks" / "rk-hook.sh").is_file(), default
+        assert (R.core_scripts(default) / "hook.py").is_file(), default
         try:
             R.resolve_plugin_root(str(root / "missing"), {})
         except SystemExit:

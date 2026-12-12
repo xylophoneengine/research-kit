@@ -13,13 +13,14 @@ touches the checkout it lives in or any real ledger.
 ## Run
 
 ```
-python3 -I plugins/research-kit/scenarios/test_scenarios.py [options]
+python3 -I src/research_kit/scenarios/test_scenarios.py [options]
 ```
 
 Works from any working directory. It first runs the runner's own self-test (`PASS
 test_...`), then every scenario (`PASS scenario S-01 ...`), prints a summary line and
 `all ok` (exit 0), or the failures (exit 1). The release gate finds it by its name
-(`test_*.py` under `plugins/`) and runs it with both Pythons.
+(`test_*.py` under `src/`) and runs it with both Pythons. The folder is a test tool:
+pyproject.toml ships none of it.
 
 | Option | Meaning |
 |--------|---------|
@@ -27,8 +28,8 @@ test_...`), then every scenario (`PASS scenario S-01 ...`), prints a summary lin
 | `--list` | list ids, tags and titles |
 | `--keep` | keep every temp repo (failing ones are always kept and named) |
 | `--timing` | print the median wall time of the prompt-hook steps (design R13, target 150 ms) and, per `target` scenario, `WOULD PASS NOW` or `still fails` |
-| `--plugin-root DIR` | plugin under test (the folder with `hooks/` and `skills/`); default: the tree this file lives in; also env `RK_SCENARIO_PLUGIN_ROOT` |
-| `--via sh` | hooks through the bash wrappers (`hooks/*.sh`) instead of `rk_hook.py` directly |
+| `--plugin-root DIR` | plugin under test (the folder with `hooks/` and `skills/`, its core two levels up in `src/research_kit/scripts/`); default: `adapters/claude-code` of the clone this file lives in; also env `RK_SCENARIO_PLUGIN_ROOT` |
+| `--via sh` | hooks through the launcher `hooks/rk-hook.sh <event>` (running this core's rk) instead of `rk.py hook <event>` directly |
 | `--strict-xpass` | a `target` scenario that passes counts as a failure |
 | `--scenarios-dir DIR` | load `<letter><nn>_*.py` scenario files from DIR (repeatable) instead of the built-in ones; skips the self-test. Files may import a sibling module of their folder. Use it for scenarios that must not live in this tree |
 | `--builtin` | with `--scenarios-dir`: also load the built-in scenarios |

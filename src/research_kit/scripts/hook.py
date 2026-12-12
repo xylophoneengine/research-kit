@@ -1,16 +1,19 @@
-"""research-kit hooks: the one implementation of their rules (D-131).
+"""research-kit hooks: the one implementation of their rules (D-131), `rk hook EVENT`.
 
-    rk_hook.py guard-delete     PreToolUse Bash|PowerShell: deny deletes, ask for some
-    rk_hook.py ledger-guard     PreToolUse Agent|SendMessage|Edit|Write|MultiEdit|
-                                AskUserQuestion (and recall's file / question pointers)
-    rk_hook.py handoff MODE     PreCompact / SessionStart: pre | post | start
-    rk_hook.py prompt           UserPromptSubmit: a compact was announced
+    rk hook pre-tool      PreToolUse, by tool_name: Agent, SendMessage, Edit, Write,
+                          MultiEdit, AskUserQuestion: the ledger guard (and recall's file
+                          / question pointers); any other (Bash, PowerShell): the delete
+                          guard (deny deletes, ask for some)
+    rk hook start         SessionStart startup|resume|clear|fork: the start block
+    rk hook pre-compact   PreCompact: the compaction instructions
+    rk hook post-compact  SessionStart compact: the compaction lines
+    rk hook prompt        UserPromptSubmit: a compact was announced, pointers
 
-Run by the thin .sh wrappers next to this file, which find a Python 3 (find-python.sh).
-The hooks reach the core only by running the installed rk (I3, D-288: $RK_BIN, rk on
-PATH, ~/.local/bin/rk); while it is missing they refuse what a guard protects and say
-so (I7, D-284, D-297). Hook input is JSON on stdin; unparsable input means no opinion
-(exit 0).
+Run by the Claude Code launcher (adapters/claude-code/hooks/rk-hook.sh, D-421), which
+finds rk and, while rk is missing, too old or broken, refuses on its own what a guard
+protects and says so (D-284, D-297). The hooks reach the core only by running the
+installed rk as a subprocess (I3, D-288: $RK_BIN, rk on PATH, ~/.local/bin/rk). Hook
+input is JSON on stdin; unparsable input means no opinion (exit 0).
 stdlib only, json instead of jq, PureWindowsPath for paths. Python 3.9 (macOS system).
 """
 
@@ -334,13 +337,17 @@ PRUNE: frozenset[str] = frozenset(
 
 
 def _plugin() -> str:
-    return os.environ.get("CLAUDE_PLUGIN_ROOT") or str(
-        Path(__file__).resolve().parent.parent
-    )
+    """The plugin root Claude Code exports to its hooks; '' when unset (m15: hook.py
+    lives in the rk package, its own path names no plugin; the kit notice and R7 are
+    then skipped)."""
+    return os.environ.get("CLAUDE_PLUGIN_ROOT", "")
 
 
 def _plugin_version() -> str:
-    """`version` of this plugin's plugin.json on disk; '' when it cannot be read."""
+    """`version` of this plugin's plugin.json on disk; '' when it cannot be read or
+    no plugin root is set."""
+    if not _plugin():
+        return ""
     try:
         v: object = json.loads(
             (Path(_plugin()) / ".claude-plugin" / "plugin.json").read_text(
@@ -562,8 +569,9 @@ def _kit_root(root: str) -> str:
 
 CEILING: int = 9500  # characters of one hook's output (Claude Code cuts at 10,000)
 RECALL_WAIT: float = 3.0  # seconds a hook waits for rk pointers; then it says nothing
-# RK_RECALL_WAIT is cut here: hooks.json sets no timeout, so Claude Code's default
-# applies (600 s for a command hook); rk session-start reads the same variable
+# RK_RECALL_WAIT is cut here; hooks.json bounds each launcher call at 30 s (Claude
+# Code's default would be 600 s), so a hung rk hook cannot hold a call longer (N1);
+# rk session-start reads the same variable
 RECALL_WAIT_MAX: float = 30.0
 RK_TIMEOUT: float = 10.0  # seconds any other rk call may take (RK_HOOK_TIMEOUT)
 _HUNG: list[bool] = [False]  # an rk call ran out of time: no further rk call
@@ -2434,8 +2442,7 @@ def _team_pass(m: list[str], repo: str) -> bool:
     )
 
 
-def guard_delete() -> int:
-    data: dict[str, object] | None = _stdin_json()
+def guard_delete(data: dict[str, object] | None) -> int:
     if data is None:
         return 0
     cmd: str = _field(data, "tool_input", "command")
@@ -2468,7 +2475,8 @@ def guard_delete() -> int:
         return _deny(why, "ask")
     if decision == "deny":
         return _deny(
-            f"{TO_WASTE} Lead: run the research-kit waste helper (bash {_plugin()}"
+            f"{TO_WASTE} Lead: run the research-kit waste helper (bash "
+            f"{_plugin() or '<research-kit plugin folder>'}"
             '/skills/waste/waste.sh <who> "<reason>" <path>); it asks the user. '
             "Temp/scratchpad files: leave them. If the delete word is only text (a "
             "report, a doc, a commit message) and the same command also runs "
@@ -2609,8 +2617,7 @@ def _refused_report_name(text: str, bases: list[str]) -> str | None:
     return None
 
 
-def ledger_guard() -> int:
-    data: dict[str, object] | None = _stdin_json()
+def ledger_guard(data: dict[str, object] | None) -> int:
     if data is None:
         return 0
     tool: str = _field(data, "tool_name")
@@ -2712,7 +2719,9 @@ def _version_line(root: str) -> str:
     """R7: one line when the plugin's version (its plugin.json) and `rk --version`
     differ; one line when rk fails --version or does not print `rk <version>` (not
     research-kit's rk, or too old, blind9 F4); '' when they match, the plugin's
-    cannot be read or rk did not answer in time."""
+    cannot be read, no plugin root is set (m15) or rk did not answer in time."""
+    if not _plugin():
+        return ""
     rc, out = _rk_run(["--version"], root, merge=False)
     m: re.Match[str] | None = re.fullmatch(r"rk (\S+)\n?", out)
     if _HUNG[0]:
@@ -2882,7 +2891,7 @@ def _stage_handoffs(root: str, sid: str) -> list[str]:
 
 def handoff(mode: str) -> int:
     if mode not in ("pre", "post", "start"):
-        print("usage: handoff-hook.sh pre|post|start", file=sys.stderr)
+        print("usage: rk hook start|pre-compact|post-compact", file=sys.stderr)
         return 1
     root: str = _kit_root(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     ledger: bool = (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(
@@ -3221,6 +3230,8 @@ def _kit_notice(sid: str, transcript: str) -> str:
     one per prompt), and when the installed kit is older than the start (DB-182).
     A kit read from another folder than this root (a versioned cache) loads only on
     a restart: the line says restart, not compact (DB-183)."""
+    if not _plugin():  # m15: no plugin root, no kit to compare
+        return ""
     path: Path | None = _kit_state(sid)
     now, src = _kit_now()
     if path is None or not now:
@@ -3313,18 +3324,31 @@ def _utf8_stdio() -> None:
             s.reconfigure(encoding="utf-8", errors="replace")
 
 
+# PreToolUse: the tools of the ledger guard's matcher; any other tool (Bash, PowerShell,
+# or none named) goes to the delete guard (m14: dispatch by tool_name)
+LEDGER_TOOLS: frozenset[str] = frozenset(
+    {"Agent", "SendMessage", "Edit", "Write", "MultiEdit", "AskUserQuestion"}
+)
+HANDOFF_EVENTS: dict[str, str] = {
+    "start": "start", "pre-compact": "pre", "post-compact": "post",
+}
+EVENTS: tuple[str, ...] = ("start", "pre-compact", "post-compact", "prompt", "pre-tool")
+
+
 def main(argv: list[str]) -> int:
+    """`rk hook <event>` (D-421): the hook's output, exit 0; exit 2 for an unknown
+    event (the launcher then shows its notice and, for pre-tool, refuses on its own)."""
     _utf8_stdio()
-    if argv[:1] == ["guard-delete"]:
-        return guard_delete()
-    if argv[:1] == ["ledger-guard"]:
-        return ledger_guard()
-    if argv[:1] == ["handoff"]:
-        return handoff(argv[1] if len(argv) > 1 else "")
-    if argv[:1] == ["prompt"]:
+    event: str = argv[0] if len(argv) == 1 else ""
+    if event == "pre-tool":
+        data: dict[str, object] | None = _stdin_json()
+        tool: str = _field(data, "tool_name") if data is not None else ""
+        return ledger_guard(data) if tool in LEDGER_TOOLS else guard_delete(data)
+    if event in HANDOFF_EVENTS:
+        return handoff(HANDOFF_EVENTS[event])
+    if event == "prompt":
         return prompt()
-    print("usage: rk_hook.py guard-delete|ledger-guard|handoff MODE|prompt",
-          file=sys.stderr)
+    print("usage: rk hook " + "|".join(EVENTS), file=sys.stderr)
     return 2
 
 

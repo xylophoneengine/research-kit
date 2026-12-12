@@ -199,6 +199,9 @@ Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk pointers --kind prompt|question|file [--path REL] [--budget N] < text
       (the decision pointers for a prompt, a question or a file, or nothing;
       a file's path comes from --path, else from stdin)
+  rk hook start|pre-compact|post-compact|prompt|pre-tool < hook input JSON
+      (the hooks' rules, hook.py; the plugin's launcher calls it for every
+      hook event; exit 2 for an unknown event)
   rk --version   (prints "rk <version>")
 """
 
@@ -1071,6 +1074,8 @@ def main() -> int:
     if sys.argv[1:] == ["--version"]:  # I1, R7: the hook compares it with plugin.json
         print(f"rk {ledger.kit_version()}")
         return 0
+    if len(sys.argv) > 1 and sys.argv[1] == "hook":  # the hooks' one entry (D-421)
+        return _load_sibling("rk_hook", "hook.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in SESSION_COMMANDS:  # I4, I5: the hooks'
         return _session().main(sys.argv[1:], _inproc)
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
@@ -1119,6 +1124,7 @@ def main() -> int:
         sub.add_parser(name, add_help=False)
     sub.add_parser("ui", add_help=False)  # dispatched in main() to ui.py
     sub.add_parser("semantic", add_help=False)  # dispatched in main() to semantic.py
+    sub.add_parser("hook", add_help=False)  # dispatched in main() to hook.py
     for name in SESSION_COMMANDS:  # main() dispatches them to session.py
         sub.add_parser(name, add_help=False)
     a: argparse.Namespace = p.parse_args()

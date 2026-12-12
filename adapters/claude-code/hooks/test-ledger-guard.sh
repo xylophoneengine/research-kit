@@ -1,14 +1,21 @@
 #!/bin/bash
-# Self-check for ledger-guard.sh: t <deny|none> <tool_name> <tool_input field> <value>
+# Self-check for the ledger guard (rk hook pre-tool through the launcher rk-hook.sh):
+# t <deny|none> <tool_name> <tool_input field> <value>
 # (string value), tj <deny|none> <tool_name> '<tool_input JSON>'. Temp repos via mktemp -d,
 # left in place. Prints FAIL lines, exits 1 on any.
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
-G="$HOOKS/ledger-guard.sh"
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
 RK="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/rk.py"
+# 0.3.2 (D-421): $G is the launcher entered as the 0.3.1 wrapper was (a shim adds the event);
+# the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the inner rk below
+G="$(mktemp -d)/ledger-guard.sh"
+printf '#!/bin/bash\nexec "$BASH" "%s" pre-tool\n' "$HOOKS/rk-hook.sh" > "$G"
+export RK_HOOK_BIN="$(mktemp -d)/rk"
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_HOOK_BIN"; chmod +x "$RK_HOOK_BIN"
 export RK_INDEX_DIR="$(mktemp -d)"  # the guard calls recall: never the user's cache (crit1 F4)
 export XDG_CACHE_HOME="$(mktemp -d)"  # R18 session state: never the user's ~/.cache
 export CLAUDE_CONFIG_DIR="$(mktemp -d)"  # D-313: never the user's installed_plugins.json
+export HOME="$(mktemp -d)"
 unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID
 # R4: the guard runs the code under test through RK_BIN (I3), never an rk found on PATH
 RK_BIN="$(mktemp -d)/rk"; export RK_BIN
@@ -198,8 +205,8 @@ done
 # WINDOWS (A4 m6, DB-85): true for MSYS / Cygwin / native Python (os.name is posix on the first two)
 for p in win32 msys cygwin; do
   python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); sys.platform = sys.argv[2]
-import rk_hook; sys.exit(not rk_hook.WINDOWS)' "$HOOKS" "$p" ||
-    { echo "FAIL rk_hook.WINDOWS is false for sys.platform=$p"; fail=1; }
+import hook; sys.exit(not hook.WINDOWS)' "${RK%/*}" "$p" ||
+    { echo "FAIL hook.WINDOWS is false for sys.platform=$p"; fail=1; }
 done
 
 # tabs and CRLF in a brief: open T-3 passes (and runs), done T-2 is refused
@@ -381,7 +388,9 @@ t none Agent prompt 'write it to out/report.md'
 I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
 NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
+# 0.3.2 (D-421): no rk at all (no RK_HOOK_BIN either): the launcher refuses on its own
 (
+  unset RK_HOOK_BIN
   export RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" CLAUDE_PROJECT_DIR="$R"
   deny_cases deny
   t deny Agent prompt $'You are sr1\nDELIVERABLE: x\nTASK: T-1'
@@ -418,6 +427,14 @@ pid="$(cat "$HB/pid" 2>/dev/null)"
 RP="$(mktemp -d)"; cp "$RK_BIN" "$RP/rk"
 case "$(export RK_BIN= PATH="$RP:$PATH" CLAUDE_PROJECT_DIR="$R"; reason Edit file_path "$R/pm/ledger.jsonl")" in
   *'ledger tool: rk <add|'*'(rk doctor)'*) ;; *) echo "FAIL rk on PATH: reason does not name plain rk"; fail=1;; esac
+# 0.3.2 (D-421): the launcher's own refusal texts without rk are rk's texts (rk on PATH) plus
+# the install line, word for word (one text, two copies: pinned here)
+for c in "Edit|$R/pm/ledger.jsonl" "Write|$R/pm/inbox.jsonl" "Edit|$R/pm/stages/03b/LEDGER.md"; do
+  want="$(export RK_BIN= PATH="$RP:$PATH" CLAUDE_PROJECT_DIR="$R"; reason "${c%%|*}" file_path "${c#*|}")"
+  got="$(unset RK_HOOK_BIN; export RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" CLAUDE_PROJECT_DIR="$R"
+    reason "${c%%|*}" file_path "${c#*|}")"
+  [ "$got" = "$want $I7" ] || { echo "FAIL launcher text differs from rk's for ${c#*|}: $got"; fail=1; }
+done
 
 [ "$fail" = 0 ] && echo "ledger guard tests ok"
 exit "$fail"

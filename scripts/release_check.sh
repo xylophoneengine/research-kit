@@ -11,9 +11,10 @@
 # it has no range boundary, so the stamp rule has no base and checks nothing.
 # The pre-push hook (scripts/githooks/pre-push) passes exactly the pushed range.
 # Checks, in order:
-#   1. version: plugin.json of research-kit equals src/research_kit/VERSION; a
-#      plugin changed under plugins/<name>/ (src/research_kit/ and the root
-#      pyproject.toml count for research-kit) has a plugin.json version that differs from origin/main's
+#   1. version: plugin.json of research-kit (adapters/claude-code) equals
+#      src/research_kit/VERSION; an adapter changed under adapters/<name>/
+#      (src/research_kit/ and the root pyproject.toml count for claude-code) has a
+#      plugin.json version that differs from origin/main's (none there: skipped, logged)
 #   2. stamp: a changed template file with a stamp line has a new stamp
 #   3. size: the AGENTS.md template is at most 24,576 bytes (D-295)
 #   4. the plugin holds no core file (skills/research-kit/{scripts,template,ui})
@@ -25,7 +26,8 @@
 #      check of the same push, and only for a ref the remote already has (the
 #      range holds every commit the push sends, plus the ref names), so one
 #      push scans once; a new remote ref (tag, first main) scans twice
-#   6. every test-*.sh / test_*.py under plugins/, scripts/ and src/, run on an
+#   6. every test-*.sh / test_*.py under adapters/, plugins/, scripts/ and src/
+#      (one anywhere else fails the gate: it would never run), run on an
 #      export of the range's tip commit (not the working tree); run a second
 #      time with /bin/bash and /usr/bin/python3 in a bare environment when
 #      those differ from the bash and python3 on PATH. Suites run side by side,
@@ -128,25 +130,30 @@ version() { # <rev:path> -> version, or nothing if the file is absent there
       2>/dev/null || true
 }
 corev="$(git show "$tip:src/research_kit/VERSION" 2>/dev/null | sed -n 1p | tr -d '[:space:]' || true)"
-rkv="$(version "$tip:plugins/research-kit/.claude-plugin/plugin.json")"
+rkv="$(version "$tip:adapters/claude-code/.claude-plugin/plugin.json")"
 if [ -n "$rkv" ]; then # the core's VERSION is the one source, the plugin copies it
   [ -n "$corev" ] || fail "src/research_kit/VERSION is missing or empty at the tip"
   [ "$rkv" = "$corev" ] ||
-    fail "plugins/research-kit/.claude-plugin/plugin.json has version $rkv but src/research_kit/VERSION has $corev"
+    fail "adapters/claude-code/.claude-plugin/plugin.json has version $rkv but src/research_kit/VERSION has $corev"
 fi
 # src/research_kit/ and the root pyproject.toml (entry point, package data) are
-# the core of the plugin research-kit: a change there is a change of it
-plugins="$(git log --format= --name-only --diff-merges=first-parent "$@" |
-  sed -n -e 's#^plugins/\([^/]*\)/.*#\1#p' \
-    -e 's#^src/research_kit/.*#research-kit#p' -e 's#^pyproject\.toml$#research-kit#p' |
+# the core of the plugin research-kit (adapters/claude-code): a change there is a
+# change of it
+adapters="$(git log --format= --name-only --diff-merges=first-parent "$@" |
+  sed -n -e 's#^adapters/\([^/]*\)/.*#\1#p' \
+    -e 's#^src/research_kit/.*#claude-code#p' -e 's#^pyproject\.toml$#claude-code#p' |
   sort -u)"
-for p in $plugins; do
-  pj="plugins/$p/.claude-plugin/plugin.json"
+for a in $adapters; do
+  pj="adapters/$a/.claude-plugin/plugin.json"
   new="$(version "$tip:$pj")"
   old="$(version "origin/main:$pj")"
-  [ -n "$new" ] && [ -n "$old" ] || continue # plugin added or removed
+  if [ -n "$new" ] && [ -z "$old" ]; then # m8: the 0.3.2 move release (plugins/ -> adapters/)
+    echo "release_check: $pj has no version on origin/main (new path), version bump rule skipped for it"
+    continue
+  fi
+  [ -n "$new" ] && [ -n "$old" ] || continue # adapter removed, or no plugin.json
   [ "$new" != "$old" ] ||
-    fail "plugins/$p changed (src/research_kit/ and pyproject.toml count for research-kit) but $pj still has version $new, as on origin/main"
+    fail "adapters/$a changed (src/research_kit/ and pyproject.toml count for claude-code) but $pj still has version $new, as on origin/main"
 done
 echo "release_check: version ok"
 
@@ -177,14 +184,14 @@ echo "release_check: size ok"
 # the hooks and texts call rk. A core module name starts at a word edge, so
 # framework.py is no hit. Test files (test-*.sh, test_*.py) feed such names to the
 # code under test as data and the scenarios folder is not scanned (D-302).
-p=plugins/research-kit
+p=adapters/claude-code
 held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
   $p/skills/research-kit/template $p/skills/research-kit/ui)"
 [ -z "$held" ] || {
   printf '%s\n' "$held" >&2
-  fail "plugins/research-kit holds core files (the core lives in src/research_kit)"
+  fail "$p holds core files (the core lives in src/research_kit)"
 }
-core='(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic)' # the modules of src/research_kit/scripts
+core='(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic|session|hook)' # the modules of src/research_kit/scripts
 hits="$(git grep -n -I -E "(^|[^[:alnum:]_])$core\\.py|skills/research-kit/(scripts|template|ui)" "$tip" -- \
   $p/hooks $p/commands $p/skills "$tpl" README.md guide \
   ':(exclude,glob)**/test-*.sh' ':(exclude,glob)**/test_*.py' | sed "s/^$tip://" || true)"
@@ -216,10 +223,17 @@ git archive "$tip" | tar -x -C "$work/tree"
 # would then write into the pushing repo. From here on, no inherited repo.
 unset $(git rev-parse --local-env-vars)
 cd "$work/tree"
-tests="$(for d in plugins scripts src; do
+tests="$(for d in adapters plugins scripts src; do
   [ -d "$d" ] && find "$d" -type f \( -name 'test-*.sh' -o -name 'test_*.py' \) \
     -not -path '*/node_modules/*'
 done | sort)"
+# a suite outside those folders would never run: the gate fails instead (0.3.2 B2)
+lost="$(find . -type f \( -name 'test-*.sh' -o -name 'test_*.py' \) -not -path '*/node_modules/*' |
+  sed 's#^\./##' | sort | comm -23 - <(printf '%s\n' "$tests"))"
+[ -z "$lost" ] || {
+  printf '%s\n' "$lost" >&2
+  fail "a test suite lies outside adapters/, plugins/, scripts/ and src/ (above): the gate would not run it"
+}
 # Second pass with the system tools (macOS: bash 3.2, Python 3.9). Why: a
 # push from a GUI client runs the hook with them, and they found bugs that
 # every run with the tools on PATH had passed. Tests may point these elsewhere
@@ -316,7 +330,7 @@ reap 0
 
 # 7. plugin validate
 if command -v claude >/dev/null 2>&1; then
-  for d in . plugins/*/; do
+  for d in . adapters/*/; do
     [ -d "$d/.claude-plugin" ] || continue # marketplace (.) and each plugin
     claude plugin validate "$d" >"$work/log" 2>&1 || {
       tail -n 20 "$work/log" >&2

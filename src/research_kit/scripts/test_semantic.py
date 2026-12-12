@@ -403,7 +403,7 @@ def test_skill_matches_the_unsupported_words() -> None:  # DB-211: DB-208's cont
     """/rk-init's init step matches on the UNSUPPORTED words up to the colon: a
     reworded constant must break this test, not the skill silently."""
     skill: str = (
-        HERE.parents[2] / "plugins" / "research-kit" / "skills" / "research-kit"
+        HERE.parents[2] / "adapters" / "claude-code" / "skills" / "research-kit"
         / "SKILL.md"
     ).read_text(encoding="utf-8")
     words: str = sem.UNSUPPORTED.split(":")[0]

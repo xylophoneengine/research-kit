@@ -1611,7 +1611,7 @@ def test_local_add_kind_upgrade_refresh_exclude() -> None:
 # Red first, except R1, R2 and R7 (jr1 writes those texts in parallel).
 
 REPO_ROOT: Path = RK_PY.resolve().parents[3]  # the repo that holds README.md
-PLUGIN_ROOT: Path = REPO_ROOT / "plugins" / "research-kit"
+PLUGIN_ROOT: Path = REPO_ROOT / "adapters" / "claude-code"  # 0.3.2 W1 (D-422)
 
 
 def test_shipped_add_examples_carry_desc() -> None:
@@ -2050,9 +2050,10 @@ HOOKS: Path = PLUGIN_ROOT / "hooks"
 
 
 def _hook_module() -> ModuleType:
-    """hooks/rk_hook.py, loaded by path (D-131: the hooks' one implementation)."""
+    """hook.py beside rk.py, loaded by path (D-131: the hooks' one implementation;
+    0.3.2 W1: it moved from the plugin's hooks/rk_hook.py into the package)."""
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        "rk_hook", HOOKS / "rk_hook.py"
+        "rk_hook", RK_PY.parent / "hook.py"
     )
     assert spec is not None and spec.loader is not None
     mod: ModuleType = importlib.util.module_from_spec(spec)
@@ -2167,7 +2168,7 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
         state: Path = Path(d) / "cache" / "research-kit" / "sessions" / "rk-test-sid.json"
         try:
             sys.stdout = pipe  # stdin: the runner's empty one (DB-136, DB-197)
-            assert h.main(["handoff", "start"]) == 0
+            assert h.main(["start"]) == 0
             pipe.flush()
             got = out.getvalue()
             assert state.is_file(), "the session state is not in the temp cache"
@@ -2235,6 +2236,39 @@ def test_rk_version_and_session_commands() -> None:  # T-275 R7, I4, I5
         assert cmd in usage, usage
         h: subprocess.CompletedProcess[str] = _rk_cli(cmd, "--help")
         assert h.returncode == 0 and h.stdout.startswith(f"usage: rk {cmd} "), h
+
+
+def test_package_data_ships_every_data_file_and_no_test() -> None:  # 0.3.2 W1 m6, N5
+    """Every non-test, non-.py file of the package matches a package-data glob of
+    pyproject.toml, and no test-* or test_* file does. Not shipped on purpose: scripts/
+    (py-modules), scenarios/ (a test tool) and the viewer's sources (ui/ but ui/dist)."""
+    text: str = (RK_PY.parents[3] / "pyproject.toml").read_text(encoding="utf-8")
+    m: re.Match[str] | None = re.search(r"(?ms)^research_kit = \[(.*?)\]", text)
+    assert m is not None, "no package-data list"
+    globs: list[str] = re.findall(r'"([^"]+)"', m.group(1))
+    pkg: Path = RK_PY.parents[1]
+    shipped: set[Path] = {p for g in globs for p in pkg.glob(g) if p.is_file()}
+    data: set[Path] = set()
+    for d, dirs, files in os.walk(pkg):
+        rel: tuple[str, ...] = Path(d).relative_to(pkg).parts
+        dirs[:] = [
+            x for x in dirs
+            if not x.startswith(".") and x not in ("__pycache__", "node_modules")
+            and not (rel == () and x in ("scripts", "scenarios"))
+            and not (rel == ("ui",) and x != "dist")
+        ]
+        if rel == ("ui",):  # the viewer's sources and build files, not shipped
+            continue
+        data |= {
+            Path(d) / f for f in files
+            if not f.startswith((".", "test-", "test_")) and not f.endswith(".py")
+        }
+    assert data, "no data files found"
+    assert data <= shipped, sorted(str(p.relative_to(pkg)) for p in data - shipped)
+    tests: list[str] = sorted(
+        str(p.relative_to(pkg)) for p in shipped if p.name.startswith(("test-", "test_"))
+    )
+    assert not tests, tests
 
 
 def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6
