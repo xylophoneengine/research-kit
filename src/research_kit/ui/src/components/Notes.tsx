@@ -100,7 +100,7 @@ function NoteItem({
 }: {
   n: Note;
   onNotes: OnNotes;
-  // D-210: a note on an entry this one supersedes ("from"); D-340: on a task of this stage ("task")
+  // D-210: a note on an entry this one supersedes ("from"); D-340: on an entry of this stage (its type: "task", "debt", ...)
   from?: { id: string; ids: Set<string>; word?: string };
   bare?: boolean;
   onRemoved?: () => void; // after a remove went through (the notes tab's pane moves on)
@@ -200,7 +200,7 @@ export function EntryNotes({
   onNotes: OnNotes;
   before?: string[]; // D-210: the ids this entry supersedes, nearest first
   tasks?: { id: string; type: string }[]; // D-340: the entries whose stage this is, of any type (their notes show here too; `type` is the word that names them, DB-210)
-  ids?: Set<string>; // the ledger's ids, for the `from` and `task` links
+  ids?: Set<string>; // the ledger's ids, for the `from` and stage-entry links
 }) {
   const [text, setText] = useState("");
   const w = useWrite(onNotes);

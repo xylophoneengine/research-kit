@@ -802,6 +802,34 @@ def test_find_stays_silent_on_stderr_on_an_unsupported_machine() -> None:  # D-3
                 assert said.splitlines()[-1].endswith(f"; semantic: {why}"), said
 
 
+def test_find_is_silent_on_an_unsupported_machine_with_an_unknown_setup() -> None:
+    """D-356, crit10 B1: the real semantic.py (its machine facts faked) through
+    `rk find`: an unknown setup name gets no stderr hint on an unsupported
+    machine; on a supported one it does."""
+    with repo_dir() as repo:
+        seeded(repo)
+        q: tuple[str, ...] = ("keep", "the", "event", "log")
+        plain: str = ok(repo, "find", *q)
+        key_set(repo, json.dumps({"pm": "tracked", "semantic": "nope"}))
+        old: ModuleType | None = sys.modules.pop("rk_semantic", None)
+        try:
+            sem: ModuleType = recall._sibling("rk_semantic", "semantic.py")
+            facts: dict[str, str] = {
+                "python_version": "3.9", "sys_platform": "linux",
+                "platform_machine": "x86_64", "platform_release": "6.8.0",
+            }
+            sem._environment = lambda: facts
+            assert find_stderr(repo, *q) == (plain, "")
+            facts["python_version"] = "3.12"
+            out, err = find_stderr(repo, *q)
+            assert out == plain and 'unknown semantic setup "nope"' in err, err
+        finally:
+            if old is None:
+                sys.modules.pop("rk_semantic", None)
+            else:
+                sys.modules["rk_semantic"] = old
+
+
 def test_find_partial_coverage_stays_silent_on_stderr() -> None:  # DB-206, D-349
     with repo_dir() as repo:
         seeded(repo)

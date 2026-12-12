@@ -381,6 +381,24 @@ def test_ready_reasons_and_ok() -> None:  # R15, Reported facts
     assert not sem.NOT_INSTALLED.startswith("meaning-based search needs onnxruntime 1.")
 
 
+def test_unsupported_machine_wins_over_an_unknown_setup() -> None:  # D-356, crit10 B1
+    """The real ready() (only the machine's facts are faked): on an unsupported
+    machine the reason is the UNSUPPORTED line also for an unknown setup name, so
+    rk find stays silent; on a supported machine the unknown setup is the reason."""
+    old: Callable[[], dict[str, str]] = sem._environment
+    try:
+        for row in ROWS:
+            facts: dict[str, str] = _env(row)
+            sem._environment = lambda: facts
+            why: str = sem.ready("nope")[1]
+            if row[5]:
+                assert why == 'unknown semantic setup "nope" in pm/config.json', row[0]
+            else:
+                assert why.startswith(sem.UNSUPPORTED), (row[0], why)
+    finally:
+        sem._environment = old
+
+
 def test_skill_matches_the_unsupported_words() -> None:  # DB-211: DB-208's contract
     """/rk-init's init step matches on the UNSUPPORTED words up to the colon: a
     reworded constant must break this test, not the skill silently."""

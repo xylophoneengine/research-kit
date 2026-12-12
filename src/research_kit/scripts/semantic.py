@@ -241,12 +241,14 @@ def _version(package: str) -> str | None:
 def ready(setup: str) -> tuple[Path | None, str]:
     """(folder, "") when `setup` is known, this machine is supported, the three
     packages are findable and every model file has its manifest size (no hash, no
-    import, no connection: rk find asks this), else (None, one reason line)."""
-    if setup not in SETUPS:
-        return None, f'unknown semantic setup "{setup}" in pm/config.json'
+    import, no connection: rk find asks this), else (None, one reason line). The
+    machine is checked first: on an unsupported one nothing the user edits helps,
+    so rk find says nothing there, whatever the setup name (D-356)."""
     why: str = unsupported()
     if why:
         return None, why
+    if setup not in SETUPS:
+        return None, f'unknown semantic setup "{setup}" in pm/config.json'
     if not all(_have(p) for p in PACKAGES):
         return None, NOT_INSTALLED
     folder: Path = model_dir(setup)

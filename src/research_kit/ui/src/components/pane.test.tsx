@@ -151,7 +151,7 @@ test("App: after a failed notes reload in item grouping a removed note's pane st
   expect(location.hash).toContain("e=N-1"); // newest first: N-3, N-2, N-1; not a closed pane
 });
 
-test("a stage's pane lists the notes on its tasks too, marked with the task id, as the row count does (D-340, DB-204)", async () => {
+test("a stage's pane lists the notes on its entries too, marked with the entry's type and id, as the row count does (D-340, DB-204)", async () => {
   const server = newServer([
     entry("S-8", { type: "stage", title: "08-x" }),
     entry("T-8", { stage: "S-8" }),
