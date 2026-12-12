@@ -43,17 +43,24 @@ ta() { t "$1" "$2" a1b2c3; }
 # efficiency cores (taskpolicy -b) it grows about 4.8x (worst: backtracking 6.5 s, q6 3.7 s),
 # so the limits are 8 s (16 s for backtracking), about 2.2x over that. The wall cap (10x the
 # limit: 80 s, 160 s, under the 600 s hook timeout) still catches a stall that spends no CPU.
-TIMEFORMAT='%R %U %S'
 within() { # within <CPU s> <label> <command...>: FAIL over that CPU time or 10x in wall time
-  local tf took
+  local tf took v TIMEFORMAT='%R %U %S'
   tf="$(mktemp)"
   { time "${@:3}"; } 2>"$tf"
   took="$(tail -n 1 "$tf" | tr , .)" # wall user sys; a decimal comma in some locales
   rm -f "$tf"
-  awk -v c="$1" -v t="$took" 'BEGIN { split(t, a, " "); exit !(a[2] + a[3] > c || a[1] > 10 * c) }' &&
-    { echo "FAIL took $took s (wall user sys; limit $1 s CPU): ${2:0:60}"; fail=1; }
+  v="$(awk -v c="$1" -v t="$took" 'BEGIN {
+    n = split(t, a, " ")
+    if (c !~ /^[0-9]+(\.[0-9]+)?$/ || n != 3) { print "unread"; exit }
+    print (a[2] + a[3] > c + 0 || a[1] > 10 * c) ? "slow" : "ok" }' 2>/dev/null)"
+  case "$v" in
+    ok) ;;
+    slow) echo "FAIL took $took s (wall user sys; limit $1 s CPU): ${2:0:60}"; fail=1 ;;
+    *) echo "FAIL timing unread (limit '${1:0:20}', time '$took'): ${2:0:60}"; fail=1 ;;
+  esac
   return 0
 }
+(fail=0; within 8x selfcheck true >/dev/null; [ "$fail" = 1 ]) || { echo "FAIL within accepts a bad limit"; fail=1; }
 # deny
 t deny 'git --no-pager clean -fd'; t deny 'git -c core.x=1 rm f'; t deny 'git -C d clean -fdx'; t deny 'git status; git clean -f'
 t deny 'rm -rf x'; t deny 'cd a && rm f'; t deny "find . -name '*.pyc' -delete"
