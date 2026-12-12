@@ -1030,11 +1030,12 @@ def main(argv: list[str]) -> int:
     state: Path | None = None
     held: set[int | signal.Signals] | None = None
     try:
-        # a stop signal waits while the state files are written, so it ends the
-        # viewer only once `state` is set and finally removes the file (DB-224);
+        # a stop signal or Ctrl-C waits while the state files are written, so it
+        # ends the viewer only once `state` is set and finally removes the file
+        # (DB-224);
         # main is the only thread yet, so its mask holds the signal for the process
         if hasattr(signal, "pthread_sigmask"):  # not on Windows
-            held = signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
+            held = signal.pthread_sigmask(signal.SIG_BLOCK, [*sigs, signal.SIGINT])
         try:
             state = _write_state(server.server_port, repo)
         finally:

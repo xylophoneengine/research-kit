@@ -241,14 +241,16 @@ fi
 # ends whole suites, servers included), its own TMPDIR and XDG_CACHE_HOME (no
 # temp or cache folder shared between suites; HOME stays, a PATH shim may need
 # it) and its own log: a suite's output is one block, shown in full when it
-# fails. Lines come in the order the suites end.
+# fails. Lines come in the order the suites end. The gate fails unless every run
+# started ended well and their number is suites x passes.
 jobs="${RK_GATE_JOBS:-}"
 if [ -z "$jobs" ]; then
   jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
   case "$jobs" in '' | *[!0-9]*) jobs=2 ;; esac
   [ "$jobs" -le 8 ] || jobs=8
 fi
-case "$jobs" in '' | 0 | *[!0-9]*) fail "RK_GATE_JOBS=$jobs: give a whole number, 1 or more" ;; esac
+# no leading zero: bash reads 08 as octal, and the loop below then dies silently
+case "$jobs" in '' | 0* | *[!0-9]*) fail "RK_GATE_JOBS=$jobs: give a whole number, 1 or more, no leading zero" ;; esac
 start() { # start <job> <pass> <suite>: run it in the background
   local d="$work/job/$1" run
   mkdir -p "$d/tmp" "$d/cache"
@@ -284,6 +286,7 @@ reap() { # reap <n>: wait until at most n suites run; a line for each that ended
         fail "suite $t$tag after $((SECONDS - s0)) s (its output above)"
       fi
       echo "release_check: suite ok $t$tag $((SECONDS - s0)) s"
+      ok=$((ok + 1))
     done
     pids="$left"
     set -- $pids
@@ -291,7 +294,10 @@ reap() { # reap <n>: wait until at most n suites run; a line for each that ended
     sleep 0.2 2>/dev/null || sleep 1
   done
 }
-n=0
+n=0  # runs started
+ok=0 # runs that ended well
+pa=($passes)
+want=$(($(printf '%s\n' "$tests" | grep -c . || true) * ${#pa[@]})) # suites x passes
 while read -r t <&3; do
   [ -n "$t" ] || continue
   for pass in $passes; do
@@ -303,6 +309,10 @@ done 3<<EOF
 $tests
 EOF
 reap 0
+# defence in depth: a loop that died silently (an arithmetic error discards it without
+# set -e noticing) must never pass, nor stamp
+{ [ "$ok" -eq "$n" ] && [ "$n" -eq "$want" ]; } ||
+  fail "suite count: $ok ok, $n started, $want expected (the suite loop was cut short)"
 
 # 7. plugin validate
 if command -v claude >/dev/null 2>&1; then

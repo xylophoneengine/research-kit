@@ -1911,16 +1911,24 @@ def test_state_file_removed_on_sighup() -> None:
 
 
 def test_state_file_removed_on_signal_while_written() -> None:
+    state_file_removed_on_signal_while_written(signal.SIGTERM)
+
+
+def test_state_file_removed_on_sigint_while_written() -> None:
+    state_file_removed_on_signal_while_written(signal.SIGINT)  # Ctrl-C (K2)
+
+
+def state_file_removed_on_signal_while_written(sig: int) -> None:
     """DB-224: a stop signal that lands after <port>.json is written but before
     main() holds its path waits until it does, so the file is still removed. The
-    window is forced: the writer sends SIGTERM to this thread (main() is the only
+    window is forced: the writer sends `sig` to this thread (main() is the only
     thread of a real viewer) right after <port>.json."""
     real: Callable[[str, str], Path | None] = ui._write_in_state_dir
 
     def write_then_term(name: str, text: str) -> Path | None:
         got: Path | None = real(name, text)
         if name.endswith(".json"):
-            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+            signal.pthread_kill(threading.get_ident(), sig)
         return got
 
     with tmpdir() as tmp, port_run(1) as (socks, ports):

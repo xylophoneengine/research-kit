@@ -319,6 +319,33 @@ expect 1 'FAIL suite scripts/test-meet-a\.sh' 'RK_GATE_JOBS=1: one after another
   pgate "$T/rdv3" RK_GATE_JOBS=1
 expect 1 'RK_GATE_JOBS=0: give a whole number' 'RK_GATE_JOBS=0 is refused' pgate "$T/rdv4" RK_GATE_JOBS=0
 expect 1 'RK_GATE_JOBS=x: give a whole number' 'RK_GATE_JOBS=x is refused' pgate "$T/rdv4" RK_GATE_JOBS=x
+# K1 (crit12): a leading zero made bash read the count as octal: 08 discarded the whole
+# suite loop and the gate passed with no suite run (and stamped); 00 hung. Both refused.
+capped() { # capped <secs> <cmd...>: the command's output and exit; killed after secs (exit 143)
+  local f="$T/capped.out" p w rc=0
+  "${@:2}" >"$f" 2>&1 &
+  p=$!
+  (sleep "$1"; kill "$p") >/dev/null 2>&1 &
+  w=$!
+  wait "$p" || rc=$?
+  kill "$w" 2>/dev/null || true
+  cat "$f"
+  return "$rc"
+}
+expect 1 'RK_GATE_JOBS=08: give a whole number' 'RK_GATE_JOBS=08 is refused' \
+  capped 20 pgate "$T/rdv4" RK_GATE_JOBS=08
+expect 1 'RK_GATE_JOBS=00: give a whole number' 'RK_GATE_JOBS=00 is refused, no hang' \
+  capped 20 pgate "$T/rdv4" RK_GATE_JOBS=00
+expect 1 'RK_GATE_JOBS=018: give a whole number' 'RK_GATE_JOBS=018 is refused' \
+  capped 20 pgate "$T/rdv4" RK_GATE_JOBS=018
+# a silent abort of the suite loop is a FAIL, never a PASS: a copy of the gate whose pool
+# call has an octal error (the same silent discard) must fail on the suite count
+mkdir "$T/mut"
+cp "$S/anon_check.sh" "$S/anon_check.py" "$T/mut/"
+sed 's/reap \$((jobs - 1))/reap $((jobs - 08))/' "$S/release_check.sh" >"$T/mut/release_check.sh"
+grep -q 'jobs - 08' "$T/mut/release_check.sh" || { failed=$((failed + 1)); echo "FAIL: mutated gate copy not made"; }
+expect 1 'FAIL suite count: 0 ok, [0-9]+ started, 2 expected' 'a suite loop cut short fails the gate' \
+  env RDV="$T/rdv4" RK_SYSTEM_PYTHON="$T/none" RK_GATE_JOBS=2 bash "$T/mut/release_check.sh"
 branch parfail
 put scripts/test-a-slow.sh 'sleep 30 & echo $! >"$RDV/slow.pid"; wait'
 put scripts/test-b-fail.sh 'for i in $(seq -w 1 30); do echo "b-line-$i"; done; exit 1'
