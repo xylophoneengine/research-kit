@@ -1,0 +1,44 @@
+# Safety
+
+[Back to the README](../README.md)
+
+## Deleting is off
+
+A hook reads every shell command before it runs and refuses the ones that
+delete: `rm`, `rmdir`, `unlink`, `rimraf`, `git rm`, `git clean`,
+`git branch -D`, `find -delete`, `rsync --delete`, delete calls in inline
+Python, Node or Perl code, and the same commands wrapped in `npx`, `uv run`,
+`env -S` and similar. It asks you first before `git worktree remove`,
+`git branch -d`, `git reset --hard`, `git stash drop` and `rk teardown --run`.
+It never approves anything on its own.
+
+The guard errs on the side of refusing, but it is not complete. It does not
+catch, for example, `git checkout -- <path>`, `git restore`, a delete inside a
+script file, or a command that overwrites a file (`>`, `cp`, `mv`).
+
+## The waste folder
+
+Instead of deleting, files move to `pm/waste/<stamp>/` with a ledger row:
+
+- Teammates never delete. They list each file in their report as
+  `TO-WASTE: <path> -- <reason>`.
+- The lead collects those lines and moves the files with the waste helper.
+  You approve each call in your main session.
+- The helper refuses the repo root, `pm/` itself, `.git`, `.claude`, `.env`
+  files, any `.gitignore`, paths outside the repo, and a waste folder git does
+  not ignore.
+- You empty `pm/waste/` yourself.
+
+## The ledger and team commands
+
+A hook refuses hand edits of `pm/ledger.jsonl` and `pm/STATUS.md`, and a team
+brief whose `TASK:` is not an open task. Teammates hand most commands to the
+lead ([workflow.md](workflow.md)), so every permission prompt shows up in your
+session.
+
+## The viewer
+
+The viewer listens on 127.0.0.1 only and has no login: anyone logged in to the
+same machine can read the ledger and add notes while it runs. It never writes
+the ledger, and it accepts writes only from its own page, so another website
+cannot send one.

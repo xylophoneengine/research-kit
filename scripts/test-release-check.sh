@@ -328,6 +328,7 @@ corepath plugins/research-kit/commands/rk-doctor.md 'run rk.py doctor' 'a comman
 corepath plugins/research-kit/skills/team/SKILL.md 'python3 -I ".../rk.py" list' 'a skill'
 corepath "$TPL/kinds/paper.md" 'run skills/research-kit/scripts/recall.py' 'the template'
 corepath README.md 'run rk.py' 'the README'
+corepath guide/install.md 'run rk.py' 'a guide page'
 corepath plugins/research-kit/hooks/rk_hook.py 'return _core() / "recall.py"' 'a by-path loader'
 corepath plugins/research-kit/skills/research-kit/SKILL.md 'see ${CLAUDE_PLUGIN_ROOT}/skills/research-kit/template/' 'a core folder'
 # test files feed such names to the code under test as data; scenarios are not scanned (D-302)

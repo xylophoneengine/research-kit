@@ -1763,9 +1763,11 @@ def test_design_talk_logs_decisions_at_once() -> None:
     assert "rk add decision" in row and "D-ids" in row, row
 
 
-# R7: SKILL.md and README.md name the label form and the start line once
+# R7: SKILL.md and guide/workflow.md (the README's stage page) name the label form
+# and the start line once
 def test_design_step_named_in_skill_and_readme() -> None:
-    for path in (PLUGIN_ROOT / "skills/research-kit/SKILL.md", REPO_ROOT / "README.md"):
+    skill: Path = PLUGIN_ROOT / "skills/research-kit/SKILL.md"
+    for path in (skill, REPO_ROOT / "guide/workflow.md"):
         text: str = path.read_text()
         n: int = text.count("has no user decision labelled")
         assert n == 1, (path.name, n)

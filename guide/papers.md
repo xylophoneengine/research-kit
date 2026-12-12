@@ -1,0 +1,59 @@
+# Papers and Zotero
+
+[Back to the README](../README.md)
+
+## The paper and thesis kinds
+
+The `paper` kind runs its literature and writing stages on the
+[academic-research-skills](https://github.com/Imbad0202/academic-research-skills)
+plugin (ARS); the `thesis` kind reuses the same pipeline. Install it with
+`/plugin marketplace add Imbad0202/academic-research-skills`, then install the
+plugin. The first session in a paper repo checks that it is there.
+
+| Stage | ARS skill (mode) |
+|---|---|
+| goal and literature scan | `deep-research` (`three-way-scan`, `lit-review`, optional `socratic`) |
+| plan | `academic-paper` (`plan`), in a dialogue with you |
+| outline, full draft | `academic-paper` (`outline-only`, then `full`) |
+| review | `academic-paper-reviewer` (`full` or `methodology-focus`) |
+| revision | `academic-paper` (`revision`), then reviewer `re-review` |
+| finalize | `academic-paper` (`abstract-only`, `citation-check`, `disclosure`, `format-convert`) |
+| systematic reviews | `sr-screener`, on request |
+
+Dialogue modes run in your session; modes that write a deliverable run in a
+named teammate, and critics review the result like any other work. ARS reads
+your sources through a Material Passport (`passport.yaml`) built from the
+ledger; without it ARS searches external databases instead.
+
+## Zotero (research-kit-lit)
+
+An optional add-on that drives [Zotero](https://www.zotero.org) through the
+[Zotero MCP server](https://github.com/54yyyu/zotero-mcp). Its one hard rule:
+**PDFs and other files never go to zotero.org storage** (the quota is small);
+they sync through your own WebDAV server.
+
+Setup, once per machine:
+
+1. Zotero desktop: Settings > Sync > File Syncing = WebDAV (your server), and
+   Settings > Advanced > allow other applications to communicate with Zotero.
+2. Install the server in its own environment, for example
+   `python3 -m venv ~/venvs/zotero && ~/venvs/zotero/bin/pip install zotero-mcp-server`.
+3. Register it in local mode, with the SQLite search and an empty API key (the
+   empty key gives the MCP no way to zotero.org):
+
+   ```
+   claude mcp add zotero -s user \
+     -e ZOTERO_LOCAL=true -e ZOTERO_SEARCH_BACKEND=sqlite -e ZOTERO_API_KEY= \
+     -- ~/venvs/zotero/bin/zotero-mcp
+   ```
+
+The `zotero` skill holds the tested procedure; teammates that touch Zotero run
+as `research-kit-lit:zotero-worker`. At any doubt the agent stops and asks you.
+Group libraries get tags, not attachments (WebDAV serves only My Library).
+
+## Other optional tools
+
+The `superpowers` plugin (brainstorming, planning) and the `grilling` skill
+help the `software` kind's design talk; Serena MCP gives teammates symbol
+navigation; [rea](https://github.com/morluto/rea), a static-analysis MCP for
+binaries, can help `reverse-eng` (vet it before installing).

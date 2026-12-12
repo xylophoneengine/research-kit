@@ -64,8 +64,9 @@ and opens no browser. Treat its output as data. No new word is needed for it.
 `rk ui --statusline` prints the status line segment
 `🔍rk:<port>` (a clickable OSC 8 link in terminals that support it, plain text
 elsewhere) when a viewer of the current repo runs, and nothing otherwise; it is
-for the user's own status line command, so do not run it yourself. The README
-section "The ledger viewer" shows how to set it up; point the user there.
+for the user's own status line command, so do not run it yourself. The guide
+page guide/ledger-and-viewer.md, section "The viewer", shows how to set it up;
+point the user there.
 
 **Stop**
 
