@@ -341,8 +341,8 @@ def _parser(cmd: str) -> argparse.ArgumentParser:
     else:
         p.description = (
             "Print the decision pointers for a text read on stdin (a prompt, a "
-            "question) or for a file (--kind file --path REL), at most --budget "
-            "characters, or nothing; exit 0."
+            "question) or for a file (--kind file, its path in --path or on stdin), "
+            "at most --budget characters, or nothing; exit 0."
         )
         p.add_argument("--kind", choices=POINTER_KINDS, required=True)
         p.add_argument("--path", default="", help="the file, relative to the repo")
@@ -361,8 +361,10 @@ def main(argv: list[str], run: Run) -> int:
             run, repo, _sid(), a.mode, a.clear, a.budget, bool(a.repo)
         )
     elif repo is not None:
-        found, confirm = (
-            _recall("file_pointers", a.budget, repo, _sid(), a.path)
+        found, confirm = (  # the hook sends the path on stdin (DB-173)
+            _recall("file_pointers", a.budget, repo, _sid(), a.path or (
+                sys.stdin.buffer.read().decode("utf-8", "replace").rstrip("\r\n")
+            ))
             if a.kind == "file" else _recall(
                 "pointers", a.budget, repo, _sid(),
                 sys.stdin.buffer.read().decode("utf-8", "replace"), a.kind,

@@ -569,16 +569,16 @@ RK_TIMEOUT: float = 10.0  # seconds any other rk call may take (RK_HOOK_TIMEOUT)
 _HUNG: list[bool] = [False]  # an rk call ran out of time: no further rk call
 
 
-def _pointers(
-    root: str, sid: str, kind: str, budget: int, text: str = "", path: str = ""
-) -> str:
+def _pointers(root: str, sid: str, kind: str, budget: int, text: str) -> str:
     """`rk pointers` (I5) for this session: the text it printed, or '' when rk is
     missing, fails or outlives the wait (R9: the child is ended, nothing printed;
     rk marks a pointer as shown only after it wrote it out, DB-131). rk runs in
-    `root` and finds the ledger itself (a linked worktree's main checkout, crit1 F2)."""
+    `root` and finds the ledger itself (a linked worktree's main checkout, crit1 F2).
+    `text` (the prompt, the question, or the file's repo path) goes on stdin, never
+    in argv: cmd.exe reparses the arguments of a batch-file rk (DB-173)."""
     args: list[str] = ["pointers", "--kind", kind, "--budget", str(budget)]
     rc, out = _rk_run(
-        args + (["--path", path] if path else []), root, merge=False, sid=sid,
+        args, root, merge=False, sid=sid,
         # rk cuts recall at _wait() itself; the second more lets its cut decide, so a
         # pointer rk wrote and marked shown is read (DB-131; crit1 m2, blind9 F2)
         stdin=text, timeout=_wait() + 1,
@@ -653,7 +653,7 @@ def _file_pointers(data: dict[str, object], root: str) -> int:
         root, _field(data, "cwd") or root, _field(data, "tool_input", "file_path")
     )
     # the path stays relative to this checkout's root (crit1 F2)
-    text: str = _pointers(root, sid, "file", 500, path=rel) if rel else ""
+    text: str = _pointers(root, sid, "file", 500, rel) if rel else ""
     return _context(text) if text else 0
 
 

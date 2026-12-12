@@ -345,6 +345,22 @@ for m in raise garbage print exit slow empty; do
   out="$(RECALL_STUB=$m RK_RECALL_ASK=deny ask)"; rc0 "ask-$m" $?
   [ -z "$out" ] || { echo "FAIL ask-$m printed: $out"; fail=1; }
 done
+# DB-173: a file path, a prompt and a question reach rk on stdin, never in its argv. On
+# Windows RK_BIN may be a batch file (the scenario runner's rk.cmd) and cmd.exe reparses
+# its arguments (& % ^ ! ( )); an RK_BIN that logs its argv stands in for that shim.
+AV="$(mktemp -d)"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/argv"\nexec "%s" "$@"\n' "$AV" "$RK_BIN" >"$AV/rk"
+chmod +x "$AV/rk"
+odd='src/a&b %PATH% ^!(x).py'
+: > "$L"; out="$(RK_BIN="$AV/rk" edit Edit "$R/$odd")"; rc0 file-odd $?
+has file-odd "[rk recall] $odd: STUB" "$(ctx "$out")"
+has file-odd "file_pointers $R s1aaaaaa-recall-test $odd 499" "$(cat "$L")"
+RK_BIN="$AV/rk" pin "$Q & 100% ^done" >/dev/null; RK_BIN="$AV/rk" ask >/dev/null
+has argv-calls "pointers --kind file" "$(cat "$AV/argv")"
+has argv-calls "pointers --kind prompt" "$(cat "$AV/argv")"
+has argv-calls "pointers --kind question" "$(cat "$AV/argv")"
+bad="$(grep -v -E '^[A-Za-z0-9 _.-]*$' "$AV/argv")"
+[ -z "$bad" ] || { echo "FAIL rk argv holds text a batch file would reparse: $bad"; fail=1; }
 # crit1 F2: a session in a linked worktree without its own pm/ (pm local only): recall gets
 # the main checkout, which holds the ledger; a file path stays relative to the worktree
 M="$(tmpd)"; WT="$(tmpd)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$WT/src"
