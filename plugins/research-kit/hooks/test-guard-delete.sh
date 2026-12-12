@@ -161,29 +161,32 @@ reason="$(jq -n --arg c 'rm f' '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -
 case "$reason" in "Deleting is off. Subagent/teammate: put one line per item at column 0 of your report: TO-WASTE: <path> -- <reason>; the lead moves it. Lead: run the research-kit waste helper (bash /PLUG/skills/waste/waste.sh"*"it asks the user. Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with the Write tool instead of a heredoc. Never rephrase the delete to get around this.") ;;
   *) echo "FAIL deny reason text: $reason"; fail=1;; esac
 case "$reason" in *"write that file with the Write tool"*"TO-WASTE:"*|*"TO-WASTE:"*"write that file with the Write tool"*) ;; *) echo "FAIL deny hint missing: $reason"; fail=1;; esac
+# tw: a subagent in a repo without a ledger, so the teammate rule (M) is off and a deny is the
+# delete or waste rule's (DB-200: the waste-rule rows below were ta rows, which M's deny passed)
+NL="$(mktemp -d)"; tw() { CLAUDE_PROJECT_DIR="$NL" ta "$@"; }
 # subagent (agent_id set): waste helper denied, deletes denied, other commands untouched
-ta deny "bash $W sr1 t f"; ta deny "$W sr1 t f"; ta deny 'bash ${CLAUDE_PLUGIN_ROOT}/skills/waste/waste.sh a b c'
-ta deny "bash -c 'bash /x/skills/waste/waste.sh a b c'"; ta deny 'cd /r && ./waste.sh a b c'
+tw deny "bash $W sr1 t f"; tw deny "$W sr1 t f"; tw deny 'bash ${CLAUDE_PLUGIN_ROOT}/skills/waste/waste.sh a b c'
+tw deny "bash -c 'bash /x/skills/waste/waste.sh a b c'"; tw deny 'cd /r && ./waste.sh a b c'
 ta deny 'rm -rf x'; ta none 'ls -la'; ta none 'bash test-waste.sh'; ta none 'git status'
 # P9: naming the helper in a read command is not running it; running, sourcing or copying it is
 ta none 'sed -n 1,5p skills/waste/SKILL.md skills/waste/waste.sh'; ta none "grep -n reason $W | head"; ta none 'wc -l waste.sh'
 ta none 'bash skills/waste/test-waste.sh'; ta none "git diff -- $W"
-ta deny "\"$W\" a b c"; ta deny "echo x; $W a b c"; ta deny $'echo x\n'"$W a"; ta deny "( $W a )"; ta deny "command $W a"
-ta deny "env FOO=1 $W a b c"; ta deny "source $W"; ta deny ". $W"; ta deny "cat $W | bash -s a b c"; ta deny "sed -n 1p $W | sh"
-ta deny "xargs -a list $W"; ta deny "cp $W /tmp/w && /tmp/w a b c"; ta deny "chmod +x $W; ls"; ta deny "\$(echo $W) a b c"
-ta deny "\`echo $W\` a b c"; ta deny "X=$W; \"\$X\" a b c"; ta deny "ln -s $W w"; ta deny "/bin/sh $W a"
+tw deny "\"$W\" a b c"; tw deny "echo x; $W a b c"; tw deny $'echo x\n'"$W a"; tw deny "( $W a )"; tw deny "command $W a"
+tw deny "env FOO=1 $W a b c"; tw deny "source $W"; tw deny ". $W"; tw deny "cat $W | bash -s a b c"; tw deny "sed -n 1p $W | sh"
+tw deny "xargs -a list $W"; tw deny "cp $W /tmp/w && /tmp/w a b c"; tw deny "chmod +x $W; ls"; tw deny "\$(echo $W) a b c"
+tw deny "\`echo $W\` a b c"; tw deny "X=$W; \"\$X\" a b c"; tw deny "ln -s $W w"; tw deny "/bin/sh $W a"
 # crit8 B1: shapes that run the helper without a known runner word; 0.2.0 denied them all
 V=skills/waste/waste.sh
-ta deny "find skills -name waste.sh -exec {} a b c \\;"; ta deny "find skills -name waste.sh -exec bash {} a b c \\;"
-ta deny "awk 'BEGIN{system(\"bash $V a b c\")}'"; ta deny "git -c core.pager='sh $V a b c' log"; ta deny "watch -n1 $V a b c"
-ta deny "caffeinate $V a b c"; ta deny "script -q /dev/null $V a b c"; ta deny "osascript -e 'do shell script \"bash $V a b c\"'"
-ta deny "arch -arm64 $V a b c"; ta deny "ssh localhost $V a b c"; ta deny "if $V a b c; then :; fi"
-ta deny "while $V a b c; do break; done"; ta deny "! $V a b c"; ta deny ">/dev/null $V a b c"
-ta deny "case a in a) $V a b c;; esac"; ta deny "coproc $V a b c"; ta deny "parallel ::: $V"
+tw deny "find skills -name waste.sh -exec {} a b c \\;"; tw deny "find skills -name waste.sh -exec bash {} a b c \\;"
+tw deny "awk 'BEGIN{system(\"bash $V a b c\")}'"; tw deny "git -c core.pager='sh $V a b c' log"; tw deny "watch -n1 $V a b c"
+tw deny "caffeinate $V a b c"; tw deny "script -q /dev/null $V a b c"; tw deny "osascript -e 'do shell script \"bash $V a b c\"'"
+tw deny "arch -arm64 $V a b c"; tw deny "ssh localhost $V a b c"; tw deny "if $V a b c; then :; fi"
+tw deny "while $V a b c; do break; done"; tw deny "! $V a b c"; tw deny ">/dev/null $V a b c"
+tw deny "case a in a) $V a b c;; esac"; tw deny "coproc $V a b c"; tw deny "parallel ::: $V"
 # read commands that could still run or copy it
-ta deny "sed -n 1p -e 'e bash $V' $V"; ta deny "sed -n '1w /tmp/x' $V"; ta deny "sed '1p' $V"; ta deny "cat $V > /tmp/x"
-ta deny "cat $V >> /tmp/x"; ta deny "git show HEAD:$V --output=/tmp/x"; ta deny "git -c x=y log -- $V"; ta deny "grep x $V | sh"
-ta deny "grep x $V & $V a"; ta deny "FOO=1 grep x $V"; ta deny "grep x $V \$(id)"
+tw deny "sed -n 1p -e 'e bash $V' $V"; tw deny "sed -n '1w /tmp/x' $V"; tw deny "sed '1p' $V"; tw deny "cat $V > /tmp/x"
+tw deny "cat $V >> /tmp/x"; tw deny "git show HEAD:$V --output=/tmp/x"; tw deny "git -c x=y log -- $V"; tw deny "grep x $V | sh"
+tw deny "grep x $V & $V a"; tw deny "FOO=1 grep x $V"; tw deny "grep x $V \$(id)"
 ta none "grep -n x $V 2>/dev/null"; ta none "sed -n '1,5p;9p' $V"; ta none "git -C d --no-pager log --oneline -- $V | head -3"
 ta none "cd skills && grep -c x $V >&2"
 # T-256 r1 probes (blind4 B2-B4, crit1 M1): a waste.sh run hidden from a raw-text read rule
@@ -191,7 +194,7 @@ ta none "cd skills && grep -c x $V >&2"
 # the words with quotes and backslashes removed (DB-159); the lead gets the normal prompt
 for c in "find pm/old -type f '-exec' bash $W lead r '{}' ';'" "find pm/old -type f -e\\xec bash $W lead r '{}' \\;" \
   "rg '--pre' $W x ." "rg '--pre' bash x $W" "rg \\--pre bash x $W" "bash -n +n $W lead r pm/x"; do
-  t none "$c"; ta deny "$c"
+  t none "$c"; tw deny "$c"
 done
 # DB-159 (T-265): rg, find, diff, shellcheck, bash -n / sh -n read the helper when every option
 # word is one known to run no program and write no file, and no word has an expansion left
@@ -200,24 +203,33 @@ ta none "bash -n $V"; ta none "cd skills && rg -c x $V | head -3"; ta none "sh -
 ta none "rg -n -e 'a|b' -C3 '$V' >/dev/null"; ta none "find . -name waste.sh -type f -mtime -7 -print"
 ta none "rg -n x -g '*.sh' $V"
 ta none "diff -u $V /tmp/x | head"; ta none "shellcheck -x -S warning $V"; ta none "\"grep\" -n x $V"
-ta deny 'rg $X '"$V"; ta deny "rg {--pre,bash} x $V"; ta deny "rg --pre=bash x $V"; ta deny "rg --hostname-bin x $V"
-ta deny "rg x skills/*/waste.sh"; ta deny "rg \"\$X\" $V"; ta deny "/usr/bin/rg x $V"; ta deny "FOO=1 rg x $V"; ta deny "nice rg x $V"
+tw deny 'rg $X '"$V"; tw deny "rg {--pre,bash} x $V"; tw deny "rg --pre=bash x $V"; tw deny "rg --hostname-bin x $V"
+tw deny "rg x skills/*/waste.sh"; tw deny "rg \"\$X\" $V"; tw deny "/usr/bin/rg x $V"; tw deny "FOO=1 rg x $V"; tw deny "nice rg x $V"
 for f in "-exec sh '{}' \\;" "-execdir sh '{}' +" "-ok sh '{}' \\;" "-okdir sh '{}' \\;" "-delete" "-fprint /tmp/x" "-fprint0 /tmp/x" \
   "-fprintf /tmp/x %p" "-fls /tmp/x"; do
-  ta deny "find . -name waste.sh $f"
+  tw deny "find . -name waste.sh $f"
 done
-ta deny "bash -n -o posix $V a b c"; ta deny "bash -n +o posix $V"; ta deny "bash -n -c x $V"; ta deny "bash -nx $V"
-ta deny "sh -n +n $V"; ta deny "bash -n --rcfile x $V"; ta deny "bash -n $V && bash $V a b c"; ta deny "diff $V <(cat x)"
-ta deny "shellcheck -f diff $V | git apply"; ta deny "rg -n x $V 1>/tmp/x"; ta deny "rg -n x $V >> /dev/null"
+tw deny "bash -n -o posix $V a b c"; tw deny "bash -n +o posix $V"; tw deny "bash -n -c x $V"; tw deny "bash -nx $V"
+tw deny "sh -n +n $V"; tw deny "bash -n --rcfile x $V"; tw deny "bash -n $V && bash $V a b c"; tw deny "diff $V <(cat x)"
+tw deny "shellcheck -f diff $V | git apply"; tw deny "rg -n x $V 1>/tmp/x"; tw deny "rg -n x $V >> /dev/null"
 for c in "rg -n x $V" "find skills -name waste.sh" "diff $V /tmp/y" "shellcheck $V" "bash -n $V"; do
-  ta deny "$c | sh"; ta deny "$c > /tmp/x"
+  tw deny "$c | sh"; tw deny "$c > /tmp/x"
 done
-ta deny 'python3 -I rk.py add debt "waste.sh: rg reads it" --who x'
+tw deny 'python3 -I rk.py add debt "waste.sh: rg reads it" --who x'
+# DB-200: the diff, shellcheck and find lists are cut to common options for the waste rule, as
+# rg's was (DB-165); the teammate rule keeps the long lists (TEAM_LONGS, TEAM_FIND; below)
+tw none "diff --unified=3 --ignore-all-space $V /tmp/x"; tw none "shellcheck --severity=warning --shell=bash $V"
+tw none "find . -name waste.sh -type f -newer x -print"
+tw deny "diff --side-by-side $V /tmp/x"; tw deny "diff --suppress-common-lines $V /tmp/x"; tw deny "shellcheck --norc $V"
+tw deny "shellcheck --list-optional $V"; tw deny "find . -name waste.sh -perm 644"; tw deny "find . -name waste.sh -ls"
+# DB-200: a $ before the closing ' of a single-quoted word is no $'..' (grep 'a$' was refused);
+# an unquoted $'..' still fails the expansion check for any command but the plain readers
+tw none "grep -n 'a\$' $V"; tw none "grep 'x\$' $V | head"; tw none "rg -n 'a\$' $V"; tw none "cat \$'a' $V"
+tw deny $'rg $\'\\x2d-pre\' bash x skills/waste/waste.sh'; tw deny $'$\'bash\' skills/waste/waste.sh a b c'
+tw deny $'cat skills/waste/waste.sh; $\'\\x62ash\' skills/waste/waste.sh a b c'
 # DB-167: a line of plain readers only (cat, grep, head, ...: no option runs or writes) reads the
 # helper through $name, ${name}, a glob or a { ...; } group; any other command keeps the
-# expansion check, and the command word is never an expansion. tw: a subagent in a repo without a
-# ledger, so the teammate rule (M) is off and a deny is the waste rule's
-NL="$(mktemp -d)"; tw() { CLAUDE_PROJECT_DIR="$NL" ta "$@"; }
+# expansion check, and the command word is never an expansion
 ta none 'cat $CLAUDE_PLUGIN_ROOT/skills/waste/waste.sh'; ta none 'cat ${CLAUDE_PLUGIN_ROOT}/skills/waste/waste.sh'
 ta none 'cat skills/waste/waste.sh*'; ta none 'head -n 5 skills/*/waste.sh'; ta none '{ cat skills/waste/waste.sh; }'
 ta none 'grep -n reason "$HOME/skills/waste/waste.sh" | head'; ta none 'cd $HOME && wc -l skills/{waste,x}/waste.sh'
@@ -719,6 +731,39 @@ for c in 'bun run build' "bun exec 'echo hi'" "pnpm exec --shell-mode 'echo hi'"
   "pnpm exec -c echo 'rm is a word'" 'bun test'; do
   t none "$c"
 done
+# DB-196: an option outside the tables may take the next word or not, so both readings are
+# judged (before the verb and after exec); pnpm / bun --filter always takes a value (a name)
+for c in 'npm --loglevel silent exec rm -rf x' 'pnpm --reporter silent rimraf x' 'npm exec --loglevel silent rm -rf x' \
+  'yarn --mutex file exec rm x' 'pnpm --reporter silent run rimraf x' 'bun --silent x rimraf dist' \
+  'npm --yes exec -- rm x' 'pnpm --filter a --reporter silent exec rm x'; do
+  t deny "$c"; ta deny "$c"
+done
+for c in 'pnpm --filter rimraf build' 'pnpm -F rimraf build' 'bun --filter rimraf run build' 'npm --loglevel silent exec eslint .' \
+  'pnpm --reporter silent run build'; do
+  t none "$c"
+done
+# the readings count in the work budget: a long option chain read many ways ends in time
+quick deny "$(printf 'npm exec --a %.0s' $(seq 3000))rm x"; quick deny "pnpm$(printf ' -w run%.0s' $(seq 8000)) rimraf x"
+quick deny "yarn$(printf ' -w workspace%.0s' $(seq 5000)) a run rimraf x"; quick deny "$(printf 'uv run --a %.0s' $(seq 6000))rm x"
+# DB-200: bun -e / --eval / -p and yarn node run node code from their command line, as node does
+for c in "bun -e \"require('fs').rmSync('x', {recursive: true})\"" "bun --eval 'fs.unlinkSync(\"f\")'" \
+  "bun -p 'fs.rmdirSync(1)'" "yarn node -e \"require('fs').rmSync('x')\"" "yarn --cwd d node -e 'fs.unlinkSync(1)'"; do
+  t deny "$c"; ta deny "$c"
+done
+for c in "bun -e 'console.log(1)'" "yarn node -e 'console.log(1)'" 'yarn node app.js' 'bun run dev'; do
+  t none "$c"
+done
+# DB-201: uv run, uv tool run and uvx run a command, judged as that command (also behind options
+# that may take a value, and after --); one ask for rk teardown --run
+for c in 'uv run rm -rf x' 'uv run -- rm -rf x' 'uv run --with pkg rm x' 'uv --quiet run git clean -fdx' 'uv tool run rimraf x' \
+  'uvx rimraf dist' 'uvx --from pkg rm x' "uv run bash -c 'rm x'" 'uv run --directory d find . -delete' 'sudo uv run rm x'; do
+  t deny "$c"; ta deny "$c"
+done
+for c in 'uv run pytest' 'uvx ruff check .' 'uv run python -m pytest -q' 'uv tool list' 'uv remove rimraf' 'uv run --with requests x.py'; do
+  t none "$c"
+done
+reason="$(jq -n '{tool_input:{command:"uv run rk teardown T-1 --run"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+[ "$reason" = "$TD" ] || { echo "FAIL uv teardown ask reason: $reason"; fail=1; }
 # R15 (D-292): a single test run, rk command or temp-folder script: no decision (normal flow)
 for c in 'bash /w/plugins/research-kit/hooks/test-guard-delete.sh' '/bin/bash hooks/test-ledger-guard.sh' 'sh test-x.sh' \
   'python3 -I /w/scenarios/test_scenarios.py' '/usr/bin/python3 -I -B /w/scripts/test_rk.py' \
@@ -731,5 +776,42 @@ reason="$(jq -n '{tool_input:{command:"ls | sh"},agent_id:"x"}' | "$BASH" "$G" |
   || { echo "FAIL teammate deny text: $reason"; fail=1; }
 # M only in a repo with a ledger (D-293), never for the PowerShell tool
 CLAUDE_PROJECT_DIR="$S" tm none 'ls | sh'; CLAUDE_PROJECT_DIR="$S" tm none 'cat f'; tpa none 'Get-ChildItem'
+# DB-196, DB-200: M reads rg, diff, shellcheck and find with the long lists (the waste rule's cut
+# does not reach a teammate's rg --hidden); options that run a program stay refused
+for c in 'rg --hidden x src' 'rg --files' 'rg --no-heading -n x .' 'rg --sort path x' 'rg --json x' 'rg --files --hidden -g "*.py"' \
+  'diff --side-by-side a b' 'shellcheck --norc f.sh' 'find . -perm 644 -name x' 'find . -name x -ls'; do
+  tm none "$c"
+done
+for c in 'rg --pre-glob "*.gz" --pre cat x' 'rg --search-zip x' 'rg --hostname-bin x .' 'rg --no-hidden-frob x'; do
+  tm deny "$c"
+done
+# DB-177: the round-2 holes; the proof refuses each line (M denies; it never allows: D-309)
+# crit2 R2-B1: an unquoted # that starts a word is a comment, so a #' or #$' there opens no quote;
+# a # inside a word (after \;) is none
+for c in $'read -r v < /tmp/s/p #\'\necho "${a[v]}" #\'' $'read -r v < /tmp/s/p #\'\necho ${(e)v} #\'' \
+  $'ls # $\'\necho "${a[v]}" # \'' $'echo \\;#\'\n\' "${a[v]}"' $'ls;#\'\necho ${(e)v}'; do
+  tm deny "$c"
+done
+tm none "echo 'a#b' x#y # it's a comment"; tm none $'ls # don\'t\nwc -l f'
+# crit2 R2-B2: cp -R src/ dest/ copies src's contents into dest, where a link may wait
+tm deny "cp -R $S/src2/ $S/t/"; tm deny "cp -r $S/src2/ $S/t"; tm none "cp -R $S/src2 /tmp/s/r2b2"
+# crit2 R2-m1: the last of -H / -L counts; no relative cp -R source in a line with cd
+tm deny "cp -RLH $S/src /tmp/s/y"; tm deny "cp -LRH $S/src /tmp/s/y"; tm none "cp -RHL $S/src /tmp/s/y"
+tm deny "cd $S; cp -R src /tmp/s/y"; tm deny "cd $S && cp -R src2 /tmp/s/y"; tm none "cd $S && cp -R $S/src2 /tmp/s/y"
+# blind10 B1 / B2: zsh ties path, fpath, cdpath, ... to PATH, FPATH, CDPATH; zsh reads -t, -n, -p
+# without bash's value, so that word is a name
+for c in 'for path in /tmp/s/bin; do ls; done' 'read path < /tmp/s/p; ls' 'echo /tmp/s/bin | read path; ls' \
+  'for fpath in /tmp/s; do ls; done' 'for cdpath in /tmp/s; do cd bin; done' 'for argv in a; do ls; done' \
+  'read -t PATH < /tmp/s/p; ls' 'read -n PATH < /tmp/s/p' 'read -p path x < /tmp/s/p' 'read -tPATH < /tmp/s/p' \
+  'read -a path < /tmp/s/p' 'read -r options < /tmp/s/p'; do
+  tm deny "$c"
+done
+for c in 'for file in *.md; do wc -l "$file"; done' 'for d in a b; do ls "$d"; done' 'read -t 5 x < /tmp/s/p' \
+  'read -r -n 1 key < /tmp/s/p' 'while read -r line; do echo "$line"; done < f'; do
+  tm none "$c"
+done
+# DB-197: a hook started with an open stdin that sends nothing returns in time (no decision)
+s0=$SECONDS; out="$("$BASH" "$G" < <(sleep 9))"
+[ $((SECONDS - s0)) -le 6 ] && [ -z "$out" ] || { echo "FAIL silent open stdin: $((SECONDS - s0)) s, out=$out"; fail=1; }
 [ "$fail" = 0 ] && echo "guard tests ok"
 exit "$fail"

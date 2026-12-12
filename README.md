@@ -995,12 +995,13 @@ delete (`rm`, `rmdir`, `unlink`, `srm` and `rimraf` (also through `npx`,
 and `yarn`/`pnpm`/`bun run rimraf`), `git rm`/`clean`/`worktree prune`, `git worktree
 remove --force`, `git branch -D`, `find -delete`, `rsync --delete*`/`--del`/
 `--remove-source-files`/`--remove-sent-files`, Python `rmtree`/`os.remove`/
-`os.unlink`/`os.rmdir`, `node` code with `rm`/`rmdir`/`unlink(Sync)(`, `perl`
+`os.unlink`/`os.rmdir`, `node` (also `bun -e`, `yarn node`) code with
+`rm`/`rmdir`/`unlink(Sync)(`, `perl`
 code with `unlink`/`rmdir`/`rmtree`/`remove_tree`), reads the line of `npx
 -c`, `npm exec -c|--call`, `pnpm exec|dlx -c|--shell-mode`, `bun exec`,
 `env -S|--split-string`, `flock -c|--command` and
-`script -c|--command` as a shell line and `npm`/`pnpm`/`yarn exec <cmd>` as
-`<cmd>`, asks before `git worktree remove`, `git branch -d`, `git reset --hard`,
+`script -c|--command` as a shell line and `npm`/`pnpm`/`yarn exec <cmd>` and
+`uv run`/`uv tool run`/`uvx <cmd>` as `<cmd>`, asks before `git worktree remove`, `git branch -d`, `git reset --hard`,
 `git stash drop`/`clear` and `rk teardown --run` (a teammate is denied), and never approves
 anything. A teammate's Bash line in a ledger repo gets no decision (the normal
 permission check, which may still prompt) when the hook proves it read-only or

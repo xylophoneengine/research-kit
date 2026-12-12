@@ -23,6 +23,7 @@ import json
 import ntpath
 import os
 import re
+import select
 import shlex
 import sys
 import time
@@ -42,10 +43,11 @@ WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name ==
 # git rm / clean / worktree prune, git worktree remove --force, git branch -D, find
 # -delete, rsync --delete* / --del / --remove-source-files / --remove-sent-files, Python
 # rmtree / os.remove / os.unlink / os.rmdir, node code with rm / rmdir / unlink(Sync)(,
-# perl code with unlink / rmdir / rmtree / remove_tree; the line of npx -c, npm exec
-# -c|--call, pnpm exec|dlx -c|--shell-mode, bun exec, env -S|--split-string, flock
-# -c|--command and script -c|--command is judged as bash -c, and npm / pnpm / yarn exec
-# <cmd> as <cmd> (DB-166);
+# perl code with unlink / rmdir / rmtree / remove_tree (also bun -e and yarn node:
+# DB-200); the line of npx -c, npm exec -c|--call, pnpm exec|dlx -c|--shell-mode, bun
+# exec, env -S|--split-string, flock -c|--command and script -c|--command is judged as
+# bash -c, and npm / pnpm / yarn exec <cmd> (DB-166), uv run / uv tool run / uvx <cmd>
+# (DB-201) as <cmd>;
 # asks: git worktree remove, branch -d, reset --hard, stash drop / clear, rk teardown
 # --run (I2, T-303: its plan, without --run, gets no opinion). Ceiling
 # (D-264, DB-100): git checkout -- <path> / -f, git restore, git switch
@@ -166,13 +168,16 @@ FIND_EXEC: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 # anywhere in argv already)
 NET: frozenset[str] = DELETERS | PKG_RUN | PKG_EXEC | {
     "git", "find", "ssh", "eval", "watch", "rsync", "node", "nodejs", "perl", "env",
-    "flock", "script",
+    "flock", "script", "uv", "uvx",
 }
-# npm / pnpm / yarn exec options that take the next word (DB-166: exec <cmd> wraps)
-PKG_EXEC_ARG: frozenset[str] = frozenset({
-    "-p", "--package", "-w", "--workspace", "--filter", "-F", "-C", "--dir", "-c",
-    "--call", "--cwd", "--prefix",
-})
+# options of npm / pnpm / yarn / bun that always take the next word (_pkg_verbs: any
+# other option may take it or not, DB-166, DB-196); pnpm --filter rimraf: a name
+PKG_SURE: dict[str, frozenset[str]] = {
+    "npm": frozenset({"--prefix", "-C"}),
+    "pnpm": frozenset({"--filter", "-F", "--dir", "-C"}),
+    "yarn": frozenset({"--cwd"}),
+    "bun": frozenset({"--filter", "-F", "--cwd"}),
+}
 DEPTH: int = 8  # bash -c / eval / heredoc levels judged again
 NEST: int = 40  # $( ) / quote levels inside one pass (Python's stack)
 MAX_CMD: int = 100_000  # longer: not parsed (shlex is quadratic in one long word)
@@ -222,42 +227,63 @@ READERS: frozenset[str] = frozenset(
 # that diff / log / show run: a file the command text does not show runs the helper,
 # like a script that calls it (not judged here)
 READ_OPTS: dict[str, tuple[str, str, frozenset[str]]] = {
-    # rg long options: only common ones (DB-165); the short flags cover the rest
+    # long options: only common ones (DB-165, DB-200); the short flags cover the rest
     "rg": ("0abcFHhiIlLnNopPqsSuUvVwx.", "ABCdeEfgjmMrtT", frozenset({
         "--", "--regexp", "--fixed-strings", "--ignore-case", "--word-regexp",
         "--line-number", "--context", "--after-context", "--before-context",
         "--glob", "--type", "--count", "--files-with-matches",
     })),
     "diff": ("abBdeEinNpqrsTtuwyZ", "CUWxXILSF", frozenset({  # not -l: it runs pr
-        "--", "--brief", "--report-identical-files", "--context", "--unified",
-        "--normal", "--side-by-side", "--width", "--text", "--recursive",
-        "--new-file", "--unidirectional-new-file", "--ignore-case",
-        "--ignore-tab-expansion", "--ignore-trailing-space", "--ignore-space-change",
-        "--ignore-all-space", "--ignore-blank-lines", "--ignore-matching-lines",
-        "--strip-trailing-cr", "--label", "--show-c-function", "--show-function-line",
-        "--exclude", "--exclude-from", "--minimal", "--suppress-common-lines",
-        "--left-column", "--color", "--no-dereference", "--expand-tabs",
-        "--initial-tab", "--tabsize", "--from-file", "--to-file", "--help",
-        "--version",
+        "--", "--brief", "--unified", "--context", "--recursive", "--new-file",
+        "--ignore-case", "--ignore-all-space", "--ignore-space-change",
+        "--ignore-blank-lines", "--strip-trailing-cr", "--exclude", "--color",
     })),
     "shellcheck": ("ahVx", "CeifoPsSW", frozenset({
-        "--", "--check-sourced", "--color", "--include", "--exclude",
-        "--extended-analysis", "--format", "--list-optional", "--norc", "--enable",
-        "--source-path", "--shell", "--severity", "--version", "--wiki-link-count",
-        "--external-sources", "--help",
+        "--", "--external-sources", "--severity", "--shell", "--format", "--exclude",
+        "--include", "--enable", "--source-path", "--color", "--check-sourced",
     })),
 }
 # find: its tests and options that run nothing and write no file (not -exec*, -ok*,
-# -delete, -fprint*, -fls); a word like -7 (-mtime -7) is a value
+# -delete, -fprint*, -fls); a word like -7 (-mtime -7) is a value; common ones (DB-200)
 FIND_READ: frozenset[str] = frozenset({
-    "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex",
-    "-iregex", "-regextype", "-type", "-xtype", "-maxdepth", "-mindepth", "-depth",
-    "-d", "-print", "-print0", "-printf", "-ls", "-newer", "-mtime", "-mmin", "-atime",
-    "-amin", "-ctime", "-cmin", "-size", "-empty", "-perm", "-user", "-group", "-uid",
+    "-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-type", "-maxdepth",
+    "-mindepth", "-newer", "-mtime", "-mmin", "-size", "-empty", "-print", "-print0",
+    "-prune", "-not", "-o", "-a", "-or", "-and", "-L", "-H", "-P",
+})
+# the teammate rule (M) reads with these too (DB-196): the cut above is the waste
+# rule's; none of them runs a program or writes a file (not rg --pre, --pre-glob,
+# --search-zip, --hostname-bin)
+TEAM_LONGS: dict[str, frozenset[str]] = {
+    "rg": frozenset({
+        "--hidden", "--files", "--no-heading", "--heading", "--sort", "--sortr",
+        "--json", "--no-ignore", "--no-ignore-vcs", "--follow", "--max-count",
+        "--max-depth", "--smart-case", "--case-sensitive", "--with-filename",
+        "--no-filename", "--only-matching", "--invert-match", "--multiline",
+        "--iglob", "--type-not", "--files-without-match", "--color", "--column",
+        "--no-messages", "--max-columns", "--stats", "--count-matches", "--quiet",
+        "--null", "--pretty", "--vimgrep", "--trim", "--no-line-number",
+        "--line-regexp", "--text", "--unrestricted", "--no-config", "--type-list",
+    }),
+    "diff": frozenset({
+        "--report-identical-files", "--normal", "--side-by-side", "--width", "--text",
+        "--unidirectional-new-file", "--ignore-tab-expansion",
+        "--ignore-trailing-space", "--ignore-matching-lines", "--label",
+        "--show-c-function", "--show-function-line", "--exclude-from", "--minimal",
+        "--suppress-common-lines", "--left-column", "--no-dereference",
+        "--expand-tabs", "--initial-tab", "--tabsize", "--from-file", "--to-file",
+        "--help", "--version",
+    }),
+    "shellcheck": frozenset({
+        "--extended-analysis", "--list-optional", "--norc", "--version",
+        "--wiki-link-count", "--help",
+    }),
+}
+TEAM_FIND: frozenset[str] = frozenset({
+    "-wholename", "-iwholename", "-regextype", "-xtype", "-depth", "-d", "-printf",
+    "-ls", "-atime", "-amin", "-ctime", "-cmin", "-perm", "-user", "-group", "-uid",
     "-gid", "-nouser", "-nogroup", "-links", "-lname", "-ilname", "-inum", "-samefile",
-    "-readable", "-writable", "-executable", "-prune", "-not", "-o", "-a", "-or",
-    "-and", "-true", "-false", "-quit", "-follow", "-xdev", "-mount", "-L", "-H", "-P",
-    "-E", "-x", "-s",
+    "-readable", "-writable", "-executable", "-true", "-false", "-quit", "-follow",
+    "-xdev", "-mount", "-E", "-x", "-s",
 })
 # I2 (T-303): the ask text of rk teardown --run (no closing ".": _verdict adds it)
 TEARDOWN_ASK: str = (
@@ -372,10 +398,27 @@ def _deny(reason: str, decision: str = "deny") -> int:
     return 0
 
 
+STDIN_WAIT: float = 2.0  # seconds of silence on stdin after which a hook reads no more
+
+
 def _stdin_json() -> dict[str, object] | None:
+    """The hook input object, else None. DB-197: stdin is read to its end or until it
+    stays silent for STDIN_WAIT seconds, then what came is parsed (a hook started
+    with an open, silent stdin returns instead of hanging); on Windows, where select
+    takes no pipe, to its end."""
+    chunks: list[bytes] = []
     try:
-        data: object = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
-    except ValueError:
+        if WINDOWS:
+            chunks.append(sys.stdin.buffer.read())
+        else:
+            fd: int = sys.stdin.fileno()
+            while select.select([fd], [], [], STDIN_WAIT)[0]:
+                chunk: bytes = os.read(fd, 1 << 16)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        data: object = json.loads(b"".join(chunks).decode("utf-8", "replace"))
+    except (ValueError, OSError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -1059,29 +1102,28 @@ def _line_opt(o: str, nxt: list[str], short: str, long: str) -> tuple[str | None
     return (nxt[0], 1) if nxt else (None, 0)
 
 
-def _pkg_word(args: list[str], i: int, dashdash: bool = False) -> int:
-    """The index of the first word from i on of an npm / pnpm / yarn command that is
-    no option (PKG_EXEC_ARG options take the next word); with `dashdash`, -- ends the
-    options and the index after it is given."""
-    while i < len(args) and args[i][:1] == "-" and args[i] != "-":
-        i += 1
-        if args[i - 1] == "--":
-            return i if dashdash else i - 1
-        i += 1 if args[i - 1] in PKG_EXEC_ARG else 0
-    return i
-
-
-def _pkg_verbs(args: list[str]) -> list[int]:
-    """The indices that may hold the verb of an npm / pnpm / yarn / bun command: the
-    first word that is no option, and the word after each PKG_EXEC_ARG option (npm -w
-    takes a value, pnpm -w none: DB-166)."""
+def _pkg_verbs(
+    args: list[str], sure: frozenset[str], dashdash: bool = False
+) -> list[int]:
+    """The indices that may hold the first word of `args` that is no option (the verb
+    of npm / pnpm / yarn / bun, the command of npm exec or uv run): the word after
+    each option without = that is followed by no option (it may take no value: pnpm
+    -w, npm --yes; DB-166), and the first word that is no option when each such
+    option takes the next word (npm -w a, npm --loglevel silent: DB-196). An option
+    in `sure` always takes the next word (pnpm --filter rimraf: a name). With
+    `dashdash`, the word after -- too."""
     ks: list[int] = []
     i: int = 0
-    while i < len(args) and args[i] != "--":
-        if args[i][:1] != "-" or args[i] == "-":
+    while i < len(args):
+        a: str = args[i]
+        if a == "--":
+            return ks + ([i + 1] if dashdash and i + 1 < len(args) else [])
+        if a[:1] != "-" or a == "-":
             return ks + [i]
         i += 1
-        if args[i - 1] in PKG_EXEC_ARG and i < len(args):
+        if a in sure:
+            i += 1
+        elif "=" not in a and i < len(args) and args[i][:1] != "-":
             ks.append(i)
             i += 1
     return ks
@@ -1435,6 +1477,14 @@ class _Judge:
             self.deny = self.deny or any(re.search(pat, a, re.A) for a in args)
         elif names[0] in PKG_RUN | PKG_EXEC:
             self._pkg(names[0], args, depth, win)
+        elif names[0] == "uvx":  # uvx / uv run / uv tool run <cmd> (DB-201)
+            self._run_from(args, frozenset(), depth, win)
+        elif names[0] == "uv":
+            for k in _pkg_verbs(args, frozenset()):
+                if args[k] == "run":
+                    self._run_from(args[k + 1:], frozenset(), depth, win)
+                elif args[k:k + 2] == ["tool", "run"]:
+                    self._run_from(args[k + 2:], frozenset(), depth, win)
         # I2 (T-303, arch2-r1): rk or its script file (rk with .py), or a Python /
         # uv / uvx running that file, rk or a module ending .rk (-m
         # research_kit.scripts.rk; crit5 m2), with teardown and --run (or --ru, a
@@ -1477,8 +1527,9 @@ class _Judge:
         (DB-166): the line of -c / --call / --shell-mode, joined with the words after
         it (pnpm runs them in a shell), a rimraf they run as a bin (exec|dlx|x, yarn /
         pnpm / bun <bin> and run <bin>), the command exec (npm x too: F6) runs and the
-        line bun exec runs, also after global options (pnpm -C d run: F7), and the word
-        after each option that may take no value (pnpm -w) read as the verb too."""
+        line bun exec runs, also after global options (pnpm -C d run: F7), the words
+        _pkg_verbs gives read as the verb (pnpm -w, npm --loglevel silent: DB-196), and
+        node code of bun -e / --eval / -p and yarn node (DB-200)."""
         names: list[str] = [_name(w, win) for w in args]
         for j, a in enumerate(args):
             if a in ("-c", "--call", "--shell-mode") and j + 1 < len(args):
@@ -1489,11 +1540,16 @@ class _Judge:
         if tool in PKG_RUN:
             self.deny = self.deny or any(n.split("@")[0] == "rimraf" for n in names)
             return
-        for k in _pkg_verbs(args):
+        if tool == "bun":  # bun runs node code from its command line, as node does
+            self.deny = self.deny or any(re.search(NODE_DEL, a, re.A) for a in args)
+        sure: frozenset[str] = PKG_SURE[tool]
+        for k in _pkg_verbs(args, sure):
+            self._spend(len(args) - k)
             verb: str = names[k]
-            rest: int = _pkg_word(args, k + 1)
             if tool == "yarn" and verb == "workspace":  # yarn workspace <name> ...
                 self._pkg(tool, args[k + 2:], depth, win)
+            elif tool == "yarn" and verb == "node":  # yarn node -e '...'
+                self._simple(args[k:], depth, win)
             elif verb in ("exec", "dlx", "x"):
                 self.deny = self.deny or any(
                     n.split("@")[0] == "rimraf" for n in names[k + 1:]
@@ -1502,10 +1558,29 @@ class _Judge:
                     start: int = k + 1 + (args[k + 1:k + 2] == ["--"])
                     self.line(" ".join(args[start:]), depth + 1)
                 elif verb == "exec" or (tool == "npm" and verb == "x"):
-                    self._cmd(args[_pkg_word(args, k + 1, True):], depth, win)
+                    self._run_from(args[k + 1:], sure, depth, win)
             elif tool != "npm":  # yarn / pnpm / bun <bin> and run <bin> (T-267 m2)
-                bin_: str = names[rest] if verb == "run" and rest < len(args) else verb
-                self.deny = self.deny or bin_.split("@")[0] == "rimraf"
+                bins: list[str] = [verb] if verb != "run" else [
+                    names[k + 1 + s] for s in _pkg_verbs(args[k + 1:], sure)
+                ]
+                self.deny = self.deny or any(b.split("@")[0] == "rimraf" for b in bins)
+
+    def _run_from(
+        self, args: list[str], sure: frozenset[str], depth: int, win: bool
+    ) -> None:
+        """The command npm exec, uv run, uvx, ... runs from `args`, read from each word
+        that may be its first (_pkg_verbs: DB-196, DB-201)."""
+        for s in _pkg_verbs(args, sure, True):
+            self._spend(len(args) - s)
+            self._cmd(args[s:], depth, win)
+
+    def _spend(self, n: int) -> None:
+        """Count n words of a package-runner reading in the work budget, as _Lexer
+        counts characters: an option list read many ways (_pkg_verbs) must not outrun
+        the hook's timeout."""
+        self.work[0] += n
+        if self.work[0] > WORK:
+            raise _TooDeep(f"over {WORK} characters to scan")
 
     def _find(self, args: list[str], depth: int, win: bool) -> None:
         if "-delete" in args:
@@ -1595,11 +1670,12 @@ def _expands(cmd: str) -> bool:
     return False
 
 
-def _reads(w: list[str]) -> bool:
+def _reads(w: list[str], team: bool = False) -> bool:
     """The words `w` of a simple command (quotes removed) only read: a READERS
     command, git diff / log / show without --output or a prefix git takes for it
     (D-265), sed -n with a print-only script, bash -n / sh -n with no other option,
-    find with FIND_READ words, rg / diff / shellcheck with READ_OPTS options only."""
+    find with FIND_READ words, rg / diff / shellcheck with READ_OPTS options only;
+    for the teammate rule (`team`) also TEAM_FIND and TEAM_LONGS (DB-196)."""
     n: str = w[0]
     i: int = 1
     if n in READERS:
@@ -1618,13 +1694,15 @@ def _reads(w: list[str]) -> bool:
     if n in ("bash", "sh"):
         return w[1:2] == ["-n"] and all(a[:1] not in ("-", "+") for a in w[2:])
     if n == "find":
+        known: frozenset[str] = FIND_READ | TEAM_FIND if team else FIND_READ
         return all(
-            a[:1] != "-" or a in FIND_READ or bool(re.fullmatch(r"-\d+[A-Za-z]?", a))
+            a[:1] != "-" or a in known or bool(re.fullmatch(r"-\d+[A-Za-z]?", a))
             for a in w[1:]
         )
     if n not in READ_OPTS:
         return False
     flags, vals, longs = READ_OPTS[n]
+    longs = longs | TEAM_LONGS[n] if team else longs
     for a in w[1:]:
         if a[:2] == "--" and a.split("=", 1)[0] not in longs:
             return False
@@ -1648,9 +1726,12 @@ def _waste_read_only(cmd: str) -> bool:
     $[ ] or other form that evaluates a value, whose subscript runs $( ): crit5
     B1); { and } of a group are no command."""
     line: str = re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", "$V", cmd)  # ${name}: $name
+    # $'..' needs no test of its own (DB-200: grep 'a$' was refused): outside '..' a
+    # line with any other command than READERS fails _expands below, and the words of
+    # READERS commands may hold anything
     if (
         len(cmd) > CAP or "--output" in cmd
-        or any(t in line for t in ("\n", "<<", "$(", "`", "$'", "${", "$["))
+        or any(t in line for t in ("\n", "<<", "$(", "`", "${", "$["))
     ):
         return False
     try:
@@ -1725,7 +1806,7 @@ def _verdict(cmd: str, powershell: bool, ledger: bool) -> tuple[str, str, bool]:
             "unread", f"The research-kit delete guard cannot read this ({why})", False
         )
     if judge.asks:
-        return "ask", "; ".join(judge.asks) + ".", judge.waste
+        return "ask", "; ".join(dict.fromkeys(judge.asks)) + ".", judge.waste
     return "", "", False
 
 
@@ -1783,7 +1864,9 @@ MV_OPTS: tuple[str, frozenset[str]] = ("finv", frozenset({
 # quoted or escaped $ * ? [ { ~ are hidden from the expansion check (U+E2xx)
 LIT: dict[int, int] = {ord(c): 0xE200 + ord(c) for c in "$*?[{~"}
 UNLIT: dict[int, int] = {v: k for k, v in LIT.items()}
-LOWER_NAME: re.Pattern[str] = re.compile(r"[a-z_][a-z0-9_]*")  # not PATH, IFS, ...
+# names a for / read may set (blind10 B1): not PATH, IFS, ..., nor zsh's lower-case
+# specials (path, fpath, cdpath, argv, options, ...: the shortest has 4 letters)
+SAFE_NAME: re.Pattern[str] = re.compile(r"[a-z][a-z0-9_]{0,2}|line|file|item|name|word")
 
 
 def _mask(skel: str) -> str:
@@ -1854,10 +1937,13 @@ def _plain_vars(cmd: str) -> bool:
     $name, ${name}, $<digit> or a special parameter ($? $# $$ $! $@ $* $-), or a $
     both read as a plain character. Not proven: $[ ], $( ), ${...} with a flag,
     operator, subscript or @P, zsh's $name[..] / $name:mod / $~ $= $^ $+, which
-    evaluate a value as arithmetic, a name, a pattern or a prompt."""
+    evaluate a value as arithmetic, a name, a pattern or a prompt. An unquoted # that
+    starts a word starts a comment to the line's end, as in _Lexer (crit2 R2-B1: a
+    #' there opened a quote that hid the next line's ${a[v]})."""
     q: str = ""
     i: int = 0
     n: int = len(cmd)
+    word: bool = True  # a word starts here
     while i < n:
         c: str = cmd[i]
         if q == "'":
@@ -1868,6 +1954,10 @@ def _plain_vars(cmd: str) -> bool:
             q = "" if q else '"'
         elif c == "'" and not q:
             q = "'"
+        elif c == "#" and not q and word:
+            j: int = cmd.find("\n", i)
+            i = n if j < 0 else j
+            continue
         elif c == "$" and cmd[i + 1:i + 2] == "'" and not q:  # $'..': literal
             i += 2
             while i < n and cmd[i] != "'":
@@ -1879,6 +1969,7 @@ def _plain_vars(cmd: str) -> bool:
             elif cmd[i + 1:i + 2] not in ("", " ", "\t", "\n", '"', "/", ".", ",", ";",
                                           "|", "&", ")", "%"):
                 return False
+        word = not q and c in " \t\n" + SEPS
         i += 1
     return True
 
@@ -1899,7 +1990,10 @@ def _links(paths: list[str]) -> bool:
 
 
 def _read_names(args: list[str]) -> bool:
-    """read's variable names (also -a's) are plain lower-case identifiers (5a)."""
+    """read's variable names (also -a's) are SAFE_NAME names (5a, blind10 B1), and so
+    is each value of an option bash reads with one, unless it is a number: zsh reads
+    -n and -p with none and -t with an optional number, so a word there is a name
+    (blind10 B2: read -t PATH)."""
     names: list[str] = []
     i: int = 0
     while i < len(args):
@@ -1915,11 +2009,11 @@ def _read_names(args: list[str]) -> bool:
             if ch in "adnNptui":  # takes a value: the rest of the word, else the next
                 val: str = x[j + 1:] or (args[i] if i < len(args) else "")
                 i += 0 if x[j + 1:] else 1
-                names += [val] if ch == "a" else []
+                names += [] if ch != "a" and re.fullmatch(r"[0-9.]+", val) else [val]
                 break
             if ch not in "rse":
                 return False
-    return all(LOWER_NAME.fullmatch(n) for n in names)
+    return all(SAFE_NAME.fullmatch(n) for n in names)
 
 
 def _long(word: str, longs: tuple[str, ...]) -> bool:
@@ -2001,9 +2095,9 @@ def _team_b(w: list[str], repo: str, cwd: str) -> bool:
     n: str = w[0]
     a: list[str] = w[1:]
     if n in ("rg", "find", "diff", "shellcheck", "sed"):
-        return _reads(w)
+        return _reads(w, True)
     if n in ("bash", "sh"):
-        return a[:1] == ["-n"] and _reads(w)
+        return a[:1] == ["-n"] and _reads(w, True)
     if n == "git":
         return _team_git(a, repo, cwd)
     if n == "rk":  # 5c: list / show / recent / note list wait for a no-write test
@@ -2062,12 +2156,14 @@ def _team_a(w: list[str], m: list[str]) -> bool:
     return n != "read" or _read_names(a)
 
 
-def _team_c(w: list[str], m: list[str], repo: str, cwd: str) -> bool:
+def _team_c(w: list[str], m: list[str], repo: str, cwd: str, cd: bool) -> bool:
     """I8 class C on words with no expansion: tee, mkdir, touch write only temp
     paths; cp writes only under its temp destination, mv moves only temp paths
     (D-294). F3: the name each source gets there is checked (a link already there is
     followed), cp copies no link (-R: no link in a source, none in an existing
-    destination tree)."""
+    destination tree; a source ending in / copies its contents into the destination
+    itself, crit2 R2-B2; the last of -H / -L counts, and a line with `cd` has no
+    relative -R source, R2-m1)."""
     n: str = w[0]
     opts: list[str] = []
     ops: list[str] = []
@@ -2105,6 +2201,7 @@ def _team_c(w: list[str], m: list[str], repo: str, cwd: str) -> bool:
         if into and s.rstrip("/").rsplit("/", 1)[-1] not in ("", ".") else dest
         for s in ops[:-1]
     ]
+    targets += [dest] if n == "cp" and any(s.endswith("/") for s in ops[:-1]) else []
     if not all(_temp(x, repo) for x in [dest, *targets]):
         return False
     if n == "mv":
@@ -2112,9 +2209,15 @@ def _team_c(w: list[str], m: list[str], repo: str, cwd: str) -> bool:
     if not any(x in ("-R", "-r", "--recursive") or (
             x[:2] != "--" and any(ch in "Rr" for ch in x)) for x in opts):
         return True
+    if cd and not all(os.path.isabs(s.translate(UNLIT)) for s in ops[:-1]):
+        return False
     srcs: list[str] = [os.path.join(cwd, s.translate(UNLIT)) for s in ops[:-1]]
-    follow: bool = any(x == "--dereference" or (x[:2] != "--" and "L" in x)
-                       for x in opts)
+    hl: list[str] = [
+        ch for x in opts
+        for ch in ("L" if x == "--dereference" else "" if x[:2] == "--" else x[1:])
+        if ch in "HL"
+    ]
+    follow: bool = hl[-1:] == ["L"]
     return not (not follow and _links(srcs)) and not _links(
         [os.path.realpath(t.translate(UNLIT)) for t in targets]
     )
@@ -2180,7 +2283,7 @@ def _team_proof(cmd: str, repo: str, cwd: str, toks: list[tuple[bool, str]],
     for (p, c, m), n in zip(rows, names):
         w: list[str] = [x.translate(UNLIT) for x in m]
         if n == "for":
-            if not (LOWER_NAME.fullmatch(w[1] if w[1:] else "")
+            if not (SAFE_NAME.fullmatch(w[1] if w[1:] else "")
                     and w[2:3] in ([], ["in"])):
                 return False
             continue
@@ -2195,7 +2298,7 @@ def _team_proof(cmd: str, repo: str, cwd: str, toks: list[tuple[bool, str]],
         elif any(_wild(x) for x in m):
             return False
         elif n in ("tee", "cp", "mv", "mkdir", "touch"):
-            if not _team_c(w, m, repo, cwd):
+            if not _team_c(w, m, repo, cwd, "cd" in names):
                 return False
             write = n not in ("cp", "mv") or c.writes
         elif n == "xargs":
