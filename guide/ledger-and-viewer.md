@@ -22,11 +22,12 @@ pm/
   reviews/ scratch/ waste/  old reviews; throwaway work; discarded files           ignored
 ```
 
-`/rk-init` adds the other "ignored" paths to `.gitignore` and marks the ledger
-`merge=union` in `.gitattributes`, so branch merges do not conflict. Local-only
-`pm/` (a yes at `/rk-init`, `--pm local`) puts them into `.git/info/exclude`
-instead, which hides only untracked files; an existing repo cannot switch while
-`pm/` has files in git. The `integrator` commit policy needs local-only `pm/`.
+`/rk-init` adds the other "ignored" paths to `.gitignore` and tells git to merge
+the ledger line by line, so branch merges do not conflict. **Local-only `pm/`**
+(a yes at `/rk-init`) keeps all of `pm/`, the ledger included, plus `AGENTS.md`
+and `CLAUDE.md` out of git through `.git/info/exclude`. That file hides only
+files not yet in git, so an existing repo switches only once `pm/` is untracked.
+It is required when several sessions commit in parallel worktrees.
 
 ## Entries
 
@@ -73,7 +74,7 @@ rk stage-open S-3 | stage-claim S-2 | stage-unclaim S-2 --note N | stage-rename 
 rk stage-close S-2 --sign-off D-9    # the last step of the close checklist
 rk teardown --stage S-2 [--run]      # remove finished worktrees and branches, plan first
 
-# care
+# maintenance
 rk doctor [--stage S-2]              # read-only check; exit 1 on a HARD finding
 rk reref OLD NEW                     # fix references after you moved a file by hand
 rk render                            # rebuild pm/STATUS.md

@@ -32,15 +32,15 @@ Instead of deleting, files move to `pm/waste/<stamp>/` with a ledger row:
 ## The ledger and team commands
 
 A hook refuses hand edits of `pm/ledger.jsonl` and `pm/STATUS.md`, and a team
-brief whose `TASK:` is not an open task. Teammates hand most commands to the
-lead ([workflow.md](workflow.md)), so every permission prompt shows up in your
-session.
+brief whose `TASK:` is not an open task. In a ledger repo a teammate may run
+only reading commands, tests, single `rk` commands and scripts in a temp folder;
+anything else is refused and goes to the lead as plain lines. The lead runs it,
+so every permission prompt shows up in your session.
 
 ## The viewer
 
 The viewer listens on 127.0.0.1 only and has no login. While it runs, anyone
 logged in to the same machine can read the ledger, add, edit and remove notes,
 and add or withdraw suggestions, which agents read and the lead may turn into
-entries. On a
-shared machine, run it only while you use it. It never writes the ledger, and
+entries. On a shared machine, run it only while you use it. It never writes the ledger, and
 it accepts writes only from its own page, so another website cannot send one.

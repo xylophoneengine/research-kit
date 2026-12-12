@@ -15,10 +15,9 @@ The hooks put them in front of it, so nobody has to search.
 | A question the agent asks you | earlier decisions on the same question |
 | The first edit of a file | decisions in force that name that file |
 
-Each record names its owner and is never worded as an order. A decision is
-shown once per session (a pinned one may come back when a later prompt matches
-it). Matching is by words. `rk brief` and `rk focus` print what a session
-start would show.
+A decision is shown once per session (a pinned one may come back when a later
+prompt matches it). Matching is by words. `rk brief` and `rk focus` print what
+a session start would show.
 
 **Pin your standing rules.** The start block leads with pinned decisions; with
 none pinned it shows the newest ones, which is mostly noise. `rk pin --suggest`
@@ -69,10 +68,9 @@ off-topic query. If anything is missing it gives the word answer, and
 
 ## Switches and cleanup
 
-- `RK_RECALL=off` (or `"recall": "off"` in `pm/config.json`): no prompt,
-  question or file pointers; the session start block stays.
-- `RK_INDEX_DIR=DIR` and `RK_MODEL_DIR=DIR`: keep the index or the model
-  files elsewhere.
+`RK_RECALL=off` (or `"recall": "off"` in `pm/config.json`) stops the prompt,
+question and file pointers; the session start block stays. `RK_INDEX_DIR` and
+`RK_MODEL_DIR` keep the index or the model files in another folder.
 
 The index in `pm/.index/` is rebuilt from the ledger whenever it changes, so
 deleting it loses nothing that matters (`rk index status|rebuild|drop`). To

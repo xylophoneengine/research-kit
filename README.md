@@ -58,15 +58,14 @@ the optional meaning-based search: [guide/install.md](guide/install.md).
 ## Start a project
 
 1. Open Claude Code in your project folder (it must be a git repo) and type
-   `/rk-init`. Pick the kinds, `full` or `light` mode, and whether you or the
-   agent makes the git commits.
+   `/rk-init`. Pick the kinds, `full` or `light` mode (both explained below),
+   and whether you or the agent makes the git commits.
 2. Start a new session so the rules load.
-3. Open a piece of work: say "open stage: calibration".
+3. Open a stage, one piece of work: say "open stage: calibration".
 4. Work with the agent alone, or type `/team <task>` for a team.
 5. When the work is done, say "close stage" (or `/rk-close`).
 
-Not sure what to do next? Type `/rk`: it shows the options for the state your
-repo is in.
+Not sure what to do next? Type `/rk` for a menu that fits your repo's state.
 
 ## How a stage runs
 
@@ -79,7 +78,7 @@ flowchart TD
   A["You: open a stage"] --> B["Agent writes BRIEF.md<br/>with a Done when check"]
   B --> C["Design talk with you;<br/>you approve the spec"]
   C --> D["Work: the agent alone,<br/>or /team if you ask"]
-  D --> E{"Done when<br/>passes?"}
+  D --> E{"Done when check<br/>passes?"}
   E -- no --> D
   E -- yes --> F["/rk-close: checklist,<br/>your sign-off"]
   F --> G["Stage frozen: record written,<br/>finished branches cleaned up"]
@@ -88,11 +87,13 @@ flowchart TD
   H -.-> D
 ```
 
+When a long session fills Claude's context, say "get ready for compact": the
+agent writes a handoff file and picks up from it after `/compact`.
+
 **Light or full mode.** Full mode has stage folders and the close checklist.
 Light mode keeps the ledger, teams and critics but drops the stage paperwork,
-for small repos. `/rk-upgrade` turns light into full.
-
-More on stages, teams and long sessions: [guide/workflow.md](guide/workflow.md).
+for small repos. `/rk-upgrade` turns light into full. More on stages, teams and
+long sessions: [guide/workflow.md](guide/workflow.md).
 
 ## How a team works
 
@@ -111,7 +112,7 @@ flowchart TD
   C --> Q{"Problem<br/>found?"}
   Q -- yes --> F["The worker fixes it"]
   F --> C
-  Q -- "still there after two fixes" --> Y["Lead asks you"]
+  F -. "still failing<br/>after two fixes" .-> Y["Lead asks you"]
   Q -- no --> I["Lead integrates,<br/>checks, reports to you"]
 ```
 
@@ -123,7 +124,8 @@ teammate is its own session: call one for big or risky jobs.
 
 ## Where things are kept
 
-Everything lives in the `pm/` folder of your repo. The ledger is the only source
+Everything lives in the `pm/` folder of your repo and is committed with it,
+unless you chose local-only `pm/` at `/rk-init`. The ledger is the only source
 of truth; the rest is read from it.
 
 ```mermaid
@@ -132,8 +134,7 @@ flowchart LR
   L -->|"logs work"| R["rk"]
   R -->|"appends"| LG[("pm/ledger.jsonl")]
   LG -->|"rebuilt on change"| IX[("search index")]
-  LG --> ST["pm/STATUS.md<br/>(open list)"]
-  IX -->|"search; hooks bring back<br/>your standing decisions"| L
+  IX -->|"search; hooks bring back<br/>your key decisions"| L
   LG -->|"read only"| V["Viewer"]
   U -->|"browse, notes,<br/>suggestions"| V
   V --> NI[("your notes and<br/>suggestions")]
@@ -154,14 +155,15 @@ machine that shows the ledger live.
 
 ![A running task in the detail pane: its description, your note, an agent's note and its history](assets/entry-detail.png)
 
-- **See what runs and what waits for you.** Board, list, stages and timeline
-  tabs; filter by status, type, stage or owner; Ctrl/Cmd-K finds any entry.
+- **See what runs and what waits for you** (questions only you can answer,
+  shown as deferred). Board, list, stages and timeline tabs; filters;
+  Ctrl/Cmd-K finds any entry.
 - **Open an entry.** Its description, full history, linked entries and, for
   code work, the git diff of its commits.
-- **Talk to the agents without a session.** Notes go both ways: you leave a
-  note on an entry, agents read it and leave their own.
-- **Suggest work.** The inbox tab takes a suggested task, debt, open question
-  or fetch; the lead turns it into a ledger entry.
+- **Leave notes for the agents.** Notes go both ways: you leave a note on an
+  entry now, agents read it the next time they work and may add their own.
+- **Suggest work.** The inbox tab takes a suggestion; the lead turns it into a
+  ledger entry.
 - **Read the project story.** The story link shows stages, decisions and
   releases as one page.
 
@@ -196,7 +198,7 @@ Slash commands (if a short name clashes, the full name
 | `rk list` | The open list: what runs, what is open, what waits for you. |
 | `rk show T-3` | One entry with its description and history. |
 | `rk find drift model` | Ranked search by words (and by meaning, if turned on). |
-| `rk inforce` | The decisions that are in force now. |
+| `rk inforce` | The decisions still in force ("in force": not replaced by a newer one). |
 | `rk story` | How the project evolved, stage by stage. |
 
 The agents log and close entries with the rest; every command has `--help`.

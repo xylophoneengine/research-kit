@@ -46,7 +46,7 @@ or newer. Where it cannot run, the extra installs nothing and
 Run `claude plugin marketplace update research-kit`, update the plugins in
 `/plugin`, run `uv tool upgrade research-kit` (or `pipx upgrade research-kit`)
 and restart. If the two parts differ, the session start names both versions.
-Update every machine: an older `rk` refuses a ledger a newer kit wrote to
+Update every machine: an older `rk` may refuse lines a newer kit wrote
 ("written by kit X, newer than this rk"); update it, never edit the ledger.
 
 Then, in each repo, from a clean `git status`:
@@ -61,10 +61,14 @@ Then, in each repo, from a clean `git status`:
 ## Windows
 
 `rk` and the hooks are built to run on Windows (tested in simulation, not yet on
-a Windows machine). Install Git for Windows: the hooks need its Git Bash (an
-unusual install path goes in `CLAUDE_CODE_GIT_BASH_PATH`). Without it the hooks
-do not start, so the delete and ledger guards are off.
-The delete guard refuses a commit whose `-m` message has a line starting with
-`rm`, `del` or `Remove-Item`; write such a message to a file and use
-`git commit -F <file>`. In a cloud-synced folder `pm/STATUS.md` can be locked
-for a moment; `rk render` rebuilds it later.
+a Windows machine). The hooks need Git for Windows' Git Bash (an unusual path
+goes in `CLAUDE_CODE_GIT_BASH_PATH`); without it they do not start, so the
+delete and ledger guards are off. A commit message with a line starting with
+`rm`, `del` or `Remove-Item` is refused: use `git commit -F <file>`. In a
+cloud-synced folder `pm/STATUS.md` can be locked; `rk render` rebuilds it later.
+
+## Removing it
+
+`uv tool uninstall research-kit` (or `pipx uninstall research-kit`), remove the
+plugins in `/plugin`, and delete `pm/`, `AGENTS.md` and the marked research-kit
+blocks in `CLAUDE.md`, `.gitignore` and `.gitattributes` if you want them gone.

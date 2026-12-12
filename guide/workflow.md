@@ -17,10 +17,9 @@ A stage is one piece of work in full mode. Its folder is
 
 **Design step.** Before any design or plan work the agent holds a design talk
 with you, one question at a time, and logs each answer as a decision. The plan
-goes into a spec file in the stage's `notes/`. Your yes to it is logged as a
-decision labelled `<stage code>/SPEC` (for example `02/SPEC`). Until it exists,
-each session start reminds you that the stage has no user decision labelled
-`02/SPEC`; nothing is refused.
+goes into a spec file in the stage's `notes/`, and nothing is built until you
+say yes to it. Until you do, each session start reminds you that the stage
+"has no user decision labelled 02/SPEC" (your yes, logged under that label).
 
 **Closing a stage.** Say "close stage" or type `/rk-close`. The agent works
 through a checklist:
@@ -32,11 +31,9 @@ through a checklist:
 5. Copies the session transcripts into the stage's `chat/` folder.
 6. Asks for your sign-off, showing the `rk doctor --stage S-2` output.
 7. Runs `rk stage-close S-2 --sign-off D-9`: the stage is frozen and its
-   `LEDGER.md` written.
+   `LEDGER.md` written (`rk reopen S-2 --note "<why>"` undoes an early close).
 8. Shows the `rk teardown --stage S-2` plan for finished worktrees and
    branches, and runs it with `--run` after you agree.
-
-A stage closed too early comes back with `rk reopen S-2 --note "<why>"`.
 
 ## Light and full mode
 
@@ -64,11 +61,8 @@ confirm.
 - `crit1` checks correctness and evidence and stays for the whole review; a
   fresh `blind` critic each round checks whether the result does what was
   asked. The worker fixes; a problem still there after two fixes goes to you.
-- Teammates run only safe commands themselves (reading, tests, single `rk`
-  commands). Anything else they pass to the lead, so every permission prompt
-  reaches you.
-- Teammates never delete. They list files to discard as `TO-WASTE:` lines in
-  their report; the lead moves them to `pm/waste/`.
+- Teammates run only safe commands themselves and never delete; the rest goes
+  to the lead, so every permission prompt reaches you ([safety.md](safety.md)).
 - One team task per session works best; `/clear` after it.
 
 ## Long sessions and compaction
