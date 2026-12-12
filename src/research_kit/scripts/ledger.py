@@ -4830,7 +4830,6 @@ class _Tree:
     branch: str = ""  # refs/heads/ dropped; '' when detached or bare
     locked: bool = False
     prunable: bool = False
-    newline: bool = False  # plain list (git < 2.36): its path held a newline
 
 
 @dataclass
@@ -4857,31 +4856,105 @@ def _git_says(res: subprocess.CompletedProcess[bytes] | None) -> str:
 
 def _worktrees(repo: Path) -> list[_Tree]:
     """The worktrees git knows, the main checkout first. -z keeps a path with a
-    newline whole; a git older than 2.36 refuses -z, so the plain list is read
-    then (DB-203). It prints a path raw: a line that is no key of the list is the
-    rest of its block's path, and that worktree is marked `newline` (kept)."""
-    z: list[str] = ["worktree", "list", "--porcelain", "-z"]
-    res: subprocess.CompletedProcess[bytes] | None = _git_teardown(repo, z)
-    sep: str = "\0"
-    if res is not None and res.returncode != 0:
-        res, sep = _git_teardown(repo, z[:3]), "\n"
+    newline whole. A git older than 2.36 refuses -z with its usage error (exit
+    129, crit8 m1): only then `_plain_worktrees` reads the plain list (DB-203)."""
+    res: subprocess.CompletedProcess[bytes] | None = _git_teardown(
+        repo, ["worktree", "list", "--porcelain", "-z"]
+    )
+    if res is not None and res.returncode == 129:
+        return _plain_worktrees(repo)
     if res is None or res.returncode != 0:
         raise LedgerError(f"teardown: git worktree list failed: {_git_says(res)}")
     trees: list[_Tree] = []
-    for ln in os.fsdecode(res.stdout).split(sep):
+    for ln in os.fsdecode(res.stdout).split("\0"):
         key, _, val = ln.partition(" ")
         if key == "worktree":
             trees.append(_Tree(Path(val)))
-        elif not trees:
-            continue
-        elif key == "branch":
+        elif trees and key == "branch":
             trees[-1].branch = val.removeprefix("refs/heads/")
-        elif key == "locked":
+        elif trees and key == "locked":
             trees[-1].locked = True
-        elif key == "prunable":
+        elif trees and key == "prunable":
             trees[-1].prunable = True
-        elif sep == "\n" and key not in ("HEAD", "detached", "bare", ""):
-            trees[-1].newline = True
+    return trees
+
+
+def _plain_worktrees(repo: Path) -> list[_Tree]:
+    """git < 2.36 (DB-203, crit8 B1): the plain list prints each path raw, so a
+    newline in one can cut its block and name another worktree. The list is used
+    only when every block parses (worktree; HEAD with branch or detached, or
+    bare; then locked, prunable; a blank line), no path comes twice, and its
+    paths are exactly the main checkout and the paths git keeps whole in
+    <common dir>/worktrees/*/gitdir, none with a newline. Any doubt refuses the
+    whole run: no row is judged on it."""
+
+    def doubt(why: str) -> LedgerError:
+        return LedgerError(
+            f"teardown: git older than 2.36 and its worktree list is in doubt ({why});"
+            " nothing removed: git 2.36+ reads every worktree path whole"
+        )
+
+    res: subprocess.CompletedProcess[bytes] | None = _git_teardown(
+        repo, ["worktree", "list", "--porcelain"]
+    )
+    if res is None or res.returncode != 0:
+        raise LedgerError(f"teardown: git worktree list failed: {_git_says(res)}")
+    text: str = os.fsdecode(res.stdout)
+    if not text.endswith("\n\n"):
+        raise doubt("the list does not end in a blank line")
+    trees: list[_Tree] = []
+    paths: list[str] = []
+    for block in text[:-2].split("\n\n"):
+        lines: list[str] = block.split("\n")
+        head, _, path = lines[0].partition(" ")
+        if head != "worktree" or not path:
+            raise doubt("a block does not start with its worktree line")
+        t: _Tree = _Tree(Path(path))
+        rest: list[str] = lines[1:]
+        if rest[:1] == ["bare"]:
+            rest = rest[1:]
+        elif len(rest) > 1 and rest[0].startswith("HEAD ") and (
+            rest[1] == "detached" or rest[1].startswith("branch refs/")
+        ):
+            if rest[1] != "detached":
+                t.branch = rest[1][7:].removeprefix("refs/heads/")
+            rest = rest[2:]
+        else:
+            raise doubt("a block holds no HEAD and branch")
+        if rest and rest[0].partition(" ")[0] == "locked":
+            t.locked, rest = True, rest[1:]
+        if rest and rest[0].partition(" ")[0] == "prunable":
+            t.prunable, rest = True, rest[1:]
+        if rest:
+            raise doubt("a block holds a line the list does not have")
+        trees.append(t)
+        paths.append(path)
+    real: set[str] = {os.path.realpath(p) for p in paths}
+    if len(real) != len(paths):
+        raise doubt("a worktree path is listed twice")
+    cd: subprocess.CompletedProcess[bytes] | None = _git(
+        repo, ["rev-parse", "--git-common-dir"]
+    )
+    common: str = os.fsdecode(cd.stdout) if cd is not None and cd.returncode == 0 else ""
+    common = common[:-1] if common.endswith("\n") else ""
+    git_dir: Path = repo / common  # an absolute answer stays as it is
+    if not common or "\n" in common or git_dir.name != ".git":
+        raise doubt("the main checkout's .git folder is not found")
+    main: str = os.path.realpath(git_dir.parent)
+    known: set[str] = {main}
+    try:
+        admin: Path = git_dir / "worktrees"
+        for a in sorted(admin.iterdir()) if admin.is_dir() else []:
+            g: str = os.fsdecode((a / "gitdir").read_bytes())
+            if "\n" in g[:-1]:
+                raise doubt("a worktree path holds a newline")
+            if not g.endswith("/.git\n"):
+                raise doubt("a worktree record is no path")
+            known.add(os.path.realpath(g[:-6]))
+    except OSError:
+        raise doubt("a worktree record cannot be read") from None
+    if os.path.realpath(paths[0]) != main or known != real:
+        raise doubt("the list does not match git's worktree records")
     return trees
 
 
@@ -4937,8 +5010,6 @@ def _why_keep(
     t: _Tree | None = row.tree
     if t is None:
         return ""
-    if t.newline:  # DB-203: the plain list cut its path; remove would miss it
-        return "worktree path holds a newline (git older than 2.36)"
     if t.locked:  # R3
         return "worktree is locked"
     if t.prunable or not t.path.is_dir():

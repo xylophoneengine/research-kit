@@ -9655,48 +9655,115 @@ def test_teardown_newline_path() -> None:
         assert not wt.exists() and not has_ref(repo, "refs/heads/t/T-1")
 
 
+def old_git(d: Path, z_exit: int = 129) -> Path:
+    """A folder with a git that stands in for one older than 2.36 (DB-203): it
+    refuses `worktree list --porcelain -z` (exit `z_exit`; git's usage error is
+    129) and prints the plain list as the -z list with NUL turned into newline,
+    i.e. every path raw, as such a git does. It prints a lock reason raw too,
+    where real git 2.31-2.35 C-quote it: the stand-in is the harder case."""
+    real: str | None = shutil.which("git")
+    assert real is not None
+    old: Path = d / "oldgit"
+    old.mkdir()
+    (old / "git").write_text(  # args: -C DIR worktree list --porcelain [-z]
+        "#!/bin/sh\n"
+        'if [ "$3 $4 $5 $6" = "worktree list --porcelain -z" ]; then\n'
+        f"  echo \"error: unknown switch \\`z'\" >&2; exit {z_exit}\nfi\n"
+        'if [ "$3 $4 $5 $#" = "worktree list --porcelain 5" ]; then\n'
+        f'  "{real}" "$@" -z | tr "\\000" "\\n"; exit 0\nfi\n'
+        f'exec "{real}" "$@"\n'
+    )
+    (old / "git").chmod(0o755)
+    return old
+
+
 def test_teardown_git_before_2_36() -> None:
     """DB-203: a git older than 2.36 refuses `worktree list --porcelain -z`;
-    teardown reads the plain list then. That list prints a path raw, so only a
-    worktree whose path holds a newline is kept; the others go as usual."""
+    teardown reads the plain list then, and a repo without odd paths is torn
+    down as usual."""
     if os.name == "nt":
-        return  # no newline in a Windows path; the fake git is a sh script
+        return  # the stand-in git is a sh script
     with tempfile.TemporaryDirectory() as d:
         repo: Path = td_repo(Path(d))
         wt1: Path = td_branch(repo, "t/T-1")
-        wt2: Path = repo / "pm" / "worktrees" / "a\nb"
-        git(repo, "worktree", "add", "-q", "-b", "t/T-2", str(wt2))
-        for i in ("T-1", "T-2"):
-            lrun(repo, "close", i, "--note", "ok")
-        real: str | None = shutil.which("git")
-        assert real is not None
-        old: Path = Path(d) / "oldgit"
-        old.mkdir()
-        (old / "git").write_text(  # args: -C DIR worktree list --porcelain [-z]
-            "#!/bin/sh\n"
-            'if [ "$3 $4 $5 $6" = "worktree list --porcelain -z" ]; then\n'
-            "  echo \"error: unknown switch \\`z'\" >&2; exit 129\nfi\n"
-            'if [ "$3 $4 $5 $#" = "worktree list --porcelain 5" ]; then\n'
-            f'  "{real}" "$@" -z | tr "\\000" "\\n"; exit 0\nfi\n'
-            f'exec "{real}" "$@"\n'
-        )
-        (old / "git").chmod(0o755)
-        keep: str = "why: worktree path holds a newline (git older than 2.36)"
+        wt2: Path = td_branch(repo, "t/T-2")  # open: kept
+        lrun(repo, "close", "T-1", "--note", "ok")
+        old: Path = old_git(Path(d))
         with env(PATH=f"{old}{os.pathsep}{os.environ['PATH']}"):
             with git_spy() as calls:
                 code, out = td(repo, "T-1", "T-2")
             assert code == 0, out
             rows: list[str] = out.splitlines()[1:3]
             assert rows[0].startswith("REMOVE T-1"), out
-            assert rows[1].startswith("KEEP   T-2") and rows[1].endswith(keep), out
+            assert rows[1].startswith("KEEP   T-2") and rows[1].endswith("is open"), out
             lists: list[list[str]] = [c for c in calls if c[:2] == ["worktree", "list"]]
             assert lists == [["worktree", "list", "--porcelain", "-z"],
                              ["worktree", "list", "--porcelain"]], calls
-            code, out = td(repo, "T-1", "T-2", "--run")
+            code, out = td(repo, "T-1", "--run")
         assert code == 0 and out.startswith("removed T-1"), out
-        assert "kept   T-2" in out and out.splitlines()[1].endswith(keep), out
         assert not wt1.exists() and not has_ref(repo, "refs/heads/t/T-1")
         assert wt2.is_dir() and has_ref(repo, "refs/heads/t/T-2")
+
+
+def test_teardown_git_before_2_36_refuses_on_doubt() -> None:
+    """crit8 B1: with git < 2.36 a worktree path that holds a newline can cut
+    its block in the plain list and point a row at another worktree. Any doubt
+    refuses the whole run: plan and --run remove nothing, the open T-1's
+    worktree and the finished T-2's both stay."""
+    if os.name == "nt":
+        return  # no newline in a Windows path; the stand-in git is a sh script
+    zero: str = "0" * 40
+    for name, tail in (
+        ("newline", "a\nb"),
+        ("trailing newline next to its namesake", "NAMESAKE"),
+        ("worktree line", "z\nworktree KEEP"),
+        ("full fake block", f"z\nHEAD {zero}\nbranch refs/heads/zz\n\nworktree KEEP"),
+        # every block parses, no path twice: git's own records catch it
+        ("fake block to a new path", f"z\nHEAD {zero}\nbranch refs/heads/zz\n\n"
+         "worktree /nonexistent-exp18"),
+        ("branch line", "z\nbranch refs/heads/zz"),
+        ("lock reason", ""),
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = td_repo(Path(d))
+            keep: Path = td_branch(repo, "t/T-1")  # T-1 stays open
+            odd: Path = repo / "pm" / "worktrees" / tail.replace("KEEP", str(keep))
+            if tail == "NAMESAKE":
+                odd = Path(str(keep) + "\n")
+            if tail:
+                git(repo, "worktree", "add", "-q", "-b", "t/T-2", str(odd))
+            else:  # T-3 (open) locked with a reason that reads as two more lines
+                odd = td_branch(repo, "t/T-2")
+                wt3: Path = td_branch(repo, "t/T-3")
+                git(repo, "worktree", "lock", "--reason",
+                    f"x\nworktree {keep}\nbranch refs/heads/t/T-2", str(wt3))
+            lrun(repo, "close", "T-2", "--note", "ok")
+            old: Path = old_git(Path(d))
+            with env(PATH=f"{old}{os.pathsep}{os.environ['PATH']}"):
+                for argv in (("T-2",), ("T-2", "--run")):
+                    code, out = td(repo, *argv)
+                    assert code == 1 and "git older than 2.36" in out, (name, out)
+                    assert "nothing removed" in out, (name, out)
+            assert keep.is_dir() and odd.is_dir(), name
+            assert has_ref(repo, "refs/heads/t/T-1") and has_ref(repo, "refs/heads/t/T-2")
+
+
+def test_teardown_other_list_failure_does_not_fall_back() -> None:
+    """crit8 m1: only git's usage error for -z (git < 2.36) leads to the plain
+    list; any other failure of the -z call stops teardown as before."""
+    if os.name == "nt":
+        return  # the stand-in git is a sh script
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        wt1: Path = td_branch(repo, "t/T-1")
+        lrun(repo, "close", "T-1", "--note", "ok")
+        old: Path = old_git(Path(d), z_exit=128)
+        with env(PATH=f"{old}{os.pathsep}{os.environ['PATH']}"):
+            with git_spy() as calls:
+                code, out = td(repo, "T-1", "--run")
+        assert code == 1 and "git worktree list failed" in out, out
+        assert ["worktree", "list", "--porcelain"] not in calls, calls
+        assert wt1.is_dir() and has_ref(repo, "refs/heads/t/T-1")
 
 
 def test_teardown_keeps_branch_in_two_worktrees() -> None:
