@@ -19,8 +19,9 @@
 #    to its git top level, or a linked worktree's main checkout): deny Edit, Write and
 #    MultiEdit of those files, and a team brief (Agent or SendMessage with
 #    DELIVERABLE:, not from a subagent); these reasons end with the notice.
-#  - every other call passes (another tool than these: no output). Off until rk runs: the teammate command rule, the
-#    report-name rule, the compaction lines, recall and the kit notice (they need rk).
+#  - every other call passes (another tool than these: no output). Off until rk runs:
+#    the teammate command rule, the report-name rule, the compaction lines, recall and
+#    the kit notice (they need rk).
 # bash 3.2 and up; bash builtins only (cat when on PATH): no jq, no Python, no grep.
 
 event="${1:-}"
