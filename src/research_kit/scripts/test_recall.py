@@ -1636,7 +1636,7 @@ def _rk_cmd(repo: Path, *argv: str, stdin: str = "", sid: str = S1,
         [sys.executable, "-I", str(RK_PY), *argv], input=stdin, cwd=cwd or repo,
         capture_output=True, text=True,
         env={**{k: v for k, v in os.environ.items() if k != SID_ENV},
-             "RK_SESSION_ID": sid},
+             "RK_SESSION_ID": sid, "RK_HARNESS": "none"},  # the verb line's harness
     )
 
 
@@ -1652,13 +1652,18 @@ def test_rk_session_start_and_pointers_commands() -> None:  # T-275 I4, I5, R8, 
         )
         assert start.returncode == 0 and start.stderr == "", start
         out: str = start.stdout
-        assert out.startswith("kit ") and "\nopen " in out, out
+        verbs: str = rk._load_sibling("rk_caps", "caps.py").verb_line("none")
+        # W6: the verb line leads the block, then the ledger lines
+        assert out.startswith(verbs + "\nkit ") and "\nopen " in out, out
         assert hook_compare_line() in out and "[rk focus]" in out, out
         assert len(out) <= 9500, len(out)
+        # a small budget: the verb line counts in it; this one leaves the old 200
+        # characters for the rest of the block
+        room: int = 200 + len(verbs) + 1
         small: str = _rk_cmd(
-            repo, "session-start", "--budget", "200", "--repo", str(repo)
+            repo, "session-start", "--budget", str(room), "--repo", str(repo)
         ).stdout
-        assert 0 < len(small) <= 200, small
+        assert small.startswith(verbs + "\n") and 0 < len(small) <= room, small
         assert _shown_rows(repo) > 0  # the session block was written out
         # another session (S1's block showed D-8 already)
         got: subprocess.CompletedProcess[str] = _rk_cmd(
