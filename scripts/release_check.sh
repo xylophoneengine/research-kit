@@ -28,7 +28,9 @@
 #   6. every test-*.sh / test_*.py under plugins/, scripts/ and src/, run on an
 #      export of the range's tip commit (not the working tree); run a second
 #      time with /bin/bash and /usr/bin/python3 in a bare environment when
-#      those differ from the bash and python3 on PATH
+#      those differ from the bash and python3 on PATH. Suites run side by side,
+#      RK_GATE_JOBS at a time (default the CPU count, at most 8; 1 = one after
+#      another); a failing suite shows its whole output and ends the others
 #   7. claude plugin validate for the marketplace and each plugin (skipped
 #      with a warning when the claude binary is absent)
 # Each suite's line ends with its duration in whole seconds.
@@ -201,7 +203,13 @@ fi
 
 # 6. suites, on an export of the tip
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+pids="" # the running suites (6), as <pid>:<start>:<job>:<pass>:<suite>
+stop() { # end every running suite with all its processes (each has its own group)
+  local j
+  for j in $pids; do kill -- "-${j%%:*}" 2>/dev/null || true; done
+  for j in $pids; do wait "${j%%:*}" 2>/dev/null || true; done
+}
+trap '{ stop; } 2>/dev/null; rm -rf "$work"' EXIT
 mkdir "$work/tree"
 git archive "$tip" | tar -x -C "$work/tree"
 # A hook of a linked worktree gets GIT_DIR etc.; the suites' own git calls
@@ -226,24 +234,75 @@ elif [ "$(command -v bash)" -ef "$sys_bash" ] &&
 else
   passes="path system"
 fi
-for pass in $passes; do
-  for t in $tests; do
-    case "$pass:$t" in
-      path:*.py) run=(python3 -I "$t") ;;
-      path:*) run=(bash "$t") ;;
-      *.py) run=(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$HOME" "$sys_py" -I "$t") ;;
-      *) run=(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$HOME" "$sys_bash" "$t") ;;
-    esac
-    tag=""
-    [ "$pass" = path ] || tag=" ($pass)"
-    s0=$SECONDS
-    if ! "${run[@]}" >"$work/log" 2>&1 </dev/null; then
-      tail -n 20 "$work/log" >&2
-      fail "suite $t$tag after $((SECONDS - s0)) s (last lines above)"
-    fi
-    echo "release_check: suite ok $t$tag $((SECONDS - s0)) s"
+# Suites run side by side (DB-223): RK_GATE_JOBS at a time, by default the CPU
+# count, at most 8; RK_GATE_JOBS=1 runs them one after another. Both passes share
+# one pool, a suite's two runs next to each other, so the slowest suite starts at
+# once in both. Each run has its own process group (a failure or an interrupt
+# ends whole suites, servers included), its own TMPDIR and XDG_CACHE_HOME (no
+# temp or cache folder shared between suites; HOME stays, a PATH shim may need
+# it) and its own log: a suite's output is one block, shown in full when it
+# fails. Lines come in the order the suites end.
+jobs="${RK_GATE_JOBS:-}"
+if [ -z "$jobs" ]; then
+  jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+  case "$jobs" in '' | *[!0-9]*) jobs=2 ;; esac
+  [ "$jobs" -le 8 ] || jobs=8
+fi
+case "$jobs" in '' | 0 | *[!0-9]*) fail "RK_GATE_JOBS=$jobs: give a whole number, 1 or more" ;; esac
+start() { # start <job> <pass> <suite>: run it in the background
+  local d="$work/job/$1" run
+  mkdir -p "$d/tmp" "$d/cache"
+  case "$2:$3" in
+    path:*.py) run=(python3 -I "$3") ;;
+    path:*) run=(bash "$3") ;;
+    *.py) run=(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$HOME" TMPDIR="$d/tmp" \
+      XDG_CACHE_HOME="$d/cache" "$sys_py" -I "$3") ;;
+    *) run=(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$HOME" TMPDIR="$d/tmp" \
+      XDG_CACHE_HOME="$d/cache" "$sys_bash" "$3") ;;
+  esac
+  set -m # job control only here: the run gets its own process group
+  TMPDIR="$d/tmp" XDG_CACHE_HOME="$d/cache" "${run[@]}" >"$d/log" 2>&1 </dev/null &
+  set +m
+  pids="$pids $!:$SECONDS:$1:$2:$3"
+}
+reap() { # reap <n>: wait until at most n suites run; a line for each that ended
+  local max="$1" j p s0 n pass t rc tag left
+  while :; do
+    left=""
+    for j in $pids; do
+      IFS=: read -r p s0 n pass t <<<"$j"
+      if kill -0 "$p" 2>/dev/null; then
+        left="$left $j"
+        continue
+      fi
+      rc=0
+      wait "$p" || rc=$?
+      tag=""
+      [ "$pass" = path ] || tag=" ($pass)"
+      if [ "$rc" -ne 0 ]; then
+        cat "$work/job/$n/log" >&2
+        fail "suite $t$tag after $((SECONDS - s0)) s (its output above)"
+      fi
+      echo "release_check: suite ok $t$tag $((SECONDS - s0)) s"
+    done
+    pids="$left"
+    set -- $pids
+    [ $# -gt "$max" ] || return 0
+    sleep 0.2 2>/dev/null || sleep 1
   done
-done
+}
+n=0
+while read -r t <&3; do
+  [ -n "$t" ] || continue
+  for pass in $passes; do
+    n=$((n + 1))
+    reap $((jobs - 1))
+    start "$n" "$pass" "$t"
+  done
+done 3<<EOF
+$tests
+EOF
+reap 0
 
 # 7. plugin validate
 if command -v claude >/dev/null 2>&1; then

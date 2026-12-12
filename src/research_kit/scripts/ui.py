@@ -1028,8 +1028,18 @@ def main(argv: list[str]) -> int:
         sigs.append(signal.SIGHUP)
     old: dict[int, Any] = {s: signal.signal(s, _on_term) for s in sigs}
     state: Path | None = None
+    held: set[int | signal.Signals] | None = None
     try:
-        state = _write_state(server.server_port, repo)
+        # a stop signal waits while the state files are written, so it ends the
+        # viewer only once `state` is set and finally removes the file (DB-224);
+        # main is the only thread yet, so its mask holds the signal for the process
+        if hasattr(signal, "pthread_sigmask"):  # not on Windows
+            held = signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
+        try:
+            state = _write_state(server.server_port, repo)
+        finally:
+            if held is not None:  # a held signal raises KeyboardInterrupt here
+                signal.pthread_sigmask(signal.SIG_SETMASK, held)
         # what the terminal cannot encode in the repo path becomes "?" (DB-73)
         _say(f"rk ui: {repo} at {url}")
         if state is None:  # after the first line, which is the one that is read

@@ -296,6 +296,52 @@ bump 0.1.1
 commit src/research_kit/scripts/test_fail.py 'import sys; sys.exit(1)' 'core: failing suite'
 expect 1 'FAIL suite src/research_kit/scripts/test_fail.py' 'a failing suite under src is run' gate
 
+# DB-223: suites run side by side (RK_GATE_JOBS, by default the CPU count, at most 8;
+# 1 = one after another). A failing suite fails the gate with its whole output as one
+# block and ends the suites still running, with their processes. RDV is a folder the
+# test suites share; one pass only (no system python), so each suite runs once.
+pgate() { # pgate <rdv> [VAR=value...]: the gate on this branch
+  mkdir -p "$1"
+  env RDV="$1" RK_SYSTEM_PYTHON="$T/none" "${@:2}" bash scripts/release_check.sh
+}
+branch parallel
+meet() { # a suite that passes only while suite <other> runs at the same time
+  printf 'touch "$RDV/%s"; i=0\nuntil [ -f "$RDV/%s" ]; do\n  i=$((i + 1)); [ $i -lt 50 ] || exit 1; sleep 0.1\ndone\n' "$1" "$2"
+}
+put scripts/test-meet-a.sh "$(meet a b)"
+commit scripts/test-meet-b.sh "$(meet b a)" 'scripts: two suites that meet'
+expect 0 'suite ok scripts/test-meet-b\.sh [0-9]+ s$' 'RK_GATE_JOBS=2: two suites side by side' \
+  pgate "$T/rdv1" RK_GATE_JOBS=2
+if [ "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)" -gt 1 ]; then
+  expect 0 'suite ok scripts/test-meet-a\.sh' 'by default suites run side by side' pgate "$T/rdv2"
+fi
+expect 1 'FAIL suite scripts/test-meet-a\.sh' 'RK_GATE_JOBS=1: one after another' \
+  pgate "$T/rdv3" RK_GATE_JOBS=1
+expect 1 'RK_GATE_JOBS=0: give a whole number' 'RK_GATE_JOBS=0 is refused' pgate "$T/rdv4" RK_GATE_JOBS=0
+expect 1 'RK_GATE_JOBS=x: give a whole number' 'RK_GATE_JOBS=x is refused' pgate "$T/rdv4" RK_GATE_JOBS=x
+branch parfail
+put scripts/test-a-slow.sh 'sleep 30 & echo $! >"$RDV/slow.pid"; wait'
+put scripts/test-b-fail.sh 'for i in $(seq -w 1 30); do echo "b-line-$i"; done; exit 1'
+commit scripts/test-c-chatty.sh 'for i in $(seq 1 30); do echo c-line; sleep 0.1; done' \
+  'scripts: a slow, a failing and a chatty suite'
+parfail() { # the gate's exit, its b-/c- lines on one line, the slow suite's sleep, its time
+  local o rc=0 s0=$SECONDS p
+  o="$(pgate "$1" RK_GATE_JOBS=3 2>&1)" || rc=$?
+  printf '%s\n' "$o"
+  echo "rc: $rc"
+  echo "lines: $(printf '%s\n' "$o" | grep -E '^[bc]-line' | tr '\n' ' ')"
+  p="$(cat "$1/slow.pid" 2>/dev/null || echo none)"
+  if kill -0 "$p" 2>/dev/null; then echo "slow: running"; kill "$p"; else echo "slow: gone"; fi
+  echo "took: $((SECONDS - s0)) s"
+}
+pf="$(parfail "$T/rdv5")"
+expect 0 '^rc: 1$' 'a failing suite among others fails the gate' printf '%s\n' "$pf"
+expect 0 'FAIL suite scripts/test-b-fail\.sh' 'the FAIL line names the failing suite' printf '%s\n' "$pf"
+expect 0 "^lines: $(seq -w 1 30 | sed 's/^/b-line-/' | tr '\n' ' ')\$" \
+  'a failing suite: its whole output, one block, no other suite in it' printf '%s\n' "$pf"
+expect 0 '^slow: gone$' 'a failure ends the running suites with their processes' printf '%s\n' "$pf"
+expect 0 '^took: ([0-9]|1[0-9]) s$' 'a failure does not wait for the running suites' printf '%s\n' "$pf"
+
 # R19: the AGENTS.md template is at most 24,576 bytes
 tplsize() { # <bytes>: a template file of exactly that size, new stamp
   local s='<!-- research-kit: 2026-01-03a -->'

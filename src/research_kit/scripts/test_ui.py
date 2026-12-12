@@ -1910,6 +1910,36 @@ def test_state_file_removed_on_sighup() -> None:
     state_file_removed_on_signal(signal.SIGHUP)
 
 
+def test_state_file_removed_on_signal_while_written() -> None:
+    """DB-224: a stop signal that lands after <port>.json is written but before
+    main() holds its path waits until it does, so the file is still removed. The
+    window is forced: the writer sends SIGTERM to this thread (main() is the only
+    thread of a real viewer) right after <port>.json."""
+    real: Callable[[str, str], Path | None] = ui._write_in_state_dir
+
+    def write_then_term(name: str, text: str) -> Path | None:
+        got: Path | None = real(name, text)
+        if name.endswith(".json"):
+            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+        return got
+
+    with tmpdir() as tmp, port_run(1) as (socks, ports):
+        repo: Path = mk_repo(tmp, TWO)
+        state: Path = tmp / "cache" / "ui"
+        socks[0].close()
+        with patched(
+            STATE_DIR=state,
+            DIST=mk_dist(tmp),
+            DEFAULT_PORT=ports[0],
+            PORT_TRIES=1,
+            ThreadingHTTPServer=QuickServer,
+            _write_in_state_dir=write_then_term,
+        ):
+            rc, _, err = call_main_io(["--repo", str(repo), "--no-open"])
+        assert rc == 0, (rc, err)
+        assert not (state / f"{ports[0]}.json").exists(), "state file left behind"
+
+
 def state_file_removed_on_signal(sig: int) -> None:
     """A real viewer process (started here, stopped here) with HOME in a temp
     dir: the state file lands in ~/.cache/research-kit/ui and `sig` removes it."""
