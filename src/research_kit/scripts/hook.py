@@ -35,6 +35,11 @@ from pathlib import Path, PureWindowsPath
 # The hook's Python runs on Windows: native (win32), or MSYS / Cygwin under Git Bash
 # (their sys.platform is "msys" / "cygwin" and os.name is "posix").
 WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name == "nt"
+# the session id lookup order: this module may not import ledger (D-288), so it keeps
+# its own copy of ledger.SID_CHAIN; test_ledger compares the two
+SID_CHAIN: tuple[str, ...] = (
+    "RK_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"
+)
 # ponytail: the PS_* rules (PowerShell, cmd) read the text of the command, so
 # obfuscation passes: Re`move-Item, & (Get-Command Remove-Item), a base64 string through
 # Invoke-Expression, Start-Process cmd -ArgumentList '/c del x', wsl rm, pwsh /ec. The
@@ -2704,12 +2709,19 @@ def _hook_input() -> dict[str, object]:
     return _stdin_json() or {}
 
 
+def _env_sid() -> str:
+    """The first non-blank variable of SID_CHAIN, else '' (ledger.session_id's copy)."""
+    for var in SID_CHAIN:
+        sid: str = os.environ.get(var, "").strip()
+        if sid:
+            return sid
+    return ""
+
+
 def _hook_sid(data: dict[str, object]) -> str:
-    """The session id of the hook input (`session_id`), else CLAUDE_CODE_SESSION_ID;
-    '' for neither."""
-    return _field(data, "session_id").strip() or os.environ.get(
-        "CLAUDE_CODE_SESSION_ID", ""
-    ).strip()
+    """The session id of the hook input (`session_id`), else `_env_sid()`; '' for
+    neither."""
+    return _field(data, "session_id").strip() or _env_sid()
 
 
 def _rk_lines(rk: str) -> None:
@@ -2894,8 +2906,8 @@ def snapshot(root: str, tok: str) -> str:
 def snapshot_main(argv: list[str]) -> int:
     """`rk handoff snapshot [--token TOK]`: write the state file of this repo (the
     ledger repo found from CLAUDE_PROJECT_DIR or the current folder), print its path;
-    TOK defaults to this session's token (`rk token` for RK_SESSION_ID or
-    CLAUDE_CODE_SESSION_ID), none without a session id. Exit 1 when there is no
+    TOK defaults to this session's token (`rk token` for the first of RK_SESSION_ID,
+    CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID), none without a session id. Exit 1 when there is no
     ledger or the file cannot be written, 2 for a bad call."""
     tok: str | None = None
     if argv[:1] != ["snapshot"] or len(argv) not in (1, 3) or argv[1:2] not in (
@@ -2919,11 +2931,7 @@ def snapshot_main(argv: list[str]) -> int:
     if not os.environ.get("RK_BIN") and os.path.isfile(me) and os.access(me, os.X_OK):
         os.environ["RK_BIN"] = me  # shell run by path (uvx, a venv) still finds rk
     if tok is None:
-        sid: str = (
-            os.environ.get("RK_SESSION_ID", "").strip()
-            or os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
-        )
-        tok = _token(root, sid)
+        tok = _token(root, _env_sid())
     path: str = snapshot(root, tok)
     if not path:
         print("error: the state file could not be written", file=sys.stderr)

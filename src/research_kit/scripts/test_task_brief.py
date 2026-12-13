@@ -26,7 +26,9 @@ HERE: Path = Path(__file__).resolve().parent
 PKG: Path = HERE.parent
 RK: Path = HERE / "rk.py"
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_task_brief-"))
-DENY_ENV: tuple[str, ...] = ("CLAUDE_CODE_SESSION_ID", "RK_SESSION_ID", "RK_HARNESS")
+DENY_ENV: tuple[str, ...] = (
+    "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "RK_SESSION_ID", "RK_HARNESS"
+)
 NOTE: str = (
     "DELIVERABLE: the demo module at src/demo.py NOT IN SCOPE: the other modules "
     "CHECK: python3 -m unittest"

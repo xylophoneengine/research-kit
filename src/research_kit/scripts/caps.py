@@ -3,7 +3,8 @@
 One capability file per tool, src/research_kit/adapters/<harness>.json (I1): the six
 verbs (ASK, SPAWN, MESSAGE, ROSTER, DONE, WAIT) with a short name and a form, and the
 five guards with the hook event that enforces each, or null for advisory. Detection is
-the agent axis only: RK_HARNESS, else CLAUDE_CODE_SESSION_ID, else none. The hook
+the agent axis only: RK_HARNESS, else CODEX_THREAD_ID (codex), else
+CLAUDE_CODE_SESSION_ID (claude-code), else none. The hook
 module never reads these files (arch4 R5): `guards.*.event` says what the hook does,
 test_caps.py compares it with the hook's EVENTS.
 """
@@ -30,6 +31,12 @@ FORM_MAX: int = 160
 RULE_MAX: int = 200
 LINE_MAX: int = 200  # bytes of the verb line (I3)
 FALLBACK: str = "none"
+# harness and the variable that proves it, in detection order: a Codex shell can
+# inherit CLAUDE_CODE_SESSION_ID, so codex goes first; each name is in <harness>.json
+DETECT: tuple[tuple[str, str], ...] = (
+    ("codex", "CODEX_THREAD_ID"),
+    ("claude-code", "CLAUDE_CODE_SESSION_ID"),
+)
 
 
 def known() -> list[str]:
@@ -41,14 +48,24 @@ def _env(env: Mapping[str, str] | None) -> Mapping[str, str]:
     return os.environ if env is None else env
 
 
+def detect_env(env: Mapping[str, str] | None = None) -> str:
+    """The first DETECT harness whose variable is non-empty, else none; RK_HARNESS is
+    ignored (the tool the process runs in, not the one the user named)."""
+    e: Mapping[str, str] = _env(env)
+    for harness, var in DETECT:
+        if e.get(var):
+            return harness
+    return FALLBACK
+
+
 def detect(env: Mapping[str, str] | None = None) -> str:
     """RK_HARNESS non-empty and known: that harness; non-empty and unknown: none; else
-    CLAUDE_CODE_SESSION_ID non-empty: claude-code; else none (R2)."""
+    `detect_env` (R2)."""
     e: Mapping[str, str] = _env(env)
     named: str = e.get("RK_HARNESS", "")
     if named:
         return named if named in known() else FALLBACK
-    return "claude-code" if e.get("CLAUDE_CODE_SESSION_ID") else FALLBACK
+    return detect_env(e)
 
 
 def check(data: object, stem: str) -> list[str]:
@@ -150,8 +167,14 @@ def main(argv: list[str]) -> int:
     if named and named not in known():
         note = (f" (RK_HARNESS={named} is not a known harness; known: "
                 f"{', '.join(known())})")
+    shown: str = detect()
     try:
-        sys.stdout.write(render(detect(), note))
+        sys.stdout.write(render(shown, note))
     except ValueError as e:  # a broken file: still exit 0, one line says why
         print(f"harness: {FALLBACK} (no capability file: {e})")
+        return 0
+    live: str = detect_env()  # DB-237: its hooks run whatever RK_HARNESS names
+    if named in known() and live not in (FALLBACK, named):
+        print(f"note: the {live} hooks still enforce their guards; "
+              f"this list shows {named}")
     return 0

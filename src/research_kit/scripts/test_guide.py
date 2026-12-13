@@ -137,7 +137,7 @@ def test_render_selects_parts_and_fills_placeholders() -> None:
 
 def test_render_refuses_a_broken_text() -> None:
     bad: dict[str, str] = {
-        "unknown harness in a marker": "<!-- rk:for codex -->\nx\n<!-- /rk:for -->\n",
+        "unknown harness in a marker": "<!-- rk:for no-such-tool -->\nx\n<!-- /rk:for -->\n",
         "unclosed part": "<!-- rk:for none -->\nx\n",
         "nested part": "<!-- rk:for none -->\n<!-- rk:for none -->\n<!-- /rk:for -->\n",
         "stray close": "x\n<!-- /rk:for -->\n",
@@ -152,7 +152,7 @@ def test_render_refuses_a_broken_text() -> None:
             continue
         raise AssertionError(f"{name}: rendered")
     try:
-        guide.render("x\n", "codex")
+        guide.render("x\n", "no-such-tool")
     except ValueError:
         pass
     else:

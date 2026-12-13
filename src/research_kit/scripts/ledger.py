@@ -138,7 +138,9 @@ KIT_VERSION: Path = SCRIPT.parents[1] / "VERSION"
 TEMPLATE_DIR: Path = SCRIPT.parents[1] / "template"
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
 RK_SID_ENV: str = "RK_SESSION_ID"  # set by the hooks; read first (arch1-r6 I6)
-SID_NAMES: str = f"{RK_SID_ENV} or {SID_ENV}"  # for messages and help texts
+# the session id lookup order; hook.py keeps its own copy (D-288), a test compares
+SID_CHAIN: tuple[str, ...] = (RK_SID_ENV, "CODEX_THREAD_ID", SID_ENV)
+SID_NAMES: str = "RK_SESSION_ID, CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID"  # messages
 # stamp on line 1 of AGENTS.md and kind files (rk.py sync reads the same)
 STAMP_RE: re.Pattern[str] = re.compile(
     r"<!-- (?:research-kit|research-kit-kind \S+|paper-playbook): (\S+) -->"
@@ -570,11 +572,13 @@ def make_event(
 
 
 def session_id() -> str:
-    """The calling session's id: RK_SESSION_ID when not blank, else
-    CLAUDE_CODE_SESSION_ID, else '' (the one lookup of the core, I6)."""
-    return (
-        os.environ.get(RK_SID_ENV, "").strip() or os.environ.get(SID_ENV, "").strip()
-    )
+    """The calling session's id: the first non-blank variable of SID_CHAIN, else ''
+    (the one lookup of the core, I6)."""
+    for var in SID_CHAIN:
+        sid: str = os.environ.get(var, "").strip()
+        if sid:
+            return sid
+    return ""
 
 
 def _claimed(state: dict[str, Entry], sess: str) -> Entry | None:

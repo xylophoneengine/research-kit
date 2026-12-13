@@ -1,0 +1,52 @@
+{
+  "harness": "codex",
+  "detect": {"env": "CODEX_THREAD_ID"},
+  "verbs": {
+    "ASK": {
+      "short": "numbered-options",
+      "form": "numbered options in plain text (request_user_input is plan-mode only); a question that need not block goes to rk add deferred --owner user"
+    },
+    "SPAWN": {
+      "short": "spawn_agent",
+      "form": "spawn_agent with task_name t_<n>_<name>, model and reasoning_effort from the rk task-brief tier line, and a message giving the brief path"
+    },
+    "MESSAGE": {
+      "short": "send_message",
+      "form": "send_message to the worker's task name (no new turn), or followup_task for new work such as a fix round"
+    },
+    "ROSTER": {
+      "short": "list_agents",
+      "form": "list_agents, with rk list for the running tasks and their owners"
+    },
+    "DONE": {
+      "short": "report-file",
+      "form": "the report file, then a final message DONE <report path> or BLOCKED <reason>"
+    },
+    "WAIT": {
+      "short": "wait_agent",
+      "form": "wait_agent with a capped timeout, never a silent wait"
+    }
+  },
+  "guards": {
+    "delete": {
+      "event": "pre-tool",
+      "rule": "no rm, rmdir or git rm in a repo: a file goes to pm/waste with waste.sh, which the lead runs"
+    },
+    "ledger": {
+      "event": "pre-tool",
+      "rule": "no hand edit of pm/ledger.jsonl, pm/STATUS.md or the viewer stores: every ledger write goes through rk"
+    },
+    "brief": {
+      "event": "pre-tool",
+      "rule": "a team brief (DELIVERABLE: ...) is checked by rk brief-check before it is sent; a refusal names what is missing"
+    },
+    "teammate-line": {
+      "event": "pre-tool",
+      "rule": "a teammate's shell line in a ledger repo that is not provably read-only or temp-folder-only is refused; the lead runs it"
+    },
+    "report-name": {
+      "event": null,
+      "rule": "a REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*.md name is a Claude Code Write quirk: advisory here, a report may carry any name"
+    }
+  }
+}

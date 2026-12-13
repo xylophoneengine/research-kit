@@ -78,8 +78,14 @@ def ledger_repo(name: str) -> Path:
 # ---- R1: the files ---------------------------------------------------------------
 
 
-def test_known_has_both() -> None:
-    assert caps.known() == ["claude-code", "none"], caps.known()
+def test_known_has_three() -> None:
+    assert caps.known() == ["claude-code", "codex", "none"], caps.known()
+
+
+def test_detect_order_is_explicit_and_matches_the_files() -> None:
+    assert [h for h, _ in caps.DETECT] == ["codex", "claude-code"]
+    for h, var in caps.DETECT:
+        assert caps.load(h)["detect"]["env"] == var, h
 
 
 def test_every_file_passes_the_schema() -> None:
@@ -174,8 +180,10 @@ def test_detect_rk_harness_known() -> None:
 
 
 def test_detect_rk_harness_unknown_is_none() -> None:
-    assert caps.detect({"RK_HARNESS": "codex"}) == "none"
-    assert caps.detect({"RK_HARNESS": "codex", "CLAUDE_CODE_SESSION_ID": "s"}) == "none"
+    assert caps.detect({"RK_HARNESS": "no-such-tool"}) == "none"
+    assert caps.detect(
+        {"RK_HARNESS": "no-such-tool", "CLAUDE_CODE_SESSION_ID": "s"}
+    ) == "none"
 
 
 def test_detect_rk_harness_wins_over_session_id() -> None:
@@ -187,6 +195,22 @@ def test_detect_session_id() -> None:
     assert caps.detect({"RK_HARNESS": "", "CLAUDE_CODE_SESSION_ID": "abc"}) == (
         "claude-code"
     )
+
+
+def test_detect_codex_branches() -> None:
+    assert caps.detect({"CODEX_THREAD_ID": "t"}) == "codex"
+    assert caps.detect(
+        {"CODEX_THREAD_ID": "t", "CLAUDE_CODE_SESSION_ID": "s"}
+    ) == "codex"
+    assert caps.detect({"CLAUDE_CODE_SESSION_ID": "s"}) == "claude-code"
+    assert caps.detect(
+        {"RK_HARNESS": "claude-code", "CODEX_THREAD_ID": "t"}
+    ) == "claude-code"
+    assert caps.detect(
+        {"RK_HARNESS": "no-such-tool", "CODEX_THREAD_ID": "t"}
+    ) == "none"
+    assert caps.detect_env({"RK_HARNESS": "none", "CODEX_THREAD_ID": "t"}) == "codex"
+    assert caps.detect_env({"CODEX_THREAD_ID": ""}) == "none"
 
 
 def test_detect_nothing_is_none() -> None:
@@ -225,12 +249,26 @@ def test_caps_claude_code_enforces_through_pre_tool() -> None:
 
 
 def test_caps_unknown_harness_says_so_and_exits_0() -> None:
-    rc, out, _ = rk(["caps"], TMP, RK_HARNESS="codex")
+    rc, out, _ = rk(["caps"], TMP, RK_HARNESS="no-such-tool")
     first: str = out.splitlines()[0]
     assert rc == 0 and first.startswith("harness: none ("), out
-    assert "RK_HARNESS=codex is not a known harness" in first, first
-    assert "known: claude-code, none" in first, first
+    assert "RK_HARNESS=no-such-tool is not a known harness" in first, first
+    assert "known: claude-code, codex, none" in first, first
     assert "enforced" not in out
+
+
+def test_caps_notes_the_hooks_of_another_detected_harness() -> None:  # DB-237
+    rc, out, _ = rk(["caps"], TMP, RK_HARNESS="none", CLAUDE_CODE_SESSION_ID="s")
+    assert out.splitlines()[-1] == (
+        "note: the claude-code hooks still enforce their guards; this list shows none")
+    rc, out, _ = rk(["caps"], TMP, RK_HARNESS="claude-code", CODEX_THREAD_ID="t")
+    assert out.splitlines()[-1] == (
+        "note: the codex hooks still enforce their guards; this list shows "
+        "claude-code")
+    rc, out, _ = rk(["caps"], TMP, RK_HARNESS="codex")  # nothing detected: no note
+    assert "note:" not in out and out.startswith("harness: codex\n"), out
+    rc, out, _ = rk(["caps"], TMP, CODEX_THREAD_ID="t")  # detected = shown: no note
+    assert "note:" not in out and out.startswith("harness: codex\n"), out
 
 
 def test_caps_with_an_argument_still_exits_0() -> None:
@@ -277,6 +315,14 @@ def test_session_start_leads_with_the_verb_line_in_both_modes() -> None:
         assert "T-1" in out
     rc, out, _ = rk(["session-start"], repo, CLAUDE_CODE_SESSION_ID="abc")
     assert out.startswith("verbs (claude-code): "), out
+
+
+def test_session_start_under_codex_prints_the_codex_verbs_first() -> None:
+    repo: Path = ledger_repo("r9c")
+    rc, out, _ = rk(["session-start"], repo, RK_HARNESS="codex")
+    assert out.splitlines()[0] == (
+        "verbs (codex): ASK=numbered-options SPAWN=spawn_agent MESSAGE=send_message "
+        "ROSTER=list_agents DONE=report-file WAIT=wait_agent; forms: rk caps"), out
 
 
 def test_session_start_verb_line_counts_in_the_budget() -> None:
