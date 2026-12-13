@@ -5,6 +5,8 @@ archive export that has no .git.
 Run: python3 -I scripts/test_plugin_layout.py
 """
 
+from __future__ import annotations
+
 import json
 import sys
 import traceback
