@@ -4819,6 +4819,23 @@ def _cmd_doctor(a: argparse.Namespace) -> int:
 FINISHED: tuple[str, ...] = ("done", "dropped", "superseded")
 UNFINISHED: tuple[str, ...] = ("open", "running", "staged", "shelved", "planned")
 RUN_ASKED: str = "   (the user is asked once)"
+RUN_ADVISORY: str = "   (no guard asks here: get the user's yes first)"
+
+
+def _run_suffix() -> str:
+    """The tail of the `run it:` line (DB-238): RUN_ASKED where the guard that
+    asks before a teardown --run is enforced (the hook asks once), RUN_ADVISORY
+    where it is advisory and nothing asks. None of the five guards names
+    teardown; `delete` (the guard on removing things) stands for it. No loader
+    or a file that cannot be loaded gets the advisory text: no ask is proven."""
+    if not LOAD:
+        return RUN_ADVISORY
+    caps: ModuleType = LOAD[0]("rk_caps", "caps.py")
+    try:
+        guards: dict[str, dict[str, str | None]] = caps.load(caps.detect())["guards"]
+    except ValueError:
+        return RUN_ADVISORY
+    return RUN_ASKED if guards["delete"]["event"] else RUN_ADVISORY
 
 
 @dataclass
@@ -5150,7 +5167,7 @@ def _cmd_teardown(a: argparse.Namespace) -> int:
             ids: str = "".join(f" {r.label}" for r in rem if r.task)
             brs: list[str] = [r.branch for r in rem if not r.task]
             more: str = f" --branch {' '.join(brs)}" if brs else ""
-            print(f"run it: rk teardown{ids}{more} --base {base} --run{RUN_ASKED}")
+            print(f"run it: rk teardown{ids}{more} --base {base} --run{_run_suffix()}")
         return 0
     n: dict[str, int] = {"removed": 0, "kept": 0, "failed": 0}
     for r in rows:

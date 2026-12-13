@@ -46,7 +46,7 @@ STAMP_LINE: re.Pattern[str] = re.compile(
 # the pm/ skeleton, and the compact block `rk init` writes even under none. Not
 # scanned: global-claude.md (the global-rules block, spec W9).
 TEMPLATE_GLOBS: tuple[str, ...] = (
-    "AGENTS.md", "kinds/*.md", "pm/*.md", "compact-instructions.md",
+    "AGENTS.md", "kinds/*.md", "pm/**/*.md", "compact-instructions.md",
 )
 GUARDS: int = 5  # guard lines of `rk caps` (arch4 I1, R3)
 

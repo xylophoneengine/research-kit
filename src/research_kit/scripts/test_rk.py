@@ -159,6 +159,28 @@ def test_init_full() -> None:
         assert "## Open handoffs" not in readme, readme
 
 
+def test_init_writes_goals_skeleton() -> None:
+    """DB-239: AGENTS.md start step 2 reads pm/living/GOALS.md, so init makes it;
+    sync --write fills a missing one and never overwrites an existing one."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = setup(Path(d))
+        code, out = run(rk.cmd_init, repo, ["software"], "light", "user")
+        assert code == 0, out
+        goals: Path = repo / "pm/living/GOALS.md"
+        text: str = goals.read_text()
+        for h in ("## Goal", "## Scope", "## Claims or targets"):
+            assert h in text, (h, text)
+        assert "never copied into stages" in text, text
+        goals.write_text("# Goals\n\nmine\n")
+        code, out = run(rk.cmd_sync, repo, True, False)
+        assert code == 0 and "up to date" in out, out
+        assert goals.read_text() == "# Goals\n\nmine\n"
+        goals.unlink()
+        code, out = run(rk.cmd_sync, repo, True, False)
+        assert code == 0 and "create pm/living/GOALS.md" in out, out
+        assert "## Goal" in goals.read_text()
+
+
 def test_init_light_has_no_stages() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = setup(Path(d))
