@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for `rk handoff snapshot` (W3, hook.py `snapshot`). Run: python3 -I
 test_snapshot.py (PASS/FAIL per test). The `rk hook pre-compact` rows live in
-adapters/claude-code/hooks/test-handoff-hook.sh and pass unchanged.
+adapters/plugin/hooks/test-handoff-hook.sh and pass unchanged.
 
 Each run gets a clean environment: no RK_HARNESS, no session ids, HOME and the cache
 folders in a temp dir; RK_BIN is a wrapper that runs this checkout's rk.py."""

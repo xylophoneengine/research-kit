@@ -139,7 +139,7 @@ for n in p1 p2; do
   for f in .git .gitignore .claude/settings.json .env .env.local; do exists "F4_glob_$n" "$T/projs/$n/$f"; done
 done
 # the delete guard: the launcher (0.3.2, D-421) running this checkout's rk (RK_HOOK_BIN)
-G="$HERE/../../../adapters/claude-code/hooks/rk-hook.sh"; RKH="$T/rk-under-test"
+G="$HERE/../../../adapters/plugin/hooks/rk-hook.sh"; RKH="$T/rk-under-test"
 printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$HERE/../scripts/rk.py" > "$RKH"
 chmod +x "$RKH"
 for c in "bash $W a b $T/projs/*/*" "bash $W a b ~/*" "$W a b \$HOME/{.[!.],}*"; do

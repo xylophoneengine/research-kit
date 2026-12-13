@@ -28,7 +28,7 @@ pyproject.toml ships none of it.
 | `--list` | list ids, tags and titles |
 | `--keep` | keep every temp repo (failing ones are always kept and named) |
 | `--timing` | print the median wall time of the prompt-hook steps (design R13, target 150 ms) and, per `target` scenario, `WOULD PASS NOW` or `still fails` |
-| `--plugin-root DIR` | plugin under test (the folder with `hooks/` and `skills/`, its core two levels up in `src/research_kit/scripts/`); default: `adapters/claude-code` of the clone this file lives in; also env `RK_SCENARIO_PLUGIN_ROOT` |
+| `--plugin-root DIR` | plugin under test (the folder with `hooks/` and `skills/`, its core two levels up in `src/research_kit/scripts/`); default: `adapters/plugin` of the clone this file lives in; also env `RK_SCENARIO_PLUGIN_ROOT` |
 | `--via sh` | hooks through the launcher `hooks/rk-hook.sh <event>` (running this core's rk) instead of `rk.py hook <event>` directly |
 | `--strict-xpass` | a `target` scenario that passes counts as a failure |
 | `--scenarios-dir DIR` | load `<letter><nn>_*.py` scenario files from DIR (repeatable) instead of the built-in ones; skips the self-test. Files may import a sibling module of their folder. Use it for scenarios that must not live in this tree |

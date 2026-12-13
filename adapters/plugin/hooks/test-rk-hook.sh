@@ -182,12 +182,12 @@ out="$(RK_BIN="$F/ok" bash "$L" pre-tool <<<"$(bash_in 'rm f')")"; is rk-pass "o
 # ---- hooks.json: every event goes through the launcher, 30 s per call, matchers unchanged
 J="$HOOKS/hooks.json"; json hooks.json "$(cat "$J")"
 got="$(jq -r '.hooks | to_entries[] | .key as $e | .value[] | "\($e)|\(.matcher // "")|\(.hooks[] | "\(.command)|\(.timeout)")"' "$J")"
-want='UserPromptSubmit||bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" prompt|30
-PreCompact||bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" pre-compact|30
-SessionStart|compact|bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" post-compact|30
-SessionStart|startup|resume|clear|fork|bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" start|30
-PreToolUse|Bash|PowerShell|bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" pre-tool|30
-PreToolUse|Agent|SendMessage|Edit|Write|MultiEdit|AskUserQuestion|bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" pre-tool|30'
+want='UserPromptSubmit||RK_HARNESS=claude-code bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" prompt|30
+PreCompact||RK_HARNESS=claude-code bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" pre-compact|30
+SessionStart|compact|RK_HARNESS=claude-code bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" post-compact|30
+SessionStart|startup|resume|clear|fork|RK_HARNESS=claude-code bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" start|30
+PreToolUse|Bash|PowerShell|RK_HARNESS=claude-code bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" pre-tool|30
+PreToolUse|Agent|SendMessage|Edit|Write|MultiEdit|AskUserQuestion|RK_HARNESS=claude-code bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" pre-tool|30'
 is hooks.json "$(printf '%s\n' "$want" | sort)" "$(printf '%s\n' "$got" | sort)"
 # the launcher never allows (D-309); the fallback's notice text is rk's install line (I7)
 [ "$(grep -cE "[\"']allow[\"']|permissionDecision.*allow" "$L")" = 0 ] || { echo "FAIL rk-hook.sh has an allow"; fail=1; }

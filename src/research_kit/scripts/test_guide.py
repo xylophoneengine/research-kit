@@ -27,7 +27,7 @@ HERE: Path = Path(__file__).resolve().parent
 RK: Path = HERE / "rk.py"
 PKG: Path = HERE.parent
 REPO: Path = HERE.parents[2]
-SKILLS: Path = REPO / "adapters" / "claude-code" / "skills"
+SKILLS: Path = REPO / "adapters" / "plugin" / "skills"
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_guide-"))
 MODELS: re.Pattern[str] = re.compile(r"haiku|sonnet|opus|fable", re.I)
 
@@ -308,7 +308,7 @@ def test_skill_stubs_point_at_existing_topics() -> None:
         if f.is_file() and f.name != "SKILL.md"
     )
     assert not leftovers, leftovers  # the scripts and texts moved into the package
-    agent: str = (REPO / "adapters/claude-code/agents/zotero-worker.md").read_text()
+    agent: str = (REPO / "adapters/plugin/agents/zotero-worker.md").read_text()
     assert "`rk guide zotero`" in agent and "CLAUDE_PLUGIN_ROOT" not in agent
 
 

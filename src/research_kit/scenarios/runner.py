@@ -116,16 +116,16 @@ def session_id(name: str) -> str:
 
 def core_scripts(root: Path) -> Path:
     """The core's scripts beside a plugin root: <clone>/src/research_kit/scripts for
-    <clone>/adapters/claude-code (T-270 step 0; 0.3.2 W1 layout, D-422)."""
+    <clone>/adapters/plugin (T-270 step 0; 0.3.3 W1 layout, D-457)."""
     return root.parent.parent / "src" / "research_kit" / "scripts"
 
 
 def resolve_plugin_root(arg: str | None, env: Mapping[str, str]) -> Path:
     """--plugin-root, else RK_SCENARIO_PLUGIN_ROOT, else the clone this file lives in
-    (<clone>/src/research_kit/scenarios: <clone>/adapters/claude-code)."""
+    (<clone>/src/research_kit/scenarios: <clone>/adapters/plugin)."""
     given: str = arg or env.get("RK_SCENARIO_PLUGIN_ROOT", "") or ""
     root: Path = (
-        Path(given).resolve() if given else HERE.parents[2] / "adapters" / "claude-code"
+        Path(given).resolve() if given else HERE.parents[2] / "adapters" / "plugin"
     )
     need: list[Path] = [core_scripts(root) / "rk.py", core_scripts(root) / "hook.py",
                         root / "hooks" / "rk-hook.sh"]

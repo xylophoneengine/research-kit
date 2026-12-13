@@ -9,7 +9,7 @@
     rk hook post-compact  SessionStart compact: the compaction lines
     rk hook prompt        UserPromptSubmit: a compact was announced, pointers
 
-Run by the Claude Code launcher (adapters/claude-code/hooks/rk-hook.sh, D-421), which
+Run by the Claude Code launcher (adapters/plugin/hooks/rk-hook.sh, D-421), which
 finds rk and, while rk is missing, too old or broken, refuses on its own what a guard
 protects and says so (D-284, D-297). The hooks reach the core only by running the
 installed rk as a subprocess (I3, D-288: $RK_BIN, rk on PATH, ~/.local/bin/rk). Hook

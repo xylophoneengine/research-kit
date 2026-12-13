@@ -8,16 +8,21 @@
   (`scripts/`, with the hooks' rules behind `rk hook <event>`), the `AGENTS.md`,
   kind and task-brief templates (`template/`), the long texts that `rk guide
   <topic>` prints (`guides/`), the capability files for each harness
-  (`adapters/`: `claude-code.json`, `none.json`), the tools shipped with rk
+  (`adapters/`: `claude-code.json`, `codex.json`, `none.json`), the tools shipped with rk
   (`tools/`: `waste.sh` and the Zotero preflight), the viewer (`ui/`, built bundle
   in `ui/dist/`), `VERSION`, and the scenario runner (`scenarios/`, not shipped).
-- `adapters/claude-code/`: the Claude Code plugin: the hook launcher
-  `hooks/rk-hook.sh` (every hook runs it) and `hooks/hooks.json`, short skills
-  that point at `rk guide <topic>` (Zotero included), commands, agents, and the
-  hook tests. It holds no copy of the core; it calls `rk`. The root
-  `.claude-plugin/marketplace.json` points the marketplace at this folder.
+- `adapters/plugin/`: the plugin for both CLIs. It holds both manifests
+  (`.claude-plugin/` and `.codex-plugin/`), the hook launcher `hooks/rk-hook.sh`
+  (every hook runs it) with `hooks/hooks.json` (Claude Code) and
+  `hooks/codex-hooks.json` (Codex), each setting `RK_HARNESS` for its CLI, short
+  skills that point at `rk guide <topic>` (Zotero included), commands, agents,
+  and the hook tests. It holds no copy of the core; it calls `rk`. The root
+  `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` point
+  the two marketplaces at this folder.
 
-Try a local change without installing: `claude --plugin-dir adapters/claude-code`.
+Try a local change without installing: Claude Code
+`claude --plugin-dir adapters/plugin`; Codex `codex plugin marketplace add <path
+of the clone>`, then `codex plugin add research-kit@research-kit`.
 The viewer needs only Python to run; npm is needed only to rebuild it from
 `src/research_kit/ui/`.
 
@@ -35,7 +40,8 @@ over 24 KiB; a plugin file, README or guide page that names a core file by
 path; a scan of what a push publishes for personal data (home paths, email
 addresses, secrets); any test suite under `adapters/`, `scripts/` or
 `src/`, or one outside them; `claude plugin validate`. To release, bump `src/research_kit/VERSION`
-and the plugin's `version` together.
+and both `adapters/plugin/.claude-plugin/plugin.json` and
+`adapters/plugin/.codex-plugin/plugin.json` together.
 
 The docs name commands, never core module files: write `rk caps` or
 `rk guide`, not the file behind it. Besides the test suites, the gate runs the

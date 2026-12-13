@@ -1634,7 +1634,7 @@ def test_local_add_kind_upgrade_refresh_exclude() -> None:
 # Red first, except R1, R2 and R7 (jr1 writes those texts in parallel).
 
 REPO_ROOT: Path = RK_PY.resolve().parents[3]  # the repo that holds README.md
-PLUGIN_ROOT: Path = REPO_ROOT / "adapters" / "claude-code"  # 0.3.2 W1 (D-422)
+PLUGIN_ROOT: Path = REPO_ROOT / "adapters" / "plugin"  # 0.3.3 W1 (D-457)
 
 
 def test_shipped_add_examples_carry_desc() -> None:

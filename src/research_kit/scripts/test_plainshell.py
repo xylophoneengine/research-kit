@@ -110,7 +110,7 @@ def test_skill_names_and_slash_commands_match_only_as_tokens() -> None:
     clean: tuple[str, ...] = (
         "pm/logs/team/2026-12-12-1200-abcd/", "notes/team/exp1-r1.md",
         "<REPORTS>/team-reports/", "./rk-hook.sh",
-        "adapters/claude-code/hooks/rk-hook.sh",
+        "adapters/plugin/hooks/rk-hook.sh",
         "the research-kit: kit", "from research-kit, the kit", "`rk guide team`",
         "a team of agents", "Agent tools", "SessionStarted", "x/team",
         "<!-- research-kit: 2026-12-12c -->",
