@@ -1,0 +1,26 @@
+== start
+rk() <the found rk>
+# [research-kit] Ledger tool: a Bash call keeps no shell state; start each Bash call that uses "rk" with the line above joined to the command by ";" (rk() {...}; rk list); zsh does not word-split a $RK variable; run from the repo root, teammates add --who <name>
+verbs (claude-code): ASK=AskUserQuestion SPAWN=Agent MESSAGE=SendMessage ROSTER=ListAgents DONE=SendMessage WAIT=background-watch; forms: rk caps
+kit <version>
+open 3 (running 0): task 1, decision 1, debt 1
+D-1   open    user <age>  keep the ledger plain
+T-1   open    sr1 <age>  first job
+DB-1  open    lead <age>  old wart
+[rk lookup] more of the ledger's records: rk find TEXT | rk inforce [TEXT] [--file PATH] | rk story | rk trace ID | rk pin ID
+== post
+[surviving-compaction] Context was just compacted and no handoff file of this session (handoff-YYYY-MM-DD-<token>.md, token: none, no session id) was found in <repo>/pm/handoffs/compact. Treat statements in the summary about running agents, running commands and uncommitted work as unverified; check them before acting.
+rk() <the found rk>
+# [research-kit] Ledger tool: a Bash call keeps no shell state; start each Bash call that uses "rk" with the line above joined to the command by ";" (rk() {...}; rk list); zsh does not word-split a $RK variable; run from the repo root, teammates add --who <name>
+verbs (claude-code): ASK=AskUserQuestion SPAWN=Agent MESSAGE=SendMessage ROSTER=ListAgents DONE=SendMessage WAIT=background-watch; forms: rk caps
+kit <version>
+open 3 (running 0): task 1, decision 1, debt 1
+D-1   open    user <age>  keep the ledger plain
+T-1   open    sr1 <age>  first job
+DB-1  open    lead <age>  old wart
+Compare the summary's "Decisions and done work" section with these newest entries; log what is missing (rk add decision ... --desc T / rk close ...) and show the user each receipt:
+2026-01-05T09:40 lead set T-2 done: second job
+2026-01-05T09:20 lead add D-1 open: keep the ledger plain
+2026-01-05T09:10 lead add DB-1 open: old wart
+2026-01-05T09:00 lead add T-1 open: first job
+[rk lookup] more of the ledger's records: rk find TEXT | rk inforce [TEXT] [--file PATH] | rk story | rk trace ID | rk pin ID

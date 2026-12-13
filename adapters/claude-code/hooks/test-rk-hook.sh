@@ -1,0 +1,196 @@
+#!/bin/bash
+# Self-check for the hook launcher rk-hook.sh (D-421, 0.3.2 W1): which rk it runs, how it
+# hands rk the input, and what it does when rk is missing, too old (exit 2 on `hook`) or
+# crashes: exit 0, a notice the user sees, and its own refusals for pre-tool (B1, N1, N3).
+# Fake rks only; the hook rules themselves are pinned by test-guard-delete.sh,
+# test-ledger-guard.sh, test-handoff-hook.sh and test-recall-hook.sh through this launcher.
+# /bin/bash <suite> tests the launcher under bash 3.2. Prints FAIL lines, exits 1 on any.
+HOOKS="$(cd "$(dirname "$0")" && pwd)"
+L="$HOOKS/rk-hook.sh"
+fail=0
+exec </dev/null
+unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID RK_HOOK_BIN RK_BIN CLAUDE_PROJECT_DIR
+export HOME="$(mktemp -d)" XDG_CACHE_HOME="$(mktemp -d)" CLAUDE_PLUGIN_ROOT=/PLUG
+NORKPATH=""; oifs=$IFS; IFS=:
+for d in $PATH; do [ -x "$d/rk" ] || [ -x "$d/rk.exe" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
+export PATH="$NORKPATH"
+has() { case "$3" in *"$2"*) ;; *) echo "FAIL $1 lacks: $2"; fail=1;; esac; }
+lacks() { case "$3" in *"$2"*) echo "FAIL $1 has: $2"; fail=1;; esac; }
+is() { [ "$2" = "$3" ] || { echo "FAIL $1: got [$3], want [$2]"; fail=1; }; }
+json() { printf '%s' "$2" | jq -e . >/dev/null 2>&1 || { echo "FAIL $1 is not JSON: $2"; fail=1; }; }
+I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
+OFF='Also off until then: the compaction handoff lines, the kit notice, and the teammate command and report-name rules.'
+
+# fake rks: ok records its argv and input and answers; old has no `hook` (argparse: exit 2);
+# crash writes half a JSON object, then dies
+F="$(mktemp -d)"
+mk() { printf '#!/bin/sh\n%s\n' "$2" > "$F/$1"; chmod +x "$F/$1"; }
+mk ok 'printf "%s\n" "$*" > "$0.argv"; /bin/cat > "$0.in"; echo "ok $*"'
+mk other '/bin/cat >/dev/null; echo "other $*"'
+mk old 'exit 2   # argparse: "invalid choice: hook" on stderr'
+mk crash 'printf "{\"hookSpecificOutput\": {\"permissionDecision\": "; exit 1'
+printf 'echo not run\n' > "$F/noexec"   # a file that is not executable
+mkdir -p "$F/dir"
+
+# ---- which rk runs the hook (N1): the first executable file of RK_HOOK_BIN, RK_BIN, PATH,
+# ~/.local/bin; rk.exe on Windows
+P1="$(mktemp -d)"; cp "$F/other" "$P1/rk"
+out="$(RK_HOOK_BIN="$F/ok" RK_BIN="$F/other" PATH="$P1:$PATH" bash "$L" start)"; is order-hookbin "ok hook start" "$out"
+out="$(RK_BIN="$F/ok" PATH="$P1:$PATH" bash "$L" prompt)"; is order-rkbin "ok hook prompt" "$out"
+out="$(PATH="$P1:$PATH" bash "$L" prompt)"; is order-path "other hook prompt" "$out"
+mkdir -p "$HOME/.local/bin"; cp "$F/ok" "$HOME/.local/bin/rk"
+out="$(bash "$L" pre-compact)"; is order-localbin "ok hook pre-compact" "$out"
+out="$(PATH="$P1:$PATH" bash "$L" pre-compact)"; is order-path-first "other hook pre-compact" "$out"
+# a non-executable RK_HOOK_BIN or RK_BIN, or a folder, counts as missing: the next one runs
+out="$(RK_HOOK_BIN="$F/noexec" RK_BIN="$F/dir" bash "$L" start)"; is order-noexec "ok hook start" "$out"
+rm -f "$HOME/.local/bin/rk"
+out="$(RK_BIN="$F/noexec" bash "$L" prompt)"; is noexec-missing "{\"systemMessage\": \"${I7//\"/\\\"}\"}" "$out"
+# an empty PATH entry is not the current folder: an rk there never runs
+out="$(cd "$P1" && PATH=":$PATH:" bash "$L" prompt)"; has empty-entry "rk is not installed" "$out"
+# Windows (OSTYPE msys or cygwin): rk.exe, never a plain rk
+W="$(mktemp -d)"; cp "$F/ok" "$W/rk.exe"; cp "$F/other" "$W/rk"
+for o in msys cygwin; do
+  out="$(OSTYPE=$o PATH="$W:$PATH" bash "$L" start)"; is "win-$o" "ok hook start" "$out"
+done
+out="$(OSTYPE=darwin23 PATH="$W:$PATH" bash "$L" start)"; is win-posix "other hook start" "$out"
+
+# ---- the harness (D-426, arch4 R5): claude-code when RK_HARNESS is unset or empty; a
+# user's own value wins
+mk harn '/bin/cat >/dev/null; echo "harness=$RK_HARNESS"'
+out="$(unset RK_HARNESS; RK_BIN="$F/harn" bash "$L" start)"; is harness-unset "harness=claude-code" "$out"
+out="$(RK_HARNESS= RK_BIN="$F/harn" bash "$L" start)"; is harness-empty "harness=claude-code" "$out"
+out="$(RK_HARNESS=other RK_BIN="$F/harn" bash "$L" start)"; is harness-own "harness=other" "$out"
+
+# ---- the input, read once (N3) and handed to rk whole
+in='{"session_id": "s1", "tool_name": "Bash", "tool_input": {"command": "echo \"a\\b\" | tr a b"}}'
+out="$(printf '%s' "$in" | RK_BIN="$F/ok" bash "$L" pre-tool)"; is pass-out "ok hook pre-tool" "$out"
+is pass-argv "hook pre-tool" "$(cat "$F/ok.argv")"; is pass-in "$in" "$(cat "$F/ok.in")"
+# a paused input is read to its end (crit8 B1)
+{ printf '%s' "${in:0:20}"; sleep 3; printf '%s' "${in:20}"; } | RK_BIN="$F/ok" bash "$L" pre-tool >/dev/null
+is paused-in "$in" "$(cat "$F/ok.in")"
+# a big input (200 kB) whole
+big="{\"prompt\": \"$(printf '%0200000d' 0)\"}"
+printf '%s' "$big" | RK_BIN="$F/ok" bash "$L" prompt >/dev/null; is big-in "$big" "$(cat "$F/ok.in")"
+# a stdin that stays open and sends nothing: rk runs with an empty input within ~2 s (DB-197)
+s0=$SECONDS; out="$(RK_BIN="$F/ok" bash "$L" start < <(sleep 9))"
+[ $((SECONDS - s0)) -le 4 ] || { echo "FAIL silent stdin took $((SECONDS - s0)) s"; fail=1; }
+is silent-out "ok hook start" "$out"; is silent-in "" "$(cat "$F/ok.in")"
+# no cat on PATH: the builtin read takes the whole input
+E="$(mktemp -d)"
+out="$(printf '%s' "$in" | RK_BIN="$F/ok" PATH="$E" /bin/bash "$L" pre-tool)"; is nocat-in "$in" "$(cat "$F/ok.in")"
+
+# ---- rk missing, old or crashed: for each event exit 0, a notice the user sees, never a
+# half-written JSON from rk (B1)
+for k in missing old crash; do
+  case $k in
+    missing) b=""; n="$I7";;
+    old) b="$F/old"; n="[research-kit] rk at $F/old failed on its hook entry (rk hook EVENT, exit 2): it is older than this plugin, or broken.";;
+    crash) b="$F/crash"; n="[research-kit] rk at $F/crash failed on its hook entry (rk hook EVENT, exit 1): it is older than this plugin, or broken.";;
+  esac
+  for ev in start pre-compact post-compact prompt pre-tool bogus ''; do
+    out="$(RK_BIN="$b" bash "$L" $ev <<<'{"tool_name": "Bash", "tool_input": {"command": "ls"}}')"; rc=$?
+    t="$k-${ev:-none}"; ne="${n//EVENT/${ev:-<none>}}"
+    is "$t-exit" 0 "$rc"; lacks "$t" "permissionDecision\": " "$out"
+    case "$ev" in
+      start) json "$t" "$out"
+        has "$t-message" "$ne" "$(printf '%s' "$out" | jq -r .systemMessage)"
+        has "$t-message" "$OFF" "$(printf '%s' "$out" | jq -r .systemMessage)"
+        has "$t-context" "$OFF" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)"
+        is "$t-event" SessionStart "$(printf '%s' "$out" | jq -r .hookSpecificOutput.hookEventName)";;
+      post-compact) has "$t" "[surviving-compaction]" "$out"; has "$t" "$ne" "$out"; lacks "$t" "systemMessage" "$out";;
+      pre-compact) has "$t" "$ne" "$out"; lacks "$t" "Instructions for this summary" "$out";;
+      pre-tool) is "$t" "" "$out";;   # ls passes: no decision, no notice per tool call
+      *) json "$t" "$out"; has "$t" "$ne" "$(printf '%s' "$out" | jq -r .systemMessage)";;
+    esac
+  done
+done
+
+# ---- pre-tool without a working rk: the launcher's own refusals (D-284, D-297, D-421)
+R="$(mktemp -d)"; mkdir -p "$R/pm" "$R/sub"; : > "$R/pm/ledger.jsonl"
+N="$(mktemp -d)"   # no ledger
+dec() { # dec <want> <label> <hook input>: the decision of the launcher with rk missing / old
+  local b got
+  for b in "" "$F/old" "$F/crash"; do
+    got="$(RK_BIN="$b" bash "$L" pre-tool <<<"$3")"; [ $? = 0 ] || { echo "FAIL $2 exit not 0"; fail=1; }
+    if [ -z "$got" ]; then got=none; else
+      json "$2" "$got"; got="$(printf '%s' "$got" | jq -r '.hookSpecificOutput.permissionDecision // "none"')"
+    fi
+    is "$2 (rk ${b:-missing})" "$1" "$got"
+  done
+}
+bash_in() { jq -n --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}'; }
+for c in 'rm -rf x' 'rm f' 'rmdir d' 'unlink f' 'git rm f' 'git rm -r --cached d' 'find . -name "*.o" -delete' \
+  'git clean -fdx' "python3 -c \"import shutil; shutil.rmtree('x')\"" "python3 -c 'import os; os.remove(\"f\")'" \
+  "python3 -c 'from pathlib import Path; Path(\"f\").unlink()'" 'ls; RM -RF x' $'echo x\nrm f' 'srm f' 'npx rimraf d' \
+  'echo x > pm/ledger.jsonl' 'echo x >> pm/ledger.jsonl' 'echo x >>pm/STATUS.md' 'date | tee -a pm/inbox.jsonl' \
+  'cp /tmp/l pm/ledger.jsonl' 'mv x ./pm//ledger.jsonl' 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl' \
+  'printf x > pm/stages/03b/LEDGER.md' 'echo x > C:\r\pm\ledger.jsonl' \
+  '"rm" -rf build' "'rm' -rf build" 'r\m -rf build' 'rsync -a --delete a/ b/' 'rsync -a --remove-source-files a/ b/' \
+  'truncate -s 0 pm/ledger.jsonl' 'sed -i 1d pm/ledger.jsonl' 'sed -i.bak 1d pm/STATUS.md' 'sed -Ei s/a/b/ pm/inbox.jsonl' \
+  'ln -sf /dev/null pm/ledger.jsonl' 'dd if=/dev/null of=pm/ledger.jsonl'; do
+  CLAUDE_PROJECT_DIR="$N" dec deny "deny: $c" "$(bash_in "$c")"
+done
+for c in 'ls -la' 'grep -n x pm/ledger.jsonl' 'cat pm/ledger.jsonl > /tmp/x' 'cp pm/ledger.jsonl /tmp/x' \
+  'git commit -m "remove the warm cache"' 'echo a-rm-b' 'python3 -c "print(1)"' 'git worktree list' 'rk list' \
+  'sed -n 1p pm/ledger.jsonl' 'sed --expression=1p pm/ledger.jsonl' 'rsync -a a/ b/' 'ln -s pm/ledger.jsonl /tmp/l' \
+  'dd if=pm/ledger.jsonl of=/tmp/x' 'git add pm/ledger.jsonl'; do
+  CLAUDE_PROJECT_DIR="$R" dec none "pass: $c" "$(bash_in "$c")"
+done
+CLAUDE_PROJECT_DIR="$N" dec ask "worktree remove" "$(bash_in 'git worktree remove ../w')"
+CLAUDE_PROJECT_DIR="$N" dec deny "worktree remove, subagent" \
+  "$(jq -n '{tool_name: "Bash", agent_id: "a1", tool_input: {command: "git worktree remove ../w"}}')"
+dec deny "PowerShell Remove-Item" "$(jq -n '{tool_name: "PowerShell", tool_input: {command: "Remove-Item -Recurse x"}}')"
+# a delete's reason has no install line; the waste helper ships with rk (W5), so it names
+# rk guide waste for the path
+r="$(bash "$L" pre-tool <<<"$(bash_in 'rm f')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+lacks delete-reason "rk is not installed" "$r"; has delete-reason "bash <the waste.sh rk ships: rk guide waste> <who>" "$r"
+# Edit, Write, MultiEdit of a ledger file and a team brief: denied only where a ledger is
+# (the project folder, a parent up to its git top level, or a linked worktree's main checkout)
+ed() { jq -n --arg t "$1" --arg p "$2" '{tool_name: $t, tool_input: {file_path: $p}}'; }
+for t in Edit Write MultiEdit; do
+  for p in "$R/pm/ledger.jsonl" "$R/pm/status.md" "$R/pm/viewer-notes.jsonl" "$R/pm/stages/01/LEDGER.md" 'C:\\r\\PM\\Ledger.jsonl'; do
+    CLAUDE_PROJECT_DIR="$R" dec deny "$t $p" "$(ed "$t" "$p")"
+    CLAUDE_PROJECT_DIR="$N" dec none "$t $p, no ledger" "$(ed "$t" "$p")"
+  done
+  CLAUDE_PROJECT_DIR="$R" dec none "$t README" "$(ed "$t" "$R/README.md")"
+done
+CLAUDE_PROJECT_DIR="$R/sub" dec deny "Edit from a subfolder" "$(ed Edit "$R/pm/ledger.jsonl")"
+dec deny "Edit, ledger from the cwd field" "$(jq -n --arg c "$R" --arg p "$R/pm/ledger.jsonl" '{tool_name: "Edit", cwd: $c, tool_input: {file_path: $p}}')"
+M="$(mktemp -d)"; WT="$(mktemp -d)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt"; : > "$M/pm/ledger.jsonl"
+printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$WT/.git"
+CLAUDE_PROJECT_DIR="$WT" dec deny "Write in a linked worktree" "$(ed Write "$WT/pm/ledger.jsonl")"
+r="$(CLAUDE_PROJECT_DIR="$R" bash "$L" pre-tool <<<"$(ed Edit "$R/pm/ledger.jsonl")" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+has ledger-reason "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool" "$r"
+case "$r" in *" $I7") ;; *) echo "FAIL ledger reason does not end with the install line: $r"; fail=1;; esac
+brief() { jq -n --arg t "$1" '{tool_name: $t, tool_input: {prompt: "DELIVERABLE: x\nTASK: T-1", message: "DELIVERABLE: x"}}'; }
+for t in Agent SendMessage; do
+  CLAUDE_PROJECT_DIR="$R" dec deny "$t brief" "$(brief "$t")"
+  CLAUDE_PROJECT_DIR="$N" dec none "$t brief, no ledger" "$(brief "$t")"
+  CLAUDE_PROJECT_DIR="$R" dec none "$t, no brief" "$(jq -n --arg t "$t" '{tool_name: $t, tool_input: {prompt: "look up X"}}')"
+done
+CLAUDE_PROJECT_DIR="$R" dec none "AskUserQuestion" '{"tool_name": "AskUserQuestion", "tool_input": {"questions": []}}'
+# another tool than the matchers' (arch4 I5): no output, whatever its input holds
+CLAUDE_PROJECT_DIR="$R" dec none "another tool" '{"tool_name": "Read", "tool_input": {"command": "rm -rf x", "file_path": "pm/ledger.jsonl"}}'
+CLAUDE_PROJECT_DIR="$N" dec deny "no tool_name: a shell command (0.3.1 rows)" '{"tool_input": {"command": "rm -rf x"}}'
+r="$(CLAUDE_PROJECT_DIR="$R" bash "$L" pre-tool <<<"$(brief Agent)" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+is brief-reason "A team brief is checked by rk brief-check. $I7" "$r"
+# rk answering: its deny (or no decision) is passed on as it is, the fallback does not run
+mk deny 'cat >/dev/null; echo "{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"rk says no\"}}"'
+out="$(RK_BIN="$F/deny" bash "$L" pre-tool <<<"$(bash_in ls)")"; has rk-deny '"rk says no"' "$out"
+out="$(RK_BIN="$F/ok" bash "$L" pre-tool <<<"$(bash_in 'rm f')")"; is rk-pass "ok hook pre-tool" "$out"
+
+# ---- hooks.json: every event goes through the launcher, 30 s per call, matchers unchanged
+J="$HOOKS/hooks.json"; json hooks.json "$(cat "$J")"
+got="$(jq -r '.hooks | to_entries[] | .key as $e | .value[] | "\($e)|\(.matcher // "")|\(.hooks[] | "\(.command)|\(.timeout)")"' "$J")"
+want='UserPromptSubmit||bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" prompt|30
+PreCompact||bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" pre-compact|30
+SessionStart|compact|bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" post-compact|30
+SessionStart|startup|resume|clear|fork|bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" start|30
+PreToolUse|Bash|PowerShell|bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" pre-tool|30
+PreToolUse|Agent|SendMessage|Edit|Write|MultiEdit|AskUserQuestion|bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" pre-tool|30'
+is hooks.json "$(printf '%s\n' "$want" | sort)" "$(printf '%s\n' "$got" | sort)"
+# the launcher never allows (D-309); the fallback's notice text is rk's install line (I7)
+[ "$(grep -cE "[\"']allow[\"']|permissionDecision.*allow" "$L")" = 0 ] || { echo "FAIL rk-hook.sh has an allow"; fail=1; }
+
+[ "$fail" = 0 ] && echo "rk-hook launcher tests ok"
+exit "$fail"

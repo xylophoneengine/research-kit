@@ -1,20 +1,20 @@
-<!-- research-kit-kind paper: 2026-12-11a -->
+<!-- research-kit-kind paper: 2026-12-12c -->
 # Kind: paper
 
 Rules for writing a research paper: literature, writing stages, citations. They add to the core `AGENTS.md`; they never relax it. Stage folders are `pm/stages/NN-paper-<topic>/` (full mode); in light mode the stage table is a checklist only. Evidence tags (CONFIRMED / LIKELY / GUESS), Done when, the ledger (core 4.2) works as in core. Placeholder `<ID>` = paper id from the appendix.
 
-## P0. Prerequisite: ARS skills (academic-research-skills plugin)
+## P0. Prerequisite: ARS skills (academic-research-skills)
 
-Paper pipeline runs on the ARS plugin. First session in a paper repo: lead checks it is present (skills named `academic-research-skills:*` in skill list, or `/plugin` shows it installed). Absent: ask user to install (recommended) or proceed without ARS. Plugin and slash commands are user-run (`/plugin` -> Marketplaces -> add/install `academic-research-skills`; give the command in its own message). Never improvise the pipeline silently. Update announced: tell user (`/plugin update academic-research-skills`); never update silently mid-stage. Why: a plugin change mid-stage changes what produced the deliverable.
+Paper pipeline runs on ARS, an optional skill pack of the agent tool. First session in a paper repo: lead checks it is present (`rk guide setup` says how in the tool in use). Absent: ask user to install (recommended) or proceed without ARS. Install and update are user-run (give the command in its own message). Never improvise the pipeline silently. Update announced: tell user; never update silently mid-stage. Why: a skill-pack change mid-stage changes what produced the deliverable.
 
-ARS = default tool for every literature and writing stage. Use it, don't reinvent. Which step in which stage: table in P2 (only stage -> mode map). Mode names: plugin `MODE_REGISTRY.md` (single source of truth); check names there when opening a stage.
+ARS = default tool for every literature and writing stage. Use it, don't reinvent. Which step in which stage: table in P2 (only stage -> mode map). Mode names: ARS's `MODE_REGISTRY.md` (single source of truth); check names there when opening a stage.
 
-- Invoke PARENT skill with mode arg on session model. Most light `/ars-*` slash commands pin a small model (frontmatter `model: sonnet`), so can't run on session model; check the command file before relying on it. Use pinned ones only for jobs fine on Sonnet (abstract, format convert).
-- ARS runs inside the working mode (one-on-one or team, core 1), not beside it. Interactive modes (plan, Socratic dialogue) = user dialogue, run in lead session. Every mode writing a deliverable file (scan, outline, full, revision) is driven by the lead one-on-one, or by a named teammate when a team runs. Output still goes through the critic loop (team skill) when a team runs and, for literature, always the cross-audit (P5.6). ARS plugin agents (`synthesis_agent`, `research_architect_agent`, `report_compiler_agent`) are dispatched by the skill itself; they don't replace the roster and aren't addressed via `SendMessage`.
+- Invoke PARENT skill with mode arg on session model. Shortcut commands that pin a smaller model: `rk guide setup`.
+- ARS runs inside the working mode (one-on-one or team, core 1), not beside it. Interactive modes (plan, Socratic dialogue) = user dialogue, run in lead session. Every mode writing a deliverable file (scan, outline, full, revision) is driven by the lead one-on-one, or by a named teammate when a team runs. Output still goes through the critic loop (`rk guide team`) when a team runs and, for literature, always the cross-audit (P5.6). ARS's own agents (`synthesis_agent`, `research_architect_agent`, `report_compiler_agent`) are dispatched by the skill itself; they don't replace the roster and aren't addressed via MESSAGE.
 - ARS outputs land in the stage folder named in `BRIEF.md`, never in `paper/` or `pm/` root.
 - Record in stage README which ARS skill + mode + version produced each deliverable. Why: reruns must be reproducible.
 
-## P1. First session (after steps 1-4 of the `/rk-init` first session)
+## P1. First session (after steps 1-4 of the first session, `rk guide setup`)
 
 1. ARS check (P0).
 2. Create `paper/library/pdfs/` and `paper/archive/`. `paper/manuscript/` waits until the draft stage.
@@ -46,7 +46,7 @@ Column `#` = order, not stage number (NN is the next free number, core 3.1). Ada
 
 `sr-screener` (ARS >= 3.23.0): only for systematic / scoping / rapid reviews, only on user request, as own stage `NNb` after a `deep-research` `systematic-review` (or `sr-screener` `protocol`) stage. Input = database exports (RIS / nbib / WoS / CSV) + protocol. Modes protocol -> pilot -> ta-screen -> ft-screen -> report. Its `literature_corpus` output becomes the passport (P5.8). `systematic-review` never hands over to it automatically.
 
-Freeze step at close (step 5 of the stage close checklist, research-kit skill): from the draft stage on, freeze `paper/manuscript/versions/vNN_<label>/` (sr). Why: reviews and response letters cite a fixed text.
+Freeze step at close (step 5 of the stage close checklist, `rk guide close`): from the draft stage on, freeze `paper/manuscript/versions/vNN_<label>/` (sr). Why: reviews and response letters cite a fixed text.
 
 ## P3. Existing material to adopt
 
@@ -65,7 +65,7 @@ paper/
     reviews/        simulated + real reviews, response letters
 ```
 
-Brief appends (team skill, brief template) for this kind:
+Brief appends (`rk guide team`, brief template) for this kind:
 - Research briefs state PDF reading mode (P5.4) and page-cite rule (P5.5).
 - Touching the reference manager: paste its rules (P5.2) into the brief.
 - Fetcher brief: step 1 = reference-manager check (P5.3).
@@ -94,10 +94,10 @@ Claims (in addition to core 5.1-5.2):
 
 ### P5.2 Reference manager (Zotero)
 
-Zotero writes follow the `research-kit-lit:zotero` skill: load it before any write; teammates that touch Zotero spawn as `research-kit-lit:zotero-worker`. Skill absent: ask the user to install the `research-kit-lit` plugin; until then, no attachments. Why: the skill carries the preflight and stop conditions.
-Rules to paste into every brief that touches the manager (the skill has the procedure):
+Zotero writes follow `rk guide zotero`: read it before any write; it names how a teammate that touches Zotero is spawned. Guide absent (rk older than 0.3.2): ask the user to update rk; until then, no attachments. Why: the guide carries the preflight and stop conditions.
+Rules to paste into every brief that touches the manager (the guide has the procedure):
 - Attach files only through the desktop client's own storage sync (WebDAV), never vendor cloud (quota). Write mode hybrid/web: do NOT attach; the tool may silently upload to cloud while its reply claims WebDAV.
-- New batch: attach ONE file first, verify it is not on the cloud (skill's `/file` check). Any error mentioning quota or cloud storage: stop, report exact text.
+- New batch: attach ONE file first, verify it is not on the cloud (the guide's `/file` check). Any error mentioning quota or cloud storage: stop, report exact text.
 - Group libraries: no attachments on group items (their files always sync through the vendor cloud). Tag only, file stays in `paper/library/pdfs/`, paper_ledger manager cell `KEY (group <id>) / <tag>`.
 - Writes (add, update, attach, collection edit) allow-listed in settings; anything else needs a user ask.
 - Tag search caps at 100 results: verify sync by per-key metadata or the local HTTP API.
@@ -135,7 +135,7 @@ Declare literature saturated explicitly (user decision entry, dated by the ledge
 
 ARS reads our sources only as `literature_corpus[]` in a Material Passport (`passport.yaml`); no adapter reads `paper_ledger.md`. Without a passport ARS searches external databases only and ignores paper_ledger. Needed in EVERY ARS literature / writing run after a source sync, not only adopted repos: `deep-research` (`lit-review`, `three-way-scan`, `full`, `systematic-review`), `academic-paper` (`outline-only`, `full`). `socratic` and `plan` never read it.
 - Build with a converter script in the stage's `code/`: paper_ledger -> passport, `obtained_via: other`, one entry per paper_ledger row, unfillable rows to `rejection_log.yaml`. Write `HANDOFF_ars_corpus.md` for it (goal, inputs, converter, validator, how the run locates the passport).
-- Validate with the plugin's `scripts/check_literature_corpus_schema.py --passport <file>`.
+- Validate with ARS's `scripts/check_literature_corpus_schema.py --passport <file>`.
 - Adapter dependencies (`requirements-dev.txt`): user installs, agents never do.
 - Rebuild after every paper_ledger change (any edit, not only a source sync); fresh iff passport `obtained_at` == paper_ledger mtime. The converter asserts the expected row count (bump it with each paper_ledger change) and has a selfcheck; full author lists live in a side file the converter reads (the paper_ledger row keeps "X et al."). First ARS run on a new passport: check the "PRE-SCREENED FROM USER CORPUS:" block sums to the entry count (a wrong path fails silently).
 - GOALS / research question first: corpus entries are screened against it like any search hit.
@@ -145,4 +145,4 @@ ARS reads our sources only as `literature_corpus[]` in a Material Passport (`pas
 
 - Plan stage: Socratic chapter-by-chapter (lead session, user dialogue), argument stress test on goals + numbers. Output `chapter_plan.md`, `insight_collection.md`. Each user decision is a decision entry (`rk add decision ... --owner user --desc "<for a human>"`, the user's words in `--note`).
 - Outline stage: structure, word budget per section, figure/table plan, evidence map (every claim -> source key), transitions, open items carried to draft; `claims_register.md`. Phase 0 confirms genre, venue, citation style, abstract language, length.
-- With a team, every written deliverable runs the critic loop (team skill) before the user sees it: writer teammate (expert) -> loop critic `crit1` + the round's disposable critic -> fix -> v2 -> v3 at most (two fix rounds), then escalate. One-on-one: the lead writes and reviews it against `claims_register.md`; a critic only on the user's ask (core 1). Keep every version. Why: the user's reading time is the scarcest review.
+- With a team, every written deliverable runs the critic loop (`rk guide team`) before the user sees it: writer teammate (expert) -> loop critic `crit1` + the round's disposable critic -> fix -> v2 -> v3 at most (two fix rounds), then escalate. One-on-one: the lead writes and reviews it against `claims_register.md`; a critic only on the user's ask (core 1). Keep every version. Why: the user's reading time is the scarcest review.

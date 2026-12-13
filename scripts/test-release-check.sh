@@ -44,7 +44,7 @@ commit() { # <file> <text> <message>
 }
 branch() { git checkout -q -B "$1" origin/main; }
 bump() { # <version>: plugin.json of research-kit and the core's VERSION, staged
-  put plugins/research-kit/.claude-plugin/plugin.json \
+  put adapters/claude-code/.claude-plugin/plugin.json \
     "{\"name\": \"research-kit\", \"version\": \"$1\"}"
   put src/research_kit/VERSION "$1"
 }
@@ -64,7 +64,7 @@ printf '%s\n' '# test identity' 'pat@example.invalid' '# accepted example' "$DEM
   >scripts/anon_allow.txt
 printf 'docs/\n' >.gitignore
 printf '# invented terms\nzorblax\nquuxington\nblue heron farm\n' >docs/private/denylist.txt
-put plugins/research-kit/.claude-plugin/plugin.json '{"name": "research-kit", "version": "0.1.0"}'
+put adapters/claude-code/.claude-plugin/plugin.json '{"name": "research-kit", "version": "0.1.0"}'
 put src/research_kit/VERSION '0.1.0'
 put "$TPL/AGENTS.md" '<!-- research-kit: 2026-01-01a -->'
 printf 'rule one\n' >>"$TPL/AGENTS.md"
@@ -75,6 +75,8 @@ git update-ref refs/remotes/origin/main HEAD
 branch clean
 commit notes.txt 'more plain notes' 'notes: more'
 expect 0 'release_check: PASS' 'clean range passes' gate
+expect 0 'release_check: no src/research_kit/scripts/rk.py at the tip, plain-shell proof skipped' \
+  'no rk core at the tip: the plain-shell proof (W9) is skipped with a line' gate
 expect 0 'anon_check: clean' 'clean range, explicit range' anon origin/main..HEAD
 
 # denylisted term in content, message, file name; output never repeats it
@@ -256,8 +258,8 @@ git update-ref -d refs/remotes/origin/pushed
 
 # version rule
 branch version
-commit plugins/research-kit/README.md 'readme' 'plugin: readme'
-expect 1 'FAIL plugins/research-kit changed .* version 0.1.0' 'plugin change without bump' gate
+commit adapters/claude-code/README.md 'readme' 'plugin: readme'
+expect 1 'FAIL adapters/claude-code changed .* version 0.1.0' 'plugin change without bump' gate
 bump 0.1.1
 git commit -qm 'plugin: 0.1.1'
 expect 0 'release_check: PASS' 'plugin change with bump' gate
@@ -265,7 +267,7 @@ expect 0 'release_check: PASS' 'plugin change with bump' gate
 # R10: plugin.json of research-kit equals src/research_kit/VERSION; a change
 # under src/research_kit/ counts as a change of the plugin
 branch vmis
-put plugins/research-kit/.claude-plugin/plugin.json '{"name": "research-kit", "version": "0.1.1"}'
+put adapters/claude-code/.claude-plugin/plugin.json '{"name": "research-kit", "version": "0.1.1"}'
 git commit -qm 'plugin: 0.1.1, VERSION left'
 expect 1 'FAIL .*plugin.json has version 0.1.1 but src/research_kit/VERSION has 0.1.0' 'plugin.json bumped alone' gate
 branch vmis2
@@ -279,15 +281,42 @@ branch emptyvers
 put src/research_kit/VERSION ''
 git commit -qm 'core: empty VERSION'
 expect 1 'FAIL .*src/research_kit/VERSION is missing or empty' 'an empty VERSION file' gate
+# 0.3.2 W9: with an rk core at the tip the gate runs the plain-shell proof
+# (plainshell.py scenario, then scan) on the export; a stub stands in for it here
+PSDIR=src/research_kit/scripts
+ps_stub() { # <exit of scenario> <exit of scan>: a plainshell.py that says so
+  printf '%s\n' 'import sys' "rc = {'scenario': $1, 'scan': $2}[sys.argv[1]]" \
+    "print('plain-shell ' + sys.argv[1] + (': template/AGENTS.md:4: SendMessage' if rc else ': ok'))" \
+    'sys.exit(rc)'
+}
 branch coreonly
+put "$PSDIR/plainshell.py" "$(ps_stub 0 0)"
 commit src/research_kit/scripts/rk.py '# core' 'core: change, no bump'
-expect 1 'FAIL plugins/research-kit changed .* version 0.1.0' 'core-only change without bump' gate
+expect 1 'FAIL adapters/claude-code changed .* version 0.1.0' 'core-only change without bump' gate
 bump 0.1.1
 git commit -qm 'core: 0.1.1'
 expect 0 'release_check: PASS' 'core-only change with bump' gate
+expect 0 'release_check: plain-shell scenario: ok' 'rk core at the tip: the plain-shell scenario runs' gate
+expect 0 'release_check: plain-shell scan: ok' 'rk core at the tip: the plain-shell scan runs' gate
+for ps in '1 0:scenario' '0 1:scan'; do
+  branch "ps-${ps#*:}"
+  bump 0.1.1
+  put "$PSDIR/rk.py" '# core'
+  commit "$PSDIR/plainshell.py" "$(ps_stub ${ps%:*})" "core: plain-shell ${ps#*:} fails"
+  expect 1 "FAIL plain-shell ${ps#*:} \\(above\\)" "a failing plain-shell ${ps#*:} fails the gate" gate
+  expect 1 "release_check: plain-shell ${ps#*:}: template/AGENTS.md:4: SendMessage" \
+    "the gate shows what the plain-shell ${ps#*:} found" gate
+done
+branch ps-export # the proof runs on the tip's export, not the working tree
+bump 0.1.1
+put "$PSDIR/rk.py" '# core'
+commit "$PSDIR/plainshell.py" "$(ps_stub 0 0)" 'core: plain-shell proof passes'
+printf '%s\n' "$(ps_stub 1 1)" >"$PSDIR/plainshell.py"
+expect 0 'release_check: plain-shell scan: ok' 'a dirty working tree does not change the proof' gate
+git checkout -q -- "$PSDIR/plainshell.py"
 branch pyproj # the root pyproject.toml defines the installed package
 commit pyproject.toml '[project]' 'package: pyproject, no bump'
-expect 1 'FAIL plugins/research-kit changed .* version 0.1.0' 'pyproject change without bump' gate
+expect 1 'FAIL adapters/claude-code changed .* version 0.1.0' 'pyproject change without bump' gate
 bump 0.1.1
 git commit -qm 'package: 0.1.1'
 expect 0 'release_check: PASS' 'pyproject change with bump' gate
@@ -295,6 +324,24 @@ branch srcsuite # the gate runs the tests under src/
 bump 0.1.1
 commit src/research_kit/scripts/test_fail.py 'import sys; sys.exit(1)' 'core: failing suite'
 expect 1 'FAIL suite src/research_kit/scripts/test_fail.py' 'a failing suite under src is run' gate
+branch adsuite # 0.3.2 B2: and the tests under adapters/
+bump 0.1.1
+commit adapters/claude-code/hooks/test-fail.sh 'exit 1' 'plugin: failing suite'
+expect 1 'FAIL suite adapters/claude-code/hooks/test-fail.sh' 'a failing suite under adapters is run' gate
+# a suite outside the discovered folders would never run: the gate fails
+for f in tools/test-x.sh guide/test_x.py test-top.sh; do
+  branch lostsuite
+  bump 0.1.1
+  commit "$f" 'exit 0' 'a suite outside'
+  expect 1 "^$f\$" "a suite at $f is named" gate
+  expect 1 'FAIL a test suite lies outside adapters/' "a suite at $f fails the gate" gate
+done
+# m8: an adapter whose plugin.json origin/main lacks (the 0.3.2 move) skips the bump
+# rule, and the gate log says so
+branch newadapter
+commit adapters/other/.claude-plugin/plugin.json '{"name": "other", "version": "0.1.0"}' 'adapter: new'
+expect 0 'adapters/other/.claude-plugin/plugin.json has no version on origin/main \(new path\), version bump rule skipped' \
+  'a new adapter path skips the bump rule' gate
 
 # DB-223: suites run side by side (RK_GATE_JOBS, by default the CPU count, at most 8;
 # 1 = one after another). A failing suite fails the gate with its whole output as one
@@ -395,18 +442,22 @@ corepath() { # <file> <text> <name>
   commit "$1" "$2" 'a core path'
   expect 1 "^$1:1:" "core path in $3" gate
 }
-corepath plugins/research-kit/hooks/guard-delete.sh 'python3 -I "$P/scripts/rk.py" list' 'a hook'
-corepath plugins/research-kit/hooks/hooks.json '"command": "python3 scripts/recall.py"' 'hooks.json'
-corepath plugins/research-kit/commands/rk-doctor.md 'run rk.py doctor' 'a command'
-corepath plugins/research-kit/skills/team/SKILL.md 'python3 -I ".../rk.py" list' 'a skill'
+corepath adapters/claude-code/hooks/guard-delete.sh 'python3 -I "$P/scripts/rk.py" list' 'a hook'
+corepath adapters/claude-code/hooks/hooks.json '"command": "python3 scripts/recall.py"' 'hooks.json'
+corepath adapters/claude-code/commands/rk-doctor.md 'run rk.py doctor' 'a command'
+corepath adapters/claude-code/skills/team/SKILL.md 'python3 -I ".../rk.py" list' 'a skill'
 corepath "$TPL/kinds/paper.md" 'run skills/research-kit/scripts/recall.py' 'the template'
 corepath README.md 'run rk.py' 'the README'
 corepath guide/install.md 'run rk.py' 'a guide page'
-corepath plugins/research-kit/hooks/rk_hook.py 'return _core() / "recall.py"' 'a by-path loader'
-corepath plugins/research-kit/skills/research-kit/SKILL.md 'see ${CLAUDE_PLUGIN_ROOT}/skills/research-kit/template/' 'a core folder'
+corepath adapters/claude-code/hooks/loader.py 'return _core() / "recall.py"' 'a by-path loader'
+# 0.3.2: the hook module and session.py are core modules too
+corepath adapters/claude-code/hooks/rk-hook.sh 'python3 "$C/hook.py" pre-tool' 'the launcher'
+corepath guide/install.md 'see session.py' 'a guide page naming session.py'
+corepath src/research_kit/guides/waste.md 'run python3 rk.py' 'a packaged guide (W5)'
+corepath adapters/claude-code/skills/research-kit/SKILL.md 'see ${CLAUDE_PLUGIN_ROOT}/skills/research-kit/template/' 'a core folder'
 # test files feed such names to the code under test as data; scenarios are not scanned (D-302)
-for f in plugins/research-kit/hooks/test-guard-delete.sh plugins/research-kit/hooks/test_x.py \
-  plugins/research-kit/scenarios/runner.py; do
+for f in adapters/claude-code/hooks/test-guard-delete.sh adapters/claude-code/hooks/test_x.py \
+  src/research_kit/scenarios/runner.py; do
   branch corepath
   bump 0.1.1
   commit "$f" '# python3 -I "$P/scripts/rk.py" list' 'a test file'
@@ -414,8 +465,8 @@ for f in plugins/research-kit/hooks/test-guard-delete.sh plugins/research-kit/ho
 done
 branch corepath
 bump 0.1.1
-commit plugins/research-kit/skills/research-kit/scripts/rk.py '# a copy' 'a core copy'
-expect 1 'FAIL plugins/research-kit holds core files' 'a core file inside the plugin' gate
+commit adapters/claude-code/skills/research-kit/scripts/rk.py '# a copy' 'a core copy'
+expect 1 'FAIL adapters/claude-code holds core files' 'a core file inside the plugin' gate
 branch corepath
 bump 0.1.1
 commit README.md 'a framework.py and a rk-py-like word' 'look-alike'
@@ -551,11 +602,11 @@ mv "$T/rk-gate.bak" "$R/.git/rk-gate"
 expect 0 "^$n0\$" 'no stamp written by these runs' nstamps
 expect 0 'version ok' 'none of them stamped: --reuse runs in full' full
 branch failstamp
-commit plugins/research-kit/README.md 'readme' 'plugin: readme, no bump'
+commit adapters/claude-code/README.md 'readme' 'plugin: readme, no bump'
 n0="$(nstamps)"
-expect 1 'FAIL plugins/research-kit changed' 'a FAIL' gate
+expect 1 'FAIL adapters/claude-code changed' 'a FAIL' gate
 expect 0 "^$n0\$" 'a FAIL writes no stamp' nstamps
-expect 1 'FAIL plugins/research-kit changed' '--reuse after a FAIL runs again' gate --reuse
+expect 1 'FAIL adapters/claude-code changed' '--reuse after a FAIL runs again' gate --reuse
 
 # the system tools are in the key (crit12 F2, F3): a run with RK_SYSTEM_PYTHON or
 # RK_SYSTEM_BASH set (a pass on other tools) writes a stamp the hook's run, which
@@ -692,17 +743,17 @@ rmain() { git --git-dir="$T/remote.git" rev-parse refs/heads/main; }
 # (the local origin/main moves with it, so it is no reference)
 main_is() { [ "$(rmain)" = "$1" ]; }
 branch relonly # fails only the version rule: plugin changed, version as on main
-commit plugins/research-kit/README.md 'readme' 'plugin: readme, no bump'
-expect nz 'release_check: FAIL plugins/' 'hook: version rule refuses a push to main' \
+commit adapters/claude-code/README.md 'readme' 'plugin: readme, no bump'
+expect nz 'release_check: FAIL adapters/' 'hook: version rule refuses a push to main' \
   git push -q origin relonly:main
 git tag relv relonly
-expect nz 'release_check: FAIL plugins/' 'hook: version rule refuses a tag' git push -q origin relv
+expect nz 'release_check: FAIL adapters/' 'hook: version rule refuses a tag' git push -q origin relv
 git tag -d relv >/dev/null
 expect 0 - 'hook: other branch skips the release gate, gets the anon check' \
   push_chk 'release_check:' 'refs/heads/relonly -> refs/heads/relonly: anon_check ' -- origin relonly
 # an update of that existing branch with a commit that fails the version rule:
 # still the anon check alone, the release gate runs on main and tags only
-commit plugins/research-kit/README.md 'readme again' 'plugin: readme again, no bump'
+commit adapters/claude-code/README.md 'readme again' 'plugin: readme again, no bump'
 expect 0 - 'hook: update of an existing other branch gets the anon check only' \
   push_chk 'release_check:' 'refs/heads/relonly -> refs/heads/relonly: anon_check ' -- origin relonly
 branch termref
@@ -725,12 +776,12 @@ commit notes.txt 'clean main update' 'notes: main update'
 branch okother
 commit notes.txt 'clean other' 'notes: other branch'
 branch relonly2 # an other ref that would fail the version rule
-commit plugins/research-kit/README.md 'readme two' 'plugin: readme two, no bump'
+commit adapters/claude-code/README.md 'readme two' 'plugin: readme two, no bump'
 m0="$(rmain)" # the remote's main before the refused pushes
 expect nz 'HIT denylist' 'hook: a failing other ref refuses the whole push' \
   git push -q origin cleanmain:main termref
 expect 0 - 'hook: the refused push left main alone' main_is "$m0"
-expect nz 'release_check: FAIL plugins/' 'hook: a failing main refuses the whole push' \
+expect nz 'release_check: FAIL adapters/' 'hook: a failing main refuses the whole push' \
   git push -q origin okother relonly:main
 expect 0 - 'hook: the second refused push left main alone' main_is "$m0"
 expect 1 - 'hook: the refused push left the clean ref out' \

@@ -191,14 +191,30 @@ each command prints its options with --help):
   rk story ...   rk trace <ID | PATH> ...
       (the project's story by stage and release; why an entry exists and what
       came of it)
+  rk caps   (the agent tool rk runs in: RK_HARNESS, else CLAUDE_CODE_SESSION_ID,
+      else none; its six verbs with their forms, its five guards as enforced or
+      advisory; exit 0)
+  rk guide [<topic>] [--for <harness>]   (the kit's long texts for the agent tool
+      in use, or the one --for names; no topic: the topic list)
+  rk handoff snapshot [--token TOK]   (write pm/handoffs/compact/auto-<stamp>
+      [-TOK].md: rk list, rk recent -n 30, git status --short; what the PreCompact
+      hook writes, from any shell)
+  rk task-brief T-n --to NAME [--round N] [--repo DIR] [--who W]   (write the
+      teammate brief of an open task into its report folder, mark the task running,
+      print the brief's path and the tier used; the task note must carry
+      DELIVERABLE: ... NOT IN SCOPE: ... [CHECK: ...])
 
 Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk session-start [--mode start|post] [--clear] [--budget N] [--repo DIR]
-      (the start block: doctor --start, rk list, after a compaction (post) the
-      newest entries, then the session's focus; at most N characters)
+      (the start block: the verb line (rk caps), doctor --start, rk list, after a
+      compaction (post) the newest entries, then the session's focus; at most N
+      characters)
   rk pointers --kind prompt|question|file [--path REL] [--budget N] < text
       (the decision pointers for a prompt, a question or a file, or nothing;
       a file's path comes from --path, else from stdin)
+  rk hook start|pre-compact|post-compact|prompt|pre-tool < hook input JSON
+      (the hooks' rules, hook.py; the plugin's launcher calls it for every
+      hook event; exit 2 for an unknown event)
   rk --version   (prints "rk <version>")
 """
 
@@ -396,6 +412,76 @@ def set_field(appendix: str, key: str, value: str) -> str:
         return pat.sub(lambda _m: line, appendix, count=1)
     sep: str = "" if appendix.endswith("\n") else "\n"
     return f"{appendix}{sep}{line}\n"
+
+
+# W7 (D-415): one appendix line per team role, `Tier <role>: <cli>, <model>, effort
+# <effort>` (arch4 I6). A role without a valid line takes its default, so a repo
+# synced from 0.3.1 works as before; `rk sync` keeps the repo's lines and adds none,
+# `rk init` writes the defaults (set_tiers).
+TIER_DEFAULT_MODEL: dict[str, str] = {
+    "junior": "haiku", "senior": "sonnet", "expert": "opus", "architect": "fable",
+    "critic": "opus",
+}
+TIER_CLI: str = "claude"
+TIER_EFFORT: str = "high"
+TIER_RE: re.Pattern[str] = re.compile(
+    r"([a-z0-9-]+)[ \t]*,[ \t]*([A-Za-z0-9._-]+)[ \t]*,[ \t]*effort[ \t]+"
+    r"(low|medium|high|xhigh)"
+)
+
+
+def tier_line(role: str, cli: str, model: str, effort: str) -> str:
+    return f"Tier {role}: {cli}, {model}, effort {effort}"
+
+
+def tier_of(appendix: str, role: str) -> tuple[tuple[str, str, str], str]:
+    """((cli, model, effort) of `role` read from the appendix, a warning): the
+    role's default and '' for a missing line; the default and one line saying why for
+    a malformed one."""
+    default: tuple[str, str, str] = (TIER_CLI, TIER_DEFAULT_MODEL[role], TIER_EFFORT)
+    value: str | None = get_field(appendix, f"Tier {role}")
+    if value is None:
+        return default, ""
+    m: re.Match[str] | None = TIER_RE.fullmatch(value)
+    if m is None:
+        return default, (
+            f'warning: appendix line "Tier {role}: {value}" is not '
+            f'"Tier {role}: <cli>, <model>, effort low|medium|high|xhigh"; the '
+            f"default ({', '.join(default[:2])}, effort {default[2]}) is used"
+        )
+    return (m.group(1), m.group(2), m.group(3)), ""
+
+
+def set_tiers(appendix: str) -> str:
+    """The default tier line of every role the appendix has none for, below the
+    `Git policy:` block (below `Integrator:` when there is one); the end when there
+    is no such line. A line that is there stays, as written."""
+    new: str = "".join(
+        tier_line(r, TIER_CLI, m, TIER_EFFORT) + "\n"
+        for r, m in TIER_DEFAULT_MODEL.items()
+        if get_field(appendix, f"Tier {r}") is None
+    )
+    at: re.Match[str] | None = re.search(
+        r"^Git policy:.*\n(?:Integrator:.*\n)?", appendix, re.M
+    )
+    if not new:
+        return appendix
+    if at is None:
+        return appendix + ("" if appendix.endswith("\n") else "\n") + new
+    return appendix[: at.end()] + new + appendix[at.end() :]
+
+
+def repo_tier(repo: Path, role: str) -> tuple[str, str, str]:
+    """`tier_of` for the AGENTS.md of `repo` (the defaults without a readable one);
+    a warning goes to stderr."""
+    try:
+        app: str = split(_read(repo / "AGENTS.md"), "repo AGENTS.md")[1]
+    except (OSError, UnicodeDecodeError, SystemExit):  # no file, or no appendix
+        app = ""
+    tier, warn = tier_of(app, role)
+    if warn:
+        print(warn, file=sys.stderr)
+    return tier
 
 
 def kinds_block(kinds: list[str]) -> str:
@@ -710,6 +796,7 @@ def cmd_init(
     head, app = split(template, "template")
     app = set_field(app, "Mode", mode)
     app = set_git(app, git_policy)
+    app = set_tiers(app)  # W7: the template file carries no tier text
     app = set_kinds(app, kinds)
     _write(target, head + app)
     dirs, files = _missing(repo_dir, mode)
@@ -1071,8 +1158,20 @@ def main() -> int:
     if sys.argv[1:] == ["--version"]:  # I1, R7: the hook compares it with plugin.json
         print(f"rk {ledger.kit_version()}")
         return 0
+    if len(sys.argv) > 1 and sys.argv[1] == "hook":  # the hooks' one entry (D-421)
+        return _load_sibling("rk_hook", "hook.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in SESSION_COMMANDS:  # I4, I5: the hooks'
         return _session().main(sys.argv[1:], _inproc)
+    if len(sys.argv) > 1 and sys.argv[1] == "caps":  # W6: the capability files
+        return _load_sibling("rk_caps", "caps.py").main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "task-brief":  # W8 (D-417)
+        return _load_sibling("rk_taskbrief", "taskbrief.py").main(
+            sys.argv[2:], repo_tier
+        )
+    if len(sys.argv) > 1 and sys.argv[1] == "handoff":  # W3: the PreCompact body
+        return _load_sibling("rk_hook", "hook.py").snapshot_main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "guide":  # W5: the guide topics
+        return _load_sibling("rk_guide", "guide.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
         return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "semantic":
@@ -1117,8 +1216,13 @@ def main() -> int:
         sub.add_parser(name, add_help=False)
     for name in (*RECALL_COMMANDS, *STORY_COMMANDS):  # main() dispatches
         sub.add_parser(name, add_help=False)
+    sub.add_parser("caps", add_help=False)  # dispatched in main() to caps.py
+    sub.add_parser("handoff", add_help=False)  # dispatched in main() to hook.py
+    sub.add_parser("task-brief", add_help=False)  # dispatched to taskbrief.py
+    sub.add_parser("guide", add_help=False)  # dispatched in main() to guide.py
     sub.add_parser("ui", add_help=False)  # dispatched in main() to ui.py
     sub.add_parser("semantic", add_help=False)  # dispatched in main() to semantic.py
+    sub.add_parser("hook", add_help=False)  # dispatched in main() to hook.py
     for name in SESSION_COMMANDS:  # main() dispatches them to session.py
         sub.add_parser(name, add_help=False)
     a: argparse.Namespace = p.parse_args()

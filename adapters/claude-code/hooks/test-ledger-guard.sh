@@ -1,0 +1,449 @@
+#!/bin/bash
+# Self-check for the ledger guard (rk hook pre-tool through the launcher rk-hook.sh):
+# t <deny|none> <tool_name> <tool_input field> <value>
+# (string value), tj <deny|none> <tool_name> '<tool_input JSON>'. Temp repos via mktemp -d,
+# left in place. Prints FAIL lines, exits 1 on any.
+HOOKS="$(cd "$(dirname "$0")" && pwd)"
+export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
+RK="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/rk.py"
+# 0.3.2 (D-421): $G is the launcher entered as the 0.3.1 wrapper was (a shim adds the event);
+# the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the inner rk below
+G="$(mktemp -d)/ledger-guard.sh"
+printf '#!/bin/bash\nexec "$BASH" "%s" pre-tool\n' "$HOOKS/rk-hook.sh" > "$G"
+export RK_HOOK_BIN="$(mktemp -d)/rk"
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_HOOK_BIN"; chmod +x "$RK_HOOK_BIN"
+export RK_INDEX_DIR="$(mktemp -d)"  # the guard calls recall: never the user's cache (crit1 F4)
+export XDG_CACHE_HOME="$(mktemp -d)"  # R18 session state: never the user's ~/.cache
+export CLAUDE_CONFIG_DIR="$(mktemp -d)"  # D-313: never the user's installed_plugins.json
+export HOME="$(mktemp -d)"
+unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID
+# R4: the guard runs the code under test through RK_BIN (I3), never an rk found on PATH
+RK_BIN="$(mktemp -d)/rk"; export RK_BIN
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_BIN"; chmod +x "$RK_BIN"
+fail=0
+decision() { "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty'; }
+t() {
+  local got
+  got="$(jq -n --arg t "$2" --arg f "$3" --arg v "$4" '{tool_name:$t,tool_input:{($f):$v},cwd:"/nowhere"}' | decision)"
+  got="${got:-none}"
+  [ "$got" = "$1" ] || { echo "FAIL want=$1 got=$got root=$CLAUDE_PROJECT_DIR: $2 $3=$4"; fail=1; }
+}
+tj() {
+  local got
+  got="$(jq -n --arg t "$2" --argjson i "$3" '{tool_name:$t,tool_input:$i,cwd:"/nowhere"}' | decision)"
+  got="${got:-none}"
+  [ "$got" = "$1" ] || { echo "FAIL want=$1 got=$got: $2 $3"; fail=1; }
+}
+reason() {
+  jq -n --arg t "$1" --arg f "$2" --arg v "$3" '{tool_name:$t,tool_input:{($f):$v}}' |
+    "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty'
+}
+
+R="$(mktemp -d)"
+mkdir -p "$R/pm" && : > "$R/pm/ledger.jsonl"
+python3 -I "$RK" add task "work" --owner sr1 --note n --desc d --repo "$R" >/dev/null
+python3 -I "$RK" add task "old" --note n --desc d --repo "$R" >/dev/null
+python3 -I "$RK" close T-2 --note done --desc "Test task closed." --repo "$R" >/dev/null
+export CLAUDE_PROJECT_DIR="$R"
+
+deny_cases() {
+  t "$1" Agent prompt $'You are sr1\nDELIVERABLE: x'
+  t "$1" Agent prompt $'DELIVERABLE: x\nTASK: T-9'
+  t "$1" SendMessage message $'DELIVERABLE: x\nTASK: T-2'
+  t "$1" Edit file_path "$R/pm/ledger.jsonl"
+  t "$1" Write file_path "$R/pm/STATUS.md"
+  t "$1" Edit file_path "$R/pm/Status.md"
+  t "$1" MultiEdit file_path "$R/pm/ledger.jsonl"
+}
+deny_cases deny
+# hunt finding 3: a session started in a subfolder of the repo (CLAUDE_PROJECT_DIR is the
+# launch folder): the guard finds the ledger above it, as rk does
+mkdir -p "$R/paper/draft"
+CLAUDE_PROJECT_DIR="$R/paper/draft" deny_cases deny
+
+# pass: open task named, chat without DELIVERABLE, object message, other files, other tools
+t none Agent prompt $'You are sr1\nDELIVERABLE: x\nTASK: T-1'
+python3 -I "$RK" show T-1 --repo "$R" | grep -q '^status: running' ||
+  { echo "FAIL T-1 not running after a passing brief"; fail=1; }
+t none Agent prompt 'look up one fact, no brief'
+t none SendMessage message 'DONE, report at r.md'
+tj none SendMessage '{"to":"sr1","message":{"type":"shutdown_request"}}'
+t none Edit file_path "$R/pm/README.md"
+t none Write file_path "$R/pm/ledger.jsonl.bak"
+t none Bash command 'ls'
+
+case "$(reason Edit file_path "$R/pm/ledger.jsonl")" in
+  *"\"$RK_BIN\""*) ;; *) echo "FAIL edit reason lacks the rk path"; fail=1;; esac
+er="$(reason Edit file_path "$R/pm/ledger.jsonl")"   # every write command named, doctor named for a broken line
+for w in add start close drop shelve reopen set supersede reref stage-close import; do
+  case "$er" in *"|$w|"*|*"<$w|"*|*"|$w>"*) ;; *) echo "FAIL edit reason lacks command: $w"; fail=1;; esac
+done
+case "$er" in *"$RK_BIN\" doctor"*"names the line"*) ;; *) echo "FAIL edit reason does not name rk doctor"; fail=1;; esac
+case "$er" in *"by hand outside Claude"*) ;; *) echo "FAIL edit reason lacks the by-hand clause"; fail=1;; esac
+# DB-164: the sentence also says the copy stays guarded by its names (no hand edit of it)
+case "$er" in *"by hand outside Claude, so ask the user. A scratch copy for a test: copy the whole pm folder into a folder outside the repo (cp -R pm <dir>/). The copy is guarded by its file names too: change it only through rk with --repo <dir>, never by hand.") ;;
+  *) echo "FAIL edit reason lacks the scratch copy (DB-160)"; fail=1;; esac
+case "$(reason Agent prompt $'DELIVERABLE: x')" in
+  "refused:"*"TASK: T-"*) ;; *) echo "FAIL brief reason text"; fail=1;; esac
+
+# hunt finding 10: an edit through a symlink to a guarded file, or through a linked folder
+ln -s "$R/pm/ledger.jsonl" "$R/entries.jsonl"; ln -s "$R/pm" "$R/data"; ln -s "$R/pm/stages" "$R/st"
+t deny Edit file_path "$R/entries.jsonl"; t deny Write file_path "$R/data/STATUS.md"
+t deny MultiEdit file_path "$R/data/inbox.jsonl"; t deny Edit file_path "$R/st/03b/LEDGER.md"
+t none Edit file_path "$R/data/README.md"; t none Write file_path "$R/entries2.jsonl"
+
+# path spellings: relative, doubled slash, /./ (normalised before matching)
+t deny Edit file_path "pm/ledger.jsonl"
+t deny Write file_path "$R/pm//ledger.jsonl"
+t deny Edit file_path "$R/pm/./ledger.jsonl"
+t deny Write file_path "$R//pm/.//./STATUS.md"
+
+# generated stage record pm/stages/<one folder>/LEDGER.md: denied in every spelling
+t deny Edit file_path "$R/pm/stages/03b/LEDGER.md"
+t deny Write file_path "$R/pm/stages/03b/LEDGER.md"
+t deny MultiEdit file_path "$R/pm/stages/03b/LEDGER.md"
+t deny Edit file_path "$R/pm/stages/03b/ledger.md"
+t deny Edit file_path "$R/PM/Stages/03b/Ledger.MD"
+t deny Edit file_path "pm/stages/03b/LEDGER.md"
+t deny Write file_path "$R/pm//stages//03b/LEDGER.md"
+t deny Write file_path "$R/pm/./stages/./03b/./LEDGER.md"
+t deny Edit file_path "$R//pm/stages/03b//LEDGER.md"
+# the deny text says stage-close writes it
+case "$(reason Edit file_path "$R/pm/stages/03b/LEDGER.md")" in
+  *"written once by stage-close"*"$RK_BIN"*"new ledger entry in the current stage"*) ;; *) echo "FAIL stage LEDGER.md reason text"; fail=1;; esac
+# it must not send the reader to run stage-close again (refused on a closed stage)
+case "$(reason Edit file_path "$R/pm/stages/03b/LEDGER.md")" in
+  *"again"*) echo "FAIL stage LEDGER.md reason says stage-close again"; fail=1;; esac
+# not denied: other LEDGER.md files, deeper paths, near misses
+t none Write file_path "$R/pm/waste/LEDGER.md"
+t none Write file_path "$R/LEDGER.md"
+t none Write file_path "$R/pm/LEDGER.md"
+t none Write file_path "$R/docs/LEDGER.md"
+t none Write file_path "$R/pm/stages/LEDGER.md"
+t none Write file_path "$R/pm/stages/03b/notes/LEDGER.md"
+t none Write file_path "$R/pm/stages/03b/LEDGER.md.bak"
+t none Write file_path "$R/pm/stages/03b/MYLEDGER.md"
+t none Write file_path "$R/pm/stages/03b/notes.md"
+t none Write file_path "$R/xpm/stages/03b/LEDGER.md"
+t none Write file_path "$R/pm/stages/a/xpm/stages/b/LEDGER.md"
+
+# Windows spellings (D-131, PureWindowsPath): backslashes, drive letters, UNC, mixed
+# separators, any case, doubled separators and . components
+t deny Edit file_path 'C:\proj\pat\repo\pm\ledger.jsonl'
+t deny Write file_path 'C:/proj/pat/repo\PM\Status.MD'
+t deny MultiEdit file_path 'c:\r\pm\\.\ledger.jsonl'
+t deny Write file_path 'pm\ledger.jsonl'
+t deny Edit file_path '\\server\share\repo\pm\stages\03b\LEDGER.md'
+t deny Edit file_path 'C:\r\PM\Stages\03b\ledger.md'
+t deny Write file_path 'C:\r/pm\stages/03b\\LEDGER.md'
+t none Write file_path 'C:\proj\pat\repo\pm\README.md'
+t none Write file_path 'C:\r\pm\stages\03b\notes\LEDGER.md'
+t none Write file_path 'C:\r\xpm\ledger.jsonl'
+t none Write file_path 'C:\r\pm\stages\LEDGER.md'
+t none Write file_path 'C:\r\pm\ledger.jsonl.bak'
+case "$(reason Edit file_path 'C:\r\pm\ledger.jsonl')" in
+  *"\"$RK_BIN\" doctor"*) ;; *) echo "FAIL windows path: reason text"; fail=1;; esac
+
+# Windows aliases of the guarded files (A4 m3, DB-85): Win32 resolves them to the same
+# file. Trailing dots/spaces, NTFS stream, 8.3 short name, \\?\ prefix, .. components
+t deny Edit file_path 'C:\r\pm\ledger.jsonl.'
+t deny Edit file_path 'C:\r\pm\ledger.jsonl '
+t deny Write file_path 'C:\r\pm\ledger.jsonl. .'
+t deny Write file_path 'C:\r\pm\STATUS.md.'
+t deny Edit file_path 'C:\r\pm\ledger.jsonl::$DATA'
+t deny Edit file_path 'C:\r\pm\ledger.jsonl:stream'
+t deny Edit file_path 'C:\r\pm\LEDGER~1.JSO'
+t deny Edit file_path 'C:\r\pm.\ledger.jsonl'
+t deny Edit file_path 'C:\r\pm\stages\03b\LEDGER.md.'
+t deny Edit file_path 'C:\r\pm\stages.\03b \LEDGER.md'
+t deny Edit file_path '\\?\C:\r\pm\ledger.jsonl'
+t deny Edit file_path '\\?\UNC\server\share\r\pm\stages\03b\LEDGER.md'
+t deny Edit file_path 'C:\r\pm\x\..\ledger.jsonl'
+t deny Edit file_path '/repo/pm/x/../ledger.jsonl'
+t none Write file_path 'C:\r\pm\ledger.jsonl.bak'
+t none Write file_path 'C:\r\pm\LEDGER~1.BAK'
+t none Write file_path 'C:\r\pm\x\..\README.md'
+t none Write file_path 'C:\r\pm\..\ledger.jsonl'
+t none Write file_path 'C:\r\pm\ledger.jsonl.x\README.md'
+t none Write file_path '\\?\C:\r\pm\README.md'
+
+# DF-3 R18: the viewer stores are written only through rk note / rk inbox, in every
+# spelling the ledger guard covers
+for f in viewer-notes.jsonl inbox.jsonl Viewer-Notes.JSONL INBOX.jsonl; do
+  t deny Write file_path "$R/pm/$f"; t deny Edit file_path "$R/pm/$f"
+  t deny MultiEdit file_path "$R/pm/$f"
+done
+t deny Write file_path "$R/pm/./inbox.jsonl"
+t deny Edit file_path 'C:\r\pm\inbox.jsonl.'
+t deny Edit file_path 'C:\r\pm\viewer-notes.jsonl::$DATA'
+t deny Edit file_path 'C:\r\pm\VIEWER~1.JSO'
+t deny Edit file_path 'C:\r\pm\INBOX~1.JSO'
+t none Write file_path "$R/pm/notes.md"
+t none Write file_path "$R/pm/inbox.jsonl.bak"
+t none Write file_path "$R/inbox.jsonl"
+nr="$(reason Write file_path "$R/pm/inbox.jsonl")"
+case "$nr" in *"$RK_BIN\" note add"*) ;; *) echo "FAIL store reason lacks rk note: $nr"; fail=1;; esac
+case "$nr" in *"$RK_BIN\" inbox"*) ;; *) echo "FAIL store reason lacks rk inbox: $nr"; fail=1;; esac
+case "$nr" in *"suggestions. A scratch copy for a test: "*"(cp -R pm <dir>/). The copy is guarded by its file names too: "*"never by hand.") ;; *) echo "FAIL store reason lacks the scratch copy: $nr"; fail=1;; esac
+
+# a lone surrogate in a brief (A4 m2, DB-85) must not crash the hook: the check still runs
+# (T-9 does not exist: refused). The JSON is written raw, jq cannot make a lone surrogate.
+got="$(printf '%s' '{"tool_name":"Agent","tool_input":{"prompt":"DELIVERABLE: x \ud800\nTASK: T-9"},"cwd":"/nowhere"}' | decision)"
+[ "$got" = deny ] || { echo "FAIL lone surrogate in a brief: got=${got:-none}"; fail=1; }
+
+# 0.3.2 W1: the rows "a wrapper without find-python.sh exits 0" (A4 m4, DB-85) went with
+# the wrappers; test-rk-hook.sh pins the launcher's exit 0 for every event without rk
+
+# WINDOWS (A4 m6, DB-85): true for MSYS / Cygwin / native Python (os.name is posix on the first two)
+for p in win32 msys cygwin; do
+  python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); sys.platform = sys.argv[2]
+import hook; sys.exit(not hook.WINDOWS)' "${RK%/*}" "$p" ||
+    { echo "FAIL hook.WINDOWS is false for sys.platform=$p"; fail=1; }
+done
+
+# tabs and CRLF in a brief: open T-3 passes (and runs), done T-2 is refused
+python3 -I "$RK" add task "crlf" --note n --desc d --repo "$R" >/dev/null
+t none Agent prompt $'\t\tDELIVERABLE: x\r\n\tTASK: T-3\r\n'
+python3 -I "$RK" show T-3 --repo "$R" | grep -q '^status: running' ||
+  { echo "FAIL T-3 not running after a CRLF/tab brief"; fail=1; }
+t deny SendMessage message $'DELIVERABLE: x\r\nTASK: T-2\r\n'
+
+# inside a subagent (.agent_id set): briefs are not checked, the edit block stays
+sub() {
+  jq -n --arg t "$1" --arg f "$2" --arg v "$3" \
+    '{tool_name:$t,tool_input:{($f):$v},agent_id:"a1",cwd:"/nowhere"}' |
+    decision
+}
+[ -z "$(sub Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" ] ||
+  { echo "FAIL subagent brief without TASK was denied"; fail=1; }
+[ -z "$(sub SendMessage message $'DELIVERABLE: x\nTASK: T-2')" ] ||
+  { echo "FAIL subagent SendMessage was checked"; fail=1; }
+[ "$(sub Edit file_path "$R/pm/ledger.jsonl")" = deny ] ||
+  { echo "FAIL subagent edit of the ledger not denied"; fail=1; }
+
+# DB-218, D-399: a pane teammate is its own session: its input has agent_type and no
+# agent_id, as a lead started with --agent has. Its Claude Code process (CLAUDE_PID, counted
+# while CLAUDE_CODE_SESSION_ID is the input's session_id) was started with --team-name
+# and --agent-id (both, D-403).
+fake() { # fake <args>: pid of a process whose command line holds the args
+  python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
+  local p=$! i=0
+  while [ $i -lt 50 ] && ! ps -o args= -p "$p" | grep -q -e "$1"; do sleep 0.1; i=$((i + 1)); done
+  echo "$p"
+}
+TP="$(fake --team-name t --agent-id m@t --agent-type general-purpose)"
+LP="$(fake --agent general-purpose)"
+mate() { # mate <CLAUDE_PID> <env session id> <tool> <field> <value>
+  jq -n --arg t "$3" --arg f "$4" --arg v "$5" \
+    '{tool_name:$t,tool_input:{($f):$v},agent_type:"general-purpose",session_id:"s-pane",cwd:"/nowhere"}' |
+    env CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID="$2" "$BASH" "$G" |
+    jq -r '.hookSpecificOutput.permissionDecision // empty'
+}
+[ -z "$(mate "$TP" s-pane Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" ] ||
+  { echo "FAIL pane teammate helper brief without TASK was denied"; fail=1; }
+[ -z "$(mate "$TP" s-pane SendMessage message $'DELIVERABLE: x\nTASK: T-2')" ] ||
+  { echo "FAIL pane teammate SendMessage was checked"; fail=1; }
+[ "$(mate "$TP" s-pane Edit file_path "$R/pm/ledger.jsonl")" = deny ] ||
+  { echo "FAIL pane teammate edit of the ledger not denied"; fail=1; }
+[ "$(mate "$LP" s-pane Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
+  { echo "FAIL a lead started with --agent skipped the brief check"; fail=1; }
+[ "$(mate "$TP" s-other Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
+  { echo "FAIL CLAUDE_PID of another session counted"; fail=1; }
+[ "$(mate "" "" Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
+  { echo "FAIL agent_type alone skipped the brief check"; fail=1; }
+# H3: a lead whose command line merely holds --team-name (a prompt that mentions it)
+# has no --agent-id: the lead's rules, its brief without TASK: is refused
+MP="$(fake --team-name t)"
+[ "$(mate "$MP" s-pane Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
+  { echo "FAIL --team-name without --agent-id skipped the brief check"; fail=1; }
+# J1 (DB-225): a slow ps (killed after 2 s) is not a hung rk: the check answers "lead", and
+# rk still runs for the rest of the hook call, so the brief naming an open task passes and
+# starts it. Without the _HUNG restore the brief is refused ("rk did not answer").
+SP="$(mktemp -d)"
+printf '#!/bin/sh\nexec sleep 30\n' >"$SP/ps"
+chmod +x "$SP/ps"
+SLOWT="$(python3 -I "$RK" add task "slow ps" --note n --desc d --repo "$R" | grep -o 'T-[0-9]*' | head -n 1)"
+s0=$SECONDS
+got="$(PATH="$SP:$PATH" mate "$TP" s-pane Agent prompt "DELIVERABLE: x"$'\n'"TASK: $SLOWT")"
+[ -z "$SLOWT" ] || [ -z "$got" ] ||
+  { echo "FAIL a slow ps left rk unusable: the lead's brief got '$got'"; fail=1; }
+[ -n "$SLOWT" ] && python3 -I "$RK" show "$SLOWT" --repo "$R" | grep -q '^status: running' ||
+  { echo "FAIL the brief after a slow ps did not start $SLOWT"; fail=1; }
+[ $((SECONDS - s0)) -le 15 ] ||
+  { echo "FAIL a slow ps held the hook for $((SECONDS - s0)) s (ps is killed after 2 s)"; fail=1; }
+kill "$TP" "$LP" "$MP" 2>/dev/null
+
+# corrupt ledger: a brief is refused and names the line; edits stay denied
+C="$(mktemp -d)"
+mkdir -p "$C/pm" && printf '<<<<<<< HEAD\n' > "$C/pm/ledger.jsonl"
+case "$(CLAUDE_PROJECT_DIR="$C" reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')" in
+  "refused:"*"pm/ledger.jsonl:1"*) ;; *) echo "FAIL corrupt ledger brief"; fail=1;; esac
+CLAUDE_PROJECT_DIR="$C" t deny Edit file_path "$C/pm/ledger.jsonl"
+
+# session in a git worktree (.git file -> <main>/.git/worktrees/wt): the tool and the
+# hook use the main checkout's ledger, not the worktree's stale copy
+M="$(mktemp -d)"; W="$(mktemp -d)"
+mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$W/pm"
+: > "$M/pm/ledger.jsonl"; : > "$W/pm/ledger.jsonl"
+printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$W/.git"
+(cd "$W" && python3 -I "$RK" add task "fresh in main" --note n --desc d >/dev/null)
+CLAUDE_PROJECT_DIR="$W" t none Agent prompt $'DELIVERABLE: x\nTASK: T-1'
+python3 -I "$RK" show T-1 --repo "$M" | grep -q '^status: running' ||
+  { echo "FAIL worktree brief did not run T-1 in the main ledger"; fail=1; }
+[ -s "$W/pm/ledger.jsonl" ] && { echo "FAIL worktree ledger copy was written"; fail=1; }
+CLAUDE_PROJECT_DIR="$W" t deny Edit file_path "$M/pm/ledger.jsonl"
+CLAUDE_PROJECT_DIR="$W" t deny Write file_path "$M/pm/STATUS.md"
+CLAUDE_PROJECT_DIR="$W" t deny Edit file_path "$W/pm/ledger.jsonl"
+
+# A5 (DB-80): a real linked worktree whose pm/ is local-only (untracked: the worktree has
+# no pm/ at all); the hook still guards, and the brief check reads the main ledger
+if command -v git >/dev/null 2>&1; then
+  GM="$(mktemp -d)"; GW="$(mktemp -d)/wt"
+  git -C "$GM" init -q &&
+    git -C "$GM" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q --allow-empty -m init &&
+    mkdir -p "$GM/pm" && : > "$GM/pm/ledger.jsonl" && printf 'pm/\n' >> "$GM/.git/info/exclude" &&
+    git -C "$GM" worktree add -q "$GW" -b wt ||
+    { echo "FAIL linked worktree setup"; fail=1; }
+  python3 -I "$RK" add task "wt job" --note n --desc d --repo "$GM" >/dev/null
+  [ ! -e "$GW/pm" ] || { echo "FAIL local-only worktree has a pm/"; fail=1; }
+  CLAUDE_PROJECT_DIR="$GW" t none Agent prompt $'DELIVERABLE: x\nTASK: T-1'
+  python3 -I "$RK" show T-1 --repo "$GM" | grep -q '^status: running' ||
+    { echo "FAIL local-only worktree brief did not run T-1 in the main ledger"; fail=1; }
+  CLAUDE_PROJECT_DIR="$GW" t deny Agent prompt $'DELIVERABLE: x\nTASK: T-9'
+  CLAUDE_PROJECT_DIR="$GW" t deny Edit file_path "$GM/pm/ledger.jsonl"
+  CLAUDE_PROJECT_DIR="$GW" t deny Write file_path "$GW/pm/STATUS.md"
+  CLAUDE_PROJECT_DIR="$GW" t deny Edit file_path "$GW/pm/stages/03b/LEDGER.md"
+  [ ! -e "$GW/pm" ] || { echo "FAIL the hook created pm/ in the worktree"; fail=1; }
+  # A5: a submodule (.git file naming .git/modules/) inside that checkout is not a worktree:
+  # the hook stays silent there even though rk finds $GM's ledger through the parent folders.
+  # Without the skip in _worktree_ledger these two come out as deny, and the test fails.
+  mkdir -p "$GM/sub"; printf 'gitdir: ../.git/modules/sub\n' > "$GM/sub/.git"
+  ( cd "$GM/sub" && python3 -I "$RK" list --limit 1 >/dev/null ) ||
+    { echo "FAIL submodule setup: rk cannot see the parent ledger (the test would prove nothing)"; fail=1; }
+  CLAUDE_PROJECT_DIR="$GM/sub" t none Agent prompt $'DELIVERABLE: x\nTASK: T-9'
+  CLAUDE_PROJECT_DIR="$GM/sub" t none Edit file_path "$GM/pm/ledger.jsonl"
+fi
+
+# CLAUDE_PROJECT_DIR unset: the payload's cwd is the root
+got="$(env -u CLAUDE_PROJECT_DIR "$BASH" -c "jq -n --arg c '$R' '{tool_name:\"Agent\",tool_input:{prompt:\"DELIVERABLE: x\"},cwd:\$c}' | '$BASH' '$G'" |
+  jq -r '.hookSpecificOutput.permissionDecision // empty')"
+[ "$got" = deny ] || { echo "FAIL cwd fallback: got=${got:-none}"; fail=1; }
+
+# sid: the event a passing brief writes carries the session id; the hook's env may lack
+# CLAUDE_CODE_SESSION_ID, then the input's session_id is used; an env value wins over it
+S="$(mktemp -d)"; mkdir -p "$S/pm" && : > "$S/pm/ledger.jsonl"
+python3 -I "$RK" add task "sid one" --note n --desc d --repo "$S" >/dev/null
+python3 -I "$RK" add task "sid two" --note n --desc d --repo "$S" >/dev/null
+jq -n '{tool_name:"Agent",tool_input:{prompt:"DELIVERABLE: x\nTASK: T-1"},session_id:"sess-from-json",cwd:"/nowhere"}' |
+  env -u CLAUDE_CODE_SESSION_ID CLAUDE_PROJECT_DIR="$S" "$BASH" "$G" >/dev/null
+grep -q 'sess-from-json' "$S/pm/ledger.jsonl" || { echo "FAIL hook event lacks sid from the input's session_id"; fail=1; }
+jq -n '{tool_name:"Agent",tool_input:{prompt:"DELIVERABLE: x\nTASK: T-2"},session_id:"sess-from-json-2",cwd:"/nowhere"}' |
+  CLAUDE_CODE_SESSION_ID=sess-from-env CLAUDE_PROJECT_DIR="$S" "$BASH" "$G" >/dev/null
+grep -q 'sess-from-env' "$S/pm/ledger.jsonl" && ! grep -q 'sess-from-json-2' "$S/pm/ledger.jsonl" ||
+  { echo "FAIL env session id does not win over the input's"; fail=1; }
+
+# T-197: a file name Claude Code refuses a subagent to Write (REPORT*/SUMMARY*/
+# FINDINGS*/ANALYSIS*.md, any case) in any Agent/SendMessage text: deny unless it exists
+t deny Agent prompt 'look up X, write it to out/report.md'
+t deny Agent prompt 'Full report -> write to `/tmp/x/SUMMARY-x.md`.'
+t deny SendMessage message 'put it in "Findings.md"'
+[ "$(sub Agent prompt 'write analysis.MD')" = deny ] ||
+  { echo "FAIL subagent brief naming analysis.MD not denied"; fail=1; }
+mkdir -p "$R/out" && : > "$R/out/REPORT.md"
+t none Agent prompt 'read out/REPORT.md and fix it'
+t none Agent prompt "read $R/out/REPORT.md"
+t none Agent prompt 'write to pm/logs/exp1-r1.md, my-report.md or report.txt'
+t none Agent prompt 'never name a file REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*.md'
+case "$(reason Agent prompt 'write report.md')" in
+  "report.md: Claude Code refuses"*"<name>-r<round>.md"*"Bash"*) ;;
+  *) echo "FAIL report-name reason text"; fail=1;; esac
+# hunt finding 9: markdown emphasis around a name is no glob (it slipped through); a glob
+# inside the emphasis still names no file; a name given only to forbid it is still denied,
+# and the deny text says the brief need not name it at all
+t deny Agent prompt 'Look up the Python 3.9 release date. Output file: **notes/SUMMARY.md**'
+t deny Agent prompt 'Output file: __notes/REPORT-x.md__.'; t deny SendMessage message 'write *analysis.md*, then stop'
+t none Agent prompt 'never name a file **REPORT*.md** or *SUMMARY*.md*'; t none Agent prompt 'keep _summary.md and _report_ apart'
+l1='Look up the Python 3.9 release date. Write the answer to notes/py39.md (never to SUMMARY.md, Claude Code refuses that name).'
+t deny Agent prompt "$l1"
+case "$(reason Agent prompt "$l1")" in *"or do not name the file at all"*) ;;
+  *) echo "FAIL report-name reason lacks: or do not name the file at all"; fail=1;; esac
+
+# repo without a ledger: the hook does nothing
+CLAUDE_PROJECT_DIR="$(mktemp -d)"
+deny_cases none
+t none Agent prompt 'write it to out/report.md'
+
+# R5 / R6 (D-284, D-297): rk missing (no RK_BIN file, no rk on PATH, none in ~/.local/bin).
+# A guarded write is still refused, and its reason ends with the install line; a team
+# brief is refused (rk brief-check cannot run) with the install line; a chat message and
+# other files pass; a linked worktree finds the main checkout's ledger without rk
+I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
+NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
+for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
+# 0.3.2 (D-421): no rk at all (no RK_HOOK_BIN either): the launcher refuses on its own
+(
+  unset RK_HOOK_BIN
+  export RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" CLAUDE_PROJECT_DIR="$R"
+  deny_cases deny
+  t deny Agent prompt $'You are sr1\nDELIVERABLE: x\nTASK: T-1'
+  t none Agent prompt 'look up one fact, no brief'
+  t none Edit file_path "$R/pm/README.md"
+  for c in "Edit|$R/pm/ledger.jsonl" "Write|$R/pm/inbox.jsonl" "Edit|$R/pm/stages/03b/LEDGER.md"; do
+    r="$(reason "${c%%|*}" file_path "${c#*|}")"
+    case "$r" in *" $I7") ;; *) echo "FAIL missing-rk ${c#*|}: reason does not end with the install line: $r"; fail=1;; esac
+  done
+  r="$(reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
+  case "$r" in *"rk brief-check"*"$I7"*) ;; *) echo "FAIL missing-rk brief: $r"; fail=1;; esac
+  W3="$(mktemp -d)"; printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$W3/.git"
+  CLAUDE_PROJECT_DIR="$W3" t deny Edit file_path "$M/pm/ledger.jsonl"
+  CLAUDE_PROJECT_DIR="$W3" t deny Agent prompt $'DELIVERABLE: x\nTASK: T-1'
+  # crit1 m3: an RK_BIN that is a file but cannot run counts as missing
+  NX="$(mktemp -d)/rk"; printf '{}\n' > "$NX"
+  r="$(export RK_BIN="$NX"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
+  case "$r" in *"rk brief-check"*"$I7"*) ;; *) echo "FAIL not-executable RK_BIN brief: $r"; fail=1;; esac
+  exit "$fail"
+) || fail=1
+# crit1 m1: a hung rk: the brief check fails closed within the bound (RK_HOOK_TIMEOUT),
+# with the time and what to do; the slow rk is ended. DB-174: rk is installed, only slow:
+# the reason never says it is not installed
+HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$HB" > "$HB/rk"; chmod +x "$HB/rk"
+t0=$SECONDS
+r="$(export RK_BIN="$HB/rk" RK_HOOK_TIMEOUT=1 CLAUDE_PROJECT_DIR="$R"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
+[ $((SECONDS - t0)) -le 4 ] || { echo "FAIL hung-rk brief took $((SECONDS - t0)) s"; fail=1; }
+case "$r" in "A team brief is checked by rk brief-check; rk did not answer in 1 s, so the brief is refused; send it again once rk answers. Check that \"$HB/rk\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 12) in the environment Claude Code starts from.") ;;
+  *) echo "FAIL hung-rk brief reason: $r"; fail=1;; esac
+case "$r" in *"not installed"*) echo "FAIL hung-rk brief says rk is not installed: $r"; fail=1;; esac
+pid="$(cat "$HB/pid" 2>/dev/null)"
+[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { echo "FAIL hung-rk brief: rk still runs"; fail=1; kill "$pid"; }
+# rk on PATH: the reason names plain "rk", no path
+RP="$(mktemp -d)"; cp "$RK_BIN" "$RP/rk"
+case "$(export RK_BIN= PATH="$RP:$PATH" CLAUDE_PROJECT_DIR="$R"; reason Edit file_path "$R/pm/ledger.jsonl")" in
+  *'ledger tool: rk <add|'*'(rk doctor)'*) ;; *) echo "FAIL rk on PATH: reason does not name plain rk"; fail=1;; esac
+# 0.3.2 (D-421): the launcher's own refusal texts without rk are rk's texts (rk on PATH) plus
+# the install line, word for word (one text, two copies: pinned here)
+for c in "Edit|$R/pm/ledger.jsonl" "Write|$R/pm/inbox.jsonl" "Edit|$R/pm/stages/03b/LEDGER.md"; do
+  want="$(export RK_BIN= PATH="$RP:$PATH" CLAUDE_PROJECT_DIR="$R"; reason "${c%%|*}" file_path "${c#*|}")"
+  got="$(unset RK_HOOK_BIN; export RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" CLAUDE_PROJECT_DIR="$R"
+    reason "${c%%|*}" file_path "${c#*|}")"
+  [ "$got" = "$want $I7" ] || { echo "FAIL launcher text differs from rk's for ${c#*|}: $got"; fail=1; }
+done
+
+# 0.3.2 W8 (crit14 B m2): parity with the hook's brief check: the file `rk task-brief` writes
+# passes the guard sent by Agent and by SendMessage; a copy whose TASK line names a missing
+# task (T-9999) is denied (the control: the same text, so the denial is the TASK line's)
+export CLAUDE_PROJECT_DIR="$R"  # the sections above left it on a folder without a ledger
+TBT="$(python3 -I "$RK" add task "briefed" --owner sr5 --note "DELIVERABLE: x NOT IN SCOPE: y" --desc d --repo "$R" | grep -o 'T-[0-9]*' | head -n 1)"
+tbout="$(RK_HARNESS=claude-code python3 -I "$RK" task-brief "$TBT" --to sr5 --repo "$R")" ||
+  { echo "FAIL rk task-brief $TBT: $tbout"; fail=1; }
+tbfile="$(printf '%s\n' "$tbout" | sed -n 's/^brief: //p')"
+[ -f "$tbfile" ] || { echo "FAIL task-brief wrote no file: $tbout"; fail=1; }
+tbtext="$(cat "$tbfile")"
+tbbad="${tbtext/TASK: $TBT/TASK: T-9999}"
+[ "$tbbad" != "$tbtext" ] || { echo "FAIL task-brief text has no TASK: $TBT line"; fail=1; }
+tj none Agent "$(jq -n --arg v "$tbtext" '{prompt:$v}')"
+tj none SendMessage "$(jq -n --arg v "$tbtext" '{message:$v}')"
+tj deny Agent "$(jq -n --arg v "$tbbad" '{prompt:$v}')"
+tj deny SendMessage "$(jq -n --arg v "$tbbad" '{message:$v}')"
+
+[ "$fail" = 0 ] && echo "ledger guard tests ok"
+exit "$fail"

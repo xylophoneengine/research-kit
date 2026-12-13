@@ -1,0 +1,52 @@
+{
+  "harness": "claude-code",
+  "detect": {"env": "CLAUDE_CODE_SESSION_ID"},
+  "verbs": {
+    "ASK": {
+      "short": "AskUserQuestion",
+      "form": "the AskUserQuestion tool, recommended option first"
+    },
+    "SPAWN": {
+      "short": "Agent",
+      "form": "the Agent tool with name (role + number), model and subagent_type research-kit:worker-<effort> (the tier line gives model and effort)"
+    },
+    "MESSAGE": {
+      "short": "SendMessage",
+      "form": "the SendMessage tool with to: <name>; plain reply text does not reach a teammate"
+    },
+    "ROSTER": {
+      "short": "ListAgents",
+      "form": "the ListAgents tool, with rk list for the running tasks and their owners"
+    },
+    "DONE": {
+      "short": "SendMessage",
+      "form": "SendMessage to the lead (DONE or BLOCKED, the report path), then end the turn with the Reported to lead line"
+    },
+    "WAIT": {
+      "short": "background-watch",
+      "form": "a background command or Monitor on the report file, capped, never a silent wait"
+    }
+  },
+  "guards": {
+    "delete": {
+      "event": "pre-tool",
+      "rule": "no rm, rmdir or git rm in a repo: a file goes to pm/waste with waste.sh, which the lead runs"
+    },
+    "ledger": {
+      "event": "pre-tool",
+      "rule": "no hand edit of pm/ledger.jsonl, pm/STATUS.md or the viewer stores: every ledger write goes through rk"
+    },
+    "brief": {
+      "event": "pre-tool",
+      "rule": "a team brief (DELIVERABLE: ...) is checked by rk brief-check before it is sent; a refusal names what is missing"
+    },
+    "teammate-line": {
+      "event": "pre-tool",
+      "rule": "a teammate's shell line in a ledger repo that is not provably read-only or temp-folder-only is refused; the lead runs it"
+    },
+    "report-name": {
+      "event": "pre-tool",
+      "rule": "a brief naming a REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*.md file for a subagent to write is refused: Claude Code blocks that Write"
+    }
+  }
+}

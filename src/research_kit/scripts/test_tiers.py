@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Tests for the tier map (W7, I6): the `Tier <role>: <cli>, <model>, effort <effort>`
+lines of the AGENTS.md appendix. Run: python3 -I test_tiers.py (PASS/FAIL per test)."""
+
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+import sys
+import tempfile
+import traceback
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
+
+HERE: Path = Path(__file__).resolve().parent
+RK_PY: Path = HERE / "rk.py"
+TEMPLATE: Path = HERE.parent / "template" / "AGENTS.md"
+CAP: int = 24576  # the size cap of the template AGENTS.md (bytes)
+ROLES: tuple[str, ...] = ("junior", "senior", "expert", "architect", "critic")
+DEFAULTS: dict[str, str] = {
+    "junior": "Tier junior: claude, haiku, effort high",
+    "senior": "Tier senior: claude, sonnet, effort high",
+    "expert": "Tier expert: claude, opus, effort high",
+    "architect": "Tier architect: claude, fable, effort high",
+    "critic": "Tier critic: claude, opus, effort high",
+}
+
+spec = importlib.util.spec_from_file_location("rk_under_test", RK_PY)
+assert spec is not None and spec.loader is not None
+rk: ModuleType = importlib.util.module_from_spec(spec)
+sys.modules["rk_under_test"] = rk
+spec.loader.exec_module(rk)
+
+APPENDIX: str = "Mode: full\nGit policy: user commits\n"
+
+
+def cli(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-I", str(RK_PY), *args], capture_output=True, text=True,
+        check=False, timeout=120,
+    )
+
+
+def tier_lines(text: str) -> list[str]:
+    return [ln for ln in text.splitlines() if ln.startswith("Tier ")]
+
+
+def test_parse_a_line() -> None:
+    app: str = APPENDIX + "Tier senior: codex, gpt-5.1, effort xhigh\n"
+    assert rk.tier_of(app, "senior") == (("codex", "gpt-5.1", "xhigh"), "")
+    assert rk.tier_of(app + "Tier critic: claude-2, Opus_4.x-a, effort low\n",
+                      "critic")[0] == ("claude-2", "Opus_4.x-a", "low")
+
+
+def test_a_missing_role_falls_back_to_its_default_silently() -> None:
+    for role in ROLES:
+        got, warn = rk.tier_of(APPENDIX, role)
+        assert warn == "" and DEFAULTS[role] == rk.tier_line(role, *got), role
+    got, warn = rk.tier_of(APPENDIX + "Tier senior: a, b, effort low\n", "expert")
+    assert got == ("claude", "opus", "high") and warn == ""
+
+
+def test_a_malformed_line_falls_back_and_warns_once() -> None:
+    for bad in ("claude sonnet high", "claude, sonnet", "claude, sonnet, effort max",
+                "Claude, sonnet, effort high", "claude, so net, effort high", ""):
+        got, warn = rk.tier_of(APPENDIX + f"Tier senior: {bad}\n", "senior")
+        assert got == ("claude", "sonnet", "high"), (bad, got)
+        assert warn.startswith("warning: ") and "Tier senior" in warn, (bad, warn)
+        assert "\n" not in warn, warn
+
+
+def test_set_tiers_adds_the_five_lines_after_git_policy_once() -> None:
+    out: str = rk.set_tiers(APPENDIX)
+    assert tier_lines(out) == [DEFAULTS[r] for r in ROLES], out
+    lines: list[str] = out.splitlines()
+    assert lines[:2] == APPENDIX.splitlines() and lines[2].startswith("Tier "), lines
+    assert rk.set_tiers(out) == out  # a second call adds nothing
+    edited: str = out.replace("Tier senior: claude, sonnet", "Tier senior: codex, gpt")
+    assert rk.set_tiers(edited) == edited  # an edited line stays
+    part: str = APPENDIX + "Tier critic: claude, sonnet, effort low\n"
+    got: list[str] = tier_lines(rk.set_tiers(part))
+    assert "Tier critic: claude, sonnet, effort low" in got and len(got) == 5, got
+
+
+def test_init_writes_the_five_lines_and_sync_keeps_them() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = Path(d) / "repo"
+        repo.mkdir()
+        p = cli("init", str(repo), "--kinds", "software", "--mode", "light")
+        assert p.returncode == 0, (p.stdout, p.stderr)
+        agents: Path = repo / "AGENTS.md"
+        assert tier_lines(agents.read_text(encoding="utf-8")) == [
+            DEFAULTS[r] for r in ROLES
+        ]
+        text: str = agents.read_text(encoding="utf-8")
+        edited: str = text.replace(DEFAULTS["senior"], "Tier senior: codex, gpt-5, effort xhigh")
+        edited = edited.replace(DEFAULTS["critic"] + "\n", "")  # a removed line
+        agents.write_text(edited, encoding="utf-8")
+        p = cli("sync", str(repo), "--write")
+        assert p.returncode == 0, (p.stdout, p.stderr)
+        got: list[str] = tier_lines(agents.read_text(encoding="utf-8"))
+        assert "Tier senior: codex, gpt-5, effort xhigh" in got, got
+        assert not any(ln.startswith("Tier critic") for ln in got), got
+        assert len(got) == 4, got  # sync adds no line
+
+
+def test_the_template_carries_no_tier_text_and_stays_under_the_cap() -> None:
+    raw: bytes = TEMPLATE.read_bytes()
+    assert len(raw) <= CAP, len(raw)
+    assert "Tier " not in raw.decode("utf-8").replace("Tier-", ""), "tier text"
+
+
+def main() -> int:
+    tests: list[tuple[str, Callable[[], None]]] = [
+        (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
+    ]
+    failed: list[str] = []
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"PASS {name}")
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:
+            failed.append(name)
+            print(f"FAIL {name}: {type(e).__name__}: {e}")
+            if not isinstance(e, AssertionError):
+                traceback.print_exc(limit=3, file=sys.stdout)
+    if failed:
+        print(f"{len(failed)} of {len(tests)} failed: {', '.join(failed)}")
+        return 1
+    print("all ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

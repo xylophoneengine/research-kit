@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from collections.abc import Callable
 from collections.abc import Iterator
@@ -156,6 +157,28 @@ def test_init_full() -> None:
         readme: str = (repo / "pm/README.md").read_text()
         assert "## Stages" not in readme, readme
         assert "## Open handoffs" not in readme, readme
+
+
+def test_init_writes_goals_skeleton() -> None:
+    """DB-239: AGENTS.md start step 2 reads pm/living/GOALS.md, so init makes it;
+    sync --write fills a missing one and never overwrites an existing one."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = setup(Path(d))
+        code, out = run(rk.cmd_init, repo, ["software"], "light", "user")
+        assert code == 0, out
+        goals: Path = repo / "pm/living/GOALS.md"
+        text: str = goals.read_text()
+        for h in ("## Goal", "## Scope", "## Claims or targets"):
+            assert h in text, (h, text)
+        assert "never copied into stages" in text, text
+        goals.write_text("# Goals\n\nmine\n")
+        code, out = run(rk.cmd_sync, repo, True, False)
+        assert code == 0 and "up to date" in out, out
+        assert goals.read_text() == "# Goals\n\nmine\n"
+        goals.unlink()
+        code, out = run(rk.cmd_sync, repo, True, False)
+        assert code == 0 and "create pm/living/GOALS.md" in out, out
+        assert "## Goal" in goals.read_text()
 
 
 def test_init_light_has_no_stages() -> None:
@@ -609,7 +632,7 @@ def test_template_core() -> None:
         "rk stage-close",
         "rk stage-open",
         "TASK: T-",
-        "research-kit:worker-high",
+        "rk guide team",  # W4: names no agent type (was research-kit:worker-high)
     )
     missing: list[str] = [s for s in need if s not in text]
     assert not missing, f"core template lacks: {missing}"
@@ -1611,17 +1634,16 @@ def test_local_add_kind_upgrade_refresh_exclude() -> None:
 # Red first, except R1, R2 and R7 (jr1 writes those texts in parallel).
 
 REPO_ROOT: Path = RK_PY.resolve().parents[3]  # the repo that holds README.md
-PLUGIN_ROOT: Path = REPO_ROOT / "plugins" / "research-kit"
+PLUGIN_ROOT: Path = REPO_ROOT / "adapters" / "claude-code"  # 0.3.2 W1 (D-422)
 
 
 def test_shipped_add_examples_carry_desc() -> None:
     """DB-106 (D-162): every example `rk add <type> "<title>" ...` or
     `rk supersede ...` in the shipped rule texts shows --desc."""
-    root: Path = PLUGIN_ROOT / "skills"
+    # W5: the skill texts moved into the guides (the skills are stubs)
     files: list[Path] = [
         *REAL_TEMPLATE.glob("*.md"), *REAL_TEMPLATE.glob("kinds/*.md"),
-        root / "research-kit" / "SKILL.md", root / "team" / "SKILL.md",
-        root / "surviving-compaction" / "SKILL.md",
+        *sorted((REAL_TEMPLATE.parent / "guides").glob("*.md")),
     ]
     call: re.Pattern[str] = re.compile(
         r"`[^`\n]*\brk(?:\.py\")? (?:add (?:task|decision|debt|deferred|fetch|handoff"
@@ -1653,10 +1675,11 @@ def test_template_design_step() -> None:
     assert len(lines) <= 300, f"core template has {len(lines)} lines (> 300)"
     need: tuple[str, ...] = (
         "- **Design step** (every kind; before any design or plan work of a stage):",
-        "(1) the lead asks the user via AskUserQuestion whether the architect "
+        # W4: the verb ASK in place of the tool name
+        "(1) the lead asks the user via ASK whether the architect "
         "(`arch1`, 2.1) does the planning",
         "(2) the lead itself holds the design talk with the user: one question at a "
-        "time, discrete options via AskUserQuestion, recommended option first "
+        "time, discrete options via ASK, recommended option first "
         "(section 8)",
         "(3) the spec is a file in the stage `notes/`; no code and no implementer "
         "brief before the user said yes to it",
@@ -1711,7 +1734,7 @@ def test_short_template_names_only_listed_commands() -> None:
     assert not named - listed, sorted(named - listed)
     sec: re.Match[str] | None = re.search(r"(?s)\n## 2\. .*?\n(?=## 3\. )", text)
     assert sec is not None and len(sec.group(0)) < 900, sec
-    assert "research-kit:team" in sec.group(0), sec.group(0)
+    assert "rk guide team" in sec.group(0), sec.group(0)  # W4 (was research-kit:team)
     assert re.fullmatch(
         r"<!-- research-kit: \d{4}-\d{2}-\d{2}[a-z] -->", text.splitlines()[0]
     ), text.splitlines()[0]
@@ -1737,8 +1760,8 @@ def test_architect_triggers_are_a_recommendation() -> None:
         return " ".join(path.read_text().split())  # a wrapped line reads as one
 
     core: str = flat(REAL_TEMPLATE / "AGENTS.md")
-    skill: str = flat(PLUGIN_ROOT / "skills/team/SKILL.md")
-    for name, text in (("AGENTS.md 3.3", core), ("team SKILL.md", skill)):
+    skill: str = flat(REAL_TEMPLATE.parent / "guides/team.md")  # W5: the team guide
+    for name, text in (("AGENTS.md 3.3", core), ("guides/team.md", skill)):
         assert "recommendation in the design-step question" in text, name
         assert "not the choice" in text, name
     assert "a step 1 trigger only recommends it" in skill
@@ -1749,7 +1772,7 @@ def test_software_kind_design_row() -> None:
     text: str = (REAL_TEMPLATE / "kinds/software.md").read_text()
     rows: list[str] = [ln for ln in text.splitlines() if ln.startswith("| 1 |")]
     assert len(rows) == 1, rows
-    for s in ("core 3.3", "/SPEC", "superpowers:brainstorming", "grilling"):
+    for s in ("core 3.3", "/SPEC", "brainstorming", "grilling"):  # W4: no skill name
         assert s in rows[0], (s, rows[0])
     stamp_line: str = text.splitlines()[0]
     assert "2026-11-14b" not in stamp_line, stamp_line
@@ -1758,7 +1781,7 @@ def test_software_kind_design_row() -> None:
 # T-200: a brainstorm's user decisions go to the ledger at once, not only the doc
 def test_design_talk_logs_decisions_at_once() -> None:
     core: str = (REAL_TEMPLATE / "AGENTS.md").read_text()
-    assert "logged at once, also inside `superpowers:brainstorming`" in core
+    assert "logged at once, also inside a brainstorming or grilling skill" in core  # W4
     assert "the spec cites those D-ids" in core
     kind: str = (REAL_TEMPLATE / "kinds/software.md").read_text()
     row: str = next(ln for ln in kind.splitlines() if ln.startswith("| 1 |"))
@@ -1768,7 +1791,7 @@ def test_design_talk_logs_decisions_at_once() -> None:
 # R7: SKILL.md and guide/workflow.md (the README's stage page) name the label form
 # and the start line once
 def test_design_step_named_in_skill_and_readme() -> None:
-    skill: Path = PLUGIN_ROOT / "skills/research-kit/SKILL.md"
+    skill: Path = REAL_TEMPLATE.parent / "guides/ledger.md"  # W5: the ledger guide
     for path in (skill, REPO_ROOT / "guide/workflow.md"):
         text: str = path.read_text()
         n: int = text.count("has no user decision labelled")
@@ -2050,9 +2073,10 @@ HOOKS: Path = PLUGIN_ROOT / "hooks"
 
 
 def _hook_module() -> ModuleType:
-    """hooks/rk_hook.py, loaded by path (D-131: the hooks' one implementation)."""
+    """hook.py beside rk.py, loaded by path (D-131: the hooks' one implementation;
+    0.3.2 W1: it moved from the plugin's hooks/rk_hook.py into the package)."""
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        "rk_hook", HOOKS / "rk_hook.py"
+        "rk_hook", RK_PY.parent / "hook.py"
     )
     assert spec is not None and spec.loader is not None
     mod: ModuleType = importlib.util.module_from_spec(spec)
@@ -2167,7 +2191,7 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
         state: Path = Path(d) / "cache" / "research-kit" / "sessions" / "rk-test-sid.json"
         try:
             sys.stdout = pipe  # stdin: the runner's empty one (DB-136, DB-197)
-            assert h.main(["handoff", "start"]) == 0
+            assert h.main(["start"]) == 0
             pipe.flush()
             got = out.getvalue()
             assert state.is_file(), "the session state is not in the temp cache"
@@ -2235,6 +2259,74 @@ def test_rk_version_and_session_commands() -> None:  # T-275 R7, I4, I5
         assert cmd in usage, usage
         h: subprocess.CompletedProcess[str] = _rk_cli(cmd, "--help")
         assert h.returncode == 0 and h.stdout.startswith(f"usage: rk {cmd} "), h
+
+
+def test_package_data_ships_every_data_file_and_no_test() -> None:  # 0.3.2 W1 m6, N5
+    """Every non-test, non-.py file of the package matches a package-data glob of
+    pyproject.toml, and no test-* or test_* file does. Not shipped on purpose: scripts/
+    (py-modules), scenarios/ (a test tool) and the viewer's sources (ui/ but ui/dist)."""
+    text: str = (RK_PY.parents[3] / "pyproject.toml").read_text(encoding="utf-8")
+    m: re.Match[str] | None = re.search(r"(?ms)^research_kit = \[(.*?)\]", text)
+    assert m is not None, "no package-data list"
+    globs: list[str] = re.findall(r'"([^"]+)"', m.group(1))
+    pkg: Path = RK_PY.parents[1]
+    shipped: set[Path] = {p for g in globs for p in pkg.glob(g) if p.is_file()}
+    data: set[Path] = set()
+    for d, dirs, files in os.walk(pkg):
+        rel: tuple[str, ...] = Path(d).relative_to(pkg).parts
+        dirs[:] = [
+            x for x in dirs
+            if not x.startswith(".") and x not in ("__pycache__", "node_modules")
+            and not (rel == () and x in ("scripts", "scenarios"))
+            and not (rel == ("ui",) and x != "dist")
+        ]
+        if rel == ("ui",):  # the viewer's sources and build files, not shipped
+            continue
+        data |= {
+            Path(d) / f for f in files
+            if not f.startswith((".", "test-", "test_")) and not f.endswith(".py")
+        }
+    assert data, "no data files found"
+    assert data <= shipped, sorted(str(p.relative_to(pkg)) for p in data - shipped)
+    tests: list[str] = sorted(
+        str(p.relative_to(pkg)) for p in shipped if p.name.startswith(("test-", "test_"))
+    )
+    assert not tests, tests
+
+
+def test_hook_caps_fit_the_hooks_json_timeout() -> None:  # 0.3.2 W1, crit13 m2
+    """hooks.json gives every hook 30 s. RK_HOOK_TIMEOUT and RK_RECALL_WAIT are cut at
+    12 s, and all calls of one `rk hook` run share HOOK_BUDGET, so the longest path
+    of every event ends under 28 s (+2 s the launcher's stdin wait, +2 s start)."""
+    text: str = (PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8")
+    timeouts: list[str] = re.findall(r'"timeout":\s*(\d+)', text)
+    assert len(timeouts) == len(re.findall(r'"command":', text)) == 6, timeouts
+    assert set(timeouts) == {"30"}, timeouts
+    h: ModuleType = _hook_module()
+    assert h.RECALL_WAIT_MAX == 12.0 and h.HOOK_BUDGET + 2 + 2 <= 28
+    assert h.RECALL_WAIT_MAX + 1 <= h.HOOK_BUDGET  # one pointers call fits whole
+    old: dict[str, str | None] = {
+        k: os.environ.get(k) for k in ("RK_HOOK_TIMEOUT", "RK_RECALL_WAIT")
+    }
+    os.environ.update({"RK_HOOK_TIMEOUT": "99", "RK_RECALL_WAIT": "99"})
+    try:
+        assert h._rk_timeout() == 12.0 and h._wait() == 12.0
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    # the shared budget: a call is cut where the budget ends, and a call after its
+    # end starts nothing; a direct call (no main(), _START empty) has no budget
+    h._START[:] = [time.monotonic() - h.HOOK_BUDGET + 0.5]
+    t0: float = time.monotonic()
+    rc, _ = h._run([sys.executable, "-c", "import time; time.sleep(5)"], ".", timeout=10)
+    assert rc == 124 and time.monotonic() - t0 < 3, (rc, time.monotonic() - t0)
+    assert h._run([sys.executable, "-c", "pass"], ".")[0] == 124
+    h._START[:] = []
+    h._HUNG[0] = False
+    assert h._run([sys.executable, "-c", "pass"], ".")[0] == 0
 
 
 def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6

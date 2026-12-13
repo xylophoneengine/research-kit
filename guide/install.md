@@ -16,8 +16,9 @@ uv tool install /path/to/research-kit                                # or from a
 
 Then in Claude Code: `/plugin marketplace add xylophoneengine/research-kit` (or
 the path of a local clone), `/plugin install research-kit@research-kit`, and
-restart. The hooks find `rk` in `$RK_BIN`, on `PATH` or in `~/.local/bin`;
-without it they say so, and `/team` cannot hand out work.
+restart. The hooks find `rk` in `$RK_BIN`, then on `PATH`, then at
+`~/.local/bin/rk`. Without it they say so and still refuse deletes, ledger edits
+and team briefs, but nothing else of the kit runs.
 
 ## Agent teams
 
@@ -43,11 +44,24 @@ or newer. Where it cannot run, the extra installs nothing and
 
 ## Updating
 
-Run `claude plugin marketplace update research-kit`, update the plugins in
-`/plugin`, run `uv tool upgrade research-kit` (or `pipx upgrade research-kit`)
-and restart. If the two parts differ, the session start names both versions.
-Update every machine: an older `rk` may refuse lines a newer kit wrote
-("written by kit X, newer than this rk"); update it, never edit the ledger.
+Upgrade `rk` first, then the plugin, then restart:
+
+1. `uv tool upgrade research-kit` (or `pipx upgrade research-kit`).
+2. `claude plugin marketplace update research-kit`, then update the plugins in
+   `/plugin`.
+3. Restart Claude Code.
+
+Why this order: the 0.3.2 plugin's hooks call `rk hook <event>`. Without rk, or
+with an rk older than 0.3.2, the hooks still refuse deletes, ledger edits and
+team briefs, but nothing else of the kit runs; the delete refusal points at the
+`waste.sh` that rk ships (`rk guide waste` prints its path). If the two parts
+differ, the session start names both versions. Update every machine: an older
+`rk` may refuse lines a newer kit wrote ("written by kit X, newer than this
+rk"); update it, never edit the ledger.
+
+From 0.3.1 or older: the Zotero add-on `research-kit-lit` is part of `research-kit`
+since 0.3.2. Claude Code should remove the old copy at the next session start;
+if `/plugin` still lists it, run `claude plugin uninstall research-kit-lit@research-kit`.
 
 Then, in each repo, from a clean `git status`:
 

@@ -9511,9 +9511,12 @@ def td_branch(repo: Path, name: str, wt: bool = True, ahead: bool = False) -> Pa
     return path
 
 
-def td(repo: Path, *argv: str) -> tuple[int, str]:
-    """(exit code, stdout) of rk teardown, git without the user's config."""
-    code, out, _ = raw_err(repo, "teardown", *argv)
+def td(repo: Path, *argv: str, harness: str = "claude-code") -> tuple[int, str]:
+    """(exit code, stdout) of rk teardown, git without the user's config; the
+    tool is named (RK_HARNESS) so the `run it:` tail does not follow the gate's
+    own environment."""
+    with env(RK_HARNESS=harness):
+        code, out, _ = raw_err(repo, "teardown", *argv)
     return code, out
 
 
@@ -9550,6 +9553,23 @@ def git_spy(fail: str = "") -> Iterator[list[list[str]]]:
         yield calls
     finally:
         L._git_run = real
+
+
+def test_teardown_run_line_follows_harness() -> None:
+    """DB-238: where the guard asks, the claude-code text stays byte-identical;
+    under none nothing asks, so the line says to get the user's yes first."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        td_branch(repo, "t/T-1", wt=False)
+        lrun(repo, "close", "T-1", "--note", "ok")
+        base: str = "run it: rk teardown T-1 --base main --run"
+        for harness, tail in (
+            ("claude-code", "   (the user is asked once)"),
+            ("none", "   (no guard asks here: get the user's yes first)"),
+            ("no-such-tool", "   (no guard asks here: get the user's yes first)"),
+        ):
+            code, out = td(repo, "T-1", harness=harness)
+            assert code == 0 and out.splitlines()[-1] == base + tail, (harness, out)
 
 
 def test_teardown_keeps_unfinished() -> None:

@@ -1,0 +1,120 @@
+# Brief: tasks, the teammate brief, report folders, handed-over commands
+
+Step 4 of the team rules (`rk guide team`). The brief of a teammate is written by
+`rk task-brief T-<n> --to <name>` from the task's note: you never type it.
+
+## One task per brief
+
+In a repo with `pm/ledger.jsonl`, every work item has one task before its
+brief. (`rk` = the installed command; when it is not on PATH, the
+session start block prints the line to call it with.) An item the stage BRIEF lists already has it (opened with its label
+when the stage opened): hand it out with `rk set <label> --owner <name>`,
+and add no second task. Any other item gets a new one: `rk add task "<work item>" --owner <name> --note "DELIVERABLE: <artifact at exact path> NOT IN SCOPE: <what to leave alone> CHECK: <command>" --desc "<for a human>" [--ref <brief file>] [--label <stage code>/<item>] [--stage S-<n>] [--link D-<n>]...`.
+The note is required (a task without one is refused): the keys `DELIVERABLE:`,
+`NOT IN SCOPE:` and, when there is one, `CHECK:`, in this order, each at most
+once (`rk task-brief` refuses a note that lacks the first two and names
+`rk set T-<n> --note`). `--ref` when the brief is saved to a
+file; `--label` when the stage plan names the item (form `<stage code>/<item>`, e.g. `03b/W4`, the `/` is required; later
+commands may use it in place of the id). Link the decisions that bind the
+task now (`--link`). The receipt gives the real id. Lead with the deliverable
+and fence off the rest: rich context invites solving an interesting adjacent
+problem instead of the requested one. One task per brief; announce any
+bundling to the user.
+
+## The brief
+
+`rk task-brief T-<n> --to <name> [--round N]` (the id or the label; `<name>` is
+`jr1`, `sr2`, `exp1`, `arch1`, `crit1` or `blind3`, a reused name with its `-2`)
+writes the brief file into the report folder (below) as
+`<name>-brief-T-<n>-r<round>.md`, marks the task running, and prints
+`started T-<n>: <title>` (only when it marked it), `brief: <path>` and
+`tier <role>: <cli>, <model>, effort <effort>` (the tier of the role, `rk guide
+team`). A closed or dropped task, a task in a planned or shelved stage, and a
+note without the keys are refused (exit 2); a file is never overwritten; `--round`
+is the next free number for that name unless you give it.
+
+The brief it writes holds, in this order: who the teammate is and that you lead;
+`DELIVERABLE:`; `TASK: T-<n>` and the output of `rk show T-<n>` (the task entry plus
+one line per linked decision, never the whole ledger or the whole stage BRIEF);
+`NOT IN SCOPE:`; `CHECK:` (`none` without one); the report path
+`<REPORTS>/<name>-r<round>.md` and what the report holds (paths produced, how
+verified, open points, every claim tagged CONFIRMED / LIKELY / GUESS, the
+`Ready to commit:` line); how the teammate signals you (the form of the
+verb DONE in your tool); never commit, `TO-WASTE:` lines, ESCALATE, the
+scratch-file prefix; the command rules (in a ledger repo a teammate runs only a
+read-only or temp-folder line, a test run, a single rk command or a script in a
+temp folder, and hands the rest to you); and, where your tool has them, its own
+rules (file-name limits, how the guards treat a line, the subagent types). Its last
+line says what you add before you send it: the `Team:` line (one line per
+teammate), the scratch folder `<lead's scratch folder>/<name>/`, and the brief
+appends below. An npm or vitest CHECK names the
+absolute folder to run it in (`npm --prefix <abs ui folder> test`), never the
+repo root: a run from the root leaves its cache there.
+
+Send it (via {{SPAWN}} or {{MESSAGE}}) as the brief file's text. The brief guard
+(`rk caps`) runs `rk brief-check` on a brief (a message with a `DELIVERABLE:`
+line, by spawn or message): a `TASK:` line that names no open task is refused;
+where the guard is advisory, run `rk brief-check < <brief file>` yourself before
+sending. Without a ledger there is no task and no `rk task-brief`: write the
+brief by hand from the parts above, without a `TASK:` line.
+
+## Report folders
+
+`<REPORTS>` = absolute path, tracked with the repo, never `pm/waste/`
+(a ref to a report must outlive the waste folder):
+- `pm/` repo in full mode with a stage this session claims: `<repo>/pm/stages/NN-<kind>-<topic>/notes/team/`;
+- `pm/` repo in light mode or with no claimed stage: `<repo>/pm/logs/team/<run>-<token>/`
+  (`<token>` = `rk token`: the first 8 characters of the session id when no
+  stage is claimed, so two sessions never share a folder);
+- no `pm/`: `team-reports/<run>/` in the lead's scratch folder
+  (fallback `$TMPDIR/team-reports/<run>/`).
+
+`rk task-brief` takes the first form for a task of a stage and the second, with
+`<run>` = the date, for a task without one. `<run>` = `YYYY-MM-DD-HHMM` when you
+first spawn this team; keep it for the whole team. `<round>` = the next free number for that name in
+`<REPORTS>`: a file is never overwritten (a stage folder holds the reports
+of every team of the stage). Create the folder with the first brief. This
+is for worker reports only; critic reviews go to `<REVIEWS>` (`rk guide team`, step 5).
+Reports live on disk, not in the lead's context; the lead reads a report
+only when a decision needs it, and then only the needed section. Report
+files are team comms (kept in the stage `notes/`, never cited as a
+result), not deliverables.
+
+## Handed-over commands
+
+The teammate-line guard (`rk caps`) refuses a teammate's other commands, and where it is
+advisory the rule holds the same; they reach you as plain lines with
+absolute paths in a scratch file, before any attempt; teammate files
+hold code under test, never operations. Run the lines you understand
+inline in your own shell call, ask the user about the rest (over ~20
+lines: split by step); send back the exit code and the output needed.
+Under `orchestrator commits` and `integrator commits` commits are yours
+alone (under `user commits` the user's): commit the files of a report's `Ready to commit:`
+line in the teammate's worktree (`git -C <worktree> add <files>`,
+`git -C <worktree> commit`), naming teammate and task in the message;
+the work stays on the teammate's branch until you (or the integrator)
+merge it. Never a command that executes the file (`bash`, `sh`, `source`, `eval`,
+`python3`, `make`, `xargs` on it); a denied command is not handed over.
+Why: a teammate's prompt can sit unseen (one missed the user over Remote
+Control); a script hides its content from the safety check and the user;
+a denial holds session-wide; a single `rk` command stays with the
+teammates as the ledger rules expect; the prefix names the owner.
+
+## Brief appends
+
+Append the lines that apply:
+- Repo with `.serena/project.yml`: "Use Serena symbols before Reading files."
+- Research: "Every claim carries its source (DOI, URL, or file:page).
+  Mark what you verified in the source vs. inferred. Unsourced claims
+  do not go in the deliverable."
+- Code: "Meet the repo's typing and quality bar (AGENTS.md appendix); run
+  the check and paste its tail."
+- A teammate that writes ledger entries (e.g. a fetch failure): "Add
+  `--who <name>` to every `rk` write."
+- Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration (the
+  brief already says it).
+- The brief appends that the active kind files list.
+- Zotero: the stop conditions of `rk guide zotero` (it also names how such a
+  teammate is spawned).
+
+Context explains how to do the task. It never suggests a bigger task.
