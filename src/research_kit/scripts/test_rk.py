@@ -36,6 +36,7 @@ RK_PY: Path = Path(__file__).with_name("rk.py")
 # the hooks build a lookup index: in a temp dir, never under the user's home cache
 _INDEX_TMP: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
 os.environ["RK_INDEX_DIR"] = _INDEX_TMP.name
+os.environ["RK_HARNESS"] = "claude-code"  # the CLAUDE.md rows are Claude Code's (DB-234)
 
 FAKE_CORE: str = (
     "<!-- research-kit: T1 -->\n# core\nrule A\nrule B\n"
@@ -787,6 +788,37 @@ def test_sync_dry_run_does_not_write_compact() -> None:
         assert code == 0 and "Compact Instructions" in out, out
         assert "DROPPED" not in out and "dry run" in out, out
         assert snapshot(repo) == before
+
+
+@contextlib.contextmanager
+def _harness(name: str) -> Iterator[None]:
+    """RK_HARNESS = `name` inside the block, claude-code (the module's) after it."""
+    os.environ["RK_HARNESS"] = name
+    try:
+        yield
+    finally:
+        os.environ["RK_HARNESS"] = "claude-code"
+
+
+def test_init_writes_claude_md_only_under_claude_code() -> None:  # DB-234
+    for harness, want in (("claude-code", True), ("codex", False), ("none", False)):
+        with tempfile.TemporaryDirectory() as d, _harness(harness):
+            repo: Path = setup(Path(d))
+            code, out = run(rk.cmd_init, repo, ["software"], "light", "user")
+            assert code == 0 and (repo / "CLAUDE.md").exists() is want, (harness, out)
+            assert ("CLAUDE.md Compact Instructions block" in out) is want, out
+
+
+def test_sync_adds_claude_md_when_claude_code_arrives() -> None:  # DB-234, C9
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = setup(Path(d))
+        with _harness("codex"):
+            _init(repo)
+            code, out = run(rk.cmd_sync, repo, True, False)
+            assert code == 0 and "Compact Instructions" not in out, out
+            assert not (repo / "CLAUDE.md").exists()
+        run(rk.cmd_sync, repo, True, False)  # claude-code
+        assert "Compact Instructions" in (repo / "CLAUDE.md").read_text()
 
 
 def test_global_rules() -> None:

@@ -596,7 +596,8 @@ def _claim_event(
     if not sess:
         said.append(
             f"note: {stage} not claimed: no session id ({SID_NAMES} unset); a "
-            f"session takes it with rk stage-claim {stage}"
+            f"session takes it with rk stage-claim {stage} (parallel plain shells: "
+            "export RK_SESSION_ID=<a name of your own> in each first)"
         )
         return []
     old: str = state[stage].claim if stage in state else ""  # add stage --open
@@ -3928,7 +3929,6 @@ G_DONE_OPEN: str = (
 STATUS_WORD_RE: re.Pattern[str] = re.compile(r"^(open|done|todo)[:\s]", re.I)
 # "open access check" is a title; "OPEN: ..." / "OPEN ..." is a status
 DONE_OPEN_RE: re.Pattern[str] = re.compile(r"^(?:(?i:open):|OPEN\s)")
-G_STAMPS: str = "rule file behind the kit (run /rk-sync)"
 G_DECISIONS: str = "decisions of the stage not owned by user (for the sign-off)"
 _CONFIG_REL: str = "pm/config.json"
 _G_CONFIG: str = f"{_CONFIG_REL} does not parse"
@@ -4652,7 +4652,7 @@ def _findings(
     out += [(False, G_CLAIM_IGNORED, f"{sid} line {n}")  # DB-113 F1
             for n, sid in _ignored_claims(events) if only in (None, sid)]
     if ledger_wide:
-        out += [(False, G_STAMPS, f"{rel} {have}, kit {want}")
+        out += [(False, _g_stamps(), f"{rel} {have}, kit {want}")
                 for rel, have, want in stamps_behind(repo)]
     if only is not None:
         for e in entries:
@@ -4718,7 +4718,7 @@ def _doctor_start(a: argparse.Namespace) -> int:
         behind[:room] if len(behind) <= room else behind[:room - 1]
     )
     for rel, have, want in shown:
-        print(f"{rel} {have}, kit {want}: run /rk-sync")
+        print(f"{rel} {have}, kit {want}: run {_sync_hint()}")
     if len(shown) < len(behind):
         print(f"+{len(behind) - len(shown)} more: rk doctor")
     try:  # after the kit part; the hook passes every `spec: ` line (D1)
@@ -4824,21 +4824,49 @@ FINISHED: tuple[str, ...] = ("done", "dropped", "superseded")
 UNFINISHED: tuple[str, ...] = ("open", "running", "staged", "shelved", "planned")
 RUN_ASKED: str = "   (the user is asked once)"
 RUN_ADVISORY: str = "   (no guard asks here: get the user's yes first)"
+RUN_CODEX: str = "   (Codex cannot ask: the user runs this line)"
+
+
+def _detected() -> str:
+    """The detected harness (caps.detect), '' when it cannot be had: no loader, or
+    a capability file `caps.load` refuses (ValueError), gets the advisory text; a
+    caps.py that fails to import is an install fault and raises."""
+    if not LOAD:
+        return ""
+    caps: ModuleType = LOAD[0]("rk_caps", "caps.py")
+    harness: str = caps.detect()
+    try:
+        caps.load(harness)
+    except ValueError:
+        return ""
+    return harness
+
+
+def _sync_hint() -> str:
+    """What the doctor tells the user to run for a rule file behind the kit
+    (DB-227): the /rk-sync skill under Claude Code, else the plain command."""
+    return "/rk-sync" if _detected() == "claude-code" else "rk sync"
+
+
+def _g_stamps() -> str:
+    return f"rule file behind the kit (run {_sync_hint()})"
 
 
 def _run_suffix() -> str:
-    """The tail of the `run it:` line (DB-238): RUN_ASKED where the guard that
-    asks before a teardown --run is enforced (the hook asks once), RUN_ADVISORY
-    where it is advisory and nothing asks. None of the five guards names
-    teardown; `delete` (the guard on removing things) stands for it. No loader
-    or a file that cannot be loaded gets the advisory text: no ask is proven."""
-    if not LOAD:
+    """The tail of the `run it:` line (DB-238): RUN_CODEX on Codex (F2: it cannot
+    ask), RUN_ASKED where the guard that asks before a teardown --run is enforced
+    (the hook asks once), RUN_ADVISORY where it is advisory and nothing asks. None
+    of the five guards names teardown; `delete` (the guard on removing things)
+    stands for it. No loader, or a capability file `caps.load` refuses
+    (ValueError), gets the advisory text: no ask is proven; a caps.py that fails to
+    import is an install fault and raises."""
+    harness: str = _detected()
+    if harness == "codex":
+        return RUN_CODEX
+    if not harness:
         return RUN_ADVISORY
     caps: ModuleType = LOAD[0]("rk_caps", "caps.py")
-    try:
-        guards: dict[str, dict[str, str | None]] = caps.load(caps.detect())["guards"]
-    except ValueError:
-        return RUN_ADVISORY
+    guards: dict[str, dict[str, str | None]] = caps.load(harness)["guards"]
     return RUN_ASKED if guards["delete"]["event"] else RUN_ADVISORY
 
 

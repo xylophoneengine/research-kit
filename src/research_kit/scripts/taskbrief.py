@@ -36,8 +36,8 @@ WORKING: tuple[str, ...] = ("open", "staged", "running")  # what brief-check acc
 # this file (DB-172: one copy of the load-by-path code)
 LOAD: list[Callable[[str, str], ModuleType]] = []
 
-# (cli, model, effort) of a role in a repo; rk.py's `repo_tier`
-Tier = Callable[[Path, str], tuple[str, str, str]]
+# (cli, model, effort) of a role in a repo for a harness; rk.py's `repo_tier`
+Tier = Callable[[Path, str, str], tuple[str, str, str]]
 
 
 def _sibling(name: str, file: str) -> ModuleType:
@@ -194,7 +194,8 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
     reports: Path = reports_dir(ledger, repo, state, e)
     rnd: int = pick_round(reports, a.to, a.round)
     caps: ModuleType = _sibling("rk_caps", "caps.py")
-    text: str = render(TEMPLATE.read_text(encoding="utf-8"), caps.detect(), {
+    harness: str = caps.detect()
+    text: str = render(TEMPLATE.read_text(encoding="utf-8"), harness, {
         "name": a.to, "role": role, "deliverable": deliverable, "task": e.id,
         "show": _show(ledger, repo, e.id), "scope": scope, "check": check,
         "reports": str(reports), "round": str(rnd),
@@ -215,9 +216,12 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
     # last: a failed render or write leaves the task as it was (the brief's `rk show`
     # lines show it before the start; brief-check marks it running anyway)
     ledger.append(repo, build)
-    cli, model, effort = tier(repo, role)
+    cli, model, effort = tier(repo, role, harness)
     for line in started:
         print(line)
     print(f"brief: {path.resolve()}")
-    print(f"tier {role}: {cli}, {model}, effort {effort}")
+    if model:
+        print(f"tier {role}: {cli}, {model}, effort {effort}")
+    else:  # a Codex repo with no codex tier line for the role
+        print(f"no codex tier line for {role}: Codex picks the model")
     return 0

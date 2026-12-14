@@ -43,8 +43,9 @@ STAMP_LINE: re.Pattern[str] = re.compile(
     r"<!-- (?:research-kit|research-kit-kind \S+): \S+ -->"
 )
 # what a plain-shell session reads of the template: the core file, the kind files,
-# the pm/ skeleton, and the compact block `rk init` writes even under none. Not
-# scanned: global-claude.md (the global-rules block, spec W9).
+# the pm/ skeleton, and the compact block (`rk init` writes it only under Claude
+# Code now; scanned all the same). Not scanned: global-claude.md (the global-rules
+# block, spec W9).
 TEMPLATE_GLOBS: tuple[str, ...] = (
     "AGENTS.md", "kinds/*.md", "pm/**/*.md", "compact-instructions.md",
 )

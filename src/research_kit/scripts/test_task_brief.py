@@ -308,11 +308,22 @@ APPENDIX: str = "# Rules\n\n## Project appendix\n\nMode: full\nGit policy: user 
 
 
 def test_the_tier_comes_from_the_appendix_else_the_default() -> None:
-    r: Path = repo("tier", agents=APPENDIX + "Tier senior: codex, gpt-5.1, effort xhigh\n")
+    # the line is the one of the harness's CLI (spec deviation 3); Codex without a
+    # codex line for the role lets Codex pick the model
+    r: Path = repo(
+        "tier", agents=APPENDIX + "Tier senior: codex, gpt-5.1, effort xhigh\n"
+        "Tier senior: claude, sonnet, effort high\n"
+    )
     p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr1"], r)
+    assert p.stdout.splitlines()[-1] == "tier senior: claude, sonnet, effort high"
+    p = run(["task-brief", "T-1", "--to", "sr1"], r, "codex")
     assert p.stdout.splitlines()[-1] == "tier senior: codex, gpt-5.1, effort xhigh"
     p = run(["task-brief", "T-1", "--to", "exp1"], r)  # no expert line: the default
     assert p.stdout.splitlines()[-1] == "tier expert: claude, opus, effort high"
+    p = run(["task-brief", "T-1", "--to", "exp1"], r, "codex")
+    assert p.stdout.splitlines()[-1] == (
+        "no codex tier line for expert: Codex picks the model"
+    )
     r2: Path = repo("tier-bad", agents=APPENDIX + "Tier senior: claude sonnet high\n")
     p = run(["task-brief", "T-1", "--to", "sr1"], r2)
     assert p.returncode == 0, p.stdout

@@ -53,6 +53,23 @@ def test_parse_a_line() -> None:
                       "critic")[0] == ("claude-2", "Opus_4.x-a", "low")
 
 
+def test_the_tier_follows_the_harness_cli() -> None:
+    app: str = APPENDIX + ("Tier senior: codex, gpt-5.1, effort xhigh\n"
+                           "Tier senior: claude, opus, effort high\n")
+    assert rk.tier_of(app, "senior", "codex")[0] == ("codex", "gpt-5.1", "xhigh")
+    assert rk.tier_of(app, "senior", "claude-code")[0] == ("claude", "opus", "high")
+    assert rk.tier_of(app, "senior")[0] == ("codex", "gpt-5.1", "xhigh")  # none: first
+    assert rk.tier_of(APPENDIX, "senior", "codex") == (("codex", "", ""), "")
+    assert rk.tier_of(APPENDIX, "senior", "claude-code") == (
+        ("claude", "sonnet", "high"), "")
+    # a malformed line before the harness's own is skipped; one alone still warns
+    both: str = APPENDIX + "Tier senior: junk\nTier senior: claude, opus, effort low\n"
+    assert rk.tier_of(both, "senior", "claude-code") == (("claude", "opus", "low"), "")
+    only_codex: str = APPENDIX + "Tier senior: codex, gpt-5.1, effort low\n"
+    got, warn = rk.tier_of(only_codex + "Tier senior: junk\n", "senior", "claude-code")
+    assert got == ("claude", "sonnet", "high") and warn.startswith("warning: "), warn
+
+
 def test_a_missing_role_falls_back_to_its_default_silently() -> None:
     for role in ROLES:
         got, warn = rk.tier_of(APPENDIX, role)
