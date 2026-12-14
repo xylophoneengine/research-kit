@@ -256,6 +256,50 @@ RK_HARNESS=codex CLAUDE_PROJECT_DIR="$N" dec deny "codex worktree remove" "$(bas
 r="$(RK_HARNESS=codex CLAUDE_PROJECT_DIR="$N" "$BASH" "$L" pre-tool <<<"$(bash_in 'git worktree remove ../w')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
 case "$r" in *" $CX") ;; *) echo "FAIL codex ask reason lacks the Codex line: $r"; fail=1;; esac
 CLAUDE_PROJECT_DIR="$N" dec ask "worktree remove, claude-code still asks" "$(bash_in 'git worktree remove ../w')"
+# under opencode (spec W3 last bullet, R14): shell by the shell rules, edit and write by
+# the key path, a lead's subagent brief, a patch over the whole input; the project folder
+# is the stdin cwd only; an ask stays an ask (opencode prompts); DB-251 tails
+oc_in() { jq -n --arg t "$1" --arg w "$2" --argjson i "$3" '{tool_name: $t, cwd: $w, session_id: "ses_x", tool_input: $i}'; }
+OCB='{"agent": "general", "description": "T-1 jr1", "prompt": "DELIVERABLE: x\nTASK: T-1"}'
+RK_HARNESS=opencode dec deny "opencode shell rm" "$(oc_in shell "$N" '{"command": "rm notes.txt"}')"
+RK_HARNESS=opencode dec deny "opencode edit ledger" "$(oc_in edit "$R" '{"path": "pm/ledger.jsonl", "oldString": "a", "newString": "b"}')"
+RK_HARNESS=opencode dec deny "opencode write status" "$(oc_in write "$R" '{"path": "pm/STATUS.md", "content": "x"}')"
+RK_HARNESS=opencode dec none "opencode write status, no ledger" "$(oc_in write "$N" '{"path": "pm/STATUS.md", "content": "x"}')"
+RK_HARNESS=opencode CLAUDE_PROJECT_DIR="$R" dec none "opencode edit, stdin cwd wins" "$(oc_in edit "$N" '{"path": "pm/ledger.jsonl", "oldString": "a", "newString": "b"}')"
+RK_HARNESS=opencode CLAUDE_PROJECT_DIR="$N" dec deny "opencode edit, stdin cwd wins over a project dir without a ledger" "$(oc_in edit "$R" '{"path": "pm/ledger.jsonl", "oldString": "a", "newString": "b"}')"
+RK_HARNESS=opencode dec deny "opencode subagent brief" "$(oc_in subagent "$R" "$OCB")"
+RK_HARNESS=opencode dec none "opencode subagent brief, no ledger" "$(oc_in subagent "$N" "$OCB")"
+RK_HARNESS=opencode dec none "opencode subagent brief, child" "$(oc_in subagent "$R" "$OCB" | jq '. + {agent_id: "ses_c"}')"
+RK_HARNESS=opencode dec none "opencode subagent, no brief" "$(oc_in subagent "$R" '{"agent": "general", "prompt": "look up X"}')"
+RK_HARNESS=opencode dec deny "opencode patch delete" "$(oc_in patch "$N" '{"patchText": "*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch"}')"
+RK_HARNESS=opencode dec deny "opencode patch ledger (key unknown)" "$(oc_in patch "$R" '{"input": "*** Begin Patch\n*** Update File: pm/ledger.jsonl\n*** End Patch"}')"
+RK_HARNESS=opencode dec none "opencode patch ledger, no ledger" "$(oc_in patch "$N" '{"patchText": "*** Begin Patch\n*** Update File: pm/ledger.jsonl\n*** End Patch"}')"
+RK_HARNESS=opencode dec deny "opencode patch ledger, header on the last line" "$(oc_in patch "$R" '{"patchText": "*** Begin Patch\n*** Update File: pm/ledger.jsonl"}')"
+RK_HARNESS=opencode dec deny "opencode patch ledger, header on the last line, more keys" "$(oc_in patch "$R" '{"patchText": "*** Begin Patch\n*** Update File: pm/ledger.jsonl", "x": 1}')"
+RK_HARNESS=opencode dec deny "opencode patch ledger, header on the first line" "$(oc_in patch "$R" '{"patchText": "*** Update File: pm/ledger.jsonl\n*** End Patch"}')"
+RK_HARNESS=opencode dec deny "opencode patch delete, header on the last line" "$(oc_in patch "$N" '{"patchText": "*** Begin Patch\n*** Delete File: notes.txt"}')"
+RK_HARNESS=opencode dec none "opencode patch ledger, header on the last line, no ledger" "$(oc_in patch "$N" '{"patchText": "*** Begin Patch\n*** Update File: pm/ledger.jsonl"}')"
+RK_HARNESS=opencode dec none "opencode patch add, header on the last line" "$(oc_in patch "$R" '{"patchText": "*** Begin Patch\n*** Add File: a.txt"}')"
+RK_HARNESS=opencode dec none "opencode patch add""$(oc_in patch "$R" '{"patchText": "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch"}')"
+RK_HARNESS=opencode dec ask "opencode worktree remove still asks" "$(oc_in shell "$N" '{"command": "git worktree remove ../w"}')"
+RK_HARNESS=opencode dec deny "opencode worktree remove, child" "$(oc_in shell "$N" '{"command": "git worktree remove ../w"}' | jq '. + {agent_id: "ses_c"}')"
+RK_HARNESS=opencode dec none "opencode question tool passes" "$(oc_in question "$R" '{"questions": []}')"
+# opencode's tool names mean nothing under another harness: they pass as before (G3)
+for h in claude-code codex; do
+  RK_HARNESS=$h dec none "$h: shell rm passes" "$(oc_in shell "$N" '{"command": "rm notes.txt"}')"
+  RK_HARNESS=$h dec none "$h: edit ledger passes" "$(oc_in edit "$R" '{"path": "pm/ledger.jsonl", "oldString": "a", "newString": "b"}')"
+  RK_HARNESS=$h dec none "$h: write status passes" "$(oc_in write "$R" '{"path": "pm/STATUS.md", "content": "x"}')"
+  RK_HARNESS=$h dec none "$h: patch delete passes" "$(oc_in patch "$N" '{"patchText": "*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch"}')"
+  RK_HARNESS=$h dec none "$h: subagent brief passes" "$(oc_in subagent "$R" "$OCB")"
+done
+r="$(RK_HARNESS=opencode "$BASH" "$L" pre-tool <<<"$(oc_in shell "$N" '{"command": "rm notes.txt"}')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+has opencode-delete-reason "it asks the user." "$r"; has opencode-delete-write "the write or edit tool" "$r"; lacks opencode-delete-no-claude "Write tool" "$r"
+r="$(RK_HARNESS=opencode "$BASH" "$L" pre-tool <<<"$(oc_in edit "$R" '{"path": "pm/ledger.jsonl", "oldString": "a", "newString": "b"}')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+has opencode-ledger-tail "the fix is by hand, outside the agent, so ask the user." "$r"; lacks opencode-ledger-no-claude "Claude" "$r"
+r="$(RK_HARNESS=codex "$BASH" "$L" pre-tool <<<"$(patch_in $'*** Begin Patch\n*** Update File: pm/ledger.jsonl\n*** End Patch' "$R")" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+has codex-ledger-tail "the fix is by hand, outside the agent: ask the user first (numbered options)." "$r"; lacks codex-ledger-no-claude "Claude" "$r"
+r="$(CLAUDE_PROJECT_DIR="$R" "$BASH" "$L" pre-tool <<<"$(ed Edit "$R/pm/ledger.jsonl")" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+has claude-code-ledger-tail "the fix is by hand outside Claude, so ask the user." "$r"
 # DB-228 (crit13 W1 v2 n1 step 5): pass rows
 for c in 'grep -rn "rm" src' 'echo "done with rm"' 'git commit -m "harden the fallback for a quoted rm"' \
   'git grep -n "rsync --delete"' 'rsync -a --delay-updates a/ b/' \

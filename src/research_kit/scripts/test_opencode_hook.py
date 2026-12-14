@@ -422,6 +422,18 @@ def test_sweep_and_inherited_env_helpers() -> None:
     assert conf["plugins"]["research-kit@rk"][0]["version"] == "7.7.7"
 
 
+def test_launcher_db251_tails_are_the_hook_tails() -> None:
+    """The launcher's fallback ledger text ends as rk's does, by harness (I4): each
+    tail sits whole on one source line of rk-hook.sh (D4: compared by value)."""
+    text: str = (cx.ROOT / "adapters/plugin/hooks/rk-hook.sh").read_text(
+        encoding="utf-8")
+    for tail in ("the fix is by hand, outside the agent, so ask the user.",
+                 "the fix is by hand, outside the agent: ask the user first "
+                 "(numbered options).",
+                 "the fix is by hand outside Claude, so ask the user."):
+        assert tail in text, tail
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
