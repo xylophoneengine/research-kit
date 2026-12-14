@@ -2907,8 +2907,8 @@ def snapshot_main(argv: list[str]) -> int:
     """`rk handoff snapshot [--token TOK]`: write the state file of this repo (the
     ledger repo found from CLAUDE_PROJECT_DIR or the current folder), print its path;
     TOK defaults to this session's token (`rk token` for the first of RK_SESSION_ID,
-    CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID), none without a session id. Exit 1 when there is no
-    ledger or the file cannot be written, 2 for a bad call."""
+    CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID), none without a session id. Exit 1 when
+    there is no ledger or the file cannot be written, 2 for a bad call."""
     tok: str | None = None
     if argv[:1] != ["snapshot"] or len(argv) not in (1, 3) or argv[1:2] not in (
         [], ["--token"]

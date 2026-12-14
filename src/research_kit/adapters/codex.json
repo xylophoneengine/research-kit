@@ -8,7 +8,7 @@
     },
     "SPAWN": {
       "short": "spawn_agent",
-      "form": "spawn_agent with task_name t_<n>_<name>, model and reasoning_effort from the rk task-brief tier line, and a message giving the brief path"
+      "form": "spawn_agent with task_name t_<n>_<name>, model and reasoning_effort from the rk task-brief tier line, and a message of the brief path and one line"
     },
     "MESSAGE": {
       "short": "send_message",
