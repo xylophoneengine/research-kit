@@ -27,7 +27,8 @@ PKG: Path = HERE.parent
 RK: Path = HERE / "rk.py"
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_task_brief-"))
 DENY_ENV: tuple[str, ...] = (
-    "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "RK_SESSION_ID", "RK_HARNESS"
+    "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "OPENCODE_SESSION_ID",
+    "RK_SESSION_ID", "RK_HARNESS",
 )
 NOTE: str = (
     "DELIVERABLE: the demo module at src/demo.py NOT IN SCOPE: the other modules "

@@ -139,8 +139,12 @@ TEMPLATE_DIR: Path = SCRIPT.parents[1] / "template"
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
 RK_SID_ENV: str = "RK_SESSION_ID"  # set by the hooks; read first (arch1-r6 I6)
 # the session id lookup order; hook.py keeps its own copy (D-288), a test compares
-SID_CHAIN: tuple[str, ...] = (RK_SID_ENV, "CODEX_THREAD_ID", SID_ENV)
-SID_NAMES: str = "RK_SESSION_ID, CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID"  # messages
+SID_CHAIN: tuple[str, ...] = (
+    RK_SID_ENV, "OPENCODE_SESSION_ID", "CODEX_THREAD_ID", SID_ENV
+)
+SID_NAMES: str = (  # messages
+    "RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID"
+)
 # stamp on line 1 of AGENTS.md and kind files (rk.py sync reads the same)
 STAMP_RE: re.Pattern[str] = re.compile(
     r"<!-- (?:research-kit|research-kit-kind \S+|paper-playbook): (\S+) -->"

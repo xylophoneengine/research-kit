@@ -37,6 +37,7 @@ Entry = L.Entry
 os.environ.pop(L.SID_ENV, None)
 os.environ.pop("RK_SESSION_ID", None)
 os.environ.pop("CODEX_THREAD_ID", None)
+os.environ.pop("OPENCODE_SESSION_ID", None)
 os.environ["RK_HARNESS"] = "claude-code"  # the pinned texts are Claude Code's; rows for
 # another harness set it with env(...)
 # the hooks build a lookup index: in a temp dir, never under the user's home cache
@@ -2200,8 +2201,8 @@ def env(**kv: str | None) -> Iterator[None]:
 
 
 def test_session_id_lookup() -> None:  # arch1-r6 R12, I6
-    """The one lookup: RK_SESSION_ID, else CODEX_THREAD_ID, else CLAUDE_CODE_SESSION_ID,
-    stripped, else ''."""
+    """The one lookup: RK_SESSION_ID, else OPENCODE_SESSION_ID, else CODEX_THREAD_ID,
+    else CLAUDE_CODE_SESSION_ID, stripped, else ''."""
     cases: list[tuple[dict[str, str | None], str]] = [
         ({"RK_SESSION_ID": "rk-1", "CLAUDE_CODE_SESSION_ID": None}, "rk-1"),
         ({"RK_SESSION_ID": None, "CLAUDE_CODE_SESSION_ID": "cc-1"}, "cc-1"),
@@ -2215,8 +2216,13 @@ def test_session_id_lookup() -> None:  # arch1-r6 R12, I6
           "CLAUDE_CODE_SESSION_ID": "cc"}, "rk"),
         ({"RK_SESSION_ID": None, "CODEX_THREAD_ID": " \n",
           "CLAUDE_CODE_SESSION_ID": "cc"}, "cc"),
-        ({"RK_SESSION_ID": None, "CODEX_THREAD_ID": None,
-          "CLAUDE_CODE_SESSION_ID": None}, ""),  # plain shell
+        ({"RK_SESSION_ID": None, "OPENCODE_SESSION_ID": "oc",
+          "CODEX_THREAD_ID": "cx", "CLAUDE_CODE_SESSION_ID": "cc"}, "oc"),
+        ({"RK_SESSION_ID": "rk", "OPENCODE_SESSION_ID": "oc"}, "rk"),
+        ({"RK_SESSION_ID": None, "OPENCODE_SESSION_ID": " ",
+          "CODEX_THREAD_ID": "cx"}, "cx"),
+        ({"RK_SESSION_ID": None, "OPENCODE_SESSION_ID": None,
+          "CODEX_THREAD_ID": None, "CLAUDE_CODE_SESSION_ID": None}, ""),  # plain shell
     ]
     for kv, want in cases:
         with env(**kv):
@@ -3399,14 +3405,14 @@ def test_claim_commands_and_display() -> None:  # R1, R3, R4
             out = raw_refused(repo, "stage-claim", "S-1")
             assert out.startswith(
                 "error: stage-claim S-1: no session id (RK_SESSION_ID, "
-                "CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID unset)"
+                "OPENCODE_SESSION_ID, CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID unset)"
             ), out
             code, out, err = raw_err(repo, "stage-open", "S-3")  # opens, no claim
         assert code == 0 and out.endswith("refs: 1 rewritten\n"), out
         assert err == (
             "note: S-3 not claimed: no session id (RK_SESSION_ID, "
-            "CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID unset); a session takes it with "
-            "rk stage-claim S-3 (parallel plain shells: export "
+            "OPENCODE_SESSION_ID, CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID unset); "
+            "a session takes it with rk stage-claim S-3 (parallel plain shells: export "
             "RK_SESSION_ID=<a name of your own> in each first)\n"  # DB-235
         ), err
         assert L.load(repo)["S-3"].claim == "" and jl(repo)[-1]["ev"] == "set"
@@ -9613,7 +9619,8 @@ def test_teardown_run_line_follows_harness() -> None:
         advisory: str = "   (no guard asks here: get the user's yes first)"
         for kv, tail in (({"CLAUDE_CODE_SESSION_ID": "s"}, asked),
                          ({"CODEX_THREAD_ID": "t"}, codex), ({}, advisory)):
-            with env(**{"CLAUDE_CODE_SESSION_ID": None, "CODEX_THREAD_ID": None, **kv}):
+            with env(**{"CLAUDE_CODE_SESSION_ID": None, "CODEX_THREAD_ID": None,
+                        "OPENCODE_SESSION_ID": None, **kv}):
                 code, out = td(repo, "T-1", harness=None)
                 assert code == 0 and out.splitlines()[-1] == base + tail, (kv, out)
 

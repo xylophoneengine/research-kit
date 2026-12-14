@@ -43,6 +43,7 @@ OLD_RK_ENV: str = "RK_OLD_RK"  # path of a released rk.py: can it read a pin?
 os.environ.pop(SID_ENV, None)  # hermetic: a session id only where a test sets one
 os.environ.pop("RK_SESSION_ID", None)
 os.environ.pop("CODEX_THREAD_ID", None)  # a Codex shell sets it; read by the core
+os.environ.pop("OPENCODE_SESSION_ID", None)  # an opencode shell sets it; same
 os.environ.pop("RK_RECALL", None)
 S1: str = "aaaaaaaa-1111-4111-8111-111111111111"
 S2: str = "bbbbbbbb-2222-4222-8222-222222222222"

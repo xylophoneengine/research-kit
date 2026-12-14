@@ -47,6 +47,7 @@ story: ModuleType = load("rk_story", "story.py")
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # hermetic: no claims
 os.environ.pop("RK_SESSION_ID", None)  # read first by the core (arch1-r6 I6)
 os.environ.pop("CODEX_THREAD_ID", None)  # a Codex shell sets it; read by the core
+os.environ.pop("OPENCODE_SESSION_ID", None)  # an opencode shell sets it; same
 
 SID: str = "aaaaaaaa-1111-2222-3333-444444444444"
 SID2: str = "bbbbbbbb-1111-2222-3333-444444444444"

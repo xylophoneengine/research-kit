@@ -802,7 +802,8 @@ def _harness(name: str) -> Iterator[None]:
 
 
 def test_init_writes_claude_md_only_under_claude_code() -> None:  # DB-234
-    for harness, want in (("claude-code", True), ("codex", False), ("none", False)):
+    for harness, want in (("claude-code", True), ("codex", False), ("none", False),
+                          ("opencode", False)):
         with tempfile.TemporaryDirectory() as d, _harness(harness):
             repo: Path = setup(Path(d))
             code, out = run(rk.cmd_init, repo, ["software"], "light", "user")
@@ -2215,7 +2216,7 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
         k: os.environ.get(k)
         for k in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "RK_BIN",
                   "XDG_CACHE_HOME", "CLAUDE_CODE_SESSION_ID", "RK_SESSION_ID",
-                  "CODEX_THREAD_ID")
+                  "CODEX_THREAD_ID", "OPENCODE_SESSION_ID")
     }
     with tempfile.TemporaryDirectory() as d:
         repo: Path = Path(d) / "repo"
@@ -2236,6 +2237,7 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
         os.environ["CLAUDE_CODE_SESSION_ID"] = "rk-test-sid"
         os.environ.pop("RK_SESSION_ID", None)
         os.environ.pop("CODEX_THREAD_ID", None)
+        os.environ.pop("OPENCODE_SESSION_ID", None)
         state: Path = Path(d) / "cache" / "research-kit" / "sessions" / "rk-test-sid.json"
         try:
             sys.stdout = pipe  # stdin: the runner's empty one (DB-136, DB-197)

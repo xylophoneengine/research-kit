@@ -3,10 +3,16 @@
 One capability file per tool, src/research_kit/adapters/<harness>.json (I1): the six
 verbs (ASK, SPAWN, MESSAGE, ROSTER, DONE, WAIT) with a short name and a form, and the
 five guards with the hook event that enforces each, or null for advisory. Detection is
-the agent axis only: RK_HARNESS, else CODEX_THREAD_ID (codex), else
-CLAUDE_CODE_SESSION_ID (claude-code), else none. The hook
+the agent axis only: RK_HARNESS, else OPENCODE_SESSION_ID (opencode), else
+CODEX_THREAD_ID (codex), else CLAUDE_CODE_SESSION_ID (claude-code), else none. The hook
 module never reads these files (arch4 R5): `guards.*.event` says what the hook does,
 test_caps.py compares it with the hook's EVENTS.
+
+Ceiling of the order (S31): an opencode shell carries every variable it inherited, so
+opencode goes first. A Codex or Claude Code session started from an opencode shell
+then detects as opencode in CLI texts and stamps its own rk writes with the inherited
+OPENCODE_SESSION_ID. The hooks set RK_HARNESS and hand their own session id in
+RK_SESSION_ID, so hook-run rk and every guard are right.
 """
 
 from __future__ import annotations
@@ -31,9 +37,12 @@ FORM_MAX: int = 160
 RULE_MAX: int = 200
 LINE_MAX: int = 200  # bytes of the verb line (I3)
 FALLBACK: str = "none"
-# harness and the variable that proves it, in detection order: a Codex shell can
-# inherit CLAUDE_CODE_SESSION_ID, so codex goes first; each name is in <harness>.json
+# harness and the variable that proves it, in detection order: an opencode shell can
+# inherit CODEX_THREAD_ID and CLAUDE_CODE_SESSION_ID (S31), a Codex shell the latter,
+# so opencode goes first, then codex; each name is in <harness>.json. Ceiling: see the
+# module docstring (a session started from an opencode shell detects as opencode here).
 DETECT: tuple[tuple[str, str], ...] = (
+    ("opencode", "OPENCODE_SESSION_ID"),
     ("codex", "CODEX_THREAD_ID"),
     ("claude-code", "CLAUDE_CODE_SESSION_ID"),
 )

@@ -8,7 +8,7 @@ HOOKS="$(cd "$(dirname "$0")" && pwd)"
 REAL="$(cd "$HOOKS/.." && pwd)"
 fail=0
 exec </dev/null
-unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID RK_HARNESS RK_RECALL RECALL_STUB
+unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID RK_HARNESS RK_RECALL RECALL_STUB
 tmpd() { (cd "$(mktemp -d)" && pwd -P); }
 bash() { "$BASH" "$@"; }
 has() { case "$3" in *"$2"*) ;; *) echo "FAIL $1 lacks: $2"; fail=1;; esac; }

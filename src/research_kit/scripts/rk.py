@@ -128,7 +128,7 @@ entries are exempt):
       next NN, its folder P-<n>-... is renamed, refs are rewritten; several
       stages may be open, also of one kind; stage-open, add stage --open and
       reopen of a stage claim it for the calling session, the first of
-      RK_SESSION_ID, CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID)
+      RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID)
   rk stage-claim S-n   (the calling session claims open stage S-n,
       also from another session; one stage per session, its old claim ends;
       stage-close ends a claim; a claimed stage shows "running <sid8>"; add
@@ -191,8 +191,9 @@ each command prints its options with --help):
   rk story ...   rk trace <ID | PATH> ...
       (the project's story by stage and release; why an entry exists and what
       came of it)
-  rk caps   (the agent tool rk runs in: RK_HARNESS, else CODEX_THREAD_ID (codex),
-      else CLAUDE_CODE_SESSION_ID (claude-code), else none; its six verbs with
+  rk caps   (the agent tool rk runs in: RK_HARNESS, else OPENCODE_SESSION_ID
+      (opencode), else CODEX_THREAD_ID (codex), else CLAUDE_CODE_SESSION_ID
+      (claude-code), else none; its six verbs with
       their forms, its five guards as enforced or advisory, a note when another
       tool's hooks run; exit 0)
   rk guide [<topic>] [--for <harness>]   (the kit's long texts for the agent tool

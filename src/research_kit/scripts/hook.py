@@ -44,7 +44,7 @@ WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name ==
 # the session id lookup order: this module may not import ledger (D-288), so it keeps
 # its own copy of ledger.SID_CHAIN; test_ledger compares the two
 SID_CHAIN: tuple[str, ...] = (
-    "RK_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"
+    "RK_SESSION_ID", "OPENCODE_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"
 )
 # ponytail: the PS_* rules (PowerShell, cmd) read the text of the command, so
 # obfuscation passes: Re`move-Item, & (Get-Command Remove-Item), a base64 string through
