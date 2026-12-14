@@ -11,8 +11,9 @@
 # purpose, it only stands in until rk runs again):
 #  - Bash, PowerShell: deny rm, rmdir, unlink, srm, rimraf, git rm, git clean,
 #    find -delete, Python rmtree / os.remove / os.unlink / os.rmdir, Remove-Item,
-#    rsync --del* / --remove-source-files (quoted or escaped too: "rm", r\m); deny a
-#    write (>, >>, tee, truncate, sed -i, cp, mv, install, ln, dd of=) onto
+#    rsync --del / --delete* / --remove-source-files (escaped too: r\m; quoted "rm" where a
+#    command starts); deny a write (>, >>, sed -i, dd of=, and tee, truncate, cp, mv,
+#    install, ln where a command starts) onto
 #    pm/ledger.jsonl, pm/STATUS.md, pm/inbox.jsonl, pm/viewer-notes.jsonl or
 #    pm/stages/<stage>/LEDGER.md; ask on git
 #    worktree remove (deny for a subagent: it gets no prompt). A delete's reason has
@@ -22,6 +23,10 @@
 #    to its git top level, or a linked worktree's main checkout): deny Edit, Write and
 #    MultiEdit of those files, and a team brief (Agent or SendMessage with
 #    DELIVERABLE:, not from a subagent); these reasons end with the notice.
+#  - under RK_HARNESS=codex also: deny an apply_patch (or a shell line running it) with a
+#    Delete File header, or a header naming one of those files where a ledger is; deny
+#    a spawn_agent or followup_task (a brief) where a ledger is; an ask is a deny with
+#    rk's Codex line; the project folder is the stdin cwd only.
 #  - every other call passes (another tool than these: no output). Off until rk runs:
 #    the teammate command rule, the report-name rule, the compaction lines, recall and
 #    the kit notice (they need rk).
@@ -83,9 +88,15 @@ esc() { # E = $1 as the inside of a JSON string
   E="${E//\"/\\\"}"
 }
 
-decide() { # decide <deny|ask> <reason>: the PreToolUse decision, then exit 0
-  esc "$2"
-  printf '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "%s", "permissionDecisionReason": "%s"}}\n' "$1" "$E"
+decide() { # decide <deny|ask> <reason>: the PreToolUse decision, then exit 0; Codex has
+  # no prompt, so there an ask is a deny with rk's Codex line (hook.CODEX_ASK)
+  local d="$1" r="$2"
+  if [ "$d" = ask ] && [ "$RK_HARNESS" = codex ]; then
+    d=deny
+    r="$r Codex cannot ask: the user runs this line in their own terminal."
+  fi
+  esc "$r"
+  printf '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "%s", "permissionDecisionReason": "%s"}}\n' "$d" "$E"
   exit 0
 }
 
@@ -136,8 +147,10 @@ has_ledger() { # has_ledger <folder>: pm/ledger.jsonl there or in a parent up to
   done
 }
 
-ledger_here() {
-  local at="${CLAUDE_PROJECT_DIR:-}"
+ledger_here() { # the project folder: CLAUDE_PROJECT_DIR, then stdin cwd; under Codex only
+  # stdin cwd (a CLAUDE_PROJECT_DIR there is inherited from a Claude Code shell)
+  local at=""
+  [ "$RK_HARNESS" = codex ] || at="${CLAUDE_PROJECT_DIR:-}"
   if [ -z "$at" ]; then
     field cwd
     at="$F"
@@ -156,33 +169,64 @@ guarded() { # G = the reason for a write to a file of kind $1, with the notice
 }
 
 TO_WASTE='Deleting is off. Subagent/teammate: put one line per item at column 0 of your report: TO-WASTE: <path> -- <reason>; the lead moves it.'
+# Codex has no prompt for the waste helper's yes: the lead asks first (C16, D-460)
+DEL_ASK='it asks the user.'
+[ "$RK_HARNESS" != codex ] || DEL_ASK='ask the user first (numbered options), then run it.'
+DEL_WHY="$TO_WASTE Lead: run the research-kit waste helper (bash <the waste.sh rk ships: rk guide waste> <who> \"<reason>\" <path>); $DEL_ASK Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with the Write tool instead of a heredoc. Never rephrase the delete to get around this."
+
+unescape() { # U = the JSON string $1 unescaped: an escaped backslash first (as \001), so
+  # C:\\r stays C:\r; a newline becomes " ; "
+  local bs=$'\001'
+  U="${1//\\\\/$bs}"
+  U="${U//\\n/ ; }"
+  U="${U//\\r/ }"
+  U="${U//\\t/ }"
+  U="${U//\\\"/\"}"
+  U="${U//$bs/\\}"
+}
+
+patch_rules() { # $1: an apply_patch text (JSON escapes kept): a Delete File header is a
+  # delete wherever it points; a header path only rk writes is a write, where a ledger is
+  local rest kind p
+  local head='(^| ; )[[:blank:]]*\*\*\* (Add File|Update File|Delete File|Move to): (.*)'
+  unescape "$1"
+  rest="$U"
+  # a header line was split off by the unescape: its path ends at the next " ; "
+  # ponytail: a NBSP-padded header is not seen (rk's hook sees it)
+  while [[ $rest =~ $head ]]; do
+    kind="${BASH_REMATCH[2]}"
+    rest="${BASH_REMATCH[3]}"
+    p="${rest%% ; *}"
+    rest="${rest#"$p"}"
+    while [[ $p == *[[:space:]] ]]; do p="${p%?}"; done
+    kind_of "$p"
+    if [ -n "$KIND" ] && ledger_here; then guarded "$KIND"; decide deny "$G"; fi
+    if [ "$kind" = "Delete File" ]; then decide deny "$DEL_WHY"; fi
+  done
+}
 
 shell_rules() { # $1: the command (JSON escapes kept)
-  local cmd="$1" rest m c w words bs=$'\001'
-  # JSON unescape: an escaped backslash first (as \001), so C:\\r stays C:\r
-  cmd="${cmd//\\\\/$bs}"
-  cmd="${cmd//\\n/ ; }"
-  cmd="${cmd//\\r/ }"
-  cmd="${cmd//\\t/ }"
-  cmd="${cmd//\\\"/\"}"
-  cmd="${cmd//$bs/\\}"
-  local b='(^|[^[:alnum:]_.-])' e='([[:space:]]|$)'
-  local del="${b}(rm|rmdir|unlink|srm|rimraf)$e|${b}git[[:space:]](.*[[:space:]])?clean$e|${b}find[[:space:]](.*[[:space:]])?-delete$e|rmtree|os\\.(remove|unlink|rmdir)|\\.unlink\\(|${b}remove-item$e|${b}rsync[[:space:]](.*[[:space:]])?--(del|remove-source-files)"
-  # matched without quotes and backslashes, so "rm", 'rm' and r\m are rm (crit13 m1)
-  local plain="${cmd//\"/}"
-  plain="${plain//\'/}"
-  plain="${plain//\\/}"
+  local cmd rest m c w words ap='(^|[^[:alnum:]_])apply_?patch([^[:alnum:]_]|$)'
+  unescape "$1"
+  cmd="$U"
+  # Codex may run apply_patch through the shell (a heredoc): the patch checks first
+  if [ "$RK_HARNESS" = codex ] && [[ $cmd =~ $ap ]]; then patch_rules "$1"; fi
+  local b='(^|[^[:alnum:]_.-])' e='([[:space:]]|$)' at='(^|[;&|(]|&&|\|\|)[[:space:]]*'
+  local del="${b}(rm|rmdir|unlink|srm|rimraf)$e|(^|[;&|(\`]|\\\$\\()[[:space:]]*[\"']+(rm|rmdir|unlink|srm|rimraf)[\"']*$e|${b}git[[:space:]]([^;&|]*[[:space:]])?clean$e|${b}find[[:space:]]([^;&|]*[[:space:]])?-delete$e|rmtree|os\\.(remove|unlink|rmdir)|\\.unlink\\(|${b}remove-item$e|${b}rsync[[:space:]]([^;&|]*[[:space:]])?--(del|delete[[:alnum:]-]*|remove-source-files)([[:space:]=]|$)"
+  # matched without backslashes, so r\m is rm; a quoted "rm" or 'rm' only where a
+  # command starts, so a quoted rm in a message passes (DB-228, crit13 W1 v2 n1)
+  local plain="${cmd//\\/}"
   shopt -s nocasematch
   if [[ $plain =~ $del ]]; then
     shopt -u nocasematch
-    decide deny "$TO_WASTE Lead: run the research-kit waste helper (bash <the waste.sh rk ships: rk guide waste> <who> \"<reason>\" <path>); it asks the user. Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with the Write tool instead of a heredoc. Never rephrase the delete to get around this."
+    decide deny "$DEL_WHY"
   fi
   shopt -u nocasematch
   # writes onto a file only rk writes: a redirection target, any word after tee or
   # truncate (and sed when it has -i), the last word after cp / mv / install / ln, the
-  # of= word of dd
+  # of= word of dd; tee, truncate, cp, mv, install and ln only where a command starts
   local redir='>[>|]?[[:space:]]*([^[:space:];&|<>()]+)'
-  local copy="${b}(tee|truncate|sed|cp|mv|install|ln|dd)(([[:space:]]+[^[:space:];&|<>()]+)+)"
+  local copy="(${at}(tee|truncate|cp|mv|install|ln)|${b}(sed|dd))(([[:space:]]+[^[:space:];&|<>()]+)+)"
   local inplace='(^|[[:space:]])(-[[:alpha:]]*i|--in-place)'
   rest="$cmd"
   while [[ $rest =~ $redir ]]; do
@@ -194,8 +238,8 @@ shell_rules() { # $1: the command (JSON escapes kept)
   rest="$cmd"
   while [[ $rest =~ $copy ]]; do
     m="${BASH_REMATCH[0]}"
-    c="${BASH_REMATCH[2]}"
-    words="${BASH_REMATCH[3]}"
+    c="${BASH_REMATCH[3]}${BASH_REMATCH[5]}"
+    words="${BASH_REMATCH[6]}"
     case "$c" in
       tee | truncate | dd) ;;
       sed) [[ $words =~ $inplace ]] || words="" ;;
@@ -236,6 +280,15 @@ pre_tool() {
       if [[ $input == *DELIVERABLE:* ]] && [ -z "$agent" ] && ledger_here; then
         decide deny "A team brief is checked by rk brief-check. $notice"
       fi
+      ;;
+    collaborationspawn_agent | collaborationfollowup_task) # Codex: a spawn or follow-up is a brief
+      if [ -z "$agent" ] && ledger_here; then
+        decide deny "A team brief is checked by rk brief-check. $notice"
+      fi
+      ;;
+    apply_patch) # Codex
+      field command
+      patch_rules "$F"
       ;;
     Bash | PowerShell | '') # none named: the 0.3.1 guard rows send none
       field command

@@ -407,6 +407,11 @@ def test_version_line_and_kit_notice_under_codex() -> None:  # Review Focus 2
     assert "9.9.9" in out, out
 
 
+def test_launcher_codex_line_is_the_hook_line() -> None:
+    text: str = (PLUGIN / "hooks" / "rk-hook.sh").read_text(encoding="utf-8")
+    assert hook_mod.CODEX_ASK in text
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

@@ -9,7 +9,7 @@ HOOKS="$(cd "$(dirname "$0")" && pwd)"
 L="$HOOKS/rk-hook.sh"
 fail=0
 exec </dev/null
-unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID RK_HOOK_BIN RK_BIN CLAUDE_PROJECT_DIR
+unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID RK_HARNESS RK_HOOK_BIN RK_BIN CLAUDE_PROJECT_DIR
 export HOME="$(mktemp -d)" XDG_CACHE_HOME="$(mktemp -d)" CLAUDE_PLUGIN_ROOT=/PLUG
 NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || [ -x "$d/rk.exe" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
@@ -111,7 +111,7 @@ N="$(mktemp -d)"   # no ledger
 dec() { # dec <want> <label> <hook input>: the decision of the launcher with rk missing / old
   local b got
   for b in "" "$F/old" "$F/crash"; do
-    got="$(RK_BIN="$b" bash "$L" pre-tool <<<"$3")"; [ $? = 0 ] || { echo "FAIL $2 exit not 0"; fail=1; }
+    got="$(RK_BIN="$b" "$BASH" "$L" pre-tool <<<"$3")"; [ $? = 0 ] || { echo "FAIL $2 exit not 0"; fail=1; }
     if [ -z "$got" ]; then got=none; else
       json "$2" "$got"; got="$(printf '%s' "$got" | jq -r '.hookSpecificOutput.permissionDecision // "none"')"
     fi
@@ -174,6 +174,54 @@ CLAUDE_PROJECT_DIR="$R" dec none "another tool" '{"tool_name": "Read", "tool_inp
 CLAUDE_PROJECT_DIR="$N" dec deny "no tool_name: a shell command (0.3.1 rows)" '{"tool_input": {"command": "rm -rf x"}}'
 r="$(CLAUDE_PROJECT_DIR="$R" bash "$L" pre-tool <<<"$(brief Agent)" | jq -r .hookSpecificOutput.permissionDecisionReason)"
 is brief-reason "A team brief is checked by rk brief-check. $I7" "$r"
+# under Codex (spec W3): an apply_patch Delete File header, or a header naming a file only rk
+# writes; a spawn or follow-up (a brief); ask becomes deny with rk's Codex line (T3); the
+# project folder is the stdin cwd only
+CX='Codex cannot ask: the user runs this line in their own terminal.'
+patch_in() { jq -n --arg c "$1" --arg w "$2" '{tool_name: "apply_patch", cwd: $w, tool_input: {command: $c}}'; }
+team_in() { jq -n --arg t "$1" --arg k "$2" --arg w "$3" '{tool_name: $t, cwd: $w, tool_input: {($k): "t_1_jr1", message: "gAAAAABopaque"}}'; }
+RK_HARNESS=codex dec deny "codex patch delete" "$(patch_in $'*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch' "$N")"
+RK_HARNESS=codex dec deny "codex patch ledger" "$(patch_in $'*** Begin Patch\n*** Update File: pm/ledger.jsonl\n@@\n-x\n+y\n*** End Patch' "$R")"
+RK_HARNESS=codex dec deny "codex patch move onto status" "$(patch_in $'*** Begin Patch\n*** Update File: a.txt\n*** Move to: pm/STATUS.md\n*** End Patch' "$R")"
+RK_HARNESS=codex dec none "codex patch ledger, no ledger" "$(patch_in $'*** Begin Patch\n*** Update File: pm/ledger.jsonl\n*** End Patch' "$N")"
+RK_HARNESS=codex dec none "codex patch add" "$(patch_in $'*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch' "$R")"
+RK_HARNESS=codex dec none "codex patch, delete line as content" "$(patch_in $'*** Begin Patch\n*** Add File: a.md\n+*** Delete File: x\n*** End Patch' "$R")"
+# codex-rs trims header lines: padding before *** is still a header (T3 parity)
+RK_HARNESS=codex dec deny "codex patch delete, padded" "$(patch_in $'*** Begin Patch\n  *** Delete File: notes.txt\n*** End Patch' "$N")"
+RK_HARNESS=codex dec deny "codex patch ledger, tab-padded" "$(patch_in $'*** Begin Patch\n\t*** Update File: pm/ledger.jsonl\n*** End Patch' "$R")"
+RK_HARNESS=codex dec deny "codex patch ledger, CRLF" "$(patch_in $'*** Begin Patch\r\n*** Update File: pm/ledger.jsonl\r\n*** End Patch\r\n' "$R")"
+r="$(RK_HARNESS=codex bash "$L" pre-tool <<<"$(patch_in $'*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch' "$N")" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+# one delete reason; on Codex the lead asks first (C16, D-460, hook.py _delete_deny)
+w="$(bash "$L" pre-tool <<<"$(bash_in 'rm f')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+has claude-code-delete-reason "<path>); it asks the user. Temp/" "$w"
+is codex-delete-reason "${w/it asks the user./ask the user first (numbered options), then run it.}" "$r"
+# a shell line that runs apply_patch gets the patch checks under Codex only (T3 parity)
+ap=$'apply_patch <<\'EOF\'\n*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch\nEOF'
+RK_HARNESS=codex dec deny "codex shell apply_patch delete" "$(bash_in "$ap")"
+dec none "shell apply_patch delete, claude-code unchanged" "$(bash_in "$ap")"
+for t in "collaborationspawn_agent task_name" "collaborationfollowup_task target"; do
+  set -- $t
+  RK_HARNESS=codex dec deny "codex $1" "$(team_in "$1" "$2" "$R")"
+  RK_HARNESS=codex dec none "codex $1, no ledger" "$(team_in "$1" "$2" "$N")"
+done
+RK_HARNESS=codex dec none "codex send_message" "$(team_in collaborationsend_message target "$R")"
+RK_HARNESS=codex dec none "codex spawn, subagent" "$(jq -n --arg w "$R" '{tool_name: "collaborationspawn_agent", agent_id: "a1", cwd: $w, tool_input: {task_name: "t_1_jr1"}}')"
+RK_HARNESS=codex CLAUDE_PROJECT_DIR="$N" dec deny "codex spawn, stdin cwd wins" "$(team_in collaborationspawn_agent task_name "$R")"
+RK_HARNESS=codex CLAUDE_PROJECT_DIR="$N" dec deny "codex worktree remove" "$(bash_in 'git worktree remove ../w')"
+r="$(RK_HARNESS=codex CLAUDE_PROJECT_DIR="$N" bash "$L" pre-tool <<<"$(bash_in 'git worktree remove ../w')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+case "$r" in *" $CX") ;; *) echo "FAIL codex ask reason lacks the Codex line: $r"; fail=1;; esac
+CLAUDE_PROJECT_DIR="$N" dec ask "worktree remove, claude-code still asks" "$(bash_in 'git worktree remove ../w')"
+# DB-228 (crit13 W1 v2 n1 step 5): pass rows
+for c in 'grep -rn "rm" src' 'echo "done with rm"' 'git commit -m "harden the fallback for a quoted rm"' \
+  'git grep -n "rsync --delete"' 'rsync -a --delay-updates a/ b/' \
+  'rsync -av a/ b/ && cut --delimiter=, -f1 x.csv' 'grep -n ln pm/ledger.jsonl' \
+  'grep -c truncate pm/ledger.jsonl' 'grep -n mv pm/ledger.jsonl' 'grep -n cp pm/ledger.jsonl'; do
+  CLAUDE_PROJECT_DIR="$R" dec none "pass (DB-228): $c" "$(bash_in "$c")"
+done
+# DB-228 step 3: git clean, find -delete and rsync --delete read one command's words only
+for c in 'git status && echo clean' 'find . -name a; echo -delete' 'rsync -a a/ b/ | echo --delete'; do
+  CLAUDE_PROJECT_DIR="$R" dec none "pass (DB-228 step 3): $c" "$(bash_in "$c")"
+done
 # rk answering: its deny (or no decision) is passed on as it is, the fallback does not run
 mk deny 'cat >/dev/null; echo "{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"rk says no\"}}"'
 out="$(RK_BIN="$F/deny" bash "$L" pre-tool <<<"$(bash_in ls)")"; has rk-deny '"rk says no"' "$out"
