@@ -2638,11 +2638,12 @@ def _patch_deny(data: dict[str, object], shell: bool = False) -> bool:
 _UNREAD_CD: re.Pattern[str] = re.compile(r"^[-~]|[$`*?\[{}();<>|&]|^$")
 # over a whole shell line with quotes and backslashes off: a cd or pushd word, and GNU
 # env's folder change (-C in a short option cluster, a --c prefix of --chdir; -S, a
-# --s prefix, can carry either)
+# --s prefix, can carry either) in a word after an env word. `_ENV_CHDIR` is searched
+# once, in the tail after the first env word: it holds every later env word's tail
+# (one search per env word, as an `env\s.*` pattern does, is quadratic)
 _CD_WORD: re.Pattern[str] = re.compile(r"(?<![\w.-])(cd|pushd)(?![\w.-])")
-_ENV_CHDIR: re.Pattern[str] = re.compile(
-    r"(?<![\w.-])env\s(.*\s)?(-[^-\s]*[CS]|--[cs])", re.S
-)
+_ENV_WORD: re.Pattern[str] = re.compile(r"(?<![\w.-])env\s")
+_ENV_CHDIR: re.Pattern[str] = re.compile(r"(?<=\s)(-[^-\s]*[CS]|--[cs])")
 
 
 def _patch_bases(
@@ -2654,7 +2655,7 @@ def _patch_bases(
     joined to each of those two and to the cd before it. A target `_UNREAD_CD`
     matches, or a text that does not split (shlex), cannot be read (fails closed); so
     can a cd the walk did not read (more `_CD_WORD` hits in the whole line than cd
-    words read: one after a patch text, inside quotes) and any `_ENV_CHDIR` hit.
+    words read: one after a patch text, inside quotes) and an env -C (`_ENV_CHDIR`).
     ponytail: a directory change the words do not show (c$'d', $CD, a function) is
     not seen; the ledger rules then read the path from stdin cwd only."""
     wd: str = _field(data, "tool_input", "workdir")
@@ -2684,7 +2685,10 @@ def _patch_bases(
         bases += [os.path.join(s, t) for s in starts] + [here]
     plain: str = re.sub(r"[\"'\\]", "", cmd)
     read: int = sum(w in ("cd", "pushd") for w in words)
-    if len(_CD_WORD.findall(plain)) > read or _ENV_CHDIR.search(plain):
+    env: re.Match[str] | None = _ENV_WORD.search(plain)
+    if len(_CD_WORD.findall(plain)) > read or (
+        env is not None and _ENV_CHDIR.search(plain[env.end() - 1:]) is not None
+    ):
         unread = True
     return bases, unread
 
