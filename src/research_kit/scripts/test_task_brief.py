@@ -116,11 +116,30 @@ def brief_text(r: Path, harness: str) -> str:
 
 
 def test_golden_per_harness() -> None:
-    for harness in ("claude-code", "none"):
+    for harness in ("claude-code", "codex", "none"):
         r: Path = repo(f"gold-{harness}")
         got: str = brief_text(r, harness)
         want: str = golden(harness).read_text(encoding="utf-8")
         assert got == want, f"{harness}: differs from {golden(harness).name}:\n{got}"
+
+
+def test_codex_brief_names_the_codex_way() -> None:
+    """The Claude Code lines of the template (the REPORT* name rule, the 4000
+    character rule, the Edit/Write tools, the Agent subagent types) stay out of the
+    Codex brief; its own lines name apply_patch and the final message."""
+    template: list[str] = (PKG / "template" / "task-brief.md").read_text(
+        encoding="utf-8"
+    ).splitlines()
+    rule: str = next(x for x in template if x.startswith("Never name a file an agent"))
+    cc: str = brief_text(repo("codex-cc"), "claude-code")
+    codex: str = brief_text(repo("codex-own"), "codex")
+    assert rule in cc and rule not in codex
+    for gone in ("4000", "Edit/Write", "research-kit:fetcher", "Reported to lead"):
+        assert gone in cc and gone not in codex, gone
+    for kept in ("`DONE <report path>`", "`BLOCKED <reason>`", "wait_agent",
+                 "apply_patch", "`/root`"):
+        assert kept in codex and kept not in cc, kept
+    assert "followup_task" not in codex, "followup_task is the lead's tool"
 
 
 def test_stdout_lines_and_the_task_is_marked_running() -> None:
@@ -137,7 +156,7 @@ def test_stdout_lines_and_the_task_is_marked_running() -> None:
 
 
 def test_the_brief_passes_rk_brief_check() -> None:
-    for harness in ("claude-code", "none"):
+    for harness in ("claude-code", "codex", "none"):
         r: Path = repo(f"check-{harness}", [event(3, "T-2", "task", "other", "open")])
         run(["task-brief", "T-1", "--to", "sr2"], r, harness)
         (f,) = team_dir(r).glob("sr2-brief-T-1-r1.md")
@@ -352,11 +371,13 @@ def test_zero_denylist_hits_under_none() -> None:
     text: str = golden("none").read_text(encoding="utf-8")
     assert ps.scan_text(text) == [], ps.scan_text(text)
     assert ps.scan_text(brief_text(repo("deny-none"), "none")) == []
+    assert ps.scan_text(golden("codex").read_text(encoding="utf-8")) == []  # G4
+    assert ps.scan_text(brief_text(repo("deny-codex"), "codex")) == []
     assert ps.scan_text(golden("claude-code").read_text(encoding="utf-8")) != []  # sane
 
 
 def test_the_team_and_brief_guides_point_at_the_command_and_name_no_model() -> None:
-    for h in ("claude-code", "none"):
+    for h in ("claude-code", "codex", "none"):
         for topic in ("team", "brief"):
             p: subprocess.CompletedProcess[str] = run(["guide", topic, "--for", h], TMP, h)
             assert p.returncode == 0, p.stderr

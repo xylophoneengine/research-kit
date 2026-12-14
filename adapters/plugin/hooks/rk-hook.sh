@@ -172,8 +172,10 @@ guarded() { # G = the reason for a write to a file of kind $1, with the notice
 TO_WASTE='Deleting is off. Subagent/teammate: put one line per item at column 0 of your report: TO-WASTE: <path> -- <reason>; the lead moves it.'
 # Codex has no prompt for the waste helper's yes: the lead asks first (C16, D-460)
 DEL_ASK='it asks the user.'
+DEL_WRITE='the Write tool'
 [ "$RK_HARNESS" != codex ] || DEL_ASK='ask the user first (numbered options), then run it.'
-DEL_WHY="$TO_WASTE Lead: run the research-kit waste helper (bash <the waste.sh rk ships: rk guide waste> <who> \"<reason>\" <path>); $DEL_ASK Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with the Write tool instead of a heredoc. Never rephrase the delete to get around this."
+[ "$RK_HARNESS" != codex ] || DEL_WRITE='apply_patch'
+DEL_WHY="$TO_WASTE Lead: run the research-kit waste helper (bash <the waste.sh rk ships: rk guide waste> <who> \"<reason>\" <path>); $DEL_ASK Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with $DEL_WRITE instead of a heredoc. Never rephrase the delete to get around this."
 
 unescape() { # U = the JSON string $1 unescaped: an escaped backslash first (as \001), so
   # C:\\r stays C:\r; a newline becomes " ; "

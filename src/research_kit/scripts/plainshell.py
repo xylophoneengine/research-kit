@@ -95,7 +95,8 @@ def _run(argv: list[str], cwd: Path, e: dict[str, str]) -> tuple[int, str]:
 
 def texts(home: Path) -> list[tuple[str, str]]:
     """(label, text) of every scanned text: the template files and
-    `rk guide <topic> --for none` for every topic `rk guide` lists."""
+    `rk guide <topic> --for none` and `--for codex` for every topic `rk guide`
+    lists."""
     out: list[tuple[str, str]] = [
         (str(f.relative_to(PKG)), f.read_text(encoding="utf-8"))
         for g in TEMPLATE_GLOBS for f in sorted((PKG / "template").glob(g))
@@ -108,11 +109,12 @@ def texts(home: Path) -> list[tuple[str, str]]:
     topics: list[str] = re.findall(r"(?m)^  ([a-z][a-z0-9-]*) ", listing)
     if not topics:
         raise RuntimeError(f"rk guide lists no topic: {listing.strip()}")
-    for t in topics:
-        rc, text = _run([*rk, "guide", t, "--for", "none"], home, e)
-        if rc != 0:
-            raise RuntimeError(f"rk guide {t} --for none: exit {rc}: {text.strip()}")
-        out.append((f"rk guide {t} --for none", text))
+    for h in ("none", "codex"):  # G4: Codex texts name no Claude Code mechanism
+        for t in topics:
+            rc, text = _run([*rk, "guide", t, "--for", h], home, e)
+            if rc != 0:
+                raise RuntimeError(f"rk guide {t} --for {h}: exit {rc}: {text.strip()}")
+            out.append((f"rk guide {t} --for {h}", text))
     return out
 
 

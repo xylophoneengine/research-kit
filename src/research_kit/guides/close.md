@@ -86,6 +86,12 @@ finished record in front of the user.
    A teammate copying `~/.claude` transcripts is refused by the permission
    classifier, so the lead copies. The user may run `/export` into the same folder.
 <!-- /rk:for -->
+<!-- rk:for codex -->
+   Codex: the lead copies the session transcripts from Codex's own session
+   folder (ask the user where it is when the path is unknown); a teammate never
+   copies them. A transcript Codex does not keep goes into `INDEX.md` as absent,
+   never left silent.
+<!-- /rk:for -->
 7. User sign-off (lead): ask via {{ASK}}; the question shows the
    output of `rk doctor --stage S-<n>` (hard findings fixed first, soft ones
    listed, the stage's decisions not owned by the user, each with its owner

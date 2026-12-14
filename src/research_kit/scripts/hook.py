@@ -2552,18 +2552,20 @@ def guard_delete(data: dict[str, object] | None) -> int:
 def _delete_deny() -> int:
     """The delete guard's deny (waste.sh text), for a Bash delete and a Codex patch's
     Delete File alike. Codex has no permission prompt to stand for the user's yes, so
-    there the lead asks first (D-460, C16)."""
+    there the lead asks first (D-460, C16). Codex texts name no Claude tool (G4): its
+    way to write a file is apply_patch."""
     ask: str = (
         "ask the user first (numbered options), then run it." if _codex()
         else "it asks the user."
     )
+    write: str = "apply_patch" if _codex() else "the Write tool"
     return _deny(
         f"{TO_WASTE} Lead: run the research-kit waste helper (bash "
         f"{shlex.quote(shipped('waste.sh'))}"
         f' <who> "<reason>" <path>); {ask} '
         "Temp/scratchpad files: leave them. If the delete word is only text (a "
         "report, a doc, a commit message) and the same command also runs "
-        "something, split it, or write that file with the Write tool instead of "
+        f"something, split it, or write that file with {write} instead of "
         "a heredoc. Never rephrase the delete to get around this."
     )
 

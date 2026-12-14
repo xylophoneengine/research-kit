@@ -203,7 +203,10 @@ r="$(RK_HARNESS=codex "$BASH" "$L" pre-tool <<<"$(patch_in $'*** Begin Patch\n**
 # one delete reason; on Codex the lead asks first (C16, D-460, hook.py _delete_deny)
 w="$("$BASH" "$L" pre-tool <<<"$(bash_in 'rm f')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
 has claude-code-delete-reason "<path>); it asks the user. Temp/" "$w"
-is codex-delete-reason "${w/it asks the user./ask the user first (numbered options), then run it.}" "$r"
+has claude-code-delete-reason-write "with the Write tool instead of a heredoc" "$w"
+cw="${w/it asks the user./ask the user first (numbered options), then run it.}"
+is codex-delete-reason "${cw/with the Write tool/with apply_patch}" "$r"
+lacks codex-delete-reason-no-write-tool "Write tool" "$r"
 # a shell line that runs apply_patch gets the patch checks under Codex only (T3 parity)
 ap=$'apply_patch <<\'EOF\'\n*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch\nEOF'
 RK_HARNESS=codex dec deny "codex shell apply_patch delete" "$(bash_in "$ap")"

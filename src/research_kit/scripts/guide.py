@@ -103,10 +103,11 @@ def render(text: str, harness: str) -> str:
 
 
 def harness_table(harness: str) -> str:
-    """The generated topic: one row per verb, one column per known harness. Under the
-    fallback harness only its own column: a plain shell names no other tool (G1)."""
+    """The generated topic: one row per verb, one column per known harness. Under any
+    harness but Claude Code only its own column: a plain shell or Codex names no
+    other tool (G1, G4)."""
     caps: ModuleType = _caps()
-    names: list[str] = [harness] if harness == caps.FALLBACK else caps.known()
+    names: list[str] = caps.known() if harness == "claude-code" else [harness]
     verbs: list[dict[str, dict[str, str]]] = [
         cast("dict[str, dict[str, str]]", caps.load(h)["verbs"]) for h in names
     ]

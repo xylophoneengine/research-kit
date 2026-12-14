@@ -142,8 +142,11 @@ def test_scan_covers_template_kinds_and_every_guide_topic() -> None:
         x for x in labels if x.startswith("template/kinds/")
     ], labels
     guides: list[str] = [x for x in labels if x.startswith("rk guide ")]
-    want: list[str] = [f"rk guide {t} --for none" for t in guide.topics()]
-    assert guides == want, (guides, want)  # every topic, none dropped by the listing
+    want: list[str] = [
+        f"rk guide {t} --for {h}" for h in ("none", "codex") for t in guide.topics()
+    ]
+    assert sorted(guides) == sorted(want), (guides, want)  # no topic dropped
+    assert "template/pm/living/GOALS.md" in labels, labels  # DB-240 m4
     assert "template/compact-instructions.md" in labels, labels
     assert not any("global-claude" in x for x in labels), labels
 
@@ -167,8 +170,10 @@ def test_scan_fails_on_a_planted_hit() -> None:
     assert "plain-shell scan: template/AGENTS.md:4: AskUserQuestion" in hits, out
     assert any(h.startswith("plain-shell scan: rk guide waste --for none:")
                and h.endswith(": /team") for h in hits), out
+    assert any(h.startswith("plain-shell scan: rk guide waste --for codex:")
+               and h.endswith(": /team") for h in hits), out  # G4
     assert "SendMessage" not in out, out  # a claude-code part never prints for none
-    assert len(hits) == 2, out
+    assert len(hits) == 3, out
 
 
 # ---- gate part 1 -----------------------------------------------------------------

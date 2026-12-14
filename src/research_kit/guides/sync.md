@@ -31,18 +31,22 @@ Claude Code: `/rk-sync` runs this guide.
 3. Rerun the dry run until DROPPED holds only text to drop. Show the user the
    diff summary, then run `sync <repo_dir> --write --accept-drop` (add `--pm local|tracked` when step 1 used it). Without
    `--accept-drop`, `--write` exits 2 while drops exist.
+<!-- rk:for claude-code -->
 4. `sync` also refreshes the marked `## Compact Instructions` block in
    `CLAUDE.md` (diff shown in the dry run, written only with `--write`; text
    outside the markers is never touched, never counts as DROPPED). When it
    migrates a legacy repo, it also rewrites a `paper/README.md` pointer in
    `CLAUDE.md` to `pm/README.md` (named in the dry run; nothing else in the
    file changes).
-<!-- rk:for claude-code -->
 5. If `~/.claude/CLAUDE.md` already holds the `research-kit:global` block, show
    the `global-rules` dry-run diff; run it with `--write` only with consent.
-<!-- /rk:for -->
 6. Tell the user: AGENTS.md loads at session start, so running teammates and
    this session keep the old rules; start a new session.
+<!-- /rk:for -->
+<!-- rk:for codex none -->
+4. Tell the user: AGENTS.md loads at session start, so running teammates and
+   this session keep the old rules; start a new session.
+<!-- /rk:for -->
 
 Sync between stages, not inside one: a rule change mid-stage changes what
 produced the stage's deliverables.
@@ -59,6 +63,10 @@ next sync removes it.
 <!-- rk:for claude-code -->
 Claude Code plugin update: `/plugin` -> update, after `rk` (the plugin's hooks need
 the newer rk).
+<!-- /rk:for -->
+<!-- rk:for codex -->
+Codex plugin update: after `rk` (the plugin's hooks need the newer rk); `/hooks`
+shows whether the hooks are still trusted.
 <!-- /rk:for -->
 
 ## Common mistakes

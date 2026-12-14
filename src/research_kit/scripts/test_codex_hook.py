@@ -272,8 +272,11 @@ def test_codex_variants() -> None:  # shapes of the recorded inputs, other value
     helper: str = shlex.quote(hook_mod.shipped("waste.sh"))
     waste: str = f'bash {helper} lead "old" notes.txt'
     assert hook("pre-tool", bash(r, waste)) == ""
-    assert "ask the user first (numbered options), then run it" in reason(
-        hook("pre-tool", rec("bash-rm", r))
+    why: str = reason(hook("pre-tool", rec("bash-rm", r)))
+    assert "ask the user first (numbered options), then run it" in why
+    assert "with apply_patch instead of a heredoc" in why and "Write tool" not in why
+    assert "with the Write tool instead of a heredoc" in reason(  # G3, G4
+        hook("pre-tool", rec("bash-rm", r), harness="claude-code")
     )
 
 
