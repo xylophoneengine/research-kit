@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""Replay suite for `rk hook` under Codex (W3, spec 9). Run: python3 -I
+test_codex_hook.py (PASS/FAIL per test).
+
+Feeds the recorded codex-cli 0.177.4 hook inputs (test_codex_fixtures-0.177.4.jsonl,
+paths, ids neutral) and inputs of the same shapes to `python3 -I rk.py hook <event>`
+with RK_HARNESS=codex; no Codex runs. Each run gets a clean environment: PATH, HOME and
+the cache folders in a temp dir, RK_BIN a wrapper that runs this checkout's rk.py, and
+the variables a Codex started from a Claude Code shell inherits (INHERITED)."""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from collections.abc import Callable
+from importlib.machinery import ModuleSpec
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+HERE: Path = Path(__file__).resolve().parent
+ROOT: Path = HERE.parents[2]
+RK: Path = HERE / "rk.py"
+PLUGIN: Path = ROOT / "adapters" / "plugin"
+TMP: Path = Path(tempfile.mkdtemp(prefix="test_codex_hook-"))
+NOLEDGER: Path = TMP / "noledger"
+NOLEDGER.mkdir()
+OPAQUE: str = "gAAAAABopaque"  # an encrypted message: a hook cannot read it (S7, S24)
+ASK_CMD: str = "git worktree remove x"
+
+
+def _neutral_id(m: re.Match[str]) -> str:
+    """A recorded id made neutral ({id<n>} in the fixture): one fixed UUID per n."""
+    return f"01a270a7-0000-7000-8000-{int(m[1]):012d}"
+
+
+FIXTURES: dict[str, dict[str, Any]] = {
+    r["name"]: r for r in map(json.loads, re.sub(
+        r"\{id(\d+)\}", _neutral_id,
+        (HERE / "test_codex_fixtures-0.177.4.jsonl").read_text(encoding="utf-8"),
+    ).splitlines())
+}
+# what a Codex started from a Claude Code shell inherits (Review Focus 1)
+INHERITED: dict[str, str] = {
+    "CLAUDE_CODE_SESSION_ID": "claude-parent", "CLAUDE_PID": str(os.getpid()),
+    "CLAUDE_PROJECT_DIR": str(NOLEDGER), "CLAUDE_PLUGIN_ROOT": str(PLUGIN),
+    "PLUGIN_ROOT": str(PLUGIN),
+}
+
+
+def load(name: str, file: str) -> ModuleType:
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(name, HERE / file)
+    assert spec is not None and spec.loader is not None
+    mod: ModuleType = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+hook_mod: ModuleType = load("rk_hook", "hook.py")
+
+
+def wrapper(name: str, body: str) -> Path:
+    """An executable `rk` stand-in in its own temp folder."""
+    p: Path = TMP / name / "rk"
+    p.parent.mkdir()
+    p.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    p.chmod(0o755)
+    return p
+
+
+REAL: str = f'exec "{sys.executable}" -I "{RK}" "$@"\n'
+RK_BIN: Path = wrapper("real", REAL)
+# rk pointers prints a marker (the prompt hook found the ledger); any other verb: rk.py
+STUB: Path = wrapper(
+    "stub", '[ "$1" = pointers ] && { echo "STUB pointers"; exit 0; }\n' + REAL
+)
+
+
+def base_env(**extra: str) -> dict[str, str]:
+    return {
+        "PATH": "/usr/bin:/bin", "HOME": str(TMP / "home"),
+        "XDG_CACHE_HOME": str(TMP / "c"), "RK_INDEX_DIR": str(TMP / "i"),
+        "RK_BIN": str(RK_BIN), **extra,
+    }
+
+
+def hook(
+    event: str, stdin: dict[str, Any], harness: str = "codex", **extra: str
+) -> str:
+    """stdout of `rk hook <event>` run in stdin["cwd"]; asserts exit 0."""
+    p: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, "-I", str(RK), "hook", event], cwd=str(stdin["cwd"]),
+        input=json.dumps(stdin), env=base_env(RK_HARNESS=harness, **{
+            **INHERITED, **extra,
+        }), capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert p.returncode == 0, (event, p.returncode, p.stderr)
+    return p.stdout
+
+
+def run_rk(
+    args: list[str], cwd: Path, **extra: str
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-I", str(RK), *args], cwd=cwd, env=base_env(**extra),
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+
+
+def event(
+    n: int, id_: str, typ: str, title: str, status: str = "open", stage: str = "",
+) -> str:
+    row: dict[str, Any] = {
+        "ts": f"2026-01-05T09:{n:02d}:00+00:00", "who": "lead", "ev": "add",
+        "id": id_, "f": {
+            "type": typ, "title": title, "status": status, "owner": "lead",
+            "stage": stage, "note": "", "desc": f"{title}, for a human",
+            "links": [], "refs": [],
+        },
+    }
+    return json.dumps(row)
+
+
+_REPOS: list[Path] = []
+
+
+def ledger_repo() -> Path:
+    """A temp git repo whose pm/ledger.jsonl holds stage S-1 and task T-1 (open)."""
+    r: Path = TMP / f"repo{len(_REPOS)}"
+    _REPOS.append(r)
+    (r / "pm" / "stages" / "01-software-demo").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(r)], check=True, capture_output=True)
+    rows: list[str] = [
+        event(0, "S-1", "stage", "01-software-demo"),
+        event(1, "T-1", "task", "build the demo", "open", "S-1"),
+    ]
+    (r / "pm" / "ledger.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return r
+
+
+def last_event(r: Path) -> dict[str, Any]:
+    lines: list[str] = (r / "pm" / "ledger.jsonl").read_text(
+        encoding="utf-8"
+    ).splitlines()
+    return json.loads(lines[-1])
+
+
+def compact_dir(r: Path) -> Path:
+    return hook_mod._compact_dir(str(r))
+
+
+def rec(name: str, cwd: Path) -> dict[str, Any]:
+    """The recorded input `name` with its placeholders filled in."""
+    d: dict[str, Any] = copy.deepcopy(FIXTURES[name]["stdin"])
+    d["cwd"] = str(cwd)
+    if "transcript_path" in d:
+        d["transcript_path"] = str(TMP / "transcript.jsonl")
+    return d
+
+
+def _tool(
+    base: str, r: Path, tool: str, tool_input: dict[str, Any], agent_id: str = ""
+) -> dict[str, Any]:
+    """The recorded input `base` with another tool call; with `agent_id`, a child's."""
+    d: dict[str, Any] = rec(base, r)
+    d["tool_name"] = tool
+    d["tool_input"] = tool_input
+    if agent_id:
+        d.update(agent_id=agent_id, agent_type="default")
+    return d
+
+
+def spawn(r: Path, name: str, agent_id: str = "") -> dict[str, Any]:
+    return _tool("spawn", r, "collaborationspawn_agent",
+                 {"task_name": name, "message": OPAQUE}, agent_id)
+
+
+def followup(r: Path, target: str) -> dict[str, Any]:
+    return _tool("spawn", r, "collaborationfollowup_task",
+                 {"target": target, "message": OPAQUE})
+
+
+def send_message(r: Path, target: str) -> dict[str, Any]:
+    return _tool("spawn", r, "collaborationsend_message",
+                 {"target": target, "message": OPAQUE})
+
+
+def patch(r: Path, *lines: str) -> dict[str, Any]:
+    text: str = "\n".join(["*** Begin Patch", *lines, "*** End Patch"])
+    return _tool("patch-add", r, "apply_patch", {"command": text})
+
+
+def bash(r: Path, cmd: str, agent_id: str = "") -> dict[str, Any]:
+    return _tool("bash-echo", r, "Bash", {"command": cmd}, agent_id)
+
+
+def decision(out: str) -> str:
+    """"none" for no output, else the permissionDecision."""
+    if not out.strip():
+        return "none"
+    return str(json.loads(out)["hookSpecificOutput"]["permissionDecision"])
+
+
+def reason(out: str) -> str:
+    return str(json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
+
+
+def kit_copy(at: Path, version: str) -> Path:
+    """The plugin's two manifests at `version` under `at` (what the version line and
+    the kit notice read of a plugin root)."""
+    for d in (".claude-plugin", ".codex-plugin"):
+        m: dict[str, Any] = json.loads(
+            (PLUGIN / d / "plugin.json").read_text(encoding="utf-8")
+        )
+        m["version"] = version
+        (at / d).mkdir(parents=True)
+        (at / d / "plugin.json").write_text(json.dumps(m), encoding="utf-8")
+    return at
+
+
+# ---- tests ---------------------------------------------------------------------
+
+
+def test_replay_recorded_inputs() -> None:
+    r: Path = ledger_repo()
+    for name, want in (
+        ("bash-echo", ""), ("bash-rm", "deny"), ("patch-add", ""),
+        ("patch-delete", "deny"),
+        ("spawn", "deny"),  # t_999_jr1: no T-999
+        ("spawn-label", "deny"),  # T-999: not the form
+        ("wait", ""),
+        ("child-bash", ""),  # pwd: read-only
+    ):
+        out: str = hook("pre-tool", rec(name, r))
+        assert (decision(out) == want) if want else out == "", (name, out)
+
+
+def test_codex_variants() -> None:  # shapes of the recorded inputs, other values
+    assert hook_mod.CODEX_ASK == (
+        "Codex cannot ask: the user runs this line in their own terminal."
+    )
+    r: Path = ledger_repo()
+    assert hook("pre-tool", spawn(r, "t_1_jr1")) == ""
+    assert last_event(r)["f"]["status"] == "running"
+    assert last_event(r)["sid"] == rec("spawn", r)["session_id"]  # not claude-parent
+    assert decision(hook("pre-tool", followup(r, "helper"))) == "deny"
+    assert hook("pre-tool", followup(r, "/root/t_1_jr1")) == ""
+    for t in ("/root", "root"):
+        assert hook("pre-tool", send_message(r, t)) == "", t
+    out: str = hook(
+        "pre-tool", patch(r, "*** Update File: pm/ledger.jsonl", "@@", "-x", "+y")
+    )
+    assert reason(out).startswith("pm/ledger.jsonl and pm/STATUS.md are written only")
+    out = hook("pre-tool", bash(r, ASK_CMD))
+    assert decision(out) == "deny" and reason(out).endswith(hook_mod.CODEX_ASK), out
+    assert decision(hook("pre-tool", bash(r, ASK_CMD), harness="claude-code")) == "ask"
+    out = hook("pre-tool", bash(r, "touch notes.txt", agent_id="a1"))
+    assert reason(out) == hook_mod.TEAM_DENY, out
+    assert hook("pre-tool", spawn(NOLEDGER, "t_1_jr1")) == ""
+    assert hook("pre-tool", spawn(r, "t_1_jr1", agent_id="a1")) == ""
+    helper: str = shlex.quote(hook_mod.shipped("waste.sh"))
+    waste: str = f'bash {helper} lead "old" notes.txt'
+    assert hook("pre-tool", bash(r, waste)) == ""
+    assert "ask the user first (numbered options), then run it" in reason(
+        hook("pre-tool", rec("bash-rm", r))
+    )
+
+
+def test_patch_edge_inputs() -> None:  # Review Focus 3
+    r: Path = ledger_repo()
+    out_tmp: Path = TMP / "scratch"  # a temp path outside the repo
+    cases: list[tuple[list[str], str, str]] = [  # (patch lines, decision, rm twin)
+        (["*** Add File: a.txt", "+x", "*** Delete File: b.txt"], "deny", "b.txt"),
+        ([f"*** Delete File: {r}/b.txt"], "deny", f"{r}/b.txt"),
+        # F1: rm of a temp path is denied too (no temp exemption), so is its patch
+        ([f"*** Delete File: {out_tmp}/s.txt"], "deny", f"{out_tmp}/s.txt"),
+        (["*** Update File: a.txt", "*** Move to: pm/STATUS.md", "@@", "-x", "+y"],
+         "deny", ""),
+        (["*** Add File: a.md", "+*** Delete File: x"], "none", ""),
+        (["*** Add File: dir with space/a.txt", "+x"], "none", ""),
+    ]
+    for lines, want, twin in cases:
+        assert decision(hook("pre-tool", patch(r, *lines))) == want, lines
+        if twin:  # parity with Claude Code's rm of the same path
+            assert decision(hook(
+                "pre-tool", bash(r, f"rm {shlex.quote(twin)}"), harness="claude-code"
+            )) == want, twin
+    crlf: dict[str, Any] = patch(r, "*** Delete File: b.txt")
+    crlf["tool_input"]["command"] = crlf["tool_input"]["command"].replace("\n", "\r\n")
+    assert decision(hook("pre-tool", crlf)) == "deny"
+
+
+def test_spawn_names_outside_the_form_are_denied_with_the_form() -> None:  # RF 4
+    r: Path = ledger_repo()
+    for name in ("T-1", "t-1-jr1", "t_1_JR1", "t_1_", "jr1", ""):
+        out: str = hook("pre-tool", spawn(r, name))
+        assert decision(out) == "deny", name
+        assert "t_<n>_<name>" in reason(out) and "rk task-brief" in reason(out), name
+    assert hook("pre-tool", spawn(r, "t_1")) == ""
+
+
+def test_start_and_compaction_under_codex() -> None:
+    r: Path = ledger_repo()
+    start: dict[str, Any] = rec("start", r)
+    out: str = hook("start", start)
+    assert "verbs (codex): ASK=numbered-options SPAWN=spawn_agent" in out, out
+    cdir: Path = compact_dir(r)
+    before: set[Path] = set(cdir.glob("auto-*.md")) if cdir.exists() else set()
+    assert hook("pre-compact", {**start, "hook_event_name": "PreCompact"}) == ""
+    assert len(set(cdir.glob("auto-*.md")) - before) == 1
+    nofile: str = hook("post-compact", {**start, "source": "compact"})
+    assert "no handoff file" in nofile and "Skill tool" not in nofile, nofile
+    # F2: this session's handoff file, so the Resume line prints
+    tok: str = run_rk(["token"], r, RK_SESSION_ID=start["session_id"]).stdout.strip()
+    assert tok, "rk token printed nothing"
+    (cdir / f"handoff-{time.strftime('%Y-%m-%d')}-{tok}.md").write_text(
+        "# handoff\n", encoding="utf-8"
+    )
+    post: str = hook("post-compact", {**start, "source": "compact"})
+    assert "rk guide compaction" in post and "Skill tool" not in post, post
+    assert "Instructions for this summary" not in post
+    said: str = hook("prompt", {**rec("prompt", r), "prompt": "get ready for compact"})
+    assert "rk guide compaction" in said and "Skill tool" not in said, said
+
+
+def test_inherited_claude_env_changes_nothing() -> None:  # Review Focus 1
+    r: Path = ledger_repo()
+    for extra in ({}, {"CLAUDE_CODE_SESSION_ID": "", "CLAUDE_PROJECT_DIR": "",
+                       "CLAUDE_PID": "", "CLAUDE_PLUGIN_ROOT": ""}):
+        assert decision(hook("pre-tool", rec("bash-rm", r), **extra)) == "deny"
+        out: str = hook("pre-tool", bash(r, "echo x > pm/ledger.jsonl"), **extra)
+        assert reason(out).startswith("pm/ledger.jsonl and pm/STATUS.md"), extra
+        assert decision(hook("pre-tool", patch(
+            r, "*** Update File: pm/ledger.jsonl", "@@", "-x", "+y"
+        ), **extra)) == "deny", extra
+        assert decision(hook("pre-tool", spawn(r, "t_999_jr1"), **extra)) == "deny"
+
+
+def test_project_is_the_codex_cwd_for_prompt_and_snapshot() -> None:  # F5
+    r: Path = ledger_repo()
+    # the inherited CLAUDE_PROJECT_DIR has no ledger: pointers run only from stdin cwd
+    assert "STUB pointers" in hook("prompt", rec("prompt", r), RK_BIN=str(STUB))
+    # rk handoff snapshot from a Codex tool shell (CODEX_THREAD_ID, no RK_HARNESS)
+    p: subprocess.CompletedProcess[str] = run_rk(
+        ["handoff", "snapshot"], r, CODEX_THREAD_ID="codex-thread",
+        CLAUDE_PROJECT_DIR=str(NOLEDGER),
+    )
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    assert Path(p.stdout.strip()).parent.resolve() == compact_dir(r).resolve()
+    # control: outside Codex CLAUDE_PROJECT_DIR still names the project
+    p = run_rk(["handoff", "snapshot"], r, CLAUDE_PROJECT_DIR=str(NOLEDGER))
+    assert p.returncode == 1 and "no ledger here" in p.stderr, (p.stdout, p.stderr)
+
+
+def test_version_line_and_kit_notice_under_codex() -> None:  # Review Focus 2
+    r: Path = ledger_repo()
+    kits: Path = TMP / "kits"
+    old: Path = kit_copy(kits / "0.0.1", "0.0.1")
+    other: Path = kit_copy(kits / "0.0.2", "0.0.2")
+    home: Path = TMP / "home-kit"
+    env: dict[str, str] = {"HOME": str(home), "XDG_CACHE_HOME": str(TMP / "c-kit")}
+    # F6: CLAUDE_PLUGIN_ROOT names another copy; PLUGIN_ROOT wins under Codex
+    out: str = hook("start", rec("start", r), PLUGIN_ROOT=str(old),
+                    CLAUDE_PLUGIN_ROOT=str(other), **env)
+    assert "the plugin is 0.0.1 but rk is" in out and "/plugin" not in out, out
+    assert not (TMP / "c-kit" / "research-kit").exists()  # no Claude Code kit state
+    conf: Path = home / ".claude" / "plugins" / "installed_plugins.json"
+    conf.parent.mkdir(parents=True)
+    conf.write_text(json.dumps({"version": 2, "plugins": {"research-kit@rk": [{
+        "scope": "user", "installPath": str(kits / "9.9.9"), "version": "9.9.9",
+    }]}}), encoding="utf-8")
+    env.update(PLUGIN_ROOT=str(old), CLAUDE_PLUGIN_ROOT=str(old))
+    assert "9.9.9" not in hook("prompt", rec("prompt", r), **env)
+    # control: the same state under Claude Code names the installed 9.9.9
+    out = hook("prompt", rec("prompt", r), harness="claude-code", **env)
+    assert "9.9.9" in out, out
+
+
+def main() -> int:
+    tests: list[tuple[str, Callable[[], None]]] = [
+        (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
+    ]
+    failed: list[str] = []
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"PASS {name}")
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:
+            failed.append(name)
+            print(f"FAIL {name}: {type(e).__name__}: {e}")
+            if not isinstance(e, AssertionError):
+                traceback.print_exc(limit=3, file=sys.stdout)
+    if failed:
+        print(f"{len(failed)} of {len(tests)} failed: {', '.join(failed)}")
+        return 1
+    print("all ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
