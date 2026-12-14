@@ -447,8 +447,9 @@ def tier_of(
     """((cli, model, effort) of `role` read from the appendix, a warning): the first
     well-formed `Tier <role>:` line whose cli is the harness's (TIER_CLI_OF; a
     harness not in the map takes the first well-formed line). With no such line
-    claude-code and none get the role's default, plus one line saying why when a
-    malformed line was seen; codex gets (codex, '', ''): Codex picks the model."""
+    claude-code and none get the role's default, codex gets (codex, '', ''): Codex
+    picks the model; either with one line saying why when a malformed line was
+    seen."""
     cli_of: str | None = TIER_CLI_OF.get(harness)
     bad: str | None = None
     for line in _field_re(f"Tier {role}").finditer(appendix):
@@ -457,15 +458,15 @@ def tier_of(
             bad = line.group(1) if bad is None else bad
         elif cli_of is None or m.group(1) == cli_of:
             return (m.group(1), m.group(2), m.group(3)), ""
-    if harness == "codex":
-        return ("codex", "", ""), ""
     default: tuple[str, str, str] = (TIER_CLI, TIER_DEFAULT_MODEL[role], TIER_EFFORT)
+    used: str = f"the default ({', '.join(default[:2])}, effort {default[2]}) is used"
+    if harness == "codex":
+        default, used = ("codex", "", ""), "Codex picks the model"
     if bad is None:
         return default, ""
     return default, (
         f'warning: appendix line "Tier {role}: {bad}" is not '
-        f'"Tier {role}: <cli>, <model>, effort low|medium|high|xhigh"; the '
-        f"default ({', '.join(default[:2])}, effort {default[2]}) is used"
+        f'"Tier {role}: <cli>, <model>, effort low|medium|high|xhigh"; {used}'
     )
 
 
@@ -1053,9 +1054,11 @@ def cmd_sync(
                       "remove it by hand")
 
     claude: Path = repo_dir / "CLAUDE.md"
-    claude_code: bool = _harness() == "claude-code"  # CLAUDE.md is Claude Code's
+    # CLAUDE.md is Claude Code's: only it gets one made. An existing one is repointed
+    # under any harness, since the migration below is written once (T6 m1)
+    claude_code: bool = _harness() == "claude-code"
     ptr_old: str = claude.read_bytes().decode() if claude.exists() else ""
-    ptr_new: str = repoint_paper_readme(ptr_old) if legacy and claude_code else ptr_old
+    ptr_new: str = repoint_paper_readme(ptr_old) if legacy else ptr_old
     if ptr_new != ptr_old:
         print(f"\n== CLAUDE.md == pointer {LEGACY_README} -> {NEW_README}\n"
               f"{_diff(ptr_old, ptr_new, 'CLAUDE.md')}")

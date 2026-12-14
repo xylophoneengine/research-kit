@@ -68,6 +68,11 @@ def test_the_tier_follows_the_harness_cli() -> None:
     only_codex: str = APPENDIX + "Tier senior: codex, gpt-5.1, effort low\n"
     got, warn = rk.tier_of(only_codex + "Tier senior: junk\n", "senior", "claude-code")
     assert got == ("claude", "sonnet", "high") and warn.startswith("warning: "), warn
+    # #24: under codex a malformed line alone warns too, and Codex picks the model
+    bad: str = APPENDIX + "Tier senior: codex, gpt-5.1, effort max\n"
+    got, warn = rk.tier_of(bad, "senior", "codex")
+    assert got == ("codex", "", "") and warn.startswith("warning: "), warn
+    assert "codex, gpt-5.1, effort max" in warn and "Codex picks the model" in warn
 
 
 def test_a_missing_role_falls_back_to_its_default_silently() -> None:

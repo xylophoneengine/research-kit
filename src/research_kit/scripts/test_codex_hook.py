@@ -319,6 +319,38 @@ def test_patch_edge_inputs() -> None:  # Review Focus 3
     assert hook("pre-tool", bash(r, heredoc.format("*** Add File: a.txt\n+x"))) == ""
     ledger: str = heredoc.format("*** Update File: pm/ledger.jsonl\n@@\n-x\n+y")
     assert decision(hook("pre-tool", bash(r, ledger))) == "deny"
+    # (a): a cd before the shell-run apply_patch moves the base (literal targets
+    # resolved, any other fails closed on the file name); tool_input.workdir too (I1)
+    up: str = heredoc.format("*** Update File: ledger.jsonl\n@@\n-x\n+y")
+    out: str = hook("pre-tool", bash(r, "cd pm && " + up))
+    assert reason(out).startswith("pm/ledger.jsonl and pm/STATUS.md"), out
+    assert hook("pre-tool", bash(r, "cd pm && " + up), harness="claude-code") == ""
+    record: str = heredoc.format("*** Update File: LEDGER.md\n@@\n-x\n+y")
+    status: str = heredoc.format("*** Update File: STATUS.md\n@@\n-x\n+y")
+    for cmd, want in (
+        ("cd pm; " + up, "deny"),
+        ("pushd pm && " + up, "deny"),
+        ("cd ./pm/stages/01-software-demo && " + record, "deny"),
+        (f"cd {r}/pm && " + status, "deny"),
+        ('cd "$HOME/x" && ' + up, "deny"),  # not literal: fails closed
+        ("cd src && " + up, "none"),  # src/ledger.jsonl is no guarded file
+        ("cd pm && " + heredoc.format("*** Add File: notes.md\n+x"), "none"),
+    ):
+        assert decision(hook("pre-tool", bash(r, cmd))) == want, cmd
+    inside: dict[str, Any] = patch(r / "pm", "*** Update File: ledger.jsonl", "@@")
+    assert decision(hook("pre-tool", inside)) == "deny"  # the tool form joins cwd
+    workdir: dict[str, Any] = bash(r, up)
+    workdir["tool_input"]["workdir"] = "pm"
+    assert decision(hook("pre-tool", workdir)) == "deny"
+    # #12: codex-rs's arg0 flag runs apply_patch too
+    body: str = "*** Begin Patch\n*** Delete File: b.txt\n*** End Patch"
+    flag: str = f"codex --codex-run-as-apply-patch {shlex.quote(body)}"
+    assert decision(hook("pre-tool", bash(r, flag))) == "deny"
+    # M1: a list-shaped command (an exec form) is judged, not passed
+    for argv in (["rm", "-rf", "x"], ["bash", "-lc", "rm -rf x"]):
+        listed: dict[str, Any] = bash(r, "")
+        listed["tool_input"]["command"] = argv
+        assert decision(hook("pre-tool", listed)) == "deny", argv
 
 
 def test_spawn_names_outside_the_form_are_denied_with_the_form() -> None:  # RF 4

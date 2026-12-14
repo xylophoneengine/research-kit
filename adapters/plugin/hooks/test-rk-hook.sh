@@ -130,15 +130,20 @@ for c in 'rm -rf x' 'rm f' 'rmdir d' 'unlink f' 'git rm f' 'git rm -r --cached d
   'ln -sf /dev/null pm/ledger.jsonl' 'dd if=/dev/null of=pm/ledger.jsonl'; do
   CLAUDE_PROJECT_DIR="$N" dec deny "deny: $c" "$(bash_in "$c")"
 done
-# a command starts after ; & | ( { ` && || and after do, then, else, sudo, xargs, env,
-# command, time, nohup there (quoted rm and the writers tee ... ln, DB-228 fix round 1)
+# D-464: a writer word (tee ... ln, sed -i, dd of=) plus an rk-only path, or a quoted rm
+# (I2), in any command part (split at ; & | ( ) ` && ||) unless the part starts with a
+# plain read (grep rg cat head tail wc ls, git grep|log|diff|show)
 for c in 'for f in a; do cp a pm/ledger.jsonl; done' 'if x; then mv a pm/STATUS.md; fi' \
   'sudo tee pm/ledger.jsonl' 'xargs cp a pm/ledger.jsonl' '{ tee pm/ledger.jsonl; }' \
   'echo `cp a pm/ledger.jsonl`' 'ls && cp a pm/ledger.jsonl' '(mv a pm/STATUS.md)' \
-  'ls; "rm" -rf x' 'sudo "rm" -rf x' 'rsync -a --del a/ b/'; do
+  'ls; "rm" -rf x' 'sudo "rm" -rf x' 'rsync -a --del a/ b/' \
+  'sudo -u x tee pm/ledger.jsonl' 'env A=1 cp a pm/ledger.jsonl' 'nice cp a pm/ledger.jsonl' \
+  'exec mv a pm/STATUS.md' 'xargs -I{} cp {} pm/ledger.jsonl' 'time -p cp a pm/ledger.jsonl' \
+  '! cp a pm/ledger.jsonl' 'command -p install a pm/inbox.jsonl' 'git log | tee pm/ledger.jsonl' \
+  'grep x f && cp a pm/ledger.jsonl' 'ls; undo cp a pm/ledger.jsonl' \
+  'sudo -u x "rm" -rf build' "env A=1 'rm' x" 'nice "rm" x'; do
   CLAUDE_PROJECT_DIR="$N" dec deny "deny: $c" "$(bash_in "$c")"
 done
-CLAUDE_PROJECT_DIR="$R" dec none "pass: ls; undo cp a pm/ledger.jsonl" "$(bash_in 'ls; undo cp a pm/ledger.jsonl')"
 for c in 'ls -la' 'grep -n x pm/ledger.jsonl' 'cat pm/ledger.jsonl > /tmp/x' 'cp pm/ledger.jsonl /tmp/x' \
   'git commit -m "remove the warm cache"' 'echo a-rm-b' 'python3 -c "print(1)"' 'git worktree list' 'rk list' \
   'sed -n 1p pm/ledger.jsonl' 'sed --expression=1p pm/ledger.jsonl' 'rsync -a a/ b/' 'ln -s pm/ledger.jsonl /tmp/l' \
@@ -211,6 +216,19 @@ lacks codex-delete-reason-no-write-tool "Write tool" "$r"
 ap=$'apply_patch <<\'EOF\'\n*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch\nEOF'
 RK_HARNESS=codex dec deny "codex shell apply_patch delete" "$(bash_in "$ap")"
 dec none "shell apply_patch delete, claude-code unchanged" "$(bash_in "$ap")"
+# (a): a relative header is read from stdin cwd and tool_input.workdir (I1); after a cd
+# (or pushd) any relative header with a file name only rk writes counts; #12: apply-patch
+cbash_in() { jq -n --arg c "$1" --arg w "$2" '{tool_name: "Bash", cwd: $w, tool_input: {command: $c}}'; }
+up=$'apply_patch <<\'EOF\'\n*** Begin Patch\n*** Update File: ledger.jsonl\n*** End Patch\nEOF'
+RK_HARNESS=codex dec deny "codex patch ledger, cwd in pm" "$(patch_in $'*** Begin Patch\n*** Update File: ledger.jsonl\n*** End Patch' "$R/pm")"
+RK_HARNESS=codex dec deny "codex shell cd pm apply_patch ledger" "$(cbash_in "cd pm && $up" "$R")"
+RK_HARNESS=codex dec deny "codex shell pushd pm apply_patch ledger" "$(cbash_in "pushd pm; $up" "$R")"
+dec none "shell cd pm apply_patch, claude-code unchanged" "$(cbash_in "cd pm && $up" "$R")"
+RK_HARNESS=codex dec none "codex shell cd pm apply_patch add" "$(cbash_in $'cd pm && apply_patch <<\'EOF\'\n*** Begin Patch\n*** Add File: notes.md\n+x\n*** End Patch\nEOF' "$R")"
+RK_HARNESS=codex dec deny "codex shell apply_patch ledger, workdir pm" \
+  "$(jq -n --arg c "$up" --arg w "$R" '{tool_name: "Bash", cwd: $w, tool_input: {command: $c, workdir: "pm"}}')"
+RK_HARNESS=codex dec deny "codex shell --codex-run-as-apply-patch delete" \
+  "$(bash_in $'codex --codex-run-as-apply-patch \'*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch\'')"
 for t in "collaborationspawn_agent task_name" "collaborationfollowup_task target"; do
   set -- $t
   RK_HARNESS=codex dec deny "codex $1" "$(team_in "$1" "$2" "$R")"
@@ -227,7 +245,10 @@ CLAUDE_PROJECT_DIR="$N" dec ask "worktree remove, claude-code still asks" "$(bas
 for c in 'grep -rn "rm" src' 'echo "done with rm"' 'git commit -m "harden the fallback for a quoted rm"' \
   'git grep -n "rsync --delete"' 'rsync -a --delay-updates a/ b/' \
   'rsync -av a/ b/ && cut --delimiter=, -f1 x.csv' 'grep -n ln pm/ledger.jsonl' \
-  'grep -c truncate pm/ledger.jsonl' 'grep -n mv pm/ledger.jsonl' 'grep -n cp pm/ledger.jsonl'; do
+  'grep -c truncate pm/ledger.jsonl' 'grep -n mv pm/ledger.jsonl' 'grep -n cp pm/ledger.jsonl' \
+  'git diff pm/ledger.jsonl' 'git show HEAD:pm/ledger.jsonl' 'git log --grep=cp -- pm/ledger.jsonl' \
+  'rg -n tee pm/ledger.jsonl' 'tail -n 3 pm/ledger.jsonl' 'wc -l pm/ledger.jsonl' 'head -1 pm/STATUS.md' \
+  'ls pm/ledger.jsonl' 'for f in a; do grep -n cp pm/ledger.jsonl; done' "grep -n 'sed -i' pm/ledger.jsonl"; do
   CLAUDE_PROJECT_DIR="$R" dec none "pass (DB-228): $c" "$(bash_in "$c")"
 done
 # DB-228 step 3: git clean, find -delete and rsync --delete read one command's words only

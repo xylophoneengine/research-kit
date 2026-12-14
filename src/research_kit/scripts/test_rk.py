@@ -36,7 +36,8 @@ RK_PY: Path = Path(__file__).with_name("rk.py")
 # the hooks build a lookup index: in a temp dir, never under the user's home cache
 _INDEX_TMP: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
 os.environ["RK_INDEX_DIR"] = _INDEX_TMP.name
-os.environ["RK_HARNESS"] = "claude-code"  # the CLAUDE.md rows are Claude Code's (DB-234)
+# the CLAUDE.md rows are Claude Code's (DB-234)
+os.environ["RK_HARNESS"] = "claude-code"
 
 FAKE_CORE: str = (
     "<!-- research-kit: T1 -->\n# core\nrule A\nrule B\n"
@@ -819,6 +820,19 @@ def test_sync_adds_claude_md_when_claude_code_arrives() -> None:  # DB-234, C9
             assert not (repo / "CLAUDE.md").exists()
         run(rk.cmd_sync, repo, True, False)  # claude-code
         assert "Compact Instructions" in (repo / "CLAUDE.md").read_text()
+
+
+def test_sync_repoints_an_existing_claude_md_under_any_harness() -> None:  # T6 m1
+    with tempfile.TemporaryDirectory() as d, _harness("codex"):
+        repo: Path = _legacy_repo(Path(d), "mine\n", "Read paper/README.md first.\n")
+        code, out = run(rk.cmd_sync, repo, True, True)
+        assert code == 0 and "pointer paper/README.md -> pm/README.md" in out, out
+        got: str = (repo / "CLAUDE.md").read_text()
+        assert got == "Read pm/README.md first.\n", got  # no compact block off Claude
+    with tempfile.TemporaryDirectory() as d, _harness("codex"):
+        repo = _legacy_repo(Path(d), "mine\n")
+        assert run(rk.cmd_sync, repo, True, True)[0] == 0
+        assert not (repo / "CLAUDE.md").exists()  # never created outside claude-code
 
 
 def test_global_rules() -> None:

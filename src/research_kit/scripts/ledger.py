@@ -4828,9 +4828,10 @@ RUN_CODEX: str = "   (Codex cannot ask: the user runs this line)"
 
 
 def _detected() -> str:
-    """The detected harness (caps.detect), '' when it cannot be had: no loader, or
-    a capability file `caps.load` refuses (ValueError), gets the advisory text; a
-    caps.py that fails to import is an install fault and raises."""
+    """The detected harness (caps.detect); '' when there is no loader or `caps.load`
+    refuses its capability file (ValueError). Callers read '' as unknown: the
+    advisory teardown tail, the plain `rk sync` hint, no CLAUDE.md made by rk init
+    or rk sync. A caps.py that fails to import is an install fault and raises."""
     if not LOAD:
         return ""
     caps: ModuleType = LOAD[0]("rk_caps", "caps.py")

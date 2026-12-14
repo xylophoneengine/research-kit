@@ -501,6 +501,16 @@ def _field(data: dict[str, object], *keys: str) -> str:
     return v if isinstance(v, str) else ""
 
 
+def _command(data: dict[str, object]) -> str:
+    """tool_input.command; a list (an exec form, ["bash", "-lc", ...]) is joined with
+    shlex.join, so it is judged rather than passed (M1: fails closed)."""
+    v: object = data.get("tool_input")
+    v = v.get("command") if isinstance(v, dict) else None
+    if isinstance(v, list):
+        return shlex.join(str(x) for x in v)
+    return v if isinstance(v, str) else ""
+
+
 def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
          env: dict[str, str] | None = None,
          timeout: float | None = None) -> tuple[int, str]:
@@ -2498,12 +2508,12 @@ def _team_pass(m: list[str], repo: str) -> bool:
 def guard_delete(data: dict[str, object] | None) -> int:
     if data is None:
         return 0
-    cmd: str = _field(data, "tool_input", "command")
+    cmd: str = _command(data)
     if not cmd:
         return 0
     # Codex may run apply_patch through the shell (a heredoc): its patch headers get
     # the patch guard's checks first, then the shell rules below
-    if _codex() and APPLY_PATCH_RE.search(cmd) and _patch_deny(data):
+    if _codex() and APPLY_PATCH_RE.search(cmd) and _patch_deny(data, True):
         return 0
     powershell: bool = _field(data, "tool_name") == "PowerShell"
     agent: bool = _teammate(data)
@@ -2579,8 +2589,9 @@ PATCH_HEAD_RE: re.Pattern[str] = re.compile(
     r"^[^\S\n]*\*\*\* (Add File|Update File|Delete File|Move to): (.+?)[^\S\n]*$",
     re.M,
 )
-# a shell line that runs apply_patch (codex-rs also takes applypatch), e.g. a heredoc
-APPLY_PATCH_RE: re.Pattern[str] = re.compile(r"\bapply_?patch\b")
+# a shell line that runs apply_patch (codex-rs also takes applypatch and its arg0 flag
+# --codex-run-as-apply-patch), e.g. a heredoc
+APPLY_PATCH_RE: re.Pattern[str] = re.compile(r"\bapply[_-]?patch\b")
 
 
 def guard_patch(data: dict[str, object] | None) -> int:
@@ -2590,31 +2601,78 @@ def guard_patch(data: dict[str, object] | None) -> int:
     return 0
 
 
-def _patch_deny(data: dict[str, object]) -> bool:
-    """The patch headers of `tool_input.command` (the apply_patch tool, or a shell line
-    running apply_patch under Codex): in a ledger repo a path only rk writes gets the
-    ledger guard's deny (the Edit rule); a Delete File gets the verdict `rm <path>`
-    gets, everywhere (F1). True when it printed a deny. Paths are relative to stdin
-    cwd."""
+def _patch_deny(data: dict[str, object], shell: bool = False) -> bool:
+    """The patch headers of `tool_input.command` (the apply_patch tool, or with
+    `shell` a shell line running apply_patch under Codex): in a ledger repo a path
+    only rk writes gets the ledger guard's deny (the Edit rule); a Delete File gets
+    the verdict `rm <path>` gets, everywhere (F1). True when it printed a deny. A
+    relative path is read from every folder `_patch_bases` names; when a cd target
+    there is not literal, a relative path whose file name is one only rk writes
+    counts as that file (fails closed)."""
     cwd: str = _field(data, "cwd") or os.getcwd()
-    heads: list[tuple[str, str]] = [
-        (kind, os.path.join(cwd, path))
-        for kind, path in PATCH_HEAD_RE.findall(_field(data, "tool_input", "command"))
-    ]
+    heads: list[tuple[str, str]] = PATCH_HEAD_RE.findall(_command(data))
     if _ledger_root(_project(data)) is not None:
+        bases, unread = _patch_bases(data, cwd, shell)
         for _, path in heads:
-            what: str | None = guarded_file(path) or guarded_file(
-                os.path.realpath(path)
-            )
+            what: str | None = None
+            for p in [os.path.join(b, path) for b in bases]:
+                what = guarded_file(p) or guarded_file(os.path.realpath(p))
+                if what:
+                    break
+            if what is None and unread and not os.path.isabs(path):
+                name: str = ntpath.basename(path)
+                what = guarded_file(f"pm/{name}") or guarded_file(f"pm/stages/s/{name}")
             if what:
                 _deny(_guarded_reason(what))
                 return True
     for kind, path in heads:
-        rm: str = f"rm -- {shlex.quote(path)}"
+        rm: str = f"rm -- {shlex.quote(os.path.join(cwd, path))}"
         if kind == "Delete File" and _verdict(rm, False, True)[0] == "deny":
             _delete_deny()
             return True
     return False
+
+
+# a cd target bash would change before using it: a variable, a command, ~, an option
+# (cd -, cd -P), a glob or brace, or no target (an operator follows: cd goes home)
+_UNREAD_CD: re.Pattern[str] = re.compile(r"^[-~]|[$`*?\[{}();<>|&]|^$")
+
+
+def _patch_bases(
+    data: dict[str, object], cwd: str, shell: bool
+) -> tuple[list[str], bool]:
+    """(the folders a relative patch header may be read from, True when one cannot be
+    read). They are stdin cwd, cwd/tool_input.workdir when it is a string (I1), and
+    for a shell line each literal cd or pushd target in the text before the patch,
+    joined to each of those two and to the cd before it. A target `_UNREAD_CD`
+    matches, or a text that does not split (shlex), cannot be read (fails closed).
+    ponytail: a directory change the words do not show (c$'d', $CD, a function) is
+    not seen; the ledger rules then read the path from stdin cwd only."""
+    wd: str = _field(data, "tool_input", "workdir")
+    starts: list[str] = [cwd] + ([os.path.join(cwd, wd)] if wd else [])
+    bases: list[str] = list(starts)
+    if not shell:
+        return bases, False
+    text: str = re.split(r"^[^\S\n]*\*\*\* ", _command(data), maxsplit=1, flags=re.M)[0]
+    lex: shlex.shlex = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""  # bash reads x#; cd pm as a word, then the cd: so does this
+    try:
+        words: list[str] = list(lex)
+    except ValueError:
+        return bases, True
+    unread: bool = False
+    here: str = starts[-1]
+    for i, w in enumerate(words):
+        if w not in ("cd", "pushd"):
+            continue
+        t: str = words[i + 1] if i + 1 < len(words) else ""
+        if _UNREAD_CD.search(t):
+            unread = True
+            continue
+        here = os.path.join(here, t)
+        bases += [os.path.join(s, t) for s in starts] + [here]
+    return bases, unread
 
 
 # D-451, D-456: a Codex spawn names its task (Codex allows only [a-z0-9_] in a name);
