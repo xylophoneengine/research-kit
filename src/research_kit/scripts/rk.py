@@ -430,10 +430,14 @@ TIER_DEFAULT_MODEL: dict[str, str] = {
     "critic": "opus",
 }
 TIER_CLI: str = "claude"
-TIER_CLI_OF: dict[str, str] = {"claude-code": "claude", "codex": "codex"}
+TIER_CLI_OF: dict[str, str] = {
+    "claude-code": "claude", "codex": "codex", "opencode": "opencode",
+}
 TIER_EFFORT: str = "high"
+# the model class holds what opencode provider ids use: `/` (provider/model), `:`
+# (OpenRouter `...:free`, Ollama `qwen3:8b`, Bedrock `...-v1:0`), `@` (Vertex)
 TIER_RE: re.Pattern[str] = re.compile(
-    r"([a-z0-9-]+)[ \t]*,[ \t]*([A-Za-z0-9._-]+)[ \t]*,[ \t]*effort[ \t]+"
+    r"([a-z0-9-]+)[ \t]*,[ \t]*([A-Za-z0-9._/:@-]+)[ \t]*,[ \t]*effort[ \t]+"
     r"(low|medium|high|xhigh)"
 )
 
@@ -448,27 +452,39 @@ def tier_of(
     """((cli, model, effort) of `role` read from the appendix, a warning): the first
     well-formed `Tier <role>:` line whose cli is the harness's (TIER_CLI_OF; a
     harness not in the map takes the first well-formed line). With no such line
-    claude-code and none get the role's default, codex gets (codex, '', ''): Codex
-    picks the model; either with one line saying why when a malformed line was
-    seen."""
+    claude-code and none get the role's default, codex and opencode get (<cli>, '',
+    ''): the tool picks the model (taskbrief.NO_TIER). One warning line at most: a
+    malformed line's, else (DB-243) the first skipped well-formed line whose cli no
+    harness uses; a known cli of another harness is silent."""
     cli_of: str | None = TIER_CLI_OF.get(harness)
+    known: list[str] = sorted(set(TIER_CLI_OF.values()))
     bad: str | None = None
+    unknown: tuple[str, str] | None = None  # (line text, its cli)
     for line in _field_re(f"Tier {role}").finditer(appendix):
         m: re.Match[str] | None = TIER_RE.fullmatch(line.group(1))
         if m is None:
             bad = line.group(1) if bad is None else bad
         elif cli_of is None or m.group(1) == cli_of:
             return (m.group(1), m.group(2), m.group(3)), ""
+        elif unknown is None and m.group(1) not in known:
+            unknown = (line.group(1), m.group(1))
     default: tuple[str, str, str] = (TIER_CLI, TIER_DEFAULT_MODEL[role], TIER_EFFORT)
     used: str = f"the default ({', '.join(default[:2])}, effort {default[2]}) is used"
-    if harness == "codex":
-        default, used = ("codex", "", ""), "Codex picks the model"
-    if bad is None:
-        return default, ""
-    return default, (
-        f'warning: appendix line "Tier {role}: {bad}" is not '
-        f'"Tier {role}: <cli>, <model>, effort low|medium|high|xhigh"; {used}'
-    )
+    no_tier: dict[str, str] = _load_sibling(
+        "rk_taskbrief", "taskbrief.py").NO_TIER  # one source of the two texts
+    if harness in no_tier:
+        default, used = (TIER_CLI_OF[harness], "", ""), no_tier[harness]
+    if bad is not None:
+        return default, (
+            f'warning: appendix line "Tier {role}: {bad}" is not '
+            f'"Tier {role}: <cli>, <model>, effort low|medium|high|xhigh"; {used}'
+        )
+    if unknown is not None:
+        return default, (
+            f'warning: appendix line "Tier {role}: {unknown[0]}" names the CLI '
+            f'"{unknown[1]}", which rk does not know ({", ".join(known)}); {used}'
+        )
+    return default, ""
 
 
 def set_tiers(appendix: str) -> str:

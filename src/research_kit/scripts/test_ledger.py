@@ -9610,6 +9610,7 @@ def test_teardown_run_line_follows_harness() -> None:
             ("none", "   (no guard asks here: get the user's yes first)"),
             ("no-such-tool", "   (no guard asks here: get the user's yes first)"),
             ("codex", "   (Codex cannot ask: the user runs this line)"),  # F2
+            ("opencode", "   (the user is asked once)"),  # D-485: delete guard enforced
         ):
             code, out = td(repo, "T-1", harness=harness)
             assert code == 0 and out.splitlines()[-1] == base + tail, (harness, out)
@@ -9618,7 +9619,8 @@ def test_teardown_run_line_follows_harness() -> None:
         codex: str = "   (Codex cannot ask: the user runs this line)"
         advisory: str = "   (no guard asks here: get the user's yes first)"
         for kv, tail in (({"CLAUDE_CODE_SESSION_ID": "s"}, asked),
-                         ({"CODEX_THREAD_ID": "t"}, codex), ({}, advisory)):
+                         ({"CODEX_THREAD_ID": "t"}, codex),
+                         ({"OPENCODE_SESSION_ID": "ses_t"}, asked), ({}, advisory)):
             with env(**{"CLAUDE_CODE_SESSION_ID": None, "CODEX_THREAD_ID": None,
                         "OPENCODE_SESSION_ID": None, **kv}):
                 code, out = td(repo, "T-1", harness=None)

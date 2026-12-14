@@ -75,6 +75,73 @@ def test_the_tier_follows_the_harness_cli() -> None:
     assert "codex, gpt-5.1, effort max" in warn and "Codex picks the model" in warn
 
 
+def test_opencode_tier_lines_take_provider_model() -> None:  # C18
+    app: str = APPENDIX + ("Tier senior: opencode, opencode/deepseek-v4.1-flash-free, "
+                           "effort high\nTier senior: claude, opus, effort high\n")
+    assert rk.tier_of(app, "senior", "opencode")[0] == (
+        "opencode", "opencode/deepseek-v4.1-flash-free", "high")
+    assert rk.tier_of(app, "senior", "claude-code")[0] == ("claude", "opus", "high")
+    assert rk.tier_of(APPENDIX, "senior", "opencode") == (("opencode", "", ""), "")
+    # provider ids of other routers: `:` (OpenRouter, Ollama, Bedrock) and `@`
+    # (Vertex) parse under opencode; the line's own `,` and `: ` still separate
+    for model in ("openrouter/deepseek/deepseek-v4:free", "ollama/qwen3:8b",
+                  "amazon-bedrock/anthropic.claude-3-haiku-20240307-v1:0",
+                  "google-vertex/claude-sonnet-4@20250514"):
+        line: str = f"Tier senior: opencode, {model}, effort medium\n"
+        assert rk.tier_of(APPENDIX + line, "senior", "opencode") == (
+            ("opencode", model, "medium"), ""), model
+    for bad in ("a#b", "a b", "a,b", "a;b", ""):  # still refused
+        got, warn = rk.tier_of(
+            APPENDIX + f"Tier senior: opencode, {bad}, effort low\n", "senior",
+            "opencode")
+        assert got == ("opencode", "", "") and warn.startswith("warning: "), bad
+    # `/` is allowed for every CLI; a space or a second field is still refused
+    assert rk.tier_of(APPENDIX + "Tier senior: codex, a/b, effort low\n", "senior",
+                      "codex") == (("codex", "a/b", "low"), "")
+    got, warn = rk.tier_of(APPENDIX + "Tier senior: opencode, a b, effort low\n",
+                           "senior", "opencode")
+    assert got == ("opencode", "", "") and warn.startswith("warning: "), warn
+    assert warn.endswith("; the subagent runs on the session's model"), warn
+
+
+def test_unknown_tier_cli_warns_once() -> None:  # DB-243
+    app: str = APPENDIX + ("Tier senior: claude-code, opus, effort high\n"
+                           "Tier senior: claudee, opus, effort high\n")
+    tier, warn = rk.tier_of(app, "senior", "claude-code")
+    assert tier == ("claude", "sonnet", "high") and warn.count("\n") == 0
+    assert warn.startswith(
+        'warning: appendix line "Tier senior: claude-code, opus, effort high" '
+        'names the CLI "claude-code", which rk does not know '
+        "(claude, codex, opencode)"), warn
+    assert warn.endswith("; the default (claude, sonnet, effort high) is used"), warn
+    other: str = APPENDIX + "Tier senior: codex, gpt-5.1, effort high\n"
+    assert rk.tier_of(other, "senior", "claude-code")[1] == ""  # known CLI: silent
+    assert rk.tier_of(other, "senior", "opencode") == (("opencode", "", ""), "")
+    # under codex and opencode the warning ends with what the harness does instead
+    unk: str = APPENDIX + "Tier senior: claudee, opus, effort high\n"
+    assert rk.tier_of(unk, "senior", "codex")[1].endswith("; Codex picks the model")
+    assert rk.tier_of(unk, "senior", "opencode")[1].endswith(
+        "; the subagent runs on the session's model")
+    # two unknown-CLI lines: the warning names the first, whatever their order
+    for first, second in (("zed", "claudee"), ("claudee", "zed")):
+        two: str = (APPENDIX + f"Tier senior: {first}, a, effort low\n"
+                    f"Tier senior: {second}, b, effort low\n")
+        warn = rk.tier_of(two, "senior", "claude-code")[1]
+        assert f'"Tier senior: {first}, a, effort low"' in warn, warn
+        assert f'names the CLI "{first}"' in warn and second not in warn, warn
+    # the harness's own line wins: nothing skipped counts, no warning
+    assert rk.tier_of(unk + "Tier senior: claude, opus, effort low\n", "senior",
+                      "claude-code") == (("claude", "opus", "low"), "")
+    # a malformed line takes precedence, with its unchanged text
+    both: str = (APPENDIX + "Tier senior: claudee, opus, effort high\n"
+                 "Tier senior: junk\n")
+    got, warn = rk.tier_of(both, "senior", "claude-code")
+    assert got == ("claude", "sonnet", "high") and warn.count("\n") == 0, warn
+    assert warn.startswith('warning: appendix line "Tier senior: junk" is not '), warn
+    # no harness (none) takes the first line: nothing is skipped, nothing warns
+    assert rk.tier_of(unk, "senior") == (("claudee", "opus", "high"), "")
+
+
 def test_a_missing_role_falls_back_to_its_default_silently() -> None:
     for role in ROLES:
         got, warn = rk.tier_of(APPENDIX, role)

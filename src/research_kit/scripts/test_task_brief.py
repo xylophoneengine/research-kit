@@ -330,6 +330,27 @@ def test_the_tier_comes_from_the_appendix_else_the_default() -> None:
     assert p.returncode == 0, p.stdout
     assert p.stdout.splitlines()[-1] == "tier senior: claude, sonnet, effort high"
     assert p.stderr.count("\n") == 1 and "Tier senior" in p.stderr, p.stderr
+    # opencode (I7): provider/model is printed as written; no line: the session's model
+    r3: Path = repo(
+        "tier-oc", agents=APPENDIX + "Tier senior: opencode, "
+        "opencode/deepseek-v4.1-flash-free, effort high\nTier senior: claude, opus, "
+        "effort high\n"
+    )
+    p = run(["task-brief", "T-1", "--to", "sr1"], r3, "opencode")
+    assert p.stdout.splitlines()[-1] == (
+        "tier senior: opencode, opencode/deepseek-v4.1-flash-free, effort high")
+    p = run(["task-brief", "T-1", "--to", "exp1"], r3, "opencode")
+    assert p.stdout.splitlines()[-1] == (
+        "no opencode tier line for expert: the subagent runs on the session's model")
+    p = run(["task-brief", "T-1", "--to", "exp1"], r3, "codex")  # unchanged
+    assert p.stdout.splitlines()[-1] == (
+        "no codex tier line for expert: Codex picks the model")
+    # DB-243: an unknown CLI warns once on stderr; the default line is still printed
+    r4: Path = repo(
+        "tier-unk", agents=APPENDIX + "Tier senior: claudee, x, effort low\n")
+    p = run(["task-brief", "T-1", "--to", "sr1"], r4)
+    assert p.stdout.splitlines()[-1] == "tier senior: claude, sonnet, effort high"
+    assert p.stderr.count("\n") == 1 and '"claudee"' in p.stderr, p.stderr
 
 
 # ---- R8: the brief text exists once -------------------------------------------------
