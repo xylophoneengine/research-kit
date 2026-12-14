@@ -3,9 +3,9 @@
     rk hook pre-tool      PreToolUse, by tool_name: Agent, SendMessage, Edit, Write,
                           MultiEdit, AskUserQuestion: the ledger guard (and recall's file
                           / question pointers); Bash, PowerShell: the delete guard (deny
-                          deletes, ask for some); Codex's apply_patch: the patch guard;
-                          its spawn_agent, followup_task, send_message: the task-name
-                          guard; any other tool: no output
+                          deletes, ask for some); Codex's apply_patch (also run through
+                          its shell): the patch guard; its spawn_agent, followup_task,
+                          send_message: the task-name guard; any other tool: no output
     rk hook start         SessionStart startup|resume|clear|fork: the start block
     rk hook pre-compact   PreCompact: the compaction instructions (Codex: the state
                           file only)
@@ -2501,6 +2501,10 @@ def guard_delete(data: dict[str, object] | None) -> int:
     cmd: str = _field(data, "tool_input", "command")
     if not cmd:
         return 0
+    # Codex may run apply_patch through the shell (a heredoc): its patch headers get
+    # the patch guard's checks first, then the shell rules below
+    if _codex() and APPLY_PATCH_RE.search(cmd) and _patch_deny(data):
+        return 0
     powershell: bool = _field(data, "tool_name") == "PowerShell"
     agent: bool = _teammate(data)
     decision, why, waste = _verdict(cmd, powershell, True)
@@ -2566,18 +2570,30 @@ def _delete_deny() -> int:
 
 # ---- Codex: apply_patch and the task-name guard (W3) ---------------------------
 
-# the file headers of a Codex patch; a "+" body line is never one (Add File content)
+# the file headers of a Codex patch; a "+" body line is never one (Add File content).
+# codex-rs reads each line trimmed (padding around a marker, Unicode whitespace too),
+# so the padding is allowed here and kept out of the path (fails closed)
 PATCH_HEAD_RE: re.Pattern[str] = re.compile(
-    r"^\*\*\* (Add File|Update File|Delete File|Move to): (.+?)\r?$", re.M
+    r"^[^\S\n]*\*\*\* (Add File|Update File|Delete File|Move to): (.+?)[^\S\n]*$",
+    re.M,
 )
+# a shell line that runs apply_patch (codex-rs also takes applypatch), e.g. a heredoc
+APPLY_PATCH_RE: re.Pattern[str] = re.compile(r"\bapply_?patch\b")
 
 
 def guard_patch(data: dict[str, object] | None) -> int:
-    """Codex apply_patch: in a ledger repo a header path only rk writes gets the ledger
-    guard's deny (the Edit rule); a Delete File gets the verdict `rm <path>` gets,
-    everywhere (F1); else no output. Paths are relative to stdin cwd."""
-    if data is None:
-        return 0
+    """Codex apply_patch: `_patch_deny` over its text; else no output."""
+    if data is not None:
+        _patch_deny(data)
+    return 0
+
+
+def _patch_deny(data: dict[str, object]) -> bool:
+    """The patch headers of `tool_input.command` (the apply_patch tool, or a shell line
+    running apply_patch under Codex): in a ledger repo a path only rk writes gets the
+    ledger guard's deny (the Edit rule); a Delete File gets the verdict `rm <path>`
+    gets, everywhere (F1). True when it printed a deny. Paths are relative to stdin
+    cwd."""
     cwd: str = _field(data, "cwd") or os.getcwd()
     heads: list[tuple[str, str]] = [
         (kind, os.path.join(cwd, path))
@@ -2589,12 +2605,14 @@ def guard_patch(data: dict[str, object] | None) -> int:
                 os.path.realpath(path)
             )
             if what:
-                return _deny(_guarded_reason(what))
+                _deny(_guarded_reason(what))
+                return True
     for kind, path in heads:
         rm: str = f"rm -- {shlex.quote(path)}"
         if kind == "Delete File" and _verdict(rm, False, True)[0] == "deny":
-            return _delete_deny()
-    return 0
+            _delete_deny()
+            return True
+    return False
 
 
 # D-451, D-456: a Codex spawn names its task (Codex allows only [a-z0-9_] in a name);
@@ -2796,11 +2814,12 @@ def ledger_guard(data: dict[str, object] | None) -> int:
     return _brief_check(root, text, sid)
 
 
-def _brief_check(root: str, text: str, sid: str, tail: str = "") -> int:
+def _brief_check(root: str, text: str, sid: str, lead: str = "") -> int:
     """`rk brief-check` of the brief `text` in `root` as session `sid` (the brief
-    guards of Claude Code and Codex): no output when it passes; else a deny, ending in
-    `tail` when given: rk refused, rk is missing (R5: the brief cannot be checked) or
-    rk did not answer (fails closed, as with rk missing: D-284; crit1 m1)."""
+    guards of Claude Code and Codex): no output when it passes; else a deny, starting
+    with `lead` when given (Codex: rk's text speaks of TASK: lines it never sees): rk
+    refused, rk is missing (R5: the brief cannot be checked) or rk did not answer
+    (fails closed, as with rk missing: D-284; crit1 m1)."""
     if not _rk_bin():
         why: str = f"A team brief is checked by rk brief-check. {INSTALL}"
     else:
@@ -2821,7 +2840,7 @@ def _brief_check(root: str, text: str, sid: str, tail: str = "") -> int:
                 out.rstrip("\n")
                 or f"ledger brief check failed (rk brief-check exit {rc})"
             )[:1000]
-    return _deny(f"{why} {tail}" if tail else why)
+    return _deny(f"{lead} {why}" if lead else why)
 
 
 # ---- handoff ------------------------------------------------------------------

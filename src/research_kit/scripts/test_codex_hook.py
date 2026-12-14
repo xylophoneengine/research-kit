@@ -266,8 +266,9 @@ def test_codex_variants() -> None:  # shapes of the recorded inputs, other value
     assert decision(hook("pre-tool", bash(r, ASK_CMD), harness="claude-code")) == "ask"
     out = hook("pre-tool", bash(r, "touch notes.txt", agent_id="a1"))
     assert reason(out) == hook_mod.TEAM_DENY, out
-    assert hook("pre-tool", spawn(NOLEDGER, "t_1_jr1")) == ""
-    assert hook("pre-tool", spawn(r, "t_1_jr1", agent_id="a1")) == ""
+    # scope: each is denied without its skip (T-999: not the form; t_999: no task)
+    assert hook("pre-tool", spawn(NOLEDGER, "T-999")) == ""
+    assert hook("pre-tool", spawn(r, "t_999_jr1", agent_id="a1")) == ""
     helper: str = shlex.quote(hook_mod.shipped("waste.sh"))
     waste: str = f'bash {helper} lead "old" notes.txt'
     assert hook("pre-tool", bash(r, waste)) == ""
@@ -279,6 +280,7 @@ def test_codex_variants() -> None:  # shapes of the recorded inputs, other value
 def test_patch_edge_inputs() -> None:  # Review Focus 3
     r: Path = ledger_repo()
     out_tmp: Path = TMP / "scratch"  # a temp path outside the repo
+    (r / "lnk").symlink_to("pm")  # only its realpath names a guarded file
     cases: list[tuple[list[str], str, str]] = [  # (patch lines, decision, rm twin)
         (["*** Add File: a.txt", "+x", "*** Delete File: b.txt"], "deny", "b.txt"),
         ([f"*** Delete File: {r}/b.txt"], "deny", f"{r}/b.txt"),
@@ -288,6 +290,11 @@ def test_patch_edge_inputs() -> None:  # Review Focus 3
          "deny", ""),
         (["*** Add File: a.md", "+*** Delete File: x"], "none", ""),
         (["*** Add File: dir with space/a.txt", "+x"], "none", ""),
+        # codex-rs reads a header line trimmed: padding is still a header
+        (["  *** Delete File: b.txt"], "deny", ""),
+        (["\t*** Update File: pm/ledger.jsonl", "@@", "-x", "+y"], "deny", ""),
+        ([" *** Delete File: b.txt"], "deny", ""),
+        (["*** Update File: lnk/ledger.jsonl", "@@", "-x", "+y"], "deny", ""),
     ]
     for lines, want, twin in cases:
         assert decision(hook("pre-tool", patch(r, *lines))) == want, lines
@@ -295,9 +302,20 @@ def test_patch_edge_inputs() -> None:  # Review Focus 3
             assert decision(hook(
                 "pre-tool", bash(r, f"rm {shlex.quote(twin)}"), harness="claude-code"
             )) == want, twin
-    crlf: dict[str, Any] = patch(r, "*** Delete File: b.txt")
-    crlf["tool_input"]["command"] = crlf["tool_input"]["command"].replace("\n", "\r\n")
-    assert decision(hook("pre-tool", crlf)) == "deny"
+    # CRLF: the \r stays out of the path (the ledger row fails if it reaches it)
+    for head in ("*** Delete File: b.txt", "*** Update File: pm/ledger.jsonl"):
+        crlf: dict[str, Any] = patch(r, head, "@@", "-x", "+y")
+        text: str = crlf["tool_input"]["command"]
+        crlf["tool_input"]["command"] = text.replace("\n", "\r\n")
+        assert decision(hook("pre-tool", crlf)) == "deny", head
+    # apply_patch run through the shell: the patch checks too, under Codex only
+    heredoc: str = "apply_patch <<'EOF'\n*** Begin Patch\n{}\n*** End Patch\nEOF"
+    gone: dict[str, Any] = bash(r, heredoc.format("*** Delete File: b.txt"))
+    assert decision(hook("pre-tool", gone)) == "deny"
+    assert hook("pre-tool", gone, harness="claude-code") == ""  # unchanged there
+    assert hook("pre-tool", bash(r, heredoc.format("*** Add File: a.txt\n+x"))) == ""
+    ledger: str = heredoc.format("*** Update File: pm/ledger.jsonl\n@@\n-x\n+y")
+    assert decision(hook("pre-tool", bash(r, ledger))) == "deny"
 
 
 def test_spawn_names_outside_the_form_are_denied_with_the_form() -> None:  # RF 4
@@ -307,6 +325,9 @@ def test_spawn_names_outside_the_form_are_denied_with_the_form() -> None:  # RF 
         assert decision(out) == "deny", name
         assert "t_<n>_<name>" in reason(out) and "rk task-brief" in reason(out), name
     assert hook("pre-tool", spawn(r, "t_1")) == ""
+    # rk's refusal speaks of TASK: lines: on Codex the form comes first
+    why: str = reason(hook("pre-tool", spawn(r, "t_999_jr1")))
+    assert why.startswith(hook_mod.SPAWN_FORM) and "T-999 unknown" in why, why
 
 
 def test_start_and_compaction_under_codex() -> None:
