@@ -335,6 +335,14 @@ def test_patch_edge_inputs() -> None:  # Review Focus 3
         ('cd "$HOME/x" && ' + up, "deny"),  # not literal: fails closed
         ("cd src && " + up, "none"),  # src/ledger.jsonl is no guarded file
         ("cd pm && " + heredoc.format("*** Add File: notes.md\n+x"), "none"),
+        # a cd anywhere in the line counts: after an earlier patch, after a heredoc
+        # that holds a *** line; GNU env -C / --chdir changes the folder too
+        (heredoc.format("*** Add File: notes.md\n+x") + "\ncd pm && " + up, "deny"),
+        ("true <<'X'\n*** x\nX\ncd pm && " + up, "deny"),
+        ("env -C pm " + up, "deny"),
+        ("env --chdir=pm " + up, "deny"),
+        ("env --chdir pm " + up, "deny"),
+        ("env -i " + up, "none"),
     ):
         assert decision(hook("pre-tool", bash(r, cmd))) == want, cmd
     inside: dict[str, Any] = patch(r / "pm", "*** Update File: ledger.jsonl", "@@")

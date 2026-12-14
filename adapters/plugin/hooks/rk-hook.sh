@@ -26,10 +26,10 @@
 #    DELIVERABLE:, not from a subagent); these reasons end with the notice.
 #  - under RK_HARNESS=codex also: deny an apply_patch (or a shell line running it) with a
 #    Delete File header, or a header naming one of those files where a ledger is (a
-#    relative one read from stdin cwd and tool_input.workdir; after a cd, by its file
-#    name); deny
-#    a spawn_agent or followup_task (a brief) where a ledger is; an ask is a deny with
-#    rk's Codex line; the project folder is the stdin cwd only.
+#    relative one read from stdin cwd and tool_input.workdir; when the line has a cd,
+#    pushd or env -C / --chdir anywhere, by its file name); deny a spawn_agent or
+#    followup_task (a brief) where a ledger is; an ask is a deny with rk's Codex line;
+#    the project folder is the stdin cwd only.
 #  - every other call passes (another tool than these: no output). Off until rk runs:
 #    the teammate command rule, the report-name rule, the compaction lines, recall and
 #    the kit notice (they need rk).
@@ -191,8 +191,8 @@ unescape() { # U = the JSON string $1 unescaped: an escaped backslash first (as 
   U="${U//$bs/\\}"
 }
 
-patch_rules() { # $1: an apply_patch text (JSON escapes kept); $2 set: a cd ran before it
-  # (a shell line). A Delete File header is a delete wherever it points; a header path
+patch_rules() { # $1: an apply_patch text (JSON escapes kept); $2 set: the shell line
+  # has a cd. A Delete File header is a delete wherever it points; a header path
   # only rk writes is a write, where a ledger is. A relative path is read from stdin cwd
   # and from tool_input.workdir; after a cd any relative path counts whose file name is
   # one only rk writes (the launcher does not follow the cd)
@@ -235,12 +235,12 @@ shell_rules() { # $1: the command (JSON escapes kept)
   unescape "$1"
   cmd="$U"
   local b='(^|[^[:alnum:]_.-])' e='([[:space:]]|$)'
-  local chdir="${b}(cd|pushd)([^[:alnum:]_.-]|$)"
+  local chdir="${b}(cd|pushd)([^[:alnum:]_.-]|$)|${b}env[[:space:]](.*[[:space:]])?(-[^-[:space:]]*[CS]|--[cs])"
   # Codex may run apply_patch through the shell (a heredoc): the patch checks first,
-  # told when a cd or pushd word (quotes and backslashes off) is before the patch text
+  # told when the whole line (quotes and backslashes off) has a cd or pushd word, or
+  # GNU env's -C / --chdir (-C in a short option cluster, a --c prefix; -S can carry it)
   if [ "$RK_HARNESS" = codex ] && [[ $cmd =~ $ap ]]; then
-    s="${cmd%%"*** "*}"
-    s="${s//\\/}"
+    s="${cmd//\\/}"
     s="${s//\"/}"
     s="${s//\'/}"
     m=""
@@ -257,15 +257,16 @@ shell_rules() { # $1: the command (JSON escapes kept)
   fi
   shopt -u nocasematch
   # D-464, per command part (split at ; & | ( ) and backtick, so && and || too; past
-  # the keywords do then else elif ! {), unless the part starts with a plain read: a
-  # quoted "rm" or 'rm' word is a delete (I2; a quoted rm inside a message passes,
-  # DB-228), and a write onto a file only rk writes is any word after tee or truncate
-  # (sed only with -i), the last word after cp / mv / install / ln, the of= word of dd
+  # the keywords if while until do then else elif ! {), unless the part starts with a
+  # plain read: a quoted "rm" or 'rm' word is a delete (I2; a quoted rm inside a
+  # message passes, DB-228), and a write onto a file only rk writes is any word after
+  # tee or truncate (sed only with -i), the last word after cp / mv / install / ln,
+  # the of= word of dd
   local qrm="${b}[\"']+(rm|rmdir|unlink|srm|rimraf)[\"']*$e"
   local copy="${b}(tee|truncate|sed|cp|mv|install|ln|dd)(([[:space:]]+[^[:space:]<>]+)+)"
   local inplace='(^|[[:space:]])(-[[:alpha:]]*i|--in-place)'
   local reads='^(grep|rg|cat|head|tail|wc|ls|git[[:space:]]+(grep|log|diff|show))([[:space:]]|$)'
-  local kw='^(do|then|else|elif|!|\{)[[:space:]]+' nl=$'\n'
+  local kw='^(if|while|until|do|then|else|elif|!|\{)[[:space:]]+' nl=$'\n'
   parts="$cmd"
   for s in ';' '&' '|' '(' ')' '`'; do parts="${parts//"$s"/$nl}"; done
   parts="$parts$nl"

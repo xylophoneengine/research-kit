@@ -2606,9 +2606,9 @@ def _patch_deny(data: dict[str, object], shell: bool = False) -> bool:
     `shell` a shell line running apply_patch under Codex): in a ledger repo a path
     only rk writes gets the ledger guard's deny (the Edit rule); a Delete File gets
     the verdict `rm <path>` gets, everywhere (F1). True when it printed a deny. A
-    relative path is read from every folder `_patch_bases` names; when a cd target
-    there is not literal, a relative path whose file name is one only rk writes
-    counts as that file (fails closed)."""
+    relative path is read from every folder `_patch_bases` names; when it cannot read
+    one, a relative path whose file name is one only rk writes counts as that file
+    (fails closed)."""
     cwd: str = _field(data, "cwd") or os.getcwd()
     heads: list[tuple[str, str]] = PATCH_HEAD_RE.findall(_command(data))
     if _ledger_root(_project(data)) is not None:
@@ -2636,6 +2636,13 @@ def _patch_deny(data: dict[str, object], shell: bool = False) -> bool:
 # a cd target bash would change before using it: a variable, a command, ~, an option
 # (cd -, cd -P), a glob or brace, or no target (an operator follows: cd goes home)
 _UNREAD_CD: re.Pattern[str] = re.compile(r"^[-~]|[$`*?\[{}();<>|&]|^$")
+# over a whole shell line with quotes and backslashes off: a cd or pushd word, and GNU
+# env's folder change (-C in a short option cluster, a --c prefix of --chdir; -S, a
+# --s prefix, can carry either)
+_CD_WORD: re.Pattern[str] = re.compile(r"(?<![\w.-])(cd|pushd)(?![\w.-])")
+_ENV_CHDIR: re.Pattern[str] = re.compile(
+    r"(?<![\w.-])env\s(.*\s)?(-[^-\s]*[CS]|--[cs])", re.S
+)
 
 
 def _patch_bases(
@@ -2645,7 +2652,9 @@ def _patch_bases(
     read). They are stdin cwd, cwd/tool_input.workdir when it is a string (I1), and
     for a shell line each literal cd or pushd target in the text before the patch,
     joined to each of those two and to the cd before it. A target `_UNREAD_CD`
-    matches, or a text that does not split (shlex), cannot be read (fails closed).
+    matches, or a text that does not split (shlex), cannot be read (fails closed); so
+    can a cd the walk did not read (more `_CD_WORD` hits in the whole line than cd
+    words read: one after a patch text, inside quotes) and any `_ENV_CHDIR` hit.
     ponytail: a directory change the words do not show (c$'d', $CD, a function) is
     not seen; the ledger rules then read the path from stdin cwd only."""
     wd: str = _field(data, "tool_input", "workdir")
@@ -2653,7 +2662,8 @@ def _patch_bases(
     bases: list[str] = list(starts)
     if not shell:
         return bases, False
-    text: str = re.split(r"^[^\S\n]*\*\*\* ", _command(data), maxsplit=1, flags=re.M)[0]
+    cmd: str = _command(data)
+    text: str = re.split(r"^[^\S\n]*\*\*\* ", cmd, maxsplit=1, flags=re.M)[0]
     lex: shlex.shlex = shlex.shlex(text, posix=True, punctuation_chars=True)
     lex.whitespace_split = True
     lex.commenters = ""  # bash reads x#; cd pm as a word, then the cd: so does this
@@ -2672,6 +2682,10 @@ def _patch_bases(
             continue
         here = os.path.join(here, t)
         bases += [os.path.join(s, t) for s in starts] + [here]
+    plain: str = re.sub(r"[\"'\\]", "", cmd)
+    read: int = sum(w in ("cd", "pushd") for w in words)
+    if len(_CD_WORD.findall(plain)) > read or _ENV_CHDIR.search(plain):
+        unread = True
     return bases, unread
 
 

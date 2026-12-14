@@ -225,6 +225,11 @@ RK_HARNESS=codex dec deny "codex shell cd pm apply_patch ledger" "$(cbash_in "cd
 RK_HARNESS=codex dec deny "codex shell pushd pm apply_patch ledger" "$(cbash_in "pushd pm; $up" "$R")"
 dec none "shell cd pm apply_patch, claude-code unchanged" "$(cbash_in "cd pm && $up" "$R")"
 RK_HARNESS=codex dec none "codex shell cd pm apply_patch add" "$(cbash_in $'cd pm && apply_patch <<\'EOF\'\n*** Begin Patch\n*** Add File: notes.md\n+x\n*** End Patch\nEOF' "$R")"
+# a cd anywhere in the line counts (after an earlier patch too); GNU env -C / --chdir
+RK_HARNESS=codex dec deny "codex shell two patches, cd between" "$(cbash_in $'apply_patch <<\'EOF\'\n*** Begin Patch\n*** Add File: notes.md\n+x\n*** End Patch\nEOF\n'"cd pm && $up" "$R")"
+for e in 'env --chdir=pm' 'env -C pm' 'env --chdir pm'; do
+  RK_HARNESS=codex dec deny "codex shell $e apply_patch ledger" "$(cbash_in "$e $up" "$R")"
+done
 RK_HARNESS=codex dec deny "codex shell apply_patch ledger, workdir pm" \
   "$(jq -n --arg c "$up" --arg w "$R" '{tool_name: "Bash", cwd: $w, tool_input: {command: $c, workdir: "pm"}}')"
 RK_HARNESS=codex dec deny "codex shell --codex-run-as-apply-patch delete" \
@@ -248,7 +253,9 @@ for c in 'grep -rn "rm" src' 'echo "done with rm"' 'git commit -m "harden the fa
   'grep -c truncate pm/ledger.jsonl' 'grep -n mv pm/ledger.jsonl' 'grep -n cp pm/ledger.jsonl' \
   'git diff pm/ledger.jsonl' 'git show HEAD:pm/ledger.jsonl' 'git log --grep=cp -- pm/ledger.jsonl' \
   'rg -n tee pm/ledger.jsonl' 'tail -n 3 pm/ledger.jsonl' 'wc -l pm/ledger.jsonl' 'head -1 pm/STATUS.md' \
-  'ls pm/ledger.jsonl' 'for f in a; do grep -n cp pm/ledger.jsonl; done' "grep -n 'sed -i' pm/ledger.jsonl"; do
+  'ls pm/ledger.jsonl' 'for f in a; do grep -n cp pm/ledger.jsonl; done' "grep -n 'sed -i' pm/ledger.jsonl" \
+  'if grep -q cp pm/ledger.jsonl; then echo y; fi' 'while grep -q tee pm/ledger.jsonl; do break; done' \
+  'until grep -q mv pm/ledger.jsonl; do break; done'; do
   CLAUDE_PROJECT_DIR="$R" dec none "pass (DB-228): $c" "$(bash_in "$c")"
 done
 # DB-228 step 3: git clean, find -delete and rsync --delete read one command's words only
