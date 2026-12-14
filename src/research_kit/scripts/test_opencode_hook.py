@@ -436,15 +436,26 @@ def test_sweep_and_inherited_env_helpers() -> None:
 
 
 def test_launcher_db251_tails_are_the_hook_tails() -> None:
-    """The launcher's fallback ledger text ends as rk's does, by harness (I4): each
-    tail sits whole on one source line of rk-hook.sh (D4: compared by value)."""
+    """The launcher's fallback ledger text ends as rk's does, by harness (I4): the
+    FIX_TAIL values of rk-hook.sh equal the tail of hook.py's `_guarded_text`, read
+    by value, for every harness (D4); a reword on either side fails here."""
     text: str = (cx.ROOT / "adapters/plugin/hooks/rk-hook.sh").read_text(
         encoding="utf-8")
-    for tail in ("the fix is by hand, outside the agent, so ask the user.",
-                 "the fix is by hand, outside the agent: ask the user first "
-                 "(numbered options).",
-                 "the fix is by hand outside Claude, so ask the user."):
-        assert tail in text, tail
+    launcher: dict[str, str] = {}  # harness -> tail; "" = the default line
+    for m in re.finditer(
+        r"""^(?:\[ "\$RK_HARNESS" != (\w+) \] \|\| )?FIX_TAIL='([^']*)'$""",
+        text, re.MULTILINE,
+    ):
+        launcher[m.group(1) or ""] = m.group(2)
+    assert set(launcher) == {"", "opencode", "codex"}, launcher
+    hm: ModuleType = cx.load("hook_db251", "hook.py")
+    lead: str = "it names the line; "
+    for harness in ("claude-code", "none", "opencode", "codex"):
+        with env(RK_HARNESS=harness):
+            t: str = hm._guarded_text("ledger", "rk")
+        assert t.endswith(hm.SCRATCH_COPY) and lead in t, (harness, t)
+        tail: str = t[t.index(lead) + len(lead):-len(hm.SCRATCH_COPY)]
+        assert tail == launcher.get(harness, launcher[""]), (harness, tail)
 
 
 # ---- T3: harness reader, opencode texts, project and session token -------------
