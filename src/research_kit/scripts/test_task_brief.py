@@ -124,9 +124,10 @@ def test_golden_per_harness() -> None:
 
 
 def test_codex_brief_names_the_codex_way() -> None:
-    """The Claude Code lines of the template (the REPORT* name rule, the 4000
-    character rule, the Edit/Write tools, the Agent subagent types) stay out of the
-    Codex brief; its own lines name apply_patch and the final message."""
+    """The Claude Code lines of the template (the REPORT* name rule, the Edit/Write
+    tools, the Agent subagent types) stay out of the Codex brief; its own lines name
+    apply_patch, the 4000 character limit (which holds on Codex) and the final
+    message."""
     template: list[str] = (PKG / "template" / "task-brief.md").read_text(
         encoding="utf-8"
     ).splitlines()
@@ -134,11 +135,14 @@ def test_codex_brief_names_the_codex_way() -> None:
     cc: str = brief_text(repo("codex-cc"), "claude-code")
     codex: str = brief_text(repo("codex-own"), "codex")
     assert rule in cc and rule not in codex
-    for gone in ("4000", "Edit/Write", "research-kit:fetcher", "Reported to lead"):
+    for gone in ("Edit/Write", "research-kit:fetcher", "Reported to lead"):
         assert gone in cc and gone not in codex, gone
-    for kept in ("`DONE <report path>`", "`BLOCKED <reason>`", "wait_agent",
-                 "apply_patch", "`/root`"):
+    assert "4000" in cc and "4000" in codex  # the length limit holds on Codex too
+    for kept in ("wait_agent", "apply_patch", "`/root`"):
         assert kept in codex and kept not in cc, kept
+    # the final-message form and the TO-WASTE addendum are stated once each
+    assert codex.count("DONE <report path> or BLOCKED <reason>") == 1, codex
+    assert codex.count("adds `TO-WASTE: <n>`") == 1, codex
     assert "followup_task" not in codex, "followup_task is the lead's tool"
 
 

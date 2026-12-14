@@ -69,6 +69,9 @@ No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop
 Do these before answering "where did we leave off" and before any next step:
 
 1. With a ledger: start from the open list (the session start block, `rk session-start`, prints it; else `rk list`), compare the summary's "Decisions and done work" section with `rk recent`, and log what is missing with receipts. Then read the handoff file. Without a ledger: read the handoff file.
+<!-- rk:for codex -->
+   On Codex the summary has no such section: compare `rk recent` with the handoff file instead.
+<!-- /rk:for -->
 2. Check each claim against the repo: `git log`, `git status` per worktree, tags, the files the handoff names.
 3. For each agent under In flight, look at who is running (via {{ROSTER}}):
    - running: ask it for its state (via {{MESSAGE}});

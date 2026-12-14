@@ -13,7 +13,7 @@ Then signal the lead via {{DONE}}; about 500 characters at most, blocking items 
 A final text alone arrives cut. Your final text (end of turn) is the single line `Reported to lead (report file: <path>).`: it reaches the lead too, so never repeat the report there.
 <!-- /rk:for -->
 <!-- rk:for codex -->
-Your final message is one line, `DONE <report path>` or `BLOCKED <reason>` (with `TO-WASTE: <n>` added when n > 0): `wait_agent` hands it to the lead, so never repeat the report there.
+`wait_agent` hands your final message to the lead, so never repeat the report there.
 <!-- /rk:for -->
 Never commit: your report lists the files ready to commit and the lead commits them in your worktree.
 Never delete or waste files yourself: put one line per file in your report, at column 0, no bullet, no indent, no backticks:
@@ -34,6 +34,6 @@ Keep each shell command under 4000 characters: split long work into several call
 Subagents you start yourself: for lookups and fetches use `research-kit:fetcher`; for other work a type that can write files (`general-purpose` or `research-kit:worker-<effort>`; never `web-fetch`); the hook's brief check skips calls made by a teammate or from inside a subagent. Start them in the foreground; the Agent call may return only "no report delivered".
 <!-- /rk:for -->
 <!-- rk:for codex -->
-The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only is refused, and the lead runs it. Change files with apply_patch, never with a shell heredoc, `sed -i` or a script.
+The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused, and the lead runs it. Change files with apply_patch, never with a shell heredoc, `sed -i` or a script.
 <!-- /rk:for -->
 Lead adds below: Team, Scratch folder, kind appends.

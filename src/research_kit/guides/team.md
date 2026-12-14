@@ -64,9 +64,9 @@ recorded on the task (`rk set T-<n> --owner jr1-2`).
 <!-- rk:for codex -->
 Every teammate is spawned (via {{SPAWN}}). Its task name is `t_<n>_<name>`: the
 task's number and the roster name, e.g. `t_357_jr1` (lowercase letters, digits and
-underscores only; the guard refuses any other name, an unnamed spawn included).
-The ledger owner is the roster name
-alone (`rk set T-<n> --owner jr1`). A roster name already taken gets the round as
+underscores only; the guard (lead, ledger repo) refuses a name not of the form
+`t_<n>[_<name>]`). The ledger owner is the roster name alone
+(`rk set T-<n> --owner jr1`). A roster name already taken gets the round as
 suffix (`jr1-2` as owner, `t_357_jr1_2` as task name).
 <!-- /rk:for -->
 The roster holds for the whole session ("have a junior" = a named teammate
@@ -153,6 +153,12 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    workers start once its design file exists, each brief with its design-file blocks.
    One writer per shared file. Concurrency cap: at most 7 senior-tier and 5
    expert-tier teammates at once.
+<!-- rk:for codex -->
+   On Codex a teammate's name carries the task it was spawned for, and the guard
+   checks that task on every message to it: message a teammate only while its
+   task is open. A new item, or work after that task is closed, needs a new
+   spawn named for the new task (`t_<n>_<name>`).
+<!-- /rk:for -->
    Every work item has one task before its brief; the task, the brief, the
    report folders, the handed-over commands and the brief appends:
    `rk guide brief`. Write each brief with `rk task-brief T-<n> --to <name>`
@@ -182,6 +188,10 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    the three verdict lines, BLOCKING findings (location, owner), report path.
 <!-- rk:for claude-code -->
    Final text: the single line `Reported to lead (report file: <path>).`
+<!-- /rk:for -->
+<!-- rk:for codex -->
+   On Codex the verdict lines and BLOCKING findings live in the review file;
+   the final message is the single line `DONE <review path>`.
 <!-- /rk:for -->
 
    `<REVIEWS>`: repo with `pm/` in full mode and a stage this session claims =
@@ -215,6 +225,11 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    pointing at the critic report path and finding, never pasting it (via
    {{MESSAGE}}). `crit1` re-reviews all fixes (a message, same review
    `TASK:` while it is open, else open a new one); a new `blind<round>`, if staffed, reviews the result.
+<!-- rk:for codex -->
+   On Codex `crit1` is reachable only while its review task is open (step 4): a
+   re-review after that task is closed needs a new `crit1` spawn named for a new
+   review task.
+<!-- /rk:for -->
    Max 2 rounds; then escalate the leftovers to the user (via {{ASK}}).
    Any edit made after a YES, even a minor fix, goes into the close note of
    its task (`after YES: <file, what, why>`) or back to the critic. Why: a
@@ -277,9 +292,11 @@ Why: the cause sits outside the kit, only the user can fix it, and every
 teammate that retries burns budget.
 <!-- /rk:for -->
 <!-- rk:for codex -->
-A hook refusal on Codex names its reason and cannot ask the user. The teammate
-stops and reports the refusal to you; you take it to the user, who runs the line
-in their own terminal or says how to go on.
+A hook refusal on Codex names its reason and cannot ask the user. A teammate-line
+refusal goes to you as a plain line in a file (you run it), a refused delete
+becomes a `TO-WASTE:` line in the report. A refusal with no such path: the
+teammate stops and reports it; you take it to the user, who runs the line in
+their own terminal or says how to go on.
 <!-- /rk:for -->
 
 ## Talking to the user

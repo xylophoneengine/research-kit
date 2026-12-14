@@ -38,9 +38,9 @@ InputValidationError. Load once, in ONE call:
 
 ## 0. The tools
 
-The Zotero MCP tools of this session are called by the names the server lists;
-nothing is loaded in advance. A call that fails as unknown means the server is
-not configured in Codex: stop and tell the user.
+Check the tool list Codex shows for the Zotero MCP tools and call them by those
+names. If it shows no Zotero tool, or a call fails as unknown, stop and tell the
+user.
 <!-- /rk:for -->
 
 ## 1. Preflight (every session, before the first write)

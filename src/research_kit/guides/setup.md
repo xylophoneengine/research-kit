@@ -111,8 +111,8 @@ first one after it.
 4. Fill the rest of the appendix with the user via {{ASK}}; open questions (title) stay plain text. No silent defaults: an unanswered item -> `rk add deferred "<item>" --owner user --desc "<for a human>"` (title: one line, 160 characters at most). Why: a guessed default becomes an unrecorded decision.
 5. Run the first-session steps of each active kind file (init step 3).
 6. `pm/living/GOALS.md` (goal, scope, claims or targets; open questions are deferred entries, `--owner user`) is agreed with the user before any scan, build or run starts; the kind's stage table says which stage writes it (paper: after an optional seed). Why: work is screened against the goals.
-
 <!-- rk:for codex -->
+
 ## Tier lines for Codex
 
 `rk init` writes no Codex tier line, so a Codex worker runs on Codex's default
@@ -127,6 +127,7 @@ each role gets (via {{ASK}}), never pick one for them. `rk sync` keeps every
 tier line.
 <!-- /rk:for -->
 <!-- rk:for none -->
+
 ## Parallel plain-shell sessions
 
 A plain shell has no session id, so a session without one claims no stage (rk

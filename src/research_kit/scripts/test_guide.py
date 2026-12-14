@@ -240,13 +240,18 @@ def test_codex_parts_name_the_codex_way() -> None:
     assert "CLAUDE.md" not in setup, "CLAUDE.md is written only under Claude Code"
     cc: str = rk(["guide", "setup", "--for", "claude-code"])[1]
     assert "CLAUDE.md" in cc and "/hooks" not in cc
+    assert "\n\n\n" not in cc, "G3: no extra blank line in the claude-code render"
     team: str = rk(["guide", "team", "--for", "codex"])[1]
     assert "t_<n>_<name>" in team and "followup_task" in team
     assert "asked once" not in team, "Codex cannot ask (DB-240 m5)"
     assert "Codex cannot ask" in team
+    assert team.count("message a teammate only while its") == 1, "step 4 part"
+    assert "needs a new `crit1` spawn" in team and "`DONE <review path>`" in team
+    assert "refused delete" in team  # the narrowed Refused calls part
     assert "asked once" in rk(["guide", "team", "--for", "claude-code"])[1]
     comp: str = rk(["guide", "compaction", "--for", "codex"])[1]
     assert "/compact" in comp and "Skill tool" not in comp
+    assert "compare `rk recent` with the handoff file" in comp  # Resume on Codex
     assert "Instructions for this summary" not in comp
     assert "numbered options" in rk(["guide", "waste", "--for", "codex"])[1]
     for topic in ("zotero", "close", "sync"):
