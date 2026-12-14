@@ -105,6 +105,16 @@ for k in missing old crash; do
   done
 done
 
+# ---- Codex reads stdout that starts with [ or { as JSON: the launcher's own plain text
+# starts with "# " there (T8 live run); under Claude Code it is unchanged
+for ev in post-compact pre-compact; do
+  out="$(RK_HARNESS=codex RK_BIN="" bash "$L" $ev <<<'{}')"
+  case "$out" in "# ["*) ;; *) echo "FAIL codex-$ev does not start with '# [': $out"; fail=1;; esac
+  out="$(RK_HARNESS=claude-code RK_BIN="" bash "$L" $ev <<<'{}')"
+  case "$out" in "["*) ;; *) echo "FAIL claude-code-$ev does not start with '[': $out"; fail=1;; esac
+done
+has codex-post-compact "# [surviving-compaction] Context was just compacted and rk does not run" "$(RK_HARNESS=codex RK_BIN="" bash "$L" post-compact <<<'{}')"
+
 # ---- pre-tool without a working rk: the launcher's own refusals (D-284, D-297, D-421)
 R="$(mktemp -d)"; mkdir -p "$R/pm" "$R/sub"; : > "$R/pm/ledger.jsonl"
 N="$(mktemp -d)"   # no ledger

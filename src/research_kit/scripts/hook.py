@@ -3668,10 +3668,26 @@ EVENTS: tuple[str, ...] = ("start", "pre-compact", "post-compact", "prompt", "pr
 
 def main(argv: list[str]) -> int:
     """`rk hook <event>` (D-421): the hook's output, exit 0; exit 2 for an unknown
-    event (the launcher then shows its notice and, for pre-tool, refuses on its own)."""
+    event (the launcher then shows its notice and, for pre-tool, refuses on its own).
+    Under Codex, plain text whose first non-space character is `[` gets `# ` in front:
+    Codex parses stdout starting with `[` or `{` as JSON and drops our text (T8 live
+    run); our JSON output starts with `{` and passes untouched."""
     _START[:] = [time.monotonic()]  # HOOK_BUDGET counts from here
     _utf8_stdio()
     event: str = argv[0] if len(argv) == 1 else ""
+    if not _codex():
+        return _dispatch(event)
+    buf: io.StringIO = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc: int = _dispatch(event)
+    finally:
+        out: str = buf.getvalue()
+        sys.stdout.write("# " + out if out.lstrip().startswith("[") else out)
+    return rc
+
+
+def _dispatch(event: str) -> int:
     if event == "pre-tool":
         data: dict[str, object] | None = _stdin_json()
         tool: str = _field(data, "tool_name") if data is not None else ""

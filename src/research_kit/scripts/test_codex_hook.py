@@ -397,6 +397,45 @@ def test_start_and_compaction_under_codex() -> None:
     assert "rk guide compaction" in said and "Skill tool" not in said, said
 
 
+def _not_json_start(out: str) -> bool:
+    """Codex reads stdout starting with `[` or `{` as JSON: plain text must not."""
+    if out.lstrip()[:1] not in ("[", "{"):
+        return True
+    try:
+        json.loads(out)
+    except ValueError:
+        return False
+    return True
+
+
+def test_codex_text_never_starts_with_a_bracket() -> None:  # T8 live run
+    r: Path = ledger_repo()
+    start: dict[str, Any] = rec("start", r)
+    post_in: dict[str, Any] = {**start, "source": "compact"}
+    prompt_in: dict[str, Any] = {
+        **rec("prompt", r), "prompt": "get ready for a compact",
+    }
+    rows: list[tuple[str, str]] = [("post-compact, no handoff file", hook(
+        "post-compact", post_in
+    ))]
+    tok: str = run_rk(["token"], r, RK_SESSION_ID=start["session_id"]).stdout.strip()
+    compact_dir(r).mkdir(parents=True, exist_ok=True)
+    (compact_dir(r) / f"handoff-{time.strftime('%Y-%m-%d')}-{tok}.md").write_text(
+        "# handoff\n", encoding="utf-8"
+    )
+    rows += [
+        ("post-compact, handoff file", hook("post-compact", post_in)),
+        ("prompt, compact", hook("prompt", prompt_in)),
+    ]
+    for name, out in rows:
+        assert _not_json_start(out), (name, out)
+        assert "[surviving-compaction] " in out, (name, out)
+    assert rows[1][1].startswith("# [surviving-compaction] Context was just compacted")
+    # control: Claude Code output is unchanged
+    cc: str = hook("post-compact", post_in, harness="claude-code")
+    assert cc.startswith("[surviving-compaction] Context was just compacted"), cc
+
+
 def test_inherited_claude_env_changes_nothing() -> None:  # Review Focus 1
     r: Path = ledger_repo()
     for extra in ({}, {"CLAUDE_CODE_SESSION_ID": "", "CLAUDE_PROJECT_DIR": "",

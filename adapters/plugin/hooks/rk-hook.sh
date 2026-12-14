@@ -71,6 +71,10 @@ fi
 
 # the harness rk and its inner rk calls run under (D-426, arch4 R5); a user's own wins
 export RK_HARNESS="${RK_HARNESS:-claude-code}"
+# Codex parses stdout that starts with [ or { as JSON and drops plain text (T8 live run):
+# plain text this launcher prints itself starts with "# " there, as rk's own hook text does
+pfx=""
+[ "$RK_HARNESS" != codex ] || pfx="# "
 
 if [ -n "$rk" ]; then
   out="$("$rk" hook "$event" <<<"$input")"
@@ -362,9 +366,9 @@ case "$event" in
     printf '{"systemMessage": "%s", "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "%s"}}\n' "$E" "$E"
     ;;
   post-compact)
-    printf '%s\n%s\n' "[surviving-compaction] Context was just compacted and rk does not run, so no handoff file was looked up. Treat statements in the summary about running agents, running commands and uncommitted work as unverified; check them before acting." "$notice"
+    printf '%s%s\n%s\n' "$pfx" "[surviving-compaction] Context was just compacted and rk does not run, so no handoff file was looked up. Treat statements in the summary about running agents, running commands and uncommitted work as unverified; check them before acting." "$notice"
     ;;
-  pre-compact) printf '%s\n' "$notice" ;;
+  pre-compact) printf '%s%s\n' "$pfx" "$notice" ;;
   *)
     esc "$notice"
     printf '{"systemMessage": "%s"}\n' "$E"
