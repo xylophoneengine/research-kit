@@ -31,11 +31,14 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from collections.abc import Callable, Iterator
 from importlib.machinery import ModuleSpec
@@ -61,6 +64,7 @@ def _load_codex() -> ModuleType:
 
 cx: ModuleType = _load_codex()
 plainshell: ModuleType = cx.load("rk_plainshell", "plainshell.py")
+caps: ModuleType = cx.load("rk_caps", "caps.py")
 
 
 def _recorded_id(m: re.Match[str]) -> str:
@@ -143,9 +147,8 @@ def _codex_words() -> tuple[str, ...]:
 
 
 # opencode's verb line (I6): a word it uses is no foreign word
-OPENCODE_VERBS: str = (
-    "verbs (opencode): ASK=question SPAWN=subagent MESSAGE=subagent:sessionID "
-    "ROSTER=rk-list DONE=report-file WAIT=background-result; forms: rk caps")
+OPENCODE_VERBS: str = caps.verb_line("opencode")
+assert OPENCODE_VERBS, "caps.verb_line('opencode') is empty"
 
 
 def _claude_words() -> tuple[str, ...]:
@@ -432,6 +435,190 @@ def test_launcher_db251_tails_are_the_hook_tails() -> None:
                  "(numbered options).",
                  "the fix is by hand outside Claude, so ask the user."):
         assert tail in text, tail
+
+
+# ---- T3: harness reader, opencode texts, project and session token -------------
+
+
+def autos(r: Path) -> set[Path]:
+    """The state files (auto-*.md) in r's compact folder."""
+    d: Path = cx.compact_dir(r)
+    return set(d.glob("auto-*.md")) if d.exists() else set()
+
+
+def token(r: Path, sid: str) -> str:
+    """`rk token` of session `sid` in `r`, from a plain shell."""
+    tok: str = cx.run_rk(["token"], r, RK_SESSION_ID=sid).stdout.strip()
+    assert tok, f"rk token printed nothing for {sid}"
+    return tok
+
+
+def handoff_file(r: Path, tok: str) -> Path:
+    """A handoff file of token `tok`, dated today, in r's compact folder."""
+    d: Path = cx.compact_dir(r)
+    d.mkdir(parents=True, exist_ok=True)
+    f: Path = d / f"handoff-{time.strftime('%Y-%m-%d')}-{tok}.md"
+    f.write_text("# handoff\n", encoding="utf-8")
+    return f
+
+
+def test_start_and_compaction_under_opencode() -> None:
+    r: Path = cx.ledger_repo()
+    start: dict[str, Any] = rec("start", r)
+    handoff_file(r, token(r, start["session_id"]))  # this session's (0.3.3 ruling F2)
+    out: str = oc("start", start)
+    assert "verbs (opencode): ASK=question SPAWN=subagent" in out, out
+    assert "a shell call keeps no shell state" in out, out  # rk off PATH: the banner
+    before: set[Path] = autos(r)
+    pre: str = oc("pre-compact", rec("pre-compact", r))
+    assert len(autos(r) - before) == 1
+    assert pre.startswith("Instructions for this summary"), pre  # C8
+    post: str = oc("post-compact", rec("post-compact", r))
+    assert post.startswith("[surviving-compaction]"), post  # no "# " (row 14)
+    assert "rk guide compaction" in post and "Skill tool" not in post, post
+    assert "written by this compact's pre-compact hook" in post, post
+    said: str = oc("prompt", {**rec("prompt", r), "prompt": "get ready for compact"})
+    assert said.startswith("[surviving-compaction]"), said
+    assert "Prepare steps of rk guide compaction" in said and "Skill tool" not in said
+
+
+def test_inherited_env_changes_nothing_for_start_and_snapshot() -> None:  # RF 1
+    other: Path = cx.ledger_repo()
+    bare: Path = Path(tempfile.mkdtemp(dir=cx.TMP))
+    assert oc("start", rec("start", bare), CLAUDE_PROJECT_DIR=str(other)) == ""
+    assert cx.hook("start", rec("start", bare), "claude-code",
+                   CLAUDE_PROJECT_DIR=str(other)) != ""  # control
+    r: Path = cx.ledger_repo()
+    p: subprocess.CompletedProcess[str] = cx.run_rk(
+        ["handoff", "snapshot"], r, RK_HARNESS="", OPENCODE_SESSION_ID="ses_x",
+        CLAUDE_PROJECT_DIR=str(other))  # an opencode shell (row 15)
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    assert Path(p.stdout.strip()).parent.resolve() == cx.compact_dir(r).resolve()
+
+
+def test_version_line_and_kit_notice_under_opencode() -> None:
+    r: Path = cx.ledger_repo()
+    old: Path = cx.kit_copy(Path(tempfile.mkdtemp(dir=cx.TMP)), "0.0.1")
+    out: str = oc("start", rec("start", r), RK_PLUGIN_ROOT=str(old))
+    assert "the plugin is 0.0.1 but rk is" in out and "rk guide setup" in out, out
+    assert "/plugin" not in out, out
+    cc: str = cx.hook("start", rec("start", r), "claude-code",
+                      CLAUDE_PLUGIN_ROOT=str(old), CLAUDE_PROJECT_DIR=str(r))
+    assert "the plugin is 0.0.1 but rk is" in cc and "/plugin" in cc, cc  # control
+    # Claude Code's plugin state names an installed 9.9.9 beside the inherited root
+    # (CLAUDE_CONFIG_DIR, which OC_INHERITED sets, wins over HOME/.claude)
+    conf: Path = cx.TMP / "conf999"
+    (conf / "plugins").mkdir(parents=True)
+    (conf / "plugins" / "installed_plugins.json").write_text(json.dumps({
+        "version": 2, "plugins": {"research-kit@rk": [{
+            "scope": "user", "installPath": str(cx.TMP / "kit999"),
+            "version": "9.9.9",
+        }]},
+    }), encoding="utf-8")
+    out = oc("prompt", rec("prompt", r), CLAUDE_CONFIG_DIR=str(conf))
+    assert "9.9.9" not in out, out
+    cc = cx.hook("prompt", rec("prompt", r), "claude-code", CLAUDE_CONFIG_DIR=str(
+        conf), CLAUDE_PLUGIN_ROOT=OC_INHERITED["CLAUDE_PLUGIN_ROOT"],
+        XDG_CACHE_HOME=str(cx.TMP / "c-oc-kit"))
+    assert "9.9.9" in cc, cc  # control: the same state under Claude Code
+
+
+def test_opencode_texts_name_no_other_tool() -> None:  # DB-251, _slow_rk; in-process
+    hm: ModuleType = cx.load("hook_oc", "hook.py")
+    with env(RK_HARNESS="opencode"):
+        t: str = hm._guarded_text("ledger", "rk")
+        assert t.endswith("the fix is by hand, outside the agent, so ask the user."
+                          + hm.SCRATCH_COPY) and "Claude" not in t, t
+        slow: str = hm._slow_rk()
+        assert "opencode service restart" in slow and "Claude" not in slow, slow
+    with env(RK_HARNESS="codex"):
+        t = hm._guarded_text("ledger", "rk")
+        assert "outside the agent: ask the user first (numbered options)." in t, t
+        assert "Claude" not in t, t
+    with env(RK_HARNESS="claude-code"):
+        assert "the fix is by hand outside Claude, so ask the user." in (
+            hm._guarded_text("ledger", "rk"))  # G3
+    for h, banner in (("opencode", "a shell call keeps no shell state; start each "
+                       'shell call that uses "rk"'),
+                      ("codex", "a Bash call keeps no shell state"),
+                      ("claude-code", "a Bash call keeps no shell state")):
+        buf: io.StringIO = io.StringIO()
+        with env(RK_HARNESS=h), contextlib.redirect_stdout(buf):
+            hm._rk_lines(str(cx.TMP / "nowhere" / "rk"))  # rk off PATH
+        assert banner in buf.getvalue(), (h, buf.getvalue())
+
+
+def test_harness_reader_mirrors_caps_detect() -> None:  # R9, I3
+    hm: ModuleType = cx.load("hook_rd", "hook.py")
+    cp: ModuleType = cx.load("caps_rd", "caps.py")
+    assert hm.HOOK_DETECT == cp.DETECT  # drift: hook.py keeps its own copy (D-288)
+    assert hm.STDIN_CWD == frozenset({"codex", "opencode"})
+    with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t"):
+        assert hm._harness() == "" and hm._harness(cli=True) == "opencode"
+    with env(RK_HARNESS="", OPENCODE_SESSION_ID=None, CODEX_THREAD_ID="t"):
+        assert hm._harness(cli=True) == "codex"
+    with env(RK_HARNESS=None, OPENCODE_SESSION_ID=None, CODEX_THREAD_ID=None,
+             CLAUDE_CODE_SESSION_ID=None):
+        assert hm._harness(cli=True) == ""
+    with env(RK_HARNESS="claude-code", OPENCODE_SESSION_ID="ses_x"):
+        assert hm._harness(cli=True) == "claude-code"
+        assert not hm._codex() and not hm._opencode()
+    with env(RK_HARNESS="opencode", CLAUDE_PROJECT_DIR="/other"):  # I3's example
+        assert hm._harness() == "opencode" and hm._opencode() and not hm._codex()
+        assert hm._project({"cwd": "/r"}) == "/r"
+    with env(RK_HARNESS="codex", CLAUDE_PROJECT_DIR="/other"):
+        assert hm._codex() and hm._project({"cwd": "/r"}) == "/r"
+    with env(RK_HARNESS="claude-code", CLAUDE_PROJECT_DIR="/other"):
+        assert hm._project({"cwd": "/r"}) == "/other"  # G3
+
+
+def test_two_opencode_sessions_have_their_own_token() -> None:  # R15, I9, DB-256
+    r: Path = cx.ledger_repo()
+    a: dict[str, Any] = rec("start", r)
+    b: dict[str, Any] = {**a, "session_id": FIXTURES["question"]["stdin"][
+        "session_id"]}
+    assert a["session_id"][:8] == b["session_id"][:8] != ""  # one `ses_0000` head
+    ta: str = token(r, a["session_id"])
+    tb: str = token(r, b["session_id"])
+    assert ta != tb, (ta, tb)
+    a_free: Path = handoff_file(r, ta)  # A's file from before its claim
+    p: subprocess.CompletedProcess[str] = cx.run_rk(
+        ["stage-claim", "S-1"], r, RK_SESSION_ID=a["session_id"])
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    a_claim: Path = handoff_file(r, token(r, a["session_id"]))  # by the stage code
+    assert a_claim.name.endswith("-01.md"), a_claim
+    b_own: Path = handoff_file(r, tb)
+    out: str = oc("start", b)  # B sees A's claim as another session's
+    assert re.search(r"^handoff S-1 01: \S+/" + re.escape(a_claim.name)
+                     + r" \(modified .*\); take over: rk stage-claim S-1$", out,
+                     re.M), out
+    assert "(claimed by this session)" not in out, out
+    post: str = oc("post-compact", {**rec("post-compact", r),
+                                    "session_id": b["session_id"]})
+    assert b_own.name in post, post
+    assert a_claim.name not in post and a_free.name not in post, post
+    assert "(claimed by this session)" in oc("start", a)  # A keeps its claim
+
+
+def test_token_rule_texts_name_the_opencode_tail() -> None:  # D-497, blind9 B1, m1
+    """The token rule an agent follows without a ledger (the compaction, ledger and
+    brief guides, `rk --help`, `rk token --help`) says what ledger.sid_token does:
+    an opencode id gives its last 8 characters."""
+    rule: str = (
+        "first 8 characters of {} (an opencode id, {}ses_...{}, gives its last 8)")
+    for args, who, tick in (
+        (["guide", "compaction", "--for", "opencode"], "its session id", "`"),
+        (["guide", "ledger", "--for", "opencode"], "its session id", "`"),
+        (["guide", "brief", "--for", "opencode"], "the session id", "`"),
+        (["--help"], "the session id", ""),
+        (["token", "--help"], "RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID "
+         "or CLAUDE_CODE_SESSION_ID", ""),
+    ):
+        p: subprocess.CompletedProcess[str] = cx.run_rk(args, cx.TMP)
+        assert p.returncode == 0, (args, p.stderr)
+        text: str = " ".join(p.stdout.split())  # argparse rewraps its description
+        assert rule.format(who, tick, tick) in text, (
+            args, re.findall(r".{0,40}first 8.{0,80}", text))
 
 
 def main() -> int:

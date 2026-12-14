@@ -50,7 +50,7 @@ reopen claim it too); `stage-unclaim S-n --note <why>` (any session, a pause)
 frees it: plain open, the why stored as its `reason` and shown at session start,
 a running task of it named in a warning; `token [--stages]` (read-only) prints the session's file
 token, the code of its claimed stage, else the first 8 characters of its session
-id, used in `handoff-<date>-<token>.md`, `auto-<stamp>-<token>.md` and
+id (an opencode id, `ses_...`, gives its last 8), used in `handoff-<date>-<token>.md`, `auto-<stamp>-<token>.md` and
 `pm/logs/team/<run>-<token>/` (`--stages`: one line `S-n <code> <sid8|->` per
 open stage, for the hooks). Every `--ref` (add, set, close, drop,
 shelve, reopen, supersede, stage-close) must name an existing file, relative to the repo

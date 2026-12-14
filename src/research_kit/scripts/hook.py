@@ -13,11 +13,13 @@
     rk hook prompt        UserPromptSubmit: a compact was announced, pointers
 
 Run by the plugin's launcher (adapters/plugin/hooks/rk-hook.sh, D-421, shared by
-Claude Code and Codex), which finds rk and, while rk is missing, too old or broken,
-refuses on its own what a guard protects and says so (D-284, D-297). The hooks file
-sets RK_HARNESS; hook.py branches on RK_HARNESS=codex (0.3.3 W3 ends 0.3.2's R5): an
-ask becomes a deny, the project is stdin cwd, the plugin root PLUGIN_ROOT, and the
-compaction texts name rk guide compaction. The hooks reach the core only by running
+Claude Code, Codex and opencode), which finds rk and, while rk is missing, too old or
+broken, refuses on its own what a guard protects and says so (D-284, D-297). The hooks
+file (opencode: its plugin) sets RK_HARNESS, read by `_harness` only; hook.py branches
+on RK_HARNESS codex (0.3.3 W3 ends 0.3.2's R5) and opencode (0.3.4 W3): the project is
+stdin cwd, the plugin root PLUGIN_ROOT (opencode: RK_PLUGIN_ROOT), no kit notice, and
+the compaction texts name rk guide compaction; under Codex an ask becomes a deny. The
+hooks reach the core only by running
 the installed rk as a subprocess (I3, D-288: $RK_BIN, rk on PATH, ~/.local/bin/rk).
 Hook input is JSON on stdin; unparsable input means no opinion (exit 0).
 stdlib only, json instead of jq, PureWindowsPath for paths. Python 3.9 (macOS system).
@@ -46,6 +48,18 @@ WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name ==
 SID_CHAIN: tuple[str, ...] = (
     "RK_SESSION_ID", "OPENCODE_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"
 )
+# the harness detection order of a CLI verb (`_harness(cli=True)`): its own copy of
+# caps.DETECT (D-288); test_opencode_hook compares the two
+HOOK_DETECT: tuple[tuple[str, str], ...] = (
+    ("opencode", "OPENCODE_SESSION_ID"),
+    ("codex", "CODEX_THREAD_ID"),
+    ("claude-code", "CLAUDE_CODE_SESSION_ID"),
+)
+# the harnesses whose project is the hook input's cwd: a CLAUDE_PROJECT_DIR there is
+# inherited from the shell the tool was started from (S13, S31). It also means: no
+# Claude Code plugin state (no kit notice) and no Skill tool (the texts name rk guide
+# compaction and rk guide setup); a harness with a Skill tool needs its own name
+STDIN_CWD: frozenset[str] = frozenset({"codex", "opencode"})
 # ponytail: the PS_* rules (PowerShell, cmd) read the text of the command, so
 # obfuscation passes: Re`move-Item, & (Get-Command Remove-Item), a base64 string through
 # Invoke-Expression, Start-Process cmd -ArgumentList '/c del x', wsl rm, pwsh /ec. The
@@ -332,7 +346,8 @@ COMPACT_RE: re.Pattern[str] = re.compile(
     re.I,
 )
 # handoff-<date>[-<token>].md, auto-<UTC stamp>[-<token>].md (S-6 R7: token = the code
-# of the session's claimed stage, else its sid8; no token: an older kit's file)
+# of the session's claimed stage, else its short token, `_sid_token`; no token: an
+# older kit's file)
 HANDOFF_RE: re.Pattern[str] = re.compile(
     r"handoff-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-([A-Za-z0-9_.-]+))?\.md"
 )
@@ -347,26 +362,45 @@ PRUNE: frozenset[str] = frozenset(
 # ---- shared -------------------------------------------------------------------
 
 
+def _harness(cli: bool = False) -> str:
+    """The harness, the one reader (spec W3, 9): RK_HARNESS (a hook always has it:
+    the hooks file or the plugin sets it, the launcher exports a default); with `cli`
+    (a CLI verb: rk handoff snapshot) and RK_HARNESS empty, the first HOOK_DETECT
+    harness whose variable is non-empty; else ''."""
+    named: str = os.environ.get("RK_HARNESS", "")
+    if named or not cli:
+        return named
+    return next((h for h, var in HOOK_DETECT if os.environ.get(var)), "")
+
+
 def _codex() -> bool:
     """The hook runs under Codex: codex-hooks.json sets RK_HARNESS=codex (W1)."""
-    return os.environ.get("RK_HARNESS") == "codex"
+    return _harness() == "codex"
+
+
+def _opencode() -> bool:
+    """The hook runs under opencode: its plugin sets RK_HARNESS=opencode (I2)."""
+    return _harness() == "opencode"
 
 
 def _project(data: dict[str, object]) -> str:
-    """The session's project folder: under Codex stdin cwd (a CLAUDE_PROJECT_DIR is
-    inherited from a Claude Code shell, S13); else CLAUDE_PROJECT_DIR, then stdin
-    cwd; else the current folder."""
-    if _codex():
+    """The session's project folder: under Codex and opencode (STDIN_CWD) stdin cwd
+    (a CLAUDE_PROJECT_DIR is inherited from a Claude Code shell, S13, S31); else
+    CLAUDE_PROJECT_DIR, then stdin cwd; else the current folder."""
+    if _harness() in STDIN_CWD:
         return _field(data, "cwd") or os.getcwd()
     return os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
 
 
 def _plugin() -> str:
     """The plugin root the harness exports to its hooks (Claude Code:
-    CLAUDE_PLUGIN_ROOT; Codex: PLUGIN_ROOT first, S17); '' when unset (m15: hook.py
-    lives in the rk package, its own path names no plugin; the kit notice and R7 are
-    then skipped)."""
-    if _codex():
+    CLAUDE_PLUGIN_ROOT; Codex: PLUGIN_ROOT first, S17; opencode: RK_PLUGIN_ROOT from
+    its plugin and no other, C6); '' when unset (m15: hook.py lives in the rk
+    package, its own path names no plugin; the kit notice and R7 are then skipped)."""
+    harness: str = _harness()
+    if harness == "opencode":
+        return os.environ.get("RK_PLUGIN_ROOT", "")
+    if harness == "codex":
         return os.environ.get("PLUGIN_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROOT", "")
     return os.environ.get("CLAUDE_PLUGIN_ROOT", "")
 
@@ -680,10 +714,14 @@ def _rk_timeout() -> float:
 
 def _slow_rk() -> str:
     """What to do when rk is installed but ran out of time (DB-174, DB-175)."""
+    where: str = (
+        "environment opencode's background service starts from, then run opencode "
+        "service restart" if _opencode() else "environment Claude Code starts from"
+    )
     return (
         f"Check that {_rk_cmd()} --version answers in a terminal; if rk is only "
         f"slow, set RK_HOOK_TIMEOUT (seconds, at most {RECALL_WAIT_MAX:g}) in the "
-        "environment Claude Code starts from."
+        f"{where}."
     )
 
 
@@ -2809,13 +2847,20 @@ def _guarded_text(what: str, rk: str) -> str:
             "new ledger entry in the current stage (rk add, rk set), not a change "
             "to this file." + SCRATCH_COPY
         )
+    # I4 (DB-251): the launcher (rk-hook.sh) holds byte-equal copies of these tails
+    fix: str = {
+        "opencode": "the fix is by hand, outside the agent, so ask the user.",
+        "codex": (
+            "the fix is by hand, outside the agent: ask the user first (numbered "
+            "options)."
+        ),
+    }.get(_harness(), "the fix is by hand outside Claude, so ask the user.")
     return (
         "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool: "
         f"{rk} <add|start|close|drop|shelve|reopen|set|supersede|reref|"
         "stage-close|import> ... STATUS.md is regenerated after every write "
         "(render rebuilds it). A broken ledger line: run doctor "
-        f"({rk} doctor), it names the line; the fix is by hand outside Claude, "
-        "so ask the user." + SCRATCH_COPY
+        f"({rk} doctor), it names the line; {fix}" + SCRATCH_COPY
     )
 
 
@@ -2940,6 +2985,12 @@ def _env_sid() -> str:
     return ""
 
 
+def _sid_token(sid: str) -> str:
+    """ledger.sid_token's copy (D-288, D-497; test_ledger compares the two): an
+    opencode id's last 8 characters (its random tail), any other id's first 8."""
+    return sid[-8:] if re.fullmatch(r"ses_[0-9A-Za-z]{8,}", sid) else sid[:8]
+
+
 def _hook_sid(data: dict[str, object]) -> str:
     """The session id of the hook input (`session_id`), else `_env_sid()`; '' for
     neither."""
@@ -2959,9 +3010,11 @@ def _rk_lines(rk: str) -> None:
     # The path in single quotes, a ' in it as '\'' (crit1 m6: " $ ` stay literal).
     quoted: str = "'" + rk.replace("'", "'\\''") + "'"
     print(f'rk() {{ {quoted} "$@"; }}')
+    call: str = "shell" if _opencode() else "Bash"
     print(
-        '# [research-kit] Ledger tool: a Bash call keeps no shell state; start each '
-        'Bash call that uses "rk" with the line above joined to the command by ";" '
+        f"# [research-kit] Ledger tool: a {call} call keeps no shell state; start "
+        f'each {call} call that uses "rk" with the line above joined to the command '
+        'by ";" '
         "(rk() {...}; rk list); zsh does not word-split a $RK variable; run from the "
         "repo root, teammates add --who <name>"
     )
@@ -2987,7 +3040,7 @@ def _version_line(root: str) -> str:
     rv: str = m.group(1)
     if not pv or rv == pv:
         return ""
-    plugin: str = "the plugin: rk guide setup;" if _codex() else (
+    plugin: str = "the plugin: rk guide setup;" if _harness() in STDIN_CWD else (
         "the plugin with /plugin,"  # a Claude Code command
     )
     return (
@@ -3025,13 +3078,13 @@ def _compact_dir(root: str) -> Path:
 
 def _token(root: str, sid: str) -> str:
     """This session's file token (`rk token`: its claimed stage's code, else its
-    sid8); sid8 when rk cannot tell (no ledger, an older rk, rk missing); '' without
-    an id."""
+    short token, `_sid_token`); the short token when rk cannot tell (no ledger, an
+    older rk, rk missing); '' without an id."""
     if not sid:
         return ""
     rc, out = _rk_run(["token"], root, merge=False, sid=sid)
     tok: str = out.strip() if rc == 0 else ""
-    return tok if re.fullmatch(r"[A-Za-z0-9_.-]+", tok) else sid[:8]
+    return tok if re.fullmatch(r"[A-Za-z0-9_.-]+", tok) else _sid_token(sid)
 
 
 def _files(root: str, pat: re.Pattern[str]) -> list[tuple[str, str, float]]:
@@ -3127,21 +3180,14 @@ def snapshot(root: str, tok: str) -> str:
         return ""
 
 
-def _codex_shell() -> bool:
-    """rk runs in a Codex session: RK_HARNESS is codex, or it is empty and
-    CODEX_THREAD_ID is set (caps.detect's order; hook.py does not load caps, D-288).
-    For a CLI verb; a hook has RK_HARNESS from its hooks file (`_codex`)."""
-    named: str = os.environ.get("RK_HARNESS", "")
-    return named == "codex" or (not named and bool(os.environ.get("CODEX_THREAD_ID")))
-
-
 def snapshot_main(argv: list[str]) -> int:
     """`rk handoff snapshot [--token TOK]`: write the state file of this repo (the
-    ledger repo found from CLAUDE_PROJECT_DIR or the current folder; in a Codex
-    session from the current folder only), print its path; TOK defaults to this
-    session's token (`rk token` for the first of RK_SESSION_ID, CODEX_THREAD_ID,
-    CLAUDE_CODE_SESSION_ID), none without a session id. Exit 1 when there is no
-    ledger or the file cannot be written, 2 for a bad call."""
+    ledger repo found from CLAUDE_PROJECT_DIR or the current folder; in a Codex or
+    opencode session, `_harness(cli=True)`, from the current folder only), print its
+    path; TOK defaults to this session's token (`rk token` for the first of
+    RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID), none
+    without a session id. Exit 1 when there is no ledger or the file cannot be
+    written, 2 for a bad call."""
     tok: str | None = None
     if argv[:1] != ["snapshot"] or len(argv) not in (1, 3) or argv[1:2] not in (
         [], ["--token"]
@@ -3153,9 +3199,10 @@ def snapshot_main(argv: list[str]) -> int:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", tok):
             print("error: --token takes letters, digits, . _ -", file=sys.stderr)
             return 2
-    # a Codex tool shell inherits a Claude Code shell's CLAUDE_PROJECT_DIR (F5)
+    # a Codex or opencode tool shell inherits a Claude Code shell's CLAUDE_PROJECT_DIR
+    # (F5, S31)
     root: str = _kit_root(
-        os.getcwd() if _codex_shell()
+        os.getcwd() if _harness(cli=True) in STDIN_CWD
         else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     )
     if not (
@@ -3190,7 +3237,7 @@ def _stage_handoffs(root: str, sid: str) -> list[str]:
     a handoff file of its code, one line naming the newest and the take-over."""
     rc, out = _rk_run(["token", "--stages"], root, merge=False, sid=sid)
     rows: list[list[str]] = [ln.split() for ln in out.splitlines()] if rc == 0 else []
-    if any(len(r) == 3 and r[2] == sid[:8] for r in rows):
+    if any(len(r) == 3 and r[2] == _sid_token(sid) for r in rows):
         return []  # it has a claim: its own files are found by its token
     files: list[tuple[str, str, float]] = _files(root, HANDOFF_RE)
     lines: list[str] = []
@@ -3211,7 +3258,7 @@ def handoff(mode: str) -> int:
         return 1
     data: dict[str, object] = _hook_input()
     root: str = _kit_root(
-        _project(data) if _codex()
+        _project(data) if _harness() in STDIN_CWD
         else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     )
     ledger: bool = (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(
@@ -3274,8 +3321,8 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
                 for line in _stage_handoffs(root, sid):
                     print(line)
         return
-    tok: str = _token(root, sid) if ledger else sid[:8]
-    mine: set[str] = {tok, sid[:8]} - {""}
+    tok: str = _token(root, sid) if ledger else _sid_token(sid)
+    mine: set[str] = {tok, _sid_token(sid)} - {""}
     # a session with an id never takes a token-less file: that is an older kit's or a
     # session without an id's, maybe weeks old (hunt finding 1; DB-113 F4: auto files)
     newest, newest_m = _pick(_files(root, HANDOFF_RE), mine, legacy=not mine)
@@ -3283,7 +3330,9 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
     if mode == "pre":
         if ledger:
             snapshot(root, tok)
-        if _codex():  # G1: a Codex PreCompact hook cannot add to the summary
+        # G1: a Codex PreCompact hook cannot add to the summary; opencode's plugin
+        # pushes these lines onto the compaction request (C8)
+        if _codex():
             return
         print("Instructions for this summary (surviving-compaction hook):")
         if newest:
@@ -3305,7 +3354,8 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
     if newest:
         how: str = (
             "read the handoff file and run the Resume steps of rk guide compaction"
-            if _codex() else "invoke the research-kit:surviving-compaction skill "
+            if _harness() in STDIN_CWD
+            else "invoke the research-kit:surviving-compaction skill "
             "with the Skill tool and run its Resume steps"
         )
         print("[surviving-compaction] Context was just compacted. Before answering or "
@@ -3324,8 +3374,9 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
         a: str = _newest_auto(root, mine)
         if a:
             stamp: str = os.path.basename(a)[5:21]  # auto-<stamp>[-<token>].md
+            pre: str = "pre-compact" if _opencode() else "PreCompact"
             print("[surviving-compaction] State file written by this compact's "
-                  f"PreCompact hook (stamp {stamp}; ledger lists and "
+                  f"{pre} hook (stamp {stamp}; ledger lists and "
                   f"git status as of the compact, machine-made): {a}. Read it next to "
                   "the handoff file.")
         if rk:
@@ -3514,9 +3565,9 @@ def _note_kit_start(sid: str) -> None:
     same version as recorded keeps what it was told (DB-183: a compact in a
     versioned-cache folder still runs the old kit, the notice is not given again).
     A /clear starts a new session id (DB-194): the new conversation has no record
-    and is told once, as it never saw the notice. Not under Codex: this reads Claude
-    Code's plugin state."""
-    if _codex():
+    and is told once, as it never saw the notice. Not under Codex or opencode: this
+    reads Claude Code's plugin state."""
+    if _harness() in STDIN_CWD:
         return
     path: Path | None = _kit_state(sid)
     version: str = _plugin_version()
@@ -3556,9 +3607,9 @@ def _kit_notice(sid: str, transcript: str) -> str:
     when nothing can be read or the state cannot be written (no notice rather than
     one per prompt), and when the installed kit is older than the start (DB-182).
     A kit read from another folder than this root (a versioned cache) loads only on
-    a restart: the line says restart, not compact (DB-183). Not under Codex: this
-    reads Claude Code's plugin state."""
-    if _codex() or not _plugin():  # m15: no plugin root, no kit to compare
+    a restart: the line says restart, not compact (DB-183). Not under Codex or
+    opencode: this reads Claude Code's plugin state."""
+    if _harness() in STDIN_CWD or not _plugin():  # m15: no plugin root, no kit
         return ""
     path: Path | None = _kit_state(sid)
     now, src = _kit_now()
@@ -3609,7 +3660,7 @@ def prompt() -> int:
     data: dict[str, object] = _stdin_json() or {}
     text: str = _field(data, "prompt")
     how: str = (
-        "run the Prepare steps of rk guide compaction." if _codex()
+        "run the Prepare steps of rk guide compaction." if _harness() in STDIN_CWD
         else 'invoke the Skill tool with skill "research-kit:surviving-compaction" '
         "and run its Prepare steps."
     )

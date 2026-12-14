@@ -137,9 +137,11 @@ entries are exempt):
       open stage S-n, plain open again, --note stored as its reason; a running
       task of it gets a warning line; any session retakes it with stage-claim)
   rk token [--stages]   (read-only: the session's file token, the
-      code of its claimed stage, else its first 8 characters, nothing without a
-      session id; names handoff-<date>-<token>.md, auto-<stamp>-<token>.md,
-      pm/logs/team/<run>-<token>/; --stages: "S-n <code> <sid8|->" per open stage)
+      code of its claimed stage, else the first 8 characters of the session id
+      (an opencode id, ses_..., gives its last 8), its sid8; nothing without a
+      session id; names handoff-<date>-<token>.md,
+      auto-<stamp>-<token>.md, pm/logs/team/<run>-<token>/; --stages: "S-n
+      <code> <sid8|->" per open stage)
   rk stage-rename S-n kind-topic [--note TEXT]   (changes the
       kind-topic part of a title; folder and refs follow; a done stage needs
       --note)

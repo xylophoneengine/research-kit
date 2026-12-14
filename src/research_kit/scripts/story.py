@@ -394,14 +394,15 @@ def _block(
         [m for m in mem if m["status"] in OPEN_STATUSES],
         key=lambda m: (m["owner"] != "user", -_num(m["id"])),
     )
-    sess: list[str] = sorted({v["sid"][:8] for v in window if v["sid"]})
+    tok: Callable[[str], str] = _sibling("rk_ledger", "ledger.py").sid_token  # D-497
+    sess: list[str] = sorted({tok(v["sid"]) for v in window if v["sid"]})
     claim: str = str(s.get("claim") or "")
     return {
         "id": sid, "title": s["title"], "status": status,
         "open": status == "open",
         "from": start, "to": to,
         "last": window_days[-1] if window_days else (to or start),
-        "claim": claim, "claim8": claim[:8],
+        "claim": claim, "claim8": tok(claim),
         "entries": len(mem),
         "by_type": _counts([m["id"] for m in mem]),
         "active_days": len(window_days),
@@ -471,7 +472,7 @@ def _now(
         claim: str = str(s.get("claim") or "")
         out.append({
             "id": s["id"], "title": s["title"], "claim": claim,
-            "claim8": claim[:8],
+            "claim8": _sibling("rk_ledger", "ledger.py").sid_token(claim),  # D-497
             "since": _day(claims[-1]["ts"]) if claim and claims else "",
             "running": running[:RUNNING_MAX], "running_total": len(running),
             "needs_you": waits[:LIST_MAX], "needs_you_total": len(waits),

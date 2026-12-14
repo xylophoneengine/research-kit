@@ -2241,6 +2241,73 @@ def test_session_id_lookup() -> None:  # arch1-r6 R12, I6
         assert [e.get("sid") for e in jl(repo)] == ["rk-sess", "cc-sess"]
 
 
+def test_sid_token() -> None:  # D-497, R15, I9 (DB-256)
+    """The short token of a session id: an opencode id's random tail (last 8), any
+    other id's first 8; hook.py's copy agrees (D-288). Two opencode sessions whose
+    ids share their first 8 characters keep apart in every place rk's Python cuts an
+    id. Known gap DB-257: the viewer (ui/src, slice(0, 8)) still shows the first 8."""
+    cases: list[tuple[str, str]] = [
+        ("ses_d89c25287ffeOsnkyojBNu3Uao", "jBNu3Uao"),
+        ("ses_00000000000000000000000002", "00000002"),
+        ("ses_12345678", "12345678"),
+        ("7d32b8a6-8697-4e01-8ed8-f3c6c079192f", "7d32b8a6"),  # Claude Code
+        ("01a270a7-0000-7000-8000-000000000001", "01a270a7"),  # Codex
+        ("ses_stale", "ses_stal"),  # outside the form: unchanged
+        ("ses_1234567", "ses_1234"),
+        ("ses_d89c-25287ffeOsnkyo", "ses_d89c"),
+        ("xses_12345678", "xses_123"),
+        ("ses_12345678\n", "ses_1234"),
+        ("aaaaaaaa-session-a", "aaaaaaaa"), ("", ""),
+    ]
+    hook: ModuleType = rk._load_sibling("rk_hook_tok", "hook.py")
+    for sid, want in cases:
+        assert (L.sid_token(sid), hook._sid_token(sid)) == (want, want), sid
+    oa: str = "ses_d89c25287ffeOsnkyojBNu3Uao"
+    ob: str = "ses_d89c25287ffeOsnkyocli6MWSu"
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        with env(OPENCODE_SESSION_ID=oa):
+            code, out = lrun(repo, "add", "stage", "paper-x", "--open")  # S-1
+            assert code == 0 and "claimed S-1 for session jBNu3Uao" in out, out
+            assert lrun(repo, "token") == (0, "01\n")
+        with env(OPENCODE_SESSION_ID=ob):
+            assert lrun(repo, "token") == (0, "cli6MWSu\n")
+            assert lrun(repo, "token", "--stages") == (0, "S-1 01 jBNu3Uao\n")
+            lines: list[str] = start_lines(repo)
+            assert lines[1:3] == [
+                "stage: none claimed by this session",
+                "S-1 claimed by jBNu3Uao; take over: rk stage-claim S-1",
+            ], lines
+            assert lrun(repo, "stage-claim", "S-1") == (
+                0, "claimed S-1 for session cli6MWSu (taken over from jBNu3Uao)\n"
+            )
+            s1: str = next(
+                x for x in lrun(repo, "list")[1].splitlines() if x.startswith("S-1 ")
+            )
+            assert " cli6MWSu " in s1 and "ses_" not in s1, s1
+            out = lrun(repo, "show", "S-1")[1]
+            assert f"\nshown: running cli6MWSu (claimed by session {ob})\n" in out, out
+        with env(OPENCODE_SESSION_ID=oa):
+            assert lrun(repo, "stage-unclaim", "S-1", "--note", "x") == (
+                0, "unclaimed S-1 from session cli6MWSu: x\n"
+            )
+            assert "S-1 unclaimed by cli6MWSu: x; take it: rk stage-claim S-1" in (
+                start_lines(repo)
+            )
+
+
+def test_hint_names_claude_only_under_claude_code() -> None:  # DB-251, D-489
+    with env(RK_HARNESS="claude-code"):
+        assert L._hint() == L.HINT and "outside Claude" in L.HINT
+        assert str(L._bad(1, "x")).endswith("; " + L.HINT)
+    for h in ("opencode", "codex", "none"):
+        with env(RK_HARNESS=h):
+            assert L._hint() == L.HINT_AGENT and "Claude" not in L._hint(), h
+            assert str(L._bad(1, "x")).endswith("; " + L.HINT_AGENT), h
+            assert L._hint_for(None) == L.HINT_AGENT, h
+            assert str(L._bad(1, "x", L.NEWER)).endswith("; " + L.NEWER), h
+
+
 def test_kit_and_sid_on_events() -> None:
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d)

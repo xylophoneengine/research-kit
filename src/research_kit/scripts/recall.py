@@ -593,13 +593,14 @@ def focus(
     now: datetime = datetime.now().astimezone()
     stage: str = ix.claimed_stage(con, sid)
     note: str = f"ledger records; {FOCUS_COMPACT}" if compact else "ledger records"
-    head: list[str] = [f"[rk focus] session {sid[:8]} ({note})"]
+    tok: str = _ledger().sid_token(sid)  # D-497
+    head: list[str] = [f"[rk focus] session {tok} ({note})"]
     if stage:
         row: sqlite3.Row | None = con.execute(
             "SELECT title FROM entries WHERE id = ?", (stage,)
         ).fetchone()
         name: str = clip(row["title"] if row is not None else "", TITLE_CLIP)
-        head.append(f"stage: {stage} {name} (claimed by {sid[:8]})")
+        head.append(f"stage: {stage} {name} (claimed by {tok})")
     else:
         head.append("stage: none claimed")
 
