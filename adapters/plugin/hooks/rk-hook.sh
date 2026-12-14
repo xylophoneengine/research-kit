@@ -110,6 +110,7 @@ kind_of() { # KIND = ledger|notes|record for a path only rk writes (any case), e
   local p="${1//\\//}"
   p="${p//\"/}"
   p="${p//\'/}"
+  p="${p//\`/}"
   while [[ $p == *//* ]]; do p="${p//\/\///}"; done
   while [[ $p == */./* ]]; do p="${p//\/.\///}"; done
   KIND=""
@@ -211,8 +212,10 @@ shell_rules() { # $1: the command (JSON escapes kept)
   cmd="$U"
   # Codex may run apply_patch through the shell (a heredoc): the patch checks first
   if [ "$RK_HARNESS" = codex ] && [[ $cmd =~ $ap ]]; then patch_rules "$1"; fi
-  local b='(^|[^[:alnum:]_.-])' e='([[:space:]]|$)' at='(^|[;&|(]|&&|\|\|)[[:space:]]*'
-  local del="${b}(rm|rmdir|unlink|srm|rimraf)$e|(^|[;&|(\`]|\\\$\\()[[:space:]]*[\"']+(rm|rmdir|unlink|srm|rimraf)[\"']*$e|${b}git[[:space:]]([^;&|]*[[:space:]])?clean$e|${b}find[[:space:]]([^;&|]*[[:space:]])?-delete$e|rmtree|os\\.(remove|unlink|rmdir)|\\.unlink\\(|${b}remove-item$e|${b}rsync[[:space:]]([^;&|]*[[:space:]])?--(del|delete[[:alnum:]-]*|remove-source-files)([[:space:]=]|$)"
+  local b='(^|[^[:alnum:]_.-])' e='([[:space:]]|$)'
+  # where a command starts: after a separator, past any run of keywords and wrappers
+  local at='(^|[;&|(`{]|&&|\|\|)[[:space:]]*((do|then|else|sudo|xargs|env|command|time|nohup)[[:space:]]+)*'
+  local del="${b}(rm|rmdir|unlink|srm|rimraf)$e|${at}[\"']+(rm|rmdir|unlink|srm|rimraf)[\"']*$e|${b}git[[:space:]]([^;&|]*[[:space:]])?clean$e|${b}find[[:space:]]([^;&|]*[[:space:]])?-delete$e|rmtree|os\\.(remove|unlink|rmdir)|\\.unlink\\(|${b}remove-item$e|${b}rsync[[:space:]]([^;&|]*[[:space:]])?--(del|delete[[:alnum:]-]*|remove-source-files)([[:space:]=]|$)"
   # matched without backslashes, so r\m is rm; a quoted "rm" or 'rm' only where a
   # command starts, so a quoted rm in a message passes (DB-228, crit13 W1 v2 n1)
   local plain="${cmd//\\/}"
@@ -238,8 +241,8 @@ shell_rules() { # $1: the command (JSON escapes kept)
   rest="$cmd"
   while [[ $rest =~ $copy ]]; do
     m="${BASH_REMATCH[0]}"
-    c="${BASH_REMATCH[3]}${BASH_REMATCH[5]}"
-    words="${BASH_REMATCH[6]}"
+    c="${BASH_REMATCH[5]}${BASH_REMATCH[7]}" # groups 2-4 are at's
+    words="${BASH_REMATCH[8]}"
     case "$c" in
       tee | truncate | dd) ;;
       sed) [[ $words =~ $inplace ]] || words="" ;;

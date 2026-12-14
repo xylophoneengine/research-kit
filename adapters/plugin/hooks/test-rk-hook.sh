@@ -130,6 +130,15 @@ for c in 'rm -rf x' 'rm f' 'rmdir d' 'unlink f' 'git rm f' 'git rm -r --cached d
   'ln -sf /dev/null pm/ledger.jsonl' 'dd if=/dev/null of=pm/ledger.jsonl'; do
   CLAUDE_PROJECT_DIR="$N" dec deny "deny: $c" "$(bash_in "$c")"
 done
+# a command starts after ; & | ( { ` && || and after do, then, else, sudo, xargs, env,
+# command, time, nohup there (quoted rm and the writers tee ... ln, DB-228 fix round 1)
+for c in 'for f in a; do cp a pm/ledger.jsonl; done' 'if x; then mv a pm/STATUS.md; fi' \
+  'sudo tee pm/ledger.jsonl' 'xargs cp a pm/ledger.jsonl' '{ tee pm/ledger.jsonl; }' \
+  'echo `cp a pm/ledger.jsonl`' 'ls && cp a pm/ledger.jsonl' '(mv a pm/STATUS.md)' \
+  'ls; "rm" -rf x' 'sudo "rm" -rf x' 'rsync -a --del a/ b/'; do
+  CLAUDE_PROJECT_DIR="$N" dec deny "deny: $c" "$(bash_in "$c")"
+done
+CLAUDE_PROJECT_DIR="$R" dec none "pass: ls; undo cp a pm/ledger.jsonl" "$(bash_in 'ls; undo cp a pm/ledger.jsonl')"
 for c in 'ls -la' 'grep -n x pm/ledger.jsonl' 'cat pm/ledger.jsonl > /tmp/x' 'cp pm/ledger.jsonl /tmp/x' \
   'git commit -m "remove the warm cache"' 'echo a-rm-b' 'python3 -c "print(1)"' 'git worktree list' 'rk list' \
   'sed -n 1p pm/ledger.jsonl' 'sed --expression=1p pm/ledger.jsonl' 'rsync -a a/ b/' 'ln -s pm/ledger.jsonl /tmp/l' \
@@ -172,7 +181,7 @@ CLAUDE_PROJECT_DIR="$R" dec none "AskUserQuestion" '{"tool_name": "AskUserQuesti
 # another tool than the matchers' (arch4 I5): no output, whatever its input holds
 CLAUDE_PROJECT_DIR="$R" dec none "another tool" '{"tool_name": "Read", "tool_input": {"command": "rm -rf x", "file_path": "pm/ledger.jsonl"}}'
 CLAUDE_PROJECT_DIR="$N" dec deny "no tool_name: a shell command (0.3.1 rows)" '{"tool_input": {"command": "rm -rf x"}}'
-r="$(CLAUDE_PROJECT_DIR="$R" bash "$L" pre-tool <<<"$(brief Agent)" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+r="$(CLAUDE_PROJECT_DIR="$R" "$BASH" "$L" pre-tool <<<"$(brief Agent)" | jq -r .hookSpecificOutput.permissionDecisionReason)"
 is brief-reason "A team brief is checked by rk brief-check. $I7" "$r"
 # under Codex (spec W3): an apply_patch Delete File header, or a header naming a file only rk
 # writes; a spawn or follow-up (a brief); ask becomes deny with rk's Codex line (T3); the
@@ -190,9 +199,9 @@ RK_HARNESS=codex dec none "codex patch, delete line as content" "$(patch_in $'**
 RK_HARNESS=codex dec deny "codex patch delete, padded" "$(patch_in $'*** Begin Patch\n  *** Delete File: notes.txt\n*** End Patch' "$N")"
 RK_HARNESS=codex dec deny "codex patch ledger, tab-padded" "$(patch_in $'*** Begin Patch\n\t*** Update File: pm/ledger.jsonl\n*** End Patch' "$R")"
 RK_HARNESS=codex dec deny "codex patch ledger, CRLF" "$(patch_in $'*** Begin Patch\r\n*** Update File: pm/ledger.jsonl\r\n*** End Patch\r\n' "$R")"
-r="$(RK_HARNESS=codex bash "$L" pre-tool <<<"$(patch_in $'*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch' "$N")" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+r="$(RK_HARNESS=codex "$BASH" "$L" pre-tool <<<"$(patch_in $'*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch' "$N")" | jq -r .hookSpecificOutput.permissionDecisionReason)"
 # one delete reason; on Codex the lead asks first (C16, D-460, hook.py _delete_deny)
-w="$(bash "$L" pre-tool <<<"$(bash_in 'rm f')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+w="$("$BASH" "$L" pre-tool <<<"$(bash_in 'rm f')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
 has claude-code-delete-reason "<path>); it asks the user. Temp/" "$w"
 is codex-delete-reason "${w/it asks the user./ask the user first (numbered options), then run it.}" "$r"
 # a shell line that runs apply_patch gets the patch checks under Codex only (T3 parity)
@@ -208,7 +217,7 @@ RK_HARNESS=codex dec none "codex send_message" "$(team_in collaborationsend_mess
 RK_HARNESS=codex dec none "codex spawn, subagent" "$(jq -n --arg w "$R" '{tool_name: "collaborationspawn_agent", agent_id: "a1", cwd: $w, tool_input: {task_name: "t_1_jr1"}}')"
 RK_HARNESS=codex CLAUDE_PROJECT_DIR="$N" dec deny "codex spawn, stdin cwd wins" "$(team_in collaborationspawn_agent task_name "$R")"
 RK_HARNESS=codex CLAUDE_PROJECT_DIR="$N" dec deny "codex worktree remove" "$(bash_in 'git worktree remove ../w')"
-r="$(RK_HARNESS=codex CLAUDE_PROJECT_DIR="$N" bash "$L" pre-tool <<<"$(bash_in 'git worktree remove ../w')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+r="$(RK_HARNESS=codex CLAUDE_PROJECT_DIR="$N" "$BASH" "$L" pre-tool <<<"$(bash_in 'git worktree remove ../w')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
 case "$r" in *" $CX") ;; *) echo "FAIL codex ask reason lacks the Codex line: $r"; fail=1;; esac
 CLAUDE_PROJECT_DIR="$N" dec ask "worktree remove, claude-code still asks" "$(bash_in 'git worktree remove ../w')"
 # DB-228 (crit13 W1 v2 n1 step 5): pass rows
