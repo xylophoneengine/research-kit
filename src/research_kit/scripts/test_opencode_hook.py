@@ -16,7 +16,8 @@ The `hook` objects are recorded ones (spike runs r1-r5, notes/recon/
 opencode-fixtures-2.5.1.jsonl; the second run's log, notes/recon/
 opencode-measure-2-events_2026-12-14.jsonl), ids and paths made neutral; the
 recorder's `info` and `keys` are dropped, the `system` and `messages` of pre-compact
-emptied, the long prompt text is cut as recorded.
+emptied, the long prompt text is cut as recorded. One record is composed:
+`permission-shell-echo` has the recorded shape of measure-2 log :33, ids of shell-echo.
 
 Placeholders, in string values only: `{ses<n>}`, `{msg<n>}`, `{call<n>}` -> `<kind>_`
 and <n> as 26 digits (resolved at load, the same rule in the JS test); `{cwd}` -> the
@@ -85,7 +86,7 @@ NAMES: tuple[str, ...] = (
     "start", "prompt", "shell-echo", "edit-notes", "write-new", "skill", "read-dir",
     "question", "subagent-spawn", "subagent-followup", "subagent-model",
     "child-prompt", "child-shell", "execute", "codemode-worktree-list",
-    "pre-compact", "post-compact",
+    "pre-compact", "post-compact", "permission-shell-echo",
 )
 
 
@@ -320,6 +321,15 @@ def test_fixture_is_neutral_and_complete() -> None:
     }
     for name, r in fx.items():
         assert list(r) == ["name", "event", "hook", "session", "stdin"], name
+        if r["hook"]["kind"] == "permission.evaluate":  # the plugin's ask path: no
+            # launcher call; the source names one recorded call of the same session
+            pe: dict[str, Any] = r["hook"]["input"]
+            assert (r["event"], r["session"], r["stdin"]) == (None, None, None), name
+            assert [(p["hook"]["input"]["sessionID"], p["hook"]["input"]["messageID"])
+                    for p in fx.values() if p["event"] == "pre-tool"
+                    and p["hook"]["input"]["id"] == pe["source"]["id"]] == [
+                (pe["sessionID"], pe["source"]["messageID"])], name
+            continue
         assert r["hook"]["kind"] == KIND[r["event"]], name
         assert "info" not in r["hook"]["input"], name
         if r["session"]:  # a child: the session of ctx.session.get names its parent

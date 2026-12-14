@@ -8,6 +8,7 @@ Run: python3 -I scripts/test_plugin_layout.py
 from __future__ import annotations
 
 import json
+import re
 import sys
 import traceback
 from collections.abc import Callable, Iterator
@@ -16,6 +17,7 @@ from typing import Any
 
 ROOT: Path = Path(__file__).resolve().parents[1]
 PLUGIN: Path = ROOT / "adapters/plugin"
+OC: Path = PLUGIN / "opencode" / "research-kit.js"
 SUFFIXES: tuple[str, ...] = (".py", ".sh", ".md", ".json", ".txt")
 SKIP: tuple[str, ...] = ("__pycache__", "node_modules", "ui/dist")
 
@@ -121,6 +123,33 @@ def test_no_reference_to_the_old_folder() -> None:
         if needle in p.read_text(encoding="utf-8", errors="replace")
     ]
     assert hits == [], hits
+
+
+def test_opencode_plugin_is_one_v2_file() -> None:  # W6, RF 3
+    js: str = OC.read_text(encoding="utf-8")
+    specs: list[str] = re.findall(
+        r"""\bfrom\s+["']([^"']+)["']""", js
+    ) + re.findall(r"""\brequire\(\s*["']([^"']+)["']""", js)
+    assert specs and all(s.startswith("node:") for s in specs), specs
+    assert re.search(r'export default \{\s*id: "research-kit",\s*setup\b', js)
+    for bad in ("spawnSync", "execSync", '"allow"', "'allow'", "package.json"):
+        assert bad not in js, bad
+    for need in (
+        "import.meta.url",
+        '"rk-hook.sh"',
+        'RK_HARNESS: "opencode"',
+        "RK_PLUGIN_ROOT",
+    ):
+        assert need in js, need
+    assert not (PLUGIN / "opencode" / "package.json").exists()
+
+
+def test_opencode_test_files_are_found_by_the_gate() -> None:  # R13
+    assert (PLUGIN / "opencode" / "test-opencode-plugin.sh").is_file()
+    suite: str = r"test[-_].*\.(sh|py)"
+    for name in ("research-kit.test.mjs", "test_opencode_fixtures-2.5.1.jsonl"):
+        assert not re.fullmatch(suite, name), name
+    assert (PLUGIN / "opencode" / "research-kit.test.mjs").is_file()
 
 
 def main() -> int:
