@@ -92,6 +92,13 @@ finished record in front of the user.
    copies them. A transcript Codex does not keep goes into `INDEX.md` as absent,
    never left silent.
 <!-- /rk:for -->
+<!-- rk:for opencode -->
+   opencode keeps its sessions in its own database: the lead exports each one into
+   the folder with `opencode session export <sessionID>` (a worker's sessionID is in
+   its spawn reply; this session's id is `$OPENCODE_SESSION_ID`); a teammate
+   never copies them. A session that cannot be exported goes into `INDEX.md` as
+   absent, never left silent.
+<!-- /rk:for -->
 7. User sign-off (lead): ask via {{ASK}}; the question shows the
    output of `rk doctor --stage S-<n>` (hard findings fixed first, soft ones
    listed, the stage's decisions not owned by the user, each with its owner

@@ -26,6 +26,21 @@ only after the user trusts them once in the Codex TUI with `/hooks`. A session
 whose start shows no research-kit block has untrusted hooks: ask the user to run
 `/hooks` and trust them. You never do this for them.
 <!-- /rk:for -->
+<!-- rk:for opencode -->
+opencode: the user installs the plugin and the skills once, in their own terminal
+(give the lines in their own message): a symlink of
+`adapters/plugin/opencode/research-kit.js` from the kit's repo into
+`~/.config/opencode/plugins/`, and in `~/.config/opencode/opencode.json` a `skills`
+entry that names `adapters/plugin/skills`. `OPENCODE_DISABLE_CLAUDE_CODE=1` keeps
+`~/.claude/CLAUDE.md` and `~/.claude/skills` out of opencode. A session whose start
+shows no research-kit block has not loaded the plugin: ask the user to check the
+symlink and restart opencode. You never install it for them.
+The plugin runs in opencode's background service: rk must be on that service's
+PATH, and `opencode service restart` loads a changed plugin. rk's prompts (worktree
+remove, branch -d, teardown --run, waste.sh) look like opencode's own and show
+the command, not rk's reason. Never run `--auto` in a ledger repo: opencode then
+approves every prompt unasked, and rk cannot tell such a session.
+<!-- /rk:for -->
 
 ## init (repo has no `AGENTS.md`)
 
@@ -82,7 +97,7 @@ whose start shows no research-kit block has untrusted hooks: ask the user to run
    `.gitattributes` with `pm/ledger.jsonl merge=union` (branch merges of the
    append-only ledger then do not conflict). With `--pm local` it writes `pm/config.json` (`{"pm": "local"}`) and a marked block in `.git/info/exclude` instead of the `.gitignore` and `.gitattributes` blocks; that block hides `/pm/`, `/AGENTS.md`, `/CLAUDE.md` and `/**/_dry/` from git.
 <!-- /rk:for -->
-<!-- rk:for codex none -->
+<!-- rk:for codex none opencode -->
 4. `init` also creates an empty `pm/ledger.jsonl` and the skeleton
    `pm/living/GOALS.md`, ignores `pm/STATUS.md` and writes a marked block into
    `.gitattributes` with `pm/ledger.jsonl merge=union` (branch merges of the
@@ -104,7 +119,7 @@ first one after it.
 <!-- rk:for claude-code -->
 2. Root `CLAUDE.md` = a two-line pointer: "read AGENTS.md and pm/README.md; AGENTS.md is the agent file, not CLAUDE.md" (init keeps its Compact Instructions block). Add `**/.cache/` and credential files to `.gitignore` before the first fetch or import. Why: API keys land in caches and transcripts.
 <!-- /rk:for -->
-<!-- rk:for codex none -->
+<!-- rk:for codex none opencode -->
 2. Add `**/.cache/` and credential files to `.gitignore` before the first fetch or import. Why: API keys land in caches and transcripts.
 <!-- /rk:for -->
 3. `rk init` wrote the skeleton `pm/living/GOALS.md` (headings only; `rk sync` adds it when missing and never overwrites it). Verify it exists.
@@ -125,6 +140,23 @@ line per role to the appendix, beside any lines for other tools:
 `list_agent_models` lists the models to choose from; ask the user which model
 each role gets (via {{ASK}}), never pick one for them. `rk sync` keeps every
 tier line.
+<!-- /rk:for -->
+<!-- rk:for opencode -->
+
+## Tier lines for opencode
+
+`rk init` writes no opencode tier line, so a worker runs on the session's model and
+`rk task-brief` prints one note line:
+`no opencode tier line for <role>: the subagent runs on the session's model`.
+To pin a model per role, the lead adds one
+line per role to the appendix, beside any lines for other tools:
+
+    Tier senior: opencode, <provider>/<model>, effort high
+
+`opencode models` lists the models (`<provider>/<model>`) to choose from; ask the user which model each
+role gets (via {{ASK}}), never pick one for them. The model is the `subagent`
+call's `model`; the effort is printed, not passed (opencode has no effort variant
+for it). `rk sync` keeps every tier line.
 <!-- /rk:for -->
 <!-- rk:for none -->
 
@@ -177,6 +209,10 @@ none here: this tool has no skill packs; run each stage by hand.
 <!-- /rk:for -->
 <!-- rk:for codex -->
 none here: the skill packs the kind files name are not installed for Codex; run
+each stage by hand from the kind file.
+<!-- /rk:for -->
+<!-- rk:for opencode -->
+none here: the skill packs the kind files name are not installed for opencode; run
 each stage by hand from the kind file.
 <!-- /rk:for -->
 

@@ -28,7 +28,12 @@ Under `Git policy: integrator commits` other sessions lead their own teams in
 the same repo: your team, worktrees, reports and waste moves are this
 session's; "integrate" means fast-forwarding the integration branch only when
 the appendix `Integrator:` line names this session.
+<!-- rk:for claude-code codex none -->
 If your session model is below the expert tier, say so in one line and continue.
+<!-- /rk:for -->
+<!-- rk:for opencode -->
+If your session model is below the expert tier (no such line: skip this), say so in one line and continue.
+<!-- /rk:for -->
 <!-- rk:for claude-code -->
 The team is implicit (no `TeamCreate`).
 <!-- /rk:for -->
@@ -54,6 +59,11 @@ one: `rk task-brief` then prints `no codex tier line for <role>: Codex picks the
 model`, and the spawn carries no model and no effort (`rk guide setup` shows how
 to add the lines).
 <!-- /rk:for -->
+<!-- rk:for opencode -->
+On opencode only an `opencode` line counts, and rk has no default for a role without
+one: `rk task-brief` then prints `no opencode tier line for <role>: the subagent runs on the session's model`,
+and the spawn carries no model. The effort is printed, never passed.
+<!-- /rk:for -->
 
 <!-- rk:for claude-code none -->
 Every teammate is spawned (via {{SPAWN}}); its name is the roster's, never a
@@ -68,6 +78,11 @@ underscores only; the guard (lead, ledger repo) refuses a name not of the form
 `t_<n>[_<name>]`). The ledger owner is the roster name alone
 (`rk set T-<n> --owner jr1`). A roster name already taken gets the round as
 suffix (`jr1-2` as owner, `t_357_jr1_2` as task name).
+<!-- /rk:for -->
+<!-- rk:for opencode -->
+Every teammate is spawned (via {{SPAWN}}) with the description `T-<n> <name>`; keep
+its `sessionID` from the spawn reply, a follow-up needs it. The ledger owner is
+the roster name alone; a taken name gets the round as suffix (`jr1-2`).
 <!-- /rk:for -->
 The roster holds for the whole session ("have a junior" = a named teammate
 on that tier).
@@ -159,13 +174,18 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    task is open. A new item, or work after that task is closed, needs a new
    spawn named for the new task (`t_<n>_<name>`).
 <!-- /rk:for -->
+<!-- rk:for opencode -->
+   On opencode a follow-up is the same call with the worker's `sessionID`; its
+   prompt carries the `TASK:` and `DELIVERABLE:` lines. rk checks the task without
+   starting it: a closed task is denied: new work needs a new task, sent the same way.
+<!-- /rk:for -->
    Every work item has one task before its brief; the task, the brief, the
    report folders, the handed-over commands and the brief appends:
    `rk guide brief`. Write each brief with `rk task-brief T-<n> --to <name>`
    (the task note carries `DELIVERABLE: ... NOT IN SCOPE: ... CHECK: ...`; it
    marks the task running and prints the file's path and the tier), add the
    `Team:` line, the scratch folder and the brief appends to the end of the
-<!-- rk:for claude-code none -->
+<!-- rk:for claude-code none opencode -->
    file, and send the file's text. Context explains how to do the task. It
    never suggests a bigger task.
 <!-- /rk:for -->
@@ -192,6 +212,10 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
 <!-- rk:for codex -->
    On Codex the verdict lines and BLOCKING findings live in the review file;
    the final message is the single line `DONE <review path>`.
+<!-- /rk:for -->
+<!-- rk:for opencode -->
+   On opencode they live in the review file too; the final answer is the single
+   line `DONE <review path>`, which reaches you as a background result.
 <!-- /rk:for -->
 
    `<REVIEWS>`: repo with `pm/` in full mode and a stage this session claims =
@@ -273,6 +297,11 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    no teammate works in them; Codex cannot ask: the user runs the plan's `--run`
    line in their own terminal; a teammate never runs it).
 <!-- /rk:for -->
+<!-- rk:for opencode -->
+   no teammate works in them; the user answers one approval prompt (it shows the
+   command); a teammate never runs it; under `--auto` opencode answers rk's prompts
+   unasked and rk cannot tell, so never `--auto` in a ledger repo).
+<!-- /rk:for -->
 <!-- rk:for none -->
    no teammate works in them; no guard asks here: get the user's yes first; a
    teammate never runs it).
@@ -298,12 +327,26 @@ becomes a `TO-WASTE:` line in the report. A refusal with no such path: the
 teammate stops and reports it; you take it to the user, who runs the line in
 their own terminal or says how to go on.
 <!-- /rk:for -->
+<!-- rk:for opencode -->
+A hook refusal on opencode is the tool's error with rk's reason. A worker's refused
+line goes to you as plain lines in a file: it does first what does not wait, then
+ends with `BLOCKED <file path>`; you run the lines and follow up by `sessionID` with
+the output. A refused delete becomes a `TO-WASTE:` line in the report. rk's own asks
+reach the user as opencode's approval prompt, which shows the command; rejected, or
+when no prompt is possible (`opencode run`), the user runs the line in their own
+terminal. Denied outright: `git reset --hard`, `git stash drop` or `clear`,
+a delete line rk cannot read, a line mixing a denied and a prompt ask,
+`automation_create` in a ledger repo, any ask from a Code Mode call and
+every ask of a worker (it gets no prompt). A refusal with no such path: the worker ends with `BLOCKED` and the reason;
+you take it to the user.
+<!-- /rk:for -->
 
 ## Talking to the user
 
 - While teammates run, open with **Done** / **Running** (names) / **Needs
   you**. Keep user messages to ~10 lines unless asked.
 - When a teammate finishes, route its next item or ask the user at once.
+<!-- rk:for claude-code codex none -->
 - Never wait on a teammate's message alone: a teammate can go idle with its
   report written and no message sent, and then nothing wakes you. After each
   spawn or message, start one wait (via {{WAIT}}) that ends when the
@@ -311,6 +354,12 @@ their own terminal or says how to go on.
   notice without DONE / BLOCKED: look for the report file and see who runs
   (via {{ROSTER}}) at once. Cap reached without a report: ask the teammate for
   its state and tell the user in one line.
+<!-- /rk:for -->
+<!-- rk:for opencode -->
+- Never poll: each worker's `DONE` or `BLOCKED` arrives as a background result, so
+  go on or end the turn. A worker that ended with neither: read its report file,
+  then follow up by `sessionID`.
+<!-- /rk:for -->
 - The always-on rules for talking to the user are in core AGENTS.md section 8
   (read at every session start; this guide does not replace them): a decision
   is its own question (via {{ASK}}), never a line in a status message; idle
@@ -337,6 +386,9 @@ their own terminal or says how to go on.
 <!-- rk:for codex -->
 - You are spawning without a name, or with a name that is not `t_<n>_<name>` with
   the roster name → `t_<n>_<name>`.
+<!-- /rk:for -->
+<!-- rk:for opencode -->
+- You are spawning with a description that is not `T-<n> <name>` → that form.
 <!-- /rk:for -->
 - A teammate is briefed to orchestrate → you orchestrate; it executes.
 - A teammate hands you a script, or you run `bash <file>` → run lines inline.

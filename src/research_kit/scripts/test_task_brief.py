@@ -117,7 +117,7 @@ def brief_text(r: Path, harness: str) -> str:
 
 
 def test_golden_per_harness() -> None:
-    for harness in ("claude-code", "codex", "none"):
+    for harness in ("claude-code", "codex", "none", "opencode"):
         r: Path = repo(f"gold-{harness}")
         got: str = brief_text(r, harness)
         want: str = golden(harness).read_text(encoding="utf-8")
@@ -147,6 +147,28 @@ def test_codex_brief_names_the_codex_way() -> None:
     assert "followup_task" not in codex, "followup_task is the lead's tool"
 
 
+def test_opencode_brief_names_the_opencode_way() -> None:
+    """The Claude Code and Codex lines of the template stay out of the opencode brief;
+    its own lines name the background result, no message to the lead, the write and
+    edit tools and the teammate-line guard with its 4000 characters (R8, W4)."""
+    template: list[str] = (PKG / "template" / "task-brief.md").read_text(
+        encoding="utf-8"
+    ).splitlines()
+    rule: str = next(x for x in template if x.startswith("Never name a file an agent"))
+    oc: str = brief_text(repo("oc-own"), "opencode")
+    assert rule not in oc
+    for gone in ("Edit/Write", "research-kit:fetcher", "Reported to lead", "/root",
+                 "wait_agent", "apply_patch", "Send its path", "message to the lead",
+                 "background-result"):
+        assert gone not in oc, gone
+    for kept in ("background result", "cannot message the lead", "write and edit tools",
+                 "teammate-line guard", "4000", "then end with `BLOCKED <that file's path>`",
+                 "resumes you with the output", "An ESCALATE block goes into the report"):
+        assert kept in oc, kept
+    assert oc.count("DONE <report path> or BLOCKED <reason>") == 1, oc
+    assert oc.count("adds `TO-WASTE: <n>`") == 1, oc
+
+
 def test_stdout_lines_and_the_task_is_marked_running() -> None:
     r: Path = repo("stdout")
     p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr2"], r)
@@ -161,7 +183,7 @@ def test_stdout_lines_and_the_task_is_marked_running() -> None:
 
 
 def test_the_brief_passes_rk_brief_check() -> None:
-    for harness in ("claude-code", "codex", "none"):
+    for harness in ("claude-code", "codex", "none", "opencode"):
         r: Path = repo(f"check-{harness}", [event(3, "T-2", "task", "other", "open")])
         run(["task-brief", "T-1", "--to", "sr2"], r, harness)
         (f,) = team_dir(r).glob("sr2-brief-T-1-r1.md")
@@ -410,11 +432,16 @@ def test_zero_denylist_hits_under_none() -> None:
     assert ps.scan_text(brief_text(repo("deny-none"), "none")) == []
     assert ps.scan_text(golden("codex").read_text(encoding="utf-8")) == []  # G4
     assert ps.scan_text(brief_text(repo("deny-codex"), "codex")) == []
+    oc: str = golden("opencode").read_text(encoding="utf-8")
+    assert ps.scan_text(oc) == [], ps.scan_text(oc)
+    assert ps.scan_text(brief_text(repo("deny-opencode"), "opencode")) == []
+    assert not [w for w in ("send_message", "wait_agent", "apply_patch") if w in oc]
+    assert not re.search(r"\b(?:Claude|Codex)\b", oc), "no other tool's name"
     assert ps.scan_text(golden("claude-code").read_text(encoding="utf-8")) != []  # sane
 
 
 def test_the_team_and_brief_guides_point_at_the_command_and_name_no_model() -> None:
-    for h in ("claude-code", "codex", "none"):
+    for h in ("claude-code", "codex", "none", "opencode"):
         for topic in ("team", "brief"):
             p: subprocess.CompletedProcess[str] = run(["guide", topic, "--for", h], TMP, h)
             assert p.returncode == 0, p.stderr
