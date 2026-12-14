@@ -46,6 +46,17 @@ Then, inside Claude Code:
 
 The Zotero skill comes with it (0.3.2 merged the old `research-kit-lit` add-on).
 
+Or, for Codex, from a shell:
+
+```
+codex plugin marketplace add https://github.com/xylophoneengine/research-kit
+codex plugin add research-kit@research-kit
+```
+
+(Use the path of a local clone in place of the URL if you prefer.) Open `/hooks`
+in the Codex TUI once and trust the research-kit hooks; without that the session
+start block is missing and nothing is guarded.
+
 `/team` needs Claude Code's agent teams. Add this to `~/.claude/settings.json`
 (merge it into an existing `env` block):
 
@@ -172,8 +183,8 @@ edits. Every write prints a receipt such as
 [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md).
 
 The kit's own layout (for contributors, see [guide/development.md](guide/development.md)):
-`adapters/claude-code/` is the Claude Code plugin (hooks, skills, commands,
-agents); it calls `rk`. `src/research_kit/` is the `rk` package: its scripts,
+`adapters/plugin/` is the plugin for Claude Code and Codex (hooks, skills,
+commands, agents; one manifest folder for each CLI); it calls `rk`. `src/research_kit/` is the `rk` package: its scripts,
 the `AGENTS.md` and kind templates, the guide texts that `rk guide` prints, and
 the capability files for each harness. research-kit-lit's Zotero skill and agent
 are in the plugin now; its preflight script is in rk's `tools/`.

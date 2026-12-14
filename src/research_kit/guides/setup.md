@@ -18,6 +18,14 @@ block prints the line to call it with.
 Claude Code: `/rk-init`, `/rk-add-kind` and `/rk-upgrade` run the modes below;
 `/rk` shows a menu of them.
 <!-- /rk:for -->
+<!-- rk:for codex -->
+Codex: the user installs the plugin once, in their own terminal (give the lines
+in their own message): `codex plugin marketplace add <repo URL or path of
+research-kit>`, then `codex plugin add research-kit@research-kit`. The hooks work
+only after the user trusts them once in the Codex TUI with `/hooks`. A session
+whose start shows no research-kit block has untrusted hooks: ask the user to run
+`/hooks` and trust them. You never do this for them.
+<!-- /rk:for -->
 
 ## init (repo has no `AGENTS.md`)
 
@@ -67,11 +75,19 @@ Claude Code: `/rk-init`, `/rk-add-kind` and `/rk-upgrade` run the modes below;
 3. Follow each kind file's first-session section with the user where it has
    one (no section = nothing to ask), then the appendix lines (project name,
    repo tag).
+<!-- rk:for claude-code -->
 4. `init` also writes a marked `## Compact Instructions` block into the repo's
    `CLAUDE.md` (created if missing; existing text kept), creates an empty
    `pm/ledger.jsonl`, ignores `pm/STATUS.md` and writes a marked block into
    `.gitattributes` with `pm/ledger.jsonl merge=union` (branch merges of the
    append-only ledger then do not conflict). With `--pm local` it writes `pm/config.json` (`{"pm": "local"}`) and a marked block in `.git/info/exclude` instead of the `.gitignore` and `.gitattributes` blocks; that block hides `/pm/`, `/AGENTS.md`, `/CLAUDE.md` and `/**/_dry/` from git.
+<!-- /rk:for -->
+<!-- rk:for codex none -->
+4. `init` also creates an empty `pm/ledger.jsonl` and the skeleton
+   `pm/living/GOALS.md`, ignores `pm/STATUS.md` and writes a marked block into
+   `.gitattributes` with `pm/ledger.jsonl merge=union` (branch merges of the
+   append-only ledger then do not conflict). With `--pm local` it writes `pm/config.json` (`{"pm": "local"}`) and a marked block in `.git/info/exclude` instead of the `.gitignore` and `.gitattributes` blocks; that block hides `/pm/`, the rule files and `/**/_dry/` from git.
+<!-- /rk:for -->
 <!-- rk:for claude-code -->
 5. Only on yes to the global note: run `global-rules --write` (marked block in
    `~/.claude/CLAUDE.md`; text outside kept). Never run without that yes.
@@ -85,11 +101,40 @@ Moved here from core AGENTS.md 0.2; run it after init, in this session or the
 first one after it.
 
 1. `rk init` created the `pm/` tree, the appendix fields, the kinds block and the `.gitignore` block (local only: the exclude block instead). Verify they exist; never hand-build a second tree.
+<!-- rk:for claude-code -->
 2. Root `CLAUDE.md` = a two-line pointer: "read AGENTS.md and pm/README.md; AGENTS.md is the agent file, not CLAUDE.md" (init keeps its Compact Instructions block). Add `**/.cache/` and credential files to `.gitignore` before the first fetch or import. Why: API keys land in caches and transcripts.
-3. Skeleton file, headings only (lead): `pm/living/GOALS.md`.
+<!-- /rk:for -->
+<!-- rk:for codex none -->
+2. Add `**/.cache/` and credential files to `.gitignore` before the first fetch or import. Why: API keys land in caches and transcripts.
+<!-- /rk:for -->
+3. `rk init` wrote the skeleton `pm/living/GOALS.md` (headings only; `rk sync` adds it when missing and never overwrites it). Verify it exists.
 4. Fill the rest of the appendix with the user via {{ASK}}; open questions (title) stay plain text. No silent defaults: an unanswered item -> `rk add deferred "<item>" --owner user --desc "<for a human>"` (title: one line, 160 characters at most). Why: a guessed default becomes an unrecorded decision.
 5. Run the first-session steps of each active kind file (init step 3).
 6. `pm/living/GOALS.md` (goal, scope, claims or targets; open questions are deferred entries, `--owner user`) is agreed with the user before any scan, build or run starts; the kind's stage table says which stage writes it (paper: after an optional seed). Why: work is screened against the goals.
+<!-- rk:for codex -->
+
+## Tier lines for Codex
+
+`rk init` writes no Codex tier line, so a Codex worker runs on Codex's default
+model and `rk task-brief` prints one note line: `no codex tier line for <role>:
+Codex picks the model`. To pin a model and effort per role, the lead adds one
+line per role to the appendix, beside any lines for other tools:
+
+    Tier senior: codex, <model>, effort high
+
+`list_agent_models` lists the models to choose from; ask the user which model
+each role gets (via {{ASK}}), never pick one for them. `rk sync` keeps every
+tier line.
+<!-- /rk:for -->
+<!-- rk:for none -->
+
+## Parallel plain-shell sessions
+
+A plain shell has no session id, so a session without one claims no stage (rk
+says `not claimed: no session id`). When several sessions share one repo, each
+sets its own before its first rk call: `export RK_SESSION_ID=<a name unique to
+that session>`.
+<!-- /rk:for -->
 
 ## add-kind
 
@@ -129,6 +174,10 @@ kind file. The tool's own names and install steps:
 <!-- /rk:for -->
 <!-- rk:for none -->
 none here: this tool has no skill packs; run each stage by hand.
+<!-- /rk:for -->
+<!-- rk:for codex -->
+none here: the skill packs the kind files name are not installed for Codex; run
+each stage by hand from the kind file.
 <!-- /rk:for -->
 
 ## Common mistakes

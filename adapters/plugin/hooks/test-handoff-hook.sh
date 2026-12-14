@@ -23,7 +23,7 @@ export CLAUDE_CONFIG_DIR="$(mktemp -d)"  # D-313: never the user's installed_plu
 export HOME="$(mktemp -d)"
 fail=0
 exec </dev/null  # the start hook reads its input JSON from stdin: never wait on the caller's
-unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID  # hermetic: the runner's session must not claim (S-6 R2)
+unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID RK_HARNESS  # hermetic: the runner's session must not claim (S-6 R2)
 # R4: the hooks run the code under test through RK_BIN (I3), never an rk found on PATH
 RK_BIN="$(mktemp -d)/rk"; export RK_BIN
 printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_BIN"; chmod +x "$RK_BIN"

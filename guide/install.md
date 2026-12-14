@@ -20,6 +20,12 @@ restart. The hooks find `rk` in `$RK_BIN`, then on `PATH`, then at
 `~/.local/bin/rk`. Without it they say so and still refuse deletes, ledger edits
 and team briefs, but nothing else of the kit runs.
 
+In Codex, from a shell: `codex plugin marketplace add
+https://github.com/xylophoneengine/research-kit` (or the path of a local clone),
+then `codex plugin add research-kit@research-kit`. Open `/hooks` in the Codex TUI
+once and trust the research-kit hooks; without that the session start block is
+missing and nothing is guarded.
+
 ## Agent teams
 
 `/team` needs `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` (see the README). Check

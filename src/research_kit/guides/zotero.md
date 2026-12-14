@@ -34,6 +34,14 @@ InputValidationError. Load once, in ONE call:
 
     ToolSearch select:mcp__zotero__zotero_write_capabilities,mcp__zotero__zotero_add_item,mcp__zotero__zotero_batch_update,mcp__zotero__zotero_search_items,mcp__zotero__zotero_search_collections,mcp__zotero__zotero_create_collection,mcp__zotero__zotero_set_item_collections,mcp__zotero__zotero_get_collection_items,mcp__zotero__zotero_get_item_children,mcp__zotero__zotero_get_item_metadata,mcp__zotero__zotero_attach_file,mcp__zotero__zotero_authorize_local_writes
 <!-- /rk:for -->
+<!-- rk:for codex -->
+
+## 0. The tools
+
+Check the tool list Codex shows for the Zotero MCP tools and call them by those
+names. If it shows no Zotero tool, or a call fails as unknown, stop and tell the
+user.
+<!-- /rk:for -->
 
 ## 1. Preflight (every session, before the first write)
 
@@ -224,4 +232,8 @@ the stop conditions above.
 In Claude Code they spawn as agent type `research-kit:zotero-worker` (its rules are
 built in; model from the role's tier). Without that agent type (it may need a
 restart): `research-kit:worker-high` plus the stop conditions above in the brief.
+<!-- /rk:for -->
+<!-- rk:for codex -->
+In Codex they spawn like any teammate (via {{SPAWN}}), with the stop conditions
+above in the brief.
 <!-- /rk:for -->

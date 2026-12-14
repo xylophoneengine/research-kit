@@ -36,6 +36,9 @@ Entry = L.Entry
 # the session start lines depend on it, and the gate may run inside a session
 os.environ.pop(L.SID_ENV, None)
 os.environ.pop("RK_SESSION_ID", None)
+os.environ.pop("CODEX_THREAD_ID", None)
+os.environ["RK_HARNESS"] = "claude-code"  # the pinned texts are Claude Code's; rows for
+# another harness set it with env(...)
 # the hooks build a lookup index: in a temp dir, never under the user's home cache
 _INDEX_TMP: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
 os.environ["RK_INDEX_DIR"] = _INDEX_TMP.name
@@ -2197,7 +2200,8 @@ def env(**kv: str | None) -> Iterator[None]:
 
 
 def test_session_id_lookup() -> None:  # arch1-r6 R12, I6
-    """The one lookup: RK_SESSION_ID, else CLAUDE_CODE_SESSION_ID, stripped, else ''."""
+    """The one lookup: RK_SESSION_ID, else CODEX_THREAD_ID, else CLAUDE_CODE_SESSION_ID,
+    stripped, else ''."""
     cases: list[tuple[dict[str, str | None], str]] = [
         ({"RK_SESSION_ID": "rk-1", "CLAUDE_CODE_SESSION_ID": None}, "rk-1"),
         ({"RK_SESSION_ID": None, "CLAUDE_CODE_SESSION_ID": "cc-1"}, "cc-1"),
@@ -2205,10 +2209,23 @@ def test_session_id_lookup() -> None:  # arch1-r6 R12, I6
         ({"RK_SESSION_ID": " \n", "CLAUDE_CODE_SESSION_ID": " cc-1 "}, "cc-1"),
         ({"RK_SESSION_ID": None, "CLAUDE_CODE_SESSION_ID": None}, ""),
         ({"RK_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": ""}, ""),
+        ({"RK_SESSION_ID": None, "CODEX_THREAD_ID": "cx",
+          "CLAUDE_CODE_SESSION_ID": "cc"}, "cx"),
+        ({"RK_SESSION_ID": "rk", "CODEX_THREAD_ID": "cx",
+          "CLAUDE_CODE_SESSION_ID": "cc"}, "rk"),
+        ({"RK_SESSION_ID": None, "CODEX_THREAD_ID": " \n",
+          "CLAUDE_CODE_SESSION_ID": "cc"}, "cc"),
+        ({"RK_SESSION_ID": None, "CODEX_THREAD_ID": None,
+          "CLAUDE_CODE_SESSION_ID": None}, ""),  # plain shell
     ]
     for kv, want in cases:
         with env(**kv):
             assert L.session_id() == want, (kv, L.session_id())
+    hook: ModuleType = rk._load_sibling("rk_hook_sid", "hook.py")
+    assert hook.SID_CHAIN == L.SID_CHAIN  # drift: hook.py keeps its own copy (D-288)
+    for kv, want in cases:  # and its lookup agrees
+        with env(**kv):
+            assert hook._env_sid() == want, (kv, hook._env_sid())
     with tempfile.TemporaryDirectory() as d:  # events carry it, RK_SESSION_ID wins
         repo: Path = new_repo(Path(d))
         with env(RK_SESSION_ID="rk-sess", CLAUDE_CODE_SESSION_ID="cc-sess"):
@@ -3381,15 +3398,16 @@ def test_claim_commands_and_display() -> None:  # R1, R3, R4
         with env(CLAUDE_CODE_SESSION_ID=None):
             out = raw_refused(repo, "stage-claim", "S-1")
             assert out.startswith(
-                "error: stage-claim S-1: no session id (RK_SESSION_ID or "
-                "CLAUDE_CODE_SESSION_ID unset)"
+                "error: stage-claim S-1: no session id (RK_SESSION_ID, "
+                "CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID unset)"
             ), out
             code, out, err = raw_err(repo, "stage-open", "S-3")  # opens, no claim
         assert code == 0 and out.endswith("refs: 1 rewritten\n"), out
         assert err == (
-            "note: S-3 not claimed: no session id (RK_SESSION_ID or "
-            "CLAUDE_CODE_SESSION_ID unset); a session takes it with "
-            "rk stage-claim S-3\n"
+            "note: S-3 not claimed: no session id (RK_SESSION_ID, "
+            "CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID unset); a session takes it with "
+            "rk stage-claim S-3 (parallel plain shells: export "
+            "RK_SESSION_ID=<a name of your own> in each first)\n"  # DB-235
         ), err
         assert L.load(repo)["S-3"].claim == "" and jl(repo)[-1]["ev"] == "set"
         # stage-close ends the claim; reopen claims it for the reopening session
@@ -5395,6 +5413,22 @@ def test_doctor_stamps_behind() -> None:
             f"AGENTS.md 2000-01-01a, kit {kit}",
             f"pm/kinds/paper.md 2000-01-01a, kit {kpaper}",
         ], out
+
+
+def test_doctor_sync_hint_follows_harness() -> None:
+    """DB-227: /rk-sync is a Claude Code skill; elsewhere the hint is `rk sync`."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / "AGENTS.md").write_text("<!-- research-kit: 2000-01-01a -->\n")
+        for harness, hint in (
+            ("claude-code", "/rk-sync"), ("codex", "rk sync"), ("none", "rk sync")
+        ):
+            with env(RK_HARNESS=harness):
+                assert group(
+                    doctor(repo)[1], f"rule file behind the kit (run {hint})"
+                ), harness
+                start: str = lrun(repo, "doctor", "--start")[1]
+                assert start.count(f": run {hint}") == 1, (harness, start)
 
 
 def test_doctor_stage_decisions_for_sign_off() -> None:
@@ -9511,10 +9545,12 @@ def td_branch(repo: Path, name: str, wt: bool = True, ahead: bool = False) -> Pa
     return path
 
 
-def td(repo: Path, *argv: str, harness: str = "claude-code") -> tuple[int, str]:
+def td(
+    repo: Path, *argv: str, harness: str | None = "claude-code"
+) -> tuple[int, str]:
     """(exit code, stdout) of rk teardown, git without the user's config; the
     tool is named (RK_HARNESS) so the `run it:` tail does not follow the gate's
-    own environment."""
+    own environment (None: RK_HARNESS unset, the tool is detected)."""
     with env(RK_HARNESS=harness):
         code, out, _ = raw_err(repo, "teardown", *argv)
     return code, out
@@ -9567,9 +9603,19 @@ def test_teardown_run_line_follows_harness() -> None:
             ("claude-code", "   (the user is asked once)"),
             ("none", "   (no guard asks here: get the user's yes first)"),
             ("no-such-tool", "   (no guard asks here: get the user's yes first)"),
+            ("codex", "   (Codex cannot ask: the user runs this line)"),  # F2
         ):
             code, out = td(repo, "T-1", harness=harness)
             assert code == 0 and out.splitlines()[-1] == base + tail, (harness, out)
+        # DB-240 m2: the tool detected from the session variables, no RK_HARNESS
+        asked: str = "   (the user is asked once)"
+        codex: str = "   (Codex cannot ask: the user runs this line)"
+        advisory: str = "   (no guard asks here: get the user's yes first)"
+        for kv, tail in (({"CLAUDE_CODE_SESSION_ID": "s"}, asked),
+                         ({"CODEX_THREAD_ID": "t"}, codex), ({}, advisory)):
+            with env(**{"CLAUDE_CODE_SESSION_ID": None, "CODEX_THREAD_ID": None, **kv}):
+                code, out = td(repo, "T-1", harness=None)
+                assert code == 0 and out.splitlines()[-1] == base + tail, (kv, out)
 
 
 def test_teardown_keeps_unfinished() -> None:

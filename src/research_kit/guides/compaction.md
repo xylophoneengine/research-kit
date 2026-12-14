@@ -31,6 +31,9 @@ In a repo with `pm/ledger.jsonl`, `rk handoff snapshot` writes `pm/handoffs/comp
 <!-- rk:for claude-code -->
 Claude Code: the plugin's compact hooks (`hooks/rk-hook.sh`, running `rk hook`) write the state file before every compact and print the post-compact lines; nobody runs the snapshot by hand.
 <!-- /rk:for -->
+<!-- rk:for codex -->
+Codex: the plugin's compact hooks (`rk hook`) write the state file before a compact and, when the session continues after it, print the pointer to this session's newest handoff. Codex takes no text from them for its own summary, so the pointer is all a compact carries. When the start block does not show after a compact, run `rk session-start --mode post` yourself.
+<!-- /rk:for -->
 <!-- rk:for none -->
 No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop, and `rk session-start --mode post` when a session resumes.
 <!-- /rk:for -->
@@ -57,12 +60,18 @@ No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop
 <!-- rk:for claude-code -->
    In Claude Code that is the line `/compact Read <handoff file path> first.`
 <!-- /rk:for -->
+<!-- rk:for codex -->
+   In Codex that is `/compact`. The kit cannot steer Codex's summary, so name the handoff file path in your message to the user; after the compact the start block names the newest handoff again.
+<!-- /rk:for -->
 
 ## Resume (session starts from a summary, or after a break)
 
 Do these before answering "where did we leave off" and before any next step:
 
 1. With a ledger: start from the open list (the session start block, `rk session-start`, prints it; else `rk list`), compare the summary's "Decisions and done work" section with `rk recent`, and log what is missing with receipts. Then read the handoff file. Without a ledger: read the handoff file.
+<!-- rk:for codex -->
+   On Codex the summary has no such section: compare `rk recent` with the handoff file instead.
+<!-- /rk:for -->
 2. Check each claim against the repo: `git log`, `git status` per worktree, tags, the files the handoff names.
 3. For each agent under In flight, look at who is running (via {{ROSTER}}):
    - running: ask it for its state (via {{MESSAGE}});

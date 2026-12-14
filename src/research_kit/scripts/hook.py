@@ -2,18 +2,24 @@
 
     rk hook pre-tool      PreToolUse, by tool_name: Agent, SendMessage, Edit, Write,
                           MultiEdit, AskUserQuestion: the ledger guard (and recall's file
-                          / question pointers); any other (Bash, PowerShell): the delete
-                          guard (deny deletes, ask for some)
+                          / question pointers); Bash, PowerShell: the delete guard (deny
+                          deletes, ask for some); Codex's apply_patch (also run through
+                          its shell): the patch guard; its spawn_agent, followup_task,
+                          send_message: the task-name guard; any other tool: no output
     rk hook start         SessionStart startup|resume|clear|fork: the start block
-    rk hook pre-compact   PreCompact: the compaction instructions
+    rk hook pre-compact   PreCompact: the compaction instructions (Codex: the state
+                          file only)
     rk hook post-compact  SessionStart compact: the compaction lines
     rk hook prompt        UserPromptSubmit: a compact was announced, pointers
 
-Run by the Claude Code launcher (adapters/claude-code/hooks/rk-hook.sh, D-421), which
-finds rk and, while rk is missing, too old or broken, refuses on its own what a guard
-protects and says so (D-284, D-297). The hooks reach the core only by running the
-installed rk as a subprocess (I3, D-288: $RK_BIN, rk on PATH, ~/.local/bin/rk). Hook
-input is JSON on stdin; unparsable input means no opinion (exit 0).
+Run by the plugin's launcher (adapters/plugin/hooks/rk-hook.sh, D-421, shared by
+Claude Code and Codex), which finds rk and, while rk is missing, too old or broken,
+refuses on its own what a guard protects and says so (D-284, D-297). The hooks file
+sets RK_HARNESS; hook.py branches on RK_HARNESS=codex (0.3.3 W3 ends 0.3.2's R5): an
+ask becomes a deny, the project is stdin cwd, the plugin root PLUGIN_ROOT, and the
+compaction texts name rk guide compaction. The hooks reach the core only by running
+the installed rk as a subprocess (I3, D-288: $RK_BIN, rk on PATH, ~/.local/bin/rk).
+Hook input is JSON on stdin; unparsable input means no opinion (exit 0).
 stdlib only, json instead of jq, PureWindowsPath for paths. Python 3.9 (macOS system).
 """
 
@@ -35,6 +41,11 @@ from pathlib import Path, PureWindowsPath
 # The hook's Python runs on Windows: native (win32), or MSYS / Cygwin under Git Bash
 # (their sys.platform is "msys" / "cygwin" and os.name is "posix").
 WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name == "nt"
+# the session id lookup order: this module may not import ledger (D-288), so it keeps
+# its own copy of ledger.SID_CHAIN; test_ledger compares the two
+SID_CHAIN: tuple[str, ...] = (
+    "RK_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"
+)
 # ponytail: the PS_* rules (PowerShell, cmd) read the text of the command, so
 # obfuscation passes: Re`move-Item, & (Get-Command Remove-Item), a base64 string through
 # Invoke-Expression, Start-Process cmd -ArgumentList '/c del x', wsl rm, pwsh /ec. The
@@ -336,10 +347,27 @@ PRUNE: frozenset[str] = frozenset(
 # ---- shared -------------------------------------------------------------------
 
 
+def _codex() -> bool:
+    """The hook runs under Codex: codex-hooks.json sets RK_HARNESS=codex (W1)."""
+    return os.environ.get("RK_HARNESS") == "codex"
+
+
+def _project(data: dict[str, object]) -> str:
+    """The session's project folder: under Codex stdin cwd (a CLAUDE_PROJECT_DIR is
+    inherited from a Claude Code shell, S13); else CLAUDE_PROJECT_DIR, then stdin
+    cwd; else the current folder."""
+    if _codex():
+        return _field(data, "cwd") or os.getcwd()
+    return os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
+
+
 def _plugin() -> str:
-    """The plugin root Claude Code exports to its hooks; '' when unset (m15: hook.py
+    """The plugin root the harness exports to its hooks (Claude Code:
+    CLAUDE_PLUGIN_ROOT; Codex: PLUGIN_ROOT first, S17); '' when unset (m15: hook.py
     lives in the rk package, its own path names no plugin; the kit notice and R7 are
     then skipped)."""
+    if _codex():
+        return os.environ.get("PLUGIN_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROOT", "")
     return os.environ.get("CLAUDE_PLUGIN_ROOT", "")
 
 
@@ -412,7 +440,14 @@ def _rk_cmd() -> str:
     return f'"{rk}"' if rk and not _on_path(rk) else "rk"
 
 
+# D-450: Codex shows a hook's "ask" no prompt, so under Codex every ask is denied with
+# this line (the launcher's own refusal carries a copy, W3)
+CODEX_ASK: str = "Codex cannot ask: the user runs this line in their own terminal."
+
+
 def _deny(reason: str, decision: str = "deny") -> int:
+    if decision == "ask" and _codex():
+        reason, decision = f"{reason} {CODEX_ASK}", "deny"
     out: dict[str, object] = {"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": decision,
         "permissionDecisionReason": reason,
@@ -463,6 +498,16 @@ def _field(data: dict[str, object], *keys: str) -> str:
     v: object = data
     for k in keys:
         v = v.get(k) if isinstance(v, dict) else None
+    return v if isinstance(v, str) else ""
+
+
+def _command(data: dict[str, object]) -> str:
+    """tool_input.command; a list (an exec form, ["bash", "-lc", ...]) is joined with
+    shlex.join, so it is judged rather than passed (M1: fails closed)."""
+    v: object = data.get("tool_input")
+    v = v.get("command") if isinstance(v, dict) else None
+    if isinstance(v, list):
+        return shlex.join(str(x) for x in v)
     return v if isinstance(v, str) else ""
 
 
@@ -2463,17 +2508,18 @@ def _team_pass(m: list[str], repo: str) -> bool:
 def guard_delete(data: dict[str, object] | None) -> int:
     if data is None:
         return 0
-    cmd: str = _field(data, "tool_input", "command")
+    cmd: str = _command(data)
     if not cmd:
+        return 0
+    # Codex may run apply_patch through the shell (a heredoc): its patch headers get
+    # the patch guard's checks first, then the shell rules below
+    if _codex() and APPLY_PATCH_RE.search(cmd) and _patch_deny(data, True):
         return 0
     powershell: bool = _field(data, "tool_name") == "PowerShell"
     agent: bool = _teammate(data)
     decision, why, waste = _verdict(cmd, powershell, True)
     if decision == "ledger":  # hunt finding 6: as the ledger guard, in its repos only
-        root: str = (
-            os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
-        )
-        if _ledger_root(root) is not None:
+        if _ledger_root(_project(data)) is not None:
             return _deny(_guarded_reason(why))
         decision, why, waste = _verdict(cmd, powershell, False)
     # a teammate's prompt may never reach the user: what would ask is denied
@@ -2492,15 +2538,7 @@ def guard_delete(data: dict[str, object] | None) -> int:
     if decision == "ask":
         return _deny(why, "ask")
     if decision == "deny":
-        return _deny(
-            f"{TO_WASTE} Lead: run the research-kit waste helper (bash "
-            f"{shlex.quote(shipped('waste.sh'))}"
-            ' <who> "<reason>" <path>); it asks the user. '
-            "Temp/scratchpad files: leave them. If the delete word is only text (a "
-            "report, a doc, a commit message) and the same command also runs "
-            "something, split it, or write that file with the Write tool instead of "
-            "a heredoc. Never rephrase the delete to get around this."
-        )
+        return _delete_deny()
     # Subagents never run the waste helper: the lead does, so its prompt reaches the
     # user. (Naming it in a plain line whose every command only reads, judged on the
     # words bash hands over, is not running it: _waste_read_only, DB-159. That reading
@@ -2513,14 +2551,189 @@ def guard_delete(data: dict[str, object] | None) -> int:
         return _deny(f"{TO_WASTE} Never rephrase the delete to get around this.")
     # M (D-286): the rules above had no opinion; a teammate's line in a ledger repo
     if agent and not powershell:
-        repo: str | None = _ledger_root(
-            os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
-        )
+        repo: str | None = _ledger_root(_project(data))
         cwd: str = _field(data, "cwd") or os.getcwd()  # git and cp sources (F2, F3)
         # D-309: a proven line gets no decision either; the hooks never allow
         if repo is not None and _team_deny(cmd, repo, cwd):
             return _deny(TEAM_DENY)
     return 0
+
+
+def _delete_deny() -> int:
+    """The delete guard's deny (waste.sh text), for a Bash delete and a Codex patch's
+    Delete File alike. Codex has no permission prompt to stand for the user's yes, so
+    there the lead asks first (D-460, C16). Codex texts name no Claude tool (G4): its
+    way to write a file is apply_patch."""
+    ask: str = (
+        "ask the user first (numbered options), then run it." if _codex()
+        else "it asks the user."
+    )
+    write: str = "apply_patch" if _codex() else "the Write tool"
+    return _deny(
+        f"{TO_WASTE} Lead: run the research-kit waste helper (bash "
+        f"{shlex.quote(shipped('waste.sh'))}"
+        f' <who> "<reason>" <path>); {ask} '
+        "Temp/scratchpad files: leave them. If the delete word is only text (a "
+        "report, a doc, a commit message) and the same command also runs "
+        f"something, split it, or write that file with {write} instead of "
+        "a heredoc. Never rephrase the delete to get around this."
+    )
+
+
+# ---- Codex: apply_patch and the task-name guard (W3) ---------------------------
+
+# the file headers of a Codex patch; a "+" body line is never one (Add File content).
+# codex-rs reads each line trimmed (padding around a marker, Unicode whitespace too),
+# so the padding is allowed here and kept out of the path (fails closed)
+PATCH_HEAD_RE: re.Pattern[str] = re.compile(
+    r"^[^\S\n]*\*\*\* (Add File|Update File|Delete File|Move to): (.+?)[^\S\n]*$",
+    re.M,
+)
+# a shell line that runs apply_patch (codex-rs also takes applypatch and its arg0 flag
+# --codex-run-as-apply-patch), e.g. a heredoc
+APPLY_PATCH_RE: re.Pattern[str] = re.compile(r"\bapply[_-]?patch\b")
+
+
+def guard_patch(data: dict[str, object] | None) -> int:
+    """Codex apply_patch: `_patch_deny` over its text; else no output."""
+    if data is not None:
+        _patch_deny(data)
+    return 0
+
+
+def _patch_deny(data: dict[str, object], shell: bool = False) -> bool:
+    """The patch headers of `tool_input.command` (the apply_patch tool, or with
+    `shell` a shell line running apply_patch under Codex): in a ledger repo a path
+    only rk writes gets the ledger guard's deny (the Edit rule); a Delete File gets
+    the verdict `rm <path>` gets, everywhere (F1). True when it printed a deny. A
+    relative path is read from every folder `_patch_bases` names; when it cannot read
+    one, a relative path whose file name is one only rk writes counts as that file
+    (fails closed)."""
+    cwd: str = _field(data, "cwd") or os.getcwd()
+    heads: list[tuple[str, str]] = PATCH_HEAD_RE.findall(_command(data))
+    if _ledger_root(_project(data)) is not None:
+        bases, unread = _patch_bases(data, cwd, shell)
+        for _, path in heads:
+            what: str | None = None
+            for p in [os.path.join(b, path) for b in bases]:
+                what = guarded_file(p) or guarded_file(os.path.realpath(p))
+                if what:
+                    break
+            if what is None and unread and not os.path.isabs(path):
+                name: str = ntpath.basename(path)
+                what = guarded_file(f"pm/{name}") or guarded_file(f"pm/stages/s/{name}")
+            if what:
+                _deny(_guarded_reason(what))
+                return True
+    for kind, path in heads:
+        rm: str = f"rm -- {shlex.quote(os.path.join(cwd, path))}"
+        if kind == "Delete File" and _verdict(rm, False, True)[0] == "deny":
+            _delete_deny()
+            return True
+    return False
+
+
+# a cd target bash would change before using it: a variable, a command, ~, an option
+# (cd -, cd -P), a glob or brace, or no target (an operator follows: cd goes home)
+_UNREAD_CD: re.Pattern[str] = re.compile(r"^[-~]|[$`*?\[{}();<>|&]|^$")
+# over a whole shell line with quotes and backslashes off: a cd or pushd word, and GNU
+# env's folder change (-C in a short option cluster, a --c prefix of --chdir; -S, a
+# --s prefix, can carry either) in a word after an env word. `_ENV_CHDIR` is searched
+# once, in the tail after the first env word: it holds every later env word's tail
+# (one search per env word, as an `env\s.*` pattern does, is quadratic)
+_CD_WORD: re.Pattern[str] = re.compile(r"(?<![\w.-])(cd|pushd)(?![\w.-])")
+_ENV_WORD: re.Pattern[str] = re.compile(r"(?<![\w.-])env\s")
+_ENV_CHDIR: re.Pattern[str] = re.compile(r"(?<=\s)(-[^-\s]*[CS]|--[cs])")
+
+
+def _patch_bases(
+    data: dict[str, object], cwd: str, shell: bool
+) -> tuple[list[str], bool]:
+    """(the folders a relative patch header may be read from, True when one cannot be
+    read). They are stdin cwd, cwd/tool_input.workdir when it is a string (I1), and
+    for a shell line each literal cd or pushd target in the text before the patch,
+    joined to each of those two and to the cd before it. A target `_UNREAD_CD`
+    matches, or a text that does not split (shlex), cannot be read (fails closed); so
+    can a cd the walk did not read (more `_CD_WORD` hits in the whole line than cd
+    words read: one after a patch text, inside quotes) and an env -C (`_ENV_CHDIR`).
+    ponytail: a directory change the words do not show (c$'d', $CD, a function) is
+    not seen; the ledger rules then read the path from stdin cwd only."""
+    wd: str = _field(data, "tool_input", "workdir")
+    starts: list[str] = [cwd] + ([os.path.join(cwd, wd)] if wd else [])
+    bases: list[str] = list(starts)
+    if not shell:
+        return bases, False
+    cmd: str = _command(data)
+    text: str = re.split(r"^[^\S\n]*\*\*\* ", cmd, maxsplit=1, flags=re.M)[0]
+    lex: shlex.shlex = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""  # bash reads x#; cd pm as a word, then the cd: so does this
+    try:
+        words: list[str] = list(lex)
+    except ValueError:
+        return bases, True
+    unread: bool = False
+    here: str = starts[-1]
+    for i, w in enumerate(words):
+        if w not in ("cd", "pushd"):
+            continue
+        t: str = words[i + 1] if i + 1 < len(words) else ""
+        if _UNREAD_CD.search(t):
+            unread = True
+            continue
+        here = os.path.join(here, t)
+        bases += [os.path.join(s, t) for s in starts] + [here]
+    plain: str = re.sub(r"[\"'\\]", "", cmd)
+    read: int = sum(w in ("cd", "pushd") for w in words)
+    env: re.Match[str] | None = _ENV_WORD.search(plain)
+    if len(_CD_WORD.findall(plain)) > read or (
+        env is not None and _ENV_CHDIR.search(plain[env.end() - 1:]) is not None
+    ):
+        unread = True
+    return bases, unread
+
+
+# D-451, D-456: a Codex spawn names its task (Codex allows only [a-z0-9_] in a name);
+# the hook reads only task_name and target (message is encrypted, S7, S24)
+TASK_NAME_RE: re.Pattern[str] = re.compile(r"t_([0-9]+)(_[a-z0-9_]+)?")  # fullmatch
+CODEX_TEAM_TOOLS: dict[str, str] = {
+    "collaborationspawn_agent": "task_name",
+    "collaborationfollowup_task": "target",
+    "collaborationsend_message": "target",
+}
+SPAWN_FORM: str = (
+    "Codex spawns name their task: task_name t_<n> or t_<n>_<name> ([a-z0-9_] only, "
+    "e.g. t_357_jr1) for an open task T-<n>; write the brief first with rk "
+    "task-brief T-<n> --to <name>."
+)
+
+
+def codex_team_guard(data: dict[str, object] | None) -> int:
+    """Codex spawn_agent (task_name), followup_task and send_message (target) from the
+    lead in a ledger repo: deny unless the name is t_<n>[_<name>] and rk brief-check
+    passes T-<n> (open: it is set running); a target root or /root passes, a canonical
+    /root/... is judged by its last segment. A child's call (agent_id) and any call
+    outside a ledger repo get no output, as the Claude Code brief guard."""
+    if data is None:
+        return 0
+    root: str | None = _ledger_root(_project(data))
+    if root is None or _field(data, "agent_id"):
+        return 0
+    tool: str = _field(data, "tool_name")
+    key: str = CODEX_TEAM_TOOLS[tool]
+    name: str = _field(data, "tool_input", key)
+    if key == "target":
+        if name in ("root", "/root"):
+            return 0
+        if name.startswith("/root/"):
+            name = name.rsplit("/", 1)[-1]
+    m: re.Match[str] | None = TASK_NAME_RE.fullmatch(name)
+    if m is None:
+        return _deny(SPAWN_FORM)
+    return _brief_check(
+        root, f"DELIVERABLE: codex {tool}\nTASK: T-{int(m.group(1))}\n",
+        _hook_sid(data), SPAWN_FORM,
+    )
 
 
 # ---- ledger-guard -------------------------------------------------------------
@@ -2674,24 +2887,38 @@ def ledger_guard(data: dict[str, object] | None) -> int:
         return 0
     if _teammate(data):  # only the lead hands out work (DB-218)
         return 0
-    if not _rk_bin():  # R5: the brief cannot be checked, so it is refused
-        return _deny(f"A team brief is checked by rk brief-check. {INSTALL}")
     # the env's session id wins, as before; else the one on its event
     sid: str = os.environ.get("CLAUDE_CODE_SESSION_ID") or _field(data, "session_id")
-    rc, out = _rk_run(
-        ["brief-check", "--who", "hook"], root, sid=sid,
-        stdin=text.rstrip("\n") + "\n",
-    )
-    if _HUNG[0]:  # fails closed, as with rk missing (D-284; crit1 m1)
-        return _deny(  # rk is installed, only slow: no install line (DB-174)
-            f"A team brief is checked by rk brief-check; rk did not answer in "
-            f"{_rk_timeout():g} s, so the brief is refused; send it again once rk "
-            f"answers. {_slow_rk()}"
+    return _brief_check(root, text, sid)
+
+
+def _brief_check(root: str, text: str, sid: str, lead: str = "") -> int:
+    """`rk brief-check` of the brief `text` in `root` as session `sid` (the brief
+    guards of Claude Code and Codex): no output when it passes; else a deny, starting
+    with `lead` when given (Codex: rk's text speaks of TASK: lines it never sees): rk
+    refused, rk is missing (R5: the brief cannot be checked) or rk did not answer
+    (fails closed, as with rk missing: D-284; crit1 m1)."""
+    if not _rk_bin():
+        why: str = f"A team brief is checked by rk brief-check. {INSTALL}"
+    else:
+        rc, out = _rk_run(
+            ["brief-check", "--who", "hook"], root, sid=sid,
+            stdin=text.rstrip("\n") + "\n",
         )
-    if rc == 0:
-        return 0
-    out = out.rstrip("\n") or f"ledger brief check failed (rk brief-check exit {rc})"
-    return _deny(out[:1000])
+        if _HUNG[0]:  # rk is installed, only slow: no install line (DB-174)
+            why = (
+                f"A team brief is checked by rk brief-check; rk did not answer in "
+                f"{_rk_timeout():g} s, so the brief is refused; send it again once "
+                f"rk answers. {_slow_rk()}"
+            )
+        elif rc == 0:
+            return 0
+        else:
+            why = (
+                out.rstrip("\n")
+                or f"ledger brief check failed (rk brief-check exit {rc})"
+            )[:1000]
+    return _deny(f"{lead} {why}" if lead else why)
 
 
 # ---- handoff ------------------------------------------------------------------
@@ -2704,12 +2931,19 @@ def _hook_input() -> dict[str, object]:
     return _stdin_json() or {}
 
 
+def _env_sid() -> str:
+    """The first non-blank variable of SID_CHAIN, else '' (ledger.session_id's copy)."""
+    for var in SID_CHAIN:
+        sid: str = os.environ.get(var, "").strip()
+        if sid:
+            return sid
+    return ""
+
+
 def _hook_sid(data: dict[str, object]) -> str:
-    """The session id of the hook input (`session_id`), else CLAUDE_CODE_SESSION_ID;
-    '' for neither."""
-    return _field(data, "session_id").strip() or os.environ.get(
-        "CLAUDE_CODE_SESSION_ID", ""
-    ).strip()
+    """The session id of the hook input (`session_id`), else `_env_sid()`; '' for
+    neither."""
+    return _field(data, "session_id").strip() or _env_sid()
 
 
 def _rk_lines(rk: str) -> None:
@@ -2753,10 +2987,12 @@ def _version_line(root: str) -> str:
     rv: str = m.group(1)
     if not pv or rv == pv:
         return ""
+    plugin: str = "the plugin: rk guide setup;" if _codex() else (
+        "the plugin with /plugin,"  # a Claude Code command
+    )
     return (
-        f"[research-kit] the plugin is {pv} but rk is {rv}: update both (the plugin "
-        'with /plugin, rk with "uv tool upgrade research-kit"), then start a new '
-        "session."
+        f"[research-kit] the plugin is {pv} but rk is {rv}: update both ({plugin} rk "
+        'with "uv tool upgrade research-kit"), then start a new session.'
     )
 
 
@@ -2891,10 +3127,19 @@ def snapshot(root: str, tok: str) -> str:
         return ""
 
 
+def _codex_shell() -> bool:
+    """rk runs in a Codex session: RK_HARNESS is codex, or it is empty and
+    CODEX_THREAD_ID is set (caps.detect's order; hook.py does not load caps, D-288).
+    For a CLI verb; a hook has RK_HARNESS from its hooks file (`_codex`)."""
+    named: str = os.environ.get("RK_HARNESS", "")
+    return named == "codex" or (not named and bool(os.environ.get("CODEX_THREAD_ID")))
+
+
 def snapshot_main(argv: list[str]) -> int:
     """`rk handoff snapshot [--token TOK]`: write the state file of this repo (the
-    ledger repo found from CLAUDE_PROJECT_DIR or the current folder), print its path;
-    TOK defaults to this session's token (`rk token` for RK_SESSION_ID or
+    ledger repo found from CLAUDE_PROJECT_DIR or the current folder; in a Codex
+    session from the current folder only), print its path; TOK defaults to this
+    session's token (`rk token` for the first of RK_SESSION_ID, CODEX_THREAD_ID,
     CLAUDE_CODE_SESSION_ID), none without a session id. Exit 1 when there is no
     ledger or the file cannot be written, 2 for a bad call."""
     tok: str | None = None
@@ -2908,7 +3153,11 @@ def snapshot_main(argv: list[str]) -> int:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", tok):
             print("error: --token takes letters, digits, . _ -", file=sys.stderr)
             return 2
-    root: str = _kit_root(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    # a Codex tool shell inherits a Claude Code shell's CLAUDE_PROJECT_DIR (F5)
+    root: str = _kit_root(
+        os.getcwd() if _codex_shell()
+        else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    )
     if not (
         (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(root)
     ):
@@ -2919,11 +3168,7 @@ def snapshot_main(argv: list[str]) -> int:
     if not os.environ.get("RK_BIN") and os.path.isfile(me) and os.access(me, os.X_OK):
         os.environ["RK_BIN"] = me  # shell run by path (uvx, a venv) still finds rk
     if tok is None:
-        sid: str = (
-            os.environ.get("RK_SESSION_ID", "").strip()
-            or os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
-        )
-        tok = _token(root, sid)
+        tok = _token(root, _env_sid())
     path: str = snapshot(root, tok)
     if not path:
         print("error: the state file could not be written", file=sys.stderr)
@@ -2964,11 +3209,14 @@ def handoff(mode: str) -> int:
     if mode not in ("pre", "post", "start"):
         print("usage: rk hook start|pre-compact|post-compact", file=sys.stderr)
         return 1
-    root: str = _kit_root(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    data: dict[str, object] = _hook_input()
+    root: str = _kit_root(
+        _project(data) if _codex()
+        else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    )
     ledger: bool = (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(
         root
     )
-    data: dict[str, object] = _hook_input()
     sid: str = _hook_sid(data)
     if mode != "pre":  # SessionStart: the kit this session now runs (R18)
         _note_kit_start(sid)
@@ -3035,6 +3283,8 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
     if mode == "pre":
         if ledger:
             snapshot(root, tok)
+        if _codex():  # G1: a Codex PreCompact hook cannot add to the summary
+            return
         print("Instructions for this summary (surviving-compaction hook):")
         if newest:
             print(f'1. First line of the summary: "Handoff file: {newest} (modified '
@@ -3053,10 +3303,13 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
         print(f"{5 if ledger else 4}. End with the single next step.")
         return
     if newest:
+        how: str = (
+            "read the handoff file and run the Resume steps of rk guide compaction"
+            if _codex() else "invoke the research-kit:surviving-compaction skill "
+            "with the Skill tool and run its Resume steps"
+        )
         print("[surviving-compaction] Context was just compacted. Before answering or "
-              "taking any next step, invoke the research-kit:surviving-compaction "
-              "skill with the Skill tool and run its Resume steps. Handoff file: "
-              f"{newest} (modified {when}).")
+              f"taking any next step, {how}. Handoff file: {newest} (modified {when}).")
     else:
         where: str = (
             f"in {_compact_dir(root)}" if (Path(_pm_root(root)) / "pm").is_dir()
@@ -3261,7 +3514,10 @@ def _note_kit_start(sid: str) -> None:
     same version as recorded keeps what it was told (DB-183: a compact in a
     versioned-cache folder still runs the old kit, the notice is not given again).
     A /clear starts a new session id (DB-194): the new conversation has no record
-    and is told once, as it never saw the notice."""
+    and is told once, as it never saw the notice. Not under Codex: this reads Claude
+    Code's plugin state."""
+    if _codex():
+        return
     path: Path | None = _kit_state(sid)
     version: str = _plugin_version()
     if path is None or not version:
@@ -3300,8 +3556,9 @@ def _kit_notice(sid: str, transcript: str) -> str:
     when nothing can be read or the state cannot be written (no notice rather than
     one per prompt), and when the installed kit is older than the start (DB-182).
     A kit read from another folder than this root (a versioned cache) loads only on
-    a restart: the line says restart, not compact (DB-183)."""
-    if not _plugin():  # m15: no plugin root, no kit to compare
+    a restart: the line says restart, not compact (DB-183). Not under Codex: this
+    reads Claude Code's plugin state."""
+    if _codex() or not _plugin():  # m15: no plugin root, no kit to compare
         return ""
     path: Path | None = _kit_state(sid)
     now, src = _kit_now()
@@ -3351,11 +3608,14 @@ def _kit_notice(sid: str, transcript: str) -> str:
 def prompt() -> int:
     data: dict[str, object] = _stdin_json() or {}
     text: str = _field(data, "prompt")
+    how: str = (
+        "run the Prepare steps of rk guide compaction." if _codex()
+        else 'invoke the Skill tool with skill "research-kit:surviving-compaction" '
+        "and run its Prepare steps."
+    )
     said: str = (
         "[surviving-compaction] The user announced a compact. Before anything else, "
-        'invoke the Skill tool with skill "research-kit:surviving-compaction" and '
-        "run its Prepare steps."
-        if text and len(text) < 300 and COMPACT_RE.search(text) else ""
+        f"{how}" if text and len(text) < 300 and COMPACT_RE.search(text) else ""
     )
     sid: str = _hook_sid(data)
     notice: str = _kit_notice(sid, _field(data, "transcript_path"))  # R18
@@ -3372,9 +3632,7 @@ def prompt() -> int:
         print(said)
     # 3.7 (c): pointers (slash commands too), skipped without any lookup for a short
     # prompt, a teammate, no session id, recall off, or a folder without a ledger
-    root: str = _kit_root(
-        os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
-    )
+    root: str = _kit_root(_project(data))
     if (
         len(text.strip()) < 12 or not sid
         or not (Path(_pm_root(root)) / "pm" / "ledger.jsonl").is_file()
@@ -3396,8 +3654,8 @@ def _utf8_stdio() -> None:
 
 
 # PreToolUse, by tool_name (m14, arch4 I5): the tools of the ledger guard's matcher; Bash,
-# PowerShell or none named (the 0.3.1 guard rows send none) go to the delete guard; any
-# other tool: no output
+# PowerShell or none named (the 0.3.1 guard rows send none) go to the delete guard;
+# Codex's apply_patch and CODEX_TEAM_TOOLS to theirs (W3); any other tool: no output
 LEDGER_TOOLS: frozenset[str] = frozenset(
     {"Agent", "SendMessage", "Edit", "Write", "MultiEdit", "AskUserQuestion"}
 )
@@ -3410,15 +3668,35 @@ EVENTS: tuple[str, ...] = ("start", "pre-compact", "post-compact", "prompt", "pr
 
 def main(argv: list[str]) -> int:
     """`rk hook <event>` (D-421): the hook's output, exit 0; exit 2 for an unknown
-    event (the launcher then shows its notice and, for pre-tool, refuses on its own)."""
+    event (the launcher then shows its notice and, for pre-tool, refuses on its own).
+    Under Codex, plain text whose first non-space character is `[` gets `# ` in front:
+    Codex parses stdout starting with `[` or `{` as JSON and drops our text (T8 live
+    run); our JSON output starts with `{` and passes untouched."""
     _START[:] = [time.monotonic()]  # HOOK_BUDGET counts from here
     _utf8_stdio()
     event: str = argv[0] if len(argv) == 1 else ""
+    if not _codex():
+        return _dispatch(event)
+    buf: io.StringIO = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc: int = _dispatch(event)
+    finally:
+        out: str = buf.getvalue()
+        sys.stdout.write("# " + out if out.lstrip().startswith("[") else out)
+    return rc
+
+
+def _dispatch(event: str) -> int:
     if event == "pre-tool":
         data: dict[str, object] | None = _stdin_json()
         tool: str = _field(data, "tool_name") if data is not None else ""
         if tool in LEDGER_TOOLS:
             return ledger_guard(data)
+        if tool == "apply_patch":
+            return guard_patch(data)
+        if tool in CODEX_TEAM_TOOLS:
+            return codex_team_guard(data)
         return guard_delete(data) if tool in SHELL_TOOLS else 0
     if event in HANDOFF_EVENTS:
         return handoff(HANDOFF_EVENTS[event])

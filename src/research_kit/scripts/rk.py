@@ -127,8 +127,8 @@ entries are exempt):
   rk stage-open S-n [--follows S-m]   (a planned stage gets the
       next NN, its folder P-<n>-... is renamed, refs are rewritten; several
       stages may be open, also of one kind; stage-open, add stage --open and
-      reopen of a stage claim it for the calling session, RK_SESSION_ID or
-      CLAUDE_CODE_SESSION_ID)
+      reopen of a stage claim it for the calling session, the first of
+      RK_SESSION_ID, CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID)
   rk stage-claim S-n   (the calling session claims open stage S-n,
       also from another session; one stage per session, its old claim ends;
       stage-close ends a claim; a claimed stage shows "running <sid8>"; add
@@ -191,9 +191,10 @@ each command prints its options with --help):
   rk story ...   rk trace <ID | PATH> ...
       (the project's story by stage and release; why an entry exists and what
       came of it)
-  rk caps   (the agent tool rk runs in: RK_HARNESS, else CLAUDE_CODE_SESSION_ID,
-      else none; its six verbs with their forms, its five guards as enforced or
-      advisory; exit 0)
+  rk caps   (the agent tool rk runs in: RK_HARNESS, else CODEX_THREAD_ID (codex),
+      else CLAUDE_CODE_SESSION_ID (claude-code), else none; its six verbs with
+      their forms, its five guards as enforced or advisory, a note when another
+      tool's hooks run; exit 0)
   rk guide [<topic>] [--for <harness>]   (the kit's long texts for the agent tool
       in use, or the one --for names; no topic: the topic list)
   rk handoff snapshot [--token TOK]   (write pm/handoffs/compact/auto-<stamp>
@@ -330,6 +331,11 @@ ledger: ModuleType = _load_sibling("rk_ledger", "ledger.py")
 STAMP_RE: re.Pattern[str] = ledger.STAMP_RE  # one pattern for sync and doctor
 
 
+def _harness() -> str:
+    """The detected harness (ledger's one detection, `_detected`)."""
+    return ledger._detected()
+
+
 def _read(path: Path) -> str:
     """UTF-8 on every OS (the Windows default is its code page, e.g. cp1252)."""
     return path.read_text(encoding="utf-8")
@@ -423,6 +429,7 @@ TIER_DEFAULT_MODEL: dict[str, str] = {
     "critic": "opus",
 }
 TIER_CLI: str = "claude"
+TIER_CLI_OF: dict[str, str] = {"claude-code": "claude", "codex": "codex"}
 TIER_EFFORT: str = "high"
 TIER_RE: re.Pattern[str] = re.compile(
     r"([a-z0-9-]+)[ \t]*,[ \t]*([A-Za-z0-9._-]+)[ \t]*,[ \t]*effort[ \t]+"
@@ -434,22 +441,33 @@ def tier_line(role: str, cli: str, model: str, effort: str) -> str:
     return f"Tier {role}: {cli}, {model}, effort {effort}"
 
 
-def tier_of(appendix: str, role: str) -> tuple[tuple[str, str, str], str]:
-    """((cli, model, effort) of `role` read from the appendix, a warning): the
-    role's default and '' for a missing line; the default and one line saying why for
-    a malformed one."""
+def tier_of(
+    appendix: str, role: str, harness: str = "none"
+) -> tuple[tuple[str, str, str], str]:
+    """((cli, model, effort) of `role` read from the appendix, a warning): the first
+    well-formed `Tier <role>:` line whose cli is the harness's (TIER_CLI_OF; a
+    harness not in the map takes the first well-formed line). With no such line
+    claude-code and none get the role's default, codex gets (codex, '', ''): Codex
+    picks the model; either with one line saying why when a malformed line was
+    seen."""
+    cli_of: str | None = TIER_CLI_OF.get(harness)
+    bad: str | None = None
+    for line in _field_re(f"Tier {role}").finditer(appendix):
+        m: re.Match[str] | None = TIER_RE.fullmatch(line.group(1))
+        if m is None:
+            bad = line.group(1) if bad is None else bad
+        elif cli_of is None or m.group(1) == cli_of:
+            return (m.group(1), m.group(2), m.group(3)), ""
     default: tuple[str, str, str] = (TIER_CLI, TIER_DEFAULT_MODEL[role], TIER_EFFORT)
-    value: str | None = get_field(appendix, f"Tier {role}")
-    if value is None:
+    used: str = f"the default ({', '.join(default[:2])}, effort {default[2]}) is used"
+    if harness == "codex":
+        default, used = ("codex", "", ""), "Codex picks the model"
+    if bad is None:
         return default, ""
-    m: re.Match[str] | None = TIER_RE.fullmatch(value)
-    if m is None:
-        return default, (
-            f'warning: appendix line "Tier {role}: {value}" is not '
-            f'"Tier {role}: <cli>, <model>, effort low|medium|high|xhigh"; the '
-            f"default ({', '.join(default[:2])}, effort {default[2]}) is used"
-        )
-    return (m.group(1), m.group(2), m.group(3)), ""
+    return default, (
+        f'warning: appendix line "Tier {role}: {bad}" is not '
+        f'"Tier {role}: <cli>, <model>, effort low|medium|high|xhigh"; {used}'
+    )
 
 
 def set_tiers(appendix: str) -> str:
@@ -471,14 +489,14 @@ def set_tiers(appendix: str) -> str:
     return appendix[: at.end()] + new + appendix[at.end() :]
 
 
-def repo_tier(repo: Path, role: str) -> tuple[str, str, str]:
+def repo_tier(repo: Path, role: str, harness: str = "none") -> tuple[str, str, str]:
     """`tier_of` for the AGENTS.md of `repo` (the defaults without a readable one);
     a warning goes to stderr."""
     try:
         app: str = split(_read(repo / "AGENTS.md"), "repo AGENTS.md")[1]
     except (OSError, UnicodeDecodeError, SystemExit):  # no file, or no appendix
         app = ""
-    tier, warn = tier_of(app, role)
+    tier, warn = tier_of(app, role, harness)
     if warn:
         print(warn, file=sys.stderr)
     return tier
@@ -818,11 +836,14 @@ def cmd_init(
             repo_dir / ".gitattributes", ".gitattributes", "gitattributes",
             GI_START, GI_END, True,
         )  # fmt: skip
-    ensure_compact_block(repo_dir, True)
+    claude_code: bool = _harness() == "claude-code"  # CLAUDE.md is Claude Code's
+    if claude_code:
+        ensure_compact_block(repo_dir, True)
+    compact: str = ", CLAUDE.md Compact Instructions block" if claude_code else ""
     print(f"created {target} (template {stamp(template)}), mode {mode}, "
           f"git policy '{GIT_POLICIES[git_policy]}', kinds {', '.join(kinds)}")
     print(f"created pm/ ({len(dirs)} dirs, {len(files)} skeleton files), "
-          f"{ignored}, CLAUDE.md Compact Instructions block")
+          f"{ignored}{compact}")
     return 0
 
 
@@ -1033,13 +1054,19 @@ def cmd_sync(
                       "remove it by hand")
 
     claude: Path = repo_dir / "CLAUDE.md"
+    # CLAUDE.md is Claude Code's: only it gets one made. An existing one is repointed
+    # under any harness, since the migration below is written once (T6 m1)
+    claude_code: bool = _harness() == "claude-code"
     ptr_old: str = claude.read_bytes().decode() if claude.exists() else ""
     ptr_new: str = repoint_paper_readme(ptr_old) if legacy else ptr_old
     if ptr_new != ptr_old:
         print(f"\n== CLAUDE.md == pointer {LEGACY_README} -> {NEW_README}\n"
               f"{_diff(ptr_old, ptr_new, 'CLAUDE.md')}")
 
-    compact_changed, compact_diff = ensure_compact_block(repo_dir, False)
+    compact_changed: bool = False
+    compact_diff: str = ""
+    if claude_code:
+        compact_changed, compact_diff = ensure_compact_block(repo_dir, False)
     if compact_changed:
         print(f"\n== CLAUDE.md == Compact Instructions block\n{compact_diff}")
 

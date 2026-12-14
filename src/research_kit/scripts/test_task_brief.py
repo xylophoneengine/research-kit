@@ -26,7 +26,9 @@ HERE: Path = Path(__file__).resolve().parent
 PKG: Path = HERE.parent
 RK: Path = HERE / "rk.py"
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_task_brief-"))
-DENY_ENV: tuple[str, ...] = ("CLAUDE_CODE_SESSION_ID", "RK_SESSION_ID", "RK_HARNESS")
+DENY_ENV: tuple[str, ...] = (
+    "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "RK_SESSION_ID", "RK_HARNESS"
+)
 NOTE: str = (
     "DELIVERABLE: the demo module at src/demo.py NOT IN SCOPE: the other modules "
     "CHECK: python3 -m unittest"
@@ -114,11 +116,34 @@ def brief_text(r: Path, harness: str) -> str:
 
 
 def test_golden_per_harness() -> None:
-    for harness in ("claude-code", "none"):
+    for harness in ("claude-code", "codex", "none"):
         r: Path = repo(f"gold-{harness}")
         got: str = brief_text(r, harness)
         want: str = golden(harness).read_text(encoding="utf-8")
         assert got == want, f"{harness}: differs from {golden(harness).name}:\n{got}"
+
+
+def test_codex_brief_names_the_codex_way() -> None:
+    """The Claude Code lines of the template (the REPORT* name rule, the Edit/Write
+    tools, the Agent subagent types) stay out of the Codex brief; its own lines name
+    apply_patch, the 4000 character limit (which holds on Codex) and the final
+    message."""
+    template: list[str] = (PKG / "template" / "task-brief.md").read_text(
+        encoding="utf-8"
+    ).splitlines()
+    rule: str = next(x for x in template if x.startswith("Never name a file an agent"))
+    cc: str = brief_text(repo("codex-cc"), "claude-code")
+    codex: str = brief_text(repo("codex-own"), "codex")
+    assert rule in cc and rule not in codex
+    for gone in ("Edit/Write", "research-kit:fetcher", "Reported to lead"):
+        assert gone in cc and gone not in codex, gone
+    assert "4000" in cc and "4000" in codex  # the length limit holds on Codex too
+    for kept in ("wait_agent", "apply_patch", "`/root`"):
+        assert kept in codex and kept not in cc, kept
+    # the final-message form and the TO-WASTE addendum are stated once each
+    assert codex.count("DONE <report path> or BLOCKED <reason>") == 1, codex
+    assert codex.count("adds `TO-WASTE: <n>`") == 1, codex
+    assert "followup_task" not in codex, "followup_task is the lead's tool"
 
 
 def test_stdout_lines_and_the_task_is_marked_running() -> None:
@@ -135,7 +160,7 @@ def test_stdout_lines_and_the_task_is_marked_running() -> None:
 
 
 def test_the_brief_passes_rk_brief_check() -> None:
-    for harness in ("claude-code", "none"):
+    for harness in ("claude-code", "codex", "none"):
         r: Path = repo(f"check-{harness}", [event(3, "T-2", "task", "other", "open")])
         run(["task-brief", "T-1", "--to", "sr2"], r, harness)
         (f,) = team_dir(r).glob("sr2-brief-T-1-r1.md")
@@ -283,11 +308,22 @@ APPENDIX: str = "# Rules\n\n## Project appendix\n\nMode: full\nGit policy: user 
 
 
 def test_the_tier_comes_from_the_appendix_else_the_default() -> None:
-    r: Path = repo("tier", agents=APPENDIX + "Tier senior: codex, gpt-5.1, effort xhigh\n")
+    # the line is the one of the harness's CLI (spec deviation 3); Codex without a
+    # codex line for the role lets Codex pick the model
+    r: Path = repo(
+        "tier", agents=APPENDIX + "Tier senior: codex, gpt-5.1, effort xhigh\n"
+        "Tier senior: claude, sonnet, effort high\n"
+    )
     p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr1"], r)
+    assert p.stdout.splitlines()[-1] == "tier senior: claude, sonnet, effort high"
+    p = run(["task-brief", "T-1", "--to", "sr1"], r, "codex")
     assert p.stdout.splitlines()[-1] == "tier senior: codex, gpt-5.1, effort xhigh"
     p = run(["task-brief", "T-1", "--to", "exp1"], r)  # no expert line: the default
     assert p.stdout.splitlines()[-1] == "tier expert: claude, opus, effort high"
+    p = run(["task-brief", "T-1", "--to", "exp1"], r, "codex")
+    assert p.stdout.splitlines()[-1] == (
+        "no codex tier line for expert: Codex picks the model"
+    )
     r2: Path = repo("tier-bad", agents=APPENDIX + "Tier senior: claude sonnet high\n")
     p = run(["task-brief", "T-1", "--to", "sr1"], r2)
     assert p.returncode == 0, p.stdout
@@ -350,11 +386,13 @@ def test_zero_denylist_hits_under_none() -> None:
     text: str = golden("none").read_text(encoding="utf-8")
     assert ps.scan_text(text) == [], ps.scan_text(text)
     assert ps.scan_text(brief_text(repo("deny-none"), "none")) == []
+    assert ps.scan_text(golden("codex").read_text(encoding="utf-8")) == []  # G4
+    assert ps.scan_text(brief_text(repo("deny-codex"), "codex")) == []
     assert ps.scan_text(golden("claude-code").read_text(encoding="utf-8")) != []  # sane
 
 
 def test_the_team_and_brief_guides_point_at_the_command_and_name_no_model() -> None:
-    for h in ("claude-code", "none"):
+    for h in ("claude-code", "codex", "none"):
         for topic in ("team", "brief"):
             p: subprocess.CompletedProcess[str] = run(["guide", topic, "--for", h], TMP, h)
             assert p.returncode == 0, p.stderr

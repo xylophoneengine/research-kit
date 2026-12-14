@@ -27,7 +27,7 @@ HERE: Path = Path(__file__).resolve().parent
 RK: Path = HERE / "rk.py"
 PKG: Path = HERE.parent
 REPO: Path = HERE.parents[2]
-SKILLS: Path = REPO / "adapters" / "claude-code" / "skills"
+SKILLS: Path = REPO / "adapters" / "plugin" / "skills"
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_guide-"))
 MODELS: re.Pattern[str] = re.compile(r"haiku|sonnet|opus|fable", re.I)
 
@@ -77,7 +77,7 @@ def _forms(harness: str) -> dict[str, dict[str, str]]:
 
 def test_every_topic_prints_for_every_harness() -> None:
     """R7: at most 20,000 bytes, no {{, no marker line, no CLAUDE_PLUGIN_ROOT; under
-    none no denylist hit (G1)."""
+    none and codex no denylist hit (G1, G4)."""
     topics: list[str] = guide.topics()
     assert {"setup", "sync", "close", "import", "ledger", "team", "brief", "architect",
             "compaction", "waste", "zotero", "harness"} <= set(topics), topics
@@ -90,7 +90,7 @@ def test_every_topic_prints_for_every_harness() -> None:
             assert "{{" not in out, where
             assert not guide.MARK_RE.search(out), where
             assert "CLAUDE_PLUGIN_ROOT" not in out, where
-            if h == caps.FALLBACK:
+            if h != "claude-code":  # G1 and G4: none and codex name no Claude tool
                 hits: list[str] = plain.scan_text(out)
                 assert not hits, (where, hits)
 
@@ -137,7 +137,9 @@ def test_render_selects_parts_and_fills_placeholders() -> None:
 
 def test_render_refuses_a_broken_text() -> None:
     bad: dict[str, str] = {
-        "unknown harness in a marker": "<!-- rk:for codex -->\nx\n<!-- /rk:for -->\n",
+        "unknown harness in a marker": (
+            "<!-- rk:for no-such-tool -->\nx\n<!-- /rk:for -->\n"
+        ),
         "unclosed part": "<!-- rk:for none -->\nx\n",
         "nested part": "<!-- rk:for none -->\n<!-- rk:for none -->\n<!-- /rk:for -->\n",
         "stray close": "x\n<!-- /rk:for -->\n",
@@ -152,7 +154,7 @@ def test_render_refuses_a_broken_text() -> None:
             continue
         raise AssertionError(f"{name}: rendered")
     try:
-        guide.render("x\n", "codex")
+        guide.render("x\n", "no-such-tool")
     except ValueError:
         pass
     else:
@@ -223,6 +225,54 @@ def test_cli_detects_the_harness() -> None:
         ["guide", "waste"], RK_HARNESS="none", CLAUDE_CODE_SESSION_ID="s1"
     )
     assert rc == 0 and named == plain
+
+
+# ---- 0.3.3 W4: the Codex and plain-shell parts (G4, DB-235, DB-240) ---------------
+
+
+def test_codex_parts_name_the_codex_way() -> None:
+    setup: str = rk(["guide", "setup", "--for", "codex"])[1]
+    for s in (
+        "codex plugin marketplace add", "codex plugin add research-kit@research-kit",
+        "/hooks", "Tier senior: codex, ", "list_agent_models", "GOALS.md",
+    ):
+        assert s in setup, s
+    assert "CLAUDE.md" not in setup, "CLAUDE.md is written only under Claude Code"
+    cc: str = rk(["guide", "setup", "--for", "claude-code"])[1]
+    assert "CLAUDE.md" in cc and "/hooks" not in cc
+    assert "\n\n\n" not in cc, "G3: no extra blank line in the claude-code render"
+    team: str = rk(["guide", "team", "--for", "codex"])[1]
+    assert "t_<n>_<name>" in team and "followup_task" in team
+    assert "asked once" not in team, "Codex cannot ask (DB-240 m5)"
+    assert "Codex cannot ask" in team
+    assert team.count("message a teammate only while its") == 1, "step 4 part"
+    assert "needs a new `crit1` spawn" in team and "`DONE <review path>`" in team
+    assert "refused delete" in team  # the narrowed Refused calls part
+    assert "asked once" in rk(["guide", "team", "--for", "claude-code"])[1]
+    comp: str = rk(["guide", "compaction", "--for", "codex"])[1]
+    assert "/compact" in comp and "Skill tool" not in comp
+    assert "compare `rk recent` with the handoff file" in comp  # Resume on Codex
+    assert "Instructions for this summary" not in comp
+    assert "numbered options" in rk(["guide", "waste", "--for", "codex"])[1]
+    for topic in ("zotero", "close", "sync"):
+        out: str = rk(["guide", topic, "--for", "codex"])[1]
+        assert "Claude Code" not in out and "`/rk" not in out, topic
+
+
+def test_none_setup_tells_parallel_shells_to_set_a_session_id() -> None:  # DB-235
+    assert "RK_SESSION_ID" in rk(["guide", "setup", "--for", "none"])[1]
+    assert "RK_SESSION_ID" not in rk(["guide", "setup", "--for", "claude-code"])[1]
+    assert "asked once" not in rk(["guide", "team", "--for", "none"])[1]  # DB-240 m5
+
+
+def test_harness_table_shows_only_its_own_column_off_claude_code() -> None:
+    for h in ("codex", "none"):
+        out: str = rk(["guide", "harness", "--for", h])[1]
+        others: list[str] = [k for k in caps.known() if k != h]
+        assert not any(f"| {k} " in out or f" {k} |" in out for k in others), (h, out)
+        assert f"| {h} |" in out, (h, out)
+    cc: str = rk(["guide", "harness", "--for", "claude-code"])[1]
+    assert all(f" {k} " in cc for k in caps.known()), cc
 
 
 # ---- R8: one copy of the verb forms; the team guide names no model --------------
@@ -308,7 +358,7 @@ def test_skill_stubs_point_at_existing_topics() -> None:
         if f.is_file() and f.name != "SKILL.md"
     )
     assert not leftovers, leftovers  # the scripts and texts moved into the package
-    agent: str = (REPO / "adapters/claude-code/agents/zotero-worker.md").read_text()
+    agent: str = (REPO / "adapters/plugin/agents/zotero-worker.md").read_text()
     assert "`rk guide zotero`" in agent and "CLAUDE_PLUGIN_ROOT" not in agent
 
 

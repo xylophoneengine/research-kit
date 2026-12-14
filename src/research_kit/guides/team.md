@@ -48,17 +48,37 @@ Each role's model and effort come from its tier: the appendix line
 architect or critic; `rk init` writes the five lines into a new repo), else rk's
 default for the role (a repo synced from an older kit has no lines). `rk
 task-brief` prints the tier it used; spawn with that model and effort.
+<!-- rk:for codex -->
+On Codex only a `codex` line counts, and rk has no default for a role without
+one: `rk task-brief` then prints `no codex tier line for <role>: Codex picks the
+model`, and the spawn carries no model and no effort (`rk guide setup` shows how
+to add the lines).
+<!-- /rk:for -->
 
+<!-- rk:for claude-code none -->
 Every teammate is spawned (via {{SPAWN}}); its name is the roster's, never a
 task name (an unnamed spawn is a one-off subagent that a message cannot reach,
 never used for a team's stage work). Names are unique per session; a name already taken gets the round as suffix (`jr1-2`),
 recorded on the task (`rk set T-<n> --owner jr1-2`).
+<!-- /rk:for -->
+<!-- rk:for codex -->
+Every teammate is spawned (via {{SPAWN}}). Its task name is `t_<n>_<name>`: the
+task's number and the roster name, e.g. `t_357_jr1` (lowercase letters, digits and
+underscores only; the guard (lead, ledger repo) refuses a name not of the form
+`t_<n>[_<name>]`). The ledger owner is the roster name alone
+(`rk set T-<n> --owner jr1`). A roster name already taken gets the round as
+suffix (`jr1-2` as owner, `t_357_jr1_2` as task name).
+<!-- /rk:for -->
 The roster holds for the whole session ("have a junior" = a named teammate
 on that tier).
 <!-- rk:for claude-code -->
 Claude Code: an effort level the user names overrides the tier's in
 `worker-<effort>`; Zotero work takes `research-kit:zotero-worker` as
 subagent_type, same model. `SendMessage` routes a reused name to the newest agent.
+<!-- /rk:for -->
+<!-- rk:for codex -->
+Codex: an effort level the user names overrides the tier's `reasoning_effort` in
+the spawn.
 <!-- /rk:for -->
 
 | Critic | Engineering lens | Research lens |
@@ -133,14 +153,27 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    workers start once its design file exists, each brief with its design-file blocks.
    One writer per shared file. Concurrency cap: at most 7 senior-tier and 5
    expert-tier teammates at once.
+<!-- rk:for codex -->
+   On Codex a teammate's name carries the task it was spawned for, and the guard
+   checks that task on every message to it: message a teammate only while its
+   task is open. A new item, or work after that task is closed, needs a new
+   spawn named for the new task (`t_<n>_<name>`).
+<!-- /rk:for -->
    Every work item has one task before its brief; the task, the brief, the
    report folders, the handed-over commands and the brief appends:
    `rk guide brief`. Write each brief with `rk task-brief T-<n> --to <name>`
    (the task note carries `DELIVERABLE: ... NOT IN SCOPE: ... CHECK: ...`; it
    marks the task running and prints the file's path and the tier), add the
    `Team:` line, the scratch folder and the brief appends to the end of the
+<!-- rk:for claude-code none -->
    file, and send the file's text. Context explains how to do the task. It
    never suggests a bigger task.
+<!-- /rk:for -->
+<!-- rk:for codex -->
+   file, and hand the worker the file's path with one line (the spawn's message,
+   or the follow-up's), never the text. Context explains how to do the task. It
+   never suggests a bigger task.
+<!-- /rk:for -->
 5. **Review.** When workers report, brief the critics in one message.
    Both get the user's request verbatim and the goal statement; `crit1`
    also gets the worker report paths (not their contents), the disposable
@@ -155,6 +188,10 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    the three verdict lines, BLOCKING findings (location, owner), report path.
 <!-- rk:for claude-code -->
    Final text: the single line `Reported to lead (report file: <path>).`
+<!-- /rk:for -->
+<!-- rk:for codex -->
+   On Codex the verdict lines and BLOCKING findings live in the review file;
+   the final message is the single line `DONE <review path>`.
 <!-- /rk:for -->
 
    `<REVIEWS>`: repo with `pm/` in full mode and a stage this session claims =
@@ -188,6 +225,11 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    pointing at the critic report path and finding, never pasting it (via
    {{MESSAGE}}). `crit1` re-reviews all fixes (a message, same review
    `TASK:` while it is open, else open a new one); a new `blind<round>`, if staffed, reviews the result.
+<!-- rk:for codex -->
+   On Codex `crit1` is reachable only while its review task is open (step 4): a
+   re-review after that task is closed needs a new `crit1` spawn named for a new
+   review task.
+<!-- /rk:for -->
    Max 2 rounds; then escalate the leftovers to the user (via {{ASK}}).
    Any edit made after a YES, even a minor fix, goes into the close note of
    its task (`after YES: <file, what, why>`) or back to the critic. Why: a
@@ -224,7 +266,17 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    `start T-<n> --branch NAME` or `staged T-<n> --branch NAME`). Work that reached the
    base without a branch: `close --commit HASH`. After land, `rk teardown T-<n>...`
    removes the worktrees and branches (show its plan to the user, then `--run`, once
+<!-- rk:for claude-code -->
    no teammate works in them; the user is asked once; a teammate never runs it).
+<!-- /rk:for -->
+<!-- rk:for codex -->
+   no teammate works in them; Codex cannot ask: the user runs the plan's `--run`
+   line in their own terminal; a teammate never runs it).
+<!-- /rk:for -->
+<!-- rk:for none -->
+   no teammate works in them; no guard asks here: get the user's yes first; a
+   teammate never runs it).
+<!-- /rk:for -->
 
 ## Refused calls
 
@@ -238,6 +290,13 @@ reports it; you name the rewriting hook to the user at once (which hook,
 what it rewrote to what, which settings file holds it) and ask how to go on.
 Why: the cause sits outside the kit, only the user can fix it, and every
 teammate that retries burns budget.
+<!-- /rk:for -->
+<!-- rk:for codex -->
+A hook refusal on Codex names its reason and cannot ask the user. A teammate-line
+refusal goes to you as a plain line in a file (you run it), a refused delete
+becomes a `TO-WASTE:` line in the report. A refusal with no such path: the
+teammate stops and reports it; you take it to the user, who runs the line in
+their own terminal or says how to go on.
 <!-- /rk:for -->
 
 ## Talking to the user
@@ -272,6 +331,12 @@ teammate that retries burns budget.
 ## Red flags
 
 - You are editing files beyond a one-line fix → message the owning teammate.
+<!-- rk:for claude-code none -->
 - You are spawning without a name, or with a task name → roster name.
+<!-- /rk:for -->
+<!-- rk:for codex -->
+- You are spawning without a name, or with a name that is not `t_<n>_<name>` with
+  the roster name → `t_<n>_<name>`.
+<!-- /rk:for -->
 - A teammate is briefed to orchestrate → you orchestrate; it executes.
 - A teammate hands you a script, or you run `bash <file>` → run lines inline.

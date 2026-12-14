@@ -14,7 +14,7 @@ export RK_HOOK_BIN="$(mktemp -d)/rk"
 printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "${HOOKPY%/*}/rk.py" > "$RK_HOOK_BIN"
 chmod +x "$RK_HOOK_BIN"
 export HOME="$(mktemp -d)" XDG_CACHE_HOME="$(mktemp -d)"
-unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID
+unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID RK_HARNESS
 export CLAUDE_PLUGIN_ROOT=/PLUG
 W=/PLUG/skills/waste/waste.sh
 # the waste.sh the rk under test ships, the path its delete reason names (W5, D-427)

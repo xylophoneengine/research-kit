@@ -36,6 +36,8 @@ RK_PY: Path = Path(__file__).with_name("rk.py")
 # the hooks build a lookup index: in a temp dir, never under the user's home cache
 _INDEX_TMP: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
 os.environ["RK_INDEX_DIR"] = _INDEX_TMP.name
+# the CLAUDE.md rows are Claude Code's (DB-234)
+os.environ["RK_HARNESS"] = "claude-code"
 
 FAKE_CORE: str = (
     "<!-- research-kit: T1 -->\n# core\nrule A\nrule B\n"
@@ -787,6 +789,50 @@ def test_sync_dry_run_does_not_write_compact() -> None:
         assert code == 0 and "Compact Instructions" in out, out
         assert "DROPPED" not in out and "dry run" in out, out
         assert snapshot(repo) == before
+
+
+@contextlib.contextmanager
+def _harness(name: str) -> Iterator[None]:
+    """RK_HARNESS = `name` inside the block, claude-code (the module's) after it."""
+    os.environ["RK_HARNESS"] = name
+    try:
+        yield
+    finally:
+        os.environ["RK_HARNESS"] = "claude-code"
+
+
+def test_init_writes_claude_md_only_under_claude_code() -> None:  # DB-234
+    for harness, want in (("claude-code", True), ("codex", False), ("none", False)):
+        with tempfile.TemporaryDirectory() as d, _harness(harness):
+            repo: Path = setup(Path(d))
+            code, out = run(rk.cmd_init, repo, ["software"], "light", "user")
+            assert code == 0 and (repo / "CLAUDE.md").exists() is want, (harness, out)
+            assert ("CLAUDE.md Compact Instructions block" in out) is want, out
+
+
+def test_sync_adds_claude_md_when_claude_code_arrives() -> None:  # DB-234, C9
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = setup(Path(d))
+        with _harness("codex"):
+            _init(repo)
+            code, out = run(rk.cmd_sync, repo, True, False)
+            assert code == 0 and "Compact Instructions" not in out, out
+            assert not (repo / "CLAUDE.md").exists()
+        run(rk.cmd_sync, repo, True, False)  # claude-code
+        assert "Compact Instructions" in (repo / "CLAUDE.md").read_text()
+
+
+def test_sync_repoints_an_existing_claude_md_under_any_harness() -> None:  # T6 m1
+    with tempfile.TemporaryDirectory() as d, _harness("codex"):
+        repo: Path = _legacy_repo(Path(d), "mine\n", "Read paper/README.md first.\n")
+        code, out = run(rk.cmd_sync, repo, True, True)
+        assert code == 0 and "pointer paper/README.md -> pm/README.md" in out, out
+        got: str = (repo / "CLAUDE.md").read_text()
+        assert got == "Read pm/README.md first.\n", got  # no compact block off Claude
+    with tempfile.TemporaryDirectory() as d, _harness("codex"):
+        repo = _legacy_repo(Path(d), "mine\n")
+        assert run(rk.cmd_sync, repo, True, True)[0] == 0
+        assert not (repo / "CLAUDE.md").exists()  # never created outside claude-code
 
 
 def test_global_rules() -> None:
@@ -1634,7 +1680,7 @@ def test_local_add_kind_upgrade_refresh_exclude() -> None:
 # Red first, except R1, R2 and R7 (jr1 writes those texts in parallel).
 
 REPO_ROOT: Path = RK_PY.resolve().parents[3]  # the repo that holds README.md
-PLUGIN_ROOT: Path = REPO_ROOT / "adapters" / "claude-code"  # 0.3.2 W1 (D-422)
+PLUGIN_ROOT: Path = REPO_ROOT / "adapters" / "plugin"  # 0.3.3 W1 (D-457)
 
 
 def test_shipped_add_examples_carry_desc() -> None:
@@ -2168,7 +2214,8 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
     old: dict[str, str | None] = {
         k: os.environ.get(k)
         for k in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "RK_BIN",
-                  "XDG_CACHE_HOME", "CLAUDE_CODE_SESSION_ID", "RK_SESSION_ID")
+                  "XDG_CACHE_HOME", "CLAUDE_CODE_SESSION_ID", "RK_SESSION_ID",
+                  "CODEX_THREAD_ID")
     }
     with tempfile.TemporaryDirectory() as d:
         repo: Path = Path(d) / "repo"
@@ -2188,6 +2235,7 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
         os.environ["XDG_CACHE_HOME"] = str(Path(d) / "cache")
         os.environ["CLAUDE_CODE_SESSION_ID"] = "rk-test-sid"
         os.environ.pop("RK_SESSION_ID", None)
+        os.environ.pop("CODEX_THREAD_ID", None)
         state: Path = Path(d) / "cache" / "research-kit" / "sessions" / "rk-test-sid.json"
         try:
             sys.stdout = pipe  # stdin: the runner's empty one (DB-136, DB-197)

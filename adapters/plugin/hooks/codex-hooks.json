@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh\" prompt",
+            "command": "RK_HARNESS=codex bash \"${PLUGIN_ROOT}/hooks/rk-hook.sh\" prompt",
             "timeout": 30
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh\" pre-compact",
+            "command": "RK_HARNESS=codex bash \"${PLUGIN_ROOT}/hooks/rk-hook.sh\" pre-compact",
             "timeout": 30
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh\" post-compact",
+            "command": "RK_HARNESS=codex bash \"${PLUGIN_ROOT}/hooks/rk-hook.sh\" post-compact",
             "timeout": 30
           }
         ]
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh\" start",
+            "command": "RK_HARNESS=codex bash \"${PLUGIN_ROOT}/hooks/rk-hook.sh\" start",
             "timeout": 30
           }
         ]
@@ -46,21 +46,10 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh\" pre-tool",
-            "timeout": 30
-          }
-        ]
-      },
-      {
-        "matcher": "Agent|SendMessage|Edit|Write|MultiEdit|AskUserQuestion",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh\" pre-tool",
+            "command": "RK_HARNESS=codex bash \"${PLUGIN_ROOT}/hooks/rk-hook.sh\" pre-tool",
             "timeout": 30
           }
         ]

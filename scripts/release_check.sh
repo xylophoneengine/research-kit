@@ -11,9 +11,10 @@
 # it has no range boundary, so the stamp rule has no base and checks nothing.
 # The pre-push hook (scripts/githooks/pre-push) passes exactly the pushed range.
 # Checks, in order:
-#   1. version: plugin.json of research-kit (adapters/claude-code) equals
-#      src/research_kit/VERSION; an adapter changed under adapters/<name>/
-#      (src/research_kit/ and the root pyproject.toml count for claude-code) has a
+#   1. version: both plugin.json of research-kit (adapters/plugin/.claude-plugin and
+#      .codex-plugin) equal src/research_kit/VERSION; an adapter changed under
+#      adapters/<name>/ (src/research_kit/ and the root pyproject.toml count for
+#      plugin) has a
 #      plugin.json version that differs from origin/main's (none there: skipped, logged)
 #   2. stamp: a changed template file with a stamp line has a new stamp
 #   3. size: the AGENTS.md template is at most 24,576 bytes (D-295)
@@ -136,30 +137,34 @@ version() { # <rev:path> -> version, or nothing if the file is absent there
       2>/dev/null || true
 }
 corev="$(git show "$tip:src/research_kit/VERSION" 2>/dev/null | sed -n 1p | tr -d '[:space:]' || true)"
-rkv="$(version "$tip:adapters/claude-code/.claude-plugin/plugin.json")"
+rkv="$(version "$tip:adapters/plugin/.claude-plugin/plugin.json")"
 if [ -n "$rkv" ]; then # the core's VERSION is the one source, the plugin copies it
   [ -n "$corev" ] || fail "src/research_kit/VERSION is missing or empty at the tip"
   [ "$rkv" = "$corev" ] ||
-    fail "adapters/claude-code/.claude-plugin/plugin.json has version $rkv but src/research_kit/VERSION has $corev"
+    fail "adapters/plugin/.claude-plugin/plugin.json has version $rkv but src/research_kit/VERSION has $corev"
+fi
+cxv="$(version "$tip:adapters/plugin/.codex-plugin/plugin.json")"
+if [ -n "$cxv" ] && [ "$cxv" != "$corev" ]; then # the Codex manifest copies it too
+  fail "adapters/plugin/.codex-plugin/plugin.json has version $cxv but src/research_kit/VERSION has $corev"
 fi
 # src/research_kit/ and the root pyproject.toml (entry point, package data) are
-# the core of the plugin research-kit (adapters/claude-code): a change there is a
+# the core of the plugin research-kit (adapters/plugin): a change there is a
 # change of it
 adapters="$(git log --format= --name-only --diff-merges=first-parent "$@" |
   sed -n -e 's#^adapters/\([^/]*\)/.*#\1#p' \
-    -e 's#^src/research_kit/.*#claude-code#p' -e 's#^pyproject\.toml$#claude-code#p' |
+    -e 's#^src/research_kit/.*#plugin#p' -e 's#^pyproject\.toml$#plugin#p' |
   sort -u)"
 for a in $adapters; do
   pj="adapters/$a/.claude-plugin/plugin.json"
   new="$(version "$tip:$pj")"
   old="$(version "origin/main:$pj")"
-  if [ -n "$new" ] && [ -z "$old" ]; then # m8: the 0.3.2 move release (plugins/ -> adapters/)
+  if [ -n "$new" ] && [ -z "$old" ]; then # m8: a move release (plugins/ -> adapters/, claude-code/ -> plugin/)
     echo "release_check: $pj has no version on origin/main (new path), version bump rule skipped for it"
     continue
   fi
   [ -n "$new" ] && [ -n "$old" ] || continue # adapter removed, or no plugin.json
   [ "$new" != "$old" ] ||
-    fail "adapters/$a changed (src/research_kit/ and pyproject.toml count for claude-code) but $pj still has version $new, as on origin/main"
+    fail "adapters/$a changed (src/research_kit/ and pyproject.toml count for plugin) but $pj still has version $new, as on origin/main"
 done
 echo "release_check: version ok"
 
@@ -190,7 +195,7 @@ echo "release_check: size ok"
 # the hooks and texts call rk. A core module name starts at a word edge, so
 # framework.py is no hit. Test files (test-*.sh, test_*.py) feed such names to the
 # code under test as data and the scenarios folder is not scanned (D-302).
-p=adapters/claude-code
+p=adapters/plugin
 held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
   $p/skills/research-kit/template $p/skills/research-kit/ui)"
 [ -z "$held" ] || {
