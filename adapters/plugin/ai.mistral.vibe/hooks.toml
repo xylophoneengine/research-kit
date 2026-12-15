@@ -1,0 +1,20 @@
+[[hooks]]
+name = "start"
+type = "session_start"
+command = 'RK_HARNESS=vibe RK_VIBE_PID=$PPID bash "$PLUGIN_ROOT/hooks/rk-hook.sh" start'
+timeout = 30.0
+
+[[hooks]]
+name = "prompt"
+type = "pre_agent"
+match = "main"
+command = 'RK_HARNESS=vibe RK_VIBE_PID=$PPID bash "$PLUGIN_ROOT/hooks/rk-hook.sh" prompt'
+timeout = 30.0
+
+[[hooks]]
+name = "guard"
+type = "pre_tool"
+match = 're:file_system\.(bash|write_file|edit)|process\.(start|write)|agents\.(spawn|send_message)'
+strict = true
+command = 'RK_HARNESS=vibe RK_VIBE_PID=$PPID bash "$PLUGIN_ROOT/hooks/rk-hook.sh" pre-tool'
+timeout = 30.0

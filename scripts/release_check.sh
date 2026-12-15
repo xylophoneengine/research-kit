@@ -11,8 +11,8 @@
 # it has no range boundary, so the stamp rule has no base and checks nothing.
 # The pre-push hook (scripts/githooks/pre-push) passes exactly the pushed range.
 # Checks, in order:
-#   1. version: both plugin.json of research-kit (adapters/plugin/.claude-plugin and
-#      .codex-plugin) equal src/research_kit/VERSION; an adapter changed under
+#   1. version: all three plugin.json of research-kit (adapters/plugin/.claude-plugin,
+#      .codex-plugin and the root one for Vibe) equal src/research_kit/VERSION; an adapter changed under
 #      adapters/<name>/ (src/research_kit/ and the root pyproject.toml count for
 #      plugin) has a
 #      plugin.json version that differs from origin/main's (none there: skipped, logged)
@@ -146,6 +146,10 @@ fi
 cxv="$(version "$tip:adapters/plugin/.codex-plugin/plugin.json")"
 if [ -n "$cxv" ] && [ "$cxv" != "$corev" ]; then # the Codex manifest copies it too
   fail "adapters/plugin/.codex-plugin/plugin.json has version $cxv but src/research_kit/VERSION has $corev"
+fi
+rtv="$(version "$tip:adapters/plugin/plugin.json")"
+if [ -n "$rtv" ] && [ "$rtv" != "$corev" ]; then # the root manifest (Vibe, Codex's hooks pointer) copies it too
+  fail "adapters/plugin/plugin.json has version $rtv but src/research_kit/VERSION has $corev"
 fi
 # src/research_kit/ and the root pyproject.toml (entry point, package data) are
 # the core of the plugin research-kit (adapters/plugin): a change there is a

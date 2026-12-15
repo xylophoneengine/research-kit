@@ -50,13 +50,116 @@ def _text_files(path: Path) -> Iterator[Path]:
             yield p
 
 
+def _scalar(raw: str) -> str | float | bool:
+    """One TOML value of the shapes hooks.toml uses (fallback parser)."""
+    if raw.startswith("'"):
+        return raw[1:-1]
+    if raw.startswith('"'):
+        return json.loads(raw)
+    if raw in ("true", "false"):
+        return raw == "true"
+    return float(raw)
+
+
+def _hooks_by_pattern(text: str) -> list[dict[str, Any]]:
+    """The [[hooks]] tables of text by line pattern: Python 3.9 has no tomllib."""
+    hooks: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        if line.strip() == "[[hooks]]":
+            hooks.append({})
+            continue
+        m: re.Match[str] | None = re.fullmatch(r"(\w+) = (.+)", line.strip())
+        if m and hooks:
+            hooks[-1][m.group(1)] = _scalar(m.group(2))
+    return hooks
+
+
+def _vibe_hooks() -> list[dict[str, Any]]:
+    """The hooks of ai.mistral.vibe/hooks.toml; tomllib and the pattern must agree."""
+    text: str = (PLUGIN / "ai.mistral.vibe/hooks.toml").read_text(encoding="utf-8")
+    by_pattern: list[dict[str, Any]] = _hooks_by_pattern(text)
+    try:
+        import tomllib
+    except ImportError:  # Python 3.9, 3.10
+        return by_pattern
+    parsed: list[dict[str, Any]] = tomllib.loads(text)["hooks"]
+    assert parsed == by_pattern, (parsed, by_pattern)
+    return parsed
+
+
 def test_manifests_carry_the_core_version() -> None:
     v: str = (ROOT / "src/research_kit/VERSION").read_text(encoding="utf-8").strip()
-    for m in (".claude-plugin", ".codex-plugin"):
+    for m in (".claude-plugin", ".codex-plugin", ""):  # "" = the root manifest
         data: dict[str, Any] = json.loads(
             (PLUGIN / m / "plugin.json").read_text(encoding="utf-8")
         )
         assert data["name"] == "research-kit" and data["version"] == v, (m, data)
+
+
+def test_root_manifest_serves_vibe_and_codex() -> None:  # W1
+    data: dict[str, Any] = json.loads(
+        (PLUGIN / "plugin.json").read_text(encoding="utf-8")
+    )
+    assert data["$schema"] == (
+        "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+    )
+    assert data["name"] == "research-kit" and data["description"]
+    assert data["extensions"]["ai.mistral.vibe"]["schemaVersion"] == 1
+    hooks: str = data["extensions"]["com.openai"]["hooks"]
+    assert hooks == "./hooks/codex-hooks.json"
+    assert (PLUGIN / hooks).is_file()
+    assert "hooks" not in data, "a top-level hooks key would be Claude Code's"
+
+
+def test_vibe_hooks_file() -> None:  # W1
+    L: str = 'RK_HARNESS=vibe RK_VIBE_PID=$PPID bash "$PLUGIN_ROOT/hooks/rk-hook.sh" '
+    guard: str = (
+        r"re:file_system\.(bash|write_file|edit)"
+        r"|process\.(start|write)|agents\.(spawn|send_message)"
+    )
+    assert _vibe_hooks() == [
+        {
+            "name": "start",
+            "type": "session_start",
+            "command": L + "start",
+            "timeout": 30.0,
+        },
+        {
+            "name": "prompt",
+            "type": "pre_agent",
+            "match": "main",
+            "command": L + "prompt",
+            "timeout": 30.0,
+        },
+        {
+            "name": "guard",
+            "type": "pre_tool",
+            "match": guard,
+            "strict": True,
+            "command": L + "pre-tool",
+            "timeout": 30.0,
+        },
+    ]
+    rx: re.Pattern[str] = re.compile(guard.removeprefix("re:"), re.IGNORECASE)
+    # Vibe uses fullmatch (vibe/core/utils/matching.py)
+    for tool in (
+        "file_system.bash",
+        "file_system.write_file",
+        "file_system.edit",
+        "process.start",
+        "process.write",
+        "agents.spawn",
+        "agents.send_message",
+    ):
+        assert rx.fullmatch(tool), tool
+    for tool in (
+        "vibe.todo",
+        "file_system.read_file",
+        "process.output",
+        "agents.list",
+        "self.wait",
+    ):
+        assert not rx.fullmatch(tool), tool
 
 
 def test_codex_manifest_points_at_skills_and_codex_hooks() -> None:

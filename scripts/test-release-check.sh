@@ -292,6 +292,17 @@ bump 0.1.1
 put adapters/plugin/.codex-plugin/plugin.json '{"name": "research-kit", "version": "0.1.0"}'
 git commit -qm 'plugin: codex manifest 0.1.0, VERSION 0.1.1'
 expect 1 'FAIL adapters/plugin/.codex-plugin/plugin.json has version 0.1.0 but src/research_kit/VERSION has 0.1.1' 'codex plugin.json differing from VERSION fails' gate
+# 0.3.5 W1: the root manifest (Vibe, and Codex's hooks pointer) copies VERSION too
+branch rootok
+bump 0.1.1
+put adapters/plugin/plugin.json '{"name": "research-kit", "version": "0.1.1"}'
+git commit -qm 'plugin: root manifest 0.1.1'
+expect 0 'release_check: version ok' 'root plugin.json equal to VERSION passes' gate
+branch rootmis
+bump 0.1.1
+put adapters/plugin/plugin.json '{"name": "research-kit", "version": "0.1.0"}'
+git commit -qm 'plugin: root manifest 0.1.0, VERSION 0.1.1'
+expect 1 'FAIL adapters/plugin/plugin.json has version 0.1.0 but src/research_kit/VERSION has 0.1.1' 'root plugin.json differing from VERSION fails' gate
 # 0.3.2 W9: with an rk core at the tip the gate runs the plain-shell proof
 # (plainshell.py scenario, then scan) on the export; a stub stands in for it here
 PSDIR=src/research_kit/scripts
