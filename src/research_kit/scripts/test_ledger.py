@@ -2337,6 +2337,35 @@ def test_vibe_session_lookup() -> None:  # 0.3.5 T1, W3, K1
         assert _rk_token(repo, cache, PATH=str(Path(d) / "nobin")) == ""
 
 
+def test_no_session_texts_of_the_claim_commands() -> None:  # T-397 review, finding 1
+    """No session id: outside Vibe `stage-claim` says to run it from the session
+    (no tool named); in a Vibe shell the cause is the plugin's hooks, which wrote no
+    session file, and both claim texts say so."""
+    vibe: str = (
+        "rk found no Vibe session, so the research-kit plugin's hooks have not run "
+        "in it: link the plugin (rk guide setup) and start a new session"
+    )
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "paper-x")  # S-1
+        lrun(repo, "add", "stage", "paper-y")  # S-2
+        ids: dict[str, str | None] = {
+            "RK_SESSION_ID": None, "CLAUDE_CODE_SESSION_ID": None,
+            "CODEX_THREAD_ID": None, "OPENCODE_SESSION_ID": None,
+        }
+        with env(**ids, VIBE_SESSION=None):
+            out: str = raw_refused(repo, "stage-claim", "S-1")
+            assert out.endswith("run it from the session that takes the stage\n"), out
+            assert "Claude Code" not in out and "Vibe" not in out, out
+            code, _, err = raw_err(repo, "stage-open", "S-1")
+            assert "not claimed: no session id (" in err and "Vibe" not in err, err
+        with env(**ids, VIBE_SESSION="1"):
+            out = raw_refused(repo, "stage-claim", "S-1")
+            assert out == f"error: stage-claim S-1: {vibe}\n", out
+            code, _, err = raw_err(repo, "stage-open", "S-2")
+            assert f"S-2 not claimed: {vibe}; a session takes it" in err, err
+
+
 def test_vibe_session_walk_limits() -> None:  # 0.3.5 T1: 20 steps, cycles, timeout
     with tempfile.TemporaryDirectory() as d:
         cache: Path = Path(d) / "cache"

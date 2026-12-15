@@ -648,6 +648,18 @@ def _claimed(state: dict[str, Entry], sess: str) -> Entry | None:
     return next((x for x in state.values() if sess and x.claim == sess), None)
 
 
+def _no_sid(run_from: str = "") -> str:
+    """Why a claim has no session id. In a Vibe shell (VIBE_SESSION set, and rk found
+    no session through its parent processes) the cause is the plugin's hooks, which
+    wrote no session file; elsewhere the variables are unset, `run_from` says where."""
+    if os.environ.get("VIBE_SESSION"):
+        return (
+            "rk found no Vibe session, so the research-kit plugin's hooks have not "
+            "run in it: link the plugin (rk guide setup) and start a new session"
+        )
+    return f"no session id ({SID_NAMES} unset){run_from}"
+
+
 def _claim_event(
     who: str, state: dict[str, Entry], stage: str, said: list[str]
 ) -> list[dict[str, object]]:
@@ -657,7 +669,7 @@ def _claim_event(
     sess: str = session_id()
     if not sess:
         said.append(
-            f"note: {stage} not claimed: no session id ({SID_NAMES} unset); a "
+            f"note: {stage} not claimed: {_no_sid()}; a "
             f"session takes it with rk stage-claim {stage} (parallel plain shells: "
             "export RK_SESSION_ID=<a name of your own> in each first)"
         )
@@ -3017,8 +3029,8 @@ def _cmd_stage_claim(a: argparse.Namespace) -> int:
     who: str = _name(a.who, "--who")
     if not session_id():
         raise LedgerError(
-            f"stage-claim {a.id}: no session id ({SID_NAMES} unset); run it from "
-            "the Claude Code session that takes the stage"
+            f"stage-claim {a.id}: "
+            + _no_sid("; run it from the session that takes the stage")
         )
     said: list[str] = []
 
