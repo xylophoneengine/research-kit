@@ -5,7 +5,10 @@
                           / question pointers); Bash, PowerShell: the delete guard (deny
                           deletes, ask for some); Codex's apply_patch (also run through
                           its shell): the patch guard; its spawn_agent, followup_task,
-                          send_message: the task-name guard; any other tool: no output
+                          send_message: the task-name guard; opencode's edit, write,
+                          subagent, question (ledger guard), shell (delete guard),
+                          patch and Code Mode's own tools (their guards); any other
+                          tool: no output
     rk hook start         SessionStart startup|resume|clear|fork: the start block
     rk hook pre-compact   PreCompact: the compaction instructions (Codex: the state
                           file only)
@@ -477,11 +480,27 @@ def _rk_cmd() -> str:
 # D-450: Codex shows a hook's "ask" no prompt, so under Codex every ask is denied with
 # this line (the launcher's own refusal carries a copy, W3)
 CODEX_ASK: str = "Codex cannot ask: the user runs this line in their own terminal."
+# D-485, C16 (I8): on opencode an ask that can lose work, and any ask of a Code Mode
+# call (no prompt there, S48), is denied with one of these lines; the rest stay prompts
+OPENCODE_LOSES: str = (
+    "On opencode rk refuses a line that can lose work: a run with --auto would "
+    "approve it unasked. The user runs it in their own terminal."
+)
+OPENCODE_CODEMODE: str = (
+    "opencode shows no prompt inside Code Mode: make the call outside execute (for a "
+    "worktree: git worktree remove in the shell), where opencode asks the user."
+)
+_NO_PROMPT: list[bool] = [False]  # set by _dispatch: an opencode Code Mode call
 
 
-def _deny(reason: str, decision: str = "deny") -> int:
+def _deny(reason: str, decision: str = "deny", loses: bool = False) -> int:
+    """The PreToolUse decision JSON. An ask becomes a deny under Codex (CODEX_ASK) and
+    under opencode when it `loses` work or no prompt can show (`_NO_PROMPT`)."""
     if decision == "ask" and _codex():
         reason, decision = f"{reason} {CODEX_ASK}", "deny"
+    elif decision == "ask" and _opencode() and (loses or _NO_PROMPT[0]):
+        tail: str = OPENCODE_LOSES if loses else OPENCODE_CODEMODE
+        reason, decision = f"{reason} {tail}", "deny"
     out: dict[str, object] = {"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": decision,
         "permissionDecisionReason": reason,
@@ -543,6 +562,24 @@ def _command(data: dict[str, object]) -> str:
     if isinstance(v, list):
         return shlex.join(str(x) for x in v)
     return v if isinstance(v, str) else ""
+
+
+def _file_path(data: dict[str, object]) -> str:
+    """tool_input.file_path (Claude Code), else filePath (opencode's documented key),
+    else path (opencode 2.5.1's edit and write, as recorded)."""
+    for key in ("file_path", "filePath", "path"):
+        path: str = _field(data, "tool_input", key)
+        if path:
+            return path
+    return ""
+
+
+def _shell_cwd(data: dict[str, object]) -> str:
+    """The folder a shell call runs in: stdin cwd (else the current folder), joined
+    under opencode with tool_input.workdir when it is a string."""
+    cwd: str = _field(data, "cwd") or os.getcwd()
+    wd: str = _field(data, "tool_input", "workdir")
+    return os.path.join(cwd, wd) if wd and _opencode() else cwd
 
 
 def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
@@ -753,14 +790,13 @@ def _repo_rel(root: str, base: str, path: str) -> str:
 
 
 def _file_pointers(data: dict[str, object], root: str) -> int:
-    """PreToolUse Edit / Write / MultiEdit of a file in the repo that no deny branch
-    took: recall's pointers as additionalContext (3.7 d); lead sessions only."""
+    """PreToolUse Edit / Write / MultiEdit (opencode: edit, write) of a file in the
+    repo that no deny branch took: recall's pointers as additionalContext (3.7 d);
+    lead sessions only."""
     sid: str = _hook_sid(data)
     if not sid or _recall_off(root) or _teammate(data):
         return 0
-    rel: str = _repo_rel(
-        root, _field(data, "cwd") or root, _field(data, "tool_input", "file_path")
-    )
+    rel: str = _repo_rel(root, _field(data, "cwd") or root, _file_path(data))
     # the path stays relative to this checkout's root (crit1 F2)
     text: str = _pointers(root, sid, "file", 500, rel) if rel else ""
     return _context(text) if text else 0
@@ -1493,6 +1529,7 @@ class _Judge:
         self.deny: bool = False
         self.asks: list[str] = []
         self.waste: bool = False  # an ask removes a worktree or branch: TO_WASTE text
+        self.loses: bool = False  # an ask can lose work: reset --hard, stash (D-485)
         self.unread: str = ""  # why a part could not be read (ask), when no deny
         self.ledger: str = ""  # guarded_file of a file the command writes (finding 6)
         self.work: list[int] = [0]
@@ -1779,16 +1816,19 @@ class _Judge:
             len(w) > 2 and "--hard".startswith(w) for w in more  # git takes --ha
         ):
             to: str = _operands(more)
+            self.loses = True
             self.asks.append(
                 "drops the uncommitted changes to tracked files for good (resets to "
                 f"{'HEAD' if to == '?' else to}); keeps untracked files and the "
                 "commits (git reflog)"
             )
         elif sub == "stash" and more[:1] == ["clear"]:
+            self.loses = True
             self.asks.append("drops every stash for good; keeps the working tree")
         elif sub == "stash" and more[:1] == ["drop"]:
             st: str = _operands(more[1:])
             st = "stash@{0}" if st == "?" else st
+            self.loses = True
             self.asks.append(
                 f"drops {st} for good; keeps the working tree and the other stashes"
             )
@@ -1797,11 +1837,7 @@ class _Judge:
             if any(_flag(w, "f", "--force") for w in more):
                 self.deny = True
             else:
-                self.asks.append(
-                    f"removes worktree {_operands(more[1:])} and the ignored files in "
-                    "it (git refuses if it has changed or untracked files); keeps "
-                    "files outside it"
-                )
+                self.asks.append(_worktree_ask(_operands(more[1:])))
         elif sub == "branch" and any(_flag(w, "dD", "--delete") for w in more):
             self.waste = True
             if any(_flag(w, "Df", "--force") for w in more):
@@ -1811,6 +1847,15 @@ class _Judge:
                     f"deletes branch {_operands(more)} (git refuses if it is not "
                     "merged); keeps the files and the commits on other branches"
                 )
+
+
+def _worktree_ask(target: str) -> str:
+    """The ask text of `git worktree remove <target>` (also opencode's Code Mode
+    opencode_worktree_remove)."""
+    return (
+        f"removes worktree {target} and the ignored files in it (git refuses if it "
+        "has changed or untracked files); keeps files outside it"
+    )
 
 
 def _expands(cmd: str) -> bool:
@@ -1942,12 +1987,13 @@ def verdict(
     (DB-135); ("unread", reason) for a command the guard cannot read; else ("", "").
     The PowerShell rules and the py launcher apply to the PowerShell tool and on
     Windows only."""
-    kind, why, _ = _verdict(cmd, powershell, ledger)
+    kind, why, _, _ = _verdict(cmd, powershell, ledger)
     return kind, why
 
 
-def _verdict(cmd: str, powershell: bool, ledger: bool) -> tuple[str, str, bool]:
-    """verdict, and whether an ask removes a worktree or branch (_Judge.waste)."""
+def _verdict(cmd: str, powershell: bool, ledger: bool) -> tuple[str, str, bool, bool]:
+    """verdict, whether an ask removes a worktree or branch (_Judge.waste) and
+    whether one can lose work (_Judge.loses)."""
     win: bool = powershell or WINDOWS
     judge: _Judge = _Judge(win)
     why: str = ""
@@ -1964,16 +2010,19 @@ def _verdict(cmd: str, powershell: bool, ledger: bool) -> tuple[str, str, bool]:
         why = f"guard error {type(e).__name__}"
     why = why or judge.unread
     if judge.deny:
-        return "deny", "", False
+        return "deny", "", False, False
     if ledger and judge.ledger:
-        return "ledger", judge.ledger, False
+        return "ledger", judge.ledger, False, False
     if why:
         return (
-            "unread", f"The research-kit delete guard cannot read this ({why})", False
+            "unread", f"The research-kit delete guard cannot read this ({why})", False,
+            False,
         )
     if judge.asks:
-        return "ask", "; ".join(dict.fromkeys(judge.asks)) + ".", judge.waste
-    return "", "", False
+        return (
+            "ask", "; ".join(dict.fromkeys(judge.asks)) + ".", judge.waste, judge.loses
+        )
+    return "", "", False, False
 
 
 def deletes(cmd: str, powershell: bool = False) -> bool:
@@ -2555,58 +2604,75 @@ def guard_delete(data: dict[str, object] | None) -> int:
         return 0
     powershell: bool = _field(data, "tool_name") == "PowerShell"
     agent: bool = _teammate(data)
-    decision, why, waste = _verdict(cmd, powershell, True)
+    decision, why, waste, loses = _verdict(cmd, powershell, True)
     if decision == "ledger":  # hunt finding 6: as the ledger guard, in its repos only
         if _ledger_root(_project(data)) is not None:
             return _deny(_guarded_reason(why))
-        decision, why, waste = _verdict(cmd, powershell, False)
+        decision, why, waste, loses = _verdict(cmd, powershell, False)
     # a teammate's prompt may never reach the user: what would ask is denied
     if decision == "unread" and agent:
         return _deny(
             f"{why}. A teammate/subagent gets no prompt, so it is denied. Rewrite it "
             "so the guard can read it, or hand it to the lead as a plain line."
         )
-    if decision == "unread":
-        return _deny(f"{why}; approve it only if it deletes nothing.", "ask")
+    if decision == "unread":  # an unread line may delete: it can lose work (D-485)
+        # opencode denies it (no "approve it" clause there); Codex keeps the clause
+        tail: str = "" if _opencode() else "; approve it only if it deletes nothing"
+        return _deny(f"{why}{tail}.", "ask", True)
     if decision == "ask" and agent:  # reset / stash lose work, no file: no TO-WASTE
         return _deny(
             f"{why} A teammate/subagent gets no prompt: denied. "
             + (TO_WASTE if waste else "Hand the command to the lead as a plain line.")
         )
     if decision == "ask":
-        return _deny(why, "ask")
+        return _deny(why, "ask", loses)
     if decision == "deny":
         return _delete_deny()
     # Subagents never run the waste helper: the lead does, so its prompt reaches the
     # user. (Naming it in a plain line whose every command only reads, judged on the
     # words bash hands over, is not running it: _waste_read_only, DB-159. That reading
     # uses bash quoting, so not for PowerShell: crit1 m1.)
-    if (
-        agent
-        and _hit(r"(^|[^A-Za-z0-9_.-])waste\.sh([^A-Za-z0-9_.-]|$)", cmd)
-        and (powershell or not _waste_read_only(cmd))
-    ):
+    runs_waste: bool = _hit(
+        r"(^|[^A-Za-z0-9_.-])waste\.sh([^A-Za-z0-9_.-]|$)", cmd
+    ) and (powershell or not _waste_read_only(cmd))
+    if agent and runs_waste:
         return _deny(f"{TO_WASTE} Never rephrase the delete to get around this.")
+    # C5: opencode's default rules never ask, so the lead's run gets rk's ask (the
+    # user's yes); ponytail: under --auto it runs unasked (named ceiling, D-485)
+    if runs_waste and _opencode():
+        return _deny(_waste_ask(cmd), "ask")
     # M (D-286): the rules above had no opinion; a teammate's line in a ledger repo
     if agent and not powershell:
         repo: str | None = _ledger_root(_project(data))
-        cwd: str = _field(data, "cwd") or os.getcwd()  # git and cp sources (F2, F3)
+        cwd: str = _shell_cwd(data)  # git and cp sources (F2, F3)
         # D-309: a proven line gets no decision either; the hooks never allow
         if repo is not None and _team_deny(cmd, repo, cwd):
             return _deny(TEAM_DENY)
     return 0
 
 
+def _waste_ask(cmd: str) -> str:
+    """opencode's ask text for the lead's waste.sh run (C5, I8); waste.sh picks the
+    folder (pm/waste or WASTE/)."""
+    return (
+        f"runs the waste helper ({cmd}); approve to move its paths to the repo's "
+        "waste folder."
+    )
+
+
 def _delete_deny() -> int:
     """The delete guard's deny (waste.sh text), for a Bash delete and a Codex patch's
     Delete File alike. Codex has no permission prompt to stand for the user's yes, so
     there the lead asks first (D-460, C16). Codex texts name no Claude tool (G4): its
-    way to write a file is apply_patch."""
+    way to write a file is apply_patch; opencode's is the write or edit tool (I4)."""
     ask: str = (
         "ask the user first (numbered options), then run it." if _codex()
         else "it asks the user."
     )
-    write: str = "apply_patch" if _codex() else "the Write tool"
+    write: str = (
+        "apply_patch" if _codex()
+        else "the write or edit tool" if _opencode() else "the Write tool"
+    )
     return _deny(
         f"{TO_WASTE} Lead: run the research-kit waste helper (bash "
         f"{shlex.quote(shipped('waste.sh'))}"
@@ -2636,6 +2702,47 @@ def guard_patch(data: dict[str, object] | None) -> int:
     """Codex apply_patch: `_patch_deny` over its text; else no output."""
     if data is not None:
         _patch_deny(data)
+    return 0
+
+
+def opencode_patch_guard(data: dict[str, object] | None) -> int:
+    """opencode's patch tool. Its input key is unknown (S13), so the rule fails closed
+    (R2): every string of tool_input that holds a patch header goes to `_patch_deny`
+    as one apply_patch text; none: no output."""
+    if data is None:
+        return 0
+    inp: object = data.get("tool_input")
+    text: str = "\n".join(s for s in _strings(inp) if PATCH_HEAD_RE.search(s))
+    if text:
+        _patch_deny({**data, "tool_input": {
+            **(inp if isinstance(inp, dict) else {}), "command": text,
+        }})
+    return 0
+
+
+# C17: Code Mode's automation tool (S49), by its name (fullmatch)
+AUTOMATION_RE: re.Pattern[str] = re.compile(r"automation[_.]create")
+AUTOMATION_DENY: str = (
+    "An automation runs a prompt, script or shell command later, outside any check rk "
+    "can make now, so rk refuses automation_create in a ledger repo. The user "
+    "creates automations by hand."
+)
+
+
+def opencode_codemode_guard(data: dict[str, object] | None) -> int:
+    """Code Mode's own tools (C16, C17): opencode_worktree_remove gets the ask of `git
+    worktree remove` (a deny, as every Code Mode ask: `_NO_PROMPT`) in any repo;
+    automation_create in a ledger repo is denied; any other tool: no output."""
+    if data is None:
+        return 0
+    tool: str = _field(data, "tool_name")
+    if tool == "opencode_worktree_remove":
+        where: list[str] = _strings(data.get("tool_input"))
+        return _deny(_worktree_ask(where[0] if where else "?") + ".", "ask")
+    # ponytail: C17 holds in a ledger repo only; outside one an automation's later
+    # prompt or command passes unchecked (a deny everywhere if that ever matters)
+    if AUTOMATION_RE.fullmatch(tool) and _ledger_root(_project(data)) is not None:
+        return _deny(AUTOMATION_DENY)
     return 0
 
 
@@ -2749,9 +2856,10 @@ SPAWN_FORM: str = (
 def codex_team_guard(data: dict[str, object] | None) -> int:
     """Codex spawn_agent (task_name), followup_task and send_message (target) from the
     lead in a ledger repo: deny unless the name is t_<n>[_<name>] and rk brief-check
-    passes T-<n> (open: it is set running); a target root or /root passes, a canonical
-    /root/... is judged by its last segment. A child's call (agent_id) and any call
-    outside a ledger repo get no output, as the Claude Code brief guard."""
+    passes T-<n> (open: it is set running; send_message is a follow-up, DB-242, D-499:
+    a staged or running task is not moved); a target root or /root passes, a
+    canonical /root/... is judged by its last segment. A child's call (agent_id) and
+    any call outside a ledger repo get no output, as the Claude Code brief guard."""
     if data is None:
         return 0
     root: str | None = _ledger_root(_project(data))
@@ -2770,7 +2878,7 @@ def codex_team_guard(data: dict[str, object] | None) -> int:
         return _deny(SPAWN_FORM)
     return _brief_check(
         root, f"DELIVERABLE: codex {tool}\nTASK: T-{int(m.group(1))}\n",
-        _hook_sid(data), SPAWN_FORM,
+        _hook_sid(data), SPAWN_FORM, follow_up=tool == "collaborationsend_message",
     )
 
 
@@ -2897,15 +3005,19 @@ def ledger_guard(data: dict[str, object] | None) -> int:
     if data is None:
         return 0
     tool: str = _field(data, "tool_name")
-    root: str = os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd")
+    cwd_project: bool = _harness() in STDIN_CWD  # row 1b: stdin cwd, stdin session
+    root: str = (
+        _project(data) if cwd_project
+        else os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd")
+    )
     if not tool or not root:
         return 0
     found: str | None = _ledger_root(root)
     if found is None:
         return 0
     root = found
-    if tool in ("Edit", "Write", "MultiEdit"):
-        path: str = _field(data, "tool_input", "file_path")
+    if tool in ("Edit", "Write", "MultiEdit") or tool in OPENCODE_FILE_TOOLS:
+        path: str = _file_path(data)
         # a symlink to a guarded file or a linked folder (hunt finding 10)
         what: str | None = guarded_file(path) or (
             guarded_file(os.path.realpath(path)) if path else None
@@ -2913,13 +3025,16 @@ def ledger_guard(data: dict[str, object] | None) -> int:
         if what:
             return _deny(_guarded_reason(what))
         return _file_pointers(data, root)
-    if tool == "AskUserQuestion":
+    if tool in ("AskUserQuestion", "question"):
         return _question_pointers(data, root)
-    if tool not in ("Agent", "SendMessage"):
+    if tool not in ("Agent", "SendMessage", "subagent"):
         return 0
-    text: str = _field(data, "tool_input", "prompt" if tool == "Agent" else "message")
+    text: str = _field(
+        data, "tool_input", "message" if tool == "SendMessage" else "prompt"
+    )
     bases: list[str] = [_field(data, "cwd") or root, root]
-    if bad := _refused_report_name(text, bases):
+    # opencode's subagent: the report-name rule is advisory (no refused names, I6)
+    if tool != "subagent" and (bad := _refused_report_name(text, bases)):
         return _deny(
             f"{bad}: Claude Code refuses a subagent's Write of a file named REPORT*, "
             "SUMMARY*, FINDINGS* or ANALYSIS*.md (any case, any folder), so the "
@@ -2932,23 +3047,31 @@ def ledger_guard(data: dict[str, object] | None) -> int:
         return 0
     if _teammate(data):  # only the lead hands out work (DB-218)
         return 0
-    # the env's session id wins, as before; else the one on its event
-    sid: str = os.environ.get("CLAUDE_CODE_SESSION_ID") or _field(data, "session_id")
-    return _brief_check(root, text, sid)
+    # the env's session id wins, as before; else the one on its event (under STDIN_CWD
+    # the event's: an inherited CLAUDE_CODE_SESSION_ID is another session's, R1)
+    sid: str = _hook_sid(data) if cwd_project else (
+        os.environ.get("CLAUDE_CODE_SESSION_ID") or _field(data, "session_id")
+    )
+    # a subagent call with a sessionID is a follow-up (C12, DB-242, D-499)
+    follow: bool = tool == "subagent" and _field(data, "tool_input", "sessionID") != ""
+    return _brief_check(root, text, sid, follow_up=follow)
 
 
-def _brief_check(root: str, text: str, sid: str, lead: str = "") -> int:
+def _brief_check(
+    root: str, text: str, sid: str, lead: str = "", follow_up: bool = False
+) -> int:
     """`rk brief-check` of the brief `text` in `root` as session `sid` (the brief
-    guards of Claude Code and Codex): no output when it passes; else a deny, starting
-    with `lead` when given (Codex: rk's text speaks of TASK: lines it never sees): rk
-    refused, rk is missing (R5: the brief cannot be checked) or rk did not answer
-    (fails closed, as with rk missing: D-284; crit1 m1)."""
+    guards of Claude Code, Codex and opencode): no output when it passes; else a deny,
+    starting with `lead` when given (Codex: rk's text speaks of TASK: lines it never
+    sees): rk refused, rk is missing (R5: the brief cannot be checked) or rk did not
+    answer (fails closed, as with rk missing: D-284; crit1 m1). With `follow_up`
+    (`--follow-up`, D-499) a staged or running task is checked, not moved."""
     if not _rk_bin():
         why: str = f"A team brief is checked by rk brief-check. {INSTALL}"
     else:
         rc, out = _rk_run(
-            ["brief-check", "--who", "hook"], root, sid=sid,
-            stdin=text.rstrip("\n") + "\n",
+            ["brief-check", "--who", "hook"] + (["--follow-up"] if follow_up else []),
+            root, sid=sid, stdin=text.rstrip("\n") + "\n",
         )
         if _HUNG[0]:  # rk is installed, only slow: no install line (DB-174)
             why = (
@@ -3706,11 +3829,16 @@ def _utf8_stdio() -> None:
 
 # PreToolUse, by tool_name (m14, arch4 I5): the tools of the ledger guard's matcher; Bash,
 # PowerShell or none named (the 0.3.1 guard rows send none) go to the delete guard;
-# Codex's apply_patch and CODEX_TEAM_TOOLS to theirs (W3); any other tool: no output
-LEDGER_TOOLS: frozenset[str] = frozenset(
-    {"Agent", "SendMessage", "Edit", "Write", "MultiEdit", "AskUserQuestion"}
-)
-SHELL_TOOLS: frozenset[str] = frozenset({"", "Bash", "PowerShell"})
+# Codex's apply_patch and CODEX_TEAM_TOOLS to theirs (W3); opencode's tools (0.3.4 W3:
+# its names never collide with the other two's): edit, write, subagent and question
+# to the ledger guard, shell to the delete guard, patch and Code Mode's own tools to
+# theirs; any other tool: no output
+LEDGER_TOOLS: frozenset[str] = frozenset({
+    "Agent", "SendMessage", "Edit", "Write", "MultiEdit", "AskUserQuestion",
+    "edit", "write", "subagent", "question",
+})
+SHELL_TOOLS: frozenset[str] = frozenset({"", "Bash", "PowerShell", "shell"})
+OPENCODE_FILE_TOOLS: frozenset[str] = frozenset({"edit", "write"})
 HANDOFF_EVENTS: dict[str, str] = {
     "start": "start", "pre-compact": "pre", "post-compact": "post",
 }
@@ -3742,10 +3870,20 @@ def _dispatch(event: str) -> int:
     if event == "pre-tool":
         data: dict[str, object] | None = _stdin_json()
         tool: str = _field(data, "tool_name") if data is not None else ""
+        # C16: no prompt inside opencode's Code Mode, so every ask there is a deny
+        _NO_PROMPT[0] = (
+            _opencode() and data is not None and data.get("codemode") is True
+        )
+        if _NO_PROMPT[0] and (
+            tool == "opencode_worktree_remove" or AUTOMATION_RE.fullmatch(tool)
+        ):
+            return opencode_codemode_guard(data)
         if tool in LEDGER_TOOLS:
             return ledger_guard(data)
         if tool == "apply_patch":
             return guard_patch(data)
+        if tool == "patch":
+            return opencode_patch_guard(data)
         if tool in CODEX_TEAM_TOOLS:
             return codex_team_guard(data)
         return guard_delete(data) if tool in SHELL_TOOLS else 0

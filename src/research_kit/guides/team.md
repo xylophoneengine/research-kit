@@ -176,8 +176,9 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
 <!-- /rk:for -->
 <!-- rk:for opencode -->
    On opencode a follow-up is the same call with the worker's `sessionID`; its
-   prompt carries the `TASK:` and `DELIVERABLE:` lines. rk checks the task without
-   starting it: a closed task is denied: new work needs a new task, sent the same way.
+   prompt carries the `TASK:` and `DELIVERABLE:` lines. rk checks the task: an open
+   one starts, a staged or running one is not moved;
+   a closed task is denied: new work needs a new task, sent the same way.
 <!-- /rk:for -->
    Every work item has one task before its brief; the task, the brief, the
    report folders, the handed-over commands and the brief appends:

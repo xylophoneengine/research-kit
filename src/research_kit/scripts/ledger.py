@@ -5246,6 +5246,8 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
     """Hook gate: rc 0 pass (open tasks named on TASK: lines -> running), 2 refuse.
 
     Only a brief (a line starting with DELIVERABLE:) is checked; no ledger = pass.
+    --follow-up (a message to a worker, DB-242, D-499): the same refusals; an open
+    task starts as usual, a staged or running one is checked and not moved.
     """
     text: str = sys.stdin.read()
     if not BRIEF_RE.search(text):
@@ -5259,6 +5261,7 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
     ids: list[str] = []
     problems: list[str] = []
     out: list[str] = []
+    starts: tuple[str, ...] = ("open",) if a.follow_up else ("open", "staged")
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
         labels: dict[str, list[Entry]] = {}  # --label labels; legacy ids never
@@ -5290,16 +5293,14 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
                 problems.append(f"{eid} is not a task")
             elif not _is_open(e):
                 problems.append(f"{eid} is {e.status}")
-            elif e.status in ("open", "staged"):  # the one this call would start
+            elif e.status in starts:  # the one this call would start
                 try:
                     _check_stage_startable(state, e)
                 except LedgerError as err:
                     problems.append(f"{eid}: {err}")
         if problems:
             return []
-        started: list[Entry] = [
-            state[i] for i in ids if state[i].status in ("open", "staged")
-        ]
+        started: list[Entry] = [state[i] for i in ids if state[i].status in starts]
         out.extend(f"started {e.id}: {e.title}" for e in started)
         return [make_event(who, "set", e.id, {"status": "running"}) for e in started]
 
@@ -5560,7 +5561,10 @@ def _parser() -> argparse.ArgumentParser:
         "--start", action="store_true",
         help="session start: kit version and rule files behind the kit; exit 0",
     )
-    sub.add_parser("brief-check", parents=[common])
+    sub.add_parser("brief-check", parents=[common]).add_argument(
+        "--follow-up", action="store_true",
+        help="a message to a worker: a staged or running task is not moved",
+    )
     pi: argparse.ArgumentParser = sub.add_parser(
         "import",
         parents=[common],

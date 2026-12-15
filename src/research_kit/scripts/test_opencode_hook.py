@@ -36,6 +36,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -640,6 +641,218 @@ def test_token_rule_texts_name_the_opencode_tail() -> None:  # D-497, blind9 B1,
         text: str = " ".join(p.stdout.split())  # argparse rewraps its description
         assert rule.format(who, tick, tick) in text, (
             args, re.findall(r".{0,40}first 8.{0,80}", text))
+
+
+# ---- T4: opencode guards, the ask split, DB-242 ---------------------------------
+
+hook_mod: ModuleType = cx.hook_mod
+UNREAD: str = "echo " + "a" * hook_mod.MAX_CMD  # over MAX_CMD: the guard cannot read it
+
+
+def oc_tool(r: Path, tool: str, inp: dict[str, Any], child: bool = False,
+            codemode: bool = False) -> dict[str, Any]:
+    """A pre-tool stdin of the recorded shape (`shell-echo`; a child's: `child-shell`)
+    calling `tool` with `inp`."""
+    d: dict[str, Any] = rec("child-shell" if child else "shell-echo", r)
+    d.update(tool_name=tool, tool_input=inp, codemode=codemode)
+    return d
+
+
+def cc_tool(r: Path, tool: str, inp: dict[str, Any]) -> dict[str, Any]:
+    """The same call in Claude Code's shape (file_path, Bash, Edit, Write)."""
+    return {"session_id": "cc-session", "cwd": str(r), "hook_event_name": "PreToolUse",
+            "tool_name": tool, "tool_input": inp}
+
+
+def cc(stdin: dict[str, Any]) -> str:
+    """`rk hook pre-tool` under Claude Code, the project being stdin cwd (control)."""
+    return cx.hook("pre-tool", stdin, "claude-code", CLAUDE_PROJECT_DIR=stdin["cwd"])
+
+
+def brief(task: str) -> str:
+    return f"DELIVERABLE: x\nTASK: {task}\n"
+
+
+def spawn_in(r: Path, task: str, extra: str = "", child: bool = False,
+             **inp: str) -> dict[str, Any]:
+    """A `subagent` call whose prompt is the brief of `task` (plus `extra`)."""
+    return oc_tool(r, "subagent", {"agent": "general", "description": f"{task} jr1",
+                                   "prompt": brief(task) + extra, **inp}, child)
+
+
+def add_rows(r: Path, *rows: str) -> None:
+    with (r / "pm" / "ledger.jsonl").open("a", encoding="utf-8") as f:
+        f.write("".join(x + "\n" for x in rows))
+
+
+def status(r: Path, eid: str) -> str:
+    out: str = cx.run_rk(["show", eid], r).stdout
+    m: re.Match[str] | None = re.search(r"^status: (\S+)", out, re.M)
+    assert m is not None, out
+    return m[1]
+
+
+def test_replay_recorded_inputs() -> None:
+    for where in (cx.ledger_repo(), cx.NOLEDGER):
+        for name in NAMES:
+            if FIXTURES[name]["event"] == "pre-tool":
+                assert oc("pre-tool", rec(name, where)) == "", (name, where)
+
+
+def test_opencode_guards_match_claude_code() -> None:  # anti-goal: parity; R2
+    r: Path = cx.ledger_repo()
+    rows: list[tuple[str, dict[str, Any], str, dict[str, Any], str]] = [
+        ("shell", {"command": "rm x"}, "Bash", {"command": "rm x"}, "deny"),
+        ("edit", {"path": "pm/ledger.jsonl", "oldString": "a", "newString": "b"},
+         "Edit", {"file_path": "pm/ledger.jsonl"}, "deny"),
+        ("write", {"path": "pm/STATUS.md", "content": "x"},
+         "Write", {"file_path": "pm/STATUS.md"}, "deny"),
+        ("write", {"path": "new.txt", "content": "x"},
+         "Write", {"file_path": "new.txt"}, "none"),
+    ]
+    for t, i, ct, ci, want in rows:
+        assert cx.decision(oc("pre-tool", oc_tool(r, t, i))) == want, (t, i)
+        assert cx.decision(cc(cc_tool(r, ct, ci))) == want, (ct, ci)  # control
+    out: str = oc("pre-tool", oc_tool(r, "shell", {"command": "rm x"}))
+    assert "it asks the user." in cx.reason(out), out  # C5
+    assert "write that file with the write or edit tool" in cx.reason(out), out
+    (r / "lnk").symlink_to("pm")  # only its realpath shows the guarded file (R2)
+    assert cx.decision(oc("pre-tool", oc_tool(r, "edit", {
+        "path": "lnk/ledger.jsonl", "oldString": "a", "newString": "b"}))) == "deny"
+    assert cx.decision(oc("pre-tool", oc_tool(r, "edit", {  # the key opencode documents
+        "filePath": "pm/ledger.jsonl", "oldString": "a", "newString": "b"}))) == "deny"
+    patch: str = "*** Begin Patch\n*** Delete File: b.txt\n*** End Patch"
+    for key in ("patchText", "input"):  # the input's key is unknown (S13)
+        out = oc("pre-tool", oc_tool(r, "patch", {key: patch}))
+        assert cx.decision(out) == "deny" and "write or edit tool" in cx.reason(out)
+    assert oc("pre-tool", oc_tool(r, "patch", {"foo": "bar"})) == ""
+    up: str = "*** Begin Patch\n*** Update File: pm/ledger.jsonl\n@@\n-x\n+y\n"
+    ok: str = "*** Begin Patch\n*** Add File: ok.txt\n+x\n*** End Patch"  # harmless
+    for inp in ({"patchText": up + "*** End Patch"},
+                {"a": "x", "b": [{"c": up + "*** End Patch"}]},  # any string of it
+                {"first": ok, "second": up + "*** End Patch"}):  # not only the first
+        assert cx.decision(oc("pre-tool", oc_tool(r, "patch", inp))) == "deny", inp
+    assert oc("pre-tool", oc_tool(r, "patch", {"patchText": ok})) == ""
+    assert cx.decision(oc("pre-tool", oc_tool(cx.NOLEDGER, "shell", {
+        "command": "rm x"}))) == "deny"
+    for t, i, _, _, _ in rows[1:]:  # no ledger, no ledger rule
+        assert oc("pre-tool", oc_tool(cx.NOLEDGER, t, i)) == "", (t, i)
+
+
+def test_ask_split_under_opencode() -> None:  # RF 2, R3, D-485, C5, C16, C17
+    r: Path = cx.ledger_repo()
+    rows: list[tuple[str, str, str, str]] = [  # command, opencode, claude-code, codex
+        ("git worktree remove x", "ask", "ask", "deny"),
+        ("git branch -d x", "ask", "ask", "deny"),
+        ("rk teardown T-1 --base main --run", "ask", "ask", "deny"),
+        ("git reset --hard", "deny", "ask", "deny"),
+        ("git stash drop", "deny", "ask", "deny"),
+        ("git stash clear", "deny", "ask", "deny"),
+        ("git worktree remove x && git reset --hard", "deny", "ask", "deny"),
+        (UNREAD, "deny", "ask", "deny"),
+    ]
+    for cmd, o, c, x in rows:
+        out: str = oc("pre-tool", oc_tool(r, "shell", {"command": cmd}))
+        assert cx.decision(out) == o, (cmd[:60], out[:300])
+        if o == "deny":
+            assert cx.reason(out).endswith(" " + hook_mod.OPENCODE_LOSES), out[-300:]
+        assert cx.decision(cx.hook("pre-tool", cx.bash(r, cmd), "claude-code")) == c
+        assert cx.decision(cx.hook("pre-tool", cx.bash(r, cmd))) == x, cmd[:60]
+    # the unread deny drops the ask's "approve it" clause on opencode (Codex keeps it)
+    approve: str = "approve it only if it deletes nothing"
+    out = oc("pre-tool", oc_tool(r, "shell", {"command": UNREAD}))
+    assert approve not in cx.reason(out), cx.reason(out)[-300:]
+    assert approve in cx.reason(cx.hook("pre-tool", cx.bash(r, UNREAD)))
+    waste: str = (
+        f'bash {shlex.quote(hook_mod.shipped("waste.sh"))} lead "old" notes.txt')
+    out = oc("pre-tool", oc_tool(r, "shell", {"command": waste}))
+    assert cx.decision(out) == "ask" and cx.reason(out) == (
+        f"runs the waste helper ({waste}); approve to move its paths to the repo's "
+        "waste folder."), out
+    assert cx.hook("pre-tool", cx.bash(r, waste), "claude-code") == ""  # G3
+    assert oc("pre-tool", oc_tool(r, "shell", {"command": f"grep x {waste[5:]}"}
+                                  )) == ""  # a line that only reads it
+    wt: dict[str, Any] = oc_tool(r, "opencode_worktree_remove", {"directory": "/tmp/w"},
+                                 codemode=True)
+    for where in (r, cx.NOLEDGER):
+        out = oc("pre-tool", {**wt, "cwd": str(where)})
+        assert cx.decision(out) == "deny" and "removes worktree /tmp/w" in cx.reason(
+            out) and cx.reason(out).endswith(" " + hook_mod.OPENCODE_CODEMODE), out
+    out = oc("pre-tool", oc_tool(r, "shell", {"command": "git branch -d x"},
+                                 codemode=True))  # any ask of a Code Mode call
+    assert cx.decision(out) == "deny" and cx.reason(out).endswith(
+        hook_mod.OPENCODE_CODEMODE), out
+    auto: dict[str, Any] = oc_tool(r, "automation_create", {"prompt": "x"},
+                                   codemode=True)
+    out = oc("pre-tool", auto)
+    assert cx.decision(out) == "deny" and cx.reason(out) == hook_mod.AUTOMATION_DENY
+    assert oc("pre-tool", {**auto, "cwd": str(cx.NOLEDGER)}) == ""
+    assert oc("pre-tool", rec("codemode-worktree-list", r)) == ""
+    assert oc("pre-tool", {**wt, "codemode": False}) == ""  # not Code Mode: no rule
+
+
+def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, D-499
+    r: Path = cx.ledger_repo()  # T-1 open
+    add_rows(r, cx.event(2, "T-2", "task", "staged work", "staged", "S-1"),
+             cx.event(3, "T-3", "task", "closed work", "done", "S-1"),
+             cx.event(4, "T-4", "task", "new work", "open", "S-1"),
+             cx.event(5, "S-2", "stage", "paper-later", "planned"),
+             cx.event(6, "T-5", "task", "later work", "open", "S-2"))
+    assert oc("pre-tool", spawn_in(r, "T-1")) == ""
+    ev: dict[str, Any] = cx.last_event(r)
+    assert (ev["id"], ev["f"]["status"]) == ("T-1", "running"), ev
+    assert ev["sid"] == rec("shell-echo", r)["session_id"], ev  # not inherited
+    assert cx.decision(oc("pre-tool", spawn_in(r, "T-999"))) == "deny"
+    child: str = rec("child-shell", r)["agent_id"]
+    before: bytes = (r / "pm" / "ledger.jsonl").read_bytes()
+    out: str = oc("pre-tool", spawn_in(r, "T-2", sessionID=child))  # a follow-up
+    assert out == "", out
+    assert status(r, "T-2") == "staged", status(r, "T-2")  # not started (DB-242)
+    assert (r / "pm" / "ledger.jsonl").read_bytes() == before
+    out = oc("pre-tool", spawn_in(r, "T-3", sessionID=child))
+    assert cx.decision(out) == "deny" and "T-3 is done" in cx.reason(out), out
+    # D-499: an open task named in a follow-up starts as usual, with the stage check
+    assert oc("pre-tool", spawn_in(r, "T-4", sessionID=child)) == ""
+    assert status(r, "T-4") == "running", status(r, "T-4")
+    out = oc("pre-tool", spawn_in(r, "T-5", sessionID=child))
+    assert cx.decision(out) == "deny" and "stage S-2 is planned" in cx.reason(out), out
+    out = oc("pre-tool", oc_tool(r, "shell", {"command": "touch notes.txt"},
+                                 child=True))
+    assert cx.reason(out) == hook_mod.TEAM_DENY, out
+    # workdir is the line's folder: git reads there only inside the repo (F2)
+    out = oc("pre-tool", oc_tool(r, "shell", {"command": "git status"}, child=True))
+    assert out == "", out
+    tmp: str = tempfile.mkdtemp(dir=tempfile.gettempdir())
+    out = oc("pre-tool", oc_tool(r, "shell", {"command": "git status",
+                                              "workdir": tmp}, child=True))
+    assert cx.reason(out) == hook_mod.TEAM_DENY, out
+    out = oc("pre-tool", spawn_in(r, "T-999", child=True))  # a child's: no check
+    assert out == "", out
+    out = oc("pre-tool", spawn_in(r, "T-1", "write REPORT.md"))  # advisory
+    assert out == "", out
+
+
+def test_team_guide_states_the_follow_up_rule() -> None:  # D-499, ADDENDUM v5
+    p: subprocess.CompletedProcess[str] = cx.run_rk(
+        ["guide", "team", "--for", "opencode"], cx.TMP)
+    text: str = " ".join(p.stdout.split())
+    assert p.returncode == 0 and "without starting" not in text, p.stderr
+    want: str = ("rk checks the task: an open one starts, a staged or running one is "
+                 "not moved; a closed task is denied")
+    assert want in text, re.findall(r".{0,80}sessionID.{0,200}", text)
+
+
+def test_inherited_env_changes_nothing_for_guards() -> None:  # RF 1, R1
+    r: Path = cx.ledger_repo()
+    bare: Path = Path(tempfile.mkdtemp(dir=cx.TMP))
+    edit_ledger: dict[str, str] = {
+        "path": "pm/ledger.jsonl", "oldString": "a", "newString": "b"}
+    assert oc("pre-tool", oc_tool(bare, "edit", edit_ledger)) == ""  # repo of the env
+    assert cx.decision(oc("pre-tool", oc_tool(r, "edit", edit_ledger),
+                          CLAUDE_PROJECT_DIR=str(bare))) == "deny"
+    assert cx.decision(oc("pre-tool", spawn_in(r, "T-999"),
+                          CLAUDE_PROJECT_DIR=str(bare))) == "deny"
+    assert oc("pre-tool", spawn_in(bare, "T-999")) == ""  # no ledger at stdin cwd
 
 
 def main() -> int:

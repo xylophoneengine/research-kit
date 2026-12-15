@@ -1172,14 +1172,16 @@ def test_recent() -> None:
         assert " T-3 " in out[1] and " T-2 " in out[2], out
 
 
-def bcheck(repo: Path, text: str) -> tuple[int, str]:
-    """brief-check with `text` on stdin, as the hook runs it."""
+def bcheck(repo: Path, text: str, *opts: str) -> tuple[int, str]:
+    """brief-check with `text` on stdin, as the hook runs it (`opts` appended)."""
     old: Any = sys.stdin
     sys.stdin = io.StringIO(text)
     buf: io.StringIO = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
-            code: int = L.main(["brief-check", "--repo", str(repo), "--who", "hook"])
+            code: int = L.main(
+                ["brief-check", "--repo", str(repo), "--who", "hook", *opts]
+            )
     finally:
         sys.stdin = old
     return code, buf.getvalue()
@@ -1279,6 +1281,49 @@ def test_brief_check() -> None:
             fh.write("{bad\n")
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-2\n")
         assert code == 2 and f"{L.LEDGER_REL}:{m + 1}" in out, out
+
+
+def test_brief_check_follow_up() -> None:  # DB-242, I5, D-499
+    """--follow-up: the same refusals; an open task starts as usual (stage check,
+    event, `started` line); a staged or running task is checked and not moved."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+
+        def row(eid: str, typ: str, title: str, status: str, stage: str) -> str:
+            return json.dumps({
+                "ts": "2026-01-05T09:00:00+00:00", "who": "lead", "ev": "add",
+                "id": eid, "f": {"type": typ, "title": title, "status": status,
+                                 "owner": "lead", "stage": stage, "note": "",
+                                 "links": [], "refs": []},
+            }) + "\n"
+
+        (repo / L.LEDGER_REL).write_text(
+            row("S-1", "stage", "01-software-x", "open", "")
+            + row("S-2", "stage", "software-y", "planned", "")
+            + row("T-1", "task", "staged", "staged", "S-1")
+            + row("T-2", "task", "open", "open", "S-1")
+            + row("T-3", "task", "closed", "done", "S-1")
+            + row("T-4", "task", "planned", "open", "S-2")
+            + row("T-5", "task", "running", "running", "S-1")
+            + row("D-1", "decision", "x", "done", "S-1")
+        )
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        brief: str = "DELIVERABLE: x\nTASK: {}\n"
+        for text in (brief.format("T-1"), brief.format("T-5"), "no brief here"):
+            assert bcheck(repo, text, "--follow-up") == (0, ""), text  # not moved
+        for task, why in (("T-3", "T-3 is done"), ("T-9", "T-9 unknown"),
+                          ("D-1", "D-1 is not a task"), ("", "no TASK: line"),
+                          ("T-4", "T-4: stage S-2 is planned")):  # it would start
+            code, out = bcheck(repo, brief.format(task) if task else "DELIVERABLE: x\n",
+                               "--follow-up")
+            assert code == 2 and out.startswith("refused: ") and why in out, out
+        assert (repo / L.LEDGER_REL).read_bytes() == before  # no event
+        # a new open task named in a follow-up starts as usual; the staged one stays
+        assert bcheck(repo, brief.format("T-1, T-2"), "--follow-up") == (
+            0, "started T-2: open\n")
+        st: dict[str, Entry] = L.load(repo)
+        assert (st["T-1"].status, st["T-2"].status) == ("staged", "running")
+        assert bcheck(repo, brief.format("T-1"))[1] == "started T-1: staged\n"  # control
 
 
 def test_running_age_counts_from_start() -> None:

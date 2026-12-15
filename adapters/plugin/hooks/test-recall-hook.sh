@@ -300,6 +300,10 @@ for t in Edit Write MultiEdit; do
   has "file-$t" "file_pointers $R s1aaaaaa-recall-test src/a.py 499" "$(cat "$L")"
 done
 out="$(edit Edit "src/b.py")"; has file-relative "[rk recall] src/b.py: STUB" "$(ctx "$out")"
+# 0.3.4 T4: opencode's edit names the file by "path"; it gets the same pointer as Edit
+: > "$L"; out="$(printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"cwd\": \"$R\", \"tool_name\": \"edit\", \"tool_input\": {\"path\": \"$R/src/a.py\", \"oldString\": \"a\", \"newString\": \"b\"}}" | RK_HARNESS=opencode bash "$LG")"
+has file-opencode "[rk recall] src/a.py: STUB" "$(ctx "$out")"
+has file-opencode "file_pointers $R s1aaaaaa-recall-test src/a.py 499" "$(cat "$L")"
 : > "$L"
 out="$(edit Edit "/etc/hosts")"; [ -z "$out" ] || { echo "FAIL file-outside printed: $out"; fail=1; }
 out="$(edit Edit "$R/src/a.py" ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL file-agent printed: $out"; fail=1; }
@@ -334,6 +338,11 @@ reason() { printf '%s' "$1" | python3 -I -c 'import json, sys; d = json.loads(sy
 has ask-inform "[rk recall] STUB question" "$(ctx "$out")"
 has ask-inform "question" "$(cat "$L")"
 has ask-inform "sync the repo rule files now or at stage close?|Sync|now|before phase 2|at close" "$(cat "$L")"
+# 0.3.4 T4: opencode's question tool gets the same pointers as AskUserQuestion
+OCASK="${ASK/AskUserQuestion/question}"
+: > "$L"; out="$(printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"cwd\": \"$R\", $OCASK}" | RK_HARNESS=opencode bash "$LG")"
+has ask-opencode "[rk recall] STUB question" "$(ctx "$out")"
+has ask-opencode "sync the repo rule files now or at stage close?|Sync|now|before phase 2|at close" "$(cat "$L")"
 # RK_RECALL_ASK=deny: refused once with the records as the reason, the same question then passes
 export RECALL_ONCE="$(mktemp -d)"
 out="$(RK_RECALL_ASK=deny ask)"; rc0 ask-deny $?
