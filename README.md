@@ -2,11 +2,11 @@
 
 Built with AI assistance (Claude Code).
 
-research-kit is a set of Claude Code plugins for research projects: papers,
-research software, experiments, driver reverse engineering and theses. It gives
-the agent a working method, lets you call a team of agents when a job is big,
-and keeps one record of every task and decision that you can browse in your
-browser.
+research-kit is a plugin for Claude Code, Codex and opencode for research
+projects: papers, research software, experiments, driver reverse engineering and
+theses. It gives the agent a working method, lets you call a team of agents when
+a job is big, and keeps one record of every task and decision that you can browse
+in your browser.
 
 ![The viewer's board for a demo project: what runs, what is open, what waits for you and what is done](assets/board.png)
 
@@ -56,6 +56,22 @@ codex plugin add research-kit@research-kit
 (Use the path of a local clone in place of the URL if you prefer.) Open `/hooks`
 in the Codex TUI once and trust the research-kit hooks; without that the session
 start block is missing and nothing is guarded.
+
+Or, for opencode (2.5.1 or later), from a local clone of this repo, in your own
+terminal:
+
+```
+mkdir -p ~/.config/opencode/plugins
+ln -s <clone>/adapters/plugin/opencode/research-kit.js ~/.config/opencode/plugins/
+# in ~/.config/opencode/opencode.json add the top-level entry:
+#   "skills": ["<clone>/adapters/plugin/skills"]
+opencode service restart
+```
+
+`rk` must be findable in two places: the plugin's hooks run in opencode's
+background service, with that service's environment, and the shell tool runs with
+the environment of the terminal that started opencode. The hooks look in
+`$RK_BIN`, on `PATH`, then at `~/.local/bin/rk`.
 
 `/team` needs Claude Code's agent teams. Add this to `~/.claude/settings.json`
 (merge it into an existing `env` block):
@@ -150,8 +166,8 @@ appendix set the CLI, model and effort per role, for example
 
 ## Plain shell
 
-Outside Claude Code the harness is `none`: no hooks run, so every guard is
-advisory. `RK_HARNESS=none` tells rk which harness it runs in; inside Claude
+Outside Claude Code, Codex and opencode the harness is `none`: no hooks run, so
+every guard is advisory. `RK_HARNESS=none` tells rk which harness it runs in; inside Claude
 Code the plugin's hooks still run and refuse as before. The rules name six verbs
 (ASK, SPAWN, MESSAGE, ROSTER, DONE, WAIT); `rk caps` prints how each one is done
 in the current harness, and `rk guide <topic>` prints the long texts.
@@ -183,8 +199,9 @@ edits. Every write prints a receipt such as
 [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md).
 
 The kit's own layout (for contributors, see [guide/development.md](guide/development.md)):
-`adapters/plugin/` is the plugin for Claude Code and Codex (hooks, skills,
-commands, agents; one manifest folder for each CLI); it calls `rk`. `src/research_kit/` is the `rk` package: its scripts,
+`adapters/plugin/` is the plugin for Claude Code, Codex and opencode (hooks,
+skills, commands, agents; one manifest folder for each of the first two, one
+JavaScript file for opencode); it calls `rk`. `src/research_kit/` is the `rk` package: its scripts,
 the `AGENTS.md` and kind templates, the guide texts that `rk guide` prints, and
 the capability files for each harness. research-kit-lit's Zotero skill and agent
 are in the plugin now; its preflight script is in rk's `tools/`.

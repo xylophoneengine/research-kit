@@ -35,7 +35,7 @@ Claude Code: the plugin's compact hooks (`hooks/rk-hook.sh`, running `rk hook`) 
 Codex: the plugin's compact hooks (`rk hook`) write the state file before a compact and, when the session continues after it, print the pointer to this session's newest handoff. Codex takes no text from them for its own summary, so the pointer is all a compact carries. When the start block does not show after a compact, run `rk session-start --mode post` yourself.
 <!-- /rk:for -->
 <!-- rk:for opencode -->
-opencode: the plugin's compact hooks (`rk hook`) write the state file before every compact and, once the compact is done, put the pointer to this session's newest handoff at the head of the next turn, for that turn only. The pre-compact hook also hands the compaction request instructions for the summary (handoff path, a Decisions and done work section). When the start block or the pointer does not show after a compact, run `rk session-start --mode post` yourself.
+opencode: the plugin's compact hooks (`rk hook`) write the state file before every compact and, once the compact is done, put the pointer to this session's newest handoff at the head of the next turn, for that turn only. When the start block or the pointer does not show after a compact, run `rk session-start --mode post` yourself.
 <!-- /rk:for -->
 <!-- rk:for none -->
 No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop, and `rk session-start --mode post` when a session resumes.
@@ -67,7 +67,7 @@ No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop
    In Codex that is `/compact`. The kit cannot steer Codex's summary, so name the handoff file path in your message to the user; after the compact the start block names the newest handoff again.
 <!-- /rk:for -->
 <!-- rk:for opencode -->
-   In opencode that is `/compact`. Name the handoff file path in your message to the user; after the compact the start block and the pointer name the newest handoff again.
+   In opencode that is `/compact` alone: with words after it opencode sends the line as an ordinary message and compacts nothing. The kit cannot steer opencode's summary, so name the handoff file path in your message to the user; after the compact the start block and the pointer name the newest handoff again.
 <!-- /rk:for -->
 
 ## Resume (session starts from a summary, or after a break)
@@ -79,7 +79,7 @@ Do these before answering "where did we leave off" and before any next step:
    On Codex the summary has no such section: compare `rk recent` with the handoff file instead.
 <!-- /rk:for -->
 <!-- rk:for opencode -->
-   If the summary has no such section: compare `rk recent` with the handoff file instead.
+   On opencode the summary has no such section: compare `rk recent` with the handoff file instead.
 <!-- /rk:for -->
 2. Check each claim against the repo: `git log`, `git status` per worktree, tags, the files the handoff names.
 3. For each agent under In flight, look at who is running (via {{ROSTER}}):

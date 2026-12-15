@@ -28,15 +28,21 @@ whose start shows no research-kit block has untrusted hooks: ask the user to run
 <!-- /rk:for -->
 <!-- rk:for opencode -->
 opencode: the user installs the plugin and the skills once, in their own terminal
-(give the lines in their own message): a symlink of
-`adapters/plugin/opencode/research-kit.js` from the kit's repo into
-`~/.config/opencode/plugins/`, and in `~/.config/opencode/opencode.json` a `skills`
-entry that names `adapters/plugin/skills`. `OPENCODE_DISABLE_CLAUDE_CODE=1` keeps
-`~/.claude/CLAUDE.md` and `~/.claude/skills` out of opencode. A session whose start
-shows no research-kit block has not loaded the plugin: ask the user to check the
-symlink and restart opencode. You never install it for them.
-The plugin runs in opencode's background service: rk must be on that service's
-PATH, and `opencode service restart` loads a changed plugin. rk's prompts (worktree
+(give the lines in their own message), from a local clone of research-kit: run
+`mkdir -p ~/.config/opencode/plugins`, then
+`ln -s <clone>/adapters/plugin/opencode/research-kit.js ~/.config/opencode/plugins/`,
+and add to `~/.config/opencode/opencode.json` the top-level entry
+`"skills": ["<clone>/adapters/plugin/skills"]`; then `opencode service restart`,
+which also loads a changed plugin. You never install it for them.
+rk must be found in two environments: the plugin's hooks run in opencode's
+background service, with that service's environment; the shell tool runs with the
+environment of the terminal that started opencode. The hooks look in `$RK_BIN`, on
+PATH, then at `~/.local/bin/rk`. `opencode service set env <NAME> <value>` plus a
+restart sets a variable for the service.
+`opencode service set env OPENCODE_DISABLE_CLAUDE_CODE 1` and a restart keep
+`~/.claude/CLAUDE.md` and `~/.claude/skills` out of opencode; set in the terminal
+alone it has no effect. A session whose start shows no research-kit block has not loaded
+the plugin: ask the user to check the symlink and restart opencode. rk's prompts (worktree
 remove, branch -d, teardown --run, waste.sh) look like opencode's own and show
 the command, not rk's reason. Never run `--auto` in a ledger repo: opencode then
 approves every prompt unasked, and rk cannot tell such a session.

@@ -279,9 +279,9 @@ def _codex_words() -> tuple[str, ...]:
 def test_opencode_parts_name_the_opencode_way() -> None:
     setup: str = rk(["guide", "setup", "--for", "opencode"])[1]
     for s in (
-        "~/.config/opencode", "research-kit.js", "OPENCODE_DISABLE_CLAUDE_CODE=1",
+        "~/.config/opencode", "research-kit.js", "OPENCODE_DISABLE_CLAUDE_CODE 1",
         "--auto", "Tier senior: opencode, ", "GOALS.md", "the command, not rk's reason",
-        "opencode service restart",
+        "opencode service restart", "the terminal that started opencode", '"skills": [',
     ):
         assert s in setup, s
     team: str = rk(["guide", "team", "--for", "opencode"])[1]
@@ -300,6 +300,7 @@ def test_opencode_parts_name_the_opencode_way() -> None:
     assert "background-result" not in team and "needs a new spawn" not in team
     comp: str = rk(["guide", "compaction", "--for", "opencode"])[1]
     assert "/compact" in comp and "Skill tool" not in comp
+    assert "with words after it" in comp and "Instructions for this summary" not in comp
     waste: str = rk(["guide", "waste", "--for", "opencode"])[1]
     assert "approval prompt" in waste and "--auto" in waste
     assert "no prompt is possible (`opencode run`)" in waste, "M6"

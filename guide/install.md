@@ -26,6 +26,32 @@ then `codex plugin add research-kit@research-kit`. Open `/hooks` in the Codex TU
 once and trust the research-kit hooks; without that the session start block is
 missing and nothing is guarded.
 
+In opencode (2.5.1 or later), in your own terminal, from a local clone:
+
+```
+git clone https://github.com/xylophoneengine/research-kit
+mkdir -p ~/.config/opencode/plugins
+ln -s <clone>/adapters/plugin/opencode/research-kit.js ~/.config/opencode/plugins/
+# in ~/.config/opencode/opencode.json add the top-level entry:
+#   "skills": ["<clone>/adapters/plugin/skills"]
+opencode service restart
+```
+
+`<clone>` is the folder `git clone` made. The restart also loads a changed plugin.
+`rk` must be findable in two places: the plugin's hooks run in opencode's
+background service, with that service's environment, and the shell tool runs with
+the environment of the terminal that started opencode. The hooks look in
+`$RK_BIN`, on `PATH`, then at `~/.local/bin/rk`; `opencode service set env <NAME>
+<value>` plus a restart sets a variable for the service.
+
+Optional: `opencode service set env OPENCODE_DISABLE_CLAUDE_CODE 1` and a restart
+keep `~/.claude/CLAUDE.md` and `~/.claude/skills` out of opencode; set in the
+terminal alone it has no effect.
+
+Optional: `opencode service set env OPENCODE_DISABLE_CLAUDE_CODE 1` and a restart
+keep `~/.claude/CLAUDE.md` and `~/.claude/skills` out of opencode; set in the
+terminal alone it has no effect.
+
 ## Agent teams
 
 `/team` needs `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` (see the README). Check
