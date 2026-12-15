@@ -17,10 +17,12 @@ Codex, and for every teammate) the line is refused instead; opencode refuses
 those that lose work. It never approves anything on its own.
 
 The guard errs on the side of refusing, but it is not complete. It does not
-catch, for example, `cd <folder> && git checkout <file>` (write
-`git -C <folder> checkout -- <file>`, which it reads), an untracked file that a
-checkout overwrites, a delete inside a script file, or a command that
-overwrites a file (`>`, `cp`, `mv`).
+catch, for example, `git checkout "$f"`, which could be a branch, or
+`git checkout <file>` inside `bash -c` or after a `cd` it cannot follow, such as
+`cd "$dir"`. Write `git checkout -- "$f"` or `git checkout -- <file>`, which it
+reads everywhere. It also misses an untracked file that a checkout overwrites, a
+delete inside a script file, and a command that overwrites a file (`>`, `cp`,
+`mv`).
 
 ## The waste folder
 

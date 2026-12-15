@@ -84,11 +84,14 @@ STDIN_CWD: frozenset[str] = frozenset({"codex", "opencode"})
 # --run (I2, T-303: its plan, without --run, gets no opinion), and git checkout of
 # paths or -f, git restore, git switch -f / --discard-changes when git status shows a
 # change they would overwrite (DB-260: _overwritten, _would_lose). Ceiling
-# (D-264, DB-100): git checkout <file> after a cd or inside bash -c (folder unknown:
-# only -- <path>, a pattern, a second operand or -f count there), git checkout -p /
-# restore -p without a path, --ours / --theirs of a file without a conflict, an
-# untracked file that a checkout overwrites, git reset --merge, git checkout-index -f,
-# shred -u, git update-ref -d, bash <(...), Python
+# (D-264, DB-100): git checkout <file> where the folder is unknown, inside bash -c or
+# ssh and after a cd that _cd_to or `follow` in _Judge.line does not follow (there only
+# -- <path>, a PATH_WORD, a second operand or -f count); git checkout "$f", which may be
+# a branch (git checkout -- "$f" is read); a folder that an earlier command of the line
+# moves away before the cd, or that CDPATH finds elsewhere; git checkout -p / restore -p
+# without a path, --ours / --theirs of a file without a conflict, an untracked file that
+# a checkout overwrites, git reset --merge, git checkout-index -f, shred -u, git
+# update-ref -d, bash <(...), Python
 # from-imports (from os import remove), node / perl code in a script file, on stdin or
 # under a computed or aliased name, bun's own delete calls (Bun.$, Bun.file().delete():
 # crit8 m5), and commands that overwrite (>, cp, mv) pass.
@@ -206,8 +209,9 @@ GIT_OVER_LONG: frozenset[str] = frozenset({
     "--orphan", "--conflict", "--pathspec-from-file", "--source", "--create",
     "--force-create", "--unified", "--inter-hunk-context",
 })
-# after one of these the folder of the rest of the line is unknown (DB-260); before the
-# command word, env -C, sudo -D and GIT_DIR=... move git away for that command
+# after one of these the folder of the rest of the line is unknown, unless it is a plain
+# cd (_cd_to, DB-260); before the command word, env -C, sudo -D and GIT_DIR=... move git
+# away for that command
 CD_WORDS: frozenset[str] = frozenset({
     "cd", "pushd", "popd", "chdir", "sl", "set-location", "push-location",
     "pop-location",
@@ -215,6 +219,11 @@ CD_WORDS: frozenset[str] = frozenset({
 AWAY: re.Pattern[str] = re.compile(r"-[A-Za-z]*[CD]|--c|GIT_(DIR|WORK_TREE)=")
 # a word the shell still changes ($v, $( ), {a,b}, ~): its text names no path
 SHELL_WORD: re.Pattern[str] = re.compile(rf"[$`{{{SUB}]|^~")
+# a word that git checkout can only read as a path, in any folder: it starts with :, /
+# or . (but ...main is a commit), ends with /, or holds a glob or a {a,b} list
+PATH_WORD: re.Pattern[str] = re.compile(
+    r"^[:/]|^\.(?!\.\.)|/$|[*?[]|\{[^{},]*,[^{}]*\}"
+)
 SSH_ARG: str ="BbcDEeFIiJLlmOoPpQRSWw"  # ssh -X <value>
 FIND_EXEC: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 # see _net: the words _simple judges as a command word (python and shells are judged
@@ -1184,10 +1193,11 @@ def _words(skel: str) -> list[tuple[bool, str]]:
 
 class _Cmd:
     """A simple command: its words, heredoc / here-string bodies, whether a
-    redirection writes a file, the files its redirections write, and (filled in
-    later) its argv."""
+    redirection writes a file, the files its redirections write, the operators right
+    before it, and (filled in later) its argv."""
 
     def __init__(self) -> None:
+        self.ops: list[str] = []
         self.words: list[str] = []
         self.bodies: list[str] = []
         self.writes: bool = False
@@ -1228,6 +1238,7 @@ def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]
             if cur.words or cur.bodies:
                 pipe.append(cur)
                 cur = _Cmd()
+            cur.ops.append(t)
             if t not in ("|", "|&") and pipe:
                 pipes.append(pipe)
                 pipe = []
@@ -1611,7 +1622,19 @@ class _Judge:
         cmds: list[_Cmd] = [c for _, pipe in pipes for c in pipe]
         plain: bool = all(_text_only(c.argv, win) for c in cmds)
         runner: bool = any(_runs_code(c.argv, win) for c in cmds)
+        # a plain cd is followed only where every command of the line runs in this
+        # shell, once: no ( ), &, if, loop or function
+        follow: bool = not (depth or win) and all(
+            set(p[0].ops) <= {";", "&&", "||"}
+            and not any(w in RESERVED for c in p for w in c.words[:1])
+            for insub, p in pipes if not insub
+        )
+        moved: bool = False  # a cd came before
+        maybe: bool = False  # it has run only if the && chain got here (x && cd d && y)
         for insub, pipe in pipes:
+            op: str = "".join(pipe[0].ops[:1])
+            if (moved and insub) or (maybe and op != "&&"):  # a $( ) may run before it
+                self.cwd, maybe = "", False
             runs: list[bool] = [_runs_code(c.argv, win) for c in pipe]
             py: list[bool] = [_is_py(_name(c.argv[0], win), win) if c.argv else False
                               for c in pipe]
@@ -1646,9 +1669,12 @@ class _Judge:
                 ):
                     for b in c.bodies:
                         self._code(b, depth, py[k])
+                self.cwd = here
                 # the top level comes first, so a cd in a $( ) leaves it alone
-                cd: bool = bool(c.argv) and _name(c.argv[0], win) in CD_WORDS
-                self.cwd = "" if cd else here
+                if c.argv and _name(c.argv[0], win) in CD_WORDS:
+                    sure: bool = follow and not insub and len(pipe) == 1 and op != "||"
+                    self.cwd = _cd_to(c.words, here) if sure else ""
+                    moved, maybe = True, op == "&&"
             if fed:  # piped into a shell or Python: what comes before is code
                 # each word, and each command's arguments as one line (crit1 m2)
                 lines: list[str] = [
@@ -1942,9 +1968,29 @@ def _would_lose(paths: list[str], cwd: str) -> bool:
     if any(SHELL_WORD.search(p) for p in paths):
         paths = []
     rc, out = _git_out(
-        cwd, ["status", "--porcelain", "--untracked-files=no", "--", *paths]
+        cwd, ["status", "--porcelain", "-z", "--untracked-files=no", "--", *paths]
     )
-    return rc != 0 or bool(out.strip())
+    # a deleted file (" D", "D ") comes back, nothing is lost; but git rm --cached
+    # leaves the file, with its changes, on disk
+    left: list[str] = [e for e in out.split("\0") if e and e[:2] != " D"]
+    if rc != 0 or any(e[:2] != "D " for e in left):
+        return True
+    if not left:
+        return False
+    rc, top = _git_out(cwd, ["rev-parse", "--show-toplevel"])
+    top = top.rstrip("\n")
+    return rc != 0 or any(os.path.lexists(os.path.join(top, e[3:])) for e in left)
+
+
+def _cd_to(words: list[str], cwd: str) -> str:
+    """The folder a plain `cd <word>` in `cwd` leads to: one literal word, a folder
+    that exists. "" (unknown) for any other `words`, or from an unknown `cwd` unless
+    the word is absolute. `..` is cut from the text, as cd does it."""
+    to: str = words[1] if len(words) == 2 and words[0] == "cd" else ""
+    if to[:1] in ("", "-") or SHELL_WORD.search(to) or not (cwd or os.path.isabs(to)):
+        return ""
+    to = os.path.normpath(os.path.join(cwd, to))
+    return to if os.path.isdir(to) else ""
 
 
 def _overwritten(
@@ -1997,10 +2043,10 @@ def _overwritten(
 
 
 def _is_path(word: str, cwd: str) -> bool:
-    """The first operand of a git checkout without -- is a path: it starts with :,
-    holds * ? or [, is find's {}, or exists in `cwd` (known) and names no commit (git
+    """The first operand of a git checkout without -- is a path: from its text alone
+    (PATH_WORD, find's {}), or it exists in `cwd` (known) and names no commit (git
     switches to a branch docs although a folder docs exists)."""
-    if word[:1] == ":" or word == "{}" or re.search(r"[*?[]", word):
+    if word == "{}" or PATH_WORD.search(word):
         return True
     return bool(cwd) and os.path.lexists(os.path.join(cwd, word)) and bool(
         _git_out(cwd, ["rev-parse", "-q", "--verify", word + "^{commit}"])[0]
