@@ -506,6 +506,39 @@ def test_send_message_checks_without_starting() -> None:  # DB-242, I5, D-499
     assert (ev["id"], ev["f"]["status"]) == ("T-2", "running"), ev
 
 
+def changed_repo() -> Path:
+    """A temp git repo with no ledger: a.txt and docs/d.txt changed, b.txt clean, a
+    branch topic."""
+    r: Path = Path(tempfile.mkdtemp(prefix="changed-", dir=TMP))
+    (r / "docs").mkdir()
+    for f in ("a.txt", "b.txt", "docs/d.txt"):
+        (r / f).write_text("one\n", encoding="utf-8")
+    for args in (
+        ["init", "-q"], ["add", "."],
+        ["-c", "user.name=pat", "-c", "user.email=pat@example.invalid",
+         "commit", "-qm", "one"],
+        ["branch", "topic"],
+    ):
+        subprocess.run(["git", "-C", str(r), *args], check=True, capture_output=True)
+    for f in ("a.txt", "docs/d.txt"):
+        (r / f).write_text("mine\n", encoding="utf-8")
+    return r
+
+
+def test_git_rule_refused_under_codex() -> None:  # DB-260, K3
+    r: Path = changed_repo()
+    why: str = ("overwrites the uncommitted changes in a.txt for good; keeps the "
+                "commits. " + hook_mod.CODEX_ASK)
+    out: str = hook("pre-tool", bash(r, "git checkout -- a.txt"))
+    assert (decision(out), reason(out)) == ("deny", why), out
+    for wd in (str(r), "../" + r.name):  # tool_input.workdir is the line's folder
+        there: dict[str, Any] = bash(NOLEDGER, "git checkout a.txt")
+        assert hook("pre-tool", there) == ""  # no a.txt in stdin cwd
+        there["tool_input"]["workdir"] = wd
+        out = hook("pre-tool", there)
+        assert (decision(out), reason(out)) == ("deny", why), (wd, out)
+
+
 def test_launcher_codex_line_is_the_hook_line() -> None:
     text: str = (PLUGIN / "hooks" / "rk-hook.sh").read_text(encoding="utf-8")
     assert hook_mod.CODEX_ASK in text

@@ -10,11 +10,17 @@ delete: `rm`, `rmdir`, `unlink`, `rimraf`, `git rm`, `git clean`,
 Python, Node or Perl code, and the same commands wrapped in `npx`, `uv run`,
 `env -S` and similar. It asks you first before `git worktree remove`,
 `git branch -d`, `git reset --hard`, `git stash drop` and `rk teardown --run`.
-It never approves anything on its own.
+It also asks before `git checkout <path>`, `git checkout -f`, `git restore` and
+`git switch -f` when `git status` shows uncommitted changes they would
+overwrite; switching or creating a branch passes. Where a hook cannot ask (on
+Codex, and for every teammate) the line is refused instead; opencode refuses
+those that lose work. It never approves anything on its own.
 
 The guard errs on the side of refusing, but it is not complete. It does not
-catch, for example, `git checkout -- <path>`, `git restore`, a delete inside a
-script file, or a command that overwrites a file (`>`, `cp`, `mv`).
+catch, for example, `cd <folder> && git checkout <file>` (write
+`git -C <folder> checkout -- <file>`, which it reads), an untracked file that a
+checkout overwrites, a delete inside a script file, or a command that
+overwrites a file (`>`, `cp`, `mv`).
 
 ## The waste folder
 

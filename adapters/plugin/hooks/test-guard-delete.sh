@@ -537,6 +537,67 @@ case "$reason" in "drops every stash for good"*"A teammate/subagent gets no prom
   *) echo "FAIL subagent stash reason: $reason"; fail=1;; esac
 reason="$(jq -n '{tool_input:{command:"git stash drop; git branch -d b"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"TO-WASTE:"*) ;; *) echo "FAIL subagent mixed ask lacks TO-WASTE: $reason"; fail=1;; esac
+# DB-260 (0.3.5 W9): git checkout / restore / switch that overwrite uncommitted changes. $GR: a.txt
+# and docs/d.txt changed, b.txt clean, branches topic and docs; $GC: the same, all clean
+GR="$(mktemp -d)"; GC="$(mktemp -d)"
+for d in "$GR" "$GC"; do
+  mkdir "$d/docs"; for f in a.txt b.txt docs/d.txt f; do echo one > "$d/$f"; done
+  { git -C "$d" init -q && git -C "$d" add . &&
+    git -C "$d" -c user.name=pat -c user.email=pat@example.invalid commit -qm one &&
+    git -C "$d" branch topic && git -C "$d" branch docs; } || { echo "FAIL git fixture $d"; fail=1; }
+done
+echo mine > "$GR/a.txt"; echo mine > "$GR/docs/d.txt"
+for c in 'git checkout -- a.txt' 'git checkout a.txt' 'git checkout HEAD -- a.txt' 'git checkout HEAD a.txt' 'git checkout .' \
+  "git checkout ':/'" "git checkout '*.txt'" 'git checkout -f topic' 'git checkout -qf' 'git checkout --forc topic' \
+  'git checkout --pathspec-from-file=f' 'git checkout --pathspec-from-file f' 'git checkout docs/' 'git checkout b.txt a.txt' \
+  'git restore a.txt' 'git restore -S -W a.txt' 'git restore -SW a.txt' 'git restore -s HEAD a.txt' 'git restore -- a.txt' \
+  'git restore --pathspec-from-file=f' 'git switch --discard-changes topic' 'git switch -f topic' 'git switch --force topic' \
+  'cd docs && git checkout -- ../a.txt' 'cd docs && git checkout -f' 'cd docs && git checkout HEAD a.txt' \
+  "bash -c 'git checkout -- a.txt'" 'x=$(cd docs && pwd); git checkout a.txt' 'sudo git checkout a.txt' \
+  'git checkout -- $f' 'git checkout -- "$(git diff --name-only)"' 'git checkout -- {a,b}.txt' \
+  'git diff --name-only | xargs git checkout --' 'git diff --name-only | xargs git checkout' 'ls | xargs git restore' \
+  'find . -name a.txt -exec git checkout -- {} +' 'find . -name a.txt -exec git checkout {} \;' \
+  'env -C docs git checkout -- b.txt' 'git -C "$R" checkout -- b.txt' 'GIT_WORK_TREE=/x git checkout -- b.txt' 'git --work-tree=/x checkout -- b.txt' \
+  "git -c alias.co='checkout -- a.txt' co" 'git -C docs checkout d.txt' 'git -C docs -C .. checkout a.txt'; do
+  T_CWD="$GR" t ask "$c"
+done
+t ask "git -C $GR checkout a.txt"; t ask "cd /x && git -C $GR checkout a.txt"
+T_CWD="$(mktemp -d)" t ask 'git checkout -- a.txt' # no repo: git cannot tell
+# test_git_rule_silent_rows: switching and creating a branch, a clean file, the index only
+for c in 'git checkout topic' 'git checkout -b docs' 'git checkout -bfix' 'git checkout -B docs topic' 'git checkout --orphan docs' \
+  'git checkout topic --' 'git checkout docs' 'git checkout -' 'git checkout -- b.txt' 'git checkout b.txt' 'git checkout HEAD b.txt' \
+  'git checkout -f -- b.txt' 'git checkout' 'git checkout --' 'git checkout HEAD~1' 'git checkout --track origin/docs' \
+  'git checkout $BRANCH' 'git restore b.txt' 'git restore --staged a.txt' 'git restore -S a.txt' 'git restore' \
+  'git checkout --ours a.txt' 'git checkout --theirs -- a.txt' 'git restore --ours a.txt' 'git switch topic' 'git switch -c new' \
+  'git switch -cfix' 'git switch -C docs topic' 'git switch -' 'cd docs && git checkout a.txt' "bash -c 'git checkout a.txt'" \
+  'git commit -m "git checkout -- a.txt"' 'git worktree add w topic'; do
+  T_CWD="$GR" t none "$c"
+done
+for c in 'git checkout -f topic' 'git switch -f topic' 'git checkout .' 'git checkout -- a.txt' 'git checkout --pathspec-from-file=f' \
+  'git checkout -- $f' 'ls | xargs git checkout --' 'git restore .'; do
+  T_CWD="$GC" t none "$c"
+done
+git_why() { # git_why <command> [agent_id]: the reason in $GR
+  jq -n --arg c "$1" --arg d "$GR" --arg a "${2:-}" '{tool_input:{command:$c},cwd:$d} + (if $a == "" then {} else {agent_id:$a} end)' |
+    "$BASH" "$G" | jq -r '.hookSpecificOutput | .permissionDecision + ": " + .permissionDecisionReason'
+}
+KEEP="for good; keeps the commits." # no word on untracked files: checkout <commit> can overwrite one
+got="$(git_why 'git checkout -- a.txt b.txt')"
+[ "$got" = "ask: overwrites the uncommitted changes in a.txt b.txt $KEEP" ] || { echo "FAIL checkout reason: $got"; fail=1; }
+got="$(git_why 'git checkout -f topic')"
+[ "$got" = "ask: overwrites the uncommitted changes in every tracked file $KEEP" ] || { echo "FAIL checkout -f reason: $got"; fail=1; }
+got="$(git_why 'git checkout -- a.txt' x)"
+[ "$got" = "deny: overwrites the uncommitted changes in a.txt $KEEP A teammate/subagent gets no prompt: denied. Hand the command to the lead as a plain line." ] \
+  || { echo "FAIL subagent checkout reason: $got"; fail=1; }
+# the guard's own git status never starts the program a repo's core.fsmonitor names
+FM="$(mktemp -d)"; printf '#!/bin/sh\n: > "%s/ran"\n' "$FM" > "$FM/mon"; chmod +x "$FM/mon"
+git -C "$GC" config core.fsmonitor "$FM/mon"
+t none "git -C $GC checkout -- a.txt"
+[ ! -e "$FM/ran" ] || { echo "FAIL the guard ran core.fsmonitor"; fail=1; }
+# a git that does not answer in 2 s: it asks, also for a clean file
+FG="$(mktemp -d)"; printf '#!/bin/sh\nexec sleep 20\n' > "$FG/git"; chmod +x "$FG/git"
+s0=$SECONDS; PATH="$FG:$PATH" T_CWD="$GR" t ask 'git checkout -- b.txt'
+[ $((SECONDS - s0)) -le 8 ] || { echo "FAIL slow git: $((SECONDS - s0)) s"; fail=1; }
 # over MAX_CMD a command is judged by its delete words: the new ones too
 big="$(printf '%0100001d' 0)"
 for c in 'rimraf x' 'srm x' 'rsync -a --delete a/ b/' 'rsync --del a/ b/' "node -e 'fs.rmSync(1)'" 'rsync --remove-sent-files a/ b/'; do t deny "$c; echo $big"; done

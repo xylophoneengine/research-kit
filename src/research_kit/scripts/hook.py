@@ -81,10 +81,14 @@ STDIN_CWD: frozenset[str] = frozenset({"codex", "opencode"})
 # bash -c, and npm / pnpm / yarn exec <cmd> (DB-166), uv run / uv tool run / uvx <cmd>
 # (DB-201) as <cmd>;
 # asks: git worktree remove, branch -d, reset --hard, stash drop / clear, rk teardown
-# --run (I2, T-303: its plan, without --run, gets no opinion). Ceiling
-# (D-264, DB-100): git checkout -- <path> / -f, git restore, git switch
-# --discard-changes and git reset --merge (they overwrite; a path cannot be told from
-# a branch by the words), shred -u, git update-ref -d, bash <(...), Python
+# --run (I2, T-303: its plan, without --run, gets no opinion), and git checkout of
+# paths or -f, git restore, git switch -f / --discard-changes when git status shows a
+# change they would overwrite (DB-260: _overwritten, _would_lose). Ceiling
+# (D-264, DB-100): git checkout <file> after a cd or inside bash -c (folder unknown:
+# only -- <path>, a pattern, a second operand or -f count there), git checkout -p /
+# restore -p without a path, --ours / --theirs of a file without a conflict, an
+# untracked file that a checkout overwrites, git reset --merge, git checkout-index -f,
+# shred -u, git update-ref -d, bash <(...), Python
 # from-imports (from os import remove), node / perl code in a script file, on stdin or
 # under a computed or aliased name, bun's own delete calls (Bun.$, Bun.file().delete():
 # crit8 m5), and commands that overwrite (>, cp, mv) pass.
@@ -195,6 +199,22 @@ GIT_CMD_KEYS: tuple[str, ...] = (
     "smudge", "process", "driver", "difffilter", "external", "cmd", "uploadpack",
     "receivepack", "fsmonitor", "askpass", "hook",
 )
+# git checkout / restore / switch options that take the next word as their value, short
+# (no letter means two things among them) and long (DB-260)
+GIT_OVER_SHORT: str = "bBcCsU"
+GIT_OVER_LONG: frozenset[str] = frozenset({
+    "--orphan", "--conflict", "--pathspec-from-file", "--source", "--create",
+    "--force-create", "--unified", "--inter-hunk-context",
+})
+# after one of these the folder of the rest of the line is unknown (DB-260); before the
+# command word, env -C, sudo -D and GIT_DIR=... move git away for that command
+CD_WORDS: frozenset[str] = frozenset({
+    "cd", "pushd", "popd", "chdir", "sl", "set-location", "push-location",
+    "pop-location",
+})
+AWAY: re.Pattern[str] = re.compile(r"-[A-Za-z]*[CD]|--c|GIT_(DIR|WORK_TREE)=")
+# a word the shell still changes ($v, $( ), {a,b}, ~): its text names no path
+SHELL_WORD: re.Pattern[str] = re.compile(rf"[$`{{{SUB}]|^~")
 SSH_ARG: str ="BbcDEeFIiJLlmOoPpQRSWw"  # ssh -X <value>
 FIND_EXEC: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 # see _net: the words _simple judges as a command word (python and shells are judged
@@ -577,10 +597,10 @@ def _file_path(data: dict[str, object]) -> str:
 
 def _shell_cwd(data: dict[str, object]) -> str:
     """The folder a shell call runs in: stdin cwd (else the current folder), joined
-    under opencode with tool_input.workdir when it is a string."""
+    with tool_input.workdir when it is a string (Codex, opencode; K3)."""
     cwd: str = _field(data, "cwd") or os.getcwd()
     wd: str = _field(data, "tool_input", "workdir")
-    return os.path.join(cwd, wd) if wd and _opencode() else cwd
+    return os.path.join(cwd, wd) if wd else cwd
 
 
 def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
@@ -751,11 +771,14 @@ def _rk_timeout() -> float:
 
 
 def _slow_rk() -> str:
-    """What to do when rk is installed but ran out of time (DB-174, DB-175)."""
-    where: str = (
-        "environment opencode's background service starts from, then run opencode "
-        "service restart" if _opencode() else "environment Claude Code starts from"
-    )
+    """What to do when rk is installed but ran out of time (DB-174, DB-175); it names
+    the tool that runs (DB-255)."""
+    where: str = {
+        "opencode": "environment opencode's background service starts from, then run "
+                    "opencode service restart",
+        "codex": "environment Codex starts from",
+        "vibe": "environment Vibe starts from",
+    }.get(_harness(), "environment Claude Code starts from")
     return (
         f"Check that {_rk_cmd()} --version answers in a terminal; if rk is only "
         f"slow, set RK_HOOK_TIMEOUT (seconds, at most {RECALL_WAIT_MAX:g}) in the "
@@ -1400,25 +1423,37 @@ def _net(
     return [argv[k:] for k in ks], False
 
 
-def _git_split(args: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
-    """((key, value) of each -c key=value, the words from the subcommand on)."""
+def _git_split(
+    args: list[str], cwd: str = ""
+) -> tuple[list[tuple[str, str]], list[str], str]:
+    """((key, value) of each -c key=value, the words from the subcommand on, the
+    folder git runs in: `cwd` and each -C after it). "" is an unknown folder: also
+    after a -C the shell still changes, and with --git-dir or --work-tree."""
     vals: list[tuple[str, str]] = []
+    away: bool = False
     i: int = 0
     while i < len(args) and args[i].startswith("-"):
+        away = away or args[i].startswith(("--git-dir", "--work-tree"))
         if args[i] in GIT_ARG and i + 1 < len(args):
             if args[i] == "-c":
                 key, _, val = args[i + 1].partition("=")
                 vals.append((key.lower(), val))
+            elif args[i] == "-C":
+                to: str = os.path.expanduser(args[i + 1])
+                known: bool = bool(cwd) or os.path.isabs(to)
+                cwd = (
+                    os.path.join(cwd, to) if known and not SHELL_WORD.search(to) else ""
+                )
             i += 1
         i += 1
-    return vals, args[i:]
+    return vals, args[i:], "" if away else cwd
 
 
 def _text_only(argv: list[str], win: bool) -> bool:
     if not argv:
         return True
     if _name(argv[0], win) == "git":
-        vals, rest = _git_split(argv[1:])
+        vals, rest, _ = _git_split(argv[1:])
         return not vals and rest[:1] != [] and rest[0] in GIT_TEXT
     return _name(argv[0], win) in TEXT_ONLY
 
@@ -1522,15 +1557,19 @@ def _written(argv: list[str], win: bool) -> list[str]:
 
 class _Judge:
     """Walks a command: `deny` for a delete, `asks` for a worktree or branch removal
-    that git itself guards (A2), a git reset --hard or stash drop / clear (DB-135).
-    Raises _Unreadable."""
+    that git itself guards (A2), a git reset --hard or stash drop / clear (DB-135), a
+    git checkout / restore / switch that overwrites changes (DB-260). Raises
+    _Unreadable."""
 
-    def __init__(self, win: bool) -> None:
+    def __init__(self, win: bool, cwd: str = "") -> None:
         self.win: bool = win
+        self.cwd: str = cwd  # the folder the command judged now runs in; "" = unknown
+        self.fed: bool = False  # xargs or parallel adds words to it
         self.deny: bool = False
         self.asks: list[str] = []
         self.waste: bool = False  # an ask removes a worktree or branch: TO_WASTE text
-        self.loses: bool = False  # an ask can lose work: reset --hard, stash (D-485)
+        # an ask can lose work: reset --hard, stash (D-485), checkout (DB-260)
+        self.loses: bool = False
         self.unread: str = ""  # why a part could not be read (ask), when no deny
         self.ledger: str = ""  # guarded_file of a file the command writes (finding 6)
         self.work: list[int] = [0]
@@ -1548,6 +1587,9 @@ class _Judge:
         if (text, ps, live) in self.seen:
             return
         self.seen.add((text, ps, live))
+        outer: tuple[str, bool] = (self.cwd, self.fed)
+        if depth:  # bash -c, ssh, eval, ...: the folder is unknown (DB-260's ceiling)
+            self.cwd = ""
         lx: _Lexer = _Lexer(text, ps, self.work)
         lx.spend(len(text))
         top, subs = lx.run()
@@ -1581,6 +1623,11 @@ class _Judge:
                 writes_on[k] = writes_on[k] or writes_on[k + 1]
             fed: list[int] = [k for k in range(1, len(pipe)) if runs[k]]
             for k, c in enumerate(pipe):
+                here: str = self.cwd
+                pre: list[str] = c.words[:len(c.words) - len(c.argv)]
+                self.fed = any(_name(w, win) in ("xargs", "parallel") for w in pre)
+                if any(AWAY.match(w) for w in pre):
+                    self.cwd = ""
                 wl, opaque = _wrapper_lines(c.words, win)
                 self.deny = self.deny or opaque
                 for ln in wl:
@@ -1599,12 +1646,16 @@ class _Judge:
                 ):
                     for b in c.bodies:
                         self._code(b, depth, py[k])
+                # the top level comes first, so a cd in a $( ) leaves it alone
+                cd: bool = bool(c.argv) and _name(c.argv[0], win) in CD_WORDS
+                self.cwd = "" if cd else here
             if fed:  # piped into a shell or Python: what comes before is code
                 # each word, and each command's arguments as one line (crit1 m2)
                 lines: list[str] = [
                     ln for c in pipe[:fed[-1]] for ln in [*c.argv, " ".join(c.argv[1:])]
                 ]
                 self._code("\n".join(lines), depth, any(py[f] for f in fed))
+        self.cwd, self.fed = outer
 
     def _code(self, text: str, depth: int, py: bool) -> None:
         """`text` is run by a shell or (py) by Python. Unreadable as a whole, it is
@@ -1653,7 +1704,7 @@ class _Judge:
         elif names[0] == "find":
             self._find(args, depth, win)
         elif names[0] == "git":
-            self._git(args, depth)
+            self._git(args, depth, self.cwd)
         elif names[0] in ("eval", "watch"):  # options skipped (crit1 B3)
             i = 0
             while i < len(args) and args[i][:1] == "-" and names[0] == "watch":
@@ -1799,12 +1850,12 @@ class _Judge:
             elif seg is not None:
                 seg.append(a)
 
-    def _git(self, args: list[str], depth: int) -> None:
-        vals, rest = _git_split(args)
+    def _git(self, args: list[str], depth: int, cwd: str) -> None:
+        vals, rest, cwd = _git_split(args, cwd)
         for key, v in vals:  # only aliases and command-valued keys run (blind1 F6)
             if key.startswith("alias.") and not v.startswith("!"):
                 try:  # a git subcommand line (crit1 m2)
-                    self._git(shlex.split(v), depth + 1)
+                    self._git(shlex.split(v), depth + 1, cwd)
                 except ValueError as e:
                     raise _Unreadable(str(e).lower()) from None
             elif key.startswith(("alias.", "pager.")) or key.endswith(GIT_CMD_KEYS):
@@ -1823,6 +1874,15 @@ class _Judge:
                 f"{'HEAD' if to == '?' else to}); keeps untracked files and the "
                 "commits (git reflog)"
             )
+        elif sub in ("checkout", "restore", "switch"):
+            over: list[str] | None = _overwritten(sub, more, cwd, self.fed)
+            if over is not None and _would_lose(over, cwd):
+                what: str = " ".join(over).replace(SUB, "...") or "every tracked file"
+                self.loses = True
+                self.asks.append(
+                    f"overwrites the uncommitted changes in {what} for good; keeps the "
+                    "commits"
+                )
         elif sub == "stash" and more[:1] == ["clear"]:
             self.loses = True
             self.asks.append("drops every stash for good; keeps the working tree")
@@ -1856,6 +1916,94 @@ def _worktree_ask(target: str) -> str:
     return (
         f"removes worktree {target} and the ignored files in it (git refuses if it "
         "has changed or untracked files); keeps files outside it"
+    )
+
+
+def _git_out(cwd: str, args: list[str]) -> tuple[int, str]:
+    """_run of a reading git command in `cwd`, at most 2 s; it takes no lock a git of
+    the user may wait for and starts no core.fsmonitor program (the line is not
+    approved yet). ponytail: git status still runs a filter.<x>.clean the repo's config
+    names, for a file whose time stamp changed. A slow git is not a hung rk."""
+    hung: bool = _HUNG[0]
+    got: tuple[int, str] = _run(
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", cwd, *args],
+        "/", merge=False, timeout=2.0,
+    )
+    _HUNG[0] = hung
+    return got
+
+
+def _would_lose(paths: list[str], cwd: str) -> bool:
+    """A tracked file in `paths` (none, or one the shell still changes: in the whole
+    tree) has uncommitted changes, or git cannot tell: the folder is unknown, git
+    fails or takes over 2 s (DB-260)."""
+    if not cwd:
+        return True
+    if any(SHELL_WORD.search(p) for p in paths):
+        paths = []
+    rc, out = _git_out(
+        cwd, ["status", "--porcelain", "--untracked-files=no", "--", *paths]
+    )
+    return rc != 0 or bool(out.strip())
+
+
+def _overwritten(
+    sub: str, words: list[str], cwd: str, fed: bool
+) -> list[str] | None:
+    """The paths whose files `git <sub> <words>` (checkout, restore or switch, in
+    `cwd`) overwrites: [] for every tracked file, None for no file (it switches or
+    creates a branch, changes the index only, or settles a conflict). `fed`: xargs
+    adds words, so the paths are unknown: every file."""
+    opts: list[str] = []  # each short option on its own, a long one without =value
+    ops: list[str] = []
+    after: list[str] | None = None  # the words after --
+    i: int = 0
+    while i < len(words) and after is None:
+        w: str = words[i]
+        i += 1
+        if w == "--":
+            after = words[i:]
+        elif w[:2] == "--":
+            opts.append(w.split("=", 1)[0])
+            i += 1 if w in GIT_OVER_LONG else 0
+        elif w[:1] == "-" and w != "-":
+            for j in range(1, len(w)):
+                opts.append("-" + w[j])
+                if w[j] in GIT_OVER_SHORT:  # its value: the rest, else the next word
+                    i += 0 if w[j + 1:] else 1
+                    break
+        else:
+            ops.append(w)
+
+    def has(*names: str) -> bool:
+        return any(o in names or _long(o, names) for o in opts)
+
+    force: bool = has("-f", "--force")
+    if sub == "switch":
+        return [] if force or has("--discard-changes") else None
+    if has("-2", "-3", "--ours", "--theirs"):  # settles a conflict (C9)
+        return None
+    if sub == "restore":
+        if has("-S", "--staged") and not has("-W", "--worktree"):
+            return None
+        paths: list[str] = ops + (after or [])
+    elif after is not None:  # what stands before -- is a commit
+        paths = after
+    else:  # git checkout <commit> <path>...: from the second word on always paths
+        paths = ops if ops and _is_path(ops[0], cwd) else ops[1:]
+    if fed or has("--pathspec-from-file") or (force and not paths):
+        return []
+    return paths or None
+
+
+def _is_path(word: str, cwd: str) -> bool:
+    """The first operand of a git checkout without -- is a path: it starts with :,
+    holds * ? or [, is find's {}, or exists in `cwd` (known) and names no commit (git
+    switches to a branch docs although a folder docs exists)."""
+    if word[:1] == ":" or word == "{}" or re.search(r"[*?[]", word):
+        return True
+    return bool(cwd) and os.path.lexists(os.path.join(cwd, word)) and bool(
+        _git_out(cwd, ["rev-parse", "-q", "--verify", word + "^{commit}"])[0]
     )
 
 
@@ -1980,23 +2128,26 @@ def _ps_del(skel: str) -> bool:
 
 
 def verdict(
-    cmd: str, powershell: bool = False, ledger: bool = True
+    cmd: str, powershell: bool = False, ledger: bool = True, cwd: str = ""
 ) -> tuple[str, str]:
     """("deny", "") for a delete; with `ledger`, ("ledger", what guarded_file says)
     for a write to a file only rk writes; ("ask", one-line reason) for a worktree or
     branch removal git guards (A2), a git reset --hard or stash drop / clear
-    (DB-135); ("unread", reason) for a command the guard cannot read; else ("", "").
-    The PowerShell rules and the py launcher apply to the PowerShell tool and on
-    Windows only."""
-    kind, why, _, _ = _verdict(cmd, powershell, ledger)
+    (DB-135), a git checkout / restore / switch that overwrites changes (DB-260);
+    ("unread", reason) for a command the guard cannot read; else ("", ""). `cwd`: the
+    folder the command runs in, "" = unknown. The PowerShell rules and the py launcher
+    apply to the PowerShell tool and on Windows only."""
+    kind, why, _, _ = _verdict(cmd, powershell, ledger, cwd)
     return kind, why
 
 
-def _verdict(cmd: str, powershell: bool, ledger: bool) -> tuple[str, str, bool, bool]:
+def _verdict(
+    cmd: str, powershell: bool, ledger: bool, cwd: str = ""
+) -> tuple[str, str, bool, bool]:
     """verdict, whether an ask removes a worktree or branch (_Judge.waste) and
     whether one can lose work (_Judge.loses)."""
     win: bool = powershell or WINDOWS
-    judge: _Judge = _Judge(win)
+    judge: _Judge = _Judge(win, cwd)
     why: str = ""
     try:
         if len(cmd) > MAX_CMD:  # ponytail: judged by delete words alone (errs on deny)
@@ -2605,11 +2756,12 @@ def guard_delete(data: dict[str, object] | None) -> int:
         return 0
     powershell: bool = _field(data, "tool_name") == "PowerShell"
     agent: bool = _teammate(data)
-    decision, why, waste, loses = _verdict(cmd, powershell, True)
+    cwd: str = _shell_cwd(data)
+    decision, why, waste, loses = _verdict(cmd, powershell, True, cwd)
     if decision == "ledger":  # hunt finding 6: as the ledger guard, in its repos only
         if _ledger_root(_project(data)) is not None:
             return _deny(_guarded_reason(why))
-        decision, why, waste, loses = _verdict(cmd, powershell, False)
+        decision, why, waste, loses = _verdict(cmd, powershell, False, cwd)
     # a teammate's prompt may never reach the user: what would ask is denied
     if decision == "unread" and agent:
         return _deny(
@@ -2645,7 +2797,6 @@ def guard_delete(data: dict[str, object] | None) -> int:
     # M (D-286): the rules above had no opinion; a teammate's line in a ledger repo
     if agent and not powershell:
         repo: str | None = _ledger_root(_project(data))
-        cwd: str = _shell_cwd(data)  # git and cp sources (F2, F3)
         # D-309: a proven line gets no decision either; the hooks never allow
         if repo is not None and _team_deny(cmd, repo, cwd):
             return _deny(TEAM_DENY)
