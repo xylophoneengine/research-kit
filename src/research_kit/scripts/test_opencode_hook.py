@@ -590,7 +590,7 @@ def test_harness_reader_mirrors_caps_detect() -> None:  # R9, I3
     hm: ModuleType = cx.load("hook_rd", "hook.py")
     cp: ModuleType = cx.load("caps_rd", "caps.py")
     assert hm.HOOK_DETECT == cp.DETECT  # drift: hook.py keeps its own copy (D-288)
-    assert hm.STDIN_CWD == frozenset({"codex", "opencode"})
+    assert hm.STDIN_CWD == frozenset({"codex", "opencode", "vibe"})
     with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",
              VIBE_SESSION=None):
         assert hm._harness() == "" and hm._harness(cli=True) == "opencode"

@@ -14,15 +14,19 @@
                           file only)
     rk hook post-compact  SessionStart compact: the compaction lines
     rk hook prompt        UserPromptSubmit: a compact was announced, pointers
+    rk hook EVENT vibe    the same under Mistral Vibe: its input is translated once
+                          into the shapes above and the answer once into its JSON
+                          (`_vibe_main`)
 
 Run by the plugin's launcher (adapters/plugin/hooks/rk-hook.sh, D-421, shared by
-Claude Code, Codex and opencode), which finds rk and, while rk is missing, too old or
-broken, refuses on its own what a guard protects and says so (D-284, D-297). The hooks
-file (opencode: its plugin) sets RK_HARNESS, read by `_harness` only; hook.py branches
-on RK_HARNESS codex (0.3.3 W3 ends 0.3.2's R5) and opencode (0.3.4 W3): the project is
-stdin cwd, the plugin root PLUGIN_ROOT (opencode: RK_PLUGIN_ROOT), no kit notice, and
-the compaction texts name rk guide compaction; under Codex an ask becomes a deny. The
-hooks reach the core only by running
+Claude Code, Codex, opencode and Mistral Vibe), which finds rk and, while rk is
+missing, too old or broken, refuses on its own what a guard protects and says so
+(D-284, D-297). The hooks file (opencode: its plugin) sets RK_HARNESS, read by
+`_harness` only; hook.py branches on RK_HARNESS codex (0.3.3 W3 ends 0.3.2's R5),
+opencode (0.3.4 W3) and vibe (0.3.5 W2): the project is stdin cwd, the plugin root
+PLUGIN_ROOT (opencode: RK_PLUGIN_ROOT), no kit notice, and the compaction texts name
+rk guide compaction; under Codex and Vibe an ask becomes a deny. The hooks reach the
+core only by running
 the installed rk as a subprocess (I3, D-288: $RK_BIN, rk on PATH, ~/.local/bin/rk).
 Hook input is JSON on stdin; unparsable input means no opinion (exit 0).
 stdlib only, json instead of jq, PureWindowsPath for paths. Python 3.9 (macOS system).
@@ -63,7 +67,7 @@ HOOK_DETECT: tuple[tuple[str, str], ...] = (
 # inherited from the shell the tool was started from (S13, S31). It also means: no
 # Claude Code plugin state (no kit notice) and no Skill tool (the texts name rk guide
 # compaction and rk guide setup); a harness with a Skill tool needs its own name
-STDIN_CWD: frozenset[str] = frozenset({"codex", "opencode"})
+STDIN_CWD: frozenset[str] = frozenset({"codex", "opencode", "vibe"})
 # ponytail: the PS_* rules (PowerShell, cmd) read the text of the command, so
 # obfuscation passes: Re`move-Item, & (Get-Command Remove-Item), a base64 string through
 # Invoke-Expression, Start-Process cmd -ArgumentList '/c del x', wsl rm, pwsh /ec. The
@@ -417,9 +421,14 @@ def _opencode() -> bool:
     return _harness() == "opencode"
 
 
+def _vibe() -> bool:
+    """The hook runs under Mistral Vibe: `rk hook <event> vibe` (K2)."""
+    return _harness() == "vibe"
+
+
 def _project(data: dict[str, object]) -> str:
-    """The session's project folder: under Codex and opencode (STDIN_CWD) stdin cwd
-    (a CLAUDE_PROJECT_DIR is inherited from a Claude Code shell, S13, S31); else
+    """The session's project folder: under Codex, opencode and Vibe (STDIN_CWD) stdin
+    cwd (a CLAUDE_PROJECT_DIR is inherited from a Claude Code shell, S13, S31); else
     CLAUDE_PROJECT_DIR, then stdin cwd; else the current folder."""
     if _harness() in STDIN_CWD:
         return _field(data, "cwd") or os.getcwd()
@@ -429,11 +438,14 @@ def _project(data: dict[str, object]) -> str:
 def _plugin() -> str:
     """The plugin root the harness exports to its hooks (Claude Code:
     CLAUDE_PLUGIN_ROOT; Codex: PLUGIN_ROOT first, S17; opencode: RK_PLUGIN_ROOT from
-    its plugin and no other, C6); '' when unset (m15: hook.py lives in the rk
-    package, its own path names no plugin; the kit notice and R7 are then skipped)."""
+    its plugin and no other, C6; Vibe: PLUGIN_ROOT and no other); '' when unset (m15:
+    hook.py lives in the rk package, its own path names no plugin; the kit notice and
+    R7 are then skipped)."""
     harness: str = _harness()
     if harness == "opencode":
         return os.environ.get("RK_PLUGIN_ROOT", "")
+    if harness == "vibe":
+        return os.environ.get("PLUGIN_ROOT", "")
     if harness == "codex":
         return os.environ.get("PLUGIN_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROOT", "")
     return os.environ.get("CLAUDE_PLUGIN_ROOT", "")
@@ -522,13 +534,18 @@ OPENCODE_CODEMODE: str = (
     "worktree: git worktree remove in the shell), where opencode asks the user."
 )
 _NO_PROMPT: list[bool] = [False]  # set by _dispatch: an opencode Code Mode call
+# C3: a Vibe hook can deny, not ask (V6). K5: the launcher carries a copy
+VIBE_ASK: str = "Vibe hooks cannot ask: the user runs this line in their own terminal."
 
 
 def _deny(reason: str, decision: str = "deny", loses: bool = False) -> int:
     """The PreToolUse decision JSON. An ask becomes a deny under Codex (CODEX_ASK) and
-    under opencode when it `loses` work or no prompt can show (`_NO_PROMPT`)."""
+    Vibe (VIBE_ASK), and under opencode when it `loses` work or no prompt can show
+    (`_NO_PROMPT`)."""
     if decision == "ask" and _codex():
         reason, decision = f"{reason} {CODEX_ASK}", "deny"
+    elif decision == "ask" and _vibe():
+        reason, decision = f"{reason} {VIBE_ASK}", "deny"
     elif decision == "ask" and _opencode() and (loses or _NO_PROMPT[0]):
         tail: str = OPENCODE_LOSES if loses else OPENCODE_CODEMODE
         reason, decision = f"{reason} {tail}", "deny"
@@ -541,6 +558,7 @@ def _deny(reason: str, decision: str = "deny", loses: bool = False) -> int:
 
 
 STDIN_WAIT: float = 2.0  # seconds a hook waits on a stdin that has sent nothing yet
+_GIVEN: list[dict[str, object]] = []  # the translated input, set by _vibe_main
 
 
 def _stdin_json() -> dict[str, object] | None:
@@ -548,7 +566,10 @@ def _stdin_json() -> dict[str, object] | None:
     of STDIN_WAIT seconds ends the read only while no byte has come or the bytes so
     far parse (a hook started with an open, silent stdin returns instead of hanging;
     a writer that pauses mid-input is waited for, as before: crit8 B1). On Windows,
-    where select takes no pipe, to its end."""
+    where select takes no pipe, to its end. Under Vibe the input `_vibe_main` already
+    read and translated (several handlers run on one input)."""
+    if _GIVEN:
+        return _GIVEN[0]
     raw: bytearray = bytearray()
     try:
         if WINDOWS:
@@ -2829,8 +2850,10 @@ def guard_delete(data: dict[str, object] | None) -> int:
             "so the guard can read it, or hand it to the lead as a plain line."
         )
     if decision == "unread":  # an unread line may delete: it can lose work (D-485)
-        # opencode denies it (no "approve it" clause there); Codex keeps the clause
-        tail: str = "" if _opencode() else "; approve it only if it deletes nothing"
+        # opencode and Vibe deny it (no "approve it" clause there); Codex keeps it
+        tail: str = "; approve it only if it deletes nothing"
+        if _opencode() or _vibe():
+            tail = ""
         return _deny(f"{why}{tail}.", "ask", True)
     if decision == "ask" and agent:  # reset / stash lose work, no file: no TO-WASTE
         return _deny(
@@ -2875,16 +2898,19 @@ def _waste_ask(cmd: str) -> str:
 def _delete_deny() -> int:
     """The delete guard's deny (waste.sh text), for a Bash delete and a Codex patch's
     Delete File alike. Codex has no permission prompt to stand for the user's yes, so
-    there the lead asks first (D-460, C16). Codex texts name no Claude tool (G4): its
-    way to write a file is apply_patch; opencode's is the write or edit tool (I4)."""
-    ask: str = (
-        "ask the user first (numbered options), then run it." if _codex()
-        else "it asks the user."
-    )
-    write: str = (
-        "apply_patch" if _codex()
-        else "the write or edit tool" if _opencode() else "the Write tool"
-    )
+    there the lead asks first (D-460, C16), and so on Vibe. Codex texts name no Claude
+    tool (G4): its way to write a file is apply_patch; opencode's is the write or edit
+    tool (I4), Vibe's the write_file or edit tool. The launcher holds copies of Vibe's
+    two texts (K6, K7)."""
+    ask: str = {
+        "codex": "ask the user first (numbered options), then run it.",
+        "vibe": "ask the user first (the ask_user_question tool), then run it.",
+    }.get(_harness(), "it asks the user.")
+    write: str = {
+        "codex": "apply_patch",
+        "opencode": "the write or edit tool",
+        "vibe": "the write_file or edit tool",
+    }.get(_harness(), "the Write tool")
     return _deny(
         f"{TO_WASTE} Lead: run the research-kit waste helper (bash "
         f"{shlex.quote(shipped('waste.sh'))}"
@@ -3170,6 +3196,7 @@ def _guarded_text(what: str, rk: str) -> str:
     # I4 (DB-251): the launcher (rk-hook.sh) holds byte-equal copies of these tails
     fix: str = {
         "opencode": "the fix is by hand, outside the agent, so ask the user.",
+        "vibe": "the fix is by hand, outside the agent, so ask the user.",  # K6
         "codex": (
             "the fix is by hand, outside the agent: ask the user first (numbered "
             "options)."
@@ -3236,7 +3263,8 @@ def ledger_guard(data: dict[str, object] | None) -> int:
         )
         if what:
             return _deny(_guarded_reason(what))
-        return _file_pointers(data, root)
+        # Vibe cannot show them, and the lookup would mark them as shown (C5, V11)
+        return 0 if _vibe() else _file_pointers(data, root)
     if tool in ("AskUserQuestion", "question"):
         return _question_pointers(data, root)
     if tool not in ("Agent", "SendMessage", "subagent"):
@@ -3245,8 +3273,10 @@ def ledger_guard(data: dict[str, object] | None) -> int:
         data, "tool_input", "message" if tool == "SendMessage" else "prompt"
     )
     bases: list[str] = [_field(data, "cwd") or root, root]
-    # opencode's subagent: the report-name rule is advisory (no refused names, I6)
-    if tool != "subagent" and (bad := _refused_report_name(text, bases)):
+    # opencode's subagent, and Vibe: the report-name rule is advisory (no refused
+    # names there, I6)
+    advisory: bool = tool == "subagent" or _vibe()
+    if not advisory and (bad := _refused_report_name(text, bases)):
         return _deny(
             f"{bad}: Claude Code refuses a subagent's Write of a file named REPORT*, "
             "SUMMARY*, FINDINGS* or ANALYSIS*.md (any case, any folder), so the "
@@ -3264,8 +3294,11 @@ def ledger_guard(data: dict[str, object] | None) -> int:
     sid: str = _hook_sid(data) if cwd_project else (
         os.environ.get("CLAUDE_CODE_SESSION_ID") or _field(data, "session_id")
     )
-    # a subagent call with a sessionID is a follow-up (C12, DB-242, D-499)
-    follow: bool = tool == "subagent" and _field(data, "tool_input", "sessionID") != ""
+    # a subagent call with a sessionID is a follow-up (C12, DB-242, D-499), and so is
+    # a message to a Vibe worker
+    follow: bool = (
+        tool == "subagent" and _field(data, "tool_input", "sessionID") != ""
+    ) or (tool == "SendMessage" and _vibe())
     return _brief_check(root, text, sid, follow_up=follow)
 
 
@@ -3345,7 +3378,7 @@ def _rk_lines(rk: str) -> None:
     # The path in single quotes, a ' in it as '\'' (crit1 m6: " $ ` stay literal).
     quoted: str = "'" + rk.replace("'", "'\\''") + "'"
     print(f'rk() {{ {quoted} "$@"; }}')
-    call: str = "shell" if _opencode() else "Bash"
+    call: str = "shell" if _opencode() or _vibe() else "Bash"
     print(
         f"# [research-kit] Ledger tool: a {call} call keeps no shell state; start "
         f'each {call} call that uses "rk" with the line above joined to the command '
@@ -3517,8 +3550,8 @@ def snapshot(root: str, tok: str) -> str:
 
 def snapshot_main(argv: list[str]) -> int:
     """`rk handoff snapshot [--token TOK]`: write the state file of this repo (the
-    ledger repo found from CLAUDE_PROJECT_DIR or the current folder; in a Codex or
-    opencode session, `_harness(cli=True)`, from the current folder only), print its
+    ledger repo found from CLAUDE_PROJECT_DIR or the current folder; in a Codex, opencode
+    or Vibe session, `_harness(cli=True)`, from the current folder only), print its
     path; TOK defaults to this session's token (`rk token` for the first of
     RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID), none
     without a session id. Exit 1 when there is no ledger or the file cannot be
@@ -3534,8 +3567,8 @@ def snapshot_main(argv: list[str]) -> int:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", tok):
             print("error: --token takes letters, digits, . _ -", file=sys.stderr)
             return 2
-    # a Codex or opencode tool shell inherits a Claude Code shell's CLAUDE_PROJECT_DIR
-    # (F5, S31)
+    # a Codex, opencode or Vibe tool shell inherits a Claude Code shell's
+    # CLAUDE_PROJECT_DIR (F5, S31)
     root: str = _kit_root(
         os.getcwd() if _harness(cli=True) in STDIN_CWD
         else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
@@ -3666,8 +3699,9 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
         if ledger:
             snapshot(root, tok)
         # G1: a Codex PreCompact hook cannot add to the summary; opencode's summary
-        # ignored the added lines in 3 of 3 compactions (C8): the snapshot is all
-        if _codex() or _opencode():
+        # ignored the added lines in 3 of 3 compactions (C8); Vibe has no compaction
+        # event, its compact is over (`_vibe_main`): the snapshot is all
+        if _codex() or _opencode() or _vibe():
             return
         print("Instructions for this summary (surviving-compaction hook):")
         if newest:
@@ -3710,10 +3744,13 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
         if a:
             stamp: str = os.path.basename(a)[5:21]  # auto-<stamp>[-<token>].md
             pre: str = "pre-compact" if _opencode() else "PreCompact"
-            print("[surviving-compaction] State file written by this compact's "
-                  f"{pre} hook (stamp {stamp}; ledger lists and "
-                  f"git status as of the compact, machine-made): {a}. Read it next to "
-                  "the handoff file.")
+            by, at = (
+                ("now, after the compaction", "now") if _vibe()
+                else (f"by this compact's {pre} hook", "the compact")
+            )
+            print(f"[surviving-compaction] State file written {by} (stamp {stamp}; "
+                  f"ledger lists and git status as of {at}, machine-made): {a}. Read "
+                  "it next to the handoff file.")
         if rk:
             _rk_lines(rk)
 
@@ -3721,21 +3758,27 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
 # ---- kit version seen at session start (R18, T-262) ----------------------------
 
 
-def _kit_state(sid: str) -> Path | None:
-    """<cache>/research-kit/sessions/<sid>.json, <cache> = $XDG_CACHE_HOME when it is
-    absolute (a relative one is ignored, XDG spec), else ~/.cache: {"version": the
-    plugin's version at session start, "told": the version the notice named, '' for
-    none}; None for no
-    usable id or no home. Outside every repo, JSON (no pickle); one small file per
-    session, pruned after 30 days at session start (DB-180, `_prune_kit_states`)."""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
+def _cache_file(folder: str, prefix: str, key: str) -> Path | None:
+    """<cache>/research-kit/<folder>/<prefix><key>.json, <cache> = $XDG_CACHE_HOME when
+    it is absolute (a relative one is ignored, XDG spec), else ~/.cache; None for a
+    `key` (an id) that is no plain file name, or no home."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key):
         return None
     xdg: str = os.environ.get("XDG_CACHE_HOME", "")
     try:
         cache: Path = Path(xdg) if os.path.isabs(xdg) else Path.home() / ".cache"
     except RuntimeError:  # no HOME and no passwd entry (crit1 f4)
         return None
-    return cache / "research-kit" / "sessions" / f"{sid}.json"
+    return cache / "research-kit" / folder / f"{prefix}{key}.json"
+
+
+def _kit_state(sid: str) -> Path | None:
+    """<cache>/research-kit/sessions/<sid>.json (`_cache_file`): {"version": the
+    plugin's version at session start, "told": the version the notice named, '' for
+    none}; None for no
+    usable id or no home. Outside every repo, JSON (no pickle); one small file per
+    session, pruned after 30 days at session start (DB-180, `_prune_kit_states`)."""
+    return _cache_file("sessions", "", sid)
 
 
 def _git_common(d: Path) -> Path | None:
@@ -3860,12 +3903,18 @@ def _changed_after_start(plugin_json: Path, transcript: str) -> bool:
 
 
 def _write_kit_state(path: Path, version: str, told: str) -> bool:
-    """Write the state file atomically (a temp file, then replace); False on any
-    failure. `told`: the version the notice named, '' for none (DB-194)."""
+    """Write the state file (`_write_json`). `told`: the version the notice named, ''
+    for none (DB-194)."""
+    return _write_json(path, {"version": version, "told": told})
+
+
+def _write_json(path: Path, data: dict[str, object]) -> bool:
+    """Write a cache file atomically (a temp file, then replace); False on any
+    failure."""
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp: Path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"version": version, "told": told}), encoding="utf-8")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
         os.replace(tmp, path)
     except OSError:
         return False
@@ -3900,8 +3949,8 @@ def _note_kit_start(sid: str) -> None:
     same version as recorded keeps what it was told (DB-183: a compact in a
     versioned-cache folder still runs the old kit, the notice is not given again).
     A /clear starts a new session id (DB-194): the new conversation has no record
-    and is told once, as it never saw the notice. Not under Codex or opencode: this
-    reads Claude Code's plugin state."""
+    and is told once, as it never saw the notice. Not under Codex, opencode or Vibe:
+    this reads Claude Code's plugin state."""
     if _harness() in STDIN_CWD:
         return
     path: Path | None = _kit_state(sid)
@@ -3942,8 +3991,8 @@ def _kit_notice(sid: str, transcript: str) -> str:
     when nothing can be read or the state cannot be written (no notice rather than
     one per prompt), and when the installed kit is older than the start (DB-182).
     A kit read from another folder than this root (a versioned cache) loads only on
-    a restart: the line says restart, not compact (DB-183). Not under Codex or
-    opencode: this reads Claude Code's plugin state."""
+    a restart: the line says restart, not compact (DB-183). Not under Codex, opencode
+    or Vibe: this reads Claude Code's plugin state."""
     if _harness() in STDIN_CWD or not _plugin():  # m15: no plugin root, no kit
         return ""
     path: Path | None = _kit_state(sid)
@@ -4031,6 +4080,250 @@ def prompt() -> int:
     return 0
 
 
+# ---- Mistral Vibe (0.3.5 W2, W3, W5) --------------------------------------------
+# One translation in, one out: the rules above see Claude Code's shapes and know
+# nothing of Vibe's. The plugin's hooks file names exactly the tools of VIBE_TOOLS
+
+# Vibe's tool -> the tool whose rules apply (process.write has its own)
+VIBE_TOOLS: dict[str, str] = {
+    "file_system.bash": "Bash",
+    "process.start": "Bash",
+    "process.write": "process.write",
+    "file_system.write_file": "Write",
+    "file_system.edit": "Edit",
+    "agents.spawn": "Agent",
+    "agents.send_message": "SendMessage",
+}
+VIBE_TYPED: str = (
+    "Hand it to the lead: a teammate types no text into a running process, the guards "
+    "cannot follow it there. Put the text as a plain line in a file, say which process "
+    "it is for, send the path, go on with what does not wait. A control key passes."
+)
+VIBE_BYTES: str = (
+    "process.write with bytesBase64: this is no base64 of a UTF-8 text, so the guard "
+    "cannot read what it types. Send it as text."
+)
+
+
+def _vibe_in(data: dict[str, object]) -> dict[str, object]:
+    """Vibe's hook input in Claude Code's shape: tool_name by VIBE_TOOLS (another tool
+    keeps its name); agent_id = session_id for a worker, which is a `child-` session
+    and nothing else (V24: a forked or rewound lead has a parent_session_id too);
+    process.start's cwd as `workdir` (K3), file_path absolute (both as Vibe resolves
+    them), a spawn's instructions and message as the one `prompt` a brief is looked
+    for in. The keys Vibe sends stay."""
+    tool: str = _field(data, "tool_name")
+    sid: str = _field(data, "session_id")
+    given: object = data.get("tool_input")
+    inp: dict[str, object] = dict(given) if isinstance(given, dict) else {}
+    cwd: str = _field(data, "cwd") or os.getcwd()
+    if tool == "process.start":
+        inp["workdir"] = os.path.expanduser(_field(data, "tool_input", "cwd").strip())
+    elif tool in ("file_system.write_file", "file_system.edit"):
+        path: str = _field(data, "tool_input", "file_path")
+        inp["file_path"] = (
+            os.path.join(cwd, os.path.expanduser(path)) if path else ""
+        )
+    elif tool == "agents.spawn":
+        inp["prompt"] = "\n".join(
+            x for x in (_field(data, "tool_input", "instructions"),
+                        _field(data, "tool_input", "message")) if x
+        )
+    out: dict[str, object] = {
+        **data, "tool_name": VIBE_TOOLS.get(tool, tool), "tool_input": inp,
+        "agent_id": sid if sid.startswith("child-") else "",
+    }
+    return out
+
+
+def _vibe_texts(raw: str) -> tuple[str, str, str]:
+    """(deny reason, context for the model, message for the user) of what one handler
+    printed: its JSON object, or plain text, which is context. `_deny` leaves no ask
+    under Vibe; one would count as a deny."""
+    data: dict[str, object] | None = (
+        _json_obj(raw.encode("utf-8", "replace")) if raw.startswith("{") else None
+    )
+    if data is None:
+        return "", raw.strip("\n"), ""
+    reason: str = _field(data, "hookSpecificOutput", "permissionDecisionReason")
+    return (
+        reason, _field(data, "hookSpecificOutput", "additionalContext"),
+        _field(data, "systemMessage"),
+    )
+
+
+def _vibe_write_guard(data: dict[str, object]) -> int:
+    """process.write: text typed into a running background process, a way around every
+    shell rule (C6). A worker in a ledger repo types none (VIBE_TYPED). Else the text,
+    or the decoded bytesBase64, is judged as a shell line in an unknown folder: a
+    delete, a ledger write and an ask are refused. Text the guard cannot read (an open
+    quote) is judged by delete words alone, as a line over MAX_CMD: `it's done` passes,
+    `rm x; echo it's` does not, nor does the harmless `it's clean` (the cost). Bytes
+    that are no text are refused. A control key passes, and one typed before a word is
+    a space, so it hides no `rm` (Enter, \\r, ends a line). Ceilings: a line split over
+    two calls; editing keys are not played; an unreadable ledger write or ask; a
+    worker's waste.sh line outside a ledger repo."""
+    raw: str = _field(data, "tool_input", "bytesBase64")
+    text: str = _field(data, "tool_input", "text")
+    if not raw and not text:
+        return 0
+    ledger: bool = _ledger_root(_project(data)) is not None
+    if ledger and _teammate(data):
+        return _deny(VIBE_TYPED)
+    if raw:
+        import base64  # only this call pays for it
+
+        try:
+            text += base64.b64decode(raw, validate=True).decode("utf-8")
+        except ValueError:  # no base64 (binascii.Error), or no UTF-8
+            return _deny(VIBE_BYTES)
+    line: str = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", text.replace("\r", "\n"))
+    kind, why, _, loses = _verdict(line, False, ledger)
+    if kind == "ledger":
+        return _deny(_guarded_reason(why))
+    if kind == "deny" or (kind == "unread" and re.search(BIG_DEL, line, re.A)):
+        return _delete_deny()
+    return _deny(why, "ask", loses) if kind == "ask" else 0
+
+
+def _vibe_count(data: dict[str, object]) -> int | None:
+    """How often Vibe compacted this session (V17): `compaction_count` in <transcript_
+    path>/generations/<generation of CURRENT>/checkpoint.json. An internal format of
+    Vibe 3.2.3 (V20): None when anything there is missing or looks different."""
+    store: str = _field(data, "transcript_path")
+    if not store:
+        return None
+    try:
+        now: dict[str, object] | None = _json_obj(Path(store, "CURRENT").read_bytes())
+        name: str = _field(now or {}, "generation")
+        if not re.fullmatch(r"[0-9]+", name):
+            return None
+        state: dict[str, object] | None = _json_obj(
+            Path(store, "generations", name, "checkpoint.json").read_bytes()
+        )
+    except OSError:
+        return None
+    n: object = (state or {}).get("compaction_count")
+    return n if type(n) is int and n >= 0 else None  # a bool is an int too
+
+
+def _vibe_compacted(data: dict[str, object]) -> bool:
+    """The session was compacted since the last call (W5, D-511: Vibe has no event for
+    it). The count is kept in <cache>/research-kit/vibe/count-<session id>.json; none
+    kept (an old session) or a lower one now (a rewind) only stores it. A count that
+    cannot be stored is no news: better silent than the same text with every prompt."""
+    n: int | None = _vibe_count(data)
+    path: Path | None = _cache_file("vibe", "count-", _field(data, "session_id"))
+    if n is None or path is None:
+        return False
+    kept: object = _cached(path).get("count")
+    if n == kept or not _write_json(path, {"count": n}):
+        return False
+    return isinstance(kept, int) and n > kept
+
+
+def _cached(path: Path) -> dict[str, object]:
+    """The JSON object of a cache file; {} when there is none to read."""
+    try:
+        return _json_obj(path.read_bytes()) or {}
+    except OSError:
+        return {}
+
+
+def _vibe_record(data: dict[str, object], lead: str) -> None:
+    """K1: <cache>/research-kit/vibe/<RK_VIBE_PID>.json = {"session": `lead`}, written
+    when it differs: ledger.vibe_session finds it from Vibe's shell, whose parent the
+    same process is (V15)."""
+    pid: str = os.environ.get("RK_VIBE_PID", "")
+    path: Path | None = _cache_file("vibe", "", pid)
+    if lead and path and re.fullmatch(r"[1-9][0-9]*", pid):
+        if _cached(path).get("session") != lead:
+            _write_json(path, {"session": lead})
+
+
+def _vibe_prune() -> None:
+    """At session start: the records of processes that no longer run go, and what is
+    older than 30 days (`_prune_kit_states`, which the other start path never reaches
+    for this folder)."""
+    path: Path | None = _cache_file("vibe", "", "0")
+    if path is None:
+        return
+    _prune_kit_states(path.parent)
+    if WINDOWS:  # os.kill(pid, 0) is no test there: it signals the process
+        return
+    for f in path.parent.glob("*.json"):
+        if not re.fullmatch(r"[0-9]+", f.stem):
+            continue
+        try:
+            os.kill(int(f.stem), 0)
+        except (ProcessLookupError, OverflowError, ValueError):  # gone, or no pid
+            with contextlib.suppress(OSError):
+                f.unlink()
+        except OSError:  # it runs, under another user
+            continue
+
+
+def _vibe_main(event: str) -> int:
+    """`rk hook <event> vibe`: reads Vibe's input once, records the session, runs the
+    handlers on the translated input and prints one JSON object in Vibe's form, or
+    nothing (V7): {"decision": "deny", "reason"} for a tool call; else {"hook_specific_
+    output": {"additional_context"}, "system_message"}, each when there is one. A
+    prompt after a compaction gets the state file and the compaction text first. Input
+    that is no JSON object: no opinion. A crash prints nothing: the launcher refuses."""
+    raw: dict[str, object] | None = _stdin_json()
+    if raw is None:
+        return 0
+    data: dict[str, object] = _vibe_in(raw)
+    _GIVEN[:] = [data]
+    sid: str = _field(data, "session_id")
+    lead: str = _field(data, "parent_session_id") if _field(data, "agent_id") else sid
+    if lead.startswith("child-"):  # a worker's worker: its lead is not named here
+        lead = ""
+    # what the shell Vibe was started from left is no session or project of ours, for
+    # the handlers and for each rk they run
+    for var in (*SID_CHAIN, "CLAUDE_PROJECT_DIR"):
+        os.environ.pop(var, None)
+    if lead:
+        os.environ["RK_SESSION_ID"] = lead
+    if event == "start":
+        _vibe_prune()  # before the record: an old one of this process is written anew
+    _vibe_record(data, lead)
+    events: list[str] = [event]
+    if event == "start":
+        _vibe_compacted(data)  # keeps the count: a resumed old session is no news
+    elif event == "prompt" and _vibe_compacted(data):
+        events = ["pre-compact", "post-compact", "prompt"]
+    elif event == "pre-tool" and _field(raw, "tool_name") not in VIBE_TOOLS:
+        return 0
+    found: list[tuple[str, str, str]] = []
+    for e in events:
+        buf: io.StringIO = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            _dispatch(e)
+        found.append(_vibe_texts(buf.getvalue()))
+    reason, context, message = (
+        "\n".join(x for x in part if x) for part in zip(*found)
+    )
+    out: dict[str, object] = {}
+    if event == "pre-tool":
+        if reason:
+            out = {"decision": "deny", "reason": reason}
+    else:
+        if context:
+            out["hook_specific_output"] = {"additional_context": context}
+        if event == "start" and context and not message:  # the visible sign (W2)
+            name: str = f"research-kit {_plugin_version()}".rstrip()
+            message = f"{name}: session start block loaded"
+        if message:
+            out["system_message"] = message
+    if out:
+        print(json.dumps(out))
+    return 0
+
+
+# ---- main ---------------------------------------------------------------------
+
+
 def _utf8_stdio() -> None:
     """Claude Code reads hook output as UTF-8; a Windows pipe defaults to the code page
     (cp1252), which cannot print most ledger titles (Python 3.14 and older)."""
@@ -4062,10 +4355,15 @@ def main(argv: list[str]) -> int:
     event (the launcher then shows its notice and, for pre-tool, refuses on its own).
     Under Codex, plain text whose first non-space character is `[` gets `# ` in front:
     Codex parses stdout starting with `[` or `{` as JSON and drops our text (T8 live
-    run); our JSON output starts with `{` and passes untouched."""
+    run); our JSON output starts with `{` and passes untouched. `rk hook <event> vibe`
+    is Mistral Vibe's call (K2), the only one with a second word; under RK_HARNESS=vibe
+    a call without it exits 2 as well."""
     _START[:] = [time.monotonic()]  # HOOK_BUDGET counts from here
     _utf8_stdio()
-    event: str = argv[0] if len(argv) == 1 else ""
+    if argv[1:] == ["vibe"] and argv[0] in EVENTS:
+        os.environ["RK_HARNESS"] = "vibe"
+        return _vibe_main(argv[0])
+    event: str = argv[0] if len(argv) == 1 and not _vibe() else ""
     if not _codex():
         return _dispatch(event)
     buf: io.StringIO = io.StringIO()
@@ -4092,6 +4390,8 @@ def _dispatch(event: str) -> int:
             return opencode_codemode_guard(data)
         if tool in LEDGER_TOOLS:
             return ledger_guard(data)
+        if tool == "process.write" and data is not None and _vibe():
+            return _vibe_write_guard(data)
         if tool == "apply_patch":
             return guard_patch(data)
         if tool == "patch":
@@ -4103,7 +4403,7 @@ def _dispatch(event: str) -> int:
         return handoff(HANDOFF_EVENTS[event])
     if event == "prompt":
         return prompt()
-    print("usage: rk hook " + "|".join(EVENTS), file=sys.stderr)
+    print("usage: rk hook " + "|".join(EVENTS) + " [vibe]", file=sys.stderr)
     return 2
 
 

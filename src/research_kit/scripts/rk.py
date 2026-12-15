@@ -218,9 +218,10 @@ Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk pointers --kind prompt|question|file [--path REL] [--budget N] < text
       (the decision pointers for a prompt, a question or a file, or nothing;
       a file's path comes from --path, else from stdin)
-  rk hook start|pre-compact|post-compact|prompt|pre-tool < hook input JSON
+  rk hook start|pre-compact|post-compact|prompt|pre-tool [vibe] < hook input JSON
       (the hooks' rules, hook.py; the plugin's launcher calls it for every
-      hook event; exit 2 for an unknown event)
+      hook event, under Mistral Vibe with the second word vibe: its input and
+      answers have their own form; exit 2 for an unknown event or second word)
   rk --version   (prints "rk <version>")
 """
 
