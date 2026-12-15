@@ -191,12 +191,12 @@ async function setup(ctx) {
     }
   });
 
-  // pre-compact writes the state file; its text goes to the compaction request
+  // pre-compact writes the state file; opencode's summary ignores lines added to the
+  // compaction request (3 of 3 compactions, C8), so nothing it prints is pushed
   await on("session", "compaction", async (e) => {
     try {
       if (await childOf(e.sessionID)) return;
-      const r = parse(await run("pre-compact", head("PreCompact", e.sessionID), dir));
-      if (r.context) e.system.push({ type: "text", text: r.context });
+      await run("pre-compact", head("PreCompact", e.sessionID), dir);
     } catch (err) {
       log(`session compaction: ${err}`);
     }

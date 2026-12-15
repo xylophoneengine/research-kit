@@ -346,11 +346,11 @@ test("launcher failure lets the call through", async () => {
   await f.dispose();
 });
 
-test("compaction pushes the pre-compact text and never sets result", async () => {
+test("compaction runs pre-compact once and pushes nothing, never sets result", async () => {
   const f = await start();
   f.answer("pre-compact", "Instructions for this summary: keep the task ids.\n");
   const e = await f.fire("session.compaction", input("pre-compact", f.dir));
-  assert.deepEqual(e.system, text("Instructions for this summary: keep the task ids."));
+  assert.deepEqual(e.system, []); // opencode's summary ignores added lines (C8)
   assert.equal("result" in e, false);
   assert.deepEqual(f.calls().map((c) => c.event), ["pre-compact"]);
   await f.dispose();

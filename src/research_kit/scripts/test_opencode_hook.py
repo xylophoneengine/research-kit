@@ -494,9 +494,10 @@ def test_start_and_compaction_under_opencode() -> None:
     before: set[Path] = autos(r)
     pre: str = oc("pre-compact", rec("pre-compact", r))
     assert len(autos(r) - before) == 1
-    assert pre.startswith("Instructions for this summary"), pre  # C8
+    assert pre == "", pre  # C8: opencode's summary ignores added lines; state file only
     post: str = oc("post-compact", rec("post-compact", r))
     assert post.startswith("[surviving-compaction]"), post  # no "# " (row 14)
+    assert "Instructions for this summary" not in post, post
     assert "rk guide compaction" in post and "Skill tool" not in post, post
     assert "written by this compact's pre-compact hook" in post, post
     said: str = oc("prompt", {**rec("prompt", r), "prompt": "get ready for compact"})

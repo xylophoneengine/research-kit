@@ -3453,9 +3453,9 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
     if mode == "pre":
         if ledger:
             snapshot(root, tok)
-        # G1: a Codex PreCompact hook cannot add to the summary; opencode's plugin
-        # pushes these lines onto the compaction request (C8)
-        if _codex():
+        # G1: a Codex PreCompact hook cannot add to the summary; opencode's summary
+        # ignored the added lines in 3 of 3 compactions (C8): the snapshot is all
+        if _codex() or _opencode():
             return
         print("Instructions for this summary (surviving-compaction hook):")
         if newest:
