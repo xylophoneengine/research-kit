@@ -64,13 +64,17 @@ def _scalar(raw: str) -> str | float | bool:
 def _hooks_by_pattern(text: str) -> list[dict[str, Any]]:
     """The [[hooks]] tables of text by line pattern: Python 3.9 has no tomllib."""
     hooks: list[dict[str, Any]] = []
-    for line in text.splitlines():
-        if line.strip() == "[[hooks]]":
+    for n, raw in enumerate(text.splitlines(), 1):
+        line: str = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line == "[[hooks]]":
             hooks.append({})
             continue
-        m: re.Match[str] | None = re.fullmatch(r"(\w+) = (.+)", line.strip())
-        if m and hooks:
-            hooks[-1][m.group(1)] = _scalar(m.group(2))
+        m: re.Match[str] | None = re.fullmatch(r"(\w+) = (.+)", line)
+        # Vibe drops every hook on a stray root key or table (extra="forbid")
+        assert m and hooks, f"hooks.toml:{n}: only [[hooks]] and key = value: {line}"
+        hooks[-1][m.group(1)] = _scalar(m.group(2))
     return hooks
 
 
