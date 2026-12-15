@@ -383,6 +383,29 @@ for i in '{"processId": "p", "text": "y"}' '{"processId": "p", "text": "it'"'"'s
   '{"processId": "p", "text": "y", "bytesBase64": null}' '{"processId": "p", "text": "say \"bytesBase64\": \"x\""}'; do
   vdec none "process.write $i" "$(vb_in process.write "$N" "$i")"
 done
+# a control key typed right before a delete does not hide it (Ctrl-U, Ctrl-C, DEL, and Ctrl-H,
+# Ctrl-L, which JSON writes \b and \f); alone, or as typed-out text, it is nothing
+for c in '\u0015rm x' '\u0003rm x' '\u007Frm x' '\brm x' '\frm x' 'ls\u0003\u0015rm x\n'; do
+  i="{\"processId\": \"p\", \"text\": \"$c\"}"   # its own line: bash 3.2 misreads \" inside "$(..)"
+  vdec deny "process.write control then rm: $c" "$(vb_in process.write "$N" "$i")"
+done
+for c in '\u0003' '\f' '\\u0015rm x' '\\brm x'; do
+  i="{\"processId\": \"p\", \"text\": \"$c\"}"
+  vdec none "process.write control: $c" "$(vb_in process.write "$N" "$i")"
+done
+# Vibe writes its input with json.dumps: a non-ASCII folder comes as \u escapes (jq -a). The
+# launcher cannot look there, so it counts as a ledger repo, also when it is none
+U="$(mktemp -d)"; mkdir -p "$U/Müller/pm" "$U/Möller"; : > "$U/Müller/pm/ledger.jsonl"
+va_in() { vb_in "$@" | jq -a .; }
+has vibe-escaped-cwd 'M\u00fcller' "$(va_in vibe.todo "$U/Müller" '{}')"
+for t in file_system.write_file file_system.edit; do
+  vdec deny "$t ledger, non-ASCII repo" "$(va_in $t "$U/Müller" '{"file_path": "pm/ledger.jsonl", "content": "x"}')"
+  vdec none "$t README, non-ASCII repo" "$(va_in $t "$U/Müller" '{"file_path": "README.md", "content": "x"}')"
+done
+vdec deny "spawn brief, non-ASCII repo" "$(va_in agents.spawn "$U/Müller" '{"message": "DELIVERABLE: x"}')"
+vdec none "spawn brief, non-ASCII repo, child" "$(va_in agents.spawn "$U/Müller" '{"message": "DELIVERABLE: x"}' $CH $LD)"
+vdec deny "spawn brief, non-ASCII folder without a ledger (the cost)" "$(va_in agents.spawn "$U/Möller" '{"message": "DELIVERABLE: x"}')"
+vdec none "spawn brief, a backslash before a u is no escape" "$(va_in agents.spawn 'D:\uni\repo' '{"message": "DELIVERABLE: x"}')"
 # any other tool, and an odd input: no output
 for t in vibe.todo file_system.read_file process.output ui.ask_user_question Bash; do
   vdec none "$t passes" "$(vb_in $t "$R" '{"command": "rm x", "text": "rm x", "file_path": "pm/ledger.jsonl", "message": "DELIVERABLE: x"}')"

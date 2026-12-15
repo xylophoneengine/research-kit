@@ -45,7 +45,8 @@
 #    file_system.edit are Write and Edit, a relative file_path read from the stdin cwd (no
 #    .. resolved); agents.spawn and agents.send_message with DELIVERABLE: are a brief; a
 #    subagent is a session_id that starts with child-, nothing else; an ask is a deny with
-#    rk's Vibe line; the project folder is the stdin cwd only.
+#    rk's Vibe line; the project folder is the stdin cwd only, and one with a non-ASCII
+#    character counts as having a ledger.
 #  - every other call passes (another tool than these: no output). Off until rk runs:
 #    the teammate command rule, the report-name rule, the compaction lines, recall and
 #    the kit notice (they need rk).
@@ -186,6 +187,14 @@ ledger_here() { # the project folder: CLAUDE_PROJECT_DIR, then stdin cwd; under 
   if [ -z "$at" ]; then
     field cwd
     at="$F"
+  fi
+  # Vibe's json.dumps writes a non-ASCII folder (Müller) as \u escapes, which name no folder
+  # here, and the hook's own working folder is Vibe's copy of the plugin: such a cwd counts
+  # as a ledger repo, or its guards would be off without a sign. The cost: while rk does not
+  # run, a brief in a non-ASCII folder without a ledger is refused too. An escaped backslash
+  # before a u (D:\\uni) is no escape
+  if [ "$RK_HARNESS" = vibe ]; then
+    case "${at//\\\\/}" in *\\u*) return 0 ;; esac
   fi
   has_ledger "$at"
 }
@@ -361,7 +370,7 @@ shell_rules() { # $1: the command (JSON escapes kept)
 }
 
 vibe_tool() { # pre_tool under Vibe: its tool names, and only those, onto the rules above
-  local p b64='"bytesBase64"[[:space:]]*:[[:space:]]*"[^"]'
+  local p bs=$'\001' b64='"bytesBase64"[[:space:]]*:[[:space:]]*"[^"]'
   agent="" # only a child session is a subagent: a forked lead has a parent_session_id too
   field session_id
   case "$F" in child-*) agent=1 ;; esac
@@ -376,7 +385,13 @@ vibe_tool() { # pre_tool under Vibe: its tool names, and only those, onto the ru
         decide deny "process.write with bytesBase64: rk does not run, so nothing can read what it types. Send it as text. $notice"
       fi
       field text
-      shell_rules "$F"
+      # a control key right before a word (Ctrl-U, then rm x) is no part of it: a space. JSON
+      # writes \b, \f or \u00XX; an escaped backslash stands aside meanwhile, as in unescape
+      p="${F//\\\\/$bs}"
+      p="${p//\\[bf]/ }"
+      p="${p//\\u00[01][[:xdigit:]]/ }"
+      p="${p//\\u007[fF]/ }"
+      shell_rules "${p//$bs/\\\\}"
       ;;
     file_system.write_file | file_system.edit)
       field file_path
