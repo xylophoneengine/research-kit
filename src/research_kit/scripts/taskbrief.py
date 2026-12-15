@@ -32,6 +32,13 @@ KEY_RE: re.Pattern[str] = re.compile(r"(?:^|(?<=\s))(DELIVERABLE|NOT IN SCOPE|CH
 SLOT_RE: re.Pattern[str] = re.compile(r"\[\[([a-z]+)\]\]")
 WORKING: tuple[str, ...] = ("open", "staged", "running")  # what brief-check accepts
 
+# what a harness does with no tier line of its CLI for the role (the one source:
+# rk.py's tier_of reads it too)
+NO_TIER: dict[str, str] = {
+    "codex": "Codex picks the model",
+    "opencode": "the subagent runs on the session's model",
+}
+
 # rk.py's loader of a file next to it (`_load_sibling`), put here when rk.py loads
 # this file (DB-172: one copy of the load-by-path code)
 LOAD: list[Callable[[str, str], ModuleType]] = []
@@ -222,6 +229,6 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
     print(f"brief: {path.resolve()}")
     if model:
         print(f"tier {role}: {cli}, {model}, effort {effort}")
-    else:  # a Codex repo with no codex tier line for the role
-        print(f"no codex tier line for {role}: Codex picks the model")
+    else:  # Codex or opencode with no tier line of their CLI for the role
+        print(f"no {harness} tier line for {role}: {NO_TIER[harness]}")
     return 0

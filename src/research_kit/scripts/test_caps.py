@@ -78,12 +78,12 @@ def ledger_repo(name: str) -> Path:
 # ---- R1: the files ---------------------------------------------------------------
 
 
-def test_known_has_three() -> None:
-    assert caps.known() == ["claude-code", "codex", "none"], caps.known()
+def test_known_has_four() -> None:
+    assert caps.known() == ["claude-code", "codex", "none", "opencode"], caps.known()
 
 
 def test_detect_order_is_explicit_and_matches_the_files() -> None:
-    assert [h for h, _ in caps.DETECT] == ["codex", "claude-code"]
+    assert [h for h, _ in caps.DETECT] == ["opencode", "codex", "claude-code"]
     for h, var in caps.DETECT:
         assert caps.load(h)["detect"]["env"] == var, h
 
@@ -197,6 +197,18 @@ def test_detect_session_id() -> None:
     )
 
 
+def test_detect_opencode_branches() -> None:
+    oc: dict[str, str] = {"OPENCODE_SESSION_ID": "ses_x"}
+    assert caps.detect(oc) == "opencode"
+    assert caps.detect(
+        {**oc, "CODEX_THREAD_ID": "t", "CLAUDE_CODE_SESSION_ID": "s"}
+    ) == "opencode"
+    assert caps.detect({**oc, "RK_HARNESS": "codex"}) == "codex"
+    assert caps.detect({**oc, "RK_HARNESS": "no-such-tool"}) == "none"
+    assert caps.detect_env({**oc, "RK_HARNESS": "none"}) == "opencode"
+    assert caps.detect_env({"OPENCODE_SESSION_ID": ""}) == "none"
+
+
 def test_detect_codex_branches() -> None:
     assert caps.detect({"CODEX_THREAD_ID": "t"}) == "codex"
     assert caps.detect(
@@ -271,6 +283,15 @@ def test_caps_notes_the_hooks_of_another_detected_harness() -> None:  # DB-237
     assert "note:" not in out and out.startswith("harness: codex\n"), out
 
 
+def test_caps_notes_the_opencode_hooks() -> None:  # 0.3.3 W2 note line
+    rc, out, _ = rk(
+        ["caps"], TMP, RK_HARNESS="claude-code", OPENCODE_SESSION_ID="ses_x"
+    )
+    assert out.splitlines()[-1] == (
+        "note: the opencode hooks still enforce their guards; this list shows "
+        "claude-code"), out
+
+
 def test_caps_with_an_argument_still_exits_0() -> None:
     rc, out, _ = rk(["caps", "--json"], TMP)
     assert rc == 0 and out.startswith("usage: rk caps"), out
@@ -323,6 +344,14 @@ def test_session_start_under_codex_prints_the_codex_verbs_first() -> None:
     assert out.splitlines()[0] == (
         "verbs (codex): ASK=numbered-options SPAWN=spawn_agent MESSAGE=send_message "
         "ROSTER=list_agents DONE=report-file WAIT=wait_agent; forms: rk caps"), out
+
+
+def test_session_start_under_opencode_prints_the_opencode_verbs_first() -> None:
+    repo: Path = ledger_repo("r9o")
+    rc, out, _ = rk(["session-start"], repo, RK_HARNESS="opencode")
+    assert out.splitlines()[0] == (
+        "verbs (opencode): ASK=question SPAWN=subagent MESSAGE=subagent:sessionID "
+        "ROSTER=rk-list DONE=report-file WAIT=background-result; forms: rk caps"), out
 
 
 def test_session_start_verb_line_counts_in_the_budget() -> None:

@@ -259,6 +259,87 @@ def test_codex_parts_name_the_codex_way() -> None:
         assert "Claude Code" not in out and "`/rk" not in out, topic
 
 
+# ---- 0.3.4 W4: the opencode parts (G4, R8, R12, D-485, DB-245, DB-253) -----------
+
+
+def _codex_words() -> tuple[str, ...]:
+    """The one Codex word list: test_opencode_hook builds it from codex.json (crit1
+    m3); the guide-only words of 0.3.3 ride along."""
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+        "test_opencode_hook_t", HERE / "test_opencode_hook.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod: ModuleType = importlib.util.module_from_spec(spec)
+    sys.modules["test_opencode_hook_t"] = mod
+    spec.loader.exec_module(mod)
+    words: tuple[str, ...] = mod.CODEX_WORDS
+    return words + ("numbered options", "t_<n>_<name>", "/hooks", "list_agent_models")
+
+
+def test_opencode_parts_name_the_opencode_way() -> None:
+    setup: str = rk(["guide", "setup", "--for", "opencode"])[1]
+    for s in (
+        "~/.config/opencode", "research-kit.js", "OPENCODE_DISABLE_CLAUDE_CODE 1",
+        "--auto", "Tier senior: opencode, ", "GOALS.md", "the command, not rk's reason",
+        "opencode service restart", "the terminal that started opencode", '"skills": [',
+    ):
+        assert s in setup, s
+    team: str = rk(["guide", "team", "--for", "opencode"])[1]
+    for s in ("with the description `T-<n> <name>`", "the same call with the worker's `sessionID`",
+              "--auto", "the subagent runs on the session's model",
+              "`DONE <review path>`, which reaches you as a background result",
+              "ends with `BLOCKED <file path>`", "follow up by `sessionID`",
+              "a closed task is denied: new work needs a new task",
+              "a delete line rk cannot read", "a line mixing a denied and a prompt ask",
+              "`automation_create`", "every ask of a worker",
+              "`opencode run`", "each worker's `DONE` or `BLOCKED` arrives",
+              "(no such line: skip this)"):
+        assert s in team, s
+    assert "asked once" not in team and "Codex cannot ask" not in team
+    assert "a line rk cannot read" not in team and "idle notice" not in team
+    assert "background-result" not in team and "needs a new spawn" not in team
+    comp: str = rk(["guide", "compaction", "--for", "opencode"])[1]
+    assert "/compact" in comp and "Skill tool" not in comp
+    assert "with words after it" in comp and "Instructions for this summary" not in comp
+    waste: str = rk(["guide", "waste", "--for", "opencode"])[1]
+    assert "approval prompt" in waste and "--auto" in waste
+    assert "no prompt is possible (`opencode run`)" in waste, "M6"
+    assert "$OPENCODE_SESSION_ID" in rk(["guide", "close", "--for", "opencode"])[1], "M5"
+    assert "<provider>/<model>" in setup and "opencode/<model>" not in setup, "M8"
+    for topic, word in (("zotero", "Zotero MCP tools opencode shows"),
+                        ("close", "opencode session export"),
+                        ("sync", "opencode plugin update")):
+        assert word in rk(["guide", topic, "--for", "opencode"])[1], topic
+
+
+def test_opencode_renders_name_no_codex_mechanism() -> None:  # G4, R8
+    words: tuple[str, ...] = _codex_words()
+    for t in guide.topics():
+        out: str = rk(["guide", t, "--for", "opencode"])[1]
+        assert len(out.encode("utf-8")) <= guide.LIMIT, (t, len(out.encode("utf-8")))
+        found: list[str] = [w for w in words if w in out]
+        assert not found, (t, found)
+        assert not re.search(r"\b(?:Claude|Codex)\b", out), t
+    # opencode parts replace text: the codex team render is not larger than at 0.3.3
+    codex: str = rk(["guide", "team", "--for", "codex"])[1]
+    assert len(codex.encode("utf-8")) <= 19_917, len(codex.encode("utf-8"))
+
+
+def test_template_line_32_holds_without_an_expert_tier_line() -> None:  # DB-245
+    tpl: Path = PKG / "template" / "AGENTS.md"
+    text: str = tpl.read_text(encoding="utf-8")
+    line: str = next(x for x in text.splitlines() if x.startswith("- **Teamlead**"))
+    assert "expert tier line for this tool (no such line: skip this)" in line, line
+    assert "this tool's expert tier line" not in line and "Tier " not in line, line
+    assert len(text.encode("utf-8")) <= 24_576, len(text.encode("utf-8"))
+
+
+def test_development_guide_names_a_dev_rk_under_codex_and_opencode() -> None:  # DB-253
+    text: str = (REPO / "guide" / "development.md").read_text(encoding="utf-8")
+    for s in ("login-shell", "uv tool install", "RK_BIN", "opencode service restart"):
+        assert s in text, s
+
+
 def test_none_setup_tells_parallel_shells_to_set_a_session_id() -> None:  # DB-235
     assert "RK_SESSION_ID" in rk(["guide", "setup", "--for", "none"])[1]
     assert "RK_SESSION_ID" not in rk(["guide", "setup", "--for", "claude-code"])[1]
@@ -266,7 +347,7 @@ def test_none_setup_tells_parallel_shells_to_set_a_session_id() -> None:  # DB-2
 
 
 def test_harness_table_shows_only_its_own_column_off_claude_code() -> None:
-    for h in ("codex", "none"):
+    for h in ("codex", "none", "opencode"):
         out: str = rk(["guide", "harness", "--for", h])[1]
         others: list[str] = [k for k in caps.known() if k != h]
         assert not any(f"| {k} " in out or f" {k} |" in out for k in others), (h, out)

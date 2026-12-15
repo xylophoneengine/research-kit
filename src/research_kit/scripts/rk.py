@@ -128,7 +128,7 @@ entries are exempt):
       next NN, its folder P-<n>-... is renamed, refs are rewritten; several
       stages may be open, also of one kind; stage-open, add stage --open and
       reopen of a stage claim it for the calling session, the first of
-      RK_SESSION_ID, CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID)
+      RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID)
   rk stage-claim S-n   (the calling session claims open stage S-n,
       also from another session; one stage per session, its old claim ends;
       stage-close ends a claim; a claimed stage shows "running <sid8>"; add
@@ -137,9 +137,11 @@ entries are exempt):
       open stage S-n, plain open again, --note stored as its reason; a running
       task of it gets a warning line; any session retakes it with stage-claim)
   rk token [--stages]   (read-only: the session's file token, the
-      code of its claimed stage, else its first 8 characters, nothing without a
-      session id; names handoff-<date>-<token>.md, auto-<stamp>-<token>.md,
-      pm/logs/team/<run>-<token>/; --stages: "S-n <code> <sid8|->" per open stage)
+      code of its claimed stage, else the first 8 characters of the session id
+      (an opencode id, ses_..., gives its last 8), its sid8; nothing without a
+      session id; names handoff-<date>-<token>.md,
+      auto-<stamp>-<token>.md, pm/logs/team/<run>-<token>/; --stages: "S-n
+      <code> <sid8|->" per open stage)
   rk stage-rename S-n kind-topic [--note TEXT]   (changes the
       kind-topic part of a title; folder and refs follow; a done stage needs
       --note)
@@ -191,8 +193,9 @@ each command prints its options with --help):
   rk story ...   rk trace <ID | PATH> ...
       (the project's story by stage and release; why an entry exists and what
       came of it)
-  rk caps   (the agent tool rk runs in: RK_HARNESS, else CODEX_THREAD_ID (codex),
-      else CLAUDE_CODE_SESSION_ID (claude-code), else none; its six verbs with
+  rk caps   (the agent tool rk runs in: RK_HARNESS, else OPENCODE_SESSION_ID
+      (opencode), else CODEX_THREAD_ID (codex), else CLAUDE_CODE_SESSION_ID
+      (claude-code), else none; its six verbs with
       their forms, its five guards as enforced or advisory, a note when another
       tool's hooks run; exit 0)
   rk guide [<topic>] [--for <harness>]   (the kit's long texts for the agent tool
@@ -429,10 +432,14 @@ TIER_DEFAULT_MODEL: dict[str, str] = {
     "critic": "opus",
 }
 TIER_CLI: str = "claude"
-TIER_CLI_OF: dict[str, str] = {"claude-code": "claude", "codex": "codex"}
+TIER_CLI_OF: dict[str, str] = {
+    "claude-code": "claude", "codex": "codex", "opencode": "opencode",
+}
 TIER_EFFORT: str = "high"
+# the model class holds what opencode provider ids use: `/` (provider/model), `:`
+# (OpenRouter `...:free`, Ollama `qwen3:8b`, Bedrock `...-v1:0`), `@` (Vertex)
 TIER_RE: re.Pattern[str] = re.compile(
-    r"([a-z0-9-]+)[ \t]*,[ \t]*([A-Za-z0-9._-]+)[ \t]*,[ \t]*effort[ \t]+"
+    r"([a-z0-9-]+)[ \t]*,[ \t]*([A-Za-z0-9._/:@-]+)[ \t]*,[ \t]*effort[ \t]+"
     r"(low|medium|high|xhigh)"
 )
 
@@ -447,27 +454,39 @@ def tier_of(
     """((cli, model, effort) of `role` read from the appendix, a warning): the first
     well-formed `Tier <role>:` line whose cli is the harness's (TIER_CLI_OF; a
     harness not in the map takes the first well-formed line). With no such line
-    claude-code and none get the role's default, codex gets (codex, '', ''): Codex
-    picks the model; either with one line saying why when a malformed line was
-    seen."""
+    claude-code and none get the role's default, codex and opencode get (<cli>, '',
+    ''): the tool picks the model (taskbrief.NO_TIER). One warning line at most: a
+    malformed line's, else (DB-243) the first skipped well-formed line whose cli no
+    harness uses; a known cli of another harness is silent."""
     cli_of: str | None = TIER_CLI_OF.get(harness)
+    known: list[str] = sorted(set(TIER_CLI_OF.values()))
     bad: str | None = None
+    unknown: tuple[str, str] | None = None  # (line text, its cli)
     for line in _field_re(f"Tier {role}").finditer(appendix):
         m: re.Match[str] | None = TIER_RE.fullmatch(line.group(1))
         if m is None:
             bad = line.group(1) if bad is None else bad
         elif cli_of is None or m.group(1) == cli_of:
             return (m.group(1), m.group(2), m.group(3)), ""
+        elif unknown is None and m.group(1) not in known:
+            unknown = (line.group(1), m.group(1))
     default: tuple[str, str, str] = (TIER_CLI, TIER_DEFAULT_MODEL[role], TIER_EFFORT)
     used: str = f"the default ({', '.join(default[:2])}, effort {default[2]}) is used"
-    if harness == "codex":
-        default, used = ("codex", "", ""), "Codex picks the model"
-    if bad is None:
-        return default, ""
-    return default, (
-        f'warning: appendix line "Tier {role}: {bad}" is not '
-        f'"Tier {role}: <cli>, <model>, effort low|medium|high|xhigh"; {used}'
-    )
+    no_tier: dict[str, str] = _load_sibling(
+        "rk_taskbrief", "taskbrief.py").NO_TIER  # one source of the two texts
+    if harness in no_tier:
+        default, used = (TIER_CLI_OF[harness], "", ""), no_tier[harness]
+    if bad is not None:
+        return default, (
+            f'warning: appendix line "Tier {role}: {bad}" is not '
+            f'"Tier {role}: <cli>, <model>, effort low|medium|high|xhigh"; {used}'
+        )
+    if unknown is not None:
+        return default, (
+            f'warning: appendix line "Tier {role}: {unknown[0]}" names the CLI '
+            f'"{unknown[1]}", which rk does not know ({", ".join(known)}); {used}'
+        )
+    return default, ""
 
 
 def set_tiers(appendix: str) -> str:

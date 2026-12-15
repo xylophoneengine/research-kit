@@ -42,6 +42,14 @@ Check the tool list Codex shows for the Zotero MCP tools and call them by those
 names. If it shows no Zotero tool, or a call fails as unknown, stop and tell the
 user.
 <!-- /rk:for -->
+<!-- rk:for opencode -->
+
+## 0. The tools
+
+Check the tool list for the Zotero MCP tools opencode shows and call them by those
+names. If it shows no Zotero tool, or a call fails as unknown, stop and tell the
+user.
+<!-- /rk:for -->
 
 ## 1. Preflight (every session, before the first write)
 
@@ -235,5 +243,9 @@ restart): `research-kit:worker-high` plus the stop conditions above in the brief
 <!-- /rk:for -->
 <!-- rk:for codex -->
 In Codex they spawn like any teammate (via {{SPAWN}}), with the stop conditions
+above in the brief.
+<!-- /rk:for -->
+<!-- rk:for opencode -->
+On opencode they spawn like any teammate (via {{SPAWN}}), with the stop conditions
 above in the brief.
 <!-- /rk:for -->

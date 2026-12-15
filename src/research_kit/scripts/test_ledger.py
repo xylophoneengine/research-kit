@@ -37,6 +37,7 @@ Entry = L.Entry
 os.environ.pop(L.SID_ENV, None)
 os.environ.pop("RK_SESSION_ID", None)
 os.environ.pop("CODEX_THREAD_ID", None)
+os.environ.pop("OPENCODE_SESSION_ID", None)
 os.environ["RK_HARNESS"] = "claude-code"  # the pinned texts are Claude Code's; rows for
 # another harness set it with env(...)
 # the hooks build a lookup index: in a temp dir, never under the user's home cache
@@ -1171,14 +1172,16 @@ def test_recent() -> None:
         assert " T-3 " in out[1] and " T-2 " in out[2], out
 
 
-def bcheck(repo: Path, text: str) -> tuple[int, str]:
-    """brief-check with `text` on stdin, as the hook runs it."""
+def bcheck(repo: Path, text: str, *opts: str) -> tuple[int, str]:
+    """brief-check with `text` on stdin, as the hook runs it (`opts` appended)."""
     old: Any = sys.stdin
     sys.stdin = io.StringIO(text)
     buf: io.StringIO = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
-            code: int = L.main(["brief-check", "--repo", str(repo), "--who", "hook"])
+            code: int = L.main(
+                ["brief-check", "--repo", str(repo), "--who", "hook", *opts]
+            )
     finally:
         sys.stdin = old
     return code, buf.getvalue()
@@ -1278,6 +1281,49 @@ def test_brief_check() -> None:
             fh.write("{bad\n")
         code, out = bcheck(repo, "DELIVERABLE: x\nTASK: T-2\n")
         assert code == 2 and f"{L.LEDGER_REL}:{m + 1}" in out, out
+
+
+def test_brief_check_follow_up() -> None:  # DB-242, I5, D-499
+    """--follow-up: the same refusals; an open task starts as usual (stage check,
+    event, `started` line); a staged or running task is checked and not moved."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+
+        def row(eid: str, typ: str, title: str, status: str, stage: str) -> str:
+            return json.dumps({
+                "ts": "2026-01-05T09:00:00+00:00", "who": "lead", "ev": "add",
+                "id": eid, "f": {"type": typ, "title": title, "status": status,
+                                 "owner": "lead", "stage": stage, "note": "",
+                                 "links": [], "refs": []},
+            }) + "\n"
+
+        (repo / L.LEDGER_REL).write_text(
+            row("S-1", "stage", "01-software-x", "open", "")
+            + row("S-2", "stage", "software-y", "planned", "")
+            + row("T-1", "task", "staged", "staged", "S-1")
+            + row("T-2", "task", "open", "open", "S-1")
+            + row("T-3", "task", "closed", "done", "S-1")
+            + row("T-4", "task", "planned", "open", "S-2")
+            + row("T-5", "task", "running", "running", "S-1")
+            + row("D-1", "decision", "x", "done", "S-1")
+        )
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        brief: str = "DELIVERABLE: x\nTASK: {}\n"
+        for text in (brief.format("T-1"), brief.format("T-5"), "no brief here"):
+            assert bcheck(repo, text, "--follow-up") == (0, ""), text  # not moved
+        for task, why in (("T-3", "T-3 is done"), ("T-9", "T-9 unknown"),
+                          ("D-1", "D-1 is not a task"), ("", "no TASK: line"),
+                          ("T-4", "T-4: stage S-2 is planned")):  # it would start
+            code, out = bcheck(repo, brief.format(task) if task else "DELIVERABLE: x\n",
+                               "--follow-up")
+            assert code == 2 and out.startswith("refused: ") and why in out, out
+        assert (repo / L.LEDGER_REL).read_bytes() == before  # no event
+        # a new open task named in a follow-up starts as usual; the staged one stays
+        assert bcheck(repo, brief.format("T-1, T-2"), "--follow-up") == (
+            0, "started T-2: open\n")
+        st: dict[str, Entry] = L.load(repo)
+        assert (st["T-1"].status, st["T-2"].status) == ("staged", "running")
+        assert bcheck(repo, brief.format("T-1"))[1] == "started T-1: staged\n"  # control
 
 
 def test_running_age_counts_from_start() -> None:
@@ -2200,8 +2246,8 @@ def env(**kv: str | None) -> Iterator[None]:
 
 
 def test_session_id_lookup() -> None:  # arch1-r6 R12, I6
-    """The one lookup: RK_SESSION_ID, else CODEX_THREAD_ID, else CLAUDE_CODE_SESSION_ID,
-    stripped, else ''."""
+    """The one lookup: RK_SESSION_ID, else OPENCODE_SESSION_ID, else CODEX_THREAD_ID,
+    else CLAUDE_CODE_SESSION_ID, stripped, else ''."""
     cases: list[tuple[dict[str, str | None], str]] = [
         ({"RK_SESSION_ID": "rk-1", "CLAUDE_CODE_SESSION_ID": None}, "rk-1"),
         ({"RK_SESSION_ID": None, "CLAUDE_CODE_SESSION_ID": "cc-1"}, "cc-1"),
@@ -2215,8 +2261,13 @@ def test_session_id_lookup() -> None:  # arch1-r6 R12, I6
           "CLAUDE_CODE_SESSION_ID": "cc"}, "rk"),
         ({"RK_SESSION_ID": None, "CODEX_THREAD_ID": " \n",
           "CLAUDE_CODE_SESSION_ID": "cc"}, "cc"),
-        ({"RK_SESSION_ID": None, "CODEX_THREAD_ID": None,
-          "CLAUDE_CODE_SESSION_ID": None}, ""),  # plain shell
+        ({"RK_SESSION_ID": None, "OPENCODE_SESSION_ID": "oc",
+          "CODEX_THREAD_ID": "cx", "CLAUDE_CODE_SESSION_ID": "cc"}, "oc"),
+        ({"RK_SESSION_ID": "rk", "OPENCODE_SESSION_ID": "oc"}, "rk"),
+        ({"RK_SESSION_ID": None, "OPENCODE_SESSION_ID": " ",
+          "CODEX_THREAD_ID": "cx"}, "cx"),
+        ({"RK_SESSION_ID": None, "OPENCODE_SESSION_ID": None,
+          "CODEX_THREAD_ID": None, "CLAUDE_CODE_SESSION_ID": None}, ""),  # plain shell
     ]
     for kv, want in cases:
         with env(**kv):
@@ -2233,6 +2284,73 @@ def test_session_id_lookup() -> None:  # arch1-r6 R12, I6
         with env(RK_SESSION_ID=None, CLAUDE_CODE_SESSION_ID="cc-sess"):
             lrun(repo, "start", "T-1")
         assert [e.get("sid") for e in jl(repo)] == ["rk-sess", "cc-sess"]
+
+
+def test_sid_token() -> None:  # D-497, R15, I9 (DB-256)
+    """The short token of a session id: an opencode id's random tail (last 8), any
+    other id's first 8; hook.py's copy agrees (D-288). Two opencode sessions whose
+    ids share their first 8 characters keep apart in every place rk's Python cuts an
+    id. Known gap DB-257: the viewer (ui/src, slice(0, 8)) still shows the first 8."""
+    cases: list[tuple[str, str]] = [
+        ("ses_d89c25287ffeOsnkyojBNu3Uao", "jBNu3Uao"),
+        ("ses_00000000000000000000000002", "00000002"),
+        ("ses_12345678", "12345678"),
+        ("7d32b8a6-8697-4e01-8ed8-f3c6c079192f", "7d32b8a6"),  # Claude Code
+        ("01a270a7-0000-7000-8000-000000000001", "01a270a7"),  # Codex
+        ("ses_stale", "ses_stal"),  # outside the form: unchanged
+        ("ses_1234567", "ses_1234"),
+        ("ses_d89c-25287ffeOsnkyo", "ses_d89c"),
+        ("xses_12345678", "xses_123"),
+        ("ses_12345678\n", "ses_1234"),
+        ("aaaaaaaa-session-a", "aaaaaaaa"), ("", ""),
+    ]
+    hook: ModuleType = rk._load_sibling("rk_hook_tok", "hook.py")
+    for sid, want in cases:
+        assert (L.sid_token(sid), hook._sid_token(sid)) == (want, want), sid
+    oa: str = "ses_d89c25287ffeOsnkyojBNu3Uao"
+    ob: str = "ses_d89c25287ffeOsnkyocli6MWSu"
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        with env(OPENCODE_SESSION_ID=oa):
+            code, out = lrun(repo, "add", "stage", "paper-x", "--open")  # S-1
+            assert code == 0 and "claimed S-1 for session jBNu3Uao" in out, out
+            assert lrun(repo, "token") == (0, "01\n")
+        with env(OPENCODE_SESSION_ID=ob):
+            assert lrun(repo, "token") == (0, "cli6MWSu\n")
+            assert lrun(repo, "token", "--stages") == (0, "S-1 01 jBNu3Uao\n")
+            lines: list[str] = start_lines(repo)
+            assert lines[1:3] == [
+                "stage: none claimed by this session",
+                "S-1 claimed by jBNu3Uao; take over: rk stage-claim S-1",
+            ], lines
+            assert lrun(repo, "stage-claim", "S-1") == (
+                0, "claimed S-1 for session cli6MWSu (taken over from jBNu3Uao)\n"
+            )
+            s1: str = next(
+                x for x in lrun(repo, "list")[1].splitlines() if x.startswith("S-1 ")
+            )
+            assert " cli6MWSu " in s1 and "ses_" not in s1, s1
+            out = lrun(repo, "show", "S-1")[1]
+            assert f"\nshown: running cli6MWSu (claimed by session {ob})\n" in out, out
+        with env(OPENCODE_SESSION_ID=oa):
+            assert lrun(repo, "stage-unclaim", "S-1", "--note", "x") == (
+                0, "unclaimed S-1 from session cli6MWSu: x\n"
+            )
+            assert "S-1 unclaimed by cli6MWSu: x; take it: rk stage-claim S-1" in (
+                start_lines(repo)
+            )
+
+
+def test_hint_names_claude_only_under_claude_code() -> None:  # DB-251, D-489
+    with env(RK_HARNESS="claude-code"):
+        assert L._hint() == L.HINT and "outside Claude" in L.HINT
+        assert str(L._bad(1, "x")).endswith("; " + L.HINT)
+    for h in ("opencode", "codex", "none"):
+        with env(RK_HARNESS=h):
+            assert L._hint() == L.HINT_AGENT and "Claude" not in L._hint(), h
+            assert str(L._bad(1, "x")).endswith("; " + L.HINT_AGENT), h
+            assert L._hint_for(None) == L.HINT_AGENT, h
+            assert str(L._bad(1, "x", L.NEWER)).endswith("; " + L.NEWER), h
 
 
 def test_kit_and_sid_on_events() -> None:
@@ -3399,14 +3517,14 @@ def test_claim_commands_and_display() -> None:  # R1, R3, R4
             out = raw_refused(repo, "stage-claim", "S-1")
             assert out.startswith(
                 "error: stage-claim S-1: no session id (RK_SESSION_ID, "
-                "CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID unset)"
+                "OPENCODE_SESSION_ID, CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID unset)"
             ), out
             code, out, err = raw_err(repo, "stage-open", "S-3")  # opens, no claim
         assert code == 0 and out.endswith("refs: 1 rewritten\n"), out
         assert err == (
             "note: S-3 not claimed: no session id (RK_SESSION_ID, "
-            "CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID unset); a session takes it with "
-            "rk stage-claim S-3 (parallel plain shells: export "
+            "OPENCODE_SESSION_ID, CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID unset); "
+            "a session takes it with rk stage-claim S-3 (parallel plain shells: export "
             "RK_SESSION_ID=<a name of your own> in each first)\n"  # DB-235
         ), err
         assert L.load(repo)["S-3"].claim == "" and jl(repo)[-1]["ev"] == "set"
@@ -9604,6 +9722,7 @@ def test_teardown_run_line_follows_harness() -> None:
             ("none", "   (no guard asks here: get the user's yes first)"),
             ("no-such-tool", "   (no guard asks here: get the user's yes first)"),
             ("codex", "   (Codex cannot ask: the user runs this line)"),  # F2
+            ("opencode", "   (the user is asked once)"),  # D-485: delete guard enforced
         ):
             code, out = td(repo, "T-1", harness=harness)
             assert code == 0 and out.splitlines()[-1] == base + tail, (harness, out)
@@ -9612,8 +9731,10 @@ def test_teardown_run_line_follows_harness() -> None:
         codex: str = "   (Codex cannot ask: the user runs this line)"
         advisory: str = "   (no guard asks here: get the user's yes first)"
         for kv, tail in (({"CLAUDE_CODE_SESSION_ID": "s"}, asked),
-                         ({"CODEX_THREAD_ID": "t"}, codex), ({}, advisory)):
-            with env(**{"CLAUDE_CODE_SESSION_ID": None, "CODEX_THREAD_ID": None, **kv}):
+                         ({"CODEX_THREAD_ID": "t"}, codex),
+                         ({"OPENCODE_SESSION_ID": "ses_t"}, asked), ({}, advisory)):
+            with env(**{"CLAUDE_CODE_SESSION_ID": None, "CODEX_THREAD_ID": None,
+                        "OPENCODE_SESSION_ID": None, **kv}):
                 code, out = td(repo, "T-1", harness=None)
                 assert code == 0 and out.splitlines()[-1] == base + tail, (kv, out)
 

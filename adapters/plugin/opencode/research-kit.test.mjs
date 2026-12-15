@@ -1,0 +1,448 @@
+// node --test suite of the opencode plugin research-kit.js (0.3.4 W7, run by
+// test-opencode-plugin.sh). The plugin is loaded with a fake opencode ctx and a fake
+// launcher: a temp folder holds opencode/research-kit.mjs (a copy of the plugin; Node
+// reads a .js ES module beside no package.json as CommonJS) and hooks/rk-hook.sh, which
+// records each call (event, RK_HARNESS, RK_PLUGIN_ROOT, $PWD, the stdin as raw text) in
+// $FAKE_DIR/calls.tsv, prints $FAKE_DIR/<event>.out and exits $FAKE_DIR/<event>.rc.
+// The records of the replay fixture (test_opencode_fixtures-2.5.1.jsonl, the one
+// contract with test_opencode_hook.py) are fired as recorded; each stdin is compared as
+// serialized text (D2). The guard rules are not here: they live in rk's hook module.
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import {
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
+  rmSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FIXTURE = join(
+  HERE, "..", "..", "..", "src", "research_kit", "scripts",
+  "test_opencode_fixtures-2.5.1.jsonl",
+);
+// the placeholder rule of test_opencode_hook.py: {ses3} -> ses_ and 26 digits
+const id = (_, kind, n) => `${kind}_${String(Number(n)).padStart(26, "0")}`;
+const RECORDS = readFileSync(FIXTURE, "utf8")
+  .replace(/\{(ses|msg|call)([0-9]+)\}/g, id)
+  .split("\n").filter(Boolean).map((line) => JSON.parse(line));
+const R = Object.fromEntries(RECORDS.map((r) => [r.name, r]));
+
+const FAKE = `#!/bin/bash
+in="$(cat)"
+printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "$1" "\${RK_HARNESS-}" "\${RK_PLUGIN_ROOT-}" \\
+  "$PWD" "$in" >>"$FAKE_DIR/calls.tsv"
+[ ! -f "$FAKE_DIR/$1.out" ] || cat "$FAKE_DIR/$1.out"
+[ ! -f "$FAKE_DIR/$1.rc" ] || exit "$(cat "$FAKE_DIR/$1.rc")"
+exit 0
+`;
+const BASE = realpathSync(mkdtempSync(join(tmpdir(), "rk-oc-plugin-")));
+after(() => rmSync(BASE, { recursive: true, force: true }));
+mkdirSync(join(BASE, "opencode"));
+mkdirSync(join(BASE, "hooks"));
+copyFileSync(join(HERE, "research-kit.js"), join(BASE, "opencode", "research-kit.mjs"));
+writeFileSync(join(BASE, "hooks", "rk-hook.sh"), FAKE);
+const COPY = pathToFileURL(join(BASE, "opencode", "research-kit.mjs")).href;
+const plugin = (await import(COPY)).default;
+
+const logs = [];
+console.error = (...a) => { logs.push(a.join(" ")); };
+
+let n = 0;
+function folder(name) {
+  const d = join(BASE, `${name}-${++n}`);
+  mkdirSync(d);
+  return d;
+}
+
+function fill(v, dir) { // {cwd} -> dir in every string, a new object, key order kept
+  if (typeof v === "string") return v.replaceAll("{cwd}", dir);
+  if (Array.isArray(v)) return v.map((x) => fill(x, dir));
+  if (v && typeof v === "object") {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x, dir)]));
+  }
+  return v;
+}
+
+const input = (name, dir) => fill(R[name].hook.input, dir);
+const sessionsOf = (r) => (r.session ? { [r.hook.input.sessionID]: r.session } : {});
+const json = (o) => JSON.stringify(o);
+const decide = (d, reason) => json({ hookSpecificOutput: {
+  hookEventName: "PreToolUse", permissionDecision: d, permissionDecisionReason: reason,
+} });
+const ASK = (reason) => decide("ask", reason);
+const DENY = (reason) => decide("deny", reason);
+const LEAD = R["shell-echo"].hook.input.sessionID;
+const CHILD = R["child-shell"].hook.input.sessionID;
+const text = (t) => [{ type: "text", text: t }];
+
+function fakeCtx(dir, sessions) {
+  const hooks = new Map();
+  const puts = [];
+  const queue = [];
+  let wake = null;
+  let handled = null;
+  const domain = (d) => ({
+    hook: async (name, cb) => {
+      const k = `${d}.${name}`;
+      hooks.set(k, [...(hooks.get(k) ?? []), cb]);
+    },
+  });
+  const ctx = {
+    location: { directory: dir, project: { id: "p1", directory: dir } },
+    tool: domain("tool"),
+    permission: domain("permission"),
+    session: {
+      ...domain("session"),
+      get: async ({ sessionID: s }) => ({ id: s, agent: "build", ...sessions[s] }),
+      instructions: { entry: { put: async (a) => { puts.push(a); } } },
+    },
+    event: {
+      // an async queue; the plugin asking for the next event = the last one is handled
+      subscribe: ({ signal }) => ({
+        [Symbol.asyncIterator]() { return this; },
+        async next() {
+          if (handled) { handled(); handled = null; }
+          for (;;) {
+            if (signal?.aborted) return { done: true, value: undefined };
+            if (queue.length) {
+              const [ev, done] = queue.shift();
+              handled = done;
+              return { done: false, value: ev };
+            }
+            await new Promise((r) => {
+              wake = r;
+              signal?.addEventListener("abort", r, { once: true });
+            });
+          }
+        },
+        async return() { return { done: true, value: undefined }; },
+      }),
+    },
+  };
+  const emit = (ev) => new Promise((done) => { queue.push([ev, done]); wake?.(); });
+  return {
+    ctx, hooks, puts,
+    async fire(kind, e) { // hook.kind of the fixture: <domain>.<name>
+      if (kind.startsWith("event.")) await emit(e);
+      else for (const cb of hooks.get(kind) ?? []) await cb(e);
+      return e;
+    },
+  };
+}
+
+async function start(sessions = {}, dir = folder("repo")) {
+  const fake = folder("fake");
+  process.env.FAKE_DIR = fake;
+  const f = fakeCtx(dir, sessions);
+  f.dir = dir;
+  f.dispose = await plugin.setup(f.ctx);
+  f.answer = (event, out, rc = 0) => { // this load's fake answers the next calls
+    process.env.FAKE_DIR = fake;
+    writeFileSync(join(fake, `${event}.out`), out);
+    writeFileSync(join(fake, `${event}.rc`), String(rc));
+  };
+  f.calls = () => {
+    const p = join(fake, "calls.tsv");
+    if (!existsSync(p)) return [];
+    return readFileSync(p, "utf8").split("\n").filter(Boolean).map((line) => {
+      const [event, harness, root, pwd, ...rest] = line.split("\t");
+      return { event, harness, root, pwd, stdin: rest.join("\t") };
+    });
+  };
+  f.system = async (sid = LEAD) => { // what the session's next request gets in system
+    const e = { sessionID: sid, system: text("OPENCODE") };
+    await f.fire("session.context", e);
+    assert.deepEqual(e.system[0], text("OPENCODE")[0]);
+    return e.system.slice(1);
+  };
+  f.before = (name = "shell-echo") => f.fire("tool.execute.before", input(name, dir));
+  f.prompt = (name = "prompt") => f.fire("session.prompt", input(name, dir));
+  f.evaluate = (over = {}) =>
+    f.fire("permission.evaluate", { ...input("permission-shell-echo", dir), ...over });
+  return f;
+}
+
+test("stdin per recorded hook object equals the fixture", async () => {
+  for (const r of RECORDS) {
+    const f = await start(sessionsOf(r));
+    await f.fire(r.hook.kind, input(r.name, f.dir));
+    const calls = f.calls();
+    if (r.event === null) {
+      assert.deepEqual(calls, [], r.name);
+    } else {
+      const mine = calls.filter((c) => c.event === r.event);
+      assert.equal(mine.length, 1, r.name);
+      assert.equal(mine[0].stdin, json(fill(r.stdin, f.dir)), r.name);
+      assert.equal(mine[0].harness, "opencode", r.name);
+      assert.equal(mine[0].root, BASE, r.name);
+    }
+    await f.dispose();
+  }
+});
+
+test("the launcher runs in the instance directory (D1)", async () => {
+  const f = await start();
+  await f.before();
+  assert.notEqual(f.dir, process.cwd());
+  assert.deepEqual(f.calls().map((c) => [c.event, c.pwd]), [["pre-tool", f.dir]]);
+  await f.dispose();
+});
+
+test("deny throws with the reason", async () => {
+  const f = await start();
+  f.answer("pre-tool", DENY("Deleting is off."));
+  await assert.rejects(f.before(), { message: "Deleting is off." });
+  assert.equal((await f.evaluate()).effect, "allow");
+  await f.dispose();
+});
+
+test("ask becomes an approval prompt in evaluate, once", async () => {
+  const f = await start();
+  f.answer("pre-tool", ASK("rk asks before this call."));
+  await f.before();
+  const e1 = await f.evaluate();
+  assert.equal(e1.effect, "ask");
+  assert.equal(e1.message, "rk asks before this call.");
+  const e2 = await f.evaluate();
+  assert.equal(e2.effect, "allow");
+  assert.equal("message" in e2, false);
+  // forgotten after the call ran, and at the session's next prompt
+  await f.before();
+  const done = { ...input("shell-echo", f.dir), status: "error" };
+  await f.fire("tool.execute.after", done);
+  assert.equal((await f.evaluate()).effect, "allow");
+  await f.before();
+  await f.prompt();
+  assert.equal((await f.evaluate()).effect, "allow");
+  await f.dispose();
+});
+
+test("ask never weakens a deny", async () => {
+  const f = await start();
+  f.answer("pre-tool", ASK("rk asks before this call."));
+  await f.before();
+  const e = await f.evaluate({ effect: "deny", message: "user rule" });
+  assert.equal(e.effect, "deny");
+  assert.equal(e.message, "user rule");
+  await f.dispose();
+});
+
+test("pre-tool context and prompt recall go to system for the turn", async () => {
+  const f = await start();
+  f.answer("prompt", "RECALL pointers\n");
+  await f.prompt();
+  f.answer("pre-tool", json({ hookSpecificOutput: {
+    hookEventName: "PreToolUse", additionalContext: "PRE-TOOL context" } }));
+  await f.before();
+  const want = text("RECALL pointers\n\nPRE-TOOL context");
+  assert.deepEqual(await f.system(), want);
+  assert.deepEqual(await f.system(), want); // every request of the turn
+  f.answer("prompt", "");
+  await f.prompt();
+  assert.deepEqual(await f.system(), []);
+  await f.dispose();
+});
+
+test("start text goes to the instructions entry once per session", async () => {
+  const f = await start();
+  f.answer("start", "START block\n");
+  await f.prompt();
+  await f.prompt();
+  assert.deepEqual(f.calls().map((c) => c.event), ["start", "prompt", "prompt"]);
+  const entry = { sessionID: LEAD, key: "research-kit", value: "START block" };
+  assert.deepEqual(f.puts, [entry]);
+  const e = await f.prompt();
+  assert.deepEqual(e, input("prompt", f.dir)); // the prompt text is never changed
+  await f.dispose();
+});
+
+test("post-compact pointer leads the turn context until the next prompt's turn, "
+  + "entry rewritten", async () => {
+  const f = await start();
+  f.answer("start", "START one");
+  f.answer("prompt", "RECALL one");
+  await f.prompt();
+  f.answer("post-compact", "POINTER after compaction");
+  f.answer("start", "START two");
+  await f.fire("event.session.compaction.ended", input("post-compact", f.dir));
+  assert.deepEqual(await f.system(), text("POINTER after compaction"));
+  f.answer("prompt", "RECALL two");
+  await f.prompt();
+  assert.deepEqual(await f.system(), text("POINTER after compaction\n\nRECALL two"));
+  f.answer("prompt", "RECALL three");
+  await f.prompt();
+  assert.deepEqual(await f.system(), text("RECALL three"));
+  assert.deepEqual(f.puts.map((p) => [p.key, p.value]),
+    [["research-kit", "START one"], ["research-kit", "START two"]]);
+  assert.deepEqual(f.calls().map((c) => c.event),
+    ["start", "prompt", "post-compact", "start", "prompt", "prompt"]);
+  await f.dispose();
+});
+
+test("an event of another directory is ignored", async () => {
+  const f = await start();
+  const other = fill(R["post-compact"].hook.input, folder("other"));
+  await f.fire("event.session.compaction.ended", other);
+  assert.deepEqual(f.calls(), []);
+  assert.deepEqual(f.puts, []);
+  await f.fire("event.session.compaction.ended", input("post-compact", f.dir));
+  assert.deepEqual(f.calls().map((c) => c.event), ["post-compact", "start"]);
+  await f.dispose();
+});
+
+test("systemMessage becomes Tell the user", async () => {
+  const f = await start();
+  const mark = logs.length;
+  f.answer("start", json({ systemMessage: "rk is not installed.", hookSpecificOutput: {
+    hookEventName: "SessionStart", additionalContext: "START without rk" } }));
+  await f.prompt();
+  assert.deepEqual(f.puts.map((p) => p.value), ["START without rk"]);
+  assert.deepEqual(await f.system(), text("Tell the user: rk is not installed."));
+  assert.equal(logs.length, mark + 1);
+  f.answer("pre-tool", json({ systemMessage: "rk failed." }));
+  await f.before();
+  assert.deepEqual(await f.system(),
+    text("Tell the user: rk is not installed.\n\nTell the user: rk failed."));
+  await f.dispose();
+});
+
+test("child sessions get agent_id and no start or prompt run", async () => {
+  const f = await start(sessionsOf(R["child-shell"]));
+  f.answer("start", "START block");
+  await f.prompt("child-prompt");
+  const compaction = { ...input("pre-compact", f.dir), sessionID: CHILD };
+  await f.fire("session.compaction", compaction);
+  assert.deepEqual(f.calls(), []);
+  assert.deepEqual(f.puts, []);
+  await f.before("child-shell");
+  const calls = f.calls();
+  assert.deepEqual(calls.map((c) => c.event), ["pre-tool"]);
+  const stdin = JSON.parse(calls[0].stdin);
+  assert.equal(stdin.agent_id, CHILD);
+  assert.equal(stdin.agent_type, "spike-child");
+  await f.dispose();
+});
+
+test("launcher failure lets the call through", async () => {
+  const f = await start();
+  let mark = logs.length;
+  f.answer("pre-tool", '{"hookSpecificOutput": {"permissionDecision": "deny", "p', 1);
+  await f.before();
+  assert.equal((await f.evaluate()).effect, "allow");
+  assert.equal(logs.length, mark + 1);
+  mark = logs.length;
+  f.answer("pre-tool", "{not json");
+  await f.before();
+  assert.equal((await f.evaluate()).effect, "allow");
+  assert.equal(logs.length, mark + 1);
+  assert.deepEqual(await f.system(), []);
+  mark = logs.length;
+  rmSync(f.dir, { recursive: true }); // the instance folder is gone (D1)
+  await f.before();
+  assert.equal(logs.length, mark + 1);
+  assert.match(logs.at(-1), /^\[research-kit\] /);
+  await f.dispose();
+});
+
+test("compaction runs pre-compact once and pushes nothing, never sets result", async () => {
+  const f = await start();
+  f.answer("pre-compact", "Instructions for this summary: keep the task ids.\n");
+  const e = await f.fire("session.compaction", input("pre-compact", f.dir));
+  assert.deepEqual(e.system, []); // opencode's summary ignores added lines (C8)
+  assert.equal("result" in e, false);
+  assert.deepEqual(f.calls().map((c) => c.event), ["pre-compact"]);
+  await f.dispose();
+});
+
+test("a text repeated within a turn is sent once", async () => {
+  const f = await start();
+  f.answer("prompt", "RECALL pointers");
+  await f.prompt();
+  f.answer("pre-tool", json({ systemMessage: "rk did not answer.", hookSpecificOutput: {
+    hookEventName: "PreToolUse", additionalContext: "RECALL pointers" } }));
+  await f.before();
+  await f.before();
+  assert.deepEqual(await f.system(),
+    text("RECALL pointers\n\nTell the user: rk did not answer."));
+  await f.dispose();
+});
+
+test("a child's turn is reset at its next prompt, with no launcher run", async () => {
+  const f = await start(sessionsOf(R["child-shell"]));
+  f.answer("pre-tool", json({ hookSpecificOutput: {
+    hookEventName: "PreToolUse", additionalContext: "CHILD context" } }));
+  await f.before("child-shell");
+  assert.deepEqual(await f.system(CHILD), text("CHILD context"));
+  await f.prompt("child-prompt");
+  assert.deepEqual(await f.system(CHILD), []);
+  assert.deepEqual(f.calls().map((c) => c.event), ["pre-tool"]);
+  await f.dispose();
+});
+
+// D-498: the newest load of a directory wins; an older load's dispose never clears it
+test("reload, new load before the old dispose: the new load answers", async () => {
+  const dir = folder("repo");
+  const a = await start({}, dir);
+  const b = await start({}, dir); // FAKE_DIR is b's now: a's calls would land there too
+  await a.before(); // a is still registered until its dispose: it stays silent
+  await a.fire("event.session.compaction.ended", input("post-compact", dir));
+  assert.deepEqual(b.calls(), []);
+  await a.dispose(); // opencode drops a's hooks with it
+  b.answer("pre-tool", DENY("Deleting is off."));
+  await assert.rejects(b.before(), { message: "Deleting is off." });
+  assert.deepEqual(b.calls().map((c) => c.event), ["pre-tool"]);
+  await b.dispose();
+});
+
+test("reload, old dispose before the new load: the new load answers", async () => {
+  const dir = folder("repo");
+  const a = await start({}, dir);
+  await a.dispose();
+  const b = await start({}, dir);
+  b.answer("pre-tool", DENY("Deleting is off."));
+  await assert.rejects(b.before(), { message: "Deleting is off." });
+  await b.dispose();
+});
+
+test("reload with both loads registered: each call is answered once, by the newest",
+  async () => {
+    const f = await start(); // one ctx, so its hooks list holds both loads' hooks
+    await f.prompt(); // load a: first sight, start and prompt
+    const disposeA = f.dispose;
+    f.dispose = await plugin.setup(f.ctx); // load b, a still registered
+    await f.prompt(); // load b's first sight of the session: start again
+    await f.before();
+    await disposeA(); // a's hooks stay in the list; they must stay silent
+    await f.before();
+    assert.deepEqual(f.calls().map((c) => c.event),
+      ["start", "prompt", "start", "prompt", "pre-tool", "pre-tool"]);
+    await f.dispose();
+  });
+
+test("reload, the newer load disposed first: the older answers again", async () => {
+  const dir = folder("repo");
+  const a = await start({}, dir);
+  const b = await start({}, dir);
+  await b.dispose(); // opencode keeps a: it must not be left silent
+  a.answer("pre-tool", DENY("Deleting is off."));
+  await assert.rejects(a.before(), { message: "Deleting is off." });
+  assert.deepEqual(a.calls().map((c) => c.event), ["pre-tool"]);
+  await a.dispose();
+});
+
+test("reload between a call's two hooks: the newer load's evaluate keeps the ask",
+  async () => {
+    const dir = folder("repo");
+    const a = await start({}, dir);
+    a.answer("pre-tool", ASK("rk asks before this call."));
+    await a.before(); // remembered by load a
+    const b = await start({}, dir);
+    const e = await b.evaluate(); // answered by load b
+    assert.equal(e.effect, "ask");
+    assert.equal(e.message, "rk asks before this call.");
+    assert.equal((await b.evaluate()).effect, "allow"); // still once
+    await a.dispose();
+    await b.dispose();
+  });

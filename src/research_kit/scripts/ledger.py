@@ -117,6 +117,9 @@ PLACEHOLDER_RE: re.Pattern[str] = re.compile(r"<[^<>]*>")  # a whole --desc "<..
 HINT: str = (
     "fix the line by hand outside Claude (agents' edits of the ledger are blocked)"
 )
+HINT_AGENT: str = (  # off Claude Code (DB-251, D-489): `_hint`
+    "fix the line by hand, outside the agent (agents' edits of the ledger are blocked)"
+)
 NEWER: str = "a newer research-kit may have written it: update the plugin"  # D-217
 STR_FIELDS: tuple[str, ...] = (
     "type", "title", "status", "owner", "stage", "note", "desc", "branch"
@@ -139,8 +142,12 @@ TEMPLATE_DIR: Path = SCRIPT.parents[1] / "template"
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
 RK_SID_ENV: str = "RK_SESSION_ID"  # set by the hooks; read first (arch1-r6 I6)
 # the session id lookup order; hook.py keeps its own copy (D-288), a test compares
-SID_CHAIN: tuple[str, ...] = (RK_SID_ENV, "CODEX_THREAD_ID", SID_ENV)
-SID_NAMES: str = "RK_SESSION_ID, CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID"  # messages
+SID_CHAIN: tuple[str, ...] = (
+    RK_SID_ENV, "OPENCODE_SESSION_ID", "CODEX_THREAD_ID", SID_ENV
+)
+SID_NAMES: str = (  # messages
+    "RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID"
+)
 # stamp on line 1 of AGENTS.md and kind files (rk.py sync reads the same)
 STAMP_RE: re.Pattern[str] = re.compile(
     r"<!-- (?:research-kit|research-kit-kind \S+|paper-playbook): (\S+) -->"
@@ -202,8 +209,14 @@ class Entry:
 # ---- reading and folding ----------------------------------------------------
 
 
-def _bad(n: int, what: str, hint: str = HINT) -> LedgerError:
-    return LedgerError(f"{LEDGER_REL}:{n}: {what}; {hint}")
+def _hint() -> str:
+    """The hand-fix hint of a bad ledger line: HINT (it names Claude) under Claude
+    Code only, else HINT_AGENT (DB-251; D-489: none too)."""
+    return HINT if _detected() == "claude-code" else HINT_AGENT
+
+
+def _bad(n: int, what: str, hint: str | None = None) -> LedgerError:
+    return LedgerError(f"{LEDGER_REL}:{n}: {what}; {hint or _hint()}")
 
 
 def _main_checkout(d: Path) -> Path:
@@ -369,7 +382,7 @@ def _hint_for(kit: object) -> str:
     else the plain hand-fix hint (DB-124 m3)."""
     mine: tuple[Any, ...] = _version(kit_version())
     newer: bool = isinstance(kit, str) and bool(mine) and _version(kit) > mine
-    return NEWER if newer else HINT
+    return NEWER if newer else _hint()
 
 
 def _newer_kit(events: list[tuple[int, dict[str, object]]], err: LedgerError) -> None:
@@ -439,7 +452,7 @@ def _fold(
             if eid in state:
                 raise LedgerError(
                     f"{LEDGER_REL}: duplicate id {eid}: lines "
-                    f"{state[eid].lines[0]} and {n}; {HINT}"
+                    f"{state[eid].lines[0]} and {n}; {_hint()}"
                 )
             if not (
                 isinstance(f.get("type"), str)
@@ -581,6 +594,14 @@ def session_id() -> str:
     return ""
 
 
+def sid_token(sid: str) -> str:
+    """The short token of session id `sid` (D-497; hook.py keeps a copy, D-288): an
+    opencode id (`ses_` and 8 or more letters or digits) gives its last 8 characters,
+    its random tail (its head, `ses_` and 4 slow-changing ones, is the same for every
+    session of a day); any other id its first 8 (Claude Code, Codex: unchanged)."""
+    return sid[-8:] if re.fullmatch(r"ses_[0-9A-Za-z]{8,}", sid) else sid[:8]
+
+
 def _claimed(state: dict[str, Entry], sess: str) -> Entry | None:
     """The stage session `sess` claims (none for '')."""
     return next((x for x in state.values() if sess and x.claim == sess), None)
@@ -601,9 +622,9 @@ def _claim_event(
         )
         return []
     old: str = state[stage].claim if stage in state else ""  # add stage --open
-    line: str = f"claimed {stage} for session {sess[:8]}"
+    line: str = f"claimed {stage} for session {sid_token(sess)}"
     if old and old != sess:
-        line += f" (taken over from {old[:8]})"
+        line += f" (taken over from {sid_token(old)})"
     held: Entry | None = _claimed(state, sess)
     if held is not None and held.id != stage:
         line += f"; {held.id} is no longer claimed by this session"
@@ -1258,9 +1279,9 @@ def shown_status(state: dict[str, Entry], e: Entry) -> str:
 
 
 def _shown_with_claim(state: dict[str, Entry], e: Entry) -> str:
-    """`shown_status`, and for a claimed stage the 8-character session id:
+    """`shown_status`, and for a claimed stage the session's short token (`sid_token`):
     `running aaaaaaaa` (R4: rk list, STATUS.md)."""
-    return shown_status(state, e) + (f" {e.claim[:8]}" if e.claim else "")
+    return shown_status(state, e) + (f" {sid_token(e.claim)}" if e.claim else "")
 
 
 def _has_status(state: dict[str, Entry], e: Entry, status: str) -> bool:
@@ -2998,7 +3019,9 @@ def _cmd_stage_unclaim(a: argparse.Namespace) -> int:
         if not st.claim:
             said[:] = [f"{sid} is not claimed"]
             return []
-        said[:] = [f"unclaimed {sid} from session {st.claim[:8]}: {_cut(note)}"]
+        said[:] = [
+            f"unclaimed {sid} from session {sid_token(st.claim)}: {_cut(note)}"
+        ]
         warn[:] = [
             f"warning: {x.id} running (owner {x.owner}): rk staged, shelve or close "
             f"{x.id}"
@@ -3026,14 +3049,15 @@ def _code(st: Entry) -> str:
 
 def token(state: dict[str, Entry], sess: str) -> str:
     """The file token of session `sess` (D-154, R7): the code of the stage it
-    claims, else the first 8 characters of its id; '' without an id."""
+    claims, else its short token (`sid_token`); '' without an id."""
     mine: Entry | None = _claimed(state, sess)
-    return _code(mine) if mine is not None else sess[:8]
+    return _code(mine) if mine is not None else sid_token(sess)
 
 
 def _cmd_token(a: argparse.Namespace) -> int:
     """Read-only: the calling session's file token (nothing without a session
-    id); --stages: `S-n <code> <claiming sid8 or ->` per open stage (hooks)."""
+    id); --stages: `S-n <code> <claiming session's token or ->` per open stage
+    (hooks)."""
     state: dict[str, Entry] = load(_repo(a))
     if not a.stages:
         tok: str = token(state, session_id())
@@ -3042,7 +3066,7 @@ def _cmd_token(a: argparse.Namespace) -> int:
         return 0
     for st in sorted(state.values(), key=lambda x: x.lines[0]):
         if st.type == "stage" and st.status == "open":
-            print(f"{st.id} {_code(st)} {st.claim[:8] or '-'}")
+            print(f"{st.id} {_code(st)} {sid_token(st.claim) or '-'}")
     return 0
 
 
@@ -3346,7 +3370,7 @@ def _show_one(
         *([("desc", e.desc.replace("\n", "\\n"))] if e.desc else []),
         ("status", e.status),
         *(  # D-56: one line when the shown status differs; R4: a claimed stage
-            [("shown", f"running {e.claim[:8]} (claimed by session {e.claim})")]
+            [("shown", f"running {sid_token(e.claim)} (claimed by session {e.claim})")]
             if e.claim
             else [("shown", f"{s} (stage {e.stage} is {s})")]
             if (s := shown_status(state, e)) != e.status else []
@@ -4747,12 +4771,13 @@ def _claim_lines(state: dict[str, Entry], sess: str) -> list[str]:
     for st in sorted(state.values(), key=lambda x: x.lines[0]):
         if st.claim and st.claim != sess:
             out.append(
-                f"{st.id} claimed by {st.claim[:8]}; take over: rk stage-claim {st.id}"
+                f"{st.id} claimed by {sid_token(st.claim)}; take over: rk "
+                f"stage-claim {st.id}"
             )
         elif st.unclaimed:
             why: str = _cut(str(st.extra.get("reason") or "-"))
             out.append(
-                f"{st.id} unclaimed by {st.unclaimed[:8]}: {why}; take it: rk "
+                f"{st.id} unclaimed by {sid_token(st.unclaimed)}: {why}; take it: rk "
                 f"stage-claim {st.id}"
             )
     return out
@@ -5221,6 +5246,8 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
     """Hook gate: rc 0 pass (open tasks named on TASK: lines -> running), 2 refuse.
 
     Only a brief (a line starting with DELIVERABLE:) is checked; no ledger = pass.
+    --follow-up (a message to a worker, DB-242, D-499): the same refusals; an open
+    task starts as usual, a staged or running one is checked and not moved.
     """
     text: str = sys.stdin.read()
     if not BRIEF_RE.search(text):
@@ -5234,6 +5261,7 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
     ids: list[str] = []
     problems: list[str] = []
     out: list[str] = []
+    starts: tuple[str, ...] = ("open",) if a.follow_up else ("open", "staged")
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
         labels: dict[str, list[Entry]] = {}  # --label labels; legacy ids never
@@ -5265,16 +5293,14 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
                 problems.append(f"{eid} is not a task")
             elif not _is_open(e):
                 problems.append(f"{eid} is {e.status}")
-            elif e.status in ("open", "staged"):  # the one this call would start
+            elif e.status in starts:  # the one this call would start
                 try:
                     _check_stage_startable(state, e)
                 except LedgerError as err:
                     problems.append(f"{eid}: {err}")
         if problems:
             return []
-        started: list[Entry] = [
-            state[i] for i in ids if state[i].status in ("open", "staged")
-        ]
+        started: list[Entry] = [state[i] for i in ids if state[i].status in starts]
         out.extend(f"started {e.id}: {e.title}" for e in started)
         return [make_event(who, "set", e.id, {"status": "running"}) for e in started]
 
@@ -5469,7 +5495,8 @@ def _parser() -> argparse.ArgumentParser:
         "token",
         parents=[common],
         description="Read-only: the file token of the calling session (the code of "
-        f"the stage it claims, else the first 8 characters of {SID_NAMES}; nothing "
+        f"the stage it claims, else the first 8 characters of {SID_NAMES} (an "
+        "opencode id, ses_..., gives its last 8); nothing "
         "without one), for handoff-<date>-<token>.md, auto-<stamp>-<token>.md and "
         "pm/logs/team/<run>-<token>/.",
     ).add_argument(
@@ -5534,7 +5561,10 @@ def _parser() -> argparse.ArgumentParser:
         "--start", action="store_true",
         help="session start: kit version and rule files behind the kit; exit 0",
     )
-    sub.add_parser("brief-check", parents=[common])
+    sub.add_parser("brief-check", parents=[common]).add_argument(
+        "--follow-up", action="store_true",
+        help="a message to a worker: a staged or running task is not moved",
+    )
     pi: argparse.ArgumentParser = sub.add_parser(
         "import",
         parents=[common],

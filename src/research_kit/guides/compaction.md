@@ -14,7 +14,7 @@ Compaction can arrive unannounced, so the handoff file is kept current during th
 
 ## The handoff file
 
-One file per session, named `handoff-<YYYY-MM-DD>-<token>.md`. The token names the session, so sessions that share a repo never overwrite or read each other's file: the code of the stage the session claims (`03b`), else the first 8 characters of its session id; with a ledger `rk token` prints it (it changes after a `stage-claim`: write the next file under the new token). With a `pm/` folder the file goes in `pm/handoffs/compact/`, the only folder rk searches there; without `pm/`, in the folder the project names for session notes (ask once if it names none), at most four levels below the project root. rk picks the newest file with this session's token or sid8, else the newest without a token (an older kit's); a session with an id never takes a token-less one, and one in a linked worktree uses the main checkout's folder. The file is gitignored and never cited. Why: it is a memory aid, not a record. Every slot is REQUIRED; write "none" when empty.
+One file per session, named `handoff-<YYYY-MM-DD>-<token>.md`. The token names the session, so sessions that share a repo never overwrite or read each other's file: the code of the stage the session claims (`03b`), else the first 8 characters of its session id (an opencode id, `ses_...`, gives its last 8); with a ledger `rk token` prints it (it changes after a `stage-claim`: write the next file under the new token). With a `pm/` folder the file goes in `pm/handoffs/compact/`, the only folder rk searches there; without `pm/`, in the folder the project names for session notes (ask once if it names none), at most four levels below the project root. rk picks the newest file with this session's token or sid8, else the newest without a token (an older kit's); a session with an id never takes a token-less one, and one in a linked worktree uses the main checkout's folder. The file is gitignored and never cited. Why: it is a memory aid, not a record. Every slot is REQUIRED; write "none" when empty.
 
 ```markdown
 # Handoff <date>
@@ -33,6 +33,9 @@ Claude Code: the plugin's compact hooks (`hooks/rk-hook.sh`, running `rk hook`) 
 <!-- /rk:for -->
 <!-- rk:for codex -->
 Codex: the plugin's compact hooks (`rk hook`) write the state file before a compact and, when the session continues after it, print the pointer to this session's newest handoff. Codex takes no text from them for its own summary, so the pointer is all a compact carries. When the start block does not show after a compact, run `rk session-start --mode post` yourself.
+<!-- /rk:for -->
+<!-- rk:for opencode -->
+opencode: the plugin's compact hooks (`rk hook`) write the state file before every compact and, once the compact is done, put the pointer to this session's newest handoff at the head of the next turn, for that turn only. When the start block or the pointer does not show after a compact, run `rk session-start --mode post` yourself.
 <!-- /rk:for -->
 <!-- rk:for none -->
 No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop, and `rk session-start --mode post` when a session resumes.
@@ -63,6 +66,9 @@ No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop
 <!-- rk:for codex -->
    In Codex that is `/compact`. The kit cannot steer Codex's summary, so name the handoff file path in your message to the user; after the compact the start block names the newest handoff again.
 <!-- /rk:for -->
+<!-- rk:for opencode -->
+   In opencode that is `/compact` alone: with words after it opencode sends the line as an ordinary message and compacts nothing. The kit cannot steer opencode's summary, so name the handoff file path in your message to the user; after the compact the start block and the pointer name the newest handoff again.
+<!-- /rk:for -->
 
 ## Resume (session starts from a summary, or after a break)
 
@@ -71,6 +77,9 @@ Do these before answering "where did we leave off" and before any next step:
 1. With a ledger: start from the open list (the session start block, `rk session-start`, prints it; else `rk list`), compare the summary's "Decisions and done work" section with `rk recent`, and log what is missing with receipts. Then read the handoff file. Without a ledger: read the handoff file.
 <!-- rk:for codex -->
    On Codex the summary has no such section: compare `rk recent` with the handoff file instead.
+<!-- /rk:for -->
+<!-- rk:for opencode -->
+   On opencode the summary has no such section: compare `rk recent` with the handoff file instead.
 <!-- /rk:for -->
 2. Check each claim against the repo: `git log`, `git status` per worktree, tags, the files the handoff names.
 3. For each agent under In flight, look at who is running (via {{ROSTER}}):

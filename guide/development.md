@@ -8,7 +8,7 @@
   (`scripts/`, with the hooks' rules behind `rk hook <event>`), the `AGENTS.md`,
   kind and task-brief templates (`template/`), the long texts that `rk guide
   <topic>` prints (`guides/`), the capability files for each harness
-  (`adapters/`: `claude-code.json`, `codex.json`, `none.json`), the tools shipped with rk
+  (`adapters/`: `claude-code.json`, `codex.json`, `opencode.json`, `none.json`), the tools shipped with rk
   (`tools/`: `waste.sh` and the Zotero preflight), the viewer (`ui/`, built bundle
   in `ui/dist/`), `VERSION`, and the scenario runner (`scenarios/`, not shipped).
 - `adapters/plugin/`: the plugin for both CLIs. It holds both manifests
@@ -25,6 +25,19 @@ Try a local change without installing: Claude Code
 of the clone>`, then `codex plugin add research-kit@research-kit`.
 The viewer needs only Python to run; npm is needed only to rebuild it from
 `src/research_kit/ui/`.
+
+## A dev rk under Codex and opencode
+
+Both CLIs run the hooks away from your shell, so a dev `rk` that is only first on
+your shell's PATH is not the one that runs.
+
+- Codex builds PATH for its hooks and for the model's shell calls from your
+  login-shell snapshot: a PATH shim is ignored and the installed `rk` runs. Test a
+  dev `rk` by installing the clone as your `rk` (`uv tool install --force /path/to/research-kit`,
+  see [install](install.md)), then check the version the session start block shows.
+- opencode runs the plugin in its background service, which has its own
+  environment: put the dev `rk` on that service's PATH or name it in `RK_BIN`, and
+  run `opencode service restart` after changing the plugin or that environment.
 
 ## Tests and the release gate
 

@@ -30,6 +30,11 @@
 #    pushd or env -C / --chdir anywhere, by its file name); deny a spawn_agent or
 #    followup_task (a brief) where a ledger is; an ask is a deny with rk's Codex line;
 #    the project folder is the stdin cwd only.
+#  - under RK_HARNESS=opencode: its shell is the Bash rules; edit and write read the key
+#    path (not file_path); a subagent with DELIVERABLE: is a brief (deny where a ledger
+#    is, not from a child); a patch gets the patch rules over the whole input (its field
+#    is unknown); an ask stays an ask (opencode prompts); the project folder is the
+#    stdin cwd only.
 #  - every other call passes (another tool than these: no output). Off until rk runs:
 #    the teammate command rule, the report-name rule, the compaction lines, recall and
 #    the kit notice (they need rk).
@@ -155,10 +160,10 @@ has_ledger() { # has_ledger <folder>: pm/ledger.jsonl there or in a parent up to
   done
 }
 
-ledger_here() { # the project folder: CLAUDE_PROJECT_DIR, then stdin cwd; under Codex only
-  # stdin cwd (a CLAUDE_PROJECT_DIR there is inherited from a Claude Code shell)
+ledger_here() { # the project folder: CLAUDE_PROJECT_DIR, then stdin cwd; under Codex and
+  # opencode only stdin cwd (a CLAUDE_PROJECT_DIR there is inherited from another shell)
   local at=""
-  [ "$RK_HARNESS" = codex ] || at="${CLAUDE_PROJECT_DIR:-}"
+  case "$RK_HARNESS" in codex | opencode) ;; *) at="${CLAUDE_PROJECT_DIR:-}" ;; esac
   if [ -z "$at" ]; then
     field cwd
     at="$F"
@@ -167,11 +172,15 @@ ledger_here() { # the project folder: CLAUDE_PROJECT_DIR, then stdin cwd; under 
 }
 
 SCRATCH=' A scratch copy for a test: copy the whole pm folder into a folder outside the repo (cp -R pm <dir>/). The copy is guarded by its file names too: change it only through rk with --repo <dir>, never by hand.'
+# the last sentence of the ledger-file reason, by harness (DB-251): rk's own text
+FIX_TAIL='the fix is by hand outside Claude, so ask the user.'
+[ "$RK_HARNESS" != opencode ] || FIX_TAIL='the fix is by hand, outside the agent, so ask the user.'
+[ "$RK_HARNESS" != codex ] || FIX_TAIL='the fix is by hand, outside the agent: ask the user first (numbered options).'
 guarded() { # G = the reason for a write to a file of kind $1, with the notice
   case "$1" in
     notes) G="pm/viewer-notes.jsonl and pm/inbox.jsonl are written only through rk: rk note add \"<text>\" [--link ID]... --who <your name> (agents add notes, never edit or remove one; read with rk note list), rk inbox [take|dismiss] ... for the inbox. The viewer writes the user's notes and suggestions." ;;
     record) G='pm/stages/<stage>/LEDGER.md is generated and written once by stage-close (rk stage-close <S-n> ...), never by hand: an edit would make it differ from the ledger it records. A correction is a new ledger entry in the current stage (rk add, rk set), not a change to this file.' ;;
-    *) G='pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool: rk <add|start|close|drop|shelve|reopen|set|supersede|reref|stage-close|import> ... STATUS.md is regenerated after every write (render rebuilds it). A broken ledger line: run doctor (rk doctor), it names the line; the fix is by hand outside Claude, so ask the user.' ;;
+    *) G='pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool: rk <add|start|close|drop|shelve|reopen|set|supersede|reref|stage-close|import> ... STATUS.md is regenerated after every write (render rebuilds it). A broken ledger line: run doctor (rk doctor), it names the line; '"$FIX_TAIL" ;;
   esac
   G="$G$SCRATCH $notice"
 }
@@ -182,6 +191,7 @@ DEL_ASK='it asks the user.'
 DEL_WRITE='the Write tool'
 [ "$RK_HARNESS" != codex ] || DEL_ASK='ask the user first (numbered options), then run it.'
 [ "$RK_HARNESS" != codex ] || DEL_WRITE='apply_patch'
+[ "$RK_HARNESS" != opencode ] || DEL_WRITE='the write or edit tool'
 DEL_WHY="$TO_WASTE Lead: run the research-kit waste helper (bash <the waste.sh rk ships: rk guide waste> <who> \"<reason>\" <path>); $DEL_ASK Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with $DEL_WRITE instead of a heredoc. Never rephrase the delete to get around this."
 
 unescape() { # U = the JSON string $1 unescaped: an escaped backslash first (as \001), so
@@ -331,9 +341,18 @@ pre_tool() {
   agent=""
   if [[ $input =~ $ag ]]; then agent=1; fi
   field tool_name
+  local pathkey=file_path
+  if [ "$RK_HARNESS" = opencode ]; then # opencode's tools take Claude Code's rules
+    case "$F" in
+      shell) F=Bash ;;
+      edit | write) F=Edit; pathkey=path ;;
+      subagent) F=Agent ;; # a spawn and the lead's follow-up
+      patch) F=opencode-patch ;;
+    esac
+  fi
   case "$F" in
     Edit | Write | MultiEdit)
-      field file_path
+      field "$pathkey"
       kind_of "$F"
       if [ -n "$KIND" ] && ledger_here; then guarded "$KIND"; decide deny "$G"; fi
       ;;
@@ -351,11 +370,15 @@ pre_tool() {
       field command
       patch_rules "$F"
       ;;
+    opencode-patch) # the field holding opencode's patch text is unknown: the whole input,
+      # each quote followed by " ; " so a header on the first or last line ends there too
+      patch_rules "${input//\"/\" ; }"
+      ;;
     Bash | PowerShell | '') # none named: the 0.3.1 guard rows send none
       field command
       shell_rules "$F"
       ;;
-    *) ;; # AskUserQuestion and any other tool pass (arch4 I5)
+    *) ;; # AskUserQuestion, question and any other tool pass (arch4 I5)
   esac
 }
 

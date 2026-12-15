@@ -30,6 +30,7 @@ SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
 os.environ.pop(SID_ENV, None)  # hermetic: no sid on lines the kit stamps itself
 os.environ.pop("RK_SESSION_ID", None)  # read first by the core (arch1-r6 I6)
 os.environ.pop("CODEX_THREAD_ID", None)  # a Codex shell sets it; read by the core
+os.environ.pop("OPENCODE_SESSION_ID", None)  # an opencode shell sets it; same
 # safety net: a test that forgets its own RK_INDEX_DIR still stays out of the home
 _NET: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
 if sys.argv[1:2] != ["--worker"]:  # a worker shares its parent test's index dir

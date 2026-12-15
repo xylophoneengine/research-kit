@@ -5,7 +5,10 @@
                           / question pointers); Bash, PowerShell: the delete guard (deny
                           deletes, ask for some); Codex's apply_patch (also run through
                           its shell): the patch guard; its spawn_agent, followup_task,
-                          send_message: the task-name guard; any other tool: no output
+                          send_message: the task-name guard; opencode's edit, write,
+                          subagent, question (ledger guard), shell (delete guard),
+                          patch and Code Mode's own tools (their guards); any other
+                          tool: no output
     rk hook start         SessionStart startup|resume|clear|fork: the start block
     rk hook pre-compact   PreCompact: the compaction instructions (Codex: the state
                           file only)
@@ -13,11 +16,13 @@
     rk hook prompt        UserPromptSubmit: a compact was announced, pointers
 
 Run by the plugin's launcher (adapters/plugin/hooks/rk-hook.sh, D-421, shared by
-Claude Code and Codex), which finds rk and, while rk is missing, too old or broken,
-refuses on its own what a guard protects and says so (D-284, D-297). The hooks file
-sets RK_HARNESS; hook.py branches on RK_HARNESS=codex (0.3.3 W3 ends 0.3.2's R5): an
-ask becomes a deny, the project is stdin cwd, the plugin root PLUGIN_ROOT, and the
-compaction texts name rk guide compaction. The hooks reach the core only by running
+Claude Code, Codex and opencode), which finds rk and, while rk is missing, too old or
+broken, refuses on its own what a guard protects and says so (D-284, D-297). The hooks
+file (opencode: its plugin) sets RK_HARNESS, read by `_harness` only; hook.py branches
+on RK_HARNESS codex (0.3.3 W3 ends 0.3.2's R5) and opencode (0.3.4 W3): the project is
+stdin cwd, the plugin root PLUGIN_ROOT (opencode: RK_PLUGIN_ROOT), no kit notice, and
+the compaction texts name rk guide compaction; under Codex an ask becomes a deny. The
+hooks reach the core only by running
 the installed rk as a subprocess (I3, D-288: $RK_BIN, rk on PATH, ~/.local/bin/rk).
 Hook input is JSON on stdin; unparsable input means no opinion (exit 0).
 stdlib only, json instead of jq, PureWindowsPath for paths. Python 3.9 (macOS system).
@@ -44,8 +49,20 @@ WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name ==
 # the session id lookup order: this module may not import ledger (D-288), so it keeps
 # its own copy of ledger.SID_CHAIN; test_ledger compares the two
 SID_CHAIN: tuple[str, ...] = (
-    "RK_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"
+    "RK_SESSION_ID", "OPENCODE_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"
 )
+# the harness detection order of a CLI verb (`_harness(cli=True)`): its own copy of
+# caps.DETECT (D-288); test_opencode_hook compares the two
+HOOK_DETECT: tuple[tuple[str, str], ...] = (
+    ("opencode", "OPENCODE_SESSION_ID"),
+    ("codex", "CODEX_THREAD_ID"),
+    ("claude-code", "CLAUDE_CODE_SESSION_ID"),
+)
+# the harnesses whose project is the hook input's cwd: a CLAUDE_PROJECT_DIR there is
+# inherited from the shell the tool was started from (S13, S31). It also means: no
+# Claude Code plugin state (no kit notice) and no Skill tool (the texts name rk guide
+# compaction and rk guide setup); a harness with a Skill tool needs its own name
+STDIN_CWD: frozenset[str] = frozenset({"codex", "opencode"})
 # ponytail: the PS_* rules (PowerShell, cmd) read the text of the command, so
 # obfuscation passes: Re`move-Item, & (Get-Command Remove-Item), a base64 string through
 # Invoke-Expression, Start-Process cmd -ArgumentList '/c del x', wsl rm, pwsh /ec. The
@@ -332,7 +349,8 @@ COMPACT_RE: re.Pattern[str] = re.compile(
     re.I,
 )
 # handoff-<date>[-<token>].md, auto-<UTC stamp>[-<token>].md (S-6 R7: token = the code
-# of the session's claimed stage, else its sid8; no token: an older kit's file)
+# of the session's claimed stage, else its short token, `_sid_token`; no token: an
+# older kit's file)
 HANDOFF_RE: re.Pattern[str] = re.compile(
     r"handoff-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-([A-Za-z0-9_.-]+))?\.md"
 )
@@ -347,26 +365,45 @@ PRUNE: frozenset[str] = frozenset(
 # ---- shared -------------------------------------------------------------------
 
 
+def _harness(cli: bool = False) -> str:
+    """The harness, the one reader (spec W3, 9): RK_HARNESS (a hook always has it:
+    the hooks file or the plugin sets it, the launcher exports a default); with `cli`
+    (a CLI verb: rk handoff snapshot) and RK_HARNESS empty, the first HOOK_DETECT
+    harness whose variable is non-empty; else ''."""
+    named: str = os.environ.get("RK_HARNESS", "")
+    if named or not cli:
+        return named
+    return next((h for h, var in HOOK_DETECT if os.environ.get(var)), "")
+
+
 def _codex() -> bool:
     """The hook runs under Codex: codex-hooks.json sets RK_HARNESS=codex (W1)."""
-    return os.environ.get("RK_HARNESS") == "codex"
+    return _harness() == "codex"
+
+
+def _opencode() -> bool:
+    """The hook runs under opencode: its plugin sets RK_HARNESS=opencode (I2)."""
+    return _harness() == "opencode"
 
 
 def _project(data: dict[str, object]) -> str:
-    """The session's project folder: under Codex stdin cwd (a CLAUDE_PROJECT_DIR is
-    inherited from a Claude Code shell, S13); else CLAUDE_PROJECT_DIR, then stdin
-    cwd; else the current folder."""
-    if _codex():
+    """The session's project folder: under Codex and opencode (STDIN_CWD) stdin cwd
+    (a CLAUDE_PROJECT_DIR is inherited from a Claude Code shell, S13, S31); else
+    CLAUDE_PROJECT_DIR, then stdin cwd; else the current folder."""
+    if _harness() in STDIN_CWD:
         return _field(data, "cwd") or os.getcwd()
     return os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
 
 
 def _plugin() -> str:
     """The plugin root the harness exports to its hooks (Claude Code:
-    CLAUDE_PLUGIN_ROOT; Codex: PLUGIN_ROOT first, S17); '' when unset (m15: hook.py
-    lives in the rk package, its own path names no plugin; the kit notice and R7 are
-    then skipped)."""
-    if _codex():
+    CLAUDE_PLUGIN_ROOT; Codex: PLUGIN_ROOT first, S17; opencode: RK_PLUGIN_ROOT from
+    its plugin and no other, C6); '' when unset (m15: hook.py lives in the rk
+    package, its own path names no plugin; the kit notice and R7 are then skipped)."""
+    harness: str = _harness()
+    if harness == "opencode":
+        return os.environ.get("RK_PLUGIN_ROOT", "")
+    if harness == "codex":
         return os.environ.get("PLUGIN_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROOT", "")
     return os.environ.get("CLAUDE_PLUGIN_ROOT", "")
 
@@ -443,11 +480,27 @@ def _rk_cmd() -> str:
 # D-450: Codex shows a hook's "ask" no prompt, so under Codex every ask is denied with
 # this line (the launcher's own refusal carries a copy, W3)
 CODEX_ASK: str = "Codex cannot ask: the user runs this line in their own terminal."
+# D-485, C16 (I8): on opencode an ask that can lose work, and any ask of a Code Mode
+# call (no prompt there, S48), is denied with one of these lines; the rest stay prompts
+OPENCODE_LOSES: str = (
+    "On opencode rk refuses a line that can lose work: a run with --auto would "
+    "approve it unasked. The user runs it in their own terminal."
+)
+OPENCODE_CODEMODE: str = (
+    "opencode shows no prompt inside Code Mode: make the call outside execute (for a "
+    "worktree: git worktree remove in the shell), where opencode asks the user."
+)
+_NO_PROMPT: list[bool] = [False]  # set by _dispatch: an opencode Code Mode call
 
 
-def _deny(reason: str, decision: str = "deny") -> int:
+def _deny(reason: str, decision: str = "deny", loses: bool = False) -> int:
+    """The PreToolUse decision JSON. An ask becomes a deny under Codex (CODEX_ASK) and
+    under opencode when it `loses` work or no prompt can show (`_NO_PROMPT`)."""
     if decision == "ask" and _codex():
         reason, decision = f"{reason} {CODEX_ASK}", "deny"
+    elif decision == "ask" and _opencode() and (loses or _NO_PROMPT[0]):
+        tail: str = OPENCODE_LOSES if loses else OPENCODE_CODEMODE
+        reason, decision = f"{reason} {tail}", "deny"
     out: dict[str, object] = {"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": decision,
         "permissionDecisionReason": reason,
@@ -509,6 +562,24 @@ def _command(data: dict[str, object]) -> str:
     if isinstance(v, list):
         return shlex.join(str(x) for x in v)
     return v if isinstance(v, str) else ""
+
+
+def _file_path(data: dict[str, object]) -> str:
+    """tool_input.file_path (Claude Code), else filePath (opencode's documented key),
+    else path (opencode 2.5.1's edit and write, as recorded)."""
+    for key in ("file_path", "filePath", "path"):
+        path: str = _field(data, "tool_input", key)
+        if path:
+            return path
+    return ""
+
+
+def _shell_cwd(data: dict[str, object]) -> str:
+    """The folder a shell call runs in: stdin cwd (else the current folder), joined
+    under opencode with tool_input.workdir when it is a string."""
+    cwd: str = _field(data, "cwd") or os.getcwd()
+    wd: str = _field(data, "tool_input", "workdir")
+    return os.path.join(cwd, wd) if wd and _opencode() else cwd
 
 
 def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
@@ -680,10 +751,14 @@ def _rk_timeout() -> float:
 
 def _slow_rk() -> str:
     """What to do when rk is installed but ran out of time (DB-174, DB-175)."""
+    where: str = (
+        "environment opencode's background service starts from, then run opencode "
+        "service restart" if _opencode() else "environment Claude Code starts from"
+    )
     return (
         f"Check that {_rk_cmd()} --version answers in a terminal; if rk is only "
         f"slow, set RK_HOOK_TIMEOUT (seconds, at most {RECALL_WAIT_MAX:g}) in the "
-        "environment Claude Code starts from."
+        f"{where}."
     )
 
 
@@ -715,14 +790,13 @@ def _repo_rel(root: str, base: str, path: str) -> str:
 
 
 def _file_pointers(data: dict[str, object], root: str) -> int:
-    """PreToolUse Edit / Write / MultiEdit of a file in the repo that no deny branch
-    took: recall's pointers as additionalContext (3.7 d); lead sessions only."""
+    """PreToolUse Edit / Write / MultiEdit (opencode: edit, write) of a file in the
+    repo that no deny branch took: recall's pointers as additionalContext (3.7 d);
+    lead sessions only."""
     sid: str = _hook_sid(data)
     if not sid or _recall_off(root) or _teammate(data):
         return 0
-    rel: str = _repo_rel(
-        root, _field(data, "cwd") or root, _field(data, "tool_input", "file_path")
-    )
+    rel: str = _repo_rel(root, _field(data, "cwd") or root, _file_path(data))
     # the path stays relative to this checkout's root (crit1 F2)
     text: str = _pointers(root, sid, "file", 500, rel) if rel else ""
     return _context(text) if text else 0
@@ -1455,6 +1529,7 @@ class _Judge:
         self.deny: bool = False
         self.asks: list[str] = []
         self.waste: bool = False  # an ask removes a worktree or branch: TO_WASTE text
+        self.loses: bool = False  # an ask can lose work: reset --hard, stash (D-485)
         self.unread: str = ""  # why a part could not be read (ask), when no deny
         self.ledger: str = ""  # guarded_file of a file the command writes (finding 6)
         self.work: list[int] = [0]
@@ -1741,16 +1816,19 @@ class _Judge:
             len(w) > 2 and "--hard".startswith(w) for w in more  # git takes --ha
         ):
             to: str = _operands(more)
+            self.loses = True
             self.asks.append(
                 "drops the uncommitted changes to tracked files for good (resets to "
                 f"{'HEAD' if to == '?' else to}); keeps untracked files and the "
                 "commits (git reflog)"
             )
         elif sub == "stash" and more[:1] == ["clear"]:
+            self.loses = True
             self.asks.append("drops every stash for good; keeps the working tree")
         elif sub == "stash" and more[:1] == ["drop"]:
             st: str = _operands(more[1:])
             st = "stash@{0}" if st == "?" else st
+            self.loses = True
             self.asks.append(
                 f"drops {st} for good; keeps the working tree and the other stashes"
             )
@@ -1759,11 +1837,7 @@ class _Judge:
             if any(_flag(w, "f", "--force") for w in more):
                 self.deny = True
             else:
-                self.asks.append(
-                    f"removes worktree {_operands(more[1:])} and the ignored files in "
-                    "it (git refuses if it has changed or untracked files); keeps "
-                    "files outside it"
-                )
+                self.asks.append(_worktree_ask(_operands(more[1:])))
         elif sub == "branch" and any(_flag(w, "dD", "--delete") for w in more):
             self.waste = True
             if any(_flag(w, "Df", "--force") for w in more):
@@ -1773,6 +1847,15 @@ class _Judge:
                     f"deletes branch {_operands(more)} (git refuses if it is not "
                     "merged); keeps the files and the commits on other branches"
                 )
+
+
+def _worktree_ask(target: str) -> str:
+    """The ask text of `git worktree remove <target>` (also opencode's Code Mode
+    opencode_worktree_remove)."""
+    return (
+        f"removes worktree {target} and the ignored files in it (git refuses if it "
+        "has changed or untracked files); keeps files outside it"
+    )
 
 
 def _expands(cmd: str) -> bool:
@@ -1904,12 +1987,13 @@ def verdict(
     (DB-135); ("unread", reason) for a command the guard cannot read; else ("", "").
     The PowerShell rules and the py launcher apply to the PowerShell tool and on
     Windows only."""
-    kind, why, _ = _verdict(cmd, powershell, ledger)
+    kind, why, _, _ = _verdict(cmd, powershell, ledger)
     return kind, why
 
 
-def _verdict(cmd: str, powershell: bool, ledger: bool) -> tuple[str, str, bool]:
-    """verdict, and whether an ask removes a worktree or branch (_Judge.waste)."""
+def _verdict(cmd: str, powershell: bool, ledger: bool) -> tuple[str, str, bool, bool]:
+    """verdict, whether an ask removes a worktree or branch (_Judge.waste) and
+    whether one can lose work (_Judge.loses)."""
     win: bool = powershell or WINDOWS
     judge: _Judge = _Judge(win)
     why: str = ""
@@ -1926,16 +2010,19 @@ def _verdict(cmd: str, powershell: bool, ledger: bool) -> tuple[str, str, bool]:
         why = f"guard error {type(e).__name__}"
     why = why or judge.unread
     if judge.deny:
-        return "deny", "", False
+        return "deny", "", False, False
     if ledger and judge.ledger:
-        return "ledger", judge.ledger, False
+        return "ledger", judge.ledger, False, False
     if why:
         return (
-            "unread", f"The research-kit delete guard cannot read this ({why})", False
+            "unread", f"The research-kit delete guard cannot read this ({why})", False,
+            False,
         )
     if judge.asks:
-        return "ask", "; ".join(dict.fromkeys(judge.asks)) + ".", judge.waste
-    return "", "", False
+        return (
+            "ask", "; ".join(dict.fromkeys(judge.asks)) + ".", judge.waste, judge.loses
+        )
+    return "", "", False, False
 
 
 def deletes(cmd: str, powershell: bool = False) -> bool:
@@ -2517,58 +2604,75 @@ def guard_delete(data: dict[str, object] | None) -> int:
         return 0
     powershell: bool = _field(data, "tool_name") == "PowerShell"
     agent: bool = _teammate(data)
-    decision, why, waste = _verdict(cmd, powershell, True)
+    decision, why, waste, loses = _verdict(cmd, powershell, True)
     if decision == "ledger":  # hunt finding 6: as the ledger guard, in its repos only
         if _ledger_root(_project(data)) is not None:
             return _deny(_guarded_reason(why))
-        decision, why, waste = _verdict(cmd, powershell, False)
+        decision, why, waste, loses = _verdict(cmd, powershell, False)
     # a teammate's prompt may never reach the user: what would ask is denied
     if decision == "unread" and agent:
         return _deny(
             f"{why}. A teammate/subagent gets no prompt, so it is denied. Rewrite it "
             "so the guard can read it, or hand it to the lead as a plain line."
         )
-    if decision == "unread":
-        return _deny(f"{why}; approve it only if it deletes nothing.", "ask")
+    if decision == "unread":  # an unread line may delete: it can lose work (D-485)
+        # opencode denies it (no "approve it" clause there); Codex keeps the clause
+        tail: str = "" if _opencode() else "; approve it only if it deletes nothing"
+        return _deny(f"{why}{tail}.", "ask", True)
     if decision == "ask" and agent:  # reset / stash lose work, no file: no TO-WASTE
         return _deny(
             f"{why} A teammate/subagent gets no prompt: denied. "
             + (TO_WASTE if waste else "Hand the command to the lead as a plain line.")
         )
     if decision == "ask":
-        return _deny(why, "ask")
+        return _deny(why, "ask", loses)
     if decision == "deny":
         return _delete_deny()
     # Subagents never run the waste helper: the lead does, so its prompt reaches the
     # user. (Naming it in a plain line whose every command only reads, judged on the
     # words bash hands over, is not running it: _waste_read_only, DB-159. That reading
     # uses bash quoting, so not for PowerShell: crit1 m1.)
-    if (
-        agent
-        and _hit(r"(^|[^A-Za-z0-9_.-])waste\.sh([^A-Za-z0-9_.-]|$)", cmd)
-        and (powershell or not _waste_read_only(cmd))
-    ):
+    runs_waste: bool = _hit(
+        r"(^|[^A-Za-z0-9_.-])waste\.sh([^A-Za-z0-9_.-]|$)", cmd
+    ) and (powershell or not _waste_read_only(cmd))
+    if agent and runs_waste:
         return _deny(f"{TO_WASTE} Never rephrase the delete to get around this.")
+    # C5: opencode's default rules never ask, so the lead's run gets rk's ask (the
+    # user's yes); ponytail: under --auto it runs unasked (named ceiling, D-485)
+    if runs_waste and _opencode():
+        return _deny(_waste_ask(cmd), "ask")
     # M (D-286): the rules above had no opinion; a teammate's line in a ledger repo
     if agent and not powershell:
         repo: str | None = _ledger_root(_project(data))
-        cwd: str = _field(data, "cwd") or os.getcwd()  # git and cp sources (F2, F3)
+        cwd: str = _shell_cwd(data)  # git and cp sources (F2, F3)
         # D-309: a proven line gets no decision either; the hooks never allow
         if repo is not None and _team_deny(cmd, repo, cwd):
             return _deny(TEAM_DENY)
     return 0
 
 
+def _waste_ask(cmd: str) -> str:
+    """opencode's ask text for the lead's waste.sh run (C5, I8); waste.sh picks the
+    folder (pm/waste or WASTE/)."""
+    return (
+        f"runs the waste helper ({cmd}); approve to move its paths to the repo's "
+        "waste folder."
+    )
+
+
 def _delete_deny() -> int:
     """The delete guard's deny (waste.sh text), for a Bash delete and a Codex patch's
     Delete File alike. Codex has no permission prompt to stand for the user's yes, so
     there the lead asks first (D-460, C16). Codex texts name no Claude tool (G4): its
-    way to write a file is apply_patch."""
+    way to write a file is apply_patch; opencode's is the write or edit tool (I4)."""
     ask: str = (
         "ask the user first (numbered options), then run it." if _codex()
         else "it asks the user."
     )
-    write: str = "apply_patch" if _codex() else "the Write tool"
+    write: str = (
+        "apply_patch" if _codex()
+        else "the write or edit tool" if _opencode() else "the Write tool"
+    )
     return _deny(
         f"{TO_WASTE} Lead: run the research-kit waste helper (bash "
         f"{shlex.quote(shipped('waste.sh'))}"
@@ -2598,6 +2702,47 @@ def guard_patch(data: dict[str, object] | None) -> int:
     """Codex apply_patch: `_patch_deny` over its text; else no output."""
     if data is not None:
         _patch_deny(data)
+    return 0
+
+
+def opencode_patch_guard(data: dict[str, object] | None) -> int:
+    """opencode's patch tool. Its input key is unknown (S13), so the rule fails closed
+    (R2): every string of tool_input that holds a patch header goes to `_patch_deny`
+    as one apply_patch text; none: no output."""
+    if data is None:
+        return 0
+    inp: object = data.get("tool_input")
+    text: str = "\n".join(s for s in _strings(inp) if PATCH_HEAD_RE.search(s))
+    if text:
+        _patch_deny({**data, "tool_input": {
+            **(inp if isinstance(inp, dict) else {}), "command": text,
+        }})
+    return 0
+
+
+# C17: Code Mode's automation tool (S49), by its name (fullmatch)
+AUTOMATION_RE: re.Pattern[str] = re.compile(r"automation[_.]create")
+AUTOMATION_DENY: str = (
+    "An automation runs a prompt, script or shell command later, outside any check rk "
+    "can make now, so rk refuses automation_create in a ledger repo. The user "
+    "creates automations by hand."
+)
+
+
+def opencode_codemode_guard(data: dict[str, object] | None) -> int:
+    """Code Mode's own tools (C16, C17): opencode_worktree_remove gets the ask of `git
+    worktree remove` (a deny, as every Code Mode ask: `_NO_PROMPT`) in any repo;
+    automation_create in a ledger repo is denied; any other tool: no output."""
+    if data is None:
+        return 0
+    tool: str = _field(data, "tool_name")
+    if tool == "opencode_worktree_remove":
+        where: list[str] = _strings(data.get("tool_input"))
+        return _deny(_worktree_ask(where[0] if where else "?") + ".", "ask")
+    # ponytail: C17 holds in a ledger repo only; outside one an automation's later
+    # prompt or command passes unchecked (a deny everywhere if that ever matters)
+    if AUTOMATION_RE.fullmatch(tool) and _ledger_root(_project(data)) is not None:
+        return _deny(AUTOMATION_DENY)
     return 0
 
 
@@ -2711,9 +2856,10 @@ SPAWN_FORM: str = (
 def codex_team_guard(data: dict[str, object] | None) -> int:
     """Codex spawn_agent (task_name), followup_task and send_message (target) from the
     lead in a ledger repo: deny unless the name is t_<n>[_<name>] and rk brief-check
-    passes T-<n> (open: it is set running); a target root or /root passes, a canonical
-    /root/... is judged by its last segment. A child's call (agent_id) and any call
-    outside a ledger repo get no output, as the Claude Code brief guard."""
+    passes T-<n> (open: it is set running; send_message is a follow-up, DB-242, D-499:
+    a staged or running task is not moved); a target root or /root passes, a
+    canonical /root/... is judged by its last segment. A child's call (agent_id) and
+    any call outside a ledger repo get no output, as the Claude Code brief guard."""
     if data is None:
         return 0
     root: str | None = _ledger_root(_project(data))
@@ -2732,7 +2878,7 @@ def codex_team_guard(data: dict[str, object] | None) -> int:
         return _deny(SPAWN_FORM)
     return _brief_check(
         root, f"DELIVERABLE: codex {tool}\nTASK: T-{int(m.group(1))}\n",
-        _hook_sid(data), SPAWN_FORM,
+        _hook_sid(data), SPAWN_FORM, follow_up=tool == "collaborationsend_message",
     )
 
 
@@ -2809,13 +2955,20 @@ def _guarded_text(what: str, rk: str) -> str:
             "new ledger entry in the current stage (rk add, rk set), not a change "
             "to this file." + SCRATCH_COPY
         )
+    # I4 (DB-251): the launcher (rk-hook.sh) holds byte-equal copies of these tails
+    fix: str = {
+        "opencode": "the fix is by hand, outside the agent, so ask the user.",
+        "codex": (
+            "the fix is by hand, outside the agent: ask the user first (numbered "
+            "options)."
+        ),
+    }.get(_harness(), "the fix is by hand outside Claude, so ask the user.")
     return (
         "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool: "
         f"{rk} <add|start|close|drop|shelve|reopen|set|supersede|reref|"
         "stage-close|import> ... STATUS.md is regenerated after every write "
         "(render rebuilds it). A broken ledger line: run doctor "
-        f"({rk} doctor), it names the line; the fix is by hand outside Claude, "
-        "so ask the user." + SCRATCH_COPY
+        f"({rk} doctor), it names the line; {fix}" + SCRATCH_COPY
     )
 
 
@@ -2852,15 +3005,19 @@ def ledger_guard(data: dict[str, object] | None) -> int:
     if data is None:
         return 0
     tool: str = _field(data, "tool_name")
-    root: str = os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd")
+    cwd_project: bool = _harness() in STDIN_CWD  # row 1b: stdin cwd, stdin session
+    root: str = (
+        _project(data) if cwd_project
+        else os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd")
+    )
     if not tool or not root:
         return 0
     found: str | None = _ledger_root(root)
     if found is None:
         return 0
     root = found
-    if tool in ("Edit", "Write", "MultiEdit"):
-        path: str = _field(data, "tool_input", "file_path")
+    if tool in ("Edit", "Write", "MultiEdit") or tool in OPENCODE_FILE_TOOLS:
+        path: str = _file_path(data)
         # a symlink to a guarded file or a linked folder (hunt finding 10)
         what: str | None = guarded_file(path) or (
             guarded_file(os.path.realpath(path)) if path else None
@@ -2868,13 +3025,16 @@ def ledger_guard(data: dict[str, object] | None) -> int:
         if what:
             return _deny(_guarded_reason(what))
         return _file_pointers(data, root)
-    if tool == "AskUserQuestion":
+    if tool in ("AskUserQuestion", "question"):
         return _question_pointers(data, root)
-    if tool not in ("Agent", "SendMessage"):
+    if tool not in ("Agent", "SendMessage", "subagent"):
         return 0
-    text: str = _field(data, "tool_input", "prompt" if tool == "Agent" else "message")
+    text: str = _field(
+        data, "tool_input", "message" if tool == "SendMessage" else "prompt"
+    )
     bases: list[str] = [_field(data, "cwd") or root, root]
-    if bad := _refused_report_name(text, bases):
+    # opencode's subagent: the report-name rule is advisory (no refused names, I6)
+    if tool != "subagent" and (bad := _refused_report_name(text, bases)):
         return _deny(
             f"{bad}: Claude Code refuses a subagent's Write of a file named REPORT*, "
             "SUMMARY*, FINDINGS* or ANALYSIS*.md (any case, any folder), so the "
@@ -2887,23 +3047,31 @@ def ledger_guard(data: dict[str, object] | None) -> int:
         return 0
     if _teammate(data):  # only the lead hands out work (DB-218)
         return 0
-    # the env's session id wins, as before; else the one on its event
-    sid: str = os.environ.get("CLAUDE_CODE_SESSION_ID") or _field(data, "session_id")
-    return _brief_check(root, text, sid)
+    # the env's session id wins, as before; else the one on its event (under STDIN_CWD
+    # the event's: an inherited CLAUDE_CODE_SESSION_ID is another session's, R1)
+    sid: str = _hook_sid(data) if cwd_project else (
+        os.environ.get("CLAUDE_CODE_SESSION_ID") or _field(data, "session_id")
+    )
+    # a subagent call with a sessionID is a follow-up (C12, DB-242, D-499)
+    follow: bool = tool == "subagent" and _field(data, "tool_input", "sessionID") != ""
+    return _brief_check(root, text, sid, follow_up=follow)
 
 
-def _brief_check(root: str, text: str, sid: str, lead: str = "") -> int:
+def _brief_check(
+    root: str, text: str, sid: str, lead: str = "", follow_up: bool = False
+) -> int:
     """`rk brief-check` of the brief `text` in `root` as session `sid` (the brief
-    guards of Claude Code and Codex): no output when it passes; else a deny, starting
-    with `lead` when given (Codex: rk's text speaks of TASK: lines it never sees): rk
-    refused, rk is missing (R5: the brief cannot be checked) or rk did not answer
-    (fails closed, as with rk missing: D-284; crit1 m1)."""
+    guards of Claude Code, Codex and opencode): no output when it passes; else a deny,
+    starting with `lead` when given (Codex: rk's text speaks of TASK: lines it never
+    sees): rk refused, rk is missing (R5: the brief cannot be checked) or rk did not
+    answer (fails closed, as with rk missing: D-284; crit1 m1). With `follow_up`
+    (`--follow-up`, D-499) a staged or running task is checked, not moved."""
     if not _rk_bin():
         why: str = f"A team brief is checked by rk brief-check. {INSTALL}"
     else:
         rc, out = _rk_run(
-            ["brief-check", "--who", "hook"], root, sid=sid,
-            stdin=text.rstrip("\n") + "\n",
+            ["brief-check", "--who", "hook"] + (["--follow-up"] if follow_up else []),
+            root, sid=sid, stdin=text.rstrip("\n") + "\n",
         )
         if _HUNG[0]:  # rk is installed, only slow: no install line (DB-174)
             why = (
@@ -2940,6 +3108,12 @@ def _env_sid() -> str:
     return ""
 
 
+def _sid_token(sid: str) -> str:
+    """ledger.sid_token's copy (D-288, D-497; test_ledger compares the two): an
+    opencode id's last 8 characters (its random tail), any other id's first 8."""
+    return sid[-8:] if re.fullmatch(r"ses_[0-9A-Za-z]{8,}", sid) else sid[:8]
+
+
 def _hook_sid(data: dict[str, object]) -> str:
     """The session id of the hook input (`session_id`), else `_env_sid()`; '' for
     neither."""
@@ -2959,9 +3133,11 @@ def _rk_lines(rk: str) -> None:
     # The path in single quotes, a ' in it as '\'' (crit1 m6: " $ ` stay literal).
     quoted: str = "'" + rk.replace("'", "'\\''") + "'"
     print(f'rk() {{ {quoted} "$@"; }}')
+    call: str = "shell" if _opencode() else "Bash"
     print(
-        '# [research-kit] Ledger tool: a Bash call keeps no shell state; start each '
-        'Bash call that uses "rk" with the line above joined to the command by ";" '
+        f"# [research-kit] Ledger tool: a {call} call keeps no shell state; start "
+        f'each {call} call that uses "rk" with the line above joined to the command '
+        'by ";" '
         "(rk() {...}; rk list); zsh does not word-split a $RK variable; run from the "
         "repo root, teammates add --who <name>"
     )
@@ -2987,7 +3163,7 @@ def _version_line(root: str) -> str:
     rv: str = m.group(1)
     if not pv or rv == pv:
         return ""
-    plugin: str = "the plugin: rk guide setup;" if _codex() else (
+    plugin: str = "the plugin: rk guide setup;" if _harness() in STDIN_CWD else (
         "the plugin with /plugin,"  # a Claude Code command
     )
     return (
@@ -3025,13 +3201,13 @@ def _compact_dir(root: str) -> Path:
 
 def _token(root: str, sid: str) -> str:
     """This session's file token (`rk token`: its claimed stage's code, else its
-    sid8); sid8 when rk cannot tell (no ledger, an older rk, rk missing); '' without
-    an id."""
+    short token, `_sid_token`); the short token when rk cannot tell (no ledger, an
+    older rk, rk missing); '' without an id."""
     if not sid:
         return ""
     rc, out = _rk_run(["token"], root, merge=False, sid=sid)
     tok: str = out.strip() if rc == 0 else ""
-    return tok if re.fullmatch(r"[A-Za-z0-9_.-]+", tok) else sid[:8]
+    return tok if re.fullmatch(r"[A-Za-z0-9_.-]+", tok) else _sid_token(sid)
 
 
 def _files(root: str, pat: re.Pattern[str]) -> list[tuple[str, str, float]]:
@@ -3127,21 +3303,14 @@ def snapshot(root: str, tok: str) -> str:
         return ""
 
 
-def _codex_shell() -> bool:
-    """rk runs in a Codex session: RK_HARNESS is codex, or it is empty and
-    CODEX_THREAD_ID is set (caps.detect's order; hook.py does not load caps, D-288).
-    For a CLI verb; a hook has RK_HARNESS from its hooks file (`_codex`)."""
-    named: str = os.environ.get("RK_HARNESS", "")
-    return named == "codex" or (not named and bool(os.environ.get("CODEX_THREAD_ID")))
-
-
 def snapshot_main(argv: list[str]) -> int:
     """`rk handoff snapshot [--token TOK]`: write the state file of this repo (the
-    ledger repo found from CLAUDE_PROJECT_DIR or the current folder; in a Codex
-    session from the current folder only), print its path; TOK defaults to this
-    session's token (`rk token` for the first of RK_SESSION_ID, CODEX_THREAD_ID,
-    CLAUDE_CODE_SESSION_ID), none without a session id. Exit 1 when there is no
-    ledger or the file cannot be written, 2 for a bad call."""
+    ledger repo found from CLAUDE_PROJECT_DIR or the current folder; in a Codex or
+    opencode session, `_harness(cli=True)`, from the current folder only), print its
+    path; TOK defaults to this session's token (`rk token` for the first of
+    RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID), none
+    without a session id. Exit 1 when there is no ledger or the file cannot be
+    written, 2 for a bad call."""
     tok: str | None = None
     if argv[:1] != ["snapshot"] or len(argv) not in (1, 3) or argv[1:2] not in (
         [], ["--token"]
@@ -3153,9 +3322,10 @@ def snapshot_main(argv: list[str]) -> int:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", tok):
             print("error: --token takes letters, digits, . _ -", file=sys.stderr)
             return 2
-    # a Codex tool shell inherits a Claude Code shell's CLAUDE_PROJECT_DIR (F5)
+    # a Codex or opencode tool shell inherits a Claude Code shell's CLAUDE_PROJECT_DIR
+    # (F5, S31)
     root: str = _kit_root(
-        os.getcwd() if _codex_shell()
+        os.getcwd() if _harness(cli=True) in STDIN_CWD
         else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     )
     if not (
@@ -3190,7 +3360,7 @@ def _stage_handoffs(root: str, sid: str) -> list[str]:
     a handoff file of its code, one line naming the newest and the take-over."""
     rc, out = _rk_run(["token", "--stages"], root, merge=False, sid=sid)
     rows: list[list[str]] = [ln.split() for ln in out.splitlines()] if rc == 0 else []
-    if any(len(r) == 3 and r[2] == sid[:8] for r in rows):
+    if any(len(r) == 3 and r[2] == _sid_token(sid) for r in rows):
         return []  # it has a claim: its own files are found by its token
     files: list[tuple[str, str, float]] = _files(root, HANDOFF_RE)
     lines: list[str] = []
@@ -3211,7 +3381,7 @@ def handoff(mode: str) -> int:
         return 1
     data: dict[str, object] = _hook_input()
     root: str = _kit_root(
-        _project(data) if _codex()
+        _project(data) if _harness() in STDIN_CWD
         else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     )
     ledger: bool = (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(
@@ -3274,8 +3444,8 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
                 for line in _stage_handoffs(root, sid):
                     print(line)
         return
-    tok: str = _token(root, sid) if ledger else sid[:8]
-    mine: set[str] = {tok, sid[:8]} - {""}
+    tok: str = _token(root, sid) if ledger else _sid_token(sid)
+    mine: set[str] = {tok, _sid_token(sid)} - {""}
     # a session with an id never takes a token-less file: that is an older kit's or a
     # session without an id's, maybe weeks old (hunt finding 1; DB-113 F4: auto files)
     newest, newest_m = _pick(_files(root, HANDOFF_RE), mine, legacy=not mine)
@@ -3283,7 +3453,9 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
     if mode == "pre":
         if ledger:
             snapshot(root, tok)
-        if _codex():  # G1: a Codex PreCompact hook cannot add to the summary
+        # G1: a Codex PreCompact hook cannot add to the summary; opencode's summary
+        # ignored the added lines in 3 of 3 compactions (C8): the snapshot is all
+        if _codex() or _opencode():
             return
         print("Instructions for this summary (surviving-compaction hook):")
         if newest:
@@ -3305,7 +3477,8 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
     if newest:
         how: str = (
             "read the handoff file and run the Resume steps of rk guide compaction"
-            if _codex() else "invoke the research-kit:surviving-compaction skill "
+            if _harness() in STDIN_CWD
+            else "invoke the research-kit:surviving-compaction skill "
             "with the Skill tool and run its Resume steps"
         )
         print("[surviving-compaction] Context was just compacted. Before answering or "
@@ -3324,8 +3497,9 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
         a: str = _newest_auto(root, mine)
         if a:
             stamp: str = os.path.basename(a)[5:21]  # auto-<stamp>[-<token>].md
+            pre: str = "pre-compact" if _opencode() else "PreCompact"
             print("[surviving-compaction] State file written by this compact's "
-                  f"PreCompact hook (stamp {stamp}; ledger lists and "
+                  f"{pre} hook (stamp {stamp}; ledger lists and "
                   f"git status as of the compact, machine-made): {a}. Read it next to "
                   "the handoff file.")
         if rk:
@@ -3514,9 +3688,9 @@ def _note_kit_start(sid: str) -> None:
     same version as recorded keeps what it was told (DB-183: a compact in a
     versioned-cache folder still runs the old kit, the notice is not given again).
     A /clear starts a new session id (DB-194): the new conversation has no record
-    and is told once, as it never saw the notice. Not under Codex: this reads Claude
-    Code's plugin state."""
-    if _codex():
+    and is told once, as it never saw the notice. Not under Codex or opencode: this
+    reads Claude Code's plugin state."""
+    if _harness() in STDIN_CWD:
         return
     path: Path | None = _kit_state(sid)
     version: str = _plugin_version()
@@ -3556,9 +3730,9 @@ def _kit_notice(sid: str, transcript: str) -> str:
     when nothing can be read or the state cannot be written (no notice rather than
     one per prompt), and when the installed kit is older than the start (DB-182).
     A kit read from another folder than this root (a versioned cache) loads only on
-    a restart: the line says restart, not compact (DB-183). Not under Codex: this
-    reads Claude Code's plugin state."""
-    if _codex() or not _plugin():  # m15: no plugin root, no kit to compare
+    a restart: the line says restart, not compact (DB-183). Not under Codex or
+    opencode: this reads Claude Code's plugin state."""
+    if _harness() in STDIN_CWD or not _plugin():  # m15: no plugin root, no kit
         return ""
     path: Path | None = _kit_state(sid)
     now, src = _kit_now()
@@ -3609,7 +3783,7 @@ def prompt() -> int:
     data: dict[str, object] = _stdin_json() or {}
     text: str = _field(data, "prompt")
     how: str = (
-        "run the Prepare steps of rk guide compaction." if _codex()
+        "run the Prepare steps of rk guide compaction." if _harness() in STDIN_CWD
         else 'invoke the Skill tool with skill "research-kit:surviving-compaction" '
         "and run its Prepare steps."
     )
@@ -3655,11 +3829,16 @@ def _utf8_stdio() -> None:
 
 # PreToolUse, by tool_name (m14, arch4 I5): the tools of the ledger guard's matcher; Bash,
 # PowerShell or none named (the 0.3.1 guard rows send none) go to the delete guard;
-# Codex's apply_patch and CODEX_TEAM_TOOLS to theirs (W3); any other tool: no output
-LEDGER_TOOLS: frozenset[str] = frozenset(
-    {"Agent", "SendMessage", "Edit", "Write", "MultiEdit", "AskUserQuestion"}
-)
-SHELL_TOOLS: frozenset[str] = frozenset({"", "Bash", "PowerShell"})
+# Codex's apply_patch and CODEX_TEAM_TOOLS to theirs (W3); opencode's tools (0.3.4 W3:
+# its names never collide with the other two's): edit, write, subagent and question
+# to the ledger guard, shell to the delete guard, patch and Code Mode's own tools to
+# theirs; any other tool: no output
+LEDGER_TOOLS: frozenset[str] = frozenset({
+    "Agent", "SendMessage", "Edit", "Write", "MultiEdit", "AskUserQuestion",
+    "edit", "write", "subagent", "question",
+})
+SHELL_TOOLS: frozenset[str] = frozenset({"", "Bash", "PowerShell", "shell"})
+OPENCODE_FILE_TOOLS: frozenset[str] = frozenset({"edit", "write"})
 HANDOFF_EVENTS: dict[str, str] = {
     "start": "start", "pre-compact": "pre", "post-compact": "post",
 }
@@ -3691,10 +3870,20 @@ def _dispatch(event: str) -> int:
     if event == "pre-tool":
         data: dict[str, object] | None = _stdin_json()
         tool: str = _field(data, "tool_name") if data is not None else ""
+        # C16: no prompt inside opencode's Code Mode, so every ask there is a deny
+        _NO_PROMPT[0] = (
+            _opencode() and data is not None and data.get("codemode") is True
+        )
+        if _NO_PROMPT[0] and (
+            tool == "opencode_worktree_remove" or AUTOMATION_RE.fullmatch(tool)
+        ):
+            return opencode_codemode_guard(data)
         if tool in LEDGER_TOOLS:
             return ledger_guard(data)
         if tool == "apply_patch":
             return guard_patch(data)
+        if tool == "patch":
+            return opencode_patch_guard(data)
         if tool in CODEX_TEAM_TOOLS:
             return codex_team_guard(data)
         return guard_delete(data) if tool in SHELL_TOOLS else 0

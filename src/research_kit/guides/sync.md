@@ -43,7 +43,7 @@ Claude Code: `/rk-sync` runs this guide.
 6. Tell the user: AGENTS.md loads at session start, so running teammates and
    this session keep the old rules; start a new session.
 <!-- /rk:for -->
-<!-- rk:for codex none -->
+<!-- rk:for codex none opencode -->
 4. Tell the user: AGENTS.md loads at session start, so running teammates and
    this session keep the old rules; start a new session.
 <!-- /rk:for -->
@@ -67,6 +67,10 @@ the newer rk).
 <!-- rk:for codex -->
 Codex plugin update: after `rk` (the plugin's hooks need the newer rk); `/hooks`
 shows whether the hooks are still trusted.
+<!-- /rk:for -->
+<!-- rk:for opencode -->
+opencode plugin update: after `rk` (the plugin's hooks need the newer rk), pull the
+kit's repo, which the symlink of the plugin file points into, then `opencode service restart`.
 <!-- /rk:for -->
 
 ## Common mistakes
