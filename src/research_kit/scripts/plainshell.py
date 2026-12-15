@@ -32,6 +32,10 @@ DENY: tuple[re.Pattern[str], ...] = tuple(re.compile(p) for p in (
     r"(?P<tok>research-kit(?:-lit)?:[a-z])",
     r"(?:^|[^A-Za-z0-9_./<>-])(?P<tok>/(?:team|rk-[a-z-]+))\b",
 ))
+# G5: a Vibe text also names no Codex or opencode mechanism (`scan_text(text, "vibe")`)
+VIBE_DENY: re.Pattern[str] = re.compile(
+    r"\b(?P<tok>followup_task|spawn_agent|apply_patch|wait_agent|sessionID|opencode)\b"
+)
 # the two-word tool names, matched on the whole text so a name the hard wrap splits
 # ("the Agent" / "tool") still hits; "Bash tool" by D-437. No bare /rk: it would hit
 # the `<!-- /rk:... -->` markers of the template.
@@ -52,10 +56,11 @@ TEMPLATE_GLOBS: tuple[str, ...] = (
 GUARDS: int = 5  # guard lines of `rk caps` (arch4 I1, R3)
 
 
-def scan_text(text: str) -> list[str]:
+def scan_text(text: str, harness: str = "") -> list[str]:
     """The denylist hits of `text`, one `<line>: <token>` per hit, in line order;
     [] = clean. Stamp lines are skipped. A two-word name wrapped across one line
-    break counts on the line of its first word, as `<w> tool`."""
+    break counts on the line of its first word, as `<w> tool`. For `harness` "vibe"
+    the Codex and opencode names of VIBE_DENY hit too."""
     lines: list[str] = text.split("\n")
     stamp: set[int] = {
         n for n, line in enumerate(lines, 1) if STAMP_LINE.fullmatch(line.strip())
@@ -63,7 +68,8 @@ def scan_text(text: str) -> list[str]:
     found: list[tuple[int, int, str]] = [
         (n, m.start("tok"), m.group("tok"))
         for n, line in enumerate(lines, 1) if n not in stamp
-        for p in DENY for m in p.finditer(line)
+        for p in (DENY + (VIBE_DENY,) if harness == "vibe" else DENY)
+        for m in p.finditer(line)
     ]
     for m in TOOL_NAME.finditer(text):
         n: int = text.count("\n", 0, m.start()) + 1
@@ -96,8 +102,8 @@ def _run(argv: list[str], cwd: Path, e: dict[str, str]) -> tuple[int, str]:
 
 def texts(home: Path) -> list[tuple[str, str]]:
     """(label, text) of every scanned text: the template files and
-    `rk guide <topic> --for none`, `--for codex` and `--for opencode` for every topic
-    `rk guide` lists."""
+    `rk guide <topic> --for none`, `--for codex`, `--for opencode` and `--for vibe`
+    for every topic `rk guide` lists."""
     out: list[tuple[str, str]] = [
         (str(f.relative_to(PKG)), f.read_text(encoding="utf-8"))
         for g in TEMPLATE_GLOBS for f in sorted((PKG / "template").glob(g))
@@ -110,8 +116,8 @@ def texts(home: Path) -> list[tuple[str, str]]:
     topics: list[str] = re.findall(r"(?m)^  ([a-z][a-z0-9-]*) ", listing)
     if not topics:
         raise RuntimeError(f"rk guide lists no topic: {listing.strip()}")
-    # G4: Codex and opencode texts name no Claude Code mechanism
-    for h in ("none", "codex", "opencode"):
+    # G4: Codex, opencode and Vibe texts name no Claude Code mechanism
+    for h in ("none", "codex", "opencode", "vibe"):
         for t in topics:
             rc, text = _run([*rk, "guide", t, "--for", h], home, e)
             if rc != 0:
@@ -122,7 +128,10 @@ def texts(home: Path) -> list[tuple[str, str]]:
 
 def scan(home: Path) -> list[str]:
     """Gate part 2: `<label>:<line>: <token>` for every hit in every text."""
-    return [f"{label}:{h}" for label, text in texts(home) for h in scan_text(text)]
+    return [
+        f"{label}:{h}" for label, text in texts(home)
+        for h in scan_text(text, "vibe" if label.endswith(" --for vibe") else "")
+    ]
 
 
 def scenario(home: Path) -> list[str]:

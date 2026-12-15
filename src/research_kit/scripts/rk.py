@@ -436,7 +436,7 @@ TIER_DEFAULT_MODEL: dict[str, str] = {
 }
 TIER_CLI: str = "claude"
 TIER_CLI_OF: dict[str, str] = {
-    "claude-code": "claude", "codex": "codex", "opencode": "opencode",
+    "claude-code": "claude", "codex": "codex", "opencode": "opencode", "vibe": "vibe",
 }
 TIER_EFFORT: str = "high"
 # the model class holds what opencode provider ids use: `/` (provider/model), `:`
@@ -457,8 +457,9 @@ def tier_of(
     """((cli, model, effort) of `role` read from the appendix, a warning): the first
     well-formed `Tier <role>:` line whose cli is the harness's (TIER_CLI_OF; a
     harness not in the map takes the first well-formed line). With no such line
-    claude-code and none get the role's default, codex and opencode get (<cli>, '',
-    ''): the tool picks the model (taskbrief.NO_TIER). One warning line at most: a
+    claude-code and none get the role's default, codex, opencode and vibe get (<cli>,
+    '', ''): the tool picks the model (taskbrief.NO_TIER). For vibe the model field
+    is the name of an agent file (`config_name`). One warning line at most: a
     malformed line's, else (DB-243) the first skipped well-formed line whose cli no
     harness uses; a known cli of another harness is silent."""
     cli_of: str | None = TIER_CLI_OF.get(harness)

@@ -104,6 +104,24 @@ def test_opencode_tier_lines_take_provider_model() -> None:  # C18
     assert warn.endswith("; the subagent runs on the session's model"), warn
 
 
+def test_vibe_tier_lines_name_the_agent_file() -> None:  # W7
+    app: str = APPENDIX + ("Tier senior: vibe, rk-senior, effort high\n"
+                           "Tier senior: claude, opus, effort high\n")
+    assert rk.tier_of(app, "senior", "vibe") == (("vibe", "rk-senior", "high"), "")
+    assert rk.tier_of(app, "senior", "claude-code")[0] == ("claude", "opus", "high")
+    no: str = "the worker runs on the session's model"
+    assert rk.tier_of(APPENDIX, "senior", "vibe") == (("vibe", "", ""), "")
+    bad: str = APPENDIX + "Tier senior: vibe, rk senior, effort high\n"
+    got, warn = rk.tier_of(bad, "senior", "vibe")
+    assert got == ("vibe", "", "") and warn.endswith(f"; {no}"), warn
+    unk: str = APPENDIX + "Tier senior: claudee, opus, effort high\n"
+    assert rk.tier_of(unk, "senior", "vibe")[1].endswith(f"; {no}")
+    # a vibe line is silent for the other tools, and theirs for vibe
+    assert rk.tier_of(app, "senior", "opencode") == (("opencode", "", ""), "")
+    other: str = APPENDIX + "Tier senior: codex, gpt-5.1, effort high\n"
+    assert rk.tier_of(other, "senior", "vibe") == (("vibe", "", ""), "")
+
+
 def test_unknown_tier_cli_warns_once() -> None:  # DB-243
     app: str = APPENDIX + ("Tier senior: claude-code, opus, effort high\n"
                            "Tier senior: claudee, opus, effort high\n")
@@ -112,7 +130,7 @@ def test_unknown_tier_cli_warns_once() -> None:  # DB-243
     assert warn.startswith(
         'warning: appendix line "Tier senior: claude-code, opus, effort high" '
         'names the CLI "claude-code", which rk does not know '
-        "(claude, codex, opencode)"), warn
+        "(claude, codex, opencode, vibe)"), warn
     assert warn.endswith("; the default (claude, sonnet, effort high) is used"), warn
     other: str = APPENDIX + "Tier senior: codex, gpt-5.1, effort high\n"
     assert rk.tier_of(other, "senior", "claude-code")[1] == ""  # known CLI: silent

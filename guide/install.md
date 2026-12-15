@@ -48,9 +48,22 @@ Optional: `opencode service set env OPENCODE_DISABLE_CLAUDE_CODE 1` and a restar
 keep `~/.claude/CLAUDE.md` and `~/.claude/skills` out of opencode; set in the
 terminal alone it has no effect.
 
-Optional: `opencode service set env OPENCODE_DISABLE_CLAUDE_CODE 1` and a restart
-keep `~/.claude/CLAUDE.md` and `~/.claude/skills` out of opencode; set in the
-terminal alone it has no effect.
+In Mistral Vibe (3.2.3 or later), in your own terminal, from a local clone:
+
+```
+git clone https://github.com/xylophoneengine/research-kit
+mkdir -p ~/.vibe/plugins
+ln -s <clone>/adapters/plugin ~/.vibe/plugins/research-kit
+```
+
+Then start a new Vibe session: its first message shows `research-kit <version>:
+session start block loaded`. A session keeps the plugin files it started with, so
+after an update start a new one. The hooks look for `rk` in `$RK_BIN`, on `PATH`,
+then at `~/.local/bin/rk`; put it there if Vibe is started from a launcher with a
+short `PATH`. Under `--auto-approve` Vibe's own prompts are off; rk's refusals
+still hold. Vibe hooks cannot ask the user: a refusal that needs the user's yes
+tells them to run the line in their own terminal. A team on Vibe needs three agent
+files in `~/.vibe/agents/`: `rk guide setup` shows them.
 
 ## Agent teams
 

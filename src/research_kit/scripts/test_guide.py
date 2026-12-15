@@ -325,6 +325,148 @@ def test_opencode_renders_name_no_codex_mechanism() -> None:  # G4, R8
     assert len(codex.encode("utf-8")) <= 19_917, len(codex.encode("utf-8"))
 
 
+# ---- 0.3.5 W7, W8, W9: the Vibe parts (G5, DB-260) --------------------------------
+
+VIBE_ASK: str = (
+    "Vibe hooks cannot ask: the user runs this line in their own terminal."  # K5
+)
+ROSTER: dict[str, tuple[str, str, str]] = {  # spec W7: file -> (model id, thinking)
+    "rk-expert.toml": ("zai-glm-5-3", "max", "xhigh"),
+    "rk-senior.toml": ("deepseek-v4-1-flash-1017", "max", "xhigh"),
+    "rk-junior.toml": ("deepseek-v4-1-flash-1017", "high", "high"),
+}
+TIER_FILE: dict[str, str] = {  # role -> agent file (spec W7 table, D-517)
+    "architect": "rk-expert.toml", "expert": "rk-expert.toml",
+    "critic": "rk-expert.toml", "senior": "rk-senior.toml", "junior": "rk-junior.toml",
+}
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())  # the guides are hard-wrapped
+
+
+def test_vibe_parts_name_the_vibe_way() -> None:
+    setup: str = _flat(rk(["guide", "setup", "--for", "vibe"])[1])
+    for s in (
+        "mkdir -p ~/.vibe/plugins",
+        "ln -s <clone>/adapters/plugin ~/.vibe/plugins/research-kit",
+        "research-kit <version>: session start block loaded", "--auto-approve",
+        "rk's refusals still hold", "keeps the plugin files it started with",
+        "~/.local/bin/rk", "no vibe tier line for <role>", "GOALS.md",
+    ):
+        assert s in setup, s
+    assert "CLAUDE.md" not in setup, "CLAUDE.md is written only under Claude Code"
+    team: str = _flat(rk(["guide", "team", "--for", "vibe"])[1])
+    for s in (
+        "agents.spawn", "agents.send_message", "/root/<name>", "config_name",
+        "no vibe tier line for <role>: the worker runs on the session's model",
+        "another model family", "`rk-senior`", "`DONE <review path>`",
+        "reaches you by itself", "a closed task is denied: new work needs a new task",
+        VIBE_ASK, "git reset --hard", "git stash drop", "git checkout <path>",
+        "git checkout -f", "git restore", "git switch -f",
+        "overwrite uncommitted changes", "a delete line rk cannot read",
+        "every ask of a worker", "BLOCKED <file path>",
+    ):
+        assert s in team, s
+    assert "asked once" not in team and "Codex cannot ask" not in team
+    assert "idle notice" not in team and "sessionID" not in team
+    comp: str = _flat(rk(["guide", "compaction", "--for", "vibe"])[1])
+    for s in ("`/compact`", "compact_context", "`extra_instructions`",
+              "never on your own initiative", "no hook runs at a compact"):
+        assert s in comp, s
+    assert "Skill tool" not in comp and "Instructions for this summary" not in comp
+    waste: str = _flat(rk(["guide", "waste", "--for", "vibe"])[1])
+    assert "cannot ask" in waste and "--auto-approve" in waste
+    assert "the lead asks the user first" in waste
+    close: str = _flat(rk(["guide", "close", "--for", "vibe"])[1])
+    assert "~/.vibe/logs/session/unified/<session id>/" in close and "child-" in close
+    for topic, word in (("zotero", "Zotero MCP tools Vibe shows"),
+                        ("sync", "Vibe plugin update")):
+        assert word in _flat(rk(["guide", topic, "--for", "vibe"])[1]), topic
+
+
+def test_vibe_renders_name_no_other_mechanism() -> None:  # G5
+    for t in guide.topics():
+        out: str = rk(["guide", t, "--for", "vibe"])[1]
+        assert len(out.encode("utf-8")) <= guide.LIMIT, (t, len(out.encode("utf-8")))
+        hits: list[str] = plain.scan_text(out, "vibe")
+        assert not hits, (t, hits)
+        assert not re.search(r"\b(?:Claude|Codex)\b", out), t
+        assert "CLAUDE_PLUGIN_ROOT" not in out and "{{" not in out, t
+    # the common text of every harness names no other tool's token rule (G5)
+    for t in ("compaction", "ledger", "brief"):
+        assert "an opencode id" in _flat(rk(["guide", t, "--for", "opencode"])[1]), t
+        assert "an opencode id" not in _flat(rk(["guide", t, "--for", "vibe"])[1]), t
+
+
+def test_setup_shows_the_vibe_roster() -> None:  # W7, D-517
+    out: str = rk(["guide", "setup", "--for", "vibe"])[1]
+    parts: list[str] = re.split(r"(?m)^`~/\.vibe/agents/(rk-[a-z]+\.toml)`:\n", out)
+    files: dict[str, str] = {parts[i]: parts[i + 1] for i in range(1, len(parts), 2)}
+    assert sorted(files) == sorted(ROSTER), sorted(files)
+    for name, (model, think, _) in ROSTER.items():
+        body: str = files[name]
+        assert 'agent_type = "subagent"' in body and "description = " in body, name
+        assert re.search(rf'(?m)^    active_model = "{model}"$', body), name
+        assert re.search(r'(?m)^    instructions = ".+"$', body), name
+        assert re.search(
+            rf'(?m)^    \[\[models\]\]\n    alias = "{model}"\n'
+            rf'    thinking = "{think}"$', body), name
+    lines: list[str] = [
+        x.strip() for x in out.splitlines() if re.match(r"    Tier [a-z]+: ", x)
+    ]  # not the form line `Tier <role>: ...`
+    assert len(lines) == 5, lines
+    app: str = "Mode: full\nGit policy: user commits\n" + "\n".join(lines) + "\n"
+    for role, fname in TIER_FILE.items():
+        got, warn = rkmod.tier_of(app, role, "vibe")
+        assert warn == "", (role, warn)
+        assert got == ("vibe", fname[:-5], ROSTER[fname][2]), (role, got)
+    flat: str = _flat(out)
+    for s in ("an example of 2026-12-15", "an unknown model id makes the spawn fail",
+              "rk writes nothing into `~/.vibe`", "from the next session on",
+              "ask the user once", "`xhigh` stands for `max`"):
+        assert s in flat, s
+
+
+def test_denied_git_lines_are_listed_for_opencode_and_vibe() -> None:  # DB-260
+    for h in ("opencode", "vibe"):
+        team: str = _flat(rk(["guide", "team", "--for", h])[1])
+        for s in ("git checkout <path>", "git checkout -f", "git restore",
+                  "git switch -f", "overwrite uncommitted changes"):
+            assert s in team, (h, s)
+    waste: str = _flat(rk(["guide", "waste", "--for", "claude-code"])[1])
+    assert "does not catch git checkout" not in waste, "DB-260 closed that gap"
+    assert "git checkout" in waste and "git restore" in waste
+
+
+def test_skill_descriptions_name_no_slash_command() -> None:  # DB-258
+    for name in ("research-kit", "team"):
+        text: str = (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+        m: re.Match[str] | None = re.search(r"(?m)^description: (.+)$", text)
+        assert m is not None, name
+        desc: str = m.group(1)
+        assert "/rk-" not in desc and "/team" not in desc, (name, desc)
+        assert "/rk" not in desc and len(desc) > 80, (name, desc)
+
+
+def test_install_and_dev_docs_name_vibe_and_three_manifests() -> None:  # W8
+    install: str = (REPO / "guide" / "install.md").read_text(encoding="utf-8")
+    assert install.count("Optional: `opencode service set env") == 1, "doubled"
+    for s in ("In Mistral Vibe (3.2.3 or later)", "mkdir -p ~/.vibe/plugins",
+              "ln -s <clone>/adapters/plugin ~/.vibe/plugins/research-kit",
+              "--auto-approve", "~/.local/bin/rk"):
+        assert s in install, s
+    dev: str = (REPO / "guide" / "development.md").read_text(encoding="utf-8")
+    flat: str = _flat(dev)
+    assert "all three manifests" in flat and "`vibe.json`" in flat, flat
+    assert "adapters/plugin/plugin.json" in flat, "the root manifest is named"
+    assert "ai.mistral.vibe/hooks.toml" in flat
+    assert "both manifests" not in flat and "and both `adapters" not in flat
+    readme: str = _flat((REPO / "README.md").read_text(encoding="utf-8"))
+    assert "Claude Code, Codex, opencode and Mistral Vibe" in readme
+    assert "~/.vibe/plugins/research-kit" in readme
+
+
 def test_template_line_32_holds_without_an_expert_tier_line() -> None:  # DB-245
     tpl: Path = PKG / "template" / "AGENTS.md"
     text: str = tpl.read_text(encoding="utf-8")
@@ -347,7 +489,7 @@ def test_none_setup_tells_parallel_shells_to_set_a_session_id() -> None:  # DB-2
 
 
 def test_harness_table_shows_only_its_own_column_off_claude_code() -> None:
-    for h in ("codex", "none", "opencode"):
+    for h in ("codex", "none", "opencode", "vibe"):
         out: str = rk(["guide", "harness", "--for", h])[1]
         others: list[str] = [k for k in caps.known() if k != h]
         assert not any(f"| {k} " in out or f" {k} |" in out for k in others), (h, out)

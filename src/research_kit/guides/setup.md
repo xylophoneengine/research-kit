@@ -47,6 +47,19 @@ remove, branch -d, teardown --run, waste.sh) look like opencode's own and show
 the command, not rk's reason. Never run `--auto` in a ledger repo: opencode then
 approves every prompt unasked, and rk cannot tell such a session.
 <!-- /rk:for -->
+<!-- rk:for vibe -->
+Vibe (3.2.3 or later): the user links the plugin folder once, in their own terminal
+(give the lines in their own message), from a local clone of research-kit: run
+`mkdir -p ~/.vibe/plugins`, then
+`ln -s <clone>/adapters/plugin ~/.vibe/plugins/research-kit`. Then they start a
+new session. Its first message shows the line `research-kit <version>: session
+start block loaded`. A session that shows no such line has not loaded the plugin:
+ask the user to check the link and start a new session. You never link it for them.
+A session keeps the plugin files it started with: after an update, start a new one.
+`rk` must be on PATH or at `~/.local/bin/rk`. Under `--auto-approve` Vibe's own
+prompts are off; rk's refusals still hold. A Vibe hook cannot ask the user: a
+refusal that needs the user's yes tells them to run the line in their own terminal.
+<!-- /rk:for -->
 
 ## init (repo has no `AGENTS.md`)
 
@@ -103,7 +116,7 @@ approves every prompt unasked, and rk cannot tell such a session.
    `.gitattributes` with `pm/ledger.jsonl merge=union` (branch merges of the
    append-only ledger then do not conflict). With `--pm local` it writes `pm/config.json` (`{"pm": "local"}`) and a marked block in `.git/info/exclude` instead of the `.gitignore` and `.gitattributes` blocks; that block hides `/pm/`, `/AGENTS.md`, `/CLAUDE.md` and `/**/_dry/` from git.
 <!-- /rk:for -->
-<!-- rk:for codex none opencode -->
+<!-- rk:for codex none opencode vibe -->
 4. `init` also creates an empty `pm/ledger.jsonl` and the skeleton
    `pm/living/GOALS.md`, ignores `pm/STATUS.md` and writes a marked block into
    `.gitattributes` with `pm/ledger.jsonl merge=union` (branch merges of the
@@ -125,7 +138,7 @@ first one after it.
 <!-- rk:for claude-code -->
 2. Root `CLAUDE.md` = a two-line pointer: "read AGENTS.md and pm/README.md; AGENTS.md is the agent file, not CLAUDE.md" (init keeps its Compact Instructions block). Add `**/.cache/` and credential files to `.gitignore` before the first fetch or import. Why: API keys land in caches and transcripts.
 <!-- /rk:for -->
-<!-- rk:for codex none opencode -->
+<!-- rk:for codex none opencode vibe -->
 2. Add `**/.cache/` and credential files to `.gitignore` before the first fetch or import. Why: API keys land in caches and transcripts.
 <!-- /rk:for -->
 3. `rk init` wrote the skeleton `pm/living/GOALS.md` (headings only; `rk sync` adds it when missing and never overwrites it). Verify it exists.
@@ -163,6 +176,68 @@ line per role to the appendix, beside any lines for other tools:
 role gets (via {{ASK}}), never pick one for them. The model is the `subagent`
 call's `model`; the effort is printed, not passed (opencode has no effort variant
 for it). `rk sync` keeps every tier line.
+<!-- /rk:for -->
+<!-- rk:for vibe -->
+
+## Tier lines and agent files for Vibe
+
+`rk init` writes no Vibe tier line, so a worker runs on the session's model and
+`rk task-brief` prints one note line:
+`no vibe tier line for <role>: the worker runs on the session's model`.
+A Vibe tier line names an agent file (the second field, without `.toml`; the
+spawn passes it as `config_name`):
+
+    Tier <role>: vibe, <agent name>, effort <effort>
+
+The effort is printed, not passed: the thinking level stands in the agent file.
+`rk sync` keeps every tier line. The default roster is an example of 2026-12-15:
+Vibe's model list changes, and an unknown model id makes the spawn fail. A new
+model is one changed line. A new file counts from the next session on. Show the
+roster to the user and ask the user once (via {{ASK}}); rk writes nothing into
+`~/.vibe`, the user or you create the three files. Each one holds one model and
+its thinking level:
+
+`~/.vibe/agents/rk-expert.toml`:
+
+    agent_type = "subagent"
+    description = "research-kit expert, architect and critic"
+    active_model = "zai-glm-5-3"
+    instructions = "You are a worker on a research-kit team. Follow the brief you are given."
+
+    [[models]]
+    alias = "zai-glm-5-3"
+    thinking = "max"
+
+`~/.vibe/agents/rk-senior.toml`:
+
+    agent_type = "subagent"
+    description = "research-kit senior"
+    active_model = "deepseek-v4-1-flash-1017"
+    instructions = "You are a worker on a research-kit team. Follow the brief you are given."
+
+    [[models]]
+    alias = "deepseek-v4-1-flash-1017"
+    thinking = "max"
+
+`~/.vibe/agents/rk-junior.toml`:
+
+    agent_type = "subagent"
+    description = "research-kit junior"
+    active_model = "deepseek-v4-1-flash-1017"
+    instructions = "You are a worker on a research-kit team. Follow the brief you are given."
+
+    [[models]]
+    alias = "deepseek-v4-1-flash-1017"
+    thinking = "high"
+
+Then the five tier lines for the appendix (`xhigh` stands for `max`: a tier line
+has no higher level, and the effort is only printed):
+
+    Tier architect: vibe, rk-expert, effort xhigh
+    Tier expert: vibe, rk-expert, effort xhigh
+    Tier critic: vibe, rk-expert, effort xhigh
+    Tier senior: vibe, rk-senior, effort xhigh
+    Tier junior: vibe, rk-junior, effort high
 <!-- /rk:for -->
 <!-- rk:for none -->
 
@@ -219,6 +294,10 @@ each stage by hand from the kind file.
 <!-- /rk:for -->
 <!-- rk:for opencode -->
 none here: the skill packs the kind files name are not installed for opencode; run
+each stage by hand from the kind file.
+<!-- /rk:for -->
+<!-- rk:for vibe -->
+none here: the skill packs the kind files name are not installed for Vibe; run
 each stage by hand from the kind file.
 <!-- /rk:for -->
 

@@ -14,7 +14,12 @@ Compaction can arrive unannounced, so the handoff file is kept current during th
 
 ## The handoff file
 
+<!-- rk:for claude-code codex none opencode -->
 One file per session, named `handoff-<YYYY-MM-DD>-<token>.md`. The token names the session, so sessions that share a repo never overwrite or read each other's file: the code of the stage the session claims (`03b`), else the first 8 characters of its session id (an opencode id, `ses_...`, gives its last 8); with a ledger `rk token` prints it (it changes after a `stage-claim`: write the next file under the new token). With a `pm/` folder the file goes in `pm/handoffs/compact/`, the only folder rk searches there; without `pm/`, in the folder the project names for session notes (ask once if it names none), at most four levels below the project root. rk picks the newest file with this session's token or sid8, else the newest without a token (an older kit's); a session with an id never takes a token-less one, and one in a linked worktree uses the main checkout's folder. The file is gitignored and never cited. Why: it is a memory aid, not a record. Every slot is REQUIRED; write "none" when empty.
+<!-- /rk:for -->
+<!-- rk:for vibe -->
+One file per session, named `handoff-<YYYY-MM-DD>-<token>.md`. The token names the session, so sessions that share a repo never overwrite or read each other's file: the code of the stage the session claims (`03b`), else the first 8 characters of its session id; with a ledger `rk token` prints it (it changes after a `stage-claim`: write the next file under the new token). With a `pm/` folder the file goes in `pm/handoffs/compact/`, the only folder rk searches there; without `pm/`, in the folder the project names for session notes (ask once if it names none), at most four levels below the project root. rk picks the newest file with this session's token or sid8, else the newest without a token (an older kit's); a session with an id never takes a token-less one, and one in a linked worktree uses the main checkout's folder. The file is gitignored and never cited. Why: it is a memory aid, not a record. Every slot is REQUIRED; write "none" when empty.
+<!-- /rk:for -->
 
 ```markdown
 # Handoff <date>
@@ -36,6 +41,9 @@ Codex: the plugin's compact hooks (`rk hook`) write the state file before a comp
 <!-- /rk:for -->
 <!-- rk:for opencode -->
 opencode: the plugin's compact hooks (`rk hook`) write the state file before every compact and, once the compact is done, put the pointer to this session's newest handoff at the head of the next turn, for that turn only. When the start block or the pointer does not show after a compact, run `rk session-start --mode post` yourself.
+<!-- /rk:for -->
+<!-- rk:for vibe -->
+Vibe: no hook runs at a compact. The plugin notices it at your next message: it writes the state file then, and puts the pointer to this session's newest handoff at the head of that turn. When the start block or the pointer does not show after a compact, run `rk session-start --mode post` yourself.
 <!-- /rk:for -->
 <!-- rk:for none -->
 No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop, and `rk session-start --mode post` when a session resumes.
@@ -69,6 +77,9 @@ No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop
 <!-- rk:for opencode -->
    In opencode that is `/compact` alone: with words after it opencode sends the line as an ordinary message and compacts nothing. The kit cannot steer opencode's summary, so name the handoff file path in your message to the user; after the compact the start block and the pointer name the newest handoff again.
 <!-- /rk:for -->
+<!-- rk:for vibe -->
+   In Vibe the user types `/compact`, or asks for it and you call Vibe's `compact_context` tool; never on your own initiative. When the user wants the summary to point at the handoff, put its path into `extra_instructions`. Name the path in your message to the user too; after the compact the pointer names the newest handoff again.
+<!-- /rk:for -->
 
 ## Resume (session starts from a summary, or after a break)
 
@@ -80,6 +91,9 @@ Do these before answering "where did we leave off" and before any next step:
 <!-- /rk:for -->
 <!-- rk:for opencode -->
    On opencode the summary has no such section: compare `rk recent` with the handoff file instead.
+<!-- /rk:for -->
+<!-- rk:for vibe -->
+   The summary may have no such section: compare `rk recent` with the handoff file instead.
 <!-- /rk:for -->
 2. Check each claim against the repo: `git log`, `git status` per worktree, tags, the files the handoff names.
 3. For each agent under In flight, look at who is running (via {{ROSTER}}):

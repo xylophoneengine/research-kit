@@ -37,6 +37,7 @@ WORKING: tuple[str, ...] = ("open", "staged", "running")  # what brief-check acc
 NO_TIER: dict[str, str] = {
     "codex": "Codex picks the model",
     "opencode": "the subagent runs on the session's model",
+    "vibe": "the worker runs on the session's model",
 }
 
 # rk.py's loader of a file next to it (`_load_sibling`), put here when rk.py loads
@@ -229,6 +230,6 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
     print(f"brief: {path.resolve()}")
     if model:
         print(f"tier {role}: {cli}, {model}, effort {effort}")
-    else:  # Codex or opencode with no tier line of their CLI for the role
+    else:  # Codex, opencode or Vibe with no tier line of their CLI for the role
         print(f"no {harness} tier line for {role}: {NO_TIER[harness]}")
     return 0

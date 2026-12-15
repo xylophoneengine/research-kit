@@ -120,6 +120,21 @@ def test_skill_names_and_slash_commands_match_only_as_tokens() -> None:
         assert ps.scan_text(text) == [], (text, ps.scan_text(text))
 
 
+def test_vibe_texts_also_deny_codex_and_opencode_names() -> None:  # G5
+    names: tuple[str, ...] = (
+        "followup_task", "spawn_agent", "apply_patch", "wait_agent", "sessionID",
+        "opencode",
+    )
+    for name in names:
+        assert ps.scan_text(f"use {name} here\n", "vibe") == [f"1: {name}"], name
+        assert ps.scan_text(f"use {name} here\n") == [], name  # not for the others
+        assert ps.scan_text(f"use {name} here\n", "codex") == [], name
+    assert ps.scan_text("opencode\nSendMessage\n", "vibe") == [
+        "1: opencode", "2: SendMessage"]
+    for clean in ("opencodes", "my_apply_patch", "the session id", "agents.spawn"):
+        assert ps.scan_text(clean, "vibe") == [], clean
+
+
 def test_hits_carry_line_numbers_in_order() -> None:
     text: str = "clean\nSendMessage and /team\n<!-- research-kit: 1a -->\nmcp__x\n"
     assert ps.scan_text(text) == ["2: SendMessage", "2: /team", "4: mcp__"]
@@ -143,7 +158,7 @@ def test_scan_covers_template_kinds_and_every_guide_topic() -> None:
     ], labels
     guides: list[str] = [x for x in labels if x.startswith("rk guide ")]
     want: list[str] = [
-        f"rk guide {t} --for {h}" for h in ("none", "codex", "opencode")
+        f"rk guide {t} --for {h}" for h in ("none", "codex", "opencode", "vibe")
         for t in guide.topics()
     ]
     assert sorted(guides) == sorted(want), (guides, want)  # no topic dropped
@@ -175,8 +190,22 @@ def test_scan_fails_on_a_planted_hit() -> None:
                and h.endswith(": /team") for h in hits), out  # G4
     assert any(h.startswith("plain-shell scan: rk guide waste --for opencode:")
                and h.endswith(": /team") for h in hits), out  # G4
+    assert any(h.startswith("plain-shell scan: rk guide waste --for vibe:")
+               and h.endswith(": /team") for h in hits), out  # G4, G5
     assert "SendMessage" not in out, out  # a claude-code part never prints for none
-    assert len(hits) == 4, out
+    assert len(hits) == 5, out
+    # G5: a Codex or opencode name planted in a Vibe-only part hits for Vibe alone
+    guide.write_text(
+        guide.read_text(encoding="utf-8")
+        + "<!-- rk:for vibe -->\nPlanted: apply_patch and sessionID.\n<!-- /rk:for -->\n"
+        + "<!-- rk:for none -->\nOnly none: apply_patch.\n<!-- /rk:for -->\n",
+        encoding="utf-8",
+    )
+    rc, out = run(pkg / "scripts" / "plainshell.py", "scan")
+    vibe: list[str] = [h for h in out.splitlines() if "waste --for vibe:" in h]
+    assert any(h.endswith(": apply_patch") for h in vibe), out
+    assert any(h.endswith(": sessionID") for h in vibe), out
+    assert not any("apply_patch" in h and "--for none" in h for h in out.splitlines())
 
 
 # ---- gate part 1 -----------------------------------------------------------------
