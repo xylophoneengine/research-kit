@@ -300,6 +300,120 @@ r="$(RK_HARNESS=codex "$BASH" "$L" pre-tool <<<"$(patch_in $'*** Begin Patch\n**
 has codex-ledger-tail "the fix is by hand, outside the agent: ask the user first (numbered options)." "$r"; lacks codex-ledger-no-claude "Claude" "$r"
 r="$(CLAUDE_PROJECT_DIR="$R" "$BASH" "$L" pre-tool <<<"$(ed Edit "$R/pm/ledger.jsonl")" | jq -r .hookSpecificOutput.permissionDecisionReason)"
 has claude-code-ledger-tail "the fix is by hand outside Claude, so ask the user." "$r"
+
+# ---- Mistral Vibe (0.3.5, W1, W6): rk gets a second word, so an rk 0.3.4 (which exits 2 on
+# it) leaves the refusals to the launcher; every answer is Vibe's JSON or nothing
+for ev in start prompt pre-tool; do
+  out="$(printf '%s' "$in" | RK_HARNESS=vibe RK_BIN="$F/ok" bash "$L" $ev)"; is "vibe-call-$ev" "ok hook $ev vibe" "$out"
+  is "vibe-call-$ev-in" "$in" "$(cat "$F/ok.in")"
+  for h in claude-code codex opencode; do
+    out="$(RK_HARNESS=$h RK_BIN="$F/ok" bash "$L" $ev <<<"$in")"; is "$h-call-$ev" "ok hook $ev" "$out"
+  done
+done
+mk rk034 '/bin/cat >/dev/null; [ $# -le 2 ] || exit 2'   # silent on one word, as 0.3.4 on Vibe's tools
+VX='Vibe hooks cannot ask: the user runs this line in their own terminal.'
+CH=child-0123456789abcdef01234567 LD=509e15ad-ea62-5f4a-d5bd-42938900063d
+vb_in() { # vb_in <tool> <cwd> <tool_input> [session_id] [parent_session_id]
+  jq -n --arg t "$1" --arg w "$2" --argjson i "$3" --arg s "${4:-$LD}" --arg p "${5:-}" '{session_id: $s,
+    transcript_path: "/t", cwd: $w, parent_session_id: (if $p == "" then null else $p end),
+    hook_event_name: "pre_tool", tool_name: $t, tool_call_id: "c1", tool_input: $i}'
+}
+vjson() { # vjson <label> <output>: empty, or one JSON object with Vibe's keys only
+  [ -z "$2" ] || printf '%s' "$2" | jq -se 'length == 1 and (.[0] | type == "object" and length > 0 and
+    (keys - ["decision", "reason", "hook_specific_output", "system_message"]) == [])' >/dev/null 2>&1 ||
+    { echo "FAIL $1 is not Vibe's JSON: $2"; fail=1; }
+}
+vdec() { # vdec <want> <label> <hook input>: as dec, in Vibe's form
+  local b got
+  for b in "" "$F/rk034" "$F/crash"; do
+    got="$(RK_HARNESS=vibe RK_BIN="$b" "$BASH" "$L" pre-tool <<<"$3")" || { echo "FAIL $2 exit not 0"; fail=1; }
+    vjson "$2" "$got"
+    [ -z "$got" ] && got=none || got="$(printf '%s' "$got" | jq -r '.decision // "none"')"
+    is "vibe $2 (rk ${b:-missing})" "$1" "$got"
+  done
+}
+vwhy() { RK_HARNESS=vibe "$BASH" "$L" pre-tool <<<"$1" | jq -r .reason; }
+for t in file_system.bash process.start; do
+  vdec deny "$t rm" "$(vb_in $t "$N" '{"timeout": 120, "command": "rm x", "description": "d"}')"
+  vdec deny "$t ledger write" "$(vb_in $t "$R" '{"command": "echo x > pm/ledger.jsonl"}')"
+  vdec deny "$t worktree remove" "$(vb_in $t "$N" '{"command": "git worktree remove x"}')"
+  vdec deny "$t worktree remove, child" "$(vb_in $t "$N" '{"command": "git worktree remove x"}' $CH $LD)"
+  vdec none "$t ls" "$(vb_in $t "$R" '{"command": "ls -la"}')"
+done
+vdec deny "process.start rm, its own cwd" "$(vb_in process.start "$N" '{"cwd": "sub", "command": "rm x", "env": {"A": "1"}}')"
+r="$(vwhy "$(vb_in file_system.bash "$N" '{"command": "git worktree remove x"}')")"
+case "$r" in *" $VX") ;; *) echo "FAIL vibe ask reason lacks the Vibe line: $r"; fail=1;; esac
+r="$(vwhy "$(vb_in file_system.bash "$N" '{"command": "git worktree remove x"}' $CH $LD)")"
+has vibe-child-worktree "TO-WASTE: <path>" "$r"; lacks vibe-child-worktree "$VX" "$r"
+# write_file and edit: absolute, or relative to the input's cwd (the repo, or its pm folder)
+for t in file_system.write_file file_system.edit; do
+  i="$(jq -n --arg p "$R/pm/ledger.jsonl" '{content: "x", file_path: $p}')"
+  vdec deny "$t ledger, absolute" "$(vb_in $t "$R" "$i")"
+  i="$(jq -n --arg p "$R/ledger.jsonl" '{content: "x", file_path: $p}')"
+  vdec none "$t same name outside pm" "$(vb_in $t "$R/pm" "$i")"
+  vdec deny "$t ledger, relative" "$(vb_in $t "$R" '{"file_path": "pm/ledger.jsonl", "content": "x"}')"
+  vdec deny "$t ledger, relative, cwd pm" "$(vb_in $t "$R/pm" '{"file_path": "ledger.jsonl", "content": "x"}')"
+  vdec deny "$t status, relative, cwd pm" "$(vb_in $t "$R/pm" '{"file_path": "./STATUS.md", "content": "x"}')"
+  vdec none "$t ledger, no ledger there" "$(vb_in $t "$N" '{"file_path": "pm/ledger.jsonl", "content": "x"}')"
+  vdec none "$t README" "$(vb_in $t "$R" '{"file_path": "README.md", "content": "rm x > pm/ledger.jsonl"}')"
+done
+# the project folder is the input's cwd: a CLAUDE_PROJECT_DIR of another shell changes nothing
+CLAUDE_PROJECT_DIR="$R" vdec none "edit, inherited project dir with a ledger" "$(vb_in file_system.edit "$N" '{"file_path": "pm/ledger.jsonl"}')"
+CLAUDE_PROJECT_DIR="$N" vdec deny "edit, inherited project dir without a ledger" "$(vb_in file_system.edit "$R" '{"file_path": "pm/ledger.jsonl"}')"
+# a brief: the lead's spawn or message with DELIVERABLE:; a worker is a child- session, and a
+# parent_session_id alone (a forked or rewound lead) or an agent_id is none
+for i in '{"name": "jr1", "message": "DELIVERABLE: x\nTASK: T-1"}' '{"name": "jr1", "instructions": "DELIVERABLE: x", "message": "go"}'; do
+  vdec deny "spawn brief $i" "$(vb_in agents.spawn "$R" "$i")"
+  vdec deny "spawn brief, forked lead $i" "$(vb_in agents.spawn "$R" "$i" $LD 11111111-2222-4333-8444-555555555555)"
+  vdec none "spawn brief, child $i" "$(vb_in agents.spawn "$R" "$i" $CH $LD)"
+  vdec none "spawn brief, no ledger $i" "$(vb_in agents.spawn "$N" "$i")"
+done
+vdec deny "spawn brief, agent_id in the input" "$(vb_in agents.spawn "$R" '{"agent_id": "a1", "message": "DELIVERABLE: x"}')"
+vdec none "spawn, no brief" "$(vb_in agents.spawn "$R" '{"name": "a", "message": "look up X"}')"
+vdec deny "send_message brief" "$(vb_in agents.send_message "$R" '{"agent_path": "/root/jr1", "message": "DELIVERABLE: x"}')"
+vdec none "send_message brief, child" "$(vb_in agents.send_message "$R" '{"agent_path": "/root", "message": "DELIVERABLE: x"}' $CH $LD)"
+is vibe-brief-reason "A team brief is checked by rk brief-check. $I7" "$(vwhy "$(vb_in agents.spawn "$R" '{"message": "DELIVERABLE: x"}')")"
+# process.write: the text is judged as a shell line, base64 is refused, a control key passes
+vdec deny "process.write rm" "$(vb_in process.write "$N" '{"processId": "p", "text": "rm x"}')"
+vdec deny "process.write rm, newline" "$(vb_in process.write "$N" '{"processId": "p", "text": "ls\nrm x\n"}')"
+vdec deny "process.write ledger" "$(vb_in process.write "$R" '{"processId": "p", "text": "echo x >> pm/ledger.jsonl\n"}')"
+vdec deny "process.write base64" "$(vb_in process.write "$N" '{"processId": "p", "bytesBase64": "cm0geAo="}')"
+has vibe-base64-reason "bytesBase64" "$(vwhy "$(vb_in process.write "$N" '{"processId": "p", "bytesBase64": "cm0geAo="}')")"
+for i in '{"processId": "p", "text": "y"}' '{"processId": "p", "text": "it'"'"'s done\n"}' '{"processId": "p", "control": ["ctrl_c"]}' \
+  '{"processId": "p", "text": "y", "bytesBase64": null}' '{"processId": "p", "text": "say \"bytesBase64\": \"x\""}'; do
+  vdec none "process.write $i" "$(vb_in process.write "$N" "$i")"
+done
+# any other tool, and an odd input: no output
+for t in vibe.todo file_system.read_file process.output ui.ask_user_question Bash; do
+  vdec none "$t passes" "$(vb_in $t "$R" '{"command": "rm x", "text": "rm x", "file_path": "pm/ledger.jsonl", "message": "DELIVERABLE: x"}')"
+done
+for i in '' '{"tool_name": "file_system.bash"' '{"tool_name": "file_system.bash"}' '{"tool_input": {"command": "ls"}}' '[]'; do vdec none "odd input $i" "$i"; done
+# Vibe's tool names mean nothing under another harness
+for h in claude-code codex opencode; do
+  RK_HARNESS=$h dec none "$h: file_system.bash passes" "$(vb_in file_system.bash "$N" '{"command": "rm x"}')"
+  RK_HARNESS=$h CLAUDE_PROJECT_DIR="$R" dec none "$h: file_system.edit passes" "$(vb_in file_system.edit "$R" '{"file_path": "pm/ledger.jsonl"}')"
+  RK_HARNESS=$h CLAUDE_PROJECT_DIR="$R" dec none "$h: agents.spawn passes" "$(vb_in agents.spawn "$R" '{"message": "DELIVERABLE: x"}')"
+  RK_HARNESS=$h dec none "$h: process.write passes" "$(vb_in process.write "$N" '{"text": "rm x"}')"
+done
+# the texts (K5, K6): Vibe's write tools, its ledger tail, no word of Claude
+r="$(vwhy "$(vb_in file_system.bash "$N" '{"command": "rm x"}')")"
+has vibe-delete-write "with the write_file or edit tool instead of a heredoc" "$r"; has vibe-delete-ask "ask the user first" "$r"
+lacks vibe-delete-reason "Claude" "$r"; lacks vibe-delete-reason "rk is not installed" "$r"
+r="$(vwhy "$(vb_in file_system.edit "$R" '{"file_path": "pm/ledger.jsonl"}')")"
+has vibe-ledger-tail "it names the line; the fix is by hand, outside the agent, so ask the user." "$r"; lacks vibe-ledger-reason "Claude" "$r"
+# the notices: system_message on each event, start has the context too
+for b in "" "$F/rk034" "$F/crash"; do
+  for ev in start prompt pre-compact post-compact bogus ''; do
+    out="$(RK_HARNESS=vibe RK_BIN="$b" "$BASH" "$L" $ev <<<'{}')"; is "vibe-$ev-exit" 0 $?
+    t="vibe ${ev:-none} (rk ${b:-missing})"; vjson "$t" "$out"
+    m="$(printf '%s' "$out" | jq -r .system_message)"
+    case "$b" in
+      '') has "$t" "$I7" "$m";;
+      *) has "$t" "rk at $b failed on its hook entry (rk hook ${ev:-<none>} vibe, exit " "$m";;
+    esac
+    [ "$ev" != start ] || { has "$t" "$OFF" "$m"; is "$t context" "$m" "$(printf '%s' "$out" | jq -r .hook_specific_output.additional_context)"; }
+  done
+done
 # DB-228 (crit13 W1 v2 n1 step 5): pass rows
 for c in 'grep -rn "rm" src' 'echo "done with rm"' 'git commit -m "harden the fallback for a quoted rm"' \
   'git grep -n "rsync --delete"' 'rsync -a --delay-updates a/ b/' \

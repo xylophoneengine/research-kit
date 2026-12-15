@@ -4,6 +4,10 @@
 # It runs `rk hook <event>`, where the rules live (rk's hook module), with the
 # first executable file of: $RK_HOOK_BIN (tests only), $RK_BIN, rk on PATH,
 # ~/.local/bin/rk (rk.exe on Windows). rk's stdout is passed on only when rk exits 0.
+# Under RK_HARNESS=vibe it runs `rk hook <event> vibe`: an rk that does not know Vibe exits
+# 2 on the second word and the refusals below apply (else it would let every call pass
+# without a sign). There every answer is Vibe's JSON (decision and reason; system_message;
+# hook_specific_output.additional_context) or nothing.
 # When rk is missing, too old (no `hook`: exit 2), crashed or got an unknown event, the
 # launcher exits 0 with a notice the user sees (start: systemMessage and context;
 # post-compact: context, as 0.3.1 without rk; prompt and the rest: a systemMessage),
@@ -35,6 +39,13 @@
 #    is, not from a child); a patch gets the patch rules over the whole input (its field
 #    is unknown); an ask stays an ask (opencode prompts); the project folder is the
 #    stdin cwd only.
+#  - under RK_HARNESS=vibe (Mistral Vibe, W6): file_system.bash and process.start are the
+#    Bash rules, and so is the text process.write types into a running process (its
+#    bytesBase64 is denied unread, a control key passes); file_system.write_file and
+#    file_system.edit are Write and Edit, a relative file_path read from the stdin cwd (no
+#    .. resolved); agents.spawn and agents.send_message with DELIVERABLE: are a brief; a
+#    subagent is a session_id that starts with child-, nothing else; an ask is a deny with
+#    rk's Vibe line; the project folder is the stdin cwd only.
 #  - every other call passes (another tool than these: no output). Off until rk runs:
 #    the teammate command rule, the report-name rule, the compaction lines, recall and
 #    the kit notice (they need rk).
@@ -80,15 +91,17 @@ export RK_HARNESS="${RK_HARNESS:-claude-code}"
 # plain text this launcher prints itself starts with "# " there, as rk's own hook text does
 pfx=""
 [ "$RK_HARNESS" != codex ] || pfx="# "
+second="" # rk hook's second word
+[ "$RK_HARNESS" != vibe ] || second=vibe
 
 if [ -n "$rk" ]; then
-  out="$("$rk" hook "$event" <<<"$input")"
+  out="$("$rk" hook "$event" ${second:+"$second"} <<<"$input")"
   rc=$?
   if [ "$rc" = 0 ]; then
     [ -z "$out" ] || printf '%s\n' "$out"
     exit 0
   fi
-  notice="[research-kit] rk at $rk failed on its hook entry (rk hook ${event:-<none>}, exit $rc): it is older than this plugin, or broken. Run \"uv tool upgrade research-kit\" (or reinstall: $INSTALL_CMD), then start a new session. $UNTIL"
+  notice="[research-kit] rk at $rk failed on its hook entry (rk hook ${event:-<none>}${second:+ $second}, exit $rc): it is older than this plugin, or broken. Run \"uv tool upgrade research-kit\" (or reinstall: $INSTALL_CMD), then start a new session. $UNTIL"
 else
   notice="[research-kit] rk is not installed: run $INSTALL_CMD, then start a new session. $UNTIL"
 fi
@@ -100,12 +113,18 @@ esc() { # E = $1 as the inside of a JSON string
   E="${E//\"/\\\"}"
 }
 
-decide() { # decide <deny|ask> <reason>: the PreToolUse decision, then exit 0; Codex has
-  # no prompt, so there an ask is a deny with rk's Codex line (hook.CODEX_ASK)
+decide() { # decide <deny|ask> <reason>: the PreToolUse decision, then exit 0; Codex and
+  # Vibe have no prompt, so there an ask is a deny with rk's line (hook.CODEX_ASK, VIBE_ASK)
   local d="$1" r="$2"
   if [ "$d" = ask ] && [ "$RK_HARNESS" = codex ]; then
     d=deny
     r="$r Codex cannot ask: the user runs this line in their own terminal."
+  fi
+  if [ "$RK_HARNESS" = vibe ]; then
+    [ "$d" = deny ] || r="$r Vibe hooks cannot ask: the user runs this line in their own terminal."
+    esc "$r"
+    printf '{"decision": "deny", "reason": "%s"}\n' "$E"
+    exit 0
   fi
   esc "$r"
   printf '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "%s", "permissionDecisionReason": "%s"}}\n' "$d" "$E"
@@ -160,10 +179,10 @@ has_ledger() { # has_ledger <folder>: pm/ledger.jsonl there or in a parent up to
   done
 }
 
-ledger_here() { # the project folder: CLAUDE_PROJECT_DIR, then stdin cwd; under Codex and
-  # opencode only stdin cwd (a CLAUDE_PROJECT_DIR there is inherited from another shell)
+ledger_here() { # the project folder: CLAUDE_PROJECT_DIR, then stdin cwd; under Codex,
+  # opencode and Vibe only stdin cwd (a CLAUDE_PROJECT_DIR there is another shell's)
   local at=""
-  case "$RK_HARNESS" in codex | opencode) ;; *) at="${CLAUDE_PROJECT_DIR:-}" ;; esac
+  case "$RK_HARNESS" in codex | opencode | vibe) ;; *) at="${CLAUDE_PROJECT_DIR:-}" ;; esac
   if [ -z "$at" ]; then
     field cwd
     at="$F"
@@ -192,6 +211,11 @@ DEL_WRITE='the Write tool'
 [ "$RK_HARNESS" != codex ] || DEL_ASK='ask the user first (numbered options), then run it.'
 [ "$RK_HARNESS" != codex ] || DEL_WRITE='apply_patch'
 [ "$RK_HARNESS" != opencode ] || DEL_WRITE='the write or edit tool'
+if [ "$RK_HARNESS" = vibe ]; then # no prompt either: the lead asks first
+  FIX_TAIL='the fix is by hand, outside the agent, so ask the user.'
+  DEL_ASK='ask the user first (the ask_user_question tool), then run it.'
+  DEL_WRITE='the write_file or edit tool'
+fi
 DEL_WHY="$TO_WASTE Lead: run the research-kit waste helper (bash <the waste.sh rk ships: rk guide waste> <who> \"<reason>\" <path>); $DEL_ASK Temp/scratchpad files: leave them. If the delete word is only text (a report, a doc, a commit message) and the same command also runs something, split it, or write that file with $DEL_WRITE instead of a heredoc. Never rephrase the delete to get around this."
 
 unescape() { # U = the JSON string $1 unescaped: an escaped backslash first (as \001), so
@@ -336,10 +360,53 @@ shell_rules() { # $1: the command (JSON escapes kept)
   fi
 }
 
+vibe_tool() { # pre_tool under Vibe: its tool names, and only those, onto the rules above
+  local p b64='"bytesBase64"[[:space:]]*:[[:space:]]*"[^"]'
+  agent="" # only a child session is a subagent: a forked lead has a parent_session_id too
+  field session_id
+  case "$F" in child-*) agent=1 ;; esac
+  field tool_name
+  case "$F" in
+    file_system.bash | process.start)
+      field command
+      shell_rules "$F"
+      ;;
+    process.write)
+      if [[ $input =~ $b64 ]]; then
+        decide deny "process.write with bytesBase64: rk does not run, so nothing can read what it types. Send it as text. $notice"
+      fi
+      field text
+      shell_rules "$F"
+      ;;
+    file_system.write_file | file_system.edit)
+      field file_path
+      p="$F"
+      kind_of "$p"
+      case "$p" in
+        /* | [A-Za-z]:* | \\*) ;;
+        *)
+          field cwd
+          [ -n "$KIND" ] || kind_of "$F/$p"
+          ;;
+      esac
+      if [ -n "$KIND" ] && ledger_here; then guarded "$KIND"; decide deny "$G"; fi
+      ;;
+    agents.spawn | agents.send_message)
+      if [[ $input == *DELIVERABLE:* ]] && [ -z "$agent" ] && ledger_here; then
+        decide deny "A team brief is checked by rk brief-check. $notice"
+      fi
+      ;;
+  esac
+}
+
 pre_tool() {
   local ag='"agent_id"[[:space:]]*:[[:space:]]*"[^"]'
   agent=""
   if [[ $input =~ $ag ]]; then agent=1; fi
+  if [ "$RK_HARNESS" = vibe ]; then
+    vibe_tool
+    return
+  fi
   field tool_name
   local pathkey=file_path
   if [ "$RK_HARNESS" = opencode ]; then # opencode's tools take Claude Code's rules
@@ -381,6 +448,17 @@ pre_tool() {
     *) ;; # AskUserQuestion, question and any other tool pass (arch4 I5)
   esac
 }
+
+if [ "$RK_HARNESS" = vibe ] && [ "$event" != pre-tool ]; then
+  if [ "$event" = start ]; then
+    esc "$notice $OFF"
+    printf '{"system_message": "%s", "hook_specific_output": {"additional_context": "%s"}}\n' "$E" "$E"
+  else
+    esc "$notice"
+    printf '{"system_message": "%s"}\n' "$E"
+  fi
+  exit 0
+fi
 
 case "$event" in
   pre-tool) pre_tool ;;
