@@ -43,7 +43,12 @@ You cannot message the lead or another worker while you work: what touches anoth
 <!-- rk:for vibe -->
 Do not message the lead or another worker while you work: what touches another worker's work goes in your report.
 <!-- /rk:for -->
+<!-- rk:for claude-code codex none opencode -->
 Prefix scratch files with your name. Sub-lookups you start yourself need no TASK line and no ledger entry; tell each to write its full result to [[reports]]/[[name]]-r[[round]]-sub<k>.md, and read that file yourself.
+<!-- /rk:for -->
+<!-- rk:for vibe -->
+Prefix scratch files with your name.
+<!-- /rk:for -->
 <!-- rk:for claude-code codex none -->
 In a ledger repo run only a line that is read-only or temp-folder-only, a test run, a single rk command or a script in a temp folder; hand every other line to the lead as plain lines in a file. Send its path, then work on what does not wait for it.
 <!-- /rk:for -->

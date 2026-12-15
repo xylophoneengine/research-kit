@@ -43,7 +43,7 @@ Codex: the plugin's compact hooks (`rk hook`) write the state file before a comp
 opencode: the plugin's compact hooks (`rk hook`) write the state file before every compact and, once the compact is done, put the pointer to this session's newest handoff at the head of the next turn, for that turn only. When the start block or the pointer does not show after a compact, run `rk session-start --mode post` yourself.
 <!-- /rk:for -->
 <!-- rk:for vibe -->
-Vibe: no hook runs at a compact. The plugin notices it at your next message: it writes the state file then, and puts the pointer to this session's newest handoff at the head of that turn. When the start block or the pointer does not show after a compact, run `rk session-start --mode post` yourself.
+Vibe: no hook runs at a compact. The plugin notices it at the user's next message: it writes the state file then, and puts the pointer to this session's newest handoff at the head of that turn. When your context starts with a summary before that (a compact in the middle of a turn), run `rk session-start --mode post` at once. When the start block or the pointer does not show after a compact, run it yourself too.
 <!-- /rk:for -->
 <!-- rk:for none -->
 No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop, and `rk session-start --mode post` when a session resumes.

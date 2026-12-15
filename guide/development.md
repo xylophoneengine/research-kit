@@ -41,10 +41,12 @@ first on your shell's PATH is not the one that runs.
 - opencode runs the plugin in its background service, which has its own
   environment: put the dev `rk` on that service's PATH or name it in `RK_BIN`, and
   run `opencode service restart` after changing the plugin or that environment.
-- Vibe runs the hooks and the model's shell with the environment of the terminal
-  that started it: a dev `rk` first on that PATH, or named in `RK_BIN`, is the one
-  that runs. A session keeps the plugin files it started with: start a new one
-  after changing the plugin.
+- Vibe runs the hooks with the environment of the terminal that started it: a dev
+  `rk` first on that PATH, or named in `RK_BIN`, is the one the hooks run. The
+  model's shell is a login shell, so a profile that puts `~/.local/bin` first gives
+  it the installed `rk`, and a plain `rk` ignores `RK_BIN`: check `command -v rk`
+  in the model's shell. A session keeps the plugin files it started with: start a
+  new one after changing the plugin.
 
 ## Tests and the release gate
 

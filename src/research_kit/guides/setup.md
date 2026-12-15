@@ -30,9 +30,9 @@ whose start shows no research-kit block has untrusted hooks: ask the user to run
 opencode: the user installs the plugin and the skills once, in their own terminal
 (give the lines in their own message), from a local clone of research-kit: run
 `mkdir -p ~/.config/opencode/plugins`, then
-`ln -s <clone>/adapters/plugin/opencode/research-kit.js ~/.config/opencode/plugins/`,
+`ln -s <absolute path of the clone>/adapters/plugin/opencode/research-kit.js ~/.config/opencode/plugins/`,
 and add to `~/.config/opencode/opencode.json` the top-level entry
-`"skills": ["<clone>/adapters/plugin/skills"]`; then `opencode service restart`,
+`"skills": ["<absolute path of the clone>/adapters/plugin/skills"]`; then `opencode service restart`,
 which also loads a changed plugin. You never install it for them.
 rk must be found in two environments: the plugin's hooks run in opencode's
 background service, with that service's environment; the shell tool runs with the
@@ -51,10 +51,13 @@ approves every prompt unasked, and rk cannot tell such a session.
 Vibe (3.2.3 or later): the user links the plugin folder once, in their own terminal
 (give the lines in their own message), from a local clone of research-kit: run
 `mkdir -p ~/.vibe/plugins`, then
-`ln -s <clone>/adapters/plugin ~/.vibe/plugins/research-kit`. Then they start a
-new session. Its first message shows the line `research-kit <version>: session
-start block loaded`. A session that shows no such line has not loaded the plugin:
-ask the user to check the link and start a new session. You never link it for them.
+`ln -s <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit`
+(a relative path makes a link that points nowhere, and Vibe reports no error).
+Then they start a new session. Your own sign that the plugin loaded is the session
+start block in your context, with the line `verbs (vibe): ...`. The user sees the line
+`research-kit <version>: session start block loaded`, which may show only once the
+first message is sent. No start block in your context: ask the user to check the
+link and start a new session. You never link it for them.
 A session keeps the plugin files it started with: after an update, start a new one.
 `rk` must be on PATH or at `~/.local/bin/rk`. Under `--auto-approve` Vibe's own
 prompts are off; rk's refusals still hold. A Vibe hook cannot ask the user: a
@@ -194,8 +197,8 @@ The effort is printed, not passed: the thinking level stands in the agent file.
 Vibe's model list changes, and an unknown model id makes the spawn fail. A new
 model is one changed line. A new file counts from the next session on. Show the
 roster to the user and ask the user once (via {{ASK}}); rk writes nothing into
-`~/.vibe`, the user or you create the three files. Each one holds one model and
-its thinking level:
+`~/.vibe`: the user adds the three files, and you write them only when the user
+asks you to. Each one holds one model and its thinking level:
 
 `~/.vibe/agents/rk-expert.toml`:
 

@@ -62,11 +62,14 @@ terminal:
 
 ```
 mkdir -p ~/.config/opencode/plugins
-ln -s <clone>/adapters/plugin/opencode/research-kit.js ~/.config/opencode/plugins/
+ln -s <absolute path of the clone>/adapters/plugin/opencode/research-kit.js ~/.config/opencode/plugins/
 # in ~/.config/opencode/opencode.json add the top-level entry:
-#   "skills": ["<clone>/adapters/plugin/skills"]
+#   "skills": ["<absolute path of the clone>/adapters/plugin/skills"]
 opencode service restart
 ```
+
+`<absolute path of the clone>` is the full path of the folder `git clone` made
+(`pwd` inside it prints it).
 
 `rk` must be findable in two places: the plugin's hooks run in opencode's
 background service, with that service's environment, and the shell tool runs with
@@ -78,11 +81,14 @@ terminal:
 
 ```
 mkdir -p ~/.vibe/plugins
-ln -s <clone>/adapters/plugin ~/.vibe/plugins/research-kit
+ln -s <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit
 ```
 
-Then start a new Vibe session: its first message shows `research-kit <version>:
-session start block loaded`. The hooks look for `rk` in `$RK_BIN`, on `PATH`, then at
+`<absolute path of the clone>` is the full path of the folder `git clone` made
+(`pwd` inside it prints it); a relative link points nowhere, and Vibe reports no
+error. Then start a new Vibe session: it shows `research-kit <version>: session
+start block loaded`, perhaps only once you have sent the first message. If that line
+does not show, the plugin is not loaded: check the link. The hooks look for `rk` in `$RK_BIN`, on `PATH`, then at
 `~/.local/bin/rk`. More in [guide/install.md](guide/install.md).
 
 `/team` needs Claude Code's agent teams. Add this to `~/.claude/settings.json`

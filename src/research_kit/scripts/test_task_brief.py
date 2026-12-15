@@ -181,7 +181,8 @@ def test_vibe_brief_names_the_vibe_way() -> None:
     assert rule not in vb
     for gone in ("Edit/Write", "research-kit:fetcher", "Reported to lead", "/root",
                  "wait_agent", "apply_patch", "Send its path", "message to the lead",
-                 "background result", "sessionID", "opencode", "cannot message"):
+                 "background result", "sessionID", "opencode", "cannot message",
+                 "Sub-lookups"):  # a Vibe worker cannot start workers
         assert gone not in vb, gone
     for kept in ("reaches the lead by itself", "Do not message the lead",
                  "write_file and edit tools", "teammate-line guard", "4000",

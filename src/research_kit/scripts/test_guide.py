@@ -349,8 +349,10 @@ def test_vibe_parts_name_the_vibe_way() -> None:
     setup: str = _flat(rk(["guide", "setup", "--for", "vibe"])[1])
     for s in (
         "mkdir -p ~/.vibe/plugins",
-        "ln -s <clone>/adapters/plugin ~/.vibe/plugins/research-kit",
+        "ln -s <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit",
         "research-kit <version>: session start block loaded", "--auto-approve",
+        "`verbs (vibe): ...`", "may show only once the first message is sent",
+        "the user adds the three files", "only when the user asks you to",
         "rk's refusals still hold", "keeps the plugin files it started with",
         "~/.local/bin/rk", "no vibe tier line for <role>", "GOALS.md",
     ):
@@ -364,15 +366,20 @@ def test_vibe_parts_name_the_vibe_way() -> None:
         "reaches you by itself", "a closed task is denied: new work needs a new task",
         VIBE_ASK, "git reset --hard", "git stash drop", "git checkout <path>",
         "git checkout -f", "git restore", "git switch -f",
-        "overwrite uncommitted changes", "a delete line rk cannot read",
-        "every ask of a worker", "BLOCKED <file path>",
+        "overwrite uncommitted changes", "delete line rk cannot read is refused too",
+        "every ask of a worker", "BLOCKED <file path>", "git worktree remove",
+        "git branch -d", "`rk teardown --run`", "every ask of rk is a refusal there",
     ):
         assert s in team, s
+    assert "Denied outright" not in team, "on Vibe every ask is a refusal"
     assert "asked once" not in team and "Codex cannot ask" not in team
     assert "idle notice" not in team and "sessionID" not in team
     comp: str = _flat(rk(["guide", "compaction", "--for", "vibe"])[1])
     for s in ("`/compact`", "compact_context", "`extra_instructions`",
-              "never on your own initiative", "no hook runs at a compact"):
+              "never on your own initiative", "no hook runs at a compact",
+              "at the user's next message",
+              "starts with a summary before that (a compact in the middle of a turn), "
+              "run `rk session-start --mode post` at once"):
         assert s in comp, s
     assert "Skill tool" not in comp and "Instructions for this summary" not in comp
     waste: str = _flat(rk(["guide", "waste", "--for", "vibe"])[1])
@@ -380,6 +387,10 @@ def test_vibe_parts_name_the_vibe_way() -> None:
     assert "the lead asks the user first" in waste
     close: str = _flat(rk(["guide", "close", "--for", "vibe"])[1])
     assert "~/.vibe/logs/session/unified/<session id>/" in close and "child-" in close
+    assert "Vibe cannot ask: the user runs the plan's `--run` line in their own " \
+        "terminal" in close, "step 9"
+    waste_cc: str = _flat(rk(["guide", "waste", "--for", "claude-code"])[1])
+    assert 'git checkout -- "$f"' in waste_cc and "after a `cd` it cannot follow" in waste_cc
     for topic, word in (("zotero", "Zotero MCP tools Vibe shows"),
                         ("sync", "Vibe plugin update")):
         assert word in _flat(rk(["guide", topic, "--for", "vibe"])[1]), topic
@@ -453,14 +464,27 @@ def test_install_and_dev_docs_name_vibe_and_three_manifests() -> None:  # W8
     install: str = (REPO / "guide" / "install.md").read_text(encoding="utf-8")
     assert install.count("Optional: `opencode service set env") == 1, "doubled"
     for s in ("In Mistral Vibe (3.2.3 or later)", "mkdir -p ~/.vibe/plugins",
-              "ln -s <clone>/adapters/plugin ~/.vibe/plugins/research-kit",
               "--auto-approve", "~/.local/bin/rk"):
         assert s in install, s
+    # a relative link points nowhere and Vibe says nothing: the absolute path, in the
+    # three places that give the line (and for the opencode link, which is the same)
+    abs_: str = "<absolute path of the clone>"
+    setups: str = "".join(
+        _flat(rk(["guide", "setup", "--for", h])[1]) for h in ("vibe", "opencode"))
+    readme_text: str = (REPO / "README.md").read_text(encoding="utf-8")
+    for where, text in (("install.md", install), ("README.md", readme_text),
+                        ("setup", setups)):
+        assert f"ln -s {abs_}/adapters/plugin ~/.vibe/plugins/research-kit" in text, where
+        assert f"ln -s {abs_}/adapters/plugin/opencode/research-kit.js" in text, where
+        assert "ln -s <clone>" not in text, where
+    for where, text in (("install.md", install), ("README.md", readme_text)):
+        assert "plugin is not loaded: check the link" in _flat(text), where
     dev: str = (REPO / "guide" / "development.md").read_text(encoding="utf-8")
     flat: str = _flat(dev)
     assert "all three manifests" in flat and "`vibe.json`" in flat, flat
     assert "adapters/plugin/plugin.json" in flat, "the root manifest is named"
     assert "ai.mistral.vibe/hooks.toml" in flat
+    assert "`command -v rk`" in flat and "the hooks" in flat, "the hooks only"
     assert "both manifests" not in flat and "and both `adapters" not in flat
     readme: str = _flat((REPO / "README.md").read_text(encoding="utf-8"))
     assert "Claude Code, Codex, opencode and Mistral Vibe" in readme

@@ -29,7 +29,7 @@ TO-WASTE: <repo-relative path> -- <reason>
 The lead moves them. If n > 0, your final answer adds `TO-WASTE: <n>` after the DONE line.
 Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration.
 Do not message the lead or another worker while you work: what touches another worker's work goes in your report.
-Prefix scratch files with your name. Sub-lookups you start yourself need no TASK line and no ledger entry; tell each to write its full result to <repo>/pm/stages/01-software-demo/notes/team/sr2-r1-sub<k>.md, and read that file yourself.
+Prefix scratch files with your name.
 In a ledger repo run only a line that is read-only or temp-folder-only, a test run, a single rk command or a script in a temp folder; hand every other line to the lead as plain lines in a file. Do first what does not wait for it, then end with `BLOCKED <that file's path>`: the lead runs the lines and resumes you with the output.
 The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused, and the lead runs it. Change files with the write_file and edit tools, never with a shell heredoc, `sed -i` or a script.
 Lead adds below: Team, Scratch folder, kind appends.

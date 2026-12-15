@@ -69,8 +69,7 @@ On Vibe only a `vibe` line counts; its second field is an agent file's name
 (the spawn's `config_name`). With no line for a role rk has no default:
 `rk task-brief` prints `no vibe tier line for <role>: the worker runs on the session's model`,
 and the spawn carries one line of `instructions`, no `config_name`. The effort is
-printed, never passed: the agent file holds it (`rk guide setup` shows the default
-roster). A critic of an expert's work runs on another model family: in the
+printed, never passed: the agent file holds it. A critic of an expert's work runs on another model family: in the
 default roster, spawn it with `rk-senior`.
 <!-- /rk:for -->
 
@@ -235,8 +234,8 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    line `DONE <review path>`, which reaches you as a background result.
 <!-- /rk:for -->
 <!-- rk:for vibe -->
-   On Vibe they live in the review file too; the final answer is the single
-   line `DONE <review path>`, which reaches you by itself.
+   On Vibe they live in the review file; the final answer is the single line
+   `DONE <review path>`, which reaches you by itself.
 <!-- /rk:for -->
 
    `<REVIEWS>`: repo with `pm/` in full mode and a stage this session claims =
@@ -367,17 +366,18 @@ every ask of a worker (it gets no prompt). A refusal with no such path: the work
 you take it to the user.
 <!-- /rk:for -->
 <!-- rk:for vibe -->
-A hook refusal on Vibe is the tool's error with rk's reason. Vibe hooks cannot ask:
-an ask of rk comes back as a refusal that ends with `Vibe hooks cannot ask: the
-user runs this line in their own terminal.` You take that line to the user, who
-runs it there. A worker's refused line goes to you as plain lines in a file: it does
-first what does not wait, then ends with `BLOCKED <file path>`; you run the lines
-and follow up with the output. A refused delete becomes a `TO-WASTE:` line in the
-report. Denied outright: `git reset --hard`, `git stash drop` or `clear`,
-`git checkout <path>`, `git checkout -f`, `git restore` and `git switch -f` when
-they would overwrite uncommitted changes, a delete line rk cannot read, and
-every ask of a worker. A refusal with no such path: the worker
-ends with `BLOCKED` and the reason; you take it to the user.
+A hook refusal on Vibe is the tool's error with rk's reason. Vibe hooks cannot ask,
+so every ask of rk is a refusal there, ending with `Vibe hooks cannot ask: the
+user runs this line in their own terminal.` rk refuses what it would ask about
+elsewhere: `git worktree remove`, `git branch -d`, `git reset --hard`,
+`git stash drop` or `clear`, `git checkout <path>`, `git checkout -f`, `git restore`
+and `git switch -f` when they would overwrite uncommitted changes, and
+`rk teardown --run`. You take such a line to the user, who runs it. A delete line
+rk cannot read is refused too, and so is every ask of a worker. A worker's refused
+line goes to you as plain lines in a file: it does first what does not wait, then
+ends with `BLOCKED <file path>`; you run the lines and follow up with the output.
+A refused delete becomes a `TO-WASTE:` line in the report. A refusal with no such
+path: the worker ends with `BLOCKED` and the reason; you take it to the user.
 <!-- /rk:for -->
 
 ## Talking to the user

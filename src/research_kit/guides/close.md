@@ -125,6 +125,10 @@ finished record in front of the user.
    stay; name them to the user. It writes no ledger event, so it runs after
    step 8. Why: a finished task's worktree and branch are not left behind, and
    nothing unmerged or unclean is removed.
+<!-- rk:for vibe -->
+   Vibe cannot ask: the user runs the plan's `--run` line in their own terminal; a
+   teammate never runs it.
+<!-- /rk:for -->
 
 Edits made after a critic's YES go into the close note of their task
 (`rk guide team`, step 6).
