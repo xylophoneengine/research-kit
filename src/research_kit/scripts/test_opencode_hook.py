@@ -576,12 +576,17 @@ def test_harness_reader_mirrors_caps_detect() -> None:  # R9, I3
     cp: ModuleType = cx.load("caps_rd", "caps.py")
     assert hm.HOOK_DETECT == cp.DETECT  # drift: hook.py keeps its own copy (D-288)
     assert hm.STDIN_CWD == frozenset({"codex", "opencode"})
-    with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t"):
+    with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",
+             VIBE_SESSION=None):
         assert hm._harness() == "" and hm._harness(cli=True) == "opencode"
-    with env(RK_HARNESS="", OPENCODE_SESSION_ID=None, CODEX_THREAD_ID="t"):
+    with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",
+             VIBE_SESSION="1"):  # a Vibe shell carries the others: vibe first
+        assert hm._harness(cli=True) == "vibe"
+    with env(RK_HARNESS="", OPENCODE_SESSION_ID=None, CODEX_THREAD_ID="t",
+             VIBE_SESSION=None):
         assert hm._harness(cli=True) == "codex"
     with env(RK_HARNESS=None, OPENCODE_SESSION_ID=None, CODEX_THREAD_ID=None,
-             CLAUDE_CODE_SESSION_ID=None):
+             CLAUDE_CODE_SESSION_ID=None, VIBE_SESSION=None):
         assert hm._harness(cli=True) == ""
     with env(RK_HARNESS="claude-code", OPENCODE_SESSION_ID="ses_x"):
         assert hm._harness(cli=True) == "claude-code"

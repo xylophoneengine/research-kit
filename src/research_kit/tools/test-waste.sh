@@ -3,7 +3,7 @@
 # (default: a new dir under $TMPDIR) and leaves them there (nothing is deleted).
 # Prints FAIL lines, "waste tests ok" when all pass; exits 1 on any failure.
 set -uo pipefail
-unset CDPATH CODEX_THREAD_ID OPENCODE_SESSION_ID RK_HARNESS
+unset CDPATH CODEX_THREAD_ID OPENCODE_SESSION_ID VIBE_SESSION RK_VIBE_PID RK_HARNESS
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 W="$HERE/waste.sh"
 base="${WASTE_TEST_DIR:-${TMPDIR:-/tmp}}"

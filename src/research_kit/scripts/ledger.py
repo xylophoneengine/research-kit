@@ -145,6 +145,7 @@ RK_SID_ENV: str = "RK_SESSION_ID"  # set by the hooks; read first (arch1-r6 I6)
 SID_CHAIN: tuple[str, ...] = (
     RK_SID_ENV, "OPENCODE_SESSION_ID", "CODEX_THREAD_ID", SID_ENV
 )
+VIBE_WALK_MAX: int = 20  # parent pids `vibe_session` looks at
 SID_NAMES: str = (  # messages
     "RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID"
 )
@@ -591,6 +592,46 @@ def session_id() -> str:
         sid: str = os.environ.get(var, "").strip()
         if sid:
             return sid
+    return ""
+
+
+def vibe_session() -> str:
+    """The id of the Vibe session this process runs under (0.3.5 W3, K1): one
+    `ps -A -o pid=,ppid=` call (2 s limit), then from this process's parent upward, at
+    most VIBE_WALK_MAX pids, the first one with a non-empty `session` string in
+    <cache>/research-kit/vibe/<pid>.json (<cache> = $XDG_CACHE_HOME when absolute,
+    else ~/.cache; the hook writes the file, hook.py). '' when `ps` is missing, fails
+    or is slow, or no pid has a usable file: never an id of another tool."""
+    try:
+        text: str = subprocess.check_output(
+            ["ps", "-A", "-o", "pid=,ppid="], stderr=subprocess.DEVNULL, timeout=2,
+            text=True, errors="replace",
+        )
+        xdg: str = os.environ.get("XDG_CACHE_HOME", "")
+        base: Path = (Path(xdg) if os.path.isabs(xdg) else Path.home() / ".cache")
+    except (OSError, RuntimeError, subprocess.SubprocessError):  # no ps, no home
+        return ""
+    parent: dict[str, str] = {}
+    for line in text.splitlines():
+        cols: list[str] = line.split()
+        if len(cols) == 2 and all(c.isascii() and c.isdigit() for c in cols):
+            parent[cols[0]] = cols[1]
+    pid: str = str(os.getppid())
+    for _ in range(VIBE_WALK_MAX):
+        try:
+            data: object = json.loads(
+                (base / "research-kit" / "vibe" / f"{pid}.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+        except (OSError, ValueError):  # no file, or one that is not JSON: go on up
+            data = None
+        sid: object = data.get("session") if isinstance(data, dict) else None
+        if isinstance(sid, str) and sid.strip():
+            return sid.strip()
+        pid = parent.get(pid, "")
+        if not pid:
+            break
     return ""
 
 

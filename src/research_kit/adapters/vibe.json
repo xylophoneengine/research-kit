@@ -1,0 +1,52 @@
+{
+  "harness": "vibe",
+  "detect": {"env": "VIBE_SESSION"},
+  "verbs": {
+    "ASK": {
+      "short": "ask_user_question",
+      "form": "the question tool; headless runs have none: then rk add deferred --owner user"
+    },
+    "SPAWN": {
+      "short": "agents.spawn",
+      "form": "agents.spawn with name = the roster name, the rk task-brief text as message, config_name from the tier line, else one-line instructions (required without one)"
+    },
+    "MESSAGE": {
+      "short": "agents.send_message",
+      "form": "agents.send_message with agent_path /root/<name> and the new work as message"
+    },
+    "ROSTER": {
+      "short": "agents.list",
+      "form": "agents.list, with rk list for the running tasks and their owners"
+    },
+    "DONE": {
+      "short": "report-file",
+      "form": "the report file, then a final answer DONE <report path> or BLOCKED <reason>, which reaches the lead by itself"
+    },
+    "WAIT": {
+      "short": "wait",
+      "form": "the wait tool, which returns when a worker has answered; capped, never a poll"
+    }
+  },
+  "guards": {
+    "delete": {
+      "event": "pre-tool",
+      "rule": "no rm, rmdir or git rm in a repo: a file goes to pm/waste with waste.sh, which the lead runs"
+    },
+    "ledger": {
+      "event": "pre-tool",
+      "rule": "no hand edit of pm/ledger.jsonl, pm/STATUS.md or the viewer stores, by shell or by the write_file or edit tool: every ledger write goes through rk"
+    },
+    "brief": {
+      "event": "pre-tool",
+      "rule": "a team brief (DELIVERABLE: ...) is checked by rk brief-check before agents.spawn sends it; a refusal names what is missing"
+    },
+    "teammate-line": {
+      "event": "pre-tool",
+      "rule": "a teammate's shell line in a ledger repo that is not provably read-only or temp-folder-only is refused; the lead runs it"
+    },
+    "report-name": {
+      "event": null,
+      "rule": "a REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*.md name is advisory here: a report may carry any name"
+    }
+  }
+}

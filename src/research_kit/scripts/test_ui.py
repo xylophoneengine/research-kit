@@ -45,6 +45,8 @@ os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # hermetic: no claims (S-6 R2)
 os.environ.pop("RK_SESSION_ID", None)  # read first by the core (arch1-r6 I6)
 os.environ.pop("CODEX_THREAD_ID", None)  # a Codex shell sets it; read by the core
 os.environ.pop("OPENCODE_SESSION_ID", None)  # an opencode shell sets it; same
+os.environ.pop("VIBE_SESSION", None)  # a Vibe shell sets it; rk looks the id up
+os.environ.pop("RK_VIBE_PID", None)
 
 # main() writes a state file: never into the real ~/.cache, whatever a test does.
 _STATE_ROOT: str = tempfile.mkdtemp(prefix="rk-ui-state-")

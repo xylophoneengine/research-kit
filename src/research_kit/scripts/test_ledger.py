@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
@@ -38,6 +39,8 @@ os.environ.pop(L.SID_ENV, None)
 os.environ.pop("RK_SESSION_ID", None)
 os.environ.pop("CODEX_THREAD_ID", None)
 os.environ.pop("OPENCODE_SESSION_ID", None)
+os.environ.pop("VIBE_SESSION", None)  # a Vibe shell sets it; same
+os.environ.pop("RK_VIBE_PID", None)
 os.environ["RK_HARNESS"] = "claude-code"  # the pinned texts are Claude Code's; rows for
 # another harness set it with env(...)
 # the hooks build a lookup index: in a temp dir, never under the user's home cache
@@ -2284,6 +2287,81 @@ def test_session_id_lookup() -> None:  # arch1-r6 R12, I6
         with env(RK_SESSION_ID=None, CLAUDE_CODE_SESSION_ID="cc-sess"):
             lrun(repo, "start", "T-1")
         assert [e.get("sid") for e in jl(repo)] == ["rk-sess", "cc-sess"]
+
+
+def _vibe_file(cache: Path, pid: int, text: str) -> None:
+    folder: Path = cache / "research-kit" / "vibe"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{pid}.json").write_text(text, encoding="utf-8")
+
+
+def _rk_token(repo: Path, cache: Path, **extra: str) -> str:
+    """`rk token` as a child of this runner, VIBE_SESSION set, a clean environment."""
+    e: dict[str, str] = {
+        "PATH": "/usr/bin:/bin", "HOME": str(cache), "XDG_CACHE_HOME": str(cache),
+        "RK_INDEX_DIR": str(cache / "i"), "VIBE_SESSION": "1",
+    }
+    e.update(extra)
+    r: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, "-I", str(RK_PY), "token", "--repo", str(repo)],
+        env=e, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert r.returncode == 0, r
+    return r.stdout
+
+
+def test_vibe_session_lookup() -> None:  # 0.3.5 T1, W3, K1
+    """A child rk walks up its parents to the nearest pid with a vibe/<pid>.json and
+    uses its id; broken JSON, a missing folder, an id that is no string: ''."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        cache: Path = Path(d) / "cache"
+        me: int = os.getpid()  # rk's parent
+        up: int = os.getppid()  # rk's grandparent
+        assert _rk_token(repo, cache) == ""  # no vibe folder at all
+        _vibe_file(cache, up, json.dumps({"session": "grandpa-1111"}))
+        assert _rk_token(repo, cache) == "grandpa-\n"  # the grandparent's file
+        _vibe_file(cache, me, json.dumps({"session": "nearest00-2222"}))
+        assert _rk_token(repo, cache) == "nearest0\n"  # the nearest wins
+        _vibe_file(cache, me, "{")  # broken: skipped, the next one up answers
+        assert _rk_token(repo, cache) == "grandpa-\n"
+        for bad in ('{"session": 5}', '{"session": ""}', '{"session": "  "}',
+                    "[]", '"x"', "{}"):
+            _vibe_file(cache, me, bad)
+            _vibe_file(cache, up, bad)
+            assert _rk_token(repo, cache) == "", bad
+        # a relative XDG_CACHE_HOME is ignored (XDG spec): ~/.cache under HOME
+        _vibe_file(cache / ".cache", me, json.dumps({"session": "viahome0-3333"}))
+        assert _rk_token(repo, cache, XDG_CACHE_HOME="rel") == "viahome0\n"
+        # no ps on PATH: ''
+        assert _rk_token(repo, cache, PATH=str(Path(d) / "nobin")) == ""
+
+
+def test_vibe_session_walk_limits() -> None:  # 0.3.5 T1: 20 steps, cycles, timeout
+    with tempfile.TemporaryDirectory() as d:
+        cache: Path = Path(d) / "cache"
+        bindir: Path = Path(d) / "bin"
+        bindir.mkdir()
+        ps: Path = bindir / "ps"
+        start: int = os.getppid()
+        chain: list[int] = [start, *range(900001, 900040)]
+        rows: str = "".join(f"{a} {b}\\n" for a, b in zip(chain, chain[1:]))
+        ps.write_text(f'#!/bin/sh\nprintf "{rows}"\n')
+        ps.chmod(0o755)
+        with env(PATH=f"{bindir}:/usr/bin:/bin", XDG_CACHE_HOME=str(cache)):
+            assert L.vibe_session() == ""
+            _vibe_file(cache, chain[19], json.dumps({"session": "step-20"}))
+            assert L.vibe_session() == "step-20"  # the 20th pid is still read
+            (cache / "research-kit" / "vibe" / f"{chain[19]}.json").unlink()
+            _vibe_file(cache, chain[20], json.dumps({"session": "step-21"}))
+            assert L.vibe_session() == ""  # the 21st is not
+            ps.write_text(f'#!/bin/sh\nprintf "{start} {start}\\n"\n')  # a cycle
+            assert L.vibe_session() == ""
+            ps.write_text("#!/bin/sh\nsleep 5\n")  # slower than the 2 s limit
+            t0: float = time.monotonic()
+            assert L.vibe_session() == "" and time.monotonic() - t0 < 4
+            ps.write_text("#!/bin/sh\nexit 3\n")
+            assert L.vibe_session() == ""
 
 
 def test_sid_token() -> None:  # D-497, R15, I9 (DB-256)

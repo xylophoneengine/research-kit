@@ -54,6 +54,7 @@ SID_CHAIN: tuple[str, ...] = (
 # the harness detection order of a CLI verb (`_harness(cli=True)`): its own copy of
 # caps.DETECT (D-288); test_opencode_hook compares the two
 HOOK_DETECT: tuple[tuple[str, str], ...] = (
+    ("vibe", "VIBE_SESSION"),
     ("opencode", "OPENCODE_SESSION_ID"),
     ("codex", "CODEX_THREAD_ID"),
     ("claude-code", "CLAUDE_CODE_SESSION_ID"),

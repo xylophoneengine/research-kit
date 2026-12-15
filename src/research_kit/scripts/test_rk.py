@@ -2216,7 +2216,8 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
         k: os.environ.get(k)
         for k in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "RK_BIN",
                   "XDG_CACHE_HOME", "CLAUDE_CODE_SESSION_ID", "RK_SESSION_ID",
-                  "CODEX_THREAD_ID", "OPENCODE_SESSION_ID")
+                  "CODEX_THREAD_ID", "OPENCODE_SESSION_ID", "VIBE_SESSION",
+                  "RK_VIBE_PID")
     }
     with tempfile.TemporaryDirectory() as d:
         repo: Path = Path(d) / "repo"
@@ -2238,6 +2239,8 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
         os.environ.pop("RK_SESSION_ID", None)
         os.environ.pop("CODEX_THREAD_ID", None)
         os.environ.pop("OPENCODE_SESSION_ID", None)
+        os.environ.pop("VIBE_SESSION", None)
+        os.environ.pop("RK_VIBE_PID", None)
         state: Path = Path(d) / "cache" / "research-kit" / "sessions" / "rk-test-sid.json"
         try:
             sys.stdout = pipe  # stdin: the runner's empty one (DB-136, DB-197)
@@ -2541,6 +2544,60 @@ def test_ledger_and_rkindex_load_through_rk() -> None:  # DB-213
 
 def test_search_is_still_the_ledger_command() -> None:  # contract 5
     assert "search" in rk.ledger.COMMANDS and "search" not in rk.RECALL_COMMANDS
+
+
+def test_vibe_lookup_never_takes_an_inherited_id() -> None:  # 0.3.5 T1, Review 1
+    """Under VIBE_SESSION a plain rk call takes the id of the Vibe session found
+    through the parent processes, never one a Claude Code, Codex or opencode shell
+    left in the environment; an RK_SESSION_ID wins and no `ps` runs."""
+    inherited: dict[str, str] = {
+        "CLAUDE_CODE_SESSION_ID": "cc-inherited", "CODEX_THREAD_ID": "cx-inherited",
+        "OPENCODE_SESSION_ID": "ses_oc-inherited",
+    }
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = Path(d) / "repo"
+        (repo / "pm").mkdir(parents=True)
+        (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
+        cache: Path = Path(d) / "cache"
+        bindir: Path = Path(d) / "bin"
+        bindir.mkdir()
+        calls: Path = Path(d) / "ps-calls"
+        stub: Path = bindir / "ps"  # the real ps, logged
+        stub.write_text(f'#!/bin/sh\necho x >> "{calls}"\nexec /bin/ps "$@"\n')
+        stub.chmod(0o755)
+
+        def rk_out(argv: list[str], **extra: str) -> str:
+            e: dict[str, str] = {
+                "PATH": f"{bindir}:/usr/bin:/bin", "HOME": d,
+                "XDG_CACHE_HOME": str(cache), "RK_INDEX_DIR": str(Path(d) / "i"),
+            }
+            e.update(extra)
+            r: subprocess.CompletedProcess[str] = subprocess.run(
+                [sys.executable, "-I", str(RK_PY), *argv], env=e, input="",
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+            return r.stdout
+
+        def token(**extra: str) -> str:
+            return rk_out(["token", "--repo", str(repo)], **extra)
+
+        vibe: dict[str, str] = {"VIBE_SESSION": "1", **inherited}
+        assert token(**vibe) == "", "an inherited id was taken"
+        assert calls.is_file(), "the parent walk did not run"
+        folder: Path = cache / "research-kit" / "vibe"
+        folder.mkdir(parents=True)
+        (folder / f"{os.getpid()}.json").write_text(
+            json.dumps({"session": "vibe-sess-1"}), encoding="utf-8"
+        )
+        assert token(**vibe) == "vibe-ses\n"
+        calls.unlink()
+        assert token(**vibe, RK_SESSION_ID="x") == "x\n", "RK_SESSION_ID must win"
+        assert not calls.exists(), "ps ran although RK_SESSION_ID was set"
+        rk_out(["hook", "start"], **vibe)  # the hook never looks the session up
+        assert not calls.exists(), "ps ran for rk hook"
+        # no VIBE_SESSION: the chain is as it was, and no ps runs
+        assert token(CLAUDE_CODE_SESSION_ID="cc-inherited") == "cc-inher\n"
+        assert not calls.exists(), "ps ran outside Vibe"
 
 
 def _ledger_tests() -> list[tuple[str, Callable[[], None]]]:
