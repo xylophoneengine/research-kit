@@ -2405,7 +2405,7 @@ def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6
     sem: ModuleType = rk._semantic()
     items: list[str] = re.findall(r"(?m)^\s*'([^']+)',?\s*$", ex.group(1))
     assert [i.split(";")[0] for i in items] == [
-        "onnxruntime>=1.32", "tokenizers>=0.23", "numpy"
+        "onnxruntime>=1.32", "tokenizers>=0.23,<1", "numpy"
     ], items
     for i in items:
         assert i.split(";", 1)[1].strip() == sem.MARKER, i
