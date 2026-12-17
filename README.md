@@ -86,10 +86,11 @@ ln -s <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit
 
 `<absolute path of the clone>` is the full path of the folder `git clone` made
 (`pwd` inside it prints it); a relative link points nowhere, and Vibe reports no
-error. Then start a new Vibe session: it shows `research-kit <version>: session
-start block loaded`, perhaps only once you have sent the first message. If that line
-does not show, the plugin is not loaded: check the link. The hooks look for `rk` in `$RK_BIN`, on `PATH`, then at
-`~/.local/bin/rk`. More in [guide/install.md](guide/install.md).
+error. Then start a new Vibe session in a repo set up with `rk init`: it shows
+`research-kit <version>: session start block loaded`, perhaps only once you have
+sent the first message. If that line does not show there, the plugin is not loaded:
+check the link. In any other repo the plugin says nothing at the start. The hooks
+look for `rk` in `$RK_BIN`, on `PATH`, then at `~/.local/bin/rk`. More in [guide/install.md](guide/install.md).
 
 `/team` needs Claude Code's agent teams. Add this to `~/.claude/settings.json`
 (merge it into an existing `env` block):

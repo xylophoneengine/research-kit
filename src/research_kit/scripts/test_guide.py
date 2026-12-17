@@ -478,7 +478,9 @@ def test_install_and_dev_docs_name_vibe_and_three_manifests() -> None:  # W8
         assert f"ln -s {abs_}/adapters/plugin/opencode/research-kit.js" in text, where
         assert "ln -s <clone>" not in text, where
     for where, text in (("install.md", install), ("README.md", readme_text)):
-        assert "plugin is not loaded: check the link" in _flat(text), where
+        assert "does not show there, the plugin is not loaded: check the link" in (
+            _flat(text)
+        ), where
     dev: str = (REPO / "guide" / "development.md").read_text(encoding="utf-8")
     flat: str = _flat(dev)
     assert "all three manifests" in flat and "`vibe.json`" in flat, flat
