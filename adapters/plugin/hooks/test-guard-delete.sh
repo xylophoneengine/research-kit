@@ -539,8 +539,8 @@ reason="$(jq -n '{tool_input:{command:"git stash drop; git branch -d b"},agent_i
 case "$reason" in *"TO-WASTE:"*) ;; *) echo "FAIL subagent mixed ask lacks TO-WASTE: $reason"; fail=1;; esac
 # DB-260 (0.3.5 W9): git checkout / restore / switch that overwrite uncommitted changes. $GR: a.txt
 # and docs/d.txt changed, b.txt and docs/c.txt clean, branches topic and docs; $GC: the same, all clean
-GR="$(mktemp -d)"; GC="$(mktemp -d)"
-for d in "$GR" "$GC"; do
+GR="$(mktemp -d)"; GC="$(mktemp -d)"; GT="$(mktemp -d)" # $GT: for paths whose place is taken
+for d in "$GR" "$GC" "$GT"; do
   mkdir "$d/docs"; for f in a.txt b.txt docs/c.txt docs/d.txt f; do echo one > "$d/$f"; done
   { git -C "$d" init -q && git -C "$d" add . &&
     git -C "$d" -c user.name=pat -c user.email=pat@example.invalid commit -qm one &&
@@ -635,6 +635,19 @@ echo mine > "$GC/a.txt"
 T_CWD="$GC" t ask 'git checkout -- f a.txt'; T_CWD="$GC" t ask 'git checkout .'
 git -C "$GC" rm -q --cached a.txt
 for c in 'git checkout HEAD -- a.txt' 'git checkout -f topic' 'cd docs && git checkout HEAD -- ../a.txt'; do T_CWD="$GC" t ask "$c"; done
+# crit1 v2 1: to bring a deleted file back, git deletes what took its place: a folder with all
+# in it, or a file or link where its own folder was
+mv "$GT/a.txt" "$FM/a.txt"; mkdir "$GT/a.txt"; echo mine > "$GT/a.txt/new"
+for c in 'git checkout -- a.txt' 'git checkout a.txt' 'git restore a.txt' 'git checkout .' 'git checkout -f topic' 'git switch -f topic' \
+  'cd docs && git checkout -- ../a.txt'; do
+  T_CWD="$GT" t ask "$c"
+done
+mv "$GT/docs" "$FM/docs" # plainly gone, the folder too
+for c in 'git checkout -- docs/d.txt' 'git restore docs' 'git checkout HEAD -- docs/c.txt docs/d.txt'; do T_CWD="$GT" t none "$c"; done
+echo mine > "$GT/docs"
+for c in 'git checkout -- docs/d.txt' 'git restore docs/d.txt' 'git checkout HEAD docs/d.txt'; do T_CWD="$GT" t ask "$c"; done
+mv "$GT/docs" "$FM/docs-file"; ln -s "$FM" "$GT/docs"
+T_CWD="$GT" t ask 'git checkout -- docs/d.txt'
 # a git that does not answer in 2 s: it asks, also for a clean file
 FG="$(mktemp -d)"; printf '#!/bin/sh\nexec sleep 20\n' > "$FG/git"; chmod +x "$FG/git"
 s0=$SECONDS; PATH="$FG:$PATH" T_CWD="$GR" t ask 'git checkout -- b.txt'

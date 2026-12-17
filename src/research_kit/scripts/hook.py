@@ -88,10 +88,11 @@ STDIN_CWD: frozenset[str] = frozenset({"codex", "opencode"})
 # ssh and after a cd that _cd_to or `follow` in _Judge.line does not follow (there only
 # -- <path>, a PATH_WORD, a second operand or -f count); git checkout "$f", which may be
 # a branch (git checkout -- "$f" is read); a folder that an earlier command of the line
-# moves away before the cd, or that CDPATH finds elsewhere; git checkout -p / restore -p
-# without a path, --ours / --theirs of a file without a conflict, an untracked file that
-# a checkout overwrites, git reset --merge, git checkout-index -f, shred -u, git
-# update-ref -d, bash <(...), Python
+# moves away before the cd, or that CDPATH finds elsewhere; a cd inside eval or a
+# sourced script (eval 'cd x'; git ... and source x.sh; git ...: the guard still reads
+# the old folder); git checkout -p / restore -p without a path, --ours / --theirs of a
+# file without a conflict, an untracked file that a checkout overwrites, git reset
+# --merge, git checkout-index -f, shred -u, git update-ref -d, bash <(...), Python
 # from-imports (from os import remove), node / perl code in a script file, on stdin or
 # under a computed or aliased name, bun's own delete calls (Bun.$, Bun.file().delete():
 # crit8 m5), and commands that overwrite (>, cp, mv) pass.
@@ -1970,16 +1971,28 @@ def _would_lose(paths: list[str], cwd: str) -> bool:
     rc, out = _git_out(
         cwd, ["status", "--porcelain", "-z", "--untracked-files=no", "--", *paths]
     )
-    # a deleted file (" D", "D ") comes back, nothing is lost; but git rm --cached
-    # leaves the file, with its changes, on disk
-    left: list[str] = [e for e in out.split("\0") if e and e[:2] != " D"]
-    if rc != 0 or any(e[:2] != "D " for e in left):
+    gone: list[str] = [e for e in out.split("\0") if e]
+    if rc != 0 or any(e[:2] not in (" D", "D ") for e in gone):
         return True
-    if not left:
+    if not gone:
         return False
+    # a deleted file comes back and nothing is lost, unless its place is taken
     rc, top = _git_out(cwd, ["rev-parse", "--show-toplevel"])
-    top = top.rstrip("\n")
-    return rc != 0 or any(os.path.lexists(os.path.join(top, e[3:])) for e in left)
+    return rc != 0 or any(_taken(top.rstrip("\n"), e[3:]) for e in gone)
+
+
+def _taken(top: str, name: str) -> bool:
+    """git deletes something to bring the file `name` of the repo `top` back: what is
+    on disk there (the file git rm --cached left, a folder with all in it), or a file
+    or link where one of its folders was."""
+    at: str = top
+    for part in name.split("/"):
+        at = os.path.join(at, part)
+        if not os.path.lexists(at):
+            return False
+        if os.path.islink(at) or not os.path.isdir(at):
+            return True
+    return True
 
 
 def _cd_to(words: list[str], cwd: str) -> str:
