@@ -645,7 +645,7 @@ done
 mv "$GT/docs" "$FM/docs" # plainly gone, the folder too
 for c in 'git checkout -- docs/d.txt' 'git restore docs' 'git checkout HEAD -- docs/c.txt docs/d.txt'; do T_CWD="$GT" t none "$c"; done
 echo mine > "$GT/docs"
-for c in 'git checkout -- docs/d.txt' 'git restore docs/d.txt' 'git checkout HEAD docs/d.txt'; do T_CWD="$GT" t ask "$c"; done
+for c in 'git checkout -- docs/d.txt' 'git checkout docs/d.txt' 'git restore docs/d.txt' 'git checkout HEAD docs/d.txt'; do T_CWD="$GT" t ask "$c"; done
 mv "$GT/docs" "$FM/docs-file"; ln -s "$FM" "$GT/docs"
 T_CWD="$GT" t ask 'git checkout -- docs/d.txt'
 # a git that does not answer in 2 s: it asks, also for a clean file

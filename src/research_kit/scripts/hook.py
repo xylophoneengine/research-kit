@@ -2057,11 +2057,12 @@ def _overwritten(
 
 def _is_path(word: str, cwd: str) -> bool:
     """The first operand of a git checkout without -- is a path: from its text alone
-    (PATH_WORD, find's {}), or it exists in `cwd` (known) and names no commit (git
-    switches to a branch docs although a folder docs exists)."""
+    (PATH_WORD, find's {}), or it exists in `cwd` (known), itself or a file where one
+    of its folders was, and names no commit (git switches to a branch docs although a
+    folder docs exists)."""
     if word == "{}" or PATH_WORD.search(word):
         return True
-    return bool(cwd) and os.path.lexists(os.path.join(cwd, word)) and bool(
+    return bool(cwd) and _taken(cwd, word) and bool(
         _git_out(cwd, ["rev-parse", "-q", "--verify", word + "^{commit}"])[0]
     )
 
