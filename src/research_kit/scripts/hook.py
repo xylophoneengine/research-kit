@@ -4110,8 +4110,9 @@ def _vibe_in(data: dict[str, object]) -> dict[str, object]:
     keeps its name); agent_id = session_id for a worker, which is a `child-` session
     and nothing else (V24: a forked or rewound lead has a parent_session_id too);
     process.start's cwd as `workdir` (K3), file_path absolute (both as Vibe resolves
-    them), a spawn's instructions and message as the one `prompt` a brief is looked
-    for in. The keys Vibe sends stay."""
+    them; it strips the path of an edit only, here write_file's too), a spawn's
+    instructions and message as the one `prompt` a brief is looked for in. The keys
+    Vibe sends stay."""
     tool: str = _field(data, "tool_name")
     sid: str = _field(data, "session_id")
     given: object = data.get("tool_input")
@@ -4120,7 +4121,7 @@ def _vibe_in(data: dict[str, object]) -> dict[str, object]:
     if tool == "process.start":
         inp["workdir"] = os.path.expanduser(_field(data, "tool_input", "cwd").strip())
     elif tool in ("file_system.write_file", "file_system.edit"):
-        path: str = _field(data, "tool_input", "file_path")
+        path: str = _field(data, "tool_input", "file_path").strip()
         inp["file_path"] = (
             os.path.join(cwd, os.path.expanduser(path)) if path else ""
         )
@@ -4160,9 +4161,11 @@ def _vibe_write_guard(data: dict[str, object]) -> int:
     quote) is judged by delete words alone, as a line over MAX_CMD: `it's done` passes,
     `rm x; echo it's` does not, nor does the harmless `it's clean` (the cost). Bytes
     that are no text are refused. A control key passes, and one typed before a word is
-    a space, so it hides no `rm` (Enter, \\r, ends a line). Ceilings: a line split over
+    a space, as is a terminal escape sequence (an arrow key, the marks of a bracketed
+    paste), so it hides no `rm` (Enter, \\r, ends a line). Ceilings: a line split over
     two calls; editing keys are not played; an unreadable ledger write or ask; a
-    worker's waste.sh line outside a ledger repo."""
+    worker's waste.sh line outside a ledger repo; code typed into a running Python
+    (`os.remove('x')`, `open('pm/ledger.jsonl', 'w')`), as for code on stdin."""
     raw: str = _field(data, "tool_input", "bytesBase64")
     text: str = _field(data, "tool_input", "text")
     if not raw and not text:
@@ -4177,7 +4180,10 @@ def _vibe_write_guard(data: dict[str, object]) -> int:
             text += base64.b64decode(raw, validate=True).decode("utf-8")
         except ValueError:  # no base64 (binascii.Error), or no UTF-8
             return _deny(VIBE_BYTES)
-    line: str = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", text.replace("\r", "\n"))
+    line: str = re.sub(
+        r"\x1b(?:\[[0-?]*[A-Z~]|O[A-Z])|[\x00-\x08\x0b-\x1f\x7f]", " ",
+        text.replace("\r", "\n"),
+    )
     kind, why, _, loses = _verdict(line, False, ledger)
     if kind == "ledger":
         return _deny(_guarded_reason(why))
@@ -4207,19 +4213,22 @@ def _vibe_count(data: dict[str, object]) -> int | None:
     return n if type(n) is int and n >= 0 else None  # a bool is an int too
 
 
-def _vibe_compacted(data: dict[str, object]) -> bool:
+def _vibe_compacted(data: dict[str, object], start: bool = False) -> bool:
     """The session was compacted since the last call (W5, D-511: Vibe has no event for
     it). The count is kept in <cache>/research-kit/vibe/count-<session id>.json; none
-    kept (an old session) or a lower one now (a rewind) only stores it. A count that
-    cannot be stored is no news: better silent than the same text with every prompt."""
+    kept (an old session) or a lower one now (a rewind) only stores it. At `start` a
+    kept count below Vibe's stays as it is: compacted, quit and resumed, the session
+    is told with its next prompt, once (D-524). A count that cannot be stored is no
+    news: better silent than the same text with every prompt."""
     n: int | None = _vibe_count(data)
     path: Path | None = _cache_file("vibe", "count-", _field(data, "session_id"))
     if n is None or path is None:
         return False
     kept: object = _cached(path).get("count")
-    if n == kept or not _write_json(path, {"count": n}):
+    news: bool = isinstance(kept, int) and n > kept
+    if n == kept or (start and news) or not _write_json(path, {"count": n}):
         return False
-    return isinstance(kept, int) and n > kept
+    return news
 
 
 def _cached(path: Path) -> dict[str, object]:
@@ -4290,7 +4299,7 @@ def _vibe_main(event: str) -> int:
     _vibe_record(data, lead)
     events: list[str] = [event]
     if event == "start":
-        _vibe_compacted(data)  # keeps the count: a resumed old session is no news
+        _vibe_compacted(data, start=True)  # says nothing: the next prompt does (D-524)
     elif event == "prompt" and _vibe_compacted(data):
         events = ["pre-compact", "post-compact", "prompt"]
     elif event == "pre-tool" and _field(raw, "tool_name") not in VIBE_TOOLS:

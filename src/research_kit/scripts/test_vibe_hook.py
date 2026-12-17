@@ -414,12 +414,14 @@ def test_process_write() -> None:
     for b64 in (False, True):
         assert why(typed(r, "y\n", b64, child=True)) == hook_mod.VIBE_TYPED
         for text in ("y\n", "it's done\n", "\x03", "git status\n", "echo é\n",
-                     "print('a')\n"):
+                     "print('a')\n", "\x1b[A", "\x1bOA"):  # the last two: arrow up
             assert why(typed(r, text, b64)) == "", (text, b64)
             assert why(typed(cx.NOLEDGER, text, b64, child=True)) == "", (text, b64)
-        # a control key before the word does not hide it; \r is the Enter key
+        # a control key, an arrow key or a bracketed paste before the word does not hide
+        # it; \r is the Enter key
         for text in ("rm -rf x", "ls\nrm x\n", "ls\rrm x\r", "\x15rm x", "\x03rm x",
-                     "\brm x", "\x7frm x"):
+                     "\brm x", "\x7frm x", "\x1b[Arm x", "\x1bOArm x",
+                     "\x1b[200~rm -rf x\x1b[201~", "\x1b[;rm x"):
             for where in (r, cx.NOLEDGER):
                 assert why(typed(where, text, b64)).startswith(
                     hook_mod.TO_WASTE), (text, b64)
@@ -453,6 +455,10 @@ def test_relative_and_home_paths() -> None:
             d: dict[str, Any] = call(cwd, tool, {"file_path": path})
             assert "written only by the ledger tool" in why(d, HOME=str(r)), path
         assert why(call(r / "pm", tool, {"file_path": "notes.md"})) == ""
+        for path in (" pm/ledger.jsonl", "pm/ledger.jsonl\n"):  # Vibe strips an edit's
+            for child in (False, True):
+                assert "written only by the ledger tool" in why(
+                    call(r, tool, {"file_path": path}, child)), (tool, path, child)
 
 
 def test_edit_uses_up_no_pointers() -> None:  # V11
@@ -528,10 +534,28 @@ def test_prompt_after_compaction() -> None:  # W5, D-511
                  json.dumps({"generation": "../generations/0000000000000009"})):
         (store / "CURRENT").write_text(text, encoding="utf-8")
         assert prompt(ask) == "STUB pointers" and count() == {"count": 1}, text
-    # the start event keeps the count and says nothing: a resumed old session
+
+    def start() -> None:
+        assert "just compacted" not in context(
+            vb("start", rec("start", r, store), XDG_CACHE_HOME=str(cache)))
+
+    # compacted, quit, resumed (D-524): the start says nothing and leaves the kept
+    # count, the next prompt announces it, once
+    assert rec("start", r)["session_id"] == ask["session_id"]
     set_count(store, 5)
-    assert "just compacted" not in context(
-        vb("start", rec("start", r, store), XDG_CACHE_HOME=str(cache)))
+    for _ in range(2):
+        start()
+        assert count() == {"count": 1}
+    assert "run the Resume steps of rk guide compaction" in prompt(ask)
+    assert count() == {"count": 5} and prompt(ask) == "STUB pointers"
+    start()  # announced already: the next resume is silent
+    assert prompt(ask) == "STUB pointers"
+    set_count(store, 2)  # a rewind before the resume: stored, silent
+    start()
+    assert count() == {"count": 2} and prompt(ask) == "STUB pointers"
+    kept.unlink()  # an old session with nothing kept: stored, silent
+    set_count(store, 5)
+    start()
     assert count() == {"count": 5} and prompt(ask) == "STUB pointers"
     # the count cannot be kept: silent, not the same text with every prompt
     set_count(store, 6)
