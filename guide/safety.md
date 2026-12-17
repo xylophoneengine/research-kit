@@ -13,8 +13,8 @@ Python, Node or Perl code, and the same commands wrapped in `npx`, `uv run`,
 It also asks before `git checkout <path>`, `git checkout -f`, `git restore` and
 `git switch -f` when `git status` shows uncommitted changes they would
 overwrite; switching or creating a branch passes. Where a hook cannot ask (on
-Codex, and for every teammate) the line is refused instead; opencode refuses
-those that lose work. It never approves anything on its own.
+Codex and Mistral Vibe, and for every teammate) the line is refused instead;
+opencode refuses those that lose work. It never approves anything on its own.
 
 The guard errs on the side of refusing, but it is not complete. It does not
 catch, for example, `git checkout "$f"`, which could be a branch, or
