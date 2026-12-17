@@ -557,6 +557,8 @@ def test_prompt_after_compaction() -> None:  # W5, D-511
     set_count(store, 5)
     start()
     assert count() == {"count": 5} and prompt(ask) == "STUB pointers"
+    os.utime(kept, (0, 0))  # each prompt writes it: a session in use is not pruned
+    assert prompt(ask) == "STUB pointers" and kept.stat().st_mtime > 0
     # the count cannot be kept: silent, not the same text with every prompt
     set_count(store, 6)
     kept.parent.chmod(0o500)

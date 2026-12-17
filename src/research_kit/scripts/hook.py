@@ -4218,15 +4218,17 @@ def _vibe_compacted(data: dict[str, object], start: bool = False) -> bool:
     it). The count is kept in <cache>/research-kit/vibe/count-<session id>.json; none
     kept (an old session) or a lower one now (a rewind) only stores it. At `start` a
     kept count below Vibe's stays as it is: compacted, quit and resumed, the session
-    is told with its next prompt, once (D-524). A count that cannot be stored is no
-    news: better silent than the same text with every prompt."""
+    is told with its next prompt, once (D-524). Every prompt writes the count, so a
+    session in use is not pruned; one resumed after 30 days counts as old. A count
+    that cannot be stored is no news: better silent than the same text with every
+    prompt."""
     n: int | None = _vibe_count(data)
     path: Path | None = _cache_file("vibe", "count-", _field(data, "session_id"))
     if n is None or path is None:
         return False
     kept: object = _cached(path).get("count")
     news: bool = isinstance(kept, int) and n > kept
-    if n == kept or (start and news) or not _write_json(path, {"count": n}):
+    if (start and news) or not _write_json(path, {"count": n}):
         return False
     return news
 
