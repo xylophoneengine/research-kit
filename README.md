@@ -81,7 +81,7 @@ terminal:
 
 ```
 mkdir -p ~/.vibe/plugins
-ln -s <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit
+ln -sfn <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit
 ```
 
 `<absolute path of the clone>` is the full path of the folder `git clone` made
@@ -90,7 +90,9 @@ error. Then start a new Vibe session in a repo set up with `rk init`: it shows
 `research-kit <version>: session start block loaded`, perhaps only once you have
 sent the first message. If neither that line nor a `[research-kit]` notice about `rk`
 shows there, the plugin is not loaded: check the link. In any other repo the plugin
-says nothing at the start, unless `rk` is missing or too old. The hooks look for `rk` in `$RK_BIN`, on `PATH`, then at `~/.local/bin/rk`. More in [guide/install.md](guide/install.md).
+says nothing at the start, unless `rk` is missing or too old. Trust the folder when
+Vibe asks (headless: `--trust`); without it Vibe does not read `AGENTS.md`. The hooks
+look for `rk` in `$RK_BIN`, on `PATH`, then at `~/.local/bin/rk`. More in [guide/install.md](guide/install.md).
 
 `/team` needs Claude Code's agent teams. Add this to `~/.claude/settings.json`
 (merge it into an existing `env` block):

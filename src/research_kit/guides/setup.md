@@ -51,7 +51,7 @@ approves every prompt unasked, and rk cannot tell such a session.
 Vibe (3.2.3 or later): the user links the plugin folder once, in their own terminal
 (give the lines in their own message), from a local clone of research-kit: run
 `mkdir -p ~/.vibe/plugins`, then
-`ln -s <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit`
+`ln -sfn <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit`
 (a relative path makes a link that points nowhere, and Vibe reports no error).
 Then they start a new session. In a repo with a ledger your own sign that the plugin
 loaded is the session start block in your context, with the line `verbs (vibe): ...`;
@@ -59,6 +59,8 @@ the user sees the line `research-kit <version>: session start block loaded`, whi
 may show only once the first message is sent. No start block there: ask the user to
 check the link and start a new session. Before `rk init` there is no ledger and no
 start block: look for both in the first session after it. You never link it for them.
+Trust the folder when Vibe asks (headless: `--trust`); without it Vibe does not read
+`AGENTS.md`.
 A session keeps the plugin files it started with: after an update, start a new one.
 `rk` must be on PATH or at `~/.local/bin/rk`. Under `--auto-approve` Vibe's own
 prompts are off; rk's refusals still hold. A Vibe hook cannot ask the user: a

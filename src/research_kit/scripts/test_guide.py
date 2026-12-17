@@ -349,7 +349,7 @@ def test_vibe_parts_name_the_vibe_way() -> None:
     setup: str = _flat(rk(["guide", "setup", "--for", "vibe"])[1])
     for s in (
         "mkdir -p ~/.vibe/plugins",
-        "ln -s <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit",
+        "ln -sfn <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit",
         "research-kit <version>: session start block loaded", "--auto-approve",
         "`verbs (vibe): ...`", "may show only once the first message is sent",
         "the user adds the three files", "only when the user asks you to",
@@ -474,7 +474,8 @@ def test_install_and_dev_docs_name_vibe_and_three_manifests() -> None:  # W8
     readme_text: str = (REPO / "README.md").read_text(encoding="utf-8")
     for where, text in (("install.md", install), ("README.md", readme_text),
                         ("setup", setups)):
-        assert f"ln -s {abs_}/adapters/plugin ~/.vibe/plugins/research-kit" in text, where
+        assert f"ln -sfn {abs_}/adapters/plugin ~/.vibe/plugins/research-kit" in text, where
+        assert "without it Vibe does not read `AGENTS.md`" in _flat(text), where
         assert f"ln -s {abs_}/adapters/plugin/opencode/research-kit.js" in text, where
         assert "ln -s <clone>" not in text, where
     for where, text in (("install.md", install), ("README.md", readme_text)):

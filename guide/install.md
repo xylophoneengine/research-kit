@@ -55,7 +55,7 @@ In Mistral Vibe (3.2.3 or later), in your own terminal, from a local clone:
 ```
 git clone https://github.com/xylophoneengine/research-kit
 mkdir -p ~/.vibe/plugins
-ln -s <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit
+ln -sfn <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit
 ```
 
 `<absolute path of the clone>` is the full path of the folder `git clone` made
@@ -64,8 +64,9 @@ reports no error. Then start a new Vibe session in a repo set up with `rk init`:
 shows `research-kit <version>: session start block loaded`, perhaps only once you
 have sent the first message. If neither that line nor a `[research-kit]` notice
 about `rk` shows there, the plugin is not loaded: check the link. In any other repo
-the plugin says nothing at the start, unless `rk` is missing or too old. A
-session keeps the plugin files it started with, so after an update start a new one. The hooks look for `rk` in `$RK_BIN`, on `PATH`,
+the plugin says nothing at the start, unless `rk` is missing or too old. Trust the
+folder when Vibe asks (headless: `--trust`); without it Vibe does not read `AGENTS.md`.
+A session keeps the plugin files it started with, so after an update start a new one. The hooks look for `rk` in `$RK_BIN`, on `PATH`,
 then at `~/.local/bin/rk`; put it there if Vibe is started from a launcher with a
 short `PATH`. Under `--auto-approve` Vibe's own prompts are off; rk's refusals
 still hold. Vibe hooks cannot ask the user: a refusal that needs the user's yes
