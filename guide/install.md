@@ -62,8 +62,9 @@ ln -s <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit
 (`pwd` inside it prints it). A link with a relative path points nowhere, and Vibe
 reports no error. Then start a new Vibe session in a repo set up with `rk init`: it
 shows `research-kit <version>: session start block loaded`, perhaps only once you
-have sent the first message. If that line does not show there, the plugin is not
-loaded: check the link. In any other repo the plugin says nothing at the start. A
+have sent the first message. If neither that line nor a `[research-kit]` notice
+about `rk` shows there, the plugin is not loaded: check the link. In any other repo
+the plugin says nothing at the start, unless `rk` is missing or too old. A
 session keeps the plugin files it started with, so after an update start a new one. The hooks look for `rk` in `$RK_BIN`, on `PATH`,
 then at `~/.local/bin/rk`; put it there if Vibe is started from a launcher with a
 short `PATH`. Under `--auto-approve` Vibe's own prompts are off; rk's refusals
