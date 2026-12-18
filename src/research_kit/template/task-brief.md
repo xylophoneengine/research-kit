@@ -49,11 +49,12 @@ Prefix scratch files with your name. Sub-lookups you start yourself need no TASK
 <!-- rk:for vibe -->
 Prefix scratch files with your name.
 <!-- /rk:for -->
+In a ledger repo the guard lets you run directly only: one read-only command (piped into grep, head, tail or wc at most), a test run, one rk command, or a script in a temp folder. Anything else, reads included, runs sandboxed as `rk run -C <your task worktree> -- sh -c '<line>'` (macOS, Linux): it writes only inside that worktree and the temp folders, with no network, no sockets or daemons (pip or uv install, ssh, podman, tmux fail) and no git commit.
 <!-- rk:for claude-code codex none -->
-In a ledger repo run only a line that is read-only or temp-folder-only, a test run, a single rk command or a script in a temp folder; hand every other line to the lead as plain lines in a file. Send its path, then work on what does not wait for it.
+What rk run refuses or cannot do goes to the lead as plain lines in a file: send its path, then work on what does not wait for it.
 <!-- /rk:for -->
 <!-- rk:for opencode vibe -->
-In a ledger repo run only a line that is read-only or temp-folder-only, a test run, a single rk command or a script in a temp folder; hand every other line to the lead as plain lines in a file. Do first what does not wait for it, then end with `BLOCKED <that file's path>`: the lead runs the lines and resumes you with the output.
+What rk run refuses or cannot do goes to the lead as plain lines in a file: do first what does not wait for it, then end with `BLOCKED <that file's path>`: the lead runs the lines and resumes you with the output.
 <!-- /rk:for -->
 <!-- rk:for claude-code -->
 The hook enforces this and never approves your line: even a proven one gets the normal permission check, which may still prompt. Change files with the Edit/Write tools, never with a shell heredoc, sed -i or a script.
@@ -61,12 +62,12 @@ Keep each shell command under 4000 characters: split long work into several call
 Subagents you start yourself: for lookups and fetches use `research-kit:fetcher`; for other work a type that can write files (`general-purpose` or `research-kit:worker-<effort>`; never `web-fetch`); the hook's brief check skips calls made by a teammate or from inside a subagent. Start them in the foreground; the Agent call may return only "no report delivered".
 <!-- /rk:for -->
 <!-- rk:for codex -->
-The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused, and the lead runs it. Change files with apply_patch, never with a shell heredoc, `sed -i` or a script.
+The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused (the ways out are above). Change files with apply_patch, never with a shell heredoc, `sed -i` or a script.
 <!-- /rk:for -->
 <!-- rk:for opencode -->
-The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused, and the lead runs it. Change files with the write and edit tools, never with a shell heredoc, `sed -i` or a script.
+The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused (the ways out are above). Change files with the write and edit tools, never with a shell heredoc, `sed -i` or a script.
 <!-- /rk:for -->
 <!-- rk:for vibe -->
-The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused, and the lead runs it. Change files with the write_file and edit tools, never with a shell heredoc, `sed -i` or a script.
+The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused (the ways out are above). Change files with the write_file and edit tools, never with a shell heredoc, `sed -i` or a script.
 <!-- /rk:for -->
-Lead adds below: Team, Scratch folder, kind appends.
+Lead adds below: Team, your task worktree, Scratch folder, kind appends.
