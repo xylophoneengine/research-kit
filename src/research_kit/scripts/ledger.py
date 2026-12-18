@@ -51,8 +51,9 @@ from typing import Any, BinaryIO, TypeVar
 _T = TypeVar("_T")
 LEDGER_REL: str = "pm/ledger.jsonl"
 # one record per session and teammate, appended by the hooks (hook.py SESSIONS_REL);
-# local only: rk init / rk sync gitignore it, its paths name the home folder (D-534)
-SESSIONS_REL: str = "pm/sessions.jsonl"
+# never in git: its folder holds its own .gitignore (`*`), its paths name the home
+# folder (D-539)
+SESSIONS_REL: str = "pm/sessions/records.jsonl"
 BIG_TRANSCRIPT: int = 100_000_000  # bytes: the close guide's size check (push limit)
 STATUS_REL: str = "pm/STATUS.md"
 STAGE_RECORD: str = "LEDGER.md"  # in the stage folder, written by stage-close
@@ -3116,7 +3117,7 @@ def _cmd_stage_unclaim(a: argparse.Namespace) -> int:
 
 
 def session_records(repo: Path) -> list[dict[str, object]]:
-    """The records of pm/sessions.jsonl (the hooks append one per session and
+    """The records of pm/sessions/records.jsonl (the hooks append one per session and
     teammate at its start, hook.py `_note_session`), in file order; [] for no file. A
     line that is no JSON object is skipped."""
     try:
@@ -3135,18 +3136,21 @@ def session_records(repo: Path) -> list[dict[str, object]]:
 
 
 def stage_sessions(
-    events: list[tuple[int, dict[str, object]]], stage: str
+    events: list[tuple[int, dict[str, object]]], stage: str, state: dict[str, Entry]
 ) -> list[tuple[str, str]]:
     """(harness, sid) of every session of `stage`, first seen first: the session of
     each of its claims (with the claim event's harness) and the writer of each event
-    whose id is `stage` or whose f.stage is `stage`. harness '' for an event written
-    before events carried it; such a pair goes when the same sid is also seen with a
-    harness."""
+    of the stage or of its entries (id `stage`, f.stage `stage`, or an id whose entry
+    in `state` is of `stage` now). harness '' for an event written before events
+    carried it; such a pair goes when the same sid is also seen with a harness."""
     seen: dict[tuple[str, str], None] = {}
     for _, ev in events:
         f: object = ev.get("f")
         fields: dict[str, object] = f if isinstance(f, dict) else {}
-        if ev.get("id") != stage and fields.get("stage") != stage:
+        e: Entry | None = state.get(str(ev.get("id")))
+        if ev.get("id") != stage and fields.get("stage") != stage and not (
+            e is not None and e.stage == stage
+        ):
             continue
         tool: object = ev.get("harness")
         claimed: object = fields.get("session") if ev.get("ev") == "claim" else None
@@ -3204,18 +3208,33 @@ def _cmd_stage_sessions(a: argparse.Namespace) -> int:
     the transcript each recorded at its start; writes nothing."""
     repo: Path = _repo(a)
     events: list[tuple[int, dict[str, object]]] = read_events(repo)
-    stage: str = resolve(fold(events), a.id, stage=True)
+    state: dict[str, Entry] = fold(events)
+    stage: str = resolve(state, a.id, stage=True)
     recs: list[dict[str, object]] = session_records(repo)
-    pairs: list[tuple[str, str]] = stage_sessions(events, stage)
+    pairs: list[tuple[str, str]] = stage_sessions(events, stage, state)
+
+    def records_of(role: str, h: str, sid: str) -> list[dict[str, object]]:
+        """The records of `role` with `sid`; with harness `h` unless it is ''."""
+        return [
+            r for r in recs if r.get("role") == role and r.get("sid") == sid
+            and (not h or r.get("harness") == h)
+        ]
+
+    sids: set[str] = {s for _, s in pairs}
+    pairs = [  # a teammate's own id (its shell's rk writes): listed under its lead
+        (h, s) for h, s in pairs
+        if not any(r.get("parent") in sids for r in records_of("teammate", h, s))
+    ]
     print(f"{stage}: {len(pairs)} sessions (its claims and events); records: "
           f"{SESSIONS_REL}")
     for h, sid in pairs:
-        leads: list[dict[str, object]] = [
-            r for r in recs if r.get("role") == "lead" and r.get("sid") == sid
-            and (not h or r.get("harness") == h)
-        ]
+        leads: list[dict[str, object]] = records_of("lead", h, sid)
         if not leads:
-            print(f"{h or '-'}  lead  {sid}  no record")
+            mates: list[dict[str, object]] = records_of("teammate", h, sid)
+            for r in _merged(mates, "agent_id"):  # its lead is not of the stage
+                print(_session_row(r, str(r.get("name") or r.get("agent_id"))))
+            if not mates:
+                print(f"{h or '-'}  lead  {sid}  no record")
             continue
         found: list[str] = sorted({str(r.get("harness")) for r in leads})
         if len(found) > 1:  # an old event names no harness: every match is shown
@@ -5722,7 +5741,8 @@ def _parser() -> argparse.ArgumentParser:
         "stage-sessions",
         parents=[common],
         description="Read-only: every session of stage ID (its claims, the writers "
-        "of its events), each with its teammates and the transcript each recorded "
+        "of its and its entries' events), each with its teammates and the "
+        "transcript each recorded "
         f"at its start ({SESSIONS_REL}): path, exists, size, a flag over 100 MB; "
         "opencode's export command; 'no record' for a session without one.",
     ).add_argument("id")

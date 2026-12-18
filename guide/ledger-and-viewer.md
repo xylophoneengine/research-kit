@@ -11,7 +11,8 @@ pm/
   STATUS.md            the open list, rebuilt after every write                    ignored
   viewer-notes.jsonl   your notes from the viewer (append-only)                    ignored
   inbox.jsonl          your suggestions from the viewer                            ignored
-  sessions.jsonl       each session's tool, id and transcript path, from the hooks ignored
+  sessions/            records.jsonl: each session's tool, id, transcript path
+                       (written by the hooks)                       ignored (own .gitignore)
   .index/              search index, rebuilt from the ledger        ignored (own .gitignore)
   living/              GOALS.md and other files edited in place                    committed
   kinds/               the active kind rule files (replaced on sync)               committed

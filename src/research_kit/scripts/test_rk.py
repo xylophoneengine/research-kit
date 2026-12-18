@@ -302,8 +302,6 @@ def test_gitignore_block_idempotent() -> None:
             assert "pm/STATUS.md" in text, text
             # D-206: the viewer's two stores are never in git
             assert "pm/viewer-notes.jsonl\n" in text and "pm/inbox.jsonl\n" in text, text
-            # D-534: the session records name home paths, never in git
-            assert "pm/sessions.jsonl\n" in text, text
 
         assert run(rk.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         check()
@@ -337,8 +335,7 @@ def test_gitignore_keeps_team_reports_tracked() -> None:
             return r.returncode == 0
 
         assert ignored("pm/waste/team/x/sr1-r1.md")
-        for rel in ("pm/viewer-notes.jsonl", "pm/inbox.jsonl",  # D-206
-                    "pm/sessions.jsonl"):  # D-534
+        for rel in ("pm/viewer-notes.jsonl", "pm/inbox.jsonl"):  # D-206
             assert ignored(rel), rel
         for rel in ("pm/logs/team/2026-11-14-1916/sr1-r1.md",
                     "pm/stages/03b-paper-scan/notes/team/sr1-r1.md"):

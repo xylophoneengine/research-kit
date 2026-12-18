@@ -11,7 +11,7 @@
                           tool: no output; under opencode and Vibe a child's
                           first call writes its session record
     rk hook start         SessionStart startup|resume|clear|fork: the start block;
-                          the session's record (pm/sessions.jsonl, DB-265)
+                          the session's record (pm/sessions/records.jsonl, DB-265)
     rk hook subagent-start, subagent-stop
                           SubagentStart / SubagentStop (Claude Code, Codex): the
                           teammate's record; no output
@@ -723,19 +723,28 @@ def _worktree_ledger(root: str) -> bool:
     """A linked worktree (a .git file naming <main>/.git/worktrees/, not a
     submodule) whose main checkout holds pm/ledger.jsonl (pm/ local-only: none of
     its own). Read from the .git file, so it holds while rk is missing (R5)."""
+    return bool(_ledger_main(root))
+
+
+def _ledger_main(root: str) -> str:
+    """The main checkout of linked worktree `root` when it holds pm/ledger.jsonl, the
+    ledger rk uses then (ledger.find_repo), also over a pm/ of the worktree's own;
+    else ''."""
     try:
         text: str = (Path(root) / ".git").read_text(encoding="utf-8", errors="replace")
     except OSError:  # a .git folder, or none
-        return False
+        return ""
     m: re.Match[str] | None = re.search(
         r"^gitdir: (.*[/\\]worktrees[/\\][^/\\\r\n]+)[ \t]*$", text, re.M
     )
     if m is None:
-        return False
+        return ""
     gitdir: Path = Path(root, m.group(1))  # an absolute gitdir wins over root
-    return gitdir.parent.parent.name == ".git" and (
-        gitdir.parent.parent.parent / "pm" / "ledger.jsonl"
+    main: Path = gitdir.parent.parent.parent
+    ok: bool = gitdir.parent.parent.name == ".git" and (
+        main / "pm" / "ledger.jsonl"
     ).is_file()
+    return str(main) if ok else ""
 
 
 def _kit_root(root: str) -> str:
@@ -3452,23 +3461,27 @@ def _compact_dir(root: str) -> Path:
 
 # ---- session records (DB-265, D-532..D-535) ------------------------------------
 
-SESSIONS_REL: str = "pm/sessions.jsonl"  # ledger.SESSIONS_REL's copy (D-288)
+SESSIONS_REL: str = "pm/sessions/records.jsonl"  # ledger.SESSIONS_REL's copy (D-288)
 
 
 def _session_record(data: dict[str, object], teammate: bool) -> dict[str, object]:
-    """The pm/sessions.jsonl line of the hook input's session, named by (harness,
-    sid) (D-535). A lead's transcript is its transcript_path (Claude Code, Codex: a
+    """The pm/sessions/records.jsonl line of the hook input's session, named by
+    (harness, sid) (D-535). A lead's transcript is its transcript_path (Claude Code, Codex: a
     file; Vibe: a folder). A teammate's sid is its agent_id, its parent the lead's id
     (parent_session_id, else session_id), its transcript agent_transcript_path
-    (SubagentStop), else under Codex (SubagentStart: the child's rollout) and Vibe (a
-    child's folder) its transcript_path: Claude Code's is the lead's file there.
-    opencode keeps no file: its export command instead."""
+    (SubagentStop), else under Codex at SubagentStart (the child's rollout; at the
+    stop it is the parent's) and under Vibe (a child's folder) its transcript_path:
+    Claude Code's is the lead's file there. opencode keeps no file: its export
+    command instead."""
     harness: str = _harness()
     agent: str = _field(data, "agent_id").strip()
     sid: str = agent if teammate else _hook_sid(data)
     parent: str = _field(data, "parent_session_id") or _field(data, "session_id")
     path: str = _field(data, "agent_transcript_path") if teammate else ""
-    if not path and (not teammate or harness in ("codex", "vibe")):
+    own: bool = harness == "vibe" or (  # transcript_path names the teammate's own
+        harness == "codex" and _field(data, "hook_event_name") == "SubagentStart"
+    )
+    if not path and (not teammate or own):
         path = _field(data, "transcript_path")
     return {
         "t": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -3484,16 +3497,23 @@ def _session_record(data: dict[str, object], teammate: bool) -> dict[str, object
 def _note_session(
     data: dict[str, object], teammate: bool, once: bool = False
 ) -> None:
-    """Append this session's (or teammate's) record to <repo>/pm/sessions.jsonl
-    where a ledger is (D-532, D-534). A marker <cache>/research-kit/seen/<harness>-
-    <sid>.json keeps the transcript written: the same one, or none, writes nothing (a
-    resume); a new one a new line (a teammate's at its stop). `once` (a tool call):
-    an existing marker ends it, one stat, before any other file is read. A failure
-    is one line on stderr, never the hook's."""
+    """Append this session's (or teammate's) record to SESSIONS_REL where a ledger is
+    (D-532, D-539). The folder's own .gitignore (`*`) is written first whenever it is
+    missing, so no repo commits the records' home paths, synced or not. A marker
+    <cache>/research-kit/seen/<harness>-<sid>.json keeps the transcript written: the
+    same one, or none, writes nothing (a resume); a new one a new line (a teammate's
+    at its stop). `once` (a tool call): an existing marker ends it, one stat, before
+    any other file is read. The file is the one rk stage-sessions reads: the main
+    checkout's when it holds the ledger (ledger.find_repo, also over a worktree's own
+    pm/), else `_pm_root`'s. A failure is one line on stderr, never the hook's."""
     try:
         rec: dict[str, object] = _session_record(data, teammate)
+        if not rec["sid"]:  # no id: nothing to name the record by
+            return
         marker: Path | None = _cache_file("seen", "", f"{rec['harness']}-{rec['sid']}")
-        if not rec["sid"] or marker is None or (once and marker.exists()):
+        if marker is None:
+            raise ValueError(f"no plain file name or no home for id {rec['sid']!r}")
+        if once and marker.exists():
             return
         if not teammate:  # a lead's start prunes markers older than 30 days
             _prune_kit_states(marker.parent)
@@ -3502,13 +3522,16 @@ def _note_session(
         if seen and (not path or seen.get("transcript") == path):
             return
         root: str = _kit_root(_project(data))
-        if not (
-            (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(root)
-        ):
+        main: str = _ledger_main(root)
+        if not (main or (Path(root) / "pm" / "ledger.jsonl").is_file()):
             return
+        store: Path = Path(main or _pm_root(root)) / SESSIONS_REL
+        store.parent.mkdir(exist_ok=True)
+        ignore: Path = store.parent / ".gitignore"
+        if not ignore.is_file():  # D-539: one mechanism, no rk sync needed
+            ignore.write_text("*\n", encoding="utf-8")
         fd: int = os.open(  # one write of one line: appends do not interleave
-            Path(_pm_root(root)) / SESSIONS_REL,
-            os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600,
+            store, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600,
         )
         try:
             os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))

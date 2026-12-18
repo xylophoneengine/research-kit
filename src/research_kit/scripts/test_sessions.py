@@ -2,7 +2,8 @@
 """Suite for the session records (DB-265, D-532..D-535). Run: python3 -I
 test_sessions.py (PASS/FAIL per test).
 
-The hooks append one line per session and teammate to pm/sessions.jsonl at its start
+The hooks append one line per session and teammate to pm/sessions/records.jsonl (a
+folder that ignores itself, D-539) at its start
 (hook.py `_note_session`), named by (harness, sid); every new ledger event carries
 `harness`; `rk stage-sessions S-n` joins the two. Hook inputs come from the recorded
 fixtures of test_codex_hook.py, test_opencode_hook.py and test_vibe_hook.py (loaded
@@ -52,8 +53,12 @@ def cache() -> str:
     return tempfile.mkdtemp(prefix="cache-", dir=cx.TMP)
 
 
+def store(r: Path) -> Path:
+    return r / "pm" / "sessions" / "records.jsonl"
+
+
 def records(r: Path) -> list[dict[str, Any]]:
-    path: Path = r / "pm" / "sessions.jsonl"
+    path: Path = store(r)
     if not path.is_file():
         return []
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
@@ -142,6 +147,8 @@ def test_codex_lead_and_child() -> None:
     r: Path = cx.ledger_repo()
     env: dict[str, str] = {"XDG_CACHE_HOME": cache()}
     cx.hook("start", cx.rec("start", r), **env)
+    again: dict[str, Any] = {**cx.rec("start", r), "source": "resume"}
+    cx.hook("start", again, **env)  # crit1 M7: a resume writes no second line
     assert cx.hook("subagent-start", cx_sub(r, False), **env) == ""
     assert cx.hook("subagent-stop", cx_sub(r, True), **env) == ""  # same rollout
     got: list[dict[str, Any]] = records(r)
@@ -197,20 +204,104 @@ def test_vibe_lead_and_child() -> None:
         kid["session_id"], kid["parent_session_id"], str(child)), mate
 
 
+def test_records_never_show_in_git_status() -> None:  # D-539
+    r: Path = cx.ledger_repo()  # a git repo whose .gitignore (none) names nothing
+    env: dict[str, str] = {"XDG_CACHE_HOME": cache()}
+
+    def status() -> str:
+        return subprocess.run(
+            ["git", "-C", str(r), "status", "--porcelain", "--untracked-files=all"],
+            check=True, capture_output=True, text=True).stdout
+
+    assert not (r / ".gitignore").exists()
+    cx.hook("start", cx.rec("start", r), **env)
+    ignore: Path = store(r).parent / ".gitignore"
+    assert records(r) and ignore.read_text(encoding="utf-8") == "*\n"
+    out: str = status()
+    assert "pm/ledger.jsonl" in out and "pm/sessions" not in out, out
+    ignore.rename(store(r).parent / "moved")  # gone: the next record writes it again
+    assert "pm/sessions" in status()
+    cx.hook("subagent-start", cx_sub(r, False), **env)
+    assert len(records(r)) == 2 and ignore.is_file()
+    assert "pm/sessions" not in status(), status()
+
+
 def test_no_ledger_no_record() -> None:
     d: Path = Path(tempfile.mkdtemp(prefix="plain-", dir=cx.TMP))
     cx.hook("start", cx.rec("start", d), XDG_CACHE_HOME=cache())
     assert not (d / "pm").exists()
 
 
+NOT_WRITTEN: str = "[research-kit] session record not written"
+
+
 def test_failed_write_does_not_fail_the_hook() -> None:
     r: Path = cx.ledger_repo()
-    (r / "pm" / "sessions.jsonl").mkdir()  # no file can be appended there
+    store(r).mkdir(parents=True)  # no file can be appended there
+    env: dict[str, str] = {"XDG_CACHE_HOME": cache()}
     p: subprocess.CompletedProcess[str] = run_hook(
-        "start", cx.rec("start", r), "codex", XDG_CACHE_HOME=cache())
+        "start", cx.rec("start", r), "codex", **env)
     assert p.returncode == 0, p
-    assert "[research-kit] session record not written" in p.stderr, p.stderr
+    assert NOT_WRITTEN in p.stderr, p.stderr
     assert p.stdout.strip(), "the start block is still printed"
+    # crit1 M7: the teammate paths too; a child's guard still decides
+    for event, stop in (("subagent-start", False), ("subagent-stop", True)):
+        p = run_hook(event, cx_sub(r, stop), "codex", **env)
+        assert (p.returncode, p.stdout) == (0, ""), p
+        assert NOT_WRITTEN in p.stderr, (event, p.stderr)
+    p = run_hook("pre-tool", oc.oc_tool(r, "shell", {"command": "rm f"}, child=True),
+                 "opencode", **env)
+    assert p.returncode == 0 and NOT_WRITTEN in p.stderr, p
+    assert '"permissionDecision": "deny"' in p.stdout, p.stdout
+    v: subprocess.CompletedProcess[str] = vt.run(
+        ["pre-tool", "vibe"], json.dumps(vt.sh(r, "rm f", child=True)), **env)
+    assert v.returncode == 0 and NOT_WRITTEN in v.stderr, v
+    assert json.loads(v.stdout)["decision"] == "deny", v.stdout
+
+
+def test_odd_id_is_reported() -> None:  # crit1 M6 (a)
+    r: Path = cx.ledger_repo()
+    odd: dict[str, Any] = {**cx_sub(r, False), "agent_id": "a.b@c"}
+    p: subprocess.CompletedProcess[str] = run_hook(
+        "subagent-start", odd, "codex", XDG_CACHE_HOME=cache())
+    assert p.returncode == 0 and NOT_WRITTEN in p.stderr, p
+    assert "'a.b@c'" in p.stderr and records(r) == [], p.stderr
+
+
+def test_codex_stop_never_takes_the_parent_file() -> None:  # crit1 M6 (b)
+    r: Path = cx.ledger_repo()
+    stop: dict[str, Any] = cx_sub(r, True)
+    del stop["agent_transcript_path"]  # its transcript_path is the parent's
+    with oc.env(RK_HARNESS="codex"):
+        assert hook_mod._session_record(stop, teammate=True)["transcript"] is None
+        start: dict[str, Any] = cx_sub(r, False)
+        assert hook_mod._session_record(start, teammate=True)["transcript"] == start[
+            "transcript_path"]
+
+
+def test_worktree_with_its_own_pm_writes_the_main_records() -> None:  # crit1 B1
+    main: Path = cx.ledger_repo()
+    wt: Path = main.parent / f"{main.name}-wt"
+    for args in (
+        ["add", "."],
+        ["-c", "user.name=pat", "-c", "user.email=pat@example.invalid",
+         "-c", "commit.gpgsign=false", "commit", "-qm", "one"],
+        ["worktree", "add", "-q", "-b", "wt", str(wt)],
+    ):
+        subprocess.run(
+            ["git", "-C", str(main), *args], check=True, capture_output=True)
+    assert (wt / "pm" / "ledger.jsonl").is_file()  # pm/ in git: the worktree has one
+    start: dict[str, Any] = cx.rec("start", wt)
+    cx.hook("start", start, XDG_CACHE_HOME=cache())
+    assert not (wt / "pm" / "sessions").exists() and store(main).is_file()
+    sid: str = start["session_id"]
+    with (main / "pm" / "ledger.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(ev(1, "S-1", "claim", {"session": sid}, sid=sid, harness="codex")
+                 + "\n")
+    for where in (main, wt):  # rk reads the main checkout's ledger from either
+        out: list[str] = cx.run_rk(["stage-sessions", "S-1"], where).stdout.splitlines()
+        assert out[1:] and out[1].startswith(
+            f"codex  lead  {sid}  {start['transcript_path']}  exists "), out
 
 
 def test_known_teammate_costs_one_stat() -> None:
@@ -287,6 +378,11 @@ def test_stage_sessions_joins_ledger_and_records() -> None:
         ev(4, "S-1", "claim", {"session": ""}, sid="sid-a", harness="claude-code"),
         ev(5, "S-1", "claim", {"session": "sid-c"}, sid="sid-c"),  # two harnesses
         ev(6, "S-2", "add", other, sid="sid-z", harness="codex"),  # another stage
+        # crit1 M8: a set of the stage's task T-1 (no f.stage) counts
+        ev(7, "T-1", "set", {"note": "y"}, sid="sid-d"),
+        # crit1 M2: a teammate's own id writes: listed under its lead, not as a lead
+        ev(8, "T-1", "set", {"note": "z"}, sid="a1", harness="claude-code"),
+        ev(9, "T-1", "set", {"note": "w"}, sid="b2", harness="codex"),  # lead not here
     ]
     with (r / "pm" / "ledger.jsonl").open("a", encoding="utf-8") as fh:
         fh.write("\n".join(rows) + "\n")
@@ -306,19 +402,23 @@ def test_stage_sessions_joins_ledger_and_records() -> None:
         {**lead, "sid": "sid-c", "harness": "opencode", "transcript": None,
          "export": "opencode session export sid-c"},
         {**lead, "sid": "sid-z", "harness": "codex"},
+        {**mate, "sid": "b2", "agent_id": "b2", "parent": "sid-q", "harness": "codex"},
     ]
-    (r / "pm" / "sessions.jsonl").write_text(
+    store(r).parent.mkdir()
+    store(r).write_text(
         "".join(json.dumps(x) + "\n" for x in recs) + "not json\n", encoding="utf-8")
     p: subprocess.CompletedProcess[str] = cx.run_rk(["stage-sessions", "S-1"], r)
     assert p.returncode == 0, (p.stdout, p.stderr)
     assert p.stdout.splitlines() == [
-        "S-1: 3 sessions (its claims and events); records: pm/sessions.jsonl",
+        "S-1: 5 sessions (its claims and events); records: pm/sessions/records.jsonl",
         f"claude-code  lead  sid-a  {big}  exists yes  100.0 MB  OVER 100 MB",
         f"  claude-code  teammate  a1  {small}  exists yes  0.0 MB",
         "-  lead  sid-b  no record",
         "note: sid-c has records of codex, opencode: check which ran it",
         "codex  lead  sid-c  /nowhere/x.jsonl  exists no",
         "opencode  lead  sid-c  export: opencode session export sid-c",
+        "-  lead  sid-d  no record",
+        "codex  teammate  b2  no transcript recorded",
     ], p.stdout
     before: bytes = (r / "pm" / "ledger.jsonl").read_bytes()
     assert cx.run_rk(["stage-sessions", "01-software-demo"], r).stdout == p.stdout
