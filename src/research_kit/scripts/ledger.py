@@ -3308,12 +3308,17 @@ def _cmd_stage_sessions(a: argparse.Namespace) -> int:
             and (not h or r.get("harness") == h)
         ]
 
-    sids: set[str] = {s for _, s in pairs}
-    pairs = [  # a teammate's own id (its shell's rk writes): listed under its lead
+    heads: set[str] = {s for h, s in pairs if records_of("lead", h, s)}
+    pairs = [  # a teammate's own id (its shell's rk writes): listed under its lead;
+        # a worker's worker (its parent a teammate) keeps its own row (DB-270 N1)
         (h, s) for h, s in pairs
-        if not any(r.get("parent") in sids for r in records_of("teammate", h, s))
+        if not any(r.get("parent") in heads for r in records_of("teammate", h, s))
     ]
-    print(f"{stage}: {len(pairs)} sessions (its claims and events); records: "
+    lone: int = sum(  # a teammate row whose lead is not of the stage (DB-270 N3)
+        1 for h, s in pairs
+        if not records_of("lead", h, s) and records_of("teammate", h, s)
+    )
+    print(f"{stage}: {len(pairs) - lone} sessions (its claims and events); records: "
           f"{SESSIONS_REL}")
     for h, sid in pairs:
         leads: list[dict[str, object]] = records_of("lead", h, sid)

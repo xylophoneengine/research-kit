@@ -141,7 +141,10 @@ def test_bad_calls_exit_2() -> None:
     r: Path = repo("bad")
     for args in (["handoff"], ["handoff", "nope"], ["handoff", "snapshot", "x"],
                  ["handoff", "snapshot", "--token"],
-                 ["handoff", "snapshot", "--token", "a/b"]):
+                 ["handoff", "snapshot", "--token", "a/b"],
+                 # exp3: an option word is no token (it wrote auto-<stamp>---help.md)
+                 ["handoff", "snapshot", "--token", "--help"],
+                 ["handoff", "snapshot", "--token", ""]):
         p: subprocess.CompletedProcess[str] = run(args, r)
         assert p.returncode == 2 and p.stdout == "", (args, p.returncode, p.stderr)
     assert files(r) == []

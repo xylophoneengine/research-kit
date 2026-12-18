@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-12-18a -->
+<!-- research-kit: 2026-12-18b -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 Working method for every project kind (paper, software, reverse engineering, experiment, thesis), from research-kit. Everything above "Project appendix" is replaced on sync: never edit it in a repo copy; repo lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one per kind in the appendix kinds block; they add to this file, never relax it. Details live in `rk guide <topic>`; a moved section leaves a line in its old spot saying where it went. Each rule carries a reason so a later session can judge an edge case. Placeholders: `<ID>` = project id, `NN` = stage number, `<kind>`, `<topic>`.
@@ -78,7 +78,7 @@ Moved to `rk guide close`: the 9-step checklist with owners, chat archive and si
 
 ```
 pm/
-  README.md          finding aid: "Load-bearing numbers", "Do not quote / known traps", "Where is what"
+  README.md          finding aid (4.1)
   ledger.jsonl       the store (4.2), committed
   STATUS.md          generated open view, gitignored
   living/GOALS.md    goal, scope, claims or targets; edited in place, never copied into stages
@@ -86,6 +86,7 @@ pm/
   stages/            section 3 (full mode only)
   handoffs/open/     work packages for later sessions, committed; done/ once executed
   handoffs/compact/  compaction handoffs, gitignored
+  sessions/          session records (rk stage-sessions), gitignored
   logs/              run and impl logs, committed; team/<run>-<token>/ = reports outside a stage
   reviews/           older critic reviews (light mode), gitignored
   scratch/           throwaway work, gitignored

@@ -244,19 +244,62 @@ def test_failed_write_does_not_fail_the_hook() -> None:
     assert p.returncode == 0, p
     assert NOT_WRITTEN in p.stderr, p.stderr
     assert p.stdout.strip(), "the start block is still printed"
-    # crit1 M7: the teammate paths too; a child's guard still decides
+    # crit1 M7: the teammate paths too; a child's guard still decides. DB-267: a
+    # teammate prints once; its later calls end at its marker, silent
     for event, stop in (("subagent-start", False), ("subagent-stop", True)):
         p = run_hook(event, cx_sub(r, stop), "codex", **env)
         assert (p.returncode, p.stdout) == (0, ""), p
-        assert NOT_WRITTEN in p.stderr, (event, p.stderr)
-    p = run_hook("pre-tool", oc.oc_tool(r, "shell", {"command": "rm f"}, child=True),
-                 "opencode", **env)
-    assert p.returncode == 0 and NOT_WRITTEN in p.stderr, p
-    assert '"permissionDecision": "deny"' in p.stdout, p.stdout
-    v: subprocess.CompletedProcess[str] = vt.run(
-        ["pre-tool", "vibe"], json.dumps(vt.sh(r, "rm f", child=True)), **env)
-    assert v.returncode == 0 and NOT_WRITTEN in v.stderr, v
-    assert json.loads(v.stdout)["decision"] == "deny", v.stdout
+        assert (NOT_WRITTEN in p.stderr) == (not stop), (event, p.stderr)
+    p = run_hook("subagent-stop", cx_sub(r, True), "codex", XDG_CACHE_HOME=cache())
+    assert (p.returncode, p.stdout) == (0, "") and NOT_WRITTEN in p.stderr, p
+    for n in range(2):
+        p = run_hook("pre-tool", oc.oc_tool(
+            r, "shell", {"command": "rm f"}, child=True), "opencode", **env)
+        assert p.returncode == 0 and (NOT_WRITTEN in p.stderr) == (n == 0), p
+        assert '"permissionDecision": "deny"' in p.stdout, p.stdout
+        v: subprocess.CompletedProcess[str] = vt.run(
+            ["pre-tool", "vibe"], json.dumps(vt.sh(r, "rm f", child=True)), **env)
+        assert v.returncode == 0 and (NOT_WRITTEN in v.stderr) == (n == 0), v
+        assert json.loads(v.stdout)["decision"] == "deny", v.stdout
+
+
+def test_unrecordable_child_looks_and_prints_once() -> None:  # DB-267
+    """A child with no ledger or a failing write looks for the repo on its first call
+    only; a later call, a stop with a transcript too, ends at its marker. A lead
+    without a ledger looks again at its next start."""
+    plain: Path = Path(tempfile.mkdtemp(prefix="plain-", dir=cx.TMP))
+    bad: Path = cx.ledger_repo()
+    store(bad).mkdir(parents=True)  # no file can be appended there
+    walk: Callable[[str], str] = hook_mod._kit_root
+    walks: list[str] = []
+
+    def count(root: str) -> str:
+        walks.append(root)
+        return walk(root)
+
+    hook_mod._kit_root = count
+    try:
+        for where, lines in ((plain, 0), (bad, 1)):
+            kid: dict[str, Any] = oc.rec("child-shell", where)
+            stop: dict[str, Any] = {**kid, "agent_transcript_path": str(cx.TMP / "k")}
+            err: io.StringIO = io.StringIO()
+            walks.clear()
+            with oc.env(RK_HARNESS="opencode", XDG_CACHE_HOME=cache()), \
+                    contextlib.redirect_stderr(err):
+                for _ in range(3):
+                    hook_mod._note_session(kid, teammate=True, once=True)
+                hook_mod._note_session(stop, teammate=True)
+            assert len(walks) == 1, (where, walks)
+            assert err.getvalue().count(NOT_WRITTEN) == lines, err.getvalue()
+            assert err.getvalue().count("\n") == lines, err.getvalue()
+        walks.clear()
+        with oc.env(RK_HARNESS="opencode", XDG_CACHE_HOME=cache()):
+            for _ in range(2):
+                hook_mod._note_session(oc.rec("start", plain), teammate=False)
+        assert len(walks) == 2, walks
+    finally:
+        hook_mod._kit_root = walk
+    assert records(bad) == [] and not (plain / "pm").exists()
 
 
 def test_odd_id_is_reported() -> None:  # crit1 M6 (a)
@@ -383,6 +426,10 @@ def test_stage_sessions_joins_ledger_and_records() -> None:
         # crit1 M2: a teammate's own id writes: listed under its lead, not as a lead
         ev(8, "T-1", "set", {"note": "z"}, sid="a1", harness="claude-code"),
         ev(9, "T-1", "set", {"note": "w"}, sid="b2", harness="codex"),  # lead not here
+        # DB-270 N1: a worker c3 of sid-a and its own worker g4 both write: c3 under
+        # sid-a, g4 on its own row (not dropped as if listed under c3)
+        ev(10, "T-1", "set", {"note": "v"}, sid="c3", harness="claude-code"),
+        ev(11, "T-1", "set", {"note": "u"}, sid="g4", harness="claude-code"),
     ]
     with (r / "pm" / "ledger.jsonl").open("a", encoding="utf-8") as fh:
         fh.write("\n".join(rows) + "\n")
@@ -403,6 +450,8 @@ def test_stage_sessions_joins_ledger_and_records() -> None:
          "export": "opencode session export sid-c"},
         {**lead, "sid": "sid-z", "harness": "codex"},
         {**mate, "sid": "b2", "agent_id": "b2", "parent": "sid-q", "harness": "codex"},
+        {**mate, "sid": "c3", "agent_id": "c3"},
+        {**mate, "sid": "g4", "agent_id": "g4", "parent": "c3"},
     ]
     store(r).parent.mkdir()
     store(r).write_text(
@@ -410,15 +459,18 @@ def test_stage_sessions_joins_ledger_and_records() -> None:
     p: subprocess.CompletedProcess[str] = cx.run_rk(["stage-sessions", "S-1"], r)
     assert p.returncode == 0, (p.stdout, p.stderr)
     assert p.stdout.splitlines() == [
-        "S-1: 5 sessions (its claims and events); records: pm/sessions/records.jsonl",
+        # DB-270 N3: b2's row (its lead sid-q is not of S-1) is not counted
+        "S-1: 4 sessions (its claims and events); records: pm/sessions/records.jsonl",
         f"claude-code  lead  sid-a  {big}  exists yes  100.0 MB  OVER 100 MB",
         f"  claude-code  teammate  a1  {small}  exists yes  0.0 MB",
+        "  claude-code  teammate  c3  no transcript recorded",
         "-  lead  sid-b  no record",
         "note: sid-c has records of codex, opencode: check which ran it",
         "codex  lead  sid-c  /nowhere/x.jsonl  exists no",
         "opencode  lead  sid-c  export: opencode session export sid-c",
         "-  lead  sid-d  no record",
         "codex  teammate  b2  no transcript recorded",
+        "claude-code  teammate  g4  no transcript recorded",
     ], p.stdout
     before: bytes = (r / "pm" / "ledger.jsonl").read_bytes()
     assert cx.run_rk(["stage-sessions", "01-software-demo"], r).stdout == p.stdout

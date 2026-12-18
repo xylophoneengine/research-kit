@@ -90,7 +90,9 @@ finished record in front of the user.
    `/export` into the same folder.
 <!-- /rk:for -->
 <!-- rk:for codex -->
-   Codex: the lead copies; a teammate never copies them.
+   Codex: the lead copies; a teammate never copies them. A worker's own worker
+   is filed under that worker, not under a lead: it is listed, on a row of its
+   own, only when it wrote to the ledger itself.
 <!-- /rk:for -->
 <!-- rk:for opencode -->
    opencode keeps its sessions in its own database: for each of its rows the lead
@@ -101,7 +103,9 @@ finished record in front of the user.
 <!-- rk:for vibe -->
    Vibe keeps each transcript as a folder: the lead copies the listed folders
    whole; a teammate never copies them. A child that never made a shell, write,
-   edit, process or agents call is not listed (rk saw no call of it).
+   edit, process or agents call is not listed (rk saw no call of it). A worker's
+   own worker is filed under that worker, not under a lead: it is listed, on a
+   row of its own, only when it wrote to the ledger itself.
 <!-- /rk:for -->
 7. User sign-off (lead): ask via {{ASK}}; the question shows the
    output of `rk doctor --stage S-<n>` (hard findings fixed first, soft ones

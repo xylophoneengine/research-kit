@@ -3671,12 +3671,16 @@ def _note_session(
     at its stop). `once` (a tool call): an existing marker ends it, one stat, before
     any other file is read. The file is the one rk stage-sessions reads: the main
     checkout's when it holds the ledger (ledger.find_repo, also over a worktree's own
-    pm/), else `_pm_root`'s. A failure is one line on stderr, never the hook's."""
+    pm/), else `_pm_root`'s. A failure is one line on stderr, never the hook's. A
+    teammate that finds no ledger or fails gets a marker with "off" (DB-267): its later
+    calls stop there, so it looks for the repo once and prints once. A lead tries again
+    at its next start."""
+    marker: Path | None = None
     try:
         rec: dict[str, object] = _session_record(data, teammate)
         if not rec["sid"]:  # no id: nothing to name the record by
             return
-        marker: Path | None = _cache_file("seen", "", f"{rec['harness']}-{rec['sid']}")
+        marker = _cache_file("seen", "", f"{rec['harness']}-{rec['sid']}")
         if marker is None:
             raise ValueError(f"no plain file name or no home for id {rec['sid']!r}")
         if once and marker.exists():
@@ -3685,11 +3689,13 @@ def _note_session(
             _prune_kit_states(marker.parent)
         path: str = str(rec["transcript"] or "")
         seen: dict[str, object] = _cached(marker)
-        if seen and (not path or seen.get("transcript") == path):
+        if seen.get("off") or (seen and (not path or seen.get("transcript") == path)):
             return
         root: str = _kit_root(_project(data))
         main: str = _ledger_main(root)
         if not (main or (Path(root) / "pm" / "ledger.jsonl").is_file()):
+            if teammate:
+                _write_json(marker, {"transcript": path, "off": "no ledger"})
             return
         store: Path = Path(main or _pm_root(root)) / SESSIONS_REL
         store.parent.mkdir(exist_ok=True)
@@ -3706,6 +3712,8 @@ def _note_session(
         _write_json(marker, {"transcript": path})
     except Exception as e:  # noqa: BLE001 - a record never fails the hook (spec B)
         print(f"[research-kit] session record not written: {e}", file=sys.stderr)
+        if teammate and marker is not None:
+            _write_json(marker, {"transcript": "", "off": str(e)[:200] or "failed"})
 
 
 def _token(root: str, sid: str) -> str:
@@ -3829,8 +3837,9 @@ def snapshot_main(argv: list[str]) -> int:
         return 2
     if len(argv) == 3:
         tok = argv[2]
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", tok):
-            print("error: --token takes letters, digits, . _ -", file=sys.stderr)
+        if not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*", tok):  # not --help
+            print("error: --token takes letters, digits, . _ - (not first)",
+                  file=sys.stderr)
             return 2
     # a Codex, opencode or Vibe tool shell inherits a Claude Code shell's
     # CLAUDE_PROJECT_DIR (F5, S31)
