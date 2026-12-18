@@ -1,18 +1,10 @@
 # Setup: init, first session, add-kind, upgrade, optional skills
 
-Canonical generic rules live in the template of the installed `rk`
-(`src/research_kit/template/` in the kit's repo): `AGENTS.md` (core) and
-`kinds/<kind>.md`. A repo's `AGENTS.md` = template generic part (above
-`## Project appendix`) + the repo's own appendix. The kind files are copied to
-`pm/kinds/<kind>.md` and announced by the managed `<!-- rk:kinds -->` block in
-the appendix. Generic parts are replaced on every sync (`rk guide sync`);
-repo-specific rules live in the appendix.
-
-Kinds: `paper`, `software`, `reverse-eng`, `experiment`, `thesis`.
-
-Command (every mode below): `rk <mode> <repo_dir> ...`, where `rk` is the
-installed research-kit command; when it is not on PATH, the session start
-block prints the line to call it with.
+`rk init` writes `AGENTS.md` (the kit's rules, replaced on every sync; repo lines go
+in its `## Project appendix`) and copies each kind's rules to `pm/kinds/<kind>.md`.
+Kinds: `paper`, `software`, `reverse-eng`, `experiment`, `thesis`. Commands below
+are `rk <mode> <repo_dir> ...`; when `rk` is not on PATH, the session start block
+prints the line to call it with.
 
 <!-- rk:for claude-code -->
 Claude Code: `/rk-init`, `/rk-add-kind` and `/rk-upgrade` run the modes below;
@@ -69,88 +61,77 @@ refusal that needs the user's yes tells them to run the line in their own termin
 
 ## init (repo has no `AGENTS.md`)
 
-1. Ask the user these questions via {{ASK}}:
-   - kinds (several may be picked; the five ids above);
+1. Ask the user via {{ASK}}:
+   - kinds (several may be picked);
    - mode: `full` (stage folders, close checklist) or `light` (no stage
-     folders; the ledger, logs, handoffs stay);
+     folders; ledger, logs and handoffs stay);
    - git policy: `user` (the user commits), `orchestrator` (the lead commits
      and merges) or `integrator` (several sessions share the repo, each commits
-     in its own worktree; one named session fast-forwards the integration
-     branch; it needs local-only pm/, so it implies yes to the local-only
-     question below; then also ask, as plain text, that session's name for
-     the appendix line `Integrator: <session name>`);
-   - local only: "Keep pm/ and the rule files out of git (local only)?" no
-     (recommended) / yes; yes gives `--pm local` in step 2;
+     in its own worktree, one named session fast-forwards the integration
+     branch; implies local only; also ask, as plain text, that session's name);
+   - local only: "Keep pm/ and the rule files out of git?" no (recommended) /
+     yes (`--pm local`);
 <!-- rk:for claude-code -->
    - global note: "Add the research-kit team-roles note to your global
-     `~/.claude/CLAUDE.md`?" yes (recommended) / no. Run `global-rules` (dry
-     run) first; if it prints "up to date", drop this question and step 5;
+     `~/.claude/CLAUDE.md`?" yes (recommended) / no. Run `rk global-rules` (dry
+     run) first; "up to date" = skip the question;
 <!-- /rk:for -->
    - search model: "Download a search model for meaning-based search? (~25 MB,
-     CPU, local)" no (recommended) / yes. Run `rk semantic status` first (it
-     works outside a repo): when its first line starts with the words
-     `meaning-based search needs onnxruntime 1.32` (this machine cannot run it;
-     the line names the cause), print that line to the user instead of asking
-     and skip step 2a. Otherwise read its `runtime:` line: when it starts
-     `meaning-based search needs onnxruntime, tokenizers and numpy` (rk was
-     installed without the extra), ask the question with the addition that a
-     reinstall with the extra (the `uv tool install` command on that line) comes
-     first; otherwise ask once. Default no (opt-in).
+     CPU, local)" no (recommended) / yes. Run `rk semantic status` first: a
+     first line starting `meaning-based search needs onnxruntime 1.32` means
+     this machine cannot run it: show that line instead of asking. A `runtime:`
+     line starting `meaning-based search needs onnxruntime, tokenizers and
+     numpy` means the `uv tool install` line it names comes first: say so in
+     the question.
 <!-- rk:for claude-code -->
-   In Claude Code these go in two AskUserQuestion calls (one call takes at most
-   four questions): kinds (`multiSelect: true`), mode, git policy and local only
-   in the first, then the global note and the search model.
+   Two AskUserQuestion calls (at most four questions each): kinds
+   (`multiSelect: true`), mode, git policy, local only; then the global note and
+   the search model.
 <!-- /rk:for -->
-2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator|integrator> --pm <local|tracked>` (`tracked` unless the local-only answer is yes). With `integrator` (only with `--pm local`; init refuses it otherwise), init writes `Integrator: <session name>` below `Git policy:`; put the name in. An existing repo switches with `sync --git <policy> --write` (to `integrator` only when pm/ is local or the same call has `--pm local`).
-   Exit 1 = repo already initialised or unknown kind: tell the user, stop.
-   2a. Search model answered yes: run `rk semantic on --repo <repo_dir>` once init
-   succeeded. It downloads the model (checked, once per machine), writes
-   `"semantic": "leaf-ir-int8"` into `pm/config.json` and embeds the entries; show
-   the user its last lines. If it prints the install line for the `semantic` extra
-   (the packages are missing), show it and go on: the repo works with word search;
-   after the reinstall with the extra, `rk semantic on --repo <repo_dir>` is run
-   again (the line says so). `rk init` itself takes no flag for this.
-   `--pm local` writes `pm/config.json`; `rk doctor` then starts with
-   `pm: local only (pm/config.json): git checks on pm/ skipped`.
-3. Follow each kind file's first-session section with the user where it has
-   one (no section = nothing to ask), then the appendix lines (project name,
-   repo tag).
+2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator|integrator> --pm <local|tracked>`. `integrator` needs `--pm local`; put the session name into the `Integrator:` line init writes. Exit 1 = already initialised (then `add-kind`, `upgrade` or `sync`) or unknown kind: tell the user, stop. An existing repo switches policy with `sync --git <policy> --write`.
+   Search model yes: `rk semantic on --repo <repo_dir>`, show its last lines (an
+   install line for the `semantic` extra: show it, word search works meanwhile).
 <!-- rk:for claude-code -->
-4. `init` also writes a marked `## Compact Instructions` block into the repo's
-   `CLAUDE.md` (created if missing; existing text kept), creates an empty
-   `pm/ledger.jsonl`, ignores `pm/STATUS.md` and writes a marked block into
-   `.gitattributes` with `pm/ledger.jsonl merge=union` (branch merges of the
-   append-only ledger then do not conflict). With `--pm local` it writes `pm/config.json` (`{"pm": "local"}`) and a marked block in `.git/info/exclude` instead of the `.gitignore` and `.gitattributes` blocks; that block hides `/pm/`, `/AGENTS.md`, `/CLAUDE.md` and `/**/_dry/` from git.
+   Global note yes: `rk global-rules --write`; never without that yes.
 <!-- /rk:for -->
-<!-- rk:for codex none opencode vibe -->
-4. `init` also creates an empty `pm/ledger.jsonl` and the skeleton
-   `pm/living/GOALS.md`, ignores `pm/STATUS.md` and writes a marked block into
-   `.gitattributes` with `pm/ledger.jsonl merge=union` (branch merges of the
-   append-only ledger then do not conflict). With `--pm local` it writes `pm/config.json` (`{"pm": "local"}`) and a marked block in `.git/info/exclude` instead of the `.gitignore` and `.gitattributes` blocks; that block hides `/pm/`, the rule files and `/**/_dry/` from git.
-<!-- /rk:for -->
-<!-- rk:for claude-code -->
-5. Only on yes to the global note: run `global-rules --write` (marked block in
-   `~/.claude/CLAUDE.md`; text outside kept). Never run without that yes.
-<!-- /rk:for -->
-6. Tell the user: new session needed to load the rules; commits follow the
-   chosen git policy.
+3. Tell the user: a new session loads the rules; commits follow the chosen git
+   policy. Then go on with the first session below.
 
 ## First session in a new repo
 
-Moved here from core AGENTS.md 0.2; run it after init, in this session or the
-first one after it.
+Run it after init, in this session or the next.
 
-1. `rk init` created the `pm/` tree, the appendix fields, the kinds block and the `.gitignore` block (local only: the exclude block instead). Verify they exist; never hand-build a second tree.
+1. Verify what init made (the `pm/` tree, `pm/living/GOALS.md` with headings
+   only, the appendix and its kinds block, the `.gitignore` block; local only:
+   `.git/info/exclude`); never build a second tree.
 <!-- rk:for claude-code -->
-2. Root `CLAUDE.md` = a two-line pointer: "read AGENTS.md and pm/README.md; AGENTS.md is the agent file, not CLAUDE.md" (init keeps its Compact Instructions block). Add `**/.cache/` and credential files to `.gitignore` before the first fetch or import. Why: API keys land in caches and transcripts.
+2. Root `CLAUDE.md`: a two-line pointer "read AGENTS.md and pm/README.md; AGENTS.md is the agent file, not CLAUDE.md" (keep init's Compact Instructions block). Add `**/.cache/` and credential files to `.gitignore` before the first fetch. Why: API keys land in caches and transcripts.
 <!-- /rk:for -->
 <!-- rk:for codex none opencode vibe -->
-2. Add `**/.cache/` and credential files to `.gitignore` before the first fetch or import. Why: API keys land in caches and transcripts.
+2. Add `**/.cache/` and credential files to `.gitignore` before the first fetch. Why: API keys land in caches and transcripts.
 <!-- /rk:for -->
-3. `rk init` wrote the skeleton `pm/living/GOALS.md` (headings only; `rk sync` adds it when missing and never overwrites it). Verify it exists.
-4. Fill the rest of the appendix with the user via {{ASK}}; open questions (title) stay plain text. No silent defaults: an unanswered item -> `rk add deferred "<item>" --owner user --desc "<for a human>"` (title: one line, 160 characters at most). Why: a guessed default becomes an unrecorded decision.
-5. Run the first-session steps of each active kind file (init step 3).
-6. `pm/living/GOALS.md` (goal, scope, claims or targets; open questions are deferred entries, `--owner user`) is agreed with the user before any scan, build or run starts; the kind's stage table says which stage writes it (paper: after an optional seed). Why: work is screened against the goals.
+3. Fill the appendix with the user (open items via {{ASK}}); run each kind
+   file's first-session section, if it has one.
+4. Agree `pm/living/GOALS.md` (goal, scope, claims or targets) with the user
+   before any scan, build or run (the kind's stage table may name a stage for
+   it). Why: work is screened against the goals.
+
+## Log what the user decides
+
+From the first answer on, in every session:
+
+- A ruling (a choice between options, a scope call, a yes to goals, a spec or a
+  plan) is logged at once, before the work it governs, receipt shown:
+  `rk add decision "<title>" --owner user --desc "<what and why>"`. Init
+  settings are not rulings (the appendix holds them). Why: a ruling kept in chat,
+  in GOALS.md or in a closing note is lost to the next session.
+- No silent defaults: an item the user leaves open is
+  `rk add deferred "<title>" --owner user --desc "<what waits on what>"`. Once
+  answered: log the decision, then `rk close DF-<n> --link D-<m> --note answered`.
+- Title = a name to find the entry by: a short noun phrase (`Storage format:
+  Parquet`), no reason, no aside in parentheses, no second clause. Desc = plain
+  sentences for a reader who was not there: what and why. Note = the agent
+  trace (options weighed, files, commands).
 <!-- rk:for codex -->
 
 ## Tier lines for Codex
@@ -278,9 +259,8 @@ kind file. The tool's own names and install steps:
 - software, the stage table of `kinds/software.md`: stage 1 (design)
   `superpowers:brainstorming` or the third-party `grilling` skill; stage 2 (plan)
   `superpowers:writing-plans`; stage 4 (build)
-  `superpowers:subagent-driven-development`, or a team (`/team`). The `superpowers`
-  plugin and `grilling` are optional (research-kit guide/papers.md, "Other
-  optional tools"). Each user decision inside them is logged at once (core 3.3).
+  `superpowers:subagent-driven-development`, or a team (`/team`). Each user
+  decision inside them is logged at once (core 3.3).
 - paper, ARS (`kinds/paper.md` P0): present when skills named
   `academic-research-skills:*` are in the skill list, or `/plugin` shows it
   installed. Install is user-run: `/plugin` -> Marketplaces -> add/install
@@ -306,10 +286,3 @@ each stage by hand from the kind file.
 none here: the skill packs the kind files name are not installed for Vibe; run
 each stage by hand from the kind file.
 <!-- /rk:for -->
-
-## Common mistakes
-
-| Mistake | Fix |
-|---|---|
-| Running `init` in an initialised repo | exit 1; use `add-kind`, `upgrade` or `sync` |
-| Hand-building a second `pm/` tree | `rk init` made it; verify, never rebuild |
