@@ -2186,10 +2186,11 @@ def test_hook_windows_bash_rules() -> None:
         ) if not h.deletes(c)
     ]
     assert not missed, missed
-    # crit1's fourth probe: bash quoting does not read this body, as at 6db75ea (the
-    # lead is asked, an agent denied); bf9fd89 read it as PowerShell and passed it
+    # crit1's fourth probe: a body with a stray quote; since T-419 (D-551) the guard
+    # reads it with the quote closed, finds the rm and denies (6db75ea: unread, the
+    # lead asked; bf9fd89 read it as PowerShell and passed it)
     unread: str = "bash <<'EOF' | pwsh -Command -\necho \"x`rm -rf y`\"\"\nEOF"
-    assert h.verdict(unread)[0] == "unread", h.verdict(unread)
+    assert h.verdict(unread)[0] == "deny", h.verdict(unread)
     ps_cases: list[str] = [
         "powershell -Command - <<'EOF'\nWrite-Host \"a`\"b\"\nEOF",
         "cat <<'EOF' | pwsh -Command -\nWrite-Host \"a`\"b\"\nEOF",
