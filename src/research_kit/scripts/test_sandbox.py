@@ -299,8 +299,9 @@ def test_setup_failure_is_one_refusal_line() -> None:
 
 
 def _listener() -> tuple[socket.socket, str]:
-    """A Unix socket listening outside any sandbox, in its own temp folder."""
-    d: str = os.path.realpath(tempfile.mkdtemp(prefix="rkrun-s-"))
+    """A Unix socket listening outside any sandbox, in its own folder under /tmp:
+    a deep TMPDIR (the release gate's) would pass macOS's 104-byte socket path cap."""
+    d: str = os.path.realpath(tempfile.mkdtemp(prefix="rkrun-s-", dir="/tmp"))
     path: str = os.path.join(d, "s.sock")
     srv: socket.socket = socket.socket(socket.AF_UNIX)
     srv.bind(path)
