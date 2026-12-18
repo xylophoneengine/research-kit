@@ -378,6 +378,56 @@ def test_append_adds_the_file_and_the_result_is_checked() -> None:
     p = run(["task-brief", "T-1", "--to", "jr1", "--append", str(bad)], r)
     assert p.returncode == 2 and "refused: T-2 is done" in p.stdout, p.stdout
     assert p.stdout.splitlines()[-1].endswith("jr1-brief-T-1-r1.md"), p.stdout
+    # crit1 C (M2): the refusal names the way out
+    assert "fix the appended lines in the file below" in p.stdout, p.stdout
+
+
+def test_crit1_cases_a_b_d_e() -> None:
+    """crit1 T-424: (A) a cut title, then a short --title; (B) then another long
+    --title: task-brief builds the brief, the note keeps one full-title line at
+    most; (D) --who reaches the brief check; (E) a key word in a long title."""
+    r: Path = repo("crit1-cases")
+    long_a: str = "fix the brief parser so that a long title " + "and its parts " * 9
+    long_b: str = "rename the brief parser task " + "with long words " * 9
+    for title in (long_a, long_a):  # T-2 (A), T-3 (B)
+        p: subprocess.CompletedProcess[str] = run(
+            ["add", "task", title, "--note", NOTE, "--desc", "d", "--stage", "S-1"], r
+        )
+        assert p.returncode == 0 and "title cut" in p.stdout, p.stdout
+    assert run(["set", "T-2", "--title", "short title"], r).returncode == 0
+    assert run(["set", "T-3", "--title", long_b], r).returncode == 0
+
+    def note(tid: str) -> str:
+        return run(["show", tid, "--field", "note"], r).stdout
+
+    assert note("T-2") == NOTE + "\n", note("T-2")  # A: the old full title is gone
+    assert note("T-3") == long_b.strip() + "\n" + NOTE + "\n", note("T-3")  # B: one
+    for tid, name in (("T-2", "sr1"), ("T-3", "sr2")):
+        p = run(["task-brief", tid, "--to", name], r)
+        assert p.returncode == 0, (tid, p.stdout)
+    # D: a task the appended TASK: line starts is logged under --who too
+    run(["add", "task", "other", "--note", NOTE, "--desc", "d", "--stage", "S-1"], r)
+    other: Path = TMP / "crit1-other.txt"
+    other.write_text("Team: lead\nTASK: T-4\n", encoding="utf-8")
+    p = run(["task-brief", "T-1", "--to", "sr3", "--who", "exp3", "--append",
+             str(other)], r)
+    assert p.returncode == 0 and "started T-4: other" in p.stdout, p.stdout
+    rows: list[dict[str, Any]] = [
+        json.loads(x) for x in (r / "pm" / "ledger.jsonl").read_text().splitlines()
+    ]
+    runs: dict[str, str] = {
+        x["id"]: x["who"] for x in rows if x["f"].get("status") == "running"
+    }
+    assert runs["T-1"] == runs["T-4"] == "exp3", runs
+    # E: " CHECK:" in a long title is no key of the note
+    key_title: str = "make brief-check refuse a CHECK: line naming no command " * 3
+    p = run(["add", "task", key_title, "--note", NOTE, "--desc", "d", "--stage",
+             "S-1"], r)
+    assert p.returncode == 0 and "title cut" in p.stdout, p.stdout
+    p = run(["task-brief", "T-5", "--to", "sr4"], r)
+    assert p.returncode == 0, p.stdout
+    text: str = Path(p.stdout.splitlines()[-1]).read_text(encoding="utf-8")
+    assert "\nCHECK: python3 -m unittest\n" in text, text
 
 
 def test_a_cut_title_above_the_keys_is_accepted() -> None:

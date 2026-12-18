@@ -72,21 +72,24 @@ def note_template(tid: str, replace: bool) -> str:
 def parse_note(note: str, tid: str, title: str = "") -> tuple[str, str, str]:
     """(deliverable, not in scope, check) of a task note: the keys DELIVERABLE: and
     NOT IN SCOPE:, then CHECK: when there is one ('none' when not), each once, in
-    this order, the note starting with the first; only the full title a cut title
-    left there (D-549: it starts with `title`) may stand before it. Refused
-    otherwise, with the command that fixes it on a line of its own (T-422)."""
+    this order, the note starting with the first. The full text a cut title left
+    as the first line (D-549: longer than `title`, starting with it) is skipped,
+    key words in it too (crit1 M1). Refused otherwise, with the command that fixes
+    it on a line of its own (T-422)."""
     if not note.strip():
         raise Refused(
             f"{tid} has no note, and the brief is built from it; set it with:\n"
             f"  {note_template(tid, False)}"
         )
     fix: str = f"; set it with:\n  {note_template(tid, True)}"
+    first, sep, rest = note.partition("\n")
+    if title and sep and len(first.strip()) > len(title) and first.startswith(title):
+        note = rest  # the keys are read below the full title only
     hits: list[re.Match[str]] = list(KEY_RE.finditer(note))
     keys: list[str] = [m.group(1) for m in hits]
-    head: str = note[:hits[0].start()].strip() if hits else note.strip()
     if keys not in (
         ["DELIVERABLE", "NOT IN SCOPE"], ["DELIVERABLE", "NOT IN SCOPE", "CHECK"]
-    ) or (head and not (title and "\n" not in head and head.startswith(title))):
+    ) or note[:hits[0].start()].strip():
         raise Refused(
             f"{tid}: the task note needs the keys DELIVERABLE: and NOT IN SCOPE: "
             "(then CHECK: when there is one), in this order, each once, the note "
@@ -268,10 +271,14 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
         print(f"no {harness} tier line for {role}: {NO_TIER[harness]}")
     rc: int = 0
     if extra:  # T-422: the appended text is checked as rk brief-check checks a brief
-        out: io.StringIO = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            rc = ledger.main(["brief-check", str(path), "--repo", str(repo)])
-        for line in out.getvalue().splitlines():
-            print(line)
+        rc = ledger.main(
+            ["brief-check", str(path), "--repo", str(repo), "--who", who]
+        )
+    if rc:  # crit1 M2: the file is written and the task runs; name the way out
+        print(
+            f"the brief is written and {e.id} is running: fix the appended lines "
+            "in the file below with your file tool, then send it (a rerun "
+            "writes the next round)"
+        )
     print(path.resolve())  # T-422: the path alone, last: no parsing needed
     return 2 if rc else 0

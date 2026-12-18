@@ -33,7 +33,8 @@ name with its `-2`) writes the brief file into the report folder (below) as
 effort <effort>` (the tier of the role, `rk guide team`) and, last and alone, the
 brief's path. `--append <file>` adds that file's text at the end of the brief and
 checks the result as `rk brief-check` does (a failed check: exit 2, the file is
-written, its path still last). A closed or dropped task, a task in a planned or
+written, a line says how to fix it, its path still last). A closed or dropped
+task, a task in a planned or
 shelved stage, a note without the keys and a missing or empty `--append` file are
 refused (exit 2); a file is never overwritten; `--round` is the next free number
 for that name unless you give it.

@@ -907,6 +907,14 @@ def _cut_title(value: str) -> tuple[str, str]:
     return _title(cut), text
 
 
+def _drop_head(note: str, title: str) -> str:
+    """`note` without the full text a cut `title` left as its first line (D-549:
+    a line over TITLE_MAX that starts with the title), else `note` as is."""
+    first, _, rest = note.partition("\n")
+    cut: bool = bool(title) and len(first) > TITLE_MAX and first.startswith(title)
+    return rest if cut else note
+
+
 def _full_note(full: str, note: str) -> str:
     """D-549: the uncut title on the first line of the note, the note below it."""
     return f"{full}\n{note}" if note.strip() else full
@@ -2919,9 +2927,13 @@ def _cmd_set(a: argparse.Namespace) -> int:
             f["note"] = _note_plus(e.note, a.note)
         elif a.note_replace is not None:
             f["note"] = a.note_replace
-        old_note: str = str(f.get("note", e.note))
-        if title is not None and full and not old_note.startswith(full):  # D-549
-            f["note"] = _full_note(full, old_note)  # (set twice: kept once)
+        if title is not None and (title != e.title or full):  # D-549, crit1 B1
+            body: str = str(f.get("note", e.note))
+            if a.note_replace is None:  # the old title's full text goes with it
+                body = _drop_head(body, e.title)
+            headed: str = _full_note(full, body) if full else body
+            if headed != e.note:  # (the same long title again: unchanged)
+                f["note"] = headed
         if a.desc is not None:
             f["desc"] = a.desc.strip()
         # T-222: written only when it changes the entry (unset pin = False)

@@ -685,6 +685,22 @@ def test_long_title_is_cut_and_kept_in_the_note() -> None:
         assert len(e.title) <= L.TITLE_MAX and words.startswith(e.title), e.title
         assert e.title.endswith(" fix the"), e.title  # 160 falls inside "parser"
         assert e.note == words.strip() + "\nDELIVERABLE: x", e.note
+        # crit1 B1: a new title takes the old full-title line out of the note
+        code, out = lrun(repo, "set", "T-1", "--title", "short")
+        assert code == 0 and L.load(repo)["T-1"].note == "DELIVERABLE: x", out
+        code, out = lrun(repo, "set", "T-1", "--title", words)
+        assert L.load(repo)["T-1"].note == words.strip() + "\nDELIVERABLE: x", out
+        other: str = "rename it " * 20
+        lrun(repo, "set", "T-1", "--title", other, "--note", "more")
+        assert L.load(repo)["T-1"].note == (
+            other.strip() + "\nDELIVERABLE: x\nmore"
+        ), L.load(repo)["T-1"].note
+        lrun(repo, "set", "T-1", "--title", "short", "--note-replace", "keep me")
+        assert L.load(repo)["T-1"].note == "keep me"
+        lrun(repo, "set", "T-1", "--title", words, "--note", "n")  # restore for below
+        lrun(repo, "set", "T-1", "--note-replace", "DELIVERABLE: x")
+        lrun(repo, "set", "T-1", "--title", words)  # the full line again, once
+        assert L.load(repo)["T-1"].note == words.strip() + "\nDELIVERABLE: x"
         code, out = lrun(repo, "add", "task", "w" * (L.TITLE_MAX + 5), "--note", "n")
         assert code == 0 and L.load(repo)["T-2"].title == "w" * L.TITLE_MAX, out
         code, out = lrun(repo, "set", "T-2", "--title", "short " * 30)
