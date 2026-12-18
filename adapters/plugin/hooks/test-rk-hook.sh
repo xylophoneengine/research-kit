@@ -18,7 +18,21 @@ has() { case "$3" in *"$2"*) ;; *) echo "FAIL $1 lacks: $2"; fail=1;; esac; }
 lacks() { case "$3" in *"$2"*) echo "FAIL $1 has: $2"; fail=1;; esac; }
 is() { [ "$2" = "$3" ] || { echo "FAIL $1: got [$3], want [$2]"; fail=1; }; }
 json() { printf '%s' "$2" | jq -e . >/dev/null 2>&1 || { echo "FAIL $1 is not JSON: $2"; fail=1; }; }
-I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
+# D-555: the notice names both ways out, the turn-off in each harness's own words (the CLIs'
+# own commands (claude plugin disable, codex plugin remove) or the plugin link of opencode and Vibe)
+way() {
+  case "$1" in
+    codex) printf '%s' 'run "codex plugin remove research-kit@research-kit"';;
+    opencode) printf '%s' 'delete the link ~/.config/opencode/plugins/research-kit.js and run "opencode service restart"';;
+    vibe) printf '%s' 'delete the link ~/.vibe/plugins/research-kit and start a new session';;
+    *) printf '%s' 'run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin)';;
+  esac
+}
+i7() { # i7 <harness>: the notice with rk missing
+  printf '%s' '[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if you would rather go without rk, turn research-kit off: '"$(way "$1")"'. Until then team briefs are refused and the start block and decision pointers are off.'
+}
+I7="$(i7 claude-code)"; I7C="$(i7 codex)"; I7O="$(i7 opencode)"; I7V="$(i7 vibe)"
+ASK='Tell the user this, kindly, at the start of your reply and before anything else, and again in every reply until they have installed rk or turned research-kit off.'
 OFF='Also off until then: every edit and every shell command but a plain read (ls, cat, grep, git log and the like), the compaction handoff lines and the kit notice.'
 
 # fake rks: ok records its argv and input and answers; old has no `hook` (argparse: exit 2);
@@ -44,7 +58,7 @@ out="$(PATH="$P1:$PATH" bash "$L" pre-compact)"; is order-path-first "other hook
 # a non-executable RK_HOOK_BIN or RK_BIN, or a folder, counts as missing: the next one runs
 out="$(RK_HOOK_BIN="$F/noexec" RK_BIN="$F/dir" bash "$L" start)"; is order-noexec "ok hook start" "$out"
 rm -f "$HOME/.local/bin/rk"
-out="$(RK_BIN="$F/noexec" bash "$L" prompt)"; is noexec-missing "{\"systemMessage\": \"${I7//\"/\\\"}\"}" "$out"
+out="$(RK_BIN="$F/noexec" bash "$L" prompt)"; is noexec-missing "$I7" "$(printf '%s' "$out" | jq -r .systemMessage)"
 # an empty PATH entry is not the current folder: an rk there never runs
 out="$(cd "$P1" && PATH=":$PATH:" bash "$L" prompt)"; has empty-entry "rk is not installed" "$out"
 # Windows (OSTYPE msys or cygwin): rk.exe, never a plain rk
@@ -96,7 +110,14 @@ for k in missing old crash; do
         has "$t-message" "$ne" "$(printf '%s' "$out" | jq -r .systemMessage)"
         has "$t-message" "$OFF" "$(printf '%s' "$out" | jq -r .systemMessage)"
         has "$t-context" "$OFF" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)"
+        has "$t-context" "$ne" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)"
+        has "$t-context" "$ASK" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)"
         is "$t-event" SessionStart "$(printf '%s' "$out" | jq -r .hookSpecificOutput.hookEventName)";;
+      prompt) json "$t" "$out"   # D-555: the user sees the notice, the model is told to pass it on
+        has "$t-message" "$ne" "$(printf '%s' "$out" | jq -r .systemMessage)"
+        has "$t-context" "$ne" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)"
+        has "$t-context" "$ASK" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)"
+        is "$t-event" UserPromptSubmit "$(printf '%s' "$out" | jq -r .hookSpecificOutput.hookEventName)";;
       post-compact) has "$t" "[surviving-compaction]" "$out"; has "$t" "$ne" "$out"; lacks "$t" "systemMessage" "$out";;
       pre-compact) has "$t" "$ne" "$out"; lacks "$t" "Instructions for this summary" "$out";;
       pre-tool) is "$t" "" "$out";;   # ls passes: no decision, no notice per tool call
@@ -222,7 +243,7 @@ RK_HARNESS=codex dec deny "codex shell apply_patch" "$(bash_in $'apply_patch <<\
 RK_HARNESS=codex dec deny "codex worktree remove" "$(bash_in 'git worktree remove ../w')"
 RK_HARNESS=codex dec none "codex shell git log" "$(bash_in 'git log -3')"
 r="$(RK_HARNESS=codex "$BASH" "$L" pre-tool <<<"$(bash_in 'rm f')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
-is codex-reason "$NW $I7" "$r"
+is codex-reason "$NW $I7C" "$r"
 for t in "collaborationspawn_agent task_name" "collaborationfollowup_task target"; do
   set -- $t
   RK_HARNESS=codex dec deny "codex $1" "$(team_in "$1" "$2" "$R")"
@@ -265,7 +286,7 @@ for h in claude-code codex; do
   RK_HARNESS=$h dec none "$h: worktree remove passes" "$(oc_in opencode_worktree_remove "$N" '{}')"
 done
 r="$(RK_HARNESS=opencode "$BASH" "$L" pre-tool <<<"$(oc_in edit "$R" '{"path": "pm/ledger.jsonl"}')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
-is opencode-reason "$NW $I7" "$r"
+is opencode-reason "$NW $I7O" "$r"
 
 # ---- Mistral Vibe (0.3.5, W1, W6): rk gets a second word, so an rk 0.3.4 (which exits 2 on
 # it) leaves the refusals to the launcher; every answer is Vibe's JSON or nothing
@@ -327,7 +348,7 @@ vdec deny "send_message brief" "$(vb_in agents.send_message "$R" '{"agent_path":
 vdec none "send_message brief, child" "$(vb_in agents.send_message "$R" '{"agent_path": "/root", "message": "DELIVERABLE: x"}' $CH $LD)"
 CLAUDE_PROJECT_DIR="$R" vdec none "brief, inherited project dir with a ledger" "$(vb_in agents.spawn "$N" '{"message": "DELIVERABLE: x"}')"
 CLAUDE_PROJECT_DIR="$N" vdec deny "brief, inherited project dir without a ledger" "$(vb_in agents.spawn "$R" '{"message": "DELIVERABLE: x"}')"
-is vibe-brief-reason "A team brief is checked by rk brief-check. $I7" "$(vwhy "$(vb_in agents.spawn "$R" '{"message": "DELIVERABLE: x"}')")"
+is vibe-brief-reason "A team brief is checked by rk brief-check. $I7V" "$(vwhy "$(vb_in agents.spawn "$R" '{"message": "DELIVERABLE: x"}')")"
 # process.write: typed text is a shell line, base64 is refused, control keys alone pass
 for i in '{"processId": "p", "text": "rm x"}' '{"processId": "p", "text": "ls\nrm x\n"}' '{"processId": "p", "text": "ls\n"}' \
   '{"processId": "p", "text": "y"}' '{"processId": "p", "text": "y", "bytesBase64": null}' '{"processId": "p", "bytesBase64": "cm0geAo="}' \
@@ -363,8 +384,8 @@ for h in claude-code codex opencode; do
 done
 # the text: the same reason, no word of Claude
 r="$(vwhy "$(vb_in file_system.bash "$N" '{"command": "rm x"}')")"
-is vibe-shell-reason "$NW $I7" "$r"; lacks vibe-shell-reason "Claude" "$r"
-is vibe-edit-reason "$NW $I7" "$(vwhy "$(vb_in file_system.edit "$R" '{"file_path": "pm/ledger.jsonl"}')")"
+is vibe-shell-reason "$NW $I7V" "$r"; lacks vibe-shell-reason "Claude" "$r"
+is vibe-edit-reason "$NW $I7V" "$(vwhy "$(vb_in file_system.edit "$R" '{"file_path": "pm/ledger.jsonl"}')")"
 # the notices: system_message on each event, start has the context too
 for b in "" "$F/rk034" "$F/crash"; do
   for ev in start prompt pre-compact post-compact bogus ''; do
@@ -372,10 +393,41 @@ for b in "" "$F/rk034" "$F/crash"; do
     t="vibe ${ev:-none} (rk ${b:-missing})"; vjson "$t" "$out"
     m="$(printf '%s' "$out" | jq -r .system_message)"
     case "$b" in
-      '') has "$t" "$I7" "$m";;
-      *) has "$t" "rk at $b failed on its hook entry (rk hook ${ev:-<none>} vibe, exit " "$m";;
+      '') has "$t" "$I7V" "$m";;
+      *) has "$t" "rk at $b failed on its hook entry (rk hook ${ev:-<none>} vibe, exit " "$m"
+         has "$t" "turn research-kit off: $(way vibe)" "$m";;   # D-555: both ways out, old or crashed too
     esac
-    [ "$ev" != start ] || { has "$t" "$OFF" "$m"; is "$t context" "$m" "$(printf '%s' "$out" | jq -r .hook_specific_output.additional_context)"; }
+    c="$(printf '%s' "$out" | jq -r '.hook_specific_output.additional_context // ""')"
+    case "$ev" in
+      start) has "$t" "$OFF" "$m"; is "$t context" "$m $ASK" "$c";;
+      prompt) is "$t context" "$m $ASK" "$c";;   # the model is told to pass it on with every prompt
+      *) is "$t context" "" "$c";;
+    esac
+  done
+done
+# the pass-on text: the same on every harness's start and prompt, with that harness's way out
+# (Claude Code, Codex and opencode read hookSpecificOutput.additionalContext; their
+# systemMessage is the user's notice; Codex's start and prompt output is JSON, not "# " text)
+for h in claude-code codex opencode; do
+  for ev in start prompt; do
+    out="$(RK_HARNESS=$h RK_BIN="" "$BASH" "$L" $ev <<<'{}')"; t="$h $ev missing"; json "$t" "$out"
+    m="$(printf '%s' "$out" | jq -r .systemMessage)"; c="$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)"
+    has "$t" "turn research-kit off: $(way $h)." "$m"; has "$t" "turn research-kit off: $(way $h)." "$c"
+    has "$t" "$ASK" "$c"; lacks "$t" "turn research-kit off: $(way vibe)" "$c"
+    want=SessionStart; [ "$ev" != prompt ] || want=UserPromptSubmit
+    is "$t-event" "$want" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.hookEventName)"
+  done
+done
+# every refusal names both ways out: the install line (or the upgrade line) and turning it off
+for h in claude-code codex opencode vibe; do
+  for b in "" "$F/old"; do
+    case $h in
+      vibe) rs="$(RK_HARNESS=$h RK_BIN="$b" "$BASH" "$L" pre-tool <<<"$(vb_in file_system.write_file "$R" '{"file_path": "a"}')" | jq -r .reason)";;
+      *) rs="$(RK_HARNESS=$h RK_BIN="$b" "$BASH" "$L" pre-tool <<<"$(ed Write "$R/a")" | jq -r .hookSpecificOutput.permissionDecisionReason)";;
+    esac
+    t="refusal $h (rk ${b:-missing})"
+    has "$t" "turn research-kit off: $(way $h)." "$rs"
+    case "$b" in '') has "$t" 'uv tool install' "$rs";; *) has "$t" 'uv tool upgrade research-kit' "$rs";; esac
   done
 done
 # rk answering: its deny (or no decision) is passed on as it is, the fallback does not run

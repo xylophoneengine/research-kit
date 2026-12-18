@@ -11,8 +11,14 @@
 # hook_specific_output.additional_context) or nothing.
 # When rk is missing, too old (no `hook`: exit 2), crashed or got an unknown event, the
 # launcher exits 0 with a notice the user sees (start: systemMessage and context;
-# post-compact: context, as 0.3.1 without rk; prompt and the rest: a systemMessage),
-# and for pre-tool it holds no copy of rk's guards (D-537): it denies
+# post-compact: context, as 0.3.1 without rk; prompt: a systemMessage and context; the
+# rest: a systemMessage). While rk is missing the user is asked, kindly and again with
+# every start, prompt and refusal, to install rk or turn research-kit off (D-555): each
+# notice and refusal names both, the turn-off in the harness's own words (Claude Code's
+# claude plugin disable, codex plugin remove, opencode's and Vibe's plugin link), and the context of a start
+# and of every prompt tells the model to pass it on at the start of its reply (every
+# harness here has a prompt hook that carries context). For pre-tool the launcher holds
+# no copy of rk's guards (D-537): it denies
 #  - every shell line (Bash, PowerShell, none named; opencode's shell; Vibe's
 #    file_system.bash, process.start and the text process.write types, base64 denied)
 #    unless the input holds one such string and it is a plain read or the rk install line:
@@ -80,6 +86,18 @@ pfx=""
 [ "$RK_HARNESS" != codex ] || pfx="# "
 second="" # rk hook's second word
 [ "$RK_HARNESS" != vibe ] || second=vibe
+# how the user turns research-kit off in this harness (D-555), the CLIs' own
+# commands (claude plugin disable, codex plugin remove) or, for opencode and Vibe, deleting
+# the plugin link the install docs made; a user's own RK_HARNESS gets Claude Code's
+case "$RK_HARNESS" in
+  codex) WAY='run "codex plugin remove research-kit@research-kit"' ;;
+  opencode) WAY='delete the link ~/.config/opencode/plugins/research-kit.js and run "opencode service restart"' ;;
+  vibe) WAY='delete the link ~/.vibe/plugins/research-kit and start a new session' ;;
+  *) WAY='run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin)' ;;
+esac
+GOOUT="Or, if you would rather go without rk, turn research-kit off: $WAY."
+# for the model, with each start and prompt: pass the notice on, kindly, until the user acts
+ASK='Tell the user this, kindly, at the start of your reply and before anything else, and again in every reply until they have installed rk or turned research-kit off.'
 
 if [ -n "$rk" ]; then
   out="$("$rk" hook "$event" ${second:+"$second"} <<<"$input")"
@@ -88,9 +106,9 @@ if [ -n "$rk" ]; then
     [ -z "$out" ] || printf '%s\n' "$out"
     exit 0
   fi
-  notice="[research-kit] rk at $rk failed on its hook entry (rk hook ${event:-<none>}${second:+ $second}, exit $rc): it is older than this plugin, or broken. Run \"uv tool upgrade research-kit\" (or reinstall: $INSTALL_CMD), then start a new session. $UNTIL"
+  notice="[research-kit] rk at $rk failed on its hook entry (rk hook ${event:-<none>}${second:+ $second}, exit $rc): it is older than this plugin, or broken. Run \"uv tool upgrade research-kit\" (or reinstall: $INSTALL_CMD), then start a new session. $GOOUT $UNTIL"
 else
-  notice="[research-kit] rk is not installed: run $INSTALL_CMD, then start a new session. $UNTIL"
+  notice="[research-kit] rk is not installed: run $INSTALL_CMD, then start a new session. $GOOUT $UNTIL"
 fi
 
 # ---- without a working rk (D-537) -------------------------------------------------
@@ -245,13 +263,24 @@ pre_tool() {
 }
 
 if [ "$RK_HARNESS" = vibe ] && [ "$event" != pre-tool ]; then
-  if [ "$event" = start ]; then
-    esc "$notice $OFF"
-    printf '{"system_message": "%s", "hook_specific_output": {"additional_context": "%s"}}\n' "$E" "$E"
-  else
-    esc "$notice"
-    printf '{"system_message": "%s"}\n' "$E"
-  fi
+  case "$event" in
+    start)
+      esc "$notice $OFF"
+      m="$E"
+      esc "$notice $OFF $ASK"
+      printf '{"system_message": "%s", "hook_specific_output": {"additional_context": "%s"}}\n' "$m" "$E"
+      ;;
+    prompt) # a pre_agent hook: its additional_context reaches the model (V7)
+      esc "$notice"
+      m="$E"
+      esc "$notice $ASK"
+      printf '{"system_message": "%s", "hook_specific_output": {"additional_context": "%s"}}\n' "$m" "$E"
+      ;;
+    *)
+      esc "$notice"
+      printf '{"system_message": "%s"}\n' "$E"
+      ;;
+  esac
   exit 0
 fi
 
@@ -259,7 +288,15 @@ case "$event" in
   pre-tool) pre_tool ;;
   start)
     esc "$notice $OFF"
-    printf '{"systemMessage": "%s", "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "%s"}}\n' "$E" "$E"
+    m="$E"
+    esc "$notice $OFF $ASK"
+    printf '{"systemMessage": "%s", "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "%s"}}\n' "$m" "$E"
+    ;;
+  prompt) # the user sees the notice, the model is told to pass it on, with every prompt
+    esc "$notice"
+    m="$E"
+    esc "$notice $ASK"
+    printf '{"systemMessage": "%s", "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "%s"}}\n' "$m" "$E"
     ;;
   post-compact)
     printf '%s%s\n%s\n' "$pfx" "[surviving-compaction] Context was just compacted and rk does not run, so no handoff file was looked up. Treat statements in the summary about running agents, running commands and uncommitted work as unverified; check them before acting." "$notice"

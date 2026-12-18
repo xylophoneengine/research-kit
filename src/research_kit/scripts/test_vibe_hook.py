@@ -707,13 +707,18 @@ def test_launcher_without_rk_refuses_edits_and_shell_lines() -> None:  # D-537
     read tool pass; the start notice leads with the install line."""
     r: Path = cx.ledger_repo()
     none: dict[str, str] = {"RK_BIN": "", "HOME": str(cx.TMP / "nohome")}
+    head, _, tail = hook_mod.INSTALL.partition(" Until then")
     for d in (sh(r, "rm x"), typed(r, "rm x\n"), sh(r, "git worktree remove x"),
               call(r, "file_system.edit", {"file_path": "README.md"})):
-        assert why(d, launcher=True, **none).endswith(" " + hook_mod.INSTALL), d
+        # D-555: the install line, then the way to turn the plugin off, then rk's tail
+        reply: str = why(d, launcher=True, **none)
+        assert head in reply and reply.endswith(" Until then" + tail), d
+        assert "turn research-kit off: delete the link ~/.vibe/plugins/research-kit" in reply
     for d in (sh(r, "git status"), call(r, "file_system.read_file", {"path": "x"})):
         assert vb("pre-tool", d, launcher=True, **none) == {}, d
     start: dict[str, Any] = vb("start", rec("start", r), launcher=True, **none)
-    assert start["system_message"].startswith(hook_mod.INSTALL), start
+    assert start["system_message"].startswith(head), start
+    assert "turn research-kit off: delete the link" in start["hook_specific_output"]["additional_context"]
     # an rk that exits 2 on the second word (0.3.4): the same refusals
     old: Path = cx.wrapper("rk034", "cat >/dev/null; [ $# -le 2 ] || exit 2\n")
     assert why(sh(r, "rm x"), launcher=True, RK_BIN=str(old)).startswith(

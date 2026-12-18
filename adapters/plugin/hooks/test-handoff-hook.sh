@@ -395,7 +395,7 @@ r2="$(grep -n -E '(^|[^[:alnum:]_])(rk|recall|ledger|rkindex|story|notes|ui|vect
 [ -z "$r2" ] || { echo "FAIL r2: core path named: $r2"; fail=1; }
 # R5 / R6 (D-297): rk missing. Start: the user sees the install line (systemMessage) and the
 # session gets it as context; no function line, no start block; exit 0
-I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
+I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if you would rather go without rk, turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
 # 0.3.2 (D-421 "Off without rk"): the start notice also names what else is off until rk runs
 # (D-537: edits and shell commands but a plain read)
 OFF='Also off until then: every edit and every shell command but a plain read (ls, cat, grep, git log and the like), the compaction handoff lines and the kit notice.'
@@ -416,7 +416,8 @@ lacks r6-post "Compare the summary" "$out"; lacks r6-post "systemMessage" "$out"
 # compact announcement needs rk, so without rk it is off (0.3.1 kept it as context)
 g="$(missing "$SHIM/prompt-hook.sh" <<<'{"session_id": "s", "prompt": "which decisions bear on the ledger split?"}')"
 [ "$(printf '%s' "$g" | jq -r .systemMessage)" = "$I7" ] || { echo "FAIL r6-prompt: $g"; fail=1; }
-lacks r6-prompt "hookSpecificOutput" "$g"
+has r6-prompt-event '"hookEventName": "UserPromptSubmit"' "$g"   # D-555: the model is told too
+has r6-prompt-context "$I7 Tell the user this, kindly, at the start of your reply" "$(printf '%s' "$g" | jq -r .hookSpecificOutput.additionalContext)"
 g="$(missing "$SHIM/prompt-hook.sh" <<<'{"prompt":"ok, Get ready for the compact"}')"
 [ "$(printf '%s' "$g" | jq -r .systemMessage)" = "$I7" ] || { echo "FAIL r6-prompt-compact: $g"; fail=1; }
 lacks r6-prompt-compact "research-kit:surviving-compaction" "$g"

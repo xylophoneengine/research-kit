@@ -18,7 +18,7 @@ Then in Claude Code: `/plugin marketplace add xylophoneengine/research-kit` (or
 the path of a local clone), `/plugin install research-kit@research-kit`, and
 restart. The hooks find `rk` in `$RK_BIN`, then on `PATH`, then at
 `~/.local/bin/rk`. Without it they say so and still refuse deletes, ledger edits
-and team briefs, but nothing else of the kit runs.
+and team briefs, but nothing else of the kit runs, and they ask you at every session start, prompt and refusal to install `rk` or turn research-kit off (`claude plugin disable research-kit@research-kit`, `codex plugin remove research-kit@research-kit`, or deleting the plugin link in opencode and Vibe).
 
 In Codex, from a shell: `codex plugin marketplace add
 https://github.com/xylophoneengine/research-kit` (or the path of a local clone),

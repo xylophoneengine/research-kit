@@ -456,7 +456,11 @@ def test_launcher_without_rk_refuses_edits_and_shell_lines() -> None:  # D-537
         )
         assert p.returncode == 0 and cx.decision(p.stdout) == want, (tool, p.stdout)
         if want == "deny":
-            assert cx.reason(p.stdout).endswith(hook_mod.INSTALL), p.stdout
+            # D-555: the install line, then the way to turn the plugin off, then rk's tail
+            why: str = cx.reason(p.stdout)
+            head, _, tail = hook_mod.INSTALL.partition(" Until then")
+            assert head in why and why.endswith(" Until then" + tail), p.stdout
+            assert "turn research-kit off: delete the link ~/.config/opencode/plugins" in why
 
 
 # ---- T3: harness reader, opencode texts, project and session token -------------

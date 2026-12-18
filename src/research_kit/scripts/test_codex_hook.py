@@ -593,7 +593,11 @@ def test_launcher_without_rk_refuses_a_patch() -> None:  # D-537
         )
         assert p.returncode == 0 and decision(p.stdout) == want, (d, p.stdout)
         if want == "deny":
-            assert reason(p.stdout).endswith(hook_mod.INSTALL), p.stdout
+            # D-555: the install line, then the way to turn the plugin off, then rk's tail
+            why: str = reason(p.stdout)
+            head, _, tail = hook_mod.INSTALL.partition(" Until then")
+            assert head in why and why.endswith(" Until then" + tail), p.stdout
+            assert 'turn research-kit off: run "codex plugin remove research-kit@research-kit"' in why
 
 
 def main() -> int:
