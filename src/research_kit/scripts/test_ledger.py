@@ -717,6 +717,16 @@ def test_long_title_is_cut_and_kept_in_the_note() -> None:
         assert len(e.title) <= L.TITLE_MAX and e.note.startswith("keep keep"), e
         code, out = lrun(repo, "add", "task", "plain", "--note", "n")
         assert code == 0 and L.TITLE_CUT not in out, out
+        # crit1 R2-1 (case H): a long first line no cut wrote stays on a retitle
+        plan: str = "Parser rewrite plan: " + "step " * 35
+        code, out = lrun(repo, "add", "task", "Parser", "--note",
+                         plan + "\nDELIVERABLE: x")
+        tid: str = out.split()[1].rstrip(":")  # "logged T-n: Parser ..."
+        kept: str = L.load(repo)[tid].note
+        assert len(kept.splitlines()[0]) > L.TITLE_MAX, kept
+        code, out = lrun(repo, "set", tid, "--title", "Parser v2")
+        assert code == 0 and "title, note" not in out, out
+        assert L.load(repo)[tid].note == kept, L.load(repo)[tid].note
 
 
 def test_links_alias_start_reopen_desc_show_field() -> None:
