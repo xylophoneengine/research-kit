@@ -427,7 +427,7 @@ export CLAUDE_PROJECT_DIR="$R"  # the sections above left it on a folder without
 TBT="$(python3 -I "$RK" add task "briefed" --owner sr5 --note "DELIVERABLE: x NOT IN SCOPE: y" --desc d --repo "$R" | grep -o 'T-[0-9]*' | head -n 1)"
 tbout="$(RK_HARNESS=claude-code python3 -I "$RK" task-brief "$TBT" --to sr5 --repo "$R")" ||
   { echo "FAIL rk task-brief $TBT: $tbout"; fail=1; }
-tbfile="$(printf '%s\n' "$tbout" | sed -n 's/^brief: //p')"
+tbfile="$(printf '%s\n' "$tbout" | tail -n 1)"  # T-422: the path alone, last
 [ -f "$tbfile" ] || { echo "FAIL task-brief wrote no file: $tbout"; fail=1; }
 tbtext="$(cat "$tbfile")"
 tbbad="${tbtext/TASK: $TBT/TASK: T-9999}"

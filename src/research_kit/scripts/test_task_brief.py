@@ -198,8 +198,9 @@ def test_stdout_lines_and_the_task_is_marked_running() -> None:
     p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr2"], r)
     lines: list[str] = p.stdout.splitlines()
     assert lines[0] == "started T-1: build the demo", lines
-    assert lines[1] == f"brief: {team_dir(r).resolve()}/sr2-brief-T-1-r1.md", lines
-    assert lines[2] == "tier senior: claude, sonnet, effort high", lines
+    assert lines[1] == "tier senior: claude, sonnet, effort high", lines
+    # T-422: the path alone is the last line (no `brief: ` to cut off)
+    assert lines[2] == f"{team_dir(r).resolve()}/sr2-brief-T-1-r1.md", lines
     assert len(lines) == 3 and status_of(r, "T-1") == "running"
     p = run(["task-brief", "T-1", "--to", "sr2"], r)  # already running: no started
     assert p.returncode == 0 and not p.stdout.startswith("started"), p.stdout
@@ -272,7 +273,9 @@ def test_a_note_without_the_keys_is_refused_naming_the_fix() -> None:
         rows: list[str] = (r / "pm" / "ledger.jsonl").read_text().splitlines()
         rows[2] = event(2, "T-1", "task", "build the demo", "open", "S-1", note)
         (r / "pm" / "ledger.jsonl").write_text("\n".join(rows) + "\n")
-        refused(r, ["T-1", "--to", "sr1"], 'rk set T-1 --note "DELIVERABLE:')
+        # T-422: the fix is a line of its own; a note that is there is replaced
+        flag: str = "--note" if not note else "--note-replace"
+        refused(r, ["T-1", "--to", "sr1"], f'\n  rk set T-1 {flag} "DELIVERABLE:')
         assert status_of(r, "T-1") == "open", name
 
 
@@ -328,9 +331,7 @@ def test_a_task_without_a_stage_goes_to_the_logs_folder() -> None:
         ["task-brief", "T-2", "--to", "jr1"], r, RK_SESSION_ID="abcdefgh-test-session"
     )
     assert p.returncode == 0, p.stdout
-    m: re.Match[str] | None = re.search(r"brief: (\S+)", p.stdout)
-    assert m is not None
-    path: Path = Path(m.group(1))
+    path: Path = Path(p.stdout.splitlines()[-1])  # T-422: the last line, alone
     assert path.parent.parent == (r / "pm" / "logs" / "team").resolve(), path
     assert re.fullmatch(r"\d{4}-\d\d-\d\d-abcdefgh", path.parent.name), path
     assert path.name == "jr1-brief-T-2-r1.md"
@@ -348,6 +349,57 @@ def test_a_label_names_the_task() -> None:
     assert p.returncode == 0 and "started T-1:" in p.stdout, (p.stdout, p.stderr)
 
 
+def test_append_adds_the_file_and_the_result_is_checked() -> None:
+    """T-422: --append FILE puts the file's text at the end of the brief, the brief
+    check runs on the result and the path is the last line; a missing or empty file
+    is refused before anything is written."""
+    r: Path = repo("append", [event(3, "T-2", "task", "done work", "done", "S-1", NOTE)])
+    lines: str = "Team: lead = main session; sr2 T-1\nScratch folder: /x/sr2/\n"
+    extra: Path = TMP / "append-team.txt"
+    extra.write_text(lines, encoding="utf-8")
+    p: subprocess.CompletedProcess[str] = run(
+        ["task-brief", "T-1", "--to", "sr2", "--append", str(extra)], r
+    )
+    assert p.returncode == 0 and p.stderr == "", (p.stdout, p.stderr)
+    path: Path = Path(p.stdout.splitlines()[-1])
+    assert path == (team_dir(r) / "sr2-brief-T-1-r1.md").resolve(), p.stdout
+    text: str = path.read_text(encoding="utf-8")
+    assert text.endswith("\n" + lines) and "Lead adds below" in text, text[-300:]
+    assert status_of(r, "T-1") == "running"
+    r2: Path = repo("append-missing")
+    refused(r2, ["T-1", "--to", "sr2", "--append", str(TMP / "no-such.txt")],
+            f"--append {TMP / 'no-such.txt'}: ")
+    empty: Path = TMP / "append-empty.txt"
+    empty.write_text("\n", encoding="utf-8")
+    refused(r2, ["T-1", "--to", "sr2", "--append", str(empty)], "the file is empty")
+    assert status_of(r2, "T-1") == "open"
+    bad: Path = TMP / "append-bad.txt"  # a TASK: line naming a closed task
+    bad.write_text("TASK: T-2\n", encoding="utf-8")
+    p = run(["task-brief", "T-1", "--to", "jr1", "--append", str(bad)], r)
+    assert p.returncode == 2 and "refused: T-2 is done" in p.stdout, p.stdout
+    assert p.stdout.splitlines()[-1].endswith("jr1-brief-T-1-r1.md"), p.stdout
+
+
+def test_a_cut_title_above_the_keys_is_accepted() -> None:
+    """D-549: rk add cuts a long title and puts the full text on the note's first
+    line; the brief is still built from that note. Other text there is refused."""
+    r: Path = repo("cut-title")
+    long: str = "build the demo " + "and its many parts " * 10
+    p: subprocess.CompletedProcess[str] = run(
+        ["add", "task", long, "--note", NOTE, "--desc", "d", "--stage", "S-1"], r
+    )
+    assert p.returncode == 0 and "title cut to 160 chars" in p.stdout, p.stdout
+    p = run(["task-brief", "T-2", "--to", "sr1"], r)
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    text: str = Path(p.stdout.splitlines()[-1]).read_text(encoding="utf-8")
+    assert "\nDELIVERABLE: the demo module at src/demo.py\n" in text, text
+    rows: list[str] = (r / "pm" / "ledger.jsonl").read_text().splitlines()
+    rows[2] = event(2, "T-1", "task", "build the demo", "open", "S-1",
+                    "something else first\n" + NOTE)
+    (r / "pm" / "ledger.jsonl").write_text("\n".join(rows) + "\n")
+    refused(r, ["T-1", "--to", "jr1"], "rk set T-1 --note-replace")
+
+
 # ---- the tier line -----------------------------------------------------------------
 
 
@@ -362,19 +414,20 @@ def test_the_tier_comes_from_the_appendix_else_the_default() -> None:
         "Tier senior: claude, sonnet, effort high\n"
     )
     p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr1"], r)
-    assert p.stdout.splitlines()[-1] == "tier senior: claude, sonnet, effort high"
+    # T-422: the tier line is the one before the last (the path is last)
+    assert p.stdout.splitlines()[-2] == "tier senior: claude, sonnet, effort high"
     p = run(["task-brief", "T-1", "--to", "sr1"], r, "codex")
-    assert p.stdout.splitlines()[-1] == "tier senior: codex, gpt-5.1, effort xhigh"
+    assert p.stdout.splitlines()[-2] == "tier senior: codex, gpt-5.1, effort xhigh"
     p = run(["task-brief", "T-1", "--to", "exp1"], r)  # no expert line: the default
-    assert p.stdout.splitlines()[-1] == "tier expert: claude, opus, effort high"
+    assert p.stdout.splitlines()[-2] == "tier expert: claude, opus, effort high"
     p = run(["task-brief", "T-1", "--to", "exp1"], r, "codex")
-    assert p.stdout.splitlines()[-1] == (
+    assert p.stdout.splitlines()[-2] == (
         "no codex tier line for expert: Codex picks the model"
     )
     r2: Path = repo("tier-bad", agents=APPENDIX + "Tier senior: claude sonnet high\n")
     p = run(["task-brief", "T-1", "--to", "sr1"], r2)
     assert p.returncode == 0, p.stdout
-    assert p.stdout.splitlines()[-1] == "tier senior: claude, sonnet, effort high"
+    assert p.stdout.splitlines()[-2] == "tier senior: claude, sonnet, effort high"
     assert p.stderr.count("\n") == 1 and "Tier senior" in p.stderr, p.stderr
     # opencode (I7): provider/model is printed as written; no line: the session's model
     r3: Path = repo(
@@ -383,13 +436,13 @@ def test_the_tier_comes_from_the_appendix_else_the_default() -> None:
         "effort high\n"
     )
     p = run(["task-brief", "T-1", "--to", "sr1"], r3, "opencode")
-    assert p.stdout.splitlines()[-1] == (
+    assert p.stdout.splitlines()[-2] == (
         "tier senior: opencode, opencode/deepseek-v4.1-flash-free, effort high")
     p = run(["task-brief", "T-1", "--to", "exp1"], r3, "opencode")
-    assert p.stdout.splitlines()[-1] == (
+    assert p.stdout.splitlines()[-2] == (
         "no opencode tier line for expert: the subagent runs on the session's model")
     p = run(["task-brief", "T-1", "--to", "exp1"], r3, "codex")  # unchanged
-    assert p.stdout.splitlines()[-1] == (
+    assert p.stdout.splitlines()[-2] == (
         "no codex tier line for expert: Codex picks the model")
     # vibe (W7): the second field is the agent file's name; no line: the session's model
     r5: Path = repo(
@@ -397,17 +450,17 @@ def test_the_tier_comes_from_the_appendix_else_the_default() -> None:
         "Tier senior: claude, opus, effort high\n"
     )
     p = run(["task-brief", "T-1", "--to", "sr1"], r5, "vibe")
-    assert p.stdout.splitlines()[-1] == "tier senior: vibe, rk-senior, effort high"
+    assert p.stdout.splitlines()[-2] == "tier senior: vibe, rk-senior, effort high"
     p = run(["task-brief", "T-1", "--to", "exp1"], r5, "vibe")
-    assert p.stdout.splitlines()[-1] == (
+    assert p.stdout.splitlines()[-2] == (
         "no vibe tier line for expert: the worker runs on the session's model")
     p = run(["task-brief", "T-1", "--to", "sr1"], r5, "opencode")  # vibe line: skipped
-    assert p.stdout.splitlines()[-1].startswith("no opencode tier line for senior"), p.stdout
+    assert p.stdout.splitlines()[-2].startswith("no opencode tier line for senior"), p.stdout
     # DB-243: an unknown CLI warns once on stderr; the default line is still printed
     r4: Path = repo(
         "tier-unk", agents=APPENDIX + "Tier senior: claudee, x, effort low\n")
     p = run(["task-brief", "T-1", "--to", "sr1"], r4)
-    assert p.stdout.splitlines()[-1] == "tier senior: claude, sonnet, effort high"
+    assert p.stdout.splitlines()[-2] == "tier senior: claude, sonnet, effort high"
     assert p.stderr.count("\n") == 1 and '"claudee"' in p.stderr, p.stderr
 
 
@@ -486,6 +539,7 @@ def test_the_team_and_brief_guides_point_at_the_command_and_name_no_model() -> N
             p: subprocess.CompletedProcess[str] = run(["guide", topic, "--for", h], TMP, h)
             assert p.returncode == 0, p.stderr
             assert "rk task-brief T-<n> --to" in p.stdout, (topic, h)
+            assert "--append <file>" in p.stdout, (topic, h)  # T-422: one call
             assert not re.search(r"haiku|sonnet|opus|fable", p.stdout, re.I), (topic, h)
 
 

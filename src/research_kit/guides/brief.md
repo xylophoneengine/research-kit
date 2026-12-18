@@ -12,8 +12,10 @@ when the stage opened): hand it out with `rk set <label> --owner <name>`,
 and add no second task. Any other item gets a new one: `rk add task "<work item>" --owner <name> --note "DELIVERABLE: <artifact at exact path> NOT IN SCOPE: <what to leave alone> CHECK: <command>" --desc "<for a human>" [--ref <brief file>] [--label <stage code>/<item>] [--stage S-<n>] [--link D-<n>]...`.
 The note is required (a task without one is refused): the keys `DELIVERABLE:`,
 `NOT IN SCOPE:` and, when there is one, `CHECK:`, in this order, each at most
-once (`rk task-brief` refuses a note that lacks the first two and names
-`rk set T-<n> --note`). `--ref` when the brief is saved to a
+once (`rk task-brief` refuses a note that lacks the first two and prints the
+`rk set T-<n> --note-replace "DELIVERABLE: ..."` line that fixes it). A title
+over 160 characters is cut at the last word that fits; its full text becomes
+the note's first line. `--ref` when the brief is saved to a
 file; `--label` when the stage plan names the item (form `<stage code>/<item>`, e.g. `03b/W4`, the `/` is required; later
 commands may use it in place of the id). Link the decisions that bind the
 task now (`--link`). The receipt gives the real id. Lead with the deliverable
@@ -23,15 +25,18 @@ bundling to the user.
 
 ## The brief
 
-`rk task-brief T-<n> --to <name> [--round N]` (the id or the label; `<name>` is
-`jr1`, `sr2`, `exp1`, `arch1`, `crit1` or `blind3`, a reused name with its `-2`)
-writes the brief file into the report folder (below) as
+`rk task-brief T-<n> --to <name> [--round N] [--append <file>]` (the id or the
+label; `<name>` is `jr1`, `sr2`, `exp1`, `arch1`, `crit1` or `blind3`, a reused
+name with its `-2`) writes the brief file into the report folder (below) as
 `<name>-brief-T-<n>-r<round>.md`, marks the task running, and prints
-`started T-<n>: <title>` (only when it marked it), `brief: <path>` and
-`tier <role>: <cli>, <model>, effort <effort>` (the tier of the role, `rk guide
-team`). A closed or dropped task, a task in a planned or shelved stage, and a
-note without the keys are refused (exit 2); a file is never overwritten; `--round`
-is the next free number for that name unless you give it.
+`started T-<n>: <title>` (only when it marked it), `tier <role>: <cli>, <model>,
+effort <effort>` (the tier of the role, `rk guide team`) and, last and alone, the
+brief's path. `--append <file>` adds that file's text at the end of the brief and
+checks the result as `rk brief-check` does (a failed check: exit 2, the file is
+written, its path still last). A closed or dropped task, a task in a planned or
+shelved stage, a note without the keys and a missing or empty `--append` file are
+refused (exit 2); a file is never overwritten; `--round` is the next free number
+for that name unless you give it.
 
 The brief it writes holds, in this order: who the teammate is and that you lead;
 `DELIVERABLE:`; `TASK: T-<n>` and the output of `rk show T-<n>` (the task entry plus
@@ -47,15 +52,18 @@ temp folder, and hands the rest to you); and, where your tool has them, its own
 rules (file-name limits, how the guards treat a line, the subagent types). Its last
 line says what you add before you send it: the `Team:` line (one line per
 teammate), the scratch folder `<lead's scratch folder>/<name>/`, and the brief
-appends below. An npm or vitest CHECK names the
+appends below. Write them into a file once with your file tool and pass it as
+`--append <file>`: one rk call, no shell append, no `$(...)` to find the path.
+An npm or vitest CHECK names the
 absolute folder to run it in (`npm --prefix <abs ui folder> test`), never the
 repo root: a run from the root leaves its cache there.
 
 Send it (via {{SPAWN}} or {{MESSAGE}}) as the brief file's text. The brief guard
 (`rk caps`) runs `rk brief-check` on a brief (a message with a `DELIVERABLE:`
 line, by spawn or message): a `TASK:` line that names no open task is refused;
-where the guard is advisory, run `rk brief-check < <brief file>` yourself before
-sending. Without a ledger there is no task and no `rk task-brief`: write the
+where the guard is advisory, run `rk brief-check <brief file>` yourself before
+sending (`--append` runs that check already). Without a ledger there is no task
+and no `rk task-brief`: write the
 brief by hand from the parts above, without a `TASK:` line.
 
 ## Report folders

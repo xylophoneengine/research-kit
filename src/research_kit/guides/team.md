@@ -197,20 +197,20 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
 <!-- /rk:for -->
    Every work item has one task before its brief; the task, the brief, the
    report folders, the handed-over commands and the brief appends:
-   `rk guide brief`. Write each brief with `rk task-brief T-<n> --to <name>`
-   (the task note carries `DELIVERABLE: ... NOT IN SCOPE: ... CHECK: ...`; it
-   marks the task running and prints its path and the tier), append the `Team:`
-   line, the scratch folder and the brief appends to the file
+   `rk guide brief`. Write each brief with `rk task-brief T-<n> --to <name>
+   --append <file>` (from the task note; it marks the task running and prints
+   the tier, then the path); `<file>` holds the `Team:` line, the scratch
+   folder and the brief appends, written
 <!-- rk:for claude-code -->
-   with the Edit tool (never a shell heredoc) and send its text. Context explains
-   how to do the task. It never suggests a bigger task.
+   with the Write tool (never a shell heredoc). Send the brief's text. Context
+   explains how to do the task. It never suggests a bigger task.
 <!-- /rk:for -->
 <!-- rk:for none opencode vibe -->
-   with the edit tool (no heredoc) and send its text. Context explains how
+   with the edit tool (no heredoc). Send the brief's text. Context explains how
    to do the task. It never suggests a bigger task.
 <!-- /rk:for -->
 <!-- rk:for codex -->
-   with apply_patch (no heredoc) and hand the worker its path in one line
+   with apply_patch (no heredoc). Hand the worker the brief's path in one line
    (spawn or follow-up), never the text. Context explains how to do the task. It
    never suggests a bigger task.
 <!-- /rk:for -->

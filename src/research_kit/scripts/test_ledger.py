@@ -657,10 +657,10 @@ def test_title_length_cap() -> None:
         repo: Path = new_repo(Path(d))
         long: str = "w" * L.TITLE_MAX
         assert lrun(repo, "add", "task", long, "--note", "n")[0] == 0
-        code, out = lrun(repo, "add", "task", long + "w", "--note", "n")
-        assert code == 1 and "--note" in out, out
-        code, out = lrun(repo, "set", "T-1", "--title", long + "w")
-        assert code == 1 and "--note" in out, out
+        code, out = lrun(repo, "add", "task", "ab\n" + long, "--note", "n")
+        assert code == 1 and "one non-empty line" in out, out  # D-549: never cut
+        code, out = lrun(repo, "set", "T-1", "--title", "a\nb")
+        assert code == 1 and "one non-empty line" in out, out
         lrun(repo, "add", "decision", "d" * L.TITLE_MAX, "--owner", "user")
         lrun(repo, "add", "stage", "software-" + "s" * (L.TITLE_MAX - 12), "--open")
         lrun(repo, "add", "task", "u" * L.TITLE_MAX, "--note", "n", "--owner", "user")
@@ -670,6 +670,75 @@ def test_title_length_cap() -> None:
             if ln.startswith("- "):
                 assert len(ln) <= L.LINE_MAX and ln.endswith("..."), ln
         assert len(jl(repo)) == 5
+
+
+def test_long_title_is_cut_and_kept_in_the_note() -> None:
+    """D-549: add, supersede and set --title cut a title over TITLE_MAX at the last
+    word that fits, put the full text at the top of the note and say so; one word
+    longer than TITLE_MAX is cut inside it; an import is still refused."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        words: str = "fix the parser " * 12  # 180 chars, spaces every few
+        code, out = lrun(repo, "add", "task", words, "--note", "DELIVERABLE: x")
+        assert code == 0 and L.TITLE_CUT in out, out
+        e: L.Entry = L.load(repo)["T-1"]
+        assert len(e.title) <= L.TITLE_MAX and words.startswith(e.title), e.title
+        assert e.title.endswith(" fix the"), e.title  # 160 falls inside "parser"
+        assert e.note == words.strip() + "\nDELIVERABLE: x", e.note
+        code, out = lrun(repo, "add", "task", "w" * (L.TITLE_MAX + 5), "--note", "n")
+        assert code == 0 and L.load(repo)["T-2"].title == "w" * L.TITLE_MAX, out
+        code, out = lrun(repo, "set", "T-2", "--title", "short " * 30)
+        assert code == 0 and L.TITLE_CUT in out, out
+        e = L.load(repo)["T-2"]
+        assert e.title.endswith("short") and len(e.title) <= L.TITLE_MAX, e.title
+        assert e.note.startswith(("short " * 30).strip() + "\n"), e.note
+        lrun(repo, "set", "T-2", "--title", "short " * 30)  # again: kept once
+        assert L.load(repo)["T-2"].note == e.note
+        lrun(repo, "add", "decision", "keep it", "--owner", "user", "--desc", "d")
+        code, out = lrun(repo, "supersede", "D-1", "keep " * 40, "--owner", "user")
+        assert code == 0 and L.TITLE_CUT in out, out
+        e = L.load(repo)["D-2"]
+        assert len(e.title) <= L.TITLE_MAX and e.note.startswith("keep keep"), e
+        code, out = lrun(repo, "add", "task", "plain", "--note", "n")
+        assert code == 0 and L.TITLE_CUT not in out, out
+
+
+def test_links_alias_start_reopen_desc_show_field() -> None:
+    """T-422: --links is --link and a value may list ids A,B; start and reopen take
+    --desc; show --field NAME prints one field plain; brief-check reads a FILE."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "decision", "a", "--owner", "user")  # D-1
+        lrun(repo, "add", "decision", "b", "--owner", "user")  # D-2
+        code, out = lrun(repo, "add", "task", "t", "--note", "n", "--links", "D-1,D-2")
+        assert code == 0 and L.load(repo)["T-1"].links == ["D-1", "D-2"], out
+        code, out = lrun(repo, "set", "T-1", "--links", "D-2", "--link", "D-1")
+        assert code == 0 and L.load(repo)["T-1"].links == ["D-1", "D-2"], out
+        code, out = lrun(repo, "add", "task", "u", "--note", "n", "--links", "D-1,X-9")
+        assert code == 1 and "--link X-9" in out, out
+        code, out = lrun(repo, "start", "T-1", "--desc", "now with a desc")
+        assert code == 0 and L.load(repo)["T-1"].desc == "now with a desc", out
+        code, out = lrun(repo, "start", "T-1", "--desc", "a newer desc")
+        assert code == 0 and "desc recorded" in out, out
+        assert L.load(repo)["T-1"].desc == "a newer desc"
+        lrun(repo, "close", "T-1", "--note", "done")
+        code, out = lrun(repo, "reopen", "T-1", "--note", "more", "--desc", "again")
+        assert code == 0 and L.load(repo)["T-1"].desc == "again", out
+        assert lrun(repo, "show", "T-1", "--field", "desc") == (0, "again\n")
+        assert lrun(repo, "show", "T-1", "--field", "links") == (0, "D-1\nD-2\n")
+        assert lrun(repo, "show", "T-1", "--field", "status") == (0, "open\n")
+        assert lrun(repo, "show", "T-1", "--field", "reason") == (0, "more\n")
+        assert lrun(repo, "show", "T-1", "--field", "label") == (0, "")
+        code, out = lrun(repo, "show", "T-1", "D-1", "--field", "title")
+        assert (code, out) == (0, "T-1:\nt\nD-1:\na\n"), out
+        code, out = lrun(repo, "show", "T-1", "--field", "nope")
+        assert code == 1 and "--field nope: no such field; known: " in out, out
+        brief: Path = Path(d) / "brief.md"
+        brief.write_text("DELIVERABLE: x\nTASK: T-1\n", encoding="utf-8")
+        code, out = lrun(repo, "brief-check", str(brief))
+        assert code == 0 and L.load(repo)["T-1"].status == "running", out
+        code, out = lrun(repo, "brief-check", str(Path(d) / "none.md"))
+        assert code == 1 and "brief-check " in out, out
 
 
 def test_status_cycle() -> None:
@@ -3091,9 +3160,18 @@ def test_merge_commit_files_and_unmerged_close_warning() -> None:  # B2
         code, out, err = raw_err(repo, "close", "T-1", "--note", "n", "--desc", "x")
         assert code == 0 and err == (
             "note: branch t/T-1 has no commits beyond main and T-1 records no "
-            "files: if its work is merged, rk reopen T-1, then rk close T-1 "
-            "--commit <merge commit> records it\n"
+            "files: if its work is merged, rk set T-1 --commit <commit> (repeat it "
+            "for each commit) records them\n"
         ), err
+        # T-422: rk set --commit records them on the done entry, no reopen
+        code, out, err = raw_err(repo, "set", "T-1", "--commit", merge)
+        e0: Entry = L.load(repo)["T-1"]
+        assert code == 0 and e0.status == "done" and e0.files, (out, err)
+        assert {str(x["path"]) for x in e0.files} == {*TRACED, "new.txt"}, e0.files
+        code, out = lrun(repo, "set", "S-1", "--commit", merge)
+        assert code == 1 and "a stage records no files" in out, out
+        code, out = lrun(repo, "set", "T-1", "T-2", "--commit", merge)
+        assert code == 1 and "--commit names the work of one entry" in out, out
         assert lrun(repo, "reopen", "T-1", "--note", "record the files")[0] == 0
         # --commit <merge> stores the files of the merge
         code, out, err = raw_err(repo, "close", "T-1", "--note", "n", "--desc", "x",
@@ -3712,7 +3790,8 @@ def test_stage_unclaim() -> None:  # B5, D-214..D-216
         )
         assert len(jl(repo)) == n
         assert raw_refused(repo, "stage-unclaim", "S-1") == (
-            "error: stage-unclaim needs --note\n"
+            "error: stage-unclaim needs --note TEXT: why the stage is freed; it is "
+            "added as a new line of the note and stored as the entry's reason\n"
         )
         assert lrun(repo, "add", "stage", "paper-z")[0] == 0  # S-2 planned
         assert raw_refused(repo, "stage-unclaim", "S-2", "--note", "x") == (
@@ -5103,8 +5182,9 @@ def test_set_status_stage_transitions() -> None:
         out = refused(repo, "set", "S-1")
         assert out == (
             "error: nothing to set (give --title, --owner, --label, --stage, "
-            "--status, --note, --note-replace, --desc, --link, --ref, --ref-drop, "
-            "--before, --after, --pin, --no-pin or --milestone)\n"  # --desc: DB-89
+            "--status, --note, --note-replace, --desc, --link, --commit, --ref, "
+            "--ref-drop, --before, --after, --pin, --no-pin or --milestone)\n"
+            # --desc: DB-89; --commit: T-422
             # --pin, --no-pin, --milestone: T-222
         ), out
 
@@ -6806,7 +6886,10 @@ def test_shelve_cycle() -> None:  # R1-R3, R8, R9, I1, I3
         lrun(repo, "add", "stage", "paper-x", "--open")  # S-1
         # refusals: no note, a stage, a decision
         code, out = lrun(repo, "shelve", "T-1")
-        assert code == 1 and out == "error: shelve needs --note\n", out
+        assert code == 1 and out == (  # T-422: it says what the note is for
+            "error: shelve needs --note TEXT: why it has this status now; it is "
+            "added as a new line of the note and stored as the entry's reason\n"
+        ), out
         code, out = lrun(repo, "shelve", "S-1", "--note", "x")
         assert code == 1 and out == "error: S-1 is a stage: use stage-close\n", out
         code, out = lrun(repo, "shelve", "D-1", "--note", "x")
@@ -7558,7 +7641,11 @@ def test_staged_command() -> None:
         repo: Path = work_repo(Path(d))
         (repo / "notes.md").write_text("x")
         out: str = refused(repo, "staged", "DB-1")
-        assert out == "error: staged needs --note\n", out
+        assert out == (
+            "error: staged needs --note TEXT: where the work sits (branch, commits, "
+            "report); it is added as a new line of the note and stored as the "
+            "entry's reason\n"
+        ), out
         for i in ("T-1", "DB-1"):  # one --desc cannot go to two entries
             assert lrun(repo, "set", i, "--desc", "d")[0] == 0
         n: int = len(jl(repo))
@@ -7661,7 +7748,11 @@ def test_land() -> None:
         assert st["DB-1"].extra["reason"] == "on dev 1a2b"
         assert st["DB-5"].status == "open"
         out = refused(repo, "land", "--note", "")
-        assert out == "error: land needs --note\n", out
+        assert out == (
+            "error: land needs --note TEXT: where the work landed (the merge or "
+            "fast-forward); it is added as a new line of the note and stored as the "
+            "entry's reason\n"
+        ), out
 
 
 BARE_LAND: str = (
