@@ -1,6 +1,6 @@
 {
   "name": "research-kit",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "Research working method for Codex: AGENTS.md template and sync, kind files, team orchestration, waste folder, compaction handoff and Zotero safety.",
   "interface": {
     "displayName": "research-kit"
