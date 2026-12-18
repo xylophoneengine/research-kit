@@ -50,6 +50,7 @@ bump() { # <version>: plugin.json of research-kit and the core's VERSION, staged
 }
 anon() { bash scripts/anon_check.sh "$@"; }
 gate() { bash scripts/release_check.sh "$@"; }
+fgate() { RK_GATE_FULL=1 gate "$@"; } # suites run even on a tree that passed them (DB-279)
 
 # base repo: what origin/main already has
 R="$T/repo"
@@ -76,7 +77,7 @@ branch clean
 commit notes.txt 'more plain notes' 'notes: more'
 expect 0 'release_check: PASS' 'clean range passes' gate
 expect 0 'release_check: no src/research_kit/scripts/rk.py at the tip, plain-shell proof skipped' \
-  'no rk core at the tip: the plain-shell proof (W9) is skipped with a line' gate
+  'no rk core at the tip: the plain-shell proof (W9) is skipped with a line' fgate
 expect 0 'anon_check: clean' 'clean range, explicit range' anon origin/main..HEAD
 
 # denylisted term in content, message, file name; output never repeats it
@@ -318,8 +319,8 @@ expect 1 'FAIL adapters/plugin changed .* version 0.1.0' 'core-only change witho
 bump 0.1.1
 git commit -qm 'core: 0.1.1'
 expect 0 'release_check: PASS' 'core-only change with bump' gate
-expect 0 'release_check: plain-shell scenario: ok' 'rk core at the tip: the plain-shell scenario runs' gate
-expect 0 'release_check: plain-shell scan: ok' 'rk core at the tip: the plain-shell scan runs' gate
+expect 0 'release_check: plain-shell scenario: ok' 'rk core at the tip: the plain-shell scenario runs' fgate
+expect 0 'release_check: plain-shell scan: ok' 'rk core at the tip: the plain-shell scan runs' fgate
 for ps in '1 0:scenario' '0 1:scan'; do
   branch "ps-${ps#*:}"
   bump 0.1.1
@@ -334,7 +335,7 @@ bump 0.1.1
 put "$PSDIR/rk.py" '# core'
 commit "$PSDIR/plainshell.py" "$(ps_stub 0 0)" 'core: plain-shell proof passes'
 printf '%s\n' "$(ps_stub 1 1)" >"$PSDIR/plainshell.py"
-expect 0 'release_check: plain-shell scan: ok' 'a dirty working tree does not change the proof' gate
+expect 0 'release_check: plain-shell scan: ok' 'a dirty working tree does not change the proof' fgate
 git checkout -q -- "$PSDIR/plainshell.py"
 branch pyproj # the root pyproject.toml defines the installed package
 commit pyproject.toml '[project]' 'package: pyproject, no bump'
@@ -365,7 +366,7 @@ commit adapters/other/.claude-plugin/plugin.json '{"name": "other", "version": "
 expect 0 'adapters/other/.claude-plugin/plugin.json has no version on origin/main \(new path\), version bump rule skipped' \
   'a new adapter path skips the bump rule' gate
 
-# DB-223: suites run side by side (RK_GATE_JOBS, by default the CPU count, at most 8;
+# DB-223: suites run side by side (RK_GATE_JOBS, by default the CPU count, at most 6;
 # 1 = one after another). A failing suite fails the gate with its whole output as one
 # block and ends the suites still running, with their processes. RDV is a folder the
 # test suites share; one pass only (no system python), so each suite runs once.
@@ -562,7 +563,7 @@ lacks() { # lacks <ERE> <cmd...>: the command's output and exit; 9 if a line mat
   if printf '%s\n' "$o" | grep -qE -- "$1"; then return 9; fi
   return "$rc"
 }
-nstamps() { { ls "$R/.git/rk-gate" 2>/dev/null || true; } | wc -l | tr -d '[:space:]'; }
+nstamps() { { ls "$R/.git/rk-gate" 2>/dev/null || true; } | { grep -vc '^suites-' || true; }; }
 reused() { lacks 'version ok' gate --reuse "$@"; } # a reused run checks nothing
 full() { lacks 'PASS reused' gate --reuse "$@"; }  # --reuse, but no stamp matches
 branch reuse
@@ -574,7 +575,7 @@ n0="$(nstamps)"
 expect 0 'release_check: PASS, stamp [0-9a-f]{12} written' 'a PASS writes a stamp' gate "$RB..HEAD"
 expect 0 "^$((n0 + 1))\$" 'the stamp is a file under the git common dir' nstamps
 expect 0 'release_check: suite ok scripts/test-quick\.sh [0-9]+ s$' 'each suite prints its duration' \
-  gate "$RB..HEAD"
+  fgate "$RB..HEAD"
 expect 0 'PASS reused: stamp [0-9a-f]{12} written 20' '--reuse skips a run whose stamp exists' \
   reused "$RB..HEAD"
 expect 0 'PASS reused' '--reuse: the same range spelled with a ref' reused origin/main..HEAD
@@ -690,6 +691,65 @@ if [ -x /bin/bash ] && [ -x /usr/bin/python3 ]; then
 fi
 expect 0 'system pass SKIPPED' 'no system python: system pass skipped' \
   env PROBE_LEAK=1 RK_SYSTEM_PYTHON="$T/none" bash scripts/release_check.sh
+
+# DB-279: a tree whose plain-shell proof and suite runs (6a, 6) all passed, the system
+# pass included, gets a marker <git common dir>/rk-gate/suites-<key>; the key holds
+# the tree, not the commits. A later run on that tree skips 6a and 6 in one line;
+# RK_GATE_FULL=1, a changed file or a changed gate runs them; a FAIL or a skipped
+# system pass writes none. The links in $T/fake are the PATH tools: one pass anywhere.
+export RK_SYSTEM_BASH="$T/fake/bash" RK_SYSTEM_PYTHON="$T/fake/python3"
+nmarks() { { ls "$R/.git/rk-gate" 2>/dev/null || true; } | { grep -c '^suites-' || true; }; }
+branch scache
+bump 0.1.1
+commit scripts/test-cache.sh 'true' 'scripts: a suite for the marker'
+m0="$(nmarks)"
+expect 0 'suite ok scripts/test-cache\.sh' 'suite marker: a new tree runs its suites' gate
+expect 0 "^$((m0 + 1))\$" 'suite marker: a passing run writes one' nmarks
+expect 0 'suites skipped: tree [0-9a-f]{12} passed them 20[0-9-]+ .*; RK_GATE_FULL=1 runs them$' \
+  'suite marker: the same tree skips them, in one line' lacks 'suite ok' gate
+git checkout -q -B scache-squash "$(git commit-tree 'scache^{tree}' -p origin/main -m 'release: squash')"
+expect 0 'PASS, stamp [0-9a-f]{12} written' 'suite marker: another commit and range, same tree: reused, stamped' \
+  lacks 'suite ok' gate
+expect 0 'suite ok scripts/test-cache\.sh' 'suite marker: RK_GATE_FULL=1 runs them' fgate
+printf '# changed\n' >>scripts/release_check.sh
+expect 0 'suite ok scripts/test-cache\.sh' 'suite marker: a changed gate script runs them' gate
+git checkout -q -- scripts/release_check.sh
+commit notes.txt 'another tree' 'notes: another tree'
+expect 0 'suite ok scripts/test-cache\.sh' 'suite marker: a changed file runs them' gate
+# DB-279: by default as many suites at a time as CPUs, at most 6; a fake getconf names the CPUs
+mkdir "$T/cpu"
+for c in 12:6 3:3; do
+  printf '#!/bin/sh\necho %s\n' "${c%:*}" >"$T/cpu/getconf"
+  chmod +x "$T/cpu/getconf"
+  expect 0 "suite runs: 1, at most ${c#*:} at a time" "${c%:*} CPUs: at most ${c#*:} suites at a time" \
+    env PATH="$T/cpu:$PATH" RK_GATE_FULL=1 bash scripts/release_check.sh
+done
+commit notes.txt 'a third tree' 'notes: third tree'
+m0="$(nmarks)"
+expect 0 'PASS \(no stamp: .*system pass skipped' 'suite marker: a run without the system pass' \
+  env RK_SYSTEM_PYTHON="$T/none" bash scripts/release_check.sh
+expect 0 "^$m0\$" 'suite marker: a run without the system pass writes none' nmarks
+commit scripts/test-cfail.sh 'exit 1' 'scripts: a failing suite'
+expect 1 'FAIL suite scripts/test-cfail\.sh' 'suite marker: a failing suite' gate
+expect 0 "^$m0\$" 'suite marker: a failing suite writes none' nmarks
+
+# DB-280: --landing (a task lands on dev) runs every check but the version bump rule
+# of step 1; the manifests still equal VERSION; it writes no stamp, but the suite marker
+branch landing
+commit adapters/plugin/README.md 'landing readme' 'plugin: readme, no bump'
+expect 1 'FAIL adapters/plugin changed .* version 0.1.0' 'landing: without --landing the bump rule fails' gate
+n0="$(nstamps)"
+m0="$(nmarks)"
+expect 0 'PASS \(no stamp: landing run\)' 'landing: --landing passes an unbumped change, no stamp' gate --landing
+expect 0 "^$n0\$" 'landing: no stamp written' nstamps
+expect 0 "^$((m0 + 1))\$" 'landing: the suite marker is written' nmarks
+expect 0 'release_check: landing run' 'landing: one line says so' gate --landing
+branch landvmis
+commit adapters/plugin/.claude-plugin/plugin.json '{"name": "research-kit", "version": "0.1.1"}' \
+  'plugin: 0.1.1, VERSION left'
+expect 1 'FAIL .*plugin.json has version 0.1.1 but src/research_kit/VERSION has 0.1.0' \
+  'landing: a manifest unequal to VERSION still fails' gate --landing
+unset RK_SYSTEM_BASH RK_SYSTEM_PYTHON
 
 # a linked worktree finds the main checkout's denylist
 git worktree add -q "$T/wt" -b wt origin/main

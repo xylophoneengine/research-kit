@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release gate over the commits about to be published. Stops at the first
 # failure with a one-line reason. Run from any worktree of this repo.
-#   bash scripts/release_check.sh [--reuse] [--anon-done] [--all | REV-LIST-ARGS]
+#   bash scripts/release_check.sh [--reuse] [--anon-done] [--landing] [--all | REV-LIST-ARGS]
 # Default range: what a push of this branch to its upstream would send
 # (@{upstream}..HEAD). Without an upstream: origin/main..HEAD; but on a branch
 # that shares no history with origin/main (dev), from the last release's dev
@@ -15,7 +15,9 @@
 #      .codex-plugin and the root one for Vibe) equal src/research_kit/VERSION; an adapter changed under
 #      adapters/<name>/ (src/research_kit/ and the root pyproject.toml count for
 #      plugin) has a
-#      plugin.json version that differs from origin/main's (none there: skipped, logged)
+#      plugin.json version that differs from origin/main's (none there: skipped, logged).
+#      --landing (DB-280: a task lands on dev, the bump comes with the release)
+#      skips this bump rule, says so in one line and writes no stamp; all else runs
 #   2. stamp: a changed template file with a stamp line has a new stamp
 #   3. size: the AGENTS.md template is at most 24,576 bytes (D-295)
 #   4. the plugin holds no core file (skills/research-kit/{scripts,template,ui})
@@ -33,8 +35,9 @@
 #      export of the range's tip commit (not the working tree); run a second
 #      time with /bin/bash and /usr/bin/python3 in a bare environment when
 #      those differ from the bash and python3 on PATH. Suites run side by side,
-#      RK_GATE_JOBS at a time (default the CPU count, at most 8; 1 = one after
-#      another); a failing suite shows its whole output and ends the others
+#      RK_GATE_JOBS at a time (default the CPU count, at most 6; 1 = one after
+#      another); a failing suite shows its whole output and ends the others.
+#      A tree whose 6a and 6 passed before skips both in one line (suite markers)
 #  6a. the plain-shell proof (0.3.2 W9, D-418) on the same export, before the
 #      suites: part 1 runs a stage from open to stage-close under RK_HARNESS=none
 #      in a temp repo, part 2 scans the template and `rk guide <topic> --for none`
@@ -49,7 +52,8 @@
 # the tree the suites run on), origin/main, the annotated tags that point into
 # the range, the denylist and the gate scripts (release_check.sh, anon_check.sh,
 # anon_check.py as run), the paths and versions of the system bash and python3
-# (/bin/bash, /usr/bin/python3, or RK_SYSTEM_BASH, RK_SYSTEM_PYTHON). No stamp from a FAIL, from a working tree with changes
+# (/bin/bash, /usr/bin/python3, or RK_SYSTEM_BASH, RK_SYSTEM_PYTHON). No stamp from a FAIL,
+# from a --landing run, from a working tree with changes
 # to tracked files or whose tree is not the tip's, or from a run that skipped
 # the system pass or plugin validate. --reuse (the pre-push hook passes it): when
 # the stamp exists, say so in one line and exit 0 without checking. Force the
@@ -57,6 +61,14 @@
 # versions of the tools on PATH (bash, python3, claude; the PATH of a GUI
 # client differs from the terminal's); a stamp vouches for the tools on PATH of
 # the run that wrote it.
+# Suite markers (DB-279): a run whose 6a and suite runs all passed, the system
+# pass included, writes <git common dir>/rk-gate/suites-<key>, from a dirty
+# working tree or --landing too (the suites run on the export). The key hashes
+# the tip's tree (not its commits: a release squash has the tree of the dev
+# commit that passed), the passes, the paths and versions of the system tools
+# and of bash and python3 on PATH, and release_check.sh. A run whose key has a
+# marker skips 6a and 6 in one line and may still stamp; RK_GATE_FULL=1 runs
+# them. Not in the key: other tools the suites call (git, claude, node).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -66,10 +78,12 @@ git rev-parse -q --verify 'origin/main^{commit}' >/dev/null ||
   fail "no origin/main ref to compare with (git fetch origin)"
 reuse=""
 anon=1
+landing=""
 while :; do
   case "${1:-}" in
     --reuse) reuse=1 ;;
     --anon-done) anon="" ;;
+    --landing) landing=1 ;;
     *) break ;;
   esac
   shift
@@ -101,6 +115,8 @@ if [ "$count" -eq 0 ]; then
 fi
 tip="$(git rev-list --topo-order --max-count=1 "$@")"
 echo "release_check: $count commits ($*), tip ${tip:0:8}"
+[ -z "$landing" ] ||
+  echo "release_check: landing run (--landing): every check but the version bump rule, no stamp"
 
 # pass stamp (DB-217, header): the key, then --reuse, then may this run write one
 common="$(cd "$(git rev-parse --git-common-dir)" && pwd)"
@@ -108,11 +124,14 @@ deny="${ANON_DENYLIST:-${common%/*}/docs/private/denylist.txt}" # as anon_check.
 # the system tools of the second pass (6); tests and the key see them here
 sys_bash="${RK_SYSTEM_BASH:-/bin/bash}"
 sys_py="${RK_SYSTEM_PYTHON:-/usr/bin/python3}"
-key="$({
-  echo "release_check stamp 1"
+systools() { # their paths and versions, for the stamp key and the suite marker key
   echo "$sys_bash $sys_py" # an override is another pass than the hook runs
   { "$sys_py" -V 2>&1 || echo "no $sys_py"; }
   { "$sys_bash" --version 2>&1 || echo "no $sys_bash"; } | sed -n 1p
+}
+key="$({
+  echo "release_check stamp 1"
+  systools
   git rev-list --boundary "$@"
   git rev-parse origin/main
   git for-each-ref --format='%(objecttype) %(*objectname) %(objectname) %(refname)' refs/tags |
@@ -129,6 +148,7 @@ nostamp="" # why this run writes no stamp
 [ -z "$(git status --porcelain --untracked-files=no)" ] || nostamp="the working tree has changes"
 [ -n "$nostamp" ] || [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$tip^{tree}")" ] ||
   nostamp="the working tree is not the tip's tree"
+[ -z "$landing" ] || nostamp="${nostamp:+$nostamp, }landing run"
 
 # 1. version rule
 version() { # <rev:path> -> version, or nothing if the file is absent there
@@ -153,11 +173,13 @@ if [ -n "$rtv" ] && [ "$rtv" != "$corev" ]; then # the root manifest (Vibe, Code
 fi
 # src/research_kit/ and the root pyproject.toml (entry point, package data) are
 # the core of the plugin research-kit (adapters/plugin): a change there is a
-# change of it
-adapters="$(git log --format= --name-only --diff-merges=first-parent "$@" |
-  sed -n -e 's#^adapters/\([^/]*\)/.*#\1#p' \
-    -e 's#^src/research_kit/.*#plugin#p' -e 's#^pyproject\.toml$#plugin#p' |
-  sort -u)"
+# change of it. A landing run (header) checks no adapter for a bump.
+adapters=""
+[ -n "$landing" ] ||
+  adapters="$(git log --format= --name-only --diff-merges=first-parent "$@" |
+    sed -n -e 's#^adapters/\([^/]*\)/.*#\1#p' \
+      -e 's#^src/research_kit/.*#plugin#p' -e 's#^pyproject\.toml$#plugin#p' |
+    sort -u)"
 for a in $adapters; do
   pj="adapters/$a/.claude-plugin/plugin.json"
   new="$(version "$tip:$pj")"
@@ -236,12 +258,42 @@ stop() { # end every running suite with all its processes (each has its own grou
 trap '{ stop; } 2>/dev/null; rm -rf "$work"' EXIT
 mkdir "$work/tree"
 git archive "$tip" | tar -x -C "$work/tree"
+# Second pass with the system tools (macOS: bash 3.2, Python 3.9). Why: a
+# push from a GUI client runs the hook with them, and they found bugs that
+# every run with the tools on PATH had passed. Tests may point these elsewhere
+# (sys_bash and sys_py are set before the stamp key, which holds them).
+passes="path"
+if [ ! -x "$sys_bash" ] || [ ! -x "$sys_py" ]; then
+  echo "release_check: no $sys_bash or $sys_py, system pass SKIPPED"
+  nostamp="${nostamp:+$nostamp, }system pass skipped"
+elif [ "$(command -v bash)" -ef "$sys_bash" ] &&
+  [ "$(command -v python3)" -ef "$sys_py" ]; then
+  echo "release_check: bash and python3 on PATH are the system ones, one pass"
+else
+  passes="path system"
+fi
+# suite marker (DB-279, header), read here while git still sees the repo
+tree="$(git rev-parse "$tip^{tree}")"
+mark="$common/rk-gate/suites-$({
+  echo "release_check suites 1"
+  echo "$tree"
+  echo "$passes"
+  systools
+  for t in bash python3; do command -v "$t" || echo "no $t"; done
+  { python3 -V 2>&1 || echo "no python3"; }
+  { bash --version 2>&1 || echo "no bash"; } | sed -n 1p
+  git hash-object "$here/release_check.sh"
+} | git hash-object --stdin)"
+reused="" # when this tree passed 6a and 6: what the marker says
+[ -n "${RK_GATE_FULL:-}" ] || [ ! -s "$mark" ] || reused="$(cat "$mark")"
 # A hook of a linked worktree gets GIT_DIR etc.; the suites' own git calls
 # would then write into the pushing repo. From here on, no inherited repo.
 unset $(git rev-parse --local-env-vars)
 cd "$work/tree"
 # 6a. plain-shell proof (W9, header): each part prints its hits or failed steps
-if [ -f src/research_kit/scripts/rk.py ]; then
+if [ -n "$reused" ]; then
+  echo "release_check: suites skipped: tree ${tree:0:12} passed them $reused; RK_GATE_FULL=1 runs them"
+elif [ -f src/research_kit/scripts/rk.py ]; then
   for part in scenario scan; do
     python3 -I src/research_kit/scripts/plainshell.py "$part" 2>&1 |
       sed 's/^/release_check: /' || fail "plain-shell $part (above)"
@@ -260,22 +312,9 @@ lost="$(find . -type f \( -name 'test-*.sh' -o -name 'test_*.py' \) -not -path '
   printf '%s\n' "$lost" >&2
   fail "a test suite lies outside adapters/, plugins/, scripts/ and src/ (above): the gate would not run it"
 }
-# Second pass with the system tools (macOS: bash 3.2, Python 3.9). Why: a
-# push from a GUI client runs the hook with them, and they found bugs that
-# every run with the tools on PATH had passed. Tests may point these elsewhere
-# (sys_bash and sys_py are set before the stamp key, which holds them).
-passes="path"
-if [ ! -x "$sys_bash" ] || [ ! -x "$sys_py" ]; then
-  echo "release_check: no $sys_bash or $sys_py, system pass SKIPPED"
-  nostamp="${nostamp:+$nostamp, }system pass skipped"
-elif [ "$(command -v bash)" -ef "$sys_bash" ] &&
-  [ "$(command -v python3)" -ef "$sys_py" ]; then
-  echo "release_check: bash and python3 on PATH are the system ones, one pass"
-else
-  passes="path system"
-fi
+[ -z "$reused" ] || tests="" # this tree passed them (marker, above): none runs
 # Suites run side by side (DB-223): RK_GATE_JOBS at a time, by default the CPU
-# count, at most 8; RK_GATE_JOBS=1 runs them one after another. Both passes share
+# count, at most 6 (DB-279); RK_GATE_JOBS=1 runs them one after another. Both passes share
 # one pool, a suite's two runs next to each other, so the slowest suite starts at
 # once in both. Each run has its own process group (a failure or an interrupt
 # ends whole suites, servers included), its own TMPDIR and XDG_CACHE_HOME (no
@@ -287,7 +326,7 @@ jobs="${RK_GATE_JOBS:-}"
 if [ -z "$jobs" ]; then
   jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
   case "$jobs" in '' | *[!0-9]*) jobs=2 ;; esac
-  [ "$jobs" -le 8 ] || jobs=8
+  [ "$jobs" -le 6 ] || jobs=6
 fi
 # no leading zero: bash reads 08 as octal, and the loop below then dies silently
 case "$jobs" in '' | 0* | *[!0-9]*) fail "RK_GATE_JOBS=$jobs: give a whole number, 1 or more, no leading zero" ;; esac
@@ -338,6 +377,7 @@ n=0  # runs started
 ok=0 # runs that ended well
 pa=($passes)
 want=$(($(printf '%s\n' "$tests" | grep -c . || true) * ${#pa[@]})) # suites x passes
+[ "$want" -eq 0 ] || echo "release_check: suite runs: $want, at most $jobs at a time"
 while read -r t <&3; do
   [ -n "$t" ] || continue
   for pass in $passes; do
@@ -353,6 +393,13 @@ reap 0
 # set -e noticing) must never pass, nor stamp
 { [ "$ok" -eq "$n" ] && [ "$n" -eq "$want" ]; } ||
   fail "suite count: $ok ok, $n started, $want expected (the suite loop was cut short)"
+# the suite marker (above): every run passed; a run without the system pass writes none
+if [ -z "$reused" ] && [ -x "$sys_bash" ] && [ -x "$sys_py" ]; then
+  { mkdir -p "${mark%/*}" &&
+    echo "$(date '+%Y-%m-%d %H:%M %Z') in a run over $* (tip ${tip:0:8})" >"$mark.$$" &&
+    mv "$mark.$$" "$mark"; } 2>/dev/null ||
+    echo "release_check: WARNING no suite marker: cannot write $mark" # costs a rerun only
+fi
 
 # 7. plugin validate
 if command -v claude >/dev/null 2>&1; then
