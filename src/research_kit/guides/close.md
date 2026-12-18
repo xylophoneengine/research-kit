@@ -66,44 +66,46 @@ finished record in front of the user.
    `notes/`). Open its task first, while the stage is open:
    `rk add task "chat archive" --owner lead --stage S-<n> --note "<what is copied>" --desc "<for a human>"`;
    close it when done.
-   - the teammates' transcripts, wherever the agent tool keeps them (none, as
-     with a tool that has no teammates: write that into `INDEX.md` instead of
-     leaving it silent);
+   - `rk stage-sessions S-<n>` lists every session of the stage (its claims and
+     the writers of its and its entries' events), each with its teammates and
+     the transcript each one recorded when it started: path, exists, size. Copy
+     every listed transcript; nothing is searched for elsewhere. A "no record" row (a session
+     from before the records), a missing file or a teammate with no transcript
+     goes into `INDEX.md` as absent, never left silent (so does "no teammates");
    - secret scan of every copied file (API keys, tokens; grep the key
      prefixes listed in the appendix). Scrub in the copy only, record it in `INDEX.md`;
    - size check: each transcript < 100 MB (push limit of common git hosts;
-     one stage once produced a 112 MB file);
-   - the raw main session transcript last of the transcript copies (snapshot at
-     copy time; sign-off and `stage-close` are not in it);
+     `rk stage-sessions` flags a larger one OVER 100 MB);
+   - the closing session's own main transcript last of the transcript copies
+     (snapshot at copy time; sign-off and `stage-close` are not in it);
    - rendered `session.md` and `INDEX.md` (what was copied, what was absent,
      snapshot time); then the stage README file index (it names `chat/` and
      every file).
 <!-- rk:for claude-code -->
-   Claude Code paths: teammate transcripts
-   `~/.claude/projects/<sanitized-cwd>/<session-id>/subagents/agent-*.jsonl`
-   + `*.meta.json`, plus `tasks/*.output` from any scratchpad `tasks/` dir if
-   present; the main session JSONL `~/.claude/projects/<sanitized-cwd>/<session-id>.jsonl`.
-   A teammate copying `~/.claude` transcripts is refused by the permission
-   classifier, so the lead copies. The user may run `/export` into the same folder.
+   The lead copies: a teammate's copy of the transcripts is refused by the
+   permission classifier. Beside each listed teammate file `agent-<id>.jsonl` the
+   lead copies its `agent-<id>.meta.json` (the same path, `.meta.json` for
+   `.jsonl`; it names the teammate). A teammate with no SubagentStop yet (still
+   running, or stopped without one) has no transcript recorded. The user may run
+   `/export` into the same folder.
 <!-- /rk:for -->
 <!-- rk:for codex -->
-   Codex: the lead copies the session transcripts from Codex's own session
-   folder (ask the user where it is when the path is unknown); a teammate never
-   copies them. A transcript Codex does not keep goes into `INDEX.md` as absent,
-   never left silent.
+   Codex: the lead copies; a teammate never copies them. A worker's own worker
+   is filed under that worker, not under a lead: it is listed, on a row of its
+   own, only when it wrote to the ledger itself.
 <!-- /rk:for -->
 <!-- rk:for opencode -->
-   opencode keeps its sessions in its own database: the lead exports each one into
-   the folder with `opencode session export <sessionID>` (a worker's sessionID is in
-   its spawn reply; this session's id is `$OPENCODE_SESSION_ID`); a teammate
-   never copies them. A session that cannot be exported goes into `INDEX.md` as
-   absent, never left silent.
+   opencode keeps its sessions in its own database: for each of its rows the lead
+   runs the export command it prints (`opencode session export <sessionID>`) into
+   the folder; a teammate never exports them. A session that cannot be exported
+   goes into `INDEX.md` as absent.
 <!-- /rk:for -->
 <!-- rk:for vibe -->
-   Vibe keeps each session's transcript in a folder, `~/.vibe/logs/session/unified/<session id>/`;
-   a worker's folder is named `child-<id>`. The lead copies the folders it needs into
-   the folder; a teammate never copies them. A session whose folder is missing goes
-   into `INDEX.md` as absent, never left silent.
+   Vibe keeps each transcript as a folder: the lead copies the listed folders
+   whole; a teammate never copies them. A child that never made a shell, write,
+   edit, process or agents call is not listed (rk saw no call of it). A worker's
+   own worker is filed under that worker, not under a lead: it is listed, on a
+   row of its own, only when it wrote to the ledger itself.
 <!-- /rk:for -->
 7. User sign-off (lead): ask via {{ASK}}; the question shows the
    output of `rk doctor --stage S-<n>` (hard findings fixed first, soft ones

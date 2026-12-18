@@ -197,8 +197,9 @@ echo "release_check: size ok"
 
 # 4. the plugin holds no copy of the core and names no core file by path (D-276):
 # the hooks and texts call rk. A core module name starts at a word edge, so
-# framework.py is no hit. Test files (test-*.sh, test_*.py) feed such names to the
-# code under test as data and the scenarios folder is not scanned (D-302).
+# framework.py is no hit. Test files (test-*.sh, test_*.py) and their fixtures
+# (test-*.jsonl) feed such names to the code under test as data and the scenarios
+# folder is not scanned (D-302).
 p=adapters/plugin
 held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
   $p/skills/research-kit/template $p/skills/research-kit/ui)"
@@ -209,7 +210,8 @@ held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
 core='(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic|session|hook|caps|guide|plainshell|taskbrief)' # the modules of src/research_kit/scripts
 hits="$(git grep -n -I -E "(^|[^[:alnum:]_])$core\\.py|skills/research-kit/(scripts|template|ui)" "$tip" -- \
   $p/hooks $p/commands $p/skills "$tpl" src/research_kit/guides README.md guide \
-  ':(exclude,glob)**/test-*.sh' ':(exclude,glob)**/test_*.py' | sed "s/^$tip://" || true)"
+  ':(exclude,glob)**/test-*.sh' ':(exclude,glob)**/test_*.py' \
+  ':(exclude,glob)**/test-*.jsonl' | sed "s/^$tip://" || true)"
 [ -z "$hits" ] || {
   printf '%s\n' "$hits" >&2
   fail "a core module or core folder is named by path (hits above): call rk"

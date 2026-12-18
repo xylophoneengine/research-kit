@@ -373,11 +373,11 @@ CLAUDE_PROJECT_DIR="$(mktemp -d)"
 deny_cases none
 t none Agent prompt 'write it to out/report.md'
 
-# R5 / R6 (D-284, D-297): rk missing (no RK_BIN file, no rk on PATH, none in ~/.local/bin).
-# A guarded write is still refused, and its reason ends with the install line; a team
-# brief is refused (rk brief-check cannot run) with the install line; a chat message and
-# other files pass; a linked worktree finds the main checkout's ledger without rk
-I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
+# R5 / R6 (D-297, D-537): rk missing (no RK_BIN file, no rk on PATH, none in ~/.local/bin).
+# Every edit is refused, and its reason ends with the install line; a team brief is refused
+# (rk brief-check cannot run) with the install line where a ledger is (a linked worktree
+# finds the main checkout's ledger without rk); a chat message passes
+I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if you would rather go without rk, turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
 NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
 # 0.3.2 (D-421): no rk at all (no RK_HOOK_BIN either): the launcher refuses on its own
@@ -387,7 +387,7 @@ for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done;
   deny_cases deny
   t deny Agent prompt $'You are sr1\nDELIVERABLE: x\nTASK: T-1'
   t none Agent prompt 'look up one fact, no brief'
-  t none Edit file_path "$R/pm/README.md"
+  t deny Edit file_path "$R/pm/README.md"
   for c in "Edit|$R/pm/ledger.jsonl" "Write|$R/pm/inbox.jsonl" "Edit|$R/pm/stages/03b/LEDGER.md"; do
     r="$(reason "${c%%|*}" file_path "${c#*|}")"
     case "$r" in *" $I7") ;; *) echo "FAIL missing-rk ${c#*|}: reason does not end with the install line: $r"; fail=1;; esac
@@ -419,14 +419,6 @@ pid="$(cat "$HB/pid" 2>/dev/null)"
 RP="$(mktemp -d)"; cp "$RK_BIN" "$RP/rk"
 case "$(export RK_BIN= PATH="$RP:$PATH" CLAUDE_PROJECT_DIR="$R"; reason Edit file_path "$R/pm/ledger.jsonl")" in
   *'ledger tool: rk <add|'*'(rk doctor)'*) ;; *) echo "FAIL rk on PATH: reason does not name plain rk"; fail=1;; esac
-# 0.3.2 (D-421): the launcher's own refusal texts without rk are rk's texts (rk on PATH) plus
-# the install line, word for word (one text, two copies: pinned here)
-for c in "Edit|$R/pm/ledger.jsonl" "Write|$R/pm/inbox.jsonl" "Edit|$R/pm/stages/03b/LEDGER.md"; do
-  want="$(export RK_BIN= PATH="$RP:$PATH" CLAUDE_PROJECT_DIR="$R"; reason "${c%%|*}" file_path "${c#*|}")"
-  got="$(unset RK_HOOK_BIN; export RK_BIN=/nonexistent HOME="$NOHOME" PATH="$NORKPATH" CLAUDE_PROJECT_DIR="$R"
-    reason "${c%%|*}" file_path "${c#*|}")"
-  [ "$got" = "$want $I7" ] || { echo "FAIL launcher text differs from rk's for ${c#*|}: $got"; fail=1; }
-done
 
 # 0.3.2 W8 (crit14 B m2): parity with the hook's brief check: the file `rk task-brief` writes
 # passes the guard sent by Agent and by SendMessage; a copy whose TASK line names a missing
@@ -435,7 +427,7 @@ export CLAUDE_PROJECT_DIR="$R"  # the sections above left it on a folder without
 TBT="$(python3 -I "$RK" add task "briefed" --owner sr5 --note "DELIVERABLE: x NOT IN SCOPE: y" --desc d --repo "$R" | grep -o 'T-[0-9]*' | head -n 1)"
 tbout="$(RK_HARNESS=claude-code python3 -I "$RK" task-brief "$TBT" --to sr5 --repo "$R")" ||
   { echo "FAIL rk task-brief $TBT: $tbout"; fail=1; }
-tbfile="$(printf '%s\n' "$tbout" | sed -n 's/^brief: //p')"
+tbfile="$(printf '%s\n' "$tbout" | tail -n 1)"  # T-422: the path alone, last
 [ -f "$tbfile" ] || { echo "FAIL task-brief wrote no file: $tbout"; fail=1; }
 tbtext="$(cat "$tbfile")"
 tbbad="${tbtext/TASK: $TBT/TASK: T-9999}"

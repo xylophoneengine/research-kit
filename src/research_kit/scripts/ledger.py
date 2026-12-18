@@ -5,7 +5,9 @@ Each line is one event on one entry: {"ts", "who", "ev": "add"|"set", "id", "f"}
 with f {"session": ""} ends its claim (rk stage-unclaim, D-217).
 Current state of an entry = its events folded in file order. Nothing is ever
 rewritten. Reached through rk.py (store subcommands). Every event also carries
-"kit" (plugin version) and, when the session id is known, "sid"; a stage's add
+"kit" (plugin version), "harness" (the tool it was written under, caps.detect; ""
+for none; older events have no such key) and, when the session id is known, "sid";
+a session is named by the pair (harness, sid) (D-535). A stage's add
 and close carry "rules" (stamps of the repo's rule files). Readers ignore
 unknown top-level keys. git: read-only commands in doctor (and in the checks
 stage-close borrows from it), in close's warnings (uncommitted refs:
@@ -48,6 +50,11 @@ from typing import Any, BinaryIO, TypeVar
 
 _T = TypeVar("_T")
 LEDGER_REL: str = "pm/ledger.jsonl"
+# one record per session and teammate, appended by the hooks (hook.py SESSIONS_REL);
+# never in git: its folder holds its own .gitignore (`*`), its paths name the home
+# folder (D-539)
+SESSIONS_REL: str = "pm/sessions/records.jsonl"
+BIG_TRANSCRIPT: int = 100_000_000  # bytes: the close guide's size check (push limit)
 STATUS_REL: str = "pm/STATUS.md"
 STAGE_RECORD: str = "LEDGER.md"  # in the stage folder, written by stage-close
 WINDOWS: bool = sys.platform == "win32"  # tests set it to run the Windows paths
@@ -93,10 +100,14 @@ PLAN_RE: re.Pattern[str] = re.compile(r"^[a-z][a-z0-9]*-[A-Za-z0-9_.-]+$")
 PLAN_FORM: str = "<kind>-<topic>, e.g. paper-scan"
 # the subfolders of template/AGENTS.md 3.2 (pinned by test_stage_dirs_match_agents)
 STAGE_DIRS: tuple[str, ...] = ("deliverables", "notes", "code", "chat")
+NOTE_KEYS: str = (  # T-422: the task note form, ready to paste once filled in
+    '--note "DELIVERABLE: <artifact at exact path> NOT IN SCOPE: <what to leave '
+    'alone> CHECK: <command or none>"'
+)
 TASK_NOTE: str = (
     "add task needs --note: the deliverable and its scope, one to three lines "
     "(what comes out and where, what is not in it); the title alone does not "
-    "explain the task later"
+    f"explain the task later; add it as:\n  {NOTE_KEYS}"
 )
 NO_DESC: str = (  # DB-106, D-162: add and supersede, imports exempt
     "an entry needs --desc: full sentences for a human reader (what, why, which "
@@ -107,7 +118,7 @@ COMMANDS: frozenset[str] = frozenset(
         "add", "start", "close", "drop", "shelve", "reopen", "set", "supersede",
         "list", "show", "search", "recent", "render", "stage-close", "brief-check",
         "import", "doctor", "reref", "stage-open", "stage-rename", "staged", "land",
-        "stage-claim", "stage-unclaim", "token", "teardown",
+        "stage-claim", "stage-unclaim", "stage-sessions", "token", "teardown",
     }
 )
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
@@ -582,7 +593,18 @@ def make_event(
     sid: str = session_id()
     if sid:
         out["sid"] = sid
+    out["harness"] = event_harness()
     return out
+
+
+def event_harness() -> str:
+    """The harness a new event is written under (D-535): caps.detect through rk.py's
+    loader; '' when it detects none or no loader is set."""
+    if not LOAD:
+        return ""
+    caps: ModuleType = LOAD[0]("rk_caps", "caps.py")
+    harness: str = caps.detect()
+    return "" if harness == caps.FALLBACK else harness
 
 
 def session_id() -> str:
@@ -752,15 +774,26 @@ def append(
     """Lock, fold, build events from the current state, append them.
 
     A LedgerError from `build` (or from validating its events) writes nothing.
-    `undo` runs, still under the lock, when anything fails before the lines are
-    written (flushed), never after: a failure after it leaves the ledger and
-    what `build` did both new.
+    `undo` runs when anything fails before the lines are written (flushed), never
+    after: under the lock once it is held, else (no ledger, a ledger that cannot
+    be opened, an interrupted wait for the lock: crit1 T-427 M1) right away. A
+    failure after the write leaves the ledger and what `build` did both new.
     """
     path: Path = repo / LEDGER_REL
-    if not path.is_file():
-        raise LedgerError(f"no {LEDGER_REL} in {repo}; run rk init")
-    with path.open("ab+") as fh:
-        _lock(fh)
+    try:
+        if not path.is_file():
+            raise LedgerError(f"no {LEDGER_REL} in {repo}; run rk init")
+        fh: BinaryIO = path.open("ab+")
+        try:
+            _lock(fh)
+        except BaseException:
+            fh.close()
+            raise
+    except BaseException:
+        if undo is not None:
+            undo()
+        raise
+    with fh:
         written: bool = False
         try:
             fh.seek(0)
@@ -865,6 +898,42 @@ def _title(value: str) -> str:
     return title
 
 
+TITLE_CUT: str = f"note: title cut to {TITLE_MAX} chars; full text kept in the note"
+
+
+def _cut_title(value: str) -> tuple[str, str]:
+    """D-549 (add, supersede, set --title): (title, full). A one-line title over
+    TITLE_MAX is cut at the last word that fits and `full` is the whole text, which
+    the caller puts at the top of the note; otherwise `full` is "" and the title is
+    checked as `_title` does. One word longer than TITLE_MAX is cut inside it."""
+    text: str = value.strip()
+    if len(text) <= TITLE_MAX or "\n" in text or "\r" in text:
+        return _title(value), ""
+    cut: str = text[:TITLE_MAX]
+    if not text[TITLE_MAX].isspace():  # the cut fell inside a word: drop that word
+        m: re.Match[str] | None = re.search(r"\s\S*$", cut)
+        if m and m.start() > 0:
+            cut = cut[:m.start()]
+    cut = cut.rstrip().rstrip(",;:").rstrip() or text[:TITLE_MAX]
+    return _title(cut), text
+
+
+def _drop_head(note: str, title: str) -> str:
+    """`note` without the full text a cut `title` left as its first line (D-549:
+    a line over TITLE_MAX whose cut is the title), else `note` as is; a long line
+    no cut wrote stays (crit1 R2-1)."""
+    first, _, rest = note.partition("\n")
+    cut: bool = (
+        bool(title) and len(first) > TITLE_MAX and _cut_title(first)[0] == title
+    )
+    return rest if cut else note
+
+
+def _full_note(full: str, note: str) -> str:
+    """D-549: the uncut title on the first line of the note, the note below it."""
+    return f"{full}\n{note}" if note.strip() else full
+
+
 def _milestone(value: str | None) -> str | None:
     """--milestone NAME (design v2 3.1): a release or submission name, one
     non-empty line, stripped; None when not given."""
@@ -943,7 +1012,8 @@ def _check_names(
 def _links(state: dict[str, Entry], links: list[str]) -> list[str]:
     """`links` as real ids, each resolved like any id argument; no duplicates."""
     out: list[str] = []
-    for link in links:
+    # T-422: one value may list several ids (--link A,B,C); no id holds a comma
+    for link in [x.strip() for v in links for x in v.split(",") if x.strip()]:
         try:
             out.append(resolve(state, link))
         except LedgerError as e:
@@ -1668,7 +1738,11 @@ def _add_step(
     the rest against a state and gives (new id, event fields). Shared by add and
     import. `key_links`: links "@KEY" pass unchecked (import resolves them)."""
     typ: str = check_type(a.type, types)
-    title: str = _title(a.title)
+    # D-549: a long title is cut (the full text heads the note); imported rows and
+    # stage names (a folder name) are still refused
+    title, full = (
+        (_title(a.title), "") if a.imported or typ == "stage" else _cut_title(a.title)
+    )
     if a.imported:  # DB-93, D-209: no silent `lead`, no ending without a reason
         why: list[str] = []
         if not (a.owner or "").strip():
@@ -1771,10 +1845,9 @@ def _add_step(
             pre: str = f"P-{_num(eid)}-" if status == "planned" else ""
             folder = [f"pm/stages/{pre}{name}/"]
         refs: list[str] = list(dict.fromkeys([*folder, *a.ref]))
-        links: list[str] = [  # "@KEY" links stay as given; import resolves them
-            x if key_links and x.startswith("@") else _links(state, [x])[0]
-            for x in a.link
-        ]
+        links: list[str] = []  # "@KEY" links stay as given; import resolves them
+        for x in a.link:  # T-422: a value may list several ids (A,B,C)
+            links += [x] if key_links and x.startswith("@") else _links(state, [x])
         stage: str = (
             resolve(state, a.stage, stage=True)
             if a.stage
@@ -1792,7 +1865,7 @@ def _add_step(
             "status": status,
             "owner": owner,
             "stage": stage,
-            "note": a.note,
+            "note": _full_note(full, a.note) if full else a.note,
             "links": list(dict.fromkeys(links)),
             "refs": refs,
         }
@@ -1989,6 +2062,8 @@ def add_entry(a: argparse.Namespace) -> str:
     state: dict[str, Entry] = append(repo, build)
     e: Entry = state[made[0]]
     print(f"logged {e.id}: {e.title}{_add_tail(e, state)}")
+    if not a.imported and e.type != "stage" and len(a.title.strip()) > TITLE_MAX:
+        print(TITLE_CUT)  # D-549
     if not a.imported:
         _note_replaces(state, e)
     if e.type == "stage" and not a.imported:  # after the write: a refused add
@@ -2234,10 +2309,21 @@ def _entry(state: dict[str, Entry], ref: str) -> Entry:
     return state[resolve(state, ref)]
 
 
+NOTE_FOR: dict[str, str] = {  # T-422: the needs-note error says what it is for
+    "staged": "where the work sits (branch, commits, report)",
+    "land": "where the work landed (the merge or fast-forward)",
+    "stage-unclaim": "why the stage is freed",
+}
+
+
 def _need_note(a: argparse.Namespace) -> str:
     note: str = (a.note or "").strip()
     if not note:
-        raise LedgerError(f"{a.cmd} needs --note")
+        what: str = NOTE_FOR.get(a.cmd, "why it has this status now")
+        raise LedgerError(
+            f"{a.cmd} needs --note TEXT: {what}; it is added as a new line of the "
+            "note and stored as the entry's reason"
+        )
     return note
 
 
@@ -2365,6 +2451,9 @@ def _cmd_start(a: argparse.Namespace) -> int:
     owner: str | None = _name(a.owner, "--owner") if a.owner else None
     if a.branch is not None and not GITNAME_RE.match(a.branch):
         raise LedgerError(f"--branch {a.branch}: not a branch name")
+    if a.desc is not None and not a.desc.strip():
+        raise LedgerError("--desc needs text: full sentences for a human reader")
+    desc: str = _desc_of(a)  # T-422: start takes --desc; it replaces the desc
     out: list[str] = []
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
@@ -2376,10 +2465,14 @@ def _cmd_start(a: argparse.Namespace) -> int:
             )
         if e.status == "running":
             out.append(f"{e.id} already running")
-            if a.branch is not None and a.branch != e.branch:  # only the branch
+            more: dict[str, object] = {}
+            if a.branch is not None and a.branch != e.branch:
+                more["branch"] = a.branch
                 out[-1] += f"; branch {a.branch} recorded"
-                return [make_event(who, "set", e.id, {"branch": a.branch})]
-            return []
+            if desc and desc != e.desc:
+                more["desc"] = desc
+                out[-1] += "; desc recorded"
+            return [make_event(who, "set", e.id, more)] if more else []
         if e.status not in ("open", "staged"):  # staged: more work, a fix round
             raise LedgerError(f"{e.id} is {e.status}: use reopen first")
         _check_stage_startable(state, e)  # first: its text names stage-open
@@ -2392,6 +2485,8 @@ def _cmd_start(a: argparse.Namespace) -> int:
             f["owner"] = owner
         if a.branch is not None:
             f["branch"] = a.branch
+        if desc:
+            f["desc"] = desc
         out.append(f"started {e.id}: {e.title}")
         return [make_event(who, "set", e.id, f)]
 
@@ -2722,7 +2817,10 @@ def _stage_status(
 def _cmd_set(a: argparse.Namespace) -> int:
     repo: Path = _repo(a)
     who: str = _name(a.who, "--who")
-    title: str | None = _title(a.title) if a.title is not None else None
+    title: str | None = None
+    full: str = ""  # D-549: the uncut title, put at the top of the note
+    if a.title is not None:
+        title, full = _cut_title(a.title)
     owner: str | None = _name(a.owner, "--owner") if a.owner is not None else None
     label: str | None = _label(a.label, "--label") if a.label is not None else None
     milestone: str | None = _milestone(a.milestone)
@@ -2735,6 +2833,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
         or a.note_replace is not None
         or a.desc is not None
         or a.link
+        or a.commit
         or a.ref
         or a.ref_drop
         or a.before is not None
@@ -2745,8 +2844,8 @@ def _cmd_set(a: argparse.Namespace) -> int:
     ):
         raise LedgerError(
             "nothing to set (give --title, --owner, --label, --stage, --status, "
-            "--note, --note-replace, --desc, --link, --ref, --ref-drop, --before, "
-            "--after, --pin, --no-pin or --milestone)"
+            "--note, --note-replace, --desc, --link, --commit, --ref, --ref-drop, "
+            "--before, --after, --pin, --no-pin or --milestone)"
         )
     if a.desc is not None and not a.desc.strip():
         raise LedgerError("--desc needs text: full sentences for a human reader")
@@ -2776,12 +2875,15 @@ def _cmd_set(a: argparse.Namespace) -> int:
                 ("--note-replace", a.note_replace), ("--status", a.status),
                 ("--before", a.before), ("--after", a.after), ("--desc", a.desc),
             ) if v is not None
-        ] + (["--ref-drop"] if a.ref_drop else [])  # fmt: skip
+        ] + (["--ref-drop"] if a.ref_drop else []) + (  # fmt: skip
+            ["--commit"] if a.commit else []
+        )
         bad += _refusal(lambda: _one_id(n, given))
         if n > 1 and given:  # the entries are checked without what was refused
             title = label = None
             a.note_replace = a.status = a.before = a.after = a.desc = None
             a.ref_drop = []
+            a.commit = []
         if n > 1:  # a bad shared value: one line, not one per id
             bad += _refusal(lambda: _links(state, a.link))
             if a.stage is not None:
@@ -2839,6 +2941,13 @@ def _cmd_set(a: argparse.Namespace) -> int:
             f["note"] = _note_plus(e.note, a.note)
         elif a.note_replace is not None:
             f["note"] = a.note_replace
+        if title is not None and (title != e.title or full):  # D-549, crit1 B1
+            body: str = str(f.get("note", e.note))
+            if a.note_replace is None:  # the old title's full text goes with it
+                body = _drop_head(body, e.title)
+            headed: str = _full_note(full, body) if full else body
+            if headed != e.note:  # (the same long title again: unchanged)
+                f["note"] = headed
         if a.desc is not None:
             f["desc"] = a.desc.strip()
         # T-222: written only when it changes the entry (unset pin = False)
@@ -2849,6 +2958,10 @@ def _cmd_set(a: argparse.Namespace) -> int:
         links: list[str] = _links(state, a.link)
         if links:
             f["links"] = _union(e.links, links)
+        if a.commit:  # T-422: the files of these commits, on any status
+            if e.type == "stage":
+                raise LedgerError(f"{e.id} is a stage: a stage records no files")
+            f.update(trace_fields(repo, state, e, a))
         if a.ref or a.ref_drop:
             # compared normalised: an old ref may be stored as typed (L1)
             mine: set[str] = {_norm_ref(r) for r in e.refs}
@@ -2869,6 +2982,8 @@ def _cmd_set(a: argparse.Namespace) -> int:
         tail: str = _in_stage(state[i])
         print(f"updated {i}: {', '.join(keys[i])}{tail}" if keys[i]
               else f"unchanged {i}{tail}")
+        if full and title is not None and "title" in keys[i]:
+            print(TITLE_CUT)  # D-549
     folder: str = _stage_dir(state[ids[0]])  # --status: one id
     if a.status == "dropped" and "/P-" in folder and (repo / folder).is_dir():
         print(f"folder {folder} is left: move it to pm/waste")  # the waste step
@@ -2878,7 +2993,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
 def _cmd_supersede(a: argparse.Namespace) -> int:
     repo: Path = _repo(a)
     who: str = _name(a.who, "--who")
-    title: str = _title(a.title)
+    title, full = _cut_title(a.title)  # D-549
     if a.owner is None:
         raise LedgerError(
             "supersede needs --owner (who decided: user, lead or a teammate name)"
@@ -2903,7 +3018,7 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
             "status": "done",
             "owner": owner,
             "stage": _default_stage(state, "decision", False),
-            "note": a.note or "",
+            "note": _full_note(full, a.note or "") if full else a.note or "",
             "desc": _desc_of(a),
             "links": _union([old.id], links),
             "refs": _union([], a.ref),
@@ -2922,6 +3037,8 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
     state: dict[str, Entry] = append(repo, build)
     new: Entry = state[made[0]]
     print(f"logged {made[0]}: {title} (supersedes {made[1]}; {_stage_word(new)})")
+    if full:
+        print(TITLE_CUT)  # D-549
     _note_replaces(state, new)
     return 0
 
@@ -3092,6 +3209,149 @@ def _cmd_stage_unclaim(a: argparse.Namespace) -> int:
     _say(said)
     for line in warn:
         print(line, file=sys.stderr)
+    return 0
+
+
+# ---- stage sessions (DB-265, D-532..D-535) -------------------------------------
+
+
+def session_records(repo: Path) -> list[dict[str, object]]:
+    """The records of pm/sessions/records.jsonl (the hooks append one per session and
+    teammate at its start, hook.py `_note_session`), in file order; [] for no file. A
+    line that is no JSON object is skipped."""
+    try:
+        raw: bytes = (repo / SESSIONS_REL).read_bytes()
+    except FileNotFoundError:
+        return []
+    out: list[dict[str, object]] = []
+    for line in raw.splitlines():
+        try:
+            obj: object = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
+def stage_sessions(
+    events: list[tuple[int, dict[str, object]]], stage: str, state: dict[str, Entry]
+) -> list[tuple[str, str]]:
+    """(harness, sid) of every session of `stage`, first seen first: the session of
+    each of its claims (with the claim event's harness) and the writer of each event
+    of the stage or of its entries (id `stage`, f.stage `stage`, or an id whose entry
+    in `state` is of `stage` now). harness '' for an event written before events
+    carried it; such a pair goes when the same sid is also seen with a harness."""
+    seen: dict[tuple[str, str], None] = {}
+    for _, ev in events:
+        f: object = ev.get("f")
+        fields: dict[str, object] = f if isinstance(f, dict) else {}
+        e: Entry | None = state.get(str(ev.get("id")))
+        if ev.get("id") != stage and fields.get("stage") != stage and not (
+            e is not None and e.stage == stage
+        ):
+            continue
+        tool: object = ev.get("harness")
+        claimed: object = fields.get("session") if ev.get("ev") == "claim" else None
+        for sid in (claimed, ev.get("sid")):
+            if isinstance(sid, str) and sid.strip():
+                seen[(tool if isinstance(tool, str) else "", sid.strip())] = None
+    named: set[str] = {s for h, s in seen if h}
+    return [(h, s) for h, s in seen if h or s not in named]
+
+
+def _merged(recs: list[dict[str, object]], key: str) -> list[dict[str, object]]:
+    """`recs` merged by the value of `key` (first seen first); a later record's
+    non-empty fields win (a teammate's start line, then its stop line with the
+    transcript)."""
+    out: dict[str, dict[str, object]] = {}
+    for r in recs:
+        k: str = str(r.get(key))
+        out[k] = {**out.get(k, {}), **{f: v for f, v in r.items() if v}}
+    return list(out.values())
+
+
+def _size(path: Path) -> int | None:
+    """Bytes of a transcript: a file's size, a folder's files summed (Vibe keeps a
+    session as a folder); None when there is neither."""
+    if path.is_file():
+        return path.stat().st_size
+    if not path.is_dir():
+        return None
+    return sum(
+        os.path.getsize(os.path.join(d, n))
+        for d, _, names in os.walk(path) for n in names
+        if os.path.isfile(os.path.join(d, n))
+    )
+
+
+def _session_row(r: dict[str, object], who: str) -> str:
+    """One row of rk stage-sessions: harness, role, `who`, then the transcript with
+    exists yes/no, its size and a flag over 100 MB; else the export command."""
+    head: str = f"{r.get('harness') or '-'}  {r.get('role')}  {who}"
+    path: object = r.get("transcript")
+    if isinstance(path, str) and path:
+        size: int | None = _size(Path(path))
+        if size is None:
+            return f"{head}  {path}  exists no"
+        big: str = "  OVER 100 MB" if size > BIG_TRANSCRIPT else ""
+        return f"{head}  {path}  exists yes  {size / 1e6:.1f} MB{big}"
+    export: object = r.get("export")
+    if isinstance(export, str) and export:
+        return f"{head}  export: {export}"
+    return f"{head}  no transcript recorded"
+
+
+def _cmd_stage_sessions(a: argparse.Namespace) -> int:
+    """rk stage-sessions S-n (D-532): each session of the stage with its teammates and
+    the transcript each recorded at its start; writes nothing."""
+    repo: Path = _repo(a)
+    events: list[tuple[int, dict[str, object]]] = read_events(repo)
+    state: dict[str, Entry] = fold(events)
+    stage: str = resolve(state, a.id, stage=True)
+    recs: list[dict[str, object]] = session_records(repo)
+    pairs: list[tuple[str, str]] = stage_sessions(events, stage, state)
+
+    def records_of(role: str, h: str, sid: str) -> list[dict[str, object]]:
+        """The records of `role` with `sid`; with harness `h` unless it is ''."""
+        return [
+            r for r in recs if r.get("role") == role and r.get("sid") == sid
+            and (not h or r.get("harness") == h)
+        ]
+
+    heads: set[str] = {s for h, s in pairs if records_of("lead", h, s)}
+    pairs = [  # a teammate's own id (its shell's rk writes): listed under its lead;
+        # a worker's worker (its parent a teammate) keeps its own row (DB-270 N1)
+        (h, s) for h, s in pairs
+        if not any(r.get("parent") in heads for r in records_of("teammate", h, s))
+    ]
+    lone: int = sum(  # a teammate row whose lead is not of the stage (DB-270 N3)
+        1 for h, s in pairs
+        if not records_of("lead", h, s) and records_of("teammate", h, s)
+    )
+    print(f"{stage}: {len(pairs) - lone} sessions (its claims and events); records: "
+          f"{SESSIONS_REL}")
+    for h, sid in pairs:
+        leads: list[dict[str, object]] = records_of("lead", h, sid)
+        if not leads:
+            mates: list[dict[str, object]] = records_of("teammate", h, sid)
+            for r in _merged(mates, "agent_id"):  # its lead is not of the stage
+                print(_session_row(r, str(r.get("name") or r.get("agent_id"))))
+            if not mates:
+                print(f"{h or '-'}  lead  {sid}  no record")
+            continue
+        found: list[str] = sorted({str(r.get("harness")) for r in leads})
+        if len(found) > 1:  # an old event names no harness: every match is shown
+            print(f"note: {sid} has records of {', '.join(found)}: check which ran it")
+        for hv in found:
+            mine: list[dict[str, object]] = [x for x in leads if x.get("harness") == hv]
+            for r in _merged(mine, "transcript"):
+                print(_session_row(r, sid))
+            for r in _merged([
+                x for x in recs if x.get("role") == "teammate"
+                and x.get("parent") == sid and x.get("harness") == hv
+            ], "agent_id"):
+                print("  " + _session_row(r, str(r.get("name") or r.get("agent_id"))))
     return 0
 
 
@@ -3297,6 +3557,36 @@ def entry_json(state: dict[str, Entry], e: Entry) -> dict[str, object]:
     return {**asdict(e), "shown": shown_status(state, e)}
 
 
+FIELD_ALIAS: dict[str, str] = {"label": "legacy_id"}  # show prints it as label
+
+
+def field_lines(state: dict[str, Entry], e: Entry, name: str) -> list[str]:
+    """T-422 `show --field NAME`: the value of one field of `e` as plain lines (a
+    list: one item per line; a file or other object: one JSON line each; empty:
+    no line). The names are those of `show --json`, plus `label` and the keys
+    an entry keeps beside them (reason, milestone, pin, ...)."""
+    d: dict[str, object] = entry_json(state, e)
+    extra: object = d.pop("extra", {})
+    more: dict[str, object] = extra if isinstance(extra, dict) else {}
+    key: str = FIELD_ALIAS.get(name, name)
+    if key in d:
+        v: object = d[key]
+    elif key in more:
+        v = more[key]
+    elif name in ("label", "reason", "milestone", "pin"):  # known, not set here
+        v = None
+    else:
+        known: list[str] = sorted({*d, *more, "label"} - {"lines"})
+        raise LedgerError(f"--field {name}: no such field; known: {', '.join(known)}")
+    if v is None or v == "" or v == []:
+        return []
+    if isinstance(v, list):
+        return [x if isinstance(x, str) else json.dumps(x) for x in v]
+    if isinstance(v, (dict, bool)):
+        return [json.dumps(v)]
+    return str(v).splitlines() or [""]
+
+
 def _print_json(entries: list[dict[str, object]]) -> None:
     """`--json`: one line, one ASCII object `{"entries": [...]}`, nothing else."""
     print(json.dumps({"entries": entries}))
@@ -3354,6 +3644,14 @@ def _cmd_show(a: argparse.Namespace) -> int:
     entries: list[Entry] = [_entry(state, ref) for ref in a.id]  # all or none
     if a.json:  # JSON-OUT: argument order, no history (the events are the ledger)
         _print_json([entry_json(state, e) for e in entries])
+        return 0
+    if a.field is not None:  # T-422: one field per entry, an id line when several
+        blocks: list[list[str]] = [field_lines(state, e, a.field) for e in entries]
+        for e, lines in zip(entries, blocks):
+            if len(entries) > 1:
+                print(f"{e.id}:")
+            for line in lines:
+                print(line)
         return 0
     for i, e in enumerate(entries):
         if i:
@@ -4310,14 +4608,15 @@ def _warn_unmerged(repo: Path, e: Entry) -> None:
             f"warning: branch {br} has {n} commit{'s' if n > 1 else ''} that "
             f"{'are' if n > 1 else 'is'} not on {bs}, and close records no files "
             f"from it: rk reopen {e.id}, then rk staged {e.id} (it records "
-            "them); once merged, close --commit <merge commit> records them too",
+            f"them); once merged, rk set {e.id} --commit <merge commit> records "
+            "them too",
             file=sys.stderr,
         )
-    elif not e.files:
+    elif not e.files:  # T-422: one command records them, no reopen and close
         print(
             f"note: branch {br} has no commits beyond {bs} and {e.id} records no "
-            f"files: if its work is merged, rk reopen {e.id}, then rk close {e.id} "
-            "--commit <merge commit> records it",
+            f"files: if its work is merged, rk set {e.id} --commit <commit> "
+            "(repeat it for each commit) records them",
             file=sys.stderr,
         )
 
@@ -5301,8 +5600,16 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
     Only a brief (a line starting with DELIVERABLE:) is checked; no ledger = pass.
     --follow-up (a message to a worker, DB-242, D-499): the same refusals; an open
     task starts as usual, a staged or running one is checked and not moved.
+    T-422: `rk brief-check FILE` reads the brief from FILE, else from stdin.
     """
-    text: str = sys.stdin.read()
+    if a.file is not None:
+        try:
+            text: str = Path(a.file).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as err:
+            why: str = getattr(err, "strerror", None) or str(err)
+            raise LedgerError(f"brief-check {a.file}: {why}") from None
+    else:
+        text = sys.stdin.read()
     if not BRIEF_RE.search(text):
         return 0
     try:
@@ -5369,8 +5676,8 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
             "or by its label, first on the line (TASK: T-<n> or TASK: 03b/W2). "
             "A work item that already has a task is reused, not added again: "
             "rk set <label> --owner <teammate>. Else open one: "
-            'rk add task "<work item>" --owner <teammate> '
-            '--note "<deliverable and scope, 1-3 lines>" --desc "<text>" --label '
+            f'rk add task "<work item>" --owner <teammate> {NOTE_KEYS} '
+            '--desc "<text>" --label '
             "<stage code>/<item> [--stage S-n]. Messages without a DELIVERABLE: "
             "line are not checked."
         )
@@ -5385,6 +5692,21 @@ DESC_HELP: str = (
     "words (--note is the agent trace)"
 )
 DESC_NEEDED_HELP: str = "required unless the entry has a desc: " + DESC_HELP
+NOTE_REASON: str = (
+    "why it has this status now (added as a new line of the note and stored as "
+    "the entry's `reason`)"
+)
+NOTE_REASON_HELP: str = "required: " + NOTE_REASON
+DESC_REPLACE_HELP: str = "replaces the desc: " + DESC_HELP
+
+
+def _link_arg(p: argparse.ArgumentParser) -> None:
+    """--link ID (repeatable); T-422: --links is an alias (the often-typed
+    plural) and a value may list several ids, A,B,C."""
+    p.add_argument(
+        "--link", "--links", dest="link", action="append", default=[],
+        metavar="ID[,ID...]", help="link to these entries (repeatable)",
+    )
 DESC_REQUIRED_HELP: str = "required (imports exempt): " + DESC_HELP
 COMMIT_HELP: str = (
     "a commit that holds the work (repeatable): its files are stored; for a "
@@ -5411,7 +5733,7 @@ def _parser() -> argparse.ArgumentParser:
     pa.add_argument("--stage", default=None)
     pa.add_argument("--note", default="")
     pa.add_argument("--desc", default="", help=DESC_REQUIRED_HELP)
-    pa.add_argument("--link", action="append", default=[])
+    _link_arg(pa)
     pa.add_argument("--ref", action="append", default=[])
     pa.add_argument("--status", choices=STATUSES, default=None)
     pa.add_argument("--imported", action="store_true")
@@ -5434,18 +5756,19 @@ def _parser() -> argparse.ArgumentParser:
         "--branch", default=None,
         help="the task branch, when it is not t/<ID>; staged and land read it",
     )
+    ps.add_argument("--desc", default=None, help=DESC_REPLACE_HELP)  # T-422
     for name in ("close", "drop", "shelve", "reopen"):
         pc: argparse.ArgumentParser = sub.add_parser(name, parents=[common])
         pc.add_argument("ids", nargs="+", metavar="ID")
-        pc.add_argument(
-            "--note", default=None,
-            help="required: added as a new line of the note and stored as the "
-            "entry's `reason` (why it has this status now)",
-        )
+        pc.add_argument("--note", default=None, help=NOTE_REASON_HELP)
         pc.add_argument("--ref", action="append", default=[])
         if name != "reopen":
-            pc.add_argument("--link", action="append", default=[])
-            pc.add_argument("--desc", default=None, help=DESC_NEEDED_HELP)
+            _link_arg(pc)
+        # T-422: reopen takes --desc too; there it replaces the desc
+        pc.add_argument(
+            "--desc", default=None,
+            help=DESC_REPLACE_HELP if name == "reopen" else DESC_NEEDED_HELP,
+        )
         if name == "close":
             pc.add_argument("--commit", action="append", default=[], help=COMMIT_HELP)
     for name in ("staged", "land"):  # D-50, D-51
@@ -5487,8 +5810,13 @@ def _parser() -> argparse.ArgumentParser:
     notes.add_argument(
         "--note-replace", default=None, help="replaces the whole note ('' clears it)"
     )
-    pt.add_argument("--desc", default=None, help="replaces the desc: " + DESC_HELP)
-    pt.add_argument("--link", action="append", default=[])
+    pt.add_argument("--desc", default=None, help=DESC_REPLACE_HELP)
+    _link_arg(pt)
+    pt.add_argument(  # T-422: records the files of work that landed without them
+        "--commit", action="append", default=[],
+        help="a commit that holds the entry's work (repeatable): its files are "
+        "stored, on any status (a done task closed without them too)",
+    )
     pt.add_argument("--ref", action="append", default=[])
     pt.add_argument(
         "--ref-drop", action="append", default=[], metavar="PATH",
@@ -5512,7 +5840,7 @@ def _parser() -> argparse.ArgumentParser:
     pu.add_argument("--owner", default=None)
     pu.add_argument("--note", default="")
     pu.add_argument("--desc", default="", help=DESC_REQUIRED_HELP)
-    pu.add_argument("--link", action="append", default=[])
+    _link_arg(pu)
     pu.add_argument("--ref", action="append", default=[])
     pu.add_argument(
         "--pin", action="store_true", help=PIN_HELP + " (inherited from the old one)"
@@ -5527,7 +5855,13 @@ def _parser() -> argparse.ArgumentParser:
     pl.add_argument("--json", action="store_true", help="entries as one JSON line")
     ph: argparse.ArgumentParser = sub.add_parser("show", parents=[common])
     ph.add_argument("id", nargs="+")
-    ph.add_argument("--json", action="store_true", help="entries as one JSON line")
+    shows = ph.add_mutually_exclusive_group()
+    shows.add_argument("--json", action="store_true", help="entries as one JSON line")
+    shows.add_argument(  # T-422: no `| sed` to pick one line out of the show text
+        "--field", default=None, metavar="NAME",
+        help="only this field of each entry, plain text (title, status, note, "
+        "desc, owner, stage, links, refs, files, commits, branch, label, ...)",
+    )
     pq: argparse.ArgumentParser = sub.add_parser("search", parents=[common])
     pq.add_argument("text", nargs="?", default=None)
     pq.add_argument("--source", default=None, help="exact source of an imported entry")
@@ -5581,6 +5915,15 @@ def _parser() -> argparse.ArgumentParser:
         "--note", default=None,
         help="required: why; added to the note and stored as the stage's `reason`",
     )
+    sub.add_parser(
+        "stage-sessions",
+        parents=[common],
+        description="Read-only: every session of stage ID (its claims, the writers "
+        "of its and its entries' events), each with its teammates and the "
+        "transcript each recorded "
+        f"at its start ({SESSIONS_REL}): path, exists, size, a flag over 100 MB; "
+        "opencode's export command; 'no record' for a session without one.",
+    ).add_argument("id")
     pr: argparse.ArgumentParser = sub.add_parser("stage-rename", parents=[common])
     pr.add_argument("id")
     pr.add_argument("topic")
@@ -5614,7 +5957,12 @@ def _parser() -> argparse.ArgumentParser:
         "--start", action="store_true",
         help="session start: kit version and rule files behind the kit; exit 0",
     )
-    sub.add_parser("brief-check", parents=[common]).add_argument(
+    pbc: argparse.ArgumentParser = sub.add_parser("brief-check", parents=[common])
+    pbc.add_argument(  # T-422: a path, so the check needs no `< file` redirect
+        "file", nargs="?", default=None,
+        help="the brief file (default: the brief on stdin)",
+    )
+    pbc.add_argument(
         "--follow-up", action="store_true",
         help="a message to a worker: a staged or running task is not moved",
     )
@@ -5681,6 +6029,7 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "stage-open": _cmd_stage_open,
     "stage-claim": _cmd_stage_claim,
     "stage-unclaim": _cmd_stage_unclaim,
+    "stage-sessions": _cmd_stage_sessions,
     "token": _cmd_token,
     "stage-rename": _cmd_stage_rename,
     "teardown": _cmd_teardown,

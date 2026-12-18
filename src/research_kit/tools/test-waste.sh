@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for waste.sh (bash test-waste.sh). Builds temp git repos under $WASTE_TEST_DIR
-# (default: a new dir under $TMPDIR) and leaves them there (nothing is deleted).
-# Prints FAIL lines, "waste tests ok" when all pass; exits 1 on any failure.
+# (default: a new dir under $TMPDIR); a passing run removes them, a failing run keeps
+# them and prints their folder. Prints FAIL lines, "waste tests ok" when all pass;
+# exits 1 on any failure.
 set -uo pipefail
 unset CDPATH CODEX_THREAD_ID OPENCODE_SESSION_ID VIBE_SESSION RK_VIBE_PID RK_HARNESS
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -223,6 +224,12 @@ r="$T/msg"; mkdir -p "$r"; git -C "$r" init -q; echo x > "$r/f"
 run no not_ignored_message c t "$r/f"
 grep -q "rk-init" "$LOG" && grep -q "add the line 'WASTE/' to" "$LOG" || bad "not_ignored_message: not actionable"
 
-echo "test repos left in $T"
-[ "$fail" = 0 ] && echo "waste tests ok"
+# DB-241: a passing run removes its temp repos (symlinks inside point outside and are
+# not followed); a failing run keeps them and says where, for a look
+if [ "$fail" = 0 ]; then
+  case "$T" in */waste-test-*) rm -rf -- "$T" ;; esac
+  echo "waste tests ok"
+else
+  echo "test repos left in $T"
+fi
 exit "$fail"

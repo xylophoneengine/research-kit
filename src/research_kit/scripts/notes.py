@@ -8,7 +8,8 @@ under a lock on the store file itself (ledger.py's lock functions); a note or
 inbox write never locks or writes the ledger, except `rk inbox take`, which
 adds its entry through rk add (lock order: inbox, then ledger).
 
-Line: {"ts", "who", "ev", "id", "f", "kit"[, "sid"]}, as a ledger event.
+Line: {"ts", "who", "ev", "id", "f", "kit"[, "sid"], "harness"}, as a ledger event
+(a line by the user has neither sid nor harness).
 A `user` line carries no sid.
 viewer-notes.jsonl, ids N-<k>: add {text, links}, edit {text, links} (the links
 as they were: an edit changes the text only), remove {}.
@@ -80,11 +81,12 @@ WITHDRAWN: str = "withdrawn by user"  # D-211: the dismiss reason of a withdraw
 
 
 def _event(who: str, ev: str, eid: str, f: Obj) -> Obj:
-    """A store line; one by `user` (the viewer) carries no sid: the session that
-    started the viewer did not write it (crit2 m3, blind7 F4)."""
+    """A store line; one by `user` (the viewer) carries no sid and no harness: the
+    session that started the viewer did not write it (crit2 m3, blind7 F4)."""
     out: Obj = ledger.make_event(who, ev, eid, f)
     if who == USER:
         out.pop("sid", None)
+        out.pop("harness", None)
     return out
 
 

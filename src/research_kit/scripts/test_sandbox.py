@@ -1,0 +1,627 @@
+#!/usr/bin/env python3
+"""Suite for rk run (sandbox.py, DB-254, D-541, D-542). Run: python3 -I
+test_sandbox.py (PASS/FAIL per test). On macOS it uses /usr/bin/sandbox-exec, on
+Linux the kernel's Landlock; elsewhere only the refusals are tested.
+
+The test repos live in a temp folder, which rk run lets a command write to; the
+tests that check a denied write therefore call sandbox.run with no temp folders,
+so only the worktree is writable there."""
+
+from __future__ import annotations
+
+import functools
+import importlib.util
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import traceback
+from collections.abc import Callable
+from importlib.machinery import ModuleSpec
+from pathlib import Path
+from types import ModuleType
+
+HERE: Path = Path(__file__).resolve().parent
+PY: str = sys.executable
+SANDBOXED: bool = sys.platform in ("darwin", "linux")
+GIT_ENV: dict[str, str] = dict(
+    os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+    GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+    GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
+)
+
+
+def load(name: str, file: str) -> ModuleType:
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(name, HERE / file)
+    assert spec is not None and spec.loader is not None
+    mod: ModuleType = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sb: ModuleType = load("rk_sandbox", "sandbox.py")
+hook_mod: ModuleType = load("rk_hook", "hook.py")
+
+
+def git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", *args], cwd=cwd, env=GIT_ENV, text=True,
+                          capture_output=True)
+
+
+def worktree() -> tuple[Path, Path, Path]:
+    """(main checkout, linked worktree, an outside folder), real paths, in a new
+    temp folder."""
+    base: Path = Path(os.path.realpath(tempfile.mkdtemp(prefix="rkrun-")))
+    main: Path = base / "main"
+    main.mkdir()
+    assert git(["init", "-q"], main).returncode == 0
+    assert git(["commit", "-q", "--allow-empty", "-m", "i"], main).returncode == 0
+    wt: Path = base / "wt"
+    p: subprocess.CompletedProcess[str] = git(
+        ["worktree", "add", "-q", str(wt), "-b", "t/T-1"], main
+    )
+    assert p.returncode == 0, p.stderr
+    out: Path = base / "outside"
+    out.mkdir()
+    return main, wt, out
+
+
+def add_worktree(main: Path, path: Path, args: list[str]) -> Path:
+    """One more linked worktree of `main` at `path` (git worktree add `args`)."""
+    p: subprocess.CompletedProcess[str] = git(
+        ["worktree", "add", "-q", str(path), *args], main
+    )
+    assert p.returncode == 0, p.stderr
+    return path
+
+
+def rk_run(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    """`rk run <args>` through this folder's rk.py."""
+    return subprocess.run([PY, "-I", str(HERE / "rk.py"), "run", *args], cwd=cwd,
+                          text=True, capture_output=True)
+
+
+def write(path: Path) -> list[str]:
+    return [PY, "-c", f"open({str(path)!r}, 'w').write('x')"]
+
+
+def test_usage() -> None:
+    assert sb.main([]) == 2
+    assert sb.main(["python3"]) == 2
+    assert sb.main(["--"]) == 2
+    p: subprocess.CompletedProcess[str] = subprocess.run(
+        [PY, "-I", str(HERE / "rk.py"), "run", "--help"], text=True,
+        capture_output=True,
+    )
+    assert p.returncode == 0 and p.stdout.startswith(
+        "usage: rk run [-C <task worktree>] -- <command>"
+    ), p
+    for args in (["-C"], ["-C", "x"], ["-C", "x", "python3"], ["-C", "x", "--"]):
+        assert sb.main(args) == 2, args
+
+
+def test_refuses_on_other_os() -> None:
+    real: str = sys.platform
+    try:
+        sys.platform = "win32"
+        assert sb.main(["--", "true"]) == sb.REFUSED
+    finally:
+        sys.platform = real
+
+
+def test_refuses_outside_a_linked_worktree() -> None:
+    main, wt, out = worktree()
+    for cwd in (main, out, main / ".git"):
+        p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", "pass"], cwd)
+        assert p.returncode == sb.REFUSED, (cwd, p)
+        assert p.stderr.startswith("rk run: ") and p.stderr.rstrip().endswith(
+            "hand the line to the lead as a plain line."
+        ), p.stderr
+        assert len(p.stderr.strip().splitlines()) == 1, p.stderr
+        if SANDBOXED:  # DB-277: the refusal names -C
+            assert "rk run -C <task worktree> -- <command>" in p.stderr, p.stderr
+
+
+def test_dash_c_runs_in_the_named_worktree() -> None:
+    """DB-277: -C <dir> finds the worktree from <dir> (absolute, or relative to the
+    current folder) and runs the command there."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    (wt / "sub").mkdir()
+    for cwd, where, made in ((out, str(wt), wt / "a.txt"),
+                             (wt.parent, "wt", wt / "b.txt"),
+                             (main, "../wt/sub", wt / "sub" / "c.txt")):
+        p: subprocess.CompletedProcess[str] = rk_run(
+            ["-C", where, "--", PY, "-c", f"open({made.name!r}, 'w').write('x')"],
+            cwd,
+        )
+        assert p.returncode == 0, (cwd, where, p)
+        assert made.read_text() == "x", made
+
+
+def test_dash_c_refuses_what_is_no_task_worktree() -> None:
+    """DB-277: -C to a plain folder, the main checkout, a fake worktree or a missing
+    folder refuses with 126 and one line, before anything runs."""
+    main, wt, out = worktree()
+    (out / "fake").mkdir()
+    (out / "fake" / ".git").write_text(
+        f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n"
+    )
+    no_wt: str = "folder is not inside a linked git worktree (name the task"
+    for where, says in ((out, no_wt), (main, no_wt), (out / "fake", no_wt),
+                        (Path("/nowhere/wt"), "folder does not exist"),
+                        (wt / ".git", "path is not a folder")):
+        p: subprocess.CompletedProcess[str] = rk_run(
+            ["-C", str(where), "--", *write(wt / "no.txt")], wt
+        )
+        assert p.returncode == sb.REFUSED, (where, p)
+        assert p.stderr.startswith("rk run: ") and p.stderr.rstrip().endswith(
+            "hand the line to the lead as a plain line."
+        ), p.stderr
+        assert len(p.stderr.strip().splitlines()) == 1, p.stderr
+        assert not SANDBOXED or f"the -C {says}" in p.stderr, p.stderr
+    assert not (wt / "no.txt").exists()
+
+
+def test_only_a_worktree_on_a_task_branch_runs() -> None:
+    """D-563: with or without -C, rk run refuses a worktree whose branch does not
+    start with t/ (the lead's dev worktree) and a detached one; one on t/x runs."""
+    main, wt, out = worktree()
+    ok: Path = add_worktree(main, wt.parent / "ok", ["-b", "t/x"])
+    assert sb.task_worktree(str(ok)) == ok
+    for name, args in (("dev", ["-b", "dev"]), ("det", ["--detach"])):
+        path: Path = add_worktree(main, wt.parent / name, args)
+        try:
+            sb.task_worktree(str(path))
+        except sb.Refused as e:
+            assert "not on a task branch t/<T-id>" in str(e), e
+        else:
+            raise AssertionError(f"{name} taken for a task worktree")
+        for cwd, dash_c in ((path, []), (out, ["-C", str(path)])):
+            p: subprocess.CompletedProcess[str] = rk_run(
+                [*dash_c, "--", *write(path / "no.txt")], cwd
+            )
+            assert p.returncode == sb.REFUSED, (name, dash_c, p)
+            assert len(p.stderr.strip().splitlines()) == 1, p.stderr
+            assert not SANDBOXED or "not on a task branch t/<T-id>" in p.stderr, p
+        assert not (path / "no.txt").exists()
+    if not SANDBOXED:
+        return
+    for cwd, dash_c in ((ok, []), (out, ["-C", str(ok)])):
+        p = rk_run([*dash_c, "--", PY, "-c", "open('y.txt', 'a').write('x')"], cwd)
+        assert p.returncode == 0, p
+    assert (ok / "y.txt").read_text() == "xx"
+
+
+def test_task_worktree_found_from_a_subfolder() -> None:
+    main, wt, out = worktree()
+    (wt / "a" / "b").mkdir(parents=True)
+    assert sb.task_worktree(str(wt / "a" / "b")) == wt
+    assert sb.task_worktree(str(wt)) == wt
+
+
+def test_task_worktree_rejects_fakes() -> None:
+    main, wt, out = worktree()
+    # a submodule-like pointer (not under .git/worktrees)
+    (out / "mod").mkdir()
+    (out / "mod" / ".git").write_text(f"gitdir: {main / '.git'}\n")
+    # a pointer whose back link names another folder
+    (out / "other").mkdir()
+    real: Path = main / ".git" / "worktrees" / "wt"
+    (out / "other" / ".git").write_text(f"gitdir: {real}\n")
+    # a .git link to the real pointer
+    (out / "link").mkdir()
+    os.symlink(wt / ".git", out / "link" / ".git")
+    for d in ("mod", "other", "link"):
+        try:
+            sb.task_worktree(str(out / d))
+        except sb.Refused:
+            continue
+        raise AssertionError(f"{d} taken for a worktree")
+
+
+def test_task_worktree_that_holds_the_main_repo() -> None:
+    base: Path = Path(os.path.realpath(tempfile.mkdtemp(prefix="rkrun-")))
+    gd: Path = base / "inner" / ".git" / "worktrees" / "x"
+    gd.mkdir(parents=True)
+    (gd / "gitdir").write_text(f"{base / '.git'}\n")
+    (base / ".git").write_text(f"gitdir: {gd}\n")
+    try:
+        sb.task_worktree(str(base))
+    except sb.Refused as e:
+        assert "main repository" in str(e), e
+    else:
+        raise AssertionError("a worktree that holds its main repo was taken")
+
+
+def test_writes_only_inside_the_worktree() -> None:
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    assert sb.run(write(wt / "in.txt"), wt, [], str(wt)) == 0
+    assert (wt / "in.txt").read_text() == "x"
+    assert sb.run(write(out / "out.txt"), wt, [], str(wt)) != 0
+    assert not (out / "out.txt").exists()
+    assert sb.run(write(main / "m.txt"), wt, [], str(wt)) != 0
+    assert not (main / "m.txt").exists()
+    # a shell redirect and a delete outside are refused as well
+    (out / "keep.txt").write_text("k")
+    assert sb.run(["/bin/sh", "-c", f"echo y > '{out / 'keep.txt'}'"], wt, [],
+                  str(wt)) != 0
+    assert sb.run(["/bin/rm", "-f", str(out / "keep.txt")], wt, [], str(wt)) != 0
+    assert (out / "keep.txt").read_text() == "k"
+
+
+def test_temp_folders_are_writable() -> None:
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    code: str = (
+        "import os, tempfile; p = os.path.join(tempfile.gettempdir(), 'f');"
+        "open(p, 'w').write('x'); open('/tmp/rk-run-test-' + str(os.getpid()), 'w')"
+        ".write('x'); os.remove('/tmp/rk-run-test-' + str(os.getpid()))"
+    )
+    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code], wt)
+    assert p.returncode == 0, p.stderr
+
+
+def test_git_commit_is_denied() -> None:
+    """A linked worktree's git folder lies in the main repo: no commit inside."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    (wt / "a.txt").write_text("a")
+    assert sb.run(["git", "add", "a.txt"], wt, [], str(wt)) != 0
+    assert git(["status", "--porcelain"], wt).stdout.startswith("??")
+
+
+def test_git_pointer_stays() -> None:
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    before: bytes = (wt / ".git").read_bytes()
+    code: str = "open('.git', 'w').write('gitdir: /nowhere\\n')"
+    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code], wt)
+    assert p.returncode != 0, p
+    assert (wt / ".git").read_bytes() == before
+    gone: subprocess.CompletedProcess[str] = rk_run(
+        ["--", "/bin/sh", "-c", "rm -f .git; mkdir .git"], wt
+    )
+    assert gone.returncode != 0, gone
+    assert (wt / ".git").is_file() and (wt / ".git").read_bytes() == before
+
+
+def test_cache_variables_point_to_a_run_folder() -> None:
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    names: list[str] = ["TMPDIR", *(v for v, _ in sb.CACHE_VARS)]
+    code: str = (
+        "import json, os; names = " + repr(names) + "; json.dump({n: "
+        "[os.environ.get(n, ''), os.path.isdir(os.environ.get(n, ''))] for n in "
+        "names}, open('env.json', 'w'))"
+    )
+    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code], wt)
+    assert p.returncode == 0, p.stderr
+    seen: dict[str, list[object]] = json.loads((wt / "env.json").read_text())
+    run_dir: str = str(seen["TMPDIR"][0])
+    roots: list[str] = [str(t) for t in sb.temp_roots()]
+    assert os.path.basename(run_dir).startswith("rk-run-")
+    assert os.path.dirname(run_dir) in roots, (run_dir, roots)
+    for n in names:
+        value, isdir = seen[n]
+        assert isdir is True and str(value).startswith(run_dir), (n, value)
+    assert not os.path.exists(run_dir), "the run folder outlived the run"
+
+
+def test_exit_codes() -> None:
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    assert rk_run(["--", PY, "-c", "raise SystemExit(7)"], wt).returncode == 7
+    kill: str = "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"
+    assert rk_run(["--", PY, "-c", kill], wt).returncode == 137
+    missing: subprocess.CompletedProcess[str] = rk_run(
+        ["--", "rk-no-such-command-xyz"], wt
+    )
+    assert missing.returncode in (71, 127), missing  # sandbox-exec says 71
+
+
+def test_nested_run() -> None:
+    """rk run inside rk run: Landlock stacks, so the inner run works on Linux; on
+    macOS the inner profile names its own run folder, so it differs and the inner
+    run refuses (X1, fail closed)."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    inner: list[str] = [PY, "-I", str(HERE / "rk.py"), "run", "--"]
+    p: subprocess.CompletedProcess[str] = rk_run(
+        ["--", *inner, *write(wt / "x.txt")], wt
+    )
+    if sys.platform == "darwin":
+        assert p.returncode == sb.REFUSED and not (wt / "x.txt").exists(), p
+    else:
+        assert p.returncode == 0 and (wt / "x.txt").exists(), p
+
+
+def test_refuses_below_landlock_abi_4() -> None:
+    """D-552: below ABI 4 TCP cannot be denied (below 3 not even truncate, crit1
+    B2): refuse (and below 1)."""
+    main, wt, out = worktree()
+    real_platform: str = sys.platform
+    real_abi: Callable[[], int] = sb.landlock_abi
+    try:
+        sys.platform = "linux"
+        for abi, says in ((3, "ABI 3 cannot deny the network"),
+                          (2, "ABI 2 cannot deny the network"),
+                          (0, "not available")):
+            sb.landlock_abi = lambda abi=abi: abi
+            try:
+                sb.run(write(wt / "t.txt"), wt, [], str(wt))
+            except sb.Refused as e:
+                assert says in str(e), e
+            else:
+                raise AssertionError(f"ABI {abi} not refused")
+    finally:
+        sys.platform = real_platform
+        sb.landlock_abi = real_abi
+    assert not (wt / "t.txt").exists()
+
+
+def test_setup_failure_is_one_refusal_line() -> None:
+    """crit1 M5: a failing setup (here mkdtemp in a missing folder) is Refused."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    try:
+        sb.run(write(wt / "m.txt"), wt, [out / "missing"], str(wt))
+    except sb.Refused as e:
+        assert "cannot prepare the run" in str(e), e
+    else:
+        raise AssertionError("a failed mkdtemp was not refused")
+
+
+def _listener() -> tuple[socket.socket, str]:
+    """A Unix socket listening outside any sandbox, in its own folder under /tmp:
+    a deep TMPDIR (the release gate's) would pass macOS's 104-byte socket path cap."""
+    d: str = os.path.realpath(tempfile.mkdtemp(prefix="rkrun-s-", dir="/tmp"))
+    path: str = os.path.join(d, "s.sock")
+    srv: socket.socket = socket.socket(socket.AF_UNIX)
+    srv.bind(path)
+    srv.listen(1)
+    srv.settimeout(0.5)
+    return srv, path
+
+
+def test_unix_socket_outside_is_denied() -> None:
+    """D-548 (crit1 B1): no Unix socket to a program outside the sandbox; on macOS
+    a socket in the run's own temp folder still works, on Linux none does."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    srv, path = _listener()
+    code: str = (
+        "import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])"
+    )
+    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code, path], wt)
+    assert p.returncode != 0 and "PermissionError" in p.stderr, p
+    try:
+        srv.accept()
+        raise AssertionError("the sandboxed child reached the listener")
+    except socket.timeout:
+        pass
+    finally:
+        srv.close()
+    own: str = (
+        "import os, socket, tempfile; p = os.path.join(tempfile.gettempdir(), 'o');"
+        "a = socket.socket(socket.AF_UNIX); a.bind(p); a.listen(1);"
+        "socket.socket(socket.AF_UNIX).connect(p)"
+    )
+    p = rk_run(["--", PY, "-c", own], wt)
+    assert (p.returncode == 0) == (sys.platform == "darwin"), p
+
+
+def test_network_is_blocked() -> None:
+    """D-552 (crit1 R2-1): no TCP connect or UDP send, not even to a listener on
+    127.0.0.1 (ssh to a VM, a daemon's port); on Linux Landlock alone denies the
+    TCP connect too (the seccomp filter stops the socket before it)."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    srv: socket.socket = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    srv.settimeout(0.5)
+    port: str = str(srv.getsockname()[1])
+    tcp: str = (
+        "import socket, sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])))"
+    )
+    udp: str = (
+        "import socket, sys; socket.socket(socket.AF_INET, socket.SOCK_DGRAM)"
+        ".sendto(b'x', ('127.0.0.1', int(sys.argv[1])))"
+    )
+    try:
+        for code in (tcp, udp):
+            p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code, port],
+                                                         wt)
+            assert p.returncode != 0 and "PermissionError" in p.stderr, p
+        if sys.platform == "linux":
+            q: subprocess.CompletedProcess[str] = subprocess.run(
+                [PY, "-c", tcp, port], text=True, capture_output=True,
+                preexec_fn=functools.partial(sb.landlock_apply, [wt], []),
+            )
+            assert q.returncode != 0 and "PermissionError" in q.stderr, q
+        try:
+            srv.accept()
+            raise AssertionError("a sandboxed child reached the TCP listener")
+        except socket.timeout:
+            pass
+    finally:
+        srv.close()
+
+
+def test_linux_netlink_route_only() -> None:
+    """crit1 R3-3: of the netlink sockets only NETLINK_ROUTE (interface lookups) is
+    made; NETLINK_USERSOCK would reach user-space listeners."""
+    if sys.platform != "linux":
+        return
+    main, wt, out = worktree()
+    code: str = (
+        "import socket, sys; socket.socket(16, socket.SOCK_RAW, int(sys.argv[1]))"
+    )
+    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code, "0"], wt)
+    assert p.returncode == 0, p
+    p = rk_run(["--", PY, "-c", code, "2"], wt)
+    assert p.returncode != 0 and "PermissionError" in p.stderr, p
+
+
+def test_lookups_and_git_still_work() -> None:
+    """Name and user lookups and git work under the network, socket and Mach rules;
+    on macOS 'localhost.' asks mDNSResponder (D-552 keeps DNS; no internet needed)."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    code: str = (
+        "import pwd, socket; socket.getaddrinfo('localhost', 80); pwd.getpwuid(0)"
+    )
+    if sys.platform == "darwin":
+        code += "; socket.getaddrinfo('localhost.', 80)"
+    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code], wt)
+    assert p.returncode == 0, p
+    p = rk_run(["--", "git", "status", "--short"], wt)
+    assert p.returncode == 0, p
+    p = rk_run(["--", "/bin/sh", "-c", "echo e > /dev/stderr"], wt)  # crit1 M4
+    assert p.returncode == 0 and p.stderr.strip() == "e", p
+
+
+def test_no_launchd_job_on_macos() -> None:
+    """D-548: launchd would run a job outside the sandbox (job-creation denied)."""
+    if sys.platform != "darwin":
+        return
+    main, wt, out = worktree()
+    label: str = f"rk.run.test.{os.getpid()}"
+    try:
+        p: subprocess.CompletedProcess[str] = rk_run(
+            ["--", "launchctl", "submit", "-l", label, "--", "/usr/bin/true"], wt
+        )
+        assert p.returncode != 0, p
+    finally:
+        subprocess.run(["launchctl", "remove", label], capture_output=True)
+
+
+def test_refuses_inside_another_macos_sandbox() -> None:
+    """X1: macOS cannot apply a different sandbox inside a sandbox: rk run
+    refuses before running anything (sandbox_apply: Operation not permitted)."""
+    if sys.platform != "darwin":
+        return
+    main, wt, out = worktree()
+    temp: str = os.path.realpath(os.confstr(sb.CS_DARWIN_USER_TEMP_DIR) or "/tmp")
+    outer: str = (
+        '(version 1)(allow default)(deny file-write*)(allow file-write* '
+        f'(subpath "{temp}") (subpath "/private/tmp") (literal "/dev/null"))'
+    )
+    p: subprocess.CompletedProcess[str] = subprocess.run(
+        [sb.SANDBOX_EXEC, "-p", outer, PY, "-I", str(HERE / "rk.py"), "run", "--",
+         *write(wt / "y.txt")], cwd=wt, text=True, capture_output=True,
+    )
+    assert p.returncode == sb.REFUSED, p
+    assert "already inside a sandbox" in p.stderr, p.stderr
+    assert not (wt / "y.txt").exists()
+
+
+def test_linux_landlock_abi() -> None:
+    if sys.platform != "linux":
+        return
+    abi: int = sb.landlock_abi()
+    assert abi >= 1, "no Landlock on this kernel: rk run refuses here"
+    print(f"  Landlock ABI {abi}")
+
+
+def test_guard_passes_one_rk_run_line_only() -> None:
+    """D-309: a single rk run line goes to the normal permission check; a compound
+    line or a redirect around it, and the same command without rk run, are
+    refused as before."""
+    repo: str = os.path.realpath(tempfile.mkdtemp(prefix="rkrun-guard-"))
+    passes: list[str] = [
+        "rk run -- python3 scripts/make_plot.py",
+        "rk run -- sh -c 'python3 a.py > out/plot.png'",
+        "rk run -- python3 scripts/make_plot.py 2>&1 | tail -5",  # D-546
+    ]
+    refused: list[str] = [
+        "python3 scripts/make_plot.py",
+        "rk run -- python3 a.py; rm -rf b",
+        "rk run -- python3 a.py && git commit -m x",
+        "rk run -- python3 a.py > /etc/x",
+        "rk run -- python3 $(cat cmd)",
+        "PYTHONPATH=src rk run -- python3 -m pytest",  # crit1 M3
+    ]
+    for cmd in passes:
+        assert hook_mod._team_deny(cmd, repo, repo) is False, cmd
+    for cmd in refused:
+        assert hook_mod._team_deny(cmd, repo, repo) is True, cmd
+
+
+def test_guard_passes_one_rk_run_dash_c_line() -> None:
+    """DB-277: rk run -C <one plain or single-quoted path word> -- ... passes as rk
+    run -- ... does; a -C word the shell would expand, a VAR= word and cd && rk run
+    are refused; the refusal teaches -C."""
+    repo: str = os.path.realpath(tempfile.mkdtemp(prefix="rkrun-guard-"))
+    passes: list[str] = [
+        "rk run -C /nowhere/wt -- python3 scripts/make_plot.py",
+        "rk run -C '/nowhere/my wt' -- python3 a.py",
+        "rk run -C ../wt -- python3 a.py 2>&1 | tail -5",
+        "rk run -C /nowhere/wt -- python3 a.py | grep -v PASS",
+    ]
+    refused: list[str] = [
+        "rk run -C $(pwd) -- python3 a.py",
+        "rk run -C `pwd` -- python3 a.py",
+        "rk run -C $WT -- python3 a.py",
+        'rk run -C "$WT" -- python3 a.py',
+        "rk run -C ${WT} -- python3 a.py | tail -5",
+        "rk run -C /nowhere/wt* -- python3 a.py",
+        "rk run -C /nowhere/w? -- python3 a.py",
+        "rk run -C ~/wt -- python3 a.py",
+        "rk run -C /nowhere/{a,b} -- python3 a.py",
+        "WT=/nowhere/wt rk run -C /nowhere/wt -- python3 a.py",
+        "rk run -C /nowhere/wt -- python3 a.py; rm -rf b",
+        "cd /nowhere/wt && rk run -- python3 a.py",
+        "cd /nowhere/wt; rk run -- python3 a.py",
+    ]
+    for cmd in passes:
+        assert hook_mod._team_deny(cmd, repo, repo) is False, cmd
+    for cmd in refused:
+        assert hook_mod._team_deny(cmd, repo, repo) is True, cmd
+    why: str = hook_mod._team_why("rk run -C $WT -- python3 a.py", repo, repo)
+    assert "`$WT`" in why, why
+    assert "rk run -C <task worktree> -- <command>" in hook_mod.TEAM_DENY
+
+
+def main() -> int:
+    tests: list[tuple[str, Callable[[], None]]] = [
+        (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
+    ]
+    failed: list[str] = []
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"PASS {name}")
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:
+            failed.append(name)
+            print(f"FAIL {name}: {type(e).__name__}: {e}")
+            if not isinstance(e, AssertionError):
+                traceback.print_exc(limit=3, file=sys.stdout)
+    if failed:
+        print(f"{len(failed)} of {len(tests)} failed: {', '.join(failed)}")
+        return 1
+    print("all ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

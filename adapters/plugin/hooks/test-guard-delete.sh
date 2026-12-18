@@ -465,17 +465,44 @@ t deny 'echo rm f | python3'
 # ceiling is an expansion at the command word
 t deny '"rm" x'; t deny "'rm' -rf x"; t deny 'r"m" x'; t deny '"/bin/rm" x'
 # a judged body that does not read is judged line by line: a readable delete line denies, an
-# unreadable line asks (crit1 B2: bash runs line 1 here before its syntax error)
-t ask $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test'; t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'
-t ask $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho \'open\nEOF'; t ask $'cat <<\'EOF\' | sh\nrm -rf x \'a\nb\'\necho \'open\nEOF'
+# unreadable line asks (crit1 B2: bash runs line 1 here before its syntax error). D-545: when its
+# only fault is a quote left open to its end, bash runs every command before that quote and none
+# after it, so the body is judged with that quote closed, and no line asks for not reading
+t none $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test'; t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'
+t deny $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho \'open\nEOF'; t deny $'cat <<\'EOF\' | sh\nrm -rf x \'a\nb\'\necho \'open\nEOF'
 ta deny $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho \'open\nEOF'
+t ask $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho $(open\nEOF'; ta deny $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho $(open\nEOF'
 # T-256 r1 probes (blind4 B1, crit1 B1): a line that closes a quote opened on the line before
 # runs its delete before bash hits the syntax error, also when the delete word is spelled so a
-# raw-text check misses it; the body stays unreadable: ask, agents denied (finding 4: DB-158)
+# raw-text check misses it (finding 4: DB-158). Read with the last quote closed (D-545), the
+# delete denies and the branch delete asks the lead; agents are denied
 for c in $'bash <<\'EOF\'\necho "a\n"; rm -rf x; echo "\n"\necho \'\nEOF' \
   $'bash <<\'EOF\'\nx="a\n"; \'r\'m -rf y\necho \'open\nEOF' $'bash <<\'EOF\'\nx="a\n"; r\\m -rf y\necho \'open\nEOF' \
-  $'bash <<\'EOF\'\nx="a\n"; git branch --delete old\necho \'open\nEOF' \
   $'bash <<\'EOF\'\nx="a\n"; git branch -D old\necho \'open\nEOF'; do
+  t deny "$c"; ta deny "$c"
+done
+t ask $'bash <<\'EOF\'\nx="a\n"; git branch --delete old\necho \'open\nEOF'
+ta deny $'bash <<\'EOF\'\nx="a\n"; git branch --delete old\necho \'open\nEOF'
+# D-545 (T-419): a heredoc body that writes a file and may be run later (crit5 F1) is prose more
+# often than not. The recorded lead lines that asked "cannot read" (25 since 0.3.1, paths and
+# names made neutral) and one probe per context pass: a pipe or a double-quoted word after it, a
+# for loop, a function, an open double quote
+while IFS= read -r j; do
+  t none "$(jq -r .cmd <<<"$j")"
+done < "$HOOKS/test-guard-heredoc.jsonl"
+[ "$(wc -l < "$HOOKS/test-guard-heredoc.jsonl")" -ge 25 ] || { echo "FAIL D-545 fixture rows missing"; fail=1; }
+for c in $'cat >> /tmp/x <<\'EOF\'\nit\'s\nEOF\ntail -2 /tmp/x | cut -c1-80' \
+  $'cat >> /tmp/x <<\'EOF\'\nit\'s\nEOF\nrk staged T-1 --note "a b"' $'for f in a b; do cat >> /tmp/$f <<EOF\nteammate\'s\nEOF\ndone' \
+  $'app() { cat >> "$1" <<EOF\nteammate\'s $2\nEOF\n}; app /tmp/x y' $'cat >> /tmp/x <<\'EOF\'\nsay "hi\nEOF\ntail -1 /tmp/x | cut -c1-9'; do
+  t none "$c"; ta none "$c"
+done
+# what the body runs before the open quote is still judged; another fault still asks
+for c in $'cat > x.sh <<\'EOF\'\nrm -rf y\nit\'s\nEOF\nmake' $'cat > x.sh <<\'EOF\'\nx=\'a\nb\'; rm -rf y\nit\'s\nEOF\nmake' \
+  $'for f in a; do cat > x.sh <<EOF\nrm -rf $f\nit\'s\nEOF\ndone; sh x.sh'; do
+  t deny "$c"; ta deny "$c"
+done
+t ask $'cat > x.sh <<\'EOF\'\ngit reset --hard\nit\'s\nEOF\nmake'
+for c in $'cat >> /tmp/x <<\'EOF\'\nuse `rk\nEOF\ntail -1 /tmp/x | cut -c1-9' $'cat >> /tmp/x <<\'EOF\'\nsee $(open\nEOF\ntail -1 /tmp/x | cut -c1-9'; do
   t ask "$c"; ta deny "$c"
 done
 # A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays
@@ -558,7 +585,8 @@ for c in 'git checkout -- a.txt' 'git checkout a.txt' 'git checkout HEAD -- a.tx
   'git diff --name-only | xargs git checkout --' 'git diff --name-only | xargs git checkout' 'ls | xargs git restore' \
   'find . -name a.txt -exec git checkout -- {} +' 'find . -name a.txt -exec git checkout {} \;' \
   'env -C docs git checkout -- b.txt' 'git -C "$R" checkout -- b.txt' 'GIT_WORK_TREE=/x git checkout -- b.txt' 'git --work-tree=/x checkout -- b.txt' \
-  "git -c alias.co='checkout -- a.txt' co" 'git -C docs checkout d.txt' 'git -C docs -C .. checkout a.txt'; do
+  "git -c alias.co='checkout -- a.txt' co" 'git -C docs checkout d.txt' 'git -C docs -C .. checkout a.txt' \
+  'git checkout --ours a.txt' 'git checkout --theirs -- a.txt' 'git restore --ours a.txt' 'git checkout -2 a.txt' 'git restore --theirs .'; do
   T_CWD="$GR" t ask "$c"
 done
 t ask "git -C $GR checkout a.txt"; t ask "cd /x && git -C $GR checkout a.txt"
@@ -598,14 +626,31 @@ for c in 'cd docs && git checkout -- c.txt' 'cd docs && git checkout c.txt' 'cd 
   'git checkout topic --' 'git checkout docs' 'git checkout -' 'git checkout -- b.txt' 'git checkout b.txt' 'git checkout HEAD b.txt' \
   'git checkout -f -- b.txt' 'git checkout' 'git checkout --' 'git checkout HEAD~1' 'git checkout --track origin/docs' \
   'git checkout $BRANCH' 'git restore b.txt' 'git restore --staged a.txt' 'git restore -S a.txt' 'git restore' \
-  'git checkout --ours a.txt' 'git checkout --theirs -- a.txt' 'git restore --ours a.txt' 'git switch topic' 'git switch -c new' \
+  'git checkout --ours b.txt' 'git restore --theirs -- b.txt' 'git switch topic' 'git switch -c new' \
   'git switch -cfix' 'git switch -C docs topic' 'git switch -' 'cd docs && git checkout a.txt' "bash -c 'git checkout a.txt'" \
   'git commit -m "git checkout -- a.txt"' 'git worktree add w topic'; do
   T_CWD="$GR" t none "$c"
 done
 for c in 'git checkout -f topic' 'git switch -f topic' 'git checkout .' 'git checkout -- a.txt' 'git checkout --pathspec-from-file=f' \
-  'git checkout -- $f' 'ls | xargs git checkout --' 'git restore .'; do
+  'git checkout -- $f' 'ls | xargs git checkout --' 'git restore .' 'git checkout --ours .'; do
   T_CWD="$GC" t none "$c"
+done
+# DB-262: --ours / --theirs settle a conflict silently (C9), but from the index they overwrite
+# a change of a file with no conflict. $GM: a merge stopped on c.txt, s.txt changed in the index
+GM="$(mktemp -d)"; gm() { git -C "$GM" -c user.name=pat -c user.email=pat@example.invalid "$@"; }
+{ gm init -q && for f in c.txt s.txt w.txt; do echo base > "$GM/$f"; done && gm add . && gm commit -qm base &&
+  gm checkout -qb topic && echo topic > "$GM/c.txt" && gm commit -qam topic && gm checkout -q - &&
+  echo main > "$GM/c.txt" && gm commit -qam main && ! gm merge -q topic > /dev/null 2>&1 &&
+  echo staged > "$GM/s.txt" && gm add s.txt; } || { echo "FAIL git fixture $GM"; fail=1; }
+for c in 'git checkout --ours c.txt' 'git checkout --theirs -- c.txt' 'git restore --ours c.txt' 'git checkout -3 -- c.txt' \
+  'git checkout --ours -- s.txt' 'git checkout --ours .' 'git restore --theirs .' \
+  'git diff --name-only --diff-filter=U | xargs git checkout --ours --'; do
+  T_CWD="$GM" t none "$c"
+done
+echo mine > "$GM/w.txt"
+for c in 'git checkout --ours -- w.txt' 'git checkout --ours -- c.txt w.txt' 'git restore --theirs w.txt' 'git checkout -2 w.txt' \
+  'git checkout --ours .' 'git diff --name-only --diff-filter=U | xargs git checkout --ours --'; do
+  T_CWD="$GM" t ask "$c"
 done
 git_why() { # git_why <command> [agent_id]: the reason in $GR
   jq -n --arg c "$1" --arg d "$GR" --arg a "${2:-}" '{tool_input:{command:$c},cwd:$d} + (if $a == "" then {} else {agent_id:$a} end)' |
@@ -688,11 +733,11 @@ quick deny $'rm -rf x\n'"$(printf "\$(('((')) %.0s" $(seq 9000))"  # crit1 n1: o
 quick deny "iex @'"$'\n'"$(printf 'Get-Date\n%.0s' $(seq 11000))"$'\nRemove-Item x\n\'@' tp  # crit1 N2
 # hunt finding 6: a Bash write to a file only rk writes (redirection, tee, sed -i, perl -i,
 # the target of cp / ln / install, any mv operand, dd of=, truncate) is denied with the
-# ledger guard's text, as an Edit is; reading or copying it out is not. Ceiling (blind4 m1,
-# crit1 M3): the path text alone is judged, so these pass: cd into pm/ and a relative name
-# (cd pm && echo x >> ledger.jsonl), a symlink (echo x >> entries.jsonl), a name in a
-# variable, writers such as python3 -c "open('pm/ledger.jsonl', 'a')", cp -t DIR, and cp
-# into the folder (cp x pm/)
+# ledger guard's text, as an Edit is; reading or copying it out is not. A relative target is
+# read in the folder the shell writes it in (DB-244: the session's, after a plain cd, links
+# resolved). Ceiling (blind4 m1, crit1 M3): a name in a variable, writers such as python3 -c
+# "open('pm/ledger.jsonl', 'a')", cp -t DIR, cp into the folder (cp x pm/) and a link made on
+# the same line (ln -s pm p && cd p && echo x >> ledger.jsonl: it is not there yet) pass
 for c in 'echo x >> pm/ledger.jsonl' "sed -i '' 's/open/done/' pm/ledger.jsonl" 'sed -i.bak -e s/a/b/ pm/ledger.jsonl' \
   'printf x > ./pm/STATUS.md' 'echo x | tee -a pm/ledger.jsonl' 'cp /tmp/l.jsonl pm/ledger.jsonl' \
   'mv pm/ledger.jsonl /tmp/old' 'mv new.jsonl pm/ledger.jsonl' "perl -pi -e 's/a/b/' pm/ledger.jsonl" \
@@ -721,32 +766,54 @@ done
 # outside a repo with a ledger the rule is off, as the ledger guard is; in a subfolder it holds
 CLAUDE_PROJECT_DIR="$(mktemp -d)" t none 'echo x >> pm/ledger.jsonl'
 mkdir -p "$CLAUDE_PROJECT_DIR/paper"; CLAUDE_PROJECT_DIR="$CLAUDE_PROJECT_DIR/paper" t deny 'echo x >> ../pm/ledger.jsonl'
-# ---- exp7 (T-275) R5: rk missing (no RK_BIN file, no rk on PATH, none in ~/.local/bin):
-# the guard needs no rk, every verdict stays; a ledger write's reason ends with the install
-# line (D-284); a linked worktree finds the main checkout's ledger without rk.
-# 0.3.2 (D-421): no rk at all (no RK_HOOK_BIN either): the launcher refuses on its own
-I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
+# DB-244: after a plain cd, in the session's folder and through a link; where a cd or an away
+# word (on the line or one around it) leaves the folder unknown, a relative name only rk writes
+# fails closed (D-543: not in a nested line without one). A folder not there yet (mkdir -p d &&
+# cd d) is followed by the rest of an && chain only; ~ is $HOME
+mkdir -p "$CLAUDE_PROJECT_DIR/docs" "$CLAUDE_PROJECT_DIR/pm/stages/07-x"
+ln -s "$CLAUDE_PROJECT_DIR/pm/ledger.jsonl" "$CLAUDE_PROJECT_DIR/entries.jsonl"
+for c in 'cd pm && echo x >> ledger.jsonl' 'cd pm; tee -a STATUS.md < x' 'cd ./pm/ && cp x inbox.jsonl' \
+  'cd pm/stages/07-x && echo x > LEDGER.md' 'cd docs && cd ../pm && echo x >> ledger.jsonl' 'echo x >> entries.jsonl' \
+  'cd "$D" && echo x >> ledger.jsonl' "bash -c 'cd pm && echo x >> ledger.jsonl'" 'cd nowhere; echo x > STATUS.md' \
+  'mkdir -p out && cd out; echo x > STATUS.md' "cd pm; bash -c 'echo x >> ledger.jsonl'" 'env -C pm tee ledger.jsonl < x' \
+  'mkdir -p x/pm && cd x/pm && echo x > STATUS.md'; do
+  t deny "$c"; ta deny "$c"
+done
+# crit1 M1 (D-543): no change of folder in the nested line, a new folder, a folder outside the repo
+for c in "bash -c 'printf x > status.md'" 'mkdir -p out && cd out && echo x > STATUS.md' 'cd ~/notes && echo x >> STATUS.md' \
+  "eval 'echo x > ledger.jsonl'" "bash -c 'cd /tmp'; bash -c 'echo x > STATUS.md'"; do
+  t none "$c"; ta none "$c"
+done
+T_CWD="$CLAUDE_PROJECT_DIR/pm" t deny 'echo x >> STATUS.md'
+# crit1 R1: a nested line without a change of folder runs in the session's folder
+for c in "bash -c 'echo x >> ledger.jsonl'" "eval 'echo x >> STATUS.md'"; do
+  T_CWD="$CLAUDE_PROJECT_DIR/pm" t deny "$c"; T_CWD="$CLAUDE_PROJECT_DIR/pm" ta deny "$c"
+done
+# a part that does not read before the write still leaves the path text judged
+t deny "bash -c 'echo \"x'; echo x >> pm/ledger.jsonl"; ta deny "bash -c 'echo \"x'; echo x >> pm/ledger.jsonl"
+for c in 'cd docs && echo x > STATUS.md' 'cd pm && cd .. && echo x >> ledger.jsonl' 'cd pm && echo x > notes.md' \
+  'echo x >> ledger.jsonl' 'cd /tmp && echo x > STATUS.md' 'cd pm && cat ledger.jsonl > /tmp/x'; do
+  t none "$c"
+done
+rm "$CLAUDE_PROJECT_DIR/entries.jsonl"
+# ---- exp7 (T-275) R5: rk missing (no RK_BIN file, no rk on PATH, none in ~/.local/bin).
+# 0.3.2 (D-421): no rk at all (no RK_HOOK_BIN either): the launcher refuses on its own; D-537:
+# every shell line but a plain read and the install line, the reason ending with the install
+# line (the launcher's rows: test-rk-hook.sh)
+I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if you would rather go without rk, turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
 NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
-rmwhy="$(jq -n '{tool_input:{command:"rm -rf x"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 (
   unset RK_HOOK_BIN
   export RK_BIN=/nonexistent HOME="$(mktemp -d)" PATH="$NORKPATH"
-  # the launcher's delete text is rk's, word for word (one text, two copies: pinned here),
-  # but for the waste.sh path, which only rk knows (W5, D-427): the launcher names rk guide waste
-  r="$(jq -n '{tool_input:{command:"rm -rf x"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-  [ "$r" = "${rmwhy/"(bash $WP <who>"/(bash <the waste.sh rk ships: rk guide waste> <who>}" ] \
-    || { echo "FAIL r5 the launcher's delete reason differs from rk's: $r"; fail=1; }
   t deny 'rm -rf x'; ta deny 'git clean -fdx'; t deny "python3 -c \"import shutil; shutil.rmtree('x')\""
-  t ask 'git worktree remove w'; t none 'ls'; ta none 'grep -n x pm/ledger.jsonl'
+  t deny 'git worktree remove w'; t deny 'echo x > notes.txt'; t deny 'ls && rm x'
+  t none 'ls'; ta none 'grep -n x pm/ledger.jsonl'; t none 'git status'
   t deny 'echo x >> pm/ledger.jsonl'; ta deny 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl'
-  r="$(jq -n '{tool_input:{command:"echo x >> pm/ledger.jsonl"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-  case "$r" in *" $I7") ;; *) echo "FAIL r5 ledger write reason does not end with the install line: $r"; fail=1;; esac
-  r="$(jq -n '{tool_input:{command:"rm -rf x"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-  case "$r" in *"rk is not installed"*) echo "FAIL r5 delete reason names the install line"; fail=1;; esac
-  M="$(mktemp -d)"; WT="$(mktemp -d)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt"; : > "$M/pm/ledger.jsonl"
-  printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$WT/.git"
-  CLAUDE_PROJECT_DIR="$WT" t deny "echo x >> $M/pm/ledger.jsonl"
+  for c in 'echo x >> pm/ledger.jsonl' 'rm -rf x'; do
+    r="$(jq -n --arg c "$c" '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+    case "$r" in *" $I7") ;; *) echo "FAIL r5 reason does not end with the install line: $c: $r"; fail=1;; esac
+  done
   exit "$fail"
 ) || fail=1
 # DB-166 (D-281): env -S / --split-string, flock -c and script -c run their value as a command
@@ -810,7 +877,7 @@ for c in 'rg --pre cat x .' 'rg -z x .' 'find . -name x -fprint out' 'find . -ex
   'ls | xargs rg x' 'ls | xargs cp -t /tmp/s' 'git diff --output=out' 'git log --outp=out' 'git diff -Oorder' 'git grep -O x' \
   'git grep --open-files-in-pager x' 'git diff --ext-diff' 'git -c core.pager=less log' 'git --git-dir=x log' 'git branch new' \
   'git tag v1' 'git remote add o u' 'git remote show o' 'git config user.name x' 'git stash' 'git stash pop' \
-  'git worktree add w' 'git reflog expire --all' 'git checkout x' 'rk list | head' 'echo x > notes.txt' "echo x > $R/n.txt" \
+  'git worktree add w' 'git reflog expire --all' 'git checkout x' 'echo x > notes.txt' "echo x > $R/n.txt" \
   "echo x > $S/repo/n.txt" 'ls | tee out.txt' "ls | tee $R/out.txt" 'echo x >| /tmp/s/f' 'ls &> /tmp/s/f' 'ls | sh' \
   'cat f | python3' "grep x f | awk '{print}'" 'echo $(date)' "echo '\$(date)'" 'echo `date`' "echo 'a\`b\`'" \
   'diff <(ls) f' 'ls > >(cat)' $'cat <<EOF\nx\nEOF' 'grep x <<< y' 'rg x $D' 'rg x *.py' 'git log $X' 'find . -name *.py' \
@@ -820,7 +887,7 @@ for c in 'rg --pre cat x .' 'rg -z x .' 'find . -name x -fprint out' 'find . -ex
   '/tmp/s/cat f' '(ls)' '{ ls; }' 'ls &' 'case x in x) ls;; esac' 'until false; do ls; done' 'cp -l f /tmp/s/f' \
   'cp -s f /tmp/s/f' 'cp -t /tmp/s f' 'cp --suffix=x -b f /tmp/s/f' 'cp -R pm /tmp/s/ && echo x > /tmp/s/pm/y' \
   'mkdir -m 777 /tmp/s/d' 'touch -r f /tmp/s/f' 'cp *.py /tmp/s/' "cat f > /tmp/s/\$x" 'git log | less' \
-  'curl -s https://x.org' 'npm test > /tmp/s/log' 'python3 x/test_a.py 2>&1' 'python3 probe.py' 'bash -c ls' \
+  'curl -s https://x.org' 'npm test > /tmp/s/log' 'python3 probe.py' 'bash -c ls' \
   "python3 -c 'print(1)'" 'node x.js' 'awk 1 f' 'env ls' 'make' "ls; echo $(printf '%04000d' 0)"; do
   tm deny "$c"
 done
@@ -955,9 +1022,41 @@ for c in 'bash /w/plugins/research-kit/hooks/test-guard-delete.sh' '/bin/bash ho
   'rk list' 'rk add task "x" --desc "y"' 'python3 /tmp/s/probe.py' 'bash /tmp/s/p.sh' 'node /tmp/s/p.js' "sh $S/p.sh"; do
   tm none "$c"
 done
-reason="$(jq -n '{tool_input:{command:"ls | sh"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-[ "$reason" = "Hand it to the lead: this command is not on the teammates' read-only list and writes outside the temp folder. Put it as a plain line with absolute paths in a file, send the path, go on with what does not wait." ] \
-  || { echo "FAIL teammate deny text: $reason"; fail=1; }
+# D-546: such a form piped into read-only filters only (grep, head, tail, wc, sort, uniq, cut,
+# tr, nl; 2>&1 and |& too) gets no decision either; rows from teammate lines refused in 0.3.x
+for c in 'python3 -I /w/scripts/test_snapshot.py 2>&1 | tail -15' 'python3 -I /w/scripts/test_caps.py 2>&1 | tail -8' \
+  "python3 -I /tmp/s/crit1_t7oc.py compaction close waste setup 2>&1 | grep -v -E '^\\s*\$' | head -90" \
+  'rk supersede -h 2>&1 | head -20' 'rk set T-414 --link T-412 --note "T-412 added to this round" 2>&1 | tail -1' \
+  'python3 -I /tmp/s/blind4_probe4.py | tail -17' 'python3 -I /w/scripts/test_guide.py | tail -3' \
+  'rk guide team --for codex | wc -c' "python3 -I /w/scripts/test_caps.py | grep -E '^(PASS|FAIL)'" \
+  'bash /w/adapters/plugin/hooks/test-guard-delete.sh 2>&1 | tail -5' 'rk show DB-232 | head -30' \
+  'python3 -I /w/scripts/test_rk.py 2>&1 | grep FAIL | cut -c1-200 | tail -20' 'rk list |& head -5' \
+  'python3 -m pytest -q 2>&1 | tail -3' 'npm test 2>&1 | sort | uniq -c' 'bash /tmp/s/p.sh 2>&1' \
+  'rk list | sort -to' \
+  'rk list | head' 'python3 x/test_a.py 2>&1'; do  # the last two were deny rows before D-546
+  tm none "$c"
+done
+# still refused: another operator, a VAR= word before the pipe, a test run after cd, a command
+# that is no filter, a filter option that writes, an expansion in a filter
+for c in 'rk show D-489; ls /w/pm/worktrees/' 'python3 -I /w/scripts/test_opencode_hook.py | tail -3; sed -n 185,206p /w/x.py' \
+  'bash /w/hooks/test-rk-hook.sh; echo "rc=$?"' 'RK_INDEX_DIR=/tmp/s/idx python3 -I /w/scripts/test_rk.py 2>&1 | tail -3' \
+  'cd /w && python3 -I test_opencode_hook.py 2>&1 | grep -v "^PASS"' 'python3 -I /w/scripts/test_rk.py 2>&1 | tee /w/log.txt' \
+  'rk list | sh' 'python3 -I /w/scripts/test_rk.py | sort -o /w/x' 'rk list | grep $HOME' \
+  'python3 -I /w/scripts/test_rk.py > /w/out.txt | tail' 'rk list | head && ls' \
+  'rk list | uniq a /w/out' 'rk list | uniq -- a' 'rk list | sort --compress-program=sh' \
+  'rk list | sort -T /w'; do  # crit1 M1: a filter's write options
+  tm deny "$c"
+done
+# the refusal names where the line left the rule and the way out (D-546)
+TAIL='A write inside your task worktree runs as rk run -C <task worktree> -- <command> (macOS, Linux); put anything else as a plain line with absolute paths in a file, send the path, go on with what does not wait.'
+LEFT="Hand it to the lead: this line leaves the teammates' read-only list at"
+FILT='(only a pipe into cut, egrep, fgrep, grep, head, nl, sort, tail, tr, uniq, wc may follow)'
+treason() { jq -n --arg c "$1" '{tool_input:{command:$c},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
+for pair in "ls | sh@\`sh\`" "rk show D-1; ls@\`;\` after \`rk\` $FILT" "cd /w && git status@\`git\` after \`cd\` (use git -C <dir>)" \
+  "X=1; ls@\`X=1\` (a VAR= word)" "python3 -I /w/test_x.py | tee /w/l@\`tee /w/l\` after \`python3\` $FILT"; do
+  reason="$(treason "${pair%%@*}")"
+  [ "$reason" = "$LEFT ${pair#*@}. $TAIL" ] || { echo "FAIL teammate deny text: ${pair%%@*}: $reason"; fail=1; }
+done
 # M only in a repo with a ledger (D-293), never for the PowerShell tool
 CLAUDE_PROJECT_DIR="$S" tm none 'ls | sh'; CLAUDE_PROJECT_DIR="$S" tm none 'cat f'; tpa none 'Get-ChildItem'
 # DB-196, DB-200: M reads rg, diff, shellcheck and find with the long lists (the waste rule's cut

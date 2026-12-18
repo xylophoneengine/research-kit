@@ -13,6 +13,7 @@ import {
   moveCol,
   narrowed,
   normOrder,
+  shortSid,
   sortBy,
   underStages,
   type Entry,
@@ -48,7 +49,7 @@ function Card({
   selected: boolean;
   onSelect: (id: string) => void;
 }) {
-  const claim = e.claim?.slice(0, 8);
+  const claim = e.claim ? shortSid(e.claim) : undefined;
   return (
     <button
       type="button"

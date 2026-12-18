@@ -197,17 +197,21 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
 <!-- /rk:for -->
    Every work item has one task before its brief; the task, the brief, the
    report folders, the handed-over commands and the brief appends:
-   `rk guide brief`. Write each brief with `rk task-brief T-<n> --to <name>`
-   (the task note carries `DELIVERABLE: ... NOT IN SCOPE: ... CHECK: ...`; it
-   marks the task running and prints the file's path and the tier), add the
-   `Team:` line, the scratch folder and the brief appends to the end of the
-<!-- rk:for claude-code none opencode vibe -->
-   file, and send the file's text. Context explains how to do the task. It
-   never suggests a bigger task.
+   `rk guide brief`. Write each brief with `rk task-brief T-<n> --to <name>
+   --append <file>` (from the task note; it marks the task running and prints
+   the tier, then the path); `<file>` holds the `Team:` line, the scratch
+   folder and the brief appends, written
+<!-- rk:for claude-code -->
+   with the Write tool (never a shell heredoc). Send the brief's text. Context
+   explains how to do the task. It never suggests a bigger task.
+<!-- /rk:for -->
+<!-- rk:for none opencode vibe -->
+   with the edit tool (no heredoc). Send the brief's text. Context explains how
+   to do the task. It never suggests a bigger task.
 <!-- /rk:for -->
 <!-- rk:for codex -->
-   file, and hand the worker the file's path with one line (the spawn's message,
-   or the follow-up's), never the text. Context explains how to do the task. It
+   with apply_patch (no heredoc). Hand the worker the brief's path in one line
+   (spawn or follow-up), never the text. Context explains how to do the task. It
    never suggests a bigger task.
 <!-- /rk:for -->
 5. **Review.** When workers report, brief the critics in one message.
@@ -335,6 +339,9 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
 
 A blocked call goes to the user (AGENTS.md section 8: what, why needed; no
 workaround).
+<!-- rk:for claude-code none opencode vibe -->
+Scripts in a task worktree: `rk run -C <worktree> -- <cmd>` (`rk guide brief`).
+<!-- /rk:for -->
 <!-- rk:for claude-code -->
 A refusal that says "a hook changed this call's input" (or "no
 verdict"): a hook rewrote the call after the permission check, so the

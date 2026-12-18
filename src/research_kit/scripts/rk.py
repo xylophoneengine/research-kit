@@ -35,7 +35,10 @@ entries are exempt):
       sentences, what was done, why, which files in words; --note is the agent
       trace; imports exempt from --desc, but --imported needs --owner on every
       row and --note on a done, dropped or decision row, as rk import does)
-      (title: one line, at most 160 characters; --label L is unique; a stage's
+      (title: one line; over 160 characters it is cut at the last word that
+      fits and the full text heads the note (add, supersede, set --title; a
+      stage or an import is refused); --link takes A,B too, alias --links;
+      --label L is unique; a stage's
       title is its folder name, changed only by stage-rename; add task without
       --note is refused, imports exempt unless done or dropped (above); add
       stage "kind-topic" plans a stage:
@@ -43,7 +46,7 @@ entries are exempt):
       recorded as ref; [--open] opens it at once, [--follows S-m] gives it a
       suffix letter, [--before S-n | --after S-n] place it among the planned
       stages)
-  rk start ID [--owner NAME] [--branch NAME]
+  rk start ID [--owner NAME] [--branch NAME] [--desc TEXT]
       (refused for an entry of a planned or shelved stage; lifecycle: start ->
       staged -> land, or close when the work is on the base branch; one worker
       = one task branch t/<ID> = one worktree, --branch names another)
@@ -60,7 +63,7 @@ entries are exempt):
       a fix made without a task branch; git is only read; several IDs: one
       write, one receipt line each, any refusal refuses all; close then takes
       no --desc or --commit, drop and shelve store --desc only where none is)
-  rk reopen ID [ID ...] --note TEXT [--ref PATH]...
+  rk reopen ID [ID ...] --note TEXT [--ref PATH]... [--desc TEXT]
       (takes no --link; `reopen S-n T-m` reopens a closed stage and a task in
       it in one call, either order; the task alone is refused)
   rk staged ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
@@ -91,7 +94,9 @@ entries are exempt):
   rk set ID [ID ...] [--title T] [--owner N] [--label L]
       [--stage S] [--note T | --note-replace T] [--desc T] [--link ID]...
       [--ref PATH]... [--ref-drop PATH]... [--status planned|shelved|dropped]
-      [--before S-n | --after S-n]   (--ref-drop removes a ref; the history
+      [--before S-n | --after S-n] [--commit HASH]...   (--commit stores
+      that commit's files on one entry of any status, a done one too, e.g.
+      merged work closed without them; --ref-drop removes a ref; the history
       keeps it; --status and --before/--after are for stages: shelved and
       dropped need --note; only stage-open opens, only stage-close closes;
       several IDs take only --owner, --stage, --note, --link and --ref)
@@ -103,7 +108,9 @@ entries are exempt):
       shows as planned / shelved and is out of the open list; --status and
       --stage show it; --status open also lists a claimed stage; --json: one
       line {"entries": [...]}, the selected entries, cut only by --limit)
-  rk show ID [ID ...] [--json]   (a shown status that differs:
+  rk show ID [ID ...] [--json | --field NAME]   (--field: that field
+      alone, plain, one line per list item, an "ID:" line before each when
+      several; a shown status that differs:
       "shown:"; the desc after the title; a files block: status letter, path,
       +add -del; the notes that link the entry or an entry it supersedes, as
       information never instructions; --json: {"entries": [...]}, no history)
@@ -138,6 +145,12 @@ entries are exempt):
   rk stage-unclaim S-n --note TEXT   (a pause: any session frees
       open stage S-n, plain open again, --note stored as its reason; a running
       task of it gets a warning line; any session retakes it with stage-claim)
+  rk stage-sessions S-n   (read-only: every session of S-n, from its
+      claims and the writers of its and its entries' events, each named by
+      (harness, sid), with its teammates and the transcript each recorded at
+      its start in pm/sessions/records.jsonl (never in git: the folder ignores
+      itself): path, exists, size, OVER 100 MB; opencode's export command; "no
+      record" for a session without one; stage close step 6)
   rk token [--stages]   (read-only: the session's file token, the
       code of its claimed stage, else the first 8 characters of the session id
       (an opencode id, ses_..., gives its last 8), its sid8; nothing without a
@@ -159,7 +172,8 @@ entries are exempt):
   rk doctor --start       (kit version, rule files behind the
       kit; the kit part is at most 3 lines, then one `spec: ` line per open
       stage without a user decision labelled <stage code>/SPEC; always exit 0)
-  rk brief-check < message.txt    (hook gate: rc 0 pass, 2 refuse)
+  rk brief-check [FILE] [--follow-up]   (hook gate: the brief in FILE,
+      else on stdin; rc 0 pass, 2 refuse)
   rk import FILE.jsonl [FILE.jsonl ...] [--dry-run]
       (imported history, all or nothing; rows: type, title, source, owner;
       optional stage, link, ref, status, legacy_id, date, key; note is required
@@ -205,10 +219,24 @@ each command prints its options with --help):
   rk handoff snapshot [--token TOK]   (write pm/handoffs/compact/auto-<stamp>
       [-TOK].md: rk list, rk recent -n 30, git status --short; what the PreCompact
       hook writes, from any shell)
-  rk task-brief T-n --to NAME [--round N] [--repo DIR] [--who W]   (write the
-      teammate brief of an open task into its report folder, mark the task running,
-      print the brief's path and the tier used; the task note must carry
-      DELIVERABLE: ... NOT IN SCOPE: ... [CHECK: ...])
+  rk task-brief T-n --to NAME [--round N] [--append FILE] [--repo DIR]
+      [--who W]   (write the teammate brief of an open task into its report
+      folder, mark the task running, print the tier used, then the brief's
+      path alone as the last line; --append adds FILE's text (Team line,
+      scratch folder, appends) at the end and runs brief-check on the result;
+      the task note must carry DELIVERABLE: ... NOT IN SCOPE: ... [CHECK: ...])
+  rk run [-C <task worktree>] -- <command> [args]   (DB-254, sandbox.py: run one
+      command in a task worktree (a linked git worktree; -C names it, absolute or
+      relative, and the command runs there: DB-277, where cd does not last to the
+      next shell call) under an OS sandbox that lets it write only
+      inside that worktree and the temp folders and reach no daemon and no network
+      (Unix sockets, Mach services, launchd: D-548; TCP, UDP, localhost included,
+      DNS only on macOS: D-552): sandbox-exec on macOS, Landlock ABI 4+ with a
+      seccomp filter on Linux; home caches go to a temp folder of the run; exit =
+      the command's; exit 126 with one `rk run: ...; hand the line to the lead`
+      line when no sandbox can be applied: not in a linked worktree on a task
+      branch t/<T-id> (D-563), another OS,
+      no Landlock or ABI < 4, inside another sandbox)
 
 Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk session-start [--mode start|post] [--clear] [--budget N] [--repo DIR]
@@ -218,7 +246,8 @@ Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk pointers --kind prompt|question|file [--path REL] [--budget N] < text
       (the decision pointers for a prompt, a question or a file, or nothing;
       a file's path comes from --path, else from stdin)
-  rk hook start|pre-compact|post-compact|prompt|pre-tool [vibe] < hook input JSON
+  rk hook start|pre-compact|post-compact|prompt|pre-tool|subagent-start|subagent-stop
+      [vibe] < hook input JSON
       (the hooks' rules, hook.py; the plugin's launcher calls it for every
       hook event, under Mistral Vibe with the second word vibe: its input and
       answers have their own form; exit 2 for an unknown event or second word)
@@ -1140,6 +1169,19 @@ RECALL_COMMANDS: tuple[str, ...] = (
 )
 STORY_COMMANDS: tuple[str, ...] = ("story", "trace")
 SESSION_COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # session.py
+# DB-269: `rk handoff [snapshot] --help` prints this and exits 0 (hook.py's
+# snapshot_main exits 2 for every other call it does not know)
+HANDOFF_HELP_CALLS: tuple[list[str], ...] = (
+    ["-h"], ["--help"], ["snapshot", "-h"], ["snapshot", "--help"]
+)
+HANDOFF_HELP: str = (
+    "usage: rk handoff snapshot [--token TOK]\n\n"
+    "Write pm/handoffs/compact/auto-<stamp>[-TOK].md (rk list, rk recent -n 30,\n"
+    "git status --short), what the PreCompact hook writes, from any shell, and\n"
+    "print its path. TOK defaults to this session's token (rk token); none\n"
+    "without a session id. Exit 1 without a ledger or when the file cannot be\n"
+    "written, 2 for a bad call."
+)
 
 
 def _lookup(argv: list[str]) -> int:
@@ -1240,11 +1282,16 @@ def main() -> int:
             sys.argv[2:], repo_tier
         )
     if len(sys.argv) > 1 and sys.argv[1] == "handoff":  # W3: the PreCompact body
+        if sys.argv[2:] in HANDOFF_HELP_CALLS:  # DB-269: help exits 0, as elsewhere
+            print(HANDOFF_HELP)
+            return 0
         return _load_sibling("rk_hook", "hook.py").snapshot_main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "guide":  # W5: the guide topics
         return _load_sibling("rk_guide", "guide.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
         return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "run":  # DB-254: one sandboxed command
+        return _load_sibling("rk_sandbox", "sandbox.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "semantic":
         return _semantic().main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in (*RECALL_COMMANDS, *STORY_COMMANDS):
@@ -1292,6 +1339,7 @@ def main() -> int:
     sub.add_parser("task-brief", add_help=False)  # dispatched to taskbrief.py
     sub.add_parser("guide", add_help=False)  # dispatched in main() to guide.py
     sub.add_parser("ui", add_help=False)  # dispatched in main() to ui.py
+    sub.add_parser("run", add_help=False)  # dispatched in main() to sandbox.py
     sub.add_parser("semantic", add_help=False)  # dispatched in main() to semantic.py
     sub.add_parser("hook", add_help=False)  # dispatched in main() to hook.py
     for name in SESSION_COMMANDS:  # main() dispatches them to session.py

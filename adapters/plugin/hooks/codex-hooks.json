@@ -44,6 +44,28 @@
         ]
       }
     ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "RK_HARNESS=codex bash \"${PLUGIN_ROOT}/hooks/rk-hook.sh\" subagent-start",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "RK_HARNESS=codex bash \"${PLUGIN_ROOT}/hooks/rk-hook.sh\" subagent-stop",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "hooks": [

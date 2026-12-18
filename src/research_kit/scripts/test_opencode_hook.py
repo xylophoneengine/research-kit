@@ -340,7 +340,7 @@ def test_fixture_is_neutral_and_complete() -> None:
             assert r["stdin"] is None and r["session"], name
             continue
         order: list[str] = ["hook_event_name", "session_id", "cwd"]
-        order += ["agent_id", "agent_type"] if r["session"] else []
+        order += ["agent_id", "agent_type", "parent_session_id"] if r["session"] else []
         assert list(r["stdin"]) == order + TAIL[r["event"]], name
         s: dict[str, Any] = r["stdin"]
         i: dict[str, Any] = r["hook"]["input"]
@@ -363,6 +363,7 @@ def test_fixture_is_neutral_and_complete() -> None:
         if r["session"]:  # a child's call: agent_id = session_id, agent_type = agent
             assert s["agent_id"] == s["session_id"], name
             assert s["agent_type"] == r["session"]["agent"] == i["agent"], name
+            assert s["parent_session_id"] == r["session"]["parentID"], name  # DB-265
     assert fx["start"]["hook"] == fx["prompt"]["hook"]  # the plugin decides start
     assert fx["child-shell"]["session"]  # a child's call, as the plan's Step 2
     assert fx["child-shell"]["stdin"]["agent_id"] == fx["child-shell"]["hook"][
@@ -436,27 +437,30 @@ def test_sweep_and_inherited_env_helpers() -> None:
     assert conf["plugins"]["research-kit@rk"][0]["version"] == "7.7.7"
 
 
-def test_launcher_db251_tails_are_the_hook_tails() -> None:
-    """The launcher's fallback ledger text ends as rk's does, by harness (I4): the
-    FIX_TAIL values of rk-hook.sh equal the tail of hook.py's `_guarded_text`, read
-    by value, for every harness (D4); a reword on either side fails here."""
-    text: str = (cx.ROOT / "adapters/plugin/hooks/rk-hook.sh").read_text(
-        encoding="utf-8")
-    launcher: dict[str, str] = {}  # harness -> tail; "" = the default line
-    for m in re.finditer(
-        r"""^(?:\[ "\$RK_HARNESS" != (\w+) \] \|\| )?FIX_TAIL='([^']*)'$""",
-        text, re.MULTILINE,
+def test_launcher_without_rk_refuses_edits_and_shell_lines() -> None:  # D-537
+    """opencode's launcher call with no rk anywhere: an edit and a shell line that is
+    no plain read are denied with the install line, a plain read and a read pass."""
+    r: Path = cx.ledger_repo()
+    none: dict[str, str] = {"RK_BIN": "", "HOME": str(cx.TMP / "nohome")}
+    for tool, inp, want in (
+        ("edit", {"path": "README.md", "oldString": "a", "newString": "b"}, "deny"),
+        ("shell", {"command": "rm notes.txt"}, "deny"),
+        ("shell", {"command": "git status"}, "none"),
+        ("read", {"filePath": "pm/ledger.jsonl"}, "none"),
     ):
-        launcher[m.group(1) or ""] = m.group(2)
-    assert set(launcher) == {"", "opencode", "codex"}, launcher
-    hm: ModuleType = cx.load("hook_db251", "hook.py")
-    lead: str = "it names the line; "
-    for harness in ("claude-code", "none", "opencode", "codex"):
-        with env(RK_HARNESS=harness):
-            t: str = hm._guarded_text("ledger", "rk")
-        assert t.endswith(hm.SCRATCH_COPY) and lead in t, (harness, t)
-        tail: str = t[t.index(lead) + len(lead):-len(hm.SCRATCH_COPY)]
-        assert tail == launcher.get(harness, launcher[""]), (harness, tail)
+        p: subprocess.CompletedProcess[str] = subprocess.run(
+            ["bash", str(cx.PLUGIN / "hooks" / "rk-hook.sh"), "pre-tool"],
+            cwd=str(r), input=json.dumps(oc_tool(r, tool, inp)),
+            env=cx.base_env(RK_HARNESS="opencode", **none),
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        assert p.returncode == 0 and cx.decision(p.stdout) == want, (tool, p.stdout)
+        if want == "deny":
+            # D-555: the install line, then the way to turn the plugin off, then rk's tail
+            why: str = cx.reason(p.stdout)
+            head, _, tail = hook_mod.INSTALL.partition(" Until then")
+            assert head in why and why.endswith(" Until then" + tail), p.stdout
+            assert "turn research-kit off: delete the link ~/.config/opencode/plugins" in why
 
 
 # ---- T3: harness reader, opencode texts, project and session token -------------
@@ -859,14 +863,20 @@ def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, 
     assert cx.decision(out) == "deny" and "stage S-2 is planned" in cx.reason(out), out
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "touch notes.txt"},
                                  child=True))
-    assert cx.reason(out) == hook_mod.TEAM_DENY, out
+    assert cx.reason(out) == hook_mod._team_text(
+        "`touch notes.txt` (a write outside the temp folder)"
+    ), out
     # workdir is the line's folder: git reads there only inside the repo (F2)
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "git status"}, child=True))
     assert out == "", out
     tmp: str = tempfile.mkdtemp(dir=tempfile.gettempdir())
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "git status",
                                               "workdir": tmp}, child=True))
-    assert cx.reason(out) == hook_mod.TEAM_DENY, out
+    assert cx.reason(out) == hook_mod._team_text("`git status`"), out
+    # DB-244: a relative write target is read in workdir (blind10 F8's form)
+    out = oc("pre-tool", oc_tool(r, "shell", {"command": "echo x > ledger.jsonl",
+                                              "workdir": "pm"}))
+    assert cx.reason(out).startswith("pm/ledger.jsonl and pm/STATUS.md"), out
     out = oc("pre-tool", spawn_in(r, "T-999", child=True))  # a child's: no check
     assert out == "", out
     out = oc("pre-tool", spawn_in(r, "T-1", "write REPORT.md"))  # advisory

@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-12-15a -->
+<!-- research-kit: 2026-12-18c -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 Working method for every project kind (paper, software, reverse engineering, experiment, thesis), from research-kit. Everything above "Project appendix" is replaced on sync: never edit it in a repo copy; repo lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one per kind in the appendix kinds block; they add to this file, never relax it. Details live in `rk guide <topic>`; a moved section leaves a line in its old spot saying where it went. Each rule carries a reason so a later session can judge an edge case. Placeholders: `<ID>` = project id, `NN` = stage number, `<kind>`, `<topic>`.
@@ -32,7 +32,7 @@ Moved to `rk guide setup`: first-session steps (CLAUDE.md pointer, credentials, 
 - **Teamlead** = main session. Plans, briefs, integrates, reports; discusses goals and issues with the user. Session model weaker than the expert tier line for this tool (no such line: skip this): say so in one line, continue. Under `integrator commits` each session leads its own stage (7). Anyone writes ledger entries, only through `rk`; the lead logs decisions, opens and closes tasks.
 - **One-on-one** (default) = the lead works with the user, no team, and may do everything itself; one-off subagents optional. Stage rules stay. A rule naming a teammate (runs a check, drafts, moves a file): the lead does it. No critic unless the user asks: at a review step the lead asks via ASK who reviews (the user, a one-off critic, or the lead); tests and evidence checks still apply. Why: most work needs no team, and an uncalled one spends the user's budget and attention.
 - **Team** = named teammates spawned per task, only when the user invokes one: asks for a "team" or names roles ("send juniors", "get a critic"). One team per stage or work package. Delegate work that would crowd the lead's context (a long run, a wide search, a many-file build) or needs a second, unanchored view; small work stays with the lead. The lead may run the final checks itself. Why: the lead's context is scarce; execution inside it crowds out judgement.
-- **Teammate and subagent commands**: a teammate runs only a line that is read-only or temp-only, a test run, a single rk command or a temp-folder script, and no guard approves even that (the normal permission check, which may prompt); in a ledger repo every other line goes to the lead as plain lines in a file (guard teammate-line, `rk caps`). The lead's lines are unaffected. Why: a teammate's prompt can sit unseen.
+- **Teammate and subagent commands**: a teammate runs only a read-only or temp-only line, a test run, one rk command or a temp-folder script (may pipe into grep, head, tail, wc), or `rk run -C <worktree> -- <cmd>`; no guard approves it (the permission check may prompt); in a ledger repo every other line goes to the lead as plain lines in a file (guard teammate-line, `rk caps`). The lead runs one plain command per call and `rk teardown` alone. Why: a teammate's prompt can sit unseen.
 
 ## 2. Teams (only when the user invokes one, 1)
 
@@ -78,7 +78,7 @@ Moved to `rk guide close`: the 9-step checklist with owners, chat archive and si
 
 ```
 pm/
-  README.md          finding aid: "Load-bearing numbers", "Do not quote / known traps", "Where is what"
+  README.md          finding aid (4.1)
   ledger.jsonl       the store (4.2), committed
   STATUS.md          generated open view, gitignored
   living/GOALS.md    goal, scope, claims or targets; edited in place, never copied into stages
@@ -86,6 +86,7 @@ pm/
   stages/            section 3 (full mode only)
   handoffs/open/     work packages for later sessions, committed; done/ once executed
   handoffs/compact/  compaction handoffs, gitignored
+  sessions/          session records (rk stage-sessions), gitignored
   logs/              run and impl logs, committed; team/<run>-<token>/ = reports outside a stage
   reviews/           older critic reviews (light mode), gitignored
   scratch/           throwaway work, gitignored
@@ -103,7 +104,7 @@ Kind-specific folders are named in the kind file. Nothing else sits in `pm/` roo
 
 ### 4.2 The ledger (pm/ledger.jsonl)
 
-- One ledger per repo, in the main checkout (found from a worktree too). `rk <cmd>` = the installed research-kit command, run from the repo root; `rk [<cmd>] --help` lists every command and flag. Not on PATH: use the `rk()` line the session start block prints, joined to each shell call with `;` (a call keeps no shell state). Teammates add `--who <name>`. Every write prints a receipt (`logged D-4: ...`): show it to the user. Events carry kit version and session id: the way to the archived transcript.
+- One ledger per repo, in the main checkout (found from a worktree too). `rk <cmd>` = the installed research-kit command, run from the repo root; `rk [<cmd>] --help` lists every command and flag. Not on PATH: use the `rk()` line the session start block prints, joined to each shell call with `;` (a call keeps no shell state). Teammates add `--who <name>`. Every write prints a receipt (`logged D-4: ...`): show it to the user. Events carry kit version, harness and session id: the way to the archived transcript (`rk stage-sessions S-<n>`).
 - Types: task T, decision D, deferred DF (parked, waits on something), fetch F, debt DB, handoff H, stage S; kind files may declare more. Shelved = known, not planned now; staged = done on a branch, not landed; `imported` = unverified.
 - An entry is a unit of work or a ruling, not a file edit or a test rerun. The user's own work: `rk add task "<what>" --owner user --status done --note ... --desc ...`. Never hand-edit `ledger.jsonl` or `STATUS.md` (guard ledger); corrections are new events. The ledger is committed with the work (7); only `rk teardown --run` changes git state.
 - `--desc` = full sentences for a human (what, why, which files), required at every add and supersede; `--note` = the agent trace. Why: a human reads the desc. A `--ref` names an existing file in the repo: write the report before the task closes on it.

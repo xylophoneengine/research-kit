@@ -265,7 +265,9 @@ def test_codex_variants() -> None:  # shapes of the recorded inputs, other value
     assert decision(out) == "deny" and reason(out).endswith(hook_mod.CODEX_ASK), out
     assert decision(hook("pre-tool", bash(r, ASK_CMD), harness="claude-code")) == "ask"
     out = hook("pre-tool", bash(r, "touch notes.txt", agent_id="a1"))
-    assert reason(out) == hook_mod.TEAM_DENY, out
+    assert reason(out) == hook_mod._team_text(
+        "`touch notes.txt` (a write outside the temp folder)"
+    ), out
     # scope: each is denied without its skip (T-999: not the form; t_999: no task)
     assert hook("pre-tool", spawn(NOLEDGER, "T-999")) == ""
     assert hook("pre-tool", spawn(r, "t_999_jr1", agent_id="a1")) == ""
@@ -359,6 +361,40 @@ def test_patch_edge_inputs() -> None:  # Review Focus 3
         listed: dict[str, Any] = bash(r, "")
         listed["tool_input"]["command"] = argv
         assert decision(hook("pre-tool", listed)) == "deny", argv
+
+
+def test_shell_write_target_follows_cd_and_workdir() -> None:  # DB-244
+    """A relative write target is read in the folder the shell writes it in: after a
+    plain cd and in tool_input.workdir, on Codex and Claude Code alike; where a cd
+    cannot be read, a file name only rk writes fails closed."""
+    r: Path = ledger_repo()
+    (r / "docs").mkdir()
+    for cmd, want in (
+        ("cd pm && echo x >> ledger.jsonl", "deny"),
+        ("cd pm; printf x | tee -a STATUS.md", "deny"),
+        ("cd pm/stages/01-software-demo && echo x > LEDGER.md", "deny"),
+        ('cd "$HOME/x" && echo x >> ledger.jsonl', "deny"),  # not literal
+        ("bash -c 'cd pm && echo x >> ledger.jsonl'", "deny"),
+        ("cd docs && echo x > STATUS.md", "none"),  # docs/STATUS.md is no ledger file
+        ("cd pm && cd .. && echo x >> ledger.jsonl", "none"),
+        ("cd pm && echo x > notes.md", "none"),
+        # crit1 M1 (D-543): the name rule needs a change of folder on the line
+        ("bash -c 'printf x > status.md'", "none"),
+        ("mkdir -p out && cd out && echo x > STATUS.md", "none"),
+        ("cd ~/notes && echo x >> STATUS.md", "none"),
+        ("mkdir -p out && cd out; echo x > STATUS.md", "deny"),
+    ):
+        for harness in ("codex", "claude-code"):  # Claude Code's project: its env
+            got: str = decision(hook("pre-tool", bash(r, cmd), harness=harness,
+                                     CLAUDE_PROJECT_DIR=str(r)))
+            assert got == want, (harness, cmd, got)
+    out: str = hook("pre-tool", bash(r, "cd pm && echo x >> ledger.jsonl"))
+    assert reason(out).startswith("pm/ledger.jsonl and pm/STATUS.md"), out
+    workdir: dict[str, Any] = bash(r, "echo x > ledger.jsonl")
+    workdir["tool_input"]["workdir"] = "pm"
+    assert decision(hook("pre-tool", workdir)) == "deny"
+    workdir["tool_input"]["workdir"] = "docs"
+    assert decision(hook("pre-tool", workdir)) == "none"
 
 
 def test_spawn_names_outside_the_form_are_denied_with_the_form() -> None:  # RF 4
@@ -476,7 +512,9 @@ def test_version_line_and_kit_notice_under_codex() -> None:  # Review Focus 2
     out: str = hook("start", rec("start", r), PLUGIN_ROOT=str(old),
                     CLAUDE_PLUGIN_ROOT=str(other), **env)
     assert "the plugin is 0.0.1 but rk is" in out and "/plugin" not in out, out
-    assert not (TMP / "c-kit" / "research-kit").exists()  # no Claude Code kit state
+    # no Claude Code kit state (`seen/`, the session record markers, is every tool's)
+    assert not (TMP / "c-kit" / "research-kit" / "sessions").exists()
+    assert (TMP / "c-kit" / "research-kit" / "seen").is_dir()  # DB-265
     conf: Path = home / ".claude" / "plugins" / "installed_plugins.json"
     conf.parent.mkdir(parents=True)
     conf.write_text(json.dumps({"version": 2, "plugins": {"research-kit@rk": [{
@@ -539,9 +577,27 @@ def test_git_rule_refused_under_codex() -> None:  # DB-260, K3
         assert (decision(out), reason(out)) == ("deny", why), (wd, out)
 
 
-def test_launcher_codex_line_is_the_hook_line() -> None:
-    text: str = (PLUGIN / "hooks" / "rk-hook.sh").read_text(encoding="utf-8")
-    assert hook_mod.CODEX_ASK in text
+def test_launcher_without_rk_refuses_a_patch() -> None:  # D-537
+    """Codex's launcher call with no rk anywhere: any apply_patch is denied with the
+    install line, a plain read passes."""
+    r: Path = ledger_repo()
+    none: dict[str, str] = {"RK_BIN": "", "HOME": str(TMP / "nohome")}
+    for d, want in (
+        (patch(r, "*** Add File: a.txt", "+x"), "deny"),
+        (bash(r, "git log -3"), "none"),
+    ):
+        p: subprocess.CompletedProcess[str] = subprocess.run(
+            ["bash", str(PLUGIN / "hooks" / "rk-hook.sh"), "pre-tool"], cwd=str(r),
+            input=json.dumps(d), env=base_env(RK_HARNESS="codex", **none),
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        assert p.returncode == 0 and decision(p.stdout) == want, (d, p.stdout)
+        if want == "deny":
+            # D-555: the install line, then the way to turn the plugin off, then rk's tail
+            why: str = reason(p.stdout)
+            head, _, tail = hook_mod.INSTALL.partition(" Until then")
+            assert head in why and why.endswith(" Until then" + tail), p.stdout
+            assert 'turn research-kit off: run "codex plugin remove research-kit@research-kit"' in why
 
 
 def main() -> int:

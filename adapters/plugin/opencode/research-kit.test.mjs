@@ -322,6 +322,7 @@ test("child sessions get agent_id and no start or prompt run", async () => {
   const stdin = JSON.parse(calls[0].stdin);
   assert.equal(stdin.agent_id, CHILD);
   assert.equal(stdin.agent_type, "spike-child");
+  assert.equal(stdin.parent_session_id, R["child-shell"].session.parentID);
   await f.dispose();
 });
 

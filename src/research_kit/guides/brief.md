@@ -12,8 +12,10 @@ when the stage opened): hand it out with `rk set <label> --owner <name>`,
 and add no second task. Any other item gets a new one: `rk add task "<work item>" --owner <name> --note "DELIVERABLE: <artifact at exact path> NOT IN SCOPE: <what to leave alone> CHECK: <command>" --desc "<for a human>" [--ref <brief file>] [--label <stage code>/<item>] [--stage S-<n>] [--link D-<n>]...`.
 The note is required (a task without one is refused): the keys `DELIVERABLE:`,
 `NOT IN SCOPE:` and, when there is one, `CHECK:`, in this order, each at most
-once (`rk task-brief` refuses a note that lacks the first two and names
-`rk set T-<n> --note`). `--ref` when the brief is saved to a
+once (`rk task-brief` refuses a note that lacks the first two and prints the
+`rk set T-<n> --note-replace "DELIVERABLE: ..."` line that fixes it). A title
+over 160 characters is cut at the last word that fits; its full text becomes
+the note's first line. `--ref` when the brief is saved to a
 file; `--label` when the stage plan names the item (form `<stage code>/<item>`, e.g. `03b/W4`, the `/` is required; later
 commands may use it in place of the id). Link the decisions that bind the
 task now (`--link`). The receipt gives the real id. Lead with the deliverable
@@ -23,15 +25,19 @@ bundling to the user.
 
 ## The brief
 
-`rk task-brief T-<n> --to <name> [--round N]` (the id or the label; `<name>` is
-`jr1`, `sr2`, `exp1`, `arch1`, `crit1` or `blind3`, a reused name with its `-2`)
-writes the brief file into the report folder (below) as
+`rk task-brief T-<n> --to <name> [--round N] [--append <file>]` (the id or the
+label; `<name>` is `jr1`, `sr2`, `exp1`, `arch1`, `crit1` or `blind3`, a reused
+name with its `-2`) writes the brief file into the report folder (below) as
 `<name>-brief-T-<n>-r<round>.md`, marks the task running, and prints
-`started T-<n>: <title>` (only when it marked it), `brief: <path>` and
-`tier <role>: <cli>, <model>, effort <effort>` (the tier of the role, `rk guide
-team`). A closed or dropped task, a task in a planned or shelved stage, and a
-note without the keys are refused (exit 2); a file is never overwritten; `--round`
-is the next free number for that name unless you give it.
+`started T-<n>: <title>` (only when it marked it), `tier <role>: <cli>, <model>,
+effort <effort>` (the tier of the role, `rk guide team`) and, last and alone, the
+brief's path. `--append <file>` adds that file's text at the end of the brief and
+checks the result as `rk brief-check` does (a failed check: exit 2, the file is
+written, a line says how to fix it, its path still last). A closed or dropped
+task, a task in a planned or
+shelved stage, a note without the keys and a missing or empty `--append` file are
+refused (exit 2); a file is never overwritten; `--round` is the next free number
+for that name unless you give it.
 
 The brief it writes holds, in this order: who the teammate is and that you lead;
 `DELIVERABLE:`; `TASK: T-<n>` and the output of `rk show T-<n>` (the task entry plus
@@ -47,15 +53,18 @@ temp folder, and hands the rest to you); and, where your tool has them, its own
 rules (file-name limits, how the guards treat a line, the subagent types). Its last
 line says what you add before you send it: the `Team:` line (one line per
 teammate), the scratch folder `<lead's scratch folder>/<name>/`, and the brief
-appends below. An npm or vitest CHECK names the
+appends below. Write them into a file once with your file tool and pass it as
+`--append <file>`: one rk call, no shell append, no `$(...)` to find the path.
+An npm or vitest CHECK names the
 absolute folder to run it in (`npm --prefix <abs ui folder> test`), never the
 repo root: a run from the root leaves its cache there.
 
 Send it (via {{SPAWN}} or {{MESSAGE}}) as the brief file's text. The brief guard
 (`rk caps`) runs `rk brief-check` on a brief (a message with a `DELIVERABLE:`
 line, by spawn or message): a `TASK:` line that names no open task is refused;
-where the guard is advisory, run `rk brief-check < <brief file>` yourself before
-sending. Without a ledger there is no task and no `rk task-brief`: write the
+where the guard is advisory, run `rk brief-check <brief file>` yourself before
+sending (`--append` runs that check already). Without a ledger there is no task
+and no `rk task-brief`: write the
 brief by hand from the parts above, without a `TASK:` line.
 
 ## Report folders
@@ -92,8 +101,44 @@ The teammate-line guard (`rk caps`) refuses a teammate's other commands, and whe
 advisory the rule holds the same; they reach you as plain lines with
 absolute paths in a scratch file, before any attempt; teammate files
 hold code under test, never operations. Run the lines you understand
-inline in your own shell call, ask the user about the rest (over ~20
-lines: split by step); send back the exit code and the output needed.
+inline, one plain command per shell call (no heredoc, `$(...)` or `&&` chains:
+such a line can prompt the user unnoticed) and `rk teardown` alone; ask the user
+about the rest (over ~20 lines: split by step); send back the exit code and the
+output needed. A teammate's refusal names the part of the line that broke the rule
+and the way out.
+
+A script that writes only inside the teammate's own task worktree need not come
+to you: on macOS and Linux, `rk run -C <task worktree> -- <command> [args]` runs it
+in that worktree (where a teammate's `cd` lasts, `rk run -- ...` from inside it
+does the same) under an operating-system sandbox (sandbox-exec on macOS, Landlock
+on Linux) that lets it write only inside that worktree and the temp folders, so
+any script may run
+there; caches go to a temp folder of the run, and a commit fails (the worktree's
+git folder lies in the main repo). It reaches no program outside the sandbox that
+could write for it: no network (TCP, UDP, localhost included; name lookups only on
+macOS, none on Linux), no Unix sockets, and on macOS no Mach services, Apple Events
+or launchd jobs. So installs and downloads (pip, npm, uv sync), ssh, a local test
+server and daemon tools (podman, docker, tmux, D-Bus, systemd-run, ssh-agent) fail
+inside it with the command's own error (`Operation not permitted`, not an rk run
+refusal): such a line comes to you. Python's multiprocessing Manager fails too, and
+on Linux with Python 3.14+ so does the default process pool (forkserver; the fork
+start method works). Not limited: the temp folders,
+which every session shares (read a teammate's temp script before you run it), and
+signals (`pkill` can stop your other processes). The guard passes a single
+`rk run -- ...` or `rk run -C <path> -- ...` line without `VAR=` words (the path
+plain or quoted, nothing the shell expands: $, backtick, glob, brace list, leading
+~), alone or piped into read-only filters (grep, head, tail, wc and the like), to
+the normal permission check; any other compound line (`cd <worktree> && rk run
+...` too) is refused as before. Where no sandbox can be applied, rk run refuses
+with one line ending `hand the line to the lead as a plain line.` (not in a linked
+worktree on a task branch t/<T-id>, so never your dev worktree; Windows, Linux
+older than 6.7 or without Landlock, inside
+another sandbox such as the agent tool's own), and the line comes to you as
+before. For a teammate that runs scripts in its task worktree,
+add to the brief appends: `In your task worktree run a script that writes there
+as rk run -C <task worktree> -- <command>; when rk run refuses, or the command
+needs the network or a daemon (pip install, ssh, podman) and fails inside it with
+Operation not permitted, hand the line to the lead.`
 Under `orchestrator commits` and `integrator commits` commits are yours
 alone (under `user commits` the user's): commit the files of a report's `Ready to commit:`
 line in the teammate's worktree (`git -C <worktree> add <files>`,
@@ -108,7 +153,7 @@ teammates as the ledger rules expect; the prefix names the owner.
 
 ## Brief appends
 
-Append the lines that apply:
+Append the lines that apply, with the edit tool, never a shell heredoc:
 - Repo with `.serena/project.yml`: "Use Serena symbols before Reading files."
 - Research: "Every claim carries its source (DOI, URL, or file:page).
   Mark what you verified in the source vs. inferred. Unsourced claims

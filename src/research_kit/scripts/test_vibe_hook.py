@@ -346,13 +346,16 @@ def test_child_rules() -> None:
     r: Path = cx.ledger_repo()
     cache: Path = new_cache()
     d: dict[str, Any] = sh(r, "touch notes.txt", child=True)
-    assert why(d, XDG_CACHE_HOME=str(cache)) == hook_mod.TEAM_DENY
+    assert why(d, XDG_CACHE_HOME=str(cache)) == hook_mod._team_text(
+        "`touch notes.txt` (a write outside the temp folder)"
+    )
     assert recorded(cache) == {"session": d["parent_session_id"]}
     assert why(sh(r, "git status", child=True)) == ""
     away: str = tempfile.mkdtemp(dir=tempfile.gettempdir())
     out: dict[str, Any] = call(r, "process.start", {"command": "git status",
                                                     "cwd": away}, child=True)
-    assert why(out) == hook_mod.TEAM_DENY  # the folder of the line counts
+    # the folder of the line counts
+    assert why(out) == hook_mod._team_text("`git status`")
     assert why(sh(cx.NOLEDGER, "touch notes.txt", child=True)) == ""
     assert why(spawn(r, "T-999", child=True)) == ""  # only the lead hands out work
     assert "gets no prompt" in why(sh(r, "git worktree remove x", child=True))
@@ -679,7 +682,8 @@ def test_bad_calls_exit_2() -> None:  # K2
 def test_texts_name_no_other_tool() -> None:
     with oc.env(RK_HARNESS="vibe", RK_BIN=str(cx.RK_BIN)):
         for text in (*(hook_mod._guarded_text(k, "rk") for k in (
-                "ledger", "notes", "record")), hook_mod._slow_rk(), hook_mod.TEAM_DENY,
+                "ledger", "notes", "record")), hook_mod._slow_rk(),
+                hook_mod._team_text("`;` after `rk`"),
                 hook_mod.VIBE_TYPED, hook_mod.VIBE_BYTES):
             sweep(text)
         buf: io.StringIO = io.StringIO()
@@ -697,26 +701,28 @@ def test_texts_name_no_other_tool() -> None:
         raise AssertionError(f"the sweep let through {bad!r}")
 
 
-def test_launcher_copies_equal_the_hook_texts() -> None:  # K5, K6, K7
-    """The launcher's own refusals (no rk anywhere) against rk's, whole texts."""
+def test_launcher_without_rk_refuses_edits_and_shell_lines() -> None:  # D-537
+    """The launcher's own refusals (no rk anywhere): an edit and every shell line
+    or typed text but a plain read, each with the install line; a plain read and a
+    read tool pass; the start notice leads with the install line."""
     r: Path = cx.ledger_repo()
     none: dict[str, str] = {"RK_BIN": "", "HOME": str(cx.TMP / "nohome")}
-    for d in (sh(r, "rm x"), typed(r, "rm x\n")):
-        assert why(d, launcher=True, **none) == why(d).replace(
-            f"bash {shlex.quote(hook_mod.shipped('waste.sh'))}",
-            "bash <the waste.sh rk ships: rk guide waste>"), d  # K6, K7
-    d = call(r, "file_system.edit", {"file_path": "pm/ledger.jsonl"})
-    with oc.env(RK_HARNESS="vibe"):
-        assert why(d, launcher=True, **none) == (
-            hook_mod._guarded_text("ledger", "rk") + " " + hook_mod.INSTALL)  # K6
-    got: str = why(sh(r, "git worktree remove x"), launcher=True, **none)
-    assert got.endswith(" " + hook_mod.VIBE_ASK), got  # K5
+    head, _, tail = hook_mod.INSTALL.partition(" Until then")
+    for d in (sh(r, "rm x"), typed(r, "rm x\n"), sh(r, "git worktree remove x"),
+              call(r, "file_system.edit", {"file_path": "README.md"})):
+        # D-555: the install line, then the way to turn the plugin off, then rk's tail
+        reply: str = why(d, launcher=True, **none)
+        assert head in reply and reply.endswith(" Until then" + tail), d
+        assert "turn research-kit off: delete the link ~/.vibe/plugins/research-kit" in reply
+    for d in (sh(r, "git status"), call(r, "file_system.read_file", {"path": "x"})):
+        assert vb("pre-tool", d, launcher=True, **none) == {}, d
     start: dict[str, Any] = vb("start", rec("start", r), launcher=True, **none)
-    assert start["system_message"].startswith(hook_mod.INSTALL), start
+    assert start["system_message"].startswith(head), start
+    assert "turn research-kit off: delete the link" in start["hook_specific_output"]["additional_context"]
     # an rk that exits 2 on the second word (0.3.4): the same refusals
     old: Path = cx.wrapper("rk034", "cat >/dev/null; [ $# -le 2 ] || exit 2\n")
     assert why(sh(r, "rm x"), launcher=True, RK_BIN=str(old)).startswith(
-        hook_mod.TO_WASTE)
+        "rk does not run, so this hook refuses every edit")
 
 
 def main() -> int:
