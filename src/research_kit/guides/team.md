@@ -335,6 +335,9 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
 
 A blocked call goes to the user (AGENTS.md section 8: what, why needed; no
 workaround).
+<!-- rk:for claude-code none opencode vibe -->
+Scripts in a task worktree: `rk run` (`rk guide brief`).
+<!-- /rk:for -->
 <!-- rk:for claude-code -->
 A refusal that says "a hook changed this call's input" (or "no
 verdict"): a hook rewrote the call after the permission check, so the

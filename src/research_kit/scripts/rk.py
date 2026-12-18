@@ -215,6 +215,13 @@ each command prints its options with --help):
       teammate brief of an open task into its report folder, mark the task running,
       print the brief's path and the tier used; the task note must carry
       DELIVERABLE: ... NOT IN SCOPE: ... [CHECK: ...])
+  rk run -- <command> [args]   (DB-254, sandbox.py: run one command in a task
+      worktree (a linked git worktree) under an OS sandbox that lets it write only
+      inside that worktree and the temp folders: sandbox-exec on macOS, Landlock on
+      Linux; home caches go to a temp folder of the run; exit = the command's;
+      exit 126 with one `rk run: ...; hand the line to the lead` line when no
+      sandbox can be applied: not in a linked worktree, another OS, no Landlock,
+      inside another sandbox)
 
 Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk session-start [--mode start|post] [--clear] [--budget N] [--repo DIR]
@@ -1252,6 +1259,8 @@ def main() -> int:
         return _load_sibling("rk_guide", "guide.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
         return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "run":  # DB-254: one sandboxed command
+        return _load_sibling("rk_sandbox", "sandbox.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "semantic":
         return _semantic().main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in (*RECALL_COMMANDS, *STORY_COMMANDS):
@@ -1299,6 +1308,7 @@ def main() -> int:
     sub.add_parser("task-brief", add_help=False)  # dispatched to taskbrief.py
     sub.add_parser("guide", add_help=False)  # dispatched in main() to guide.py
     sub.add_parser("ui", add_help=False)  # dispatched in main() to ui.py
+    sub.add_parser("run", add_help=False)  # dispatched in main() to sandbox.py
     sub.add_parser("semantic", add_help=False)  # dispatched in main() to semantic.py
     sub.add_parser("hook", add_help=False)  # dispatched in main() to hook.py
     for name in SESSION_COMMANDS:  # main() dispatches them to session.py

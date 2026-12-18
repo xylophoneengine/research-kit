@@ -285,6 +285,7 @@ harness:
 | `rk guide [<topic>]` | The long texts the rules point at; no topic lists them. |
 | `rk handoff snapshot` | Writes the compaction state file by hand. |
 | `rk task-brief T-3 --to jr1` | Writes one task's brief for a teammate into the team report folder. |
+| `rk run -- python3 plot.py` | Runs one command in a task worktree under an OS sandbox: it can write only there and in the temp folders (macOS, Linux). |
 
 The agents log and close entries with the rest; every command has `--help`.
 All of them: [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md) and
