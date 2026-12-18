@@ -171,7 +171,7 @@ def test_r1_append_only_and_ledger_untouched() -> None:
 
 
 def test_r1_store_line_format() -> None:
-    """STORE-LINE: ts, who, ev, id, f, kit; ASCII, one object per line."""
+    """STORE-LINE: ts, who, ev, id, f, kit, harness; ASCII, one object per line."""
     with repo_dir() as repo:
         seeded(repo)
         ok(repo, "note", "add", "café", "--link", "T-1", "--who", "sr1")
@@ -179,7 +179,7 @@ def test_r1_store_line_format() -> None:
         raw.decode("ascii")
         assert raw.endswith(b"\n") and raw.count(b"\n") == 1
         ev: dict[str, object] = json.loads(raw)
-        assert set(ev) == {"ts", "who", "ev", "id", "f", "kit"}, ev
+        assert set(ev) == {"ts", "who", "ev", "id", "f", "kit", "harness"}, ev
         assert ev["who"] == "sr1" and ev["ev"] == "add" and ev["id"] == "N-1"
         assert ev["f"] == {"text": "café", "links": ["T-1"]}, ev
         assert ev["kit"] == ui.ledger.kit_version()

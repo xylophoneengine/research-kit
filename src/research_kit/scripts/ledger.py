@@ -5,7 +5,9 @@ Each line is one event on one entry: {"ts", "who", "ev": "add"|"set", "id", "f"}
 with f {"session": ""} ends its claim (rk stage-unclaim, D-217).
 Current state of an entry = its events folded in file order. Nothing is ever
 rewritten. Reached through rk.py (store subcommands). Every event also carries
-"kit" (plugin version) and, when the session id is known, "sid"; a stage's add
+"kit" (plugin version), "harness" (the tool it was written under, caps.detect; ""
+for none; older events have no such key) and, when the session id is known, "sid";
+a session is named by the pair (harness, sid) (D-535). A stage's add
 and close carry "rules" (stamps of the repo's rule files). Readers ignore
 unknown top-level keys. git: read-only commands in doctor (and in the checks
 stage-close borrows from it), in close's warnings (uncommitted refs:
@@ -48,6 +50,10 @@ from typing import Any, BinaryIO, TypeVar
 
 _T = TypeVar("_T")
 LEDGER_REL: str = "pm/ledger.jsonl"
+# one record per session and teammate, appended by the hooks (hook.py SESSIONS_REL);
+# local only: rk init / rk sync gitignore it, its paths name the home folder (D-534)
+SESSIONS_REL: str = "pm/sessions.jsonl"
+BIG_TRANSCRIPT: int = 100_000_000  # bytes: the close guide's size check (push limit)
 STATUS_REL: str = "pm/STATUS.md"
 STAGE_RECORD: str = "LEDGER.md"  # in the stage folder, written by stage-close
 WINDOWS: bool = sys.platform == "win32"  # tests set it to run the Windows paths
@@ -107,7 +113,7 @@ COMMANDS: frozenset[str] = frozenset(
         "add", "start", "close", "drop", "shelve", "reopen", "set", "supersede",
         "list", "show", "search", "recent", "render", "stage-close", "brief-check",
         "import", "doctor", "reref", "stage-open", "stage-rename", "staged", "land",
-        "stage-claim", "stage-unclaim", "token", "teardown",
+        "stage-claim", "stage-unclaim", "stage-sessions", "token", "teardown",
     }
 )
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
@@ -582,7 +588,18 @@ def make_event(
     sid: str = session_id()
     if sid:
         out["sid"] = sid
+    out["harness"] = event_harness()
     return out
+
+
+def event_harness() -> str:
+    """The harness a new event is written under (D-535): caps.detect through rk.py's
+    loader; '' when it detects none or no loader is set."""
+    if not LOAD:
+        return ""
+    caps: ModuleType = LOAD[0]("rk_caps", "caps.py")
+    harness: str = caps.detect()
+    return "" if harness == caps.FALLBACK else harness
 
 
 def session_id() -> str:
@@ -3095,6 +3112,126 @@ def _cmd_stage_unclaim(a: argparse.Namespace) -> int:
     return 0
 
 
+# ---- stage sessions (DB-265, D-532..D-535) -------------------------------------
+
+
+def session_records(repo: Path) -> list[dict[str, object]]:
+    """The records of pm/sessions.jsonl (the hooks append one per session and
+    teammate at its start, hook.py `_note_session`), in file order; [] for no file. A
+    line that is no JSON object is skipped."""
+    try:
+        raw: bytes = (repo / SESSIONS_REL).read_bytes()
+    except FileNotFoundError:
+        return []
+    out: list[dict[str, object]] = []
+    for line in raw.splitlines():
+        try:
+            obj: object = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
+def stage_sessions(
+    events: list[tuple[int, dict[str, object]]], stage: str
+) -> list[tuple[str, str]]:
+    """(harness, sid) of every session of `stage`, first seen first: the session of
+    each of its claims (with the claim event's harness) and the writer of each event
+    whose id is `stage` or whose f.stage is `stage`. harness '' for an event written
+    before events carried it; such a pair goes when the same sid is also seen with a
+    harness."""
+    seen: dict[tuple[str, str], None] = {}
+    for _, ev in events:
+        f: object = ev.get("f")
+        fields: dict[str, object] = f if isinstance(f, dict) else {}
+        if ev.get("id") != stage and fields.get("stage") != stage:
+            continue
+        tool: object = ev.get("harness")
+        claimed: object = fields.get("session") if ev.get("ev") == "claim" else None
+        for sid in (claimed, ev.get("sid")):
+            if isinstance(sid, str) and sid.strip():
+                seen[(tool if isinstance(tool, str) else "", sid.strip())] = None
+    named: set[str] = {s for h, s in seen if h}
+    return [(h, s) for h, s in seen if h or s not in named]
+
+
+def _merged(recs: list[dict[str, object]], key: str) -> list[dict[str, object]]:
+    """`recs` merged by the value of `key` (first seen first); a later record's
+    non-empty fields win (a teammate's start line, then its stop line with the
+    transcript)."""
+    out: dict[str, dict[str, object]] = {}
+    for r in recs:
+        k: str = str(r.get(key))
+        out[k] = {**out.get(k, {}), **{f: v for f, v in r.items() if v}}
+    return list(out.values())
+
+
+def _size(path: Path) -> int | None:
+    """Bytes of a transcript: a file's size, a folder's files summed (Vibe keeps a
+    session as a folder); None when there is neither."""
+    if path.is_file():
+        return path.stat().st_size
+    if not path.is_dir():
+        return None
+    return sum(
+        os.path.getsize(os.path.join(d, n))
+        for d, _, names in os.walk(path) for n in names
+        if os.path.isfile(os.path.join(d, n))
+    )
+
+
+def _session_row(r: dict[str, object], who: str) -> str:
+    """One row of rk stage-sessions: harness, role, `who`, then the transcript with
+    exists yes/no, its size and a flag over 100 MB; else the export command."""
+    head: str = f"{r.get('harness') or '-'}  {r.get('role')}  {who}"
+    path: object = r.get("transcript")
+    if isinstance(path, str) and path:
+        size: int | None = _size(Path(path))
+        if size is None:
+            return f"{head}  {path}  exists no"
+        big: str = "  OVER 100 MB" if size > BIG_TRANSCRIPT else ""
+        return f"{head}  {path}  exists yes  {size / 1e6:.1f} MB{big}"
+    export: object = r.get("export")
+    if isinstance(export, str) and export:
+        return f"{head}  export: {export}"
+    return f"{head}  no transcript recorded"
+
+
+def _cmd_stage_sessions(a: argparse.Namespace) -> int:
+    """rk stage-sessions S-n (D-532): each session of the stage with its teammates and
+    the transcript each recorded at its start; writes nothing."""
+    repo: Path = _repo(a)
+    events: list[tuple[int, dict[str, object]]] = read_events(repo)
+    stage: str = resolve(fold(events), a.id, stage=True)
+    recs: list[dict[str, object]] = session_records(repo)
+    pairs: list[tuple[str, str]] = stage_sessions(events, stage)
+    print(f"{stage}: {len(pairs)} sessions (its claims and events); records: "
+          f"{SESSIONS_REL}")
+    for h, sid in pairs:
+        leads: list[dict[str, object]] = [
+            r for r in recs if r.get("role") == "lead" and r.get("sid") == sid
+            and (not h or r.get("harness") == h)
+        ]
+        if not leads:
+            print(f"{h or '-'}  lead  {sid}  no record")
+            continue
+        found: list[str] = sorted({str(r.get("harness")) for r in leads})
+        if len(found) > 1:  # an old event names no harness: every match is shown
+            print(f"note: {sid} has records of {', '.join(found)}: check which ran it")
+        for hv in found:
+            mine: list[dict[str, object]] = [x for x in leads if x.get("harness") == hv]
+            for r in _merged(mine, "transcript"):
+                print(_session_row(r, sid))
+            for r in _merged([
+                x for x in recs if x.get("role") == "teammate"
+                and x.get("parent") == sid and x.get("harness") == hv
+            ], "agent_id"):
+                print("  " + _session_row(r, str(r.get("name") or r.get("agent_id"))))
+    return 0
+
+
 def _code(st: Entry) -> str:
     """A stage's code (`03b` of `03b-paper-x`); its id for a title without one."""
     return st.title.split("-", 1)[0] if STAGE_RE.match(st.title) else st.id
@@ -5581,6 +5718,14 @@ def _parser() -> argparse.ArgumentParser:
         "--note", default=None,
         help="required: why; added to the note and stored as the stage's `reason`",
     )
+    sub.add_parser(
+        "stage-sessions",
+        parents=[common],
+        description="Read-only: every session of stage ID (its claims, the writers "
+        "of its events), each with its teammates and the transcript each recorded "
+        f"at its start ({SESSIONS_REL}): path, exists, size, a flag over 100 MB; "
+        "opencode's export command; 'no record' for a session without one.",
+    ).add_argument("id")
     pr: argparse.ArgumentParser = sub.add_parser("stage-rename", parents=[common])
     pr.add_argument("id")
     pr.add_argument("topic")
@@ -5681,6 +5826,7 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "stage-open": _cmd_stage_open,
     "stage-claim": _cmd_stage_claim,
     "stage-unclaim": _cmd_stage_unclaim,
+    "stage-sessions": _cmd_stage_sessions,
     "token": _cmd_token,
     "stage-rename": _cmd_stage_rename,
     "teardown": _cmd_teardown,

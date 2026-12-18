@@ -138,6 +138,11 @@ entries are exempt):
   rk stage-unclaim S-n --note TEXT   (a pause: any session frees
       open stage S-n, plain open again, --note stored as its reason; a running
       task of it gets a warning line; any session retakes it with stage-claim)
+  rk stage-sessions S-n   (read-only: every session of S-n, from its
+      claims and the writers of its events, each named by (harness, sid), with
+      its teammates and the transcript each recorded at its start in
+      pm/sessions.jsonl (local only): path, exists, size, OVER 100 MB; opencode's
+      export command; "no record" for a session without one; stage close step 6)
   rk token [--stages]   (read-only: the session's file token, the
       code of its claimed stage, else the first 8 characters of the session id
       (an opencode id, ses_..., gives its last 8), its sid8; nothing without a
@@ -218,7 +223,8 @@ Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk pointers --kind prompt|question|file [--path REL] [--budget N] < text
       (the decision pointers for a prompt, a question or a file, or nothing;
       a file's path comes from --path, else from stdin)
-  rk hook start|pre-compact|post-compact|prompt|pre-tool [vibe] < hook input JSON
+  rk hook start|pre-compact|post-compact|prompt|pre-tool|subagent-start|subagent-stop
+      [vibe] < hook input JSON
       (the hooks' rules, hook.py; the plugin's launcher calls it for every
       hook event, under Mistral Vibe with the second word vibe: its input and
       answers have their own form; exit 2 for an unknown event or second word)
