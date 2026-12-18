@@ -1638,6 +1638,7 @@ class _Judge:
         self.unread: str = ""  # why a part could not be read (ask), when no deny
         self.ledger: str = ""  # guarded_file of a file the command writes (finding 6)
         self.known: bool = bool(cwd)  # the line's own folder is known (DB-244)
+        self.chdir: bool = False  # a cd or an away word came before (D-543)
         self.work: list[int] = [0]
         self.seen: set[tuple[str, bool, bool]] = set()  # judged once (crit1 B1)
 
@@ -1653,7 +1654,8 @@ class _Judge:
         if (text, ps, live) in self.seen:
             return
         self.seen.add((text, ps, live))
-        outer: tuple[str, bool] = (self.cwd, self.fed)
+        # a nested line starts after what came before it; its own cd ends with it
+        outer: tuple[str, bool, bool] = (self.cwd, self.fed, self.chdir)
         if depth:  # bash -c, ssh, eval, ...: the folder is unknown (DB-260's ceiling)
             self.cwd = ""
         lx: _Lexer = _Lexer(text, ps, self.work)
@@ -1707,7 +1709,7 @@ class _Judge:
                 pre: list[str] = c.words[:len(c.words) - len(c.argv)]
                 self.fed = any(_name(w, win) in ("xargs", "parallel") for w in pre)
                 if any(AWAY.match(w) for w in pre):
-                    self.cwd = ""
+                    self.cwd, self.chdir = "", True
                 for f in [*c.targets, *_written(c.argv, win)]:
                     self.ledger = self.ledger or self._guarded(f)
                 wl, opaque = _wrapper_lines(c.words, win)
@@ -1733,14 +1735,17 @@ class _Judge:
                 if c.argv and _name(c.argv[0], win) in CD_WORDS:
                     sure: bool = follow and not insub and len(pipe) == 1 and op != "||"
                     self.cwd = _cd_to(c.words, here) if sure else ""
-                    moved, maybe = True, op == "&&"
+                    # a folder not there yet (mkdir -p d && cd d): only the rest of an
+                    # && chain runs in it for sure, as after x && cd d (D-543)
+                    new: bool = bool(self.cwd) and not os.path.isdir(self.cwd)
+                    moved, maybe, self.chdir = True, op == "&&" or new, True
             if fed:  # piped into a shell or Python: what comes before is code
                 # each word, and each command's arguments as one line (crit1 m2)
                 lines: list[str] = [
                     ln for c in pipe[:fed[-1]] for ln in [*c.argv, " ".join(c.argv[1:])]
                 ]
                 self._code("\n".join(lines), depth, any(py[f] for f in fed))
-        self.cwd, self.fed = outer
+        self.cwd, self.fed, self.chdir = outer
 
     def _code(self, text: str, depth: int, py: bool) -> None:
         """`text` is run by a shell or (py) by Python. Unreadable as a whole, it is
@@ -1768,17 +1773,18 @@ class _Judge:
 
     def _guarded(self, f: str) -> str:
         """guarded_file of a file the shell writes in self.cwd (DB-244): a relative
-        literal `f` is joined to that folder (links resolved too). Where a cd, a
-        wrapper or bash -c left the folder unknown although the line's own was known,
-        a relative literal `f` whose name is one only rk writes counts as that file
-        (fails closed, as _patch_deny)."""
+        literal `f` is joined to that folder (links resolved too). Where a cd or an
+        away word (env -C, sudo -D), on this line or one around it, left the folder
+        unknown although the line's own was known, a relative literal `f` whose name
+        is one only rk writes counts as that file (fails closed, as _patch_deny); a
+        nested line without one (bash -c 'printf x > status.md') does not (D-543)."""
         what: str | None = guarded_file(f)
         if what or os.path.isabs(f) or SHELL_WORD.search(f):
             return what or ""
         if self.cwd:
             p: str = os.path.join(self.cwd, f)
             what = guarded_file(p) or guarded_file(os.path.realpath(p))
-        elif self.known:
+        elif self.known and self.chdir:
             name: str = ntpath.basename(f)
             what = guarded_file(f"pm/{name}") or guarded_file(f"pm/stages/s/{name}")
         return what or ""
@@ -2076,14 +2082,17 @@ def _taken(top: str, name: str) -> bool:
 
 
 def _cd_to(words: list[str], cwd: str) -> str:
-    """The folder a plain `cd <word>` in `cwd` leads to: one literal word, a folder
-    that exists. "" (unknown) for any other `words`, or from an unknown `cwd` unless
-    the word is absolute. `..` is cut from the text, as cd does it."""
+    """The folder a plain `cd <word>` in `cwd` leads to: one literal word, ~ or ~/...
+    read as $HOME; it may not exist yet (the caller treats that as a cd that may fail,
+    D-543). "" (unknown) for any other `words`, or from an unknown `cwd` unless the
+    word is absolute. `..` is cut from the text, as cd does it. ponytail: a quoted "~"
+    reads as $HOME too (the words come unquoted)."""
     to: str = words[1] if len(words) == 2 and words[0] == "cd" else ""
+    if to == "~" or to.startswith("~/"):
+        to = os.path.expanduser(to)
     if to[:1] in ("", "-") or SHELL_WORD.search(to) or not (cwd or os.path.isabs(to)):
         return ""
-    to = os.path.normpath(os.path.join(cwd, to))
-    return to if os.path.isdir(to) else ""
+    return os.path.normpath(os.path.join(cwd, to))
 
 
 def _overwritten(

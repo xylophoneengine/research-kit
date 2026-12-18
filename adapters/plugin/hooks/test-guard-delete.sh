@@ -738,14 +738,23 @@ done
 # outside a repo with a ledger the rule is off, as the ledger guard is; in a subfolder it holds
 CLAUDE_PROJECT_DIR="$(mktemp -d)" t none 'echo x >> pm/ledger.jsonl'
 mkdir -p "$CLAUDE_PROJECT_DIR/paper"; CLAUDE_PROJECT_DIR="$CLAUDE_PROJECT_DIR/paper" t deny 'echo x >> ../pm/ledger.jsonl'
-# DB-244: after a plain cd, in the session's folder and through a link; where a cd or bash -c
-# leaves the folder unknown, a relative name only rk writes fails closed
+# DB-244: after a plain cd, in the session's folder and through a link; where a cd or an away
+# word (on the line or one around it) leaves the folder unknown, a relative name only rk writes
+# fails closed (D-543: not in a nested line without one). A folder not there yet (mkdir -p d &&
+# cd d) is followed by the rest of an && chain only; ~ is $HOME
 mkdir -p "$CLAUDE_PROJECT_DIR/docs" "$CLAUDE_PROJECT_DIR/pm/stages/07-x"
 ln -s "$CLAUDE_PROJECT_DIR/pm/ledger.jsonl" "$CLAUDE_PROJECT_DIR/entries.jsonl"
 for c in 'cd pm && echo x >> ledger.jsonl' 'cd pm; tee -a STATUS.md < x' 'cd ./pm/ && cp x inbox.jsonl' \
   'cd pm/stages/07-x && echo x > LEDGER.md' 'cd docs && cd ../pm && echo x >> ledger.jsonl' 'echo x >> entries.jsonl' \
-  'cd "$D" && echo x >> ledger.jsonl' "bash -c 'cd pm && echo x >> ledger.jsonl'" 'cd nowhere; echo x > STATUS.md'; do
+  'cd "$D" && echo x >> ledger.jsonl' "bash -c 'cd pm && echo x >> ledger.jsonl'" 'cd nowhere; echo x > STATUS.md' \
+  'mkdir -p out && cd out; echo x > STATUS.md' "cd pm; bash -c 'echo x >> ledger.jsonl'" 'env -C pm tee ledger.jsonl < x' \
+  'mkdir -p x/pm && cd x/pm && echo x > STATUS.md'; do
   t deny "$c"; ta deny "$c"
+done
+# crit1 M1 (D-543): no change of folder in the nested line, a new folder, a folder outside the repo
+for c in "bash -c 'printf x > status.md'" 'mkdir -p out && cd out && echo x > STATUS.md' 'cd ~/notes && echo x >> STATUS.md' \
+  "eval 'echo x > ledger.jsonl'" "bash -c 'cd /tmp'; bash -c 'echo x > STATUS.md'"; do
+  t none "$c"; ta none "$c"
 done
 T_CWD="$CLAUDE_PROJECT_DIR/pm" t deny 'echo x >> STATUS.md'
 # a part that does not read before the write still leaves the path text judged

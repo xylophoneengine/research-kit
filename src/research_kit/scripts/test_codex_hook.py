@@ -376,6 +376,11 @@ def test_shell_write_target_follows_cd_and_workdir() -> None:  # DB-244
         ("cd docs && echo x > STATUS.md", "none"),  # docs/STATUS.md is no ledger file
         ("cd pm && cd .. && echo x >> ledger.jsonl", "none"),
         ("cd pm && echo x > notes.md", "none"),
+        # crit1 M1 (D-543): the name rule needs a change of folder on the line
+        ("bash -c 'printf x > status.md'", "none"),
+        ("mkdir -p out && cd out && echo x > STATUS.md", "none"),
+        ("cd ~/notes && echo x >> STATUS.md", "none"),
+        ("mkdir -p out && cd out; echo x > STATUS.md", "deny"),
     ):
         for harness in ("codex", "claude-code"):  # Claude Code's project: its env
             got: str = decision(hook("pre-tool", bash(r, cmd), harness=harness,
