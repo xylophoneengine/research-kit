@@ -361,6 +361,35 @@ def test_patch_edge_inputs() -> None:  # Review Focus 3
         assert decision(hook("pre-tool", listed)) == "deny", argv
 
 
+def test_shell_write_target_follows_cd_and_workdir() -> None:  # DB-244
+    """A relative write target is read in the folder the shell writes it in: after a
+    plain cd and in tool_input.workdir, on Codex and Claude Code alike; where a cd
+    cannot be read, a file name only rk writes fails closed."""
+    r: Path = ledger_repo()
+    (r / "docs").mkdir()
+    for cmd, want in (
+        ("cd pm && echo x >> ledger.jsonl", "deny"),
+        ("cd pm; printf x | tee -a STATUS.md", "deny"),
+        ("cd pm/stages/01-software-demo && echo x > LEDGER.md", "deny"),
+        ('cd "$HOME/x" && echo x >> ledger.jsonl', "deny"),  # not literal
+        ("bash -c 'cd pm && echo x >> ledger.jsonl'", "deny"),
+        ("cd docs && echo x > STATUS.md", "none"),  # docs/STATUS.md is no ledger file
+        ("cd pm && cd .. && echo x >> ledger.jsonl", "none"),
+        ("cd pm && echo x > notes.md", "none"),
+    ):
+        for harness in ("codex", "claude-code"):  # Claude Code's project: its env
+            got: str = decision(hook("pre-tool", bash(r, cmd), harness=harness,
+                                     CLAUDE_PROJECT_DIR=str(r)))
+            assert got == want, (harness, cmd, got)
+    out: str = hook("pre-tool", bash(r, "cd pm && echo x >> ledger.jsonl"))
+    assert reason(out).startswith("pm/ledger.jsonl and pm/STATUS.md"), out
+    workdir: dict[str, Any] = bash(r, "echo x > ledger.jsonl")
+    workdir["tool_input"]["workdir"] = "pm"
+    assert decision(hook("pre-tool", workdir)) == "deny"
+    workdir["tool_input"]["workdir"] = "docs"
+    assert decision(hook("pre-tool", workdir)) == "none"
+
+
 def test_spawn_names_outside_the_form_are_denied_with_the_form() -> None:  # RF 4
     r: Path = ledger_repo()
     for name in ("T-1", "t-1-jr1", "t_1_JR1", "t_1_", "jr1", ""):

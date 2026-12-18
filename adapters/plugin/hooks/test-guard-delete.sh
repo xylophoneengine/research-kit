@@ -558,7 +558,8 @@ for c in 'git checkout -- a.txt' 'git checkout a.txt' 'git checkout HEAD -- a.tx
   'git diff --name-only | xargs git checkout --' 'git diff --name-only | xargs git checkout' 'ls | xargs git restore' \
   'find . -name a.txt -exec git checkout -- {} +' 'find . -name a.txt -exec git checkout {} \;' \
   'env -C docs git checkout -- b.txt' 'git -C "$R" checkout -- b.txt' 'GIT_WORK_TREE=/x git checkout -- b.txt' 'git --work-tree=/x checkout -- b.txt' \
-  "git -c alias.co='checkout -- a.txt' co" 'git -C docs checkout d.txt' 'git -C docs -C .. checkout a.txt'; do
+  "git -c alias.co='checkout -- a.txt' co" 'git -C docs checkout d.txt' 'git -C docs -C .. checkout a.txt' \
+  'git checkout --ours a.txt' 'git checkout --theirs -- a.txt' 'git restore --ours a.txt' 'git checkout -2 a.txt' 'git restore --theirs .'; do
   T_CWD="$GR" t ask "$c"
 done
 t ask "git -C $GR checkout a.txt"; t ask "cd /x && git -C $GR checkout a.txt"
@@ -598,14 +599,31 @@ for c in 'cd docs && git checkout -- c.txt' 'cd docs && git checkout c.txt' 'cd 
   'git checkout topic --' 'git checkout docs' 'git checkout -' 'git checkout -- b.txt' 'git checkout b.txt' 'git checkout HEAD b.txt' \
   'git checkout -f -- b.txt' 'git checkout' 'git checkout --' 'git checkout HEAD~1' 'git checkout --track origin/docs' \
   'git checkout $BRANCH' 'git restore b.txt' 'git restore --staged a.txt' 'git restore -S a.txt' 'git restore' \
-  'git checkout --ours a.txt' 'git checkout --theirs -- a.txt' 'git restore --ours a.txt' 'git switch topic' 'git switch -c new' \
+  'git checkout --ours b.txt' 'git restore --theirs -- b.txt' 'git switch topic' 'git switch -c new' \
   'git switch -cfix' 'git switch -C docs topic' 'git switch -' 'cd docs && git checkout a.txt' "bash -c 'git checkout a.txt'" \
   'git commit -m "git checkout -- a.txt"' 'git worktree add w topic'; do
   T_CWD="$GR" t none "$c"
 done
 for c in 'git checkout -f topic' 'git switch -f topic' 'git checkout .' 'git checkout -- a.txt' 'git checkout --pathspec-from-file=f' \
-  'git checkout -- $f' 'ls | xargs git checkout --' 'git restore .'; do
+  'git checkout -- $f' 'ls | xargs git checkout --' 'git restore .' 'git checkout --ours .'; do
   T_CWD="$GC" t none "$c"
+done
+# DB-262: --ours / --theirs settle a conflict silently (C9), but from the index they overwrite
+# a change of a file with no conflict. $GM: a merge stopped on c.txt, s.txt changed in the index
+GM="$(mktemp -d)"; gm() { git -C "$GM" -c user.name=pat -c user.email=pat@example.invalid "$@"; }
+{ gm init -q && for f in c.txt s.txt w.txt; do echo base > "$GM/$f"; done && gm add . && gm commit -qm base &&
+  gm checkout -qb topic && echo topic > "$GM/c.txt" && gm commit -qam topic && gm checkout -q - &&
+  echo main > "$GM/c.txt" && gm commit -qam main && ! gm merge -q topic > /dev/null 2>&1 &&
+  echo staged > "$GM/s.txt" && gm add s.txt; } || { echo "FAIL git fixture $GM"; fail=1; }
+for c in 'git checkout --ours c.txt' 'git checkout --theirs -- c.txt' 'git restore --ours c.txt' 'git checkout -3 -- c.txt' \
+  'git checkout --ours -- s.txt' 'git checkout --ours .' 'git restore --theirs .' \
+  'git diff --name-only --diff-filter=U | xargs git checkout --ours --'; do
+  T_CWD="$GM" t none "$c"
+done
+echo mine > "$GM/w.txt"
+for c in 'git checkout --ours -- w.txt' 'git checkout --ours -- c.txt w.txt' 'git restore --theirs w.txt' 'git checkout -2 w.txt' \
+  'git checkout --ours .' 'git diff --name-only --diff-filter=U | xargs git checkout --ours --'; do
+  T_CWD="$GM" t ask "$c"
 done
 git_why() { # git_why <command> [agent_id]: the reason in $GR
   jq -n --arg c "$1" --arg d "$GR" --arg a "${2:-}" '{tool_input:{command:$c},cwd:$d} + (if $a == "" then {} else {agent_id:$a} end)' |
@@ -688,11 +706,10 @@ quick deny $'rm -rf x\n'"$(printf "\$(('((')) %.0s" $(seq 9000))"  # crit1 n1: o
 quick deny "iex @'"$'\n'"$(printf 'Get-Date\n%.0s' $(seq 11000))"$'\nRemove-Item x\n\'@' tp  # crit1 N2
 # hunt finding 6: a Bash write to a file only rk writes (redirection, tee, sed -i, perl -i,
 # the target of cp / ln / install, any mv operand, dd of=, truncate) is denied with the
-# ledger guard's text, as an Edit is; reading or copying it out is not. Ceiling (blind4 m1,
-# crit1 M3): the path text alone is judged, so these pass: cd into pm/ and a relative name
-# (cd pm && echo x >> ledger.jsonl), a symlink (echo x >> entries.jsonl), a name in a
-# variable, writers such as python3 -c "open('pm/ledger.jsonl', 'a')", cp -t DIR, and cp
-# into the folder (cp x pm/)
+# ledger guard's text, as an Edit is; reading or copying it out is not. A relative target is
+# read in the folder the shell writes it in (DB-244: the session's, after a plain cd, links
+# resolved). Ceiling (blind4 m1, crit1 M3): a name in a variable, writers such as python3 -c
+# "open('pm/ledger.jsonl', 'a')", cp -t DIR, and cp into the folder (cp x pm/) pass
 for c in 'echo x >> pm/ledger.jsonl' "sed -i '' 's/open/done/' pm/ledger.jsonl" 'sed -i.bak -e s/a/b/ pm/ledger.jsonl' \
   'printf x > ./pm/STATUS.md' 'echo x | tee -a pm/ledger.jsonl' 'cp /tmp/l.jsonl pm/ledger.jsonl' \
   'mv pm/ledger.jsonl /tmp/old' 'mv new.jsonl pm/ledger.jsonl' "perl -pi -e 's/a/b/' pm/ledger.jsonl" \
@@ -721,6 +738,23 @@ done
 # outside a repo with a ledger the rule is off, as the ledger guard is; in a subfolder it holds
 CLAUDE_PROJECT_DIR="$(mktemp -d)" t none 'echo x >> pm/ledger.jsonl'
 mkdir -p "$CLAUDE_PROJECT_DIR/paper"; CLAUDE_PROJECT_DIR="$CLAUDE_PROJECT_DIR/paper" t deny 'echo x >> ../pm/ledger.jsonl'
+# DB-244: after a plain cd, in the session's folder and through a link; where a cd or bash -c
+# leaves the folder unknown, a relative name only rk writes fails closed
+mkdir -p "$CLAUDE_PROJECT_DIR/docs" "$CLAUDE_PROJECT_DIR/pm/stages/07-x"
+ln -s "$CLAUDE_PROJECT_DIR/pm/ledger.jsonl" "$CLAUDE_PROJECT_DIR/entries.jsonl"
+for c in 'cd pm && echo x >> ledger.jsonl' 'cd pm; tee -a STATUS.md < x' 'cd ./pm/ && cp x inbox.jsonl' \
+  'cd pm/stages/07-x && echo x > LEDGER.md' 'cd docs && cd ../pm && echo x >> ledger.jsonl' 'echo x >> entries.jsonl' \
+  'cd "$D" && echo x >> ledger.jsonl' "bash -c 'cd pm && echo x >> ledger.jsonl'" 'cd nowhere; echo x > STATUS.md'; do
+  t deny "$c"; ta deny "$c"
+done
+T_CWD="$CLAUDE_PROJECT_DIR/pm" t deny 'echo x >> STATUS.md'
+# a part that does not read before the write still leaves the path text judged
+t deny "bash -c 'echo \"x'; echo x >> pm/ledger.jsonl"; ta deny "bash -c 'echo \"x'; echo x >> pm/ledger.jsonl"
+for c in 'cd docs && echo x > STATUS.md' 'cd pm && cd .. && echo x >> ledger.jsonl' 'cd pm && echo x > notes.md' \
+  'echo x >> ledger.jsonl' 'cd /tmp && echo x > STATUS.md' 'cd pm && cat ledger.jsonl > /tmp/x'; do
+  t none "$c"
+done
+rm "$CLAUDE_PROJECT_DIR/entries.jsonl"
 # ---- exp7 (T-275) R5: rk missing (no RK_BIN file, no rk on PATH, none in ~/.local/bin):
 # the guard needs no rk, every verdict stays; a ledger write's reason ends with the install
 # line (D-284); a linked worktree finds the main checkout's ledger without rk.

@@ -868,6 +868,10 @@ def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, 
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "git status",
                                               "workdir": tmp}, child=True))
     assert cx.reason(out) == hook_mod.TEAM_DENY, out
+    # DB-244: a relative write target is read in workdir (blind10 F8's form)
+    out = oc("pre-tool", oc_tool(r, "shell", {"command": "echo x > ledger.jsonl",
+                                              "workdir": "pm"}))
+    assert cx.reason(out).startswith("pm/ledger.jsonl and pm/STATUS.md"), out
     out = oc("pre-tool", spawn_in(r, "T-999", child=True))  # a child's: no check
     assert out == "", out
     out = oc("pre-tool", spawn_in(r, "T-1", "write REPORT.md"))  # advisory

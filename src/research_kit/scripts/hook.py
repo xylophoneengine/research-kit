@@ -93,7 +93,8 @@ STDIN_CWD: frozenset[str] = frozenset({"codex", "opencode", "vibe"})
 # asks: git worktree remove, branch -d, reset --hard, stash drop / clear, rk teardown
 # --run (I2, T-303: its plan, without --run, gets no opinion), and git checkout of
 # paths or -f, git restore, git switch -f / --discard-changes when git status shows a
-# change they would overwrite (DB-260: _overwritten, _would_lose). Ceiling
+# change they would overwrite (DB-260: _overwritten, _would_lose; with --ours /
+# --theirs only a change outside the index of a file with no conflict, DB-262). Ceiling
 # (D-264, DB-100): git checkout <file> where the folder is unknown, inside bash -c or
 # ssh and after a cd that _cd_to or `follow` in _Judge.line does not follow (there only
 # -- <path>, a PATH_WORD, a second operand or -f count); git checkout "$f", which may be
@@ -101,7 +102,7 @@ STDIN_CWD: frozenset[str] = frozenset({"codex", "opencode", "vibe"})
 # moves away before the cd, or that CDPATH finds elsewhere; a cd inside eval or a
 # sourced script (eval 'cd x'; git ... and source x.sh; git ...: the guard still reads
 # the old folder); git checkout -p / restore -p without a path, --ours / --theirs of a
-# file without a conflict, an untracked file that a checkout overwrites, git reset
+# file with a conflict, an untracked file that a checkout overwrites, git reset
 # --merge, git checkout-index -f, shred -u, git update-ref -d, bash <(...), Python
 # from-imports (from os import remove), node / perl code in a script file, on stdin or
 # under a computed or aliased name, bun's own delete calls (Bun.$, Bun.file().delete():
@@ -220,6 +221,8 @@ GIT_OVER_LONG: frozenset[str] = frozenset({
     "--orphan", "--conflict", "--pathspec-from-file", "--source", "--create",
     "--force-create", "--unified", "--inter-hunk-context",
 })
+# git status --porcelain codes of an unmerged file (a conflict --ours / --theirs settle)
+UNMERGED: frozenset[str] = frozenset({"DD", "AU", "UD", "UA", "DU", "AA", "UU"})
 # after one of these the folder of the rest of the line is unknown, unless it is a plain
 # cd (_cd_to, DB-260); before the command word, env -C, sudo -D and GIT_DIR=... move git
 # away for that command
@@ -650,12 +653,14 @@ def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
     # +15-17 ms with /usr/bin/python3 (crit12; a per-session cache could save it)
     import subprocess
 
+    cut: bool = False  # the budget, not `timeout`, bounds this call (DB-229)
     if _START:  # the run's shared budget (HOOK_BUDGET) bounds this call too
         left: float = HOOK_BUDGET - (time.monotonic() - _START[0])
         if left <= 0:
-            _HUNG[0] = True
+            _HUNG[0] = _SPENT[0] = True
             return 124, ""
-        timeout = left if timeout is None else min(timeout, left)
+        cut = timeout is None or left < timeout
+        timeout = left if cut else timeout
     try:
         r: subprocess.CompletedProcess[bytes] = subprocess.run(
             # "replace": a lone surrogate in the text must not crash the hook
@@ -666,6 +671,7 @@ def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
         )
     except subprocess.TimeoutExpired:
         _HUNG[0] = True
+        _SPENT[0] = _SPENT[0] or cut
         return 124, ""
     except OSError as e:
         return 127, f"{args[0]}: {e.strerror}\n"
@@ -776,6 +782,7 @@ HOOK_BUDGET: float = 24.0  # seconds all rk, git and ps calls of one `rk hook` r
 _START: list[float] = []  # set by main(); a direct call (the tests) has no shared budget
 RK_TIMEOUT: float = 10.0  # seconds any other rk call may take (RK_HOOK_TIMEOUT)
 _HUNG: list[bool] = [False]  # an rk call ran out of time: no further rk call
+_SPENT: list[bool] = [False]  # HOOK_BUDGET, not a call's own timeout, ran out (DB-229)
 
 
 def _pointers(root: str, sid: str, kind: str, budget: int, text: str) -> str:
@@ -814,6 +821,16 @@ def _rk_timeout() -> float:
     """RK_TIMEOUT, or RK_HOOK_TIMEOUT (`_seconds`): the bound of an rk call other
     than the pointers."""
     return _seconds("RK_HOOK_TIMEOUT", RK_TIMEOUT)
+
+
+def _late(what: str = "rk") -> str:
+    """Why `what` gave nothing: it did not answer in its own timeout, or the run's
+    shared HOOK_BUDGET ran out first (DB-229)."""
+    if _SPENT[0]:
+        return (
+            f"this hook run's {HOOK_BUDGET:g} s budget ran out before {what} answered"
+        )
+    return f"{what} did not answer in {_rk_timeout():g} s"
 
 
 def _slow_rk() -> str:
@@ -1620,6 +1637,7 @@ class _Judge:
         self.loses: bool = False
         self.unread: str = ""  # why a part could not be read (ask), when no deny
         self.ledger: str = ""  # guarded_file of a file the command writes (finding 6)
+        self.known: bool = bool(cwd)  # the line's own folder is known (DB-244)
         self.work: list[int] = [0]
         self.seen: set[tuple[str, bool, bool]] = set()  # judged once (crit1 B1)
 
@@ -1654,6 +1672,8 @@ class _Judge:
                 c.writes = c.writes or tee and any(
                     not a.startswith(("-", "/dev/")) for a in c.argv[1:]
                 )
+                # the path text first, for every command: a part that does not read
+                # stops the walk below (DB-244 adds the folder there)
                 for f in [*c.targets, *_written(c.argv, win)]:
                     self.ledger = self.ledger or guarded_file(f) or ""
         cmds: list[_Cmd] = [c for _, pipe in pipes for c in pipe]
@@ -1688,6 +1708,8 @@ class _Judge:
                 self.fed = any(_name(w, win) in ("xargs", "parallel") for w in pre)
                 if any(AWAY.match(w) for w in pre):
                     self.cwd = ""
+                for f in [*c.targets, *_written(c.argv, win)]:
+                    self.ledger = self.ledger or self._guarded(f)
                 wl, opaque = _wrapper_lines(c.words, win)
                 self.deny = self.deny or opaque
                 for ln in wl:
@@ -1743,6 +1765,23 @@ class _Judge:
                     raise
                 except _Unreadable as e:
                     self.unread = self.unread or str(e)
+
+    def _guarded(self, f: str) -> str:
+        """guarded_file of a file the shell writes in self.cwd (DB-244): a relative
+        literal `f` is joined to that folder (links resolved too). Where a cd, a
+        wrapper or bash -c left the folder unknown although the line's own was known,
+        a relative literal `f` whose name is one only rk writes counts as that file
+        (fails closed, as _patch_deny)."""
+        what: str | None = guarded_file(f)
+        if what or os.path.isabs(f) or SHELL_WORD.search(f):
+            return what or ""
+        if self.cwd:
+            p: str = os.path.join(self.cwd, f)
+            what = guarded_file(p) or guarded_file(os.path.realpath(p))
+        elif self.known:
+            name: str = ntpath.basename(f)
+            what = guarded_file(f"pm/{name}") or guarded_file(f"pm/stages/s/{name}")
+        return what or ""
 
     def _cmd(self, words: list[str], depth: int, win: bool) -> None:
         """A simple command from its words: the lines its wrappers run (DB-166), then
@@ -1938,8 +1977,8 @@ class _Judge:
                 "commits (git reflog)"
             )
         elif sub in ("checkout", "restore", "switch"):
-            over: list[str] | None = _overwritten(sub, more, cwd, self.fed)
-            if over is not None and _would_lose(over, cwd):
+            over, settle = _overwritten(sub, more, cwd, self.fed)
+            if over is not None and _would_lose(over, cwd, settle):
                 what: str = " ".join(over).replace(SUB, "...") or "every tracked file"
                 self.loses = True
                 self.asks.append(
@@ -1996,10 +2035,12 @@ def _git_out(cwd: str, args: list[str]) -> tuple[int, str]:
     return got
 
 
-def _would_lose(paths: list[str], cwd: str) -> bool:
+def _would_lose(paths: list[str], cwd: str, settle: bool = False) -> bool:
     """A tracked file in `paths` (none, or one the shell still changes: in the whole
     tree) has uncommitted changes, or git cannot tell: the folder is unknown, git
-    fails or takes over 2 s (DB-260)."""
+    fails or takes over 2 s (DB-260). `settle` (--ours / --theirs, C9): the files
+    come from the index, so an unmerged file (settled) and one changed only in the
+    index lose nothing; any other change does (DB-262)."""
     if not cwd:
         return True
     if any(SHELL_WORD.search(p) for p in paths):
@@ -2007,7 +2048,10 @@ def _would_lose(paths: list[str], cwd: str) -> bool:
     rc, out = _git_out(
         cwd, ["status", "--porcelain", "-z", "--untracked-files=no", "--", *paths]
     )
-    gone: list[str] = [e for e in out.split("\0") if e]
+    gone: list[str] = [
+        e for e in out.split("\0")
+        if e and not (settle and (e[:2] in UNMERGED or e[1:2] == " "))
+    ]
     if rc != 0 or any(e[:2] not in (" D", "D ") for e in gone):
         return True
     if not gone:
@@ -2044,11 +2088,12 @@ def _cd_to(words: list[str], cwd: str) -> str:
 
 def _overwritten(
     sub: str, words: list[str], cwd: str, fed: bool
-) -> list[str] | None:
+) -> tuple[list[str] | None, bool]:
     """The paths whose files `git <sub> <words>` (checkout, restore or switch, in
     `cwd`) overwrites: [] for every tracked file, None for no file (it switches or
-    creates a branch, changes the index only, or settles a conflict). `fed`: xargs
-    adds words, so the paths are unknown: every file."""
+    creates a branch, changes the index only); and whether it settles a conflict
+    (--ours / --theirs: see _would_lose). `fed`: xargs adds words, so the paths are
+    unknown: every file."""
     opts: list[str] = []  # each short option on its own, a long one without =value
     ops: list[str] = []
     after: list[str] | None = None  # the words after --
@@ -2074,21 +2119,20 @@ def _overwritten(
         return any(o in names or _long(o, names) for o in opts)
 
     force: bool = has("-f", "--force")
+    settle: bool = has("-2", "-3", "--ours", "--theirs")  # C9, DB-262
     if sub == "switch":
-        return [] if force or has("--discard-changes") else None
-    if has("-2", "-3", "--ours", "--theirs"):  # settles a conflict (C9)
-        return None
+        return ([] if force or has("--discard-changes") else None), False
     if sub == "restore":
         if has("-S", "--staged") and not has("-W", "--worktree"):
-            return None
+            return None, settle
         paths: list[str] = ops + (after or [])
     elif after is not None:  # what stands before -- is a commit
         paths = after
     else:  # git checkout <commit> <path>...: from the second word on always paths
         paths = ops if ops and _is_path(ops[0], cwd) else ops[1:]
     if fed or has("--pathspec-from-file") or (force and not paths):
-        return []
-    return paths or None
+        return [], settle
+    return paths or None, settle
 
 
 def _is_path(word: str, cwd: str) -> bool:
@@ -3335,9 +3379,8 @@ def _brief_check(
         )
         if _HUNG[0]:  # rk is installed, only slow: no install line (DB-174)
             why = (
-                f"A team brief is checked by rk brief-check; rk did not answer in "
-                f"{_rk_timeout():g} s, so the brief is refused; send it again once "
-                f"rk answers. {_slow_rk()}"
+                f"A team brief is checked by rk brief-check; {_late()}, so the brief "
+                f"is refused; send it again once rk answers. {_slow_rk()}"
             )
         elif rc == 0:
             return 0
@@ -3601,7 +3644,7 @@ def _rk_part(args: list[str], root: str) -> str:
     answer in time (DB-199: never an empty section without a word)."""
     rc, out = _rk_run(args, root)
     if rc == 124:
-        return f"(rk did not answer in {_rk_timeout():g} s: nothing from rk here)\n"
+        return f"({_late()}: nothing from rk here)\n"
     if rc == 127 and not out:  # _rk_run found no rk
         return "(rk not found: nothing from rk here)\n"
     if rc == 127:  # _run: rk was found but could not be started (DB-233)
@@ -3630,8 +3673,7 @@ def snapshot(root: str, tok: str) -> str:
         rc, out = _run(["git", "-C", root, "status", "--short"], root,
                        env={**os.environ, "LC_ALL": "C"}, timeout=_rk_timeout())
         if rc == 124:
-            wait: float = _rk_timeout()
-            out = f"(git did not answer in {wait:g} s: nothing from git here)\n"
+            out = f"({_late('git')}: nothing from git here)\n"
         elif rc == 127:
             out = "(git not found: nothing from git here)\n"
         elif rc != 0 and "not a git repository" in out:  # a line, not git's text
@@ -3765,8 +3807,7 @@ def handoff(mode: str) -> int:
         # DB-175: an rk call ran out of time, the block is cut short; one line says so,
         # shown as R6 shows a missing rk (start: to the user too; post: context)
         hung: str = (
-            f"[research-kit] rk did not answer in {_rk_timeout():g} s: the start "
-            f"block is cut short. {_slow_rk()}"
+            f"[research-kit] {_late()}: the start block is cut short. {_slow_rk()}"
         )
         if mode == "start":
             print(json.dumps({"systemMessage": hung, "hookSpecificOutput": {

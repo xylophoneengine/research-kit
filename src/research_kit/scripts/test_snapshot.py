@@ -160,6 +160,53 @@ def test_a_hung_rk_leaves_a_line_each_and_ends_in_time() -> None:
     assert want in body, body
 
 
+def test_a_spent_budget_is_named_not_the_timeout() -> None:  # DB-229
+    """A call the run's shared budget skips or cuts names the budget, not the
+    per-call RK_HOOK_TIMEOUT (in process: only `rk hook` sets the budget's start)."""
+    import importlib.util
+    import os
+    import time
+    from importlib.machinery import ModuleSpec
+    from types import ModuleType
+
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+        "rk_hook", HERE / "hook.py"
+    )
+    assert spec is not None and spec.loader is not None
+    hook: ModuleType = importlib.util.module_from_spec(spec)
+    sys.modules["rk_hook"] = hook
+    spec.loader.exec_module(hook)
+    r: Path = repo("spent")
+    slow: Path = wrapper("slow-spent", "exec sleep 30\n")
+    note: str = (
+        f"(this hook run's {hook.HOOK_BUDGET:g} s budget ran out before rk answered: "
+        "nothing from rk here)\n"
+    )
+    old: str | None = os.environ.get("RK_BIN")
+    try:
+        # skipped: nothing is left; cut: 1 s is left, under the 10 s per call
+        for rk, gone in ((REAL, hook.HOOK_BUDGET + 1), (slow, hook.HOOK_BUDGET - 1)):
+            os.environ["RK_BIN"] = str(rk)
+            hook._START[:] = [time.monotonic() - gone]
+            hook._HUNG[0] = hook._SPENT[0] = False
+            t0: float = time.monotonic()
+            got: str = hook._rk_part(["list"], str(r))
+            assert got == note and time.monotonic() - t0 < 5, (rk, got)
+        hook._START[:] = []  # no budget: the per-call timeout ran out
+        hook._HUNG[0] = hook._SPENT[0] = False
+        os.environ["RK_HOOK_TIMEOUT"] = "1"
+        got = hook._rk_part(["list"], str(r))
+        assert got == "(rk did not answer in 1 s: nothing from rk here)\n", got
+    finally:
+        hook._START[:] = []
+        hook._HUNG[0] = hook._SPENT[0] = False
+        os.environ.pop("RK_HOOK_TIMEOUT", None)
+        if old is None:
+            os.environ.pop("RK_BIN", None)
+        else:
+            os.environ["RK_BIN"] = old
+
+
 def test_no_inner_rk_leaves_a_line_each() -> None:  # crit14 m2
     r: Path = repo("norkbin")
     assert run(["handoff", "snapshot"], r, RK_BIN="/nonexistent/rk").returncode == 0
