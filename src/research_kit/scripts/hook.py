@@ -2366,11 +2366,12 @@ def deletes(cmd: str, powershell: bool = False) -> bool:
 # shell options the user set (zsh GLOB_SUBST makes a plain $v a pattern); a link or
 # hard link into the repo made outside this rule (cp copies no link, ln is not here).
 # the refusal's fixed tail; _team_text puts the failing part before it (D-546)
-TEAM_DENY: str = (
-    "A write inside your task worktree runs as rk run -C <task worktree> -- <command> "
-    "(macOS, Linux); "
-    "put anything else as a plain line with absolute paths in a file, send the path, "
-    "go on with what does not wait."
+TEAM_DENY: str = (  # D-573: rk run for any line, with or without a task worktree
+    "Any line, reads included, also runs sandboxed (macOS, Linux): "
+    "rk run -- sh -c '<line>' writes only to temp folders, "
+    "rk run -C <task worktree> -- sh -c '<line>' in that worktree too. "
+    "What needs more (network, other writes) or is refused goes as a plain line with "
+    "absolute paths in a file: send the path, go on with what does not wait."
 )
 TEAM_MAX: int = 4000
 # D-546: what may follow a D-292 form in its pipeline; each judged as in I8 (class A,

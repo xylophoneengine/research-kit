@@ -285,7 +285,7 @@ harness:
 | `rk guide [<topic>]` | The long texts the rules point at; no topic lists them. |
 | `rk handoff snapshot` | Writes the compaction state file by hand. |
 | `rk task-brief T-3 --to jr1` | Writes one task's brief for a teammate into the team report folder. |
-| `rk run -C wt -- python3 plot.py` | Runs one command in a task worktree (`-C` names it, else the current folder's) under an OS sandbox: it can write only there and in the shared temp folders, and reach no daemon and no network, no DNS on Linux (pip installs, ssh, podman, tmux fail with "Operation not permitted": those go to the lead); Python's multiprocessing Manager fails too, on Linux with Python 3.14+ also the default process pool; signals stay open (macOS, Linux 6.7+). |
+| `rk run -C wt -- python3 plot.py` | Runs one command, any line a teammate is refused, reads included (`rk run -- sh -c '<line>'`), under an OS sandbox: in a task worktree (`-C` names it, else the current folder's) it can write only there and in the shared temp folders, elsewhere only in the temp folders; it can reach no daemon and no network, no DNS on Linux (pip installs, ssh, podman, tmux fail with "Operation not permitted": those go to the lead); Python's multiprocessing Manager fails too, on Linux with Python 3.14+ also the default process pool; signals stay open (macOS, Linux 6.7+). |
 
 The agents log and close entries with the rest; every command has `--help`.
 All of them: [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md) and

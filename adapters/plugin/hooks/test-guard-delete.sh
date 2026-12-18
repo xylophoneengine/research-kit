@@ -1048,7 +1048,7 @@ for c in 'rk show D-489; ls /w/pm/worktrees/' 'python3 -I /w/scripts/test_openco
   tm deny "$c"
 done
 # the refusal names where the line left the rule and the way out (D-546)
-TAIL='A write inside your task worktree runs as rk run -C <task worktree> -- <command> (macOS, Linux); put anything else as a plain line with absolute paths in a file, send the path, go on with what does not wait.'
+TAIL="Any line, reads included, also runs sandboxed (macOS, Linux): rk run -- sh -c '<line>' writes only to temp folders, rk run -C <task worktree> -- sh -c '<line>' in that worktree too. What needs more (network, other writes) or is refused goes as a plain line with absolute paths in a file: send the path, go on with what does not wait."
 LEFT="Hand it to the lead: this line leaves the teammates' read-only list at"
 FILT='(only a pipe into cut, egrep, fgrep, grep, head, nl, sort, tail, tr, uniq, wc may follow)'
 treason() { jq -n --arg c "$1" '{tool_input:{command:$c},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
