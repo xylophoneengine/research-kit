@@ -126,11 +126,13 @@ start method works). Not limited: the temp folders,
 which every session shares (read a teammate's temp script before you run it), and
 signals (`pkill` can stop your other processes). The guard passes a single
 `rk run -- ...` or `rk run -C <path> -- ...` line without `VAR=` words (the path
-plain or single-quoted, nothing the shell expands), alone or piped into read-only
-filters (grep, head, tail, wc and the like), to the normal permission check; any
-other compound line (`cd <worktree> && rk run ...` too) is refused as before. Where
-no sandbox can be applied, rk run refuses with one line ending `hand the line to the lead as a plain line.` (not
-in a linked worktree, Windows, Linux older than 6.7 or without Landlock, inside
+plain or quoted, nothing the shell expands: $, backtick, glob, brace list, leading
+~), alone or piped into read-only filters (grep, head, tail, wc and the like), to
+the normal permission check; any other compound line (`cd <worktree> && rk run
+...` too) is refused as before. Where no sandbox can be applied, rk run refuses
+with one line ending `hand the line to the lead as a plain line.` (not in a linked
+worktree on a task branch t/<T-id>, so never your dev worktree; Windows, Linux
+older than 6.7 or without Landlock, inside
 another sandbox such as the agent tool's own), and the line comes to you as
 before. For a teammate that runs scripts in its task worktree,
 add to the brief appends: `In your task worktree run a script that writes there

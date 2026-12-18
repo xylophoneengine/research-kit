@@ -69,6 +69,15 @@ def worktree() -> tuple[Path, Path, Path]:
     return main, wt, out
 
 
+def add_worktree(main: Path, path: Path, args: list[str]) -> Path:
+    """One more linked worktree of `main` at `path` (git worktree add `args`)."""
+    p: subprocess.CompletedProcess[str] = git(
+        ["worktree", "add", "-q", str(path), *args], main
+    )
+    assert p.returncode == 0, p.stderr
+    return path
+
+
 def rk_run(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     """`rk run <args>` through this folder's rk.py."""
     return subprocess.run([PY, "-I", str(HERE / "rk.py"), "run", *args], cwd=cwd,
@@ -142,7 +151,10 @@ def test_dash_c_refuses_what_is_no_task_worktree() -> None:
     (out / "fake" / ".git").write_text(
         f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n"
     )
-    for where in (out, main, out / "fake", Path("/nowhere/wt")):
+    no_wt: str = "folder is not inside a linked git worktree (name the task"
+    for where, says in ((out, no_wt), (main, no_wt), (out / "fake", no_wt),
+                        (Path("/nowhere/wt"), "folder does not exist"),
+                        (wt / ".git", "path is not a folder")):
         p: subprocess.CompletedProcess[str] = rk_run(
             ["-C", str(where), "--", *write(wt / "no.txt")], wt
         )
@@ -151,10 +163,38 @@ def test_dash_c_refuses_what_is_no_task_worktree() -> None:
             "hand the line to the lead as a plain line."
         ), p.stderr
         assert len(p.stderr.strip().splitlines()) == 1, p.stderr
-        says: str = ("is not inside a linked git worktree (name the task"
-                     if where.exists() else "does not exist")
-        assert not SANDBOXED or f"the -C folder {says}" in p.stderr, p.stderr
+        assert not SANDBOXED or f"the -C {says}" in p.stderr, p.stderr
     assert not (wt / "no.txt").exists()
+
+
+def test_only_a_worktree_on_a_task_branch_runs() -> None:
+    """D-563: with or without -C, rk run refuses a worktree whose branch does not
+    start with t/ (the lead's dev worktree) and a detached one; one on t/x runs."""
+    main, wt, out = worktree()
+    ok: Path = add_worktree(main, wt.parent / "ok", ["-b", "t/x"])
+    assert sb.task_worktree(str(ok)) == ok
+    for name, args in (("dev", ["-b", "dev"]), ("det", ["--detach"])):
+        path: Path = add_worktree(main, wt.parent / name, args)
+        try:
+            sb.task_worktree(str(path))
+        except sb.Refused as e:
+            assert "not on a task branch t/<T-id>" in str(e), e
+        else:
+            raise AssertionError(f"{name} taken for a task worktree")
+        for cwd, dash_c in ((path, []), (out, ["-C", str(path)])):
+            p: subprocess.CompletedProcess[str] = rk_run(
+                [*dash_c, "--", *write(path / "no.txt")], cwd
+            )
+            assert p.returncode == sb.REFUSED, (name, dash_c, p)
+            assert len(p.stderr.strip().splitlines()) == 1, p.stderr
+            assert not SANDBOXED or "not on a task branch t/<T-id>" in p.stderr, p
+        assert not (path / "no.txt").exists()
+    if not SANDBOXED:
+        return
+    for cwd, dash_c in ((ok, []), (out, ["-C", str(ok)])):
+        p = rk_run([*dash_c, "--", PY, "-c", "open('y.txt', 'a').write('x')"], cwd)
+        assert p.returncode == 0, p
+    assert (ok / "y.txt").read_text() == "xx"
 
 
 def test_task_worktree_found_from_a_subfolder() -> None:

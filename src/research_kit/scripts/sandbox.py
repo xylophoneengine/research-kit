@@ -25,10 +25,10 @@ works).
 macOS: /usr/bin/sandbox-exec with a profile that allows by default (survey M1: any
 script runs) and denies every write except there. Linux: Landlock ABI 4 or newer
 (kernel 6.7+: below it TCP cannot be denied) plus the seccomp filter, both applied in
-the forked child before exec. Elsewhere, outside a linked worktree, or where the
-sandbox cannot be applied (no Landlock, an older ABI, already inside a sandbox that
-forbids another one: survey X1), rk run refuses with one line and exit 126: the line
-goes to the lead as before (fail closed).
+the forked child before exec. Elsewhere, outside a linked worktree on a task branch
+t/<T-id> (D-563), or where the sandbox cannot be applied (no Landlock, an older ABI,
+already inside a sandbox that forbids another one: survey X1), rk run refuses with
+one line and exit 126: the line goes to the lead as before (fail closed).
 
 Paths come from the files and the system only, never from the caller's environment
 (GIT_DIR, TMPDIR and HOME could name any folder). Caches that tools write under the
@@ -166,7 +166,8 @@ class _SockFprog(ctypes.Structure):
 def task_worktree(cwd: str, what: str = "the current folder") -> Path:
     """The top folder of the linked git worktree that holds `cwd` (`what` in the
     refusal), read from its `.git` pointer file and the back link in the main repo's
-    git folder."""
+    git folder; its HEAD must be a task branch t/<T-id> (D-563: not the lead's dev
+    worktree, not a detached HEAD)."""
     here: Path = Path(os.path.realpath(cwd))
     for d in (here, *here.parents):
         dot: Path = d / ".git"
@@ -189,6 +190,12 @@ def task_worktree(cwd: str, what: str = "the current folder") -> Path:
             raise Refused("the worktree holds the main repository")
         if str(d) in ("/", _home()):
             raise Refused("the worktree is the home or root folder")
+        try:
+            head: str = (gd / "HEAD").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            head = ""
+        if not head.startswith("ref: refs/heads/t/"):
+            raise Refused("the worktree is not on a task branch t/<T-id>")
         return d
     raise Refused(f"{what} is not inside a linked git worktree (name the task "
                   "worktree: rk run -C <task worktree> -- <command>)")
@@ -453,9 +460,11 @@ def main(argv: list[str]) -> int:
             )
         if where is None:
             top: Path = task_worktree(os.getcwd())
-        elif not os.path.isdir(where):
-            raise Refused("the -C folder does not exist")
-        else:
+        else:  # crit3 F2: resolved once, so the folder checked is the one started in
+            where = os.path.realpath(where)
+            if not os.path.isdir(where):
+                raise Refused("the -C path is not a folder" if os.path.exists(where)
+                              else "the -C folder does not exist")
             top = task_worktree(where, "the -C folder")
         return run(argv[1:], top, temp_roots(), where)
     except Refused as e:

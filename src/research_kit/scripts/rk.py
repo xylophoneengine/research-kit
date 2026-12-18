@@ -234,7 +234,8 @@ each command prints its options with --help):
       DNS only on macOS: D-552): sandbox-exec on macOS, Landlock ABI 4+ with a
       seccomp filter on Linux; home caches go to a temp folder of the run; exit =
       the command's; exit 126 with one `rk run: ...; hand the line to the lead`
-      line when no sandbox can be applied: not in a linked worktree, another OS,
+      line when no sandbox can be applied: not in a linked worktree on a task
+      branch t/<T-id> (D-563), another OS,
       no Landlock or ABI < 4, inside another sandbox)
 
 Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
