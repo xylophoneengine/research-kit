@@ -202,12 +202,17 @@ def stubs(
         class VectorsError(Exception):
             pass
 
-        def _load_default(folder: Path) -> str:
+        def emb(texts: list[str], is_query: bool) -> list[bytes]:
+            calls.append(("run", len(texts), is_query))
+            return [b"\0" * 4 for _ in texts]
+
+        def _load_default(folder: Path) -> Callable[[list[str], bool], list[bytes]]:
             calls.append(("load", folder.name))
-            return "emb"
+            return emb
 
         def _embed(con: Any, model: str, emb: Any, docs: Any, cap: Any = 64) -> Any:
-            calls.append(("embed", model, emb, len(docs), cap))
+            name: str = getattr(emb, "__name__", str(emb))
+            calls.append(("embed", model, name, len(docs), cap))
             return (len(docs), 0)
 
         vx.VectorsError = VectorsError
@@ -707,6 +712,56 @@ def test_status_prints_four_lines_and_never_fetches() -> None:  # R17, D-347
         (_folder() / "tokenizer.json").write_bytes(b"z" * len(FILES["tokenizer.json"]))
         line: str = _run("status", "--repo", str(repo))[1].splitlines()[1]
         assert "tokenizer.json" in line and "SHA-256" in line, line  # hash checked
+
+
+def test_status_loads_the_model_for_real() -> None:  # D-530, DB-264
+    """Files that pass are not enough: status loads the model through
+    vectors.load() and embeds one query; "ok" only when both work, else the
+    one-line reason rk find gives. Missing files or packages: no load."""
+    with env() as d:
+        repo: Path = _repo(d, {"pm": "tracked", "semantic": SETUP})
+        with stubs() as calls:
+            lines: list[str] = _run("status", "--repo", str(repo))[1].splitlines()
+            assert "missing" in lines[1], lines  # the file reason, no load
+            assert not [c for c in calls if c[0] == "load"], calls
+        _put(FILES)
+        with stubs() as calls:
+            rc, out = _run("status", "--repo", str(repo))
+            assert rc == 0 and out.splitlines()[1] == f"model: {_folder()} ok", out
+            assert ("load", _folder().name) in calls and ("run", 1, True) in calls
+
+        def broken(folder: Path) -> Any:
+            raise sys.modules["rk_vectors"].VectorsError(
+                f"{folder.name}: model does not load: no enable_truncation"
+            )
+
+        with stubs(load=broken):
+            rc, out = _run("status", "--repo", str(repo))
+        assert rc == 0 and len(out.splitlines()) == 4, out
+        assert out.splitlines()[1] == (
+            f"model: {_folder()} does not load: {_folder().name}: model does not "
+            "load: no enable_truncation"
+        ), out
+
+        class Ort(Exception):  # an onnxruntime error in the first run
+            pass
+
+        def runs_badly(folder: Path) -> Any:
+            def emb(texts: list[str], is_query: bool) -> list[bytes]:
+                raise Ort("Non-zero status code\nnode x")
+
+            return emb
+
+        with stubs(load=runs_badly):
+            line: str = _run("status", "--repo", str(repo))[1].splitlines()[1]
+        assert line == (
+            f"model: {_folder()} does not load: Ort: Non-zero status code node x"
+        ), line
+        with env(have=lambda p: False) as d2, stubs() as calls:
+            _put(FILES)
+            out = _run("status", "--repo", str(_repo(d2, {"semantic": SETUP})))[1]
+            assert out.splitlines()[1] == f"model: {_folder()} ok", out
+            assert not [c for c in calls if c[0] == "load"], calls  # no packages
 
 
 def test_status_with_an_unknown_setup_gives_the_reason() -> None:  # crit7 F2
