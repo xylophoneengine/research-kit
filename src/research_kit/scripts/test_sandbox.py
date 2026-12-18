@@ -10,8 +10,10 @@ as its temp folder)."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import importlib.util
+import io
 import json
 import os
 import socket
@@ -89,6 +91,28 @@ def write(path: Path) -> list[str]:
     return [PY, "-c", f"open({str(path)!r}, 'w').write('x')"]
 
 
+def main_in(cwd: Path, args: list[str], temps: list[Path]) -> tuple[int, str]:
+    """sb.main(args) (rk run's entry) in `cwd` with `temps` as the temp roots, so a
+    test folder (itself under a temp root) is no temp folder; (exit code, stderr
+    rk run printed)."""
+    here: str = os.getcwd()
+    roots: Callable[[], list[Path]] = sb.temp_roots
+    err: io.StringIO = io.StringIO()
+
+    def given() -> list[Path]:
+        return temps
+
+    try:
+        os.chdir(cwd)
+        sb.temp_roots = given
+        with contextlib.redirect_stderr(err):
+            rc: int = sb.main(args)
+    finally:
+        os.chdir(here)
+        sb.temp_roots = roots
+    return rc, err.getvalue()
+
+
 def test_usage() -> None:
     assert sb.main([]) == 2
     assert sb.main(["python3"]) == 2
@@ -116,12 +140,16 @@ def test_refuses_on_other_os() -> None:
 def test_temp_only_run_outside_a_task_worktree() -> None:
     """D-573: without -C, a folder that is no task worktree (the main checkout, a
     plain folder, a git folder) gets a temp-only run: one notice line first, the
-    command runs there and its exit code passes through; another OS refuses."""
+    command runs there, cannot write there (crit5 m3) and its exit code passes
+    through; another OS refuses."""
     main, wt, out = worktree()
+    tmp: Path = out.parent / "tmp"
+    tmp.mkdir()
     code: str = (
         "import os, tempfile; open(os.path.join(tempfile.gettempdir(), 'f'), 'w')"
         ".write('x'); print(os.getcwd())"
     )
+    assert "your task worktree" in sb.TEMP_ONLY, sb.TEMP_ONLY  # crit5 B1
     for cwd in (main, out, main / ".git"):
         p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code], cwd)
         if not SANDBOXED:
@@ -131,6 +159,9 @@ def test_temp_only_run_outside_a_task_worktree() -> None:
         assert p.returncode == 0, (cwd, p)
         assert p.stderr.splitlines() == [sb.TEMP_ONLY], p.stderr
         assert p.stdout.strip() == str(cwd), p.stdout
+        rc, err = main_in(cwd, ["--", *write(cwd / "no.txt")], [tmp])
+        assert rc != 0 and not (cwd / "no.txt").exists(), (cwd, rc, err)
+        assert err.splitlines() == [sb.TEMP_ONLY], err
     if SANDBOXED:
         assert rk_run(["--", PY, "-c", "raise SystemExit(7)"], out).returncode == 7
 
@@ -152,6 +183,32 @@ def test_temp_only_writes_only_to_temp() -> None:
     assert sb.run(["/bin/sh", "-c", "echo y > keep.txt"], None, [tmp], str(out)) != 0
     assert sb.run(["/bin/rm", "-f", "keep.txt"], None, [tmp], str(out)) != 0
     assert (out / "keep.txt").read_text() == "k"
+
+
+def test_temp_only_refusal_is_one_line() -> None:
+    """crit5 m1: a sandbox that fails in the child (Linux: Landlock or seccomp in
+    preexec_fn; here staged on every OS) gives one refusal line and no temp-only
+    notice before it; nothing runs."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+
+    def fail() -> None:
+        raise OSError(1, "staged sandbox failure")
+
+    def staged(cmd: list[str], top: Path | None, temps: list[Path],
+               scratch: Path) -> tuple[list[str], Callable[[], None]]:
+        return cmd, fail
+
+    real: Callable[..., tuple[list[str], Callable[[], None] | None]] = sb._sandbox
+    sb._sandbox = staged
+    try:
+        rc, err = main_in(out, ["--", *write(out / "no.txt")], [out.parent])
+    finally:
+        sb._sandbox = real
+    assert rc == sb.REFUSED, (rc, err)
+    assert len(err.splitlines()) == 1 and "could not be applied" in err, err
+    assert not (out / "no.txt").exists()
 
 
 def test_dash_c_runs_in_the_named_worktree() -> None:
@@ -201,6 +258,8 @@ def test_only_a_worktree_on_a_task_branch_runs() -> None:
     lead's dev worktree) and a detached one; without -C such a folder gets a
     temp-only run (D-573); one on t/x runs with or without -C."""
     main, wt, out = worktree()
+    tmp: Path = out.parent / "tmp"
+    tmp.mkdir()
     ok: Path = add_worktree(main, wt.parent / "ok", ["-b", "t/x"])
     assert sb.task_worktree(str(ok)) == ok
     for name, args in (("dev", ["-b", "dev"]), ("det", ["--detach"])):
@@ -221,6 +280,8 @@ def test_only_a_worktree_on_a_task_branch_runs() -> None:
         if SANDBOXED:
             p = rk_run(["--", PY, "-c", "pass"], path)
             assert p.returncode == 0 and p.stderr.splitlines() == [sb.TEMP_ONLY], p
+            rc, err = main_in(path, ["--", *write(path / "no.txt")], [tmp])
+            assert rc != 0 and not (path / "no.txt").exists(), (name, rc, err)
     if not SANDBOXED:
         return
     for cwd, dash_c in ((ok, []), (out, ["-C", str(ok)])):
@@ -686,8 +747,9 @@ def test_guard_passes_one_rk_run_dash_c_line() -> None:
     why: str = hook_mod._team_why("rk run -C $WT -- python3 a.py", repo, repo)
     assert "`$WT`" in why, why
     # D-573: the refusal names rk run for any line, reads included, both forms
-    for says in ("reads included", "rk run -- sh -c '<line>'", "temp folders",
-                 "rk run -C <task worktree> -- sh -c '<line>'"):
+    # crit5 B1: "your" task worktree, never another agent's; m2: temp-only outside one
+    for says in ("reads included", "rk run -- sh -c '<line>' outside a task worktree",
+                 "temp folders", "rk run -C <your task worktree> -- sh -c '<line>'"):
         assert says in hook_mod.TEAM_DENY, (says, hook_mod.TEAM_DENY)
 
 

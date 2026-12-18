@@ -46,7 +46,9 @@ anything else is refused and goes to the lead as plain lines. The lead runs it,
 so every permission prompt shows up in your session. A teammate may also run any
 refused line, reads included, as `rk run -- sh -c '<line>'`: on macOS and Linux an
 operating-system sandbox (sandbox-exec, Landlock with a seccomp filter) then lets it
-write only to the temp folders (rk says so in one line first). In its own task
+write only to the temp folders (rk says so in one line; on Linux it can still change
+the permissions and times of files elsewhere: chmod, touch). A line holding single
+quotes goes into a script in a temp folder instead of `sh -c`. In its own task
 worktree it runs any script as `rk run -C <task worktree> -- <command>` (or
 `rk run -- <command>` from inside it), which may write in that worktree too. Either
 way the command reaches no program outside that could write for it: no network
@@ -56,8 +58,10 @@ but a short list, no Apple Events or launchd jobs. Installs and downloads (pip, 
 uv sync), ssh and tools that talk to a daemon (podman, docker, tmux, D-Bus)
 therefore fail inside it with `Operation not permitted` and go to the lead. So does
 Python's multiprocessing Manager, and on Linux with Python 3.14+ the default process
-pool (forkserver; the fork start method works). The temp folders are shared with
-your other sessions, and signals are not limited (`pkill` can stop your other
+pool (forkserver; the fork start method works). On macOS a `ps` of another
+process's arguments comes back empty inside it (in a task worktree too), so lookups
+of other processes by command line behave differently there. The temp folders are
+shared with your other sessions, and signals are not limited (`pkill` can stop your other
 processes). Where rk cannot apply a sandbox (Windows, Linux older than 6.7 or
 without Landlock, inside another sandbox), or `-C` names no task worktree, it
 refuses and the line goes to the lead.

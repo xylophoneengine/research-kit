@@ -234,7 +234,7 @@ each command prints its options with --help):
       DNS only on macOS: D-552): sandbox-exec on macOS, Landlock ABI 4+ with a
       seccomp filter on Linux; home caches go to a temp folder of the run; exit =
       the command's; without -C in a folder that is no task worktree it runs
-      there writing only to the temp folders, after one line saying so (D-573:
+      there writing only to the temp folders, with one line saying so (D-573:
       any line, reads included); exit 126 with one `rk run: ...; hand the line
       to the lead` line when no sandbox can be applied: -C not a linked
       worktree on a task branch t/<T-id> (D-563), another OS,

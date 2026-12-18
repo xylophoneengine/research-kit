@@ -5,9 +5,9 @@ may run; file reads stay as they are. With -C <dir> (absolute, or relative to th
 current folder) the worktree is found from <dir> instead, with the same checks, and
 the command runs in <dir> (DB-277: where a shell's cd does not last to the next
 call, as for a Claude Code teammate). Without -C in a folder that is no task
-worktree, the command runs there writing only to the temp folders, after one stderr
-line that says so (D-573: any line, reads included, for an agent without a task
-worktree).
+worktree, the command runs there writing only to the temp folders, and once it has
+started one stderr line says so (D-573: any line, reads included, for an agent
+without a task worktree).
 
 No route to a program outside the sandbox (D-548, D-552: as sandbox-runtime, the
 sandbox behind Claude Code, does without its proxy): such a program would write for
@@ -62,7 +62,7 @@ REFUSED: int = 126
 USAGE: str = "usage: rk run [-C <task worktree>] -- <command> [args]"
 TEMP_ONLY: str = (  # D-573: the first stderr line of a run with no task worktree
     "rk run: the current folder is no task worktree: this run writes only to the "
-    "temp folders (rk run -C <task worktree> -- ... writes there too)."
+    "temp folders (rk run -C <your task worktree> -- ... writes there too)."
 )
 SANDBOX_EXEC: str = "/usr/bin/sandbox-exec"
 CS_DARWIN_USER_TEMP_DIR: int = 65537  # confstr name: the user's temp folder
@@ -416,7 +416,7 @@ def _sandbox(cmd: list[str], top: Path | None, temps: list[Path],
 def run(cmd: list[str], top: Path | None, temps: list[Path],
         cwd: str | None = None) -> int:
     """Run `cmd` in `cwd` (default: the current folder), writing only under `top`
-    (None: no task worktree, a temp-only run with a notice line first, D-573) and
+    (None: no task worktree, a temp-only run with a notice line, D-573) and
     `temps`; its exit code (128 + n for signal n). Raises Refused before anything
     runs."""
     git: Path | None = None if top is None else top / ".git"
@@ -441,8 +441,6 @@ def run(cmd: list[str], top: Path | None, temps: list[Path],
     # a terminal: a new session, so the command cannot push keystrokes into it
     # (TIOCSTI); without one keep the group, so a harness's kill reaches it
     tty: bool = any(os.isatty(f) for f in (0, 1, 2))
-    if top is None:
-        print(TEMP_ONLY, file=sys.stderr, flush=True)
     try:
         try:
             proc: subprocess.Popen[bytes] = subprocess.Popen(
@@ -453,6 +451,8 @@ def run(cmd: list[str], top: Path | None, temps: list[Path],
         except OSError as e:
             print(f"rk run: {cmd[0]}: {e.strerror}", file=sys.stderr)
             return 127
+        if top is None:  # crit5 m1: once the sandbox stands, never before a refusal
+            print(TEMP_ONLY, file=sys.stderr, flush=True)
         try:
             rc: int = proc.wait()
         except KeyboardInterrupt:

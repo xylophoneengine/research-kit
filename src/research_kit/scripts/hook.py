@@ -2368,8 +2368,8 @@ def deletes(cmd: str, powershell: bool = False) -> bool:
 # the refusal's fixed tail; _team_text puts the failing part before it (D-546)
 TEAM_DENY: str = (  # D-573: rk run for any line, with or without a task worktree
     "Any line, reads included, also runs sandboxed (macOS, Linux): "
-    "rk run -- sh -c '<line>' writes only to temp folders, "
-    "rk run -C <task worktree> -- sh -c '<line>' in that worktree too. "
+    "rk run -- sh -c '<line>' outside a task worktree writes only to temp folders, "
+    "rk run -C <your task worktree> -- sh -c '<line>' in that worktree too. "
     "What needs more (network, other writes) or is refused goes as a plain line with "
     "absolute paths in a file: send the path, go on with what does not wait."
 )
