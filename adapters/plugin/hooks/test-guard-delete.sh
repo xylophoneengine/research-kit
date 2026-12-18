@@ -465,17 +465,44 @@ t deny 'echo rm f | python3'
 # ceiling is an expansion at the command word
 t deny '"rm" x'; t deny "'rm' -rf x"; t deny 'r"m" x'; t deny '"/bin/rm" x'
 # a judged body that does not read is judged line by line: a readable delete line denies, an
-# unreadable line asks (crit1 B2: bash runs line 1 here before its syntax error)
-t ask $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test'; t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'
-t ask $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho \'open\nEOF'; t ask $'cat <<\'EOF\' | sh\nrm -rf x \'a\nb\'\necho \'open\nEOF'
+# unreadable line asks (crit1 B2: bash runs line 1 here before its syntax error). D-545: when its
+# only fault is a quote left open to its end, bash runs every command before that quote and none
+# after it, so the body is judged with that quote closed, and no line asks for not reading
+t none $'cat > notes.md <<\'EOF\'\nit\'s done\nEOF\nnpm test'; t deny $'cat > x.sh <<\'EOF\'\nit\'s\nrm f\nEOF\nsh x.sh'
+t deny $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho \'open\nEOF'; t deny $'cat <<\'EOF\' | sh\nrm -rf x \'a\nb\'\necho \'open\nEOF'
 ta deny $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho \'open\nEOF'
+t ask $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho $(open\nEOF'; ta deny $'bash <<\'EOF\'\nrm -rf x \'a\nb\'\necho $(open\nEOF'
 # T-256 r1 probes (blind4 B1, crit1 B1): a line that closes a quote opened on the line before
 # runs its delete before bash hits the syntax error, also when the delete word is spelled so a
-# raw-text check misses it; the body stays unreadable: ask, agents denied (finding 4: DB-158)
+# raw-text check misses it (finding 4: DB-158). Read with the last quote closed (D-545), the
+# delete denies and the branch delete asks the lead; agents are denied
 for c in $'bash <<\'EOF\'\necho "a\n"; rm -rf x; echo "\n"\necho \'\nEOF' \
   $'bash <<\'EOF\'\nx="a\n"; \'r\'m -rf y\necho \'open\nEOF' $'bash <<\'EOF\'\nx="a\n"; r\\m -rf y\necho \'open\nEOF' \
-  $'bash <<\'EOF\'\nx="a\n"; git branch --delete old\necho \'open\nEOF' \
   $'bash <<\'EOF\'\nx="a\n"; git branch -D old\necho \'open\nEOF'; do
+  t deny "$c"; ta deny "$c"
+done
+t ask $'bash <<\'EOF\'\nx="a\n"; git branch --delete old\necho \'open\nEOF'
+ta deny $'bash <<\'EOF\'\nx="a\n"; git branch --delete old\necho \'open\nEOF'
+# D-545 (T-419): a heredoc body that writes a file and may be run later (crit5 F1) is prose more
+# often than not. The recorded lead lines that asked "cannot read" (25 since 0.3.1, paths and
+# names made neutral) and one probe per context pass: a pipe or a double-quoted word after it, a
+# for loop, a function, an open double quote
+while IFS= read -r j; do
+  t none "$(jq -r .cmd <<<"$j")"
+done < "$HOOKS/test-guard-heredoc.jsonl"
+[ "$(wc -l < "$HOOKS/test-guard-heredoc.jsonl")" -ge 25 ] || { echo "FAIL D-545 fixture rows missing"; fail=1; }
+for c in $'cat >> /tmp/x <<\'EOF\'\nit\'s\nEOF\ntail -2 /tmp/x | cut -c1-80' \
+  $'cat >> /tmp/x <<\'EOF\'\nit\'s\nEOF\nrk staged T-1 --note "a b"' $'for f in a b; do cat >> /tmp/$f <<EOF\nteammate\'s\nEOF\ndone' \
+  $'app() { cat >> "$1" <<EOF\nteammate\'s $2\nEOF\n}; app /tmp/x y' $'cat >> /tmp/x <<\'EOF\'\nsay "hi\nEOF\ntail -1 /tmp/x | cut -c1-9'; do
+  t none "$c"; ta none "$c"
+done
+# what the body runs before the open quote is still judged; another fault still asks
+for c in $'cat > x.sh <<\'EOF\'\nrm -rf y\nit\'s\nEOF\nmake' $'cat > x.sh <<\'EOF\'\nx=\'a\nb\'; rm -rf y\nit\'s\nEOF\nmake' \
+  $'for f in a; do cat > x.sh <<EOF\nrm -rf $f\nit\'s\nEOF\ndone; sh x.sh'; do
+  t deny "$c"; ta deny "$c"
+done
+t ask $'cat > x.sh <<\'EOF\'\ngit reset --hard\nit\'s\nEOF\nmake'
+for c in $'cat >> /tmp/x <<\'EOF\'\nuse `rk\nEOF\ntail -1 /tmp/x | cut -c1-9' $'cat >> /tmp/x <<\'EOF\'\nsee $(open\nEOF\ntail -1 /tmp/x | cut -c1-9'; do
   t ask "$c"; ta deny "$c"
 done
 # A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays
@@ -709,7 +736,8 @@ quick deny "iex @'"$'\n'"$(printf 'Get-Date\n%.0s' $(seq 11000))"$'\nRemove-Item
 # ledger guard's text, as an Edit is; reading or copying it out is not. A relative target is
 # read in the folder the shell writes it in (DB-244: the session's, after a plain cd, links
 # resolved). Ceiling (blind4 m1, crit1 M3): a name in a variable, writers such as python3 -c
-# "open('pm/ledger.jsonl', 'a')", cp -t DIR, and cp into the folder (cp x pm/) pass
+# "open('pm/ledger.jsonl', 'a')", cp -t DIR, cp into the folder (cp x pm/) and a link made on
+# the same line (ln -s pm p && cd p && echo x >> ledger.jsonl: it is not there yet) pass
 for c in 'echo x >> pm/ledger.jsonl' "sed -i '' 's/open/done/' pm/ledger.jsonl" 'sed -i.bak -e s/a/b/ pm/ledger.jsonl' \
   'printf x > ./pm/STATUS.md' 'echo x | tee -a pm/ledger.jsonl' 'cp /tmp/l.jsonl pm/ledger.jsonl' \
   'mv pm/ledger.jsonl /tmp/old' 'mv new.jsonl pm/ledger.jsonl' "perl -pi -e 's/a/b/' pm/ledger.jsonl" \
@@ -757,6 +785,10 @@ for c in "bash -c 'printf x > status.md'" 'mkdir -p out && cd out && echo x > ST
   t none "$c"; ta none "$c"
 done
 T_CWD="$CLAUDE_PROJECT_DIR/pm" t deny 'echo x >> STATUS.md'
+# crit1 R1: a nested line without a change of folder runs in the session's folder
+for c in "bash -c 'echo x >> ledger.jsonl'" "eval 'echo x >> STATUS.md'"; do
+  T_CWD="$CLAUDE_PROJECT_DIR/pm" t deny "$c"; T_CWD="$CLAUDE_PROJECT_DIR/pm" ta deny "$c"
+done
 # a part that does not read before the write still leaves the path text judged
 t deny "bash -c 'echo \"x'; echo x >> pm/ledger.jsonl"; ta deny "bash -c 'echo \"x'; echo x >> pm/ledger.jsonl"
 for c in 'cd docs && echo x > STATUS.md' 'cd pm && cd .. && echo x >> ledger.jsonl' 'cd pm && echo x > notes.md' \

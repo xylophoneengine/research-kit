@@ -947,6 +947,9 @@ class _TooDeep(_Unreadable):
     """Nesting over DEPTH / NEST: never skipped, even inside a body."""
 
 
+OPEN_QUOTE: str = "no closing quotation"  # _Lexer's and shlex's (lower-cased) text
+
+
 class _Lexer:
     """One left-to-right pass over a command, quoted as bash (or PowerShell) quotes it.
     run(): the shlex input of the top level, and `skels`, that of every $( ) /
@@ -1032,7 +1035,7 @@ class _Lexer:
             elif c == "'":
                 j = s.find("'", i + 1)
                 if j < 0:
-                    raise _Unreadable("no closing quotation")
+                    raise _Unreadable(OPEN_QUOTE)
                 out.append(s[i:j + 1].translate(HIDE))
                 i = j + 1
             elif c == '"':
@@ -1043,7 +1046,7 @@ class _Lexer:
                 while j < n and s[j] != "'":
                     j += 2 if s[j] == "\\" else 1
                 if j >= n:
-                    raise _Unreadable("no closing quotation")
+                    raise _Unreadable(OPEN_QUOTE)
                 text: str = re.sub(r"\\(.)", r"\1", s[i + 2:j], flags=re.S)
                 out.append(shlex.quote(text.translate(HIDE)))
                 i = j + 1
@@ -1123,7 +1126,7 @@ class _Lexer:
                 out.append(c.translate(HIDE))
                 i += 1
         if quoted:
-            raise _Unreadable("no closing quotation")
+            raise _Unreadable(OPEN_QUOTE)
         return "".join(out), i
 
     def _backtick(self, i: int, nest: int) -> int:
@@ -1190,7 +1193,7 @@ class _Lexer:
             elif c in "'\"":
                 j: int = s.find(c, i + 1)
                 if j < 0:
-                    raise _Unreadable("no closing quotation")
+                    raise _Unreadable(OPEN_QUOTE)
                 word.append(s[i + 1:j])
                 quoted, i = True, j + 1
             else:
@@ -1637,7 +1640,7 @@ class _Judge:
         self.loses: bool = False
         self.unread: str = ""  # why a part could not be read (ask), when no deny
         self.ledger: str = ""  # guarded_file of a file the command writes (finding 6)
-        self.known: bool = bool(cwd)  # the line's own folder is known (DB-244)
+        self.base: str = cwd  # the line's own folder; "" = unknown (DB-244)
         self.chdir: bool = False  # a cd or an away word came before (D-543)
         self.work: list[int] = [0]
         self.seen: set[tuple[str, bool, bool]] = set()  # judged once (crit1 B1)
@@ -1751,7 +1754,10 @@ class _Judge:
         """`text` is run by a shell or (py) by Python. Unreadable as a whole, it is
         judged line by line (a delete on a readable line still denies); a line that
         does not read makes the command ask (crit1 B2: bash may run a delete whose
-        quote spans lines before it hits the syntax error). Python need not read.
+        quote spans lines before it hits the syntax error). D-545: when the only fault
+        is a quote left open to the end (prose: it's), bash runs every command before
+        that quote and none after it, so the text with the quote closed at its end is
+        judged too, and then no line asks for not reading. Python need not read.
         Ceiling (D-270, DB-100 m2): a body PowerShell reads is read only with bash
         quoting, so a PowerShell body bash cannot read asks the lead (agents:
         denied)."""
@@ -1762,14 +1768,27 @@ class _Judge:
             self.line(text, depth + 1, live=True)
         except _TooDeep:
             raise
-        except _Unreadable:
+        except _Unreadable as err:
+            read: bool = not py and str(err) == OPEN_QUOTE and self._closed(text, depth)
             for ln in [] if py else text.split("\n"):
                 try:
                     self.line(ln, depth + 1, live=True)
                 except _TooDeep:
                     raise
                 except _Unreadable as e:
-                    self.unread = self.unread or str(e)
+                    self.unread = self.unread or ("" if read else str(e))
+
+    def _closed(self, text: str, depth: int) -> bool:
+        """`text` reads with a ' or " added at its end (D-545); it is judged so."""
+        for q in ("'", '"'):
+            try:
+                self.line(text + q, depth + 1, live=True)
+                return True
+            except _TooDeep:
+                raise
+            except _Unreadable:
+                continue
+        return False
 
     def _guarded(self, f: str) -> str:
         """guarded_file of a file the shell writes in self.cwd (DB-244): a relative
@@ -1777,16 +1796,19 @@ class _Judge:
         away word (env -C, sudo -D), on this line or one around it, left the folder
         unknown although the line's own was known, a relative literal `f` whose name
         is one only rk writes counts as that file (fails closed, as _patch_deny); a
-        nested line without one (bash -c 'printf x > status.md') does not (D-543)."""
+        nested line without one (bash -c, eval) runs in the line's own folder (D-543,
+        crit1 R1). ponytail: ssh's remote folder is judged as that local one."""
         what: str | None = guarded_file(f)
         if what or os.path.isabs(f) or SHELL_WORD.search(f):
             return what or ""
-        if self.cwd:
-            p: str = os.path.join(self.cwd, f)
-            what = guarded_file(p) or guarded_file(os.path.realpath(p))
-        elif self.known and self.chdir:
+        if self.base and self.chdir and not self.cwd:
             name: str = ntpath.basename(f)
             what = guarded_file(f"pm/{name}") or guarded_file(f"pm/stages/s/{name}")
+            return what or ""
+        at: str = self.cwd or self.base
+        if at:
+            p: str = os.path.join(at, f)
+            what = guarded_file(p) or guarded_file(os.path.realpath(p))
         return what or ""
 
     def _cmd(self, words: list[str], depth: int, win: bool) -> None:
