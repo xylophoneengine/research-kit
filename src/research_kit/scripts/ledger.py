@@ -774,15 +774,26 @@ def append(
     """Lock, fold, build events from the current state, append them.
 
     A LedgerError from `build` (or from validating its events) writes nothing.
-    `undo` runs, still under the lock, when anything fails before the lines are
-    written (flushed), never after: a failure after it leaves the ledger and
-    what `build` did both new.
+    `undo` runs when anything fails before the lines are written (flushed), never
+    after: under the lock once it is held, else (no ledger, a ledger that cannot
+    be opened, an interrupted wait for the lock: crit1 T-427 M1) right away. A
+    failure after the write leaves the ledger and what `build` did both new.
     """
     path: Path = repo / LEDGER_REL
-    if not path.is_file():
-        raise LedgerError(f"no {LEDGER_REL} in {repo}; run rk init")
-    with path.open("ab+") as fh:
-        _lock(fh)
+    try:
+        if not path.is_file():
+            raise LedgerError(f"no {LEDGER_REL} in {repo}; run rk init")
+        fh: BinaryIO = path.open("ab+")
+        try:
+            _lock(fh)
+        except BaseException:
+            fh.close()
+            raise
+    except BaseException:
+        if undo is not None:
+            undo()
+        raise
+    with fh:
         written: bool = False
         try:
             fh.seek(0)

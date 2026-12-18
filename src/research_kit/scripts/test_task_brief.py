@@ -19,6 +19,7 @@ import sys
 import tempfile
 import traceback
 from collections.abc import Callable
+from importlib.machinery import ModuleSpec
 from pathlib import Path
 from typing import Any
 
@@ -565,7 +566,9 @@ def test_a_failed_start_leaves_no_brief_behind() -> None:
     loaded: list[str] = []
 
     def load(name: str, file: str) -> Any:
-        spec = importlib.util.spec_from_file_location(name, HERE / file)
+        spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+            name, HERE / file
+        )
         assert spec is not None and spec.loader is not None
         mod: Any = importlib.util.module_from_spec(spec)
         sys.modules[name] = mod
@@ -595,6 +598,26 @@ def test_a_failed_start_leaves_no_brief_behind() -> None:
     p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr2"], r)
     assert p.returncode == 0, p.stdout
     assert p.stdout.splitlines()[-1].endswith("sr2-brief-T-1-r1.md"), p.stdout
+
+
+def test_a_ledger_that_cannot_be_opened_leaves_no_brief() -> None:
+    """crit1 T-427 M1: a read-only ledger fails the start before append's lock;
+    the brief is removed then too (exit 1, task open, no file). Root can write a
+    read-only file, so the case does not exist there."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return
+    r: Path = repo("readonly")
+    led: Path = r / "pm" / "ledger.jsonl"
+    led.chmod(0o444)
+    try:
+        p: subprocess.CompletedProcess[str] = run(
+            ["task-brief", "T-1", "--to", "sr2"], r
+        )
+    finally:
+        led.chmod(0o644)
+    assert p.returncode == 1 and "rk task-brief: " in p.stderr, (p.stdout, p.stderr)
+    assert status_of(r, "T-1") == "open"
+    assert not list(team_dir(r).glob("*")), list(team_dir(r).glob("*"))
 
 
 def test_zero_denylist_hits_under_none() -> None:
