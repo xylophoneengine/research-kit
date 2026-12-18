@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 import traceback
 from collections.abc import Callable, Iterator
@@ -48,6 +49,29 @@ def _text_files(path: Path) -> Iterator[Path]:
             continue
         if p.is_file() and p.suffix in SUFFIXES:
             yield p
+
+
+def _unignored(roots: tuple[str, ...]) -> list[Path]:
+    """Text files under `roots` (relative to ROOT) that git does not ignore: the
+    tracked ones and new ones not yet added (DB-271: a stale ignored build folder
+    such as src/research_kit.egg-info is no hit). Without git, or outside a git
+    repo, every text file under them (`_text_files`)."""
+    try:
+        res: subprocess.CompletedProcess[bytes] = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others",
+             "--exclude-standard", "--", *roots],
+            capture_output=True, check=True, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return [p for r in roots for p in _text_files(ROOT / r)]
+    names: list[str] = sorted(
+        {n for n in res.stdout.decode("utf-8", "replace").split("\0") if n}
+    )
+    return [
+        ROOT / n for n in names
+        if Path(n).suffix in SUFFIXES and not any(s in n for s in SKIP)
+        and (ROOT / n).is_file()  # a tracked file deleted in the worktree: gone
+    ]
 
 
 def _scalar(raw: str) -> str | float | bool:
@@ -225,10 +249,9 @@ def test_no_reference_to_the_old_folder() -> None:
         ".claude-plugin",
         ".agents",
     )
-    hits: list[str] = [
+    hits: list[str] = [  # DB-271: files git ignores (stale build output) are none
         str(p)
-        for r in roots
-        for p in _text_files(ROOT / r)
+        for p in _unignored(roots)
         if needle in p.read_text(encoding="utf-8", errors="replace")
     ]
     assert hits == [], hits

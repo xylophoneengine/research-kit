@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, TextIO
 
 COMMANDS: tuple[str, ...] = ("task-brief",)  # rk.py dispatches it
 TEMPLATE: Path = Path(__file__).resolve().parents[1] / "template" / "task-brief.md"
@@ -248,9 +248,13 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
         text = text.rstrip("\n") + "\n" + extra.rstrip("\n") + "\n"
     reports.mkdir(parents=True, exist_ok=True)
     path: Path = reports / f"{a.to}-brief-{e.id}-r{rnd}.md"
-    with path.open("x", encoding="utf-8", newline="\n") as fh:  # never overwrites
-        fh.write(text)
     started: list[str] = []
+
+    def unwrite() -> None:
+        """DB-269: no brief without its start. The file is this call's own ("x"
+        never opens one that exists), so removing it restores the state before
+        the call, and a rerun gets the same round."""
+        path.unlink(missing_ok=True)
 
     def build(st: dict[str, Any]) -> list[dict[str, object]]:
         cur: Any = st[e.id]
@@ -259,9 +263,17 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
         started.append(f"started {cur.id}: {cur.title}")
         return [ledger.make_event(who, "set", cur.id, {"status": "running"})]
 
-    # last: a failed render or write leaves the task as it was (the brief's `rk show`
-    # lines show it before the start; brief-check marks it running anyway)
-    ledger.append(repo, build)
+    # the file first, the start last: a failed render or write leaves the task as
+    # it was (the brief's `rk show` lines show it before the start; brief-check
+    # marks it running anyway); a failed write or start takes the file away again
+    fh: TextIO = path.open("x", encoding="utf-8", newline="\n")  # never overwrites
+    try:
+        with fh:
+            fh.write(text)
+    except BaseException:
+        unwrite()
+        raise
+    ledger.append(repo, build, undo=unwrite)  # undo: only before the start is in
     cli, model, effort = tier(repo, role, harness)
     for line in started:
         print(line)

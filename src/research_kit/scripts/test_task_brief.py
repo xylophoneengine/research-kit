@@ -558,6 +558,45 @@ def test_a_failed_render_leaves_the_task_open_and_writes_no_file() -> None:
     assert not team_dir(r).exists() or not list(team_dir(r).glob("*")), "wrote a file"
 
 
+def test_a_failed_start_leaves_no_brief_behind() -> None:
+    """DB-269: when marking the task running fails after the brief is written, the
+    brief is removed again (refused, exit 2, task open, no file); a rerun writes
+    round 1."""
+    loaded: list[str] = []
+
+    def load(name: str, file: str) -> Any:
+        spec = importlib.util.spec_from_file_location(name, HERE / file)
+        assert spec is not None and spec.loader is not None
+        mod: Any = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        loaded.append(name)
+        spec.loader.exec_module(mod)
+        if isinstance(getattr(mod, "LOAD", None), list):  # as rk.py's loader does
+            mod.LOAD[:] = [load]
+        if name == "rk_ledger":  # the start fails inside ledger.append's build
+            def fail(*_: object) -> dict[str, object]:
+                raise mod.LedgerError("simulated failure of the start")
+
+            mod.make_event = fail
+        return mod
+
+    r: Path = repo("failstart")
+    try:
+        tb: Any = load("rk_taskbrief_f", "taskbrief.py")
+        rc: int = tb.main(
+            ["T-1", "--to", "sr2", "--repo", str(r)], lambda *_: ("c", "m", "high")
+        )
+    finally:  # the patched ledger stays out of later in-process tests
+        for name in loaded:
+            sys.modules.pop(name, None)
+    assert rc == 2, rc
+    assert status_of(r, "T-1") == "open"
+    assert not list(team_dir(r).glob("*")), list(team_dir(r).glob("*"))
+    p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr2"], r)
+    assert p.returncode == 0, p.stdout
+    assert p.stdout.splitlines()[-1].endswith("sr2-brief-T-1-r1.md"), p.stdout
+
+
 def test_zero_denylist_hits_under_none() -> None:
     """R10: the brief under `none` names no Claude Code tool (exp23's scan_text, the
     one denylist the gate uses; no copy here)."""

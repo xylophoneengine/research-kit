@@ -1166,6 +1166,19 @@ RECALL_COMMANDS: tuple[str, ...] = (
 )
 STORY_COMMANDS: tuple[str, ...] = ("story", "trace")
 SESSION_COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # session.py
+# DB-269: `rk handoff [snapshot] --help` prints this and exits 0 (hook.py's
+# snapshot_main exits 2 for every other call it does not know)
+HANDOFF_HELP_CALLS: tuple[list[str], ...] = (
+    ["-h"], ["--help"], ["snapshot", "-h"], ["snapshot", "--help"]
+)
+HANDOFF_HELP: str = (
+    "usage: rk handoff snapshot [--token TOK]\n\n"
+    "Write pm/handoffs/compact/auto-<stamp>[-TOK].md (rk list, rk recent -n 30,\n"
+    "git status --short), what the PreCompact hook writes, from any shell, and\n"
+    "print its path. TOK defaults to this session's token (rk token); none\n"
+    "without a session id. Exit 1 without a ledger or when the file cannot be\n"
+    "written, 2 for a bad call."
+)
 
 
 def _lookup(argv: list[str]) -> int:
@@ -1266,6 +1279,9 @@ def main() -> int:
             sys.argv[2:], repo_tier
         )
     if len(sys.argv) > 1 and sys.argv[1] == "handoff":  # W3: the PreCompact body
+        if sys.argv[2:] in HANDOFF_HELP_CALLS:  # DB-269: help exits 0, as elsewhere
+            print(HANDOFF_HELP)
+            return 0
         return _load_sibling("rk_hook", "hook.py").snapshot_main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "guide":  # W5: the guide topics
         return _load_sibling("rk_guide", "guide.py").main(sys.argv[2:])

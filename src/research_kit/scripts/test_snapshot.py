@@ -150,6 +150,16 @@ def test_bad_calls_exit_2() -> None:
     assert files(r) == []
 
 
+def test_help_exits_0_and_writes_nothing() -> None:  # DB-269
+    r: Path = repo("help")
+    for args in (["handoff", "--help"], ["handoff", "-h"],
+                 ["handoff", "snapshot", "--help"], ["handoff", "snapshot", "-h"]):
+        p: subprocess.CompletedProcess[str] = run(args, r)
+        assert p.returncode == 0 and p.stderr == "", (args, p.returncode, p.stderr)
+        assert p.stdout.startswith("usage: rk handoff snapshot [--token TOK]\n"), args
+    assert files(r) == []
+
+
 def test_a_hung_rk_leaves_a_line_each_and_ends_in_time() -> None:
     r: Path = repo("hung")
     slow: Path = wrapper("slow", "exec sleep 30\n")
