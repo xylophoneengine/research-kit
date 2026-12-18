@@ -1032,6 +1032,7 @@ for c in 'python3 -I /w/scripts/test_snapshot.py 2>&1 | tail -15' 'python3 -I /w
   'bash /w/adapters/plugin/hooks/test-guard-delete.sh 2>&1 | tail -5' 'rk show DB-232 | head -30' \
   'python3 -I /w/scripts/test_rk.py 2>&1 | grep FAIL | cut -c1-200 | tail -20' 'rk list |& head -5' \
   'python3 -m pytest -q 2>&1 | tail -3' 'npm test 2>&1 | sort | uniq -c' 'bash /tmp/s/p.sh 2>&1' \
+  'rk list | sort -to' \
   'rk list | head' 'python3 x/test_a.py 2>&1'; do  # the last two were deny rows before D-546
   tm none "$c"
 done
@@ -1041,7 +1042,9 @@ for c in 'rk show D-489; ls /w/pm/worktrees/' 'python3 -I /w/scripts/test_openco
   'bash /w/hooks/test-rk-hook.sh; echo "rc=$?"' 'RK_INDEX_DIR=/tmp/s/idx python3 -I /w/scripts/test_rk.py 2>&1 | tail -3' \
   'cd /w && python3 -I test_opencode_hook.py 2>&1 | grep -v "^PASS"' 'python3 -I /w/scripts/test_rk.py 2>&1 | tee /w/log.txt' \
   'rk list | sh' 'python3 -I /w/scripts/test_rk.py | sort -o /w/x' 'rk list | grep $HOME' \
-  'python3 -I /w/scripts/test_rk.py > /w/out.txt | tail' 'rk list | head && ls'; do
+  'python3 -I /w/scripts/test_rk.py > /w/out.txt | tail' 'rk list | head && ls' \
+  'rk list | uniq a /w/out' 'rk list | uniq -- a' 'rk list | sort --compress-program=sh' \
+  'rk list | sort -T /w'; do  # crit1 M1: a filter's write options
   tm deny "$c"
 done
 # the refusal names where the line left the rule and the way out (D-546)
