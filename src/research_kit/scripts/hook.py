@@ -8,8 +8,13 @@
                           send_message: the task-name guard; opencode's edit, write,
                           subagent, question (ledger guard), shell (delete guard),
                           patch and Code Mode's own tools (their guards); any other
-                          tool: no output
-    rk hook start         SessionStart startup|resume|clear|fork: the start block
+                          tool: no output; under opencode and Vibe a child's
+                          first call writes its session record
+    rk hook start         SessionStart startup|resume|clear|fork: the start block;
+                          the session's record (pm/sessions.jsonl, DB-265)
+    rk hook subagent-start, subagent-stop
+                          SubagentStart / SubagentStop (Claude Code, Codex): the
+                          teammate's record; no output
     rk hook pre-compact   PreCompact: the compaction instructions (Codex: the state
                           file only)
     rk hook post-compact  SessionStart compact: the compaction lines
@@ -45,6 +50,7 @@ import select
 import shlex
 import sys
 import time
+from datetime import datetime
 from pathlib import Path, PureWindowsPath
 
 # The hook's Python runs on Windows: native (win32), or MSYS / Cygwin under Git Bash
@@ -3444,6 +3450,75 @@ def _compact_dir(root: str) -> Path:
     return Path(_pm_root(root)) / "pm" / "handoffs" / "compact"
 
 
+# ---- session records (DB-265, D-532..D-535) ------------------------------------
+
+SESSIONS_REL: str = "pm/sessions.jsonl"  # ledger.SESSIONS_REL's copy (D-288)
+
+
+def _session_record(data: dict[str, object], teammate: bool) -> dict[str, object]:
+    """The pm/sessions.jsonl line of the hook input's session, named by (harness,
+    sid) (D-535). A lead's transcript is its transcript_path (Claude Code, Codex: a
+    file; Vibe: a folder). A teammate's sid is its agent_id, its parent the lead's id
+    (parent_session_id, else session_id), its transcript agent_transcript_path
+    (SubagentStop), else under Codex (SubagentStart: the child's rollout) and Vibe (a
+    child's folder) its transcript_path: Claude Code's is the lead's file there.
+    opencode keeps no file: its export command instead."""
+    harness: str = _harness()
+    agent: str = _field(data, "agent_id").strip()
+    sid: str = agent if teammate else _hook_sid(data)
+    parent: str = _field(data, "parent_session_id") or _field(data, "session_id")
+    path: str = _field(data, "agent_transcript_path") if teammate else ""
+    if not path and (not teammate or harness in ("codex", "vibe")):
+        path = _field(data, "transcript_path")
+    return {
+        "t": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "sid": sid, "harness": harness, "role": "teammate" if teammate else "lead",
+        "parent": parent if teammate and parent and parent != sid else None,
+        "agent_id": agent or None, "name": _field(data, "agent_name") or None,
+        "agent_type": _field(data, "agent_type") or None, "transcript": path or None,
+        "export": f"opencode session export {sid}" if harness == "opencode" else None,
+        "cwd": _field(data, "cwd") or os.getcwd(),
+    }
+
+
+def _note_session(
+    data: dict[str, object], teammate: bool, once: bool = False
+) -> None:
+    """Append this session's (or teammate's) record to <repo>/pm/sessions.jsonl
+    where a ledger is (D-532, D-534). A marker <cache>/research-kit/seen/<harness>-
+    <sid>.json keeps the transcript written: the same one, or none, writes nothing (a
+    resume); a new one a new line (a teammate's at its stop). `once` (a tool call):
+    an existing marker ends it, one stat, before any other file is read. A failure
+    is one line on stderr, never the hook's."""
+    try:
+        rec: dict[str, object] = _session_record(data, teammate)
+        marker: Path | None = _cache_file("seen", "", f"{rec['harness']}-{rec['sid']}")
+        if not rec["sid"] or marker is None or (once and marker.exists()):
+            return
+        if not teammate:  # a lead's start prunes markers older than 30 days
+            _prune_kit_states(marker.parent)
+        path: str = str(rec["transcript"] or "")
+        seen: dict[str, object] = _cached(marker)
+        if seen and (not path or seen.get("transcript") == path):
+            return
+        root: str = _kit_root(_project(data))
+        if not (
+            (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(root)
+        ):
+            return
+        fd: int = os.open(  # one write of one line: appends do not interleave
+            Path(_pm_root(root)) / SESSIONS_REL,
+            os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600,
+        )
+        try:
+            os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+        _write_json(marker, {"transcript": path})
+    except Exception as e:  # noqa: BLE001 - a record never fails the hook (spec B)
+        print(f"[research-kit] session record not written: {e}", file=sys.stderr)
+
+
 def _token(root: str, sid: str) -> str:
     """This session's file token (`rk token`: its claimed stage's code, else its
     short token, `_sid_token`); the short token when rk cannot tell (no ledger, an
@@ -3635,6 +3710,8 @@ def handoff(mode: str) -> int:
     sid: str = _hook_sid(data)
     if mode != "pre":  # SessionStart: the kit this session now runs (R18)
         _note_kit_start(sid)
+    if mode == "start":  # DB-265: where this session's transcript lives
+        _note_session(data, teammate=False)
     rk: str = _rk_bin()
     buf: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(buf):
@@ -4358,7 +4435,11 @@ OPENCODE_FILE_TOOLS: frozenset[str] = frozenset({"edit", "write"})
 HANDOFF_EVENTS: dict[str, str] = {
     "start": "start", "pre-compact": "pre", "post-compact": "post",
 }
-EVENTS: tuple[str, ...] = ("start", "pre-compact", "post-compact", "prompt", "pre-tool")
+# Claude Code's and Codex's SubagentStart / SubagentStop: a teammate's session record
+TEAMMATE_EVENTS: tuple[str, ...] = ("subagent-start", "subagent-stop")
+EVENTS: tuple[str, ...] = (
+    "start", "pre-compact", "post-compact", "prompt", "pre-tool", *TEAMMATE_EVENTS
+)
 
 
 def main(argv: list[str]) -> int:
@@ -4390,6 +4471,8 @@ def main(argv: list[str]) -> int:
 def _dispatch(event: str) -> int:
     if event == "pre-tool":
         data: dict[str, object] | None = _stdin_json()
+        if data is not None and (_opencode() or _vibe()) and _field(data, "agent_id"):
+            _note_session(data, teammate=True, once=True)  # a child's first call
         tool: str = _field(data, "tool_name") if data is not None else ""
         # C16: no prompt inside opencode's Code Mode, so every ask there is a deny
         _NO_PROMPT[0] = (
@@ -4414,6 +4497,9 @@ def _dispatch(event: str) -> int:
         return handoff(HANDOFF_EVENTS[event])
     if event == "prompt":
         return prompt()
+    if event in TEAMMATE_EVENTS:  # no output: the record only
+        _note_session(_hook_input(), teammate=True)
+        return 0
     print("usage: rk hook " + "|".join(EVENTS) + " [vibe]", file=sys.stderr)
     return 2
 

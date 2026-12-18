@@ -126,7 +126,11 @@ async function setup(ctx) {
       const sid = e.sessionID;
       const child = await childOf(sid);
       const stdin = head("PreToolUse", sid); // key order as the fixture (D2)
-      if (child) Object.assign(stdin, { agent_id: sid, agent_type: child.agent });
+      if (child) { // parent_session_id: the lead of its session record (DB-265)
+        Object.assign(stdin, {
+          agent_id: sid, agent_type: child.agent, parent_session_id: child.parentID,
+        });
+      }
       stdin.tool_name = e.tool;
       stdin.tool_input = e.input;
       stdin.codemode = e.codemode === true;

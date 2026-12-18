@@ -302,6 +302,8 @@ def test_gitignore_block_idempotent() -> None:
             assert "pm/STATUS.md" in text, text
             # D-206: the viewer's two stores are never in git
             assert "pm/viewer-notes.jsonl\n" in text and "pm/inbox.jsonl\n" in text, text
+            # D-534: the session records name home paths, never in git
+            assert "pm/sessions.jsonl\n" in text, text
 
         assert run(rk.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         check()
@@ -335,7 +337,8 @@ def test_gitignore_keeps_team_reports_tracked() -> None:
             return r.returncode == 0
 
         assert ignored("pm/waste/team/x/sr1-r1.md")
-        for rel in ("pm/viewer-notes.jsonl", "pm/inbox.jsonl"):  # D-206
+        for rel in ("pm/viewer-notes.jsonl", "pm/inbox.jsonl",  # D-206
+                    "pm/sessions.jsonl"):  # D-534
             assert ignored(rel), rel
         for rel in ("pm/logs/team/2026-11-14-1916/sr1-r1.md",
                     "pm/stages/03b-paper-scan/notes/team/sr1-r1.md"):
@@ -2353,7 +2356,7 @@ def test_hook_caps_fit_the_hooks_json_timeout() -> None:  # 0.3.2 W1, crit13 m2
     of every event ends under 28 s (+2 s the launcher's stdin wait, +2 s start)."""
     text: str = (PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8")
     timeouts: list[str] = re.findall(r'"timeout":\s*(\d+)', text)
-    assert len(timeouts) == len(re.findall(r'"command":', text)) == 6, timeouts
+    assert len(timeouts) == len(re.findall(r'"command":', text)) == 8, timeouts
     assert set(timeouts) == {"30"}, timeouts
     h: ModuleType = _hook_module()
     assert h.RECALL_WAIT_MAX == 12.0 and h.HOOK_BUDGET + 2 + 2 <= 28

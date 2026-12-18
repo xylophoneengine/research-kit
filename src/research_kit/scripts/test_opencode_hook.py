@@ -340,7 +340,7 @@ def test_fixture_is_neutral_and_complete() -> None:
             assert r["stdin"] is None and r["session"], name
             continue
         order: list[str] = ["hook_event_name", "session_id", "cwd"]
-        order += ["agent_id", "agent_type"] if r["session"] else []
+        order += ["agent_id", "agent_type", "parent_session_id"] if r["session"] else []
         assert list(r["stdin"]) == order + TAIL[r["event"]], name
         s: dict[str, Any] = r["stdin"]
         i: dict[str, Any] = r["hook"]["input"]
@@ -363,6 +363,7 @@ def test_fixture_is_neutral_and_complete() -> None:
         if r["session"]:  # a child's call: agent_id = session_id, agent_type = agent
             assert s["agent_id"] == s["session_id"], name
             assert s["agent_type"] == r["session"]["agent"] == i["agent"], name
+            assert s["parent_session_id"] == r["session"]["parentID"], name  # DB-265
     assert fx["start"]["hook"] == fx["prompt"]["hook"]  # the plugin decides start
     assert fx["child-shell"]["session"]  # a child's call, as the plan's Step 2
     assert fx["child-shell"]["stdin"]["agent_id"] == fx["child-shell"]["hook"][

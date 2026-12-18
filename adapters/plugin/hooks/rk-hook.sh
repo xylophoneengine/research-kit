@@ -1,6 +1,7 @@
 #!/bin/bash
 # research-kit hook launcher (D-421): hooks.json runs it for every hook event,
 #   bash rk-hook.sh start|pre-compact|post-compact|prompt|pre-tool   (hook input on stdin)
+#   bash rk-hook.sh subagent-start|subagent-stop   (Claude Code, Codex: a teammate's record)
 # It runs `rk hook <event>`, where the rules live (rk's hook module), with the
 # first executable file of: $RK_HOOK_BIN (tests only), $RK_BIN, rk on PATH,
 # ~/.local/bin/rk (rk.exe on Windows). rk's stdout is passed on only when rk exits 0.

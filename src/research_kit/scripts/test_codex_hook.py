@@ -476,7 +476,9 @@ def test_version_line_and_kit_notice_under_codex() -> None:  # Review Focus 2
     out: str = hook("start", rec("start", r), PLUGIN_ROOT=str(old),
                     CLAUDE_PLUGIN_ROOT=str(other), **env)
     assert "the plugin is 0.0.1 but rk is" in out and "/plugin" not in out, out
-    assert not (TMP / "c-kit" / "research-kit").exists()  # no Claude Code kit state
+    # no Claude Code kit state (`seen/`, the session record markers, is every tool's)
+    assert not (TMP / "c-kit" / "research-kit" / "sessions").exists()
+    assert (TMP / "c-kit" / "research-kit" / "seen").is_dir()  # DB-265
     conf: Path = home / ".claude" / "plugins" / "installed_plugins.json"
     conf.parent.mkdir(parents=True)
     conf.write_text(json.dumps({"version": 2, "plugins": {"research-kit@rk": [{

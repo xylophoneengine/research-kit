@@ -182,6 +182,8 @@ def test_codex_hooks_run_the_launcher_as_codex() -> None:
             ("PreToolUse", "", L + "pre-tool", 30),
             ("SessionStart", "compact", L + "post-compact", 30),
             ("SessionStart", "startup|resume|clear|fork", L + "start", 30),
+            ("SubagentStart", "", L + "subagent-start", 30),  # DB-265
+            ("SubagentStop", "", L + "subagent-stop", 30),
             ("UserPromptSubmit", "", L + "prompt", 30),
         ]
     )
@@ -189,7 +191,7 @@ def test_codex_hooks_run_the_launcher_as_codex() -> None:
 
 def test_claude_hooks_name_their_harness() -> None:
     rows: list[tuple[str, str, str, int]] = _rows(PLUGIN / "hooks/hooks.json")
-    assert len(rows) == 6
+    assert len(rows) == 8
     for _e, _m, cmd, t in rows:
         assert (
             cmd.startswith(
