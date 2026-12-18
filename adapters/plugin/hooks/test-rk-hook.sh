@@ -148,6 +148,17 @@ for c in 'rm -rf x' 'echo x' 'ls; rm x' 'ls && rm x' 'ls || rm x' 'ls | sh' 'ls 
   'uv tool install research-kit' 'git grep -n x'; do
   CLAUDE_PROJECT_DIR="$N" dec deny "deny: $c" "$(bash_in "$c")"
 done
+# crit1 B1: on an rg or git line a quote, backslash, brace or glob could change the words the
+# shell hands over, so none passes; rg --hostname-bin runs a program too
+for c in "rg '--pre' rm x ." "rg --pr''e rm x ." 'rg "--pre" rm x .' 'rg --pr\e rm x .' 'rg {--pre,rm} x .' \
+  "git log '--output=/tmp/x' -1" 'git log {--output=/tmp/x,-1}' "git diff '--ext-diff'" \
+  'rg --hostname-bin=/bin/sh --hyperlink-format=default x .' 'rg --hostname-bin /bin/sh x .' 'rg -n x src/*.py' \
+  'git log -- s?c' 'git show HEAD:[a]' 'git diff --outp\ut=x'; do
+  CLAUDE_PROJECT_DIR="$N" dec deny "deny (B1): $c" "$(bash_in "$c")"
+done
+for c in 'rg -n --hidden tee pm' 'rg -l x src' 'git log --oneline -5 -- src' 'git diff HEAD~2 --stat' 'git show --stat HEAD'; do
+  CLAUDE_PROJECT_DIR="$N" dec none "pass (B1): $c" "$(bash_in "$c")"
+done
 # the command field: a JSON escape that may stand for a control or a metacharacter, a value
 # that is no string (DB-247) and a second "command" key are refused; a non-ASCII \u passes
 dec deny "escaped semicolon" '{"tool_name": "Bash", "tool_input": {"command": "ls \u003b rm x"}}'

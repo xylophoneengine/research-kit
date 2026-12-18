@@ -17,9 +17,10 @@
 #    file_system.bash, process.start and the text process.write types, base64 denied)
 #    unless the input holds one such string and it is a plain read or the rk install line:
 #    no ; & | < > ` $ ( ) or line break, no JSON escape but \" \\ \/ and a non-ASCII \u,
-#    the first word ls, cat, head, tail, grep, rg (no --pre: it runs a program) wc, pwd or
-#    which, or git status|log|diff|show (no --ou..., --ext...: --output writes a file,
-#    --ext-diff runs one); or exactly the install or upgrade line the notice names
+#    the first word ls, cat, head, tail, grep, rg (no --pre or --hostname...: they run a
+#    program) wc, pwd or which, or git status|log|diff|show (no --ou..., --ext...: --output
+#    writes a file, --ext-diff runs one), an rg or git line with no ' \ { } * ? [ at all
+#    (they could change the words rg or git get); or exactly the install or upgrade line
 #  - every edit: Edit, Write, MultiEdit, apply_patch; opencode's edit, write, patch and
 #    Code Mode's opencode_worktree_remove and automation_create; Vibe's
 #    file_system.write_file and file_system.edit
@@ -30,8 +31,10 @@
 #    subagent is a session_id that starts with child-); under Codex, opencode and Vibe the
 #    project folder is the stdin cwd only, and under Vibe one with a non-ASCII character
 #    counts as having a ledger
-#  - every other call passes (read tools, questions, any other tool: no output). The
-#    names of one harness mean nothing under another (opencode's and Vibe's only there).
+#  - every other call passes (read tools, questions, any other tool: no output), edit
+#    tools not named above too (crit1 M1: Claude Code's NotebookEdit, MCP edit tools such
+#    as a create_text_file, Vibe tools outside hooks.toml's match). The names of one
+#    harness mean nothing under another (opencode's and Vibe's only there).
 # bash 3.2 and up; bash builtins only (cat when on PATH): no jq, no Python, no grep.
 
 event="${1:-}"
@@ -136,13 +139,18 @@ plain() { # plain <key>: the input holds one key <key>, its value is a string, a
   case "$*" in "uv tool install $ADDR" | "pipx install $ADDR" | "uv tool upgrade research-kit") return 0 ;; esac
   case "$1" in
     ls | cat | head | tail | grep | wc | pwd | which) return 0 ;;
-    rg) for w; do case "$w" in --pre*) return 1 ;; esac; done ;;
-    git)
-      case "$2" in status | log | diff | show) ;; *) return 1 ;; esac
-      for w; do case "$w" in --ou* | --ext*) return 1 ;; esac; done
+    rg | git) # the words rg / git get are the words checked: no quote, escape, brace or
+      # glob may change one (crit1 B1: rg '--pre' rm x ., git log {--output=f,-1})
+      case "$F" in *[\'\\{}*?[]*) return 1 ;; esac
       ;;
     *) return 1 ;;
   esac
+  if [ "$1" = rg ]; then # --pre and --hostname-bin run a program
+    for w; do case "$w" in --pre* | --hostname*) return 1 ;; esac; done
+    return 0
+  fi
+  case "$2" in status | log | diff | show) ;; *) return 1 ;; esac
+  for w; do case "$w" in --ou* | --ext*) return 1 ;; esac; done
 }
 
 has_ledger() { # has_ledger <folder>: pm/ledger.jsonl there or in a parent up to the git
