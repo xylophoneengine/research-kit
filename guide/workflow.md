@@ -28,7 +28,9 @@ through a checklist:
 2. Makes sure every task of the stage is done, dropped, shelved or moved.
 3. Records the numbers the stage produced in `pm/README.md`.
 4. Closes executed handoffs and runs the kind's freeze steps.
-5. Copies the session transcripts into the stage's `chat/` folder.
+5. Copies the session transcripts into the stage's `chat/` folder: every
+   session of the stage and its teammates, as `rk stage-sessions S-2` lists them
+   (each session records where its transcript is when it starts).
 6. Asks for your sign-off, showing the `rk doctor --stage S-2` output.
 7. Runs `rk stage-close S-2 --sign-off D-9`: the stage is frozen and its
    `LEDGER.md` written (`rk reopen S-2 --note "<why>"` undoes an early close).

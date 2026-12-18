@@ -48,7 +48,9 @@ planned` or `list --stage S-n`, open again by itself at `stage-open`; the
 stage to the calling session (stage-open, `add stage --open` and a stage's
 reopen claim it too); `stage-unclaim S-n --note <why>` (any session, a pause)
 frees it: plain open, the why stored as its `reason` and shown at session start,
-a running task of it named in a warning; `token [--stages]` (read-only) prints the session's file
+a running task of it named in a warning; `stage-sessions S-n` (read-only) lists
+the stage's sessions and teammates with the transcript each recorded at its start
+(stage close step 6); `token [--stages]` (read-only) prints the session's file
 token, the code of its claimed stage, else the first 8 characters of its session
 <!-- rk:for claude-code codex none opencode -->
 id (an opencode id, `ses_...`, gives its last 8), used in `handoff-<date>-<token>.md`, `auto-<stamp>-<token>.md` and
@@ -123,7 +125,7 @@ a viewer may fall back to the last line of the note for entries written before t
 field existed.
 `set <id> --ref-drop <path>` (repeatable) removes a wrong ref. `show` takes
 several ids and prints, under each history line, the kit version, session id and
-rule stamps the tool wrote; `show` and `list` take `--json` (one line,
+rule stamps the tool wrote (an event also stores its `harness`); `show` and `list` take `--json` (one line,
 `{"entries": [...]}`; `list --status open` also lists a claimed stage, the
 status column shows `running <sid8>` in full), and `show` prints the user's
 viewer notes that link the entry or an entry it supersedes (`from <id>`).

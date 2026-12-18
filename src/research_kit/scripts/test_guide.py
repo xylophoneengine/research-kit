@@ -304,7 +304,8 @@ def test_opencode_parts_name_the_opencode_way() -> None:
     waste: str = rk(["guide", "waste", "--for", "opencode"])[1]
     assert "approval prompt" in waste and "--auto" in waste
     assert "no prompt is possible (`opencode run`)" in waste, "M6"
-    assert "$OPENCODE_SESSION_ID" in rk(["guide", "close", "--for", "opencode"])[1], "M5"
+    # M5, DB-265: each session's id and export line come from rk stage-sessions
+    assert "rk stage-sessions S-<n>" in rk(["guide", "close", "--for", "opencode"])[1]
     assert "<provider>/<model>" in setup and "opencode/<model>" not in setup, "M8"
     for topic, word in (("zotero", "Zotero MCP tools opencode shows"),
                         ("close", "opencode session export"),
@@ -386,7 +387,8 @@ def test_vibe_parts_name_the_vibe_way() -> None:
     assert "cannot ask" in waste and "--auto-approve" in waste
     assert "the lead asks the user first" in waste
     close: str = _flat(rk(["guide", "close", "--for", "vibe"])[1])
-    assert "~/.vibe/logs/session/unified/<session id>/" in close and "child-" in close
+    # DB-265: the records name the folders; the guide names no path pattern
+    assert "copies the listed folders whole" in close and "~/.vibe" not in close
     assert "Vibe cannot ask: the user runs the plan's `--run` line in their own " \
         "terminal" in close, "step 9"
     waste_cc: str = _flat(rk(["guide", "waste", "--for", "claude-code"])[1])

@@ -11,6 +11,7 @@ pm/
   STATUS.md            the open list, rebuilt after every write                    ignored
   viewer-notes.jsonl   your notes from the viewer (append-only)                    ignored
   inbox.jsonl          your suggestions from the viewer                            ignored
+  sessions.jsonl       each session's tool, id and transcript path, from the hooks ignored
   .index/              search index, rebuilt from the ledger        ignored (own .gitignore)
   living/              GOALS.md and other files edited in place                    committed
   kinds/               the active kind rule files (replaced on sync)               committed
@@ -46,8 +47,8 @@ Statuses: `open`, `running`, `staged` (done on a branch, not merged yet),
 `done`, `dropped`, `shelved` (known, not planned now), `superseded` (a
 decision replaced by a newer one), and for stages `planned`. Each entry has a
 title, a description for people (`--desc`, required) and an agent trace
-(`--note`). Every write prints a receipt and records the kit version and the
-session id.
+(`--note`). Every write prints a receipt and records the kit version, the tool
+(harness) and the session id.
 
 ## rk commands
 
@@ -72,6 +73,7 @@ rk show T-4 D-7                      # entries with history and notes; rk recent
 
 # stages
 rk stage-open S-3 | stage-claim S-2 | stage-unclaim S-2 --note N | stage-rename S-2 kind-topic
+rk stage-sessions S-2                # its sessions and teammates, transcript paths
 rk stage-close S-2 --sign-off D-9    # the last step of the close checklist
 rk teardown --stage S-2 [--run]      # remove finished worktrees and branches, plan first
 

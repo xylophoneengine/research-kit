@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-12-15a -->
+<!-- research-kit: 2026-12-18a -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 Working method for every project kind (paper, software, reverse engineering, experiment, thesis), from research-kit. Everything above "Project appendix" is replaced on sync: never edit it in a repo copy; repo lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one per kind in the appendix kinds block; they add to this file, never relax it. Details live in `rk guide <topic>`; a moved section leaves a line in its old spot saying where it went. Each rule carries a reason so a later session can judge an edge case. Placeholders: `<ID>` = project id, `NN` = stage number, `<kind>`, `<topic>`.
@@ -103,7 +103,7 @@ Kind-specific folders are named in the kind file. Nothing else sits in `pm/` roo
 
 ### 4.2 The ledger (pm/ledger.jsonl)
 
-- One ledger per repo, in the main checkout (found from a worktree too). `rk <cmd>` = the installed research-kit command, run from the repo root; `rk [<cmd>] --help` lists every command and flag. Not on PATH: use the `rk()` line the session start block prints, joined to each shell call with `;` (a call keeps no shell state). Teammates add `--who <name>`. Every write prints a receipt (`logged D-4: ...`): show it to the user. Events carry kit version and session id: the way to the archived transcript.
+- One ledger per repo, in the main checkout (found from a worktree too). `rk <cmd>` = the installed research-kit command, run from the repo root; `rk [<cmd>] --help` lists every command and flag. Not on PATH: use the `rk()` line the session start block prints, joined to each shell call with `;` (a call keeps no shell state). Teammates add `--who <name>`. Every write prints a receipt (`logged D-4: ...`): show it to the user. Events carry kit version, harness and session id: the way to the archived transcript (`rk stage-sessions S-<n>`).
 - Types: task T, decision D, deferred DF (parked, waits on something), fetch F, debt DB, handoff H, stage S; kind files may declare more. Shelved = known, not planned now; staged = done on a branch, not landed; `imported` = unverified.
 - An entry is a unit of work or a ruling, not a file edit or a test rerun. The user's own work: `rk add task "<what>" --owner user --status done --note ... --desc ...`. Never hand-edit `ledger.jsonl` or `STATUS.md` (guard ledger); corrections are new events. The ledger is committed with the work (7); only `rk teardown --run` changes git state.
 - `--desc` = full sentences for a human (what, why, which files), required at every add and supersede; `--note` = the agent trace. Why: a human reads the desc. A `--ref` names an existing file in the repo: write the report before the task closes on it.
