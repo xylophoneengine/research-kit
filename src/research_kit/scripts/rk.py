@@ -217,12 +217,13 @@ each command prints its options with --help):
       DELIVERABLE: ... NOT IN SCOPE: ... [CHECK: ...])
   rk run -- <command> [args]   (DB-254, sandbox.py: run one command in a task
       worktree (a linked git worktree) under an OS sandbox that lets it write only
-      inside that worktree and the temp folders and reach no daemon (Unix sockets,
-      Mach services, launchd: D-548): sandbox-exec on macOS, Landlock ABI 3+ with a
+      inside that worktree and the temp folders and reach no daemon and no network
+      (Unix sockets, Mach services, launchd: D-548; TCP, UDP, localhost included,
+      DNS only on macOS: D-552): sandbox-exec on macOS, Landlock ABI 4+ with a
       seccomp filter on Linux; home caches go to a temp folder of the run; exit =
       the command's; exit 126 with one `rk run: ...; hand the line to the lead`
       line when no sandbox can be applied: not in a linked worktree, another OS,
-      no Landlock or ABI < 3, inside another sandbox)
+      no Landlock or ABI < 4, inside another sandbox)
 
 Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk session-start [--mode start|post] [--clear] [--budget N] [--repo DIR]

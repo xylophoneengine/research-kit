@@ -1,23 +1,28 @@
 """rk run -- <command> [args]: one command under an operating-system sandbox that
 lets it write only inside the current task worktree (a linked git worktree) and the
-temp folders (DB-254, D-541, D-542). Inside, any script may run; file reads and the
-network (internet sockets) stay as they are.
+temp folders (DB-254, D-541, D-542). Inside, any script may run; file reads stay as
+they are.
 
-No route to a program outside the sandbox (D-548, after sandbox-runtime, the sandbox
-behind Claude Code): such a program would write for the command. Unix sockets work
-only inside the run's own temp folder (macOS; DNS through mDNSResponder too) or not
-at all (Linux: socket(AF_UNIX) and io_uring fail, a seccomp filter). On macOS Mach
-services work only from sandbox-runtime's list, and Apple Events, Launch Services
-opens and launchd jobs are denied. So daemon tools (podman, docker, tmux, D-Bus,
-systemd-run, ssh-agent) fail inside rk run: such a line goes to the lead.
+No route to a program outside the sandbox (D-548, D-552: as sandbox-runtime, the
+sandbox behind Claude Code, does without its proxy): such a program would write for
+the command, and so would one reached over the network (ssh to a VM or to localhost,
+a daemon on a localhost port). No network: on macOS every connect, send and bind is
+denied, localhost included, except name lookups (mDNSResponder) and Unix sockets in
+the run's own temp folder; on Linux Landlock denies every TCP connect and bind, and a
+seccomp filter lets socket(2) make netlink sockets only (no IP, UDP, Unix or vsock
+socket) and denies io_uring. On macOS Mach services work only from sandbox-runtime's
+list, and Apple Events, Launch Services opens and launchd jobs are denied. So
+installs and downloads (pip, npm, uv sync), ssh, a local test server and daemon tools
+(podman, docker, tmux, D-Bus, systemd-run, ssh-agent) fail inside rk run: such a line
+goes to the lead.
 
 macOS: /usr/bin/sandbox-exec with a profile that allows by default (survey M1: any
-script runs) and denies every write except there. Linux: Landlock ABI 3 or newer
-(kernel 6.2+: below it truncate(2) cannot be denied) plus the seccomp filter, both
-applied in the forked child before exec. Elsewhere, outside a linked worktree, or
-where the sandbox cannot be applied (no Landlock, an older ABI, already inside a
-sandbox that forbids another one: survey X1), rk run refuses with one line and exit
-126: the line goes to the lead as before (fail closed).
+script runs) and denies every write except there. Linux: Landlock ABI 4 or newer
+(kernel 6.7+: below it TCP cannot be denied) plus the seccomp filter, both applied in
+the forked child before exec. Elsewhere, outside a linked worktree, or where the
+sandbox cannot be applied (no Landlock, an older ABI, already inside a sandbox that
+forbids another one: survey X1), rk run refuses with one line and exit 126: the line
+goes to the lead as before (fail closed).
 
 Paths come from the files and the system only, never from the caller's environment
 (GIT_DIR, TMPDIR and HOME could name any folder). Caches that tools write under the
@@ -71,21 +76,19 @@ MACH_ALLOW: tuple[str, ...] = (
     "com.apple.securityd.xpc", "com.apple.coreservices.launchservicesd",
     "com.apple.FSEvents", "com.apple.sysmond",
 )
-MDNS: str = "/private/var/run/mDNSResponder"  # name lookups (the network stays open)
+MDNS: str = "/private/var/run/mDNSResponder"  # name lookups: the one way out (D-552)
 # macOS profile: the deny line is sandbox-runtime's allow-by-default one without
-# signal and network* (D-548 keeps them); later rules win, so the allows follow
-# their deny and the .git pointer's deny comes last
+# signal (D-548 keeps it); later rules win, so the allows follow their deny and the
+# .git pointer's deny comes last
 PROFILE: str = """(version 1)
 (allow default)
 (deny appleevent-send file-mount job-creation lsopen mach-lookup mach-priv-task-port
-  mach-task-name process-info-setcontrol system-socket)
+  mach-task-name network* process-info-setcontrol system-socket)
 (deny file-ioctl (regex #"^/dev/bpf"))
 (allow mach-priv-task-port (target same-sandbox))
 (allow mach-lookup {mach})
 (allow system-socket (require-all (socket-domain AF_SYSTEM) (socket-protocol 2)))
 (allow system-socket (socket-domain AF_UNIX))
-(deny network-outbound (remote unix-socket))
-(deny network-bind (local unix-socket))
 (allow network-outbound (remote unix-socket (subpath (param "RUN"))))
 (allow network-bind (local unix-socket (subpath (param "RUN"))))
 (allow network-outbound (remote unix-socket (path-literal "{mdns}")))
@@ -97,8 +100,11 @@ PROFILE: str = """(version 1)
 LL_CALLS: dict[str, tuple[int, int, int]] = {
     "x86_64": (444, 445, 446), "aarch64": (444, 445, 446), "arm64": (444, 445, 446),
 }
-LL_MIN: int = 3  # ABI 3 (Linux 6.2): the first that can deny truncate (crit1 B2)
+LL_MIN: int = 4  # ABI 4 (Linux 6.7): TCP rights (D-552); 3 denies truncate (crit1 B2)
 LL_VERSION: int = 1  # LANDLOCK_CREATE_RULESET_VERSION
+# LANDLOCK_ACCESS_NET_BIND_TCP | CONNECT_TCP, with no port allowed: no TCP at all, as
+# in sandbox-runtime's empty network namespace (a bound port would serve no one here)
+NET_TCP: int = (1 << 0) | (1 << 1)
 LL_PATH_BENEATH: int = 1  # LANDLOCK_RULE_PATH_BENEATH
 PR_SET_NO_NEW_PRIVS: int = 38
 FS_WRITE_FILE: int = 1 << 1
@@ -107,16 +113,18 @@ FS_REFER: int = 1 << 13  # ABI 2
 # remove dir, remove file, make char, dir, reg, sock, fifo, block, sym (ABI 1)
 FS_TREE: int = sum(1 << b for b in (4, 5, 6, 7, 8, 9, 10, 11, 12))
 # seccomp-bpf (linux/seccomp.h, linux/filter.h, linux/audit.h), sandbox-runtime's rule
-# (vendor/seccomp-src/seccomp-unix-block.c): socket(AF_UNIX) and socket(AF_VSOCK)
-# and io_uring_setup / enter / register fail with EPERM; socketpair stays (its pair
-# reaches no other program). A call of another ABI (32-bit, x32) kills the process.
+# (vendor/seccomp-src/seccomp-unix-block.c) widened to its empty network namespace
+# (D-552): socket(2) of every domain but netlink (IP, UDP, Unix, vsock, packet, ...)
+# and io_uring_setup / enter / register fail with EPERM, on every Landlock ABI (its
+# net rights know TCP only); socketpair stays (its pair reaches no other program),
+# netlink too (interface lookups). A call of another ABI (32-bit, x32) kills the
+# process.
 SECCOMP_ARCH: dict[str, tuple[int, int]] = {  # machine: (AUDIT_ARCH_*, socket nr)
     "x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198),
     "arm64": (0xC00000B7, 198),
 }
 IO_URING: tuple[int, int, int] = (425, 426, 427)  # the same on every arch since 5.1
-AF_UNIX: int = 1
-AF_VSOCK: int = 40
+AF_NETLINK: int = 16
 PR_SET_SECCOMP: int = 22
 SECCOMP_MODE_FILTER: int = 2
 RET_ALLOW: int = 0x7FFF0000
@@ -129,7 +137,8 @@ class Refused(Exception):
 
 
 class _RulesetAttr(ctypes.Structure):
-    _fields_ = [("handled_access_fs", ctypes.c_uint64)]
+    _fields_ = [("handled_access_fs", ctypes.c_uint64),
+                ("handled_access_net", ctypes.c_uint64)]
 
 
 class _PathBeneath(ctypes.Structure):
@@ -239,16 +248,16 @@ def landlock_abi() -> int:
 
 def landlock_apply(abi: int, dirs: list[Path], files: list[str]) -> None:
     """Restrict this process (and what it starts) to writing only under `dirs` and
-    to `files` (Landlock ABI `abi`); sets no_new_privs; raises OSError when the
-    kernel refuses."""
+    to `files`, with no TCP connect or bind (Landlock ABI `abi`, 4 or newer); sets
+    no_new_privs; raises OSError when the kernel refuses."""
     if sys.platform != "linux":
         raise OSError(0, "Landlock is Linux only")
     calls: tuple[int, int, int] = LL_CALLS[platform.machine()]
     libc: ctypes.CDLL = _libc()
     libc.syscall.restype = ctypes.c_long
-    file_rights: int = FS_WRITE_FILE | (FS_TRUNCATE if abi >= 3 else 0)
-    tree: int = file_rights | FS_TREE | (FS_REFER if abi >= 2 else 0)
-    attr: _RulesetAttr = _RulesetAttr(tree)
+    file_rights: int = FS_WRITE_FILE | FS_TRUNCATE
+    tree: int = file_rights | FS_TREE | FS_REFER
+    attr: _RulesetAttr = _RulesetAttr(tree, NET_TCP)
     fd: int = _check(libc.syscall(
         ctypes.c_long(calls[0]), ctypes.byref(attr),
         ctypes.c_size_t(ctypes.sizeof(attr)), ctypes.c_uint32(0),
@@ -279,23 +288,22 @@ def landlock_apply(abi: int, dirs: list[Path], files: list[str]) -> None:
 
 def seccomp_program(arch: int, socket_nr: int) -> list[tuple[int, int, int, int]]:
     """The BPF rows (code, jt, jf, k) of the socket filter; a jump goes to
-    row + 1 + jt (or jf). Rows 11, 12, 13 return allow, EPERM and kill."""
+    row + 1 + jt (or jf). Rows 10, 11, 12 return allow, EPERM and kill."""
     ld, jeq, jge, ret = 0x20, 0x15, 0x35, 0x06  # BPF_LD|W|ABS, JMP|JEQ|K, JGE, RET|K
     return [
         (ld, 0, 0, 4),  # 0: seccomp_data.arch
-        (jeq, 0, 11, arch),  # 1: another ABI -> 13 kill
+        (jeq, 0, 10, arch),  # 1: another ABI -> 12 kill
         (ld, 0, 0, 0),  # 2: seccomp_data.nr
-        (jge, 9, 0, 0x40000000),  # 3: an x32 call -> 13 kill
-        (jeq, 7, 0, IO_URING[0]),  # 4: -> 12 EPERM
-        (jeq, 6, 0, IO_URING[1]),  # 5: -> 12 EPERM
-        (jeq, 5, 0, IO_URING[2]),  # 6: -> 12 EPERM
-        (jeq, 0, 3, socket_nr),  # 7: not socket -> 11 allow
+        (jge, 8, 0, 0x40000000),  # 3: an x32 call -> 12 kill
+        (jeq, 6, 0, IO_URING[0]),  # 4: -> 11 EPERM
+        (jeq, 5, 0, IO_URING[1]),  # 5: -> 11 EPERM
+        (jeq, 4, 0, IO_URING[2]),  # 6: -> 11 EPERM
+        (jeq, 0, 2, socket_nr),  # 7: not socket -> 10 allow
         (ld, 0, 0, 16),  # 8: args[0], its low 32 bits (the domain is an int)
-        (jeq, 2, 0, AF_UNIX),  # 9: -> 12 EPERM
-        (jeq, 1, 0, AF_VSOCK),  # 10: -> 12 EPERM, else 11
-        (ret, 0, 0, RET_ALLOW),  # 11
-        (ret, 0, 0, RET_EPERM),  # 12
-        (ret, 0, 0, RET_KILL),  # 13
+        (jeq, 0, 1, AF_NETLINK),  # 9: netlink -> 10 allow, else 11 EPERM
+        (ret, 0, 0, RET_ALLOW),  # 10
+        (ret, 0, 0, RET_EPERM),  # 11
+        (ret, 0, 0, RET_KILL),  # 12
     ]
 
 
@@ -355,8 +363,8 @@ def _sandbox(cmd: list[str], top: Path, temps: list[Path],
             raise Refused("Landlock is not available (kernel without it, switched "
                           "off, or a sandbox that blocks it)")
         if abi < LL_MIN:
-            raise Refused(f"Landlock ABI {abi} cannot deny truncate (needs ABI "
-                          f"{LL_MIN}, Linux 6.2 or newer)")
+            raise Refused(f"Landlock ABI {abi} cannot deny the network (needs ABI "
+                          f"{LL_MIN}, Linux 6.7 or newer)")
         if platform.machine() not in SECCOMP_ARCH:
             raise Refused(f"no socket filter for {platform.machine()}")
         return cmd, functools.partial(

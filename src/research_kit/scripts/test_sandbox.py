@@ -9,6 +9,7 @@ so only the worktree is writable there."""
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import os
@@ -260,14 +261,17 @@ def test_nested_run() -> None:
         assert p.returncode == 0 and (wt / "x.txt").exists(), p
 
 
-def test_refuses_below_landlock_abi_3() -> None:
-    """crit1 B2: below ABI 3 truncate(2) cannot be denied: refuse (and below 1)."""
+def test_refuses_below_landlock_abi_4() -> None:
+    """D-552: below ABI 4 TCP cannot be denied (below 3 not even truncate, crit1
+    B2): refuse (and below 1)."""
     main, wt, out = worktree()
     real_platform: str = sys.platform
     real_abi: Callable[[], int] = sb.landlock_abi
     try:
         sys.platform = "linux"
-        for abi, says in ((2, "ABI 2 cannot deny truncate"), (0, "not available")):
+        for abi, says in ((3, "ABI 3 cannot deny the network"),
+                          (2, "ABI 2 cannot deny the network"),
+                          (0, "not available")):
             sb.landlock_abi = lambda abi=abi: abi
             try:
                 sb.run(write(wt / "t.txt"), wt, [], str(wt))
@@ -333,14 +337,57 @@ def test_unix_socket_outside_is_denied() -> None:
     assert (p.returncode == 0) == (sys.platform == "darwin"), p
 
 
+def test_network_is_blocked() -> None:
+    """D-552 (crit1 R2-1): no TCP connect or UDP send, not even to a listener on
+    127.0.0.1 (ssh to a VM, a daemon's port); on Linux Landlock alone denies the
+    TCP connect too (the seccomp filter stops the socket before it)."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    srv: socket.socket = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    srv.settimeout(0.5)
+    port: str = str(srv.getsockname()[1])
+    tcp: str = (
+        "import socket, sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])))"
+    )
+    udp: str = (
+        "import socket, sys; socket.socket(socket.AF_INET, socket.SOCK_DGRAM)"
+        ".sendto(b'x', ('127.0.0.1', int(sys.argv[1])))"
+    )
+    try:
+        for code in (tcp, udp):
+            p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code, port],
+                                                         wt)
+            assert p.returncode != 0 and "PermissionError" in p.stderr, p
+        if sys.platform == "linux":
+            q: subprocess.CompletedProcess[str] = subprocess.run(
+                [PY, "-c", tcp, port], text=True, capture_output=True,
+                preexec_fn=functools.partial(sb.landlock_apply, sb.landlock_abi(),
+                                             [wt], []),
+            )
+            assert q.returncode != 0 and "PermissionError" in q.stderr, q
+        try:
+            srv.accept()
+            raise AssertionError("a sandboxed child reached the TCP listener")
+        except socket.timeout:
+            pass
+    finally:
+        srv.close()
+
+
 def test_lookups_and_git_still_work() -> None:
-    """Name and user lookups and git work under the socket and Mach rules."""
+    """Name and user lookups and git work under the network, socket and Mach rules;
+    on macOS 'localhost.' asks mDNSResponder (D-552 keeps DNS; no internet needed)."""
     if not SANDBOXED:
         return
     main, wt, out = worktree()
     code: str = (
         "import pwd, socket; socket.getaddrinfo('localhost', 80); pwd.getpwuid(0)"
     )
+    if sys.platform == "darwin":
+        code += "; socket.getaddrinfo('localhost.', 80)"
     p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code], wt)
     assert p.returncode == 0, p
     p = rk_run(["--", "git", "status", "--short"], wt)
