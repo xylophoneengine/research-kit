@@ -20,6 +20,7 @@ import {
   fmtTs,
   loadDiff,
   pausedReason,
+  shortSid,
   shownLabel,
   shownStatus,
   stageCodeOf,
@@ -315,7 +316,7 @@ export function EntryDetail({
   // D-214: a stage rk stage-unclaim freed keeps the row: `unclaimed by <sid8> <when>: <reason>`
   const un = unclaimInfo(e, ledger.events);
   const claimRow: [string, React.ReactNode][] = e.claim
-    ? [["claimed", `${e.claim.slice(0, 8)} (session ${e.claim}${claimTs ? `, since ${fmtTs(claimTs)}` : ""})`]]
+    ? [["claimed", `${shortSid(e.claim)} (session ${e.claim}${claimTs ? `, since ${fmtTs(claimTs)}` : ""})`]]
     : un
       ? [["claimed", `unclaimed by ${un.by}${un.ts ? ` ${fmtTs(un.ts)}` : ""}${un.reason ? `: ${un.reason}` : ""}`]]
       : [];

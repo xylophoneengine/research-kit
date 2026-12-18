@@ -1297,3 +1297,22 @@ test("DB-198: stageSpan's open and close days are the local day, not the writer'
   const day = lib.shortDay(localDay(late));
   expect(lib.stageSpan(stageGroups([st], [st])[0], undefined, evs)).toBe(`${day} – ${day}`);
 });
+
+test("DB-257: a session id is shown by rk's token rule (D-497): an opencode id by its last 8, any other by its first 8", () => {
+  const oc = "ses_2f9c1a7bdffeQ3kLm8Xz"; // opencode: the head `ses_2f9c1a7b` repeats across sessions
+  const oc2 = "ses_2f9c1a7bdffeR9pWt4Yv";
+  expect(lib.shortSid(oc)).toBe("Q3kLm8Xz");
+  expect(lib.shortSid(oc2)).toBe("R9pWt4Yv");
+  expect(lib.shortSid("aaaaaaaa-session-a")).toBe("aaaaaaaa"); // a Claude Code uuid
+  expect(lib.shortSid("ses_short")).toBe("ses_shor");           // under 8 tail characters: not an opencode id
+  expect(lib.shortSid("ses_ab-cdefghijk")).toBe("ses_ab-c");    // not letters or digits only
+  expect(lib.shortSid("")).toBe("");
+  // every place that cut the id goes through it
+  expect(lib.shownLabel({ ...s1, claim: oc, shown: "running" })).toBe("running Q3kLm8Xz");
+  expect(evMeta({ line: 1, ts: "2026-11-20T09:02:00+01:00", who: "lead", ev: "claim", id: "S-1", f: {}, sid: oc })).toBe("sid=Q3kLm8Xz");
+  const claim = (line: number, session: string): Ev =>
+    ({ line, ts: "2026-11-20T09:02:00+01:00", who: "lead", ev: "claim", id: "S-1", f: { session } });
+  expect(lib.claimText([], claim(1, oc))).toBe("claimed by Q3kLm8Xz");
+  expect(lib.claimText([claim(1, oc)], claim(2, ""))).toBe("unclaimed by Q3kLm8Xz");
+  expect(lib.unclaimInfo({ ...s1, claim: "", unclaimed: oc }, [claim(2, "")])?.by).toBe("Q3kLm8Xz");
+});

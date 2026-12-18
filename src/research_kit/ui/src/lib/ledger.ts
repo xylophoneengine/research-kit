@@ -144,9 +144,16 @@ export function shownStatus(e: Entry): string {
   return e.shown ?? e.status;
 }
 
+// A session id as short as rk shows it (ledger.py short token, D-497): an opencode id
+// (`ses_` and 8 or more letters or digits) gives its last 8 characters, its head is
+// the same for every session; any other id gives its first 8.
+export function shortSid(sid: string): string {
+  return /^ses_[0-9A-Za-z]{8,}$/.test(sid) ? sid.slice(-8) : sid.slice(0, 8);
+}
+
 export function shownLabel(e: Entry): string {
   const status = shownStatus(e);
-  return e.claim ? `${status} ${e.claim.slice(0, 8)}` : status;
+  return e.claim ? `${status} ${shortSid(e.claim)}` : status;
 }
 
 // [status, entries shown with it] for each status in STATUSES that has entries
@@ -775,11 +782,11 @@ export function storedLine(e: Entry, stage: Entry | undefined): string {
 // stage-unclaim (D-217): `unclaimed by <sid8>` of the last session that claimed the stage before it
 export function claimText(events: Ev[], v: Ev): string {
   const session = typeof v.f.session === "string" ? v.f.session : "";
-  if (session) return `claimed by ${session.slice(0, 8)}`;
+  if (session) return `claimed by ${shortSid(session)}`;
   const held = events
     .filter((x) => x.id === v.id && x.ev === "claim" && x.line < v.line && x.f.session)
     .pop()?.f.session;
-  return typeof held === "string" ? `unclaimed by ${held.slice(0, 8)}` : "unclaimed";
+  return typeof held === "string" ? `unclaimed by ${shortSid(held)}` : "unclaimed";
 }
 
 // the entry's reason was set by rk stage-unclaim: the last event that sets a reason is
@@ -798,7 +805,7 @@ export function unclaimInfo(e: Entry, events: Ev[]): { by: string; ts: string; r
   if (!e.unclaimed || e.claim) return undefined;
   const ts = events.filter((v) => v.id === e.id && v.ev === "claim" && v.f.session === "").pop()?.ts ?? "";
   const reason = typeof e.extra.reason === "string" ? e.extra.reason : "";
-  return { by: e.unclaimed.slice(0, 8), ts, reason };
+  return { by: shortSid(e.unclaimed), ts, reason };
 }
 
 // idOnly: the query is a list of ids / labels (split on spaces and commas);
@@ -1142,7 +1149,7 @@ export function logRows(
 export function evMeta(ev: Ev): string {
   const parts: string[] = [];
   if (ev.kit !== undefined) parts.push(`kit=${ev.kit}`);
-  if (ev.sid !== undefined) parts.push(`sid=${ev.sid.slice(0, 8)}`);
+  if (ev.sid !== undefined) parts.push(`sid=${shortSid(ev.sid)}`);
   if (ev.rules !== undefined) {
     const r = Object.entries(ev.rules).map(([f, s]) => `${f}:${s}`).join(",");
     parts.push(`rules=${r || "none"}`);
