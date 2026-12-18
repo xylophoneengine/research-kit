@@ -101,11 +101,14 @@ operating-system sandbox (sandbox-exec on macOS, Landlock on Linux) that lets it
 write only inside that worktree and the temp folders, so any script may run
 there; caches go to a temp folder of the run, and a commit fails (the worktree's
 git folder lies in the main repo). It reaches no program outside the sandbox that
-could write for it: no network (TCP, UDP, localhost included; only name lookups on
-macOS), no Unix sockets, and on macOS no Mach services, Apple Events or launchd
-jobs. So installs and downloads (pip, npm, uv sync), ssh, a local test server and
-daemon tools (podman, docker, tmux, D-Bus, systemd-run, ssh-agent) fail inside it:
-such a line comes to you. Not limited: the temp folders,
+could write for it: no network (TCP, UDP, localhost included; name lookups only on
+macOS, none on Linux), no Unix sockets, and on macOS no Mach services, Apple Events
+or launchd jobs. So installs and downloads (pip, npm, uv sync), ssh, a local test
+server and daemon tools (podman, docker, tmux, D-Bus, systemd-run, ssh-agent) fail
+inside it with the command's own error (`Operation not permitted`, not an rk run
+refusal): such a line comes to you. Python's multiprocessing Manager fails too, and
+on Linux with Python 3.14+ so does the default process pool (forkserver; the fork
+start method works). Not limited: the temp folders,
 which every session shares (read a teammate's temp script before you run it), and
 signals (`pkill` can stop your other processes). The guard passes a single
 `rk run -- ...` line without `VAR=` words to the normal permission check; a
@@ -115,7 +118,9 @@ in a linked worktree, Windows, Linux older than 6.7 or without Landlock, inside
 another sandbox such as the agent tool's own), and the line comes to you as
 before. For a teammate that runs scripts in its task worktree,
 add to the brief appends: `In your task worktree run a script that writes there
-as rk run -- <command>; when rk run refuses, hand the line to the lead.`
+as rk run -- <command>; when rk run refuses, or the command needs the network or a
+daemon (pip install, ssh, podman) and fails inside it with Operation not permitted,
+hand the line to the lead.`
 Under `orchestrator commits` and `integrator commits` commits are yours
 alone (under `user commits` the user's): commit the files of a report's `Ready to commit:`
 line in the teammate's worktree (`git -C <worktree> add <files>`,

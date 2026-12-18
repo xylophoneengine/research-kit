@@ -364,8 +364,7 @@ def test_network_is_blocked() -> None:
         if sys.platform == "linux":
             q: subprocess.CompletedProcess[str] = subprocess.run(
                 [PY, "-c", tcp, port], text=True, capture_output=True,
-                preexec_fn=functools.partial(sb.landlock_apply, sb.landlock_abi(),
-                                             [wt], []),
+                preexec_fn=functools.partial(sb.landlock_apply, [wt], []),
             )
             assert q.returncode != 0 and "PermissionError" in q.stderr, q
         try:
@@ -375,6 +374,21 @@ def test_network_is_blocked() -> None:
             pass
     finally:
         srv.close()
+
+
+def test_linux_netlink_route_only() -> None:
+    """crit1 R3-3: of the netlink sockets only NETLINK_ROUTE (interface lookups) is
+    made; NETLINK_USERSOCK would reach user-space listeners."""
+    if sys.platform != "linux":
+        return
+    main, wt, out = worktree()
+    code: str = (
+        "import socket, sys; socket.socket(16, socket.SOCK_RAW, int(sys.argv[1]))"
+    )
+    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code, "0"], wt)
+    assert p.returncode == 0, p
+    p = rk_run(["--", PY, "-c", code, "2"], wt)
+    assert p.returncode != 0 and "PermissionError" in p.stderr, p
 
 
 def test_lookups_and_git_still_work() -> None:

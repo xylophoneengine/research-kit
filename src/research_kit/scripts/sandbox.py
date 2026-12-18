@@ -9,12 +9,15 @@ the command, and so would one reached over the network (ssh to a VM or to localh
 a daemon on a localhost port). No network: on macOS every connect, send and bind is
 denied, localhost included, except name lookups (mDNSResponder) and Unix sockets in
 the run's own temp folder; on Linux Landlock denies every TCP connect and bind, and a
-seccomp filter lets socket(2) make netlink sockets only (no IP, UDP, Unix or vsock
-socket) and denies io_uring. On macOS Mach services work only from sandbox-runtime's
-list, and Apple Events, Launch Services opens and launchd jobs are denied. So
-installs and downloads (pip, npm, uv sync), ssh, a local test server and daemon tools
-(podman, docker, tmux, D-Bus, systemd-run, ssh-agent) fail inside rk run: such a line
-goes to the lead.
+seccomp filter lets socket(2) make route netlink sockets only (no IP, UDP, Unix or
+vsock socket, so no DNS either) and denies io_uring. On macOS Mach services work only
+from sandbox-runtime's list, and Apple Events, Launch Services opens and launchd jobs
+are denied. So installs and downloads (pip, npm, uv sync), ssh, a local test server
+and daemon tools (podman, docker, tmux, D-Bus, systemd-run, ssh-agent) fail inside rk
+run with the command's own error (Operation not permitted): such a line goes to the
+lead. Python's multiprocessing Manager fails too (its Unix socket), and on Linux with
+Python 3.14+ so does the default process pool (forkserver; the fork start method
+works).
 
 macOS: /usr/bin/sandbox-exec with a profile that allows by default (survey M1: any
 script runs) and denies every write except there. Linux: Landlock ABI 4 or newer
@@ -114,17 +117,19 @@ FS_REFER: int = 1 << 13  # ABI 2
 FS_TREE: int = sum(1 << b for b in (4, 5, 6, 7, 8, 9, 10, 11, 12))
 # seccomp-bpf (linux/seccomp.h, linux/filter.h, linux/audit.h), sandbox-runtime's rule
 # (vendor/seccomp-src/seccomp-unix-block.c) widened to its empty network namespace
-# (D-552): socket(2) of every domain but netlink (IP, UDP, Unix, vsock, packet, ...)
-# and io_uring_setup / enter / register fail with EPERM, on every Landlock ABI (its
-# net rights know TCP only); socketpair stays (its pair reaches no other program),
-# netlink too (interface lookups). A call of another ABI (32-bit, x32) kills the
-# process.
+# (D-552): every socket(2) but a NETLINK_ROUTE one (IP, UDP, Unix, vsock, packet,
+# other netlink, ...) and io_uring_setup / enter / register fail with EPERM, on every
+# Landlock ABI (its net rights know TCP only); socketpair stays (its pair reaches no
+# other program), route netlink too (interface lookups: getifaddrs, AI_ADDRCONFIG;
+# crit1 R3-3: NETLINK_USERSOCK would reach user-space listeners). A call of another
+# ABI (32-bit, x32) kills the process.
 SECCOMP_ARCH: dict[str, tuple[int, int]] = {  # machine: (AUDIT_ARCH_*, socket nr)
     "x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198),
     "arm64": (0xC00000B7, 198),
 }
 IO_URING: tuple[int, int, int] = (425, 426, 427)  # the same on every arch since 5.1
 AF_NETLINK: int = 16
+NETLINK_ROUTE: int = 0
 PR_SET_SECCOMP: int = 22
 SECCOMP_MODE_FILTER: int = 2
 RET_ALLOW: int = 0x7FFF0000
@@ -246,9 +251,9 @@ def landlock_abi() -> int:
     return max(abi, 0)
 
 
-def landlock_apply(abi: int, dirs: list[Path], files: list[str]) -> None:
+def landlock_apply(dirs: list[Path], files: list[str]) -> None:
     """Restrict this process (and what it starts) to writing only under `dirs` and
-    to `files`, with no TCP connect or bind (Landlock ABI `abi`, 4 or newer); sets
+    to `files`, with no TCP connect or bind (needs Landlock ABI 4 or newer); sets
     no_new_privs; raises OSError when the kernel refuses."""
     if sys.platform != "linux":
         raise OSError(0, "Landlock is Linux only")
@@ -288,22 +293,24 @@ def landlock_apply(abi: int, dirs: list[Path], files: list[str]) -> None:
 
 def seccomp_program(arch: int, socket_nr: int) -> list[tuple[int, int, int, int]]:
     """The BPF rows (code, jt, jf, k) of the socket filter; a jump goes to
-    row + 1 + jt (or jf). Rows 10, 11, 12 return allow, EPERM and kill."""
+    row + 1 + jt (or jf). Rows 12, 13, 14 return allow, EPERM and kill."""
     ld, jeq, jge, ret = 0x20, 0x15, 0x35, 0x06  # BPF_LD|W|ABS, JMP|JEQ|K, JGE, RET|K
     return [
         (ld, 0, 0, 4),  # 0: seccomp_data.arch
-        (jeq, 0, 10, arch),  # 1: another ABI -> 12 kill
+        (jeq, 0, 12, arch),  # 1: another ABI -> 14 kill
         (ld, 0, 0, 0),  # 2: seccomp_data.nr
-        (jge, 8, 0, 0x40000000),  # 3: an x32 call -> 12 kill
-        (jeq, 6, 0, IO_URING[0]),  # 4: -> 11 EPERM
-        (jeq, 5, 0, IO_URING[1]),  # 5: -> 11 EPERM
-        (jeq, 4, 0, IO_URING[2]),  # 6: -> 11 EPERM
-        (jeq, 0, 2, socket_nr),  # 7: not socket -> 10 allow
+        (jge, 10, 0, 0x40000000),  # 3: an x32 call -> 14 kill
+        (jeq, 8, 0, IO_URING[0]),  # 4: -> 13 EPERM
+        (jeq, 7, 0, IO_URING[1]),  # 5: -> 13 EPERM
+        (jeq, 6, 0, IO_URING[2]),  # 6: -> 13 EPERM
+        (jeq, 0, 4, socket_nr),  # 7: not socket -> 12 allow
         (ld, 0, 0, 16),  # 8: args[0], its low 32 bits (the domain is an int)
-        (jeq, 0, 1, AF_NETLINK),  # 9: netlink -> 10 allow, else 11 EPERM
-        (ret, 0, 0, RET_ALLOW),  # 10
-        (ret, 0, 0, RET_EPERM),  # 11
-        (ret, 0, 0, RET_KILL),  # 12
+        (jeq, 0, 3, AF_NETLINK),  # 9: not netlink -> 13 EPERM
+        (ld, 0, 0, 32),  # 10: args[2], its low 32 bits (the protocol)
+        (jeq, 0, 1, NETLINK_ROUTE),  # 11: route -> 12 allow, else 13 EPERM
+        (ret, 0, 0, RET_ALLOW),  # 12
+        (ret, 0, 0, RET_EPERM),  # 13
+        (ret, 0, 0, RET_KILL),  # 14
     ]
 
 
@@ -324,9 +331,9 @@ def seccomp_apply() -> None:
            "seccomp")
 
 
-def _linux_prep(abi: int, dirs: list[Path], files: list[str]) -> None:
+def _linux_prep(dirs: list[Path], files: list[str]) -> None:
     """The forked child's sandbox: Landlock, then the seccomp filter."""
-    landlock_apply(abi, dirs, files)
+    landlock_apply(dirs, files)
     seccomp_apply()
 
 
@@ -368,7 +375,7 @@ def _sandbox(cmd: list[str], top: Path, temps: list[Path],
         if platform.machine() not in SECCOMP_ARCH:
             raise Refused(f"no socket filter for {platform.machine()}")
         return cmd, functools.partial(
-            _linux_prep, abi, [top, *temps], list(DEV_LINUX)
+            _linux_prep, [top, *temps], list(DEV_LINUX)
         )
     raise Refused(f"no OS sandbox for {sys.platform} yet (macOS and Linux only)")
 
