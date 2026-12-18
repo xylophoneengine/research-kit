@@ -295,6 +295,59 @@ def test_git_pointer_stays() -> None:
     assert (wt / ".git").is_file() and (wt / ".git").read_bytes() == before
 
 
+def test_pointer_restore_never_follows_a_link() -> None:
+    """DB-278: a process of the run that outlived it puts a link at .git between
+    rk's removal and its write; the unsandboxed write must not follow it."""
+    d: Path = Path(tempfile.mkdtemp())
+    ptr: Path = d / ".git"
+    ptr.write_bytes(b"gitdir: /nowhere\n")
+    outside: Path = d / "outside"
+    outside.write_bytes(b"keep\n")
+    fired: list[bool] = []
+    real_os: Callable[..., None] = os.unlink
+    real_path: Callable[..., None] = Path.unlink
+
+    def plant() -> None:
+        if not fired and not os.path.lexists(ptr):
+            fired.append(True)
+            os.symlink(outside, ptr)
+
+    def os_unlink(p: object, *a: object, **k: object) -> None:
+        real_os(p, *a, **k)
+        plant()
+
+    def path_unlink(self: Path, *a: object, **k: object) -> None:
+        real_path(self, *a, **k)
+        plant()
+
+    setattr(os, "unlink", os_unlink)
+    setattr(Path, "unlink", path_unlink)
+    try:
+        assert sb._restore_pointer(ptr, b"gitdir: /real\n") is True
+    finally:
+        setattr(os, "unlink", real_os)
+        setattr(Path, "unlink", real_path)
+    assert fired, "the race was not staged"
+    assert outside.read_bytes() == b"keep\n", "the write followed the link"
+    assert not ptr.is_symlink() and ptr.read_bytes() == b"gitdir: /real\n"
+    # a link that comes back every time: an error, still no write outside
+    ptr.write_bytes(b"changed\n")
+
+    def always(p: object, *a: object, **k: object) -> None:
+        real_os(p, *a, **k)
+        os.symlink(outside, ptr)
+
+    setattr(os, "unlink", always)
+    try:
+        sb._restore_pointer(ptr, b"gitdir: /real\n")
+        raise AssertionError("no error while the link kept coming back")
+    except OSError as e:
+        assert "keeps changing" in str(e), e
+    finally:
+        setattr(os, "unlink", real_os)
+    assert outside.read_bytes() == b"keep\n", "the write followed the link"
+
+
 def test_cache_variables_point_to_a_run_folder() -> None:
     if not SANDBOXED:
         return

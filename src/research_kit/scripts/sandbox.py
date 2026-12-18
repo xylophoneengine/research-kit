@@ -351,15 +351,25 @@ def _linux_prep(dirs: list[Path], files: list[str]) -> None:
 
 def _restore_pointer(git: Path, before: bytes) -> bool:
     """Put the worktree's .git pointer back when the run changed it (Landlock cannot
-    keep one file of the worktree read-only; the lead's git reads it); True if so."""
+    keep one file of the worktree read-only; the lead's git reads it); True if so.
+    The write creates a new file and never follows a link (DB-278): a process of the
+    run that outlived it may put one at .git between the removal and the write."""
     if git.is_file() and not git.is_symlink() and git.read_bytes() == before:
         return False
-    if git.is_dir() and not git.is_symlink():
-        shutil.rmtree(git)
-    elif os.path.lexists(git):
-        git.unlink()
-    git.write_bytes(before)
-    return True
+    flags: int = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(3):
+        if git.is_dir() and not git.is_symlink():
+            shutil.rmtree(git)
+        elif os.path.lexists(git):
+            os.unlink(git)
+        try:
+            fd: int = os.open(git, flags, 0o644)
+        except FileExistsError:  # put back in the meantime: remove it again
+            continue
+        with os.fdopen(fd, "wb") as f:
+            f.write(before)
+        return True
+    raise OSError(f"{git} keeps changing: a process of the run still runs")
 
 
 def _sandbox(cmd: list[str], top: Path, temps: list[Path],
@@ -436,9 +446,14 @@ def run(cmd: list[str], top: Path, temps: list[Path], cwd: str | None = None) ->
             rc = proc.wait()
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    if _restore_pointer(git, before):
-        print("rk run: the command changed the worktree's .git pointer; rk put it "
-              "back.", file=sys.stderr)
+    try:
+        if _restore_pointer(git, before):
+            print("rk run: the command changed the worktree's .git pointer; rk put "
+                  "it back.", file=sys.stderr)
+            rc = rc or 1
+    except OSError as e:  # one line, never a traceback (crit1 M5)
+        print(f"rk run: cannot put the worktree's .git pointer back ({e}); tell "
+              "the lead.", file=sys.stderr)
         rc = rc or 1
     return 128 - rc if rc < 0 else rc
 
