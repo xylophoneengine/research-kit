@@ -145,6 +145,7 @@ RK_SID_ENV: str = "RK_SESSION_ID"  # set by the hooks; read first (arch1-r6 I6)
 SID_CHAIN: tuple[str, ...] = (
     RK_SID_ENV, "OPENCODE_SESSION_ID", "CODEX_THREAD_ID", SID_ENV
 )
+VIBE_WALK_MAX: int = 20  # parent pids `vibe_session` looks at
 SID_NAMES: str = (  # messages
     "RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID"
 )
@@ -594,6 +595,46 @@ def session_id() -> str:
     return ""
 
 
+def vibe_session() -> str:
+    """The id of the Vibe session this process runs under (0.3.5 W3, K1): one
+    `ps -A -o pid=,ppid=` call (2 s limit), then from this process's parent upward, at
+    most VIBE_WALK_MAX pids, the first one with a non-empty `session` string in
+    <cache>/research-kit/vibe/<pid>.json (<cache> = $XDG_CACHE_HOME when absolute,
+    else ~/.cache; the hook writes the file, hook.py). '' when `ps` is missing, fails
+    or is slow, or no pid has a usable file: never an id of another tool."""
+    try:
+        text: str = subprocess.check_output(
+            ["ps", "-A", "-o", "pid=,ppid="], stderr=subprocess.DEVNULL, timeout=2,
+            text=True, errors="replace",
+        )
+        xdg: str = os.environ.get("XDG_CACHE_HOME", "")
+        base: Path = (Path(xdg) if os.path.isabs(xdg) else Path.home() / ".cache")
+    except (OSError, RuntimeError, subprocess.SubprocessError):  # no ps, no home
+        return ""
+    parent: dict[str, str] = {}
+    for line in text.splitlines():
+        cols: list[str] = line.split()
+        if len(cols) == 2 and all(c.isascii() and c.isdigit() for c in cols):
+            parent[cols[0]] = cols[1]
+    pid: str = str(os.getppid())
+    for _ in range(VIBE_WALK_MAX):
+        try:
+            data: object = json.loads(
+                (base / "research-kit" / "vibe" / f"{pid}.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+        except (OSError, ValueError):  # no file, or one that is not JSON: go on up
+            data = None
+        sid: object = data.get("session") if isinstance(data, dict) else None
+        if isinstance(sid, str) and sid.strip():
+            return sid.strip()
+        pid = parent.get(pid, "")
+        if not pid:
+            break
+    return ""
+
+
 def sid_token(sid: str) -> str:
     """The short token of session id `sid` (D-497; hook.py keeps a copy, D-288): an
     opencode id (`ses_` and 8 or more letters or digits) gives its last 8 characters,
@@ -607,6 +648,18 @@ def _claimed(state: dict[str, Entry], sess: str) -> Entry | None:
     return next((x for x in state.values() if sess and x.claim == sess), None)
 
 
+def _no_sid(run_from: str = "") -> str:
+    """Why a claim has no session id. In a Vibe shell (VIBE_SESSION set, and rk found
+    no session through its parent processes) the cause is the plugin's hooks, which
+    wrote no session file; elsewhere the variables are unset, `run_from` says where."""
+    if os.environ.get("VIBE_SESSION"):
+        return (
+            "rk found no Vibe session, so the research-kit plugin's hooks have not "
+            "run in it: link the plugin (rk guide setup) and start a new session"
+        )
+    return f"no session id ({SID_NAMES} unset){run_from}"
+
+
 def _claim_event(
     who: str, state: dict[str, Entry], stage: str, said: list[str]
 ) -> list[dict[str, object]]:
@@ -616,7 +669,7 @@ def _claim_event(
     sess: str = session_id()
     if not sess:
         said.append(
-            f"note: {stage} not claimed: no session id ({SID_NAMES} unset); a "
+            f"note: {stage} not claimed: {_no_sid()}; a "
             f"session takes it with rk stage-claim {stage} (parallel plain shells: "
             "export RK_SESSION_ID=<a name of your own> in each first)"
         )
@@ -2976,8 +3029,8 @@ def _cmd_stage_claim(a: argparse.Namespace) -> int:
     who: str = _name(a.who, "--who")
     if not session_id():
         raise LedgerError(
-            f"stage-claim {a.id}: no session id ({SID_NAMES} unset); run it from "
-            "the Claude Code session that takes the stage"
+            f"stage-claim {a.id}: "
+            + _no_sid("; run it from the session that takes the stage")
         )
     said: list[str] = []
 

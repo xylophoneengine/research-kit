@@ -31,7 +31,7 @@ the appendix `Integrator:` line names this session.
 <!-- rk:for claude-code codex none -->
 If your session model is below the expert tier, say so in one line and continue.
 <!-- /rk:for -->
-<!-- rk:for opencode -->
+<!-- rk:for opencode vibe -->
 If your session model is below the expert tier (no such line: skip this), say so in one line and continue.
 <!-- /rk:for -->
 <!-- rk:for claude-code -->
@@ -64,8 +64,16 @@ On opencode only an `opencode` line counts, and rk has no default for a role wit
 one: `rk task-brief` then prints `no opencode tier line for <role>: the subagent runs on the session's model`,
 and the spawn carries no model. The effort is printed, never passed.
 <!-- /rk:for -->
+<!-- rk:for vibe -->
+On Vibe only a `vibe` line counts; its second field is an agent file's name
+(the spawn's `config_name`). With no line for a role rk has no default:
+`rk task-brief` prints `no vibe tier line for <role>: the worker runs on the session's model`,
+and the spawn carries one line of `instructions`, no `config_name`. The effort is
+printed, never passed: the agent file holds it. A critic of an expert's work runs on another model family: in the
+default roster, spawn it with `rk-senior`.
+<!-- /rk:for -->
 
-<!-- rk:for claude-code none -->
+<!-- rk:for claude-code none vibe -->
 Every teammate is spawned (via {{SPAWN}}); its name is the roster's, never a
 task name (an unnamed spawn is a one-off subagent that a message cannot reach,
 never used for a team's stage work). Names are unique per session; a name already taken gets the round as suffix (`jr1-2`),
@@ -180,13 +188,20 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    one starts, a staged or running one is not moved;
    a closed task is denied: new work needs a new task, sent the same way.
 <!-- /rk:for -->
+<!-- rk:for vibe -->
+   On Vibe a follow-up is `agents.send_message` to `/root/<name>`: it starts a new
+   turn of the same worker, with its context. Its message carries the `TASK:`
+   and `DELIVERABLE:` lines. rk checks the task: an open one starts, a staged or
+   running one is not moved; a closed task is denied: new work needs a new task,
+   sent the same way.
+<!-- /rk:for -->
    Every work item has one task before its brief; the task, the brief, the
    report folders, the handed-over commands and the brief appends:
    `rk guide brief`. Write each brief with `rk task-brief T-<n> --to <name>`
    (the task note carries `DELIVERABLE: ... NOT IN SCOPE: ... CHECK: ...`; it
    marks the task running and prints the file's path and the tier), add the
    `Team:` line, the scratch folder and the brief appends to the end of the
-<!-- rk:for claude-code none opencode -->
+<!-- rk:for claude-code none opencode vibe -->
    file, and send the file's text. Context explains how to do the task. It
    never suggests a bigger task.
 <!-- /rk:for -->
@@ -217,6 +232,10 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
 <!-- rk:for opencode -->
    On opencode they live in the review file too; the final answer is the single
    line `DONE <review path>`, which reaches you as a background result.
+<!-- /rk:for -->
+<!-- rk:for vibe -->
+   On Vibe they live in the review file; the final answer is the single line
+   `DONE <review path>`, which reaches you by itself.
 <!-- /rk:for -->
 
    `<REVIEWS>`: repo with `pm/` in full mode and a stage this session claims =
@@ -303,6 +322,10 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    command); a teammate never runs it; under `--auto` opencode answers rk's prompts
    unasked and rk cannot tell, so never `--auto` in a ledger repo).
 <!-- /rk:for -->
+<!-- rk:for vibe -->
+   no teammate works in them; Vibe cannot ask: the user runs the plan's `--run`
+   line in their own terminal; a teammate never runs it).
+<!-- /rk:for -->
 <!-- rk:for none -->
    no teammate works in them; no guard asks here: get the user's yes first; a
    teammate never runs it).
@@ -336,10 +359,25 @@ the output. A refused delete becomes a `TO-WASTE:` line in the report. rk's own 
 reach the user as opencode's approval prompt, which shows the command; rejected, or
 when no prompt is possible (`opencode run`), the user runs the line in their own
 terminal. Denied outright: `git reset --hard`, `git stash drop` or `clear`,
-a delete line rk cannot read, a line mixing a denied and a prompt ask,
+`git checkout <path>`, `git checkout -f`, `git restore` and `git switch -f` when
+they would overwrite uncommitted changes, a delete line rk cannot read, a line mixing a denied and a prompt ask,
 `automation_create` in a ledger repo, any ask from a Code Mode call and
 every ask of a worker (it gets no prompt). A refusal with no such path: the worker ends with `BLOCKED` and the reason;
 you take it to the user.
+<!-- /rk:for -->
+<!-- rk:for vibe -->
+A hook refusal on Vibe is the tool's error with rk's reason. Vibe hooks cannot ask,
+so every ask of rk is a refusal there, ending with `Vibe hooks cannot ask: the
+user runs this line in their own terminal.` rk refuses what it would ask about
+elsewhere: `git worktree remove`, `git branch -d`, `git reset --hard`,
+`git stash drop` or `clear`, `git checkout <path>`, `git checkout -f`, `git restore`
+and `git switch -f` when they would overwrite uncommitted changes, and
+`rk teardown --run`. You take such a line to the user, who runs it. A delete line
+rk cannot read is refused too, and so is every ask of a worker. A worker's refused
+line goes to you as plain lines in a file: it does first what does not wait, then
+ends with `BLOCKED <file path>`; you run the lines and follow up with the output.
+A refused delete becomes a `TO-WASTE:` line in the report. A refusal with no such
+path: the worker ends with `BLOCKED` and the reason; you take it to the user.
 <!-- /rk:for -->
 
 ## Talking to the user
@@ -361,6 +399,12 @@ you take it to the user.
   go on or end the turn. A worker that ended with neither: read its report file,
   then follow up by `sessionID`.
 <!-- /rk:for -->
+<!-- rk:for vibe -->
+- Never poll. After each spawn or message, wait (via {{WAIT}}): each worker's `DONE`
+  or `BLOCKED` reaches you as its final answer. A worker that ended with neither:
+  read its report file and see who runs (via {{ROSTER}}), then follow up. No answer
+  in about 25 minutes: ask the worker for its state, tell the user in one line.
+<!-- /rk:for -->
 - The always-on rules for talking to the user are in core AGENTS.md section 8
   (read at every session start; this guide does not replace them): a decision
   is its own question (via {{ASK}}), never a line in a status message; idle
@@ -381,7 +425,7 @@ you take it to the user.
 ## Red flags
 
 - You are editing files beyond a one-line fix → message the owning teammate.
-<!-- rk:for claude-code none -->
+<!-- rk:for claude-code none vibe -->
 - You are spawning without a name, or with a task name → roster name.
 <!-- /rk:for -->
 <!-- rk:for codex -->

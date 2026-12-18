@@ -7,7 +7,8 @@ Opt-in: a repo has it when pm/config.json holds `"semantic": "<setup>"`, written
 only by `rk semantic on|off`. Stdlib only, loaded as `rk_semantic`: it imports none
 of onnxruntime, tokenizers, numpy (vectors.py alone does, when it embeds).
 `ready()` reads no repo and opens no connection; only `on` fetches the files, with
-their size and SHA-256 checked, `status` checks both and never fetches.
+their size and SHA-256 checked, `status` checks both, then loads the model through
+vectors.py and embeds one query (D-530), and never fetches.
 
   rk semantic on [--repo DIR]      fetch the model files (~25 MB) when missing or
                                    wrong, write the key, embed every entry
@@ -504,6 +505,21 @@ def _vectors_line(repo: Path, folder: Path) -> str:
             con.close()
 
 
+def _load_problem(folder: Path) -> str:
+    """"" when vectors.load() loads the model in `folder` and it embeds one
+    query, else "does not load: <the one-line reason rk find gives>" (D-530:
+    files that pass their hashes can still fail in the runtime, DB-264)."""
+    try:
+        vx: ModuleType = _vectors_modules()[0]
+    except SemanticError as e:
+        return f"does not load: {_oneline(e, SemanticError)}"
+    try:
+        vx.load(folder)(["status"], True)
+    except Exception as e:  # noqa: BLE001 - VectorsError, an onnxruntime error
+        return f"does not load: {_oneline(e, vx.VectorsError)}"
+    return ""
+
+
 def _status(repo: Path | None, led: ModuleType) -> int:
     key: object = None
     if repo is not None:
@@ -522,7 +538,10 @@ def _status(repo: Path | None, led: ModuleType) -> int:
         return 0
     setup: str = key if isinstance(key, str) else DEFAULT
     folder: Path = model_dir(setup)
-    print(f"model: {folder} {_first_problem(setup, folder, True) or 'ok'}")
+    why: str = _first_problem(setup, folder, True)
+    if not why and all(_have(p) for p in PACKAGES):
+        why = _load_problem(folder)
+    print(f"model: {folder} {why or 'ok'}")
     if repo is None:
         print("vectors: no repo")
     elif on:

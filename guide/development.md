@@ -8,13 +8,16 @@
   (`scripts/`, with the hooks' rules behind `rk hook <event>`), the `AGENTS.md`,
   kind and task-brief templates (`template/`), the long texts that `rk guide
   <topic>` prints (`guides/`), the capability files for each harness
-  (`adapters/`: `claude-code.json`, `codex.json`, `opencode.json`, `none.json`), the tools shipped with rk
+  (`adapters/`: `claude-code.json`, `codex.json`, `opencode.json`, `vibe.json`, `none.json`), the tools shipped with rk
   (`tools/`: `waste.sh` and the Zotero preflight), the viewer (`ui/`, built bundle
   in `ui/dist/`), `VERSION`, and the scenario runner (`scenarios/`, not shipped).
-- `adapters/plugin/`: the plugin for both CLIs. It holds both manifests
-  (`.claude-plugin/` and `.codex-plugin/`), the hook launcher `hooks/rk-hook.sh`
-  (every hook runs it) with `hooks/hooks.json` (Claude Code) and
-  `hooks/codex-hooks.json` (Codex), each setting `RK_HARNESS` for its CLI, short
+- `adapters/plugin/`: the plugin for all four tools. It holds all three manifests
+  (`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and the root
+  `plugin.json`, which Mistral Vibe reads and which also points Codex at its hooks
+  file), the hook launcher `hooks/rk-hook.sh`
+  (every hook runs it) with `hooks/hooks.json` (Claude Code),
+  `hooks/codex-hooks.json` (Codex) and `ai.mistral.vibe/hooks.toml` (Vibe), each
+  setting `RK_HARNESS` for its tool (opencode loads `opencode/research-kit.js`), short
   skills that point at `rk guide <topic>` (Zotero included), commands, agents,
   and the hook tests. It holds no copy of the core; it calls `rk`. The root
   `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` point
@@ -26,10 +29,10 @@ of the clone>`, then `codex plugin add research-kit@research-kit`.
 The viewer needs only Python to run; npm is needed only to rebuild it from
 `src/research_kit/ui/`.
 
-## A dev rk under Codex and opencode
+## A dev rk under Codex, opencode and Vibe
 
-Both CLIs run the hooks away from your shell, so a dev `rk` that is only first on
-your shell's PATH is not the one that runs.
+Codex and opencode run the hooks away from your shell, so a dev `rk` that is only
+first on your shell's PATH is not the one that runs.
 
 - Codex builds PATH for its hooks and for the model's shell calls from your
   login-shell snapshot: a PATH shim is ignored and the installed `rk` runs. Test a
@@ -38,6 +41,12 @@ your shell's PATH is not the one that runs.
 - opencode runs the plugin in its background service, which has its own
   environment: put the dev `rk` on that service's PATH or name it in `RK_BIN`, and
   run `opencode service restart` after changing the plugin or that environment.
+- Vibe runs the hooks with the environment of the terminal that started it: a dev
+  `rk` first on that PATH, or named in `RK_BIN`, is the one the hooks run. The
+  model's shell is a login shell, so a profile that puts `~/.local/bin` first gives
+  it the installed `rk`, and a plain `rk` ignores `RK_BIN`: check `command -v rk`
+  in the model's shell. A session keeps the plugin files it started with: start a
+  new one after changing the plugin.
 
 ## Tests and the release gate
 
@@ -53,8 +62,8 @@ over 24 KiB; a plugin file, README or guide page that names a core file by
 path; a scan of what a push publishes for personal data (home paths, email
 addresses, secrets); any test suite under `adapters/`, `scripts/` or
 `src/`, or one outside them; `claude plugin validate`. To release, bump `src/research_kit/VERSION`
-and both `adapters/plugin/.claude-plugin/plugin.json` and
-`adapters/plugin/.codex-plugin/plugin.json` together.
+and all three manifests together: `adapters/plugin/.claude-plugin/plugin.json`,
+`adapters/plugin/.codex-plugin/plugin.json` and `adapters/plugin/plugin.json`.
 
 The docs name commands, never core module files: write `rk caps` or
 `rk guide`, not the file behind it. Besides the test suites, the gate runs the

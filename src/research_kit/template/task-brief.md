@@ -18,13 +18,16 @@ A final text alone arrives cut. Your final text (end of turn) is the single line
 <!-- rk:for opencode -->
 Your final answer is that one line: it reaches the lead as a background result, so never repeat the report there. An ESCALATE block goes into the report file, and the answer is then `BLOCKED <report path>`.
 <!-- /rk:for -->
+<!-- rk:for vibe -->
+Your final answer is that one line: it reaches the lead by itself, so never repeat the report there. An ESCALATE block goes into the report file, and the answer is then `BLOCKED <report path>`.
+<!-- /rk:for -->
 Never commit: your report lists the files ready to commit and the lead commits them in your worktree.
 Never delete or waste files yourself: put one line per file in your report, at column 0, no bullet, no indent, no backticks:
 TO-WASTE: <repo-relative path> -- <reason>
 <!-- rk:for claude-code codex none -->
 The lead moves them. If n > 0, your message to the lead adds `TO-WASTE: <n>`.
 <!-- /rk:for -->
-<!-- rk:for opencode -->
+<!-- rk:for opencode vibe -->
 The lead moves them. If n > 0, your final answer adds `TO-WASTE: <n>` after the DONE line.
 <!-- /rk:for -->
 Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration.
@@ -37,11 +40,19 @@ Coordinate with teammates only when your work touches theirs (via send_message t
 <!-- rk:for opencode -->
 You cannot message the lead or another worker while you work: what touches another worker's work goes in your report.
 <!-- /rk:for -->
+<!-- rk:for vibe -->
+Do not message the lead or another worker while you work: what touches another worker's work goes in your report.
+<!-- /rk:for -->
+<!-- rk:for claude-code codex none opencode -->
 Prefix scratch files with your name. Sub-lookups you start yourself need no TASK line and no ledger entry; tell each to write its full result to [[reports]]/[[name]]-r[[round]]-sub<k>.md, and read that file yourself.
+<!-- /rk:for -->
+<!-- rk:for vibe -->
+Prefix scratch files with your name.
+<!-- /rk:for -->
 <!-- rk:for claude-code codex none -->
 In a ledger repo run only a line that is read-only or temp-folder-only, a test run, a single rk command or a script in a temp folder; hand every other line to the lead as plain lines in a file. Send its path, then work on what does not wait for it.
 <!-- /rk:for -->
-<!-- rk:for opencode -->
+<!-- rk:for opencode vibe -->
 In a ledger repo run only a line that is read-only or temp-folder-only, a test run, a single rk command or a script in a temp folder; hand every other line to the lead as plain lines in a file. Do first what does not wait for it, then end with `BLOCKED <that file's path>`: the lead runs the lines and resumes you with the output.
 <!-- /rk:for -->
 <!-- rk:for claude-code -->
@@ -54,5 +65,8 @@ The teammate-line guard enforces this: a line that is not provably read-only or 
 <!-- /rk:for -->
 <!-- rk:for opencode -->
 The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused, and the lead runs it. Change files with the write and edit tools, never with a shell heredoc, `sed -i` or a script.
+<!-- /rk:for -->
+<!-- rk:for vibe -->
+The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused, and the lead runs it. Change files with the write_file and edit tools, never with a shell heredoc, `sed -i` or a script.
 <!-- /rk:for -->
 Lead adds below: Team, Scratch folder, kind appends.

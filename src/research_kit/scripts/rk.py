@@ -128,7 +128,9 @@ entries are exempt):
       next NN, its folder P-<n>-... is renamed, refs are rewritten; several
       stages may be open, also of one kind; stage-open, add stage --open and
       reopen of a stage claim it for the calling session, the first of
-      RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID)
+      RK_SESSION_ID, OPENCODE_SESSION_ID, CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID;
+      in a Vibe shell, VIBE_SESSION set, rk finds the Vibe session through its
+      parent processes and sets RK_SESSION_ID itself)
   rk stage-claim S-n   (the calling session claims open stage S-n,
       also from another session; one stage per session, its old claim ends;
       stage-close ends a claim; a claimed stage shows "running <sid8>"; add
@@ -193,9 +195,9 @@ each command prints its options with --help):
   rk story ...   rk trace <ID | PATH> ...
       (the project's story by stage and release; why an entry exists and what
       came of it)
-  rk caps   (the agent tool rk runs in: RK_HARNESS, else OPENCODE_SESSION_ID
-      (opencode), else CODEX_THREAD_ID (codex), else CLAUDE_CODE_SESSION_ID
-      (claude-code), else none; its six verbs with
+  rk caps   (the agent tool rk runs in: RK_HARNESS, else VIBE_SESSION (vibe), else
+      OPENCODE_SESSION_ID (opencode), else CODEX_THREAD_ID (codex), else
+      CLAUDE_CODE_SESSION_ID (claude-code), else none; its six verbs with
       their forms, its five guards as enforced or advisory, a note when another
       tool's hooks run; exit 0)
   rk guide [<topic>] [--for <harness>]   (the kit's long texts for the agent tool
@@ -216,9 +218,10 @@ Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk pointers --kind prompt|question|file [--path REL] [--budget N] < text
       (the decision pointers for a prompt, a question or a file, or nothing;
       a file's path comes from --path, else from stdin)
-  rk hook start|pre-compact|post-compact|prompt|pre-tool < hook input JSON
+  rk hook start|pre-compact|post-compact|prompt|pre-tool [vibe] < hook input JSON
       (the hooks' rules, hook.py; the plugin's launcher calls it for every
-      hook event; exit 2 for an unknown event)
+      hook event, under Mistral Vibe with the second word vibe: its input and
+      answers have their own form; exit 2 for an unknown event or second word)
   rk --version   (prints "rk <version>")
 """
 
@@ -229,6 +232,7 @@ import difflib
 import importlib.util
 import io
 import json
+import os
 import re
 import sys
 from importlib.machinery import ModuleSpec
@@ -433,7 +437,7 @@ TIER_DEFAULT_MODEL: dict[str, str] = {
 }
 TIER_CLI: str = "claude"
 TIER_CLI_OF: dict[str, str] = {
-    "claude-code": "claude", "codex": "codex", "opencode": "opencode",
+    "claude-code": "claude", "codex": "codex", "opencode": "opencode", "vibe": "vibe",
 }
 TIER_EFFORT: str = "high"
 # the model class holds what opencode provider ids use: `/` (provider/model), `:`
@@ -454,8 +458,9 @@ def tier_of(
     """((cli, model, effort) of `role` read from the appendix, a warning): the first
     well-formed `Tier <role>:` line whose cli is the harness's (TIER_CLI_OF; a
     harness not in the map takes the first well-formed line). With no such line
-    claude-code and none get the role's default, codex and opencode get (<cli>, '',
-    ''): the tool picks the model (taskbrief.NO_TIER). One warning line at most: a
+    claude-code and none get the role's default, codex, opencode and vibe get (<cli>,
+    '', ''): the tool picks the model (taskbrief.NO_TIER). For vibe the model field
+    is the name of an agent file (`config_name`). One warning line at most: a
     malformed line's, else (DB-243) the first skipped well-formed line whose cli no
     harness uses; a known cli of another harness is silent."""
     cli_of: str | None = TIER_CLI_OF.get(harness)
@@ -1199,11 +1204,31 @@ def _inproc(argv: list[str], merge: bool) -> tuple[int, str]:
     return rc, out.getvalue()
 
 
+def _vibe_session_env() -> None:
+    """In a Vibe shell (VIBE_SESSION set) without an RK_SESSION_ID: take the Vibe
+    session's id from the parent-process lookup into RK_SESSION_ID, so every reader
+    (ledger, hook.py's snapshot verb) works unchanged. Found nothing: drop the ids
+    another tool left in the environment, so none of them is taken for this session
+    (0.3.5 W3; the plan's T1 replaces the second copy of the lookup in hook.py)."""
+    if not os.environ.get("VIBE_SESSION"):
+        return
+    if os.environ.get("RK_SESSION_ID", "").strip():
+        return
+    sid: str = ledger.vibe_session()
+    if sid:
+        os.environ["RK_SESSION_ID"] = sid
+        return
+    for var in ("OPENCODE_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
+        os.environ.pop(var, None)
+
+
 def main() -> int:
     _utf8_stdio()
     if sys.argv[1:] == ["--version"]:  # I1, R7: the hook compares it with plugin.json
         print(f"rk {ledger.kit_version()}")
         return 0
+    if sys.argv[1:2] != ["hook"]:  # a hook has its own session id in its input
+        _vibe_session_env()
     if len(sys.argv) > 1 and sys.argv[1] == "hook":  # the hooks' one entry (D-421)
         return _load_sibling("rk_hook", "hook.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in SESSION_COMMANDS:  # I4, I5: the hooks'

@@ -15,10 +15,12 @@ dependencies = []
 # semantic.MARKER, checked by test_rk.py) keeps pip and uv from resolving these on a
 # machine onnxruntime has no wheel for: Python < 3.11, Intel Mac, macOS < 14. No
 # uv.lock or requirements file: the install resolves on the target machine (R21).
+# tokenizers 1.0 is the floor: vectors.load() uses its Truncation, Padding and
+# compile(), which replaced enable_truncation and enable_padding (DB-264, D-529).
 [project.optional-dependencies]
 semantic = [
   'onnxruntime>=1.32; python_version >= "3.11" and (sys_platform != "darwin" or (platform_machine != "x86_64" and platform_release >= "23"))',
-  'tokenizers>=0.23; python_version >= "3.11" and (sys_platform != "darwin" or (platform_machine != "x86_64" and platform_release >= "23"))',
+  'tokenizers>=1.0; python_version >= "3.11" and (sys_platform != "darwin" or (platform_machine != "x86_64" and platform_release >= "23"))',
   'numpy; python_version >= "3.11" and (sys_platform != "darwin" or (platform_machine != "x86_64" and platform_release >= "23"))',
 ]
 

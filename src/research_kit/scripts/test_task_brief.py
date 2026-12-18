@@ -28,7 +28,7 @@ RK: Path = HERE / "rk.py"
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_task_brief-"))
 DENY_ENV: tuple[str, ...] = (
     "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "OPENCODE_SESSION_ID",
-    "RK_SESSION_ID", "RK_HARNESS",
+    "VIBE_SESSION", "RK_VIBE_PID", "RK_SESSION_ID", "RK_HARNESS",
 )
 NOTE: str = (
     "DELIVERABLE: the demo module at src/demo.py NOT IN SCOPE: the other modules "
@@ -117,7 +117,7 @@ def brief_text(r: Path, harness: str) -> str:
 
 
 def test_golden_per_harness() -> None:
-    for harness in ("claude-code", "codex", "none", "opencode"):
+    for harness in ("claude-code", "codex", "none", "opencode", "vibe"):
         r: Path = repo(f"gold-{harness}")
         got: str = brief_text(r, harness)
         want: str = golden(harness).read_text(encoding="utf-8")
@@ -169,6 +169,30 @@ def test_opencode_brief_names_the_opencode_way() -> None:
     assert oc.count("adds `TO-WASTE: <n>`") == 1, oc
 
 
+def test_vibe_brief_names_the_vibe_way() -> None:
+    """W7: the Claude Code and Codex lines stay out of the Vibe brief; its own lines
+    name the final answer that reaches the lead, no message while it works, the
+    write_file and edit tools and the teammate-line guard with its 4000 characters."""
+    template: list[str] = (PKG / "template" / "task-brief.md").read_text(
+        encoding="utf-8"
+    ).splitlines()
+    rule: str = next(x for x in template if x.startswith("Never name a file an agent"))
+    vb: str = brief_text(repo("vb-own"), "vibe")
+    assert rule not in vb
+    for gone in ("Edit/Write", "research-kit:fetcher", "Reported to lead", "/root",
+                 "wait_agent", "apply_patch", "Send its path", "message to the lead",
+                 "background result", "sessionID", "opencode", "cannot message",
+                 "Sub-lookups"):  # a Vibe worker cannot start workers
+        assert gone not in vb, gone
+    for kept in ("reaches the lead by itself", "Do not message the lead",
+                 "write_file and edit tools", "teammate-line guard", "4000",
+                 "then end with `BLOCKED <that file's path>`", "resumes you with the output",
+                 "An ESCALATE block goes into the report"):
+        assert kept in vb, kept
+    assert vb.count("DONE <report path> or BLOCKED <reason>") == 1, vb
+    assert vb.count("adds `TO-WASTE: <n>`") == 1, vb
+
+
 def test_stdout_lines_and_the_task_is_marked_running() -> None:
     r: Path = repo("stdout")
     p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr2"], r)
@@ -183,7 +207,7 @@ def test_stdout_lines_and_the_task_is_marked_running() -> None:
 
 
 def test_the_brief_passes_rk_brief_check() -> None:
-    for harness in ("claude-code", "codex", "none", "opencode"):
+    for harness in ("claude-code", "codex", "none", "opencode", "vibe"):
         r: Path = repo(f"check-{harness}", [event(3, "T-2", "task", "other", "open")])
         run(["task-brief", "T-1", "--to", "sr2"], r, harness)
         (f,) = team_dir(r).glob("sr2-brief-T-1-r1.md")
@@ -367,6 +391,18 @@ def test_the_tier_comes_from_the_appendix_else_the_default() -> None:
     p = run(["task-brief", "T-1", "--to", "exp1"], r3, "codex")  # unchanged
     assert p.stdout.splitlines()[-1] == (
         "no codex tier line for expert: Codex picks the model")
+    # vibe (W7): the second field is the agent file's name; no line: the session's model
+    r5: Path = repo(
+        "tier-vibe", agents=APPENDIX + "Tier senior: vibe, rk-senior, effort high\n"
+        "Tier senior: claude, opus, effort high\n"
+    )
+    p = run(["task-brief", "T-1", "--to", "sr1"], r5, "vibe")
+    assert p.stdout.splitlines()[-1] == "tier senior: vibe, rk-senior, effort high"
+    p = run(["task-brief", "T-1", "--to", "exp1"], r5, "vibe")
+    assert p.stdout.splitlines()[-1] == (
+        "no vibe tier line for expert: the worker runs on the session's model")
+    p = run(["task-brief", "T-1", "--to", "sr1"], r5, "opencode")  # vibe line: skipped
+    assert p.stdout.splitlines()[-1].startswith("no opencode tier line for senior"), p.stdout
     # DB-243: an unknown CLI warns once on stderr; the default line is still printed
     r4: Path = repo(
         "tier-unk", agents=APPENDIX + "Tier senior: claudee, x, effort low\n")
@@ -437,11 +473,15 @@ def test_zero_denylist_hits_under_none() -> None:
     assert ps.scan_text(brief_text(repo("deny-opencode"), "opencode")) == []
     assert not [w for w in ("send_message", "wait_agent", "apply_patch") if w in oc]
     assert not re.search(r"\b(?:Claude|Codex)\b", oc), "no other tool's name"
+    vb: str = golden("vibe").read_text(encoding="utf-8")  # G5
+    assert ps.scan_text(vb, "vibe") == [], ps.scan_text(vb, "vibe")
+    assert ps.scan_text(brief_text(repo("deny-vibe"), "vibe"), "vibe") == []
+    assert not re.search(r"\b(?:Claude|Codex)\b", vb), "no other tool's name"
     assert ps.scan_text(golden("claude-code").read_text(encoding="utf-8")) != []  # sane
 
 
 def test_the_team_and_brief_guides_point_at_the_command_and_name_no_model() -> None:
-    for h in ("claude-code", "codex", "none", "opencode"):
+    for h in ("claude-code", "codex", "none", "opencode", "vibe"):
         for topic in ("team", "brief"):
             p: subprocess.CompletedProcess[str] = run(["guide", topic, "--for", h], TMP, h)
             assert p.returncode == 0, p.stderr

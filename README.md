@@ -2,7 +2,7 @@
 
 Built with AI assistance (Claude Code).
 
-research-kit is a plugin for Claude Code, Codex and opencode for research
+research-kit is a plugin for Claude Code, Codex, opencode and Mistral Vibe for research
 projects: papers, research software, experiments, driver reverse engineering and
 theses. It gives the agent a working method, lets you call a team of agents when
 a job is big, and keeps one record of every task and decision that you can browse
@@ -62,16 +62,37 @@ terminal:
 
 ```
 mkdir -p ~/.config/opencode/plugins
-ln -s <clone>/adapters/plugin/opencode/research-kit.js ~/.config/opencode/plugins/
+ln -s <absolute path of the clone>/adapters/plugin/opencode/research-kit.js ~/.config/opencode/plugins/
 # in ~/.config/opencode/opencode.json add the top-level entry:
-#   "skills": ["<clone>/adapters/plugin/skills"]
+#   "skills": ["<absolute path of the clone>/adapters/plugin/skills"]
 opencode service restart
 ```
+
+`<absolute path of the clone>` is the full path of the folder `git clone` made
+(`pwd` inside it prints it).
 
 `rk` must be findable in two places: the plugin's hooks run in opencode's
 background service, with that service's environment, and the shell tool runs with
 the environment of the terminal that started opencode. The hooks look in
 `$RK_BIN`, on `PATH`, then at `~/.local/bin/rk`.
+
+Or, for Mistral Vibe (3.2.3 or later), from a local clone of this repo, in your own
+terminal:
+
+```
+mkdir -p ~/.vibe/plugins
+ln -sfn <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit
+```
+
+`<absolute path of the clone>` is the full path of the folder `git clone` made
+(`pwd` inside it prints it); a relative link points nowhere, and Vibe reports no
+error. Then start a new Vibe session in a repo set up with `rk init`: it shows
+`research-kit <version>: session start block loaded`, perhaps only once you have
+sent the first message. If neither that line nor a `[research-kit]` notice about `rk`
+shows there, the plugin is not loaded: check the link. In any other repo the plugin
+says nothing at the start, unless `rk` is missing or too old. Trust the folder when
+Vibe asks (headless: `--trust`); without it Vibe does not read `AGENTS.md`. The hooks
+look for `rk` in `$RK_BIN`, on `PATH`, then at `~/.local/bin/rk`. More in [guide/install.md](guide/install.md).
 
 `/team` needs Claude Code's agent teams. Add this to `~/.claude/settings.json`
 (merge it into an existing `env` block):
@@ -166,7 +187,7 @@ appendix set the CLI, model and effort per role, for example
 
 ## Plain shell
 
-Outside Claude Code, Codex and opencode the harness is `none`: no hooks run, so
+Outside Claude Code, Codex, opencode and Mistral Vibe the harness is `none`: no hooks run, so
 every guard is advisory. `RK_HARNESS=none` tells rk which harness it runs in; inside Claude
 Code the plugin's hooks still run and refuse as before. The rules name six verbs
 (ASK, SPAWN, MESSAGE, ROSTER, DONE, WAIT); `rk caps` prints how each one is done
@@ -199,9 +220,9 @@ edits. Every write prints a receipt such as
 [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md).
 
 The kit's own layout (for contributors, see [guide/development.md](guide/development.md)):
-`adapters/plugin/` is the plugin for Claude Code, Codex and opencode (hooks,
+`adapters/plugin/` is the plugin for Claude Code, Codex, opencode and Mistral Vibe (hooks,
 skills, commands, agents; one manifest folder for each of the first two, one
-JavaScript file for opencode); it calls `rk`. `src/research_kit/` is the `rk` package: its scripts,
+JavaScript file for opencode, a root `plugin.json` and a hooks file for Vibe); it calls `rk`. `src/research_kit/` is the `rk` package: its scripts,
 the `AGENTS.md` and kind templates, the guide texts that `rk guide` prints, and
 the capability files for each harness. research-kit-lit's Zotero skill and agent
 are in the plugin now; its preflight script is in rk's `tools/`.

@@ -60,7 +60,7 @@ def load(folder: Path) -> Embed:
     try:
         import numpy as np
         import onnxruntime as ort
-        from tokenizers import Tokenizer
+        from tokenizers import Padding, Tokenizer, Truncation
     except ImportError as e:
         raise VectorsError(_line(
             f"meaning-based search needs onnxruntime, tokenizers and numpy: {e}"
@@ -74,13 +74,16 @@ def load(folder: Path) -> Embed:
         prompt: str = json.loads(
             (folder / "config_sentence_transformers.json").read_text(encoding="utf-8")
         )["prompts"]["query"]
-        tok: Any = Tokenizer.from_file(str(folder / "tokenizer.json"))
-        tok.enable_truncation(max_length=MAX_TOKENS)
+        edit: Any = Tokenizer.from_file(str(folder / "tokenizer.json"))
+        edit.truncation = Truncation(max_length=MAX_TOKENS)
         pad: Any = json.loads(
             (folder / "special_tokens_map.json").read_text(encoding="utf-8")
         )["pad_token"]
         pad = pad["content"] if isinstance(pad, dict) else pad
-        tok.enable_padding(pad_id=tok.token_to_id(pad), pad_token=pad)
+        # only a compiled tokenizer maps a token to its id; padding to the
+        # batch's longest item (length None) replaces tokenizer.json's own
+        edit.padding = Padding(pad_id=edit.compile().token_to_id(pad), pad_token=pad)
+        tok: Any = edit.compile()
         raw: bytes = (folder / "2_Dense/model.safetensors").read_bytes()
         size: int = int.from_bytes(raw[:8], "little")
         head: dict[str, Any] = json.loads(raw[8:8 + size])

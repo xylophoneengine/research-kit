@@ -99,6 +99,12 @@ finished record in front of the user.
    never copies them. A session that cannot be exported goes into `INDEX.md` as
    absent, never left silent.
 <!-- /rk:for -->
+<!-- rk:for vibe -->
+   Vibe keeps each session's transcript in a folder, `~/.vibe/logs/session/unified/<session id>/`;
+   a worker's folder is named `child-<id>`. The lead copies the folders it needs into
+   the folder; a teammate never copies them. A session whose folder is missing goes
+   into `INDEX.md` as absent, never left silent.
+<!-- /rk:for -->
 7. User sign-off (lead): ask via {{ASK}}; the question shows the
    output of `rk doctor --stage S-<n>` (hard findings fixed first, soft ones
    listed, the stage's decisions not owned by the user, each with its owner
@@ -119,6 +125,10 @@ finished record in front of the user.
    stay; name them to the user. It writes no ledger event, so it runs after
    step 8. Why: a finished task's worktree and branch are not left behind, and
    nothing unmerged or unclean is removed.
+<!-- rk:for vibe -->
+   Vibe cannot ask: the user runs the plan's `--run` line in their own terminal; a
+   teammate never runs it.
+<!-- /rk:for -->
 
 Edits made after a critic's YES go into the close note of their task
 (`rk guide team`, step 6).

@@ -14,7 +14,7 @@ export RK_HOOK_BIN="$(mktemp -d)/rk"
 printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "${HOOKPY%/*}/rk.py" > "$RK_HOOK_BIN"
 chmod +x "$RK_HOOK_BIN"
 export HOME="$(mktemp -d)" XDG_CACHE_HOME="$(mktemp -d)"
-unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID RK_HARNESS
+unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID VIBE_SESSION RK_VIBE_PID RK_HARNESS
 export CLAUDE_PLUGIN_ROOT=/PLUG
 W=/PLUG/skills/waste/waste.sh
 # the waste.sh the rk under test ships, the path its delete reason names (W5, D-427)
@@ -537,6 +537,121 @@ case "$reason" in "drops every stash for good"*"A teammate/subagent gets no prom
   *) echo "FAIL subagent stash reason: $reason"; fail=1;; esac
 reason="$(jq -n '{tool_input:{command:"git stash drop; git branch -d b"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"TO-WASTE:"*) ;; *) echo "FAIL subagent mixed ask lacks TO-WASTE: $reason"; fail=1;; esac
+# DB-260 (0.3.5 W9): git checkout / restore / switch that overwrite uncommitted changes. $GR: a.txt
+# and docs/d.txt changed, b.txt and docs/c.txt clean, branches topic and docs; $GC: the same, all clean
+GR="$(mktemp -d)"; GC="$(mktemp -d)"; GT="$(mktemp -d)" # $GT: for paths whose place is taken
+for d in "$GR" "$GC" "$GT"; do
+  mkdir "$d/docs"; for f in a.txt b.txt docs/c.txt docs/d.txt f; do echo one > "$d/$f"; done
+  { git -C "$d" init -q && git -C "$d" add . &&
+    git -C "$d" -c user.name=pat -c user.email=pat@example.invalid commit -qm one &&
+    git -C "$d" branch topic && git -C "$d" branch docs; } || { echo "FAIL git fixture $d"; fail=1; }
+done
+echo mine > "$GR/a.txt"; echo mine > "$GR/docs/d.txt"
+for c in 'git checkout -- a.txt' 'git checkout a.txt' 'git checkout HEAD -- a.txt' 'git checkout HEAD a.txt' 'git checkout .' \
+  "git checkout ':/'" "git checkout '*.txt'" 'git checkout -f topic' 'git checkout -qf' 'git checkout --forc topic' \
+  'git checkout --pathspec-from-file=f' 'git checkout --pathspec-from-file f' 'git checkout docs/' 'git checkout b.txt a.txt' \
+  'git restore a.txt' 'git restore -S -W a.txt' 'git restore -SW a.txt' 'git restore -s HEAD a.txt' 'git restore -- a.txt' \
+  'git restore --pathspec-from-file=f' 'git switch --discard-changes topic' 'git switch -f topic' 'git switch --force topic' \
+  'cd docs && git checkout -- ../a.txt' 'cd docs && git checkout -f' 'cd docs && git checkout HEAD d.txt' \
+  "bash -c 'git checkout -- a.txt'" "bash -c 'git checkout HEAD a.txt'" 'x=$(cd docs && pwd); git checkout a.txt' 'sudo git checkout a.txt' \
+  'git checkout -- $f' 'git checkout -- "$(git diff --name-only)"' 'git checkout -- {a,b}.txt' \
+  'git diff --name-only | xargs git checkout --' 'git diff --name-only | xargs git checkout' 'ls | xargs git restore' \
+  'find . -name a.txt -exec git checkout -- {} +' 'find . -name a.txt -exec git checkout {} \;' \
+  'env -C docs git checkout -- b.txt' 'git -C "$R" checkout -- b.txt' 'GIT_WORK_TREE=/x git checkout -- b.txt' 'git --work-tree=/x checkout -- b.txt' \
+  "git -c alias.co='checkout -- a.txt' co" 'git -C docs checkout d.txt' 'git -C docs -C .. checkout a.txt'; do
+  T_CWD="$GR" t ask "$c"
+done
+t ask "git -C $GR checkout a.txt"; t ask "cd /x && git -C $GR checkout a.txt"
+T_CWD="$(mktemp -d)" t ask 'git checkout -- a.txt' # no repo: git cannot tell
+# crit1 1 and 2: a path from the text alone, also where the folder is unknown
+for c in 'cd docs && git checkout .' 'cd docs && git checkout ..' 'cd docs && git checkout ../a.txt' "bash -c 'git checkout .'" \
+  "bash -c 'git checkout ./a.txt'" "bash -c 'git checkout ../a.txt'" "bash -c 'git checkout docs/'" 'cd "$D" && git checkout .' \
+  "bash -c 'git checkout .gitignore'" 'git checkout {a,b}.txt' 'git checkout ./{a,b}.txt' "bash -c 'git checkout {a,b}.txt'"; do
+  T_CWD="$GR" t ask "$c"
+done
+t ask "cd $GR && git checkout $GR/a.txt"; t ask "bash -c 'git checkout $GR/a.txt'"
+# a plain cd is followed: the rest of the line runs there
+t ask "cd $GR && git checkout a.txt"; t ask "cd $GR; git checkout a.txt"; t none "cd $GR && git checkout -- b.txt"
+t none "cd $GC && git checkout -- a.txt"
+for c in 'cd docs && git checkout d.txt' 'cd docs; git checkout d.txt' $'cd docs\ngit checkout d.txt' 'ls && cd docs && git checkout d.txt' \
+  'cd ./docs/ && git checkout d.txt' 'cd "docs" 2>/dev/null && git checkout d.txt' 'cd docs && cd .. && git checkout a.txt' \
+  'cd docs || exit 1; git checkout d.txt' 'cd docs && ls | wc -l && git checkout d.txt' 'cd docs && git checkout d.txt || true'; do
+  T_CWD="$GR" t ask "$c"
+done
+# a cd that moves nothing, may not have run or cannot be read: the folder stays unknown, so a
+# clear form still asks, although docs/a.txt does not exist and b.txt and docs/c.txt are clean
+for c in '(cd docs) && git checkout -- a.txt' '(cd docs && ls); git checkout -- a.txt' 'cd docs | git checkout -- a.txt' \
+  'cd nowhere; git checkout -- a.txt' 'cd docs & git checkout -- a.txt' 'cd docs && ls & git checkout -- a.txt' \
+  'false && cd docs; git checkout -- a.txt' 'true || cd docs && git checkout -- a.txt' 'false && cd docs || git checkout -- a.txt' \
+  $'false &&\ncd docs\ngit checkout -- a.txt' $'cd docs |\ngit checkout -- a.txt' 'if false; then ls; cd docs; fi; git checkout -- a.txt' \
+  'f() { ls; cd docs; }; git checkout -- a.txt' 'x=$(git checkout -- a.txt); cd docs' '(cd docs; x=$(git checkout -- d.txt))' \
+  'cd -; git checkout -- b.txt' 'cd; git checkout -- b.txt' 'cd -P docs; git checkout -- c.txt' 'cd docs x; git checkout -- c.txt' \
+  'cd "$D" && git checkout -- b.txt' 'cd ~/x; git checkout -- b.txt' 'pushd docs; git checkout -- c.txt' 'popd; git checkout -- b.txt' \
+  "bash -c 'cd docs && git checkout -- c.txt'" "ssh h 'cd $GC && git checkout -- a.txt'"; do
+  T_CWD="$GR" t ask "$c"
+done
+# test_git_rule_silent_rows: switching and creating a branch, a clean file, the index only;
+# 'cd docs && git checkout a.txt' because docs/a.txt does not exist
+for c in 'cd docs && git checkout -- c.txt' 'cd docs && git checkout c.txt' 'cd docs && git checkout topic' \
+  'cd docs && git checkout -b docs' 'cd docs && git checkout -' 'cd docs && git checkout HEAD~1' "bash -c 'git checkout topic'" \
+  "bash -c 'git checkout ...topic'" 'git checkout @{-1}' 'git checkout stash@{0}' \ 'git checkout topic' 'git checkout -b docs' 'git checkout -bfix' 'git checkout -B docs topic' 'git checkout --orphan docs' \
+  'git checkout topic --' 'git checkout docs' 'git checkout -' 'git checkout -- b.txt' 'git checkout b.txt' 'git checkout HEAD b.txt' \
+  'git checkout -f -- b.txt' 'git checkout' 'git checkout --' 'git checkout HEAD~1' 'git checkout --track origin/docs' \
+  'git checkout $BRANCH' 'git restore b.txt' 'git restore --staged a.txt' 'git restore -S a.txt' 'git restore' \
+  'git checkout --ours a.txt' 'git checkout --theirs -- a.txt' 'git restore --ours a.txt' 'git switch topic' 'git switch -c new' \
+  'git switch -cfix' 'git switch -C docs topic' 'git switch -' 'cd docs && git checkout a.txt' "bash -c 'git checkout a.txt'" \
+  'git commit -m "git checkout -- a.txt"' 'git worktree add w topic'; do
+  T_CWD="$GR" t none "$c"
+done
+for c in 'git checkout -f topic' 'git switch -f topic' 'git checkout .' 'git checkout -- a.txt' 'git checkout --pathspec-from-file=f' \
+  'git checkout -- $f' 'ls | xargs git checkout --' 'git restore .'; do
+  T_CWD="$GC" t none "$c"
+done
+git_why() { # git_why <command> [agent_id]: the reason in $GR
+  jq -n --arg c "$1" --arg d "$GR" --arg a "${2:-}" '{tool_input:{command:$c},cwd:$d} + (if $a == "" then {} else {agent_id:$a} end)' |
+    "$BASH" "$G" | jq -r '.hookSpecificOutput | .permissionDecision + ": " + .permissionDecisionReason'
+}
+KEEP="for good; keeps the commits." # no word on untracked files: checkout <commit> can overwrite one
+got="$(git_why 'git checkout -- a.txt b.txt')"
+[ "$got" = "ask: overwrites the uncommitted changes in a.txt b.txt $KEEP" ] || { echo "FAIL checkout reason: $got"; fail=1; }
+got="$(git_why 'git checkout -f topic')"
+[ "$got" = "ask: overwrites the uncommitted changes in every tracked file $KEEP" ] || { echo "FAIL checkout -f reason: $got"; fail=1; }
+got="$(git_why 'git checkout -- a.txt' x)"
+[ "$got" = "deny: overwrites the uncommitted changes in a.txt $KEEP A teammate/subagent gets no prompt: denied. Hand the command to the lead as a plain line." ] \
+  || { echo "FAIL subagent checkout reason: $got"; fail=1; }
+# the guard's own git status never starts the program a repo's core.fsmonitor names
+FM="$(mktemp -d)"; printf '#!/bin/sh\n: > "%s/ran"\n' "$FM" > "$FM/mon"; chmod +x "$FM/mon"
+git -C "$GC" config core.fsmonitor "$FM/mon"
+t none "git -C $GC checkout -- a.txt"
+[ ! -e "$FM/ran" ] || { echo "FAIL the guard ran core.fsmonitor"; fail=1; }
+# crit1 3: bringing back a deleted file loses nothing; a changed file beside it, or one that
+# git rm --cached left on disk with its changes, still asks
+git -C "$GC" config --unset core.fsmonitor; mv "$GC/f" "$GC/docs/c.txt" "$FM/"; git -C "$GC" rm -q b.txt
+for c in 'git checkout -- f' 'git restore f' 'git checkout HEAD -- b.txt' 'git restore -SW b.txt' 'git checkout .' 'git checkout -f topic' \
+  'cd docs && git checkout -- c.txt' 'git checkout HEAD -- f b.txt'; do
+  T_CWD="$GC" t none "$c"
+done
+echo mine > "$GC/a.txt"
+T_CWD="$GC" t ask 'git checkout -- f a.txt'; T_CWD="$GC" t ask 'git checkout .'
+git -C "$GC" rm -q --cached a.txt
+for c in 'git checkout HEAD -- a.txt' 'git checkout -f topic' 'cd docs && git checkout HEAD -- ../a.txt'; do T_CWD="$GC" t ask "$c"; done
+# crit1 v2 1: to bring a deleted file back, git deletes what took its place: a folder with all
+# in it, or a file or link where its own folder was
+mv "$GT/a.txt" "$FM/a.txt"; mkdir "$GT/a.txt"; echo mine > "$GT/a.txt/new"
+for c in 'git checkout -- a.txt' 'git checkout a.txt' 'git restore a.txt' 'git checkout .' 'git checkout -f topic' 'git switch -f topic' \
+  'cd docs && git checkout -- ../a.txt'; do
+  T_CWD="$GT" t ask "$c"
+done
+mv "$GT/docs" "$FM/docs" # plainly gone, the folder too
+for c in 'git checkout -- docs/d.txt' 'git restore docs' 'git checkout HEAD -- docs/c.txt docs/d.txt'; do T_CWD="$GT" t none "$c"; done
+echo mine > "$GT/docs"
+for c in 'git checkout -- docs/d.txt' 'git checkout docs/d.txt' 'git restore docs/d.txt' 'git checkout HEAD docs/d.txt'; do T_CWD="$GT" t ask "$c"; done
+mv "$GT/docs" "$FM/docs-file"; ln -s "$FM" "$GT/docs"
+T_CWD="$GT" t ask 'git checkout -- docs/d.txt'
+# a git that does not answer in 2 s: it asks, also for a clean file
+FG="$(mktemp -d)"; printf '#!/bin/sh\nexec sleep 20\n' > "$FG/git"; chmod +x "$FG/git"
+s0=$SECONDS; PATH="$FG:$PATH" T_CWD="$GR" t ask 'git checkout -- b.txt'
+[ $((SECONDS - s0)) -le 8 ] || { echo "FAIL slow git: $((SECONDS - s0)) s"; fail=1; }
 # over MAX_CMD a command is judged by its delete words: the new ones too
 big="$(printf '%0100001d' 0)"
 for c in 'rimraf x' 'srm x' 'rsync -a --delete a/ b/' 'rsync --del a/ b/' "node -e 'fs.rmSync(1)'" 'rsync --remove-sent-files a/ b/'; do t deny "$c; echo $big"; done

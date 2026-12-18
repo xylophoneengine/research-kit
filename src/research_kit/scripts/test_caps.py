@@ -78,12 +78,14 @@ def ledger_repo(name: str) -> Path:
 # ---- R1: the files ---------------------------------------------------------------
 
 
-def test_known_has_four() -> None:
-    assert caps.known() == ["claude-code", "codex", "none", "opencode"], caps.known()
+def test_known_has_five() -> None:
+    assert caps.known() == [
+        "claude-code", "codex", "none", "opencode", "vibe"
+    ], caps.known()
 
 
 def test_detect_order_is_explicit_and_matches_the_files() -> None:
-    assert [h for h, _ in caps.DETECT] == ["opencode", "codex", "claude-code"]
+    assert [h for h, _ in caps.DETECT] == ["vibe", "opencode", "codex", "claude-code"]
     for h, var in caps.DETECT:
         assert caps.load(h)["detect"]["env"] == var, h
 
@@ -195,6 +197,27 @@ def test_detect_session_id() -> None:
     assert caps.detect({"RK_HARNESS": "", "CLAUDE_CODE_SESSION_ID": "abc"}) == (
         "claude-code"
     )
+
+
+def test_detect_vibe_branches() -> None:
+    vb: dict[str, str] = {"VIBE_SESSION": "1"}
+    assert caps.detect(vb) == "vibe"
+    assert caps.detect({**vb, "CLAUDE_CODE_SESSION_ID": "s"}) == "vibe"
+    assert caps.detect(
+        {**vb, "OPENCODE_SESSION_ID": "o", "CODEX_THREAD_ID": "t"}
+    ) == "vibe"
+    assert caps.detect({**vb, "RK_HARNESS": "codex"}) == "codex"
+    assert caps.detect({**vb, "RK_HARNESS": "no-such-tool"}) == "none"
+    assert caps.detect_env({**vb, "RK_HARNESS": "none"}) == "vibe"
+    assert caps.detect_env({"VIBE_SESSION": ""}) == "none"
+    assert caps.load("vibe")["detect"]["env"] == "VIBE_SESSION"
+    hook: ModuleType = load("rk_hook_for_vibe_detect", "hook.py")
+    assert hook.HOOK_DETECT == caps.DETECT, (hook.HOOK_DETECT, caps.DETECT)
+
+
+def test_vibe_spawn_form_says_instructions_are_required() -> None:
+    form: str = caps.load("vibe")["verbs"]["SPAWN"]["form"]
+    assert "instructions" in form and "config_name" in form, form
 
 
 def test_detect_opencode_branches() -> None:
@@ -352,6 +375,20 @@ def test_session_start_under_opencode_prints_the_opencode_verbs_first() -> None:
     assert out.splitlines()[0] == (
         "verbs (opencode): ASK=question SPAWN=subagent MESSAGE=subagent:sessionID "
         "ROSTER=rk-list DONE=report-file WAIT=background-result; forms: rk caps"), out
+
+
+def test_session_start_under_vibe_prints_the_vibe_verbs_first() -> None:
+    repo: Path = ledger_repo("r9v")
+    want: str = (
+        "verbs (vibe): ASK=ask_user_question SPAWN=agents.spawn "
+        "MESSAGE=agents.send_message ROSTER=agents.list DONE=report-file WAIT=wait; "
+        "forms: rk caps")
+    rc, out, _ = rk(
+        ["session-start"], repo, VIBE_SESSION="1", CLAUDE_CODE_SESSION_ID="s"
+    )
+    assert out.splitlines()[0] == want, out
+    rc, out, _ = rk(["session-start"], repo, RK_HARNESS="vibe")
+    assert out.splitlines()[0] == want, out
 
 
 def test_session_start_verb_line_counts_in_the_budget() -> None:

@@ -64,8 +64,13 @@ brief by hand from the parts above, without a `TASK:` line.
 (a ref to a report must outlive the waste folder):
 - `pm/` repo in full mode with a stage this session claims: `<repo>/pm/stages/NN-<kind>-<topic>/notes/team/`;
 - `pm/` repo in light mode or with no claimed stage: `<repo>/pm/logs/team/<run>-<token>/`
+<!-- rk:for claude-code codex none opencode -->
   (`<token>` = `rk token`: the first 8 characters of the session id (an opencode
   id, `ses_...`, gives its last 8) when no
+<!-- /rk:for -->
+<!-- rk:for vibe -->
+  (`<token>` = `rk token`: the first 8 characters of the session id when no
+<!-- /rk:for -->
   stage is claimed, so two sessions never share a folder);
 - no `pm/`: `team-reports/<run>/` in the lead's scratch folder
   (fallback `$TMPDIR/team-reports/<run>/`).

@@ -571,17 +571,37 @@ def test_opencode_texts_name_no_other_tool() -> None:  # DB-251, _slow_rk; in-pr
         assert banner in buf.getvalue(), (h, buf.getvalue())
 
 
+def test_slow_rk_text_names_the_tool() -> None:  # DB-255; in-process
+    hm: ModuleType = cx.load("hook_slow", "hook.py")
+    for h, where in (
+        ("codex", "environment Codex starts from."),
+        ("vibe", "environment Vibe starts from."),
+        ("claude-code", "environment Claude Code starts from."),
+        ("", "environment Claude Code starts from."),
+        ("opencode", "environment opencode's background service starts from, then run "
+                     "opencode service restart."),
+    ):
+        with env(RK_HARNESS=h):
+            slow: str = hm._slow_rk()
+        assert slow.endswith(f"(seconds, at most 12) in the {where}"), (h, slow)
+
+
 def test_harness_reader_mirrors_caps_detect() -> None:  # R9, I3
     hm: ModuleType = cx.load("hook_rd", "hook.py")
     cp: ModuleType = cx.load("caps_rd", "caps.py")
     assert hm.HOOK_DETECT == cp.DETECT  # drift: hook.py keeps its own copy (D-288)
-    assert hm.STDIN_CWD == frozenset({"codex", "opencode"})
-    with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t"):
+    assert hm.STDIN_CWD == frozenset({"codex", "opencode", "vibe"})
+    with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",
+             VIBE_SESSION=None):
         assert hm._harness() == "" and hm._harness(cli=True) == "opencode"
-    with env(RK_HARNESS="", OPENCODE_SESSION_ID=None, CODEX_THREAD_ID="t"):
+    with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",
+             VIBE_SESSION="1"):  # a Vibe shell carries the others: vibe first
+        assert hm._harness(cli=True) == "vibe"
+    with env(RK_HARNESS="", OPENCODE_SESSION_ID=None, CODEX_THREAD_ID="t",
+             VIBE_SESSION=None):
         assert hm._harness(cli=True) == "codex"
     with env(RK_HARNESS=None, OPENCODE_SESSION_ID=None, CODEX_THREAD_ID=None,
-             CLAUDE_CODE_SESSION_ID=None):
+             CLAUDE_CODE_SESSION_ID=None, VIBE_SESSION=None):
         assert hm._harness(cli=True) == ""
     with env(RK_HARNESS="claude-code", OPENCODE_SESSION_ID="ses_x"):
         assert hm._harness(cli=True) == "claude-code"
@@ -790,6 +810,26 @@ def test_ask_split_under_opencode() -> None:  # RF 2, R3, D-485, C5, C16, C17
     assert oc("pre-tool", {**auto, "cwd": str(cx.NOLEDGER)}) == ""
     assert oc("pre-tool", rec("codemode-worktree-list", r)) == ""
     assert oc("pre-tool", {**wt, "codemode": False}) == ""  # not Code Mode: no rule
+
+
+def test_git_rule_refused_under_opencode() -> None:  # DB-260
+    r: Path = cx.changed_repo()
+    why: str = ("overwrites the uncommitted changes in a.txt for good; keeps the "
+                "commits.")
+    out: str = oc("pre-tool", oc_tool(r, "shell", {"command": "git checkout -- a.txt"}))
+    assert cx.decision(out) == "deny" and cx.reason(out) == (
+        f"{why} {hook_mod.OPENCODE_LOSES}"), out
+    out = cc(cc_tool(r, "Bash", {"command": "git checkout -- a.txt"}))
+    assert (cx.decision(out), cx.reason(out)) == ("ask", why), out
+
+
+def test_git_rule_silent_rows() -> None:  # DB-260, Review Focus 5: daily branch work
+    r: Path = cx.changed_repo()
+    for cmd in ("git checkout topic", "git checkout -b docs", "git switch -c docs",
+                "git checkout -- b.txt", "git checkout b.txt"):
+        assert oc("pre-tool", oc_tool(r, "shell", {"command": cmd})) == "", cmd
+        assert cx.hook("pre-tool", cx.bash(r, cmd)) == "", cmd
+        assert cc(cc_tool(r, "Bash", {"command": cmd})) == "", cmd
 
 
 def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, D-499
