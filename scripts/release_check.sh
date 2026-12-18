@@ -66,9 +66,11 @@
 # working tree or --landing too (the suites run on the export). The key hashes
 # the tip's tree (not its commits: a release squash has the tree of the dev
 # commit that passed), the passes, the paths and versions of the system tools
-# and of bash and python3 on PATH, and release_check.sh. A run whose key has a
-# marker skips 6a and 6 in one line and may still stamp; RK_GATE_FULL=1 runs
-# them. Not in the key: other tools the suites call (git, claude, node).
+# and of bash and python3 on PATH, the paths of git, node, jq and claude on PATH
+# (a suite skips its cases without them), and release_check.sh. A run whose key
+# has a marker skips 6a and 6 in one line and may still stamp; RK_GATE_FULL=1
+# runs them. Not in the key: the versions of git, node, jq and claude, other
+# tools, HOME, TMPDIR.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -263,9 +265,11 @@ git archive "$tip" | tar -x -C "$work/tree"
 # every run with the tools on PATH had passed. Tests may point these elsewhere
 # (sys_bash and sys_py are set before the stamp key, which holds them).
 passes="path"
+sysskip="" # set when the system pass is skipped: no stamp, no suite marker
 if [ ! -x "$sys_bash" ] || [ ! -x "$sys_py" ]; then
   echo "release_check: no $sys_bash or $sys_py, system pass SKIPPED"
   nostamp="${nostamp:+$nostamp, }system pass skipped"
+  sysskip=1
 elif [ "$(command -v bash)" -ef "$sys_bash" ] &&
   [ "$(command -v python3)" -ef "$sys_py" ]; then
   echo "release_check: bash and python3 on PATH are the system ones, one pass"
@@ -279,7 +283,8 @@ mark="$common/rk-gate/suites-$({
   echo "$tree"
   echo "$passes"
   systools
-  for t in bash python3; do command -v "$t" || echo "no $t"; done
+  # bash and python3 run the suites; without git, node, jq or claude some suites skip
+  for t in bash python3 git node jq claude; do command -v "$t" || echo "no $t"; done
   { python3 -V 2>&1 || echo "no python3"; }
   { bash --version 2>&1 || echo "no bash"; } | sed -n 1p
   git hash-object "$here/release_check.sh"
@@ -394,7 +399,7 @@ reap 0
 { [ "$ok" -eq "$n" ] && [ "$n" -eq "$want" ]; } ||
   fail "suite count: $ok ok, $n started, $want expected (the suite loop was cut short)"
 # the suite marker (above): every run passed; a run without the system pass writes none
-if [ -z "$reused" ] && [ -x "$sys_bash" ] && [ -x "$sys_py" ]; then
+if [ -z "$reused" ] && [ -z "$sysskip" ]; then
   { mkdir -p "${mark%/*}" &&
     echo "$(date '+%Y-%m-%d %H:%M %Z') in a run over $* (tip ${tip:0:8})" >"$mark.$$" &&
     mv "$mark.$$" "$mark"; } 2>/dev/null ||

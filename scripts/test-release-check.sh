@@ -10,6 +10,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=pat GIT_AUTHOR_EMAIL=pat@example.invalid
 export GIT_COMMITTER_NAME=pat GIT_COMMITTER_EMAIL=pat@example.invalid
 unset ANON_DENYLIST || true
+# the gate's own knobs, inherited when the gate runs this suite: the cases set them
+unset RK_GATE_FULL RK_GATE_JOBS RK_SYSTEM_BASH RK_SYSTEM_PYTHON || true
 unset $(git rev-parse --local-env-vars) # never act on a caller's repo
 mkdir "$T/bin" # stub, so plugin validate runs without a real claude
 printf '#!/bin/sh\nexit 0\n' >"$T/bin/claude"
@@ -707,6 +709,10 @@ expect 0 'suite ok scripts/test-cache\.sh' 'suite marker: a new tree runs its su
 expect 0 "^$((m0 + 1))\$" 'suite marker: a passing run writes one' nmarks
 expect 0 'suites skipped: tree [0-9a-f]{12} passed them 20[0-9-]+ .*; RK_GATE_FULL=1 runs them$' \
   'suite marker: the same tree skips them, in one line' lacks 'suite ok' gate
+mkdir "$T/pathpy" # the same python3 under another path, first on PATH: one pass still
+ln -s "$pybin" "$T/pathpy/python3"
+expect 0 'suite ok scripts/test-cache\.sh' 'suite marker: another python3 first on PATH runs them' \
+  env PATH="$T/pathpy:$PATH" bash scripts/release_check.sh
 git checkout -q -B scache-squash "$(git commit-tree 'scache^{tree}' -p origin/main -m 'release: squash')"
 expect 0 'PASS, stamp [0-9a-f]{12} written' 'suite marker: another commit and range, same tree: reused, stamped' \
   lacks 'suite ok' gate
