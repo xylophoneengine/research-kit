@@ -87,7 +87,11 @@ def test_usage() -> None:
         [PY, "-I", str(HERE / "rk.py"), "run", "--help"], text=True,
         capture_output=True,
     )
-    assert p.returncode == 0 and p.stdout.startswith("usage: rk run --"), p
+    assert p.returncode == 0 and p.stdout.startswith(
+        "usage: rk run [-C <task worktree>] -- <command>"
+    ), p
+    for args in (["-C"], ["-C", "x"], ["-C", "x", "python3"], ["-C", "x", "--"]):
+        assert sb.main(args) == 2, args
 
 
 def test_refuses_on_other_os() -> None:
@@ -108,6 +112,49 @@ def test_refuses_outside_a_linked_worktree() -> None:
             "hand the line to the lead as a plain line."
         ), p.stderr
         assert len(p.stderr.strip().splitlines()) == 1, p.stderr
+        if SANDBOXED:  # DB-277: the refusal names -C
+            assert "rk run -C <task worktree> -- <command>" in p.stderr, p.stderr
+
+
+def test_dash_c_runs_in_the_named_worktree() -> None:
+    """DB-277: -C <dir> finds the worktree from <dir> (absolute, or relative to the
+    current folder) and runs the command there."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    (wt / "sub").mkdir()
+    for cwd, where, made in ((out, str(wt), wt / "a.txt"),
+                             (wt.parent, "wt", wt / "b.txt"),
+                             (main, "../wt/sub", wt / "sub" / "c.txt")):
+        p: subprocess.CompletedProcess[str] = rk_run(
+            ["-C", where, "--", PY, "-c", f"open({made.name!r}, 'w').write('x')"],
+            cwd,
+        )
+        assert p.returncode == 0, (cwd, where, p)
+        assert made.read_text() == "x", made
+
+
+def test_dash_c_refuses_what_is_no_task_worktree() -> None:
+    """DB-277: -C to a plain folder, the main checkout, a fake worktree or a missing
+    folder refuses with 126 and one line, before anything runs."""
+    main, wt, out = worktree()
+    (out / "fake").mkdir()
+    (out / "fake" / ".git").write_text(
+        f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n"
+    )
+    for where in (out, main, out / "fake", Path("/nowhere/wt")):
+        p: subprocess.CompletedProcess[str] = rk_run(
+            ["-C", str(where), "--", *write(wt / "no.txt")], wt
+        )
+        assert p.returncode == sb.REFUSED, (where, p)
+        assert p.stderr.startswith("rk run: ") and p.stderr.rstrip().endswith(
+            "hand the line to the lead as a plain line."
+        ), p.stderr
+        assert len(p.stderr.strip().splitlines()) == 1, p.stderr
+        says: str = ("is not inside a linked git worktree (name the task"
+                     if where.exists() else "does not exist")
+        assert not SANDBOXED or f"the -C folder {says}" in p.stderr, p.stderr
+    assert not (wt / "no.txt").exists()
 
 
 def test_task_worktree_found_from_a_subfolder() -> None:
@@ -476,6 +523,41 @@ def test_guard_passes_one_rk_run_line_only() -> None:
         assert hook_mod._team_deny(cmd, repo, repo) is False, cmd
     for cmd in refused:
         assert hook_mod._team_deny(cmd, repo, repo) is True, cmd
+
+
+def test_guard_passes_one_rk_run_dash_c_line() -> None:
+    """DB-277: rk run -C <one plain or single-quoted path word> -- ... passes as rk
+    run -- ... does; a -C word the shell would expand, a VAR= word and cd && rk run
+    are refused; the refusal teaches -C."""
+    repo: str = os.path.realpath(tempfile.mkdtemp(prefix="rkrun-guard-"))
+    passes: list[str] = [
+        "rk run -C /nowhere/wt -- python3 scripts/make_plot.py",
+        "rk run -C '/nowhere/my wt' -- python3 a.py",
+        "rk run -C ../wt -- python3 a.py 2>&1 | tail -5",
+        "rk run -C /nowhere/wt -- python3 a.py | grep -v PASS",
+    ]
+    refused: list[str] = [
+        "rk run -C $(pwd) -- python3 a.py",
+        "rk run -C `pwd` -- python3 a.py",
+        "rk run -C $WT -- python3 a.py",
+        'rk run -C "$WT" -- python3 a.py',
+        "rk run -C ${WT} -- python3 a.py | tail -5",
+        "rk run -C /nowhere/wt* -- python3 a.py",
+        "rk run -C /nowhere/w? -- python3 a.py",
+        "rk run -C ~/wt -- python3 a.py",
+        "rk run -C /nowhere/{a,b} -- python3 a.py",
+        "WT=/nowhere/wt rk run -C /nowhere/wt -- python3 a.py",
+        "rk run -C /nowhere/wt -- python3 a.py; rm -rf b",
+        "cd /nowhere/wt && rk run -- python3 a.py",
+        "cd /nowhere/wt; rk run -- python3 a.py",
+    ]
+    for cmd in passes:
+        assert hook_mod._team_deny(cmd, repo, repo) is False, cmd
+    for cmd in refused:
+        assert hook_mod._team_deny(cmd, repo, repo) is True, cmd
+    why: str = hook_mod._team_why("rk run -C $WT -- python3 a.py", repo, repo)
+    assert "`$WT`" in why, why
+    assert "rk run -C <task worktree> -- <command>" in hook_mod.TEAM_DENY
 
 
 def main() -> int:

@@ -1,7 +1,10 @@
-"""rk run -- <command> [args]: one command under an operating-system sandbox that
-lets it write only inside the current task worktree (a linked git worktree) and the
-temp folders (DB-254, D-541, D-542). Inside, any script may run; file reads stay as
-they are.
+"""rk run [-C <task worktree>] -- <command> [args]: one command under an
+operating-system sandbox that lets it write only inside the current task worktree (a
+linked git worktree) and the temp folders (DB-254, D-541, D-542). Inside, any script
+may run; file reads stay as they are. With -C <dir> (absolute, or relative to the
+current folder) the worktree is found from <dir> instead, with the same checks, and
+the command runs in <dir> (DB-277: where a shell's cd does not last to the next
+call, as for a Claude Code teammate).
 
 No route to a program outside the sandbox (D-548, D-552: as sandbox-runtime, the
 sandbox behind Claude Code, does without its proxy): such a program would write for
@@ -52,7 +55,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 REFUSED: int = 126
-USAGE: str = "usage: rk run -- <command> [args]"
+USAGE: str = "usage: rk run [-C <task worktree>] -- <command> [args]"
 SANDBOX_EXEC: str = "/usr/bin/sandbox-exec"
 CS_DARWIN_USER_TEMP_DIR: int = 65537  # confstr name: the user's temp folder
 # survey X2: caches a tool would write under the home folder (the variable, the
@@ -160,9 +163,10 @@ class _SockFprog(ctypes.Structure):
     _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.POINTER(_SockFilter))]
 
 
-def task_worktree(cwd: str) -> Path:
-    """The top folder of the linked git worktree that holds `cwd`, read from its
-    `.git` pointer file and the back link in the main repo's git folder."""
+def task_worktree(cwd: str, what: str = "the current folder") -> Path:
+    """The top folder of the linked git worktree that holds `cwd` (`what` in the
+    refusal), read from its `.git` pointer file and the back link in the main repo's
+    git folder."""
     here: Path = Path(os.path.realpath(cwd))
     for d in (here, *here.parents):
         dot: Path = d / ".git"
@@ -186,7 +190,8 @@ def task_worktree(cwd: str) -> Path:
         if str(d) in ("/", _home()):
             raise Refused("the worktree is the home or root folder")
         return d
-    raise Refused("the current folder is not inside a linked git worktree")
+    raise Refused(f"{what} is not inside a linked git worktree (name the task "
+                  "worktree: rk run -C <task worktree> -- <command>)")
 
 
 def _home() -> str:
@@ -435,6 +440,9 @@ def main(argv: list[str]) -> int:
     if argv[:1] in (["-h"], ["--help"]):
         print(f"{USAGE}\n\n{__doc__}")
         return 0
+    where: str | None = None  # DB-277: -C <dir>
+    if argv[:1] == ["-C"] and len(argv) > 1:
+        where, argv = argv[1], argv[2:]
     if argv[:1] != ["--"] or len(argv) < 2:
         print(USAGE, file=sys.stderr)
         return 2
@@ -443,8 +451,13 @@ def main(argv: list[str]) -> int:
             raise Refused(
                 f"no OS sandbox for {sys.platform} yet (macOS and Linux only)"
             )
-        top: Path = task_worktree(os.getcwd())
-        return run(argv[1:], top, temp_roots())
+        if where is None:
+            top: Path = task_worktree(os.getcwd())
+        elif not os.path.isdir(where):
+            raise Refused("the -C folder does not exist")
+        else:
+            top = task_worktree(where, "the -C folder")
+        return run(argv[1:], top, temp_roots(), where)
     except Refused as e:
         print(f"rk run: {e}; hand the line to the lead as a plain line.",
               file=sys.stderr)

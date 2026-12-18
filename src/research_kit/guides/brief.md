@@ -108,9 +108,11 @@ output needed. A teammate's refusal names the part of the line that broke the ru
 and the way out.
 
 A script that writes only inside the teammate's own task worktree need not come
-to you: on macOS and Linux, `rk run -- <command> [args]` runs it under an
-operating-system sandbox (sandbox-exec on macOS, Landlock on Linux) that lets it
-write only inside that worktree and the temp folders, so any script may run
+to you: on macOS and Linux, `rk run -C <task worktree> -- <command> [args]` runs it
+in that worktree (where a teammate's `cd` lasts, `rk run -- ...` from inside it
+does the same) under an operating-system sandbox (sandbox-exec on macOS, Landlock
+on Linux) that lets it write only inside that worktree and the temp folders, so
+any script may run
 there; caches go to a temp folder of the run, and a commit fails (the worktree's
 git folder lies in the main repo). It reaches no program outside the sandbox that
 could write for it: no network (TCP, UDP, localhost included; name lookups only on
@@ -123,17 +125,18 @@ on Linux with Python 3.14+ so does the default process pool (forkserver; the for
 start method works). Not limited: the temp folders,
 which every session shares (read a teammate's temp script before you run it), and
 signals (`pkill` can stop your other processes). The guard passes a single
-`rk run -- ...` line without `VAR=` words, alone or piped into read-only filters
-(grep, head, tail, wc and the like), to the normal permission check; any other
-compound line is refused as before. Where no sandbox can be applied, rk
-run refuses with one line ending `hand the line to the lead as a plain line.` (not
+`rk run -- ...` or `rk run -C <path> -- ...` line without `VAR=` words (the path
+plain or single-quoted, nothing the shell expands), alone or piped into read-only
+filters (grep, head, tail, wc and the like), to the normal permission check; any
+other compound line (`cd <worktree> && rk run ...` too) is refused as before. Where
+no sandbox can be applied, rk run refuses with one line ending `hand the line to the lead as a plain line.` (not
 in a linked worktree, Windows, Linux older than 6.7 or without Landlock, inside
 another sandbox such as the agent tool's own), and the line comes to you as
 before. For a teammate that runs scripts in its task worktree,
 add to the brief appends: `In your task worktree run a script that writes there
-as rk run -- <command>; when rk run refuses, or the command needs the network or a
-daemon (pip install, ssh, podman) and fails inside it with Operation not permitted,
-hand the line to the lead.`
+as rk run -C <task worktree> -- <command>; when rk run refuses, or the command
+needs the network or a daemon (pip install, ssh, podman) and fails inside it with
+Operation not permitted, hand the line to the lead.`
 Under `orchestrator commits` and `integrator commits` commits are yours
 alone (under `user commits` the user's): commit the files of a report's `Ready to commit:`
 line in the teammate's worktree (`git -C <worktree> add <files>`,

@@ -2367,7 +2367,8 @@ def deletes(cmd: str, powershell: bool = False) -> bool:
 # hard link into the repo made outside this rule (cp copies no link, ln is not here).
 # the refusal's fixed tail; _team_text puts the failing part before it (D-546)
 TEAM_DENY: str = (
-    "A write inside your task worktree runs as rk run -- <command> (macOS, Linux); "
+    "A write inside your task worktree runs as rk run -C <task worktree> -- <command> "
+    "(macOS, Linux); "
     "put anything else as a plain line with absolute paths in a file, send the path, "
     "go on with what does not wait."
 )
@@ -2974,7 +2975,7 @@ def _team_pass(m: list[str], repo: str) -> bool:
     python3 [-I] [-B] <path>/test_*.py, pytest, python3 -m pytest, npm test, any rk
     command, python3 / bash / sh / node on a script under a temp folder. rk run only
     without VAR= words (crit1 M3: the unsandboxed rk would read them, PYTHONPATH,
-    LD_PRELOAD)."""
+    LD_PRELOAD), and its -C word (DB-277) one the shell does not expand."""
     assigned: bool = False
     while m and ASSIGN.match(m[0]):
         m = m[1:]
@@ -2983,8 +2984,12 @@ def _team_pass(m: list[str], repo: str) -> bool:
         return False
     n: str = _name(m[0].translate(UNLIT), False)
     a: list[str] = m[1:]
+    if n == "rk" and a[:1] == ["run"]:
+        return not assigned and not (
+            a[1:2] == ["-C"] and any(_wild(x) for x in a[2:3])
+        )
     if n in ("rk", "pytest"):
-        return not (assigned and n == "rk" and a[:1] == ["run"])
+        return True
     if n == "npm":
         return a[:1] == ["test"]
     i: int = 0

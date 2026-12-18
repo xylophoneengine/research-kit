@@ -225,8 +225,10 @@ each command prints its options with --help):
       path alone as the last line; --append adds FILE's text (Team line,
       scratch folder, appends) at the end and runs brief-check on the result;
       the task note must carry DELIVERABLE: ... NOT IN SCOPE: ... [CHECK: ...])
-  rk run -- <command> [args]   (DB-254, sandbox.py: run one command in a task
-      worktree (a linked git worktree) under an OS sandbox that lets it write only
+  rk run [-C <task worktree>] -- <command> [args]   (DB-254, sandbox.py: run one
+      command in a task worktree (a linked git worktree; -C names it, absolute or
+      relative, and the command runs there: DB-277, where cd does not last to the
+      next shell call) under an OS sandbox that lets it write only
       inside that worktree and the temp folders and reach no daemon and no network
       (Unix sockets, Mach services, launchd: D-548; TCP, UDP, localhost included,
       DNS only on macOS: D-552): sandbox-exec on macOS, Landlock ABI 4+ with a
