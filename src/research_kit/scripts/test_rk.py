@@ -2131,6 +2131,20 @@ def _hook_module() -> ModuleType:
     return mod
 
 
+def test_teammate_guard_passes_a_plain_sleep() -> None:  # DB-276
+    """`sleep` with one plain number passes the teammate-line guard (no decision);
+    any other form of it, or a line with a write around it, is still refused."""
+    h: ModuleType = _hook_module()
+    with tempfile.TemporaryDirectory() as d:
+        repo: str = os.path.realpath(d)
+        for ok in ("sleep 5", "sleep 0.5", "sleep 30 | tail -1"):
+            assert h._team_deny(ok, repo, repo) is False, ok
+        for bad in ("sleep", "sleep 5s", "sleep 1 2", "sleep -1", "sleep .5",
+                    "sleep 1e3", "sleep $x", "sleep 5 > out.txt", "sleep 5; rm a",
+                    "sleep $(cat n)", "sleep infinity"):
+            assert h._team_deny(bad, repo, repo) is True, bad
+
+
 def test_hook_windows_bash_rules() -> None:
     """Simulated Windows (the hook's Python runs natively there): a Bash command with
     py -3, cmd /c del or Remove-Item is denied; on macOS/Linux the same text is judged

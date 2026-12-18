@@ -128,19 +128,91 @@ def test_claude_code_lead_and_subagent() -> None:
     assert cx.hook("subagent-stop", cc_sub(r, True), "claude-code", **env) == ""
     cx.hook("subagent-stop", cc_sub(r, True), "claude-code", **env)  # again: none
     got: list[dict[str, Any]] = records(r)
+    # DB-274: the start already names the file the stop reports: no second line
     assert [(x["role"], x["sid"]) for x in got] == [
-        ("lead", MAIN), ("teammate", "a1b2c3"), ("teammate", "a1b2c3")], got
-    lead, start, stop = got
+        ("lead", MAIN), ("teammate", "a1b2c3")], got
+    lead, start = got
     assert list(lead) == [
         "t", "sid", "harness", "role", "parent", "agent_id", "name", "agent_type",
         "transcript", "export", "cwd"], lead
     assert (lead["harness"], lead["parent"], lead["transcript"], lead["export"]) == (
         "claude-code", None, str(cx.TMP / f"{MAIN}.jsonl"), None), lead
     assert lead["cwd"] == str(r), lead
-    # the start knows no transcript (the input's is the lead's); the stop has it
-    assert (start["parent"], start["agent_type"], start["transcript"]) == (
+    # the input's transcript_path is the lead's; the child's file is derived from it
+    assert (start["parent"], start["agent_type"], start["name"]) == (
         MAIN, "general-purpose", None), start
-    assert stop["transcript"] == cc_sub(r, True)["agent_transcript_path"], stop
+    assert start["transcript"] == cc_sub(r, True)["agent_transcript_path"], start
+
+
+def test_claude_code_child_start_names_its_file() -> None:  # DB-274, DB-275
+    """A start writes <lead file without .jsonl>/subagents/agent-<id>.jsonl; the stop
+    with the same file adds nothing; an id `a<type>-<hex>` gives the name; a lead file
+    without .jsonl gives no path; Codex keeps its own rule."""
+    r: Path = cx.ledger_repo()
+    home: str = "/nowhere/.claude/projects/-w-repo/"
+    lead_file: str = home + MAIN + ".jsonl"
+    own: str = home + MAIN + "/subagents/agent-at1-ab12.jsonl"
+    start: dict[str, Any] = {
+        **cc_sub(r, False), "transcript_path": lead_file, "agent_id": "at1-ab12",
+        "agent_type": "t1",
+    }
+    stop: dict[str, Any] = {
+        **start, "hook_event_name": "SubagentStop", "agent_transcript_path": own,
+    }
+    with oc.env(RK_HARNESS="claude-code", XDG_CACHE_HOME=cache()):
+        rec: dict[str, Any] = hook_mod._session_record(start, teammate=True)
+        assert (rec["transcript"], rec["name"], rec["agent_type"]) == (
+            own, "t1", "t1"), rec
+        assert hook_mod._session_record(stop, teammate=True)["transcript"] == own
+        odd: dict[str, Any] = {**start, "agent_id": "ax-1", "agent_type": "t1"}
+        assert hook_mod._session_record(odd, teammate=True)["name"] is None
+        plain: dict[str, Any] = {**start, "agent_id": "a3c699a64e39d779b",
+                                 "agent_type": "general-purpose"}
+        assert hook_mod._session_record(plain, teammate=True)["name"] is None
+        bare: dict[str, Any] = {**start, "transcript_path": "/nowhere/lead"}
+        assert hook_mod._session_record(bare, teammate=True)["transcript"] is None
+        both: dict[str, Any] = {**start, "agent_name": "pat"}
+        assert hook_mod._session_record(both, teammate=True)["name"] == "pat"
+        hook_mod._note_session(start, teammate=True)
+        hook_mod._note_session(stop, teammate=True)
+    got: list[dict[str, Any]] = records(r)
+    assert [(x["sid"], x["name"], x["transcript"]) for x in got] == [
+        ("at1-ab12", "t1", own)], got
+    with oc.env(RK_HARNESS="codex"):  # not Claude Code: no derived path, no name
+        cod: dict[str, Any] = {**start, "transcript_path": "/nowhere/rollout.jsonl"}
+        rec = hook_mod._session_record({**cod, "agent_type": "t1"}, teammate=True)
+        assert (rec["name"], rec["transcript"]) == (
+            None, "/nowhere/rollout.jsonl"), rec
+        rec = hook_mod._session_record(
+            {**stop, "agent_transcript_path": ""}, teammate=True)
+        assert rec["transcript"] is None and rec["name"] is None, rec
+
+
+def test_claude_code_helper_stop_writes_nothing() -> None:  # DB-273
+    """prompt_suggestion's SubagentStop (agent_id set, agent_type empty, no start
+    before) leaves no record and no marker; a child with a start keeps its stop; the
+    same stop under Codex is still recorded."""
+    r: Path = cx.ledger_repo()
+    helper: dict[str, Any] = {
+        **cc_sub(r, True), "agent_id": "a51619641526fb3bd", "agent_type": "",
+        "agent_transcript_path": "",
+    }
+    err: io.StringIO = io.StringIO()
+    with oc.env(RK_HARNESS="claude-code", XDG_CACHE_HOME=cache()), \
+            contextlib.redirect_stderr(err):
+        hook_mod._note_session(helper, teammate=True)
+        hook_mod._note_session(helper, teammate=True)
+        assert records(r) == [] and err.getvalue() == "", err.getvalue()
+        start: dict[str, Any] = {**helper, "hook_event_name": "SubagentStart"}
+        hook_mod._note_session(start, teammate=True)  # a typeless child's start
+        hook_mod._note_session({**helper, "agent_transcript_path": str(
+            cx.TMP / "x" / "subagents" / "agent-a51619641526fb3bd.jsonl")},
+            teammate=True)
+    assert [x["sid"] for x in records(r)] == ["a51619641526fb3bd"] * 2, records(r)
+    c: Path = cx.ledger_repo()
+    with oc.env(RK_HARNESS="codex", XDG_CACHE_HOME=cache()):
+        hook_mod._note_session({**helper, "cwd": str(c)}, teammate=True)
+    assert len(records(c)) == 1, records(c)
 
 
 def test_codex_lead_and_child() -> None:

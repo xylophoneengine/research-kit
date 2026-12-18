@@ -2702,6 +2702,8 @@ def _team_a(w: list[str], m: list[str]) -> bool:
     a: list[str] = w[1:]
     if n == "command":
         return a[:1] == ["-v"]
+    if n == "sleep":  # DB-276: one plain number (5, 0.5); no unit, option or list
+        return len(a) == 1 and re.fullmatch(r"\d+(\.\d+)?", a[0]) is not None
     if n not in TEAM_A:
         return False
     if n in ("printf", "test", "[", "read") and any(_wild(x) for x in m[1:]):
@@ -3637,8 +3639,10 @@ def _session_record(data: dict[str, object], teammate: bool) -> dict[str, object
     (parent_session_id, else session_id), its transcript agent_transcript_path
     (SubagentStop), else under Codex at SubagentStart (the child's rollout; at the
     stop it is the parent's) and under Vibe (a child's folder) its transcript_path:
-    Claude Code's is the lead's file there. opencode keeps no file: its export
-    command instead."""
+    Claude Code's is the lead's file there, so its start gets <lead file without
+    .jsonl>/subagents/agent-<agent_id>.jsonl (DB-274). Claude Code gives a named
+    teammate's name as agent_type, agent_id `a<name>-<hex>`: that is its name
+    (DB-275). opencode keeps no file: its export command instead."""
     harness: str = _harness()
     agent: str = _field(data, "agent_id").strip()
     sid: str = agent if teammate else _hook_sid(data)
@@ -3649,12 +3653,22 @@ def _session_record(data: dict[str, object], teammate: bool) -> dict[str, object
     )
     if not path and (not teammate or own):
         path = _field(data, "transcript_path")
+    kind: str = _field(data, "agent_type")
+    name: str = _field(data, "agent_name")
+    if teammate and harness == "claude-code":
+        lead_file: str = _field(data, "transcript_path")
+        if not path and agent and lead_file.endswith(".jsonl") and (
+            _field(data, "hook_event_name") == "SubagentStart"
+        ):  # DB-274: its file sits beside the lead's, known at the start
+            path = str(Path(lead_file[:-6]) / "subagents" / f"agent-{agent}.jsonl")
+        if not name and kind and agent.startswith(f"a{kind}-"):
+            name = kind  # DB-275: a named teammate's name arrives as agent_type
     return {
         "t": datetime.now().astimezone().isoformat(timespec="seconds"),
         "sid": sid, "harness": harness, "role": "teammate" if teammate else "lead",
         "parent": parent if teammate and parent and parent != sid else None,
-        "agent_id": agent or None, "name": _field(data, "agent_name") or None,
-        "agent_type": _field(data, "agent_type") or None, "transcript": path or None,
+        "agent_id": agent or None, "name": name or None,
+        "agent_type": kind or None, "transcript": path or None,
         "export": f"opencode session export {sid}" if harness == "opencode" else None,
         "cwd": _field(data, "cwd") or os.getcwd(),
     }
@@ -3690,6 +3704,12 @@ def _note_session(
         path: str = str(rec["transcript"] or "")
         seen: dict[str, object] = _cached(marker)
         if seen.get("off") or (seen and (not path or seen.get("transcript") == path)):
+            return
+        if (  # DB-273: Claude Code's prompt_suggestion helper only stops, typeless
+            teammate and rec["harness"] == "claude-code" and not seen
+            and not rec["agent_type"]
+            and _field(data, "hook_event_name") == "SubagentStop"
+        ):  # a real child always had its start (and marker) first
             return
         root: str = _kit_root(_project(data))
         main: str = _ledger_main(root)
