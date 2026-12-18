@@ -199,15 +199,19 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    report folders, the handed-over commands and the brief appends:
    `rk guide brief`. Write each brief with `rk task-brief T-<n> --to <name>`
    (the task note carries `DELIVERABLE: ... NOT IN SCOPE: ... CHECK: ...`; it
-   marks the task running and prints the file's path and the tier), add the
-   `Team:` line, the scratch folder and the brief appends to the end of the
-<!-- rk:for claude-code none opencode vibe -->
-   file, and send the file's text. Context explains how to do the task. It
-   never suggests a bigger task.
+   marks the task running and prints its path and the tier), append the `Team:`
+   line, the scratch folder and the brief appends to the file
+<!-- rk:for claude-code -->
+   with the Edit tool (never a shell heredoc) and send its text. Context explains
+   how to do the task. It never suggests a bigger task.
+<!-- /rk:for -->
+<!-- rk:for none opencode vibe -->
+   with the edit tool (no heredoc) and send its text. Context explains how
+   to do the task. It never suggests a bigger task.
 <!-- /rk:for -->
 <!-- rk:for codex -->
-   file, and hand the worker the file's path with one line (the spawn's message,
-   or the follow-up's), never the text. Context explains how to do the task. It
+   with apply_patch (no heredoc) and hand the worker its path in one line
+   (spawn or follow-up), never the text. Context explains how to do the task. It
    never suggests a bigger task.
 <!-- /rk:for -->
 5. **Review.** When workers report, brief the critics in one message.

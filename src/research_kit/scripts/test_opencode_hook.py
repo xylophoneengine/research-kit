@@ -859,14 +859,16 @@ def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, 
     assert cx.decision(out) == "deny" and "stage S-2 is planned" in cx.reason(out), out
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "touch notes.txt"},
                                  child=True))
-    assert cx.reason(out) == hook_mod.TEAM_DENY, out
+    assert cx.reason(out) == hook_mod._team_text(
+        "`touch notes.txt` (a write outside the temp folder)"
+    ), out
     # workdir is the line's folder: git reads there only inside the repo (F2)
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "git status"}, child=True))
     assert out == "", out
     tmp: str = tempfile.mkdtemp(dir=tempfile.gettempdir())
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "git status",
                                               "workdir": tmp}, child=True))
-    assert cx.reason(out) == hook_mod.TEAM_DENY, out
+    assert cx.reason(out) == hook_mod._team_text("`git status`"), out
     # DB-244: a relative write target is read in workdir (blind10 F8's form)
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "echo x > ledger.jsonl",
                                               "workdir": "pm"}))

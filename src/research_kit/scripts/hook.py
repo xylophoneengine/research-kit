@@ -2356,20 +2356,27 @@ def deletes(cmd: str, powershell: bool = False) -> bool:
 # A subagent's Bash line in a repo with a ledger, where the delete, ledger and waste
 # rules have no opinion: a line that only reads (classes A, B) or writes only under a
 # temp folder (class C), and one test run, rk command or temp-folder script (D-292),
-# get no decision: the normal permission check (D-309, the hooks never allow); every
-# other line is denied (TEAM_DENY).
+# alone or piped into read-only filters (TEAM_FILTERS, D-546), get no decision: the
+# normal permission check (D-309, the hooks never allow); every other line is denied
+# with the part that broke the rule and the way out (_team_text: rk run, the lead).
 # The PowerShell tool stays outside (D-293). The proof holds for bash and zsh (the
 # Bash tool may run either). Ceilings: a command found through a relative PATH entry
 # (., bin) after cd; config the line does not show in the session repo (git textconv,
 # diff.external, fsmonitor: git runs only there, round 2 F2 / B1), RIPGREP_CONFIG_PATH;
 # shell options the user set (zsh GLOB_SUBST makes a plain $v a pattern); a link or
 # hard link into the repo made outside this rule (cp copies no link, ln is not here).
+# the refusal's fixed tail; _team_text puts the failing part before it (D-546)
 TEAM_DENY: str = (
-    "Hand it to the lead: this command is not on the teammates' read-only list and "
-    "writes outside the temp folder. Put it as a plain line with absolute paths in a "
-    "file, send the path, go on with what does not wait."
+    "A write inside your task worktree runs as rk run -- <command> (macOS, Linux); "
+    "put anything else as a plain line with absolute paths in a file, send the path, "
+    "go on with what does not wait."
 )
 TEAM_MAX: int = 4000
+# D-546: what may follow a D-292 form in its pipeline; each judged as in I8 (class A,
+# sort and uniq by _team_b: no output file, no temp folder of their own)
+TEAM_FILTERS: frozenset[str] = frozenset({
+    "grep", "egrep", "fgrep", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "nl",
+})
 # class A: any options, expansions and globs; none of their options runs a program or
 # writes a file (printf -v, test / [ -v -R and read evaluate a subscript: judged apart)
 TEAM_A: frozenset[str] = frozenset({
@@ -2774,39 +2781,107 @@ def _team_c(w: list[str], m: list[str], repo: str, cwd: str, cd: bool) -> bool:
 
 
 def _team_deny(cmd: str, repo: str, cwd: str) -> bool:
-    """M's verdict on a teammate's Bash line in `repo`, run in `cwd`: True = deny;
-    False = no hook decision (D-309) for a proven line or one test run, rk command
-    or temp-folder script (D-292)."""
+    """M's verdict on a teammate's Bash line in `repo`, run in `cwd`: True = deny
+    (_team_why names the part); False = no hook decision (D-309)."""
+    return bool(_team_why(cmd, repo, cwd))
+
+
+def _team_text(part: str) -> str:
+    """The teammate refusal: where the line left the rule (D-546), then the way out."""
+    return (
+        f"Hand it to the lead: this line leaves the teammates' read-only list at "
+        f"{part}. {TEAM_DENY}"
+    )
+
+
+def _team_why(cmd: str, repo: str, cwd: str) -> str:
+    """'' = no hook decision (D-309): a proven line (I8), or one test run, rk command
+    or temp-folder script (D-292) alone or piped into read-only filters (D-546);
+    else the part of the line where it left the rule, for _team_text."""
     try:
         lx: _Lexer = _Lexer(cmd, False, [0])
         top, subs = lx.run()
         toks: list[tuple[bool, str]] = _words(_mask(top))
     except _Unreadable:
-        return True
-    pipes: list[list[_Cmd]] = _pipelines(toks, lx.docs)
-    cmds: list[_Cmd] = [c for p in pipes for c in p]
+        return "a part the guard cannot read"
     if subs:
-        return True
-    return not (
-        _team_proof(cmd, repo, cwd, toks, pipes)
-        or (
-            not lx.docs and len(cmds) == 1 and not any(o for o, _ in toks)
-            and _team_pass(cmds[0].words, repo)
-        )
-    )
+        return _team_mark(cmd, ("$(", "`", "<(", ">("))
+    pipes: list[list[_Cmd]] = _pipelines(toks, lx.docs)
+    piped: str | None = _team_piped(toks, pipes, lx.docs, repo, cwd)
+    if piped == "":
+        return ""
+    fail: str = _team_fail(cmd, repo, cwd, toks, pipes)
+    if not fail:
+        return ""
+    return piped or fail  # a test run or rk command first: name what follows it
 
 
-def _team_proof(cmd: str, repo: str, cwd: str, toks: list[tuple[bool, str]],
-                pipes: list[list[_Cmd]]) -> bool:
-    """I8: the line (lexed `toks`, its `pipes` of simple commands, masked) only reads
-    or writes only under a temp folder, read as bash or zsh."""
+def _team_mark(cmd: str, marks: tuple[str, ...]) -> str:
+    """The first of `marks` in the raw `cmd`, named for the refusal ('' if none)."""
+    hits: list[tuple[int, str]] = [(cmd.find(t), t) for t in marks if t in cmd]
+    if not hits:
+        return ""
+    mark: str = min(hits)[1]
+    return {"`": "a backtick", "<<": "`<<` (a heredoc)"}.get(mark, f"`{mark}`")
+
+
+def _team_cut(words: list[str]) -> str:
+    """Words as one quoted part of a refusal, one line, at most 60 characters."""
+    text: str = " ".join(" ".join(words).split())
+    return f"`{text if len(text) <= 60 else text[:57] + '...'}`"
+
+
+def _team_piped(toks: list[tuple[bool, str]], pipes: list[list[_Cmd]],
+                docs: list[str], repo: str, cwd: str) -> str | None:
+    """None when the line does not start with a D-292 form (_team_pass); '' when it
+    is that command alone (as before, a VAR= prefix included) or, with no VAR=
+    prefix, piped (| or |&, 2>&1 allowed) into TEAM_FILTERS only (D-546); else the
+    first part after it that breaks this."""
+    if not pipes or not _team_pass(pipes[0][0].words, repo):
+        return None
+    head: _Cmd = pipes[0][0]
+    name: str = next(x for x in head.words if not ASSIGN.match(x)).translate(UNLIT)
+    after: str = f"after `{_name(name, False)}`"
+    only: str = "(only a pipe into " + ", ".join(sorted(TEAM_FILTERS)) + " may follow)"
+    if not any(o for o, _ in toks) and not docs and len(pipes[0]) == 1:
+        return ""
+    if docs:
+        return f"`<<` (a heredoc) {after} {only}"
+    for k, (op, t) in enumerate(toks):
+        nxt: str = toks[k + 1][1] if k + 1 < len(toks) and not toks[k + 1][0] else ""
+        if op and not (t in ("|", "|&") or (t == ">&" and nxt in ("1", "2"))):
+            return f"`{t}` {after} {only}"
+    if ASSIGN.match(head.words[0]):
+        return f"`{head.words[0].translate(UNLIT)}` (a VAR= word before a pipe)"
+    for c in pipes[0][1:]:
+        m: list[str] = c.words
+        w: list[str] = [x.translate(UNLIT) for x in m]
+        if c.bodies or not m:
+            return f"`<<<` (a here-string) {after}"
+        wild: list[str] = [x for x in m if _wild(x)]
+        if wild:
+            return f"`{wild[0].translate(UNLIT)}` (expanded by the shell)"
+        if w[0] not in TEAM_FILTERS:
+            return f"{_team_cut(w)} {after} {only}"
+        if not (_team_b(w, repo, cwd) if w[0] in ("sort", "uniq") else _team_a(w, m)):
+            return f"{_team_cut(w)} (an option that writes or runs a program)"
+    return ""
+
+
+def _team_fail(cmd: str, repo: str, cwd: str, toks: list[tuple[bool, str]],
+               pipes: list[list[_Cmd]]) -> str:
+    """I8: '' when the line (lexed `toks`, its `pipes` of simple commands, masked)
+    only reads or writes only under a temp folder, read as bash or zsh; else the
+    first part that breaks it."""
     # 5a: $( backtick <( >( anywhere in the raw text, quotes too; heredocs (<<, <<<);
     # F1 / B2: only plain $name / ${name} / special parameters
-    if (
-        len(cmd) > TEAM_MAX or any(t in cmd for t in ("$(", "`", "<(", ">(", "<<"))
-        or not _plain_vars(cmd)
-    ):
-        return False
+    if len(cmd) > TEAM_MAX:
+        return f"its length (over {TEAM_MAX} characters)"
+    mark: str = _team_mark(cmd, ("$(", "`", "<(", ">(", "<<"))
+    if mark:
+        return mark
+    if not _plain_vars(cmd):
+        return "an expansion other than a plain $name"
     for k, (op, t) in enumerate(toks):
         nxt: str = toks[k + 1][1] if k + 1 < len(toks) and not toks[k + 1][0] else ""
         if op and not (
@@ -2816,7 +2891,10 @@ def _team_proof(cmd: str, repo: str, cwd: str, toks: list[tuple[bool, str]],
             or (t == ">&" and nxt in ("1", "2"))
             or (t in (">", ">>") and (nxt == "/dev/null" or _temp(nxt, repo)))
         ):
-            return False
+            if ">" in t:
+                return (f"`{t} {nxt.translate(UNLIT)}` (a redirect outside the temp "
+                        "folder)")
+            return f"`{t} {nxt.translate(UNLIT)}`" if "<" in t else f"`{t}`"
     rows: list[tuple[int, _Cmd, list[str]]] = []  # (pipeline, command, words)
     loop: bool = False
     for p, pipe in enumerate(pipes):
@@ -2835,32 +2913,41 @@ def _team_proof(cmd: str, repo: str, cwd: str, toks: list[tuple[bool, str]],
         if n == "for":
             if not (SAFE_NAME.fullmatch(w[1] if w[1:] else "")
                     and w[2:3] in ([], ["in"])):
-                return False
+                return f"{_team_cut(w[:2])} (a loop name it may not set)"
             continue
-        if (
-            (m[0] != "[" and _wild(m[0])) or "/" in n or ASSIGN.match(m[0])
-            or c.bodies or (n == "git" and "cd" in names)  # F2: git where cd went
-        ):
-            return False
+        if m[0] != "[" and _wild(m[0]):
+            return f"`{w[0]}` (a command name the shell expands)"
+        if ASSIGN.match(m[0]):
+            return f"{_team_cut(w[:1])} (a VAR= word)"
+        if "/" in n:
+            return f"{_team_cut(w[:1])} (a command named by its path)"
+        if c.bodies:
+            return f"`{n}` with a heredoc or here-string"
+        if n == "git" and "cd" in names:  # F2: git where cd went
+            return "`git` after `cd` (use git -C <dir>)"
         write: bool = c.writes
         if _team_a(w, m):
             pass
         elif any(_wild(x) for x in m):
-            return False
+            x: str = next(x for x in m if _wild(x))
+            return f"`{x.translate(UNLIT)}` (expanded by the shell)"
         elif n in ("tee", "cp", "mv", "mkdir", "touch"):
             if not _team_c(w, m, repo, cwd, "cd" in names):
-                return False
+                return f"{_team_cut(w)} (a write outside the temp folder)"
             write = n not in ("cp", "mv") or c.writes
         elif n == "xargs":
             if not _team_xargs(w, m):
-                return False
+                return _team_cut(w)
         elif not _team_b(w, repo, cwd):
-            return False
+            return _team_cut(w) + (
+                " (a test run or rk command passes only as the line's first command)"
+                if _team_pass(m, repo) else ""
+            )
         # F4: one cp / mv a line; any other write runs in a pipeline before it and
         # outside a loop (a pipeline's commands run at the same time)
         if write and copies and (loop or p >= copies[0]):
-            return False
-    return len(copies) <= 1
+            return f"`{n}` (a write in a line with cp or mv)"
+    return "" if len(copies) <= 1 else "a second cp or mv"
 
 
 def _team_xargs(w: list[str], m: list[str]) -> bool:
@@ -2975,8 +3062,9 @@ def guard_delete(data: dict[str, object] | None) -> int:
     if agent and not powershell:
         repo: str | None = _ledger_root(_project(data))
         # D-309: a proven line gets no decision either; the hooks never allow
-        if repo is not None and _team_deny(cmd, repo, cwd):
-            return _deny(TEAM_DENY)
+        part: str = _team_why(cmd, repo, cwd) if repo is not None else ""
+        if part:
+            return _deny(_team_text(part))
     return 0
 
 

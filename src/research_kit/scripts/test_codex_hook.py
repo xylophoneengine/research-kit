@@ -265,7 +265,9 @@ def test_codex_variants() -> None:  # shapes of the recorded inputs, other value
     assert decision(out) == "deny" and reason(out).endswith(hook_mod.CODEX_ASK), out
     assert decision(hook("pre-tool", bash(r, ASK_CMD), harness="claude-code")) == "ask"
     out = hook("pre-tool", bash(r, "touch notes.txt", agent_id="a1"))
-    assert reason(out) == hook_mod.TEAM_DENY, out
+    assert reason(out) == hook_mod._team_text(
+        "`touch notes.txt` (a write outside the temp folder)"
+    ), out
     # scope: each is denied without its skip (T-999: not the form; t_999: no task)
     assert hook("pre-tool", spawn(NOLEDGER, "T-999")) == ""
     assert hook("pre-tool", spawn(r, "t_999_jr1", agent_id="a1")) == ""

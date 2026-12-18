@@ -461,6 +461,7 @@ def test_guard_passes_one_rk_run_line_only() -> None:
     passes: list[str] = [
         "rk run -- python3 scripts/make_plot.py",
         "rk run -- sh -c 'python3 a.py > out/plot.png'",
+        "rk run -- python3 scripts/make_plot.py 2>&1 | tail -5",  # D-546
     ]
     refused: list[str] = [
         "python3 scripts/make_plot.py",

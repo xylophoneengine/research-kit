@@ -877,7 +877,7 @@ for c in 'rg --pre cat x .' 'rg -z x .' 'find . -name x -fprint out' 'find . -ex
   'ls | xargs rg x' 'ls | xargs cp -t /tmp/s' 'git diff --output=out' 'git log --outp=out' 'git diff -Oorder' 'git grep -O x' \
   'git grep --open-files-in-pager x' 'git diff --ext-diff' 'git -c core.pager=less log' 'git --git-dir=x log' 'git branch new' \
   'git tag v1' 'git remote add o u' 'git remote show o' 'git config user.name x' 'git stash' 'git stash pop' \
-  'git worktree add w' 'git reflog expire --all' 'git checkout x' 'rk list | head' 'echo x > notes.txt' "echo x > $R/n.txt" \
+  'git worktree add w' 'git reflog expire --all' 'git checkout x' 'echo x > notes.txt' "echo x > $R/n.txt" \
   "echo x > $S/repo/n.txt" 'ls | tee out.txt' "ls | tee $R/out.txt" 'echo x >| /tmp/s/f' 'ls &> /tmp/s/f' 'ls | sh' \
   'cat f | python3' "grep x f | awk '{print}'" 'echo $(date)' "echo '\$(date)'" 'echo `date`' "echo 'a\`b\`'" \
   'diff <(ls) f' 'ls > >(cat)' $'cat <<EOF\nx\nEOF' 'grep x <<< y' 'rg x $D' 'rg x *.py' 'git log $X' 'find . -name *.py' \
@@ -887,7 +887,7 @@ for c in 'rg --pre cat x .' 'rg -z x .' 'find . -name x -fprint out' 'find . -ex
   '/tmp/s/cat f' '(ls)' '{ ls; }' 'ls &' 'case x in x) ls;; esac' 'until false; do ls; done' 'cp -l f /tmp/s/f' \
   'cp -s f /tmp/s/f' 'cp -t /tmp/s f' 'cp --suffix=x -b f /tmp/s/f' 'cp -R pm /tmp/s/ && echo x > /tmp/s/pm/y' \
   'mkdir -m 777 /tmp/s/d' 'touch -r f /tmp/s/f' 'cp *.py /tmp/s/' "cat f > /tmp/s/\$x" 'git log | less' \
-  'curl -s https://x.org' 'npm test > /tmp/s/log' 'python3 x/test_a.py 2>&1' 'python3 probe.py' 'bash -c ls' \
+  'curl -s https://x.org' 'npm test > /tmp/s/log' 'python3 probe.py' 'bash -c ls' \
   "python3 -c 'print(1)'" 'node x.js' 'awk 1 f' 'env ls' 'make' "ls; echo $(printf '%04000d' 0)"; do
   tm deny "$c"
 done
@@ -1022,9 +1022,38 @@ for c in 'bash /w/plugins/research-kit/hooks/test-guard-delete.sh' '/bin/bash ho
   'rk list' 'rk add task "x" --desc "y"' 'python3 /tmp/s/probe.py' 'bash /tmp/s/p.sh' 'node /tmp/s/p.js' "sh $S/p.sh"; do
   tm none "$c"
 done
-reason="$(jq -n '{tool_input:{command:"ls | sh"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-[ "$reason" = "Hand it to the lead: this command is not on the teammates' read-only list and writes outside the temp folder. Put it as a plain line with absolute paths in a file, send the path, go on with what does not wait." ] \
-  || { echo "FAIL teammate deny text: $reason"; fail=1; }
+# D-546: such a form piped into read-only filters only (grep, head, tail, wc, sort, uniq, cut,
+# tr, nl; 2>&1 and |& too) gets no decision either; rows from teammate lines refused in 0.3.x
+for c in 'python3 -I /w/scripts/test_snapshot.py 2>&1 | tail -15' 'python3 -I /w/scripts/test_caps.py 2>&1 | tail -8' \
+  "python3 -I /tmp/s/crit1_t7oc.py compaction close waste setup 2>&1 | grep -v -E '^\\s*\$' | head -90" \
+  'rk supersede -h 2>&1 | head -20' 'rk set T-414 --link T-412 --note "T-412 added to this round" 2>&1 | tail -1' \
+  'python3 -I /tmp/s/blind4_probe4.py | tail -17' 'python3 -I /w/scripts/test_guide.py | tail -3' \
+  'rk guide team --for codex | wc -c' "python3 -I /w/scripts/test_caps.py | grep -E '^(PASS|FAIL)'" \
+  'bash /w/adapters/plugin/hooks/test-guard-delete.sh 2>&1 | tail -5' 'rk show DB-232 | head -30' \
+  'python3 -I /w/scripts/test_rk.py 2>&1 | grep FAIL | cut -c1-200 | tail -20' 'rk list |& head -5' \
+  'python3 -m pytest -q 2>&1 | tail -3' 'npm test 2>&1 | sort | uniq -c' 'bash /tmp/s/p.sh 2>&1' \
+  'rk list | head' 'python3 x/test_a.py 2>&1'; do  # the last two were deny rows before D-546
+  tm none "$c"
+done
+# still refused: another operator, a VAR= word before the pipe, a test run after cd, a command
+# that is no filter, a filter option that writes, an expansion in a filter
+for c in 'rk show D-489; ls /w/pm/worktrees/' 'python3 -I /w/scripts/test_opencode_hook.py | tail -3; sed -n 185,206p /w/x.py' \
+  'bash /w/hooks/test-rk-hook.sh; echo "rc=$?"' 'RK_INDEX_DIR=/tmp/s/idx python3 -I /w/scripts/test_rk.py 2>&1 | tail -3' \
+  'cd /w && python3 -I test_opencode_hook.py 2>&1 | grep -v "^PASS"' 'python3 -I /w/scripts/test_rk.py 2>&1 | tee /w/log.txt' \
+  'rk list | sh' 'python3 -I /w/scripts/test_rk.py | sort -o /w/x' 'rk list | grep $HOME' \
+  'python3 -I /w/scripts/test_rk.py > /w/out.txt | tail' 'rk list | head && ls'; do
+  tm deny "$c"
+done
+# the refusal names where the line left the rule and the way out (D-546)
+TAIL='A write inside your task worktree runs as rk run -- <command> (macOS, Linux); put anything else as a plain line with absolute paths in a file, send the path, go on with what does not wait.'
+LEFT="Hand it to the lead: this line leaves the teammates' read-only list at"
+FILT='(only a pipe into cut, egrep, fgrep, grep, head, nl, sort, tail, tr, uniq, wc may follow)'
+treason() { jq -n --arg c "$1" '{tool_input:{command:$c},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
+for pair in "ls | sh@\`sh\`" "rk show D-1; ls@\`;\` after \`rk\` $FILT" "cd /w && git status@\`git\` after \`cd\` (use git -C <dir>)" \
+  "X=1; ls@\`X=1\` (a VAR= word)" "python3 -I /w/test_x.py | tee /w/l@\`tee /w/l\` after \`python3\` $FILT"; do
+  reason="$(treason "${pair%%@*}")"
+  [ "$reason" = "$LEFT ${pair#*@}. $TAIL" ] || { echo "FAIL teammate deny text: ${pair%%@*}: $reason"; fail=1; }
+done
 # M only in a repo with a ledger (D-293), never for the PowerShell tool
 CLAUDE_PROJECT_DIR="$S" tm none 'ls | sh'; CLAUDE_PROJECT_DIR="$S" tm none 'cat f'; tpa none 'Get-ChildItem'
 # DB-196, DB-200: M reads rg, diff, shellcheck and find with the long lists (the waste rule's cut

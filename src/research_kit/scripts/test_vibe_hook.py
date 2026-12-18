@@ -346,13 +346,16 @@ def test_child_rules() -> None:
     r: Path = cx.ledger_repo()
     cache: Path = new_cache()
     d: dict[str, Any] = sh(r, "touch notes.txt", child=True)
-    assert why(d, XDG_CACHE_HOME=str(cache)) == hook_mod.TEAM_DENY
+    assert why(d, XDG_CACHE_HOME=str(cache)) == hook_mod._team_text(
+        "`touch notes.txt` (a write outside the temp folder)"
+    )
     assert recorded(cache) == {"session": d["parent_session_id"]}
     assert why(sh(r, "git status", child=True)) == ""
     away: str = tempfile.mkdtemp(dir=tempfile.gettempdir())
     out: dict[str, Any] = call(r, "process.start", {"command": "git status",
                                                     "cwd": away}, child=True)
-    assert why(out) == hook_mod.TEAM_DENY  # the folder of the line counts
+    # the folder of the line counts
+    assert why(out) == hook_mod._team_text("`git status`")
     assert why(sh(cx.NOLEDGER, "touch notes.txt", child=True)) == ""
     assert why(spawn(r, "T-999", child=True)) == ""  # only the lead hands out work
     assert "gets no prompt" in why(sh(r, "git worktree remove x", child=True))
@@ -679,7 +682,8 @@ def test_bad_calls_exit_2() -> None:  # K2
 def test_texts_name_no_other_tool() -> None:
     with oc.env(RK_HARNESS="vibe", RK_BIN=str(cx.RK_BIN)):
         for text in (*(hook_mod._guarded_text(k, "rk") for k in (
-                "ledger", "notes", "record")), hook_mod._slow_rk(), hook_mod.TEAM_DENY,
+                "ledger", "notes", "record")), hook_mod._slow_rk(),
+                hook_mod._team_text("`;` after `rk`"),
                 hook_mod.VIBE_TYPED, hook_mod.VIBE_BYTES):
             sweep(text)
         buf: io.StringIO = io.StringIO()

@@ -92,8 +92,11 @@ The teammate-line guard (`rk caps`) refuses a teammate's other commands, and whe
 advisory the rule holds the same; they reach you as plain lines with
 absolute paths in a scratch file, before any attempt; teammate files
 hold code under test, never operations. Run the lines you understand
-inline in your own shell call, ask the user about the rest (over ~20
-lines: split by step); send back the exit code and the output needed.
+inline, one plain command per shell call (no heredoc, `$(...)` or `&&` chains:
+such a line can prompt the user unnoticed) and `rk teardown` alone; ask the user
+about the rest (over ~20 lines: split by step); send back the exit code and the
+output needed. A teammate's refusal names the part of the line that broke the rule
+and the way out.
 
 A script that writes only inside the teammate's own task worktree need not come
 to you: on macOS and Linux, `rk run -- <command> [args]` runs it under an
@@ -111,8 +114,9 @@ on Linux with Python 3.14+ so does the default process pool (forkserver; the for
 start method works). Not limited: the temp folders,
 which every session shares (read a teammate's temp script before you run it), and
 signals (`pkill` can stop your other processes). The guard passes a single
-`rk run -- ...` line without `VAR=` words to the normal permission check; a
-compound line around it is refused as before. Where no sandbox can be applied, rk
+`rk run -- ...` line without `VAR=` words, alone or piped into read-only filters
+(grep, head, tail, wc and the like), to the normal permission check; any other
+compound line is refused as before. Where no sandbox can be applied, rk
 run refuses with one line ending `hand the line to the lead as a plain line.` (not
 in a linked worktree, Windows, Linux older than 6.7 or without Landlock, inside
 another sandbox such as the agent tool's own), and the line comes to you as
@@ -135,7 +139,7 @@ teammates as the ledger rules expect; the prefix names the owner.
 
 ## Brief appends
 
-Append the lines that apply:
+Append the lines that apply, with the edit tool, never a shell heredoc:
 - Repo with `.serena/project.yml`: "Use Serena symbols before Reading files."
 - Research: "Every claim carries its source (DOI, URL, or file:page).
   Mark what you verified in the source vs. inferred. Unsourced claims
