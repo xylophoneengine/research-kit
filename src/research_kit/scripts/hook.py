@@ -3604,6 +3604,8 @@ def _rk_part(args: list[str], root: str) -> str:
         return f"(rk did not answer in {_rk_timeout():g} s: nothing from rk here)\n"
     if rc == 127 and not out:  # _rk_run found no rk
         return "(rk not found: nothing from rk here)\n"
+    if rc == 127:  # _run: rk was found but could not be started (DB-233)
+        return "(rk could not be started: nothing from rk here)\n"
     return out
 
 

@@ -143,6 +143,7 @@ def test_guard_events_are_events_the_hook_accepts() -> None:  # R4
 IMPERATIVES: tuple[str, ...] = (
     "write", "check", "do", "run", "use", "send", "start", "end", "wait", "poll",
     "ask", "read", "keep", "put", "make", "call", "list", "stay", "go", "no",
+    "spawn", "tell", "reply", "print", "type",
 )
 
 

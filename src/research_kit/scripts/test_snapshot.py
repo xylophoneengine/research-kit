@@ -169,6 +169,20 @@ def test_no_inner_rk_leaves_a_line_each() -> None:  # crit14 m2
     assert want in body, body
 
 
+def test_an_rk_that_cannot_start_leaves_a_plain_note() -> None:  # DB-233
+    r: Path = repo("norkexec")
+    bad: Path = TMP / "badexec" / "rk"
+    bad.parent.mkdir()
+    bad.write_text("#!/nonexistent/interpreter\n", encoding="utf-8")
+    bad.chmod(0o755)
+    assert run(["handoff", "snapshot"], r, rk=bad).returncode == 0
+    note: str = "(rk could not be started: nothing from rk here)"
+    body: str = files(r)[0].read_text(encoding="utf-8")
+    want: str = f"## rk list\n{note}\n## rk recent -n 30\n{note}\n## git status"
+    assert want in body, body
+    assert "No such file" not in body, body
+
+
 def test_the_running_rk_is_the_inner_rk_when_rk_bin_is_unset() -> None:  # m2
     r: Path = repo("console")
     p: subprocess.CompletedProcess[str] = run(["handoff", "snapshot"], r, rk=None)
