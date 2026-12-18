@@ -139,7 +139,7 @@ def test_refuses_on_other_os() -> None:
 
 def test_temp_only_run_outside_a_task_worktree() -> None:
     """D-573: without -C, a folder that is no task worktree (the main checkout, a
-    plain folder, a git folder) gets a temp-only run: one notice line first, the
+    plain folder, a git folder) gets a temp-only run: one notice line, the
     command runs there, cannot write there (crit5 m3) and its exit code passes
     through; another OS refuses."""
     main, wt, out = worktree()

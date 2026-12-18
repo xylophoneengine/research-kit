@@ -60,7 +60,7 @@ from pathlib import Path
 
 REFUSED: int = 126
 USAGE: str = "usage: rk run [-C <task worktree>] -- <command> [args]"
-TEMP_ONLY: str = (  # D-573: the first stderr line of a run with no task worktree
+TEMP_ONLY: str = (  # D-573: the stderr notice of a run with no task worktree
     "rk run: the current folder is no task worktree: this run writes only to the "
     "temp folders (rk run -C <your task worktree> -- ... writes there too)."
 )
