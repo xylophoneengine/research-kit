@@ -1,23 +1,33 @@
 """rk run -- <command> [args]: one command under an operating-system sandbox that
 lets it write only inside the current task worktree (a linked git worktree) and the
-temp folders (DB-254, D-541, D-542). Inside, any script may run; reads and the
-network stay as they are.
+temp folders (DB-254, D-541, D-542). Inside, any script may run; file reads and the
+network (internet sockets) stay as they are.
 
-macOS: /usr/bin/sandbox-exec with a profile that denies every write except there
-(survey M1: allow by default, so any script runs; Apple Events and Launch Services
-opens are denied, they start programs outside the sandbox). Linux: Landlock, applied
-in the forked child before exec (handles only the write rights). Elsewhere, outside
-a linked worktree, or where the sandbox cannot be applied (no Landlock, already
-inside a sandbox that forbids another one: survey X1), rk run refuses with one line
-and exit 126: the line goes to the lead as before (fail closed).
+No route to a program outside the sandbox (D-548, after sandbox-runtime, the sandbox
+behind Claude Code): such a program would write for the command. Unix sockets work
+only inside the run's own temp folder (macOS; DNS through mDNSResponder too) or not
+at all (Linux: socket(AF_UNIX) and io_uring fail, a seccomp filter). On macOS Mach
+services work only from sandbox-runtime's list, and Apple Events, Launch Services
+opens and launchd jobs are denied. So daemon tools (podman, docker, tmux, D-Bus,
+systemd-run, ssh-agent) fail inside rk run: such a line goes to the lead.
+
+macOS: /usr/bin/sandbox-exec with a profile that allows by default (survey M1: any
+script runs) and denies every write except there. Linux: Landlock ABI 3 or newer
+(kernel 6.2+: below it truncate(2) cannot be denied) plus the seccomp filter, both
+applied in the forked child before exec. Elsewhere, outside a linked worktree, or
+where the sandbox cannot be applied (no Landlock, an older ABI, already inside a
+sandbox that forbids another one: survey X1), rk run refuses with one line and exit
+126: the line goes to the lead as before (fail closed).
 
 Paths come from the files and the system only, never from the caller's environment
 (GIT_DIR, TMPDIR and HOME could name any folder). Caches that tools write under the
 home folder go to a temp folder of this run (survey X2), removed after it.
-Ceilings: metadata calls Landlock cannot restrict (chmod, chown, utime, xattr of the
-user's files elsewhere); hard links into the worktree made before the run; a
-background process the command leaves behind stays sandboxed but outlives the
-.git pointer check."""
+Ceilings: the temp folders are shared with every other session (the lead's and the
+teammates' scratch folders: read a script there before running it); signals are not
+limited (pkill can stop the user's other processes); metadata calls Landlock cannot
+restrict (chmod, chown, utime, xattr of the user's files elsewhere); hard links into
+the worktree made before the run; a background process the command leaves behind
+stays sandboxed but outlives the .git pointer check."""
 
 from __future__ import annotations
 
@@ -43,20 +53,51 @@ CACHE_VARS: tuple[tuple[str, str], ...] = (
     ("XDG_CACHE_HOME", "cache"), ("MPLCONFIGDIR", "matplotlib"),
     ("PYTHONPYCACHEPREFIX", "pycache"), ("PIP_CACHE_DIR", "pip"),
 )
-DEV_FILES: tuple[str, ...] = ("/dev/null", "/dev/zero")
-# macOS profile: later rules win, so the .git pointer's deny comes last
+# devices a command may write: terminals and already open fds only (crit1 M4)
+DEV_MAC: str = (
+    '(literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") '
+    '(subpath "/dev/fd")'
+)
+DEV_LINUX: tuple[str, ...] = ("/dev/null", "/dev/zero", "/dev/tty", "/dev/pts")
+# sandbox-runtime's Mach allow list (Apache-2.0; src/sandbox/macos-sandbox-utils.ts at
+# 18a8172: the base list, then the two names its allow-by-default mode adds)
+MACH_ALLOW: tuple[str, ...] = (
+    "com.apple.audio.systemsoundserver", "com.apple.distributed_notifications@Uv3",
+    "com.apple.FontObjectsServer", "com.apple.fonts", "com.apple.logd",
+    "com.apple.lsd.mapdb", "com.apple.PowerManagement.control",
+    "com.apple.system.logger", "com.apple.system.notification_center",
+    "com.apple.system.opendirectoryd.libinfo",
+    "com.apple.system.opendirectoryd.membership", "com.apple.bsd.dirhelper",
+    "com.apple.securityd.xpc", "com.apple.coreservices.launchservicesd",
+    "com.apple.FSEvents", "com.apple.sysmond",
+)
+MDNS: str = "/private/var/run/mDNSResponder"  # name lookups (the network stays open)
+# macOS profile: the deny line is sandbox-runtime's allow-by-default one without
+# signal and network* (D-548 keeps them); later rules win, so the allows follow
+# their deny and the .git pointer's deny comes last
 PROFILE: str = """(version 1)
 (allow default)
+(deny appleevent-send file-mount job-creation lsopen mach-lookup mach-priv-task-port
+  mach-task-name process-info-setcontrol system-socket)
+(deny file-ioctl (regex #"^/dev/bpf"))
+(allow mach-priv-task-port (target same-sandbox))
+(allow mach-lookup {mach})
+(allow system-socket (require-all (socket-domain AF_SYSTEM) (socket-protocol 2)))
+(allow system-socket (socket-domain AF_UNIX))
+(deny network-outbound (remote unix-socket))
+(deny network-bind (local unix-socket))
+(allow network-outbound (remote unix-socket (subpath (param "RUN"))))
+(allow network-bind (local unix-socket (subpath (param "RUN"))))
+(allow network-outbound (remote unix-socket (path-literal "{mdns}")))
 (deny file-write*)
 (allow file-write* (subpath (param "WT")) {temps} {devs})
-(deny appleevent-send)
-(deny lsopen)
 (deny file-write* (literal (param "GIT")))
 """
 # Landlock (include/uapi/linux/landlock.h); the calls are 444..446 on x86_64 and arm64
 LL_CALLS: dict[str, tuple[int, int, int]] = {
     "x86_64": (444, 445, 446), "aarch64": (444, 445, 446), "arm64": (444, 445, 446),
 }
+LL_MIN: int = 3  # ABI 3 (Linux 6.2): the first that can deny truncate (crit1 B2)
 LL_VERSION: int = 1  # LANDLOCK_CREATE_RULESET_VERSION
 LL_PATH_BENEATH: int = 1  # LANDLOCK_RULE_PATH_BENEATH
 PR_SET_NO_NEW_PRIVS: int = 38
@@ -65,6 +106,22 @@ FS_TRUNCATE: int = 1 << 14  # ABI 3
 FS_REFER: int = 1 << 13  # ABI 2
 # remove dir, remove file, make char, dir, reg, sock, fifo, block, sym (ABI 1)
 FS_TREE: int = sum(1 << b for b in (4, 5, 6, 7, 8, 9, 10, 11, 12))
+# seccomp-bpf (linux/seccomp.h, linux/filter.h, linux/audit.h), sandbox-runtime's rule
+# (vendor/seccomp-src/seccomp-unix-block.c): socket(AF_UNIX) and socket(AF_VSOCK)
+# and io_uring_setup / enter / register fail with EPERM; socketpair stays (its pair
+# reaches no other program). A call of another ABI (32-bit, x32) kills the process.
+SECCOMP_ARCH: dict[str, tuple[int, int]] = {  # machine: (AUDIT_ARCH_*, socket nr)
+    "x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198),
+    "arm64": (0xC00000B7, 198),
+}
+IO_URING: tuple[int, int, int] = (425, 426, 427)  # the same on every arch since 5.1
+AF_UNIX: int = 1
+AF_VSOCK: int = 40
+PR_SET_SECCOMP: int = 22
+SECCOMP_MODE_FILTER: int = 2
+RET_ALLOW: int = 0x7FFF0000
+RET_EPERM: int = 0x00050000 | 1  # SECCOMP_RET_ERRNO | EPERM
+RET_KILL: int = 0x80000000  # SECCOMP_RET_KILL_PROCESS
 
 
 class Refused(Exception):
@@ -78,6 +135,15 @@ class _RulesetAttr(ctypes.Structure):
 class _PathBeneath(ctypes.Structure):
     _pack_ = 1
     _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
+
+
+class _SockFilter(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_uint16), ("jt", ctypes.c_uint8),
+                ("jf", ctypes.c_uint8), ("k", ctypes.c_uint32)]
+
+
+class _SockFprog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.POINTER(_SockFilter))]
 
 
 def task_worktree(cwd: str) -> Path:
@@ -129,21 +195,33 @@ def temp_roots() -> list[Path]:
     return out
 
 
-def mac_argv(top: Path, temps: list[Path], cmd: list[str]) -> list[str]:
+def mac_argv(top: Path, temps: list[Path], run_dir: Path, cmd: list[str]) -> list[str]:
     """sandbox-exec's argv for `cmd`: writes only under `top` and `temps`, never to
-    the worktree's .git pointer."""
-    params: list[str] = ["-D", f"WT={top}", "-D", f"GIT={top / '.git'}"]
+    the worktree's .git pointer; Unix sockets only under `run_dir`."""
+    params: list[str] = [
+        "-D", f"WT={top}", "-D", f"GIT={top / '.git'}", "-D", f"RUN={run_dir}",
+    ]
     rules: list[str] = []
     for i, t in enumerate(temps):
         params += ["-D", f"T{i}={t}"]
         rules.append(f'(subpath (param "T{i}"))')
-    devs: str = " ".join(f'(literal "{d}")' for d in DEV_FILES)
-    profile: str = PROFILE.format(temps=" ".join(rules), devs=devs)
+    profile: str = PROFILE.format(
+        mach=" ".join(f'(global-name "{n}")' for n in MACH_ALLOW), mdns=MDNS,
+        temps=" ".join(rules), devs=DEV_MAC,
+    )
     return [SANDBOX_EXEC, "-p", profile, *params, "--", *cmd]
 
 
 def _libc() -> ctypes.CDLL:
     return ctypes.CDLL(None, use_errno=True)
+
+
+def _check(rc: int, what: str) -> int:
+    """`rc` of a libc call; OSError with errno when it failed."""
+    if rc < 0:
+        err: int = ctypes.get_errno()
+        raise OSError(err, f"{what}: {os.strerror(err)}")
+    return rc
 
 
 def landlock_abi() -> int:
@@ -161,7 +239,8 @@ def landlock_abi() -> int:
 
 def landlock_apply(abi: int, dirs: list[Path], files: list[str]) -> None:
     """Restrict this process (and what it starts) to writing only under `dirs` and
-    to `files` (Landlock ABI `abi`); raises OSError when the kernel refuses."""
+    to `files` (Landlock ABI `abi`); sets no_new_privs; raises OSError when the
+    kernel refuses."""
     if sys.platform != "linux":
         raise OSError(0, "Landlock is Linux only")
     calls: tuple[int, int, int] = LL_CALLS[platform.machine()]
@@ -169,18 +248,11 @@ def landlock_apply(abi: int, dirs: list[Path], files: list[str]) -> None:
     libc.syscall.restype = ctypes.c_long
     file_rights: int = FS_WRITE_FILE | (FS_TRUNCATE if abi >= 3 else 0)
     tree: int = file_rights | FS_TREE | (FS_REFER if abi >= 2 else 0)
-
-    def check(rc: int, what: str) -> int:
-        if rc < 0:
-            err: int = ctypes.get_errno()
-            raise OSError(err, f"landlock {what}: {os.strerror(err)}")
-        return rc
-
     attr: _RulesetAttr = _RulesetAttr(tree)
-    fd: int = check(libc.syscall(
+    fd: int = _check(libc.syscall(
         ctypes.c_long(calls[0]), ctypes.byref(attr),
         ctypes.c_size_t(ctypes.sizeof(attr)), ctypes.c_uint32(0),
-    ), "create_ruleset")
+    ), "landlock create_ruleset")
     try:
         for path, rights in [*((str(d), tree) for d in dirs),
                              *((f, file_rights) for f in files)]:
@@ -189,20 +261,65 @@ def landlock_apply(abi: int, dirs: list[Path], files: list[str]) -> None:
             pfd: int = os.open(path, os.O_PATH | os.O_CLOEXEC)
             try:
                 rule: _PathBeneath = _PathBeneath(rights, pfd)
-                check(libc.syscall(
+                _check(libc.syscall(
                     ctypes.c_long(calls[1]), ctypes.c_int(fd),
                     ctypes.c_int(LL_PATH_BENEATH), ctypes.byref(rule),
                     ctypes.c_uint32(0),
-                ), f"add_rule {path}")
+                ), f"landlock add_rule {path}")
             finally:
                 os.close(pfd)
-        check(libc.prctl(ctypes.c_int(PR_SET_NO_NEW_PRIVS), ctypes.c_ulong(1),
-                         ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0)),
-              "no_new_privs")
-        check(libc.syscall(ctypes.c_long(calls[2]), ctypes.c_int(fd),
-                           ctypes.c_uint32(0)), "restrict_self")
+        _check(libc.prctl(ctypes.c_int(PR_SET_NO_NEW_PRIVS), ctypes.c_ulong(1),
+                          ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0)),
+               "no_new_privs")
+        _check(libc.syscall(ctypes.c_long(calls[2]), ctypes.c_int(fd),
+                            ctypes.c_uint32(0)), "landlock restrict_self")
     finally:
         os.close(fd)
+
+
+def seccomp_program(arch: int, socket_nr: int) -> list[tuple[int, int, int, int]]:
+    """The BPF rows (code, jt, jf, k) of the socket filter; a jump goes to
+    row + 1 + jt (or jf). Rows 11, 12, 13 return allow, EPERM and kill."""
+    ld, jeq, jge, ret = 0x20, 0x15, 0x35, 0x06  # BPF_LD|W|ABS, JMP|JEQ|K, JGE, RET|K
+    return [
+        (ld, 0, 0, 4),  # 0: seccomp_data.arch
+        (jeq, 0, 11, arch),  # 1: another ABI -> 13 kill
+        (ld, 0, 0, 0),  # 2: seccomp_data.nr
+        (jge, 9, 0, 0x40000000),  # 3: an x32 call -> 13 kill
+        (jeq, 7, 0, IO_URING[0]),  # 4: -> 12 EPERM
+        (jeq, 6, 0, IO_URING[1]),  # 5: -> 12 EPERM
+        (jeq, 5, 0, IO_URING[2]),  # 6: -> 12 EPERM
+        (jeq, 0, 3, socket_nr),  # 7: not socket -> 11 allow
+        (ld, 0, 0, 16),  # 8: args[0], its low 32 bits (the domain is an int)
+        (jeq, 2, 0, AF_UNIX),  # 9: -> 12 EPERM
+        (jeq, 1, 0, AF_VSOCK),  # 10: -> 12 EPERM, else 11
+        (ret, 0, 0, RET_ALLOW),  # 11
+        (ret, 0, 0, RET_EPERM),  # 12
+        (ret, 0, 0, RET_KILL),  # 13
+    ]
+
+
+def seccomp_apply() -> None:
+    """Install the socket filter on this process (after no_new_privs); raises
+    OSError when the kernel refuses."""
+    arch, nr = SECCOMP_ARCH[platform.machine()]
+    rows: list[tuple[int, int, int, int]] = seccomp_program(arch, nr)
+    prog: ctypes.Array[_SockFilter] = (_SockFilter * len(rows))(
+        *(_SockFilter(*r) for r in rows)
+    )
+    fprog: _SockFprog = _SockFprog(
+        len(rows), ctypes.cast(prog, ctypes.POINTER(_SockFilter))
+    )
+    libc: ctypes.CDLL = _libc()
+    _check(libc.prctl(ctypes.c_int(PR_SET_SECCOMP), ctypes.c_ulong(SECCOMP_MODE_FILTER),
+                      ctypes.byref(fprog), ctypes.c_ulong(0), ctypes.c_ulong(0)),
+           "seccomp")
+
+
+def _linux_prep(abi: int, dirs: list[Path], files: list[str]) -> None:
+    """The forked child's sandbox: Landlock, then the seccomp filter."""
+    landlock_apply(abi, dirs, files)
+    seccomp_apply()
 
 
 def _restore_pointer(git: Path, before: bytes) -> bool:
@@ -218,39 +335,59 @@ def _restore_pointer(git: Path, before: bytes) -> bool:
     return True
 
 
-def run(cmd: list[str], top: Path, temps: list[Path], cwd: str | None = None) -> int:
-    """Run `cmd` in `cwd` (default: the current folder), writing only under `top`
-    and `temps`; its exit code (128 + n for signal n). Raises Refused before
-    anything runs."""
-    prep: Callable[[], None] | None = None
-    argv: list[str] = cmd
+def _sandbox(cmd: list[str], top: Path, temps: list[Path],
+             scratch: Path) -> tuple[list[str], Callable[[], None] | None]:
+    """The argv to start and the child's preparation; Refused when no sandbox can
+    be applied here."""
     if sys.platform == "darwin":
         if not os.path.isfile(SANDBOX_EXEC):
             raise Refused(f"{SANDBOX_EXEC} is missing")
         probe: subprocess.CompletedProcess[bytes] = subprocess.run(
-            mac_argv(top, temps, ["/usr/bin/true"]), capture_output=True
+            mac_argv(top, temps, scratch, ["/usr/bin/true"]), capture_output=True
         )
         if probe.returncode != 0:  # X1: sandbox_apply fails inside another sandbox
             raise Refused("the macOS sandbox cannot be applied here (already inside "
                           "a sandbox?)")
-        argv = mac_argv(top, temps, cmd)
-    elif sys.platform == "linux":
+        return mac_argv(top, temps, scratch, cmd), None
+    if sys.platform == "linux":
         abi: int = landlock_abi()
         if abi < 1:
             raise Refused("Landlock is not available (kernel without it, switched "
                           "off, or a sandbox that blocks it)")
-        prep = functools.partial(landlock_apply, abi, [top, *temps], list(DEV_FILES))
-    else:
-        raise Refused(f"no OS sandbox for {sys.platform} yet (macOS and Linux only)")
+        if abi < LL_MIN:
+            raise Refused(f"Landlock ABI {abi} cannot deny truncate (needs ABI "
+                          f"{LL_MIN}, Linux 6.2 or newer)")
+        if platform.machine() not in SECCOMP_ARCH:
+            raise Refused(f"no socket filter for {platform.machine()}")
+        return cmd, functools.partial(
+            _linux_prep, abi, [top, *temps], list(DEV_LINUX)
+        )
+    raise Refused(f"no OS sandbox for {sys.platform} yet (macOS and Linux only)")
+
+
+def run(cmd: list[str], top: Path, temps: list[Path], cwd: str | None = None) -> int:
+    """Run `cmd` in `cwd` (default: the current folder), writing only under `top`
+    and `temps`; its exit code (128 + n for signal n). Raises Refused before
+    anything runs."""
     git: Path = top / ".git"
-    before: bytes = git.read_bytes()
-    scratch: Path = Path(tempfile.mkdtemp(
-        prefix="rk-run-", dir=str(temps[0]) if temps else None
-    ))
-    env: dict[str, str] = dict(os.environ, TMPDIR=str(scratch))
-    for var, sub in CACHE_VARS:
-        (scratch / sub).mkdir()
-        env[var] = str(scratch / sub)
+    try:
+        before: bytes = git.read_bytes()
+        scratch: Path = Path(tempfile.mkdtemp(
+            prefix="rk-run-", dir=str(temps[0]) if temps else None
+        ))
+    except OSError as e:  # crit1 M5: one line, never a traceback
+        raise Refused(f"cannot prepare the run ({e})") from e
+    try:
+        argv, prep = _sandbox(cmd, top, temps, scratch)
+        env: dict[str, str] = dict(os.environ, TMPDIR=str(scratch))
+        for var, sub in CACHE_VARS:
+            (scratch / sub).mkdir()
+            env[var] = str(scratch / sub)
+    except (Refused, OSError) as e:
+        shutil.rmtree(scratch, ignore_errors=True)
+        if isinstance(e, Refused):
+            raise
+        raise Refused(f"cannot prepare the run ({e})") from e
     # a terminal: a new session, so the command cannot push keystrokes into it
     # (TIOCSTI); without one keep the group, so a harness's kill reaches it
     tty: bool = any(os.isatty(f) for f in (0, 1, 2))
@@ -260,7 +397,7 @@ def run(cmd: list[str], top: Path, temps: list[Path], cwd: str | None = None) ->
                 argv, cwd=cwd, env=env, preexec_fn=prep, start_new_session=tty
             )
         except subprocess.SubprocessError as e:  # prep raised in the child
-            raise Refused(f"the Landlock sandbox could not be applied ({e})") from e
+            raise Refused(f"the Linux sandbox could not be applied ({e})") from e
         except OSError as e:
             print(f"rk run: {cmd[0]}: {e.strerror}", file=sys.stderr)
             return 127

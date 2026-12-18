@@ -100,12 +100,18 @@ to you: on macOS and Linux, `rk run -- <command> [args]` runs it under an
 operating-system sandbox (sandbox-exec on macOS, Landlock on Linux) that lets it
 write only inside that worktree and the temp folders, so any script may run
 there; caches go to a temp folder of the run, and a commit fails (the worktree's
-git folder lies in the main repo). The guard passes a single `rk run -- ...` line
-to the normal permission check; a compound line around it is refused as before.
-Where no sandbox can be applied, rk run refuses with one line ending `hand the
-line to the lead as a plain line.` (not in a linked worktree, Windows, no
-Landlock, inside another sandbox such as the agent tool's own), and the line
-comes to you as before. For a teammate that runs scripts in its task worktree,
+git folder lies in the main repo). It reaches no program outside the sandbox that
+could write for it (Unix sockets, and on macOS Mach services, Apple Events and
+launchd jobs), so daemon tools (podman, docker, tmux, D-Bus, systemd-run,
+ssh-agent) fail inside it: such a line comes to you. Not limited: the temp folders,
+which every session shares (read a teammate's temp script before you run it), and
+signals (`pkill` can stop your other processes). The guard passes a single
+`rk run -- ...` line without `VAR=` words to the normal permission check; a
+compound line around it is refused as before. Where no sandbox can be applied, rk
+run refuses with one line ending `hand the line to the lead as a plain line.` (not
+in a linked worktree, Windows, Linux older than 6.2 or without Landlock, inside
+another sandbox such as the agent tool's own), and the line comes to you as
+before. For a teammate that runs scripts in its task worktree,
 add to the brief appends: `In your task worktree run a script that writes there
 as rk run -- <command>; when rk run refuses, hand the line to the lead.`
 Under `orchestrator commits` and `integrator commits` commits are yours

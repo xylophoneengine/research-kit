@@ -2883,15 +2883,19 @@ def _team_xargs(w: list[str], m: list[str]) -> bool:
 def _team_pass(m: list[str], repo: str) -> bool:
     """D-292 forms (one simple command, masked words): bash|sh <path>/test-*.sh,
     python3 [-I] [-B] <path>/test_*.py, pytest, python3 -m pytest, npm test, any rk
-    command, python3 / bash / sh / node on a script under a temp folder."""
+    command, python3 / bash / sh / node on a script under a temp folder. rk run only
+    without VAR= words (crit1 M3: the unsandboxed rk would read them, PYTHONPATH,
+    LD_PRELOAD)."""
+    assigned: bool = False
     while m and ASSIGN.match(m[0]):
         m = m[1:]
+        assigned = True
     if not m or _wild(m[0]):
         return False
     n: str = _name(m[0].translate(UNLIT), False)
     a: list[str] = m[1:]
     if n in ("rk", "pytest"):
-        return True
+        return not (assigned and n == "rk" and a[:1] == ["run"])
     if n == "npm":
         return a[:1] == ["test"]
     i: int = 0

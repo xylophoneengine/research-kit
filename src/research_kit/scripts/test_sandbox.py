@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -243,8 +244,9 @@ def test_exit_codes() -> None:
 
 
 def test_nested_run() -> None:
-    """rk run inside rk run of the same worktree works: Landlock stacks, and macOS
-    takes the identical profile again (a different one fails, below)."""
+    """rk run inside rk run: Landlock stacks, so the inner run works on Linux; on
+    macOS the inner profile names its own run folder, so it differs and the inner
+    run refuses (X1, fail closed)."""
     if not SANDBOXED:
         return
     main, wt, out = worktree()
@@ -252,8 +254,114 @@ def test_nested_run() -> None:
     p: subprocess.CompletedProcess[str] = rk_run(
         ["--", *inner, *write(wt / "x.txt")], wt
     )
+    if sys.platform == "darwin":
+        assert p.returncode == sb.REFUSED and not (wt / "x.txt").exists(), p
+    else:
+        assert p.returncode == 0 and (wt / "x.txt").exists(), p
+
+
+def test_refuses_below_landlock_abi_3() -> None:
+    """crit1 B2: below ABI 3 truncate(2) cannot be denied: refuse (and below 1)."""
+    main, wt, out = worktree()
+    real_platform: str = sys.platform
+    real_abi: Callable[[], int] = sb.landlock_abi
+    try:
+        sys.platform = "linux"
+        for abi, says in ((2, "ABI 2 cannot deny truncate"), (0, "not available")):
+            sb.landlock_abi = lambda abi=abi: abi
+            try:
+                sb.run(write(wt / "t.txt"), wt, [], str(wt))
+            except sb.Refused as e:
+                assert says in str(e), e
+            else:
+                raise AssertionError(f"ABI {abi} not refused")
+    finally:
+        sys.platform = real_platform
+        sb.landlock_abi = real_abi
+    assert not (wt / "t.txt").exists()
+
+
+def test_setup_failure_is_one_refusal_line() -> None:
+    """crit1 M5: a failing setup (here mkdtemp in a missing folder) is Refused."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    try:
+        sb.run(write(wt / "m.txt"), wt, [out / "missing"], str(wt))
+    except sb.Refused as e:
+        assert "cannot prepare the run" in str(e), e
+    else:
+        raise AssertionError("a failed mkdtemp was not refused")
+
+
+def _listener() -> tuple[socket.socket, str]:
+    """A Unix socket listening outside any sandbox, in its own temp folder."""
+    d: str = os.path.realpath(tempfile.mkdtemp(prefix="rkrun-s-"))
+    path: str = os.path.join(d, "s.sock")
+    srv: socket.socket = socket.socket(socket.AF_UNIX)
+    srv.bind(path)
+    srv.listen(1)
+    srv.settimeout(0.5)
+    return srv, path
+
+
+def test_unix_socket_outside_is_denied() -> None:
+    """D-548 (crit1 B1): no Unix socket to a program outside the sandbox; on macOS
+    a socket in the run's own temp folder still works, on Linux none does."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    srv, path = _listener()
+    code: str = (
+        "import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])"
+    )
+    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code, path], wt)
+    assert p.returncode != 0 and "PermissionError" in p.stderr, p
+    try:
+        srv.accept()
+        raise AssertionError("the sandboxed child reached the listener")
+    except socket.timeout:
+        pass
+    finally:
+        srv.close()
+    own: str = (
+        "import os, socket, tempfile; p = os.path.join(tempfile.gettempdir(), 'o');"
+        "a = socket.socket(socket.AF_UNIX); a.bind(p); a.listen(1);"
+        "socket.socket(socket.AF_UNIX).connect(p)"
+    )
+    p = rk_run(["--", PY, "-c", own], wt)
+    assert (p.returncode == 0) == (sys.platform == "darwin"), p
+
+
+def test_lookups_and_git_still_work() -> None:
+    """Name and user lookups and git work under the socket and Mach rules."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    code: str = (
+        "import pwd, socket; socket.getaddrinfo('localhost', 80); pwd.getpwuid(0)"
+    )
+    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code], wt)
     assert p.returncode == 0, p
-    assert (wt / "x.txt").exists()
+    p = rk_run(["--", "git", "status", "--short"], wt)
+    assert p.returncode == 0, p
+    p = rk_run(["--", "/bin/sh", "-c", "echo e > /dev/stderr"], wt)  # crit1 M4
+    assert p.returncode == 0 and p.stderr.strip() == "e", p
+
+
+def test_no_launchd_job_on_macos() -> None:
+    """D-548: launchd would run a job outside the sandbox (job-creation denied)."""
+    if sys.platform != "darwin":
+        return
+    main, wt, out = worktree()
+    label: str = f"rk.run.test.{os.getpid()}"
+    try:
+        p: subprocess.CompletedProcess[str] = rk_run(
+            ["--", "launchctl", "submit", "-l", label, "--", "/usr/bin/true"], wt
+        )
+        assert p.returncode != 0, p
+    finally:
+        subprocess.run(["launchctl", "remove", label], capture_output=True)
 
 
 def test_refuses_inside_another_macos_sandbox() -> None:
@@ -299,6 +407,7 @@ def test_guard_passes_one_rk_run_line_only() -> None:
         "rk run -- python3 a.py && git commit -m x",
         "rk run -- python3 a.py > /etc/x",
         "rk run -- python3 $(cat cmd)",
+        "PYTHONPATH=src rk run -- python3 -m pytest",  # crit1 M3
     ]
     for cmd in passes:
         assert hook_mod._team_deny(cmd, repo, repo) is False, cmd

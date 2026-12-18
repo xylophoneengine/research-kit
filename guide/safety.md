@@ -45,10 +45,14 @@ only reading commands, tests, single `rk` commands and scripts in a temp folder;
 anything else is refused and goes to the lead as plain lines. The lead runs it,
 so every permission prompt shows up in your session. In its own task worktree a
 teammate may also run any script as `rk run -- <command>`: on macOS and Linux an
-operating-system sandbox (sandbox-exec, Landlock) then lets it write only inside
-that worktree and the temp folders. Where rk cannot apply one (Windows, a Linux
-kernel without Landlock, inside another sandbox), it refuses and the line goes to
-the lead.
+operating-system sandbox (sandbox-exec, Landlock with a seccomp filter) then lets it
+write only inside that worktree and the temp folders, and reach no program outside
+that could write for it (no Unix sockets, and on macOS no Mach services but a short
+list, no Apple Events or launchd jobs). Tools that talk to a daemon (podman, docker,
+tmux, D-Bus) therefore fail inside it and go to the lead. The temp folders are shared
+with your other sessions, and signals are not limited (`pkill` can stop your other
+processes). Where rk cannot apply a sandbox (Windows, Linux older than 6.2 or without
+Landlock, inside another sandbox), it refuses and the line goes to the lead.
 
 ## The viewer
 
