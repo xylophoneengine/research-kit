@@ -437,27 +437,26 @@ def test_sweep_and_inherited_env_helpers() -> None:
     assert conf["plugins"]["research-kit@rk"][0]["version"] == "7.7.7"
 
 
-def test_launcher_db251_tails_are_the_hook_tails() -> None:
-    """The launcher's fallback ledger text ends as rk's does, by harness (I4): the
-    FIX_TAIL values of rk-hook.sh equal the tail of hook.py's `_guarded_text`, read
-    by value, for every harness (D4); a reword on either side fails here."""
-    text: str = (cx.ROOT / "adapters/plugin/hooks/rk-hook.sh").read_text(
-        encoding="utf-8")
-    launcher: dict[str, str] = {}  # harness -> tail; "" = the default line
-    for m in re.finditer(
-        r"""^(?:\[ "\$RK_HARNESS" != (\w+) \] \|\| )?FIX_TAIL='([^']*)'$""",
-        text, re.MULTILINE,
+def test_launcher_without_rk_refuses_edits_and_shell_lines() -> None:  # D-537
+    """opencode's launcher call with no rk anywhere: an edit and a shell line that is
+    no plain read are denied with the install line, a plain read and a read pass."""
+    r: Path = cx.ledger_repo()
+    none: dict[str, str] = {"RK_BIN": "", "HOME": str(cx.TMP / "nohome")}
+    for tool, inp, want in (
+        ("edit", {"path": "README.md", "oldString": "a", "newString": "b"}, "deny"),
+        ("shell", {"command": "rm notes.txt"}, "deny"),
+        ("shell", {"command": "git status"}, "none"),
+        ("read", {"filePath": "pm/ledger.jsonl"}, "none"),
     ):
-        launcher[m.group(1) or ""] = m.group(2)
-    assert set(launcher) == {"", "opencode", "codex"}, launcher
-    hm: ModuleType = cx.load("hook_db251", "hook.py")
-    lead: str = "it names the line; "
-    for harness in ("claude-code", "none", "opencode", "codex"):
-        with env(RK_HARNESS=harness):
-            t: str = hm._guarded_text("ledger", "rk")
-        assert t.endswith(hm.SCRATCH_COPY) and lead in t, (harness, t)
-        tail: str = t[t.index(lead) + len(lead):-len(hm.SCRATCH_COPY)]
-        assert tail == launcher.get(harness, launcher[""]), (harness, tail)
+        p: subprocess.CompletedProcess[str] = subprocess.run(
+            ["bash", str(cx.PLUGIN / "hooks" / "rk-hook.sh"), "pre-tool"],
+            cwd=str(r), input=json.dumps(oc_tool(r, tool, inp)),
+            env=cx.base_env(RK_HARNESS="opencode", **none),
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        assert p.returncode == 0 and cx.decision(p.stdout) == want, (tool, p.stdout)
+        if want == "deny":
+            assert cx.reason(p.stdout).endswith(hook_mod.INSTALL), p.stdout
 
 
 # ---- T3: harness reader, opencode texts, project and session token -------------

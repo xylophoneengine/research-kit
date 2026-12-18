@@ -1,8 +1,8 @@
 #!/bin/bash
 # Self-check for the hook launcher rk-hook.sh (D-421, 0.3.2 W1): which rk it runs, how it
 # hands rk the input, and what it does when rk is missing, too old (exit 2 on `hook`) or
-# crashes: exit 0, a notice the user sees, and its own refusals for pre-tool (B1, N1, N3).
-# Fake rks only; the hook rules themselves are pinned by test-guard-delete.sh,
+# crashes: exit 0, a notice the user sees, and its own refusals for pre-tool (B1, N1, N3,
+# D-537). Fake rks only; the hook rules themselves are pinned by test-guard-delete.sh,
 # test-ledger-guard.sh, test-handoff-hook.sh and test-recall-hook.sh through this launcher.
 # /bin/bash <suite> tests the launcher under bash 3.2. Prints FAIL lines, exits 1 on any.
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
@@ -19,7 +19,7 @@ lacks() { case "$3" in *"$2"*) echo "FAIL $1 has: $2"; fail=1;; esac; }
 is() { [ "$2" = "$3" ] || { echo "FAIL $1: got [$3], want [$2]"; fail=1; }; }
 json() { printf '%s' "$2" | jq -e . >/dev/null 2>&1 || { echo "FAIL $1 is not JSON: $2"; fail=1; }; }
 I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
-OFF='Also off until then: the compaction handoff lines, the kit notice, and the teammate command and report-name rules.'
+OFF='Also off until then: every edit and every shell command but a plain read (ls, cat, grep, git log and the like), the compaction handoff lines and the kit notice.'
 
 # fake rks: ok records its argv and input and answers; old has no `hook` (argparse: exit 2);
 # crash writes half a JSON object, then dies
@@ -115,7 +115,10 @@ for ev in post-compact pre-compact; do
 done
 has codex-post-compact "# [surviving-compaction] Context was just compacted and rk does not run" "$(RK_HARNESS=codex RK_BIN="" bash "$L" post-compact <<<'{}')"
 
-# ---- pre-tool without a working rk: the launcher's own refusals (D-284, D-297, D-421)
+# ---- pre-tool without a working rk (D-537): every edit and every shell line is denied, but
+# a plain read (no ; & | < > ` $ ( ) or line break, first word ls cat head tail grep rg wc pwd
+# which, or git status|log|diff|show) and the install line; a team brief where a ledger is;
+# read tools and every other call pass
 R="$(mktemp -d)"; mkdir -p "$R/pm" "$R/sub"; : > "$R/pm/ledger.jsonl"
 N="$(mktemp -d)"   # no ledger
 dec() { # dec <want> <label> <hook input>: the decision of the launcher with rk missing / old
@@ -129,161 +132,118 @@ dec() { # dec <want> <label> <hook input>: the decision of the launcher with rk 
   done
 }
 bash_in() { jq -n --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}'; }
-for c in 'rm -rf x' 'rm f' 'rmdir d' 'unlink f' 'git rm f' 'git rm -r --cached d' 'find . -name "*.o" -delete' \
-  'git clean -fdx' "python3 -c \"import shutil; shutil.rmtree('x')\"" "python3 -c 'import os; os.remove(\"f\")'" \
-  "python3 -c 'from pathlib import Path; Path(\"f\").unlink()'" 'ls; RM -RF x' $'echo x\nrm f' 'srm f' 'npx rimraf d' \
-  'echo x > pm/ledger.jsonl' 'echo x >> pm/ledger.jsonl' 'echo x >>pm/STATUS.md' 'date | tee -a pm/inbox.jsonl' \
-  'cp /tmp/l pm/ledger.jsonl' 'mv x ./pm//ledger.jsonl' 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl' \
-  'printf x > pm/stages/03b/LEDGER.md' 'echo x > C:\r\pm\ledger.jsonl' \
-  '"rm" -rf build' "'rm' -rf build" 'r\m -rf build' 'rsync -a --delete a/ b/' 'rsync -a --remove-source-files a/ b/' \
-  'truncate -s 0 pm/ledger.jsonl' 'sed -i 1d pm/ledger.jsonl' 'sed -i.bak 1d pm/STATUS.md' 'sed -Ei s/a/b/ pm/inbox.jsonl' \
-  'ln -sf /dev/null pm/ledger.jsonl' 'dd if=/dev/null of=pm/ledger.jsonl'; do
-  CLAUDE_PROJECT_DIR="$N" dec deny "deny: $c" "$(bash_in "$c")"
-done
-# D-464: a writer word (tee ... ln, sed -i, dd of=) plus an rk-only path, or a quoted rm
-# (I2), in any command part (split at ; & | ( ) ` && ||) unless the part starts with a
-# plain read (grep rg cat head tail wc ls, git grep|log|diff|show)
-for c in 'for f in a; do cp a pm/ledger.jsonl; done' 'if x; then mv a pm/STATUS.md; fi' \
-  'sudo tee pm/ledger.jsonl' 'xargs cp a pm/ledger.jsonl' '{ tee pm/ledger.jsonl; }' \
-  'echo `cp a pm/ledger.jsonl`' 'ls && cp a pm/ledger.jsonl' '(mv a pm/STATUS.md)' \
-  'ls; "rm" -rf x' 'sudo "rm" -rf x' 'rsync -a --del a/ b/' \
-  'sudo -u x tee pm/ledger.jsonl' 'env A=1 cp a pm/ledger.jsonl' 'nice cp a pm/ledger.jsonl' \
-  'exec mv a pm/STATUS.md' 'xargs -I{} cp {} pm/ledger.jsonl' 'time -p cp a pm/ledger.jsonl' \
-  '! cp a pm/ledger.jsonl' 'command -p install a pm/inbox.jsonl' 'git log | tee pm/ledger.jsonl' \
-  'grep x f && cp a pm/ledger.jsonl' 'ls; undo cp a pm/ledger.jsonl' \
-  'sudo -u x "rm" -rf build' "env A=1 'rm' x" 'nice "rm" x'; do
-  CLAUDE_PROJECT_DIR="$N" dec deny "deny: $c" "$(bash_in "$c")"
-done
-for c in 'ls -la' 'grep -n x pm/ledger.jsonl' 'cat pm/ledger.jsonl > /tmp/x' 'cp pm/ledger.jsonl /tmp/x' \
-  'git commit -m "remove the warm cache"' 'echo a-rm-b' 'python3 -c "print(1)"' 'git worktree list' 'rk list' \
-  'sed -n 1p pm/ledger.jsonl' 'sed --expression=1p pm/ledger.jsonl' 'rsync -a a/ b/' 'ln -s pm/ledger.jsonl /tmp/l' \
-  'dd if=pm/ledger.jsonl of=/tmp/x' 'git add pm/ledger.jsonl'; do
+ADDR=git+https://github.com/xylophoneengine/research-kit
+for c in 'ls -la' 'cat a.txt' 'grep -rn "rm" src' "grep -n 'sed -i' pm/ledger.jsonl" "grep 'a\\.b' f" \
+  'rg -n tee pm/ledger.jsonl' 'head -1 pm/STATUS.md' 'tail -n 3 pm/ledger.jsonl' 'wc -l pm/ledger.jsonl' 'pwd' 'which rk' \
+  'git status' 'git log --oneline -3' 'git log --grep=cp -- pm/ledger.jsonl' 'git diff pm/ledger.jsonl' 'git show HEAD:pm/ledger.jsonl' \
+  'ls *.md' 'cat {a,b}.txt' 'cat Müller.txt' '  ls  -l  ' "uv tool install $ADDR" " uv  tool install $ADDR " \
+  "pipx install $ADDR" 'uv tool upgrade research-kit'; do
   CLAUDE_PROJECT_DIR="$R" dec none "pass: $c" "$(bash_in "$c")"
 done
-CLAUDE_PROJECT_DIR="$N" dec ask "worktree remove" "$(bash_in 'git worktree remove ../w')"
-CLAUDE_PROJECT_DIR="$N" dec deny "worktree remove, subagent" \
-  "$(jq -n '{tool_name: "Bash", agent_id: "a1", tool_input: {command: "git worktree remove ../w"}}')"
+for c in 'rm -rf x' 'echo x' 'ls; rm x' 'ls && rm x' 'ls || rm x' 'ls | sh' 'ls & rm x' 'cat x > y' \
+  'cat x >> pm/ledger.jsonl' 'cat < x' 'echo $(id)' 'ls `id`' 'ls $HOME' '(ls)' $'ls\nrm x' $'ls\rrm x' $'ls\t-l' \
+  'git commit -m x' 'git add pm/ledger.jsonl' 'git -C d status' 'git stash' 'git worktree remove ../w' \
+  'git diff --output=x' 'git log --outp=x' 'git diff --ext-diff' 'rg --pre sh x .' 'rg --pre=sh x' '/bin/cat f' \
+  'A=1 cat f' 'sudo cat f' 'python3 -c "print(1)"' 'sed -n 1p f' 'cp a b' 'rk list' '' "uv tool install $ADDR --force" \
+  'uv tool install research-kit' 'git grep -n x'; do
+  CLAUDE_PROJECT_DIR="$N" dec deny "deny: $c" "$(bash_in "$c")"
+done
+# the command field: a JSON escape that may stand for a control or a metacharacter, a value
+# that is no string (DB-247) and a second "command" key are refused; a non-ASCII \u passes
+dec deny "escaped semicolon" '{"tool_name": "Bash", "tool_input": {"command": "ls \u003b rm x"}}'
+dec deny "escaped control" '{"tool_name": "Bash", "tool_input": {"command": "ls \u0015rm x"}}'
+dec none "non-ASCII escape" '{"tool_name": "Bash", "tool_input": {"command": "cat M\u00fcller.txt"}}'
+dec none "escaped backslash" '{"tool_name": "Bash", "tool_input": {"command": "grep a\\\\.b f"}}'
+dec deny "list-shaped command" '{"tool_name": "Bash", "tool_input": {"command": ["ls"]}}'
+dec deny "a second command key" '{"tool_name": "Bash", "tool_input": {"command": ["rm", "x"], "x": {"command": "ls"}}}'
+dec deny "no command" '{"tool_name": "Bash", "tool_input": {}}'
+dec deny "no tool_name: a shell command (0.3.1 rows)" '{"tool_input": {"command": "rm -rf x"}}'
+dec none "no tool_name, a plain read" '{"tool_input": {"command": "ls"}}'
 dec deny "PowerShell Remove-Item" "$(jq -n '{tool_name: "PowerShell", tool_input: {command: "Remove-Item -Recurse x"}}')"
-# a delete's reason has no install line; the waste helper ships with rk (W5), so it names
-# rk guide waste for the path
+dec none "PowerShell ls" "$(jq -n '{tool_name: "PowerShell", tool_input: {command: "ls"}}')"
+dec deny "subagent rm" "$(jq -n '{tool_name: "Bash", agent_id: "a1", tool_input: {command: "rm x"}}')"
+dec none "subagent ls" "$(jq -n '{tool_name: "Bash", agent_id: "a1", tool_input: {command: "ls"}}')"
+# one reason: what passes, then the notice with the install line
+NW='rk does not run, so this hook refuses every edit and every shell command but a plain read (one command: ls, cat, head, tail, grep, rg, wc, pwd, which, or git status, log, diff or show; no ; & | < > ` $ ( ) or line break) and the rk install or upgrade line.'
 r="$(bash "$L" pre-tool <<<"$(bash_in 'rm f')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
-lacks delete-reason "rk is not installed" "$r"; has delete-reason "bash <the waste.sh rk ships: rk guide waste> <who>" "$r"
-# Edit, Write, MultiEdit of a ledger file and a team brief: denied only where a ledger is
-# (the project folder, a parent up to its git top level, or a linked worktree's main checkout)
+is shell-reason "$NW $I7" "$r"
+r="$(RK_BIN="$F/old" bash "$L" pre-tool <<<"$(bash_in 'rm f')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+has old-shell-reason "$NW [research-kit] rk at $F/old failed on its hook entry (rk hook pre-tool, exit 2)" "$r"
+has old-shell-reason 'Run "uv tool upgrade research-kit"' "$r"
+# every edit: Edit, Write, MultiEdit, with a ledger or without, any file
 ed() { jq -n --arg t "$1" --arg p "$2" '{tool_name: $t, tool_input: {file_path: $p}}'; }
 for t in Edit Write MultiEdit; do
-  for p in "$R/pm/ledger.jsonl" "$R/pm/status.md" "$R/pm/viewer-notes.jsonl" "$R/pm/stages/01/LEDGER.md" 'C:\\r\\PM\\Ledger.jsonl'; do
+  for p in "$R/pm/ledger.jsonl" "$R/README.md" 'C:\\r\\PM\\Ledger.jsonl'; do
     CLAUDE_PROJECT_DIR="$R" dec deny "$t $p" "$(ed "$t" "$p")"
-    CLAUDE_PROJECT_DIR="$N" dec none "$t $p, no ledger" "$(ed "$t" "$p")"
+    CLAUDE_PROJECT_DIR="$N" dec deny "$t $p, no ledger" "$(ed "$t" "$p")"
   done
-  CLAUDE_PROJECT_DIR="$R" dec none "$t README" "$(ed "$t" "$R/README.md")"
 done
-CLAUDE_PROJECT_DIR="$R/sub" dec deny "Edit from a subfolder" "$(ed Edit "$R/pm/ledger.jsonl")"
-dec deny "Edit, ledger from the cwd field" "$(jq -n --arg c "$R" --arg p "$R/pm/ledger.jsonl" '{tool_name: "Edit", cwd: $c, tool_input: {file_path: $p}}')"
-M="$(mktemp -d)"; WT="$(mktemp -d)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt"; : > "$M/pm/ledger.jsonl"
-printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$WT/.git"
-CLAUDE_PROJECT_DIR="$WT" dec deny "Write in a linked worktree" "$(ed Write "$WT/pm/ledger.jsonl")"
-r="$(CLAUDE_PROJECT_DIR="$R" bash "$L" pre-tool <<<"$(ed Edit "$R/pm/ledger.jsonl")" | jq -r .hookSpecificOutput.permissionDecisionReason)"
-has ledger-reason "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool" "$r"
-case "$r" in *" $I7") ;; *) echo "FAIL ledger reason does not end with the install line: $r"; fail=1;; esac
+r="$(CLAUDE_PROJECT_DIR="$N" bash "$L" pre-tool <<<"$(ed Write "$N/a.txt")" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+is edit-reason "$NW $I7" "$r"
+# a team brief: denied only where a ledger is (the project folder, a parent up to its git top
+# level, or a linked worktree's main checkout), never from a subagent
 brief() { jq -n --arg t "$1" '{tool_name: $t, tool_input: {prompt: "DELIVERABLE: x\nTASK: T-1", message: "DELIVERABLE: x"}}'; }
 for t in Agent SendMessage; do
   CLAUDE_PROJECT_DIR="$R" dec deny "$t brief" "$(brief "$t")"
+  CLAUDE_PROJECT_DIR="$R/sub" dec deny "$t brief from a subfolder" "$(brief "$t")"
   CLAUDE_PROJECT_DIR="$N" dec none "$t brief, no ledger" "$(brief "$t")"
+  CLAUDE_PROJECT_DIR="$R" dec none "$t brief, subagent" "$(brief "$t" | jq '. + {agent_id: "a1"}')"
   CLAUDE_PROJECT_DIR="$R" dec none "$t, no brief" "$(jq -n --arg t "$t" '{tool_name: $t, tool_input: {prompt: "look up X"}}')"
 done
-CLAUDE_PROJECT_DIR="$R" dec none "AskUserQuestion" '{"tool_name": "AskUserQuestion", "tool_input": {"questions": []}}'
-# another tool than the matchers' (arch4 I5): no output, whatever its input holds
-CLAUDE_PROJECT_DIR="$R" dec none "another tool" '{"tool_name": "Read", "tool_input": {"command": "rm -rf x", "file_path": "pm/ledger.jsonl"}}'
-CLAUDE_PROJECT_DIR="$N" dec deny "no tool_name: a shell command (0.3.1 rows)" '{"tool_input": {"command": "rm -rf x"}}'
+dec deny "brief, ledger from the cwd field" "$(brief Agent | jq --arg c "$R" '. + {cwd: $c}')"
+M="$(mktemp -d)"; WT="$(mktemp -d)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt"; : > "$M/pm/ledger.jsonl"
+printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$WT/.git"
+CLAUDE_PROJECT_DIR="$WT" dec deny "brief in a linked worktree" "$(brief Agent)"
 r="$(CLAUDE_PROJECT_DIR="$R" "$BASH" "$L" pre-tool <<<"$(brief Agent)" | jq -r .hookSpecificOutput.permissionDecisionReason)"
 is brief-reason "A team brief is checked by rk brief-check. $I7" "$r"
-# under Codex (spec W3): an apply_patch Delete File header, or a header naming a file only rk
-# writes; a spawn or follow-up (a brief); ask becomes deny with rk's Codex line (T3); the
+# read tools and any other tool: no output, whatever their input holds
+for t in Read Grep Glob AskUserQuestion WebFetch; do
+  CLAUDE_PROJECT_DIR="$R" dec none "$t" "$(jq -n --arg t "$t" '{tool_name: $t, tool_input: {command: "rm -rf x", file_path: "pm/ledger.jsonl", questions: []}}')"
+done
+# under Codex: apply_patch is an edit; a spawn or follow-up is a brief where a ledger is; the
 # project folder is the stdin cwd only
-CX='Codex cannot ask: the user runs this line in their own terminal.'
 patch_in() { jq -n --arg c "$1" --arg w "$2" '{tool_name: "apply_patch", cwd: $w, tool_input: {command: $c}}'; }
 team_in() { jq -n --arg t "$1" --arg k "$2" --arg w "$3" '{tool_name: $t, cwd: $w, tool_input: {($k): "t_1_jr1", message: "gAAAAABopaque"}}'; }
-RK_HARNESS=codex dec deny "codex patch delete" "$(patch_in $'*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch' "$N")"
-RK_HARNESS=codex dec deny "codex patch ledger" "$(patch_in $'*** Begin Patch\n*** Update File: pm/ledger.jsonl\n@@\n-x\n+y\n*** End Patch' "$R")"
-RK_HARNESS=codex dec deny "codex patch move onto status" "$(patch_in $'*** Begin Patch\n*** Update File: a.txt\n*** Move to: pm/STATUS.md\n*** End Patch' "$R")"
-RK_HARNESS=codex dec none "codex patch ledger, no ledger" "$(patch_in $'*** Begin Patch\n*** Update File: pm/ledger.jsonl\n*** End Patch' "$N")"
-RK_HARNESS=codex dec none "codex patch add" "$(patch_in $'*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch' "$R")"
-RK_HARNESS=codex dec none "codex patch, delete line as content" "$(patch_in $'*** Begin Patch\n*** Add File: a.md\n+*** Delete File: x\n*** End Patch' "$R")"
-# codex-rs trims header lines: padding before *** is still a header (T3 parity)
-RK_HARNESS=codex dec deny "codex patch delete, padded" "$(patch_in $'*** Begin Patch\n  *** Delete File: notes.txt\n*** End Patch' "$N")"
-RK_HARNESS=codex dec deny "codex patch ledger, tab-padded" "$(patch_in $'*** Begin Patch\n\t*** Update File: pm/ledger.jsonl\n*** End Patch' "$R")"
-RK_HARNESS=codex dec deny "codex patch ledger, CRLF" "$(patch_in $'*** Begin Patch\r\n*** Update File: pm/ledger.jsonl\r\n*** End Patch\r\n' "$R")"
-r="$(RK_HARNESS=codex "$BASH" "$L" pre-tool <<<"$(patch_in $'*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch' "$N")" | jq -r .hookSpecificOutput.permissionDecisionReason)"
-# one delete reason; on Codex the lead asks first (C16, D-460, hook.py _delete_deny)
-w="$("$BASH" "$L" pre-tool <<<"$(bash_in 'rm f')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
-has claude-code-delete-reason "<path>); it asks the user. Temp/" "$w"
-has claude-code-delete-reason-write "with the Write tool instead of a heredoc" "$w"
-cw="${w/it asks the user./ask the user first (numbered options), then run it.}"
-is codex-delete-reason "${cw/with the Write tool/with apply_patch}" "$r"
-lacks codex-delete-reason-no-write-tool "Write tool" "$r"
-# a shell line that runs apply_patch gets the patch checks under Codex only (T3 parity)
-ap=$'apply_patch <<\'EOF\'\n*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch\nEOF'
-RK_HARNESS=codex dec deny "codex shell apply_patch delete" "$(bash_in "$ap")"
-dec none "shell apply_patch delete, claude-code unchanged" "$(bash_in "$ap")"
-# (a): a relative header is read from stdin cwd and tool_input.workdir (I1); after a cd
-# (or pushd) any relative header with a file name only rk writes counts; #12: apply-patch
-cbash_in() { jq -n --arg c "$1" --arg w "$2" '{tool_name: "Bash", cwd: $w, tool_input: {command: $c}}'; }
-up=$'apply_patch <<\'EOF\'\n*** Begin Patch\n*** Update File: ledger.jsonl\n*** End Patch\nEOF'
-RK_HARNESS=codex dec deny "codex patch ledger, cwd in pm" "$(patch_in $'*** Begin Patch\n*** Update File: ledger.jsonl\n*** End Patch' "$R/pm")"
-RK_HARNESS=codex dec deny "codex shell cd pm apply_patch ledger" "$(cbash_in "cd pm && $up" "$R")"
-RK_HARNESS=codex dec deny "codex shell pushd pm apply_patch ledger" "$(cbash_in "pushd pm; $up" "$R")"
-dec none "shell cd pm apply_patch, claude-code unchanged" "$(cbash_in "cd pm && $up" "$R")"
-RK_HARNESS=codex dec none "codex shell cd pm apply_patch add" "$(cbash_in $'cd pm && apply_patch <<\'EOF\'\n*** Begin Patch\n*** Add File: notes.md\n+x\n*** End Patch\nEOF' "$R")"
-# a cd anywhere in the line counts (after an earlier patch too); GNU env -C / --chdir
-RK_HARNESS=codex dec deny "codex shell two patches, cd between" "$(cbash_in $'apply_patch <<\'EOF\'\n*** Begin Patch\n*** Add File: notes.md\n+x\n*** End Patch\nEOF\n'"cd pm && $up" "$R")"
-for e in 'env --chdir=pm' 'env -C pm' 'env --chdir pm'; do
-  RK_HARNESS=codex dec deny "codex shell $e apply_patch ledger" "$(cbash_in "$e $up" "$R")"
-done
-RK_HARNESS=codex dec deny "codex shell apply_patch ledger, workdir pm" \
-  "$(jq -n --arg c "$up" --arg w "$R" '{tool_name: "Bash", cwd: $w, tool_input: {command: $c, workdir: "pm"}}')"
-RK_HARNESS=codex dec deny "codex shell --codex-run-as-apply-patch delete" \
-  "$(bash_in $'codex --codex-run-as-apply-patch \'*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch\'')"
+RK_HARNESS=codex dec deny "codex patch add" "$(patch_in $'*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch' "$N")"
+RK_HARNESS=codex dec deny "codex patch ledger" "$(patch_in $'*** Begin Patch\n*** Update File: pm/ledger.jsonl\n*** End Patch' "$R")"
+RK_HARNESS=codex dec deny "codex shell rm" "$(bash_in 'rm f')"
+RK_HARNESS=codex dec deny "codex shell apply_patch" "$(bash_in $'apply_patch <<\'EOF\'\n*** Begin Patch\n*** Add File: a.txt\n*** End Patch\nEOF')"
+RK_HARNESS=codex dec deny "codex worktree remove" "$(bash_in 'git worktree remove ../w')"
+RK_HARNESS=codex dec none "codex shell git log" "$(bash_in 'git log -3')"
+r="$(RK_HARNESS=codex "$BASH" "$L" pre-tool <<<"$(bash_in 'rm f')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+is codex-reason "$NW $I7" "$r"
 for t in "collaborationspawn_agent task_name" "collaborationfollowup_task target"; do
   set -- $t
   RK_HARNESS=codex dec deny "codex $1" "$(team_in "$1" "$2" "$R")"
   RK_HARNESS=codex dec none "codex $1, no ledger" "$(team_in "$1" "$2" "$N")"
 done
 RK_HARNESS=codex dec none "codex send_message" "$(team_in collaborationsend_message target "$R")"
+RK_HARNESS=codex dec none "codex wait_agent" "$(team_in collaborationwait_agent target "$R")"
 RK_HARNESS=codex dec none "codex spawn, subagent" "$(jq -n --arg w "$R" '{tool_name: "collaborationspawn_agent", agent_id: "a1", cwd: $w, tool_input: {task_name: "t_1_jr1"}}')"
 RK_HARNESS=codex CLAUDE_PROJECT_DIR="$N" dec deny "codex spawn, stdin cwd wins" "$(team_in collaborationspawn_agent task_name "$R")"
-RK_HARNESS=codex CLAUDE_PROJECT_DIR="$N" dec deny "codex worktree remove" "$(bash_in 'git worktree remove ../w')"
-r="$(RK_HARNESS=codex CLAUDE_PROJECT_DIR="$N" "$BASH" "$L" pre-tool <<<"$(bash_in 'git worktree remove ../w')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
-case "$r" in *" $CX") ;; *) echo "FAIL codex ask reason lacks the Codex line: $r"; fail=1;; esac
-CLAUDE_PROJECT_DIR="$N" dec ask "worktree remove, claude-code still asks" "$(bash_in 'git worktree remove ../w')"
-# under opencode (spec W3 last bullet, R14): shell by the shell rules, edit and write by
-# the key path, a lead's subagent brief, a patch over the whole input; the project folder
-# is the stdin cwd only; an ask stays an ask (opencode prompts); DB-251 tails
+RK_HARNESS=codex CLAUDE_PROJECT_DIR="$R" dec none "codex spawn, a project dir of another shell" "$(team_in collaborationspawn_agent task_name "$N")"
+# under opencode (spec W3 last bullet, R14): shell by the shell rules; edit, write, patch and
+# Code Mode's worktree remove and automation_create are edits; a lead's subagent brief where a
+# ledger is (the stdin cwd only); read tools and questions pass
 oc_in() { jq -n --arg t "$1" --arg w "$2" --argjson i "$3" '{tool_name: $t, cwd: $w, session_id: "ses_x", tool_input: $i}'; }
 OCB='{"agent": "general", "description": "T-1 jr1", "prompt": "DELIVERABLE: x\nTASK: T-1"}'
 RK_HARNESS=opencode dec deny "opencode shell rm" "$(oc_in shell "$N" '{"command": "rm notes.txt"}')"
+RK_HARNESS=opencode dec deny "opencode worktree remove" "$(oc_in shell "$N" '{"command": "git worktree remove ../w"}')"
+RK_HARNESS=opencode dec none "opencode shell git status" "$(oc_in shell "$N" '{"command": "git status", "description": "d"}')"
 RK_HARNESS=opencode dec deny "opencode edit ledger" "$(oc_in edit "$R" '{"path": "pm/ledger.jsonl", "oldString": "a", "newString": "b"}')"
-RK_HARNESS=opencode dec deny "opencode write status" "$(oc_in write "$R" '{"path": "pm/STATUS.md", "content": "x"}')"
-RK_HARNESS=opencode dec none "opencode write status, no ledger" "$(oc_in write "$N" '{"path": "pm/STATUS.md", "content": "x"}')"
-RK_HARNESS=opencode CLAUDE_PROJECT_DIR="$R" dec none "opencode edit, stdin cwd wins" "$(oc_in edit "$N" '{"path": "pm/ledger.jsonl", "oldString": "a", "newString": "b"}')"
-RK_HARNESS=opencode CLAUDE_PROJECT_DIR="$N" dec deny "opencode edit, stdin cwd wins over a project dir without a ledger" "$(oc_in edit "$R" '{"path": "pm/ledger.jsonl", "oldString": "a", "newString": "b"}')"
+RK_HARNESS=opencode dec deny "opencode write, no ledger" "$(oc_in write "$N" '{"path": "a.txt", "content": "x"}')"
+RK_HARNESS=opencode dec deny "opencode patch add" "$(oc_in patch "$N" '{"patchText": "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch"}')"
+for t in opencode_worktree_remove automation_create automation.create; do  # DB-259
+  RK_HARNESS=opencode dec deny "opencode Code Mode $t" "$(oc_in "$t" "$N" '{}' | jq '. + {codemode: true}')"
+done
 RK_HARNESS=opencode dec deny "opencode subagent brief" "$(oc_in subagent "$R" "$OCB")"
 RK_HARNESS=opencode dec none "opencode subagent brief, no ledger" "$(oc_in subagent "$N" "$OCB")"
 RK_HARNESS=opencode dec none "opencode subagent brief, child" "$(oc_in subagent "$R" "$OCB" | jq '. + {agent_id: "ses_c"}')"
 RK_HARNESS=opencode dec none "opencode subagent, no brief" "$(oc_in subagent "$R" '{"agent": "general", "prompt": "look up X"}')"
-RK_HARNESS=opencode dec deny "opencode patch delete" "$(oc_in patch "$N" '{"patchText": "*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch"}')"
-RK_HARNESS=opencode dec deny "opencode patch ledger (key unknown)" "$(oc_in patch "$R" '{"input": "*** Begin Patch\n*** Update File: pm/ledger.jsonl\n*** End Patch"}')"
-RK_HARNESS=opencode dec none "opencode patch ledger, no ledger" "$(oc_in patch "$N" '{"patchText": "*** Begin Patch\n*** Update File: pm/ledger.jsonl\n*** End Patch"}')"
-RK_HARNESS=opencode dec deny "opencode patch ledger, header on the last line" "$(oc_in patch "$R" '{"patchText": "*** Begin Patch\n*** Update File: pm/ledger.jsonl"}')"
-RK_HARNESS=opencode dec deny "opencode patch ledger, header on the last line, more keys" "$(oc_in patch "$R" '{"patchText": "*** Begin Patch\n*** Update File: pm/ledger.jsonl", "x": 1}')"
-RK_HARNESS=opencode dec deny "opencode patch ledger, header on the first line" "$(oc_in patch "$R" '{"patchText": "*** Update File: pm/ledger.jsonl\n*** End Patch"}')"
-RK_HARNESS=opencode dec deny "opencode patch delete, header on the last line" "$(oc_in patch "$N" '{"patchText": "*** Begin Patch\n*** Delete File: notes.txt"}')"
-RK_HARNESS=opencode dec none "opencode patch ledger, header on the last line, no ledger" "$(oc_in patch "$N" '{"patchText": "*** Begin Patch\n*** Update File: pm/ledger.jsonl"}')"
-RK_HARNESS=opencode dec none "opencode patch add, header on the last line" "$(oc_in patch "$R" '{"patchText": "*** Begin Patch\n*** Add File: a.txt"}')"
-RK_HARNESS=opencode dec none "opencode patch add""$(oc_in patch "$R" '{"patchText": "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch"}')"
-RK_HARNESS=opencode dec ask "opencode worktree remove still asks" "$(oc_in shell "$N" '{"command": "git worktree remove ../w"}')"
-RK_HARNESS=opencode dec deny "opencode worktree remove, child" "$(oc_in shell "$N" '{"command": "git worktree remove ../w"}' | jq '. + {agent_id: "ses_c"}')"
-RK_HARNESS=opencode dec none "opencode question tool passes" "$(oc_in question "$R" '{"questions": []}')"
+RK_HARNESS=opencode CLAUDE_PROJECT_DIR="$R" dec none "opencode brief, stdin cwd wins" "$(oc_in subagent "$N" "$OCB")"
+for t in read glob grep list question execute opencode_worktree_list; do
+  RK_HARNESS=opencode dec none "opencode $t passes" "$(oc_in "$t" "$R" '{"command": "rm x", "path": "pm/ledger.jsonl"}')"
+done
 # opencode's tool names mean nothing under another harness: they pass as before (G3)
 for h in claude-code codex; do
   RK_HARNESS=$h dec none "$h: shell rm passes" "$(oc_in shell "$N" '{"command": "rm notes.txt"}')"
@@ -291,15 +251,10 @@ for h in claude-code codex; do
   RK_HARNESS=$h dec none "$h: write status passes" "$(oc_in write "$R" '{"path": "pm/STATUS.md", "content": "x"}')"
   RK_HARNESS=$h dec none "$h: patch delete passes" "$(oc_in patch "$N" '{"patchText": "*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch"}')"
   RK_HARNESS=$h dec none "$h: subagent brief passes" "$(oc_in subagent "$R" "$OCB")"
+  RK_HARNESS=$h dec none "$h: worktree remove passes" "$(oc_in opencode_worktree_remove "$N" '{}')"
 done
-r="$(RK_HARNESS=opencode "$BASH" "$L" pre-tool <<<"$(oc_in shell "$N" '{"command": "rm notes.txt"}')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
-has opencode-delete-reason "it asks the user." "$r"; has opencode-delete-write "the write or edit tool" "$r"; lacks opencode-delete-no-claude "Write tool" "$r"
-r="$(RK_HARNESS=opencode "$BASH" "$L" pre-tool <<<"$(oc_in edit "$R" '{"path": "pm/ledger.jsonl", "oldString": "a", "newString": "b"}')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
-has opencode-ledger-tail "the fix is by hand, outside the agent, so ask the user." "$r"; lacks opencode-ledger-no-claude "Claude" "$r"
-r="$(RK_HARNESS=codex "$BASH" "$L" pre-tool <<<"$(patch_in $'*** Begin Patch\n*** Update File: pm/ledger.jsonl\n*** End Patch' "$R")" | jq -r .hookSpecificOutput.permissionDecisionReason)"
-has codex-ledger-tail "the fix is by hand, outside the agent: ask the user first (numbered options)." "$r"; lacks codex-ledger-no-claude "Claude" "$r"
-r="$(CLAUDE_PROJECT_DIR="$R" "$BASH" "$L" pre-tool <<<"$(ed Edit "$R/pm/ledger.jsonl")" | jq -r .hookSpecificOutput.permissionDecisionReason)"
-has claude-code-ledger-tail "the fix is by hand outside Claude, so ask the user." "$r"
+r="$(RK_HARNESS=opencode "$BASH" "$L" pre-tool <<<"$(oc_in edit "$R" '{"path": "pm/ledger.jsonl"}')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+is opencode-reason "$NW $I7" "$r"
 
 # ---- Mistral Vibe (0.3.5, W1, W6): rk gets a second word, so an rk 0.3.4 (which exits 2 on
 # it) leaves the refusals to the launcher; every answer is Vibe's JSON or nothing
@@ -311,7 +266,6 @@ for ev in start prompt pre-tool; do
   done
 done
 mk rk034 '/bin/cat >/dev/null; [ $# -le 2 ] || exit 2'   # silent on one word, as 0.3.4 on Vibe's tools
-VX='Vibe hooks cannot ask: the user runs this line in their own terminal.'
 CH=child-0123456789abcdef01234567 LD=509e15ad-ea62-5f4a-d5bd-42938900063d
 vb_in() { # vb_in <tool> <cwd> <tool_input> [session_id] [parent_session_id]
   jq -n --arg t "$1" --arg w "$2" --argjson i "$3" --arg s "${4:-$LD}" --arg p "${5:-}" '{session_id: $s,
@@ -339,29 +293,17 @@ for t in file_system.bash process.start; do
   vdec deny "$t worktree remove" "$(vb_in $t "$N" '{"command": "git worktree remove x"}')"
   vdec deny "$t worktree remove, child" "$(vb_in $t "$N" '{"command": "git worktree remove x"}' $CH $LD)"
   vdec none "$t ls" "$(vb_in $t "$R" '{"command": "ls -la"}')"
+  vdec none "$t git diff, child" "$(vb_in $t "$R" '{"command": "git diff"}' $CH $LD)"
 done
 vdec deny "process.start rm, its own cwd" "$(vb_in process.start "$N" '{"cwd": "sub", "command": "rm x", "env": {"A": "1"}}')"
-r="$(vwhy "$(vb_in file_system.bash "$N" '{"command": "git worktree remove x"}')")"
-case "$r" in *" $VX") ;; *) echo "FAIL vibe ask reason lacks the Vibe line: $r"; fail=1;; esac
-r="$(vwhy "$(vb_in file_system.bash "$N" '{"command": "git worktree remove x"}' $CH $LD)")"
-has vibe-child-worktree "TO-WASTE: <path>" "$r"; lacks vibe-child-worktree "$VX" "$r"
-# write_file and edit: absolute, or relative to the input's cwd (the repo, or its pm folder)
+# write_file and edit: every one, any file, ledger or not
 for t in file_system.write_file file_system.edit; do
-  i="$(jq -n --arg p "$R/pm/ledger.jsonl" '{content: "x", file_path: $p}')"
-  vdec deny "$t ledger, absolute" "$(vb_in $t "$R" "$i")"
-  i="$(jq -n --arg p "$R/ledger.jsonl" '{content: "x", file_path: $p}')"
-  vdec none "$t same name outside pm" "$(vb_in $t "$R/pm" "$i")"
-  vdec deny "$t ledger, relative" "$(vb_in $t "$R" '{"file_path": "pm/ledger.jsonl", "content": "x"}')"
-  vdec deny "$t ledger, relative, cwd pm" "$(vb_in $t "$R/pm" '{"file_path": "ledger.jsonl", "content": "x"}')"
-  vdec deny "$t status, relative, cwd pm" "$(vb_in $t "$R/pm" '{"file_path": "./STATUS.md", "content": "x"}')"
-  vdec none "$t ledger, no ledger there" "$(vb_in $t "$N" '{"file_path": "pm/ledger.jsonl", "content": "x"}')"
-  vdec none "$t README" "$(vb_in $t "$R" '{"file_path": "README.md", "content": "rm x > pm/ledger.jsonl"}')"
+  vdec deny "$t ledger" "$(vb_in $t "$R" '{"file_path": "pm/ledger.jsonl", "content": "x"}')"
+  vdec deny "$t README, no ledger" "$(vb_in $t "$N" '{"file_path": "README.md", "content": "x"}')"
 done
-# the project folder is the input's cwd: a CLAUDE_PROJECT_DIR of another shell changes nothing
-CLAUDE_PROJECT_DIR="$R" vdec none "edit, inherited project dir with a ledger" "$(vb_in file_system.edit "$N" '{"file_path": "pm/ledger.jsonl"}')"
-CLAUDE_PROJECT_DIR="$N" vdec deny "edit, inherited project dir without a ledger" "$(vb_in file_system.edit "$R" '{"file_path": "pm/ledger.jsonl"}')"
 # a brief: the lead's spawn or message with DELIVERABLE:; a worker is a child- session, and a
-# parent_session_id alone (a forked or rewound lead) or an agent_id is none
+# parent_session_id alone (a forked or rewound lead) or an agent_id is none; the project
+# folder is the input's cwd (a CLAUDE_PROJECT_DIR of another shell changes nothing)
 for i in '{"name": "jr1", "message": "DELIVERABLE: x\nTASK: T-1"}' '{"name": "jr1", "instructions": "DELIVERABLE: x", "message": "go"}'; do
   vdec deny "spawn brief $i" "$(vb_in agents.spawn "$R" "$i")"
   vdec deny "spawn brief, forked lead $i" "$(vb_in agents.spawn "$R" "$i" $LD 11111111-2222-4333-8444-555555555555)"
@@ -372,45 +314,35 @@ vdec deny "spawn brief, agent_id in the input" "$(vb_in agents.spawn "$R" '{"age
 vdec none "spawn, no brief" "$(vb_in agents.spawn "$R" '{"name": "a", "message": "look up X"}')"
 vdec deny "send_message brief" "$(vb_in agents.send_message "$R" '{"agent_path": "/root/jr1", "message": "DELIVERABLE: x"}')"
 vdec none "send_message brief, child" "$(vb_in agents.send_message "$R" '{"agent_path": "/root", "message": "DELIVERABLE: x"}' $CH $LD)"
+CLAUDE_PROJECT_DIR="$R" vdec none "brief, inherited project dir with a ledger" "$(vb_in agents.spawn "$N" '{"message": "DELIVERABLE: x"}')"
+CLAUDE_PROJECT_DIR="$N" vdec deny "brief, inherited project dir without a ledger" "$(vb_in agents.spawn "$R" '{"message": "DELIVERABLE: x"}')"
 is vibe-brief-reason "A team brief is checked by rk brief-check. $I7" "$(vwhy "$(vb_in agents.spawn "$R" '{"message": "DELIVERABLE: x"}')")"
-# process.write: the text is judged as a shell line, base64 is refused, a control key passes
-vdec deny "process.write rm" "$(vb_in process.write "$N" '{"processId": "p", "text": "rm x"}')"
-vdec deny "process.write rm, newline" "$(vb_in process.write "$N" '{"processId": "p", "text": "ls\nrm x\n"}')"
-vdec deny "process.write ledger" "$(vb_in process.write "$R" '{"processId": "p", "text": "echo x >> pm/ledger.jsonl\n"}')"
-vdec deny "process.write base64" "$(vb_in process.write "$N" '{"processId": "p", "bytesBase64": "cm0geAo="}')"
-has vibe-base64-reason "bytesBase64" "$(vwhy "$(vb_in process.write "$N" '{"processId": "p", "bytesBase64": "cm0geAo="}')")"
-for i in '{"processId": "p", "text": "y"}' '{"processId": "p", "text": "it'"'"'s done\n"}' '{"processId": "p", "control": ["ctrl_c"]}' \
-  '{"processId": "p", "text": "y", "bytesBase64": null}' '{"processId": "p", "text": "say \"bytesBase64\": \"x\""}'; do
+# process.write: typed text is a shell line, base64 is refused, control keys alone pass
+for i in '{"processId": "p", "text": "rm x"}' '{"processId": "p", "text": "ls\nrm x\n"}' '{"processId": "p", "text": "ls\n"}' \
+  '{"processId": "p", "text": "y"}' '{"processId": "p", "text": "y", "bytesBase64": null}' '{"processId": "p", "bytesBase64": "cm0geAo="}' \
+  '{"processId": "p", "text": "ls", "bytesBase64": "cm0geAo="}' '{"processId": "p", "text": "\u0003"}' '{"processId": "p", "text": "\u0015rm x"}' \
+  '{"processId": "p", "text": "say \"bytesBase64\": \"x\""}' '{"processId": "p", "text": null}'; do
+  vdec deny "process.write $i" "$(vb_in process.write "$N" "$i")"
+done
+for i in '{"processId": "p", "text": "ls -la"}' '{"processId": "p", "control": ["ctrl_c"]}'; do
   vdec none "process.write $i" "$(vb_in process.write "$N" "$i")"
 done
-# a control key typed right before a delete does not hide it (Ctrl-U, Ctrl-C, DEL, and Ctrl-H,
-# Ctrl-L, which JSON writes \b and \f); alone, or as typed-out text, it is nothing
-for c in '\u0015rm x' '\u0003rm x' '\u007Frm x' '\brm x' '\frm x' 'ls\u0003\u0015rm x\n'; do
-  i="{\"processId\": \"p\", \"text\": \"$c\"}"   # its own line: bash 3.2 misreads \" inside "$(..)"
-  vdec deny "process.write control then rm: $c" "$(vb_in process.write "$N" "$i")"
-done
-for c in '\u0003' '\f' '\\u0015rm x' '\\brm x'; do
-  i="{\"processId\": \"p\", \"text\": \"$c\"}"
-  vdec none "process.write control: $c" "$(vb_in process.write "$N" "$i")"
-done
 # Vibe writes its input with json.dumps: a non-ASCII folder comes as \u escapes (jq -a). The
-# launcher cannot look there, so it counts as a ledger repo, also when it is none
+# launcher cannot look there, so it counts as a ledger repo for a brief, also when it is none
 U="$(mktemp -d)"; mkdir -p "$U/Müller/pm" "$U/Möller"; : > "$U/Müller/pm/ledger.jsonl"
 va_in() { vb_in "$@" | jq -a .; }
 has vibe-escaped-cwd 'M\u00fcller' "$(va_in vibe.todo "$U/Müller" '{}')"
-for t in file_system.write_file file_system.edit; do
-  vdec deny "$t ledger, non-ASCII repo" "$(va_in $t "$U/Müller" '{"file_path": "pm/ledger.jsonl", "content": "x"}')"
-  vdec none "$t README, non-ASCII repo" "$(va_in $t "$U/Müller" '{"file_path": "README.md", "content": "x"}')"
-done
 vdec deny "spawn brief, non-ASCII repo" "$(va_in agents.spawn "$U/Müller" '{"message": "DELIVERABLE: x"}')"
 vdec none "spawn brief, non-ASCII repo, child" "$(va_in agents.spawn "$U/Müller" '{"message": "DELIVERABLE: x"}' $CH $LD)"
 vdec deny "spawn brief, non-ASCII folder without a ledger (the cost)" "$(va_in agents.spawn "$U/Möller" '{"message": "DELIVERABLE: x"}')"
 vdec none "spawn brief, a backslash before a u is no escape" "$(va_in agents.spawn 'D:\uni\repo' '{"message": "DELIVERABLE: x"}')"
-# any other tool, and an odd input: no output
+vdec none "bash ls, non-ASCII file name" "$(va_in file_system.bash "$U/Müller" '{"command": "cat Müller.txt"}')"
+# any other tool, and an odd input: no output; a shell tool without a readable command: deny
 for t in vibe.todo file_system.read_file process.output ui.ask_user_question Bash; do
   vdec none "$t passes" "$(vb_in $t "$R" '{"command": "rm x", "text": "rm x", "file_path": "pm/ledger.jsonl", "message": "DELIVERABLE: x"}')"
 done
-for i in '' '{"tool_name": "file_system.bash"' '{"tool_name": "file_system.bash"}' '{"tool_input": {"command": "ls"}}' '[]'; do vdec none "odd input $i" "$i"; done
+for i in '' '{"tool_input": {"command": "rm x"}}' '[]'; do vdec none "odd input $i" "$i"; done
+for i in '{"tool_name": "file_system.bash"' '{"tool_name": "file_system.bash"}'; do vdec deny "no command $i" "$i"; done
 # Vibe's tool names mean nothing under another harness
 for h in claude-code codex opencode; do
   RK_HARNESS=$h dec none "$h: file_system.bash passes" "$(vb_in file_system.bash "$N" '{"command": "rm x"}')"
@@ -418,12 +350,10 @@ for h in claude-code codex opencode; do
   RK_HARNESS=$h CLAUDE_PROJECT_DIR="$R" dec none "$h: agents.spawn passes" "$(vb_in agents.spawn "$R" '{"message": "DELIVERABLE: x"}')"
   RK_HARNESS=$h dec none "$h: process.write passes" "$(vb_in process.write "$N" '{"text": "rm x"}')"
 done
-# the texts (K5, K6): Vibe's write tools, its ledger tail, no word of Claude
+# the text: the same reason, no word of Claude
 r="$(vwhy "$(vb_in file_system.bash "$N" '{"command": "rm x"}')")"
-has vibe-delete-write "with the write_file or edit tool instead of a heredoc" "$r"; has vibe-delete-ask "ask the user first" "$r"
-lacks vibe-delete-reason "Claude" "$r"; lacks vibe-delete-reason "rk is not installed" "$r"
-r="$(vwhy "$(vb_in file_system.edit "$R" '{"file_path": "pm/ledger.jsonl"}')")"
-has vibe-ledger-tail "it names the line; the fix is by hand, outside the agent, so ask the user." "$r"; lacks vibe-ledger-reason "Claude" "$r"
+is vibe-shell-reason "$NW $I7" "$r"; lacks vibe-shell-reason "Claude" "$r"
+is vibe-edit-reason "$NW $I7" "$(vwhy "$(vb_in file_system.edit "$R" '{"file_path": "pm/ledger.jsonl"}')")"
 # the notices: system_message on each event, start has the context too
 for b in "" "$F/rk034" "$F/crash"; do
   for ev in start prompt pre-compact post-compact bogus ''; do
@@ -436,22 +366,6 @@ for b in "" "$F/rk034" "$F/crash"; do
     esac
     [ "$ev" != start ] || { has "$t" "$OFF" "$m"; is "$t context" "$m" "$(printf '%s' "$out" | jq -r .hook_specific_output.additional_context)"; }
   done
-done
-# DB-228 (crit13 W1 v2 n1 step 5): pass rows
-for c in 'grep -rn "rm" src' 'echo "done with rm"' 'git commit -m "harden the fallback for a quoted rm"' \
-  'git grep -n "rsync --delete"' 'rsync -a --delay-updates a/ b/' \
-  'rsync -av a/ b/ && cut --delimiter=, -f1 x.csv' 'grep -n ln pm/ledger.jsonl' \
-  'grep -c truncate pm/ledger.jsonl' 'grep -n mv pm/ledger.jsonl' 'grep -n cp pm/ledger.jsonl' \
-  'git diff pm/ledger.jsonl' 'git show HEAD:pm/ledger.jsonl' 'git log --grep=cp -- pm/ledger.jsonl' \
-  'rg -n tee pm/ledger.jsonl' 'tail -n 3 pm/ledger.jsonl' 'wc -l pm/ledger.jsonl' 'head -1 pm/STATUS.md' \
-  'ls pm/ledger.jsonl' 'for f in a; do grep -n cp pm/ledger.jsonl; done' "grep -n 'sed -i' pm/ledger.jsonl" \
-  'if grep -q cp pm/ledger.jsonl; then echo y; fi' 'while grep -q tee pm/ledger.jsonl; do break; done' \
-  'until grep -q mv pm/ledger.jsonl; do break; done'; do
-  CLAUDE_PROJECT_DIR="$R" dec none "pass (DB-228): $c" "$(bash_in "$c")"
-done
-# DB-228 step 3: git clean, find -delete and rsync --delete read one command's words only
-for c in 'git status && echo clean' 'find . -name a; echo -delete' 'rsync -a a/ b/ | echo --delete'; do
-  CLAUDE_PROJECT_DIR="$R" dec none "pass (DB-228 step 3): $c" "$(bash_in "$c")"
 done
 # rk answering: its deny (or no decision) is passed on as it is, the fallback does not run
 mk deny 'cat >/dev/null; echo "{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"rk says no\"}}"'
@@ -470,8 +384,9 @@ SubagentStop||RK_HARNESS=claude-code bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.s
 PreToolUse|Bash|PowerShell|RK_HARNESS=claude-code bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" pre-tool|30
 PreToolUse|Agent|SendMessage|Edit|Write|MultiEdit|AskUserQuestion|RK_HARNESS=claude-code bash "${CLAUDE_PLUGIN_ROOT}/hooks/rk-hook.sh" pre-tool|30'
 is hooks.json "$(printf '%s\n' "$want" | sort)" "$(printf '%s\n' "$got" | sort)"
-# the launcher never allows (D-309); the fallback's notice text is rk's install line (I7)
+# the launcher never allows (D-309) and holds no copy of rk's guards (D-537)
 [ "$(grep -cE "[\"']allow[\"']|permissionDecision.*allow" "$L")" = 0 ] || { echo "FAIL rk-hook.sh has an allow"; fail=1; }
+[ "$(grep -cE 'rmtree|waste|LEDGER\.md|ledger\.jsonl.*KIND' "$L")" = 0 ] || { echo "FAIL rk-hook.sh holds guard rules"; fail=1; }
 
 [ "$fail" = 0 ] && echo "rk-hook launcher tests ok"
 exit "$fail"

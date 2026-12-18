@@ -575,9 +575,23 @@ def test_git_rule_refused_under_codex() -> None:  # DB-260, K3
         assert (decision(out), reason(out)) == ("deny", why), (wd, out)
 
 
-def test_launcher_codex_line_is_the_hook_line() -> None:
-    text: str = (PLUGIN / "hooks" / "rk-hook.sh").read_text(encoding="utf-8")
-    assert hook_mod.CODEX_ASK in text
+def test_launcher_without_rk_refuses_a_patch() -> None:  # D-537
+    """Codex's launcher call with no rk anywhere: any apply_patch is denied with the
+    install line, a plain read passes."""
+    r: Path = ledger_repo()
+    none: dict[str, str] = {"RK_BIN": "", "HOME": str(TMP / "nohome")}
+    for d, want in (
+        (patch(r, "*** Add File: a.txt", "+x"), "deny"),
+        (bash(r, "git log -3"), "none"),
+    ):
+        p: subprocess.CompletedProcess[str] = subprocess.run(
+            ["bash", str(PLUGIN / "hooks" / "rk-hook.sh"), "pre-tool"], cwd=str(r),
+            input=json.dumps(d), env=base_env(RK_HARNESS="codex", **none),
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        assert p.returncode == 0 and decision(p.stdout) == want, (d, p.stdout)
+        if want == "deny":
+            assert reason(p.stdout).endswith(hook_mod.INSTALL), p.stdout
 
 
 def main() -> int:

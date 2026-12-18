@@ -413,8 +413,8 @@ done
 LT="$(mktemp -d)"; printf '#!/bin/sh\nsleep 1.1\necho "[rk recall] late but in time"\n' > "$LT/rk"; chmod +x "$LT/rk"
 out="$(RK_BIN="$LT/rk" RK_RECALL_WAIT=0.5 pin "$Q")"; rc0 late-rk $?
 has late-rk "[rk recall] late but in time" "$out"
-# R5 / R6: rk missing: the pointer hooks on Edit / Write / AskUserQuestion stay silent (no
-# decision, nothing added); the prompt hook says only the install line (no pointers)
+# R5 / R6: rk missing: no pointers; AskUserQuestion stays silent (no decision, nothing
+# added), an Edit or Write is refused (D-537); the prompt hook says only the install line
 NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
 for h in edit-Edit edit-Write ask pin; do
@@ -426,6 +426,7 @@ for h in edit-Edit edit-Write ask pin; do
   rc0 "missing-$h" $?
   case $h in
     pin) lacks missing-pin "[rk recall]" "$out"; has missing-pin '"systemMessage": "[research-kit] rk is not installed' "$out";;
+    edit-*) has "missing-$h" '"permissionDecision": "deny"' "$out"; lacks "missing-$h" "[rk recall]" "$out";;
     *) [ -z "$out" ] || { echo "FAIL missing-$h printed: $out"; fail=1; };;
   esac
 done

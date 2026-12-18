@@ -397,7 +397,8 @@ r2="$(grep -n -E '(^|[^[:alnum:]_])(rk|recall|ledger|rkindex|story|notes|ui|vect
 # session gets it as context; no function line, no start block; exit 0
 I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
 # 0.3.2 (D-421 "Off without rk"): the start notice also names what else is off until rk runs
-OFF='Also off until then: the compaction handoff lines, the kit notice, and the teammate command and report-name rules.'
+# (D-537: edits and shell commands but a plain read)
+OFF='Also off until then: every edit and every shell command but a plain read (ls, cat, grep, git log and the like), the compaction handoff lines and the kit notice.'
 for d in "$R" "$(mktemp -d)"; do
   out="$(CLAUDE_PROJECT_DIR="$d" missing "$H" start)"; rc=$?
   [ "$rc" = 0 ] || { echo "FAIL r6-start exit $rc"; fail=1; }

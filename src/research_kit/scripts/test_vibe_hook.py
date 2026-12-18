@@ -697,26 +697,23 @@ def test_texts_name_no_other_tool() -> None:
         raise AssertionError(f"the sweep let through {bad!r}")
 
 
-def test_launcher_copies_equal_the_hook_texts() -> None:  # K5, K6, K7
-    """The launcher's own refusals (no rk anywhere) against rk's, whole texts."""
+def test_launcher_without_rk_refuses_edits_and_shell_lines() -> None:  # D-537
+    """The launcher's own refusals (no rk anywhere): an edit and every shell line
+    or typed text but a plain read, each with the install line; a plain read and a
+    read tool pass; the start notice leads with the install line."""
     r: Path = cx.ledger_repo()
     none: dict[str, str] = {"RK_BIN": "", "HOME": str(cx.TMP / "nohome")}
-    for d in (sh(r, "rm x"), typed(r, "rm x\n")):
-        assert why(d, launcher=True, **none) == why(d).replace(
-            f"bash {shlex.quote(hook_mod.shipped('waste.sh'))}",
-            "bash <the waste.sh rk ships: rk guide waste>"), d  # K6, K7
-    d = call(r, "file_system.edit", {"file_path": "pm/ledger.jsonl"})
-    with oc.env(RK_HARNESS="vibe"):
-        assert why(d, launcher=True, **none) == (
-            hook_mod._guarded_text("ledger", "rk") + " " + hook_mod.INSTALL)  # K6
-    got: str = why(sh(r, "git worktree remove x"), launcher=True, **none)
-    assert got.endswith(" " + hook_mod.VIBE_ASK), got  # K5
+    for d in (sh(r, "rm x"), typed(r, "rm x\n"), sh(r, "git worktree remove x"),
+              call(r, "file_system.edit", {"file_path": "README.md"})):
+        assert why(d, launcher=True, **none).endswith(" " + hook_mod.INSTALL), d
+    for d in (sh(r, "git status"), call(r, "file_system.read_file", {"path": "x"})):
+        assert vb("pre-tool", d, launcher=True, **none) == {}, d
     start: dict[str, Any] = vb("start", rec("start", r), launcher=True, **none)
     assert start["system_message"].startswith(hook_mod.INSTALL), start
     # an rk that exits 2 on the second word (0.3.4): the same refusals
     old: Path = cx.wrapper("rk034", "cat >/dev/null; [ $# -le 2 ] || exit 2\n")
     assert why(sh(r, "rm x"), launcher=True, RK_BIN=str(old)).startswith(
-        hook_mod.TO_WASTE)
+        "rk does not run, so this hook refuses every edit")
 
 
 def main() -> int:

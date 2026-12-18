@@ -796,32 +796,24 @@ for c in 'cd docs && echo x > STATUS.md' 'cd pm && cd .. && echo x >> ledger.jso
   t none "$c"
 done
 rm "$CLAUDE_PROJECT_DIR/entries.jsonl"
-# ---- exp7 (T-275) R5: rk missing (no RK_BIN file, no rk on PATH, none in ~/.local/bin):
-# the guard needs no rk, every verdict stays; a ledger write's reason ends with the install
-# line (D-284); a linked worktree finds the main checkout's ledger without rk.
-# 0.3.2 (D-421): no rk at all (no RK_HOOK_BIN either): the launcher refuses on its own
+# ---- exp7 (T-275) R5: rk missing (no RK_BIN file, no rk on PATH, none in ~/.local/bin).
+# 0.3.2 (D-421): no rk at all (no RK_HOOK_BIN either): the launcher refuses on its own; D-537:
+# every shell line but a plain read and the install line, the reason ending with the install
+# line (the launcher's rows: test-rk-hook.sh)
 I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Until then team briefs are refused and the start block and decision pointers are off.'
 NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
-rmwhy="$(jq -n '{tool_input:{command:"rm -rf x"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 (
   unset RK_HOOK_BIN
   export RK_BIN=/nonexistent HOME="$(mktemp -d)" PATH="$NORKPATH"
-  # the launcher's delete text is rk's, word for word (one text, two copies: pinned here),
-  # but for the waste.sh path, which only rk knows (W5, D-427): the launcher names rk guide waste
-  r="$(jq -n '{tool_input:{command:"rm -rf x"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-  [ "$r" = "${rmwhy/"(bash $WP <who>"/(bash <the waste.sh rk ships: rk guide waste> <who>}" ] \
-    || { echo "FAIL r5 the launcher's delete reason differs from rk's: $r"; fail=1; }
   t deny 'rm -rf x'; ta deny 'git clean -fdx'; t deny "python3 -c \"import shutil; shutil.rmtree('x')\""
-  t ask 'git worktree remove w'; t none 'ls'; ta none 'grep -n x pm/ledger.jsonl'
+  t deny 'git worktree remove w'; t deny 'echo x > notes.txt'; t deny 'ls && rm x'
+  t none 'ls'; ta none 'grep -n x pm/ledger.jsonl'; t none 'git status'
   t deny 'echo x >> pm/ledger.jsonl'; ta deny 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl'
-  r="$(jq -n '{tool_input:{command:"echo x >> pm/ledger.jsonl"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-  case "$r" in *" $I7") ;; *) echo "FAIL r5 ledger write reason does not end with the install line: $r"; fail=1;; esac
-  r="$(jq -n '{tool_input:{command:"rm -rf x"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
-  case "$r" in *"rk is not installed"*) echo "FAIL r5 delete reason names the install line"; fail=1;; esac
-  M="$(mktemp -d)"; WT="$(mktemp -d)"; mkdir -p "$M/pm" "$M/.git/worktrees/wt"; : > "$M/pm/ledger.jsonl"
-  printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$WT/.git"
-  CLAUDE_PROJECT_DIR="$WT" t deny "echo x >> $M/pm/ledger.jsonl"
+  for c in 'echo x >> pm/ledger.jsonl' 'rm -rf x'; do
+    r="$(jq -n --arg c "$c" '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
+    case "$r" in *" $I7") ;; *) echo "FAIL r5 reason does not end with the install line: $c: $r"; fail=1;; esac
+  done
   exit "$fail"
 ) || fail=1
 # DB-166 (D-281): env -S / --split-string, flock -c and script -c run their value as a command
