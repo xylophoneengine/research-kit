@@ -67,9 +67,9 @@ finished record in front of the user.
    `rk add task "chat archive" --owner lead --stage S-<n> --note "<what is copied>" --desc "<for a human>"`;
    close it when done.
    - `rk stage-sessions S-<n>` lists every session of the stage (its claims and
-     the writers of its events), each with its teammates and the transcript each
-     one recorded when it started: path, exists, size. Copy every listed
-     transcript; nothing is searched for elsewhere. A "no record" row (a session
+     the writers of its and its entries' events), each with its teammates and
+     the transcript each one recorded when it started: path, exists, size. Copy
+     every listed transcript; nothing is searched for elsewhere. A "no record" row (a session
      from before the records), a missing file or a teammate with no transcript
      goes into `INDEX.md` as absent, never left silent (so does "no teammates");
    - secret scan of every copied file (API keys, tokens; grep the key
@@ -83,7 +83,11 @@ finished record in front of the user.
      every file).
 <!-- rk:for claude-code -->
    The lead copies: a teammate's copy of the transcripts is refused by the
-   permission classifier. The user may run `/export` into the same folder.
+   permission classifier. Beside each listed teammate file `agent-<id>.jsonl` the
+   lead copies its `agent-<id>.meta.json` (the same path, `.meta.json` for
+   `.jsonl`; it names the teammate). A teammate with no SubagentStop yet (still
+   running, or stopped without one) has no transcript recorded. The user may run
+   `/export` into the same folder.
 <!-- /rk:for -->
 <!-- rk:for codex -->
    Codex: the lead copies; a teammate never copies them.
@@ -96,7 +100,8 @@ finished record in front of the user.
 <!-- /rk:for -->
 <!-- rk:for vibe -->
    Vibe keeps each transcript as a folder: the lead copies the listed folders
-   whole; a teammate never copies them.
+   whole; a teammate never copies them. A child that never made a shell, write,
+   edit, process or agents call is not listed (rk saw no call of it).
 <!-- /rk:for -->
 7. User sign-off (lead): ask via {{ASK}}; the question shows the
    output of `rk doctor --stage S-<n>` (hard findings fixed first, soft ones
