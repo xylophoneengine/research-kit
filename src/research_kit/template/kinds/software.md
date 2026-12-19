@@ -1,12 +1,9 @@
-<!-- research-kit-kind software: 2026-12-12c -->
+<!-- research-kit-kind software: 2026-12-18d -->
 # Kind: software
 
 Applies to an app, library, tool or driver built by the lead one-on-one or
-with an orchestrator plus implementer agents (a team, core 1). Read at session
-start and after every compact. Core `AGENTS.md` still applies: evidence tags
-(CONFIRMED / LIKELY / GUESS), the ledger (core 4.2), critics when a team runs,
-waste. These rules add to it,
-never relax it.
+with a team (core 1). Read at session start and after every compact. These rules
+add to core `AGENTS.md`, never relax it.
 
 Stage folder: `pm/stages/NN-software-<topic>/` (full mode). Light mode: use the
 table as a checklist, no folders.
@@ -20,7 +17,7 @@ each stage by hand from the rules below.
 | # | Stage | Skill / tool | Done when |
 |---|-------|--------------|-----------|
 | 1 | Design: goal, non-goals, why not an existing tool, interfaces; run as the design step of core 3.3 | optional aids: a brainstorming or grilling skill (`rk guide setup`); each user decision in them logged at once with `rk add decision ... --owner user`, receipt shown, the spec cites the D-ids (core 3.3) | Spec written in stage notes and the user's yes logged with the label `<stage code>/SPEC` (core 3.3) |
-| 2 | Plan: tasks sized to one sitting, signatures copied in | the lead; optional: a plan-writing skill (`rk guide setup`) | Every task names its files, frozen signatures and a failing test; user approved the plan |
+| 2 | Plan: tasks sized to one sitting, signatures copied in | the lead; optional: a plan-writing skill (`rk guide setup`) | Each plan task is a ledger task (core 3.3) whose note names its files, frozen signatures and failing test; the user's yes to the plan is logged as a user decision (core 5.3) |
 | 3 | Tests first: failing tests for each task | the lead one-on-one, or a teammate when a team runs | Test command output shows the new tests red for the stated reason |
 | 4 | Build: one task per implementer | the lead one-on-one (optional: a subagent-driven skill, `rk guide setup`), or teammates when a team runs | The gate is green: the lead's own run, or a named teammate ran it and the lead read the pasted tail |
 | 5 | Review: one-on-one the reviewer the user picks (user, a critic or the lead; core 1); with a team the loop critic and the round's disposable critic (`rk guide team`) | per the user's pick, or the team's critics | No BLOCKING open and minors logged as debt (`rk guide team`, fix loop), or every BLOCKING finding has an owner |
@@ -74,7 +71,7 @@ each stage by hand from the rules below.
 Read `Git policy:` in the appendix of `AGENTS.md`; core section 7 defines the three values (`user commits`, `orchestrator commits`, `integrator commits`). Software additions:
 
 - `user commits`: implementers work in the working tree on disjoint file sets, so parallel tasks never edit the same file.
-- `orchestrator commits`: only the lead merges into main (after no BLOCKING critic finding is open and minors are logged as debt, the Done when check passes, and the full suite ran, by the lead itself or by a named teammate with the lead reading the tail); one `task` entry per plan task; its note records Tests / Impl / Review / Merged, one `--note` line per step (`rk set T-<n> --note ...`; notes append). There is one ledger per repo, in the main checkout: `rk` run inside a git worktree finds the main checkout's `pm/ledger.jsonl` by itself, so nobody passes a path and implementers in worktrees update their task as above. The lead merges with `git merge --no-ff --no-commit <branch>`, then `git add pm/ledger.jsonl`, then `git commit`, so each merge commit carries the ledger; no ledger-only commits; never commit `pm/ledger.jsonl` on a worktree branch. After land, `rk teardown` removes the task worktrees and branches (plan shown to the user first, then `--run`).
+- `orchestrator commits`: the lead commits its own finished work unasked (the policy is the user's yes); it merges (core 7) only after the full suite ran too, by the lead itself or by a named teammate with the lead reading the tail; one `task` entry per plan task, its note one line per step: Tests / Impl / Review / Merged (`rk set T-<n> --note ...`; notes append; implementers in worktrees update their own task); never commit `pm/ledger.jsonl` on a worktree branch. After land, `rk teardown` (plan shown to the user first, then `--run`).
 - `integrator commits`: as `orchestrator commits` within each session (its own tasks, worktree branches, gate, suite run), with these changes: each session's branch is cut from the integration branch and reaches it only by a fast-forward the session named in `Integrator:` makes (rebase onto the moved branch first when it went ahead; never a merge commit); the full suite runs on the integration branch after each fast-forward; main moves only on the user's "release" (one version bump, full gate first). `pm/` is local only there (core 7), so no commit carries `pm/ledger.jsonl` and nobody merges it.
 
 ## Benchmarks / computational experiments
