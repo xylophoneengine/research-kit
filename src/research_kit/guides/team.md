@@ -399,8 +399,8 @@ path: the worker ends with `BLOCKED` and the reason; you take it to the user.
   you asked.
 - A question that does not block yet: in a repo with `pm/ledger.jsonl` log
   it (`rk add deferred "<question>" --owner user --desc "<for a human>"`, shown under STATUS
-  "Needs you"); ask when it starts to block or at the next natural stop, one
-  question per call (via {{ASK}}), in a row.
+  "Needs you"); ask when it starts to block or at the next natural stop,
+  related ones bundled in one call (via {{ASK}}, up to four, recommended option first).
 - Before saying you are waiting, see who runs (via {{ROSTER}}); if nobody runs,
   say so and act. After a resume, assume teammates are gone.
 
