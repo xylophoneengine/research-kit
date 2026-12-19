@@ -15,17 +15,13 @@ installed command (not on PATH: the line the session start block prints).
 2. First check the stage's **Done when** condition mechanically; if it does
    not hold, stop and tell the user what is missing. (Sign-off is not part of
    it: it is step 7 of the checklist.)
-3. Run the checklist below (moved here from core AGENTS.md 3.4) exactly in
-   its order. A `stage-close` refusal prints what is missing: fix it and
-   rerun. Do not work from memory or a copy: this checklist is the single
-   source.
+3. Run the checklist below exactly in its order, from this text, not from
+   memory. A `stage-close` refusal prints what is missing: fix it and rerun.
 4. One todo per step, with the owner the checklist names. Lead steps: the lead
    does them. Teammate steps: brief a named teammate when a team runs;
    one-on-one (the default, core section 1) the lead does them too.
-5. Confirm each step's output exists before the next step. The archive and its
-   README file index come before the sign-off question, so the user sees the
-   finished record; the sign-off and `stage-close` events are not in the
-   archive. After closing, the stage folder is frozen; a stage closed too
+5. Confirm each step's output exists before the next step. After closing, the
+   stage folder is frozen; a stage closed too
    early: `rk reopen S-<n> --note "<why>"`, then the checklist again with a
    new sign-off.
 6. End by telling the user what is left for them: an optional export of the
@@ -115,11 +111,9 @@ finished record in front of the user.
 8. `rk stage-close S-<n> --sign-off D-<m>` (lead), the last ledger step. It refuses on open
    or staged tasks and on a missing ref or stage folder (`rk doctor --stage`
    also checks the ledger against HEAD) and prints the soft findings; fix
-   what it names, rerun. Stage table, open list, task view and the stage's
-   `LEDGER.md` are generated from the ledger; nothing to rewrite by hand, and
-   a hand-edited `LEDGER.md` is wrong by definition (a correction is a new
-   ledger event in the current stage). It shows what was known at close and
-   is not rewritten by a later `set`. Why: a hand-kept copy drifts from the ledger.
+   what it names, rerun. The stage's `LEDGER.md` and the other views are
+   generated from the ledger at close: never edit them; a correction is a new
+   ledger event in the current stage. Why: a hand-kept copy drifts from the ledger.
 9. Worktrees and branches (lead): `rk teardown --stage S-<n>` prints the plan
    (add `--base <branch>` when the stage landed on another branch than
    `pm/config.json` `base`); then the same line with `--run` as the plan's
