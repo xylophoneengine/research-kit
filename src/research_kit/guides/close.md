@@ -122,8 +122,9 @@ finished record in front of the user.
    is not rewritten by a later `set`. Why: a hand-kept copy drifts from the ledger.
 9. Worktrees and branches (lead): `rk teardown --stage S-<n>` prints the plan
    (add `--base <branch>` when the stage landed on another branch than
-   `pm/config.json` `base`); show it to the user; then the same line with
-   `--run`, only once no live teammate works in a worktree it lists. KEEP rows
+   `pm/config.json` `base`); then the same line with `--run` as the plan's
+   last line says ("the user is asked once": that prompt is the yes, no {{ASK}}
+   before it), only once no live teammate works in a worktree it lists. KEEP rows
    stay; name them to the user. It writes no ledger event, so it runs after
    step 8. Why: a finished task's worktree and branch are not left behind, and
    nothing unmerged or unclean is removed.

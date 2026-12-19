@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-12-18d -->
+<!-- research-kit: 2026-12-19a -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 Working method for every project kind (paper, software, reverse engineering, experiment, thesis), from research-kit. Everything above "Project appendix" is replaced on sync: never edit it in a repo copy; repo lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one per kind in the appendix kinds block; they add to this file, never relax it. Details live in `rk guide <topic>`; a moved section leaves a line in its old spot saying where it went. Each rule carries a reason so a later session can judge an edge case. Placeholders: `<ID>` = project id, `NN` = stage number, `<kind>`, `<topic>`.
@@ -151,7 +151,7 @@ Every claim in a report, note, README or brief carries one tag and a cite. Why: 
 - No-go dirs (appendix) never read, grepped, edited, imported unless user names file. Agents never install packages: the user owns the environment. A change to shared code re-runs the checks of its dependents (appendix).
 - Before a multi-hour run, persist curves, meta, argv, git stamp and sha256 of inputs/outputs; the lead reports its command, the user launches it, unless the brief says so. Re-render paths never overwrite main outputs without explicit gate.
 - A stage rerun carries a run sheet in its README: ordered commands from the repo root with explicit output dirs, expected outputs, pass criteria. Frozen older stages keep old commands, valid at pinned commits.
-- Benchmarks and timed runs: the software kind file, "Benchmarks / computational experiments". Why: only bench repos pay for them.
+- Benchmarks and timed runs: `rk guide bench`, read before the first one. Why: only bench repos pay for them.
 - Quality gate for changed code: lint + format check + type check, fully type-hinted, tail pasted into report (exact commands in appendix). New logic leaves one runnable check (`selfcheck` / assert).
 
 ## 7. Git policy and waste

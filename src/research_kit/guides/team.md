@@ -292,9 +292,10 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    reads the files it changed from that branch (another name: `--branch NAME`);
    work that reached the base without a branch: `close --commit HASH`. After
    land, `rk teardown T-<n>...`
-   removes the worktrees and branches (show its plan to the user, then `--run`, once
+   removes the worktrees and branches (the plan, then `--run`, once
 <!-- rk:for claude-code -->
-   no teammate works in them; the user is asked once; a teammate never runs it).
+   no teammate works in them; the user is asked once, no {{ASK}} before it; a teammate
+   never runs it).
 <!-- /rk:for -->
 <!-- rk:for codex -->
    no teammate works in them; Codex cannot ask: the user runs the plan's `--run`

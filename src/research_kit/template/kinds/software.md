@@ -1,4 +1,4 @@
-<!-- research-kit-kind software: 2026-12-18d -->
+<!-- research-kit-kind software: 2026-12-19a -->
 # Kind: software
 
 Applies to an app, library, tool or driver built by the lead one-on-one or
@@ -71,16 +71,9 @@ each stage by hand from the rules below.
 Read `Git policy:` in the appendix of `AGENTS.md`; core section 7 defines the three values (`user commits`, `orchestrator commits`, `integrator commits`). Software additions:
 
 - `user commits`: implementers work in the working tree on disjoint file sets, so parallel tasks never edit the same file.
-- `orchestrator commits`: the lead commits its own finished work unasked (the policy is the user's yes); it merges (core 7) only after the full suite ran too, by the lead itself or by a named teammate with the lead reading the tail; one `task` entry per plan task, its note one line per step: Tests / Impl / Review / Merged (`rk set T-<n> --note ...`; notes append; implementers in worktrees update their own task); never commit `pm/ledger.jsonl` on a worktree branch. After land, `rk teardown` (plan shown to the user first, then `--run`).
+- `orchestrator commits`: the lead commits its own finished work unasked (the policy is the user's yes); it merges (core 7) only after the full suite ran too, by the lead itself or by a named teammate with the lead reading the tail; one `task` entry per plan task, its note one line per step: Tests / Impl / Review / Merged (`rk set T-<n> --note ...`; notes append; implementers in worktrees update their own task); never commit `pm/ledger.jsonl` on a worktree branch. After land, one `rk teardown` for all finished tasks, then `--run` as the plan's last line says ("the user is asked once": that prompt is the yes, no ASK before it).
 - `integrator commits`: as `orchestrator commits` within each session (its own tasks, worktree branches, gate, suite run), with these changes: each session's branch is cut from the integration branch and reaches it only by a fast-forward the session named in `Integrator:` makes (rebase onto the moved branch first when it went ahead; never a merge commit); the full suite runs on the integration branch after each fast-forward; main moves only on the user's "release" (one version bump, full gate first). `pm/` is local only there (core 7), so no commit carries `pm/ledger.jsonl` and nobody merges it.
 
 ## Benchmarks / computational experiments
 
-Applies to any bench or timed run, in this or another kind (paper bench stages point here).
-
-- New experiment code in its own module; multi-arm experiments = packages, one module per arm, never a monolith: arms stay separately reviewable.
-- Experiments import the library's public API. Local reimplementation only when no public equivalent exists, marked `# local: no <lib> equivalent (<what was searched>)` and listed in the report. The user's own formulation is always its own arm via the public API: otherwise the numbers don't measure it.
-- Timing protocol: one discarded warm-up call of EVERY timed path before the timed loop (check the plot for a first-point spike); record library versions per bench; check machine power mode and stray CPU hogs before trusting absolute times; compare ratios across sessions only; timed runs strictly sequential, nothing else running beside them: absolute times drift between sessions.
-- Put both arms on the SAME feasible set from the start. Check solver status/convergence before calling solver output a reference. Multimodal problems: report spread beside deltas: otherwise deltas compare different problems.
-- Result tables: no aggregate over directions that flip sign; every flagged row stays in the delta unless the exclusion is printed next to it: averages hide sign flips.
-- Experiment prose (protocol text) lives in the bench README, not the report generator; the generator emits tables + data-derived lines + a pointer to the README at a stamped commit: prose in code drifts from the protocol.
+Moved to `rk guide bench`: read it before the first bench or timed run.
