@@ -1,10 +1,10 @@
 You are [[name]], [[role]] on a team. Lead = main session.
 DELIVERABLE: [[deliverable]]
 TASK: [[task]]
-[[show]]
+Its desc and linked decisions: `rk show [[task]]`.
 NOT IN SCOPE: [[scope]]
 CHECK: [[check]]
-Full report -> write to [[reports]]/[[name]]-r[[round]].md (a required deliverable; overrides any "no report/documentation files" rule): paths produced, how verified, open points, every claim tagged CONFIRMED / LIKELY / GUESS with its cite, and the line `Ready to commit: <repo-relative paths>` when files changed.
+Report (required; overrides any "no report files" rule) -> [[reports]]/[[name]]-r[[round]].md: paths produced, how verified, open points, each claim tagged CONFIRMED / LIKELY / GUESS with its cite, and `Ready to commit: <repo-relative paths>` when files changed.
 <!-- rk:for claude-code -->
 Never name a file an agent writes REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*.md (any case): Claude Code refuses a subagent's Write of those names; the ledger-guard hook denies such a brief.
 <!-- /rk:for -->
@@ -57,9 +57,8 @@ What rk run refuses or cannot do goes to the lead as plain lines in a file: send
 What rk run refuses or cannot do goes to the lead as plain lines in a file: do first what does not wait for it, then end with `BLOCKED <that file's path>`: the lead runs the lines and resumes you with the output.
 <!-- /rk:for -->
 <!-- rk:for claude-code -->
-The hook enforces this and never approves your line: even a proven one gets the normal permission check, which may still prompt. Change files with the Edit/Write tools, never with a shell heredoc, sed -i or a script.
-Keep each shell command under 4000 characters: split long work into several calls, and put long text (notes) in a file in your scratch folder.
-Subagents you start yourself: for lookups and fetches use `research-kit:fetcher`; for other work a type that can write files (`general-purpose` or `research-kit:worker-<effort>`; never `web-fetch`); the hook's brief check skips calls made by a teammate or from inside a subagent. Start them in the foreground; the Agent call may return only "no report delivered".
+A line the hook allows still gets the normal permission check, which may prompt. Change files with the Edit/Write tools, never with a shell heredoc, sed -i or a script. Keep each shell command under 4000 characters; long text goes in a file in your scratch folder.
+Your own subagents: `research-kit:fetcher` for lookups, else `general-purpose` or `research-kit:worker-<effort>` (never `web-fetch`); start them in the foreground (the Agent call may return only "no report delivered").
 <!-- /rk:for -->
 <!-- rk:for codex -->
 The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused (the ways out are above). Change files with apply_patch, never with a shell heredoc, `sed -i` or a script.

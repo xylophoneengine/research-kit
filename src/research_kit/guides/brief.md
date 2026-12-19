@@ -40,8 +40,8 @@ refused (exit 2); a file is never overwritten; `--round` is the next free number
 for that name unless you give it.
 
 The brief it writes holds, in this order: who the teammate is and that you lead;
-`DELIVERABLE:`; `TASK: T-<n>` and the output of `rk show T-<n>` (the task entry plus
-one line per linked decision, never the whole ledger or the whole stage BRIEF);
+`DELIVERABLE:`; `TASK: T-<n>` and a pointer to `rk show T-<n>` (its desc and
+linked decisions; never the whole ledger or the whole stage BRIEF);
 `NOT IN SCOPE:`; `CHECK:` (`none` without one); the report path
 `<REPORTS>/<name>-r<round>.md` and what the report holds (paths produced, how
 verified, open points, every claim tagged CONFIRMED / LIKELY / GUESS, the

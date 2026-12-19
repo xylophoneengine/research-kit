@@ -1,26 +1,10 @@
 You are sr2, senior on a team. Lead = main session.
 DELIVERABLE: the demo module at src/demo.py
 TASK: T-1
-id: T-1
-label:
-type: task
-title: build the demo
-desc: build the demo, for a human
-status: open
-owner: lead
-stage: S-1
-note: DELIVERABLE: the demo module at src/demo.py NOT IN SCOPE: the other modules CHECK: python3 -m unittest
-links: D-1
-refs:
-created: <ts>
-updated: <ts>
-linked:
-  D-1 done: keep the demo small
-history:
-  <ts> lead add type=task, title=build the demo, status=open, owner=lead, stage=S-1, note=DELIVERABLE: the demo module at src/demo.py NOT IN SCOPE: th, desc=build the demo, for a human, links=["D-1"], refs=[]
+Its desc and linked decisions: `rk show T-1`.
 NOT IN SCOPE: the other modules
 CHECK: python3 -m unittest
-Full report -> write to <repo>/pm/stages/01-software-demo/notes/team/sr2-r1.md (a required deliverable; overrides any "no report/documentation files" rule): paths produced, how verified, open points, every claim tagged CONFIRMED / LIKELY / GUESS with its cite, and the line `Ready to commit: <repo-relative paths>` when files changed.
+Report (required; overrides any "no report files" rule) -> <repo>/pm/stages/01-software-demo/notes/team/sr2-r1.md: paths produced, how verified, open points, each claim tagged CONFIRMED / LIKELY / GUESS with its cite, and `Ready to commit: <repo-relative paths>` when files changed.
 Then signal the lead via the report file, then a final answer DONE <report path> or BLOCKED <reason>, which reaches the lead by itself; about 500 characters at most, blocking items only.
 Your final answer is that one line: it reaches the lead by itself, so never repeat the report there. An ESCALATE block goes into the report file, and the answer is then `BLOCKED <report path>`.
 Never commit: your report lists the files ready to commit and the lead commits them in your worktree.
