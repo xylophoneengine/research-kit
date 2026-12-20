@@ -1,4 +1,4 @@
-<!-- research-kit-kind software: 2026-12-19a -->
+<!-- research-kit-kind software: 2026-12-20a -->
 # Kind: software
 
 Applies to an app, library, tool or driver built by the lead one-on-one or
@@ -61,8 +61,8 @@ each stage by hand from the rules below.
 23. Third-party binaries, firmware, data and captures are gitignored; a README says where to get them and which build is accepted: redistribution rights are not ours.
 24. Decide per artifact whether it is publishable (analysis notes may embed third-party strings): an accidental publish cannot be taken back.
 25. Deleting follows core 7 (move to waste): vendored or generated files are no exception.
-26. README near the top states what has been verified on the real target, plus AI assistance if the appendix attribution policy says so: readers judge provenance from it.
-27. Commit messages carry a task id or area prefix and follow the appendix attribution policy: that policy is the owner's, not a kit default.
+26. README near the top states what has been verified on the real target and the AI assistance behind the work (core 7): readers judge provenance from it; an agent that finds the assistance missing suggests adding it, never edits the README unasked.
+27. Commit messages and PR bodies carry a task id or area prefix and no AI attribution (core 7): no Co-Authored-By trailers, no "Generated with" lines, no model or harness names; the appendix may override this default.
 28. CI runs the smallest hardware-free test command on an OS and Python matrix: portability is the claim.
 29. CHANGELOG is drawn from git history between tags; the hand-check list names exactly what the user must try and drops sections once passed: release notes written from memory drift.
 
