@@ -1,7 +1,7 @@
-<!-- research-kit-kind paper: 2026-12-19a -->
+<!-- research-kit-kind paper: 2026-12-20a -->
 # Kind: paper
 
-Rules for writing a research paper: literature, writing stages, citations. They add to the core `AGENTS.md`; they never relax it. Stage folders are `pm/stages/NN-paper-<topic>/` (full mode); in light mode the stage table is a checklist only. Evidence tags (CONFIRMED / LIKELY / GUESS), Done when, the ledger (core 4.2) works as in core. Placeholder `<ID>` = paper id from the appendix.
+Rules for writing a research paper: literature, writing stages, citations. They add to the core `AGENTS.md`; they never relax it. Stage folders are `pm/stages/NN-paper-<topic>/` (full mode); in light mode the stage table is a checklist only. Placeholder `<ID>` = paper id from the appendix.
 
 ## P0. Prerequisite: ARS skills (academic-research-skills)
 
@@ -32,7 +32,7 @@ Column `#` = order, not stage number (NN is the next free number, core 3.1). Ada
 | # | stage | ARS skill (mode) | consumes | driver | deliverable | Done when |
 |---|-------|------------------|----------|--------|-------------|-----------|
 | 1 | seed existing material (optional, P3) | none (import teammates, P5.1-P5.3, P5.8) | existing refs, PDFs, bib | jr/sr | paper_ledger, PDFs, tagged library entries, corpus passport | sync check passes (P5.1); passport validator exits 0; no BLOCKING open; minors logged as debt |
-| 2 | goal + lit-scan | `deep-research` (`three-way-scan` / `lit-review` for scan; `socratic` optional for GOALS dialogue, skip if user has concrete goals) | passport if seeded | lead: GOALS dialogue, writes `pm/living/GOALS.md`, user confirms. exp/sr: scan | `pm/living/GOALS.md`, scan files ending in `## Candidates for paper_ledger.md` | user's GOALS sign-off logged as a user decision (`rk add decision ... --owner user --desc "<for a human>"`) before the scan starts; cross-audit file (P5.6) exists with every conflict resolved |
+| 2 | goal + lit-scan | `deep-research` (`three-way-scan` / `lit-review` for scan; `socratic` optional for GOALS dialogue, skip if user has concrete goals) | passport if seeded | lead: GOALS dialogue, writes `pm/living/GOALS.md`, user confirms. exp/sr: scan | `pm/living/GOALS.md`, scan files ending in `## Candidates for paper_ledger.md` | user's GOALS sign-off logged as a user decision before the scan starts; cross-audit file (P5.6) exists with every conflict resolved |
 | 3 | source sync | none (import teammates, P5.1-P5.3) | candidates | jr/sr | paper_ledger = PDFs = tagged library entries, passport rebuilt | sync check passes; passport fresh (P5.8) |
 | 4 | scan update | `deep-research` (`three-way-scan` / `lit-review` / `fact-check`, full-text re-read) | paper_ledger, passport | exp read, sr audit | updated scans | cross-audit file exists, every conflict resolved |
 | 5 | experiments / benchmarks (only if new runs needed) | none (core 6 + `rk guide bench`). `deep-research` `fact-check` only for literature claims | GOALS | sr/exp | `deliverables/bench/` | run sheet commands reproduce the outputs; no BLOCKING open; minors logged as debt |
@@ -40,7 +40,7 @@ Column `#` = order, not stage number (NN is the next free number, core 3.1). Ada
 | 7 | plan | `academic-paper` (`plan`), session model | GOALS, scans, numbers | lead session (Socratic user dialogue) | `chapter_plan.md`, `insight_collection.md` | both files exist; no BLOCKING open; minors logged as debt; user decisions logged verbatim |
 | 8 | outline | `academic-paper` (`outline-only`) | chapter_plan, insight_collection, passport | exp writer teammate | `outline.md`, `claims_register.md` | every claim in `claims_register.md` has an owner file; no BLOCKING open; minors logged as debt |
 | 9 | full draft | `academic-paper` (`full`). `academic-pipeline` only phase-by-phase (Mode B: `ARS_PASSPORT_RESET=1` + `resume_from_passport`, one pipeline stage per paper stage), else it swallows rows 10-12 | outline, claims_register, passport | exp writer, sr support | `paper/manuscript/current/` | no BLOCKING open; minors logged as debt; `citation-check` run with no open error; README records which integrity gate ran (`academic-pipeline` mid-entry at Stage 2.5, stopped at its checkpoint), or none |
-| 10 | review | `academic-paper-reviewer` (`full`; `methodology-focus` for method-heavy paper) | draft | exp | `paper/manuscript/reviews/`; keep Revision Roadmap + Round-1 reviewer config cards (needed by `re-review`) | panel report and Roadmap files exist; user has read the panel report (logged as a user decision, `rk add decision ... --owner user --desc "<for a human>"`) |
+| 10 | review | `academic-paper-reviewer` (`full`; `methodology-focus` for method-heavy paper) | draft | exp | `paper/manuscript/reviews/`; keep Revision Roadmap + Round-1 reviewer config cards (needed by `re-review`) | panel report and Roadmap files exist; user has read the panel report (logged as a user decision) |
 | 11 | revision | `academic-paper` (`revision`; `revision-coach` on real reviewer comments; `rebuttal-audit` on response letter), then `academic-paper-reviewer` (`re-review`) | Roadmap, pre-revision draft, response letter, Round-1 cards, author sidecar (else `re-review` returns `manifest_incomplete`) | exp | new `paper/manuscript/versions/vNN_*`, response letter | `re-review` marks every Roadmap item resolved or rebutted; no BLOCKING open; minors logged as debt |
 | 12 | finalize | `academic-paper` (`abstract-only` with language pair from outline Phase 0; `citation-check`, `disclosure`, `format-convert`) | final draft | sr | final manuscript, disclosure | final `citation-check` with no open error; README records which gate ran (Stage 4.5 exists only inside `academic-pipeline`), or none |
 
@@ -129,7 +129,7 @@ Scan -> cross-audit by a teammate (one-on-one: a one-off subagent) on a DIFFEREN
 
 ### P5.7 Corpus saturation
 
-Declare literature saturated explicitly (user decision entry, dated by the ledger: `rk add decision ... --owner user --desc "<for a human>"`) after the last scan stops producing narrowing prior art. Log follow-up refs as "not fetched". Saturated corpus = skip outline Phase 1.
+Declare literature saturated explicitly (a user decision entry) after the last scan stops producing narrowing prior art. Log follow-up refs as "not fetched". Saturated corpus = skip outline Phase 1.
 
 ### P5.8 ARS corpus passport
 
@@ -143,6 +143,6 @@ ARS reads our sources only as `literature_corpus[]` in a Material Passport (`pas
 
 ## P6. Writing stages (plan -> outline -> draft -> review -> revise)
 
-- Plan stage: Socratic chapter-by-chapter (lead session, user dialogue), argument stress test on goals + numbers. Output `chapter_plan.md`, `insight_collection.md`. Each user decision is a decision entry (`rk add decision ... --owner user --desc "<for a human>"`, the user's words in `--note`).
+- Plan stage: Socratic chapter-by-chapter (lead session, user dialogue), argument stress test on goals + numbers. Output `chapter_plan.md`, `insight_collection.md`. Each user decision is a decision entry, the user's words in its note.
 - Outline stage: structure, word budget per section, figure/table plan, evidence map (every claim -> source key), transitions, open items carried to draft; `claims_register.md`. Phase 0 confirms genre, venue, citation style, abstract language, length.
 - With a team, every written deliverable runs the critic loop (`rk guide team`) before the user sees it: writer teammate (expert) -> loop critic `crit1` + the round's disposable critic -> fix -> v2 -> v3 at most (two fix rounds), then escalate. One-on-one: the lead writes and reviews it against `claims_register.md`; a critic only on the user's ask (core 1). Keep every version. Why: the user's reading time is the scarcest review.
