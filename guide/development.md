@@ -73,9 +73,18 @@ every guard as advisory; and a scan that fails when a Claude Code tool name
 appears in the template, the kind files or `rk guide <topic> --for none`.
 
 Test suites run side by side, as many at a time as the machine has CPUs (at
-most 8). `RK_GATE_JOBS=1` runs them one after another; a larger whole number
+most 6). `RK_GATE_JOBS=1` runs them one after another; a larger whole number
 sets the count (not capped). `0` and a number with a leading zero are refused.
-A failing suite shows its whole output and stops the others.
+A failing suite shows its whole output and stops the others. When every suite
+passed, the gate leaves a suite marker in `.git/rk-gate/` named by the tip's
+tree, the tools that ran the suites and the gate script; a later run on the
+same tree with the same tools (a release squash has `dev`'s tree) skips the
+suites in one line. `RK_GATE_FULL=1` runs them anyway.
+
+Between releases, run the gate at every landing from the task worktree:
+`bash scripts/release_check.sh --landing`. It runs every check except the
+release-only version bump rule and writes no pass stamp, but it does write the
+suite marker.
 
 A push to `main` or a tag runs the gate in the pre-push hook. A pass leaves a
 pass stamp in `.git/rk-gate/` (shared by all worktrees, never committed). Its

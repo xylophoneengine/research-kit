@@ -1,10 +1,10 @@
-<!-- research-kit-kind experiment: 2026-12-01a -->
+<!-- research-kit-kind experiment: 2026-12-20a -->
 # Kind: experiment
 
 Rules for projects that measure something (rig, instrument, simulator, lab
 bench). They add to the core `AGENTS.md`; they never relax it. Stage folders
 are `pm/stages/NN-experiment-<topic>/` (full mode); in light mode the stage
-table is a checklist only. Evidence tags are CONFIRMED / LIKELY / GUESS.
+table is a checklist only.
 
 ## Hardware rule
 
@@ -19,8 +19,7 @@ Agents never touch hardware unless the user explicitly tells them to.
 
 ## Stage table
 
-Number stages with the shared NN; several stages may be open, one per session (core 3.1). Re-open
-stages 4-5 before every new lab day, and stage 6 after any hardware, firmware
+Re-open stages 4-5 before every new lab day, and stage 6 after any hardware, firmware
 or calibration-source change. "Operator-run" means the user runs it.
 
 | # | Stage | Driver | Deliverable | Done when |

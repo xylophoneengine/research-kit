@@ -40,8 +40,8 @@ refused (exit 2); a file is never overwritten; `--round` is the next free number
 for that name unless you give it.
 
 The brief it writes holds, in this order: who the teammate is and that you lead;
-`DELIVERABLE:`; `TASK: T-<n>` and the output of `rk show T-<n>` (the task entry plus
-one line per linked decision, never the whole ledger or the whole stage BRIEF);
+`DELIVERABLE:`; `TASK: T-<n>` and a pointer to `rk show T-<n>` (its desc and
+linked decisions; never the whole ledger or the whole stage BRIEF);
 `NOT IN SCOPE:`; `CHECK:` (`none` without one); the report path
 `<REPORTS>/<name>-r<round>.md` and what the report holds (paths produced, how
 verified, open points, every claim tagged CONFIRMED / LIKELY / GUESS, the
@@ -134,11 +134,8 @@ with one line ending `hand the line to the lead as a plain line.` (not in a link
 worktree on a task branch t/<T-id>, so never your dev worktree; Windows, Linux
 older than 6.7 or without Landlock, inside
 another sandbox such as the agent tool's own), and the line comes to you as
-before. For a teammate that runs scripts in its task worktree,
-add to the brief appends: `In your task worktree run a script that writes there
-as rk run -C <task worktree> -- <command>; when rk run refuses, or the command
-needs the network or a daemon (pip install, ssh, podman) and fails inside it with
-Operation not permitted, hand the line to the lead.`
+before. The brief template tells the teammate all this; append its task
+worktree's absolute path.
 Under `orchestrator commits` and `integrator commits` commits are yours
 alone (under `user commits` the user's): commit the files of a report's `Ready to commit:`
 line in the teammate's worktree (`git -C <worktree> add <files>`,

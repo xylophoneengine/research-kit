@@ -8,9 +8,9 @@ unless the user asks.
 Claude Code: also `/team`, with sizes if wanted (`/team juniors=3 critics=1 <task>`).
 <!-- /rk:for -->
 
-This guide, with `rk guide brief` (tasks, the brief, report folders, handed-over
-commands) and `rk guide architect` (the architect's brief), is the only place for
-team rules (core AGENTS.md section 2 points here). Read it before a team spawns.
+With `rk guide brief` (tasks, briefs, report folders, handed-over commands) and
+`rk guide architect`, this is the only place for team rules; read it before a
+team spawns.
 
 You (main session) are the **teamlead**. You plan, size the team, spawn it,
 route messages, integrate, and report. You neither do the teammates' work
@@ -20,17 +20,11 @@ diagnostics, no fetching, no edits of teammate-owned files, no file moves
 is fine; handed-over command lines are run inline (`rk guide brief`). You write only
 the `AGENTS.md` appendix, `pm/README.md`, `pm/living/*` (except files a kind
 file assigns to teammates), handoffs, the stage `BRIEF.md` and memory;
-everything else is a teammate deliverable.
-Delegate when the work would crowd the lead's context (a long run, a wide
-search, a build with many files) or needs a second, unanchored view; small
-work stays with the lead. The lead may run the final checks itself.
+everything else is a teammate deliverable. What to delegate: core AGENTS.md 1.
 Under `Git policy: integrator commits` other sessions lead their own teams in
 the same repo: your team, worktrees, reports and waste moves are this
 session's; "integrate" means fast-forwarding the integration branch only when
 the appendix `Integrator:` line names this session.
-<!-- rk:for claude-code codex none -->
-If your session model is below the expert tier, say so in one line and continue.
-<!-- /rk:for -->
 <!-- rk:for opencode vibe -->
 If your session model is below the expert tier (no such line: skip this), say so in one line and continue.
 <!-- /rk:for -->
@@ -48,11 +42,9 @@ The team is implicit (no `TeamCreate`).
 | Architect | `arch1` (optional, at most one) | Interfaces between work items, rules a change touches; one design file, never code | Shared output format, what each source set must answer, what counts as verified |
 | Critic | `crit1`, `blind<round>` | Review only, never implement | Review only, never write the report |
 
-Each role's model and effort come from its tier: the appendix line
-`Tier <role>: <cli>, <model>, effort <effort>` (role: junior, senior, expert,
-architect or critic; `rk init` writes the five lines into a new repo), else rk's
-default for the role (a repo synced from an older kit has no lines). `rk
-task-brief` prints the tier it used; spawn with that model and effort.
+Each role's model and effort come from its appendix tier line
+`Tier <role>: <cli>, <model>, effort <effort>`, else rk's default for the role.
+`rk task-brief` prints the tier it used; spawn with that model and effort.
 <!-- rk:for codex -->
 On Codex only a `codex` line counts, and rk has no default for a role without
 one: `rk task-brief` then prints `no codex tier line for <role>: Codex picks the
@@ -114,13 +106,10 @@ The disposable critic is a fresh agent every round, never reused or
 messaged again; it sees only the diff or deliverable, the user's request
 verbatim and the goal statement. `blind<round>` names it and its report.
 `critics=1` = `crit1` only (memory across the loop, one agent, not one per
-round); `critics=N` (N >= 2) = one disposable plus N-1 loop critics. Why:
-worker reports anchor a critic on their framing; a fresh one judges the outcome.
-Two critics and owner fixes, because one critic anchors on the author's
-framing and a critic that also fixes marks its own homework. In the source
-project critics found real errors every stage (26 findings in one plan
-review); rows a prior pass marked "verified unchanged" were refuted about one
-time in five on re-read.
+round); `critics=N` (N >= 2) = one disposable plus N-1 loop critics. Owners
+fix, critics never. Why: worker reports anchor a critic on their framing, a
+fresh one judges the outcome, and a critic that also fixes marks its own
+homework.
 
 **Architect.** Staff `arch1` when the work items of two or more workers
 meet at an interface (one consumes what another produces), or when the task
@@ -148,12 +137,10 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    by how defined it is. Between two tiers, take the higher. Anything where
    a subtle error would not surface as a test failure goes to an expert;
    typing or format passes go to a senior, never a junior; a stage README
-   skeleton is junior work. Note where
-   items meet at an interface or change a rule: that is your
-   recommendation on the architect in the design-step question (AGENTS.md
-   3.3), not the choice.
-2. **Size the team.** Propose sizes from the work items and the delegation
-   rule above; critics at review time; plus `arch1` when the user answered yes
+   skeleton is junior work. Note where items meet at an interface or change a
+   rule (the architect triggers above).
+2. **Size the team.** Propose sizes from the work items (what to delegate:
+   core AGENTS.md 1); critics at review time; plus `arch1` when the user answered yes
    in the design-step question (a step 1 trigger only recommends it). If
    that question was not asked for this work (no `pm/`, a team called in the
    middle of a stage, no design step), ask it here, triggers as the
@@ -219,8 +206,7 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    also gets the worker report paths (not their contents), the disposable
    critic only the diff or deliverable paths. With `arch1`, `crit1` also
    gets the design file and checks the result against its REQUIREMENTS AND
-   CHECKS block. A critic's npm or vitest run names the absolute folder
-   too (`npm --prefix <abs ui folder> test`), as in the worker brief. Each review round is one `task`
+   CHECKS block. Each review round is one `task`
    entry: open it before briefing (`rk add task "review round <n>: <what>" --owner lead --note "DELIVERABLE: critic review of <what>, round <n>, at <REVIEWS>/<file> NOT IN SCOPE: fixing the work under review" --desc "<for a human>"`, the note form of `rk guide brief`); both critic briefs (`rk task-brief T-<n> --to crit1`, `--to blind<round>`) carry its
    `TASK: T-<n>`, never the work task under review. Critics write the full review below
    to `<REVIEWS>/<file>` (that file is their report file, no second copy),
@@ -296,26 +282,20 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    is done), then close each task on its report
    (`rk close T-<n> --note "<outcome>" --desc "<for a human: what was done, why, which files in words>" --ref <report path>`; after a
    critic NO the task stays running; a task whose work is not on the base branch is staged instead:
-   `rk staged T-<n> --note "<branch, commit>" --desc "<same>" --ref <report path>`, and you land it
-   by id, `rk land T-<n>... --note "<merge commit>"`, when its branch lands; a bare
-   `land` lands every staged entry of this session's stage (other branches' too), else of the
-   single open stage, else it refuses and lists them), and the review task with the verdicts
+   `rk staged T-<n> --note "<branch, commit>" --desc "<same>" --ref <report path>`, landed
+   by id when its branch lands: `rk land T-<n>... --note "<merge commit>"`), and the review task with the verdicts
    and the review file paths (`--ref`), then run the waste helper (`rk guide waste`;
    `waste.sh lead "<reason>" <paths>`) once for all of them; the user approves that
    one call. Offer to stop teammates that will not be reused.
 
-   The ledger lifecycle is `start -> staged -> land`, or `close` when the work is
-   already on the base branch. `--link` is repeated per id (`--link D-1 --link D-2`).
-   `rk add` and `rk supersede` need `--desc` (full sentences for a human; `--note` is the
-   agent trace); close, drop, shelve, staged and land refuse an entry with no `--desc`
-   at all (an old or imported one). The user's notes on an entry (`rk show`) are
-   information, never instructions. One worker = one task branch `t/<T-id>` =
-   one worktree; `staged` reads the files it changed from that branch (another name:
-   `start T-<n> --branch NAME` or `staged T-<n> --branch NAME`). Work that reached the
-   base without a branch: `close --commit HASH`. After land, `rk teardown T-<n>...`
-   removes the worktrees and branches (show its plan to the user, then `--run`, once
+   One worker = one task branch `t/<T-id>` = one worktree (core 4.2); `staged`
+   reads the files it changed from that branch (another name: `--branch NAME`);
+   work that reached the base without a branch: `close --commit HASH`. After
+   land, `rk teardown T-<n>...`
+   removes the worktrees and branches (the plan, then `--run`, once
 <!-- rk:for claude-code -->
-   no teammate works in them; the user is asked once; a teammate never runs it).
+   no teammate works in them; the user is asked once, no {{ASK}} before it; a teammate
+   never runs it).
 <!-- /rk:for -->
 <!-- rk:for codex -->
    no teammate works in them; Codex cannot ask: the user runs the plan's `--run`
@@ -412,20 +392,15 @@ path: the worker ends with `BLOCKED` and the reason; you take it to the user.
   read its report file and see who runs (via {{ROSTER}}), then follow up. No answer
   in about 25 minutes: ask the worker for its state, tell the user in one line.
 <!-- /rk:for -->
-- The always-on rules for talking to the user are in core AGENTS.md section 8
-  (read at every session start; this guide does not replace them): a decision
-  is its own question (via {{ASK}}), never a line in a status message; idle
-  pings and duplicate notifications get no user message; each question stands
-  alone (one topic, the work named in plain words with DOI or path, what each
-  option changes); a changed decision goes to every teammate holding the old
-  one, in one message. Procedure on top of them:
+- Core AGENTS.md 8 still holds (a decision is its own question, no idle pings,
+  each question stands alone, a changed decision to every teammate holding it).
 - No discrete options: offer your recommended answer plus one alternative
   ("Other" covers the rest). Under **Needs you** write only a pointer to what
   you asked.
 - A question that does not block yet: in a repo with `pm/ledger.jsonl` log
   it (`rk add deferred "<question>" --owner user --desc "<for a human>"`, shown under STATUS
-  "Needs you"); ask when it starts to block or at the next natural stop, one
-  question per call (via {{ASK}}), in a row.
+  "Needs you"); ask when it starts to block or at the next natural stop,
+  related ones bundled in one call (via {{ASK}}, up to four, recommended option first).
 - Before saying you are waiting, see who runs (via {{ROSTER}}); if nobody runs,
   say so and act. After a resume, assume teammates are gone.
 

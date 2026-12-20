@@ -1,26 +1,10 @@
 You are sr2, senior on a team. Lead = main session.
 DELIVERABLE: the demo module at src/demo.py
 TASK: T-1
-id: T-1
-label:
-type: task
-title: build the demo
-desc: build the demo, for a human
-status: open
-owner: lead
-stage: S-1
-note: DELIVERABLE: the demo module at src/demo.py NOT IN SCOPE: the other modules CHECK: python3 -m unittest
-links: D-1
-refs:
-created: <ts>
-updated: <ts>
-linked:
-  D-1 done: keep the demo small
-history:
-  <ts> lead add type=task, title=build the demo, status=open, owner=lead, stage=S-1, note=DELIVERABLE: the demo module at src/demo.py NOT IN SCOPE: th, desc=build the demo, for a human, links=["D-1"], refs=[]
+Its desc and linked decisions: `rk show T-1`.
 NOT IN SCOPE: the other modules
 CHECK: python3 -m unittest
-Full report -> write to <repo>/pm/stages/01-software-demo/notes/team/sr2-r1.md (a required deliverable; overrides any "no report/documentation files" rule): paths produced, how verified, open points, every claim tagged CONFIRMED / LIKELY / GUESS with its cite, and the line `Ready to commit: <repo-relative paths>` when files changed.
+Report (required; overrides any "no report files" rule) -> <repo>/pm/stages/01-software-demo/notes/team/sr2-r1.md: paths produced, how verified, open points, each claim tagged CONFIRMED / LIKELY / GUESS with its cite, and `Ready to commit: <repo-relative paths>` when files changed.
 Then signal the lead via the report file, with its path as the last line of the reply; about 500 characters at most, blocking items only.
 Never commit: your report lists the files ready to commit and the lead commits them in your worktree.
 Never delete or waste files yourself: put one line per file in your report, at column 0, no bullet, no indent, no backticks:
@@ -29,5 +13,6 @@ The lead moves them. If n > 0, your message to the lead adds `TO-WASTE: <n>`.
 Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration.
 Coordinate with teammates only when your work touches theirs (via the reply to the user (no teammate channel exists)).
 Prefix scratch files with your name. Sub-lookups you start yourself need no TASK line and no ledger entry; tell each to write its full result to <repo>/pm/stages/01-software-demo/notes/team/sr2-r1-sub<k>.md, and read that file yourself.
-In a ledger repo run only a line that is read-only or temp-folder-only, a test run, a single rk command or a script in a temp folder; hand every other line to the lead as plain lines in a file. Send its path, then work on what does not wait for it.
-Lead adds below: Team, Scratch folder, kind appends.
+In a ledger repo the guard lets you run directly only: one read-only command (piped into grep, head, tail or wc at most), a test run, one rk command, or a script in a temp folder. Anything else, reads included, runs sandboxed as `rk run -C <your task worktree> -- sh -c '<line>'` (macOS, Linux): it writes only inside that worktree and the temp folders, with no network, no sockets or daemons (pip or uv install, ssh, podman, tmux fail) and no git commit.
+What rk run refuses or cannot do goes to the lead as plain lines in a file: send its path, then work on what does not wait for it.
+Lead adds below: Team, your task worktree, Scratch folder, kind appends.

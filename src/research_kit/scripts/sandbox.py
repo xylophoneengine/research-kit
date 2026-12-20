@@ -4,7 +4,10 @@ linked git worktree) and the temp folders (DB-254, D-541, D-542). Inside, any sc
 may run; file reads stay as they are. With -C <dir> (absolute, or relative to the
 current folder) the worktree is found from <dir> instead, with the same checks, and
 the command runs in <dir> (DB-277: where a shell's cd does not last to the next
-call, as for a Claude Code teammate).
+call, as for a Claude Code teammate). Without -C in a folder that is no task
+worktree, the command runs there writing only to the temp folders, and once it has
+started one stderr line says so (D-573: any line, reads included, for an agent
+without a task worktree).
 
 No route to a program outside the sandbox (D-548, D-552: as sandbox-runtime, the
 sandbox behind Claude Code, does without its proxy): such a program would write for
@@ -25,10 +28,11 @@ works).
 macOS: /usr/bin/sandbox-exec with a profile that allows by default (survey M1: any
 script runs) and denies every write except there. Linux: Landlock ABI 4 or newer
 (kernel 6.7+: below it TCP cannot be denied) plus the seccomp filter, both applied in
-the forked child before exec. Elsewhere, outside a linked worktree on a task branch
-t/<T-id> (D-563), or where the sandbox cannot be applied (no Landlock, an older ABI,
-already inside a sandbox that forbids another one: survey X1), rk run refuses with
-one line and exit 126: the line goes to the lead as before (fail closed).
+the forked child before exec. Elsewhere, with -C outside a linked worktree on a task
+branch t/<T-id> (D-563), or where the sandbox cannot be applied (no Landlock, an
+older ABI, already inside a sandbox that forbids another one: survey X1), rk run
+refuses with one line and exit 126: the line goes to the lead as before (fail
+closed).
 
 Paths come from the files and the system only, never from the caller's environment
 (GIT_DIR, TMPDIR and HOME could name any folder). Caches that tools write under the
@@ -56,6 +60,10 @@ from pathlib import Path
 
 REFUSED: int = 126
 USAGE: str = "usage: rk run [-C <task worktree>] -- <command> [args]"
+TEMP_ONLY: str = (  # D-573: the stderr notice of a run with no task worktree
+    "rk run: the current folder is no task worktree: this run writes only to the "
+    "temp folders (rk run -C <your task worktree> -- ... writes there too)."
+)
 SANDBOX_EXEC: str = "/usr/bin/sandbox-exec"
 CS_DARWIN_USER_TEMP_DIR: int = 65537  # confstr name: the user's temp folder
 # survey X2: caches a tool would write under the home folder (the variable, the
@@ -99,9 +107,8 @@ PROFILE: str = """(version 1)
 (allow network-bind (local unix-socket (subpath (param "RUN"))))
 (allow network-outbound (remote unix-socket (path-literal "{mdns}")))
 (deny file-write*)
-(allow file-write* (subpath (param "WT")) {temps} {devs})
-(deny file-write* (literal (param "GIT")))
-"""
+(allow file-write* {wt}{temps} {devs})
+{git}"""
 # Landlock (include/uapi/linux/landlock.h); the calls are 444..446 on x86_64 and arm64
 LL_CALLS: dict[str, tuple[int, int, int]] = {
     "x86_64": (444, 445, 446), "aarch64": (444, 445, 446), "arm64": (444, 445, 446),
@@ -221,12 +228,14 @@ def temp_roots() -> list[Path]:
     return out
 
 
-def mac_argv(top: Path, temps: list[Path], run_dir: Path, cmd: list[str]) -> list[str]:
-    """sandbox-exec's argv for `cmd`: writes only under `top` and `temps`, never to
-    the worktree's .git pointer; Unix sockets only under `run_dir`."""
-    params: list[str] = [
-        "-D", f"WT={top}", "-D", f"GIT={top / '.git'}", "-D", f"RUN={run_dir}",
-    ]
+def mac_argv(top: Path | None, temps: list[Path], run_dir: Path,
+             cmd: list[str]) -> list[str]:
+    """sandbox-exec's argv for `cmd`: writes only under `top` (None: no worktree,
+    D-573) and `temps`, never to the worktree's .git pointer; Unix sockets only
+    under `run_dir`."""
+    params: list[str] = ["-D", f"RUN={run_dir}"]
+    if top is not None:
+        params += ["-D", f"WT={top}", "-D", f"GIT={top / '.git'}"]
     rules: list[str] = []
     for i, t in enumerate(temps):
         params += ["-D", f"T{i}={t}"]
@@ -234,6 +243,8 @@ def mac_argv(top: Path, temps: list[Path], run_dir: Path, cmd: list[str]) -> lis
     profile: str = PROFILE.format(
         mach=" ".join(f'(global-name "{n}")' for n in MACH_ALLOW), mdns=MDNS,
         temps=" ".join(rules), devs=DEV_MAC,
+        wt="" if top is None else '(subpath (param "WT")) ',
+        git="" if top is None else '(deny file-write* (literal (param "GIT")))\n',
     )
     return [SANDBOX_EXEC, "-p", profile, *params, "--", *cmd]
 
@@ -351,18 +362,28 @@ def _linux_prep(dirs: list[Path], files: list[str]) -> None:
 
 def _restore_pointer(git: Path, before: bytes) -> bool:
     """Put the worktree's .git pointer back when the run changed it (Landlock cannot
-    keep one file of the worktree read-only; the lead's git reads it); True if so."""
+    keep one file of the worktree read-only; the lead's git reads it); True if so.
+    The write creates a new file and never follows a link (DB-278): a process of the
+    run that outlived it may put one at .git between the removal and the write."""
     if git.is_file() and not git.is_symlink() and git.read_bytes() == before:
         return False
-    if git.is_dir() and not git.is_symlink():
-        shutil.rmtree(git)
-    elif os.path.lexists(git):
-        git.unlink()
-    git.write_bytes(before)
-    return True
+    flags: int = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(3):
+        if git.is_dir() and not git.is_symlink():
+            shutil.rmtree(git)
+        elif os.path.lexists(git):
+            os.unlink(git)
+        try:
+            fd: int = os.open(git, flags, 0o644)
+        except FileExistsError:  # put back in the meantime: remove it again
+            continue
+        with os.fdopen(fd, "wb") as f:
+            f.write(before)
+        return True
+    raise OSError(f"{git} keeps changing: a process of the run still runs")
 
 
-def _sandbox(cmd: list[str], top: Path, temps: list[Path],
+def _sandbox(cmd: list[str], top: Path | None, temps: list[Path],
              scratch: Path) -> tuple[list[str], Callable[[], None] | None]:
     """The argv to start and the child's preparation; Refused when no sandbox can
     be applied here."""
@@ -387,18 +408,20 @@ def _sandbox(cmd: list[str], top: Path, temps: list[Path],
         if platform.machine() not in SECCOMP_ARCH:
             raise Refused(f"no socket filter for {platform.machine()}")
         return cmd, functools.partial(
-            _linux_prep, [top, *temps], list(DEV_LINUX)
+            _linux_prep, [*([] if top is None else [top]), *temps], list(DEV_LINUX)
         )
     raise Refused(f"no OS sandbox for {sys.platform} yet (macOS and Linux only)")
 
 
-def run(cmd: list[str], top: Path, temps: list[Path], cwd: str | None = None) -> int:
+def run(cmd: list[str], top: Path | None, temps: list[Path],
+        cwd: str | None = None) -> int:
     """Run `cmd` in `cwd` (default: the current folder), writing only under `top`
-    and `temps`; its exit code (128 + n for signal n). Raises Refused before
-    anything runs."""
-    git: Path = top / ".git"
+    (None: no task worktree, a temp-only run with a notice line, D-573) and
+    `temps`; its exit code (128 + n for signal n). Raises Refused before anything
+    runs."""
+    git: Path | None = None if top is None else top / ".git"
     try:
-        before: bytes = git.read_bytes()
+        before: bytes = b"" if git is None else git.read_bytes()
         scratch: Path = Path(tempfile.mkdtemp(
             prefix="rk-run-", dir=str(temps[0]) if temps else None
         ))
@@ -428,6 +451,8 @@ def run(cmd: list[str], top: Path, temps: list[Path], cwd: str | None = None) ->
         except OSError as e:
             print(f"rk run: {cmd[0]}: {e.strerror}", file=sys.stderr)
             return 127
+        if top is None:  # crit5 m1: once the sandbox stands, never before a refusal
+            print(TEMP_ONLY, file=sys.stderr, flush=True)
         try:
             rc: int = proc.wait()
         except KeyboardInterrupt:
@@ -436,9 +461,14 @@ def run(cmd: list[str], top: Path, temps: list[Path], cwd: str | None = None) ->
             rc = proc.wait()
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    if _restore_pointer(git, before):
-        print("rk run: the command changed the worktree's .git pointer; rk put it "
-              "back.", file=sys.stderr)
+    try:
+        if git is not None and _restore_pointer(git, before):
+            print("rk run: the command changed the worktree's .git pointer; rk put "
+                  "it back.", file=sys.stderr)
+            rc = rc or 1
+    except OSError as e:  # one line, never a traceback (crit1 M5)
+        print(f"rk run: cannot put the worktree's .git pointer back ({e}); tell "
+              "the lead.", file=sys.stderr)
         rc = rc or 1
     return 128 - rc if rc < 0 else rc
 
@@ -458,8 +488,12 @@ def main(argv: list[str]) -> int:
             raise Refused(
                 f"no OS sandbox for {sys.platform} yet (macOS and Linux only)"
             )
+        top: Path | None
         if where is None:
-            top: Path = task_worktree(os.getcwd())
+            try:
+                top = task_worktree(os.getcwd())
+            except Refused:  # D-573: no task worktree here, a temp-only run
+                top = None
         else:  # crit3 F2: resolved once, so the folder checked is the one started in
             where = os.path.realpath(where)
             if not os.path.isdir(where):
