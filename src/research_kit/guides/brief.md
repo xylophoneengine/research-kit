@@ -151,7 +151,6 @@ teammates as the ledger rules expect; the prefix names the owner.
 ## Brief appends
 
 Append the lines that apply, with the edit tool, never a shell heredoc:
-- Repo with `.serena/project.yml`: "Use Serena symbols before Reading files."
 - Research: "Every claim carries its source (DOI, URL, or file:page).
   Mark what you verified in the source vs. inferred. Unsourced claims
   do not go in the deliverable."
