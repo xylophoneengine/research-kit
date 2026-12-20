@@ -16,7 +16,7 @@ each stage by hand from the rules below.
 
 | # | Stage | Skill / tool | Done when |
 |---|-------|--------------|-----------|
-| 1 | Design: goal, non-goals, why not an existing tool, interfaces; run as the design step of core 3.3 | optional aids: a brainstorming or grilling skill (`rk guide setup`); each user decision in them logged at once with `rk add decision ... --owner user`, receipt shown, the spec cites the D-ids (core 3.3) | Spec written in stage notes and the user's yes logged with the label `<stage code>/SPEC` (core 3.3) |
+| 1 | Design: goal, non-goals, why not an existing tool, interfaces; run as the design step of core 3.3 | optional aids: a brainstorming or grilling skill (`rk guide setup`); each decision in them: `rk add decision` at once, the spec cites the D-ids (core 3.3) | Spec written in stage notes and the user's yes logged with the label `<stage code>/SPEC` (core 3.3) |
 | 2 | Plan: tasks sized to one sitting, signatures copied in | the lead; optional: a plan-writing skill (`rk guide setup`) | Each plan task is a ledger task (core 3.3) whose note names its files, frozen signatures and failing test; the user's yes to the plan is logged as a user decision (core 5.3) |
 | 3 | Tests first: failing tests for each task | the lead one-on-one, or a teammate when a team runs | Test command output shows the new tests red for the stated reason |
 | 4 | Build: one task per implementer | the lead one-on-one (optional: a subagent-driven skill, `rk guide setup`), or teammates when a team runs | The gate is green: the lead's own run, or a named teammate ran it and the lead read the pasted tail |

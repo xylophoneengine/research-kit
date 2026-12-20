@@ -13,13 +13,11 @@ installed command (not on PATH: the line the session start block prints).
    block names it); none or another one: ask which. A legacy stage path from the
    appendix is read-only: do not close it.
 2. First check the stage's **Done when** condition mechanically; if it does
-   not hold, stop and tell the user what is missing. (Sign-off is not part of
-   it: it is step 7 of the checklist.)
+   not hold, stop and tell the user what is missing.
 3. Run the checklist below exactly in its order, from this text, not from
    memory. A `stage-close` refusal prints what is missing: fix it and rerun.
-4. One todo per step, with the owner the checklist names. Lead steps: the lead
-   does them. Teammate steps: brief a named teammate when a team runs;
-   one-on-one (the default, core section 1) the lead does them too.
+4. One todo per step; a teammate step goes to a named teammate when a team
+   runs, else the lead does it.
 5. Confirm each step's output exists before the next step. After closing, the
    stage folder is frozen; a stage closed too
    early: `rk reopen S-<n> --note "<why>"`, then the checklist again with a
@@ -31,12 +29,7 @@ installed command (not on PATH: the line the session start block prints).
 
 ## Stage close checklist
 
-The steps below are the ones other texts cite by number ("step 5 of the stage
-close checklist"). Each step names its owner. Ledger events cannot be in the
-archive, so the two that end the stage (sign-off, `stage-close`) come after
-it, and the main transcript is copied last. Why: a step that needs the stage
-open (the archive task) must run before `stage-close`; sign-off needs the
-finished record in front of the user.
+Each step names its owner; other texts cite the steps by number.
 
 1. Done when check run, output tail pasted into the stage README (the lead
    may run it itself, or a teammate runs it and the lead reads the tail).
