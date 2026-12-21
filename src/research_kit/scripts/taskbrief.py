@@ -30,7 +30,6 @@ ROLES: dict[str, str] = {  # name prefix -> role (the roster of `rk guide team`)
 NAME_RE: re.Pattern[str] = re.compile(r"([a-z]+)\d+(?:-\d+)*")
 KEY_RE: re.Pattern[str] = re.compile(r"(?:^|(?<=\s))(DELIVERABLE|NOT IN SCOPE|CHECK):")
 SLOT_RE: re.Pattern[str] = re.compile(r"\[\[([a-z]+)\]\]")
-POLICIES: tuple[str, ...] = ("user", "orchestrator", "integrator")  # rk:when names
 WORKING: tuple[str, ...] = ("open", "staged", "running")  # what brief-check accepts
 
 # what a harness does with no tier line of its CLI for the role (the one source:
@@ -162,14 +161,17 @@ def _show(ledger: ModuleType, repo: Path, tid: str) -> str:
     return out.getvalue().rstrip("\n")
 
 
-def render(template: str, harness: str, policy: str, values: dict[str, str]) -> str:
-    """`template` for the repo's git `policy` (its rk:when parts; "" = unknown: the
-    parts of `orchestrator`) and for `harness` (guide.py: its parts, the verb forms),
-    then each [[key]] filled from `values` in one pass, so a value is never read as a
-    token."""
+def render(
+    template: str, harness: str, setup: dict[str, str], values: dict[str, str]
+) -> str:
+    """`template` for the repo's `setup` (ledger.core_values, for its rk:when parts)
+    and for `harness` (guide.py: its parts, the verb forms), then each [[key]] filled
+    from `values` in one pass, so a value is never read as a token. An unknown git
+    policy reads as orchestrator: "" would keep the parts of every policy, and they
+    contradict each other."""
     guide: ModuleType = _sibling("rk_guide", "guide.py")
-    text: str = guide.select(
-        template, "when", POLICIES, lambda names: (policy or "orchestrator") in names
+    text: str = guide.select_setup(
+        template, {**setup, "git": setup["git"] or "orchestrator"}
     )
     return SLOT_RE.sub(lambda m: values[m.group(1)], guide.render(text, harness))
 
@@ -245,8 +247,8 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
     rnd: int = pick_round(reports, a.to, a.round)
     caps: ModuleType = _sibling("rk_caps", "caps.py")
     harness: str = caps.detect()
-    policy: str = ledger.core_values(repo)["git"]
-    text: str = render(TEMPLATE.read_text(encoding="utf-8"), harness, policy, {
+    setup: dict[str, str] = ledger.core_values(repo)
+    text: str = render(TEMPLATE.read_text(encoding="utf-8"), harness, setup, {
         "name": a.to, "role": role, "deliverable": deliverable, "task": e.id,
         "show": _show(ledger, repo, e.id), "scope": scope, "check": check,
         "reports": str(reports), "round": str(rnd),

@@ -142,7 +142,9 @@ def test_the_brief_follows_the_git_policy() -> None:
             assert gone in plain or gone == "rk:when", gone
             assert gone not in got, (harness, gone, got)
         for kept in ("the user commits", "rk run -- sh -c 'cd <folder> && <line>'",
-                     "uv run pytest", "ruff", "mypy", "writes only to the temp folders"):
+                     "the repo's own test and lint commands (AGENTS.md appendix)",
+                     "uv run pytest", "ruff", "mypy", "writes only to the temp folders",
+                     "go to the lead, who takes it to the user"):
             assert kept in got, (harness, kept, got)
         if harness == "claude-code":
             want: str = golden("claude-code.user").read_text(encoding="utf-8")
