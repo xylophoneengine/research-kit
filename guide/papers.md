@@ -113,7 +113,9 @@ Setup, once per machine:
 **No WebDAV server?** Metadata, tags and collections still work; attaching files does
 not. In Settings > Sync > File Syncing clear the box "Sync attachment files in My
 Library using": otherwise Zotero uploads a file attached by mistake to zotero.org, its
-default. The preflight then ends in `VERDICT: ASK_USER` with a `sync-target` line: if
+default. That stops file syncing for your whole My Library; if you use Zotero's own
+storage on purpose, leave the box alone, and in both cases the agent attaches nothing.
+The preflight then ends in `VERDICT: ASK_USER` with a `sync-target` line: if
 that is the only one, say "work without attachments". The agent logs that as your
 decision and does not ask again. PDFs stay in the repo's `paper/library/pdfs/`.
 

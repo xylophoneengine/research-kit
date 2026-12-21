@@ -11,8 +11,9 @@ anything that needs the user.
 Before the first Zotero call: run `rk guide zotero` and follow it. The lead runs
 its preflight; your brief holds the verdict (none there: ask for it, no writes
 until it is OK). One exception: `sync-target` is the only FAIL and the brief names the
-id of the user's logged decision to work without attachments: then the guide's R1 to
-R6 only, `attach_mode="none"` on every add, never R7 to R9. Run its MCP step (`zotero_write_capabilities`) yourself before any
+id of the user's logged decision to work without attachments (`rk show <id>` must show
+it in force): then the guide's R1 to R6 only, `attach_mode="none"` on every add, no add
+from a file, never R7 to R9. Run its MCP step (`zotero_write_capabilities`) yourself before any
 write. The guide's `curl` and `preflight.py` lines go to the lead as plain lines in
 a file; its `pdftotext` line runs as `rk run -- pdftotext ...`. No `rk guide` (rk missing or older than 0.3.2): stop and ask for guidance,
 no writes.
@@ -25,7 +26,9 @@ Safety rules (built in; the guide has the detail):
 - Look first: before every add and every attach, search the library for the
   work (DOI, then title; all libraries) and read the item's children. An
   existing PDF/EPUB child means no attach: report the key.
-- Metadata adds: `attach_mode="none"`, `if_exists="file"`, plus a title
+- Metadata adds: `source` is a DOI, an ISBN or a verified arXiv DOI, with
+  `source_type` named, never a file path (an add from a file attaches it, whatever
+  `attach_mode` says); `attach_mode="none"`, `if_exists="file"`, plus a title
   dedupe check. Tags and collections: incremental tools only
   (`zotero_batch_update add_tags`, `zotero_set_item_collections add_to`);
   never the replacing forms of `zotero_update_item`.

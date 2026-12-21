@@ -98,6 +98,8 @@ Zotero writes follow `rk guide zotero`: read it before any write; it names how a
 Rules to paste into every brief that touches the manager (the guide has the procedure):
 - Attach files only through the desktop client's own storage sync (WebDAV), never vendor cloud (quota). Write mode hybrid/web: do NOT attach; the tool may silently upload to cloud while its reply claims WebDAV.
 - New batch: attach ONE file first, verify it is not on the cloud (the guide's `/file` check). Any error mentioning quota or cloud storage: stop, report exact text.
+- Never add an item from a file path: that attaches the file, whatever `attach_mode` says.
+- With the user's logged decision to work without attachments nothing is attached anywhere in P5: the PDF stays in `paper/library/pdfs/`, and a fetch is closed when it lies there.
 - Group libraries: no attachments on group items (their files always sync through the vendor cloud). Tag only, file stays in `paper/library/pdfs/`, paper_ledger manager cell `KEY (group <id>) / <tag>`.
 - Writes (add, update, attach, collection edit) allow-listed in settings; anything else needs a user ask.
 - Tag search caps at 100 results: verify sync by per-key metadata or the local HTTP API.

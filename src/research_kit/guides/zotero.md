@@ -11,7 +11,7 @@ sync only through Zotero desktop's own file sync to your WebDAV server
 condition below = notify the user (via the lead if you are a teammate) and ask
 for guidance. Never silently skip, never engineer around it.
 
-Metadata writes (add item, tag, collections) do not move files and are safe
+Metadata writes (add item as in R1, tag, collections) do not move files and are safe
 once step 1 passes. Attachments additionally need R9 (every attach) and R7
 (once per batch / repo / session).
 
@@ -72,17 +72,21 @@ sync protocol = webdav (prefs.js), local write key held, web key present for the
 ASK_USER = stop, relay the listed reasons to the user.
 
 One exception, for a user without WebDAV: `sync-target` is the only FAIL, and the
-user's answer "work without attachments" is a logged decision (`rk add decision ...
---owner user`) whose id stands in the brief beside the verdict. Then, after the MCP
-step, R1 to R6 are allowed, with `attach_mode="none"` on every add; never R7 to R9.
-A teammate whose brief has no such id stops. The lead logs the answer once and reuses
-the id in later sessions.
+user's answer "work without attachments" is a logged decision in force (`rk add
+decision ... --owner user`; for a teammate: its id stands in the brief beside the
+verdict, else it stops). Then, after the MCP step, R1 to R6 are allowed, with
+`attach_mode="none"` on every add; never R7 to R9, and no add from a file (R1). The
+lead logs the answer once and reuses it in later sessions. It ends when `sync-target`
+passes: ask the user, then log the decision that replaces it (`rk supersede`).
 <!-- rk:for codex -->
 
 Codex's sandbox refuses 127.0.0.1 and `pgrep`: inside it `desktop` and `local-api`
 always FAIL, also when Zotero is set up right. So ask for this line to run outside it
 (`sandbox_permissions` = `require_escalated`, with a one-line justification); Codex
-then asks the user. The same goes for `--file-check` and the `curl` lines below.
+then asks the user. The same goes for `--file-check` and the `curl` lines below. Ask
+for the one line only, never for a lasting rule (`prefix_rule`) on `curl` or
+`python3`. Prefer the MCP tools where they do the same: `zotero_search_items` for R2,
+`zotero_get_collection_items` for a collection in R6.
 Refused: the user runs the line in their own terminal and gives you the output.
 <!-- /rk:for -->
 <!-- rk:for claude-code -->
@@ -118,6 +122,9 @@ itself, as `rk run -- pdftotext ...` (no sandbox there: to the lead too).
     zotero_add_item(source="10.1364/oe.489449", source_type="doi",
                     attach_mode="none", if_exists="file", tags=["<tag>"])
 
+- `source` is a DOI, an ISBN or a verified arXiv DOI, with `source_type` named, never
+  a file path (WebDAV or not): an add from a file attaches it, whatever `attach_mode`
+  says, past R7 and R9.
 - `attach_mode="none"` always: the default "auto" uploads an OA PDF.
 - `if_exists="file"`: idempotent; an existing DOI match only gets the tag.
   The default "duplicate" creates duplicates.
