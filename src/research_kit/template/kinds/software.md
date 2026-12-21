@@ -1,4 +1,4 @@
-<!-- research-kit-kind software: 2026-12-20a -->
+<!-- research-kit-kind software: 2026-12-21a -->
 # Kind: software
 
 Applies to an app, library, tool or driver built by the lead one-on-one or
@@ -49,11 +49,11 @@ each stage by hand from the rules below.
 
 ## Running agents
 
-17. Never run a command that can wait for input (`</dev/null`, no interactive tools) and kill every process you start by pid: one hung command blocked all agents.
+17. Commands that wait for input, stopping processes, git variables: core 6.
 18. Anything that cannot run unattended is parked per core 5.4 and work continues: unattended runs must not stall on prompts.
 19. Runs that can touch real user data work only inside a gitignored sandbox dir, and destructive calls live in one allowlisted file enforced by lint: a critic once found a test using the real trash.
 20. Agent GUI runs: pin the window to a named screen, drive by pid not by frontmost app, never open the user's own bundle: agents typed into other applications.
-21. Scrub the agent environment and never set `GIT_DIR` or `GIT_WORK_TREE`: a leaked variable wrote config into the wrong repo.
+21. Scrub the agent environment before a run (core 6): a leaked variable wrote config into the wrong repo.
 22. One build at a time via a lock and a capped job count: parallel agent builds overheat a shared laptop.
 
 ## Repo hygiene and release
@@ -68,11 +68,7 @@ each stage by hand from the rules below.
 
 ## Git policy
 
-Read `Git policy:` in the appendix of `AGENTS.md`; core section 7 defines the three values (`user commits`, `orchestrator commits`, `integrator commits`). Software additions:
-
-- `user commits`: implementers work in the working tree on disjoint file sets, so parallel tasks never edit the same file.
-- `orchestrator commits`: the lead commits its own finished work unasked (the policy is the user's yes); it merges (core 7) only after the full suite ran too, by the lead itself or by a named teammate with the lead reading the tail; one `task` entry per plan task, its note one line per step: Tests / Impl / Review / Merged (`rk set T-<n> --note ...`; notes append; implementers in worktrees update their own task); never commit `pm/ledger.jsonl` on a worktree branch. After land, one `rk teardown` for all finished tasks, then `--run` as the plan's last line says ("the user is asked once": that prompt is the yes, no ASK before it).
-- `integrator commits`: as `orchestrator commits` within each session (its own tasks, worktree branches, gate, suite run), with these changes: each session's branch is cut from the integration branch and reaches it only by a fast-forward the session named in `Integrator:` makes (rebase onto the moved branch first when it went ahead; never a merge commit); the full suite runs on the integration branch after each fast-forward; main moves only on the user's "release" (one version bump, full gate first). `pm/` is local only there (core 7), so no commit carries `pm/ledger.jsonl` and nobody merges it.
+Moved to core `AGENTS.md` section 7: it holds the rules of this repo's own policy, for every kind.
 
 ## Benchmarks / computational experiments
 

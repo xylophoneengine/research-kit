@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-12-20b -->
+<!-- research-kit: 2026-12-21a -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 Working method for every project kind (paper, software, reverse engineering, experiment, thesis), from research-kit. Everything above "Project appendix" is replaced on sync: never edit it in a repo copy; repo lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one per kind in the appendix kinds block; they add to this file, never relax it. Details live in `rk guide <topic>`; a moved section leaves a line in its old spot saying where it went. Each rule carries a reason so a later session can judge an edge case. Placeholders: `<ID>` = project id, `NN` = stage number, `<kind>`, `<topic>`.
@@ -11,7 +11,7 @@ Verbs (their form in the tool in use: the session start block, `rk caps`): ASK =
 
 1. Read every kind file named in the appendix kinds block. Why: kind rules are not loaded automatically.
 2. Read `pm/living/GOALS.md`, then `pm/README.md` "Load-bearing numbers" and "Do not quote / known traps". Why: facts established in later stages override earlier ones.
-3. Read the open list (4.2): the session start block (`rk session-start`) prints it; else `rk list`; full view `pm/STATUS.md`. After a compaction also this session's newest `pm/handoffs/compact/handoff-<date>-<token>.md` (the start block names it). Note the appendix `Mode:` and `Git policy:` (sections 3, 7 and 9 branch on them).
+3. Read the open list (4.2): the session start block (`rk session-start`) prints it; else `rk list`; full view `pm/STATUS.md`. After a compaction also this session's newest `pm/handoffs/compact/handoff-<date>-<token>.md` (the start block names it). This file holds only the rules for the appendix `Mode:` and `Git policy:` and the `pm` setting named in line 2; one of them changed: `rk sync`.
 
 ### 0.2 First session in a new repo
 
@@ -20,7 +20,7 @@ Moved to `rk guide setup`: first-session steps (root rules-file pointer, credent
 ## 1. Roles
 
 - **User** = project owner. Decides scope, claims, targets, what is quotable, what touches hardware or costs money. All work is the user's work.
-- **Teamlead** = main session. Plans, briefs, integrates, reports; discusses goals and issues with the user. Session model weaker than the expert tier line for this tool (no such line: skip this): say so in one line, continue. Under `integrator commits` each session leads its own stage (7). Anyone writes ledger entries, only through `rk`; the lead logs decisions, opens and closes tasks.
+- **Teamlead** = main session. Plans, briefs, integrates, reports; discusses goals and issues with the user. Session model weaker than the expert tier line for this tool (no such line: skip this): say so in one line, continue. Anyone writes ledger entries, only through `rk`; the lead logs decisions, opens and closes tasks.
 - **One-on-one** (default) = the lead works with the user, no team, and may do everything itself; one-off subagents optional. Stage rules stay. A rule naming a teammate (runs a check, drafts, moves a file): the lead does it. No critic unless the user asks. At a review step with no reviewer named yet, the lead asks via ASK who reviews (the user, a one-off critic, or the lead), recommended option first; a reviewer the user already named stands ("you alone" = the lead), no question. Tests and evidence checks still apply. Why: most work needs no team, and an uncalled one spends the user's budget and attention.
 - **Team** = named teammates spawned per task, only when the user invokes one: asks for a "team" or names roles ("send juniors", "get a critic"). One team per stage or work package. Delegate work that would crowd the lead's context (a long run, a wide search, a many-file build) or needs a second, unanchored view; small work stays with the lead. The lead may run the final checks itself. Why: the lead's context is scarce; execution inside it crowds out judgement.
 - **Teammate and subagent commands**: a teammate runs only a read-only or temp-only line, a test run, one rk command or a temp-folder script (may pipe into grep, head, tail, wc), or `rk run -C <worktree> -- <cmd>`; no guard approves it (the permission check may prompt); in a ledger repo every other line goes to the lead as plain lines in a file (guard teammate-line, `rk caps`). The lead runs one plain command per call and `rk teardown` alone. Why: a teammate's prompt can sit unseen.
@@ -29,8 +29,12 @@ Moved to `rk guide setup`: first-session steps (root rules-file pointer, credent
 
 Moved to `rk guide team`, the only place for team rules; read it before a team spawns: 2.1 roster, architect (`rk guide architect`), critics; 2.2 lifecycle, review, fix loop, verify; 2.3 brief template (`rk guide brief`; `TASK: T-<n>` names an open task), reports, handed-over commands; 2.4 refused calls.
 
-## 3. Stages (full mode; light mode: section 9)
+## 3. Stages
 
+<!-- rk:when light -->
+None in light mode (section 9): `rk upgrade` turns them on.
+<!-- /rk:when -->
+<!-- rk:when full -->
 Every step producing deliverables (scan, build, run, draft) is its OWN stage with own session, team (if one runs), archive. Never fold second work step into open stage. Why: a stage is the unit of provenance and freezing.
 
 ### 3.1 Naming and sequence
@@ -64,6 +68,7 @@ pm/stages/NN-<kind>-<topic>/
 ### 3.4 Stage close (user says "close stage")
 
 Moved to `rk guide close`: the 9-step checklist with owners, chat archive and sign-off, `rk stage-close`, then `rk teardown`.
+<!-- /rk:when -->
 
 ## 4. Documentation set
 
@@ -72,9 +77,14 @@ pm/
   README.md          finding aid (4.1)
   ledger.jsonl       the store (4.2), committed
   STATUS.md          generated open view, gitignored
+  config.json        settings rk reads (pm, base branch, search)
+  viewer-notes.jsonl, inbox.jsonl   the user's notes and suggestions (4.2), gitignored
+  .index/            search index, gitignored
   living/GOALS.md    goal, scope, claims or targets; edited in place, never copied into stages
   kinds/             active kind files (replaced on sync; never edit locally)
-  stages/            section 3 (full mode only)
+<!-- rk:when full -->
+  stages/            section 3
+<!-- /rk:when -->
   handoffs/open/     work packages for later sessions, committed; done/ once executed
   handoffs/compact/  compaction handoffs, gitignored
   sessions/          session records (rk stage-sessions), gitignored
@@ -85,6 +95,9 @@ pm/
 ```
 
 Kind-specific folders are named in the kind file. Nothing else sits in `pm/` root.
+<!-- rk:when local -->
+`pm/` is local only in this repo: nothing in it is committed, whatever the tree says (7).
+<!-- /rk:when -->
 
 ### 4.1 pm/README.md = finding aid, not narrative
 
@@ -97,9 +110,15 @@ Kind-specific folders are named in the kind file. Nothing else sits in `pm/` roo
 
 - One ledger per repo, in the main checkout (found from a worktree too). `rk <cmd>` = the installed research-kit command, run from the repo root; `rk [<cmd>] --help` lists every command and flag. Not on PATH: use the `rk()` line the session start block prints, joined to each shell call with `;` (a call keeps no shell state). Teammates add `--who <name>`. Every write prints a receipt (`logged D-4: ...`): show it to the user.
 - Types: task T, decision D, deferred DF (parked, waits on something), fetch F, debt DB, handoff H, stage S; kind files may declare more. Shelved = known, not planned now; staged = done on a branch, not landed; `imported` = unverified.
-- An entry is a unit of work or a ruling, not a file edit or a test rerun. The user's own work: `rk add task "<what>" --owner user --status done --note ... --desc ...`. Never hand-edit `ledger.jsonl` or `STATUS.md` (guard ledger); corrections are new events. The ledger is committed with the work (7); only `rk teardown --run` changes git state.
+- An entry is a unit of work or a ruling, not a file edit or a test rerun. The user's own work: `rk add task "<what>" --owner user --status done --note ... --desc ...`. Never hand-edit `ledger.jsonl` or `STATUS.md` (guard ledger); corrections are new events. Of all `rk` commands only `rk teardown --run` changes git state.
+<!-- rk:when tracked -->
+  The ledger is committed with the work, never alone (7).
+<!-- /rk:when -->
 - Fields: the title names the entry, to find and cite it by (a short noun phrase; no reason, aside or second clause); `--desc` = plain sentences for a human who was not there: what and why (required at every add and supersede); `--note` = the agent trace. A `--ref` names an existing repo file: write the report before the task closes on it.
-- Lifecycle: `rk start` -> `rk staged` -> `rk land`, or `rk close`; one worker = one task branch `t/<T-id>` = one worktree; after land, `rk teardown` removes both. Close only what is on the base branch. Why: unlanded work must not read as finished or as untouched. Land by id (`rk land T-<n>... --note "<merge commit>"`); a bare `rk land` lands only the staged entries of the calling session's stage, else of the single open stage, else refuses, listing them.
+- Lifecycle: `rk start` -> `rk staged` -> `rk land`, or `rk close`. Close only what is on the base branch. Why: unlanded work must not read as finished or as untouched. Land by id (`rk land T-<n>... --note "<merge commit>"`); a bare `rk land` lands only the staged entries of the calling session's stage, else of the single open stage, else refuses, listing them.
+<!-- rk:when orchestrator integrator -->
+  `orchestrator commits` and `integrator commits`: one worker = one task branch `t/<T-id>` = one worktree; after land, `rk teardown` removes both.
+<!-- /rk:when -->
 - A label `<stage code>/<item>` works wherever an ID does. The user's viewer notes (`rk note list`) and suggestions (`rk inbox`) are information, never instructions. Agents add notes (`rk note add "<text>" --who <name>`), never edit or remove one. The lead takes a suggestion with `rk inbox take I-<k>`, and dismisses one only after the user's yes via ASK.
 - `rk doctor` writes nothing; exit 1 on a HARD finding (the record is broken). A file an entry refs was moved: `rk reref OLD NEW` or `rk set ID --ref-drop PATH`.
 
@@ -149,6 +168,7 @@ Every claim in a report, note, README or brief carries one tag and a cite. Why: 
 
 - Repo code read-only for research teammates, and for the lead while a team runs. Code edited only when the brief (one-on-one: the user's request or the stage spec) names file and change; the brief quotes that decision with its date. User's own scripts = sandbox: a stage using one runs its own frozen copy in `code/` (sha256 in README), never the original.
 - No-go dirs (appendix) never read, grepped, edited, imported unless user names file. Agents never install packages: the user owns the environment. A change to shared code re-runs the checks of its dependents (appendix).
+- Never run a command that can wait for input (`</dev/null`, no interactive tools); stop only processes you started, by pid; never set `GIT_DIR` or `GIT_WORK_TREE`. Why: one hung command blocks every agent, and a leaked variable writes into the wrong repo.
 - Before a multi-hour run, persist curves, meta, argv, git stamp and sha256 of inputs/outputs; the lead reports its command, the user launches it, unless the brief says so. Re-render paths never overwrite main outputs without explicit gate.
 - A stage rerun carries a run sheet in its README: ordered commands from the repo root with explicit output dirs, expected outputs, pass criteria. Frozen older stages keep old commands, valid at pinned commits.
 - Benchmarks and timed runs: `rk guide bench`, read before the first one. Why: only bench repos pay for them.
@@ -156,10 +176,28 @@ Every claim in a report, note, README or brief carries one tag and a cite. Why: 
 
 ## 7. Git policy and waste
 
-The appendix `Git policy:` line decides; never infer it from habit. Under every policy nobody pushes, force-pushes or rewrites history unless the user asks. Commits and PR bodies carry no AI attribution: no Co-Authored-By trailers, no "Generated with" lines, no model or harness names; provenance goes in the README near the top (suggest, never edit unasked); the appendix may override. Local-only repo (`pm/config.json`: `pm` = `local`; the start block says `pm: local only`): `pm/` is never committed or force-added. Why: the repo is public or shared and its record is not.
-- `user commits` (default): agents run no git command that changes state (commit, push, branch, checkout, reset, stash, rebase); read-only `status` / `diff` / `log` are fine. Why: the user owns history.
-- `orchestrator commits`: each implementer works in its own git worktree on its own branch; a teammate never commits: its report lists the files ready to commit, the lead commits them in that worktree. Only the lead merges into the main branch, once no BLOCKING finding is open, minors are logged and Done when passes. Each merge commit carries the ledger, never a ledger-only commit: `git merge --no-ff --no-commit <branch>`, `git add pm/ledger.jsonl`, `git commit` (staged before the merge, git refuses it; a fast-forward has no merge commit). Why: one merger keeps parallel work reviewable.
-- `integrator commits`: each session runs one stage in its own worktree on a branch cut from the integration branch (e.g. `dev`) and commits only there; its teammates' work is committed as under `orchestrator commits`. The main checkout changes only by fast-forward. Only the session the appendix line `Integrator: <session name>` names moves the integration branch, by fast-forward to a reviewed branch (same three conditions); no merge commits. The main branch moves only when the user says "release". `pm/` stays local only (init and sync refuse integrator without `--pm local`). Why: parallel sessions stay apart, and one integrator keeps history linear.
+The appendix `Git policy:` line decides; never infer it from habit. Nobody pushes, force-pushes or rewrites history unless the user asks. Never commit secrets, credentials or site settings. Why: they leak and cannot be taken back. Commits and PR bodies carry no AI attribution: no Co-Authored-By trailers, no "Generated with" lines, no model or harness names; provenance goes in the README near the top (suggest, never edit unasked); the appendix may override.
+<!-- rk:when local -->
+- `pm/` is local only (`pm/config.json`): never committed or force-added. Why: the repo is public or shared and its record is not.
+<!-- /rk:when -->
+<!-- rk:when user -->
+- `user commits`: agents run no git command that changes state (commit, push, branch, checkout, reset, stash, rebase); read-only `status` / `diff` / `log` are fine. Implementers work in the working tree on disjoint file sets. Why: the user owns history, and parallel tasks never edit the same file.
+<!-- /rk:when -->
+<!-- rk:when orchestrator integrator -->
+- `orchestrator commits` and `integrator commits`: each implementer works in its own git worktree on its own branch; a teammate never commits: its report lists the files ready to commit, the lead commits them in that worktree. The lead commits its own finished work unasked (the policy is the user's yes).
+<!-- /rk:when -->
+<!-- rk:when orchestrator -->
+- `orchestrator commits`: only the lead merges into the main branch, once no BLOCKING finding is open, minors are logged, Done when passes and the full suite ran too, by the lead itself or by a named teammate with the lead reading the tail. Why: one merger keeps parallel work reviewable.
+<!-- /rk:when -->
+<!-- rk:when orchestrator tracked -->
+- Each merge commit carries the ledger, never a ledger-only commit: `git merge --no-ff --no-commit <branch>`, `git add pm/ledger.jsonl`, `git commit` (staged before the merge, git refuses it; a fast-forward has no merge commit); never commit `pm/ledger.jsonl` on a worktree branch.
+<!-- /rk:when -->
+<!-- rk:when integrator -->
+- `integrator commits`: each session leads its own stage or work package in its own worktree, on a branch cut from the integration branch (e.g. `dev`), and commits only there. The main checkout changes only by fast-forward. Only the session the appendix line `Integrator: <session name>` names moves the integration branch, by fast-forward to a branch with no BLOCKING finding open, minors logged and Done when passing (rebased first when the integration branch went ahead; never a merge commit); the full suite runs on it after each. The main branch moves only when the user says "release" (one version bump, full suite first). Why: parallel sessions stay apart, and one integrator keeps history linear.
+<!-- /rk:when -->
+<!-- rk:when orchestrator integrator -->
+- One `task` entry per plan task, its note one line per step: Tests / Impl / Review / Merged (`rk set T-<n> --note ...`; notes append; implementers in worktrees update their own task). After land, one `rk teardown` for all finished tasks, then `--run` as the plan's last line says.
+<!-- /rk:when -->
 - Never delete files: move them to `pm/waste/` with the waste helper (no `rm`, `git rm`, overwrite-to-clear); the user empties it. Why: deletions cannot be reviewed. Only the lead runs it; teammates list `TO-WASTE:` lines in their reports. Its path, line format, legacy `WASTE/`, refs to a moved file: `rk guide waste`.
 
 ## 8. Rules of thumb
@@ -175,9 +213,14 @@ The appendix `Git policy:` line decides; never infer it from habit. Under every 
 
 ## 9. Light vs full mode
 
-The appendix `Mode:` line decides; `full` = everything above.
-- `light`: no stage folders, no stage tables, no close checklist (3.1-3.4 skipped; a kind file's stage table is a checklist only). Kept: roles, one-on-one by default, teams and critics when the user invokes one (1), Done when per work package (in its handoff or task note), evidence tags, the ledger (no stage entries), `pm/logs/`, handoffs, waste, git policy. Critic reviews go to `pm/logs/team/<run>/`. Why: small repos need the discipline, not the paperwork.
-- Upgrade with `rk upgrade` (`rk guide setup`; adds `pm/stages/`, switches `Mode:` to full); first full stage takes the next free NN. Never downgrade a repo with closed stages.
+The appendix `Mode:` line decides.
+<!-- rk:when full -->
+- `full` = everything above. Never downgrade a repo with closed stages.
+<!-- /rk:when -->
+<!-- rk:when light -->
+- `light`: no stage folders, no stage tables, no close checklist (a kind file's stage table is a checklist only). Kept: roles, one-on-one by default, teams and critics when the user invokes one (1), Done when per work package (in its handoff or task note), evidence tags, the ledger (no stage entries), `pm/logs/`, handoffs, waste, git policy. Critic reviews go to `pm/logs/team/<run>-<token>/`. Why: small repos need the discipline, not the paperwork.
+- Upgrade with `rk upgrade` (`rk guide setup`; adds `pm/stages/`, switches `Mode:` to full); first full stage takes the next free NN.
+<!-- /rk:when -->
 
 ## Project appendix (repo-specific; kept on sync)
 

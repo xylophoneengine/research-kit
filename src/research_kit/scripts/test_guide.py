@@ -88,7 +88,7 @@ def test_every_topic_prints_for_every_harness() -> None:
             assert rc == 0 and out.strip(), (where, rc, err)
             assert len(out.encode("utf-8")) <= guide.LIMIT, (where, len(out.encode()))
             assert "{{" not in out, where
-            assert not guide.MARK_RE.search(out), where
+            assert not re.search(r"<!-- /?rk:for\b", out), where
             assert "CLAUDE_PLUGIN_ROOT" not in out, where
             if h != "claude-code":  # G1 and G4: none and codex name no Claude tool
                 hits: list[str] = plain.scan_text(out)
@@ -503,7 +503,10 @@ def test_template_line_32_holds_without_an_expert_tier_line() -> None:  # DB-245
     line: str = next(x for x in text.splitlines() if x.startswith("- **Teamlead**"))
     assert "expert tier line for this tool (no such line: skip this)" in line, line
     assert "this tool's expert tier line" not in line and "Tier " not in line, line
-    assert len(text.encode("utf-8")) <= 24_576, len(text.encode("utf-8"))
+    for setup, written in rkmod.core_variants().items():
+        assert line in written.splitlines(), setup
+        n: int = len(written.encode("utf-8"))
+        assert n <= 24_576, (setup, n)
 
 
 def test_development_guide_names_a_dev_rk_under_codex_and_opencode() -> None:  # DB-253

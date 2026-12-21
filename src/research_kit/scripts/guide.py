@@ -15,7 +15,7 @@ import argparse
 import re
 import shlex
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from types import ModuleType
 from typing import cast
@@ -24,9 +24,6 @@ GUIDES: Path = Path(__file__).resolve().parents[1] / "guides"
 LIMIT: int = 20_000  # bytes per topic and harness (m9: Claude Code cuts at 30,000)
 GENERATED: str = "harness"  # built from the capability files, no guide file
 TOPIC_RE: re.Pattern[str] = re.compile(r"[a-z][a-z0-9-]*")
-OPEN_RE: re.Pattern[str] = re.compile(r"<!-- rk:for ([a-z0-9-]+(?: [a-z0-9-]+)*) -->")
-CLOSE: str = "<!-- /rk:for -->"
-MARK_RE: re.Pattern[str] = re.compile(r"<!-- /?rk:for\b")
 SLOT_RE: re.Pattern[str] = re.compile(
     r"\{\{(ASK|SPAWN|MESSAGE|ROSTER|DONE|WAIT|PATH:[A-Za-z0-9._-]+)\}\}"
 )
@@ -63,39 +60,70 @@ def _slot(name: str, verbs: dict[str, dict[str, str]]) -> str:
     return shlex.quote(path)  # quoted as the delete refusal quotes it
 
 
+def select(
+    text: str, tag: str, known: Collection[str], keep: Callable[[list[str]], bool]
+) -> str:
+    """`text` without its marker lines and without the parts `keep` refuses. A part
+    is the lines between `<!-- rk:<tag> <name>[ <name>...] -->` and
+    `<!-- /rk:<tag> -->`; `keep` gets its names. ValueError for a name not in
+    `known`, a nested, unclosed or stray part, or a marker not alone on its line."""
+    opens: re.Pattern[str] = re.compile(
+        rf"<!-- rk:{tag} ([a-z0-9-]+(?: [a-z0-9-]+)*) -->"
+    )
+    mark: re.Pattern[str] = re.compile(rf"<!-- /?rk:{tag}\b")
+    out: list[str] = []
+    kept: bool | None = None  # of the open part; None: outside one
+    for n, line in enumerate(text.splitlines(keepends=True), 1):
+        bare: str = line.rstrip("\r\n")
+        m: re.Match[str] | None = opens.fullmatch(bare)
+        if m:
+            if kept is not None:
+                raise ValueError(f"line {n}: a part opens inside a part")
+            names: list[str] = m.group(1).split()
+            bad: list[str] = [x for x in names if x not in known]
+            if bad:
+                raise ValueError(f"line {n}: rk:{tag}: unknown {', '.join(bad)}")
+            kept = keep(names)
+        elif bare == f"<!-- /rk:{tag} -->":
+            if kept is None:
+                raise ValueError(f"line {n}: a part closes that never opened")
+            kept = None
+        elif mark.search(line):
+            raise ValueError(f"line {n}: a marker that is not alone on its line")
+        elif kept is not False:
+            out.append(line)
+    if kept is not None:
+        raise ValueError("a part is not closed")
+    return "".join(out)
+
+
+def select_setup(text: str, values: dict[str, str]) -> str:
+    """`text` with the `rk:when` parts of a repo with these `ledger.core_values`: a
+    part stays when, on each axis it names, the repo's value is among the names; a
+    value rk does not know ("") keeps every part of its axis."""
+    axes: dict[str, tuple[str, ...]] = _sibling("rk_ledger", "ledger.py").CORE_AXES
+
+    def keep(names: list[str]) -> bool:
+        return all(
+            not values[axis] or values[axis] in names
+            for axis, known in axes.items() if set(names) & set(known)
+        )
+
+    return select(text, "when", [v for known in axes.values() for v in known], keep)
+
+
 def render(text: str, harness: str) -> str:
-    """`text` for `harness`: its parts and the common text, markers dropped, the
+    """`text` for `harness`: its parts and the common text (`select`), the
     placeholders filled. ValueError for an unknown harness (argument or marker), a
-    nested, unclosed or stray part, a marker not alone on its line, or an unknown
-    placeholder."""
+    broken part or an unknown placeholder."""
     caps: ModuleType = _caps()
-    known: list[str] = caps.known()
     verbs: dict[str, dict[str, str]] = cast(
         "dict[str, dict[str, str]]", caps.load(harness)["verbs"]
     )
-    out: list[str] = []
-    part: list[str] | None = None  # the harnesses of the open part
-    for n, line in enumerate(text.splitlines(keepends=True), 1):
-        bare: str = line.rstrip("\r\n")
-        m: re.Match[str] | None = OPEN_RE.fullmatch(bare)
-        if m:
-            if part is not None:
-                raise ValueError(f"line {n}: a part opens inside a part")
-            part = m.group(1).split()
-            bad: list[str] = [h for h in part if h not in known]
-            if bad:
-                raise ValueError(f"line {n}: unknown harness {', '.join(bad)}")
-        elif bare == CLOSE:
-            if part is None:
-                raise ValueError(f"line {n}: a part closes that never opened")
-            part = None
-        elif MARK_RE.search(line):
-            raise ValueError(f"line {n}: a marker that is not alone on its line")
-        elif part is None or harness in part:
-            out.append(line)
-    if part is not None:
-        raise ValueError("a part is not closed")
-    body: str = SLOT_RE.sub(lambda s: _slot(s.group(1), verbs), "".join(out))
+    body: str = SLOT_RE.sub(
+        lambda s: _slot(s.group(1), verbs),
+        select(text, "for", caps.known(), lambda names: harness in names),
+    )
     if "{{" in body:
         at: int = body.index("{{")
         raise ValueError(f"unknown placeholder {body[at:at + 30]!r}")

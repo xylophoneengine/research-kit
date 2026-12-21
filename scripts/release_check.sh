@@ -19,7 +19,8 @@
 #      --landing (DB-280: a task lands on dev, the bump comes with the release)
 #      skips this bump rule, says so in one line and writes no stamp; all else runs
 #   2. stamp: a changed template file with a stamp line has a new stamp
-#   3. size: the AGENTS.md template is at most 24,576 bytes (D-295)
+#   3. size: the AGENTS.md of each setup (git policy, mode, pm) is at most 24,576
+#      bytes (D-295); checked in 6a, here only that the template is there
 #   4. the plugin holds no core file (skills/research-kit/{scripts,template,ui})
 #      and no hook, hooks.json, command, skill, template file, packaged guide
 #      (src/research_kit/guides), README or guide page names one by path (rk.py,
@@ -41,7 +42,8 @@
 #  6a. the plain-shell proof (0.3.2 W9, D-418) on the same export, before the
 #      suites: part 1 runs a stage from open to stage-close under RK_HARNESS=none
 #      in a temp repo, part 2 scans the template and `rk guide <topic> --for none`
-#      for Claude Code names (src/research_kit/scripts/plainshell.py); a tip with
+#      for Claude Code names, part 3 is the size check (3) of the AGENTS.md written
+#      for each setup (src/research_kit/scripts/plainshell.py); a tip with
 #      no rk core (the gate's own test repos) skips it with a line
 #   7. claude plugin validate for the marketplace and each plugin (skipped
 #      with a warning when the claude binary is absent)
@@ -216,8 +218,12 @@ echo "release_check: stamps ok"
 max=24576
 size="$(git show "$tip:$tpl/AGENTS.md" 2>/dev/null | wc -c | tr -d '[:space:]' || true)"
 [ -n "$size" ] && [ "$size" -gt 0 ] || fail "$tpl/AGENTS.md is missing or empty at the tip"
-[ "$size" -le "$max" ] || fail "$tpl/AGENTS.md is $size bytes, over $max"
-echo "release_check: size ok"
+if git cat-file -e "$tip:src/research_kit/scripts/rk.py" 2>/dev/null; then
+  echo "release_check: size: checked per setup with the plain-shell proof (6a)"
+else # the gate's own test repos: no rk core to write the setups' texts with
+  [ "$size" -le "$max" ] || fail "$tpl/AGENTS.md is $size bytes, over $max"
+  echo "release_check: size ok"
+fi
 
 # 4. the plugin holds no copy of the core and names no core file by path (D-276):
 # the hooks and texts call rk. A core module name starts at a word edge, so
@@ -299,7 +305,7 @@ cd "$work/tree"
 if [ -n "$reused" ]; then
   echo "release_check: suites skipped: tree ${tree:0:12} passed them $reused; RK_GATE_FULL=1 runs them"
 elif [ -f src/research_kit/scripts/rk.py ]; then
-  for part in scenario scan; do
+  for part in scenario scan size; do
     python3 -I src/research_kit/scripts/plainshell.py "$part" 2>&1 |
       sed 's/^/release_check: /' || fail "plain-shell $part (above)"
   done

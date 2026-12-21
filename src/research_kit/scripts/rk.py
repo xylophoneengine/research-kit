@@ -265,6 +265,7 @@ import argparse
 import difflib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -436,6 +437,55 @@ def dropped_lines(
     keep |= set(extra.splitlines())
     r_head: str = split(repo, name)[0]
     return [ln for ln in r_head.splitlines() if ln.strip() and ln not in keep]
+
+
+def _own_lines(
+    template: str, repo: str, name: str = "repo AGENTS.md", extra: str = ""
+) -> list[str]:
+    """`dropped_lines` without the lines rk owns, the stamp and the written-for line:
+    a new version or another setup is not a dropped rule."""
+    return [
+        ln for ln in dropped_lines(template, repo, name, extra)
+        if not STAMP_RE.search(ln) and not ledger.WRITTEN_RE.fullmatch(ln)
+    ]
+
+
+def render_core(template: str, values: dict[str, str]) -> str:
+    """The core template for a repo with these `ledger.core_values`: its parts
+    (`guide.select_setup`) and the common text; line 2 says which values the text
+    was written for."""
+    text: str = _load_sibling("rk_guide", "guide.py").select_setup(template, values)
+    line1, sep, rest = text.partition("\n")
+    return f"{line1}{sep}{ledger.written_for(values)}\n{rest}"
+
+
+CORE_MAX: int = 24576  # bytes of each variant: Codex reads 32 KiB, the appendix grows
+
+
+def core_variants() -> dict[str, str]:
+    """The shipped core template as written for every setup (`git=.. mode=.. pm=..`):
+    what the size limit holds for."""
+    raw: str = _read(TEMPLATE_DIR / "AGENTS.md")
+    return {
+        " ".join(f"{a}={v}" for a, v in zip(ledger.CORE_AXES, combo)):
+            render_core(raw, dict(zip(ledger.CORE_AXES, combo)))
+        for combo in itertools.product(*ledger.CORE_AXES.values())
+    }
+
+
+def _unknown_notes(app: str, values: dict[str, str]) -> None:
+    """One line per appendix value rk does not know: every rule of it is written."""
+    for axis, key, what in (
+        ("git", "Git policy", "git policy"), ("mode", "Mode", "mode")
+    ):
+        if values[axis]:
+            continue
+        have: str | None = get_field(app, key)
+        print(
+            (f"note: the appendix has no `{key}:` line" if have is None
+             else f"note: rk does not know the appendix line `{key}: {have}`")
+            + f", so the rules of every {what} are written"
+        )
 
 
 def is_legacy(text: str) -> bool:
@@ -874,7 +924,10 @@ def cmd_init(
     app = set_git(app, git_policy)
     app = set_tiers(app)  # W7: the template file carries no tier text
     app = set_kinds(app, kinds)
-    _write(target, head + app)
+    values: dict[str, str] = {
+        "git": git_policy, "mode": mode, "pm": "local" if local else "tracked"
+    }
+    _write(target, render_core(head, values) + app)
     dirs, files = _missing(repo_dir, mode)
     _create(dirs, files)
     for k in kinds:
@@ -902,6 +955,10 @@ def cmd_init(
           f"git policy '{GIT_POLICIES[git_policy]}', kinds {', '.join(kinds)}")
     print(f"created pm/ ({len(dirs)} dirs, {len(files)} skeleton files), "
           f"{ignored}{compact}")
+    at: Path = repo_dir.resolve()
+    if not any(os.path.lexists(d / ".git") for d in (at, *at.parents)):  # runs no git
+        print("no git repo: pm/ is not tracked, no worktrees, no tracing of the files a "
+              "task changed; git init adds them")
     return 0
 
 
@@ -953,10 +1010,21 @@ def cmd_upgrade(repo_dir: Path) -> int:
     if get_field(app, "Mode") == "full":
         print("already full; nothing to do")
         return 0
-    _write(repo_dir / "AGENTS.md", head + set_field(app, "Mode", "full"))
+    app = set_field(app, "Mode", "full")
+    template: str = _read(TEMPLATE_DIR / "AGENTS.md")
+    # the kit's own text of this version, unedited: it can be written anew
+    ours: bool = stamp(text) == stamp(template) and not _own_lines(template, text)
+    if ours:
+        values: dict[str, str] = {**ledger.appendix_values(app), "pm": str(cfg["pm"])}
+        head = split(render_core(template, values), "template")[0]
+        _unknown_notes(app, values)
+    _write(repo_dir / "AGENTS.md", head + app)
     (repo_dir / "pm" / "stages").mkdir(parents=True, exist_ok=True)
     _ensure_ignore(repo_dir, cfg["pm"] == "local")
     print("upgraded to full: Mode: full, pm/stages/ created")
+    if not ours:
+        print("the rules above the appendix are edited or of another kit version: run "
+              f"sync {repo_dir} to get the full mode rules")
     return 0
 
 
@@ -995,14 +1063,12 @@ def cmd_sync(
     if repo is None:
         return 1
     local: bool = (pm or cfg["pm"]) == "local"
-    head_end: re.Match[str] | None = re.search(rf"^{re.escape(APPENDIX)}", repo, re.M)
-    app_policy: str | None = (  # DB-113 F2: the appendix's own policy counts too
-        get_field(repo[head_end.start():], "Git policy") if head_end else None
-    )
+    # DB-113 F2: the appendix's own policy counts too
+    app_policy: str = ledger.appendix_values(repo)["git"]
     if not local and git_policy == "integrator":
         print(_INTEGRATOR_REFUSAL)
         return 1
-    if not local and git_policy is None and app_policy == GIT_POLICIES["integrator"]:
+    if not local and git_policy is None and app_policy == "integrator":
         print(_INTEGRATOR_APPENDIX_REFUSAL)
         return 1
     if pm == "local" and ledger.git_tracked(repo_dir, "pm/"):
@@ -1031,15 +1097,20 @@ def cmd_sync(
         new: str = migrate_text(repo, template, stages, waste)
         paper: Path = _kind_template("paper")
         extra: str = _read(paper) if paper.exists() else ""
-        agent_drops: list[str] = dropped_lines(template, repo, extra=extra)
+        agent_drops: list[str] = _own_lines(template, repo, extra=extra)
         print(f"legacy paper-playbook repo: migrating (Legacy stages: {stages}, "
               f"Legacy waste: {waste}); nothing is moved")
     else:
         new = merge(template, repo)
-        agent_drops = dropped_lines(template, repo)
+        agent_drops = _own_lines(template, repo)  # against every part of the template
     if git_policy is not None:
         new_head, new_app = split(new, "repo AGENTS.md")
         new = new_head + set_git(new_app, git_policy)
+    values: dict[str, str] = {
+        **ledger.appendix_values(new), "pm": "local" if local else "tracked"
+    }
+    new = merge(render_core(template, values), new)
+    _unknown_notes(split(new, "repo AGENTS.md")[1], values)
     drops += [("AGENTS.md", ln) for ln in agent_drops]
     if new != repo:
         writes[repo_dir / "AGENTS.md"] = new
@@ -1060,7 +1131,7 @@ def cmd_sync(
             continue
         krepo: str = _read(kpath)
         knew: str = merge(ktpl, krepo, f"kind:{k}")
-        drops += [(rel, ln) for ln in dropped_lines(ktpl, krepo, f"kind:{k}")]
+        drops += [(rel, ln) for ln in _own_lines(ktpl, krepo, f"kind:{k}")]
         if knew != krepo:
             writes[kpath] = knew
             print(f"\n== {rel} == stamps {stamp(krepo)} -> {stamp(ktpl)}")
@@ -1135,8 +1206,6 @@ def cmd_sync(
     for _src, dst in files:
         print(f"create {dst.relative_to(repo_dir)}")
 
-    # Stamp lines are template-owned: a version bump is not a dropped rule.
-    drops = [(f, ln) for f, ln in drops if not STAMP_RE.search(ln)]
     ptr_changed: bool = ptr_new != ptr_old
     if not (writes or dirs or files or compact_changed or ptr_changed):
         print("up to date")

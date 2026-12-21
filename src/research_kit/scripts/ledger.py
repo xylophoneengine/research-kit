@@ -583,6 +583,51 @@ def stamps_behind(repo: Path) -> list[tuple[str, str, str]]:
     return out
 
 
+def rules_behind(repo: Path) -> list[str]:
+    """One line per rule file `rk sync` would mend: behind the kit's stamp, or an
+    AGENTS.md whose line 2 names another setup than the repo's (`core_values`)."""
+    behind: list[tuple[str, str, str]] = stamps_behind(repo)
+    out: list[str] = [f"{rel} {have}, kit {want}" for rel, have, want in behind]
+    if any(rel == "AGENTS.md" for rel, _, _ in behind):
+        return out
+    try:
+        with (repo / "AGENTS.md").open(encoding="utf-8") as fh:
+            fh.readline()
+            line2: str = fh.readline().rstrip("\n")
+    except (OSError, UnicodeDecodeError):
+        return out
+    m: re.Match[str] | None = WRITTEN_RE.fullmatch(line2)
+    if m is None:  # written by an older kit (its stamp says so), or by hand
+        return out
+    have_of: dict[str, str] = dict(zip(CORE_AXES, m.groups()))
+    now: dict[str, str] = core_values(repo)
+    off: list[str] = [  # a broken pm/config.json (pm "") is a finding of its own
+        f"{axis}={now[axis] or '?'} (written for {have_of[axis]})"
+        for axis in CORE_AXES
+        if (now[axis] or "all") != have_of[axis] and (now[axis] or axis != "pm")
+    ]
+    return ([f"AGENTS.md does not fit {', '.join(off)}"] if off else []) + out
+
+
+# the axes of the parts of the core AGENTS.md and their part names (rk.py render_core)
+CORE_AXES: dict[str, tuple[str, ...]] = {
+    "git": ("user", "orchestrator", "integrator"),
+    "mode": ("full", "light"),
+    "pm": ("tracked", "local"),
+}
+# line 2 of a written AGENTS.md: the values it was written for, `all` for one the kit
+# did not know
+WRITTEN_RE: re.Pattern[str] = re.compile(
+    "<!-- rk:written-for " + " ".join(rf"{axis}=(\S+)" for axis in CORE_AXES) + " -->"
+)
+
+
+def written_for(values: dict[str, str]) -> str:
+    """Line 2 of an AGENTS.md written for `values` (`core_values`)."""
+    pairs: str = " ".join(f"{axis}={values[axis] or 'all'}" for axis in CORE_AXES)
+    return f"<!-- rk:written-for {pairs} -->"
+
+
 # the appendix lines that choose the parts of the core AGENTS.md (the first of each
 # key counts, as in rk.py get_field; words after the value are the user's remark)
 _POLICY_RE: re.Pattern[str] = re.compile(
@@ -5083,8 +5128,7 @@ def _findings(
     out += [(False, G_CLAIM_IGNORED, f"{sid} line {n}")  # DB-113 F1
             for n, sid in _ignored_claims(events) if only in (None, sid)]
     if ledger_wide:
-        out += [(False, _g_stamps(), f"{rel} {have}, kit {want}")
-                for rel, have, want in stamps_behind(repo)]
+        out += [(False, _g_stamps(), line) for line in rules_behind(repo)]
     if only is not None:
         for e in entries:
             if not (e.type == "decision" and e.stage == only and e.status == "done"
@@ -5134,7 +5178,7 @@ def _doctor_start(a: argparse.Namespace) -> int:
     print(f"kit {kit_version()}")
     try:
         repo: Path = _repo(a)
-        behind: list[tuple[str, str, str]] = stamps_behind(repo)
+        behind: list[str] = rules_behind(repo)
     except (LedgerError, OSError):
         return 0
     room: int = 2
@@ -5145,11 +5189,9 @@ def _doctor_start(a: argparse.Namespace) -> int:
     except LedgerError:
         print(_G_CONFIG)
         room = 1
-    shown: list[tuple[str, str, str]] = (
-        behind[:room] if len(behind) <= room else behind[:room - 1]
-    )
-    for rel, have, want in shown:
-        print(f"{rel} {have}, kit {want}: run {_sync_hint()}")
+    shown: list[str] = behind[:room] if len(behind) <= room else behind[:room - 1]
+    for line in shown:
+        print(f"{line}: run {_sync_hint()}")
     if len(shown) < len(behind):
         print(f"+{len(behind) - len(shown)} more: rk doctor")
     try:  # after the kit part; the hook passes every `spec: ` line (D1)

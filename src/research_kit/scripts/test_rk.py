@@ -722,6 +722,239 @@ def test_init_real_template() -> None:
         assert code == 0 and "up to date" in out, out
 
 
+# ---- the core AGENTS.md holds only the parts of the repo's own setup ----------
+
+VARIANTS: list[tuple[str, str, str]] = [
+    (g, m, p) for g in ("user", "orchestrator", "integrator")
+    for m in ("full", "light") for p in ("tracked", "local")
+]
+
+
+def _when(names: str, line: str) -> str:
+    return f"<!-- rk:when {names} -->\n{line}\n<!-- /rk:when -->\n"
+
+
+FAKE_PARTS: str = (
+    "<!-- research-kit: T1 -->\n# core\nrule A\n"
+    + _when("user", "user rule") + _when("orchestrator integrator", "worktree rule")
+    + _when("orchestrator tracked", "ledger rule") + _when("full", "stage rule")
+    + _when("light", "no stages") + _when("local", "local rule") + "tail\n"
+    + FAKE_CORE[FAKE_CORE.index("## Project appendix"):]
+)
+
+
+def _fake_lines(git: str, mode: str, pm: str) -> list[str]:
+    """The generic lines FAKE_PARTS gives a repo with these values."""
+    return [
+        "<!-- research-kit: T1 -->",
+        f"<!-- rk:written-for git={git} mode={mode} pm={pm} -->", "# core", "rule A",
+        *["user rule"] * (git == "user"), *["worktree rule"] * (git != "user"),
+        *["ledger rule"] * (git == "orchestrator" and pm == "tracked"),
+        "stage rule" if mode == "full" else "no stages",
+        *["local rule"] * (pm == "local"), "tail",
+    ]
+
+
+def _parts_repo(root: Path) -> Path:
+    repo: Path = setup(root)
+    (rk.TEMPLATE_DIR / "AGENTS.md").write_text(FAKE_PARTS)
+    return repo
+
+
+def _generic(repo: Path) -> list[str]:
+    return rk.split((repo / "AGENTS.md").read_text(), "repo")[0].splitlines()
+
+
+def _edit(repo: Path, old: str, new: str) -> None:
+    path: Path = repo / "AGENTS.md"
+    text: str = path.read_text()
+    assert old in text, old
+    path.write_text(text.replace(old, new, 1))
+
+
+def _behind(repo: Path) -> list[str]:
+    """What the doctor lists as a rule file behind the kit."""
+    out: str = run(rk.ledger.main, ["doctor", "--repo", str(repo)])[1]
+    m: re.Match[str] | None = re.search(
+        r"(?m)^SOFT rule file behind the kit .*\n((?:  .*\n)+)", out
+    )
+    return [ln.strip() for ln in m.group(1).splitlines()] if m else []
+
+
+def test_init_writes_only_the_parts_of_the_setup() -> None:
+    for git, mode, pm in VARIANTS:
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = _parts_repo(Path(d))
+            code, out = runk(rk.cmd_init, repo, ["paper"], mode, git, pm=pm)
+            if (git, pm) == ("integrator", "tracked"):
+                assert code == 1 and out == rk._INTEGRATOR_REFUSAL + "\n", out
+                head: str = rk.split(rk.render_core(
+                    FAKE_PARTS, {"git": git, "mode": mode, "pm": pm}), "t")[0]
+                assert head.splitlines() == _fake_lines(git, mode, pm), head
+                continue
+            assert code == 0, out
+            assert _generic(repo) == _fake_lines(git, mode, pm), _generic(repo)
+            assert _behind(repo) == [], (git, mode, pm)
+            assert "up to date" in runk(rk.cmd_sync, repo, False, False)[1]
+
+
+def test_switched_setup_is_named_by_the_doctor_and_mended_by_sync() -> None:
+    """Every ordered pair of variants a repo may have: the appendix and the config
+    change, the doctor says which value, sync mends it and drops nothing."""
+    allowed: list[tuple[str, str, str]] = [
+        v for v in VARIANTS if (v[0], v[2]) != ("integrator", "tracked")
+    ]
+    for old in allowed:
+        for new in allowed:
+            if old == new:
+                continue
+            with tempfile.TemporaryDirectory() as d:
+                repo: Path = _parts_repo(Path(d))
+                assert runk(rk.cmd_init, repo, ["paper"], old[1], old[0],
+                            pm=old[2])[0] == 0
+                _edit(repo, f"Git policy: {old[0]} commits",
+                      f"Git policy: {new[0]} commits")
+                _edit(repo, f"Mode: {old[1]}", f"Mode: {new[1]}")
+                (repo / "pm/config.json").write_text(json.dumps({"pm": new[2]}))
+                want: str = ", ".join(
+                    f"{k}={b} (written for {a})"
+                    for k, a, b in zip(("git", "mode", "pm"), old, new) if a != b
+                )
+                assert _behind(repo) == [f"AGENTS.md does not fit {want}"], (old, new)
+                start: str = run(
+                    rk.ledger.main, ["doctor", "--start", "--repo", str(repo)])[1]
+                assert f"AGENTS.md does not fit {want}: run " in start, start
+                code, out = runk(rk.cmd_sync, repo, True, False)
+                assert code == 0 and "DROPPED" not in out, (old, new, out)
+                assert _generic(repo) == _fake_lines(*new), (old, new)
+                assert _behind(repo) == []
+
+
+def test_sync_flags_write_the_parts_of_the_new_value() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = _parts_repo(Path(d))
+        assert run(rk.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        code, out = run(rk.cmd_sync, repo, True, False, "local", "integrator")
+        assert code == 0 and "DROPPED" not in out, out
+        assert _generic(repo) == _fake_lines("integrator", "full", "local")
+        code, out = run(rk.cmd_sync, repo, True, False, "tracked", "orchestrator")
+        assert code == 0 and "DROPPED" not in out, out
+        assert _generic(repo) == _fake_lines("orchestrator", "full", "tracked")
+
+
+def test_unknown_value_writes_every_part_of_the_axis() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = _parts_repo(Path(d))
+        assert run(rk.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        assert "note:" not in run(rk.cmd_sync, repo, False, False)[1]
+        _edit(repo, "Git policy: user commits", "Git policy: we all commit")
+        assert _behind(repo) == ["AGENTS.md does not fit git=? (written for user)"]
+        code, out = run(rk.cmd_sync, repo, True, False)
+        note: str = ("note: rk does not know the appendix line `Git policy: we all "
+                     "commit`, so the rules of every git policy are written")
+        assert code == 0 and out.count(note) == 1 and "DROPPED" not in out, out
+        got: list[str] = _generic(repo)
+        assert got[1] == "<!-- rk:written-for git=all mode=full pm=tracked -->", got
+        for rule in ("user rule", "worktree rule", "ledger rule", "stage rule"):
+            assert rule in got, rule
+        assert "no stages" not in got and _behind(repo) == []
+        out = run(rk.cmd_sync, repo, False, False)[1]
+        assert note in out and "up to date" in out, out
+        _edit(repo, "Mode: full\n", "")
+        out = run(rk.cmd_sync, repo, True, False)[1]
+        assert "has no `Mode:` line, so the rules of every mode are written" in out, out
+        assert "no stages" in _generic(repo) and "stage rule" in _generic(repo)
+
+
+def test_dropped_lists_own_lines_not_other_parts() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = _parts_repo(Path(d))
+        assert run(rk.cmd_init, repo, ["paper"], "full", "orchestrator")[0] == 0
+        _edit(repo, "ledger rule\n", "ledger rule\nmy own rule\n")
+        _edit(repo, "Git policy: orchestrator", "Git policy: user")
+        code, out = run(rk.cmd_sync, repo, True, False)
+        assert code == 2 and "DROPPED: 1 line(s)" in out, out
+        assert "  AGENTS.md | my own rule\n" in out, out
+
+
+def test_upgrade_writes_the_full_mode_rules() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = _parts_repo(Path(d))
+        assert run(rk.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+        code, out = run(rk.cmd_upgrade, repo)
+        assert code == 0 and "sync" not in out, out
+        assert _generic(repo) == _fake_lines("user", "full", "tracked")
+        assert _behind(repo) == []
+
+
+def test_upgrade_leaves_an_edited_or_older_file_to_sync() -> None:
+    for old, new in (("rule A\n", "rule A\nmy own rule\n"), ("T1 -->", "T0 -->")):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = _parts_repo(Path(d))
+            assert run(rk.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+            _edit(repo, old, new)
+            before: list[str] = _generic(repo)
+            code, out = run(rk.cmd_upgrade, repo)
+            assert code == 0 and "run sync" in out, out
+            assert rk.get_field(appendix(repo), "Mode") == "full"
+            assert (repo / "pm/stages").is_dir() and _generic(repo) == before
+            assert _behind(repo) == ["AGENTS.md does not fit mode=full (written for "
+                                     "light)"]
+
+
+def test_init_without_git_says_what_is_lost() -> None:
+    line: str = "no git repo: pm/ is not tracked, no worktrees, no tracing of the files"
+    for pm in ("tracked", "local"):
+        with tempfile.TemporaryDirectory() as d:
+            root: Path = Path(d)
+            (root / "a").mkdir()
+            out: str = runk(rk.cmd_init, setup(root / "a"), ["paper"], "light", "user",
+                            pm=pm)[1]
+            assert out.count(line) == 1, out
+            (root / "b").mkdir()
+            repo: Path = _git_repo(root / "b")
+            sub: Path = repo / "sub"
+            sub.mkdir()
+            for at in (repo, sub):  # a subfolder of a repo is in it
+                out = runk(rk.cmd_init, at, ["paper"], "light", "user", pm=pm)[1]
+                assert line not in out, out
+
+
+def test_core_template_variants() -> None:
+    """The shipped template: each of the 12 variants fits the cap, carries its own
+    rules, no marker, and no rule another part of the same file forbids."""
+    raw: str = (REAL_TEMPLATE / "AGENTS.md").read_text()
+    sizes: dict[tuple[str, str, str], int] = {}
+    for git, mode, pm in VARIANTS:
+        v: tuple[str, str, str] = (git, mode, pm)
+        text: str = rk.render_core(raw, {"git": git, "mode": mode, "pm": pm})
+        sizes[v] = len(text.encode("utf-8"))
+        assert "rk:when" not in text and "\n\n\n" not in text, v
+        assert text.splitlines()[1] == (
+            f"<!-- rk:written-for git={git} mode={mode} pm={pm} -->"), v
+        assert [f"`{p} commits`" in text for p in
+                ("user", "orchestrator", "integrator")] == [
+            git == "user", git != "user", git != "user"], v
+        assert ("The lead commits its own finished work unasked (the policy is the "
+                "user's yes)." in text) == (git != "user"), v
+        assert ("one worker = one task branch `t/<T-id>` = one worktree" in text) == (
+            git != "user"), v
+        assert ("`git add pm/ledger.jsonl`" in text) == (
+            git == "orchestrator" and pm == "tracked"), v
+        assert ("never committed or force-added" in text) == (pm == "local"), v
+        assert ("### 3.3 Briefing a stage" in text) == (mode == "full"), v
+        assert "rk upgrade" in text or mode == "full", v
+        for s in ("can wait for input", "`GIT_DIR` or `GIT_WORK_TREE`",
+                  "Never commit secrets", "config.json", "viewer-notes.jsonl",
+                  "inbox.jsonl", ".index/", "Commits and PR bodies carry no AI"):
+            assert s in text, (v, s)
+    assert max(sizes.values()) <= 24_576, sizes
+    assert sizes["user", "full", "tracked"] <= 24_541, sizes  # not above 0.3.7
+    kind: str = (REAL_TEMPLATE / "kinds/software.md").read_text()
+    sec: str = kind.split("## Git policy", 1)[1].split("\n## ", 1)[0]
+    assert len(sec.strip().splitlines()) == 1 and "section 7" in sec, sec
+
+
 def _block(repo: Path) -> str:
     return (repo / "CLAUDE.md").read_text()
 
@@ -1771,7 +2004,6 @@ def test_template_design_step_followup() -> None:
 # only (section 2 is a stub); the size cap is the release check's (D-295)
 def test_short_template_names_only_listed_commands() -> None:
     text: str = (REAL_TEMPLATE / "AGENTS.md").read_bytes().decode("utf-8")
-    assert len(text.encode("utf-8")) <= 24576, len(text.encode("utf-8"))
     usage: str = _rk_cli("--help").stdout
     m: re.Match[str] | None = re.search(r"\{([a-z,-]+)\}", usage)
     assert m is not None, usage

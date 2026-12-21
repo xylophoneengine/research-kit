@@ -15,8 +15,7 @@ from types import ModuleType
 
 HERE: Path = Path(__file__).resolve().parent
 RK_PY: Path = HERE / "rk.py"
-TEMPLATE: Path = HERE.parent / "template" / "AGENTS.md"
-CAP: int = 24576  # the size cap of the template AGENTS.md (bytes)
+CAP: int = 24576  # the size cap of the core AGENTS.md of each setup (bytes)
 ROLES: tuple[str, ...] = ("junior", "senior", "expert", "architect", "critic")
 DEFAULTS: dict[str, str] = {
     "junior": "Tier junior: claude, haiku, effort high",
@@ -213,9 +212,9 @@ def test_init_writes_the_five_lines_and_sync_keeps_them() -> None:
 
 
 def test_the_template_carries_no_tier_text_and_stays_under_the_cap() -> None:
-    raw: bytes = TEMPLATE.read_bytes()
-    assert len(raw) <= CAP, len(raw)
-    assert "Tier " not in raw.decode("utf-8").replace("Tier-", ""), "tier text"
+    for setup, text in rk.core_variants().items():
+        assert len(text.encode("utf-8")) <= CAP, (setup, len(text.encode("utf-8")))
+        assert "Tier " not in text.replace("Tier-", ""), "tier text"
 
 
 def main() -> int:

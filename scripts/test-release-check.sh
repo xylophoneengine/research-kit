@@ -307,10 +307,10 @@ put adapters/plugin/plugin.json '{"name": "research-kit", "version": "0.1.0"}'
 git commit -qm 'plugin: root manifest 0.1.0, VERSION 0.1.1'
 expect 1 'FAIL adapters/plugin/plugin.json has version 0.1.0 but src/research_kit/VERSION has 0.1.1' 'root plugin.json differing from VERSION fails' gate
 # 0.3.2 W9: with an rk core at the tip the gate runs the plain-shell proof
-# (plainshell.py scenario, then scan) on the export; a stub stands in for it here
+# (plainshell.py scenario, scan, size) on the export; a stub stands in for it here
 PSDIR=src/research_kit/scripts
-ps_stub() { # <exit of scenario> <exit of scan>: a plainshell.py that says so
-  printf '%s\n' 'import sys' "rc = {'scenario': $1, 'scan': $2}[sys.argv[1]]" \
+ps_stub() { # <exit of scenario> <exit of scan> [<exit of size>]: a plainshell.py that says so
+  printf '%s\n' 'import sys' "rc = {'scenario': $1, 'scan': $2, 'size': ${3:-0}}[sys.argv[1]]" \
     "print('plain-shell ' + sys.argv[1] + (': template/AGENTS.md:4: SendMessage' if rc else ': ok'))" \
     'sys.exit(rc)'
 }
@@ -323,7 +323,8 @@ git commit -qm 'core: 0.1.1'
 expect 0 'release_check: PASS' 'core-only change with bump' gate
 expect 0 'release_check: plain-shell scenario: ok' 'rk core at the tip: the plain-shell scenario runs' fgate
 expect 0 'release_check: plain-shell scan: ok' 'rk core at the tip: the plain-shell scan runs' fgate
-for ps in '1 0:scenario' '0 1:scan'; do
+expect 0 'release_check: plain-shell size: ok' 'rk core at the tip: the size check per setup runs' fgate
+for ps in '1 0:scenario' '0 1:scan' '0 0 1:size'; do
   branch "ps-${ps#*:}"
   bump 0.1.1
   put "$PSDIR/rk.py" '# core'
