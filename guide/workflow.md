@@ -21,7 +21,8 @@ goes into a spec file in the stage's `notes/`, and nothing is built until you
 say yes to it. Until you do, each session start reminds you that the stage
 "has no user decision labelled 02/SPEC" (your yes, logged under that label).
 
-**Closing a stage.** Say "close stage" or type `/rk-close`. The agent works
+**Closing a stage.** Say "close stage" (command `rk-close`;
+[how to type a command in your tool](../README.md#commands)). The agent works
 through a checklist:
 
 1. Runs the **Done when** check and pastes its output into the stage README.
@@ -40,14 +41,14 @@ through a checklist:
 
 ## Light and full mode
 
-You choose at `/rk-init`. Light mode has no stage folders, stage tables or
+You choose at the setup. Light mode has no stage folders, stage tables or
 close checklist; it keeps teams, critics, the ledger, logs and handoffs. Each
-work package still gets a Done when line. `/rk-upgrade` switches to full; there
+work package still gets a Done when line. `rk-upgrade` switches to full; there
 is no way back.
 
 ## Teams
 
-A team runs only when you ask: `/team <task>`, "get a team", or a role name
+A team runs only when you ask: "get a team", the `team` command, or a role name
 ("send juniors"). The lead proposes the work items and the team size; you
 confirm.
 
@@ -79,14 +80,14 @@ confirm.
   asked. The worker fixes; a problem still there after two fixes goes to you.
 - Teammates run only safe commands themselves and never delete; the rest goes
   to the lead, so every permission prompt reaches you ([safety.md](safety.md)).
-- One team task per session works best; `/clear` after it.
+- One team task per session works best; start a new session after it.
 
 ## Long sessions and compaction
 
 When the context fills, your tool compacts the conversation into a summary,
 and summaries lose details. research-kit keeps the facts in a handoff file.
 
-1. Say "get ready for compact" (or `/s-comp prepare`). The lead asks running
+1. Say "get ready for compact" (command `s-comp prepare`). The lead asks running
    agents for their state and uncommitted files, fills the handoff file in
    `pm/handoffs/compact/`, and gives you the line to type.
 2. Type that line: in Claude Code `/compact Read <path> first.`, in Codex,

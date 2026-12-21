@@ -73,8 +73,10 @@ next sync removes it.
 A rule of the template `AGENTS.md` for some setups only stands between the lines
 `<!-- rk:when <names> -->` and `<!-- /rk:when -->`, each alone on its line, never nested.
 Names: `user`, `orchestrator`, `integrator`; `full`, `light`; `tracked`, `local`. Names of
-one group mean "or", groups mean "and" (`orchestrator integrator tracked`). Every written
-setup must stay within 24 KiB (the release gate checks it).
+one group mean "or", groups mean "and" (`orchestrator integrator tracked`). Begin a git
+policy rule with the policy's name (`user commits`: ...): where the policy is unknown,
+the parts of all of them are written. Every written setup must stay within 24 KiB (the
+release gate checks it).
 <!-- rk:for claude-code -->
 Claude Code plugin update: `/plugin` -> update, after `rk` (the plugin's hooks need
 the newer rk).

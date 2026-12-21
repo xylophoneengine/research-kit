@@ -17,7 +17,7 @@ License: MIT (see `LICENSE`).
 - **Rules for your kind of project.** One short rule file per kind (paper,
   software, experiment, reverse-eng, thesis; see [Project kinds](#project-kinds))
   on top of a shared process file, `AGENTS.md`.
-- **Agent teams on request.** `/team <task>` splits a job across named agents,
+- **Agent teams on request.** Ask for a team and a job is split across named agents,
   smaller models for simple work and stronger ones for hard work; critics
   review the result before you see it.
 - **One project record.** Tasks, decisions and open questions go into one
@@ -94,14 +94,14 @@ says nothing at the start, unless `rk` is missing or too old. Trust the folder w
 Vibe asks (headless: `--trust`); without it Vibe does not read `AGENTS.md`. The hooks
 look for `rk` in `$RK_BIN`, on `PATH`, then at `~/.local/bin/rk`. More in [guide/install.md](guide/install.md).
 
-`/team` needs Claude Code's agent teams. Add this to `~/.claude/settings.json`
-(merge it into an existing `env` block):
+In Claude Code a team needs its agent teams switched on. Add this to
+`~/.claude/settings.json` (merge it into an existing `env` block):
 
 ```json
 { "env": { "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1" } }
 ```
 
-Restart Claude Code and check with `rk --version`. pipx, Windows, updates and
+Restart your tool and check `rk` with `rk --version`. pipx, Windows, updates and
 the optional meaning-based search: [guide/install.md](guide/install.md).
 
 **Updating from 0.3.1 or older:** upgrade `rk` first, then the plugin, then
@@ -114,15 +114,19 @@ next session start; if `/plugin` still lists it, run
 
 ## Start a project
 
-1. Open Claude Code in your project folder (it must be a git repo) and type
-   `/rk-init`. Pick the kinds, `full` or `light` mode (both explained below),
-   and whether you or the agent makes the git commits.
+1. Open your agent in your project folder and say "set up this folder with
+   research-kit". Pick the kinds, `full` or `light` mode (both explained below),
+   and whether you or the agent makes the git commits. In a folder without git it
+   offers `git init` first. Without git the kit works too, but `pm/` has no history,
+   there are no worktrees, and nobody can trace which files a task changed.
 2. Start a new session so the rules load.
 3. Open a stage, one piece of work: say "open stage: calibration".
-4. Work with the agent alone, or type `/team <task>` for a team.
-5. When the work is done, say "close stage" (or `/rk-close`).
+4. Work with the agent alone, or ask for a team.
+5. When the work is done, say "close stage".
 
-Not sure what to do next? Type `/rk` for a menu that fits your repo's state.
+Not sure what to do next? Ask for the research-kit menu; it fits your repo's state.
+Each of these is also a command: [Commands](#commands) shows how to type one in
+your tool.
 
 ## How a stage runs
 
@@ -134,33 +138,33 @@ sign-off. Nothing is built before you approve the plan (the spec).
 flowchart TD
   A["You: open a stage"] --> B["Agent writes BRIEF.md<br/>with a Done when check"]
   B --> C["Design talk with you;<br/>you approve the spec"]
-  C --> D["Work: the agent alone,<br/>or /team if you ask"]
+  C --> D["Work: the agent alone,<br/>or a team if you ask"]
   D --> E{"Done when check<br/>passes?"}
   E -- no --> D
-  E -- yes --> F["/rk-close: checklist,<br/>your sign-off"]
+  E -- yes --> F["close stage: checklist,<br/>your sign-off"]
   F --> G["Stage frozen: record written,<br/>finished branches cleaned up"]
   G --> A
   D -. "long session" .-> H["get ready for compact:<br/>handoff file, then /compact"]
   H -.-> D
 ```
 
-When a long session fills Claude's context, say "get ready for compact": the
+When a long session fills the agent's context, say "get ready for compact": the
 agent writes a handoff file and picks up from it after `/compact`.
 
 **Light or full mode.** Full mode has stage folders and the close checklist.
 Light mode keeps the ledger, teams and critics but drops the stage paperwork,
-for small repos. `/rk-upgrade` turns light into full. More on stages, teams and
+for small repos. Say "upgrade to full mode" to turn light into full. More on stages, teams and
 long sessions: [guide/workflow.md](guide/workflow.md).
 
 ## How a team works
 
 You call a team only when you want one; otherwise the agent works with you
-alone. Type `/team <task>`, or set the size yourself:
-`/team juniors=2 critics=1 <task>`.
+alone. Say "get a team for <task>", or set the size yourself: "a team with
+juniors=2 critics=1 for <task>".
 
 ```mermaid
 flowchart TD
-  U["You: /team task"] --> L["Lead: goal, work items,<br/>team size (you confirm)"]
+  U["You: ask for a team"] --> L["Lead: goal, work items,<br/>team size (you confirm)"]
   L -.-> A["Architect (Fable, optional):<br/>one design file"]
   L --> W["Workers: juniors (Haiku),<br/>seniors (Sonnet), experts (Opus)"]
   A -.-> W
@@ -176,7 +180,7 @@ flowchart TD
 The lead is your main session: it plans, writes the briefs and reports back.
 Workers write their results to files, so long output never fills the lead's
 context. Critics only review; the worker who made a mistake fixes it.
-A team uses much more of your Claude usage than working alone, since every
+A team uses much more of your plan's usage than working alone, since every
 teammate is its own session: call one for big or risky jobs.
 
 The models in the diagram are the Claude Code defaults. The `Tier` lines in the
@@ -199,7 +203,7 @@ in the current harness, and `rk guide <topic>` prints the long texts.
 ## Where things are kept
 
 Everything lives in the `pm/` folder of your repo and its record is committed
-with it, unless you chose local-only `pm/` at `/rk-init`. The ledger is the only source
+with it, unless you chose local-only `pm/` at the setup. The ledger is the only source
 of truth; the rest is read from it.
 
 ```mermaid
@@ -224,7 +228,7 @@ edits. Every write prints a receipt such as
 
 The kit's own layout (for contributors, see [guide/development.md](guide/development.md)):
 `adapters/plugin/` is the plugin for Claude Code, Codex, opencode and Mistral Vibe (hooks,
-skills, commands, agents; one manifest folder for each of the first two, one
+skills, agents; one manifest folder for each of the first two, one
 JavaScript file for opencode, a root `plugin.json` and a hooks file for Vibe); it calls `rk`. `src/research_kit/` is the `rk` package: its scripts,
 the `AGENTS.md` and kind templates, the guide texts that `rk guide` prints, and
 the capability files for each harness. research-kit-lit's Zotero skill and agent
@@ -232,8 +236,9 @@ are in the plugin now; its preflight script is in rk's `tools/`.
 
 ## The viewer
 
-Type `/rk-viewer` (or run `rk ui`). Your browser opens a page on your own
-machine that shows the ledger live.
+Say "open the ledger viewer", or run `rk ui` from the repo root in your own terminal:
+that works with every tool. Your browser opens a page on your own machine that shows
+the ledger live.
 
 ![A running task in the detail pane: its description, your note, an agent's note and its history](assets/entry-detail.png)
 
@@ -254,28 +259,38 @@ machine that shows the ledger live.
 
 The viewer never writes the ledger. It listens on 127.0.0.1 only but has no
 login: anyone logged in to this machine can reach it while it runs
-([guide/safety.md](guide/safety.md)). `/rk-viewer stop` ends it.
+([guide/safety.md](guide/safety.md)). Say "stop the viewer" to end it, or press
+Ctrl-C in the terminal it runs in.
 
 ## Commands
 
-Slash commands (if a short name clashes, the full name
-`/research-kit:<name>` always works):
+Plain words work in every tool ("sync the rule files", "close stage"). To start a
+command by its name, for example `rk-sync`:
+
+| Tool | Type |
+|---|---|
+| Claude Code | `/rk-sync`; if another command has that name, `/research-kit:rk-sync` |
+| Codex | `$`, then pick it from the list (or `/skills`) |
+| opencode | `@rk-sync` (or `/skills`, then pick it) |
+| Mistral Vibe | `/research-kit:rk-sync` |
+
+Words after the name go with it, such as `stop` after `rk-viewer`.
 
 | Command | Does |
 |---|---|
-| `/rk` | Menu: shows what you can do in this repo now. Start here. |
-| `/rk-init` | Sets up a repo: kinds, mode, who commits. |
-| `/rk-add-kind <kind>` | Adds another project kind. |
-| `/rk-upgrade` | Turns light mode into full mode. |
-| `/rk-sync` | Updates `AGENTS.md` and the kind files after a kit update. |
-| `/rk-close` | Closes a stage with the checklist and your sign-off. |
-| `/rk-doctor` | Checks the ledger and its file references (read-only). |
-| `/rk-viewer`, `/rk-viewer stop` | Starts or stops the viewer. |
-| `/s-comp prepare`, `/s-comp resume` | Handoff before and after `/compact`. |
-| `/team <task>` | Runs a task with a team. |
+| `rk` | Menu: shows what you can do in this repo now. Start here. |
+| `rk-init` | Sets up a repo: kinds, mode, who commits. |
+| `rk-add-kind <kind>` | Adds another project kind. |
+| `rk-upgrade` | Turns light mode into full mode. |
+| `rk-sync` | Updates `AGENTS.md` and the kind files after a kit update. |
+| `rk-close` | Closes a stage with the checklist and your sign-off. |
+| `rk-doctor` | Checks the ledger and its file references (read-only). |
+| `rk-viewer`, `rk-viewer stop` | Starts or stops the viewer. |
+| `s-comp prepare`, `s-comp resume` | Handoff before and after `/compact`. |
+| `team <task>` | Runs a task with a team. |
 
-`rk` commands for reading the record yourself, and for the team and the
-harness:
+In a terminal, `rk` itself has commands for reading the record yourself, and for
+the team and the harness:
 
 | Command | Does |
 |---|---|

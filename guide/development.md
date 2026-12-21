@@ -18,7 +18,7 @@
   (every hook runs it) with `hooks/hooks.json` (Claude Code),
   `hooks/codex-hooks.json` (Codex) and `ai.mistral.vibe/hooks.toml` (Vibe), each
   setting `RK_HARNESS` for its tool (opencode loads `opencode/research-kit.js`), short
-  skills that point at `rk guide <topic>` (Zotero included), commands, agents,
+  skills that point at `rk guide <topic>` (Zotero and the commands included), agents,
   and the hook tests. It holds no copy of the core; it calls `rk`. The root
   `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` point
   the two marketplaces at this folder.
@@ -105,4 +105,4 @@ push for personal data once, also when the stamp is reused; for a new tag or a
 first `main` a full gate run scans again.
 
 To change a generic rule, edit the template, bump its stamp line and the
-version, release, then run `/rk-sync` in each repo.
+version, release, then run the `rk-sync` command in each repo.
