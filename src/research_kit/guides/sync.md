@@ -23,7 +23,7 @@ Claude Code: `/rk-sync` runs this guide.
    another setup are never listed). `up to date` = done. A `note:` line about
    `Git policy:` or `Mode:` = the appendix line is missing or rk does not know its
    value, so the rules of every value are written (`all` in line 2): correct the
-   line with the user, then rerun. `sync <repo_dir> --git user|orchestrator|integrator [--write]` switches the git policy, line and rules. `sync <repo_dir> --pm local|tracked [--write]` switches the repo: `local` writes `pm/config.json` and the exclude block, no `.gitignore` or `.gitattributes`; it is refused (exit 1, nothing written) while `pm/` has files in git, which the user untracks first. A repo that already excludes `/pm/`, `/AGENTS.md`, `/CLAUDE.md` and `/**/_dry/` by hand gets a second copy of them in the block; the hand lines can then go.
+   line with the user, then rerun. Until `Git policy:` is corrected, `user commits` holds. `sync <repo_dir> --git user|orchestrator|integrator [--write]` switches the git policy, line and rules. `sync <repo_dir> --pm local|tracked [--write]` switches the repo: `local` writes `pm/config.json` and the exclude block, no `.gitignore` or `.gitattributes`; it is refused (exit 1, nothing written) while `pm/` has files in git, which the user untracks first. A repo that already excludes `/pm/`, `/AGENTS.md`, `/CLAUDE.md` and `/**/_dry/` by hand gets a second copy of them in the block; the hand lines can then go.
    A repo with the legacy (pre-research-kit) stamp is migrated: `AGENTS.md` is
    rewritten, `pm/` (folders, skeleton files, among them an empty
    `pm/ledger.jsonl`), `pm/kinds/paper.md` and the
@@ -69,6 +69,12 @@ version (installed users stay on the old version until it changes), push, let
 users update `rk` (`uv tool upgrade research-kit`) and then the agent tool's
 plugin, then sync each repo. Never fix a generic rule only in one repo copy: the
 next sync removes it.
+
+A rule of the template `AGENTS.md` for some setups only stands between the lines
+`<!-- rk:when <names> -->` and `<!-- /rk:when -->`, each alone on its line, never nested.
+Names: `user`, `orchestrator`, `integrator`; `full`, `light`; `tracked`, `local`. Names of
+one group mean "or", groups mean "and" (`orchestrator integrator tracked`). Every written
+setup must stay within 24 KiB (the release gate checks it).
 <!-- rk:for claude-code -->
 Claude Code plugin update: `/plugin` -> update, after `rk` (the plugin's hooks need
 the newer rk).

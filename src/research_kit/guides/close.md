@@ -107,7 +107,7 @@ Each step names its owner; other texts cite the steps by number.
    what it names, rerun. The stage's `LEDGER.md` and the other views are
    generated from the ledger at close: never edit them; a correction is a new
    ledger event in the current stage. Why: a hand-kept copy drifts from the ledger.
-9. Worktrees and branches (lead; no git repo: skip it): `rk teardown --stage S-<n>`
+9. Worktrees and branches (lead; no git repo or `user commits`: skip it): `rk teardown --stage S-<n>`
    prints the plan (add `--base <branch>` when the stage landed on another branch
    than `pm/config.json` `base`); then the same line with `--run`, by whom and with
    whose yes as the plan's last line says, only once no live teammate works in a

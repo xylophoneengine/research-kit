@@ -253,7 +253,8 @@ Run `upgrade <repo_dir>`. It sets `Mode: full`, creates `pm/stages/` and writes 
 full mode rules into `AGENTS.md`. If the text above the appendix was edited or is of
 another kit version, it leaves that text alone and says to run `sync <repo_dir>`: do
 that next (`rk guide sync`), full mode rules may be missing until then.
-Output "already full" = nothing to do. Never downgrade a repo with closed stages.
+Output "already full" = nothing to do. `integrator commits` with a tracked `pm/` is
+refused (exit 1, nothing written): ask the user which `sync` flag it names to use. Never downgrade a repo with closed stages.
 
 ## Optional skills
 

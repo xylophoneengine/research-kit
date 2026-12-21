@@ -67,13 +67,18 @@ guard refuses a teammate's run; read-only, never prints a key; ships with rk):
     python3 -I {{PATH:preflight.py}}
 
 It checks: desktop running, local API 127.0.0.1:23119 answers, desktop file
-sync protocol = webdav (prefs.js), MCP env masks ZOTERO_API_KEY to "" and has
-ZOTERO_LOCAL + sqlite backend, local write key held, web key present for the
+sync protocol = webdav (prefs.js), local write key held, web key present for the
 /file check, group libraries. Verdict OK or ASK_USER (exit 0 / 1).
 ASK_USER = stop, relay the listed reasons to the user.
+<!-- rk:for claude-code -->
+It also checks the MCP env in Claude Code's config: ZOTERO_API_KEY masked to "",
+ZOTERO_LOCAL on, sqlite backend. `WARN mcp-config` = no Zotero server found there: the
+MCP step decides, no write before both of its lines show.
+<!-- /rk:for -->
 <!-- rk:for codex none opencode vibe -->
-It cannot see this tool's MCP settings (`WARN mcp-config`, the verdict can still be
-OK): the MCP step decides, no write before both of its lines show.
+It cannot see this tool's MCP settings (`WARN mcp-config`, or `mcp-` lines about
+another tool's config; the verdict can still be OK): the MCP step decides, no write
+before both of its lines show.
 <!-- /rk:for -->
 
 MCP side (the shell cannot see the live MCP env): call
