@@ -96,7 +96,7 @@ pm/
 
 Kind-specific folders are named in the kind file. Nothing else sits in `pm/` root.
 <!-- rk:when local -->
-Local only here: nothing in this tree is committed (7).
+Local only here: nothing in `pm/` is committed (7).
 <!-- /rk:when -->
 
 ### 4.1 pm/README.md = finding aid, not narrative
