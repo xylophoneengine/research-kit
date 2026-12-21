@@ -1007,9 +1007,13 @@ def cmd_upgrade(repo_dir: Path) -> int:
     if cfg is None:
         return 1
     head, app = split(text, "repo AGENTS.md")
-    if get_field(app, "Mode") == "full":
+    now: dict[str, str] = ledger.appendix_values(app)
+    if now["mode"] == "full":
         print("already full; nothing to do")
         return 0
+    if now["git"] == "integrator" and cfg["pm"] != "local":  # as init and sync do
+        print(f"{_INTEGRATOR_APPENDIX_REFUSAL} (both are flags of: sync {repo_dir})")
+        return 1
     app = set_field(app, "Mode", "full")
     template: str = _read(TEMPLATE_DIR / "AGENTS.md")
     # the kit's own text of this version, unedited: it can be written anew
@@ -1199,8 +1203,7 @@ def cmd_sync(
     if compact_changed:
         print(f"\n== CLAUDE.md == Compact Instructions block\n{compact_diff}")
 
-    mode: str = get_field(app, "Mode") or "light"
-    dirs, files = _missing(repo_dir, mode)
+    dirs, files = _missing(repo_dir, values["mode"] or "light")
     for d in dirs:
         print(f"create dir {d.relative_to(repo_dir)}/")
     for _src, dst in files:

@@ -902,6 +902,33 @@ def test_upgrade_leaves_an_edited_or_older_file_to_sync() -> None:
                                      "light)"]
 
 
+def test_upgrade_refuses_integrator_with_a_tracked_pm() -> None:
+    """As init and sync do: rk writes no file for that setup."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = _parts_repo(Path(d))
+        assert run(rk.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+        _edit(repo, "Git policy: user commits", "Git policy: integrator commits")
+        before: bytes = (repo / "AGENTS.md").read_bytes()
+        code, out = run(rk.cmd_upgrade, repo)
+        assert code == 1 and rk._INTEGRATOR_APPENDIX_REFUSAL in out, out
+        assert f"sync {repo}" in out, out  # the flags the text names are sync's
+        assert (repo / "AGENTS.md").read_bytes() == before
+        assert not (repo / "pm/stages").exists()
+
+
+def test_mode_line_with_a_remark_counts_for_upgrade_and_sync() -> None:
+    line: str = "Mode: full (since May)"
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = _parts_repo(Path(d))
+        assert run(rk.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+        _edit(repo, "Mode: light", line)
+        assert run(rk.cmd_sync, repo, True, False)[0] == 0
+        assert (repo / "pm/stages").is_dir()
+        code, out = run(rk.cmd_upgrade, repo)
+        assert code == 0 and "already full" in out, out
+        assert line in appendix(repo)
+
+
 def test_init_without_git_says_what_is_lost() -> None:
     line: str = "no git repo: pm/ is not tracked, no worktrees, no tracing of the files"
     for pm in ("tracked", "local"):
@@ -932,9 +959,9 @@ def test_core_template_variants() -> None:
         assert "rk:when" not in text and "\n\n\n" not in text, v
         assert text.splitlines()[1] == (
             f"<!-- rk:written-for git={git} mode={mode} pm={pm} -->"), v
-        assert [f"`{p} commits`" in text for p in
+        assert [f"\n- `{p} commits`: " in text for p in  # `user commits` is the default
                 ("user", "orchestrator", "integrator")] == [
-            git == "user", git != "user", git != "user"], v
+            git == p for p in ("user", "orchestrator", "integrator")], v
         assert ("The lead commits its own finished work unasked (the policy is the "
                 "user's yes)." in text) == (git != "user"), v
         assert ("one worker = one task branch `t/<T-id>` = one worktree" in text) == (
@@ -944,6 +971,16 @@ def test_core_template_variants() -> None:
         assert ("never committed or force-added" in text) == (pm == "local"), v
         assert ("### 3.3 Briefing a stage" in text) == (mode == "full"), v
         assert "rk upgrade" in text or mode == "full", v
+        assert ("only the lead merges a branch, once no BLOCKING finding is open"
+                in text) == (git != "user"), v
+        assert ("commits only there and on its implementers' branches" in text) == (
+            git == "integrator"), v
+        assert "none, or one rk does not know: `user commits`" in text, v
+        assert "then `rk teardown`" not in text, v
+        assert ("the user commits it: name `pm/ledger.jsonl`" in text) == (
+            git == "user" and pm == "tracked"), v
+        assert "Stage rules stay" not in text, v
+        assert "stop every process you start, by pid" in text, v
         for s in ("can wait for input", "`GIT_DIR` or `GIT_WORK_TREE`",
                   "Never commit secrets", "config.json", "viewer-notes.jsonl",
                   "inbox.jsonl", ".index/", "Commits and PR bodies carry no AI"):
