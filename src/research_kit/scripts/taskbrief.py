@@ -166,13 +166,11 @@ def render(
 ) -> str:
     """`template` for the repo's `setup` (ledger.core_values, for its rk:when parts)
     and for `harness` (guide.py: its parts, the verb forms), then each [[key]] filled
-    from `values` in one pass, so a value is never read as a token. An unknown git
-    policy reads as orchestrator: "" would keep the parts of every policy, and they
-    contradict each other."""
+    from `values` in one pass, so a value is never read as a token. A missing or
+    unknown git policy is `user commits`, as core section 7 says: "" would keep the
+    parts of every policy, and they contradict each other."""
     guide: ModuleType = _sibling("rk_guide", "guide.py")
-    text: str = guide.select_setup(
-        template, {**setup, "git": setup["git"] or "orchestrator"}
-    )
+    text: str = guide.select_setup(template, {**setup, "git": setup["git"] or "user"})
     return SLOT_RE.sub(lambda m: values[m.group(1)], guide.render(text, harness))
 
 

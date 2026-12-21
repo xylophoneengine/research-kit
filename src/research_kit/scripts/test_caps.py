@@ -446,6 +446,13 @@ def test_session_start_names_the_rule_files_a_worktree_lacks() -> None:
     assert said(main) == []
     rc, out, _ = rk(["session-start", "--budget", "500"], wt, RK_HARNESS="none")
     assert rc == 0 and len(out) <= 500, len(out)
+    # only what the worktree lacks is named
+    (wt / "AGENTS.md").write_text("its own\n")
+    assert said(wt / "sub") == [want.replace(f"{main}/AGENTS.md, ", "")]
+    (wt / "pm" / "kinds").mkdir(parents=True)
+    for kind in ("software", "paper"):
+        (wt / "pm" / "kinds" / f"{kind}.md").write_text(f"# Kind: {kind}\n")
+    assert said(wt) == []
 
 
 def test_session_start_outside_a_ledger_prints_nothing() -> None:

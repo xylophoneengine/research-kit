@@ -103,6 +103,9 @@ class Config(unittest.TestCase):
             self.assertTrue(row.startswith("WARN"), out)
             self.assertIn("MCP step", row)
             self.assertIn("no write before", row)
+            self.assertEqual(  # an exported key is named, never shown
+                "the shell exports ZOTERO_API_KEY: a server that does not mask it "
+                "is hybrid" in row, "ZOTERO_API_KEY" in env, row)
             # a teammate's brief gets the verdict line alone: it must say so itself
             self.assertIn(
                 "VERDICT: OK (shell side, MCP mode and web key unchecked)", out
@@ -136,6 +139,21 @@ class Config(unittest.TestCase):
         self.assertNotIn("WARN", out)
         self.assertNotIn("FAIL", out)
         self.assertIn("VERDICT: OK (shell side). ", out)
+
+    def test_claude_codes_config_says_nothing_about_another_tool(self) -> None:
+        """Right settings in Claude Code's file: the tool in use has its own server,
+        so its mode and web key stay unchecked, in the row and in the verdict."""
+        for tool in ("codex", "opencode", "vibe", "none"):
+            rc, out = self.verdict(
+                {"env": GOOD}, RK_HARNESS=tool, ZOTERO_API_KEY="secret")
+            self.assertEqual(rc, 0, out)
+            row: str = self.line(out, "mcp-config")
+            self.assertTrue(row.startswith("WARN"), out)
+            self.assertNotIn("no zotero server", row)  # there is one
+            self.assertIn("the shell exports ZOTERO_API_KEY", row)
+            self.assertIn(
+                "VERDICT: OK (shell side, MCP mode and web key unchecked)", out)
+            self.assertNotIn("secret", out)
 
     def test_toolsearch_only_under_claude_code(self) -> None:
         for tool in ("claude-code", "codex", "opencode", "vibe", "none"):

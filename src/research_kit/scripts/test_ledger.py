@@ -9106,6 +9106,13 @@ def test_spec_start_line() -> None:
         assert start_lines(two) == [kit, l2]
         assert lrun(two, *add, "--owner", "user", "--label", "02/SPEC")[0] == 0
         assert start_lines(two) == [kit]
+        # light mode with an old open stage: its AGENTS.md has no section 3.3
+        old: Path = new_repo(root / "old")
+        assert lrun(old, "add", "stage", "software-x", "--open")[0] == 0
+        for mode, lines in (("full", [want]), ("light", []), ("odd", [want])):
+            (old / "AGENTS.md").write_text(f"## Project appendix\n\nMode: {mode}\n")
+            got: list[str] = [x for x in start_lines(old) if x.startswith("spec: ")]
+            assert got == lines, (mode, got)
 
 
 # R3 (I2): the stage code is the title up to the first `-` (03b); an open

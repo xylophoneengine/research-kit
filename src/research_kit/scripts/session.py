@@ -314,9 +314,9 @@ def _verb_line() -> str:
 
 
 def _rules_line(repo: Path) -> str:
-    """Where the rule files of ledger repo `repo` are, when the current folder lies in
-    a linked worktree of it and pm/ is local only: AGENTS.md and pm/kinds/ are not in
-    git then, so the worktree lacks them. '' elsewhere, and when it cannot be told."""
+    """Where the rule files of ledger repo `repo` are that the current folder's linked
+    worktree lacks, when pm/ is local only: AGENTS.md and pm/kinds/ are not in git
+    then. '' elsewhere, when it lacks none, and when it cannot be told."""
     try:
         led: ModuleType = _sibling("rk_ledger", "ledger.py")
         here: Path = Path.cwd().resolve()
@@ -330,7 +330,10 @@ def _rules_line(repo: Path) -> str:
         files: list[Path] = [
             main / "AGENTS.md", *sorted((main / "pm" / "kinds").glob("*.md"))
         ]
-        names: str = ", ".join(str(p) for p in files if p.is_file())
+        names: str = ", ".join(
+            str(p) for p in files
+            if p.is_file() and not (top / p.relative_to(main)).is_file()
+        )
     except Exception:  # noqa: BLE001 - no line rather than no start block
         return ""
     return f"rules (not in this worktree, read them there): {names}" if names else ""

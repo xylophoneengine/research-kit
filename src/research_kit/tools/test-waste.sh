@@ -244,6 +244,46 @@ run no nogit_broken_git c t "$r/dead/h"
 exists nogit "$r/dead/h"; exists nogit "$r/inner/pm/ledger.jsonl"
 run no nogit_no_ledger c t "$T/norepo/f"
 grep -q "git repo" "$LOG" && grep -q "pm/ledger.jsonl" "$LOG" || bad "nogit_no_ledger: message"
+# no .git marks an inner project further down: its ledger does
+mkdir -p "$r/old/deep/pm"; : > "$r/old/deep/pm/ledger.jsonl"
+run no nogit_holds_a_project c t "$r/old"
+exists nogit_holds_a_project "$r/old/deep/pm/ledger.jsonl"
+# the root's own ledger, without git and with it
+run no nogit_own_ledger c t "$r/pm/ledger.jsonl"
+exists nogit_own_ledger "$r/pm/ledger.jsonl"
+r="$T/gitledger"; mkrepo "$r" pm; : > "$r/pm/ledger.jsonl"
+run no git_own_ledger c t "$r/pm/ledger.jsonl"
+exists git_own_ledger "$r/pm/ledger.jsonl"
+# a folder find cannot read all of: a hit counts all the same, and no hit proves nothing
+if [ "$(id -u)" = 0 ]; then
+  echo "SKIP unreadable folders: root reads everything"
+else
+  for kind in git nogit; do
+    r="$T/unread-$kind"; mkdir -p "$r/pm"; : > "$r/pm/ledger.jsonl"
+    if [ "$kind" = git ]; then mkrepo "$r" pm; fi
+    for d in env inner none; do mkdir -p "$r/$d"/{a,b,c,d,e,f,g,h}; done
+    mkdir -p "$r/env/m" "$r/inner/m/pm"
+    echo k > "$r/env/m/.env"; : > "$r/inner/m/pm/ledger.jsonl"
+    chmod 000 "$r"/{env,inner,none}/[a-h]
+    run no "unread_${kind}_env" c t "$r/env"
+    # without git the search for a ledger comes first and already meets [a-h]
+    if [ "$kind" = git ]; then want="holds .env"; else want="cannot be read"; fi
+    grep -q "$want" "$LOG" || bad "unread_${kind}_env: message"
+    run no "unread_${kind}_none" c t "$r/none"
+    grep -q "cannot be read" "$LOG" || bad "unread_${kind}_none: message"
+    run no "unread_${kind}_inner" c t "$r/inner"
+    if [ "$kind" = nogit ]; then
+      grep -q "project of its own" "$LOG" || bad "unread_nogit_inner: message"
+    fi
+    chmod -R u+rwx "$r"
+    exists "unread_$kind" "$r/env/m/.env"; exists "unread_$kind" "$r/none/a"
+    run ok "unread_${kind}_readable_again" c t "$r/none"
+  done
+fi
+# a home folder with a ledger is no root for what lies in no repo (~/.ssh)
+r="$T/homeroot"; mkdir -p "$r/pm" "$r/.ssh"; : > "$r/pm/ledger.jsonl"; echo k > "$r/.ssh/id"
+HOME="$r" run no nogit_home c t "$r/.ssh"
+exists nogit_home "$r/.ssh/id"
 
 # DB-241: a passing run removes its temp repos (symlinks inside point outside and are
 # not followed); a failing run keeps them and says where, for a look

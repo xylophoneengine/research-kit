@@ -15,8 +15,10 @@
 # refuses the repo root, nested repo roots, anything that is or is inside a .git, .claude,
 # .claude-plugin, .env or .env.* (not .env.example/.sample/.template; names compared
 # case-insensitively), a directory holding any of those, any .gitignore, pm/ itself, the
-# waste dirs and ledger, this script's own package dir (research_kit/, the folder above
-# tools/: rk's code, rules and guides) or a dir holding it, a symlinked
+# root's pm/ledger.jsonl, without git also a directory holding another project's ledger
+# and everything whose root would be the home folder, the waste dirs and ledger, this
+# script's own package dir (research_kit/, the folder above tools/: rk's code, rules and
+# guides) or a dir holding it, a symlinked
 # pm / pm/waste / WASTE / LEDGER.md or symlinks inside the destination, a waste dir that
 # git does not ignore (checked in a git repo only), and who/reason/path text with control
 # characters ('|' too in who/reason). GIT_* env vars are dropped so git sees the path's own repo.
@@ -75,7 +77,17 @@ ledger_root() {
   printf '%s' "$found"
 }
 
+# scan <dir> <find tests...>: sets hit to the first match (find follows no symlink here),
+# also when find ended with an error; false when it did and printed none: what it could
+# not read is unchecked.
+scan() {
+  local dir="$1"; shift
+  hit="$(find "$dir" "$@" -print -quit 2>/dev/null)" || [ -n "$hit" ]
+}
+
 status=0
+hit=""
+unread="refusing a folder of which parts cannot be read, so it cannot be checked"
 p=""
 fail() { echo "waste: $1: $p" >&2; status=1; }
 
@@ -105,6 +117,9 @@ for p in "$@"; do
   rel="${abs#"$root"/}"
   case "$rel" in *[[:cntrl:]]*) fail "path contains control characters, refusing"; continue;; esac
   if [ "$abs" -ef "$root" ]; then fail "refusing the repo root"; continue; fi
+  if [ -n "$nogit" ] && [ "$root" -ef "${HOME:-/}" ]; then
+    fail "in no git repo, and the nearest pm/ledger.jsonl above is the home folder's, refusing"; continue
+  fi
 
   # Every component from the path up to (not incl.) the root.
   why=""
@@ -122,14 +137,20 @@ for p in "$@"; do
   done
   if [ -n "$why" ]; then fail "refusing $why"; continue; fi
   if [ "$abs" -ef "$root/pm" ]; then fail "refusing pm/ itself (holds the waste dir)"; continue; fi
+  if [ "$abs" -ef "$root/pm/ledger.jsonl" ]; then fail "refusing the ledger (pm/ledger.jsonl)"; continue; fi
   if [ -d "$abs" ] && [ ! -L "$abs" ]; then
     sub="$(git -C "$abs" rev-parse --show-toplevel 2>/dev/null)" || sub=""
-    if [ -n "$nogit" ] && [ -f "$abs/pm/ledger.jsonl" ]; then sub="$abs"; fi
     if [ -n "$sub" ] && [ "$sub" -ef "$abs" ]; then fail "refusing a nested repo root"; continue; fi
-    # Same names inside a wasted directory (find never follows symlinks here).
-    hit="$(find "$abs" -mindepth 1 \( -iname .git -o -iname .claude -o -iname .claude-plugin \
+    if [ -n "$nogit" ]; then  # no .git marks an inner project: its ledger does, at any depth
+      if ! scan "$abs" -ipath '*/pm/ledger.jsonl'; then fail "$unread"; continue; fi
+      if [ -n "$hit" ]; then
+        fail "refusing a folder that holds a project of its own (${hit#"$abs"/})"; continue
+      fi
+    fi
+    # Same names inside a wasted directory.
+    if ! scan "$abs" -mindepth 1 \( -iname .git -o -iname .claude -o -iname .claude-plugin \
       -o -iname .env -o \( -iname '.env.*' ! -iname .env.example ! -iname .env.sample \
-      ! -iname .env.template \) \) -print -quit 2>/dev/null)" || hit=""
+      ! -iname .env.template \) \); then fail "$unread"; continue; fi
     if [ -n "$hit" ]; then
       fail "refusing a directory that holds $(protected "$(basename -- "$hit")") at ${hit#"$abs"/}"
       continue

@@ -155,11 +155,16 @@ def checks() -> list[tuple[str, str, str]]:
     # 4 MCP server env: web key masked, local on, sqlite backend
     shell_key: bool = bool(os.environ.get("ZOTERO_API_KEY"))
     blocks: list[tuple[str, dict[str, str]]] = mcp_env_blocks()
-    if not blocks:  # Codex, opencode and Vibe keep it in a config of their own
+    cc: bool = harness() == "claude-code"
+    if not blocks or not cc:  # the other tools keep the server in a config of their own
         res.append((
             "WARN", "mcp-config",
-            "no zotero server in Claude Code's config, mode and web key unchecked: "
-            "no write before the MCP step below shows both lines",
+            ("no zotero server in Claude Code's config" if not blocks else
+             "only Claude Code's config is read here, not this tool's")
+            + ", mode and web key unchecked: "
+            "no write before the MCP step below shows both lines"
+            + ("; the shell exports ZOTERO_API_KEY: a server that does not mask it "
+               "is hybrid" if shell_key else ""),
         ))
     for where, env in blocks:
         if env.get("ZOTERO_API_KEY", None) == "":

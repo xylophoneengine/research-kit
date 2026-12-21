@@ -5173,8 +5173,8 @@ def _doctor_start(a: argparse.Namespace) -> int:
     """Session start. The kit part, at most 3 lines (the hook cuts it at 3): kit
     line, then up to two rule files behind the kit; with more than two, one and
     '+N more'. A local or broken pm/config.json takes line 2, leaving one line
-    (D-71). Then the claim lines (`_claim_lines`) and the `spec: ` lines
-    (`_spec_lines`)."""
+    (D-71). Then the claim lines (`_claim_lines`) and, unless the repo is in light
+    mode, the `spec: ` lines (`_spec_lines`)."""
     print(f"kit {kit_version()}")
     try:
         repo: Path = _repo(a)
@@ -5198,7 +5198,10 @@ def _doctor_start(a: argparse.Namespace) -> int:
         state: dict[str, Entry] = load(repo)
     except (LedgerError, OSError):
         return 0
-    for line in _claim_lines(state, session_id()) + _spec_lines(state):
+    light: bool = core_values(repo)["mode"] == "light"  # its AGENTS.md has no 3.3
+    for line in _claim_lines(state, session_id()) + (
+        [] if light else _spec_lines(state)
+    ):
         print(line)
     return 0
 

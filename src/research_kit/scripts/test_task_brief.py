@@ -69,9 +69,15 @@ def event(
     return json.dumps(row)
 
 
-def repo(name: str, tasks: list[str] | None = None, agents: str = "") -> Path:
+AGENTS: str = "# Rules\n\n## Project appendix\n\nMode: full\nGit policy: {}\n"
+
+
+def repo(
+    name: str, tasks: list[str] | None = None,
+    agents: str = AGENTS.format("orchestrator commits"),
+) -> Path:
     """A ledger repo: stage S-1 (open), decision D-1, task T-1 (the fixture task),
-    plus the lines in `tasks`; `agents`: the text of its AGENTS.md."""
+    plus the lines in `tasks`; `agents`: the text of its AGENTS.md ("": none)."""
     r: Path = TMP / name
     (r / "pm" / "stages" / "01-software-demo").mkdir(parents=True)
     rows: list[str] = [
@@ -127,17 +133,19 @@ def test_golden_per_harness() -> None:
 
 def test_the_brief_follows_the_git_policy() -> None:
     """Under `user commits` teammates share the working tree and the user commits: no
-    task worktree, no commit by the lead, rk run in its temp-only form. The two other
-    policies, and a policy rk does not know, give the text of the goldens."""
-    app: str = "# Rules\n\n## Project appendix\n\nMode: full\nGit policy: {}\n"
+    task worktree, no commit by the lead, rk run in its temp-only form. A policy that
+    is missing or unknown means the same (core section 7). The two other policies
+    give the text of the goldens."""
     for harness in ("claude-code", "codex", "none", "opencode", "vibe"):
         plain: str = golden(harness).read_text(encoding="utf-8")
-        for n, policy in enumerate(("orchestrator commits", "integrator commits", "x")):
-            r: Path = repo(f"pol-{harness}-{n}", agents=app.format(policy))
-            assert brief_text(r, harness) == plain, (harness, policy)
+        r: Path = repo(f"pol-{harness}", agents=AGENTS.format("integrator commits"))
+        assert brief_text(r, harness) == plain, harness
         got: str = brief_text(
-            repo(f"pol-{harness}-user", agents=app.format("user commits")), harness
+            repo(f"pol-{harness}-user", agents=AGENTS.format("user commits")), harness
         )
+        for n, agents in enumerate(("", AGENTS.format("User commits"))):
+            r = repo(f"pol-{harness}-{n}", agents=agents)
+            assert brief_text(r, harness) == got, (harness, agents)
         for gone in ("worktree", "rk run -C", "the lead commits", "rk:when"):
             assert gone in plain or gone == "rk:when", gone
             assert gone not in got, (harness, gone, got)
