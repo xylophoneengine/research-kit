@@ -24,6 +24,7 @@ import json
 import math
 import os
 import posixpath
+import re
 import sqlite3
 import sys
 import time
@@ -57,6 +58,13 @@ RECENT_MAX: int = 8  # the brief's third tier
 LAST_EVENTS: int = 5
 TEXT_MIN: int = 12  # a shorter prompt or question is not looked up
 TEXT_READ: int = 2000
+# a skill of the kit as a prompt's first word: `/rk-sync`, opencode's `@rk-sync`,
+# Codex's `$rk-sync`, each with the plugin's name too. Only the kit's own names: `@`
+# also starts a file name, `$` a shell variable. hook.py has a copy
+KIT_CALL: re.Pattern[str] = re.compile(
+    r"[/@$](?:research-kit:)?(?:rk(?:-[a-z]+)*|research-kit|s-comp"
+    r"|surviving-compaction|team|waste|zotero)(?!\S)"
+)
 ALL: int = 1_000_000  # "no limit" for rkindex.search
 GATE_REL: float = 0.34  # the pointer gate's floor; rkindex.GATE_REL wins when set
 GATE_TERMS: int = 2  # matched terms a pointer needs without a mention
@@ -854,9 +862,10 @@ class _Gate:
 
 
 def _command(text: str) -> tuple[str, frozenset[str]]:
-    """A slash command as query text: `/plugin:some-command args` gives
-    ("some command args", {"some", "command"}). The plugin name is no query
-    word: it matches entries about the plugin, not about what the command does."""
+    """A command (`/`, or KIT_CALL's `@` and `$`) as query text:
+    `/plugin:some-command args` gives ("some command args", {"some", "command"}).
+    The plugin name is no query word: it matches entries about the plugin, not about
+    what the command does."""
     parts: list[str] = text[1:].split(None, 1)
     name: str = parts[0].rsplit(":", 1)[-1] if parts else ""
     name = name.replace("-", " ").replace("_", " ")
@@ -899,7 +908,8 @@ def _lately(con: sqlite3.Connection, sid: str, keys: list[str]) -> set[str]:
 
 def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
     text = text.strip()[:TEXT_READ]
-    if not sid or kind not in POINTER_HEADS or len(text) < TEXT_MIN:
+    call: bool = kind == "prompt" and KIT_CALL.match(text) is not None
+    if not sid or kind not in POINTER_HEADS or (len(text) < TEXT_MIN and not call):
         return ""
     if _recall_off(repo):
         return ""
@@ -910,7 +920,7 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
         if kind == "question" else ""
     )
     command: frozenset[str] = frozenset()
-    if kind == "prompt" and text.startswith("/"):
+    if call or (kind == "prompt" and text.startswith("/")):
         text, command = _command(text)
     con: sqlite3.Connection = ix.open_index(repo)
     try:

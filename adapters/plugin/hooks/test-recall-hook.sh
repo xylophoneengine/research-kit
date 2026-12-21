@@ -247,6 +247,14 @@ has prompt-text "pointers $R s1aaaaaa-recall-test prompt ${#Q} 599" "$(cat "$L")
 # v2 3.7 (c): a slash-command prompt is looked up too (I-1: /research-kit:rk-sync)
 : > "$L"; out="$(pin "/research-kit:rk-sync")"; has prompt-slash "[rk recall] STUB prompt" "$out"
 has prompt-slash "pointers $R s1aaaaaa-recall-test prompt 21 599" "$(cat "$L")"
+# a kit skill is looked up however short, in the form of each tool; other short text is not
+for c in /rk-sync @rk-sync '$rk-sync'; do
+  : > "$L"; out="$(pin "$c")"; has "prompt-short $c" "[rk recall] STUB prompt" "$out"
+  has "prompt-short $c" "pointers $R s1aaaaaa-recall-test prompt 8 599" "$(cat "$L")"
+done
+for c in /compact @a.md '$HOME' @rk-a.md; do
+  : > "$L"; pin "$c" >/dev/null; [ -s "$L" ] && { echo "FAIL prompt-short: '$c' was looked up"; fail=1; }
+done
 # hunt finding 3: a session started in a subfolder of the repo looks up the repo's ledger
 mkdir -p "$R/paper"; : > "$L"; out="$(CLAUDE_PROJECT_DIR="$R/paper" pin "$Q")"
 has prompt-subfolder "[rk recall] STUB prompt" "$out"

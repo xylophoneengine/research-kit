@@ -1922,6 +1922,51 @@ def test_slash_command_is_read_by_its_name_not_its_plugin() -> None:
             recall.pointers(repo, "iiiiiiii", "/storage-ledger:wrapper"))
 
 
+def test_a_kit_skill_is_a_command_in_every_tool() -> None:  # incident I-1
+    """`/rk-sync`, opencode's `@rk-sync` and Codex's `$rk-sync`: a command however
+    short; `@` and `$` only with a skill of the kit, as they also start a file name
+    and a shell variable. Any other text is read as before."""
+    with repo_dir() as repo:
+        seeded(repo)
+        decide(repo, "template sync waits until the paper is out", "user", "")
+        n: int = 0
+
+        def said(text: str, kind: str = "prompt") -> str:
+            nonlocal n
+            n += 1  # a session of its own: nothing was shown to it yet
+            return recall.pointers(repo, f"sid-{n}", text, kind)
+
+        want: str = said("/research-kit:rk-sync")
+        assert "template sync waits until the paper is out" in want, want
+        for call in ("/rk-sync", "@rk-sync", "$rk-sync", " @rk-sync\n",
+                     "@research-kit:rk-sync", "$research-kit:rk-sync"):
+            assert said(call) == want, call
+        for sign in "/@$":  # words after it count as before
+            args: str = said(f"{sign}rk-sync viewer colours terminal")
+            assert "- D-10 user " in args, (sign, args)
+            assert said(f"{sign}rk") == "", "no word to look up, and no error"
+        # no command: a file, a variable, another tool's skill, a built-in command,
+        # a name inside a sentence, a question
+        for text in ("@rk-sync.md", "@rk-sync/a", "$rk_sync", "$rk-sync=1", "@sync",
+                     "$sync", "/sync", "/compact", "rk-sync", "@ rk-sync",
+                     "@sync sync sync sync", "$sync sync sync sync",
+                     "please run @rk-sync"):
+            assert said(text) == "", text
+        assert said("@rk-sync", "question") == ""
+
+
+def test_the_kit_commands_are_the_plugins_skills() -> None:
+    """The pattern is a copy in two files, and knows each skill the plugin ships."""
+    assert recall.KIT_CALL.pattern == _hook().KIT_CALL.pattern
+    plugin: Path = Path(__file__).resolve().parents[3] / "adapters" / "plugin"
+    names: set[str] = {p.parent.name for p in plugin.glob("skills/*/SKILL.md")}
+    names |= {p.stem for p in plugin.glob("commands/*.md")}
+    assert {"rk-sync", "team", "s-comp"} <= names, names
+    for name in names:
+        for sign in "/@$":
+            assert recall.KIT_CALL.match(f"{sign}{name}"), name
+
+
 def test_pointer_lines_print_the_title_whole() -> None:
     """A pointer line never cuts a title (its end is often the ruling); a line
     that does not fit the budget is left for the next time."""

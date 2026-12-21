@@ -438,6 +438,11 @@ COMPACT_RE: re.Pattern[str] = re.compile(
     + r"|\bcompact(?:ing)? (?:now|soon)\b",
     re.I,
 )
+# recall.KIT_CALL's copy: a prompt that starts a skill of the kit, in any tool's form
+KIT_CALL: re.Pattern[str] = re.compile(
+    r"[/@$](?:research-kit:)?(?:rk(?:-[a-z]+)*|research-kit|s-comp"
+    r"|surviving-compaction|team|waste|zotero)(?!\S)"
+)
 # handoff-<date>[-<token>].md, auto-<UTC stamp>[-<token>].md (S-6 R7: token = the code
 # of the session's claimed stage, else its short token, `_sid_token`; no token: an
 # older kit's file)
@@ -4602,11 +4607,12 @@ def prompt() -> int:
         return 0
     if said:
         print(said)
-    # 3.7 (c): pointers (slash commands too), skipped without any lookup for a short
-    # prompt, a teammate, no session id, recall off, or a folder without a ledger
+    # 3.7 (c): pointers (commands too), skipped without any lookup for a short prompt
+    # that starts no skill of the kit, a teammate, no session id, recall off, or a
+    # folder without a ledger
     root: str = _kit_root(_project(data))
     if (
-        len(text.strip()) < 12 or not sid
+        (len(text.strip()) < 12 and not KIT_CALL.match(text.strip())) or not sid
         or not (Path(_pm_root(root)) / "pm" / "ledger.jsonl").is_file()
         or _recall_off(root) or _teammate(data)
     ):
