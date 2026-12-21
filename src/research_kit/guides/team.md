@@ -281,7 +281,7 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    never read whole reports for this; a line already in `pm/waste/LEDGER.md`
    is done), then close each task on its report
    (`rk close T-<n> --note "<outcome>" --desc "<for a human: what was done, why, which files in words>" --ref <report path>`; after a
-   critic NO the task stays running; a task whose work is not on the base branch is staged instead:
+   critic NO the task stays running; a task whose branch is not on the base branch yet is staged instead:
    `rk staged T-<n> --note "<branch, commit>" --desc "<same>" --ref <report path>`, landed
    by id when its branch lands: `rk land T-<n>... --note "<merge commit>"`), and the review task with the verdicts
    and the review file paths (`--ref`), then run the waste helper (`rk guide waste`;
@@ -289,7 +289,7 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    one call. Offer to stop teammates that will not be reused.
 
    Under `user commits` workers share the working tree: no task branch, no
-   teardown. Under the other two policies one worker = one task branch
+   teardown; close a task when its work is done and checked. Under the other two policies one worker = one task branch
    `t/<T-id>` = one worktree (core 4.2); `staged`
    reads the files it changed from that branch (another name: `--branch NAME`);
    work that reached the base without a branch: `close --commit HASH`. After

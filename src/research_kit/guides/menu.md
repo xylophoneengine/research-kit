@@ -11,7 +11,8 @@ If the user's words already name an action (`init`, `add-kind`, `upgrade`, `sync
    - **Set up / extend repo**: no research-kit `AGENTS.md` -> init; else add a kind,
      or upgrade light -> full.
    - **Sync with templates**: dry run first, then sort DROPPED lines.
-   - **Close a stage**: run the close checklist on an open stage.
+   - **Close a stage** (hide it when `Mode: light`: no stages there): run the close
+     checklist on an open stage.
    - **Compaction handoff**: prepare before a compact, or resume after it.
 
    Say with the question that `doctor` (check the ledger) and `viewer` (open the

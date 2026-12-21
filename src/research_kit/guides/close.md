@@ -24,8 +24,8 @@ installed command (not on PATH: the line the session start block prints).
    new sign-off.
 6. End by telling the user what is left for them: an optional export of the
    session into the stage's chat folder (it holds the tail the archive lacks),
-   committing (local-only repo: nothing under pm/ is committed), and the KEEP rows
-   of step 9.
+   committing under `user commits` (local-only repo: nothing under pm/ is
+   committed), and the KEEP rows of step 9.
 
 ## Stage close checklist
 

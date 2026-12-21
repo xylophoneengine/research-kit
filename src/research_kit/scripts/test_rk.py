@@ -979,6 +979,9 @@ def test_core_template_variants() -> None:
         assert "then `rk teardown`" not in text, v
         assert ("the user commits it: name `pm/ledger.jsonl`" in text) == (
             git == "user" and pm == "tracked"), v
+        assert ("close a task when its work is done and checked" in text) == (
+            git == "user"), v
+        assert "data files: `rk guide bench`" in text, v  # every kind
         assert "Stage rules stay" not in text, v
         assert "stop every process you start, by pid" in text, v
         for s in ("can wait for input", "`GIT_DIR` or `GIT_WORK_TREE`",

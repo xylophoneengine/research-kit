@@ -1,11 +1,11 @@
-<!-- research-kit-kind paper: 2026-12-21b -->
+<!-- research-kit-kind paper: 2026-12-22a -->
 # Kind: paper
 
 Rules for writing a research paper: literature, writing stages, citations. They add to the core `AGENTS.md`; they never relax it. Stage folders are `pm/stages/NN-paper-<topic>/` (full mode); in light mode the stage table is a checklist only. Placeholder `<ID>` = paper id from the appendix.
 
 ## P0. Prerequisite: ARS skills (academic-research-skills)
 
-Paper pipeline runs on ARS, an optional skill pack of the agent tool. First session in a paper repo: lead checks it is present (`rk guide setup` says how in the tool in use). Absent: ask user to install (recommended) or proceed without ARS. Install and update are user-run (give the command in its own message). Never improvise the pipeline silently. Update announced: tell user; never update silently mid-stage. Why: a skill-pack change mid-stage changes what produced the deliverable.
+Paper pipeline runs on ARS, an optional skill pack of the agent tool. First session in a paper repo: lead checks it is present (`rk guide setup` says how in the tool in use). Absent: where that guide has install steps, ask user to install (recommended) or proceed without ARS; where it has none, run each stage by hand and tell the user. Install and update are user-run (give the command in its own message). Never improvise the pipeline silently. Update announced: tell user; never update silently mid-stage. Why: a skill-pack change mid-stage changes what produced the deliverable.
 
 ARS = default tool for every literature and writing stage. Use it, don't reinvent. Which step in which stage: table in P2 (only stage -> mode map). Mode names: ARS's `MODE_REGISTRY.md` (single source of truth); check names there when opening a stage.
 

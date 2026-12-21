@@ -105,7 +105,7 @@ A detail missing from the handoff file is recovered from the session transcript 
 
 ## Work packages (`pm/handoffs/open/`)
 
-Moved here from core AGENTS.md 4.3. A work package `HANDOFF_<topic>.md` in `pm/handoffs/open/` is a self-contained package for a later or side session: goal, inputs (exact paths), spec of the deliverable, Done when, what is out of scope, what feeds it. It is committed. One `handoff` entry per open package: `rk add handoff "<topic>" --desc "<for a human>" --ref pm/handoffs/open/HANDOFF_<topic>.md`, closed when executed (move the file to `pm/handoffs/done/`, `rk reref`, then `rk close`; at a stage close this is step 4 of the checklist, `rk guide close`). Declined by the user: `rk drop H-<n> --note "<user decision>" --desc "<what was declined, for a human>"` (the file stays parked, never deleted).
+Moved here from core AGENTS.md 4.3. A work package `HANDOFF_<topic>.md` in `pm/handoffs/open/` is a self-contained package for a later or side session: goal, inputs (exact paths), spec of the deliverable, Done when, what is out of scope, what feeds it. It is committed (local-only repo: not in git). One `handoff` entry per open package: `rk add handoff "<topic>" --desc "<for a human>" --ref pm/handoffs/open/HANDOFF_<topic>.md`, closed when executed (move the file to `pm/handoffs/done/`, `rk reref`, then `rk close`; at a stage close this is step 4 of the checklist, `rk guide close`). Declined by the user: `rk drop H-<n> --note "<user decision>" --desc "<what was declined, for a human>"` (the file stays parked, never deleted).
 
 ## Common mistakes
 

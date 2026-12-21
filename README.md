@@ -120,9 +120,10 @@ next session start; if `/plugin` still lists it, run
    offers `git init` first. Without git the kit works too, but `pm/` has no history,
    there are no worktrees, and nobody can trace which files a task changed.
 2. Start a new session so the rules load.
-3. Open a stage, one piece of work: say "open stage: calibration".
+3. Full mode: open a stage, one piece of work: say "open stage: calibration". Light
+   mode has no stages: say what you want done.
 4. Work with the agent alone, or ask for a team (command `team <task>`).
-5. When the work is done, say "close stage" (command `rk-close`).
+5. Full mode: when the work is done, say "close stage" (command `rk-close`).
 
 Not sure what to do next? Ask for the research-kit menu (command `rk`); it fits your
 repo's state. How to type a command in your tool: [Commands](#commands).
@@ -282,7 +283,7 @@ Words after the name go with it, such as `stop` after `rk-viewer`.
 | `rk-add-kind <kind>` | Adds another project kind. |
 | `rk-upgrade` | Turns light mode into full mode. |
 | `rk-sync` | Updates `AGENTS.md` and the kind files after a kit update. |
-| `rk-close` | Closes a stage with the checklist and your sign-off. |
+| `rk-close` | Closes a stage (full mode) with the checklist and your sign-off. |
 | `rk-doctor` | Checks the ledger and its file references (read-only). |
 | `rk-viewer`, `rk-viewer stop` | Starts or stops the viewer. |
 | `s-comp prepare`, `s-comp resume` | Handoff before and after `/compact`. |

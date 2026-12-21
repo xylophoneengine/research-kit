@@ -9,6 +9,7 @@ pm/
   README.md            the project's index: stages, key numbers, what not to quote  committed
   ledger.jsonl         tasks, decisions, open questions, stages (append-only)       committed
   STATUS.md            the open list, rebuilt after every write                    ignored
+  config.json          settings rk reads, there once one is set                    committed
   viewer-notes.jsonl   your notes from the viewer (append-only)                    ignored
   inbox.jsonl          your suggestions from the viewer                            ignored
   sessions/            records.jsonl: each session's tool, id, transcript path

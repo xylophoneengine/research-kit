@@ -91,7 +91,7 @@ the single open stage, else it refuses and lists every staged id per stage
 (`a bare land lands the staged entries of this session's stage only: ...`);
 `landed 0` when nothing is staged. `set --status
 staged` is not offered. Why: DB-29 stayed `open` while its fix sat on a branch;
-close only what is on the base branch.
+close only what is on the base branch (`user commits`: what is done and checked).
 `teardown [ID...] [--stage S-n] [--branch NAME...] [--base NAME] [--run]`
 (lead) removes the worktrees and branches of finished tasks (done, dropped,
 superseded; no ID, stage or branch: all of them) and of explicitly named
@@ -101,9 +101,9 @@ checkout or your cwd, commits not on the base, worktree not clean or locked,
 waste in it), the ignored files a removal takes, and the line to run. `--run`
 judges every row again, runs `git worktree remove` (never `--force`) and
 `git branch -D` (only after the tip is read on the base again), prints one
-receipt per row and exits 1 when a step failed; no ledger event. The guard asks
-the user once per `--run` and denies it to a teammate. Show the plan to the
-user first. Why: `git branch -d` compares with HEAD, so from a checkout off the
+receipt per row and exits 1 when a step failed; no ledger event. Show the plan to
+the user first; then `--run`, by whom and with whose yes as the plan's last line
+says; a teammate never runs it. Why: `git branch -d` compares with HEAD, so from a checkout off the
 base every finished branch reads unmerged.
 `start`, `close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
 write, one receipt line each; every id is checked first and one bad id refuses

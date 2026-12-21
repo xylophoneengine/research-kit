@@ -1,4 +1,4 @@
-<!-- research-kit-kind software: 2026-12-21a -->
+<!-- research-kit-kind software: 2026-12-22a -->
 # Kind: software
 
 Applies to an app, library, tool or driver built by the lead one-on-one or
@@ -31,7 +31,7 @@ each stage by hand from the rules below.
 2. Failing test first: the lead (one-on-one) or a teammate writes red tests before any implementation; a test that was never red proves nothing.
 3. Implementers may add test cases, never weaken, delete or reinterpret an assertion; if spec or test looks wrong they STOP and report (file, spec section, decision needed) because a precise stop beats a creative completion.
 4. Size a task to one sitting (roughly 10 to 40 assertions) and give "read exactly these files": long context lists make agents wander.
-5. Every brief carries a scope line ("you are doing task NN only; stage and stop"): neighbouring edits are the most common implementer failure.
+5. Every brief carries a scope line ("you are doing task NN only; report and stop"): neighbouring edits are the most common implementer failure.
 6. Positive checkpoints: stop and ask before a new public symbol, a file not in the plan, or a choice between variants, because these decide the API.
 7. Every constant, address, opcode or timing cites its source (manual page, capture file hash, spec section): uncited literals cannot be reviewed.
 8. Snapshot or golden re-record is a gated, reviewed act (explicit flag, task allows it, diff read like code): goldens silently absorb regressions.

@@ -5,4 +5,4 @@ description: Lead (main session) only. Use instead of rm/rmdir/git rm whenever a
 
 Run `rk guide waste` and follow it (it prints the installed path of waste.sh).
 
-rk missing or older than this plugin (no `rk guide`): run "uv tool install git+https://github.com/xylophoneengine/research-kit" (an older rk: "uv tool upgrade research-kit"), then start a new session; until then nothing is deleted or moved.
+rk missing or older than this plugin (no `rk guide`): ask the user to run "uv tool install git+https://github.com/xylophoneengine/research-kit" (an older rk: "uv tool upgrade research-kit"), then start a new session; until then nothing is deleted or moved.

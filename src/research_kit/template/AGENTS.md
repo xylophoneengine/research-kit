@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-12-21a -->
+<!-- research-kit: 2026-12-22a -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 Working method for every project kind (paper, software, reverse engineering, experiment, thesis), from research-kit. Everything above "Project appendix" is replaced on sync: never edit it in a repo copy; repo lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one per kind in the appendix kinds block; they add to this file, never relax it. Details live in `rk guide <topic>`; a moved section leaves a line in its old spot saying where it went. Each rule carries a reason so a later session can judge an edge case. Placeholders: `<ID>` = project id, `NN` = stage number, `<kind>`, `<topic>`.
@@ -119,6 +119,9 @@ Local only here: nothing in `pm/` is committed (7).
 <!-- /rk:when -->
 - Fields: the title names the entry, to find and cite it by (a short noun phrase; no reason, aside or second clause); `--desc` = plain sentences for a human who was not there: what and why (required at every add and supersede); `--note` = the agent trace. A `--ref` names an existing repo file: write the report before the task closes on it.
 - Lifecycle: `rk start` -> `rk staged` -> `rk land`, or `rk close`. Close only what is on the base branch. Why: unlanded work must not read as finished or as untouched. Land by id (`rk land T-<n>... --note "<merge commit>"`); a bare `rk land` lands only the staged entries of the calling session's stage, else of the single open stage, else refuses, listing them.
+<!-- rk:when user -->
+  Under `user commits` there is no task branch: close a task when its work is done and checked, without waiting for the user's commit.
+<!-- /rk:when -->
 <!-- rk:when orchestrator integrator -->
   `orchestrator commits` and `integrator commits`: one worker = one task branch `t/<T-id>` = one worktree.
 <!-- /rk:when -->
@@ -174,7 +177,7 @@ Every claim in a report, note, README or brief carries one tag and a cite. Why: 
 - Never run a command that can wait for input (`</dev/null`, no interactive tools); stop every process you start, by pid, once no longer needed, and no other; never set `GIT_DIR` or `GIT_WORK_TREE`. Why: one hung command blocks every agent, and a leaked variable writes into the wrong repo.
 - Before a multi-hour run, persist curves, meta, argv, git stamp and sha256 of inputs/outputs; the lead reports its command, the user launches it, unless the brief says so. Re-render paths never overwrite main outputs without explicit gate.
 - A stage rerun carries a run sheet in its README: ordered commands from the repo root with explicit output dirs, expected outputs, pass criteria. Frozen older stages keep old commands, valid at pinned commits.
-- Benchmarks and timed runs: `rk guide bench`, read before the first one. Why: only bench repos pay for them.
+- Benchmarks, timed runs, data files: `rk guide bench`, read before the first one. Why: only repos with them pay for it.
 - Quality gate for changed code: lint + format check + type check, fully type-hinted, tail pasted into report (exact commands in appendix). New logic leaves one runnable check (`selfcheck` / assert).
 
 ## 7. Git policy and waste

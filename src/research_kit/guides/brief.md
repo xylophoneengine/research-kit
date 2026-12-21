@@ -69,8 +69,8 @@ brief by hand from the parts above, without a `TASK:` line.
 
 ## Report folders
 
-`<REPORTS>` = absolute path, tracked with the repo, never `pm/waste/`
-(a ref to a report must outlive the waste folder):
+`<REPORTS>` = absolute path, tracked with the repo (local-only repo: not in git),
+never `pm/waste/` (a ref to a report must outlive the waste folder):
 - `pm/` repo in full mode with a stage this session claims: `<repo>/pm/stages/NN-<kind>-<topic>/notes/team/`;
 - `pm/` repo in light mode or with no claimed stage: `<repo>/pm/logs/team/<run>-<token>/`
 <!-- rk:for claude-code codex none opencode -->

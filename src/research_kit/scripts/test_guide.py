@@ -634,7 +634,8 @@ def test_skill_stubs_point_at_existing_topics() -> None:
         assert named or name == "rk-doctor", name
         missing: list[str] = [t for t in named if t not in guide.topics()]
         assert not missing, (name, missing)
-        assert "uv tool install" in text and "CLAUDE_PLUGIN_ROOT" not in text, name
+        assert 'ask the user to run "uv tool install' in text, name  # never the agent
+        assert "CLAUDE_PLUGIN_ROOT" not in text, name
     leftovers: list[str] = sorted(
         str(f.relative_to(SKILLS)) for f in SKILLS.rglob("*")
         if f.is_file() and f.name != "SKILL.md"
@@ -728,6 +729,7 @@ def test_menu_guide_in_every_tool() -> None:  # DB-288
             assert f"`{s}`" in out, (h, s)
         for t in ("setup", "sync", "close", "compaction", "viewer"):
             assert f"`rk guide {t}`" in out, (h, t)
+        assert "**Close a stage** (hide it when `Mode: light`" in out, h
         for s in (alias, "~/.claude/commands/rk.md", ".rk-alias-declined"):
             assert (s in out) == (h == "claude-code"), (h, s)
 

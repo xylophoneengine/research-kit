@@ -5,4 +5,4 @@ description: Use when starting a research repo (paper, software, reverse-enginee
 
 Run `rk guide <topic>` and follow it, by mode: init, add-kind and upgrade `rk guide setup`; sync `rk guide sync`; close `rk guide close`; import `rk guide import`; the viewer `rk guide viewer`; the ledger commands `rk guide ledger`.
 
-rk missing or older than this plugin (no `rk guide`): run "uv tool install git+https://github.com/xylophoneengine/research-kit" (an older rk: "uv tool upgrade research-kit"), then start a new session.
+rk missing or older than this plugin (no `rk guide`): ask the user to run "uv tool install git+https://github.com/xylophoneengine/research-kit" (an older rk: "uv tool upgrade research-kit"), then start a new session.

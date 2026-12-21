@@ -83,7 +83,7 @@ tree, the tools that ran the suites and the gate script; a later run on the
 same tree with the same tools (a release squash has `dev`'s tree) skips the
 suites in one line. `RK_GATE_FULL=1` runs them anyway.
 
-Between releases, run the gate at every landing from the task worktree:
+Between releases, run the gate on `dev` before you push it:
 `bash scripts/release_check.sh --landing`. It runs every check except the
 release-only version bump rule and writes no pass stamp, but it does write the
 suite marker.

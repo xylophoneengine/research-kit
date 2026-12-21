@@ -32,7 +32,7 @@ once step 1 passes. Attachments additionally need R9 (every attach) and R7
 Zotero tools are deferred: calling one before loading it fails with
 InputValidationError. Load once, in ONE call:
 
-    ToolSearch select:mcp__zotero__zotero_write_capabilities,mcp__zotero__zotero_add_item,mcp__zotero__zotero_batch_update,mcp__zotero__zotero_search_items,mcp__zotero__zotero_search_collections,mcp__zotero__zotero_create_collection,mcp__zotero__zotero_set_item_collections,mcp__zotero__zotero_get_collection_items,mcp__zotero__zotero_get_item_children,mcp__zotero__zotero_get_item_metadata,mcp__zotero__zotero_attach_file,mcp__zotero__zotero_authorize_local_writes
+    ToolSearch select:mcp__zotero__zotero_write_capabilities,mcp__zotero__zotero_add_item,mcp__zotero__zotero_batch_update,mcp__zotero__zotero_search_items,mcp__zotero__zotero_search_collections,mcp__zotero__zotero_manage_collection,mcp__zotero__zotero_set_item_collections,mcp__zotero__zotero_get_collection_items,mcp__zotero__zotero_get_item_children,mcp__zotero__zotero_get_item_metadata,mcp__zotero__zotero_attach_file,mcp__zotero__zotero_authorize_local_writes
 <!-- /rk:for -->
 <!-- rk:for codex -->
 
@@ -153,8 +153,12 @@ Never `zotero_update_item(tags=...)`: it REPLACES the whole tag list.
 
 **R4 create collections** -- first check the name is free
 (`zotero_search_collections`), then
-`zotero_create_collection(name="01 Topic", parent_collection="<parentKey>")`.
-Record every new key. A 2-digit prefix fixes display order.
+
+    zotero_manage_collection(action="create", name="01 Topic", parent_collection="<parentKey>")
+
+No `parent_collection`: a top-level one. Record every new key. A 2-digit prefix fixes
+display order. Never `action="delete"` unasked: it is permanent (no Trash) and takes
+the subcollections with it.
 
 **R5 add items to collections** -- add-only:
 
