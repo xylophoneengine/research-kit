@@ -105,7 +105,7 @@ receipt per row and exits 1 when a step failed; no ledger event. The guard asks
 the user once per `--run` and denies it to a teammate. Show the plan to the
 user first. Why: `git branch -d` compares with HEAD, so from a checkout off the
 base every finished branch reads unmerged.
-`close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
+`start`, `close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
 write, one receipt line each; every id is checked first and one bad id refuses
 the whole call (one error line each, every refusal listed with the unknown ids).
 `reopen S-n T-m` (a closed stage and a task in it, either order) reopens both in
@@ -113,7 +113,7 @@ one call; the task alone is refused. A done stage reopens while other stages,
 also of its kind, are open; it is refused when its folder is missing (an
 imported or folderless stage); its next `stage-close` needs a new sign-off
 and rewrites its `LEDGER.md`. With several ids only shared options
-pass: `--note`, `--ref`, `--link` (not on `reopen`), on `set` also `--owner` and `--stage`; one
+pass: `--note`, `--ref`, `--link` (not on `reopen`), on `set` also `--owner` and `--stage`, on `start` only `--owner`; one
 `--desc` of drop or shelve fills only entries without one (others keep theirs,
 with a note); `close` then takes no `--desc` or `--commit`. Why: twins,
 backfills and triage verdicts in one call (DB-92).

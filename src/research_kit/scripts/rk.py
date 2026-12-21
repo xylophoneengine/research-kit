@@ -52,8 +52,9 @@ imported entries are exempt):
       recorded as ref; [--open] opens it at once, [--follows S-m] gives it a
       suffix letter, [--before S-n | --after S-n] place it among the planned
       stages)
-  rk start ID [--owner NAME] [--branch NAME] [--desc TEXT]
-      (refused for an entry of a planned or shelved stage; lifecycle: start ->
+  rk start ID [ID ...] [--owner NAME] [--branch NAME] [--desc TEXT]
+      (several IDs: no --branch or --desc, any refusal refuses all;
+      refused for an entry of a planned or shelved stage; lifecycle: start ->
       staged -> land, or close when the work is on the base branch; one worker
       = one task branch t/<ID> = one worktree, --branch names another)
   rk close ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
