@@ -502,9 +502,47 @@ for c in $'cat > x.sh <<\'EOF\'\nrm -rf y\nit\'s\nEOF\nmake' $'cat > x.sh <<\'EO
   t deny "$c"; ta deny "$c"
 done
 t ask $'cat > x.sh <<\'EOF\'\ngit reset --hard\nit\'s\nEOF\nmake'
-for c in $'cat >> /tmp/x <<\'EOF\'\nuse `rk\nEOF\ntail -1 /tmp/x | cut -c1-9' $'cat >> /tmp/x <<\'EOF\'\nsee $(open\nEOF\ntail -1 /tmp/x | cut -c1-9'; do
-  t ask "$c"; ta deny "$c"
+for c in $'cat >> /tmp/x <<\'EOF\'\nuse `rk\nEOF\n' $'cat >> /tmp/x <<\'EOF\'\nsee $(open\nEOF\n'; do
+  t ask "${c}make"; ta deny "${c}make"; t none "${c}tail -1 /tmp/x | cut -c1-9"  # DB-291: only readers
 done
+# DB-291: a heredoc's text that only names a command is no command, when no command of the line
+# can run it: Python code that cannot start a program or delete, text written to a file, and
+# readers. hp <text> [line after the body] [head]: Python writes <text> to a file
+HPY="python3 -I - <<'EOF'"
+hp() { printf '%s\nfrom pathlib import Path\nPath("n.md").write_text("""x"\n%s\n"y""")\nEOF\n%s' "${3:-$HPY}" "$1" "${2:-}"; }
+TR='rk teardown T-1 --run'
+for x in "$TR" "run \`$TR\` now" 'rm -rf build' 'shutil.rmtree(x)' 'git worktree remove w'; do
+  t none "$(hp "$x")"; t none "$(hp "$x" 'grep -n x n.md; date +%H:%M; sed -n 8,75p n.md | cut -c1-140; uptime')"
+  t none "$(hp "$x" '' "cd /r && python3 -I - <<'EOF'")"; t none "$(hp "$x" '' "python3 -I <<'EOF'")"
+  t none $'cat > n.md <<\'EOF\'\n'"$x"$'\nEOF\nsed -n 1,9p n.md | cut -c1-80; date'
+  t none $'cat > n.md <<\'EOF\'\n'"$x"$'\nEOF\n'"$(hp "$x")"
+done
+t none $'python3 -I - <<\'EOF\'\n# os.remove(x)\nprint(1)\nEOF'
+# ... it stays judged when a command of the line may run the file, or the shell changes the code
+for a in 'sh n.md' 'make' './n.md' '. n.md' 'python3 n.md' 'git commit -m x' 'PATH=.:$PATH; tail n.md' \
+  'date() { sh n.md; }; date' "alias date='sh n.md'; date" 'cut -c1-9 n.md | sh' "sed '1e sh n.md' n.md" \
+  'sort --compress-program=./n.md x' './date' 'date $(sh n.md)'; do
+  t deny "$(hp 'rm f' "$a")"; t ask "$(hp "$TR" "$a")"
+done
+t deny "$(hp 'rm f' 'rm n.md')"; t ask "$(hp x "$TR")"
+for h in "python3 - <<'EOF'" "python3 -I -i - <<'EOF'" "sudo python3 -I - <<'EOF'" "python3 -I x.py <<'EOF'" \
+  "docker exec -i c python3 -I - <<'EOF'" "python3 -I - <<'EOF' < n.py" "python3 -I - <<'EOF' <> n.py" \
+  "python3 -I - <<'EOF' <&3" 'python3 -I - <<EOF' "python3 -I - <<'EOF' | sh" "python3 -I - > >(sh) <<'EOF'"; do
+  t deny "$(hp 'rm f' '' "$h")"; t ask "$(hp "$TR" '' "$h")"
+done
+# ... and when the code could reach a program or a delete (each names one in its text too)
+for p in 'import os' 'import shutil as s' 'from pathlib import os' 'import pathlib; pathlib.os' 'import runpy' \
+  'getattr(Path("f"), "un" + "link")()' 'vars(Path)' 'Path.__dict__' '__builtins__' 'exec("x")' 'e = eval' \
+  'import sys; sys.modules' 'Path("d").rmdir()' $'match Path("f"):\n case Path(unlink=u): u()' 'from json import *' 'x ='; do
+  t deny "$(hp $'rm f\n"y""")\n'"$p"$'\nprint("""x"')"; t ask "$(hp "$TR"$'\n"y""")\n'"$p"$'\nprint("""x"')"
+done
+# a program the code starts is judged as a command (it passed before)
+for p in "os.system('X')" "os.popen('X')" "subprocess.run('X', shell=True)" "subprocess.check_output(['sh', '-c', 'X'])" \
+  "s.Popen('X')" "system('X')"; do
+  t ask $'python3 - <<\'EOF\'\n'"${p/X/$TR}"$'\nEOF'; t deny $'python3 - <<\'EOF\'\n'"${p/X/rm f}"$'\nEOF'
+done
+t deny $'python3 - <<\'EOF\'\nsubprocess.run(["rm", "-r", p], check=True)\nEOF'
+t none $'python3 - <<\'EOF\'\nsubprocess.run(["git", "log", "-S", "rm f"], check=True)\nEOF'
 # A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays
 t ask 'git worktree remove w'; ta deny 'git worktree remove w'; t ask 'git -C r worktree remove ../w'
 t deny 'git worktree remove --force w'; t deny 'git worktree remove -f w'; t deny 'git worktree prune'

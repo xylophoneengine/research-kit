@@ -39,6 +39,7 @@ stdlib only, json instead of jq, PureWindowsPath for paths. Python 3.9 (macOS sy
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import fnmatch
 import io
@@ -50,6 +51,7 @@ import select
 import shlex
 import sys
 import time
+import warnings
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
 
@@ -202,6 +204,39 @@ FLAGS: dict[str, frozenset[str]] = {
 TEXT_ONLY: frozenset[str] = frozenset({
     "cat", "tee", "echo", "printf", "true", ":", "cd", "mkdir", "ls", "wc", "head",
     "tail", "grep",
+})
+# ... or when the line has only these (each by its bare name), sed -n that prints, and
+# Python code that _py_harmless knows: none of them runs a file the line wrote (DB-291)
+SHOWS: frozenset[str] = TEXT_ONLY | {"egrep", "fgrep", "cut", "date", "uptime"}
+# What harmless Python code may use; with anything else it stays judged as commands.
+# From these modules no listed attribute leads to a program, a delete or another module
+PY_MODULES: frozenset[str] = frozenset({
+    "__future__", "collections", "datetime", "json", "pathlib", "re", "sys",
+    "textwrap", "time",
+})
+PY_FROM: frozenset[str] = frozenset({
+    "Counter", "Path", "PurePath", "annotations", "date", "datetime", "dedent",
+    "defaultdict", "timedelta", "timezone",
+})
+PY_ATTRS: frozenset[str] = PY_FROM | frozenset(
+    "append argv close count decode dump dumps encode end endswith exists exit extend "
+    "find findall finditer format fromisoformat fullmatch get group groups index "
+    "insert is_dir is_file isdigit isoformat items join keys load loads lower lstrip "
+    "match mkdir name now open parent partition parts read read_bytes read_text "
+    "readlines replace rfind rindex rpartition rsplit rstrip search sort split splitlines "
+    "st_mtime st_size start startswith stat stderr stdin stdout stem strftime strip "
+    "sub suffix title today update upper values write write_bytes write_text "
+    "writelines".split()
+)
+# builtins that reach any other name or run text; a name that starts with __ too
+PY_REACH: frozenset[str] = frozenset({
+    "breakpoint", "compile", "delattr", "eval", "exec", "getattr", "globals", "help",
+    "locals", "setattr", "vars",
+})
+# calls that start a program (os, subprocess): the first argument is its command
+PY_CALLS: frozenset[str] = frozenset({
+    "system", "popen", "Popen", "run", "call", "check_call", "check_output",
+    "getoutput", "getstatusoutput",
 })
 GIT_TEXT: frozenset[str] = frozenset({"add", "commit", "diff", "log", "show", "status"})
 GIT_ARG: frozenset[str] = frozenset({
@@ -998,6 +1033,11 @@ class _TooDeep(_Unreadable):
     """Nesting over DEPTH / NEST: never skipped, even inside a body."""
 
 
+class _Raw(str):
+    """A heredoc body that its command reads as it stands here: the end word is
+    quoted (nothing expands) and no leading tabs are cut (<<-)."""
+
+
 OPEN_QUOTE: str = "no closing quotation"  # _Lexer's and shlex's (lower-cased) text
 
 
@@ -1274,7 +1314,7 @@ class _Lexer:
                 i = j + 1
             if expand:  # $( ) and backticks in it run
                 self._dq(start, False, nest + 1, i)
-            self.docs[slot] = s[start:i]
+            self.docs[slot] = s[start:i] if expand or strip else _Raw(s[start:i])
             i = j + 1
         pend.clear()
         return min(i, n)
@@ -1300,14 +1340,16 @@ def _words(skel: str) -> list[tuple[bool, str]]:
 
 
 class _Cmd:
-    """A simple command: its words, heredoc / here-string bodies, whether a
-    redirection writes a file, the files its redirections write, the operators right
-    before it, and (filled in later) its argv."""
+    """A simple command: its words, heredoc / here-string bodies, whether it also
+    reads from a file or descriptor (<, <&, <>), whether a redirection writes a file,
+    the files its redirections write, the operators right before it, and (filled in
+    later) its argv."""
 
     def __init__(self) -> None:
         self.ops: list[str] = []
         self.words: list[str] = []
         self.bodies: list[str] = []
+        self.reads: bool = False
         self.writes: bool = False
         self.targets: list[str] = []
         self.argv: list[str] = []
@@ -1322,6 +1364,8 @@ def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]
     redir: str = ""
     for op, t in toks:
         if not op:
+            if redir in ("<", "<&", "<>") and t[:1] != DOC:
+                cur.reads = True
             if redir == "<<<":
                 cur.bodies.append(t)
             elif redir and t[:1] == DOC and t[1:].isdigit() and int(t[1:]) < len(docs):
@@ -1642,6 +1686,83 @@ def _runs_code(argv: list[str], win: bool) -> bool:
     )
 
 
+def _py_tree(text: str) -> ast.AST | None:
+    """`text` as Python code; None when it does not parse."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # "\\|" in a string: not for stderr
+            return ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+
+
+def _py_harmless(text: str) -> bool:
+    """Python code that can read and write files and print, but start no program,
+    delete nothing and reach no other name: only PY_MODULES, PY_FROM and PY_ATTRS, no
+    PY_REACH (an allowlist: what it does not know is not harmless)."""
+    tree: ast.AST | None = _py_tree(text)
+    if tree is None:
+        return False
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            ok: bool = all(a.name in PY_MODULES for a in n.names)
+        elif isinstance(n, ast.ImportFrom):
+            ok = not n.level and n.module in PY_MODULES and all(
+                a.name in PY_FROM for a in n.names
+            )
+        elif isinstance(n, ast.Attribute):
+            ok = n.attr in PY_ATTRS
+        elif isinstance(n, ast.Name):
+            ok = n.id not in PY_REACH and n.id[:2] != "__"
+        else:  # a class pattern reads attributes by name
+            ok = type(n).__name__ != "MatchClass"
+        if not ok:
+            return False
+    return True
+
+
+def _py_starts(text: str) -> list[str]:
+    """The command lines that Python code hands to os.system, subprocess.run and the
+    like (PY_CALLS, by the last name of the call): a literal string, or a list, where
+    a part that is no literal string becomes x."""
+    tree: ast.AST | None = _py_tree(text)
+    out: list[str] = []
+    for n in ast.walk(tree) if tree is not None else ():
+        if not isinstance(n, ast.Call) or not n.args:
+            continue
+        f: ast.expr = n.func
+        name: str = f.attr if isinstance(f, ast.Attribute) else (
+            f.id if isinstance(f, ast.Name) else ""
+        )
+        if name not in PY_CALLS:
+            continue
+        a: ast.expr = n.args[0]
+        if isinstance(a, ast.Constant) and isinstance(a.value, str):
+            out.append(a.value)
+        elif isinstance(a, (ast.List, ast.Tuple)):
+            out.append(" ".join(
+                shlex.quote(e.value) if isinstance(e, ast.Constant)
+                and isinstance(e.value, str) else "x" for e in a.elts
+            ))
+    return out
+
+
+def _harmless(c: _Cmd) -> bool:
+    """`c` runs nothing that its line wrote or that a heredoc holds: SHOWS, a printing
+    sed -n, or an isolated Python (-I: no module from the folder) whose only input is
+    harmless code. No assignment, wrapper or path before the command word."""
+    w: list[str] = c.words
+    if not w or w != c.argv:
+        return False
+    if w[0] in SHOWS or (w[0] == "sed" and _reads(w)):
+        return True
+    return (
+        bool(PY.fullmatch(w[0])) and w[1:] in (["-I"], ["-I", "-"]) and not c.reads
+        and bool(c.bodies)
+        and all(isinstance(b, _Raw) and _py_harmless(b) for b in c.bodies)
+    )
+
+
 def _flag(word: str, short: str, long: str) -> bool:
     """`word` is option `long`, or a short-option cluster holding one of `short`."""
     return word == long or (
@@ -1709,7 +1830,8 @@ class _Judge:
         (something outside runs it), when its command or one it is piped into runs
         code, when it sits in a $( ) and the line runs code, or when its pipeline
         writes a file and a command of the line does more than show text (it may run
-        that file: crit5 F1); else it is data."""
+        that file: crit5 F1); else it is data. It is data too when every command of
+        the line is _harmless and nothing in it is a $( ) (DB-291)."""
         if depth > DEPTH:
             raise _TooDeep("nested too deep")
         win: bool = self.win or ps
@@ -1743,6 +1865,9 @@ class _Judge:
         cmds: list[_Cmd] = [c for _, pipe in pipes for c in pipe]
         plain: bool = all(_text_only(c.argv, win) for c in cmds)
         runner: bool = any(_runs_code(c.argv, win) for c in cmds)
+        harmless: bool = bool(lx.docs) and not (depth or live or subs) and all(
+            _harmless(c) for c in cmds
+        )
         # a plain cd is followed only where every command of the line runs in this
         # shell, once: no ( ), &, if, loop or function
         follow: bool = not (depth or win) and all(
@@ -1788,7 +1913,7 @@ class _Judge:
                     )
                 for net in nets:
                     self._cmd(net, depth, win)
-                if c.bodies and (
+                if c.bodies and not harmless and (
                     live or runs_on[k] or (insub and runner)
                     or (not plain and writes_on[k])
                 ):
@@ -1826,6 +1951,13 @@ class _Judge:
         if PYDEL.search(text):
             self.deny = True
             return
+        for ln in _py_starts(text) if py else []:
+            try:
+                self.line(ln, depth + 1)
+            except _TooDeep:
+                raise
+            except _Unreadable as e:
+                self.unread = self.unread or str(e)
         try:
             self.line(text, depth + 1, live=True)
         except _TooDeep:
