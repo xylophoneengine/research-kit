@@ -115,18 +115,17 @@ next session start; if `/plugin` still lists it, run
 ## Start a project
 
 1. Open your agent in your project folder and say "set up this folder with
-   research-kit". Pick the kinds, `full` or `light` mode (both explained below),
+   research-kit" (command `rk-init`). Pick the kinds, `full` or `light` mode (both explained below),
    and whether you or the agent makes the git commits. In a folder without git it
    offers `git init` first. Without git the kit works too, but `pm/` has no history,
    there are no worktrees, and nobody can trace which files a task changed.
 2. Start a new session so the rules load.
 3. Open a stage, one piece of work: say "open stage: calibration".
-4. Work with the agent alone, or ask for a team.
-5. When the work is done, say "close stage".
+4. Work with the agent alone, or ask for a team (command `team <task>`).
+5. When the work is done, say "close stage" (command `rk-close`).
 
-Not sure what to do next? Ask for the research-kit menu; it fits your repo's state.
-Each of these is also a command: [Commands](#commands) shows how to type one in
-your tool.
+Not sure what to do next? Ask for the research-kit menu (command `rk`); it fits your
+repo's state. How to type a command in your tool: [Commands](#commands).
 
 ## How a stage runs
 
@@ -153,14 +152,14 @@ agent writes a handoff file and picks up from it after `/compact`.
 
 **Light or full mode.** Full mode has stage folders and the close checklist.
 Light mode keeps the ledger, teams and critics but drops the stage paperwork,
-for small repos. Say "upgrade to full mode" to turn light into full. More on stages, teams and
+for small repos. Say "upgrade to full mode" (command `rk-upgrade`) to turn light into full. More on stages, teams and
 long sessions: [guide/workflow.md](guide/workflow.md).
 
 ## How a team works
 
 You call a team only when you want one; otherwise the agent works with you
-alone. Say "get a team for <task>", or set the size yourself: "a team with
-juniors=2 critics=1 for <task>".
+alone. Say "get a team for <task>" (command `team <task>`), or set the size yourself:
+`team juniors=2 critics=1 <task>`.
 
 ```mermaid
 flowchart TD
@@ -236,7 +235,7 @@ are in the plugin now; its preflight script is in rk's `tools/`.
 
 ## The viewer
 
-Say "open the ledger viewer", or run `rk ui` from the repo root in your own terminal:
+Say "open the ledger viewer" (command `rk-viewer`), or run `rk ui` from the repo root in your own terminal:
 that works with every tool. Your browser opens a page on your own machine that shows
 the ledger live.
 

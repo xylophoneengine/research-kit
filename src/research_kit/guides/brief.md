@@ -171,6 +171,7 @@ Append the lines that apply, with the edit tool, never a shell heredoc:
   brief already says it).
 - The brief appends that the active kind files list.
 - Zotero: the stop conditions of `rk guide zotero` and the verdict of the
-  preflight you ran (the guide also names how such a teammate is spawned).
+  preflight you ran, with the guide's one exception (no attachments) also the id of
+  the user's decision (the guide also names how such a teammate is spawned).
 
 Context explains how to do the task. It never suggests a bigger task.

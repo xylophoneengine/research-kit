@@ -70,6 +70,21 @@ It checks: desktop running, local API 127.0.0.1:23119 answers, desktop file
 sync protocol = webdav (prefs.js), local write key held, web key present for the
 /file check, group libraries. Verdict OK or ASK_USER (exit 0 / 1).
 ASK_USER = stop, relay the listed reasons to the user.
+
+One exception, for a user without WebDAV: `sync-target` is the only FAIL, and the
+user's answer "work without attachments" is a logged decision (`rk add decision ...
+--owner user`) whose id stands in the brief beside the verdict. Then, after the MCP
+step, R1 to R6 are allowed, with `attach_mode="none"` on every add; never R7 to R9.
+A teammate whose brief has no such id stops. The lead logs the answer once and reuses
+the id in later sessions.
+<!-- rk:for codex -->
+
+Codex's sandbox refuses 127.0.0.1 and `pgrep`: inside it `desktop` and `local-api`
+always FAIL, also when Zotero is set up right. So ask for this line to run outside it
+(`sandbox_permissions` = `require_escalated`, with a one-line justification); Codex
+then asks the user. The same goes for `--file-check` and the `curl` lines below.
+Refused: the user runs the line in their own terminal and gives you the output.
+<!-- /rk:for -->
 <!-- rk:for claude-code -->
 It also checks the MCP env in Claude Code's config: ZOTERO_API_KEY masked to "",
 ZOTERO_LOCAL on, sqlite backend. `WARN mcp-config` = no Zotero server found there: the
@@ -206,7 +221,7 @@ new repo, new session; R9 still applies to every attach, this one too):
   `~/.config/zotero-mcp/config.json`). Refused or timed out:
   ask the user; or leave PDFs on disk and hand over a list (item key,
   title, local path).
-- Preflight ASK_USER (any FAIL line).
+- Preflight ASK_USER (any FAIL line; the one exception: section 1).
 - Sync target unproven after R7, or `--file-check` shows a redirect.
 - Target item is in a group library: group files always go to zotero.org,
   WebDAV covers My Library only. Never `zotero_switch_library` to a group
@@ -255,7 +270,8 @@ new repo, new session; R9 still applies to every attach, this one too):
 
 Teammates that touch Zotero keep an append-only journal and route stop
 conditions to the lead (via {{MESSAGE}}); every brief that touches Zotero carries
-the stop conditions above and the verdict of the lead's preflight.
+the stop conditions above and the verdict of the lead's preflight (with the
+exception of section 1 also the decision's id).
 <!-- rk:for claude-code -->
 In Claude Code they spawn as agent type `research-kit:zotero-worker` (its rules are
 built in; model from the role's tier). Without that agent type (it may need a

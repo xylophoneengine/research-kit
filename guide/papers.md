@@ -99,19 +99,23 @@ Setup, once per machine:
 4. Start a new session and allow writing, once: say "authorize Zotero writes" (the
    agent calls `zotero_authorize_local_writes`), switch to Zotero and click
    **Always Allow** within a minute.
-5. Check it: say "run the Zotero preflight". It must end in `VERDICT: OK`; a `FAIL`
+5. Check it: say "run the Zotero preflight". Codex asks you to approve that run: its
+   sandbox reaches no local server. It must end in `VERDICT: OK`; a `FAIL`
    line names what to fix. Then the agent asks the server itself
    (`zotero_write_capabilities`), which must answer `Mode: local` and `Web API
    credentials: not set`; anything else: write nothing. Outside Claude Code the
    preflight prints `WARN mcp-config`, since it cannot read your tool's config: there
-   only the second answer shows that step 3 is right.
+   only the second answer shows that step 3 is right. `mcp-` lines there are about
+   Claude Code's config, not your tool's.
 6. Optional, only for the preflight's file check: a read-only `ZOTERO_API_KEY`
    and `ZOTERO_LIBRARY_ID` exported in your shell, never in the MCP env.
 
 **No WebDAV server?** Metadata, tags and collections still work; attaching files does
-not. The preflight then ends in `VERDICT: ASK_USER` with a `sync-target` line: if that
-is the only one, tell the agent to go on without attachments. PDFs stay in the
-repo's `paper/library/pdfs/`.
+not. In Settings > Sync > File Syncing clear the box "Sync attachment files in My
+Library using": otherwise Zotero uploads a file attached by mistake to zotero.org, its
+default. The preflight then ends in `VERDICT: ASK_USER` with a `sync-target` line: if
+that is the only one, say "work without attachments". The agent logs that as your
+decision and does not ask again. PDFs stay in the repo's `paper/library/pdfs/`.
 
 The `zotero` skill runs `rk guide zotero`, which holds the tested procedure; the
 agent runs the preflight again before the first write of each session. In Claude Code, teammates that touch Zotero run as
