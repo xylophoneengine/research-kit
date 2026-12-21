@@ -2696,6 +2696,16 @@ def test_every_command_takes_who() -> None:  # DB-287
                     "--who", "zed")[0] == 0 and last_who() == "zed"
         assert call("note", "add", "hello", "--who", "zed")[0] == 0
         assert "zed" in call("note", "list")[1]
+        # a name that is a subcommand's word is still a name; a --repo before the
+        # subcommand does not hide a write, whose --who must not get lost
+        assert call("note", "list", "--who", "add") == call("note", "list")
+        assert call("inbox", "--who", "take") == call("inbox")
+        assert call("note", "--repo", ".", "add", "hi", "--who", "yan")[0] == 0
+        assert "yan" in call("note", "list")[1]
+        for argv in (["note", "--repo", ".", "add", "t", "--who", "yan"],
+                     ["inbox", "--repo=.", "take", "I-1", "--who", "yan"],
+                     ["inbox", "--json", "dismiss", "I-1", "--who=yan"]):
+            assert rk._drop_who(argv) == argv, argv
         before: bytes = (repo / "pm" / "ledger.jsonl").read_bytes()
         assert call("--who", "zed", "add", "task", "v", "--note", "n",
                     "--desc", "d")[0] == 2

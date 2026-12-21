@@ -511,8 +511,25 @@ def test_temp_only_run_moves_the_project_caches() -> None:
     p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code], out)
     dirs: list[str] = p.stdout.split()
     assert len(dirs) == 2 and all("/rk-run-" in d for d in dirs), p
-    p = rk_run(["--", PY, "-c", code], wt)
-    assert p.returncode == 0 and "/rk-run-" not in p.stdout, p
+    # in a task worktree neither is set, also when the caller exported one: a folder
+    # outside the write area stops ruff
+    names: tuple[str, ...] = ("RUFF_CACHE_DIR", "MYPY_CACHE_DIR")
+    old: dict[str, str | None] = {n: os.environ.get(n) for n in names}
+    try:
+        for value in (None, str(out)):
+            for n in names:
+                if value is None:
+                    os.environ.pop(n, None)
+                else:
+                    os.environ[n] = value
+            p = rk_run(["--", PY, "-c", code], wt)
+            assert p.returncode == 0 and p.stdout.split() == ["-", "-"], (value, p)
+    finally:
+        for n, v in old.items():
+            if v is None:
+                os.environ.pop(n, None)
+            else:
+                os.environ[n] = v
 
 
 def test_who_is_taken_and_not_passed_on() -> None:

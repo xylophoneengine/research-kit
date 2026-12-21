@@ -441,6 +441,8 @@ def run(cmd: list[str], top: Path | None, temps: list[Path],
     try:
         argv, prep = _sandbox(cmd, top, temps, scratch)
         env: dict[str, str] = dict(os.environ, TMPDIR=str(scratch))
+        for var, _ in TEMP_ONLY_VARS:  # an exported one may name a folder outside
+            env.pop(var, None)
         for var, sub in CACHE_VARS + (TEMP_ONLY_VARS if top is None else ()):
             (scratch / sub).mkdir()
             env[var] = str(scratch / sub)

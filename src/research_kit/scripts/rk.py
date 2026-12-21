@@ -17,7 +17,8 @@ Usage:
       (--pm local: pm/ stays out of git: pm/config.json {"pm": "local"} and a
       block in git's exclude file instead of .gitignore/.gitattributes)
 
-Every command takes --who NAME after its name; one that logs nothing ignores it.
+Every command takes --who NAME after its name (note add, inbox take and inbox
+dismiss: after that word); one that logs nothing ignores it.
 
 Ledger store (pm/ledger.jsonl, see ledger.py; every command of this part but caps,
 guide, handoff and run takes --repo DIR; every ID argument also takes a label
@@ -1276,7 +1277,7 @@ def _drop_who(argv: list[str]) -> list[str]:
     (`rk run`'s command)."""
     if not argv or argv[0].startswith("-") or argv[0] in (
         *ledger.COMMANDS, *RECALL_COMMANDS, "task-brief"
-    ) or (argv[0] in NOTES_COMMANDS and {"add", "take", "dismiss"} & set(argv)):
+    ):
         return argv
     end: int = argv.index("--") if "--" in argv else len(argv)
     out: list[str] = []
@@ -1288,6 +1289,12 @@ def _drop_who(argv: list[str]) -> list[str]:
         if not argv[i].startswith("--who="):
             out.append(argv[i])
         i += 1
+    if argv[0] in NOTES_COMMANDS:  # the subcommand: the first word that is no option
+        op: str = next((
+            w for before, w in zip(out, out[1:]) if w[:1] != "-" and before != "--repo"
+        ), "")
+        if op in ("add", "take", "dismiss"):
+            return argv
     return out + argv[end:]
 
 

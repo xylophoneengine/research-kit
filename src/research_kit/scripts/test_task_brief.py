@@ -207,7 +207,8 @@ def test_the_brief_tells_a_critic_how_to_run_the_checks() -> None:
         text: str = f.read_text(encoding="utf-8")
         assert "No task worktree of your own (a critic)" in text, (harness, text)
         assert "rk run -- sh -c 'cd <folder under review> && <line>'" in text, text
-        for tool in ("uv run pytest", "ruff", "mypy"):
+        for tool in ("the repo's own test and lint commands (AGENTS.md appendix)",
+                     "uv run pytest", "ruff", "mypy", "who takes it to the user"):
             assert tool in text, (harness, tool)
 
 
