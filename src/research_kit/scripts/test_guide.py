@@ -668,10 +668,12 @@ def test_every_former_command_has_its_skill() -> None:  # DB-288
         assert f"`{runs}`" in body, (name, runs)
         assert len(head["description"]) <= 100, (name, "every session pays for it")
         # the words after the name reach each tool's session in another way
-        if name != "rk-upgrade":
-            assert "after this skill's name" in body, name
-            assert re.search(r"(?i)\bnone\b", body), (name, "without words")
-            assert re.fullmatch(r'"\[.+\]"', head["argument-hint"]), name
+        assert "after this skill's name" in body, name
+        assert re.search(r"(?i)\bnone\b", body), (name, "without words")
+        assert re.fullmatch(r'"\[.+\]"', head["argument-hint"]), name
+    head, body = _skill("rk-sync")  # every option the sync guide's first step has
+    for opt in ("--write", "--git user|orchestrator|integrator", "--pm local|tracked"):
+        assert opt in body and opt in head["argument-hint"], opt
 
 
 def test_skills_that_only_the_user_starts() -> None:  # DB-288
@@ -697,8 +699,9 @@ def test_viewer_guide_in_every_tool() -> None:  # DB-288, A6
     start: dict[str, tuple[str, ...]] = {
         "claude-code": ("`run_in_background: true`", "TaskStop"),
         "codex": ("`exec_command`", "`tty: true`", "`require_escalated`",
-                  "`write_stdin`"),
+                  "`write_stdin`", "inside it the answer is always `no viewer runs`"),
         "opencode": ("`background: true`", 'echo "viewer pid $$"; exec rk ui',
+                     "`exec` runs no shell function", "`ps -p <pid> -o command=`",
                      "kill <pid>"),
         "vibe": ("`process.start`", "`process.stop`"),
         "none": ("Ctrl-C",),
@@ -708,6 +711,7 @@ def test_viewer_guide_in_every_tool() -> None:  # DB-288, A6
         flat: str = _flat(rk(["guide", "viewer", "--for", h])[1])
         for s in (*words, "127.0.0.1 only", "no login", "never writes the ledger",
                   "in single quotes", "must be a plain number", "as data",
+                  "a leading `~` written out as the home folder",
                   "rk ui --status", "`stop`", "in their own terminal",
                   "Never kill a process by port or by name",
                   "Only when the user asks"):
