@@ -2405,9 +2405,24 @@ def _rk_token(repo: Path, cache: Path, **extra: str) -> str:
     return r.stdout
 
 
+def no_ps(name: str) -> bool:
+    """True, with a printed reason, when the OS refuses to start ps: the test is
+    skipped (DB-284: macOS starts no setuid program inside a sandbox, as rk run's)."""
+    try:
+        subprocess.run(["/bin/ps"], capture_output=True, check=False)
+    except PermissionError:
+        print(f"SKIP {name}: ps cannot start here (inside a macOS sandbox)")
+        return True
+    except OSError:  # no /bin/ps: the test says what is wrong
+        pass
+    return False
+
+
 def test_vibe_session_lookup() -> None:  # 0.3.5 T1, W3, K1
     """A child rk walks up its parents to the nearest pid with a vibe/<pid>.json and
     uses its id; broken JSON, a missing folder, an id that is no string: ''."""
+    if no_ps("test_vibe_session_lookup"):
+        return
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         cache: Path = Path(d) / "cache"

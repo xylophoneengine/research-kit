@@ -2565,6 +2565,12 @@ def test_vibe_lookup_never_takes_an_inherited_id() -> None:  # 0.3.5 T1, Review 
     """Under VIBE_SESSION a plain rk call takes the id of the Vibe session found
     through the parent processes, never one a Claude Code, Codex or opencode shell
     left in the environment; an RK_SESSION_ID wins and no `ps` runs."""
+    try:
+        subprocess.run(["/bin/ps"], capture_output=True, check=False)
+    except PermissionError:  # DB-284: macOS starts no setuid program in a sandbox
+        print("SKIP test_vibe_lookup_never_takes_an_inherited_id: ps cannot start "
+              "here (inside a macOS sandbox)")
+        return
     inherited: dict[str, str] = {
         "CLAUDE_CODE_SESSION_ID": "cc-inherited", "CODEX_THREAD_ID": "cx-inherited",
         "OPENCODE_SESSION_ID": "ses_oc-inherited",
@@ -2613,6 +2619,88 @@ def test_vibe_lookup_never_takes_an_inherited_id() -> None:  # 0.3.5 T1, Review 
         # no VIBE_SESSION: the chain is as it was, and no ps runs
         assert token(CLAUDE_CODE_SESSION_ID="cc-inherited") == "cc-inher\n"
         assert not calls.exists(), "ps ran outside Vibe"
+
+
+# one call per rk command that its parser accepts; a refusal later on is fine here
+WHO_CALLS: dict[str, list[str]] = {
+    "init": [".", "--kinds", "paper", "--mode", "light"], "add-kind": [".", "paper"],
+    "upgrade": ["."], "sync": ["."], "global-rules": ["--claude-md", "none.md"],
+    "add": ["task", "t", "--note", "n", "--desc", "d"], "start": ["T-1"],
+    "close": ["T-9", "--note", "n", "--desc", "d"],
+    "drop": ["T-9", "--note", "n", "--desc", "d"],
+    "shelve": ["T-9", "--note", "n", "--desc", "d"],
+    "reopen": ["T-9", "--note", "n"], "set": ["T-1", "--note", "m"],
+    "supersede": ["D-9", "t", "--desc", "d"], "list": [], "show": ["T-1"],
+    "search": ["t"], "recent": [], "render": [], "brief-check": ["none.md"],
+    "import": ["none.jsonl"], "doctor": [], "reref": ["a", "b"],
+    "stage-open": ["S-9"], "stage-close": ["S-9"],
+    "stage-rename": ["S-9", "x"], "stage-claim": ["S-9"], "stage-unclaim": ["S-9"],
+    "stage-sessions": ["S-9"], "staged": ["T-9"], "land": ["T-9"],
+    "teardown": ["T-9"], "token": [], "note": ["list"], "inbox": [],
+    "find": ["t"], "inforce": [], "brief": [], "focus": [], "index": [],
+    "pin": ["T-9"], "unpin": ["T-9"], "story": [], "trace": ["T-1"], "caps": [],
+    "handoff": ["snapshot"], "task-brief": ["T-9", "--to", "jr1"], "guide": [],
+    "ui": ["--statusline"], "run": ["--", "true"], "semantic": ["status"],
+    "session-start": [], "pointers": ["--kind", "file"], "hook": ["start"],
+}
+WHO_SAME: tuple[str, ...] = (  # read-only: --who changes nothing
+    "note", "inbox", "story", "trace", "caps", "guide", "ui", "semantic", "list",
+)
+
+
+def test_every_command_takes_who() -> None:  # DB-287
+    """--who NAME (and --who=NAME) is no usage error on any rk command; a command that
+    only reads ignores it, a write still records it, and a --who before the command
+    is refused, never dropped (the write would be logged as the lead's)."""
+    m: re.Match[str] | None = re.search(r"\{([a-z,-]+)\}", _rk_cli("--help").stdout)
+    assert m is not None and set(m.group(1).split(",")) == set(WHO_CALLS), (
+        set(WHO_CALLS) ^ set(m.group(1).split(",") if m else [])
+    )
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = Path(d) / "repo"
+        env: dict[str, str] = {
+            "PATH": "/usr/bin:/bin", "HOME": d, "XDG_CACHE_HOME": str(Path(d) / "c"),
+            "RK_INDEX_DIR": str(Path(d) / "i"), "RK_HARNESS": "none",
+        }
+
+        def call(*argv: str) -> tuple[int, str, str]:
+            r: subprocess.CompletedProcess[str] = subprocess.run(
+                [sys.executable, "-I", str(RK_PY), *argv], cwd=repo, env=env,
+                input="", capture_output=True, text=True, timeout=60, check=False,
+            )
+            return r.returncode, r.stdout, r.stderr
+
+        def last_who() -> str:
+            text: str = (repo / "pm" / "ledger.jsonl").read_text(encoding="utf-8")
+            return str(json.loads(text.splitlines()[-1])["who"])
+
+        (repo / "pm").mkdir(parents=True)
+        (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
+        assert call("add", "task", "t", "--note", "n", "--desc", "d")[0] == 0
+        bad: list[str] = []
+        for cmd, args in WHO_CALLS.items():
+            for who in (["--who", "zed"], ["--who=zed"]):
+                same: tuple[int, str, str] | None = (
+                    call(cmd, *args) if cmd in WHO_SAME else None
+                )
+                assert same is None or same[0] == 0, (cmd, same)
+                # first: after `rk run`'s -- it would be the command's own; a
+                # subcommand (note, handoff) comes before it
+                at: int = 1 if cmd in ("note", "handoff", "hook") else 0
+                got: tuple[int, str, str] = call(cmd, *args[:at], *who, *args[at:])
+                # rk guide's list says usage: itself
+                if got != same if same else "usage:" in got[1] + got[2]:
+                    bad.append(f"{cmd} {who[0]}")
+        assert not bad, bad
+        assert call("add", "task", "u", "--note", "n", "--desc", "d",
+                    "--who", "zed")[0] == 0 and last_who() == "zed"
+        assert call("note", "add", "hello", "--who", "zed")[0] == 0
+        assert "zed" in call("note", "list")[1]
+        before: bytes = (repo / "pm" / "ledger.jsonl").read_bytes()
+        assert call("--who", "zed", "add", "task", "v", "--note", "n",
+                    "--desc", "d")[0] == 2
+        assert call("story", "--who")[0] == 2  # no name: still an error
+        assert (repo / "pm" / "ledger.jsonl").read_bytes() == before
 
 
 def _ledger_tests() -> list[tuple[str, Callable[[], None]]]:

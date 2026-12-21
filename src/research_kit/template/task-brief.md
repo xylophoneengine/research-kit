@@ -50,6 +50,7 @@ Prefix scratch files with your name. Sub-lookups you start yourself need no TASK
 Prefix scratch files with your name.
 <!-- /rk:for -->
 In a ledger repo the guard lets you run directly only: one read-only command (piped into grep, head, tail or wc at most), a test run, one rk command, or a script in a temp folder. Anything else, reads included, runs sandboxed as `rk run -C <your task worktree> -- sh -c '<line>'` (macOS, Linux): it writes only inside that worktree and the temp folders, with no network, no sockets or daemons (pip or uv install, ssh, podman, tmux fail) and no git commit.
+No task worktree of your own (a critic): run tests and linters as `rk run -- sh -c 'cd <folder under review> && <line>'`, with `<line>` = `uv run pytest`, `uv run ruff check .`, `uv run mypy <path>` (or `.venv/bin/python -m pytest`): it writes only to the temp folders. In any rk run, uv fails where it would install or rebuild (an edited `pyproject.toml` is enough): `uv run --no-sync <command>` uses the environment as it is; a missing one, or changed dependencies, are the lead's to sync.
 <!-- rk:for claude-code codex none -->
 What rk run refuses or cannot do goes to the lead as plain lines in a file: send its path, then work on what does not wait for it.
 <!-- /rk:for -->

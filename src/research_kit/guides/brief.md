@@ -114,10 +114,16 @@ does the same) under an operating-system sandbox (sandbox-exec on macOS, Landloc
 on Linux) that lets it write only inside that worktree and the temp folders, so
 any script may run
 there; caches go to a temp folder of the run, and a commit fails (the worktree's
-git folder lies in the main repo). It reaches no program outside the sandbox that
-could write for it: no network (TCP, UDP, localhost included; name lookups only on
-macOS, none on Linux), no Unix sockets, and on macOS no Mach services, Apple Events
-or launchd jobs. So installs and downloads (pip, npm, uv sync), ssh, a local test
+git folder lies in the main repo). `uv run` works there only in a project that is
+synced: a new worktree has no `.venv`, so run `uv sync` in it before you send the
+brief, and again when its dependencies change (after any other edit of
+`pyproject.toml` the teammate can use `uv run --no-sync`). A teammate without a task worktree
+(a critic) runs tests, ruff and mypy as
+`rk run -- sh -c 'cd <folder under review> && uv run pytest'`: it writes only to the
+temp folders, so sync that folder first too. A command under rk run reaches no
+program outside the sandbox that could write for it: no network (TCP, UDP,
+localhost included; name lookups only on macOS, none on Linux), no Unix sockets, and
+on macOS no Mach services, Apple Events or launchd jobs. So installs and downloads (pip, npm, uv sync), ssh, a local test
 server and daemon tools (podman, docker, tmux, D-Bus, systemd-run, ssh-agent) fail
 inside it with the command's own error (`Operation not permitted`, not an rk run
 refusal): such a line comes to you. Python's multiprocessing Manager fails too, and
@@ -161,7 +167,7 @@ Append the lines that apply, with the edit tool, never a shell heredoc:
 - Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration (the
   brief already says it).
 - The brief appends that the active kind files list.
-- Zotero: the stop conditions of `rk guide zotero` (it also names how such a
-  teammate is spawned).
+- Zotero: the stop conditions of `rk guide zotero` and the verdict of the
+  preflight you ran (the guide also names how such a teammate is spawned).
 
 Context explains how to do the task. It never suggests a bigger task.

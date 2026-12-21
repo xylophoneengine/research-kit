@@ -1,13 +1,13 @@
-"""rk run [-C <task worktree>] -- <command> [args]: one command under an
-operating-system sandbox that lets it write only inside the current task worktree (a
-linked git worktree) and the temp folders (DB-254, D-541, D-542). Inside, any script
-may run; file reads stay as they are. With -C <dir> (absolute, or relative to the
-current folder) the worktree is found from <dir> instead, with the same checks, and
-the command runs in <dir> (DB-277: where a shell's cd does not last to the next
-call, as for a Claude Code teammate). Without -C in a folder that is no task
-worktree, the command runs there writing only to the temp folders, and once it has
-started one stderr line says so (D-573: any line, reads included, for an agent
-without a task worktree).
+"""rk run [-C <task worktree>] [--who <name>] -- <command> [args]: one command under
+an operating-system sandbox that lets it write only inside the current task worktree (a
+linked git worktree) and the temp folders (DB-254, D-541, D-542). --who has no
+effect: rk takes it out first (DB-287). Inside, any script may run; file reads stay
+as they are. With -C <dir> (absolute, or relative to the current folder) the worktree
+is found from <dir> instead, with the same checks, and the command runs in <dir>
+(DB-277: where a shell's cd does not last to the next call, as for a Claude Code
+teammate). Without -C in a folder that is no task worktree, the command runs there
+writing only to the temp folders, and once it has started one stderr line says so
+(D-573: any line, reads included, for an agent without a task worktree).
 
 No route to a program outside the sandbox (D-548, D-552: as sandbox-runtime, the
 sandbox behind Claude Code, does without its proxy): such a program would write for
@@ -36,7 +36,10 @@ closed).
 
 Paths come from the files and the system only, never from the caller's environment
 (GIT_DIR, TMPDIR and HOME could name any folder). Caches that tools write under the
-home folder go to a temp folder of this run (survey X2), removed after it.
+home folder go to a temp folder of this run (survey X2), removed after it; in a
+temp-only run ruff's and mypy's caches too. uv starts with an empty cache there: `uv
+run` works in a project that is synced already; one that must install fails (no
+network).
 Ceilings: the temp folders are shared with every other session (the lead's and the
 teammates' scratch folders: read a script there before running it); signals are not
 limited (pkill can stop the user's other processes); metadata calls Landlock cannot
@@ -59,7 +62,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 REFUSED: int = 126
-USAGE: str = "usage: rk run [-C <task worktree>] -- <command> [args]"
+USAGE: str = (
+    "usage: rk run [-C <task worktree>] [--who <name>] -- <command> [args]"
+)
 TEMP_ONLY: str = (  # D-573: the stderr notice of a run with no task worktree
     "rk run: the current folder is no task worktree: this run writes only to the "
     "temp folders (rk run -C <your task worktree> -- ... writes there too)."
@@ -71,6 +76,12 @@ CS_DARWIN_USER_TEMP_DIR: int = 65537  # confstr name: the user's temp folder
 CACHE_VARS: tuple[tuple[str, str], ...] = (
     ("XDG_CACHE_HOME", "cache"), ("MPLCONFIGDIR", "matplotlib"),
     ("PYTHONPYCACHEPREFIX", "pycache"), ("PIP_CACHE_DIR", "pip"),
+    ("UV_CACHE_DIR", "uv"),  # DB-283: beats XDG_CACHE_HOME and uv.toml's cache-dir
+)
+# DB-286: caches next to the code, which only a run in a task worktree can write (there
+# they stay, warm); ruff stops without its cache
+TEMP_ONLY_VARS: tuple[tuple[str, str], ...] = (
+    ("RUFF_CACHE_DIR", "ruff"), ("MYPY_CACHE_DIR", "mypy"),
 )
 # devices a command may write: terminals and already open fds only (crit1 M4)
 DEV_MAC: str = (
@@ -430,7 +441,7 @@ def run(cmd: list[str], top: Path | None, temps: list[Path],
     try:
         argv, prep = _sandbox(cmd, top, temps, scratch)
         env: dict[str, str] = dict(os.environ, TMPDIR=str(scratch))
-        for var, sub in CACHE_VARS:
+        for var, sub in CACHE_VARS + (TEMP_ONLY_VARS if top is None else ()):
             (scratch / sub).mkdir()
             env[var] = str(scratch / sub)
     except (Refused, OSError) as e:

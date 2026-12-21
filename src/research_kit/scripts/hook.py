@@ -2976,7 +2976,8 @@ def _team_pass(m: list[str], repo: str) -> bool:
     python3 [-I] [-B] <path>/test_*.py, pytest, python3 -m pytest, npm test, any rk
     command, python3 / bash / sh / node on a script under a temp folder. rk run only
     without VAR= words (crit1 M3: the unsandboxed rk would read them, PYTHONPATH,
-    LD_PRELOAD), and its -C word (DB-277) one the shell does not expand."""
+    LD_PRELOAD), and every word before its -- (-C: DB-277, --who: DB-287) one the
+    shell does not expand."""
     assigned: bool = False
     while m and ASSIGN.match(m[0]):
         m = m[1:]
@@ -2986,9 +2987,8 @@ def _team_pass(m: list[str], repo: str) -> bool:
     n: str = _name(m[0].translate(UNLIT), False)
     a: list[str] = m[1:]
     if n == "rk" and a[:1] == ["run"]:
-        return not assigned and not (
-            a[1:2] == ["-C"] and any(_wild(x) for x in a[2:3])
-        )
+        end: int = a.index("--") if "--" in a else len(a)
+        return not assigned and not any(_wild(x) for x in a[1:end])
     if n in ("rk", "pytest"):
         return True
     if n == "npm":

@@ -194,6 +194,23 @@ def test_vibe_brief_names_the_vibe_way() -> None:
     assert vb.count("adds `TO-WASTE: <n>`") == 1, vb
 
 
+def test_the_brief_tells_a_critic_how_to_run_the_checks() -> None:
+    """DB-286: a critic has no task worktree: its brief names the one form that runs
+    tests, ruff and mypy without one."""
+    for harness in ("claude-code", "codex", "none", "opencode", "vibe"):
+        r: Path = repo(f"critic-{harness}")
+        p: subprocess.CompletedProcess[str] = run(
+            ["task-brief", "T-1", "--to", "crit1"], r, harness
+        )
+        assert p.returncode == 0, p
+        (f,) = team_dir(r).glob("crit1-brief-T-1-r1.md")
+        text: str = f.read_text(encoding="utf-8")
+        assert "No task worktree of your own (a critic)" in text, (harness, text)
+        assert "rk run -- sh -c 'cd <folder under review> && <line>'" in text, text
+        for tool in ("uv run pytest", "ruff", "mypy"):
+            assert tool in text, (harness, tool)
+
+
 def test_stdout_lines_and_the_task_is_marked_running() -> None:
     r: Path = repo("stdout")
     p: subprocess.CompletedProcess[str] = run(["task-brief", "T-1", "--to", "sr2"], r)

@@ -53,7 +53,8 @@ title, a description for people (`--desc`, required) and an agent trace
 
 ## rk commands
 
-Every ledger command takes `--repo DIR` and `--who NAME`; every command has `--help`.
+Every ledger command takes `--repo DIR`. Every command takes `--who NAME` after its
+name (one that logs nothing ignores it) and has `--help`.
 
 ```
 # log and change entries

@@ -17,16 +17,18 @@ Usage:
       (--pm local: pm/ stays out of git: pm/config.json {"pm": "local"} and a
       block in git's exclude file instead of .gitignore/.gitattributes)
 
-Ledger store (pm/ledger.jsonl, see ledger.py; every command takes --repo DIR
-and --who NAME; every ID argument also takes a label (form <stage code>/<item>,
-e.g. 03b/W4, the / is required) or a stage code such as 03b; receipts print
-the real ID; an add receipt ends with "(stage S-n)" or "(no stage)". Every
-event records the kit version and, when set, the session id; a stage's add and
-close also record the stamps of AGENTS.md and pm/kinds/*.md. --ref PATH must
-exist relative to the repo root; an absolute path inside the repo is stored
-repo-relative; a path outside the repo (absolute or ../) and an empty ref are
-refused; a URL (://), doi:... and arXiv:... (any case) pass unchecked; imported
-entries are exempt):
+Every command takes --who NAME after its name; one that logs nothing ignores it.
+
+Ledger store (pm/ledger.jsonl, see ledger.py; every command of this part but caps,
+guide, handoff and run takes --repo DIR; every ID argument also takes a label
+(form <stage code>/<item>, e.g. 03b/W4, the / is required) or a stage code such as
+03b; receipts print the real ID; an add receipt ends with "(stage S-n)" or
+"(no stage)". Every event records the kit version and, when set, the session id;
+a stage's add and close also record the stamps of AGENTS.md and pm/kinds/*.md.
+--ref PATH must exist relative to the repo root; an absolute path inside the repo
+is stored repo-relative; a path outside the repo (absolute or ../) and an empty
+ref are refused; a URL (://), doi:... and arXiv:... (any case) pass unchecked;
+imported entries are exempt):
   rk add <type> <title> [--owner NAME] [--label L] [--stage S]
       [--note TEXT] --desc TEXT [--link ID]... [--ref PATH]...
       [--status STATUS]
@@ -225,20 +227,20 @@ each command prints its options with --help):
       path alone as the last line; --append adds FILE's text (Team line,
       scratch folder, appends) at the end and runs brief-check on the result;
       the task note must carry DELIVERABLE: ... NOT IN SCOPE: ... [CHECK: ...])
-  rk run [-C <task worktree>] -- <command> [args]   (DB-254, sandbox.py: run one
-      command in a task worktree (a linked git worktree; -C names it, absolute or
-      relative, and the command runs there: DB-277, where cd does not last to the
-      next shell call) under an OS sandbox that lets it write only
+  rk run [-C <task worktree>] [--who W] -- <command> [args]   (DB-254, sandbox.py:
+      run one command in a task worktree (a linked git worktree; -C names it,
+      absolute or relative, and the command runs there: DB-277, where cd does not
+      last to the next shell call) under an OS sandbox that lets it write only
       inside that worktree and the temp folders and reach no daemon and no network
       (Unix sockets, Mach services, launchd: D-548; TCP, UDP, localhost included,
       DNS only on macOS: D-552): sandbox-exec on macOS, Landlock ABI 4+ with a
-      seccomp filter on Linux; home caches go to a temp folder of the run; exit =
-      the command's; without -C in a folder that is no task worktree it runs
-      there writing only to the temp folders, with one line saying so (D-573:
-      any line, reads included); exit 126 with one `rk run: ...; hand the line
-      to the lead` line when no sandbox can be applied: -C not a linked
-      worktree on a task branch t/<T-id> (D-563), another OS,
-      no Landlock or ABI < 4, inside another sandbox)
+      seccomp filter on Linux; home caches go to a temp folder of the run (so uv run
+      works in a synced project only); --who has no effect; exit = the command's;
+      without -C in a folder that is no task worktree it runs there writing only to
+      the temp folders, with one line saying so (D-573: any line, reads included);
+      exit 126 with one `rk run: ...; hand the line to the lead` line when no
+      sandbox can be applied: -C not a linked worktree on a task branch t/<T-id>
+      (D-563), another OS, no Landlock or ABI < 4, inside another sandbox)
 
 Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk session-start [--mode start|post] [--clear] [--budget N] [--repo DIR]
@@ -1266,8 +1268,32 @@ def _vibe_session_env() -> None:
         os.environ.pop(var, None)
 
 
+def _drop_who(argv: list[str]) -> list[str]:
+    """`argv` without `--who NAME` for a command that does not read it (DB-287:
+    teammates add it to every rk command). The ledger and recall commands,
+    task-brief and the note and inbox writes parse it themselves. Kept, so an error
+    as before: a --who before the command, one without a name, and all after `--`
+    (`rk run`'s command)."""
+    if not argv or argv[0].startswith("-") or argv[0] in (
+        *ledger.COMMANDS, *RECALL_COMMANDS, "task-brief"
+    ) or (argv[0] in NOTES_COMMANDS and {"add", "take", "dismiss"} & set(argv)):
+        return argv
+    end: int = argv.index("--") if "--" in argv else len(argv)
+    out: list[str] = []
+    i: int = 0
+    while i < end:
+        if argv[i] == "--who" and i + 1 < end and argv[i + 1][:1] != "-":
+            i += 2
+            continue
+        if not argv[i].startswith("--who="):
+            out.append(argv[i])
+        i += 1
+    return out + argv[end:]
+
+
 def main() -> int:
     _utf8_stdio()
+    sys.argv = [*sys.argv[:1], *_drop_who(sys.argv[1:])]
     if sys.argv[1:] == ["--version"]:  # I1, R7: the hook compares it with plugin.json
         print(f"rk {ledger.kit_version()}")
         return 0
