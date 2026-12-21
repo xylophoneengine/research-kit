@@ -12,7 +12,7 @@ Before the first Zotero call: run `rk guide zotero` and follow it. The lead runs
 its preflight; your brief holds the verdict (none there: ask for it, no writes
 until it is OK). Run its MCP step (`zotero_write_capabilities`) yourself before any
 write. The guide's `curl` and `preflight.py` lines go to the lead as plain lines in
-a file. No `rk guide` (rk missing or older than 0.3.2): stop and ask for guidance,
+a file; its `pdftotext` line runs as `rk run -- pdftotext ...`. No `rk guide` (rk missing or older than 0.3.2): stop and ask for guidance,
 no writes.
 
 Safety rules (built in; the guide has the detail):

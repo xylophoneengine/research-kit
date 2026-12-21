@@ -22,8 +22,8 @@ Writing and literature stages from the paper kind slot in between as needed.
 | 5 | connect (introduction, discussion, conclusion) | writer | framing chapters tied to the chapter map | each thesis claim in the conclusion points to a chapter claim with the same tag |
 | 6 | review | critics | review files under the stage `notes/` | every finding is fixed, parked as a deferred entry, or rejected with a reason |
 
-Freeze step at close (step 5 of the stage close checklist, `rk guide close`): a frozen
-manuscript copy with its sha256 (lead).
+Freeze step at close (step 5 of the stage close checklist, `rk guide close`): from the
+first imported chapter on, freeze `paper/manuscript/versions/vNN_<label>/` with its sha256 (lead).
 
 ## Rules
 

@@ -13,7 +13,7 @@ The hooks put them in front of it, so nobody has to search.
 | After a compaction | the same, plus the decisions this session logged before the compact |
 | A prompt of yours | up to three records that match its words |
 | A question the agent asks you (Claude Code, opencode) | earlier decisions on the same question |
-| The first edit of a file (Claude Code, opencode) | decisions in force that carry the file as `--ref`; its name in the title is not enough |
+| The first edit of a file (Claude Code, opencode) | decisions in force that carry the file as `--ref`; its name in the title is not enough. Also pinned ones linked to an entry that names it |
 
 Codex and Mistral Vibe get the first three rows only.
 

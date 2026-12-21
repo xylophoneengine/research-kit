@@ -18,7 +18,7 @@ Then in Claude Code: `/plugin marketplace add xylophoneengine/research-kit` (or
 the path of a local clone), `/plugin install research-kit@research-kit`, and
 restart. The hooks find `rk` in `$RK_BIN`, then on `PATH`, then at
 `~/.local/bin/rk`. Without it they refuse every edit and every shell command but a
-plain read and the `rk` install line, in every folder, and they ask you at every session start, prompt and refusal to install `rk` or turn research-kit off (`claude plugin disable research-kit@research-kit`, `codex plugin remove research-kit@research-kit`, or deleting the plugin link in opencode and Vibe).
+plain read and the `rk` install line, in every folder, and team briefs in a repo with a ledger. They ask you at every session start, prompt and refusal to install `rk` or turn research-kit off (`claude plugin disable research-kit@research-kit`, `codex plugin remove research-kit@research-kit`, or deleting the plugin link in opencode and Vibe).
 
 In Codex, from a shell: `codex plugin marketplace add
 https://github.com/xylophoneengine/research-kit` (or the path of a local clone),
@@ -110,8 +110,9 @@ Upgrade `rk` first, then the plugin:
    - Mistral Vibe: `git pull` in the clone, then start a new session.
 
 Why this order: the plugin's hooks call `rk hook <event>`. Without rk, or with an
-rk older than the plugin needs, they refuse every edit and every shell command but
-a plain read and the `rk` install or upgrade line. If the two parts differ, the session start names both versions. Update every machine: an older
+rk older than the plugin needs, they refuse every edit, every shell command but a
+plain read and the `rk` install or upgrade line (pipx: upgrade in your own terminal)
+and, in a repo with a ledger, team briefs. If the two parts differ, the session start names both versions. Update every machine: an older
 `rk` may refuse lines a newer kit wrote ("written by kit X, newer than this
 rk"); update it, never edit the ledger.
 

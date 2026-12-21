@@ -31,8 +31,8 @@ Instead of deleting, files move to `pm/waste/<stamp>/` with a ledger row:
 - Teammates never delete. They list each file in their report as
   `TO-WASTE: <path> -- <reason>`.
 - The lead collects those lines and moves the files with the waste helper.
-  You approve each call in your main session: in Claude Code and opencode at the
-  permission prompt, in Codex and Mistral Vibe the lead asks you first.
+  You approve each call in your main session: in opencode at rk's prompt, in Claude
+  Code at its own permission prompt; where no prompt comes, the lead asks you first.
 - The helper refuses the repo root, `pm/` itself, `.git`, `.claude`, `.env`
   files, any `.gitignore`, paths outside the repo, and a waste folder git does
   not ignore.

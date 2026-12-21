@@ -35,7 +35,8 @@ through a checklist:
 7. Runs `rk stage-close S-2 --sign-off D-9`: the stage is frozen and its
    `LEDGER.md` written (`rk reopen S-2 --note "<why>"` undoes an early close).
 8. Shows the `rk teardown --stage S-2` plan for finished worktrees and
-   branches, and runs it with `--run` after you agree.
+   branches, and runs it with `--run` after you agree (Codex, Mistral Vibe: you
+   run that line).
 
 ## Light and full mode
 

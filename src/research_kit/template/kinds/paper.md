@@ -106,8 +106,9 @@ Rules to paste into every brief that touches the manager (the guide has the proc
 
 ### P5.3 Retrieval ladder (every fetch brief)
 
+A teammate hands the copy, curl and move lines to the lead (core 1).
 1. Reference manager first (lookup by the row's manager key when it has one, else by DOI then title across all libraries; children check; if a PDF child exists, copy it from manager storage, never fetch). Reads never gated, writes are.
-2. Unpaywall / publisher OA link via curl; a teammate hands the line to the lead (core 1).
+2. Unpaywall / publisher OA link via curl.
 3. Browser automation (downloads land in `~/Downloads`; move into `paper/library/pdfs/`).
 4. On failure: `rk add fetch "<key>: <title>" --note "DOI ...; URL ...; file <target filename>; manager <key>" --desc "<what is missing, for a human>" --link <task id> --who <name>`. Open fetch entries are what the user still fetches by hand (STATUS.md "Open fetches"). When the PDF arrives, the import teammate attaches it, flips the paper_ledger status, and runs `rk close F-<n> --note "attached" --desc "<which paper was attached, for a human>"`. No pointer row anywhere else.
 A fetch the user cannot obtain and accepts as unread: `rk drop F-<n> --note "<what was tried>" --desc "<why it is given up, for a human>" --link D-<m>` (D-<m> = the user's decision; AGENTS.md 5.4). Why: given up = dropped plus the user's decision; shelved (`rk shelve`, known, not planned now) is not given up, and either tells a later session it was not forgotten.
