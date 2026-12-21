@@ -2582,6 +2582,11 @@ def _cmd_start(a: argparse.Namespace) -> int:
             if desc and desc != e.desc:
                 more["desc"] = desc
                 out[-1] += "; desc recorded"
+            if owner is not None and owner != e.owner:
+                out[-1] += (
+                    f"; owner stays {e.owner} (rk set {e.id} --owner {owner} "
+                    "changes it)"
+                )
             return make_event(who, "set", e.id, more) if more else None
         if e.status not in ("open", "staged"):  # staged: more work, a fix round
             raise LedgerError(f"{e.id} is {e.status}: use reopen first")

@@ -229,20 +229,34 @@ COMMIT_DENY: str = (
     "This commit would hold only pm/ledger.jsonl. The ledger is never committed "
     "alone: leave it as it is and commit it together with the next work commit."
 )
-# git commit options after which the commit is not judged: an amend, a run that commits
-# nothing, a choice git cannot tell beforehand; and those that take the next word
-COMMIT_PASS: tuple[str, ...] = (
-    "--amend", "--dry-run", "--short", "--porcelain", "--long", "--patch",
-    "--interactive", "--pathspec-from-file", "--help",
-)
+# The guard refuses only what it understands whole: with an option, a variable or a
+# config key that is not listed here, other files may go in, so the commit passes. Left
+# out on purpose: --amend, --dry-run, --patch, --interactive, and git add's --force,
+# --chmod and --renormalize.
+# git commit options: those that take the next word, and those that take none
 COMMIT_VALUE: tuple[str, ...] = (
     "--message", "--file", "--author", "--date", "--reuse-message",
     "--reedit-message", "--fixup", "--squash", "--template", "--cleanup", "--trailer",
 )
-# git add options after which what it adds is not known (-f takes ignored files too)
-ADD_UNSURE: tuple[str, ...] = (
-    "--force", "--patch", "--interactive", "--edit", "--intent-to-add",
-    "--pathspec-from-file", "--dry-run", "--refresh",
+COMMIT_FLAGS: tuple[str, ...] = (
+    "--all", "--include", "--only", "--quiet", "--verbose", "--signoff", "--no-signoff",
+    "--verify", "--no-verify", "--edit", "--no-edit", "--allow-empty",
+    "--allow-empty-message", "--gpg-sign", "--no-gpg-sign", "--status", "--no-status",
+    "--untracked-files", "--reset-author", "--no-post-rewrite",
+)
+ADD_FLAGS: tuple[str, ...] = (  # git add
+    "--all", "--no-ignore-removal", "--update", "--verbose", "--ignore-errors",
+)
+GIT_FLAGS: frozenset[str] = frozenset({  # git, before the subcommand
+    "-C", "-c", "-P", "-p", "--no-pager", "--paginate", "--no-optional-locks",
+})
+GIT_KEYS: tuple[str, ...] = (  # git -c, the start of the key
+    "advice.", "author.", "color.", "commit.", "committer.", "gc.", "gpg.", "user.",
+)
+# what git keeps while a merge, cherry-pick, revert, rebase or am is unfinished
+# (REBASE_HEAD is not there after a rebase --exec that failed, nor in an am)
+GIT_BUSY: tuple[str, ...] = (
+    "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
 )
 # commands that change no file git could commit (with TEXT_ONLY and CD_WORDS), and the
 # rk commands that write the ledger at most
@@ -1753,6 +1767,8 @@ class _Judge:
                 self.fed = any(_name(w, win) in ("xargs", "parallel") for w in pre)
                 if any(AWAY.match(w) for w in pre):
                     self.cwd, self.chdir = "", True
+                if any(w.startswith("GIT_") and "=" in w for w in pre):
+                    self.unsure = True  # another index, folder or config for git
                 for f in [*c.targets, *_written(c.argv, win)]:
                     self.ledger = self.ledger or self._guarded(f)
                 wl, opaque = _wrapper_lines(c.words, win)
@@ -2023,6 +2039,10 @@ class _Judge:
 
     def _git(self, args: list[str], depth: int, cwd: str) -> None:
         vals, rest, cwd = _git_split(args, cwd)
+        if any(not k.startswith(GIT_KEYS) for k, _ in vals) or any(
+            w[:1] == "-" and w not in GIT_FLAGS for w in args[:len(args) - len(rest)]
+        ):
+            self.unsure = True
         for key, v in vals:  # only aliases and command-valued keys run (blind1 F6)
             if key.startswith("alias.") and not v.startswith("!"):
                 try:  # a git subcommand line (crit1 m2)
@@ -2100,6 +2120,13 @@ class _Judge:
             self.taken.discard(LEDGER_FILE)
         elif not (_text_only(c.argv, win) or name in CD_WORDS or name in QUIET):
             self.unsure = True
+        elif name == "git" and any(_long(w, ("--output",)) for w in c.argv[1:]):
+            self.unsure = True  # git diff --output=<file>
+        elif name == "export" and any(
+            w.startswith("GIT_") or SHELL_WORD.search(w.split("=", 1)[0])
+            for w in c.argv[1:]
+        ):
+            self.unsure = True
         for f in [*c.targets, *_written(c.argv, win)]:
             if f.isdigit() or f == "-" or f.startswith("/dev/"):
                 continue  # >&2, >&-, >/dev/null
@@ -2111,26 +2138,33 @@ class _Judge:
     def _commit(self, words: list[str], cwd: str) -> None:
         """`git commit <words>` in `cwd`: sets `alone` when it would hold the ledger and
         nothing else, counting what is staged, what -a or its paths take, and what
-        git adds before it on the line stage. No opinion on an amend, a merge in
-        progress, and where git cannot tell."""
+        git adds before it on the line stage. No opinion on an amend, on a commit that
+        takes the ledger out of git, while a merge, cherry-pick, revert, rebase or am
+        is unfinished, and where git cannot tell."""
         got: tuple[bool, bool, list[str]] | None = _commit_paths(words)
         self.unsure = True  # until its files are known
         if got is None or not cwd or self.fed:
             return
         every, include, paths = got
-        rc, top = _git_out(cwd, ["rev-parse", "--show-toplevel"])
-        if rc != 0 or not os.path.isfile(os.path.join(top.rstrip("\n"), LEDGER_FILE)):
-            return
-        if _git_out(cwd, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])[0] == 0:
+        rc, out = _git_out(cwd, ["rev-parse", "--show-toplevel", *(
+            w for name in GIT_BUSY for w in ("--git-path", name)
+        )])
+        top, *busy = out.splitlines() or [""]
+        if rc != 0 or not os.path.isfile(os.path.join(top, LEDGER_FILE)) or any(
+            os.path.exists(os.path.join(cwd, p)) for p in busy
+        ):
             return
         tree: dict[str, str] | None = _changes(cwd, [":/"])
-        added: set[str] | None = set()
+        if tree is None:  # a slow git: not asked again for each git add
+            return
+        added: set[str] = set()
         for at, specs, new in self.added:
             more: set[str] | None = self._takes(at, specs, new)
-            added = None if added is None or more is None else added | more
-        if tree is None or added is None:
-            return
+            if more is None:
+                return
+            added |= more
         files: set[str] = {n for n, xy in tree.items() if xy[0] != " "} | added
+        whole: set[str] = set(added)  # taken as they are in the working tree
         if every or paths:
             named: set[str] | None = self._takes(cwd, paths or [":/"], False)
             now: dict[str, str] | None = _changes(cwd, paths or [":/"], bool(paths))
@@ -2139,10 +2173,13 @@ class _Judge:
             if paths and not include:  # the paths alone, staged or not
                 files &= set(now)
             files |= named
+            whole |= named
         files -= self.taken
         self.taken |= files
-        self.unsure = False
-        self.alone = self.alone or files == {LEDGER_FILE}
+        # a file staged and changed again still has a change for a later commit
+        self.unsure = any(tree.get(n, "  ")[1] != " " for n in files - whole)
+        if files == {LEDGER_FILE} and tree.get(LEDGER_FILE, "")[:1] != "D":
+            self.alone = True
 
     def _takes(self, cwd: str, paths: list[str], new: bool) -> set[str] | None:
         """The files whose changes git takes from the working tree for `paths` in
@@ -2162,17 +2199,18 @@ class _Judge:
 
 def _changes(cwd: str, paths: list[str], new: bool = False) -> dict[str, str] | None:
     """git status of `paths` in `cwd`: file name from the repo's top -> its two-letter
-    code (`new`: untracked files too); None when git cannot tell (_git_out: 2 s)."""
+    code (`new`: untracked files too; a submodule by its commit, whatever the config
+    ignores); None when git cannot tell (_git_out: 2 s)."""
     rc, out = _git_out(cwd, [
-        "status", "--porcelain", "-z", "--no-renames",
+        "status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=dirty",
         f"--untracked-files={'all' if new else 'no'}", "--", *paths,
     ])
     return {e[3:]: e[:2] for e in out.split("\0") if e} if rc == 0 else None
 
 
 def _commit_paths(words: list[str]) -> tuple[bool, bool, list[str]] | None:
-    """(-a, -i, the paths) of `git commit <words>`; None for a commit that is not
-    judged (COMMIT_PASS) and for a path the shell still changes."""
+    """(-a, -i, the paths) of `git commit <words>`; None with an option that is not
+    known (COMMIT_FLAGS, COMMIT_VALUE) and for a path the shell still changes."""
     every: bool = False
     include: bool = False
     ops: list[str] = []
@@ -2184,14 +2222,14 @@ def _commit_paths(words: list[str]) -> tuple[bool, bool, list[str]] | None:
             ops += words[i:]
             break
         if w[:2] == "--":
-            if _long(w, COMMIT_PASS):
+            if not _long(w, COMMIT_FLAGS + COMMIT_VALUE):
                 return None
             every = every or _long(w, ("--all",))
             include = include or _long(w, ("--include",))
             i += 1 if "=" not in w and _long(w, COMMIT_VALUE) else 0
         elif w[:1] == "-" and w != "-":
             for j in range(1, len(w)):
-                if w[j] == "p":
+                if w[j] not in "aioqvsnemFCctSu":
                     return None
                 every = every or w[j] == "a"
                 include = include or w[j] == "i"
@@ -2205,7 +2243,8 @@ def _commit_paths(words: list[str]) -> tuple[bool, bool, list[str]] | None:
 
 def _add_paths(words: list[str]) -> tuple[list[str], bool] | None:
     """(the paths, whether untracked files count) of `git add <words>`; no path: it
-    adds nothing. None when that cannot be told."""
+    adds nothing. None with an option that is not known (ADD_FLAGS) and for a path the
+    shell still changes."""
     ops: list[str] = []
     whole: bool = False
     new: bool = True
@@ -2214,14 +2253,14 @@ def _add_paths(words: list[str]) -> tuple[list[str], bool] | None:
             ops += words[k + 1:]
             break
         if w[:2] == "--":
-            if _long(w, ADD_UNSURE):
+            if not _long(w, ADD_FLAGS):
                 return None
-            if w == "--all" or w == "--no-ignore-removal":
+            if _long(w, ("--all", "--no-ignore-removal")):
                 whole = True
             elif _long(w, ("--update",)):
                 whole, new = True, False
         elif w[:1] == "-" and w != "-":
-            if any(ch in "fpieNn" for ch in w[1:]):
+            if any(ch not in "Auv" for ch in w[1:]):
                 return None
             whole = whole or "A" in w or "u" in w
             new = new and "u" not in w

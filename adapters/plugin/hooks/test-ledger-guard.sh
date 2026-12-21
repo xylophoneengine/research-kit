@@ -555,6 +555,52 @@ c none staged 'cd "$D" && git commit -m x'
 c none norepo 'git commit -am x'
 c none local 'rk close T-1 --note n --desc d && git commit -am x'
 c none staged 'echo git commit -m x'
+# passed: options, variables and config the guard does not know may bring files in
+c none led 'git add --chmod=+x a.txt pm/ledger.jsonl && git commit -m x'
+c none led 'git add --renormalize . && git commit -m x'
+c none led 'git add --frobnicate pm/ledger.jsonl && git commit -m x'
+c none staged 'git commit --frobnicate -m x'
+c none staged 'GIT_INDEX_FILE=/tmp/other git commit -m x'
+c none staged 'env GIT_INDEX_FILE=/tmp/other git commit -m x'
+c none staged "GIT_DIR=$C/both/.git; git commit -am x"
+c none led "export GIT_DIR=$C/both/.git GIT_WORK_TREE=$C/both; git commit -am x"
+c none led "git -c core.worktree=$C/both commit -am x"
+c none led 'git diff --output=p.diff && git add -A && git commit -m x'
+# a file staged and changed again goes into the first commit and, with -a, the second
+rp twice pm/ledger.jsonl a.txt; git -C "$C/twice" add a.txt; echo >> "$C/twice/a.txt"
+c none twice 'git commit -m one && git commit -am two'
+# the ones it does know are still judged
+c deny led 'git add -Av && git commit -m x'
+c deny led 'git add --verbose --ignore-errors . && git commit -m x'
+c deny led 'git add --update && git commit -qnm x'
+c deny led 'export LANG=C; git commit -am x'
+c deny led 'git -c user.name=p --no-pager commit -am x'
+c deny staged 'git commit --signoff --quiet --allow-empty --no-edit -m x'
+# passed: the ledger leaves git (the step before rk sync --pm local)
+rp untrack; git -C "$C/untrack" rm -q --cached pm/ledger.jsonl
+c none untrack 'git commit -m "pm is local"'
+# passed: a cherry-pick, revert, rebase or am that stopped and is being finished
+O="$C/ops"; cp -R "$B" "$O"; M="$(git -C "$O" rev-parse --abbrev-ref HEAD)"
+git -C "$O" checkout -q -b side; echo x >> "$O/pm/ledger.jsonl"; git -C "$O" commit -qam side
+git -C "$O" checkout -q "$M"
+for l in y z; do echo $l >> "$O/pm/ledger.jsonl"; git -C "$O" commit -qam "main $l"; done
+op() { # op <name> <git words>...: a copy of ops where that git command stopped
+  local n="$1"; shift; cp -R "$O" "$C/$n"; git -C "$C/$n" "$@" >/dev/null 2>&1
+  echo done >> "$C/$n/pm/ledger.jsonl"
+  c none "$n" 'git add pm/ledger.jsonl && git commit --no-edit'
+}
+op pick cherry-pick side; op revert revert --no-edit HEAD~1
+op rebase rebase "$M" side; op rebaseapply rebase --apply "$M" side
+op rebaseexec rebase --exec false HEAD~1
+git -C "$O" format-patch -1 side --stdout > "$C/side.patch"; op am am "$C/side.patch"
+cp -R "$O" "$C/noop"; echo more >> "$C/noop/pm/ledger.jsonl"  # the control: none of them
+c deny noop 'git add pm/ledger.jsonl && git commit --no-edit'
+# a git that is slow is asked once, not once per git add (a clean filter that sleeps)
+rp slow pm/ledger.jsonl; echo '* filter=nap' > "$C/slow/.git/info/attributes"
+git -C "$C/slow" config filter.nap.clean 'sleep 6; cat'
+t0=$SECONDS
+c none slow 'git add a.txt; git add b.txt; git add sub; git add pm; git commit -m x'
+[ $((SECONDS - t0)) -le 4 ] || { echo "FAIL slow git took $((SECONDS - t0)) s"; fail=1; }
 
 [ "$fail" = 0 ] && echo "ledger guard tests ok"
 exit "$fail"

@@ -7954,11 +7954,15 @@ def test_start_takes_several_ids() -> None:
         code, out, err = raw_err(
             repo, "start", "T-1", "T-2", "T-3", "T-1", "--owner", "sr1")
         assert (code, out) == (
-            0, "started T-1: a\nT-2 already running\nstarted T-3: c\n"), out
+            0, "started T-1: a\nT-2 already running; owner stays lead (rk set T-2 "
+            "--owner sr1 changes it)\nstarted T-3: c\n"), out
+        assert lrun(repo, "start", "T-1", "--owner", "sr1")[1] == (
+            "T-1 already running\n")  # the owner it has: nothing to say
         assert err.count("note: running ends with") == 1, err
         state: dict[str, Any] = L.load(repo)
         assert [state[i].status for i in ("T-1", "T-2", "T-3")] == ["running"] * 3
         assert state["T-1"].owner == state["T-3"].owner == "sr1"
+        assert state["T-2"].owner == "lead"
 
 
 # DB-92 (S-6 W1): close, drop, shelve, reopen take several ids; all or nothing
