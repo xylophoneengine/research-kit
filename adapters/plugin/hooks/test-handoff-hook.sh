@@ -496,6 +496,25 @@ has wt-auto "State file written by this compact" "$out"; has wt-auto "$WK/auto-"
 printf '# a\n' > "$K/auto-20300101T000000Z.md"; touch "$K/auto-20300101T000000Z.md"
 out="$(printf '%s' "$inn" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"; lacks auto-other-session "State file written" "$out"
 out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" post)"; has auto-no-sid "State file written" "$out"
+# DB-292: an automatic compact is named as one (the trigger PreCompact got, kept in the state
+# file); a teammate's state file is not the lead's; the file's age is said as it is
+AT="$(mktemp -d)"; mkdir -p "$AT/pm"; : > "$AT/pm/ledger.jsonl"; AK="$AT/pm/handoffs/compact"
+cj() { printf '{"session_id": "kkkkkkkk-hook-test"%s}' "${2:-}" | CLAUDE_PROJECT_DIR="$AT" bash "$H" "$1"; }
+state() { for x in "$AK"/auto-*.md; do echo "$x"; done | tail -n 1; }
+AUTO="This compact was automatic"
+out="$(cj pre ', "trigger": "auto"')"; has trig-pre "Instructions for this summary" "$out"
+has trig-file "trigger: auto" "$(cat "$(state)")"
+out="$(cj post)"; has trig-auto "$AUTO" "$out"; has trig-auto "no /compact is needed now" "$out"
+has trig-age "as of that time, not of the compact" "$out"; has trig-age "may miss what came after" "$out"
+lacks trig-age "status as of the compact" "$out"
+out="$(cj post ', "agent_id": "ajr1-1"')"; lacks trig-agent-post "$AUTO" "$out"
+sleep 1; cj pre ', "trigger": "manual"' >/dev/null; mf="$(state)"
+out="$(cj post)"; lacks trig-manual "$AUTO" "$out"; has trig-manual "$mf" "$out"
+sleep 1; cj pre ', "trigger": "auto", "agent_id": "ajr1-1"' >/dev/null
+out="$(cj post)"; lacks trig-agent "$AUTO" "$out"; has trig-agent "$mf" "$out"
+out="$(cj post ', "agent_id": "ajr1-1"')"; has trig-own "$(state)" "$out"; lacks trig-own "$AUTO" "$out"
+sleep 1; cj pre ', "trigger": "auto\n## x"' >/dev/null; lacks trig-odd "trigger:" "$(cat "$(state)")"
+out="$(cj post)"; lacks trig-unknown "$AUTO" "$out"; has trig-unknown "$(state)" "$out"
 # DB-113 F6: a stage without an NN code has the token S-<n>: handoff and auto file carry it
 Q="$(mktemp -d)"; mkdir -p "$Q/pm/handoffs/compact" && : > "$Q/pm/ledger.jsonl"
 python3 -I "$RK" add stage old-x --imported --source a:1 --status open --owner lead --repo "$Q" >/dev/null

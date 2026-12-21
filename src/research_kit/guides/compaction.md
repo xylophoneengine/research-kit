@@ -81,6 +81,8 @@ No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop
    In Vibe the user types `/compact`, or asks for it and you call Vibe's `compact_context` tool; never on your own initiative. When the user wants the summary to point at the handoff, put its path into `extra_instructions`. Name the path in your message to the user too; after the compact the pointer names the newest handoff again.
 <!-- /rk:for -->
 
+Until the user compacts, an agent's message is normal work. A compact has happened only when your context starts with a summary or the post-compact lines are there; without them run no Resume steps and never say "after the compact". Handle the message, bring the handoff file up to date, then give the user the compact line again.
+
 ## Resume (session starts from a summary, or after a break)
 
 Do these before answering "where did we leave off" and before any next step:

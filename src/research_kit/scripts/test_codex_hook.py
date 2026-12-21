@@ -429,6 +429,11 @@ def test_start_and_compaction_under_codex() -> None:
     post: str = hook("post-compact", {**start, "source": "compact"})
     assert "rk guide compaction" in post and "Skill tool" not in post, post
     assert "Instructions for this summary" not in post
+    assert "This compact was automatic" not in post, post
+    time.sleep(1)  # the state file's name counts seconds
+    hook("pre-compact", {**start, "hook_event_name": "PreCompact", "trigger": "auto"})
+    post = hook("post-compact", {**start, "source": "compact"})
+    assert "This compact was automatic" in post, post
     said: str = hook("prompt", {**rec("prompt", r), "prompt": "get ready for compact"})
     assert "rk guide compaction" in said and "Skill tool" not in said, said
 

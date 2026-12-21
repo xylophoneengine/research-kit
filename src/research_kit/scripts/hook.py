@@ -4182,18 +4182,19 @@ def _rk_part(args: list[str], root: str) -> str:
     return out
 
 
-def snapshot(root: str, tok: str) -> str:
+def snapshot(root: str, tok: str, head: str = "") -> str:
     """`rk handoff snapshot` (W3), also what `rk hook pre-compact` runs in this process:
     pm/handoffs/compact/auto-<UTC stamp>[-<token>].md with rk list, rk recent -n 30
     (the inner rk, I3, each bounded) and git status --short; its path, or '' when the
-    file could not be written (a hook ignores that: any failure is silent)."""
+    file could not be written (a hook ignores that: any failure is silent). `head`:
+    lines for `_newest_auto` right under the title (`_auto_head`)."""
     try:
         d: Path = _compact_dir(root)
         d.mkdir(parents=True, exist_ok=True)
         now: time.struct_time = time.gmtime()
         parts: list[str] = [
             f"# Auto state {time.strftime('%Y-%m-%d %H:%M:%S', now)} UTC (written by "
-            "rk handoff snapshot, not hand-kept)\n",
+            "rk handoff snapshot, not hand-kept)\n", head,
             "## rk list\n", _rk_part(["list"], root),
             "## rk recent -n 30\n", _rk_part(["recent", "-n", "30"], root),
         ]
@@ -4265,12 +4266,38 @@ def snapshot_main(argv: list[str]) -> int:
     return 0
 
 
-def _newest_auto(root: str, mine: set[str]) -> str:
+def _auto_head(data: dict[str, object]) -> str:
+    """What the post lines need to know of a PreCompact input: `trigger: auto|manual`
+    and, for a teammate's compact, `agent: <its id>`; '' when it names neither."""
+    trigger: str = _field(data, "trigger")
+    agent: str = _field(data, "agent_id")
+    return (f"trigger: {trigger}\n" if trigger in ("auto", "manual") else "") + (
+        f"agent: {agent}\n" if re.fullmatch(r"[A-Za-z0-9_-]+", agent) else ""
+    )
+
+
+def _newest_auto(root: str, mine: set[str], agent: str) -> tuple[str, bool]:
     """The newest auto-*.md of this session (`_pick`), only if written within the
-    hour (by this compact's pre); else "". A session with an id takes only a file
-    with its token: a token-less one is a session without an id's (DB-113 F4)."""
-    p, m = _pick(_files(root, AUTO_RE), mine, legacy=not mine)
-    return p if p and time.time() - m < 3600 else ""
+    hour (by this compact's pre), and whether that compact was automatic; else
+    ("", False). A session with an id takes only a file with its token: a token-less
+    one is a session without an id's (DB-113 F4). A teammate's compact writes under
+    the lead's token: only a file of the same `agent` ("" = the lead) counts."""
+    fresh: list[tuple[str, str, float]] = []
+    auto: set[str] = set()
+    for f in _files(root, AUTO_RE):
+        if time.time() - f[2] >= 3600:
+            continue
+        try:
+            with open(f[0], encoding="utf-8", errors="replace") as fh:
+                head: list[str] = [fh.readline().rstrip("\n") for _ in range(3)][1:]
+        except OSError:
+            continue
+        whose: list[str] = [ln[7:] for ln in head if ln.startswith("agent: ")]
+        if (whose or [""])[0] == agent:
+            fresh.append(f)
+            auto |= {f[0]} if "trigger: auto" in head else set()
+    p, _ = _pick(fresh, mine, legacy=not mine)
+    return p, p in auto
 
 
 def _stage_handoffs(root: str, sid: str) -> list[str]:
@@ -4313,7 +4340,7 @@ def handoff(mode: str) -> int:
     rk: str = _rk_bin()
     buf: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        _handoff_text(mode, root, ledger, sid, rk)
+        _handoff_text(mode, root, ledger, sid, rk, data)
     own: str = buf.getvalue()
     if mode == "pre":
         sys.stdout.write(own)
@@ -4349,10 +4376,12 @@ def handoff(mode: str) -> int:
     return 0
 
 
-def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None:
+def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
+                  data: dict[str, object]) -> None:
     """The hook's own lines of `handoff MODE` (the rest of the start block comes from
     rk session-start, I4): start: how to call rk, a version mismatch (R7), each open
-    stage's newest handoff; pre and post: the compaction lines."""
+    stage's newest handoff; pre and post: the compaction lines. `data`: the hook's
+    input."""
     if mode == "start":
         if ledger and rk:
             _rk_lines(rk)
@@ -4371,7 +4400,7 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
     when: str = time.strftime("%Y-%m-%d %H:%M", time.localtime(newest_m))
     if mode == "pre":
         if ledger:
-            snapshot(root, tok)
+            snapshot(root, tok, _auto_head(data))
         # G1: a Codex PreCompact hook cannot add to the summary; opencode's summary
         # ignored the added lines in 3 of 3 compactions (C8); Vibe has no compaction
         # event, its compact is over (`_vibe_main`): the snapshot is all
@@ -4414,17 +4443,25 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str) -> None
               "in the summary about running agents, running commands and "
               "uncommitted work as unverified; check them before acting.")
     if ledger:
-        a: str = _newest_auto(root, mine)
+        agent: str = _field(data, "agent_id")
+        a, auto = _newest_auto(root, mine, agent)
+        if auto and not agent:  # a teammate has no user to tell
+            print("[surviving-compaction] This compact was automatic: the program "
+                  "started it, not the user. Say so in your first line to the user, "
+                  "and that no /compact is needed now.")
         if a:
             stamp: str = os.path.basename(a)[5:21]  # auto-<stamp>[-<token>].md
             pre: str = "pre-compact" if _opencode() else "PreCompact"
-            by, at = (
-                ("now, after the compaction", "now") if _vibe()
-                else (f"by this compact's {pre} hook", "the compact")
+            # the summary can be made in advance, minutes before the compact
+            by, at, late = (
+                ("now, after the compaction", "now", "") if _vibe()
+                else (f"by this compact's {pre} hook", "that time, not of the compact",
+                      " The summary may be as old and may miss what came after: "
+                      "check the newest messages, the handoff file and git.")
             )
             print(f"[surviving-compaction] State file written {by} (stamp {stamp}; "
                   f"ledger lists and git status as of {at}, machine-made): {a}. Read "
-                  "it next to the handoff file.")
+                  f"it next to the handoff file.{late}")
         if rk:
             _rk_lines(rk)
 

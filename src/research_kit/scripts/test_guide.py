@@ -251,6 +251,11 @@ def test_codex_parts_name_the_codex_way() -> None:
     assert "asked once" in rk(["guide", "team", "--for", "claude-code"])[1]
     comp: str = rk(["guide", "compaction", "--for", "codex"])[1]
     assert "/compact" in comp and "Skill tool" not in comp
+    for name in ("claude-code", "codex", "opencode", "vibe"):  # after Prepare (DB-292)
+        text: str = rk(["guide", "compaction", "--for", name])[1]
+        between: str = text.split("## Prepare")[1].split("## Resume")[0]
+        assert "an agent's message is normal work" in between, name
+        assert "give the user the compact line again" in between, name
     assert "compare `rk recent` with the handoff file" in comp  # Resume on Codex
     assert "Instructions for this summary" not in comp
     assert "numbered options" in rk(["guide", "waste", "--for", "codex"])[1]
