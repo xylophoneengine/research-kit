@@ -313,6 +313,29 @@ def _verb_line() -> str:
         return ""
 
 
+def _rules_line(repo: Path) -> str:
+    """Where the rule files of ledger repo `repo` are, when the current folder lies in
+    a linked worktree of it and pm/ is local only: AGENTS.md and pm/kinds/ are not in
+    git then, so the worktree lacks them. '' elsewhere, and when it cannot be told."""
+    try:
+        led: ModuleType = _sibling("rk_ledger", "ledger.py")
+        here: Path = Path.cwd().resolve()
+        top: Path = next(
+            d for d in (here, *here.parents) if os.path.lexists(d / ".git")
+        )
+        main: Path = led._main_checkout(top)
+        if (main == top or main != repo.resolve()
+                or led.read_config(main)["pm"] != "local"):
+            return ""
+        files: list[Path] = [
+            main / "AGENTS.md", *sorted((main / "pm" / "kinds").glob("*.md"))
+        ]
+        names: str = ", ".join(str(p) for p in files if p.is_file())
+    except Exception:  # noqa: BLE001 - no line rather than no start block
+        return ""
+    return f"rules (not in this worktree, read them there): {names}" if names else ""
+
+
 def _sid() -> str:
     return str(_sibling("rk_ledger", "ledger.py").session_id())  # the one lookup
 
@@ -340,9 +363,10 @@ def _parser(cmd: str) -> argparse.ArgumentParser:
                    help=f"most characters printed (default {CEILING})")
     if cmd == "session-start":
         p.description = (
-            "Print the session start block: the verb line (rk caps), doctor "
-            "--start, rk list, after a compaction (--mode post) the newest entries, "
-            "then the session's focus. Nothing outside a ledger repo; exit 0."
+            "Print the session start block: the verb line (rk caps), in a worktree "
+            "without the rule files where they are, doctor --start, rk list, after a "
+            "compaction (--mode post) the newest entries, then the session's focus. "
+            "Nothing outside a ledger repo; exit 0."
         )
         p.add_argument("--mode", choices=("start", "post"), default="start")
         p.add_argument("--clear", action="store_true",
@@ -367,14 +391,16 @@ def main(argv: list[str], run: Run) -> int:
     found: str = ""
     confirm: Callable[[], None] | None = None
     if repo is not None and argv[0] == "session-start":
-        verbs: str = _verb_line()
-        room: int = a.budget - (len(verbs) + 1 if verbs else 0)
-        if room <= 0:  # a budget the line does not fit in: no line, the block as ever
-            verbs, room = "", a.budget
+        head: str = "".join(
+            f"{x}\n" for x in (_verb_line(), _rules_line(repo)) if x
+        )
+        room: int = a.budget - len(head)
+        if room <= 0:  # a budget the lines do not fit in: none, the block as ever
+            head, room = "", a.budget
         found, confirm = start_block(
             run, repo, _sid(), a.mode, a.clear, room, bool(a.repo)
         )
-        found = f"{verbs}\n{found}" if verbs else found
+        found = head + found
     elif repo is not None:
         found, confirm = (  # the hook sends the path on stdin (DB-173)
             _recall("file_pointers", a.budget, repo, _sid(), a.path or (

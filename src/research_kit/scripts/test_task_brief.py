@@ -125,6 +125,30 @@ def test_golden_per_harness() -> None:
         assert got == want, f"{harness}: differs from {golden(harness).name}:\n{got}"
 
 
+def test_the_brief_follows_the_git_policy() -> None:
+    """Under `user commits` teammates share the working tree and the user commits: no
+    task worktree, no commit by the lead, rk run in its temp-only form. The two other
+    policies, and a policy rk does not know, give the text of the goldens."""
+    app: str = "# Rules\n\n## Project appendix\n\nMode: full\nGit policy: {}\n"
+    for harness in ("claude-code", "codex", "none", "opencode", "vibe"):
+        plain: str = golden(harness).read_text(encoding="utf-8")
+        for n, policy in enumerate(("orchestrator commits", "integrator commits", "x")):
+            r: Path = repo(f"pol-{harness}-{n}", agents=app.format(policy))
+            assert brief_text(r, harness) == plain, (harness, policy)
+        got: str = brief_text(
+            repo(f"pol-{harness}-user", agents=app.format("user commits")), harness
+        )
+        for gone in ("worktree", "rk run -C", "the lead commits", "rk:when"):
+            assert gone in plain or gone == "rk:when", gone
+            assert gone not in got, (harness, gone, got)
+        for kept in ("the user commits", "rk run -- sh -c 'cd <folder> && <line>'",
+                     "uv run pytest", "ruff", "mypy", "writes only to the temp folders"):
+            assert kept in got, (harness, kept, got)
+        if harness == "claude-code":
+            want: str = golden("claude-code.user").read_text(encoding="utf-8")
+            assert got == want, f"differs from the golden:\n{got}"
+
+
 def test_codex_brief_names_the_codex_way() -> None:
     """The Claude Code lines of the template (the REPORT* name rule, the Edit/Write
     tools, the Agent subagent types) stay out of the Codex brief; its own lines name

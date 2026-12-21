@@ -157,7 +157,7 @@ def scenario(home: Path) -> list[str]:
     step(["git", "init", "-q", "-b", "main"])
     step(["git", "commit", "-q", "--allow-empty", "-m", "base"])
     caps: str = step([*rk, "caps"], "harness: none")
-    advisory: list[str] = re.findall(r"(?m)^guard .*: advisory$", caps)
+    advisory: list[str] = re.findall(r"(?m)^guard \S+: advisory: ", caps)
     if len(advisory) != GUARDS or "enforced" in caps:
         bad.append(f"rk caps: want {GUARDS} advisory guards and no enforced: {caps}")
     step([*rk, "init", "--kinds", "software", "--mode", "full", "--git", "user"])

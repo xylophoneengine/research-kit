@@ -224,6 +224,27 @@ r="$T/msg"; mkdir -p "$r"; git -C "$r" init -q; echo x > "$r/f"
 run no not_ignored_message c t "$r/f"
 grep -q "rk-init" "$LOG" && grep -q "add the line 'WASTE/' to" "$LOG" || bad "not_ignored_message: not actionable"
 
+# ---- no git: the nearest parent folder with pm/ledger.jsonl is the root ---------
+r="$T/nogit"; mkdir -p "$r/pm" "$r/a/b" "$r/inner/pm" "$r/.claude" "$r/dead/.git"
+: > "$r/pm/ledger.jsonl"; : > "$r/inner/pm/ledger.jsonl"
+echo x > "$r/a/b/f"; echo y > "$r/inner/g"; echo k > "$r/.env"; echo z > "$r/dead/h"
+run ok nogit_file c t "$r/a/b/f"
+gone nogit_file "$r/a/b/f"
+ls "$r"/pm/waste/*/a/b/f >/dev/null 2>&1 || bad "nogit_file: not in the root's pm/waste"
+run no nogit_nested_root c t "$r/inner"
+run ok nogit_nearest_root c t "$r/inner/g"
+ls "$r"/inner/pm/waste/*/g >/dev/null 2>&1 || bad "nogit_nearest_root: wrong root"
+run no nogit_root c t "$r"
+run no nogit_pm c t "$r/pm"
+run no nogit_waste c t "$r/pm/waste"
+run no nogit_env c t "$r/.env"
+run no nogit_claude c t "$r/.claude"
+# a .git that git cannot read is a repo git should have answered for: refused
+run no nogit_broken_git c t "$r/dead/h"
+exists nogit "$r/dead/h"; exists nogit "$r/inner/pm/ledger.jsonl"
+run no nogit_no_ledger c t "$T/norepo/f"
+grep -q "git repo" "$LOG" && grep -q "pm/ledger.jsonl" "$LOG" || bad "nogit_no_ledger: message"
+
 # DB-241: a passing run removes its temp repos (symlinks inside point outside and are
 # not followed); a failing run keeps them and says where, for a look
 if [ "$fail" = 0 ]; then

@@ -141,8 +141,10 @@ with one line ending `hand the line to the lead as a plain line.` (not in a link
 worktree on a task branch t/<T-id>, so never your dev worktree; Windows, Linux
 older than 6.7 or without Landlock, inside
 another sandbox such as the agent tool's own), and the line comes to you as
-before. The brief template tells the teammate all this; append its task
-worktree's absolute path.
+before. `rk task-brief` tells the teammate all this by the repo's git policy; append
+its task worktree's absolute path. Under `user commits` teammates share the working
+tree: the brief names no task worktree and only the form `rk run -- sh -c 'cd <folder>
+&& <line>'`, so a script that writes into the repo comes to you.
 Under `orchestrator commits` and `integrator commits` commits are yours
 alone (under `user commits` the user's): commit the files of a report's `Ready to commit:`
 line in the teammate's worktree (`git -C <worktree> add <files>`,

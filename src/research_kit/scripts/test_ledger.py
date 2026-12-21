@@ -5771,6 +5771,40 @@ def test_core_values() -> None:
         assert L.appendix_values(agents.read_text()) == {"git": "", "mode": ""}
 
 
+def test_light_mode_refuses_new_and_opened_stages() -> None:
+    """Light mode has no stages: rk add stage (planned or --open) and rk stage-open
+    refuse, name rk upgrade and leave ledger and folders alone. A stage from before
+    stays readable and closes; imported history and an unknown mode pass."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        agents: Path = repo / "AGENTS.md"
+        lrun(repo, "add", "stage", "paper-old", "--open")  # S-1, no mode line yet
+        lrun(repo, "add", "stage", "paper-next")  # S-2, planned
+        agents.write_text("## Project appendix\n\nMode: light\n")
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        folders: list[str] = sorted(p.name for p in (repo / "pm/stages").iterdir())
+        for argv in (("add", "stage", "paper-x"), ("add", "stage", "paper-x", "--open"),
+                     ("stage-open", "S-2")):
+            code, out = lrun(repo, *argv)
+            assert code == 1 and out.startswith("error: ") and "light mode" in out, out
+            assert "rk upgrade" in out and out.count("\n") == 1, out
+        assert (repo / L.LEDGER_REL).read_bytes() == before
+        assert sorted(p.name for p in (repo / "pm/stages").iterdir()) == folders
+        assert lrun(repo, "add", "task", "a", "--note", "n")[0] == 0
+        lrun(repo, "close", "T-1", "--note", "ok")
+        assert "paper-old" in lrun(repo, "show", "S-1")[1]
+        assert lrun(repo, "add", "stage", "07-old", "--imported", "--source", "A.md:1",
+                    "--status", "done", "--note", "n")[0] == 0
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        assert code == 0, out
+        for n, mode in enumerate(("Mode: full", "Mode: heavy", "")):
+            agents.write_text(f"## Project appendix\n\n{mode}\n")
+            code, out = lrun(repo, "add", "stage", f"paper-y{n}")
+            assert code == 0, (mode, out)
+        assert lrun(repo, "stage-open", "S-2")[0] == 0
+
+
 def test_core_values_in_a_worktree_of_a_local_only_repo() -> None:
     """Neither file is in git there: both are read from the main checkout."""
     with tempfile.TemporaryDirectory() as d:
@@ -10010,6 +10044,7 @@ def test_teardown_run_line_follows_harness() -> None:
             ("no-such-tool", "   (no guard asks here: get the user's yes first)"),
             ("codex", "   (Codex cannot ask: the user runs this line)"),  # F2
             ("opencode", "   (the user is asked once)"),  # D-485: delete guard enforced
+            ("vibe", "   (Vibe cannot ask: the user runs this line)"),
         ):
             code, out = td(repo, "T-1", harness=harness)
             assert code == 0 and out.splitlines()[-1] == base + tail, (harness, out)
@@ -10019,9 +10054,12 @@ def test_teardown_run_line_follows_harness() -> None:
         advisory: str = "   (no guard asks here: get the user's yes first)"
         for kv, tail in (({"CLAUDE_CODE_SESSION_ID": "s"}, asked),
                          ({"CODEX_THREAD_ID": "t"}, codex),
-                         ({"OPENCODE_SESSION_ID": "ses_t"}, asked), ({}, advisory)):
+                         ({"OPENCODE_SESSION_ID": "ses_t"}, asked),
+                         ({"VIBE_SESSION": "1"},
+                          "   (Vibe cannot ask: the user runs this line)"),
+                         ({}, advisory)):
             with env(**{"CLAUDE_CODE_SESSION_ID": None, "CODEX_THREAD_ID": None,
-                        "OPENCODE_SESSION_ID": None, **kv}):
+                        "OPENCODE_SESSION_ID": None, "VIBE_SESSION": None, **kv}):
                 code, out = td(repo, "T-1", harness=None)
                 assert code == 0 and out.splitlines()[-1] == base + tail, (kv, out)
 

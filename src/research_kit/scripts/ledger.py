@@ -2080,10 +2080,21 @@ def _cmd_add(a: argparse.Namespace) -> int:
     return 0
 
 
+def _check_stages_allowed(repo: Path) -> None:
+    """D-606: light mode has no stages; a mode rk does not know refuses nothing."""
+    if core_values(repo)["mode"] == "light":
+        raise LedgerError(
+            "this repo is in light mode, which has no stages; rk upgrade switches it "
+            "to full mode (ask the user first)"
+        )
+
+
 def add_entry(a: argparse.Namespace) -> str:
     """rk add: log the entry, print its receipt; the new id (rk inbox take)."""
     repo: Path = _repo(a)
     who: str = _name(a.who, "--who")
+    if a.type == "stage" and not a.imported:  # imported history: as it was
+        _check_stages_allowed(repo)
     if not a.imported:  # imported history may name files that are gone
         a.ref = _check_refs(repo, a.ref)
     step: Callable[[dict[str, Entry]], tuple[str, dict[str, object]]] = _add_step(
@@ -3140,6 +3151,7 @@ def _cmd_stage_open(a: argparse.Namespace) -> int:
     written, and kept if something fails after it."""
     repo: Path = _repo(a)
     who: str = _name(a.who, "--who")
+    _check_stages_allowed(repo)
     moves: list[tuple[Path, Path]] = []
     said: list[str] = []
 
@@ -5244,7 +5256,10 @@ FINISHED: tuple[str, ...] = ("done", "dropped", "superseded")
 UNFINISHED: tuple[str, ...] = ("open", "running", "staged", "shelved", "planned")
 RUN_ASKED: str = "   (the user is asked once)"
 RUN_ADVISORY: str = "   (no guard asks here: get the user's yes first)"
-RUN_CODEX: str = "   (Codex cannot ask: the user runs this line)"
+RUN_USER: dict[str, str] = {  # its hook cannot ask, so it refuses the lead's --run
+    "codex": "   (Codex cannot ask: the user runs this line)",
+    "vibe": "   (Vibe cannot ask: the user runs this line)",
+}
 
 
 def _detected() -> str:
@@ -5274,16 +5289,16 @@ def _g_stamps() -> str:
 
 
 def _run_suffix() -> str:
-    """The tail of the `run it:` line (DB-238): RUN_CODEX on Codex (F2: it cannot
-    ask), RUN_ASKED where the guard that asks before a teardown --run is enforced
-    (the hook asks once), RUN_ADVISORY where it is advisory and nothing asks. None
-    of the five guards names teardown; `delete` (the guard on removing things)
-    stands for it. No loader, or a capability file `caps.load` refuses
-    (ValueError), gets the advisory text: no ask is proven; a caps.py that fails to
-    import is an install fault and raises."""
+    """The tail of the `run it:` line (DB-238), who gives the yes: RUN_USER where the
+    hook cannot ask (Codex, Vibe), RUN_ASKED where the guard that asks before a
+    teardown --run is enforced (the hook asks once), RUN_ADVISORY where it is
+    advisory and nothing asks. None of the five guards names teardown; `delete`
+    (the guard on removing things) stands for it. No loader, or a capability file
+    `caps.load` refuses (ValueError), gets the advisory text: no ask is proven; a
+    caps.py that fails to import is an install fault and raises."""
     harness: str = _detected()
-    if harness == "codex":
-        return RUN_CODEX
+    if harness in RUN_USER:
+        return RUN_USER[harness]
     if not harness:
         return RUN_ADVISORY
     caps: ModuleType = LOAD[0]("rk_caps", "caps.py")

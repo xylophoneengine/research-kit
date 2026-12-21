@@ -4,8 +4,8 @@
 #
 #   waste.sh <who> "<reason>" <path> [<path> ...]
 #
-# Repo root = git toplevel of each path itself (not of $PWD); a path outside any git repo
-# is refused. Each path is moved to
+# Repo root = git toplevel of each path itself (not of $PWD); without git, the nearest
+# parent folder that holds pm/ledger.jsonl; with neither, refused. Each path is moved to
 # <waste dir>/<UTC stamp>/<path relative to root> (structure kept, nothing overwritten)
 # and one row per path is appended to <waste dir>/LEDGER.md.
 # Waste dir = pm/waste if <root>/pm exists, else WASTE (legacy repos), per path root.
@@ -18,8 +18,8 @@
 # waste dirs and ledger, this script's own package dir (research_kit/, the folder above
 # tools/: rk's code, rules and guides) or a dir holding it, a symlinked
 # pm / pm/waste / WASTE / LEDGER.md or symlinks inside the destination, a waste dir that
-# git does not ignore, and who/reason/path text with control characters ('|' too in
-# who/reason). GIT_* env vars are dropped so git sees the path's own repo.
+# git does not ignore (checked in a git repo only), and who/reason/path text with control
+# characters ('|' too in who/reason). GIT_* env vars are dropped so git sees the path's own repo.
 set -euo pipefail
 unset CDPATH
 for v in $(compgen -e); do case "$v" in GIT_*) unset "$v";; esac; done
@@ -62,6 +62,19 @@ under() {
   done
 }
 
+# ledger_root <dir>: the nearest folder from <dir> up that holds pm/ledger.jsonl; empty
+# when a .git lies in <dir> or above: git should have answered for that repo.
+ledger_root() {
+  local c="$1" found=""
+  while :; do
+    if [ -e "$c/.git" ] || [ -L "$c/.git" ]; then return 0; fi
+    if [ -z "$found" ] && [ -f "$c/pm/ledger.jsonl" ]; then found="$c"; fi
+    if [ "$c" = / ]; then break; fi
+    c="$(dirname -- "$c")"
+  done
+  printf '%s' "$found"
+}
+
 status=0
 p=""
 fail() { echo "waste: $1: $p" >&2; status=1; }
@@ -79,7 +92,11 @@ for p in "$@"; do
   fi
 
   root="$(git -C "$(dirname -- "$abs")" rev-parse --show-toplevel 2>/dev/null)" || root=""
-  if [ -z "$root" ]; then fail "not inside a git repo, refusing"; continue; fi
+  nogit=""
+  if [ -z "$root" ]; then root="$(ledger_root "$(dirname -- "$abs")")"; nogit=1; fi
+  if [ -z "$root" ]; then
+    fail "not inside a git repo or a folder that holds pm/ledger.jsonl, refusing"; continue
+  fi
   root="$(cd -- "$root" && pwd -P)"
   case "$abs" in
     "$root"/*) ;;
@@ -107,6 +124,7 @@ for p in "$@"; do
   if [ "$abs" -ef "$root/pm" ]; then fail "refusing pm/ itself (holds the waste dir)"; continue; fi
   if [ -d "$abs" ] && [ ! -L "$abs" ]; then
     sub="$(git -C "$abs" rev-parse --show-toplevel 2>/dev/null)" || sub=""
+    if [ -n "$nogit" ] && [ -f "$abs/pm/ledger.jsonl" ]; then sub="$abs"; fi
     if [ -n "$sub" ] && [ "$sub" -ef "$abs" ]; then fail "refusing a nested repo root"; continue; fi
     # Same names inside a wasted directory (find never follows symlinks here).
     hit="$(find "$abs" -mindepth 1 \( -iname .git -o -iname .claude -o -iname .claude-plugin \
@@ -130,7 +148,7 @@ for p in "$@"; do
   if [ -L "$ledger" ] || { [ -e "$ledger" ] && [ ! -f "$ledger" ]; }; then
     fail "$wname/LEDGER.md is a symlink or not a regular file, refusing"; continue
   fi
-  if ! git -C "$root" check-ignore -q "$wname/$stamp/x"; then
+  if [ -z "$nogit" ] && ! git -C "$root" check-ignore -q "$wname/$stamp/x"; then
     fail "refusing: $wname/ is not gitignored, so wasted files could be committed. Fix: run rk-init (or rk-sync --write) in this repo, or add the line '$wname/' to $root/.gitignore"
     continue
   fi

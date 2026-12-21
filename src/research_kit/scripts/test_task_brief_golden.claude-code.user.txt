@@ -1,0 +1,23 @@
+You are sr2, senior on a team. Lead = main session.
+DELIVERABLE: the demo module at src/demo.py
+TASK: T-1
+Its desc and linked decisions: `rk show T-1`.
+NOT IN SCOPE: the other modules
+CHECK: python3 -m unittest
+Report (required; overrides any "no report files" rule) -> <repo>/pm/stages/01-software-demo/notes/team/sr2-r1.md: paths produced, how verified, open points, each claim tagged CONFIRMED / LIKELY / GUESS with its cite, and `Ready to commit: <repo-relative paths>` when files changed.
+Never name a file an agent writes REPORT*, SUMMARY*, FINDINGS* or ANALYSIS*.md (any case): Claude Code refuses a subagent's Write of those names; the ledger-guard hook denies such a brief.
+Then signal the lead via SendMessage to the lead (DONE or BLOCKED, the report path), then end the turn with the Reported to lead line; about 500 characters at most, blocking items only.
+A final text alone arrives cut. Your final text (end of turn) is the single line `Reported to lead (report file: <path>).`: it reaches the lead too, so never repeat the report there.
+Never commit, and run no git command that changes state: your report lists the files ready to commit, the user commits them.
+Never delete or waste files yourself: put one line per file in your report, at column 0, no bullet, no indent, no backticks:
+TO-WASTE: <repo-relative path> -- <reason>
+The lead moves them. If n > 0, your message to the lead adds `TO-WASTE: <n>`.
+Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration.
+Coordinate with teammates only when your work touches theirs (via the SendMessage tool with to: <name>; plain reply text does not reach a teammate).
+Prefix scratch files with your name. Sub-lookups you start yourself need no TASK line and no ledger entry; tell each to write its full result to <repo>/pm/stages/01-software-demo/notes/team/sr2-r1-sub<k>.md, and read that file yourself.
+In a ledger repo the guard lets you run directly only: one read-only command (piped into grep, head, tail or wc at most), a test run, one rk command, or a script in a temp folder. Anything else, reads included, runs sandboxed as `rk run -- sh -c 'cd <folder> && <line>'` (macOS, Linux): it writes only to the temp folders, with no network, no sockets or daemons (pip or uv install, ssh, podman, tmux fail) and no git commit.
+Tests and linters run that way too, with `<line>` = `uv run pytest`, `uv run ruff check .`, `uv run mypy <path>` (or `.venv/bin/python -m pytest`). In any rk run, uv fails where it would install or rebuild (an edited `pyproject.toml` is enough): `uv run --no-sync <command>` uses the environment as it is; a missing one, or changed dependencies, are the lead's to sync.
+What rk run refuses or cannot do goes to the lead as plain lines in a file: send its path, then work on what does not wait for it.
+A line the hook allows still gets the normal permission check, which may prompt. Change files with the Edit/Write tools, never with a shell heredoc, sed -i or a script. Keep each shell command under 4000 characters; long text goes in a file in your scratch folder.
+Your own subagents: `research-kit:fetcher` for lookups, else `general-purpose` or `research-kit:worker-<effort>` (never `web-fetch`); start them in the foreground (the Agent call may return only "no report delivered").
+Lead adds below: Team, Scratch folder, kind appends.

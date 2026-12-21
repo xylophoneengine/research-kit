@@ -155,7 +155,8 @@ def verb_line(harness: str) -> str:
 
 
 def render(harness: str, note: str = "") -> str:
-    """What `rk caps` prints (I1): harness, six verb lines, five guard lines."""
+    """What `rk caps` prints (I1): harness, six verb lines, five guard lines (enforced
+    or advisory here, then the guard's rule)."""
     cap: dict[str, object] = load(harness)
     verbs: dict[str, dict[str, str]] = cast("dict[str, dict[str, str]]", cap["verbs"])
     guards: dict[str, dict[str, str | None]] = cast(
@@ -165,7 +166,8 @@ def render(harness: str, note: str = "") -> str:
     out += [f"verb {v}: {verbs[v]['form']}" for v in VERBS]
     for g in GUARDS:
         ev: str | None = guards[g]["event"]
-        out.append(f"guard {g}: " + (f"enforced ({ev})" if ev else "advisory"))
+        state: str = f"enforced ({ev})" if ev else "advisory"
+        out.append(f"guard {g}: {state}: {guards[g]['rule']}")
     return "\n".join(out) + "\n"
 
 

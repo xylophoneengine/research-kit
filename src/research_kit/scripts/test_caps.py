@@ -272,7 +272,7 @@ def test_caps_none_is_all_advisory() -> None:
     ]
     guards: list[str] = [ln for ln in lines if ln.startswith("guard ")]
     assert len(guards) == 5 and len(lines) == 12, out
-    assert all(re.fullmatch(r"guard .*: advisory", ln) for ln in guards), guards
+    assert all(re.match(r"guard \S+: advisory: \S", ln) for ln in guards), guards
     assert "enforced" not in out
 
 
@@ -280,8 +280,20 @@ def test_caps_claude_code_enforces_through_pre_tool() -> None:
     rc, out, _ = rk(["caps"], TMP, RK_HARNESS="claude-code")
     guards: list[str] = [ln for ln in out.splitlines() if ln.startswith("guard ")]
     assert rc == 0 and len(guards) == 5, out
-    assert all(ln.endswith(": enforced (pre-tool)") for ln in guards), guards
+    assert all(": enforced (pre-tool): " in ln for ln in guards), guards
     assert "verb ASK: the AskUserQuestion tool" in out
+
+
+def test_caps_prints_the_rule_of_every_guard() -> None:
+    """README: rk caps shows how each rule and guard works in this tool."""
+    for name in caps.known():
+        _, out, _ = rk(["caps"], TMP, RK_HARNESS=name)
+        rules: dict[str, dict[str, str]] = caps.load(name)["guards"]
+        for g in caps.GUARDS:
+            line: str = next(
+                x for x in out.splitlines() if x.startswith(f"guard {g}: ")
+            )
+            assert line.endswith(f": {rules[g]['rule']}"), (name, line)
 
 
 def test_caps_unknown_harness_says_so_and_exits_0() -> None:
@@ -404,6 +416,36 @@ def test_session_start_verb_line_counts_in_the_budget() -> None:
         assert out.startswith(line + "\n"), (budget, out)
     rc, out, _ = rk(["session-start", "--budget", "40"], repo, RK_HARNESS="none")
     assert rc == 0 and len(out) <= 40 and "verbs (" not in out, out
+
+
+def test_session_start_names_the_rule_files_a_worktree_lacks() -> None:
+    """In a linked worktree of a local-only repo (pm/ and AGENTS.md are not in git
+    there) one line gives the main checkout's rule files; nowhere else."""
+    main: Path = ledger_repo("d1").resolve()
+    (main / "AGENTS.md").write_text("## Project appendix\nMode: full\n")
+    (main / "pm" / "kinds").mkdir(exist_ok=True)
+    for kind in ("software", "paper"):
+        (main / "pm" / "kinds" / f"{kind}.md").write_text(f"# Kind: {kind}\n")
+    (main / ".git").mkdir()
+    wt: Path = TMP / "d1-wt"
+    (wt / "sub").mkdir(parents=True)
+    (wt / ".git").write_text(f"gitdir: {main}/.git/worktrees/d1-wt\n")
+    want: str = (
+        f"rules (not in this worktree, read them there): {main}/AGENTS.md, "
+        f"{main}/pm/kinds/paper.md, {main}/pm/kinds/software.md"
+    )
+
+    def said(cwd: Path, *argv: str) -> list[str]:
+        rc, out, _ = rk(["session-start", *argv], cwd, RK_HARNESS="none")
+        assert rc == 0 and "T-1" in out, out
+        return [x for x in out.splitlines() if x.startswith("rules (")]
+
+    assert said(wt) == [], "a tracked repo has its rules in every worktree"
+    (main / "pm" / "config.json").write_text('{"pm": "local"}')
+    assert said(wt) == said(wt / "sub") == said(wt, "--mode", "post") == [want]
+    assert said(main) == []
+    rc, out, _ = rk(["session-start", "--budget", "500"], wt, RK_HARNESS="none")
+    assert rc == 0 and len(out) <= 500, len(out)
 
 
 def test_session_start_outside_a_ledger_prints_nothing() -> None:
