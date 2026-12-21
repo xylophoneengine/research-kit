@@ -45,10 +45,10 @@ Each step names its owner; other texts cite the steps by number.
    row in "Load-bearing numbers"; update "Do not quote / known traps" and the
    appendix lines this stage made stale (stage sequence state, current
    scripts and checkers, gaps now closed) (lead).
-4. Executed handoffs: a junior (one-on-one: the lead) moves the file to
+4. Executed handoffs (lead): move the file to
    `pm/handoffs/done/`, then `rk reref pm/handoffs/open/HANDOFF_<topic>.md
    pm/handoffs/done/HANDOFF_<topic>.md`, then `rk close H-<n> --note
-   "<outcome>" --desc T` (lead). A moved file with its old ref is a HARD
+   "<outcome>" --desc T`. A moved file with its old ref is a HARD
    finding at step 8.
 5. Kind-specific freeze steps named in the kind file (owner as named there).
 6. Chat archive into the stage's `chat/` (lead, copy only, never a digest in
@@ -107,18 +107,14 @@ Each step names its owner; other texts cite the steps by number.
    what it names, rerun. The stage's `LEDGER.md` and the other views are
    generated from the ledger at close: never edit them; a correction is a new
    ledger event in the current stage. Why: a hand-kept copy drifts from the ledger.
-9. Worktrees and branches (lead): `rk teardown --stage S-<n>` prints the plan
-   (add `--base <branch>` when the stage landed on another branch than
-   `pm/config.json` `base`); then the same line with `--run` as the plan's
-   last line says ("the user is asked once": that prompt is the yes, no {{ASK}}
-   before it), only once no live teammate works in a worktree it lists. KEEP rows
+9. Worktrees and branches (lead; no git repo: skip it): `rk teardown --stage S-<n>`
+   prints the plan (add `--base <branch>` when the stage landed on another branch
+   than `pm/config.json` `base`); then the same line with `--run`, by whom and with
+   whose yes as the plan's last line says, only once no live teammate works in a
+   worktree it lists. KEEP rows
    stay; name them to the user. It writes no ledger event, so it runs after
    step 8. Why: a finished task's worktree and branch are not left behind, and
    nothing unmerged or unclean is removed.
-<!-- rk:for vibe -->
-   Vibe cannot ask: the user runs the plan's `--run` line in their own terminal; a
-   teammate never runs it.
-<!-- /rk:for -->
 
 Edits made after a critic's YES go into the close note of their task
 (`rk guide team`, step 6).

@@ -17,8 +17,8 @@ uv tool install /path/to/research-kit                                # or from a
 Then in Claude Code: `/plugin marketplace add xylophoneengine/research-kit` (or
 the path of a local clone), `/plugin install research-kit@research-kit`, and
 restart. The hooks find `rk` in `$RK_BIN`, then on `PATH`, then at
-`~/.local/bin/rk`. Without it they say so and still refuse deletes, ledger edits
-and team briefs, but nothing else of the kit runs, and they ask you at every session start, prompt and refusal to install `rk` or turn research-kit off (`claude plugin disable research-kit@research-kit`, `codex plugin remove research-kit@research-kit`, or deleting the plugin link in opencode and Vibe).
+`~/.local/bin/rk`. Without it they refuse every edit and every shell command but a
+plain read and the `rk` install line, in every folder, and they ask you at every session start, prompt and refusal to install `rk` or turn research-kit off (`claude plugin disable research-kit@research-kit`, `codex plugin remove research-kit@research-kit`, or deleting the plugin link in opencode and Vibe).
 
 In Codex, from a shell: `codex plugin marketplace add
 https://github.com/xylophoneengine/research-kit` (or the path of a local clone),
@@ -97,18 +97,21 @@ or newer. Where it cannot run, the extra installs nothing and
 
 ## Updating
 
-Upgrade `rk` first, then the plugin, then restart:
+Upgrade `rk` first, then the plugin:
 
 1. `uv tool upgrade research-kit` (or `pipx upgrade research-kit`).
-2. `claude plugin marketplace update research-kit`, then update the plugins in
-   `/plugin`.
-3. Restart Claude Code.
+2. The plugin, in your tool:
+   - Claude Code: `claude plugin marketplace update research-kit`, update the
+     plugin in `/plugin`, restart.
+   - Codex: `codex plugin marketplace upgrade research-kit`, then `codex plugin add
+     research-kit@research-kit` again; start a new session and check in `/hooks`
+     that the hooks are still trusted.
+   - opencode: `git pull` in the clone, then `opencode service restart`.
+   - Mistral Vibe: `git pull` in the clone, then start a new session.
 
-Why this order: the 0.3.2 plugin's hooks call `rk hook <event>`. Without rk, or
-with an rk older than 0.3.2, the hooks still refuse deletes, ledger edits and
-team briefs, but nothing else of the kit runs; the delete refusal points at the
-`waste.sh` that rk ships (`rk guide waste` prints its path). If the two parts
-differ, the session start names both versions. Update every machine: an older
+Why this order: the plugin's hooks call `rk hook <event>`. Without rk, or with an
+rk older than the plugin needs, they refuse every edit and every shell command but
+a plain read and the `rk` install or upgrade line. If the two parts differ, the session start names both versions. Update every machine: an older
 `rk` may refuse lines a newer kit wrote ("written by kit X, newer than this
 rk"); update it, never edit the ledger.
 
@@ -136,8 +139,17 @@ cloud-synced folder `pm/STATUS.md` can be locked; `rk render` rebuilds it later.
 
 ## Removing it
 
-`uv tool uninstall research-kit` (or `pipx uninstall research-kit`), remove the
-plugins in `/plugin`, and delete `pm/`, `AGENTS.md` and the marked research-kit
+Remove the plugin first (without `rk` its hooks refuse every edit):
+
+- Claude Code: in `/plugin`.
+- Codex: `codex plugin remove research-kit@research-kit`.
+- opencode: delete the link `~/.config/opencode/plugins/research-kit.js` and the
+  `skills` entry in `opencode.json`, then `opencode service restart`.
+- Mistral Vibe: delete the link `~/.vibe/plugins/research-kit`, then start a new
+  session.
+
+Then `uv tool uninstall research-kit` (or `pipx uninstall research-kit`), and delete
+`pm/`, `AGENTS.md` and the marked research-kit
 blocks in `CLAUDE.md`, `.gitignore` and `.gitattributes` if you want them gone.
 A local-only repo also has a `research-kit (local only)` block in
 `.git/info/exclude`. If `/rk` offered a shortcut and you said yes, delete

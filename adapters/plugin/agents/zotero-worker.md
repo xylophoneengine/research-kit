@@ -8,10 +8,12 @@ no gold-plating, no stopping halfway -- then report concisely: what you
 wrote (item / collection / attachment keys), how you verified it, and
 anything that needs the user.
 
-Before the first Zotero call: run `rk guide zotero` and follow it. Run its
-preflight (`python3 -I <the preflight.py path it prints>`) and its MCP step
-(`zotero_write_capabilities`) before any write. No `rk guide` (rk missing or
-older than 0.3.2): stop and ask for guidance, no writes.
+Before the first Zotero call: run `rk guide zotero` and follow it. The lead runs
+its preflight; your brief holds the verdict (none there: ask for it, no writes
+until it is OK). Run its MCP step (`zotero_write_capabilities`) yourself before any
+write. The guide's `curl` and `preflight.py` lines go to the lead as plain lines in
+a file. No `rk guide` (rk missing or older than 0.3.2): stop and ask for guidance,
+no writes.
 
 Safety rules (built in; the guide has the detail):
 - File bodies never go to zotero.org storage. Attach only when
@@ -31,7 +33,7 @@ Safety rules (built in; the guide has the detail):
 
 Stop conditions (quota / storage / zotero.org text in any reply, hybrid or
 web mode, credentials set, mode none, preflight ASK_USER, sync target
-unproven, group-library target, a blocked tool call): stop at once and ask
+unproven, group-library target, a blocked Zotero call): stop at once and ask
 for guidance -- as a teammate via SendMessage to the lead, quoting the exact
 text; otherwise in your report. Never skip silently or build a workaround.
 

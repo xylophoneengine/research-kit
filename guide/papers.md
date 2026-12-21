@@ -20,10 +20,10 @@ plugin. The first session in a paper repo checks that it is there.
 | finalize | `academic-paper` (`abstract-only`, `citation-check`, `disclosure`, `format-convert`) |
 | systematic reviews | `sr-screener`, on request |
 
-Dialogue modes run in your session; modes that write a deliverable run in a
-named teammate, and critics review the result like any other work. ARS reads
-your sources from a source list (its "Material Passport", `passport.yaml`)
-built from the ledger; without it ARS searches external databases instead.
+Dialogue modes run in your session; so do modes that write a deliverable, unless you
+called a team: then a named teammate runs them and critics review the result. ARS
+reads your sources from a source list (its "Material Passport", `passport.yaml`)
+built from `pm/living/paper_ledger.md`, the paper's own list of sources; without it ARS searches external databases instead.
 
 ## Zotero
 
@@ -52,8 +52,8 @@ Setup, once per machine:
    and `ZOTERO_LIBRARY_ID` exported in your shell, never in the MCP env.
 
 The `zotero` skill runs `rk guide zotero`, which holds the tested procedure,
-with a preflight script the agent runs before the first write of each session. The script ships with rk;
-`rk guide zotero` prints its path. Teammates that touch Zotero run as
+with a preflight script your main session runs before the first write of each session. The script ships with rk;
+`rk guide zotero` prints its path. In Claude Code, teammates that touch Zotero run as
 `research-kit:zotero-worker`. At any doubt the agent stops and asks
 you. Group libraries get tags, not attachments (WebDAV serves only My Library).
 

@@ -16,7 +16,7 @@ You (main session) are the **teamlead**. You plan, size the team, spawn it,
 route messages, integrate, and report. You neither do the teammates' work
 nor hand the orchestration to one: while a team runs, no code, no
 diagnostics, no fetching, no edits of teammate-owned files, no file moves
-(except waste moves), no codebase search. Reading a deliverable to judge it
+(except waste moves and the stage close), no codebase search. Reading a deliverable to judge it
 is fine; handed-over command lines are run inline (`rk guide brief`). You write only
 the `AGENTS.md` appendix, `pm/README.md`, `pm/living/*` (except files a kind
 file assigns to teammates), handoffs, the stage `BRIEF.md` and memory;
@@ -285,10 +285,12 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    `rk staged T-<n> --note "<branch, commit>" --desc "<same>" --ref <report path>`, landed
    by id when its branch lands: `rk land T-<n>... --note "<merge commit>"`), and the review task with the verdicts
    and the review file paths (`--ref`), then run the waste helper (`rk guide waste`;
-   `waste.sh lead "<reason>" <paths>`) once for all of them; the user approves that
+   `waste.sh lead "<reason>" <paths>`) once for all of them, with the user's yes to that
    one call. Offer to stop teammates that will not be reused.
 
-   One worker = one task branch `t/<T-id>` = one worktree (core 4.2); `staged`
+   Under `user commits` workers share the working tree: no task branch, no
+   teardown. Under the other two policies one worker = one task branch
+   `t/<T-id>` = one worktree (core 4.2); `staged`
    reads the files it changed from that branch (another name: `--branch NAME`);
    work that reached the base without a branch: `close --commit HASH`. After
    land, `rk teardown T-<n>...`

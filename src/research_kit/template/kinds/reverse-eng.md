@@ -1,4 +1,4 @@
-<!-- research-kit-kind reverse-eng: 2026-12-20a -->
+<!-- research-kit-kind reverse-eng: 2026-12-21a -->
 # Kind: reverse-eng
 
 Applies to reimplementing a vendor-closed component (driver, protocol, file
@@ -17,7 +17,7 @@ supersedes. Light mode: the table is a checklist, no folders.
 3. Capture first, at the narrowest API the vendor code calls: static reading predicts, a capture of the vendor stack decides, and a narrow hook needs no admin rights and drops system noise.
 4. `PROTOCOL.md` at repo root is the spec artifact: every command, framing rule and constant has an evidence tag and a cite, and code cites its section, so the document and the code stay tied.
 5. Fake transport plus replay tests before any hardware: agents and CI cannot touch devices, and a replay catches what unit tests with a shared assumption cannot.
-6. Hardware day starts read-only; the hardware rule in `pm/kinds/experiment.md` applies even if that kind is not active (agents never touch hardware unless the user explicitly tells them to): a wrong guess must not be able to damage the unit.
+6. Hardware day starts read-only; agents never touch hardware unless the user explicitly tells them to: a wrong guess must not be able to damage the unit.
 7. The vendor wrapper or library stays as a black-box oracle on the vendor OS and every divergence from it is written down: a silent copy or silent fix of a vendor bug cannot be audited later.
 
 ## Stages

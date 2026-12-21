@@ -12,8 +12,10 @@ The hooks put them in front of it, so nobody has to search.
 | Session start | the open list, where the session stands (stage, running tasks, what waits for you), pinned decisions first, then the claimed stage's decisions |
 | After a compaction | the same, plus the decisions this session logged before the compact |
 | A prompt of yours | up to three records that match its words |
-| A question the agent asks you | earlier decisions on the same question |
-| The first edit of a file | decisions in force that name that file |
+| A question the agent asks you (Claude Code, opencode) | earlier decisions on the same question |
+| The first edit of a file (Claude Code, opencode) | decisions in force that carry the file as `--ref`; its name in the title is not enough |
+
+Codex and Mistral Vibe get the first three rows only.
 
 A decision is shown once per session (a pinned one may come back when a later
 prompt matches it). Matching is by words. `rk brief` and `rk focus` print what

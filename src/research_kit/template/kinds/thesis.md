@@ -1,4 +1,4 @@
-<!-- research-kit-kind thesis: 2026-12-20a -->
+<!-- research-kit-kind thesis: 2026-12-21a -->
 # Kind: thesis
 
 A thesis is the paper kind plus assembly from earlier projects. Read
@@ -21,7 +21,9 @@ Writing and literature stages from the paper kind slot in between as needed.
 | 4 | reconcile | analyst + critic | list of conflicts (units, conventions, notation, library versions, numbers) and one decision per conflict | each conflict has a decision entry and every chapter follows it |
 | 5 | connect (introduction, discussion, conclusion) | writer | framing chapters tied to the chapter map | each thesis claim in the conclusion points to a chapter claim with the same tag |
 | 6 | review | critics | review files under the stage `notes/` | every finding is fixed, parked as a deferred entry, or rejected with a reason |
-| 7 | close | lead | stage README, frozen manuscript copy with sha256 | user says "close stage"; the core close checklist is done |
+
+Freeze step at close (step 5 of the stage close checklist, `rk guide close`): a frozen
+manuscript copy with its sha256 (lead).
 
 ## Rules
 

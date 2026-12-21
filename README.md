@@ -105,7 +105,8 @@ Restart Claude Code and check with `rk --version`. pipx, Windows, updates and
 the optional meaning-based search: [guide/install.md](guide/install.md).
 
 **Updating from 0.3.1 or older:** upgrade `rk` first, then the plugin, then
-restart Claude Code. The 0.3.2 hooks call `rk`, so the plugin needs it. The
+restart Claude Code. The hooks call `rk`: without it they refuse every edit and
+every shell command but a plain read, in every folder. The
 old `research-kit-lit` add-on goes away: Claude Code should remove it at the
 next session start; if `/plugin` still lists it, run
 `claude plugin uninstall research-kit-lit@research-kit`. Steps:
@@ -178,10 +179,12 @@ context. Critics only review; the worker who made a mistake fixes it.
 A team uses much more of your Claude usage than working alone, since every
 teammate is its own session: call one for big or risky jobs.
 
-The models in the diagram are the defaults. The `Tier` lines in the `AGENTS.md`
-appendix set the CLI, model and effort per role, for example
-`Tier senior: claude, sonnet, effort high`; `rk init` writes them, and
-`rk task-brief` prints the tier it uses. Briefs for teammates come from
+The models in the diagram are the Claude Code defaults. The `Tier` lines in the
+`AGENTS.md` appendix set the CLI, model and effort per role, for example
+`Tier senior: claude, sonnet, effort high`; `rk init` writes these, and
+`rk task-brief` prints the tier it uses. Codex, opencode and Mistral Vibe have no
+defaults: add your own lines (`rk guide setup`), or Codex picks the model and the
+other two use the session's. Briefs for teammates come from
 `rk task-brief T-n --to NAME`, which writes the brief into the team report folder
 (the stage's `notes/team/`, or `pm/logs/team/` outside a stage). Roles and tiers: [guide/workflow.md](guide/workflow.md).
 

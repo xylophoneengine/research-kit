@@ -61,7 +61,8 @@ user.
 
 ## 1. Preflight (every session, before the first write)
 
-Shell side (read-only, never prints a key; the script ships with rk):
+Shell side, run by the lead, before it spawns a teammate for Zotero work (a
+teammate's shell has no network; read-only, never prints a key; ships with rk):
 
     python3 -I {{PATH:preflight.py}}
 
@@ -84,7 +85,8 @@ a missing web key is then expected, not a blocker.
 
 Use the local API (`http://127.0.0.1:23119/api/users/0/...`, read-only;
 Zotero 7+ for reads, local MCP writes need Zotero 10+) for bulk reads; use MCP tools for writes. One plain command per
-shell call; dumps go to the scratch folder.
+shell call; dumps go to the scratch folder. A teammate hands the `curl` and
+`preflight.py` lines below to the lead, who runs them.
 
 **R1 add by DOI, metadata only**
 
@@ -199,8 +201,8 @@ new repo, new session; R9 still applies to every attach, this one too):
 - Target item is in a group library: group files always go to zotero.org,
   WebDAV covers My Library only. Never `zotero_switch_library` to a group
   before a write.
-- A permission prompt or a blocked call: say what was blocked; the user
-  can approve it or run it themselves.
+- A permission prompt or a blocked call (not a line a teammate hands to the
+  lead): say what was blocked; the user can approve it or run it themselves.
 
 ## Pitfalls (each one happened)
 
@@ -243,7 +245,7 @@ new repo, new session; R9 still applies to every attach, this one too):
 
 Teammates that touch Zotero keep an append-only journal and route stop
 conditions to the lead (via {{MESSAGE}}); every brief that touches Zotero carries
-the stop conditions above.
+the stop conditions above and the verdict of the lead's preflight.
 <!-- rk:for claude-code -->
 In Claude Code they spawn as agent type `research-kit:zotero-worker` (its rules are
 built in; model from the role's tier). Without that agent type (it may need a

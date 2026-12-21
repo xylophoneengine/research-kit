@@ -62,7 +62,7 @@ No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop
 
 ## Prepare (user announces a compact, or context is nearly full)
 
-1. Ask each running agent for a WIP commit and its hash (via {{MESSAGE}}).
+1. Ask each running agent for its state and its uncommitted files (via {{MESSAGE}}). It never commits: you commit them where the git policy lets agents commit and the agent has stopped writing.
 2. If an agent does not answer in time, record its worktree, `git status --short` file count and the word "uncommitted" under In flight. Never commit, stash or reset in a worktree an agent may still be using.
 3. Re-read the handoff file against the template and fill every slot that is stale.
 4. Tell the user the handoff file path and anything that could not be saved.

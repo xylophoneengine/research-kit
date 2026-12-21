@@ -389,8 +389,10 @@ def test_vibe_parts_name_the_vibe_way() -> None:
     close: str = _flat(rk(["guide", "close", "--for", "vibe"])[1])
     # DB-265: the records name the folders; the guide names no path pattern
     assert "copies the listed folders whole" in close and "~/.vibe" not in close
-    assert "Vibe cannot ask: the user runs the plan's `--run` line in their own " \
-        "terminal" in close, "step 9"
+    for h in caps.known():  # 0.3.8 A3: the plan's last line names the yes, per harness
+        step9: str = _flat(rk(["guide", "close", "--for", h])[1])
+        assert "whose yes as the plan's last line says" in step9, h
+        assert "asked once" not in step9 and "cannot ask" not in step9, h
     waste_cc: str = _flat(rk(["guide", "waste", "--for", "claude-code"])[1])
     assert 'git checkout -- "$f"' in waste_cc and "after a `cd` it cannot follow" in waste_cc
     for topic, word in (("zotero", "Zotero MCP tools Vibe shows"),

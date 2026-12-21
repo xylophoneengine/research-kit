@@ -58,12 +58,14 @@ confirm.
 | Architect | `arch1` (optional) | Fable | one design file before the workers start; never code |
 | Critic | `crit1`, `blind1`, ... | Opus | review only |
 
-- The models above are the defaults, all at effort high. The `Tier` lines in
-  the `AGENTS.md` appendix override them, one line per role, for example
+- The models above are the Claude Code defaults, all at effort high. The `Tier`
+  lines in the `AGENTS.md` appendix override them, one line per role, for example
   `Tier senior: claude, sonnet, effort high` (CLI, model, effort). `rk init`
   writes the five lines and `rk sync` keeps the repo's own. A missing or
-  malformed line falls back to the default, so a repo synced from 0.3.1 works
-  unchanged.
+  malformed line falls back to the default.
+- Codex, opencode and Mistral Vibe count only `Tier` lines of their own and have no
+  defaults: without a line Codex picks the model, and in the other two the worker
+  runs on the session's model. `rk guide setup` shows the lines to add.
 - The lead writes each teammate's brief with `rk task-brief T-n --to NAME`
   (with `--round N`). It writes the brief into the report folder (the stage's
   `notes/team/`, or `pm/logs/team/` outside a stage), passes `rk brief-check`
@@ -80,13 +82,15 @@ confirm.
 
 ## Long sessions and compaction
 
-When the context fills, Claude Code compacts the conversation into a summary,
+When the context fills, your tool compacts the conversation into a summary,
 and summaries lose details. research-kit keeps the facts in a handoff file.
 
 1. Say "get ready for compact" (or `/s-comp prepare`). The lead asks running
-   agents to commit, fills the handoff file in `pm/handoffs/compact/`, and
-   gives you the line to type.
-2. Type `/compact Read <path> first.`
+   agents for their state and uncommitted files, fills the handoff file in
+   `pm/handoffs/compact/`, and gives you the line to type.
+2. Type that line: in Claude Code `/compact Read <path> first.`, in Codex,
+   opencode and Mistral Vibe `/compact` alone (in opencode, words after it turn
+   the line into an ordinary message and nothing is compacted).
 3. After the compact the session reads the handoff, checks `git log`, `git
    status` and the live agents, and tells you what matched and what is next.
 

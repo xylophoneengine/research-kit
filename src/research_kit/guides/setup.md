@@ -61,7 +61,10 @@ refusal that needs the user's yes tells them to run the line in their own termin
 
 ## init (repo has no `AGENTS.md`)
 
-1. Ask the user via {{ASK}}:
+1. The folder is in no git repo: ask first, alone, "Run `git init` here?" yes
+   (recommended) / no, and say what is lost without git: a tracked `pm/`,
+   worktrees, and tracing which files a task changed. Yes: run `git init
+   <repo_dir>`. No: the kit works without. Then ask the user via {{ASK}}:
    - kinds (several may be picked);
    - mode: `full` (stage folders, close checklist) or `light` (no stage
      folders; ledger, logs and handoffs stay);

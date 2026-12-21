@@ -2,7 +2,7 @@
 
 Never delete files in a repo. Move them to the waste dir with the helper (`pm/waste/` if the repo has a `pm/` folder, else `WASTE/`); the user reviews and empties it.
 
-**Who runs it: only the lead (main session; under `Git policy: integrator commits` each session's lead, for its own team).** Teammates and subagents never run the helper and never delete: their permission prompts do not reach the owner. A teammate lists each file in its report as one line at column 0 (no bullet, indent or backticks): `TO-WASTE: <repo-relative path> -- <reason>`, and adds `TO-WASTE: <n>` to its message to the lead when n > 0. The lead collects the items with `grep -h '^TO-WASTE: ' <reports>/*.md` and runs the helper once for all of them (the user approves that one call).
+**Who runs it: only the lead (main session; under `Git policy: integrator commits` each session's lead, for its own team).** Teammates and subagents never run the helper and never delete: their permission prompts do not reach the owner. A teammate lists each file in its report as one line at column 0 (no bullet, indent or backticks): `TO-WASTE: <repo-relative path> -- <reason>`, and adds `TO-WASTE: <n>` to its message to the lead when n > 0. The lead collects the items with `grep -h '^TO-WASTE: ' <this wave's report files>` (never `*.md`: the briefs beside them hold such a line too) and runs the helper once for all of them, with the user's yes: at the tool's own prompt, or asked for first where there is none.
 
 The helper ships with rk; this is its installed path:
 
