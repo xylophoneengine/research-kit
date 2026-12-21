@@ -239,7 +239,7 @@ held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
 }
 core='(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic|session|hook|caps|guide|plainshell|taskbrief)' # the modules of src/research_kit/scripts
 hits="$(git grep -n -I -E "(^|[^[:alnum:]_])$core\\.py|skills/research-kit/(scripts|template|ui)" "$tip" -- \
-  $p/hooks $p/commands $p/skills "$tpl" src/research_kit/guides README.md guide \
+  $p/hooks $p/skills "$tpl" src/research_kit/guides README.md guide \
   ':(exclude,glob)**/test-*.sh' ':(exclude,glob)**/test_*.py' \
   ':(exclude,glob)**/test-*.jsonl' | sed "s/^$tip://" || true)"
 [ -z "$hits" ] || {

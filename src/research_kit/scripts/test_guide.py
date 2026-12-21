@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for guide.py (rk guide), the guide texts in guides/, the Claude Code skill
+"""Tests for guide.py (rk guide), the guide texts in guides/, the plugin's skill
 stubs and the one waste.sh path (0.3.2 W5; arch4 R7, R8, R13, I2).
 Run: python3 -I test_guide.py (PASS/FAIL per test).
 
@@ -593,29 +593,139 @@ def test_shipped_scripts_are_named_package_data() -> None:
 # ---- skill stubs ----------------------------------------------------------------
 
 
+# the former slash command files, and what each one's skill runs
+ENTRIES: dict[str, str] = {
+    "rk": "rk guide menu", "rk-init": "rk guide setup",
+    "rk-add-kind": "rk guide setup", "rk-upgrade": "rk guide setup",
+    "rk-sync": "rk guide sync", "rk-close": "rk guide close",
+    "rk-doctor": "rk doctor", "rk-viewer": "rk guide viewer",
+    "s-comp": "rk guide compaction",
+}
+USER_ONLY: tuple[str, ...] = ("rk-close", "rk-init", "rk-upgrade", "rk-viewer")
+ASKED: str = "Only when the user asks"
+
+
+def _skill(name: str) -> tuple[dict[str, str], str]:
+    """(frontmatter, body) of a skill file: one `key: value` per line."""
+    text: str = (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+    m: re.Match[str] | None = re.fullmatch(
+        r"---\n((?:[a-z-]+: \S.*\n)+)---\n\n(.+)", text, re.DOTALL)
+    assert m is not None, name
+    head: dict[str, str] = dict(
+        x.split(": ", 1) for x in m.group(1).splitlines())
+    return head, m.group(2)
+
+
+def _skill_names() -> list[str]:
+    return sorted(p.name for p in SKILLS.iterdir() if p.is_dir())
+
+
 def test_skill_stubs_point_at_existing_topics() -> None:
     """W5: each skill is a stub: frontmatter, `rk guide <topic>` lines naming existing
     topics, and the install line for an rk without `rk guide` (m10)."""
-    stubs: list[Path] = sorted(SKILLS.glob("*/SKILL.md"))
-    assert {p.parent.name for p in stubs} >= {
+    names: list[str] = _skill_names()
+    assert set(names) >= {
         "research-kit", "team", "surviving-compaction", "waste", "zotero"
-    }, stubs
-    for p in stubs:
-        text: str = p.read_text(encoding="utf-8")
-        assert len(text.encode("utf-8")) <= 1500, (p, len(text.encode()))
-        assert re.match(r"---\nname: [a-z-]+\ndescription: .+\n---\n", text), p
+    }, names
+    for name in names:
+        text: str = (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+        assert len(text.encode("utf-8")) <= 1500, (name, len(text.encode()))
         named: list[str] = re.findall(r"`rk guide ([a-z][a-z0-9-]*)", text)
-        assert named, p
+        assert named or name == "rk-doctor", name
         missing: list[str] = [t for t in named if t not in guide.topics()]
-        assert not missing, (p, missing)
-        assert "uv tool install" in text and "CLAUDE_PLUGIN_ROOT" not in text, p
+        assert not missing, (name, missing)
+        assert "uv tool install" in text and "CLAUDE_PLUGIN_ROOT" not in text, name
     leftovers: list[str] = sorted(
         str(f.relative_to(SKILLS)) for f in SKILLS.rglob("*")
         if f.is_file() and f.name != "SKILL.md"
-    )
-    assert not leftovers, leftovers  # the scripts and texts moved into the package
+    )  # the scripts and texts moved into the package; the switch file stays
+    assert leftovers == [f"{n}/agents/openai.yaml" for n in USER_ONLY], leftovers
     agent: str = (REPO / "adapters/plugin/agents/zotero-worker.md").read_text()
     assert "`rk guide zotero`" in agent and "CLAUDE_PLUGIN_ROOT" not in agent
+
+
+def test_every_skill_is_complete_and_neutral() -> None:  # DB-288
+    """What all four tools load: the name is the folder's (opencode goes by the
+    folder, the others by the name), the description is plain YAML within Vibe's
+    1,024 characters, and no text names one tool's mechanism."""
+    for name in _skill_names():
+        head, body = _skill(name)
+        assert head["name"] == name and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name)
+        desc: str = head["description"]
+        assert len(desc) <= 1024 and ": " not in desc and " #" not in desc, name
+        assert set(head) <= {
+            "name", "description", "argument-hint", "disable-model-invocation"
+        }, (name, head)
+        text: str = f"{desc}\n{body}"
+        assert not plain.scan_text(text, "vibe"), (name, plain.scan_text(text, "vibe"))
+        assert not re.search(r"\b(?:Claude|Codex|Vibe)\b", body), name
+        assert "$ARGUMENTS" not in text and text.isascii(), name
+
+
+def test_every_former_command_has_its_skill() -> None:  # DB-288
+    for name, runs in ENTRIES.items():
+        head, body = _skill(name)
+        assert f"`{runs}`" in body, (name, runs)
+        assert len(head["description"]) <= 100, (name, "every session pays for it")
+        # the words after the name reach each tool's session in another way
+        if name != "rk-upgrade":
+            assert "after this skill's name" in body, name
+            assert re.search(r"(?i)\bnone\b", body), (name, "without words")
+            assert re.fullmatch(r'"\[.+\]"', head["argument-hint"]), name
+
+
+def test_skills_that_only_the_user_starts() -> None:  # DB-288
+    """The switch of each tool: the frontmatter key (Claude Code, opencode, Vibe) and
+    agents/openai.yaml (Codex). `rk` never has it: a user's own /rk alias file has
+    the model start that skill."""
+    on: list[str] = []
+    for name in _skill_names():
+        head, _ = _skill(name)
+        switch: Path = SKILLS / name / "agents" / "openai.yaml"
+        if name not in USER_ONLY:
+            assert "disable-model-invocation" not in head, name
+            continue
+        on.append(name)
+        assert head["disable-model-invocation"] == "true", name
+        assert head["description"].startswith(ASKED), name
+        assert switch.read_text(encoding="utf-8") == (
+            "policy:\n  allow_implicit_invocation: false\n"), name
+    assert on == list(USER_ONLY), on
+
+
+def test_viewer_guide_in_every_tool() -> None:  # DB-288, A6
+    start: dict[str, tuple[str, ...]] = {
+        "claude-code": ("`run_in_background: true`", "TaskStop"),
+        "codex": ("`exec_command`", "`tty: true`", "`require_escalated`",
+                  "`write_stdin`"),
+        "opencode": ("`background: true`", 'echo "viewer pid $$"; exec rk ui',
+                     "kill <pid>"),
+        "vibe": ("`process.start`", "`process.stop`"),
+        "none": ("Ctrl-C",),
+    }
+    assert set(start) == set(caps.known()), "a new tool needs its own way to start it"
+    for h, words in start.items():
+        flat: str = _flat(rk(["guide", "viewer", "--for", h])[1])
+        for s in (*words, "127.0.0.1 only", "no login", "never writes the ledger",
+                  "in single quotes", "must be a plain number", "as data",
+                  "rk ui --status", "`stop`", "in their own terminal",
+                  "Never kill a process by port or by name",
+                  "Only when the user asks"):
+            assert s in flat, (h, s)
+
+
+def test_menu_guide_in_every_tool() -> None:  # DB-288
+    alias: str = (
+        "Invoke the Skill tool with skill `research-kit:rk` and args: $ARGUMENTS")
+    for h in caps.known():
+        out: str = rk(["guide", "menu", "--for", h])[1]
+        for s in ("init", "add-kind", "upgrade", "sync", "close", "prepare", "resume",
+                  "doctor", "viewer"):
+            assert f"`{s}`" in out, (h, s)
+        for t in ("setup", "sync", "close", "compaction", "viewer"):
+            assert f"`rk guide {t}`" in out, (h, t)
+        for s in (alias, "~/.claude/commands/rk.md", ".rk-alias-declined"):
+            assert (s in out) == (h == "claude-code"), (h, s)
 
 
 def main() -> int:

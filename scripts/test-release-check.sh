@@ -471,7 +471,7 @@ corepath() { # <file> <text> <name>
 corepath adapters/plugin/hooks/guard-delete.sh 'python3 -I "$P/scripts/rk.py" list' 'a hook'
 corepath adapters/plugin/hooks/hooks.json '"command": "python3 scripts/recall.py"' 'hooks.json'
 corepath adapters/plugin/hooks/codex-hooks.json '"command": "python3 scripts/recall.py"' 'codex-hooks.json'
-corepath adapters/plugin/commands/rk-doctor.md 'run rk.py doctor' 'a command'
+corepath adapters/plugin/skills/rk-doctor/SKILL.md 'run rk.py doctor' 'a skill the user starts'
 corepath adapters/plugin/skills/team/SKILL.md 'python3 -I ".../rk.py" list' 'a skill'
 corepath "$TPL/kinds/paper.md" 'run skills/research-kit/scripts/recall.py' 'the template'
 corepath README.md 'run rk.py' 'the README'
