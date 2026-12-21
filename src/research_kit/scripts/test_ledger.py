@@ -5739,6 +5739,54 @@ def test_doctor_imported_missing_refs_counted() -> None:
         ], out
 
 
+def test_core_values() -> None:
+    """The three axes of the core AGENTS.md, "" for what the kit does not know."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        agents: Path = repo / "AGENTS.md"
+        cfg: Path = repo / "pm/config.json"
+
+        def app(*lines: str) -> None:
+            agents.write_text(
+                "Mode: light\nGit policy: integrator commits\n"  # not the appendix
+                "## Project appendix (kept)\n\n" + "\n".join(lines) + "\n"
+            )
+
+        agents.unlink(missing_ok=True)
+        assert L.core_values(repo) == {"git": "", "mode": "", "pm": "tracked"}
+        for policy in ("user", "orchestrator", "integrator"):
+            for mode in ("full", "light"):
+                for pm in ("local", "tracked"):
+                    app(f"Mode: {mode}", f"Git policy: {policy} commits")
+                    cfg.write_text(json.dumps({"pm": pm}))
+                    assert L.core_values(repo) == {
+                        "git": policy, "mode": mode, "pm": pm
+                    }, (policy, mode, pm)
+        app("Mode:  full ", "Git policy: user commits (asked in May)", "Mode: light")
+        assert L.appendix_values(agents.read_text()) == {"git": "user", "mode": "full"}
+        app("Mode: heavy", "Git policy: users commits", "Git policy: user commits")
+        cfg.write_text("{")
+        assert L.core_values(repo) == {"git": "", "mode": "", "pm": ""}
+        agents.write_text("Mode: full\nGit policy: user commits\n")  # no appendix
+        assert L.appendix_values(agents.read_text()) == {"git": "", "mode": ""}
+
+
+def test_core_values_in_a_worktree_of_a_local_only_repo() -> None:
+    """Neither file is in git there: both are read from the main checkout."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / "AGENTS.md").write_text(
+            "## Project appendix\nMode: full\nGit policy: orchestrator commits\n"
+        )
+        (repo / "pm/config.json").write_text('{"pm": "local"}')
+        wt: Path = Path(d) / "wt"
+        wt.mkdir()
+        (wt / ".git").write_text(f"gitdir: {repo}/.git/worktrees/wt\n")
+        assert L.core_values(wt) == {
+            "git": "orchestrator", "mode": "full", "pm": "local"
+        }
+
+
 def test_doctor_stamps_behind() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))

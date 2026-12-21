@@ -583,6 +583,49 @@ def stamps_behind(repo: Path) -> list[tuple[str, str, str]]:
     return out
 
 
+# the appendix lines that choose the parts of the core AGENTS.md (the first of each
+# key counts, as in rk.py get_field; words after the value are the user's remark)
+_POLICY_RE: re.Pattern[str] = re.compile(
+    r"^Git policy:[ \t]*(user|orchestrator|integrator) commits\b"
+)
+_MODE_RE: re.Pattern[str] = re.compile(r"^Mode:[ \t]*(full|light)\b")
+
+
+def appendix_values(text: str) -> dict[str, str]:
+    """The `git` and `mode` part names an AGENTS.md text names below its appendix
+    heading; "" for a missing line or a value the kit does not know."""
+    out: dict[str, str] = {"git": "", "mode": ""}
+    app: str = re.split(r"^## Project appendix", text, maxsplit=1, flags=re.M)[-1]
+    if app == text:  # no heading: nothing is the repo's own
+        return out
+    for axis, key, pat in (
+        ("git", "Git policy:", _POLICY_RE), ("mode", "Mode:", _MODE_RE)
+    ):
+        line: str = next((x for x in app.splitlines() if x.startswith(key)), "")
+        m: re.Match[str] | None = pat.match(line)
+        out[axis] = m.group(1) if m else ""
+    return out
+
+
+def core_values(repo: Path) -> dict[str, str]:
+    """The repo's values on the three axes of the core AGENTS.md: `git` (user,
+    orchestrator, integrator), `mode` (full, light), `pm` (local, tracked); "" for
+    one that is missing, unknown or unreadable. A linked worktree without its own
+    AGENTS.md (pm/ local only) reads the main checkout's, as `read_config` does."""
+    path: Path = repo / "AGENTS.md"
+    if not path.is_file():
+        path = _main_checkout(repo) / "AGENTS.md"
+    try:
+        text: str = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    try:
+        pm: str = str(read_config(repo)["pm"])
+    except LedgerError:
+        pm = ""
+    return {**appendix_values(text), "pm": pm}
+
+
 def make_event(
     who: str, ev: str, eid: str, fields: dict[str, object]
 ) -> dict[str, object]:
