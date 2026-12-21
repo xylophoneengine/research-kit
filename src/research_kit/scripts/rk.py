@@ -1364,12 +1364,8 @@ def _drop_who(argv: list[str]) -> list[str]:
         if not argv[i].startswith("--who="):
             out.append(argv[i])
         i += 1
-    if argv[0] in NOTES_COMMANDS:  # the subcommand: the first word that is no option
-        op: str = next((
-            w for before, w in zip(out, out[1:]) if w[:1] != "-" and before != "--repo"
-        ), "")
-        if op in ("add", "take", "dismiss"):
-            return argv
+    if argv[0] in NOTES_COMMANDS and {"add", "take", "dismiss"} & set(out):
+        return argv  # a write; a read with such a word fails on --who, never misnames
     return out + argv[end:]
 
 

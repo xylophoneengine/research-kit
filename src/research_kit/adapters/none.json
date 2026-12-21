@@ -34,7 +34,7 @@
     },
     "ledger": {
       "event": null,
-      "rule": "no hand edit of pm/ledger.jsonl, pm/STATUS.md or the viewer stores: every ledger write goes through rk"
+      "rule": "no hand edit of pm/ledger.jsonl, pm/STATUS.md or the viewer stores: every ledger write goes through rk; no git commit that holds only pm/ledger.jsonl"
     },
     "brief": {
       "event": null,

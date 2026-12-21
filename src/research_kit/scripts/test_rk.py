@@ -2973,8 +2973,13 @@ def test_every_command_takes_who() -> None:  # DB-287
         assert "yan" in call("note", "list")[1]
         for argv in (["note", "--repo", ".", "add", "t", "--who", "yan"],
                      ["inbox", "--repo=.", "take", "I-1", "--who", "yan"],
+                     ["inbox", "--rep", ".", "take", "I-1", "--who", "yan"],
+                     ["note", "--r", ".", "add", "t", "--who=yan"],
                      ["inbox", "--json", "dismiss", "I-1", "--who=yan"]):
             assert rk._drop_who(argv) == argv, argv
+        # a folder named like a subcommand, on a read: an error, no wrong name
+        got = call("note", "list", "--repo", "add", "--who", "zed")
+        assert got[0] == 2 and "--who" in got[2], got
         before: bytes = (repo / "pm" / "ledger.jsonl").read_bytes()
         assert call("--who", "zed", "add", "task", "v", "--note", "n",
                     "--desc", "d")[0] == 2

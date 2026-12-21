@@ -1644,8 +1644,8 @@ def test_multi_id_call_refusals_listed_with_the_rest() -> None:
         assert lrun(repo, "set", "DB-1", "--desc", "one")[0] == 0
         assert lrun(repo, "close", "DB-1", "--note", "n")[0] == 0
         desc: str = (
-            "error: --desc describes one entry: give one ID, or `rk set ID --desc` "
-            "for each\n"
+            "error: --desc describes one entry: give one ID, and run the command "
+            "once per ID\n"
         )
         out: str = raw_refused(
             repo, "close", "DB-1", "DB-2", "X-9", "--note", "n", "--desc", "y"
@@ -1670,7 +1670,8 @@ def test_multi_id_call_refusals_listed_with_the_rest() -> None:
         # set: the same
         out = raw_refused(repo, "set", "DB-1", "DB-2", "X-9", "--title", "t")
         assert out == (
-            "error: no such entry X-9\nerror: --title sets one entry: give one ID\n"
+            "error: no such entry X-9\nerror: --title sets one entry: give one ID, "
+            "and run the command once per ID\n"
         ), out
         out = raw_refused(repo, "set", "DB-2", "X-9", "--stage", "S-9")
         assert out == (
@@ -3277,8 +3278,8 @@ def test_desc_with_several_ids_is_refused() -> None:  # crit1 m5
         lrun(repo, "add", "task", "b", "--note", "n")
         out = raw_refused(repo, "staged", "T-1", "T-2", "--note", "s", "--desc", "Both.")
         assert out == (
-            "error: --desc describes one entry: give one ID, or `rk set ID --desc` "
-            "for each\n"
+            "error: --desc describes one entry: give one ID, and run the command "
+            "once per ID\n"
         ), out
         assert lrun_raw(repo, "staged", "T-1", "--note", "s", "--desc", "One.")[0] == 0
         assert lrun_raw(repo, "staged", "T-2", "--note", "s", "--desc", "Two.")[0] == 0
@@ -7932,6 +7933,34 @@ NEED_CLOSE_DESC: str = (
 )
 
 
+# DB-285: rk start takes several ids as close does: all or nothing, one receipt each
+def test_start_takes_several_ids() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for t in ("a", "b", "c", "d"):  # T-1 .. T-4
+            assert lrun(repo, "add", "task", t, "--note", "n")[0] == 0
+        assert lrun(repo, "drop", "T-4", "--note", "x")[0] == 0
+        before: list[Any] = jl(repo)
+        out: str = raw_refused(repo, "start", "T-1", "X-9", "T-4")
+        assert out == (
+            "error: no such entry X-9\nerror: T-4 is dropped: use reopen first\n"
+        ), out
+        for opt, val in (("--desc", "one text"), ("--branch", "t/x")):
+            out = raw_refused(repo, "start", "T-1", "T-2", opt, val)
+            assert out.startswith(f"error: {opt} ") and out.count("\n") == 1, out
+            assert "run the command once per ID" in out, out
+        assert jl(repo) == before, "a refused call writes nothing"
+        assert lrun(repo, "start", "T-2")[0] == 0
+        code, out, err = raw_err(
+            repo, "start", "T-1", "T-2", "T-3", "T-1", "--owner", "sr1")
+        assert (code, out) == (
+            0, "started T-1: a\nT-2 already running\nstarted T-3: c\n"), out
+        assert err.count("note: running ends with") == 1, err
+        state: dict[str, Any] = L.load(repo)
+        assert [state[i].status for i in ("T-1", "T-2", "T-3")] == ["running"] * 3
+        assert state["T-1"].owner == state["T-3"].owner == "sr1"
+
+
 # DB-92 (S-6 W1): close, drop, shelve, reopen take several ids; all or nothing
 def test_multi_id_close_drop_shelve_reopen() -> None:
     with tempfile.TemporaryDirectory() as d:
@@ -7945,14 +7974,15 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
         ), out
         out = raw_refused(repo, "close", "T-1", "DB-1", "--note", "n", "--desc", "x")
         assert out == (
-            "error: --desc describes one entry: give one ID, or `rk set ID --desc` "
-            "for each\n"
+            "error: --desc describes one entry: give one ID, and run the command "
+            "once per ID\n"
         ), out
         out = raw_refused(
             repo, "close", "T-1", "DB-1", "--note", "n", "--commit", "abc1234"
         )
         assert out == (  # the entries' own refusals (no desc yet) are listed too
-            "error: --commit names the work of one entry: give one ID\n"
+            "error: --commit names the work of one entry: give one ID, and run the "
+            "command once per ID\n"
             f"error: close T-1 {NEED_CLOSE_DESC}\nerror: close DB-1 {NEED_CLOSE_DESC}\n"
         ), out
         for i in ("T-1", "DB-1"):
@@ -8228,16 +8258,20 @@ def test_multi_id_set() -> None:
             ("--before", "S-1"), ("--after", "S-1"),
         ):
             out: str = raw_refused(repo, "set", "T-1", "D-1", *argv)
-            assert out == f"error: {argv[0]} sets one entry: give one ID\n", out
+            assert out == (
+                f"error: {argv[0]} sets one entry: give one ID, and run the command "
+                "once per ID\n"
+            ), out
         out = raw_refused(repo, "set", "T-1", "D-1", "--desc", "d")
         assert out == (
-            "error: --desc describes one entry: give one ID, or `rk set ID --desc` "
-            "for each\n"
+            "error: --desc describes one entry: give one ID, and run the command "
+            "once per ID\n"
         ), out
         out = raw_refused(repo, "set", "T-1", "D-1", "--title", "t", "--label", "01/W9")
         assert out == (
-            "error: --label sets one entry: give one ID\n"
-            "error: --title sets one entry: give one ID\n"
+            "error: --label sets one entry: give one ID, and run the command once "
+            "per ID\nerror: --title sets one entry: give one ID, and run the command "
+            "once per ID\n"
         ), out
         assert lrun_raw(repo, "set", "T-1", "T-1", "--title", "one")[0] == 0  # dup
         # shared options: one receipt line per entry

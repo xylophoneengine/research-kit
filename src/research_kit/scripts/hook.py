@@ -221,6 +221,38 @@ GIT_OVER_LONG: frozenset[str] = frozenset({
     "--orphan", "--conflict", "--pathspec-from-file", "--source", "--create",
     "--force-create", "--unified", "--inter-hunk-context",
 })
+# the commit guard (_Judge._commit): the file no commit holds alone, as git names it.
+# ponytail: a ledger in a subfolder of the git repo is not watched; compare with that
+# folder's name when a project keeps one there
+LEDGER_FILE: str = "pm/ledger.jsonl"
+COMMIT_DENY: str = (
+    "This commit would hold only pm/ledger.jsonl. The ledger is never committed "
+    "alone: leave it as it is and commit it together with the next work commit."
+)
+# git commit options after which the commit is not judged: an amend, a run that commits
+# nothing, a choice git cannot tell beforehand; and those that take the next word
+COMMIT_PASS: tuple[str, ...] = (
+    "--amend", "--dry-run", "--short", "--porcelain", "--long", "--patch",
+    "--interactive", "--pathspec-from-file", "--help",
+)
+COMMIT_VALUE: tuple[str, ...] = (
+    "--message", "--file", "--author", "--date", "--reuse-message",
+    "--reedit-message", "--fixup", "--squash", "--template", "--cleanup", "--trailer",
+)
+# git add options after which what it adds is not known (-f takes ignored files too)
+ADD_UNSURE: tuple[str, ...] = (
+    "--force", "--patch", "--interactive", "--edit", "--intent-to-add",
+    "--pathspec-from-file", "--dry-run", "--refresh",
+)
+# commands that change no file git could commit (with TEXT_ONLY and CD_WORDS), and the
+# rk commands that write the ledger at most
+QUIET: frozenset[str] = frozenset({
+    "[", "date", "export", "pwd", "set", "sleep", "test", "which",
+})
+RK_LEDGER: frozenset[str] = frozenset({
+    "add", "close", "doctor", "drop", "find", "inforce", "land", "list", "recent",
+    "set", "shelve", "show", "staged", "start", "supersede",
+})
 # git status --porcelain codes of an unmerged file (a conflict --ours / --theirs settle)
 UNMERGED: frozenset[str] = frozenset({"DD", "AU", "UD", "UA", "DU", "AA", "UU"})
 # after one of these the folder of the rest of the line is unknown, unless it is a plain
@@ -1642,6 +1674,14 @@ class _Judge:
         self.ledger: str = ""  # guarded_file of a file the command writes (finding 6)
         self.base: str = cwd  # the line's own folder; "" = unknown (DB-244)
         self.chdir: bool = False  # a cd or an away word came before (D-543)
+        # the commit guard, along the line: what its git adds take (folder, paths, new
+        # files too), whether an rk command writes the ledger, whether a command may
+        # have changed files or the index unseen, what its earlier commits took
+        self.alone: bool = False  # a commit would hold only the ledger
+        self.added: list[tuple[str, list[str], bool]] = []
+        self.logged: bool = False
+        self.unsure: bool = False
+        self.taken: set[str] = set()
         self.work: list[int] = [0]
         self.seen: set[tuple[str, bool, bool]] = set()  # judged once (crit1 B1)
 
@@ -1733,6 +1773,7 @@ class _Judge:
                 ):
                     for b in c.bodies:
                         self._code(b, depth, py[k])
+                self._ran(c, win)
                 self.cwd = here
                 # the top level comes first, so a cd in a $( ) leaves it alone
                 if c.argv and _name(c.argv[0], win) in CD_WORDS:
@@ -2038,6 +2079,157 @@ class _Judge:
                     f"deletes branch {_operands(more)} (git refuses if it is not "
                     "merged); keeps the files and the commits on other branches"
                 )
+        elif sub == "add":
+            specs: tuple[list[str], bool] | None = _add_paths(more)
+            if specs is None or self.fed or not cwd:
+                self.unsure = True
+            elif specs[0]:
+                self.added.append((cwd, *specs))
+        elif sub == "commit" and not self.unsure:
+            self._commit(more, cwd)
+
+    def _ran(self, c: _Cmd, win: bool) -> None:
+        """What command `c` of the line means for a later git commit on it (_commit):
+        an rk command may have written the ledger; one that may have changed another
+        file, or the index, makes that commit unknown."""
+        name: str = _name(c.argv[0], win) if c.argv else ""
+        if name == "rk" and c.argv[1:2] and c.argv[1] in RK_LEDGER and (
+            c.argv[1:3] != ["add", "stage"]  # it may write the stage's folder
+        ):
+            self.logged = True
+            self.taken.discard(LEDGER_FILE)
+        elif not (_text_only(c.argv, win) or name in CD_WORDS or name in QUIET):
+            self.unsure = True
+        for f in [*c.targets, *_written(c.argv, win)]:
+            if f.isdigit() or f == "-" or f.startswith("/dev/"):
+                continue  # >&2, >&-, >/dev/null
+            if not os.path.isabs(f) or SHELL_WORD.search(f) or not _in_temp(f) or (
+                not self.cwd or _inside(f, self.cwd)
+            ):
+                self.unsure = True
+
+    def _commit(self, words: list[str], cwd: str) -> None:
+        """`git commit <words>` in `cwd`: sets `alone` when it would hold the ledger and
+        nothing else, counting what is staged, what -a or its paths take, and what
+        git adds before it on the line stage. No opinion on an amend, a merge in
+        progress, and where git cannot tell."""
+        got: tuple[bool, bool, list[str]] | None = _commit_paths(words)
+        self.unsure = True  # until its files are known
+        if got is None or not cwd or self.fed:
+            return
+        every, include, paths = got
+        rc, top = _git_out(cwd, ["rev-parse", "--show-toplevel"])
+        if rc != 0 or not os.path.isfile(os.path.join(top.rstrip("\n"), LEDGER_FILE)):
+            return
+        if _git_out(cwd, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])[0] == 0:
+            return
+        tree: dict[str, str] | None = _changes(cwd, [":/"])
+        added: set[str] | None = set()
+        for at, specs, new in self.added:
+            more: set[str] | None = self._takes(at, specs, new)
+            added = None if added is None or more is None else added | more
+        if tree is None or added is None:
+            return
+        files: set[str] = {n for n, xy in tree.items() if xy[0] != " "} | added
+        if every or paths:
+            named: set[str] | None = self._takes(cwd, paths or [":/"], False)
+            now: dict[str, str] | None = _changes(cwd, paths or [":/"], bool(paths))
+            if named is None or now is None:
+                return
+            if paths and not include:  # the paths alone, staged or not
+                files &= set(now)
+            files |= named
+        files -= self.taken
+        self.taken |= files
+        self.unsure = False
+        self.alone = self.alone or files == {LEDGER_FILE}
+
+    def _takes(self, cwd: str, paths: list[str], new: bool) -> set[str] | None:
+        """The files whose changes git takes from the working tree for `paths` in
+        `cwd` (`new`: untracked ones too), with the ledger an rk command of the line
+        writes; None when git cannot tell."""
+        got: dict[str, str] | None = _changes(cwd, paths, new)
+        if got is None:
+            return None
+        out: set[str] = {n for n, xy in got.items() if xy[1] != " "}
+        if self.logged and LEDGER_FILE not in out:
+            rc, ls = _git_out(cwd, ["ls-files", "--full-name", "-z", "--", *paths])
+            if rc != 0:
+                return None
+            out |= {LEDGER_FILE} & set(ls.split("\0"))
+        return out
+
+
+def _changes(cwd: str, paths: list[str], new: bool = False) -> dict[str, str] | None:
+    """git status of `paths` in `cwd`: file name from the repo's top -> its two-letter
+    code (`new`: untracked files too); None when git cannot tell (_git_out: 2 s)."""
+    rc, out = _git_out(cwd, [
+        "status", "--porcelain", "-z", "--no-renames",
+        f"--untracked-files={'all' if new else 'no'}", "--", *paths,
+    ])
+    return {e[3:]: e[:2] for e in out.split("\0") if e} if rc == 0 else None
+
+
+def _commit_paths(words: list[str]) -> tuple[bool, bool, list[str]] | None:
+    """(-a, -i, the paths) of `git commit <words>`; None for a commit that is not
+    judged (COMMIT_PASS) and for a path the shell still changes."""
+    every: bool = False
+    include: bool = False
+    ops: list[str] = []
+    i: int = 0
+    while i < len(words):
+        w: str = words[i]
+        i += 1
+        if w == "--":
+            ops += words[i:]
+            break
+        if w[:2] == "--":
+            if _long(w, COMMIT_PASS):
+                return None
+            every = every or _long(w, ("--all",))
+            include = include or _long(w, ("--include",))
+            i += 1 if "=" not in w and _long(w, COMMIT_VALUE) else 0
+        elif w[:1] == "-" and w != "-":
+            for j in range(1, len(w)):
+                if w[j] == "p":
+                    return None
+                every = every or w[j] == "a"
+                include = include or w[j] == "i"
+                if w[j] in "mFCctSu":  # its value: the rest, else (not -S, -u) the next
+                    i += 0 if w[j + 1:] or w[j] in "Su" else 1
+                    break
+        else:
+            ops.append(w)
+    return None if any(SHELL_WORD.search(p) for p in ops) else (every, include, ops)
+
+
+def _add_paths(words: list[str]) -> tuple[list[str], bool] | None:
+    """(the paths, whether untracked files count) of `git add <words>`; no path: it
+    adds nothing. None when that cannot be told."""
+    ops: list[str] = []
+    whole: bool = False
+    new: bool = True
+    for k, w in enumerate(words):
+        if w == "--":
+            ops += words[k + 1:]
+            break
+        if w[:2] == "--":
+            if _long(w, ADD_UNSURE):
+                return None
+            if w == "--all" or w == "--no-ignore-removal":
+                whole = True
+            elif _long(w, ("--update",)):
+                whole, new = True, False
+        elif w[:1] == "-" and w != "-":
+            if any(ch in "fpieNn" for ch in w[1:]):
+                return None
+            whole = whole or "A" in w or "u" in w
+            new = new and "u" not in w
+        else:
+            ops.append(w)
+    if any(SHELL_WORD.search(p) for p in ops):
+        return None
+    return ops or ([":/"] if whole else []), new
 
 
 def _worktree_ask(target: str) -> str:
@@ -2302,7 +2494,8 @@ def verdict(
     cmd: str, powershell: bool = False, ledger: bool = True, cwd: str = ""
 ) -> tuple[str, str]:
     """("deny", "") for a delete; with `ledger`, ("ledger", what guarded_file says)
-    for a write to a file only rk writes; ("ask", one-line reason) for a worktree or
+    for a write to a file only rk writes; ("commit", COMMIT_DENY) for a git commit that
+    would hold only the ledger; ("ask", one-line reason) for a worktree or
     branch removal git guards (A2), a git reset --hard or stash drop / clear
     (DB-135), a git checkout / restore / switch that overwrites changes (DB-260);
     ("unread", reason) for a command the guard cannot read; else ("", ""). `cwd`: the
@@ -2336,6 +2529,8 @@ def _verdict(
         return "deny", "", False, False
     if ledger and judge.ledger:
         return "ledger", judge.ledger, False, False
+    if judge.alone:
+        return "commit", COMMIT_DENY, False, False
     if why:
         return (
             "unread", f"The research-kit delete guard cannot read this ({why})", False,
@@ -3032,6 +3227,8 @@ def guard_delete(data: dict[str, object] | None) -> int:
         if _ledger_root(_project(data)) is not None:
             return _deny(_guarded_reason(why))
         decision, why, waste, loses = _verdict(cmd, powershell, False, cwd)
+    if decision == "commit":
+        return _deny(why)
     # a teammate's prompt may never reach the user: what would ask is denied
     if decision == "unread" and agent:
         return _deny(

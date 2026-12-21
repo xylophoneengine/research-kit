@@ -2512,10 +2512,10 @@ def _ids(
     return list(dict.fromkeys(found)), bad
 
 
+ONCE: str = "give one ID, and run the command once per ID"  # DB-285: the way out
 ONE_ID: dict[str, str] = {
-    "--desc": "--desc describes one entry: give one ID, or `rk set ID --desc` "
-    "for each",
-    "--commit": "--commit names the work of one entry: give one ID",
+    "--desc": f"--desc describes one entry: {ONCE}",
+    "--commit": f"--commit names the work of one entry: {ONCE}",
 }
 
 
@@ -2525,7 +2525,7 @@ def _one_id(count: int, given: list[str]) -> None:
     option."""
     if count > 1 and given:
         raise _refuse(
-            [ONE_ID.get(g, f"{g} sets one entry: give one ID") for g in given]
+            [ONE_ID.get(g, f"{g} sets one entry: {ONCE}") for g in given]
         )
 
 
@@ -2556,7 +2556,18 @@ def _cmd_start(a: argparse.Namespace) -> int:
     out: list[str] = []
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
-        e: Entry = _entry(state, a.id)
+        out.clear()
+        ids, bad = _ids(state, a.ids)
+        given: list[str] = [
+            g for g, v in (("--branch", a.branch), ("--desc", desc)) if v
+        ]
+        bad += _refusal(lambda: _one_id(len(ids) + len(bad), given))
+        evs: list[dict[str, object] | None] = _all_or_none(
+            ids, lambda i: one(state, state[i]), bad
+        )
+        return [ev for ev in evs if ev is not None]
+
+    def one(state: dict[str, Entry], e: Entry) -> dict[str, object] | None:
         if e.type == "stage":
             raise LedgerError(
                 f"{e.id} is a stage: stages are not started; it stays open "
@@ -2571,7 +2582,7 @@ def _cmd_start(a: argparse.Namespace) -> int:
             if desc and desc != e.desc:
                 more["desc"] = desc
                 out[-1] += "; desc recorded"
-            return [make_event(who, "set", e.id, more)] if more else []
+            return make_event(who, "set", e.id, more) if more else None
         if e.status not in ("open", "staged"):  # staged: more work, a fix round
             raise LedgerError(f"{e.id} is {e.status}: use reopen first")
         _check_stage_startable(state, e)  # first: its text names stage-open
@@ -2587,11 +2598,11 @@ def _cmd_start(a: argparse.Namespace) -> int:
         if desc:
             f["desc"] = desc
         out.append(f"started {e.id}: {e.title}")
-        return [make_event(who, "set", e.id, f)]
+        return make_event(who, "set", e.id, f)
 
     append(repo, build)
-    print(out[0])
-    if out[0].startswith("started"):  # stderr: the receipt line stays as pinned
+    print("\n".join(out))
+    if any(x.startswith("started ") for x in out):  # stderr: the receipts stay pinned
         print(
             "note: running ends with rk staged, then rk land (work on a branch), "
             "or rk close (work on the base branch); staged and close need --desc",
@@ -2830,13 +2841,10 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
         _all_or_none(named, check, bad)
         if (a.branch or a.commit) and len(named) != 1:
             raise LedgerError(
-                "--branch and --commit name the work of one entry: give one ID"
+                f"--branch and --commit name the work of one entry: {ONCE}"
             )
         if desc and len(named) > 1 and any(not state[i].desc for i in named):
-            raise LedgerError(  # one text must not land on several entries
-                "--desc describes one entry: give one ID, or `rk set ID --desc` "
-                "for each"
-            )
+            raise LedgerError(ONE_ID["--desc"])  # one text, not on several entries
         ids[:] = named
         for i in named:
             if desc and state[i].desc and desc != state[i].desc:
@@ -5853,7 +5861,7 @@ def _parser() -> argparse.ArgumentParser:
     pa.add_argument("--pin", action="store_true", help=PIN_HELP)
     pa.add_argument("--milestone", default=None, metavar="NAME", help=MILESTONE_HELP)
     ps: argparse.ArgumentParser = sub.add_parser("start", parents=[common])
-    ps.add_argument("id")
+    ps.add_argument("ids", nargs="+", metavar="ID")
     ps.add_argument("--owner", default=None)
     ps.add_argument(
         "--branch", default=None,
