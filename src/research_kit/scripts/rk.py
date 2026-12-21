@@ -8,12 +8,15 @@ Kind files pm/kinds/<kind>.md are generic as a whole.
 Usage:
   rk init <repo_dir> --kinds paper,software --mode full
       --git user|orchestrator|integrator [--pm local|tracked]
+      (AGENTS.md gets only the rules for this git policy, mode and pm setting)
   rk add-kind <repo_dir> <kind>
-  rk upgrade <repo_dir>
+  rk upgrade <repo_dir>  (light -> full, with the full mode rules; an edited or
+      older AGENTS.md keeps its rules until rk sync)
   rk sync <repo_dir> [--write] [--accept-drop] [--pm local|tracked]
       [--git user|orchestrator|integrator]  (sets the appendix Git policy line;
       integrator also adds an `Integrator: <session name>` line when missing;
-      init and sync refuse integrator unless pm/ is local, D-170)
+      init and sync refuse integrator unless pm/ is local, D-170);
+      writes the rules for the repo's present git policy, mode and pm setting
       (--pm local: pm/ stays out of git: pm/config.json {"pm": "local"} and a
       block in git's exclude file instead of .gitignore/.gitattributes)
 

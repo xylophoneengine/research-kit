@@ -145,7 +145,9 @@ line), a claim line on a stage that is not open (ignored by the fold),
 imported entries titled with a status word (OPEN, DONE,
 TODO; dropped or superseded ones are skipped), done entries titled `open:` or
 `OPEN ...`, ignored or outside-the-repo refs a clone would
-lack, stage folder absent in a clone, rule file behind the kit, and with `--stage` the
+lack, stage folder absent in a clone, rule file behind the kit, `AGENTS.md`
+written for another git policy, mode or pm setting than the repo has now (`AGENTS.md
+does not fit mode=full (written for light)`; `rk guide sync`), and with `--stage` the
 decisions not owned by the user) are listed; no git repo: git checks are skipped. In a local-only repo (`pm/config.json`: `pm` = `local`) `doctor` starts with the line `pm: local only (pm/config.json): git checks on pm/ skipped`, runs no git check on a path under `pm/`, and a missing file (outside `pm/waste/`) or stage folder under `pm/` is HARD.
 `reref OLD NEW [--dry-run]` replaces a leading path prefix in every ref that
 starts with it, all or nothing (refuses and writes nothing if a new path does
@@ -159,7 +161,7 @@ line, or the file is missing, `stage-close S-n` on the done stage writes the
 record only, no ledger line. Why: the stage's record on one page, read without
 the ledger.
 `doctor --start` feeds the session start block (`rk session-start`: `kit <version>`,
-`pm: local only` in a local-only repo, a line per stale rule file: sync between
+`pm: local only` in a local-only repo, a line per stale or unfitting rule file: sync between
 stages, `rk guide sync`, not inside one); where a hook prints the block, a line of
 it says how to call `rk`: plain `rk <cmd>` when it is on PATH, else a line
 `rk() { ...; }` with the path the hook found, or the install line when `rk` is

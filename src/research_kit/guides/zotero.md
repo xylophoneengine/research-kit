@@ -71,6 +71,10 @@ sync protocol = webdav (prefs.js), MCP env masks ZOTERO_API_KEY to "" and has
 ZOTERO_LOCAL + sqlite backend, local write key held, web key present for the
 /file check, group libraries. Verdict OK or ASK_USER (exit 0 / 1).
 ASK_USER = stop, relay the listed reasons to the user.
+<!-- rk:for codex none opencode vibe -->
+It cannot see this tool's MCP settings (`WARN mcp-config`, the verdict can still be
+OK): the MCP step decides, no write before both of its lines show.
+<!-- /rk:for -->
 
 MCP side (the shell cannot see the live MCP env): call
 `zotero_write_capabilities()` and require BOTH lines:

@@ -92,7 +92,7 @@ refusal that needs the user's yes tells them to run the line in their own termin
    (`multiSelect: true`), mode, git policy, local only; then the global note and
    the search model.
 <!-- /rk:for -->
-2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator|integrator> --pm <local|tracked>`. `integrator` needs `--pm local`; put the session name into the `Integrator:` line init writes. Exit 1 = already initialised (then `add-kind`, `upgrade` or `sync`) or unknown kind: tell the user, stop. An existing repo switches policy with `sync --git <policy> --write`.
+2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator|integrator> --pm <local|tracked>`. `integrator` needs `--pm local`; put the session name into the `Integrator:` line init writes. Exit 1 = already initialised (then `add-kind`, `upgrade` or `sync`) or unknown kind: tell the user, stop. `AGENTS.md` gets only the rules for the chosen policy, mode and pm setting. An existing repo switches policy with `sync <repo_dir> --git <policy> --write`, which changes the rules too; an edit of the appendix line alone does not.
    Search model yes: `rk semantic on --repo <repo_dir>`, show its last lines (an
    install line for the `semantic` extra: show it, word search works meanwhile).
 <!-- rk:for claude-code -->
@@ -249,7 +249,10 @@ that session>`.
 
 ## upgrade (light -> full)
 
-Run `upgrade <repo_dir>`. It sets `Mode: full` and creates `pm/stages/`.
+Run `upgrade <repo_dir>`. It sets `Mode: full`, creates `pm/stages/` and writes the
+full mode rules into `AGENTS.md`. If the text above the appendix was edited or is of
+another kit version, it leaves that text alone and says to run `sync <repo_dir>`: do
+that next (`rk guide sync`), full mode rules may be missing until then.
 Output "already full" = nothing to do. Never downgrade a repo with closed stages.
 
 ## Optional skills

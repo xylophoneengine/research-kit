@@ -3,6 +3,11 @@
 A repo's `AGENTS.md` = the template's generic part (above `## Project appendix`) +
 the repo's own appendix; `pm/kinds/<kind>.md` are copies of the template's kind
 files. Sync replaces the generic parts; repo-specific rules live in the appendix.
+The generic part holds only the rules for the repo's git policy, mode and pm
+setting; line 2 (`rk:written-for git=... mode=... pm=...`) names the values it was
+written for. If they no longer fit (the appendix or `pm/config.json` was edited by
+hand), `rk doctor` and the session start say `AGENTS.md does not fit ...`, and sync
+writes the rules for the present values.
 `rk` = the installed command (not on PATH: the line the session start block
 prints).
 
@@ -14,7 +19,11 @@ Claude Code: `/rk-sync` runs this guide.
 
 1. Run `rk sync <repo_dir>` (dry run). It prints the stamps, one combined diff for
    `AGENTS.md` and every `pm/kinds/<kind>.md` listed in the kinds block, and
-   a DROPPED list: repo lines the template lacks. `up to date` = done. `sync <repo_dir> --pm local|tracked [--write]` switches the repo: `local` writes `pm/config.json` and the exclude block, no `.gitignore` or `.gitattributes`; it is refused (exit 1, nothing written) while `pm/` has files in git, which the user untracks first. A repo that already excludes `/pm/`, `/AGENTS.md`, `/CLAUDE.md` and `/**/_dry/` by hand gets a second copy of them in the block; the hand lines can then go.
+   a DROPPED list: repo lines the template lacks (rules the template has for
+   another setup are never listed). `up to date` = done. A `note:` line about
+   `Git policy:` or `Mode:` = the appendix line is missing or rk does not know its
+   value, so the rules of every value are written (`all` in line 2): correct the
+   line with the user, then rerun. `sync <repo_dir> --git user|orchestrator|integrator [--write]` switches the git policy, line and rules. `sync <repo_dir> --pm local|tracked [--write]` switches the repo: `local` writes `pm/config.json` and the exclude block, no `.gitignore` or `.gitattributes`; it is refused (exit 1, nothing written) while `pm/` has files in git, which the user untracks first. A repo that already excludes `/pm/`, `/AGENTS.md`, `/CLAUDE.md` and `/**/_dry/` by hand gets a second copy of them in the block; the hand lines can then go.
    A repo with the legacy (pre-research-kit) stamp is migrated: `AGENTS.md` is
    rewritten, `pm/` (folders, skeleton files, among them an empty
    `pm/ledger.jsonl`), `pm/kinds/paper.md` and the
@@ -29,7 +38,7 @@ Claude Code: `/rk-sync` runs this guide.
      clone of the kit's repo (below), then sync again;
    - unclear -> ask the user via {{ASK}}, one option per line.
 3. Rerun the dry run until DROPPED holds only text to drop. Show the user the
-   diff summary, then run `sync <repo_dir> --write --accept-drop` (add `--pm local|tracked` when step 1 used it). Without
+   diff summary, then run `sync <repo_dir> --write --accept-drop` (add `--git` or `--pm` as step 1 used it). Without
    `--accept-drop`, `--write` exits 2 while drops exist.
 <!-- rk:for claude-code -->
 4. `sync` also refreshes the marked `## Compact Instructions` block in
