@@ -4577,7 +4577,7 @@ def _warn_uncommitted(repo: Path, e: Entry) -> None:
         names: list[str] = [os.fsdecode(x).removeprefix(pre) for x in raw]
         print(
             f"warning: {e.id} is closed, but its refs are not committed: "
-            f"{', '.join(names)}; work still on a task branch: "
+            f"{', '.join(names)}; work on a branch that has not landed: "
             f"rk reopen {e.id}, then rk staged {e.id}, and rk land when it lands",
             file=sys.stderr,
         )

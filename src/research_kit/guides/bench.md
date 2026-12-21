@@ -1,7 +1,8 @@
 # Benchmarks, timed runs, data files
 
-For any bench or timed run, in any kind; the "Data files" line holds for every data
-file a project writes, bench or not. Read it before the first one.
+For any bench or timed run, in any kind. The "Data files" line holds for every data
+file a project writes, bench or not, unless the kind file names another format. Read
+this before the first one.
 
 - New experiment code in its own module; multi-arm experiments = packages, one module per arm, never a monolith: arms stay separately reviewable.
 - Experiments import the library's public API. Local reimplementation only when no public equivalent exists, marked `# local: no <lib> equivalent (<what was searched>)` and listed in the report. The user's own formulation is always its own arm via the public API: otherwise the numbers don't measure it.
