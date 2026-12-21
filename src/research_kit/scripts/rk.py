@@ -55,8 +55,9 @@ imported entries are exempt):
   rk start ID [ID ...] [--owner NAME] [--branch NAME] [--desc TEXT]
       (several IDs: no --branch or --desc, any refusal refuses all;
       refused for an entry of a planned or shelved stage; lifecycle: start ->
-      staged -> land, or close when the work is on the base branch; one worker
-      = one task branch t/<ID> = one worktree, --branch names another)
+      staged -> land, or close when the branch has landed or there is none;
+      one worker = one task branch t/<ID> = one worktree, not under `user
+      commits`; --branch names another)
   rk close ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
       [--link ID]... [--commit HASH]...
   rk drop ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...

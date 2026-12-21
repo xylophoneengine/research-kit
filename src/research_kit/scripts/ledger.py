@@ -2610,7 +2610,7 @@ def _cmd_start(a: argparse.Namespace) -> int:
     if any(x.startswith("started ") for x in out):  # stderr: the receipts stay pinned
         print(
             "note: running ends with rk staged, then rk land (work on a branch), "
-            "or rk close (work on the base branch); staged and close need --desc",
+            "or rk close (landed, or no branch); staged and close need --desc",
             file=sys.stderr,
         )
     return 0
@@ -4577,7 +4577,7 @@ def _warn_uncommitted(repo: Path, e: Entry) -> None:
         names: list[str] = [os.fsdecode(x).removeprefix(pre) for x in raw]
         print(
             f"warning: {e.id} is closed, but its refs are not committed: "
-            f"{', '.join(names)}; work that is not on the base branch yet: "
+            f"{', '.join(names)}; work still on a task branch: "
             f"rk reopen {e.id}, then rk staged {e.id}, and rk land when it lands",
             file=sys.stderr,
         )

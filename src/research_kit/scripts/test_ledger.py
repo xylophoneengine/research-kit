@@ -3236,7 +3236,7 @@ def test_merge_commit_files_and_unmerged_close_warning() -> None:  # B2
         code, out, err = raw_err(repo, "start", "T-4")  # the start note (n4)
         assert err == (
             "note: running ends with rk staged, then rk land (work on a branch), "
-            "or rk close (work on the base branch); staged and close need --desc\n"
+            "or rk close (landed, or no branch); staged and close need --desc\n"
         ), err
         code, out, err = raw_err(repo, "close", "T-4", "--note", "n", "--desc", "x")
         assert code == 0 and err == "", err
