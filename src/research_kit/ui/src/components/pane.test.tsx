@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "@/App";
 import { EntryDetail } from "@/components/EntryDetail";
 import { NotesTab } from "@/components/Notes";
+import { Log } from "@/components/timeline/Log";
 import { entry, newServer, stubFetch } from "@/lib/fakeServer";
 import { neighbour, noteGroups, type Ev, type Ledger, type Note } from "@/lib/ledger";
 import { POLL_MS } from "@/useLedger";
@@ -71,7 +72,7 @@ test("history: an `add` repeats the entry above it, so its fields are folded", (
   fireEvent.click(b);
   expect(b.getAttribute("aria-expanded")).toBe("true");
   expect([...add.querySelectorAll("[data-field]")].map((x) => x.textContent)).toEqual([
-    "type task", "title read D-1", "status open", 'links ["D-1"]',
+    "type task", "title read D-1", "status open", "links D-1",
   ]);
   expect(linksIn(add)).toEqual(["D-1"]); // the link, not the id in the title
   fireEvent.click(b);
@@ -103,6 +104,89 @@ test("history: a long value is cut, its rest is one click away", () => {
   expect(r.textContent).not.toContain("end");
   fireEvent.click(within(r).getByRole("button", { name: "more" }));
   expect(r.textContent).toContain("end");
+});
+
+// T-545, note 8: no value is printed as JSON. The text of the one field that an event wrote.
+const field = (f: Record<string, unknown>): HTMLElement =>
+  historyOf({ f }).at(-1)?.querySelector("[data-field]") as HTMLElement;
+
+test("value: a list of ids is links side by side, by type, then by number", () => {
+  const f = field({ links: ["T-1", "D-1404", "S-1", "D-1"] });
+  expect(f.textContent).toBe("links D-1, D-1404 unknown, S-1, T-1");
+  expect(linksIn(f)).toEqual(["D-1", "S-1", "T-1"]);
+});
+
+test("value: a path is copied by a click, one a line; an address is a link, no other scheme is", async () => {
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const url = "https://example.org/a?b=1";
+  const f = field({ refs: ["pm/notes/a b.md", "README.md", url, "javascript:alert(1)", "data:text/html,x"] });
+  const paths = within(f).getAllByRole("button");
+  expect(paths.map((b) => b.textContent)).toEqual(["pm/notes/a b.md", "README.md", "javascript:alert(1)", "data:text/html,x"]);
+  const [a, ...others] = f.querySelectorAll("a");
+  expect([a.textContent, a.getAttribute("href"), a.target, a.rel]).toEqual([url, url, "_blank", "noopener noreferrer"]);
+  expect(others).toEqual([]);
+  expect(paths[1].parentElement?.textContent).not.toContain("a b.md"); // a line of its own
+  fireEvent.click(paths[0]);
+  await act(async () => {});
+  expect(writeText).toHaveBeenCalledWith("pm/notes/a b.md");
+  expect(within(f).getAllByText("copied").length).toBe(1);
+});
+
+test("value: files, commits, nothing, yes and no, numbers and any other object are words", () => {
+  const file = { path: "a/New.ts", old: "", status: "A", add: 10, del: 0, commit: "5b11ed3" };
+  const moved = { path: "a/b.ts", old: "a/a.ts", status: "R", add: 1, del: 1, commit: "" };
+  const said: [unknown, string][] = [
+    [["5b11ed3", "0f9b5e7"], "5b11ed3, 0f9b5e7"], // in their order: the order of the work
+    [[file], "Aa/New.ts+10 -05b11ed3"], [[moved], "Ra/a.ts -> a/b.ts+1 -1"],
+    [[], "none"], ["", "none"], [null, "none"], [{}, "none"],
+    [true, "yes"], [false, "no"], [3, "3"], [0, "0"],
+    [{ path: "a.ts", old: "", commit: "5b11ed3" }, "path a.ts, old none, commit 5b11ed3"], // an older kit's file
+    [{ by: "D-1", at: { line: 3, sure: true } }, "by D-1, at line 3, sure yes"],
+    [["two words", "and three more"], "two wordsand three more"], [[1, 2], "12"],
+  ];
+  for (const [v, want] of said) {
+    const s = field({ x: v }).textContent;
+    expect(s, JSON.stringify(v)).toBe("x " + want);
+    cleanup();
+  }
+});
+
+test("value: a long list is cut, its rest is one click away", () => {
+  const f = field({ refs: Array.from({ length: 12 }, (_, i) => `notes/${i}.md`) });
+  expect(f.textContent).not.toContain("notes/11.md");
+  fireEvent.click(within(f).getByRole("button", { name: "show 7 more" }));
+  expect(f.textContent).toContain("notes/11.md");
+  expect(within(f).getByRole("button", { name: "show fewer" })).toBeTruthy();
+});
+
+test("value: HTML in a list, a path or an object stays text", () => {
+  const evil = '<img src=x onerror="boom()"><b>bold</b>';
+  const f = historyOf({ f: {
+    refs: [evil, `https://example.org/${evil}`, "a/" + evil], links: [evil],
+    files: [{ path: evil, old: evil, status: "R", add: 1, del: 1, commit: evil }], x: { [evil]: evil },
+  } })[0];
+  expect(f.querySelector("img, b")).toBeNull();
+  expect(f.querySelector("a")).toBeNull(); // blanks in it: no address
+  expect(f.textContent?.split(evil).length).toBe(10);
+});
+
+test("value: the timeline log draws it the same way", () => {
+  const ev = (f: Record<string, unknown>): Ev => ({ line: 1, ts: "2026-11-27T10:00:00+01:00", who: "lead", ev: "set", id: "T-1", f });
+  const es = [entry("T-1"), entry("D-1", { type: "decision" })];
+  const v = render(<Log entries={es} events={[ev({ links: ["T-1", "D-1"], refs: ["a/b.md"], stage: "" })]} ledgerIds={new Set(["T-1", "D-1"])} />);
+  expect(v.container.textContent).toContain("links=D-1, T-1refs=a/b.mdstage=none");
+  expect(v.getByRole("button", { name: "a/b.md" })).toBeTruthy();
+});
+
+test("the refs of an entry: a path is copied by a click, an address is a link", () => {
+  const ledger: Ledger = {
+    repo: "/r", types: { task: "T" }, events: [],
+    entries: [entry("T-1", { refs: ["a/b.md:12", "http://127.0.0.1/x"] })],
+  };
+  const v = render(<EntryDetail ledger={ledger} id="T-1" />);
+  expect(v.getByRole("button", { name: "a/b.md:12" }).title).toBe("copy path");
+  expect(v.getByRole("link", { name: "http://127.0.0.1/x" }).getAttribute("rel")).toBe("noopener noreferrer");
 });
 
 const note = (id: string, author: string, text: string, created: string): Note => ({

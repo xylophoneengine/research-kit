@@ -202,7 +202,7 @@ export function choiceFromFolded(folded: string[]): Record<string, boolean> {
 // every other tab (DB-90)
 export const paneBelow = (tab: Tab): boolean => tab === "board";
 
-const ID_ONLY = /^[A-Z]{1,3}-[1-9][0-9]*$/;
+export const ID_ONLY = /^[A-Z]{1,3}-[1-9][0-9]*$/;
 const ID_TOKEN = /\b[A-Z]{1,3}-[1-9][0-9]*\b/g;
 
 export async function fetchJson<T>(path: string, init: RequestInit = {}): Promise<T> {

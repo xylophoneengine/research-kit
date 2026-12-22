@@ -6,7 +6,7 @@ import { DiffView } from "@/components/DiffView";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EntryIndex, IdLink, Linked } from "@/components/IdLink";
 import { EntryNotes } from "@/components/Notes";
-import { Rows, TEXT_BUTTON } from "@/components/Rows";
+import { Rows, TEXT_BUTTON, useCut } from "@/components/Rows";
 import { TypeBadge } from "@/components/TypeBadge";
 import { count } from "@/lib/overview";
 import {
@@ -21,7 +21,9 @@ import {
   fetchDiff,
   fileStat,
   fmtTs,
+  ID_ONLY,
   loadDiff,
+  nat,
   pausedReason,
   shortSid,
   shownLabel,
@@ -47,11 +49,71 @@ function cut80(s: string): number {
   return n;
 }
 
-// one field value of an event, cut at 80 characters with more / less (history, timeline log);
-// `plain`: its ids are no links
-export function Val({ v, ids, own, plain }: { v: unknown; ids: Set<string>; own?: string; plain?: boolean }) {
+type Shown<T> = { v: T; ids: Set<string>; own?: string };
+
+const ADDRESS = /^https?:\/\/\S+$/i; // the only schemes that become a link
+const HASH = /^[0-9a-f]{7,40}$/; // a commit
+const LINES = 5; // paths and files of a list shown before "show more"
+const WORDS = 12; // ids and commits, which stand side by side
+
+// one field value of an event as a person reads it, never as JSON (history, timeline log);
+// `plain`: the ids in a text are no links
+export function Val({ v, ids, own, plain }: Shown<unknown> & { plain?: boolean }) {
+  if (v === "" || v == null || (typeof v === "object" && Object.keys(v).length === 0)) {
+    return <span className="text-muted-foreground">none</span>;
+  }
+  if (typeof v === "string") {
+    return ADDRESS.test(v) ? <Item v={v} ids={ids} /> : <Text v={v} ids={ids} own={own} plain={plain} />;
+  }
+  if (typeof v === "boolean") return v ? "yes" : "no";
+  if (typeof v !== "object") return String(v);
+  if (Array.isArray(v)) return <List v={v} ids={ids} own={own} />;
+  if (isFile(v)) return <FileLine f={v} />;
+  return Object.entries(v).map(([k, x], i) => (
+    <span key={k}>
+      {i > 0 && ", "}
+      {k} <Val v={x} ids={ids} own={own} />
+    </span>
+  ));
+}
+
+// ids (sorted) and commits side by side, anything else a line each
+function List({ v, ids, own }: Shown<unknown[]>) {
+  const all = (re: RegExp): boolean => v.every((x) => typeof x === "string" && re.test(x));
+  const sorted = all(ID_ONLY);
+  const inline = sorted || all(HASH);
+  const [shown, more] = useCut(sorted ? ([...v] as string[]).sort(nat) : v, inline ? WORDS : LINES);
+  return (
+    <>
+      {shown.map((x, i) => (
+        <span key={i} className={inline || v.length === 1 ? undefined : "block"}>
+          {inline && i > 0 && ", "}
+          {typeof x === "string" ? <Item v={x} ids={ids} own={own} /> : <Val v={x} ids={ids} own={own} />}
+        </span>
+      ))}
+      {more && <> {more}</>}
+    </>
+  );
+}
+
+// one text of a list, one reference: an address and an id are links, a click copies a path
+function Item({ v, ids, own }: Shown<string>) {
+  if (ADDRESS.test(v)) {
+    return (
+      <a href={v} target="_blank" rel="noopener noreferrer" className="break-all text-primary hover:underline">
+        {v}
+      </a>
+    );
+  }
+  if (ID_ONLY.test(v)) return <IdLink id={v} ledgerIds={ids} />;
+  if (HASH.test(v)) return <span className="font-mono">{v}</span>;
+  if (v && (/[\\/]/.test(v) || !/\s/.test(v))) return <CopyPath path={v} />;
+  return <Val v={v} ids={ids} own={own} />;
+}
+
+// a text, cut at 80 characters with more / less
+function Text({ v: s, ids, own, plain }: Shown<string> & { plain?: boolean }) {
   const [more, setMore] = useState(false);
-  const s = typeof v === "string" ? v : JSON.stringify(v);
   const n = cut80(s);
   const text = (t: string): React.ReactNode => (plain ? t : <Linked text={t} ledgerIds={ids} own={own} />);
   if (s.length <= n) return <span className="whitespace-pre-wrap">{text(s)}</span>;
@@ -142,14 +204,18 @@ const LETTER: Record<FileChange["status"], string> = {
   R: "text-blue-600 dark:text-blue-400",
 };
 
-// one line of the Files list, like a line of `git diff --stat`: letter, path (a rename:
-// old -> new), +add -del, short commit. A click on the path copies it; "entries" asks
-// for the list of every entry that touched the path.
-function FileLine({ f, onFile }: { f: FileChange; onFile?: (path: string) => void }) {
+// a file as the kit writes it today; an older kit's has no status: its fields are read out
+const isFile = (v: object): v is FileChange => {
+  const f = v as Partial<FileChange>;
+  return typeof f.path === "string" && Object.hasOwn(LETTER, f.status ?? "") && typeof f.add === "number" && typeof f.del === "number";
+};
+
+// a path; a click copies it and says so
+function CopyPath({ path, children = path }: { path: string; children?: React.ReactNode }) {
   const [copied, setCopied] = useState(false);
   const copy = (): void => {
     try {
-      void navigator.clipboard?.writeText(f.path).then(() => {
+      void navigator.clipboard?.writeText(path).then(() => {
         setCopied(true);
         setTimeout(() => setCopied(false), 1500);
       }, () => {});
@@ -158,19 +224,29 @@ function FileLine({ f, onFile }: { f: FileChange; onFile?: (path: string) => voi
     }
   };
   return (
-    <li data-file={f.path} className="flex flex-wrap items-baseline gap-x-2 text-xs">
-      <span data-status={f.status} className={"w-3 shrink-0 font-mono font-semibold " + LETTER[f.status]}>
-        {f.status}
-      </span>
+    <>
       <button
         type="button"
         title="copy path"
         className="min-w-0 break-all text-left font-mono hover:underline"
         onClick={copy}
       >
-        {f.status === "R" && f.old ? `${f.old} -> ${f.path}` : f.path}
+        {children}
       </button>
-      {copied && <span className="text-muted-foreground">copied</span>}
+      {copied && <> <span className="text-muted-foreground">copied</span></>}
+    </>
+  );
+}
+
+// one file, like a line of `git diff --stat`: letter, path (a rename: old -> new), +add -del,
+// short commit. "entries" asks for the list of every entry that touched the path.
+function FileLine({ f, onFile }: { f: FileChange; onFile?: (path: string) => void }) {
+  return (
+    <span data-file={f.path} className="flex flex-wrap items-baseline gap-x-2 text-xs">
+      <span data-status={f.status} className={"w-3 shrink-0 font-mono font-semibold " + LETTER[f.status]}>
+        {f.status}
+      </span>
+      <CopyPath path={f.path}>{f.status === "R" && f.old ? `${f.old} -> ${f.path}` : f.path}</CopyPath>
       <span className="font-mono text-muted-foreground">{fileStat(f)}</span>
       {f.commit && <span className="font-mono text-muted-foreground">{f.commit}</span>}
       {onFile && (
@@ -183,7 +259,7 @@ function FileLine({ f, onFile }: { f: FileChange; onFile?: (path: string) => voi
           entries
         </button>
       )}
-    </li>
+    </span>
   );
 }
 
@@ -480,7 +556,9 @@ export function EntryDetail({
           {files.length > 0 ? (
             <ul className="space-y-0.5">
               {files.map((f, i) => (
-                <FileLine key={`${f.path}:${i}`} f={f} onFile={onFile} />
+                <li key={`${f.path}:${i}`}>
+                  <FileLine f={f} onFile={onFile} />
+                </li>
               ))}
             </ul>
           ) : (
@@ -494,7 +572,9 @@ export function EntryDetail({
         <Section title="refs">
           <ul>
             {e.refs.map((r, i) => (
-              <li key={i} className="break-all font-mono text-xs">{r}</li>
+              <li key={i} className="font-mono text-xs wrap-anywhere">
+                <Item v={r} ids={ids} own={own} />
+              </li>
             ))}
           </ul>
         </Section>
