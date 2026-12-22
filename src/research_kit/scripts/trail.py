@@ -749,7 +749,7 @@ def of_commit(repo: Path, h: str) -> Commit | None:
     state: dict[str, Any] = _ledger().load(repo)
     since: datetime | None = _since(repo)
     old: bool = since is None or raws[0].at < since.timestamp()
-    c: Commit = _judge(raws[0], state, _holders(repo, state), old)
+    c: Commit = _judge(repo, raws[0], state, _holders(repo, state), old)
     if c.source != "gap":
         return c
     # settled, then rebased: only the list of all commits tells (_rewritten)

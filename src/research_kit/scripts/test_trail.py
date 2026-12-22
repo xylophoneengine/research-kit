@@ -1248,6 +1248,8 @@ def test_a_number_that_two_entries_had() -> None:  # T-501, D-642
         "T-2: c": (["T-2", "T-3"], "gap", asks),
         "T-2: d": (["T-3"], "line", ""), "T-2: e": (["T-2"], "line", ""),
     }, judged(repo)
+    lone: Any = trail().of_commit(repo, one)  # rk trace HASH asks the same
+    assert (lone.tasks, lone.source, lone.why) == (["T-2", "T-3"], "gap", asks), lone
     left: str = (
         f": 3 commits not recorded ({one[:7]}, {two[:7]}, {three[:7]}): {asks}; rk "
         f"trail --settle {one[:7]}=T-"
