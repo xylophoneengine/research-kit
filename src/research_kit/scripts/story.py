@@ -58,7 +58,7 @@ STRIP_STAGES: int = 40  # stage bars in the page's time strip
 RELEASES_SHOWN: int = 4  # in the `releases:` line; --all lists them all
 WORK: tuple[str, ...] = ("task", "debt", "deferred")  # what ends finished or dropped
 VISIT_DAYS: int = 7  # what the strip shows while no earlier visit is known
-ITEMS_MAX: int = 200  # items of the strip kept in the data, by _KINDS, then newest
+ITEMS_MAX: int = 1000  # changes in the strip's data: a busy week, all of it
 # where the viewer keeps its files, and so the user's visits (ui.py, a test compares)
 STATE_DIR: Path = Path.home() / ".cache" / "research-kit" / "ui"
 

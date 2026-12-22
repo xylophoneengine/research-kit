@@ -24,6 +24,7 @@ from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest import mock
 
 
 def load(name: str, file: str) -> ModuleType:
@@ -1411,6 +1412,7 @@ def test_strip_kinds_and_default_filter() -> None:
         "id": "D-2", "title": "new rule", "stage": "S-1", "shown": True}, first
 
 
+@mock.patch.object(story, "ITEMS_MAX", 200)
 def test_strip_keeps_the_newest() -> None:
     lines: list[str] = [
         add(f"2026-01-06T{13 + k // 60}:{k % 60:02d}", f"T-{k + 1}", "task", f"t{k}",
@@ -1427,6 +1429,7 @@ def test_strip_keeps_the_newest() -> None:
     assert st["counts"] == {"other": 230}, st["counts"]  # before the cut
 
 
+@mock.patch.object(story, "ITEMS_MAX", 200)
 def test_strip_cut_takes_what_matters_first() -> None:
     """300 starts and additions push out no release: the 200 places go by kind, then
     to the newest; the items still stand oldest first."""
@@ -1472,6 +1475,7 @@ def strip_text(text: str) -> list[str]:
     return [ln.strip() for ln in part.splitlines()]
 
 
+@mock.patch.object(story, "ITEMS_MAX", 200)
 def test_strip_text_order() -> None:
     """What matters first, newest first inside each kind; the counts are those of
     everything, also of what the cut left out."""
