@@ -16,6 +16,7 @@ const LAUNCHER = join(
 );
 const ROOT = dirname(dirname(LAUNCHER)); // the plugin folder; the version line reads it
 const TIMEOUT_MS = 30000; // the hooks files' value
+const WRITE_MS = 3000; // an instructions entry is one local write, done in no time
 // the session's instructions entries; the user sees "Instructions updated: api/<key>"
 const KEY = "research-kit"; // the start block
 const NOTES = "research-kit-notes"; // the turn's texts
@@ -82,11 +83,13 @@ async function setup(ctx) {
   const on = (domain, name, cb) =>
     ctx[domain].hook(name, async (e) => (mine() ? cb(e) : undefined));
   // ponytail: per-session state lives as long as the service; a cap if it ever matters
-  const sessions = new Map(); // sessionID -> {child, seen, turn, pending, written}
+  // sessionID -> {child, seen, turn, pointer, pending, written}; pointer: the texts
+  // after the last compact, pending: the next prompt's turn has them too
+  const sessions = new Map();
   const state = (sid) => {
     if (!sessions.has(sid)) {
       sessions.set(sid, {
-        child: undefined, seen: false, turn: [], pending: "",
+        child: undefined, seen: false, turn: [], pointer: [], pending: false,
         written: Promise.resolve(),
       });
     }
@@ -96,18 +99,36 @@ async function setup(ctx) {
   const add = (s, texts) => { // onto the turn's texts, each once per turn
     for (const t of texts) if (t && !s.turn.includes(t)) s.turn.push(t);
   };
+  // one instructions entry of the session, "" removes it. It never throws and waits
+  // WRITE_MS at most: a prompt or a call goes on without the text, with one log line;
+  // `late` runs when a write lands after that
+  const write = async (sid, key, value, late = () => {}) => {
+    let timer;
+    try {
+      const { entry } = ctx.session.instructions;
+      const at = { sessionID: sid, key };
+      const done = value ? entry.put({ ...at, value }) : entry.remove(at);
+      await Promise.race([done, new Promise((_, fail) => {
+        timer = setTimeout(() => {
+          fail(new Error(`no answer in ${WRITE_MS} ms`));
+          done.then(late, () => {});
+        }, WRITE_MS);
+      })]);
+    } catch (err) {
+      log(`entry ${key} of ${sid} not written: ${err}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   // the turn's texts into the session's notes entry, which stands until it changes; no
   // text removes it, so an old lookup is not read as one for the new prompt. The same
   // value again, or a removal of none, changes nothing and shows the user no line. One
-  // write after the other, each with the texts of its moment: the newest wins
+  // write after the other, each with the texts of its moment: the newest wins, over one
+  // that lands late too
   const show = (sid) => {
     const s = state(sid);
-    s.written = s.written.then(async () => {
-      const entry = { sessionID: sid, key: NOTES };
-      const value = s.turn.join("\n\n");
-      if (value) await ctx.session.instructions.entry.put({ ...entry, value });
-      else await ctx.session.instructions.entry.remove(entry);
-    }).catch((err) => log(`notes of ${sid} not written: ${err}`));
+    s.written = s.written.then(
+      () => write(sid, NOTES, s.turn.join("\n\n"), () => show(sid)));
     return s.written;
   };
   const head = (name, sid) => ({ hook_event_name: name, session_id: sid, cwd: dir });
@@ -133,10 +154,7 @@ async function setup(ctx) {
     state(sid).seen = true;
     const stdin = { ...head("SessionStart", sid), source: "startup" };
     const r = parse(await run("start", stdin, dir));
-    if (r.context) {
-      const entry = { sessionID: sid, key: KEY, value: r.context };
-      await ctx.session.instructions.entry.put(entry);
-    }
+    if (r.context) await write(sid, KEY, r.context);
     return r.notice ? [tell(r.notice)] : [];
   };
 
@@ -200,9 +218,10 @@ async function setup(ctx) {
       const notes = s.seen ? [] : await begin(sid);
       const stdin = { ...head("UserPromptSubmit", sid), prompt: e.prompt?.text ?? "" };
       const p = parse(await run("prompt", stdin, dir));
+      if (!s.pending) s.pointer = [];
+      s.pending = false;
       s.turn = [];
-      add(s, [s.pending, ...notes, ...said(p)]);
-      s.pending = "";
+      add(s, [...s.pointer, ...notes, ...said(p)]);
       await show(sid);
     } catch (err) {
       log(`session prompt: ${err}`);
@@ -235,10 +254,13 @@ async function setup(ctx) {
         // reason: "auto" or "manual"; the hook before the compact does not get it
         const stdin = { ...head("SessionStart", sid), source: "compact",
           trigger: ev.data.reason };
-        s.pending = said(parse(await run("post-compact", stdin, dir))).join("\n\n");
-        const notes = await begin(sid);
-        s.turn = [];
-        add(s, [s.pending, ...notes]);
+        const p = parse(await run("post-compact", stdin, dir));
+        const pointer = [...said(p), ...await begin(sid)];
+        // in one step after both waits: a prompt or a call may have come meanwhile, and
+        // its texts stay, behind the new pointer in place of the last one
+        const rest = s.turn.filter((t) => !s.pointer.includes(t));
+        Object.assign(s, { pointer, pending: true, turn: [] });
+        add(s, [...pointer, ...rest]);
         await show(sid);
       } catch (err) {
         log(`session.compaction.ended: ${err}`);

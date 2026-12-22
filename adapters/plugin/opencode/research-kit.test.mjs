@@ -33,6 +33,7 @@ const FAKE = `#!/bin/bash
 in="$(cat)"
 printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "$1" "\${RK_HARNESS-}" "\${RK_PLUGIN_ROOT-}" \\
   "$PWD" "$in" >>"$FAKE_DIR/calls.tsv"
+while [ -f "$FAKE_DIR/$1.hold" ]; do sleep 0.02; done
 [ ! -f "$FAKE_DIR/$1.out" ] || cat "$FAKE_DIR/$1.out"
 [ ! -f "$FAKE_DIR/$1.rc" ] || exit "$(cat "$FAKE_DIR/$1.rc")"
 exit 0
@@ -76,6 +77,8 @@ const DENY = (reason) => decide("deny", reason);
 const LEAD = R["shell-echo"].hook.input.sessionID;
 const CHILD = R["child-shell"].hook.input.sessionID;
 const NOTES = "research-kit-notes"; // the instructions entry of a turn's texts
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const COMPACTED = "event.session.compaction.ended";
 
 function fakeCtx(dir, sessions) {
   const hooks = new Map();
@@ -168,6 +171,14 @@ async function start(sessions = {}, dir = folder("repo")) {
       const [event, harness, root, pwd, ...rest] = line.split("\t");
       return { event, harness, root, pwd, stdin: rest.join("\t") };
     });
+  };
+  // hold(event): its next call waits, once made, for the function this returns
+  f.hold = (event) => {
+    writeFileSync(join(fake, `${event}.hold`), "");
+    return () => rmSync(join(fake, `${event}.hold`));
+  };
+  f.called = async (event, times) => { // until the event was called that often
+    while (f.calls().filter((c) => c.event === event).length < times) await pause(5);
   };
   // the turn's texts as the session's next request has them, "" for no entry
   f.notes = (sid = LEAD) => f.entries.get(`${sid}/${NOTES}`) ?? "";
@@ -341,12 +352,12 @@ test("post-compact pointer stands in the notes until the next prompt's turn has 
   f.answer("post-compact", "POINTER after compaction");
   f.answer("start", "START two");
   await f.fire("event.session.compaction.ended", input("post-compact", f.dir));
-  assert.equal(f.notes(), "POINTER after compaction");
-  // the turn goes on after an automatic compact: its later texts join the pointer
+  assert.equal(f.notes(), "POINTER after compaction\n\nRECALL one");
+  // the turn goes on after an automatic compact: its texts stay, later ones join them
   f.answer("pre-tool", json({ hookSpecificOutput: {
     hookEventName: "PreToolUse", additionalContext: "PRE-TOOL context" } }));
   await f.before();
-  assert.equal(f.notes(), "POINTER after compaction\n\nPRE-TOOL context");
+  assert.equal(f.notes(), "POINTER after compaction\n\nRECALL one\n\nPRE-TOOL context");
   f.answer("prompt", "RECALL two");
   await f.prompt();
   assert.equal(f.notes(), "POINTER after compaction\n\nRECALL two");
@@ -357,6 +368,131 @@ test("post-compact pointer stands in the notes until the next prompt's turn has 
     [["research-kit", "START one"], ["research-kit", "START two"]]);
   assert.deepEqual(f.calls().map((c) => c.event),
     ["start", "prompt", "post-compact", "start", "pre-tool", "prompt", "prompt"]);
+  await f.dispose();
+});
+
+test("a prompt sent while a compact runs keeps its lookup", async () => {
+  const f = await start();
+  f.answer("prompt", "RECALL one");
+  await f.prompt();
+  f.answer("prompt", "RECALL two");
+  await f.prompt(); // typed ahead: opencode calls the hook when it is sent
+  f.answer("post-compact", "POINTER");
+  await f.fire(COMPACTED, input("post-compact", f.dir));
+  assert.equal(f.notes(), "POINTER\n\nRECALL two");
+  await f.dispose();
+});
+
+test("a prompt between the pointer and the new start block loses nothing", async () => {
+  const f = await start();
+  f.answer("prompt", "RECALL one");
+  await f.prompt();
+  f.answer("post-compact", "POINTER");
+  const go = f.hold("start");
+  const compact = f.fire(COMPACTED, input("post-compact", f.dir));
+  await f.called("start", 2);
+  f.answer("prompt", "RECALL two");
+  await f.prompt();
+  f.answer("start", json({ systemMessage: "rk is slow." }));
+  go();
+  await compact;
+  const lines = "POINTER\n\nTell the user: rk is slow.";
+  assert.equal(f.notes(), `${lines}\n\nRECALL two`);
+  f.answer("prompt", "RECALL three");
+  await f.prompt();
+  assert.equal(f.notes(), `${lines}\n\nRECALL three`);
+  f.answer("prompt", "RECALL four");
+  await f.prompt();
+  assert.equal(f.notes(), "RECALL four");
+  await f.dispose();
+});
+
+test("a compact that ends while a prompt's lookup runs: both stay, no older text",
+  async () => {
+    const f = await start();
+    f.answer("prompt", "RECALL one");
+    await f.prompt();
+    f.answer("prompt", "RECALL two");
+    f.answer("post-compact", "POINTER");
+    const go = f.hold("prompt");
+    const prompt = f.prompt();
+    await f.called("prompt", 2);
+    await f.fire(COMPACTED, input("post-compact", f.dir));
+    go();
+    await prompt;
+    assert.equal(f.notes(), "POINTER\n\nRECALL two");
+    await f.dispose();
+  });
+
+test("an edit's lookup during the hook after a compact stays, a second compact's "
+  + "pointer replaces the first", async () => {
+  const f = await start();
+  f.answer("prompt", "RECALL one");
+  await f.prompt();
+  f.answer("post-compact", "POINTER one");
+  const go = f.hold("post-compact");
+  const compact = f.fire(COMPACTED, input("post-compact", f.dir));
+  await f.called("post-compact", 1);
+  f.answer("pre-tool", json({ hookSpecificOutput: {
+    hookEventName: "PreToolUse", additionalContext: "EDIT lookup" } }));
+  await f.before();
+  go();
+  await compact;
+  assert.equal(f.notes(), "POINTER one\n\nRECALL one\n\nEDIT lookup");
+  f.answer("post-compact", "POINTER two");
+  await f.fire(COMPACTED, input("post-compact", f.dir));
+  assert.equal(f.notes(), "POINTER two\n\nRECALL one\n\nEDIT lookup");
+  f.answer("prompt", "");
+  await f.prompt();
+  assert.equal(f.notes(), "POINTER two");
+  await f.fire(COMPACTED, input("post-compact", f.dir)); // the same text again
+  assert.equal(f.notes(), "POINTER two");
+  await f.prompt();
+  f.answer("post-compact", "POINTER three"); // the turn still held the last pointer
+  await f.fire(COMPACTED, input("post-compact", f.dir));
+  assert.equal(f.notes(), "POINTER three");
+  await f.dispose();
+});
+
+test("a start block not written after a compact costs no pointer", async () => {
+  const f = await start();
+  f.answer("start", "START block");
+  f.answer("prompt", "RECALL one");
+  await f.prompt();
+  const put = f.entry.put;
+  f.entry.put = async (a) => {
+    if (a.key !== NOTES) throw new Error("no entry");
+    await put(a);
+  };
+  f.answer("post-compact", "POINTER");
+  await f.fire(COMPACTED, input("post-compact", f.dir));
+  assert.equal(f.notes(), "POINTER\n\nRECALL one");
+  await f.dispose();
+});
+
+test("a write that never comes back blocks no prompt and no call", async () => {
+  const f = await start();
+  await f.prompt();
+  const put = f.entry.put;
+  let late = null;
+  f.entry.put = (a) => new Promise((r) => { late = () => put(a).then(r); });
+  const mark = logs.length;
+  f.answer("prompt", "RECALL one");
+  const soon = (p) => Promise.race(
+    [p.then(() => "done"), pause(8000).then(() => "stuck")]);
+  assert.equal(await soon(f.prompt()), "done");
+  assert.equal(logs.length, mark + 1);
+  assert.match(logs.at(-1), /not written/);
+  f.entry.put = put; // the writes after it work, in order
+  f.answer("prompt", "RECALL two");
+  assert.equal(await soon(f.prompt()), "done");
+  f.answer("pre-tool", json({ systemMessage: "rk failed." }));
+  assert.equal(await soon(f.before()), "done");
+  const want = "RECALL two\n\nTell the user: rk failed.";
+  assert.equal(f.notes(), want);
+  await late(); // the lost write lands after all: its old text must not stand
+  await pause(50);
+  assert.equal(f.notes(), want);
   await f.dispose();
 });
 
