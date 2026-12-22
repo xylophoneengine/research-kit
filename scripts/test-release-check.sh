@@ -4,8 +4,12 @@
 # are assembled at run time so this file itself stays clean.
 set -euo pipefail
 S="$(cd "$(dirname "$0")" && pwd)"
-T="$(cd "$(mktemp -d)" && pwd -P)"
-trap 'rm -rf "$T"' EXIT
+# made first and checked: `cd ""` stays where it is in bash 3.2, and the trap would then
+# remove the current folder
+MADE="$(mktemp -d)" && [ -n "$MADE" ] || exit 1
+readonly MADE
+trap 'rm -rf -- "$MADE"' EXIT
+T="$(cd "$MADE" && pwd -P)"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=pat GIT_AUTHOR_EMAIL=pat@example.invalid
 export GIT_COMMITTER_NAME=pat GIT_COMMITTER_EMAIL=pat@example.invalid
@@ -979,7 +983,7 @@ expect 0 'release_check: PASS' 'hook: a push of a new tag runs the anon check tw
 # that runs git in its own temp dir must not commit into the pushing repo
 branch probe
 # in the gate's own TMPDIR, which goes with the gate (macOS's bare mktemp -d ignores it, DB-297)
-commit scripts/test-probe.sh 'cd "$(mktemp -d "$TMPDIR/probe.XXXXXX")" && git init -q && git -c user.name=pat -c user.email=pat@example.invalid commit -q --allow-empty -m junk && git checkout -q -b junk' 'scripts: probe suite'
+commit scripts/test-probe.sh 'd="$(mktemp -d "$TMPDIR/probe.XXXXXX")" && cd "$d" && git init -q && git -c user.name=pat -c user.email=pat@example.invalid commit -q --allow-empty -m junk && git checkout -q -b junk' 'scripts: probe suite'
 snap() { git rev-parse HEAD; git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/tags; git status --porcelain; }
 before="$(snap)"
 expect 0 'suite ok scripts/test-probe.sh' 'gate with GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE set' \

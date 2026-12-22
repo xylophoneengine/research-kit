@@ -259,6 +259,19 @@ def test_no_reference_to_the_old_folder() -> None:
     assert hits == [], hits
 
 
+def test_no_script_steps_into_an_unchecked_temp_folder() -> None:
+    """`cd "$(mktemp -d)"` stays in the current folder when mktemp fails (bash 3.2), and
+    a trap that clears up then removes the checkout (T-537)."""
+    needle: re.Pattern[str] = re.compile(r'^[^#\n]*\bcd "?\$\((command )?mktemp', re.M)
+    assert needle.search('T="$(cd "$(mktemp -d)" && pwd -P)"')
+    hits: list[str] = [
+        f"{p}: {m[0]}" for p in _unignored(("scripts", "src", "adapters"))
+        if p.suffix == ".sh"
+        for m in needle.finditer(p.read_text(encoding="utf-8", errors="replace"))
+    ]
+    assert hits == [], hits
+
+
 def test_opencode_plugin_is_one_v2_file() -> None:  # W6, RF 3
     js: str = OC.read_text(encoding="utf-8")
     specs: list[str] = re.findall(

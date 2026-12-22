@@ -15,7 +15,8 @@ REAL="$(cd "$HOOKS/.." && pwd)"
 fail=0
 exec </dev/null
 unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID VIBE_SESSION RK_VIBE_PID RK_HARNESS RK_RECALL RECALL_STUB
-tmpd() { (cd "$(mktemp -d)" && pwd -P); }
+# never `cd "$(mktemp -d)"`: when that fails, bash 3.2 stays in the current folder
+tmpd() { local d; d="$(mktemp -d)" && [ -n "$d" ] && (cd "$d" && pwd -P); }
 bash() { "$BASH" "$@"; }
 has() { case "$3" in *"$2"*) ;; *) echo "FAIL $1 lacks: $2"; fail=1;; esac; }
 lacks() { case "$3" in *"$2"*) echo "FAIL $1 has: $2"; fail=1;; esac; }
