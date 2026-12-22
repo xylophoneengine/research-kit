@@ -2232,6 +2232,28 @@ def test_commit_drop_leaves_out_what_a_merge_of_the_base_brought() -> None:
         counts(repo, "T-1"))
 
 
+def test_commit_drop_keeps_the_files_of_a_merge_given_by_hand() -> None:
+    """A fix after rk staged is in the task by the merge given at the landing: a drop
+    of another commit does not take it."""
+    repo: Path = trail_repo("drop-merge-given")
+    commit(repo, "start", "Task: none")
+    git(repo, "checkout", "-q", "-b", "t/T-1")
+    put(repo, "a.txt", "1\n")
+    one: str = commit(repo, "a")
+    put(repo, "b.txt", "1\n")
+    commit(repo, "b")
+    rk_out(repo, "staged", "T-1", *TASK)
+    put(repo, "fix.txt", "1\n")
+    commit(repo, "c", "Task: none")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "-m", "landed", "t/T-1")
+    rk_out(repo, "land", "T-1", *TASK, "--commit", message_hash(repo))
+    assert "fix.txt" in [x[1] for x in counts(repo, "T-1")], counts(repo, "T-1")
+    rk_out(repo, "set", "T-1", "--commit-drop", one)
+    assert {"b.txt", "fix.txt"} <= {x[1] for x in counts(repo, "T-1")}, (
+        counts(repo, "T-1"))
+
+
 def test_commit_drop_after_a_rebase() -> None:
     """The case of DB-311: staged, rebased, landed. The old commit goes, the rows of
     the new one stay; no later command brings the old one back."""

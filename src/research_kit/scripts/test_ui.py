@@ -1535,7 +1535,8 @@ def test_api_diff_landed_twice_is_shown_twice() -> None:
         return
     with tmpdir() as tmp:
         repo, _h1, h2 = git_repo(tmp)
-        pair: str = "try\npass\n"
+        # more lines than git shows around a change
+        pair: str = "try\nrun\nexcept\npass\n"
         code: str = f"one\n{ROWS}{pair}{pair}two\n{ROWS}{pair}{pair}"
         start: str = commit(repo, {"m.txt": code}, "code")
         head, middle, tail = code.split(pair + pair)
@@ -1557,6 +1558,8 @@ def test_api_diff_landed_twice_is_shown_twice() -> None:
         git(repo, "checkout", "-q", "-b", "late", h2)
         again: str = commit(repo, {"n.txt": "new\n"}, "done again")
         three: list[str] = [done, back, again]
+        assert shown(repo, *three) == ([f"{h} n.txt" for h in three], "")
+        (repo / "pm" / "config.json").write_text("not json")  # shown all the same
         assert shown(repo, *three) == ([f"{h} n.txt" for h in three], "")
 
 

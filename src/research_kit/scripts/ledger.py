@@ -7009,9 +7009,11 @@ def _files_without(repo: Path, e: Entry, out: list[str]) -> list[dict[str, objec
     rows: list[dict[str, object]] = _trace_commits(repo, here, here)[0]
     merges: set[str] = {c for c in here if _short(repo, f"{c}^2")}
     # a merge brought in what the other commits did (no file twice), or the base with
-    # the files of other tasks (not in the branch's rows)
+    # the files of other tasks (in no row of the entry so far)
     single: set[object] = {x["path"] for x in rows if x["commit"] not in merges}
-    merged: set[object] = {x["path"] for x in files if not x["commit"]} - single
+    merged: set[object] = {
+        x["path"] for x in files if not x["commit"] or x["commit"] in merges
+    } - single
     return [
         *(x for x in files if x["commit"] and x["commit"] not in here),
         *(x for x in rows if x["commit"] not in merges or x["path"] in merged),

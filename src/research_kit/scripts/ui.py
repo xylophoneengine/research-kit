@@ -483,8 +483,11 @@ def _diff_changes(raw: bytes) -> list[bytes]:
 
 def _not_on_base(repo: Path, commits: list[str]) -> set[str]:
     """Those of `commits` that the base branch does not have; none when git cannot
-    tell (no such branch here)."""
-    base: str = str(ledger.read_config(repo).get("base", "main"))
+    tell (no such branch here, an unreadable config)."""
+    try:
+        base: str = str(ledger.read_config(repo).get("base", "main"))
+    except ledger.LedgerError:
+        return set()
     r = ledger._git(repo, [
         "log", "--no-show-signature", "--format=%H", *commits, f"^{base}", "--",
     ]) if commits else None  # fmt: skip
