@@ -50,7 +50,7 @@ SCENARIO = {
                        "options": [{"label": "Now"}, {"label": "At stage close"}],
                    }]}},
          "expect": {"exit": 0, "decision": "deny",
-                    "reason_has": ["No ledger search since the user's last message",
+                    "reason_has": ["The user has NOT seen this question",
                                    "rk find TEXT"],
                     "out_bytes_max": 900}},
         # the search it names finds the earlier answer

@@ -475,7 +475,7 @@ def test_a_question_waits_for_a_search() -> None:  # D-640
     for launcher in (False, True):
         says("go")
         got: str = why(ask, launcher, **cache)
-        assert got.startswith("[rk lookup] No ledger search since the user's"), got
+        assert got.startswith("[rk lookup] The user has NOT seen this question"), got
         assert why(ask, launcher, **cache) == ""  # the same call passes
     says("go")
     find()

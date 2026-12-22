@@ -2381,11 +2381,12 @@ def test_pointers_command_marks_the_turn_and_stops_a_question() -> None:  # D-64
         assert said(repo, "ask") == ""  # no turn seen
         assert said(repo, "prompt", "yes") == ""  # too short for a lookup, a turn
         assert said(repo, "ask") == (
-            "[rk lookup] No ledger search since the user's last message. Search once "
-            "with words from the matter at hand, not with the question's own "
-            "sentence: rk find TEXT (or rk inforce --file PATH). Then ask again and "
-            'put the result into the question itself: "Looked up: D-12, D-40" or '
-            '"Looked up: nothing found". The same call passes now.\n')
+            "[rk lookup] The user has NOT seen this question: rk, this project's own "
+            "ledger tool, held it back, since no ledger search ran after their last "
+            "message. Search once with words from the matter at hand, not with the "
+            "question's own sentence: rk find TEXT (or rk inforce --file PATH). Then "
+            'ask the user again, with the result in the question itself: "Looked up: '
+            'D-12, D-40" or "Looked up: nothing found". This time it goes through.\n')
         assert said(repo, "ask") == ""
         assert said(repo, "prompt", PROMPT).startswith("[rk recall]")
         assert _rk_cmd(repo, "find", "viewer", sid=S1).returncode == 0

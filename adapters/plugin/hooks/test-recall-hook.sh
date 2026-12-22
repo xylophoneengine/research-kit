@@ -408,7 +408,7 @@ printf '%s\n' '{"ts": "2026-01-01T10:00:00+01:00", "who": "user", "ev": "add", "
 real() { RK_BIN="$RR" RK_HOOK_BIN="$RR" CLAUDE_PROJECT_DIR="$E" "$@"; }
 rfind() { CLAUDE_CODE_SESSION_ID="$1" "$RR" find rule files --repo "$E" >/dev/null || { echo "FAIL ask-real: rk find"; fail=1; }; }
 passes() { local out; out="$(real ask "$2")"; [ -z "$out" ] || { echo "FAIL ask-real $1: refused: $out"; fail=1; }; }
-stops() { has "ask-real $1" "No ledger search since the user's last message." "$(reason "$(real ask)")"; }
+stops() { has "ask-real $1" "The user has NOT seen this question:" "$(reason "$(real ask)")"; }
 passes "no message seen"
 out="$(real pin yes)"; [ -z "$out" ] || { echo "FAIL ask-real: 'yes' printed: $out"; fail=1; }
 passes "a teammate" ', "agent_id": "a1"'

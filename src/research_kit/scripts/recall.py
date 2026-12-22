@@ -108,11 +108,12 @@ POINTER_HEADS: dict[str, str] = {
     ),
 }
 ASK_FIRST: str = (
-    "[rk lookup] No ledger search since the user's last message. Search once with "
-    "words from the matter at hand, not with the question's own sentence: rk find "
-    "TEXT (or rk inforce --file PATH). Then ask again and put the result into the "
-    'question itself: "Looked up: D-12, D-40" or "Looked up: nothing found". The '
-    "same call passes now."
+    "[rk lookup] The user has NOT seen this question: rk, this project's own ledger "
+    "tool, held it back, since no ledger search ran after their last message. Search "
+    "once with words from the matter at hand, not with the question's own sentence: "
+    "rk find TEXT (or rk inforce --file PATH). Then ask the user again, with the "
+    'result in the question itself: "Looked up: D-12, D-40" or "Looked up: nothing '
+    'found". This time it goes through.'
 )
 FILE_HEAD: str = (
     "[rk recall] {path}: decisions in force that name this file (records; all: "

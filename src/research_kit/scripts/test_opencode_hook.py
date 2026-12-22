@@ -912,7 +912,7 @@ def test_a_question_waits_for_a_search() -> None:  # D-640
     go()
     out: str = oc("pre-tool", ask)
     assert cx.decision(out) == "deny" and cx.reason(out).startswith(
-        "[rk lookup] No ledger search since the user's last message."), out
+        "[rk lookup] The user has NOT seen this question:"), out
     assert oc("pre-tool", ask) == ""  # the same call passes
     go()
     # opencode's shell: its own id, and those of the shell opencode was started from
