@@ -30,12 +30,16 @@ export function idRows(entries: Entry[], q: string, idOnly: boolean, exact: bool
     .slice(0, 8);
 }
 
-// a text that looks like an id ("x64" and "utf-8" do too)
-function isId(entries: Entry[], q: string): boolean {
+// A text meant as an id is not looked up by title or meaning: one that `ids` has rows
+// for, or the letters of a type in this ledger with a number ("T-9999", a slip). Words
+// of the same shape are looked up ("x64", "utf-8").
+function isId(entries: Entry[], q: string, ids: Entry[]): boolean {
   const n = q.trim().toLowerCase();
-  return (
-    /^([a-z]{1,4}-\d*|[a-z]{0,2}\d+)$/.test(n) ||
-    entries.some((e) => e.id.toLowerCase() === n || labelOf(e).toLowerCase() === n)
+  const kind = /^([a-z]+)-?\d+$/.exec(n)?.[1];
+  if (kind && entries.some((e) => e.id.toLowerCase().startsWith(`${kind}-`))) return true;
+  return ids.some(
+    (e) =>
+      /^([a-z]{1,4}-\d*|[a-z]{0,2}\d+)$/.test(n) || e.id.toLowerCase() === n || labelOf(e).toLowerCase() === n,
   );
 }
 
@@ -105,8 +109,7 @@ export function useProposals(
   const q = on ? text.trim() : "";
   const [ids, titles, words] = useMemo(() => {
     const ids = idRows(entries, q, idOnly, exact);
-    // an id that some entry has is not looked up by title or meaning
-    const words = !idOnly && !(ids.length > 0 && isId(entries, q));
+    const words = !idOnly && !isId(entries, q, ids);
     return [ids, words ? titleRows(entries, q, ids) : [], words];
   }, [entries, q, idOnly, exact]);
   const asked = words && q.length >= 3 ? q.slice(0, 200) : "";

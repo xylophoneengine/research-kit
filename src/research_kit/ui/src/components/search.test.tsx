@@ -177,6 +177,17 @@ describe("titles and meaning", () => {
 });
 
 describe("a text shaped like an id that names no entry", () => {
+  test("a slip in an id (its letters are a type of this ledger) gives no match, nothing else", async () => {
+    const v = await open();
+    for (const q of ["T-9999", "db77"]) {
+      await type(field(v), q);
+      await advance(500);
+      expect(listed()).toEqual([]);
+      expect(panel()).toBe("no match");
+    }
+    expect(finds()).toEqual([]);
+  });
+
   test("is looked up by title and meaning, in the header and in Ctrl/Cmd-K", async () => {
     server.ledger.entries.push(entry("T-900", { title: "sandbox on Windows x64" }), entry("T-901", { title: "titles in utf-8" }));
     const v = await open();
