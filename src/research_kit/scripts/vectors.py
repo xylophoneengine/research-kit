@@ -15,6 +15,7 @@ import functools
 import hashlib
 import json
 import operator
+import os
 import sqlite3
 import sys
 from array import array
@@ -59,6 +60,10 @@ def load(folder: Path) -> Embed:
     cut at MAX_TOKENS, mean pooling over the attention mask, the 2_Dense layer,
     L2 norm; queries get the model's query prompt, documents none; batches of
     BATCH. VectorsError when the packages or the files are not there."""
+    # onnxruntime's official builds send usage events to their maker over HTTPS
+    # unless this is set before they start (its Privacy.md); rk opens no
+    # connection but in `rk semantic on`
+    os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
     try:
         import numpy as np
         import onnxruntime as ort

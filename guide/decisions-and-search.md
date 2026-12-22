@@ -79,7 +79,8 @@ Install the `semantic` extra ([install.md](install.md)), then in the project:
 
 - `rk semantic on` downloads a small English model once per machine (about
   25 MB, checked by SHA-256, runs on the CPU), writes `"semantic"` into
-  `pm/config.json` and embeds every entry. Nothing else opens a connection.
+  `pm/config.json` and embeds every entry. Nothing else opens a connection: rk
+  turns off the usage reports of the runtime (onnxruntime).
   If you commit `pm/config.json`, meaning search is on for every clone, and
   each clone then needs the extra and `rk semantic on`.
 - `rk semantic status` shows the setting, the model, the vectors, the packages.

@@ -3578,6 +3578,24 @@ def test_two_requests_at_once_get_a_whole_module() -> None:
         assert got == [True] * 4, got
 
 
+def test_a_failed_load_is_not_kept() -> None:
+    """The next request loads the module again, as rk.py's loader does."""
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "broken.py").write_text("1 / 0\n", encoding="utf-8")
+        real: str = str(ui.__file__)
+        ui.__file__ = str(Path(d) / "ui.py")
+        try:
+            for _ in range(2):
+                try:
+                    ui._load_ledger("rk_broken", "broken.py")
+                except ZeroDivisionError:
+                    continue
+                raise AssertionError("a half module was handed out")
+        finally:
+            ui.__file__ = real
+            sys.modules.pop("rk_broken", None)
+
+
 def test_api_find_leaves_stdout_alone() -> None:
     """DB-132: stdout is process-wide, so a search must never swap it (another
     request printing at that moment would be lost, or end up in the answer)."""

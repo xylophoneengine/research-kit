@@ -109,7 +109,11 @@ def _load_ledger(name: str = "rk_ledger", file: str = "ledger.py") -> ModuleType
         assert spec is not None and spec.loader is not None
         mod: ModuleType = importlib.util.module_from_spec(spec)
         sys.modules[name] = mod  # dataclasses look the module up here
-        spec.loader.exec_module(mod)
+        try:
+            spec.loader.exec_module(mod)
+        except BaseException:
+            sys.modules.pop(name, None)
+            raise
         load: object = getattr(mod, "LOAD", None)
         if isinstance(load, list):  # story.py, recall.py load through it (DB-199)
             load[:] = [_load_ledger]

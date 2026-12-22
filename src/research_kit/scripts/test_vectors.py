@@ -366,6 +366,28 @@ def test_load_error_is_one_line() -> None:
             raise AssertionError("no VectorsError")
 
 
+def test_load_turns_the_runtime_s_telemetry_off() -> None:
+    """onnxruntime reports to its maker over the network unless told not to
+    before it starts; the guide says that nothing but `rk semantic on` opens a
+    connection. A value the user has set stays."""
+    key: str = "ORT_DISABLE_TELEMETRY"
+    old: str | None = os.environ.pop(key, None)
+    try:
+        for given, want in ((None, "1"), ("0", "0")):
+            if given is not None:
+                os.environ[key] = given
+            with tempfile.TemporaryDirectory() as d:
+                try:
+                    vectors.load(Path(d))
+                except vectors.VectorsError:
+                    pass  # no model there
+            assert os.environ.get(key) == want, (given, os.environ.get(key))
+    finally:
+        os.environ.pop(key, None)
+        if old is not None:
+            os.environ[key] = old
+
+
 def test_real_model_cosines() -> None:  # DB-207, blind12 F7
     """The one test that runs the real model: it checks pooling, the 2_Dense
     layer, the query prompt, the padding token and the safetensors offsets, which
