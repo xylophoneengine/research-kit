@@ -310,11 +310,12 @@ export type StoreEv = { ts: string; who: string; ev: string; f: Record<string, u
 export type Note = {
   id: string; text: string; links: string[]; author: string;
   created: string; updated: string; history: StoreEv[];
+  maybe?: string[][]; // two entries had the number it names (T-501): the ids of both, a list for each number
 };
 export type InboxItem = {
   id: string; type: string; title: string; text: string; links: string[];
   status: "pending" | "migrated" | "dismissed"; entry: string; // entry: the id it became
-  created: string; updated: string; history: StoreEv[];
+  created: string; updated: string; history: StoreEv[]; maybe?: string[][];
 };
 export type NotesData = { notes: Note[]; inbox: InboxItem[] };
 export const USER = "user";

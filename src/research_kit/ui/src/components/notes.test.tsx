@@ -102,8 +102,8 @@ const noteDetail = (id: string): string =>
   renderToStaticMarkup(
     <NoteDetail n={DATA.notes.find((n) => n.id === id) as Note} entries={ENTRIES} ids={IDS} onNotes={() => {}} />,
   );
-const itemDetail = (id: string): string =>
-  renderToStaticMarkup(<ItemDetail it={DATA.inbox.find((x) => x.id === id) as InboxItem} ids={IDS} onNotes={() => {}} />);
+const itemDetail = (id: string, data = DATA): string =>
+  renderToStaticMarkup(<ItemDetail it={data.inbox.find((x) => x.id === id) as InboxItem} ids={IDS} onNotes={() => {}} />);
 // the markup of each <li data-note="..."> in order: [id, markup]
 const noteLis = (html: string): [string, string][] =>
   [...html.matchAll(/<li[^>]*data-note="([^"]+)"[^>]*>([\s\S]*?)<\/li>/g)].map((m) => [m[1], m[2]]);
@@ -137,6 +137,18 @@ test("R11 (1) detail: live notes linked to the entry, the user's first, then age
   // no agent heading when there is no agent note
   const only: NotesData = { ...DATA, notes: DATA.notes.filter((n) => n.author === "user") };
   expect(detail(only)).not.toContain(">agent notes</h4>");
+});
+
+test("T-542: a note or item that may mean another entry says so (two entries had its number)", () => {
+  const word = "(T-1 or T-2: an older kit did not say which)";
+  expect(txt(detail(DATA) + itemDetail("I-1"))).not.toContain("did not say which");
+  const maybe = [["T-1", "T-2"]];
+  const notes = DATA.notes.map((n) => (n.id === "N-1" ? { ...n, links: ["T-1", "T-2"], maybe } : n));
+  const lis = new Map(noteLis(detail({ ...DATA, notes })));
+  expect(txt(lis.get("N-1") ?? "")).toContain(word);
+  expect(txt(lis.get("N-2") ?? "")).not.toContain(word);
+  const inbox = DATA.inbox.map((i) => (i.id === "I-1" ? { ...i, maybe } : i));
+  expect(txt(itemDetail("I-1", { ...DATA, inbox }))).toContain(word);
 });
 
 test("R11 (1) detail: edit and remove on a user note, remove only on an agent note", () => {

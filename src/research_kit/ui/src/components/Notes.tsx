@@ -89,6 +89,10 @@ function LinkLine({ id, entries, ids }: { id: string; entries: Map<string, Entry
   );
 }
 
+// the word at a note or item that may mean another entry, as `rk note list` says it
+const doubt = (x: { maybe?: string[][] }): string =>
+  x.maybe?.length ? `(${x.maybe.map((ids) => ids.join(" or ")).join(", ")}: an older kit did not say which)` : "";
+
 // one note: who and when, the text; edit (the user's notes only) and remove; `bare` (the
 // notes tab's detail pane, whose fields say who and when): the actions and the text only
 function NoteItem({
@@ -131,6 +135,7 @@ function NoteItem({
             {from.word ?? "from"} <IdLink id={from.id} ledgerIds={from.ids} />
           </span>
         )}
+        {doubt(n) && <span>{doubt(n)}</span>}
         {n.author === USER && !editing && (
           <button
             type="button"
@@ -497,6 +502,7 @@ export function ItemDetail({ it, ids, onNotes }: { it: InboxItem; ids: Set<strin
         ))
       : "-",
   ]);
+  if (doubt(it)) fields.push(["unsure", doubt(it)]);
   return (
     <div data-item={it.id} data-status={it.status} className="p-4">
       <div className="flex flex-wrap items-center gap-2">
