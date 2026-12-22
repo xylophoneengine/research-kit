@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "research-kit",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "A research ledger and a team workflow for coding agents: decisions, tasks and stages kept in the repository, guards against lost work, and skills for Claude Code, Codex, opencode and Mistral Vibe.",
   "extensions": {
     "ai.mistral.vibe": {

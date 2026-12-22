@@ -28,7 +28,8 @@ t() {
   local got out why
   local in
   # cwd: the session's folder (T_CWD, else the scratch repo); M reads it for git and cp
-  in="$(jq -n --arg c "$2" --arg a "${3:-}" --arg d "${T_CWD:-$CLAUDE_PROJECT_DIR}" '{tool_input:{command:$c},cwd:$d} + (if $a == "" then {} else {agent_id:$a} end)')"
+  # the command on jq's input, not as an argument: Linux allows 128 KB in one argument
+  in="$(printf '%s' "$2" | jq -Rs --arg a "${3:-}" --arg d "${T_CWD:-$CLAUDE_PROJECT_DIR}" '{tool_input:{command:.},cwd:$d} + (if $a == "" then {} else {agent_id:$a} end)')"
   out="$(printf '%s' "$in" | "$BASH" "$G")"
   got="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
   got="${got:-none}"
@@ -502,9 +503,168 @@ for c in $'cat > x.sh <<\'EOF\'\nrm -rf y\nit\'s\nEOF\nmake' $'cat > x.sh <<\'EO
   t deny "$c"; ta deny "$c"
 done
 t ask $'cat > x.sh <<\'EOF\'\ngit reset --hard\nit\'s\nEOF\nmake'
-for c in $'cat >> /tmp/x <<\'EOF\'\nuse `rk\nEOF\ntail -1 /tmp/x | cut -c1-9' $'cat >> /tmp/x <<\'EOF\'\nsee $(open\nEOF\ntail -1 /tmp/x | cut -c1-9'; do
-  t ask "$c"; ta deny "$c"
+for c in $'cat >> /tmp/x <<\'EOF\'\nuse `rk\nEOF\n' $'cat >> /tmp/x <<\'EOF\'\nsee $(open\nEOF\n'; do
+  t ask "${c}make"; ta deny "${c}make"; t none "${c}tail -1 /tmp/x | cut -c1-9"  # DB-291: only readers
 done
+# DB-291: a heredoc's text that only names a command is no command, when no command of the line
+# can run it: Python code that cannot start a program or delete, text written to a file, and
+# readers. hp <text> [line after the body] [head]: Python writes <text> to a file
+HPY="python3 -I - <<'EOF'"
+hp() { printf '%s\nfrom pathlib import Path\nPath("n.md").write_text("""x"\n%s\n"y""")\nEOF\n%s' "${3:-$HPY}" "$1" "${2:-}"; }
+TR='rk teardown T-1 --run'
+for x in "$TR" "run \`$TR\` now" 'rm -rf build' 'shutil.rmtree(x)' 'git worktree remove w'; do
+  t none "$(hp "$x")"; t none "$(hp "$x" 'grep -n x n.md; date +%H:%M; sed -n 8,75p n.md | cut -c1-140; uptime')"
+  t none "$(hp "$x" '' "cd /r && python3 -I - <<'EOF'")"; t none "$(hp "$x" '' "python3 -I <<'EOF'")"
+  t none $'cat > n.md <<\'EOF\'\n'"$x"$'\nEOF\nsed -n 1,9p n.md | cut -c1-80; date'
+  t none $'cat > n.md <<\'EOF\'\n'"$x"$'\nEOF\n'"$(hp "$x")"
+done
+t none $'python3 -I - <<\'EOF\'\n# os.remove(x)\nprint(1)\nEOF'
+# ... it stays judged when a command of the line may run the file, or the shell changes the code
+for a in 'sh n.md' 'make' './n.md' '. n.md' 'python3 n.md' 'git commit -m x' 'PATH=.:$PATH; tail n.md' \
+  'date() { sh n.md; }; date' "alias date='sh n.md'; date" 'cut -c1-9 n.md | sh' "sed '1e sh n.md' n.md" \
+  'sort --compress-program=./n.md x' './date' 'date $(sh n.md)'; do
+  t deny "$(hp 'rm f' "$a")"; t ask "$(hp "$TR" "$a")"
+done
+t deny "$(hp 'rm f' 'rm n.md')"; t ask "$(hp x "$TR")"
+for h in "python3 - <<'EOF'" "python3 -I -i - <<'EOF'" "sudo python3 -I - <<'EOF'" "python3 -I x.py <<'EOF'" \
+  "docker exec -i c python3 -I - <<'EOF'" "python3 -I - <<'EOF' < n.py" "python3 -I - <<'EOF' <> n.py" \
+  "python3 -I - <<'EOF' <&3" 'python3 -I - <<EOF' "python3 -I - <<'EOF' | sh" "python3 -I - > >(sh) <<'EOF'"; do
+  t deny "$(hp 'rm f' '' "$h")"; t ask "$(hp "$TR" '' "$h")"
+done
+# ... and when the code could reach a program or a delete (each names one in its text too)
+for p in 'import os' 'import shutil as s' 'from pathlib import os' 'import pathlib; pathlib.os' 'import runpy' \
+  'getattr(Path("f"), "un" + "link")()' 'vars(Path)' 'Path.__dict__' '__builtins__' 'exec("x")' 'e = eval' \
+  'import sys; sys.modules' 'Path("d").rmdir()' $'match Path("f"):\n case Path(unlink=u): u()' 'from json import *' 'x ='; do
+  t deny "$(hp $'rm f\n"y""")\n'"$p"$'\nprint("""x"')"; t ask "$(hp "$TR"$'\n"y""")\n'"$p"$'\nprint("""x"')"
+done
+# ... and when Python can get other code than its heredoc: piped in (zsh feeds the pipe and the
+# heredoc to it), the heredoc on another descriptor, another descriptor put on its input
+RMA=$'\nimport os\nos.remove(\'f\')\nA\n'
+for a in "cat <<'A' | python3 -I - <<'B'" "cat <<'A' |& python3 -I - <<'B'" "tee n.py <<'A' | python3 -I - <<'B'" \
+  "grep . <<'A' | python3 -I - <<'B'" "cat <<'A' | python3 -I - 3<<'B'" "cat <<'A' | python3 -I - 3>&0 <<'B' 0>&3"; do
+  t deny "$a$RMA"$'print(1)\nB'
+done
+for h in "python3 -I - 3<<'EOF'" "(cd .; python3 -I - 3<<'EOF')" "python3 -I - <<'EOF' 0>&3" "python3 -I - <<'EOF' 0<>n.py" \
+  "cat n.py | python3 -I - <<'EOF'"; do
+  t deny "$(hp 'rm f' '' "$h")"
+done
+t deny "$(hp 'rm f' $'print(1)\nB' "python3 -I - <<'EOF' <<'B'")"
+t none "$(hp 'rm f' '' "python3 -I - 0<<'EOF' 2>&1")"
+# ... and when an encoding line makes Python read the text differently
+for c in $'# coding: unicode_escape\n' $'#!x\n# -*- coding=utf-7 -*-\n'; do
+  t deny $'python3 -I - <<\'EOF\'\n'"$c"$'# \\x0aimport os; os.remove(\'f\')\nEOF'
+done
+t none $'python3 -I - <<\'EOF\'\nfrom pathlib import Path\nt = Path("a").read_text(encoding="utf-8")\nt += """x"\nrm f\n"y"""\nEOF'
+# ... and when a number may be the script's name, not a descriptor (3 > out is not 3>out)
+for h in "python3 -I 3 > out <<'B'" "python3 -I '3' >out <<'B'" "python3 -I 0 <<'B'" "python3 -I 0 2>&1 <<'B'" \
+  "python3 -I 3 >out - <<'B'"; do
+  t deny $'cat > 3 <<\'A\''"$RMA$h"$'\nprint(1)\nB'
+done
+for h in "$HPY 2>&1" "python3 -I - 2>/dev/null <<'EOF'"; do t none "$(hp 'rm f' '' "$h")"; done
+# a note, then rk ledger commands, the lead's everyday line: rk runs nothing the line wrote
+# note <text> <next command> [file]
+note() { printf 'cat > %s <<'\''EOF'\''\n%s\nEOF\n%s' "${3:-n.md}" "$1" "$2"; }
+for x in 'rm -rf build was stopped by the guard' "$TR" 'git reset --hard was refused' 'use `rk'; do
+  for a in 'rk list' 'rk add debt x --desc d' 'rk close T-1 --note n --desc d' 'rk doctor 2>/dev/null | tail -1' \
+    'pwd' 'test -f n.md' '[ -f n.md ] && stat n.md' 'sleep 1; which rk'; do t none "$(note "$x" "$a")"; done
+done
+t none "$(note 'rm f' 'rk add decision x --owner user --desc d && rk start T-1; rk recent -n 3')"
+t none "$(hp 'rm f' 'rk set T-1 --note x')"; t none "$(note 'rm f' 'rk list' clean.sh)"
+t deny "$(note 'rm f' 'rk list; rm n.md')"; t ask "$(note x "rk list; $TR")"
+for a in 'rk run -- sh n.md' 'rk handoff snapshot' 'rk ui' 'rk teardown T-1' 'rk' 'RK_X=1 rk list' './rk list' 'uv run rk list' \
+  'python3 - <<P'$'\nprint(1)\nP' 'sort n.md' 'diff n.md x' 'rg x n.md' "test -v 'a[\$(sh n.md)]'" "[ 'a[\`sh n.md\`]' -eq 0 ]"; do
+  t deny "$(note 'rm f' "$a")"
+done
+# ... close, doctor, staged, land and set --commit start git, and git runs what its config names:
+# only after a line that writes nothing but .md files outside .git
+for a in 'rk close T-1 --note n --desc d' 'rk doctor' 'rk staged T-1 --note n' 'rk land T-1 --note n' \
+  'rk set T-1 --commit abc1' 'rk set T-1 --com=abc1'; do
+  t none "$(note 'rm f' "$a")"; t deny "$(hp 'rm f' "$a")"
+  for f in .git/config clean.sh .gitattributes '"$F"' .git/x.md; do t deny "$(note 'rm f' "$a" "$f")"; done
+done
+t deny $'cd .git && tee config <<\'EOF\'\nrm f\nEOF\nrk doctor'
+# ... git and more rk commands beside them, after such a line too
+for x in 'rm f' "$TR" 'git reset --hard was refused'; do
+  for a in 'rk list; git status --short' 'git add n.md && git commit -m "a note" && rk close T-1 --note n --desc d' \
+    'rk doctor; git log --oneline -3 | head -2; git diff --stat; git show --stat' 'rk pin D-1; rk reopen T-1 --note n' \
+    'rk render; rk note add x --who p; rk task-brief T-1 --to jr1' 'rk guide team; rk story; rk trace D-1; rk brief'; do
+    t none "$(note "$x" "$a")"
+  done
+done
+for a in 'rk list; git status' 'rk pin D-1' 'rk note add x'; do t deny "$(note 'rm f' "$a" clean.sh)"; done
+for a in 'git log -1 --format=%B --output=.git/config; rk doctor' 'git -c core.pager=x log; rk list' 'git clean -n; rk list' \
+  'git diff {--output=.git/config,HEAD}; rk doctor' 'git checkout -b x; rk list'; do t deny "$(note 'rm f' "$a")"; done
+# ... a line that writes over a program it calls: by its name, through a link, by a word the
+# shell still changes, from Python
+PD="$(mktemp -d)"; ln -s real-date "$PD/date"; printf '#!/bin/sh\n' > "$PD/real-date"; chmod +x "$PD/real-date"
+( cd "$CLAUDE_PROJECT_DIR" && mkdir -p .git sub dots && : > .git/config && ln -s .git/config link.md && ln -s ../.git/config sub/link.md &&
+  ln -s .git dir && ln -s venv/bin/rk lrk && ln -s dots/a.md good.md )
+for f in venv/bin/rk rk ./RK lrk =rk 'venv/bin/r?' 'venv/bin/{rk,x.y}' '"$F"' '$PWD:s,x,venv/bin/rk,:s,zz,q.md' '~/bin/rk'; do
+  t deny "$(note 'rm f' 'rk list' "$f")"; t ask "$(note "$TR" 'rk list' "$f")"
+done
+t deny "$(note 'rm f' date tools/date)"; t deny $'tee n.md tools/date <<\'EOF\'\nrm f\nEOF\ndate'
+t deny "$(note 'rm f' "$(printf '%s\nprint(1)\nEOF' "$HPY")" venv/bin/python3)"
+PATH="$PD:$PATH" t deny "$(note 'rm f' date "$PD/real-date")"
+for p in '"venv/bin/rk"' '"rk"' 'b"bin/rk"' 'f"{d}/rk"'; do
+  t deny "$HPY"$'\nfrom pathlib import Path\nd = "x"\nPath('"$p"$').write_text("""x"\nrm f\n"y""")\nEOF\nrk list'
+done
+t none "$(note 'rm f' 'rk list' 'notes/rk.txt')"; t none "$(note 'rm f' 'rk list; date' '"$F.txt"')"
+# ... a variable the line sets, or a word that the shell reads otherwise than it stands here
+for a in 'printf -v PATH %s tools:$PATH; rk list' 'printf {-v,PATH} %s tools:$PATH; date' 'printf "$O" x; date' \
+  "printf -v 'a[\$(sh n.md)]' x; date" ': ${F:=x}; date' ': ${F=x}; rk list' "echo 'a[x]'; test -v \"\$_\"" 'echo x; date $_' \
+  'echo "${_@P}"; date' 'echo "${x:-$_}"; date' 'echo $((_)); date' 'echo $[_]; date' 'echo ${(e)x}; date' \
+  "date \$'\\x2du'" $'echo $\\\n_; date' 'test {-v,x}' 'test -v "$x"' '[ "${PWD##*/}" -eq 0 ]' 'for x in a; do date; done' \
+  'read x; date' 'export X=1; date' 'typeset x=1; date' 'mapfile x; date' 'X=1; date'; do
+  t deny "$(note 'rm f' "$a")"; t ask "$(note "$TR" "$a")"
+done
+for a in 'test -f "$HOME/x"; date' "printf '%s\\n' \"\$HOME\"; rk list" 'echo "${HOME}" "${X:-a}"; date' "printf '\$_ \$((1))' >&2; date"; do
+  case "$a" in *'$_'*) t deny "$(note 'rm f' "$a")";; *) t none "$(note 'rm f' "$a")";; esac
+done
+# ... printf: a first word with a blank cannot act as -v, but for -va[$(cmd)] and a file of such a name
+for a in "printf -- '- done\\n'" "printf '- done\\n'" "printf '[ok] all\\n'" "printf '*** done ***\\n'" "printf '-- a b\\n'"; do
+  t none "$(note 'rm f' "$a; date")"; t none "$(note "$TR" "$a; rk list")"
+done
+for a in "printf '-va[\$(sh n.md)]' x" "printf '-v x' y" 'printf -{v,w}"a b" x' 'printf -$O" b" x' 'printf -[v]*\ * x' 'printf {-v,"a b"} x' \
+  'printf $O\ x y' "mkdir -- '-va[\$(sh n.md)]'; printf *\\ * x" "echo x > './-va[\`sh n.md\`]'; printf [-]v*\\ * x" 'printf * x'; do
+  t deny "$(note 'rm f' "$a; date")"
+done
+t deny "$(hp 'rm f' 'printf *\ * x; date')"
+t none "$(note $'rm f\n$_ ${x:=1} $((1)) $[1]' 'rk list; date')"
+t deny $'cat > n.md <<EOF\nrm f\n$((_))\nEOF\ndate'
+# ... rk set --commit behind a word the shell still changes
+for a in '{--commit,abc1}' '$O abc1' '"${O:---commit}" abc1' '-{-commit=abc1,x}' "\$'\\x2d-commit' abc1" '?-commit* x'; do
+  t deny "$(note 'rm f' "rk set T-1 $a" .git/config)"
+done
+t none "$(note 'rm f' 'rk set T-1 --note "costs {x}"')"
+# ... a .md file counts by where it ends up: a link, a folder that is one, an unknown folder; and
+# /dev/ holds more than devices
+for a in 'rk doctor' 'rk close T-1 --note n --desc d' 'rk list; git status'; do
+  for f in link.md dir/x.md sub/link.md './sub/../link.md' '$D/n.md' '~/n.md' '*.md' "/dev/..$CLAUDE_PROJECT_DIR/.git/config"; do
+    t deny "$(note 'rm f' "$a" "$f")"
+  done
+  t deny $'tee n.md /dev/../x/.git/config <<\'EOF\'\nrm f\nEOF\n'"$a"
+  t deny "$(printf 'cd sub && %s' "$(note 'rm f' "$a" link.md)")"; t deny "$(printf 'cd "$D" && %s' "$(note 'rm f' "$a")")"
+  t none "$(note 'rm f' "$a" good.md)"; t none "$(printf 'cd sub && %s' "$(note 'rm f' "$a")")"
+  t none "$(note 'rm f' "$a 2>/dev/null >&2" "$CLAUDE_PROJECT_DIR/sub/n.md")"
+done
+t deny $'cat > /dev/../x/n.sh <<\'EOF\'\nrm f\nEOF\nmake'; t none $'cat > /dev/stderr <<\'EOF\'\nrm f\nEOF\nmake'
+# a program the code starts is judged as a command (it passed before)
+for p in "os.system('X')" "os.popen('X')" "subprocess.run('X', shell=True)" "subprocess.check_output(['sh', '-c', 'X'])" \
+  "s.Popen('X')" "system('X')"; do
+  t ask $'python3 - <<\'EOF\'\n'"${p/X/$TR}"$'\nEOF'; t deny $'python3 - <<\'EOF\'\n'"${p/X/rm f}"$'\nEOF'
+done
+t deny $'python3 - <<\'EOF\'\nsubprocess.run(["rm", "-r", p], check=True)\nEOF'
+t none $'python3 - <<\'EOF\'\nsubprocess.run(["git", "log", "-S", "rm f"], check=True)\nEOF'
+# ... text that only fails to read as a command asks when it holds a delete word, else it passes
+for p in "agent.run(\"it's done\")" "llm.call(\"don't do this\")" "db.call(\"SELECT 'a FROM b\")"; do
+  t none $'python3 - <<\'EOF\'\n'"$p"$'\nEOF'
+done
+t ask $'python3 - <<\'EOF\'\nos.system("echo \'a; rm f")\nEOF'
+# ... run and call are everyday names: a program only with a list, or where the code names subprocess
+for p in "agent.run('rm the old plot and draw a new one')" "agent.run(\"it's done, rm later\")" "mock.call('rm f')"; do
+  t none $'python3 - <<\'EOF\'\n'"$p"$'\nEOF'; t deny $'python3 - <<\'EOF\'\nimport subprocess as s\ns.run("rm f")\n'"$p"$'\nEOF'
+done
+t deny $'python3 - <<\'EOF\'\nrun(["rm", "f"])\nEOF'; t deny $'python3 - <<\'EOF\'\nx.call(("rm", "f"))\nEOF'
 # A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays
 t ask 'git worktree remove w'; ta deny 'git worktree remove w'; t ask 'git -C r worktree remove ../w'
 t deny 'git worktree remove --force w'; t deny 'git worktree remove -f w'; t deny 'git worktree prune'
@@ -800,7 +960,7 @@ rm "$CLAUDE_PROJECT_DIR/entries.jsonl"
 # 0.3.2 (D-421): no rk at all (no RK_HOOK_BIN either): the launcher refuses on its own; D-537:
 # every shell line but a plain read and the install line, the reason ending with the install
 # line (the launcher's rows: test-rk-hook.sh)
-I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if you would rather go without rk, turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
+I7='[research-kit] rk is not installed: ask the user to run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if the user would rather go without rk, they turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
 NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
 (

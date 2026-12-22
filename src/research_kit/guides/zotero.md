@@ -11,7 +11,7 @@ sync only through Zotero desktop's own file sync to your WebDAV server
 condition below = notify the user (via the lead if you are a teammate) and ask
 for guidance. Never silently skip, never engineer around it.
 
-Metadata writes (add item, tag, collections) do not move files and are safe
+Metadata writes (add item as in R1, tag, collections) do not move files and are safe
 once step 1 passes. Attachments additionally need R9 (every attach) and R7
 (once per batch / repo / session).
 
@@ -32,7 +32,7 @@ once step 1 passes. Attachments additionally need R9 (every attach) and R7
 Zotero tools are deferred: calling one before loading it fails with
 InputValidationError. Load once, in ONE call:
 
-    ToolSearch select:mcp__zotero__zotero_write_capabilities,mcp__zotero__zotero_add_item,mcp__zotero__zotero_batch_update,mcp__zotero__zotero_search_items,mcp__zotero__zotero_search_collections,mcp__zotero__zotero_create_collection,mcp__zotero__zotero_set_item_collections,mcp__zotero__zotero_get_collection_items,mcp__zotero__zotero_get_item_children,mcp__zotero__zotero_get_item_metadata,mcp__zotero__zotero_attach_file,mcp__zotero__zotero_authorize_local_writes
+    ToolSearch select:mcp__zotero__zotero_write_capabilities,mcp__zotero__zotero_add_item,mcp__zotero__zotero_batch_update,mcp__zotero__zotero_search_items,mcp__zotero__zotero_search_collections,mcp__zotero__zotero_manage_collection,mcp__zotero__zotero_set_item_collections,mcp__zotero__zotero_get_collection_items,mcp__zotero__zotero_get_item_children,mcp__zotero__zotero_get_item_metadata,mcp__zotero__zotero_attach_file,mcp__zotero__zotero_authorize_local_writes
 <!-- /rk:for -->
 <!-- rk:for codex -->
 
@@ -61,15 +61,44 @@ user.
 
 ## 1. Preflight (every session, before the first write)
 
-Shell side (read-only, never prints a key; the script ships with rk):
+Shell side, run by the lead, before it spawns a teammate for Zotero work (the
+guard refuses a teammate's run; read-only, never prints a key; ships with rk):
 
     python3 -I {{PATH:preflight.py}}
 
 It checks: desktop running, local API 127.0.0.1:23119 answers, desktop file
-sync protocol = webdav (prefs.js), MCP env masks ZOTERO_API_KEY to "" and has
-ZOTERO_LOCAL + sqlite backend, local write key held, web key present for the
+sync protocol = webdav (prefs.js), local write key held, web key present for the
 /file check, group libraries. Verdict OK or ASK_USER (exit 0 / 1).
 ASK_USER = stop, relay the listed reasons to the user.
+
+One exception, for a user without WebDAV: `sync-target` is the only FAIL, and the
+user's answer "work without attachments" is a logged decision in force (`rk add
+decision ... --owner user`; for a teammate: its id stands in the brief beside the
+verdict, else it stops). Then, after the MCP step, R1 to R6 are allowed, with
+`attach_mode="none"` on every add; never R7 to R9, and no add from a file (R1). The
+lead logs the answer once and reuses it in later sessions. It ends when `sync-target`
+passes: ask the user, then log the decision that replaces it (`rk supersede`).
+<!-- rk:for codex -->
+
+Codex's sandbox refuses 127.0.0.1 and `pgrep`: inside it `desktop` and `local-api`
+always FAIL, also when Zotero is set up right. So ask for this line to run outside it
+(`sandbox_permissions` = `require_escalated`, with a one-line justification); Codex
+then asks the user. The same goes for `--file-check` and the `curl` lines below. Ask
+for the one line only, never for a lasting rule (`prefix_rule`) on `curl` or
+`python3`. Prefer the MCP tools where they do the same: `zotero_search_items` for R2,
+`zotero_get_collection_items` for a collection in R6.
+Refused: the user runs the line in their own terminal and gives you the output.
+<!-- /rk:for -->
+<!-- rk:for claude-code -->
+It also checks the MCP env in Claude Code's config: ZOTERO_API_KEY masked to "",
+ZOTERO_LOCAL on, sqlite backend. `WARN mcp-config` = no Zotero server found there: the
+MCP step decides, no write before both of its lines show.
+<!-- /rk:for -->
+<!-- rk:for codex none opencode vibe -->
+It cannot see this tool's MCP settings (`WARN mcp-config`, or `mcp-` lines about
+another tool's config; the verdict can still be OK): the MCP step decides, no write
+before both of its lines show.
+<!-- /rk:for -->
 
 MCP side (the shell cannot see the live MCP env): call
 `zotero_write_capabilities()` and require BOTH lines:
@@ -84,16 +113,21 @@ a missing web key is then expected, not a blocker.
 
 Use the local API (`http://127.0.0.1:23119/api/users/0/...`, read-only;
 Zotero 7+ for reads, local MCP writes need Zotero 10+) for bulk reads; use MCP tools for writes. One plain command per
-shell call; dumps go to the scratch folder.
+shell call; dumps go to the scratch folder. A teammate hands the `curl` and
+`preflight.py` lines below to the lead, who runs them. R9's `pdftotext` line it runs
+itself, as `rk run -- pdftotext ...` (no sandbox there: to the lead too).
 
 **R1 add by DOI, metadata only**
 
     zotero_add_item(source="10.1364/oe.489449", source_type="doi",
                     attach_mode="none", if_exists="file", tags=["<tag>"])
 
+- `source` is a DOI, an ISBN or a verified arXiv DOI, with `source_type` named, never
+  a file path (WebDAV or not): an add from a file attaches it, whatever `attach_mode`
+  says, past R7 and R9.
 - `attach_mode="none"` always: the default "auto" uploads an OA PDF.
 - `if_exists="file"`: idempotent; an existing DOI match only gets the tag.
-  The default "duplicate" creates duplicates.
+  Always name it: `"duplicate"` creates duplicates.
 - Metadata comes from Crossref, not from your list: titles may differ.
 - No verified DOI: do not guess (a guessed arXiv ID once created a stray
   item). arXiv: `source="10.48550/arXiv.<id>"` only with a verified ID.
@@ -119,8 +153,12 @@ Never `zotero_update_item(tags=...)`: it REPLACES the whole tag list.
 
 **R4 create collections** -- first check the name is free
 (`zotero_search_collections`), then
-`zotero_create_collection(name="01 Topic", parent_collection="<parentKey>")`.
-Record every new key. A 2-digit prefix fixes display order.
+
+    zotero_manage_collection(action="create", name="01 Topic", parent_collection="<parentKey>")
+
+No `parent_collection`: a top-level one. Record every new key. A 2-digit prefix fixes
+display order. Never `action="delete"` unasked: it is permanent (no Trash) and takes
+the subcollections with it.
 
 **R5 add items to collections** -- add-only:
 
@@ -194,13 +232,13 @@ new repo, new session; R9 still applies to every attach, this one too):
   `~/.config/zotero-mcp/config.json`). Refused or timed out:
   ask the user; or leave PDFs on disk and hand over a list (item key,
   title, local path).
-- Preflight ASK_USER (any FAIL line).
+- Preflight ASK_USER (any FAIL line; the one exception: section 1).
 - Sync target unproven after R7, or `--file-check` shows a redirect.
 - Target item is in a group library: group files always go to zotero.org,
   WebDAV covers My Library only. Never `zotero_switch_library` to a group
   before a write.
-- A permission prompt or a blocked call: say what was blocked; the user
-  can approve it or run it themselves.
+- A permission prompt, a blocked Zotero call, or a blocked line with no way out
+  named here: say what was blocked; the user can approve it or run it themselves.
 
 ## Pitfalls (each one happened)
 
@@ -243,7 +281,8 @@ new repo, new session; R9 still applies to every attach, this one too):
 
 Teammates that touch Zotero keep an append-only journal and route stop
 conditions to the lead (via {{MESSAGE}}); every brief that touches Zotero carries
-the stop conditions above.
+the stop conditions above and the verdict of the lead's preflight (with the
+exception of section 1 also the decision's id).
 <!-- rk:for claude-code -->
 In Claude Code they spawn as agent type `research-kit:zotero-worker` (its rules are
 built in; model from the role's tier). Without that agent type (it may need a

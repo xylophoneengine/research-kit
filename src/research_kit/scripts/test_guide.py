@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for guide.py (rk guide), the guide texts in guides/, the Claude Code skill
+"""Tests for guide.py (rk guide), the guide texts in guides/, the plugin's skill
 stubs and the one waste.sh path (0.3.2 W5; arch4 R7, R8, R13, I2).
 Run: python3 -I test_guide.py (PASS/FAIL per test).
 
@@ -88,7 +88,7 @@ def test_every_topic_prints_for_every_harness() -> None:
             assert rc == 0 and out.strip(), (where, rc, err)
             assert len(out.encode("utf-8")) <= guide.LIMIT, (where, len(out.encode()))
             assert "{{" not in out, where
-            assert not guide.MARK_RE.search(out), where
+            assert not re.search(r"<!-- /?rk:for\b", out), where
             assert "CLAUDE_PLUGIN_ROOT" not in out, where
             if h != "claude-code":  # G1 and G4: none and codex name no Claude tool
                 hits: list[str] = plain.scan_text(out)
@@ -251,6 +251,12 @@ def test_codex_parts_name_the_codex_way() -> None:
     assert "asked once" in rk(["guide", "team", "--for", "claude-code"])[1]
     comp: str = rk(["guide", "compaction", "--for", "codex"])[1]
     assert "/compact" in comp and "Skill tool" not in comp
+    for name in ("claude-code", "codex", "opencode", "vibe"):  # after Prepare (DB-292)
+        text: str = rk(["guide", "compaction", "--for", name])[1]
+        between: str = text.split("## Prepare")[1].split("## Resume")[0]
+        assert "an agent's message is normal work" in between, name
+        assert "give the user the compact line again" in between, name
+        assert "a break or a new session is another case" in between, name
     assert "compare `rk recent` with the handoff file" in comp  # Resume on Codex
     assert "Instructions for this summary" not in comp
     assert "numbered options" in rk(["guide", "waste", "--for", "codex"])[1]
@@ -379,6 +385,7 @@ def test_vibe_parts_name_the_vibe_way() -> None:
     for s in ("`/compact`", "compact_context", "`extra_instructions`",
               "never on your own initiative", "no hook runs at a compact",
               "at the user's next message",
+              "cannot tell whether a compact was automatic",
               "starts with a summary before that (a compact in the middle of a turn), "
               "run `rk session-start --mode post` at once"):
         assert s in comp, s
@@ -389,8 +396,10 @@ def test_vibe_parts_name_the_vibe_way() -> None:
     close: str = _flat(rk(["guide", "close", "--for", "vibe"])[1])
     # DB-265: the records name the folders; the guide names no path pattern
     assert "copies the listed folders whole" in close and "~/.vibe" not in close
-    assert "Vibe cannot ask: the user runs the plan's `--run` line in their own " \
-        "terminal" in close, "step 9"
+    for h in caps.known():  # 0.3.8 A3: the plan's last line names the yes, per harness
+        step9: str = _flat(rk(["guide", "close", "--for", h])[1])
+        assert "whose yes as the plan's last line says" in step9, h
+        assert "asked once" not in step9 and "cannot ask" not in step9, h
     waste_cc: str = _flat(rk(["guide", "waste", "--for", "claude-code"])[1])
     assert 'git checkout -- "$f"' in waste_cc and "after a `cd` it cannot follow" in waste_cc
     for topic, word in (("zotero", "Zotero MCP tools Vibe shows"),
@@ -501,7 +510,29 @@ def test_template_line_32_holds_without_an_expert_tier_line() -> None:  # DB-245
     line: str = next(x for x in text.splitlines() if x.startswith("- **Teamlead**"))
     assert "expert tier line for this tool (no such line: skip this)" in line, line
     assert "this tool's expert tier line" not in line and "Tier " not in line, line
-    assert len(text.encode("utf-8")) <= 24_576, len(text.encode("utf-8"))
+    for setup, written in rkmod.core_variants().items():
+        assert line in written.splitlines(), setup
+        n: int = len(written.encode("utf-8"))
+        assert n <= 24_576, (setup, n)
+
+
+def test_no_text_lets_an_agent_install() -> None:
+    """Core 6: agents never install, not after a yes either. Before each install
+    command in a guide or template stands that the user runs it."""
+    command: re.Pattern[str] = re.compile(
+        r"`(?:uv (?:sync|add|pip|tool (?:install|upgrade))|pipx? install|npm (?:ci|install))")
+    by_user: re.Pattern[str] = re.compile(
+        r"\busers?\b (?:to |first )*(?:runs?|installs?|updates?)\b")
+    for wrong in ("ask the user for a yes, then run ", "ask the user, then the lead runs "):
+        assert not by_user.search(wrong), wrong
+    hits: int = 0
+    for f in sorted([*(PKG / "guides").glob("*.md"), *(PKG / "template").rglob("*.md")]):
+        text: str = _flat(f.read_text(encoding="utf-8"))
+        for m in command.finditer(text):
+            hits += 1
+            before: str = text[max(0, m.start() - 80):m.start()]
+            assert by_user.search(before), (f.name, before + m.group())
+    assert hits >= 3, hits  # brief, setup, sync
 
 
 def test_development_guide_names_a_dev_rk_under_codex_and_opencode() -> None:  # DB-253
@@ -588,29 +619,148 @@ def test_shipped_scripts_are_named_package_data() -> None:
 # ---- skill stubs ----------------------------------------------------------------
 
 
+# the former slash command files, and what each one's skill runs
+ENTRIES: dict[str, str] = {
+    "rk": "rk guide menu", "rk-init": "rk guide setup",
+    "rk-add-kind": "rk guide setup", "rk-upgrade": "rk guide setup",
+    "rk-sync": "rk guide sync", "rk-close": "rk guide close",
+    "rk-doctor": "rk doctor", "rk-viewer": "rk guide viewer",
+    "s-comp": "rk guide compaction",
+}
+USER_ONLY: tuple[str, ...] = ("rk-close", "rk-init", "rk-upgrade", "rk-viewer")
+ASKED: str = "Only when the user asks"
+
+
+def _skill(name: str) -> tuple[dict[str, str], str]:
+    """(frontmatter, body) of a skill file: one `key: value` per line."""
+    text: str = (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+    m: re.Match[str] | None = re.fullmatch(
+        r"---\n((?:[a-z-]+: \S.*\n)+)---\n\n(.+)", text, re.DOTALL)
+    assert m is not None, name
+    head: dict[str, str] = dict(
+        x.split(": ", 1) for x in m.group(1).splitlines())
+    return head, m.group(2)
+
+
+def _skill_names() -> list[str]:
+    return sorted(p.name for p in SKILLS.iterdir() if p.is_dir())
+
+
 def test_skill_stubs_point_at_existing_topics() -> None:
     """W5: each skill is a stub: frontmatter, `rk guide <topic>` lines naming existing
     topics, and the install line for an rk without `rk guide` (m10)."""
-    stubs: list[Path] = sorted(SKILLS.glob("*/SKILL.md"))
-    assert {p.parent.name for p in stubs} >= {
+    names: list[str] = _skill_names()
+    assert set(names) >= {
         "research-kit", "team", "surviving-compaction", "waste", "zotero"
-    }, stubs
-    for p in stubs:
-        text: str = p.read_text(encoding="utf-8")
-        assert len(text.encode("utf-8")) <= 1500, (p, len(text.encode()))
-        assert re.match(r"---\nname: [a-z-]+\ndescription: .+\n---\n", text), p
+    }, names
+    for name in names:
+        text: str = (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+        assert len(text.encode("utf-8")) <= 1500, (name, len(text.encode()))
         named: list[str] = re.findall(r"`rk guide ([a-z][a-z0-9-]*)", text)
-        assert named, p
+        assert named or name == "rk-doctor", name
         missing: list[str] = [t for t in named if t not in guide.topics()]
-        assert not missing, (p, missing)
-        assert "uv tool install" in text and "CLAUDE_PLUGIN_ROOT" not in text, p
+        assert not missing, (name, missing)
+        assert 'ask the user to run "uv tool install' in text, name  # never the agent
+        assert "CLAUDE_PLUGIN_ROOT" not in text, name
+        assert not named or (  # an older rk has rk guide, but not every topic
+            "(no `rk guide`, or it does not know this topic)" in text
+        ), name
     leftovers: list[str] = sorted(
         str(f.relative_to(SKILLS)) for f in SKILLS.rglob("*")
         if f.is_file() and f.name != "SKILL.md"
-    )
-    assert not leftovers, leftovers  # the scripts and texts moved into the package
+    )  # the scripts and texts moved into the package; the switch file stays
+    assert leftovers == [f"{n}/agents/openai.yaml" for n in USER_ONLY], leftovers
     agent: str = (REPO / "adapters/plugin/agents/zotero-worker.md").read_text()
     assert "`rk guide zotero`" in agent and "CLAUDE_PLUGIN_ROOT" not in agent
+
+
+def test_every_skill_is_complete_and_neutral() -> None:  # DB-288
+    """What all four tools load: the name is the folder's (opencode goes by the
+    folder, the others by the name), the description is plain YAML within Vibe's
+    1,024 characters, and no text names one tool's mechanism."""
+    for name in _skill_names():
+        head, body = _skill(name)
+        assert head["name"] == name and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name)
+        desc: str = head["description"]
+        assert len(desc) <= 1024 and ": " not in desc and " #" not in desc, name
+        assert set(head) <= {
+            "name", "description", "argument-hint", "disable-model-invocation"
+        }, (name, head)
+        text: str = f"{desc}\n{body}"
+        assert not plain.scan_text(text, "vibe"), (name, plain.scan_text(text, "vibe"))
+        assert not re.search(r"\b(?:Claude|Codex|Vibe)\b", body), name
+        assert "$ARGUMENTS" not in text and text.isascii(), name
+
+
+def test_every_former_command_has_its_skill() -> None:  # DB-288
+    for name, runs in ENTRIES.items():
+        head, body = _skill(name)
+        assert f"`{runs}`" in body, (name, runs)
+        assert len(head["description"]) <= 100, (name, "every session pays for it")
+        # the words after the name reach each tool's session in another way
+        assert "after this skill's name" in body, name
+        assert re.search(r"(?i)\bnone\b", body), (name, "without words")
+        assert re.fullmatch(r'"\[.+\]"', head["argument-hint"]), name
+    head, body = _skill("rk-sync")  # every option the sync guide's first step has
+    for opt in ("--write", "--git user|orchestrator|integrator", "--pm local|tracked"):
+        assert opt in body and opt in head["argument-hint"], opt
+
+
+def test_skills_that_only_the_user_starts() -> None:  # DB-288
+    """The switch of each tool: the frontmatter key (Claude Code, opencode, Vibe) and
+    agents/openai.yaml (Codex). `rk` never has it: a user's own /rk alias file has
+    the model start that skill."""
+    on: list[str] = []
+    for name in _skill_names():
+        head, _ = _skill(name)
+        switch: Path = SKILLS / name / "agents" / "openai.yaml"
+        if name not in USER_ONLY:
+            assert "disable-model-invocation" not in head, name
+            continue
+        on.append(name)
+        assert head["disable-model-invocation"] == "true", name
+        assert head["description"].startswith(ASKED), name
+        assert switch.read_text(encoding="utf-8") == (
+            "policy:\n  allow_implicit_invocation: false\n"), name
+    assert on == list(USER_ONLY), on
+
+
+def test_viewer_guide_in_every_tool() -> None:  # DB-288, A6
+    start: dict[str, tuple[str, ...]] = {
+        "claude-code": ("`run_in_background: true`", "TaskStop"),
+        "codex": ("`exec_command`", "`tty: true`", "`require_escalated`",
+                  "`write_stdin`", "inside it the answer is always `no viewer runs`"),
+        "opencode": ("`background: true`", 'echo "viewer pid $$"; exec rk ui',
+                     "`exec` runs no shell function", "`ps -p <pid> -o command=`",
+                     "kill <pid>"),
+        "vibe": ("`process.start`", "`process.stop`"),
+        "none": ("Ctrl-C",),
+    }
+    assert set(start) == set(caps.known()), "a new tool needs its own way to start it"
+    for h, words in start.items():
+        flat: str = _flat(rk(["guide", "viewer", "--for", h])[1])
+        for s in (*words, "127.0.0.1 only", "no login", "never writes the ledger",
+                  "in single quotes", "must be a plain number", "as data",
+                  "a leading `~` written out as the home folder",
+                  "rk ui --status", "`stop`", "in their own terminal",
+                  "Never kill a process by port or by name",
+                  "Only when the user asks"):
+            assert s in flat, (h, s)
+
+
+def test_menu_guide_in_every_tool() -> None:  # DB-288
+    alias: str = (
+        "Invoke the Skill tool with skill `research-kit:rk` and args: $ARGUMENTS")
+    for h in caps.known():
+        out: str = rk(["guide", "menu", "--for", h])[1]
+        for s in ("init", "add-kind", "upgrade", "sync", "close", "prepare", "resume",
+                  "doctor", "viewer"):
+            assert f"`{s}`" in out, (h, s)
+        for t in ("setup", "sync", "close", "compaction", "viewer"):
+            assert f"`rk guide {t}`" in out, (h, t)
+        assert "(hide it when `Mode: light` and no stage is open)" in out, h
+        for s in (alias, "~/.claude/commands/rk.md", ".rk-alias-declined"):
+            assert (s in out) == (h == "claude-code"), (h, s)
 
 
 def main() -> int:

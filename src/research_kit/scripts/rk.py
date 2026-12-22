@@ -8,25 +8,31 @@ Kind files pm/kinds/<kind>.md are generic as a whole.
 Usage:
   rk init <repo_dir> --kinds paper,software --mode full
       --git user|orchestrator|integrator [--pm local|tracked]
+      (AGENTS.md gets only the rules for this git policy, mode and pm setting)
   rk add-kind <repo_dir> <kind>
-  rk upgrade <repo_dir>
+  rk upgrade <repo_dir>  (light -> full, with the full mode rules; an edited or
+      older AGENTS.md keeps its rules until rk sync)
   rk sync <repo_dir> [--write] [--accept-drop] [--pm local|tracked]
       [--git user|orchestrator|integrator]  (sets the appendix Git policy line;
       integrator also adds an `Integrator: <session name>` line when missing;
-      init and sync refuse integrator unless pm/ is local, D-170)
+      init and sync refuse integrator unless pm/ is local, D-170);
+      writes the rules for the repo's present git policy, mode and pm setting
       (--pm local: pm/ stays out of git: pm/config.json {"pm": "local"} and a
       block in git's exclude file instead of .gitignore/.gitattributes)
 
-Ledger store (pm/ledger.jsonl, see ledger.py; every command takes --repo DIR
-and --who NAME; every ID argument also takes a label (form <stage code>/<item>,
-e.g. 03b/W4, the / is required) or a stage code such as 03b; receipts print
-the real ID; an add receipt ends with "(stage S-n)" or "(no stage)". Every
-event records the kit version and, when set, the session id; a stage's add and
-close also record the stamps of AGENTS.md and pm/kinds/*.md. --ref PATH must
-exist relative to the repo root; an absolute path inside the repo is stored
-repo-relative; a path outside the repo (absolute or ../) and an empty ref are
-refused; a URL (://), doi:... and arXiv:... (any case) pass unchecked; imported
-entries are exempt):
+Every command takes --who NAME after its name (note add, inbox take and inbox
+dismiss: after that word); one that logs nothing ignores it.
+
+Ledger store (pm/ledger.jsonl, see ledger.py; every command of this part but caps,
+guide, handoff and run takes --repo DIR; every ID argument also takes a label
+(form <stage code>/<item>, e.g. 03b/W4, the / is required) or a stage code such as
+03b; receipts print the real ID; an add receipt ends with "(stage S-n)" or
+"(no stage)". Every event records the kit version and, when set, the session id;
+a stage's add and close also record the stamps of AGENTS.md and pm/kinds/*.md.
+--ref PATH must exist relative to the repo root; an absolute path inside the repo
+is stored repo-relative; a path outside the repo (absolute or ../) and an empty
+ref are refused; a URL (://), doi:... and arXiv:... (any case) pass unchecked;
+imported entries are exempt):
   rk add <type> <title> [--owner NAME] [--label L] [--stage S]
       [--note TEXT] --desc TEXT [--link ID]... [--ref PATH]...
       [--status STATUS]
@@ -46,10 +52,12 @@ entries are exempt):
       recorded as ref; [--open] opens it at once, [--follows S-m] gives it a
       suffix letter, [--before S-n | --after S-n] place it among the planned
       stages)
-  rk start ID [--owner NAME] [--branch NAME] [--desc TEXT]
-      (refused for an entry of a planned or shelved stage; lifecycle: start ->
-      staged -> land, or close when the work is on the base branch; one worker
-      = one task branch t/<ID> = one worktree, --branch names another)
+  rk start ID [ID ...] [--owner NAME] [--branch NAME] [--desc TEXT]
+      (several IDs: no --branch or --desc, any refusal refuses all;
+      refused for an entry of a planned or shelved stage; lifecycle: start ->
+      staged -> land, or close when the branch has landed or there is none;
+      one worker = one task branch t/<ID> = one worktree, not under `user
+      commits`; --branch names another)
   rk close ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
       [--link ID]... [--commit HASH]...
   rk drop ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
@@ -225,20 +233,20 @@ each command prints its options with --help):
       path alone as the last line; --append adds FILE's text (Team line,
       scratch folder, appends) at the end and runs brief-check on the result;
       the task note must carry DELIVERABLE: ... NOT IN SCOPE: ... [CHECK: ...])
-  rk run [-C <task worktree>] -- <command> [args]   (DB-254, sandbox.py: run one
-      command in a task worktree (a linked git worktree; -C names it, absolute or
-      relative, and the command runs there: DB-277, where cd does not last to the
-      next shell call) under an OS sandbox that lets it write only
+  rk run [-C <task worktree>] [--who W] -- <command> [args]   (DB-254, sandbox.py:
+      run one command in a task worktree (a linked git worktree; -C names it,
+      absolute or relative, and the command runs there: DB-277, where cd does not
+      last to the next shell call) under an OS sandbox that lets it write only
       inside that worktree and the temp folders and reach no daemon and no network
       (Unix sockets, Mach services, launchd: D-548; TCP, UDP, localhost included,
       DNS only on macOS: D-552): sandbox-exec on macOS, Landlock ABI 4+ with a
-      seccomp filter on Linux; home caches go to a temp folder of the run; exit =
-      the command's; without -C in a folder that is no task worktree it runs
-      there writing only to the temp folders, with one line saying so (D-573:
-      any line, reads included); exit 126 with one `rk run: ...; hand the line
-      to the lead` line when no sandbox can be applied: -C not a linked
-      worktree on a task branch t/<T-id> (D-563), another OS,
-      no Landlock or ABI < 4, inside another sandbox)
+      seccomp filter on Linux; home caches go to a temp folder of the run (so uv run
+      works in a synced project only); --who has no effect; exit = the command's;
+      without -C in a folder that is no task worktree it runs there writing only to
+      the temp folders, with one line saying so (D-573: any line, reads included);
+      exit 126 with one `rk run: ...; hand the line to the lead` line when no
+      sandbox can be applied: -C not a linked worktree on a task branch t/<T-id>
+      (D-563), another OS, no Landlock or ABI < 4, inside another sandbox)
 
 Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk session-start [--mode start|post] [--clear] [--budget N] [--repo DIR]
@@ -262,6 +270,7 @@ import argparse
 import difflib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -433,6 +442,55 @@ def dropped_lines(
     keep |= set(extra.splitlines())
     r_head: str = split(repo, name)[0]
     return [ln for ln in r_head.splitlines() if ln.strip() and ln not in keep]
+
+
+def _own_lines(
+    template: str, repo: str, name: str = "repo AGENTS.md", extra: str = ""
+) -> list[str]:
+    """`dropped_lines` without the lines rk owns, the stamp and the written-for line:
+    a new version or another setup is not a dropped rule."""
+    return [
+        ln for ln in dropped_lines(template, repo, name, extra)
+        if not STAMP_RE.search(ln) and not ledger.WRITTEN_RE.fullmatch(ln)
+    ]
+
+
+def render_core(template: str, values: dict[str, str]) -> str:
+    """The core template for a repo with these `ledger.core_values`: its parts
+    (`guide.select_setup`) and the common text; line 2 says which values the text
+    was written for."""
+    text: str = _load_sibling("rk_guide", "guide.py").select_setup(template, values)
+    line1, sep, rest = text.partition("\n")
+    return f"{line1}{sep}{ledger.written_for(values)}\n{rest}"
+
+
+CORE_MAX: int = 24576  # bytes of each variant: Codex reads 32 KiB, the appendix grows
+
+
+def core_variants() -> dict[str, str]:
+    """The shipped core template as written for every setup (`git=.. mode=.. pm=..`):
+    what the size limit holds for."""
+    raw: str = _read(TEMPLATE_DIR / "AGENTS.md")
+    return {
+        " ".join(f"{a}={v}" for a, v in zip(ledger.CORE_AXES, combo)):
+            render_core(raw, dict(zip(ledger.CORE_AXES, combo)))
+        for combo in itertools.product(*ledger.CORE_AXES.values())
+    }
+
+
+def _unknown_notes(app: str, values: dict[str, str]) -> None:
+    """One line per appendix value rk does not know: every rule of it is written."""
+    for axis, key, what in (
+        ("git", "Git policy", "git policy"), ("mode", "Mode", "mode")
+    ):
+        if values[axis]:
+            continue
+        have: str | None = get_field(app, key)
+        print(
+            (f"note: the appendix has no `{key}:` line" if have is None
+             else f"note: rk does not know the appendix line `{key}: {have}`")
+            + f", so the rules of every {what} are written"
+        )
 
 
 def is_legacy(text: str) -> bool:
@@ -871,7 +929,10 @@ def cmd_init(
     app = set_git(app, git_policy)
     app = set_tiers(app)  # W7: the template file carries no tier text
     app = set_kinds(app, kinds)
-    _write(target, head + app)
+    values: dict[str, str] = {
+        "git": git_policy, "mode": mode, "pm": "local" if local else "tracked"
+    }
+    _write(target, render_core(head, values) + app)
     dirs, files = _missing(repo_dir, mode)
     _create(dirs, files)
     for k in kinds:
@@ -899,6 +960,10 @@ def cmd_init(
           f"git policy '{GIT_POLICIES[git_policy]}', kinds {', '.join(kinds)}")
     print(f"created pm/ ({len(dirs)} dirs, {len(files)} skeleton files), "
           f"{ignored}{compact}")
+    at: Path = repo_dir.resolve()
+    if not any(os.path.lexists(d / ".git") for d in (at, *at.parents)):  # runs no git
+        print("no git repo: pm/ is not tracked, no worktrees, no tracing of the files a "
+              "task changed; git init adds them")
     return 0
 
 
@@ -947,13 +1012,28 @@ def cmd_upgrade(repo_dir: Path) -> int:
     if cfg is None:
         return 1
     head, app = split(text, "repo AGENTS.md")
-    if get_field(app, "Mode") == "full":
+    now: dict[str, str] = ledger.appendix_values(app)
+    if now["mode"] == "full":
         print("already full; nothing to do")
         return 0
-    _write(repo_dir / "AGENTS.md", head + set_field(app, "Mode", "full"))
+    if now["git"] == "integrator" and cfg["pm"] != "local":  # as init and sync do
+        print(f"{_INTEGRATOR_APPENDIX_REFUSAL} (both are flags of: sync {repo_dir})")
+        return 1
+    app = set_field(app, "Mode", "full")
+    template: str = _read(TEMPLATE_DIR / "AGENTS.md")
+    # the kit's own text of this version, unedited: it can be written anew
+    ours: bool = stamp(text) == stamp(template) and not _own_lines(template, text)
+    if ours:
+        values: dict[str, str] = {**ledger.appendix_values(app), "pm": str(cfg["pm"])}
+        head = split(render_core(template, values), "template")[0]
+        _unknown_notes(app, values)
+    _write(repo_dir / "AGENTS.md", head + app)
     (repo_dir / "pm" / "stages").mkdir(parents=True, exist_ok=True)
     _ensure_ignore(repo_dir, cfg["pm"] == "local")
     print("upgraded to full: Mode: full, pm/stages/ created")
+    if not ours:
+        print("the rules above the appendix are edited or of another kit version: run "
+              f"sync {repo_dir} to get the full mode rules")
     return 0
 
 
@@ -992,14 +1072,12 @@ def cmd_sync(
     if repo is None:
         return 1
     local: bool = (pm or cfg["pm"]) == "local"
-    head_end: re.Match[str] | None = re.search(rf"^{re.escape(APPENDIX)}", repo, re.M)
-    app_policy: str | None = (  # DB-113 F2: the appendix's own policy counts too
-        get_field(repo[head_end.start():], "Git policy") if head_end else None
-    )
+    # DB-113 F2: the appendix's own policy counts too
+    app_policy: str = ledger.appendix_values(repo)["git"]
     if not local and git_policy == "integrator":
         print(_INTEGRATOR_REFUSAL)
         return 1
-    if not local and git_policy is None and app_policy == GIT_POLICIES["integrator"]:
+    if not local and git_policy is None and app_policy == "integrator":
         print(_INTEGRATOR_APPENDIX_REFUSAL)
         return 1
     if pm == "local" and ledger.git_tracked(repo_dir, "pm/"):
@@ -1028,15 +1106,20 @@ def cmd_sync(
         new: str = migrate_text(repo, template, stages, waste)
         paper: Path = _kind_template("paper")
         extra: str = _read(paper) if paper.exists() else ""
-        agent_drops: list[str] = dropped_lines(template, repo, extra=extra)
+        agent_drops: list[str] = _own_lines(template, repo, extra=extra)
         print(f"legacy paper-playbook repo: migrating (Legacy stages: {stages}, "
               f"Legacy waste: {waste}); nothing is moved")
     else:
         new = merge(template, repo)
-        agent_drops = dropped_lines(template, repo)
+        agent_drops = _own_lines(template, repo)  # against every part of the template
     if git_policy is not None:
         new_head, new_app = split(new, "repo AGENTS.md")
         new = new_head + set_git(new_app, git_policy)
+    values: dict[str, str] = {
+        **ledger.appendix_values(new), "pm": "local" if local else "tracked"
+    }
+    new = merge(render_core(template, values), new)
+    _unknown_notes(split(new, "repo AGENTS.md")[1], values)
     drops += [("AGENTS.md", ln) for ln in agent_drops]
     if new != repo:
         writes[repo_dir / "AGENTS.md"] = new
@@ -1057,7 +1140,7 @@ def cmd_sync(
             continue
         krepo: str = _read(kpath)
         knew: str = merge(ktpl, krepo, f"kind:{k}")
-        drops += [(rel, ln) for ln in dropped_lines(ktpl, krepo, f"kind:{k}")]
+        drops += [(rel, ln) for ln in _own_lines(ktpl, krepo, f"kind:{k}")]
         if knew != krepo:
             writes[kpath] = knew
             print(f"\n== {rel} == stamps {stamp(krepo)} -> {stamp(ktpl)}")
@@ -1125,15 +1208,12 @@ def cmd_sync(
     if compact_changed:
         print(f"\n== CLAUDE.md == Compact Instructions block\n{compact_diff}")
 
-    mode: str = get_field(app, "Mode") or "light"
-    dirs, files = _missing(repo_dir, mode)
+    dirs, files = _missing(repo_dir, values["mode"] or "light")
     for d in dirs:
         print(f"create dir {d.relative_to(repo_dir)}/")
     for _src, dst in files:
         print(f"create {dst.relative_to(repo_dir)}")
 
-    # Stamp lines are template-owned: a version bump is not a dropped rule.
-    drops = [(f, ln) for f, ln in drops if not STAMP_RE.search(ln)]
     ptr_changed: bool = ptr_new != ptr_old
     if not (writes or dirs or files or compact_changed or ptr_changed):
         print("up to date")
@@ -1266,8 +1346,34 @@ def _vibe_session_env() -> None:
         os.environ.pop(var, None)
 
 
+def _drop_who(argv: list[str]) -> list[str]:
+    """`argv` without `--who NAME` for a command that does not read it (DB-287:
+    teammates add it to every rk command). The ledger and recall commands,
+    task-brief and the note and inbox writes parse it themselves. Kept, so an error
+    as before: a --who before the command, one without a name, and all after `--`
+    (`rk run`'s command)."""
+    if not argv or argv[0].startswith("-") or argv[0] in (
+        *ledger.COMMANDS, *RECALL_COMMANDS, "task-brief"
+    ):
+        return argv
+    end: int = argv.index("--") if "--" in argv else len(argv)
+    out: list[str] = []
+    i: int = 0
+    while i < end:
+        if argv[i] == "--who" and i + 1 < end and argv[i + 1][:1] != "-":
+            i += 2
+            continue
+        if not argv[i].startswith("--who="):
+            out.append(argv[i])
+        i += 1
+    if argv[0] in NOTES_COMMANDS and {"add", "take", "dismiss"} & set(out):
+        return argv  # a write; a read with such a word fails on --who, never misnames
+    return out + argv[end:]
+
+
 def main() -> int:
     _utf8_stdio()
+    sys.argv = [*sys.argv[:1], *_drop_who(sys.argv[1:])]
     if sys.argv[1:] == ["--version"]:  # I1, R7: the hook compares it with plugin.json
         print(f"rk {ledger.kit_version()}")
         return 0

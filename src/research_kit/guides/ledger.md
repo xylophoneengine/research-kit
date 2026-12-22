@@ -91,7 +91,7 @@ the single open stage, else it refuses and lists every staged id per stage
 (`a bare land lands the staged entries of this session's stage only: ...`);
 `landed 0` when nothing is staged. `set --status
 staged` is not offered. Why: DB-29 stayed `open` while its fix sat on a branch;
-close only what is on the base branch.
+close only what is on the base branch (`user commits`: what is done and checked).
 `teardown [ID...] [--stage S-n] [--branch NAME...] [--base NAME] [--run]`
 (lead) removes the worktrees and branches of finished tasks (done, dropped,
 superseded; no ID, stage or branch: all of them) and of explicitly named
@@ -101,11 +101,11 @@ checkout or your cwd, commits not on the base, worktree not clean or locked,
 waste in it), the ignored files a removal takes, and the line to run. `--run`
 judges every row again, runs `git worktree remove` (never `--force`) and
 `git branch -D` (only after the tip is read on the base again), prints one
-receipt per row and exits 1 when a step failed; no ledger event. The guard asks
-the user once per `--run` and denies it to a teammate. Show the plan to the
-user first. Why: `git branch -d` compares with HEAD, so from a checkout off the
+receipt per row and exits 1 when a step failed; no ledger event. Show the plan to
+the user first; then `--run`, by whom and with whose yes as the plan's last line
+says; a teammate never runs it. Why: `git branch -d` compares with HEAD, so from a checkout off the
 base every finished branch reads unmerged.
-`close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
+`start`, `close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
 write, one receipt line each; every id is checked first and one bad id refuses
 the whole call (one error line each, every refusal listed with the unknown ids).
 `reopen S-n T-m` (a closed stage and a task in it, either order) reopens both in
@@ -113,7 +113,7 @@ one call; the task alone is refused. A done stage reopens while other stages,
 also of its kind, are open; it is refused when its folder is missing (an
 imported or folderless stage); its next `stage-close` needs a new sign-off
 and rewrites its `LEDGER.md`. With several ids only shared options
-pass: `--note`, `--ref`, `--link` (not on `reopen`), on `set` also `--owner` and `--stage`; one
+pass: `--note`, `--ref`, `--link` (not on `reopen`), on `set` also `--owner` and `--stage`, on `start` only `--owner`; one
 `--desc` of drop or shelve fills only entries without one (others keep theirs,
 with a note); `close` then takes no `--desc` or `--commit`. Why: twins,
 backfills and triage verdicts in one call (DB-92).
@@ -145,7 +145,9 @@ line), a claim line on a stage that is not open (ignored by the fold),
 imported entries titled with a status word (OPEN, DONE,
 TODO; dropped or superseded ones are skipped), done entries titled `open:` or
 `OPEN ...`, ignored or outside-the-repo refs a clone would
-lack, stage folder absent in a clone, rule file behind the kit, and with `--stage` the
+lack, stage folder absent in a clone, rule file behind the kit, `AGENTS.md`
+written for another git policy, mode or pm setting than the repo has now (`AGENTS.md
+does not fit mode=full (written for light)`; `rk guide sync`), and with `--stage` the
 decisions not owned by the user) are listed; no git repo: git checks are skipped. In a local-only repo (`pm/config.json`: `pm` = `local`) `doctor` starts with the line `pm: local only (pm/config.json): git checks on pm/ skipped`, runs no git check on a path under `pm/`, and a missing file (outside `pm/waste/`) or stage folder under `pm/` is HARD.
 `reref OLD NEW [--dry-run]` replaces a leading path prefix in every ref that
 starts with it, all or nothing (refuses and writes nothing if a new path does
@@ -159,7 +161,7 @@ line, or the file is missing, `stage-close S-n` on the done stage writes the
 record only, no ledger line. Why: the stage's record on one page, read without
 the ledger.
 `doctor --start` feeds the session start block (`rk session-start`: `kit <version>`,
-`pm: local only` in a local-only repo, a line per stale rule file: sync between
+`pm: local only` in a local-only repo, a line per stale or unfitting rule file: sync between
 stages, `rk guide sync`, not inside one); where a hook prints the block, a line of
 it says how to call `rk`: plain `rk <cmd>` when it is on PATH, else a line
 `rk() { ...; }` with the path the hook found, or the install line when `rk` is

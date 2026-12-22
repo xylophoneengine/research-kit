@@ -69,9 +69,15 @@ def event(
     return json.dumps(row)
 
 
-def repo(name: str, tasks: list[str] | None = None, agents: str = "") -> Path:
+AGENTS: str = "# Rules\n\n## Project appendix\n\nMode: full\nGit policy: {}\n"
+
+
+def repo(
+    name: str, tasks: list[str] | None = None,
+    agents: str = AGENTS.format("orchestrator commits"),
+) -> Path:
     """A ledger repo: stage S-1 (open), decision D-1, task T-1 (the fixture task),
-    plus the lines in `tasks`; `agents`: the text of its AGENTS.md."""
+    plus the lines in `tasks`; `agents`: the text of its AGENTS.md ("": none)."""
     r: Path = TMP / name
     (r / "pm" / "stages" / "01-software-demo").mkdir(parents=True)
     rows: list[str] = [
@@ -123,6 +129,34 @@ def test_golden_per_harness() -> None:
         got: str = brief_text(r, harness)
         want: str = golden(harness).read_text(encoding="utf-8")
         assert got == want, f"{harness}: differs from {golden(harness).name}:\n{got}"
+
+
+def test_the_brief_follows_the_git_policy() -> None:
+    """Under `user commits` teammates share the working tree and the user commits: no
+    task worktree, no commit by the lead, rk run in its temp-only form. A policy that
+    is missing or unknown means the same (core section 7). The two other policies
+    give the text of the goldens."""
+    for harness in ("claude-code", "codex", "none", "opencode", "vibe"):
+        plain: str = golden(harness).read_text(encoding="utf-8")
+        r: Path = repo(f"pol-{harness}", agents=AGENTS.format("integrator commits"))
+        assert brief_text(r, harness) == plain, harness
+        got: str = brief_text(
+            repo(f"pol-{harness}-user", agents=AGENTS.format("user commits")), harness
+        )
+        for n, agents in enumerate(("", AGENTS.format("User commits"))):
+            r = repo(f"pol-{harness}-{n}", agents=agents)
+            assert brief_text(r, harness) == got, (harness, agents)
+        for gone in ("worktree", "rk run -C", "the lead commits", "rk:when"):
+            assert gone in plain or gone == "rk:when", gone
+            assert gone not in got, (harness, gone, got)
+        for kept in ("the user commits", "rk run -- sh -c 'cd <folder> && <line>'",
+                     "the repo's own test and lint commands (AGENTS.md appendix)",
+                     "uv run pytest", "ruff", "mypy", "writes only to the temp folders",
+                     "go to the lead, who takes it to the user"):
+            assert kept in got, (harness, kept, got)
+        if harness == "claude-code":
+            want: str = golden("claude-code.user").read_text(encoding="utf-8")
+            assert got == want, f"differs from the golden:\n{got}"
 
 
 def test_codex_brief_names_the_codex_way() -> None:
@@ -192,6 +226,24 @@ def test_vibe_brief_names_the_vibe_way() -> None:
         assert kept in vb, kept
     assert vb.count("DONE <report path> or BLOCKED <reason>") == 1, vb
     assert vb.count("adds `TO-WASTE: <n>`") == 1, vb
+
+
+def test_the_brief_tells_a_critic_how_to_run_the_checks() -> None:
+    """DB-286: a critic has no task worktree: its brief names the one form that runs
+    tests, ruff and mypy without one."""
+    for harness in ("claude-code", "codex", "none", "opencode", "vibe"):
+        r: Path = repo(f"critic-{harness}")
+        p: subprocess.CompletedProcess[str] = run(
+            ["task-brief", "T-1", "--to", "crit1"], r, harness
+        )
+        assert p.returncode == 0, p
+        (f,) = team_dir(r).glob("crit1-brief-T-1-r1.md")
+        text: str = f.read_text(encoding="utf-8")
+        assert "No task worktree of your own (a critic)" in text, (harness, text)
+        assert "rk run -- sh -c 'cd <folder under review> && <line>'" in text, text
+        for tool in ("the repo's own test and lint commands (AGENTS.md appendix)",
+                     "uv run pytest", "ruff", "mypy", "who takes it to the user"):
+            assert tool in text, (harness, tool)
 
 
 def test_stdout_lines_and_the_task_is_marked_running() -> None:

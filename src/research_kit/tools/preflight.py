@@ -75,6 +75,16 @@ def mcp_env_blocks() -> list[tuple[str, dict[str, str]]]:
     return out
 
 
+def harness() -> str:
+    """The agent tool this runs in, as rk detects it (scripts/caps.py)."""
+    scripts: str = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts not in sys.path:  # -I leaves it out
+        sys.path.insert(0, scripts)
+    import caps
+
+    return caps.detect()
+
+
 def zotero_running() -> bool | None:
     """Is a Zotero process up? None = no process tool on this machine."""
     try:
@@ -145,16 +155,28 @@ def checks() -> list[tuple[str, str, str]]:
     # 4 MCP server env: web key masked, local on, sqlite backend
     shell_key: bool = bool(os.environ.get("ZOTERO_API_KEY"))
     blocks: list[tuple[str, dict[str, str]]] = mcp_env_blocks()
-    if not blocks:
-        res.append(("FAIL", "mcp-config", "no zotero MCP server config found"))
+    cc: bool = harness() == "claude-code"
+    if not blocks or not cc:  # the other tools keep the server in a config of their own
+        res.append((
+            "WARN", "mcp-config",
+            ("no zotero server in Claude Code's config" if not blocks else
+             "only Claude Code's config is read here, not this tool's")
+            + ", mode and web key unchecked: "
+            "no write before the MCP step below shows both lines"
+            + ("; the shell exports ZOTERO_API_KEY: a server that does not mask it "
+               "is hybrid" if shell_key else ""),
+        ))
+    bad: str = "FAIL" if cc else "WARN"  # another tool's config decides nothing here
     for where, env in blocks:
+        if not cc:
+            where = f"Claude Code's config, not this tool's: {where}"
         if env.get("ZOTERO_API_KEY", None) == "":
             res.append(("PASS", "mcp-key-mask", f"{where}: ZOTERO_API_KEY masked to empty"))
         elif "ZOTERO_API_KEY" in env:
-            res.append(("FAIL", "mcp-key-mask", f"{where}: ZOTERO_API_KEY set -> hybrid/web risk"))
+            res.append((bad, "mcp-key-mask", f"{where}: ZOTERO_API_KEY set -> hybrid/web risk"))
         elif shell_key:
             res.append(
-                ("FAIL", "mcp-key-mask", f"{where}: no ZOTERO_API_KEY mask, shell exports one -> hybrid risk")
+                (bad, "mcp-key-mask", f"{where}: no ZOTERO_API_KEY mask, shell exports one -> hybrid risk")
             )
         else:
             res.append(("PASS", "mcp-key-mask", f"{where}: no web key anywhere"))
@@ -162,7 +184,7 @@ def checks() -> list[tuple[str, str, str]]:
         res.append(
             ("PASS", "mcp-local", f"{where}: ZOTERO_LOCAL on")
             if local in ("true", "1", "yes")
-            else ("FAIL", "mcp-local", f"{where}: ZOTERO_LOCAL = '{local}' (want true)")
+            else (bad, "mcp-local", f"{where}: ZOTERO_LOCAL = '{local}' (want true)")
         )
         backend: str = env.get("ZOTERO_SEARCH_BACKEND", "")
         res.append(
@@ -250,7 +272,8 @@ def main() -> int:
     fails: list[str] = [f"{n}: {m}" for lvl, n, m in res if lvl == "FAIL"]
     print(
         "\nMCP STEP (shell cannot do it; the live MCP env may differ from config):\n"
-        "  ToolSearch select:mcp__zotero__zotero_write_capabilities\n"
+        + ("  ToolSearch select:mcp__zotero__zotero_write_capabilities\n"
+           if harness() == "claude-code" else "") +
         "  zotero_write_capabilities()  -> require BOTH lines:\n"
         "    '**Mode:** local'  and  'Web API credentials: not set'\n"
         "  Mode none/'key not held' -> zotero_authorize_local_writes (user clicks Always Allow).\n"
@@ -261,7 +284,11 @@ def main() -> int:
         for f in fails:
             print(f"  - {f}")
         return 1
-    print("\nVERDICT: OK (shell side). Metadata writes ok after the MCP step; "
+    unseen: str = (  # in the verdict itself: a brief carries only that line
+        ", MCP mode and web key unchecked"
+        if any(n == "mcp-config" for _, n, _ in res) else ""
+    )
+    print(f"\nVERDICT: OK (shell side{unseen}). Metadata writes ok after the MCP step; "
           "attach only after the one-file sync test in the skill.")
     return 0
 

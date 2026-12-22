@@ -18,7 +18,7 @@
   (every hook runs it) with `hooks/hooks.json` (Claude Code),
   `hooks/codex-hooks.json` (Codex) and `ai.mistral.vibe/hooks.toml` (Vibe), each
   setting `RK_HARNESS` for its tool (opencode loads `opencode/research-kit.js`), short
-  skills that point at `rk guide <topic>` (Zotero included), commands, agents,
+  skills that point at `rk guide <topic>` (Zotero and the commands included), agents,
   and the hook tests. It holds no copy of the core; it calls `rk`. The root
   `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` point
   the two marketplaces at this folder.
@@ -57,8 +57,9 @@ bash scripts/test-release-check.sh           # tests for the gate
 ```
 
 The gate stops at the first failure: plugin and `rk` versions differ or were
-not bumped; a changed template without a new stamp; the `AGENTS.md` template
-over 24 KiB; a plugin file, README or guide page that names a core file by
+not bumped; a changed template without a new stamp; an `AGENTS.md` over 24 KiB as
+`rk` writes it for any setup (git policy, mode, pm setting), without the lines `rk init`
+adds to the appendix; a plugin file, README or guide page that names a core file by
 path; a scan of what a push publishes for personal data (home paths, email
 addresses, secrets); any test suite under `adapters/`, `scripts/` or
 `src/`, or one outside them; `claude plugin validate`. To release, bump `src/research_kit/VERSION`
@@ -69,8 +70,10 @@ The docs name commands, never core module files: write `rk caps` or
 `rk guide`, not the file behind it. Besides the test suites, the gate runs the
 plain-shell proof: a scenario that runs a stage from open to stage-close with a
 sign-off under `RK_HARNESS=none` in a temp repo and checks that `rk caps` shows
-every guard as advisory; and a scan that fails when a Claude Code tool name
-appears in the template, the kind files or `rk guide <topic> --for none`.
+every guard as advisory; a scan that fails when a Claude Code tool name
+appears in the template, the kind files or `rk guide <topic> --for none`; and the
+size check above. The template itself may be over 24 KiB: it holds the rules of
+every setup, a repo gets only its own.
 
 Test suites run side by side, as many at a time as the machine has CPUs (at
 most 6). `RK_GATE_JOBS=1` runs them one after another; a larger whole number
@@ -81,7 +84,7 @@ tree, the tools that ran the suites and the gate script; a later run on the
 same tree with the same tools (a release squash has `dev`'s tree) skips the
 suites in one line. `RK_GATE_FULL=1` runs them anyway.
 
-Between releases, run the gate at every landing from the task worktree:
+Between releases, run the gate on `dev` before you push it:
 `bash scripts/release_check.sh --landing`. It runs every check except the
 release-only version bump rule and writes no pass stamp, but it does write the
 suite marker.
@@ -103,4 +106,4 @@ push for personal data once, also when the stamp is reused; for a new tag or a
 first `main` a full gate run scans again.
 
 To change a generic rule, edit the template, bump its stamp line and the
-version, release, then run `/rk-sync` in each repo.
+version, release, then run the `rk-sync` command in each repo.

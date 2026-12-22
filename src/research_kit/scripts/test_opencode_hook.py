@@ -293,7 +293,7 @@ KIND: dict[str | None, str] = {  # the hook each event is built from
 }
 TAIL: dict[str, list[str]] = {  # D2: the order the plugin serializes
     "pre-tool": ["tool_name", "tool_input", "codemode"],
-    "start": ["source"], "post-compact": ["source"], "prompt": ["prompt"],
+    "start": ["source"], "post-compact": ["source", "trigger"], "prompt": ["prompt"],
     "pre-compact": [],
 }
 FIXED: dict[str, dict[str, str]] = {  # the stdin fields no recording gives
@@ -301,7 +301,8 @@ FIXED: dict[str, dict[str, str]] = {  # the stdin fields no recording gives
     "start": {"hook_event_name": "SessionStart", "source": "startup"},
     "prompt": {"hook_event_name": "UserPromptSubmit"},
     "pre-compact": {"hook_event_name": "PreCompact"},
-    "post-compact": {"hook_event_name": "SessionStart", "source": "compact"},
+    "post-compact": {"hook_event_name": "SessionStart", "source": "compact",
+                     "trigger": "manual"},
 }
 
 
@@ -504,6 +505,10 @@ def test_start_and_compaction_under_opencode() -> None:
     assert "Instructions for this summary" not in post, post
     assert "rk guide compaction" in post and "Skill tool" not in post, post
     assert "written by this compact's pre-compact hook" in post, post
+    assert "This compact was automatic" not in post, post
+    # opencode names it at the end of the compact, not before it (its event's `reason`)
+    post = oc("post-compact", {**rec("post-compact", r), "trigger": "auto"})
+    assert "This compact was automatic" in post, post
     said: str = oc("prompt", {**rec("prompt", r), "prompt": "get ready for compact"})
     assert said.startswith("[surviving-compaction]"), said
     assert "Prepare steps of rk guide compaction" in said and "Skill tool" not in said

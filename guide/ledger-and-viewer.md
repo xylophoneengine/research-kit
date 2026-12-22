@@ -9,6 +9,7 @@ pm/
   README.md            the project's index: stages, key numbers, what not to quote  committed
   ledger.jsonl         tasks, decisions, open questions, stages (append-only)       committed
   STATUS.md            the open list, rebuilt after every write                    ignored
+  config.json          settings rk reads, there once one is set                    committed
   viewer-notes.jsonl   your notes from the viewer (append-only)                    ignored
   inbox.jsonl          your suggestions from the viewer                            ignored
   sessions/            records.jsonl: each session's tool, id, transcript path
@@ -24,9 +25,9 @@ pm/
   reviews/ scratch/ waste/  old reviews; throwaway work; discarded files           ignored
 ```
 
-`/rk-init` adds the other "ignored" paths to `.gitignore` and tells git to merge
+The setup (`rk init`) adds the other "ignored" paths to `.gitignore` and tells git to merge
 the ledger line by line, so branch merges do not conflict. **Local-only `pm/`**
-(a yes at `/rk-init`) keeps all of `pm/`, the ledger included, plus `AGENTS.md`
+(a yes at the setup) keeps all of `pm/`, the ledger included, plus `AGENTS.md`
 and `CLAUDE.md` out of git through `.git/info/exclude`. That file hides only
 files not yet in git, so an existing repo switches only once `pm/` is untracked.
 The policy where each session commits in its own worktree (`integrator
@@ -53,7 +54,9 @@ title, a description for people (`--desc`, required) and an agent trace
 
 ## rk commands
 
-Every ledger command takes `--repo DIR` and `--who NAME`; every command has `--help`.
+Every ledger command takes `--repo DIR`. Every command has `--help` and takes
+`--who NAME` after its name (`note add`, `inbox take` and `inbox dismiss`: after that
+word); one that logs nothing ignores it.
 
 ```
 # log and change entries
@@ -91,10 +94,13 @@ Search, pins and the project story are in
 
 ## The viewer
 
-`/rk-viewer` or `rk ui` starts it and opens your browser on
+`rk ui`, run from the repo root in your own terminal, starts it in every tool's
+project and opens your browser on
 `http://127.0.0.1:8765/` (the next free port up to 8774 if that one is taken;
-`--port N`, `--no-open`, `--repo DIR`). It reads the ledger fresh on every
-request.
+`--port N`, `--no-open`, `--repo DIR`); Ctrl-C ends it. Or say "open the ledger
+viewer" (command `rk-viewer`) and the agent starts it: Codex asks you to approve that,
+since its sandbox lets no command listen on a port, and in opencode it may go on after
+the session. It reads the ledger fresh on every request.
 
 - **Tabs.** List, board, stages, timeline, notes and inbox. The board columns
   can be dragged into your order. The stages tab shows one block per stage
@@ -110,8 +116,8 @@ request.
 - **Story.** The story link opens `rk story` as a page (`/story`).
 
 Notes and suggestions are information for the agents, never orders.
-`rk ui --status` lists running viewers; `/rk-viewer stop` ends this session's.
-For your Claude Code status line, add the output of `rk ui --statusline` to
+`rk ui --status` lists running viewers; "stop the viewer" ends the one this session
+started. For your Claude Code status line, add the output of `rk ui --statusline` to
 your status line command: a clickable `🔍rk:<port>` while a viewer of the
 current repo runs, nothing otherwise. Who can reach the viewer:
 [safety.md](safety.md).

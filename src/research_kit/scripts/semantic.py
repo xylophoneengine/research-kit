@@ -53,7 +53,7 @@ INSTALL: str = (
 UNSUPPORTED: str = "meaning-based search needs onnxruntime 1.32: not available on"
 NOT_INSTALLED: str = (
     "meaning-based search needs onnxruntime, tokenizers and numpy, which this "
-    f"rk does not have: {INSTALL}; then run rk semantic on again"
+    f"rk does not have: ask the user to run {INSTALL}; then run rk semantic on again"
 )
 
 
@@ -163,7 +163,8 @@ def unsupported(env: Mapping[str, str] | None = None) -> str:
     if _ints(e["python_version"])[:2] < (3, 11):
         return (
             f"{UNSUPPORTED} Python {e['python_version']} (needs 3.11 or newer); "
-            f"word search stays, or reinstall rk with Python 3.12: {INSTALL}"
+            "word search stays, or ask the user to reinstall rk with Python 3.12: "
+            f"{INSTALL}"
         )
     return ""
 

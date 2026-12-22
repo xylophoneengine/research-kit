@@ -286,6 +286,7 @@ def test_guards_match_claude_code() -> None:  # anti-goal: no second copy of a r
             ("rm x", "deny"), ("echo x > pm/ledger.jsonl", "deny"), ("ls", "none"),
             ("git clean -fd", "deny"), ("touch notes.txt", "none"),
             ("git worktree remove x", "ask"), ("git commit -m x", "none"),
+            ("git add pm/ledger.jsonl && git commit -m x", "deny"),
         )
     ] + [
         (vt, ct, {"file_path": p}, want)

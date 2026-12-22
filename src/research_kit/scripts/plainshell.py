@@ -1,9 +1,11 @@
 """The plain-shell proof of 0.3.2 W9 (D-412, D-418): the kit works from a shell with
-no agent tool. scripts/release_check.sh runs both parts on the export of the tip.
+no agent tool. scripts/release_check.sh runs the parts on the export of the tip.
 
   python3 -I plainshell.py scenario   gate part 1: a whole stage under RK_HARNESS=none
   python3 -I plainshell.py scan       gate part 2: no Claude Code name in what a
                                       plain-shell session reads
+  python3 -I plainshell.py size       gate part 3: the core AGENTS.md fits its size
+                                      limit as written for every setup
 
 Exit 0 when the part passes, 1 with one line per failure or hit. `scan_text` is the
 one denylist scan: the gate and the `rk task-brief` test (arch4 R10) import it.
@@ -11,12 +13,16 @@ one denylist scan: the gate and the `rk task-brief` test (arch4 R10) import it.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
+from importlib.machinery import ModuleSpec
 from pathlib import Path
+from types import ModuleType
 
 PKG: Path = Path(__file__).resolve().parents[1]  # research_kit/
 RK: Path = PKG / "scripts" / "rk.py"
@@ -157,7 +163,7 @@ def scenario(home: Path) -> list[str]:
     step(["git", "init", "-q", "-b", "main"])
     step(["git", "commit", "-q", "--allow-empty", "-m", "base"])
     caps: str = step([*rk, "caps"], "harness: none")
-    advisory: list[str] = re.findall(r"(?m)^guard .*: advisory$", caps)
+    advisory: list[str] = re.findall(r"(?m)^guard \S+: advisory: ", caps)
     if len(advisory) != GUARDS or "enforced" in caps:
         bad.append(f"rk caps: want {GUARDS} advisory guards and no enforced: {caps}")
     step([*rk, "init", "--kinds", "software", "--mode", "full", "--git", "user"])
@@ -185,17 +191,37 @@ def scenario(home: Path) -> list[str]:
     return bad
 
 
+def size(home: Path) -> list[str]:
+    """Gate part 3: one line per setup whose core AGENTS.md is over the limit."""
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk_core", RK)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {RK}")
+    rk: ModuleType = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rk)
+    sizes: dict[str, int] = {
+        k: len(text.encode("utf-8")) for k, text in rk.core_variants().items()
+    }
+    return [
+        f"template/AGENTS.md for {k} is {n} bytes, over {rk.CORE_MAX}"
+        for k, n in sizes.items() if n > rk.CORE_MAX
+    ]
+
+
+PARTS: dict[str, Callable[[Path], list[str]]] = {
+    "scan": scan, "scenario": scenario, "size": size,
+}
+
+
 def main(argv: list[str]) -> int:
-    if argv not in (["scan"], ["scenario"]):
-        print("usage: plainshell.py scan | scenario", file=sys.stderr)
+    if len(argv) != 1 or argv[0] not in PARTS:
+        print(f"usage: plainshell.py {' | '.join(PARTS)}", file=sys.stderr)
         return 2
     with tempfile.TemporaryDirectory(prefix="rk-plainshell-") as d:
-        home: Path = Path(d)
         try:
-            bad: list[str] = scan(home) if argv == ["scan"] else scenario(home)
-        except (RuntimeError, OSError, subprocess.SubprocessError) as err:
+            bad: list[str] = PARTS[argv[0]](Path(d))
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as err:
             bad = [str(err)]
-    what: str = "scan" if argv == ["scan"] else "scenario (RK_HARNESS=none)"
+    what: str = argv[0] + " (RK_HARNESS=none)" * (argv == ["scenario"])
     for b in bad:
         print(f"plain-shell {argv[0]}: {b}")
     if bad:

@@ -1,4 +1,4 @@
-<!-- research-kit-kind experiment: 2026-12-20a -->
+<!-- research-kit-kind experiment: 2026-12-21a -->
 # Kind: experiment
 
 Rules for projects that measure something (rig, instrument, simulator, lab
@@ -31,7 +31,6 @@ or calibration-source change. "Operator-run" means the user runs it.
 | 5 | calibrate (operator-run) | user + analyst | dated calibration file, explanation note, script, raw folder, generated numbers file | residual or linearity criteria from the spec are met |
 | 6 | measure (operator-run, config-driven) | user | run folders with start and end records, queue log | each run meets its per-run pass criteria or is moved aside |
 | 7 | analyse | analyst | write-once analysis folders, `pm/README.md` "Load-bearing numbers" and "Do not quote" updated | a critic confirmed labels against code; a rerun matches by hash |
-| 8 | close | lead | stage README, debt and handoff entries current | user says "close stage"; the core close checklist is done |
 
 ## Rules
 
@@ -63,7 +62,7 @@ or calibration-source change. "Operator-run" means the user runs it.
 
 19. Run output goes next to the script that made it, one folder per run, never to a default path of an older stage. Why: stale paths overwrite accepted data.
 20. A number carries its environment: library hash, scenario, n, units and convention label; decide a convention once, record it, and label everything, never convert. Why: two definitions once produced apparently conflicting numbers.
-21. Write tables as Arrow files, arrays as `.npz`, metadata as `.json`; the device's native log stays gitignored. Why: no pickle, formats must outlive the code.
+21. Write data files in the formats of `rk guide bench`; the device's native log stays gitignored. Why: formats must outlive the code.
 22. Write result files atomically (temp file, then rename). Why: a crash once corrupted a result.
 23. Analysis is a pure function of a frozen run file; its output folder is created once (never `exist_ok`) and records the source path, source sha256, tool version and every setting. Why: results stay traceable and nothing is overwritten.
 24. Never rerun analysis in place over frozen outputs: give the output directory an argument (default unchanged), rerun at a clean commit into a new folder, diff by hash. Why: an in-place rerun destroys the baseline.

@@ -1,11 +1,11 @@
-<!-- research-kit-kind paper: 2026-12-20a -->
+<!-- research-kit-kind paper: 2026-12-22a -->
 # Kind: paper
 
 Rules for writing a research paper: literature, writing stages, citations. They add to the core `AGENTS.md`; they never relax it. Stage folders are `pm/stages/NN-paper-<topic>/` (full mode); in light mode the stage table is a checklist only. Placeholder `<ID>` = paper id from the appendix.
 
 ## P0. Prerequisite: ARS skills (academic-research-skills)
 
-Paper pipeline runs on ARS, an optional skill pack of the agent tool. First session in a paper repo: lead checks it is present (`rk guide setup` says how in the tool in use). Absent: ask user to install (recommended) or proceed without ARS. Install and update are user-run (give the command in its own message). Never improvise the pipeline silently. Update announced: tell user; never update silently mid-stage. Why: a skill-pack change mid-stage changes what produced the deliverable.
+Paper pipeline runs on ARS, an optional skill pack of the agent tool. First session in a paper repo: lead checks it is present (`rk guide setup` says how in the tool in use). Absent: where that guide has install steps, ask user to install (recommended) or proceed without ARS; where it has none, run each stage by hand and tell the user. Install and update are user-run (give the command in its own message). Never improvise the pipeline silently. Update announced: tell user; never update silently mid-stage. Why: a skill-pack change mid-stage changes what produced the deliverable.
 
 ARS = default tool for every literature and writing stage. Use it, don't reinvent. Which step in which stage: table in P2 (only stage -> mode map). Mode names: ARS's `MODE_REGISTRY.md` (single source of truth); check names there when opening a stage.
 
@@ -46,7 +46,7 @@ Column `#` = order, not stage number (NN is the next free number, core 3.1). Ada
 
 `sr-screener` (ARS >= 3.23.0): only for systematic / scoping / rapid reviews, only on user request, as own stage `NNb` after a `deep-research` `systematic-review` (or `sr-screener` `protocol`) stage. Input = database exports (RIS / nbib / WoS / CSV) + protocol. Modes protocol -> pilot -> ta-screen -> ft-screen -> report. Its `literature_corpus` output becomes the passport (P5.8). `systematic-review` never hands over to it automatically.
 
-Freeze step at close (step 5 of the stage close checklist, `rk guide close`): from the draft stage on, freeze `paper/manuscript/versions/vNN_<label>/` (sr). Why: reviews and response letters cite a fixed text.
+Freeze step at close (step 5 of the stage close checklist, `rk guide close`): from the draft stage on, freeze `paper/manuscript/versions/vNN_<label>/` (lead). Why: reviews and response letters cite a fixed text.
 
 ## P3. Existing material to adopt
 
@@ -88,7 +88,7 @@ Claims (in addition to core 5.1-5.2):
 - DOIs verified via Crossref (DataCite for theses/datasets) before entering paper_ledger. Else `DOI unverified`.
 - PDF naming: `Author et al. - YEAR - Title.pdf`, in `paper/library/pdfs/`.
 - First line of paper_ledger = `Repo tag: <tag>` (P1 step 4). Every source filed in the reference manager and tagged with it. Tag = only link library entry <-> repo. Teammate adding an item sets the tag in the same call; item without tag = sync-check failure. Item already in library (other repo's tag): ADD this repo's tag (items carry several repo tags). Never remove or rename another repo's tag, never create a duplicate item.
-- paper_ledger row, PDF, reference-manager entry stay in sync. Each import pass appends `## Sync check (<date>)` (PDFs <-> `ok` rows 1:1; manager tag set = paper_ledger set; counts asserted by per-key checks, never from a capped search result). The checker is a script frozen in the stage's `code/`; it checks per key via the manager's local API across all libraries, accepts a PDF or EPUB child, and exempts group items from the file-child test.
+- paper_ledger row, PDF, reference-manager entry stay in sync. Each import pass appends `## Sync check (<date>)` (PDFs <-> `ok` rows 1:1; manager tag set = paper_ledger set; counts asserted by per-key checks, never from a capped search result). The checker is a script frozen in the stage's `code/`; it checks per key via the manager's local API across all libraries, accepts a PDF or EPUB child, and exempts group items from the file-child test. With the user's logged decision to work without attachments (`rk guide zotero`), no item needs a file child; the check then says so in its output, with the decision's id.
 - Single writer on paper_ledger at any time (import teammate; one-on-one the lead). Scans and audits end with `## Candidates for paper_ledger.md` in row format; every candidate row (any work named that is not yet in paper_ledger) carries the result of a manager lookup by DOI, then title, across all libraries, in the `reference-manager key/tag` cell: `<manager key>, PDF yes/no` or `not in manager`. The scanner only reports it. Never a new item for a work already in the manager: with a PDF/EPUB child no fetch (copy from manager storage); without a file, retrieval ladder from step 2 and attach to the existing item. Tagging and paper_ledger rows stay with the import teammate, who merges the candidates.
 - Open-access substitutes: separate paper_ledger row + separate manager item, cross-referenced. Cite original, read and quote substitute.
 
@@ -98,6 +98,8 @@ Zotero writes follow `rk guide zotero`: read it before any write; it names how a
 Rules to paste into every brief that touches the manager (the guide has the procedure):
 - Attach files only through the desktop client's own storage sync (WebDAV), never vendor cloud (quota). Write mode hybrid/web: do NOT attach; the tool may silently upload to cloud while its reply claims WebDAV.
 - New batch: attach ONE file first, verify it is not on the cloud (the guide's `/file` check). Any error mentioning quota or cloud storage: stop, report exact text.
+- Never add an item from a file path: that attaches the file, whatever `attach_mode` says.
+- With the user's logged decision to work without attachments nothing is attached anywhere in P5: the PDF stays in `paper/library/pdfs/`, and a fetch is closed when it lies there.
 - Group libraries: no attachments on group items (their files always sync through the vendor cloud). Tag only, file stays in `paper/library/pdfs/`, paper_ledger manager cell `KEY (group <id>) / <tag>`.
 - Writes (add, update, attach, collection edit) allow-listed in settings; anything else needs a user ask.
 - Tag search caps at 100 results: verify sync by per-key metadata or the local HTTP API.
@@ -106,12 +108,12 @@ Rules to paste into every brief that touches the manager (the guide has the proc
 
 ### P5.3 Retrieval ladder (every fetch brief)
 
+A teammate hands the copy, curl and move lines to the lead (core 1).
 1. Reference manager first (lookup by the row's manager key when it has one, else by DOI then title across all libraries; children check; if a PDF child exists, copy it from manager storage, never fetch). Reads never gated, writes are.
 2. Unpaywall / publisher OA link via curl.
 3. Browser automation (downloads land in `~/Downloads`; move into `paper/library/pdfs/`).
 4. On failure: `rk add fetch "<key>: <title>" --note "DOI ...; URL ...; file <target filename>; manager <key>" --desc "<what is missing, for a human>" --link <task id> --who <name>`. Open fetch entries are what the user still fetches by hand (STATUS.md "Open fetches"). When the PDF arrives, the import teammate attaches it, flips the paper_ledger status, and runs `rk close F-<n> --note "attached" --desc "<which paper was attached, for a human>"`. No pointer row anywhere else.
 A fetch the user cannot obtain and accepts as unread: `rk drop F-<n> --note "<what was tried>" --desc "<why it is given up, for a human>" --link D-<m>` (D-<m> = the user's decision; AGENTS.md 5.4). Why: given up = dropped plus the user's decision; shelved (`rk shelve`, known, not planned now) is not given up, and either tells a later session it was not forgotten.
-Never use paywall-circumvention sites, nor a tool that falls back to one: `paper_download` (paper-download MCP) routes to a shadow-library fallback, so nobody calls it, and every fetcher brief says so. Why: its reply does not show which route it took; a call can already be the violation.
 A file the user supplied (their own download, a forwarded PDF): before briefing its import, check page 1 and the last page for a site stamp (`pdftotext -f 1 -l 1`, then the last page) and ask the user once if one shows. No import until they answered. Why: the user may not know a first search hit was a circumvention site, and an import done before the answer made the later decision false.
 Fetcher reporting `FAILED` for a PDF already in the manager = brief error.
 

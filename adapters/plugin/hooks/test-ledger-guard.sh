@@ -377,7 +377,7 @@ t none Agent prompt 'write it to out/report.md'
 # Every edit is refused, and its reason ends with the install line; a team brief is refused
 # (rk brief-check cannot run) with the install line where a ledger is (a linked worktree
 # finds the main checkout's ledger without rk); a chat message passes
-I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if you would rather go without rk, turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
+I7='[research-kit] rk is not installed: ask the user to run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if the user would rather go without rk, they turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
 NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
 # 0.3.2 (D-421): no rk at all (no RK_HOOK_BIN either): the launcher refuses on its own
@@ -436,6 +436,182 @@ tj none Agent "$(jq -n --arg v "$tbtext" '{prompt:$v}')"
 tj none SendMessage "$(jq -n --arg v "$tbtext" '{message:$v}')"
 tj deny Agent "$(jq -n --arg v "$tbbad" '{prompt:$v}')"
 tj deny SendMessage "$(jq -n --arg v "$tbbad" '{message:$v}')"
+
+# ---- no commit that holds only pm/ledger.jsonl ------------------------------------
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_AUTHOR_NAME=pat GIT_AUTHOR_EMAIL=pat@example.invalid
+export GIT_COMMITTER_NAME=pat GIT_COMMITTER_EMAIL=pat@example.invalid
+C="$(mktemp -d)"; B="$C/base"
+mkdir -p "$B/pm" "$B/sub"; cp "$R/pm/ledger.jsonl" "$B/pm/ledger.jsonl"
+for f in a.txt b.txt sub/c.txt; do echo 1 > "$B/$f"; done
+echo '*.log' > "$B/.gitignore"
+git -C "$B" init -q; git -C "$B" add -A; git -C "$B" commit -qm base
+# rp <name> <file>...: a copy of the base repo with these files changed (or new)
+rp() { local d="$C/$1" f; shift; cp -R "$B" "$d"; for f in "$@"; do echo >> "$d/$f"; done; }
+rp clean; rp led pm/ledger.jsonl; rp both pm/ledger.jsonl a.txt; rp new pm/ledger.jsonl n.txt
+rp staged pm/ledger.jsonl; git -C "$C/staged" add -A
+rp stagedboth pm/ledger.jsonl a.txt; git -C "$C/stagedboth" add -A
+rp stagedplus pm/ledger.jsonl a.txt; git -C "$C/stagedplus" add pm/ledger.jsonl
+rp merge; git -C "$C/merge" checkout -q -b side; echo 2 > "$C/merge/b.txt"
+git -C "$C/merge" commit -qam side; git -C "$C/merge" checkout -q -
+git -C "$C/merge" merge -q --no-ff --no-commit side >/dev/null 2>&1
+rp mergeled; git -C "$C/mergeled" checkout -q -b side; echo >> "$C/mergeled/pm/ledger.jsonl"
+git -C "$C/mergeled" commit -qam side; git -C "$C/mergeled" checkout -q -
+git -C "$C/mergeled" merge -q --no-ff --no-commit side >/dev/null 2>&1
+mkdir -p "$C/fresh/pm"; cp "$B/pm/ledger.jsonl" "$C/fresh/pm/"; git -C "$C/fresh" init -q
+rp local pm/ledger.jsonl; git -C "$C/local" rm -q --cached pm/ledger.jsonl
+git -C "$C/local" commit -qm untrack; echo 'pm/' >> "$C/local/.git/info/exclude"
+mkdir -p "$C/norepo/pm"; cp "$B/pm/ledger.jsonl" "$C/norepo/pm/"
+# c <deny|none> <repo> <command>: the lead's command run in that repo
+c() {
+  local got
+  got="$(jq -n --arg d "$C/$2" --arg v "$3" '{tool_name:"Bash",tool_input:{command:$v},cwd:$d}' |
+    CLAUDE_PROJECT_DIR="$C/$2" "$BASH" "$G" |
+    jq -r '.hookSpecificOutput | select(.permissionDecision) | "\(.permissionDecision) \(.permissionDecisionReason)"')"
+  case "$1:$got" in
+    none:) ;;
+    deny:"deny "*"only pm/ledger.jsonl"*"next work commit"*) ;;
+    *) echo "FAIL want=$1 got=${got:-none} in $2: $3"; fail=1;;
+  esac
+}
+# what is staged
+c deny staged 'git commit -m x'
+c deny staged 'git commit'
+c deny staged 'git commit -qsm "pm/x a.txt"'
+c deny staged 'git commit --message "log" --author "p <p>" --no-verify'
+c deny staged 'git commit -F /tmp/msg'
+c deny staged 'git commit --fixup HEAD'
+c deny staged $'git commit -m "$(cat <<\'EOF\'\nlog a decision\nEOF\n)"'
+c deny staged 'git status --short && git commit -m x && git push'
+c deny staged "cat > /tmp/exp-msg <<'EOF'
+text
+EOF
+git commit -F /tmp/exp-msg"
+c deny clean "git -C $C/staged commit -m x"
+c deny clean "cd $C/staged && git commit -m x"
+c deny stagedplus 'git commit -m x'
+for h in codex opencode; do  # Vibe: test_vibe_hook.py
+  export RK_HARNESS="$h"
+  c deny staged 'git commit -m x'; c none stagedboth 'git commit -m x'
+  unset RK_HARNESS
+done
+# -a, a path, a git add before it on the line
+c deny led 'git commit -am x'
+c deny led 'git commit --all -m x'
+c deny led 'git commit -m x pm/ledger.jsonl'
+c deny led 'git commit -m x -- pm'
+c deny led 'cd sub && git commit -m x ../pm/ledger.jsonl'
+c deny led 'git add pm/ledger.jsonl && git commit -m x'
+c deny led 'git add -A && git commit -m x'
+c deny led 'git add . && git commit -m x'
+c deny led 'git add -u; git commit -m x'
+c deny led 'git add pm; git commit -m x'
+c deny both 'git add pm/ledger.jsonl && git commit -m x'
+c deny both 'git commit -m x pm/ledger.jsonl'
+c deny both 'git commit --only pm/ledger.jsonl -m x'
+c deny stagedboth 'git commit -m x -- pm/ledger.jsonl'
+c deny new 'git add -u && git commit -m x'
+c deny new 'git commit -am x'
+c deny fresh 'git add pm/ledger.jsonl && git commit -m first'
+# the second commit of a line, and an rk command that changes the ledger before it
+c deny both 'git add a.txt && git commit -m a && git add pm/ledger.jsonl && git commit -m log'
+c deny both 'git commit -m a a.txt && git commit -am log'
+c deny clean 'rk add decision t --owner user --desc d && git add pm/ledger.jsonl && git commit -m log'
+c deny clean 'rk close T-1 --note n --desc d && git commit -am log'
+c deny clean 'rk close T-1 --note n --desc d | tail -1; git commit -m log pm/ledger.jsonl'
+# passed: other files go with it
+c none stagedboth 'git commit -m x'
+c none both 'git commit -am x'
+c none both 'git add -A && git commit -m x'
+c none both 'git add a.txt pm/ledger.jsonl && git commit -m x'
+c none new 'git add -A && git commit -m x'
+c none new 'git add n.txt pm/ledger.jsonl && git commit -m x'
+c none stagedplus 'git commit -m x -a'
+c none stagedplus 'git commit -m x --include a.txt'
+c none both 'git add a.txt && git commit -m pm/ledger.jsonl'
+c none both 'rk close T-1 --note n --desc d && git add a.txt pm/ledger.jsonl && git commit -m x'
+# passed: the ledger does not go in at all, or nothing does
+c none clean 'git commit -m x'
+c none led 'git commit -m x'
+c none stagedboth 'git commit -m x a.txt'
+c none clean 'git commit --allow-empty -m x'
+# passed: an amend, a merge in progress, a run that commits nothing
+c none staged 'git commit --amend --no-edit'
+c none staged 'git commit --am -m x'
+c none mergeled 'git commit --no-edit'
+c none merge 'git add pm/ledger.jsonl && git commit --no-edit'
+c none staged 'git commit --dry-run'
+c none staged 'git commit -p -m x'
+# passed: an earlier command may add files, or git cannot say
+c none clean 'git merge --no-ff --no-commit side && git add pm/ledger.jsonl && git commit -m m'
+c none staged './stage.sh && git commit -m x'
+c none staged 'echo 2 > a.txt && git add a.txt && git commit -m x'
+c none staged 'git mv a.txt d.txt && git commit -m x'
+c none clean 'rk stage-open S-1 && git add -A && git commit -m x'
+c none clean 'rk add stage software-x --open --desc d && git add -A && git commit -m x'
+c none led 'git add -f x.log pm/ledger.jsonl && git commit -m x'
+c none led 'git add "$F" pm/ledger.jsonl && git commit -m x'
+c none staged 'cd "$D" && git commit -m x'
+c none norepo 'git commit -am x'
+c none local 'rk close T-1 --note n --desc d && git commit -am x'
+c none staged 'echo git commit -m x'
+# passed: options, variables and config the guard does not know may bring files in
+c none led 'git add --chmod=+x a.txt pm/ledger.jsonl && git commit -m x'
+c none led 'git add --renormalize . && git commit -m x'
+c none led 'git add --frobnicate pm/ledger.jsonl && git commit -m x'
+c none staged 'git commit --frobnicate -m x'
+c none staged 'GIT_INDEX_FILE=/tmp/other git commit -m x'
+c none staged 'env GIT_INDEX_FILE=/tmp/other git commit -m x'
+c none staged "GIT_DIR=$C/both/.git; git commit -am x"
+c none led "export GIT_DIR=$C/both/.git GIT_WORK_TREE=$C/both; git commit -am x"
+c none led "git -c core.worktree=$C/both commit -am x"
+c none led 'git diff --output=p.diff && git add -A && git commit -m x'
+# a file staged and changed again goes into the first commit and, with -a, the second
+rp twice pm/ledger.jsonl a.txt; git -C "$C/twice" add a.txt; echo >> "$C/twice/a.txt"
+c none twice 'git commit -m one && git commit -am two'
+# the ones it does know are still judged
+c deny led 'git add -Av && git commit -m x'
+c deny led 'git add --verbose --ignore-errors . && git commit -m x'
+c deny led 'git add --update && git commit -qnm x'
+c deny led 'export LANG=C; git commit -am x'
+c deny led 'git -c user.name=p --no-pager commit -am x'
+c deny staged 'git commit --signoff --quiet --allow-empty --no-edit -m x'
+# passed: the ledger leaves git (the step before rk sync --pm local)
+rp untrack; git -C "$C/untrack" rm -q --cached pm/ledger.jsonl
+c none untrack 'git commit -m "pm is local"'
+# passed: a cherry-pick, revert, rebase or am that stopped and is being finished
+O="$C/ops"; cp -R "$B" "$O"; M="$(git -C "$O" rev-parse --abbrev-ref HEAD)"
+git -C "$O" checkout -q -b side; echo x >> "$O/pm/ledger.jsonl"; git -C "$O" commit -qam side
+git -C "$O" checkout -q "$M"
+for l in y z; do echo $l >> "$O/pm/ledger.jsonl"; git -C "$O" commit -qam "main $l"; done
+op() { # op <name> <git words>...: a copy of ops where that git command stopped
+  local n="$1"; shift; cp -R "$O" "$C/$n"; git -C "$C/$n" "$@" >/dev/null 2>&1
+  echo done >> "$C/$n/pm/ledger.jsonl"
+  c none "$n" 'git add pm/ledger.jsonl && git commit --no-edit'
+}
+op pick cherry-pick side; op revert revert --no-edit HEAD~1
+op rebase rebase "$M" side; op rebaseapply rebase --apply "$M" side
+op rebaseexec rebase --exec false HEAD~1
+git -C "$O" format-patch -1 side --stdout > "$C/side.patch"; op am am "$C/side.patch"
+cp -R "$O" "$C/noop"; echo more >> "$C/noop/pm/ledger.jsonl"  # the control: none of them
+c deny noop 'git add pm/ledger.jsonl && git commit --no-edit'
+# a git that is slow is asked once, not once per git add (a clean filter that sleeps)
+rp slow pm/ledger.jsonl; echo '* filter=nap' > "$C/slow/.git/info/attributes"
+git -C "$C/slow" config filter.nap.clean 'sleep 6; cat'
+t0=$SECONDS
+c none slow 'git add a.txt; git add b.txt; git add sub; git add pm; git commit -m x'
+[ $((SECONDS - t0)) -le 4 ] || { echo "FAIL slow git took $((SECONDS - t0)) s"; fail=1; }
+# one time budget for the check of a line: a git just under the limit of one call, five adds
+SG="$(mktemp -d)"
+printf '#!/bin/sh\ncase "$*" in *" status "*) sleep 1.5;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$SG/git"
+chmod +x "$SG/git"
+t0=$SECONDS
+(PATH="$SG:$PATH"; c none both 'git add a.txt; git add b.txt; git add sub; git add a.txt; git add pm; git commit -m x'; exit "$fail") || fail=1
+[ $((SECONDS - t0)) -le 5 ] || { echo "FAIL the check of one line took $((SECONDS - t0)) s"; fail=1; }
+# the refusal names the way out for a pull that stops over the open ledger
+case "$(jq -n --arg d "$C/staged" '{tool_name:"Bash",tool_input:{command:"git commit -m x"},cwd:$d}' |
+  CLAUDE_PROJECT_DIR="$C/staged" "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')" in
+  *"git pull"*"--autostash"*) ;; *) echo "FAIL the refusal names no way out for a pull"; fail=1;; esac
 
 [ "$fail" = 0 ] && echo "ledger guard tests ok"
 exit "$fail"

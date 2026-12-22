@@ -2,7 +2,7 @@
 
 Never delete files in a repo. Move them to the waste dir with the helper (`pm/waste/` if the repo has a `pm/` folder, else `WASTE/`); the user reviews and empties it.
 
-**Who runs it: only the lead (main session; under `Git policy: integrator commits` each session's lead, for its own team).** Teammates and subagents never run the helper and never delete: their permission prompts do not reach the owner. A teammate lists each file in its report as one line at column 0 (no bullet, indent or backticks): `TO-WASTE: <repo-relative path> -- <reason>`, and adds `TO-WASTE: <n>` to its message to the lead when n > 0. The lead collects the items with `grep -h '^TO-WASTE: ' <reports>/*.md` and runs the helper once for all of them (the user approves that one call).
+**Who runs it: only the lead (main session; under `Git policy: integrator commits` each session's lead, for its own team).** Teammates and subagents never run the helper and never delete: their permission prompts do not reach the owner. A teammate lists each file in its report as one line at column 0 (no bullet, indent or backticks): `TO-WASTE: <repo-relative path> -- <reason>`, and adds `TO-WASTE: <n>` to its message to the lead when n > 0. The lead collects the items with `grep -h '^TO-WASTE: ' <this wave's report files>` (never `*.md`: the briefs beside them hold such a line too) and runs the helper once for all of them, with the user's yes: at the tool's own prompt, or asked for first where there is none.
 
 The helper ships with rk; this is its installed path:
 
@@ -10,10 +10,10 @@ The helper ships with rk; this is its installed path:
 bash {{PATH:waste.sh}} <who> "<reason>" <path> [<path> ...]
 ```
 
-- The repo root is the git toplevel of each path itself, not of the cwd: call it from any cwd with absolute paths. A path outside any git repo is refused (non-zero exit).
+- The repo root is the git toplevel of each path itself, not of the cwd: call it from any cwd with absolute paths. Without git it is the nearest parent folder that holds `pm/ledger.jsonl` (never the home folder). A path with neither is refused (non-zero exit).
 - Each path lands at `<waste dir>/<UTC stamp>/<original relative path>`; nothing is overwritten.
 - One row per path is appended to `<waste dir>/LEDGER.md`: `| when | who | from | to | reason |`.
-- Refuses (non-zero exit): missing paths and paths outside the repo or already in the waste dir; the repo, `pm/` and waste roots and the ledger; `.git`, `.claude`, `.gitignore`, `.env*` and folders holding them; symlinks; rk's own package dir (the user's way out: `git clean` / `git restore`); a waste dir git does not ignore (`rk sync --write` fixes it).
+- Refuses (non-zero exit): missing paths and paths outside the repo or already in the waste dir; the repo, `pm/` and waste roots and the ledger; `.git`, `.claude`, `.gitignore`, `.env*` and folders holding them; a folder it cannot read in full; symlinks; rk's own package dir (the user's way out: `git clean` / `git restore`); a waste dir git does not ignore (`rk sync --write` fixes it).
 - A teammate never runs it: the delete guard (`rk caps`) refuses a teammate's run where the tool enforces it; where the guard is advisory the rule holds the same.
 - Restore: `mv <waste dir>/<stamp>/<rel> <rel>` and note it under the ledger table.
 - `<who>`: the requesting teammate's name (or `lead`, `user`). `<reason>`: one short line. Neither may contain `|`.

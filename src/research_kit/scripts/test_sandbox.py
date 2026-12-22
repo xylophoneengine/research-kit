@@ -16,6 +16,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -122,7 +123,7 @@ def test_usage() -> None:
         capture_output=True,
     )
     assert p.returncode == 0 and p.stdout.startswith(
-        "usage: rk run [-C <task worktree>] -- <command>"
+        "usage: rk run [-C <task worktree>] [--who <name>] -- <command>"
     ), p
     for args in (["-C"], ["-C", "x"], ["-C", "x", "python3"], ["-C", "x", "--"]):
         assert sb.main(args) == 2, args
@@ -464,6 +465,92 @@ def test_cache_variables_point_to_a_run_folder() -> None:
     assert not os.path.exists(run_dir), "the run folder outlived the run"
 
 
+def test_uv_run_with_a_cache_the_run_cannot_write() -> None:
+    """DB-283: a UV_CACHE_DIR the caller exported (outside the write area) stopped
+    `uv run` ("Could not acquire lock"); a synced project runs in a task worktree
+    and temp-only. No network: the project has no packages to install."""
+    uv: str | None = shutil.which("uv")
+    if not SANDBOXED or uv is None:
+        print("SKIP test_uv_run_with_a_cache_the_run_cannot_write: needs uv and an "
+              "OS sandbox")
+        return
+    main, wt, out = worktree()
+    tmp: Path = out.parent / "tmp"
+    tmp.mkdir()
+    (wt / "pyproject.toml").write_text(
+        '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.9"\n'
+    )
+    old: str | None = os.environ.get("UV_CACHE_DIR")
+    try:
+        os.environ["UV_CACHE_DIR"] = str(out.parent / "sync-cache")
+        subprocess.run([uv, "sync", "-q", "--offline", "--python", PY], cwd=wt,
+                       check=True)
+        os.environ["UV_CACHE_DIR"] = str(out)
+        for top in (wt, None):
+            rc: int = sb.run([uv, "run", "python", "-c", "pass"], top, [tmp], str(wt))
+            assert rc == 0, (top, rc)
+    finally:
+        if old is None:
+            os.environ.pop("UV_CACHE_DIR", None)
+        else:
+            os.environ["UV_CACHE_DIR"] = old
+    assert not list(out.iterdir()), "uv wrote to the caller's cache"
+
+
+def test_temp_only_run_moves_the_project_caches() -> None:
+    """DB-286: ruff and mypy fail when they cannot write their cache next to the
+    code, so a temp-only run points both to the run's temp folder; in a task
+    worktree they keep the project's own (warm) cache."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    code: str = (
+        "import os; print(*(os.environ.get(n, '-') for n in "
+        "('RUFF_CACHE_DIR', 'MYPY_CACHE_DIR')))"
+    )
+    p: subprocess.CompletedProcess[str] = rk_run(["--", PY, "-c", code], out)
+    dirs: list[str] = p.stdout.split()
+    assert len(dirs) == 2 and all("/rk-run-" in d for d in dirs), p
+    # in a task worktree neither is set, also when the caller exported one: a folder
+    # outside the write area stops ruff
+    names: tuple[str, ...] = ("RUFF_CACHE_DIR", "MYPY_CACHE_DIR")
+    old: dict[str, str | None] = {n: os.environ.get(n) for n in names}
+    try:
+        for value in (None, str(out)):
+            for n in names:
+                if value is None:
+                    os.environ.pop(n, None)
+                else:
+                    os.environ[n] = value
+            p = rk_run(["--", PY, "-c", code], wt)
+            assert p.returncode == 0 and p.stdout.split() == ["-", "-"], (value, p)
+    finally:
+        for n, v in old.items():
+            if v is None:
+                os.environ.pop(n, None)
+            else:
+                os.environ[n] = v
+
+
+def test_who_is_taken_and_not_passed_on() -> None:
+    """DB-287: teammates add --who <name> to every rk command: rk run takes it
+    before the `--`, on either side of -C, and the command sees nothing of it; a
+    --who after the `--` is the command's own."""
+    if not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    show: list[str] = [PY, "-c", "import os, sys; print(os.getcwd(), sys.argv[1:])"]
+    for args in (["--who", "sr1", "-C", str(wt)], ["-C", str(wt), "--who", "sr1"],
+                 ["--who=sr1", "-C", str(wt)]):
+        p: subprocess.CompletedProcess[str] = rk_run([*args, "--", *show, "a"], out)
+        assert p.returncode == 0 and p.stdout.strip() == f"{wt} ['a']", (args, p)
+    p = rk_run(["--who", "sr1", "--", *show, "--who", "x"], wt)
+    assert p.returncode == 0 and p.stdout.strip() == f"{wt} ['--who', 'x']", p
+    for bad in (["--who"], ["--who", "sr1"], ["--who", "--", "true"],
+                ["--who", "sr1", "true"], ["-C", "a", "-C", "b", "--", "true"]):
+        assert sb.main(bad) == 2, bad
+
+
 def test_exit_codes() -> None:
     if not SANDBOXED:
         return
@@ -724,8 +811,12 @@ def test_guard_passes_one_rk_run_dash_c_line() -> None:
         "rk run -C '/nowhere/my wt' -- python3 a.py",
         "rk run -C ../wt -- python3 a.py 2>&1 | tail -5",
         "rk run -C /nowhere/wt -- python3 a.py | grep -v PASS",
+        "rk run --who sr1 -C /nowhere/wt -- python3 a.py",  # DB-287
+        "rk run -C /nowhere/wt --who sr1 -- sh -c 'cat *.txt'",
     ]
     refused: list[str] = [
+        "rk run --who sr1 -C $WT -- python3 a.py",
+        "rk run --who $WHO -- python3 a.py",
         "rk run -C $(pwd) -- python3 a.py",
         "rk run -C `pwd` -- python3 a.py",
         "rk run -C $WT -- python3 a.py",

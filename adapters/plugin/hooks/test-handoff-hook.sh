@@ -328,7 +328,7 @@ pv="$(jq -r .version "$CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json")"
 VB="$(mktemp -d)/rk"
 printf '#!/bin/sh\n[ "$1" = --version ] && { echo "rk 9.9.9"; exit 0; }\nexec "%s" "$@"\n' "$RK_BIN" > "$VB"; chmod +x "$VB"
 out="$(RK_BIN="$VB" bash "$H" start)"
-has r7 "[research-kit] the plugin is $pv but rk is 9.9.9: update both" "$out"; has r7 "uv tool upgrade research-kit" "$out"
+has r7 "[research-kit] the plugin is $pv but rk is 9.9.9: ask the user to update both" "$out"; has r7 "uv tool upgrade research-kit" "$out"
 [ "$(printf '%s\n' "$out" | grep -c 'the plugin is ')" = 1 ] || { echo "FAIL r7: not one version line"; fail=1; }
 has r7 "T-1" "$out"
 out="$(bash "$H" start)"; lacks r7-same "the plugin is " "$out"
@@ -338,7 +338,7 @@ for v in 'echo "usage: rk [-h]" >&2; exit 2' 'echo "something else"; exit 0'; do
   OB="$(mktemp -d)/rk"
   printf '#!/bin/sh\n[ "$1" = --version ] && { %s; }\nexec "%s" "$@"\n' "$v" "$RK_BIN" > "$OB"; chmod +x "$OB"
   out="$(RK_BIN="$OB" bash "$H" start)"
-  has f4 "[research-kit] rk at $OB is not research-kit's rk or too old: run \"uv tool install git+https://github.com/xylophoneengine/research-kit\"" "$out"
+  has f4 "[research-kit] rk at $OB is not research-kit's rk or too old: ask the user to run \"uv tool install git+https://github.com/xylophoneengine/research-kit\"" "$out"
   lacks f4 "the plugin is " "$out"
 done
 # crit1 m6: the rk() line quotes the path for the shell: a ' " $ or ` in it stays literal
@@ -395,7 +395,7 @@ r2="$(grep -n -E '(^|[^[:alnum:]_])(rk|recall|ledger|rkindex|story|notes|ui|vect
 [ -z "$r2" ] || { echo "FAIL r2: core path named: $r2"; fail=1; }
 # R5 / R6 (D-297): rk missing. Start: the user sees the install line (systemMessage) and the
 # session gets it as context; no function line, no start block; exit 0
-I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if you would rather go without rk, turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
+I7='[research-kit] rk is not installed: ask the user to run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if the user would rather go without rk, they turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
 # 0.3.2 (D-421 "Off without rk"): the start notice also names what else is off until rk runs
 # (D-537: edits and shell commands but a plain read)
 OFF='Also off until then: every edit and every shell command but a plain read (ls, cat, grep, git log and the like), the compaction handoff lines and the kit notice.'
@@ -496,6 +496,41 @@ has wt-auto "State file written by this compact" "$out"; has wt-auto "$WK/auto-"
 printf '# a\n' > "$K/auto-20300101T000000Z.md"; touch "$K/auto-20300101T000000Z.md"
 out="$(printf '%s' "$inn" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"; lacks auto-other-session "State file written" "$out"
 out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" post)"; has auto-no-sid "State file written" "$out"
+# DB-292: an automatic compact is named as one (the trigger PreCompact got, kept in the state
+# file); a teammate's state file is not the lead's; the file's age is said as it is
+AT="$(mktemp -d)"; mkdir -p "$AT/pm"; : > "$AT/pm/ledger.jsonl"; AK="$AT/pm/handoffs/compact"
+cj() { printf '{"session_id": "kkkkkkkk-hook-test"%s}' "${2:-}" | CLAUDE_PROJECT_DIR="$AT" bash "$H" "$1"; }
+state() { for x in "$AK"/auto-*.md; do echo "$x"; done | tail -n 1; }
+AUTO="This compact was automatic"
+out="$(cj pre ', "trigger": "auto"')"; has trig-pre "Instructions for this summary" "$out"
+has trig-file "trigger: auto" "$(cat "$(state)")"
+out="$(cj post)"; has trig-auto "$AUTO" "$out"; has trig-auto "no /compact is needed now" "$out"
+has trig-age "as of that time, not of the compact" "$out"; has trig-age "may miss what came after" "$out"
+lacks trig-age "status as of the compact" "$out"
+out="$(cj post ', "agent_id": "ajr1-1"')"; lacks trig-agent-post "$AUTO" "$out"
+sleep 1; cj pre ', "trigger": "manual"' >/dev/null; mf="$(state)"
+out="$(cj post)"; lacks trig-manual "$AUTO" "$out"; has trig-manual "$mf" "$out"
+sleep 1; cj pre ', "trigger": "auto", "agent_id": "ajr1-1"' >/dev/null
+out="$(cj post)"; lacks trig-agent "$AUTO" "$out"; has trig-agent "$mf" "$out"
+out="$(cj post ', "agent_id": "ajr1-1"')"; has trig-own "$(state)" "$out"; lacks trig-own "$AUTO" "$out"
+# a pane teammate is a session of its own, without agent_id: its process tells (as in
+# test-ledger-guard.sh); a lead started with --agent still names the compact
+fake() { # fake <args>: pid of a process whose command line holds the args
+  python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
+  local p=$! i=0
+  while [ $i -lt 50 ] && ! ps -o args= -p "$p" | grep -q -e "$1"; do sleep 0.1; i=$((i + 1)); done
+  echo "$p"
+}
+pj() { # pj <CLAUDE_PID> <mode> <more input>
+  printf '{"session_id": "pppppppp-hook-test", "agent_type": "general-purpose"%s}' "${3:-}" |
+    CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID=pppppppp-hook-test CLAUDE_PROJECT_DIR="$AT" bash "$H" "$2"; }
+TP="$(fake --agent-id m@t --agent-name m --team-name t)"; LP="$(fake --agent general-purpose)"
+sleep 1; pj "$TP" pre ', "trigger": "auto"' >/dev/null; mf="$(state)"
+out="$(pj "$TP" post)"; lacks trig-pane "$AUTO" "$out"; has trig-pane "State file written" "$out"; has trig-pane "$mf" "$out"
+out="$(pj "$LP" post)"; has trig-pane-lead "$AUTO" "$out"
+kill "$TP" "$LP" 2>/dev/null
+sleep 1; cj pre ', "trigger": "auto\n## x"' >/dev/null; lacks trig-odd "trigger:" "$(cat "$(state)")"
+out="$(cj post)"; lacks trig-unknown "$AUTO" "$out"; has trig-unknown "$(state)" "$out"
 # DB-113 F6: a stage without an NN code has the token S-<n>: handoff and auto file carry it
 Q="$(mktemp -d)"; mkdir -p "$Q/pm/handoffs/compact" && : > "$Q/pm/ledger.jsonl"
 python3 -I "$RK" add stage old-x --imported --source a:1 --status open --owner lead --repo "$Q" >/dev/null

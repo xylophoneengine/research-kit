@@ -1644,8 +1644,8 @@ def test_multi_id_call_refusals_listed_with_the_rest() -> None:
         assert lrun(repo, "set", "DB-1", "--desc", "one")[0] == 0
         assert lrun(repo, "close", "DB-1", "--note", "n")[0] == 0
         desc: str = (
-            "error: --desc describes one entry: give one ID, or `rk set ID --desc` "
-            "for each\n"
+            "error: --desc describes one entry: give one ID, and run the command "
+            "once per ID\n"
         )
         out: str = raw_refused(
             repo, "close", "DB-1", "DB-2", "X-9", "--note", "n", "--desc", "y"
@@ -1670,7 +1670,8 @@ def test_multi_id_call_refusals_listed_with_the_rest() -> None:
         # set: the same
         out = raw_refused(repo, "set", "DB-1", "DB-2", "X-9", "--title", "t")
         assert out == (
-            "error: no such entry X-9\nerror: --title sets one entry: give one ID\n"
+            "error: no such entry X-9\nerror: --title sets one entry: give one ID, "
+            "and run the command once per ID\n"
         ), out
         out = raw_refused(repo, "set", "DB-2", "X-9", "--stage", "S-9")
         assert out == (
@@ -2405,9 +2406,24 @@ def _rk_token(repo: Path, cache: Path, **extra: str) -> str:
     return r.stdout
 
 
+def no_ps(name: str) -> bool:
+    """True, with a printed reason, when the OS refuses to start ps: the test is
+    skipped (DB-284: macOS starts no setuid program inside a sandbox, as rk run's)."""
+    try:
+        subprocess.run(["/bin/ps"], capture_output=True, check=False)
+    except PermissionError:
+        print(f"SKIP {name}: ps cannot start here (inside a macOS sandbox)")
+        return True
+    except OSError:  # no /bin/ps: the test says what is wrong
+        pass
+    return False
+
+
 def test_vibe_session_lookup() -> None:  # 0.3.5 T1, W3, K1
     """A child rk walks up its parents to the nearest pid with a vibe/<pid>.json and
     uses its id; broken JSON, a missing folder, an id that is no string: ''."""
+    if no_ps("test_vibe_session_lookup"):
+        return
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         cache: Path = Path(d) / "cache"
@@ -3220,7 +3236,7 @@ def test_merge_commit_files_and_unmerged_close_warning() -> None:  # B2
         code, out, err = raw_err(repo, "start", "T-4")  # the start note (n4)
         assert err == (
             "note: running ends with rk staged, then rk land (work on a branch), "
-            "or rk close (work on the base branch); staged and close need --desc\n"
+            "or rk close (landed, or no branch); staged and close need --desc\n"
         ), err
         code, out, err = raw_err(repo, "close", "T-4", "--note", "n", "--desc", "x")
         assert code == 0 and err == "", err
@@ -3262,8 +3278,8 @@ def test_desc_with_several_ids_is_refused() -> None:  # crit1 m5
         lrun(repo, "add", "task", "b", "--note", "n")
         out = raw_refused(repo, "staged", "T-1", "T-2", "--note", "s", "--desc", "Both.")
         assert out == (
-            "error: --desc describes one entry: give one ID, or `rk set ID --desc` "
-            "for each\n"
+            "error: --desc describes one entry: give one ID, and run the command "
+            "once per ID\n"
         ), out
         assert lrun_raw(repo, "staged", "T-1", "--note", "s", "--desc", "One.")[0] == 0
         assert lrun_raw(repo, "staged", "T-2", "--note", "s", "--desc", "Two.")[0] == 0
@@ -5724,6 +5740,88 @@ def test_doctor_imported_missing_refs_counted() -> None:
         ], out
 
 
+def test_core_values() -> None:
+    """The three axes of the core AGENTS.md, "" for what the kit does not know."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        agents: Path = repo / "AGENTS.md"
+        cfg: Path = repo / "pm/config.json"
+
+        def app(*lines: str) -> None:
+            agents.write_text(
+                "Mode: light\nGit policy: integrator commits\n"  # not the appendix
+                "## Project appendix (kept)\n\n" + "\n".join(lines) + "\n"
+            )
+
+        agents.unlink(missing_ok=True)
+        assert L.core_values(repo) == {"git": "", "mode": "", "pm": "tracked"}
+        for policy in ("user", "orchestrator", "integrator"):
+            for mode in ("full", "light"):
+                for pm in ("local", "tracked"):
+                    app(f"Mode: {mode}", f"Git policy: {policy} commits")
+                    cfg.write_text(json.dumps({"pm": pm}))
+                    assert L.core_values(repo) == {
+                        "git": policy, "mode": mode, "pm": pm
+                    }, (policy, mode, pm)
+        app("Mode:  full ", "Git policy: user commits (asked in May)", "Mode: light")
+        assert L.appendix_values(agents.read_text()) == {"git": "user", "mode": "full"}
+        app("Mode: heavy", "Git policy: users commits", "Git policy: user commits")
+        cfg.write_text("{")
+        assert L.core_values(repo) == {"git": "", "mode": "", "pm": ""}
+        agents.write_text("Mode: full\nGit policy: user commits\n")  # no appendix
+        assert L.appendix_values(agents.read_text()) == {"git": "", "mode": ""}
+
+
+def test_light_mode_refuses_new_and_opened_stages() -> None:
+    """Light mode has no stages: rk add stage (planned or --open) and rk stage-open
+    refuse, name rk upgrade and leave ledger and folders alone. A stage from before
+    stays readable and closes; imported history and an unknown mode pass."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        agents: Path = repo / "AGENTS.md"
+        lrun(repo, "add", "stage", "paper-old", "--open")  # S-1, no mode line yet
+        lrun(repo, "add", "stage", "paper-next")  # S-2, planned
+        agents.write_text("## Project appendix\n\nMode: light\n")
+        before: bytes = (repo / L.LEDGER_REL).read_bytes()
+        folders: list[str] = sorted(p.name for p in (repo / "pm/stages").iterdir())
+        for argv in (("add", "stage", "paper-x"), ("add", "stage", "paper-x", "--open"),
+                     ("stage-open", "S-2")):
+            code, out = lrun(repo, *argv)
+            assert code == 1 and out.startswith("error: ") and "light mode" in out, out
+            assert "rk upgrade" in out and out.count("\n") == 1, out
+        assert (repo / L.LEDGER_REL).read_bytes() == before
+        assert sorted(p.name for p in (repo / "pm/stages").iterdir()) == folders
+        assert lrun(repo, "add", "task", "a", "--note", "n")[0] == 0
+        lrun(repo, "close", "T-1", "--note", "ok")
+        assert "paper-old" in lrun(repo, "show", "S-1")[1]
+        assert lrun(repo, "add", "stage", "07-old", "--imported", "--source", "A.md:1",
+                    "--status", "done", "--note", "n")[0] == 0
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        assert code == 0, out
+        for n, mode in enumerate(("Mode: full", "Mode: heavy", "")):
+            agents.write_text(f"## Project appendix\n\n{mode}\n")
+            code, out = lrun(repo, "add", "stage", f"paper-y{n}")
+            assert code == 0, (mode, out)
+        assert lrun(repo, "stage-open", "S-2")[0] == 0
+
+
+def test_core_values_in_a_worktree_of_a_local_only_repo() -> None:
+    """Neither file is in git there: both are read from the main checkout."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / "AGENTS.md").write_text(
+            "## Project appendix\nMode: full\nGit policy: orchestrator commits\n"
+        )
+        (repo / "pm/config.json").write_text('{"pm": "local"}')
+        wt: Path = Path(d) / "wt"
+        wt.mkdir()
+        (wt / ".git").write_text(f"gitdir: {repo}/.git/worktrees/wt\n")
+        assert L.core_values(wt) == {
+            "git": "orchestrator", "mode": "full", "pm": "local"
+        }
+
+
 def test_doctor_stamps_behind() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
@@ -7835,6 +7933,38 @@ NEED_CLOSE_DESC: str = (
 )
 
 
+# DB-285: rk start takes several ids as close does: all or nothing, one receipt each
+def test_start_takes_several_ids() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for t in ("a", "b", "c", "d"):  # T-1 .. T-4
+            assert lrun(repo, "add", "task", t, "--note", "n")[0] == 0
+        assert lrun(repo, "drop", "T-4", "--note", "x")[0] == 0
+        before: list[Any] = jl(repo)
+        out: str = raw_refused(repo, "start", "T-1", "X-9", "T-4")
+        assert out == (
+            "error: no such entry X-9\nerror: T-4 is dropped: use reopen first\n"
+        ), out
+        for opt, val in (("--desc", "one text"), ("--branch", "t/x")):
+            out = raw_refused(repo, "start", "T-1", "T-2", opt, val)
+            assert out.startswith(f"error: {opt} ") and out.count("\n") == 1, out
+            assert "run the command once per ID" in out, out
+        assert jl(repo) == before, "a refused call writes nothing"
+        assert lrun(repo, "start", "T-2")[0] == 0
+        code, out, err = raw_err(
+            repo, "start", "T-1", "T-2", "T-3", "T-1", "--owner", "sr1")
+        assert (code, out) == (
+            0, "started T-1: a\nT-2 already running; owner stays lead (rk set T-2 "
+            "--owner sr1 changes it)\nstarted T-3: c\n"), out
+        assert lrun(repo, "start", "T-1", "--owner", "sr1")[1] == (
+            "T-1 already running\n")  # the owner it has: nothing to say
+        assert err.count("note: running ends with") == 1, err
+        state: dict[str, Any] = L.load(repo)
+        assert [state[i].status for i in ("T-1", "T-2", "T-3")] == ["running"] * 3
+        assert state["T-1"].owner == state["T-3"].owner == "sr1"
+        assert state["T-2"].owner == "lead"
+
+
 # DB-92 (S-6 W1): close, drop, shelve, reopen take several ids; all or nothing
 def test_multi_id_close_drop_shelve_reopen() -> None:
     with tempfile.TemporaryDirectory() as d:
@@ -7848,14 +7978,15 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
         ), out
         out = raw_refused(repo, "close", "T-1", "DB-1", "--note", "n", "--desc", "x")
         assert out == (
-            "error: --desc describes one entry: give one ID, or `rk set ID --desc` "
-            "for each\n"
+            "error: --desc describes one entry: give one ID, and run the command "
+            "once per ID\n"
         ), out
         out = raw_refused(
             repo, "close", "T-1", "DB-1", "--note", "n", "--commit", "abc1234"
         )
         assert out == (  # the entries' own refusals (no desc yet) are listed too
-            "error: --commit names the work of one entry: give one ID\n"
+            "error: --commit names the work of one entry: give one ID, and run the "
+            "command once per ID\n"
             f"error: close T-1 {NEED_CLOSE_DESC}\nerror: close DB-1 {NEED_CLOSE_DESC}\n"
         ), out
         for i in ("T-1", "DB-1"):
@@ -8131,16 +8262,20 @@ def test_multi_id_set() -> None:
             ("--before", "S-1"), ("--after", "S-1"),
         ):
             out: str = raw_refused(repo, "set", "T-1", "D-1", *argv)
-            assert out == f"error: {argv[0]} sets one entry: give one ID\n", out
+            assert out == (
+                f"error: {argv[0]} sets one entry: give one ID, and run the command "
+                "once per ID\n"
+            ), out
         out = raw_refused(repo, "set", "T-1", "D-1", "--desc", "d")
         assert out == (
-            "error: --desc describes one entry: give one ID, or `rk set ID --desc` "
-            "for each\n"
+            "error: --desc describes one entry: give one ID, and run the command "
+            "once per ID\n"
         ), out
         out = raw_refused(repo, "set", "T-1", "D-1", "--title", "t", "--label", "01/W9")
         assert out == (
-            "error: --label sets one entry: give one ID\n"
-            "error: --title sets one entry: give one ID\n"
+            "error: --label sets one entry: give one ID, and run the command once "
+            "per ID\nerror: --title sets one entry: give one ID, and run the command "
+            "once per ID\n"
         ), out
         assert lrun_raw(repo, "set", "T-1", "T-1", "--title", "one")[0] == 0  # dup
         # shared options: one receipt line per entry
@@ -9009,6 +9144,13 @@ def test_spec_start_line() -> None:
         assert start_lines(two) == [kit, l2]
         assert lrun(two, *add, "--owner", "user", "--label", "02/SPEC")[0] == 0
         assert start_lines(two) == [kit]
+        # light mode with an old open stage: its AGENTS.md has no section 3.3
+        old: Path = new_repo(root / "old")
+        assert lrun(old, "add", "stage", "software-x", "--open")[0] == 0
+        for mode, lines in (("full", [want]), ("light", []), ("odd", [want])):
+            (old / "AGENTS.md").write_text(f"## Project appendix\n\nMode: {mode}\n")
+            got: list[str] = [x for x in start_lines(old) if x.startswith("spec: ")]
+            assert got == lines, (mode, got)
 
 
 # R3 (I2): the stage code is the title up to the first `-` (03b); an open
@@ -9947,6 +10089,7 @@ def test_teardown_run_line_follows_harness() -> None:
             ("no-such-tool", "   (no guard asks here: get the user's yes first)"),
             ("codex", "   (Codex cannot ask: the user runs this line)"),  # F2
             ("opencode", "   (the user is asked once)"),  # D-485: delete guard enforced
+            ("vibe", "   (Vibe cannot ask: the user runs this line)"),
         ):
             code, out = td(repo, "T-1", harness=harness)
             assert code == 0 and out.splitlines()[-1] == base + tail, (harness, out)
@@ -9956,9 +10099,12 @@ def test_teardown_run_line_follows_harness() -> None:
         advisory: str = "   (no guard asks here: get the user's yes first)"
         for kv, tail in (({"CLAUDE_CODE_SESSION_ID": "s"}, asked),
                          ({"CODEX_THREAD_ID": "t"}, codex),
-                         ({"OPENCODE_SESSION_ID": "ses_t"}, asked), ({}, advisory)):
+                         ({"OPENCODE_SESSION_ID": "ses_t"}, asked),
+                         ({"VIBE_SESSION": "1"},
+                          "   (Vibe cannot ask: the user runs this line)"),
+                         ({}, advisory)):
             with env(**{"CLAUDE_CODE_SESSION_ID": None, "CODEX_THREAD_ID": None,
-                        "OPENCODE_SESSION_ID": None, **kv}):
+                        "OPENCODE_SESSION_ID": None, "VIBE_SESSION": None, **kv}):
                 code, out = td(repo, "T-1", harness=None)
                 assert code == 0 and out.splitlines()[-1] == base + tail, (kv, out)
 

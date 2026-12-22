@@ -40,10 +40,10 @@ Claude Code: the plugin's compact hooks (`hooks/rk-hook.sh`, running `rk hook`) 
 Codex: the plugin's compact hooks (`rk hook`) write the state file before a compact and, when the session continues after it, print the pointer to this session's newest handoff. Codex takes no text from them for its own summary, so the pointer is all a compact carries. When the start block does not show after a compact, run `rk session-start --mode post` yourself.
 <!-- /rk:for -->
 <!-- rk:for opencode -->
-opencode: the plugin's compact hooks (`rk hook`) write the state file before every compact and, once the compact is done, put the pointer to this session's newest handoff at the head of the next turn, for that turn only. When the start block or the pointer does not show after a compact, run `rk session-start --mode post` yourself.
+opencode: the plugin's compact hooks (`rk hook`) write the state file before every compact and, once the compact is done, give you the pointer to this session's newest handoff; it stands until the next turn is over. When the start block or the pointer does not show after a compact, run `rk session-start --mode post` yourself.
 <!-- /rk:for -->
 <!-- rk:for vibe -->
-Vibe: no hook runs at a compact. The plugin notices it at the user's next message: it writes the state file then, and puts the pointer to this session's newest handoff at the head of that turn. When your context starts with a summary before that (a compact in the middle of a turn), run `rk session-start --mode post` at once. When the start block or the pointer does not show after a compact, run it yourself too.
+Vibe: no hook runs at a compact. The plugin notices it at the user's next message: it writes the state file then, and puts the pointer to this session's newest handoff at the head of that turn. It cannot tell whether a compact was automatic. When your context starts with a summary before that (a compact in the middle of a turn), run `rk session-start --mode post` at once. When the start block or the pointer does not show after a compact, run it yourself too.
 <!-- /rk:for -->
 <!-- rk:for none -->
 No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop, and `rk session-start --mode post` when a session resumes.
@@ -62,7 +62,7 @@ No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop
 
 ## Prepare (user announces a compact, or context is nearly full)
 
-1. Ask each running agent for a WIP commit and its hash (via {{MESSAGE}}).
+1. Ask each running agent for its state and its uncommitted files (via {{MESSAGE}}). It never commits: you commit them where the git policy lets agents commit and the agent has stopped writing.
 2. If an agent does not answer in time, record its worktree, `git status --short` file count and the word "uncommitted" under In flight. Never commit, stash or reset in a worktree an agent may still be using.
 3. Re-read the handoff file against the template and fill every slot that is stale.
 4. Tell the user the handoff file path and anything that could not be saved.
@@ -80,6 +80,8 @@ No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop
 <!-- rk:for vibe -->
    In Vibe the user types `/compact`, or asks for it and you call Vibe's `compact_context` tool; never on your own initiative. When the user wants the summary to point at the handoff, put its path into `extra_instructions`. Name the path in your message to the user too; after the compact the pointer names the newest handoff again.
 <!-- /rk:for -->
+
+Until the user compacts, an agent's message is normal work. A compact has happened only when your context starts with a summary or the post-compact lines are there. Until then, run no Resume steps for a compact and never say "after the compact" (a break or a new session is another case). Handle the message, bring the handoff file up to date, then give the user the compact line again.
 
 ## Resume (session starts from a summary, or after a break)
 
@@ -105,7 +107,7 @@ A detail missing from the handoff file is recovered from the session transcript 
 
 ## Work packages (`pm/handoffs/open/`)
 
-Moved here from core AGENTS.md 4.3. A work package `HANDOFF_<topic>.md` in `pm/handoffs/open/` is a self-contained package for a later or side session: goal, inputs (exact paths), spec of the deliverable, Done when, what is out of scope, what feeds it. It is committed. One `handoff` entry per open package: `rk add handoff "<topic>" --desc "<for a human>" --ref pm/handoffs/open/HANDOFF_<topic>.md`, closed when executed (move the file to `pm/handoffs/done/`, `rk reref`, then `rk close`; at a stage close this is step 4 of the checklist, `rk guide close`). Declined by the user: `rk drop H-<n> --note "<user decision>" --desc "<what was declined, for a human>"` (the file stays parked, never deleted).
+Moved here from core AGENTS.md 4.3. A work package `HANDOFF_<topic>.md` in `pm/handoffs/open/` is a self-contained package for a later or side session: goal, inputs (exact paths), spec of the deliverable, Done when, what is out of scope, what feeds it. It is committed (local-only repo: not in git). One `handoff` entry per open package: `rk add handoff "<topic>" --desc "<for a human>" --ref pm/handoffs/open/HANDOFF_<topic>.md`, closed when executed (move the file to `pm/handoffs/done/`, `rk reref`, then `rk close`; at a stage close this is step 4 of the checklist, `rk guide close`). Declined by the user: `rk drop H-<n> --note "<user decision>" --desc "<what was declined, for a human>"` (the file stays parked, never deleted).
 
 ## Common mistakes
 

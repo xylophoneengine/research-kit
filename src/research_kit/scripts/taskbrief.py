@@ -161,11 +161,17 @@ def _show(ledger: ModuleType, repo: Path, tid: str) -> str:
     return out.getvalue().rstrip("\n")
 
 
-def render(template: str, harness: str, values: dict[str, str]) -> str:
-    """`template` for `harness` (guide.py: its parts, the verb forms), then each
-    [[key]] filled from `values` in one pass, so a value is never read as a token."""
+def render(
+    template: str, harness: str, setup: dict[str, str], values: dict[str, str]
+) -> str:
+    """`template` for the repo's `setup` (ledger.core_values, for its rk:when parts)
+    and for `harness` (guide.py: its parts, the verb forms), then each [[key]] filled
+    from `values` in one pass, so a value is never read as a token. A missing or
+    unknown git policy is `user commits`, as core section 7 says: "" would keep the
+    parts of every policy, and they contradict each other."""
     guide: ModuleType = _sibling("rk_guide", "guide.py")
-    return SLOT_RE.sub(lambda m: values[m.group(1)], guide.render(template, harness))
+    text: str = guide.select_setup(template, {**setup, "git": setup["git"] or "user"})
+    return SLOT_RE.sub(lambda m: values[m.group(1)], guide.render(text, harness))
 
 
 def read_append(file: str) -> str:
@@ -239,7 +245,8 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
     rnd: int = pick_round(reports, a.to, a.round)
     caps: ModuleType = _sibling("rk_caps", "caps.py")
     harness: str = caps.detect()
-    text: str = render(TEMPLATE.read_text(encoding="utf-8"), harness, {
+    setup: dict[str, str] = ledger.core_values(repo)
+    text: str = render(TEMPLATE.read_text(encoding="utf-8"), harness, setup, {
         "name": a.to, "role": role, "deliverable": deliverable, "task": e.id,
         "show": _show(ledger, repo, e.id), "scope": scope, "check": check,
         "reports": str(reports), "round": str(rnd),

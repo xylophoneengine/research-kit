@@ -61,7 +61,11 @@ refusal that needs the user's yes tells them to run the line in their own termin
 
 ## init (repo has no `AGENTS.md`)
 
-1. Ask the user via {{ASK}}:
+1. The folder is in no git repo: ask first, alone, "Run `git init` here?" yes
+   (recommended) / no, and say what is lost without git: a tracked `pm/`,
+   worktrees, and tracing which files a task changed. Yes: run `git init
+   <repo_dir>`. No: the kit works without; skip the git policy and local only
+   questions, use `--git user --pm tracked`. Then ask the user via {{ASK}}:
    - kinds (several may be picked);
    - mode: `full` (stage folders, close checklist) or `light` (no stage
      folders; ledger, logs and handoffs stay);
@@ -81,16 +85,16 @@ refusal that needs the user's yes tells them to run the line in their own termin
      first line starting `meaning-based search needs onnxruntime 1.32` means
      this machine cannot run it: show that line instead of asking. A `runtime:`
      line starting `meaning-based search needs onnxruntime, tokenizers and
-     numpy` means the `uv tool install` line it names comes first: say so in
-     the question.
+     numpy` means the user first runs the `uv tool install` line it names: say so
+     in the question.
 <!-- rk:for claude-code -->
    Two AskUserQuestion calls (at most four questions each): kinds
    (`multiSelect: true`), mode, git policy, local only; then the global note and
    the search model.
 <!-- /rk:for -->
-2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator|integrator> --pm <local|tracked>`. `integrator` needs `--pm local`; put the session name into the `Integrator:` line init writes. Exit 1 = already initialised (then `add-kind`, `upgrade` or `sync`) or unknown kind: tell the user, stop. An existing repo switches policy with `sync --git <policy> --write`.
+2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator|integrator> --pm <local|tracked>`. `integrator` needs `--pm local`; put the session name into the `Integrator:` line init writes. Exit 1 = already initialised (then `add-kind`, `upgrade` or `sync`) or unknown kind: tell the user, stop. `AGENTS.md` gets only the rules for the chosen policy, mode and pm setting. An existing repo switches policy with `sync <repo_dir> --git <policy> --write`, which changes the rules too; an edit of the appendix line alone does not.
    Search model yes: `rk semantic on --repo <repo_dir>`, show its last lines (an
-   install line for the `semantic` extra: show it, word search works meanwhile).
+   install line for the `semantic` extra: the user runs it, word search works meanwhile).
 <!-- rk:for claude-code -->
    Global note yes: `rk global-rules --write`; never without that yes.
 <!-- /rk:for -->
@@ -245,8 +249,12 @@ that session>`.
 
 ## upgrade (light -> full)
 
-Run `upgrade <repo_dir>`. It sets `Mode: full` and creates `pm/stages/`.
-Output "already full" = nothing to do. Never downgrade a repo with closed stages.
+Run `upgrade <repo_dir>`. It sets `Mode: full`, creates `pm/stages/` and writes the
+full mode rules into `AGENTS.md`. If the text above the appendix was edited or is of
+another kit version, it leaves that text alone and says to run `sync <repo_dir>`: do
+that next (`rk guide sync`), full mode rules may be missing until then.
+Output "already full" = nothing to do. `integrator commits` with a tracked `pm/` is
+refused (exit 1, nothing written): ask the user which `sync` flag it names to use. Never downgrade a repo with closed stages.
 
 ## Optional skills
 

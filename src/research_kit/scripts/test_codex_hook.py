@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -397,6 +398,23 @@ def test_shell_write_target_follows_cd_and_workdir() -> None:  # DB-244
     assert decision(hook("pre-tool", workdir)) == "none"
 
 
+def test_guard_looks_each_program_up_once() -> None:
+    asked: list[str] = []
+    real: Callable[..., str | None] = shutil.which
+
+    def which(cmd: str, *a: Any, **k: Any) -> str | None:
+        asked.append(cmd)
+        return real(cmd, *a, **k)
+
+    shutil.which = which
+    try:
+        line: str = "cat > n.md <<'EOF'\nrm f\nEOF\n" + "date; rk list; " * 50
+        assert hook_mod.verdict(line, cwd=str(TMP)) == ("", "")
+    finally:
+        shutil.which = real
+    assert sorted(asked) == ["cat", "date", "rk"], asked
+
+
 def test_spawn_names_outside_the_form_are_denied_with_the_form() -> None:  # RF 4
     r: Path = ledger_repo()
     for name in ("T-1", "t-1-jr1", "t_1_JR1", "t_1_", "jr1", ""):
@@ -429,6 +447,11 @@ def test_start_and_compaction_under_codex() -> None:
     post: str = hook("post-compact", {**start, "source": "compact"})
     assert "rk guide compaction" in post and "Skill tool" not in post, post
     assert "Instructions for this summary" not in post
+    assert "This compact was automatic" not in post, post
+    time.sleep(1)  # the state file's name counts seconds
+    hook("pre-compact", {**start, "hook_event_name": "PreCompact", "trigger": "auto"})
+    post = hook("post-compact", {**start, "source": "compact"})
+    assert "This compact was automatic" in post, post
     said: str = hook("prompt", {**rec("prompt", r), "prompt": "get ready for compact"})
     assert "rk guide compaction" in said and "Skill tool" not in said, said
 

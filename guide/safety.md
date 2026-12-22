@@ -31,16 +31,18 @@ Instead of deleting, files move to `pm/waste/<stamp>/` with a ledger row:
 - Teammates never delete. They list each file in their report as
   `TO-WASTE: <path> -- <reason>`.
 - The lead collects those lines and moves the files with the waste helper.
-  You approve each call in your main session.
-- The helper refuses the repo root, `pm/` itself, `.git`, `.claude`, `.env`
-  files, any `.gitignore`, paths outside the repo, and a waste folder git does
-  not ignore.
+  You approve each call in your main session: in opencode at rk's prompt, in Claude
+  Code at its own permission prompt; where no prompt comes, the lead asks you first.
+- The helper refuses the repo root, `pm/` itself, the ledger, `.git`, `.claude`,
+  `.env` files, any `.gitignore`, a folder it cannot read in full, paths outside
+  the repo, and a waste folder git does not ignore.
 - You empty `pm/waste/` yourself.
 
 ## The ledger and team commands
 
-A hook refuses hand edits of `pm/ledger.jsonl` and `pm/STATUS.md`, and a team
-brief whose `TASK:` is not an open task. In a ledger repo a teammate may run
+A hook refuses hand edits of `pm/ledger.jsonl` and `pm/STATUS.md`, a git commit by
+an agent that would hold only `pm/ledger.jsonl` (it goes with the next work commit),
+and a team brief whose `TASK:` is not an open task. In a ledger repo a teammate may run
 only reading commands, tests, single `rk` commands and scripts in a temp folder;
 anything else is refused and goes to the lead as plain lines. The lead runs it,
 so every permission prompt shows up in your session. A teammate may also run any
@@ -56,7 +58,7 @@ way the command reaches no program outside that could write for it: no network
 no Unix sockets, and on macOS no Mach services
 but a short list, no Apple Events or launchd jobs. Installs and downloads (pip, npm,
 uv sync), ssh and tools that talk to a daemon (podman, docker, tmux, D-Bus)
-therefore fail inside it with `Operation not permitted` and go to the lead. So does
+therefore fail inside it with `Operation not permitted` and go to the lead, an install on to you. So does
 Python's multiprocessing Manager, and on Linux with Python 3.14+ the default process
 pool (forkserver; the fork start method works). On macOS `ps` (setuid) cannot start
 inside it (`Operation not permitted`), so lookups of other processes by command line

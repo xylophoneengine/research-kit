@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for plainshell.py, the plain-shell proof of 0.3.2 W9 (gate part 1, the
-scenario; gate part 2, the denylist scan; spec W9 with N4).
+scenario; gate part 2, the denylist scan; spec W9 with N4; gate part 3, the size).
 Run: python3 -I test_plainshell.py (PASS/FAIL per test).
 
 Every process gets a clean environment: no RK_HARNESS but the one the proof sets, no
@@ -226,9 +226,31 @@ def test_scenario_fails_when_a_guard_is_enforced_under_none() -> None:
     assert rc == 1 and "plain-shell scenario: rk caps: want 5 advisory" in out, out
 
 
+# ---- gate part 3 -----------------------------------------------------------------
+
+
+def test_size_holds_for_every_setup_and_names_the_one_over() -> None:
+    rc, out = run(HERE / "plainshell.py", "size")
+    assert rc == 0 and out.strip() == "plain-shell size: ok", out
+    core: Path = copy_pkg() / "template" / "AGENTS.md"
+    text: str = core.read_text(encoding="utf-8")
+    pad: str = "x" * 24_576
+    core.write_text(text.replace(
+        "\n## Project appendix",
+        f"\n<!-- rk:when integrator local -->\n{pad}\n<!-- /rk:when -->\n"
+        "\n## Project appendix", 1), encoding="utf-8")
+    rc, out = run(core.parents[1] / "scripts" / "plainshell.py", "size")
+    lines: list[str] = out.splitlines()
+    assert rc == 1 and len(lines) == 2, out  # full and light, no other setup
+    for line, mode in zip(lines, ("full", "light")):
+        assert line.startswith("plain-shell size: template/AGENTS.md for "
+                               f"git=integrator mode={mode} pm=local is "), line
+        assert line.endswith(" bytes, over 24576"), line
+
+
 def test_usage() -> None:
     rc, out = run(HERE / "plainshell.py")
-    assert rc == 2 and "usage: plainshell.py scan | scenario" in out, out
+    assert rc == 2 and "usage: plainshell.py scan | scenario | size" in out, out
     rc, out = run(HERE / "plainshell.py", "scan", "extra")
     assert rc == 2, out
 

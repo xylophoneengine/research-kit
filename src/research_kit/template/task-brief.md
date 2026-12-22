@@ -21,7 +21,12 @@ Your final answer is that one line: it reaches the lead as a background result, 
 <!-- rk:for vibe -->
 Your final answer is that one line: it reaches the lead by itself, so never repeat the report there. An ESCALATE block goes into the report file, and the answer is then `BLOCKED <report path>`.
 <!-- /rk:for -->
+<!-- rk:when orchestrator integrator -->
 Never commit: your report lists the files ready to commit and the lead commits them in your worktree.
+<!-- /rk:when -->
+<!-- rk:when user -->
+Never commit, and run no git command that changes state: your report lists the files ready to commit, the user commits them.
+<!-- /rk:when -->
 Never delete or waste files yourself: put one line per file in your report, at column 0, no bullet, no indent, no backticks:
 TO-WASTE: <repo-relative path> -- <reason>
 <!-- rk:for claude-code codex none -->
@@ -49,7 +54,14 @@ Prefix scratch files with your name. Sub-lookups you start yourself need no TASK
 <!-- rk:for vibe -->
 Prefix scratch files with your name.
 <!-- /rk:for -->
+<!-- rk:when user -->
+In a ledger repo the guard lets you run directly only: one read-only command (piped into grep, head, tail or wc at most), a test run, one rk command, or a script in a temp folder. Anything else, reads included, runs sandboxed as `rk run -- sh -c 'cd <folder> && <line>'` (macOS, Linux): it writes only to the temp folders, with no network, no sockets or daemons (pip or uv install, ssh, podman, tmux fail) and no git commit.
+Run the repo's own test and lint commands (AGENTS.md appendix) that way too, e.g. `<line>` = `uv run pytest`, `uv run ruff check .`, `uv run mypy <path>`. In any rk run, uv fails where it would install or rebuild (an edited `pyproject.toml` is enough): `uv run --no-sync <command>` uses the environment as it is. A missing environment or changed dependencies go to the lead, who takes it to the user.
+<!-- /rk:when -->
+<!-- rk:when orchestrator integrator -->
 In a ledger repo the guard lets you run directly only: one read-only command (piped into grep, head, tail or wc at most), a test run, one rk command, or a script in a temp folder. Anything else, reads included, runs sandboxed as `rk run -C <your task worktree> -- sh -c '<line>'` (macOS, Linux): it writes only inside that worktree and the temp folders, with no network, no sockets or daemons (pip or uv install, ssh, podman, tmux fail) and no git commit.
+No task worktree of your own (a critic): run the repo's own test and lint commands (AGENTS.md appendix) as `rk run -- sh -c 'cd <folder under review> && <line>'`, e.g. `<line>` = `uv run pytest`, `uv run ruff check .`, `uv run mypy <path>`: it writes only to the temp folders. In any rk run, uv fails where it would install or rebuild (an edited `pyproject.toml` is enough): `uv run --no-sync <command>` uses the environment as it is. A missing environment or changed dependencies go to the lead, who takes it to the user.
+<!-- /rk:when -->
 <!-- rk:for claude-code codex none -->
 What rk run refuses or cannot do goes to the lead as plain lines in a file: send its path, then work on what does not wait for it.
 <!-- /rk:for -->
@@ -69,4 +81,9 @@ The teammate-line guard enforces this: a line that is not provably read-only or 
 <!-- rk:for vibe -->
 The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused (the ways out are above). Change files with the write_file and edit tools, never with a shell heredoc, `sed -i` or a script.
 <!-- /rk:for -->
+<!-- rk:when orchestrator integrator -->
 Lead adds below: Team, your task worktree, Scratch folder, kind appends.
+<!-- /rk:when -->
+<!-- rk:when user -->
+Lead adds below: Team, Scratch folder, kind appends.
+<!-- /rk:when -->

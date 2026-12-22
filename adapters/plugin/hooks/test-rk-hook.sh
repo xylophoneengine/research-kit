@@ -29,7 +29,7 @@ way() {
   esac
 }
 i7() { # i7 <harness>: the notice with rk missing
-  printf '%s' '[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if you would rather go without rk, turn research-kit off: '"$(way "$1")"'. Until then team briefs are refused and the start block and decision pointers are off.'
+  printf '%s' '[research-kit] rk is not installed: ask the user to run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if the user would rather go without rk, they turn research-kit off: '"$(way "$1")"'. Until then team briefs are refused and the start block and decision pointers are off.'
 }
 I7="$(i7 claude-code)"; I7C="$(i7 codex)"; I7O="$(i7 opencode)"; I7V="$(i7 vibe)"
 ASK='Tell the user this, kindly, at the start of your reply and before anything else, and again in every reply until they have installed rk or turned research-kit off.'
@@ -196,12 +196,12 @@ dec none "PowerShell ls" "$(jq -n '{tool_name: "PowerShell", tool_input: {comman
 dec deny "subagent rm" "$(jq -n '{tool_name: "Bash", agent_id: "a1", tool_input: {command: "rm x"}}')"
 dec none "subagent ls" "$(jq -n '{tool_name: "Bash", agent_id: "a1", tool_input: {command: "ls"}}')"
 # one reason: what passes, then the notice with the install line
-NW='rk does not run, so this hook refuses every edit and every shell command but a plain read (one command: ls, cat, head, tail, grep, rg, wc, pwd, which, or git status, log, diff or show; no ; & | < > ` $ ( ) or line break) and the rk install or upgrade line.'
+NW='rk does not run, so this hook refuses every edit and every shell command but a plain read (one command: ls, cat, head, tail, grep, rg, wc, pwd, which, or git status, log, diff or show; no ; & | < > ` $ ( ) or line break) and the rk install or upgrade line, which the user runs.'
 r="$(bash "$L" pre-tool <<<"$(bash_in 'rm f')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
 is shell-reason "$NW $I7" "$r"
 r="$(RK_BIN="$F/old" bash "$L" pre-tool <<<"$(bash_in 'rm f')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
 has old-shell-reason "$NW [research-kit] rk at $F/old failed on its hook entry (rk hook pre-tool, exit 2)" "$r"
-has old-shell-reason 'Run "uv tool upgrade research-kit"' "$r"
+has old-shell-reason 'Ask the user to run "uv tool upgrade research-kit"' "$r"
 # every edit: Edit, Write, MultiEdit, with a ledger or without, any file
 ed() { jq -n --arg t "$1" --arg p "$2" '{tool_name: $t, tool_input: {file_path: $p}}'; }
 for t in Edit Write MultiEdit; do

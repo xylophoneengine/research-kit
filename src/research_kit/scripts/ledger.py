@@ -583,6 +583,94 @@ def stamps_behind(repo: Path) -> list[tuple[str, str, str]]:
     return out
 
 
+def rules_behind(repo: Path) -> list[str]:
+    """One line per rule file `rk sync` would mend: behind the kit's stamp, or an
+    AGENTS.md whose line 2 names another setup than the repo's (`core_values`)."""
+    behind: list[tuple[str, str, str]] = stamps_behind(repo)
+    out: list[str] = [f"{rel} {have}, kit {want}" for rel, have, want in behind]
+    if any(rel == "AGENTS.md" for rel, _, _ in behind):
+        return out
+    try:
+        with (repo / "AGENTS.md").open(encoding="utf-8") as fh:
+            fh.readline()
+            line2: str = fh.readline().rstrip("\n")
+    except (OSError, UnicodeDecodeError):
+        return out
+    m: re.Match[str] | None = WRITTEN_RE.fullmatch(line2)
+    if m is None:  # written by an older kit (its stamp says so), or by hand
+        return out
+    have_of: dict[str, str] = dict(zip(CORE_AXES, m.groups()))
+    now: dict[str, str] = core_values(repo)
+    off: list[str] = [  # a broken pm/config.json (pm "") is a finding of its own
+        f"{axis}={now[axis] or '?'} (written for {have_of[axis]})"
+        for axis in CORE_AXES
+        if (now[axis] or "all") != have_of[axis] and (now[axis] or axis != "pm")
+    ]
+    return ([f"AGENTS.md does not fit {', '.join(off)}"] if off else []) + out
+
+
+# the axes of the parts of the core AGENTS.md and their part names (rk.py render_core)
+CORE_AXES: dict[str, tuple[str, ...]] = {
+    "git": ("user", "orchestrator", "integrator"),
+    "mode": ("full", "light"),
+    "pm": ("tracked", "local"),
+}
+# line 2 of a written AGENTS.md: the values it was written for, `all` for one the kit
+# did not know
+WRITTEN_RE: re.Pattern[str] = re.compile(
+    "<!-- rk:written-for " + " ".join(rf"{axis}=(\S+)" for axis in CORE_AXES) + " -->"
+)
+
+
+def written_for(values: dict[str, str]) -> str:
+    """Line 2 of an AGENTS.md written for `values` (`core_values`)."""
+    pairs: str = " ".join(f"{axis}={values[axis] or 'all'}" for axis in CORE_AXES)
+    return f"<!-- rk:written-for {pairs} -->"
+
+
+# the appendix lines that choose the parts of the core AGENTS.md (the first of each
+# key counts, as in rk.py get_field; words after the value are the user's remark)
+_POLICY_RE: re.Pattern[str] = re.compile(
+    r"^Git policy:[ \t]*(user|orchestrator|integrator) commits\b"
+)
+_MODE_RE: re.Pattern[str] = re.compile(r"^Mode:[ \t]*(full|light)\b")
+
+
+def appendix_values(text: str) -> dict[str, str]:
+    """The `git` and `mode` part names an AGENTS.md text names below its appendix
+    heading; "" for a missing line or a value the kit does not know."""
+    out: dict[str, str] = {"git": "", "mode": ""}
+    app: str = re.split(r"^## Project appendix", text, maxsplit=1, flags=re.M)[-1]
+    if app == text:  # no heading: nothing is the repo's own
+        return out
+    for axis, key, pat in (
+        ("git", "Git policy:", _POLICY_RE), ("mode", "Mode:", _MODE_RE)
+    ):
+        line: str = next((x for x in app.splitlines() if x.startswith(key)), "")
+        m: re.Match[str] | None = pat.match(line)
+        out[axis] = m.group(1) if m else ""
+    return out
+
+
+def core_values(repo: Path) -> dict[str, str]:
+    """The repo's values on the three axes of the core AGENTS.md: `git` (user,
+    orchestrator, integrator), `mode` (full, light), `pm` (local, tracked); "" for
+    one that is missing, unknown or unreadable. A linked worktree without its own
+    AGENTS.md (pm/ local only) reads the main checkout's, as `read_config` does."""
+    path: Path = repo / "AGENTS.md"
+    if not path.is_file():
+        path = _main_checkout(repo) / "AGENTS.md"
+    try:
+        text: str = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    try:
+        pm: str = str(read_config(repo)["pm"])
+    except LedgerError:
+        pm = ""
+    return {**appendix_values(text), "pm": pm}
+
+
 def make_event(
     who: str, ev: str, eid: str, fields: dict[str, object]
 ) -> dict[str, object]:
@@ -2037,10 +2125,21 @@ def _cmd_add(a: argparse.Namespace) -> int:
     return 0
 
 
+def _check_stages_allowed(repo: Path) -> None:
+    """D-606: light mode has no stages; a mode rk does not know refuses nothing."""
+    if core_values(repo)["mode"] == "light":
+        raise LedgerError(
+            "this repo is in light mode, which has no stages; rk upgrade switches it "
+            "to full mode (ask the user first)"
+        )
+
+
 def add_entry(a: argparse.Namespace) -> str:
     """rk add: log the entry, print its receipt; the new id (rk inbox take)."""
     repo: Path = _repo(a)
     who: str = _name(a.who, "--who")
+    if a.type == "stage" and not a.imported:  # imported history: as it was
+        _check_stages_allowed(repo)
     if not a.imported:  # imported history may name files that are gone
         a.ref = _check_refs(repo, a.ref)
     step: Callable[[dict[str, Entry]], tuple[str, dict[str, object]]] = _add_step(
@@ -2413,10 +2512,10 @@ def _ids(
     return list(dict.fromkeys(found)), bad
 
 
+ONCE: str = "give one ID, and run the command once per ID"  # DB-285: the way out
 ONE_ID: dict[str, str] = {
-    "--desc": "--desc describes one entry: give one ID, or `rk set ID --desc` "
-    "for each",
-    "--commit": "--commit names the work of one entry: give one ID",
+    "--desc": f"--desc describes one entry: {ONCE}",
+    "--commit": f"--commit names the work of one entry: {ONCE}",
 }
 
 
@@ -2426,7 +2525,7 @@ def _one_id(count: int, given: list[str]) -> None:
     option."""
     if count > 1 and given:
         raise _refuse(
-            [ONE_ID.get(g, f"{g} sets one entry: give one ID") for g in given]
+            [ONE_ID.get(g, f"{g} sets one entry: {ONCE}") for g in given]
         )
 
 
@@ -2457,7 +2556,18 @@ def _cmd_start(a: argparse.Namespace) -> int:
     out: list[str] = []
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
-        e: Entry = _entry(state, a.id)
+        out.clear()
+        ids, bad = _ids(state, a.ids)
+        given: list[str] = [
+            g for g, v in (("--branch", a.branch), ("--desc", desc)) if v
+        ]
+        bad += _refusal(lambda: _one_id(len(ids) + len(bad), given))
+        evs: list[dict[str, object] | None] = _all_or_none(
+            ids, lambda i: one(state, state[i]), bad
+        )
+        return [ev for ev in evs if ev is not None]
+
+    def one(state: dict[str, Entry], e: Entry) -> dict[str, object] | None:
         if e.type == "stage":
             raise LedgerError(
                 f"{e.id} is a stage: stages are not started; it stays open "
@@ -2472,7 +2582,12 @@ def _cmd_start(a: argparse.Namespace) -> int:
             if desc and desc != e.desc:
                 more["desc"] = desc
                 out[-1] += "; desc recorded"
-            return [make_event(who, "set", e.id, more)] if more else []
+            if owner is not None and owner != e.owner:
+                out[-1] += (
+                    f"; owner stays {e.owner} (rk set {e.id} --owner {owner} "
+                    "changes it)"
+                )
+            return make_event(who, "set", e.id, more) if more else None
         if e.status not in ("open", "staged"):  # staged: more work, a fix round
             raise LedgerError(f"{e.id} is {e.status}: use reopen first")
         _check_stage_startable(state, e)  # first: its text names stage-open
@@ -2488,14 +2603,14 @@ def _cmd_start(a: argparse.Namespace) -> int:
         if desc:
             f["desc"] = desc
         out.append(f"started {e.id}: {e.title}")
-        return [make_event(who, "set", e.id, f)]
+        return make_event(who, "set", e.id, f)
 
     append(repo, build)
-    print(out[0])
-    if out[0].startswith("started"):  # stderr: the receipt line stays as pinned
+    print("\n".join(out))
+    if any(x.startswith("started ") for x in out):  # stderr: the receipts stay pinned
         print(
             "note: running ends with rk staged, then rk land (work on a branch), "
-            "or rk close (work on the base branch); staged and close need --desc",
+            "or rk close (landed, or no branch); staged and close need --desc",
             file=sys.stderr,
         )
     return 0
@@ -2731,13 +2846,10 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
         _all_or_none(named, check, bad)
         if (a.branch or a.commit) and len(named) != 1:
             raise LedgerError(
-                "--branch and --commit name the work of one entry: give one ID"
+                f"--branch and --commit name the work of one entry: {ONCE}"
             )
         if desc and len(named) > 1 and any(not state[i].desc for i in named):
-            raise LedgerError(  # one text must not land on several entries
-                "--desc describes one entry: give one ID, or `rk set ID --desc` "
-                "for each"
-            )
+            raise LedgerError(ONE_ID["--desc"])  # one text, not on several entries
         ids[:] = named
         for i in named:
             if desc and state[i].desc and desc != state[i].desc:
@@ -3097,6 +3209,7 @@ def _cmd_stage_open(a: argparse.Namespace) -> int:
     written, and kept if something fails after it."""
     repo: Path = _repo(a)
     who: str = _name(a.who, "--who")
+    _check_stages_allowed(repo)
     moves: list[tuple[Path, Path]] = []
     said: list[str] = []
 
@@ -4464,7 +4577,7 @@ def _warn_uncommitted(repo: Path, e: Entry) -> None:
         names: list[str] = [os.fsdecode(x).removeprefix(pre) for x in raw]
         print(
             f"warning: {e.id} is closed, but its refs are not committed: "
-            f"{', '.join(names)}; work that is not on the base branch yet: "
+            f"{', '.join(names)}; work on a branch that has not landed: "
             f"rk reopen {e.id}, then rk staged {e.id}, and rk land when it lands",
             file=sys.stderr,
         )
@@ -5028,8 +5141,7 @@ def _findings(
     out += [(False, G_CLAIM_IGNORED, f"{sid} line {n}")  # DB-113 F1
             for n, sid in _ignored_claims(events) if only in (None, sid)]
     if ledger_wide:
-        out += [(False, _g_stamps(), f"{rel} {have}, kit {want}")
-                for rel, have, want in stamps_behind(repo)]
+        out += [(False, _g_stamps(), line) for line in rules_behind(repo)]
     if only is not None:
         for e in entries:
             if not (e.type == "decision" and e.stage == only and e.status == "done"
@@ -5074,12 +5186,12 @@ def _doctor_start(a: argparse.Namespace) -> int:
     """Session start. The kit part, at most 3 lines (the hook cuts it at 3): kit
     line, then up to two rule files behind the kit; with more than two, one and
     '+N more'. A local or broken pm/config.json takes line 2, leaving one line
-    (D-71). Then the claim lines (`_claim_lines`) and the `spec: ` lines
-    (`_spec_lines`)."""
+    (D-71). Then the claim lines (`_claim_lines`) and, unless the repo is in light
+    mode, the `spec: ` lines (`_spec_lines`)."""
     print(f"kit {kit_version()}")
     try:
         repo: Path = _repo(a)
-        behind: list[tuple[str, str, str]] = stamps_behind(repo)
+        behind: list[str] = rules_behind(repo)
     except (LedgerError, OSError):
         return 0
     room: int = 2
@@ -5090,18 +5202,19 @@ def _doctor_start(a: argparse.Namespace) -> int:
     except LedgerError:
         print(_G_CONFIG)
         room = 1
-    shown: list[tuple[str, str, str]] = (
-        behind[:room] if len(behind) <= room else behind[:room - 1]
-    )
-    for rel, have, want in shown:
-        print(f"{rel} {have}, kit {want}: run {_sync_hint()}")
+    shown: list[str] = behind[:room] if len(behind) <= room else behind[:room - 1]
+    for line in shown:
+        print(f"{line}: run {_sync_hint()}")
     if len(shown) < len(behind):
         print(f"+{len(behind) - len(shown)} more: rk doctor")
     try:  # after the kit part; the hook passes every `spec: ` line (D1)
         state: dict[str, Entry] = load(repo)
     except (LedgerError, OSError):
         return 0
-    for line in _claim_lines(state, session_id()) + _spec_lines(state):
+    light: bool = core_values(repo)["mode"] == "light"  # its AGENTS.md has no 3.3
+    for line in _claim_lines(state, session_id()) + (
+        [] if light else _spec_lines(state)
+    ):
         print(line)
     return 0
 
@@ -5201,7 +5314,10 @@ FINISHED: tuple[str, ...] = ("done", "dropped", "superseded")
 UNFINISHED: tuple[str, ...] = ("open", "running", "staged", "shelved", "planned")
 RUN_ASKED: str = "   (the user is asked once)"
 RUN_ADVISORY: str = "   (no guard asks here: get the user's yes first)"
-RUN_CODEX: str = "   (Codex cannot ask: the user runs this line)"
+RUN_USER: dict[str, str] = {  # its hook cannot ask, so it refuses the lead's --run
+    "codex": "   (Codex cannot ask: the user runs this line)",
+    "vibe": "   (Vibe cannot ask: the user runs this line)",
+}
 
 
 def _detected() -> str:
@@ -5231,16 +5347,16 @@ def _g_stamps() -> str:
 
 
 def _run_suffix() -> str:
-    """The tail of the `run it:` line (DB-238): RUN_CODEX on Codex (F2: it cannot
-    ask), RUN_ASKED where the guard that asks before a teardown --run is enforced
-    (the hook asks once), RUN_ADVISORY where it is advisory and nothing asks. None
-    of the five guards names teardown; `delete` (the guard on removing things)
-    stands for it. No loader, or a capability file `caps.load` refuses
-    (ValueError), gets the advisory text: no ask is proven; a caps.py that fails to
-    import is an install fault and raises."""
+    """The tail of the `run it:` line (DB-238), who gives the yes: RUN_USER where the
+    hook cannot ask (Codex, Vibe), RUN_ASKED where the guard that asks before a
+    teardown --run is enforced (the hook asks once), RUN_ADVISORY where it is
+    advisory and nothing asks. None of the five guards names teardown; `delete`
+    (the guard on removing things) stands for it. No loader, or a capability file
+    `caps.load` refuses (ValueError), gets the advisory text: no ask is proven; a
+    caps.py that fails to import is an install fault and raises."""
     harness: str = _detected()
-    if harness == "codex":
-        return RUN_CODEX
+    if harness in RUN_USER:
+        return RUN_USER[harness]
     if not harness:
         return RUN_ADVISORY
     caps: ModuleType = LOAD[0]("rk_caps", "caps.py")
@@ -5750,7 +5866,7 @@ def _parser() -> argparse.ArgumentParser:
     pa.add_argument("--pin", action="store_true", help=PIN_HELP)
     pa.add_argument("--milestone", default=None, metavar="NAME", help=MILESTONE_HELP)
     ps: argparse.ArgumentParser = sub.add_parser("start", parents=[common])
-    ps.add_argument("id")
+    ps.add_argument("ids", nargs="+", metavar="ID")
     ps.add_argument("--owner", default=None)
     ps.add_argument(
         "--branch", default=None,

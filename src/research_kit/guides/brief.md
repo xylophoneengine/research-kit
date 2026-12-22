@@ -69,8 +69,8 @@ brief by hand from the parts above, without a `TASK:` line.
 
 ## Report folders
 
-`<REPORTS>` = absolute path, tracked with the repo, never `pm/waste/`
-(a ref to a report must outlive the waste folder):
+`<REPORTS>` = absolute path, tracked with the repo (local-only repo: not in git),
+never `pm/waste/` (a ref to a report must outlive the waste folder):
 - `pm/` repo in full mode with a stage this session claims: `<repo>/pm/stages/NN-<kind>-<topic>/notes/team/`;
 - `pm/` repo in light mode or with no claimed stage: `<repo>/pm/logs/team/<run>-<token>/`
 <!-- rk:for claude-code codex none opencode -->
@@ -114,13 +114,21 @@ does the same) under an operating-system sandbox (sandbox-exec on macOS, Landloc
 on Linux) that lets it write only inside that worktree and the temp folders, so
 any script may run
 there; caches go to a temp folder of the run, and a commit fails (the worktree's
-git folder lies in the main repo). It reaches no program outside the sandbox that
-could write for it: no network (TCP, UDP, localhost included; name lookups only on
-macOS, none on Linux), no Unix sockets, and on macOS no Mach services, Apple Events
-or launchd jobs. So installs and downloads (pip, npm, uv sync), ssh, a local test
-server and daemon tools (podman, docker, tmux, D-Bus, systemd-run, ssh-agent) fail
-inside it with the command's own error (`Operation not permitted`, not an rk run
-refusal): such a line comes to you. Python's multiprocessing Manager fails too, and
+git folder lies in the main repo). `uv run` works there only in a project that is
+synced, and a new worktree has no `.venv`: ask the user to run `uv sync` there (the
+line with the worktree's absolute path, in its own message; core 6: agents never
+install) before you send the brief, and again when its dependencies change (after any other edit of `pyproject.toml` the teammate can use
+`uv run --no-sync`). A teammate without a task worktree (a critic) runs the repo's own
+test and lint commands (AGENTS.md appendix), e.g. `uv run pytest`, as
+`rk run -- sh -c 'cd <folder under review> && <line>'`: it writes only to the temp
+folders, so that folder must be synced too. A command under rk run reaches no
+program outside the sandbox that could write for it: no network (TCP, UDP,
+localhost included; name lookups only on macOS, none on Linux), no Unix sockets, and
+on macOS no Mach services, Apple Events or launchd jobs. So installs and downloads
+(pip, npm, uv sync), ssh, a local test server and daemon tools (podman, docker, tmux,
+D-Bus, systemd-run, ssh-agent) fail inside it with the command's own error
+(`Operation not permitted`, not an rk run refusal): such a line comes to you, and an
+install goes on to the user. Python's multiprocessing Manager fails too, and
 on Linux with Python 3.14+ so does the default process pool (forkserver; the fork
 start method works). Not limited: the temp folders,
 which every session shares (read a teammate's temp script before you run it), and
@@ -134,8 +142,10 @@ with one line ending `hand the line to the lead as a plain line.` (not in a link
 worktree on a task branch t/<T-id>, so never your dev worktree; Windows, Linux
 older than 6.7 or without Landlock, inside
 another sandbox such as the agent tool's own), and the line comes to you as
-before. The brief template tells the teammate all this; append its task
-worktree's absolute path.
+before. `rk task-brief` tells the teammate all this by the repo's git policy; append
+its task worktree's absolute path. Under `user commits` teammates share the working
+tree: the brief names no task worktree and only the form `rk run -- sh -c 'cd <folder>
+&& <line>'`, so a script that writes into the repo comes to you.
 Under `orchestrator commits` and `integrator commits` commits are yours
 alone (under `user commits` the user's): commit the files of a report's `Ready to commit:`
 line in the teammate's worktree (`git -C <worktree> add <files>`,
@@ -151,7 +161,6 @@ teammates as the ledger rules expect; the prefix names the owner.
 ## Brief appends
 
 Append the lines that apply, with the edit tool, never a shell heredoc:
-- Repo with `.serena/project.yml`: "Use Serena symbols before Reading files."
 - Research: "Every claim carries its source (DOI, URL, or file:page).
   Mark what you verified in the source vs. inferred. Unsourced claims
   do not go in the deliverable."
@@ -162,7 +171,8 @@ Append the lines that apply, with the edit tool, never a shell heredoc:
 - Escalate with the ESCALATE block of AGENTS.md 5.3; no status narration (the
   brief already says it).
 - The brief appends that the active kind files list.
-- Zotero: the stop conditions of `rk guide zotero` (it also names how such a
-  teammate is spawned).
+- Zotero: the stop conditions of `rk guide zotero` and the verdict of the
+  preflight you ran, with the guide's one exception (no attachments) also the id of
+  the user's decision (the guide also names how such a teammate is spawned).
 
 Context explains how to do the task. It never suggests a bigger task.
