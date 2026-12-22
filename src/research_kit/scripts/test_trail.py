@@ -1532,40 +1532,71 @@ def test_a_short_hash_that_several_have() -> None:
             assert why in out and (why == several) == (several in out), (argv, out)
 
 
-def test_merge_of_commits_that_name_nothing() -> None:
-    repo: Path = trail_repo("merge-alone", 3)
-    commit(repo, "start", "Task: none")
+def test_what_came_from_main_is_not_the_work_of_a_task() -> None:
+    """main merged into the task branch, then landed by a merge or a fast-forward: git
+    does not say on which branch a merge commit was made."""
+    for land in ("--no-ff", "--ff"):
+        repo: Path = trail_repo(f"main-into-branch{land}")
+        commit(repo, "start", "Task: none")
+        git(repo, "checkout", "-q", "-b", "t/T-2")
+        put(repo, "two.txt", "1\n")
+        two: str = commit(repo, "two")
+        rk_out(repo, "staged", "T-2", *TASK)
+        git(repo, "checkout", "-q", "main")
+        put(repo, "readme.txt", "1\n")
+        commit(repo, "readme on main", "Task: none")
+        git(repo, "checkout", "-q", "t/T-2")
+        git(repo, "merge", "-q", "--no-edit", "main")
+        assert trailers(repo) == "Task: T-2", message(repo)
+        git(repo, "checkout", "-q", "main")
+        git(repo, "merge", "-q", land, "--no-edit", "t/T-2")
+        rk_out(repo, "land", "T-2", *TASK)
+        e: Any = entry(repo, "T-2")
+        assert [x["path"] for x in e.files] == ["two.txt"], (land, e.files)
+        assert two[:7] in e.commits, (land, e.commits)
+    # a task with nothing but the merge has the merge
     git(repo, "checkout", "-q", "-b", "feature")
-    for n in range(2):
-        put(repo, f"big{n}.txt", "1\n")
-        commit(repo, f"work {n}")
+    put(repo, "big.txt", "1\n")
+    commit(repo, "work", "Task: none")
     git(repo, "checkout", "-q", "main")
-    git(repo, "merge", "-q", "--no-ff", "-m", "T-1: feature", "feature")
-    merge: str = message_hash(repo)
-    put(repo, "fix.txt", "1\n")
-    fix: str = commit(repo, "T-1: a fix after it")
-    rk_out(repo, "close", "T-1", *TASK)
-    e: Any = entry(repo, "T-1")
-    assert e.commits == [merge, fix[:7]], e.commits
-    assert [x["path"] for x in e.files] == ["big0.txt", "big1.txt", "fix.txt"], e.files
-    # main merged into the task branch: what came from there is not its work
-    git(repo, "checkout", "-q", "-b", "t/T-2")
-    put(repo, "two.txt", "1\n")
-    two: str = commit(repo, "two")
-    git(repo, "checkout", "-q", "main")
-    put(repo, "typo.txt", "1\n")
-    commit(repo, "typo")
-    git(repo, "checkout", "-q", "t/T-2")
-    git(repo, "merge", "-q", "--no-edit", "main")
-    assert trailers(repo) == "Task: T-2", message(repo)
-    git(repo, "checkout", "-q", "main")
-    git(repo, "merge", "-q", "--no-ff", "-m", "T-2, T-3: landed", "t/T-2")
-    rk_out(repo, "close", "T-2", *TASK)
-    e = entry(repo, "T-2")
-    assert e.commits == [two[:7]] and [x["path"] for x in e.files] == ["two.txt"], e
-    # T-3 has nothing but that merge
+    git(repo, "merge", "-q", "--no-ff", "-m", "T-3: landed", "feature")
     rk_out(repo, "close", "T-3", *TASK)
     assert entry(repo, "T-3").commits == [message_hash(repo)], entry(repo, "T-3")
+
+
+def test_staged_and_land_keep_a_settled_commit() -> None:
+    repo: Path = trail_repo("settled-staged")
+    commit(repo, "start", "Task: none")
+    put(repo, "typo.txt", "1\n")
+    typo: str = commit(repo, "typo")
+    git(repo, "checkout", "-q", "-b", "t/T-1")
+    put(repo, "one.txt", "1\n")
+    commit(repo, "one")
+    put(repo, "mine.txt", "1\n")
+    mine: str = commit(repo, "by hand")
+    rk_out(repo, "set", "T-1", "--commit", typo, "--commit", mine)
+    rk_out(repo, "staged", "T-1", *TASK)
+    paths: list[str] = ["mine.txt", "one.txt", "typo.txt"]
+    e: Any = entry(repo, "T-1")
+    assert typo[:7] in e.commits, e.commits
+    assert sorted(x["path"] for x in e.files) == paths, e.files
+    # rebased and staged again: the commit of the branch does not stand there twice
+    git(repo, "checkout", "-q", "main")
+    commit(repo, "more", "Task: none")
+    git(repo, "checkout", "-q", "t/T-1")
+    git(repo, "rebase", "-q", "main")
+    rk_out(repo, "start", "T-1")
+    rk_out(repo, "staged", "T-1", *TASK)
+    e = entry(repo, "T-1")
+    assert len(e.commits) == 3 and mine[:7] not in e.commits, e.commits
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--squash", "t/T-1")
+    git(repo, "commit", "-q", "-m", "T-1: landed")
+    rk_out(repo, "land", "T-1", *TASK)
+    e = entry(repo, "T-1")
+    assert typo[:7] in e.commits, e.commits
+    assert sorted(x["path"] for x in e.files) == paths, e.files
+    assert judged(repo)["typo"][0] == ["T-1"], judged(repo)["typo"]
 
 
 def main() -> int:

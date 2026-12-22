@@ -434,36 +434,23 @@ def commits(repo: Path, state: dict[str, Any], older: bool = False) -> list[Comm
 def commits_of(repo: Path, eid: str, branches: bool = True) -> list[str]:
     """Short hashes, oldest first, of the commits whose Task: line names `eid`, since
     the trail started: on the base branch and (`branches`) on its own open ones,
-    t/<eid>.... A merge commit only when it alone tells of what it brought in, or no
-    other commit names `eid`. A config that does not parse: none (rk close works
-    without it)."""
+    t/<eid>.... A merge commit only when no other commit names it: the rest is what it
+    brought in, and git does not say whether that came from the base. A config that
+    does not parse: none (rk close works without it)."""
     try:
         since: datetime | None = _since(repo)
-        base: str = _base(repo)
+        refs: list[str] = [_base(repo), *([f"--branches=t/{eid}*"] if branches else [])]
     except _ledger().LedgerError:
         return []
     if since is None:
         return []
-
-    def named(*refs: str) -> list[_Raw]:
-        return [
-            r for r in _log(
-                repo, "--reverse", f"--since={since.isoformat()}", "--fixed-strings",
-                f"--grep={eid}", *refs, here=True,
-            ) or [] if eid in (_line_ids(r.body) or [])
-        ]  # fmt: skip
-
-    def alone(m: _Raw) -> bool:
-        """No commit that `m` brought in names a task, and `m` was made on the base
-        (what a merge of the base brings into a task branch is not its work)."""
-        new: list[_Raw] = _log(repo, m.hash, f"^{m.hash}^1") or []
-        return m in named("--first-parent", base) and not any(
-            _line_ids(r.body) for r in new if r != m
-        )
-
-    raws: list[_Raw] = named(base, *([f"--branches=t/{eid}*"] if branches else []))
-    own: list[_Raw] = [r for r in raws if " " not in r.parents or alone(r)]
-    return [r.short for r in own or raws]
+    raws: list[_Raw] = [
+        r for r in _log(
+            repo, "--reverse", f"--since={since.isoformat()}", "--fixed-strings",
+            f"--grep={eid}", *refs, here=True,
+        ) or [] if eid in (_line_ids(r.body) or [])
+    ]  # fmt: skip
+    return [r.short for r in raws if " " not in r.parents] or [r.short for r in raws]
 
 
 def changes(repo: Path, shorts: list[str], old: str = "") -> dict[str, object]:
@@ -479,6 +466,18 @@ def changes(repo: Path, shorts: list[str], old: str = "") -> dict[str, object]:
     return {"changes": ", ".join(_ledger()._union(kept, new))} if new else {}
 
 
+def given(repo: Path, e: Any, there: list[str]) -> list[str]:
+    """The commits that `e` got by their hash (`changes`), without those whose change is
+    among the commits `there`: a rebased branch holds them under another hash."""
+    old: dict[str, str] = {
+        h: change for h, _, change in (
+            x.partition(":") for x in str(e.extra.get("changes", "")).split(", ")
+        ) if h in e.commits and h not in there
+    }
+    now: set[str] = set(_patch_ids(repo, *there).values()) if old and there else set()
+    return [h for h, change in old.items() if change not in now]
+
+
 def _patch_ids(repo: Path, *hashes: str) -> dict[str, str]:
     """Commit -> the fingerprint of its change: the first 16 digits of `git patch-id
     --stable`. It is compared with one from another computer, so the options fix what
@@ -489,7 +488,8 @@ def _patch_ids(repo: Path, *hashes: str) -> dict[str, str]:
         "log", "-p", "--format=commit %H", "--no-show-signature", "--no-color",
         "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative",
         "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "-U3",
-        "--inter-hunk-context=0", "--diff-algorithm=myers", "--no-walk", *hashes, "--",
+        "--inter-hunk-context=0", "--diff-algorithm=myers", "--indent-heuristic",
+        "--no-walk", *hashes, "--",
     ])  # fmt: skip
     if diff is None or diff.returncode != 0 or not diff.stdout:
         return {}

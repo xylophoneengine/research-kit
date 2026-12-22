@@ -5881,6 +5881,16 @@ def trace_fields(
         )
         if "commits" in f:
             files, commits = f["files"], f["commits"]
+            if LOAD:  # what was settled by hand is not on the branch, and stays
+                kept: list[str] = LOAD[0]("rk_trail", "trail.py").given(
+                    repo, e, commits
+                )
+                here: set[object] = {x["path"] for x in files}
+                files = [*files, *(
+                    x for x in e.files if x["commit"] in kept and x["path"] not in here
+                )]
+                commits = _union(commits, kept)
+                f.update(files=files, commits=commits)
     if not hashes and LOAD:  # close: _warn_unmerged after the write
         hashes = [
             h for h in LOAD[0]("rk_trail", "trail.py").commits_of(
