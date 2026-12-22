@@ -5,8 +5,8 @@ Reads the derived index (rkindex.py: tables entries, events) and builds the stri
 (what happened since the user's last visit) and one digest per stage with its chapter
 (why, result, turning points); nothing here folds the ledger or writes a file. Three
 forms of the same data: `render_text` (the CLI), the `build` dict itself (`--format
-json`, GET /api/story) and `render_html` (`--format html`, GET /story: one
-self-contained page, no script, no external URL). `thread` is the way from the
+json`, GET /api/story) and `render_html` (`--format html`: one self-contained page to
+save, no script, no external URL). `thread` is the way from the
 decisions of one stage to the proof; it is the only part of the story that asks git.
 
 Usage:
@@ -1511,7 +1511,7 @@ def render_text(
         out.append("")
         out.append(
             "read an entry: rk show <ID>; one stage in full: rk story --stage S-n; "
-            "as a page: rk story --format html, or /story in rk ui"
+            "as a page: rk story --format html; rk ui opens on the overview"
         )
     return "\n".join(out) + "\n"
 
@@ -1574,7 +1574,6 @@ ul{margin:.1rem 0;padding-left:1.1rem}li{margin:.1rem 0}
 border-radius:3px;padding:0 .35rem}
 .rel{font-size:12px;font-weight:600;border:1px solid var(--ok);color:var(--ok);
 border-radius:3px;padding:0 .35rem}
-a.tr{font-size:11px;color:var(--mute);text-decoration:none;border-bottom:1px dotted}
 .rels{display:flex;flex-wrap:wrap;gap:.5rem;margin:.4rem 0}
 .rels .card{margin:0;padding:.3rem .7rem}
 .strip{position:relative;margin:.6rem 0;border:1px solid var(--line);border-radius:6px;
@@ -1591,15 +1590,14 @@ def _e(text: object) -> str:
     return html.escape(str(text), quote=True)
 
 
-def _id(eid: str, links: bool) -> str:
-    """An entry id a human can find: a link into the viewer, or plain code."""
+def _id(eid: str) -> str:
+    """An entry id with the command that shows it: a saved file has no server that a
+    link could lead to."""
     t: str = _e(eid)
-    if links:
-        return f'<a class="id" href="/#/{t}" title="rk show {t}">{t}</a>'
     return f'<code class="id" title="rk show {t}">{t}</code>'
 
 
-def _items(lst: list[dict[str, Any]], links: bool, show: str = "") -> str:
+def _items(lst: list[dict[str, Any]], show: str = "") -> str:
     out: list[str] = []
     for x in lst:
         tags: str = " ".join(
@@ -1607,17 +1605,10 @@ def _items(lst: list[dict[str, Any]], links: bool, show: str = "") -> str:
             else f'<span class="tag">{_e(t)}</span>'
             for t in _tags(x)
         )
-        # a served page can ask for the lineage (/trace, readable); a saved file
-        # has no server
-        trace: str = (
-            f' <a class="tr" href="/trace?id={_e(x["id"])}" '
-            f'title="what led to {_e(x["id"])} and what came of it">trace</a>'
-            if links else ""
-        )
         out.append(
-            f"<li>{_id(x['id'], links)} <span class=\"mute\">{_e(x['owner'] or '-')}"
+            f"<li>{_id(x['id'])} <span class=\"mute\">{_e(x['owner'] or '-')}"
             f"</span> {_e(x['title'])}"
-            f"{' ' + tags if tags else ''}{trace}"
+            f"{' ' + tags if tags else ''}"
             f"{' <b>needs you</b>' if show == 'wait' and x['owner'] == 'user' else ''}"
             "</li>"
         )
@@ -1631,7 +1622,7 @@ def _more(shown: int, total: int, cmd: str) -> str:
             f"<code>{_e(cmd)}</code></p>")
 
 
-def _head(b: dict[str, Any], links: bool) -> str:
+def _head(b: dict[str, Any]) -> str:
     """The first line of a stage, as markup (id, title, window, status, counts)."""
     win: str = (
         f"{_e(b['from'])} .. {_e(b['to'])}" if b["from"] else "no dates"
@@ -1641,16 +1632,16 @@ def _head(b: dict[str, Any], links: bool) -> str:
     rels: str = "".join(
         f' <span class="rel">release {_e(r)}</span>' for r in b["releases"])
     return (
-        f"{_id(b['id'], links)} <b>{_e(b['title'])}</b> "
+        f"{_id(b['id'])} <b>{_e(b['title'])}</b> "
         f"<span class=\"mute\">({win}, <span class=\"st-{_e(b['status'])}\">"
         f"{_e(b['status'])}</span>{claim})</span>{rels}"
         + (f" <span class=\"tag\">{b['entries']} entries: {kinds}</span>"
            if b["entries"] else "")
-        + _goal_html(b, links)
+        + _goal_html(b)
     )
 
 
-def _goal_html(b: dict[str, Any], links: bool) -> str:
+def _goal_html(b: dict[str, Any]) -> str:
     """Under the stage's head (also when it is folded): `goal` = its own
     description, `spec` = its spec approval with the id; nothing for neither."""
     out: str = ""
@@ -1658,11 +1649,11 @@ def _goal_html(b: dict[str, Any], links: bool) -> str:
         out += f'<br><span class="goal">goal: {_e(b["goal"])}</span>'
     if b["spec"]:
         out += (f'<br><span class="goal">spec: {_e(b["spec"]["title"])} '
-                f'({_id(b["spec"]["id"], links)})</span>')
+                f'({_id(b["spec"]["id"])})</span>')
     return out
 
 
-def _body(b: dict[str, Any], links: bool) -> str:
+def _body(b: dict[str, Any]) -> str:
     sid: str = b["id"]
     rows: list[tuple[str, str]] = []
     if b["entries"]:
@@ -1683,16 +1674,16 @@ def _body(b: dict[str, Any], links: bool) -> str:
     if b["reason"] and not b["open"]:
         rows.append(("ended", _e(b["reason"])))
     if b["decided"]:
-        rows.append(("decided", _items(b["decided"], links) + _more(
+        rows.append(("decided", _items(b["decided"]) + _more(
             len(b["decided"]), b["decided_total"],
             f"rk list --stage {sid} --type decision --all")))
     if b["replaced"]:
         rows.append(("replaced", "<ul>" + "".join(
-            f"<li>{_id(r['old'], links)} &rarr; {_id(r['new'], links)}</li>"
+            f"<li>{_id(r['old'])} &rarr; {_id(r['new'])}</li>"
             for r in b["replaced"]) + "</ul>" + _more(
                 len(b["replaced"]), b["replaced_total"], f"rk show {sid}")))
     if b["left_open"]:
-        rows.append(("left open", _items(b["left_open"], links, "wait") + _more(
+        rows.append(("left open", _items(b["left_open"], "wait") + _more(
             len(b["left_open"]), b["left_open_total"], f"rk list --stage {sid}")))
     if b["files"]:
         have, of = b["files_coverage"]
@@ -1745,7 +1736,7 @@ def _strip(stages: list[dict[str, Any]], last: str) -> str:
     )
 
 
-def _releases_html(story: dict[str, Any], links: bool) -> str:
+def _releases_html(story: dict[str, Any]) -> str:
     """The Releases strip: one card per release, newest first, with its date, its
     entry and the stage it belongs to; and what happened since the newest."""
     rel: list[dict[str, Any]] = story["releases"]
@@ -1755,7 +1746,7 @@ def _releases_html(story: dict[str, Any], links: bool) -> str:
                 "&lt;name&gt;</code>.</p></section>")
     cards: str = "".join(
         '<div class="card"><span class="rel">' + _e(r["name"]) + "</span> "
-        f"{_e(r['date'])} {_id(r['id'], links)}"
+        f"{_e(r['date'])} {_id(r['id'])}"
         + (f' <a class="id" href="#stage-{_e(r["stage"])}">{_e(r["stage"])}</a>'
            if r["stage"] else "")
         + "</div>"
@@ -1773,7 +1764,7 @@ def _releases_html(story: dict[str, Any], links: bool) -> str:
     )
 
 
-def _now_html(now: dict[str, Any], links: bool) -> str:
+def _now_html(now: dict[str, Any]) -> str:
     out: list[str] = ['<section id="now"><h2>Now</h2>']
     for s in now["stages"]:
         who: str = (
@@ -1783,44 +1774,44 @@ def _now_html(now: dict[str, Any], links: bool) -> str:
         )
         out.append(
             f'<div class="card live" id="stage-{_e(s["id"])}">'
-            f"{_id(s['id'], links)} <b>{_e(s['title'])}</b> "
-            f'<span class="mute">{who}</span>{_goal_html(s, links)}'
+            f"{_id(s['id'])} <b>{_e(s['title'])}</b> "
+            f'<span class="mute">{who}</span>{_goal_html(s)}'
         )
         if s["running"]:
-            out.append("<h3>Running</h3>" + _items(s["running"], links) + _more(
+            out.append("<h3>Running</h3>" + _items(s["running"]) + _more(
                 len(s["running"]), s["running_total"],
                 f"rk list --stage {s['id']} --status running"))
         else:
             out.append('<p class="mute">nothing running</p>')
         if s["needs_you"]:
             out.append('<h3>Waiting for you</h3>' + _items(
-                s["needs_you"], links) + _more(
+                s["needs_you"]) + _more(
                     len(s["needs_you"]), s["needs_you_total"],
                     f"rk list --stage {s['id']} --owner user"))
         if s["decided"]:
             out.append("<h3>Decided (pinned first)</h3>" + _items(
-                s["decided"], links) + _more(
+                s["decided"]) + _more(
                     len(s["decided"]), s["decided_total"],
                     f"rk list --stage {s['id']} --type decision --all"))
         out.append("</div>")
     if now["other_running"]:
         out.append('<div class="card live"><h3>Running outside an open stage</h3>'
-                   + _items(now["other_running"], links) + "</div>")
+                   + _items(now["other_running"]) + "</div>")
     if not now["stages"] and not now["other_running"]:
         out.append('<p class="mute">no stage is open</p>')
     if now["planned"]:
         out.append('<div class="card"><h3>Planned</h3><ul>' + "".join(
-            f"<li>{_id(x['id'], links)} {_e(x['title'])}</li>"
+            f"<li>{_id(x['id'])} {_e(x['title'])}</li>"
             for x in now["planned"]) + "</ul></div>")
     out.append("</section>")
     return "".join(out)
 
 
-def _rows_html(rows: Rows, links: bool) -> str:
+def _rows_html(rows: Rows) -> str:
     """`rows` as markup, each id in them as `_id` shows one."""
 
     def line(text: str) -> str:
-        return ANY_ID_RE.sub(lambda m: _id(m[0], links), _e(text))
+        return ANY_ID_RE.sub(lambda m: _id(m[0]), _e(text))
 
     return '<div class="body"><dl>' + "".join(
         f"<dt>{_e(label)}</dt><dd>{'<br>'.join(line(x) for x in lines)}</dd>"
@@ -1828,22 +1819,22 @@ def _rows_html(rows: Rows, links: bool) -> str:
     ) + "</dl></div>"
 
 
-def _overview_html(story: dict[str, Any], links: bool) -> str:
+def _overview_html(story: dict[str, Any]) -> str:
     """The strip and the chapters, newest first: what `rk story` prints."""
     head, rows = _strip_rows(story)
     year: str = story["project"]["last"][:4]
     out: list[str] = [
         f'<section id="overview"><h2>{_e(head)}</h2><div class="card">'
-        f"{_rows_html(rows, links)}</div></section>",
+        f"{_rows_html(rows)}</div></section>",
         '<section id="chapters"><h2>Stages, newest first</h2>',
     ]
     for k, b in enumerate(reversed(story["stages"])):
         op: str = " open" if b["open"] or k < HTML_OPEN_CLOSED else ""
         out.append(
             f'<details class="stage" id="chapter-{_e(b["id"])}"{op}><summary>'
-            f"{_id(b['id'], links)} <b>{_e(b['title'])}</b> "
+            f"{_id(b['id'])} <b>{_e(b['title'])}</b> "
             f'<span class="mute">{_e(_chapter_head(b, year))}</span></summary>'
-            f"{_rows_html(_chapter_rows(b), links)}</details>"
+            f"{_rows_html(_chapter_rows(b))}</details>"
         )
     if not story["stages"]:
         out.append('<p class="mute">no stage yet</p>')
@@ -1854,12 +1845,11 @@ def _month(b: dict[str, Any]) -> str:
     return (b["to"] or b["from"] or b["last"])[:7] or "undated"
 
 
-def render_html(story: dict[str, Any], app_links: bool = True) -> str:
-    """One self-contained page: summary, the overview (strip and chapters), releases,
-    the stages on a time axis, the now block, then the closed stages newest first by
-    month; older stages fold, the oldest months to one line. `app_links`: ids link to
-    the viewer (`/#/<ID>`); without them (a saved file) an id is text with `rk show
-    <ID>` as its hint."""
+def render_html(story: dict[str, Any]) -> str:
+    """One self-contained page to save: summary, the overview (strip and chapters),
+    releases, the stages on a time axis, the now block, then the closed stages newest
+    first by month; older stages fold, the oldest months to one line. An id is text
+    with `rk show <ID>` as its hint."""
     p: dict[str, Any] = story["project"]
     stages: list[dict[str, Any]] = story["stages"]
     # newest month first, inside a month the later stage first (sorted is stable)
@@ -1876,18 +1866,16 @@ def render_html(story: dict[str, Any], app_links: bool = True) -> str:
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>Project story</title><style>{CSS}</style></head><body><main>",
         "<h1>Project story</h1>",
-        "" if app_links else (
-            '<p class="mute">A saved copy, its ids are plain text: open it through '
-            "<code>rk ui</code> and /story to get clickable ids.</p>"),
+        '<p class="mute">A saved copy, its ids are plain text. <code>rk ui</code> '
+        "opens on the overview, where they are links.</p>",
         f'<p class="mute">{p["stages"]} stages, {p["entries"]} entries, '
         f'{_e(p["first"] or "?")} .. {_e(p["last"] or "?")}, {p["active_days"]} '
         f'active days, {p["sessions"]} sessions. Find any entry with '
-        "<code>rk show &lt;ID&gt;</code>"
-        + (" or click its id." if app_links else ".") + "</p>",
-        _overview_html(story, app_links),
-        _releases_html(story, app_links),
+        "<code>rk show &lt;ID&gt;</code>.</p>",
+        _overview_html(story),
+        _releases_html(story),
         _strip(stages, p["last"]),
-        _now_html(story["now"], app_links),
+        _now_html(story["now"]),
         '<section id="past"><h2>Past stages, newest first</h2>',
     ]
     shown: int = 0
@@ -1896,7 +1884,7 @@ def render_html(story: dict[str, Any], app_links: bool = True) -> str:
     for k, mo in enumerate(months):
         group: list[dict[str, Any]] = by_month[mo]
         if k >= HTML_MONTHS:  # one line per old month
-            ids: str = ", ".join(_id(b["id"], app_links) for b in group)
+            ids: str = ", ".join(_id(b["id"]) for b in group)
             n: int = sum(b["entries"] for b in group)
             parts.append(f'<p><b>{_e(mo)}</b> {ids} <span class="tag">{n} entries'
                          "</span></p>")
@@ -1907,8 +1895,8 @@ def render_html(story: dict[str, Any], app_links: bool = True) -> str:
             shown += 1
             parts.append(
                 f'<details class="stage" id="stage-{_e(b["id"])}"{op}>'
-                f"<summary>{_head(b, app_links)}</summary>"
-                f"{_body(b, app_links)}</details>"
+                f"<summary>{_head(b)}</summary>"
+                f"{_body(b)}</details>"
             )
     u: dict[str, Any] = story["unstaged"]
     if u["entries"]:
@@ -1916,7 +1904,7 @@ def render_html(story: dict[str, Any], app_links: bool = True) -> str:
         many: str = "entry" if u["entries"] == 1 else "entries"
         parts.append(f'<p class="mute">Outside a stage: {u["entries"]} {many} '
                      f"({kinds}). <code>rk list --all</code></p>"
-                     + _items(u["items"], app_links))
+                     + _items(u["items"]))
     parts.append("</section></main></body></html>\n")
     return "".join(parts)
 
@@ -2312,27 +2300,6 @@ def render_trace(tr: dict[str, Any]) -> str:
     return "\n".join(out + foot) + "\n"
 
 
-def render_trace_html(tr: dict[str, Any]) -> str:
-    """The page behind a /story `trace` link: render_trace's text in one <pre>,
-    escaped, each entry id a link into the viewer. No script, no external file."""
-
-    def link(m: re.Match[str]) -> str:
-        return f'<a class="id" href="/#/{m[0]}">{m[0]}</a>'
-
-    text: str = ANY_ID_RE.sub(link, _e(render_trace(tr)))
-    return (
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"<title>Trace {_e(tr['root'])}</title><style>{CSS}"
-        "pre{font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap}"
-        "</style></head><body><main><h1>Trace "
-        f"{_e(tr['root'])}</h1>"
-        '<p class="mute"><a class="id" href="/story">project story</a> &middot; '
-        "the same as <code>rk trace</code></p>"
-        f"<pre>{text}</pre></main></body></html>\n"
-    )
-
-
 # ---- cli -------------------------------------------------------------------
 
 
@@ -2444,7 +2411,7 @@ def main(argv: list[str]) -> int:
     if a.format == "json":
         print(json.dumps(data))
     elif a.format == "html":
-        sys.stdout.write(render_html(data, app_links=False))
+        sys.stdout.write(render_html(data))
     else:
         sys.stdout.write(render_text(data, a.full, threads))
     return 0

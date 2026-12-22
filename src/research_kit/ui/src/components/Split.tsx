@@ -24,8 +24,8 @@ function save(key: string, v: number): void {
 }
 
 // Left pane | draggable handle | right pane; with `vertical`: top pane over bottom
-// pane (`left` = top, `right` = bottom). Pointer events, no library. The orientation
-// is fixed for the life of the component (the caller keys it on `vertical`).
+// pane (`left` = top, `right` = bottom). Pointer events, no library. When the orientation
+// changes, the left side starts afresh and the right one stays: a typed draft in it (T-546).
 // `right` null: no pane, no divider, left takes the full area
 export function Split({
   left,
@@ -38,7 +38,9 @@ export function Split({
 }) {
   const box = useRef<HTMLDivElement>(null);
   const key: string = vertical ? KEY_V : KEY;
-  const [pct, setPct] = useState<number>(() => load(key));
+  const [sizes, setSizes] = useState<Record<string, number>>(() => ({ [KEY]: load(KEY), [KEY_V]: load(KEY_V) }));
+  const pct = sizes[key];
+  const setPct = (v: number): void => setSizes((s) => ({ ...s, [key]: v }));
   const [drag, setDrag] = useState(false);
 
   const move = (ev: React.PointerEvent): void => {
@@ -59,6 +61,7 @@ export function Split({
       className={"flex min-h-0 flex-1 " + (vertical ? "flex-col " : "") + (drag ? "select-none" : "")}
     >
       <div
+        key={key}
         className="min-h-0 min-w-0 overflow-auto"
         style={vertical ? { height: first } : { width: first }}
       >

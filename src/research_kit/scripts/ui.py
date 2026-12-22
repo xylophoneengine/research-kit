@@ -7,8 +7,9 @@ Serves GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
 GET /api/head (a change probe the open viewer polls),
 GET /api/story (the project's evolution stage by stage, story.py, from the
 derived index: the overview the viewer opens on), GET /api/thread (one stage's
-decisions, their work and the proof) and GET /story (the story as one HTML page,
-no build needed), and the built frontend bundle in ../ui/dist on 127.0.0.1.
+decisions, their work and the proof), GET /api/trace (what led to an entry and what
+came of it), and the built frontend bundle in ../ui/dist on 127.0.0.1. The old pages
+/story and /trace lead to the overview and to the trace's chart.
 Writes go through notes.py only: POST /api/notes/add, /api/notes/edit,
 /api/notes/remove, /api/inbox/add and /api/inbox/withdraw, each behind
 WRITE-GUARD (`_guard`): own Host and Origin, a same-origin fetch, a small JSON
@@ -51,7 +52,7 @@ from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import FrameType, ModuleType
 from typing import Any
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs, quote, unquote
 
 DIST: Path = Path(__file__).resolve().parent.parent / "ui" / "dist"
 # One <port>.json per running viewer, for --status and --statusline.
@@ -210,7 +211,7 @@ def head(repo: Path) -> dict[str, str]:
 
 
 def _story_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
-    """The story for /api/story and /story: `?stage=S-n` (one stage),
+    """The story for /api/story: `?stage=S-n` (one stage),
     `?since=YYYY-MM-DD` and `?visit=<ISO time or nothing>` (the visit an open page
     was loaded with, in place of the stored one), each at most once. Reads the
     derived index (rkindex.index_dir: pm/.index, made on first use). story.py and
@@ -331,32 +332,38 @@ def _visit(repo: Path) -> bool:
         })) is not None
 
 
-def _trace_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
-    """/api/trace: `?root=<what rk trace takes>`, `?id=<ID>` or `?path=<PATH>`
-    (exactly one), optional `depth` (1 to 6, default 2) and `side` (up, down, both).
-    The lineage of story.trace."""
+def _trace_query(query: str) -> tuple[str, int, str]:
+    """Root, depth and side of a trace: `?root=<what rk trace takes>`, `?id=<ID>` or
+    `?path=<PATH>` (exactly one), optional `depth` (1 to 6, default 2) and `side` (up,
+    down, both). ValueError says what else was expected."""
     q: dict[str, list[str]] = parse_qs(query, keep_blank_values=True)
     ids, paths, roots = q.get("id", []), q.get("path", []), q.get("root", [])
     depths, sides = q.get("depth", []), q.get("side", [])
     if len(ids) + len(paths) + len(roots) != 1:
-        return 400, {"error": "expected one of root, id or path"}
+        raise ValueError("expected one of root, id or path")
     root: str = (ids or paths or roots)[0]
     if ids and not re.fullmatch(r"[A-Z]{1,3}-[1-9][0-9]*", root):
-        return 400, {"error": "expected one entry id"}
+        raise ValueError("expected one entry id")
     if not root.strip() or len(root) > 500 or "\x00" in root:
-        return 400, {"error": "expected one path"}
+        raise ValueError("expected one path")
     if len(depths) > 1 or (depths and not re.fullmatch(r"[1-6]", depths[0])):
-        return 400, {"error": "expected depth 1 to 6"}
+        raise ValueError("expected depth 1 to 6")
     if len(sides) > 1 or (sides and sides[0] not in ("up", "down", "both")):
-        return 400, {"error": "expected side up, down or both"}
+        raise ValueError("expected side up, down or both")
+    return root, int(depths[0]) if depths else 2, sides[0] if sides else "both"
+
+
+def _trace_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
+    """/api/trace (_trace_query): the lineage of story.trace."""
+    try:
+        root, depth, side = _trace_query(query)
+    except ValueError as e:
+        return 400, {"error": str(e)}
     story: Any = _load_ledger("rk_story", "story.py")
     rkindex: Any = _load_ledger("rk_index", "rkindex.py")
     con: Any = rkindex.open_index(repo)
     try:
-        return 200, story.trace(
-            con, root, int(depths[0]) if depths else 2, sides[0] if sides else "both",
-            repo=repo,
-        )
+        return 200, story.trace(con, root, depth, side, repo=repo)
     except KeyError:
         return 404, {"error": f"no such entry {root}"}
     finally:
@@ -583,11 +590,11 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
                 site not in ("same-origin", "none")
             ):
                 # DB-108 F6: another site's page must not make git run (no-cors);
-                # /story and /trace build the index file, so they get the same rule
+                # /story and /trace lead to views that ask for the same data
                 self.send_error(403, "cross-site request")
                 return
             if path in ("/story", "/trace"):
-                self._page(path, query)
+                self._to_view(path, query)
                 return
             if path in ("/api/ledger", "/api/diff", "/api/notes", "/api/story",
                         "/api/thread", "/api/trace", "/api/find", "/api/head"):
@@ -631,36 +638,19 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
             ctype: str = guess or "application/octet-stream"
             self._send(200, ctype, target.read_bytes())
 
-        def _page(self, route: str, query: str) -> None:
-            """GET /story (story.render_html) and /trace (story.render_trace_html,
-            the page the /story trace links open): one page; errors as plain
-            text."""
+        def _to_view(self, path: str, query: str) -> None:
+            """GET /story and /trace, once pages of their own: on to the view that
+            tells the same, the overview (D-661) or the chart (T-546), which says
+            when the root is unknown."""
             plain: str = "text/plain; charset=utf-8"
-            try:
-                code, data = (
-                    _story_data(repo, query) if route == "/story"
-                    else _trace_data(repo, query)
-                )
-                if code != 200:
-                    self._send(code, plain, (str(data["error"]) + "\n").encode())
+            view: str = "overview"
+            if path == "/trace":
+                try:
+                    view = "trace?root=" + quote(_trace_query(query)[0], safe="")
+                except ValueError as e:
+                    self._send(400, plain, f"{e}\n".encode())
                     return
-                story: Any = _load_ledger("rk_story", "story.py")
-                page: str = (
-                    story.render_html(data) if route == "/story"
-                    else story.render_trace_html(data)
-                )
-            except ledger.LedgerError as e:
-                self._send(500, plain, (str(e) + "\n").encode())
-                return
-            except Exception as e:  # e.g. an index that cannot be read
-                self._send(500, plain, f"{type(e).__name__}: {e}\n".encode())
-                return
-            # the page has no script and no external file: a policy that says so
-            csp: str = "default-src 'none'; style-src 'unsafe-inline'"
-            self._send(
-                200, "text/html; charset=utf-8", page.encode("utf-8"),
-                (("Content-Security-Policy", csp),),
-            )
+            self._send(302, plain, b"", (("Location", f"/#/{view}"),))
 
         def _not_allowed(self) -> None:
             if self._host_ok():

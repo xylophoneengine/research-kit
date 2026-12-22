@@ -171,14 +171,14 @@ the session. It reads the ledger fresh on every request.
   with its cards, plus a backlog block.
 - **Detail pane.** Click an entry: description, history, links, notes, a
   **Diff** tab with the git patches of its commits or branch, and a **trace** link to
-  what led to it and what came of it.
+  a chart: on the left what led to it, on the right what came of it. Click a card to
+  read that entry beside the chart.
 - **Notes.** Add a note on any entry. Agents read them with `rk note list`
   and answer with `rk note add "<text>" --link T-4 --who exp1`. You can edit
   and remove your notes; nothing is ever deleted from the file.
 - **Inbox.** Suggest a task, debt, open question or fetch. While one waits,
   every `rk` call reminds the agent; the lead adds it with `rk inbox take I-1`,
   or dismisses it after your yes.
-- **Story.** The story link opens `rk story` as a page (`/story`).
 
 Notes and suggestions are information for the agents, never orders.
 `rk ui --status` lists running viewers; "stop the viewer" ends the one this session

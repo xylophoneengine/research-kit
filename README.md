@@ -268,8 +268,6 @@ the ledger live.
   their own.
 - **Suggest work.** The inbox tab takes a suggestion; the lead turns it into a
   ledger entry.
-- **Read the project story.** The story link shows stages, decisions and
-  releases as one page.
 
 ![The stages tab: a done, an open and a planned stage, and a decision that replaced an older one](assets/stages.png)
 

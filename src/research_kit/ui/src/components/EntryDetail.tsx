@@ -1,4 +1,3 @@
-import { ExternalLinkIcon } from "lucide-react";
 import { useContext, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -42,6 +41,7 @@ import {
   type Ledger,
   type NotesData,
 } from "@/lib/ledger";
+import { traceHref } from "@/lib/trace";
 
 // cut at 80 characters, but never inside an id (T-20 would be a different entry)
 function cut80(s: string): number {
@@ -520,16 +520,13 @@ export function EntryDetail({
         <TypeBadge type={e.type} />
         <StatusBadge status={shownStatus(e)}>{shownLabel(e)}</StatusBadge>
         {e.extra.imported === true && <Badge variant="outline">imported</Badge>}
-        {/* the server's trace page; a new browser tab, so this one keeps a typed draft */}
+        {/* this browser tab, so Back works: the pane stays as it is, with a typed draft (T-546) */}
         <a
-          href={`/trace?root=${encodeURIComponent(e.id)}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          title="what this came from and what followed from it (opens a new tab)"
-          className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+          href={traceHref(e.id)}
+          title="what this came from and what followed from it, as a chart"
+          className="text-xs text-muted-foreground hover:text-foreground"
         >
           trace
-          <ExternalLinkIcon className="size-3" aria-hidden="true" />
         </a>
       </div>
       {stored && <p className="mt-1 text-xs text-muted-foreground">{stored}</p>}

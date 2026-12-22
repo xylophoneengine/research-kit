@@ -1,10 +1,11 @@
 // A fake rk-ui server for the DOM tests (DB-187): `fetch` answers GET /api/head, /api/ledger,
-// /api/notes, /api/story and /api/thread and POST /api/visit from this object, counts the
-// calls, and can be taken down or made to fail. The data of the overview (T-522) has every key
-// the kit sends.
+// /api/notes, /api/story, /api/thread and /api/trace and POST /api/visit from this object,
+// counts the calls, and can be taken down or made to fail. The data of the overview (T-522)
+// has every key the kit sends.
 import { vi } from "vitest";
 import type { Entry, Head, Ledger, NotesData } from "@/lib/ledger";
 import type { Block, Chapter, Item, Row, Story, Thread, Work } from "@/lib/overview";
+import type { EntryTrace, TraceData, TraceNode } from "@/lib/trace";
 
 export type FakeServer = {
   head: Head;
@@ -12,6 +13,7 @@ export type FakeServer = {
   notes: NotesData;
   story: Story;
   threads: Record<string, Thread>; // by stage id, "" = outside a stage
+  traces: Record<string, TraceData>; // by root: an entry id, a path or a commit
   down: boolean; // every request fails like a stopped server (fetch rejects)
   failLedger: number; // the next n GET /api/ledger answer HTTP 500
   failNotes: number; // the next n GET /api/notes answer HTTP 500
@@ -50,6 +52,21 @@ export const story = (o: Partial<Story> = {}): Story => ({
   },
   stages: [], unstaged: { entries: 0 }, ...o,
 });
+export const tnode = (
+  id: string, side: "up" | "down", parent: string, label: string, o: Partial<TraceNode> = {},
+): TraceNode => ({
+  id, side, parent, label, title: `title ${id}`, type: "task", status: "done", owner: "exp1", depth: 1,
+  date: "2026-12-22", more: 0, ...o,
+});
+export const traced = (
+  root: string, o: Partial<Omit<EntryTrace, "head">> & { head?: Partial<EntryTrace["head"]> } = {},
+): EntryTrace => ({
+  root, kind: "entry", nodes: [], cut: [], ...o,
+  head: {
+    id: root, title: `title ${root}`, type: "task", status: "done", owner: "exp1", created: "2026-12-22", desc: "",
+    chain: [root], superseded_by: "", in_force: "", ...o.head,
+  },
+});
 
 const base = {
   note: "", links: [], refs: [], started: "", extra: {}, lines: [], owner: "x", stage: "",
@@ -65,6 +82,7 @@ export function newServer(entries: Entry[] = [entry("T-1")]): FakeServer {
     notes: { notes: [], inbox: [] },
     story: story(),
     threads: {},
+    traces: {},
     down: false,
     failLedger: 0,
     failNotes: 0,
@@ -125,6 +143,10 @@ export function stubFetch(s: FakeServer): void {
       }
       const sid = new URLSearchParams(query).get("stage") ?? "";
       return s.threads[sid] ? answer(200, s.threads[sid]) : answer(404, { error: `no such stage ${sid}` });
+    }
+    if (route === "/api/trace") {
+      const root = new URLSearchParams(query).get("root") ?? "";
+      return s.traces[root] ? answer(200, s.traces[root]) : answer(404, { error: `no such entry ${root}` });
     }
     return answer(404, { error: `no route ${path}` });
   });

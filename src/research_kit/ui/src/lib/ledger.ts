@@ -28,8 +28,9 @@ export type Ledger = {
 };
 // the tabs in tab-bar order: the one list (B8); the tab bar, the type and parseRoute read it
 export const TABS = ["overview", "list", "board", "stages", "timeline", "notes", "inbox"] as const;
-export type Tab = (typeof TABS)[number];
+export type Tab = (typeof TABS)[number] | "trace"; // the trace is a view with a tab only while it is open
 export type Route = {
+  root: string; // what the trace view shows: an entry id, a path or a commit; "" on every other tab
   tab: Tab; status: string[] | null; type: string[];
   stage: string[]; owner: string[]; q: string; idOnly: boolean; exact: boolean;
   sort: SortKey; desc: boolean; e: string | null;
@@ -608,8 +609,9 @@ export function parseRoute(hash: string): Route {
   const eq = raw("e");
   return {
     // the viewer opens on the overview; any other address without a tab name is the list's
-    // (`#/T-5`, `#/?e=T-5`: links of the story page and old bookmarks)
-    tab: TABS.find((t) => t === path) ?? (body === "" ? "overview" : "list"),
+    // (`#/T-5`, `#/?e=T-5`: old bookmarks)
+    tab: path === "trace" ? path : TABS.find((t) => t === path) ?? (body === "" ? "overview" : "list"),
+    root: path === "trace" ? dec(raw("root") ?? "") : "",
     status: !status ? null : status === "all" ? [] : multi("status"),
     type: multi("type"),
     stage: multi("stage"),
@@ -632,6 +634,7 @@ export function parseRoute(hash: string): Route {
 export function formatRoute(r: Route): string {
   const enc = (a: string[]): string => a.map(encodeURIComponent).join(",");
   const p: string[] = [];
+  if (r.tab === "trace" && r.root) p.push(`root=${encodeURIComponent(r.root)}`);
   if (r.status !== null) p.push(`status=${r.status.length ? enc(r.status) : "all"}`);
   if (r.type.length) p.push(`type=${enc(r.type)}`);
   if (r.stage.length) p.push(`stage=${enc(r.stage)}`);

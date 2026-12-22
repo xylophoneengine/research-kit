@@ -16,6 +16,7 @@ import { Filters, InboxFilters, NoteFilters } from "@/components/Filters";
 import { Overview } from "@/components/Overview";
 import { Palette } from "@/components/Palette";
 import { Split } from "@/components/Split";
+import { Trace } from "@/components/Trace";
 import { Log } from "@/components/timeline/Log";
 import { Storyline } from "@/components/timeline/Storyline";
 import {
@@ -38,7 +39,7 @@ import {
   visible,
   type Tab,
 } from "@/lib/ledger";
-import { ExternalLinkIcon, MoonIcon, RefreshCwIcon, SearchIcon, SunIcon } from "lucide-react";
+import { MoonIcon, RefreshCwIcon, SearchIcon, SunIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
 import { useLedger, useLive, useNotes } from "@/useLedger";
@@ -58,11 +59,13 @@ export default function App() {
     storeTheme(next);
   };
 
+  // the overview and a trace always show the whole of what they show: no filters
+  const whole = route.tab === "overview" || route.tab === "trace";
   const onEnter = (): void => {
     // an exact note or item id on its tab (T-193), else an exact ledger id or label
     const hit = ledger && enterHit(route.tab, route.q, notes, ledger.entries);
-    // the overview has no rows to narrow: other words are looked up in the list
-    if (!hit && route.tab === "overview" && route.q.trim()) patch({ tab: "list" });
+    // no rows to narrow here: other words are looked up in the list
+    if (!hit && whole && route.q.trim()) patch({ tab: "list" });
     if (!hit) return;
     patch({ q: "" });
     open(hit);
@@ -197,19 +200,9 @@ export default function App() {
                 {t}
               </TabsTrigger>
             ))}
+            {route.tab === "trace" && <TabsTrigger value="trace">trace</TabsTrigger>}
           </TabsList>
         </Tabs>
-        {/* DB-137: the server's story page; a new browser tab, so this one keeps a typed draft */}
-        <a
-          href="/story"
-          target="_blank"
-          rel="noopener noreferrer"
-          title="the project story, stage by stage (opens a new tab)"
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-muted-foreground hover:text-foreground"
-        >
-          story
-          <ExternalLinkIcon className="size-3" aria-hidden="true" />
-        </a>
         <Button
           className="ml-auto"
           variant="outline"
@@ -229,7 +222,7 @@ export default function App() {
       )}
       {ledger && (
         <>
-          {route.tab !== "overview" && (
+          {!whole && (
             <div className="border-b px-3 py-2">
               {route.tab === "notes" ? (
                 <NoteFilters notes={notes} entries={index.entries} route={route} patch={patch} />
@@ -241,11 +234,13 @@ export default function App() {
             </div>
           )}
           <Split
-            key={paneBelow(route.tab) ? "below" : "right"} // the orientation is fixed per instance
             vertical={paneBelow(route.tab)}
             left={
               <>
                 {route.tab === "overview" && <Overview ledger={ledger} ids={ids} />}
+                {route.tab === "trace" && (
+                  <Trace key={route.root} root={route.root} selected={route.e} ledger={ledger} ids={ids} />
+                )}
                 {route.tab === "list" && (
                   <>
                     <div className="px-3 py-1 text-xs text-muted-foreground">

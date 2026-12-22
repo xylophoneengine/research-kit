@@ -1,0 +1,285 @@
+// @vitest-environment jsdom
+// The trace as a flowchart (T-546) in the whole app on the fake server: the cards, what a
+// click does, what is said about a file, a commit and an unknown root, and a typed draft.
+import { act, cleanup, fireEvent, render, within, type RenderResult } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import App from "@/App";
+import { entry, newServer, stubFetch, tnode, traced, type FakeServer } from "@/lib/fakeServer";
+import { POLL_MS } from "@/useLedger";
+
+const advance = (ms = 0): Promise<void> => act(async () => {
+  await vi.advanceTimersByTimeAsync(ms);
+});
+// what a followed link or the browser's Back does: the address changes, the page hears of it
+const go = (hash: string): Promise<void> => act(async () => {
+  location.hash = hash;
+  window.dispatchEvent(new Event("hashchange"));
+  await vi.advanceTimersByTimeAsync(0);
+});
+const follow = (a: Element): Promise<void> => go(a.getAttribute("href") ?? "");
+
+const IDS = ["DB-291", "T-481", "D-614", "T-478", "T-480", "D-622"];
+const DB293 = traced("DB-293", {
+  head: { type: "debt", status: "open", title: "older holes of the guard", desc: "Three rare shell forms." },
+  nodes: [
+    tnode("DB-291", "up", "DB-293", "BECAUSE OF", { type: "debt", date: "2026-12-21" }),
+    tnode("T-481", "up", "DB-293", "FOLLOWS"),
+    tnode("D-614", "up", "DB-291", "RULED BY", { type: "decision", depth: 2 }),
+    tnode("T-478", "up", "T-481", "FOLLOWS", { depth: 2 }),
+    tnode("T-480", "up", "T-481", "FOLLOWS", { depth: 2 }),
+    tnode("D-622", "down", "DB-293", "DECIDED AFTER", { type: "decision" }),
+  ],
+});
+
+let server: FakeServer;
+let seen: string[]; // the cards that were scrolled into view
+beforeEach(() => {
+  vi.useFakeTimers({ now: new Date("2026-12-22T17:00:00+01:00") });
+  seen = [];
+  Element.prototype.scrollIntoView = function (this: Element): void {
+    seen.push(this.getAttribute("data-card") ?? "");
+  };
+  localStorage.clear();
+  location.hash = "";
+  server = newServer([
+    entry("DB-293", { type: "debt", title: "older holes of the guard" }),
+    ...IDS.map((id) => entry(id, { status: "done", type: id.startsWith("D-") ? "decision" : "task" })),
+  ]);
+  server.traces["DB-293"] = DB293;
+  stubFetch(server);
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const open = async (hash: string): Promise<RenderResult> => {
+  location.hash = hash;
+  const v = render(<App />);
+  await advance();
+  return v;
+};
+const cards = (v: RenderResult): HTMLElement[] => [...v.container.querySelectorAll<HTMLElement>("[data-card]")];
+const card = (v: RenderResult, id: string): HTMLElement =>
+  v.container.querySelector<HTMLElement>(`[data-card="${id}"]`) ?? expect.fail(`no card ${id}`);
+const view = (v: RenderResult): string => v.container.querySelector("[data-trace]")?.textContent ?? "";
+
+describe("the chart of an entry", () => {
+  test("the cards stand in the order of time, each with its relation, date, id, type and title", async () => {
+    const v = await open("#/trace?root=DB-293");
+    expect(cards(v).map((c) => c.getAttribute("data-card"))).toEqual(
+      ["D-614", "DB-291", "T-478", "T-480", "T-481", "DB-293", "D-622"],
+    );
+    const c = card(v, "DB-291");
+    for (const want of ["because of", "2026-12-21", "DB-291", "debt", "title DB-291"]) expect(c.textContent).toContain(want);
+    expect(card(v, "D-622").textContent).toContain("decided after");
+    expect(c.textContent).not.toContain("done"); // simply done: no badge
+    expect(card(v, "DB-293").textContent).toContain("open");
+    expect(card(v, "DB-293").textContent).toContain("Three rare shell forms.");
+    expect(view(v)).toContain("Why it exists");
+    expect(view(v)).toContain("What came of it");
+    expect(seen).toEqual(["DB-293"]); // the entry in the middle is in view
+  });
+
+  test("a card is one link; a click shows its entry beside the chart, which stays", async () => {
+    const v = await open("#/trace?root=DB-293");
+    const c = card(v, "T-481");
+    expect(c.tagName).toBe("A");
+    expect(c.querySelector("a, button")).toBeNull();
+    expect(c.getAttribute("href")).toBe("#/trace?root=DB-293&e=T-481");
+    expect(c.getAttribute("aria-current")).toBeNull();
+    await follow(c);
+    expect(v.container.querySelector("[data-desc]")).toBeTruthy(); // the pane
+    expect(card(v, "T-481").getAttribute("aria-current")).toBe("true");
+    expect(cards(v)).toHaveLength(7);
+    expect(server.calls["/api/trace?root=DB-293"]).toBe(1);
+    expect(seen).toEqual(["DB-293"]); // the chart does not jump
+  });
+
+  test("a title is text, whole in the tooltip; a cut one is the ledger's", async () => {
+    const title = "<img src=x onerror=alert(1)> " + "long ".repeat(40);
+    server.ledger.entries = server.ledger.entries.map((e) => (e.id === "T-481" ? { ...e, title } : e));
+    const v = await open("#/trace?root=DB-293");
+    expect(v.container.querySelector("img")).toBeNull();
+    expect(card(v, "T-481").textContent).toContain(title);
+    expect(card(v, "T-481").querySelector(`[title]`)?.getAttribute("title")).toBe(title);
+  });
+
+  test("what is left out is said, and leads to the trace that has it", async () => {
+    server.traces["DB-293"] = {
+      ...DB293,
+      nodes: DB293.nodes.map((n) => (n.id === "T-481" ? { ...n, more: 3 } : n)),
+      cut: [{ id: "DB-291", why: "hub: 28 links" }, { id: "T-478", why: "node cap" }],
+    };
+    const v = await open("#/trace?root=DB-293&e=D-622");
+    expect(v.getByRole("link", { name: "+ 3 more" }).getAttribute("href")).toBe("#/trace?root=T-481&e=T-481");
+    expect(v.getByRole("link", { name: "28 links: open its trace" }).getAttribute("href")).toBe(
+      "#/trace?root=DB-291&e=DB-291",
+    );
+    expect(view(v)).toContain("1 more entry is not drawn, the chart is full: T-478");
+  });
+
+  test("a side without entries says so; a full chart does not claim that nothing came of it", async () => {
+    server.traces["T-481"] = traced("T-481", {});
+    const v = await open("#/trace?root=T-481");
+    expect(view(v)).toContain("nothing recorded before it");
+    expect(view(v)).toContain("nothing came of it yet");
+    server.traces["T-480"] = traced("T-480", {
+      nodes: [tnode("T-478", "up", "T-480", "FOLLOWS")], cut: [{ id: "D-622", why: "node cap" }],
+    });
+    await go("#/trace?root=T-480");
+    expect(view(v)).not.toContain("nothing came of it yet");
+    expect(view(v)).toContain("not drawn, the chart is full");
+  });
+
+  test("a replaced entry names the one that holds, the whole chain are links", async () => {
+    server.traces["D-614"] = traced("D-614", {
+      head: { superseded_by: "T-478", in_force: "D-622", chain: ["D-614", "T-478", "D-622"] },
+    });
+    const v = await open("#/trace?root=D-614");
+    const line = v.container.querySelector("[data-chain]") as HTMLElement;
+    expect(line.textContent).toBe("replaced by D-622, which holds now: D-614 → T-478 → D-622");
+    expect(within(line).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(
+      ["D-622", "D-614", "T-478", "D-622"].map((id) => `#/trace?root=D-614&e=${id}`),
+    );
+    // the last of the chain was dropped later: nothing holds
+    server.ledger = { ...server.ledger, entries: server.ledger.entries.map((e) => (e.id === "D-622" ? { ...e, status: "dropped" } : e)) };
+    server.head = { ledger: "2", notes: "1" };
+    await advance(POLL_MS);
+    expect(v.container.querySelector("[data-chain]")?.textContent).toContain("D-622, which was dropped");
+  });
+});
+
+describe("a file and a commit", () => {
+  test("a file: the file last, before it the entries with their lines, before those the decisions", async () => {
+    server.traces["src/a.py"] = {
+      root: "src/a.py", kind: "path", head: { named_by: 2, traced: 1 }, cut: [],
+      nodes: [
+        tnode("T-481", "down", "", "CHANGED BY", { add: 50, del: 2, commit: "abc1234" }),
+        tnode("D-614", "up", "T-481", "RULED BY", { depth: 2 }),
+        tnode("T-478", "down", "", "NAMED BY", { add: 0, del: 0, commit: "" }),
+      ],
+    };
+    const v = await open("#/trace?root=src%2Fa.py");
+    expect(cards(v).map((c) => c.getAttribute("data-card"))).toEqual(["D-614", "T-481", "T-478", "src/a.py"]);
+    expect(card(v, "T-481").textContent).toContain("+50 -2 in abc1234");
+    expect(card(v, "T-478").textContent).not.toContain("+0");
+    expect(card(v, "src/a.py").textContent).toContain("named by 2 entries, changed by 1");
+    expect(view(v)).not.toContain("What came of it");
+  });
+
+  test("a file that nothing names", async () => {
+    server.traces["x<b>.py"] = { root: "x<b>.py", kind: "path", head: { named_by: 0, traced: 0 }, cut: [], nodes: [] };
+    const v = await open(`#/trace?root=${encodeURIComponent("x<b>.py")}`);
+    expect(view(v)).toContain("no entry names this file");
+    expect(view(v)).toContain("x<b>.py");
+  });
+
+  const commit = (o: { source?: string; why?: string; entries?: string[] }): void => {
+    server.traces.c6366c6 = {
+      root: "c6366c6", kind: "commit", nodes: [], cut: [],
+      head: { short: "c6366c6", date: "2026-12-22T10:00:00+01:00", subject: "the <b>subject</b>", source: o.source ?? "line", why: o.why ?? "" },
+      entries: (o.entries ?? []).map((id) => traced(id, { nodes: [tnode("D-614", "up", id, "RULED BY")] })),
+    };
+  };
+  test("a commit: its line, then one chart for each entry", async () => {
+    commit({ entries: ["T-481"] });
+    const v = await open("#/trace?root=c6366c6");
+    expect(view(v)).toContain("c6366c6 2026-12-22 the <b>subject</b>");
+    expect(cards(v).map((c) => c.getAttribute("data-card"))).toEqual(["D-614", "T-481"]);
+    expect(card(v, "D-614").getAttribute("href")).toBe("#/trace?root=c6366c6&e=D-614");
+    cleanup();
+    seen = [];
+    commit({ entries: ["T-481", "T-478"], why: "T-481 is one of the two: T-481 or T-478" });
+    const two = await open("#/trace?root=c6366c6");
+    expect(cards(two).map((c) => c.getAttribute("data-card"))).toEqual(["D-614", "T-481", "D-614", "T-478"]);
+    expect(view(two)).toContain("one of the two");
+    expect(seen).toEqual(["T-481"]); // the first chart only
+  });
+
+  test("a commit without an entry says why", async () => {
+    commit({ source: "none" });
+    const v = await open("#/trace?root=c6366c6");
+    expect(view(v)).toContain("no task needed");
+    cleanup();
+    commit({ source: "gap", why: "T-99 is not in the ledger" });
+    expect(view(await open("#/trace?root=c6366c6"))).toContain("T-99 is not in the ledger");
+  });
+});
+
+describe("the view", () => {
+  test("an unknown root is said in the server's words, as text", async () => {
+    const root = "<b>T-99</b>&e=1";
+    const v = await open(`#/trace?root=${encodeURIComponent(root)}`);
+    expect(v.getByRole("alert").textContent).toContain(`no such entry ${root}`);
+    expect(cards(v)).toEqual([]);
+  });
+
+  test("its tab is there only while a trace is open; it has no filter line", async () => {
+    const v = await open("#/list");
+    expect(v.queryByRole("tab", { name: "trace" })).toBeNull();
+    expect(v.container.querySelector("[data-trace]")).toBeNull();
+    expect(v.queryAllByRole("button", { name: /status/i })).not.toEqual([]);
+    await go("#/trace?root=DB-293");
+    expect(v.getByRole("tab", { name: "trace" }).getAttribute("aria-selected")).toBe("true");
+    expect(v.queryAllByRole("button", { name: /status/i })).toEqual([]);
+    await act(async () => {
+      fireEvent.mouseDown(v.getByRole("tab", { name: "list" }), { button: 0 });
+    });
+    expect(location.hash).toBe("#/list");
+    expect(v.queryByRole("tab", { name: "trace" })).toBeNull();
+  });
+
+  test("words typed in the search box are looked up in the list, as on the overview", async () => {
+    const v = await open("#/trace?root=DB-293");
+    const box = v.getByPlaceholderText(/search/);
+    await act(async () => {
+      fireEvent.change(box, { target: { value: "guard" } });
+    });
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" });
+    });
+    expect(location.hash).toBe("#/list?q=guard");
+  });
+
+  test("a change of the ledger asks again; the chart stays where it was scrolled to", async () => {
+    const v = await open("#/trace?root=DB-293");
+    const area = v.container.querySelector("[data-scroll]") as HTMLElement;
+    area.scrollTop = 120;
+    server.traces["DB-293"] = { ...DB293, nodes: DB293.nodes.slice(0, 5) };
+    server.head = { ledger: "2", notes: "1" };
+    await advance(POLL_MS);
+    expect(server.calls["/api/trace?root=DB-293"]).toBe(2);
+    expect(cards(v)).toHaveLength(6);
+    expect(v.container.querySelector("[data-scroll]")).toBe(area);
+    expect(area.scrollTop).toBe(120);
+    expect(seen).toEqual(["DB-293"]);
+  });
+
+  test("another root never shows the chart of the one before", async () => {
+    const v = await open("#/trace?root=DB-293");
+    await go("#/trace?root=T-99");
+    expect(cards(v)).toEqual([]);
+    expect(v.getByRole("alert").textContent).toContain("no such entry T-99");
+  });
+
+  // the pane's link opened a new browser tab so that a typed note was not lost: now it stays
+  test.each(["overview", "list", "board", "stages", "timeline", "notes"])(
+    "a typed draft survives the way from the %s tab to the trace and back", async (tab) => {
+      const from = `#/${tab}?e=DB-293`;
+      const v = await open(from);
+      const draft = v.getByLabelText("new note on DB-293") as HTMLTextAreaElement;
+      fireEvent.change(draft, { target: { value: "half a thought" } });
+      const link = v.getByRole("link", { name: "trace" });
+      expect(link.getAttribute("href")).toBe("#/trace?root=DB-293&e=DB-293");
+      expect(link.getAttribute("target")).toBeNull();
+      await follow(link);
+      expect(cards(v)).toHaveLength(7);
+      expect(v.getByLabelText("new note on DB-293")).toBe(draft); // the same box, not a new one
+      await go(from);
+      expect(v.getByLabelText("new note on DB-293")).toBe(draft);
+      expect(draft.value).toBe("half a thought");
+    },
+  );
+});

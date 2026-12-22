@@ -3383,25 +3383,14 @@ def test_visit_guard() -> None:
 
 
 def test_story_page() -> None:
-    """T-221: GET /story is one HTML page, ledger strings escaped, ids link into
-    the viewer."""
+    """D-661: the overview tells the story; the old page's address leads there,
+    whatever its query."""
     with story_running(STORY) as (_repo, base):
-        status, headers, body = req(base, "/story")
-        assert status == 200, (status, body)
-        assert headers["content-type"] == "text/html; charset=utf-8", headers
-        assert headers["cache-control"] == "no-store", headers
-        assert "default-src 'none'" in headers["content-security-policy"], headers
-        page: str = body.decode("utf-8")
-        status, _h, one = req(base, "/story?stage=S-2")
-        assert status == 200, status
-        status, _h, bad = req(base, "/story?stage=nope")
-    assert page.startswith("<!doctype html>"), page[:50]
-    for want in ("S-1", "aaaaaaaa", 'href="/#/T-1"', "x &lt;b&gt;bold&lt;/b&gt;"):
-        assert want in page, want
-    assert "<b>bold" not in page, "unescaped ledger string"
-    assert "http://" not in page and "https://" not in page
-    assert b'id="stage-S-2"' in one, one[:200]
-    assert status == 400, status
+        for query in ("", "?stage=S-2", "?stage=nope", "?x=%0D%0ASet-Cookie:%20a=b"):
+            status, headers, body = req(base, "/story" + query)
+            assert (status, body) == (302, b""), (query, status, body)
+            assert headers["location"] == "/#/overview", (query, headers)
+            assert "set-cookie" not in headers, headers
 
 
 def test_story_routes_same_origin_rule() -> None:
@@ -3426,9 +3415,12 @@ def test_story_routes_same_origin_rule() -> None:
                     body: bytes = r.read()
                 finally:
                     conn.close()
+                if want == 200 and path == "/story":
+                    want = 302  # to the overview (D-661)
                 assert r.status == want, (path, site, r.status)
                 if want == 403:
                     assert b"stages" not in body and b"S-1" not in body, body
+                    assert r.getheader("Location") is None, path
             assert req(base, path, host="evil.example")[0] == 403, path
             assert req(base, path, method="POST")[0] == 405, path
             assert req(base, path, method="PUT")[0] == 405, path
@@ -3438,14 +3430,6 @@ def test_story_broken_ledger_500() -> None:
     with story_running(STORY + ["not json"]) as (_repo, base):
         status, err = get_json(base, "/api/story")
         assert status == 500 and "pm/ledger.jsonl:" in err["error"], (status, err)
-        status, headers, body = req(base, "/story")
-    assert status == 500, status
-    assert headers["content-type"].startswith("text/plain"), headers
-    assert b"pm/ledger.jsonl:" in body, body
-    with story_running(LINEAGE + ["not json"]) as (_repo, base):
-        status, headers, body = req(base, "/trace?id=T-1")
-    assert status == 500 and headers["content-type"].startswith("text/plain"), status
-    assert b"pm/ledger.jsonl:" in body, body
 
 
 def test_story_routes_write_nothing_under_pm() -> None:
@@ -3454,7 +3438,7 @@ def test_story_routes_write_nothing_under_pm() -> None:
             str(p.relative_to(repo)): p.read_bytes()
             for p in repo.rglob("*") if p.is_file()
         }
-        for path in ("/api/story", "/story", "/api/story?stage=S-1"):
+        for path in ("/api/story", "/api/story?stage=S-1"):
             assert req(base, path)[0] == 200, path
         after: dict[str, bytes] = {
             str(p.relative_to(repo)): p.read_bytes()
@@ -3578,26 +3562,28 @@ def test_api_find_leaves_stdout_alone() -> None:
 
 
 def test_trace_page() -> None:
-    """DB-137: /trace is the readable lineage (what `rk trace` prints), the page
-    the /story links open; /api/trace stays the JSON."""
+    """T-546: /trace (a commit's link in the overview, old addresses) sends the
+    browser to the chart in the viewer; the viewer says what root is unknown."""
     with story_running(LINEAGE) as (_repo, base):
-        status, headers, body = req(base, "/trace?id=T-1")
-        assert status == 200, (status, body)
-        assert headers["content-type"] == "text/html; charset=utf-8", headers
-        assert "default-src 'none'" in headers["content-security-policy"], headers
-        page: str = body.decode("utf-8")
-        assert "<pre>" in page and "RULED BY" in page, page
-        assert 'href="/#/D-1"' in page and "use plain text files" in page, page
-        assert '"nodes"' not in page, "no raw JSON"
-        status, _h, one = req(base, "/trace?path=src/a.py&depth=1&side=up")
-        assert status == 200 and b"src/a.py" in one, (status, one)
-        assert req(base, "/trace?id=T-99")[0] == 404
-        assert req(base, "/trace?root=T-1")[2] == body  # the pane's link (T-522)
-        for bad in ("", "id=nope", "id=T-1&path=x", "id=T-1&depth=9"):
-            status, _h, err = req(base, "/trace?" + bad)
+        for query, root in (
+            ("id=T-1", "T-1"), ("root=T-1", "T-1"), ("id=T-99", "T-99"),
+            ("path=src/a.py&depth=1&side=up", "src%2Fa.py"),
+            ("root=a+b%26e=T-1%23x%3F%25", "a%20b%26e%3DT-1%23x%3F%25"),
+            ("root=%C3%BC%3Cb%3E", "%C3%BC%3Cb%3E"),
+            # a line break in the root starts no header of its own
+            ("root=x%0D%0ASet-Cookie:%20a=b", "x%0D%0ASet-Cookie%3A%20a%3Db"),
+            ("root=//evil.example", "%2F%2Fevil.example"),
+        ):
+            status, headers, body = req(base, "/trace?" + query)
+            assert (status, body) == (302, b""), (query, status, body)
+            assert headers["location"] == f"/#/trace?root={root}", (query, headers)
+            assert "set-cookie" not in headers, headers
+        for bad in ("", "id=nope", "id=T-1&path=x", "id=T-1&depth=9", "root=",
+                    "root=a%00b"):
+            status, headers, err = req(base, "/trace?" + bad)
             assert status == 400 and b"expected" in err, (bad, status, err)
-        status, _h, err = req(base, "/trace?id=T-1&depth=9")
-        assert _h["content-type"].startswith("text/plain"), _h
+            assert headers["content-type"].startswith("text/plain"), headers
+            assert "location" not in headers, headers
 
 
 def test_trace_and_find_same_origin_rule() -> None:
@@ -3621,9 +3607,12 @@ def test_trace_and_find_same_origin_rule() -> None:
                     body: bytes = r.read()
                 finally:
                     conn.close()
+                if want == 200 and path.startswith("/trace"):
+                    want = 302  # to the chart in the viewer (T-546)
                 assert r.status == want, (path, site, r.status)
                 if want == 403:
                     assert b"nodes" not in body and b"hits" not in body, body
+                    assert r.getheader("Location") is None, path
             assert req(base, path, host="evil.example")[0] == 403, path
             assert req(base, path, method="POST")[0] == 405, path
 
@@ -3643,7 +3632,7 @@ def test_trace_and_find_write_nothing_under_pm() -> None:
             for p in repo.rglob("*") if p.is_file()
         }
         for path in ("/api/trace?id=T-1", "/api/trace?path=src/a.py",
-                     "/api/find?q=plain", "/trace?id=T-1", "/api/thread?stage=S-1",
+                     "/api/find?q=plain", "/api/thread?stage=S-1",
                      "/api/thread?stage="):
             assert req(base, path)[0] == 200, path
         after: dict[str, bytes] = {

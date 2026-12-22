@@ -2,7 +2,6 @@
 // tests, a static render as in view.test.tsx.
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import App from "@/App";
 import { DiffView } from "@/components/DiffView";
 import { EntryDetail } from "@/components/EntryDetail";
 import { Log } from "@/components/timeline/Log";
@@ -228,14 +227,4 @@ test("DB-121: an entry gets the same pane tree with or without a git trace (a ne
   expect(before).not.toContain('role="tab"');
   expect(after).toContain('role="tab"');
   expect(path(after)).toEqual(path(before));
-});
-
-test("DB-137: the tab bar links to the server's /story page (new browser tab: a typed draft stays)", () => {
-  vi.stubGlobal("window", {});
-  vi.stubGlobal("location", { hash: "#/list" });
-  const html = renderToStaticMarkup(<App />);
-  const a = /<a[^>]*href="\/story"[^>]*>([\s\S]*?)<\/a>/.exec(html);
-  expect(a).not.toBeNull();
-  expect(a?.[0]).toContain('target="_blank"');
-  expect(txt(a?.[1] ?? "")).toContain("story");
 });

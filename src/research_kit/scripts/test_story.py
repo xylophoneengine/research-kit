@@ -502,7 +502,6 @@ def test_html_escapes_hostile_strings() -> None:
     page: str = story.render_html(s)
     assert "<img" not in page, "unescaped markup"
     assert "&lt;img" in page, "escaped markup"
-    assert "<img" not in story.render_html(s, app_links=False)
 
 
 def test_html_size_scales_with_stages_not_entries() -> None:
@@ -678,7 +677,7 @@ def test_html_releases_strip_and_stage_marker() -> None:
     page: str = story.render_html(s)
     strip: str = page.split('id="releases"')[1].split("</section>")[0]
     assert '<span class="rel">0.2.10</span>' in strip, strip
-    assert "2026-03-02" in strip and 'href="/#/D-3"' in strip, strip
+    assert "2026-03-02" in strip and 'title="rk show D-3">D-3<' in strip, strip
     assert 'href="#stage-S-2"' in strip, strip  # the stage it belongs to
     assert strip.index("0.2.10") < strip.index("0.2.9"), "newest first"
     assert "Since 0.2.10: 2 tasks done, 3 decisions" in strip, strip
@@ -953,24 +952,19 @@ def test_no_stage_wording_and_saved_page_note() -> None:
     s: dict[str, Any] = make()
     text: str = story.render_text(s)
     assert "outside a stage: 1 entry" in text and "unstaged" not in text, text
-    served: str = story.render_html(s)
-    saved: str = story.render_html(s, app_links=False)
-    assert "Outside a stage: 1 entry" in served and "unstaged" not in served.lower()
-    note: str = "open it through <code>rk ui</code> and /story to get clickable ids"
-    assert note in saved and note not in served, "only the saved file says it"
-    assert saved.index("<h1>") < saved.index(note) < saved.index('id="releases"')
-
-
-def test_html_trace_links() -> None:
-    """A served page links each listed entry to its lineage (/api/trace); a saved
-    file has no server to ask."""
-    with fixture() as (_repo, con):
-        s: dict[str, Any] = story.build(con)
     page: str = story.render_html(s)
-    assert 'href="/trace?id=T-4"' in page, "a running task in the now block"
-    assert 'href="/trace?id=D-1"' in page, "a decision of a closed stage"
-    assert 'class="tr"' in page and "/api/trace" not in page, "DB-137: no raw JSON"
-    assert "/trace?" not in story.render_html(s, app_links=False)
+    assert "Outside a stage: 1 entry" in page and "unstaged" not in page.lower()
+    note: str = "<code>rk ui</code> opens on the overview, where they are links"
+    assert page.index("<h1>") < page.index(note) < page.index('id="releases"')
+    assert "/story" not in page + text, "the served page is gone (D-661)"
+
+
+def test_html_has_no_link_to_a_server() -> None:
+    """The page is a saved file: its links stay inside it (D-661)."""
+    with fixture() as (_repo, con):
+        page: str = story.render_html(story.build(con))
+    links: list[str] = re.findall(r'href="([^"]*)"', page)
+    assert links and all(x.startswith("#stage-") for x in links), links
 
 
 def test_html_strip_labels_are_not_cut() -> None:
@@ -984,19 +978,6 @@ def test_html_strip_labels_are_not_cut() -> None:
     bars: list[str] = re.findall(r'<a class="(?:open|done)"[^>]*>', strip)
     assert bars and all('style="left:min(' in b for b in bars), bars
     assert "min-width:3.4em" in story.CSS.split(".row a{")[1].split("}")[0]
-
-
-def test_render_trace_html() -> None:
-    """DB-137: the readable trace page: the text of `rk trace`, escaped, with its
-    ids linking into the viewer."""
-    with fixture(trace_lines()) as (_repo, con):
-        tr: dict[str, Any] = story.trace(con, "T-1")
-    page: str = story.render_trace_html(tr)
-    assert page.startswith("<!doctype html>") and "<pre>" in page, page[:80]
-    assert 'href="/#/D-2"' in page and "RULED BY" in page, page
-    assert "<script" not in page and "http://" not in page
-    tr["nodes"][0]["title"] = "x <b>bold</b>"
-    assert "x &lt;b&gt;bold&lt;/b&gt;" in story.render_trace_html(tr)
 
 
 def test_main_accepts_the_command_name() -> None:
@@ -2512,9 +2493,8 @@ def test_overview_escapes_hostile_strings() -> None:
         rk("set", "S-1", "--correction", evil)
         rk("drop", "T-1", "--note", evil)
         s: dict[str, Any] = built(repo)
-    for links in (True, False):
-        page: str = story.render_html(s, app_links=links)
-        assert "<img" not in page and "&lt;img" in page, page
+    page: str = story.render_html(s)
+    assert "<img" not in page and "&lt;img" in page, page
     assert "written by the agent" in page, page
 
 
@@ -2559,9 +2539,7 @@ def test_trace_commit() -> None:
         assert (data["kind"], data["root"]) == ("commit", line), data
         assert [x["root"] for x in data["entries"]] == ["T-1"], data
         with index_of(repo) as con:
-            page: str = story.render_trace_html(story.trace(con, line, repo=repo))
             old: dict[str, Any] = story.trace(con, line)
-        assert "the subject" in page and 'href="/#/T-1"' in page, page
         assert old["kind"] == "path", "without the repo there is no git to ask"
         err: io.StringIO = io.StringIO()
         with contextlib.redirect_stderr(err):

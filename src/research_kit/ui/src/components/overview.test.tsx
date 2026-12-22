@@ -830,5 +830,5 @@ describe("the search box on the overview", () => {
 test("the pane of an entry links to its trace", async () => {
   const v = await open("#/T-1");
   const a = v.getByRole("link", { name: "trace" });
-  expect(a.getAttribute("href")).toBe("/trace?root=T-1");
+  expect(a.getAttribute("href")).toBe("#/trace?root=T-1&e=T-1");
 });

@@ -63,9 +63,9 @@ T-3 running 0.80 Fit the temperature drift model per buoy [S-2]
 - `rk story`: what you were on, what happened since your last visit to the viewer, the
   next step, what needs you, and how many questions you put off; then a chapter per
   stage: why it was opened, what it brought, what changed its course. `--stage S-2` adds
-  the way from its decisions to the proof, `--full` shows everything (`--format html` for
-  one page, also the viewer's story link). `rk set D-12 --milestone 1.0` marks a release
-  in it.
+  the way from its decisions to the proof, `--full` shows everything, `--format html`
+  makes one page to save. The viewer's overview tells the same. `rk set D-12 --milestone
+  1.0` marks a release in it.
 - `rk trace D-5`: what led to an entry and what came of it (here: superseded
   by D-7). `rk trace calib/drift.py`: the tasks that changed a file and the
   decisions behind them. `rk trace a1b2c3d`: the same for a commit.

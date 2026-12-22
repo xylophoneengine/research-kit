@@ -13,7 +13,7 @@ const ids = (xs: { id: string }[]): string[] => xs.map((x) => x.id);
 
 test("the viewer opens on the overview; every other address keeps its meaning", () => {
   for (const h of ["", "#", "#/", "#/overview", "#/overview?e=T-5"]) expect(parseRoute(h).tab, h).toBe("overview");
-  // the links of the story page and of old bookmarks
+  // old bookmarks
   expect(parseRoute("#/T-5")).toMatchObject({ tab: "list", e: "T-5" });
   expect(parseRoute("#/?e=T-5")).toMatchObject({ tab: "list", e: "T-5" });
   expect(parseRoute("#/?q=abc")).toMatchObject({ tab: "list", q: "abc" });
