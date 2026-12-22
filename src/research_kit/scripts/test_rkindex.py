@@ -625,6 +625,102 @@ def test_midfile_insert_rebuilds() -> None:
             con.close()
 
 
+def test_older_line_in_the_tail_rebuilds() -> None:  # D-654, D-655
+    """The state follows the times of the lines, not their places, and a line twice
+    counts once: a tail with an older line, or with a line that is indexed already,
+    gives a rebuild; lines of the same second as the last indexed one do not."""
+    with repo_dir() as repo:
+        fixture(repo)
+        path: Path = repo / "pm" / "ledger.jsonl"
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        newer: dict[str, object] = ev(30, "set", "D-2", {"note": "newer"})
+        same: dict[str, object] = ev(30, "set", "D-1", {"note": "same second"})
+        east: dict[str, object] = {  # the same second in another time zone
+            **ev(30, "set", "D-3", {"note": "east"}),
+            "ts": "2026-01-01T12:30:00+02:00",
+        }
+        try:
+            for how, line, eid, note in (
+                ("tail", newer, "D-2", "newer"),
+                ("tail", same, "D-1", "same second"),
+                ("tail", east, "D-3", "east"),
+                ("rebuild", east, "D-3", "east"),  # the last indexed line again
+                ("rebuild", newer, "D-2", "newer"),
+                ("rebuild", ev(29, "set", "D-2", {"note": "older"}), "D-2", "newer"),
+                ("rebuild", {**ev(31, "set", "D-2", {"note": "no time"}), "ts": "x"},
+                 "D-2", "no time"),
+            ):
+                with path.open("a") as fh:
+                    fh.write(json.dumps(line) + "\n")
+                assert rkindex.sync(con, repo) == how, line
+                assert dump(con) == fresh_dump(repo), line
+                got: dict[str, object] | None = rkindex.entry(con, eid)
+                assert got is not None and got["note"] == note, (line, got)
+        finally:
+            con.close()
+
+
+def test_double_number_rebuilds() -> None:  # T-501
+    """A number that two computers used: the error it was without rk's flag; with it
+    the sync repairs the ledger first. A renumber line in the tail, or a line that
+    means the moved entry by its old number, gives a rebuild; other lines do not."""
+    with repo_dir() as repo:
+        fixture(repo)
+        path: Path = repo / "pm" / "ledger.jsonl"
+        con: sqlite3.Connection = rkindex.open_index(repo)
+
+        def write(*lines: dict[str, object]) -> None:
+            with path.open("a") as fh:
+                fh.write("".join(json.dumps(x) + "\n" for x in lines))
+
+        def synced(how: str) -> dict[str, list[tuple[object, ...]]]:
+            assert rkindex.sync(con, repo) == how
+            assert dump(con) == fresh_dump(repo)
+            return dump(con)
+
+        def after(n: int, kind: str, eid: str, **f: object) -> dict[str, object]:
+            """A line that is later than the repair, which has the time of today."""
+            return {**ev(n, kind, eid, f), "ts": f"2099-01-01T10:{n}:00+00:00"}
+
+        try:
+            before: dict[str, list[tuple[object, ...]]] = dump(con)
+            other: dict[str, object] = add(20, "T-1", "task", "from B", "open")
+            write(other)
+            try:
+                rkindex.sync(con, repo)
+            except ledger.DuplicateId:
+                pass
+            else:
+                raise AssertionError("a double number without the flag is an error")
+            assert dump(con) == before
+            ledger.REPAIR = True
+            synced("rebuild")
+            assert ledger.MENDED == [
+                'two entries were T-1: "from B" (added later) is now T-3'
+            ], ledger.MENDED
+            got: dict[str, object] | None = rkindex.entry(con, "T-3")
+            assert got is not None and got["title"] == "from B", got
+            put(repo, [after(21, "set", "T-3", note="by its number of now")])
+            synced("tail")
+            late: dict[str, object] = after(22, "set", "T-1", note="written on B")
+            write({**late, "on": {"T-1": ledger.line_key(other)[:8]}})
+            synced("rebuild")
+            got = rkindex.entry(con, "T-3")
+            assert got is not None and got["note"] == "written on B", got
+            got = rkindex.entry(con, "T-1")
+            assert got is not None and got["title"] == "build the splitter", got
+            write(after(23, "renumber", "T-2", to="T-9", lines=[
+                ledger.line_key(json.loads(path.read_text().splitlines()[12]))
+            ]))
+            synced("rebuild")
+            got = rkindex.entry(con, "T-9")
+            assert got is not None and got["title"] == "document the splitter", got
+        finally:
+            ledger.REPAIR = False
+            ledger.MENDED.clear()
+            con.close()
+
+
 def test_same_length_edit_rebuilds() -> None:
     """A hand fix that keeps the file length (crit1 F5): the changed mtime
     makes the next sync a rebuild, not 'fresh'."""

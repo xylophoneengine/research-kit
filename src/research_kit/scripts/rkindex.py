@@ -343,7 +343,7 @@ def _sync(con: sqlite3.Connection, repo: Path) -> str:
         meta: dict[str, str] = _meta(con)  # again: it may have synced meanwhile
         how: str = "fresh" if _fresh(meta, path) else _tail(con, path, meta)
         if not how:
-            _refill(con, path)
+            _refill(con, repo)
             how = "rebuild"
         con.execute("COMMIT")
     except BaseException:
@@ -434,7 +434,7 @@ def rebuild(con: sqlite3.Connection, repo: Path) -> None:
     when the ledger does not fold (nothing is changed then)."""
     con.execute("BEGIN IMMEDIATE")
     try:
-        _refill(con, _ledger_path(repo))
+        _refill(con, repo)
         con.execute("COMMIT")
     except BaseException:
         con.execute("ROLLBACK")
@@ -566,14 +566,17 @@ def _rechain(con: sqlite3.Connection) -> None:
     con.executemany("INSERT OR IGNORE INTO links VALUES (?, ?, ?)", links)
 
 
-def _refill(con: sqlite3.Connection, path: Path) -> None:
+def _refill(con: sqlite3.Connection, repo: Path) -> None:
     """The full rebuild, inside the caller's write transaction."""
     led: ModuleType = _ledger()
+    path: Path = _ledger_path(repo)
     with path.open("rb") as fh:
         mtime: int = os.fstat(fh.fileno()).st_mtime_ns
         raw: bytes = fh.read()
     raw = raw[: _whole(raw)]
     events: list[tuple[int, dict[str, Any]]] = led._parse(raw)
+    if led.mended(repo, events):  # two entries had one number: read it again
+        return _refill(con, repo)
     state: dict[str, Any] = led.fold(events)
     for t in (*DERIVED, "meta"):
         con.execute(f"DELETE FROM {t}")
@@ -593,6 +596,13 @@ def _refill(con: sqlite3.Connection, path: Path) -> None:
         "DELETE FROM shown WHERE ts < ?", (cutoff.isoformat(timespec="seconds"),)
     )
     _set_meta(con, path, len(raw), mtime, raw.count(b"\n"), raw, with_fts)
+    moved: dict[str, str] = {  # entry (start of its add's line key) -> its number
+        entry: eid
+        for _, ev in events if ev["ev"] == "renumber"
+        for eid, entry in ev["on"].items()
+    }
+    if moved:
+        con.execute("INSERT INTO meta VALUES ('moved', ?)", (json.dumps(moved),))
 
 
 def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
@@ -630,6 +640,25 @@ def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
         events: list[tuple[int, dict[str, Any]]] = [
             (base + n, ev) for n, ev in led._parse(tail)
         ]
+        moved: dict[str, str] = json.loads(meta.get("moved", "{}"))
+        if any(
+            ev.get("ev") == "renumber"  # it changes lines that are indexed
+            or any(moved.get(k, x) != x for x, k in led._on(ev).items())
+            for _, ev in events
+        ):
+            return ""  # a line means an entry by a number it no longer has
+        last: float = max((  # the latest per zone: there text sorts as time does
+            led._time({"ts": r[0]}) or 0.0
+            for r in con.execute("SELECT max(ts) FROM events GROUP BY substr(ts, 20)")
+        ), default=0.0)
+        times: list[float | None] = [led._time(ev) for _, ev in events]
+        if any(at is None or at < last for at in times):
+            return ""  # a line that does not come after all indexed ones
+        if last in times:  # of the same second: maybe an indexed line again
+            with path.open("rb") as fh:
+                known: bytes = fh.read(size)
+            if any(x.strip() in known for x in tail.split(b"\n") if x.strip()):
+                return ""
         named: list[str] = sorted({str(ev.get("id")) for _, ev in events})
         rows: list[sqlite3.Row] = con.execute(
             "SELECT rid, id, json FROM entries WHERE type = 'stage'"

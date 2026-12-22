@@ -12149,6 +12149,681 @@ def test_teardown_branch_selector() -> None:
         assert not has_ref(repo, "refs/heads/lane-a") and has_ref(repo, "refs/heads/t/T-1")
 
 
+# ---- the same number on two computers (T-501, D-642, D-646) ------------------
+
+
+@contextlib.contextmanager
+def clock() -> Iterator[None]:
+    """Each new ledger line is a minute later than the one before (from 10:00), so
+    the order of a test's commands says which of two entries is the earlier one."""
+    real: Callable[..., dict[str, object]] = L.make_event
+    minute: Iterator[int] = itertools.count()
+
+    def ticking(
+        who: str, ev: str, eid: str, fields: dict[str, object]
+    ) -> dict[str, object]:
+        out: dict[str, object] = real(who, ev, eid, fields)
+        h, m = divmod(next(minute), 60)
+        out["ts"] = f"2026-12-22T{10 + h}:{m:02}:00+01:00"
+        return out
+
+    L.make_event = ticking
+    try:
+        yield
+    finally:
+        L.make_event = real
+
+
+def rk_run(repo: Path, *argv: str) -> str:
+    """`rk <argv>` as a user runs it (so a double number is repaired): its stdout
+    and stderr; it must exit 0."""
+    with env(**GIT_ENV):
+        rc, out = rk._inproc([*argv, "--repo", str(repo)], True)
+    assert rc == 0, out
+    return out
+
+
+def two_computers(root: Path) -> tuple[Path, Path]:
+    """A and B: two clones of one repo with pm/ in git, the ledger merged by union,
+    and stage S-1 open in it."""
+    start: Path = new_repo(root / "start")
+    (start / ".gitattributes").write_text("pm/ledger.jsonl merge=union\n")
+    (start / ".gitignore").write_text("pm/STATUS.md\npm/.index/\n")
+    rk_run(start, "add", "stage", "paper-x", "--open", "--desc", "d")
+    (start / "pm/stages/01-paper-x/BRIEF.md").write_text("x\n")
+    commit_all(start)
+    hub: Path = root / "hub.git"
+    git(root, "clone", "-q", "--bare", str(start), str(hub))
+    for name in ("A", "B"):
+        git(root, "clone", "-q", str(hub), str(root / name))
+    return root / "A", root / "B"
+
+
+HOWS: dict[str, tuple[str, ...]] = {
+    "merge": ("--no-rebase", "--no-edit"), "rebase": ("--rebase",),
+    "autostash": ("--rebase", "--autostash"),
+}
+
+
+def pull(repo: Path, how: str) -> None:
+    """git pull; `autostash`: with the ledger's new lines not committed."""
+    if how != "autostash":
+        commit_all(repo)
+    git(repo, "pull", "-q", *HOWS[how])
+
+
+def push(repo: Path) -> None:
+    commit_all(repo)
+    git(repo, "push", "-q")
+
+
+def log_task(repo: Path, title: str) -> None:
+    rk_run(repo, "add", "task", title, "--note", "n", "--desc", "d")
+
+
+def close_task(repo: Path, eid: str) -> None:
+    rk_run(repo, "close", eid, "--note", "ok", "--checked", "c", "--desc", "d")
+
+
+def view(repo: Path) -> dict[str, tuple[object, ...]]:
+    """What a user sees of each entry: {title: (id, status, links, then, owner)}."""
+    return {
+        e.title: (e.id, e.status, e.links, e.extra.get("then"), e.owner)
+        for e in L.load(repo).values()
+    }
+
+
+def same_view(a: Path, b: Path) -> dict[str, tuple[object, ...]]:
+    """A pulls what B pushed: both show the same entries in as many numbers, the next
+    command repairs nothing more and doctor finds nothing hard."""
+    pull(a, "merge")
+    for repo in (a, b):
+        assert "two entries were" not in rk_run(repo, "list")
+        assert "HARD" not in rk_run(repo, "doctor"), rk_run(repo, "doctor")
+    assert view(a) == view(b), (view(a), view(b))
+    assert len(view(a)) == len(L.load(a))
+    return view(a)
+
+
+def test_double_number_merge_rebase_autostash() -> None:
+    """Both computers log T-1 and a decision carried out by it. However they sync,
+    and whichever entry is the earlier one: it keeps the number, the later one gets
+    the next free one, each decision points to its own task, no line is rewritten."""
+    for how, a_first in itertools.product(HOWS, (True, False)):
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            for repo, who in ((a, "one"), (b, "two")) if a_first else (
+                (b, "one"), (a, "two")
+            ):
+                log_task(repo, f"task {who}")
+                rk_run(repo, "add", "decision", f"decision {who}", "--owner", "user",
+                       "--then", "T-1", "--because", "x", "--desc", "d")
+            push(a)
+            pull(b, how)
+            old: bytes = (b / L.LEDGER_REL).read_bytes()
+            out: str = rk_run(b, "list")
+            assert 'two entries were T-1: "task two" (added later) is now T-2' in out
+            assert 'two entries were D-1: "decision two" (added later) is now D-2' in (
+                out
+            ), out
+            assert (b / L.LEDGER_REL).read_bytes().startswith(old), "a line changed"
+            push(b)
+            assert same_view(a, b) | {"01-paper-x": ()} == {
+                "01-paper-x": (),
+                "task one": ("T-1", "open", [], None, "lead"),
+                "task two": ("T-2", "open", [], None, "lead"),
+                "decision one": ("D-1", "done", ["T-1"], "T-1", "user"),
+                "decision two": ("D-2", "done", ["T-2"], "T-2", "user"),
+            }, (how, a_first, view(a))
+            shown: str = rk_run(a, "show", "T-2")
+            assert "was: T-1 until 2026-12-22" in shown, shown
+            assert "add type=task, title=task two" in shown, shown  # its own history
+
+
+def test_line_behind_the_second_add() -> None:
+    """A works on its T-1 while B's repair is already pushed: after A's pull that
+    line still means A's task, whichever of the two moved, and a line A writes after
+    the pull means the task that has the number now."""
+    for how, a_first in itertools.product(HOWS, (True, False)):
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            for repo, title in ((a, "A's"), (b, "B's")) if a_first else (
+                (b, "B's"), (a, "A's")
+            ):
+                log_task(repo, title)
+            push(a)
+            pull(b, how)
+            rk_run(b, "list")
+            push(b)
+            close_task(a, "T-1")  # before A's pull: its own
+            pull(a, how)
+            now: dict[str, tuple[object, ...]] = view(a)
+            assert (now["A's"][1], now["B's"][1]) == ("done", "open"), (how, now)
+            rk_run(a, "set", "T-1", "--owner", "ann")  # who has the number now
+            push(a)
+            now = same_view(b, a)
+            assert now["A's" if a_first else "B's"][4] == "ann", (how, now)
+            assert now["B's" if a_first else "A's"][:2] == (
+                "T-2", "open" if a_first else "done"
+            ), (how, now)
+
+
+def test_new_number_taken_on_the_other_computer() -> None:
+    """A gives B's task the number T-2 and works on it; B meanwhile logs a T-2 of its
+    own and closes it. Each line stays with the entry its writer meant."""
+    for how in HOWS:
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            log_task(a, "A's")
+            log_task(b, "B's")
+            push(b)
+            pull(a, how)
+            rk_run(a, "set", "T-2", "--owner", "ann")  # repairs first: B's is T-2
+            push(a)
+            log_task(b, "B's second")
+            close_task(b, "T-2")
+            pull(b, how)
+            assert '"B\'s second" (added later) is now T-3' in rk_run(b, "list")
+            push(b)
+            now: dict[str, tuple[object, ...]] = same_view(a, b)
+            assert now["A's"] == ("T-1", "open", [], None, "lead"), (how, now)
+            assert now["B's"] == ("T-2", "open", [], None, "ann"), (how, now)
+            assert now["B's second"] == ("T-3", "done", [], None, "lead"), (how, now)
+
+
+def test_repair_on_both_sides() -> None:
+    """Both computers hold both entries and repair before they sync again: one
+    result. Also when they chose different numbers, since one had a T-2 already."""
+    for how, more in itertools.product(("merge", "rebase"), (False, True)):
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            log_task(a, "A's")
+            push(a)
+            log_task(b, "B's")
+            commit_all(b)
+            if more:
+                log_task(b, "B's second")  # not committed: A does not get it
+            git(b, "pull", "-q", *HOWS["autostash"])
+            git(b, "push", "-q")  # nobody ran rk since the pull
+            pull(a, "merge")
+            rk_run(a, "set", "T-2", "--owner", "ann")
+            mine: str = "T-3" if more else "T-2"  # B's number for the same task
+            close_task(b, mine)
+            assert view(b)["B's"][:2] == (mine, "done"), view(b)
+            push(a)
+            pull(b, how)
+            rk_run(b, "list")
+            push(b)
+            now: dict[str, tuple[object, ...]] = same_view(a, b)
+            assert now["A's"] == ("T-1", "open", [], None, "lead"), (how, now)
+            assert now["B's"] == ("T-2", "done", [], None, "ann"), (how, now)
+            if more:
+                assert now["B's second"][1] == "open", (how, now)
+                assert now["B's second"][0] not in ("T-1", "T-2"), (how, now)
+
+
+def test_double_again_after_a_repair() -> None:
+    """Three computers: B and C each repair alone, and B's new number is one that C
+    has given already. The next repair settles it; all three end the same."""
+    for how in HOWS:
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            c: Path = Path(d) / "C"
+            git(Path(d), "clone", "-q", str(Path(d) / "hub.git"), str(c))
+            for repo, title in ((a, "A's"), (b, "B's"), (c, "C's"), (c, "C's second")):
+                log_task(repo, title)
+            push(a)
+            pull(b, how)
+            assert "\"B's\" (added later) is now T-2" in rk_run(b, "list")
+            pull(c, how)
+            assert "\"C's\" (added later) is now T-3" in rk_run(c, "list")
+            push(b)
+            pull(c, how)
+            out: str = rk_run(c, "list")
+            assert "were T-2: \"C's second\" (added later) is now T-4" in out, out
+            push(c)
+            pull(b, how)
+            assert view(b) == same_view(a, c), (how, view(b))
+            assert {k: v[0] for k, v in view(a).items()} == {
+                "01-paper-x": "S-1", "A's": "T-1", "B's": "T-2", "C's": "T-3",
+                "C's second": "T-4",
+            }, (how, view(a))
+
+
+def test_work_before_the_pull() -> None:
+    """Three computers each log a decision with a task made for it (one write whose
+    two lines name each other); the third goes on with its task before it pulls."""
+    for how in HOWS:
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            c: Path = Path(d) / "C"
+            git(Path(d), "clone", "-q", str(Path(d) / "hub.git"), str(c))
+            for repo in (a, b, c):
+                rk_run(repo, "add", "decision", f"decision {repo.name}", "--owner",
+                       "user", "--because", "x", "--desc", "d", "--then-task",
+                       f"task {repo.name}")
+            push(a)
+            pull(b, how)
+            rk_run(b, "list")
+            push(b)
+            close_task(c, "T-1")
+            pull(c, how)
+            rk_run(c, "set", "T-1", "--owner", "ann")  # repairs first: A's task
+            push(c)
+            pull(b, "merge")
+            assert view(b) == same_view(a, c) == {
+                "01-paper-x": ("S-1", "open", [], None, "lead"),
+                "decision A": ("D-1", "done", ["T-1"], "T-1", "user"),
+                "decision B": ("D-2", "done", ["T-2"], "T-2", "user"),
+                "decision C": ("D-3", "done", ["T-3"], "T-3", "user"),
+                "task A": ("T-1", "open", ["D-1"], None, "ann"),
+                "task B": ("T-2", "open", ["D-2"], None, "lead"),
+                "task C": ("T-3", "done", ["D-3"], None, "lead"),
+            }, (how, view(a))
+
+
+def raw_line(
+    eid: str, at: str, ev: str = "set", sid: str = "", **f: object
+) -> dict[str, object]:
+    """A line as an older kit wrote it: no `on`, with a session id when given."""
+    out: dict[str, object] = {
+        "ts": f"2026-12-22T{at}:00+01:00", "who": "lead", "ev": ev, "id": eid, "f": f,
+        "kit": "0.3.8",
+    }
+    return {**out, "sid": sid} if sid else out
+
+
+def raw_add(
+    eid: str, at: str, title: str, sid: str = "", **f: object
+) -> dict[str, object]:
+    return raw_line(eid, at, "add", sid, **{
+        "type": "stage" if eid[0] == "S" else "task", "title": title,
+        "status": "open", "owner": "lead", "stage": "", "note": "", "links": [],
+        "refs": [], **f,
+    })
+
+
+def write_lines(repo: Path, *lines: dict[str, object]) -> bytes:
+    raw: bytes = "".join(json.dumps(x) + "\n" for x in lines).encode()
+    (repo / L.LEDGER_REL).write_bytes(raw)
+    return raw
+
+
+def test_three_adds_and_a_stage() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        folders: list[str] = ["pm/stages/01-paper-x/", "pm/stages/01-paper-y/"]
+        for f in folders:
+            (repo / f).mkdir(parents=True)
+        raw: bytes = write_lines(
+            repo,
+            raw_add("S-1", "10:00", "01-paper-x", "s1", refs=[folders[0]]),
+            raw_add("T-1", "10:03", "third", "s1", stage="S-1"),
+            raw_add("S-1", "10:01", "01-paper-y", "s2", refs=[folders[1]]),
+            raw_add("T-1", "10:01", "first", "s2", stage="S-1"),
+            raw_add("T-1", "10:02", "second", "s3"),
+            raw_line("S-1", "10:09", "claim", "s2", session="s2"),
+        )
+        said: list[str] = L.repair_double(repo, "lead")
+        assert said == [
+            'two entries were S-1: "01-paper-y" (added later) is now S-2',
+            'two entries were T-1: "second" (added later) is now T-2',
+            'two entries were T-1: "third" (added later) is now T-3',
+        ], said
+        state: dict[str, Entry] = L.load(repo)
+        assert {e.id: (e.title, e.stage) for e in state.values()} == {
+            "S-1": ("01-paper-x", ""), "S-2": ("01-paper-y", ""),
+            "T-1": ("first", "S-2"), "T-2": ("second", ""), "T-3": ("third", "S-1"),
+        }, state
+        assert [state[s].refs for s in ("S-1", "S-2")] == [[f] for f in folders]
+        assert (state["S-1"].claim, state["S-2"].claim) == ("", "s2")
+        assert all((repo / f).is_dir() for f in folders)
+        assert (repo / L.LEDGER_REL).read_bytes().startswith(raw)
+        assert L.repair_double(repo, "lead") == []  # nothing left to do
+        assert "S-2" in (repo / L.STATUS_REL).read_text()
+
+
+def test_old_lines_without_on() -> None:
+    """Lines of an older kit do not say which entry they mean: the session decides,
+    else the last of the entries that stands before the line."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        write_lines(
+            repo,
+            raw_add("T-1", "10:00", "one", "s1"),
+            raw_line("T-1", "10:01", note="order: one"),
+            raw_add("T-1", "10:02", "two", "s2"),
+            raw_line("T-1", "10:03", sid="s1", owner="sid: one"),
+            raw_line("T-1", "10:04", sid="s3", desc="order: two"),
+            raw_add("D-1", "10:05", "says later", "s1", type="decision", status="done",
+                    then="later: after T-1, T-1", links=["T-1"]),
+            raw_add("D-2", "10:06", "says T-1", "s2", type="decision", status="done",
+                    then="T-1, D-1", links=["T-1", "D-1"], supersedes="T-1",
+                    superseded_by="T-1", follows="T-1", because="T-1"),
+        )
+        said: list[str] = L.repair_double(repo, "lead")
+        assert said == [
+            'two entries were T-1: "two" (added later) is now T-2',
+            "pm/ledger.jsonl: lines of an older kit that name T-1, told apart by their "
+            "order alone: 2 to T-1; 5 to T-2",
+        ], said
+        state: dict[str, Entry] = L.load(repo)
+        one, two = state["T-1"], state["T-2"]
+        assert (one.title, one.note, one.owner, one.desc) == (
+            "one", "order: one", "sid: one", ""
+        ), one
+        assert (two.title, two.note, two.owner, two.desc) == (
+            "two", "", "lead", "order: two"
+        ), two
+        assert state["D-1"].links == ["T-1"]
+        assert state["D-1"].extra["then"] == "later: after T-1, T-1"  # text: as it is
+        assert state["D-2"].links == ["T-2", "D-1"], state["D-2"]
+        x: dict[str, str | bool] = state["D-2"].extra
+        assert (x["then"], x["because"]) == ("T-2, D-1", "T-1"), x
+        assert {x[k] for k in ("supersedes", "superseded_by", "follows")} == {"T-2"}
+
+
+def test_on_without_an_add() -> None:
+    """An `on` that is the key of no add counts as none: the order decides, the
+    receipt says so and doctor lists the line, softly."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        one: dict[str, object] = raw_add("T-1", "10:00", "one")
+        write_lines(
+            repo, one, raw_add("T-1", "10:02", "two"),
+            {**raw_line("T-1", "10:03", owner="ann"), "on": {"T-1": "00000000"}},
+            {**raw_line("T-1", "10:04", desc="x"), "on": {"T-1": L.line_key(one)[:8]}},
+            {**raw_line("T-1", "10:05", note="y"), "on": {"T-1": [7]}},
+        )
+        said: list[str] = L.repair_double(repo, "lead")
+        assert said[1:] == [
+            "pm/ledger.jsonl: lines of an older kit that name T-1, told apart by their "
+            "order alone: 3, 5 to T-2"
+        ], said
+        state: dict[str, Entry] = L.load(repo)
+        assert (state["T-1"].owner, state["T-1"].desc) == ("lead", "x"), state
+        assert (state["T-2"].owner, state["T-2"].note) == ("ann", "y"), state
+        code, out = doctor(repo)
+        assert code == 0 and group(out, L.G_ON) == ["T-1 line 3", "T-1 line 5"], out
+
+
+def test_every_reader_repairs() -> None:
+    """Whatever reads the ledger first after the pull repairs it and says so."""
+    ui: ModuleType = rk._load_sibling("rk_ui", "ui.py")
+    double: tuple[dict[str, object], ...] = (
+        raw_add("T-1", "10:00", "first task", "s1"),
+        raw_add("T-1", "10:01", "second task", "s2"),
+    )
+    say: str = 'two entries were T-1: "second task" (added later) is now T-2'
+    for argv in (
+        ("list",), ("find", "task"), ("show", "T-2"), ("recent",), ("doctor",),
+        ("search", "task"), ("story",), ("trace", "T-2"), ("brief",),
+        ("index", "status"), ("session-start",), ("render",),
+        ("close", "T-2", "--note", "ok", "--desc", "d"), ("pin", "T-2"),
+        ("note", "list"),
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = new_repo(Path(d))
+            old: bytes = write_lines(repo, *double)
+            out: str = rk_run(repo, *argv)
+            new: bytes = (repo / L.LEDGER_REL).read_bytes()
+            assert new.startswith(old), argv
+            if argv[0] == "note":  # reads no ledger: nothing to repair yet
+                assert new == old, out
+                continue
+            assert out.count(say) == 1, (argv, out)
+            assert [e.title for e in L.load(repo).values()] == [
+                "first task", "second task"
+            ], argv
+            assert say not in rk_run(repo, "list"), argv  # told once
+    with tempfile.TemporaryDirectory() as d:  # it checks the ledger before it writes
+        repo = new_repo(Path(d))
+        write_lines(repo, raw_add("S-1", "09:00", "01-paper-x"), *double)
+        code, out = rk._inproc(["stage-close", "S-1", "--repo", str(repo)], True)
+        assert say in out and "duplicate id" not in out, out
+    with tempfile.TemporaryDirectory() as d:  # the viewer, as `rk ui` runs it
+        repo = new_repo(Path(d))
+        write_lines(repo, *double)
+        L.REPAIR = True
+        try:
+            entries: list[dict[str, Any]] = ui.payload(repo)["entries"]
+        finally:
+            L.REPAIR = False
+            L.MENDED.clear()
+        assert [(e["id"], e["title"]) for e in entries] == [
+            ("T-1", "first task"), ("T-2", "second task")
+        ], entries
+
+
+def test_repair_needs_a_ledger_it_can_write() -> None:
+    """A ledger that cannot be written: the error of before, nothing written."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        raw: bytes = write_lines(
+            repo, raw_add("T-1", "10:00", "one"), raw_add("T-1", "10:01", "two")
+        )
+        (repo / L.LEDGER_REL).chmod(0o444)
+        code, out = rk._inproc(["list", "--repo", str(repo)], True)
+        (repo / L.LEDGER_REL).chmod(0o644)
+        assert code == 1 and "duplicate id T-1: lines 1 and 2" in out, out
+        assert (repo / L.LEDGER_REL).read_bytes() == raw
+
+
+def test_line_twice_counts_once() -> None:  # D-654
+    """A merge pull, then a rebase pull with lines not committed: git writes a line
+    of B at two places. It counts once, at the first; the file stays as it is."""
+    with tempfile.TemporaryDirectory() as d, clock():
+        a, b = two_computers(Path(d))
+        log_task(a, "A's")
+        rk_run(a, "set", "T-1", "--owner", "ann")
+        rk_run(b, "add", "debt", "B's", "--desc", "d")
+        push(b)
+        pull(a, "merge")
+        rk_run(b, "set", "DB-1", "--owner", "bob")
+        push(b)
+        rk_run(a, "set", "T-1", "--owner", "eve")
+        pull(a, "autostash")
+        raw: bytes = (a / L.LEDGER_REL).read_bytes()
+        lines: list[bytes] = raw.splitlines()
+        assert len(lines) == len(set(lines)) + 1, raw  # git did it
+        assert "two entries were" not in rk_run(a, "list")
+        assert (a / L.LEDGER_REL).read_bytes() == raw
+        push(a)
+        now: dict[str, tuple[object, ...]] = same_view(b, a)
+        assert (now["A's"][4], now["B's"][4]) == ("eve", "bob"), now
+        assert len(L.load(a)["DB-1"].lines) == 2, L.load(a)["DB-1"]
+    with tempfile.TemporaryDirectory() as d:  # a doubled change: the old value stays
+        repo: Path = new_repo(Path(d))  # old, no double number, and doctor is quiet
+        add: dict[str, object] = raw_add("T-1", "10:00", "x")
+        old: dict[str, object] = raw_line("T-1", "10:01", owner="old")
+        new: dict[str, object] = raw_line("T-1", "10:01", owner="new")
+        write_lines(repo, add, old, new)
+        quiet: tuple[int, str] = doctor(repo)
+        raw = write_lines(repo, add, old, new, add, old)
+        assert L.load(repo)["T-1"].owner == "new", L.load(repo)
+        assert L.repair_double(repo, "lead") == [] and doctor(repo) == quiet
+        assert (repo / L.LEDGER_REL).read_bytes() == raw
+
+
+def test_later_change_counts() -> None:  # D-655
+    """A pushes a change of T-1 (or a claim of S-1) and B makes one before it pulls:
+    the later one counts on both sides, wherever git puts the lines."""
+    start: tuple[str, ...] = ("start", "T-1")
+    close: tuple[str, ...] = ("close", "T-1", "--note", "ok", "--desc", "d")
+    changes: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
+        "owner": (("set", "T-1", "--owner", "ann"), ("set", "T-1", "--owner", "bob"),
+                  "bob"),
+        "note": (("set", "T-1", "--note", "one"), ("set", "T-1", "--note", "two"),
+                 "n\ntwo"),
+        "status": (start, close, "done"),
+        "back": (close, start, "running"),
+        "claim": (("stage-claim", "S-1"), ("stage-claim", "S-1"), "s-two"),
+    }
+    for how, (what, (old, new, want)), a_first in itertools.product(
+        HOWS, changes.items(), (True, False)
+    ):
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            log_task(a, "x")
+            push(a)
+            pull(b, "merge")
+            first, second = (a, b) if a_first else (b, a)
+            with env(RK_SESSION_ID="s-one"):
+                rk_run(first, *old)
+            with env(RK_SESSION_ID="s-two"):
+                rk_run(second, *new)
+            push(a)
+            pull(b, how)
+            push(b)
+            same_view(a, b)
+            case: tuple[object, ...] = (how, what, a_first)
+            for repo in (a, b):
+                state: dict[str, Entry] = L.load(repo)
+                e: Entry = state["S-1" if what == "claim" else "T-1"]
+                got: str = {
+                    "owner": e.owner, "note": e.note, "claim": e.claim
+                }.get(what, e.status)
+                assert got == want, (case, e)
+                assert e.updated == max(str(x["ts"]) for x in jl(repo)), (case, e)
+                if what == "back":
+                    assert e.started == e.updated, (case, e)
+
+
+def test_confirmed_change_counts() -> None:  # D-656
+    """What rk confirms counts: on a computer whose clock is behind (a new line is
+    not dated before the last change it knows of its entry), and for a command that
+    is given again within one second (the same line gets a second more)."""
+    real: Callable[..., dict[str, object]] = L.make_event
+    now: str = ""
+
+    def dated(
+        who: str, ev: str, eid: str, fields: dict[str, object]
+    ) -> dict[str, object]:
+        return {**real(who, ev, eid, fields), "ts": f"2026-12-22T{now}+01:00"}
+
+    L.make_event = dated
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            now = "12:00:00"
+            a, b = two_computers(Path(d))
+            now = "12:02:00"  # A's clock is two minutes ahead
+            log_task(a, "x")
+            now = "12:02:20"
+            rk_run(a, "start", "T-1")
+            push(a)
+            pull(b, "merge")
+            now = "12:00:30"
+            close_task(b, "T-1")
+            rk_run(b, "set", "S-1", "--owner", "ann")
+            assert [x["ts"][11:19] for x in jl(b)[-2:]] == ["12:02:20", "12:00:30"]
+            push(b)
+            assert same_view(a, b)["x"][:2] == ("T-1", "done"), view(a)
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = new_repo(Path(d))
+            now = "12:00:00"
+            log_task(repo, "x")
+            for argv in (
+                ("start", "T-1"), ("reopen", "T-1", "--note", "n"), ("start", "T-1"),
+                ("reopen", "T-1", "--note", "n"), ("start", "T-1"),
+            ):
+                rk_run(repo, *argv)
+                state: dict[str, Entry] = L.load(repo)
+                want: str = "running" if argv[0] == "start" else "open"
+                assert state["T-1"].status == want, (argv, jl(repo))
+            assert len(L.load(repo)["T-1"].lines) == 6, jl(repo)
+            assert max(x["ts"][11:19] for x in jl(repo)) <= "12:00:02", jl(repo)
+    finally:
+        L.make_event = real
+
+
+def test_order_of_times() -> None:  # D-655
+    """Equal times and a time that cannot be read: the place in the file. A line is
+    never older than the add of its entry: who wrote it had seen the entry."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        write_lines(
+            repo,
+            raw_add("T-1", "10:05", "x"),
+            raw_line("T-1", "10:09", owner="nine", desc="nine"),
+            raw_line("T-1", "10:07", owner="seven", note="seven"),
+            {**raw_line("T-1", "", desc="no time"), "ts": "yesterday"},
+            raw_line("T-1", "10:09", owner="nine again"),
+            raw_add("T-2", "10:05", "y"),
+            raw_line("T-2", "10:01", owner="clock behind", status="done"),
+        )
+        state: dict[str, Entry] = L.load(repo)
+        one, two = state["T-1"], state["T-2"]
+        assert (one.owner, one.note, one.desc) == (
+            "nine again", "seven", "no time"
+        ), one
+        assert one.lines == [1, 3, 2, 4, 5], one
+        assert (two.owner, two.status) == ("clock behind", "done"), two
+        assert two.updated == two.created, two  # the latest time seen
+
+
+def test_duplicate_id_is_its_own_error() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        write_lines(repo, raw_add("T-1", "10:00", "a"), raw_add("T-1", "10:01", "b"))
+        try:
+            L.load(repo)
+        except L.DuplicateId as err:
+            assert isinstance(err, L.LedgerError), err
+        else:
+            raise AssertionError("no DuplicateId")
+
+
+def test_line_key() -> None:
+    """The same on every computer: not the order of the keys, not `on`."""
+    line: dict[str, object] = raw_add("T-1", "10:00", "ä")
+    key: str = L.line_key(line)
+    assert len(key) == 16 and set(key) <= set("0123456789abcdef"), key
+    assert key == L.line_key(dict(reversed(list(line.items()))))
+    assert key == L.line_key({**line, "on": {"S-1": "0" * 8}})
+    assert key != L.line_key({**line, "who": "x"})
+
+
+def test_lines_say_which_entry_they_mean() -> None:
+    """`on`: for each entry a line names, the start of the key of its add line; not
+    for the entry an add makes."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "paper-x", "--open")
+        lrun(repo, "add", "task", "t", "--note", "n")
+        lrun_raw(repo, "add", "decision", "x", "--owner", "user", "--desc", "d",
+                 "--because", "b", "--then", "T-1", "--then-task", "more")
+        lrun(repo, "supersede", "D-1", "y", "--owner", "user")
+        lines: list[dict[str, Any]] = jl(repo)
+        key: dict[str, str] = {
+            x["id"]: L.line_key(x)[:8] for x in lines if x["ev"] == "add"
+        }
+        assert set(key) == {"S-1", "T-1", "D-1", "T-2", "D-2"}, key
+        said: list[tuple[str, str, set[str]]] = [
+            (x["ev"], x["id"], set(x.get("on", {}))) for x in lines
+        ]
+        assert said == [
+            ("add", "S-1", set()), ("add", "T-1", {"S-1"}),
+            ("add", "D-1", {"S-1", "T-1", "T-2"}), ("add", "T-2", {"S-1", "D-1"}),
+            ("add", "D-2", {"S-1", "D-1"}), ("set", "D-1", {"D-1", "D-2"}),
+        ], said
+        assert all(v == key[k] for x in lines for k, v in x.get("on", {}).items())
+
+
+def test_bad_renumber_line() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for f in (
+            {}, {"to": "T-2"}, {"to": "T-2", "lines": []}, {"to": "x", "lines": ["a"]},
+            {"to": "T-1", "lines": ["a"]}, {"to": "T-2", "lines": [1]},
+        ):
+            write_lines(
+                repo, raw_add("T-1", "10:00", "a"),
+                raw_line("T-1", "10:01", "renumber", **f),
+            )
+            code, out = lrun(repo, "list")
+            assert code == 1 and "pm/ledger.jsonl:2: a renumber line needs" in out, out
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

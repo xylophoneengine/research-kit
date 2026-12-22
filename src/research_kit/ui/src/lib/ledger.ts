@@ -15,7 +15,7 @@ export type Entry = {
   unclaimed?: string; // an open stage rk stage-unclaim freed: the old holder's session id (0.2.10)
 };
 export type Ev = {
-  line: number; ts: string; who: string; ev: "add" | "set" | "claim";
+  line: number; ts: string; who: string; ev: "add" | "set" | "claim" | "renumber";
   id: string; f: Record<string, unknown>;
   kit?: string; sid?: string; rules?: Record<string, string>;
 };

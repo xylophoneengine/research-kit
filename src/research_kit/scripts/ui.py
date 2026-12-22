@@ -13,7 +13,9 @@ Writes go through notes.py only: POST /api/notes/add, /api/notes/edit,
 /api/notes/remove, /api/inbox/add and /api/inbox/withdraw, each behind
 WRITE-GUARD (`_guard`): own Host and Origin, a same-origin fetch, a small JSON
 body. POST /api/visit, behind the same guard, stores when the overview was last
-open, in STATE_DIR. Never writes the ledger or STATUS.md.
+open, in STATE_DIR. Never writes the ledger or STATUS.md, except for the repair of
+a number that two computers used (`ledger.mended`, as every rk command that reads
+the ledger).
 
 Usage:
   rk ui [--repo DIR] [--port N] [--no-open]

@@ -235,8 +235,8 @@ imported entries are exempt):
       on a done, dropped or decision row; --dry-run lists each would-be entry;
       see `rk import --help`)
   rk ui [--repo DIR] [--port N] [--no-open]   (local browser
-      view; it never writes the ledger or STATUS.md, it writes your notes and
-      inbox items)
+      view; it writes your notes and inbox items, never the ledger or STATUS.md,
+      except when two computers used one number: rk repairs that on reading)
 
 Lookup (recall.py reads a derived index in pm/.index, ignored by git, rebuilt from
 pm/ledger.jsonl whenever in doubt; story.py reads the ledger; only pin and
@@ -1403,6 +1403,8 @@ def _inproc(argv: list[str], merge: bool) -> tuple[int, str]:
                 rc = e.code if isinstance(e.code, int) else int(e.code is not None)
             except Exception:  # noqa: BLE001 - as a child that died: its output only
                 rc = 1
+            if merge:  # else a later merged call shows them (rk list at the start)
+                _say_mended()
     finally:
         sys.argv = saved
     return rc, out.getvalue()
@@ -1451,7 +1453,26 @@ def _drop_who(argv: list[str]) -> list[str]:
     return out + argv[end:]
 
 
+def _say_mended() -> None:
+    """The receipts of repaired double numbers on stderr, each once."""
+    while ledger.MENDED:
+        print(ledger.MENDED.pop(0), file=sys.stderr)
+
+
 def main() -> int:
+    """One rk command. A number that two computers used for different entries (after
+    a git pull) is repaired on the way (D-642, ledger.mended)."""
+    outer: bool = not ledger.REPAIR  # not a command that runs within another
+    ledger.REPAIR = True
+    try:
+        return _main()
+    finally:
+        if outer:
+            ledger.REPAIR = False
+            _say_mended()
+
+
+def _main() -> int:
     _utf8_stdio()
     sys.argv = [*sys.argv[:1], *_drop_who(sys.argv[1:])]
     if sys.argv[1:] == ["--version"]:  # I1, R7: the hook compares it with plugin.json

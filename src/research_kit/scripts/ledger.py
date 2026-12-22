@@ -2,9 +2,14 @@
 
 Each line is one event on one entry: {"ts", "who", "ev": "add"|"set", "id", "f"};
 "ev": "claim" with f {"session": <id>} gives an open stage to a session (D-153),
-with f {"session": ""} ends its claim (rk stage-unclaim, D-217).
-Current state of an entry = its events folded in file order. Nothing is ever
-rewritten. Reached through rk.py (store subcommands). Every event also carries
+with f {"session": ""} ends its claim (rk stage-unclaim, D-217); "ev": "renumber"
+with f {"to": <id>, "lines": [<line_key>, ...]} gives an entry another number, when
+two computers used one twice (D-642): `_renumbered` reads the lines that mean the
+entry so, `repair_double` writes it. "on" says which entries a line means: for each
+id in it the start of the `line_key` of that entry's add.
+Current state of an entry = its events folded in the order of their times, equal
+times in file order (`_by_time`, D-655). Nothing is ever rewritten.
+Reached through rk.py (store subcommands). Every event also carries
 "kit" (plugin version), "harness" (the tool it was written under, caps.detect; ""
 for none; older events have no such key) and, when the session id is known, "sid";
 a session is named by the pair (harness, sid) (D-535). A stage's add
@@ -28,6 +33,7 @@ import argparse
 import difflib
 import errno
 import functools
+import hashlib
 import importlib
 import itertools
 import json
@@ -40,9 +46,9 @@ import string
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from types import ModuleType
@@ -75,7 +81,12 @@ STATUSES: tuple[str, ...] = (
     "shelved",
 )
 OPEN_STATUSES: tuple[str, ...] = ("open", "running", "staged")  # not done
-EVENTS: tuple[str, ...] = ("add", "set", "claim")  # the `ev` values fold knows
+# the `ev` values fold knows
+EVENTS: tuple[str, ...] = ("add", "set", "claim", "renumber")
+ON_HEX: int = 8  # of the 16 digits of a line key, what `on` holds of it
+# the fields, beside `links`, whose ids move with an entry that gets another number
+ID_FIELDS: tuple[str, ...] = ("stage", "supersedes", "superseded_by", "follows")
+ID_LISTS: tuple[str, ...] = ("then",)  # several ids as text, "T-5, DB-3" (`_ids_of`)
 BUILTIN_TYPES: dict[str, str] = {
     "task": "T",
     "decision": "D",
@@ -215,6 +226,16 @@ RUNNING_MAX_H: int = 24
 
 class LedgerError(Exception):
     """User-facing error; str(e) is the whole message."""
+
+
+class DuplicateId(LedgerError):
+    """Two entries with one number: two computers logged it before a sync (D-642)."""
+
+
+# rk.py's main sets it: then what reads or writes the ledger first repairs double
+# numbers (`mended`, `append`) and leaves the receipts in MENDED, which rk.py prints
+REPAIR: bool = False
+MENDED: list[str] = []
 
 
 @dataclass
@@ -363,12 +384,20 @@ def _a(typ: str) -> str:
     return f"{'an' if typ[0] in 'aeiou' else 'a'} {typ}"
 
 
-def _parse(raw: bytes) -> list[tuple[int, dict[str, object]]]:
+def _rows(raw: bytes) -> list[tuple[int, dict[str, object]]]:
+    """(line number, line) of each line, as they stand in the file. The same line a
+    second time does not count: git can write one twice (a merge pull, then a rebase
+    pull with lines not committed, D-654). Accepted loss: a change that an older kit
+    wrote twice within one second, with another one between, counts once (`_date`
+    sees to it that this kit writes no such line)."""
     out: list[tuple[int, dict[str, object]]] = []
+    seen: set[bytes] = set()
     raw = raw.removeprefix(b"\xef\xbb\xbf")  # an editor's BOM (bughunt L4)
     for n, bline in enumerate(raw.split(b"\n"), 1):
-        if not bline.strip():
+        bline = bline.strip()
+        if not bline or bline in seen:
             continue
+        seen.add(bline)
         try:
             obj: object = json.loads(bline.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -379,8 +408,276 @@ def _parse(raw: bytes) -> list[tuple[int, dict[str, object]]]:
     return out
 
 
+def _parse(raw: bytes) -> list[tuple[int, dict[str, object]]]:
+    """The lines of a ledger, each entry under the number it has now."""
+    return _renumbered(_rows(raw))
+
+
 def read_events(repo: Path) -> list[tuple[int, dict[str, object]]]:
-    return _parse((repo / LEDGER_REL).read_bytes())
+    events: list[tuple[int, dict[str, object]]] = _parse(
+        (repo / LEDGER_REL).read_bytes()
+    )
+    if mended(repo, events):
+        events = _parse((repo / LEDGER_REL).read_bytes())
+    return events
+
+
+# ---- one number for two entries (T-501, D-642) ------------------------------
+# Two computers log T-12 before a sync, and git keeps the lines of both. The later
+# entry gets the next free number through a renumber line; no line is changed. An
+# entry is known by the line_key of its add, whatever its number: every line says
+# with `on` which entries it means, so it follows them wherever it stands.
+
+
+def line_key(ev: dict[str, object]) -> str:
+    """A ledger line's name, from its content: the same on every computer. Without
+    `on`: the adds of one write may name each other."""
+    plain: dict[str, object] = {k: v for k, v in ev.items() if k != "on"}
+    text: str = json.dumps(plain, sort_keys=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()[:16]
+
+
+def _time(ev: dict[str, object]) -> float | None:
+    """The time of a line in seconds; None when it cannot be read or has no zone."""
+    try:
+        at: datetime = datetime.fromisoformat(str(ev.get("ts")))
+    except ValueError:
+        return None
+    return at.timestamp() if at.tzinfo else None
+
+
+def _when(ev: dict[str, object]) -> tuple[float, str]:
+    """Sort key: the earlier line first, in the same order on every computer."""
+    return _time(ev) or 0.0, line_key(ev)
+
+
+def _ids_of(then: object) -> list[str]:
+    """The ids of a decision's `then`; [] for "later: ...", "nothing: ..." or none."""
+    ids: list[str] = str(then).split(", ")
+    return ids if all(ID_RE.match(i) for i in ids) else []
+
+
+def _named(ev: dict[str, object]) -> list[str]:
+    """The ids a line names as entries: its own, `links`, ID_FIELDS and ID_LISTS (a
+    note or another text that holds an id does not count)."""
+    f: object = ev.get("f")
+    if not isinstance(f, dict):
+        return []
+    links: object = f.get("links")
+    found: list[object] = [
+        ev.get("id"), *(links if isinstance(links, list) else []),
+        *(i for k in ID_LISTS for i in _ids_of(f.get(k))),
+        *(f.get(k) for k in ID_FIELDS),
+    ]
+    return list(dict.fromkeys(
+        x for x in found if isinstance(x, str) and ID_RE.match(x)
+    ))
+
+
+def _on(ev: dict[str, object]) -> dict[str, str]:
+    """`on` of a line; {} for one of an older kit."""
+    on: object = ev.get("on")
+    return {k: str(v) for k, v in on.items()} if isinstance(on, dict) else {}
+
+
+def _reread(ev: dict[str, object], now: dict[str, str]) -> dict[str, object]:
+    """`ev` with other numbers (old -> new) wherever it names entries (`_named`)."""
+
+    def new(x: object) -> object:
+        return now.get(x, x) if isinstance(x, str) else x
+
+    f: object = ev["f"]
+    assert isinstance(f, dict)
+    out: dict[str, object] = {k: new(v) if k in ID_FIELDS else v for k, v in f.items()}
+    if isinstance(f.get("links"), list):
+        out["links"] = [new(x) for x in f["links"]]
+    for k in ID_LISTS:
+        if _ids_of(f.get(k)):
+            out[k] = ", ".join(now.get(i, i) for i in _ids_of(f[k]))
+    return {**ev, "id": new(ev["id"]), "f": out}
+
+
+def _move(n: int, ev: dict[str, object]) -> tuple[str, str, list[str]]:
+    """(old number, new number, line keys) of a renumber line. The first key is that
+    of the moved entry's add, the others those of lines without `on` that mean it."""
+    old: object = ev.get("id")
+    f: object = ev.get("f")
+    to, lines = (f.get("to"), f.get("lines")) if isinstance(f, dict) else (None, None)
+    if not (
+        isinstance(old, str) and ID_RE.match(old)
+        and isinstance(to, str) and ID_RE.match(to) and _num(to) > _num(old)
+        and isinstance(lines, list) and lines and all(isinstance(x, str) for x in lines)
+    ):
+        raise _bad(
+            n, 'a renumber line needs an id, a higher id in "to" and line keys in '
+            '"lines"', _hint_for(ev.get("kit"))
+        )
+    return old, to, lines
+
+
+def _renumbered(
+    rows: list[tuple[int, dict[str, object]]],
+) -> list[tuple[int, dict[str, object]]]:
+    """`rows` as the renumber lines among them say, wherever they stand: each line
+    under the number its entries have now; a renumber line itself becomes a change of
+    the moved entry, f {"was": "T-12 until <day>"}. Of two renumber lines that move
+    one entry from the same number (both computers repaired), the earlier one counts."""
+    moves: list[tuple[int, dict[str, object]]] = sorted(
+        (x for x in rows if x[1].get("ev") == "renumber"), key=lambda x: _when(x[1])
+    )
+    if not moves:
+        return rows
+    step: dict[tuple[str, str], str] = {}  # (entry, a number it had) -> the next one
+    means: dict[tuple[str, str], str] = {}  # (line without `on`, id in it) -> entry
+    had: dict[str, set[str]] = {}  # entry -> every number it had on some computer
+    for n, ev in moves:
+        old, to, lines = _move(n, ev)
+        entry: str = lines[0][:ON_HEX]
+        step.setdefault((entry, old), to)
+        for key in lines:
+            means.setdefault((key, old), entry)
+        had.setdefault(entry, set()).update((old, to))
+    now: dict[str, str] = {}  # entry -> its number
+    for entry, numbers in had.items():
+        to = min(numbers, key=_num)  # the one of its add: a number only goes up
+        while (entry, to) in step:
+            to = step[entry, to]
+        now[entry] = to
+    left: set[str] = {old for _, old in step}  # numbers an entry moved away from
+    stay: set[str] = {  # entries added under such a number, moved or not
+        line_key(ev)[:ON_HEX] for _, ev in rows
+        if ev.get("ev") == "add" and str(ev.get("id")) in left
+    }
+    out: list[tuple[int, dict[str, object]]] = []
+    for n, ev in rows:
+        if ev.get("ev") == "renumber":
+            entry = _move(n, ev)[2][0][:ON_HEX]
+            was: str = ", ".join(sorted(had[entry] - {now[entry]}, key=_num))
+            out.append((n, {
+                **ev, "id": now[entry], "on": {now[entry]: entry},
+                "f": {"was": f"{was} until {str(ev.get('ts'))[:10]}"},
+            }))  # fmt: skip
+            continue
+        on: dict[str, str] = _on(ev)
+        new: dict[str, str] = {}
+        for x in _named(ev):
+            entry = on.get(x, "")
+            if x in left and entry not in now and entry not in stay:
+                entry = means.get((line_key(ev), x), "")
+            if entry in now:
+                new[x] = now[entry]
+        out.append((n, _reread(ev, new) if new else ev))
+    return out
+
+
+def _repair_lines(
+    rows: list[tuple[int, dict[str, object]]], who: str
+) -> tuple[list[dict[str, object]], list[str]]:
+    """The renumber lines that leave each entry of the ledger `rows` a number of its
+    own, with a receipt for each. The earlier entry keeps the number. A line without
+    `on`, or with one that is the key of no add, goes with the one entry its session
+    logged, else with the last one before it (a receipt names those)."""
+    now: list[tuple[int, dict[str, object]]] = _renumbered(rows)
+    adds: dict[str, list[int]] = {}  # number -> the places of its adds in `rows`
+    used: set[str] = set()
+    for i, ((_, raw), (_, ev)) in enumerate(zip(rows, now)):
+        used.add(str(raw.get("id")))
+        if raw.get("ev") == "renumber":
+            used.add(_move(rows[i][0], raw)[1])
+        elif raw.get("ev") == "add":
+            adds.setdefault(str(ev.get("id")), []).append(i)
+    out: list[dict[str, object]] = []
+    said: list[str] = []
+    for old, at in adds.items():
+        if len(at) < 2:
+            continue
+        lines: dict[int, list[str]] = {i: [line_key(rows[i][1])] for i in at}
+        here: list[int] = [i for i in at if rows[i][1].get("id") == old]
+        by_order: dict[int, list[str]] = {}  # place of an add -> line numbers
+        entries: set[str] = {keys[0][:ON_HEX] for keys in lines.values()}
+        for j, (n, raw) in enumerate(rows):
+            if (
+                not here or j in at or raw.get("ev") == "renumber"
+                or old not in _named(raw) or old not in _named(now[j][1])
+                or _on(raw).get(old) in entries  # it says so itself
+            ):
+                continue
+            mine: list[int] = [
+                i for i in here if raw.get("sid") and
+                rows[i][1].get("sid") == raw["sid"]
+            ]
+            if len(mine) == 1:
+                i = mine[0]
+            else:
+                i = max((i for i in here if i < j), default=here[0])
+                by_order.setdefault(i, []).append(str(n))
+            lines[i].append(line_key(raw))
+        first, *later = sorted(at, key=lambda i: _when(rows[i][1]))
+        number: dict[int, str] = {}  # place of a later add -> its new number
+        seen: set[str] = {lines[first][0]}
+        for i in later:
+            if lines[i][0] in seen:
+                continue
+            seen.add(lines[i][0])
+            to: str = next_id(used, old.split("-")[0])
+            used.add(to)
+            number[i] = to
+            f: object = rows[i][1].get("f")
+            title: object = f.get("title") if isinstance(f, dict) else ""
+            out.append(make_event(who, "renumber", old, {"to": to, "lines": lines[i]}))
+            said.append(f'two entries were {old}: "{title}" (added later) is now {to}')
+        if number and by_order:
+            said.append(
+                f"{LEDGER_REL}: lines of an older kit that name {old}, told apart by "
+                "their order alone: " + "; ".join(
+                    f"{', '.join(at_lines)} to {number.get(i, old)}"
+                    for i, at_lines in by_order.items()
+                )
+            )
+    return out, said
+
+
+def _mend(fh: BinaryIO, raw: bytes, who: str) -> tuple[bytes, list[str]]:
+    """Under the ledger's lock: appends the renumber lines the ledger `raw` needs;
+    (the ledger now, their receipts)."""
+    new, said = _repair_lines(_rows(raw), who)
+    data: bytes = _line_bytes(raw, new)
+    if new:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    return raw + data, said
+
+
+def repair_double(repo: Path, who: str) -> list[str]:
+    """Give each entry a number of its own where two computers used one twice; a
+    receipt for each entry that moved. DuplicateId when a number stays double (two
+    add lines with one `line_key`, by hand)."""
+    with (repo / LEDGER_REL).open("ab+") as fh:
+        _lock(fh)
+        try:
+            fh.seek(0)
+            raw, said = _mend(fh, fh.read(), who)
+            state: dict[str, Entry] = fold(_parse(raw))
+            if said:
+                write_status(repo, state, after_write=True)
+        finally:
+            _unlock(fh)
+    return said
+
+
+def mended(repo: Path, events: list[tuple[int, dict[str, object]]]) -> bool:
+    """Under rk (REPAIR), when `events`, just read, hold a number twice: repairs that
+    (MENDED gets the receipts). True: read the ledger again. A ledger that cannot be
+    written stays as it is, and the double number is the error it was."""
+    ids: list[str] = [str(ev.get("id")) for _, ev in events if ev.get("ev") == "add"]
+    if not REPAIR or len(ids) == len(set(ids)):
+        return False
+    try:
+        MENDED.extend(repair_double(repo, "rk"))
+    except OSError:
+        return False
+    return True
 
 
 def _check_files(val: object, n: int) -> list[dict[str, object]]:
@@ -468,14 +765,36 @@ def _newer_kit(events: list[tuple[int, dict[str, object]]], err: LedgerError) ->
                 ) from None
 
 
+def _by_time(
+    events: list[tuple[int, dict[str, object]]],
+) -> list[tuple[int, dict[str, object]]]:
+    """The lines in the order of their times, so that of two changes the later one
+    counts wherever a git pull put it (D-655). As they stand in the file: lines of
+    the same time; one whose time cannot be read, after all above it. A line that is
+    older than the add of its entry (a clock that is behind) comes after the add."""
+    last: float = 0.0
+    added: dict[str, float] = {}  # id -> when it was added
+    timed: list[tuple[float, tuple[int, dict[str, object]]]] = []
+    for n, ev in events:
+        own: float | None = _time(ev)
+        at: float = last if own is None else own
+        last = max(last, at)
+        timed.append((at, (n, ev)))
+        if ev.get("ev") == "add":
+            added.setdefault(str(ev.get("id")), at)
+    timed.sort(key=lambda x: max(x[0], added.get(str(x[1][1].get("id")), 0.0)))
+    return [x for _, x in timed]
+
+
 def fold(
     events: list[tuple[int, dict[str, object]]],
     state: dict[str, Entry] | None = None,
 ) -> dict[str, Entry]:
-    """Fold events into a new state, or into `state` in place when given. A line
-    that fails and was written by a newer kit says so (`_newer_kit`)."""
+    """Fold events into a new state, or into `state` in place when given: in the
+    order of their times (`_by_time`). A line that fails and was written by a newer
+    kit says so (`_newer_kit`)."""
     try:
-        return _fold(events, state)
+        return _fold(_by_time(events), state)
     except LedgerError as err:
         _newer_kit(events, err)
         raise
@@ -517,7 +836,7 @@ def _fold(
             entry = claimed
         elif kind == "add":
             if eid in state:
-                raise LedgerError(
+                raise DuplicateId(
                     f"{LEDGER_REL}: duplicate id {eid}: lines "
                     f"{state[eid].lines[0]} and {n}; {_hint()}"
                 )
@@ -533,6 +852,8 @@ def _fold(
             state[eid] = entry
         else:
             found: Entry | None = state.get(eid)
+            if found is None and kind == "renumber":  # its add stands further down
+                continue
             if found is None:
                 raise _bad(n, f"set on unknown id {eid}")
             entry = found
@@ -542,7 +863,8 @@ def _fold(
             entry.started = ts
         if entry.status != "open":  # stage-close, drop or shelve end a claim
             entry.claim = entry.unclaimed = ""
-        entry.updated = ts
+        if ts > entry.updated or ts[19:] != entry.updated[19:]:  # [19:]: the zone
+            entry.updated = ts  # else a line older than the add (`_by_time`)
         entry.lines.append(n)
     return state
 
@@ -584,7 +906,7 @@ def load(repo: Path) -> dict[str, Entry]:
 # ---- writing ----------------------------------------------------------------
 
 
-def next_id(state: dict[str, Entry], prefix: str) -> str:
+def next_id(state: Iterable[str], prefix: str) -> str:
     nums: list[int] = [
         int(m.group(2))
         for eid in state
@@ -909,6 +1231,58 @@ def write_utf8(path: Path, text: str) -> None:
         fh.write(text)
 
 
+def _line_bytes(raw: bytes, new: list[dict[str, object]]) -> bytes:
+    """What to write behind the ledger `raw` for the lines `new`."""
+    data: bytes = "".join(json.dumps(e) + "\n" for e in new).encode("ascii")
+    return b"\n" + data if data and raw and not raw.endswith(b"\n") else data
+
+
+def _say_on(
+    new: list[dict[str, object]],
+    state: dict[str, Entry],
+    rows: list[tuple[int, dict[str, object]]],
+) -> None:
+    """Puts `on` into the lines `new`, about to be written: which entry each id in
+    them means (not the one an add makes). `state` is the ledger `rows` folded."""
+    made: dict[str, dict[str, object]] = {
+        str(ev["id"]): ev for ev in new if ev["ev"] == "add"
+    }
+    by_line: dict[int, dict[str, object]] = dict(rows)
+    for ev in new:
+        on: dict[str, str] = {}
+        for x in _named(ev):
+            if made.get(x) is not ev and (x in made or x in state):
+                add: dict[str, object] = made.get(x) or by_line[state[x].lines[0]]
+                on[x] = line_key(add)[:ON_HEX]
+        if on:
+            ev["on"] = on
+
+
+def _date(
+    new: list[dict[str, object]], state: dict[str, Entry], raw: bytes
+) -> None:
+    """Sees to it that each line of `new`, about to be written behind the ledger
+    `raw`, counts (D-656): not dated before the last change of its entry in `state`
+    (a clock that is behind, `_by_time`), and a second later while the same line is
+    there already (`_rows` takes one of two)."""
+    latest: dict[object, object] = {}  # id -> ts of its last line in `new`
+    done: list[bytes] = []
+    for ev in new:
+        eid: str = str(ev["id"])
+        known: object = latest.get(eid, state[eid].updated if eid in state else "")
+        at: float | None = _time(ev)
+        if at is not None and at < (_time({"ts": known}) or 0.0):
+            ev["ts"] = known
+        while (line := json.dumps(ev).encode("ascii")) in raw or line in done:
+            if at is None:
+                break
+            ev["ts"] = (
+                datetime.fromisoformat(str(ev["ts"])) + timedelta(seconds=1)
+            ).isoformat()
+        done.append(line)
+        latest[eid] = ev["ts"]
+
+
 def append(
     repo: Path,
     build: Callable[[dict[str, Entry]], list[dict[str, object]]],
@@ -921,6 +1295,10 @@ def append(
     after: under the lock once it is held, else (no ledger, a ledger that cannot
     be opened, an interrupted wait for the lock: crit1 T-427 M1) right away. A
     failure after the write leaves the ledger and what `build` did both new.
+
+    A new line never gets an earlier time than the last change of its entry that
+    this computer knows. One that already stands in the file gets a second more
+    (`_date`, D-656).
     """
     path: Path = repo / LEDGER_REL
     try:
@@ -941,15 +1319,24 @@ def append(
         try:
             fh.seek(0)
             raw: bytes = fh.read()
-            state: dict[str, Entry] = fold(_parse(raw))
+            rows: list[tuple[int, dict[str, object]]] = _rows(raw)
+            try:
+                state: dict[str, Entry] = fold(_renumbered(rows))
+            except DuplicateId:
+                if not REPAIR:
+                    raise
+                raw, said = _mend(fh, raw, "rk")
+                MENDED.extend(said)
+                rows = _rows(raw)
+                state = fold(_renumbered(rows))
             new: list[dict[str, object]] = build(state)
             if not new:
                 written = True  # nothing to write, nothing to undo
                 write_status(repo, state)
                 return state
-            data: bytes = "".join(json.dumps(e) + "\n" for e in new).encode("ascii")
-            if raw and not raw.endswith(b"\n"):
-                data = b"\n" + data
+            _say_on(new, state, rows)
+            _date(new, state, raw)
+            data: bytes = _line_bytes(raw, new)
             new_state: dict[str, Entry] = fold(_parse(raw + data))
             fh.write(data)
             fh.flush()
@@ -1171,8 +1558,7 @@ def _links(
 
 def then_ids(e: Entry) -> list[str]:
     """The entries that carry decision `e` out; [] for "later", "nothing" or none."""
-    ids: list[str] = str(e.extra.get("then", "")).split(", ")
-    return ids if all(ID_RE.match(i) for i in ids) else []
+    return _ids_of(e.extra.get("then"))
 
 
 def decision_state(state: dict[str, Entry], e: Entry) -> str:
@@ -5456,6 +5842,10 @@ G_CLAIM_IGNORED: str = (
     "claim line on a stage that is not open, ignored (harmless after a union "
     "merge that put it behind the stage's close; otherwise a damaged line)"
 )
+G_ON: str = (
+    "line whose `on` is the key of no entry (it counts for the number it names; a "
+    "damaged line, or the entry's first line is gone)"
+)
 G_WASTE_GONE: str = (
     "ref into the waste folder, file gone (rk set ID --ref-drop PATH)"
 )
@@ -6027,7 +6417,7 @@ def _ignored_claims(
     not open when the line comes). `events` must fold."""
     state: dict[str, Entry] = {}
     out: list[tuple[int, str]] = []
-    for n, ev in events:
+    for n, ev in _by_time(events):
         e: Entry | None = state.get(str(ev.get("id")))
         if ev.get("ev") == "claim" and e is not None and e.status != "open":
             out.append((n, e.id))
@@ -6242,6 +6632,12 @@ def _findings(
         if LOAD:
             hook: list[str] = LOAD[0]("rk_trail", "trail.py").doctor_lines(repo)
             out += [(False, G_HOOK, line) for line in hook]
+        rows: list[tuple[int, dict[str, object]]] = _rows(raw)
+        keys: set[str] = {
+            line_key(ev)[:ON_HEX] for _, ev in rows if ev.get("ev") == "add"
+        }
+        out += [(False, G_ON, f"{x} line {n}") for n, ev in rows
+                for x, key in _on(ev).items() if key not in keys]
     if only is not None:
         for e in entries:
             if not (e.type == "decision" and e.stage == only and e.status == "done"
@@ -6386,7 +6782,6 @@ def _cmd_doctor(a: argparse.Namespace) -> int:
     if a.start:
         return _doctor_start(a)
     repo: Path = _repo(a)
-    raw: bytes = (repo / LEDGER_REL).read_bytes()
     cfg: list[Finding] = []  # broken config: listed first, checked as tracked
     local: bool = False
     try:
@@ -6394,12 +6789,13 @@ def _cmd_doctor(a: argparse.Namespace) -> int:
     except LedgerError as e:
         cfg = [(True, _G_CONFIG, str(e).removeprefix(f"{_CONFIG_REL}: "))]
     try:
-        events: list[tuple[int, dict[str, object]]] = _parse(raw)
+        events: list[tuple[int, dict[str, object]]] = read_events(repo)
         state: dict[str, Entry] = fold(events)
     except LedgerError as e:
         found: list[Finding] = [*cfg, (True, G_PARSE, str(e))]
         return 1 if _print_findings(found, [_LOCAL_NOTICE] * local, "doctor") else 0
     only: str | None = resolve(state, a.stage, stage=True) if a.stage else None
+    raw: bytes = (repo / LEDGER_REL).read_bytes()  # after a repair (`mended`)
     found, notes = _findings(repo, raw, events, state, only, True, local)
     what: str = f"doctor {only or ''}".strip()
     return (
