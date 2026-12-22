@@ -152,7 +152,8 @@ user (core 1).
 2. `rk stage-result S-<n> --file <draft>` stores it and prints what the ledger says of
    each entry. Where that is less than the sentence claims (dropped, to do, not
    checked), correct the file and store it again before anyone checks it.
-   `--turns <ID>,<ID>` adds at most 7 entries at which the stage changed its course.
+   `--turns <ID>,<ID>` names the entries (at most 7) at which the stage changed its
+   course; a new call replaces the list.
 3. **Check** by the user or by a fresh agent with the critic's tier line (via {{SPAWN}}).
    The checker neither wrote the draft nor did any of the work: rk refuses only the name
    of the draft's author, the rest is yours to keep. Give it the brief below, not one of
@@ -166,9 +167,12 @@ user (core 1).
    the user starts, or ask the user to judge the sentences.
 <!-- /rk:for -->
 4. `rk stage-result S-<n> --verdicts pm/scratch/S-<n>-verdicts.txt --who <checker>` stores
-   the verdicts (`--who user` when the user judged). All `supported`: go on with the sign-off.
+   the verdicts (`--who user` when the user judged), the file as the checker left it (a
+   line rk refuses goes back to the checker). All `supported`: go on with the sign-off.
    Otherwise claim less, name the missing entry or leave the sentence out, store the new
-   draft, and let a fresh agent check it: a new draft drops all verdicts.
+   draft, and let a fresh agent check it, with the next file name in the brief
+   (`S-<n>-verdicts-2.txt`): a new draft drops all verdicts. A failure that the checker
+   reports beside the file goes into the draft, or to the user in the sign-off question.
 5. Two rounds at most. What still does not pass goes to the user with its verdict: they
    judge it, or the stage closes unchecked (below).
 
@@ -177,35 +181,44 @@ The brief, `<...>` filled in:
 ```
 You check the result of stage S-<n> in <repo>. You did not write it and did not do the
 work. `rk show S-<n> --field result` prints it: one sentence per line, at its end the
-entries it rests on.
+entries it rests on. Do not run `rk show S-<n>` without `--field result`, and open no
+other verdicts file: they show what others said.
 Write <repo>/pm/scratch/S-<n>-verdicts.txt: one line per sentence, in the same order,
 nothing else in it, each line one of:
   supported
   too strong: <which entry, and what it really says>
   wrong: <which entry, and what it really says>
-Judge a sentence only by the entries it names: `rk show <ID>` (title, desc, note, reason,
-refs); a file that a ref names may be read.
-- supported: these entries say all of it.
+`supported` rests only on the entries the sentence names: `rk show <ID>` (title, status,
+desc, note, reason, checked, state, refs; the history shows late changes); a file that a
+ref names may be read. Then look through `rk list --stage S-<n> --all --limit 0`. It cuts
+titles and gives no reasons, so `rk show` what bears on a sentence and every dropped or
+shelved entry: one that says otherwise makes the sentence `wrong`, also when not named.
+- supported: the named entries say all of it.
 - too strong: they say less (built, not used; agreed, not done; one case, not always; an
   agent's claim given as a fact), or a part has no entry. True, but only in another
   entry: `too strong: stands in T-<m>`.
 - wrong: an entry says otherwise, also a later one that replaced it.
+A failure of the stage that no sentence mentions: name it and its entry in a line of its
+own at the end of your report to the lead, not in the verdicts file.
 A lenient judge is worthless here: before you write `supported`, look for the reason why
 the sentence does NOT hold.
 Change nothing in the ledger (only `rk show`, `rk find`, `rk list`, `rk trace`). Do not
 open notes, reports or chats of the stage that no named entry refers to.
 ```
 
-**When the checker erred**: never overrule a verdict yourself. A second fresh agent gets
-the same brief and does not hear of the first one; its verdicts replace the first ones,
-no new draft needed. The history of the stage keeps both.
+**When the checker erred**: never overrule a verdict yourself. Only when you can name the
+entry that shows the error, and once per draft, a second fresh agent gets the same brief
+with the next file name (`S-<n>-verdicts-2.txt`) and does not hear of the first one. Its
+verdicts replace the first ones, no new draft needed; the history of the stage keeps
+both, and the sign-off question gives both.
 
 **Closing unchecked**: `rk stage-close S-<n> --sign-off D-<m> --unchecked "<why>"`, only
 when the user agreed (a stage given up early, no second agent to be had). The stage then
 shows as "not checked". Without any draft there is no result to show either:
 `rk show S-<n> --field result` prints an empty line, so say in the sign-off question that
-the stage closes without a result. Both can follow later: the commands of 2 and 4 with
-`--afterwards`.
+the stage closes without a result. What is missing can follow later, with `--afterwards`:
+without a draft both, the commands of 2 and 4; with a draft from before the close only a
+new check, that of 4. Its sentences stay; an error gets a `--correction`.
 
 **After the close** nobody rewrites a result. An error gets a line beside it:
 `rk set S-<n> --correction "<text>"`.

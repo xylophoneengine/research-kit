@@ -3,7 +3,8 @@
 [Back to the README](../README.md)
 
 Your decisions are only useful if the agent sees them at the right moment.
-The hooks put them in front of it, so nobody has to search.
+The hooks put them in front of it, and its rules tell it to search the ledger before
+it asks you something, starts a task or makes a plan.
 
 ## What counts as a decision
 
@@ -24,15 +25,17 @@ an event can be made a decision and the other way round, and it keeps its number
 |---|---|
 | Session start | the open list, where the session stands (stage, running tasks, what waits for you), pinned decisions first, then the claimed stage's decisions |
 | After a compaction | the same, plus the decisions this session logged before the compact |
-| A prompt of yours | up to three records that match its words |
-| A question the agent asks you (Claude Code, opencode) | earlier decisions on the same question |
+| A prompt of yours | up to three decisions in force, only on a strong match: you name the decision (`D-7`) or a file it carries, or your words fit it closely. Otherwise nothing |
+| A question the agent asks you (Claude Code, opencode, Mistral Vibe) | no record. If the agent has not searched the ledger since your last message, its question is held back once: it is told to search and to put the result into the question, "Looked up: D-7" or "Looked up: nothing found" |
 | The first edit of a file (Claude Code, opencode) | decisions in force that carry the file as `--ref`; its name in the title is not enough. Also pinned ones linked to an entry that names it |
 
-Codex and Mistral Vibe get the first three rows only.
+Mistral Vibe has all rows but the last, Codex the first three: there only the rules
+tell the agent to search before a question. A question it writes as plain text,
+without its question tool, is never held back.
 
-A decision is shown once per session (a pinned one may come back when a later
-prompt matches it). Matching is by words. `rk brief` and `rk focus` print what
-a session start would show.
+A decision is shown once per session. Only a pinned one comes back: when the agent
+first edits a file it belongs to, at most every 30 minutes. Matching is by words.
+`rk brief` and `rk focus` print what a session start would show.
 
 **Pin your standing rules.** The start block leads with pinned decisions; with
 none pinned it shows the newest ones, which is mostly noise. `rk pin --suggest`
@@ -58,10 +61,11 @@ T-3 running 0.80 Fit the temperature drift model per buoy [S-2]
 ## The project story
 
 - `rk story`: what you were on, what happened since your last visit to the viewer, the
-  next step and what needs you; then a chapter per stage: why it was opened, what it
-  brought, what changed its course. `--stage S-2` adds the way from its decisions to the
-  proof, `--full` shows everything (`--format html` for one page, also the viewer's
-  story link). `rk set D-12 --milestone 1.0` marks a release in it.
+  next step, what needs you, and how many questions you put off; then a chapter per
+  stage: why it was opened, what it brought, what changed its course. `--stage S-2` adds
+  the way from its decisions to the proof, `--full` shows everything (`--format html` for
+  one page, also the viewer's story link). `rk set D-12 --milestone 1.0` marks a release
+  in it.
 - `rk trace D-5`: what led to an entry and what came of it (here: superseded
   by D-7). `rk trace calib/drift.py`: the tasks that changed a file and the
   decisions behind them. `rk trace a1b2c3d`: the same for a commit.
@@ -86,9 +90,10 @@ off-topic query. If anything is missing it gives the word answer, and
 
 ## Switches and cleanup
 
-`RK_RECALL=off` (or `"recall": "off"` in `pm/config.json`) stops the prompt,
-question and file pointers; the session start block stays. `RK_INDEX_DIR` and
-`RK_MODEL_DIR` keep the index or the model files in another folder.
+`RK_RECALL=off` (or `"recall": "off"` in `pm/config.json`) stops the records on your
+prompts and on file edits, and no question is held back any more; the session start
+block stays. `RK_INDEX_DIR` and `RK_MODEL_DIR` keep the index or the model files in
+another folder.
 
 The index in `pm/.index/` is rebuilt from the ledger whenever it changes, so
 deleting it loses nothing that matters (`rk index status|rebuild|drop`). To

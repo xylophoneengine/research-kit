@@ -53,13 +53,29 @@ enforces.
 - `rk trace <ID | path | commit>` leads from an entry, a file or a commit to its reason
   and to what came of it; `rk story [--stage S-<n>]` tells the project stage by stage.
 
+## Search before a question, a task or a plan
+
+- A search is `rk find <words>`, `rk search <text>`, `rk inforce <words>` or `--file
+  <path>`, `rk trace`, `rk story`; not `rk show`, which reads an entry you know. Search
+  with words from the matter, not with the sentence you are about to ask.
+- The result stands in the question itself: "Looked up: D-12, D-40" or "Looked up:
+  nothing found".
+<!-- rk:for claude-code opencode vibe -->
+- rk stops the lead's question once when no search ran since the user's last message;
+  the same call then passes. No task or plan is stopped.
+<!-- /rk:for -->
+<!-- rk:for codex none -->
+- Nothing stops a question here: the rule is yours to keep.
+<!-- /rk:for -->
+
 ## Why a stage opened and what it brought
 
 - `stage-open` and `add stage --open` refuse without three things. `--why "<text>"`: one
   or two sentences, in the user's words when they gave a reason; when they only said
   yes, write one yourself and show it to them. `--why-by user|agent`: whose words these
-  are. `--from D-<n>`: the decisions the stage comes from. The why is never changed: a
-  new goal is a decision, an error gets a `--correction`.
+  are. `--from D-<n>`: the decisions the stage comes from; none yet = first log the
+  user's wish for the stage as one, with `--then S-<n>` (the planned stage). The why is
+  never changed: a new goal is a decision, an error gets a `--correction`.
 - `stage-result` stores the result, at most five sentences, and the check of it;
   `stage-close` needs both: `rk guide close`, "The result and its check".
 - `set S-<n> --correction "<text>"` puts a line beside why and result, which stay.
@@ -103,7 +119,7 @@ and a decision that is still `to do` is refused, since an order must not get los
 
 ## The commands
 
-The ledger commands are `rk add|start|close|list|import|...`. `add` and `set` take `--label L` (form
+`add` and `set` take `--label L` (form
 `<stage code>/<item>`, e.g. `03b/W4`, the `/` is required; unique); a stage's
 title is its folder name, changed only by `stage-rename`; every ID argument also takes a
 label or a stage code (`03b`); receipts print the real ID and the entry's stage
@@ -187,8 +203,8 @@ closes the staged entries of the stage the calling session claims, else of
 the single open stage, else it refuses and lists every staged id per stage
 (`a bare land lands the staged entries of this session's stage only: ...`);
 `landed 0` when nothing is staged. `set --status
-staged` is not offered. Why: DB-29 stayed `open` while its fix sat on a branch;
-close only what is on the base branch (`user commits`: what is done and checked).
+staged` is not offered.
+Close only what is on the base branch (`user commits`: what is done and checked).
 `teardown [ID...] [--stage S-n] [--branch NAME...] [--base NAME] [--run]`
 (lead) removes the worktrees and branches of finished tasks (done, dropped,
 superseded; no ID, stage or branch: all of them) and of explicitly named
@@ -212,8 +228,7 @@ imported or folderless stage); its next `stage-close` needs a new sign-off
 and rewrites its `LEDGER.md`. With several ids only shared options
 pass: `--note`, `--ref`, `--link` (not on `reopen`), on `set` also `--owner` and `--stage`, on `start` only `--owner`; one
 `--desc` of drop or shelve fills only entries without one (others keep theirs,
-with a note); `close` then takes no `--desc` or `--commit`. Why: twins,
-backfills and triage verdicts in one call (DB-92).
+with a note); `close` then takes no `--desc` or `--commit`.
 `close`, `drop`, `shelve` and `reopen` also store their `--note` as the field
 `reason` (why the entry has its current status; the next one replaces it; the
 note still appends as before); `show` prints `reason: ...`, the stage record

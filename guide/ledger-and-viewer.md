@@ -104,8 +104,10 @@ rk trail --settle a1b2c3d=T-4        # say where a commit belongs; =none: it nee
 rk stage-open S-3 --why "the fits are done" --why-by user --from D-7   # why it opens
 rk stage-claim S-2 | stage-unclaim S-2 --note N | stage-rename S-2 kind-topic
 rk stage-sessions S-2                # its sessions and teammates, transcript paths
-rk stage-result S-2 --file DRAFT     # what it brought, at most five sentences
-rk stage-result S-2 --verdicts FILE --who crit1   # the check, by an agent that did not do the work
+rk stage-result S-2 --file DRAFT     # what it brought; DRAFT: one to five lines, a sentence each,
+                                     # with its entries at the end: (T-5, D-3)
+rk stage-result S-2 --verdicts FILE --who crit1   # the check, by an agent that did not do the work;
+                                     # FILE: per sentence supported, too strong: WHY or wrong: WHY
 rk stage-close S-2 --sign-off D-9    # needs the checked result, or --unchecked WHY
 rk set S-2 --correction "it was buoy 4"   # a line beside why and result, which stay
 rk teardown --stage S-2 [--run]      # remove finished worktrees and branches, plan first
@@ -132,11 +134,13 @@ since its sandbox lets no command listen on a port, and in opencode it may go on
 the session. It reads the ledger fresh on every request.
 
 - **Overview.** The viewer opens here. On top: what you were on, what happened since
-  your last visit, the next step, and what waits for you. Below: one chapter per stage,
-  newest first, with why it was opened, what it brought and what changed its course.
+  your last visit, the next step, what waits for you, and how many questions you put off.
+  Below: one chapter per stage, newest first, with why it was opened and what it brought.
+  Its labels: "Turns" = the points that changed its course, "So far" = the counts of an
+  open stage, "check again" = an entry behind the result has changed since the check.
   Click a stage to follow each decision to its work, its commits and how that was
-  checked; "gaps only" leaves what is missing. rk stores the time of your visit in your
-  cache folder, on this computer only.
+  checked; "gaps only" leaves what is still to do, was not checked or has no reason.
+  rk stores the time of your visit in your cache folder, on this computer only.
 - **Other tabs.** List, board, stages, timeline, notes and inbox. The board columns
   can be dragged into your order. The stages tab shows one block per stage
   with its cards, plus a backlog block.

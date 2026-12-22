@@ -15,7 +15,7 @@ Verbs (their form in the tool in use: the session start block, `rk caps`): ASK =
 
 ### 0.2 First session in a new repo
 
-Moved to `rk guide setup`: first-session steps (root rules-file pointer, credentials, appendix, no silent defaults, GOALS agreed first).
+Moved to `rk guide setup`.
 
 ## 1. Roles
 
@@ -156,7 +156,7 @@ Every claim in a report, note, README or brief carries one tag and a cite. Why: 
 ### 5.3 Decisions and escalation
 
 - **Decision** = what still binds or explains something later (test: would someone asking in three months "why is it like this?" need it?); releases, sign-offs and spec approvals always are. One entry each: `rk add decision "<title>" --owner <who decided> --desc "<what and why>" --then "<what follows>" --because "<what triggered it; the user's words if any>"`, logged at once, receipt shown, in force when logged (before the work it governs); a closing note or a line in GOALS.md does not record it. `--then` = the entries that carry it out, one per part (`T-5,DB-3`; `--then-task "<title>"` makes one), `later:<where it goes on>` or `nothing:<why>`. Once a spec's tasks exist, name them in each decision that says `later` for it (`rk set D-<n> --then ...`). Change one with `rk supersede` (the same options), withdraw it with `rk drop`; never closed, never re-added, never reopened without the user; decisions already taken are logged too. Stage sign-off = a user decision with `--link S-<n>` (`--stage` does not count), logged only after the user gave it. A lead decision that narrows or reinterprets a user decision links it and is shown at sign-off. Why: later sessions must tell user calls from agent calls, and a conversation is lost at compaction; the ledger is not.
-- **Event** = anything else the user says about the work ("compact first", who does this task), the default: `rk add event "<one line>"`, nothing more; receipts go in one line at the end of your answer. What is not done on the spot becomes a task, never an event; a question or bare "yes" is no entry, a permission is an event. Sorted wrongly: `rk set <ID> --type event|decision`. Why: an order must not get lost.
+- **Event** = anything else the user says about the work ("compact first", who does this task), the default: `rk add event "<one line>"`, nothing more; receipts go in one line at the end of your answer. What is not done on the spot becomes a task, never an event; a question or mere reply is no entry, a permission is an event. Sorted wrongly: `rk set <ID> --type event|decision`. Why: an order must not get lost.
 - Scope test: escalate only if a choice changes output, public surface, claims, or files named in the brief; otherwise decide, log one entry.
 - Escalation (teammate -> lead, lead -> user) is one ESCALATE block, nothing around it:
   ```
@@ -211,10 +211,11 @@ The appendix `Git policy:` line decides (none, or one rk does not know: `user co
 
 ## 8. Rules of thumb
 
+- Before you ask the user, start a task or plan: search the ledger with words from the matter (`rk find`), say in one line what you found, inside the question if you ask.
 - Questions to user with discrete options go through ASK, recommended option first. A decision is its own call, never a line in a status message. Commands user must run go in their own message (text before a question box is hidden). Each question stands alone: one topic, the work named in plain words with DOI or path (never a bare label or id), what each option changes. Why: the user reads it later, between other things.
 - A blocked tool call is reported to the user (what, why needed): the user approves, runs it themselves, or redirects. Nobody builds a workaround unasked. Why: a one-line question is cheaper.
 - Idle pings, confirmations and duplicate notifications get no user message: write only when something finished, failed or needs the user.
-- Never label user impatient. With teammates: also `rk guide team`, "Talking to the user".
+- Never label user impatient.
 - Build locally; publish nothing to the web unless the user asks. Analyses = scripts next to the project's other scripts, so output can be regenerated.
 - Repo visibility: record per repo (public / private-until-publication) in appendix. Public repos never mention private ones.
 

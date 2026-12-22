@@ -30,7 +30,8 @@ License: MIT (see `LICENSE`).
   agents read.
 - **Memory and safety.** Hooks bring your earlier decisions back to the agent
   when they matter, carry work across context compaction, and stop agents from
-  deleting files.
+  deleting files. Before it asks you something, the agent is to look in the record
+  and say what it found.
 
 ## Install
 
@@ -249,9 +250,10 @@ the ledger live.
 ![A running task in the detail pane: its description, your note, an agent's note and its history](assets/entry-detail.png)
 
 - **Catch up on the overview.** The viewer opens on it: what you were on, what
-  happened since your last visit, the next step and what waits for you. Below, one
-  chapter per stage: why it was opened, what it brought, what changed its course. Click
-  a stage to follow each decision to its work, its commits and how that was checked.
+  happened since your last visit, the next step, what waits for you, and how many
+  questions you put off. Below, one chapter per stage: why it was opened, what it
+  brought, what changed its course. Click a stage to follow each decision to its work,
+  its commits and how that was checked.
 - **See what runs and what waits for you** (questions only you can answer,
   shown as deferred). Board, list, stages and timeline tabs; filters;
   Ctrl/Cmd-K finds any entry.
