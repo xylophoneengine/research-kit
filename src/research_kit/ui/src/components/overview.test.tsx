@@ -322,6 +322,9 @@ describe("threads", () => {
     for (const want of ["make it one tool", "by the user", "hooks miss commits", "carried out", "the git hook",
       "by agent exp14", "test_hook: 120 passed", "5 files", "through T-2", "c6366c6", "a lookup", "not in git now",
       "to do", "after the release", "not checked", "no reason"]) expect(t, want).toContain(want);
+    // a commit leads to its trace; one that git no longer has leads nowhere
+    const traces = [...v.container.querySelectorAll<HTMLAnchorElement>('[data-thread] a[href^="/trace"]')];
+    expect(traces.map((a) => [a.textContent, a.getAttribute("href"), a.target])).toEqual([["c6366c6", "/trace?root=c6366c6", "_blank"]]);
     await click(b);
     expect(v.container.querySelector("[data-thread]")).toBeNull();
   });

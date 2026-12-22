@@ -298,7 +298,18 @@ function Commits({ of }: { of: Commit[] }) {
     <Cut rows={of} n={FEW}>
       {(c) => (
         <li key={c.short} className="text-xs text-muted-foreground">
-          <span className="font-mono">{c.short}</span> {c.date.slice(0, 10)} {c.subject} {c.mark && <Mark>{c.mark}</Mark>}
+          {c.mark ? <span className="font-mono">{c.short}</span> : (
+            <a
+              href={`/trace?root=${encodeURIComponent(c.short)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="its task, the reason and the result (opens a new tab)"
+              className="font-mono underline-offset-2 hover:text-foreground hover:underline"
+            >
+              {c.short}
+            </a>
+          )}{" "}
+          {c.date.slice(0, 10)} {c.subject} {c.mark && <Mark>{c.mark}</Mark>}
         </li>
       )}
     </Cut>
