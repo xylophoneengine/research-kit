@@ -263,23 +263,102 @@ describe("the view", () => {
     expect(cards(v)).toEqual([]);
     expect(v.getByRole("alert").textContent).toContain("no such entry T-99");
   });
+});
 
-  // the pane's link opened a new browser tab so that a typed note was not lost: now it stays
-  test.each(["overview", "list", "board", "stages", "timeline", "notes"])(
-    "a typed draft survives the way from the %s tab to the trace and back", async (tab) => {
-      const from = `#/${tab}?e=DB-293`;
-      const v = await open(from);
-      const draft = v.getByLabelText("new note on DB-293") as HTMLTextAreaElement;
-      fireEvent.change(draft, { target: { value: "half a thought" } });
-      const link = v.getByRole("link", { name: "trace" });
-      expect(link.getAttribute("href")).toBe("#/trace?root=DB-293&e=DB-293");
-      expect(link.getAttribute("target")).toBeNull();
-      await follow(link);
-      expect(cards(v)).toHaveLength(7);
-      expect(v.getByLabelText("new note on DB-293")).toBe(draft); // the same box, not a new one
-      await go(from);
-      expect(v.getByLabelText("new note on DB-293")).toBe(draft);
-      expect(draft.value).toBe("half a thought");
-    },
-  );
+describe("the trace over the page", () => {
+  const dialog = (v: RenderResult): HTMLElement | null => v.queryByRole("dialog", { name: "Trace of DB-293" });
+  const click = async (a: Element): Promise<void> => {
+    await act(async () => {
+      fireEvent.click(a);
+      await vi.advanceTimersByTimeAsync(20);
+    });
+  };
+  const esc = async (): Promise<void> => {
+    await act(async () => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      await vi.advanceTimersByTimeAsync(20);
+    });
+  };
+  const from = "#/list?e=DB-293";
+  const over = "#/list?e=DB-293&trace=DB-293";
+  const openOver = async (): Promise<{ v: RenderResult; draft: HTMLTextAreaElement }> => {
+    const v = await open(from);
+    const draft = v.getByLabelText("new note on DB-293") as HTMLTextAreaElement;
+    fireEvent.change(draft, { target: { value: "half a thought" } });
+    const link = v.getByRole("link", { name: "trace" });
+    expect(link.getAttribute("href")).toBe(over);
+    expect(link.getAttribute("target")).toBeNull();
+    await follow(link);
+    return { v, draft };
+  };
+
+  test.each(["x", "Esc", "Back"])("%s closes it; the page below is as before, the note too", async (how) => {
+    const { v, draft } = await openOver();
+    const d = dialog(v) as HTMLElement;
+    expect(d).toBeTruthy();
+    expect(d.querySelectorAll("[data-card]")).toHaveLength(7);
+    expect(d.querySelector("[data-desc]")).toBeNull(); // the chart alone
+    if (how === "x") await click(within(d).getByRole("button", { name: "Close" }));
+    if (how === "Esc") await esc();
+    if (how === "Back") {
+      await act(async () => {
+        history.back();
+        await vi.advanceTimersByTimeAsync(20);
+      });
+    }
+    await advance(20);
+    expect(dialog(v)).toBeNull();
+    expect(location.hash).toBe(from);
+    expect(v.getByLabelText("new note on DB-293")).toBe(draft);
+    expect(draft.value).toBe("half a thought");
+  });
+
+  test("a card and a link stay inside, in place; the page entry stays; one step back closes", async () => {
+    const { v } = await openOver();
+    const d = dialog(v) as HTMLElement;
+    const steps = history.length;
+    await click(d.querySelector("[data-card=\"T-481\"]") as Element);
+    expect(location.hash).toBe(over + "&te=T-481");
+    expect(d.querySelector("[data-desc]")).toBeTruthy();
+    await click(within(d).getByRole("link", { name: "trace" }));
+    expect(location.hash).toBe("#/list?e=DB-293&trace=T-481&te=T-481");
+    expect(history.length).toBe(steps);
+    await act(async () => {
+      history.back();
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(location.hash).toBe(from);
+  });
+
+  test("its own tab: the trace view with the same root and entry", async () => {
+    const { v } = await openOver();
+    const full = (): string | null => v.getByRole("link", { name: "open in its own tab" }).getAttribute("href");
+    expect(full()).toBe("/#/trace?root=DB-293");
+    await click(v.getByRole("dialog").querySelector("[data-card=\"D-622\"]") as Element);
+    expect(full()).toBe("/#/trace?root=DB-293&e=D-622");
+    expect(v.getByRole("link", { name: "open in its own tab" }).getAttribute("target")).toBe("_blank");
+  });
+
+  test("loaded with it (reload), x takes it off the address", async () => {
+    const v = await open(over);
+    await click(within(dialog(v) as HTMLElement).getByRole("button", { name: "Close" }));
+    expect(dialog(v)).toBeNull();
+    expect(location.hash).toBe(from);
+  });
+
+  test("Esc in a note box leaves the box and keeps the text; the next Esc closes", async () => {
+    const { v } = await openOver();
+    await click((dialog(v) as HTMLElement).querySelector('[data-card="T-481"]') as Element);
+    const box = within(dialog(v) as HTMLElement).getByLabelText("new note on T-481") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "not yet sent" } });
+    box.focus();
+    await esc();
+    expect(dialog(v)).toBeTruthy();
+    expect(location.hash).toBe(over + "&te=T-481");
+    expect(document.activeElement).not.toBe(box);
+    expect(box.value).toBe("not yet sent");
+    await esc();
+    expect(dialog(v)).toBeNull();
+    expect(location.hash).toBe(from);
+  });
 });

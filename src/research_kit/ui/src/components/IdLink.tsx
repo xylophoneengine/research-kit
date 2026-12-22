@@ -18,6 +18,9 @@ export const EntryIndex = createContext<Index>({
   labels: new Map(),
 });
 
+// true inside the trace layer: a link there shows its entry in the layer's pane (`te`)
+export const InOverlay = createContext(false);
+
 function Preview({ e }: { e: Entry }) {
   const a = about(e);
   return (
@@ -55,6 +58,7 @@ export function IdLink({
   children?: React.ReactNode;
 }) {
   const entry = useContext(EntryIndex).entries.get(id);
+  const over = useContext(InOverlay);
   if (!ledgerIds.has(id)) {
     return (
       <span>
@@ -62,7 +66,7 @@ export function IdLink({
       </span>
     );
   }
-  const href = formatRoute({ ...parseRoute(location.hash), e: id });
+  const href = formatRoute({ ...parseRoute(location.hash), ...(over ? { te: id } : { e: id }) });
   const a = (
     <a
       href={href}
@@ -115,6 +119,8 @@ export function Linked({
 // A work-item label (W6b) is a search term: a click searches for it on the
 // List tab and keeps the open entry. No entry is guessed, no hover card.
 function LabelLink({ label }: { label: string }) {
+  // in the trace layer it stays text: the search would change the page below
+  if (useContext(InOverlay)) return <span>{label}</span>;
   const href = formatRoute({ ...parseRoute(location.hash), tab: "list", q: label });
   return (
     <a

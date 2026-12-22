@@ -22,7 +22,7 @@ export function useRoute(): {
 
   const patch = useCallback((p: Partial<Route>): void => {
     const next: Route = { ...parseRoute(location.hash), ...p };
-    history.replaceState(null, "", formatRoute(next)); // no history step
+    history.replaceState(history.state, "", formatRoute(next)); // no history step
     setRoute(next);
   }, []);
 

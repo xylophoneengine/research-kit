@@ -12,6 +12,7 @@ import {
   marks, NOT_RECORDED, postVisit, releaseSpan, shownItems, unrecorded, window_,
   type Block, type Chapter, type Choice, type Commit, type Ref, type Row, type Story, type Strip, type Work,
 } from "@/lib/overview";
+import { traceHref } from "@/lib/trace";
 import { useFetched } from "@/useLedger";
 
 export const VISIT_MS = 60_000; // the page says it is open at most this often
@@ -280,10 +281,8 @@ function Commits({ of }: { of: Commit[] }) {
           <li key={c.short} className="text-xs text-muted-foreground">
             {!c.date ? <span className="font-mono">{c.short}</span> : ( // git does not have it: no trace to open
               <a
-                href={`/trace?root=${encodeURIComponent(c.short)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="its task, the reason and the result (opens a new tab)"
+                href={traceHref(c.short)}
+                title="its task, the reason and the result"
                 className="font-mono underline-offset-2 hover:text-foreground hover:underline"
               >
                 {c.short}
@@ -600,13 +599,11 @@ function ChapterView({
   e,
   ledger,
   ids,
-  now,
 }: {
   b: Block;
   e: Entry | undefined; // the stage's entry: its badge is the one of the other tabs
   ledger: Ledger;
   ids: Set<string>;
-  now: Date;
 }) {
   const c = b.chapter;
   const left = facts(c);
@@ -622,7 +619,7 @@ function ChapterView({
         <>
           <IdLink id={b.id} ledgerIds={ids} />
           <StatusBadge status={e ? shownStatus(e) : b.status} />
-          <span className="text-xs text-muted-foreground">{[window_(b, now), rel].filter(Boolean).join(" · ")}</span>
+          <span className="text-xs text-muted-foreground">{[window_(b), rel].filter(Boolean).join(" · ")}</span>
         </>
       }
     >
@@ -724,7 +721,7 @@ export function Overview({ ledger, ids }: { ledger: Ledger; ids: Set<string> }) 
         </p>
       )}
       {told.map((b) => (
-        <ChapterView key={b.id} b={b} e={by.get(b.id)} ledger={ledger} ids={ids} now={now} />
+        <ChapterView key={b.id} b={b} e={by.get(b.id)} ledger={ledger} ids={ids} />
       ))}
       <Section
         sid=""

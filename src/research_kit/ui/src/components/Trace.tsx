@@ -2,10 +2,14 @@
 // an entry exists, the entry, what came of it. Nested flex rows and CSS borders, nothing is
 // measured: it looks the same at every zoom. A click on a card shows its entry in the pane.
 import { useCallback, useContext, useEffect, useRef, type ReactNode } from "react";
-import { EntryIndex, IdLink } from "@/components/IdLink";
+import { EntryIndex, IdLink, InOverlay } from "@/components/IdLink";
+import { Split } from "@/components/Split";
 import { StatusBadge } from "@/components/StatusBadge";
 import { TypeBadge } from "@/components/TypeBadge";
-import { chainEnd, formatRoute, parseRoute, shownStatus, type Ledger } from "@/lib/ledger";
+import { buttonVariants } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { chainEnd, formatRoute, parseRoute, shownStatus, type Ledger, type Route } from "@/lib/ledger";
+import { Maximize2Icon } from "lucide-react";
 import {
   fetchTrace, notDrawn, traceHref, trees, type Brief, type EntryTrace, type PathTrace, type TraceNode, type Twig,
 } from "@/lib/trace";
@@ -16,7 +20,8 @@ import { useFetched } from "@/useLedger";
 const FEW = 8; // ids named in the line about what is not drawn
 const BOX = "block w-56 shrink-0 rounded-md border bg-card px-2 py-1.5 text-left";
 const LINK = "outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50";
-const WIRE = "border-muted-foreground/50"; // the lines and arrow heads: stronger than the cards' borders
+// lines and arrow heads, 2px: 4.7:1 on the light background, 7.6:1 on the dark one
+const WIRE = "bg-muted-foreground";
 // the row of headings stays on top while the chart scrolls under it; the area that scrolls has
 // no padding of its own, else the cards would show above the row
 const HEAD = "sticky top-0 z-10 bg-background pt-3 pb-1 text-xs font-semibold uppercase text-muted-foreground";
@@ -42,11 +47,12 @@ function Card({
   const status = e ? shownStatus(e) : n.status;
   const title = e?.title ?? n.title;
   const here = selected === n.id;
+  const over = useContext(InOverlay);
   return (
     <a
       ref={main}
       data-card={n.id}
-      href={formatRoute({ ...parseRoute(location.hash), e: n.id })}
+      href={formatRoute({ ...parseRoute(location.hash), ...(over ? { te: n.id } : { e: n.id }) })}
       aria-current={here ? "true" : undefined}
       className={cn(BOX, LINK, main && "border-primary", here && "bg-muted")}
     >
@@ -67,11 +73,14 @@ function Card({
   );
 }
 
-// a piece of a connecting line; `head`: with the arrow head, always towards the later entry
+// a piece of a connecting line; `head`: with the arrow head (filled, 10px, its tip on the
+// card's edge), always towards the later entry
 function Line({ head }: { head?: boolean }) {
   return (
-    <span aria-hidden="true" data-wire className={"relative block w-5 shrink-0 border-t " + WIRE}>
-      {head && <span className={"absolute -top-[3.5px] right-px size-1.5 rotate-45 border-t border-r " + WIRE} />}
+    <span aria-hidden="true" data-wire className={"relative block h-0.5 w-6 shrink-0 " + WIRE}>
+      {head && (
+        <span className="absolute -top-1 right-0 size-0 border-y-[5px] border-l-[10px] border-y-transparent border-l-muted-foreground" />
+      )}
     </span>
   );
 }
@@ -118,11 +127,11 @@ function Kids({ of, rest, up, selected }: { of: Twig[]; rest?: ReactNode; up: bo
             <span
               aria-hidden="true"
               className={cn(
-                "absolute border-l",
+                "absolute w-0.5",
                 WIRE,
                 up ? "right-0" : "left-0",
-                i === 0 ? "top-1/2" : "top-0",
-                i === rows.length - 1 ? "bottom-1/2" : "bottom-0",
+                i === 0 ? "top-[calc(50%-1px)]" : "top-0",
+                i === rows.length - 1 ? "bottom-[calc(50%-1px)]" : "bottom-0",
               )}
             />
           </li>
@@ -175,7 +184,7 @@ function Chart({ t, selected, start }: { t: EntryTrace | PathTrace; selected: st
     <div className="flex w-max px-4 pb-4">
       <Part
         title="Why it exists"
-        pad="pr-5"
+        pad="pr-6"
         empty={up.length === 0 && none(t.kind === "path" ? "no entry names this file" : "nothing recorded before it")}
       >
         <Kids of={up} up selected={selected} />
@@ -196,7 +205,7 @@ function Chart({ t, selected, start }: { t: EntryTrace | PathTrace; selected: st
         )}
       </Part>
       {t.kind === "entry" && (
-        <Part title="What came of it" pad="pl-10" empty={down.length === 0 && none("nothing came of it yet")}>
+        <Part title="What came of it" pad="pl-12" empty={down.length === 0 && none("nothing came of it yet")}>
           <Kids of={down} up={false} selected={selected} />
         </Part>
       )}
@@ -228,11 +237,13 @@ export function Trace({
   selected,
   ledger,
   ids,
+  corner,
 }: {
   root: string;
   selected: string | null;
   ledger: Ledger;
   ids: Set<string>;
+  corner?: ReactNode; // lies over the chart, bottom right
 }) {
   const read = useCallback(() => fetchTrace(root), [root]);
   const { data: t, error, reload } = useFetched(read);
@@ -262,20 +273,23 @@ export function Trace({
         </p>
       )}
       {t?.kind === "entry" && <Chain h={t.head} ids={ids} className="px-4 pt-2" />}
-      {t && (
-        <div data-scroll className="min-h-0 flex-1 scroll-pt-10 overflow-auto">
-          {t.kind === "commit" ? (
-            t.entries.map((x, i) => (
-              <div key={x.root} className="mb-4">
-                <Chain h={x.head} ids={ids} className="sticky left-0 w-fit px-4 pt-3" />
-                <Chart t={x} selected={selected} start={i === 0} />
-              </div>
-            ))
-          ) : (
-            <Chart t={t} selected={selected} start />
-          )}
-        </div>
-      )}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {t && (
+          <div data-scroll className="min-h-0 flex-1 scroll-pt-10 overflow-auto">
+            {t.kind === "commit" ? (
+              t.entries.map((x, i) => (
+                <div key={x.root} className="mb-4">
+                  <Chain h={x.head} ids={ids} className="sticky left-0 w-fit px-4 pt-3" />
+                  <Chart t={x} selected={selected} start={i === 0} />
+                </div>
+              ))
+            ) : (
+              <Chart t={t} selected={selected} start />
+            )}
+          </div>
+        )}
+        {corner && <div className="absolute right-4 bottom-4 z-20">{corner}</div>}
+      </div>
       {left.length > 0 && (
         <p className="border-t px-4 py-1 text-xs text-muted-foreground">
           {left.length} more {left.length === 1 ? "entry is" : "entries are"} not drawn, the chart is full:{" "}
@@ -289,5 +303,80 @@ export function Trace({
         </p>
       )}
     </div>
+  );
+}
+
+// The trace over the page (D-662): nearly the whole window, the page below stays as it is.
+// `pane`: the entry `te` as App shows one. Links in here are followed in place (no history
+// step), so the browser Back closes the layer whatever was read in it.
+export function TraceOverlay({
+  root,
+  selected,
+  pane,
+  ledger,
+  ids,
+  patch,
+  onClose,
+}: {
+  root: string;
+  selected: string | null;
+  pane: ReactNode;
+  ledger: Ledger;
+  ids: Set<string>;
+  patch: (p: Partial<Route>) => void;
+  onClose: () => void;
+}) {
+  const own = formatRoute({ ...parseRoute(""), tab: "trace", root, e: selected });
+  const follow = (ev: React.MouseEvent): void => {
+    if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    const a = (ev.target as Element).closest("a");
+    const href = a?.getAttribute("href") ?? "";
+    if (!href.startsWith("#") || a?.target) return;
+    ev.preventDefault();
+    patch(parseRoute(href));
+  };
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent
+        aria-describedby={undefined}
+        onClick={follow}
+        // Esc in a text box only leaves the box: closing the layer would drop what was typed
+        onEscapeKeyDown={(ev) => {
+          const box = (ev.target as Element).closest<HTMLElement>("textarea,input,[contenteditable]");
+          if (!box) return;
+          ev.preventDefault();
+          box.blur();
+        }}
+        className="top-4 right-4 bottom-4 left-4 flex w-auto max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-lg border bg-background p-0 text-foreground ring-0 sm:max-w-none"
+      >
+        <DialogTitle className="shrink-0 truncate border-b py-3 pr-12 pl-4">Trace of {root}</DialogTitle>
+        <InOverlay.Provider value={true}>
+          <Split
+            left={
+              <Trace
+                key={root}
+                root={root}
+                selected={selected}
+                ledger={ledger}
+                ids={ids}
+                corner={
+                  <a
+                    href={"/" + own}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="open in its own tab"
+                    title="open in its own tab"
+                    className={buttonVariants({ variant: "outline", size: "icon-sm" })}
+                  >
+                    <Maximize2Icon />
+                  </a>
+                }
+              />
+            }
+            right={pane}
+          />
+        </InOverlay.Provider>
+      </DialogContent>
+    </Dialog>
   );
 }

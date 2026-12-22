@@ -26,9 +26,14 @@ export type TraceData = EntryTrace | PathTrace | CommitTrace;
 export const fetchTrace = (root: string): Promise<TraceData> =>
   fetchJson<TraceData>("/api/trace?root=" + encodeURIComponent(root));
 
-// the trace of entry `id`, with the entry in the pane; the filters of the other tabs stay
-export const traceHref = (id: string): string =>
-  formatRoute({ ...parseRoute(location.hash), tab: "trace", root: id, e: id });
+// the trace of `id` (an entry or a commit). On the trace tab: its new root, the entry in the
+// pane. Anywhere else: the layer over the page (`trace`, `te`); tab, filters and `e` stay.
+// Opened from the page the chart stands alone, inside the layer `id` is in the pane too.
+export const traceHref = (id: string): string => {
+  const r = parseRoute(location.hash);
+  if (r.tab === "trace" && !r.trace) return formatRoute({ ...r, root: id, e: id });
+  return formatRoute({ ...r, trace: id, te: r.trace ? id : null });
+};
 
 // a card, the cards under it (away from the root) and, in words, what is not drawn there
 export type Twig = { n: TraceNode; kids: Twig[]; rest: string };

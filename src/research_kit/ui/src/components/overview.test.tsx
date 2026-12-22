@@ -363,11 +363,11 @@ describe("chapters", () => {
       "S-11", "S-10", "",
     ]);
     const s11 = text(v, '[data-chapter="S-11"]');
-    for (const want of ["09-software-recall", "running", "since 22 Dec", "Traceability is the core.",
+    for (const want of ["09-software-recall", "running", "since 2026-12-22", "Traceability is the core.",
       "written by the agent", "3 decisions to carry out", "2 of 2 finished tasks checked"]) expect(s11, want).toContain(want);
     expect(s11).not.toContain("Result");
     const s10 = text(v, '[data-chapter="S-10"]');
-    for (const want of ["12 Dec – 22 Dec", "released 0.3.2 to 0.3.8", "written afterwards", "Four tools work.",
+    for (const want of ["2026-12-12 to 2026-12-22", "released 0.3.2 to 0.3.8", "written afterwards", "Four tools work.",
       "check again", "D-2 superseded by D-3", "too strong: nobody measured it", "not checked", "no time left",
       "Windows sandbox", "put aside", "14 open", "3 of 9 finished tasks checked, 4 without a record",
       "it was three tools at first"]) expect(s10, want).toContain(want);
@@ -542,7 +542,7 @@ describe("threads", () => {
     expect(b.getAttribute("aria-expanded")).toBe("false");
     expect(v.container.querySelector('[data-chapter="S-10"]')?.children.length).toBe(1);
     const s = text(v, '[data-chapter="S-10"]');
-    for (const want of ["08-tools", "S-10", "12 Dec – 22 Dec"]) expect(s, want).toContain(want);
+    for (const want of ["08-tools", "S-10", "2026-12-12 to 2026-12-22"]) expect(s, want).toContain(want);
     await click(b);
     expect(text(v, '[data-chapter="S-10"]')).toContain("One tool for all.");
     expect(text(v, "[data-thread]")).toContain("the git hook");
@@ -560,8 +560,8 @@ describe("threads", () => {
       "by agent exp14", "test_hook: 120 passed", "5 files", "through T-2", "c6366c6", "a lookup", "not in git now",
       "to do", "after the release", "not checked", "no reason"]) expect(t, want).toContain(want);
     // a commit leads to its trace; one that git no longer has leads nowhere
-    const traces = [...v.container.querySelectorAll<HTMLAnchorElement>('[data-thread] a[href^="/trace"]')];
-    expect(traces.map((a) => [a.textContent, a.getAttribute("href"), a.target])).toEqual([["c6366c6", "/trace?root=c6366c6", "_blank"]]);
+    const traces = [...v.container.querySelectorAll<HTMLAnchorElement>('[data-thread] a[href*="trace="]')];
+    expect(traces.map((a) => [a.textContent, a.getAttribute("href"), a.target])).toEqual([["c6366c6", "#/overview?trace=c6366c6", ""]]);
     await click(b);
     expect(v.container.querySelector("[data-thread]")).toBeNull();
   });
@@ -620,8 +620,8 @@ describe("threads", () => {
     await click(toggle(v, "S-10"));
     const lines = [...v.container.querySelectorAll("[data-thread] li li li")];
     expect(lines.map((li) => [li.textContent, li.querySelector("a")?.getAttribute("href") ?? ""])).toEqual([
-      ["aaaa111 2026-12-22 landed ", "/trace?root=aaaa111"],
-      ["bbbb222 2026-12-22 on a feature branch not on main", "/trace?root=bbbb222"],
+      ["aaaa111 2026-12-22 landed ", "#/overview?trace=aaaa111"],
+      ["bbbb222 2026-12-22 on a feature branch not on main", "#/overview?trace=bbbb222"],
       ["cccc333   not in git now", ""],
     ]);
   });
@@ -830,5 +830,5 @@ describe("the search box on the overview", () => {
 test("the pane of an entry links to its trace", async () => {
   const v = await open("#/T-1");
   const a = v.getByRole("link", { name: "trace" });
-  expect(a.getAttribute("href")).toBe("#/trace?root=T-1&e=T-1");
+  expect(a.getAttribute("href")).toBe("#/list?e=T-1&trace=T-1");
 });

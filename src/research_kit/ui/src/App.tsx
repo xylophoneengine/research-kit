@@ -16,7 +16,7 @@ import { Filters, InboxFilters, NoteFilters } from "@/components/Filters";
 import { Overview } from "@/components/Overview";
 import { Palette } from "@/components/Palette";
 import { Split } from "@/components/Split";
-import { Trace } from "@/components/Trace";
+import { Trace, TraceOverlay } from "@/components/Trace";
 import { Log } from "@/components/timeline/Log";
 import { Storyline } from "@/components/timeline/Storyline";
 import {
@@ -45,6 +45,20 @@ import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
 import { useLedger, useLive, useNotes } from "@/useLedger";
 import { InboxTab, ItemDetail, NoteDetail, NoteGroupsTab, NotesTab } from "@/components/Notes";
 import { useRoute } from "@/useRoute";
+
+function CloseDetail({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="close detail"
+      title="close"
+      className="absolute right-2 top-2 z-10 px-1 text-muted-foreground hover:text-foreground"
+      onClick={onClick}
+    >
+      {"\u2715"}
+    </button>
+  );
+}
 
 export default function App() {
   const { ledger, error, reload } = useLedger();
@@ -81,11 +95,24 @@ export default function App() {
   // Esc closes the detail pane, unless a dialog (palette) is open and takes the key itself
   useEffect(() => {
     const onKey = (ev: KeyboardEvent): void => {
-      if (ev.key === "Escape" && !document.querySelector('[role="dialog"]')) patch({ e: null });
+      // defaultPrevented: a dialog took it and may be gone already (the trace layer)
+      if (ev.key === "Escape" && !ev.defaultPrevented && !document.querySelector('[role="dialog"]')) patch({ e: null });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [patch]);
+
+  // The trace layer. Opened from the page it is one history step, marked so: x, Esc and Back
+  // lead back. Loaded with it (reload, a copied address) there may be nothing to go back to.
+  const wasTrace = useRef(route.trace);
+  useEffect(() => {
+    if (route.trace && !wasTrace.current) history.replaceState({ over: true }, "");
+    wasTrace.current = route.trace;
+  }, [route.trace]);
+  const closeTrace = (): void => {
+    if (history.state?.over) history.back();
+    else patch({ trace: "", te: null });
+  };
 
   const rows = useMemo(() => (ledger ? visible(ledger, route) : []), [ledger, route]);
   const index = useMemo(
@@ -214,7 +241,40 @@ export default function App() {
           {theme === "dark" ? <SunIcon /> : <MoonIcon />}
         </Button>
       </header>
-      {ledger && <Palette entries={ledger.entries} idOnly={route.idOnly} exact={route.exact} onOpen={open} />}
+      {ledger && (
+        <Palette
+          entries={ledger.entries}
+          idOnly={route.idOnly}
+          exact={route.exact}
+          onOpen={(id) => (route.trace ? patch({ te: id }) : open(id))}
+        />
+      )}
+      {ledger && route.trace && (
+        <TraceOverlay
+          root={route.trace}
+          selected={route.te}
+          ledger={ledger}
+          ids={ids}
+          patch={patch}
+          onClose={closeTrace}
+          pane={
+            route.te ? (
+              <div className="relative">
+                <CloseDetail onClick={() => patch({ te: null })} />
+                <EntryDetail
+                  key={route.te}
+                  ledger={ledger}
+                  id={route.te}
+                  notes={notes}
+                  notesError={notesError}
+                  onNotes={setNotes}
+                  onFile={(file) => patch({ trace: file, te: null })}
+                />
+              </div>
+            ) : null
+          }
+        />
+      )}
       {error && (
         <div role="alert" className="bg-destructive/10 px-3 py-2 text-destructive">
           {error}
@@ -318,15 +378,7 @@ export default function App() {
             right={
               route.e ? (
                 <div className="relative">
-                  <button
-                    type="button"
-                    aria-label="close detail"
-                    title="close (Esc)"
-                    className="absolute right-2 top-2 z-10 px-1 text-muted-foreground hover:text-foreground"
-                    onClick={() => patch({ e: null })}
-                  >
-                    {"\u2715"}
-                  </button>
+                  <CloseDetail onClick={() => patch({ e: null })} />
                   {/* the notes and inbox tabs show their own note or item; a link in it opens the entry here */}
                   {note ? (
                     <NoteDetail
