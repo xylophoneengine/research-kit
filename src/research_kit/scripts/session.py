@@ -44,8 +44,8 @@ LIST_HEAD_RE: re.Pattern[str] = re.compile(  # rk list's first line
 )
 COMPARE: str = (
     'Compare the summary\'s "Decisions and done work" section with these newest '
-    "entries; log what is missing (rk add decision ... --desc T / rk close ...) and "
-    "show the user each receipt:"
+    "entries; log what is missing (rk add decision ... --desc T --then WHAT --because "
+    "TEXT / rk close ... --checked TEXT) and show the user each receipt:"
 )
 
 # `rk <argv>` run in this process: (exit code, stdout, with stderr when merged)

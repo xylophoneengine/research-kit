@@ -124,11 +124,15 @@ Run it after init, in this session or the next.
 
 From the first answer on, in every session:
 
-- A ruling (a choice between options, a scope call, a yes to goals, a spec or a
-  plan) is logged at once, before the work it governs, receipt shown:
-  `rk add decision "<title>" --owner user --desc "<what and why>"`. Init
-  settings are not rulings (the appendix holds them). Why: a ruling kept in chat,
-  in GOALS.md or in a closing note is lost to the next session.
+- A decision (what still binds or explains something later: a choice between
+  options, a scope call, a yes to goals, a spec or a plan) is logged at once,
+  before the work it governs, receipt shown:
+  `rk add decision "<title>" --owner user --desc "<what and why>" --then <what follows> --because "<the user's words>"`
+  (what follows: core 5.3). Init settings are no decisions (the appendix holds
+  them). Why: a decision kept in chat, in GOALS.md or in a closing note is lost to
+  the next session.
+- Anything else the user says about the work is an event: `rk add event "<one line>"`;
+  what is not done on the spot becomes a task.
 - No silent defaults: an item the user leaves open is
   `rk add deferred "<title>" --owner user --desc "<what waits on what>"`. Once
   answered: log the decision, then `rk close DF-<n> --link D-<m> --note answered`.

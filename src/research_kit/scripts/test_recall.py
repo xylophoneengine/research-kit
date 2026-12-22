@@ -1775,6 +1775,11 @@ def hook_compare_line() -> str:
     return _session().COMPARE
 
 
+def test_compare_line_shows_what_rk_asks_for() -> None:  # T-502 (D-636, D-639)
+    for s in ("--desc T --then WHAT --because TEXT", "--checked TEXT"):
+        assert s in hook_compare_line(), s
+
+
 def test_a_deferred_mark_waits_for_confirm() -> None:  # DB-131
     with repo_dir() as repo:
         seeded(repo)

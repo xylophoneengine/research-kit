@@ -5,6 +5,18 @@
 Your decisions are only useful if the agent sees them at the right moment.
 The hooks put them in front of it, so nobody has to search.
 
+## What counts as a decision
+
+A decision is something that still counts or explains something later. The test:
+would someone asking in three months "why is it like this?" need it? "Store the
+readings as Parquet" is one; so is every release and every sign-off.
+
+Everything else you say about the work, such as "compact first", is an **event**:
+one line, kept in the record but left out of searches. What you ask for and the
+agent does not do at once becomes a task, so no order gets lost. The agent names
+the events it logged in one line at the end of its answer. If you disagree, say so:
+an event can be made a decision and the other way round, and it keeps its number.
+
 ## What the agent is shown, and when
 
 | Moment | What the hooks add |
@@ -37,6 +49,7 @@ T-3 running 0.80 Fit the temperature drift model per buoy [S-2]
 
 - `rk find TEXT` ranks entries by word stems; the number is a rank relative to
   the first hit, not a confidence (`--type`, `--stage`, `--json`, `--explain`).
+  Events are left out; a last line says how many match (`--type event` shows them).
 - `rk inforce` lists the decisions in force, pinned first; `--file PATH` those
   that name a file or are linked to a task that changed it.
 - `rk search TEXT` is a plain substring match, newest first.

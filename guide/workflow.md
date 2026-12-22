@@ -98,7 +98,7 @@ and summaries lose details. research-kit keeps the facts in a handoff file.
 
 The handoff holds your decisions word for word, what is done (with commits),
 what is in flight per agent, open questions, and the next step. Even a compact
-nobody announced leaves a state file there (`rk list`, recent events,
+nobody announced leaves a state file there (`rk list`, recent changes,
 `git status`). `rk handoff snapshot` writes that same state file by hand. Outside a git repo
 its git section keeps its heading and says there is no repository.
 Compacting on purpose at a stage boundary is cheaper than an

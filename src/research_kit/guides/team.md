@@ -280,9 +280,9 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    (plus the stage notes when critics listed some;
    never read whole reports for this; a line already in `pm/waste/LEDGER.md`
    is done), then close each task on its report
-   (`rk close T-<n> --note "<outcome>" --desc "<for a human: what was done, why, which files in words>" --ref <report path>`; after a
+   (`rk close T-<n> --note "<outcome>" --desc "<for a human: what was done, why, which files in words>" --checked "<the check that ran, the critic's yes>" --ref <report path>`; after a
    critic NO the task stays running; a task whose branch is not on the base branch yet is staged instead:
-   `rk staged T-<n> --note "<branch, commit>" --desc "<same>" --ref <report path>`, landed
+   `rk staged T-<n> --note "<branch, commit>" --desc "<same>" --checked "<same>" --ref <report path>`, landed
    by id when its branch lands: `rk land T-<n>... --note "<merge commit>"`), and the review task with the verdicts
    and the review file paths (`--ref`), then run the waste helper (`rk guide waste`;
    `waste.sh lead "<reason>" <paths>`) once for all of them, with the user's yes to that
@@ -395,7 +395,13 @@ path: the worker ends with `BLOCKED` and the reason; you take it to the user.
   in about 25 minutes: ask the worker for its state, tell the user in one line.
 <!-- /rk:for -->
 - Core AGENTS.md 8 still holds (a decision is its own question, no idle pings,
-  each question stands alone, a changed decision to every teammate holding it).
+  each question stands alone).
+- A decision that changes one a teammate holds goes to every teammate holding the
+  old one, in one message. Why: teammates acted on a stale decision.
+- After a burst of hand-backs: one summary message without questions, then each
+  open question on its own (via {{ASK}}) with a default.
+- Never offer to relay between the user and a teammate: brief an interactive
+  teammate to ask the user itself.
 - No discrete options: offer your recommended answer plus one alternative
   ("Other" covers the rest). Under **Needs you** write only a pointer to what
   you asked.

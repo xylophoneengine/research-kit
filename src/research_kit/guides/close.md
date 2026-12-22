@@ -41,7 +41,10 @@ Each step names its owner; other texts cite the steps by number.
    stage's staged tasks by id once their branch is on the base branch,
    `rk land T-<n>...`; `--stage S-<n>` lands every staged entry of the
    stage); shelved tasks (`--all`) are named to the user at sign-off, they do
-   not block the close. A task closed on a report or review carries it as `--ref`.
+   not block the close. A task closed on a report or review carries it as `--ref`,
+   and `--checked "<how we know it worked>"`. `rk trail --stage S-<n>`: settle its
+   commits without a task; a decision still to carry out is done, gets a task that
+   goes on after the stage, or is named to the user at sign-off.
 3. `pm/README.md`: every quotable number the stage produced or refuted gets a
    row in "Load-bearing numbers"; update "Do not quote / known traps" and the
    appendix lines this stage made stale (stage sequence state, current
@@ -57,7 +60,7 @@ Each step names its owner; other texts cite the steps by number.
    `rk add task "chat archive" --owner lead --stage S-<n> --note "<what is copied>" --desc "<for a human>"`;
    close it when done.
    - `rk stage-sessions S-<n>` lists every session of the stage (its claims and
-     the writers of its and its entries' events), each with its teammates and
+     the writers of its and its entries' ledger lines), each with its teammates and
      the transcript each one recorded when it started: path, exists, size. Copy
      every listed transcript. A "no record" row (nothing recorded), a missing file or a
      teammate with no transcript
@@ -103,19 +106,23 @@ Each step names its owner; other texts cite the steps by number.
    output of `rk doctor --stage S-<n>` (hard findings fixed first, soft ones
    listed, the stage's decisions not owned by the user, each with its owner
    and the decisions it links). Changes asked: redo the steps they touch, ask
-   again. Only after the user answered: `rk add decision "<sign-off>" --owner user --link S-<n> --note "<the answer>" --desc "<for a human>"`.
+   again. Only after the user answered: `rk add decision "<sign-off>" --owner user --link S-<n> --note "<the answer>" --desc "<for a human>" --then <what follows> --because "<the user's words>"`
+   (what follows: the tasks for what stays open, else `nothing:<why>`; core 5.3).
 8. `rk stage-close S-<n> --sign-off D-<m>` (lead), the last ledger step. It refuses on open
    or staged tasks and on a missing ref or stage folder (`rk doctor --stage`
    also checks the ledger against HEAD) and prints the soft findings; fix
-   what it names, rerun. The stage's `LEDGER.md` and the other views are
+   what it names, rerun. It also lists events that read like a rule or that a later
+   entry names: one that still binds becomes a decision
+   (`rk set E-<n> --type decision --owner <who decided>`, with a desc, `--then` and
+   `--because`, core 5.3). The stage's `LEDGER.md` and the other views are
    generated from the ledger at close: never edit them; a correction is a new
-   ledger event in the current stage. Why: a hand-kept copy drifts from the ledger.
+   entry in the current stage. Why: a hand-kept copy drifts from the ledger.
 9. Worktrees and branches (lead; no git repo or `user commits`: skip it): `rk teardown --stage S-<n>`
    prints the plan (add `--base <branch>` when the stage landed on another branch
    than `pm/config.json` `base`); then the same line with `--run`, by whom and with
    whose yes as the plan's last line says, only once no live teammate works in a
    worktree it lists. KEEP rows
-   stay; name them to the user. It writes no ledger event, so it runs after
+   stay; name them to the user. It writes no ledger line, so it runs after
    step 8. Why: a finished task's worktree and branch are not left behind, and
    nothing unmerged or unclean is removed.
 

@@ -1983,7 +1983,10 @@ def test_shipped_add_examples_carry_desc() -> None:
     )
     # crit3 m2: its rows too; the command reference left README.md for this page
     readme: Path = REPO_ROOT / "guide" / "ledger-and-viewer.md"
-    row: re.Pattern[str] = re.compile(r"^rk (?:add \S+ \S+|supersede ).*$", re.M)
+    # T-502: an event takes no --desc (D-641); a row may go on after a backslash
+    row: re.Pattern[str] = re.compile(
+        r"^rk (?:add (?!event )\S+ \S+|supersede )(?:.*\\\n)*.*$", re.M
+    )
     guides: list[Path] = sorted(REPO_ROOT.glob("guide/*.md"))  # every guide page
     found: list[tuple[str, str]] = [
         (f.name, m.group(0))
@@ -1996,6 +1999,47 @@ def test_shipped_add_examples_carry_desc() -> None:
         for name, s in found
         if "--desc" not in s and "--imported" not in s
     ]
+    assert not bad, bad
+    # T-502 (D-636): a copied decision line is refused without these two
+    bare: list[str] = [
+        f"{name}: {s[:70]}"
+        for name, s in found
+        if re.search(r"add decision|supersede ", s)
+        and not ("--then" in s and "--because" in s)
+    ]
+    assert not bare, bare
+
+
+def test_rules_for_decisions_events_proof_and_task_line() -> None:
+    """T-502 (D-636, D-639, D-641, D-645): every variant of the written AGENTS.md
+    tells a decision from an event and names --then, --because, --checked and the
+    `Task:` line of a commit."""
+    raw: str = (REAL_TEMPLATE / "AGENTS.md").read_text(encoding="utf-8")
+    for git, mode, pm in VARIANTS:
+        v: tuple[str, str, str] = (git, mode, pm)
+        text: str = rk.render_core(raw, {"git": git, "mode": mode, "pm": pm})
+        rules: str = text.split("\n### 5.3 ", 1)[1].split("\n### 5.4", 1)[0]
+        for s in ('"why is it like this?"', "--then", "--because", "`rk add event ",
+                  "later:<", "nothing:<", "becomes a task"):
+            assert s in rules, (v, s)
+        assert "--checked" in text.split("\n### 4.2 ", 1)[1].split("\n### 4.3", 1)[0], v
+        commits: str = text.split("\n## 7. ", 1)[1].split("\n## 8. ", 1)[0]
+        assert "`Task: T-<n>`" in commits and "`Task: none`" in commits, v
+
+
+def test_event_is_the_entry_type_not_a_ledger_line() -> None:
+    """D-641: "event" names the entry type; a line of ledger.jsonl is a "line"."""
+    texts: list[Path] = [
+        REAL_TEMPLATE / "AGENTS.md",
+        *sorted((REAL_TEMPLATE.parent / "guides").glob("*.md")),
+        *sorted(REPO_ROOT.glob("guide/*.md")),
+    ]
+    old: re.Pattern[str] = re.compile(
+        r"ledger\s+event|new events|newest events|recent events|entries' events"
+        r"|an event also stores"
+    )
+    bad: list[str] = [f"{f.name}: {m.group(0)}" for f in texts
+                      for m in old.finditer(f.read_text(encoding="utf-8"))]
     assert not bad, bad
 
 
@@ -2016,7 +2060,8 @@ def test_template_design_step() -> None:
         "(3) the spec is a file in the stage `notes/`; no code and no implementer "
         "brief before the user said yes to it",
         '(4) the yes is logged as `rk add decision "<spec approved>" --owner user '
-        '--desc "<for a human>" --label <stage code>/SPEC --ref <spec file>`',
+        '--desc "<for a human>" --label <stage code>/SPEC --ref <spec file> '
+        '--then <what follows> --because "<their words>"`',  # T-502 (D-636)
         "(03, 03b)",  # (T-88) was "(stage code = NN of the stage folder, ...)"
         "has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)",
         "no `rk` command is refused",

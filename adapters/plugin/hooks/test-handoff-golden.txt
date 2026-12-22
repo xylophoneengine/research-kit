@@ -18,7 +18,7 @@ open 3 (running 0): task 1, decision 1, debt 1
 D-1   open    user <age>  keep the ledger plain
 T-1   open    sr1 <age>  first job
 DB-1  open    lead <age>  old wart
-Compare the summary's "Decisions and done work" section with these newest entries; log what is missing (rk add decision ... --desc T / rk close ...) and show the user each receipt:
+Compare the summary's "Decisions and done work" section with these newest entries; log what is missing (rk add decision ... --desc T --then WHAT --because TEXT / rk close ... --checked TEXT) and show the user each receipt:
 2026-01-05T09:40 lead set T-2 done: second job
 2026-01-05T09:20 lead add D-1 open: keep the ledger plain
 2026-01-05T09:10 lead add DB-1 open: old wart

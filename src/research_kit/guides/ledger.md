@@ -7,6 +7,50 @@ assume. `guide [<topic>] [--for <harness>]` prints a guide topic for the tool in
 (no topic: the list); `caps` names that tool, its verb forms and which guards it
 enforces.
 
+## Decisions, events, proof, commits
+
+- **Decision or event**: core 5.3 has the test. Examples: "store readings as
+  Parquet", "no web upload", a release = decisions; "compact first", "exp2 takes
+  the parser", "let's start" = events; "also fix the typo in the README" = done at
+  once, or a task.
+- **What follows from a decision** (`add decision` and `supersede` refuse without it):
+  `--then T-5,DB-3` (existing tasks, debt, deferred items or stages, one per part of
+  the decision), `--then-task "<title>"` (repeatable; makes the task in the same
+  write), `--then "later:<where it goes on>"` or `--then "nothing:<why>"`. A decision
+  with two parts and one task leaves the other part undone and unseen: name both.
+  "nothing" is the easy answer; use it only when nothing is left to do.
+- **What triggered it**: `--because "<text>"`, the user's own words where there are
+  any. `--rejected "<text>"` (optional): the options turned down.
+- `set D-<n> --then ...` (also `--because`, `--rejected`) replaces what is stored; so
+  a `later` is settled once the entries exist, at the latest at the yes to its spec.
+- `show` works the state out: `to do`, `carried out`, `partly dropped` (a part was
+  dropped or shelved), `nothing to do`; `not recorded then` for an older entry. Never
+  fill an old entry in by guessing.
+- **Event**: `add event "<one line>"`; no desc, no origin, no "what follows". `find`,
+  the lookups and the story leave events out; `find` says how many match
+  (`rk find <words> --type event` shows them). One that changes the course of the
+  work: `rk pin E-<n>`.
+- `set <ID>... --type event|decision` changes one into the other, the number stays;
+  to a decision (one ID) it needs `--owner <who decided>`, `--then`, `--because` and a
+  desc; an approved spec, a sign-off and a release stay decisions. Decisions from before
+  events existed are sorted only on the user's word: show them the unclear ones and a
+  random sample first.
+- **Proof**: `close`, `staged` and `land` take `--checked "<how we know it worked>"`: a
+  test, a run, or the user looked at it. `land` and `close` keep what `staged` stored.
+  Without it the entry is closed and reads `done, not checked`.
+- **Commits**: a line `Task: T-<n>` in the message ties a commit to its task;
+  `Task: none` = no task needed. `rk init` and `rk sync --write` install a git hook, once per
+  clone, that adds the line from the branch `t/T-<n>` or an id in the first line of
+  the message (an id further down does not count). It never changes what was typed and
+  never stops a commit. Another commit-msg hook stays: rk prints the line to add to
+  it, the user adds it. `rk doctor` names a clone without the hook.
+- `rk trail [--stage S-<n>] [--older]` lists the gaps: commits without a task,
+  decisions still to carry out, tasks without a decision or debt. It starts on the
+  day the hook was installed; `--older` goes further back. Settle a commit with
+  `rk trail --settle <hash>=T-<n>` or `<hash>=none`; the history is not touched.
+
+## The commands
+
 The ledger commands are `rk add|start|close|list|import|...`. `add` and `set` take `--label L` (form
 `<stage code>/<item>`, e.g. `03b/W4`, the `/` is required; unique); a stage's
 title is its folder name, changed only by `stage-rename`; every ID argument also takes a
@@ -28,8 +72,8 @@ rewrite it, `rk list --stage S-n
 --all` shows the entry. A `TASK:` line in a
 brief names its tasks by id or by label, listed first (a label after other words
 does not count); titles are one line, 160 characters at most. `add` and
-`supersede` need `--desc` (full sentences for a human; every type, stage and
-decision included; `--note` stays the agent trace); `add task` without `--note`
+`supersede` need `--desc` (full sentences for a human; every type but an event,
+stage and decision included; `--note` stays the agent trace); `add task` without `--note`
 is refused; imports are exempt from both (`add --imported` still needs `--owner`,
 and `--note` on a done, dropped or decision row); `add stage "<kind>-<topic>"` plans a stage
 (status `planned`, folder `P-<n>-<kind>-<topic>`, recorded as ref; `--open` or
@@ -101,7 +145,7 @@ checkout or your cwd, commits not on the base, worktree not clean or locked,
 waste in it), the ignored files a removal takes, and the line to run. `--run`
 judges every row again, runs `git worktree remove` (never `--force`) and
 `git branch -D` (only after the tip is read on the base again), prints one
-receipt per row and exits 1 when a step failed; no ledger event. Show the plan to
+receipt per row and exits 1 when a step failed; no ledger line. Show the plan to
 the user first; then `--run`, by whom and with whose yes as the plan's last line
 says; a teammate never runs it. Why: `git branch -d` compares with HEAD, so from a checkout off the
 base every finished branch reads unmerged.
@@ -125,7 +169,7 @@ a viewer may fall back to the last line of the note for entries written before t
 field existed.
 `set <id> --ref-drop <path>` (repeatable) removes a wrong ref. `show` takes
 several ids and prints, under each history line, the kit version, session id and
-rule stamps the tool wrote (an event also stores its `harness`); `show` and `list` take `--json` (one line,
+rule stamps the tool wrote (a line also stores its `harness`); `show` and `list` take `--json` (one line,
 `{"entries": [...]}`; `list --status open` also lists a claimed stage, the
 status column shows `running <sid8>` in full), and `show` prints the user's
 viewer notes that link the entry or an entry it supersedes (`from <id>`).

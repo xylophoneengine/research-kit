@@ -1,4 +1,4 @@
-<!-- research-kit-kind software: 2026-12-22a -->
+<!-- research-kit-kind software: 2026-12-22b -->
 # Kind: software
 
 Applies to an app, library, tool or driver built by the lead one-on-one or
@@ -16,7 +16,7 @@ each stage by hand from the rules below.
 
 | # | Stage | Skill / tool | Done when |
 |---|-------|--------------|-----------|
-| 1 | Design: goal, non-goals, why not an existing tool, interfaces; run as the design step of core 3.3 | optional aids: a brainstorming or grilling skill (`rk guide setup`); each decision in them: `rk add decision` at once, the spec cites the D-ids (core 3.3) | Spec written in stage notes and the user's yes logged with the label `<stage code>/SPEC` (core 3.3) |
+| 1 | Design: goal, non-goals, why not an existing tool, interfaces; run as the design step of core 3.3 | optional aids: a brainstorming or grilling skill (`rk guide setup`); each decision in them: `rk add decision` at once, with what follows and what triggered it (core 5.3), the spec cites the D-ids (core 3.3) | Spec written in stage notes and the user's yes logged with the label `<stage code>/SPEC` (core 3.3) |
 | 2 | Plan: tasks sized to one sitting, signatures copied in | the lead; optional: a plan-writing skill (`rk guide setup`) | Each plan task is a ledger task (core 3.3) whose note names its files, frozen signatures and failing test; the user's yes to the plan is logged as a user decision (core 5.3) |
 | 3 | Tests first: failing tests for each task | the lead one-on-one, or a teammate when a team runs | Test command output shows the new tests red for the stated reason |
 | 4 | Build: one task per implementer | the lead one-on-one (optional: a subagent-driven skill, `rk guide setup`), or teammates when a team runs | The gate is green: the lead's own run, or a named teammate ran it and the lead read the pasted tail |
@@ -62,7 +62,7 @@ each stage by hand from the rules below.
 24. Decide per artifact whether it is publishable (analysis notes may embed third-party strings): an accidental publish cannot be taken back.
 25. Deleting follows core 7 (move to waste): vendored or generated files are no exception.
 26. README near the top states what has been verified on the real target and the AI assistance behind the work (core 7): readers judge provenance from it; an agent that finds the assistance missing suggests adding it, never edits the README unasked.
-27. Commit messages and PR bodies carry a task id or area prefix and no AI attribution (core 7): no Co-Authored-By trailers, no "Generated with" lines, no model or harness names; the appendix may override this default.
+27. Commit messages and PR bodies start with a task id or area prefix, name their task (`Task:` line, core 7) and carry no AI attribution (core 7): no Co-Authored-By trailers, no "Generated with" lines, no model or harness names; the appendix may override this default.
 28. CI runs the smallest hardware-free test command on an OS and Python matrix: portability is the claim.
 29. CHANGELOG is drawn from git history between tags; the hand-check list names exactly what the user must try and drops sections once passed: release notes written from memory drift.
 

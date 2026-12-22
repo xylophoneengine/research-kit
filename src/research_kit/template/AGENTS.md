@@ -1,7 +1,7 @@
-<!-- research-kit: 2026-12-22b -->
+<!-- research-kit: 2026-12-22c -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
-Working method for every project kind (paper, software, reverse engineering, experiment, thesis), from research-kit. Everything above "Project appendix" is replaced on sync: never edit it in a repo copy; repo lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one per kind in the appendix kinds block; they add to this file, never relax it. Details live in `rk guide <topic>`; a moved section leaves a line in its old spot saying where it went. Each rule carries a reason so a later session can judge an edge case. Placeholders: `<ID>` = project id, `NN` = stage number, `<kind>`, `<topic>`.
+Working method for every project kind. Everything above "Project appendix" is replaced on sync: never edit it in a repo copy; repo lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one per kind in the appendix kinds block; they add to this file, never relax it. Details live in `rk guide <topic>`. Placeholders: `<ID>` = project id, `NN` = stage number, `<kind>`, `<topic>`.
 
 Verbs (their form in the tool in use: the session start block, `rk caps`): ASK = a question with options to the user; SPAWN = start a named teammate from a brief; MESSAGE = to a running teammate; ROSTER = who is running; DONE = a teammate's end signal with its report path; WAIT = how the lead waits on report files.
 
@@ -20,9 +20,9 @@ Moved to `rk guide setup`: first-session steps (root rules-file pointer, credent
 ## 1. Roles
 
 - **User** = project owner. Decides scope, claims, targets, what is quotable, what touches hardware or costs money. All work is the user's work.
-- **Teamlead** = main session. Plans, briefs, integrates, reports; discusses goals and issues with the user. Session model weaker than the expert tier line for this tool (no such line: skip this): say so in one line, continue. Anyone writes ledger entries, only through `rk`; the lead logs decisions, opens and closes tasks.
-- **One-on-one** (default) = the lead works with the user, no team, and may do everything itself; one-off subagents optional. All rules below stay. A rule naming a teammate (runs a check, drafts, moves a file): the lead does it. No critic unless the user asks. At a review step with no reviewer named yet, the lead asks via ASK who reviews (the user, a one-off critic, or the lead), recommended option first; a reviewer the user already named stands ("you alone" = the lead), no question. Tests and evidence checks still apply. Why: most work needs no team, and an uncalled one spends the user's budget and attention.
-- **Team** = named teammates spawned per task, only when the user invokes one: asks for a "team" or names roles ("send juniors", "get a critic"). One team per stage or work package. Delegate work that would crowd the lead's context (a long run, a wide search, a many-file build) or needs a second, unanchored view; small work stays with the lead. The lead may run the final checks itself. Why: the lead's context is scarce; execution inside it crowds out judgement.
+- **Teamlead** = main session. Plans, briefs, integrates, reports; discusses goals and issues with the user. Session model weaker than the expert tier line for this tool (no such line: skip this): say so in one line, continue. Anyone writes ledger entries, only through `rk`; the lead logs decisions and events, opens and closes tasks.
+- **One-on-one** (default) = the lead works with the user, no team, and may do everything itself; one-off subagents optional. All rules below stay. A rule naming a teammate (runs a check, drafts, moves a file): the lead does it. No critic unless the user asks. At a review step with no reviewer named yet, the lead asks via ASK who reviews (the user, a one-off critic, or the lead), recommended option first; a reviewer the user already named stands ("you alone" = the lead), no question. Tests and evidence checks still apply. Why: an uncalled team spends the user's budget and attention.
+- **Team** = named teammates spawned per task, only when the user invokes one: asks for a "team" or names roles ("send juniors", "get a critic"). One team per stage or work package. Delegate work that would crowd the lead's context (a long run, a wide search, a many-file build) or needs a second, unanchored view; small work stays with the lead. The lead may run the final checks itself.
 - **Teammate and subagent commands**: a teammate runs only a read-only or temp-only line, a test run, one rk command or a temp-folder script (may pipe into grep, head, tail, wc), or `rk run [-C <task worktree>] -- <cmd>`; no guard approves it (the permission check may prompt); in a ledger repo every other line goes to the lead as plain lines in a file (guard teammate-line, `rk caps`). The lead runs one plain command per call and `rk teardown` alone. Why: a teammate's prompt can sit unseen.
 
 ## 2. Teams (only when the user invokes one, 1)
@@ -39,7 +39,7 @@ Every step producing deliverables (scan, build, run, draft) is its OWN stage wit
 
 ### 3.1 Naming and sequence
 
-- Folder `pm/stages/NN-<kind>-<topic>/`, session name `<ID>_NN_<kind>_<topic>`. NN = one chronological number shared by all kinds, the next free one at opening (never hand-picked). A planned stage has folder `pm/stages/P-<n>-<kind>-<topic>/` and no NN. Follow-ups (`--follows S-<m>`) take a suffix letter (`03b`); an inserted stage takes the next NN; optional stages take one only when they run. Renumber nothing. Why: the forecast is computed, so no stored number goes wrong.
+- Folder `pm/stages/NN-<kind>-<topic>/`, session name `<ID>_NN_<kind>_<topic>`. NN = one chronological number shared by all kinds, the next free one at opening (never hand-picked). A planned stage has folder `pm/stages/P-<n>-<kind>-<topic>/` and no NN. Follow-ups (`--follows S-<m>`) take a suffix letter (`03b`); an inserted stage takes the next NN; optional stages take one only when they run. Renumber nothing.
 - Several stages may be open at once, also of one kind; one session runs one stage. (Re)opening a stage claims it for the session; `rk stage-claim S-<n>` takes one over, `rk stage-unclaim S-<n> --note "<why>"` pauses one.
 - Stage sequence: the stage table in each kind file. Adapt the stage set per project; keep each row's Done when.
 - **Done when**: every stage opens with a mechanical exit check in `BRIEF.md` (file exists, check exits 0, counts match, no BLOCKING finding open, minors logged as debt). User sign-off is a close step, never a Done-when item. Why: completion by judgment call cannot be verified.
@@ -63,7 +63,7 @@ pm/stages/NN-<kind>-<topic>/
 
 ### 3.3 Briefing a stage
 
-- **Design step** (every kind; before any design or plan work of a stage): (1) the lead asks the user via ASK whether the architect (`arch1`, 2.1) does the planning (only when a team runs, else the lead plans; the team guide's triggers are a recommendation in the design-step question, not the choice: the user's answer wins); (2) the lead itself holds the design talk with the user: one question at a time, discrete options via ASK, recommended option first (section 8); each answer that decides something is a user decision (5.3), logged at once, also inside a brainstorming or grilling skill (its design doc is no ledger); the spec cites those D-ids; (3) the spec is a file in the stage `notes/`; no code and no implementer brief before the user said yes to it; (4) the yes is logged as `rk add decision "<spec approved>" --owner user --desc "<for a human>" --label <stage code>/SPEC --ref <spec file>` (stage code = folder prefix (03, 03b): `03/SPEC`); a revised spec: `rk supersede`; a stage with no design step gets the label on a decision "no spec needed", which only the user decides. Until then the start block prints `spec: S-<n> <stage> has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)`; no `rk` command is refused. Why: sessions skipped the design talk or kept a brainstorm's decisions only in its design doc.
+- **Design step** (every kind; before any design or plan work of a stage): (1) the lead asks the user via ASK whether the architect (`arch1`, 2.1) does the planning (only when a team runs, else the lead plans; the team guide's triggers are a recommendation in the design-step question, not the choice: the user's answer wins); (2) the lead itself holds the design talk with the user: one question at a time, discrete options via ASK, recommended option first (section 8); each answer that decides something is a user decision (5.3), logged at once, also inside a brainstorming or grilling skill (its design doc is no ledger); the spec cites those D-ids; (3) the spec is a file in the stage `notes/`; no code and no implementer brief before the user said yes to it; (4) the yes is logged as `rk add decision "<spec approved>" --owner user --desc "<for a human>" --label <stage code>/SPEC --ref <spec file> --then <what follows> --because "<their words>"` (5.3; stage code = folder prefix (03, 03b)); a revised spec: `rk supersede`; a stage with no design step gets the label on a decision "no spec needed", which only the user decides. Until then the start block prints `spec: S-<n> <stage> has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)`; no `rk` command is refused. Why: sessions skipped the design talk.
 - `BRIEF.md` (lead) = inputs, Done when, rules, kind skill + mode if the kind file names one, no hand-kept decision list (the ledger has them); updated in place with dated "update" sections. When the stage opens, every work item gets a task `rk add task "<item>" --label <stage code>/<item> --note "<deliverable and scope>" --desc "<for a human>" --ref <the stage BRIEF.md>`, owner `lead` until handed out; the BRIEF lists the task id next to each label. Use a label only if it exists in the ledger. Why: a label that names nothing cannot be resolved later.
 ### 3.4 Stage close (user says "close stage")
 
@@ -109,16 +109,16 @@ Local only here: nothing in `pm/` is committed (7).
 ### 4.2 The ledger (pm/ledger.jsonl)
 
 - One ledger per repo, in the main checkout (found from a worktree too). `rk <cmd>` = the installed research-kit command, run from the repo root; `rk [<cmd>] --help` lists every command and flag. Not on PATH: use the `rk()` line the session start block prints, joined to each shell call with `;` (a call keeps no shell state). Teammates add `--who <name>`. Every write prints a receipt (`logged D-4: ...`): show it to the user.
-- Types: task T, decision D, deferred DF (parked, waits on something), fetch F, debt DB, handoff H, stage S; kind files may declare more. Shelved = known, not planned now; staged = done on a branch, not landed; `imported` = unverified.
-- An entry is a unit of work or a ruling, not a file edit or a test rerun. The user's own work: `rk add task "<what>" --owner user --status done --note ... --desc ...`. Never hand-edit `ledger.jsonl` or `STATUS.md` (guard ledger); corrections are new events. Of all `rk` commands only `rk teardown --run` changes git state.
+- Types: task T, decision D, event E (5.3), deferred DF (parked, waits on something), fetch F, debt DB, handoff H, stage S; kind files may declare more. Shelved = known, not planned now; staged = done on a branch, not landed; `imported` = unverified.
+- A file edit or a test rerun is no entry. The user's own work: `rk add task "<what>" --owner user --status done --note ... --desc ...`. Never hand-edit `ledger.jsonl` or `STATUS.md` (guard ledger); a correction is a new line. Of all `rk` commands only `rk teardown --run` changes git state.
 <!-- rk:when tracked -->
   The ledger is committed with the work, never alone.
 <!-- /rk:when -->
 <!-- rk:when user tracked -->
   Under `user commits` the user commits it: name `pm/ledger.jsonl` when you list the files to commit.
 <!-- /rk:when -->
-- Fields: the title names the entry, to find and cite it by (a short noun phrase; no reason, aside or second clause); `--desc` = plain sentences for a human who was not there: what and why (required at every add and supersede); `--note` = the agent trace. A `--ref` names an existing repo file: write the report before the task closes on it.
-- Lifecycle: `rk start` -> `rk staged` -> `rk land`, or `rk close`. Close only what is on the base branch. Why: unlanded work must not read as finished or as untouched. Land by id (`rk land T-<n>... --note "<merge commit>"`); a bare `rk land` lands only the staged entries of the calling session's stage, else of the single open stage, else refuses, listing them.
+- Fields: title = a short noun phrase to find the entry by, no reason or second clause; `--desc` = plain sentences for a human who was not there: what and why (required at every add but an event's, and at supersede); `--note` = the agent trace. A `--ref` names an existing repo file: write the report before the task closes on it.
+- Lifecycle: `rk start` -> `rk staged` -> `rk land`, or `rk close`. All but `start` take `--checked "<how we know it worked: a test, a run, the user looked>"`; without it the entry reads "done, not checked". Close only what is on the base branch. Why: unlanded work must not read as finished or as untouched. Land by id (`rk land T-<n>... --note "<merge commit>"`); a bare `rk land` takes only the staged entries of this session's stage (`rk guide ledger`).
 <!-- rk:when user -->
   Under `user commits` there is no task branch: close a task when its work is done and checked, without waiting for the user's commit.
 <!-- /rk:when -->
@@ -135,8 +135,8 @@ Moved to `rk guide compaction`: work packages (`pm/handoffs/open/HANDOFF_<topic>
 ### 4.4 Notes, critic reviews, logs
 
 - Filenames carry a date: `critic_review_<what>_v2_<date>.md`, `fix_round_<what>_<date>.md`, `run_log_<date>.md`, `impl_log_<date>.md`. Reviews and fix logs sit in stage `notes/` (no claimed stage: `pm/logs/team/<run>-<token>/`); run and impl logs outside a stage in `pm/logs/`.
-- Labels must match what code computes: critics check every table column and legend name against code. Why: two experiments needed 9 and 10 label fixes after results.
-- Docs ASCII-only if repo has pre-commit transliteration hook (appendix). Write `->`, `<=`, `x`, `Delta`, `+/-`, `[x]` directly. Unmapped character blocks commit.
+- Labels must match what code computes: critics check every table column and legend name against code.
+- Docs ASCII-only if the repo has a transliteration hook (appendix): write `->`, `<=`, `x`, `+/-`; an unmapped character blocks the commit.
 
 ## 5. Evidence, decisions, deferrals
 
@@ -146,7 +146,7 @@ Every claim in a report, note, README or brief carries one tag and a cite. Why: 
 - **CONFIRMED**: checked this session in the primary source or run output; cite it (file:line, DOI + page, command + log path).
 - **LIKELY**: inferred from strong evidence; cite what it rests on and the inference step.
 - **GUESS**: no direct evidence. Never quoted, never built on until checked.
-- An agent's success report is not evidence: a tag rises to CONFIRMED only when someone read the output, file or passage. A tag never rises by being copied.
+- An agent's success report is not evidence: a tag rises to CONFIRMED only when someone read the output, file or passage, never by copying.
 
 ### 5.2 Claims discipline
 
@@ -155,8 +155,9 @@ Every claim in a report, note, README or brief carries one tag and a cite. Why: 
 
 ### 5.3 Decisions and escalation
 
-- One `decision` entry per decision: `rk add decision "<title>" --owner <who decided> --desc "<what and why>" [--link ID]...`, logged at once, receipt shown, in force when logged (before the work it governs). Every ruling of the user (a choice, a scope call, an approval) is one, `--owner user`; a closing note on a deferred entry or a line in GOALS.md does not record it. Change one with `rk supersede D-<n> "<new>" --owner ... --desc "<for a human>"`, withdraw it with `rk drop`; never closed, never re-added, never reopened without the user; decisions already taken are logged too. Stage sign-off = a user decision with `--link S-<n>` (`--stage` does not count), logged only after the user gave it. A lead decision that narrows or reinterprets a user decision links it and is shown at sign-off. Why: later sessions must tell user calls from agent calls, and a conversation is lost at compaction; the ledger is not.
-- Scope test: escalate only if a choice changes output, public surface, claims, or files named in the brief; otherwise decide, log one entry. Clusters of agent rows against one stage signal a bad brief.
+- **Decision** = what still binds or explains something later (test: would someone asking in three months "why is it like this?" need it?); releases, sign-offs and spec approvals always are. One entry each: `rk add decision "<title>" --owner <who decided> --desc "<what and why>" --then <what follows> --because "<what triggered it, in the user's words>"`, logged at once, receipt shown, in force when logged (before the work it governs); a closing note or a line in GOALS.md does not record it. `--then` = the entries that carry it out, one per part (`T-5,DB-3`; `--then-task "<title>"` makes one), `later:<where it goes on>` or `nothing:<why>`. At the yes to a spec, name the entries of each decision that says `later` for it (`rk set D-<n> --then ...`). Change one with `rk supersede` (the same options), withdraw it with `rk drop`; never closed, never re-added, never reopened without the user; decisions already taken are logged too. Stage sign-off = a user decision with `--link S-<n>` (`--stage` does not count), logged only after the user gave it. A lead decision that narrows or reinterprets a user decision links it and is shown at sign-off. Why: later sessions must tell user calls from agent calls, and a conversation is lost at compaction; the ledger is not.
+- **Event** = anything else the user says about the work ("compact first", who does what), the default: `rk add event "<one line>"`, nothing more; receipts go in one line at the end of your answer. What is not done on the spot becomes a task, never an event; a mere reply ("yes please") is no entry. Sorted wrongly: `rk set <ID> --type event|decision`. Why: an order must not get lost.
+- Scope test: escalate only if a choice changes output, public surface, claims, or files named in the brief; otherwise decide, log one entry.
 - Escalation (teammate -> lead, lead -> user) is one ESCALATE block, nothing around it:
   ```
   ESCALATE <BLOCKED | NEEDS-SOURCE | AMBIGUOUS | SPEND>: <one line>
@@ -167,7 +168,7 @@ Every claim in a report, note, README or brief carries one tag and a cite. Why: 
 
 ### 5.4 Deferred items and the stop rule
 
-- Anything that needs approval, hardware, money, a hand fetch or an unanswered question is parked: `rk add deferred "<item>" --note "needs: ...; blocks: ..." --desc "<for a human>"` (`--owner user` when it waits on them, always for a question). Other work continues. Why: one waiting item must not stall a team. Items leave only via `rk close` (with pointer), `rk shelve` (with its reason) or `rk drop` (given up, `--link D-<m>` to the user's decision), never silently. Why: absence looks like a result; only a drop linked to the user's decision reads as given up on purpose.
+- Anything that needs approval, hardware, money, a hand fetch or an unanswered question is parked: `rk add deferred "<item>" --note "needs: ...; blocks: ..." --desc "<for a human>"` (`--owner user` when it waits on them, always for a question). Other work continues. Why: one waiting item must not stall a team. Items leave only via `rk close` (with pointer), `rk shelve` (with its reason) or `rk drop` (given up, `--link D-<m>` to the user's decision), never silently. Why: absence looks like a result.
 - Stop rule: a session or teammate stops or refuses mid-task -> lead logs it as a deferred entry (what, exact refusal text, state left) and asks the user. No rephrase/retry loop. Why: rephrasing around a refusal hides the problem and burns budget.
 
 ## 6. Code and computation
@@ -177,12 +178,13 @@ Every claim in a report, note, README or brief carries one tag and a cite. Why: 
 - Never run a command that can wait for input (`</dev/null`, no interactive tools); stop every process you start, by pid, once no longer needed, and no other; never set `GIT_DIR` or `GIT_WORK_TREE`. Why: one hung command blocks every agent, and a leaked variable writes into the wrong repo.
 - Before a multi-hour run, persist curves, meta, argv, git stamp and sha256 of inputs/outputs; the lead reports its command, the user launches it, unless the brief says so. Re-render paths never overwrite main outputs without explicit gate.
 - A stage rerun carries a run sheet in its README: ordered commands from the repo root with explicit output dirs, expected outputs, pass criteria. Frozen older stages keep old commands, valid at pinned commits.
-- Benchmarks, timed runs, data files: `rk guide bench`, read before the first one. Why: only repos with them pay for it.
+- Benchmarks, timed runs, data files: `rk guide bench`, read before the first one.
 - Quality gate for changed code: lint + format check + type check, fully type-hinted, tail pasted into report (exact commands in appendix). New logic leaves one runnable check (`selfcheck` / assert).
 
 ## 7. Git policy and waste
 
 The appendix `Git policy:` line decides (none, or one rk does not know: `user commits`), never habit. Nobody pushes, force-pushes or rewrites history unless the user asks. Never commit secrets, credentials or site settings. Why: they leak and cannot be taken back. Commits and PR bodies carry no AI attribution: no Co-Authored-By trailers, no "Generated with" lines, no model or harness names; provenance goes in the README near the top (suggest, never edit unasked); the appendix may override.
+- A commit names its task: `Task: T-<n>` at the end of the message (one line per task), or `Task: none` when it needs none. A git hook adds the line from a branch `t/T-<n>` or an id in the first line; else you write it. Why: it leads from a commit to its reason.
 <!-- rk:when local -->
 - `pm/` is local only (`pm/config.json`): never committed or force-added. Why: the repo is shared, its record is not.
 <!-- /rk:when -->
@@ -190,7 +192,7 @@ The appendix `Git policy:` line decides (none, or one rk does not know: `user co
 - `user commits`: agents run no git command that changes state (commit, push, branch, checkout, reset, stash, rebase); read-only `status` / `diff` / `log` are fine. Implementers work in the working tree on disjoint file sets. Why: the user owns history, and parallel tasks never edit the same file.
 <!-- /rk:when -->
 <!-- rk:when orchestrator integrator -->
-- `orchestrator commits` and `integrator commits`: each implementer works in its own git worktree and branch; a teammate never commits: its report lists the files ready to commit, the lead commits them there. The lead commits its own finished work unasked (the policy is the user's yes).
+- `orchestrator commits` and `integrator commits`: a teammate never commits: its report lists the files ready to commit, the lead commits them there. The lead commits its own finished work unasked (the policy is the user's yes).
 - Merge gate: only the lead merges a branch, once no BLOCKING finding is open, minors are logged, Done when passes and the full suite ran too, by the lead or by a named teammate with the lead reading the tail. Why: one merger keeps parallel work reviewable.
 <!-- /rk:when -->
 <!-- rk:when orchestrator -->
@@ -203,18 +205,16 @@ The appendix `Git policy:` line decides (none, or one rk does not know: `user co
 - `integrator commits`: each session leads its own stage or work package in its own worktree, on a session branch cut from the integration branch (e.g. `dev`), and commits only there and on its implementers' branches, which merge into the session branch. The main checkout changes only by fast-forward. Only the session named in the appendix line `Integrator:` moves the integration branch, by fast-forward to a branch that passed the merge gate (rebased first if behind; never a merge commit); after each, the full suite runs on it. The main branch moves only when the user says "release" (one version bump, full suite first). Why: sessions stay apart, one integrator keeps history linear.
 <!-- /rk:when -->
 <!-- rk:when orchestrator integrator -->
-- One `task` entry per plan task, its note one line per step: Tests / Impl / Review / Merged (`rk set T-<n> --note ...`; notes append; implementers update their own task). After land, one `rk teardown` for all finished tasks (worktrees, branches), then `--run` as the plan's last line says.
+- One `task` entry per plan task, its note one line per step: Tests / Impl / Review / Merged (`rk set T-<n> --note ...`; notes append; implementers update their own task). After land, one `rk teardown` for all finished tasks, then `--run` as the plan's last line says.
 <!-- /rk:when -->
 - Never delete files: move them to `pm/waste/` with the waste helper (no `rm`, `git rm`, overwrite-to-clear); the user empties it. Why: deletions cannot be reviewed. Only the lead runs it; teammates list `TO-WASTE:` lines in their reports. Its path, line format, legacy `WASTE/`, refs to a moved file: `rk guide waste`.
 
 ## 8. Rules of thumb
 
 - Questions to user with discrete options go through ASK, recommended option first. A decision is its own call, never a line in a status message. Commands user must run go in their own message (text before a question box is hidden). Each question stands alone: one topic, the work named in plain words with DOI or path (never a bare label or id), what each option changes. Why: the user reads it later, between other things.
-- A blocked tool call is reported to the user (what, why needed): the user approves, runs it themselves, or redirects. Nobody builds a workaround unasked. Why: a one-line question is cheaper and keeps the user's permission decision intact.
+- A blocked tool call is reported to the user (what, why needed): the user approves, runs it themselves, or redirects. Nobody builds a workaround unasked. Why: a one-line question is cheaper.
 - Idle pings, confirmations and duplicate notifications get no user message: write only when something finished, failed or needs the user.
-- A decision that changes one a teammate holds goes to every teammate holding the old one, in one message. Why: teammates acted on a stale decision.
-- After a burst of teammate hand-backs: one summary message without questions, then each open question as its own ASK with a default.
-- Never label user impatient. Never offer to relay between user and teammate: brief an interactive teammate to ask the user itself.
+- Never label user impatient. With teammates: also `rk guide team`, "Talking to the user".
 - Build locally; publish nothing to the web unless the user asks. Analyses = scripts next to the project's other scripts, so output can be regenerated.
 - Repo visibility: record per repo (public / private-until-publication) in appendix. Public repos never mention private ones.
 

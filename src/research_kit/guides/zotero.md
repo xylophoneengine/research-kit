@@ -77,7 +77,8 @@ decision ... --owner user`; for a teammate: its id stands in the brief beside th
 verdict, else it stops). Then, after the MCP step, R1 to R6 are allowed, with
 `attach_mode="none"` on every add; never R7 to R9, and no add from a file (R1). The
 lead logs the answer once and reuses it in later sessions. It ends when `sync-target`
-passes: ask the user, then log the decision that replaces it (`rk supersede`).
+passes: ask the user, then log the decision that replaces it (`rk supersede`, with
+the same options as `rk add decision`, core 5.3).
 <!-- rk:for codex -->
 
 Codex's sandbox refuses 127.0.0.1 and `pgrep`: inside it `desktop` and `local-api`

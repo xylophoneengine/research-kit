@@ -38,7 +38,8 @@ commits`) needs it.
 | Type | Id | For |
 |---|---|---|
 | task | `T-12` | a piece of work with an owner |
-| decision | `D-7` | something decided, with who decided it |
+| decision | `D-7` | something decided that still counts later: who decided it, what triggered it, what follows |
+| event | `E-9` | something you said or that happened, one line, such as "compact first"; searches leave it out |
 | deferred | `DF-1` | a question or blocker, often waiting for you |
 | debt | `DB-3` | a known shortcut to fix later |
 | fetch | `F-1` | something to get: a paper, a manual, data |
@@ -48,9 +49,23 @@ commits`) needs it.
 Statuses: `open`, `running`, `staged` (done on a branch, not merged yet),
 `done`, `dropped`, `shelved` (known, not planned now), `superseded` (a
 decision replaced by a newer one), and for stages `planned`. Each entry has a
-title, a description for people (`--desc`, required) and an agent trace
-(`--note`). Every write prints a receipt and records the kit version, the tool
-(harness) and the session id.
+title, a description for people (`--desc`, required except for an event) and an
+agent trace (`--note`). Every write prints a receipt and records the kit version,
+the tool (harness) and the session id.
+
+Three things keep the record complete:
+
+- **A decision says what follows from it**: the tasks that carry it out, where it
+  goes on later, or "nothing" with a reason. The receipt lists it, so you notice a
+  missing part at once, and the decision shows as "to do" until its tasks are done.
+- **A finished task says how we know it worked**: a test, a run, or that you looked
+  at it. Without that it shows as "done, not checked".
+- **A commit names its task**, in a line `Task: T-5` at the end of its message.
+  `rk init` and `rk sync --write` set up a small git script that adds the line, also
+  to commits you make yourself, when the branch or the first line of the message
+  names the task. It never stops a commit. `rk trail` lists the commits that name no
+  task; tell the agent where they belong. If your project already has a script for
+  commit messages, rk leaves it alone and prints the one line to add to it.
 
 ## rk commands
 
@@ -61,19 +76,25 @@ word); one that logs nothing ignores it.
 ```
 # log and change entries
 rk add task "Plot residuals" --note "one panel per buoy" --desc "Plot the residuals per buoy."
-rk add decision "Use Parquet" --owner user --desc "Readings are stored as Parquet."
+rk add decision "Use Parquet" --owner user --desc "Readings are stored as Parquet." \
+   --then T-5 --because "CSV takes minutes to load"   # or --then "later:<where>", "nothing:<why>"
+rk add event "Compact first, then the plots"          # one line, nothing more
 rk add stage paper-draft --desc "Write the methods paper."       # planned; --open opens it now
 rk start T-4                         # open -> running
 rk staged T-5 --note "branch t/T-5" --desc "Tests pass on the branch."
 rk land T-5 --note "merged"          # staged -> done
-rk close T-4 --note "plots done" --desc "Residual plots for all buoys."
+rk close T-4 --note "plots done" --desc "Residual plots for all buoys." --checked "user looked"
 rk drop | shelve | reopen ID ...     # with --note (drop and shelve also --desc)
 rk set T-4 --owner sr2               # edit fields; --ref-drop removes a wrong file reference
-rk supersede D-5 "Use a quadratic drift model" --owner user --desc "The residuals curve."
+rk set D-9 --type event              # or E-9 --type decision; the number stays
+rk supersede D-5 "Use a quadratic drift model" --owner user --desc "The residuals curve." \
+   --then T-6 --because "the line misses the cold end"
 
 # read
 rk list                              # the open list; --all, --status S, --stage S-n, --json
-rk show T-4 D-7                      # entries with history and notes; rk recent: newest events
+rk show T-4 D-7                      # entries with history and notes; rk recent: newest changes
+rk trail                             # commits without a task, decisions still to carry out
+rk trail --settle a1b2c3d=T-4        # say where a commit belongs; =none: it needs no task
 
 # stages
 rk stage-open S-3 | stage-claim S-2 | stage-unclaim S-2 --note N | stage-rename S-2 kind-topic

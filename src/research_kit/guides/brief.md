@@ -149,7 +149,8 @@ tree: the brief names no task worktree and only the form `rk run -- sh -c 'cd <f
 Under `orchestrator commits` and `integrator commits` commits are yours
 alone (under `user commits` the user's): commit the files of a report's `Ready to commit:`
 line in the teammate's worktree (`git -C <worktree> add <files>`,
-`git -C <worktree> commit`), naming teammate and task in the message;
+`git -C <worktree> commit`), naming teammate and task in the message (on
+`t/T-<n>` the git hook adds the `Task:` line, else you write it, core 7);
 the work stays on the teammate's branch until you (or the integrator)
 merge it. Never a command that executes the file (`bash`, `sh`, `source`, `eval`,
 `python3`, `make`, `xargs` on it); a denied command is not handed over.

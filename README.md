@@ -21,7 +21,9 @@ License: MIT (see `LICENSE`).
   smaller models for simple work and stronger ones for hard work; critics
   review the result before you see it.
 - **One project record.** Tasks, decisions and open questions go into one
-  ledger file, written only through the `rk` command.
+  ledger file, written only through the `rk` command. Every decision says what
+  triggered it and what follows from it, and every commit names its task, so you
+  can go from any of them to its reason and its result.
 - **A viewer.** A local web page shows the ledger as a board, a list, stages
   and a timeline, and lets you leave notes the agents read.
 - **Memory and safety.** Hooks bring your earlier decisions back to the agent
@@ -299,6 +301,7 @@ the team and the harness:
 | `rk find drift model` | Ranked search by words (and by meaning, if turned on). |
 | `rk inforce` | The decisions still in force ("in force": not replaced by a newer one). |
 | `rk story` | How the project evolved, stage by stage. |
+| `rk trail` | What the record lacks: commits that name no task, decisions not carried out yet. |
 | `rk caps` | Which agent tool rk runs in here, and how each rule and guard works there. |
 | `rk guide [<topic>]` | The long texts the rules point at; no topic lists them. |
 | `rk handoff snapshot` | Writes the compaction state file by hand. |
