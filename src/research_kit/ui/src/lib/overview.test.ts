@@ -1,11 +1,11 @@
 // The overview's pure parts (T-522), without a DOM: what the strip shows under a filter,
 // the words of a chapter, and the address the viewer opens on.
 import { expect, test } from "vitest";
-import { block, chapter, item, row, story, work } from "@/lib/fakeServer";
+import { block, chapter, item, row, work } from "@/lib/fakeServer";
 import { formatRoute, parseRoute } from "@/lib/ledger";
 import {
-  again, byWho, chapters, facts, flip, kindCount, KINDS, kindOn, marks, releaseSpan, shownItems, storyPath, unrecorded,
-  when, window_, type Item,
+  again, byWho, chapters, facts, flip, KINDS, kindOn, marks, releaseSpan, shownItems, storyPath, unrecorded,
+  window_, type Item,
 } from "@/lib/overview";
 
 const NOW = new Date("2026-12-22T17:00:00+01:00");
@@ -49,15 +49,6 @@ test("inside a kind the newest stands first", () => {
   expect(ids(shownItems(xs, {}))).toEqual(["D-2", "D-1", "T-2", "T-1"]);
 });
 
-test("a switch counts what happened, also what the cut list no longer holds", () => {
-  const s = { ...story().strip, items: ITEMS, counts: { decision: 40, done: 1, event: 2 } };
-  expect(kindCount(s, {}, "decision")).toBe("2 of 40");
-  expect(kindCount(s, {}, "done")).toBe("1");
-  expect(kindCount(s, {}, "event")).toBe("1 of 2");
-  expect(kindCount(s, { event: false }, "event")).toBe("0 of 2");
-  expect(kindCount({ ...s, items: [] }, {}, "stage")).toBe("0"); // a kind without a number has none
-});
-
 test("a release stands there once, as the release; without that switch it is the decision again", () => {
   expect(shownItems(ITEMS, {}).filter((x) => x.id === "D-9").map((x) => x.kind)).toEqual(["release"]);
   expect(shownItems(ITEMS, { release: false }).filter((x) => x.id === "D-9").map((x) => x.kind)).toEqual(["decision"]);
@@ -76,11 +67,7 @@ test("the story is asked for with the visit the page holds, the first time witho
   expect(storyPath("2026-12-21T18:40:00+01:00")).toBe("/api/story?visit=2026-12-21T18%3A40%3A00%2B01%3A00");
 });
 
-test("days and times as a reader writes them", () => {
-  expect(when("2026-12-21T18:40:00+01:00", NOW)).toMatch(/^21 Dec, \d\d:40$/);
-  expect(when("2025-12-21T18:40:00+01:00", NOW)).toMatch(/^21 Dec 2025, \d\d:40$/);
-  expect(when("2026-12-21", NOW)).toBe("21 Dec");
-  expect(when("", NOW)).toBe("");
+test("the days of a stage as a reader writes them", () => {
   expect(window_(block("S-1", { open: true, from: "2026-12-22", to: "" }), NOW)).toBe("since 22 Dec");
   expect(window_(block("S-1", { open: false, from: "2026-12-12", to: "2026-12-22" }), NOW)).toBe("12 Dec – 22 Dec");
   expect(window_(block("S-1", { open: false, from: "2026-12-12", to: "2026-12-12" }), NOW)).toBe("12 Dec");

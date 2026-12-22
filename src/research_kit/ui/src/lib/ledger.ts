@@ -486,10 +486,12 @@ export function noteRows(notes: Note[], entries: Map<string, Entry>, r: Route): 
   );
 }
 
+// by text, a number in it by its value; ids so stand by type, then by number: D-9, D-10, DB-1, T-2
+export const nat = (a: string, b: string): number => a.localeCompare(b, undefined, { numeric: true });
+
 // the notes tab's filter options: authors, and the linked ids plus their stages (sorted)
 export function noteFacets(notes: Note[], entries: Map<string, Entry>): { author: string[]; link: string[] } {
-  const nat = (a: string, b: string): number => a.localeCompare(b, undefined, { numeric: true });
-  const link = new Set(notes.flatMap((n) => linkKeys(n, entries)));
+  const link =new Set(notes.flatMap((n) => linkKeys(n, entries)));
   const none = link.delete(NONE);
   return {
     author: [...new Set(notes.map((n) => n.author))].sort(nat),
@@ -794,6 +796,19 @@ export function claimText(events: Ev[], v: Ev): string {
   return typeof held === "string" ? `unclaimed by ${shortSid(held)}` : "unclaimed";
 }
 
+// what an event did to its entry (of type `type`), in the words of the overview's strip
+// (story.py, _happened); a change that gives no status, or an open one, is "changed"
+const DID: Record<string, string> = {
+  running: "started", done: "finished", dropped: "dropped", shelved: "put aside", superseded: "replaced",
+};
+const DONE: Record<string, string> = { decision: "decided", stage: "closed", event: "happened" };
+export function evText(events: Ev[], v: Ev, type: string): string {
+  if (v.ev === "claim") return claimText(events, v);
+  if (v.ev !== "set") return v.ev === "add" ? "added" : "renumbered";
+  const status = String(v.f.status ?? "");
+  return (status === "done" && DONE[type]) || DID[status] || "changed";
+}
+
 // the entry's reason was set by rk stage-unclaim: the last event that sets a reason is
 // followed by a claim with an empty session (as the kit's `_paused_reason`); the detail
 // pane shows such a reason only while the stage is `unclaimed` (crit3 m7)
@@ -971,8 +986,6 @@ export function sortDefault(es: Entry[], types: Record<string, string>): Entry[]
 }
 
 export function facets(l: Ledger): { type: string[]; stage: string[]; owner: string[] } {
-  const nat = (a: string, b: string): number =>
-    a.localeCompare(b, undefined, { numeric: true });
   const vals = (f: (e: Entry) => string): string[] => {
     const s = new Set(l.entries.map(f));
     const out = [...s].filter((v) => v !== "").sort(nat);

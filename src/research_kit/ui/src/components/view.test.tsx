@@ -281,12 +281,12 @@ test("detail: a claimed stage shows `running aaaaaaaa`; its claim event is the h
   const ledger: Ledger = { repo: "/r", entries: [CL, OP], events: [addEv, claimEv], types: { stage: "S" } };
   const html = renderToStaticMarkup(<EntryDetail ledger={ledger} id="S-1" />);
   expect(txt(html)).toContain("running aaaaaaaa");
-  const lis = html.split("<li").slice(1).map((l) => txt(l.slice(0, l.indexOf("</li>"))));
-  const line = lis.find((l) => l.includes("claimed by"));
+  const trs = html.split("<tr").slice(1).map((l) => txt(l.slice(0, l.indexOf("</tr>")))); // a table since T-545
+  const line = trs.find((l) => l.includes("claimed by"));
   expect(line).toMatch(/2026.* lead claimed by aaaaaaaa$/); // time, who, the text; no `session=` pair, no full id
   expect(line).not.toContain("session=");
   expect(line).not.toContain("aaaaaaaa-session-a");
-  expect(lis.some((l) => /lead add$/.test(l))).toBe(true);    // other history lines unchanged
+  expect(trs.some((l) => /lead added$/.test(l))).toBe(true); // an event without a field has no button
   const plain: Ledger = { ...ledger, events: [addEv] };
   const open = renderToStaticMarkup(<EntryDetail ledger={plain} id="S-2" />);
   expect(txt(open)).not.toContain("aaaaaaaa");

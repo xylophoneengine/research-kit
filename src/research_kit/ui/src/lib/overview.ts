@@ -1,6 +1,6 @@
 // The overview's data (GET /api/story, GET /api/thread; story.py computes every state) and
 // the pure parts of its page: which items of the strip show, and in which words (T-522).
-import { fetchJson, fmtTs, shortDate } from "@/lib/ledger";
+import { fetchJson, shortDate } from "@/lib/ledger";
 
 export type Ref = { id: string; title: string };
 // what happened since the last visit: `what` = the word to print ("decided", "replaced by D-9",
@@ -87,20 +87,6 @@ export function shownItems(items: Item[], c: Choice): Item[] {
   const on = items.filter((x) => isShown(c, x)).reverse();
   const released = new Set(on.filter((x) => x.kind === "release").map((x) => x.id));
   return KINDS.flatMap((k) => on.filter((x) => x.kind === k && (k === "release" || !released.has(x.id))));
-}
-
-// a switch's number: "37", or "1 of 9" while the list holds or shows fewer than happened
-export function kindCount(s: Strip, c: Choice, k: Kind): string {
-  const on = s.items.filter((x) => x.kind === k && isShown(c, x)).length;
-  const all = s.counts[k] ?? 0;
-  return on === all ? `${on}` : `${on} of ${all}`;
-}
-
-// "21 Dec, 18:40", with the year when it is not that of `now`; a day alone stays a day
-export function when(ts: string, now: Date): string {
-  const t = fmtTs(ts);
-  if (!/^\d{4}-\d{2}-\d{2}/.test(t)) return t;
-  return shortDate(t.slice(0, 10), now) + (t.length > 10 ? `, ${t.slice(11)}` : "");
 }
 
 // ---- chapters -----------------------------------------------------------------------

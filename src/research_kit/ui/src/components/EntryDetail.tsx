@@ -6,16 +6,18 @@ import { DiffView } from "@/components/DiffView";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EntryIndex, IdLink, Linked } from "@/components/IdLink";
 import { EntryNotes } from "@/components/Notes";
+import { Rows, TEXT_BUTTON } from "@/components/Rows";
 import { TypeBadge } from "@/components/TypeBadge";
+import { count } from "@/lib/overview";
 import {
   age,
   backlinks,
   byId,
-  claimText,
   diffKey,
   diffNow,
   earlierTitles,
   evMeta,
+  evText,
   fetchDiff,
   fileStat,
   fmtTs,
@@ -45,21 +47,17 @@ function cut80(s: string): number {
   return n;
 }
 
-// one field value of an event, cut at 80 characters with more / less (history, timeline log)
-export function Val({ v, ids, own }: { v: unknown; ids: Set<string>; own?: string }) {
+// one field value of an event, cut at 80 characters with more / less (history, timeline log);
+// `plain`: its ids are no links
+export function Val({ v, ids, own, plain }: { v: unknown; ids: Set<string>; own?: string; plain?: boolean }) {
   const [more, setMore] = useState(false);
   const s = typeof v === "string" ? v : JSON.stringify(v);
   const n = cut80(s);
-  if (s.length <= n) {
-    return (
-      <span className="whitespace-pre-wrap">
-        <Linked text={s} ledgerIds={ids} own={own} />
-      </span>
-    );
-  }
+  const text = (t: string): React.ReactNode => (plain ? t : <Linked text={t} ledgerIds={ids} own={own} />);
+  if (s.length <= n) return <span className="whitespace-pre-wrap">{text(s)}</span>;
   return (
     <span className="whitespace-pre-wrap">
-      <Linked text={more ? s : s.slice(0, n) + "\u2026"} ledgerIds={ids} own={own} />{" "}
+      {text(more ? s : s.slice(0, n) + "\u2026")}{" "}
       <button
         type="button"
         className="text-primary hover:underline"
@@ -71,31 +69,59 @@ export function Val({ v, ids, own }: { v: unknown; ids: Set<string>; own?: strin
   );
 }
 
-function HistoryLine({ ev, events, ids, own }: { ev: Ev; events: Ev[]; ids: Set<string>; own?: string }) {
-  const meta = evMeta(ev);
+const FIELDS = 4; // an event with more fields folds them
+
+// a string with words in it, not an id or a list of ids: the ids in it are no links here
+const isProse = (v: unknown): boolean => typeof v === "string" && /[^,\s]\s+\S/.test(v);
+
+// what an event wrote, a field a line; an `add` repeats the entry that stands above it: folded
+function Fields({ ev, ids, own }: { ev: Ev; ids: Set<string>; own?: string }) {
+  const [open, setOpen] = useState(false);
+  const fields = Object.entries(ev.f);
+  const folds = fields.length > 0 && (ev.ev === "add" || fields.length > FIELDS);
   return (
-    <li className="text-xs">
-      <span className="font-mono text-muted-foreground">{fmtTs(ev.ts)}</span> {ev.who}{" "}
-      {ev.ev === "claim" ? (
-        // DB-112 F1: the claim line keeps its meta; D-217: an empty session is an unclaim
-        <span className="font-semibold">{claimText(events, ev)}</span>
-      ) : (
-        <>
-          <span className="font-semibold">{ev.ev}</span>
-          {Object.entries(ev.f).map(([k, v]) => (
-            <span key={k} className="ml-2">
-              <span className="text-muted-foreground">{k}=</span>
-              <Val v={v} ids={ids} own={own} />
-            </span>
-          ))}
-        </>
+    <div className="min-w-0">
+      {folds && (
+        <button type="button" aria-expanded={open} className={TEXT_BUTTON} onClick={() => setOpen(!open)}>
+          {open ? "hide" : "show"} {count(fields.length, "field")}
+        </button>
       )}
-      {meta && (
-        <span className="ml-2 text-[10px] text-muted-foreground" title={ev.sid ? `sid=${ev.sid}` : undefined}>
-          {meta}
+      {(open || !folds) &&
+        fields.map(([k, v]) => (
+          <div key={k} data-field={k}>
+            <span className="text-muted-foreground">{k}</span> <Val v={v} ids={ids} own={own} plain={isProse(v)} />
+          </div>
+        ))}
+    </div>
+  );
+}
+
+// a row per event: when (kit and session in the tooltip, DB-112 F1), who and what, the fields:
+// beside it in a wide pane, below it in a narrow one. D-217: an empty session is an unclaim
+function History({ events, type, ids, own }: { events: Ev[]; type: string; ids: Set<string>; own?: string }) {
+  return (
+    <Rows
+      rows={events}
+      className="text-xs"
+      first={["when", (v) => (
+        <span
+          title={[evMeta(v), v.sid && `session ${v.sid}`].filter(Boolean).join("\n") || undefined}
+          className="font-mono text-muted-foreground"
+        >
+          {fmtTs(v.ts)}
         </span>
-      )}
-    </li>
+      )]}
+      main={["who, what and the fields", (v) => (
+        <div className="@container">
+          <div className="@md:flex @md:gap-4">
+            <div className="shrink-0 @md:w-36">
+              {v.who} <span className="font-semibold">{evText(events, v, type)}</span>
+            </div>
+            {v.ev !== "claim" && <Fields ev={v} ids={ids} own={own} />}
+          </div>
+        </div>
+      )]}
+    />
   );
 }
 
@@ -485,11 +511,7 @@ export function EntryDetail({
         />
       )}
       <Section title="history">
-        <ul className="space-y-1">
-          {events.map((v) => (
-            <HistoryLine key={v.line} ev={v} events={events} ids={ids} own={own} />
-          ))}
-        </ul>
+        <History events={events} type={e.type} ids={ids} own={own} />
       </Section>
     </>
   );

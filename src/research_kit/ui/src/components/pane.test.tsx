@@ -4,9 +4,10 @@
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "@/App";
+import { EntryDetail } from "@/components/EntryDetail";
 import { NotesTab } from "@/components/Notes";
 import { entry, newServer, stubFetch } from "@/lib/fakeServer";
-import { neighbour, noteGroups, type Note } from "@/lib/ledger";
+import { neighbour, noteGroups, type Ev, type Ledger, type Note } from "@/lib/ledger";
 import { POLL_MS } from "@/useLedger";
 
 beforeEach(() => {
@@ -46,6 +47,62 @@ test("a typed note draft survives a live reload in which the entry gets its firs
   const after = v.getByLabelText("new note on T-1") as HTMLTextAreaElement;
   expect(after).toBe(draft); // the same element: the pane did not remount
   expect(after.value).toBe("half a thought");
+});
+
+// T-545: the history of T-1, one table row per event: [time, who and what, the fields]
+const historyOf = (...events: Partial<Ev>[]): HTMLElement[] => {
+  const es = [entry("T-1"), entry("D-1", { type: "decision" }), entry("S-1", { type: "stage" })];
+  const ledger: Ledger = {
+    repo: "/r", types: { task: "T" }, entries: es,
+    events: events.map((v, i) => ({
+      line: i + 1, ts: "2026-11-27T10:00:00+01:00", who: "lead", ev: "set", id: "T-1", f: {}, ...v,
+    })),
+  };
+  const v = render(<EntryDetail ledger={ledger} id="T-1" />);
+  return [...v.container.querySelectorAll<HTMLElement>("tbody tr")];
+};
+const linksIn = (el: Element): (string | null)[] => [...el.querySelectorAll("a")].map((a) => a.textContent);
+
+test("history: an `add` repeats the entry above it, so its fields are folded", () => {
+  const [add] = historyOf({ ev: "add", f: { type: "task", title: "read D-1", status: "open", links: ["D-1"] } });
+  expect(add.textContent).toMatch(/^2026-11-27 \d\d:00lead added\s*show 4 fields$/);
+  const b = within(add).getByRole("button", { name: "show 4 fields" });
+  expect(b.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(b);
+  expect(b.getAttribute("aria-expanded")).toBe("true");
+  expect([...add.querySelectorAll("[data-field]")].map((x) => x.textContent)).toEqual([
+    "type task", "title read D-1", "status open", 'links ["D-1"]',
+  ]);
+  expect(linksIn(add)).toEqual(["D-1"]); // the link, not the id in the title
+  fireEvent.click(b);
+  expect(add.querySelector("[data-field]")).toBeNull();
+});
+
+test("history: up to four fields of a change stand there at once, more are folded", () => {
+  const rows = historyOf(
+    { f: { a: "1", b: "2", c: "3", d: "4" } },
+    { f: { a: "1", b: "2", c: "3", d: "4", e: "5" } },
+  );
+  expect(rows.map((r) => r.querySelectorAll("[data-field]").length)).toEqual([4, 0]);
+  expect(within(rows[0]).queryByRole("button")).toBeNull();
+  expect(within(rows[1]).getByRole("button").textContent).toBe("show 5 fields");
+});
+
+test("history: what an event did is a word; an id is a link only where it is the value", () => {
+  const rows = historyOf(
+    { who: "exp36", f: { status: "running" } }, { f: { note: "as D-1 says", stage: "S-1", why_from: "D-1, S-1" } },
+    { f: { status: "done" } }, { ev: "renumber", f: { to: "T-9" } },
+  );
+  const what = ["exp36 started", "lead changed", "lead finished", "lead renumbered"];
+  rows.forEach((r, i) => expect(r.textContent).toContain(what[i]));
+  expect(linksIn(rows[1])).toEqual(["S-1", "D-1", "S-1"]);
+});
+
+test("history: a long value is cut, its rest is one click away", () => {
+  const [r] = historyOf({ f: { note: "word ".repeat(40) + "end" } });
+  expect(r.textContent).not.toContain("end");
+  fireEvent.click(within(r).getByRole("button", { name: "more" }));
+  expect(r.textContent).toContain("end");
 });
 
 const note = (id: string, author: string, text: string, created: string): Note => ({

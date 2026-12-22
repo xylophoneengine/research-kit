@@ -30,14 +30,16 @@ afterEach(() => {
 });
 
 const txt = (s: string): string => s.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-const lis = (html: string): string[] =>
-  html.split("<li").slice(1).map((l) => txt(l.slice(l.indexOf(">") + 1, l.indexOf("</li>"))));
+// the rows of the history, the only table of the pane (T-545)
+const trs = (html: string): string[] =>
+  html.split("<tr").slice(1).map((l) => txt(l.slice(l.indexOf(">") + 1, l.indexOf("</tr>"))));
 
-test("DB-112 F1: a claim history line keeps its kit and sid meta", () => {
+test("DB-112 F1: a claim history line keeps its kit and sid meta, in the tooltip of its time", () => {
   const ev = claimEv(SID, { kit: "0.2.9", sid: SID });
   const html = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv, ev])} id="S-1" />);
-  const line = lis(html).find((l) => l.includes("claimed by"));
-  expect(line).toMatch(/lead claimed by aaaaaaaa kit=0\.2\.9 sid=aaaaaaaa$/);
+  const line = trs(html).find((l) => l.includes("claimed by"));
+  expect(line).toMatch(/^2026-11-\d\d \d\d:\d\d lead claimed by aaaaaaaa$/);
+  expect(html).toMatch(new RegExp(`<span title="kit=0\\.2\\.9 sid=aaaaaaaa\\nsession ${SID}"[^>]*>2026-11-`));
 });
 
 // D-214, D-217: rk stage-unclaim writes a claim with an empty session; the kit sends the old holder as `unclaimed`
@@ -46,14 +48,14 @@ const unEv: Ev = claimEv("", { line: 3, ts: "2026-11-20T10:05:00+01:00", who: "d
 
 test("D-217: an empty-session claim reads `unclaimed by <sid8 of the old holder>`, never a claim by ''", () => {
   const html = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv, claimEv(SID), unEv], [UN])} id="S-1" />);
-  const line = lis(html).find((l) => l.includes("unclaimed"));
+  const line = trs(html).find((l) => l.includes("unclaimed"));
   expect(line).toMatch(/dev unclaimed by aaaaaaaa$/);
   expect(html).not.toMatch(/claimed by\s*</);
   const log = renderToStaticMarkup(<Log entries={[UN]} events={[addEv, claimEv(SID), unEv]} ledgerIds={new Set(["S-1"])} />);
   expect(txt(log)).toContain("unclaimed by aaaaaaaa");
   // no claim before it (a hand-made line): plain `unclaimed`
   const bare = renderToStaticMarkup(<EntryDetail ledger={ledgerOf([addEv, unEv], [UN])} id="S-1" />);
-  expect(lis(bare).find((l) => l.includes("unclaimed"))).toMatch(/dev unclaimed$/);
+  expect(trs(bare).find((l) => l.includes("unclaimed"))).toMatch(/dev unclaimed$/);
 });
 
 // a field row's text by its dt, "" when there is none

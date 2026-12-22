@@ -68,7 +68,13 @@ const strip = (o: Partial<Strip>): Strip => {
   return { ...story().strip, counts, ...o };
 };
 const text = (v: RenderResult, sel: string): string => v.container.querySelector(sel)?.textContent ?? "";
-const rows = (v: RenderResult): Element[] => [...v.container.querySelectorAll("[data-items] [data-item]")];
+const rows = (v: RenderResult): Element[] => [...v.container.querySelectorAll("[data-items] tbody tr")];
+const cells = (tr: Element): (string | null)[] => [...tr.children].map((td) => td.textContent);
+// a line of a stage by its name on the left ("Why", "Turns")
+const line = (v: RenderResult, sid: string, name: string): HTMLElement =>
+  within(v.container.querySelector(`[data-chapter="${sid}"]`) as HTMLElement).getByText(name, { selector: "dt" })
+    .nextElementSibling as HTMLElement;
+const links = (el: Element): (string | null)[] => [...el.querySelectorAll("a")].map((a) => a.textContent);
 const posts = (): number => server.calls["/api/visit"] ?? 0;
 const stories = (): string[] => server.log.filter((p) => p.startsWith("/api/story"));
 
@@ -89,13 +95,13 @@ describe("the strip", () => {
     });
     const v = await open();
     expect(v.getByRole("tab", { name: "overview" }).getAttribute("aria-selected")).toBe("true");
-    expect(v.getByRole("heading", { name: /Since your last visit/ }).textContent).toContain("21 Dec, 18:40");
+    expect(v.getByRole("heading", { name: /Since your last visit/ }).textContent).toContain("2026-12-21 18:40");
     const s = text(v, "[data-strip]");
     for (const want of ["closing the gaps in the trail", "approve the spec", "read nine texts", "task for you, open",
-      "21 Dec", "19:00", "decided", "title D-1", "finished", "title T-1"]) expect(s, want).toContain(want);
+      "2026-12-21 19:00", "decided", "title D-1", "finished", "title T-1"]) expect(s, want).toContain(want);
     expect(s).not.toContain("title T-2"); // what only started is not in the default view
     // a click on an id opens its pane beside the overview
-    await click(within(v.container.querySelector('[data-item="T-1"]') as HTMLElement).getAllByRole("link", { name: "T-1" })[0]);
+    await click(within(rows(v)[1] as HTMLElement).getByRole("link", { name: "T-1" }));
     await act(async () => {
       window.dispatchEvent(new Event("hashchange"));
     });
@@ -116,8 +122,9 @@ describe("the strip", () => {
       }),
     });
     const v = await open();
-    expect(rows(v).map((r) => r.textContent)).toEqual([
-      "21 Dec16:14released 0.3.4 D-2 title D-2", "20 Dec09:30decided, arrived since D-1 title D-1",
+    expect(rows(v).map(cells)).toEqual([ // no stage in any row: no column for it
+      ["D-2", "title D-2", "released 0.3.4", "2026-12-21 16:14"],
+      ["D-1", "title D-1", "decided, arrived since", "2026-12-20 09:30"],
     ]);
     expect(v.getByRole("button", { name: /^releases/ }).textContent).toBe("releases 1");
   });
@@ -156,7 +163,84 @@ describe("the strip", () => {
     expect(s).toContain("nothing");
   });
 
-  test("the switches: all, one kind, default; the choice is remembered", async () => {
+  test("the filter stands in the strip's box, right before the list it filters", async () => {
+    server.story = story({ strip: strip({ items: [item("decision", "D-1")], items_total: 1 }), stages: [block("S-10")] });
+    const v = await open();
+    const filter = v.getByRole("group", { name: "Show in this list:" });
+    expect(filter.closest("[data-strip]")).toBeTruthy();
+    expect(filter.nextElementSibling).toBe(v.container.querySelector("[data-items]"));
+    // the stages follow outside the box, under a heading of their own
+    const head = v.getByRole("heading", { name: "Stages, newest first" });
+    expect(head.closest("[data-strip]")).toBeNull();
+    expect(head.classList.contains("sr-only")).toBe(false);
+  });
+
+  test("a row: the id and what happened to it are links, the title is plain text", async () => {
+    server.story = story({
+      strip: strip({
+        items: [item("decision", "D-2", { title: "as D-1 says", what: "replaced by D-1", stage: "S-11" })],
+        items_total: 1,
+        needs: [{ id: "T-2", title: "read T-1", stage: "", why: "task for you, open" }],
+      }),
+    });
+    const v = await open();
+    const [tr] = rows(v);
+    expect(cells(tr)).toEqual(["D-2", "as D-1 says", "replaced by D-1", "S-11", "2026-12-22 09:40"]);
+    expect([...tr.children].map(links)).toEqual([["D-2"], [], ["D-1"], ["S-11"], []]);
+    const need = v.getByText("read T-1").closest("tr") as Element;
+    expect(cells(need)).toEqual(["T-2", "read T-1", "task for you, open"]);
+    expect(links(need)).toEqual(["T-2"]);
+  });
+
+  // what a layout engine would show is not seen here: the parts that the narrow layout stands on
+  test("beside an open pane: the layout follows the overview's own width, with one set of cells", async () => {
+    server.story = story({
+      strip: strip({
+        items: [
+          item("release", "D-2", { what: "released 0.3.8", stage: "S-10" }), item("decision", "D-1", { what: "decided" }),
+        ],
+        items_total: 2,
+      }),
+    });
+    const v = await open();
+    expect(v.container.querySelector("[data-strip]")?.closest(".\\@container")).toBeTruthy();
+    // each text stands there once, and a table laid out as blocks is still one for a screen reader
+    expect(v.getAllByText("2026-12-22 09:40").length).toBe(2); // one per row
+    const table = v.container.querySelector("[data-items] table") as HTMLElement;
+    expect(table.getAttribute("role")).toBe("table");
+    expect([...table.querySelectorAll("tr")].map((r) => [r.getAttribute("role"), r.children.length])).toEqual([
+      ["row", 5], ["row", 5], ["row", 5],
+    ]);
+    expect([...table.querySelectorAll("td")].every((c) => c.getAttribute("role") === "cell")).toBe(true);
+    // the one line under a title has a dot between two things, none for the stage that is missing
+    const dots = rows(v).map((r) => [...r.children].map((c) => c.hasAttribute("data-dot")));
+    expect(dots).toEqual([[false, false, false, true, true], [false, false, false, false, true]]);
+  });
+
+  test("no block has a column for its name: a list has it as a head line above, one line of text beside it", async () => {
+    server.story = story({
+      strip: strip({ items: [item("decision", "D-1")], items_total: 1, next: "approve the spec" }),
+      stages: [block("S-10", { chapter: chapter({ why: "It broke.", turns: [{ id: "D-2", title: "a turn", how: "" }], open: 2 }) })],
+    });
+    const v = await open();
+    const oneLine = [...v.container.querySelectorAll("dt")].map((x) => [x.textContent, x.classList.contains("inline")]);
+    expect(oneLine).toEqual([
+      ["You were on", true], ["What happened", false], ["Next", true], ["Needs you", true], // nothing waits
+      ["Why", false], ["Turns", false], ["Now", true],
+    ]);
+    expect(v.container.querySelector("dl .grid")).toBeNull();
+  });
+
+  test("`all` and `reset` stay with the last of the filter's buttons when they wrap", async () => {
+    server.story = story({ strip: strip({ items: [item("decision", "D-1")], items_total: 1 }) });
+    const v = await open();
+    await click(v.getByRole("button", { name: /^decisions/ }));
+    const last = v.getByRole("button", { name: /^the rest/ }).parentElement as HTMLElement;
+    expect(within(last).getAllByRole("button").map((b) => b.textContent)).toEqual(["the rest 0", "all", "reset"]);
+    expect(last.classList.contains("whitespace-nowrap")).toBe(true);
+  });
+
+  test("the switches: all, one kind, reset; the choice is remembered", async () => {
     server.story = story({
       strip: strip({
         items: [item("decision", "D-1"), item("event", "E-1", { shown: false }), item("other", "T-2", { shown: false })],
@@ -168,8 +252,9 @@ describe("the strip", () => {
     const sw = (name: RegExp): HTMLElement => v.getByRole("button", { name });
     expect(s()).toContain("title D-1");
     expect(s()).not.toContain("title E-1");
-    expect(sw(/^default/).getAttribute("aria-pressed")).toBe("true");
-    expect(sw(/^events/).textContent).toBe("events 0 of 1"); // hidden ones are counted, not concealed
+    expect(v.queryByRole("button", { name: "reset" })).toBeNull(); // nothing is set by hand yet
+    expect(sw(/^events/).textContent).toBe("events 1"); // hidden ones are counted, not concealed
+    expect(sw(/^events/).getAttribute("aria-pressed")).toBe("false");
     await click(sw(/^all/));
     for (const want of ["title D-1", "title E-1", "title T-2"]) expect(s()).toContain(want);
     expect(sw(/^all/).getAttribute("aria-pressed")).toBe("true");
@@ -179,9 +264,10 @@ describe("the strip", () => {
     const again = await open();
     expect(text(again, "[data-strip] [data-items]")).not.toContain("title D-1");
     expect(text(again, "[data-strip] [data-items]")).toContain("title T-2");
-    await click(again.getByRole("button", { name: /^default/ }));
+    await click(again.getByRole("button", { name: "reset" }));
     expect(text(again, "[data-strip] [data-items]")).toContain("title D-1");
     expect(text(again, "[data-strip] [data-items]")).not.toContain("title T-2");
+    expect(again.queryByRole("button", { name: "reset" })).toBeNull();
   });
 
   test("a stored choice that is no choice counts as none", async () => {
@@ -199,15 +285,16 @@ describe("the strip", () => {
     server.story = story({ strip: strip({ items, items_total: 340, counts: { decision: 260, other: 80 } }) });
     const v = await open();
     expect(rows(v).length).toBe(12);
-    expect(rows(v)[0].getAttribute("data-item")).toBe("D-200");
+    expect(cells(rows(v)[0])[1]).toBe("title D-200");
     expect(v.getByText("200 of 340 changes; the timeline tab has them all")).toBeTruthy();
-    expect(v.getByRole("button", { name: /^decisions/ }).textContent).toBe("decisions 200 of 260");
-    expect(v.getByRole("button", { name: /^the rest/ }).textContent).toBe("the rest 0 of 80");
+    expect(v.getByRole("button", { name: /^decisions/ }).textContent).toBe("decisions 260");
+    expect(v.getByRole("button", { name: /^the rest/ }).textContent).toBe("the rest 80");
+    expect(v.getByRole("button", { name: /^stages/ }).textContent).toBe("stages 0"); // a kind without a number has none
     await click(v.getByRole("button", { name: "show 188 more" }));
     expect(rows(v).length).toBe(200);
   });
 
-  test("what matters stands first, and the date stands where it changes", async () => {
+  test("what matters stands first, and every row has its date", async () => {
     const at = (day: string): { ts: string } => ({ ts: `2026-12-${day}T12:00:00+01:00` });
     server.story = story({
       strip: strip({
@@ -219,10 +306,10 @@ describe("the strip", () => {
       }),
     });
     const v = await open();
-    expect(rows(v).map((r) => r.getAttribute("data-item"))).toEqual(["D-2", "S-10", "D-3", "D-1", "T-2", "T-1"]);
-    expect(rows(v).map((r) => r.firstElementChild?.textContent)).toEqual([
-      "20 Dec", "", "21 Dec", "20 Dec", "22 Dec", "21 Dec",
-    ]);
+    expect(rows(v).map((r) => cells(r)[0])).toEqual(["D-2", "S-10", "D-3 unknown", "D-1", "T-2", "T-1"]);
+    expect(rows(v).map((r) => cells(r).at(-1))).toEqual(
+      ["20", "20", "21", "20", "22", "21"].map((d) => `2026-12-${d} 12:00`),
+    );
   });
 
   test("an id does not break at its hyphen", async () => {
@@ -263,7 +350,7 @@ describe("chapters", () => {
       "S-11", "S-10", "",
     ]);
     const s11 = text(v, '[data-chapter="S-11"]');
-    for (const want of ["09-software-recall", "running", "since 22 Dec", "Traceability is the core.", "D-1",
+    for (const want of ["09-software-recall", "running", "since 22 Dec", "Traceability is the core.",
       "written by the agent", "3 decisions to carry out", "2 of 2 finished tasks checked"]) expect(s11, want).toContain(want);
     expect(s11).not.toContain("Result");
     const s10 = text(v, '[data-chapter="S-10"]');
@@ -273,6 +360,84 @@ describe("chapters", () => {
       "it was three tools at first"]) expect(s10, want).toContain(want);
     expect(s10).toContain("T-99 unknown"); // an id that does not exist says so
     expect(s10.match(/Windows sandbox/g)?.length).toBe(1); // a turning point is not listed again as dropped
+  });
+
+  test("a turning point: its id is a link, its title holds none; a sentence of the result has its ids beside it", async () => {
+    server.story = story({
+      stages: [block("S-10", {
+        chapter: chapter({
+          result: [{ text: "D-1 holds.", ids: ["D-1", "T-1"], verdict: "too strong" }, { text: "It is fast.", ids: [], verdict: "" }],
+          again: ["1. D-1 holds. (T-1 reopened)"],
+          turns: [{ id: "D-2", title: "T-1 is not enough", how: "replaced by D-1" }, { id: "T-2", title: "a try", how: "" }],
+          dropped: [{ id: "E-1", title: "as in T-1" }],
+        }),
+      })],
+    });
+    const v = await open();
+    const table = (name: string): Element[] => [...line(v, "S-10", name).querySelectorAll("tbody tr")];
+    expect(table("Turns").map(cells)).toEqual([["D-2", "T-1 is not enough", "replaced by D-1"], ["T-2", "a try", ""]]);
+    expect([...table("Turns")[0].children].map(links)).toEqual([["D-2"], [], ["D-1"]]);
+    expect(table("Dropped").map(cells)).toEqual([["E-1", "as in T-1"]]); // nothing to say about it: no third column
+    expect(links(table("Dropped")[0])).toEqual(["E-1"]);
+    const [first, second] = table("Result");
+    expect(cells(first)[1]).toBe("D-1, T-1");
+    expect(links(first.children[1])).toEqual(["D-1", "T-1"]);
+    for (const want of ["D-1 holds.", "too strong", "check again", "T-1 reopened"]) expect(cells(first)[0]).toContain(want);
+    expect(cells(second).map((x) => x?.trim())).toEqual(["It is fast.", ""]);
+  });
+
+  test("the ids of a sentence stand by type, then by number", async () => {
+    server.story = story({
+      stages: [block("S-10", {
+        chapter: chapter({ result: [{ text: "It works.", ids: ["D-250", "T-312", "DB-7", "D-1404", "D-303"], verdict: "" }] }),
+      })],
+    });
+    const v = await open();
+    const cell = line(v, "S-10", "Result").querySelector("tbody tr")?.children[1];
+    expect(cell?.textContent?.replaceAll(" unknown", "")).toBe("D-250, D-303, D-1404, DB-7, T-312");
+  });
+
+  test("the why of a stage: its mark is there at once, its ids and the way back after a click", async () => {
+    server.story = story({
+      stages: [block("S-10", { chapter: chapter({ why: "Four tools, see T-1.", why_by: "afterwards", why_from: ["D-1"] }) })],
+    });
+    const v = await open();
+    const why = line(v, "S-10", "Why");
+    expect(why.textContent).toContain("Four tools, see T-1.");
+    expect(why.textContent).toContain("written afterwards");
+    expect(links(why)).toEqual([]); // no link that the cut could hide from the eye but not from the Tab key
+    const b = within(why).getByRole("button", { name: "show more" });
+    expect(b.getAttribute("aria-expanded")).toBe("false");
+    await click(b);
+    expect(links(why)).toEqual(["T-1", "D-1"]);
+    expect(b.getAttribute("aria-expanded")).toBe("true");
+    expect(b.textContent).toBe("show less");
+    await click(b);
+    expect(links(why)).toEqual([]);
+  });
+
+  test("a why without ids: the button is there only when the text is longer than the two lines", async () => {
+    let tall = 40;
+    let measure = (): void => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(f: () => void) {
+        measure = f;
+      }
+      observe(): void {
+        measure();
+      }
+      disconnect(): void {}
+    });
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(() => tall);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(40);
+    server.story = story({ stages: [block("S-10", { chapter: chapter({ why: "Four tools should work alike." }) })] });
+    const v = await open();
+    const why = within(line(v, "S-10", "Why"));
+    expect(why.queryByRole("button")).toBeNull();
+    tall = 60; // the window got narrower
+    await act(async () => measure());
+    expect(why.getByRole("button", { name: "show more" })).toBeTruthy();
+    vi.restoreAllMocks();
   });
 
   test("an old stage: `not recorded then`, no mark beside it", async () => {
@@ -442,7 +607,7 @@ describe("threads", () => {
     const d = v.container.querySelector("[data-thread] details") as HTMLDetailsElement;
     expect(d.open).toBe(false);
     expect(d.querySelector("summary")?.textContent).toBe("2 debts and 1 deferred entry finished, in no line above");
-    expect([...d.querySelectorAll("li a")].map((a) => a.textContent)).toEqual(["T-1", "T-2", "E-1"]);
+    expect(links(d)).toEqual(["E-1", "T-1", "T-2"]); // by type, then by number
     expect(d.textContent).toContain("repaired on the way");
     // the only thing in a stage: it is not empty
     server.threads[""] = thread("", { rest: [{ id: "T-1", title: "alone", type: "debt" }] });
