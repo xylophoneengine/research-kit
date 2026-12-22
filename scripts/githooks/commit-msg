@@ -37,24 +37,38 @@ else  # git's own words for a merge name branches too
   from=$(printf '%s\n' "$text" | sed -n '1s/^Merge //p' | grep -oE "t/T-[^' ]+")
 fi
 # Two entries had the number of a branch, and one got another since: a line in the
-# ledger says so. A branch that got its name before that, or is a copy of one from
-# elsewhere, may be of either one: no line, but a word on stdout, which git shows.
+# ledger says so. A branch that got its name before that line was here, or is a copy of
+# one from elsewhere, may be of either one: no Task: line, but a word on stdout, which git
+# shows. It was here when the commit that the branch started from has it; without a
+# ledger in that commit (pm/ is not in git), and for a new name, its time decides.
+moves() {
+  grep -F "\"ev\": \"renumber\", \"id\": \"$n\"," |
+    sed -n 's/^{"ts": "\([^" ]*\)".*"f": {"to": "\(T-[0-9]*\)".*/\1=\2/p'
+}
 for b in $from; do
   n=$(printf '%s\n' "$b" | number)
-  moved=$(grep -shF "\"ev\": \"renumber\", \"id\": \"$n\"," \
-    "$(git rev-parse --git-common-dir)/../pm/ledger.jsonl" |
-    sed -n 's/^{"ts": "\([^" ]*\)".*"f": {"to": "\(T-[0-9]*\)".*/\1=\2/p')
+  moved=$(cat "$(git rev-parse --git-common-dir)/../pm/ledger.jsonl" 2>/dev/null | moves)
   [ -n "$moved" ] || continue
-  named=$(git log -g --date=unix --format='%gd %gs' "refs/heads/$b" -- |
-    grep -E '^[^ ]+ [Bb]ranch: (Created from|renamed) ' | sed -n 1p)
+  named=$(git log -g --date=unix --format='%gd %H %gs' "refs/heads/$b" -- |
+    grep -E '^[^ ]+ [^ ]+ [Bb]ranch: (Created from|renamed) ' | sed -n 1p)
+  start=
   case $named in
     *" Created from "*"/$b" | "") named=0 ;;
-    *) named=${named#*@\{}; named=${named%%\}*} ;;
+    *)
+      case $named in *" Created from "*) start=${named#* }; start=${start%% *} ;; esac
+      named=${named#*@\{}; named=${named%%\}*} ;;
   esac
+  start=$start:pm/ledger.jsonl
+  git cat-file -e "$start" 2>/dev/null && here=$(git show "$start" | moves) || start=
   may=
   for x in $moved; do
-    at=$(git rev-parse --since="${x%=*}")
-    [ "$named" -ge "${at#--max-age=}" ] || may="$may or ${x#*=}"
+    if [ -n "$start" ]; then
+      case " $(echo $here) " in *" $x "*) continue ;; esac
+    else
+      at=$(git rev-parse --since="${x%=*}")
+      [ "$named" -lt "${at#--max-age=}" ] || continue
+    fi
+    may="$may or ${x#*=}"
   done
   [ -n "$may" ] || continue
   echo "rk: no Task: line, branch $b may be of $n$may (both were $n): git branch -m" \

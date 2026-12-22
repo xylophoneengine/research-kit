@@ -1417,6 +1417,28 @@ def test_hook_asks_on_a_branch_of_two_entries() -> None:  # T-501
     assert "branch t/T-1-b may be of T-1 or T-2" in said("j")[0]  # git does not know
 
 
+def test_hook_asks_until_the_repair_was_here() -> None:  # T-501, crit38 1
+    """The other computer repairs on January 5, the pull that brings it comes later: a
+    branch made between the two is of the old T-1, whatever its age. One that starts at a
+    commit with the repair is of today's, also when this computer's clock is behind."""
+    repo: Path = trail_repo("hook-window", 0)
+    a, b, moved, _ = two_tasks()
+    put(repo, "pm/ledger.jsonl", json.dumps(b) + "\n")
+    commit(repo, "start", **jan(1))
+    git(repo, "checkout", "-q", "-b", "t/T-1", **jan(6))
+    git(repo, "checkout", "-q", "main")
+    put(repo, "pm/ledger.jsonl", "".join(json.dumps(x) + "\n" for x in (a, b, moved)))
+    commit(repo, "pulled", args=("--no-verify",), **jan(7))
+    for branch, day, line in (("t/T-1", 8, ""), ("t/T-1-new", 3, "Task: T-1")):
+        new: tuple[str, ...] = () if branch == "t/T-1" else ("-b",)
+        git(repo, "checkout", "-q", *new, branch, **jan(day))
+        git(repo, "merge", "-q", "--no-edit", "main", **jan(8))  # its ledger with it
+        err: bytes = git(repo, "commit", "--allow-empty", "-qm", "x", **jan(8)).stderr
+        assert trailers(repo) == line, (branch, err)
+        assert (f"branch {branch} may be of T-1 or T-2" in err.decode()) == (not line)
+        git(repo, "checkout", "-q", "main")
+
+
 def test_branch_of_two_entries_is_recorded_when_clear() -> None:  # T-501
     """staged, land and close take a branch t/T-1 only for the entry it is clearly of:
     by its name (given after the repair) or by the ledger or the Task: lines in its
@@ -1425,10 +1447,13 @@ def test_branch_of_two_entries_is_recorded_when_clear() -> None:  # T-501
 
     def made(name: str, day: int, then: int, *held: object, line: str = "") -> Path:
         """A repo with a branch t/T-1 of January `day` that has a commit of January
-        `then` in which the ledger holds the lines `held`."""
+        `then` in which the ledger holds the lines `held`; "now" in its name: already
+        the commit it starts from holds them."""
         repo: Path = trail_repo(name, 0)
         config(repo, trail_since="2026-01-01T00:00:00+00:00")
-        put(repo, "pm/ledger.jsonl", "")
+        put(repo, "pm/ledger.jsonl", "".join(
+            json.dumps(x) + "\n" for x in held if "now" in name
+        ))
         commit(repo, "start", **jan(1))
         git(repo, "checkout", "-q", "-b", "t/T-1", **jan(day))
         put(repo, "work.txt", "x\n")
@@ -1448,6 +1473,8 @@ def test_branch_of_two_entries_is_recorded_when_clear() -> None:  # T-501
     )
     for name, owner, args in (
         ("clear-now", "T-1", (6, 7, a, b, moved)),
+        ("clear-now-clock", "T-1", (4, 7, a, b, moved)),  # the other one's is ahead
+        ("window", "", (6, 7, b)),  # crit38 1: repaired there, not pulled here yet
         ("clear-commit", "T-2", (3, 4, b)),
         ("clear-line", "T-2", (3, 7, b)),
         ("unclear", "", (3, 7, b)),

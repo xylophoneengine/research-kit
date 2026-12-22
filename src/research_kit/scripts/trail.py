@@ -69,24 +69,38 @@ else  # git's own words for a merge name branches too
   from=$(printf '%s\n' "$text" | sed -n '1s/^Merge //p' | grep -oE "t/T-[^' ]+")
 fi
 # Two entries had the number of a branch, and one got another since: a line in the
-# ledger says so. A branch that got its name before that, or is a copy of one from
-# elsewhere, may be of either one: no line, but a word on stdout, which git shows.
+# ledger says so. A branch that got its name before that line was here, or is a copy of
+# one from elsewhere, may be of either one: no Task: line, but a word on stdout, which git
+# shows. It was here when the commit that the branch started from has it; without a
+# ledger in that commit (pm/ is not in git), and for a new name, its time decides.
+moves() {
+  grep -F "\"ev\": \"renumber\", \"id\": \"$n\"," |
+    sed -n 's/^{"ts": "\([^" ]*\)".*"f": {"to": "\(T-[0-9]*\)".*/\1=\2/p'
+}
 for b in $from; do
   n=$(printf '%s\n' "$b" | number)
-  moved=$(grep -shF "\"ev\": \"renumber\", \"id\": \"$n\"," \
-    "$(git rev-parse --git-common-dir)/../pm/ledger.jsonl" |
-    sed -n 's/^{"ts": "\([^" ]*\)".*"f": {"to": "\(T-[0-9]*\)".*/\1=\2/p')
+  moved=$(cat "$(git rev-parse --git-common-dir)/../pm/ledger.jsonl" 2>/dev/null | moves)
   [ -n "$moved" ] || continue
-  named=$(git log -g --date=unix --format='%gd %gs' "refs/heads/$b" -- |
-    grep -E '^[^ ]+ [Bb]ranch: (Created from|renamed) ' | sed -n 1p)
+  named=$(git log -g --date=unix --format='%gd %H %gs' "refs/heads/$b" -- |
+    grep -E '^[^ ]+ [^ ]+ [Bb]ranch: (Created from|renamed) ' | sed -n 1p)
+  start=
   case $named in
     *" Created from "*"/$b" | "") named=0 ;;
-    *) named=${named#*@\{}; named=${named%%\}*} ;;
+    *)
+      case $named in *" Created from "*) start=${named#* }; start=${start%% *} ;; esac
+      named=${named#*@\{}; named=${named%%\}*} ;;
   esac
+  start=$start:pm/ledger.jsonl
+  git cat-file -e "$start" 2>/dev/null && here=$(git show "$start" | moves) || start=
   may=
   for x in $moved; do
-    at=$(git rev-parse --since="${x%=*}")
-    [ "$named" -ge "${at#--max-age=}" ] || may="$may or ${x#*=}"
+    if [ -n "$start" ]; then
+      case " $(echo $here) " in *" $x "*) continue ;; esac
+    else
+      at=$(git rev-parse --since="${x%=*}")
+      [ "$named" -lt "${at#--max-age=}" ] || continue
+    fi
+    may="$may or ${x#*=}"
   done
   [ -n "$may" ] || continue
   echo "rk: no Task: line, branch $b may be of $n$may (both were $n): git branch -m" \
@@ -380,6 +394,26 @@ def _numbers_at(
         return {}, set()
 
 
+def _said_of(
+    repo: Path, full: str, number: str, state: dict[str, Any], both: list[str]
+) -> tuple[list[str], set[str]]:
+    """What the ledger in commit `full` says of `number`: (the entries that have it
+    there, those that had it and moved on), each by the number it has today. `both`:
+    the entries that have or had it."""
+    ledger: ModuleType = _ledger()
+    numbers: tuple[str, ...] = tuple(sorted(
+        {*both, *(n for i in both for n in ledger.numbers_before(state[i]))}
+    ))
+    at, moved = _numbers_at(repo, full, numbers)
+    now: dict[str, str] = ledger.numbers_in(
+        (repo / ledger.LEDGER_REL).read_bytes(), numbers
+    )[0]
+    return (
+        [now.get(x, "") for x, n in at.items() if n == number],
+        {now.get(x, "") for x, n in moved if n == number},
+    )
+
+
 def _means(
     repo: Path, r: _Raw, number: str, state: dict[str, Any], both: list[str]
 ) -> str | None:
@@ -388,20 +422,10 @@ def _means(
     not: two have it there, one that had moved on before `r` was written has it there
     still (another computer, not pulled yet), or git wrote `r` anew since, maybe with
     lines its author did not have. None: it has no such number."""
-    ledger: ModuleType = _ledger()
-    numbers: tuple[str, ...] = tuple(sorted(
-        {*both, *(n for i in both for n in ledger.numbers_before(state[i]))}
-    ))
-    at, moved = _numbers_at(repo, r.hash, numbers)
-    there: list[str] = [x for x, n in at.items() if n == number]
+    there, moved = _said_of(repo, r.hash, number, state, both)
     if len(there) != 1 or r.redone:
         return "" if there else None
-    now: dict[str, str] = ledger.numbers_in(
-        (repo / ledger.LEDGER_REL).read_bytes(), numbers
-    )[0]
-    known: set[str] = {now.get(x, "") for x, n in moved if n == number}
-    gone: set[str] = set(_gone(state, number, both, r.at))
-    return now.get(there[0], "") if gone <= known else ""
+    return there[0] if moved.issuperset(_gone(state, number, both, r.at)) else ""
 
 
 def _gone(
@@ -443,26 +467,44 @@ def _meant(
     return out
 
 
-def _named(repo: Path, branch: str) -> int:
-    """When `branch` got its name in this clone, in seconds; 0 when git does not know or
-    it is a copy of one from elsewhere (HOOK reads the same)."""
+def _named(repo: Path, branch: str) -> tuple[int, str]:
+    """(when `branch` got its name in this clone, in seconds, the commit it started
+    from); 0 when git does not know or it is a copy of one from elsewhere, no commit
+    when it was renamed (HOOK reads the same)."""
     r: subprocess.CompletedProcess[bytes] | None = _ledger()._git(repo, [
-        "log", "-g", "--no-show-signature", "--date=unix", "--format=%gd %gs",
+        "log", "-g", "--no-show-signature", "--date=unix", "--format=%gd %H %gs",
         f"refs/heads/{branch}", "--",
     ])
     for x in r.stdout.decode("utf-8", "replace").splitlines() if r else []:
         m: re.Match[str] | None = re.match(
-            r"\S+@\{(\d+)\} [Bb]ranch: (Created from|renamed) (.*)", x
+            r"\S+@\{(\d+)\} (\S+) [Bb]ranch: (Created from|renamed) (.*)", x
         )
+        if m and m[3] == "renamed":
+            return int(m[1]), ""
         if m:
-            copy: bool = m[2] == "Created from" and m[3].endswith(f"/{branch}")
-            return 0 if copy else int(m[1])
-    return 0
+            return (0, "") if m[4].endswith(f"/{branch}") else (int(m[1]), m[2])
+    return 0, ""
+
+
+def _moved_first(
+    repo: Path, state: dict[str, Any], number: str, both: list[str], branch: str
+) -> bool:
+    """Whether the others of `both` had left `number` when `branch` got its name, as
+    far as this computer knew: the commit it started from says so (crit38 1: by the
+    time alone, one made before the pull that brought the repair counts as new). By the
+    time when that commit has no ledger (pm/ is not in git) and for a new name."""
+    ledger: ModuleType = _ledger()
+    at, start = _named(repo, branch)
+    if start and ledger._git_ok(
+        repo, ["rev-parse", "--verify", "--quiet", f"{start}:./{ledger.LEDGER_REL}"]
+    ):
+        return _said_of(repo, start, number, state, both)[1] == set(both[1:])
+    return both[1:] == _gone(state, number, both, at)
 
 
 def branch_of(repo: Path, state: dict[str, Any], branch: str) -> list[str]:
     """The entries that a task branch t/T-n... may be of. One, when only one had that
-    number, when the branch got its name after the others moved, or when its commits say
+    number, when the others had moved before it got its name, or when its commits say
     so: by their Task: lines; one without, when it was written before the others moved
     (later its ledger says nothing about an older name), by its ledger (`_means`)."""
     ledger: ModuleType = _ledger()
@@ -471,7 +513,7 @@ def branch_of(repo: Path, state: dict[str, Any], branch: str) -> list[str]:
     if m is None or len(both) < 2:
         return both
     number: str = m[1]
-    if both[1:] == _gone(state, number, both, _named(repo, branch)):
+    if _moved_first(repo, state, number, both, branch):
         return both[:1]
     held: dict[str, list[tuple[str, str]]] = _holders(repo, state)
     found: set[str | None] = set()
