@@ -356,7 +356,7 @@ def test_child_rules() -> None:
     )
     assert recorded(cache) == {"session": d["parent_session_id"]}
     assert why(sh(r, "git status", child=True)) == ""
-    away: str = tempfile.mkdtemp(dir=tempfile.gettempdir())
+    away: str = tempfile.mkdtemp(dir=cx.TMP)
     out: dict[str, Any] = call(r, "process.start", {"command": "git status",
                                                     "cwd": away}, child=True)
     # the folder of the line counts
@@ -799,4 +799,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cx.run_suite(main))

@@ -445,6 +445,8 @@ def test_repo_is_kept_on_failure_only() -> None:
         finally:
             if bad.kept:
                 R.remove_tree(Path(bad.kept))
+        seen: Any = play([{"do": "rk", "argv": ["exit", "1"]}], root, tags=["target"])
+        assert seen.status == "xfail" and seen.kept is None, seen.kept
 
 
 def test_discard_removes_a_failed_repo() -> None:
@@ -600,17 +602,27 @@ def main(argv: list[str]) -> int:
     failed: list[str] = []
     tests: list[tuple[str, Callable[[], None]]] = _own_tests()
     if not (opts.only or opts.list or opts.scenarios_dir):
+        # DB-297: the self-tests' folders lie in one, removed when all of them pass; a
+        # real scenario that fails (run_all below) still keeps its repo, for a look
+        own: str = tempfile.mkdtemp(prefix="test_scenarios-")
+        tempfile.tempdir = own
         for name, fn in tests:
             try:
                 fn()
                 print(f"PASS {name}")
             except KeyboardInterrupt:
+                print(f"test folder kept: {own}")
                 raise
             except BaseException as e:
                 failed.append(name)
                 print(f"FAIL {name}: {type(e).__name__}: {e}")
                 if not isinstance(e, AssertionError):
                     traceback.print_exc(limit=3, file=sys.stdout)
+        tempfile.tempdir = None  # the system's again
+        if failed:
+            print(f"test folder kept: {own}")
+        else:
+            R.remove_tree(Path(own))
     bad: int = R.run_all(HERE, opts)
     if failed:
         print(f"{len(failed)} of {len(tests)} self-tests failed: {', '.join(failed)}")

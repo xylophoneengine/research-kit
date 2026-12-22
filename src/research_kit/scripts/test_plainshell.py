@@ -271,7 +271,6 @@ def main() -> int:
             print(f"FAIL {name}: {type(e).__name__}: {e}")
             if not isinstance(e, AssertionError):
                 traceback.print_exc(limit=3, file=sys.stdout)
-    shutil.rmtree(TMP, ignore_errors=True)
     if failed:
         print(f"{len(failed)} of {len(tests)} failed: {', '.join(failed)}")
         return 1
@@ -280,4 +279,12 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    rc: int = 1
+    try:
+        rc = main()
+    finally:  # a green run removes its one folder, any other keeps it (DB-297)
+        if rc:
+            print(f"test folder kept: {TMP}")
+        else:
+            shutil.rmtree(TMP)
+    sys.exit(rc)

@@ -30,6 +30,9 @@ from types import ModuleType
 HERE: Path = Path(__file__).resolve().parent
 PY: str = sys.executable
 SANDBOXED: bool = sys.platform in ("darwin", "linux")
+TMP: Path = Path(tempfile.mkdtemp(prefix="test_sandbox-"))
+# every later temp folder of this run, a child's too (uv's lock file), lies in TMP
+os.environ["TMPDIR"] = tempfile.tempdir = str(TMP)
 GIT_ENV: dict[str, str] = dict(
     os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
     GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
@@ -649,6 +652,8 @@ def test_unix_socket_outside_is_denied() -> None:
         pass
     finally:
         srv.close()
+        os.unlink(path)  # _listener's folder, the only one outside TMP
+        os.rmdir(os.path.dirname(path))
     own: str = (
         "import os, socket, tempfile; p = os.path.join(tempfile.gettempdir(), 'o');"
         "a = socket.socket(socket.AF_UNIX); a.bind(p); a.listen(1);"
@@ -868,4 +873,12 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    rc: int = 1
+    try:
+        rc = main()
+    finally:  # a green run removes its one folder, any other keeps it (DB-297)
+        if rc:
+            print(f"test folder kept: {TMP}")
+        else:
+            shutil.rmtree(TMP)
+    sys.exit(rc)

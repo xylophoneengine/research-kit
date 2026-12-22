@@ -874,7 +874,7 @@ def test_child_and_followup_under_opencode() -> None:  # RF 4, R7, DB-242, C12, 
     # workdir is the line's folder: git reads there only inside the repo (F2)
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "git status"}, child=True))
     assert out == "", out
-    tmp: str = tempfile.mkdtemp(dir=tempfile.gettempdir())
+    tmp: str = tempfile.mkdtemp(dir=cx.TMP)
     out = oc("pre-tool", oc_tool(r, "shell", {"command": "git status",
                                               "workdir": tmp}, child=True))
     assert cx.reason(out) == hook_mod._team_text("`git status`"), out
@@ -965,4 +965,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cx.run_suite(main))

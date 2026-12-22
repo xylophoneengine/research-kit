@@ -5,6 +5,12 @@
 # and waste rules), tm <deny|none> '<command>' (subagent: pins the teammate rule M too).
 # Prints FAIL lines, exits 1 on any.
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
+# DB-297: every temp folder of this suite lies in $TOP. A green run removes exactly that folder,
+# any other keeps it and prints its path. (macOS's mktemp -d ignores TMPDIR: name the place.)
+TOP="$(mktemp -d)" || exit 1
+readonly TOP; green=""
+trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
+mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 HOOKPY="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/hook.py"
 # 0.3.2 (D-421): $G is the launcher entered as the 0.3.1 wrapper was (a shim adds the event);
 # the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the fake inner rk below
@@ -1319,5 +1325,5 @@ out="$(printf '%s' 'not json' | "$RK_HOOK_BIN" hook pre-tool)"; rc=$?
 printf '%s' '{"tool_input":{"command":"rm x"}}' | "$RK_HOOK_BIN" hook pre-tool >/dev/null
 [ $? = 0 ] || { echo "FAIL r6 rk hook exits non-zero on a deny"; fail=1; }
 
-[ "$fail" = 0 ] && echo "guard tests ok"
+[ "$fail" = 0 ] && green=1 && echo "guard tests ok"
 exit "$fail"

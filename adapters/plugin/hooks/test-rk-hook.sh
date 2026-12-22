@@ -6,6 +6,12 @@
 # test-ledger-guard.sh, test-handoff-hook.sh and test-recall-hook.sh through this launcher.
 # /bin/bash <suite> tests the launcher under bash 3.2. Prints FAIL lines, exits 1 on any.
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
+# DB-297: every temp folder of this suite lies in $TOP. A green run removes exactly that folder,
+# any other keeps it and prints its path. (macOS's mktemp -d ignores TMPDIR: name the place.)
+TOP="$(mktemp -d)" || exit 1
+readonly TOP; green=""
+trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
+mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 L="$HOOKS/rk-hook.sh"
 fail=0
 exec </dev/null
@@ -451,5 +457,5 @@ is hooks.json "$(printf '%s\n' "$want" | sort)" "$(printf '%s\n' "$got" | sort)"
 [ "$(grep -cE "[\"']allow[\"']|permissionDecision.*allow" "$L")" = 0 ] || { echo "FAIL rk-hook.sh has an allow"; fail=1; }
 [ "$(grep -cE 'rmtree|waste|LEDGER\.md|ledger\.jsonl.*KIND' "$L")" = 0 ] || { echo "FAIL rk-hook.sh holds guard rules"; fail=1; }
 
-[ "$fail" = 0 ] && echo "rk-hook launcher tests ok"
+[ "$fail" = 0 ] && green=1 && echo "rk-hook launcher tests ok"
 exit "$fail"

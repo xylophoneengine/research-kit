@@ -940,7 +940,7 @@ def run_scenario(scn: dict[str, Any], plugin_root: Path, via: str = "py",
         res.status = "xfail" if failed else "xpass"
     else:
         res.status = "fail" if failed else "pass"
-    if (failed and not discard) or keep:
+    if (res.status == "fail" and not discard) or keep:  # not an expected failure
         res.kept = str(p.tmp)
         if failed:
             res.report += f"\n  repo kept: {p.tmp}"

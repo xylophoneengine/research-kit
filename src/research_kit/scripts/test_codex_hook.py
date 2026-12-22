@@ -646,5 +646,19 @@ def main() -> int:
     return 0
 
 
+def run_suite(suite: Callable[[], int]) -> int:
+    """suite()'s exit code. A green run removes TMP, the one folder it made; any other
+    keeps it and prints its path (DB-297). The suites that load this one use it too."""
+    rc: int = 1
+    try:
+        rc = suite()
+    finally:
+        if rc:
+            print(f"test folder kept: {TMP}")
+        else:
+            shutil.rmtree(TMP)
+    return rc
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_suite(main))

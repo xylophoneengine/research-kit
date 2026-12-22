@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -290,4 +291,12 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    rc: int = 1
+    try:
+        rc = main()
+    finally:  # a green run removes its one folder, any other keeps it (DB-297)
+        if rc:
+            print(f"test folder kept: {TMP}")
+        else:
+            shutil.rmtree(TMP)
+    sys.exit(rc)

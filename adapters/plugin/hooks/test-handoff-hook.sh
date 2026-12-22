@@ -1,9 +1,14 @@
 #!/bin/bash
 # Self-check for the handoff hooks (rk hook start|pre-compact|post-compact|prompt through the
 # launcher rk-hook.sh): ledger lines at session start and around a compaction.
-# has / lacks <label> <needle> <text>. Temp dirs via mktemp -d, left in place.
-# Prints FAIL lines, exits 1 on any.
+# has / lacks <label> <needle> <text>. Prints FAIL lines, exits 1 on any.
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
+# DB-297: every temp folder of this suite lies in $TOP. A green run removes exactly that folder,
+# any other keeps it and prints its path. (macOS's mktemp -d ignores TMPDIR: name the place.)
+TOP="$(mktemp -d)" || exit 1
+readonly TOP; green=""
+trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
+mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
 RK="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/rk.py"
 # 0.3.2 (D-421): $SHIM/<0.3.1 wrapper name> runs the launcher with that wrapper's event
@@ -788,5 +793,5 @@ EOF
 [ -e "$KV/a-gone.json" ] && { echo "FAIL prune-vanish: setup, a-gone.json still there"; fail=1; }
 [ -e "$KV/b-old.json" ] && { echo "FAIL prune-vanish: the scan stopped at the vanished file"; fail=1; }
 
-[ "$fail" = 0 ] && echo "handoff hook tests ok"
+[ "$fail" = 0 ] && green=1 && echo "handoff hook tests ok"
 exit "$fail"

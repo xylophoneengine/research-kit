@@ -14,6 +14,7 @@ import io
 import json
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,7 @@ PKG: Path = HERE.parent
 REPO: Path = HERE.parents[2]
 SKILLS: Path = REPO / "adapters" / "plugin" / "skills"
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_guide-"))
+tempfile.tempdir = str(TMP)  # the folder of the opencode suite, loaded below, too
 MODELS: re.Pattern[str] = re.compile(r"haiku|sonnet|opus|fable", re.I)
 
 
@@ -794,4 +796,12 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    rc: int = 1
+    try:
+        rc = main()
+    finally:  # a green run removes its one folder, any other keeps it (DB-297)
+        if rc:
+            print(f"test folder kept: {TMP}")
+        else:
+            shutil.rmtree(TMP)
+    sys.exit(rc)

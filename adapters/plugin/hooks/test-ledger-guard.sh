@@ -1,9 +1,15 @@
 #!/bin/bash
 # Self-check for the ledger guard (rk hook pre-tool through the launcher rk-hook.sh):
 # t <deny|none> <tool_name> <tool_input field> <value>
-# (string value), tj <deny|none> <tool_name> '<tool_input JSON>'. Temp repos via mktemp -d,
-# left in place. Prints FAIL lines, exits 1 on any.
+# (string value), tj <deny|none> <tool_name> '<tool_input JSON>'.
+# Prints FAIL lines, exits 1 on any.
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
+# DB-297: every temp folder of this suite lies in $TOP. A green run removes exactly that folder,
+# any other keeps it and prints its path. (macOS's mktemp -d ignores TMPDIR: name the place.)
+TOP="$(mktemp -d)" || exit 1
+readonly TOP; green=""
+trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
+mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
 RK="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/rk.py"
 # 0.3.2 (D-421): $G is the launcher entered as the 0.3.1 wrapper was (a shim adds the event);
@@ -719,5 +725,5 @@ asked() { # asked <number> <command> <hint|none>: how often it asks git where th
 asked 1 'git commit -am x' hint; asked 1 'git add a.txt && git commit -m x && git commit -am y' hint
 asked 0 './test.sh && git commit -am "T-7: x"' none
 
-[ "$fail" = 0 ] && echo "ledger guard tests ok"
+[ "$fail" = 0 ] && green=1 && echo "ledger guard tests ok"
 exit "$fail"

@@ -1,10 +1,16 @@
 #!/bin/bash
 # Self-check for the v0.3 recall wiring in rk's hook module (design 3.7, R10-R12, R14, R15).
 # A copy of the core's scripts with a stub recall.py driven by RECALL_STUB stands in for
-# the real recall.py; the hooks run that copy's rk.py through RK_BIN (I3, R4). Temp dirs via
-# mktemp -d (resolved: rk names the repo by its real path), left in place.
+# the real recall.py; the hooks run that copy's rk.py through RK_BIN (I3, R4). Temp dirs are
+# resolved (tmpd): rk names the repo by its real path.
 # Prints FAIL lines, exits 1 on any. /bin/bash <suite> tests the hooks under bash 3.2.
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
+# DB-297: every temp folder of this suite lies in $TOP. A green run removes exactly that folder,
+# any other keeps it and prints its path. (macOS's mktemp -d ignores TMPDIR: name the place.)
+TOP="$(mktemp -d)" || exit 1
+readonly TOP; green=""
+trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
+mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 REAL="$(cd "$HOOKS/.." && pwd)"
 fail=0
 exec </dev/null
@@ -491,5 +497,5 @@ has hooks-json '"matcher": "Agent|SendMessage|Edit|Write|MultiEdit|AskUserQuesti
 has hooks-json '"matcher": "startup|resume|clear|fork"' "$J"
 kill "$TP" "$LP" 2>/dev/null
 
-[ "$fail" = 0 ] && echo "recall hook tests ok"
+[ "$fail" = 0 ] && green=1 && echo "recall hook tests ok"
 exit "$fail"
