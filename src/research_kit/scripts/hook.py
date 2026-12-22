@@ -4652,6 +4652,7 @@ def handoff(mode: str) -> int:
     sid: str = _hook_sid(data)
     if mode != "pre":  # SessionStart: the kit this session now runs (R18)
         _note_kit_start(sid)
+        _take_mark(data)  # the compact is over: its mark goes unsaid
     if mode == "start":  # DB-265: where this session's transcript lives
         _note_session(data, teammate=False)
     rk: str = _rk_bin()
@@ -4715,7 +4716,12 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
     # session without an id's, maybe weeks old (hunt finding 1; DB-113 F4: auto files)
     newest, newest_m = _pick(_files(root, HANDOFF_RE), mine, legacy=not mine)
     when: str = time.strftime("%Y-%m-%d %H:%M", time.localtime(newest_m))
+    where: str = (
+        f"in {_compact_dir(root)}" if (Path(_pm_root(root)) / "pm").is_dir()
+        else f"under {root}"
+    )
     if mode == "pre":
+        _mark_compact(data, sid, newest, when, tok, where)
         if ledger:
             snapshot(root, tok, _auto_head(data))
         # G1: a Codex PreCompact hook cannot add to the summary; opencode's summary
@@ -4750,10 +4756,6 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
         print("[surviving-compaction] Context was just compacted. Before answering or "
               f"taking any next step, {how}. Handoff file: {newest} (modified {when}).")
     else:
-        where: str = (
-            f"in {_compact_dir(root)}" if (Path(_pm_root(root)) / "pm").is_dir()
-            else f"under {root}"
-        )
         print("[surviving-compaction] Context was just compacted and no handoff file "
               "of this session (handoff-YYYY-MM-DD-<token>.md, token: "
               f"{tok or 'none, no session id'}) was found {where}. Treat statements "
@@ -4784,6 +4786,89 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
                   f"it next to the handoff file.{late}")
         if rk:
             _rk_lines(rk)
+
+
+# ---- an automatic compact under way (T-549, D-666) -----------------------------
+# Claude Code writes its summary in the background and swaps it in minutes later:
+# PreCompact leaves a mark, the session's next prompt or pre-tool hook says it once.
+
+MARK_SECONDS: int = 3600  # an older mark: the session was closed in between
+
+
+def _mark_path(data: dict[str, object]) -> Path | None:
+    """This session's mark file; None outside Claude Code, for a subagent's call (it
+    carries the lead's session id) and without a usable id or home."""
+    if _harness() in STDIN_CWD or _field(data, "agent_id"):
+        return None
+    return _cache_file("sessions", "compact-", _hook_sid(data))
+
+
+def _mark_compact(data: dict[str, object], sid: str, newest: str, when: str,
+                  tok: str, where: str) -> None:
+    """PreCompact: an automatic compact of a lead session leaves the line to say
+    (made here, so the pre-tool path computes nothing); a manual one takes a mark
+    away."""
+    path: Path | None = _mark_path(data)
+    if path is None:
+        return
+    if _field(data, "trigger") != "auto":
+        _take_mark(data)
+        return
+    if _teammate(data):
+        return
+    what: str = (
+        f"bring the handoff file up to date: {newest} (modified {when})" if newest
+        else "write the handoff file (handoff-YYYY-MM-DD-<token>.md, token: "
+        f"{tok or 'none, no session id'}) {where}"
+    )
+    _write_json(path, {"line": (
+        "[surviving-compaction] An automatic compact has started in the background "
+        f"and takes effect within minutes. Before your next step {what}. Then go on "
+        "with your work."
+    )})
+
+
+def _take_mark(data: dict[str, object]) -> str:
+    """Remove this session's mark and give its line, so it is said once; '' for none,
+    an old one or any error."""
+    path: Path | None = _mark_path(data)
+    if path is None:
+        return ""
+    try:
+        age: float = time.time() - path.stat().st_mtime
+        raw: str = path.read_text(encoding="utf-8")
+        path.unlink()  # two parallel calls: one unlink fails, the line comes once
+        got: object = json.loads(raw)
+    except (OSError, ValueError, RecursionError):
+        return ""
+    line: object = got.get("line") if isinstance(got, dict) else None
+    return line if isinstance(line, str) and age <= MARK_SECONDS else ""
+
+
+def _with_mark(out: str, data: dict[str, object]) -> str:
+    """The pre-tool output with the mark's line. Anything but no output or a pure
+    additionalContext (a refusal, a question) stays as it is, and so does the mark."""
+    context: str = ""
+    if out:
+        try:
+            got: object = json.loads(out)
+        except ValueError:
+            return out
+        spec: object = got.get("hookSpecificOutput") if isinstance(got, dict) else None
+        if not (
+            isinstance(got, dict) and set(got) == {"hookSpecificOutput"}
+            and isinstance(spec, dict)
+            and set(spec) == {"hookEventName", "additionalContext"}
+        ):
+            return out
+        context = str(spec["additionalContext"])
+    line: str = _take_mark(data)
+    if not line:
+        return out
+    buf: io.StringIO = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        _context("\n".join(x for x in (context, line) if x))
+    return buf.getvalue()
 
 
 # ---- kit version seen at session start (R18, T-262) ----------------------------
@@ -5085,7 +5170,7 @@ def prompt() -> int:
     )
     sid: str = _hook_sid(data)
     notice: str = _kit_notice(sid, _field(data, "transcript_path"))  # R18
-    said = "\n".join(x for x in (said, notice) if x)
+    said = "\n".join(x for x in (said, notice, _take_mark(data)) if x)
     if not _rk_bin():  # R6 (D-297): the user sees the install line with each prompt
         out: dict[str, object] = {"systemMessage": INSTALL}
         if said:
@@ -5434,31 +5519,42 @@ def main(argv: list[str]) -> int:
     return rc
 
 
+def _pre_tool(data: dict[str, object] | None) -> int:
+    if data is not None and (_opencode() or _vibe()) and _field(data, "agent_id"):
+        _note_session(data, teammate=True, once=True)  # a child's first call
+    tool: str = _field(data, "tool_name") if data is not None else ""
+    # C16: no prompt inside opencode's Code Mode, so every ask there is a deny
+    _NO_PROMPT[0] = _opencode() and data is not None and data.get("codemode") is True
+    if _NO_PROMPT[0] and (
+        tool == "opencode_worktree_remove" or AUTOMATION_RE.fullmatch(tool)
+    ):
+        return opencode_codemode_guard(data)
+    if tool in LEDGER_TOOLS:
+        return ledger_guard(data)
+    if tool == "process.write" and data is not None and _vibe():
+        return _vibe_write_guard(data)
+    if tool == "apply_patch":
+        return guard_patch(data)
+    if tool == "patch":
+        return opencode_patch_guard(data)
+    if tool in CODEX_TEAM_TOOLS:
+        return codex_team_guard(data)
+    return guard_delete(data) if tool in SHELL_TOOLS else 0
+
+
 def _dispatch(event: str) -> int:
     if event == "pre-tool":
         data: dict[str, object] | None = _stdin_json()
-        if data is not None and (_opencode() or _vibe()) and _field(data, "agent_id"):
-            _note_session(data, teammate=True, once=True)  # a child's first call
-        tool: str = _field(data, "tool_name") if data is not None else ""
-        # C16: no prompt inside opencode's Code Mode, so every ask there is a deny
-        _NO_PROMPT[0] = (
-            _opencode() and data is not None and data.get("codemode") is True
-        )
-        if _NO_PROMPT[0] and (
-            tool == "opencode_worktree_remove" or AUTOMATION_RE.fullmatch(tool)
-        ):
-            return opencode_codemode_guard(data)
-        if tool in LEDGER_TOOLS:
-            return ledger_guard(data)
-        if tool == "process.write" and data is not None and _vibe():
-            return _vibe_write_guard(data)
-        if tool == "apply_patch":
-            return guard_patch(data)
-        if tool == "patch":
-            return opencode_patch_guard(data)
-        if tool in CODEX_TEAM_TOOLS:
-            return codex_team_guard(data)
-        return guard_delete(data) if tool in SHELL_TOOLS else 0
+        mark: Path | None = None if data is None else _mark_path(data)
+        # no mark (one stat): the guards print as ever
+        if data is None or mark is None or not os.path.exists(mark):
+            return _pre_tool(data)
+        buf: io.StringIO = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc: int = _pre_tool(data)
+        out: str = buf.getvalue()
+        sys.stdout.write(_with_mark(out, data) if rc == 0 else out)
+        return rc
     if event in HANDOFF_EVENTS:
         return handoff(HANDOFF_EVENTS[event])
     if event == "prompt":

@@ -11,6 +11,9 @@ Claude Code: `/s-comp prepare|resume` runs this guide.
 Files and commits are the store. The summary is only an index that says where to look, and after a compact it is a hypothesis until checked.
 
 Compaction can arrive unannounced, so the handoff file is kept current during the session. "Prepare" is a short verification pass, not the moment the file gets written.
+<!-- rk:for claude-code -->
+The line "An automatic compact has started in the background" means the context is replaced within minutes: bring the handoff file up to date before your next step, then go on.
+<!-- /rk:for -->
 
 ## The handoff file
 
