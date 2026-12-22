@@ -522,8 +522,8 @@ test("detail: desc, folded agent note, files like a diff stat (T-126, D4)", () =
   expect(html).toMatch(/<p data-desc="true" class="[^"]*whitespace-pre-wrap[^"]*"><span>Board cards show their stage\.\nSecond line, see <\/span><a /);
   // each file: coloured status letter, path (old -> new for R), counts, short commit
   const li = (p: string, h: string = html): string => {
-    const x = h.split("<li").find((y) => y.includes(`data-file="${p}"`));
-    return x === undefined ? "" : "<li" + x.split("</li>")[0] + "</li>";
+    const x = h.split("<tr").find((y) => y.includes(`data-file="${p}"`));
+    return x === undefined ? "" : "<tr" + x.split("</tr>")[0] + "</tr>";
   };
   const letter = (p: string): string => li(p).match(/data-status="(.)" class="([^"]*)"/)?.slice(1).join("|") ?? "";
   expect(letter("a/New.tsx")).toMatch(/^A\|.*text-green-600/);

@@ -6,10 +6,11 @@ import { DiffView } from "@/components/DiffView";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EntryIndex, IdLink, Linked } from "@/components/IdLink";
 import { EntryNotes } from "@/components/Notes";
-import { Rows, TEXT_BUTTON, useCut } from "@/components/Rows";
+import { MORE, Rows, useCut } from "@/components/Rows";
 import { TypeBadge } from "@/components/TypeBadge";
 import { count } from "@/lib/overview";
 import {
+  about,
   age,
   backlinks,
   byId,
@@ -86,12 +87,20 @@ function List({ v, ids, own }: Shown<unknown[]>) {
   return (
     <>
       {shown.map((x, i) => (
-        <span key={i} className={inline || v.length === 1 ? undefined : "block"}>
+        // a dot before each path: where it breaks, its second line stays apart from the next path
+        <span
+          key={i}
+          className={
+            inline || v.length === 1 ? undefined : typeof x === "string" ? "flex gap-1.5 before:content-['•']" : "block"
+          }
+        >
           {inline && i > 0 && ", "}
-          {typeof x === "string" ? <Item v={x} ids={ids} own={own} /> : <Val v={x} ids={ids} own={own} />}
+          <span className="min-w-0">
+            {typeof x === "string" ? <Item v={x} ids={ids} own={own} /> : <Val v={x} ids={ids} own={own} />}
+          </span>
         </span>
       ))}
-      {more && <> {more}</>}
+      {more && <span className="block">{more}</span>}
     </>
   );
 }
@@ -111,7 +120,7 @@ function Item({ v, ids, own }: Shown<string>) {
   return <Val v={v} ids={ids} own={own} />;
 }
 
-// a text, cut at 80 characters with more / less
+// a text, cut at 80 characters: "show more" at the cut, "show less" on a line of its own below
 function Text({ v: s, ids, own, plain }: Shown<string> & { plain?: boolean }) {
   const [more, setMore] = useState(false);
   const n = cut80(s);
@@ -122,10 +131,11 @@ function Text({ v: s, ids, own, plain }: Shown<string> & { plain?: boolean }) {
       {text(more ? s : s.slice(0, n) + "\u2026")}{" "}
       <button
         type="button"
-        className="text-primary hover:underline"
+        aria-expanded={more}
+        className={MORE + (more ? " block" : "")}
         onClick={() => setMore(!more)}
       >
-        {more ? "less" : "more"}
+        {more ? "show less" : "show more"}
       </button>
     </span>
   );
@@ -144,7 +154,7 @@ function Fields({ ev, ids, own }: { ev: Ev; ids: Set<string>; own?: string }) {
   return (
     <div className="min-w-0">
       {folds && (
-        <button type="button" aria-expanded={open} className={TEXT_BUTTON} onClick={() => setOpen(!open)}>
+        <button type="button" aria-expanded={open} className={MORE} onClick={() => setOpen(!open)}>
           {open ? "hide" : "show"} {count(fields.length, "field")}
         </button>
       )}
@@ -239,26 +249,29 @@ function CopyPath({ path, children = path }: { path: string; children?: React.Re
 }
 
 // one file, like a line of `git diff --stat`: letter, path (a rename: old -> new), +add -del,
-// short commit. "entries" asks for the list of every entry that touched the path.
+// short commit. "entries" asks for the list of every entry that touched the path. The letter
+// stands alone at the left: a long path breaks beside it, not below it.
 function FileLine({ f, onFile }: { f: FileChange; onFile?: (path: string) => void }) {
   return (
-    <span data-file={f.path} className="flex flex-wrap items-baseline gap-x-2 text-xs">
+    <span data-file={f.path} className="flex items-baseline gap-x-2 text-xs">
       <span data-status={f.status} className={"w-3 shrink-0 font-mono font-semibold " + LETTER[f.status]}>
         {f.status}
       </span>
-      <CopyPath path={f.path}>{f.status === "R" && f.old ? `${f.old} -> ${f.path}` : f.path}</CopyPath>
-      <span className="font-mono text-muted-foreground">{fileStat(f)}</span>
-      {f.commit && <span className="font-mono text-muted-foreground">{f.commit}</span>}
-      {onFile && (
-        <button
-          type="button"
-          title="list every entry that touched this file"
-          className="text-primary hover:underline"
-          onClick={() => onFile(f.path)}
-        >
-          entries
-        </button>
-      )}
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+        <CopyPath path={f.path}>{f.status === "R" && f.old ? `${f.old} -> ${f.path}` : f.path}</CopyPath>
+        <span className="font-mono text-muted-foreground">{fileStat(f)}</span>
+        {f.commit && <span className="font-mono text-muted-foreground">{f.commit}</span>}
+        {onFile && (
+          <button
+            type="button"
+            title="list every entry that touched this file"
+            className="text-primary hover:underline"
+            onClick={() => onFile(f.path)}
+          >
+            entries
+          </button>
+        )}
+      </span>
     </span>
   );
 }
@@ -356,7 +369,7 @@ export function EntryDetail({
   const idx = useMemo(() => byId(ledger), [ledger]);
   const back = useMemo(() => backlinks(ledger), [ledger]);
   const ids = useMemo(() => new Set(idx.keys()), [idx]);
-  // which linked rows show their note ("links:D-1", "from:D-1"); per detail view
+  // which linked rows show their text ("links:D-1", "linked from:D-1"); per detail view
   const [open, setOpen] = useState<Set<string>>(new Set());
   const { codes } = useContext(EntryIndex);
   const e: Entry | undefined = idx.get(id);
@@ -369,43 +382,54 @@ export function EntryDetail({
       return n;
     });
 
-  const line = (sec: string, x: string) => {
-    const t = idx.get(x);
-    const k = `${sec}:${x}`;
-    const shown = open.has(k);
-    return (
-      <li key={x} className="text-sm">
-        {t && (
-          <button
-            type="button"
-            aria-expanded={shown}
-            aria-label={`${shown ? "hide" : "show"} note of ${x}`}
-            title={shown ? "hide note" : "show note"}
-            className="mr-1 inline-block w-3 text-xs text-muted-foreground hover:text-foreground"
-            onClick={() => toggle(k)}
-          >
-            {shown ? "\u25BE" : "\u25B8"}
-          </button>
-        )}
-        <IdLink id={x} ledgerIds={ids} />
-        {t && (
-          <>
-            {" "}
-            <StatusBadge status={shownStatus(t)} /> <Linked text={t.title} ledgerIds={ids} own={own} />
-          </>
-        )}
-        {t && shown && (
-          <div className="mt-1 mb-2 ml-4 border-l pl-2 text-xs break-words whitespace-pre-wrap">
-            {t.note ? (
-              <Linked text={t.note} ledgerIds={ids} own={own} />
-            ) : (
-              <span className="text-muted-foreground">(no note)</span>
-            )}
-          </div>
-        )}
-      </li>
-    );
-  };
+  // linked entries, by type, then by number: the arrow that opens the text about it and the id,
+  // then status and title, the opened text below them
+  const linked = (sec: string, of: string[]) => (
+    <Section title={sec}>
+      <Rows
+        rows={[...of].sort(nat)}
+        first={["id", (x) => {
+          const shown = open.has(`${sec}:${x}`);
+          const a = about(idx.get(x));
+          const does = `${shown ? "hide" : "show"} ${a?.mark || "description"}`;
+          return (
+            <>
+              <span className="mr-1 inline-block w-3">
+                {a && (
+                  <button
+                    type="button"
+                    aria-expanded={shown}
+                    aria-label={`${does} of ${x}`}
+                    title={does}
+                    className="text-xs text-muted-foreground hover:text-foreground"
+                    onClick={() => toggle(`${sec}:${x}`)}
+                  >
+                    {shown ? "\u25BE" : "\u25B8"}
+                  </button>
+                )}
+              </span>
+              <IdLink id={x} ledgerIds={ids} />
+            </>
+          );
+        }]}
+        main={["status, title and description", (x) => {
+          const t = idx.get(x);
+          const a = about(t);
+          return t && (
+            <>
+              <StatusBadge status={shownStatus(t)} /> <Linked text={t.title} ledgerIds={ids} own={own} />
+              {a && open.has(`${sec}:${x}`) && (
+                <div className="mt-1 border-l pl-2 text-xs whitespace-pre-wrap">
+                  {a.mark && <span className="text-muted-foreground">{a.mark} </span>}
+                  <Linked text={a.text} ledgerIds={ids} own={own} />
+                </div>
+              )}
+            </>
+          );
+        }]}
+      />
+    </Section>
+  );
   const stage = e.stage ? idx.get(e.stage) : undefined;
   // stage code of the entry shown (a stage: its own code): resolves a bare work item (W6b)
   const own: string | undefined = stageCodeOf(e.type === "stage" ? e.title : stage?.title ?? "");
@@ -554,29 +578,21 @@ export function EntryDetail({
             </p>
           )}
           {files.length > 0 ? (
-            <ul className="space-y-0.5">
-              {files.map((f, i) => (
-                <li key={`${f.path}:${i}`}>
-                  <FileLine f={f} onFile={onFile} />
-                </li>
-              ))}
-            </ul>
+            <Rows rows={files} main={["file", (f) => <FileLine f={f} onFile={onFile} />]} />
           ) : (
             <p className="text-xs text-muted-foreground">no files recorded</p>
           )}
         </Section>
       )}
-      {e.links.length > 0 && <Section title="links"><ul>{e.links.map((x) => line("links", x))}</ul></Section>}
-      {from.length > 0 && <Section title="linked from"><ul>{from.map((x) => line("from", x))}</ul></Section>}
+      {e.links.length > 0 && linked("links", e.links)}
+      {from.length > 0 && linked("linked from", from)}
       {e.refs.length > 0 && (
         <Section title="refs">
-          <ul>
-            {e.refs.map((r, i) => (
-              <li key={i} className="font-mono text-xs wrap-anywhere">
-                <Item v={r} ids={ids} own={own} />
-              </li>
-            ))}
-          </ul>
+          <Rows
+            rows={e.refs}
+            className="font-mono text-xs"
+            main={["reference", (r) => <Item v={r} ids={ids} own={own} />]}
+          />
         </Section>
       )}
       {onNotes && (

@@ -4,7 +4,7 @@
 import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { EntryIndex, IdLink, Linked } from "@/components/IdLink";
 import { StatusBadge } from "@/components/StatusBadge";
-import { ROW, Rows, TEXT_BUTTON, useCut, type Col } from "@/components/Rows";
+import { MORE, ROW, Rows, TEXT_BUTTON, useCut, type Col } from "@/components/Rows";
 import { Badge } from "@/components/ui/badge";
 import { byId, fmtTs, linkify, nat, shownStatus, type Entry, type Ledger } from "@/lib/ledger";
 import {
@@ -586,7 +586,7 @@ function Why({ c, ids }: { c: Chapter; ids: Set<string> }) {
           <Mark key={x}>{x}</Mark>
         ))}
         {(open || long || linked) && (
-          <button type="button" aria-expanded={open} className={TEXT_BUTTON} onClick={() => setOpen(!open)}>
+          <button type="button" aria-expanded={open} className={MORE} onClick={() => setOpen(!open)}>
             {open ? "show less" : "show more"}
           </button>
         )}

@@ -215,6 +215,17 @@ describe("the strip", () => {
     // the one line under a title has a dot between two things, none for the stage that is missing
     const dots = rows(v).map((r) => [...r.children].map((c) => c.hasAttribute("data-dot")));
     expect(dots).toEqual([[false, false, false, true, true], [false, false, false, false, true]]);
+    // a row is lines that wrap, its cells parts of them; as a table the side cells shrink to a letter's width
+    const has = (el: Element, ...names: string[]): void =>
+      names.forEach((n) => expect([...el.classList], `${el.tagName} ${n}`).toContain(`@max-2xl:${n}`));
+    has(table, "block");
+    has(table.querySelector("tbody") as Element, "block");
+    for (const r of rows(v)) {
+      has(r, "flex", "flex-wrap", "pl-17", "pr-3");
+      has(r.children[0], "-ml-17", "w-17");
+      expect(r.children[1].classList.contains("w-full")).toBe(true); // the title fills its line, the rest goes below
+      for (const side of [...r.children].slice(2)) has(side.firstElementChild as Element, "inline");
+    }
   });
 
   test("no block has a column for its name: a list has it as a head line above, one line of text beside it", async () => {
@@ -290,7 +301,9 @@ describe("the strip", () => {
     expect(v.getByRole("button", { name: /^decisions/ }).textContent).toBe("decisions 260");
     expect(v.getByRole("button", { name: /^the rest/ }).textContent).toBe("the rest 80");
     expect(v.getByRole("button", { name: /^stages/ }).textContent).toBe("stages 0"); // a kind without a number has none
-    await click(v.getByRole("button", { name: "show 188 more" }));
+    const more = v.getByRole("button", { name: "show 188 more" });
+    expect(more.classList.contains("underline")).toBe(true); // as every button that opens or closes a text
+    await click(more);
     expect(rows(v).length).toBe(200);
   });
 
@@ -407,6 +420,7 @@ describe("chapters", () => {
     expect(why.textContent).toContain("written afterwards");
     expect(links(why)).toEqual([]); // no link that the cut could hide from the eye but not from the Tab key
     const b = within(why).getByRole("button", { name: "show more" });
+    expect(b.classList.contains("underline")).toBe(true);
     expect(b.getAttribute("aria-expanded")).toBe("false");
     await click(b);
     expect(links(why)).toEqual(["T-1", "D-1"]);

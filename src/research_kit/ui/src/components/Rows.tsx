@@ -3,6 +3,8 @@ import { useState, type ReactNode } from "react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 export const TEXT_BUTTON = "text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline";
+// what opens or closes a text or a list: underlined, it is told from the text and the names around it
+export const MORE = TEXT_BUTTON + " underline";
 
 // a list cut to its first `n` rows, and the button for the rest (false when nothing is cut)
 export function useCut<T>(rows: T[], n: number): [T[], ReactNode] {
@@ -11,7 +13,7 @@ export function useCut<T>(rows: T[], n: number): [T[], ReactNode] {
   return [
     all ? rows : rows.slice(0, n),
     extra > 0 && (
-      <button type="button" aria-expanded={all} className={TEXT_BUTTON} onClick={() => setAll(!all)}>
+      <button type="button" aria-expanded={all} className={MORE} onClick={() => setAll(!all)}>
         {all ? "show fewer" : `show ${extra} more`}
       </button>
     ),
@@ -22,6 +24,9 @@ export function useCut<T>(rows: T[], n: number): [T[], ReactNode] {
 export const ROW =
   "border-0 even:bg-muted hover:bg-transparent even:hover:bg-muted " +
   "dark:even:bg-muted/40 dark:even:hover:bg-muted/40";
+// ui/table.tsx shades a row that holds something opened: here its shade stays as it is
+const OPENED =
+  " has-aria-expanded:bg-transparent even:has-aria-expanded:bg-muted dark:even:has-aria-expanded:bg-muted/40";
 const CELL = "px-3 py-1.5 align-top whitespace-normal";
 
 export type Col<T> = [name: string, cell: (r: T) => ReactNode];
@@ -73,7 +78,7 @@ export function Rows<T>({
                 <TableRow
                   key={i}
                   role="row"
-                  className={ROW + " @max-2xl:flex @max-2xl:flex-wrap @max-2xl:pr-3" + (first ? " @max-2xl:pl-17" : "")}
+                  className={ROW + OPENED + " @max-2xl:flex @max-2xl:flex-wrap @max-2xl:pr-3" + (first ? " @max-2xl:pl-17" : "")}
                 >
                   {first && (
                     <TableCell

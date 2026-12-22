@@ -3,7 +3,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { TypeBadge } from "@/components/TypeBadge";
 import { typeClasses } from "@/lib/typeColor";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
-import { formatRoute, labelOf, linkify, parseRoute, shownStatus, type Entry } from "@/lib/ledger";
+import { about, formatRoute, labelOf, linkify, parseRoute, shownStatus, type Entry } from "@/lib/ledger";
 
 // provided once by App: id -> entry (hover preview, link colour) and stage
 // code -> stage id (see stageCodes), label -> entry id (see labelIndex)
@@ -19,7 +19,7 @@ export const EntryIndex = createContext<Index>({
 });
 
 function Preview({ e }: { e: Entry }) {
-  const note = e.note.length > 200 ? e.note.slice(0, 200) + "…" : e.note;
+  const a = about(e);
   return (
     <div className="space-y-1 text-xs">
       <div className="flex flex-wrap items-center gap-1">
@@ -32,7 +32,12 @@ function Preview({ e }: { e: Entry }) {
       <div className="text-muted-foreground">
         owner {e.owner || "-"} · stage {e.stage || "-"}
       </div>
-      {note && <div className="break-words whitespace-pre-wrap text-muted-foreground">{note}</div>}
+      {a && (
+        <div className="break-words whitespace-pre-wrap text-muted-foreground">
+          {a.mark && <span className="font-medium">{a.mark} </span>}
+          {a.text.length > 200 ? a.text.slice(0, 200) + "…" : a.text}
+        </div>
+      )}
     </div>
   );
 }

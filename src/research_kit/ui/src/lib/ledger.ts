@@ -949,6 +949,13 @@ export function labelOf(e: Entry): string {
   return typeof l === "string" ? l : "";
 }
 
+// what to show of an entry beside its title: the description, written for people; without one
+// the note, written by an agent for agents, and the mark that says so; undefined: neither
+export function about(e: Entry | undefined): { text: string; mark: string } | undefined {
+  if (e?.desc) return { text: e.desc, mark: "" };
+  return e?.note ? { text: e.note, mark: "agent note" } : undefined;
+}
+
 // the release an entry marks (`rk set ID --milestone NAME`): extra.milestone, "" when none
 export function milestoneOf(e: Entry): string {
   const m = e.extra.milestone;

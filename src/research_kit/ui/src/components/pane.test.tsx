@@ -5,10 +5,11 @@ import { act, cleanup, fireEvent, render, within } from "@testing-library/react"
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "@/App";
 import { EntryDetail } from "@/components/EntryDetail";
+import { EntryIndex, IdLink } from "@/components/IdLink";
 import { NotesTab } from "@/components/Notes";
 import { Log } from "@/components/timeline/Log";
 import { entry, newServer, stubFetch } from "@/lib/fakeServer";
-import { neighbour, noteGroups, type Ev, type Ledger, type Note } from "@/lib/ledger";
+import { neighbour, noteGroups, type Entry, type Ev, type Ledger, type Note } from "@/lib/ledger";
 import { POLL_MS } from "@/useLedger";
 
 beforeEach(() => {
@@ -71,6 +72,7 @@ test("history: an `add` repeats the entry above it, so its fields are folded", (
   expect(b.getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(b);
   expect(b.getAttribute("aria-expanded")).toBe("true");
+  expect(b.classList.contains("underline")).toBe(true); // between names of fields: told from them by its line
   expect([...add.querySelectorAll("[data-field]")].map((x) => x.textContent)).toEqual([
     "type task", "title read D-1", "status open", "links D-1",
   ]);
@@ -102,8 +104,101 @@ test("history: what an event did is a word; an id is a link only where it is the
 test("history: a long value is cut, its rest is one click away", () => {
   const [r] = historyOf({ f: { note: "word ".repeat(40) + "end" } });
   expect(r.textContent).not.toContain("end");
-  fireEvent.click(within(r).getByRole("button", { name: "more" }));
+  const b = within(r).getByRole("button", { name: "show more" });
+  expect(b.classList.contains("block")).toBe(false); // at the cut end of the text
+  fireEvent.click(b);
   expect(r.textContent).toContain("end");
+  // note 9: the way back has a line of its own; the same button, so the keyboard stays on it
+  expect(within(r).getByRole("button", { name: "show less" })).toBe(b);
+  expect(b.classList.contains("block")).toBe(true);
+  expect(b.classList.contains("underline")).toBe(true);
+  expect(b.getAttribute("aria-expanded")).toBe("true");
+  // what is open in a row does not change its shade: every second one has it
+  expect(r.className).not.toContain("has-aria-expanded:bg-muted/50");
+});
+
+// T-545, note 10: the lists of linked entries, refs and files are tables
+const paneOf = (es: Entry[]): HTMLElement =>
+  render(<EntryDetail ledger={{ repo: "/r", types: { task: "T" }, events: [], entries: es }} id="T-1" />).container;
+const section = (c: HTMLElement, name: string): HTMLElement =>
+  within(c).getByRole("heading", { name }).parentElement as HTMLElement;
+const cellsOf = (el: Element): Element[][] => [...el.querySelectorAll("tbody tr")].map((tr) => [...tr.children]);
+
+const LINKED = [
+  entry("T-1", { links: ["T-10", "D-2", "X-9", "T-9"] }), entry("T-9", { title: "nine", desc: "why nine", note: "sha ok" }),
+  entry("T-10", { title: "ten, see D-2" }), entry("D-2", { type: "decision", title: "two", status: "done", note: "PASS on tip" }),
+];
+
+test("links: ids in a column by type, then by number; status, title and the opened description beside it", () => {
+  const rows = cellsOf(section(paneOf(LINKED), "links"));
+  expect(rows.map((r) => r.length)).toEqual([2, 2, 2, 2]);
+  expect(rows.map((r) => r[0].querySelector("a")?.textContent ?? r[0].textContent)).toEqual(["D-2", "T-9", "T-10", "X-9 unknown"]);
+  expect(rows.map((r) => r[1].textContent)).toEqual(["done two", "open nine", "open ten, see D-2", ""]);
+  const b = within(rows[1][0] as HTMLElement).getByRole("button", { name: "show description of T-9" });
+  expect([b.getAttribute("aria-expanded"), b.title]).toEqual(["false", "show description"]);
+  fireEvent.click(b);
+  expect([b.getAttribute("aria-expanded"), b.title]).toEqual(["true", "hide description"]);
+  expect(rows[1][1].textContent).toBe("open ninewhy nine"); // for people; the agent's note is not repeated here
+  expect(rows[1][0].textContent).not.toContain("why nine");
+  fireEvent.click(b);
+  expect(rows[1][1].textContent).toBe("open nine");
+});
+
+test("links: an entry without a description opens the agent's note, and says that it is one", () => {
+  const [two] = cellsOf(section(paneOf(LINKED), "links"));
+  const b = within(two[0] as HTMLElement).getByRole("button", { name: "show agent note of D-2" });
+  expect(b.title).toBe("show agent note");
+  fireEvent.click(b);
+  expect(two[1].textContent).toBe("done twoagent note PASS on tip");
+});
+
+test("links: an entry with neither text has no arrow, its id stands in line with the others", () => {
+  const rows = cellsOf(section(paneOf(LINKED), "links"));
+  expect(rows.map((r) => r[0].querySelectorAll("button").length)).toEqual([1, 1, 0, 0]);
+  expect(new Set(rows.map((r) => r[0].firstElementChild?.className)).size).toBe(1); // the arrow's place, also when empty
+});
+
+test("the card of an id: the description, else the agent's note, marked; with neither no text", async () => {
+  vi.stubGlobal("ResizeObserver", class {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  });
+  const card = async (o: Partial<Entry>): Promise<string> => {
+    const e = entry("T-9", { title: "nine", ...o });
+    const v = render(
+      <EntryIndex.Provider value={{ entries: new Map([[e.id, e]]), codes: new Map(), labels: new Map() }}>
+        <IdLink id="T-9" ledgerIds={new Set(["T-9"])} />
+      </EntryIndex.Provider>,
+    );
+    fireEvent.pointerEnter(v.getByRole("link"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    const text = document.querySelector('[data-slot="hover-card-content"]')?.textContent ?? "no card";
+    cleanup();
+    return text;
+  };
+  const head = "T-9taskopennineowner x · stage -";
+  expect(await card({ desc: "why nine", note: "sha ok" })).toBe(head + "why nine");
+  expect(await card({ note: "sha ok" })).toBe(head + "agent note sha ok");
+  expect(await card({})).toBe(head);
+  expect(await card({ desc: "x".repeat(300) })).toBe(head + "x".repeat(200) + "…");
+});
+
+test("linked from: the same table, in the same order", () => {
+  const c = paneOf([
+    entry("T-10", { links: ["T-1"], title: "ten" }), entry("T-1"), entry("T-2", { links: ["T-1"], title: "two" }),
+    entry("D-3", { type: "decision", links: ["T-1"], title: "three" }),
+  ]);
+  expect(cellsOf(section(c, "linked from")).map((r) => r[0].querySelector("a")?.textContent)).toEqual(["D-3", "T-2", "T-10"]);
+});
+
+test("refs and files: a row each", () => {
+  const file = { old: "", status: "A" as const, add: 1, del: 0, commit: "" };
+  const c = paneOf([entry("T-1", { refs: ["a/b.md", "c.md"], files: [{ ...file, path: "x.ts" }, { ...file, path: "y.ts" }] })]);
+  expect(cellsOf(section(c, "refs")).map((r) => r.map((x) => x.textContent))).toEqual([["a/b.md"], ["c.md"]]);
+  expect(cellsOf(section(c, "Files")).map((r) => r.map((x) => x.textContent))).toEqual([["Ax.ts+1 -0"], ["Ay.ts+1 -0"]]);
 });
 
 // T-545, note 8: no value is printed as JSON. The text of the one field that an event wrote.
