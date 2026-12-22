@@ -13284,6 +13284,7 @@ COPY_NAMES: tuple[str, ...] = (
 )
 JOINED: str = "a second ledger file was joined: "
 LEFT: str = "was not joined to the ledger: "
+UNFIT: str = "the two do not fit together, probably because a line was edited by hand"
 GONE: str = "that this computer wrote"
 
 
@@ -13347,7 +13348,7 @@ def test_second_file_is_joined() -> None:
             put_file(here / "pm" / name, copy)
             out: str = rk_run(here, "list")
             say: str = (
-                f'{JOINED}2 entries and 1 change from "{name}", now in '
+                f'{JOINED}2 entries and 1 change (T-1, D-1) from "{name}", now in '
                 "pm/waste/ledger-copies/\n"
             )
             assert out.count(say) == 1, out
@@ -13390,7 +13391,8 @@ def test_every_command_joins() -> None:
             rk_run(a, "find", "other")
             put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
             out: str = rk_run(a, *argv)
-            assert out.count(f'{JOINED}1 entry from "ledger 2.jsonl", now in') == 1, (
+            say: str = f'{JOINED}1 entry (T-1) from "ledger 2.jsonl", now in'
+            assert out.count(say) == 1, (
                 argv, out
             )
             assert "T-1" in L.load(a) and "other" in rk_run(a, "find", "other"), argv
@@ -13433,7 +13435,7 @@ def test_both_computers_join_at_once() -> None:
         assert view(a) == view(b) and len(view(a)) == 5, (view(a), view(b))
         assert ledger_bytes(a) != ledger_bytes(b)
         put_file(b / "pm/ledger 3.jsonl", ledger_bytes(a))  # A's version is second
-        assert f"{JOINED}2 changes from " in rk_run(b, "list")
+        assert f"{JOINED}2 changes (T-1, D-1) from " in rk_run(b, "list")
         put_file(a / L.LEDGER_REL, ledger_bytes(b))
         out: str = rk_run(a, "list")
         assert JOINED not in out and GONE not in out, out
@@ -13488,7 +13490,7 @@ def test_second_file_that_stays() -> None:
             assert (why or "no line of its own") in line, (name, line)
         with (a / "pm/ledger 3.jsonl").open("ab") as fh:  # the service goes on
             fh.write(full[-9:])
-        assert f'{JOINED}1 entry from "ledger 3.jsonl"' in rk_run(a, "list")
+        assert f'{JOINED}1 entry (T-1) from "ledger 3.jsonl"' in rk_run(a, "list")
         with (a / L.LEDGER_REL).open("ab") as fh:  # the ledger itself is broken
             fh.write(b"<<<<<<< x\n")
         (a / "pm/ledger 6.jsonl").write_bytes(full + json.dumps(
@@ -13497,6 +13499,116 @@ def test_second_file_that_stays() -> None:
         code, out = rk._inproc(["list", "--repo", str(a)], True)
         assert code == 1 and "pm/ledger.jsonl:3: not a JSON line" in out, out
         assert LEFT not in out and JOINED not in out, out
+
+
+def test_two_entries_of_one_second() -> None:  # crit42, round 2
+    """One session logs two entries in the same second, and between them the service
+    puts B's ledger in place: both get DB-2, with the same time and session. Nobody
+    edited a line: both are there after the join."""
+    with tempfile.TemporaryDirectory() as d, settled(), env(RK_SESSION_ID="a-1"):
+        a, _ = two_folders(Path(d))
+        base: bytes = ledger_bytes(a)
+        lines: list[dict[str, object]] = [
+            {**raw_add("DB-2", "10:00", title, "a-1"), "ts": "2026-12-22T10:00:00+01:00"}
+            for title in ("the build is slow", "the logo is too dark")
+        ]
+        one, two = (base + json.dumps(x).encode() + b"\n" for x in lines)
+        put_file(a / "pm/ledger 2.jsonl", one)
+        put_file(a / L.LEDGER_REL, two)
+        out: str = rk_run(a, "list")
+        assert f"{JOINED}1 entry (DB-2) from " in out and LEFT not in out, out
+        assert {"base", "the build is slow", "the logo is too dark"} == set(view(a))
+
+
+def test_a_line_edited_by_hand() -> None:  # crit42, finding 2 and round 2
+    """A corrects a title by hand, the other computer still has the old words, and the
+    entry has later changes: the two files do not fit together. One line says so, once,
+    also when the ledger grows; with the ledger's words in the second file it joins."""
+    with tempfile.TemporaryDirectory() as d, settled():
+        a, b = two_folders(Path(d))
+        log_task(a, "first name")
+        rk_run(a, "set", "T-1", "--owner", "ann")
+        put_file(b / L.LEDGER_REL, ledger_bytes(a))
+        log_task(b, "work of B")
+        (a / L.LEDGER_REL).write_bytes(
+            ledger_bytes(a).replace(b"first name", b"right name")
+        )
+        copy: Path = a / "pm/ledger 2.jsonl"
+        put_file(copy, ledger_bytes(b))
+        out: str = rk_run(a, "list")
+        assert out.count(f'"ledger 2.jsonl" in pm/ {LEFT}{UNFIT}') == 1, out
+        assert "copy the ledger's words into this file\n" in out, out
+        assert not any(x in out for x in ("unknown id", "outside Claude", JOINED)), out
+        for k in range(3):
+            log_task(a, f"goes on {k}")
+            assert LEFT not in rk_run(a, "list"), k
+        assert UNFIT in group(doctor(a)[1], L.G_COPY)[0]
+        put_file(copy, copy.read_bytes().replace(b"first name", b"right name"))
+        assert f"{JOINED}1 entry (T-2) from " in rk_run(a, "list")
+        assert {"right name", "work of B"} <= set(view(a))
+
+
+def test_a_join_that_fails_says_so() -> None:  # crit42, findings 2 and 3
+    """The ledger is empty while the service writes it, or the two files do not fit
+    together: nothing is joined, one line says why, and it is tried again as soon as
+    the ledger is another one, without a change of the second file."""
+    with tempfile.TemporaryDirectory() as d, settled():
+        a, b = two_folders(Path(d))
+        base: bytes = ledger_bytes(a)
+        log_task(b, "other")
+        put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
+        put_file(a / L.LEDGER_REL, b"")
+        out: str = rk_run(a, "list")
+        assert f'"ledger 2.jsonl" in pm/ {LEFT}the ledger itself is empty' in out, out
+        assert ledger_bytes(a) == b"" and moved_files(a) == {}
+        put_file(a / L.LEDGER_REL, base)
+        assert JOINED in rk_run(a, "list") and "other" in view(a)
+        write_lines(a, raw_add("T-1", "10:00", "one"), raw_add("T-2", "10:01", "two"))
+        good: bytes = ledger_bytes(a)
+        move: dict[str, object] = raw_line("T-2", "10:02", to="T-1")
+        move["ev"] = "renumber"
+        put_file(a / "pm/ledger 3.jsonl", good + json.dumps(move).encode() + b"\n")
+        out = rk_run(a, "list")
+        assert out.count(f'"ledger 3.jsonl" in pm/ {LEFT}') == 1, out
+        assert ledger_bytes(a) == good and LEFT not in rk_run(a, "list")
+        assert "joined by the next" not in group(doctor(a)[1], L.G_COPY)[0]
+
+
+def test_full_disk_leaves_no_half_line() -> None:  # crit42, finding 4
+    """The disk is full in the middle of a line, at a join, a repair of numbers and an
+    ordinary command: the ledger is as it was, and the next command works."""
+    real: Callable[[int, Any], int] = os.write
+
+    def full(fd: int, data: Any) -> int:
+        if len(data) < 20:
+            raise OSError(errno.ENOSPC, "injected: no space left on device")
+        return real(fd, data[:len(data) // 2])
+
+    with tempfile.TemporaryDirectory() as d, clock(), settled():
+        a, b = two_folders(Path(d))
+        log_task(a, "A's")
+        log_task(b, "B's")
+        double: bytes = ledger_bytes(a) + ledger_bytes(b).splitlines(True)[-1]
+        for name, raw, argv in (
+            ("ledger 2.jsonl", ledger_bytes(a), ("list",)),
+            ("", double, ("list",)),
+            ("", ledger_bytes(a), ("add", "debt", "more", "--desc", "d")),
+        ):
+            put_file(a / L.LEDGER_REL, raw)
+            if name:
+                put_file(a / "pm" / name, ledger_bytes(b))
+            os.write = full
+            try:
+                rk._inproc([*argv, "--repo", str(a)], True)
+            except OSError:
+                pass
+            finally:
+                os.write = real
+            assert ledger_bytes(a) == raw, (name, argv)
+            if name:
+                assert second_files(a) == [name]
+            rk_run(a, *argv)
+            assert ledger_bytes(a) != raw and len(view(a)) == 3, (name, argv, view(a))
 
 
 def test_joined_file_that_cannot_be_moved() -> None:
@@ -13519,7 +13631,7 @@ def test_joined_file_that_cannot_be_moved() -> None:
             again: str = rk_run(a, "list")
         finally:
             L.replace_file = real
-        assert f'{JOINED}1 entry from "ledger 2.jsonl", which could not be moved' in out
+        assert f'{JOINED}1 entry (T-1) from "ledger 2.jsonl", which could not be' in out
         assert "stays in pm/ (held open)" in out and JOINED not in again, (out, again)
         assert "T-1" in L.load(a) and second_files(a) == ["ledger 2.jsonl"]
         assert moved_files(a) == {}, moved_files(a)
@@ -13567,7 +13679,7 @@ def test_joined_lines_stand_at_their_time() -> None:
             raw_line("T-1", "09:30", desc="before its entry was added"),
         )
         copy.write_text("".join(json.dumps(x) + "\n" for x in (base, *lines)))
-        assert f"{JOINED}1 entry and 3 changes from " in rk_run(a, "list")
+        assert f"{JOINED}1 entry and 3 changes (T-1, T-2) from " in rk_run(a, "list")
         assert [json.loads(x) for x in ledger_bytes(a).splitlines()[3:]] == list(lines)
         one: Entry = L.load(a)["T-1"]
         assert (one.owner, one.note) == ("ann", "B's, newer"), one

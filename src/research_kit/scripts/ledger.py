@@ -711,10 +711,23 @@ def _mend(fh: BinaryIO, raw: bytes, who: str) -> tuple[bytes, list[str]]:
     new, said = _repair_lines(_rows(raw), who)
     data: bytes = _line_bytes(raw, new)
     if new:
-        fh.write(data)
-        fh.flush()
+        _write_whole(fh, data)
         os.fsync(fh.fileno())
     return raw + data, said
+
+
+def _write_whole(fh: BinaryIO, data: bytes) -> None:
+    """Under the ledger's lock: appends `data` or, when the disk is full, nothing. Half
+    a line would stop every later command."""
+    fd: int = fh.fileno()  # not fh.write: closing it would try the rest once more
+    size: int = os.fstat(fd).st_size
+    done: int = 0
+    try:
+        while done < len(data):
+            done += os.write(fd, data[done:])
+    except OSError:
+        os.ftruncate(fd, size)
+        raise
 
 
 def repair_double(repo: Path, who: str) -> list[str]:
@@ -941,6 +954,11 @@ def _repaired(raw: bytes) -> tuple[bytes, dict[str, Entry]]:
     return raw, fold(_parse(raw))
 
 
+def _both(raw: bytes, own: list[bytes]) -> bytes:
+    """The ledger `raw` with the lines `own` behind it."""
+    return raw + b"\n" * (not raw.endswith(b"\n")) + b"\n".join(own) + b"\n"
+
+
 def _own_lines(raw: bytes, copy: bytes) -> tuple[list[bytes], str]:
     """(the lines of the second file `copy` that the ledger `raw` does not hold, why
     they cannot be joined: "" when they can)."""
@@ -951,6 +969,8 @@ def _own_lines(raw: bytes, copy: bytes) -> tuple[list[bytes], str]:
     ]
     if not own:
         return own, ""
+    if not raw.strip():  # the service may be writing it
+        return own, "the ledger itself is empty"
     if _first(copy) != _first(raw):
         return own, "it does not start like the ledger, so it may be another project's"
     try:
@@ -962,6 +982,18 @@ def _own_lines(raw: bytes, copy: bytes) -> tuple[list[bytes], str]:
         if why == f"line {last}: not a JSON line":  # no line end behind it either
             why = "its last line is not finished"
         return own, why
+    try:
+        _repaired(_both(raw, own))
+    except LedgerError:
+        try:
+            _repaired(raw)
+        except LedgerError:  # the ledger itself: every command says so
+            return own, ""
+        return own, (  # not the error: it may name a number that neither file has
+            "the two do not fit together, probably because a line was edited by hand: "
+            "find the line with the same id and time but other words in the two files, "
+            "and copy the ledger's words into this file"
+        )
     return own, ""
 
 
@@ -994,10 +1026,10 @@ def _put_aside(repo: Path, copy: Path) -> str:
 
 def _join(repo: Path, copy: Path) -> tuple[str, str]:
     """Joins one second file: (its receipt, ""), or ("", why it is left alone). ("", "")
-    when it has no line of its own, and when the next command has to try again: the
-    ledger itself cannot be read, or the service changed one of the two files
-    meanwhile. The move comes last, when the lines are on disk in the file that is
-    pm/ledger.jsonl now."""
+    when it has no line of its own, when the ledger itself cannot be read, and when the
+    service changed one of the two files meanwhile: the next command tries again. The
+    move comes last, when the lines are on disk in the file that is pm/ledger.jsonl
+    now."""
     path: Path = repo / LEDGER_REL
     with path.open("ab+") as fh:
         _lock(fh)
@@ -1008,13 +1040,11 @@ def _join(repo: Path, copy: Path) -> tuple[str, str]:
             own, why = _own_lines(raw, copy.read_bytes())
             if why or not own:
                 return "", why
-            both: bytes = raw if raw.endswith(b"\n") else raw + b"\n"
             try:
-                new, state = _repaired(both + b"\n".join(own) + b"\n")
+                new, state = _repaired(_both(raw, own))
             except LedgerError:
                 return "", ""
-            fh.write(new[len(raw):])
-            fh.flush()
+            _write_whole(fh, new[len(raw):])
             os.fsync(fh.fileno())
             now: os.stat_result = copy.stat()
             if not os.path.samestat(os.fstat(fh.fileno()), path.stat()) or (
@@ -1030,7 +1060,7 @@ def _join(repo: Path, copy: Path) -> tuple[str, str]:
     what: list[str] = [f"{adds} {'entry' if adds == 1 else 'entries'}"] * bool(adds)
     what += [f"{sets} change{'s' * (sets != 1)}"] * bool(sets)
     return (
-        f"a second ledger file was joined: {' and '.join(what)} from "
+        f"a second ledger file was joined: {' and '.join(what)} ({_ids_in(own)}) from "
         f"{_quoted(copy)}, {where}"
     ), ""
 
@@ -1042,18 +1072,11 @@ def join_copies(repo: Path) -> list[str]:
     until a command or a hook has shown it."""
     said: list[str] = []
     more: set[str] = set()
-    path: Path | None = None
     for copy in _second_files(repo):
-        path = path or _told_file(repo)
         try:
             st: os.stat_result = copy.stat()
             age_s: list[float] = [time.time() - t for t in (st.st_mtime, st.st_ctime)]
-            left: str = (
-                f"left {kit_version()} {copy.name} {st.st_size} {st.st_mtime_ns}"
-            )
-            if any(0 <= x < SETTLE_S for x in age_s) or (
-                path is not None and left in _told_keys(path)
-            ):
+            if any(0 <= x < SETTLE_S for x in age_s):
                 continue
             receipt, why = _join(repo, copy)
         except OSError:  # it is gone, or the ledger cannot be written
@@ -1061,9 +1084,12 @@ def join_copies(repo: Path) -> list[str]:
         if receipt:
             said.append(receipt)
             more.add(LATER + receipt)
-        elif why:
-            text: str = f"{_quoted(copy)} in pm/ was not joined to the ledger: {why}"
-            more |= {left, LATER + text}
+        elif why:  # tried again by every command, told once
+            path: Path | None = _told_file(repo)
+            left: str = f"left {copy.name} {st.st_size} {st.st_mtime_ns}: {why}"
+            if path is not None and left not in _told_keys(path):
+                text: str = f"{_quoted(copy)} in pm/ was not joined to the ledger: "
+                more |= {left, LATER + text + why}
     _keep(repo, more, set())
     return said
 
@@ -1851,8 +1877,7 @@ def append(
             _date(new, state, raw)
             data: bytes = _line_bytes(raw, new)
             new_state: dict[str, Entry] = fold(_parse(raw + data))
-            fh.write(data)
-            fh.flush()
+            _write_whole(fh, data)
             written = True
             os.fsync(fh.fileno())
             if REPAIR:  # under rk, which tells when they are gone (`_untold_gone`)

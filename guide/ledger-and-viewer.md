@@ -35,9 +35,10 @@ commits`) needs it.
 
 ## Two computers
 
-One project can live on two computers, with git (commit, push and pull as usual) or in a
-cloud folder such as Dropbox or iCloud Drive. When both logged something
-before a sync, the next `rk` command puts it together:
+One project can live on two computers: with git (commit, push and pull as usual; not with
+a local-only `pm/`, which git does not carry) or in a cloud folder such as Dropbox or
+iCloud Drive. When both logged something before a sync, the next `rk` command puts it
+together:
 
 - **One number, two entries.** If both computers used T-12, the entry added later gets a
   new number, and what points to it moves along. `rk` says so once on each computer:
@@ -45,15 +46,16 @@ before a sync, the next `rk` command puts it together:
 - **A commit or branch that may belong to either of the two:** `rk` names both and the
   command that settles it.
 - **A second ledger file** (cloud folder). The service keeps both versions, one of them
-  as `ledger (conflicted copy).jsonl` or similar. `rk` adds what only that file holds and
-  moves it to `pm/waste/ledger-copies/`. It reads a backup that you put into `pm/` the
-  same way, so keep your own backups somewhere else.
+  as `ledger (conflicted copy).jsonl` or similar. `rk` adds what only that file holds,
+  names the entries, and moves the file to `pm/waste/ledger-copies/`. A file it cannot
+  join stays where it is, and `rk` says why. Keep your own backups of the ledger outside
+  `pm/`: a line that you removed or reworded since would come back from there.
 - **Lost lines** (cloud folder). If the service dropped something this computer wrote,
   `rk` says so once, and `rk doctor` names the file that still has the text.
 
 Update `rk` on both computers before you go on: version 0.3.8 and older stop at a doubled
 number. Do not repair the ledger by hand then; update instead. Your viewer notes and
-suggestions are not in git, so they stay on the computer where you wrote them.
+suggestions are not in git: a pull does not bring them to the other computer.
 
 ## Entries
 

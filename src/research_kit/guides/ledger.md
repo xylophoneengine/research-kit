@@ -85,11 +85,11 @@ enforces.
 
 ## Two computers
 
-After a pull or a cloud sync rk repairs the ledger itself; never do it by hand. Of two
-entries with one number the later one gets a new number: pass that message on to the user
-and use the new one. A second ledger file in pm/ is joined and moved to
-`pm/waste/ledger-copies/`. Where rk cannot tell which entry a commit or a branch means,
-it prints the command that settles it; not sure either: ask the user.
+After a pull or cloud sync rk repairs the ledger; never do it by hand. Of two entries
+with one number the later gets a new number: tell the user and use it. A second ledger
+file in pm/ is joined and moved to `pm/waste/ledger-copies/`; if rk says it was not, tell
+the user why and change nothing. Where rk cannot tell which entry a commit or branch
+means, it prints the command for it; unsure: ask the user.
 
 ## Sorting old decisions
 
