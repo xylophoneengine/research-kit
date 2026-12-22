@@ -1593,6 +1593,24 @@ def test_what_came_from_main_is_not_the_work_of_a_task() -> None:
     assert entry(repo, "T-3").commits == [message_hash(repo)], entry(repo, "T-3")
 
 
+def test_one_commit_is_judged_as_in_the_list() -> None:
+    """of_commit (rk trace HASH) and rk trail name the same task, also for a commit
+    that was settled and then rebased."""
+    repo: Path = trail_repo("one-commit")
+    commit(repo, "start", "Task: none")
+    git(repo, "checkout", "-q", "-b", "t/T-2")
+    put(repo, "typo.txt", "1\n")
+    git(repo, "commit", "-q", "--no-verify", "-m", "typo")
+    rk_out(repo, "set", "T-1", "--commit", message_hash(repo))
+    git(repo, "checkout", "-q", "main")
+    commit(repo, "more", "Task: none")
+    git(repo, "checkout", "-q", "t/T-2")
+    git(repo, "rebase", "-q", "main")
+    assert judged(repo)["typo"][:2] == (["T-1"], "ledger"), judged(repo)
+    one: Any = trail().of_commit(repo, message_hash(repo))
+    assert (one.tasks, one.source) == (["T-1"], "ledger"), one
+
+
 def test_staged_and_land_keep_a_settled_commit() -> None:
     repo: Path = trail_repo("settled-staged")
     commit(repo, "start", "Task: none")
