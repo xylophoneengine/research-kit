@@ -219,6 +219,46 @@ def test_build_shape() -> None:
     assert [x["id"] for x in u["items"]] == ["DF-1"], u
 
 
+def test_an_event_is_no_decision() -> None:  # D-641: rk set --type keeps the id
+    s1: dict[str, Any] = stage_of(make([
+        *ledger_lines(),
+        ev("2026-03-06T09:00", "set", "D-1", type="event"),
+        ev("2026-03-06T09:00", "set", "D-2", type="event"),
+        add("2026-03-06T09:01", "E-1", "event", "we use tabs", "done", "S-1",
+            owner="user"),
+        ev("2026-03-06T09:02", "set", "E-1", type="decision"),
+        add("2026-03-06T09:03", "E-2", "event", "compact first", "done", "S-1"),
+    ]), "S-1")
+    assert s1["by_type"] == {"E": 3, "T": 2, "D": 1, "DB": 1}, s1
+    assert s1["decided_total"] == 1, s1
+    assert [x["id"] for x in s1["decided"]] == ["E-1"], s1
+
+
+def test_counts_go_by_type_not_by_id() -> None:
+    """Both counts (a stage, the entries without one) of a project whose own type
+    uses the prefix E: a D-n that became an event counts with its events (EV)."""
+    lines: list[str] = [
+        *ledger_lines(),
+        add("2026-03-06T09:00", "E-1", "exam", "algebra", "open", "S-1"),
+        add("2026-03-06T09:01", "EV-1", "event", "compact first", "done", "S-1"),
+        ev("2026-03-06T09:02", "set", "D-2", type="event"),
+        add("2026-03-06T09:03", "E-2", "exam", "physics", "open", ""),
+        add("2026-03-06T09:04", "D-5", "decision", "start", "done", ""),
+        ev("2026-03-06T09:05", "set", "D-5", type="event"),
+    ]
+    with fixture(lines) as (repo, con):
+        (repo / "pm" / "kinds").mkdir()
+        kind: Path = repo / "pm" / "kinds" / "k.md"
+        kind.write_text("<!-- rk:type exam E -->\n")
+        s: dict[str, Any] = story.build(con)
+        assert stage_of(s, "S-1")["by_type"] == {
+            "EV": 2, "T": 2, "D": 1, "DB": 1, "E": 1}, s
+        assert s["unstaged"]["by_type"] == {"DF": 1, "E": 1, "EV": 1}, s
+        # a broken kind file costs the story nothing: rk's own prefixes
+        kind.write_text("<!-- rk:type Bad -->\n")
+        assert stage_of(story.build(con), "S-1")["by_type"]["D"] == 1
+
+
 def test_stage_digest() -> None:
     with fixture() as (_repo, con):
         s: dict[str, Any] = story.build(con)

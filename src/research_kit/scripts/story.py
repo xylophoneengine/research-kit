@@ -138,11 +138,26 @@ def _goal(
     return ("" if _thin(desc) else desc), _ref(spec), _ref(user[0] if user else None)
 
 
-def _counts(ids: list[str]) -> dict[str, int]:
-    """Entries per id prefix (T, D, DB ...): most first, then by prefix."""
+def _prefixes(con: sqlite3.Connection) -> dict[str, str]:
+    """{type: id prefix} of the project, pm/kinds included; rk's own types when a
+    file there cannot be read."""
+    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
+    try:
+        (path,) = _all(con, "SELECT value FROM meta WHERE key = 'ledger_path'")
+        types: dict[str, str] = ledger.known_types(Path(path["value"]).parents[1])
+    except (OSError, ValueError, ledger.LedgerError):
+        types = ledger.BUILTIN_TYPES
+    return types
+
+
+def _counts(
+    ents: list[dict[str, Any]], prefixes: dict[str, str]
+) -> dict[str, int]:
+    """Entries per type, named by its id prefix (T, D, DB ...): most first, then by
+    prefix. Not by the id: `rk set --type` keeps the one of the old type."""
     n: dict[str, int] = {}
-    for i in ids:
-        pre: str = i.rsplit("-", 1)[0]
+    for e in ents:
+        pre: str = prefixes.get(e["type"]) or e["id"].rsplit("-", 1)[0]
         n[pre] = n.get(pre, 0) + 1
     return dict(sorted(n.items(), key=lambda kv: (-kv[1], kv[0])))
 
@@ -263,8 +278,11 @@ def build(
             members.setdefault(e["stage"], []).append(e)
     stage_entries: list[dict[str, Any]] = [e for e in ents if e["type"] == "stage"]
     releases, since_release = _releases(ents, events, ev_rows)
+    prefixes: dict[str, str] = _prefixes(con)
     all_blocks: list[dict[str, Any]] = [
-        _block(s, members.get(s["id"], []), events, imported, cites, releases)
+        _block(
+            s, members.get(s["id"], []), events, imported, cites, releases, prefixes
+        )
         for s in stage_entries
     ]
     blocks: list[dict[str, Any]] = all_blocks
@@ -294,7 +312,7 @@ def build(
         "stages": blocks,
         "unstaged": {
             "entries": len(members.get("", [])),
-            "by_type": _counts([e["id"] for e in members.get("", [])]),
+            "by_type": _counts(members.get("", []), prefixes),
             "items": [  # open ones first, newest first
                 _brief(e) for e in sorted(
                     members.get("", []),
@@ -312,6 +330,7 @@ def _block(
     imported: set[str],
     cites: dict[str, int],
     releases: list[dict[str, Any]],
+    prefixes: dict[str, str],
 ) -> dict[str, Any]:
     """The digest of one stage: window, counts, decisions, what is left."""
     sid: str = s["id"]
@@ -404,7 +423,7 @@ def _block(
         "last": window_days[-1] if window_days else (to or start),
         "claim": claim, "claim8": tok(claim),
         "entries": len(mem),
-        "by_type": _counts([m["id"] for m in mem]),
+        "by_type": _counts(mem, prefixes),
         "active_days": len(window_days),
         "sessions": sess,
         "reopened": reopened,

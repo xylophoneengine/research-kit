@@ -1171,6 +1171,9 @@ def test_then_task_makes_the_task() -> None:
             "add", "decision", "no", "--owner", "user", "--desc", "d", "--because", "b"
         )
         raw_refused(repo, *base, "--then-task", "good", "--then-task", " ")
+        for copied in ("<title>", " <what is to do> "):  # as every other option
+            out = raw_refused(repo, *base, "--then-task", "good", "--then-task", copied)
+            assert "--then-task" in out and "placeholder" in out, out
         raw_refused(repo, *base, "--then-task", "good", "--then", "T-99")
         raw_refused(repo, *base, "--then-task", "good", "--stage", "S-9")
         code, out = lrun_raw(  # supersede: the old decision's line stays beside it
@@ -1313,6 +1316,252 @@ def test_then_stage_is_no_sign_off() -> None:
         assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")[0] == 0
 
 
+def test_set_then_takes_the_old_links_out() -> None:
+    """What an old --then named leaves the links with it, so a decision that once
+    was carried out by a stage does not sign that stage off."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "software-x", "--open")
+        for t in ("a", "b", "c"):
+            lrun(repo, "add", "task", t, "--note", "n")
+
+        def links() -> list[str]:
+            return L.load(repo)["D-1"].links
+
+        assert dec(repo, "build it", "--then", "S-1", "--link", "T-3")[0] == 0
+        assert lrun_raw(repo, "set", "D-1", "--then", "T-1")[0] == 0
+        assert links() == ["T-3", "T-1"], links()
+        lrun(repo, "close", "T-1", "T-2", "T-3", "--note", "n")
+        out: str = raw_refused(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        assert "D-1 does not link S-1" in out, out
+        # an id that stays is kept, one that --link gives in the same call too
+        lrun_raw(repo, "set", "D-1", "--then", "T-1,T-2")
+        assert links() == ["T-3", "T-1", "T-2"], links()
+        lrun_raw(repo, "set", "D-1", "--then", "T-2", "--link", "T-1")
+        assert links() == ["T-3", "T-1", "T-2"], links()
+        # a text names nothing: the old ids leave as well; other fields leave links
+        lrun_raw(repo, "set", "D-1", "--because", "newer")
+        assert links() == ["T-3", "T-1", "T-2"], links()
+        code, out = lrun_raw(repo, "set", "D-1", "--then", "later:the spec")
+        assert (code, links()) == (0, ["T-3", "T-1"]), (out, links())
+        assert out.startswith("updated D-1: then, links "), out
+
+
+# ---- D-641: events: something happened or was said, and that is all
+
+
+def test_event_needs_only_a_title() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "software-x", "--open")
+        code, out = lrun_raw(repo, "add", "event", "compact first")
+        assert (code, out) == (0, "logged E-1: compact first (event, stage S-1)\n"), out
+        e: Entry = L.load(repo)["E-1"]
+        assert (e.type, e.status, e.stage, e.desc) == ("event", "done", "S-1", ""), e
+        assert "checked" not in e.extra and L.proof(e) == "", e
+        assert "checked" not in lrun_raw(repo, "show", "E-1")[1]
+        # what it may carry: an owner, a link, the pin, a desc
+        out = lrun_raw(repo, "add", "event", "we ship on friday", "--owner", "user",
+                       "--link", "E-1", "--pin", "--desc", "Said in the call.")[1]
+        assert out == "logged E-2: we ship on friday (event, stage S-1)\n", out
+        e = L.load(repo)["E-2"]
+        assert e.owner == "user" and e.links == ["E-1"] and e.extra["pin"] is True, e
+        # it is over when it is logged: no open status, no decision option
+        for st in ("open", "running"):
+            out = raw_refused(repo, "add", "event", "x", "--status", st)
+            assert "an event has happened" in out and "add task" in out, out
+        out = raw_refused(repo, "add", "event", "x", "--then", "nothing:n")
+        assert "'x' is an event: " in out and "only on a decision" in out, out
+        for cmd in ("close", "reopen", "shelve", "staged"):
+            out = raw_refused(repo, cmd, "E-1", "--note", "n", "--desc", "d")
+            assert "E-1" in out, (cmd, out)
+        out = raw_refused(repo, "reopen", "E-1", "--note", "n")
+        assert "E-1 is an event" in out and "rk drop E-1" in out, out
+        # logged by mistake: drop, without a desc
+        assert lrun_raw(repo, "drop", "E-1", "--note", "never said")[0] == 0
+        assert L.load(repo)["E-1"].status == "dropped"
+
+
+def test_event_records_commits() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = traced_repo(Path(d))
+        (repo / "one.txt").write_text("1\n")
+        commit_all(repo)
+        one: str = head_of(repo)
+        (repo / "two.txt").write_text("2\n")
+        commit_all(repo)
+        two: str = head_of(repo)
+        code, out = lrun_raw(repo, "add", "event", "typos", "--commit", one,
+                             "--commit", two[:10])
+        assert code == 0, out
+        e: Entry = L.load(repo)["E-1"]
+        assert [x["path"] for x in e.files] == ["one.txt", "two.txt"], e.files
+        assert len(e.commits) == 2 and one.startswith(e.commits[0]), e.commits
+        out = raw_refused(repo, "add", "event", "x", "--commit", "deadbeef")
+        assert "deadbeef" in out, out
+        out = raw_refused(repo, "add", "task", "x", "--note", "n", "--desc", "d",
+                          "--commit", one)
+        assert "--commit" in out and "add event" in out, out
+
+
+def test_event_type_declared_by_the_project() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        kind: Path = repo / "pm/kinds/k.md"
+        assert L.known_types(repo)["event"] == L.BUILTIN_TYPES["event"] == "E"
+        # its own type `event`: an ordinary type of the project, as before
+        for prefix in ("EV", "E"):
+            kind.write_text(f"<!-- rk:type event {prefix} -->\n")
+            assert L.known_types(repo)["event"] == prefix, prefix
+            out: str = raw_refused(repo, "add", "event", "fair")
+            assert "--desc" in out, out
+            assert lrun_raw(repo, "add", "event", "fair", "--desc", "d")[0] == 0
+            eid: str = f"{prefix}-1"
+            assert L.load(repo)[eid].status == "open", eid
+            assert lrun_raw(repo, "close", eid, "--note", "n", "--checked", "c")[0] == 0
+            assert L.proof(L.load(repo)[eid]) == "c", eid
+            assert lrun_raw(repo, "reopen", eid, "--note", "n")[0] == 0
+        lrun(repo, "add", "decision", "use tabs", "--owner", "user")
+        out = raw_refused(repo, "set", "D-1", "--type", "event")
+        assert "pm/kinds/k.md:1 declares <!-- rk:type event E -->" in out, out
+        # its own type with the prefix E: rk's event takes EV
+        kind.write_text("<!-- rk:type exam E -->\n")
+        types: dict[str, str] = L.known_types(repo)
+        assert (types["exam"], types["event"]) == ("E", "EV"), types
+        out = lrun(repo, "add", "exam", "algebra")[1]
+        assert out == "logged E-2: algebra (no stage)\n", out
+        out = lrun_raw(repo, "add", "event", "said so")[1]
+        assert out == "logged EV-2: said so (event, no stage)\n", out
+        # both prefixes taken: a free one, no error; another clash stays refused
+        kind.write_text("<!-- rk:type exam E -->\n<!-- rk:type evening EV -->\n")
+        types = L.known_types(repo)
+        assert len(set(types.values())) == len(types), types
+        assert (types["exam"], types["evening"]) == ("E", "EV"), types
+        kind.write_text("<!-- rk:type exam E -->\n<!-- rk:type essay E -->\n")
+        assert "k.md:2" in raw_refused(repo, "add", "event", "x")
+
+
+def test_event_import_row() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        rows: Path = write_rows(Path(d), [
+            {"type": "event", "title": "we met", "source": "A:1", "owner": "user"},
+        ])
+        code, out = lrun_raw(repo, "import", str(rows))
+        assert code == 0 and "event: 1 (done 1) E-1..E-1" in out, out
+
+
+def test_set_type() -> None:
+    back: tuple[str, ...] = ("--then", "nothing:n", "--because", "b")
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "software-x", "--open")
+        for t in ("start now", "short break", "use tabs"):
+            lrun(repo, "add", "decision", t, "--owner", "user")
+        lrun(repo, "add", "task", "a", "--note", "n")
+        code, out = lrun_raw(repo, "set", "D-1", "D-2", "--type", "event")
+        assert (code, out) == (0, "updated D-1: type (event, stage S-1)\n"
+                               "updated D-2: type (event, stage S-1)\n"), out
+        state: dict[str, Entry] = L.load(repo)
+        assert state["D-1"].type == state["D-2"].type == "event", state
+        listed: str = lrun_raw(repo, "list", "--type", "decision", "--all")[1]
+        assert "D-3" in listed and "D-1" not in listed and "D-2" not in listed, listed
+        assert "D-1" in lrun_raw(repo, "list", "--type", "event", "--all")[1]
+        assert lrun(repo, "add", "decision", "next", "--owner", "lead")[1].startswith(
+            "logged D-4")  # the numbers of the events stay taken
+        # the same type again changes nothing
+        assert lrun_raw(repo, "set", "D-1", "--type", "event")[1] == (
+            "unchanged D-1 (stage S-1)\n")
+        # back: what every decision needs, given now
+        out = raw_refused(repo, "set", "D-1", "--type", "decision")
+        assert "needs --then" in out and "needs --because" in out, out
+        for opt in (back[:2], back[2:]):
+            out = raw_refused(repo, "set", "D-1", "--type", "decision", *opt)
+            assert out.count("needs --") == 1, (opt, out)
+        out = raw_refused(repo, "set", "D-1", "D-2", "--type", "decision")
+        assert "--type decision sets one entry" in out and "needs" not in out, out
+        # whose decision it is, is said each time: an event's owner is only a default
+        out = raw_refused(repo, "set", "D-1", "--type", "decision", *back)
+        assert "needs --owner" in out and "whose decision it is" in out, out
+        assert lrun_raw(repo, "set", "D-3", "--type", "decision")[0] == 0  # is one
+        code, out = lrun_raw(
+            repo, "set", "D-1", "--type", "decision", "--owner", "user", *back)
+        assert code == 0 and out.splitlines()[0].endswith(
+            "(decision of user, stage S-1)"), out
+        e: Entry = L.load(repo)["D-1"]
+        assert (e.type, e.extra["because"]) == ("decision", "b"), e
+        # an event has no desc: asked for, unless given now
+        lrun_raw(repo, "add", "event", "never push")
+        out = raw_refused(repo, "set", "E-1", "--type", "decision", *back)
+        assert "needs --desc" in out, out
+        code, out = lrun_raw(repo, "set", "E-1", "--type", "decision", "--owner",
+                             "user", "--desc", "Nobody pushes but me.", *back)
+        assert code == 0 and L.load(repo)["E-1"].type == "decision", out
+        assert "--then" in raw_refused(repo, "set", "D-2", "--then", "T-1")
+        # only between these two
+        for i, what in (("T-1", "a task"), ("S-1", "a stage")):
+            for to in ("event", "decision"):
+                out = raw_refused(repo, "set", i, "--type", to)
+                assert f"{i} is {what}" in out, (i, to, out)
+        # one refused entry refuses the whole call
+        raw_refused(repo, "set", "D-3", "T-1", "--type", "event")
+        assert L.load(repo)["D-3"].type == "decision"
+
+
+def test_set_type_protects() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "software-x", "--open")
+        for t, more in (
+            ("spec approved", ("--label", "01/SPEC")),
+            ("0.1.0 is out", ("--milestone", "0.1.0")),
+            ("ship it", ("--link", "S-1")),
+            ("old rule", ()),
+            ("plain", ("--link", "S-1", "--label", "01/W1")),
+        ):
+            lrun(repo, "add", "decision", t, "--owner", "user", *more)
+        lrun(repo, "supersede", "D-4", "new rule", "--owner", "user")
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-3")[0] == 0
+        for i, why in (
+            ("D-1", "label 01/SPEC"), ("D-2", "milestone 0.1.0"),
+            ("D-3", "signed off S-1"), ("D-4", "superseded by D-6"),
+            ("D-6", "supersedes D-4"),
+        ):
+            out: str = raw_refused(repo, "set", i, "--type", "event")
+            assert f"{i} stays a decision: " in out and why in out, (i, out)
+        # a stage link alone and another label protect nothing
+        assert lrun_raw(repo, "set", "D-5", "--type", "event")[0] == 0
+
+
+def test_stage_close_lists_candidates() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "software-x", "--open")
+        for t in ("Always run the tests first", "compact now", "let us use tabs",
+                  "the commonly used one", "never mind"):
+            lrun_raw(repo, "add", "event", t)
+        lrun(repo, "add", "task", "tabs", "--note", "n", "--link", "E-3")
+        lrun_raw(repo, "drop", "E-5", "--note", "n")
+        lrun_raw(repo, "add", "event", "only outside of the stage")
+        L.append(repo, lambda s: [L.make_event("lead", "set", "E-6", {"stage": ""})])
+        found: list[Entry] = L.event_candidates(L.load(repo), "S-1")
+        assert [e.id for e in found] == ["E-1", "E-3"], found
+        lrun(repo, "close", "T-1", "--note", "n")
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+        code, out = lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        lines: list[str] = out.splitlines()
+        assert code == 0 and "2 events may be decisions" in lines[-3], out
+        assert "rk set ID --type decision" in lines[-3], out
+        assert lines[-2:] == ["- E-1 Always run the tests first",
+                              "- E-3 let us use tabs (named by T-1)"], out
+        # none: no line
+        lrun(repo, "add", "stage", "software-y", "--open")
+        lrun_raw(repo, "add", "event", "compact")
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-2")
+        out = lrun(repo, "stage-close", "S-2", "--sign-off", "D-2")[1]
+        assert "may be" not in out, out
+
+
 def test_close_checked() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
@@ -1389,6 +1638,32 @@ def test_close_checked() -> None:
         assert lrun_raw(repo, "show", "D-1", "--field", "then")[1] == "T-1\n"
         for key in ("then", "because", "rejected"):  # known, not set here
             assert lrun_raw(repo, "show", "D-2", "--field", key) == (0, ""), key
+
+
+def test_show_field_prints_what_show_prints() -> None:
+    """`state` and `checked` are worked out: --field gives the text of show."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for t in ("a", "b", "c"):
+            lrun(repo, "add", "task", t, "--note", "n", "--desc", "d")
+        lrun_raw(repo, "close", "T-1", "--note", "n")
+        lrun_raw(repo, "close", "T-2", "--note", "n", "--checked", "ran it")
+        lrun(repo, "add", "task", "i", "--imported", "--source", "A:1", "--status",
+             "done")
+        dec(repo, "x", "--then", "T-1")
+        dec(repo, "y", "--then", "T-3")
+        for eid, name, want in (
+            ("T-1", "checked", "done, not checked"), ("T-2", "checked", "ran it"),
+            ("T-4", "checked", "not recorded then"), ("D-1", "state", "carried out"),
+            ("D-2", "state", "to do"),
+        ):
+            assert f"\n{name}: {want}\n" in lrun_raw(repo, "show", eid)[1], eid
+            got: tuple[int, str] = lrun_raw(repo, "show", eid, "--field", name)
+            assert got == (0, f"{want}\n"), (eid, got)
+        # show prints no such line: nothing here either, and no refusal
+        for eid, name in (("T-3", "checked"), ("D-1", "checked"), ("T-1", "state")):
+            assert f"\n{name}: " not in lrun_raw(repo, "show", eid)[1], eid
+            assert lrun_raw(repo, "show", eid, "--field", name) == (0, ""), eid
 
 
 def test_staged_and_land_checked() -> None:
@@ -5685,9 +5960,9 @@ def test_set_status_stage_transitions() -> None:
         assert out == (
             "error: nothing to set (give --title, --owner, --label, --stage, "
             "--status, --note, --note-replace, --desc, --link, --commit, --ref, "
-            "--ref-drop, --before, --after, --pin, --no-pin, --milestone; on a "
-            "decision --then, --then-task, --because or --rejected)\n"
-            # --desc: DB-89; --commit: T-422
+            "--ref-drop, --before, --after, --pin, --no-pin, --milestone, --type; "
+            "on a decision --then, --then-task, --because or --rejected)\n"
+            # --desc: DB-89; --commit: T-422; --type: D-641
             # --pin, --no-pin, --milestone: T-222; --then and the rest: D-636
         ), out
 
@@ -10381,10 +10656,10 @@ def test_ignored_claim_does_not_move_entry_and_doctor_names_it() -> None:  # DB-
 # ---- DB-106 (R14, D-162): add and supersede need --desc, imports exempt -----
 
 
-def test_add_requires_desc_every_type() -> None:
+def test_add_requires_desc_every_type() -> None:  # but an event (D-641)
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
-        for typ in L.BUILTIN_TYPES:
+        for typ in [t for t in L.BUILTIN_TYPES if t != "event"]:
             argv: list[str] = ["add", typ, f"{typ} title", "--owner", "ann",
                                "--note", "n"]
             before: bytes = (repo / L.LEDGER_REL).read_bytes()

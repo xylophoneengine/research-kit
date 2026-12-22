@@ -25,6 +25,7 @@ import math
 import os
 import posixpath
 import re
+import shlex
 import sqlite3
 import sys
 import time
@@ -811,7 +812,9 @@ class _Gate:
         self.con: sqlite3.Connection = con
         self.min_rel: float = min_rel
         self.command: frozenset[str] = command
-        self.n: int = con.execute("SELECT count(*) FROM entries").fetchone()[0]
+        self.n: int = con.execute(  # as `search` counts: no events (D-641)
+            "SELECT count(*) FROM entries WHERE type != 'event'"
+        ).fetchone()[0]
         self._idf: dict[str, float] = {}
 
     def idf(self, term: str) -> float:
@@ -1046,9 +1049,10 @@ def _numbers(found: list[Line]) -> dict[str, float]:
 def _json_block(
     found: list[Line], limit: int, backend: str,
     suspects: list[tuple[str, str]] | None = None,
-    alike: list[list[str]] | None = None,
+    alike: list[list[str]] | None = None, events: int = 0,
 ) -> dict[str, object]:
-    """What `--json` prints: the first `limit` lines (0: all) as dicts."""
+    """What `--json` prints: the first `limit` lines (0: all) as dicts. `events`:
+    how many events match and are left out, a key only when there are any."""
     nums: dict[str, float] = _numbers(found)
     hits: list[dict[str, object]] = []
     for x in found if limit <= 0 else found[:limit]:
@@ -1070,25 +1074,37 @@ def _json_block(
     if suspects is not None:
         out["suspects"] = [list(p) for p in suspects]
         out["same_subject"] = alike or []
+    if events:
+        out["events"] = events
     return out
 
 
 def find_lines(
     con: sqlite3.Connection, text: str, types: tuple[str, ...] = (),
     inforce: bool = False, stage: str = "", sid: str = "",
-    semantic: Provider | None = None,
+    semantic: Provider | None = None, events: bool = False,
 ) -> list[Line]:
     """The lines `rk find` and the viewer's search list, best first: the index
     search (`stage`: a stage reference or '', `sid`: the session whose claimed
-    stage ranks first, `semantic`: the provider, only from `_cmd_find`), a
-    replaced decision moved below its newest. The one copy of these steps."""
+    stage ranks first, `semantic`: the provider, only from `_cmd_find`, `events`:
+    list the type event too), a replaced decision moved below its newest. The one
+    copy of these steps."""
     ix: ModuleType = _index()
     hits: list[Any] = ix.search(
         con, text, types=types, inforce=inforce,
         stage=_stage_ref(con, stage) if stage else "",
         ctx_stage=ix.claimed_stage(con, sid), limit=ALL, semantic=semantic,
+        events=events,
     )
     return _demote(con, [_from_hit(h) for h in hits])
+
+
+def _events_left_out(con: sqlite3.Connection, text: str, stage: str = "") -> int:
+    """How many events the words of `text` match (D-641: a search skips them)."""
+    return len(_index().search(
+        con, text, types=("event",), stage=_stage_ref(con, stage) if stage else "",
+        limit=ALL,
+    ))
 
 
 def _semantic(repo: Path, con: sqlite3.Connection) -> tuple[Provider | None, str]:
@@ -1142,8 +1158,12 @@ def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
     ix: ModuleType = _index()
     con: sqlite3.Connection = ix.open_index(repo)
     try:
-        found: list[Line] = find_lines(con, text, sid=_ledger().session_id())
-        return _json_block(found, limit, ix.backend(con))
+        own: bool = bool(_ledger().own_event(repo))
+        found: list[Line] = find_lines(
+            con, text, sid=_ledger().session_id(), events=own
+        )
+        left: int = 0 if own else _events_left_out(con, text)
+        return _json_block(found, limit, ix.backend(con), events=left)
     finally:
         con.close()
 
@@ -1152,7 +1172,7 @@ def _print_lines(
     found: list[Line], limit: int, backend: str, as_json: bool, what: str,
     explain: bool = False, footer: str = "(--limit 0: all)",
     suspects: list[tuple[str, str]] | None = None,
-    alike: list[list[str]] | None = None, semantic: str = "",
+    alike: list[list[str]] | None = None, semantic: str = "", events: int = 0,
 ) -> int:
     """The result block of find and inforce (frozen shapes, design 3.5).
     `suspects` and `alike` (same-subject groups, the newest last): inforce
@@ -1165,7 +1185,7 @@ def _print_lines(
     shown: list[Line] = found if limit <= 0 else found[:limit]
     nums: dict[str, float] = _numbers(found)
     if as_json:
-        print(json.dumps(_json_block(found, limit, backend, suspects, alike)))
+        print(json.dumps(_json_block(found, limit, backend, suspects, alike, events)))
         return 0
     if not found:
         print(NO_MATCH.format(what=what))
@@ -1205,9 +1225,14 @@ def _cmd_find(a: argparse.Namespace) -> int:
                 failed.append(clip(str(e) or type(e).__name__, 200))
                 raise
 
+        own: bool = bool(_ledger().own_event(repo))
         found: list[Line] = find_lines(
             con, text, (a.type,) if a.type else (), a.in_force, a.stage or "",
-            _sid(a), guarded if provider else None,
+            _sid(a), guarded if provider else None, own,
+        )
+        left: int = (
+            0 if own or a.type or a.in_force
+            else _events_left_out(con, text, a.stage or "")
         )
         backend: str = ix.backend(con)
         why: str = ""  # key set, no blend: --explain says why
@@ -1215,10 +1240,17 @@ def _cmd_find(a: argparse.Namespace) -> int:
             backend += f"+vec:{said}"
         elif failed or not provider:
             why = failed[0] if failed else said
-        return _print_lines(
+        _print_lines(
             found, a.limit, backend, a.json, text, a.explain,
-            "(--limit 0: all; --explain: matched terms)", semantic=why,
+            "(--limit 0: all; --explain: matched terms)", semantic=why, events=left,
         )
+        if left and not a.json:
+            what: str = "1 event also matches" if left == 1 else (
+                f"{left} events also match"
+            )
+            stage: str = f" --stage {a.stage}" if a.stage else ""
+            print(f"{what}: rk find {shlex.quote(text)} --type event{stage}")
+        return 0
     finally:
         con.close()
 

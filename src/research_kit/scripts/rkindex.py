@@ -50,7 +50,8 @@ _T = TypeVar("_T")
 #    (DB-156)
 # 10: an event that sets pin to false has the key `unpin`, not `pin` (DB-162)
 # 11: vectors table, kept like shown
-SCHEMA: int = 11
+# 12: fts.note also holds `because` and `rejected` of a decision (D-636)
+SCHEMA: int = 12
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
@@ -373,6 +374,13 @@ def _is_path(ref: str) -> bool:
     return "://" not in ref and not _NON_PATH_RE.match(ref)
 
 
+def _note_text(d: dict[str, Any]) -> str:
+    """The note of a folded entry as it is searched: with what caused a decision
+    and what it turned down (`because`, `rejected`)."""
+    more: list[object] = [d["extra"].get(k) for k in ("because", "rejected")]
+    return "\n".join([str(d["note"]), *(str(x) for x in more if x)])
+
+
 def _rows(
     pairs: Iterable[tuple[int, Any]],
 ) -> tuple[
@@ -415,7 +423,7 @@ def _rows(
         files += [
             (eid, _norm(str(r), ref=True), "ref") for r in d["refs"] if _is_path(str(r))
         ]
-        fts.append((rid, d["title"], label, d["desc"], d["note"]))
+        fts.append((rid, d["title"], label, d["desc"], _note_text(d)))
     return entries, links, [f for f in files if f[1]], fts
 
 
@@ -776,11 +784,11 @@ def _sets_scan(
     stems: dict[str, str] = {t: _stem(t) for t in ts}
     out: dict[str, tuple[set[int], set[int]]] = {t: (set(), set()) for t in ts}
     for r in con.execute("SELECT rid, title, label, json FROM entries"):
-        d: dict[str, object] = json.loads(r["json"])
+        d: dict[str, Any] = json.loads(r["json"])
         head: set[str] = {
             _stem(w) for w in _WORD_RE.findall(f"{r['title']} {r['label']}".lower())
         }
-        text: str = f"{d.get('desc', '')} {d.get('note', '')}".lower()
+        text: str = f"{d['desc']} {_note_text(d)}".lower()
         body: set[str] = {_stem(w) for w in _WORD_RE.findall(text)}
         for t, s in stems.items():
             if s in head:
@@ -915,21 +923,27 @@ def _fuse(
 def search(
     con: sqlite3.Connection, text: str, *, types: tuple[str, ...] = (),
     inforce: bool = False, stage: str = "", ctx_stage: str = "", limit: int = 20,
-    semantic: SemanticProvider | None = None,
+    semantic: SemanticProvider | None = None, events: bool = False,
 ) -> list[Hit]:
     """Entries ranked for `text` by the one formula of design 3.3, on either
     backend. `types`, `inforce` and `stage` filter; `ctx_stage` only weighs.
     An exact mention (id, label, a path in `files`) gives rel 1 and leads
     Hit.terms with the MENTION prefix; the matched query terms follow, and
-    Hit.head holds those of them that matched in the title or label."""
+    Hit.head holds those of them that matched in the title or label. Entries of
+    type event (D-641) are as good as absent, also for the weight of a term,
+    without `events` or "event" in `types`."""
     rows: dict[int, sqlite3.Row] = {
         r["rid"]: r for r in con.execute(f"SELECT {_COLS} FROM entries")
+        if events or r["type"] != "event" or "event" in types
     }
     mentions, rest = _mentions(con, text, rows)
     ts: list[str] = terms(rest)
-    sets: dict[str, tuple[set[int], set[int]]] = (
-        _sets_fts(con, ts) if backend(con) == "fts5" else _sets_scan(con, ts)
-    ) if ts else {}
+    sets: dict[str, tuple[set[int], set[int]]] = {
+        t: (anywhere & rows.keys(), head & rows.keys())
+        for t, (anywhere, head) in (
+            _sets_fts(con, ts) if backend(con) == "fts5" else _sets_scan(con, ts)
+        ).items()
+    } if ts else {}
     idf: dict[str, float] = {
         t: math.log(1.0 + len(rows) / len(sets[t][0])) for t in ts if sets[t][0]
     }

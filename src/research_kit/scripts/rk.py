@@ -62,6 +62,9 @@ imported entries are exempt):
       recorded as ref; [--open] opens it at once, [--follows S-m] gives it a
       suffix letter, [--before S-n | --after S-n] place it among the planned
       stages)
+      (add event: something happened or was said, and that is all: a title is
+      enough, status done; [--commit HASH]... stores the files of commits that
+      need no task; rk find leaves events out)
   rk start ID [ID ...] [--owner NAME] [--branch NAME] [--desc TEXT]
       (several IDs: no --branch or --desc, any refusal refuses all;
       refused for an entry of a planned or shelved stage; lifecycle: start ->
@@ -120,7 +123,11 @@ imported entries are exempt):
       [--before S-n | --after S-n] [--commit HASH]...   (--commit stores
       that commit's files on one entry of any status, a done one too, e.g.
       merged work closed without them; --ref-drop removes a ref; the history
-      keeps it; --status and --before/--after are for stages: shelved and
+      keeps it; [--type event|decision] makes decisions events, or one event a
+      decision, with --owner, --then, --because and a desc; the id stays;
+      refused for a spec, a milestone, a sign-off and a superseding or
+      superseded decision;
+      --status and --before/--after are for stages: shelved and
       dropped need --note; only stage-open opens, only stage-close closes;
       several IDs take only --owner, --stage, --note, --link and --ref)
       [--then WHAT]... [--then-task TITLE]... [--because TEXT]
@@ -190,7 +197,8 @@ imported entries are exempt):
   rk stage-close S-n --sign-off D-m [--ref PATH]...
       (runs the doctor checks of S-n first: refuses on a missing ref or
       stage folder, prints the soft findings, then closes; the hard checks
-      run again under the ledger lock)
+      run again under the ledger lock; then lists the events of the stage that
+      may be decisions)
   rk reref OLD NEW [--dry-run]   (after moving files: every ref
       starting with OLD gets NEW instead, on all entries incl. imported and
       done ones; all or nothing, refused if a new path does not exist)
@@ -217,7 +225,8 @@ each command prints its options with --help):
   rk find TEXT... [--type T] [--in-force] [--stage S] [--limit N]
       [--json] [--explain]   (ranked; a line is `<ID> <state> <0.00-1.00>
       <title> [pin,S-n]`; no hit: one line `no match for: ...` naming what to
-      try)
+      try; events are left out: a last line counts those that match, --type
+      event lists them; --json: key "events")
   rk inforce [TEXT...] [--file PATH] [--stage S] [--pinned]
       [--limit N] [--json]   (decisions in force: type decision, status done;
       a `suspect:` line per one that another decision says it replaces)

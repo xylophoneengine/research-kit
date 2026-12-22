@@ -132,7 +132,7 @@ def test_table_and_schema() -> None:
             assert cols == [
                 ("id", 1), ("model", 2), ("dim", 0), ("text_hash", 0), ("v", 0)
             ], cols
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 11
+            assert con.execute("PRAGMA user_version").fetchone()[0] == rkindex.SCHEMA
         finally:
             con.close()
 
@@ -213,7 +213,7 @@ def test_rows_survive_and_drop() -> None:
         con.close()
         con = rkindex.open_index(repo)
         try:
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 11
+            assert con.execute("PRAGMA user_version").fetchone()[0] == rkindex.SCHEMA
             assert len(stored(con)) == n, "kept by a schema change"
         finally:
             con.close()

@@ -502,6 +502,69 @@ def test_find_json_keys() -> None:  # contract 6
         assert none["hits"] == [] and none["total"] == 0, none
 
 
+def test_find_names_hidden_events() -> None:  # D-641
+    with repo_dir() as repo:
+        seeded(repo)
+        plain: str = ok(repo, "find", "wrapper")
+        for t in ("compact first", "compact later", "compact the wrapper"):
+            led(repo, "add", "event", t, sid=S1)
+        out: list[str] = ok(repo, "find", "compact").splitlines()
+        assert out[-1] == "3 events also match: rk find compact --type event", out
+        assert not any(x.startswith("E-") for x in out), out
+        out = ok(repo, "find", "wrapper", "--explain").splitlines()
+        assert out[-1] == "1 event also matches: rk find wrapper --type event", out
+        assert ok(repo, "find", "wrapper").splitlines()[:-1] == plain.splitlines()
+        got: dict[str, Any] = json.loads(ok(repo, "find", "compact", "--json"))
+        assert got["events"] == 3 and got["hits"] == [], got
+        assert recall.find_data(repo, "compact", 20) == got  # the viewer's search
+        # the printed command shows them, with the words and the stage as given
+        listed: list[str] = ok(repo, "find", "compact", "--type", "event").splitlines()
+        assert sorted(x.split(" ")[0] for x in listed) == ["E-1", "E-2", "E-3"], listed
+        out = ok(repo, "find", "compact first", "--stage", "S-1").splitlines()
+        assert out[-1] == (
+            "3 events also match: rk find 'compact first' --type event --stage S-1"
+        ), out
+        # none: no line and no key; events are never in force
+        for argv in (("viewer",), ("compact", "--stage", "S-2"),
+                     ("compact", "--in-force"), ("compact", "--type", "task")):
+            assert "also match" not in ok(repo, "find", *argv), argv
+            assert "events" not in json.loads(ok(repo, "find", *argv, "--json")), argv
+
+
+def test_find_lists_the_events_of_a_project_that_declares_the_type() -> None:
+    with repo_dir() as repo:
+        (repo / "pm" / "kinds" / "k.md").write_text("<!-- rk:type event EV -->\n")
+        led(repo, "add", "event", "harbour fair", "--desc", "d")
+        out: str = ok(repo, "find", "harbour")
+        assert out.startswith("EV-1 open ") and "also match" not in out, out
+        got: dict[str, Any] = recall.find_data(repo, "harbour", 20)
+        assert got["total"] == 1 and "events" not in got, got
+
+
+def test_brief_and_pointers_skip_events() -> None:  # a pinned event is in neither
+    with repo_dir() as repo:
+        seeded(repo)
+        led(repo, "add", "event", "the viewer stays read only, says the ledger",
+            "--owner", "user", "--pin", "--ref", "src/a.py", sid=S1)
+        led(repo, "add", "decision", "the viewer may write the ledger, pinned",
+            "--owner", "user", "--desc", "d", "--pin", "--ref", "src/a.py", sid=S1)
+        led(repo, "set", "D-11", "--type", "event", sid=S1)
+        for text in (
+            ok(repo, "brief", "--sid", S1), ok(repo, "inforce", "--limit", "0"),
+            ok(repo, "inforce", "viewer", "--limit", "0"),
+            ok(repo, "inforce", "--file", "src/a.py", "--limit", "0"),
+            recall.pointers(repo, S1, PROMPT),
+            recall.pointers(repo, S2, "what did D-8 say, and E-1 and D-11"),
+            recall.pointers(repo, "cccccccc", PROMPT, "question"),
+            recall.file_pointers(repo, S1, "src/a.py"),
+        ):
+            assert text and "E-1" not in text and "D-11" not in text, text
+        # what a compact keeps: the brief and the session's own decisions
+        block: str = recall.session_block(repo, S1, "compact", 9500)
+        named: list[str] = [x for x in block.splitlines() if x.startswith("- ")]
+        assert named and not {"E-1", "D-11"} & set(ids_of(named)), block
+
+
 def test_find_explain() -> None:
     with repo_dir() as repo:
         seeded(repo)

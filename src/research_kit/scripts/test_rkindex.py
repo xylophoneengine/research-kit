@@ -224,7 +224,7 @@ def test_index_dir_rule() -> None:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert Path(db_file(con)).resolve() == (base / key / "index.sqlite")
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 11
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 12
             # 3: denied wordings are no link (crit1 N1); 4: a denial anywhere in
             # the clause, narrower "no longer" and "was D-n" (DB-138); 5: "instead
             # of", e.g., questions, conditions, quotes (DB-139..DB-143); 6: one
@@ -234,7 +234,8 @@ def test_index_dir_rule() -> None:
             # 9: only a stand-alone day number before "May" is a date (DB-156);
             # 10: an event that sets pin to false has the key `unpin` (DB-162)
             # 11: vectors table, kept like shown
-            assert rkindex.SCHEMA == 11
+            # 12: because and rejected of a decision are searched
+            assert rkindex.SCHEMA == 12
             if os.name == "posix":
                 assert (base / key).stat().st_mode & 0o777 == 0o700
         finally:
@@ -897,6 +898,76 @@ def test_semantic_fusion() -> None:
         assert rkindex.search(con, q, ctx_stage="S-1", semantic=broken) == lexical
         assert rkindex.search(con, q, ctx_stage="S-1", semantic=empty) == lexical
         assert rkindex.search(con, q, types=("debt",), semantic=provider) == []
+
+
+def test_search_skips_events() -> None:  # D-641
+    """Events are left out by word, by an exact mention and by meaning, and do not
+    change the numbers of the others; events=True and types=("event",) find them."""
+    more: list[dict[str, object]] = [
+        add(20, "E-1", "event", "storage talk", "done", refs=["src/a.py"]),
+        add(21, "E-2", "event", "storage again", "done", pin=True),
+        add(22, "D-6", "decision", "storage pause", "done"),
+        ev(23, "set", "D-6", {"type": "event"}),
+    ]
+    found: set[str] = {"E-1", "E-2", "D-6"}
+
+    def provider(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
+        cos: dict[str, float] = {"E-1": 0.9, "D-6": 0.8, "D-5": 0.7}
+        return [(i, cos[i]) for i, _ in docs if i in cos]
+
+    for fts in ("1", "0"):
+        with repo_dir() as repo:
+            os.environ["RK_INDEX_FTS"] = fts
+            fixture(repo)
+            con: sqlite3.Connection = rkindex.open_index(repo)
+            try:
+                before: list[Any] = rkindex.search(con, "storage src/a.py")
+                put(repo, more)
+                rkindex.sync(con, repo)
+                assert rkindex.search(con, "storage src/a.py") == before, fts
+                assert rkindex.search(con, "what is E-1?") == []
+                near_by: list[Any] = rkindex.search(con, "storage", semantic=provider)
+                assert "D-5" in ids(near_by) and not found & set(ids(near_by)), near_by
+                for hits in (
+                    rkindex.search(con, "storage", types=("event",)),
+                    rkindex.search(con, "storage", types=("event",), semantic=provider),
+                ):
+                    assert set(ids(hits)) == found, hits
+                every: list[str] = ids(rkindex.search(con, "storage", events=True))
+                assert found < set(every) and "D-4" in every, every
+                force: list[Any] = rkindex.search(con, "storage", inforce=True)
+                assert "D-4" in ids(force) and "D-6" not in ids(force), force
+            finally:
+                con.close()
+
+
+def test_search_reads_because_and_rejected() -> None:
+    """The user's words of a decision are searched; an index of an older rk, which
+    does not hold them, is rebuilt when it is opened."""
+    said: dict[str, object] = add(
+        20, "D-6", "decision", "one more ruling", "done",
+        because="user: 'the harbour is closed'", rejected="a ferry",
+    )
+    for fts in ("1", "0"):
+        with repo_dir() as repo:
+            os.environ["RK_INDEX_FTS"] = fts
+            fixture(repo)
+            put(repo, [said])
+            con: sqlite3.Connection = rkindex.open_index(repo)
+            try:
+                assert ids(rkindex.search(con, "harbour")) == ["D-6"], fts
+                assert ids(rkindex.search(con, "ferry")) == ["D-6"], fts
+                if rkindex.backend(con) == "fts5":  # as rk 0.3.8 left it
+                    con.execute("DELETE FROM fts")
+                con.execute("PRAGMA user_version = 11")
+            finally:
+                con.close()
+            con = rkindex.open_index(repo)
+            try:
+                assert ids(rkindex.search(con, "harbour")) == ["D-6"], fts
+                assert con.execute("PRAGMA user_version").fetchone()[0] == 12
+            finally:
+                con.close()
 
 
 # ---- item 4: file and related lookups, session reads -------------------------
