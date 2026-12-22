@@ -116,18 +116,33 @@ class Config(unittest.TestCase):
             for rule in ("'**Mode:** local'", "'Web API credentials: not set'", "STOP"):
                 self.assertIn(rule, out)
 
-    def test_a_wrong_setting_stays_a_fail(self) -> None:
-        bad: list[tuple[dict[str, object], dict[str, str]]] = [
-            ({"env": {**GOOD, "ZOTERO_API_KEY": "secret"}}, {}),
-            ({"env": {**GOOD, "ZOTERO_LOCAL": "false"}}, {}),
-            ({"env": {"ZOTERO_LOCAL": "true"}}, {"ZOTERO_API_KEY": "secret"}),
+    def test_a_wrong_setting_fails_only_under_claude_code(self) -> None:
+        """The file is Claude Code's: for another tool its lines are warnings that say
+        so, and the verdict still names what stays unchecked."""
+        bad: list[tuple[dict[str, object], dict[str, str], str]] = [
+            ({"env": {**GOOD, "ZOTERO_API_KEY": "secret"}}, {}, "mcp-key-mask"),
+            ({"env": {**GOOD, "ZOTERO_LOCAL": "false"}}, {}, "mcp-local"),
+            ({"env": {"ZOTERO_LOCAL": "true"}}, {"ZOTERO_API_KEY": "secret"},
+             "mcp-key-mask"),
         ]
-        for server, env in bad:
-            for tool in ("claude-code", "codex"):
+        for server, env, name in bad:
+            rc, out = self.verdict(server, RK_HARNESS="claude-code", **env)
+            self.assertEqual(rc, 1, out)
+            self.assertTrue(self.line(out, name).startswith("FAIL"), out)
+            self.assertIn("VERDICT: ASK_USER", out)
+            self.assertNotIn("secret", out)
+            for tool in ("codex", "vibe"):
                 rc, out = self.verdict(server, RK_HARNESS=tool, **env)
-                self.assertEqual(rc, 1, out)
-                self.assertIn("VERDICT: ASK_USER", out)
+                self.assertEqual(rc, 0, out)
+                row: str = self.line(out, name)
+                self.assertTrue(row.startswith("WARN"), out)
+                self.assertIn("Claude Code's config, not this tool's", row)
+                self.assertNotIn("FAIL", out)
+                self.assertIn(
+                    "VERDICT: OK (shell side, MCP mode and web key unchecked)", out)
                 self.assertNotIn("secret", out)
+
+    def test_files_to_zotero_org_fail_in_every_tool(self) -> None:
         for server2 in (None, {"env": GOOD}):  # files that would go to zotero.org
             rc, out = self.verdict(server2, "zotero", RK_HARNESS="codex")
             self.assertEqual(rc, 1, out)

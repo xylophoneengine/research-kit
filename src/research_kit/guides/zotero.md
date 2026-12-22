@@ -127,7 +127,7 @@ itself, as `rk run -- pdftotext ...` (no sandbox there: to the lead too).
   says, past R7 and R9.
 - `attach_mode="none"` always: the default "auto" uploads an OA PDF.
 - `if_exists="file"`: idempotent; an existing DOI match only gets the tag.
-  The default "duplicate" creates duplicates.
+  Always name it: `"duplicate"` creates duplicates.
 - Metadata comes from Crossref, not from your list: titles may differ.
 - No verified DOI: do not guess (a guessed arXiv ID once created a stray
   item). arXiv: `source="10.48550/arXiv.<id>"` only with a verified ID.

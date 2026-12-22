@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-12-22a -->
+<!-- research-kit: 2026-12-22b -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 Working method for every project kind (paper, software, reverse engineering, experiment, thesis), from research-kit. Everything above "Project appendix" is replaced on sync: never edit it in a repo copy; repo lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one per kind in the appendix kinds block; they add to this file, never relax it. Details live in `rk guide <topic>`; a moved section leaves a line in its old spot saying where it went. Each rule carries a reason so a later session can judge an edge case. Placeholders: `<ID>` = project id, `NN` = stage number, `<kind>`, `<topic>`.
@@ -23,7 +23,7 @@ Moved to `rk guide setup`: first-session steps (root rules-file pointer, credent
 - **Teamlead** = main session. Plans, briefs, integrates, reports; discusses goals and issues with the user. Session model weaker than the expert tier line for this tool (no such line: skip this): say so in one line, continue. Anyone writes ledger entries, only through `rk`; the lead logs decisions, opens and closes tasks.
 - **One-on-one** (default) = the lead works with the user, no team, and may do everything itself; one-off subagents optional. All rules below stay. A rule naming a teammate (runs a check, drafts, moves a file): the lead does it. No critic unless the user asks. At a review step with no reviewer named yet, the lead asks via ASK who reviews (the user, a one-off critic, or the lead), recommended option first; a reviewer the user already named stands ("you alone" = the lead), no question. Tests and evidence checks still apply. Why: most work needs no team, and an uncalled one spends the user's budget and attention.
 - **Team** = named teammates spawned per task, only when the user invokes one: asks for a "team" or names roles ("send juniors", "get a critic"). One team per stage or work package. Delegate work that would crowd the lead's context (a long run, a wide search, a many-file build) or needs a second, unanchored view; small work stays with the lead. The lead may run the final checks itself. Why: the lead's context is scarce; execution inside it crowds out judgement.
-- **Teammate and subagent commands**: a teammate runs only a read-only or temp-only line, a test run, one rk command or a temp-folder script (may pipe into grep, head, tail, wc), or `rk run -C <worktree> -- <cmd>`; no guard approves it (the permission check may prompt); in a ledger repo every other line goes to the lead as plain lines in a file (guard teammate-line, `rk caps`). The lead runs one plain command per call and `rk teardown` alone. Why: a teammate's prompt can sit unseen.
+- **Teammate and subagent commands**: a teammate runs only a read-only or temp-only line, a test run, one rk command or a temp-folder script (may pipe into grep, head, tail, wc), or `rk run [-C <task worktree>] -- <cmd>`; no guard approves it (the permission check may prompt); in a ledger repo every other line goes to the lead as plain lines in a file (guard teammate-line, `rk caps`). The lead runs one plain command per call and `rk teardown` alone. Why: a teammate's prompt can sit unseen.
 
 ## 2. Teams (only when the user invokes one, 1)
 
@@ -225,7 +225,7 @@ The appendix `Mode:` line decides.
 - `full` = everything above. Never downgrade a repo with closed stages.
 <!-- /rk:when -->
 <!-- rk:when light -->
-- `light`: no stage folders, no stage tables, no close checklist (a kind file's stage table is a checklist only). Kept: roles, one-on-one by default, teams and critics when the user invokes one (1), Done when per work package (in its handoff or task note), evidence tags, the ledger (no stage entries), `pm/logs/`, handoffs, waste, git policy. Critic reviews go to `pm/logs/team/<run>-<token>/`. Why: small repos need the discipline, not the paperwork.
+- `light`: no stage folders, no stage tables, no close checklist (a kind file's stage table is a checklist only; where it says to open a stage or names core 3.x, work on a task: talk the design through with the user and log their yes as a user decision, no label). Kept: roles, one-on-one by default, teams and critics when the user invokes one (1), Done when per work package (in its handoff or task note), evidence tags, the ledger (no stage entries), `pm/logs/`, handoffs, waste, git policy. Critic reviews go to `pm/logs/team/<run>-<token>/`. Why: small repos need the discipline, not the paperwork.
 - Upgrade with `rk upgrade` (`rk guide setup`; adds `pm/stages/`, switches `Mode:` to full); first full stage takes the next free NN.
 <!-- /rk:when -->
 

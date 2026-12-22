@@ -115,9 +115,9 @@ on Linux) that lets it write only inside that worktree and the temp folders, so
 any script may run
 there; caches go to a temp folder of the run, and a commit fails (the worktree's
 git folder lies in the main repo). `uv run` works there only in a project that is
-synced, and a new worktree has no `.venv`: ask the user for a yes to `uv sync` there
-(core 6: the user owns the environment) before you send the brief, and again when its
-dependencies change (after any other edit of `pyproject.toml` the teammate can use
+synced, and a new worktree has no `.venv`: ask the user to run `uv sync` there (the
+line with the worktree's absolute path, in its own message; core 6: agents never
+install) before you send the brief, and again when its dependencies change (after any other edit of `pyproject.toml` the teammate can use
 `uv run --no-sync`). A teammate without a task worktree (a critic) runs the repo's own
 test and lint commands (AGENTS.md appendix), e.g. `uv run pytest`, as
 `rk run -- sh -c 'cd <folder under review> && <line>'`: it writes only to the temp
@@ -127,7 +127,8 @@ localhost included; name lookups only on macOS, none on Linux), no Unix sockets,
 on macOS no Mach services, Apple Events or launchd jobs. So installs and downloads
 (pip, npm, uv sync), ssh, a local test server and daemon tools (podman, docker, tmux,
 D-Bus, systemd-run, ssh-agent) fail inside it with the command's own error
-(`Operation not permitted`, not an rk run refusal): such a line comes to you. Python's multiprocessing Manager fails too, and
+(`Operation not permitted`, not an rk run refusal): such a line comes to you, and an
+install goes on to the user. Python's multiprocessing Manager fails too, and
 on Linux with Python 3.14+ so does the default process pool (forkserver; the fork
 start method works). Not limited: the temp folders,
 which every session shares (read a teammate's temp script before you run it), and

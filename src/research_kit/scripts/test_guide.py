@@ -515,6 +515,23 @@ def test_template_line_32_holds_without_an_expert_tier_line() -> None:  # DB-245
         assert n <= 24_576, (setup, n)
 
 
+def test_no_text_lets_an_agent_install() -> None:
+    """Core 6: agents never install, not after a yes either. Before each install
+    command in a guide or template stands that the user runs it."""
+    command: re.Pattern[str] = re.compile(
+        r"`(?:uv (?:sync|add|pip|tool (?:install|upgrade))|pipx? install|npm (?:ci|install))")
+    by_user: re.Pattern[str] = re.compile(
+        r"\busers?\b[^.;]{0,40}\b(?:runs?|installs?|updates?)\b")
+    hits: int = 0
+    for f in sorted([*(PKG / "guides").glob("*.md"), *(PKG / "template").rglob("*.md")]):
+        text: str = _flat(f.read_text(encoding="utf-8"))
+        for m in command.finditer(text):
+            hits += 1
+            before: str = text[max(0, m.start() - 80):m.start()]
+            assert by_user.search(before), (f.name, before + m.group())
+    assert hits >= 3, hits  # brief, setup, sync
+
+
 def test_development_guide_names_a_dev_rk_under_codex_and_opencode() -> None:  # DB-253
     text: str = (REPO / "guide" / "development.md").read_text(encoding="utf-8")
     for s in ("login-shell", "uv tool install", "RK_BIN", "opencode service restart"):
@@ -735,7 +752,7 @@ def test_menu_guide_in_every_tool() -> None:  # DB-288
             assert f"`{s}`" in out, (h, s)
         for t in ("setup", "sync", "close", "compaction", "viewer"):
             assert f"`rk guide {t}`" in out, (h, t)
-        assert "**Close a stage** (hide it when `Mode: light`" in out, h
+        assert "(hide it when `Mode: light` and no stage is open)" in out, h
         for s in (alias, "~/.claude/commands/rk.md", ".rk-alias-declined"):
             assert (s in out) == (h == "claude-code"), (h, s)
 

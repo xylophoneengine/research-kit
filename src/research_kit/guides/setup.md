@@ -85,8 +85,8 @@ refusal that needs the user's yes tells them to run the line in their own termin
      first line starting `meaning-based search needs onnxruntime 1.32` means
      this machine cannot run it: show that line instead of asking. A `runtime:`
      line starting `meaning-based search needs onnxruntime, tokenizers and
-     numpy` means the `uv tool install` line it names comes first: say so in
-     the question.
+     numpy` means the user first runs the `uv tool install` line it names: say so
+     in the question.
 <!-- rk:for claude-code -->
    Two AskUserQuestion calls (at most four questions each): kinds
    (`multiSelect: true`), mode, git policy, local only; then the global note and
@@ -94,7 +94,7 @@ refusal that needs the user's yes tells them to run the line in their own termin
 <!-- /rk:for -->
 2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator|integrator> --pm <local|tracked>`. `integrator` needs `--pm local`; put the session name into the `Integrator:` line init writes. Exit 1 = already initialised (then `add-kind`, `upgrade` or `sync`) or unknown kind: tell the user, stop. `AGENTS.md` gets only the rules for the chosen policy, mode and pm setting. An existing repo switches policy with `sync <repo_dir> --git <policy> --write`, which changes the rules too; an edit of the appendix line alone does not.
    Search model yes: `rk semantic on --repo <repo_dir>`, show its last lines (an
-   install line for the `semantic` extra: show it, word search works meanwhile).
+   install line for the `semantic` extra: the user runs it, word search works meanwhile).
 <!-- rk:for claude-code -->
    Global note yes: `rk global-rules --write`; never without that yes.
 <!-- /rk:for -->

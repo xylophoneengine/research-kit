@@ -4,7 +4,8 @@
 Claude Code: `/rk-close` runs this guide.
 <!-- /rk:for -->
 
-Full mode only (light has no stage entries: say so and stop). `rk` = the
+Light mode opens no stages: no open stage in `rk list --type stage` = say so and stop;
+one still open there (from an older rk) is closed with this checklist. `rk` = the
 installed command (not on PATH: the line the session start block prints).
 
 1. Name the stage being closed: the open stages are

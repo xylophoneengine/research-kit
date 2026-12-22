@@ -58,7 +58,8 @@ bash scripts/test-release-check.sh           # tests for the gate
 
 The gate stops at the first failure: plugin and `rk` versions differ or were
 not bumped; a changed template without a new stamp; an `AGENTS.md` over 24 KiB as
-`rk` writes it for any setup (git policy, mode, pm setting); a plugin file, README or guide page that names a core file by
+`rk` writes it for any setup (git policy, mode, pm setting), without the lines `rk init`
+adds to the appendix; a plugin file, README or guide page that names a core file by
 path; a scan of what a push publishes for personal data (home paths, email
 addresses, secrets); any test suite under `adapters/`, `scripts/` or
 `src/`, or one outside them; `claude plugin validate`. To release, bump `src/research_kit/VERSION`

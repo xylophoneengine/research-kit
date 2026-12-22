@@ -1,4 +1,4 @@
-<!-- research-kit-kind reverse-eng: 2026-12-21a -->
+<!-- research-kit-kind reverse-eng: 2026-12-22a -->
 # Kind: reverse-eng
 
 Applies to reimplementing a vendor-closed component (driver, protocol, file
@@ -72,5 +72,5 @@ first-of-its-kind device or when a lab run cannot be repeated.
 - Calibration and config files from the vendor are inputs: document each format as its own note and probe it with a script.
 
 Optional static-analysis MCP: `https://github.com/morluto/rea` (MIT). Vet it
-before installing; it covers static analysis of binaries and firmware only,
+before the user installs it; it covers static analysis of binaries and firmware only,
 no live capture. Nothing here depends on it.

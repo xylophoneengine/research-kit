@@ -58,7 +58,7 @@ way the command reaches no program outside that could write for it: no network
 no Unix sockets, and on macOS no Mach services
 but a short list, no Apple Events or launchd jobs. Installs and downloads (pip, npm,
 uv sync), ssh and tools that talk to a daemon (podman, docker, tmux, D-Bus)
-therefore fail inside it with `Operation not permitted` and go to the lead. So does
+therefore fail inside it with `Operation not permitted` and go to the lead, an install on to you. So does
 Python's multiprocessing Manager, and on Linux with Python 3.14+ the default process
 pool (forkserver; the fork start method works). On macOS `ps` (setuid) cannot start
 inside it (`Operation not permitted`), so lookups of other processes by command line

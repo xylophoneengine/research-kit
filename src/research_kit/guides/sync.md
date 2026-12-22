@@ -75,8 +75,8 @@ A rule of the template `AGENTS.md` for some setups only stands between the lines
 Names: `user`, `orchestrator`, `integrator`; `full`, `light`; `tracked`, `local`. Names of
 one group mean "or", groups mean "and" (`orchestrator integrator tracked`). Begin a git
 policy rule with the policy's name (`user commits`: ...): where the policy is unknown,
-the parts of all of them are written. Every written setup must stay within 24 KiB (the
-release gate checks it).
+the parts of all of them are written. Every written setup must stay within 24 KiB,
+without the lines `rk init` adds to the appendix (the release gate checks it).
 <!-- rk:for claude-code -->
 Claude Code plugin update: `/plugin` -> update, after `rk` (the plugin's hooks need
 the newer rk).
