@@ -1,6 +1,6 @@
 // The page the viewer opens on (T-522, D-637): what happened since the last visit, then one
-// chapter per stage with its why and its result; a click on a stage opens its thread, the way
-// from its decisions to the work and the proof. It draws what story.py computed.
+// chapter per stage with its why and its result; its last line opens its thread, the way from
+// its decisions to the work and the proof. It draws what story.py computed.
 import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { EntryIndex, IdLink, Linked } from "@/components/IdLink";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -491,7 +491,14 @@ function ThreadView({ sid, ledger, ids }: { sid: string; ledger: Ledger; ids: Se
 
 // ---- chapters -----------------------------------------------------------------------
 
-// a stage's head line, its lines and, once opened, its thread; `sid` "": outside a stage
+const Arrow = ({ open }: { open: boolean }) => (
+  <span aria-hidden="true" className="inline-block w-4 text-muted-foreground">
+    {open ? "▾" : "▸"}
+  </span>
+);
+
+// a stage: its title folds all below the head; its thread opens from the last line, since it asks
+// git. `sid` "": outside a stage there is only the thread, so the title opens that.
 function Section({
   sid,
   title,
@@ -507,7 +514,8 @@ function Section({
   ledger: Ledger;
   ids: Set<string>;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!children);
+  const [thread, setThread] = useState(!children);
   return (
     <section data-chapter={sid} className={BOX}>
       <div className={HEAD + " flex flex-wrap items-center gap-x-2 gap-y-1 text-sm"}>
@@ -515,20 +523,34 @@ function Section({
           <button
             type="button"
             aria-expanded={open}
-            title={`${open ? "hide" : "show"} the decisions, their work and how it was checked`}
             className="text-left break-words underline-offset-2 hover:underline"
             onClick={() => setOpen(!open)}
           >
-            <span aria-hidden="true" className="inline-block w-4 text-muted-foreground">
-              {open ? "▾" : "▸"}
-            </span>
+            <Arrow open={open} />
             {title}
           </button>
         </h3>
         {head}
       </div>
-      {children}
-      {open && <ThreadView sid={sid} ledger={ledger} ids={ids} />}
+      {open && (
+        <>
+          {children}
+          {children && (
+            <h4 className="border-t bg-muted/50 text-sm font-medium">
+              <button
+                type="button"
+                aria-expanded={thread}
+                className="w-full px-3 py-1.5 text-left underline-offset-2 hover:underline"
+                onClick={() => setThread(!thread)}
+              >
+                <Arrow open={thread} />
+                Decisions, their work and how it was checked
+              </button>
+            </h4>
+          )}
+          {thread && <ThreadView sid={sid} ledger={ledger} ids={ids} />}
+        </>
+      )}
     </section>
   );
 }

@@ -485,15 +485,16 @@ describe("chapters", () => {
         commits: [{ short: evil, date: "2026-12-22", subject: evil, mark: evil }] })] })],
     });
     const v = await open();
-    await click(v.container.querySelector('[data-chapter="S-10"] button[aria-expanded]') as Element);
+    await click(toggle(v, "S-10"));
     expect(v.container.querySelector("[data-thread]")).toBeTruthy();
     expect(v.container.querySelector("img, b")).toBeNull();
     expect(text(v, "[data-thread]")).toContain(evil);
   });
 });
 
+// what opens a stage's thread: a line of its own; outside a stage there is nothing else, so the title does
 const toggle = (v: RenderResult, sid: string): HTMLElement =>
-  v.container.querySelector(`[data-chapter="${sid}"] h3 button`) as HTMLElement;
+  v.container.querySelector(`[data-chapter="${sid}"] ${sid ? "h4" : "h3"} button`) as HTMLElement;
 
 describe("threads", () => {
   beforeEach(() => {
@@ -516,7 +517,24 @@ describe("threads", () => {
     });
   });
 
-  test("a click on a stage opens the way from its decisions to the proof, in place", async () => {
+  test("the title of a stage folds all of it but its head; opened again it is as it was", async () => {
+    server.story = story({ stages: [block("S-10", { title: "08-tools", chapter: chapter({ why: "One tool for all." }) })] });
+    const v = await open();
+    const b = v.container.querySelector('[data-chapter="S-10"] h3 button') as HTMLElement;
+    expect(b.getAttribute("aria-expanded")).toBe("true");
+    expect(text(v, '[data-chapter="S-10"]')).toContain("One tool for all.");
+    await click(toggle(v, "S-10"));
+    await click(b);
+    expect(b.getAttribute("aria-expanded")).toBe("false");
+    expect(v.container.querySelector('[data-chapter="S-10"]')?.children.length).toBe(1);
+    const s = text(v, '[data-chapter="S-10"]');
+    for (const want of ["08-tools", "S-10", "12 Dec – 22 Dec"]) expect(s, want).toContain(want);
+    await click(b);
+    expect(text(v, '[data-chapter="S-10"]')).toContain("One tool for all.");
+    expect(text(v, "[data-thread]")).toContain("the git hook");
+  });
+
+  test("a line of the stage opens the way from its decisions to the proof, in place", async () => {
     const v = await open();
     const b = toggle(v, "S-10");
     expect(b.getAttribute("aria-expanded")).toBe("false");
