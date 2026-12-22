@@ -431,12 +431,15 @@ def commits(repo: Path, state: dict[str, Any], older: bool = False) -> list[Comm
     return _judged(repo, state, older)[0]
 
 
-def commits_of(repo: Path, eid: str, branches: bool = True) -> list[str]:
+def commits_of(
+    repo: Path, eid: str, branches: bool = True, merges: bool = True
+) -> list[str]:
     """Short hashes, oldest first, of the commits whose Task: line names `eid`, since
     the trail started: on the base branch and (`branches`) on its own open ones,
-    t/<eid>.... A merge commit only when no other commit names it: the rest is what it
-    brought in, and git does not say whether that came from the base. A config that
-    does not parse: none (rk close works without it)."""
+    t/<eid>.... A merge commit only when no other commit names it, and not without
+    `merges` (the entry has commits already): the rest is what it brought in, and git
+    does not say whether that came from the base. A config that does not parse: none
+    (rk close works without it)."""
     try:
         since: datetime | None = _since(repo)
         refs: list[str] = [_base(repo), *([f"--branches=t/{eid}*"] if branches else [])]
@@ -450,7 +453,8 @@ def commits_of(repo: Path, eid: str, branches: bool = True) -> list[str]:
             f"--grep={eid}", *refs, here=True,
         ) or [] if eid in (_line_ids(r.body) or [])
     ]  # fmt: skip
-    return [r.short for r in raws if " " not in r.parents] or [r.short for r in raws]
+    own: list[str] = [r.short for r in raws if " " not in r.parents]
+    return own or [r.short for r in raws if merges]
 
 
 def changes(repo: Path, shorts: list[str], old: str = "") -> dict[str, object]:

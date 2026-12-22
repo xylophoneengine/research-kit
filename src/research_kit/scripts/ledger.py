@@ -5874,6 +5874,7 @@ def trace_fields(
     f: dict[str, Any] = {}
     files: list[dict[str, object]] = e.files
     commits: list[str] = e.commits
+    again: list[str] = []
     if not hashes and a.cmd in ("staged", "land"):
         f = _trace_branch(
             repo, e, getattr(a, "branch", None), getattr(a, "base", None),
@@ -5885,18 +5886,23 @@ def trace_fields(
                 kept: list[str] = LOAD[0]("rk_trail", "trail.py").given(
                     repo, e, commits
                 )
+                # its files are read again below: the last trace of the branch may have
+                # stored them as its own; a commit gone from git leaves what is stored
+                again = [h for h in kept if _short(repo, h)]
+                gone: list[str] = [h for h in kept if h not in again]
                 here: set[object] = {x["path"] for x in files}
                 files = [*files, *(
-                    x for x in e.files if x["commit"] in kept and x["path"] not in here
+                    x for x in e.files if x["commit"] in gone and x["path"] not in here
                 )]
-                commits = _union(commits, kept)
+                commits = _union(commits, gone)
                 f.update(files=files, commits=commits)
     if not hashes and LOAD:  # close: _warn_unmerged after the write
-        hashes = [
+        known: list[str] = [*commits, *again]
+        hashes = [*again, *(
             h for h in LOAD[0]("rk_trail", "trail.py").commits_of(
-                repo, e.id, a.cmd == "staged"
-            ) if not any(h.startswith(c) or c.startswith(h) for c in commits)
-        ]
+                repo, e.id, a.cmd == "staged", not known
+            ) if not any(h.startswith(c) or c.startswith(h) for c in known)
+        )]
     if hashes:
         new: tuple[list[dict[str, object]], list[str]] = _trace_commits(repo, hashes)
         if new[1]:  # more commits join those already recorded

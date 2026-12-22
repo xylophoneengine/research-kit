@@ -1554,6 +1554,21 @@ def test_what_came_from_main_is_not_the_work_of_a_task() -> None:
         e: Any = entry(repo, "T-2")
         assert [x["path"] for x in e.files] == ["two.txt"], (land, e.files)
         assert two[:7] in e.commits, (land, e.commits)
+        # its own commit may lack a line, as one from before the trail started does
+        git(repo, "checkout", "-q", "-b", "t/T-1")
+        put(repo, "one.txt", "1\n")
+        git(repo, "commit", "-q", "--no-verify", "-m", "one")
+        rk_out(repo, "staged", "T-1", *TASK)
+        git(repo, "checkout", "-q", "main")
+        put(repo, "news.txt", "1\n")
+        commit(repo, "news on main", "Task: none")
+        git(repo, "checkout", "-q", "t/T-1")
+        git(repo, "merge", "-q", "--no-edit", "main")
+        git(repo, "checkout", "-q", "main")
+        git(repo, "merge", "-q", land, "--no-edit", "t/T-1")
+        rk_out(repo, "land", "T-1", *TASK)
+        e = entry(repo, "T-1")
+        assert [x["path"] for x in e.files] == ["one.txt"], (land, e.files)
     # a task with nothing but the merge has the merge
     git(repo, "checkout", "-q", "-b", "feature")
     put(repo, "big.txt", "1\n")
@@ -1597,6 +1612,43 @@ def test_staged_and_land_keep_a_settled_commit() -> None:
     assert typo[:7] in e.commits, e.commits
     assert sorted(x["path"] for x in e.files) == paths, e.files
     assert judged(repo)["typo"][0] == ["T-1"], judged(repo)["typo"]
+
+
+def test_staged_reads_the_files_of_a_kept_commit_again() -> None:
+    """The branch trace stores a file without a hash. Once the branch no longer holds
+    it, the commit given by hand does: landed in parts, or taken back on the branch."""
+    repo: Path = trail_repo("landed-in-parts")
+    commit(repo, "start", "Task: none")
+    git(repo, "checkout", "-q", "-b", "t/T-1")
+    put(repo, "one.txt", "1\n")
+    commit(repo, "one")
+    rk_out(repo, "staged", "T-1", *TASK)
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--squash", "t/T-1")
+    git(repo, "commit", "-q", "-m", "T-1: first part")
+    part: str = message_hash(repo)
+    rk_out(repo, "set", "T-1", "--commit", part)
+    git(repo, "checkout", "-q", "t/T-1")
+    git(repo, "rebase", "-q", "main")
+    put(repo, "two.txt", "1\n")
+    commit(repo, "two")
+    rk_out(repo, "start", "T-1")
+    rk_out(repo, "staged", "T-1", *TASK)
+    e: Any = entry(repo, "T-1")
+    assert part in e.commits, e.commits
+    assert sorted(x["path"] for x in e.files) == ["one.txt", "two.txt"], e.files
+    # the branch changes a file of the commit given by hand, then takes that back
+    put(repo, "one.txt", "1\n2\n")
+    commit(repo, "more")
+    rk_out(repo, "start", "T-1")
+    rk_out(repo, "staged", "T-1", *TASK)
+    put(repo, "one.txt", "1\n")
+    commit(repo, "less")
+    rk_out(repo, "start", "T-1")
+    rk_out(repo, "staged", "T-1", *TASK)
+    e = entry(repo, "T-1")
+    assert part in e.commits, e.commits
+    assert sorted(x["path"] for x in e.files) == ["one.txt", "two.txt"], e.files
 
 
 def main() -> int:
