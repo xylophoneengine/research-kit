@@ -58,12 +58,12 @@ for b in $from; do
       case $named in *" Created from "*) start=${named#* }; start=${start%% *} ;; esac
       named=${named#*@\{}; named=${named%%\}*} ;;
   esac
-  start=$start:pm/ledger.jsonl
+  start=${start:+$start:pm/ledger.jsonl}  # never `:pm/...`: git reads that in the index
   git cat-file -e "$start" 2>/dev/null && here=$(git show "$start" | moves) || start=
   may=
   for x in $moved; do
     if [ -n "$start" ]; then
-      case " $(echo $here) " in *" $x "*) continue ;; esac
+      case "$(echo $here) " in *"=${x#*=} "*) continue ;; esac
     else
       at=$(git rev-parse --since="${x%=*}")
       [ "$named" -lt "${at#--max-age=}" ] || continue
