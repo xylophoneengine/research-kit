@@ -298,9 +298,14 @@ def _declared(repo: Path) -> list[tuple[str, str]]:
 def own_event(repo: Path) -> str:
     """Where the project declares a type `event` itself ("FILE:LINE declares ..."),
     "" when it does not. That is an ordinary type of its own, and rk's event (D-641)
-    does not exist there."""
+    does not exist there. A file in pm/kinds/ that cannot be read: nothing counts as
+    declared (whoever needs the types gets the error from `known_types`)."""
+    try:
+        lines: list[tuple[str, str]] = _declared(repo)
+    except (OSError, ValueError):  # ValueError: not UTF-8
+        return ""
     return next(
-        (f"{where} declares {x.rstrip()}" for where, x in _declared(repo)
+        (f"{where} declares {x.rstrip()}" for where, x in lines
          if x.startswith("<!-- rk:type event ")), "",
     )
 
@@ -1245,8 +1250,8 @@ def _then_fields(
     f: dict[str, object],
 ) -> list[dict[str, object]]:
     """--then and --then-task of decision `eid`: puts `then` into `f`, its ids into
-    the `links` of `f` in place of those of the `then` it replaces, and returns the
-    add lines of the tasks that --then-task makes, for the same write. Nothing
+    the `links` of `f`, where a stage of the `then` it replaces leaves, and returns
+    the add lines of the tasks that --then-task makes, for the same write. Nothing
     given: nothing done."""
     if not a.then and not a.then_task:
         return []
@@ -1300,8 +1305,12 @@ def _then_fields(
     f["then"] = said[0] if said else ", ".join(dict.fromkeys(ids))
     links: object = f.get("links", old.links if old else [])
     have: list[str] = links if isinstance(links, list) else []
-    # set: what only the old `then` named leaves, but for what --link gives now
-    gone: set[str] = set(then_ids(old) if old else []) - set(_links(state, a.link))
+    # set: a stage of the old `then` leaves, else the decision could sign it off later
+    # (not one that --link gives now); another id may be a link given by hand
+    gone: set[str] = {
+        i for i in (then_ids(old) if old else [])
+        if i in state and state[i].type == "stage"
+    } - set(_links(state, a.link))
     now: list[str] = _union([x for x in have if x not in gone or x in ids], ids)
     if ids or now != have:
         f["links"] = now
@@ -1704,6 +1713,13 @@ def _shown_with_claim(state: dict[str, Entry], e: Entry) -> str:
     return shown_status(state, e) + (f" {sid_token(e.claim)}" if e.claim else "")
 
 
+def _line_word(e: Entry, word: str, own: str) -> str:
+    """`word`, the status in a line that does not name the type: `event` in place of
+    `done` for rk's event (D-641), which would read like a decision. `own`:
+    `own_event` of the repo."""
+    return "event" if e.type == "event" and word == "done" and not own else word
+
+
 def _has_status(state: dict[str, Entry], e: Entry, status: str) -> bool:
     """`--status` match: the shown status; a claimed stage shows running but is
     stored open, so --status open lists it too (DB-111 F3)."""
@@ -1975,6 +1991,7 @@ def format_list(
     limit: int,
     include_closed: bool,
     status: str | None = None,
+    own: str,
 ) -> str:
     opens, shown = list_rows(
         state, type_=type_, owner=owner, stage=stage,
@@ -2014,9 +2031,10 @@ def format_list(
         if e.status == "planned":  # forecast and entries, as in STATUS.md (D-56)
             m: int = _open_entries(state, e)
             title = f"{fc.get(e.id, '~?')} {title} ({m} entr{'y' if m == 1 else 'ies'})"
+        word: str = _line_word(e, _shown_with_claim(state, e), own)
         lines.append(
             _clip(
-                f"{e.id:<5} {_shown_with_claim(state, e):<{sw}} {e.owner[:8]:<8} "
+                f"{e.id:<5} {word:<{sw}} {e.owner[:8]:<8} "
                 f"{age(_since(e), now):>4}  {title}"
             )
         )
@@ -3182,9 +3200,9 @@ def _stage_status(
 
 
 def _check_retype(state: dict[str, Entry], e: Entry, to: str) -> None:
-    """Refuse `set --type` on an entry that is neither a decision nor an event, and
-    on a decision that rk itself or a reader looks for: a spec, a release, the
-    sign-off of a stage, one end of a replacement."""
+    """Refuse `set --type` on an entry that is neither a decision nor an event, on a
+    decision that rk itself or a reader looks for (a spec, a release, the sign-off of
+    a stage, one end of a replacement), and on one that still has work to do."""
     if e.type not in ("decision", "event"):
         raise LedgerError(
             f"{e.id} is {_a(e.type)}: --type makes a decision an event or an event "
@@ -3211,6 +3229,18 @@ def _check_retype(state: dict[str, Entry], e: Entry, to: str) -> None:
     ]
     if why:
         raise LedgerError(f"{e.id} stays a decision: {'; '.join(why)}")
+    if decision_state(state, e) == "to do":  # an event has no state: forgotten there
+        now: dict[str, str] = {
+            i: shown_status(state, state[i]) if i in state else "open"
+            for i in then_ids(e)
+        }
+        left: list[str] = [
+            f"{i} {s}" for i, s in now.items() if s in (*OPEN_STATUSES, "planned")
+        ]
+        raise LedgerError(
+            f"{e.id} has work to do: {', '.join(left) or e.extra['then']}; settle it "
+            f"first (rk set {e.id} --then ...) or keep it a decision"
+        )
 
 
 def _cmd_set(a: argparse.Namespace) -> int:
@@ -4063,6 +4093,7 @@ def _cmd_list(a: argparse.Namespace) -> int:
             limit=_nonneg(LIST_LIMIT if a.limit is None else a.limit, "--limit"),
             include_closed=a.all,
             status=a.status,
+            own=own_event(repo),
         )
     )
     return 0
@@ -4101,10 +4132,11 @@ def _cmd_show(a: argparse.Namespace) -> int:
             for line in lines:
                 print(line)
         return 0
+    own: str = own_event(repo)
     for i, e in enumerate(entries):
         if i:
             print()
-        _show_one(e, state, events, _notes().show_lines(repo, e.id, state))
+        _show_one(e, state, events, _notes().show_lines(repo, e.id, state), own)
     return 0
 
 
@@ -4161,6 +4193,7 @@ def _show_one(
     state: dict[str, Entry],
     events: list[tuple[int, dict[str, object]]],
     notes: list[str],
+    own: str,
 ) -> None:
     hide: str = "" if e.unclaimed or not _paused_reason(e, events) else "reason"
     more: dict[str, str | bool] = {**e.extra, "checked": proof(e)}
@@ -4205,10 +4238,8 @@ def _show_one(
         print("linked:")
         for lid in linked:
             x: Entry | None = state.get(lid)
-            print(
-                _clip(f"  {lid} {_shown_with_claim(state, x)}: {x.title}") if x
-                else f"  {lid} unknown"
-            )
+            word: str = _line_word(x, _shown_with_claim(state, x), own) if x else ""
+            print(_clip(f"  {lid} {word}: {x.title}") if x else f"  {lid} unknown")
     for line in notes:  # SHOW-NOTES: the live viewer notes linking this entry
         print(line)
     print("history:")
@@ -4275,9 +4306,11 @@ def _cmd_search(a: argparse.Namespace) -> int:
     ]
     limit: int = _nonneg(a.limit, "--limit")
     cap: list[Entry] = hits[:limit] if limit else hits
+    own: str = own_event(repo)
     for e in cap:
         src: str = f" [src {e.extra['source']}]" if _imported(e) else ""
-        print(f"{e.id} {_shown_with_claim(state, e)}: {e.title}{src}")
+        word: str = _line_word(e, _shown_with_claim(state, e), own)
+        print(f"{e.id} {word}: {e.title}{src}")
     if len(cap) < len(hits):
         print(_more(len(hits) - len(cap)))
     return 0
@@ -4289,6 +4322,7 @@ def _cmd_recent(a: argparse.Namespace) -> int:
     state: dict[str, Entry] = fold(events)
     if a.n < 1:
         raise LedgerError("-n must be at least 1")
+    own: str = own_event(repo)
     seen: set[str] = set()
     for _, ev in reversed(events):
         eid: str = str(ev["id"])
@@ -4299,7 +4333,7 @@ def _cmd_recent(a: argparse.Namespace) -> int:
         print(
             _clip(
                 f"{str(ev['ts'])[:16]} {ev['who']} {ev['ev']} {eid} "
-                f"{e.status}: {e.title}"
+                f"{_line_word(e, e.status, own)}: {e.title}"
             )
         )
         if len(seen) == a.n:

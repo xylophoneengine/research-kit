@@ -1188,6 +1188,34 @@ def test_trace_path() -> None:
     assert "no entry names this path" in story.render_trace(none)
 
 
+def test_trace_path_names_the_events_behind_a_task() -> None:  # D-641
+    """A decision that became an event is still the reason of the task, under the
+    label that the trace of the task gives it."""
+    lines: list[str] = [
+        *trace_lines(),
+        ev("2026-01-08T09:00", "set", "D-2", type="event"),
+        add("2026-01-08T09:01", "D-5", "decision", "a ruling", "done", "S-1"),
+        add("2026-01-08T09:02", "E-1", "event", "said so", "done", "S-1"),
+        add("2026-01-08T09:03", "T-3", "task", "third", "done", "S-1",
+            links=["E-1", "D-5", "T-1"], files=[{
+                "path": "src/new.py", "old": "", "status": "A", "add": 1, "del": 0,
+                "commit": "fff1234"}]),
+        add("2026-01-08T09:04", "E-2", "event", "after it", "done", "S-1",
+            links=["T-3"]),
+    ]
+    with fixture(lines) as (_repo, con):
+        old: dict[str, Any] = story.trace(con, "src/store.py")
+        new: dict[str, Any] = story.trace(con, "src/new.py")
+        task: dict[str, Any] = story.trace(con, "T-1", side="up", depth=1)
+    d2: dict[str, Any] = node_of(old, "D-2")
+    assert (d2["parent"], d2["label"], d2["type"]) == ("T-1", "EARLIER", "event"), d2
+    assert d2["label"] == node_of(task, "D-2")["label"], task["nodes"]
+    assert "      EARLIER: D-2 event " in story.render_trace(old), old["nodes"]
+    # beside a decision, which keeps its label; no task, and nothing logged later
+    assert [(n["id"], n["label"]) for n in new["nodes"]] == [
+        ("T-3", "CHANGED BY"), ("D-5", "RULED BY"), ("E-1", "EARLIER")], new["nodes"]
+
+
 def test_trace_main_cli() -> None:
     with fixture(trace_lines()) as (repo, _con):
         out: io.StringIO = io.StringIO()

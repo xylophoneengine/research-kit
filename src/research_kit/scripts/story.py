@@ -1165,9 +1165,9 @@ def trace(
     side walked `depth` steps in time order (a neighbour created before a node is
     upstream of it, after is downstream); the supersede chain inline; stages are
     never walked. Path: the entries that name the file (changed it, renamed it or
-    cite it), newest first, each with the decisions it links to. Caps: TRACE_NODES
-    nodes in all; a node with more than HUB links is listed but not walked through
-    (`cut`). Raises KeyError for an id that is not in the ledger."""
+    cite it), newest first, each with the decisions and events behind it. Caps:
+    TRACE_NODES nodes in all; a node with more than HUB links is listed but not
+    walked through (`cut`). Raises KeyError for an id that is not in the ledger."""
     ents, nbr = _graph(con)
     if ID_RE.match(root):
         if root not in ents:
@@ -1273,7 +1273,8 @@ def _trace_path(
     nbr: dict[str, set[str]],
     path: str,
 ) -> dict[str, Any]:
-    """Entries that name `path`, newest first, with the decisions behind them."""
+    """Entries that name `path`, newest first, with the decisions and events behind
+    them (a decision may have become an event, D-641)."""
     norm: str = re.sub(r"^(\./)+", "", path.replace("\\", "/"))
     hits: dict[str, str] = {}
     for r in con.execute("SELECT id, kind FROM files WHERE path = ?", (norm,)):
@@ -1302,14 +1303,14 @@ def _trace_path(
         node["commit"] = mine[0]["commit"] if mine else ""
         nodes.append(node)
         for n in sorted(nbr[i], key=lambda x: ents[x]["first_line"]):
-            if (ents[n]["type"] != "decision" or n in seen
+            if (ents[n]["type"] not in ("decision", "event") or n in seen
                     or ents[n]["first_line"] > e["first_line"]):
-                continue  # the rulings behind it: decisions created before it
+                continue  # what is behind it was created before it
             if len(nodes) >= TRACE_NODES:
                 cut.append({"id": n, "why": "node cap"})
                 continue
             seen.add(n)
-            nodes.append(_tnode(ents[n], 2, "up", "RULED BY", i))
+            nodes.append(_tnode(ents[n], 2, "up", _label("up", e, ents[n]), i))
             edges.append({"a": n, "b": i})
     traced: int = sum(1 for k in hits.values() if k != "ref")
     return {

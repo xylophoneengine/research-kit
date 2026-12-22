@@ -541,6 +541,17 @@ def test_find_lists_the_events_of_a_project_that_declares_the_type() -> None:
         assert got["total"] == 1 and "events" not in got, got
 
 
+def test_find_answers_beside_an_unreadable_kind_file() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        led(repo, "add", "event", "compact first", sid=S1)
+        want: str = ok(repo, "find", "compact")
+        assert "1 event also matches" in want, want
+        (repo / "pm" / "kinds" / "k.md").write_bytes(b"\xff\xfe not UTF-8\n")
+        assert ok(repo, "find", "compact") == want
+        assert recall.find_data(repo, "compact", 20)["events"] == 1
+
+
 def test_brief_and_pointers_skip_events() -> None:  # a pinned event is in neither
     with repo_dir() as repo:
         seeded(repo)
