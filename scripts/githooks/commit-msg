@@ -13,7 +13,9 @@ text=$(printf '%s\n' "$all" | git stripspace --strip-comments) || exit 0
 # Signed-off-by: lines: no line then. The file of `git commit -t` is not known here.
 t=$(git config --type=path commit.template) && [ -f "$t" ] &&
   t=$(git stripspace --strip-comments < "$t") || t=
-printf '%s\n' "${text#"$t"}" |
+# Cut off only where it stands: macOS's sh looks for it in all of a long text, slowly.
+case "$text" in "$t"*) own=${text#"$t"} ;; *) own=$text ;; esac
+printf '%s\n' "$own" |
   grep -qvE '^(Signed-off-by: .*|[[:space:]]*)$' || exit 0
 # a typed line stays
 printf '%s\n' "$text" |

@@ -405,6 +405,20 @@ def test_unchanged_template_gives_up() -> None:
         assert message(repo) == want, message(repo)
 
 
+def test_long_message_with_a_template() -> None:
+    """30,000 lines took macOS's sh 20 s, as it looked for the template in them."""
+    repo: Path = new_repo("long-message")
+    (repo / "tpl.txt").write_text("Why:\n\nWhat:\n")
+    git(repo, "config", "commit.template", "tpl.txt")
+    long: str = "".join(f"line {i} of a big squash merge\n" for i in range(30000))
+    msg: Path = repo / "msg.txt"
+    for text in (long, "Why:\n\nWhat:\n" + long):
+        msg.write_text(text)
+        subprocess.run(["sh", str(copy_file(repo)), str(msg)], cwd=repo, check=True,
+                       timeout=8)  # fmt: skip
+        assert msg.read_text() == f"{text}\nTask: T-5\n"
+
+
 def test_sign_off_alone_gives_up() -> None:
     """`git commit -s`: to git a message of Signed-off-by: lines only is empty."""
     closed: Path = script("closed.sh", "#!/bin/sh\nexit 0\n")

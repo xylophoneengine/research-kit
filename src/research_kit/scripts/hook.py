@@ -53,9 +53,14 @@ import shlex
 import sys
 import time
 import warnings
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
+from types import ModuleType
 
+# rk.py's loader of a file next to it, put here when rk.py loads this file (DB-172): for
+# trail.TASK_LINE alone, which has no copy here; the ledger is reached as said above
+LOAD: list[Callable[[str, str], ModuleType]] = []
 # The hook's Python runs on Windows: native (win32), or MSYS / Cygwin under Git Bash
 # (their sys.platform is "msys" / "cygwin" and os.name is "posix").
 WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name == "nt"
@@ -270,6 +275,11 @@ COMMIT_DENY: str = (
     "git pull stops over it, run the same pull with --autostash."
 )
 COMMIT_TIME: float = 3.0  # seconds all git calls of the commit guard share on a line
+# what a commit that names no task adds to the call (_Judge._task, D-645); an id in its
+# first line and in the branch t/T-n by the rule of the commit-msg hook (trail.HOOK):
+# T-5 and T-5-fix, not T-5x and X-T-5
+COMMIT_HINT: str = "this commit names no task: rk trail --settle <hash>=T-<n>|none"
+TASK_ID: str = r"T-[1-9][0-9]*(?![A-Za-z0-9])"
 # The guard refuses only what it understands whole: with an option, a variable or a
 # config key that is not listed here, other files may go in, so the commit passes. Left
 # out on purpose: --amend, --dry-run, --patch, --interactive, and git add's --force,
@@ -306,11 +316,12 @@ QUIET: frozenset[str] = frozenset({
 })
 RK_LEDGER: frozenset[str] = frozenset({
     "add", "close", "doctor", "drop", "find", "inforce", "land", "list", "recent",
-    "set", "shelve", "show", "staged", "start", "supersede",
+    "search", "set", "shelve", "show", "stage-result", "staged", "start", "supersede",
+    "trail",
 })
 # those of them that start git, and git starts what its config names (core.fsmonitor on
 # ls-files, a filter's clean on status); `rk set --commit` does too (_harmless)
-RK_GIT: frozenset[str] = frozenset({"close", "doctor", "land", "staged"})
+RK_GIT: frozenset[str] = frozenset({"close", "doctor", "land", "staged", "trail"})
 # more rk commands that start no program; not handoff (it starts rk and git), run,
 # teardown and ui
 RK_NOTES: frozenset[str] = frozenset({
@@ -1997,6 +2008,13 @@ class _Judge:
         self.unsure: bool = False
         self.taken: set[str] = set()
         self.by: float = 0.0  # when the commit guard's time on this line ends
+        self.places: dict[str, tuple[str, str] | None] = {}  # _place's answers
+        # the hint (_task): a commit names no task; the branch may be another by then;
+        # the heredoc bodies of the command judged now and what a $( ) of its line gives
+        # (_doc_sub), None: a word of the line reads otherwise than _Lexer shows it
+        self.untold: bool = False
+        self.switched: bool = False
+        self.texts: tuple[list[str], str | None] | None = None
         self.work: list[int] = [0]
         self.seen: set[tuple[str, bool, bool]] = set()  # judged once (crit1 B1)
 
@@ -2039,6 +2057,9 @@ class _Judge:
                 for f in [*c.targets, *_written(c.argv, win)]:
                     self.ledger = self.ledger or guarded_file(f) or ""
         cmds: list[_Cmd] = [c for _, pipe in pipes for c in pipe]
+        said: str | None = _doc_sub(top, [c for insub, p in pipes if insub for c in p])
+        # $'x\ny' and PowerShell's "x`ny": _Lexer drops the escape and keeps the n
+        odd: bool = bool(re.search(r"\$'[^']*\\", text)) or (ps and "`" in text)
         plain: bool = all(_text_only(c.argv, win) for c in cmds)
         runner: bool = any(_runs_code(c.argv, win) for c in cmds)
         harmless: bool = False
@@ -2082,6 +2103,7 @@ class _Judge:
                 self.deny = self.deny or opaque
                 for ln in wl:
                     self.line(ln, depth + 1)
+                self.texts = None if odd else (c.bodies, said)
                 self._simple(c.argv, depth, win)
                 nets, capped = _net(c.words, c.argv, win)
                 if capped:
@@ -2382,6 +2404,7 @@ class _Judge:
             )
         elif sub in ("checkout", "restore", "switch"):
             over, settle = _overwritten(sub, more, cwd, self.fed)
+            self.switched = self.switched or not (over or sub == "restore")
             if over is not None and _would_lose(over, cwd, settle):
                 what: str = " ".join(over).replace(SUB, "...") or "every tracked file"
                 self.loses = True
@@ -2414,14 +2437,19 @@ class _Judge:
                     f"deletes branch {_operands(more)} (git refuses if it is not "
                     "merged); keeps the files and the commits on other branches"
                 )
+        elif sub == "branch" and any(_flag(w, "mM", "--move") for w in more):
+            self.switched = True  # the branch may have another name now
         elif sub == "add":
             specs: tuple[list[str], bool] | None = _add_paths(more)
             if specs is None or self.fed or not cwd:
                 self.unsure = True
             elif specs[0]:
                 self.added.append((cwd, *specs))
-        elif sub == "commit" and not self.unsure:
-            self._commit(more, cwd)
+        elif sub == "commit":
+            with contextlib.suppress(Exception):  # a hint never makes a commit ask
+                self._task(more, cwd)
+            if not self.unsure:
+                self._commit(more, cwd)
 
     def _ran(self, c: _Cmd, win: bool) -> None:
         """What command `c` of the line means for a later git commit on it (_commit):
@@ -2450,25 +2478,62 @@ class _Judge:
             ):
                 self.unsure = True
 
+    def _place(self, cwd: str) -> tuple[str, str] | None:
+        """(the top folder of the git repo at `cwd`, its file HEAD), asked once a line;
+        None while a merge, cherry-pick, revert, rebase or am is unfinished, and where
+        git cannot tell."""
+        if cwd not in self.places:
+            self.by = self.by or time.monotonic() + COMMIT_TIME
+            rc, out = _git_out(cwd, ["rev-parse", "--show-toplevel", *(
+                w for name in ("HEAD", *GIT_BUSY) for w in ("--git-path", name)
+            )], self.by)
+            top, *files = out.splitlines() or [""]
+            head, *busy = [os.path.join(cwd, p) for p in files] or [""]
+            known: bool = rc == 0 and not any(os.path.exists(p) for p in busy)
+            self.places[cwd] = (top, head) if known else None
+        return self.places[cwd]
+
+    def _task(self, words: list[str], cwd: str) -> None:
+        """`git commit <words>` in `cwd`: sets `untold` when it names no task: no id in
+        the first line of its message, no Task: line, no branch t/T-n. No opinion where
+        the line does not show the message, on an amend, in a repo without a ledger,
+        and where _place has none."""
+        got: _CommitWords | None = _commit_paths(words)
+        if got is None or not cwd or self.fed or self.texts is None or not LOAD:
+            return
+        text: str = _commit_text(got[3], *self.texts)
+        first: str = next((ln for ln in text.split("\n") if ln.strip()), "")
+        if not first or re.search(rf"(?<![A-Za-z0-9-]){TASK_ID}", first) or re.search(
+            LOAD[0]("rk_trail", "trail.py").TASK_LINE, text, re.M
+        ):
+            return
+        place: tuple[str, str] | None = None if self.switched else self._place(cwd)
+        if place is None or _ledger_root(place[0]) is None:
+            return
+        try:
+            head: str = Path(place[1]).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        # .invalid: a repo whose branches are not in files (reftable) hides them so
+        self.untold = self.untold or not re.match(
+            rf"ref: refs/heads/(\.invalid$|t/{TASK_ID})", head, re.M
+        )
+
     def _commit(self, words: list[str], cwd: str) -> None:
         """`git commit <words>` in `cwd`: sets `alone` when it would hold the ledger and
         nothing else, counting what is staged, what -a or its paths take, and what
         git adds before it on the line stage. No opinion on an amend, on a commit that
         takes the ledger out of git, while a merge, cherry-pick, revert, rebase or am
         is unfinished, and where git cannot tell."""
-        got: tuple[bool, bool, list[str]] | None = _commit_paths(words)
+        got: _CommitWords | None = _commit_paths(words)
         self.unsure = True  # until its files are known
         if got is None or not cwd or self.fed:
             return
-        every, include, paths = got
-        self.by = self.by or time.monotonic() + COMMIT_TIME
-        rc, out = _git_out(cwd, ["rev-parse", "--show-toplevel", *(
-            w for name in GIT_BUSY for w in ("--git-path", name)
-        )], self.by)
-        top, *busy = out.splitlines() or [""]
-        if rc != 0 or not os.path.isfile(os.path.join(top, LEDGER_FILE)) or any(
-            os.path.exists(os.path.join(cwd, p)) for p in busy
-        ):
+        every, include, paths, _ = got
+        if any(SHELL_WORD.search(p) for p in paths):
+            return
+        place: tuple[str, str] | None = self._place(cwd)
+        if place is None or not os.path.isfile(os.path.join(place[0], LEDGER_FILE)):
             return
         tree: dict[str, str] | None = _changes(cwd, [":/"], self.by)
         if tree is None:  # a slow git: not asked again for each git add
@@ -2530,12 +2595,18 @@ def _changes(
     return {e[3:]: e[:2] for e in out.split("\0") if e} if rc == 0 else None
 
 
-def _commit_paths(words: list[str]) -> tuple[bool, bool, list[str]] | None:
-    """(-a, -i, the paths) of `git commit <words>`; None with an option that is not
-    known (COMMIT_FLAGS, COMMIT_VALUE) and for a path the shell still changes."""
+_CommitWords = tuple[bool, bool, list[str], list[tuple[str, str]]]
+
+
+def _commit_paths(words: list[str]) -> _CommitWords | None:
+    """(-a, -i, the paths, the options that have a value: a letter or --name, value) of
+    `git commit <words>`; None with an option that is not known (COMMIT_FLAGS,
+    COMMIT_VALUE)."""
     every: bool = False
     include: bool = False
     ops: list[str] = []
+    vals: list[tuple[str, str]] = []
+    own: bool  # the option's value is in its own word
     i: int = 0
     while i < len(words):
         w: str = words[i]
@@ -2548,7 +2619,10 @@ def _commit_paths(words: list[str]) -> tuple[bool, bool, list[str]] | None:
                 return None
             every = every or _long(w, ("--all",))
             include = include or _long(w, ("--include",))
-            i += 1 if "=" not in w and _long(w, COMMIT_VALUE) else 0
+            if _long(w, COMMIT_VALUE):
+                name, own, value = w.partition("=")[0], "=" in w, w.partition("=")[2]
+                vals.append((name, value if own else "".join(words[i:i + 1])))
+                i += 0 if own else 1
         elif w[:1] == "-" and w != "-":
             for j in range(1, len(w)):
                 if w[j] not in "aioqvsnemFCctSu":
@@ -2556,11 +2630,60 @@ def _commit_paths(words: list[str]) -> tuple[bool, bool, list[str]] | None:
                 every = every or w[j] == "a"
                 include = include or w[j] == "i"
                 if w[j] in "mFCctSu":  # its value: the rest, else (not -S, -u) the next
-                    i += 0 if w[j + 1:] or w[j] in "Su" else 1
+                    own = bool(w[j + 1:]) or w[j] in "Su"
+                    vals.append((w[j], w[j + 1:] if own else "".join(words[i:i + 1])))
+                    i += 0 if own else 1
                     break
         else:
             ops.append(w)
-    return None if any(SHELL_WORD.search(p) for p in ops) else (every, include, ops)
+    return every, include, ops, vals
+
+
+def _commit_text(
+    vals: list[tuple[str, str]], bodies: list[str], said: str | None
+) -> str:
+    """The message that the options `vals` of a git commit (_commit_paths) give, its
+    trailers last: -m, and -F with the one heredoc of `bodies`; `said`: _doc_sub. ""
+    when the line does not show it: an editor, a file, another commit's message, a
+    word the shell still changes. ponytail: a $ in single quotes counts as one."""
+    text: list[str] = []
+    ends: list[str] = []
+    for name, value in vals:
+        if name == "m" or _long(name, ("--message", "--trailer")):
+            if "$" in value or (said is None and SUB in value):
+                return ""
+            value = value.replace(SUB, said or "")
+            if name != "m" and _long(name, ("--trailer",)):  # git takes Task=T-7 too
+                ends.append(value.replace("=", ":", 1))
+            else:
+                text.append(value)
+        elif name == "F" or _long(name, ("--file",)):
+            body: str | None = _doc_text(bodies[0]) if len(bodies) == 1 else None
+            if body is None:
+                return ""
+            text.append(body)
+        elif _long(name, ("--fixup", "--squash")):  # they take a -m beside them
+            return ""
+    return "\n\n".join([*text, *ends]) if text else ""
+
+
+def _doc_text(body: str) -> str | None:
+    """A heredoc or here-string as its command gets it; None when the shell may change
+    it first (an unquoted end word, <<-)."""
+    if isinstance(body, _Raw) or not re.search(rf"[$`\\\t{SUB}]", body):
+        return body
+    return None
+
+
+def _doc_sub(top: str, inner: list[_Cmd]) -> str | None:
+    """What the one $( ) of the line `top` gives, `inner` its commands, when it only
+    shows a heredoc: git commit -m "$(cat <<'EOF' ...)". ponytail: None with a second
+    $( ), backtick or ${ } on the line, since a SUB does not say which one it is."""
+    if top.count(SUB) != 1 or len(inner) != 1 or inner[0].words != ["cat"] or (
+        inner[0].reads or inner[0].targets or len(inner[0].bodies) != 1
+    ):
+        return None
+    return _doc_text(inner[0].bodies[0])
 
 
 def _add_paths(words: list[str]) -> tuple[list[str], bool] | None:
@@ -2863,7 +2986,8 @@ def verdict(
     would hold only the ledger; ("ask", one-line reason) for a worktree or
     branch removal git guards (A2), a git reset --hard or stash drop / clear
     (DB-135), a git checkout / restore / switch that overwrites changes (DB-260);
-    ("unread", reason) for a command the guard cannot read; else ("", ""). `cwd`: the
+    ("unread", reason) for a command the guard cannot read; ("hint", COMMIT_HINT) for a
+    git commit that names no task: it passes; else ("", ""). `cwd`: the
     folder the command runs in, "" = unknown. The PowerShell rules and the py launcher
     apply to the PowerShell tool and on Windows only."""
     kind, why, _, _ = _verdict(cmd, powershell, ledger, cwd)
@@ -2905,6 +3029,8 @@ def _verdict(
         return (
             "ask", "; ".join(dict.fromkeys(judge.asks)) + ".", judge.waste, judge.loses
         )
+    if judge.untold:
+        return "hint", COMMIT_HINT, False, False
     return "", "", False, False
 
 
@@ -3635,7 +3761,8 @@ def guard_delete(data: dict[str, object] | None) -> int:
         part: str = _team_why(cmd, repo, cwd) if repo is not None else ""
         if part:
             return _deny(_team_text(part))
-    return 0
+    # D-645: said to the lead alone, who commits; Vibe shows no context before a call
+    return _context(why) if decision == "hint" and not agent else 0
 
 
 def _waste_ask(cmd: str) -> str:

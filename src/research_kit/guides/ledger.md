@@ -42,7 +42,8 @@ enforces.
   `Task: none` = no task needed. `rk init` and `rk sync --write` install a git hook, once per
   clone, that adds the line from the branch `t/T-<n>` or an id in the first line of
   the message (an id further down does not count). It never changes what was typed and
-  never stops a commit. Another commit-msg hook stays: rk prints the line to add to
+  never stops a commit. `git revert` runs no such hook: settle that commit
+  (next point). Another commit-msg hook stays: rk prints the line to add to
   it, the user adds it. `rk doctor` names a clone without the hook.
 - `rk trail [--stage S-<n>] [--older]` lists the gaps: commits without a task,
   decisions still to carry out, tasks without a decision or debt. It starts on the

@@ -569,16 +569,17 @@ for x in 'rm -rf build was stopped by the guard' "$TR" 'git reset --hard was ref
     'pwd' 'test -f n.md' '[ -f n.md ] && stat n.md' 'sleep 1; which rk'; do t none "$(note "$x" "$a")"; done
 done
 t none "$(note 'rm f' 'rk add decision x --owner user --desc d && rk start T-1; rk recent -n 3')"
-t none "$(hp 'rm f' 'rk set T-1 --note x')"; t none "$(note 'rm f' 'rk list' clean.sh)"
+t none "$(hp 'rm f' 'rk set T-1 --note x')"
+for a in 'rk list' 'rk search x | head -5' 'rk stage-result S-1 --file n.md'; do t none "$(note 'rm f' "$a" clean.sh)"; done
 t deny "$(note 'rm f' 'rk list; rm n.md')"; t ask "$(note x "rk list; $TR")"
 for a in 'rk run -- sh n.md' 'rk handoff snapshot' 'rk ui' 'rk teardown T-1' 'rk' 'RK_X=1 rk list' './rk list' 'uv run rk list' \
   'python3 - <<P'$'\nprint(1)\nP' 'sort n.md' 'diff n.md x' 'rg x n.md' "test -v 'a[\$(sh n.md)]'" "[ 'a[\`sh n.md\`]' -eq 0 ]"; do
   t deny "$(note 'rm f' "$a")"
 done
-# ... close, doctor, staged, land and set --commit start git, and git runs what its config names:
-# only after a line that writes nothing but .md files outside .git
+# ... close, doctor, staged, land, trail and set --commit start git, and git runs what its config
+# names: only after a line that writes nothing but .md files outside .git
 for a in 'rk close T-1 --note n --desc d' 'rk doctor' 'rk staged T-1 --note n' 'rk land T-1 --note n' \
-  'rk set T-1 --commit abc1' 'rk set T-1 --com=abc1'; do
+  'rk trail' 'rk trail --settle abc1=T-1' 'rk set T-1 --commit abc1' 'rk set T-1 --com=abc1'; do
   t none "$(note 'rm f' "$a")"; t deny "$(hp 'rm f' "$a")"
   for f in .git/config clean.sh .gitattributes '"$F"' .git/x.md; do t deny "$(note 'rm f' "$a" "$f")"; done
 done

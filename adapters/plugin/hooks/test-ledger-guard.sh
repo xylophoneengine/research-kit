@@ -519,7 +519,11 @@ c deny both 'git commit -m a a.txt && git commit -am log'
 c deny clean 'rk add decision t --owner user --desc d && git add pm/ledger.jsonl && git commit -m log'
 c deny clean 'rk close T-1 --note n --desc d && git commit -am log'
 c deny clean 'rk close T-1 --note n --desc d | tail -1; git commit -m log pm/ledger.jsonl'
+c deny clean 'rk trail --settle abc1=none && git commit -am log'
+c deny clean 'rk stage-result S-1 --file d.md && git commit -am log'
+c deny staged 'rk search x; rk trail; git commit -m log'
 # passed: other files go with it
+c none led 'F=pm/ledger.jsonl; git commit -m "T-7: x" -- "$F"'  # a path it cannot read: no opinion
 c none stagedboth 'git commit -m x'
 c none both 'git commit -am x'
 c none both 'git add -A && git commit -m x'
@@ -612,6 +616,108 @@ t0=$SECONDS
 case "$(jq -n --arg d "$C/staged" '{tool_name:"Bash",tool_input:{command:"git commit -m x"},cwd:$d}' |
   CLAUDE_PROJECT_DIR="$C/staged" "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')" in
   *"git pull"*"--autostash"*) ;; *) echo "FAIL the refusal names no way out for a pull"; fail=1;; esac
+
+# ---- a commit that names no task passes with a hint (T-502, D-645) ----------------
+HINT='this commit names no task: rk trail --settle <hash>=T-<n>|none'
+rp plain a.txt; rp onbranch a.txt; git -C "$C/onbranch" checkout -q -b t/T-7
+rp onfix a.txt; git -C "$C/onfix" checkout -q -b t/T-7-fix
+rp onother a.txt; git -C "$C/onother" checkout -q -b t/T-7x
+mkdir -p "$C/noledger"; git -C "$C/noledger" init -q; echo 1 > "$C/noledger/a.txt"
+# h <hint|none> <repo> <command> [<jq filter for the input>]: the context the call gets
+h() {
+  local got want=""
+  [ "$1" = hint ] && want="$HINT"
+  got="$(jq -n --arg d "$C/$2" --arg v "$3" \
+    '{tool_name:"Bash",tool_input:{command:$v},cwd:$d}'"${4:+ | $4}" |
+    CLAUDE_PROJECT_DIR="$C/$2" "$BASH" "$G" |
+    jq -r '.hookSpecificOutput.additionalContext // empty')"
+  [ "$got" = "$want" ] || { echo "FAIL want=$1 got=${got:-none} in $2: $3"; fail=1; }
+}
+# a hint: no id in the first line, no Task: line, no task branch
+h hint plain 'git commit -am x'
+h hint plain 'git add -A && git commit -m "fix the typo"'
+h hint plain 'git commit -a --message="fix the typo"'
+h hint plain 'git commit -am x -m "more about T-7"'  # an id in the body does not count
+h hint plain 'git commit -am "T-7x y"'
+h hint plain 'git commit -am "X-T-7 y"'
+h hint plain $'git commit -am "x\n\nTask: T-7 and more"'
+h hint plain $'git commit -am "$(cat <<\'EOF\'\nfix the typo\n\nmore about T-7\nEOF\n)"'
+h hint plain $'git commit -aF - <<\'EOF\'\nfix the typo\nEOF'
+h hint plain './test.sh && git commit -am x'  # the ledger check has no opinion there
+h hint plain 'cd sub && git commit -am x'
+h hint clean "git -C $C/plain commit -am x"
+h hint onother 'git commit -am x'
+RK_HARNESS=opencode h hint plain 'git commit -am x'
+h hint plain 'F=a.txt; git commit -m x -- "$F"'  # a path the shell changes: the message is plain
+h hint plain 'git branch -c copy && git commit -am x'
+# silence: one of the three names the task, or says that none is needed
+h none plain 'git commit -am "T-7: x"'
+h none plain 'git commit -am "T-7, T-8: x"'
+h none plain 'git commit -am "fix T-7-fix"'
+h none plain $'git commit -am "x\n\nTask: T-7"'
+h none plain 'git commit -am x -m "Task: none"'
+h none plain 'git commit -am x --trailer "Task: T-7"'
+h none plain $'git commit -am "$(cat <<\'EOF\'\nx\n\nTask: none\nEOF\n)"'
+h none plain $'git commit -am "$(cat <<\'EOF\'\nT-7: x\nEOF\n)"'
+h none plain $'git commit -aF - <<\'EOF\'\nT-7: x\nEOF'
+h none onbranch 'git commit -am x'
+h none onfix 'git commit -am x'
+h none plain 'git switch -c t/T-7 && git commit -am x'
+h none plain 'git branch -m t/T-7 && git commit -am x'
+h none plain 'F=a.txt; git commit -m "T-7: x" -- "$F"'
+# silence: the message is not on the line, or no new commit is made
+h none plain 'git commit -a'
+h none plain 'git commit -aF msg.txt'
+h none plain 'git commit -am "$MSG"'
+h none plain 'git commit --amend -m x'
+h none plain 'git commit --amend --no-edit'
+h none plain 'git commit -a --fixup HEAD'
+h none plain 'git commit --dry-run -m x'
+h none plain 'echo git commit -m x'
+h none plain 'git log -1'
+# silence: a teammate (its commit is refused), no ledger, a refused commit
+h none plain 'git commit -am x' '.agent_id = "a1"'
+h none noledger 'git add -A && git commit -m x'
+h none staged 'git commit -m x'
+h none plain "git -C $C/noledger commit -am x"  # the ledger of the repo that gets the commit
+# trailers, a here-string, and text that the shell leaves alone although it holds a $
+h hint plain 'git commit -am x --trailer "Refs: T-7"'
+h none plain 'git commit -am x --trailer Task=T-7'
+h hint plain 'git commit -aF - <<< "fix the typo"'
+h none plain 'git commit -aF - <<< "T-7: x"'
+h hint plain $'git commit -am "$(cat <<\'EOF\'\ncosts $5, `rk` too\nEOF\n)"'
+# silence: the shell still changes the message, or its text is not kept
+h none plain $'git commit -am "$(cat <<EOF\n$ID: x\nEOF\n)"'
+h none plain $'git commit -aF - <<-EOF\n\tx\n\n\tTask: T-7\n\tEOF'
+h none plain 'git commit -am "$(cat msg.txt)"'
+h none plain 'git commit -am "fix $(make-message)"'
+h none plain $'git commit -am "${MSG}" && echo "$(cat <<\'EOF\'\nx\nEOF\n)"'
+h none plain "git commit -am \$'x\\n\\nTask: none'"
+h none plain 'git commit -a --squash HEAD -m x'
+h none plain 'echo y | xargs git commit -am x'
+h hint plain 'git checkout -- b.txt && git commit -am x'  # the branch stays
+h none plain 'git commit -am " "'  # git gives this one up
+h none merge 'git commit -m x'  # a merge that is being finished
+h none plain 'cd "$D" && git commit -am x'
+# a repo without a commit, and a worktree whose pm/ is only in the main checkout
+for b in main t/T-7; do
+  U="$C/unborn-${b##*/}"; mkdir -p "$U/pm"; cp "$B/pm/ledger.jsonl" "$U/pm/"; echo 1 > "$U/a.txt"
+  git -C "$U" init -q; git -C "$U" symbolic-ref HEAD "refs/heads/$b"
+  git -C "$C/local" worktree add -q "$C/wt-${b##*/}" -b "${b/main/other}"; echo >> "$C/wt-${b##*/}/a.txt"
+done
+[ ! -e "$C/wt-main/pm" ] || { echo "FAIL the worktree has a pm/ of its own"; fail=1; }
+h hint unborn-main 'git add -A && git commit -m x'; h none unborn-T-7 'git add -A && git commit -m x'
+h hint wt-main 'git commit -am x'; h none wt-T-7 'git commit -am x'
+# the hint and the ledger check ask git once where the repo is, and a commit that names its
+# task costs the hint no question
+CG="$(mktemp -d)"
+printf '#!/bin/sh\necho "$*" >> "%s/calls"\nexec "%s" "$@"\n' "$CG" "$(command -v git)" > "$CG/git"; chmod +x "$CG/git"
+asked() { # asked <number> <command> <hint|none>: how often it asks git where the repo is
+  : > "$CG/calls"; (PATH="$CG:$PATH"; h "$3" plain "$2"; exit "$fail") || fail=1
+  [ "$(grep -c rev-parse "$CG/calls")" = "$1" ] || { echo "FAIL want $1 rev-parse: $2: $(cat "$CG/calls")"; fail=1; }
+}
+asked 1 'git commit -am x' hint; asked 1 'git add a.txt && git commit -m x && git commit -am y' hint
+asked 0 './test.sh && git commit -am "T-7: x"' none
 
 [ "$fail" = 0 ] && echo "ledger guard tests ok"
 exit "$fail"

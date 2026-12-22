@@ -240,7 +240,7 @@ imported entries are exempt):
 
 Lookup (recall.py reads a derived index in pm/.index, ignored by git, rebuilt from
 pm/ledger.jsonl whenever in doubt; story.py reads the ledger; only pin and
-unpin write the ledger, as a `set` event; `rk search` above is unchanged;
+unpin write the ledger, as a `set` line; `rk search` above is unchanged;
 each command prints its options with --help):
   rk find TEXT... [--type T] [--in-force] [--stage S] [--limit N]
       [--json] [--explain]   (ranked; a line is `<ID> <state> <0.00-1.00>

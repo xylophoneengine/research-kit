@@ -2887,6 +2887,30 @@ def test_ledger_and_rkindex_load_through_rk() -> None:  # DB-213
     assert idx._ledger() is rk.ledger
 
 
+def test_hook_takes_the_task_line_from_trail() -> None:  # T-502
+    """hook.py keeps no copy of trail.TASK_LINE and none of the load-by-path code. The
+    hint is only a hint: without trail.py, or with a broken one, a commit passes."""
+    src: str = RK_PY.with_name("hook.py").read_text(encoding="utf-8")
+    assert "Task: *" not in src and "spec_from_file_location" not in src
+    assert rk._load_sibling("rk_hook", "hook.py").LOAD == [rk._load_sibling]
+
+    def broken(name: str, file: str) -> ModuleType:
+        raise SyntaxError(file)
+
+    h: ModuleType = _hook_module()
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run(["git", "init", "-q", d], check=True)
+        (Path(d) / "pm").mkdir()
+        (Path(d) / "pm/ledger.jsonl").write_text("")
+        for load, want in (
+            ([rk._load_sibling], ("hint", h.COMMIT_HINT)), ([], ("", "")),
+            ([broken], ("", "")),
+        ):
+            h.LOAD[:] = load
+            got: tuple[str, str] = h.verdict("git commit --allow-empty -m x", cwd=d)
+            assert got == want, (load, got)
+
+
 def test_search_is_still_the_ledger_command() -> None:  # contract 5
     assert "search" in rk.ledger.COMMANDS and "search" not in rk.RECALL_COMMANDS
 

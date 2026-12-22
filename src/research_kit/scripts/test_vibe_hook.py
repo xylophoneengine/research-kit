@@ -285,7 +285,7 @@ def test_guards_match_claude_code() -> None:  # anti-goal: no second copy of a r
         ("file_system.bash", "Bash", {"command": cmd}, want) for cmd, want in (
             ("rm x", "deny"), ("echo x > pm/ledger.jsonl", "deny"), ("ls", "none"),
             ("git clean -fd", "deny"), ("touch notes.txt", "none"),
-            ("git worktree remove x", "ask"), ("git commit -m x", "none"),
+            ("git worktree remove x", "ask"), ("git commit -m 'T-1: x'", "none"),
             ("git add pm/ledger.jsonl && git commit -m x", "deny"),
         )
     ] + [
@@ -307,6 +307,10 @@ def test_guards_match_claude_code() -> None:  # anti-goal: no second copy of a r
             for ours, theirs in named:
                 got = got.replace(ours, theirs)
             assert got == cx.reason(ctl), (tool, inp, got)
+    # a commit that names no task passes; Vibe has no place for Claude Code's hint
+    commit: dict[str, Any] = {"command": "git commit -m x"}
+    assert hook_mod.COMMIT_HINT in oc.cc(oc.cc_tool(c, "Bash", commit))
+    assert vb("pre-tool", call(v, "file_system.bash", commit)) == {}
 
 
 def test_asks_are_denied_with_the_vibe_line() -> None:
