@@ -134,11 +134,15 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    intended outcome, and how to check it (engineering: metric, test,
    observable behavior; research: the question answered, the decision it
    informs). Decompose into work items; tag each junior / senior / expert
-   by how defined it is. Between two tiers, take the higher. Anything where
-   a subtle error would not surface as a test failure goes to an expert;
-   typing or format passes go to a senior, never a junior; a stage README
-   skeleton is junior work. Note where items meet at an interface or change a
-   rule (the architect triggers above).
+   by how defined it is and by who sees an error in it. Seen at once, by a
+   test, a run or somebody who looks (a page, a prototype, a layout): junior
+   or senior. Hidden, so that neither a test nor a look shows it (stored data,
+   guards, timing, a number nobody checks): expert. In doubt, settle which of
+   the two it is; "the higher tier is safer" is no reason. Tag each later item
+   anew: the tier of the last round is no reason either. Typing or format
+   passes go to a senior, never a junior; a stage README skeleton is junior
+   work. Note where items meet at an interface or change a rule (the architect
+   triggers above).
 2. **Size the team.** Propose sizes from the work items (what to delegate:
    core AGENTS.md 1); critics at review time; plus `arch1` when the user answered yes
    in the design-step question (a step 1 trigger only recommends it). If
