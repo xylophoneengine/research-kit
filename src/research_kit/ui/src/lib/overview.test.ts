@@ -8,7 +8,6 @@ import {
   window_, type Item,
 } from "@/lib/overview";
 
-const NOW = new Date("2026-12-22T17:00:00+01:00");
 const ids = (xs: { id: string }[]): string[] => xs.map((x) => x.id);
 
 test("the viewer opens on the overview; every other address keeps its meaning", () => {
@@ -68,10 +67,10 @@ test("the story is asked for with the visit the page holds, the first time witho
 });
 
 test("the days of a stage as a reader writes them", () => {
-  expect(window_(block("S-1", { open: true, from: "2026-12-22", to: "" }), NOW)).toBe("since 22 Dec");
-  expect(window_(block("S-1", { open: false, from: "2026-12-12", to: "2026-12-22" }), NOW)).toBe("12 Dec – 22 Dec");
-  expect(window_(block("S-1", { open: false, from: "2026-12-12", to: "2026-12-12" }), NOW)).toBe("12 Dec");
-  expect(window_(block("S-1", { open: false, from: "", to: "" }), NOW)).toBe("");
+  expect(window_(block("S-1", { open: true, from: "2026-12-22", to: "" }))).toBe("since 2026-12-22");
+  expect(window_(block("S-1", { open: false, from: "2026-12-12", to: "2026-12-22" }))).toBe("2026-12-12 to 2026-12-22");
+  expect(window_(block("S-1", { open: false, from: "2026-12-12", to: "2026-12-12" }))).toBe("2026-12-12");
+  expect(window_(block("S-1", { open: false, from: "", to: "" }))).toBe("");
 });
 
 test("chapters: newest first, planned stages apart", () => {

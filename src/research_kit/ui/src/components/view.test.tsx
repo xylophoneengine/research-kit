@@ -173,27 +173,46 @@ test("board: stage chip and dimmed cards, card date (T-133)", () => {
     stage("S-3", "planned", "paper-c"), task("T-4", "S-3", { shown: "planned" }),
     stage("S-4", "shelved", "paper-d"), task("T-5", "S-4", { shown: "shelved" }),
   ];
-  const year = new Date().getFullYear();
   const events: Ev[] = [
-    { line: 1, ts: `${year}-02-03T10:00:00+01:00`, who: "lead", ev: "set", id: "T-3", f: { status: "done" } },
+    { line: 1, ts: `2026-02-03T10:00:00+01:00`, who: "lead", ev: "set", id: "T-3", f: { status: "done" } },
   ];
   const html = board({ entries, events, forecast: { "S-3": "~03" }, planned: 2 });
   const card = (id: string): string => html.split("<button").find((b) => b.includes(`data-row="${id}"`)) ?? "";
   const chip = (id: string): string | undefined => attr(card(id), "data-chip");
   const dim = (id: string): boolean => /class="[^"]*opacity-60/.test(card(id));
   expect(["T-1", "T-3", "T-4", "T-5", "T-2"].map(chip)).toEqual(["S-1", "S-2", "S-3", "S-4", undefined]);
-  expect(chip("S-3")).toBe("S-3"); // a stage card shows its own id
+  expect(chip("S-3")).toBeUndefined(); // a stage's own card does not name its stage again
+  expect(txt(card("T-4"))).toContain("stage 3");
   const tip = (id: string): string | undefined => attr(/<span data-chip[^>]*>/.exec(card(id))?.[0] ?? "", "title");
-  expect(["T-1", "T-4", "S-3"].map(tip)).toEqual(["01-software-a", "paper-c", "paper-c"]); // the stage title
+  expect(["T-1", "T-4"].map(tip)).toEqual(["01-software-a", "paper-c"]); // the stage title
   const dashed = (id: string): boolean => /data-chip[^>]*class="[^"]*border-dashed/.test(card(id));
-  expect(["T-4", "S-3"].map(dashed)).toEqual([true, true]);
+  expect(["T-4"].map(dashed)).toEqual([true]);
   expect(["T-1", "T-3", "T-5", "S-4"].map(dashed)).toEqual([false, false, false, false]);
   const date = (id: string): string | undefined => attr(card(id), "data-date");
-  const y26 = year === 2026 ? "" : " 2026"; // base's created day is in 2026
-  expect(["T-1", "T-3", "T-4", "T-2"].map(date)).toEqual([`created 13 Nov${y26}`, "closed 3 Feb", `created 13 Nov${y26}`, `created 13 Nov${y26}`]);
-  expect(date("T-5")).toBe(`closed 13 Nov${y26}`); // shown shelved, no event: created
+  expect(["T-1", "T-3", "T-4", "T-2"].map(date)).toEqual(["created 2026-11-13", "closed 2026-02-03", "created 2026-11-13", "created 2026-11-13"]);
+  expect(date("T-5")).toBe("closed 2026-11-13"); // shown shelved, no event: created
+  expect(card("T-1")).toMatch(/data-date="[^"]*" class="[^"]*whitespace-nowrap/); // the date stays whole
   expect(["T-1", "T-2", "T-3", "S-1"].map(dim)).toEqual([false, false, false, false]);
   expect(["T-4", "S-3", "T-5", "S-4"].map(dim)).toEqual([true, true, true, true]);
+});
+
+// T-551: one badge says type and number, the id is not written beside it
+test("board: a card's badge reads type and number, the full id in its tooltip (T-551)", () => {
+  const html = board({
+    entries: [
+      task("T-35", "", { type: "deferred", status: "open", title: "later" }), task("odd", "", { type: "task" }),
+      stage("S-11", "open", "11-software-x"),
+    ],
+  });
+  const card = (id: string): string => html.split("<button").find((b) => b.includes(`data-row="${id}"`)) ?? "";
+  const seen = (id: string): string => txt("<button" + card(id).replace(/<span class="sr-only">[^<]*<\/span>/, ""));
+  expect(seen("T-35")).toContain("deferred 35");
+  expect(seen("T-35")).not.toContain("T-35");
+  expect(card("T-35")).toContain('title="T-35"');
+  expect(card("T-35")).toContain('<span class="sr-only">T-35 </span>');
+  expect(seen("odd")).toContain("task odd"); // not letters-number: whole
+  expect(seen("S-11").match(/\bstage\b/g)).toEqual(["stage"]);
+  expect(seen("S-11")).toContain("stage 11");
 });
 
 // T-124 C3: the stored order sets the columns (chips and board); garbage and a partial
@@ -261,7 +280,8 @@ test("board: a claimed stage is a running card with its sid8, an unclaimed open 
   expect(rowsIn(html, "open")).toEqual(["S-2"]);
   const card = (id: string): string => html.split("<button").find((b) => b.includes(`data-row="${id}"`)) ?? "";
   expect(attr(card("S-1"), "data-claim")).toBe("aaaaaaaa");
-  expect(txt(card("S-1"))).toContain("aaaaaaaa");
+  expect(card("S-1")).toContain('title="S-1, claimed by session aaaaaaaa"');
+  expect(txt(card("S-1"))).not.toContain("aaaaaaaa"); // not on the card's face
   expect(attr(card("S-2"), "data-claim")).toBeUndefined();
   expect(txt(card("S-2"))).not.toContain("aaaaaaaa");
 });
@@ -410,11 +430,11 @@ test("stages: a planned stage has the hollow dot, the badge and its queue place"
   expect(txt(bs[3])).toContain("queue 2 of 2"); // S-2
   expect(txt(bs[2])).toContain("queue 1 of 2"); // S-3
   for (const i of [2, 3, 4]) {
-    expect(txt(bs[i]), String(i)).not.toMatch(/Nov \d\d|no date|now/); // no date span
+    expect(txt(bs[i]), String(i)).not.toMatch(/\d{4}-\d\d-\d\d|no date|now/); // no date span
   }
   expect(txt(bs[4])).not.toContain("queue"); // S-5 is not in plan.queue: no span text
-  expect(txt(bs[0])).toContain("Nov 13 – now");
-  expect(txt(bs[1])).toContain("Nov 02 – Nov 09");
+  expect(txt(bs[0])).toContain("2026-11-13 to now");
+  expect(txt(bs[1])).toContain("2026-11-02 to 2026-11-09");
   // the selected block keeps the selection dot
   expect(blocks(render("S-2")).map(dotOf)).toEqual(["live", "closed", "planned", "selected", "planned", "unstaged"]);
 });
@@ -438,7 +458,7 @@ test("stages: a milestone entry is marked as a release in its block and on its c
       onSelect={() => {}} sort="default" desc={false} queue={undefined} />,
   );
   const bs = html.split(/(?=<[^<>]*data-dot=")/).slice(1);
-  expect(txt(bs[0])).toContain("release 0.3.0 · Dec 12");
+  expect(txt(bs[0])).toContain("release 0.3.0 · 2026-12-12");
   expect(txt(bs[1])).toContain("release 0.2.9");
   expect(txt(bs[2])).not.toContain("release");
   const card = (e: Entry): string =>
@@ -482,8 +502,8 @@ test("stages: the release chip day is the last status event up to the mark", () 
       selected={null} onSelect={() => {}} sort="default" desc={false} queue={undefined} />,
   );
   const bs = html.split(/(?=<[^<>]*data-dot=")/).slice(1);
-  expect(txt(bs[0])).toContain("release 1.0 · Jan 02");
-  expect(txt(bs[1])).toContain("release 2.0 · Jan 09");
+  expect(txt(bs[0])).toContain("release 1.0 · 2026-01-02");
+  expect(txt(bs[1])).toContain("release 2.0 · 2026-01-09");
 });
 
 // T-105 R18 (guard): the last-updated date is not in the stages span, it is in the

@@ -1,6 +1,6 @@
 // The overview's data (GET /api/story, GET /api/thread; story.py computes every state) and
 // the pure parts of its page: which items of the strip show, and in which words (T-522).
-import { fetchJson, shortDate } from "@/lib/ledger";
+import { fetchJson } from "@/lib/ledger";
 
 export type Ref = { id: string; title: string };
 // what happened since the last visit: `what` = the word to print ("decided", "replaced by D-9",
@@ -98,12 +98,11 @@ export function chapters(stages: Block[]): { told: Block[]; planned: Block[] } {
   return { told: stages.filter((b) => b.status !== "planned").reverse(), planned };
 }
 
-// "since 22 Dec" while open, "12 Dec – 22 Dec" after; "" without a day
-export function window_(b: Block, now: Date): string {
+// "since 2026-12-22" while open, "2026-12-12 to 2026-12-22" after; "" without a day
+export function window_(b: Block): string {
   if (!b.from) return "";
-  const from = shortDate(b.from, now);
-  if (b.open || !b.to) return `since ${from}`;
-  return b.to === b.from ? from : `${from} – ${shortDate(b.to, now)}`;
+  if (b.open || !b.to) return `since ${b.from}`;
+  return b.to === b.from ? b.from : `${b.from} to ${b.to}`;
 }
 
 // the kit lists a stage's releases newest first

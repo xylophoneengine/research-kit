@@ -1,6 +1,6 @@
 import { ChevronLeftIcon, ChevronRightIcon, EyeOffIcon } from "lucide-react";
 import { useMemo, useState } from "react";
-import { TypeBadge } from "@/components/TypeBadge";
+import { TypeBadge, typeNumber } from "@/components/TypeBadge";
 import { Button } from "@/components/ui/button";
 import {
   BOARD_COLS,
@@ -41,7 +41,7 @@ function Card({
   onSelect,
 }: {
   e: Entry;
-  date: string; // "created 22 Nov" (cardDate)
+  date: string; // "created 2026-11-22" (cardDate)
   chip: string; // the stage chip text (the stage id), "" for none
   stageTitle: string; // the chip's tooltip
   planned: boolean; // the card's stage is planned: dashed chip
@@ -61,31 +61,32 @@ function Card({
         (dim ? "opacity-60" : "")
       }
     >
-      <div className="flex items-center gap-1">
-        <span className="font-mono font-semibold">{e.id}</span>
-        <TypeBadge type={e.type} />
-        {chip && (
+      <div className="flex flex-wrap items-center gap-1">
+        {/* the badge says the number only: the whole id for a screen reader */}
+        <span className="sr-only">{e.id} </span>
+        <TypeBadge
+          type={e.type}
+          id={e.id}
+          data-claim={claim}
+          title={claim ? `${e.id}, claimed by session ${claim}` : e.id}
+        />
+        {chip && chip !== e.id && (
           <span
             data-chip={chip}
             title={stageTitle}
             className={
-              "ml-auto rounded border bg-secondary px-1 font-mono text-secondary-foreground " +
+              "ml-auto rounded border bg-secondary px-1 font-mono whitespace-nowrap text-secondary-foreground " +
               (planned ? "border-dashed border-muted-foreground" : "border-transparent")
             }
           >
-            {chip}
-          </span>
-        )}
-        {claim && (
-          <span data-claim={claim} className="ml-auto rounded bg-secondary px-1 font-mono text-secondary-foreground">
-            {claim}
+            {typeNumber("stage", chip)}
           </span>
         )}
       </div>
       <div className="mt-1 line-clamp-2 break-words">{e.title}</div>
-      <div className="mt-1 flex justify-between gap-2 text-muted-foreground">
+      <div className="mt-1 flex flex-wrap justify-between gap-x-2 text-muted-foreground">
         <span>{e.owner || "-"}</span>
-        <span data-date={date}>{date}</span>
+        <span data-date={date} className="ml-auto whitespace-nowrap">{date}</span>
       </div>
     </button>
   );
@@ -217,8 +218,7 @@ export function Board({
   };
   const stages = useMemo(() => new Map(all.filter((e) => e.type === "stage").map((e) => [e.id, e])), [all]);
   const stageOf = (e: Entry): Tag => cardStage(e, stages);
-  const now = new Date();
-  const dateOf = (e: Entry): string => cardDate(e, events, stages, now);
+  const dateOf = (e: Entry): string => cardDate(e, events, stages);
   const sel = statusFilter && narrowed(statusFilter);
   const pass = (s: string): boolean => !sel || sel.length === 0 || sel.includes(s);
   const cols = order.filter((c) =>

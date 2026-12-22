@@ -39,6 +39,8 @@ export type Route = {
   // (status, null = the default `pending`; type); own keys, so the ledger filters stay apart
   author: string[]; link: string[]; istatus: string[] | null; itype: string[];
   group: boolean; // the notes tab: rows are the linked entries (`group=item`), not the notes
+  trace: string; // the trace lying over the page: its root, "" = none
+  te: string | null; // the entry in the pane of that layer; `e` stays the page's own
 };
 // the table's columns (same names), then the two timestamps that have no column
 export const SORT_KEYS = [
@@ -112,19 +114,13 @@ const DATE_WORD: Record<string, string> = {
   open: "created", planned: "created", deferred: "created", running: "started", staged: "staged",
 };
 
-// "22 Nov" for "2026-11-22"; the year is added when it is not that of `now`
-export function shortDate(day: string, now: Date): string {
-  const y = Number(day.slice(0, 4));
-  return `${+day.slice(8, 10)} ${MONTHS[+day.slice(5, 7) - 1]}${y === now.getFullYear() ? "" : ` ${y}`}`;
-}
-
-// A board card's date line, "<word> <short day>": created (open, planned, deferred),
+// A board card's date line, "<word> YYYY-MM-DD": created (open, planned, deferred),
 // started, staged, or closed (done, dropped, shelved, superseded), the day of the last
 // event that set the column's status. An entry shown with its stage's status (open in a
 // shelved stage) takes the stage's event. Without such an event (an imported entry's own
 // `add` is none: it carries the import day) the day it was created (entryDay), for a
 // running one its `started`.
-export function cardDate(e: Entry, events: Ev[], stages: Map<string, Entry>, now: Date): string {
+export function cardDate(e: Entry, events: Ev[], stages: Map<string, Entry>): string {
   const word = DATE_WORD[boardCol(e)] ?? "closed";
   const shown = shownStatus(e);
   const src = shown !== e.status ? (stages.get(e.stage) ?? e) : e;
@@ -135,7 +131,7 @@ export function cardDate(e: Entry, events: Ev[], stages: Map<string, Entry>, now
     word === "created"
       ? entryDay(e)
       : (ev && tsDay(ev.ts)) || (word === "started" && tsDay(e.started)) || entryDay(e);
-  return day ? `${word} ${shortDate(day, now)}` : word;
+  return day ? `${word} ${day}` : word;
 }
 
 // The status shown for an entry (badge, filter, counts, board, sort): the kit's
@@ -628,6 +624,8 @@ export function parseRoute(hash: string): Route {
     istatus: !istatus ? null : istatus === "all" ? [] : multi("istatus"),
     itype: multi("itype"),
     group: raw("group") === "item",
+    trace: dec(raw("trace") ?? ""),
+    te: raw("trace") && raw("te") ? dec(raw("te") as string) : null,
   };
 }
 
@@ -651,6 +649,8 @@ export function formatRoute(r: Route): string {
   if (r.itype.length) p.push(`itype=${enc(r.itype)}`);
   if (r.group) p.push("group=item");
   if (r.e) p.push(`e=${encodeURIComponent(r.e)}`);
+  if (r.trace) p.push(`trace=${encodeURIComponent(r.trace)}`);
+  if (r.trace && r.te) p.push(`te=${encodeURIComponent(r.te)}`);
   return `#/${r.tab}${p.length ? "?" + p.join("&") : ""}`;
 }
 
@@ -1196,13 +1196,6 @@ function push<T>(m: Map<string, T[]>, k: string, v: T): void {
 }
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-// "Nov 13" for "2026-11-13"; "?" for anything else
-export function shortDay(day: string): string {
-  return DAY_RE.test(day) ? `${MONTHS[+day.slice(5, 7) - 1] ?? "?"} ${day.slice(8, 10)}` : "?";
-}
-
 // The day an entry sits on: extra.date of an imported entry, else the day it
 // was created (its local day, DB-189); "" when neither is a YYYY-MM-DD day.
 export function entryDay(e: Entry): string {
@@ -1264,17 +1257,17 @@ export function stageSpan(g: Group, queue: string[] | undefined, events: Ev[]): 
     const k = queue?.indexOf(st.id) ?? -1;
     return queue && k >= 0 ? `queue ${k + 1} of ${queue.length}` : "";
   }
-  if (!st) return g.first ? `${shortDay(g.first)} – ${shortDay(g.last)}` : "no date";
+  if (!st) return g.first ? `${g.first} to ${g.last}` : "no date";
   const own = events.filter((ev) => ev.id === st.id);
   const day = (ev: Ev | undefined): string => (ev ? tsDay(ev.ts) : "");
   const start = day([...stageOpens(own)].pop()) || entryDay(st);
   if (!start) return "no date";
-  if (g.live) return `${shortDay(start)} – now`;
+  if (g.live) return `${start} to now`;
   // an imported stage's `add` sets its status on the import day: that is no close
   const imported = st.extra.imported === true;
   const closed = day(own.filter((ev) => ev.f.status === st.status && !(imported && ev.ev === "add")).pop());
-  if (imported && !closed) return shortDay(start); // no close known (g.last holds the import day)
-  return `${shortDay(start)} – ${shortDay(closed || g.last || start)}`;
+  if (imported && !closed) return start; // no close known (g.last holds the import day)
+  return `${start} to ${closed || g.last || start}`;
 }
 
 // What a stage block's reveal reaches: the stage itself, or one card and its place

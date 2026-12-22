@@ -18,7 +18,6 @@ import {
   byId,
   byType,
   entryDay,
-  shortDay,
   stageGroups,
   eventDay,
   evMeta,
@@ -365,8 +364,6 @@ test("entryDay: extra.date of an imported entry, else created, else empty", () =
   expect(entryDay(t2)).toBe("2026-11-13");
   expect(entryDay({ ...d1, extra: { date: "Oct 2026" } })).toBe("2026-11-13"); // bad date: created
   expect(entryDay({ ...t1, created: "garbage" })).toBe("");
-  expect(shortDay("2026-11-03")).toBe("Nov 03");
-  expect(shortDay("")).toBe("?");
 });
 
 // B3: stages with a number go by it (orderStages, test below); these have none: by id number
@@ -649,7 +646,6 @@ test("cardStage: chip, tooltip, planned, dimming (T-133)", () => {
 
 // T-133 (D-143): the card's date line by column
 test("cardDate: word and day by column (T-133)", () => {
-  const now = new Date(2026, 10, 22);
   const ev = (line: number, ts: string, e: "add" | "set", id: string, f: Record<string, unknown>): Ev =>
     ({ line, ts, who: "lead", ev: e, id, f });
   const e = (o: Partial<Entry>): Entry => ({ ...t2, created: "2026-11-05T09:00:00+01:00", ...o });
@@ -662,24 +658,24 @@ test("cardDate: word and day by column (T-133)", () => {
     ev(5, "2025-12-24T10:00:00+01:00", "add", "T-6", { status: "done" }),
     ev(6, "2026-11-20T10:00:00+01:00", "add", "T-7", { status: "done" }), // an imported add: no close
   ];
-  const d = (x: Entry): string => cardDate(x, events, none, now);
-  expect(d(e({ status: "open" }))).toBe("created 5 Nov");
-  expect(d(e({ status: "planned" }))).toBe("created 5 Nov");
-  expect(d(e({ status: "open", type: "deferred" }))).toBe("created 5 Nov"); // the deferred column
-  expect(d(e({ status: "running" }))).toBe("started 8 Nov");
-  expect(d(e({ status: "staged" }))).toBe("staged 7 Nov");
-  expect(d(e({ status: "done" }))).toBe("closed 9 Nov");
-  expect(d(e({ id: "T-6", status: "done" }))).toBe("closed 24 Dec 2025"); // an `add` closes a direct entry
-  expect(d(e({ id: "T-8", status: "dropped" }))).toBe("closed 5 Nov"); // no event: created
-  expect(d(e({ id: "T-9", status: "running", started: "2026-11-12T12:00:00+01:00" }))).toBe("started 12 Nov"); // midday: the same local day in any zone (DB-189)
-  expect(d(e({ id: "T-7", status: "done", extra: { imported: true, date: "2026-03-02" } }))).toBe("closed 2 Mar");
-  expect(d(e({ id: "T-7", status: "done", created: "" }))).toBe("closed 20 Nov"); // no day, but an event
+  const d = (x: Entry): string => cardDate(x, events, none);
+  expect(d(e({ status: "open" }))).toBe("created 2026-11-05");
+  expect(d(e({ status: "planned" }))).toBe("created 2026-11-05");
+  expect(d(e({ status: "open", type: "deferred" }))).toBe("created 2026-11-05"); // the deferred column
+  expect(d(e({ status: "running" }))).toBe("started 2026-11-08");
+  expect(d(e({ status: "staged" }))).toBe("staged 2026-11-07");
+  expect(d(e({ status: "done" }))).toBe("closed 2026-11-09");
+  expect(d(e({ id: "T-6", status: "done" }))).toBe("closed 2025-12-24"); // an `add` closes a direct entry
+  expect(d(e({ id: "T-8", status: "dropped" }))).toBe("closed 2026-11-05"); // no event: created
+  expect(d(e({ id: "T-9", status: "running", started: "2026-11-12T12:00:00+01:00" }))).toBe("started 2026-11-12"); // midday: the same local day in any zone (DB-189)
+  expect(d(e({ id: "T-7", status: "done", extra: { imported: true, date: "2026-03-02" } }))).toBe("closed 2026-03-02");
+  expect(d(e({ id: "T-7", status: "done", created: "" }))).toBe("closed 2026-11-20"); // no day, but an event
   expect(d(e({ id: "T-8", status: "done", created: "" }))).toBe("closed"); // no day at all
   // an open entry shown as shelved with its stage: the stage's shelve event
   const stg: Entry = { ...s1, id: "S-4", status: "shelved" };
   const st = new Map([[stg.id, stg]]);
   const more = [...events, ev(7, "2026-11-15T10:00:00+01:00", "set", "S-4", { status: "shelved" })];
-  expect(cardDate(e({ stage: "S-4", shown: "shelved" }), more, st, now)).toBe("closed 15 Nov");
+  expect(cardDate(e({ stage: "S-4", shown: "shelved" }), more, st)).toBe("closed 2026-11-15");
 });
 
 // R3 (D-108, D-112, I3, I4): default per column, a hand choice wins, the old stored value
@@ -719,7 +715,7 @@ test("stageSpan: a planned stage shows its queue place, no dates (T-96, R4)", ()
   expect(lib.stageSpan(grp({ ...ps, id: "S-8" }, { first: "2026-11-02" }), q, [])).toBe(""); // not in the queue
   expect(lib.stageSpan(grp(ps, { first: "2026-11-02" }), undefined, [])).toBe(""); // older kit: no plan
   // the unstaged group has no stage and no events: the days of its entries, as before
-  expect(lib.stageSpan(grp(null, { first: "2026-11-02", last: "2026-11-09" }), q, [])).toBe("Nov 02 – Nov 09");
+  expect(lib.stageSpan(grp(null, { first: "2026-11-02", last: "2026-11-09" }), q, [])).toBe("2026-11-02 to 2026-11-09");
   // (T-105) the spans of the other stages: see "stageSpan: opened to closed" below
 });
 
@@ -747,33 +743,33 @@ test("stageSpan: opened to closed, from the stage's own events (T-105, R18)", ()
   const born = ev(1, at("02"), "add", "S-1", { title: "01-software-a", status: "open" });
   // done: to the close, not to the later update of the stage or of its entries
   expect(span(stg("S-1", "done", "01-software-a"), [born, ev(2, at("09"), "set", "S-1", { status: "done" })])).toBe(
-    "Nov 02 – Nov 09",
+    "2026-11-02 to 2026-11-09",
   );
   // reopened and closed again: the last close; reopened and not closed: now
   const reopen = [
     born, ev(2, at("09"), "set", "S-1", { status: "done" }), ev(3, at("12"), "set", "S-1", { status: "open" }),
   ];
   expect(span(stg("S-1", "done", "01-software-a"), [...reopen, ev(4, at("15"), "set", "S-1", { status: "done" })])).toBe(
-    "Nov 02 – Nov 15",
+    "2026-11-02 to 2026-11-15",
   );
-  expect(span(stg("S-1", "open", "01-software-a"), reopen)).toBe("Nov 02 – now");
+  expect(span(stg("S-1", "open", "01-software-a"), reopen)).toBe("2026-11-02 to now");
   // opened from planned: from the stage-open event, not from the created date
   const planned = ev(5, at("05"), "add", "S-2", { title: "paper-q", status: "planned" });
   const opened = ev(6, at("10"), "set", "S-2", { title: "04-paper-q", status: "open" });
-  expect(span(stg("S-2", "open", "04-paper-q", at("05")), [planned, opened])).toBe("Nov 10 – now");
+  expect(span(stg("S-2", "open", "04-paper-q", at("05")), [planned, opened])).toBe("2026-11-10 to now");
   expect(
     span(stg("S-2", "done", "04-paper-q", at("05")), [planned, opened, ev(7, at("18"), "set", "S-2", { status: "done" })]),
-  ).toBe("Nov 10 – Nov 18");
+  ).toBe("2026-11-10 to 2026-11-18");
   // another stage's events, and a reopen with no title move, are no stage-open
   const other = ev(8, at("30"), "set", "S-3", { title: "05-paper-z", status: "open" });
-  expect(span(stg("S-2", "open", "04-paper-q", at("05")), [planned, opened, other])).toBe("Nov 10 – now");
+  expect(span(stg("S-2", "open", "04-paper-q", at("05")), [planned, opened, other])).toBe("2026-11-10 to now");
   // shelved and dropped: to the date of that status
   const born4 = ev(9, at("02"), "add", "S-4", { title: "02-paper-b", status: "open" });
   expect(span(stg("S-4", "shelved", "02-paper-b"), [born4, ev(10, at("08"), "set", "S-4", { status: "shelved" })])).toBe(
-    "Nov 02 – Nov 08",
+    "2026-11-02 to 2026-11-08",
   );
   expect(span(stg("S-4", "dropped", "02-paper-b"), [born4, ev(11, at("09"), "set", "S-4", { status: "dropped" })])).toBe(
-    "Nov 02 – Nov 09",
+    "2026-11-02 to 2026-11-09",
   );
   // (DB-77 L1/F1) an imported stage: its add (import day Nov 17, date Mar 02) is no close;
   // a later status event is
@@ -781,9 +777,9 @@ test("stageSpan: opened to closed, from the stage's own events (T-105, R18)", ()
     ...stg("S-6", status, "2026-retro", "2026-03-02T09:00:00+01:00"), extra: { imported: true, date: "2026-03-02" },
   });
   const impAdd = ev(13, at("17"), "add", "S-6", { title: "2026-retro", status: "done", date: "2026-03-02" });
-  expect(span(imp("done"), [impAdd])).toBe("Mar 02");
-  expect(span(imp("done"), [impAdd, ev(14, at("19"), "set", "S-6", { status: "done" })])).toBe("Mar 02 – Nov 19");
-  expect(span(imp("open"), [{ ...impAdd, f: { ...impAdd.f, status: "open" } }])).toBe("Mar 02 – now");
+  expect(span(imp("done"), [impAdd])).toBe("2026-03-02");
+  expect(span(imp("done"), [impAdd, ev(14, at("19"), "set", "S-6", { status: "done" })])).toBe("2026-03-02 to 2026-11-19");
+  expect(span(imp("open"), [{ ...impAdd, f: { ...impAdd.f, status: "open" } }])).toBe("2026-03-02 to now");
   // a planned stage keeps its queue place, with or without events
   expect(span(stg("S-9", "planned", "paper-y"), [ev(12, at("05"), "add", "S-9", { title: "paper-y", status: "planned" })])).toBe(
     "queue 1 of 1",
@@ -1254,7 +1250,7 @@ test("DB-189: day slices are the local day, not the writer's: tsDay, entryDay, e
   const t: Entry = { ...base, id: "T-6", type: "task", title: "t", status: "done", owner: "", stage: "" };
   const done: Ev = { line: 3, ts: late, who: "lead", ev: "set", id: "T-6", f: { status: "done" } };
   const day = localDay(late);
-  expect(cardDate(t, [done], new Map(), new Date(`${day}T12:00:00`))).toBe(`closed ${+day.slice(8)} ${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][+day.slice(5, 7) - 1]}`);
+  expect(cardDate(t, [done], new Map())).toBe(`closed ${day}`);
 });
 
 test("DB-186: the notes grouping counts a note on an entry of a stage under that stage, as the linked=<stage> filter picks it", () => {
@@ -1294,8 +1290,8 @@ test("DB-198: stageSpan's open and close days are the local day, not the writer'
   const st: Entry = { ...base, id: "S-1", type: "stage", title: "01-x", status: "done", owner: "", stage: "", created: late, updated: late };
   const ev = (line: number, f: Record<string, unknown>, kind: Ev["ev"]): Ev => ({ line, ts: late, who: "lead", ev: kind, id: "S-1", f });
   const evs = [ev(1, { title: "01-x", status: "open" }, "add"), ev(2, { status: "done" }, "set")];
-  const day = lib.shortDay(localDay(late));
-  expect(lib.stageSpan(stageGroups([st], [st])[0], undefined, evs)).toBe(`${day} – ${day}`);
+  const day = localDay(late);
+  expect(lib.stageSpan(stageGroups([st], [st])[0], undefined, evs)).toBe(`${day} to ${day}`);
 });
 
 test("DB-257: a session id is shown by rk's token rule (D-497): an opencode id by its last 8, any other by its first 8", () => {

@@ -6,7 +6,6 @@ import {
   entryDay,
   nextReveal,
   revealTarget,
-  shortDay,
   shownLabel,
   milestoneOf,
   releaseDay,
@@ -248,7 +247,7 @@ function Block({
               return (
                 <span key={e.id} data-release={milestoneOf(e)} className={RELEASE + " px-1.5 text-[10px] whitespace-nowrap"}>
                   release {milestoneOf(e)}
-                  {day && ` · ${shortDay(day)}`}
+                  {day && ` · ${day}`}
                 </span>
               );
             })}
@@ -374,7 +373,7 @@ export function Card({
       <span className={"absolute inset-y-0 left-0 w-1 " + typeClasses(e.type).bar} />
       <div className="flex items-baseline justify-between gap-2">
         <Id id={e.id} ledgerIds={ledgerIds} />
-        <span className="text-[0.8em] whitespace-nowrap text-muted-foreground">{shortDay(entryDay(e))}</span>
+        <span className="text-[0.8em] whitespace-nowrap text-muted-foreground">{entryDay(e) || "?"}</span>
       </div>
       <div className={"line-clamp-2 break-words " + statusClass(shownStatus(e))} title={e.title}>
         {e.title}
