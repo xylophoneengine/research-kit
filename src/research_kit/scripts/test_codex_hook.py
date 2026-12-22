@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -395,6 +396,23 @@ def test_shell_write_target_follows_cd_and_workdir() -> None:  # DB-244
     assert decision(hook("pre-tool", workdir)) == "deny"
     workdir["tool_input"]["workdir"] = "docs"
     assert decision(hook("pre-tool", workdir)) == "none"
+
+
+def test_guard_looks_each_program_up_once() -> None:
+    asked: list[str] = []
+    real: Callable[..., str | None] = shutil.which
+
+    def which(cmd: str, *a: Any, **k: Any) -> str | None:
+        asked.append(cmd)
+        return real(cmd, *a, **k)
+
+    shutil.which = which
+    try:
+        line: str = "cat > n.md <<'EOF'\nrm f\nEOF\n" + "date; rk list; " * 50
+        assert hook_mod.verdict(line, cwd=str(TMP)) == ("", "")
+    finally:
+        shutil.which = real
+    assert sorted(asked) == ["cat", "date", "rk"], asked
 
 
 def test_spawn_names_outside_the_form_are_denied_with_the_form() -> None:  # RF 4

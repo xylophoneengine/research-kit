@@ -620,6 +620,15 @@ done
 for a in 'test -f "$HOME/x"; date' "printf '%s\\n' \"\$HOME\"; rk list" 'echo "${HOME}" "${X:-a}"; date' "printf '\$_ \$((1))' >&2; date"; do
   case "$a" in *'$_'*) t deny "$(note 'rm f' "$a")";; *) t none "$(note 'rm f' "$a")";; esac
 done
+# ... printf: a first word with a blank cannot act as -v, but for -va[$(cmd)] and a file of such a name
+for a in "printf -- '- done\\n'" "printf '- done\\n'" "printf '[ok] all\\n'" "printf '*** done ***\\n'" "printf '-- a b\\n'"; do
+  t none "$(note 'rm f' "$a; date")"; t none "$(note "$TR" "$a; rk list")"
+done
+for a in "printf '-va[\$(sh n.md)]' x" "printf '-v x' y" 'printf -{v,w}"a b" x' 'printf -$O" b" x' 'printf -[v]*\ * x' 'printf {-v,"a b"} x' \
+  'printf $O\ x y' "mkdir -- '-va[\$(sh n.md)]'; printf *\\ * x" "echo x > './-va[\`sh n.md\`]'; printf [-]v*\\ * x" 'printf * x'; do
+  t deny "$(note 'rm f' "$a; date")"
+done
+t deny "$(hp 'rm f' 'printf *\ * x; date')"
 t none "$(note $'rm f\n$_ ${x:=1} $((1)) $[1]' 'rk list; date')"
 t deny $'cat > n.md <<EOF\nrm f\n$((_))\nEOF\ndate'
 # ... rk set --commit behind a word the shell still changes

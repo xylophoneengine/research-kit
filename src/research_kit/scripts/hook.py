@@ -1837,12 +1837,18 @@ def _writes(cmds: list[_Cmd], win: bool, cwd: str) -> tuple[bool, bool]:
     import shutil
 
     calls: set[str] = set()
-    for c in cmds:
-        if c.argv:
-            at_path: str = os.path.realpath(shutil.which(c.argv[0]) or c.argv[0])
-            calls |= {_name(c.argv[0], win), os.path.basename(at_path).lower()}
+    for word in {c.argv[0] for c in cmds if c.argv}:  # each looked up once
+        at_path: str = os.path.realpath(shutil.which(word) or word)
+        calls |= {_name(word, win), os.path.basename(at_path).lower()}
     at: list[str] = _folders(cmds, cwd)
-    own: bool = False
+    # printf *\ * takes a file named -va[$(cmd)] for its -v, and bash runs cmd
+    own: bool = any(
+        c.words[:1] == ["printf"] and "".join(c.words[1:2])[:1] in ("*", "[")
+        for c in cmds
+    ) and any(
+        "$(" in a or "`" in a or PY.fullmatch(a)
+        for c in cmds for a in [*c.words, *c.targets]
+    )
     notes: bool = True
     for c in cmds:
         for f in [*c.targets, *_written(c.argv, win)]:
@@ -1889,7 +1895,12 @@ def _harmless(c: _Cmd, notes: bool) -> bool:
     if not w or w != c.argv:
         return False
     if w[0] == "printf" and w[1:2] != ["--"]:  # -v, also from a word not yet read
-        return not re.match(rf"[-{{$*?\[{SUB}]", " ".join(w[1:2]))
+        first: str = "".join(w[1:2])
+        # with a blank it is no -v ('- done', '[ok] all'), but for -va[$(rm f)]
+        return not re.match(rf"[-{{$*?\[{SUB}]", first) or bool(
+            re.search(r"\s", first)
+            and re.match(rf"-[^v{{$*?\[`{SUB}]|[*\[]", first)
+        )
     if w[0] in SHOWS or (w[0] == "sed" and _reads(w)):
         return True
     if w[0] in ("test", "["):  # -v and -eq evaluate a subscript: a[$(cmd)]
