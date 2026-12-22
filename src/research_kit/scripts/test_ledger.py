@@ -1862,10 +1862,10 @@ def test_result_sentences() -> None:
             "   D-1 done (nothing to do): start it\n2. It is fast.\n   unsupported",
             "3. Nobody asked\n   T-99 unknown\n   unsupported",
             "4. All is written\n   T-2 dropped: test it\n   T-3 open: write it\n"
-            "   T-98 unknown\n",
+            "   T-98 unknown\n   unsupported",  # one unknown record is enough
         ):
             assert want in out, (want, out)
-        assert out.count("\n   unsupported") == 2, out
+        assert out.count("\n   unsupported") == 3, out
         assert "rk stage-result S-1 --verdicts FILE --who NAME" in out, out
         shown: str = lrun_raw(repo, "show", "S-1")[1]
         assert "\nresult_check: not checked\n" in shown, shown
@@ -2053,10 +2053,65 @@ def test_old_stage() -> None:
         result(repo, "--who", "crit1", "--verdicts", text_file(repo, "supported"))
         code, out = lrun_raw(repo, "stage-close", "S-1", "--sign-off", "D-1")
         assert code == 0 and "why" not in L.load(repo)["S-1"].extra, out
-        # its result was checked at the close: it stays
-        for opt in (("--file", good), ("--turns", "D-1"), ("--why", "x")):
+        # its result was checked at the close: that stays, and nothing else is shut
+        good = text_file(repo, "supported")
+        for opt in (("--file", good), ("--verdicts", good, "--who", "crit2")):
             out = raw_refused(repo, "stage-result", "S-1", "--afterwards", *opt)
-            assert "--correction" in out, (opt, out)
+            assert "is checked and stays" in out and "--correction" in out, (opt, out)
+        dec(repo, "start it", "--then", "nothing:n")
+        for opt in (("--turns", "D-1"), ("--from", "D-2"), ("--why", "It was slow.")):
+            assert result(repo, "--afterwards", *opt)[0] == 0, opt
+        x: dict[str, Any] = L.load(repo)["S-1"].extra
+        assert (x["why"], x["why_by"], x["why_from"], x["turns"]) == (
+            "It was slow.", "afterwards", "D-2", "D-1"), x
+        assert (x["result"], x["result_check"]) == ("a (D-1)", "supported"), x
+        for opt in (("--turns", "D-2"), ("--from", "D-2"), ("--why", "It was old.")):
+            out = raw_refused(repo, "stage-result", "S-1", "--afterwards", *opt)
+            assert f"{opt[0]}: S-1 has" in out and "--correction" in out, (opt, out)
+
+
+def test_a_missing_why_waits_for_the_close() -> None:
+    """While a stage of an older kit is open, the refusal says when its why comes."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "software-x", "--open")  # as an older kit
+        for more in ((), ("--afterwards",)):
+            out: str = raw_refused(
+                repo, "stage-result", "S-1", "--why", "It was slow.", *more)
+            assert "after the close" in out and "--afterwards --why" in out, out
+
+
+def test_afterwards_in_any_order() -> None:
+    """What a closed stage lacks goes in one by one, whatever comes first; what is
+    there stays."""
+    steps: dict[str, tuple[str, ...]] = {
+        "why": ("--why", "It was slow."), "from": ("--from", "D-1"),
+        "turns": ("--turns", "D-1"), "draft": ("--file", "a (D-1)"),
+        "check": ("--who", "crit1", "--verdicts", "supported"),
+    }
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        dec(repo, "start it", "--then", "nothing:n")
+        orders: list[tuple[str, ...]] = [
+            o for o in itertools.permutations(steps)
+            if o.index("draft") < o.index("check")
+        ]
+        for k, order in enumerate(orders, 1):
+            sid: str = f"S-{k}"
+            lrun(repo, "add", "stage", f"software-x{k}", "--imported", "--source",
+                 f"a:{k}", "--status", "done")
+            for name in order:
+                *opt, last = steps[name]
+                if name in ("draft", "check"):
+                    last = text_file(repo, last)
+                code, out = lrun_raw(
+                    repo, "stage-result", sid, "--afterwards", *opt, last)
+                assert code == 0, (order, name, out)
+            e: Entry = L.load(repo)[sid]
+            assert [e.extra[f] for f in (
+                "why", "why_by", "why_from", "turns", "result", "result_check"
+            )] == ["It was slow.", "afterwards", "D-1", "D-1", "a (D-1)",
+                   "supported"], (order, e)
 
 
 def test_result_afterwards() -> None:
@@ -2077,20 +2132,26 @@ def test_result_afterwards() -> None:
         out: str = raw_refused(repo, "stage-result", "S-1", "--file", draft)
         assert "S-1 is closed" in out and "--afterwards" in out, out
         # a draft, a better one after `wrong`, then nothing more
+        dec(repo, "start it", "--then", "nothing:n")
         after: tuple[str, ...] = ("--afterwards", "--file")
-        assert result(repo, *after, draft, "--why", "It was slow.", "--from", "D-1",
-                      "--turns", "D-1")[0] == 0
+        code, out = result(repo, *after, draft, "--why", "It was slow.", "--from",
+                           "D-2", "--turns", "D-1")
+        assert code == 0 and "stage-result S-1 --afterwards --verdicts" in out, out
         x: dict[str, Any] = L.load(repo)["S-1"].extra
         assert (x["why"], x["why_by"], x["why_from"], x["turns"]) == (
-            "It was slow.", "afterwards", "D-1", "D-1"), x
+            "It was slow.", "afterwards", "D-2", "D-1"), x
         check: tuple[str, ...] = ("--who", "crit1", "--afterwards", "--verdicts")
-        assert result(repo, *check, text_file(repo, "wrong: no"))[0] == 0
-        assert result(repo, *after, text_file(repo, "b (D-1)"), "--why", "Too slow.")[
-            0] == 0
+        code, out = result(repo, *check, text_file(repo, "wrong: no"))
+        assert code == 0 and "stage-result S-1 --afterwards --file DRAFT" in out, out
+        better: str = text_file(repo, "b (D-1)")
+        out = raw_refused(  # the why is there: it stays, and the call stores nothing
+            repo, "stage-result", "S-1", *after, better, "--why", "Too slow.")
+        assert "--why: S-1 has" in out and "--correction" in out, out
+        assert result(repo, *after, better)[0] == 0
         assert result(repo, *check, text_file(repo, "supported"))[0] == 0
         e: Entry = L.load(repo)["S-1"]
         assert L.sentences(e) == [("b", ["D-1"], "supported")], e
-        assert e.extra["why"] == "Too slow." and e.status == "done", e
+        assert e.extra["why"] == "It was slow." and e.status == "done", e
         out = raw_refused(repo, "stage-result", "S-1", *after, draft)
         assert "--correction" in out, out
         assert snapshot(repo / "pm/stages") == before
@@ -2102,7 +2163,7 @@ def test_result_afterwards() -> None:
              "done")
         assert lrun_raw(repo, "stage-result", "S-2", *after, draft)[0] == 0
         x = L.load(repo)["S-2"].extra
-        assert x["why_by"] == "afterwards" and "why" not in x, x
+        assert "why_by" not in x and "why" not in x, x  # nobody wrote one
         assert "\nwhy: not recorded then\n" in lrun_raw(repo, "show", "S-2")[1]
         assert not (repo / "pm/stages/old").exists()
 
@@ -2124,6 +2185,194 @@ def test_result_from_before_the_close_stays() -> None:
                       text_file(repo, "supported"))[0] == 0
         x: dict[str, Any] = L.load(repo)["S-1"].extra
         assert (x["unchecked"], x["why_by"]) == ("", "user"), x
+
+
+def checked_stage(repo: Path, *lines: str) -> None:
+    """S-1 of `why_stage` with this result, every sentence `supported`."""
+    result(repo, "--file", text_file(repo, *lines))
+    code, out = result(repo, "--who", "crit1", "--verdicts",
+                       text_file(repo, *("supported",) * len(lines)))
+    assert code == 0, out
+
+
+def test_verdicts_show_every_sentence() -> None:
+    """The author stored another draft while the checker read the first one: the
+    receipt shows which sentences the verdicts went to, records included."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        why_stage(repo)
+        result(repo, "--file", text_file(repo, "It is built (D-1).", "b (D-1)"))
+        result(repo, "--file", text_file(repo, "Everyone uses it (D-1).", "b (S-1)"))
+        out: str = result(repo, "--who", "crit1", "--verdicts",
+                          text_file(repo, "supported", "wrong: no"))[1]
+        assert "1 of 2 sentences supported" in out, out
+        assert "\n1. Everyone uses it.: supported (D-1)\n" in out, out
+        assert "\n2. b: wrong: no (S-1)\n" in out, out
+
+
+def test_checker_name_in_another_spelling() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        why_stage(repo)
+        result(repo, "--who", "Exp1", "--file", text_file(repo, "a (D-1)"))
+        good: str = text_file(repo, "supported")
+        for who in ("Exp1", "exp1", "EXP1"):
+            out: str = raw_refused(
+                repo, "stage-result", "S-1", "--who", who, "--verdicts", good)
+            assert "wrote the result" in out, (who, out)
+        assert result(repo, "--who", "exp10", "--verdicts", good)[0] == 0
+
+
+def test_close_sees_what_changed_since_the_check() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        why_stage(repo)
+        for t in ("use A", "use B", "use C", "use D"):  # D-2 to D-5
+            dec(repo, t, "--then", "nothing:n")
+        for t in ("built", "not asked"):
+            lrun(repo, "add", "task", t, "--note", "n")
+        lrun(repo, "close", "T-1", "--note", "n")
+        lrun(repo, "supersede", "D-5", "use E", "--owner", "user")  # D-6, before it
+        dec(repo, "ok", "--then", "nothing:n", "--link", "S-1")
+        close: tuple[str, ...] = ("stage-close", "S-1", "--sign-off", "D-7")
+        lines: tuple[str, ...] = (
+            "A (D-2).", "B (D-1, D-3).", "C (D-4).", "Built (T-1).", "D is out (D-5).",
+        )
+        checked_stage(repo, *lines)
+        # steps forward and other records change no sentence
+        lrun(repo, "drop", "T-2", "--note", "n")
+        lrun(repo, "set", "D-2", "T-1", "--note", "more")
+        lrun(repo, "supersede", "D-2", "use A2", "--owner", "user")  # D-8
+        lrun(repo, "drop", "D-3", "--note", "n")
+        lrun_raw(repo, "set", "D-4", "--type", "event")
+        lrun(repo, "reopen", "T-1", "--note", "n")
+        lrun(repo, "close", "T-1", "--note", "n")  # finished again, in another way
+        out: str = raw_refused(repo, *close)
+        for want in (
+            "changed since the check", "1. A. (D-2 superseded by D-8)",
+            "2. B. (D-3 dropped)", "3. C. (D-4 an event now)",
+            "4. Built. (T-1 reopened)",
+            "rk stage-result S-1 --verdicts FILE --who NAME", "--unchecked WHY",
+        ):
+            assert want in out, (want, out)
+        assert "5. D" not in out and "D-1" not in out and "T-2" not in out, out
+        # a new check of the same draft is the way on
+        good: str = text_file(repo, *("supported",) * len(lines))
+        assert result(repo, "--who", "crit2", "--verdicts", good)[0] == 0
+        assert lrun_raw(repo, *close)[0] == 0
+
+
+def test_a_step_forward_is_no_change() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        why_stage(repo)
+        lrun(repo, "add", "stage", "software-other", "--open")
+        lrun(repo, "add", "stage", "software-next")
+        lrun(repo, "add", "task", "goes on", "--note", "n", "--stage", "S-2")
+        dec(repo, "ok", "--then", "nothing:n", "--link", "S-1")
+        checked_stage(repo, "The rest goes on (T-1, S-3).")
+        for argv in (
+            ("start", "T-1"), ("staged", "T-1", "--note", "n"),
+            ("land", "T-1", "--note", "n"), ("stage-open", "S-3"),
+        ):
+            assert lrun(repo, *argv)[0] == 0, argv
+        code, out = lrun_raw(repo, "stage-close", "S-1", "--sign-off", "D-2")
+        assert code == 0, out
+
+
+def test_close_on_a_check_out_of_date() -> None:
+    """--unchecked WHY closes it; the stage shows as not checked, and the check can
+    be made afterwards."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        why_stage(repo)
+        dec(repo, "use A", "--then", "nothing:n")
+        dec(repo, "ok", "--then", "nothing:n", "--link", "S-1")
+        checked_stage(repo, "A (D-2).")
+        lrun(repo, "supersede", "D-2", "use B", "--owner", "user")
+        code, out = lrun_raw(repo, "stage-close", "S-1", "--sign-off", "D-3",
+                             "--unchecked", "no time")
+        assert code == 0, out
+        shown: str = lrun_raw(repo, "show", "S-1")[1]
+        assert "\nunchecked: no time\n" in shown, shown
+        assert "\nresult_check: not checked\n" in shown, shown
+        # without a check nothing changed since it, whatever became of the record
+        assert L.changed_since_check(L.read_events(repo), L.load(repo)["S-1"]) == []
+        assert result(repo, "--who", "crit2", "--afterwards", "--verdicts",
+                      text_file(repo, "supported"))[0] == 0
+        x: dict[str, Any] = L.load(repo)["S-1"].extra
+        assert (x["unchecked"], x["check_by"]) == ("", "crit2"), x
+
+
+def test_close_names_the_result_before_the_sign_off() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        why_stage(repo)
+
+        def refusal(gap: str) -> None:
+            out: str = raw_refused(repo, "stage-close", "S-1")
+            assert gap in out and "needs --sign-off" in out, out
+            assert out.index(gap) < out.index("needs --sign-off"), out
+            assert "show the user the result with the question" in out, out
+
+        refusal("has no result")
+        result(repo, "--file", text_file(repo, "a (D-1)"))
+        refusal("not checked")
+
+
+def test_unknown_record_is_never_supported() -> None:
+    """One existing record beside a mistyped number is not enough."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        why_stage(repo)
+        out: str = result(repo, "--file", text_file(
+            repo, "It is built (T-99, D-1).", "Fine (D-1).", "Lost (T-98)."))[1]
+        for want in ("T-99", "T-98"):
+            assert f"   unsupported: {want} does not exist" in out, out
+        out = raw_refused(repo, "stage-result", "S-1", "--who", "crit1", "--verdicts",
+                          text_file(repo, *("supported",) * 3))
+        assert "1. It is built. (T-99 does not exist)" in out, out
+        assert "3. Lost. (T-98 does not exist)" in out and "Fine" not in out, out
+        assert result(repo, "--who", "crit1", "--verdicts", text_file(
+            repo, "wrong: T-99?", "supported", "too strong: T-98?"))[0] == 0
+
+
+def test_origin_of_a_closed_stage() -> None:
+    """The day's arrangement that opened an old stage may be an event by now; its own
+    sign-off is never what it came from."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun_raw(repo, "add", "event", "start with x")
+        lrun(repo, "add", "task", "a", "--note", "n")
+        lrun(repo, "add", "stage", "software-x", "--open")  # as an older kit
+        dec(repo, "ok", "--then", "nothing:n", "--link", "S-1")
+        lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        for ref, want in (
+            ("D-1", "D-1 signed S-1 off"), ("E-1,D-1", "D-1 signed S-1 off"),
+            ("T-1", "T-1 is a task"),
+        ):
+            out: str = raw_refused(
+                repo, "stage-result", "S-1", "--afterwards", "--from", ref)
+            assert want in out, (ref, out)
+        assert result(repo, "--afterwards", "--from", "E-1")[0] == 0
+        e: Entry = L.load(repo)["S-1"]
+        assert e.extra["why_from"] == "E-1" and "E-1" in e.links, e
+        # a stage that opens now needs a decision; the refusal says how to get one
+        lrun(repo, "add", "stage", "software-y")
+        out = raw_refused(repo, "stage-open", "S-2", *WHY[:4], "--from", "E-1")
+        assert "E-1 is an event" in out and "rk set E-1 --type decision" in out, out
+        # the sign-off of another stage may well open the next one
+        assert lrun_raw(repo, "stage-open", "S-2", *WHY)[0] == 0
+
+
+def test_origin_stays_a_decision() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        why_stage(repo)
+        dec(repo, "plain", "--then", "nothing:n", "--link", "S-1")
+        out: str = raw_refused(repo, "set", "D-1", "--type", "event")
+        assert "D-1 stays a decision: S-1 was opened from it" in out, out
+        assert lrun_raw(repo, "set", "D-2", "--type", "event")[0] == 0
 
 
 def test_light_mode_has_no_stage_result() -> None:

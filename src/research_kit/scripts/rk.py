@@ -205,13 +205,15 @@ imported entries are exempt):
       [--turns ID[,ID...]]   (DRAFT: at most 5 lines, one sentence each, its
       records at the end, as in "... released (T-5, D-3)"; prints what the
       ledger says of each record; an agent that did not do the work writes one
-      line per sentence into FILE: supported (refused for a sentence without an
-      existing record), "too strong: WHY" or "wrong: WHY"; a new draft clears
-      them; --turns: at most 7 turning points)
-      [--afterwards [--why TEXT] [--from D-n[,D-n]]]   (on a closed stage,
-      until its result is checked)
+      line per sentence into FILE: supported (refused for a sentence without a
+      record or with one that does not exist), "too strong: WHY" or "wrong: WHY";
+      a new draft clears them; --turns: at most 7 turning points)
+      [--afterwards [--why TEXT] [--from ID[,ID]]]   (on a closed stage: what it
+      lacks, in any order; what is there stays, a checked result too; --from
+      takes decisions and events, not the stage's own sign-off)
   rk stage-close S-n --sign-off D-m [--unchecked WHY] [--ref PATH]...
-      (needs a result with every sentence supported, or --unchecked;
+      (needs a result with every sentence supported and no record of it dropped,
+      replaced or reopened since that check, or --unchecked;
       runs the doctor checks of S-n first: refuses on a missing ref or
       stage folder, prints the soft findings, then closes; the hard checks
       run again under the ledger lock; then lists the events of the stage that
