@@ -412,9 +412,7 @@ def _rewritten(
     rows: list[tuple[str, str, str]] = [  # an entry of kit 0.3.8 stored none
         (h, change, "" if e.id in events else e.id)
         for e in state.values() if events.get(e.id, True)
-        for h, _, change in (
-            x.partition(":") for x in str(e.extra.get("changes", "")).split(", ")
-        ) if h in e.commits
+        for h, change in _settled(e)
     ]
     sizes: set[int] = {len(h) for h, _, _ in rows}
     have: set[str] = {full[:n] for full in there for n in sizes}
@@ -496,16 +494,32 @@ def changes(repo: Path, shorts: list[str], old: str = "") -> dict[str, object]:
     return {"changes": ", ".join(_ledger()._union(kept, new))} if new else {}
 
 
+def _same(a: str, b: str) -> bool:
+    """Two short forms of one hash: git shows more digits as a repo grows."""
+    return a.startswith(b) or b.startswith(a)
+
+
+def _settled(e: Any) -> list[tuple[str, str]]:
+    """(hash as `e.commits` has it, fingerprint) of the commits in `e`'s `changes`."""
+    pairs: list[tuple[str, str, str]] = [
+        x.partition(":") for x in str(e.extra.get("changes", "")).split(", ") if x
+    ]
+    return [(c, change) for h, _, change in pairs for c in e.commits if _same(c, h)]
+
+
 def given(repo: Path, e: Any, there: list[str]) -> list[str]:
     """The commits that `e` got by their hash (`changes`), without those whose change is
-    among the commits `there`: a rebased branch holds them under another hash."""
+    among the commits `there`, since a rebased branch holds them under another hash;
+    one on the base branch is no such older form, it is where the work landed."""
     old: dict[str, str] = {
-        h: change for h, _, change in (
-            x.partition(":") for x in str(e.extra.get("changes", "")).split(", ")
-        ) if h in e.commits and h not in there
+        c: change for c, change in _settled(e) if not any(_same(c, h) for h in there)
     }
     now: set[str] = set(_patch_ids(repo, *there).values()) if old and there else set()
-    return [h for h, change in old.items() if change not in now]
+    return [c for c, change in old.items() if change not in now or _on_base(repo, c)]
+
+
+def _on_base(repo: Path, h: str) -> bool:
+    return _log(repo, "-1", h, f"^{_base(repo)}") == []  # nothing the base lacks
 
 
 def _patch_ids(repo: Path, *hashes: str) -> dict[str, str]:

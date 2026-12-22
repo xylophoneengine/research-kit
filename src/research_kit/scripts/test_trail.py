@@ -1683,6 +1683,59 @@ def test_staged_reads_the_files_of_a_kept_commit_again() -> None:
     assert sorted(x["path"] for x in e.files) == ["one.txt", "two.txt"], e.files
 
 
+def test_a_settled_squash_commit_stays_at_land() -> None:
+    """It has the same change as the one commit of the branch, but it is on main: it is
+    the landing, no older form of that commit."""
+    repo: Path = trail_repo("settled-squash")
+    commit(repo, "start", "Task: none")
+    git(repo, "checkout", "-q", "-b", "t/T-1")
+    put(repo, "one.txt", "1\n")
+    commit(repo, "one")
+    rk_out(repo, "staged", "T-1", *TASK)
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--squash", "t/T-1")
+    git(repo, "commit", "-q", "-m", "Add the first part")
+    squash: str = message_hash(repo)
+    assert judged(repo)["Add the first part"] == NO_TASK
+    rk_out(repo, "set", "T-1", "--commit", squash)
+    rk_out(repo, "land", "T-1", *TASK)
+    e: Any = entry(repo, "T-1")
+    assert squash in e.commits, e.commits
+    assert [x["path"] for x in e.files] == ["one.txt"], e.files
+    assert judged(repo)["Add the first part"][0] == ["T-1"], judged(repo)
+
+
+def test_a_settled_commit_is_found_when_short_hashes_grow() -> None:
+    """git shows more digits in a grown repo, or on a computer set up that way."""
+    repo: Path = trail_repo("longer-hashes")
+    commit(repo, "start", "Task: none")
+    git(repo, "checkout", "-q", "-b", "t/T-1")
+    put(repo, "one.txt", "1\n")
+    commit(repo, "one")
+    git(repo, "checkout", "-q", "main")
+    put(repo, "typo.txt", "1\n")
+    typo: str = commit(repo, "typo")
+    rk_out(repo, "set", "T-1", "--commit", typo)
+    git(repo, "config", "core.abbrev", "9")
+    git(repo, "checkout", "-q", "t/T-1")
+    for _ in range(2):
+        rk_out(repo, "start", "T-1")
+        rk_out(repo, "staged", "T-1", *TASK)
+        e: Any = entry(repo, "T-1")
+        assert [h for h in e.commits if typo.startswith(h)] == [typo[:9]], e.commits
+        assert sorted(x["path"] for x in e.files) == ["one.txt", "typo.txt"], e.files
+    # rebased: `changes` still has the short form, `commits` the long one
+    git(repo, "checkout", "-q", "-b", "side", typo)
+    git(repo, "checkout", "-q", "main")
+    git(repo, "reset", "-q", "--hard", "HEAD~1")
+    commit(repo, "before it", "Task: none")
+    git(repo, "checkout", "-q", "side")
+    git(repo, "rebase", "-q", "main")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--ff-only", "side")
+    assert judged(repo)["typo"][0] == ["T-1"], judged(repo)["typo"]
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
