@@ -39,7 +39,7 @@ commits`) needs it.
 |---|---|---|
 | task | `T-12` | a piece of work with an owner |
 | decision | `D-7` | something decided that still counts later: who decided it, what triggered it, what follows |
-| event | `E-9` | something you said or that happened, one line, such as "compact first"; searches leave it out |
+| event | `E-9` | something you said or that happened, one line, such as "compact first"; left out of `rk find` |
 | deferred | `DF-1` | a question or blocker, often waiting for you |
 | debt | `DB-3` | a known shortcut to fix later |
 | fetch | `F-1` | something to get: a paper, a manual, data |
@@ -53,11 +53,11 @@ title, a description for people (`--desc`, required except for an event) and an
 agent trace (`--note`). Every write prints a receipt and records the kit version,
 the tool (harness) and the session id.
 
-Three things keep the record complete:
+Four things keep the record complete:
 
 - **A decision says what follows from it**: the tasks that carry it out, where it
   goes on later, or "nothing" with a reason. The receipt lists it, so you notice a
-  missing part at once. Until its tasks are done, `rk show` and the viewer's overview
+  missing part at once. While one of its tasks is open, `rk show` and the viewer's overview
   call the decision "to do", and `rk trail` lists it.
 - **A finished task says how we know it worked**: a test, a run, or that you looked
   at it. Without that `rk show` and the overview say "done, not checked".
@@ -67,6 +67,9 @@ Three things keep the record complete:
   names the task. It never stops a commit. `rk trail` lists the commits that name no
   task; tell the agent where they belong. If your project already has a script for
   commit messages, rk leaves it alone and prints the one line to add to it.
+- **A stage says why it was opened and what it brought**: your reason at the start, at
+  most five checked sentences at the end. Neither is rewritten later; an error gets a
+  line beside it.
 
 ## rk commands
 
@@ -80,7 +83,7 @@ rk add task "Plot residuals" --note "one panel per buoy" --desc "Plot the residu
 rk add decision "Use Parquet" --owner user --desc "Readings are stored as Parquet." \
    --then T-5 --because "CSV takes minutes to load"   # or --then "later:<where>", "nothing:<why>"
 rk add event "Compact first"         # one line, nothing more
-rk add stage paper-draft --desc "Write the methods paper."       # planned; --open opens it now
+rk add stage paper-draft --desc "Write the methods paper."       # planned; open it below
 rk start T-4                         # open -> running
 rk staged T-5 --note "branch t/T-5" --desc "Tests pass on the branch."
 rk land T-5 --note "merged"          # staged -> done
@@ -98,9 +101,13 @@ rk trail                             # commits without a task, decisions still t
 rk trail --settle a1b2c3d=T-4        # say where a commit belongs; =none: it needs no task
 
 # stages
-rk stage-open S-3 | stage-claim S-2 | stage-unclaim S-2 --note N | stage-rename S-2 kind-topic
+rk stage-open S-3 --why "the fits are done" --why-by user --from D-7   # why it opens
+rk stage-claim S-2 | stage-unclaim S-2 --note N | stage-rename S-2 kind-topic
 rk stage-sessions S-2                # its sessions and teammates, transcript paths
-rk stage-close S-2 --sign-off D-9    # the last step of the close checklist
+rk stage-result S-2 --file DRAFT     # what it brought, at most five sentences
+rk stage-result S-2 --verdicts FILE --who crit1   # the check, by an agent that did not do the work
+rk stage-close S-2 --sign-off D-9    # needs the checked result, or --unchecked WHY
+rk set S-2 --correction "it was buoy 4"   # a line beside why and result, which stay
 rk teardown --stage S-2 [--run]      # remove finished worktrees and branches, plan first
 
 # maintenance
@@ -124,11 +131,18 @@ viewer" (command `rk-viewer`) and the agent starts it: Codex asks you to approve
 since its sandbox lets no command listen on a port, and in opencode it may go on after
 the session. It reads the ledger fresh on every request.
 
-- **Tabs.** List, board, stages, timeline, notes and inbox. The board columns
+- **Overview.** The viewer opens here. On top: what you were on, what happened since
+  your last visit, the next step, and what waits for you. Below: one chapter per stage,
+  newest first, with why it was opened, what it brought and what changed its course.
+  Click a stage to follow each decision to its work, its commits and how that was
+  checked; "gaps only" leaves what is missing. rk stores the time of your visit in your
+  cache folder, on this computer only.
+- **Other tabs.** List, board, stages, timeline, notes and inbox. The board columns
   can be dragged into your order. The stages tab shows one block per stage
   with its cards, plus a backlog block.
-- **Detail pane.** Click an entry: description, history, links, notes, and a
-  **Diff** tab with the git patches of its commits or branch.
+- **Detail pane.** Click an entry: description, history, links, notes, a
+  **Diff** tab with the git patches of its commits or branch, and a **trace** link to
+  what led to it and what came of it.
 - **Notes.** Add a note on any entry. Agents read them with `rk note list`
   and answer with `rk note add "<text>" --link T-4 --who exp1`. You can edit
   and remove your notes; nothing is ever deleted from the file.

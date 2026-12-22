@@ -45,8 +45,8 @@ Each step names its owner; other texts cite the steps by number.
    and `--checked "<how we know it worked>"`. `rk trail --stage S-<n>`: settle
    the commits you know (it lists those of all stages); a decision still to carry
    out is done, gets a debt entry or a task of a later stage
-   (`rk set D-<n> --then <ID>`; `--then-task` would put the task into this stage), or
-   is named to the user at sign-off.
+   (`rk set D-<n> --then <IDs>` replaces the list, so name the done parts again;
+   `--then-task` would put the task into this stage), or is named to the user at sign-off.
 3. `pm/README.md`: every quotable number the stage produced or refuted gets a
    row in "Load-bearing numbers"; update "Do not quote / known traps" and the
    appendix lines this stage made stale (stage sequence state, current
@@ -72,7 +72,7 @@ Each step names its owner; other texts cite the steps by number.
    - size check: each transcript < 100 MB (push limit of common git hosts;
      `rk stage-sessions` flags a larger one OVER 100 MB);
    - the closing session's own main transcript last of the transcript copies
-     (snapshot at copy time; sign-off and `stage-close` are not in it);
+     (snapshot at copy time; steps 7 and 8 are not in it);
    - rendered `session.md` and `INDEX.md` (what was copied, what was absent,
      snapshot time); then the stage README file index (it names `chat/` and
      every file).
@@ -104,13 +104,19 @@ Each step names its owner; other texts cite the steps by number.
    own worker is filed under that worker, not under a lead: it is listed, on a
    row of its own, only when it wrote to the ledger itself.
 <!-- /rk:for -->
-7. User sign-off (lead): ask via {{ASK}}; the question shows the
+7. Result, then user sign-off (lead). First write the stage's result and have it
+   checked ("The result and its check" below). Then ask via {{ASK}}; the question
+   shows the result itself (`rk show S-<n> --field result`), since the user reads it
+   before they sign, and the
    output of `rk doctor --stage S-<n>` (hard findings fixed first, soft ones
    listed, the stage's decisions not owned by the user, each with its owner
-   and the decisions it links). Changes asked: redo the steps they touch, ask
+   and the decisions it links). Changes asked: redo the steps they touch (another
+   wording of the result = a new draft and a new check), ask
    again. Only after the user answered: `rk add decision "<sign-off>" --owner user --link S-<n> --note "<the answer>" --desc "<for a human>" --then "<what follows>" --because "<the user's words>"`
    (what follows: the tasks for what stays open, else `nothing:<why>`; core 5.3).
-8. `rk stage-close S-<n> --sign-off D-<m>` (lead), the last ledger step. It refuses on open
+8. `rk stage-close S-<n> --sign-off D-<m>` (lead), the last ledger step. It refuses without a
+   checked result, when an entry named in the result was replaced, dropped, shelved or
+   reopened after the check (check it again), on open
    or staged tasks and on a missing ref or stage folder (`rk doctor --stage`
    also checks the ledger against HEAD) and prints the soft findings; fix
    what it names, rerun. It also lists events that read like a rule or that a later
@@ -118,7 +124,8 @@ Each step names its owner; other texts cite the steps by number.
    (`rk set E-<n> --type decision --owner <who decided>`, with a desc, `--then` and
    `--because`, core 5.3). The stage's `LEDGER.md` and the other views are
    generated from the ledger at close: never edit them; a correction is a new
-   entry in the current stage. Why: a hand-kept copy drifts from the ledger.
+   entry in the current stage (of the result: a line beside it, below). Why: a
+   hand-kept copy drifts from the ledger.
 9. Worktrees and branches (lead; no git repo or `user commits`: skip it): `rk teardown --stage S-<n>`
    prints the plan (add `--base <branch>` when the stage landed on another branch
    than `pm/config.json` `base`); then the same line with `--run`, by whom and with
@@ -130,3 +137,75 @@ Each step names its owner; other texts cite the steps by number.
 
 Edits made after a critic's YES go into the close note of their task
 (`rk guide team`, step 6).
+
+## The result and its check (step 7)
+
+The result says what the stage brought, for a reader who was not there. Whoever did
+the work tends to claim too much, so another agent checks each sentence against the
+ledger. This check runs at every close, also one-on-one, and needs no question to the
+user (core 1).
+
+1. **Draft** (lead): a file in `pm/scratch/` with one to five lines, one sentence per
+   line: what holds now, and what failed or was left out. No counts and no list of open
+   items, rk works those out. Each sentence ends with the entries that prove it:
+   `Buoy 3 has a linear drift model (T-1, D-4).`
+2. `rk stage-result S-<n> --file <draft>` stores it and prints what the ledger says of
+   each entry. Where that is less than the sentence claims (dropped, to do, not
+   checked), correct the file and store it again before anyone checks it.
+   `--turns <ID>,<ID>` adds at most 7 entries at which the stage changed its course.
+3. **Check** by the user or by a fresh agent with the critic's tier line (via {{SPAWN}}).
+   The checker neither wrote the draft nor did any of the work: rk refuses only the name
+   of the draft's author, the rest is yours to keep. Give it the brief below, not one of
+   `rk task-brief`, and add nothing, above all not why you think a sentence holds.
+<!-- rk:for codex -->
+   On Codex put the brief into a file and send its path. A spawn needs an open task: `rk add task "check the result of S-<n>" --owner crit1 --stage S-<n> --note "DELIVERABLE: pm/scratch/S-<n>-verdicts.txt NOT IN SCOPE: changing the result" --desc "<for a human>"`,
+   then the task name `t_<k>_crit1` with that task's number; close the task before step 8.
+<!-- /rk:for -->
+<!-- rk:for none -->
+   Here you cannot start one: write the brief into a file for a second session that
+   the user starts, or ask the user to judge the sentences.
+<!-- /rk:for -->
+4. `rk stage-result S-<n> --verdicts pm/scratch/S-<n>-verdicts.txt --who <checker>` stores
+   the verdicts (`--who user` when the user judged). All `supported`: go on with the sign-off.
+   Otherwise claim less, name the missing entry or leave the sentence out, store the new
+   draft, and let a fresh agent check it: a new draft drops all verdicts.
+5. Two rounds at most. What still does not pass goes to the user with its verdict: they
+   judge it, or the stage closes unchecked (below).
+
+The brief, `<...>` filled in:
+
+```
+You check the result of stage S-<n> in <repo>. You did not write it and did not do the
+work. `rk show S-<n> --field result` prints it: one sentence per line, at its end the
+entries it rests on.
+Write <repo>/pm/scratch/S-<n>-verdicts.txt: one line per sentence, in the same order,
+nothing else in it, each line one of:
+  supported
+  too strong: <which entry, and what it really says>
+  wrong: <which entry, and what it really says>
+Judge a sentence only by the entries it names: `rk show <ID>` (title, desc, note, reason,
+refs); a file that a ref names may be read.
+- supported: these entries say all of it.
+- too strong: they say less (built, not used; agreed, not done; one case, not always; an
+  agent's claim given as a fact), or a part has no entry. True, but only in another
+  entry: `too strong: stands in T-<m>`.
+- wrong: an entry says otherwise, also a later one that replaced it.
+A lenient judge is worthless here: before you write `supported`, look for the reason why
+the sentence does NOT hold.
+Change nothing in the ledger (only `rk show`, `rk find`, `rk list`, `rk trace`). Do not
+open notes, reports or chats of the stage that no named entry refers to.
+```
+
+**When the checker erred**: never overrule a verdict yourself. A second fresh agent gets
+the same brief and does not hear of the first one; its verdicts replace the first ones,
+no new draft needed. The history of the stage keeps both.
+
+**Closing unchecked**: `rk stage-close S-<n> --sign-off D-<m> --unchecked "<why>"`, only
+when the user agreed (a stage given up early, no second agent to be had). The stage then
+shows as "not checked". Without any draft there is no result to show either:
+`rk show S-<n> --field result` prints an empty line, so say in the sign-off question that
+the stage closes without a result. Both can follow later: the commands of 2 and 4 with
+`--afterwards`.
+
+**After the close** nobody rewrites a result. An error gets a line beside it:
+`rk set S-<n> --correction "<text>"`.

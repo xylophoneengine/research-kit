@@ -67,7 +67,7 @@ No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop
 2. If an agent does not answer in time, record its worktree, `git status --short` file count and the word "uncommitted" under In flight. Never commit, stash or reset in a worktree an agent may still be using.
 3. Re-read the handoff file against the template and fill every slot that is stale.
 4. Tell the user the handoff file path and anything that could not be saved.
-5. With a ledger: list the decisions and the work reported done this session that have no receipt, log them now (`rk add decision ... --desc "<for a human>" --then "<what follows>" --because "<what triggered it>"`, `rk close ... --desc "<for a human>" --checked "<how we know it worked>"`) and show each receipt. Ask the user only where the wording is unclear.
+5. With a ledger: list the decisions and the work reported done this session that have no receipt, log them now (`rk add decision ... --desc "<for a human>" --then "<what follows>" --because "<what triggered it>"`, `rk close ... --desc "<for a human>" --checked "<how we know it worked>"`) and show each receipt. Ask the user only where the wording is unclear. Last of all, whoever stops notes where: `rk add event "<what we were on>" --next "<next step>"`, also when you stop without a compact. `rk story` and the viewer open with these two lines. Why: the handoff file stays on this computer; of the two only the ledger can reach the user's other one.
 6. End with what the user does next, since only they can start a compact or a new session: the handoff file path to read first.
 <!-- rk:for claude-code -->
    In Claude Code that is the line `/compact Read <handoff file path> first.`
@@ -88,7 +88,7 @@ Until the user compacts, an agent's message is normal work. A compact has happen
 
 Do these before answering "where did we leave off" and before any next step:
 
-1. With a ledger: start from the open list (the session start block, `rk session-start`, prints it; else `rk list`), compare the summary's "Decisions and done work" section with `rk recent`, and log what is missing with receipts. Then read the handoff file. Without a ledger: read the handoff file.
+1. With a ledger: start from the open list (the session start block, `rk session-start`, prints it; else `rk list`), compare the summary's "Decisions and done work" section with `rk recent`, and log what is missing with receipts. Then read the handoff file; none here (another computer wrote it): `rk story` begins with what you were on and the next step. Without a ledger: read the handoff file.
 <!-- rk:for codex -->
    On Codex the summary has no such section: compare `rk recent` with the handoff file instead.
 <!-- /rk:for -->

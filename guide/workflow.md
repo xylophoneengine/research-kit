@@ -8,9 +8,12 @@ A stage is one piece of work in full mode. Its folder is
 `pm/stages/NN-<kind>-<topic>/` (for example `02-software-calibration`), with
 `BRIEF.md`, `README.md`, `deliverables/`, `notes/`, `code/` and `chat/`.
 
-- Open one now: `rk add stage software-calibration --open --desc "Correct the sensor drift."`
-- Plan one for later: the same without `--open`; it waits as `planned` until
-  `rk stage-open S-3`.
+- Plan one: `rk add stage software-calibration --desc "Correct the sensor drift."` It
+  waits as `planned`.
+- Open it: `rk stage-open S-3 --why "the buoys drift apart in summer" --why-by user --from D-7`.
+  The why is your reason in your own words (`--why-by agent` when the
+  agent had to write it), `--from` the decision it comes from; rk refuses to open a
+  stage without them. In half a year they tell you what the stage was for.
 - Several stages can be open at once, each in its own session. A session
   claims the stage it works on; `rk stage-unclaim S-2 --note "<why>"` pauses
   one, `rk stage-claim S-2` takes it over in another session.
@@ -32,10 +35,16 @@ through a checklist:
 5. Copies the session transcripts into the stage's `chat/` folder: every
    session of the stage and its teammates, as `rk stage-sessions S-2` lists them
    (each session records where its transcript is when it starts).
-6. Asks for your sign-off, showing the `rk doctor --stage S-2` output.
-7. Runs `rk stage-close S-2 --sign-off D-9`: the stage is frozen and its
-   `LEDGER.md` written (`rk reopen S-2 --note "<why>"` undoes an early close).
-8. Where the agent makes the commits: shows the `rk teardown --stage S-2` plan for
+6. Writes the result of the stage, at most five sentences, each with the entries that
+   prove it (`rk stage-result S-2`). A second agent that did not do the work checks every
+   sentence against those entries; what claims too much goes back.
+7. Asks for your sign-off, showing you the result and the `rk doctor --stage S-2`
+   output. Read the result: the check is done by an agent too, and can be too mild.
+8. Runs `rk stage-close S-2 --sign-off D-9`: the stage is frozen and its
+   `LEDGER.md` written (`rk reopen S-2 --note "<why>"` undoes an early close). Without a
+   checked result rk refuses; `--unchecked "<why>"` closes anyway, and the stage then
+   shows as "not checked".
+9. Where the agent makes the commits: shows the `rk teardown --stage S-2` plan for
    finished worktrees and branches, and runs it with `--run` after you agree
    (Codex, Mistral Vibe: you run that line).
 

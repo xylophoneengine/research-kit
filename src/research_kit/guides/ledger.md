@@ -12,8 +12,8 @@ enforces.
 - **Decision or event**: core 5.3 has the test. Examples: "store readings as
   Parquet", "no web upload", "critics always run on the strongest model", a release =
   decisions; "compact first", "exp2 takes the parser", "yes, run the install" =
-  events; "also fix the typo in the README" = done at once, or a task; "did the tests
-  pass?" = no entry. The close calls: "Sorting old decisions" below.
+  events; "also fix the typo in the README" = an event when done at once, else a task;
+  "did the tests pass?" = no entry. The close calls: "Sorting old decisions" below.
 - **What follows from a decision** (`add decision` and `supersede` refuse without it):
   `--then T-5,DB-3` (existing tasks, debt, deferred items or stages, one per part of
   the decision), `--then-task "<title>"` (repeatable; makes the task in the same
@@ -50,12 +50,27 @@ enforces.
   decisions still to carry out, tasks without a decision or debt. It starts on the
   day the hook was installed; `--older` goes further back. Settle a commit with
   `rk trail --settle <hash>=T-<n>` or `<hash>=none`; the history is not touched.
+- `rk trace <ID | path | commit>` leads from an entry, a file or a commit to its reason
+  and to what came of it; `rk story [--stage S-<n>]` tells the project stage by stage.
+
+## Why a stage opened and what it brought
+
+- `stage-open` and `add stage --open` refuse without three things. `--why "<text>"`: one
+  or two sentences, in the user's words when they gave a reason; when they only said
+  yes, write one yourself and show it to them. `--why-by user|agent`: whose words these
+  are. `--from D-<n>`: the decisions the stage comes from. The why is never changed: a
+  new goal is a decision, an error gets a `--correction`.
+- `stage-result` stores the result, at most five sentences, and the check of it;
+  `stage-close` needs both: `rk guide close`, "The result and its check".
+- `set S-<n> --correction "<text>"` puts a line beside why and result, which stay.
+- A stage that an older rk opened or closed gets what it lacks after its close:
+  `stage-result S-<n> --afterwards` with `--why`, `--from`, `--file` or `--verdicts`.
 
 ## Sorting old decisions
 
 Decisions from before events existed are sorted only on the user's word. Read every
 one and judge its content, never its owner or a search for words. The test is that of
-core 5.3; these close calls hold for new entries too.
+core 5.3; these close calls hold for new entries too, but a bare yes gets no new entry.
 
 Stays a decision:
 
@@ -113,8 +128,9 @@ does not count); titles are one line, 160 characters at most. `add` and
 too; only an event has none; `--note` stays the agent trace); `add task` without `--note`
 is refused; imports are exempt from both (`add --imported` still needs `--owner`,
 and `--note` on a done, dropped or decision row); `add stage "<kind>-<topic>"` plans a stage
-(status `planned`, folder `P-<n>-<kind>-<topic>`, recorded as ref; `--open` or
-`stage-open S-n [--follows S-m]` gives it the next NN and renames the folder;
+(status `planned`, folder `P-<n>-<kind>-<topic>`, recorded as ref;
+`stage-open S-n --why T --why-by user|agent --from D-n [--follows S-m]`, or `--open`
+with the same three, gives it the next NN and renames the folder;
 `add stage --open` uses an NN folder that is there already, the receipt says
 `(uses the existing folder)`, while `stage-open` refuses one: folders are never merged;
 `--before S-n` / `--after S-n` order planned stages; `stage-rename S-n

@@ -22,10 +22,12 @@ License: MIT (see `LICENSE`).
   review the result before you see it.
 - **One project record.** Tasks, decisions and open questions go into one
   ledger file, written only through the `rk` command. Decisions say what triggered
-  them and what follows, commits name their task, and `rk trail` lists where that
-  is missing, so you can go from any of them to its reason and its result.
-- **A viewer.** A local web page shows the ledger as a board, a list, stages
-  and a timeline, and lets you leave notes the agents read.
+  them and what follows, commits name their task, and `rk trail` lists the commits
+  without a task and the decisions not carried out yet, so you can go from any of
+  them to its reason and its result.
+- **A viewer.** A local web page opens on an overview of the project, shows the
+  ledger as a board, a list, stages and a timeline, and lets you leave notes the
+  agents read.
 - **Memory and safety.** Hooks bring your earlier decisions back to the agent
   when they matter, carry work across context compaction, and stop agents from
   deleting files.
@@ -122,7 +124,8 @@ next session start; if `/plugin` still lists it, run
    offers `git init` first. Without git the kit works too, but `pm/` has no history,
    there are no worktrees, and nobody can trace which files a task changed.
 2. Start a new session so the rules load.
-3. Full mode: open a stage, one piece of work: say "open stage: calibration". Light
+3. Full mode: open a stage, one piece of work: say "open stage: calibration"
+   and why you want it; your reason is kept with the stage. Light
    mode has no stages: say what you want done.
 4. Work with the agent alone, or ask for a team (command `team <task>`).
 5. Full mode: when the work is done, say "close stage" (command `rk-close`).
@@ -133,7 +136,8 @@ repo's state. How to type a command in your tool: [Commands](#commands).
 ## How a stage runs
 
 A stage is one piece of work, such as "literature scan" or "calibration code".
-It has its own folder, a brief with a **Done when** check, and ends with your
+It has its own folder, a brief with a **Done when** check, and ends with a
+short checked text of what it brought, and your
 sign-off. Nothing is built before you approve the plan (the spec).
 
 ```mermaid
@@ -244,6 +248,10 @@ the ledger live.
 
 ![A running task in the detail pane: its description, your note, an agent's note and its history](assets/entry-detail.png)
 
+- **Catch up on the overview.** The viewer opens on it: what you were on, what
+  happened since your last visit, the next step and what waits for you. Below, one
+  chapter per stage: why it was opened, what it brought, what changed its course. Click
+  a stage to follow each decision to its work, its commits and how that was checked.
 - **See what runs and what waits for you** (questions only you can answer,
   shown as deferred). Board, list, stages and timeline tabs; filters;
   Ctrl/Cmd-K finds any entry.
@@ -300,7 +308,8 @@ the team and the harness:
 | `rk show T-3` | One entry with its description and history. |
 | `rk find drift model` | Ranked search by words (and by meaning, if turned on). |
 | `rk inforce` | The decisions still in force ("in force": not replaced by a newer one). |
-| `rk story` | How the project evolved, stage by stage. |
+| `rk story` | What you were on, the next step, and how the project evolved, stage by stage. |
+| `rk trace a1b2c3d` | Why a commit, a file or an entry exists, and what came of it. |
 | `rk trail` | What the record lacks: commits that name no task, decisions not carried out yet. |
 | `rk caps` | Which agent tool rk runs in here, and how each rule and guard works there. |
 | `rk guide [<topic>]` | The long texts the rules point at; no topic lists them. |

@@ -12,7 +12,7 @@ would someone asking in three months "why is it like this?" need it? "Store the
 readings as Parquet" is one; so is every release and every sign-off.
 
 Everything else you say about the work, such as "compact first", is an **event**:
-one line, kept in the record but left out of searches. A question or a mere "yes
+one line, kept in the record but left out of `rk find`. A question or a mere "yes
 please" is not logged. What you ask for and the agent does not do at once is to
 become a task, so that no order gets lost. The agent names the events it logged in
 one line at the end of its answer. If you disagree, say so:
@@ -57,12 +57,14 @@ T-3 running 0.80 Fit the temperature drift model per buoy [S-2]
 
 ## The project story
 
-- `rk story`: what runs now and what needs you, then per stage its goal, spec,
-  results and decisions (`--format html` for one page, also the viewer's
+- `rk story`: what you were on, what happened since your last visit to the viewer, the
+  next step and what needs you; then a chapter per stage: why it was opened, what it
+  brought, what changed its course. `--stage S-2` adds the way from its decisions to the
+  proof, `--full` shows everything (`--format html` for one page, also the viewer's
   story link). `rk set D-12 --milestone 1.0` marks a release in it.
 - `rk trace D-5`: what led to an entry and what came of it (here: superseded
   by D-7). `rk trace calib/drift.py`: the tasks that changed a file and the
-  decisions behind them.
+  decisions behind them. `rk trace a1b2c3d`: the same for a commit.
 
 ## Meaning-based search (optional)
 

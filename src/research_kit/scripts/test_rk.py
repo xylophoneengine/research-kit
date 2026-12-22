@@ -2016,6 +2016,50 @@ def test_shipped_add_examples_carry_desc() -> None:
     assert not unquoted, unquoted
 
 
+def _shown_commands(text: str) -> list[str]:
+    """What a page prints as code, each on one line: its `spans`, also one that goes
+    on in the next line, and the lines of its fenced blocks (a backslash joins two)."""
+    out: list[str] = []
+    for k, part in enumerate(re.split(r"^\s*```.*$", text, flags=re.M)):
+        if k % 2:
+            out += part.replace("\\\n", " ").splitlines()
+        else:  # paragraph by paragraph: a stray backtick spoils one, not the page
+            for para in re.split(r"\n\s*\n", part):
+                out += re.findall(r"`([^`]+)`", para)
+    return [" ".join(s.split()) for s in out]
+
+
+def test_shipped_stage_commands_carry_their_options() -> None:
+    """T-523: a printed line that opens or closes a stage shows the options rk refuses
+    it without (T-508). `rk stage-open` or `add stage --open`, without a stage or a
+    title, only names the command."""
+    files: list[Path] = [
+        *REAL_TEMPLATE.rglob("*.md"),
+        *(REAL_TEMPLATE.parent / "guides").glob("*.md"),
+        *REPO_ROOT.glob("guide/*.md"), REPO_ROOT / "README.md",
+        *(PLUGIN_ROOT / "skills").rglob("*.md"),
+    ]  # fmt: skip
+    shown: list[tuple[str, str]] = [
+        (f"{f.parent.name}/{f.name}", s)
+        for f in sorted(files)
+        for s in _shown_commands(f.read_text(encoding="utf-8"))
+    ]
+    # `stage-close S-n` without rk: the ledger guide on a stage that is closed already
+    needs: dict[str, tuple[str, ...]] = {
+        r"\bstage-open S-|\badd stage [^-].*--open\b": (
+            "--why ", "--why-by ", "--from "
+        ),
+        r"\brk stage-close S-": ("--sign-off ",),
+    }  # fmt: skip
+    for form, options in needs.items():
+        found: list[tuple[str, str]] = [x for x in shown if re.search(form, x[1])]
+        assert found, f"no text shows {form}"
+        bad: list[str] = [
+            f"{name}: {s[:70]}" for name, s in found if any(o not in s for o in options)
+        ]
+        assert not bad, bad
+
+
 def test_rules_for_decisions_events_proof_and_task_line() -> None:
     """T-502 (D-636, D-639, D-641, D-645): every variant of the written AGENTS.md
     tells a decision from an event and names --then, --because, --checked and the

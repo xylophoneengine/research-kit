@@ -3,7 +3,7 @@
 Runs only when the user invokes it: asks for a "team", or names roles ("send
 juniors", "get a critic"). Otherwise the session works one-on-one (core
 AGENTS.md section 1): the lead does the work itself, no roster, no critics
-unless the user asks.
+unless the user asks (only a stage's result is always checked, `rk guide close`).
 <!-- rk:for claude-code -->
 Claude Code: also `/team`, with sizes if wanted (`/team juniors=3 critics=1 <task>`).
 <!-- /rk:for -->
