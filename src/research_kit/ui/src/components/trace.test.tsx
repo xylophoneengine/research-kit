@@ -74,6 +74,9 @@ describe("the chart of an entry", () => {
     const c = card(v, "DB-291");
     for (const want of ["because of", "2026-12-21", "DB-291", "debt", "title DB-291"]) expect(c.textContent).toContain(want);
     expect(card(v, "D-622").textContent).toContain("decided after");
+    // one badge says type and number, the id stands beside it for a screen reader only (D-667)
+    expect(within(card(v, "DB-291") as HTMLElement).getByTitle("DB-291").textContent).toBe("debt 291");
+    expect(within(card(v, "DB-291") as HTMLElement).getByText("DB-291").className).toBe("sr-only");
     expect(c.textContent).not.toContain("done"); // simply done: no badge
     expect(card(v, "DB-293").textContent).toContain("open");
     expect(card(v, "DB-293").textContent).toContain("Three rare shell forms.");
@@ -103,7 +106,7 @@ describe("the chart of an entry", () => {
     const v = await open("#/trace?root=DB-293");
     expect(v.container.querySelector("img")).toBeNull();
     expect(card(v, "T-481").textContent).toContain(title);
-    expect(card(v, "T-481").querySelector(`[title]`)?.getAttribute("title")).toBe(title);
+    expect(card(v, "T-481").querySelector(`[title]:not([title="T-481"])`)?.getAttribute("title")).toBe(title);
   });
 
   test("what is left out is said, and leads to the trace that has it", async () => {

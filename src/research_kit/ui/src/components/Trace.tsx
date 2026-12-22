@@ -13,7 +13,6 @@ import { Maximize2Icon } from "lucide-react";
 import {
   fetchTrace, notDrawn, traceHref, trees, type Brief, type EntryTrace, type PathTrace, type TraceNode, type Twig,
 } from "@/lib/trace";
-import { typeClasses } from "@/lib/typeColor";
 import { cn } from "@/lib/utils";
 import { useFetched } from "@/useLedger";
 
@@ -61,8 +60,9 @@ function Card({
         <span>{date}</span>
       </span>
       <span className="flex flex-wrap items-center gap-1">
-        <span className={"font-mono text-sm " + typeClasses(n.type).text}>{n.id}</span>
-        <TypeBadge type={n.type} />
+        {/* the badge says the number only: the whole id for a screen reader */}
+        <span className="sr-only">{n.id}</span>
+        <TypeBadge type={n.type} id={n.id} />
         {status !== "done" && <StatusBadge status={status} />}
       </span>
       <span title={title} className="mt-0.5 line-clamp-3 text-sm break-words">

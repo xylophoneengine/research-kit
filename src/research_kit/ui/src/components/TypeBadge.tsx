@@ -3,7 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { typeClasses } from "@/lib/typeColor";
 
 // "deferred 35": the type and the number of a letters-dash-number id, else the whole id
-export function typeNumber(type: string, id: string): string {
+function typeNumber(type: string, id: string): string {
   return `${type} ${/^[A-Za-z]+-(\d+)$/.exec(id)?.[1] ?? id}`;
 }
 

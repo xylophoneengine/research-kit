@@ -1,6 +1,6 @@
 import { ChevronLeftIcon, ChevronRightIcon, EyeOffIcon } from "lucide-react";
 import { useMemo, useState } from "react";
-import { TypeBadge, typeNumber } from "@/components/TypeBadge";
+import { TypeBadge } from "@/components/TypeBadge";
 import { Button } from "@/components/ui/button";
 import {
   BOARD_COLS,
@@ -79,7 +79,7 @@ function Card({
               (planned ? "border-dashed border-muted-foreground" : "border-transparent")
             }
           >
-            {typeNumber("stage", chip)}
+            {chip}
           </span>
         )}
       </div>

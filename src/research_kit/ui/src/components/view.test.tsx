@@ -182,7 +182,8 @@ test("board: stage chip and dimmed cards, card date (T-133)", () => {
   const dim = (id: string): boolean => /class="[^"]*opacity-60/.test(card(id));
   expect(["T-1", "T-3", "T-4", "T-5", "T-2"].map(chip)).toEqual(["S-1", "S-2", "S-3", "S-4", undefined]);
   expect(chip("S-3")).toBeUndefined(); // a stage's own card does not name its stage again
-  expect(txt(card("T-4"))).toContain("stage 3");
+  // the chip that links an entry to its stage keeps the short form (D-667)
+  expect(/<span data-chip[^>]*>([^<]*)</.exec(card("T-4"))?.[1]).toBe("S-3");
   const tip = (id: string): string | undefined => attr(/<span data-chip[^>]*>/.exec(card(id))?.[0] ?? "", "title");
   expect(["T-1", "T-4"].map(tip)).toEqual(["01-software-a", "paper-c"]); // the stage title
   const dashed = (id: string): boolean => /data-chip[^>]*class="[^"]*border-dashed/.test(card(id));
