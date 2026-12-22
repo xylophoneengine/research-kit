@@ -7,8 +7,8 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { byId, shownStatus, type Entry, type Ledger } from "@/lib/ledger";
 import {
-  again, byWho, chapters, count, facts, fetchStory, fetchThread, flip, KIND_WORD, kindCount, kindOn, KINDS, marks,
-  NOT_RECORDED, postVisit, releaseSpan, shownItems, unrecorded, when, window_,
+  again, byWho, chapters, count, facts, fetchStory, fetchThread, flip, KIND_WORD, kindCount, kindOn, KINDS, kinds,
+  marks, NOT_RECORDED, postVisit, releaseSpan, shownItems, unrecorded, when, window_,
   type Block, type Choice, type Commit, type Ref, type Row, type Story, type Strip, type Work,
 } from "@/lib/overview";
 import { useFetched } from "@/useLedger";
@@ -19,6 +19,7 @@ const KEY = "rk-ui-overview-kinds"; // the strip's switches set by hand: {"<kind
 const ITEMS = 12; // items of the strip shown before "show earlier"
 const ROWS = 30; // decisions of a thread shown before "show more"
 const FEW = 3;
+const PUT_OFF = "#/list?type=deferred&owner=user"; // the user's questions for later, as the list shows them
 
 // the switches set by hand; anything but an object of booleans counts as none
 function load(): Choice {
@@ -185,12 +186,14 @@ function StripView({ s, ids, now }: { s: Strip; ids: Set<string>; now: Date }) {
   const items = shownItems(s.items, choice);
   const all = KINDS.every((k) => choice[k] === true);
   const day = (ts: string): string => when(ts, now).split(",")[0];
+  // a visit while the clock was wrong: the lines it knew decide, its date says nothing
+  const visit = new Date(s.since) > now ? "dated ahead of this computer's clock" : when(s.since, now);
   return (
     <section data-strip>
       <h2 className="mb-2 text-base font-medium">
         {s.known ? "Since your last visit" : "The last seven days"}{" "}
         <span className="text-sm font-normal text-muted-foreground">
-          {s.known ? `(${when(s.since, now)})` : `(since ${day(s.since)}; no earlier visit is known on this computer)`}
+          {s.known ? `(${visit})` : `(since ${day(s.since)}; no earlier visit is known on this computer)`}
         </span>
       </h2>
       <dl className={LINES}>
@@ -274,9 +277,8 @@ function StripView({ s, ids, now }: { s: Strip; ids: Set<string>; now: Date }) {
           {s.next ? <Linked text={s.next} ledgerIds={ids} /> : <Muted>not written down</Muted>}
         </Line>
         <Line name="Needs you">
-          {s.needs.length === 0 ? (
-            <Muted>nothing waits for you</Muted>
-          ) : (
+          {s.needs.length + s.put_off === 0 && <Muted>nothing waits for you</Muted>}
+          {s.needs.length > 0 && (
             <Cut rows={s.needs} n={ITEMS}>
               {(x) => (
                 <li key={x.id}>
@@ -284,6 +286,12 @@ function StripView({ s, ids, now }: { s: Strip; ids: Set<string>; now: Date }) {
                 </li>
               )}
             </Cut>
+          )}
+          {s.put_off > 0 && (
+            <a href={PUT_OFF} className="text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+              {s.needs.length > 0 && "and "}
+              {count(s.put_off, "question")} put off for later
+            </a>
           )}
         </Line>
       </dl>
@@ -298,7 +306,7 @@ function Commits({ of }: { of: Commit[] }) {
     <Cut rows={of} n={FEW}>
       {(c) => (
         <li key={c.short} className="text-xs text-muted-foreground">
-          {c.mark ? <span className="font-mono">{c.short}</span> : (
+          {!c.date ? <span className="font-mono">{c.short}</span> : ( // git does not have it: no trace to open
             <a
               href={`/trace?root=${encodeURIComponent(c.short)}`}
               target="_blank"
@@ -399,6 +407,23 @@ function RowView({ r, ids }: { r: Row; ids: Set<string> }) {
   );
 }
 
+// a folded list of entries that need no line of their own
+function Fold({ of, ids, children }: { of: Ref[]; ids: Set<string>; children: ReactNode }) {
+  if (of.length === 0) return null;
+  return (
+    <details>
+      <summary className="cursor-pointer text-muted-foreground">{children}</summary>
+      <ul className="mt-1 space-y-0.5">
+        {of.map((e) => (
+          <li key={e.id}>
+            <Named e={e} ids={ids} />
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 function ThreadView({ sid, ledger, ids }: { sid: string; ledger: Ledger; ids: Set<string> }) {
   const read = useCallback(() => fetchThread(sid), [sid]);
   const { data: t, error, reload } = useFetched(read);
@@ -419,6 +444,8 @@ function ThreadView({ sid, ledger, ids }: { sid: string; ledger: Ledger; ids: Se
   const n = gaps.length + (t?.commits.length ?? 0);
   const rows = t && (only ? gaps : t.rows);
   const old = t && unrecorded(t.rows);
+  const types: Record<string, number> = {};
+  for (const e of t?.rest ?? []) types[e.type] = (types[e.type] ?? 0) + 1;
   return (
     <div data-thread className="mt-2 ml-1 space-y-2 border-l pl-3 text-sm">
       {error && <LoadError what="this stage" error={error} retry={() => void reload()} />}
@@ -451,8 +478,9 @@ function ThreadView({ sid, ledger, ids }: { sid: string; ledger: Ledger; ids: Se
               gaps only ({n})
             </button>
           ) : (
-            (t.rows.length > 0 || t.silent.length > 0) && <Muted>no gaps</Muted>
+            !t.why && (t.rows.length > 0 || t.silent.length > 0) && <Muted>no gaps</Muted>
           )}
+          {t.why && <p className="text-xs break-words text-muted-foreground">commits were not judged: {t.why}</p>}
           {rows.length > 0 && (
             <Cut rows={rows} n={ROWS}>
               {(r) => <RowView key={r.decision.id ?? ""} r={r} ids={ids} />}
@@ -464,21 +492,18 @@ function ThreadView({ sid, ledger, ids }: { sid: string; ledger: Ledger; ids: Se
               <Commits of={t.commits} />
             </div>
           )}
-          {!only && t.silent.length > 0 && (
-            <details>
-              <summary className="cursor-pointer text-muted-foreground">
-                {count(t.silent.length, "decision")} without work or a word on what followed
-              </summary>
-              <ul className="mt-1 space-y-0.5">
-                {t.silent.map((d) => (
-                  <li key={d.id}>
-                    <Named e={d} ids={ids} />
-                  </li>
-                ))}
-              </ul>
-            </details>
+          {!only && (
+            <>
+              <Fold of={t.silent} ids={ids}>
+                {count(t.silent.length, "decision")} without work that names {t.silent.length === 1 ? "it" : "them"}, and
+                no word on what followed
+              </Fold>
+              <Fold of={t.rest} ids={ids}>
+                {kinds(types)} finished, in no line above
+              </Fold>
+            </>
           )}
-          {t.rows.length + t.silent.length + t.commits.length === 0 && (
+          {t.rows.length + t.silent.length + t.rest.length + t.commits.length === 0 && (
             <Muted>no decisions and no work recorded here</Muted>
           )}
           {!only && old && <p className="text-xs text-muted-foreground">{old}</p>}

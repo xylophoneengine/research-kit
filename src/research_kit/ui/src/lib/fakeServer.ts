@@ -25,7 +25,7 @@ export type FakeServer = {
 export const chapter = (o: Partial<Chapter> = {}): Chapter => ({
   why: "", why_by: "", why_from: [], result: [], checked: "", unchecked: "", again: [],
   turns: [], turns_picked: false, dropped: [], open: 0, to_do: 0, proof: [0, 0], unrecorded: 0,
-  corrections: [], ...o,
+  finished: {}, corrections: [], ...o,
 });
 export const block = (id: string, o: Partial<Block> = {}): Block => ({
   id, title: `title ${id}`, status: "done", open: false, from: "2026-12-12", to: "2026-12-22",
@@ -42,11 +42,11 @@ export const row = (id: string, o: Partial<Row> = {}): Row => ({
   because: "", then: "", state: "carried out", work: [], gaps: [], ...o,
 });
 export const thread = (stage: string, o: Partial<Thread> = {}): Thread => ({
-  stage, origin: [], rows: [], silent: [], commits: [], ...o,
+  stage, why: "", origin: [], rows: [], silent: [], rest: [], commits: [], ...o,
 });
 export const story = (o: Partial<Story> = {}): Story => ({
   strip: {
-    since: "2026-12-21T18:40:00+01:00", known: true, on: {}, next: "", items: [], items_total: 0, counts: {}, needs: [],
+    since: "2026-12-21T18:40:00+01:00", known: true, on: {}, next: "", items: [], items_total: 0, counts: {}, needs: [], put_off: 0,
   },
   stages: [], unstaged: { entries: 0 }, ...o,
 });

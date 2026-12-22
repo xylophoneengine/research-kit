@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import http.server
 import importlib.util
 import json
 import errno
@@ -43,7 +44,7 @@ import threading
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import FrameType, ModuleType
@@ -77,6 +78,13 @@ DIFF_OPTIONS: tuple[str, ...] = (
 HANGUP_ERRNOS: frozenset[int] = frozenset(
     {errno.EPIPE, errno.ECONNRESET, errno.EPROTOTYPE, errno.EINVAL}
 )
+
+
+class ThreadingHTTPServer(http.server.ThreadingHTTPServer):
+    """The standard one, with room for more connections that wait to be taken: at its
+    default of 5 some are reset when several tabs load at once."""
+
+    request_queue_size: int = 128
 
 
 def _load_ledger(name: str = "rk_ledger", file: str = "ledger.py") -> ModuleType:
@@ -221,11 +229,12 @@ def _story_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
     story: Any = _load_ledger("rk_story", "story.py")
     rkindex: Any = _load_ledger("rk_index", "rkindex.py")
     visit: str = visits[0] if visits else story.last_visit(repo, STATE_DIR)
+    had: frozenset[str] | None = story.lines_then(repo, STATE_DIR, visit)
     data: dict[str, Any] = {}
     for attempt in (0, 1):
         con: Any = rkindex.open_index(repo)
         try:
-            data = story.build(con, stage, since, repo=repo, visit=visit)
+            data = story.build(con, stage, since, repo=repo, visit=visit, had=had)
             break
         except ledger.LedgerError:
             if attempt:
@@ -259,40 +268,69 @@ def _thread_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
 
 VISIT_GAP: datetime.timedelta = datetime.timedelta(minutes=30)
 VISIT_LOCK: threading.Lock = threading.Lock()  # two tabs that post at once
+VISITS_KEPT: int = 100  # visits whose lines are known: for a page that stays open
+# ponytail: at 8 bytes a ledger line half a million lines fit; beyond that only the
+# times are kept and decide. Drop the lines of the oldest visit if a ledger gets there.
+VISIT_BYTES: int = 1 << 22
 
 
 def _moment(text: object) -> datetime.datetime | None:
-    """The time an ISO text with its zone names, else None."""
+    """The time an ISO text with its zone names; None for anything else, also for one
+    that this computer's calendar cannot hold."""
     try:
         t: datetime.datetime | None = (
             datetime.datetime.fromisoformat(text) if isinstance(text, str) else None
         )
-    except ValueError:
+        return t.astimezone() if t is not None and t.tzinfo is not None else None
+    except (ValueError, OverflowError, OSError):
         return None
-    return t if t is not None and t.tzinfo is not None else None
 
 
 def _visit(repo: Path) -> bool:
     """POST /api/visit: the user has the overview open now. Per computer and project
     STATE_DIR keeps `last`, the newest such moment, and `before`, where "since your
     last visit" starts: the old `last` once that is over VISIT_GAP ago, so a reload or
-    a page left open moves nothing. A broken file counts as no earlier visit. Whether
-    it could be stored."""
-    name: str = _load_ledger("rk_story", "story.py").visit_name(repo)
+    a page left open moves nothing. Beside the times stand the ledger's lines, since
+    those of a second computer come later than they are dated: `lines` all of them in
+    the order in which they came, `had` how many there were at each visit
+    (story.lines_then). A broken file counts as no earlier visit. Whether it could be
+    stored."""
+    story: Any = _load_ledger("rk_story", "story.py")
+    name: str = story.visit_name(repo)
     with VISIT_LOCK:
         try:
-            old: object = json.loads(_read_small(STATE_DIR / name) or b"{}")
+            old: object = json.loads(
+                _read_small(STATE_DIR / name, VISIT_BYTES) or b"{}")
         except (ValueError, RecursionError):
             old = {}
-        was: dict[str, object] = old if isinstance(old, dict) else {}
+        was: dict[str, Any] = old if isinstance(old, dict) else {}
+        n: int = story.LINE_KEY
+        text, had = was.get("lines"), was.get("had")
+        if not isinstance(text, str) or len(text) % n or not isinstance(had, dict):
+            text, had = "", {}  # an older file, or a broken one
         now: datetime.datetime = datetime.datetime.now().astimezone()
         last: datetime.datetime | None = _moment(was.get("last"))
         before: object = was.get("before")
-        if last is not None and now - last > VISIT_GAP:
+        # a `last` in the future: the clock was wrong then, the lines are right
+        if last is not None and (
+            now - last > VISIT_GAP or last - now > VISIT_GAP and was["last"] in had
+        ):
             before = was["last"]
+        else:
+            had.pop(str(was.get("last")), None)  # the same visit goes on
+        try:
+            keys: list[str] = story.line_keys(repo)
+        except OSError:  # no ledger to read just now
+            keys = []
+        text = "".join(dict.fromkeys(
+            [*(text[k:k + n] for k in range(0, len(text), n)), *keys]))
+        stamp: str = now.isoformat(timespec="seconds")
+        had = dict([*had.items(), (stamp, len(text) // n)][-VISITS_KEPT:])
+        if len(text) + 100 * VISITS_KEPT > VISIT_BYTES:
+            text, had = "", {}
         return _write_in_state_dir(name, json.dumps({
-            "before": before if _moment(before) else "",
-            "last": now.isoformat(timespec="seconds"),
+            "before": before if _moment(before) else "", "last": stamp,
+            "had": had, "lines": text,
         })) is not None
 
 
@@ -871,8 +909,8 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _read_small(f: Path) -> bytes | None:
-    """Content of a regular file of at most STATE_BYTES, else None. A symlink is
+def _read_small(f: Path, most: int = STATE_BYTES) -> bytes | None:
+    """Content of a regular file of at most `most` bytes, else None. A symlink is
     not followed and a FIFO or device is never read, so this cannot block."""
     flags: int = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     try:
@@ -882,12 +920,12 @@ def _read_small(f: Path) -> bytes | None:
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        data: bytes = os.read(fd, STATE_BYTES + 1)
+        data: bytes = os.read(fd, most + 1)
     except OSError:
         return None
     finally:
         os.close(fd)
-    return data if len(data) <= STATE_BYTES else None
+    return data if len(data) <= most else None
 
 
 def _valid_state(d: object, name: str) -> tuple[int, int, str] | None:

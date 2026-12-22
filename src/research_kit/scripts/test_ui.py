@@ -93,7 +93,7 @@ def mk_dist(tmp: Path) -> Path:
 
 def serve(repo: Path, dist: Path) -> tuple[ThreadingHTTPServer, str]:
     """Handler on 127.0.0.1, free port, daemon thread; returns server, base URL."""
-    server: ThreadingHTTPServer = ThreadingHTTPServer(
+    server: ThreadingHTTPServer = ui.ThreadingHTTPServer(  # as main() makes it
         ("127.0.0.1", 0), ui.make_handler(repo, dist)
     )
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -3020,8 +3020,9 @@ def test_api_story_gets_repo_and_visit() -> None:
 
     def build(
         con: Any, stage: str = "", since: str = "", repo: Path | None = None,
-        visit: str = "",
+        visit: str = "", had: object = None,
     ) -> dict[str, Any]:
+        assert had == f"lines at {visit}", had
         seen.append((stage, since, repo, visit))
         return {"stages": [{"id": stage}]}
 
@@ -3029,7 +3030,11 @@ def test_api_story_gets_repo_and_visit() -> None:
         assert folder == ui.STATE_DIR, folder
         return VISIT_AT
 
-    with story_with(build=build, last_visit=last_visit):
+    def lines_then(repo: Path, folder: Path, visit: str) -> str:
+        assert folder == ui.STATE_DIR, folder
+        return f"lines at {visit}"
+
+    with story_with(build=build, last_visit=last_visit, lines_then=lines_then):
         with story_running(STORY) as (repo, base):
             for query, visit in (("", VISIT_AT), ("?visit=", ""),
                                  ("?visit=2026-12-20T09:00:00%2B01:00",
@@ -3039,7 +3044,9 @@ def test_api_story_gets_repo_and_visit() -> None:
             assert get_json(base, "/api/story?stage=S-1&since=2026-11-20")[0] == 200
             assert seen.pop() == ("S-1", "2026-11-20", repo, VISIT_AT)
             for bad in ("visit=yesterday", "visit=2026-12-21", "visit=%00",
-                        "visit=2026-12-21T18:40:00", "visit=&visit="):
+                        "visit=2026-12-21T18:40:00", "visit=&visit=",
+                        "visit=0001-01-01T00:00:00%2B14:00",  # no calendar holds it
+                        "visit=9999-12-31T23:59:59-14:00"):
                 status, err = get_json(base, "/api/story?" + bad)
                 assert status == 400 and set(err) == {"error"}, (bad, status, err)
             assert seen == [], seen
@@ -3117,7 +3124,7 @@ def test_visit_moves_only_after_30_minutes() -> None:
         status, got = post_json(base, "/api/visit", {})
         assert status == 200 and got == {"stored": True}, (status, got)
         d: dict[str, Any] = json.loads(visit_file(repo).read_text())
-        assert set(d) == {"before", "last"} and d["before"] == "", d
+        assert set(d) == {"before", "last", "had", "lines"} and d["before"] == "", d
         assert is_now(d["last"]), d
         for last, before in ((ago(29), VISIT_AT), (ago(31), None),
                              (ago(-90), VISIT_AT)):  # -90: a clock set back since
@@ -3144,11 +3151,180 @@ def test_visit_broken_file_is_no_error() -> None:
             (json.dumps({"before": "x", "last": old}), old),
             (json.dumps({"before": "x", "last": ago(1)}), ""),
             (json.dumps({"before": old, "last": "x"}), old),
+            (json.dumps({"before": "0001-01-01T00:00:00+14:00",
+                         "last": "0001-01-01T00:00:00+14:00"}), ""),
+            ('{"before": [1], "last": [2], "had": {}, "lines": ""}', ""),
+            (json.dumps({"before": "", "last": old, "had": [], "lines": 5}), old),
+            (json.dumps({"before": "", "last": old, "had": {old: "x"},
+                         "lines": "abc"}), old),
         ):
             put_visit(repo, text)
             assert post_json(base, "/api/visit", {}) == (200, {"stored": True}), text
             d: dict[str, Any] = json.loads(visit_file(repo).read_text())
             assert d["before"] == before and is_now(d["last"]), (text, d)
+
+
+def shift_visits(repo: Path, hours: float) -> dict[str, Any]:
+    """The visit file as it stood that many `hours` ago, all its times moved back
+    (negative: a clock that ran ahead then); what stands in it now."""
+    d: dict[str, Any] = json.loads(visit_file(repo).read_text())
+
+    def moved(ts: str) -> str:
+        then: datetime.datetime = datetime.datetime.fromisoformat(
+            ts) - datetime.timedelta(hours=hours)
+        return then.isoformat(timespec="seconds")
+
+    d = {**d, "had": {moved(k): n for k, n in d["had"].items()},
+         **{k: moved(d[k]) for k in ("before", "last") if d[k]}}
+    put_visit(repo, json.dumps(d))
+    return d
+
+
+def strip_of(base: str, visit: str | None = None) -> list[tuple[str, str]]:
+    """(id, what) of the strip's items, of the page's own visit when it names one."""
+    query: str = "" if visit is None else "?visit=" + visit.replace("+", "%2B")
+    status, got = get_json(base, "/api/story" + query)
+    assert status == 200, (status, got)
+    return [(x["id"], x["what"]) for x in got["strip"]["items"]]
+
+
+def test_what_a_pull_brings_is_new_since_the_visit() -> None:
+    """Two computers and a real `git pull` (merge=union): what the pull brings stands
+    in the strip though it is older than the visit, each once, and is no news at the
+    visit after it. A page left open keeps the strip it was loaded with."""
+    if no_git("test_what_a_pull_brings_is_new_since_the_visit"):
+        return
+
+    def line(hours: float, ev: str, eid: str, **f: Any) -> str:
+        return json.dumps({"ts": ago(60 * hours), "who": "lead", "ev": ev, "id": eid,
+                           "f": f}) + "\n"
+
+    def new(hours: float, eid: str, typ: str, status: str) -> str:
+        return line(hours, "add", eid, type=typ, title=f"title {eid}", status=status,
+                    owner="user", stage="", note="", links=[], refs=[])
+
+    def log(repo: Path, *lines: str) -> None:
+        with (repo / "pm" / "ledger.jsonl").open("a") as fh:
+            fh.write("".join(lines))
+        git(repo, "commit", "-q", "-a", "-m", "ledger")
+
+    with story_running([]) as (here, base):
+        shared, there = here.parent / "shared.git", here.parent / "there"
+        git(here.parent, "init", "-q", "--bare", "-b", "main", str(shared))
+        git(here, "init", "-q", "-b", "main")
+        git(here, "remote", "add", "origin", str(shared))
+        for repo in (here, there):
+            if repo == there:
+                git(here.parent, "clone", "-q", str(shared), str(there))
+            for k, v in (("user.name", "tester"), ("user.email", "t@example.invalid"),
+                         ("commit.gpgsign", "false"), ("pull.rebase", "false"),
+                         ("core.hooksPath", str(here.parent / "no-hooks"))):
+                git(repo, "config", k, v)
+            if repo == here:
+                (here / ".gitattributes").write_text("pm/ledger.jsonl merge=union\n")
+                git(here, "add", ".gitattributes", "pm/ledger.jsonl")
+                log(here, new(9, "T-1", "task", "open"), new(8, "D-9", "decision",
+                                                             "done"))
+                git(here, "push", "-q", "-u", "origin", "main")
+        assert post_json(base, "/api/visit", {})[0] == 200
+        first: str = shift_visits(here, 3)["last"]  # we looked three hours ago
+        log(there, new(5, "D-1", "decision", "done"),
+            line(4.5, "set", "T-1", status="done", checked="ran it"))
+        git(there, "push", "-q")
+        log(here, new(1, "D-2", "decision", "done"))
+        git(here, "pull", "-q", "--no-edit")
+        text: str = (here / "pm" / "ledger.jsonl").read_text()
+        assert len(text.splitlines()) == 5 and "<<<" not in text, text
+        assert text.index('"D-1"') < text.index('"D-2"') or (
+            text.index('"D-2"') < text.index('"D-1"')), "in whatever order git chose"
+
+        want: list[tuple[str, str]] = [
+            ("D-1", "decided, arrived since"), ("T-1", "finished, arrived since"),
+            ("D-2", "decided")]
+        for _ in range(2):  # the visit, and a reload
+            assert post_json(base, "/api/visit", {})[0] == 200
+            assert strip_of(base) == want, strip_of(base)
+        shift_visits(here, 1)  # an hour later: all of it was there at the last visit
+        assert post_json(base, "/api/visit", {})[0] == 200
+        assert strip_of(base) == [], strip_of(base)
+        older: str = min(json.loads(visit_file(here).read_text())["had"])
+        assert older < first, "that visit, an hour older by now"
+        assert strip_of(base, older) == want, "the page that was open all the time"
+
+
+def test_visit_keeps_the_lines() -> None:
+    """The file holds each line once in the order in which it came, how many there
+    were at a visit, and visits enough for a page that stays open."""
+    with story_running(STORY[:2]) as (repo, base):
+        ledger_file: Path = repo / "pm" / "ledger.jsonl"
+        story: Any = ui._load_ledger("rk_story", "story.py")
+
+        def visit() -> dict[str, Any]:
+            assert post_json(base, "/api/visit", {}) == (200, {"stored": True})
+            d: dict[str, Any] = json.loads(visit_file(repo).read_text())
+            return d
+
+        d: dict[str, Any] = visit()
+        assert d["had"] == {d["last"]: 3}, d  # two lines and the end of the file
+        ledger_file.write_text(
+            "".join(x + "\n" for x in [STORY[2], *STORY[:2]]))  # in front
+        shift_visits(repo, 1 / 60)  # a page that stays open posts every minute
+        d = visit()
+        assert len(d["had"]) == 1 and d["had"][d["last"]] == 4, "no visit of its own"
+        assert set(story.line_keys(repo)) == story.lines_then(
+            repo, ui.STATE_DIR, d["last"]), d
+        assert len(d["lines"]) == 4 * story.LINE_KEY, d
+        for _ in range(ui.VISITS_KEPT + 5):
+            shift_visits(repo, 1)
+            d = visit()
+        assert len(d["had"]) == ui.VISITS_KEPT, len(d["had"])
+        assert {d["before"], d["last"]} <= set(d["had"]), d
+        # an older file: the visit counts by its time, from now on the lines are there
+        old: str = ago(120)
+        put_visit(repo, json.dumps({"before": "", "last": old}))
+        d = visit()
+        assert d["before"] == old and list(d["had"]) == [d["last"]], d
+        assert story.lines_then(repo, ui.STATE_DIR, old) is None
+        # more than the viewer's small state files may hold is no broken file
+        ledger_file.write_text("".join(
+            json.dumps({**json.loads(STORY[0]), "id": f"S-{k}"}) + "\n"
+            for k in range(1, 12_001)))
+        shift_visits(repo, 1)
+        before: str = visit()["before"]
+        assert visit_file(repo).stat().st_size > ui.STATE_BYTES, "control"
+        assert before and visit()["before"] == before, "a reload finds it again"
+        with patched(VISIT_BYTES=50_000):  # too much for one file: the times alone
+            put_visit(repo, json.dumps({"before": old, "last": ago(1)}))
+            d = visit()
+            assert (d["before"], d["had"], d["lines"]) == (old, {}, ""), d
+
+
+def test_visit_after_a_clock_that_ran_ahead() -> None:
+    """Two visits with the clock a year ahead, then the right time: what was logged in
+    between is shown, and one visit later everything is as usual."""
+    with story_running(STORY) as (repo, base):
+        ledger_file: Path = repo / "pm" / "ledger.jsonl"
+
+        def visit(more: str) -> list[str]:
+            line: dict[str, Any] = json.loads(LINEAGE[0])
+            line = {**line, "ts": ago(0), "id": more, "f": {
+                **line["f"], "type": "decision", "status": "done"}}
+            with ledger_file.open("a") as fh:
+                fh.write(json.dumps(line) + "\n")
+            assert post_json(base, "/api/visit", {})[0] == 200
+            return [i for i, _what in strip_of(base)]
+
+        visit("D-11")
+        shift_visits(repo, 1)
+        assert visit("D-12") == ["D-12"]
+        ahead: str = shift_visits(repo, -24 * 365)["last"]
+        assert visit("D-13") == ["D-13"], "its date is no use, its lines are"
+        status, got = get_json(base, "/api/story")
+        assert (got["strip"]["since"], got["strip"]["known"]) == (ahead, True), got
+        shift_visits(repo, 1)
+        d: dict[str, Any] = json.loads(visit_file(repo).read_text())
+        assert visit("D-14") == ["D-14"], strip_of(base)
+        assert json.loads(visit_file(repo).read_text())["before"] == d["last"]
 
 
 def test_visit_folder_not_writable() -> None:

@@ -785,8 +785,10 @@ export function storedLine(e: Entry, stage: Entry | undefined): string {
 export function claimText(events: Ev[], v: Ev): string {
   const session = typeof v.f.session === "string" ? v.f.session : "";
   if (session) return `claimed by ${shortSid(session)}`;
-  const held = events
-    .filter((x) => x.id === v.id && x.ev === "claim" && x.line < v.line && x.f.session)
+  // earlier = before it in the list: a line's number is its place in the file, not in time
+  const k = events.findIndex((x) => x.line === v.line);
+  const held = (k < 0 ? events : events.slice(0, k))
+    .filter((x) => x.id === v.id && x.ev === "claim" && x.f.session)
     .pop()?.f.session;
   return typeof held === "string" ? `unclaimed by ${shortSid(held)}` : "unclaimed";
 }
@@ -944,10 +946,10 @@ export function releaseDay(e: Entry, events: Ev[]): string {
   const d = e.extra.date;
   if (typeof d === "string" && DAY_RE.test(d)) return d;
   const own = events.filter((v) => v.id === e.id);
-  const mark = own.filter((v) => "milestone" in v.f).pop();
-  if (!mark) return entryDay(e);
-  const settled = own.filter((v) => typeof v.f.status === "string" && v.line <= mark.line).pop();
-  return tsDay((settled ?? mark).ts);
+  const k = own.findLastIndex((v) => "milestone" in v.f);
+  if (k < 0) return entryDay(e);
+  const settled = own.slice(0, k + 1).filter((v) => typeof v.f.status === "string").pop();
+  return tsDay((settled ?? own[k]).ts);
 }
 
 function num(id: string): number {

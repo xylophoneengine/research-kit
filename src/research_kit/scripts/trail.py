@@ -254,10 +254,11 @@ def _ledger() -> ModuleType:
 
 
 def _when(text: str) -> datetime | None:
-    """An ISO time, or a day (its local midnight); None for anything else."""
+    """An ISO time, or a day (its local midnight); None for anything else, also for one
+    that this computer's calendar cannot hold (the year 1 in another zone)."""
     try:
         return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone()
-    except ValueError:
+    except (ValueError, OverflowError, OSError):
         return None
 
 
@@ -431,6 +432,29 @@ def _rewritten(
 
 def commits(repo: Path, state: dict[str, Any], older: bool = False) -> list[Commit]:
     return _judged(repo, state, older)[0]
+
+
+def places(repo: Path) -> dict[str, tuple[_Raw, set[str]]] | None:
+    """Every commit that a branch, a tag or another ref holds, by its hash, and which of
+    these it is on: "" the base branch, "T-5" the branch of that task (t/T-5...). A
+    commit in none of them is not in here, though git may keep it for a while. None
+    when git cannot say."""
+    raws: list[_Raw] | None = _log(repo, "--topo-order", "--all")
+    if raws is None:
+        return None
+    on: dict[str, set[str]] = {}
+    for tip in _rev_parse(repo, "--verify", "--quiet", _base(repo)):
+        on.setdefault(tip, set()).add("")
+    own: tuple[str, ...] = ("--branches=t/T-*",)
+    names: list[str] = _rev_parse(repo, "--symbolic-full-name", *own)
+    for name, tip in zip(names, _rev_parse(repo, *own)):
+        m: re.Match[str] | None = re.match(r"refs/heads/t/(T-[1-9][0-9]*)", name)
+        if m:
+            on.setdefault(tip, set()).add(m[1])
+    for r in raws:  # a commit comes before its parents: what holds it holds them
+        for parent in r.parents.split():
+            on.setdefault(parent, set()).update(on.get(r.hash, ()))
+    return {r.hash: (r, on.get(r.hash, set())) for r in raws}
 
 
 def commits_of(

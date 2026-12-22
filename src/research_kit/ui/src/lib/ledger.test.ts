@@ -1316,3 +1316,19 @@ test("DB-257: a session id is shown by rk's token rule (D-497): an opencode id b
   expect(lib.claimText([claim(1, oc)], claim(2, ""))).toBe("unclaimed by Q3kLm8Xz");
   expect(lib.unclaimInfo({ ...s1, claim: "", unclaimed: oc }, [claim(2, "")])?.by).toBe("Q3kLm8Xz");
 });
+
+// after a pull the events stand in the order of their times, each with its line number in the file
+test("T-522: who held a stage goes by the order of the events, not by their line numbers", () => {
+  const claim = (line: number, session: string): Ev =>
+    ({ line, ts: "2026-11-20T09:02:00+01:00", who: "lead", ev: "claim", id: "S-1", f: { session } });
+  const evs = [claim(9, "aaaaaaaa-1"), claim(2, ""), claim(1, "bbbbbbbb-1")];
+  expect(lib.claimText(evs, evs[1])).toBe("unclaimed by aaaaaaaa");
+});
+
+test("T-522: a release's day goes by the order of the events, not by their line numbers", () => {
+  const ev = (line: number, day: string, f: Record<string, unknown>): Ev =>
+    ({ line, ts: `2026-11-${day}T12:00:00+01:00`, who: "lead", ev: "set", id: "T-1", f });
+  const e: Entry = { ...t1, extra: { milestone: "1.0" } };
+  const evs = [ev(9, "10", { status: "done" }), ev(3, "12", { milestone: "1.0" }), ev(1, "14", { status: "open" })];
+  expect(lib.releaseDay(e, evs)).toBe("2026-11-10"); // when it was finished, neither the mark nor what came later
+});

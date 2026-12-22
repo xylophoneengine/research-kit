@@ -4,7 +4,8 @@ import { fetchJson, fmtTs, shortDate } from "@/lib/ledger";
 
 export type Ref = { id: string; title: string };
 // what happened since the last visit: `what` = the word to print ("decided", "replaced by D-9",
-// "released 0.3.8"), `shown` = part of the default view
+// "released 0.3.8"; with ", arrived since" when it is dated before the visit but came to this
+// computer after it), `shown` = part of the default view
 export type Item = Ref & { ts: string; kind: string; what: string; stage: string; shown: boolean };
 export type Strip = {
   since: string; known: boolean; // known false: no earlier visit, `since` is seven days ago
@@ -12,6 +13,7 @@ export type Strip = {
   items: Item[]; items_total: number; // cut to what matters, oldest first; all before the cut
   counts: Record<string, number>; // by kind, before the cut
   needs: (Ref & { stage: string; why: string })[];
+  put_off: number; // the user's open deferred entries: not in `needs`
 };
 export type Chapter = {
   why: string; why_by: string; why_from: string[];
@@ -22,6 +24,7 @@ export type Chapter = {
   turns: (Ref & { how: string })[]; turns_picked: boolean;
   dropped: Ref[]; open: number; to_do: number;
   proof: [number, number]; unrecorded: number; // [checked, finished] tasks; finished before rk asked
+  finished: Record<string, number>; // finished entries beside the tasks, by type
   corrections: string[];
 };
 export type Block = Ref & {
@@ -29,7 +32,9 @@ export type Block = Ref & {
 };
 export type Story = { strip: Strip; stages: Block[]; unstaged: { entries: number } };
 
-export type Commit = { short: string; date: string; subject: string; mark: string }; // mark: "not in git now" or ""
+// mark: "" on the base branch or the task's own, "not on <base>", or "not in git now": then
+// git knows no date of it either
+export type Commit = { short: string; date: string; subject: string; mark: string };
 export type Work = Ref & {
   status: string; by: string; commits: Commit[]; files: number; proof: string; via: string;
 };
@@ -39,6 +44,8 @@ export type Row = {
 };
 export type Thread = {
   stage: string; origin: (Ref & { by: string })[]; rows: Row[]; silent: Ref[]; commits: Commit[];
+  why: string; // the reason no commit was judged, "" when they were
+  rest: (Ref & { type: string })[]; // finished entries that stand in no row
 };
 
 // ---- the server ---------------------------------------------------------------------
@@ -119,19 +126,42 @@ export const releaseSpan = (r: string[]): string =>
 
 export const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-// what is left and how much of it was checked; nothing for a number that is 0
+// "4 tasks, 25 debts and 1 deferred entry", of {type: number}, in this order
+const WORK = ["task", "debt", "deferred"];
+export function kinds(n: Record<string, number>): string {
+  const place = (type: string): number => (WORK.includes(type) ? WORK.indexOf(type) : WORK.length);
+  const out = Object.entries(n)
+    .filter(([, k]) => k > 0)
+    .sort(([a], [b]) => place(a) - place(b))
+    .map(([type, k]) =>
+      type === "task" || type === "debt" ? count(k, type) : `${k} ${type} ${k === 1 ? "entry" : "entries"}`,
+    );
+  return [out.slice(0, -1).join(", "), ...out.slice(-1)].filter(Boolean).join(" and ");
+}
+
+// what of a chapter is finished and how much of it was checked, in the words of `rk story`
+function work(c: Chapter): string {
+  const [checked, done] = c.proof;
+  const none = done === c.unrecorded; // every task is from before rk asked
+  const old = c.unrecorded ? `, ${c.unrecorded} without a record` : "";
+  const all = kinds({ task: done, ...c.finished });
+  if (Object.keys(c.finished).length > 0) {
+    if (!done) return `${all} finished`;
+    const proof = none
+      ? `no check recorded for the task${done === 1 ? "" : "s"}`
+      : `${checked} of ${count(done, "task")} checked${old}`;
+    return `${all} finished, ${proof}`;
+  }
+  if (!done) return "";
+  return none ? `${all} finished, no check recorded` : `${checked} of ${count(done, "finished task")} checked${old}`;
+}
+
+// what is left and what is finished; nothing for a number that is 0
 export function facts(c: Chapter): string[] {
-  const [checked, finished] = c.proof;
   const out: string[] = [];
   if (c.open) out.push(`${c.open} open`);
   if (c.to_do) out.push(`${count(c.to_do, "decision")} to carry out`);
-  if (finished && finished === c.unrecorded) {
-    out.push(`${count(finished, "task")} finished, no check recorded`);
-  } else if (finished) {
-    const old = c.unrecorded ? `, ${c.unrecorded} without a record` : ""; // from before rk asked
-    out.push(`${checked} of ${count(finished, "finished task")} checked${old}`);
-  }
-  return out;
+  return [...out, work(c)].filter(Boolean);
 }
 
 export const NOT_RECORDED = "not recorded then"; // the kit's word for what an older rk did not ask

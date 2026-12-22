@@ -8,6 +8,7 @@ import { QUIET_MS, VISIT_MS } from "@/components/Overview";
 import {
   block, chapter, entry, item, newServer, row, story, stubFetch, thread, work, type FakeServer,
 } from "@/lib/fakeServer";
+import { parseRoute } from "@/lib/ledger";
 import type { Strip } from "@/lib/overview";
 import { POLL_MS } from "@/useLedger";
 
@@ -67,6 +68,7 @@ const strip = (o: Partial<Strip>): Strip => {
   return { ...story().strip, counts, ...o };
 };
 const text = (v: RenderResult, sel: string): string => v.container.querySelector(sel)?.textContent ?? "";
+const rows = (v: RenderResult): Element[] => [...v.container.querySelectorAll("[data-items] [data-item]")];
 const posts = (): number => server.calls["/api/visit"] ?? 0;
 const stories = (): string[] => server.log.filter((p) => p.startsWith("/api/story"));
 
@@ -100,6 +102,46 @@ describe("the strip", () => {
     expect(location.hash).toBe("#/overview?e=T-1");
     expect(v.getByRole("button", { name: "close detail" })).toBeTruthy();
     expect(v.container.querySelector("[data-strip]")).toBeTruthy();
+  });
+
+  test("what arrived after the visit keeps its own date and says so; a release stands where it was marked", async () => {
+    server.story = story({
+      strip: strip({
+        since: "2026-12-21T13:49:00+01:00",
+        items: [
+          item("decision", "D-1", { what: "decided, arrived since", ts: "2026-12-20T09:30:00+01:00" }),
+          item("release", "D-2", { what: "released 0.3.4", ts: "2026-12-21T16:14:00+01:00" }),
+        ],
+        items_total: 2,
+      }),
+    });
+    const v = await open();
+    expect(rows(v).map((r) => r.textContent)).toEqual([
+      "21 Dec16:14released 0.3.4 D-2 title D-2", "20 Dec09:30decided, arrived since D-1 title D-1",
+    ]);
+    expect(v.getByRole("button", { name: /^releases/ }).textContent).toBe("releases 1");
+  });
+
+  test("a visit dated ahead of the clock says so instead of a date to come", async () => {
+    server.story = story({ strip: strip({ since: "2027-12-22T17:00:00+01:00", items: [item("decision", "D-1")], items_total: 1 }) });
+    const v = await open();
+    const head = v.getByRole("heading", { name: /Since your last visit/ }).textContent;
+    expect(head).toContain("dated ahead of this computer's clock");
+    expect(head).not.toContain("2027");
+    expect(rows(v).length).toBe(1);
+  });
+
+  test("questions put off for later are counted and lead to the list of them; `nothing` only without any", async () => {
+    server.story = story({ strip: strip({ put_off: 1 }) });
+    const v = await open();
+    expect(text(v, "[data-strip]")).toContain("1 question put off for later");
+    expect(text(v, "[data-strip]")).not.toContain("nothing waits for you");
+    cleanup();
+    server.story = story({ strip: strip({ put_off: 12, needs: [{ id: "T-2", title: "read", stage: "", why: "task for you, open" }] }) });
+    const w = await open();
+    const link = w.getByRole("link", { name: "and 12 questions put off for later" });
+    const r = parseRoute(link.getAttribute("href") ?? "");
+    expect([r.tab, r.type, r.owner, r.status]).toEqual(["list", ["deferred"], ["user"], null]); // null: what is open
   });
 
   test("no earlier visit, nothing written down, nothing happened: it says so", async () => {
@@ -151,8 +193,6 @@ describe("the strip", () => {
       v.unmount();
     }
   });
-
-  const rows = (v: RenderResult): Element[] => [...v.container.querySelectorAll("[data-items] [data-item]")];
 
   test("a long strip shows the first 12 and a button for the rest; the switches count what was cut too", async () => {
     const items = Array.from({ length: 200 }, (_, i) => item("decision", `D-${i + 1}`));
@@ -367,7 +407,80 @@ describe("threads", () => {
     await click(toggle(v, "S-10"));
     const d = v.container.querySelector("[data-thread] details") as HTMLDetailsElement;
     expect(d.open).toBe(false);
-    expect(d.querySelector("summary")?.textContent).toContain("300 decisions");
+    expect(d.querySelector("summary")?.textContent).toBe(
+      "300 decisions without work that names them, and no word on what followed",
+    );
+  });
+
+  test("a commit on another branch says so and still leads to its trace; one that git lost leads nowhere", async () => {
+    const commits = [
+      { short: "aaaa111", date: "2026-12-22", subject: "landed", mark: "" },
+      { short: "bbbb222", date: "2026-12-22", subject: "on a feature branch", mark: "not on main" },
+      { short: "cccc333", date: "", subject: "", mark: "not in git now" },
+    ];
+    server.threads["S-10"] = thread("S-10", { rows: [row("D-1", { work: [work("T-1", { commits })] })] });
+    const v = await open();
+    await click(toggle(v, "S-10"));
+    const lines = [...v.container.querySelectorAll("[data-thread] li li li")];
+    expect(lines.map((li) => [li.textContent, li.querySelector("a")?.getAttribute("href") ?? ""])).toEqual([
+      ["aaaa111 2026-12-22 landed ", "/trace?root=aaaa111"],
+      ["bbbb222 2026-12-22 on a feature branch not on main", "/trace?root=bbbb222"],
+      ["cccc333   not in git now", ""],
+    ]);
+  });
+
+  test("finished entries that stand in no line are one folded list at the end, each id a link", async () => {
+    server.threads["S-10"] = thread("S-10", {
+      rows: [row("D-1")],
+      rest: [
+        { id: "T-1", title: "repaired on the way", type: "debt" }, { id: "T-2", title: "that too", type: "debt" },
+        { id: "E-1", title: "came after all", type: "deferred" },
+      ],
+    });
+    const v = await open();
+    await click(toggle(v, "S-10"));
+    const d = v.container.querySelector("[data-thread] details") as HTMLDetailsElement;
+    expect(d.open).toBe(false);
+    expect(d.querySelector("summary")?.textContent).toBe("2 debts and 1 deferred entry finished, in no line above");
+    expect([...d.querySelectorAll("li a")].map((a) => a.textContent)).toEqual(["T-1", "T-2", "E-1"]);
+    expect(d.textContent).toContain("repaired on the way");
+    // the only thing in a stage: it is not empty
+    server.threads[""] = thread("", { rest: [{ id: "T-1", title: "alone", type: "debt" }] });
+    await click(toggle(v, "S-10"));
+    await click(toggle(v, ""));
+    const t = text(v, "[data-thread]");
+    expect(t).toContain("1 debt finished, in no line above");
+    expect(t).not.toContain("no decisions and no work recorded here");
+  });
+
+  test("commits that nobody judged: the reason stands there, never `no gaps`", async () => {
+    const why = "not started here: rk sync --write installs the commit hook";
+    server.threads["S-10"] = thread("S-10", { why, rows: [row("D-1")] });
+    server.threads[""] = thread("", { why, rows: [row("D-2", { state: "to do", gaps: ["to do"] })] });
+    const v = await open();
+    await click(toggle(v, "S-10"));
+    expect(text(v, "[data-thread]")).toContain(`commits were not judged: ${why}`);
+    expect(text(v, "[data-thread]")).not.toContain("no gaps");
+    await click(toggle(v, "S-10"));
+    await click(toggle(v, ""));
+    await click(v.getByRole("button", { name: "gaps only (1)" })); // the gaps there are, and what was not looked for
+    expect(text(v, "[data-thread]")).toContain(`commits were not judged: ${why}`);
+  });
+
+  test("`no gaps` only when there is none; the number counts decisions, work and commits", async () => {
+    const lost = { short: "abc1234", date: "2026-12-22", subject: "a quick fix", mark: "" };
+    server.threads["S-10"] = thread("S-10", { rows: [row("D-1")] });
+    server.threads[""] = thread("", {
+      rows: [row("D-1"), row("D-2", { state: "to do", gaps: ["to do"] })], commits: [lost, { ...lost, short: "abc1235" }],
+    });
+    const v = await open();
+    await click(toggle(v, "S-10"));
+    expect(text(v, "[data-thread]")).toContain("no gaps");
+    expect(v.queryByRole("button", { name: /gaps only/ })).toBeNull();
+    await click(toggle(v, "S-10"));
+    await click(toggle(v, ""));
+    expect(v.getByRole("button", { name: /gaps only/ }).textContent).toBe("gaps only (3)");
+    expect(text(v, "[data-thread]")).not.toContain("no gaps");
   });
 
   test("gaps only", async () => {

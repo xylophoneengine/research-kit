@@ -115,6 +115,21 @@ test("the numbers of a chapter; what was not asked for then is not called unchec
   expect(facts(chapter({ open: 0, to_do: 0, proof: [0, 0], unrecorded: 0 }))).toEqual([]);
 });
 
+test("finished debts and other entries stand beside the tasks, in the words of `rk story`", () => {
+  const said = (finished: Record<string, number>, proof: [number, number], unrecorded = 0): string[] =>
+    facts(chapter({ finished, proof, unrecorded }));
+  expect(said({ claim: 1, deferred: 10, debt: 90 }, [0, 0])).toEqual([
+    "90 debts, 10 deferred entries and 1 claim entry finished", // one order, whatever came first in the ledger
+  ]);
+  expect(said({ debt: 90, deferred: 10 }, [0, 139], 139)).toEqual([
+    "139 tasks, 90 debts and 10 deferred entries finished, no check recorded for the tasks",
+  ]);
+  expect(said({ debt: 25 }, [12, 40], 9)).toEqual(["40 tasks and 25 debts finished, 12 of 40 tasks checked, 9 without a record"]);
+  expect(said({ debt: 1 }, [0, 1], 1)).toEqual(["1 task and 1 debt finished, no check recorded for the task"]);
+  expect(said({ debt: 1, deferred: 1, claim: 2 }, [0, 0])).toEqual(["1 debt, 1 deferred entry and 2 claim entries finished"]);
+  expect(said({ debt: 3 }, [1, 1])).toEqual(["1 task and 3 debts finished, 1 of 1 task checked"]);
+});
+
 test("the marks of a why and a result are words", () => {
   expect(marks(chapter({ why_by: "agent" })).why).toEqual(["written by the agent"]);
   expect(marks(chapter({ why_by: "afterwards" })).why).toEqual(["written afterwards"]);

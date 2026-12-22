@@ -1391,7 +1391,6 @@ def test_strip_kinds_and_default_filter() -> None:
         ("D-2", "decision", "decided", True),
         ("D-1", "decision", "replaced by D-2", True),
         ("T-2", "done", "finished", True),
-        ("T-2", "release", "released 1.0", True),
         ("DB-1", "other", "added", False),
         ("DB-1", "dropped", "put aside", True),
         ("T-3", "other", "added", False),
@@ -1402,6 +1401,7 @@ def test_strip_kinds_and_default_filter() -> None:
         ("S-1", "stage", "closed", True),
         ("S-2", "other", "planned", False),
         ("S-2", "stage", "opened", True),
+        ("T-2", "release", "released 1.0", True),  # at 13:16, when it was marked
     ], got
     assert st["items_total"] == 15, st["items_total"]
     assert st["counts"] == {"other": 5, "decision": 2, "done": 1, "release": 1,
@@ -1566,6 +1566,156 @@ def test_broken_visit_file() -> None:
         assert story.last_visit(repo, tmp) == ""
 
 
+def test_strip_goes_by_what_was_here() -> None:
+    """With the lines that were here at the visit, an item is new when its line is,
+    whatever its date; one older than the visit says that it arrived since."""
+    t: str = "2026-01-06T"
+    old: list[str] = [
+        add(t + "09:00", "T-1", "task", "the work", "open", ""),
+        add(t + "12:30", "D-1", "decision", "dated ahead", "done", ""),
+    ]
+    new: list[str] = [
+        add(t + "09:30", "D-2", "decision", "from the other computer", "done", ""),
+        ev(t + "10:00", "set", "T-1", status="done", checked=""),
+        add(t + "13:00", "D-3", "decision", "logged here", "done", ""),
+    ]
+
+    def items(visit: str, had: frozenset[str] | None) -> list[tuple[str, str]]:
+        st: dict[str, Any] = story.build(con, visit=visit, had=had)["strip"]
+        assert st["items_total"] == len(st["items"]) == sum(st["counts"].values())
+        return [(x["id"], x["what"]) for x in st["items"]]
+
+    with fixture(old) as (repo, _con):
+        had: frozenset[str] = frozenset(story.line_keys(repo))
+    with fixture([old[0], *new, old[1]]) as (repo, con):  # a merge moves lines
+        assert items(VISIT, had) == [
+            ("D-2", "decided, arrived since"), ("T-1", "finished, arrived since"),
+            ("D-3", "decided")], items(VISIT, had)
+        d2: dict[str, Any] = story.build(con, visit=VISIT, had=had)["strip"]["items"][0]
+        assert d2["ts"] == "2026-01-06T09:30:00+01:00", "its own date"
+        text: str = story.render_text(story.build(con, visit=VISIT, had=had))
+        assert "9:30 D-2 decided, arrived since: from the other" in text, text
+        # nothing known of the lines: the time decides
+        assert items(VISIT, None) == [("D-1", "decided"), ("D-3", "decided")]
+        assert items(VISIT, frozenset(story.line_keys(repo))) == []
+        # the clock ran ahead at that visit: the lines still tell, the date does not
+        ahead: str = "2999-01-01T00:00:00+01:00"
+        assert items(ahead, had) == [
+            ("D-2", "decided"), ("T-1", "finished"), ("D-3", "decided")]
+        st: dict[str, Any] = story.build(con, visit=ahead, had=had)["strip"]
+        assert (st["since"], st["known"]) == (ahead, True), st
+        text = story.render_text(story.build(con, visit=ahead, had=had))
+        assert text.startswith(
+            "Since your last visit (dated ahead of this computer's clock)\n"), text
+        assert story.build(con, visit=ahead)["strip"]["known"] is False, "no visit"
+        # an index that numbers the lines by their times and not by their places
+        order: list[int] = [
+            r[0] for r in con.execute("SELECT line FROM events ORDER BY ts, line")]
+        con.executemany("UPDATE events SET line = ? WHERE line = ?",
+                        [(100 + k, n) for k, n in enumerate(order)])
+        assert items(VISIT, had) == [
+            ("D-2", "decided, arrived since"), ("T-1", "finished, arrived since"),
+            ("D-3", "decided")], items(VISIT, had)
+
+
+def test_a_new_line_is_found_under_its_new_number() -> None:
+    """Two computers used D-1; the index calls the later one D-2, its line in the
+    file still says D-1. D-3 came later too, dated the same second as the old D-1. A
+    last line that is still being written counts for nothing."""
+    t: str = "2026-01-06T09:"
+    lines: list[str] = [
+        add(t + "00", "D-1", "decision", "here", "done", ""),
+        add(t + "30", "D-1", "decision", "there", "done", ""),
+        add(t + "00", "D-3", "decision", "there, at the same time", "done", ""),
+    ]
+    rows: list[dict[str, Any]] = [
+        {"line": k, "ts": json.loads(x)["ts"], "ev": "add", "id": f"D-{k}"}
+        for k, x in enumerate(lines, 1)]
+    with fixture(lines[:1]) as (repo, _con):
+        had: frozenset[str] = frozenset(story.line_keys(repo))
+        with (repo / "pm" / "ledger.jsonl").open("a") as fh:
+            fh.write("\n".join([*lines[1:], '{"ts": "2026-01-06T09:']))
+        assert story._new_lines(rows, repo, had) == {2, 3}
+        assert story._new_lines(rows, repo, frozenset()) == {1, 2, 3}
+
+
+def test_release_stands_where_it_was_marked() -> None:
+    """Decided at 11:24, marked 0.3.4 at 16:14: after a visit in between it is a
+    release of 16:14, and the decision is not new."""
+    t: str = "2026-01-06T"
+    lines: list[str] = [
+        add(t + "11:24", "D-1", "decision", "ship it", "done", ""),
+        add(t + "11:25", "D-2", "decision", "ship that too", "done", "", imported=True),
+        ev(t + "16:14", "set", "D-1", milestone="0.3.4"),
+        ev(t + "16:15", "set", "D-2", milestone="0.3.5"),
+    ]
+    with fixture(lines[:2]) as (repo, _con):
+        had: frozenset[str] = frozenset(story.line_keys(repo))
+    with fixture(lines) as (repo, con):
+        for known in (None, had):
+            s: dict[str, Any] = story.build(con, visit=t + "13:49:00+01:00", had=known)
+            assert [(x["id"], x["what"], x["ts"][11:16]) for x in s["strip"]["items"]
+                    ] == [("D-1", "released 0.3.4", "16:14"),
+                          ("D-2", "released 0.3.5", "16:15")], s["strip"]["items"]
+        assert "16:14 D-1 released 0.3.4: ship it" in story.render_text(s)
+        late: dict[str, Any] = story.build(
+            con, visit=t + "18:00:00+01:00", had=had)["strip"]
+        assert [x["what"] for x in late["items"]] == [
+            "released 0.3.4, arrived since", "released 0.3.5, arrived since"], late
+        both: dict[str, Any] = story.build(con, visit=t + "09:00:00+01:00")["strip"]
+        assert [(x["id"], x["kind"]) for x in both["items"]] == [
+            ("D-1", "decision"), ("D-1", "release"), ("D-2", "release")], both
+
+
+def test_wild_dates() -> None:
+    """A time no calendar here can hold is no time: no visit, no item, no error."""
+    lines: list[str] = [
+        add("2026-01-06T13:00", "D-1", "decision", "plain", "done", ""),
+        add("2026-01-06T13:00", "D-2", "decision", "wild", "done", "").replace(
+            "2026-01-06T13:00:00+01:00", "0001-01-01T00:00:00+14:00"),
+    ]
+    with fixture(lines) as (repo, con):
+        for wild in ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"):
+            st: dict[str, Any] = story.build(con, visit=wild)["strip"]
+            assert st["known"] is False and st["since"] != wild, st
+            (repo / story.visit_name(repo)).write_text(json.dumps({"before": wild}))
+            assert story.last_visit(repo, repo) == "", wild
+        items: list[dict[str, Any]] = story.build(con, visit=VISIT)["strip"]["items"]
+        assert [x["id"] for x in items] == ["D-1"], items
+
+
+def test_lines_of_a_visit() -> None:
+    """What the visit file says of the ledger's lines, by the time of a visit; None
+    for an older file, another time and whatever is not whole."""
+    with fixture(strip_lines()) as (repo, _con):
+        keys: list[str] = story.line_keys(repo)
+        assert len(set(keys)) == len(strip_lines()) + 1, "one a line, one for the end"
+        assert {len(k) for k in keys} == {story.LINE_KEY}, keys
+        file: Path = repo / story.visit_name(repo)
+
+        def then(d: object, visit: str = VISIT) -> frozenset[str] | None:
+            file.write_text(json.dumps(d))
+            got: frozenset[str] | None = story.lines_then(repo, repo, visit)
+            return got
+
+        text: str = "".join(keys)
+        d: dict[str, Any] = {"before": VISIT, "had": {VISIT: 3}, "lines": text}
+        assert then(d) == frozenset(keys[:3]), then(d)
+        assert then(d, "2026-01-07T12:00:00+01:00") is None
+        assert then({**d, "had": {VISIT: 0}}) == frozenset()
+        for bad in ({"before": VISIT}, [], {**d, "had": []}, {**d, "had": {VISIT: "3"}},
+                    {**d, "had": {VISIT: 999}}, {**d, "had": {VISIT: -1}},
+                    {**d, "had": {VISIT: True}}, {**d, "lines": 5},
+                    {"had": {VISIT: 3}}):
+            assert then(bad) is None, bad
+        file.unlink()
+        assert story.lines_then(repo, repo, VISIT) is None
+        plain: bytes = (repo / "pm" / "ledger.jsonl").read_bytes()
+        (repo / "pm" / "ledger.jsonl").write_bytes(
+            b"\xef\xbb\xbf" + plain.replace(b"\n", b"\r\n"))
+        assert story.line_keys(repo) == keys, "an editor's BOM and line ends"
+
+
 def test_story_reads_the_visit_and_never_moves_it() -> None:
     """`rk story` uses the visit of the viewer, from the viewer's own folder."""
     assert story.STATE_DIR == load("rk_ui", "ui.py").STATE_DIR
@@ -1624,7 +1774,8 @@ def test_needs_you() -> None:
         assert needs() == mine, needs()
         result(rk, repo, "S-1", "It works (D-1)\n", "")
         assert needs() == mine, needs()  # not checked: nothing to sign off yet
-        result(rk, repo, "S-1", "It works (D-1)\n", "supported\n")
+        # another text: the same line twice in a second is dated a second later (D-656)
+        result(rk, repo, "S-1", "It works well (D-1)\n", "supported\n")
         waits: tuple[str, str] = (
             "S-1", "its result is checked and waits for your sign-off")
         assert needs() == [*mine, waits], needs()
@@ -1637,12 +1788,36 @@ def test_needs_you() -> None:
         assert needs() == mine[1:], needs()  # a new check comes first
 
 
+def test_questions_put_off_are_counted() -> None:
+    """The user's deferred entries wait for nobody, but the overview says that they are
+    there: `nothing` only when there is none of them either."""
+    with project() as (repo, rk):
+        def said() -> tuple[int, str]:
+            s: dict[str, Any] = built(repo)
+            part: str = story.render_text(s).split("Needs you")[1].split("\n\n")[0]
+            return s["strip"]["put_off"], " ".join(part.split())
+
+        rk("add", "deferred", "for the lead", "--owner", "lead", "--desc", "d")
+        assert said() == (0, "nothing"), said()
+        rk("add", "deferred", "which name", "--owner", "user", "--desc", "d")
+        where: str = "(rk list --type deferred --owner user)"
+        assert said() == (1, f"1 question put off for later {where}"), said()
+        rk("add", "deferred", "which colour", "--owner", "user", "--desc", "d")
+        rk("add", "debt", "a check", "--owner", "user", "--desc", "d")
+        assert said() == (
+            2, "DB-1 a check: debt for you, open "
+            f"and 2 questions put off for later {where}"), said()
+        for eid in ("DF-2", "DF-3", "DB-1"):
+            rk("drop", eid, "--note", "settled")
+        assert said() == (0, "nothing"), said()
+
+
 def chapter(s: dict[str, Any], sid: str) -> dict[str, Any]:
     c: dict[str, Any] = stage_of(s, sid)["chapter"]
     assert set(c) == {
         "why", "why_by", "why_from", "result", "checked", "unchecked", "again",
         "turns", "turns_picked", "dropped", "open", "to_do", "proof", "unrecorded",
-        "corrections"}, set(c)
+        "finished", "corrections"}, set(c)
     return c
 
 
@@ -1904,8 +2079,8 @@ def test_thread_last_line_says_what_the_page_says() -> None:
 
     def last(*rows: dict[str, Any]) -> str:
         return story.render_thread({
-            "stage": "S-1", "origin": [], "rows": list(rows), "silent": [],
-            "commits": []})[-1].strip()
+            "stage": "S-1", "origin": [], "rows": list(rows), "silent": [], "rest": [],
+            "commits": [], "why": ""})[-1].strip()
 
     assert last(
         row("D-1", old, old, old, "120 passed"),
@@ -2021,6 +2196,151 @@ def test_thread_commits() -> None:
             lost, "nobody's", ""), alone
         text: str = "\n".join(story.render_thread(t))
         assert "abc1234 not in git now" in text and lost in text, text
+
+
+def test_thread_says_where_a_commit_is() -> None:
+    """On the base branch or the task's own one: no mark. Elsewhere in git: not on the
+    base branch, with its date and subject. In no branch: not in git now."""
+    with project() as (repo, rk):
+        decide(rk, "start")
+        for k in range(1, 6):
+            task(rk, f"work {k}", "--link", "D-1")
+        git(repo, "init", "-q", "-b", "main")
+        on_main: str = commit(repo, "first\n\nTask: T-1")
+        git(repo, "switch", "-q", "-c", "feature-x")
+        feature: str = commit(repo, "on a feature branch")
+        rk("close", "T-1", "--note", "n", "--desc", "d", "--commit", feature)
+        rk("close", "T-2", "--note", "n", "--desc", "d", "--commit", feature)
+        git(repo, "switch", "-q", "-c", "t/T-3", "main")
+        own: str = commit(repo, "its own branch\n\nTask: T-3")
+        git(repo, "switch", "-q", "-c", "t/T-30-more")  # holds what t/T-3 holds
+        other: str = commit(repo, "a neighbour's\n\nTask: T-3")
+        git(repo, "switch", "-q", "-c", "gone", "main")
+        gone: str = commit(repo, "rewritten since")
+        rk("close", "T-4", "--note", "n", "--desc", "d", "--commit", gone)
+        git(repo, "switch", "-q", "main")
+        git(repo, "branch", "-q", "-D", "gone")  # git still has the object for a while
+
+        def marks(t: dict[str, Any]) -> list[dict[str, str]]:
+            return [  # two commits of one second have no order
+                {c["short"]: c["mark"] for c in w["commits"]}
+                for w in row_of(t, "D-1")["work"]
+            ]
+
+        t: dict[str, Any] = thread_of(repo, "")
+        off: str = "not on main"
+        assert marks(t) == [
+            {on_main: "", feature: off}, {feature: off}, {own: "", other: off},
+            {gone: "not in git now"}, {}], marks(t)
+        c: dict[str, str] = row_of(t, "D-1")["work"][1]["commits"][0]
+        assert c["subject"] == "on a feature branch" and c["date"], c
+        lost: dict[str, str] = row_of(t, "D-1")["work"][3]["commits"][0]
+        assert (lost["subject"], lost["date"]) == ("", ""), lost
+        text: str = "\n".join(story.render_thread(t))
+        assert f"{feature} not on main" in text and f"{gone} not in git now" in text
+        # a base branch of another name, and one that is not there
+        (repo / "pm" / "config.json").write_text('{"base": "feature-x"}')
+        t = thread_of(repo, "")
+        assert marks(t)[1] == {feature: ""}, marks(t)
+        (repo / "pm" / "config.json").write_text('{"base": "trunk"}')
+        t = thread_of(repo, "")
+        assert marks(t)[1] == {feature: "not on trunk"}, marks(t)
+
+
+def test_thread_commits_of_a_project_in_a_subfolder() -> None:
+    """A commit on the base branch that touches nothing in the project's folder."""
+    with project() as (repo, rk):
+        task(rk, "the work")
+        top: Path = repo.parent
+        git(top, "init", "-q", "-b", "main")
+        there: str = commit(top, "beside the project")
+        with (repo / "pm" / "ledger.jsonl").open("a") as fh:
+            fh.write(ev("2027-01-01T09:00", "set", "T-1", commits=[there]) + "\n")
+        (w,) = row_of(thread_of(repo, ""), "")["work"]
+        assert [(c["short"], c["mark"]) for c in w["commits"]] == [(there, "")], w
+
+
+def test_thread_says_that_commits_were_not_judged() -> None:
+    """Where nobody looked for commits without a task, `why` says so."""
+    with project() as (repo, rk):
+        decide(rk, "start")
+        stage(rk, "software-a", "S-1", "D-1")
+        said: str = "commits were not judged: "
+
+        def why(sid: str) -> str:
+            t: dict[str, Any] = thread_of(repo, sid)
+            text: str = "\n".join(story.render_thread(t))
+            assert (said in text) == bool(t["why"]), text
+            assert not t["why"] or said + t["why"] in text, text
+            return str(t["why"])
+
+        assert "not a git repo" in why("") and "not a git repo" in why("S-1")
+        git(repo, "init", "-q", "-b", "master")
+        commit(repo, "nobody's")
+        assert "git has no branch main here" in why("S-1"), why("S-1")
+        assert "not started here" in why(""), why("")
+        git(repo, "branch", "-q", "-m", "master", "main")
+        assert why("S-1") == "", "a stage counts what is older than the hook too"
+        assert "not started here" in why(""), why("")
+        (repo / "pm" / "config.json").write_text(
+            '{"trail_since": "2026-01-01T00:00:00+01:00"}')
+        assert why("") == "", why("")
+        assert [c["subject"] for c in thread_of(repo, "")["commits"]] == ["nobody's"]
+
+
+def test_every_finished_entry_is_counted() -> None:
+    """Debts, deferred entries and own types that ended finished stand in the chapter's
+    count, and in the thread as a row or in the list at its end."""
+    t: str = "2026-01-05T09:"
+    lines: list[str] = [
+        add(t + "00", "S-1", "stage", "a", "open", ""),
+        add(t + "01", "DB-1", "debt", "the reason of T-1", "done", "S-1", checked="x"),
+        add(t + "02", "T-1", "task", "its work", "done", "S-1", links=["DB-1"],
+            checked="ran it"),
+        add(t + "03", "DB-2", "debt", "named by D-1", "done", "S-1", checked=""),
+        add(t + "04", "D-1", "decision", "repair it", "done", "S-1", then="DB-2",
+            because="b"),
+        add(t + "05", "DB-3", "debt", "repaired on the way", "done", "S-1"),
+        add(t + "06", "DB-4", "debt", "still open", "open", "S-1"),
+        add(t + "07", "DB-5", "debt", "not needed", "dropped", "S-1"),
+        add(t + "08", "DF-1", "deferred", "came after all", "done", "S-1"),
+        add(t + "09", "H-1", "claim", "it is faster", "done", "S-1"),
+        add(t + "10", "E-1", "event", "it was said", "done", "S-1"),
+        add(t + "11", "D-2", "decision", "said only", "done", "S-1"),
+        add(t + "12", "DB-6", "debt", "elsewhere", "done", ""),
+        add(t + "13", "S-2", "stage", "b", "open", ""),
+        add(t + "14", "DF-2", "deferred", "came first", "done", "S-2"),
+        add(t + "15", "DB-7", "debt", "no task beside it", "done", "S-2"),
+    ]
+    with fixture(lines) as (repo, con):
+        s: dict[str, Any] = story.build(con)
+        th: dict[str, Any] = thread_of(repo, "S-1")
+        out: dict[str, Any] = thread_of(repo, "")
+    c: dict[str, Any] = chapter(s, "S-1")
+    assert c["finished"] == {"debt": 3, "deferred": 1, "claim": 1}, c["finished"]
+    assert c["proof"] == [1, 1], "the tasks stand in `proof`"
+    assert th["rest"] == [
+        {"id": "DB-3", "title": "repaired on the way", "type": "debt"},
+        {"id": "DF-1", "title": "came after all", "type": "deferred"},
+        {"id": "H-1", "title": "it is faster", "type": "claim"}], th["rest"]
+    assert [x["id"] for x in out["rest"]] == ["DB-6"], out["rest"]
+    text: str = story.render_text(s)
+    assert ("1 task, 3 debts, 1 deferred entry and 1 claim entry finished, "
+            "1 of 1 task checked") in " ".join(text.split()), text
+    assert "1 debt and 1 deferred entry finished\n" in text.split("\nS-2 ")[1], text
+    said: str = "\n".join(story.render_thread(th))
+    assert ("1 debt, 1 deferred entry and 1 claim entry finished, in no line above: "
+            "DB-3, DF-1, H-1") in said, said
+    many: list[str] = [add(t + "00", "S-1", "stage", "a", "open", "")] + [
+        add(t + "01", f"{p}-{k}", typ, "x", "done", "S-1")
+        for p, typ, n in (("T", "task", 4), ("DB", "debt", 25))
+        for k in range(1, n + 1)]
+    with fixture(many) as (repo, con):
+        text = story.render_text(story.build(con))
+        said = "\n".join(story.render_thread(thread_of(repo, "S-1")))
+    assert "4 tasks and 25 debts finished, no check recorded for the tasks\n" in text
+    assert "25 debts finished, in no line above: DB-1, " in said, said
+    assert "DB-10 +15" in said and "DB-11" not in said, said
 
 
 def test_outside_a_stage() -> None:

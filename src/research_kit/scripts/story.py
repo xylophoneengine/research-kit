@@ -23,6 +23,7 @@ nothing written.
 from __future__ import annotations
 
 import argparse
+import base64
 import collections
 import datetime
 import hashlib
@@ -59,6 +60,7 @@ RELEASES_SHOWN: int = 4  # in the `releases:` line; --all lists them all
 WORK: tuple[str, ...] = ("task", "debt", "deferred")  # what ends finished or dropped
 VISIT_DAYS: int = 7  # what the strip shows while no earlier visit is known
 ITEMS_MAX: int = 1000  # changes in the strip's data: a busy week, all of it
+LINE_KEY: int = 8  # characters that stand for one ledger line in the visit file
 # where the viewer keeps its files, and so the user's visits (ui.py, a test compares)
 STATE_DIR: Path = Path.home() / ".cache" / "research-kit" / "ui"
 
@@ -195,8 +197,8 @@ def _releases(
     events: dict[str, list[dict[str, Any]]],
     rows: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Releases, newest first, with the `line` and `ts` of their moment, and what
-    happened since the newest.
+    """Releases, newest first, with the `line` and `ts` of their moment and the event
+    that marked them (`mark`), and what happened since the newest.
 
     A release is an entry whose `extra` holds a string `milestone` (its name; set
     with `rk add|set --milestone`). Its date is its `date` field, else the day of
@@ -226,6 +228,7 @@ def _releases(
             "date": date if isinstance(date, str) and DAY_RE.match(date)
             else _day(anchor["ts"]),
             "stage": e["id"] if e["type"] == "stage" else e["stage"],
+            "mark": marks[-1],
         }
         if name not in found or marks[0]["line"] < found[name]["first"]:
             found[name] = {**rec, "first": marks[0]["line"]}
@@ -252,7 +255,7 @@ def _releases(
 
 def build(
     con: sqlite3.Connection, stage: str = "", since: str = "",
-    repo: Path | None = None, visit: str = "",
+    repo: Path | None = None, visit: str = "", had: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """The story as JSON-ready data, from an open index (rkindex.open_index).
 
@@ -261,8 +264,9 @@ def build(
     that day. `releases`, `now`, `project`, `strip` and `unstaged` always describe
     the whole ledger. Stages are in ledger order (oldest first); a renderer may
     reverse them. `visit`: when the user looked last (`last_visit`), the strip
-    starts there. `repo`: where the ledger is, for what changed since a result was
-    checked. Runs no git."""
+    starts there; `had`: the ledger's lines at that visit (`lines_then`), None when
+    they are not known. `repo`: where the ledger is, for what changed since a result
+    was checked. Runs no git."""
     ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     rows: list[dict[str, Any]] = _all(
         con,
@@ -330,9 +334,11 @@ def build(
         s["id"]: ledger.changed_since_check(log, state[s["id"]]) for s in stage_entries
     }
     ended: dict[str, dict[str, Any]] = {v["id"]: v for v in ev_rows if v["status"]}
+    rk_events: bool = not ledger.own_event(_home(con))
     for b in blocks:
         mem: list[Any] = [state[m["id"]] for m in members.get(b["id"], [])]
-        b["chapter"] = _chapter(state, b, mem, releases, ended, again[b["id"]])
+        b["chapter"] = _chapter(
+            state, b, mem, releases, ended, again[b["id"]], rk_events)
     return {
         "version": 3,
         "query": {"stage": stage, "since": since},
@@ -348,7 +354,8 @@ def build(
         ],
         "since_release": since_release,
         "strip": _strip_data(
-            state, ev_rows, releases, visit, not ledger.own_event(_home(con)), again),
+            state, ev_rows, releases, visit, rk_events, again,
+            None if had is None else _new_lines(ev_rows, _home(con), had)),
         "now": _now(stage_entries, members, events, all_blocks),
         "stages": blocks,
         "unstaged": {
@@ -581,6 +588,63 @@ def last_visit(repo: Path, folder: Path) -> str:
     return at if isinstance(at, str) and _when(at) else ""
 
 
+def _keyed(repo: Path) -> list[tuple[str, bytes]]:
+    """Each line of the ledger with its short hash, in the order of the file."""
+    raw: bytes = (repo / _sibling("rk_ledger", "ledger.py").LEDGER_REL).read_bytes()
+    size: int = LINE_KEY // 4 * 3  # base64: four characters for three bytes
+    return [
+        (base64.b64encode(hashlib.sha256(x).digest()[:size]).decode(), x)
+        for x in map(bytes.strip, raw.removeprefix(b"\xef\xbb\xbf").split(b"\n"))
+    ]
+
+
+def line_keys(repo: Path) -> list[str]:
+    """The hashes of the ledger's lines: they tell which lines were here at a visit,
+    also after a merge moved them."""
+    return [key for key, _ in _keyed(repo)]
+
+
+def _new_lines(
+    rows: list[dict[str, Any]], repo: Path, had: frozenset[str]
+) -> set[int]:
+    """The `line` of those `rows` of the index that are not among the lines `had`. A
+    line is found by its time and its entry, not by its number: the index may number
+    lines otherwise than the file, and the entry may have another id by now (then all
+    of that moment count)."""
+    at: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for v in rows:
+        at.setdefault((v["ts"], v["ev"]), []).append(v)
+    out: set[int] = set()
+    for key, text in _keyed(repo):
+        if key in had:
+            continue
+        try:
+            new: Any = json.loads(text)
+        except ValueError:  # an empty line, or one that is still being written
+            continue
+        same: list[dict[str, Any]] = at.get((new.get("ts"), new.get("ev")), [])
+        out.update(
+            v["line"] for v in [v for v in same if v["id"] == new.get("id")] or same)
+    return out
+
+
+def lines_then(repo: Path, folder: Path, visit: str) -> frozenset[str] | None:
+    """The lines the ledger had at `visit`, as `line_keys` names them; None when the
+    visit file does not say (an older file, a visit long ago). The file holds every
+    line in the order in which it came here (`lines`) and how many there were at each
+    visit (`had`)."""
+    try:
+        d: Any = json.loads((folder / visit_name(repo)).read_text(encoding="utf-8"))
+        n, text = d["had"][visit], d["lines"]
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        return None
+    if type(n) is not int or not isinstance(text, str) or not (
+        0 <= n * LINE_KEY <= len(text)
+    ):
+        return None
+    return frozenset(text[k:k + LINE_KEY] for k in range(0, n * LINE_KEY, LINE_KEY))
+
+
 def _happened(e: Any, v: dict[str, Any], was: str, events: bool) -> tuple[str, str]:
     """(kind, what) of ledger line `v`, which gives entry `e` a status; `was`: the one
     before. `events`: rk's own events exist here (`own_event`)."""
@@ -607,13 +671,19 @@ def _happened(e: Any, v: dict[str, Any], was: str, events: bool) -> tuple[str, s
 def _strip_data(
     state: dict[str, Any], rows: list[dict[str, Any]], releases: list[dict[str, Any]],
     visit: str, events: bool, again: dict[str, list[str]],
+    new: set[int] | None = None,
 ) -> dict[str, Any]:
     """What happened since `visit` (not known: since the start of the day seven days
-    ago), what we were on, the next step, and what waits for the user."""
-    known: bool = _when(visit) is not None
-    week: datetime.datetime = datetime.datetime.now().astimezone() - datetime.timedelta(
-        days=VISIT_DAYS
-    )
+    ago), what we were on, the next step, and what waits for the user. `new`: the
+    lines that were not here then (`_new_lines`); they count whatever their date, since
+    those of a second computer come later. Without it the time decides, and a visit
+    dated ahead of the clock is none."""
+    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
+    now: datetime.datetime = datetime.datetime.now().astimezone()
+    then: datetime.datetime | None = _when(visit)
+    ahead: bool = then is not None and then > now
+    known: bool = then is not None and not (ahead and new is None)
+    week: datetime.datetime = now - datetime.timedelta(days=VISIT_DAYS)
     since: str = visit if known else week.replace(
         hour=0, minute=0, second=0, microsecond=0
     ).isoformat()
@@ -622,7 +692,14 @@ def _strip_data(
 
     def put(e: Any, kind: str, what: str, v: dict[str, Any]) -> None:
         at: datetime.datetime | None = _when(v["ts"])
-        if at is None or at < start:
+        if at is None:
+            return
+        older: bool = at < start
+        if known and new is not None:
+            if v["line"] not in new:
+                return
+            what += ", arrived since" if older and not ahead else ""
+        elif older:
             return
         pin: bool = e.extra.get("pin") is True
         found[e.id, kind] = (at, v["line"], {
@@ -643,9 +720,9 @@ def _strip_data(
     for (eid, kind) in [k for k in found if k[1] == "event"]:
         if state[eid].status == "dropped":  # logged by mistake
             del found[eid, kind]
-    for r in releases:
-        if not state[r["id"]].extra.get("imported"):
-            put(state[r["id"]], "release", f"released {r['name']}", r)
+    for r in releases:  # it happened when it was marked, not when it was decided
+        if not (r["mark"]["ev"] == "add" and state[r["id"]].extra.get("imported")):
+            put(state[r["id"]], "release", f"released {r['name']}", r["mark"])
     items: list[dict[str, Any]] = [
         x for _, _, x in sorted(found.values(), key=lambda f: f[:2])
     ]
@@ -671,6 +748,9 @@ def _strip_data(
         "items": [items[k] for k in sorted(keep)], "items_total": len(items),
         "counts": dict(collections.Counter(x["kind"] for x in items)),
         "needs": _needs(state, again),
+        "put_off": sum(  # the user's questions for later: no need now, but there
+            e.owner == "user" and e.type == "deferred"
+            and ledger.shown_status(state, e) in OPEN_STATUSES for e in state.values()),
     }
 
 
@@ -693,13 +773,21 @@ def _needs(state: dict[str, Any], again: dict[str, list[str]]) -> list[dict[str,
     ]
 
 
+def _finished(e: Any, events: bool) -> bool:
+    """`e` is work that ended finished: no decision, no stage and none of rk's own
+    events (`events`: they exist here), which are `done` from the start."""
+    return e.status == "done" and e.type not in ("decision", "stage") and not (
+        events and e.type == "event")
+
+
 def _chapter(
     state: dict[str, Any], b: dict[str, Any], mem: list[Any],
     releases: list[dict[str, Any]], ended: dict[str, dict[str, Any]],
-    again: list[str],
+    again: list[str], events: bool,
 ) -> dict[str, Any]:
     """Why stage `b` was opened, its result, its turning points and what is left.
-    `mem`: its entries; `ended`: the event with the last status of each entry."""
+    `mem`: its entries; `ended`: the event with the last status of each entry;
+    `events`: rk's own events exist here (`own_event`)."""
     ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     s: Any = state[b["id"]]
     f: dict[str, str] = ledger.stage_texts(s)
@@ -776,6 +864,8 @@ def _chapter(
             len(proofs) - old - proofs.count(ledger.NOT_CHECKED), len(proofs)
         ],
         "unrecorded": old,
+        "finished": dict(collections.Counter(  # beside the tasks, by type
+            e.type for e in mem if e.type != "task" and _finished(e, events))),
         "corrections": f.get("corrections", "").splitlines(),
     }
 
@@ -849,11 +939,38 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
         raise KeyError(sid)
     lacks: dict[str, Any] = trail.gaps(repo, state, True, sid)
     bare: set[str] = {x["id"] for x in lacks["no_reason"]}
-    now: dict[str, list[dict[str, str]]] = {}
+    events: bool = not ledger.own_event(repo)
+    git: dict[str, Any] | None = trail.places(repo)  # None: it could not be asked
+    full: dict[str, list[str]] = {}  # the hashes in it by their first four digits
+    for h in git or {}:
+        full.setdefault(h[:4], []).append(h)
+
+    def commit(h: str, eid: str) -> dict[str, str]:
+        """Commit `h` of entry `eid`, with a mark unless it is on the base branch or
+        on the entry's own one."""
+        at: str = next((x for x in full.get(h[:4], []) if x.startswith(h)), "")
+        if git is None or not at:
+            return _commit(h, mark="" if git is None else "not in git now")
+        c, on = git[at]
+        off: str = "" if on & {"", eid} else f"not on {lacks['base']}"
+        return _commit(c.short, c.date, c.subject, off)
+
+    now: dict[str, list[str]] = {}
     for c in reversed(trail.commits(repo, state, older=True)):  # oldest first
         for i in c.tasks:
-            now.setdefault(i, []).append(_commit(c.short, c.date, c.subject))
-    gone: str = "" if lacks["why"] else "not in git now"  # why git could not be asked
+            now.setdefault(i, []).append(c.hash)
+
+    def commits(w: Any) -> list[dict[str, str]]:
+        """Those that name `w`, then the recorded ones git has elsewhere. One that is
+        in no branch any more only when there is no other: a rebase replaced it."""
+        have: list[str] = now.get(w.id, [])
+        more: list[dict[str, str]] = [
+            commit(h, w.id) for h in w.commits if not any(x.startswith(h) for x in have)
+        ]
+        return [commit(h, w.id) for h in have] + [
+            c for c in more if c["date"] or not have
+        ]
+
     mine: list[Any] = [
         e for e in state.values() if e.stage == sid and e.type != "stage"
     ]
@@ -864,20 +981,21 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
     work: list[str] = [e.id for e in mine if e.type == "task"]
     for d in decided:  # what follows from it elsewhere stands here too
         work += [i for i in ledger.then_ids(d) if i in state]
-    reason: Callable[[Any], tuple[str, str]] = _reasons(
-        state, not ledger.own_event(repo))
+    reason: Callable[[Any], tuple[str, str]] = _reasons(state, events)
     for w in (state[i] for i in dict.fromkeys(work)):
         because, via = reason(w)
         rows.setdefault(because, []).append({
             "id": w.id, "title": _clip(w.title, 160),
             "status": ledger.shown_status(state, w), "by": w.owner,
-            "commits": now.get(w.id) or [_commit(h, mark=gone) for h in w.commits],
+            "commits": commits(w),
             "files": len({x["path"] for x in w.files}),
             "proof": ledger.proof(w), "via": via,
         })
     order: dict[str, int] = {i: k for k, i in enumerate([*state, ""])}
+    # outside a stage commits are asked for their task from the hook on, as rk trail
+    judged: dict[str, Any] = lacks if sid else trail.gaps(repo, state)
     return {
-        "stage": sid,
+        "stage": sid, "why": judged["why"],  # why no commits were judged, or ""
         "origin": [
             {"id": i, "title": _clip(state[i].title, 160), "by": state[i].owner}
             for i in (str(state[sid].extra.get("why_from", "")) if sid else "").split(
@@ -890,9 +1008,12 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
             _ref({"id": e.id, "title": e.title}) for e in decided
             if e.id not in rows and e.status != "dropped"
         ],
+        "rest": [  # finished and in no row, as a debt repaired on the way
+            {**_ref({"id": e.id, "title": e.title}), "type": e.type} for e in mine
+            if _finished(e, events) and e.id not in rows and e.id not in work
+        ],
         "commits": [] if sid else [
-            _commit(c["short"], c["date"], c["subject"])
-            for c in trail.gaps(repo, state)["gaps"]
+            _commit(c["short"], c["date"], c["subject"]) for c in judged["gaps"]
         ],
     }
 
@@ -1083,9 +1204,12 @@ def _strip_rows(story: dict[str, Any], full: bool = False) -> tuple[str, Rows]:
     st: dict[str, Any] = story["strip"]
     year: str = story["project"]["last"][:4]
     day: str = _date(st["since"], year)
+    visit: datetime.datetime | None = _when(st["since"])
+    ahead: bool = visit is not None and visit > datetime.datetime.now().astimezone()
+    moment: str = "dated ahead of this computer's clock" if ahead else ", ".join(
+        filter(None, (day, st["since"][11:16])))
     head: str = (
-        f"Since your last visit ({', '.join(filter(None, (day, st['since'][11:16])))})"
-        if st["known"]
+        f"Since your last visit ({moment})" if st["known"]
         else f"The last seven days (since {day}; no earlier visit is known)"
     )
     shown: list[dict[str, Any]] = [x for x in st["items"] if x["shown"]]
@@ -1111,16 +1235,20 @@ def _strip_rows(story: dict[str, Any], full: bool = False) -> tuple[str, Rows]:
             f"{x['id']} {x['what']}: {x['title']}", TEXT_WIDTH - 15 - len(at),
             placeholder="..."))
     on: dict[str, Any] = st["on"]
-    needs: list[str] = [
-        f"{x['id']} {_cut(x['title'])}: {x['why']}" for x in st["needs"]]
+    needs: list[str] = _first(
+        [f"{x['id']} {_cut(x['title'])}: {x['why']}" for x in st["needs"]],
+        99 if full else LIST_MAX, "rk list --owner user")
+    if st["put_off"]:
+        needs.append(
+            f"{'and ' if needs else ''}{_count(st['put_off'], 'question')} put off for "
+            "later (rk list --type deferred --owner user)")
     return head, [
         ("You were on", [
             f"{on['title']} ({on['id']})" if on
             else "not noted (whoever stops notes it: rk add event TEXT --next TEXT)"]),
         ("Then", then),
         ("Next", [st["next"] or "not noted"]),
-        ("Needs you", _first(needs, 99 if full else LIST_MAX, "rk list --owner user")
-         or ["nothing"]),
+        ("Needs you", needs or ["nothing"]),
     ]
 
 
@@ -1135,6 +1263,36 @@ def _chapter_head(b: dict[str, Any], year: str) -> str:
     if rel:
         span += f", released {rel[-1]}" + (f" to {rel[0]}" if len(rel) > 1 else "")
     return span
+
+
+def _kinds(n: dict[str, int]) -> str:
+    """`4 tasks, 25 debts and 1 deferred entry`, of {type: number}, in this order."""
+    types: list[str] = [*(x for x in WORK if x in n), *(x for x in n if x not in WORK)]
+    out: list[str] = [
+        _count(n[x], x) if x in ("task", "debt")
+        else f"{n[x]} {x} {'entry' if n[x] == 1 else 'entries'}"
+        for x in types if n[x]
+    ]
+    return " and ".join(filter(None, (", ".join(out[:-1]), out[-1])))
+
+
+def _work(c: dict[str, Any]) -> str:
+    """What of a chapter is finished and how much of it was checked, "" for nothing;
+    the viewer says it in the same words (overview.ts)."""
+    checked, done = c["proof"]
+    none: bool = c["unrecorded"] == done  # every task is from before rk asked
+    old: str = f", {c['unrecorded']} without a record" if c["unrecorded"] else ""
+    if c["finished"]:
+        said: str = f"{_kinds({'task': done, **c['finished']})} finished"
+        if not done:
+            return said
+        return f"{said}, " + (
+            f"no check recorded for the task{'' if done == 1 else 's'}" if none
+            else f"{checked} of {_count(done, 'task')} checked{old}")
+    if not done:
+        return ""
+    return (f"{_count(done, 'task')} finished, no check recorded" if none
+            else f"{checked} of {_count(done, 'finished task')} checked{old}")
 
 
 def _chapter_rows(b: dict[str, Any]) -> Rows:
@@ -1155,14 +1313,7 @@ def _chapter_rows(b: dict[str, Any]) -> Rows:
     if c["checked"]:
         result.append("checked" if c["checked"] == "yes" else c["checked"] + (
             f": {c['unchecked']}" if c["unchecked"] else ""))
-    done: int = c["proof"][1]
-    work: list[str] = []
-    if done and c["unrecorded"] == done:
-        work.append(f"{_count(done, 'task')} finished, no check recorded")
-    elif done:
-        work.append(
-            f"{c['proof'][0]} of {_count(done, 'finished task')} checked"
-            + (f", {c['unrecorded']} without a record" if c["unrecorded"] else ""))
+    work: list[str] = [_work(c)] if _work(c) else []
     if c["to_do"]:
         work.append(f"{_count(c['to_do'], 'decision')} still to carry out")
     turns: set[str] = {t["id"] for t in c["turns"]}
@@ -1251,12 +1402,23 @@ def render_thread(t: dict[str, Any]) -> list[str]:
             out.append(f"      {w['id']} {w['status']} ({w['by'] or '-'}) "
                        f"{_cut(w['title'])}"
                        + (f" [{'; '.join(facts)}]" if facts else ""))
+
+    def some(rows: list[dict[str, str]]) -> str:
+        more: int = len(rows) - SILENT_IDS
+        return ", ".join(x["id"] for x in rows[:SILENT_IDS]) + (
+            f" +{more}" if more > 0 else "")
+
     if t["silent"]:
-        ids: list[str] = [x["id"] for x in t["silent"]]
+        n: int = len(t["silent"])
         out.append(
-            f"  {_count(len(ids), 'decision')} without a recorded follow-up: "
-            + ", ".join(ids[:SILENT_IDS])
-            + (f" +{len(ids) - SILENT_IDS}" if len(ids) > SILENT_IDS else ""))
+            f"  {_count(n, 'decision')} without work that names "
+            f"{'it' if n == 1 else 'them'}, and no word on what followed: "
+            + some(t["silent"]))
+    if t["rest"]:
+        kinds: dict[str, int] = dict(collections.Counter(x["type"] for x in t["rest"]))
+        out.append(f"  {_kinds(kinds)} finished, in no line above: {some(t['rest'])}")
+    if t["why"]:
+        out.append(f"  commits were not judged: {t['why']}")
     if t["commits"]:
         out.append("  commits without a task:")
         out += [
@@ -2248,8 +2410,9 @@ def main(argv: list[str]) -> int:
         )
         con: sqlite3.Connection = _sibling("rk_index", "rkindex.py").open_index(repo)
         try:
+            visit: str = last_visit(repo, STATE_DIR)
             data: dict[str, Any] = build(
-                con, a.stage, a.since, repo, last_visit(repo, STATE_DIR))
+                con, a.stage, a.since, repo, visit, lines_then(repo, STATE_DIR, visit))
             threads: list[dict[str, Any]] = [
                 thread(con, repo, b["id"]) for b in data["stages"]
                 if a.format == "text" and (a.stage or a.full and b["open"])
