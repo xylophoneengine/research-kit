@@ -225,7 +225,7 @@ The appendix `Mode:` line decides.
 - `full` = everything above. Never downgrade a repo with closed stages.
 <!-- /rk:when -->
 <!-- rk:when light -->
-- `light`: no stage folders, no stage tables, no close checklist (a kind file's stage table is a checklist only; where it says to open a stage or names core 3.x, work on a task: talk the design through with the user and log their yes as a user decision, no label). Kept: roles, one-on-one by default, teams and critics when the user invokes one (1), Done when per work package (in its handoff or task note), evidence tags, the ledger (no stage entries), `pm/logs/`, handoffs, waste, git policy. Critic reviews go to `pm/logs/team/<run>-<token>/`. Why: small repos need the discipline, not the paperwork.
+- `light`: no stage folders, no stage tables, no close checklist (a kind file's stage table is a checklist only; where it says to open a stage or names core 3.x, work on a task: talk the design through with the user and log their yes as a user decision, no label; the spec goes in the task note or a handoff). Kept: roles, one-on-one by default, teams and critics when the user invokes one (1), Done when per work package (in its handoff or task note), evidence tags, the ledger (no stage entries), `pm/logs/`, handoffs, waste, git policy. Critic reviews go to `pm/logs/team/<run>-<token>/`. Why: small repos need the discipline, not the paperwork.
 - Upgrade with `rk upgrade` (`rk guide setup`; adds `pm/stages/`, switches `Mode:` to full); first full stage takes the next free NN.
 <!-- /rk:when -->
 

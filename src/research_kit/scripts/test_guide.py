@@ -521,7 +521,9 @@ def test_no_text_lets_an_agent_install() -> None:
     command: re.Pattern[str] = re.compile(
         r"`(?:uv (?:sync|add|pip|tool (?:install|upgrade))|pipx? install|npm (?:ci|install))")
     by_user: re.Pattern[str] = re.compile(
-        r"\busers?\b[^.;]{0,40}\b(?:runs?|installs?|updates?)\b")
+        r"\busers?\b (?:to |first )*(?:runs?|installs?|updates?)\b")
+    for wrong in ("ask the user for a yes, then run ", "ask the user, then the lead runs "):
+        assert not by_user.search(wrong), wrong
     hits: int = 0
     for f in sorted([*(PKG / "guides").glob("*.md"), *(PKG / "template").rglob("*.md")]):
         text: str = _flat(f.read_text(encoding="utf-8"))
