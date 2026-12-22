@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import json
 import math
 import os
@@ -58,12 +59,40 @@ esac
 # the words of the first line: T-5 and T-5-fix, not T-5x and X-T-5
 ids=$(printf '%s\n' "$text" | sed -n 1p | grep -oE '[A-Za-z0-9-]+' |
   sed -n 's/^\(T-[1-9][0-9]*\)\(-.*\)*$/\1/p' | sort -u)
+# t/T-5 and t/T-5-fix, not t/T-5x
+number() { sed -n 's,^t/\(T-[1-9][0-9]*\)\([^A-Za-z0-9].*\)*$,\1,p'; }
 if [ -z "$ids" ]; then
-  b=$(git symbolic-ref --short -q HEAD) || exit 0
-  # t/T-5 and t/T-5-fix, not t/T-5x
-  ids=$(printf '%s\n' "$b" | sed -n 's,^t/\(T-[1-9][0-9]*\)\([^A-Za-z0-9].*\)*$,\1,p')
+  from=$(git symbolic-ref --short -q HEAD) || exit 0
+  ids=$(printf '%s\n' "$from" | number)
   [ -n "$ids" ] || exit 0
+else  # git's own words for a merge name branches too
+  from=$(printf '%s\n' "$text" | sed -n '1s/^Merge //p' | grep -oE "t/T-[^' ]+")
 fi
+# Two entries had the number of a branch, and one got another since: a line in the
+# ledger says so. A branch that got its name before that, or is a copy of one from
+# elsewhere, may be of either one: no line, but a word on stdout, which git shows.
+for b in $from; do
+  n=$(printf '%s\n' "$b" | number)
+  moved=$(grep -shF "\"ev\": \"renumber\", \"id\": \"$n\"," \
+    "$(git rev-parse --git-common-dir)/../pm/ledger.jsonl" |
+    sed -n 's/^{"ts": "\([^" ]*\)".*"f": {"to": "\(T-[0-9]*\)".*/\1=\2/p')
+  [ -n "$moved" ] || continue
+  named=$(git log -g --date=unix --format='%gd %gs' "refs/heads/$b" -- |
+    grep -E '^[^ ]+ [Bb]ranch: (Created from|renamed) ' | sed -n 1p)
+  case $named in
+    *" Created from "*"/$b" | "") named=0 ;;
+    *) named=${named#*@\{}; named=${named%%\}*} ;;
+  esac
+  may=
+  for x in $moved; do
+    at=$(git rev-parse --since="${x%=*}")
+    [ "$named" -ge "${at#--max-age=}" ] || may="$may or ${x#*=}"
+  done
+  [ -n "$may" ] || continue
+  echo "rk: no Task: line, branch $b may be of $n$may (both were $n): git branch -m" \
+    "$b t/${may##* } (or t/$n-a) names it, or write a line Task: T-<n>"
+  exit 0
+done
 # The line goes below the last line of the text, after a blank line. It joins a last
 # paragraph of trailers (git's own rule for one), so that git still reads those. A line
 # like https://... is one to git: beside others it does no harm, alone it is text.
@@ -244,6 +273,7 @@ class _Raw(NamedTuple):
     hash: str
     short: str
     at: int  # when it was written, in seconds
+    redone: bool  # git wrote it anew later: a rebase, --amend, a cherry-pick
     date: str
     parents: str
     subject: str
@@ -289,7 +319,7 @@ def _log(repo: Path, *args: str, here: bool = False) -> list[_Raw] | None:
     sub: bool = here and bool(ledger.git_prefix(repo))
     r: subprocess.CompletedProcess[bytes] | None = ledger._git(repo, [
         "log", "-z", "--no-show-signature", "--encoding=UTF-8",
-        "--format=%H%n%h%n%at%n%aI%n%P%n%s%n%B", *args,
+        "--format=%H%n%h%n%at %ct%n%aI%n%P%n%s%n%B", *args,
         *(["--full-history", "--", "."] if sub else ["--"]),
     ])  # fmt: skip
     if r is None or r.returncode != 0:
@@ -297,8 +327,9 @@ def _log(repo: Path, *args: str, here: bool = False) -> list[_Raw] | None:
     out: list[_Raw] = []
     for text in r.stdout.decode("utf-8", "replace").replace("\r", "").split("\0"):
         if text:
-            full, short, at, date, parents, subject, body = text.split("\n", 6)
-            out.append(_Raw(full, short, int(at), date, parents, subject, body))
+            full, short, times, *rest = text.split("\n", 6)
+            at, then = map(int, times.split())
+            out.append(_Raw(full, short, at, at != then, *rest))
     return out
 
 
@@ -333,27 +364,132 @@ def _kept(held: dict[str, list[tuple[str, str]]], full: str) -> list[str]:
     return [i for h, i in held.get(full[:4], []) if full.startswith(h)]
 
 
+@functools.lru_cache(maxsize=None)
+def _numbers_at(
+    repo: Path, full: str, numbers: tuple[str, ...]
+) -> tuple[dict[str, str], set[tuple[str, str]]]:
+    """ledger.numbers_in of the ledger that commit `full` holds; nothing without one or
+    when it does not parse."""
+    ledger: ModuleType = _ledger()
+    r: subprocess.CompletedProcess[bytes] | None = ledger._git(
+        repo, ["show", f"{full}:./{ledger.LEDGER_REL}"]
+    )
+    try:
+        return ledger.numbers_in(r.stdout if r and r.returncode == 0 else b"", numbers)
+    except ledger.LedgerError:
+        return {}, set()
+
+
+def _means(
+    repo: Path, r: _Raw, number: str, state: dict[str, Any], both: list[str]
+) -> str | None:
+    """Which of the entries `both`, that have or had `number`, it means in commit `r`:
+    the ledger in `r` itself says it, as its author had it (D-658). "" when it does
+    not: two have it there, one that had moved on before `r` was written has it there
+    still (another computer, not pulled yet), or git wrote `r` anew since, maybe with
+    lines its author did not have. None: it has no such number."""
+    ledger: ModuleType = _ledger()
+    numbers: tuple[str, ...] = tuple(sorted(
+        {*both, *(n for i in both for n in ledger.numbers_before(state[i]))}
+    ))
+    at, moved = _numbers_at(repo, r.hash, numbers)
+    there: list[str] = [x for x, n in at.items() if n == number]
+    if len(there) != 1 or r.redone:
+        return "" if there else None
+    now: dict[str, str] = ledger.numbers_in(
+        (repo / ledger.LEDGER_REL).read_bytes(), numbers
+    )[0]
+    known: set[str] = {now.get(x, "") for x, n in moved if n == number}
+    gone: set[str] = set(_gone(state, number, both, r.at))
+    return now.get(there[0], "") if gone <= known else ""
+
+
+def _gone(
+    state: dict[str, Any], number: str, both: list[str], at: float
+) -> list[str]:
+    """Those of `both` that had `number` and had another one at the time `at`."""
+    before: Callable[..., list[str]] = _ledger().numbers_before
+    return [
+        i for i in both
+        if number in before(state[i]) and number not in before(state[i], at)
+    ]
+
+
 def _meant(
-    r: _Raw, ids: list[str], state: dict[str, Any],
+    repo: Path, r: _Raw, ids: list[str], state: dict[str, Any],
     held: dict[str, list[tuple[str, str]]],
 ) -> dict[str, list[str]]:
     """The entries each of `ids`, named in `r`, means. The one place where an id in a
-    commit becomes an entry. Two for a number that two computers had used when `r` was
-    written (T-501), until an entry holds `r`: one of the two, or one that `r` does not
-    name (`settle`)."""
+    commit becomes an entry. Two for a number that two computers had used (T-501) when
+    `r` does not say which (`_means`), until an entry holds `r`: one of the two, or one
+    that `r` does not name (`settle`)."""
+    ledger: ModuleType = _ledger()
     kept: list[str] = _kept(held, r.hash)
     settled: bool = any(i not in ids for i in kept)
     out: dict[str, list[str]] = {}
     for i in ids:
-        both: list[str] = _ledger().named_at(state, i, r.at)
-        if len(both) > 1 and (settled or not set(both).isdisjoint(kept)):
-            both = [x for x in both if x in kept]
+        both: list[str] = ledger.holders_of(state, i)
+        if len(both) > 1:
+            if settled or not set(both).isdisjoint(kept):
+                both = [x for x in both if x in kept]
+            else:
+                one: str | None = _means(repo, r, i, state, both)
+                if one is None and both[1:] == _gone(state, i, both, r.at) and (
+                    not ledger.git_tracked(repo, ledger.LEDGER_REL)
+                ):  # pm/ is not in git: after the repair it means who has it now
+                    one = both[0]
+                both = [one] if one else both
         out[i] = both
     return out
 
 
+def _named(repo: Path, branch: str) -> int:
+    """When `branch` got its name in this clone, in seconds; 0 when git does not know or
+    it is a copy of one from elsewhere (HOOK reads the same)."""
+    r: subprocess.CompletedProcess[bytes] | None = _ledger()._git(repo, [
+        "log", "-g", "--no-show-signature", "--date=unix", "--format=%gd %gs",
+        f"refs/heads/{branch}", "--",
+    ])
+    for x in r.stdout.decode("utf-8", "replace").splitlines() if r else []:
+        m: re.Match[str] | None = re.match(
+            r"\S+@\{(\d+)\} [Bb]ranch: (Created from|renamed) (.*)", x
+        )
+        if m:
+            copy: bool = m[2] == "Created from" and m[3].endswith(f"/{branch}")
+            return 0 if copy else int(m[1])
+    return 0
+
+
+def branch_of(repo: Path, state: dict[str, Any], branch: str) -> list[str]:
+    """The entries that a task branch t/T-n... may be of. One, when only one had that
+    number, when the branch got its name after the others moved, or when its commits say
+    so: by their Task: lines; one without, when it was written before the others moved
+    (later its ledger says nothing about an older name), by its ledger (`_means`)."""
+    ledger: ModuleType = _ledger()
+    m: re.Match[str] | None = re.match(r"t/(T-[1-9][0-9]*)(?![A-Za-z0-9])", branch)
+    both: list[str] = ledger.holders_of(state, m[1]) if m else []
+    if m is None or len(both) < 2:
+        return both
+    number: str = m[1]
+    if both[1:] == _gone(state, number, both, _named(repo, branch)):
+        return both[:1]
+    held: dict[str, list[tuple[str, str]]] = _holders(repo, state)
+    found: set[str | None] = set()
+    for r in _log(repo, f"{_base(repo)}..refs/heads/{branch}") or []:
+        ids: list[str] | None = _line_ids(r.body)
+        if ids:
+            meant: dict[str, list[str]] = _meant(repo, r, ids, state, held)
+            found.update(i for x in meant.values() for i in x if i in both)
+        elif _gone(state, number, both, r.at):
+            found.add(None)
+        else:
+            found.add(_means(repo, r, number, state, both))
+    return [i for i in both if found == {i}] or both
+
+
 def _judge(
-    r: _Raw, state: dict[str, Any], held: dict[str, list[tuple[str, str]]], old: bool
+    repo: Path, r: _Raw, state: dict[str, Any],
+    held: dict[str, list[tuple[str, str]]], old: bool,
 ) -> Commit:
     """`r` with its tasks and where they come from. `old`: written before the trail
     started, so an id anywhere in the message counts."""
@@ -362,7 +498,7 @@ def _judge(
     kept: list[str] = _kept(held, r.hash)
     if old and line is None and not kept:
         ids = list(dict.fromkeys(ANY_TASK.findall(r.body)))
-    meant: dict[str, list[str]] = _meant(r, ids, state, held)
+    meant: dict[str, list[str]] = _meant(repo, r, ids, state, held)
     known: list[str] = [x[0] for x in meant.values() if len(x) == 1]
     unsure: dict[str, list[str]] = {i: x for i, x in meant.items() if len(x) > 1}
     tasks: list[str] = list(dict.fromkeys(
@@ -417,7 +553,7 @@ def _judged(
     def judge() -> list[Commit]:
         """A merge without a task is no gap: the commits it brings in are judged."""
         both: list[tuple[_Raw, Commit]] = [
-            (r, _judge(r, state, held, r.at < start)) for r in mine
+            (r, _judge(repo, r, state, held, r.at < start)) for r in mine
         ]
         return [
             c for r, c in both if c.source != "gap" or c.tasks or " " not in r.parents
@@ -510,7 +646,7 @@ def commits_of(
 
     def meant(r: _Raw) -> list[list[str]]:
         found: list[list[str]] = list(
-            _meant(r, _line_ids(r.body) or [], state, held).values()
+            _meant(repo, r, _line_ids(r.body) or [], state, held).values()
         )
         return [x for x in found if eid in x]
 
@@ -529,7 +665,7 @@ def commits_of(
         left.append(
             f"{eid}: {_count(len(unsure), 'commit')} not recorded "
             f"({', '.join(r.short for r in unsure)}): "
-            f"{_judge(unsure[0], state, held, False).why}; rk trail --settle "
+            f"{_judge(repo, unsure[0], state, held, False).why}; rk trail --settle "
             f"{unsure[0].short}={eid} settles one"
         )
     return [r.short for r in own if r not in unsure]
@@ -561,19 +697,23 @@ def _settled(e: Any) -> list[tuple[str, str]]:
     return [(c, change) for h, _, change in pairs for c in e.commits if _same(c, h)]
 
 
-def given(repo: Path, e: Any, there: list[str]) -> list[str]:
+def given(repo: Path, e: Any, there: list[str], base: str | None = None) -> list[str]:
     """The commits that `e` got by their hash (`changes`), without those whose change is
     among the commits `there`, since a rebased branch holds them under another hash;
-    one on the base branch is no such older form, it is where the work landed."""
+    one on the base branch (`base`, else the config's) is no such older form, it is
+    where the work landed."""
     old: dict[str, str] = {
         c: change for c, change in _settled(e) if not any(_same(c, h) for h in there)
     }
     now: set[str] = set(_patch_ids(repo, *there).values()) if old and there else set()
-    return [c for c, change in old.items() if change not in now or _on_base(repo, c)]
+    return [
+        c for c, change in old.items()
+        if change not in now or _on_base(repo, c, base or _base(repo))
+    ]
 
 
-def _on_base(repo: Path, h: str) -> bool:
-    return _log(repo, "-1", h, f"^{_base(repo)}") == []  # nothing the base lacks
+def _on_base(repo: Path, h: str, base: str) -> bool:
+    return _log(repo, "-1", h, f"^{base}") == []  # nothing the base lacks
 
 
 def _patch_ids(repo: Path, *hashes: str) -> dict[str, str]:
@@ -756,7 +896,7 @@ def _gap(
     raws: list[_Raw] = _log(repo, "--no-walk", h) or []
     if not raws:
         raise ledger.LedgerError(ledger._no_commit(repo, h))
-    c: Commit = _judge(raws[0], state, held, False)
+    c: Commit = _judge(repo, raws[0], state, held, False)
     if c.source != "gap":
         raise ledger.LedgerError(
             f"settled already ({', '.join(c.tasks) or 'none'}); one more task: "

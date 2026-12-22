@@ -300,6 +300,19 @@ def start_block(
     return block, confirm
 
 
+# ---- numbers that changed (T-501) ------------------------------------------------
+
+
+def _moved(repo: Path, budget: int) -> tuple[str, Callable[[], None]]:
+    """(the lines on entries whose number changed that this computer's user was not
+    told yet, as many as fit in `budget` characters; the call that counts them told)."""
+    led: ModuleType = _sibling("rk_ledger", "ledger.py")
+    said: dict[str, str] = led.untold(repo)
+    text: str = _fit("\n".join(said), budget)
+    keys: list[str] = [said[x] for x in text.split("\n")] if text else []
+    return text and text + "\n", lambda: led.told(repo, keys)
+
+
 # ---- the commands ---------------------------------------------------------------
 
 
@@ -395,6 +408,8 @@ def main(argv: list[str], run: Run) -> int:
     repo: Path | None = _repo(a.repo)
     found: str = ""
     confirm: Callable[[], None] | None = None
+    news: str = ""
+    told: Callable[[], None] | None = None
     if repo is not None and argv[0] == "session-start":
         head: str = "".join(
             f"{x}\n" for x in (_verb_line(), _rules_line(repo)) if x
@@ -405,7 +420,10 @@ def main(argv: list[str], run: Run) -> int:
         found, confirm = start_block(
             run, repo, _sid(), a.mode, a.clear, room, bool(a.repo)
         )
-        found = head + found
+        news, told = _moved(repo, room // 4)  # after the block: its rk list repairs
+        if len(news) + len(found) > room:
+            found, confirm = _fit(found, room - len(news)) + "\n", None
+        found = head + news + found
     elif repo is not None:
         if a.kind == "ask":
             found, confirm = _recall("ask_first", a.budget, repo, _sid())
@@ -420,10 +438,16 @@ def main(argv: list[str], run: Run) -> int:
                 )
             )
         found = found and found + "\n"
+        if a.kind == "prompt":
+            news, told = _moved(repo, a.budget)
+            if len(news) + len(found) > a.budget:  # the pointers wait for the next one
+                found, confirm = "", None
+            found = news + found
     if found:
         sys.stdout.write(found)
         sys.stdout.flush()
     _confirm(confirm)  # R9 (DB-131): it counts as shown once it is written out
+    _confirm(told)
     if _LATE[0]:  # a recall call still runs (maybe inside an import): do not wait
         sys.stdout.flush()
         sys.stderr.flush()

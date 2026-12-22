@@ -1271,6 +1271,207 @@ def test_a_number_that_two_entries_had() -> None:  # T-501, D-642
         assert trail().commits_of(repo, eid) == [x[:7] for x in commits], eid
 
 
+def ledger_line(ev: str, day: int, **f: object) -> dict[str, Any]:
+    """A line on T-1 of January `day`, 2026, by `rk`."""
+    return {"ts": f"2026-01-{day:02}T00:00:00+00:00", "who": "rk", "ev": ev,
+            "id": "T-1", "f": f}
+
+
+def two_tasks() -> tuple[dict[str, Any], ...]:
+    """Ledger lines: T-1 of computer A, T-1 of B a day later, which gets T-2 on
+    January 5 and, on B, T-3 a day later (the first repair counts)."""
+    a, b = (
+        ledger_line("add", day, type="task", title=title, status="open", owner="lead",
+                    stage="", note="", links=[], refs=[])
+        for day, title in ((1, "A's"), (2, "B's"))
+    )
+    moved: list[str] = [rk.ledger.line_key(b)]
+    return a, b, *(
+        ledger_line("renumber", day, to=to, lines=moved)
+        for day, to in ((5, "T-2"), (6, "T-3"))
+    )
+
+
+def test_what_a_commit_means_stands_in_it() -> None:  # T-501, D-658
+    """Two entries had T-1. Each commit holds the ledger as its author had it, and
+    that says which one it means; only where it does not rk asks."""
+    repo: Path = trail_repo("inside", 0)
+    config(repo, trail_since="2026-01-01T00:00:00+00:00")
+    a, b, moved, again = two_tasks()
+
+    def held(subject: str, day: int, *lines: object) -> str:
+        text: str = "".join(
+            f"{x if isinstance(x, str) else json.dumps(x)}\n" for x in lines
+        )
+        put(repo, "pm/ledger.jsonl", text)
+        # git wrote it anew later (a rebase, --amend): the ledger in it may be newer
+        late: dict[str, str] = jan(9) if "rebased" in subject else {}
+        by: str = "GIT_AUTHOR_DATE"
+        return commit(repo, subject, **{**jan(day), **late, by: jan(day)[by]})
+
+    asks: tuple[list[str], str, str] = (
+        ["T-1", "T-2"], "gap", "T-1 is one of the two: T-1 or T-2"
+    )
+    a_s, b_s = ((["T-1"], "line", ""), (["T-2"], "line", ""))
+    want: dict[str, tuple[list[str], str, str]] = {}
+    for subject, day, lines, meant in (
+        ("T-1: before, only A's", 3, (a,), a_s),
+        ("T-1: before, only B's", 3, (b,), b_s),
+        ("T-1: before, both", 3, (a, b), asks),
+        ("T-1: before, neither", 3, ("",), asks),
+        ("T-1: before, broken", 3, (json.dumps(b)[:-9],), asks),
+        ("T-1: after, repaired", 7, (a, b, moved, again), a_s),
+        ("T-1: after, not pulled", 7, (b,), asks),
+        ("T-1: after, not repaired there", 7, (a, b), asks),
+        ("T-1: after, neither", 7, ("",), asks),
+        ("T-2: after", 7, (a, b, moved), b_s),
+        ("T-3: a number on B only", 7, (b,), b_s),
+        ("T-1: before, only A's, rebased", 3, (a,), asks),
+        ("T-1: after, not pulled, rebased", 7, (a, b, moved, again), asks),
+        ("T-2: after, rebased", 7, (a, b, moved, again), b_s),
+    ):
+        held(subject, day, *lines)
+        want[subject] = meant
+    git(repo, "rm", "-q", "--cached", "pm/ledger.jsonl")
+    commit(repo, "T-1: after, no ledger", **jan(7))
+    put(repo, "pm/ledger.jsonl", "".join(
+        json.dumps(x) + "\n" for x in (a, b, moved, again)
+    ))
+    want["T-1: after, no ledger"] = asks
+    assert judged(repo) == want, judged(repo)
+    # pm/ is not in git: nobody can have meant an older ledger by it
+    git(repo, "rm", "-q", "--cached", "pm/ledger.jsonl")
+    assert judged(repo) == {
+        **want, "T-1: after, no ledger": a_s, "T-1: after, neither": a_s
+    }, judged(repo)
+
+
+def jan(day: int) -> dict[str, str]:
+    """git's environment for something done on January `day`, 2026."""
+    at: str = f"2026-01-{day:02}T12:00:00+0000"
+    return {"GIT_AUTHOR_DATE": at, "GIT_COMMITTER_DATE": at}
+
+
+def test_hook_asks_on_a_branch_of_two_entries() -> None:  # T-501
+    """T-1 is another entry since January 5. The hook takes the number of a branch that
+    got its name later, else it says which entries it may be. A typed line stands."""
+    repo: Path = trail_repo("hook-twice", 0)
+    a, b, moved, _ = two_tasks()
+    (repo / "pm/ledger.jsonl").write_text(
+        "".join(json.dumps(x) + "\n" for x in (a, b, moved))
+    )
+    config(repo, pm="local")
+    commit(repo, "start", **jan(1))
+    git(repo, "checkout", "-q", "-b", "t/T-1", **jan(3))
+
+    def said(*parts: str, at: Path = repo) -> tuple[str, str]:
+        flags: list[str] = [x for p in parts for x in ("-m", p)]
+        err: bytes = git(at, "commit", "--allow-empty", "-q", *flags, **jan(8)).stderr
+        return err.decode().strip(), trailers(at)
+
+    asks: str = (
+        "rk: no Task: line, branch t/T-1 may be of T-1 or T-2 (both were T-1): git "
+        "branch -m t/T-1 t/T-2 (or t/T-1-a) names it, or write a line Task: T-<n>"
+    )
+    assert said("a") == (asks, "")
+    # git's own words for a merge name branches too
+    git(repo, "checkout", "-q", "-b", "t/T-7", "main", **jan(7))
+    for merged, line in (("t/T-1", ""), ("main", "Task: T-7")):
+        if merged == "main":
+            git(repo, "checkout", "-q", "main")
+            commit(repo, "on main", **jan(7))
+            git(repo, "checkout", "-q", "t/T-7")
+        done: Any = git(repo, "merge", "--no-ff", "--no-edit", merged, **jan(8))
+        assert message(repo).startswith(f"Merge branch '{merged}' into t/T-7")
+        assert trailers(repo) == line, (merged, message(repo))
+        assert (asks in (done.stdout + done.stderr).decode()) == (not line), done
+    git(repo, "checkout", "-q", "t/T-1")
+    git(repo, "merge", "-q", "--no-ff", "--no-edit", "main", **jan(8))
+    assert trailers(repo) == "", message(repo)
+    assert said("b", "Task: T-2") == ("", "Task: T-2")
+    assert said("T-1: c") == ("", "Task: T-1")
+    git(repo, "checkout", "-q", "-b", "t/T-10", **jan(3))
+    assert said("d") == ("", "Task: T-10")  # another number
+    git(repo, "checkout", "-q", "t/T-1", **jan(7))
+    worktree: Path = ROOT[0] / "hook-twice-wt"
+    git(repo, "checkout", "-q", "main")
+    git(repo, "worktree", "add", "-q", str(worktree), "t/T-1", **jan(7))
+    assert said("e", at=worktree) == (asks, "")  # the ledger of the main checkout
+    there: Path = ROOT[0] / "hook-twice-clone"
+    git(ROOT[0], "clone", "-q", str(repo), str(there), **jan(7))
+    trail().install_hook(there)
+    (there / "pm").mkdir(exist_ok=True)
+    shutil.copy(repo / "pm/ledger.jsonl", there / "pm/ledger.jsonl")
+    git(there, "checkout", "-q", "t/T-1", **jan(7))  # made here now, but not new
+    assert said("f", at=there) == (asks, "")
+    git(worktree, "branch", "-m", "t/T-1-a", **jan(7))
+    assert said("g", at=worktree) == ("", "Task: T-1")
+    git(worktree, "branch", "-m", "t/T-2", **jan(7))
+    assert said("h", at=worktree) == ("", "Task: T-2")
+    git(repo, "checkout", "-q", "-b", "t/T-1", **jan(6))
+    assert said("i") == ("", "Task: T-1")
+    git(repo, "-c", "core.logAllRefUpdates=false", "checkout", "-q", "-b", "t/T-1-b",
+        **jan(6))
+    assert "branch t/T-1-b may be of T-1 or T-2" in said("j")[0]  # git does not know
+
+
+def test_branch_of_two_entries_is_recorded_when_clear() -> None:  # T-501
+    """staged, land and close take a branch t/T-1 only for the entry it is clearly of:
+    by its name (given after the repair) or by the ledger or the Task: lines in its
+    commits. Else they name it and what to do, and record nothing of it."""
+    a, b, moved, _ = two_tasks()
+
+    def made(name: str, day: int, then: int, *held: object, line: str = "") -> Path:
+        """A repo with a branch t/T-1 of January `day` that has a commit of January
+        `then` in which the ledger holds the lines `held`."""
+        repo: Path = trail_repo(name, 0)
+        config(repo, trail_since="2026-01-01T00:00:00+00:00")
+        put(repo, "pm/ledger.jsonl", "")
+        commit(repo, "start", **jan(1))
+        git(repo, "checkout", "-q", "-b", "t/T-1", **jan(day))
+        put(repo, "work.txt", "x\n")
+        put(repo, "pm/ledger.jsonl", "".join(json.dumps(x) + "\n" for x in held))
+        commit(repo, "work", *([line] if line else []), args=("--no-verify",),
+               **jan(then))
+        git(repo, "checkout", "-q", "main")
+        put(repo, "pm/ledger.jsonl", "".join(
+            json.dumps(x) + "\n" for x in (a, b, moved)
+        ))
+        commit(repo, "ledger", args=("--no-verify",), **jan(9))
+        return repo
+
+    asks: str = (
+        "warning: branch t/T-1 may be of T-1 or T-2 (both were T-1), nothing is "
+        "recorded from it: git branch -m t/T-1 "
+    )
+    for name, owner, args in (
+        ("clear-now", "T-1", (6, 7, a, b, moved)),
+        ("clear-commit", "T-2", (3, 4, b)),
+        ("clear-line", "T-2", (3, 7, b)),
+        ("unclear", "", (3, 7, b)),
+    ):
+        repo: Path = made(name, *args, line="Task: T-2" if "line" in name else "")
+        for eid in ("T-1", "T-2"):
+            out: str = rk_out(repo, "staged", eid, *TASK)
+            e: Any = entry(repo, eid)
+            got: tuple[str, set[str]] = (e.branch, {str(x["path"]) for x in e.files})
+            if eid == owner:
+                assert got[0] == "t/T-1" and "work.txt" in got[1], (name, eid, got, out)
+            else:
+                assert got == ("", set()), (name, eid, got, out)
+            way: str = "t/T-2" if eid == "T-2" else "t/T-1-a"
+            assert (f"{asks}{way}, or " in out) == (not owner), (name, eid, out)
+        out = rk_out(repo, "close", "T-1", *TASK)
+        assert ("branch t/T-1 has 1 commit" in out) == (owner == "T-1"), (name, out)
+        assert (asks in out) == (not owner), (name, out)
+    # rk teardown keeps the branch while either one goes on
+    git(repo, "merge", "-q", "--no-ff", "-m", "x", "-X", "ours", "t/T-1")
+    out = rk_out(repo, "teardown", "T-1")
+    assert "KEEP" in out and "T-2 (staged) works on branch t/T-1" in out, out
+    rk_out(repo, "land", "T-2", "--branch", "t/T-1", *TASK)  # named: no question
+    assert entry(repo, "T-2").branch == "t/T-1"
+
+
 def test_settle_refusals_write_nothing() -> None:
     repo: Path = trail_repo("settle-no")
     one: str = commit(repo, "a")
@@ -1788,6 +1989,46 @@ def test_a_settled_commit_is_found_when_short_hashes_grow() -> None:
     assert judged(repo)["typo"][0] == ["T-1"], judged(repo)["typo"]
 
 
+def test_land_knows_the_base_it_is_given() -> None:  # T-532
+    """main is the base of the config, dev the one of the command: a squash commit on
+    dev, settled by hand, is the landing there too."""
+    repo: Path = trail_repo("base-option")
+    commit(repo, "start", "Task: none")
+    git(repo, "branch", "dev")
+    git(repo, "checkout", "-q", "-b", "t/T-1")
+    put(repo, "one.txt", "1\n")
+    commit(repo, "one")
+    rk_out(repo, "staged", "T-1", "--base", "dev", *TASK)
+    git(repo, "checkout", "-q", "dev")
+    git(repo, "merge", "-q", "--squash", "t/T-1")
+    git(repo, "commit", "-q", "-m", "Add the first part")
+    squash: str = message_hash(repo)
+    rk_out(repo, "set", "T-1", "--commit", squash)
+    rk_out(repo, "land", "T-1", "--base", "dev", *TASK)
+    assert squash in entry(repo, "T-1").commits, entry(repo, "T-1").commits
+
+
+def test_one_commit_under_two_lengths_is_stored_once() -> None:  # T-532
+    """Given again after git's short hashes grew, or twice in one command."""
+    repo: Path = trail_repo("again-longer")
+    put(repo, "typo.txt", "1\n")
+    typo: str = commit(repo, "typo")
+    rk_out(repo, "set", "T-1", "--commit", typo)
+    first: Any = entry(repo, "T-1")
+    git(repo, "config", "core.abbrev", "9")
+    for given in ((typo,), (typo[:7], typo)):
+        rk_out(repo, "set", "T-1", *(x for h in given for x in ("--commit", h)))
+        e: Any = entry(repo, "T-1")
+        assert (e.commits, e.files, e.extra["changes"]) == (
+            first.commits, first.files, first.extra["changes"]), (given, e)
+    rk_out(repo, "set", "T-2", "--commit", typo[:7], "--commit", typo)
+    e = entry(repo, "T-2")
+    assert e.commits == [typo[:9]] and len(e.files) == len(first.files), e
+    out: str = rk_out(repo, "add", "event", "x", "--desc", "d", "--commit", typo[:7],
+                      "--commit", typo)
+    assert len(entry(repo, "E-1").files) == len(first.files), out
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
@@ -1796,6 +2037,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="rk-test-trail-") as d:
         ROOT[:] = [Path(d).resolve()]
         os.environ["RK_INDEX_DIR"] = str(ROOT[0] / "index")
+        os.environ["XDG_CACHE_HOME"] = str(ROOT[0] / "cache")
         for name, fn in tests:
             try:
                 fn()

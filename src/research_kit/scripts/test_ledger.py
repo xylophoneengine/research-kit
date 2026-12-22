@@ -47,6 +47,7 @@ os.environ["RK_HARNESS"] = "claude-code"  # the pinned texts are Claude Code's; 
 # the hooks build a lookup index: in a temp dir, never under the user's home cache
 _INDEX_TMP: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
 os.environ["RK_INDEX_DIR"] = _INDEX_TMP.name
+os.environ["XDG_CACHE_HOME"] = str(Path(_INDEX_TMP.name) / "cache")  # what was told
 CLOSED_D1: str = "closed S-1: sign-off D-1\nwrote pm/stages/"  # stage-close receipt
 
 
@@ -3417,7 +3418,8 @@ def test_stage_close_keeps_note() -> None:
         lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
         assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
         note: str = L.load(repo)["S-1"].note
-        assert note == "scope: x\nclosed; sign-off D-1", note
+        assert note == "scope: x\nclosed", note
+        assert L.load(repo)["S-1"].extra["signed_off"] == "D-1"
 
 
 def test_close_drop_link() -> None:
@@ -5647,7 +5649,8 @@ def test_reopen_stage() -> None:  # a stage closed too early
         assert text == L.render_stage_record(L.read_events(repo), "S-1")
         assert "- T-2 task done (lead) u\n" in text and "- D-3 ok3" in text, text
         st: Any = L.load(repo)["S-1"]
-        assert st.status == "done" and st.extra["reason"] == "closed; sign-off D-3"
+        assert st.status == "done" and st.extra["reason"] == "closed"
+        assert st.extra["signed_off"].split(", ")[-1] == "D-3", st
         assert st.links == ["D-1", "D-3"], st.links
         commit_all(repo)
         assert doctor(repo) == (0, "doctor: no findings\n")
@@ -12239,6 +12242,9 @@ def same_view(a: Path, b: Path) -> dict[str, tuple[object, ...]]:
     command repairs nothing more and doctor finds nothing hard."""
     pull(a, "merge")
     for repo in (a, b):
+        raw: bytes = (repo / L.LEDGER_REL).read_bytes()
+        rk_run(repo, "list")  # it may tell what the pull brought
+        assert (repo / L.LEDGER_REL).read_bytes() == raw
         assert "two entries were" not in rk_run(repo, "list")
         assert "HARD" not in rk_run(repo, "doctor"), rk_run(repo, "doctor")
     assert view(a) == view(b), (view(a), view(b))
@@ -12520,6 +12526,46 @@ def test_a_check_goes_by_time() -> None:  # D-655
             assert ("(D-1 superseded by D-2)" in out) is after, (how, after, out)
 
 
+def test_a_check_belongs_to_its_draft() -> None:  # crit36 finding 1
+    """A and B each store a draft, then A's checker answers. The check never counts for
+    B's text, which came later, also not when both wrote the same words about a task
+    each calls T-1; a check that B's draft has already stays."""
+    for how, same, own in itertools.product(HOWS, (False, True), (False, True)):
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            for repo in (a, b):
+                log_task(repo, f"task {repo.name}")
+            for repo in (a, b):
+                rk_run(repo, "stage-result", "S-1", "--who", "exp1", "--file", text_file(
+                    repo, "It is built (T-1)." if same else f"{repo.name} won (T-1)."))
+            for repo, who in ((b, "crit2"), (a, "crit1")) if own else ((a, "crit1"),):
+                rk_run(repo, "stage-result", "S-1", "--who", who, "--verdicts",
+                       text_file(repo, "supported"))
+                assert L.result_gap(L.load(repo)["S-1"]) == "", (how, repo)
+            push(a)
+            pull(b, how)
+            rk_run(b, "list")
+            push(b)
+            same_view(a, b)
+            for repo in (a, b):
+                e: Entry = L.load(repo)["S-1"]
+                assert [ids for _, ids, _ in L.sentences(e)] == [["T-2"]], (how, e)
+                assert ("not checked" in L.result_gap(e)) is not own, (how, same, e)
+                assert e.extra["check_by"] == ("crit2" if own else ""), (how, same, e)
+                shown: str = rk_run(repo, "show", "S-1")
+                assert ("\nresult_check: not checked\n" in shown) is not own, shown
+
+
+def test_a_check_that_names_no_draft_does_not_count() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        why_stage(repo)
+        result(repo, "--file", text_file(repo, "a (D-1)"))
+        L.append(repo, lambda s: [L.make_event(
+            "crit1", "set", "S-1", {"result_check": "supported", "check_by": "crit1"})])
+        assert "not checked" in L.result_gap(L.load(repo)["S-1"])
+
+
 def test_a_sign_off_goes_by_time() -> None:  # D-655
     """A reopens a closed stage; the user signs it off on B, after that or before it.
     Only the later sign-off closes it again, whichever lines git puts first."""
@@ -12545,6 +12591,41 @@ def test_a_sign_off_goes_by_time() -> None:  # D-655
             code, out = lrun(b, *close, "--sign-off", "D-2")
             assert (code == 0) is after, (how, after, out)
             assert ("D-2 was logged before S-1 was reopened" in out) is not after, out
+
+
+def test_a_sign_off_moves_with_its_decision() -> None:  # crit36 finding 6
+    """B closes S-1 with D-1, a number A's earlier decision has too. The stage names
+    the decision that signed it off under its new number, and only that one is refused
+    as its origin; also when an older kit wrote the number into the note."""
+    for how, old in itertools.product(HOWS, (False, True)):
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            log_decision(a, "blue")
+            log_decision(b, "sign-off", "--link", "S-1")
+            close: tuple[str, ...] = ("stage-close", "S-1", "--unchecked", "w")
+            rk_run(b, *close, "--sign-off", "D-1")
+            if old:
+                *lines, last = jl(b)
+                assert last["f"].pop("signed_off") == "D-1", last
+                last["f"]["note"] = "closed; sign-off D-1"
+                write_lines(b, *lines, last)
+            push(a)
+            pull(b, how)
+            rk_run(b, "list")
+            e: Entry = L.load(b)["S-1"]
+            assert e.links == ["D-2"] and ("D-1" in e.note) is old, (how, e)
+            assert ("\nsigned_off: D-2\n" in rk_run(b, "show", "S-1")) is not old
+            out: str = refused(b, "set", "D-2", "--type", "event")
+            assert "it signed off S-1" in out, (how, old, out)
+            origin: tuple[str, ...] = ("stage-result", "S-1", "--afterwards", "--from")
+            assert "D-2 signed S-1 off" in refused(b, *origin, "D-2"), (how, old)
+            rk_run(b, *origin, "D-1")
+            rk_run(b, "reopen", "S-1", "--note", "more")
+            log_decision(b, "ok 2", "--link", "S-1")
+            rk_run(b, *close, "--sign-off", "D-3")
+            e = L.load(b)["S-1"]
+            assert e.extra["signed_off"] == ("D-3" if old else "D-2, D-3"), (how, e)
+            assert e.extra["reason"] == "closed" and "D-3" not in e.note, (how, e)
 
 
 def test_a_stage_reopened_on_both_computers() -> None:  # D-655
@@ -12575,9 +12656,10 @@ def test_a_stage_reopened_on_both_computers() -> None:  # D-655
                 events: list[tuple[int, dict[str, Any]]] = L.read_events(repo)
                 text: str = L.render_stage_record(events, "S-1")
                 line: dict[str, int] = {
-                    f"{ev['f'].get('reason')}": n for n, ev in events
+                    f"{ev['f'].get('signed_off') or ev['f'].get('reason')}": n
+                    for n, ev in events
                 }
-                last: int = line["closed; sign-off D-2"]
+                last: int = line["D-1, D-2"]
                 assert f"), {line['more B']} to {last} (" in text, (how, text)
                 assert "## Reopened (1)" in text and "more B" in text, (how, text)
                 assert "- T-1 task done (lead) in time" in text, (how, text)
@@ -12697,9 +12779,13 @@ def test_old_lines_without_on() -> None:
         said: list[str] = L.repair_double(repo, "lead")
         assert said == [
             'two entries were T-1: "two" (added later) is now T-2',
-            "pm/ledger.jsonl: lines of an older kit that name T-1, told apart by their "
-            "order alone: 2 to T-1; 5 to T-2",
         ], said
+        assert group(doctor(repo)[1], L.G_GUESS) == [  # by their order alone
+            'line 2 names T-1, counts for T-1 "one": if T-2 "two" was meant, rk set T-2 '
+            "says it there (rk show T-1: what the line changed)",
+            'line 5 names T-1, counts for T-2 "two": if T-1 "one" was meant, rk set T-1 '
+            "says it there (rk show T-2: what the line changed)",
+        ], doctor(repo)
         state: dict[str, Entry] = L.load(repo)
         one, two = state["T-1"], state["T-2"]
         assert (one.title, one.note, one.owner, one.desc) == (
@@ -12717,8 +12803,8 @@ def test_old_lines_without_on() -> None:
 
 
 def test_on_without_an_add() -> None:
-    """An `on` that is the key of no add counts as none: the order decides, the
-    receipt says so and doctor lists the line, softly."""
+    """An `on` that is the key of no add counts as none: the order decides, rk says so
+    and doctor lists the line, softly."""
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         one: dict[str, object] = raw_add("T-1", "10:00", "one")
@@ -12728,11 +12814,10 @@ def test_on_without_an_add() -> None:
             {**raw_line("T-1", "10:04", desc="x"), "on": {"T-1": L.line_key(one)[:8]}},
             {**raw_line("T-1", "10:05", note="y"), "on": {"T-1": [7]}},
         )
-        said: list[str] = L.repair_double(repo, "lead")
-        assert said[1:] == [
-            "pm/ledger.jsonl: lines of an older kit that name T-1, told apart by their "
-            "order alone: 3, 5 to T-2"
-        ], said
+        assert len(L.repair_double(repo, "lead")) == 1
+        assert [x[:37] for x in group(doctor(repo)[1], L.G_GUESS)] == [
+            "lines 3, 5 name T-1, count for T-2 \"t"
+        ], doctor(repo)
         state: dict[str, Entry] = L.load(repo)
         assert (state["T-1"].owner, state["T-1"].desc) == ("lead", "x"), state
         assert (state["T-2"].owner, state["T-2"].note) == ("ann", "y"), state
@@ -12786,6 +12871,173 @@ def test_every_reader_repairs() -> None:
         assert [(e["id"], e["title"]) for e in entries] == [
             ("T-1", "first task"), ("T-2", "second task")
         ], entries
+
+
+def days_ago(days: float) -> str:
+    return (datetime.now().astimezone() - timedelta(days=days)).isoformat()
+
+
+def moved_ledger(repo: Path, days: float, *more: str) -> bytes:
+    """The ledger as a pull brings it: T-1 of two computers, given T-2 (then the
+    numbers `more`) on the other one `days` ago."""
+    two: dict[str, object] = {**raw_add("T-1", "", "B's"), "ts": days_ago(days + 1)}
+    return write_lines(
+        repo, {**raw_add("T-1", "", "A's"), "ts": days_ago(days + 2)}, two,
+        *({**raw_line("T-1", "", "renumber", to=to, lines=[L.line_key(two)]),
+           "ts": days_ago(days - k / 24)} for k, to in enumerate(("T-2", *more))),
+    )
+
+
+def test_each_computer_tells_once() -> None:
+    """A number that changed on the other computer is told here too: once, by any
+    command, not after 14 days, and by no rk whose words nobody reads."""
+    say: str = 'two entries were T-1: "B\'s" (added later) is now T-2'
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d) / "a")
+        raw: bytes = moved_ledger(repo, 13.9)
+        assert rk_run(repo, "list").count(say) == 1
+        assert say not in rk_run(repo, "list") + rk_run(repo, "show", "T-2")
+        assert (repo / L.LEDGER_REL).read_bytes() == raw
+        old: Path = new_repo(Path(d) / "old")
+        moved_ledger(old, 14.1)
+        assert say not in rk_run(old, "list")
+        start: Path = new_repo(Path(d) / "start")
+        moved_ledger(start, 1)
+        with env(RK_HOOK_CALL="1"):  # its stderr is dropped: it does not count
+            assert say not in rk_run(start, "list")
+            assert rk_run(start, "session-start").count(say) == 1
+        assert say not in rk_run(start, "list")
+        here: Path = new_repo(Path(d) / "here")
+        write_lines(
+            here, raw_add("T-1", "10:00", "A's"), raw_add("T-1", "10:01", "B's")
+        )
+        with env(RK_HOOK_CALL="1"):  # a hook's command repairs it
+            assert say not in rk_run(here, "list")
+        assert rk_run(here, "list").count(say) == 1
+
+
+def test_a_line_that_may_mean_another_entry() -> None:
+    """A computer with an older kit goes on with T-1 while the other one gives its
+    entry T-2. Its lines do not say so: they stay at T-1, and rk names them, both
+    entries and what to type, once on each computer; doctor does so always."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+
+        def old(eid: str, days: float, sid: str, ev: str = "set", **f: object) -> Any:
+            return {**raw_line(eid, "", ev, sid, **f), "ts": days_ago(days)}
+
+        one: Any = {**raw_add("T-1", "", "A's", "a"), "ts": days_ago(9)}
+        two: Any = {**raw_add("T-1", "", "B's", "b"), "ts": days_ago(8)}
+        event: Any = raw_add("D-1", "", "red", "c", type="decision", links=["T-1"])
+        lines: list[Any] = [
+            one, two, old("T-1", 1, "rk", "renumber", to="T-2", lines=[L.line_key(two)]),
+            old("T-1", 2, "b", note="n"),  # before the repair, arrived after it
+            old("T-1", 0.5, "a", desc="by the session that logged A's"),
+            old("T-1", 0.4, "b", status="done", reason="r"),
+            {**event, "ts": days_ago(0.3)},
+            old("T-1", 0.2, "c", owner="ann"),
+            {**old("T-1", 0.1, "b", desc="x"), "on": {"T-1": L.line_key(one)[:8]}},
+        ]
+        write_lines(repo, *lines)
+        may: str = 'for T-1 "A\'s": if T-2 "B\'s" was meant, '
+        want: list[str] = [
+            f"lines 4, 8 name T-1, count {may}rk set T-2 says it there (rk show T-1: "
+            "what the lines changed)",
+            f"line 6 names T-1, counts {may}rk reopen T-1 --note TEXT and rk close T-2 "
+            "--note TEXT",
+            f"line 7 names T-1, counts {may}rk set D-1 --link T-2",
+        ]
+        out: str = rk_run(repo, "list")
+        for x in want:
+            assert out.count(f"pm/ledger.jsonl, by an older kit: {x}\n") == 1, (x, out)
+        assert "older kit" not in rk_run(repo, "list")
+        state: dict[str, Entry] = L.load(repo)
+        assert (state["T-1"].status, state["T-1"].note) == ("done", "n"), state
+        code, out = doctor(repo)
+        assert code == 0 and group(out, L.G_GUESS) == want, out
+        # one more, and only that one is told; not one of a repair long ago
+        with (repo / L.LEDGER_REL).open("a") as fh:
+            fh.write(json.dumps(old("T-1", 0, "b", desc="z")) + "\n")
+        out = rk_run(repo, "list")
+        assert "older kit: line 10 names T-1" in out and out.count("older kit") == 1, out
+        write_lines(repo, *(
+            {**x, "ts": days_ago(30 - k)} for k, x in enumerate(lines[:4])
+        ))
+        assert "older kit" not in rk_run(repo, "list")
+        # titles no rk command writes: the session start prints line by line
+        odd: Path = new_repo(Path(d) / "odd")
+        write_lines(
+            odd, {**raw_add("T-1", "", ""), "ts": days_ago(3)},
+            {**raw_add("T-1", "", "x\ny"), "ts": days_ago(2)}, old("T-1", 1, "c", desc="z"),
+        )
+        assert 'counts for T-2 "x y": if T-1 "" was' in rk_run(odd, "session-start")
+
+
+def test_what_does_not_fit_is_told_next_time() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        adds: list[dict[str, object]] = [
+            {**raw_add("T-1", "", f"title {k}"), "ts": days_ago(2 - k / 24)}
+            for k in range(6)
+        ]
+        write_lines(repo, *adds, *(
+            {**raw_line("T-1", "", "renumber", to=f"T-{k + 1}", lines=[L.line_key(x)]),
+             "ts": days_ago(1)} for k, x in enumerate(adds) if k
+        ))
+        seen: list[list[str]] = [
+            re.findall(r"is now (T-\d)", rk_run(
+                repo, "session-start", "--budget", "1000"
+            )) for _ in range(5)
+        ]
+        assert sorted(sum(seen, [])) == [f"T-{k}" for k in range(2, 7)], seen
+        assert 0 < len(seen[0]) < 5 and seen[-1] == [], seen
+
+
+def test_a_number_that_changed_twice() -> None:
+    """Both computers repaired and chose other numbers: who had read the one that
+    does not count is told again."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        moved_ledger(repo, 1, "T-3")
+        lines: list[dict[str, object]] = jl(repo)
+        write_lines(repo, *lines[:3])
+        assert "two entries were" in rk_run(repo, "list")
+        write_lines(repo, *lines)  # the earlier one counts, still T-2
+        assert "two entries were" not in rk_run(repo, "list")
+        lines[2]["ts"], lines[3]["ts"] = lines[3]["ts"], lines[2]["ts"]
+        write_lines(repo, *lines)
+        said: str = 'T-1: "B\'s" (added later) is now T-3 (for a time T-2)'
+        assert said in rk_run(repo, "list")
+        assert "two entries were" not in rk_run(repo, "list")
+
+
+def test_told_file_that_cannot_be_written() -> None:
+    """Then only the command that repairs says it, not each one for 14 days."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        blocker: Path = Path(d) / "file"
+        blocker.write_text("x")
+        with env(XDG_CACHE_HOME=str(blocker)):
+            write_lines(
+                repo, raw_add("T-1", "10:00", "one"), raw_add("T-1", "10:01", "two")
+            )
+            assert 'is now T-2' in rk_run(repo, "list")
+            assert 'is now T-2' not in rk_run(repo, "list")
+
+
+def test_show_names_who_had_the_number_too() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        moved_ledger(repo, 1, "T-3")
+        shown: list[str] = rk_run(repo, "show", "T-1").splitlines()
+        both: list[str] = [x for x in shown if x.startswith("also T-1 until 20")]
+        assert len(both) == 1 and both[0].endswith(": T-2 B's"), shown
+        assert any(
+            x.startswith("was: T-1, T-3 until ")
+            for x in rk_run(repo, "show", "T-2").splitlines()
+        )
+        code, out = rk._inproc(["show", "T-3", "--repo", str(repo)], True)
+        assert code == 1 and "no such entry T-3: it is T-2 now" in out, out
 
 
 def test_repair_needs_a_ledger_it_can_write() -> None:

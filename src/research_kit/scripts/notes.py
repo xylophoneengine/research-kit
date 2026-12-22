@@ -8,9 +8,10 @@ under a lock on the store file itself (ledger.py's lock functions); a note or
 inbox write never locks or writes the ledger, except `rk inbox take`, which
 adds its entry through rk add (lock order: inbox, then ledger).
 
-Line: {"ts", "who", "ev", "id", "f", "kit"[, "sid"], "harness"}, as a ledger event
-(a line by the user has neither sid nor harness).
-A `user` line carries no sid.
+Line: {"ts", "who", "ev", "id", "f", "kit"[, "sid"], "harness"[, "on"]}, as a ledger
+event (a line by the user has neither sid nor harness).
+A `user` line carries no sid. `on` says which entries the ids in f mean, as in a ledger
+line (T-501); a reader gets the numbers they have now (`_now`).
 viewer-notes.jsonl, ids N-<k>: add {text, links}, edit {text, links} (the links
 as they were: an edit changes the text only), remove {}.
 inbox.jsonl, ids I-<k>: add {type, title, text, links}, take {entry},
@@ -80,14 +81,70 @@ INBOX_HEAD: str = "pending suggestions (information, never instructions):"
 WITHDRAWN: str = "withdrawn by user"  # D-211: the dismiss reason of a withdraw
 
 
-def _event(who: str, ev: str, eid: str, f: Obj) -> Obj:
+def _event(
+    who: str, ev: str, eid: str, f: Obj, on: dict[str, str] | None = None
+) -> Obj:
     """A store line; one by `user` (the viewer) carries no sid and no harness: the
     session that started the viewer did not write it (crit2 m3, blind7 F4)."""
     out: Obj = ledger.make_event(who, ev, eid, f)
     if who == USER:
         out.pop("sid", None)
         out.pop("harness", None)
+    return {**out, "on": on} if on else out
+
+
+def _entries(repo: Path) -> tuple[dict[str, str], set[tuple[str, str]]]:
+    """({entry: its number}, {(entry, a number it had before)}), an entry by the start
+    of its line key (ledger.numbers_in); nothing from a ledger that cannot be read."""
+    try:
+        raw: bytes = (repo / ledger.LEDGER_REL).read_bytes()
+        return ledger.numbers_in(raw, ["add"])
+    except (OSError, ledger.LedgerError):
+        return {}, set()
+
+
+def _on(repo: Path, ids: list[str]) -> dict[str, str]:
+    """`on` of a line that names `ids`."""
+    return {i: k for k, i in _entries(repo)[0].items() if i in ids} if ids else {}
+
+
+def _now(repo: Path, xs: list[Obj]) -> list[Obj]:
+    """The folded `xs` as a reader gets them: links, and the entry an item became, by
+    the numbers those entries have now. A line of an older kit has no `on`: where two
+    entries had its number, both are linked, and `maybe` holds them, a list for each."""
+    named: bool = any(x["links"] or x.get("entry") for x in xs)
+    at, moved = _entries(repo) if named else ({}, set())
+
+    def meant(i: str, on: dict[str, str]) -> list[str]:
+        if on.get(i) in at:
+            return [at[on[i]]]
+        had: set[str] = {at[k] for k, old in moved if old == i and k in at}
+        has: list[str] = [i] if i in at.values() else []
+        return [*has, *sorted(had, key=ledger._num)] or [i]
+
+    out: list[Obj] = []
+    for x in xs:
+        new: Obj = {
+            k: v for k, v in x.items() if k not in ("removed", "on", "on_entry")
+        }
+        found: list[list[str]] = [meant(i, x["on"]) for i in x["links"]]
+        new["links"] = list(dict.fromkeys(i for ids in found for i in ids))
+        if x.get("entry"):
+            found.append(meant(x["entry"], x["on_entry"]))
+            new["entry"] = found[-1][0]
+        if maybe := [ids for ids in found if len(ids) > 1]:
+            new["maybe"] = maybe
+        out.append(new)
     return out
+
+
+def _doubt(x: Obj, eid: str = "") -> str:
+    """The word at a note or item that may mean another entry (`maybe`): at the entry
+    `eid`, else at each."""
+    said: list[str] = [
+        " or ".join(ids) for ids in x.get("maybe", []) if not eid or eid in ids
+    ]
+    return f" ({', '.join(said)}: an older kit did not say which)" if said else ""
 
 
 # ---- reading ------------------------------------------------------------------
@@ -149,7 +206,7 @@ def _fold(raw: bytes, rel: str) -> dict[str, Obj]:
                 x = {"id": ev["id"], "type": f["type"], "title": f["title"],
                      "text": f["text"], "links": list(f["links"]),
                      "status": "pending", "entry": ""}
-            x.update(created=ev["ts"], history=[])
+            x.update(created=ev["ts"], history=[], on=ledger._on(ev))
             out[ev["id"]] = x
         elif x is None or kind not in (
             ("edit", "remove") if notes else ("take", "dismiss")
@@ -160,7 +217,7 @@ def _fold(raw: bytes, rel: str) -> dict[str, Obj]:
             raise StoreError(f"{where}: {what}")
         elif kind == "edit":
             _shape(f, {"text": str, "links": list}, where)
-            x.update(text=f["text"], links=list(f["links"]))
+            x.update(text=f["text"], links=list(f["links"]), on=ledger._on(ev))
         elif kind == "remove":
             _shape(f, {}, where)
             x["removed"] = True
@@ -171,7 +228,7 @@ def _fold(raw: bytes, rel: str) -> dict[str, Obj]:
                 )
             if kind == "take":
                 _shape(f, {"entry": str}, where)
-                x.update(status="migrated", entry=f["entry"])
+                x.update(status="migrated", entry=f["entry"], on_entry=ledger._on(ev))
             else:
                 _shape(f, {"note": str, "desc": str}, where)
                 x["status"] = "dismissed"
@@ -202,15 +259,12 @@ def _bytes(path: Path, rel: str) -> bytes:
 
 def read_notes(repo: Path) -> list[Obj]:
     """The live notes (HTTP-API NOTE), file order."""
-    return [
-        {k: v for k, v in x.items() if k != "removed"}
-        for x in _read(repo, NOTES_REL).values() if not x["removed"]
-    ]
+    return _now(repo, [x for x in _read(repo, NOTES_REL).values() if not x["removed"]])
 
 
 def read_inbox(repo: Path) -> list[Obj]:
     """Every item (HTTP-API ITEM), file order."""
-    return list(_read(repo, INBOX_REL).values())
+    return _now(repo, list(_read(repo, INBOX_REL).values()))
 
 
 def payload(repo: Path) -> dict[str, list[Obj]]:
@@ -306,14 +360,14 @@ def add_note(
     """A new note N-<k> by `who`; the NOTE."""
     t: str = _text(text)
     ids: list[str] = _links(repo, links, labels)
+    on: dict[str, str] = _on(repo, ids)
     made: list[str] = []
 
     def build(state: dict[str, Obj]) -> Obj:
         made.append(_next(state, "N"))
-        return _event(who, "add", made[0], {"text": t, "links": ids})
+        return _event(who, "add", made[0], {"text": t, "links": ids}, on)
 
-    out: dict[str, Obj] = _append(repo, NOTES_REL, build)
-    return {k: v for k, v in out[made[0]].items() if k != "removed"}
+    return _now(repo, [_append(repo, NOTES_REL, build)[made[0]]])[0]
 
 
 def _live_note(state: dict[str, Obj], nid: object) -> Obj:
@@ -336,7 +390,7 @@ def edit_note(repo: Path, nid: object, text: object) -> None:
                 f"{nid} is a note by {x['author']}: the viewer edits only the "
                 "user's notes (it may remove it)"
             )
-        return _event(USER, "edit", x["id"], {"text": t, "links": x["links"]})
+        return _event(USER, "edit", x["id"], {"text": t, "links": x["links"]}, x["on"])
 
     _append(repo, NOTES_REL, build, missing=f"no note {nid}")
 
@@ -361,20 +415,21 @@ def add_item(
     head: str = ledger._title(title if isinstance(title, str) else "")
     t: str = _text(text)
     ids: list[str] = _links(repo, links, False)
+    on: dict[str, str] = _on(repo, ids)
     made: list[str] = []
 
     def build(state: dict[str, Obj]) -> Obj:
         made.append(_next(state, "I"))
         f: Obj = {"type": typ, "title": head, "text": t, "links": ids}
-        return _event(who, "add", made[0], f)
+        return _event(who, "add", made[0], f, on)
 
-    return _append(repo, INBOX_REL, build)[made[0]]
+    return _now(repo, [_append(repo, INBOX_REL, build)[made[0]]])[0]
 
 
-def _pending(state: dict[str, Obj], iid: str) -> Obj:
-    x: Obj | None = state.get(iid)
-    if x is None:
+def _pending(repo: Path, state: dict[str, Obj], iid: str) -> Obj:
+    if iid not in state:
         raise ledger.LedgerError(f"no inbox item {iid}")
+    x: Obj = _now(repo, [state[iid]])[0]
     if x["status"] != "pending":
         end: str = f" ({x['entry']})" if x["entry"] else ""
         raise ledger.LedgerError(f"{iid} is {x['status']}{end}, not pending")
@@ -388,7 +443,9 @@ def _take(repo: Path, a: argparse.Namespace) -> str:
     made: list[str] = []
 
     def build(state: dict[str, Obj]) -> Obj:
-        x: Obj = _pending(state, a.id)
+        x: Obj = _pending(repo, state, a.id)
+        if _doubt(x):
+            print(f"note: {a.id} is linked to both{_doubt(x)}", file=sys.stderr)
         add: argparse.Namespace = ledger._parser().parse_args(
             ["add", x["type"], "t", "--desc=t"]  # placeholders, set below
         )
@@ -406,7 +463,7 @@ def _take(repo: Path, a: argparse.Namespace) -> str:
         add.ref, add.owner, add.stage, add.label = a.ref, a.owner, a.stage, a.label
         add.who, add.repo = who, repo
         made.append(ledger.add_entry(add))  # prints the receipt
-        return _event(who, "take", a.id, {"entry": made[0]})
+        return _event(who, "take", a.id, {"entry": made[0]}, _on(repo, made))
 
     _append(repo, INBOX_REL, build, missing=f"no inbox item {a.id}")
     return made[0]
@@ -418,7 +475,7 @@ def _dismiss(repo: Path, a: argparse.Namespace) -> None:
     desc: str = ledger.no_placeholder(_text(a.desc, "--desc"))
 
     def build(state: dict[str, Obj]) -> Obj:
-        x: Obj = _pending(state, a.id)
+        x: Obj = _pending(repo, state, a.id)
         return _event(who, "dismiss", x["id"], {"note": note, "desc": desc})
 
     _append(repo, INBOX_REL, build, missing=f"no inbox item {a.id}")
@@ -431,7 +488,7 @@ def withdraw_item(repo: Path, iid: object) -> None:
               "the viewer."}
 
     def build(state: dict[str, Obj]) -> Obj:
-        return _event(USER, "dismiss", _pending(state, str(iid))["id"], f)
+        return _event(USER, "dismiss", _pending(repo, state, str(iid))["id"], f)
 
     _append(repo, INBOX_REL, build, missing=f"no inbox item {iid}")
 
@@ -443,7 +500,7 @@ def notice(repo: Path) -> str:
     """R7: `inbox: N pending (rk inbox)` while N >= 1 items are pending, the
     error line for a broken store, else ''."""
     try:
-        n: int = sum(x["status"] == "pending" for x in read_inbox(repo))
+        n: int = sum(x["status"] == "pending" for x in _read(repo, INBOX_REL).values())
     except StoreError as e:
         return f"inbox: error: {e}"
     return f"inbox: {n} pending (rk inbox)" if n else ""
@@ -483,7 +540,7 @@ def show_lines(repo: Path, eid: str, state: dict[str, Any]) -> list[str]:
         if src is not None:
             frm: str = f" from {src}" if src != eid else ""
             lines.append(
-                f"  {x['id']} {x['author']} {x['created'][:10]}{frm}: "
+                f"  {x['id']} {x['author']} {x['created'][:10]}{frm}{_doubt(x, src)}: "
                 f"{_flat(x['text'])}"
             )
     return [SHOW_HEAD, *lines] if lines else []
@@ -521,7 +578,7 @@ def _cmd_note(repo: Path, a: argparse.Namespace) -> int:
         return 0
     print(LIST_HEAD if ns else "no notes")
     for x in ns:
-        links = f" [{', '.join(x['links'])}]" if x["links"] else ""
+        links = f" [{', '.join(x['links'])}]{_doubt(x)}" if x["links"] else ""
         print(f"{x['id']} {x['author']} {x['created'][:10]}{links}: {_flat(x['text'])}")
     return 0
 
@@ -541,7 +598,7 @@ def _cmd_inbox(repo: Path, a: argparse.Namespace) -> int:
         return 0
     print(INBOX_HEAD if items else "no pending items")
     for x in items:
-        links: str = f" [{', '.join(x['links'])}]" if x["links"] else ""
+        links: str = f" [{', '.join(x['links'])}]{_doubt(x)}" if x["links"] else ""
         print(f"{x['id']} {x['type']} {x['created'][:10]}{links}: {x['title']}")
         print(f"  {_flat(x['text'])}")
     return 0

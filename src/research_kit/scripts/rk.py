@@ -1363,21 +1363,28 @@ def _lookup(argv: list[str]) -> int:
     return rc
 
 
-def _inbox_notice(notes: ModuleType, argv: list[str]) -> None:
-    """R7: one stderr line while inbox items are pending (or the store is
-    broken); never on stdout, never a changed exit code; nothing without a
-    ledger."""
+def _ledger_repo(argv: list[str]) -> Path | None:
+    """The repo whose ledger a command with the words `argv` uses; None without one."""
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         add_help=False, allow_abbrev=False
     )
     p.add_argument("--repo", type=Path, default=None)
     try:
         repo_arg: Path | None = p.parse_known_args(argv)[0].repo
-        repo: Path = (
+        return (
             ledger.find_repo(repo_arg, explicit=True) if repo_arg
             else ledger.find_repo(Path.cwd())
         )
     except (ledger.LedgerError, SystemExit):
+        return None
+
+
+def _inbox_notice(notes: ModuleType, argv: list[str]) -> None:
+    """R7: one stderr line while inbox items are pending (or the store is
+    broken); never on stdout, never a changed exit code; nothing without a
+    ledger."""
+    repo: Path | None = _ledger_repo(argv)
+    if repo is None:
         return
     line: str = notes.notice(repo)
     if line:
@@ -1404,8 +1411,6 @@ def _inproc(argv: list[str], merge: bool) -> tuple[int, str]:
                 rc = e.code if isinstance(e.code, int) else int(e.code is not None)
             except Exception:  # noqa: BLE001 - as a child that died: its output only
                 rc = 1
-            if merge:  # else a later merged call shows them (rk list at the start)
-                _say_mended()
     finally:
         sys.argv = saved
     return rc, out.getvalue()
@@ -1454,10 +1459,26 @@ def _drop_who(argv: list[str]) -> list[str]:
     return out + argv[end:]
 
 
-def _say_mended() -> None:
-    """The receipts of repaired double numbers on stderr, each once."""
-    while ledger.MENDED:
-        print(ledger.MENDED.pop(0), file=sys.stderr)
+# whose stderr the user does not read: a hook, what the hooks call (they show it on
+# stdout, session.py), and another program's output or a refusal text
+UNTOLD_BY: tuple[str, ...] = ("hook", "run", "brief-check", "--version")
+
+
+def _tell(argv: list[str]) -> None:
+    """On stderr what changed the numbers of entries, on whichever computer: once on
+    each (ledger.untold). Not by an rk that a hook started (RK_HOOK_CALL)."""
+    quiet: bool = bool(os.environ.get("RK_HOOK_CALL")) or not argv or argv[0] in (
+        *UNTOLD_BY, *SESSION_COMMANDS
+    )
+    repo: Path | None = None if quiet else _ledger_repo(argv)
+    if repo is None:
+        ledger.MENDED.clear()
+        return
+    said: dict[str, str] = ledger.untold(repo)
+    if said:
+        sys.stdout.flush()
+        print("\n".join(said), file=sys.stderr)
+        ledger.told(repo, said.values())
 
 
 def main() -> int:
@@ -1470,7 +1491,7 @@ def main() -> int:
     finally:
         if outer:
             ledger.REPAIR = False
-            _say_mended()
+            _tell(sys.argv[1:])
 
 
 def _main() -> int:

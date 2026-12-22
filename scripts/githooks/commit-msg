@@ -27,12 +27,40 @@ esac
 # the words of the first line: T-5 and T-5-fix, not T-5x and X-T-5
 ids=$(printf '%s\n' "$text" | sed -n 1p | grep -oE '[A-Za-z0-9-]+' |
   sed -n 's/^\(T-[1-9][0-9]*\)\(-.*\)*$/\1/p' | sort -u)
+# t/T-5 and t/T-5-fix, not t/T-5x
+number() { sed -n 's,^t/\(T-[1-9][0-9]*\)\([^A-Za-z0-9].*\)*$,\1,p'; }
 if [ -z "$ids" ]; then
-  b=$(git symbolic-ref --short -q HEAD) || exit 0
-  # t/T-5 and t/T-5-fix, not t/T-5x
-  ids=$(printf '%s\n' "$b" | sed -n 's,^t/\(T-[1-9][0-9]*\)\([^A-Za-z0-9].*\)*$,\1,p')
+  from=$(git symbolic-ref --short -q HEAD) || exit 0
+  ids=$(printf '%s\n' "$from" | number)
   [ -n "$ids" ] || exit 0
+else  # git's own words for a merge name branches too
+  from=$(printf '%s\n' "$text" | sed -n '1s/^Merge //p' | grep -oE "t/T-[^' ]+")
 fi
+# Two entries had the number of a branch, and one got another since: a line in the
+# ledger says so. A branch that got its name before that, or is a copy of one from
+# elsewhere, may be of either one: no line, but a word on stdout, which git shows.
+for b in $from; do
+  n=$(printf '%s\n' "$b" | number)
+  moved=$(grep -shF "\"ev\": \"renumber\", \"id\": \"$n\"," \
+    "$(git rev-parse --git-common-dir)/../pm/ledger.jsonl" |
+    sed -n 's/^{"ts": "\([^" ]*\)".*"f": {"to": "\(T-[0-9]*\)".*/\1=\2/p')
+  [ -n "$moved" ] || continue
+  named=$(git log -g --date=unix --format='%gd %gs' "refs/heads/$b" -- |
+    grep -E '^[^ ]+ [Bb]ranch: (Created from|renamed) ' | sed -n 1p)
+  case $named in
+    *" Created from "*"/$b" | "") named=0 ;;
+    *) named=${named#*@\{}; named=${named%%\}*} ;;
+  esac
+  may=
+  for x in $moved; do
+    at=$(git rev-parse --since="${x%=*}")
+    [ "$named" -ge "${at#--max-age=}" ] || may="$may or ${x#*=}"
+  done
+  [ -n "$may" ] || continue
+  echo "rk: no Task: line, branch $b may be of $n$may (both were $n): git branch -m" \
+    "$b t/${may##* } (or t/$n-a) names it, or write a line Task: T-<n>"
+  exit 0
+done
 # The line goes below the last line of the text, after a blank line. It joins a last
 # paragraph of trailers (git's own rule for one), so that git still reads those. A line
 # like https://... is one to git: beside others it does no harm, alone it is text.

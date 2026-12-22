@@ -21,6 +21,7 @@ from http.server import ThreadingHTTPServer
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 # -I drops the script dir from sys.path: load ui.py by path; it loads ledger and notes
 _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
@@ -176,7 +177,8 @@ def test_r1_append_only_and_ledger_untouched() -> None:
 
 
 def test_r1_store_line_format() -> None:
-    """STORE-LINE: ts, who, ev, id, f, kit, harness; ASCII, one object per line."""
+    """STORE-LINE: ts, who, ev, id, f, kit, harness, and `on` for the entries it names;
+    ASCII, one object per line."""
     with repo_dir() as repo:
         seeded(repo)
         ok(repo, "note", "add", "café", "--link", "T-1", "--who", "sr1")
@@ -184,7 +186,7 @@ def test_r1_store_line_format() -> None:
         raw.decode("ascii")
         assert raw.endswith(b"\n") and raw.count(b"\n") == 1
         ev: dict[str, object] = json.loads(raw)
-        assert set(ev) == {"ts", "who", "ev", "id", "f", "kit", "harness"}, ev
+        assert set(ev) == {"ts", "who", "ev", "id", "f", "kit", "harness", "on"}, ev
         assert ev["who"] == "sr1" and ev["ev"] == "add" and ev["id"] == "N-1"
         assert ev["f"] == {"text": "café", "links": ["T-1"]}, ev
         assert ev["kit"] == ui.ledger.kit_version()
@@ -634,6 +636,70 @@ def test_d210_successor_shows_the_notes_of_what_it_supersedes() -> None:
         one: list[str] = ok(repo, "show", "D-1").splitlines()
         assert f"  N-1 sr1 {day}: about d1" in one, one
         assert notes.read_notes(repo)[0]["links"] == ["D-1"]
+
+
+def test_notes_and_items_stay_with_their_entry() -> None:  # T-501
+    """Notes and items made while T-1 was "ours" go with it when it becomes T-2 (the
+    other computer's T-1 is older). One of an older kit does not say which entry it
+    means: it shows at both, with a word."""
+    with repo_dir() as repo:
+        led: Path = repo / "pm" / "ledger.jsonl"
+        ok(repo, "add", "task", "ours", "--note", "n", "--desc", "O.")
+        ok(repo, "note", "add", "blue", "--link", "T-1", "--who", "sr1")
+        notes.add_note(repo, "user", "mine", ["T-1"])
+        for title in ("fix x", "fix y"):
+            item(repo, title=title, links=["T-1"])
+        ok(repo, "inbox", "take", "I-1")  # DB-1
+        for p in (store(repo), store(repo, True)):  # as an older kit wrote them
+            old: dict[str, Any] = lines_of(p)[1]
+            assert old.pop("on") == {"T-1": ui.ledger.line_key(lines_of(led)[0])[:8]}
+            with p.open("a") as fh:
+                fh.write(json.dumps({**old, "id": f"{old['id'][0]}-3"}) + "\n")
+        theirs: list[dict[str, Any]] = [
+            {**x, "ts": "2026-01-01T00:00:00+00:00", "f": {**x["f"], "title": "theirs"}}
+            for x in lines_of(led) if x["ev"] == "add"
+        ]
+        os.environ["XDG_CACHE_HOME"] = str(repo.parent / "cache")
+        try:
+            with led.open("a") as fh:
+                fh.write("".join(json.dumps(x) + "\n" for x in theirs))
+            assert "is now T-2" in rk(repo, "list").stderr
+            notes.edit_note(repo, "N-2", "mine 2")
+            shown: list[list[str]] = [
+                [x for x in ok(repo, "show", i).splitlines() if x.startswith("  N-")]
+                for i in ("T-1", "T-2")
+            ]
+            day: str = str(lines_of(store(repo))[0]["ts"])[:10]
+            word: str = "(T-1 or T-2: an older kit did not say which)"
+            third: str = f"  N-3 user {day} {word}: mine"
+            assert shown == [
+                [third], [f"  N-1 sr1 {day}: blue", f"  N-2 user {day}: mine 2", third]
+            ], shown
+            got: dict[str, list[dict[str, Any]]] = notes.payload(repo)
+            both: list[str] = ["T-1", "T-2"]
+            assert [(x["links"], x.get("maybe")) for x in got["notes"]] == [
+                (["T-2"], None), (["T-2"], None), (both, [both])
+            ], got
+            assert [
+                (x["links"], x["entry"], x.get("maybe")) for x in got["inbox"]
+            ] == [(["T-2"], "DB-2", None), (["T-2"], "", None), (both, "", [both])], got
+            assert not any("on" in x for v in got.values() for x in v), got
+            listed: str = ok(repo, "note", "list", "--link", "T-1")
+            assert listed.splitlines()[1:] == [
+                f"N-3 user {day} [T-1, T-2] {word}: mine"
+            ], listed
+            assert f"I-3 debt {day} [T-1, T-2] {word}: fix y" in ok(repo, "inbox")
+            r = rk(repo, "inbox", "take", "I-1")
+            assert "I-1 is migrated (DB-2), not pending" in r.stdout, r
+            ok(repo, "inbox", "take", "I-2")
+            r = rk(repo, "inbox", "take", "I-3")
+            assert f"note: I-3 is linked to both {word}" in r.stderr, r
+            links: dict[str, list[str]] = {
+                e.id: e.links for e in ui.ledger.load(repo).values()
+            }
+            assert (links["DB-3"], links["DB-4"]) == (["T-2"], both), links
+        finally:
+            del os.environ["XDG_CACHE_HOME"]
 
 
 # ---- SHOW-NOTES, JSON-OUT -----------------------------------------------------

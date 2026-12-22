@@ -622,6 +622,35 @@ def test_prompt_after_compaction() -> None:  # W5, D-511
         kept.parent.chmod(0o700)
 
 
+def test_a_changed_number_is_told_in_every_tool() -> None:  # T-501
+    """A pull brings a second T-1. The hook's own rk repairs it with its stderr
+    dropped; the agent of each tool reads it at the session start, else with the next
+    prompt, once. A teammate's prompt does not use it up."""
+    say: str = 'two entries were T-1: "of B" (added later) is now T-2'
+
+    def said(tool: str, event: str, r: Path, cache: Path, **more: str) -> str:
+        env: dict[str, str] = {"XDG_CACHE_HOME": str(cache)}
+        if tool == "vibe":
+            return context(vb(event, {**rec(event, r), **more}, **env))
+        d: dict[str, Any] = {**(oc if tool == "opencode" else cx).rec(event, r), **more}
+        if tool == "opencode":
+            return oc.oc(event, d, **env)
+        return cx.hook(event, d, tool, **env, CLAUDE_PROJECT_DIR=str(r))
+
+    for tool in ("claude-code", "codex", "opencode", "vibe"):
+        for event in ("start", "prompt"):
+            r: Path = cx.ledger_repo()
+            cache: Path = new_cache()
+            if event == "prompt":  # the session runs when the pull comes
+                assert say not in said(tool, "start", r, cache), tool
+            oc.add_rows(r, cx.event(2, "T-1", "task", "of B", "open", "S-1"))
+            if tool != "vibe" and event == "prompt":
+                assert say not in said(tool, event, r, cache, agent_id="a1"), tool
+            assert said(tool, event, r, cache).count(say) == 1, (tool, event)
+            for again in ("start", "prompt"):
+                assert say not in said(tool, again, r, cache), (tool, event, again)
+
+
 def test_session_record() -> None:  # W3, K1
     r: Path = cx.ledger_repo()
     cache: Path = new_cache()

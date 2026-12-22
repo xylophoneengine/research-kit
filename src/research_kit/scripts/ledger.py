@@ -88,7 +88,7 @@ ON_HEX: int = 8  # of the 16 digits of a line key, what `on` holds of it
 # do the records at the end of each sentence of `result` (`_records`)
 ID_FIELDS: tuple[str, ...] = ("stage", "supersedes", "superseded_by", "follows")
 ID_LISTS: tuple[str, ...] = (  # several ids as text, "T-5, DB-3" (`_ids_of`)
-    "then", "why_from", "turns"
+    "then", "why_from", "turns", "signed_off"
 )
 BUILTIN_TYPES: dict[str, str] = {
     "task": "T",
@@ -152,8 +152,10 @@ WHY_FORMS: str = (  # T-508: what a stage needs when it opens
 )
 STAGE_FIELDS: tuple[str, ...] = (  # why a stage was opened, what came of it
     "why", "why_by", "why_from", "result", "result_by", "result_check", "check_by",
-    "turns", "unchecked", "corrections",
+    "turns", "unchecked", "signed_off", "corrections",
 )
+DRAFT_KEYS: tuple[str, ...] = ("result_key", "check_key")  # `_checks_another`
+CHECK_FIELDS: tuple[str, ...] = ("result_check", "check_by", "check_key", "unchecked")
 RESULT_MAX: int = 5  # sentences of a result
 TURNS_MAX: int = 7
 SENTENCE_RE: re.Pattern[str] = re.compile(r"(.*?)\s*\(([^()]*)\)(\.?)")
@@ -236,7 +238,7 @@ class DuplicateId(LedgerError):
 
 
 # rk.py's main sets it: then what reads or writes the ledger first repairs double
-# numbers (`mended`, `append`) and leaves the receipts in MENDED, which rk.py prints
+# numbers (`mended`, `append`) and leaves the receipts in MENDED for `untold`
 REPAIR: bool = False
 MENDED: list[str] = []
 
@@ -538,14 +540,19 @@ def _move(n: int, ev: dict[str, object]) -> tuple[str, str, list[str]]:
     return old, to, lines
 
 
+# (line number, line, an id in it, the entry rk takes it for, the others it may mean)
+Guess = tuple[int, dict[str, object], str, str, list[str]]
+
+
 def _renumbered(
-    rows: list[tuple[int, dict[str, object]]],
+    rows: list[tuple[int, dict[str, object]]], guessed: list[Guess] | None = None
 ) -> list[tuple[int, dict[str, object]]]:
     """`rows` as the renumber lines among them say, wherever they stand: each line
     under the number its entries have now; a renumber line itself becomes a change of
     the moved entry, f {"was": "T-12 until <time>"} (`numbers_before` reads it). Of two
     renumber lines that move one entry from the same number (both computers repaired),
-    the earlier one counts."""
+    the earlier one counts. `guessed` gets the lines that do not say (`on`) which entry
+    they mean, when their session is not that of the entry they count for alone."""
     moves: list[tuple[int, dict[str, object]]] = sorted(
         (x for x in rows if x[1].get("ev") == "renumber"), key=lambda x: _when(x[1])
     )
@@ -568,8 +575,8 @@ def _renumbered(
             to = step[entry, to]
         now[entry] = to
     left: set[str] = {old for _, old in step}  # numbers an entry moved away from
-    stay: set[str] = {  # entries added under such a number, moved or not
-        line_key(ev)[:ON_HEX] for _, ev in rows
+    stay: dict[str, tuple[str, object]] = {  # entries added under one, moved or not
+        line_key(ev)[:ON_HEX]: (str(ev["id"]), ev.get("sid")) for _, ev in rows
         if ev.get("ev") == "add" and str(ev.get("id")) in left
     }
     out: list[tuple[int, dict[str, object]]] = []
@@ -588,6 +595,16 @@ def _renumbered(
             entry = on.get(x, "")
             if x in left and entry not in now and entry not in stay:
                 entry = means.get((line_key(ev), x), "")
+                if guessed is not None and (ev["ev"], ev["id"]) != ("add", x):
+                    here: str = now.get(entry, x)
+                    may: dict[str, object] = {  # entry (number of now) -> its session
+                        now.get(k, x): sid for k, (i, sid) in stay.items() if i == x
+                    }
+                    others: list[str] = [i for i in may if i != here]
+                    sid: object = ev.get("sid") or None
+                    sure: bool = bool(sid) and may.get(here) == sid
+                    if others and not (sure and sid not in map(may.get, others)):
+                        guessed.append((n, ev, x, here, others))
             if entry in now:
                 new[x] = now[entry]
         out.append((n, _reread(ev, new) if new else ev))
@@ -601,14 +618,37 @@ def numbers_before(e: Entry, at: float = 0.0) -> list[str]:
     return numbers.split(", ") if at < (_time({"ts": until}) or 0.0) else []
 
 
-def named_at(state: dict[str, Entry], number: str, at: float) -> list[str]:
-    """The entries that `number` meant at the time `at` (in seconds), as their numbers
-    of now: two, when two computers had used it and nobody had repaired it yet."""
+def holders_of(state: dict[str, Entry], number: str) -> list[str]:
+    """The entries that have or had `number`, as their numbers of now, the one that has
+    it first."""
     return [
         *([number] if number in state else []),
         *(e.id for e in state.values()
-          if "was" in e.extra and number in numbers_before(e, at)),
+          if "was" in e.extra and number in numbers_before(e)),
     ]  # fmt: skip
+
+
+def numbers_in(
+    raw: bytes, numbers: Iterable[str]
+) -> tuple[dict[str, str], set[tuple[str, str]]]:
+    """What the ledger `raw` says of the entries that were added under one of
+    `numbers`: ({entry: its number}, {(entry, a number it moved away from)}), an entry
+    by the start of its line_key. Reads no other line: every commit holds a ledger."""
+    some: re.Pattern[bytes] = re.compile(
+        b'"(?:renumber|' + "|".join(numbers).encode("ascii") + b')"'
+    )
+    rows: list[tuple[int, dict[str, object]]] = [
+        x for x in _rows(b"\n".join(x for x in raw.split(b"\n") if some.search(x)))
+        if x[1].get("ev") in ("add", "renumber")
+    ]
+    at: dict[str, str] = {
+        line_key(old)[:ON_HEX]: str(new["id"])
+        for (_, old), (_, new) in zip(rows, _renumbered(rows)) if old["ev"] == "add"
+    }
+    moves: list[tuple[str, str, list[str]]] = [
+        _move(n, ev) for n, ev in rows if ev["ev"] == "renumber"
+    ]
+    return at, {(lines[0][:ON_HEX], old) for old, _, lines in moves}
 
 
 def _repair_lines(
@@ -617,7 +657,7 @@ def _repair_lines(
     """The renumber lines that leave each entry of the ledger `rows` a number of its
     own, with a receipt for each. The earlier entry keeps the number. A line without
     `on`, or with one that is the key of no add, goes with the one entry its session
-    logged, else with the last one before it (a receipt names those)."""
+    logged, else with the last one before it (`_guess_lines` tells those)."""
     now: list[tuple[int, dict[str, object]]] = _renumbered(rows)
     adds: dict[str, list[int]] = {}  # number -> the places of its adds in `rows`
     used: set[str] = set()
@@ -634,9 +674,8 @@ def _repair_lines(
             continue
         lines: dict[int, list[str]] = {i: [line_key(rows[i][1])] for i in at}
         here: list[int] = [i for i in at if rows[i][1].get("id") == old]
-        by_order: dict[int, list[str]] = {}  # place of an add -> line numbers
         entries: set[str] = {keys[0][:ON_HEX] for keys in lines.values()}
-        for j, (n, raw) in enumerate(rows):
+        for j, (_, raw) in enumerate(rows):
             if (
                 not here or j in at or raw.get("ev") == "renumber"
                 or old not in _named(raw) or old not in _named(now[j][1])
@@ -647,14 +686,11 @@ def _repair_lines(
                 i for i in here if raw.get("sid") and
                 rows[i][1].get("sid") == raw["sid"]
             ]
-            if len(mine) == 1:
-                i = mine[0]
-            else:
-                i = max((i for i in here if i < j), default=here[0])
-                by_order.setdefault(i, []).append(str(n))
+            i = mine[0] if len(mine) == 1 else max(
+                (i for i in here if i < j), default=here[0]
+            )
             lines[i].append(line_key(raw))
         first, *later = sorted(at, key=lambda i: _when(rows[i][1]))
-        number: dict[int, str] = {}  # place of a later add -> its new number
         seen: set[str] = {lines[first][0]}
         for i in later:
             if lines[i][0] in seen:
@@ -662,19 +698,10 @@ def _repair_lines(
             seen.add(lines[i][0])
             to: str = next_id(used, old.split("-")[0])
             used.add(to)
-            number[i] = to
             f: object = rows[i][1].get("f")
             title: object = f.get("title") if isinstance(f, dict) else ""
             out.append(make_event(who, "renumber", old, {"to": to, "lines": lines[i]}))
-            said.append(f'two entries were {old}: "{title}" (added later) is now {to}')
-        if number and by_order:
-            said.append(
-                f"{LEDGER_REL}: lines of an older kit that name {old}, told apart by "
-                "their order alone: " + "; ".join(
-                    f"{', '.join(at_lines)} to {number.get(i, old)}"
-                    for i, at_lines in by_order.items()
-                )
-            )
+            said.append(_moved_line([old], title, to))
     return out, said
 
 
@@ -721,6 +748,140 @@ def mended(repo: Path, events: list[tuple[int, dict[str, object]]]) -> bool:
     return True
 
 
+TOLD_DAYS: int = 14  # a number that changed longer ago is no news (quiet new clones)
+
+
+def _moved_line(numbers: list[str], title: object, now: str) -> str:
+    """What the user reads of an entry that had `numbers` and has the number `now`."""
+    more: str = f" (for a time {', '.join(numbers[1:])})" if numbers[1:] else ""
+    name: str = " ".join(str(title).split())
+    return f'two entries were {numbers[0]}: "{name}" (added later) is now {now}{more}'
+
+
+def _guess_lines(state: dict[str, Entry], guessed: list[Guess]) -> dict[str, list[str]]:
+    """What the user reads of `guessed` lines (`_renumbered`) -> the keys of the lines:
+    which entry they count for, which they may mean, and what puts it right."""
+
+    def name(eid: str) -> str:
+        title: str = " ".join(state[eid].title.split()) if eid in state else "?"
+        return f'{eid} "{title[:60]}"'
+
+    out: dict[tuple[str, str, str], tuple[list[str], list[str]]] = {}
+    for n, ev, number, here, others in guessed:
+        f: object = ev.get("f")
+        status: str = str(f.get("status")) if isinstance(f, dict) else ""
+        verb: str = {"done": "close", "dropped": "drop", "shelved": "shelve"}.get(
+            status, ""
+        )
+        do: str = "rk set {to} says it there (rk show {here}: what the {line} changed)"
+        if ev.get("id") != number:
+            do = f"rk set {ev.get('id')} --link {{to}}"
+        elif verb:
+            do = f"rk reopen {{here}} --note TEXT and rk {verb} {{to}} --note TEXT"
+        meant: str = f"for {name(here)}: if {' or '.join(map(name, others))} was meant"
+        do = do.replace("{to}", "|".join(others)).replace("{here}", here)
+        at, keys = out.setdefault((number, meant, do), ([], []))
+        at.append(str(n))
+        keys.append(f"{line_key(ev)} {number}")
+    said: dict[str, list[str]] = {}
+    for (number, meant, do), (at, keys) in out.items():
+        more: str = f" and {len(at) - 9} more" if len(at) > 9 else ""
+        many: bool = len(at) > 1
+        said[
+            f"line{'s' * many} {', '.join(at[:9])}{more} name{'s' * (not many)} "
+            f"{number}, count{'s' * (not many)} {meant}, "
+            f"{do.replace('{line}', 'lines' if many else 'line')}"
+        ] = keys
+    return said
+
+
+def _told_file(repo: Path) -> Path | None:
+    """The file that keeps what this computer told of the ledger of `repo`; None
+    without a home."""
+    folder: Path | None = cache_folder()
+    name: bytes = os.fsencode((repo / LEDGER_REL).resolve())
+    key: str = hashlib.sha256(name).hexdigest()[:16]
+    return folder / "told" / f"{key}.json" if folder else None
+
+
+def _told_keys(path: Path) -> list[str]:
+    try:
+        keys: object = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return []
+    return [str(x) for x in keys] if isinstance(keys, list) else []
+
+
+def untold(repo: Path) -> dict[str, str]:
+    """What the user of this computer does not know yet of numbers that changed, line
+    -> the key `told` keeps: the receipts of the repairs of this run (MENDED, taken
+    out; key "") and each entry that got another number in the last TOLD_DAYS days, on
+    whichever computer; then the lines of those days that may mean another entry than
+    they count for (`_guess_lines`). Only the receipts when `told` could not keep it."""
+    out: dict[str, str] = dict.fromkeys(MENDED, "")
+    MENDED.clear()
+    path: Path | None = _told_file(repo)
+    try:
+        raw: bytes = (repo / LEDGER_REL).read_bytes()
+        if path is None or b'"renumber"' not in raw:
+            return out
+        lines: list[bytes] = raw.split(b"\n")
+        moves: list[tuple[int, dict[str, object]]] = [
+            x for x in _rows(b"\n".join(x for x in lines if b'"renumber"' in x))
+            if x[1].get("ev") == "renumber"
+        ]
+        if not moves:
+            return out
+        since: float = time.time() - TOLD_DAYS * 86400
+        kept: set[str] = set(_told_keys(path))
+        new: dict[str, str] = {}  # key -> the number the entry has now
+        for _, ev in _renumbered(moves):
+            now: str = str(ev["id"])
+            key: str = f"{_on(ev)[now]} {now}"
+            if (_time(ev) or 0.0) > since and key not in kept:
+                new[key] = now
+        left: set[bytes] = {_move(n, ev)[0].encode("ascii") for n, ev in moves}
+        # no \b before it: a pattern that starts with text is found six times faster
+        some: re.Pattern[bytes] = re.compile(rb"(?:%s)(?![0-9])" % b"|".join(left))
+        guessed: list[Guess] = []
+        naming: bytes = b"\n".join(x if some.search(x) else b"" for x in lines)
+        _renumbered(_rows(naming), guessed)
+        last: float = max(_time(ev) or 0.0 for _, ev in moves)
+        guessed = [
+            x for x in guessed if max(last, _time(x[1]) or 0.0) > since
+            and f"{line_key(x[1])} {x[2]}" not in kept
+        ]
+        if not new and not guessed:
+            return out
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not os.access(path.parent, os.W_OK):
+            return out
+        state: dict[str, Entry] = fold(_parse(raw))
+    except (OSError, LedgerError):
+        return out
+    for key, now in new.items():
+        if now in state:
+            e: Entry = state[now]
+            out[_moved_line(numbers_before(e), e.title, now)] = key
+    for text, keys in _guess_lines(state, guessed).items():
+        out[f"{LEDGER_REL}, by an older kit: {text}"] = "\n".join(keys)
+    return out
+
+
+def told(repo: Path, keys: Iterable[str]) -> None:
+    """Keeps that this computer's user was told `keys` (`untold`)."""
+    path: Path | None = _told_file(repo)
+    new: list[str] = [k for x in keys for k in x.split("\n") if k]
+    if path is None or not new:
+        return
+    tmp: Path = path.with_suffix(f".{os.getpid()}.tmp")
+    try:
+        write_utf8(tmp, json.dumps(sorted({*_told_keys(path), *new})))
+        replace_file(tmp, path)
+    except OSError:  # it is told once more
+        tmp.unlink(missing_ok=True)
+
+
 def _check_files(val: object, n: int) -> list[dict[str, object]]:
     """The `files` field of an event: a list of {path, old, status, add, del,
     commit} (add and del ints, -1 for a binary file); a bad shape is refused."""
@@ -760,6 +921,15 @@ def _apply(e: Entry, f: dict[str, object], n: int) -> None:
                 e.created = val
         else:
             raise _bad(n, f"field {key} must be a string or boolean")
+
+
+def _checks_another(e: Entry, f: dict[str, object]) -> bool:
+    """Whether `f` holds verdicts for another draft than the one stage `e` has now: the
+    other computer had stored its own meanwhile. Verdicts name their draft by its key
+    (`_cmd_stage_result`); those of a line that names none count for no draft."""
+    return bool(f.get("result_check")) and (
+        f.get("check_key") != e.extra.get("result_key", "")
+    )
 
 
 VERSION_RE: re.Pattern[str] = re.compile(
@@ -898,6 +1068,8 @@ def _fold(
             if found is None:
                 raise _bad(n, f"set on unknown id {eid}")
             entry = found
+        if _checks_another(entry, f):
+            f = {k: v for k, v in f.items() if k not in CHECK_FIELDS}
         if kind != "claim":
             _apply(entry, f, n)
         if status == "running":
@@ -1123,21 +1295,33 @@ def session_id() -> str:
     return ""
 
 
+def cache_folder() -> Path | None:
+    """rk's folder in the user's cache: under $XDG_CACHE_HOME when that is absolute,
+    else ~/.cache; None without a home."""
+    xdg: str = os.environ.get("XDG_CACHE_HOME", "")
+    try:
+        base: Path = Path(xdg) if os.path.isabs(xdg) else Path.home() / ".cache"
+    except RuntimeError:
+        return None
+    return base / "research-kit"
+
+
 def vibe_session() -> str:
     """The id of the Vibe session this process runs under (0.3.5 W3, K1): one
     `ps -A -o pid=,ppid=` call (2 s limit), then from this process's parent upward, at
     most VIBE_WALK_MAX pids, the first one with a non-empty `session` string in
-    <cache>/research-kit/vibe/<pid>.json (<cache> = $XDG_CACHE_HOME when absolute,
-    else ~/.cache; the hook writes the file, hook.py). '' when `ps` is missing, fails
-    or is slow, or no pid has a usable file: never an id of another tool."""
+    vibe/<pid>.json of `cache_folder` (the hook writes the file, hook.py). '' when
+    `ps` is missing, fails or is slow, or no pid has a usable file: never an id of
+    another tool."""
+    folder: Path | None = cache_folder()
+    if folder is None:
+        return ""
     try:
         text: str = subprocess.check_output(
             ["ps", "-A", "-o", "pid=,ppid="], stderr=subprocess.DEVNULL, timeout=2,
             text=True, errors="replace",
         )
-        xdg: str = os.environ.get("XDG_CACHE_HOME", "")
-        base: Path = (Path(xdg) if os.path.isabs(xdg) else Path.home() / ".cache")
-    except (OSError, RuntimeError, subprocess.SubprocessError):  # no ps, no home
+    except (OSError, subprocess.SubprocessError):  # no ps
         return ""
     parent: dict[str, str] = {}
     for line in text.splitlines():
@@ -1148,9 +1332,7 @@ def vibe_session() -> str:
     for _ in range(VIBE_WALK_MAX):
         try:
             data: object = json.loads(
-                (base / "research-kit" / "vibe" / f"{pid}.json").read_text(
-                    encoding="utf-8"
-                )
+                (folder / "vibe" / f"{pid}.json").read_text(encoding="utf-8")
             )
         except (OSError, ValueError):  # no file, or one that is not JSON: go on up
             data = None
@@ -1429,7 +1611,13 @@ def resolve(state: dict[str, Entry], ref: str, stage: bool = False) -> str:
         if len(hits) > 1:
             raise _ambiguous(ref, hits)
         if not hits:
-            raise LedgerError(f"no stage '{ref}'" if stage else f"no such entry {ref}")
+            now: str = " or ".join(  # a number that only one computer had given it
+                x.id for x in state.values() if ref in numbers_before(x)
+            )
+            raise LedgerError(
+                f"no stage '{ref}'" if stage
+                else f"no such entry {ref}" + (f": it is {now} now" if now else "")
+            )
         e = hits[0]
     if stage and e.type != "stage":
         name: str = ref if ref == e.id else f"{ref} ({e.id})"
@@ -1816,7 +2004,7 @@ def changed_since_check(
         f: object = ev.get("f")
         if not isinstance(f, dict):
             continue
-        if eid == e.id and f.get("result_check"):
+        if eid == e.id and f.get("result_check") and not _checks_another(e, f):
             since.clear()
         old: object = was.get(eid)
         new: object = f.get("status", old)
@@ -1857,10 +2045,12 @@ def _one_line(text: str, flag: str) -> str:
     return line
 
 
-def _signed_off(st: Entry, eid: str) -> bool:
-    """Whether `eid` signed stage `st` off: `_cmd_stage_close` links it and names it
-    in the note."""
-    return eid in st.links and bool(re.search(rf"\bsign-off {eid}\b", st.note))
+def _signed_off(st: Entry, d: Entry) -> bool:
+    """Whether decision `d` signed stage `st` off. Up to 0.3.8 the note says so, with
+    the number the decision had then."""
+    return d.id in _ids_of(st.extra.get("signed_off")) or d.id in st.links and any(
+        re.search(rf"\bsign-off {i}\b", st.note) for i in (d.id, *numbers_before(d))
+    )
 
 
 def _from_ids(
@@ -1881,7 +2071,7 @@ def _from_ids(
             )
         if x.status == "dropped":
             raise LedgerError(f"--from: {x.id} is dropped; it decided nothing")
-        if closed and _signed_off(closed, x.id):
+        if closed and _signed_off(closed, x):
             raise LedgerError(
                 f"--from: {x.id} signed {closed.id} off; name what it was opened from, "
                 "or leave --from out"
@@ -3616,7 +3806,7 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
               file=sys.stderr)
     for i in ids if cmd == "close" else []:
         if not a.commit:  # close reads no branch: say so when one has work
-            _warn_unmerged(repo, state[i])
+            _warn_unmerged(repo, state, state[i])
         _warn_uncommitted(repo, state[i])
     return 0
 
@@ -3807,7 +3997,7 @@ def _check_retype(state: dict[str, Entry], e: Entry, to: str) -> None:
         return
     label: str = str(e.extra.get("legacy_id", ""))
     stages: list[Entry] = [x for x in state.values() if x.type == "stage"]
-    signed: list[str] = [x.id for x in stages if _signed_off(x, e.id)]
+    signed: list[str] = [x.id for x in stages if _signed_off(x, e)]
     opened: list[str] = [  # T-508
         x.id for x in stages if e.id in str(x.extra.get("why_from", "")).split(", ")
     ]
@@ -5021,7 +5211,7 @@ def _show_one(
         del more["checked"]
     if e.type == "stage":  # T-508
         more = {
-            **{k: v for k, v in more.items() if k not in STAGE_FIELDS},
+            **{k: v for k, v in more.items() if k not in STAGE_FIELDS + DRAFT_KEYS},
             **stage_texts(e),
         }
     fields: list[tuple[str, str]] = [  # the legacy_id field shows as label
@@ -5047,6 +5237,10 @@ def _show_one(
     ]
     for k, v in fields:
         print(f"{k}: {v}")
+    for other in state.values():
+        if e.id in numbers_before(other):
+            until: str = str(other.extra["was"]).partition(" until ")[2]
+            print(f"also {e.id} until {until}: {other.id} {other.title}")
     if e.files or e.branch or e.commits:
         print(f"files: ({_work_line(e)})")
         for x in e.files:
@@ -5687,6 +5881,10 @@ def _cmd_stage_result(a: argparse.Namespace) -> int:
         if draft:
             f.update(result="\n".join(draft), result_by=who, result_check="",
                      check_by="")  # fmt: skip
+            # its text, author and time: the same words on another computer may name
+            # other entries, so they are another draft
+            key: str = line_key(make_event(who, "set", e.id, f))
+            f["result_key"] = key[:ON_HEX]
         if a.verdicts is not None:
             f.update(_verdict_fields(state, e, checks, who))
         if a.turns:
@@ -5741,7 +5939,10 @@ def _verdict_fields(
             f"--verdicts: supported, but a record is missing: {'; '.join(bare)}; a new "
             "draft names the record or leaves the sentence out"
         )
-    f: dict[str, object] = {"result_check": "\n".join(checks), "check_by": who}
+    f: dict[str, object] = {
+        "result_check": "\n".join(checks), "check_by": who,
+        "check_key": e.extra.get("result_key", ""),
+    }
     if e.extra.get("unchecked") and all(x == "supported" for x in checks):
         f["unchecked"] = ""  # closed without the check, which is there now
     return f
@@ -5827,11 +6028,14 @@ def _cmd_stage_close(a: argparse.Namespace) -> int:
             raise LedgerError(f"stage-close {sid} refused: " + "; ".join(problems))
         f: dict[str, object] = {
             "status": "done",
-            "note": _note_plus(stage.note, f"closed; sign-off {sign}"),
+            "note": _note_plus(stage.note, "closed"),  # no number: it could move
+            "signed_off": ", ".join(
+                _union(_ids_of(stage.extra.get("signed_off")), [sign])
+            ),
             "links": _union(stage.links, [sign]),
         }
         if "reason" in stage.extra:  # a reopen's why must not stand beside done
-            f["reason"] = f"closed; sign-off {sign}"
+            f["reason"] = "closed"
         if unchecked:
             f["unchecked"] = unchecked
         if stale:  # the check no longer holds: --afterwards takes a new one
@@ -5890,6 +6094,10 @@ G_CLAIM_IGNORED: str = (
 G_ON: str = (
     "line whose `on` is the key of no entry (it counts for the number it names; a "
     "damaged line, or the entry's first line is gone)"
+)
+G_GUESS: str = (
+    "line of an older kit that does not say which of two entries it means (rk goes by "
+    "its session, else by the order; nothing to do when it is right)"
 )
 G_WASTE_GONE: str = (
     "ref into the waste folder, file gone (rk set ID --ref-drop PATH)"
@@ -6167,10 +6375,12 @@ def _no_commit(repo: Path, h: str) -> str:
 
 
 def _trace_commits(
-    repo: Path, hashes: list[str]
+    repo: Path, hashes: list[str], known: Iterable[str] = ()
 ) -> tuple[list[dict[str, object]], list[str]]:
-    """(files, short hashes) of `--commit HASH`...: each commit's files. A hash
-    git does not know is refused; without git nothing is stored."""
+    """(files, short hashes) of `--commit HASH`...: each commit's files, each commit
+    once, under the hash it has among those `known` already (git shows more digits as
+    a repo grows). A hash git does not know is refused; without git nothing is
+    stored."""
     files: list[dict[str, object]] = []
     shorts: list[str] = []
     for h in hashes:
@@ -6181,6 +6391,11 @@ def _trace_commits(
         sh: str = _short(repo, h)
         if not sh:
             raise LedgerError(f"--commit {h}: {_no_commit(repo, h)}")
+        name: str = next(
+            (c for c in known if c.startswith(sh) or sh.startswith(c)), sh
+        )
+        if name in shorts:
+            continue
         # --relative: paths as refs are, below the git top; a merge commit is
         # diffed against its first parent (what it brought into the base)
         opts: list[str] = ["--format=", "--diff-merges=first-parent", "--relative",
@@ -6191,10 +6406,10 @@ def _trace_commits(
         nu: subprocess.CompletedProcess[bytes] | None = _git(
             repo, ["show", "--numstat", *opts, sh, "--"]
         )
-        shorts.append(sh)
+        shorts.append(name)
         got: list[dict[str, object]] = []
         if ns is not None and nu is not None and nu.returncode == 0:
-            got = _parse_diff(ns.stdout, nu.stdout, sh)
+            got = _parse_diff(ns.stdout, nu.stdout, name)
         if not got:
             print(
                 f"warning: commit {sh} changes no files here (an empty commit, "
@@ -6205,18 +6420,42 @@ def _trace_commits(
     return files, shorts
 
 
-def _warn_unmerged(repo: Path, e: Entry) -> None:
+def _task_branch(repo: Path, state: dict[str, Entry], e: Entry) -> str:
+    """The branch of `e`: the recorded one, else t/<id> or t/<a number it had before>
+    that exists and is not another entry's (trail.py `branch_of`); "" for none. One that
+    may be of another entry too is not taken: a stderr warning says what to do."""
+    if e.branch or not LOAD:
+        return e.branch or f"t/{e.id}"
+    for n in (e.id, *numbers_before(e)):
+        br: str = f"t/{n}"
+        if not _short(repo, f"refs/heads/{br}"):
+            continue
+        may: list[str] = LOAD[0]("rk_trail", "trail.py").branch_of(repo, state, br)
+        if may == [e.id]:
+            return br
+        if e.id in may:
+            new: str = f"t/{e.id}-a" if n == e.id else f"t/{e.id}"
+            print(
+                f"warning: branch {br} may be of {' or '.join(may)} (both were {n}), "
+                f"nothing is recorded from it: git branch -m {br} {new}, or a line "
+                f"Task: {e.id} in its commits, says that it is of {e.id}",
+                file=sys.stderr,
+            )
+    return ""
+
+
+def _warn_unmerged(repo: Path, state: dict[str, Entry], e: Entry) -> None:
     """close without --commit, after the write: a stderr warning when the
     entry's branch (the recorded one, else t/<id>) exists and has commits that
     are not on the base, since close reads no branch: rk staged does; a note
     when it has none and the entry records no files (merged: --commit records
     them, DB-101). Silent otherwise."""
-    br: str = e.branch or f"t/{e.id}"
     try:
         bs: str = str(read_config(repo).get("base", "main"))
     except LedgerError:
         return
-    if _git_skip(repo) or _git_ok(
+    br: str = "" if _git_skip(repo) else _task_branch(repo, state, e)
+    if not br or _git_ok(
         repo, ["rev-parse", "--verify", "--quiet", f"refs/heads/{br}"]
     ) is None:
         return
@@ -6245,13 +6484,16 @@ def _warn_unmerged(repo: Path, e: Entry) -> None:
 
 
 def _trace_branch(
-    repo: Path, e: Entry, branch: str | None, base: str | None, staging: bool = False
+    repo: Path, state: dict[str, Entry], e: Entry, branch: str | None,
+    base: str | None, staging: bool = False,
 ) -> dict[str, object]:
     """Fields (files, branch, commits) from `<base>...<branch>` for entry `e`:
-    branch = the argument, else the recorded one, else t/<id>; base = the
-    argument, else pm/config.json `base`, else main. {} when there is no git or
-    no such branch; a stderr note when the branch is there but the diff fails."""
-    br: str = branch or e.branch or f"t/{e.id}"
+    branch = the argument, else that of `_task_branch`; base = the argument, else
+    pm/config.json `base`, else main. {} when there is no git or no such branch; a
+    stderr note when the branch is there but the diff fails."""
+    br: str = branch or ("" if _git_skip(repo) else _task_branch(repo, state, e))
+    if not br:
+        return {}
     if not GITNAME_RE.match(br):
         raise LedgerError(f"--branch {br}: not a branch name")
     if base is not None and not GITNAME_RE.match(base):
@@ -6322,14 +6564,14 @@ def trace_fields(
     again: list[str] = []
     if not hashes and a.cmd in ("staged", "land"):
         f = _trace_branch(
-            repo, e, getattr(a, "branch", None), getattr(a, "base", None),
+            repo, state, e, getattr(a, "branch", None), getattr(a, "base", None),
             a.cmd == "staged",
         )
         if "commits" in f:
             files, commits = f["files"], f["commits"]
             if LOAD:  # what was settled by hand is not on the branch, and stays
                 kept: list[str] = LOAD[0]("rk_trail", "trail.py").given(
-                    repo, e, commits
+                    repo, e, commits, getattr(a, "base", None)
                 )
                 # its files are read again below: the last trace of the branch may have
                 # stored them as its own; a commit gone from git leaves what is stored
@@ -6352,7 +6594,9 @@ def trace_fields(
         for line in left:
             print(f"warning: {line}", file=sys.stderr)
     if hashes:
-        new: tuple[list[dict[str, object]], list[str]] = _trace_commits(repo, hashes)
+        new: tuple[list[dict[str, object]], list[str]] = _trace_commits(
+            repo, hashes, commits
+        )
         if new[1]:  # more commits join those already recorded
             keep: list[dict[str, object]] = [
                 x for x in files if x["commit"] not in new[1]
@@ -6698,6 +6942,9 @@ def _findings(
         }
         out += [(False, G_ON, f"{x} line {n}") for n, ev in rows
                 for x, key in _on(ev).items() if key not in keys]
+        guessed: list[Guess] = []
+        _renumbered(rows, guessed)
+        out += [(False, G_GUESS, x) for x in _guess_lines(state, guessed)]
     if only is not None:
         for e in entries:
             if not (e.type == "decision" and e.stage == only and e.status == "done"
@@ -7089,7 +7336,9 @@ def _why_keep(
             continue
         if x.branch == br:  # the recorded branch, else a task's implied t/<id>
             return f"{x.id} ({x.status}) records branch {br}"
-        if not x.branch and x.type == "task" and br == f"t/{x.id}":
+        if not x.branch and x.type == "task" and br in (
+            f"t/{n}" for n in (x.id, *numbers_before(x))
+        ):
             return f"{x.id} ({x.status}) works on branch {br}"
     if br in bases:  # R4
         return "the base branch"

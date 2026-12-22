@@ -821,7 +821,8 @@ def _rk_run(
     """`rk <args>` through I3, in `cwd`, the session id `sid` (when there is one) in
     RK_SESSION_ID and CLAUDE_CODE_SESSION_ID; (127, '') when rk is missing. Each call
     is bounded (`timeout`, default `_rk_timeout()`, crit1 m1): once one ran out, the
-    hook runs rk no more, (124, '') (a hung rk never holds a session for long)."""
+    hook runs rk no more, (124, '') (a hung rk never holds a session for long).
+    RK_HOOK_CALL: rk does not take what it says on stderr for read (rk.py's `_tell`)."""
     rk: str = _rk_bin()
     if not rk:
         return 127, ""
@@ -829,10 +830,9 @@ def _rk_run(
         return 124, ""
     if timeout is None:
         timeout = _rk_timeout()
-    env: dict[str, str] | None = (
-        {**os.environ, "RK_SESSION_ID": sid, "CLAUDE_CODE_SESSION_ID": sid}
-        if sid else None
-    )
+    env: dict[str, str] = {**os.environ, "RK_HOOK_CALL": "1"}
+    if sid:
+        env.update(RK_SESSION_ID=sid, CLAUDE_CODE_SESSION_ID=sid)
     return _run([rk, *args], cwd, stdin, merge, env, timeout)
 
 
