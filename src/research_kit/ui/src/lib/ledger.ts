@@ -576,6 +576,23 @@ export function diffLineClass(line: string): "add" | "del" | "hunk" | "meta" | "
   return "context";
 }
 
+// One file of a diff for its bar and body: the path, from git's "+++ b/" line (a removed
+// file: "--- a/"), else git's whole head line; the lines added and removed; the lines to
+// show, without the head lines that only repeat the path.
+export function diffParts(header: string, patch: string): { path: string; add: number; del: number; lines: string[] } {
+  const all = patch.split("\n");
+  const at = all.findIndex((l) => l.startsWith("@@"));
+  const head = at < 0 ? all : all.slice(0, at);
+  const body = at < 0 ? [] : all.slice(at);
+  const named = (re: RegExp): string | undefined => head.map((l) => re.exec(l)?.[1]).find(Boolean);
+  return {
+    path: named(/^\+\+\+ "?b\/(.+?)"?\t?$/) ?? named(/^--- "?a\/(.+?)"?\t?$/) ?? header,
+    add: body.filter((l) => l.startsWith("+")).length,
+    del: body.filter((l) => l.startsWith("-")).length,
+    lines: [...head.filter((l) => diffLineClass(l) !== "meta"), ...body],
+  };
+}
+
 function dec(v: string): string {
   try {
     return decodeURIComponent(v);

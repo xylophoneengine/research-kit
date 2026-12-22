@@ -154,6 +154,46 @@ test("DB-108 F2 leftover: the Diff view's texts (note, no diff recorded, not in 
   expect(view({ files: [{ ...block, truncated: false }] })).not.toContain("(truncated)");
 });
 
+test("the Diff view: each file's bar says path, line counts and commit once, and stays in view", () => {
+  const patch = (path: string, body: string, extra = ""): string =>
+    `diff --git a/${path} b/${path}\n${extra}index 1..2 100644\n--- a/${path}\n+++ b/${path}\n${body}`;
+  const file = (commit: string, path: string, body: string, extra = ""): DiffResponse["files"][number] => ({
+    commit, header: `diff --git a/${path} b/${path}`, patch: patch(path, body, extra), truncated: false,
+  });
+  const html = renderToStaticMarkup(
+    <DiffView diff={{
+      id: "T-1", source: "commits", missing: [], note: "",
+      files: [
+        // the changed text itself looks like a head line: it counts, and names no path
+        file("abc1234", "src/a b.py", "@@ -1,2 +1,3 @@\n x\n--- a/old\n+++ b/new\n+two\n"),
+        file("def5678", "src/new.py", "@@ -0,0 +1 @@\n+one\n", "new file mode 100644\n"),
+        { ...file("def5678", "big.py", "@@ -1 +1 @@\n+one\n"), truncated: true },
+      ],
+    }} />,
+  );
+  const files = html.split("<details").slice(1);
+  const bars = files.map((f) => txt(/<summary[^>]*>.*?<\/summary>/s.exec(f)?.[0] ?? ""));
+  expect(bars).toEqual([
+    "src/a b.py +2 -1 abc1234", "src/new.py +1 -0 def5678", "big.py (truncated) def5678", // a cut one: no counts
+  ]);
+  for (const f of files) expect(f).toMatch(/<summary[^>]*class="[^"]*sticky top-0[^"]*bg-muted/);
+  expect(html).not.toMatch(/index 1\.\.2|<span[^>]*>diff --git/); // the bar has said it
+  expect(files[1]).toContain("new file mode 100644");
+  expect(txt(files[0])).toContain("--- a/old +++ b/new +two");
+});
+
+test("the Diff view: a removed file has its old path, one without a path line git's head line", () => {
+  const gone = "diff --git a/x.py b/x.py\ndeleted file mode 100644\nindex 1..0\n--- a/x.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-one\n";
+  const moved = "diff --git a/x.py b/y.py\nsimilarity index 100%\nrename from x.py\nrename to y.py\n";
+  const bar = (patch: string): string => {
+    const f = { commit: "", header: patch.split("\n")[0], patch, truncated: false };
+    const html = renderToStaticMarkup(<DiffView diff={{ id: "T-1", source: "branch", files: [f], missing: [], note: "" }} />);
+    return txt(/<summary[^>]*>.*?<\/summary>/s.exec(html)?.[0] ?? "");
+  };
+  expect(bar(gone)).toBe("x.py +0 -1");
+  expect(bar(moved)).toBe("diff --git a/x.py b/y.py");
+});
+
 test("DB-108 F8: a failed diff loads again; a changed git trace makes a fresh diff view", () => {
   expect(loadDiff("details", undefined)).toBe(false);
   expect(loadDiff("diff", undefined)).toBe(true);
