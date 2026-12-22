@@ -226,8 +226,8 @@ PY_ATTRS: frozenset[str] = PY_FROM | frozenset(
     "find findall finditer format fromisoformat fullmatch get group groups index "
     "insert is_dir is_file isdigit isoformat items join keys load loads lower lstrip "
     "match mkdir name now open parent partition parts read read_bytes read_text "
-    "readlines replace rfind rindex rpartition rsplit rstrip search sort split splitlines "
-    "st_mtime st_size start startswith stat stderr stdin stdout stem strftime strip "
+    "readlines replace rfind rindex rpartition rsplit rstrip search sort split "
+    "splitlines st_mtime st_size start startswith stat stderr stdin stdout stem strftime strip "
     "sub suffix title today update upper values write write_bytes write_text "
     "writelines".split()
 )
@@ -310,6 +310,11 @@ RK_LEDGER: frozenset[str] = frozenset({
 # those of them that start git, and git starts what its config names (core.fsmonitor on
 # ls-files, a filter's clean on status); `rk set --commit` does too (_harmless)
 RK_GIT: frozenset[str] = frozenset({"close", "doctor", "land", "staged"})
+# more rk commands that start no program; not handoff (it starts rk and git), run,
+# teardown and ui
+RK_NOTES: frozenset[str] = frozenset({
+    "brief", "guide", "note", "pin", "render", "reopen", "story", "task-brief", "trace",
+})
 # git status --porcelain codes of an unmerged file (a conflict --ours / --theirs settle)
 UNMERGED: frozenset[str] = frozenset({"DD", "AU", "UD", "UA", "DU", "AA", "UU"})
 # after one of these the folder of the rest of the line is unknown, unless it is a plain
@@ -322,6 +327,20 @@ CD_WORDS: frozenset[str] = frozenset({
 AWAY: re.Pattern[str] = re.compile(r"-[A-Za-z]*[CD]|--c|GIT_(DIR|WORK_TREE)=")
 # a word the shell still changes ($v, $( ), {a,b}, ~): its text names no path
 SHELL_WORD: re.Pattern[str] = re.compile(rf"[$`{{{SUB}]|^~")
+GLOB_WORD: re.Pattern[str] = re.compile(r"[*?\[(]|^=")  # ... or matches; zsh: =rk
+# What sets a variable, or gives a word that its text does not show: ${x:=a}, ${x@P},
+# zsh's ${(e)x} (any ${ } but ${x}, ${x:-a}, ${x%a} and ${x#a}), $(( )), $[ ], $_ (the
+# last word of the command before) and a $'\x2d' escape. No line with one is _harmless
+ODD_WORD: re.Pattern[str] = re.compile(
+    r"\$(?:\(\(|\[|[~=^]*_(?!\w)|'(?:[^'\\]|\\[nt\\'\"])*\\(?![nt\\'\"])"
+    r"|\{(?!(?!_\W)[A-Za-z_]\w*(?:\}|:?-|[%#])))"
+)
+# what a line may write to without making or changing a file; /dev/../x is one
+DEVICE: re.Pattern[str] = re.compile(r"/dev/(?:null|stdout|stderr|tty|fd/\d+)")
+# test's options that evaluate their word as arithmetic or as a variable's name
+TEST_EVAL: frozenset[str] = frozenset({
+    "-v", "-R", "-t", "-eq", "-ne", "-lt", "-le", "-gt", "-ge",
+})
 # a word that git checkout can only read as a path, in any folder: it starts with :, /
 # or . (but ...main is a commit), ends with /, or holds a glob or a {a,b} list
 PATH_WORD: re.Pattern[str] = re.compile(
@@ -585,8 +604,8 @@ INSTALL_CMD: str = (
 # Deletes and ledger-file writes are refused with or without rk (blind9 F3).
 INSTALL: str = (
     f"[research-kit] rk is not installed: ask the user to run {INSTALL_CMD}, then "
-    "start a new session. Until then team briefs are refused and the start block and decision "
-    "pointers are off."
+    "start a new session. Until then team briefs are refused and the start block and "
+    "decision pointers are off."
 )
 
 
@@ -1063,6 +1082,17 @@ class _Lexer:
         self.esc: str = "`" if ps else "\\"
         self.skels: list[str] = [] if skels is None else skels
         self.docs: list[str] = [] if docs is None else docs
+        self.raw: list[tuple[int, int]] = []  # where the _Raw bodies stand in `text`
+
+    def shown(self) -> str:
+        """The text without its _Raw bodies: what the shell itself reads, lines that a
+        backslash joins as one."""
+        out: list[str] = []
+        at: int = 0
+        for start, end in self.raw:
+            out.append(self.s[at:start])
+            at = end
+        return "".join([*out, self.s[at:]]).replace("\\\n", "")
 
     def spend(self, n: int) -> None:
         """Count n scanned characters; over WORK the command is not judged (crit1 B1:
@@ -1323,6 +1353,8 @@ class _Lexer:
             if expand:  # $( ) and backticks in it run
                 self._dq(start, False, nest + 1, i)
             self.docs[slot] = s[start:i] if expand or strip else _Raw(s[start:i])
+            if isinstance(self.docs[slot], _Raw):
+                self.raw.append((start, i))
             i = j + 1
         pend.clear()
         return min(i, n)
@@ -1384,7 +1416,7 @@ def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]
                 cur.bodies.append(t)
             elif redir and t[:1] == DOC and t[1:].isdigit() and int(t[1:]) < len(docs):
                 cur.bodies.append(docs[int(t[1:])])
-            elif ">" in redir and redir[-1] != "&" and not t.startswith("/dev/"):
+            elif ">" in redir and redir[-1] != "&" and not DEVICE.fullmatch(t):
                 cur.writes = True
                 cur.targets.append(t)
             elif ">" in redir:  # >& word: a file unless an fd (>&2, >&-)
@@ -1771,34 +1803,107 @@ def _py_starts(text: str) -> list[str]:
     return out
 
 
-def _only_notes(cmds: list[_Cmd], win: bool) -> bool:
-    """The files that `cmds` write are all .md files outside .git, which no git config
-    names as a program; not with a Python, whose files the line does not show."""
-    files: list[str] = [f for c in cmds for f in [*c.targets, *_written(c.argv, win)]]
-    return not any(_is_py(_name(c.argv[0], win), win) for c in cmds if c.argv) and all(
-        f.isdigit() or f == "-" or f.startswith("/dev/")  # >&2, >&-, >/dev/null
-        or (f.endswith(".md") and ".git" not in f.split("/")) for f in files
+def _folders(cmds: list[_Cmd], cwd: str) -> list[str]:
+    """The folders a command of the line may run in: `cwd` and where its cds lead to
+    from there; "" among them: unknown."""
+    at: list[str] = [cwd]
+    for c in cmds:
+        if c.argv and c.argv[0] in CD_WORDS:
+            at = list(dict.fromkeys([*at, *(_cd_to(c.words, d) for d in at)]))
+            if len(at) > 50:
+                return [""]
+    return at
+
+
+def _may_call(f: str, calls: set[str]) -> bool:
+    """The last name of the written word `f` may be one of `calls`: as it stands, or,
+    where the shell still changes it, by the literal end that is left ($F.txt: no)."""
+    if not (SHELL_WORD.search(f) or GLOB_WORD.search(f)):
+        return os.path.basename(f).lower() in calls
+    # zsh: =rk is rk's path, $F:s,a,b, changes the value; {rk,x.y} is two words
+    if f[:1] == "=" or "{" in f or (":" in f and ("$" in f or SUB in f)):
+        return True
+    last: str = re.sub(r"\$\w+", "$", f).rsplit("/", 1)[-1].lower()
+    end: str = re.split(rf"[$`}}*?()~{SUB}\[\]]", last)[-1]
+    return last in calls if end == last else any(n.endswith(end) for n in calls)
+
+
+def _writes(cmds: list[_Cmd], win: bool, cwd: str) -> tuple[bool, bool]:
+    """(whether a file that the line writes may be a program it calls, whether all its
+    files are .md files outside .git, which no git config names as a program). Links
+    are followed, of a file, its folders and a called program. A Python shows no
+    file: a string in its code that names a called program counts, and its line never
+    writes notes alone. A word the shell still changes is no note."""
+    import shutil
+
+    calls: set[str] = set()
+    for c in cmds:
+        if c.argv:
+            at_path: str = os.path.realpath(shutil.which(c.argv[0]) or c.argv[0])
+            calls |= {_name(c.argv[0], win), os.path.basename(at_path).lower()}
+    at: list[str] = _folders(cmds, cwd)
+    own: bool = False
+    notes: bool = True
+    for c in cmds:
+        for f in [*c.targets, *_written(c.argv, win)]:
+            if f.isdigit() or f == "-" or DEVICE.fullmatch(f):  # >&2, >&-, >/dev/null
+                continue
+            ends: list[str] = []  # where it may end up; none: not known
+            if not (SHELL_WORD.search(f) or GLOB_WORD.search(f)) and (
+                os.path.isabs(f) or "" not in at
+            ):
+                ends = [os.path.realpath(os.path.join(d, f)) for d in at]
+            own = own or _may_call(f, calls) or any(
+                os.path.basename(p).lower() in calls for p in ends
+            )
+            notes = notes and bool(ends) and all(
+                p.endswith(".md") and ".git" not in p.split(os.sep) for p in ends
+            )
+        if c.argv and _is_py(_name(c.argv[0], win), win):
+            notes = False
+            own = own or any(_py_names(b, calls) for b in c.bodies)
+    return own, notes
+
+
+def _py_names(text: str, calls: set[str]) -> bool:
+    """A string of the Python code `text` ends in a name of `calls` ("venv/bin/rk").
+    Limit: a name put together from pieces ("r" + "k") is not seen."""
+    tree: ast.AST | None = _py_tree(text)
+    return tree is not None and any(
+        os.path.basename(os.fsdecode(n.value)).lower() in calls
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes))
     )
 
 
 def _harmless(c: _Cmd, notes: bool) -> bool:
     """`c` runs nothing that its line wrote or that a heredoc holds: SHOWS, a test, a
-    printing sed -n, an rk ledger command (one that starts git only when the line
-    writes `notes` alone: _only_notes), or an isolated Python (-I: no module from the
-    folder) whose only input is one heredoc of harmless code (not `reads`: zsh feeds a
-    pipe and a heredoc both to it). No assignment, wrapper or path before the command
-    word. Limit: a file that the line writes into Python's own folders (a .pth in
+    printing sed -n, an rk ledger command, or an isolated Python (-I: no module from
+    the folder) whose only input is one heredoc of harmless code (not `reads`: zsh
+    feeds a pipe and a heredoc both to it); when the line writes `notes` alone
+    (_writes) also what starts git (GIT_TEXT, RK_GIT) and RK_NOTES. No assignment,
+    wrapper or path before the command word, and no printf -v: it sets a variable.
+    Limit: a file that the line writes into Python's own folders (a .pth in
     site-packages) is loaded by the next Python of the line, -I or not, rk too."""
     w: list[str] = c.words
     if not w or w != c.argv:
         return False
+    if w[0] == "printf" and w[1:2] != ["--"]:  # -v, also from a word not yet read
+        return not re.match(rf"[-{{$*?\[{SUB}]", " ".join(w[1:2]))
     if w[0] in SHOWS or (w[0] == "sed" and _reads(w)):
         return True
     if w[0] in ("test", "["):  # -v and -eq evaluate a subscript: a[$(cmd)]
-        return not any("$(" in a or "`" in a for a in w)
-    if w[0] == "rk" and w[1:2] and w[1] in RK_LEDGER:
-        return notes or not (
-            w[1] in RK_GIT or any(a.startswith("--c") for a in w[2:])  # --commit
+        return not any("$(" in a or "`" in a or "{" in a for a in w) and not (
+            any("$" in a or SUB in a for a in w) and any(a in TEST_EVAL for a in w)
+        )
+    if w[0] == "git":  # git log --output=<file> writes one that _writes does not see
+        return notes and _text_only(w, False) and not any(
+            "--ou" in a or "{" in a for a in w
+        )
+    if w[0] == "rk" and w[1:2] and w[1] in RK_LEDGER | RK_NOTES:
+        return notes or not (  # set --commit, also from a word not yet read
+            w[1] in RK_GIT | RK_NOTES or any(a.startswith("--c") for a in w[2:])
+            or (w[1] == "set" and any(re.search(rf"[$`{{*?\[{SUB}]", a) for a in w))
         )
     return (
         bool(PY.fullmatch(w[0])) and w[1:] in (["-I"], ["-I", "-"]) and not c.reads
@@ -1876,7 +1981,8 @@ class _Judge:
         code, when it sits in a $( ) and the line runs code, or when its pipeline
         writes a file and a command of the line does more than show text (it may run
         that file: crit5 F1); else it is data. It is data too when every command of
-        the line is _harmless and nothing in it is a $( ) (DB-291)."""
+        the line is _harmless, nothing in it is a $( ) or an ODD_WORD, and it writes
+        over no program it calls (DB-291)."""
         if depth > DEPTH:
             raise _TooDeep("nested too deep")
         win: bool = self.win or ps
@@ -1901,7 +2007,7 @@ class _Judge:
                 c.argv = _argv(c.words, win)
                 tee: bool = bool(c.argv) and _name(c.argv[0], win) == "tee"
                 c.writes = c.writes or tee and any(
-                    not a.startswith(("-", "/dev/")) for a in c.argv[1:]
+                    a[:1] != "-" and not DEVICE.fullmatch(a) for a in c.argv[1:]
                 )
                 # the path text first, for every command: a part that does not read
                 # stops the walk below (DB-244 adds the folder there)
@@ -1910,10 +2016,10 @@ class _Judge:
         cmds: list[_Cmd] = [c for _, pipe in pipes for c in pipe]
         plain: bool = all(_text_only(c.argv, win) for c in cmds)
         runner: bool = any(_runs_code(c.argv, win) for c in cmds)
-        notes: bool = bool(lx.docs) and _only_notes(cmds, win)
-        harmless: bool = bool(lx.docs) and not (depth or live or subs) and all(
-            _harmless(c, notes) for c in cmds
-        )
+        harmless: bool = False
+        if lx.docs and not (depth or live or subs or ODD_WORD.search(lx.shown())):
+            own, notes = _writes(cmds, win, self.cwd)
+            harmless = not own and all(_harmless(c, notes) for c in cmds)
         # a plain cd is followed only where every command of the line runs in this
         # shell, once: no ( ), &, if, loop or function
         follow: bool = not (depth or win) and all(

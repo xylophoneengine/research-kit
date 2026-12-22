@@ -571,7 +571,7 @@ done
 t none "$(note 'rm f' 'rk add decision x --owner user --desc d && rk start T-1; rk recent -n 3')"
 t none "$(hp 'rm f' 'rk set T-1 --note x')"; t none "$(note 'rm f' 'rk list' clean.sh)"
 t deny "$(note 'rm f' 'rk list; rm n.md')"; t ask "$(note x "rk list; $TR")"
-for a in 'rk run -- sh n.md' 'rk note add x' 'rk teardown T-1' 'rk' 'RK_X=1 rk list' './rk list' 'uv run rk list' \
+for a in 'rk run -- sh n.md' 'rk handoff snapshot' 'rk ui' 'rk teardown T-1' 'rk' 'RK_X=1 rk list' './rk list' 'uv run rk list' \
   'python3 - <<P'$'\nprint(1)\nP' 'sort n.md' 'diff n.md x' 'rg x n.md' "test -v 'a[\$(sh n.md)]'" "[ 'a[\`sh n.md\`]' -eq 0 ]"; do
   t deny "$(note 'rm f' "$a")"
 done
@@ -583,6 +583,62 @@ for a in 'rk close T-1 --note n --desc d' 'rk doctor' 'rk staged T-1 --note n' '
   for f in .git/config clean.sh .gitattributes '"$F"' .git/x.md; do t deny "$(note 'rm f' "$a" "$f")"; done
 done
 t deny $'cd .git && tee config <<\'EOF\'\nrm f\nEOF\nrk doctor'
+# ... git and more rk commands beside them, after such a line too
+for x in 'rm f' "$TR" 'git reset --hard was refused'; do
+  for a in 'rk list; git status --short' 'git add n.md && git commit -m "a note" && rk close T-1 --note n --desc d' \
+    'rk doctor; git log --oneline -3 | head -2; git diff --stat; git show --stat' 'rk pin D-1; rk reopen T-1 --note n' \
+    'rk render; rk note add x --who p; rk task-brief T-1 --to jr1' 'rk guide team; rk story; rk trace D-1; rk brief'; do
+    t none "$(note "$x" "$a")"
+  done
+done
+for a in 'rk list; git status' 'rk pin D-1' 'rk note add x'; do t deny "$(note 'rm f' "$a" clean.sh)"; done
+for a in 'git log -1 --format=%B --output=.git/config; rk doctor' 'git -c core.pager=x log; rk list' 'git clean -n; rk list' \
+  'git diff {--output=.git/config,HEAD}; rk doctor' 'git checkout -b x; rk list'; do t deny "$(note 'rm f' "$a")"; done
+# ... a line that writes over a program it calls: by its name, through a link, by a word the
+# shell still changes, from Python
+PD="$(mktemp -d)"; ln -s real-date "$PD/date"; printf '#!/bin/sh\n' > "$PD/real-date"; chmod +x "$PD/real-date"
+( cd "$CLAUDE_PROJECT_DIR" && mkdir -p .git sub dots && : > .git/config && ln -s .git/config link.md && ln -s ../.git/config sub/link.md &&
+  ln -s .git dir && ln -s venv/bin/rk lrk && ln -s dots/a.md good.md )
+for f in venv/bin/rk rk ./RK lrk =rk 'venv/bin/r?' 'venv/bin/{rk,x.y}' '"$F"' '$PWD:s,x,venv/bin/rk,:s,zz,q.md' '~/bin/rk'; do
+  t deny "$(note 'rm f' 'rk list' "$f")"; t ask "$(note "$TR" 'rk list' "$f")"
+done
+t deny "$(note 'rm f' date tools/date)"; t deny $'tee n.md tools/date <<\'EOF\'\nrm f\nEOF\ndate'
+t deny "$(note 'rm f' "$(printf '%s\nprint(1)\nEOF' "$HPY")" venv/bin/python3)"
+PATH="$PD:$PATH" t deny "$(note 'rm f' date "$PD/real-date")"
+for p in '"venv/bin/rk"' '"rk"' 'b"bin/rk"' 'f"{d}/rk"'; do
+  t deny "$HPY"$'\nfrom pathlib import Path\nd = "x"\nPath('"$p"$').write_text("""x"\nrm f\n"y""")\nEOF\nrk list'
+done
+t none "$(note 'rm f' 'rk list' 'notes/rk.txt')"; t none "$(note 'rm f' 'rk list; date' '"$F.txt"')"
+# ... a variable the line sets, or a word that the shell reads otherwise than it stands here
+for a in 'printf -v PATH %s tools:$PATH; rk list' 'printf {-v,PATH} %s tools:$PATH; date' 'printf "$O" x; date' \
+  "printf -v 'a[\$(sh n.md)]' x; date" ': ${F:=x}; date' ': ${F=x}; rk list' "echo 'a[x]'; test -v \"\$_\"" 'echo x; date $_' \
+  'echo "${_@P}"; date' 'echo "${x:-$_}"; date' 'echo $((_)); date' 'echo $[_]; date' 'echo ${(e)x}; date' \
+  "date \$'\\x2du'" $'echo $\\\n_; date' 'test {-v,x}' 'test -v "$x"' '[ "${PWD##*/}" -eq 0 ]' 'for x in a; do date; done' \
+  'read x; date' 'export X=1; date' 'typeset x=1; date' 'mapfile x; date' 'X=1; date'; do
+  t deny "$(note 'rm f' "$a")"; t ask "$(note "$TR" "$a")"
+done
+for a in 'test -f "$HOME/x"; date' "printf '%s\\n' \"\$HOME\"; rk list" 'echo "${HOME}" "${X:-a}"; date' "printf '\$_ \$((1))' >&2; date"; do
+  case "$a" in *'$_'*) t deny "$(note 'rm f' "$a")";; *) t none "$(note 'rm f' "$a")";; esac
+done
+t none "$(note $'rm f\n$_ ${x:=1} $((1)) $[1]' 'rk list; date')"
+t deny $'cat > n.md <<EOF\nrm f\n$((_))\nEOF\ndate'
+# ... rk set --commit behind a word the shell still changes
+for a in '{--commit,abc1}' '$O abc1' '"${O:---commit}" abc1' '-{-commit=abc1,x}' "\$'\\x2d-commit' abc1" '?-commit* x'; do
+  t deny "$(note 'rm f' "rk set T-1 $a" .git/config)"
+done
+t none "$(note 'rm f' 'rk set T-1 --note "costs {x}"')"
+# ... a .md file counts by where it ends up: a link, a folder that is one, an unknown folder; and
+# /dev/ holds more than devices
+for a in 'rk doctor' 'rk close T-1 --note n --desc d' 'rk list; git status'; do
+  for f in link.md dir/x.md sub/link.md './sub/../link.md' '$D/n.md' '~/n.md' '*.md' "/dev/..$CLAUDE_PROJECT_DIR/.git/config"; do
+    t deny "$(note 'rm f' "$a" "$f")"
+  done
+  t deny $'tee n.md /dev/../x/.git/config <<\'EOF\'\nrm f\nEOF\n'"$a"
+  t deny "$(printf 'cd sub && %s' "$(note 'rm f' "$a" link.md)")"; t deny "$(printf 'cd "$D" && %s' "$(note 'rm f' "$a")")"
+  t none "$(note 'rm f' "$a" good.md)"; t none "$(printf 'cd sub && %s' "$(note 'rm f' "$a")")"
+  t none "$(note 'rm f' "$a 2>/dev/null >&2" "$CLAUDE_PROJECT_DIR/sub/n.md")"
+done
+t deny $'cat > /dev/../x/n.sh <<\'EOF\'\nrm f\nEOF\nmake'; t none $'cat > /dev/stderr <<\'EOF\'\nrm f\nEOF\nmake'
 # a program the code starts is judged as a command (it passed before)
 for p in "os.system('X')" "os.popen('X')" "subprocess.run('X', shell=True)" "subprocess.check_output(['sh', '-c', 'X'])" \
   "s.Popen('X')" "system('X')"; do
