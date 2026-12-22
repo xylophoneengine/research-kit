@@ -1341,8 +1341,9 @@ def _words(skel: str) -> list[tuple[bool, str]]:
 
 class _Cmd:
     """A simple command: its words, heredoc / here-string bodies, whether its input may
-    be something else than them (<, <&, <>, 0>&3, a pipe, or a heredoc on another
-    descriptor: 3<<EOF), whether a redirection writes a file,
+    be something else than them (<, <&, <>, 0>&3, a pipe, a heredoc on another
+    descriptor: 3<<EOF, a file whose name is a number), whether a redirection writes a
+    file,
     the files its redirections write, the operators right before it, and (filled in
     later) its argv."""
 
@@ -1390,6 +1391,8 @@ def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]
             fd = ""
             if cur.words and cur.words[-1].isascii() and cur.words[-1].isdigit():
                 fd = cur.words.pop()  # 2>&1: the fd number is no word
+                # `python3 3 > out` runs the file 3; after - it is only an argument
+                cur.reads = cur.reads or cur.words[-1:] != ["-"]
             redir = t
         else:
             redir = ""
@@ -1707,10 +1710,11 @@ def _py_harmless(text: str) -> bool:
     """Python code that can read and write files and print, but start no program,
     delete nothing and reach no other name: only PY_MODULES, PY_FROM and PY_ATTRS, no
     PY_REACH (an allowlist: what it does not know is not harmless). Not with an
-    encoding line: Python then reads other text than ast does here."""
+    encoding line (PEP 263: a comment alone on line 1 or 2): Python then reads other
+    text than ast does here."""
     tree: ast.AST | None = _py_tree(text)
     if tree is None or any(
-        re.search(r"coding[:=]", ln) for ln in text.split("\n")[:2]
+        re.match(r"\s*#.*coding[:=]", ln) for ln in text.split("\n")[:2]
     ):
         return False
     for n in ast.walk(tree):
@@ -1761,7 +1765,9 @@ def _harmless(c: _Cmd) -> bool:
     """`c` runs nothing that its line wrote or that a heredoc holds: SHOWS, a printing
     sed -n, or an isolated Python (-I: no module from the folder) whose only input is
     one heredoc of harmless code (not `reads`: zsh feeds a pipe and a heredoc both to
-    it). No assignment, wrapper or path before the command word."""
+    it). No assignment, wrapper or path before the command word. Limit: a file that
+    the line writes into Python's own folders (a .pth in site-packages) is loaded by
+    the next Python of the line, -I or not."""
     w: list[str] = c.words
     if not w or w != c.argv:
         return False

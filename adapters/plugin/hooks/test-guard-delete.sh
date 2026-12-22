@@ -553,6 +553,13 @@ t none "$(hp 'rm f' '' "python3 -I - 0<<'EOF' 2>&1")"
 for c in $'# coding: unicode_escape\n' $'#!x\n# -*- coding=utf-7 -*-\n'; do
   t deny $'python3 -I - <<\'EOF\'\n'"$c"$'# \\x0aimport os; os.remove(\'f\')\nEOF'
 done
+t none $'python3 -I - <<\'EOF\'\nfrom pathlib import Path\nt = Path("a").read_text(encoding="utf-8")\nt += """x"\nrm f\n"y"""\nEOF'
+# ... and when a number may be the script's name, not a descriptor (3 > out is not 3>out)
+for h in "python3 -I 3 > out <<'B'" "python3 -I '3' >out <<'B'" "python3 -I 0 <<'B'" "python3 -I 0 2>&1 <<'B'" \
+  "python3 -I 3 >out - <<'B'"; do
+  t deny $'cat > 3 <<\'A\''"$RMA$h"$'\nprint(1)\nB'
+done
+for h in "$HPY 2>&1" "python3 -I - 2>/dev/null <<'EOF'"; do t none "$(hp 'rm f' '' "$h")"; done
 # a program the code starts is judged as a command (it passed before)
 for p in "os.system('X')" "os.popen('X')" "subprocess.run('X', shell=True)" "subprocess.check_output(['sh', '-c', 'X'])" \
   "s.Popen('X')" "system('X')"; do
