@@ -1364,6 +1364,23 @@ def test_diff_blocks_cut_at_a_character_boundary() -> None:
         assert patch.endswith("é"), repr(patch[-3:])
 
 
+def test_api_diff_path_prefix_whatever_git_is_set_to() -> None:
+    """The page reads a file's path behind `a/` and `b/`: a user's `diff.noprefix` or
+    `diff.mnemonicPrefix` does not take them away."""
+    if no_git("test_api_diff_path_prefix_whatever_git_is_set_to"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, h2 = git_repo(tmp)
+        with serving(repo, [entry_line("T-1", commits=[h2])]) as base:
+            for name in ("noprefix", "mnemonicPrefix"):
+                git(repo, "config", f"diff.{name}", "true")
+                _status, got = get_diff(base, "/api/diff?id=T-1")
+                heads: list[str] = [str(f["header"]) for f in got["files"]]
+                assert heads and all(
+                    re.match(r"diff --git a/(.+) b/(.+)$", h) for h in heads), heads
+                git(repo, "config", "--unset", f"diff.{name}")
+
+
 def test_api_diff_branch_git_failure_note() -> None:
     """DB-108 F3: a failing `git diff <base>...<branch>` (base not in the checkout)
     is not silent: source branch, no blocks, a note naming the range."""

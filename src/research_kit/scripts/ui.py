@@ -74,6 +74,7 @@ DIFF_BLOCK_BYTES: int = 100_000
 DIFF_TOTAL_BYTES: int = 2_000_000
 DIFF_OPTIONS: tuple[str, ...] = (
     "--no-color", "--no-textconv", "--no-ext-diff", "--relative", "-M",
+    "--src-prefix=a/", "--dst-prefix=b/",
 )
 # A write to a socket whose peer is gone. macOS is said to report EPROTOTYPE or
 # EINVAL for it instead of EPIPE / ECONNRESET (not reproduced here; covered by
