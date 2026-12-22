@@ -37,6 +37,7 @@ os.environ.pop("RK_VIBE_PID", None)
 _NET: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
 if sys.argv[1:2] != ["--worker"]:  # a worker shares its parent test's index dir
     os.environ["RK_INDEX_DIR"] = str(Path(_NET.name) / "net")
+    os.environ["XDG_CACHE_HOME"] = str(Path(_NET.name) / "cache")  # as test_ledger
     os.environ.pop("RK_INDEX_FTS", None)
 
 
@@ -745,6 +746,42 @@ def test_double_number_rebuilds() -> None:  # T-501
             ledger.REPAIR = False
             ledger.MENDED.clear()
             con.close()
+
+
+def test_index_of_another_computer() -> None:  # T-541
+    """A cloud folder brings the other computer's index file along with, before or after
+    its ledger, for a project at the same path: its rows count only for the lines that
+    are in this ledger too."""
+    def task(n: int, eid: str, title: str) -> dict[str, object]:
+        return add(n, eid, "task", title, "open")
+
+    with repo_dir() as repo:
+        fixture(repo)
+        path: Path = repo / "pm" / "ledger.jsonl"
+        base: bytes = path.read_bytes()
+        db: Path = rkindex.index_dir(repo) / rkindex.INDEX_FILE
+        for theirs, how in (
+            ([], "tail"),  # older: all of it stands in this ledger
+            ([task(20, "T-9", "written there")], "rebuild"),  # ends at a line end here
+            ([task(20 + k, f"T-{9 + k}", f"there {k}") for k in range(9)], "rebuild"),
+        ):
+            path.write_bytes(base)
+            if theirs:
+                put(repo, theirs)
+            rkindex.open_index(repo).close()
+            index: bytes = db.read_bytes()
+            path.write_bytes(base)
+            put(repo, [task(20, "T-9", "written here!"), task(21, "T-20", "more")])
+            rkindex.open_index(repo).close()  # the index of this computer
+            db.write_bytes(index)
+            con: sqlite3.Connection = rkindex.open_index(repo, sync=False)
+            try:
+                assert rkindex.sync(con, repo) == how, theirs
+                assert dump(con) == fresh_dump(repo), theirs
+                got: dict[str, object] | None = rkindex.entry(con, "T-9")
+                assert got is not None and got["title"] == "written here!", got
+            finally:
+                con.close()
 
 
 def test_same_length_edit_rebuilds() -> None:

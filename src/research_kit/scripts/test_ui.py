@@ -48,6 +48,9 @@ os.environ.pop("CODEX_THREAD_ID", None)  # a Codex shell sets it; read by the co
 os.environ.pop("OPENCODE_SESSION_ID", None)  # an opencode shell sets it; same
 os.environ.pop("VIBE_SESSION", None)  # a Vibe shell sets it; rk looks the id up
 os.environ.pop("RK_VIBE_PID", None)
+# rk keeps the lines it wrote in its cache folder: never the real ~/.cache
+_CACHE: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
+os.environ["XDG_CACHE_HOME"] = _CACHE.name
 
 # main() writes a state file: never into the real ~/.cache, whatever a test does.
 _STATE_ROOT: str = tempfile.mkdtemp(prefix="rk-ui-state-")

@@ -749,6 +749,7 @@ def mended(repo: Path, events: list[tuple[int, dict[str, object]]]) -> bool:
 
 
 TOLD_DAYS: int = 14  # a number that changed longer ago is no news (quiet new clones)
+LATER: str = "! "  # before a line in the told file that the user has yet to read
 
 
 def _moved_line(numbers: list[str], title: object, now: str) -> str:
@@ -817,12 +818,17 @@ def untold(repo: Path) -> dict[str, str]:
     -> the key `told` keeps: the receipts of the repairs of this run (MENDED, taken
     out; key "") and each entry that got another number in the last TOLD_DAYS days, on
     whichever computer; then the lines of those days that may mean another entry than
-    they count for (`_guess_lines`). Only the receipts when `told` could not keep it."""
+    they count for (`_guess_lines`). Only the receipts when `told` could not keep it.
+    Before these: what `join_copies` did or left alone, and lines that are gone
+    (`_untold_gone`)."""
     out: dict[str, str] = dict.fromkeys(MENDED, "")
     MENDED.clear()
     path: Path | None = _told_file(repo)
+    kept: set[str] = set(_told_keys(path)) if path else set()
+    out.update((k[len(LATER):], k) for k in sorted(kept) if k.startswith(LATER))
     try:
         raw: bytes = (repo / LEDGER_REL).read_bytes()
+        out.update(_untold_gone(repo, raw, kept))
         if path is None or b'"renumber"' not in raw:
             return out
         lines: list[bytes] = raw.split(b"\n")
@@ -833,7 +839,6 @@ def untold(repo: Path) -> dict[str, str]:
         if not moves:
             return out
         since: float = time.time() - TOLD_DAYS * 86400
-        kept: set[str] = set(_told_keys(path))
         new: dict[str, str] = {}  # key -> the number the entry has now
         for _, ev in _renumbered(moves):
             now: str = str(ev["id"])
@@ -870,16 +875,301 @@ def untold(repo: Path) -> dict[str, str]:
 
 def told(repo: Path, keys: Iterable[str]) -> None:
     """Keeps that this computer's user was told `keys` (`untold`)."""
+    new: set[str] = {k for x in keys for k in x.split("\n") if k}
+    waited: set[str] = {k for k in new if k.startswith(LATER)}
+    _keep(repo, new - waited, waited)
+
+
+def _keep(repo: Path, more: set[str], less: set[str]) -> None:
+    """Puts `more` into the told file and takes `less` out."""
     path: Path | None = _told_file(repo)
-    new: list[str] = [k for x in keys for k in x.split("\n") if k]
-    if path is None or not new:
-        return
+    if path is not None and (more or less):
+        keys: list[str] = sorted({*_told_keys(path), *more} - less)
+        _write_cache(path, json.dumps(keys).encode("ascii"))
+
+
+def _write_cache(path: Path, data: bytes) -> None:
+    """Replaces a file in rk's cache folder. One that cannot be written stays as it
+    is: at worst something is told once more, or not at all."""
     tmp: Path = path.with_suffix(f".{os.getpid()}.tmp")
     try:
-        write_utf8(tmp, json.dumps(sorted({*_told_keys(path), *new})))
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError:
+        return
+    try:
+        tmp.write_bytes(data)
         replace_file(tmp, path)
-    except OSError:  # it is told once more
+    except OSError:
         tmp.unlink(missing_ok=True)
+
+
+# ---- a second ledger file in a cloud folder (T-541, D-646) -------------------
+# Two computers write before a sync, and the service keeps both versions: one as the
+# ledger, one beside it. Lines only the second one holds are appended; `on`, "a line
+# counts once" and "the later change counts" do the rest. Nothing is deleted.
+
+COPIES_REL: str = "pm/waste/ledger-copies"  # where a joined file goes
+SETTLE_S: float = 3.0  # a file that changed later than this may still be written
+WROTE_MAX: int = 500  # lines this computer wrote that it can say are gone
+
+
+def _second_files(repo: Path) -> list[Path]:
+    """The files in pm/ whose names say they may be a second version of the ledger:
+    Dropbox, iCloud, OneDrive, Google Drive, Syncthing and others all keep the start
+    and the end of the name. What is in them decides (`_own_lines`)."""
+    ledger: Path = repo / LEDGER_REL
+    try:
+        with os.scandir(ledger.parent) as found:
+            return sorted(
+                ledger.parent / x.name for x in found
+                if x.name.startswith(ledger.stem) and x.name.endswith(ledger.suffix)
+                and x.name != ledger.name and x.is_file(follow_symlinks=False)
+            )
+    except OSError:
+        return []
+
+
+def _first(raw: bytes) -> bytes:
+    """The first line of a ledger: the same in every version of it."""
+    end: int = raw.find(b"\n")
+    return (raw if end < 0 else raw[:end]).strip()
+
+
+def _repaired(raw: bytes) -> tuple[bytes, dict[str, Entry]]:
+    """The ledger `raw` with the renumber lines it needs behind it, and its entries."""
+    raw += _line_bytes(raw, _repair_lines(_rows(raw), "rk")[0])
+    return raw, fold(_parse(raw))
+
+
+def _own_lines(raw: bytes, copy: bytes) -> tuple[list[bytes], str]:
+    """(the lines of the second file `copy` that the ledger `raw` does not hold, why
+    they cannot be joined: "" when they can)."""
+    have: set[bytes] = {x.strip() for x in raw.split(b"\n")}
+    own: list[bytes] = [
+        x for x in dict.fromkeys(y.strip() for y in copy.split(b"\n"))
+        if x and x not in have
+    ]
+    if not own:
+        return own, ""
+    if _first(copy) != _first(raw):
+        return own, "it does not start like the ledger, so it may be another project's"
+    try:
+        _repaired(copy)
+    except LedgerError as err:
+        why: str = str(err).removeprefix(LEDGER_REL).removesuffix(f"; {_hint()}")
+        why = re.sub(r"^:(\d+): ", r"line \1: ", why).lstrip(": ")
+        last: int = copy.count(b"\n") + 1
+        if why == f"line {last}: not a JSON line":  # no line end behind it either
+            why = "its last line is not finished"
+        return own, why
+    return own, ""
+
+
+def _quoted(path: Path) -> str:
+    """The file's name for a message, on one line whatever is in it."""
+    return json.dumps(path.name, ensure_ascii=False)
+
+
+def _put_aside(repo: Path, copy: Path) -> str:
+    """Moves a joined file to COPIES_REL, never over another one; where it is now."""
+    folder: Path = repo / COPIES_REL
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for n in itertools.count(1):
+            to: Path = folder / (copy.name if n == 1 else f"{copy.name}.{n}")
+            try:
+                to.open("xb").close()  # the name is taken, by us
+            except FileExistsError:
+                continue
+            try:
+                replace_file(copy, to)
+            except OSError:
+                to.unlink()  # our empty file, not a joined one
+                raise
+            break
+    except OSError as err:
+        return f"which could not be moved and stays in pm/ ({err.strerror})"
+    return f"now in {COPIES_REL}/"
+
+
+def _join(repo: Path, copy: Path) -> tuple[str, str]:
+    """Joins one second file: (its receipt, ""), or ("", why it is left alone). ("", "")
+    when it has no line of its own, and when the next command has to try again: the
+    ledger itself cannot be read, or the service changed one of the two files
+    meanwhile. The move comes last, when the lines are on disk in the file that is
+    pm/ledger.jsonl now."""
+    path: Path = repo / LEDGER_REL
+    with path.open("ab+") as fh:
+        _lock(fh)
+        try:
+            fh.seek(0)
+            raw: bytes = fh.read()
+            was: os.stat_result = copy.stat()
+            own, why = _own_lines(raw, copy.read_bytes())
+            if why or not own:
+                return "", why
+            both: bytes = raw if raw.endswith(b"\n") else raw + b"\n"
+            try:
+                new, state = _repaired(both + b"\n".join(own) + b"\n")
+            except LedgerError:
+                return "", ""
+            fh.write(new[len(raw):])
+            fh.flush()
+            os.fsync(fh.fileno())
+            now: os.stat_result = copy.stat()
+            if not os.path.samestat(os.fstat(fh.fileno()), path.stat()) or (
+                (was.st_size, was.st_mtime_ns) != (now.st_size, now.st_mtime_ns)
+            ):
+                return "", ""
+            where: str = _put_aside(repo, copy)
+            write_status(repo, state, after_write=True)
+        finally:
+            _unlock(fh)
+    adds: int = sum(json.loads(x).get("ev") == "add" for x in own)
+    sets: int = len(own) - adds
+    what: list[str] = [f"{adds} {'entry' if adds == 1 else 'entries'}"] * bool(adds)
+    what += [f"{sets} change{'s' * (sets != 1)}"] * bool(sets)
+    return (
+        f"a second ledger file was joined: {' and '.join(what)} from "
+        f"{_quoted(copy)}, {where}"
+    ), ""
+
+
+def join_copies(repo: Path) -> list[str]:
+    """Joins every second ledger file in pm/ that has lines of its own; a receipt for
+    each. rk's main calls it before a command, never under the ledger's lock. What the
+    user should read, a file that is left alone too, waits in the told file (LATER)
+    until a command or a hook has shown it."""
+    said: list[str] = []
+    more: set[str] = set()
+    path: Path | None = None
+    for copy in _second_files(repo):
+        path = path or _told_file(repo)
+        try:
+            st: os.stat_result = copy.stat()
+            age_s: list[float] = [time.time() - t for t in (st.st_mtime, st.st_ctime)]
+            left: str = (
+                f"left {kit_version()} {copy.name} {st.st_size} {st.st_mtime_ns}"
+            )
+            if any(0 <= x < SETTLE_S for x in age_s) or (
+                path is not None and left in _told_keys(path)
+            ):
+                continue
+            receipt, why = _join(repo, copy)
+        except OSError:  # it is gone, or the ledger cannot be written
+            continue
+        if receipt:
+            said.append(receipt)
+            more.add(LATER + receipt)
+        elif why:
+            text: str = f"{_quoted(copy)} in pm/ was not joined to the ledger: {why}"
+            more |= {left, LATER + text}
+    _keep(repo, more, set())
+    return said
+
+
+def _left_files(repo: Path, raw: bytes) -> list[str]:
+    """For rk doctor: each second file that is still there, and why."""
+    out: list[str] = []
+    for copy in _second_files(repo):
+        try:
+            own, why = _own_lines(raw, copy.read_bytes())
+        except OSError as err:
+            own, why = [], f"it cannot be read ({err.strerror})"
+        if own and not why:
+            why = (
+                f"{len(own)} line{'s' * (len(own) != 1)} of its own, joined by the "
+                "next rk command"
+            )
+        out.append(f"{_quoted(copy)}: {why or 'no line of its own: a backup'}")
+    return out
+
+
+def _wrote_file(repo: Path, raw: bytes) -> Path | None:
+    """The file with the lines this computer wrote into the ledger `raw`; None without
+    a home. A new project at the place of an old one has another first line, and so a
+    file of its own."""
+    folder: Path | None = cache_folder()
+    name: bytes = os.fsencode((repo / LEDGER_REL).resolve()) + b"\n" + _first(raw)
+    key: str = hashlib.sha256(name).hexdigest()[:16]
+    return folder / "wrote" / f"{key}.jsonl" if folder else None
+
+
+def _wrote(repo: Path, raw: bytes, data: bytes) -> None:
+    """Keeps the lines `data`, just written behind the ledger `raw`, and those before
+    them, WROTE_MAX in all, for `_gone_lines`. Under the ledger's lock."""
+    path: Path | None = _wrote_file(repo, raw or data)
+    if path is None:
+        return
+    try:
+        old: bytes = path.read_bytes()
+    except OSError:
+        old = b""
+    lines: list[bytes] = (old + data.lstrip(b"\n")).splitlines(keepends=True)
+    _write_cache(path, b"".join(lines[-WROTE_MAX:]))
+
+
+def _gone_lines(repo: Path, raw: bytes) -> list[bytes]:
+    """The lines this computer wrote (`_wrote`) that neither the ledger `raw` nor a
+    second file holds: the service kept another version. None where git tracks the
+    ledger: a branch switch takes lines away on purpose."""
+    path: Path | None = _wrote_file(repo, raw)
+    try:
+        gone: list[bytes] = path.read_bytes().splitlines() if path else []
+    except OSError:
+        return []
+    for file in (None, *_second_files(repo)):
+        if not gone:
+            return []
+        try:
+            text: bytes = raw if file is None else file.read_bytes()
+        except OSError:
+            continue
+        have: set[bytes] = {x.strip() for x in text.split(b"\n")}
+        gone = [x for x in gone if x not in have]
+    return [] if gone and git_tracked(repo, LEDGER_REL) else gone
+
+
+def _ids_in(lines: list[bytes]) -> str:
+    """The entries that ledger lines are about, nine at most."""
+    some: re.Pattern[bytes] = re.compile(rb'"id": "([A-Z]+-[0-9]+)"')
+    ids: list[str] = list(dict.fromkeys(
+        m[1].decode("ascii") for x in lines if (m := some.search(x))
+    ))
+    more: str = f" and {len(ids) - 9} more" if len(ids) > 9 else ""
+    return ", ".join(ids[:9]) + more
+
+
+def _untold_gone(repo: Path, raw: bytes, kept: set[str]) -> dict[str, str]:
+    """What the user does not know yet of `_gone_lines`, as in `untold`. Looks only
+    when the ledger changed since the last look found nothing new: then the kept file
+    has the ledger's time."""
+    path: Path | None = _wrote_file(repo, raw)
+    try:
+        st: os.stat_result = (repo / LEDGER_REL).stat()
+        if path is None or st.st_size != len(raw) or (
+            path.stat().st_mtime_ns == st.st_mtime_ns
+        ):
+            return {}
+        new: dict[str, bytes] = {
+            f"gone {hashlib.sha256(x).hexdigest()[:16]}": x
+            for x in _gone_lines(repo, raw)
+        }
+        new = {k: x for k, x in new.items() if k not in kept}
+        if not new:
+            os.utime(path, ns=(st.st_mtime_ns, st.st_mtime_ns))
+            return {}
+    except OSError:  # this computer wrote nothing yet
+        return {}
+    s, are, them, their = ("", "is", "it", "its") if len(new) == 1 else (
+        "s", "are", "them", "their"
+    )
+    return {
+        f"{len(new)} ledger line{s} that this computer wrote {are} gone from "
+        f"{LEDGER_REL} ({_ids_in([*new.values()])}): the cloud service may have kept "
+        f"another version of the file. rk does not put {them} back; {their} text: "
+        f"{path}": "\n".join(new)
+    }
 
 
 def _check_files(val: object, n: int) -> list[dict[str, object]]:
@@ -1565,6 +1855,8 @@ def append(
             fh.flush()
             written = True
             os.fsync(fh.fileno())
+            if REPAIR:  # under rk, which tells when they are gone (`_untold_gone`)
+                _wrote(repo, raw, data)
             write_status(repo, new_state, after_write=True)
         finally:
             if not written and undo is not None:
@@ -6099,6 +6391,12 @@ G_GUESS: str = (
     "line of an older kit that does not say which of two entries it means (rk goes by "
     "its session, else by the order; nothing to do when it is right)"
 )
+G_COPY: str = "second ledger file in pm/ (rk deletes none; one without use can go)"
+G_GONE: str = (
+    "ledger lines this computer wrote are gone (another version of the file took its "
+    "place; put an older one from the cloud service beside it, as pm/ledger-old.jsonl: "
+    "rk joins it)"
+)
 G_WASTE_GONE: str = (
     "ref into the waste folder, file gone (rk set ID --ref-drop PATH)"
 )
@@ -6945,6 +7243,10 @@ def _findings(
         guessed: list[Guess] = []
         _renumbered(rows, guessed)
         out += [(False, G_GUESS, x) for x in _guess_lines(state, guessed)]
+        out += [(False, G_COPY, x) for x in _left_files(repo, raw)]
+        if gone := _gone_lines(repo, raw):
+            out.append((False, G_GONE, f"{len(gone)} line{'s' * (len(gone) != 1)} "
+                        f"({_ids_in(gone)}), text: {_wrote_file(repo, raw)}"))
     if only is not None:
         for e in entries:
             if not (e.type == "decision" and e.stage == only and e.status == "done"

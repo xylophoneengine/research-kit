@@ -12,6 +12,7 @@ import io
 import itertools
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -13267,6 +13268,560 @@ def test_bad_renumber_line() -> None:
             )
             code, out = lrun(repo, "list")
             assert code == 1 and "pm/ledger.jsonl:2: a renumber line needs" in out, out
+
+
+# ---- a second ledger file in a cloud folder (T-541, D-646) -------------------
+
+# how the services name the second copy of a file two computers changed (OneDrive and
+# Google Drive do not document it: as their users report it)
+COPY_NAMES: tuple[str, ...] = (
+    "ledger (conflicted copy 2026-12-22 183000).jsonl",  # a self-hosted service
+    "ledger (Ann's conflicted copy 2026-12-22).jsonl",  # Dropbox
+    "ledger 2.jsonl",  # iCloud Drive
+    "ledger-ANNS-PC.jsonl",  # OneDrive
+    "ledger (1).jsonl", "ledger[Conflict].jsonl",  # Google Drive
+    "ledger.sync-conflict-20261222-183000-ABCDEFG.jsonl",  # Syncthing
+)
+JOINED: str = "a second ledger file was joined: "
+LEFT: str = "was not joined to the ledger: "
+GONE: str = "that this computer wrote"
+
+
+@contextlib.contextmanager
+def settled(seconds: float = 0.0) -> Iterator[None]:
+    """How long a second file must rest; 0: one just written is joined at once."""
+    real: float = L.SETTLE_S
+    L.SETTLE_S = seconds
+    try:
+        yield
+    finally:
+        L.SETTLE_S = real
+
+
+def two_folders(root: Path) -> tuple[Path, Path]:
+    """A and B: one project with one entry (DB-1), in the cloud folder of each of two
+    computers; no git."""
+    a: Path = new_repo(root / "A")
+    rk_run(a, "add", "debt", "base", "--desc", "d")
+    b: Path = root / "B" / "repo"
+    shutil.copytree(a, b)
+    return a, b
+
+
+def ledger_bytes(repo: Path) -> bytes:
+    return (repo / L.LEDGER_REL).read_bytes()
+
+
+def put_file(path: Path, raw: bytes) -> None:
+    """As a cloud service writes: a temp file, then a rename over the old one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp: Path = path.with_name(".sync-tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, path)
+
+
+def second_files(repo: Path) -> list[str]:
+    return sorted(
+        x.name for x in (repo / "pm").glob("ledger*.jsonl") if x.name != "ledger.jsonl"
+    )
+
+
+def moved_files(repo: Path) -> dict[str, bytes]:
+    return {x.name: x.read_bytes() for x in (repo / L.COPIES_REL).glob("*")}
+
+
+def test_second_file_is_joined() -> None:
+    """Both log T-1 and D-1; the service puts one ledger beside the other, under the
+    name each service gives. One command later all entries are there, each decision
+    points to its own task, no line was changed, and the file is moved, not lost."""
+    for k, name in enumerate(COPY_NAMES):
+        with tempfile.TemporaryDirectory() as d, clock(), settled():
+            a, b = two_folders(Path(d))
+            here, there = (a, b) if k % 2 else (b, a)
+            for repo, who in ((a, "one"), (b, "two")):
+                log_task(repo, f"task {who}")
+                rk_run(repo, "add", "decision", f"decision {who}", "--owner", "user",
+                       "--then", "T-1", "--because", "x", "--desc", "d")
+                rk_run(repo, "set", "T-1", "--owner", who)
+            old, copy = ledger_bytes(here), ledger_bytes(there)
+            put_file(here / "pm" / name, copy)
+            out: str = rk_run(here, "list")
+            say: str = (
+                f'{JOINED}2 entries and 1 change from "{name}", now in '
+                "pm/waste/ledger-copies/\n"
+            )
+            assert out.count(say) == 1, out
+            assert 'two entries were T-1: "task two" (added later) is now T-2' in out
+            new: bytes = ledger_bytes(here)
+            assert new.startswith(old), "a line changed"
+            lines: list[bytes] = new.splitlines()
+            assert len(lines) == len(set(lines)), "a line twice"
+            assert set(copy.splitlines()) <= set(lines), "a line lost"
+            assert second_files(here) == [] and moved_files(here) == {name: copy}
+            assert {k: v for k, v in view(here).items() if k != "base"} == {
+                "task one": ("T-1", "open", [], None, "one"),
+                "task two": ("T-2", "open", [], None, "two"),
+                "decision one": ("D-1", "done", ["T-1"], "T-1", "user"),
+                "decision two": ("D-2", "done", ["T-2"], "T-2", "user"),
+            }, view(here)
+            assert "task two" in (here / L.STATUS_REL).read_text()
+            out = rk_run(here, "list")
+            assert JOINED not in out and "two entries" not in out, out
+            assert ledger_bytes(here) == new
+            assert "HARD" not in rk_run(here, "doctor")
+            put_file(there / L.LEDGER_REL, new)  # the service brings it over
+            out = rk_run(there, "list")
+            assert "is now T-2" in out and JOINED not in out and GONE not in out, out
+            assert view(there) == view(here)
+
+
+def test_every_command_joins() -> None:
+    """Whatever runs first after the sync joins the file, also a command that writes
+    and one that asks an index that was up to date."""
+    for argv in (
+        ("list",), ("find", "other"), ("show", "T-1"), ("recent",), ("doctor",),
+        ("search", "other"), ("story",), ("trace", "T-1"), ("brief",), ("render",),
+        ("close", "T-1", "--note", "ok", "--desc", "d", "--checked", "c"),
+        ("add", "debt", "more", "--desc", "d"), ("trail",), ("note", "list"),
+    ):
+        with tempfile.TemporaryDirectory() as d, settled():
+            a, b = two_folders(Path(d))
+            log_task(b, "other")
+            rk_run(a, "find", "other")
+            put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
+            out: str = rk_run(a, *argv)
+            assert out.count(f'{JOINED}1 entry from "ledger 2.jsonl", now in') == 1, (
+                argv, out
+            )
+            assert "T-1" in L.load(a) and "other" in rk_run(a, "find", "other"), argv
+
+
+def test_a_join_by_a_hook_is_told_later() -> None:
+    with tempfile.TemporaryDirectory() as d, settled():
+        a, b = two_folders(Path(d))
+        log_task(b, "other")
+        put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
+        with env(RK_HOOK_CALL="1"):  # its stderr is dropped
+            assert JOINED not in rk_run(a, "list")
+            assert second_files(a) == [] and "T-1" in L.load(a)
+            assert rk_run(a, "session-start").count(JOINED) == 1
+        assert JOINED not in rk_run(a, "list") + rk_run(a, "session-start")
+        log_task(b, "other")  # the same words again are a new event
+        put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
+        assert rk_run(a, "list").count(JOINED) == 1
+        with env(XDG_CACHE_HOME=str(a / L.LEDGER_REL)):  # nothing can be kept there
+            log_task(b, "more")
+            put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
+            assert rk_run(a, "list").count(JOINED) == 1
+            assert JOINED not in rk_run(a, "list")
+        assert len(moved_files(a)) == 3, "a moved file was overwritten"
+
+
+def test_both_computers_join_at_once() -> None:
+    """Each finds the other's ledger beside its own and joins it before the next sync;
+    then their two results meet the same way. Both end at the same entries."""
+    with tempfile.TemporaryDirectory() as d, clock(), settled():
+        a, b = two_folders(Path(d))
+        for repo in (a, b):
+            log_task(repo, f"task {repo.parent.name}")
+            log_decision(repo, f"decision {repo.parent.name}", "--link", "T-1")
+        of_a, of_b = ledger_bytes(a), ledger_bytes(b)
+        put_file(a / "pm/ledger 2.jsonl", of_b)
+        put_file(b / "pm/ledger 2.jsonl", of_a)
+        for repo in (a, b):
+            assert JOINED in rk_run(repo, "list")
+        assert view(a) == view(b) and len(view(a)) == 5, (view(a), view(b))
+        assert ledger_bytes(a) != ledger_bytes(b)
+        put_file(b / "pm/ledger 3.jsonl", ledger_bytes(a))  # A's version is second
+        assert f"{JOINED}2 changes from " in rk_run(b, "list")
+        put_file(a / L.LEDGER_REL, ledger_bytes(b))
+        out: str = rk_run(a, "list")
+        assert JOINED not in out and GONE not in out, out
+        assert view(a) == view(b) and len(view(a)) == 5, (view(a), view(b))
+        assert ledger_bytes(a) == ledger_bytes(b)
+        assert "HARD" not in rk_run(a, "doctor")
+
+
+def test_second_file_that_stays() -> None:
+    """A backup, another project's ledger, one that rk cannot read, one whose last line
+    is not finished: not touched. One line says so (not for a backup), once; doctor
+    always names it, softly."""
+    with tempfile.TemporaryDirectory() as d, settled():
+        a, b = two_folders(Path(d))
+        log_task(b, "other")
+        full: bytes = ledger_bytes(b)
+        foreign: Path = new_repo(Path(d) / "C")
+        log_task(foreign, "of another project")
+        newer: bytes = json.dumps(
+            {**raw_line("DB-1", "10:00", "merge"), "kit": "99.0.0"}
+        ).encode()
+        files: dict[str, tuple[bytes, str]] = {
+            "ledger-backup.jsonl": (ledger_bytes(a), ""),
+            "ledger copy.jsonl": (ledger_bytes(a)[:-1], ""),  # no line end: the same
+            "ledger (1).jsonl": (
+                ledger_bytes(foreign),
+                "it does not start like the ledger, so it may be another project's",
+            ),
+            "ledger 2.jsonl": (full + b"<<<<<<< x\n{}\n", "line 3: not a JSON line"),
+            "ledger 3.jsonl": (full[:-9], "its last line is not finished"),
+            "ledger 4.jsonl": (full + newer + b"\n", "line 3 was written by kit 99.0"),
+            "ledger 5.jsonl": (b"", ""),
+        }
+        for name, (raw, _) in files.items():
+            (a / "pm" / name).write_bytes(raw)
+        (a / "pm/ledger-link.jsonl").symlink_to(b / L.LEDGER_REL)
+        (a / "pm/ledger-dir.jsonl").mkdir()
+        put_file(a / "pm/kinds/ledger 2.jsonl", full)
+        old: bytes = ledger_bytes(a)
+        out: str = rk_run(a, "list")
+        for name, (_, why) in files.items():
+            assert out.count(f'"{name}" in pm/ {LEFT}{why}') == bool(why), (name, out)
+        assert out.count(LEFT) == 4 and JOINED not in out, out
+        assert LEFT not in rk_run(a, "list") + rk_run(a, "session-start")
+        assert ledger_bytes(a) == old and moved_files(a) == {}
+        assert all((a / "pm" / n).read_bytes() == raw for n, (raw, _) in files.items())
+        code, text = doctor(a)
+        found: list[str] = group(text, L.G_COPY)
+        assert code == 0 and len(found) == len(files), text
+        for name, (_, why) in files.items():
+            line: str = next(x for x in found if x.startswith(f'"{name}": '))
+            assert (why or "no line of its own") in line, (name, line)
+        with (a / "pm/ledger 3.jsonl").open("ab") as fh:  # the service goes on
+            fh.write(full[-9:])
+        assert f'{JOINED}1 entry from "ledger 3.jsonl"' in rk_run(a, "list")
+        with (a / L.LEDGER_REL).open("ab") as fh:  # the ledger itself is broken
+            fh.write(b"<<<<<<< x\n")
+        (a / "pm/ledger 6.jsonl").write_bytes(full + json.dumps(
+            raw_line("DB-1", "10:00", note="x")
+        ).encode())
+        code, out = rk._inproc(["list", "--repo", str(a)], True)
+        assert code == 1 and "pm/ledger.jsonl:3: not a JSON line" in out, out
+        assert LEFT not in out and JOINED not in out, out
+
+
+def test_joined_file_that_cannot_be_moved() -> None:
+    """The service holds it open (Windows): it is joined all the same, once; the receipt
+    says where it is, and no empty file stands for it in the waste folder."""
+    real: Callable[[Path, Path], None] = L.replace_file
+
+    def held(src: Path, dst: Path) -> None:
+        if src.name == "ledger 2.jsonl":
+            raise PermissionError(errno.EACCES, "held open")
+        real(src, dst)
+
+    with tempfile.TemporaryDirectory() as d, settled():
+        a, b = two_folders(Path(d))
+        log_task(b, "other")
+        put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
+        L.replace_file = held
+        try:
+            out: str = rk_run(a, "list")
+            again: str = rk_run(a, "list")
+        finally:
+            L.replace_file = real
+        assert f'{JOINED}1 entry from "ledger 2.jsonl", which could not be moved' in out
+        assert "stays in pm/ (held open)" in out and JOINED not in again, (out, again)
+        assert "T-1" in L.load(a) and second_files(a) == ["ledger 2.jsonl"]
+        assert moved_files(a) == {}, moved_files(a)
+
+
+def test_second_file_that_is_still_written() -> None:
+    """One that changed within the last seconds waits for the next command, silently;
+    a time in the future (another clock) does not make it wait for ever. While it
+    waits, its lines do not count as gone."""
+    with tempfile.TemporaryDirectory() as d:
+        a, b = two_folders(Path(d))
+        log_task(a, "A's")
+        log_task(b, "B's")
+        mine: bytes = ledger_bytes(a)
+        put_file(a / "pm/ledger 2.jsonl", mine)
+        put_file(a / L.LEDGER_REL, ledger_bytes(b))
+        out: str = rk_run(a, "list")
+        assert not any(x in out for x in (JOINED, LEFT, GONE)), out
+        assert second_files(a) == ["ledger 2.jsonl"]
+        assert ledger_bytes(a) == ledger_bytes(b)
+        assert '"ledger 2.jsonl": 1 line of its own, joined by the next' in rk_run(
+            a, "doctor"
+        )
+        later: float = time.time() + 86400
+        os.utime(a / "pm/ledger 2.jsonl", (later, later))
+        with settled(0.05):
+            time.sleep(0.06)
+            assert JOINED in rk_run(a, "list")
+        assert {"A's", "B's"} <= set(view(a))
+
+
+def test_joined_lines_stand_at_their_time() -> None:
+    """The clocks differ: a joined line keeps its time and counts at it, wherever it
+    stands in the file; what this computer writes next counts after it."""
+    with tempfile.TemporaryDirectory() as d, settled():
+        a: Path = new_repo(Path(d))
+        base: dict[str, object] = raw_add("T-1", "10:00", "base")
+        write_lines(a, base, raw_line("T-1", "10:05", owner="ann"),
+                    raw_line("T-1", "10:06", note="A's, older"))
+        copy: Path = a / "pm/ledger 2.jsonl"
+        lines: tuple[dict[str, object], ...] = (
+            raw_line("T-1", "10:03", owner="bob"),  # older: ann stays
+            raw_line("T-1", "10:20", note="B's, newer"),
+            raw_add("T-2", "09:00", "B's, clock behind"),
+            raw_line("T-1", "09:30", desc="before its entry was added"),
+        )
+        copy.write_text("".join(json.dumps(x) + "\n" for x in (base, *lines)))
+        assert f"{JOINED}1 entry and 3 changes from " in rk_run(a, "list")
+        assert [json.loads(x) for x in ledger_bytes(a).splitlines()[3:]] == list(lines)
+        one: Entry = L.load(a)["T-1"]
+        assert (one.owner, one.note) == ("ann", "B's, newer"), one
+        assert one.desc == "before its entry was added", one
+        times: list[str] = [str(x[1]["ts"]) for x in L.read_events(a)]
+        assert times[0].startswith("2026-12-22T09:00"), times
+        ahead: str = (datetime.now().astimezone() + timedelta(hours=2)).isoformat()
+        copy.write_text("".join(json.dumps(x) + "\n" for x in (
+            base, {**raw_line("T-1", "", owner="bob"), "ts": ahead}
+        )))
+        rk_run(a, "set", "T-1", "--owner", "eve")  # the command joins, then writes
+        assert L.load(a)["T-1"].owner == "eve"
+
+
+def test_service_replaces_the_ledger_during_a_join() -> None:
+    """The service puts another file at pm/ledger.jsonl while rk writes: rk wrote into
+    the old one, so the second file stays, and the next command joins it."""
+    with tempfile.TemporaryDirectory() as d, settled():
+        a, b = two_folders(Path(d))
+        base: bytes = ledger_bytes(a)
+        log_task(b, "other")
+        copy: Path = a / "pm/ledger 2.jsonl"
+        put_file(copy, ledger_bytes(b))
+        real: Callable[[int], None] = os.fsync
+
+        def replaced(fd: int) -> None:
+            real(fd)
+            put_file(a / L.LEDGER_REL, base)
+
+        os.fsync = replaced
+        try:
+            out: str = rk_run(a, "list")
+        finally:
+            os.fsync = real
+        assert JOINED not in out and copy.is_file() and ledger_bytes(a) == base, out
+        assert JOINED in rk_run(a, "list") and "T-1" in L.load(a)
+
+
+def test_line_written_into_a_replaced_ledger() -> None:
+    """The service replaces the ledger between rk's lock and its write: the line goes
+    into a file that is gone. The same command says so, with the place of its text."""
+    with tempfile.TemporaryDirectory() as d:
+        a, b = two_folders(Path(d))
+        log_task(b, "other")
+        real: Callable[..., dict[str, object]] = L.make_event
+
+        def replacing(*args: Any) -> dict[str, object]:
+            put_file(a / L.LEDGER_REL, ledger_bytes(b))
+            return real(*args)
+
+        L.make_event = replacing
+        try:
+            out: str = rk_run(a, "add", "debt", "lost", "--desc", "d")
+        finally:
+            L.make_event = real
+        assert "lost" not in view(a) and "other" in view(a)
+        assert f"1 ledger line {GONE} is gone from pm/ledger.jsonl (DB-2)" in out, out
+        assert GONE not in rk_run(a, "list")
+
+
+def test_missing_lines_are_told_once() -> None:
+    """The service keeps the other version and leaves no second file: the lines this
+    computer wrote are gone. One line says so, once, with their numbers and the file
+    that has their text; doctor says it while they are gone. rk puts none back."""
+    with tempfile.TemporaryDirectory() as d:
+        a, b = two_folders(Path(d))
+        for k in range(12):
+            log_task(a, f"A's {k}")
+        rk_run(a, "set", "DB-1", "--owner", "ann")
+        mine: bytes = ledger_bytes(a)
+        log_task(b, "B's")
+        assert GONE not in rk_run(a, "list") + rk_run(a, "doctor")
+        put_file(a / L.LEDGER_REL, ledger_bytes(b))
+        with env(RK_HOOK_CALL="1"):
+            assert GONE not in rk_run(a, "list")
+        out: str = rk_run(a, "list")
+        ids: str = ", ".join(f"T-{k}" for k in range(1, 10))
+        say: str = f"13 ledger lines {GONE} are gone from pm/ledger.jsonl ({ids} and 4 "
+        assert say in out, out
+        kept: Path = Path(out.split("their text: ")[1].splitlines()[0])
+        assert set(mine.splitlines()) - set(ledger_bytes(b).splitlines()) <= set(
+            kept.read_bytes().splitlines()
+        )
+        assert GONE not in rk_run(a, "list") + rk_run(a, "session-start")
+        assert ledger_bytes(a) == ledger_bytes(b)
+        code, text = doctor(a)
+        found: list[str] = group(text, L.G_GONE)
+        assert code == 0 and len(found) == 1 and str(kept) in found[0], text
+        assert found[0].startswith("13 lines (T-1, "), found
+        log_task(a, "goes on")  # only what is new is told
+        assert GONE not in rk_run(a, "list")
+        with settled():  # the file turns up after all
+            put_file(a / "pm/ledger 2.jsonl", mine)
+            assert JOINED in rk_run(a, "list")
+        assert group(doctor(a)[1], L.G_GONE) == []
+        put_file(a / L.LEDGER_REL, ledger_bytes(b))
+        assert f"1 ledger line {GONE}" in rk_run(a, "list")  # the others were told
+
+
+def test_missing_lines_that_are_no_loss() -> None:
+    """No word where git tracks the ledger (a branch switch takes lines away), none in
+    a new project at the place of an old one; the file keeps the last lines only."""
+    with tempfile.TemporaryDirectory() as d:
+        a: Path = new_repo(Path(d))
+        log_task(a, "base")
+        commit_all(a)
+        git(a, "checkout", "-q", "-b", "side")
+        log_task(a, "on a branch")
+        commit_all(a)
+        git(a, "checkout", "-q", "-")
+        assert "on a branch" not in view(a)
+        assert GONE not in rk_run(a, "list") + rk_run(a, "doctor")
+        shutil.rmtree(a)
+        new_repo(Path(d))
+        log_task(a, "another project")
+        assert GONE not in rk_run(a, "list") + rk_run(a, "doctor")
+    with tempfile.TemporaryDirectory() as d:
+        a = new_repo(Path(d))
+        real: int = L.WROTE_MAX
+        L.WROTE_MAX = 3
+        try:
+            for k in range(5):
+                log_task(a, f"t{k}")
+            put_file(a / L.LEDGER_REL, ledger_bytes(a).splitlines(True)[0])
+            assert f"3 ledger lines {GONE}" in rk_run(a, "list")
+        finally:
+            L.WROTE_MAX = real
+
+
+class Cloud:
+    """A cloud service between two folders, as a script: it copies what one side
+    changed. Of a file that both changed, one version keeps the name and the other
+    becomes a second file, on both sides (Dropbox, Syncthing) or only where it was
+    written (self-hosted services)."""
+
+    def __init__(self, rng: random.Random, *repos: Path) -> None:
+        self.rng: random.Random = rng
+        self.server: dict[str, bytes] = self.files(repos[0])
+        self.last: dict[Path, dict[str, bytes]] = {r: dict(self.server) for r in repos}
+        self.own: dict[Path, set[str]] = {r: set() for r in repos}  # never uploaded
+        self.count: int = 0
+
+    @staticmethod
+    def files(repo: Path) -> dict[str, bytes]:
+        pm: Path = repo / "pm"
+        return {
+            str(x.relative_to(pm)): x.read_bytes()
+            for x in [*pm.glob("ledger*.jsonl"), *pm.glob("waste/ledger-copies/*")]
+        }
+
+    def sync(self, repo: Path) -> None:
+        here, last = self.files(repo), self.last[repo]
+        for name in sorted({*here, *last, *self.server}):
+            mine, theirs = here.get(name), self.server.get(name)
+            if name in self.own[repo] or mine == theirs:
+                continue
+            if mine != last.get(name) and theirs != last.get(name) and mine and theirs:
+                self.count += 1
+                local: bool = self.rng.random() < 0.5
+                keep, second = (theirs, mine) if local or self.rng.random() < 0.5 else (
+                    mine, theirs
+                )
+                copy: str = name.replace(".jsonl", f" (conflict {self.count}).jsonl")
+                put_file(repo / "pm" / copy, second)
+                if local:
+                    self.own[repo].add(copy)
+                else:
+                    self.server[copy] = second
+                mine = self.server[name] = keep
+                put_file(repo / "pm" / name, keep)
+            elif mine == last.get(name) or mine is None and theirs:
+                if theirs is None:
+                    (repo / "pm" / name).unlink()
+                else:
+                    put_file(repo / "pm" / name, theirs)
+            elif mine is None:
+                del self.server[name]
+            else:
+                self.server[name] = mine
+        self.last[repo] = {
+            k: v for k, v in self.files(repo).items() if k not in self.own[repo]
+        }
+
+
+def cloud_run(seed: int, root: Path) -> None:
+    """Two computers work at random, their clocks up to an hour apart, and the service
+    syncs at random. At the end: no line lost, none twice, the same entries."""
+    rng: random.Random = random.Random(seed)
+    a, b = two_folders(root)
+    cloud: Cloud = Cloud(rng, a, b)
+    ahead: dict[Path, int] = {a: 0, b: rng.randint(-60, 60)}
+    now: list[Any] = [datetime.fromisoformat("2026-12-22T10:00:00+01:00"), a]
+    real: Callable[..., dict[str, object]] = L.make_event
+
+    def dated(*args: Any) -> dict[str, object]:
+        now[0] += timedelta(seconds=rng.choice((0, 1, 60, 600)))
+        at: datetime = now[0] + timedelta(minutes=ahead[now[1]])
+        return {**real(*args), "ts": at.isoformat()}
+
+    written: set[bytes] = set()
+    titles: set[str] = {"base"}
+    said: str = ""
+    L.make_event = dated
+    try:
+        for step in range(rng.randint(8, 24)):
+            repo: Path = rng.choice((a, b))
+            now[1] = repo
+            what: str = rng.choice(("task", "decision", "set", "list", "sync", "sync"))
+            tasks: list[str] = sorted(x for x in L.load(repo) if x[0] == "T")
+            if what == "sync":
+                cloud.sync(repo)
+                continue
+            if what == "task" or (what != "list" and not tasks):
+                what = "task"
+                log_task(repo, f"task {step}")
+                titles.add(f"task {step}")
+            elif what == "decision":
+                said += rk_run(
+                    repo, "add", "decision", f"for {step}", "--owner", "user", "--then",
+                    rng.choice(tasks), "--because", "x", "--desc", "d",
+                )
+                titles.add(f"for {step}")
+            elif what == "set":
+                said += rk_run(repo, "set", rng.choice(tasks), "--owner", f"w{step}")
+            else:
+                said += rk_run(repo, "list")
+            written |= set(ledger_bytes(repo).splitlines())
+        for _ in range(6):
+            for repo in (a, b):
+                now[1] = repo
+                cloud.sync(repo)
+                said += rk_run(repo, "list")
+                written |= set(ledger_bytes(repo).splitlines())
+    finally:
+        L.make_event = real
+    raw: bytes = ledger_bytes(a)
+    lines: list[bytes] = raw.splitlines()
+    assert raw == ledger_bytes(b), "the two ledgers differ"
+    assert len(lines) == len(set(lines)), "a line twice"
+    assert set(lines) == written, "a line lost"
+    assert view(a) == view(b)
+    state: dict[str, Entry] = L.load(a)
+    assert sorted(e.title for e in state.values()) == sorted(titles), view(a)
+    assert GONE not in said and LEFT not in said, said
+    assert "HARD" not in rk_run(a, "doctor") + rk_run(b, "doctor")
+
+
+def test_random_work_in_a_cloud_folder() -> None:
+    for seed in range(60):
+        with tempfile.TemporaryDirectory() as d, settled():
+            try:
+                cloud_run(seed, Path(d))
+            except AssertionError as err:
+                raise AssertionError(f"seed {seed}: {err}") from err
 
 
 def main() -> int:

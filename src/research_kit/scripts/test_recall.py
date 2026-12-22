@@ -47,6 +47,9 @@ os.environ.pop("CODEX_THREAD_ID", None)  # a Codex shell sets it; read by the co
 os.environ.pop("OPENCODE_SESSION_ID", None)  # an opencode shell sets it; same
 os.environ.pop("VIBE_SESSION", None)  # a Vibe shell sets it; rk looks the id up
 os.environ.pop("RK_VIBE_PID", None)
+# rk keeps the lines it wrote in its cache folder: never the real ~/.cache
+_CACHE: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
+os.environ["XDG_CACHE_HOME"] = _CACHE.name
 os.environ.pop("RK_RECALL", None)
 S1: str = "aaaaaaaa-1111-4111-8111-111111111111"
 S2: str = "bbbbbbbb-2222-4222-8222-222222222222"

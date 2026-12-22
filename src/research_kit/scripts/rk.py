@@ -1464,14 +1464,10 @@ def _drop_who(argv: list[str]) -> list[str]:
 UNTOLD_BY: tuple[str, ...] = ("hook", "run", "brief-check", "--version")
 
 
-def _tell(argv: list[str]) -> None:
+def _tell(repo: Path | None, argv: list[str]) -> None:
     """On stderr what changed the numbers of entries, on whichever computer: once on
     each (ledger.untold). Not by an rk that a hook started (RK_HOOK_CALL)."""
-    quiet: bool = bool(os.environ.get("RK_HOOK_CALL")) or not argv or argv[0] in (
-        *UNTOLD_BY, *SESSION_COMMANDS
-    )
-    repo: Path | None = None if quiet else _ledger_repo(argv)
-    if repo is None:
+    if repo is None or os.environ.get("RK_HOOK_CALL") or argv[0] in SESSION_COMMANDS:
         ledger.MENDED.clear()
         return
     said: dict[str, str] = ledger.untold(repo)
@@ -1482,19 +1478,25 @@ def _tell(argv: list[str]) -> None:
 
 
 def main() -> int:
-    """One rk command. A number that two computers used for different entries (after
-    a git pull) is repaired on the way (D-642, ledger.mended)."""
+    """One rk command. A second ledger file that a cloud service left is joined first
+    (D-646, ledger.join_copies). A number that two computers used for different
+    entries is repaired on the way (D-642, ledger.mended)."""
     outer: bool = not ledger.REPAIR  # not a command that runs within another
+    argv: list[str] = sys.argv[1:]
+    repo: Path | None = None
+    if outer and argv and argv[0] not in UNTOLD_BY:
+        repo = _ledger_repo(argv)
     ledger.REPAIR = True
     try:
-        return _main()
+        return _main(repo)
     finally:
         if outer:
             ledger.REPAIR = False
-            _tell(sys.argv[1:])
+            _tell(repo, argv)
 
 
-def _main() -> int:
+def _main(joins: Path | None) -> int:
+    """The command in sys.argv; first the second ledger files of `joins` are joined."""
     _utf8_stdio()
     sys.argv = [*sys.argv[:1], *_drop_who(sys.argv[1:])]
     if sys.argv[1:] == ["--version"]:  # I1, R7: the hook compares it with plugin.json
@@ -1502,6 +1504,8 @@ def _main() -> int:
         return 0
     if sys.argv[1:2] != ["hook"]:  # a hook has its own session id in its input
         _vibe_session_env()
+    if joins is not None:
+        ledger.MENDED.extend(ledger.join_copies(joins))
     if len(sys.argv) > 1 and sys.argv[1] == "hook":  # the hooks' one entry (D-421)
         return _load_sibling("rk_hook", "hook.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in SESSION_COMMANDS:  # I4, I5: the hooks'
