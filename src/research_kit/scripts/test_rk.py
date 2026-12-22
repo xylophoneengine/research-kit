@@ -1347,8 +1347,18 @@ def _created_line(out: str) -> str:
     return next(ln for ln in out.splitlines() if ln.startswith("created pm/"))
 
 
-# R2: a repo that is not local runs no git command (a guard: green before the
-# build, must stay green)
+def _config_but_trail(repo: Path) -> str:
+    """The text of pm/config.json without the key `trail_since`, which every install
+    of the commit hook in a git repo leaves there (T-498)."""
+    text: str = (repo / "pm/config.json").read_text()
+    cfg: dict[str, object] = json.loads(text)
+    assert text == json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", text
+    assert isinstance(cfg.pop("trail_since"), str), text
+    return json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
+
+
+# R2: a folder that is not local and in no git repo runs no git command (a guard:
+# green before the build, must stay green; in a repo the commit hook asks git, T-498)
 def test_local_r2_no_git_without_pm() -> None:
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d)
@@ -1479,7 +1489,7 @@ def test_local_init_in_git_repo() -> None:
         old: str = _excl_text(repo)
         code, out = runk(rk.cmd_init, repo, ["paper"], "full", "user", pm="local")
         assert code == 0, out
-        assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL
+        assert _config_but_trail(repo) == CONFIG_LOCAL
         text: str = _excl(repo).read_text()
         assert text.startswith(old) and text.endswith(BLOCK), text
         assert text.count(START_LOCAL) == 1 and text.count(rk.GI_END) == 1, text
@@ -1686,7 +1696,7 @@ def test_local_sync_write_without_git() -> None:
         with _path(str(root / "nobin")):
             code, out = runk(rk.cmd_sync, repo, True, False, pm="local")
         assert code == 0 and NO_GIT in out and "wrote pm/config.json" in out, out
-        assert (repo / "pm/config.json").read_text() == CONFIG_LOCAL
+        assert _config_but_trail(repo) == CONFIG_LOCAL  # the init above had git
         assert _excl_text(repo) == old, "the exclude file was written"
 
 
@@ -1710,7 +1720,7 @@ def test_local_sync_dry_run() -> None:
         assert "== .gitignore ==" not in out, out
         assert "== .gitattributes ==" not in out, out
         assert "dry run" in out, out
-        assert _tree(repo) == before and not (repo / "pm/config.json").exists()
+        assert _tree(repo) == before and _config_but_trail(repo) == CONFIG_TRACKED
         assert _excl(repo).read_bytes() == excl, "a dry run wrote the exclude file"
 
 
@@ -1759,7 +1769,7 @@ def test_local_switch_to_tracked() -> None:
         assert code == 0, out
         assert NOTE_EXCLUDE in out and "wrote pm/config.json" in out, out
         assert "wrote .gitignore" in out and "wrote .gitattributes" in out, out
-        assert (repo / "pm/config.json").read_text() == CONFIG_TRACKED
+        assert _config_but_trail(repo) == CONFIG_TRACKED
         assert (repo / ".gitignore").read_text() == rk.gitignore_text(""), out
         line: str = "pm/ledger.jsonl merge=union"
         want: str = f"{rk.GI_START}\n{line}\n{rk.GI_END}\n"
@@ -1864,8 +1874,8 @@ def test_local_switch_back_leaves_other_block() -> None:
         done: bytes = _excl(top).read_bytes()
         code, out = runk(rk.cmd_sync, two, True, False, pm="tracked")
         assert code == 0 and NOTE_EXCLUDE in out, out
-        assert (two / "pm/config.json").read_text() == CONFIG_TRACKED
-        assert (inner / "pm/config.json").read_text() == CONFIG_LOCAL
+        assert _config_but_trail(two) == CONFIG_TRACKED
+        assert _config_but_trail(inner) == CONFIG_LOCAL
         assert _excl(top).read_bytes() == done, "the exclude file was changed"
         mine: str = _block_text(done.decode(), f"{START_LOCAL} inner/")
         assert mine == block("inner/"), done.decode()  # inner's block exists
@@ -2228,7 +2238,8 @@ def test_local_utf8_under_c_locale() -> None:
             env=env, capture_output=True, text=True,
         )
         assert r.returncode == 0, (r.stdout, r.stderr[-400:])
-        got: object = json.loads(cfg.read_bytes().decode("utf-8"))
+        got: dict[str, object] = json.loads(cfg.read_bytes().decode("utf-8"))
+        assert got.pop("trail_since", None), got  # the hook's install (T-498)
         assert got == {"pm": "local", "note": "café"}, got
         new: bytes = _excl(repo).read_bytes()
         assert new.startswith(old) and new.endswith(BLOCK.encode("utf-8")), new

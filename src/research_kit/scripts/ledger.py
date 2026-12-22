@@ -4644,6 +4644,7 @@ STATUS_WORD_RE: re.Pattern[str] = re.compile(r"^(open|done|todo)[:\s]", re.I)
 # "open access check" is a title; "OPEN: ..." / "OPEN ..." is a status
 DONE_OPEN_RE: re.Pattern[str] = re.compile(r"^(?:(?i:open):|OPEN\s)")
 G_DECISIONS: str = "decisions of the stage not owned by user (for the sign-off)"
+G_HOOK: str = "commits of this clone get no Task: line by themselves"
 _CONFIG_REL: str = "pm/config.json"
 _G_CONFIG: str = f"{_CONFIG_REL} does not parse"
 _LOCAL_NOTICE: str = f"pm: local only ({_CONFIG_REL}): git checks on pm/ skipped"
@@ -5368,6 +5369,9 @@ def _findings(
             for n, sid in _ignored_claims(events) if only in (None, sid)]
     if ledger_wide:
         out += [(False, _g_stamps(), line) for line in rules_behind(repo)]
+        if LOAD:
+            hook: list[str] = LOAD[0]("rk_trail", "trail.py").doctor_lines(repo)
+            out += [(False, G_HOOK, line) for line in hook]
     if only is not None:
         for e in entries:
             if not (e.type == "decision" and e.stage == only and e.status == "done"

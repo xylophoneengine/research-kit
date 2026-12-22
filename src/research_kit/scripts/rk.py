@@ -19,6 +19,9 @@ Usage:
       writes the rules for the repo's present git policy, mode and pm setting
       (--pm local: pm/ stays out of git: pm/config.json {"pm": "local"} and a
       block in git's exclude file instead of .gitignore/.gitattributes)
+  (init, upgrade and sync --write also install git's commit-msg hook that adds the
+      line `Task: T-n` to a commit, once per clone; a hook of your own stays, rk
+      then prints the line to add to it)
 
 Every command takes --who NAME after its name (note add, inbox take and inbox
 dismiss: after that word); one that logs nothing ignores it.
@@ -388,6 +391,16 @@ def _semantic() -> ModuleType:
     """semantic.py (rk semantic), this file's loader in it; only `rk semantic`
     loads it here (the hooks never do, D-303)."""
     return _load_sibling("rk_semantic", "semantic.py")
+
+
+def _trail() -> ModuleType:
+    """trail.py (the commit hook), this file's loader in it."""
+    return _load_sibling("rk_trail", "trail.py")
+
+
+def _install_hook(repo_dir: Path) -> None:
+    for line in _trail().install_hook(repo_dir):
+        print(line)
 
 
 ledger: ModuleType = _load_sibling("rk_ledger", "ledger.py")
@@ -976,6 +989,7 @@ def cmd_init(
           f"git policy '{GIT_POLICIES[git_policy]}', kinds {', '.join(kinds)}")
     print(f"created pm/ ({len(dirs)} dirs, {len(files)} skeleton files), "
           f"{ignored}{compact}")
+    _install_hook(repo_dir)
     at: Path = repo_dir.resolve()
     if not any(os.path.lexists(d / ".git") for d in (at, *at.parents)):  # runs no git
         print("no git repo: pm/ is not tracked, no worktrees, no tracing of the files a "
@@ -1047,6 +1061,7 @@ def cmd_upgrade(repo_dir: Path) -> int:
     (repo_dir / "pm" / "stages").mkdir(parents=True, exist_ok=True)
     _ensure_ignore(repo_dir, cfg["pm"] == "local")
     print("upgraded to full: Mode: full, pm/stages/ created")
+    _install_hook(repo_dir)
     if not ours:
         print("the rules above the appendix are edited or of another kit version: run "
               f"sync {repo_dir} to get the full mode rules")
@@ -1230,8 +1245,17 @@ def cmd_sync(
     for _src, dst in files:
         print(f"create {dst.relative_to(repo_dir)}")
 
+    hook, hook_path = _trail().hook_state(repo_dir)
+    if not write and hook == "missing":
+        print("commit hook: missing (--write installs it)")
+    elif not write and hook == "foreign":  # nothing --write can do: no change
+        print(_trail().foreign_line(hook_path))
+
     ptr_changed: bool = ptr_new != ptr_old
-    if not (writes or dirs or files or compact_changed or ptr_changed):
+    if not (writes or dirs or files or compact_changed or ptr_changed
+            or hook == "missing"):
+        if write:
+            _install_hook(repo_dir)
         print("up to date")
         return 0
     if drops:
@@ -1256,6 +1280,7 @@ def cmd_sync(
         path.parent.mkdir(parents=True, exist_ok=True)
         _write(path, content)
         print(f"wrote {_EXCL_LABEL if path == excl else path.relative_to(repo_dir)}")
+    _install_hook(repo_dir)
     return 0
 
 

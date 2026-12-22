@@ -1,0 +1,61 @@
+#!/bin/sh
+# research-kit: adds the Task: line (rk trail)
+# No way out of it stops a commit.
+# What was typed stays byte for byte.
+LC_ALL=C; export LC_ALL  # a message in any encoding: sed, grep and awk read bytes
+msg="$1"
+# all: without the diff of `git commit -v`; text: also without git's comment lines
+d=--------------------
+cut="^.* $d-* >8 $d-*\$"
+all=$(sed "/$cut/,\$d" "$msg" | git stripspace) || exit 0
+text=$(printf '%s\n' "$all" | git stripspace --strip-comments) || exit 0
+# After this hook git gives up a message that is empty or still the template, also with
+# Signed-off-by: lines: no line then. The file of `git commit -t` is not known here.
+t=$(git config --type=path commit.template) && [ -f "$t" ] &&
+  t=$(git stripspace --strip-comments < "$t") || t=
+printf '%s\n' "${text#"$t"}" |
+  grep -qvE '^(Signed-off-by: .*|[[:space:]]*)$' || exit 0
+# a typed line stays
+printf '%s\n' "$text" |
+  grep -qE '^Task: *(none|T-[1-9][0-9]*(, *T-[1-9][0-9]*)*) *$' && exit 0
+# git keeps `#` lines when no editor ran (GIT_EDITOR is `:`) or commit.cleanup says so
+case "$GIT_EDITOR:$(git config commit.cleanup)" in
+  ::* | *:scissors | *:whitespace | *:verbatim) text=$all ;;
+esac
+# the words of the first line: T-5 and T-5-fix, not T-5x and X-T-5
+ids=$(printf '%s\n' "$text" | sed -n 1p | grep -oE '[A-Za-z0-9-]+' |
+  sed -n 's/^\(T-[1-9][0-9]*\)\(-.*\)*$/\1/p' | sort -u)
+if [ -z "$ids" ]; then
+  b=$(git symbolic-ref --short -q HEAD) || exit 0
+  # t/T-5 and t/T-5-fix, not t/T-5x
+  ids=$(printf '%s\n' "$b" | sed -n 's,^t/\(T-[1-9][0-9]*\)\([^A-Za-z0-9].*\)*$,\1,p')
+  [ -n "$ids" ] || exit 0
+fi
+# The line goes below the last line of the text, after a blank line. It joins a last
+# paragraph of trailers (git's own rule for one), so that git still reads those. A line
+# like https://... is one to git: beside others it does no harm, alone it is text.
+# First input: the text; second: the file.
+printf '%s\n' "$text" | awk -v ids="$(echo $ids)" -v cut="$cut" '
+  { s = $0; sub(/[ \t\r]+$/, "", s) }
+  NR == FNR {
+    if (s == "") { par = 1; good = bad = own = 0 }
+    else if (s ~ /^(Signed-off-by: |\(cherry picked from commit )/) { good++; own = 1 }
+    else if (s ~ /^[A-Za-z0-9-]+:/) good += (s ~ /^[^:]*:[ \t]/)
+    else if (!good || s !~ /^[ \t]/) bad++
+    last = s
+    next
+  }
+  $0 ~ cut { diff = 1 }
+  !diff && s == last { at = FNR }
+  { line[FNR] = $0 }
+  END {
+    if (!at) exit 1
+    for (i = 1; i <= FNR; i++) {
+      print line[i]
+      if (i != at) continue
+      if (!(par && good && (!bad || own && good * 3 >= bad))) print ""
+      n = split(ids, id, " ")
+      for (k = 1; k <= n; k++) print "Task: " id[k]
+    }
+  }' - "$msg" > "$msg.rk" && mv -f "$msg.rk" "$msg" || rm -f "$msg.rk"
+exit 0

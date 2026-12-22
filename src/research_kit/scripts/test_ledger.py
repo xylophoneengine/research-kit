@@ -3225,6 +3225,12 @@ def git(repo: Path, *args: str) -> None:
 def commit_all(repo: Path) -> None:
     if not (repo / ".git").exists():
         git(repo, "init", "-q")
+        t: ModuleType = rk._trail()  # the commit hook as rk init leaves it (T-498)
+        for rel, text in ((t.COPY, t.HOOK), ("hooks/commit-msg", t.SHIM)):
+            path: Path = repo / ".git" / rel
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text)
+            path.chmod(0o755)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "c", "--allow-empty")
 
