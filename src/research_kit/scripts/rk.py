@@ -265,6 +265,14 @@ each command prints its options with --help):
   rk story ...   rk trace <ID | PATH> ...
       (the project's story by stage and release; why an entry exists and what
       came of it)
+  rk trail [--older] [--stage S] [--json]   (read-only, trail.py: what the trail
+      lacks since the commit hook came: commits without a task on the base branch
+      and on open t/T-* branches, decisions still to carry out, tasks without a
+      decision or debt; --older: what is older too, where an id anywhere in the
+      message counts; --stage: only its decisions and tasks)
+  rk trail --settle HASH=T-n|none [HASH=T-n|none ...] [--who NAME]
+      (such a commit gets its task, as rk set T-n --commit, or one event says that it
+      needs none; all or nothing; the git history stays as it is)
   rk caps   (the agent tool rk runs in: RK_HARNESS, else VIBE_SESSION (vibe), else
       OPENCODE_SESSION_ID (opencode), else CODEX_THREAD_ID (codex), else
       CLAUDE_CODE_SESSION_ID (claude-code), else none; its six verbs with
@@ -425,7 +433,7 @@ def _semantic() -> ModuleType:
 
 
 def _trail() -> ModuleType:
-    """trail.py (the commit hook), this file's loader in it."""
+    """trail.py (the commit hook, rk trail), this file's loader in it."""
     return _load_sibling("rk_trail", "trail.py")
 
 
@@ -1420,12 +1428,12 @@ def _vibe_session_env() -> None:
 
 def _drop_who(argv: list[str]) -> list[str]:
     """`argv` without `--who NAME` for a command that does not read it (DB-287:
-    teammates add it to every rk command). The ledger and recall commands,
+    teammates add it to every rk command). The ledger and recall commands, trail,
     task-brief and the note and inbox writes parse it themselves. Kept, so an error
     as before: a --who before the command, one without a name, and all after `--`
     (`rk run`'s command)."""
     if not argv or argv[0].startswith("-") or argv[0] in (
-        *ledger.COMMANDS, *RECALL_COMMANDS, "task-brief"
+        *ledger.COMMANDS, *RECALL_COMMANDS, "task-brief", "trail"
     ):
         return argv
     end: int = argv.index("--") if "--" in argv else len(argv)
@@ -1476,9 +1484,14 @@ def main() -> int:
         return _semantic().main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in (*RECALL_COMMANDS, *STORY_COMMANDS):
         return _lookup(sys.argv[1:])
+    rc: int
+    if len(sys.argv) > 1 and sys.argv[1] == "trail":
+        rc = _trail().main(sys.argv[2:])
+        _inbox_notice(_load_sibling("rk_notes", "notes.py"), sys.argv[2:])
+        return rc
     if len(sys.argv) > 1 and sys.argv[1] in (*ledger.COMMANDS, *NOTES_COMMANDS):
         notes: ModuleType = _load_sibling("rk_notes", "notes.py")
-        rc: int = (
+        rc = (
             notes.main(sys.argv[1:]) if sys.argv[1] in NOTES_COMMANDS
             else ledger.main(sys.argv[1:])
         )
@@ -1514,6 +1527,7 @@ def main() -> int:
         sub.add_parser(name, add_help=False)
     for name in (*RECALL_COMMANDS, *STORY_COMMANDS):  # main() dispatches
         sub.add_parser(name, add_help=False)
+    sub.add_parser("trail", add_help=False)  # dispatched in main() to trail.py
     sub.add_parser("caps", add_help=False)  # dispatched in main() to caps.py
     sub.add_parser("handoff", add_help=False)  # dispatched in main() to hook.py
     sub.add_parser("task-brief", add_help=False)  # dispatched to taskbrief.py

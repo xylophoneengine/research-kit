@@ -2924,13 +2924,15 @@ WHO_CALLS: dict[str, list[str]] = {
     "stage-sessions": ["S-9"], "staged": ["T-9"], "land": ["T-9"],
     "teardown": ["T-9"], "token": [], "note": ["list"], "inbox": [],
     "find": ["t"], "inforce": [], "brief": [], "focus": [], "index": [],
-    "pin": ["T-9"], "unpin": ["T-9"], "story": [], "trace": ["T-1"], "caps": [],
+    "pin": ["T-9"], "unpin": ["T-9"], "story": [], "trace": ["T-1"], "trail": [],
+    "caps": [],
     "handoff": ["snapshot"], "task-brief": ["T-9", "--to", "jr1"], "guide": [],
     "ui": ["--statusline"], "run": ["--", "true"], "semantic": ["status"],
     "session-start": [], "pointers": ["--kind", "file"], "hook": ["start"],
 }
 WHO_SAME: tuple[str, ...] = (  # read-only: --who changes nothing
-    "note", "inbox", "story", "trace", "caps", "guide", "ui", "semantic", "list",
+    "note", "inbox", "story", "trace", "trail", "caps", "guide", "ui", "semantic",
+    "list",
 )
 
 

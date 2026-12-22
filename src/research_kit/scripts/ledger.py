@@ -188,7 +188,8 @@ STAMP_RE: re.Pattern[str] = re.compile(
     r"<!-- (?:research-kit|research-kit-kind \S+|paper-playbook): (\S+) -->"
 )
 GIT_READ: frozenset[str] = frozenset(  # the only git subcommands the tool runs
-    {"status", "diff", "ls-files", "check-ignore", "show", "rev-parse"}
+    {"status", "diff", "ls-files", "check-ignore", "show", "rev-parse", "log",
+     "patch-id"}
 )
 WASTE_DIRS: tuple[str, ...] = ("pm/waste/", "WASTE/")
 # refs the kit prescribes into a folder its .gitignore block ignores on purpose
@@ -5837,20 +5838,13 @@ def _trace_branch(
 def _warn_reused(
     state: dict[str, Entry], e: Entry, trace: dict[str, object]
 ) -> None:
-    """stderr warning when the branch or a commit of `trace` is on another entry."""
+    """stderr warning when the branch of `trace` is on another entry (a commit may
+    name several tasks: S-11)."""
     br: object = trace.get("branch")
-    raw: object = trace.get("commits")
-    commits: list[str] = raw if isinstance(raw, list) else []
     for x in state.values():
-        if x.id == e.id:
-            continue
-        same: list[str] = [
-            c for c in commits for y in x.commits if c.startswith(y) or y.startswith(c)
-        ]
-        if (isinstance(br, str) and br and x.branch == br) or same:
-            what: str = f"branch {br}" if x.branch == br else f"commit {same[0]}"
+        if br and x.id != e.id and x.branch == br:
             print(
-                f"warning: {what} is already recorded on {x.id}: two entries "
+                f"warning: branch {br} is already recorded on {x.id}: two entries "
                 "share one piece of work",
                 file=sys.stderr,
             )
@@ -5860,30 +5854,37 @@ def trace_fields(
     repo: Path, state: dict[str, Entry], e: Entry, a: argparse.Namespace
 ) -> dict[str, object]:
     """Event fields for the files of `e` from the options of close, staged or
-    land (`--commit` repeated; `--branch`, `--base` on staged and land). Reads
-    git only; {} when there is nothing to record."""
+    land (`--commit` repeated; `--branch`, `--base` on staged and land); without
+    --commit also the commits whose Task: line names `e` (trail.py). Reads git
+    only; {} when there is nothing to record."""
     hashes: list[str] = getattr(a, "commit", None) or []
-    f: dict[str, object]
+    f: dict[str, Any] = {}
+    files: list[dict[str, object]] = e.files
+    commits: list[str] = e.commits
+    if not hashes and a.cmd in ("staged", "land"):
+        f = _trace_branch(
+            repo, e, getattr(a, "branch", None), getattr(a, "base", None),
+            a.cmd == "staged",
+        )
+        if "commits" in f:
+            files, commits = f["files"], f["commits"]
+    if not hashes and LOAD:  # close: _warn_unmerged after the write
+        hashes = [
+            h for h in LOAD[0]("rk_trail", "trail.py").commits_of(
+                repo, e.id, a.cmd == "staged"
+            ) if not any(h.startswith(c) or c.startswith(h) for c in commits)
+        ]
     if hashes:
         new: tuple[list[dict[str, object]], list[str]] = _trace_commits(repo, hashes)
         if new[1]:  # more commits join those already recorded
             keep: list[dict[str, object]] = [
-                x for x in e.files if x["commit"] not in new[1]
+                x for x in files if x["commit"] not in new[1]
             ]
             traced: set[object] = {x["path"] for x in keep if not x["commit"]}
             fresh: list[dict[str, object]] = [  # the branch trace has the file
                 x for x in new[0] if x["path"] not in traced
             ]
-            f = {"files": [*keep, *fresh], "commits": _union(e.commits, new[1])}
-        else:
-            f = {}
-    elif a.cmd in ("staged", "land"):
-        f = _trace_branch(
-            repo, e, getattr(a, "branch", None), getattr(a, "base", None),
-            a.cmd == "staged",
-        )
-    else:  # close: _warn_unmerged after the write
-        f = {}
+            f.update({"files": [*keep, *fresh], "commits": _union(commits, new[1])})
     if f:
         _warn_reused(state, e, f)
     return f

@@ -473,7 +473,8 @@ def test_no_git_call() -> None:
     run_at: int = text.index("subprocess.run(")
     assert doc_start < run_at < doc_end and text.index("def _git(") < run_at
     assert L.GIT_READ == {
-        "status", "diff", "ls-files", "check-ignore", "show", "rev-parse"
+        "status", "diff", "ls-files", "check-ignore", "show", "rev-parse",
+        "log", "patch-id",  # T-500: trail.py reads commits
     }  # design D2: rev-parse joins (git_exclude_file)
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
@@ -4693,12 +4694,13 @@ def test_commit_fallback_and_reuse_warning() -> None:  # D2
         assert len(e.commits) == 1 and full.startswith(e.commits[0]), e.commits
         paths: set[str] = {str(x["path"]) for x in e.files}
         assert paths == {"fix.txt"} and {x["commit"] for x in e.files} == {e.commits[0]}
-        # the same commit on another entry: closed, with a warning
+        # the same commit on another entry: one commit may name several (T-500)
         code, out, err = raw_err(
             repo, "close", "T-2", "--note", "same", "--desc", "Again.",
             "--commit", full[:10],
         )
-        assert code == 0 and "already recorded on T-1" in err, (out, err)
+        assert code == 0 and err == "", (out, err)
+        assert L.load(repo)["T-2"].commits == e.commits
         # an unknown hash is refused, nothing is written
         lrun(repo, "add", "task", "w", "--note", "n")
         out = refused(repo, "close", "T-3", "--note", "x", "--desc", "x",

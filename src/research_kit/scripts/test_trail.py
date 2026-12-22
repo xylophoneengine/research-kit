@@ -22,6 +22,7 @@ from datetime import datetime
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 # -I drops the script dir from sys.path, so load rk.py by path.
 _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
@@ -771,6 +772,600 @@ def test_doctor() -> None:
     hook_file(repo).write_text(OWN_HOOK)
     code, out = doctor()
     assert code == 0 and trail().CALL in out and "HARD" not in out, out
+
+
+# ---- rk trail ---------------------------------------------------------------
+
+TASK: tuple[str, ...] = ("--note", "n", "--desc", "d")
+DECIDED: tuple[str, ...] = ("--owner", "user", "--desc", "d", "--because", "b")
+
+
+def rk_out(repo: Path, *argv: str, rc: int = 0) -> str:
+    """What `rk <argv>` prints, stderr too."""
+    code, out = rk._inproc([*argv, "--repo", str(repo)], True)
+    assert code == rc, (argv, code, out)
+    return str(out)
+
+
+def trail_repo(name: str, tasks: int = 3, hook: bool = True) -> Path:
+    """new_repo on main with a ledger that holds T-1 ... T-<tasks>."""
+    repo: Path = new_repo(name, "main", hook=False)
+    (repo / "pm").mkdir()
+    (repo / "pm/ledger.jsonl").write_text("")
+    if hook:  # first: a task from before is not asked for its reason
+        trail().install_hook(repo)
+    for n in range(1, tasks + 1):
+        rk_out(repo, "add", "task", f"work {n}", *TASK)
+    return repo
+
+
+def config(repo: Path, **keys: str) -> None:
+    path: Path = repo / "pm/config.json"
+    old: dict[str, str] = json.loads(path.read_text()) if path.exists() else {}
+    path.write_text(json.dumps({**old, **keys}))
+
+
+def commit(repo: Path, *parts: str, args: tuple[str, ...] = (), **env: str) -> str:
+    """A commit with the message paragraphs `parts`; its full hash."""
+    flags: list[str] = [x for p in parts for x in ("-m", p)]
+    git(repo, "commit", "--allow-empty", *args, *flags, **env)
+    return git(repo, "rev-parse", "HEAD").stdout.decode().strip()
+
+
+def put(repo: Path, name: str, text: str) -> None:
+    (repo / name).write_text(text)
+    git(repo, "add", name)
+
+
+def entry(repo: Path, eid: str) -> Any:
+    return rk.ledger.load(repo)[eid]
+
+
+def judged(repo: Path, older: bool = False) -> dict[str, tuple[list[str], str, str]]:
+    """Subject -> (tasks, source, why) of the commits rk trail judges."""
+    got: list[Any] = trail().commits(repo, rk.ledger.load(repo), older)
+    assert len({c.subject for c in got}) == len(got), got
+    return {c.subject: (c.tasks, c.source, c.why) for c in got}
+
+
+NO_TASK: tuple[list[str], str, str] = ([], "gap", "no task named")
+
+
+def test_sources() -> None:
+    repo: Path = trail_repo("sources")
+    commit(repo, "T-1: a")
+    held: str = commit(repo, "b")
+    rk_out(repo, "set", "T-2", "--commit", held)
+    commit(repo, "c", "Task: none")
+    gap: str = commit(repo, "d")
+    git(repo, "checkout", "-q", "-b", "t/T-3")
+    commit(repo, "e")  # an open task branch
+    git(repo, "checkout", "-q", "-b", "feat", "main")
+    commit(repo, "f")  # any other branch
+    assert judged(repo) == {
+        "T-1: a": (["T-1"], "line", ""), "b": (["T-2"], "ledger", ""),
+        "c": ([], "none", ""), "d": NO_TASK, "e": (["T-3"], "line", ""),
+    }, judged(repo)
+    day: str = json.loads((repo / "pm/config.json").read_text())["trail_since"][:10]
+    out: list[str] = rk_out(repo, "trail").splitlines()
+    assert out[:3] == [
+        f"trail since {day} on main: 5 commits, 3 with a task, 1 needs none, 1 gap",
+        "commits without a task (settle: rk trail --settle <hash>=T-<n>|none)",
+        f"  {gap[:7]} {day} d: no task named",
+    ], out
+    data: dict[str, Any] = json.loads(rk_out(repo, "trail", "--json"))
+    assert data["counts"] == {
+        "commits": 5, "task": 3, "text": 0, "none": 1, "gap": 1
+    }, data
+    assert [c["hash"] for c in data["gaps"]] == [gap], data
+
+
+def test_reader_takes_the_line_as_the_hook_does() -> None:
+    """The whole message counts, not what git calls trailers."""
+    repo: Path = trail_repo("reader")
+    raw: tuple[str, ...] = ("--no-verify", "--cleanup=verbatim")
+    for text, want in (
+        ("a1\n\nTask: none\n\nReviewed-by: a <b>\n", ([], "none", "")),
+        ("a2\r\n\r\nTask: T-1\r\n", (["T-1"], "line", "")),
+        # git joins the messages of an autosquash
+        ("a3\n\nTask: T-1\n\nmore\n\nTask: T-1\n", (["T-1"], "line", "")),
+        ("a4\n\nTask: none\n\nTask: T-2, T-1\n", (["T-2", "T-1"], "line", "")),
+        # git merge --squash indents the messages it joins
+        ("a5\n\n    b\n\n    Task: T-1\n", NO_TASK),
+        ("a6\n\nTask: write T-1\n", NO_TASK), ("a7 T-1\n", NO_TASK),
+    ):  # fmt: skip
+        git(repo, "commit", "--allow-empty", *raw, "-F", "-", stdin=text.encode())
+        got: dict[str, tuple[list[str], str, str]] = judged(repo)
+        assert got[text.splitlines()[0]] == want, (text, got)
+
+
+def test_reader_ignores_the_users_log_settings() -> None:
+    repo: Path = trail_repo("log-settings")
+    commit(repo, "T-1: gr\u00fc\u00dfe")
+    for key, value in (
+        ("log.showSignature", "true"), ("format.pretty", "oneline"),
+        ("color.ui", "always"), ("i18n.logOutputEncoding", "latin1"),
+        ("grep.patternType", "perl"), ("log.date", "relative"),
+    ):  # fmt: skip
+        git(repo, "config", key, value)
+    assert judged(repo) == {"T-1: gr\u00fc\u00dfe": (["T-1"], "line", "")}
+    assert len(trail().commits_of(repo, "T-1")) == 1
+
+
+def test_unknown_task_is_a_gap() -> None:
+    repo: Path = trail_repo("unknown", 1)
+    commit(repo, "T-999: x")
+    commit(repo, "the T-1000 bus")
+    commit(repo, "T-1, T-998: y")  # one of two is known: no gap
+    assert judged(repo) == {
+        "T-999: x": ([], "gap", "T-999 is not in the ledger"),
+        "the T-1000 bus": ([], "gap", "T-1000 is not in the ledger"),
+        "T-1, T-998: y": (["T-1"], "line", ""),
+    }
+    assert "x: T-999 is not in the ledger" in rk_out(repo, "trail")
+
+
+def test_since_hides_older() -> None:
+    old: dict[str, str] = {
+        "GIT_AUTHOR_DATE": "2020-01-02T03:04:05+0000",
+        "GIT_COMMITTER_DATE": "2020-01-02T03:04:05+0000",
+    }
+    repo: Path = trail_repo("history", hook=False)
+    commit(repo, "T-3: x", **old)
+    commit(repo, "y", "see T-77", **old)
+    commit(repo, "z", **old)
+    out: str = rk_out(repo, "trail")
+    assert out.startswith("trail: not started") and "gap" not in out, out
+    trail().install_hook(repo)
+    # rebased today, written before the hook came
+    commit(repo, "w", GIT_AUTHOR_DATE=old["GIT_AUTHOR_DATE"])
+    assert judged(repo) == {}
+    assert "on main: 0 commits" in rk_out(repo, "trail").splitlines()[0]
+    commit(repo, "new T-1")  # the hook adds the line
+    git(repo, "commit", "--allow-empty", "--no-verify", "-m", "T-2: no hook ran")
+    assert judged(repo) == {
+        "new T-1": (["T-1"], "line", ""), "T-2: no hook ran": NO_TASK
+    }
+    assert judged(repo, True) == {
+        "T-3: x": (["T-3"], "text", ""),
+        "y": ([], "gap", "T-77 is not in the ledger"), "z": NO_TASK, "w": NO_TASK,
+        "new T-1": (["T-1"], "line", ""), "T-2: no hook ran": NO_TASK,
+    }
+    first: str = rk_out(repo, "trail", "--older").splitlines()[0]
+    assert first == (
+        "trail on main, older commits too: 6 commits, 2 with a task (1 only named in "
+        "the text), 0 need none, 4 gaps"
+    ), first
+
+
+def test_since_written_by_hand() -> None:
+    repo: Path = trail_repo("by-hand")
+    commit(repo, "a")
+    for value, n in (("2020-01-01", 1), ("2020-01-01T00:00:00Z", 1), ("2999-01-01", 0)):
+        config(repo, trail_since=value)
+        assert len(judged(repo)) == n, value
+    config(repo, trail_since="last week")
+    assert "trail_since" in rk_out(repo, "trail", rc=1)
+    rk_out(repo, "close", "T-1", *TASK)  # it needs no config
+
+
+def test_release_on_main_not_judged() -> None:
+    repo: Path = trail_repo("release")
+    commit(repo, "start", "Task: none")
+    config(repo, base="dev")
+    git(repo, "checkout", "-q", "-b", "dev")
+    commit(repo, "a")
+    git(repo, "checkout", "-q", "main")
+    commit(repo, "release 1.0")
+    assert set(judged(repo)) == {"start", "a"}
+
+
+def test_no_git() -> None:
+    repo: Path = ROOT[0] / "trail-no-git"
+    (repo / "pm").mkdir(parents=True)
+    (repo / "pm/ledger.jsonl").write_text("")
+    out: str = rk_out(repo, "trail")
+    assert out.count("\n") == 1 and "git" in out, out
+    assert json.loads(rk_out(repo, "trail", "--json"))["gaps"] == []
+    assert trail().commits(repo, {}) == [] == trail().commits_of(repo, "T-1")
+    assert trail().find_again(repo, "abc1234") == ""
+    rk_out(repo, "add", "decision", "x", *DECIDED, "--then", "later:the spec")
+    out = rk_out(repo, "trail")  # the ledger's part needs no git
+    assert "D-1 later: the spec" in out, out
+
+
+def test_no_base_branch() -> None:
+    repo: Path = trail_repo("no-base")
+    assert "no branch main" in rk_out(repo, "trail")  # no commit yet
+    commit(repo, "a")
+    config(repo, base="dev")
+    assert "no branch dev" in rk_out(repo, "trail")
+
+
+def test_long_lists_are_cut() -> None:
+    repo: Path = trail_repo("long", 0)
+    for n in range(23):
+        commit(repo, f"c{n}")
+    out: str = rk_out(repo, "trail")
+    assert out.count("no task named") == 20 and "\n  3 more: --json" in out, out
+    assert "c22:" in out and "c2:" not in out, out  # the newest ones
+    assert len(json.loads(rk_out(repo, "trail", "--json"))["gaps"]) == 23
+
+
+def test_decisions_still_to_carry_out() -> None:
+    """D-540 again: two parts, one of them forgotten."""
+    repo: Path = trail_repo("to-do", 0)
+    rk_out(repo, "add", "decision", "two parts", *DECIDED,
+           "--then-task", "the line", "--then-task", "tell the team")
+    rk_out(repo, "add", "decision", "in a spec", *DECIDED, "--then", "later:spec 5")
+    rk_out(repo, "add", "decision", "so it is", *DECIDED, "--then", "nothing:done so")
+    rk_out(repo, "add", "decision", "old", *DECIDED, "--then", "later:spec 6")
+    out: str = rk_out(repo, "trail")
+    assert "\ndecisions still to carry out\n" in out, out
+    assert "  D-1 T-1 open, T-2 open: two parts\n" in out, out
+    assert "  D-2 later: spec 5: in a spec\n" in out and "D-3" not in out, out
+    assert out.endswith('"nothing to do": 1 of 4 decisions\n'), out
+    rk_out(repo, "close", "T-1", *TASK)
+    out = rk_out(repo, "trail")
+    assert "  D-1 T-2 open: two parts\n" in out and "  D-4 later: spec 6" in out, out
+    rk_out(repo, "supersede", "D-4", "new", *DECIDED, "--then", "nothing:x")
+    rk_out(repo, "drop", "D-2", *TASK)
+    rk_out(repo, "close", "T-2", *TASK)
+    out = rk_out(repo, "trail")  # no longer in force, or carried out
+    assert "decisions still" not in out, out
+    assert out.endswith('"nothing to do": 2 of 3 decisions\n'), out
+
+
+def test_tasks_without_a_decision_or_debt() -> None:
+    repo: Path = trail_repo("reason", 3)
+    rk_out(repo, "add", "decision", "x", *DECIDED, "--then", "T-1")
+    rk_out(repo, "add", "debt", "y", *TASK)
+    rk_out(repo, "set", "T-2", "--link", "DB-1")
+    rk_out(repo, "set", "D-1", "--link", "T-3")  # only `then` says it follows
+    rk_out(repo, "add", "task", "dropped", *TASK)
+    rk_out(repo, "drop", "T-4", *TASK)
+    rk_out(repo, "add", "task", "imported", *TASK)
+    rk.ledger.append(repo, lambda state: [
+        rk.ledger.make_event("lead", "set", "T-5", {"imported": True})
+    ])
+    want: str = "tasks without a decision or debt\n  T-3 work 3\n" + '"nothing'
+    assert want in rk_out(repo, "trail")
+    config(repo, trail_since="2999-01-01")  # all of it is older
+    assert "T-3" not in rk_out(repo, "trail")
+    assert want in rk_out(repo, "trail", "--older")
+    rk_out(repo, "set", "DB-1", "--link", "T-3")  # the link may be on either side
+    assert "T-3" not in rk_out(repo, "trail", "--older")
+    # an event holds the user's word as well
+    rk_out(repo, "add", "task", "six", *TASK)
+    rk_out(repo, "add", "task", "seven", *TASK)
+    rk_out(repo, "add", "task", "eight", *TASK)
+    assert "  T-6 six\n  T-7 seven\n  T-8 eight\n" in rk_out(repo, "trail", "--older")
+    rk_out(repo, "add", "event", "said", "--link", "T-7")
+    rk_out(repo, "set", "T-6", "--link", "E-1")
+    rk_out(repo, "set", "T-8", "--link", "D-1")  # the task names its decision
+    assert "tasks without" not in rk_out(repo, "trail", "--older")
+    # a review and a repair have the reason of the work they link
+    rk_out(repo, "add", "task", "nine", *TASK)
+    rk_out(repo, "add", "task", "repair", *TASK, "--link", "T-9")
+    rk_out(repo, "add", "task", "review", *TASK, "--link", "T-10")
+    assert "  T-9 nine\n  T-10 repair\n  T-11 review\n" in rk_out(
+        repo, "trail", "--older")
+    rk_out(repo, "set", "T-9", "--link", "D-1")
+    assert "tasks without" not in rk_out(repo, "trail", "--older")
+
+
+def test_merges_without_a_task_are_not_judged() -> None:
+    repo: Path = trail_repo("merges")
+    commit(repo, "main", "Task: none")
+    for n, name in enumerate(("plain", "named", "typo", "squash")):
+        git(repo, "checkout", "-q", "-b", name, "main")
+        put(repo, f"{name}.txt", "1\n")
+        commit(repo, f"work {n}")
+        git(repo, "checkout", "-q", "main")
+        put(repo, "main.txt", f"{n}\n")
+        commit(repo, f"main {n}", "Task: none")
+        if name == "squash":
+            git(repo, "merge", "-q", "--squash", name)
+            commit(repo, "one of all")
+        else:
+            words: str = {"plain": "", "named": "T-1: ", "typo": "T-99: "}[name]
+            git(repo, "merge", "-q", "--no-ff", "-m", f"{words}merge {n}", name)
+    got: dict[str, tuple[list[str], str, str]] = judged(repo)
+    assert {k: v for k, v in got.items() if not k.startswith("main")} == {
+        "work 0": NO_TASK, "work 1": NO_TASK, "work 2": NO_TASK,
+        "T-1: merge 1": (["T-1"], "line", ""), "one of all": NO_TASK,
+    }, got
+
+
+def test_stage_shows_its_own() -> None:
+    repo: Path = trail_repo("stage", 1)
+    commit(repo, "a")
+    rk_out(repo, "add", "stage", "software-x", "--open", "--desc", "d")
+    rk_out(repo, "add", "task", "inside", *TASK, "--stage", "S-1")
+    rk_out(repo, "add", "decision", "x", *DECIDED, "--then", "later:y",
+           "--stage", "S-1")
+    rk_out(repo, "add", "stage", "software-z", "--open", "--desc", "d")
+    rk_out(repo, "add", "decision", "z", *DECIDED, "--then", "nothing:y",
+           "--stage", "S-2")
+    out: str = rk_out(repo, "trail")
+    assert "T-1 work 1" in out and "T-2 inside" in out and "1 of 2" in out, out
+    out = rk_out(repo, "trail", "--stage", "S-1")
+    assert "T-2 inside" in out and "T-1" not in out and "D-1 later: y" in out, out
+    assert " a: no task named" in out and "0 of 1 decision\n" in out, out
+    out = rk_out(repo, "trail", "--stage", "S-2")
+    assert "T-2" not in out and "D-1" not in out and "1 of 1 decision\n" in out, out
+    assert "S-9" in rk_out(repo, "trail", "--stage", "S-9", rc=1)
+
+
+def test_settle_a_task() -> None:
+    repo: Path = trail_repo("settle")
+    put(repo, "one.txt", "1\n")
+    one: str = commit(repo, "a")
+    two: str = commit(repo, "b")
+    out: str = rk_out(repo, "trail", "--settle", f"{one[:7]}=T-1", f"{two}=T-1",
+                      "--who", "exp1")
+    assert f"{one[:7]}: T-1" in out and f"{two[:7]}: T-1" in out, out
+    e: Any = entry(repo, "T-1")
+    assert e.commits == [one[:7], two[:7]], e.commits
+    assert [x["path"] for x in e.files] == ["f", "one.txt"], e.files
+    last: dict[str, Any] = json.loads(
+        (repo / "pm/ledger.jsonl").read_text().splitlines()[-1]
+    )
+    assert last["who"] == "exp1" and last["id"] == "T-1", last
+    assert {x[1] for x in judged(repo).values()} == {"ledger"}
+
+
+def test_settle_none() -> None:
+    repo: Path = trail_repo("settle-none")
+    one: str = commit(repo, "a")
+    two: str = commit(repo, "b")
+    three: str = commit(repo, "c")
+    out: str = rk_out(repo, "trail", "--settle", f"{one}=none", f"{two}=T-2",
+                      f"{three}=none")
+    assert "no task needed: 2 commits" in out, out
+    e: Any = entry(repo, "E-1")
+    assert e.type == "event" and e.commits == [one[:7], three[:7]], e
+    assert judged(repo) == {
+        "a": ([], "none", ""), "b": (["T-2"], "ledger", ""), "c": ([], "none", "")
+    }
+    four: str = commit(repo, "d")
+    assert "no task needed: 1 commit)" in rk_out(
+        repo, "trail", "--settle", f"{four}=none"
+    )
+    # an event logged by mistake and taken back says nothing any more
+    rk_out(repo, "set", "T-1", "--link", "E-2")
+    assert "  T-1 " not in rk_out(repo, "trail")
+    rk_out(repo, "drop", "E-2", "--note", "wrong")
+    assert judged(repo)["d"] == NO_TASK and "  T-1 " in rk_out(repo, "trail")
+
+
+def test_a_type_event_of_the_project() -> None:
+    """rk's event does not exist there: it cannot say "no task needed"."""
+    repo: Path = trail_repo("own-event", 1)
+    (repo / "pm/kinds").mkdir()
+    (repo / "pm/kinds/k.md").write_text("<!-- rk:type event EV -->\n")
+    one: str = commit(repo, "a")
+    before: bytes = (repo / "pm/ledger.jsonl").read_bytes()
+    out: str = rk_out(repo, "trail", "--settle", f"{one}=none", rc=1)
+    assert "pm/kinds/k.md:1 declares" in out, out
+    assert (repo / "pm/ledger.jsonl").read_bytes() == before
+    rk_out(repo, "add", "event", "a run", "--desc", "d", "--link", "T-1")
+    rk_out(repo, "set", "EV-1", "--commit", one)
+    assert judged(repo) == {"a": (["EV-1"], "ledger", "")}
+    assert "tasks without a decision or debt\n  T-1" in rk_out(repo, "trail")
+
+
+def test_settled_then_rebased() -> None:
+    repo: Path = trail_repo("settled-rebased")
+    start: str = commit(repo, "start", "Task: none")
+    for name in ("a", "b"):
+        put(repo, f"{name}.txt", "1\n")
+        commit(repo, name)
+    a, b = (git(repo, "rev-parse", r).stdout.decode().strip() for r in ("@~1", "@"))
+    rk_out(repo, "trail", "--settle", f"{a}=T-1", f"{b}=none")
+    settled: tuple[list[str], str, str] = (["T-1"], "ledger", "")
+    none: tuple[list[str], str, str] = ([], "none", "")
+    # no gap: nothing more is asked of git than the commits
+    calls: list[str] = []
+    real: Callable[..., Any] = rk.ledger._git
+
+    def spy(at: Path, args: list[str], *rest: Any) -> Any:
+        calls.append(args[0])
+        return real(at, args, *rest)
+
+    rk.ledger._git = spy
+    try:
+        assert judged(repo) == {"start": none, "a": settled, "b": none}
+    finally:
+        rk.ledger._git = real
+    assert calls.count("log") == 1 and "patch-id" not in calls, calls
+    # the same change once more, while the settled commit is there: a gap
+    git(repo, "checkout", "-q", "-b", "t/T-2", start)
+    put(repo, "a.txt", "1\n")
+    commit(repo, "copy", args=("--no-verify",))
+    assert judged(repo)["copy"] == NO_TASK and judged(repo)["a"] == settled
+    git(repo, "checkout", "-q", "-b", "side", start)
+    git(repo, "branch", "-q", "-D", "t/T-2")
+    put(repo, "side.txt", "1\n")
+    commit(repo, "side", "Task: none")
+    before: bytes = (repo / "pm/ledger.jsonl").read_bytes()
+    git(repo, "rebase", "-q", "side", "main")
+    assert git(repo, "rev-parse", "@~1").stdout.decode().strip() != a
+    assert judged(repo) == {"start": none, "side": none, "a": settled, "b": none}
+    assert (repo / "pm/ledger.jsonl").read_bytes() == before
+    # the change is another one now
+    put(repo, "b.txt", "2\n")
+    git(repo, "commit", "-q", "--amend", "--no-edit")
+    assert judged(repo)["b"] == NO_TASK and judged(repo)["a"] == settled
+    # two that it could be
+    git(repo, "rm", "-q", "a.txt")
+    commit(repo, "undo", "Task: none")
+    put(repo, "a.txt", "1\n")
+    commit(repo, "again")
+    assert judged(repo)["a"] == judged(repo)["again"] == NO_TASK
+
+
+def test_settle_refusals_write_nothing() -> None:
+    repo: Path = trail_repo("settle-no")
+    one: str = commit(repo, "a")
+    line: str = commit(repo, "T-2: b")
+    none: str = commit(repo, "c", "Task: none")
+    held: str = commit(repo, "d")
+    blob: str = git(repo, "rev-parse", "HEAD:f").stdout.decode().strip()
+    rk_out(repo, "add", "stage", "software-x", "--open", "--desc", "d")
+    rk_out(repo, "trail", "--settle", f"{held}=T-3")
+    ledger: Path = repo / "pm/ledger.jsonl"
+    before: bytes = ledger.read_bytes()
+    for bad, why in (
+        (f"{held}=T-3", "T-3"), (f"{held}=T-1", "T-3"), (f"{line}=T-1", "T-2"),
+        (f"{none}=T-1", "none"), ("deadbeef=T-1", "no such commit"),
+        (f"{blob}=T-1", "no such commit"), ("HEAD=T-1", "commit hash"),
+        ("--settle=a", "HASH=T-5"), (f"{one}=T-99", "T-99"), (f"{one}=", "HASH=T-5"),
+        (f"{one}=S-1", "stage"), (f"{one[:7]}=T-2", "twice"),
+    ):  # fmt: skip
+        argv: tuple[str, ...] = (
+            ("trail", bad) if bad.startswith("--")
+            else ("trail", "--settle", f"{one}=T-1", bad)
+        )
+        out: str = rk_out(repo, *argv, rc=1)
+        assert why in out and ledger.read_bytes() == before, (bad, out)
+    assert judged(repo)["a"] == NO_TASK
+
+
+def test_close_records_commits_by_itself() -> None:
+    repo: Path = trail_repo("records", 4)
+    put(repo, "one.txt", "1\n")
+    one: str = commit(repo, "T-1: a")
+    put(repo, "one.txt", "2\n")
+    two: str = commit(repo, "b", "Task: T-1")
+    commit(repo, "c")
+    out: str = rk_out(repo, "close", "T-1", *TASK)
+    e: Any = entry(repo, "T-1")
+    assert e.commits == [one[:7], two[:7]] and "warning" not in out, (e.commits, out)
+    assert [(x["path"], x["commit"]) for x in e.files] == [
+        ("f", one[:7]), ("one.txt", one[:7]), ("one.txt", two[:7])
+    ], e.files
+    # staged: the branch, and what is on the base already
+    put(repo, "early.txt", "1\n")
+    early: str = commit(repo, "T-2: early")
+    git(repo, "checkout", "-q", "-b", "t/T-2")
+    put(repo, "late.txt", "1\n")
+    late: str = commit(repo, "late")
+    rk_out(repo, "staged", "T-2", *TASK)
+    e = entry(repo, "T-2")
+    assert sorted(e.commits) == sorted([late[:7], early[:7]]), e.commits
+    assert {(x["path"], x["commit"]) for x in e.files} == {
+        ("late.txt", ""), ("early.txt", early[:7])
+    }, e.files
+    # landed by a merge: its own commit adds nothing to those it brought in
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "--no-edit", "t/T-2")
+    assert trailers(repo) == "Task: T-2", message(repo)
+    files: list[dict[str, Any]] = e.files
+    assert "warning" not in rk_out(repo, "land", "T-2", *TASK)
+    e = entry(repo, "T-2")
+    assert sorted(e.commits) == sorted([late[:7], early[:7]]) and e.files == files, e
+    # a merge that alone names the task
+    git(repo, "checkout", "-q", "-b", "feature")
+    put(repo, "feature.txt", "1\n")
+    commit(repo, "work")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "-m", "T-3: feature", "feature")
+    rk_out(repo, "close", "T-3", *TASK)
+    e = entry(repo, "T-3")
+    assert e.commits == [message_hash(repo)] and len(e.files) == 1, e
+    # close reads no branch: it warns, as before
+    git(repo, "checkout", "-q", "-b", "t/T-4")
+    commit(repo, "open work")
+    out = rk_out(repo, "close", "T-4", *TASK)
+    assert "1 commit that is not on main" in out, out
+    assert entry(repo, "T-4").commits == []
+
+
+def message_hash(repo: Path) -> str:
+    return git(repo, "rev-parse", "--short", "HEAD").stdout.decode().strip()
+
+
+def test_close_before_the_trail_started() -> None:
+    repo: Path = trail_repo("not-started", hook=False)
+    commit(repo, "a", "Task: T-1")
+    rk_out(repo, "close", "T-1", *TASK)
+    assert entry(repo, "T-1").commits == []
+
+
+def test_landed_after_a_rebase() -> None:
+    """The hashes of the branch are gone, those on the base are recorded."""
+    repo: Path = trail_repo("rebased")
+    commit(repo, "start", "Task: none")
+    git(repo, "checkout", "-q", "-b", "t/T-1")
+    put(repo, "one.txt", "1\n")
+    old: str = commit(repo, "a")
+    rk_out(repo, "staged", "T-1", *TASK)
+    git(repo, "checkout", "-q", "main")
+    put(repo, "two.txt", "1\n")
+    commit(repo, "T-2: b")
+    git(repo, "rebase", "-q", "main", "t/T-1")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--ff-only", "t/T-1")
+    rk_out(repo, "land", "T-1", *TASK)
+    e: Any = entry(repo, "T-1")
+    assert e.commits == [old[:7], message_hash(repo)], e.commits
+    assert [x["path"] for x in e.files] == ["one.txt"], e.files
+    assert trail().find_again(repo, old[:7]) == message_hash(repo)
+
+
+def test_commit_with_two_tasks() -> None:
+    repo: Path = trail_repo("two")
+    both: str = commit(repo, "T-1, T-2: x")
+    for i in ("T-1", "T-2"):
+        assert "already recorded" not in rk_out(repo, "close", i, *TASK)
+        assert entry(repo, i).commits == [both[:7]]
+        assert f"commits {both[:7]}" in rk_out(repo, "show", i)
+    rk_out(repo, "set", "T-3", "--commit", both)
+    assert judged(repo) == {"T-1, T-2: x": (["T-1", "T-2", "T-3"], "line", "")}
+    # recorded when git's short form had another length: not a second time
+    long: str = commit(repo, "T-3: y")[:9]
+    rk.ledger.append(repo, lambda state: [
+        rk.ledger.make_event("lead", "set", "T-3", {"commits": [long]})
+    ])
+    rk_out(repo, "close", "T-3", *TASK)
+    assert entry(repo, "T-3").commits == [long]
+
+
+def test_find_again() -> None:
+    again: Callable[[Path, str], str] = trail().find_again
+    repo: Path = trail_repo("again")
+    commit(repo, "T-1: another one")  # the same task, the same second maybe
+    put(repo, "one.txt", "1\n")
+    old: str = commit(repo, "T-1: a")[:7]
+    assert again(repo, old) == old  # still there
+    put(repo, "one.txt", "2\n")
+    git(repo, "commit", "--amend", "--no-edit")  # another change, the line stays
+    new: str = message_hash(repo)
+    assert new != old and again(repo, old) == new
+    git(repo, "commit", "--amend", "--no-verify", "-m", "words")  # the change stays
+    assert again(repo, new) == message_hash(repo)
+    assert again(repo, old) == ""  # both changed
+    # two that it could be by task and first line: the change decides
+    put(repo, "two.txt", "1\n")
+    old = commit(repo, "T-2: same")[:7]
+    git(repo, "reset", "-q", "--hard", "HEAD~1")
+    put(repo, "two.txt", "1\n")
+    commit(repo, "T-2: same", GIT_AUTHOR_DATE="2090-01-01T00:00:00+0000")
+    new = message_hash(repo)
+    put(repo, "two.txt", "2\n")
+    commit(repo, "T-2: same", GIT_AUTHOR_DATE="2090-01-02T00:00:00+0000")
+    assert again(repo, old) == new
+    # another computer never had the old commit: the ledger knows its task
+    far: Path = trail_repo("again-far")
+    rk.ledger.append(far, lambda state: [
+        rk.ledger.make_event("lead", "set", "T-1", {"commits": ["abc1234"]})
+    ])
+    assert again(far, "abc1234") == ""
+    commit(far, "T-1: a")
+    assert again(far, "abc1234") == message_hash(far)
+    commit(far, "T-1: b")  # two that it could be
+    assert again(far, "abc1234") == ""
 
 
 def main() -> int:
