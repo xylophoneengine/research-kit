@@ -1508,6 +1508,7 @@ def _trace_main(argv: list[str]) -> int:
     except KeyError:
         print(f"error: no entry {a.root}", file=sys.stderr)
         return 1
+    _sibling("rk_recall", "recall.py").note_search(repo, ledger.session_id())
     if a.json:
         print(json.dumps(tr))
     else:
@@ -1556,6 +1557,7 @@ def main(argv: list[str]) -> int:
     if a.stage and not data["stages"]:
         print(f"error: no stage {a.stage}", file=sys.stderr)
         return 1
+    _sibling("rk_recall", "recall.py").note_search(repo, ledger.session_id())
     if a.format == "json":
         print(json.dumps(data))
     elif a.format == "html":

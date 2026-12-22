@@ -4313,6 +4313,8 @@ def _cmd_search(a: argparse.Namespace) -> int:
         print(f"{e.id} {word}: {e.title}{src}")
     if len(cap) < len(hits):
         print(_more(len(hits) - len(cap)))
+    if LOAD:  # a search of this session: its next question may be asked (D-640)
+        LOAD[0]("rk_recall", "recall.py").note_search(repo, session_id())
     return 0
 
 

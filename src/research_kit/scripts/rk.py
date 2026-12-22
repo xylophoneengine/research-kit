@@ -281,9 +281,11 @@ Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
       (the start block: the verb line (rk caps), doctor --start, rk list, after a
       compaction (post) the newest entries, then the session's focus; at most N
       characters)
-  rk pointers --kind prompt|question|file [--path REL] [--budget N] < text
-      (the decision pointers for a prompt, a question or a file, or nothing;
-      a file's path comes from --path, else from stdin)
+  rk pointers --kind prompt|ask|file [--path REL] [--budget N] < text
+      (the decision pointers for a prompt, which starts the session's turn, or a
+      file, or nothing; a file's path comes from --path, else from stdin; ask: once
+      per turn the line that stops a question to the user until the session ran rk
+      find, search, inforce TEXT or --file, trace or story)
   rk hook start|pre-compact|post-compact|prompt|pre-tool|subagent-start|subagent-stop
       [vibe] < hook input JSON
       (the hooks' rules, hook.py; the plugin's launcher calls it for every

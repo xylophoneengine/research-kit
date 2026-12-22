@@ -220,6 +220,8 @@ test("deny throws with the reason", async () => {
   f.answer("pre-tool", DENY("Deleting is off."));
   await assert.rejects(f.before(), { message: "Deleting is off." });
   assert.equal((await f.evaluate()).effect, "allow");
+  f.answer("pre-tool", DENY("Search once.")); // a question to the user (D-640)
+  await assert.rejects(f.before("question"), { message: "Search once." });
   await f.dispose();
 });
 

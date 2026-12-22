@@ -97,12 +97,17 @@ def pointers(
     repo: Path, sid: str, text: str, kind: str = "prompt", budget: int = 600
 ) -> object:
     _log("pointers", repo, sid, kind, len(text), budget, text.replace("\n", "|")[:80])
-    once: Path = Path(os.environ.get("RECALL_ONCE", "/nonexistent")) / kind
-    if kind == "question" and once.parent.is_dir():  # recall marks a question shown
-        if once.exists():
-            return ""
-        once.write_text("x", encoding="utf-8")
     return _ret(f"[rk recall] STUB {kind}\n- D-1 stub pointer")
+
+
+def prompt_pointers(repo: Path, sid: str, text: str, budget: int) -> object:
+    _log("turn", repo, sid)
+    return pointers(repo, sid, text, "prompt", budget) if text else ""
+
+
+def ask_first(repo: Path, sid: str, budget: int) -> object:
+    _log("ask_first", repo, sid, budget)
+    return _ret("STUB ask first")
 
 
 def file_pointers(repo: Path, sid: str, path: str, budget: int = 500) -> object:
@@ -247,13 +252,37 @@ has prompt-text "pointers $R s1aaaaaa-recall-test prompt ${#Q} 599" "$(cat "$L")
 # v2 3.7 (c): a slash-command prompt is looked up too (I-1: /research-kit:rk-sync)
 : > "$L"; out="$(pin "/research-kit:rk-sync")"; has prompt-slash "[rk recall] STUB prompt" "$out"
 has prompt-slash "pointers $R s1aaaaaa-recall-test prompt 21 599" "$(cat "$L")"
-# a kit skill is looked up however short, in the form of each tool; other short text is not
+# a kit skill is looked up however short, in the form of each tool; other short text is
+# not, it only marks the turn (D-640), and not under Codex, which never asks for the mark
 for c in /rk-sync @rk-sync '$rk-sync'; do
   : > "$L"; out="$(pin "$c")"; has "prompt-short $c" "[rk recall] STUB prompt" "$out"
   has "prompt-short $c" "pointers $R s1aaaaaa-recall-test prompt 8 599" "$(cat "$L")"
 done
-for c in /compact @a.md '$HOME' @rk-a.md; do
-  : > "$L"; pin "$c" >/dev/null; [ -s "$L" ] && { echo "FAIL prompt-short: '$c' was looked up"; fail=1; }
+for c in /compact @a.md '$HOME' @rk-a.md yes "ok thanks"; do
+  : > "$L"; out="$(pin "$c")"; [ -z "$out" ] || { echo "FAIL prompt-short '$c' printed: $out"; fail=1; }
+  [ "$(cat "$L")" = "turn $R s1aaaaaa-recall-test" ] || { echo "FAIL prompt-short '$c': $(cat "$L")"; fail=1; }
+  : > "$L"; RK_HARNESS=codex pin "$c" >/dev/null; [ -s "$L" ] && { echo "FAIL prompt-short codex: '$c' reached rk"; fail=1; }
+done
+# D-640: what another agent or the tool itself wrote is no message of the user: no lookup,
+# no turn. Each form as the tool writes it; the same words typed by the user count
+AM='Another Claude session sent a message:\n<agent-message from=\"sr1\">\nwhich decisions bear on the ledger split?\n</agent-message>'
+for c in "$AM" '<agent-message from=\"sr1\">\nwhich decisions bear on the ledger split?' \
+  'Another Claude session sent a message while you were working:\n<cross-session-message from=\"x\">\nthe ledger split' \
+  'A peer session sent a message while you were working:\n<agent-message from=\"x\">\nthe ledger split' \
+  '<teammate-message teammate_id=\"sr1\">\nwhich decisions bear on the ledger split?' \
+  '<task-notification>\n<task-id>b1</task-id>\n<summary>the ledger split is done</summary>' \
+  '[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event' \
+  'Your claude.ai usage limit has reset. Continue the task you were working on' \
+  '<session_message from_session_id=\"child-1\">\nthe ledger split' '' '  '; do
+  : > "$L"; out="$(pin "$c")"; rc0 "prompt-other $c" $?
+  [ -z "$out" ] || { echo "FAIL prompt-other '$c' printed: $out"; fail=1; }
+  [ -s "$L" ] && { echo "FAIL prompt-other '$c' reached recall: $(cat "$L")"; fail=1; }
+done
+for c in 'Another Claude session sent a message: what did it want of the ledger?' \
+  'why does <agent-message from=\"sr1\"> stand in the ledger?' '<pasted_content>the ledger split</pasted_content>' \
+  '<command-message>rk-sync</command-message>'; do
+  : > "$L"; out="$(pin "$c")"; has "prompt-user $c" "[rk recall] STUB prompt" "$out"
+  has "prompt-user $c" "turn $R s1aaaaaa-recall-test" "$(cat "$L")"
 done
 # hunt finding 3: a session started in a subfolder of the repo looks up the repo's ledger
 mkdir -p "$R/paper"; : > "$L"; out="$(CLAUDE_PROJECT_DIR="$R/paper" pin "$Q")"
@@ -272,9 +301,9 @@ TP="$(fake --team-name t --agent-id m@t)"; LP="$(fake --agent general-purpose)"
 MATE=', "agent_type": "general-purpose"'
 out="$(CLAUDE_PID="$LP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test pin "$Q" "$MATE")"
 [ -n "$out" ] || { echo "FAIL prompt-agent-lead printed nothing"; fail=1; }
-# skip rules of 3.7 (c): no lookup at all
+# skip rules of 3.7 (c): no lookup at all, no turn
 : > "$L"
-out="$(pin "ok thanks")"; [ -z "$out" ] || { echo "FAIL prompt-skip short printed: $out"; fail=1; }
+out="$(pin yes ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL prompt-agent-short printed: $out"; fail=1; }
 out="$(pin "$Q" ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL prompt-agent printed: $out"; fail=1; }
 out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test pin "$Q" "$MATE")"
 [ -z "$out" ] || { echo "FAIL prompt-pane-teammate printed: $out"; fail=1; }
@@ -340,37 +369,54 @@ out="$(printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"tool_name\": \"
 ASK='"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "sync the repo rule files now or at stage close?", "header": "Sync", "options": [{"label": "now", "description": "before phase 2"}, {"label": "at close"}]}]}'
 ask() { printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", $ASK$1}" | bash "$LG"; }
 reason() { printf '%s' "$1" | python3 -I -c 'import json, sys; d = json.loads(sys.stdin.read())["hookSpecificOutput"]; assert d["permissionDecision"] == "deny", d; print(d["permissionDecisionReason"])' 2>/dev/null; }
-# every string under tool_input is the text; default RK_RECALL_ASK=inform: context, no decision
-: > "$L"; out="$(ask)"; rc0 ask-inform $?
-[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] || { echo "FAIL ask-inform: not one line: $out"; fail=1; }
-has ask-inform "[rk recall] STUB question" "$(ctx "$out")"
-has ask-inform "question" "$(cat "$L")"
-has ask-inform "sync the repo rule files now or at stage close?|Sync|now|before phase 2|at close" "$(cat "$L")"
-# 0.3.4 T4: opencode's question tool gets the same pointers as AskUserQuestion
+# D-640: what recall's ask_first says is the reason of a refusal; its '' lets the call pass
+: > "$L"; out="$(ask)"; rc0 ask-stop $?
+[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] || { echo "FAIL ask-stop: not one line: $out"; fail=1; }
+[ "$(reason "$out")" = "STUB ask first" ] || { echo "FAIL ask-stop: $out"; fail=1; }
+[ "$(cat "$L")" = "ask_first $R s1aaaaaa-recall-test 599" ] || { echo "FAIL ask-stop asked: $(cat "$L")"; fail=1; }
+# 0.3.4 T4: opencode's question tool is held to the same rule as AskUserQuestion
 OCASK="${ASK/AskUserQuestion/question}"
-: > "$L"; out="$(printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"cwd\": \"$R\", $OCASK}" | RK_HARNESS=opencode bash "$LG")"
-has ask-opencode "[rk recall] STUB question" "$(ctx "$out")"
-has ask-opencode "sync the repo rule files now or at stage close?|Sync|now|before phase 2|at close" "$(cat "$L")"
-# RK_RECALL_ASK=deny: refused once with the records as the reason, the same question then passes
-export RECALL_ONCE="$(mktemp -d)"
-out="$(RK_RECALL_ASK=deny ask)"; rc0 ask-deny $?
-has ask-deny "[rk recall] STUB question" "$(reason "$out")"
-has ask-deny "Read them, then ask again if the question still stands: the same question passes now." "$(reason "$out")"
-out="$(RK_RECALL_ASK=deny ask)"; [ -z "$out" ] || { echo "FAIL ask-deny-again printed: $out"; fail=1; }
-unset RECALL_ONCE
-# skips: a teammate, no session id, recall off; failures: nothing, exit 0
+oask() { printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"cwd\": \"$R\", $OCASK}" | RK_HARNESS=opencode bash "$LG"; }
+[ "$(reason "$(oask)")" = "STUB ask first" ] || { echo "FAIL ask-opencode: $(oask)"; fail=1; }
+# the id rk gets in the agent's shell: the tool's own variable is the session's there, one
+# read before it (SID_CHAIN) stays what it is; the same id is no other session
+[ -n "$(CLAUDE_CODE_SESSION_ID=other ask)" ] || { echo "FAIL ask-own-id: not refused"; fail=1; }
+[ -n "$(RK_SESSION_ID=s1aaaaaa-recall-test ask)" ] || { echo "FAIL ask-same-id: not refused"; fail=1; }
+[ -n "$(OPENCODE_SESSION_ID=other CODEX_THREAD_ID=other oask)" ] || { echo "FAIL ask-opencode-own-id: not refused"; fail=1; }
+# skips: a teammate, no session id, recall off, a search that would count for another
+# session; failures: nothing, exit 0
 : > "$L"
+for v in RK_SESSION_ID OPENCODE_SESSION_ID CODEX_THREAD_ID; do
+  out="$(export $v=other; ask)"; [ -z "$out" ] || { echo "FAIL ask-other-id $v printed: $out"; fail=1; }
+done
+out="$(RK_SESSION_ID=other oask)"; [ -z "$out" ] || { echo "FAIL ask-opencode-other-id printed: $out"; fail=1; }
 out="$(ask ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL ask-agent printed: $out"; fail=1; }
 out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test ask "$MATE")"
 [ -z "$out" ] || { echo "FAIL ask-pane-teammate printed: $out"; fail=1; }
 out="$(printf '%s' "{$ASK}" | bash "$LG")"; [ -z "$out" ] || { echo "FAIL ask-nosid printed: $out"; fail=1; }
-out="$(RK_RECALL=off RK_RECALL_ASK=deny ask)"; [ -z "$out" ] || { echo "FAIL ask-RK_RECALL=off printed: $out"; fail=1; }
+out="$(RK_RECALL=off ask)"; [ -z "$out" ] || { echo "FAIL ask-RK_RECALL=off printed: $out"; fail=1; }
 [ -s "$L" ] && { echo "FAIL ask-skip asked recall: $(cat "$L")"; fail=1; }
-for m in raise garbage print exit slow empty; do
-  out="$(RECALL_STUB=$m RK_RECALL_ASK=deny ask)"; rc0 "ask-$m" $?
+for m in raise garbage print exit slow empty importfail; do
+  out="$(RECALL_STUB=$m ask)"; rc0 "ask-$m" $?
   [ -z "$out" ] || { echo "FAIL ask-$m printed: $out"; fail=1; }
 done
-# DB-173: a file path, a prompt and a question reach rk on stdin, never in its argv. On
+# the same with the real recall.py, from message to question
+RR="$P0/rk-real"; E="$P0/e2e"; mkdir -p "$E/pm"
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$CORE/rk.py" > "$RR"; chmod +x "$RR"
+printf '%s\n' '{"ts": "2026-01-01T10:00:00+01:00", "who": "user", "ev": "add", "id": "D-1", "f": {"type": "decision", "title": "rule files are synced at stage close", "status": "done", "owner": "user", "note": "", "links": [], "refs": []}}' > "$E/pm/ledger.jsonl"
+real() { RK_BIN="$RR" RK_HOOK_BIN="$RR" CLAUDE_PROJECT_DIR="$E" "$@"; }
+rfind() { CLAUDE_CODE_SESSION_ID="$1" "$RR" find rule files --repo "$E" >/dev/null || { echo "FAIL ask-real: rk find"; fail=1; }; }
+passes() { local out; out="$(real ask "$2")"; [ -z "$out" ] || { echo "FAIL ask-real $1: refused: $out"; fail=1; }; }
+stops() { has "ask-real $1" "No ledger search since the user's last message." "$(reason "$(real ask)")"; }
+passes "no message seen"
+out="$(real pin yes)"; [ -z "$out" ] || { echo "FAIL ask-real: 'yes' printed: $out"; fail=1; }
+passes "a teammate" ', "agent_id": "a1"'
+stops "after yes"; passes "asked again"; passes "a second question of the turn"
+real pin go; rfind s1aaaaaa-recall-test; passes "after rk find"; passes "the next question"
+real pin "$AM"; passes "a message of another agent starts no turn"
+real pin go; rfind other-session; stops "another session searched"
+real pin go; real pin "$AM"; stops "a report came in between"
+# DB-173: a file path and a prompt reach rk on stdin, never in its argv. On
 # Windows RK_BIN may be a batch file (the scenario runner's rk.cmd) and cmd.exe reparses
 # its arguments (& % ^ ! ( )); an RK_BIN that logs its argv stands in for that shim.
 AV="$(mktemp -d)"
@@ -383,7 +429,7 @@ has file-odd "file_pointers $R s1aaaaaa-recall-test $odd 499" "$(cat "$L")"
 RK_BIN="$AV/rk" pin "$Q & 100% ^done" >/dev/null; RK_BIN="$AV/rk" ask >/dev/null
 has argv-calls "pointers --kind file" "$(cat "$AV/argv")"
 has argv-calls "pointers --kind prompt" "$(cat "$AV/argv")"
-has argv-calls "pointers --kind question" "$(cat "$AV/argv")"
+has argv-calls "pointers --kind ask" "$(cat "$AV/argv")"
 bad="$(grep -v -E '^[A-Za-z0-9 _.-]*$' "$AV/argv")"
 [ -z "$bad" ] || { echo "FAIL rk argv holds text a batch file would reparse: $bad"; fail=1; }
 # crit1 F2: a session in a linked worktree without its own pm/ (pm local only): recall gets
@@ -397,7 +443,7 @@ has wt-prompt "[rk recall] STUB prompt" "$out"; has wt-prompt "pointers $M s1aaa
 : > "$L"; out="$(printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"cwd\": \"$WT\", \"tool_name\": \"Edit\", \"tool_input\": {\"file_path\": \"$WT/src/a.py\"}}" | CLAUDE_PROJECT_DIR="$WT" bash "$LG")"
 has wt-file "[rk recall] src/a.py: STUB" "$(ctx "$out")"; has wt-file "file_pointers $M s1aaaaaa-recall-test src/a.py 499" "$(cat "$L")"
 : > "$L"; out="$(CLAUDE_PROJECT_DIR="$WT" ask)"
-has wt-ask "[rk recall] STUB question" "$(ctx "$out")"; has wt-ask "pointers $M s1aaaaaa-recall-test question" "$(cat "$L")"
+has wt-ask "STUB ask first" "$(reason "$out")"; has wt-ask "ask_first $M s1aaaaaa-recall-test" "$(cat "$L")"
 : > "$L"; out="$(printf '%s' "$SID" | CLAUDE_PROJECT_DIR="$WT" bash "$H" post)"
 last wt-post "[rk focus] STUB compact s1aaaaaa-recall-test" "$out"; has wt-post "session_block $M " "$(cat "$L")"
 printf '{"recall": "off"}\n' > "$M/pm/config.json"   # the switch lives in the main checkout's pm/

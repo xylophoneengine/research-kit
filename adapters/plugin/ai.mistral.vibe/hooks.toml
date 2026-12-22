@@ -14,7 +14,7 @@ timeout = 30.0
 [[hooks]]
 name = "guard"
 type = "pre_tool"
-match = 're:file_system\.(bash|write_file|edit)|process\.(start|write)|agents\.(spawn|send_message)'
+match = 're:file_system\.(bash|write_file|edit)|process\.(start|write)|agents\.(spawn|send_message)|ui\.ask_user_question'
 strict = true
 command = 'RK_HARNESS=vibe RK_VIBE_PID=$PPID bash "$PLUGIN_ROOT/hooks/rk-hook.sh" pre-tool'
 timeout = 30.0

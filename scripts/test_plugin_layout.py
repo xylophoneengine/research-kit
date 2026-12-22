@@ -144,6 +144,7 @@ def test_vibe_hooks_file() -> None:  # W1
     guard: str = (
         r"re:file_system\.(bash|write_file|edit)"
         r"|process\.(start|write)|agents\.(spawn|send_message)"
+        r"|ui\.ask_user_question"
     )
     assert _vibe_hooks() == [
         {
@@ -178,6 +179,7 @@ def test_vibe_hooks_file() -> None:  # W1
         "process.write",
         "agents.spawn",
         "agents.send_message",
+        "ui.ask_user_question",
     ):
         assert rx.fullmatch(tool), tool
     for tool in (

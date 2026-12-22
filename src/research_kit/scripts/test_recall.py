@@ -271,7 +271,7 @@ def test_commands_and_budgets_are_the_frozen_ones() -> None:  # contracts 5, 7
         *recall.POINTER_HEADS.values(),
     ]
     assert all("records" in h and h.startswith(MARKS) for h in heads), heads
-    assert set(recall.POINTER_HEADS) == {"prompt", "question"}
+    assert set(recall.POINTER_HEADS) == {"prompt"}
 
 
 # ---- pin / unpin ------------------------------------------------------------------
@@ -566,7 +566,6 @@ def test_brief_and_pointers_skip_events() -> None:  # a pinned event is in neith
             ok(repo, "inforce", "--file", "src/a.py", "--limit", "0"),
             recall.pointers(repo, S1, PROMPT),
             recall.pointers(repo, S2, "what did D-8 say, and E-1 and D-11"),
-            recall.pointers(repo, "cccccccc", PROMPT, "question"),
             recall.file_pointers(repo, S1, "src/a.py"),
         ):
             assert text and "E-1" not in text and "D-11" not in text, text
@@ -1760,7 +1759,8 @@ def test_rk_session_start_and_pointers_commands() -> None:  # T-275 I4, I5, R8, 
                          "--budget", "600", sid=S2).stdout
         assert f == "" or f.startswith("[rk recall]"), f
     with tempfile.TemporaryDirectory() as d:
-        for argv in (("session-start",), ("pointers", "--kind", "question")):
+        for argv in (("session-start",), ("pointers", "--kind", "prompt"),
+                     ("pointers", "--kind", "ask")):
             none: subprocess.CompletedProcess[str] = _rk_cmd(
                 Path(d), *argv, stdin=PROMPT
             )
@@ -2012,10 +2012,6 @@ def test_slash_command_is_read_by_its_name_not_its_plugin() -> None:
         assert recall.pointers(repo, "ffffffff", "/kit:decided-things") == ""
         # a plain prompt of one matching word stays silent, as before
         assert recall.pointers(repo, "gggggggg", "wrapper wrapper wrapper") == ""
-        # a question is never read as a command
-        assert recall.pointers(
-            repo, "hhhhhhhh", "/storage-ledger:thin", "question") != (
-            recall.pointers(repo, "iiiiiiii", "/storage-ledger:thin"))
 
 
 def test_a_command_needs_a_rare_word_too() -> None:  # T-509, D-640
@@ -2040,10 +2036,10 @@ def test_a_kit_skill_is_a_command_in_every_tool() -> None:  # incident I-1
         decide(repo, "template sync waits until the paper is out", "user", "")
         n: int = 0
 
-        def said(text: str, kind: str = "prompt") -> str:
+        def said(text: str) -> str:
             nonlocal n
             n += 1  # a session of its own: nothing was shown to it yet
-            return recall.pointers(repo, f"sid-{n}", text, kind)
+            return recall.pointers(repo, f"sid-{n}", text)
 
         want: str = said("/research-kit:rk-sync")
         assert "template sync waits until the paper is out" in want, want
@@ -2055,13 +2051,12 @@ def test_a_kit_skill_is_a_command_in_every_tool() -> None:  # incident I-1
             assert "- D-10 user " in args, (sign, args)
             assert said(f"{sign}rk") == "", "no word to look up, and no error"
         # no command: a file, a variable, another tool's skill, a built-in command,
-        # a name inside a sentence, a question
+        # a name inside a sentence
         for text in ("@rk-sync.md", "@rk-sync/a", "$rk_sync", "$rk-sync=1", "@sync",
                      "$sync", "/sync", "/compact", "rk-sync", "@ rk-sync",
                      "@sync sync sync sync", "$sync sync sync sync",
                      "please run @rk-sync"):
             assert said(text) == "", text
-        assert said("@rk-sync", "question") == ""
 
 
 def test_the_kit_commands_are_the_plugins_skills() -> None:
@@ -2089,16 +2084,13 @@ def test_pointer_lines_print_the_title_whole() -> None:
             assert 150 < len(title) <= 160, len(title)
             decide(repo, title, "user", "", "--ref", "src/a.py")
         ask: str = "when is the harbour crane serviced"
-        for kind in ("prompt", "question"):
-            sid: str = f"sid-{kind}"
-            text: str = recall.pointers(repo, sid, ask, kind)
-            out: list[str] = text.splitlines()
-            assert len(out) == 3 and len(text) <= 600, (len(out), len(text))
-            assert all(x.endswith(tail) and "..." not in x for x in out[1:]), out
-            rest: list[str] = recall.pointers(
-                repo, sid, f"{ask} now", kind).splitlines()
-            assert len(rest) == 2 and rest[1].endswith(tail), rest
-            assert len(set(ids_of(out + rest))) == 3, (out, rest)
+        text: str = recall.pointers(repo, S1, ask)
+        out: list[str] = text.splitlines()
+        assert len(out) == 3 and len(text) <= 600, (len(out), len(text))
+        assert all(x.endswith(tail) and "..." not in x for x in out[1:]), out
+        rest: list[str] = recall.pointers(repo, S1, f"{ask} now").splitlines()
+        assert len(rest) == 2 and rest[1].endswith(tail), rest
+        assert len(set(ids_of(out + rest))) == 3, (out, rest)
         text = recall.file_pointers(repo, "sid-file", "src/a.py")
         out = text.splitlines()
         assert len(out) == 3 and len(text) <= 500, (len(out), len(text))
@@ -2126,7 +2118,7 @@ def test_replaced_decisions_give_way_to_the_newest() -> None:  # fix round 1: F2
         # once: the words of D-10 bring nothing of the chain again
         again: str = recall.pointers(repo, S1, "do viewer notes go to a side store")
         assert not re.search(r"^- D-(9|10|11) ", again, re.M), again
-        asked: str = recall.pointers(repo, S2, f"{ask}?", "question")
+        asked: str = recall.pointers(repo, S2, f"{ask}?")
         assert "- D-11 user " in asked and "- D-9 " not in asked, asked
         # the file pointer of a replaced decision is the newest one's
         file: list[str] = recall.file_pointers(repo, S1, "src/a.py").splitlines()
@@ -2292,29 +2284,106 @@ def test_pin_is_not_stricter_on_a_small_ledger() -> None:  # fix round 2: crit1 
                 f": {rule}"), (fillers, pinned)
 
 
-def test_question_once() -> None:  # requirement R-3
+def test_may_ask() -> None:  # D-640
     with repo_dir() as repo:
         seeded(repo)
-        ask: str = "May the viewer write the ledger? It stays read only today"
-        key: str = "q:" + hashlib.sha1(ask.encode("utf-8")).hexdigest()[:12]
-        got: str = recall.pointers(repo, S1, ask, "question")
-        out: list[str] = got.splitlines()
-        assert out[0] == recall.POINTER_HEADS["question"], out
-        assert "earlier decisions on this question" in out[0] and len(got) <= 600
-        assert any(x.startswith("- D-8 user ") for x in out[1:]), out
-        assert 2 <= len(out) <= 4 and all(POINTER_RE.match(x) for x in out[1:]), out
-        assert shown(repo, S1, [key, "e:D-8"]) == {key, "e:D-8"}
-        assert recall.pointers(repo, S1, ask, "question") == ""  # asked again: passes
-        assert recall.pointers(repo, S1, f"  {ask} ", "question") == ""  # same text
-        # a question nothing answers is never touched, and not remembered
-        void: str = "Which colour should the zzzqqq xxxyyy button have?"
-        void_key: str = "q:" + hashlib.sha1(void.encode("utf-8")).hexdigest()[:12]
-        assert recall.pointers(repo, S1, void, "question") == ""
-        assert shown(repo, S1, [void_key]) == set()
-        # the question mark belongs to the session
-        assert "- D-8 user " in recall.pointers(repo, S2, ask, "question")
-        # the prompt of the same words is another moment, but D-8 was shown
-        assert "D-8" not in recall.pointers(repo, S1, ask, "prompt")
+        assert recall.may_ask(repo, S1)  # no turn seen: nothing is known, no stop
+        recall.note_turn(repo, S1)
+        assert not recall.may_ask(repo, S1)  # no search since the user wrote
+        assert recall.may_ask(repo, S1) and recall.may_ask(repo, S1)  # once per turn
+        recall.note_turn(repo, S1)
+        recall.note_search(repo, S2)  # another session's search does not count
+        assert not recall.may_ask(repo, S1)
+        recall.note_search(repo, S1)
+        assert recall.may_ask(repo, S1)
+        recall.note_turn(repo, S1)
+        recall.note_search(repo, S1)
+        assert recall.may_ask(repo, S1) and recall.may_ask(repo, S1)
+        recall.note_turn(repo, S1)  # the search of the turn before is an old one
+        assert not recall.may_ask(repo, S1)
+        # a compaction forgets the marks: nothing is known until the user writes
+        recall.note_turn(repo, S1)
+        recall.session_block(repo, S1, "compact", 9500)
+        assert recall.may_ask(repo, S1)
+
+
+def test_may_ask_when_nothing_is_known() -> None:  # a hook never stops blindly
+    with repo_dir() as repo:
+        recall.note_turn(repo, S1)
+        assert recall.may_ask(repo, S1)  # an empty ledger
+        led(repo, "add", "task", "a task", "--note", "n", "--desc", "d")
+        led(repo, "add", "event", "an event", "--desc", "d")
+        assert recall.may_ask(repo, S1)  # no decision in it
+        decide(repo, "the first decision")
+        recall.note_turn(repo, "")
+        assert recall.may_ask(repo, "")  # no session id
+        blocker: Path = repo.parent / "blocker"
+        blocker.write_text("x")
+        with env(RK_INDEX_DIR=str(blocker)):  # the index is in memory
+            recall.note_turn(repo, S2)
+            assert recall.may_ask(repo, S2)
+        with env(RK_RECALL="off"):
+            assert recall.may_ask(repo, S1)
+        (repo / "pm" / "config.json").write_text('{"recall": "off"}')
+        assert recall.may_ask(repo, S1)
+        (repo / "pm" / "config.json").unlink()
+        real: Callable[..., None] = recall._index().mark_shown
+        recall._index().mark_shown = lambda *_: None  # the stop cannot be noted
+        try:
+            assert recall.may_ask(repo, S1)  # it would come again and again
+        finally:
+            recall._index().mark_shown = real
+        assert not recall.may_ask(repo, S1)  # control
+
+
+def test_which_commands_are_a_search() -> None:  # D-640
+    story: ModuleType = rk._load_sibling("rk_story", "story.py")
+    with repo_dir() as repo:
+        seeded(repo)
+        for argv, counts in (
+            (("find", "viewer"), True), (("find", "zzzqqq"), True),
+            (("inforce", "viewer"), True), (("inforce", "zzzqqq"), True),
+            (("inforce", "--file", "src/a.py"), True),
+            (("trace", "D-1"), True), (("story",), True),
+            (("search", "viewer"), True), (("search", "zzzqqq"), True),
+            (("search", "--file", "src/a.py"), True), (("search",), False),
+            (("show", "D-1"), False), (("list",), False),
+            (("inforce",), False), (("inforce", "--pinned"), False),
+            (("brief",), False), (("focus",), False), (("index",), False),
+            (("inforce", "--file", "../x.py"), False), (("trace", "D-99"), False),
+        ):
+            recall.note_turn(repo, S1)
+            with env(**{SID_ENV: S1}):
+                _run((story if argv[0] in story.COMMANDS else ledger if argv[0] in
+                      ("search", "show", "list") else recall).main,
+                     [*argv, "--repo", str(repo)])
+            assert recall.may_ask(repo, S1) is counts, argv
+
+
+def test_pointers_command_marks_the_turn_and_stops_a_question() -> None:  # D-640
+    def said(repo: Path, kind: str, text: str = "") -> str:
+        p: subprocess.CompletedProcess[str] = _rk_cmd(
+            repo, "pointers", "--kind", kind, "--budget", "600", stdin=text, sid=S1)
+        assert p.returncode == 0, p
+        return p.stdout
+
+    with repo_dir() as repo:
+        seeded(repo)
+        assert said(repo, "ask") == ""  # no turn seen
+        assert said(repo, "prompt", "yes") == ""  # too short for a lookup, a turn
+        assert said(repo, "ask") == (
+            "[rk lookup] No ledger search since the user's last message. Search once "
+            "with words from the matter at hand, not with the question's own "
+            "sentence: rk find TEXT (or rk inforce --file PATH). Then ask again and "
+            'put the result into the question itself: "Looked up: D-12, D-40" or '
+            '"Looked up: nothing found". The same call passes now.\n')
+        assert said(repo, "ask") == ""
+        assert said(repo, "prompt", PROMPT).startswith("[rk recall]")
+        assert _rk_cmd(repo, "find", "viewer", sid=S1).returncode == 0
+        assert said(repo, "ask") == ""
+        got: subprocess.CompletedProcess[str] = _rk_cmd(
+            repo, "pointers", "--kind", "question", stdin=PROMPT, sid=S1)
+        assert got.returncode == 2 and got.stdout == "", got  # the kind is gone
 
 
 def test_recall_off_silences_pointers_only() -> None:  # contract 2
@@ -2322,7 +2391,6 @@ def test_recall_off_silences_pointers_only() -> None:  # contract 2
         seeded(repo)
         with env(RK_RECALL="off"):
             assert recall.pointers(repo, S1, PROMPT) == ""
-            assert recall.pointers(repo, S1, PROMPT, "question") == ""
             assert recall.file_pointers(repo, S1, "src/a.py") == ""
             assert recall.session_block(repo, S1, "start", 9500) != ""
         (repo / "pm" / "config.json").write_text('{"recall": "off"}')
@@ -2425,8 +2493,8 @@ def test_hook_functions_never_raise() -> None:  # contract 4
         lambda r: recall.session_block(r, S1, "start", 9500),
         lambda r: recall.session_block(r, S1, "compact", 9500),
         lambda r: recall.session_block(r, S1, "no-such-mode", 9500),
-        lambda r: recall.pointers(r, S1, PROMPT),
-        lambda r: recall.pointers(r, S1, PROMPT, "question"),
+        lambda r: recall.prompt_pointers(r, S1, PROMPT, 600),
+        lambda r: recall.ask_first(r, S1, 600),
         lambda r: recall.file_pointers(r, S1, "src/a.py"),
     ]
     with repo_dir() as repo:  # a ledger that does not parse
@@ -2466,7 +2534,6 @@ def test_hook_text_is_a_record_with_owner_and_no_home_path() -> None:  # AG-4
         texts: list[str] = [
             recall.session_block(repo, S1, "compact", 9500),
             recall.pointers(repo, S2, PROMPT),
-            recall.pointers(repo, "cccccccc", PROMPT, "question"),
             recall.file_pointers(repo, S2, str(repo / "src" / "a.py")),
         ]
         assert all(texts), texts

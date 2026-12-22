@@ -898,6 +898,36 @@ def test_team_guide_states_the_follow_up_rule() -> None:  # D-499, ADDENDUM v5
     assert want in text, re.findall(r".{0,80}sessionID.{0,200}", text)
 
 
+def test_a_question_waits_for_a_search() -> None:  # D-640
+    r: Path = cx.ledger_repo()
+    add_rows(r, cx.event(2, "D-1", "decision", "the button is red", "done"))
+    ask: dict[str, Any] = rec("question", r)
+    sid: str = ask["session_id"]
+
+    def go() -> None:  # the user writes
+        d: dict[str, Any] = {**rec("prompt", r), "session_id": sid, "prompt": "go"}
+        assert oc("prompt", d) == ""
+
+    assert oc("pre-tool", ask) == ""  # no message seen yet
+    go()
+    out: str = oc("pre-tool", ask)
+    assert cx.decision(out) == "deny" and cx.reason(out).startswith(
+        "[rk lookup] No ledger search since the user's last message."), out
+    assert oc("pre-tool", ask) == ""  # the same call passes
+    go()
+    # opencode's shell: its own id, and those of the shell opencode was started from
+    p: subprocess.CompletedProcess[str] = cx.run_rk(
+        ["find", "button"], r, OPENCODE_SESSION_ID=sid, CODEX_THREAD_ID="codex-parent",
+        CLAUDE_CODE_SESSION_ID="claude-parent")
+    assert p.returncode == 0 and "D-1" in p.stdout, p
+    assert oc("pre-tool", ask) == ""
+    go()
+    child: dict[str, Any] = oc_tool(r, "question", ask["tool_input"], child=True)
+    assert oc("pre-tool", child) == ""
+    assert oc("pre-tool", ask, RK_SESSION_ID="other") == ""  # searches are `other`'s
+    assert oc("pre-tool", ask)  # control: neither used it up
+
+
 def test_inherited_env_changes_nothing_for_guards() -> None:  # RF 1, R1
     r: Path = cx.ledger_repo()
     bare: Path = Path(tempfile.mkdtemp(dir=cx.TMP))

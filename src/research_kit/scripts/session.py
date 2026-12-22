@@ -26,7 +26,7 @@ RECALL_WAIT: float = 3.0  # seconds rk waits for recall; then it says nothing
 # the start block is printed (the hook module's cap; hooks.json gives a hook 30 s)
 RECALL_WAIT_MAX: float = 12.0
 _LATE: list[bool] = [False]  # a recall call still runs: main() leaves with os._exit
-POINTER_KINDS: tuple[str, ...] = ("prompt", "question", "file")
+POINTER_KINDS: tuple[str, ...] = ("prompt", "ask", "file")
 
 RUN_ROW_RE: re.Pattern[str] = re.compile(r"(?!S-)([A-Z]+-\d+)\s+running\s")  # rk list
 EVENT_ROW_RE: re.Pattern[str] = re.compile(  # rk recent
@@ -377,8 +377,10 @@ def _parser(cmd: str) -> argparse.ArgumentParser:
                        "this session was shown")
     else:
         p.description = (
-            "Print the decision pointers for a text read on stdin (a prompt, a "
-            "question) or for a file (--kind file, its path in --path or on stdin), "
+            "Print the decision pointers for a prompt read on stdin (it starts the "
+            "session's turn, also when it is empty) or for a file (--kind file, its "
+            "path in --path or on stdin), or, once per turn, the line that stops a "
+            "question to the user until the session searched the ledger (--kind ask); "
             "at most --budget characters, or nothing; exit 0."
         )
         p.add_argument("--kind", choices=POINTER_KINDS, required=True)
@@ -405,15 +407,18 @@ def main(argv: list[str], run: Run) -> int:
         )
         found = head + found
     elif repo is not None:
-        found, confirm = (  # the hook sends the path on stdin (DB-173)
-            _recall("file_pointers", a.budget, repo, _sid(), a.path or (
-                sys.stdin.buffer.read().decode("utf-8", "replace").rstrip("\r\n")
-            ))
-            if a.kind == "file" else _recall(
-                "pointers", a.budget, repo, _sid(),
-                sys.stdin.buffer.read().decode("utf-8", "replace"), a.kind,
+        if a.kind == "ask":
+            found, confirm = _recall("ask_first", a.budget, repo, _sid())
+        else:
+            found, confirm = (  # the hook sends the path on stdin (DB-173)
+                _recall("file_pointers", a.budget, repo, _sid(), a.path or (
+                    sys.stdin.buffer.read().decode("utf-8", "replace").rstrip("\r\n")
+                ))
+                if a.kind == "file" else _recall(
+                    "prompt_pointers", a.budget, repo, _sid(),
+                    sys.stdin.buffer.read().decode("utf-8", "replace"),
+                )
             )
-        )
         found = found and found + "\n"
     if found:
         sys.stdout.write(found)

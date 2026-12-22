@@ -2,8 +2,9 @@
 
     rk hook pre-tool      PreToolUse, by tool_name: Agent, SendMessage, Edit, Write,
                           MultiEdit, AskUserQuestion: the ledger guard (and recall's file
-                          / question pointers); Bash, PowerShell: the delete guard (deny
-                          deletes, ask for some); Codex's apply_patch (also run through
+                          pointers, its stop of a question before a search); Bash,
+                          PowerShell: the delete guard (deny deletes, ask for some);
+                          Codex's apply_patch (also run through
                           its shell): the patch guard; its spawn_agent, followup_task,
                           send_message: the task-name guard; opencode's edit, write,
                           subagent, question (ledger guard), shell (delete guard),
@@ -505,6 +506,17 @@ KIT_CALL: re.Pattern[str] = re.compile(
     r"[/@$](?:research-kit:)?(?:rk(?:-[a-z]+)*|research-kit|s-comp"
     r"|surviving-compaction|team|waste|zotero)(?!\S)"
 )
+# how a prompt starts that no user typed (D-640): Claude Code's message of another agent
+# or session (with or without its first line), its notice of a finished background task,
+# its own go-on after a usage limit; Vibe's message of another session. Only these: a
+# user's text may start with a tag as well (a pasted text, a command)
+NOT_TYPED: re.Pattern[str] = re.compile(
+    r"(?:(?:Another Claude|A peer) session sent a message[^\n]*\n\s*)?"
+    r"<(?:agent-message|cross-session-message|teammate-message|task-notification"
+    r"|session_message)[\s>]"
+    r"|\[SYSTEM NOTIFICATION - NOT USER INPUT\]"
+    r"|Your claude\.ai usage limit has reset\. Continue the task"
+)
 # handoff-<date>[-<token>].md, auto-<UTC stamp>[-<token>].md (S-6 R7: token = the code
 # of the session's claimed stage, else its short token, `_sid_token`; no token: an
 # older kit's file)
@@ -903,8 +915,8 @@ def _pointers(root: str, sid: str, kind: str, budget: int, text: str) -> str:
     missing, fails or outlives the wait (R9: the child is ended, nothing printed;
     rk marks a pointer as shown only after it wrote it out, DB-131). rk runs in
     `root` and finds the ledger itself (a linked worktree's main checkout, crit1 F2).
-    `text` (the prompt, the question, or the file's repo path) goes on stdin, never
-    in argv: cmd.exe reparses the arguments of a batch-file rk (DB-173)."""
+    `text` (the prompt, or the file's repo path) goes on stdin, never in argv: cmd.exe
+    reparses the arguments of a batch-file rk (DB-173)."""
     args: list[str] = ["pointers", "--kind", kind, "--budget", str(budget)]
     rc, out = _rk_run(
         args, root, merge=False, sid=sid,
@@ -963,7 +975,8 @@ def _slow_rk() -> str:
 
 
 def _recall_off(root: str) -> bool:
-    """RK_RECALL=off, or pm/config.json "recall": "off": no prompt or file pointers."""
+    """RK_RECALL=off, or pm/config.json "recall": "off": no prompt or file pointers,
+    no stop of a question."""
     if os.environ.get("RK_RECALL", "").strip().lower() == "off":
         return True
     try:
@@ -1021,26 +1034,27 @@ def _strings(v: object) -> list[str]:
     return []
 
 
-ASK_AGAIN: str = (
-    "Read them, then ask again if the question still stands: the same question "
-    "passes now."
-)
+def _counts_for(sid: str) -> bool:
+    """A search of the agent counts for `sid`: rk in its shell takes the first variable
+    of SID_CHAIN, the tool sets its own there, and none read before that one names
+    another session (inherited from the shell the tool was started from). Vibe sets
+    none: `_vibe_main` looks."""
+    own: str = "OPENCODE_SESSION_ID" if _opencode() else "CLAUDE_CODE_SESSION_ID"
+    return all(
+        os.environ.get(var, "").strip() in ("", sid)
+        for var in SID_CHAIN[:SID_CHAIN.index(own)]
+    )
 
 
-def _question_pointers(data: dict[str, object], root: str) -> int:
-    """PreToolUse AskUserQuestion (3.7 d): earlier decisions on the question. Sent as
-    additionalContext; with RK_RECALL_ASK=deny (or first) the call is refused once with
-    them as the reason (recall marks the question, so the same one then passes)."""
+def _question_stop(data: dict[str, object], root: str) -> int:
+    """PreToolUse AskUserQuestion (D-640): refused once per turn while the session ran
+    no ledger search since the user wrote (recall.may_ask); asked again, it passes.
+    Whatever cannot be known lets it pass."""
     sid: str = _hook_sid(data)
-    if not sid or _recall_off(root) or _teammate(data):
+    if not sid or not _counts_for(sid) or _recall_off(root) or _teammate(data):
         return 0
-    text: str = "\n".join(_strings(data.get("tool_input")))[:2000]
-    found: str = _pointers(root, sid, "question", 600, text) if text.strip() else ""
-    if not found:
-        return 0
-    if os.environ.get("RK_RECALL_ASK", "").strip().lower() in ("deny", "first"):
-        return _deny(f"{found}\n{ASK_AGAIN}")
-    return _context(found)
+    why: str = _pointers(root, sid, "ask", 600, "")
+    return _deny(why) if why else 0
 
 
 # ---- guard-delete -------------------------------------------------------------
@@ -4004,7 +4018,7 @@ def ledger_guard(data: dict[str, object] | None) -> int:
         # Vibe cannot show them, and the lookup would mark them as shown (C5, V11)
         return 0 if _vibe() else _file_pointers(data, root)
     if tool in ("AskUserQuestion", "question"):
-        return _question_pointers(data, root)
+        return _question_stop(data, root)
     if tool not in ("Agent", "SendMessage", "subagent"):
         return 0
     text: str = _field(
@@ -4955,17 +4969,20 @@ def prompt() -> int:
         return 0
     if said:
         print(said)
-    # 3.7 (c): pointers (commands too), skipped without any lookup for a short prompt
-    # that starts no skill of the kit, a teammate, no session id, recall off, or a
-    # folder without a ledger
+    # 3.7 (c): pointers (commands too); the same call marks the user's turn (D-640).
+    # Skipped for a text no user typed, a teammate, no session id, recall off, or a
+    # folder without a ledger. A short prompt that starts no skill of the kit is not
+    # looked up, it only marks the turn: no call under Codex, which stops no question
     root: str = _kit_root(_project(data))
+    typed: str = text.strip()
+    short: bool = len(typed) < 12 and not KIT_CALL.match(typed)
     if (
-        (len(text.strip()) < 12 and not KIT_CALL.match(text.strip())) or not sid
+        not typed or NOT_TYPED.match(typed) or (short and _codex()) or not sid
         or not (Path(_pm_root(root)) / "pm" / "ledger.jsonl").is_file()
         or _recall_off(root) or _teammate(data)
     ):
         return 0
-    found: str = _pointers(root, sid, "prompt", 600, text[:2000])
+    found: str = _pointers(root, sid, "prompt", 600, "" if short else text[:2000])
     if found:
         print(found)
     return 0
@@ -4984,6 +5001,7 @@ VIBE_TOOLS: dict[str, str] = {
     "file_system.edit": "Edit",
     "agents.spawn": "Agent",
     "agents.send_message": "SendMessage",
+    "ui.ask_user_question": "AskUserQuestion",
 }
 VIBE_TYPED: str = (
     "Hand it to the lead: a teammate types no text into a running process, the guards "
@@ -5132,15 +5150,15 @@ def _cached(path: Path) -> dict[str, object]:
         return {}
 
 
-def _vibe_record(data: dict[str, object], lead: str) -> None:
+def _vibe_record(data: dict[str, object], lead: str) -> bool:
     """K1: <cache>/research-kit/vibe/<RK_VIBE_PID>.json = {"session": `lead`}, written
     when it differs: ledger.vibe_session finds it from Vibe's shell, whose parent the
-    same process is (V15)."""
+    same process is (V15). True when the file names `lead` now."""
     pid: str = os.environ.get("RK_VIBE_PID", "")
     path: Path | None = _cache_file("vibe", "", pid)
-    if lead and path and re.fullmatch(r"[1-9][0-9]*", pid):
-        if _cached(path).get("session") != lead:
-            _write_json(path, {"session": lead})
+    if not (lead and path and re.fullmatch(r"[1-9][0-9]*", pid)):
+        return False
+    return _cached(path).get("session") == lead or _write_json(path, {"session": lead})
 
 
 def _vibe_prune() -> None:
@@ -5181,6 +5199,7 @@ def _vibe_main(event: str) -> int:
     lead: str = _field(data, "parent_session_id") if _field(data, "agent_id") else sid
     if lead.startswith("child-"):  # a worker's worker: its lead is not named here
         lead = ""
+    given: str = os.environ.get("RK_SESSION_ID", "").strip()  # rk in Vibe's shell too
     # what the shell Vibe was started from left is no session or project of ours, for
     # the handlers and for each rk they run
     for var in (*SID_CHAIN, "CLAUDE_PROJECT_DIR"):
@@ -5189,14 +5208,20 @@ def _vibe_main(event: str) -> int:
         os.environ["RK_SESSION_ID"] = lead
     if event == "start":
         _vibe_prune()  # before the record: an old one of this process is written anew
-    _vibe_record(data, lead)
+    kept: bool = _vibe_record(data, lead)
     events: list[str] = [event]
     if event == "start":
         _vibe_compacted(data, start=True)  # says nothing: the next prompt does (D-524)
     elif event == "prompt" and _vibe_compacted(data):
         events = ["pre-compact", "post-compact", "prompt"]
-    elif event == "pre-tool" and _field(raw, "tool_name") not in VIBE_TOOLS:
-        return 0
+    elif event == "pre-tool":
+        tool: str = VIBE_TOOLS.get(_field(raw, "tool_name"), "")
+        # a question is stopped only when a search in Vibe's shell counts for this
+        # session: rk there takes an RK_SESSION_ID, else the record (`_counts_for`)
+        if not tool or (
+            tool == "AskUserQuestion" and not (given == lead if given else kept)
+        ):
+            return 0
     found: list[tuple[str, str, str]] = []
     for e in events:
         buf: io.StringIO = io.StringIO()

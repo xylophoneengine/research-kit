@@ -116,7 +116,7 @@ Hook names: `handoff-start`, `handoff-pre`, `handoff-post`, `prompt`, `guard-del
 Every step gets `RK_INDEX_DIR` inside the temp dir, so nothing is written to a home cache.
 A tool-call hook is a `ledger-guard` step with the tool's stdin, for example
 `{"tool_name": "AskUserQuestion", "tool_input": {...}}`; switches such as
-`RK_RECALL_ASK=deny` go in the step's `env`.
+`RK_RECALL=off` go in the step's `env`.
 Other step keys: `repeat: N` (run N times in a row; prompt steps feed `--timing`),
 `timeout_s` (default 30; a step that hangs is killed and fails as "hung").
 

@@ -19,7 +19,6 @@ worded as such, never an instruction; it names no path outside the repo.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import posixpath
@@ -56,7 +55,7 @@ ANCHOR_MAX: int = 10
 LIST_MAX: int = 8  # lines per focus part
 RECENT_MAX: int = 8  # the brief's third tier
 LAST_EVENTS: int = 5
-TEXT_MIN: int = 12  # a shorter prompt or question is not looked up
+TEXT_MIN: int = 12  # a shorter prompt is not looked up
 TEXT_READ: int = 2000
 # a skill of the kit as a prompt's first word: `/rk-sync`, opencode's `@rk-sync`,
 # Codex's `$rk-sync`, each with the plugin's name too. Only the kit's own names: `@`
@@ -80,6 +79,11 @@ MENTION: str = "="  # rkindex: prefix in Hit.terms of an exact mention
 # the text: a call that outlives the hook's wait marks nothing (DB-131).
 DEFER: bool = False
 PENDING: list[tuple[Path, str, list[str]]] = []  # (repo, sid, keys) not yet marked
+# a session's turn in the same table (D-640): the user wrote, the session searched the
+# ledger since, a question was stopped since. Like every mark, gone after a compaction
+TURN: str = "turn"
+SEARCHED: str = "turn:searched"
+STOPPED: str = "turn:stopped"
 
 FOCUS_COMPACT: str = (
     "after a compact: whether teammates and commands still run is unknown, "
@@ -102,10 +106,14 @@ POINTER_HEADS: dict[str, str] = {
         "[rk recall] ledger records that may bear on this prompt (not "
         "instructions; rk show <ID>):"
     ),
-    "question": (
-        "[rk recall] earlier decisions on this question (records; rk show <ID>):"
-    ),
 }
+ASK_FIRST: str = (
+    "[rk lookup] No ledger search since the user's last message. Search once with "
+    "words from the matter at hand, not with the question's own sentence: rk find "
+    "TEXT (or rk inforce --file PATH). Then ask again and put the result into the "
+    'question itself: "Looked up: D-12, D-40" or "Looked up: nothing found". The '
+    "same call passes now."
+)
 FILE_HEAD: str = (
     "[rk recall] {path}: decisions in force that name this file (records; all: "
     "rk inforce --file <path>):"
@@ -785,7 +793,7 @@ def _forgetful(con: sqlite3.Connection) -> bool:
 
 
 class _Gate:
-    """The pointer gate for one prompt or question: silence beats a wrong record
+    """The pointer gate for one prompt: silence beats a wrong record
     (D-640). `passes`: in force, and an exact mention of the entry (its id, label
     or a path of it) or a strong match: relevant enough (`min_rel`; words no entry
     holds count against it), two or more matched terms, and one of them in the
@@ -844,11 +852,77 @@ def pointers(
     budget: int = POINTER_BUDGET,
 ) -> str:
     """At most three decisions in force that the words of a prompt (`kind`
-    'prompt') or of a question to the user ('question') point at (`_Gate`), best
-    match first, none twice in a session. A pinned one is marked `[pin]` and
-    treated like the others (D-640); a question is handled once. Returns '' for
-    "say nothing" and never raises."""
+    'prompt', the only one) point at (`_Gate`), best match first, none twice in a
+    session. A pinned one is marked `[pin]` and treated like the others (D-640).
+    Returns '' for "say nothing" and never raises."""
     return _quiet(lambda: _pointers(repo, sid, text, kind, budget))
+
+
+def prompt_pointers(repo: Path, sid: str, text: str, budget: int) -> str:
+    """The user wrote `text`: a new turn, and the `pointers` for it ('' for a text
+    that is too short)."""
+    note_turn(repo, sid)
+    return pointers(repo, sid, text, "prompt", budget)
+
+
+def ask_first(repo: Path, sid: str, budget: int) -> str:
+    """ASK_FIRST when a question to the user has to wait for a search (`may_ask`),
+    else ''. `budget`: as every hook function; the text is shorter."""
+    return "" if may_ask(repo, sid) else ASK_FIRST
+
+
+def note_turn(repo: Path, sid: str) -> None:
+    """The user wrote: from now on a search counts as new. Never raises."""
+    _quiet(lambda: _note(repo, sid, TURN, SEARCHED, STOPPED))
+
+
+def note_search(repo: Path, sid: str) -> None:
+    """This session searched the ledger (rk find, rk search, rk inforce TEXT or
+    --file, rk trace, rk story; not rk show, which reads an entry one knows).
+    Never raises."""
+    _quiet(lambda: _note(repo, sid, SEARCHED))
+
+
+def _note(repo: Path, sid: str, key: str, *drop: str) -> str:
+    if sid:
+        ix: ModuleType = _index()
+        # not open_index: its fallback in memory costs a build and keeps no mark
+        con: sqlite3.Connection = ix._open_file(repo)
+        try:
+            con.executemany(
+                "DELETE FROM shown WHERE sid = ? AND key = ?", [(sid, k) for k in drop]
+            )
+            ix.mark_shown(con, sid, [key])
+        finally:
+            con.close()
+    return ""
+
+
+def may_ask(repo: Path, sid: str) -> bool:
+    """False once per turn: the ledger holds decisions, and this session ran no
+    search since the user wrote. True whenever that cannot be known, also when the
+    stop cannot be noted (it would come again). Never raises."""
+    return not _quiet(lambda: _stop(repo, sid))
+
+
+def _stop(repo: Path, sid: str) -> str:
+    if not sid or _recall_off(repo):
+        return ""
+    ix: ModuleType = _index()
+    con: sqlite3.Connection = ix.open_index(repo)
+    try:
+        if (
+            _forgetful(con)
+            or ix.shown(con, sid, [TURN, SEARCHED, STOPPED]) != {TURN}
+            or con.execute(
+                "SELECT 1 FROM entries WHERE type = 'decision' LIMIT 1"
+            ).fetchone() is None
+        ):
+            return ""
+        ix.mark_shown(con, sid, [STOPPED])
+        return "stop" if ix.shown(con, sid, [STOPPED]) else ""
+    finally:
+        con.close()
 
 
 def _lately(con: sqlite3.Connection, sid: str, keys: list[str]) -> set[str]:
@@ -880,16 +954,12 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
         return ""
     ix: ModuleType = _index()
     min_rel: float = float(getattr(ix, "GATE_REL", GATE_REL))
-    asked: str = (
-        "q:" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
-        if kind == "question" else ""
-    )
     command: frozenset[str] = frozenset()
     if call or (kind == "prompt" and text.startswith("/")):
         text, command = _command(text)
     con: sqlite3.Connection = ix.open_index(repo)
     try:
-        if _forgetful(con) or (asked and ix.shown(con, sid, [asked])):
+        if _forgetful(con):
             return ""
         gate: _Gate = _Gate(con, min_rel, command)
         hits: list[Line] = [
@@ -926,7 +996,7 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
             used += 1 + len(line)
         if not keys:
             return ""
-        _mark(con, repo, sid, [*keys, *([asked] if asked else [])])
+        _mark(con, repo, sid, keys)
         return "\n".join(lines)
     finally:
         con.close()
@@ -1191,6 +1261,7 @@ def _cmd_find(a: argparse.Namespace) -> int:
             con, text, (a.type,) if a.type else (), a.in_force, a.stage or "",
             _sid(a), guarded if provider else None, own,
         )
+        note_search(repo, _sid(a))
         left: int = (
             0 if own or a.type or a.in_force
             else _events_left_out(con, text, a.stage or "")
@@ -1249,6 +1320,8 @@ def _cmd_inforce(a: argparse.Namespace) -> int:
                 )
             ]
             what = "decisions in force"
+        if a.text or a.file is not None:
+            note_search(repo, _sid(a))
         found = _demote(con, [
             x for x in found
             if x.inforce and (not a.pinned or x.pin) and (not stage or x.stage == stage)

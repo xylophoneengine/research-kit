@@ -450,6 +450,51 @@ def test_process_write() -> None:
             assert got == hook_mod.VIBE_BYTES, (bad, got)
 
 
+def test_a_question_waits_for_a_search() -> None:  # D-640
+    r: Path = cx.ledger_repo()
+    oc.add_rows(r, cx.event(2, "D-1", "decision", "tea is served at four", "done"))
+    cache: dict[str, str] = {"XDG_CACHE_HOME": str(new_cache())}
+    ask: dict[str, Any] = rec("question", r)
+    sid: str = ask["session_id"]
+
+    def says(text: str, **more: str) -> None:  # a message to the session
+        d: dict[str, Any] = {**rec("prompt", r), "session_id": sid, "prompt": text}
+        assert vb("prompt", {**d, **more}, **cache) == {}, text
+
+    def find() -> None:  # rk in Vibe's shell, a child of this runner
+        p: subprocess.CompletedProcess[str] = cx.run_rk(
+            ["find", "tea"], r, VIBE_SESSION="1", CODEX_THREAD_ID="codex-parent",
+            **cache)
+        assert p.returncode == 0 and "D-1" in p.stdout, p
+
+    assert why(ask, **cache) == ""  # no message seen yet
+    for launcher in (False, True):
+        says("go")
+        got: str = why(ask, launcher, **cache)
+        assert got.startswith("[rk lookup] No ledger search since the user's"), got
+        assert why(ask, launcher, **cache) == ""  # the same call passes
+    says("go")
+    find()
+    assert why(ask, **cache) == ""
+    # another session's message, a worker's answer: no message of the user, no new turn
+    says(f'<session_message from_session_id="{IDS["child"].format(1)}">\ndone, see x')
+    says("", input_kind="context", context="DONE report.md")
+    assert why(ask, **cache) == ""
+    says("go")
+    child: dict[str, Any] = call(r, ask["tool_name"], ask["tool_input"], child=True)
+    assert why(child, **cache) == ""
+    # the id a search in Vibe's shell counts for is another one, or not known: no stop
+    assert why(ask, RK_SESSION_ID="other", **cache) == ""
+    assert why(ask, RK_VIBE_PID="", **cache) == ""
+    assert why(ask, XDG_CACHE_HOME=str(cx.RK)) == ""  # a file: no record is kept
+    # rk late, crashed, missing
+    slow: Path = cx.wrapper("slow", "sleep 30\n")
+    assert why(ask, RK_BIN=str(slow), RK_RECALL_WAIT="0.2", **cache) == ""
+    assert why(ask, RK_BIN=str(cx.wrapper("bad", "exit 3\n")), **cache) == ""
+    assert why(ask, True, RK_BIN="", HOME=str(cx.TMP / "nohome"), **cache) == ""
+    assert why(ask, RK_SESSION_ID=sid, **cache)  # control: none of these used it up
+
+
 def test_relative_and_home_paths() -> None:
     r: Path = cx.ledger_repo()
     (r / "lnk").symlink_to("pm/ledger.jsonl")
