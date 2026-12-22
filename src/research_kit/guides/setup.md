@@ -134,7 +134,7 @@ From the first answer on, in every session:
   the next session.
 - Anything else the user says about the work, a permission and a yes to any other plan
   included, is an event: `rk add event "<one line>"`; what is not done on the spot
-  becomes a task, a question or a mere reply is no entry.
+  becomes a task; a question or a mere reply is no entry.
 - No silent defaults: an item the user leaves open is
   `rk add deferred "<title>" --owner user --desc "<what waits on what>"`. Once
   answered: log the decision, then

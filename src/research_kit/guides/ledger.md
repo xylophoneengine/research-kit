@@ -59,7 +59,8 @@ enforces.
   <path>`, `rk trace`, `rk story`; not `rk show`, which reads an entry you know. Search
   with words from the matter, not with the sentence you are about to ask.
 - The result stands in the question itself: "Looked up: D-12, D-40" or "Looked up:
-  nothing found".
+  nothing found"; before a task or a plan the same line in the chat. One search serves
+  all questions on the same matter.
 <!-- rk:for claude-code opencode vibe -->
 - rk stops the lead's question once when no search ran since the user's last message;
   the same call then passes. No task or plan is stopped.

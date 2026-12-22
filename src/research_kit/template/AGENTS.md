@@ -211,7 +211,7 @@ The appendix `Git policy:` line decides (none, or one rk does not know: `user co
 
 ## 8. Rules of thumb
 
-- Before you ask the user, start a task or plan: search the ledger with words from the matter (`rk find`), say in one line what you found, inside the question if you ask.
+- Before you ask the user or start a task or plan: `rk find` with words from the matter, then one line with the result, also "nothing found", in the question if you ask.
 - Questions to user with discrete options go through ASK, recommended option first. A decision is its own call, never a line in a status message. Commands user must run go in their own message (text before a question box is hidden). Each question stands alone: one topic, the work named in plain words with DOI or path (never a bare label or id), what each option changes. Why: the user reads it later, between other things.
 - A blocked tool call is reported to the user (what, why needed): the user approves, runs it themselves, or redirects. Nobody builds a workaround unasked. Why: a one-line question is cheaper.
 - Idle pings, confirmations and duplicate notifications get no user message: write only when something finished, failed or needs the user.

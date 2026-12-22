@@ -160,7 +160,7 @@ user (core 1).
    `rk task-brief`, and add nothing, above all not why you think a sentence holds.
 <!-- rk:for codex -->
    On Codex put the brief into a file and send its path. A spawn needs an open task: `rk add task "check the result of S-<n>" --owner crit1 --stage S-<n> --note "DELIVERABLE: pm/scratch/S-<n>-verdicts.txt NOT IN SCOPE: changing the result" --desc "<for a human>"`,
-   then the task name `t_<k>_crit1` with that task's number; close the task before step 8.
+   then the task name `t_<k>_crit1` with that task's number; close the task before step 8, its note names the file, not the verdicts.
 <!-- /rk:for -->
 <!-- rk:for none -->
    Here you cannot start one: write the brief into a file for a second session that
@@ -170,9 +170,11 @@ user (core 1).
    the verdicts (`--who user` when the user judged), the file as the checker left it (a
    line rk refuses goes back to the checker). All `supported`: go on with the sign-off.
    Otherwise claim less, name the missing entry or leave the sentence out, store the new
-   draft, and let a fresh agent check it, with the next file name in the brief
-   (`S-<n>-verdicts-2.txt`): a new draft drops all verdicts. A failure that the checker
-   reports beside the file goes into the draft, or to the user in the sign-off question.
+   draft, and let a fresh agent check it, with the next file name
+   (`S-<n>-verdicts-2.txt`) in the brief and in this command: a new draft drops all
+   verdicts. A failure that the checker reports beside the file goes into the next draft.
+   When every sentence is `supported`, name it in the sign-off question: the user decides
+   whether the result must say it (then a new draft and a new check).
 5. Two rounds at most. What still does not pass goes to the user with its verdict: they
    judge it, or the stage closes unchecked (below).
 

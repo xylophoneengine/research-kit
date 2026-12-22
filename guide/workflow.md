@@ -37,7 +37,8 @@ through a checklist:
    (each session records where its transcript is when it starts).
 6. Writes the result of the stage, at most five sentences, each with the entries that
    prove it (`rk stage-result S-2`). A second agent that did not do the work checks every
-   sentence against those entries; what claims too much goes back.
+   sentence against those entries and looks for others of the stage that say otherwise;
+   what claims too much goes back.
 7. Asks for your sign-off, showing you the result and the `rk doctor --stage S-2`
    output. Read the result: the check is done by an agent too, and can be too mild.
 8. Runs `rk stage-close S-2 --sign-off D-9`: the stage is frozen and its

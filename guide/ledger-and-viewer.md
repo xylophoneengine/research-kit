@@ -137,7 +137,8 @@ the session. It reads the ledger fresh on every request.
   your last visit, the next step, what waits for you, and how many questions you put off.
   Below: one chapter per stage, newest first, with why it was opened and what it brought.
   Its labels: "Turns" = the points that changed its course, "So far" = the counts of an
-  open stage, "check again" = an entry behind the result has changed since the check.
+  open stage, "check again" = an entry behind the result was replaced, dropped, shelved
+  or reopened after the check.
   Click a stage to follow each decision to its work, its commits and how that was
   checked; "gaps only" leaves what is still to do, was not checked or has no reason.
   rk stores the time of your visit in your cache folder, on this computer only.
