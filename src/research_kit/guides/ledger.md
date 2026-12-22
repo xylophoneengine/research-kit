@@ -83,6 +83,14 @@ enforces.
 - A stage that an older rk opened or closed gets what it lacks after its close:
   `stage-result S-<n> --afterwards` with `--why`, `--from`, `--file` or `--verdicts`.
 
+## Two computers
+
+After a pull or a cloud sync rk repairs the ledger itself; never do it by hand. Of two
+entries with one number the later one gets a new number: pass that message on to the user
+and use the new one. A second ledger file in pm/ is joined and moved to
+`pm/waste/ledger-copies/`. Where rk cannot tell which entry a commit or a branch means,
+it prints the command that settles it; not sure either: ask the user.
+
 ## Sorting old decisions
 
 Decisions from before events existed are sorted only on the user's word. Read every
@@ -184,8 +192,7 @@ write the report first.
 no `rk list` row unless `--all`, no stage-close block, its own `## Shelved`
 section in STATUS.md. Out of shelved: `reopen` (open; the closed-stage rule
 applies) or `drop`; `close`, `start` and a second `shelve` are refused. `add
---status shelved` only with `--imported`. Why: the reason is required, so
-"not now" is a decision with its why, not a silent open item.
+--status shelved` only with `--imported`.
 `staged ID... --note "<where: branch, commit>" --desc "<for a human>" [--ref P]`
 moves open or running entries (any type but stage and decision) to `staged`:
 work done, not landed; one write, one receipt line each; refused in a planned
@@ -217,8 +224,7 @@ judges every row again, runs `git worktree remove` (never `--force`) and
 `git branch -D` (only after the tip is read on the base again), prints one
 receipt per row and exits 1 when a step failed; no ledger line. Show the plan to
 the user first; then `--run`, by whom and with whose yes as the plan's last line
-says; a teammate never runs it. Why: `git branch -d` compares with HEAD, so from a checkout off the
-base every finished branch reads unmerged.
+says; a teammate never runs it.
 `start`, `close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
 write, one receipt line each; every id is checked first and one bad id refuses
 the whole call (one error line each, every refusal listed with the unknown ids).
@@ -233,9 +239,7 @@ with a note); `close` then takes no `--desc` or `--commit`.
 `close`, `drop`, `shelve` and `reopen` also store their `--note` as the field
 `reason` (why the entry has its current status; the next one replaces it; the
 note still appends as before); `show` prints `reason: ...`, the stage record
-shows it beside dropped and shelved entries. Old entries have none and print none;
-a viewer may fall back to the last line of the note for entries written before the
-field existed.
+shows it beside dropped and shelved entries.
 `set <id> --ref-drop <path>` (repeatable) removes a wrong ref. `show` takes
 several ids and prints, under each history line, the kit version, session id and
 rule stamps the tool wrote (a line also stores its `harness`); `show` and `list` take `--json` (one line,
@@ -271,8 +275,7 @@ generated, never hand-edited, written by nothing else (an existing file without
 the generated first line is not overwritten: move it away first with
 the waste helper, `rk guide waste`). If the write fails after the close
 line, or the file is missing, `stage-close S-n` on the done stage writes the
-record only, no ledger line. Why: the stage's record on one page, read without
-the ledger.
+record only, no ledger line.
 `doctor --start` feeds the session start block (`rk session-start`: `kit <version>`,
 `pm: local only` in a local-only repo, a line per stale or unfitting rule file: sync between
 stages, `rk guide sync`, not inside one); where a hook prints the block, a line of

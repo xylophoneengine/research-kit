@@ -233,6 +233,10 @@ edits. Every write prints a receipt such as
 `logged D-7: Use a quadratic drift model (stage S-2)`. The full folder map is in
 [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md).
 
+You can work on one project from two computers, with git or in a cloud folder. When both
+logged something before a sync, `rk` puts it together and deletes nothing:
+[Two computers](guide/ledger-and-viewer.md#two-computers).
+
 The kit's own layout (for contributors, see [guide/development.md](guide/development.md)):
 `adapters/plugin/` is the plugin for Claude Code, Codex, opencode and Mistral Vibe (hooks,
 skills, agents; one manifest folder for each of the first two, one
