@@ -166,7 +166,7 @@ function Part({
         </div>
       )}
       <div className="flex flex-1 items-center">
-        {empty ? <p className={cn("w-56 text-xs text-muted-foreground", pad)}>{empty}</p> : children}
+        {empty ? <p data-empty className={cn("w-56 text-xs text-muted-foreground", pad)}>{empty}</p> : children}
       </div>
     </section>
   );
@@ -178,14 +178,20 @@ function Chart({ t, selected, start }: { t: EntryTrace | PathTrace; selected: st
   useEffect(() => {
     if (start) mid.current?.scrollIntoView?.({ block: "center", inline: "center" }); // jsdom has none
   }, []); // once, when the chart appears: a reload does not move it
-  // the cap may have left out a whole side: then nobody knows that it is empty
-  const none = (text: string): string => (notDrawn(t).length > 0 ? "not drawn, the chart is full" : text);
+  // the kit fills the left side first: an empty one is empty. The right one may be left out.
+  const full = t.cut.some((c) => c.why === "node cap" && c.side === "down");
+  // what it replaced and what replaced it is no card: the line above the chart says it
+  const replaces = t.kind === "entry" && t.head.chain.indexOf(t.root) > 0;
+  const replaced = t.kind === "entry" && t.head.superseded_by !== "";
   return (
     <div className="flex w-max px-4 pb-4">
       <Part
         title="Why it exists"
         pad="pr-6"
-        empty={up.length === 0 && none(t.kind === "path" ? "no entry names this file" : "nothing recorded before it")}
+        empty={
+          up.length === 0 &&
+          (t.kind === "path" ? "no entry names this file" : `nothing ${replaces ? "else " : ""}recorded before it`)
+        }
       >
         <Kids of={up} up selected={selected} />
       </Part>
@@ -205,7 +211,14 @@ function Chart({ t, selected, start }: { t: EntryTrace | PathTrace; selected: st
         )}
       </Part>
       {t.kind === "entry" && (
-        <Part title="What came of it" pad="pl-12" empty={down.length === 0 && none("nothing came of it yet")}>
+        <Part
+          title="What came of it"
+          pad="pl-12"
+          empty={
+            down.length === 0 &&
+            (full ? "not drawn, the chart is full" : replaced ? "nothing else came of it" : "nothing came of it yet")
+          }
+        >
           <Kids of={down} up={false} selected={selected} />
         </Part>
       )}
@@ -213,20 +226,33 @@ function Chart({ t, selected, start }: { t: EntryTrace | PathTrace; selected: st
   );
 }
 
-// "replaced by D-8, which holds now: D-1 → D-3 → D-8"
+// "replaced by D-8, which holds now: D-1 → D-3 → D-8", or of D-8 itself "replaces D-3: D-1 → ..."
 function Chain({ h, ids, className }: { h: EntryTrace["head"]; ids: Set<string>; className: string }) {
   const { entries } = useContext(EntryIndex);
-  if (!h.superseded_by) return null;
+  const at = h.chain.indexOf(h.id);
+  if (!h.superseded_by && at < 1) return null;
+  const link = (id: string): ReactNode => <IdLink id={id} ledgerIds={ids} />;
+  const chain = h.chain.map((x, i) => (
+    <span key={x}>
+      {i > 0 && " → "}
+      {link(x)}
+    </span>
+  ));
   return (
     <p data-chain className={cn("text-sm", className)}>
-      replaced by <IdLink id={h.in_force || h.superseded_by} ledgerIds={ids} />, which{" "}
-      {chainEnd(entries, h.chain) === "dropped" ? "was dropped" : "holds now"}:{" "}
-      {h.chain.map((x, i) => (
-        <span key={x}>
-          {i > 0 && " → "}
-          <IdLink id={x} ledgerIds={ids} />
-        </span>
-      ))}
+      {!h.superseded_by ? (
+        <>
+          replaces {link(h.chain[at - 1])}
+          {h.chain.length > 2 && <>: {chain}</>}
+        </>
+      ) : at === h.chain.length - 1 ? (
+        <>replaced by {link(h.superseded_by)}</> // not in the ledger: the link says "unknown"
+      ) : (
+        <>
+          replaced by {link(h.in_force || h.superseded_by)}, which{" "}
+          {chainEnd(entries, h.chain) === "dropped" ? "was dropped" : "holds now"}: {chain}
+        </>
+      )}
     </p>
   );
 }
@@ -249,6 +275,9 @@ export function Trace({
   const { data: t, error, reload } = useFetched(read);
   useEffect(() => void reload(), [ledger, reload]); // at once, then whenever the ledger changed
   const left = t ? notDrawn(t) : [];
+  // the kit walks two steps, from a commit's entries one
+  const steps = t?.kind === "commit" ? 1 : 2;
+  const ends = (t?.kind === "commit" ? t.entries.flatMap((x) => x.nodes) : (t?.nodes ?? [])).some((n) => n.depth >= steps);
   return (
     <div data-trace className="flex h-full flex-col">
       {error && (
@@ -302,6 +331,12 @@ export function Trace({
           {left.length > FEW && ` and ${left.length - FEW} more`}
         </p>
       )}
+      {ends && (
+        <p className="border-t px-4 py-1 text-xs text-muted-foreground">
+          The chart ends {steps === 1 ? "one step" : "two steps"} from the {t?.kind === "path" ? "file" : "entry"}: click a card,
+          then its trace link, to go on from there.
+        </p>
+      )}
     </div>
   );
 }
@@ -340,12 +375,13 @@ export function TraceOverlay({
       <DialogContent
         aria-describedby={undefined}
         onClick={follow}
-        // Esc in a text box only leaves the box: closing the layer would drop what was typed
+        // Esc in a text box only leaves the box: closing the layer would drop what was typed.
+        // The layer takes the focus, else the page below would act on the next key
         onEscapeKeyDown={(ev) => {
           const box = (ev.target as Element).closest<HTMLElement>("textarea,input,[contenteditable]");
           if (!box) return;
           ev.preventDefault();
-          box.blur();
+          box.closest<HTMLElement>('[role="dialog"]')?.focus();
         }}
         className="top-4 right-4 bottom-4 left-4 flex w-auto max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-lg border bg-background p-0 text-foreground ring-0 sm:max-w-none"
       >

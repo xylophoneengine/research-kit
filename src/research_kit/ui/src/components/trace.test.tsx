@@ -129,11 +129,54 @@ describe("the chart of an entry", () => {
     expect(view(v)).toContain("nothing recorded before it");
     expect(view(v)).toContain("nothing came of it yet");
     server.traces["T-480"] = traced("T-480", {
-      nodes: [tnode("T-478", "up", "T-480", "FOLLOWS")], cut: [{ id: "D-622", why: "node cap" }],
+      nodes: [tnode("T-478", "up", "T-480", "FOLLOWS")], cut: [{ id: "D-622", why: "node cap", side: "down" }],
     });
     await go("#/trace?root=T-480");
     expect(view(v)).not.toContain("nothing came of it yet");
     expect(view(v)).toContain("not drawn, the chart is full");
+  });
+
+  test("an empty side is called empty although the other one is cut (crit44 B2)", async () => {
+    server.traces["T-481"] = traced("T-481", {
+      nodes: [tnode("DB-293", "down", "T-481", "RAISED")], cut: [{ id: "D-622", why: "node cap", side: "down" }],
+    });
+    const v = await open("#/trace?root=T-481");
+    const empty = (): string[] => [...v.container.querySelectorAll("[data-empty]")].map((x) => x.textContent ?? "");
+    expect(empty()).toEqual(["nothing recorded before it"]);
+    server.traces["T-480"] = traced("T-480", {
+      nodes: [tnode("T-478", "up", "T-480", "FOLLOWS")], cut: [{ id: "D-614", why: "node cap", side: "up" }],
+    });
+    await go("#/trace?root=T-480");
+    expect(empty()).toEqual(["nothing came of it yet"]);
+  });
+
+  test("an entry that replaced others names them, and has something before it (crit44 B1)", async () => {
+    server.traces["D-622"] = traced("D-622", { head: { in_force: "D-622", chain: ["D-614", "D-622"] } });
+    const v = await open("#/trace?root=D-622");
+    const line = (): string | null | undefined => v.container.querySelector("[data-chain]")?.textContent;
+    expect(line()).toBe("replaces D-614");
+    expect(view(v)).toContain("nothing else recorded before it");
+    server.traces["D-622"] = traced("D-622", { head: { in_force: "D-622", chain: ["D-614", "T-478", "D-622"] } });
+    server.head = { ledger: "2", notes: "1" };
+    await advance(POLL_MS);
+    expect(line()).toBe("replaces T-478: D-614 → T-478 → D-622");
+    // the entry that replaced it is not in the ledger (a line lost in a merge): nothing holds
+    server.traces["D-614"] = traced("D-614", { head: { superseded_by: "D-999", in_force: "", chain: ["D-614"] } });
+    await go("#/trace?root=D-614");
+    expect(line()).toBe("replaced by D-999 unknown");
+    expect(view(v)).toContain("nothing else came of it");
+  });
+
+  test("a chart that reaches its last step says that it ends there", async () => {
+    const ends = "The chart ends two steps from the entry";
+    server.traces["T-481"] = traced("T-481", { nodes: [tnode("T-480", "up", "T-481", "FOLLOWS")] });
+    const v = await open("#/trace?root=T-481");
+    expect(view(v)).not.toContain(ends);
+    server.traces["T-480"] = traced("T-480", {
+      nodes: [tnode("T-478", "up", "T-480", "FOLLOWS"), tnode("D-614", "up", "T-478", "BECAUSE OF", { depth: 2 })],
+    });
+    await go("#/trace?root=T-480");
+    expect(view(v)).toContain(ends);
   });
 
   test("a replaced entry names the one that holds, the whole chain are links", async () => {
@@ -358,7 +401,7 @@ describe("the trace over the page", () => {
     await esc();
     expect(dialog(v)).toBeTruthy();
     expect(location.hash).toBe(over + "&te=T-481");
-    expect(document.activeElement).not.toBe(box);
+    expect(document.activeElement).toBe(dialog(v)); // not the page below: its keys would act there (crit44 2)
     expect(box.value).toBe("not yet sent");
     await esc();
     expect(dialog(v)).toBeNull();

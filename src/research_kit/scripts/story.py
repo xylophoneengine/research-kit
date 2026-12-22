@@ -2089,7 +2089,7 @@ def _trace_entry(
                     if level >= 2 and shown >= TRACE_PER_PARENT:
                         break
                     if budget <= 0:
-                        cut.append({"id": n, "why": "node cap"})
+                        cut.append({"id": n, "why": "node cap", "side": sd})
                         continue
                     seen.add(n)
                     budget -= 1

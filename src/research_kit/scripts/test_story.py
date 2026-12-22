@@ -1132,7 +1132,7 @@ def test_trace_hub_guard_and_caps() -> None:
     with fixture(chain) as (_repo, con):
         big: dict[str, Any] = story.trace(con, "T-1", depth=40)
     assert len(big["nodes"]) == 30 and big["cut"], (len(big["nodes"]), big["cut"])
-    assert big["cut"][0]["why"] == "node cap", big["cut"]
+    assert big["cut"][0] == {"id": "T-32", "why": "node cap", "side": "down"}, big["cut"]
     text: str = story.render_trace(big)
     assert len(text.splitlines()) <= 40, len(text.splitlines())
     assert "not expanded: T-32 (node cap)" in text, text

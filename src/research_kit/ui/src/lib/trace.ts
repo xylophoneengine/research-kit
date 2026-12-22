@@ -9,7 +9,8 @@ export type TraceNode = Brief & {
   more: number; // entries under it that are not in the list
   add?: number; del?: number; commit?: string; // what it changed in the file (kind "path")
 };
-type Cut = { id: string; why: string }[]; // "hub: 28 links" = not walked through, "node cap" = not in the list
+// "hub: 28 links" = not walked through, "node cap" = not in the list (of an entry: on which side)
+type Cut = { id: string; why: string; side?: "up" | "down" }[];
 export type EntryTrace = {
   root: string; kind: "entry"; nodes: TraceNode[]; cut: Cut;
   head: Brief & { created: string; desc: string; chain: string[]; superseded_by: string; in_force: string };
