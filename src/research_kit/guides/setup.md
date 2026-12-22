@@ -125,17 +125,20 @@ Run it after init, in this session or the next.
 From the first answer on, in every session:
 
 - A decision (what still binds or explains something later: a choice between
-  options, a scope call, a yes to goals, a spec or a plan) is logged at once,
-  before the work it governs, receipt shown:
-  `rk add decision "<title>" --owner user --desc "<what and why>" --then <what follows> --because "<the user's words>"`
+  options, a scope call, a yes to goals or a spec, a yes to a plan that settles a
+  design, a scope or a limit) is logged at once, before the work it governs,
+  receipt shown:
+  `rk add decision "<title>" --owner user --desc "<what and why>" --then "<what follows>" --because "<the user's words>"`
   (what follows: core 5.3). Init settings are no decisions (the appendix holds
   them). Why: a decision kept in chat, in GOALS.md or in a closing note is lost to
   the next session.
-- Anything else the user says about the work is an event: `rk add event "<one line>"`;
-  what is not done on the spot becomes a task.
+- Anything else the user says about the work, a yes to any other plan included, is
+  an event: `rk add event "<one line>"`; what is not done on the spot becomes a task,
+  a question or a mere reply is no entry.
 - No silent defaults: an item the user leaves open is
   `rk add deferred "<title>" --owner user --desc "<what waits on what>"`. Once
-  answered: log the decision, then `rk close DF-<n> --link D-<m> --note answered`.
+  answered: log the decision, then
+  `rk close DF-<n> --link D-<m> --note answered --checked "the user answered"`.
 - Title = a name to find the entry by: a short noun phrase (`Storage format:
   Parquet`), no reason, no aside in parentheses, no second clause. Desc = plain
   sentences for a reader who was not there: what and why. Note = the agent

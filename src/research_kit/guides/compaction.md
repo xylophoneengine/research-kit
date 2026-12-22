@@ -54,8 +54,8 @@ No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop
 | When | Do |
 |---|---|
 | Spawning an agent | Save its brief to a file first; append every later clarification to that file |
-| User decides something | In a repo with `pm/ledger.jsonl`, log it at once (`rk add decision "<title>" --owner user --desc "<for a human>" --then <what follows> --because "<the user's words>"`, core 5.3; `rk` = the installed command, or the line the session start block prints for it) and show the receipt. Without a ledger, quote it into the handoff file |
-| User says something else about the work | `rk add event "<one line>"`; what you do not do on the spot becomes a task |
+| User decides something | In a repo with `pm/ledger.jsonl`, log it at once (`rk add decision "<title>" --owner user --desc "<for a human>" --then "<what follows>" --because "<the user's words>"`, core 5.3; `rk` = the installed command, or the line the session start block prints for it) and show the receipt. Without a ledger, quote it into the handoff file |
+| User says something else about the work | `rk add event "<one line>"` (not for a question or a mere reply); what you do not do on the spot becomes a task |
 | User sets a rule | Quote it into the handoff file |
 | A run proves something (tests, build) | Redirect output to a log file; put the path under Done |
 | You give the user steps to follow | Write them to a file; chat only points at it |
@@ -67,7 +67,7 @@ No hook runs here: run `rk handoff snapshot` yourself before a compact or a stop
 2. If an agent does not answer in time, record its worktree, `git status --short` file count and the word "uncommitted" under In flight. Never commit, stash or reset in a worktree an agent may still be using.
 3. Re-read the handoff file against the template and fill every slot that is stale.
 4. Tell the user the handoff file path and anything that could not be saved.
-5. With a ledger: list the decisions and the work reported done this session that have no receipt, log them now (`rk add decision ... --desc "<for a human>" --then <what follows> --because "<the user's words>"`, `rk close ... --desc "<for a human>" --checked "<how we know it worked>"`) and show each receipt. Ask the user only where the wording is unclear.
+5. With a ledger: list the decisions and the work reported done this session that have no receipt, log them now (`rk add decision ... --desc "<for a human>" --then "<what follows>" --because "<what triggered it>"`, `rk close ... --desc "<for a human>" --checked "<how we know it worked>"`) and show each receipt. Ask the user only where the wording is unclear.
 6. End with what the user does next, since only they can start a compact or a new session: the handoff file path to read first.
 <!-- rk:for claude-code -->
    In Claude Code that is the line `/compact Read <handoff file path> first.`

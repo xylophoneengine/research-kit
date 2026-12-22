@@ -21,9 +21,9 @@ License: MIT (see `LICENSE`).
   smaller models for simple work and stronger ones for hard work; critics
   review the result before you see it.
 - **One project record.** Tasks, decisions and open questions go into one
-  ledger file, written only through the `rk` command. Every decision says what
-  triggered it and what follows from it, and every commit names its task, so you
-  can go from any of them to its reason and its result.
+  ledger file, written only through the `rk` command. Decisions say what triggered
+  them and what follows, commits name their task, and `rk trail` lists where that
+  is missing, so you can go from any of them to its reason and its result.
 - **A viewer.** A local web page shows the ledger as a board, a list, stages
   and a timeline, and lets you leave notes the agents read.
 - **Memory and safety.** Hooks bring your earlier decisions back to the agent

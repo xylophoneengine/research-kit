@@ -57,9 +57,10 @@ Three things keep the record complete:
 
 - **A decision says what follows from it**: the tasks that carry it out, where it
   goes on later, or "nothing" with a reason. The receipt lists it, so you notice a
-  missing part at once, and the decision shows as "to do" until its tasks are done.
+  missing part at once. Until its tasks are done, `rk show` and the viewer's overview
+  call the decision "to do", and `rk trail` lists it.
 - **A finished task says how we know it worked**: a test, a run, or that you looked
-  at it. Without that it shows as "done, not checked".
+  at it. Without that `rk show` and the overview say "done, not checked".
 - **A commit names its task**, in a line `Task: T-5` at the end of its message.
   `rk init` and `rk sync --write` set up a small git script that adds the line, also
   to commits you make yourself, when the branch or the first line of the message
@@ -78,7 +79,7 @@ word); one that logs nothing ignores it.
 rk add task "Plot residuals" --note "one panel per buoy" --desc "Plot the residuals per buoy."
 rk add decision "Use Parquet" --owner user --desc "Readings are stored as Parquet." \
    --then T-5 --because "CSV takes minutes to load"   # or --then "later:<where>", "nothing:<why>"
-rk add event "Compact first, then the plots"          # one line, nothing more
+rk add event "Compact first"         # one line, nothing more
 rk add stage paper-draft --desc "Write the methods paper."       # planned; --open opens it now
 rk start T-4                         # open -> running
 rk staged T-5 --note "branch t/T-5" --desc "Tests pass on the branch."
@@ -86,7 +87,7 @@ rk land T-5 --note "merged"          # staged -> done
 rk close T-4 --note "plots done" --desc "Residual plots for all buoys." --checked "user looked"
 rk drop | shelve | reopen ID ...     # with --note (drop and shelve also --desc)
 rk set T-4 --owner sr2               # edit fields; --ref-drop removes a wrong file reference
-rk set D-9 --type event              # or E-9 --type decision; the number stays
+rk set D-9 --type event              # or back, with the options of a decision; the number stays
 rk supersede D-5 "Use a quadratic drift model" --owner user --desc "The residuals curve." \
    --then T-6 --because "the line misses the cold end"
 

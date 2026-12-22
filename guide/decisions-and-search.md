@@ -12,9 +12,10 @@ would someone asking in three months "why is it like this?" need it? "Store the
 readings as Parquet" is one; so is every release and every sign-off.
 
 Everything else you say about the work, such as "compact first", is an **event**:
-one line, kept in the record but left out of searches. What you ask for and the
-agent does not do at once becomes a task, so no order gets lost. The agent names
-the events it logged in one line at the end of its answer. If you disagree, say so:
+one line, kept in the record but left out of searches. A question or a mere "yes
+please" is not logged. What you ask for and the agent does not do at once is to
+become a task, so that no order gets lost. The agent names the events it logged in
+one line at the end of its answer. If you disagree, say so:
 an event can be made a decision and the other way round, and it keeps its number.
 
 ## What the agent is shown, and when

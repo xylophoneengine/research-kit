@@ -42,9 +42,11 @@ Each step names its owner; other texts cite the steps by number.
    `rk land T-<n>...`; `--stage S-<n>` lands every staged entry of the
    stage); shelved tasks (`--all`) are named to the user at sign-off, they do
    not block the close. A task closed on a report or review carries it as `--ref`,
-   and `--checked "<how we know it worked>"`. `rk trail --stage S-<n>`: settle its
-   commits without a task; a decision still to carry out is done, gets a task that
-   goes on after the stage, or is named to the user at sign-off.
+   and `--checked "<how we know it worked>"`. `rk trail --stage S-<n>`: settle
+   the commits you know (it lists those of all stages); a decision still to carry
+   out is done, gets a debt entry or a task of a later stage
+   (`rk set D-<n> --then <ID>`; `--then-task` would put the task into this stage), or
+   is named to the user at sign-off.
 3. `pm/README.md`: every quotable number the stage produced or refuted gets a
    row in "Load-bearing numbers"; update "Do not quote / known traps" and the
    appendix lines this stage made stale (stage sequence state, current
@@ -106,13 +108,13 @@ Each step names its owner; other texts cite the steps by number.
    output of `rk doctor --stage S-<n>` (hard findings fixed first, soft ones
    listed, the stage's decisions not owned by the user, each with its owner
    and the decisions it links). Changes asked: redo the steps they touch, ask
-   again. Only after the user answered: `rk add decision "<sign-off>" --owner user --link S-<n> --note "<the answer>" --desc "<for a human>" --then <what follows> --because "<the user's words>"`
+   again. Only after the user answered: `rk add decision "<sign-off>" --owner user --link S-<n> --note "<the answer>" --desc "<for a human>" --then "<what follows>" --because "<the user's words>"`
    (what follows: the tasks for what stays open, else `nothing:<why>`; core 5.3).
 8. `rk stage-close S-<n> --sign-off D-<m>` (lead), the last ledger step. It refuses on open
    or staged tasks and on a missing ref or stage folder (`rk doctor --stage`
    also checks the ledger against HEAD) and prints the soft findings; fix
    what it names, rerun. It also lists events that read like a rule or that a later
-   entry names: one that still binds becomes a decision
+   entry names: one that still binds becomes a decision once the user agrees
    (`rk set E-<n> --type decision --owner <who decided>`, with a desc, `--then` and
    `--because`, core 5.3). The stage's `LEDGER.md` and the other views are
    generated from the ledger at close: never edit them; a correction is a new

@@ -2008,6 +2008,12 @@ def test_shipped_add_examples_carry_desc() -> None:
         and not ("--then" in s and "--because" in s)
     ]
     assert not bare, bare
+    # copied without the quotes, `--then nothing:already so` is refused
+    unquoted: list[str] = [
+        f.name for f in [*files, REPO_ROOT / "README.md", *guides]
+        if "--then <what" in f.read_text(encoding="utf-8")
+    ]  # fmt: skip
+    assert not unquoted, unquoted
 
 
 def test_rules_for_decisions_events_proof_and_task_line() -> None:
@@ -2061,7 +2067,7 @@ def test_template_design_step() -> None:
         "brief before the user said yes to it",
         '(4) the yes is logged as `rk add decision "<spec approved>" --owner user '
         '--desc "<for a human>" --label <stage code>/SPEC --ref <spec file> '
-        '--then <what follows> --because "<their words>"`',  # T-502 (D-636)
+        '--then "<what follows>" --because "<their words>"`',  # T-502 (D-636)
         "(03, 03b)",  # (T-88) was "(stage code = NN of the stage folder, ...)"
         "has no user decision labelled <stage code>/SPEC (AGENTS.md 3.3)",
         "no `rk` command is refused",

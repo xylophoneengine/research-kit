@@ -10,9 +10,10 @@ enforces.
 ## Decisions, events, proof, commits
 
 - **Decision or event**: core 5.3 has the test. Examples: "store readings as
-  Parquet", "no web upload", a release = decisions; "compact first", "exp2 takes
-  the parser", "let's start" = events; "also fix the typo in the README" = done at
-  once, or a task.
+  Parquet", "no web upload", "critics always run on the strongest model", a release =
+  decisions; "compact first", "exp2 takes the parser", "yes, run the install" =
+  events; "also fix the typo in the README" = done at once, or a task; "did the tests
+  pass?" = no entry. The close calls: "Sorting old decisions" below.
 - **What follows from a decision** (`add decision` and `supersede` refuse without it):
   `--then T-5,DB-3` (existing tasks, debt, deferred items or stages, one per part of
   the decision), `--then-task "<title>"` (repeatable; makes the task in the same
@@ -22,7 +23,8 @@ enforces.
 - **What triggered it**: `--because "<text>"`, the user's own words where there are
   any. `--rejected "<text>"` (optional): the options turned down.
 - `set D-<n> --then ...` (also `--because`, `--rejected`) replaces what is stored; so
-  a `later` is settled once the entries exist, at the latest at the yes to its spec.
+  a `later` is settled as soon as the entries exist, at the latest when the plan is
+  made.
 - `show` works the state out: `to do`, `carried out`, `partly dropped` (a part was
   dropped or shelved), `nothing to do`; `not recorded then` for an older entry. Never
   fill an old entry in by guessing.
@@ -32,14 +34,13 @@ enforces.
   work: `rk pin E-<n>`.
 - `set <ID>... --type event|decision` changes one into the other, the number stays;
   to a decision (one ID) it needs `--owner <who decided>`, `--then`, `--because` and a
-  desc; an approved spec, a sign-off and a release stay decisions. Decisions from before
-  events existed are sorted only on the user's word: show them the unclear ones and a
-  random sample first.
+  desc; an approved spec, a sign-off and a release stay decisions.
 - **Proof**: `close`, `staged` and `land` take `--checked "<how we know it worked>"`: a
-  test, a run, or the user looked at it. `land` and `close` keep what `staged` stored.
-  Without it the entry is closed and reads `done, not checked`.
+  test, a run, a critic's yes, or the user looked at it; a worker's own report is none
+  (core 5.1). `land` and `close` keep what `staged` stored. Without it the entry is
+  closed and reads `done, not checked`.
 - **Commits**: a line `Task: T-<n>` in the message ties a commit to its task;
-  `Task: none` = no task needed. `rk init` and `rk sync --write` install a git hook, once per
+  `Task: none` = no task needed (a release, a typo). `rk init` and `rk sync --write` install a git hook, once per
   clone, that adds the line from the branch `t/T-<n>` or an id in the first line of
   the message (an id further down does not count). It never changes what was typed and
   never stops a commit. `git revert` runs no such hook: settle that commit
@@ -49,6 +50,41 @@ enforces.
   decisions still to carry out, tasks without a decision or debt. It starts on the
   day the hook was installed; `--older` goes further back. Settle a commit with
   `rk trail --settle <hash>=T-<n>` or `<hash>=none`; the history is not touched.
+
+## Sorting old decisions
+
+Decisions from before events existed are sorted only on the user's word. Read every
+one and judge its content, never its owner or a search for words. The test is that of
+core 5.3; these close calls hold for new entries too.
+
+Stays a decision:
+
+- what the product does or does not do, how it is built, a choice with its reason,
+  something turned down;
+- what a version contains or leaves out; a release, a sign-off, a yes to a spec, a yes
+  to a plan that settles a design, a scope or a limit;
+- a rule that holds beyond the day, also when it sounds like daily work ("never push",
+  "at most two suites at a time");
+- what stays installed or switched on for good on the user's machine;
+- the only record of why something exists, and an entry that a later one gives as its
+  reason;
+- an entry with a half of each kind.
+
+Becomes an event:
+
+- the course of the work: start, stop, compact, a cleanup, who does which task, what
+  comes first (unless it gives the reason why a feature exists);
+- a yes to one step, a team or any other plan;
+- a permission or an install for one run, one release or one evening, also when later
+  entries name it;
+- which debts one round takes (one dropped for good stays), the set-up of one round
+  (the method for all rounds stays);
+- "first test, then choose", once a later decision holds the result.
+
+How: list each id as `stays`, `event` or `unclear: <why>` and write nothing yet. Show
+the user every unclear one and a random sample of 20 of the others; more than two wrong
+= sort again with better rules. Then `rk set <ID>... --type event`; the numbers stay,
+and a decision that is still `to do` is refused, since an order must not get lost.
 
 ## The commands
 
@@ -73,8 +109,8 @@ rewrite it, `rk list --stage S-n
 --all` shows the entry. A `TASK:` line in a
 brief names its tasks by id or by label, listed first (a label after other words
 does not count); titles are one line, 160 characters at most. `add` and
-`supersede` need `--desc` (full sentences for a human; every type but an event,
-stage and decision included; `--note` stays the agent trace); `add task` without `--note`
+`supersede` need `--desc` (full sentences for a human; every type, stage and decision
+too; only an event has none; `--note` stays the agent trace); `add task` without `--note`
 is refused; imports are exempt from both (`add --imported` still needs `--owner`,
 and `--note` on a done, dropped or decision row); `add stage "<kind>-<topic>"` plans a stage
 (status `planned`, folder `P-<n>-<kind>-<topic>`, recorded as ref; `--open` or
