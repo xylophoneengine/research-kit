@@ -36,11 +36,18 @@ imported entries are exempt):
   rk add <type> <title> [--owner NAME] [--label L] [--stage S]
       [--note TEXT] --desc TEXT [--link ID]... [--ref PATH]...
       [--status STATUS]
+      [--then WHAT]... [--then-task TITLE]... [--because TEXT]
+      [--rejected TEXT]
       [--imported --source FILE:LINE [--legacy-id OLD] [--date YYYY-MM-DD]]
       (--desc is required for every type and is for a human reader: full
       sentences, what was done, why, which files in words; --note is the agent
       trace; imports exempt from --desc, but --imported needs --owner on every
       row and --note on a done, dropped or decision row, as rk import does)
+      (a decision needs --then or --then-task, and --because, imports exempt;
+      WHAT is what follows: ids or labels T-5,DB-3 (task, debt, deferred,
+      stage), "later:<where it goes on>" or "nothing:<why>"; --then-task logs
+      that task in the same write; --because is what triggered it, in the
+      user's words where there are any; --rejected the options turned down)
       (title: one line; over 160 characters it is cut at the last word that
       fits and the full text heads the note (add, supersede, set --title; a
       stage or an import is refused); --link takes A,B too, alias --links;
@@ -60,6 +67,9 @@ imported entries are exempt):
       commits`; --branch names another)
   rk close ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
       [--link ID]... [--commit HASH]...
+      [--checked TEXT]   (how we know it worked: a test, a run, or the user
+      looked at it; without it the entry shows as "done, not checked"; also on
+      staged and land: land and close keep what staged stored)
   rk drop ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
       [--link ID]...
   rk shelve ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
@@ -76,6 +86,7 @@ imported entries are exempt):
       it in one call, either order; the task alone is refused)
   rk staged ID [ID ...] --note TEXT --desc TEXT [--ref PATH]...
       [--branch NAME] [--base NAME] [--commit HASH]...
+      [--checked TEXT]
       (work done, not landed: open or running -> staged; the note says where it
       sits; not for stages and decisions, not in a planned or shelved stage;
       stores the files, branch and commits of <base>...<branch> (branch: t/<ID>
@@ -84,6 +95,7 @@ imported entries are exempt):
       out of it: land or close (done), start (more work), reopen)
   rk land --note TEXT [--ref PATH]... [--stage S] [ID ...]
       [--desc TEXT] [--branch NAME] [--base NAME] [--commit HASH]...
+      [--checked TEXT]
       (staged -> done: the named ones, or one stage's (--stage); bare, the
       staged entries of the calling session's stage, else of the single open
       stage, else it refuses and lists them; a
@@ -108,8 +120,12 @@ imported entries are exempt):
       keeps it; --status and --before/--after are for stages: shelved and
       dropped need --note; only stage-open opens, only stage-close closes;
       several IDs take only --owner, --stage, --note, --link and --ref)
+      [--then WHAT]... [--then-task TITLE]... [--because TEXT]
+      [--rejected TEXT]   (a decision only, one ID: replaces what is stored)
   rk supersede ID TITLE --owner NAME --desc TEXT [--note T]
       [--link ID]... [--ref PATH]...   (--desc is required, as for add)
+      [--then WHAT]... [--then-task TITLE]... [--because TEXT]
+      [--rejected TEXT]   (needed as for add decision)
   rk list [--type T] [--owner N] [--stage S] [--status STATUS]
       [--limit N] [--all] [--json]   (planned stages add a line "planned N:
       ~NN title (n entries), ..."; an open entry of a planned or shelved stage
