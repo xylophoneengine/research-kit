@@ -50,7 +50,7 @@ reopen claim it too); `stage-unclaim S-n --note <why>` (any session, a pause)
 frees it: plain open, the why stored as its `reason` and shown at session start,
 a running task of it named in a warning; `stage-sessions S-n` (read-only) lists
 the stage's sessions and teammates with the transcript each recorded at its start,
-"no record" for a session of which nothing was found (stage close step 6); `token [--stages]` (read-only) prints the session's file
+"no record" for a session that recorded nothing (stage close step 6); `token [--stages]` (read-only) prints the session's file
 token, the code of its claimed stage, else the first 8 characters of its session
 <!-- rk:for claude-code codex none opencode -->
 id (an opencode id, `ses_...`, gives its last 8), used in `handoff-<date>-<token>.md`, `auto-<stamp>-<token>.md` and

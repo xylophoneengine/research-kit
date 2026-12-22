@@ -319,6 +319,13 @@ def test_opencode_parts_name_the_opencode_way() -> None:
         assert word in rk(["guide", topic, "--for", "opencode"])[1], topic
 
 
+def test_close_says_what_no_record_means() -> None:  # T-516: only there a search runs
+    for tool in ("claude-code", "codex", "opencode", "vibe"):
+        close: str = rk(["guide", "close", "--for", tool])[1]
+        assert '"no record" row (nothing recorded)' in close, tool
+        assert ("nothing found" in close) == (tool == "claude-code"), tool
+
+
 def test_opencode_renders_name_no_codex_mechanism() -> None:  # G4, R8
     words: tuple[str, ...] = _codex_words()
     for t in guide.topics():

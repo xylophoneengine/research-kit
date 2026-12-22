@@ -3975,6 +3975,7 @@ def _chat_folders(repo: Path, near: Path | None = None) -> list[Path]:
     return [near, *beside] if near else beside
 
 
+@functools.lru_cache(maxsize=None)
 def _chat_head(path: Path) -> tuple[str, str, str]:
     """(team, teammate, start) of a Claude Code chat file from its first 40 lines: the
     first line with a `teamName` (line 6 to 8 in 105 files of six weeks, 2026-12-22)
@@ -4003,39 +4004,87 @@ def _chat_record(role: str, path: Path, **more: object) -> dict[str, object]:
             "transcript": str(path), **more}
 
 
-def pane_mates(lead: str, near: Path, repo: Path) -> list[dict[str, object]]:
-    """Records of the teammates of Claude Code lead `lead` that ran in a pane, by
-    start (DB-298): each is a session of its own whose chat names the team
-    session-<first 8 of the lead's id>. Its own record calls it a lead and names no
-    parent. `near` is the folder of the lead's chat; files last changed before the
-    lead's chat began are not opened (not before its record: that may be hours late)."""
-    began: str = _chat_head(near / f"{lead}.jsonl")[2].replace("Z", "+00:00")
+def _moment(stamp: str) -> float:
+    """The `timestamp` of a chat's line in seconds; 0.0 for none or another format."""
     try:
-        since: float = datetime.fromisoformat(began).timestamp()
-    except ValueError:  # the lead's chat is gone, or names no time
-        since = 0.0
-    found: list[tuple[str, dict[str, object]]] = []
-    for folder in _chat_folders(repo, near):
-        for path in folder.glob("*.jsonl"):
-            try:
-                if path.stem == lead or path.stat().st_mtime < since:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _started(chat: Path) -> list[tuple[str, float]]:
+    """(agent id, time) of each teammate the lead of `chat` started, from the results
+    of its Agent calls; for one in a pane the id is <name>@<team>. A lead's chat may
+    have 200 MB: only lines with a `team_name` are parsed."""
+    out: list[tuple[str, float]] = []
+    try:
+        with chat.open("rb") as fh:
+            for raw in fh:
+                if b'"team_name"' not in raw:
                     continue
-            except OSError:  # removed a moment ago
+                try:
+                    obj: Any = json.loads(raw)
+                    who: str = str(obj["toolUseResult"]["agent_id"])
+                    out.append((who, _moment(str(obj.get("timestamp")))))
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except OSError:  # the chat is gone
+        pass
+    return out
+
+
+def pane_mates(leads: dict[str, list[Path]], repo: Path) -> list[dict[str, object]]:
+    """Records of the teammates of the Claude Code `leads` (id: its chats) that ran in
+    a pane, by start (DB-298): each is a session of its own whose chat names its team
+    and its name there; its own record calls it a lead and names no parent. Its lead is
+    the one whose chat says it started that name in that team, of several the nearest
+    in time: after a /clear the lead has a new id, its team keeps the old one. Else it
+    is the lead the team is named after, session-<first 8 of its id>. A file last
+    changed before a lead's chat began is not for that lead (not before its record:
+    that may be hours late)."""
+    folders: dict[Path, None] = {}
+    began: dict[str, float] = {}
+    named: dict[str, list[tuple[str, float]]] = {}
+    for lead, own in leads.items():
+        began[lead] = min((_moment(_chat_head(c)[2]) for c in own), default=0.0)
+        for chat in own:
+            if chat.parent not in folders:
+                folders.update(dict.fromkeys(_chat_folders(repo, chat.parent)))
+            if _chat_head(chat)[0]:  # a teammate itself: it starts none in a pane
                 continue
-            team, name, start = _chat_head(path)
-            if team == f"session-{lead[:8]}":
-                found.append((start, _chat_record(
-                    "teammate", path, parent=lead, agent_id=path.stem, name=name)))
+            for who, at in _started(chat):
+                named.setdefault(who, []).append((lead, at))
+    found: list[tuple[str, dict[str, object]]] = []
+    for path in (p for d in folders for p in d.glob("*.jsonl")):
+        try:
+            changed: float = path.stat().st_mtime
+        except OSError:  # removed a moment ago
+            continue
+        able: list[str] = [s for s in leads if s != path.stem and began[s] <= changed]
+        if not able:
+            continue
+        team, name, start = _chat_head(path)
+        born: float = _moment(start) or changed
+        mine: list[str] = [s for _, s in sorted((
+            (abs(born - at), s) for s, at in named.get(f"{name}@{team}", ())
+            if s in able and began[s] <= born  # not the same name before a /clear
+        ), key=lambda x: x[0])] or [s for s in able if team == f"session-{s[:8]}"]
+        if mine:
+            found.append((start, _chat_record(
+                "teammate", path, parent=mine[0], agent_id=path.stem, name=name)))
     return [r for _, r in sorted(found, key=lambda x: (x[0], str(x[1]["sid"])))]
 
 
 def _helper_records(chat: Path) -> list[dict[str, object]]:
     """Records of the helpers that ran inside the Claude Code session of `chat`, by
-    their files <sid>/subagents/agent-<agent id>.jsonl beside it."""
+    their files agent-<agent id>.jsonl in <sid>/subagents/ beside it, those of a
+    Workflow in workflows/<run>/ there."""
+    below: Path = chat.with_suffix("") / "subagents"
     return [
         _chat_record("teammate", f, sid=f.stem[6:], agent_id=f.stem[6:],
                      parent=chat.stem)
-        for f in sorted((chat.with_suffix("") / "subagents").glob("agent-*.jsonl"))
+        for deep in ("", "workflows/*/")
+        for f in sorted(below.glob(f"{deep}agent-*.jsonl"))
     ]
 
 
@@ -4095,24 +4144,42 @@ def _cmd_stage_sessions(a: argparse.Namespace) -> int:
             and (not h or r.get("harness") == h)
         ]
 
-    panes: list[dict[str, object]] = []
+    def below(sid: str, tool: str) -> list[dict[str, object]]:
+        """The teammates of session `sid` of harness `tool`, one record for each."""
+        return _merged([
+            x for x in recs if x.get("role") == "teammate"
+            and x.get("parent") == sid and x.get("harness") == tool
+        ], "agent_id")
+
+    def show_mates(sid: str, tool: str) -> None:
+        """Print the teammates of a lead, below one that ran in a pane its helpers."""
+        for r in below(sid, tool):
+            print("  " + _session_row(r, str(r.get("name") or r.get("agent_id"))))
+            for k in below(str(r["sid"]), tool) if r.get("sid") in heads else ():
+                print("    " + _session_row(k, str(k.get("name") or k.get("agent_id"))))
+
+    searched: dict[str, list[Path]] = {}  # Claude Code's leads: where each chat is
     for h, sid in pairs:
         if h not in ("", "claude-code") or records_of("teammate", h, sid):
             continue
         if not records_of("lead", h, sid):
             chats: list[Path] = [d / f"{sid}.jsonl" for d in _chat_folders(repo)]
-            recs += [_chat_record("lead", c) for c in chats if c.is_file()]
-        for chat in dict.fromkeys(
-            Path(str(r["transcript"]))
-            for r in records_of("lead", "claude-code", sid) if r.get("transcript")
-        ):
+            there: list[Path] = [c for c in chats if c.is_file()]
+            recs += [_chat_record("lead", c) for c in there]
+            searched[sid] = there or chats  # gone: its teammates may still be there
+        else:
+            searched[sid] = list(dict.fromkeys(
+                Path(str(r["transcript"]))
+                for r in records_of("lead", "claude-code", sid) if r.get("transcript")
+            ))
+        for chat in searched[sid]:
             recs += _helper_records(chat)
-            panes += pane_mates(sid, chat.parent, repo)
+    panes: list[dict[str, object]] = pane_mates(searched, repo)
     recs += panes
     for p in panes:
         recs += _helper_records(Path(str(p["transcript"])))
     heads: set[str] = {s for h, s in pairs if records_of("lead", h, s)}
-    heads |= {str(p["sid"]) for p in panes}  # their helpers stand below them
+    heads |= {*searched, *(str(p["sid"]) for p in panes)}  # theirs stand below them
     recs = [r for r in recs if r.get("parent") not in heads or not _is_own_call(r)]
     pairs = [  # a teammate's own id (its shell's rk writes): listed under its lead;
         # a worker's worker (its parent a teammate) keeps its own row (DB-270 N1)
@@ -4133,6 +4200,7 @@ def _cmd_stage_sessions(a: argparse.Namespace) -> int:
                 print(_session_row(r, str(r.get("name") or r.get("agent_id"))))
             if not mates:
                 print(f"{h or '-'}  lead  {sid}  no record")
+                show_mates(sid, "claude-code")  # only there they are searched for
             continue
         found: list[str] = sorted({str(r.get("harness")) for r in leads})
         if len(found) > 1:  # an old event names no harness: every match is shown
@@ -4141,19 +4209,7 @@ def _cmd_stage_sessions(a: argparse.Namespace) -> int:
             mine: list[dict[str, object]] = [x for x in leads if x.get("harness") == hv]
             for r in _merged(mine, "transcript"):
                 print(_session_row(r, sid))
-            for r in _merged([
-                x for x in recs if x.get("role") == "teammate"
-                and x.get("parent") == sid and x.get("harness") == hv
-            ], "agent_id"):
-                print("  " + _session_row(r, str(r.get("name") or r.get("agent_id"))))
-                if r.get("sid") not in heads:
-                    continue
-                for k in _merged([  # it ran in a pane: its own helpers
-                    x for x in recs if x.get("role") == "teammate"
-                    and x.get("parent") == r["sid"] and x.get("harness") == hv
-                ], "agent_id"):
-                    who: str = str(k.get("name") or k.get("agent_id"))
-                    print("    " + _session_row(k, who))
+            show_mates(sid, hv)
     return 0
 
 
@@ -7152,8 +7208,8 @@ def _parser() -> argparse.ArgumentParser:
         "of its and its entries' events), each with its teammates and the "
         "transcript each recorded "
         f"at its start ({SESSIONS_REL}): path, exists, size, a flag over 100 MB; "
-        "opencode's export command; 'no record' for a session of which nothing was "
-        "found; Claude Code chats without a record are searched for.",
+        "opencode's export command; 'no record' for a session that recorded nothing; "
+        "Claude Code chats without a record are searched for.",
     ).add_argument("id")
     pr: argparse.ArgumentParser = sub.add_parser("stage-rename", parents=[common])
     pr.add_argument("id")
