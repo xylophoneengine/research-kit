@@ -20,6 +20,10 @@ export type FakeServer = {
   failStory: number; // the same for GET /api/story
   failThread: number; // the same for GET /api/thread
   gate: Promise<void> | null; // GET /api/head answers only when this settles (a slow probe)
+  found: Record<string, string[]>; // GET /api/find: the ids of the hits, by q
+  backend: string; // the backend that route names
+  failFind: number; // the next n GET /api/find answer HTTP 500
+  holdFind: Record<string, Promise<void>>; // by q: that answer waits for this
   calls: Record<string, number>; // by path as asked, the query included
   log: string[]; // the same paths in the order asked, "POST " before a write
 };
@@ -89,6 +93,10 @@ export function newServer(entries: Entry[] = [entry("T-1")]): FakeServer {
     failStory: 0,
     failThread: 0,
     gate: null,
+    found: {},
+    backend: "bm25+vec",
+    failFind: 0,
+    holdFind: {},
     calls: { "/api/head": 0, "/api/ledger": 0, "/api/notes": 0 },
     log: [],
   };
@@ -143,6 +151,17 @@ export function stubFetch(s: FakeServer): void {
       }
       const sid = new URLSearchParams(query).get("stage") ?? "";
       return s.threads[sid] ? answer(200, s.threads[sid]) : answer(404, { error: `no such stage ${sid}` });
+    }
+    if (route === "/api/find") {
+      const q = new URLSearchParams(query).get("q") ?? "";
+      if (s.failFind > 0) {
+        s.failFind -= 1;
+        return answer(500, { error: "find failed" });
+      }
+      const hits = (s.found[q] ?? []).map((id) => ({ id }));
+      const backend = s.backend;
+      await s.holdFind[q];
+      return answer(200, { hits, total: hits.length, backend });
     }
     if (route === "/api/trace") {
       const root = new URLSearchParams(query).get("root") ?? "";

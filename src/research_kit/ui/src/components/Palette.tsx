@@ -1,16 +1,12 @@
 import { useEffect, useState } from "react";
-import {
-  Command,
-  CommandDialog,
-  CommandEmpty,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
-import { idHint, labelOf, matches, pinExact, searchPlaceholder, shownLabel, type Entry } from "@/lib/ledger";
+import { Proposals, useMarked } from "@/components/Proposals";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { idHint, searchPlaceholder, type Entry } from "@/lib/ledger";
+import { useProposals } from "@/lib/search";
+import { SearchIcon } from "lucide-react";
 
-// Cmd-K / Ctrl-K: the same search as the header box, over the whole ledger
-// (no filters), first 50 hits
+// Cmd-K / Ctrl-K: the header field's proposals in a dialog, over the whole ledger
 export function Palette({
   entries,
   idOnly,
@@ -37,33 +33,37 @@ export function Palette({
     return () => window.removeEventListener("keydown", on);
   }, []);
 
-  const hits = pinExact(entries.filter((e) => matches(e, input, idOnly, exact)), input).slice(0, 50);
+  const found = useProposals(entries, input, idOnly, exact, show);
+  const list = useMarked("palette", found, input, 0, (id) => {
+    onOpen(id);
+    setShow(false);
+  });
+  const typed = input.trim() !== "";
   return (
-    <CommandDialog open={show} onOpenChange={setShow} title="Search" description="Find an entry">
-      <Command shouldFilter={false}>
-        <CommandInput value={input} onValueChange={setInput} placeholder={searchPlaceholder(idOnly, exact)} />
-        {idOnly && (
-          <div className="px-3 py-1 text-xs text-muted-foreground">id mode: {idHint(exact)}</div>
-        )}
-        <CommandList>
-          <CommandEmpty>no match</CommandEmpty>
-          {hits.map((e) => (
-            <CommandItem
-              key={e.id}
-              value={e.id}
-              onSelect={() => {
-                onOpen(e.id);
-                setShow(false);
-              }}
-            >
-              <span className="font-mono">{e.id}</span>
-              {labelOf(e) && <span className="font-mono text-muted-foreground">{labelOf(e)}</span>}
-              <span className="text-muted-foreground">{shownLabel(e)}</span>
-              <span className="truncate">{e.title}</span>
-            </CommandItem>
-          ))}
-        </CommandList>
-      </Command>
-    </CommandDialog>
+    <Dialog open={show} onOpenChange={setShow}>
+      <DialogContent className="top-1/4 translate-y-0 gap-1 p-1 sm:max-w-xl" showCloseButton={false}>
+        <DialogTitle className="sr-only">Search</DialogTitle>
+        <DialogDescription className="sr-only">Find an entry</DialogDescription>
+        <InputGroup>
+          <InputGroupAddon>
+            <SearchIcon />
+          </InputGroupAddon>
+          <InputGroupInput
+            role="combobox"
+            aria-label="search"
+            aria-autocomplete="list"
+            aria-expanded={typed}
+            aria-controls={typed ? list.id : undefined}
+            aria-activedescendant={list.active}
+            placeholder={searchPlaceholder(idOnly, exact)}
+            value={input}
+            onChange={(ev) => setInput(ev.target.value)}
+            onKeyDown={list.onKeyDown}
+          />
+        </InputGroup>
+        {idOnly && <div className="px-2 py-1 text-xs text-muted-foreground">id mode: {idHint(exact)}</div>}
+        {typed && <Proposals found={found} list={list} className="max-h-[60vh] overflow-y-auto" />}
+      </DialogContent>
+    </Dialog>
   );
 }

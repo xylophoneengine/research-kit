@@ -15,6 +15,7 @@ import { EntryTable } from "@/components/EntryTable";
 import { Filters, InboxFilters, NoteFilters } from "@/components/Filters";
 import { Overview } from "@/components/Overview";
 import { Palette } from "@/components/Palette";
+import { Proposals, useMarked } from "@/components/Proposals";
 import { Split } from "@/components/Split";
 import { Trace, TraceOverlay } from "@/components/Trace";
 import { Log } from "@/components/timeline/Log";
@@ -39,6 +40,7 @@ import {
   visible,
   type Tab,
 } from "@/lib/ledger";
+import { useProposals } from "@/lib/search";
 import { MoonIcon, RefreshCwIcon, SearchIcon, SunIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
@@ -133,6 +135,26 @@ export default function App() {
   const item = route.tab === "inbox" ? notes?.inbox.find((x) => x.id === route.e) : undefined;
   const ownTab = route.tab === "notes" || route.tab === "inbox";
   const walk = { selected: route.e, onSelect: open, onStep: (id: string) => patch({ e: id }) };
+  // T-554: proposals under the search field while it has the focus and holds text; Esc and
+  // Enter shut them until the next key typed. Notes and inbox: the field searches those only.
+  const [focused, setFocused] = useState(false);
+  const [shut, setShut] = useState(false);
+  const proposing = !!ledger && !ownTab && focused && !shut && route.q.trim() !== "";
+  const found = useProposals(ledger?.entries ?? [], route.q, route.idOnly, route.exact, proposing);
+  const proposals = useMarked("proposals", found, route.q, -1, (id) => {
+    patch({ q: "" });
+    open(id);
+  });
+  const onSearchKey = (ev: React.KeyboardEvent): void => {
+    if (proposing && proposals.onKeyDown(ev)) return;
+    if (ev.key === "Enter") {
+      setShut(true); // what Enter does without a mark is to be seen, not covered
+      onEnter();
+    } else if (proposing && ev.key === "Escape") {
+      ev.preventDefault(); // the detail pane stays
+      setShut(true);
+    } else if (ev.key === "ArrowDown") setShut(false);
+  };
   // grouped by item: a group row (click or Up / Down) opens its entry at the Notes section;
   // only that row: a link followed inside the pane opens as anywhere else (blind10 5)
   const pendingNotes = useRef<string | null>(null);
@@ -170,39 +192,61 @@ export default function App() {
             </HoverCardContent>
           )}
         </HoverCard>
-        <InputGroup className="max-w-xs">
-          <InputGroupAddon>
-            <SearchIcon />
-          </InputGroupAddon>
-          <InputGroupInput
-            placeholder={searchPlaceholder(route.idOnly, route.exact)}
-            value={route.q}
-            onChange={(ev) => patch({ q: ev.target.value })}
-            onKeyDown={(ev) => ev.key === "Enter" && onEnter()}
-          />
-          <InputGroupAddon align="inline-end">
-            <InputGroupButton
-              aria-label={`id: ${idHint(route.exact)}`}
-              aria-pressed={route.idOnly}
-              title={idHint(route.exact)}
-              className={route.idOnly ? "bg-primary text-primary-foreground hover:bg-primary/90" : "text-muted-foreground"}
-              onClick={() => patch({ idOnly: !route.idOnly })}
-            >
-              id
-            </InputGroupButton>
-            {route.idOnly && (
+        <div className="relative w-full min-w-0 max-w-xs">
+          <InputGroup>
+            <InputGroupAddon>
+              <SearchIcon />
+            </InputGroupAddon>
+            <InputGroupInput
+              {...(!ownTab && {
+                role: "combobox",
+                "aria-autocomplete": "list" as const,
+                "aria-expanded": proposing,
+                "aria-controls": proposing ? proposals.id : undefined,
+                "aria-activedescendant": proposing ? proposals.active : undefined,
+              })}
+              placeholder={searchPlaceholder(route.idOnly, route.exact)}
+              value={route.q}
+              onChange={(ev) => {
+                setShut(false);
+                patch({ q: ev.target.value });
+              }}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              onKeyDown={onSearchKey}
+            />
+            <InputGroupAddon align="inline-end">
               <InputGroupButton
-                aria-label={`exact match only: ${idHint(route.exact)}`}
-                aria-pressed={route.exact}
+                aria-label={`id: ${idHint(route.exact)}`}
+                aria-pressed={route.idOnly}
                 title={idHint(route.exact)}
-                className={route.exact ? "bg-primary text-primary-foreground hover:bg-primary/90" : "text-muted-foreground"}
-                onClick={() => patch({ exact: !route.exact })}
+                className={route.idOnly ? "bg-primary text-primary-foreground hover:bg-primary/90" : "text-muted-foreground"}
+                onClick={() => patch({ idOnly: !route.idOnly })}
               >
-                exact
+                id
               </InputGroupButton>
-            )}
-          </InputGroupAddon>
-        </InputGroup>
+              {route.idOnly && (
+                <InputGroupButton
+                  aria-label={`exact match only: ${idHint(route.exact)}`}
+                  aria-pressed={route.exact}
+                  title={idHint(route.exact)}
+                  className={route.exact ? "bg-primary text-primary-foreground hover:bg-primary/90" : "text-muted-foreground"}
+                  onClick={() => patch({ exact: !route.exact })}
+                >
+                  exact
+                </InputGroupButton>
+              )}
+            </InputGroupAddon>
+          </InputGroup>
+          {proposing && (
+            <Proposals
+              found={found}
+              list={proposals}
+              // over the page, wider than the field, with the dropdown menus' look
+              className="absolute top-full left-0 z-50 mt-1 max-h-[70vh] w-[36rem] max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10"
+            />
+          )}
+        </div>
         {sortTab && <SortMenu tab={sortTab} route={route} patch={patch} />}
         <Button
           variant="outline"
