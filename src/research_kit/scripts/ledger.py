@@ -5154,7 +5154,17 @@ def _say_result(state: dict[str, Entry], e: Entry) -> None:
     )
 
 
-def _say_verdicts(e: Entry) -> None:
+def _draft_closed(repo: Path, e: Entry) -> bool:
+    """The draft of stage `e` is older than its close: it stays as it is."""
+    events: list[tuple[int, dict[str, object]]] = read_events(repo)
+    drafted: int = max(
+        (n for n, ev in events if ev.get("id") == e.id
+         and isinstance(f := ev.get("f"), dict) and f.get("result")), default=0,
+    )  # fmt: skip
+    return 0 < drafted < (_close_line(events, e.id) or 0)
+
+
+def _say_verdicts(repo: Path, e: Entry) -> None:
     """Every sentence with its verdict and records: whoever checked sees when the
     verdicts went to another draft than the one that was read."""
     said: list[tuple[str, list[str], str]] = sentences(e)
@@ -5162,7 +5172,12 @@ def _say_verdicts(e: Entry) -> None:
     print(f"checked {e.id}: {n} of {len(said)} sentences supported")
     for k, (text, ids, v) in enumerate(said, 1):
         print(f"{k}. {text}: {v}" + (f" ({', '.join(ids)})" if ids else ""))
-    if n < len(said):
+    if n < len(said) and _draft_closed(repo, e):
+        print(
+            "next: the draft is from before the close and stays; rk set "
+            f"{e.id} --correction TEXT puts a line beside it"
+        )
+    elif n < len(said):
         print(f"next: correct the draft, then {_next_result(e, '--file DRAFT')}")
 
 
@@ -5181,12 +5196,7 @@ def _check_afterwards(repo: Path, e: Entry, a: argparse.Namespace) -> None:
         return
     if not result_gap(e):
         raise LedgerError(f"the result of {e.id} is checked and stays; {beside}")
-    events: list[tuple[int, dict[str, object]]] = read_events(repo)
-    drafted: int = max(
-        (n for n, ev in events if ev.get("id") == e.id
-         and isinstance(f := ev.get("f"), dict) and f.get("result")), default=0,
-    )  # fmt: skip
-    if a.file is not None and 0 < drafted < (_close_line(events, e.id) or 0):
+    if a.file is not None and _draft_closed(repo, e):
         raise LedgerError(f"the result of {e.id} is from before the close; {beside}")
 
 
@@ -5269,7 +5279,7 @@ def _cmd_stage_result(a: argparse.Namespace) -> int:
     if draft:
         _say_result(state, e)
     if a.verdicts is not None:
-        _say_verdicts(e)
+        _say_verdicts(repo, e)
     return 0
 
 

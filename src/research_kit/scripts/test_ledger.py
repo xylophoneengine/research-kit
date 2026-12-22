@@ -2115,6 +2115,23 @@ def test_afterwards_in_any_order() -> None:
                    "supported"], (order, e)
 
 
+def test_next_step_on_a_draft_from_before_the_close() -> None:
+    """Closed unchecked with a draft: rk takes a new check only, and names no call that
+    it refuses."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "software-x", "--open")
+        dec(repo, "ok", "--then", "nothing:n", "--link", "S-1")
+        assert result(repo, "--file", text_file(repo, "a (D-1)"))[0] == 0
+        lrun(repo, "stage-close", "S-1", "--sign-off", "D-1", "--unchecked", "late")
+        code, out = result(repo, "--who", "crit1", "--afterwards", "--verdicts",
+                           text_file(repo, "too strong: D-1"))
+        assert code == 0 and "--file DRAFT" not in out, out
+        assert "rk set S-1 --correction TEXT" in out, out
+        raw_refused(repo, "stage-result", "S-1", "--afterwards", "--file",
+                    text_file(repo, "b (D-1)"))
+
+
 def test_result_afterwards() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
