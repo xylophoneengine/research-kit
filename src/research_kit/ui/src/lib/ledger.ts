@@ -27,7 +27,7 @@ export type Ledger = {
   plan?: { queue: string[]; forecast: Record<string, string> };
 };
 // the tabs in tab-bar order: the one list (B8); the tab bar, the type and parseRoute read it
-export const TABS = ["list", "board", "stages", "timeline", "notes", "inbox"] as const;
+export const TABS = ["overview", "list", "board", "stages", "timeline", "notes", "inbox"] as const;
 export type Tab = (typeof TABS)[number];
 export type Route = {
   tab: Tab; status: string[] | null; type: string[];
@@ -112,7 +112,7 @@ const DATE_WORD: Record<string, string> = {
 };
 
 // "22 Nov" for "2026-11-22"; the year is added when it is not that of `now`
-function cardDay(day: string, now: Date): string {
+export function shortDate(day: string, now: Date): string {
   const y = Number(day.slice(0, 4));
   return `${+day.slice(8, 10)} ${MONTHS[+day.slice(5, 7) - 1]}${y === now.getFullYear() ? "" : ` ${y}`}`;
 }
@@ -134,7 +134,7 @@ export function cardDate(e: Entry, events: Ev[], stages: Map<string, Entry>, now
     word === "created"
       ? entryDay(e)
       : (ev && tsDay(ev.ts)) || (word === "started" && tsDay(e.started)) || entryDay(e);
-  return day ? `${word} ${cardDay(day, now)}` : word;
+  return day ? `${word} ${shortDate(day, now)}` : word;
 }
 
 // The status shown for an entry (badge, filter, counts, board, sort): the kit's
@@ -205,7 +205,7 @@ export const paneBelow = (tab: Tab): boolean => tab === "board";
 const ID_ONLY = /^[A-Z]{1,3}-[1-9][0-9]*$/;
 const ID_TOKEN = /\b[A-Z]{1,3}-[1-9][0-9]*\b/g;
 
-async function fetchJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function fetchJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { cache: "no-store", ...init });
   const text = await res.text();
   if (!res.ok) {
@@ -604,7 +604,9 @@ export function parseRoute(hash: string): Route {
   const istatus = raw("istatus");
   const eq = raw("e");
   return {
-    tab: TABS.find((t) => t === path) ?? "list",
+    // the viewer opens on the overview; any other address without a tab name is the list's
+    // (`#/T-5`, `#/?e=T-5`: links of the story page and old bookmarks)
+    tab: TABS.find((t) => t === path) ?? (body === "" ? "overview" : "list"),
     status: !status ? null : status === "all" ? [] : multi("status"),
     type: multi("type"),
     stage: multi("stage"),

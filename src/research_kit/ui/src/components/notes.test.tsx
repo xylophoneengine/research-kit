@@ -155,7 +155,7 @@ test("R11 (1) detail: an add box whose note links to this entry", () => {
   expect(detail({ notes: [], inbox: [] })).toContain('data-add-note="T-1"');
 });
 
-test("T-193 tabs: `notes` and `inbox` are tabs five and six, #/notes and #/inbox", () => {
+test("T-193 tabs: `notes` and `inbox` are the last two tabs, #/notes and #/inbox", () => {
   expect(parseRoute("#/notes").tab).toBe("notes");
   expect(parseRoute("#/inbox").tab).toBe("inbox");
   expect(formatRoute(parseRoute("#/notes?e=T-1"))).toBe("#/notes?e=T-1");
@@ -163,7 +163,7 @@ test("T-193 tabs: `notes` and `inbox` are tabs five and six, #/notes and #/inbox
   vi.stubGlobal("location", { hash: "#/notes" });
   const html = renderToStaticMarkup(<App />);
   const tabs = [...html.matchAll(/<button[^>]*role="tab"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
-  expect(tabs).toEqual(["list", "board", "stages", "timeline", "notes", "inbox"]);
+  expect(tabs).toEqual(["overview", "list", "board", "stages", "timeline", "notes", "inbox"]);
 });
 
 test("T-193 route: the notes and inbox filters have their own keys and round-trip", () => {

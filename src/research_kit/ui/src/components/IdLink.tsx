@@ -53,7 +53,7 @@ export function IdLink({
   if (!ledgerIds.has(id)) {
     return (
       <span>
-        {children ?? id} <span className="text-xs text-muted-foreground">unknown</span>
+        <span className="whitespace-nowrap">{children ?? id}</span> <span className="text-xs text-muted-foreground">unknown</span>
       </span>
     );
   }
@@ -61,7 +61,7 @@ export function IdLink({
   const a = (
     <a
       href={href}
-      className={"font-mono underline-offset-2 hover:underline " + typeClasses(entry?.type).text}
+      className={"font-mono whitespace-nowrap underline-offset-2 hover:underline " + typeClasses(entry?.type).text}
     >
       {children ?? id}
     </a>

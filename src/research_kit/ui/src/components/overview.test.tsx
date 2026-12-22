@@ -1,0 +1,521 @@
+// @vitest-environment jsdom
+// The overview (T-522) in the whole app on the fake server: what a user who comes back sees,
+// what a click opens, and when the page tells the server that it is open.
+import { act, cleanup, fireEvent, render, within, type RenderResult } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import App from "@/App";
+import { QUIET_MS, VISIT_MS } from "@/components/Overview";
+import {
+  block, chapter, entry, item, newServer, row, story, stubFetch, thread, work, type FakeServer,
+} from "@/lib/fakeServer";
+import type { Strip } from "@/lib/overview";
+import { POLL_MS } from "@/useLedger";
+
+const hidden = (v: boolean): void => {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (v ? "hidden" : "visible") });
+};
+const settle = (): Promise<void> => act(async () => {
+  await vi.advanceTimersByTimeAsync(0);
+});
+const advance = (ms: number): Promise<void> => act(async () => {
+  await vi.advanceTimersByTimeAsync(ms);
+});
+const show = (v: boolean): Promise<void> => {
+  hidden(!v);
+  return act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+};
+const click = (el: Element): Promise<void> => act(async () => {
+  fireEvent.click(el);
+  await vi.advanceTimersByTimeAsync(0);
+});
+
+let server: FakeServer;
+beforeEach(() => {
+  vi.useFakeTimers({ now: new Date("2026-12-22T17:00:00+01:00") });
+  Element.prototype.scrollIntoView = (): void => {};
+  localStorage.clear();
+  location.hash = "";
+  hidden(false);
+  server = newServer([
+    entry("S-10", { type: "stage", title: "08-software-tools", status: "done" }),
+    entry("S-11", { type: "stage", title: "09-software-recall", status: "open", shown: "running" }),
+    entry("D-1", { type: "decision", status: "done", owner: "user" }),
+    entry("D-2", { type: "decision", status: "superseded", owner: "user" }),
+    entry("T-1"), entry("T-2"), entry("E-1", { type: "event" }),
+  ]);
+  stubFetch(server);
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  delete (document as { visibilityState?: unknown }).visibilityState;
+});
+
+const open = async (hash = ""): Promise<RenderResult> => {
+  location.hash = hash;
+  const v = render(<App />);
+  await settle();
+  return v;
+};
+const strip = (o: Partial<Strip>): Strip => {
+  const counts: Record<string, number> = {}; // as the kit counts, unless a test says that some were cut
+  for (const x of o.items ?? []) counts[x.kind] = (counts[x.kind] ?? 0) + 1;
+  return { ...story().strip, counts, ...o };
+};
+const text = (v: RenderResult, sel: string): string => v.container.querySelector(sel)?.textContent ?? "";
+const posts = (): number => server.calls["/api/visit"] ?? 0;
+const stories = (): string[] => server.log.filter((p) => p.startsWith("/api/story"));
+
+describe("the strip", () => {
+  test("an empty address opens it: what we were on, what happened, the next step, what waits", async () => {
+    server.story = story({
+      strip: strip({
+        on: { id: "E-1", title: "closing the gaps in the trail", stage: "S-11", ts: "2026-12-21T18:00:00+01:00" },
+        next: "approve the spec",
+        items: [
+          item("decision", "D-1", { what: "decided", ts: "2026-12-21T19:00:00+01:00" }),
+          item("done", "T-1", { what: "finished", stage: "S-11" }),
+          item("other", "T-2", { what: "started", shown: false }),
+        ],
+        items_total: 3,
+        needs: [{ id: "T-2", title: "read nine texts", stage: "S-11", why: "task for you, open" }],
+      }),
+    });
+    const v = await open();
+    expect(v.getByRole("tab", { name: "overview" }).getAttribute("aria-selected")).toBe("true");
+    expect(v.getByRole("heading", { name: /Since your last visit/ }).textContent).toContain("21 Dec, 18:40");
+    const s = text(v, "[data-strip]");
+    for (const want of ["closing the gaps in the trail", "approve the spec", "read nine texts", "task for you, open",
+      "21 Dec", "19:00", "decided", "title D-1", "finished", "title T-1"]) expect(s, want).toContain(want);
+    expect(s).not.toContain("title T-2"); // what only started is not in the default view
+    // a click on an id opens its pane beside the overview
+    await click(within(v.container.querySelector('[data-item="T-1"]') as HTMLElement).getAllByRole("link", { name: "T-1" })[0]);
+    await act(async () => {
+      window.dispatchEvent(new Event("hashchange"));
+    });
+    expect(location.hash).toBe("#/overview?e=T-1");
+    expect(v.getByRole("button", { name: "close detail" })).toBeTruthy();
+    expect(v.container.querySelector("[data-strip]")).toBeTruthy();
+  });
+
+  test("no earlier visit, nothing written down, nothing happened: it says so", async () => {
+    server.story = story({ strip: strip({ known: false, since: "2026-12-15T00:00:00+01:00" }) });
+    const v = await open();
+    const s = text(v, "[data-strip]");
+    expect(s).toContain("The last seven days");
+    expect(s).toContain("no earlier visit is known");
+    expect(s).not.toContain("Since your last visit");
+    expect(s).toContain("not written down");
+    expect(s).toContain("nothing waits for you");
+    expect(s).toContain("nothing");
+  });
+
+  test("the switches: all, one kind, default; the choice is remembered", async () => {
+    server.story = story({
+      strip: strip({
+        items: [item("decision", "D-1"), item("event", "E-1", { shown: false }), item("other", "T-2", { shown: false })],
+        items_total: 3,
+      }),
+    });
+    const v = await open();
+    const s = (): string => text(v, "[data-strip] [data-items]");
+    const sw = (name: RegExp): HTMLElement => v.getByRole("button", { name });
+    expect(s()).toContain("title D-1");
+    expect(s()).not.toContain("title E-1");
+    expect(sw(/^default/).getAttribute("aria-pressed")).toBe("true");
+    expect(sw(/^events/).textContent).toBe("events 0 of 1"); // hidden ones are counted, not concealed
+    await click(sw(/^all/));
+    for (const want of ["title D-1", "title E-1", "title T-2"]) expect(s()).toContain(want);
+    expect(sw(/^all/).getAttribute("aria-pressed")).toBe("true");
+    await click(sw(/^decisions/));
+    expect(s()).not.toContain("title D-1");
+    v.unmount();
+    const again = await open();
+    expect(text(again, "[data-strip] [data-items]")).not.toContain("title D-1");
+    expect(text(again, "[data-strip] [data-items]")).toContain("title T-2");
+    await click(again.getByRole("button", { name: /^default/ }));
+    expect(text(again, "[data-strip] [data-items]")).toContain("title D-1");
+    expect(text(again, "[data-strip] [data-items]")).not.toContain("title T-2");
+  });
+
+  test("a stored choice that is no choice counts as none", async () => {
+    server.story = story({ strip: strip({ items: [item("decision", "D-1")], items_total: 1 }) });
+    for (const junk of ["not json", "[true]", '{"decision":"no"}', "null"]) {
+      localStorage.setItem("rk-ui-overview-kinds", junk);
+      const v = await open();
+      expect(text(v, "[data-items]"), junk).toContain("title D-1");
+      v.unmount();
+    }
+  });
+
+  const rows = (v: RenderResult): Element[] => [...v.container.querySelectorAll("[data-items] [data-item]")];
+
+  test("a long strip shows the first 12 and a button for the rest; the switches count what was cut too", async () => {
+    const items = Array.from({ length: 200 }, (_, i) => item("decision", `D-${i + 1}`));
+    server.story = story({ strip: strip({ items, items_total: 340, counts: { decision: 260, other: 80 } }) });
+    const v = await open();
+    expect(rows(v).length).toBe(12);
+    expect(rows(v)[0].getAttribute("data-item")).toBe("D-200");
+    expect(v.getByText("200 of 340 changes; the timeline tab has them all")).toBeTruthy();
+    expect(v.getByRole("button", { name: /^decisions/ }).textContent).toBe("decisions 200 of 260");
+    expect(v.getByRole("button", { name: /^the rest/ }).textContent).toBe("the rest 0 of 80");
+    await click(v.getByRole("button", { name: "show 188 more" }));
+    expect(rows(v).length).toBe(200);
+  });
+
+  test("what matters stands first, and the date stands where it changes", async () => {
+    const at = (day: string): { ts: string } => ({ ts: `2026-12-${day}T12:00:00+01:00` });
+    server.story = story({
+      strip: strip({
+        items: [
+          item("stage", "S-10", at("20")), item("decision", "D-1", at("20")), item("release", "D-2", at("20")),
+          item("done", "T-1", at("21")), item("decision", "D-3", at("21")), item("done", "T-2", at("22")),
+        ],
+        items_total: 6,
+      }),
+    });
+    const v = await open();
+    expect(rows(v).map((r) => r.getAttribute("data-item"))).toEqual(["D-2", "S-10", "D-3", "D-1", "T-2", "T-1"]);
+    expect(rows(v).map((r) => r.firstElementChild?.textContent)).toEqual([
+      "20 Dec", "", "21 Dec", "20 Dec", "22 Dec", "21 Dec",
+    ]);
+  });
+
+  test("an id does not break at its hyphen", async () => {
+    server.story = story({ strip: strip({ items: [item("decision", "D-1")], items_total: 1 }) });
+    const v = await open();
+    const a = within(rows(v)[0] as HTMLElement).getAllByRole("link", { name: "D-1" })[0];
+    expect(a.classList.contains("whitespace-nowrap")).toBe(true);
+  });
+});
+
+describe("chapters", () => {
+  test("newest first, with why, result, turning points and what is left; each mark is a word", async () => {
+    server.story = story({
+      stages: [
+        block("S-10", {
+          title: "08-software-tools", releases: ["0.3.8", "0.3.2"],
+          chapter: chapter({
+            why: "Four tools should work alike.", why_by: "afterwards", why_from: ["D-1"],
+            result: [
+              { text: "Four tools work.", ids: ["T-1", "D-2"], verdict: "supported" },
+              { text: "It is fast.", ids: ["T-99"], verdict: "too strong: nobody measured it" },
+            ],
+            checked: "not checked", unchecked: "no time left",
+            again: ["1. Four tools work. (D-2 superseded by D-3)"],
+            turns: [{ id: "T-2", title: "Windows sandbox", how: "put aside" }],
+            dropped: [{ id: "T-2", title: "Windows sandbox" }], open: 14, to_do: 0, proof: [3, 9], unrecorded: 4,
+            corrections: ["it was three tools at first"],
+          }),
+        }),
+        block("S-11", {
+          title: "09-software-recall", status: "open", open: true, from: "2026-12-22", to: "",
+          chapter: chapter({ why: "Traceability is the core.", why_by: "agent", why_from: ["D-1"], to_do: 3, proof: [2, 2] }),
+        }),
+      ],
+    });
+    const v = await open();
+    expect([...v.container.querySelectorAll("[data-chapter]")].map((x) => x.getAttribute("data-chapter"))).toEqual([
+      "S-11", "S-10", "",
+    ]);
+    const s11 = text(v, '[data-chapter="S-11"]');
+    for (const want of ["09-software-recall", "running", "since 22 Dec", "Traceability is the core.", "D-1",
+      "written by the agent", "3 decisions to carry out", "2 of 2 finished tasks checked"]) expect(s11, want).toContain(want);
+    expect(s11).not.toContain("Result");
+    const s10 = text(v, '[data-chapter="S-10"]');
+    for (const want of ["12 Dec – 22 Dec", "released 0.3.2 to 0.3.8", "written afterwards", "Four tools work.",
+      "check again", "D-2 superseded by D-3", "too strong: nobody measured it", "not checked", "no time left",
+      "Windows sandbox", "put aside", "14 open", "3 of 9 finished tasks checked, 4 without a record",
+      "it was three tools at first"]) expect(s10, want).toContain(want);
+    expect(s10).toContain("T-99 unknown"); // an id that does not exist says so
+    expect(s10.match(/Windows sandbox/g)?.length).toBe(1); // a turning point is not listed again as dropped
+  });
+
+  test("an old stage: `not recorded then`, no mark beside it", async () => {
+    server.story = story({
+      stages: [block("S-10", { chapter: chapter({ why: "not recorded then", checked: "not recorded then" }) })],
+    });
+    const s = text(await open(), '[data-chapter="S-10"]');
+    expect(s.match(/not recorded then/g)?.length).toBe(2);
+    expect(s).not.toContain("not checked");
+  });
+
+  test("a dropped stage tells its reason; a planned one stands apart", async () => {
+    server.story = story({
+      stages: [
+        block("S-10", { status: "dropped", chapter: chapter({ result: [{ text: "Nobody needed it.", ids: [], verdict: "" }] }) }),
+        block("S-12", { status: "planned", title: "orca", from: "", to: "" }),
+      ],
+    });
+    const v = await open();
+    expect(text(v, '[data-chapter="S-10"]')).toContain("Nobody needed it.");
+    expect(v.container.querySelector('[data-chapter="S-12"]')).toBeNull();
+    expect(text(v, "[data-planned]")).toContain("orca");
+  });
+
+  test("no stage at all: the strip and what stands outside a stage, no error", async () => {
+    server.story = story({ unstaged: { entries: 7 } });
+    const v = await open();
+    expect(v.container.querySelectorAll("[data-chapter]").length).toBe(1);
+    expect(text(v, '[data-chapter=""]')).toContain("outside a stage");
+    expect(text(v, '[data-chapter=""]')).toContain("7 entries");
+    expect(v.queryByRole("alert")).toBeNull();
+  });
+
+  test("titles and texts with HTML stay text", async () => {
+    const evil = '<img src=x onerror="boom()"><b>bold</b>';
+    server.story = story({
+      strip: strip({ on: { id: "E-1", title: evil, stage: "", ts: "2026-12-21T18:00:00+01:00" }, next: evil,
+        items: [item("decision", "D-1", { title: evil, what: evil })], items_total: 1,
+        needs: [{ id: "T-2", title: evil, stage: "", why: evil }] }),
+      stages: [block("S-10", { title: evil, chapter: chapter({ why: evil, result: [{ text: evil, ids: [], verdict: evil }],
+        unchecked: evil, checked: "not checked", turns: [{ id: "T-1", title: evil, how: evil }], corrections: [evil] }) })],
+    });
+    server.threads["S-10"] = thread("S-10", {
+      rows: [row("D-1", { because: evil, then: evil, state: evil, work: [work("T-1", { title: evil, proof: evil,
+        commits: [{ short: evil, date: "2026-12-22", subject: evil, mark: evil }] })] })],
+    });
+    const v = await open();
+    await click(v.container.querySelector('[data-chapter="S-10"] button[aria-expanded]') as Element);
+    expect(v.container.querySelector("[data-thread]")).toBeTruthy();
+    expect(v.container.querySelector("img, b")).toBeNull();
+    expect(text(v, "[data-thread]")).toContain(evil);
+  });
+});
+
+const toggle = (v: RenderResult, sid: string): HTMLElement =>
+  v.container.querySelector(`[data-chapter="${sid}"] h3 button`) as HTMLElement;
+
+describe("threads", () => {
+  beforeEach(() => {
+    server.story = story({ stages: [block("S-10")], unstaged: { entries: 2 } });
+    server.threads["S-10"] = thread("S-10", {
+      origin: [{ id: "D-1", title: "make it one tool", by: "user" }],
+      rows: [
+        row("D-1", {
+          because: "hooks miss commits",
+          work: [work("T-1", {
+            title: "the git hook", by: "exp14", proof: "test_hook: 120 passed", files: 5, via: "T-2",
+            commits: [{ short: "c6366c6", date: "2026-12-22", subject: "a lookup", mark: "" },
+              { short: "dead111", date: "", subject: "", mark: "not in git now" }],
+          })],
+        }),
+        row("D-2", { state: "to do", then: "after the release", gaps: ["to do"] }),
+        row("", { decision: {}, state: "", work: [work("T-2", { proof: "done, not checked" })], gaps: ["not checked", "no reason"] }),
+      ],
+      silent: Array.from({ length: 300 }, (_, i) => ({ id: `D-${i + 100}`, title: `silent ${i}` })),
+    });
+  });
+
+  test("a click on a stage opens the way from its decisions to the proof, in place", async () => {
+    const v = await open();
+    const b = toggle(v, "S-10");
+    expect(b.getAttribute("aria-expanded")).toBe("false");
+    expect(server.calls["/api/thread?stage=S-10"]).toBeUndefined(); // it asks git: only on a click
+    await click(b);
+    expect(b.getAttribute("aria-expanded")).toBe("true");
+    const t = text(v, "[data-thread]");
+    for (const want of ["make it one tool", "by the user", "hooks miss commits", "carried out", "the git hook",
+      "by agent exp14", "test_hook: 120 passed", "5 files", "through T-2", "c6366c6", "a lookup", "not in git now",
+      "to do", "after the release", "not checked", "no reason"]) expect(t, want).toContain(want);
+    await click(b);
+    expect(v.container.querySelector("[data-thread]")).toBeNull();
+  });
+
+  test("what was not recorded then is one line at the end, real gaps stay at their place", async () => {
+    const old = "not recorded then";
+    server.threads["S-10"] = thread("S-10", {
+      rows: [
+        row("D-1", { because: old, state: old, work: [work("T-1", { proof: old }), work("T-2", { proof: old, files: 3 })] }),
+        row("D-2", { because: "a reason", state: "to do", gaps: ["to do", "not checked"], work: [work("E-1", { proof: "done, not checked" })] }),
+      ],
+    });
+    const v = await open();
+    await click(toggle(v, "S-10"));
+    const t = text(v, "[data-thread]");
+    expect(t.match(/not recorded then/g)?.length).toBe(1);
+    expect(t).toMatch(/not recorded then: the reason of 1 decision, what followed from 1 decision, the check of 2 finished tasks$/);
+    const first = text(v, "[data-thread] li");
+    for (const not of ["because", "what followed", "how it was checked", "·"]) expect(first, not).not.toContain(not);
+    expect(first).toContain("3 files");
+    for (const want of ["a reason", "to do", "not checked", "how it was checked: done, not checked"]) expect(t, want).toContain(want);
+    await click(v.getByRole("button", { name: /gaps only/ }));
+    expect(text(v, "[data-thread]")).not.toContain("not recorded then"); // no gap: rk did not ask yet
+  });
+
+  test("work that came from a debt: the debt shows its status, not a `what followed`", async () => {
+    server.threads["S-10"] = thread("S-10", {
+      rows: [row("DB-7", { decision: { id: "DB-7", title: "sessions are missed", type: "debt", by: "lead", stage: "" }, state: "open" })],
+    });
+    const v = await open();
+    await click(toggle(v, "S-10"));
+    const t = text(v, "[data-thread]");
+    expect(t).toContain("debt by agent lead");
+    expect(t).toContain("open");
+    expect(t).not.toContain("what followed");
+  });
+
+  test("300 decisions without work are one folded line", async () => {
+    const v = await open();
+    await click(toggle(v, "S-10"));
+    const d = v.container.querySelector("[data-thread] details") as HTMLDetailsElement;
+    expect(d.open).toBe(false);
+    expect(d.querySelector("summary")?.textContent).toContain("300 decisions");
+  });
+
+  test("gaps only", async () => {
+    const v = await open();
+    await click(toggle(v, "S-10"));
+    const sw = v.getByRole("button", { name: /gaps only/ });
+    expect(sw.getAttribute("aria-pressed")).toBe("false");
+    expect(sw.textContent).toContain("2");
+    await click(sw);
+    expect(sw.getAttribute("aria-pressed")).toBe("true");
+    const t = text(v, "[data-thread]");
+    expect(t).not.toContain("the git hook");
+    expect(t).toContain("after the release");
+    expect(t).not.toContain("300 decisions");
+  });
+
+  test("outside a stage: commits that name no task", async () => {
+    server.threads[""] = thread("", { commits: [{ short: "abc1234", date: "2026-12-22", subject: "a quick fix", mark: "" }] });
+    const v = await open();
+    await click(toggle(v, ""));
+    expect(text(v, "[data-thread]")).toContain("a quick fix");
+    expect(server.calls["/api/thread?stage="]).toBe(1);
+  });
+
+  test("a thread that fails to load says so and can be tried again", async () => {
+    server.failThread = 1;
+    const v = await open();
+    await click(toggle(v, "S-10"));
+    expect(v.getByRole("alert").textContent).toContain("thread read failed");
+    await click(within(v.getByRole("alert")).getByRole("button", { name: "try again" }));
+    expect(v.queryByRole("alert")).toBeNull();
+    expect(text(v, "[data-thread]")).toContain("the git hook");
+  });
+
+  test("an open thread follows the ledger once it has been quiet for a while", async () => {
+    const v = await open();
+    await click(toggle(v, "S-10"));
+    server.threads["S-10"] = thread("S-10", { rows: [row("D-1", { because: "a new reason" })] });
+    server.head = { ledger: "2", notes: "1" };
+    await advance(POLL_MS);
+    expect(server.calls["/api/thread?stage=S-10"]).toBe(1); // git is not asked at every line an agent writes
+    await advance(QUIET_MS);
+    expect(server.calls["/api/thread?stage=S-10"]).toBe(2);
+    expect(text(v, "[data-thread]")).toContain("a new reason");
+    expect(toggle(v, "S-10").getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("the visit", () => {
+  test("it is posted before the story is asked for, then once a minute", async () => {
+    await open();
+    const own = server.log.filter((p) => p.includes("visit") || p.startsWith("/api/story"));
+    expect(own).toEqual(["POST /api/visit", "/api/story"]);
+    await advance(VISIT_MS - 1);
+    expect(posts()).toBe(1);
+    await advance(1);
+    expect(posts()).toBe(2);
+    await advance(VISIT_MS * 3);
+    expect(posts()).toBe(5);
+  });
+
+  test("none while the page is hidden; a page opened hidden waits until it is seen", async () => {
+    hidden(true);
+    await open();
+    await advance(VISIT_MS * 3);
+    expect(posts()).toBe(0);
+    expect(stories()).toEqual([]);
+    await show(true);
+    expect(posts()).toBe(1);
+    expect(stories()).toEqual(["/api/story"]);
+    await show(false);
+    await advance(VISIT_MS * 3);
+    expect(posts()).toBe(1);
+    await show(true);
+    expect(posts()).toBe(2);
+    expect(stories().length).toBe(1); // shown again is no new story by itself
+  });
+
+  test("none on another tab", async () => {
+    const v = await open("#/list");
+    await advance(VISIT_MS * 2);
+    expect(posts()).toBe(0);
+    expect(stories()).toEqual([]);
+    expect(v.container.querySelector("[data-strip]")).toBeNull();
+  });
+
+  test("a live update keeps the start of the strip; opening the tab again asks anew", async () => {
+    const v = await open();
+    server.head = { ledger: "2", notes: "1" };
+    await advance(POLL_MS);
+    expect(stories()).toEqual(["/api/story", "/api/story?visit=2026-12-21T18%3A40%3A00%2B01%3A00"]);
+    const tab = async (name: string): Promise<void> => {
+      await act(async () => {
+        fireEvent.mouseDown(v.getByRole("tab", { name }), { button: 0 });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    };
+    await tab("list");
+    await tab("overview");
+    expect(stories().at(-1)).toBe("/api/story");
+    expect(posts()).toBe(2);
+  });
+
+  test("a first visit stays one through a live update", async () => {
+    server.story = story({ strip: strip({ known: false, since: "2026-12-15T00:00:00+01:00" }) });
+    await open();
+    server.head = { ledger: "2", notes: "1" };
+    await advance(POLL_MS);
+    expect(stories().at(-1)).toBe("/api/story?visit=");
+  });
+
+  test("a story that fails to load says so and can be tried again; the last good one stays", async () => {
+    server.failStory = 1;
+    const v = await open();
+    expect(v.getByRole("alert").textContent).toContain("story read failed");
+    await click(v.getByRole("button", { name: "try again" }));
+    expect(v.queryByRole("alert")).toBeNull();
+    server.failStory = 1;
+    server.head = { ledger: "2", notes: "1" };
+    await advance(POLL_MS);
+    expect(v.getByRole("alert").textContent).toContain("story read failed");
+    expect(v.container.querySelector("[data-strip]")).toBeTruthy();
+  });
+});
+
+describe("the search box on the overview", () => {
+  const enter = async (v: RenderResult, q: string): Promise<void> => {
+    const box = v.getByPlaceholderText(/search/) as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(box, { target: { value: q } });
+    });
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" });
+      window.dispatchEvent(new Event("hashchange"));
+    });
+  };
+  test("Enter on an id opens its entry here, as on the other tabs", async () => {
+    const v = await open();
+    await enter(v, "t-1");
+    expect(location.hash).toBe("#/overview?e=T-1");
+  });
+  test("Enter on words shows them in the list, which the overview has not", async () => {
+    const v = await open();
+    await enter(v, "title");
+    expect(location.hash).toBe("#/list?q=title");
+    expect(v.getByRole("tab", { name: "list" }).getAttribute("aria-selected")).toBe("true");
+  });
+});
+
+test("the pane of an entry links to its trace", async () => {
+  const v = await open("#/T-1");
+  const a = v.getByRole("link", { name: "trace" });
+  expect(a.getAttribute("href")).toBe("/trace?root=T-1");
+});

@@ -13,6 +13,7 @@ import { EntryIndex } from "@/components/IdLink";
 import { EntryDetail } from "@/components/EntryDetail";
 import { EntryTable } from "@/components/EntryTable";
 import { Filters, InboxFilters, NoteFilters } from "@/components/Filters";
+import { Overview } from "@/components/Overview";
 import { Palette } from "@/components/Palette";
 import { Split } from "@/components/Split";
 import { Log } from "@/components/timeline/Log";
@@ -60,6 +61,8 @@ export default function App() {
   const onEnter = (): void => {
     // an exact note or item id on its tab (T-193), else an exact ledger id or label
     const hit = ledger && enterHit(route.tab, route.q, notes, ledger.entries);
+    // the overview has no rows to narrow: other words are looked up in the list
+    if (!hit && route.tab === "overview" && route.q.trim()) patch({ tab: "list" });
     if (!hit) return;
     patch({ q: "" });
     open(hit);
@@ -122,7 +125,8 @@ export default function App() {
   return (
     <EntryIndex.Provider value={index}>
     <div className="flex h-screen flex-col text-sm">
-      <header className="flex items-center gap-3 border-b px-3 py-2">
+      {/* below 1024 px a second line, else seven tabs squeeze the project's name to one letter */}
+      <header className="flex items-center gap-3 border-b px-3 py-2 max-lg:flex-wrap">
         <HoverCard openDelay={150} closeDelay={80}>
           <HoverCardTrigger asChild>
             <span className="min-w-0 max-w-[30%] truncate font-medium" tabIndex={0}>
@@ -225,20 +229,23 @@ export default function App() {
       )}
       {ledger && (
         <>
-          <div className="border-b px-3 py-2">
-            {route.tab === "notes" ? (
-              <NoteFilters notes={notes} entries={index.entries} route={route} patch={patch} />
-            ) : route.tab === "inbox" ? (
-              <InboxFilters route={route} patch={patch} />
-            ) : (
-              <Filters ledger={ledger} route={route} patch={patch} />
-            )}
-          </div>
+          {route.tab !== "overview" && (
+            <div className="border-b px-3 py-2">
+              {route.tab === "notes" ? (
+                <NoteFilters notes={notes} entries={index.entries} route={route} patch={patch} />
+              ) : route.tab === "inbox" ? (
+                <InboxFilters route={route} patch={patch} />
+              ) : (
+                <Filters ledger={ledger} route={route} patch={patch} />
+              )}
+            </div>
+          )}
           <Split
             key={paneBelow(route.tab) ? "below" : "right"} // the orientation is fixed per instance
             vertical={paneBelow(route.tab)}
             left={
               <>
+                {route.tab === "overview" && <Overview ledger={ledger} ids={ids} />}
                 {route.tab === "list" && (
                   <>
                     <div className="px-3 py-1 text-xs text-muted-foreground">

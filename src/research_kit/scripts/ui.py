@@ -6,12 +6,14 @@ Serves GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
 (read-only git for a recorded entry), GET /api/notes (notes and inbox items),
 GET /api/head (a change probe the open viewer polls),
 GET /api/story (the project's evolution stage by stage, story.py, from the
-derived index) and GET /story (the same as one HTML page, no build needed),
-and the built frontend bundle in ../ui/dist on 127.0.0.1. Writes go through
-notes.py only: POST /api/notes/add, /api/notes/edit, /api/notes/remove,
-/api/inbox/add and /api/inbox/withdraw, each behind WRITE-GUARD (`_guard`):
-own Host and Origin, a same-origin fetch, a small JSON body. Never writes the
-ledger or STATUS.md.
+derived index: the overview the viewer opens on), GET /api/thread (one stage's
+decisions, their work and the proof) and GET /story (the story as one HTML page,
+no build needed), and the built frontend bundle in ../ui/dist on 127.0.0.1.
+Writes go through notes.py only: POST /api/notes/add, /api/notes/edit,
+/api/notes/remove, /api/inbox/add and /api/inbox/withdraw, each behind
+WRITE-GUARD (`_guard`): own Host and Origin, a same-origin fetch, a small JSON
+body. POST /api/visit, behind the same guard, stores when the overview was last
+open, in STATE_DIR. Never writes the ledger or STATUS.md.
 
 Usage:
   rk ui [--repo DIR] [--port N] [--no-open]
@@ -37,6 +39,7 @@ import signal
 import socket
 import stat
 import sys
+import threading
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
@@ -103,6 +106,7 @@ WRITE_ROUTES: dict[str, dict[str, type]] = {
     "/api/notes/remove": {"id": str},
     "/api/inbox/add": {"type": str, "title": str, "text": str, "links": list},
     "/api/inbox/withdraw": {"id": str},  # D-211
+    "/api/visit": {},  # when the overview was last open; no file of the project
 }
 
 
@@ -196,26 +200,32 @@ def head(repo: Path) -> dict[str, str]:
 
 
 def _story_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
-    """The story for /api/story and /story: `?stage=S-n` (one stage) and
-    `?since=YYYY-MM-DD`, each at most once. Reads the derived index
-    (rkindex.index_dir: pm/.index, made on first use). story.py and rkindex.py
-    load on first use, so a viewer without them still serves everything else."""
+    """The story for /api/story and /story: `?stage=S-n` (one stage),
+    `?since=YYYY-MM-DD` and `?visit=<ISO time or nothing>` (the visit an open page
+    was loaded with, in place of the stored one), each at most once. Reads the
+    derived index (rkindex.index_dir: pm/.index, made on first use). story.py and
+    rkindex.py load on first use, so a viewer without them still serves everything
+    else."""
     q: dict[str, list[str]] = parse_qs(query, keep_blank_values=True)
     stages: list[str] = q.get("stage", [])
     sinces: list[str] = q.get("since", [])
+    visits: list[str] = q.get("visit", [])
     if len(stages) > 1 or (stages and not re.fullmatch(r"[A-Z]+-[0-9]+", stages[0])):
         return 400, {"error": "expected one stage id"}
     if len(sinces) > 1 or (sinces and not _is_day(sinces[0])):
         return 400, {"error": "expected since=YYYY-MM-DD"}
+    if len(visits) > 1 or (visits and visits[0] and _moment(visits[0]) is None):
+        return 400, {"error": "expected visit=<ISO time with its zone>"}
     since: str = sinces[0] if sinces else ""
     stage: str = stages[0] if stages else ""
     story: Any = _load_ledger("rk_story", "story.py")
     rkindex: Any = _load_ledger("rk_index", "rkindex.py")
+    visit: str = visits[0] if visits else story.last_visit(repo, STATE_DIR)
     data: dict[str, Any] = {}
     for attempt in (0, 1):
         con: Any = rkindex.open_index(repo)
         try:
-            data = story.build(con, stage, since)
+            data = story.build(con, stage, since, repo=repo, visit=visit)
             break
         except ledger.LedgerError:
             if attempt:
@@ -228,18 +238,77 @@ def _story_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
     return 200, data
 
 
+def _thread_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
+    """/api/thread: `?stage=S-n`, or `?stage=` for what stands outside a stage: its
+    decisions, their work and the proof (story.thread; may run git)."""
+    stages: list[str] = parse_qs(query, keep_blank_values=True).get("stage", [])
+    if len(stages) != 1 or not re.fullmatch(r"([A-Z]+-[0-9]+)?", stages[0]):
+        return 400, {"error": "expected one stage id, or stage= for outside a stage"}
+    sid: str = stages[0]
+    story: Any = _load_ledger("rk_story", "story.py")
+    con: Any = _load_ledger("rk_index", "rkindex.py").open_index(repo)
+    try:
+        if sid and not con.execute(
+            "SELECT 1 FROM entries WHERE id = ? AND type = 'stage'", (sid,)
+        ).fetchone():
+            return 404, {"error": f"no such stage {sid}"}
+        return 200, story.thread(con, repo, sid)
+    finally:
+        con.close()
+
+
+VISIT_GAP: datetime.timedelta = datetime.timedelta(minutes=30)
+VISIT_LOCK: threading.Lock = threading.Lock()  # two tabs that post at once
+
+
+def _moment(text: object) -> datetime.datetime | None:
+    """The time an ISO text with its zone names, else None."""
+    try:
+        t: datetime.datetime | None = (
+            datetime.datetime.fromisoformat(text) if isinstance(text, str) else None
+        )
+    except ValueError:
+        return None
+    return t if t is not None and t.tzinfo is not None else None
+
+
+def _visit(repo: Path) -> bool:
+    """POST /api/visit: the user has the overview open now. Per computer and project
+    STATE_DIR keeps `last`, the newest such moment, and `before`, where "since your
+    last visit" starts: the old `last` once that is over VISIT_GAP ago, so a reload or
+    a page left open moves nothing. A broken file counts as no earlier visit. Whether
+    it could be stored."""
+    name: str = _load_ledger("rk_story", "story.py").visit_name(repo)
+    with VISIT_LOCK:
+        try:
+            old: object = json.loads(_read_small(STATE_DIR / name) or b"{}")
+        except (ValueError, RecursionError):
+            old = {}
+        was: dict[str, object] = old if isinstance(old, dict) else {}
+        now: datetime.datetime = datetime.datetime.now().astimezone()
+        last: datetime.datetime | None = _moment(was.get("last"))
+        before: object = was.get("before")
+        if last is not None and now - last > VISIT_GAP:
+            before = was["last"]
+        return _write_in_state_dir(name, json.dumps({
+            "before": before if _moment(before) else "",
+            "last": now.isoformat(timespec="seconds"),
+        })) is not None
+
+
 def _trace_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
-    """/api/trace: `?id=<ID>` or `?path=<PATH>` (exactly one), optional `depth`
-    (1 to 6, default 2) and `side` (up, down, both). The lineage of story.trace."""
+    """/api/trace: `?root=<what rk trace takes>`, `?id=<ID>` or `?path=<PATH>`
+    (exactly one), optional `depth` (1 to 6, default 2) and `side` (up, down, both).
+    The lineage of story.trace."""
     q: dict[str, list[str]] = parse_qs(query, keep_blank_values=True)
-    ids, paths = q.get("id", []), q.get("path", [])
+    ids, paths, roots = q.get("id", []), q.get("path", []), q.get("root", [])
     depths, sides = q.get("depth", []), q.get("side", [])
-    if len(ids) + len(paths) != 1:
-        return 400, {"error": "expected one of id or path"}
-    root: str = (ids or paths)[0]
+    if len(ids) + len(paths) + len(roots) != 1:
+        return 400, {"error": "expected one of root, id or path"}
+    root: str = (ids or paths or roots)[0]
     if ids and not re.fullmatch(r"[A-Z]{1,3}-[1-9][0-9]*", root):
         return 400, {"error": "expected one entry id"}
-    if paths and (not root.strip() or len(root) > 500 or "\x00" in root):
+    if not root.strip() or len(root) > 500 or "\x00" in root:
         return 400, {"error": "expected one path"}
     if len(depths) > 1 or (depths and not re.fullmatch(r"[1-6]", depths[0])):
         return 400, {"error": "expected depth 1 to 6"}
@@ -250,7 +319,8 @@ def _trace_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
     con: Any = rkindex.open_index(repo)
     try:
         return 200, story.trace(
-            con, root, int(depths[0]) if depths else 2, sides[0] if sides else "both"
+            con, root, int(depths[0]) if depths else 2, sides[0] if sides else "both",
+            repo=repo,
         )
     except KeyError:
         return 404, {"error": f"no such entry {root}"}
@@ -485,7 +555,7 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
                 self._page(path, query)
                 return
             if path in ("/api/ledger", "/api/diff", "/api/notes", "/api/story",
-                        "/api/trace", "/api/find", "/api/head"):
+                        "/api/thread", "/api/trace", "/api/find", "/api/head"):
                 try:
                     if path == "/api/head":
                         code, data = 200, head(repo)
@@ -495,6 +565,8 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
                         code, data = 200, notes.payload(repo)
                     elif path == "/api/story":
                         code, data = _story_data(repo, query)
+                    elif path == "/api/thread":
+                        code, data = _thread_data(repo, query)
                     elif path == "/api/trace":
                         code, data = _trace_data(repo, query)
                     elif path == "/api/find":
@@ -593,7 +665,10 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
                 and set(body) == set(keys)
                 and all(isinstance(body[k], t) for k, t in keys.items())
             ):
-                want: str = ", ".join(f"{k} ({t.__name__})" for k, t in keys.items())
+                want: str = (
+                    ", ".join(f"{k} ({t.__name__})" for k, t in keys.items())
+                    or "no keys"
+                )
                 self._json(400, {"error": f"want a JSON object with exactly {want}"})
                 return None
             return body
@@ -606,9 +681,13 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
             body: dict[str, Any] | None = self._guard(WRITE_ROUTES[path])
             if body is None:
                 return
+            data: dict[str, object]
             try:
-                _write(repo, path, body)
-                data: dict[str, object] = notes.payload(repo)
+                if path == "/api/visit":  # touches no file of the project
+                    data = {"stored": _visit(repo)}
+                else:
+                    _write(repo, path, body)
+                    data = notes.payload(repo)
             except notes.StoreError as e:  # R8: a store that does not parse
                 self._json(500, {"error": str(e)})
                 return
@@ -935,8 +1014,10 @@ def _on_term(signum: int, frame: FrameType | None) -> None:
 def main(argv: list[str]) -> int:
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk ui",
-        description="Serve a browser view of pm/ledger.jsonl on 127.0.0.1; it "
-        "writes only the viewer notes and the inbox, never the ledger.",
+        description="Serve a browser view of pm/ledger.jsonl on 127.0.0.1. It opens "
+        "on the overview: what happened since your last visit, what comes next, and "
+        "how each stage came about and ended. In the project it writes only the "
+        "viewer notes and the inbox, never the ledger.",
     )
     p.add_argument("--repo", type=Path, help="dir holding pm/ledger.jsonl")
     p.add_argument(

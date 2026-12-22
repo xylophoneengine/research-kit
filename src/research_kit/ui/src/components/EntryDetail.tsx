@@ -1,3 +1,4 @@
+import { ExternalLinkIcon } from "lucide-react";
 import { useContext, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -393,6 +394,17 @@ export function EntryDetail({
         <TypeBadge type={e.type} />
         <StatusBadge status={shownStatus(e)}>{shownLabel(e)}</StatusBadge>
         {e.extra.imported === true && <Badge variant="outline">imported</Badge>}
+        {/* the server's trace page; a new browser tab, so this one keeps a typed draft */}
+        <a
+          href={`/trace?root=${encodeURIComponent(e.id)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="what this came from and what followed from it (opens a new tab)"
+          className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+        >
+          trace
+          <ExternalLinkIcon className="size-3" aria-hidden="true" />
+        </a>
       </div>
       {stored && <p className="mt-1 text-xs text-muted-foreground">{stored}</p>}
       <h2 className="mt-2 text-base font-medium">

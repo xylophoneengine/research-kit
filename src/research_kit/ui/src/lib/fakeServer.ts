@@ -1,18 +1,55 @@
-// A fake rk-ui server for the DOM tests (DB-187): `fetch` answers GET /api/head, /api/ledger
-// and /api/notes from this object, counts the calls, and can be taken down or made to fail.
+// A fake rk-ui server for the DOM tests (DB-187): `fetch` answers GET /api/head, /api/ledger,
+// /api/notes, /api/story and /api/thread and POST /api/visit from this object, counts the
+// calls, and can be taken down or made to fail. The data of the overview (T-522) has every key
+// the kit sends.
 import { vi } from "vitest";
 import type { Entry, Head, Ledger, NotesData } from "@/lib/ledger";
+import type { Block, Chapter, Item, Row, Story, Thread, Work } from "@/lib/overview";
 
 export type FakeServer = {
   head: Head;
   ledger: Ledger;
   notes: NotesData;
+  story: Story;
+  threads: Record<string, Thread>; // by stage id, "" = outside a stage
   down: boolean; // every request fails like a stopped server (fetch rejects)
   failLedger: number; // the next n GET /api/ledger answer HTTP 500
   failNotes: number; // the next n GET /api/notes answer HTTP 500
+  failStory: number; // the same for GET /api/story
+  failThread: number; // the same for GET /api/thread
   gate: Promise<void> | null; // GET /api/head answers only when this settles (a slow probe)
-  calls: Record<string, number>;
+  calls: Record<string, number>; // by path as asked, the query included
+  log: string[]; // the same paths in the order asked, "POST " before a write
 };
+
+export const chapter = (o: Partial<Chapter> = {}): Chapter => ({
+  why: "", why_by: "", why_from: [], result: [], checked: "", unchecked: "", again: [],
+  turns: [], turns_picked: false, dropped: [], open: 0, to_do: 0, proof: [0, 0], unrecorded: 0,
+  corrections: [], ...o,
+});
+export const block = (id: string, o: Partial<Block> = {}): Block => ({
+  id, title: `title ${id}`, status: "done", open: false, from: "2026-12-12", to: "2026-12-22",
+  releases: [], chapter: chapter(), ...o,
+});
+export const item = (kind: string, id: string, o: Partial<Item> = {}): Item => ({
+  ts: "2026-12-22T09:40:00+01:00", kind, what: kind, id, title: `title ${id}`, stage: "", shown: true, ...o,
+});
+export const work = (id: string, o: Partial<Work> = {}): Work => ({
+  id, title: `title ${id}`, status: "done", by: "exp1", commits: [], files: 0, proof: "", via: "", ...o,
+});
+export const row = (id: string, o: Partial<Row> = {}): Row => ({
+  decision: { id, title: `title ${id}`, type: "decision", by: "user", stage: "" },
+  because: "", then: "", state: "carried out", work: [], gaps: [], ...o,
+});
+export const thread = (stage: string, o: Partial<Thread> = {}): Thread => ({
+  stage, origin: [], rows: [], silent: [], commits: [], ...o,
+});
+export const story = (o: Partial<Story> = {}): Story => ({
+  strip: {
+    since: "2026-12-21T18:40:00+01:00", known: true, on: {}, next: "", items: [], items_total: 0, counts: {}, needs: [],
+  },
+  stages: [], unstaged: { entries: 0 }, ...o,
+});
 
 const base = {
   note: "", links: [], refs: [], started: "", extra: {}, lines: [], owner: "x", stage: "",
@@ -26,11 +63,16 @@ export function newServer(entries: Entry[] = [entry("T-1")]): FakeServer {
     head: { ledger: "1", notes: "1" },
     ledger: { repo: "/r", entries, events: [], types: { task: "T" } },
     notes: { notes: [], inbox: [] },
+    story: story(),
+    threads: {},
     down: false,
     failLedger: 0,
     failNotes: 0,
+    failStory: 0,
+    failThread: 0,
     gate: null,
     calls: { "/api/head": 0, "/api/ledger": 0, "/api/notes": 0 },
+    log: [],
   };
 }
 
@@ -38,6 +80,7 @@ export function newServer(entries: Entry[] = [entry("T-1")]): FakeServer {
 export function stubFetch(s: FakeServer): void {
   vi.stubGlobal("fetch", async (path: string, init?: RequestInit): Promise<Response> => {
     s.calls[path] = (s.calls[path] ?? 0) + 1;
+    s.log.push((init?.method === "POST" ? "POST " : "") + path);
     if (s.down) throw new TypeError("fetch failed");
     const answer = (status: number, body: unknown): Response =>
       ({ ok: status < 400, status, text: async () => JSON.stringify(body) }) as Response;
@@ -65,6 +108,23 @@ export function stubFetch(s: FakeServer): void {
         return answer(500, { error: "ledger read failed" });
       }
       return answer(200, s.ledger);
+    }
+    const [route, query = ""] = path.split("?");
+    if (route === "/api/visit") return answer(200, { stored: true });
+    if (route === "/api/story") {
+      if (s.failStory > 0) {
+        s.failStory -= 1;
+        return answer(500, { error: "story read failed" });
+      }
+      return answer(200, s.story);
+    }
+    if (route === "/api/thread") {
+      if (s.failThread > 0) {
+        s.failThread -= 1;
+        return answer(500, { error: "thread read failed" });
+      }
+      const sid = new URLSearchParams(query).get("stage") ?? "";
+      return s.threads[sid] ? answer(200, s.threads[sid]) : answer(404, { error: `no such stage ${sid}` });
     }
     return answer(404, { error: `no route ${path}` });
   });

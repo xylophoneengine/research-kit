@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import datetime
 import errno
 import hashlib
 import http.client
@@ -2955,6 +2956,7 @@ def get_json(base: str, path: str) -> tuple[int, dict[str, Any]]:
 def test_api_story_200() -> None:
     """T-221: GET /api/story is the story of the ledger as JSON (story.build)."""
     with story_running(STORY) as (repo, base):
+        put_visit(repo, json.dumps({"before": VISIT_AT, "last": VISIT_AT}))
         status, headers, body = req(base, "/api/story")
         assert status == 200, (status, body)
         assert headers["content-type"].startswith("application/json"), headers
@@ -2963,7 +2965,8 @@ def test_api_story_200() -> None:
         story: Any = ui._load_ledger("rk_story", "story.py")
         con: Any = ui._load_ledger("rk_index", "rkindex.py").open_index(repo)
         try:
-            want: dict[str, Any] = json.loads(json.dumps(story.build(con)))
+            want: dict[str, Any] = json.loads(json.dumps(
+                story.build(con, repo=repo, visit=VISIT_AT)))
         finally:
             con.close()
     assert got == want, (got, want)
@@ -2987,6 +2990,217 @@ def test_api_story_query() -> None:
         status, late = get_json(base, "/api/story?since=2099-01-01")
         assert status == 200, status
         assert [s["id"] for s in late["stages"]] == ["S-1", "S-2"], late  # open
+
+
+@contextlib.contextmanager
+def story_with(**fns: Any) -> Iterator[None]:
+    """story.py with `fns` in place of its own functions, for the block."""
+    story: Any = ui._load_ledger("rk_story", "story.py")
+    gone: object = object()
+    old: dict[str, Any] = {k: getattr(story, k, gone) for k in fns}
+    for k, v in fns.items():
+        setattr(story, k, v)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            if v is gone:
+                delattr(story, k)
+            else:
+                setattr(story, k, v)
+
+
+VISIT_AT: str = "2026-12-21T18:40:00+01:00"
+
+
+def test_api_story_gets_repo_and_visit() -> None:
+    """T-522: the route hands `repo` and the stored visit to story.build; a page that
+    stays open names the visit it was loaded with (`visit=`, also an empty one)."""
+    seen: list[tuple[Any, ...]] = []
+
+    def build(
+        con: Any, stage: str = "", since: str = "", repo: Path | None = None,
+        visit: str = "",
+    ) -> dict[str, Any]:
+        seen.append((stage, since, repo, visit))
+        return {"stages": [{"id": stage}]}
+
+    def last_visit(repo: Path, folder: Path) -> str:
+        assert folder == ui.STATE_DIR, folder
+        return VISIT_AT
+
+    with story_with(build=build, last_visit=last_visit):
+        with story_running(STORY) as (repo, base):
+            for query, visit in (("", VISIT_AT), ("?visit=", ""),
+                                 ("?visit=2026-12-20T09:00:00%2B01:00",
+                                  "2026-12-20T09:00:00+01:00")):
+                status, got = get_json(base, "/api/story" + query)
+                assert status == 200 and seen.pop() == ("", "", repo, visit), query
+            assert get_json(base, "/api/story?stage=S-1&since=2026-11-20")[0] == 200
+            assert seen.pop() == ("S-1", "2026-11-20", repo, VISIT_AT)
+            for bad in ("visit=yesterday", "visit=2026-12-21", "visit=%00",
+                        "visit=2026-12-21T18:40:00", "visit=&visit="):
+                status, err = get_json(base, "/api/story?" + bad)
+                assert status == 400 and set(err) == {"error"}, (bad, status, err)
+            assert seen == [], seen
+
+
+def test_api_thread_route() -> None:
+    """T-522: GET /api/thread?stage=S-n answers story.thread, `stage=` what stands
+    outside a stage; exactly one stage id or nothing in it."""
+    seen: list[tuple[Path, str]] = []
+
+    def thread(con: Any, repo: Path, sid: str) -> dict[str, Any]:
+        assert con.execute("SELECT count(*) FROM entries").fetchone()[0] == 3
+        seen.append((repo, sid))
+        return {"stage": sid, "origin": [], "rows": [], "silent": [], "commits": []}
+
+    with story_with(thread=thread), story_running(STORY) as (repo, base):
+        for sid in ("S-1", ""):
+            status, got = get_json(base, f"/api/thread?stage={sid}")
+            assert status == 200 and got["stage"] == sid, (status, got)
+            assert seen.pop() == (repo, sid), seen
+        for bad in ("", "stage=x", "stage=s-1", "stage=S-1&stage=S-2", "sid=S-1",
+                    "stage=S-1%0a"):
+            status, err = get_json(base, "/api/thread?" + bad)
+            assert status == 400 and set(err) == {"error"}, (bad, status, err)
+        assert seen == [], seen
+        for sid in ("S-99", "T-1"):  # none, and one that is no stage
+            status, err = get_json(base, f"/api/thread?stage={sid}")
+            assert status == 404 and sid in err["error"], (sid, status, err)
+        assert seen == [], seen
+
+
+def test_api_thread_real() -> None:
+    """The route and story.py together: a stage, and what stands outside one."""
+    with story_running(LINEAGE) as (_repo, base):
+        for sid in ("S-1", ""):
+            status, got = get_json(base, f"/api/thread?stage={sid}")
+            assert status == 200, (sid, status, got)
+            assert set(got) >= {"stage", "origin", "rows", "silent", "commits"}, got
+            assert got["stage"] == sid, got
+    with story_running(LINEAGE + ["not json"]) as (_repo, base):
+        status, err = get_json(base, "/api/thread?stage=S-1")
+        assert status == 500 and "pm/ledger.jsonl:" in err["error"], (status, err)
+
+
+# ---- POST /api/visit (T-522): when the user last opened the overview ----------------
+
+
+def ago(minutes: float) -> str:
+    then: datetime.datetime = (
+        datetime.datetime.now().astimezone() - datetime.timedelta(minutes=minutes)
+    )
+    return then.isoformat(timespec="seconds")
+
+
+def visit_file(repo: Path) -> Path:
+    story: Any = ui._load_ledger("rk_story", "story.py")
+    return ui.STATE_DIR / story.visit_name(repo)
+
+
+def put_visit(repo: Path, text: str) -> None:
+    assert ui._write_in_state_dir(visit_file(repo).name, text) is not None
+
+
+def is_now(ts: object) -> bool:
+    assert isinstance(ts, str), ts
+    then: datetime.datetime = datetime.datetime.fromisoformat(ts)
+    return abs((datetime.datetime.now().astimezone() - then).total_seconds()) < 60
+
+
+def test_visit_moves_only_after_30_minutes() -> None:
+    """The first visit knows no earlier one; a reload and the minute posts of an open
+    page keep `before`; after more than 30 minutes away it becomes the old `last`."""
+    with running(TWO) as (repo, _dist, base):
+        pm: dict[str, bytes] = pm_snapshot(repo)
+        status, got = post_json(base, "/api/visit", {})
+        assert status == 200 and got == {"stored": True}, (status, got)
+        d: dict[str, Any] = json.loads(visit_file(repo).read_text())
+        assert set(d) == {"before", "last"} and d["before"] == "", d
+        assert is_now(d["last"]), d
+        for last, before in ((ago(29), VISIT_AT), (ago(31), None),
+                             (ago(-90), VISIT_AT)):  # -90: a clock set back since
+            put_visit(repo, json.dumps({"before": VISIT_AT, "last": last}))
+            assert post_json(base, "/api/visit", {}) == (200, {"stored": True})
+            d = json.loads(visit_file(repo).read_text())
+            assert d["before"] == (before or last) and is_now(d["last"]), (last, d)
+        story: Any = ui._load_ledger("rk_story", "story.py")
+        assert story.last_visit(repo, ui.STATE_DIR) == VISIT_AT
+        # one computer, many projects: the file is no viewer's state file
+        assert ui._read_states(prune=True) == [] and visit_file(repo).is_file()
+        assert pm_snapshot(repo) == pm
+
+
+def test_visit_broken_file_is_no_error() -> None:
+    """Whatever stands in the file, a visit is stored; what is unreadable in it
+    counts as no earlier visit."""
+    old: str = ago(600)
+    with running(TWO) as (repo, _dist, base):
+        for text, before in (
+            ("", ""), ("not json", ""), ("[]", ""), ("7", ""), ("{}", ""),
+            ('{"before": 5, "last": 6}', ""), ("[" * 5000, ""),
+            ('{"before": "x", "last": "2026-12-21"}', ""),
+            (json.dumps({"before": "x", "last": old}), old),
+            (json.dumps({"before": "x", "last": ago(1)}), ""),
+            (json.dumps({"before": old, "last": "x"}), old),
+        ):
+            put_visit(repo, text)
+            assert post_json(base, "/api/visit", {}) == (200, {"stored": True}), text
+            d: dict[str, Any] = json.loads(visit_file(repo).read_text())
+            assert d["before"] == before and is_now(d["last"]), (text, d)
+
+
+def test_visit_folder_not_writable() -> None:
+    """A cache folder that cannot be used: 200 with stored false, nothing raised."""
+    with tmpdir() as tmp, running(TWO) as (_repo, _dist, base):
+        (tmp / "file").write_text("")
+        with patched(STATE_DIR=tmp / "file" / "research-kit" / "ui"):
+            assert post_json(base, "/api/visit", {}) == (200, {"stored": False})
+
+
+def test_visit_posts_at_once() -> None:
+    """Two open tabs post in the same moment: each answer says stored, the file is
+    whole and `before` is the visit before both."""
+    old: str = ago(600)
+    with running(TWO) as (repo, _dist, base):
+        put_visit(repo, json.dumps({"before": "", "last": old}))
+        got: list[tuple[int, dict[str, Any]]] = []
+        ts: list[threading.Thread] = [
+            threading.Thread(
+                target=lambda: got.append(post_json(base, "/api/visit", {}))
+            )
+            for _ in range(12)
+        ]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        assert got == [(200, {"stored": True})] * 12, got
+        assert json.loads(visit_file(repo).read_text())["before"] == old
+
+
+def test_visit_guard() -> None:
+    """The route stands behind WRITE-GUARD: a foreign origin, another content type or
+    a body with a key is refused, and nothing is stored."""
+    with running(TWO) as (repo, _dist, base):
+        port: int | None = urlsplit(base).port
+        ok_h: dict[str, str] = good(base, b"{}")
+        for want, change, data in (
+            (403, {"Host": f"evil.example:{port}"}, b"{}"),
+            (403, {"Origin": "http://evil.example"}, b"{}"),
+            (403, {"Sec-Fetch-Site": "cross-site"}, b"{}"),
+            (415, {"Content-Type": "text/plain"}, b"{}"),
+            (413, {"Content-Length": "65537"}, b""),
+            (400, {"Content-Length": "2"}, b"[]"),
+            (400, {"Content-Length": "8"}, b'{"a": 1}'),
+        ):
+            status, headers, _b = post_raw(base, "/api/visit", data, {**ok_h, **change})
+            assert status == want, (change, status)
+            assert not any(k.startswith("access-control-") for k in headers)
+        for method in ("GET", "PUT", "DELETE"):
+            assert req(base, "/api/visit", method)[0] in (404, 405), method
+        assert not visit_file(repo).exists()
 
 
 def test_story_page() -> None:
@@ -3117,7 +3331,12 @@ def test_api_trace() -> None:
         assert [n["id"] for n in path["nodes"]] == ["T-1", "D-1"], path["nodes"]
         status, err = get_json(base, "/api/trace?id=T-99")
         assert status == 404 and "T-99" in err["error"], (status, err)
-        for bad in ("", "id=nope", "id=T-1&path=src/a.py", "path=", "id=T-1&depth=0",
+        # T-522: `root` takes what `rk trace` takes, an id or a path
+        assert get_json(base, "/api/trace?root=T-1") == (200, tr)
+        assert get_json(base, "/api/trace?root=src/a.py") == (200, path)
+        assert get_json(base, "/api/trace?root=T-99")[0] == 404
+        for bad in ("root=", "root=T-1&id=T-1", "root=T-1&root=D-1", "root=a%00b",
+                    "", "id=nope", "id=T-1&path=src/a.py", "path=", "id=T-1&depth=0",
                     "id=T-1&depth=9", "id=T-1&depth=x", "id=T-1&side=sideways",
                     "id=T-1&id=D-1", "path=a%00b"):
             status, err = get_json(base, "/api/trace?" + bad)
@@ -3194,6 +3413,7 @@ def test_trace_page() -> None:
         status, _h, one = req(base, "/trace?path=src/a.py&depth=1&side=up")
         assert status == 200 and b"src/a.py" in one, (status, one)
         assert req(base, "/trace?id=T-99")[0] == 404
+        assert req(base, "/trace?root=T-1")[2] == body  # the pane's link (T-522)
         for bad in ("", "id=nope", "id=T-1&path=x", "id=T-1&depth=9"):
             status, _h, err = req(base, "/trace?" + bad)
             assert status == 400 and b"expected" in err, (bad, status, err)
@@ -3204,7 +3424,8 @@ def test_trace_page() -> None:
 def test_trace_and_find_same_origin_rule() -> None:
     with story_running(LINEAGE) as (_repo, base):
         port: int | None = urlsplit(base).port
-        for path in ("/api/trace?id=T-1", "/api/find?q=plain", "/trace?id=T-1"):
+        for path in ("/api/trace?id=T-1", "/api/find?q=plain", "/trace?id=T-1",
+                     "/api/thread?stage=S-1"):
             for site, want in (("cross-site", 403), ("same-site", 403),
                                ("same-origin", 200), ("none", 200), (None, 200)):
                 u = urlsplit(base)
@@ -3243,7 +3464,8 @@ def test_trace_and_find_write_nothing_under_pm() -> None:
             for p in repo.rglob("*") if p.is_file()
         }
         for path in ("/api/trace?id=T-1", "/api/trace?path=src/a.py",
-                     "/api/find?q=plain", "/trace?id=T-1"):
+                     "/api/find?q=plain", "/trace?id=T-1", "/api/thread?stage=S-1",
+                     "/api/thread?stage="):
             assert req(base, path)[0] == 200, path
         after: dict[str, bytes] = {
             str(p.relative_to(repo)): p.read_bytes()

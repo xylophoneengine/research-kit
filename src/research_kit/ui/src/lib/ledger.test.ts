@@ -77,7 +77,7 @@ const ids = (es: Entry[]): string[] => es.map((e) => e.id);
 test("route round trip", () => {
   const h = "#/board?status=done&type=task,debt&stage=S-1,-&owner=user&q=a%20b&e=D-1";
   expect(formatRoute(parseRoute(h))).toBe(h);
-  expect(parseRoute("")).toMatchObject({ tab: "list", status: null, e: null, q: "" });
+  expect(parseRoute("")).toMatchObject({ tab: "overview", status: null, e: null, q: "" });
   expect(parseRoute("#/DF-14")).toMatchObject({ tab: "list", e: "DF-14" });
   expect(parseRoute("#/nope?status=all")).toMatchObject({ tab: "list", status: [] });
 });
@@ -1066,7 +1066,7 @@ test("diffLineClass: add, del, hunk, meta, context (CX3)", () => {
 // ---- viewer round T-288 ------------------------------------------------------------
 
 test("B8: the tab list is one list; every tab parses back to itself", () => {
-  expect(lib.TABS).toEqual(["list", "board", "stages", "timeline", "notes", "inbox"]);
+  expect(lib.TABS).toEqual(["overview", "list", "board", "stages", "timeline", "notes", "inbox"]);
   for (const t of lib.TABS) expect(parseRoute(`#/${t}`).tab).toBe(t);
   expect(parseRoute("#/nope").tab).toBe("list");
 });
