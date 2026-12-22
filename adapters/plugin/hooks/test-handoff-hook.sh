@@ -599,6 +599,14 @@ g="$(unset XDG_CACHE_HOME; printf '{"session_id": "mmmmmmmm-mark", "trigger": "a
 has mark-nohome "Instructions for this summary" "$g"; lacks mark-nohome "Traceback" "$g"
 # a mark that cannot be read changes nothing
 mpre auto; printf 'not json' > "$(mk_)"; g="$(mbash ls 2>&1)"; [ -z "$g" ] || { echo "FAIL mark-broken: $g"; fail=1; }
+# six calls at once: the line comes once, and nothing is left behind
+mpre auto; g="$(for i in 1 2 3 4 5 6; do mbash ls & done; wait)"
+n="$(printf '%s' "$g" | grep -o "$BG" | wc -l | tr -d ' ')"; [ "$n" = 1 ] || { echo "FAIL mark-parallel: said $n times"; fail=1; }
+g="$(ls -A "$MC/research-kit/sessions" | grep compact-)"; [ -z "$g" ] || { echo "FAIL mark-parallel: left $g"; fail=1; }
+# a project without pm/: rk orders no file into it; a handoff file that is there is named
+MP="$(mktemp -d)"; MR1="$MR"; MR="$MP"; mpre auto; unmarked mark-nopm
+printf '# h\n' > "$MP/handoff-2026-01-01-mmmmmmmm.md"; mpre auto; g="$(mprompt)"; MR="$MR1"
+has mark-nopm-file "$MP/handoff-2026-01-01-mmmmmmmm.md (modified " "$g"
 # DB-113 F6: a stage without an NN code has the token S-<n>: handoff and auto file carry it
 Q="$(mktemp -d)"; mkdir -p "$Q/pm/handoffs/compact" && : > "$Q/pm/ledger.jsonl"
 python3 -I "$RK" add stage old-x --imported --source a:1 --status open --owner lead --repo "$Q" >/dev/null

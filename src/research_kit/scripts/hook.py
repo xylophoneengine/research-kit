@@ -4716,12 +4716,8 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
     # session without an id's, maybe weeks old (hunt finding 1; DB-113 F4: auto files)
     newest, newest_m = _pick(_files(root, HANDOFF_RE), mine, legacy=not mine)
     when: str = time.strftime("%Y-%m-%d %H:%M", time.localtime(newest_m))
-    where: str = (
-        f"in {_compact_dir(root)}" if (Path(_pm_root(root)) / "pm").is_dir()
-        else f"under {root}"
-    )
     if mode == "pre":
-        _mark_compact(data, sid, newest, when, tok, where)
+        _mark_compact(data, root, newest, when, tok)
         if ledger:
             snapshot(root, tok, _auto_head(data))
         # G1: a Codex PreCompact hook cannot add to the summary; opencode's summary
@@ -4756,6 +4752,10 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
         print("[surviving-compaction] Context was just compacted. Before answering or "
               f"taking any next step, {how}. Handoff file: {newest} (modified {when}).")
     else:
+        where: str = (
+            f"in {_compact_dir(root)}" if (Path(_pm_root(root)) / "pm").is_dir()
+            else f"under {root}"
+        )
         print("[surviving-compaction] Context was just compacted and no handoff file "
               "of this session (handoff-YYYY-MM-DD-<token>.md, token: "
               f"{tok or 'none, no session id'}) was found {where}. Treat statements "
@@ -4803,23 +4803,26 @@ def _mark_path(data: dict[str, object]) -> Path | None:
     return _cache_file("sessions", "compact-", _hook_sid(data))
 
 
-def _mark_compact(data: dict[str, object], sid: str, newest: str, when: str,
-                  tok: str, where: str) -> None:
+def _mark_compact(data: dict[str, object], root: str, newest: str, when: str,
+                  tok: str) -> None:
     """PreCompact: an automatic compact of a lead session leaves the line to say
     (made here, so the pre-tool path computes nothing); a manual one takes a mark
-    away."""
+    away. No handoff file and no pm/ to put one in: no line, rk orders no file into
+    a project that does not use it."""
     path: Path | None = _mark_path(data)
     if path is None:
         return
     if _field(data, "trigger") != "auto":
         _take_mark(data)
         return
+    if not newest and not (Path(_pm_root(root)) / "pm").is_dir():
+        return
     if _teammate(data):
         return
     what: str = (
         f"bring the handoff file up to date: {newest} (modified {when})" if newest
         else "write the handoff file (handoff-YYYY-MM-DD-<token>.md, token: "
-        f"{tok or 'none, no session id'}) {where}"
+        f"{tok or 'none, no session id'}) in {_compact_dir(root)}"
     )
     _write_json(path, {"line": (
         "[surviving-compaction] An automatic compact has started in the background "
@@ -4834,10 +4837,13 @@ def _take_mark(data: dict[str, object]) -> str:
     path: Path | None = _mark_path(data)
     if path is None:
         return ""
+    mine: Path = path.with_name(f".{path.name}.{os.getpid()}.tmp")  # pruned if left
     try:
-        age: float = time.time() - path.stat().st_mtime
-        raw: str = path.read_text(encoding="utf-8")
-        path.unlink()  # two parallel calls: one unlink fails, the line comes once
+        # parallel calls: only one rename works, while on macOS each unlink may
+        os.rename(path, mine)
+        age: float = time.time() - mine.stat().st_mtime
+        raw: str = mine.read_text(encoding="utf-8")
+        mine.unlink()
         got: object = json.loads(raw)
     except (OSError, ValueError, RecursionError):
         return ""
@@ -5550,10 +5556,13 @@ def _dispatch(event: str) -> int:
         if data is None or mark is None or not os.path.exists(mark):
             return _pre_tool(data)
         buf: io.StringIO = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc: int = _pre_tool(data)
-        out: str = buf.getvalue()
-        sys.stdout.write(_with_mark(out, data) if rc == 0 else out)
+        rc: int = 1
+        try:
+            with contextlib.redirect_stdout(buf):
+                rc = _pre_tool(data)
+        finally:  # a guard that ends early keeps its answer
+            out: str = buf.getvalue()
+            sys.stdout.write(_with_mark(out, data) if rc == 0 else out)
         return rc
     if event in HANDOFF_EVENTS:
         return handoff(HANDOFF_EVENTS[event])
