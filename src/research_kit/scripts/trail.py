@@ -276,12 +276,17 @@ def _base(repo: Path) -> str:
     return str(_ledger().read_config(repo).get("base", "main"))
 
 
-def _log(repo: Path, *args: str) -> list[_Raw] | None:
+def _log(repo: Path, *args: str, here: bool = False) -> list[_Raw] | None:
     """The commits `git log <args>` names, newest first; None when git cannot say.
-    Settings of the user that change the output are switched off."""
-    r: subprocess.CompletedProcess[bytes] | None = _ledger()._git(repo, [
+    Settings of the user that change the output are switched off. `here`: in a project
+    in a subfolder of its git repo only those that touch it; at the top git gets no
+    path, which would leave out merges and empty commits."""
+    ledger: ModuleType = _ledger()
+    sub: bool = here and bool(ledger.git_prefix(repo))
+    r: subprocess.CompletedProcess[bytes] | None = ledger._git(repo, [
         "log", "-z", "--no-show-signature", "--encoding=UTF-8",
-        "--format=%H%n%h%n%at%n%aI%n%P%n%s%n%B", *args, "--",
+        "--format=%H%n%h%n%at%n%aI%n%P%n%s%n%B", *args,
+        *(["--full-history", "--", "."] if sub else ["--"]),
     ])  # fmt: skip
     if r is None or r.returncode != 0:
         return None
@@ -370,6 +375,7 @@ def _judged(
     raws: list[_Raw] | None = _log(
         repo, base, "--branches=t/T-*",
         *([] if older or since is None else [f"--since={since.isoformat()}"]),
+        here=True,
     )
     if raws is None:
         return [], f'git has no branch {base} here ({CONFIG}, "base")'
@@ -386,41 +392,38 @@ def _judged(
 
     found: list[Commit] = judge()
     lost: list[str] = [c.hash for c in found if c.source == "gap"]
-    if since is None or not lost:
+    if not lost:
         return found, ""
-    for full, eid in _rewritten(repo, state, held, lost, since):
+    for full, eid in _rewritten(repo, state, [r.hash for r in raws], lost):
         held.setdefault(full[:4], []).append((full, eid))
     return judge(), ""
 
 
 def _rewritten(
-    repo: Path, state: dict[str, Any], held: dict[str, list[tuple[str, str]]],
-    lost: list[str], since: datetime,
+    repo: Path, state: dict[str, Any], there: list[str], lost: list[str]
 ) -> list[tuple[str, str]]:
     """(hash, id) for each of the gaps `lost` that is a commit the ledger holds, after
-    a rebase: the same change, and git no longer has the recorded one on the judged
-    branches. What `find_again` does, in two rounds for all of them: one by one it
-    takes half a second each."""
-    recorded: set[str] = {  # an entry unchanged since then recorded nothing since
-        h for e in state.values() if e.commits and (_when(e.updated) or since) >= since
-        for h in e.commits
-    }
-    if not recorded:
-        return []
-    gone: dict[str, str] = _patch_ids(
-        repo, "--ignore-missing", *sorted(recorded), "--not", _base(repo),
-        "--branches=t/T-*",
-    )
+    a rebase: it has the change stored with one (`changes`) that is not among the
+    commits `there`. If two gaps have it, neither is taken."""
+    events: dict[str, bool] = _events(repo, state)
+    rows: list[tuple[str, str, str]] = [  # an entry of kit 0.3.8 stored none
+        (h, change, "" if e.id in events else e.id)
+        for e in state.values() if events.get(e.id, True)
+        for h, _, change in (
+            x.partition(":") for x in str(e.extra.get("changes", "")).split(", ")
+        ) if h in e.commits
+    ]
+    sizes: set[int] = {len(h) for h, _, _ in rows}
+    have: set[str] = {full[:n] for full in there for n in sizes}
     by: dict[str, list[str]] = {}
-    for full, change in gone.items():
-        by.setdefault(change, []).extend(_kept(held, full))
-    if not any(by.values()):
-        return []
-    now: dict[str, str] = _patch_ids(repo, "--no-walk", *lost)
-    changes: list[str] = list(now.values())
+    for h, change, eid in rows:
+        if h not in have:
+            by.setdefault(change, []).append(eid)
+    now: dict[str, str] = _patch_ids(repo, *lost) if by else {}
+    found: list[str] = list(now.values())
     return [
-        (full, eid) for full, change in now.items() if changes.count(change) == 1
-        for eid in by.get(change, [])
+        (full, eid) for full, change in now.items()
+        if change in by and found.count(change) == 1 for eid in by[change]
     ]
 
 
@@ -431,30 +434,62 @@ def commits(repo: Path, state: dict[str, Any], older: bool = False) -> list[Comm
 def commits_of(repo: Path, eid: str, branches: bool = True) -> list[str]:
     """Short hashes, oldest first, of the commits whose Task: line names `eid`, since
     the trail started: on the base branch and (`branches`) on its own open ones,
-    t/<eid>.... A merge commit only when no other commit names it: the rest is what
-    it brought in. A config that does not parse: none (rk close works without it)."""
+    t/<eid>.... A merge commit only when it alone tells of what it brought in, or no
+    other commit names `eid`. A config that does not parse: none (rk close works
+    without it)."""
     try:
         since: datetime | None = _since(repo)
-        refs: list[str] = [_base(repo), *([f"--branches=t/{eid}*"] if branches else [])]
+        base: str = _base(repo)
     except _ledger().LedgerError:
         return []
     if since is None:
         return []
-    raws: list[_Raw] = [
-        r for r in _log(
-            repo, "--reverse", f"--since={since.isoformat()}", "--fixed-strings",
-            f"--grep={eid}", *refs,
-        ) or [] if eid in (_line_ids(r.body) or [])
-    ]  # fmt: skip
-    return [r.short for r in raws if " " not in r.parents] or [r.short for r in raws]
+
+    def named(*refs: str) -> list[_Raw]:
+        return [
+            r for r in _log(
+                repo, "--reverse", f"--since={since.isoformat()}", "--fixed-strings",
+                f"--grep={eid}", *refs, here=True,
+            ) or [] if eid in (_line_ids(r.body) or [])
+        ]  # fmt: skip
+
+    def alone(m: _Raw) -> bool:
+        """No commit that `m` brought in names a task, and `m` was made on the base
+        (what a merge of the base brings into a task branch is not its work)."""
+        new: list[_Raw] = _log(repo, m.hash, f"^{m.hash}^1") or []
+        return m in named("--first-parent", base) and not any(
+            _line_ids(r.body) for r in new if r != m
+        )
+
+    raws: list[_Raw] = named(base, *([f"--branches=t/{eid}*"] if branches else []))
+    own: list[_Raw] = [r for r in raws if " " not in r.parents or alone(r)]
+    return [r.short for r in own or raws]
 
 
-def _patch_ids(repo: Path, *args: str) -> dict[str, str]:
-    """Commit -> `git patch-id --stable` of its change, for `git log <args>`."""
+def changes(repo: Path, shorts: list[str], old: str = "") -> dict[str, object]:
+    """The field `changes` of an entry that gets the commits `shorts` by their hash:
+    "<short>:<fingerprint of the change>" of each, after those in `old`. After a rebase
+    only this tells which commits they were, also on a computer that never had them.
+    {} when none of them has a change (an empty commit)."""
+    ids: dict[str, str] = _patch_ids(repo, *shorts)
+    new: list[str] = [
+        f"{s}:{i}" for s in shorts for full, i in ids.items() if full.startswith(s)
+    ]
+    kept: list[str] = old.split(", ") if old else []
+    return {"changes": ", ".join(_ledger()._union(kept, new))} if new else {}
+
+
+def _patch_ids(repo: Path, *hashes: str) -> dict[str, str]:
+    """Commit -> the fingerprint of its change: the first 16 digits of `git patch-id
+    --stable`. It is compared with one from another computer, so the options fix what
+    settings of the user change in a diff (none exists for core.quotePath and
+    diff.suppressBlankEmpty: they must be the same on both)."""
     ledger: ModuleType = _ledger()
     diff: subprocess.CompletedProcess[bytes] | None = ledger._git(repo, [
         "log", "-p", "--format=commit %H", "--no-show-signature", "--no-color",
-        "--no-ext-diff", "--no-textconv", *args, "--",
+        "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative",
+        "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "-U3",
+        "--inter-hunk-context=0", "--diff-algorithm=myers", "--no-walk", *hashes, "--",
     ])  # fmt: skip
     if diff is None or diff.returncode != 0 or not diff.stdout:
         return {}
@@ -464,43 +499,7 @@ def _patch_ids(repo: Path, *args: str) -> dict[str, str]:
     rows: list[list[str]] = [
         x.split() for x in (r.stdout.decode() if r is not None else "").splitlines()
     ]
-    return {row[1]: row[0] for row in rows if len(row) == 2}
-
-
-def find_again(repo: Path, short: str) -> str:
-    """The commit that a recorded one became when history was rewritten: `short`
-    itself while it is there, else the one with its Task: line, else the one with the
-    same change; "" when there is none or it could be several."""
-    refs: tuple[str, str] = (_base(repo), "--branches=t/T-*")
-    for r in _log(repo, *refs) or []:
-        if r.hash.startswith(short):
-            return r.short
-    was: list[_Raw] = _log(repo, "--no-walk", short) or []
-    if not was:  # git dropped it, or another computer had it: its entry knows more
-        new: list[str] = [
-            h for e in _ledger().load(repo).values() if short in e.commits
-            for h in commits_of(repo, e.id) if h not in e.commits
-        ]
-        return new[0] if len(new) == 1 else ""
-    old: _Raw = was[0]
-    # what `old` stands on was there beside it: none of that is its new form
-    later: tuple[str, ...] = (*refs, f"^{old.hash}", f"--since={old.date}")
-    ids: set[str] = set(_line_ids(old.body) or [])
-    named: list[_Raw] = [
-        r for r in _log(repo, *later) or [] if ids & set(_line_ids(r.body) or [])
-    ]
-    for hits in (
-        [r for r in named if (r.at, r.subject) == (old.at, old.subject)],
-        [r for r in named if r.at == old.at],
-        [r for r in named if r.subject == old.subject],
-    ):
-        if len(hits) == 1:
-            return hits[0].short
-    mine: str = _patch_ids(repo, "--no-walk", old.hash).get(old.hash, "")
-    same: list[str] = [
-        h for h, p in _patch_ids(repo, *later).items() if p == mine
-    ] if mine else []
-    return str(_ledger()._short(repo, same[0])) if len(same) == 1 else ""
+    return {row[1]: row[0][:16] for row in rows if len(row) == 2}
 
 
 # ---- rk trail ---------------------------------------------------------------
@@ -537,9 +536,10 @@ def gaps(
         if e.type == "decision" and e.status == "done"
     ]
     reasons: set[str] = {  # a task that links one of them has its reason
-        *(e.id for e in state.values() if e.type in ("decision", "debt")),
+        *(e.id for e in state.values()
+          if e.type in ("decision", "debt") and e.status != "dropped"),
         *(i for i, stands in _events(repo, state).items() if stands),
-    }
+    }  # fmt: skip
     named: set[str] = set()  # tasks that one of them names
     for r in reasons:  # a decision by `then` only: its links say no "it follows"
         e: Any = state[r]
@@ -578,7 +578,7 @@ def gaps(
             for e, s in decided if s == "to do"
         ],
         "no_reason": [
-            {"id": e.id, "title": e.title} for e in mine
+            {"id": e.id, "title": e.title} for e in reversed(mine)  # newest first
             if asked(e) and e.id not in reasons
         ],
         "nothing": states.count("nothing to do"),
@@ -641,7 +641,7 @@ def _gap(
         raise ledger.LedgerError("want a commit hash (4 to 40 hex digits)")
     raws: list[_Raw] = _log(repo, "--no-walk", h) or []
     if not raws:
-        raise ledger.LedgerError("no such commit in this repo")
+        raise ledger.LedgerError(ledger._no_commit(repo, h))
     c: Commit = _judge(raws[0], state, held, False)
     if c.source != "gap":
         raise ledger.LedgerError(
@@ -696,6 +696,7 @@ def settle(repo: Path, who: str, pairs: list[tuple[str, str]]) -> list[str]:
             a: argparse.Namespace = ledger._parser().parse_args(["add", "event", title])
             new, f = ledger._add_step(a, ledger.known_types(repo), own)(state)
             f["files"], f["commits"] = ledger._trace_commits(repo, free)
+            f.update(changes(repo, free))
             out.append(ledger.make_event(who, "add", new, f))
             said.append(f"settled {', '.join(free)}: none ({new} {title})")
         return out

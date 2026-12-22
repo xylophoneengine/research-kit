@@ -2566,6 +2566,8 @@ def add_entry(a: argparse.Namespace) -> str:
         files, commits = _trace_commits(repo, a.commit)
         if commits:
             f.update(files=files, commits=commits)
+            if LOAD:
+                f.update(LOAD[0]("rk_trail", "trail.py").changes(repo, commits))
         tasks: list[dict[str, object]] = _then_fields(state, who, a, eid, f)
         ev: dict[str, object] = make_event(who, "add", eid, f)
         if f["type"] == "stage" and not a.imported:
@@ -5709,6 +5711,16 @@ def _short(repo: Path, rev: str) -> str:
     return res.stdout.decode(errors="replace").split()[0] if res else ""
 
 
+def _no_commit(repo: Path, h: str) -> str:
+    """Why `h` (hex digits) names no commit."""
+    r: subprocess.CompletedProcess[bytes] | None = _git_ok(
+        repo, ["rev-parse", f"--disambiguate={h}"]
+    )
+    if r and sum(bool(_short(repo, x)) for x in r.stdout.decode().split()) > 1:
+        return "names several commits, give more digits"
+    return "no such commit in this repo (a blob or tree hash is no commit)"
+
+
 def _trace_commits(
     repo: Path, hashes: list[str]
 ) -> tuple[list[dict[str, object]], list[str]]:
@@ -5723,8 +5735,7 @@ def _trace_commits(
             return [], []
         sh: str = _short(repo, h)
         if not sh:
-            raise LedgerError(f"--commit {h}: no such commit in this repo (a blob "
-                              "or tree hash is no commit)")
+            raise LedgerError(f"--commit {h}: {_no_commit(repo, h)}")
         # --relative: paths as refs are, below the git top; a merge commit is
         # diffed against its first parent (what it brought into the base)
         opts: list[str] = ["--format=", "--diff-merges=first-parent", "--relative",
@@ -5855,9 +5866,11 @@ def trace_fields(
 ) -> dict[str, object]:
     """Event fields for the files of `e` from the options of close, staged or
     land (`--commit` repeated; `--branch`, `--base` on staged and land); without
-    --commit also the commits whose Task: line names `e` (trail.py). Reads git
-    only; {} when there is nothing to record."""
-    hashes: list[str] = getattr(a, "commit", None) or []
+    --commit also the commits whose Task: line names `e` (trail.py). A commit given by
+    --commit leaves its change too (trail.py `changes`). Reads git only; {} when there
+    is nothing to record."""
+    given: list[str] = getattr(a, "commit", None) or []
+    hashes: list[str] = given
     f: dict[str, Any] = {}
     files: list[dict[str, object]] = e.files
     commits: list[str] = e.commits
@@ -5885,6 +5898,10 @@ def trace_fields(
                 x for x in new[0] if x["path"] not in traced
             ]
             f.update({"files": [*keep, *fresh], "commits": _union(commits, new[1])})
+            if given and LOAD:
+                f.update(LOAD[0]("rk_trail", "trail.py").changes(
+                    repo, new[1], str(e.extra.get("changes", ""))
+                ))
     if f:
         _warn_reused(state, e, f)
     return f
