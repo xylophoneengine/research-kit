@@ -163,16 +163,19 @@ the session. It reads the ledger fresh on every request.
   Its labels: "Turns" = the points that changed its course, "So far" = the counts of an
   open stage, "check again" = an entry behind the result was replaced, dropped, shelved
   or reopened after the check.
-  Click a stage to follow each decision to its work, its commits and how that was
-  checked; "gaps only" leaves what is still to do, was not checked or has no reason.
+  Its last line, "Decisions, their work and how it was checked", opens the way from
+  each decision to its work, its commits and the check; "gaps only" leaves what is still
+  to do, was not checked or has no reason. A click on a stage's title folds it.
   rk stores the time of your visit in your cache folder, on this computer only.
 - **Other tabs.** List, board, stages, timeline, notes and inbox. The board columns
   can be dragged into your order. The stages tab shows one block per stage
   with its cards, plus a backlog block.
 - **Detail pane.** Click an entry: description, history, links, notes, a
-  **Diff** tab with the git patches of its commits or branch, and a **trace** link to
-  a chart: on the left what led to it, on the right what came of it. Click a card to
-  read that entry beside the chart.
+  **Diff** tab with the git patches of its commits or branch, and a **trace** link that
+  lays a chart over the page: on the left what led to it, on the right what came of it.
+  Click a card to read that entry beside the chart; the x, Esc or Back closes it, the
+  icon at the bottom right opens it in a tab of its own. A click on a file's path copies
+  the path.
 - **Notes.** Add a note on any entry. Agents read them with `rk note list`
   and answer with `rk note add "<text>" --link T-4 --who exp1`. You can edit
   and remove your notes; nothing is ever deleted from the file.

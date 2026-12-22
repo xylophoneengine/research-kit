@@ -256,8 +256,8 @@ the ledger live.
 - **Catch up on the overview.** The viewer opens on it: what you were on, what
   happened since your last visit, the next step, what waits for you, and how many
   questions you put off. Below, one chapter per stage: why it was opened, what it
-  brought, what changed its course. Click a stage to follow each decision to its work,
-  its commits and how that was checked.
+  brought, what changed its course. A stage's last line opens the way from each decision
+  to its work, its commits and how that was checked.
 - **See what runs and what waits for you** (questions only you can answer,
   shown as deferred). Board, list, stages and timeline tabs; filters;
   Ctrl/Cmd-K finds any entry.
