@@ -1555,6 +1555,14 @@ def test_broken_visit_file() -> None:
         file: Path = tmp / name
         file.write_text(json.dumps({"before": VISIT, "last": "x"}))
         assert story.last_visit(repo, tmp) == VISIT
+        now: datetime.datetime = datetime.datetime.now().astimezone()
+        for minutes, had, over in ((29, {}, False), (31, {}, True), (-29, {}, False),
+                                   (-90, {}, False), (-90, {"x": 1}, True)):
+            last: str = (now - datetime.timedelta(minutes=minutes)).isoformat()
+            file.write_text(json.dumps(
+                {"before": VISIT, "last": last, "had": {last: 1} if had else {}}))
+            # the newest visit counts once it is over, else the one before it
+            assert story.last_visit(repo, tmp) == (last if over else VISIT), minutes
         for text in ("", "{", "[]", "3", '"x"', "{}", '{"before": 5}',
                      '{"before": ""}', '{"before": "yesterday"}', "[" * 100_000):
             file.write_text(text)
@@ -2209,7 +2217,10 @@ def test_thread_says_where_a_commit_is() -> None:
         on_main: str = commit(repo, "first\n\nTask: T-1")
         git(repo, "switch", "-q", "-c", "feature-x")
         feature: str = commit(repo, "on a feature branch")
-        rk("close", "T-1", "--note", "n", "--desc", "d", "--commit", feature)
+        git(repo, "switch", "-q", "--detach", "main")
+        rebased: str = commit(repo, "before the rebase")
+        rk("close", "T-1", "--note", "n", "--desc", "d",
+           "--commit", feature, "--commit", rebased)
         rk("close", "T-2", "--note", "n", "--desc", "d", "--commit", feature)
         git(repo, "switch", "-q", "-c", "t/T-3", "main")
         own: str = commit(repo, "its own branch\n\nTask: T-3")
@@ -2232,6 +2243,8 @@ def test_thread_says_where_a_commit_is() -> None:
         assert marks(t) == [
             {on_main: "", feature: off}, {feature: off}, {own: "", other: off},
             {gone: "not in git now"}, {}], marks(t)
+        # T-1 has others, so the one that a rebase replaced is left out
+        assert rebased not in str(t), rebased
         c: dict[str, str] = row_of(t, "D-1")["work"][1]["commits"][0]
         assert c["subject"] == "on a feature branch" and c["date"], c
         lost: dict[str, str] = row_of(t, "D-1")["work"][3]["commits"][0]

@@ -266,7 +266,6 @@ def _thread_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
         con.close()
 
 
-VISIT_GAP: datetime.timedelta = datetime.timedelta(minutes=30)
 VISIT_LOCK: threading.Lock = threading.Lock()  # two tabs that post at once
 VISITS_KEPT: int = 100  # visits whose lines are known: for a page that stays open
 # ponytail: at 8 bytes a ledger line half a million lines fit; beyond that only the
@@ -289,12 +288,12 @@ def _moment(text: object) -> datetime.datetime | None:
 def _visit(repo: Path) -> bool:
     """POST /api/visit: the user has the overview open now. Per computer and project
     STATE_DIR keeps `last`, the newest such moment, and `before`, where "since your
-    last visit" starts: the old `last` once that is over VISIT_GAP ago, so a reload or
-    a page left open moves nothing. Beside the times stand the ledger's lines, since
-    those of a second computer come later than they are dated: `lines` all of them in
-    the order in which they came, `had` how many there were at each visit
-    (story.lines_then). A broken file counts as no earlier visit. Whether it could be
-    stored."""
+    last visit" starts: the old `last` once that visit is over
+    (story.visit_over), so a reload or a page left open moves nothing. Beside the times
+    stand the ledger's lines, since those of a second computer come later than they are
+    dated: `lines` all of them in the order in which they came, `had` how many there
+    were at each visit (story.lines_then). A broken file counts as no earlier visit.
+    Whether it could be stored."""
     story: Any = _load_ledger("rk_story", "story.py")
     name: str = story.visit_name(repo)
     with VISIT_LOCK:
@@ -309,12 +308,8 @@ def _visit(repo: Path) -> bool:
         if not isinstance(text, str) or len(text) % n or not isinstance(had, dict):
             text, had = "", {}  # an older file, or a broken one
         now: datetime.datetime = datetime.datetime.now().astimezone()
-        last: datetime.datetime | None = _moment(was.get("last"))
         before: object = was.get("before")
-        # a `last` in the future: the clock was wrong then, the lines are right
-        if last is not None and (
-            now - last > VISIT_GAP or last - now > VISIT_GAP and was["last"] in had
-        ):
+        if _moment(was.get("last")) and story.visit_over({**was, "had": had}, now):
             before = was["last"]
         else:
             had.pop(str(was.get("last")), None)  # the same visit goes on

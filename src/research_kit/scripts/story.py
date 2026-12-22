@@ -58,6 +58,7 @@ HTML_MONTHS: int = 12  # older months fold to one line each
 STRIP_STAGES: int = 40  # stage bars in the page's time strip
 RELEASES_SHOWN: int = 4  # in the `releases:` line; --all lists them all
 WORK: tuple[str, ...] = ("task", "debt", "deferred")  # what ends finished or dropped
+VISIT_GAP: datetime.timedelta = datetime.timedelta(minutes=30)  # ends a visit
 VISIT_DAYS: int = 7  # what the strip shows while no earlier visit is known
 ITEMS_MAX: int = 1000  # changes in the strip's data: a busy week, all of it
 LINE_KEY: int = 8  # characters that stand for one ledger line in the visit file
@@ -577,12 +578,26 @@ def _when(ts: str) -> datetime.datetime | None:
     return at
 
 
+def visit_over(d: dict[str, Any], now: datetime.datetime) -> bool:
+    """Whether the newest visit (`last`) of the visit file `d` has ended: a reload or a
+    page left open belongs to it. One in the future: the clock was wrong then, its
+    lines (`had`) are right."""
+    last: datetime.datetime | None = _when(d["last"])
+    return last is not None and (now - last > VISIT_GAP or (
+        last - now > VISIT_GAP and d["last"] in d.get("had", {})))
+
+
 def last_visit(repo: Path, folder: Path) -> str:
-    """When the user looked at the overview before this visit (`before` of the file
-    that the viewer writes into `folder`); "" when that is not known."""
+    """When the user last looked at the overview, from the file that the viewer writes
+    into `folder`: the newest visit, or the one before it while that one goes on; ""
+    when it is not known."""
     try:
         d: Any = json.loads((folder / visit_name(repo)).read_text(encoding="utf-8"))
         at: object = d["before"]
+        if isinstance(d.get("last"), str) and visit_over(
+            d, datetime.datetime.now().astimezone()
+        ):
+            at = d["last"]
     except (OSError, ValueError, RecursionError, KeyError, TypeError):
         return ""
     return at if isinstance(at, str) and _when(at) else ""
