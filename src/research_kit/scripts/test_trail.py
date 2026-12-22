@@ -2140,6 +2140,7 @@ def test_commit_drop() -> None:
     assert entry(repo, "T-2").commits == [two[:7]] and len(counts(repo, "T-2")) == 2
     rk_out(repo, "set", "T-1", "--commit-drop", one, "--commit-drop", two)
     assert (entry(repo, "T-1").commits, entry(repo, "T-1").files) == ([], [])
+    assert "changes:" not in head_part(repo, "T-1"), head_part(repo, "T-1")
 
 
 def test_commit_drop_refusals() -> None:
@@ -2206,6 +2207,28 @@ def test_commit_drop_after_staged() -> None:
     rk_out(repo, "land", "T-1", *TASK, "--commit", message_hash(repo))
     rk_out(repo, "set", "T-1", "--commit-drop", one)
     assert [x[1] for x in counts(repo, "T-1")] == ["a.txt", "new.txt", "one.txt"], (
+        counts(repo, "T-1"))
+
+
+def test_commit_drop_leaves_out_what_a_merge_of_the_base_brought() -> None:
+    """The base was merged into the task's branch: without one commit the task has the
+    files of its other commits, not those of the tasks that came in with the base."""
+    repo: Path = trail_repo("drop-back-merge")
+    commit(repo, "start", "Task: none")
+    git(repo, "checkout", "-q", "-b", "t/T-1")
+    put(repo, "mine.txt", "1\n")
+    one: str = commit(repo, "a")
+    git(repo, "checkout", "-q", "main")
+    put(repo, "other.txt", "x\n" * 50)
+    commit(repo, "work of T-2", "Task: T-2")
+    git(repo, "checkout", "-q", "t/T-1")
+    git(repo, "merge", "-q", "--no-ff", "-m", "main into t/T-1", "main")
+    put(repo, "mine2.txt", "1\n")
+    two: str = commit(repo, "b")
+    rk_out(repo, "staged", "T-1", *TASK)
+    assert [x[1] for x in counts(repo, "T-1")] == ["mine.txt", "mine2.txt"]
+    rk_out(repo, "set", "T-1", "--commit-drop", one)
+    assert counts(repo, "T-1") == [("A", "mine2.txt", 1, 0, two[:7])], (
         counts(repo, "T-1"))
 
 

@@ -1528,6 +1528,62 @@ def test_api_diff_rebased_change_once() -> None:
         )
 
 
+def test_api_diff_landed_twice_is_shown_twice() -> None:
+    """The same change on two branches that both landed, and work that was taken back
+    on main and done again on a branch from before: nobody rebased, all is shown."""
+    if no_git("test_api_diff_landed_twice_is_shown_twice"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, h2 = git_repo(tmp)
+        pair: str = "try\npass\n"
+        code: str = f"one\n{ROWS}{pair}{pair}two\n{ROWS}{pair}{pair}"
+        start: str = commit(repo, {"m.txt": code}, "code")
+        head, middle, tail = code.split(pair + pair)
+        both: list[str] = []
+        for branch, first, second in (("a", "log\n", ""), ("b", "", "log\n")):
+            git(repo, "checkout", "-q", "-b", branch, start)
+            text: str = (
+                f"{head}{pair}{first}{pair}{middle}{pair}{second}{pair}{tail}"
+            )
+            both.append(commit(repo, {"m.txt": text}, branch))
+        git(repo, "checkout", "-q", "main")
+        for branch in ("a", "b"):
+            git(repo, "merge", "-q", "--no-ff", "-m", branch, branch)
+        assert (repo / "m.txt").read_text().count("log\n") == 2
+        assert shown(repo, *both) == ([f"{h} m.txt" for h in both], "")
+        done: str = commit(repo, {"n.txt": "new\n"}, "done")
+        git(repo, "revert", "--no-edit", done)
+        back: str = git(repo, "rev-parse", "--short", "HEAD")
+        git(repo, "checkout", "-q", "-b", "late", h2)
+        again: str = commit(repo, {"n.txt": "new\n"}, "done again")
+        three: list[str] = [done, back, again]
+        assert shown(repo, *three) == ([f"{h} n.txt" for h in three], "")
+
+
+def test_api_diff_cut_answer_leaves_nothing_out() -> None:
+    """When the answer is cut, the later commit may lie behind the cut: then the old
+    one is shown, and the note names no commit that is not there."""
+    if no_git("test_api_diff_cut_answer_leaves_nothing_out"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        git(repo, "checkout", "-q", "-b", "t/T-1")
+        old: str = commit(repo, {"n.txt": "new\n"}, "the work")
+        git(repo, "checkout", "-q", "main")
+        commit(repo, {"c.txt": "c\n"}, "main goes on")
+        git(repo, "checkout", "-q", "t/T-1")
+        new: str = rebased(repo, "main")
+        big: str = commit(repo, {"big.txt": "y\n" * 1200}, "big")
+        real: int = ui.DIFF_TOTAL_BYTES
+        try:
+            ui.DIFF_TOTAL_BYTES = 2500
+            blocks, note = shown(repo, old, big, new)
+        finally:
+            ui.DIFF_TOTAL_BYTES = real
+        assert blocks == [f"{old} n.txt"], blocks
+        assert note == "diff cut: more changes than 2500 bytes; 1 files shown", note
+
+
 def test_api_diff_done_undone_done_again() -> None:
     """The same change twice on one line of history is work that was undone and done
     again: both are shown, in whatever order the entry holds them."""
@@ -1579,6 +1635,7 @@ def test_api_diff_asks_git_once_per_pair() -> None:
         return
     with tmpdir() as tmp:
         repo, _h1, _h2 = git_repo(tmp)
+        git(repo, "checkout", "-q", "-b", "t/T-1")
         hashes: list[str] = [
             commit(repo, {"a.txt": f"{i % 2}\n", "b.txt": f"{i % 2}\n"}, str(i))
             for i in range(14)

@@ -481,20 +481,37 @@ def _diff_changes(raw: bytes) -> list[bytes]:
     return out
 
 
+def _not_on_base(repo: Path, commits: list[str]) -> set[str]:
+    """Those of `commits` that the base branch does not have; none when git cannot
+    tell (no such branch here)."""
+    base: str = str(ledger.read_config(repo).get("base", "main"))
+    r = ledger._git(repo, [
+        "log", "--no-show-signature", "--format=%H", *commits, f"^{base}", "--",
+    ]) if commits else None  # fmt: skip
+    if r is None or r.returncode != 0:
+        return set()
+    full: list[str] = r.stdout.decode("ascii", "replace").split()
+    starts: set[str] = {h[:n] for n in {len(c) for c in commits} for h in full}
+    return {c for c in commits if c.lower() in starts}
+
+
 def _held_later(
     repo: Path, done: list[tuple[str, list[bytes]]]
 ) -> dict[tuple[str, bytes], str]:
     """(commit, change) -> the later commit in `done` that has the same change, when
-    neither of the two comes after the other in git: what a rebase leaves. On one line
-    of history the work was undone and done again: not in here. Asks git once for two
-    commits, and not for what follows from an answer it has."""
+    the base branch does not have the commit and neither of the two comes after the
+    other in git: what a rebase leaves. A commit on the base is work that landed; on
+    one line of history the work was undone and done again: not in here. Asks git once
+    for two commits, and not for what follows from an answer it has."""
+    old: set[str] = _not_on_base(repo, [c for c, _ in done])
     out: dict[tuple[str, bytes], str] = {}
     holders: dict[bytes, list[str]] = {}  # those that show the change, next one first
     after: dict[str, set[str]] = {c: set() for c, _ in done}  # c -> known descendants
     apart: dict[tuple[str, str], bool] = {}
     for commit, changes in reversed(done):
         for change in changes:
-            for later in holders.setdefault(change, []):
+            holders.setdefault(change, [])
+            for later in holders[change] if commit in old else ():
                 pair: tuple[str, str] = (commit, later)
                 if later not in after[commit] and pair not in apart:
                     r = ledger._git(repo, [
@@ -579,10 +596,16 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
                 done.append((commit, _diff_changes(result.stdout)))
                 blocks.append(_diff_blocks(result.stdout, commit))
         again: dict[tuple[str, bytes], str] = _held_later(repo, done)
-        for (commit, changes), found in zip(done, blocks):
-            if not fits([
-                b for b, x in zip(found, changes) if (commit, x) not in again
-            ]):  # fmt: skip
+        once: list[list[dict[str, object]]] = [
+            [b for b, x in zip(found, changes) if (commit, x) not in again]
+            for (commit, changes), found in zip(done, blocks)
+        ]
+        if again and sum(
+            len(str(b["patch"]).encode("utf-8")) for found in once for b in found
+        ) > DIFF_TOTAL_BYTES:  # fmt: skip
+            again, once = {}, blocks  # the later commit may be behind the cut
+        for found in once:
+            if not fits(found):
                 break
         if again:  # in the entry's order: it was filled from the last commit on
             old: list[str] = list(dict.fromkeys(c for c, _ in reversed(again)))
