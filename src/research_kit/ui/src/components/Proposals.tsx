@@ -27,6 +27,7 @@ export function useMarked(
   const onKeyDown = (ev: KeyboardEvent): boolean => {
     if (ev.nativeEvent.isComposing) return false;
     const step = ev.key === "ArrowDown" ? 1 : ev.key === "ArrowUp" ? -1 : 0;
+    if (step < 0 && !marked) return false; // the caret's own key
     if (step) {
       const to = Math.min(Math.max(rows.findIndex((e) => e.id === marked) + step, floor), rows.length - 1);
       set(rows[to]?.id ?? "");
@@ -55,7 +56,12 @@ export function Proposals({
   );
   return (
     // a press in the list keeps the focus in the field
-    <div data-proposals className={className} onMouseDown={(ev) => ev.preventDefault()}>
+    <div
+      data-proposals
+      className={className}
+      onMouseDown={(ev) => ev.preventDefault()}
+      onMouseLeave={() => list.set("")} // Enter must not open a row the mouse only passed
+    >
       <div role="listbox" id={list.id} aria-label="proposals">
         {groups.map((g, i) => (
           <div key={g.heading} role="group" aria-labelledby={`${list.id}-g${i}`}>

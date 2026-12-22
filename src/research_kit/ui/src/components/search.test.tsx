@@ -176,7 +176,54 @@ describe("titles and meaning", () => {
   });
 });
 
+describe("a text shaped like an id that names no entry", () => {
+  test("is looked up by title and meaning, in the header and in Ctrl/Cmd-K", async () => {
+    server.ledger.entries.push(entry("T-900", { title: "sandbox on Windows x64" }), entry("T-901", { title: "titles in utf-8" }));
+    const v = await open();
+    for (const [q, id] of [["x64", "T-900"], ["utf-8", "T-901"]]) {
+      await type(field(v), q);
+      await advance(250);
+      expect(listed()).toEqual([id]);
+      expect(panel()).not.toContain("no match");
+    }
+    expect(finds()).toHaveLength(2);
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    });
+    await advance();
+    await type(document.querySelector('[role="dialog"] input') as HTMLInputElement, "x64");
+    expect(document.querySelectorAll('[role="dialog"] [data-id="T-900"]')).toHaveLength(1);
+  });
+});
+
 describe("the header field", () => {
+  test("an answer that is no JSON (a server without the route) says HTTP 404", async () => {
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      String(url).startsWith("/api/find")
+        ? Promise.resolve(new Response("<!DOCTYPE HTML><h1>Error response</h1>", { status: 404 }))
+        : real(url, init));
+    const v = await open();
+    await type(field(v), "guard the");
+    await advance(250);
+    expect(panel()).toContain("search failed: HTTP 404");
+    expect(listed()).toEqual(["D-9", "T-550"]);
+  });
+
+  test("the mouse's mark goes when it leaves the list; Up without a mark is the field's own", async () => {
+    const v = await open();
+    await type(field(v), "t55");
+    await act(async () => {
+      fireEvent.mouseMove(options()[1]);
+    });
+    expect(options()[1].getAttribute("aria-selected")).toBe("true");
+    await act(async () => {
+      fireEvent.mouseLeave(document.querySelector("[data-proposals]") as Element);
+    });
+    expect(document.querySelectorAll('[role="option"][aria-selected="true"]')).toHaveLength(0);
+    expect(fireEvent.keyDown(field(v), { key: "ArrowUp" })).toBe(true); // not prevented
+  });
+
   test("Down and Up mark a row, Enter opens it and empties the field", async () => {
     const v = await open("#/board");
     const box = field(v);

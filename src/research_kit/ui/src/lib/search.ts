@@ -30,7 +30,7 @@ export function idRows(entries: Entry[], q: string, idOnly: boolean, exact: bool
     .slice(0, 8);
 }
 
-// a text that is an id is not looked up by title or meaning
+// a text that looks like an id ("x64" and "utf-8" do too)
 function isId(entries: Entry[], q: string): boolean {
   const n = q.trim().toLowerCase();
   return (
@@ -56,6 +56,17 @@ type Found = { q: string; ids: string[]; backend: string; error: string };
 
 const PAUSE_MS = 250;
 
+type Answer = { hits?: { id: string }[]; backend?: string; error?: string };
+
+// a server without the route answers with a page, not with JSON
+function answerOf(body: string): Answer {
+  try {
+    return JSON.parse(body) as Answer;
+  } catch {
+    return {};
+  }
+}
+
 // GET /api/find, PAUSE_MS after the last key; "" asks nothing. `null` while it runs.
 function useFind(q: string): Found | null {
   const [found, setFound] = useState<Found | null>(null);
@@ -66,9 +77,9 @@ function useFind(q: string): Found | null {
       let got: Found = { q, ids: [], backend: "", error: "" };
       try {
         const res = await fetch(`/api/find?q=${encodeURIComponent(q)}&limit=20`);
-        const data = JSON.parse(await res.text()) as { hits?: { id: string }[]; backend?: string; error?: string };
-        if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-        got = { ...got, ids: (data.hits ?? []).map((h) => h.id), backend: data.backend ?? "" };
+        const data = answerOf(await res.text());
+        if (!res.ok || !data.hits) throw new Error(data.error ?? `HTTP ${res.status}`);
+        got = { ...got, ids: data.hits.map((h) => h.id), backend: data.backend ?? "" };
       } catch (err) {
         got.error = err instanceof Error ? err.message : String(err);
       }
@@ -94,7 +105,8 @@ export function useProposals(
   const q = on ? text.trim() : "";
   const [ids, titles, words] = useMemo(() => {
     const ids = idRows(entries, q, idOnly, exact);
-    const words = !idOnly && !isId(entries, q);
+    // an id that some entry has is not looked up by title or meaning
+    const words = !idOnly && !(ids.length > 0 && isId(entries, q));
     return [ids, words ? titleRows(entries, q, ids) : [], words];
   }, [entries, q, idOnly, exact]);
   const asked = words && q.length >= 3 ? q.slice(0, 200) : "";
