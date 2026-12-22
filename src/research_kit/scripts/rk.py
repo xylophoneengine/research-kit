@@ -262,7 +262,7 @@ each command prints its options with --help):
       "semantic" into pm/config.json, embed every entry; off removes the key;
       status = four lines (semantic, model, vectors, runtime), never fetches;
       needs the install extra, see README; unsupported machines keep word search)
-  rk story ...   rk trace <ID | PATH> ...
+  rk story ...   rk trace <ID | PATH | COMMIT> ...
       (the project's story by stage and release; why an entry exists and what
       came of it)
   rk trail [--older] [--stage S] [--json]   (read-only, trail.py: what the trail

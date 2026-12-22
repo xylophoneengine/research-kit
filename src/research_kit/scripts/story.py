@@ -1,31 +1,38 @@
 #!/usr/bin/env python3
 """rk story: how a project evolved, stage by stage, and where it is now.
 
-Reads the derived index (rkindex.py: tables entries, events) and builds one
-digest per stage; nothing here folds the ledger or writes a file. Three forms of
-the same data: `render_text` (the CLI), the `build` dict itself (`--format json`,
-GET /api/story) and `render_html` (`--format html`, GET /story: one
-self-contained page, no script, no external URL).
+Reads the derived index (rkindex.py: tables entries, events) and builds the strip
+(what happened since the user's last visit) and one digest per stage with its chapter
+(why, result, turning points); nothing here folds the ledger or writes a file. Three
+forms of the same data: `render_text` (the CLI), the `build` dict itself (`--format
+json`, GET /api/story) and `render_html` (`--format html`, GET /story: one
+self-contained page, no script, no external URL). `thread` is the way from the
+decisions of one stage to the proof; it is the only part of the story that asks git.
 
 Usage:
   rk story [--repo DIR] [--stage S-n] [--since YYYY-MM-DD]
            [--format text|json|html] [--full | --all]
-  rk trace <ID | PATH> [--repo DIR] [--up | --down] [--depth N]
+  rk trace <ID | PATH | COMMIT> [--repo DIR] [--up | --down] [--depth N]
            [--json]
 
-`rk trace` walks the links of one entry (what led to it, what came of it) or lists
-the entries that touched or named one file; same index, nothing written.
+`rk trace` walks the links of one entry (what led to it, what came of it), lists the
+entries that touched or named one file, or says what a commit was for; same index,
+nothing written.
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
 import datetime
+import hashlib
 import html
 import json
+import os
 import re
 import sqlite3
 import sys
+import textwrap
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -40,12 +47,20 @@ TITLE_MAX: int = 100  # clip of a title in the story (concepts 5: 100, not 80)
 LIST_MAX: int = 5  # entries per list kept in the data; text shows TEXT_MAX
 TEXT_MAX: int = 3
 RUNNING_MAX: int = 10  # running entries named in the now block
-TEXT_FULL_CLOSED: int = 1  # newest closed stages printed in full by default
-TEXT_SHORT_CLOSED: int = 6  # the next ones: two lines each; older: one line
+TEXT_CHAPTERS: int = 12  # newest stages printed as a chapter; older ones: one line
+TEXT_WIDTH: int = 100  # where the lines of strip and chapters wrap
+STRIP_LINES: int = 12  # items of the strip that text and page print
+SILENT_IDS: int = 10  # decisions without a follow-up named in a thread's one line
+COMMITS_SHOWN: int = 4  # commits of a piece of work named in a thread
 HTML_OPEN_CLOSED: int = 3  # newest closed stages unfolded in the page
 HTML_MONTHS: int = 12  # older months fold to one line each
 STRIP_STAGES: int = 40  # stage bars in the page's time strip
 RELEASES_SHOWN: int = 4  # in the `releases:` line; --all lists them all
+WORK: tuple[str, ...] = ("task", "debt", "deferred")  # what ends finished or dropped
+VISIT_DAYS: int = 7  # what the strip shows while no earlier visit is known
+ITEMS_MAX: int = 200  # items of the strip kept in the data, by _KINDS, then newest
+# where the viewer keeps its files, and so the user's visits (ui.py, a test compares)
+STATE_DIR: Path = Path.home() / ".cache" / "research-kit" / "ui"
 
 
 # rk.py's loader of a file next to it; rk.py's `_load_sibling` (or ui.py's loader)
@@ -138,13 +153,18 @@ def _goal(
     return ("" if _thin(desc) else desc), _ref(spec), _ref(user[0] if user else None)
 
 
+def _home(con: sqlite3.Connection) -> Path:
+    """The repo whose ledger the index `con` holds."""
+    (path,) = _all(con, "SELECT value FROM meta WHERE key = 'ledger_path'")
+    return Path(path["value"]).parents[1]
+
+
 def _prefixes(con: sqlite3.Connection) -> dict[str, str]:
     """{type: id prefix} of the project, pm/kinds included; rk's own types when a
     file there cannot be read."""
     ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     try:
-        (path,) = _all(con, "SELECT value FROM meta WHERE key = 'ledger_path'")
-        types: dict[str, str] = ledger.known_types(Path(path["value"]).parents[1])
+        types: dict[str, str] = ledger.known_types(_home(con))
     except (OSError, ValueError, ledger.LedgerError):
         types = ledger.BUILTIN_TYPES
     return types
@@ -175,7 +195,8 @@ def _releases(
     events: dict[str, list[dict[str, Any]]],
     rows: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Releases, newest first, and what happened since the newest.
+    """Releases, newest first, with the `line` and `ts` of their moment, and what
+    happened since the newest.
 
     A release is an entry whose `extra` holds a string `milestone` (its name; set
     with `rk add|set --milestone`). Its date is its `date` field, else the day of
@@ -201,7 +222,7 @@ def _releases(
         anchor: dict[str, Any] = settled[-1] if settled else marks[-1]
         date: object = e["extra"].get("date")
         rec: dict[str, Any] = {
-            "name": name, "id": e["id"], "line": anchor["line"],
+            "name": name, "id": e["id"], "line": anchor["line"], "ts": anchor["ts"],
             "date": date if isinstance(date, str) and DAY_RE.match(date)
             else _day(anchor["ts"]),
             "stage": e["id"] if e["type"] == "stage" else e["stage"],
@@ -226,29 +247,33 @@ def _releases(
     since: dict[str, Any] = {
         "name": ordered[0]["name"], "done": done, "decisions": decided,
     }
-    return [
-        {k: r[k] for k in ("name", "date", "id", "stage")} for r in ordered
-    ], since
+    return ordered, since
 
 
 def build(
-    con: sqlite3.Connection, stage: str = "", since: str = ""
+    con: sqlite3.Connection, stage: str = "", since: str = "",
+    repo: Path | None = None, visit: str = "",
 ) -> dict[str, Any]:
     """The story as JSON-ready data, from an open index (rkindex.open_index).
 
     `stage`: only that stage's block (`stages` is empty for an unknown id).
     `since`: only stages that are open or planned, or have an event on or after
-    that day. `releases`, `now`, `project` and `unstaged` always describe the
-    whole ledger. Stages are in ledger order (oldest first); a renderer may
-    reverse them."""
+    that day. `releases`, `now`, `project`, `strip` and `unstaged` always describe
+    the whole ledger. Stages are in ledger order (oldest first); a renderer may
+    reverse them. `visit`: when the user looked last (`last_visit`), the strip
+    starts there. `repo`: where the ledger is, for what changed since a result was
+    checked. Runs no git."""
+    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     rows: list[dict[str, Any]] = _all(
         con,
         "SELECT id, type, title, status, owner, stage, created, updated, "
         "json FROM entries ORDER BY first_line",
     )
     ents: list[dict[str, Any]] = []
+    state: dict[str, Any] = {}  # the same entries as the ledger's own functions want
     for r in rows:
         e: dict[str, Any] = json.loads(r["json"])
+        state[e["id"]] = ledger.Entry(**e)
         e["pin"] = e["extra"].get("pin") is True  # the ledger field itself
         ents.append(e)
     imported: set[str] = {e["id"] for e in ents if e["extra"].get("imported")}
@@ -296,8 +321,20 @@ def build(
     firsts: list[str] = [
         d for d in (_day(e["created"]) for e in ents) if d
     ]
+    log: list[tuple[int, dict[str, object]]] = []
+    if repo is not None and any(
+        state[s["id"]].extra.get("result_check") for s in stage_entries
+    ):
+        log = ledger.read_events(repo)
+    again: dict[str, list[str]] = {
+        s["id"]: ledger.changed_since_check(log, state[s["id"]]) for s in stage_entries
+    }
+    ended: dict[str, dict[str, Any]] = {v["id"]: v for v in ev_rows if v["status"]}
+    for b in blocks:
+        mem: list[Any] = [state[m["id"]] for m in members.get(b["id"], [])]
+        b["chapter"] = _chapter(state, b, mem, releases, ended, again[b["id"]])
     return {
-        "version": 2,
+        "version": 3,
         "query": {"stage": stage, "since": since},
         "project": {
             "entries": len(ents), "events": len(ev_rows),
@@ -306,8 +343,12 @@ def build(
             "last": max(days) if days else "",
             "active_days": len(days), "sessions": len(sessions),
         },
-        "releases": releases,
+        "releases": [
+            {k: r[k] for k in ("name", "date", "id", "stage")} for r in releases
+        ],
         "since_release": since_release,
+        "strip": _strip_data(
+            state, ev_rows, releases, visit, not ledger.own_event(_home(con)), again),
         "now": _now(stage_entries, members, events, all_blocks),
         "stages": blocks,
         "unstaged": {
@@ -515,6 +556,392 @@ def _now(
     }
 
 
+# ---- the overview: strip and chapters (D-637) ------------------------------
+
+
+def visit_name(repo: Path) -> str:
+    """The file in STATE_DIR with the user's visits to the overview of `repo`."""
+    key: str = hashlib.sha256(os.fsencode(repo.resolve())).hexdigest()
+    return f"visit-{key[:16]}.json"
+
+
+def _when(ts: str) -> datetime.datetime | None:
+    at: datetime.datetime | None = _sibling("rk_trail", "trail.py")._when(ts)
+    return at
+
+
+def last_visit(repo: Path, folder: Path) -> str:
+    """When the user looked at the overview before this visit (`before` of the file
+    that the viewer writes into `folder`); "" when that is not known."""
+    try:
+        d: Any = json.loads((folder / visit_name(repo)).read_text(encoding="utf-8"))
+        at: object = d["before"]
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        return ""
+    return at if isinstance(at, str) and _when(at) else ""
+
+
+def _happened(e: Any, v: dict[str, Any], was: str, events: bool) -> tuple[str, str]:
+    """(kind, what) of ledger line `v`, which gives entry `e` a status; `was`: the one
+    before. `events`: rk's own events exist here (`own_event`)."""
+    now: str = v["status"]
+    what: str = {
+        "open": "added" if v["ev"] == "add" else "reopened" if was in CLOSED
+        else "back to open",
+        "running": "started", "done": "finished", "shelved": "put aside",
+    }.get(now, now)
+    if e.type == "decision":
+        if now == "superseded":
+            what = f"replaced by {e.extra.get('superseded_by', '?')}"
+        return "decision", "decided" if now == "done" else what
+    if e.type == "stage" and now != "planned":
+        fresh: bool = now == "open" and was not in CLOSED
+        return "stage", "opened" if fresh else "closed" if now == "done" else what
+    if e.type == "event" and events:
+        return "event", "happened" if now == "done" else what
+    if e.type in WORK and now in CLOSED:
+        return "done" if now == "done" else "dropped", what
+    return "other", what
+
+
+def _strip_data(
+    state: dict[str, Any], rows: list[dict[str, Any]], releases: list[dict[str, Any]],
+    visit: str, events: bool, again: dict[str, list[str]],
+) -> dict[str, Any]:
+    """What happened since `visit` (not known: since the start of the day seven days
+    ago), what we were on, the next step, and what waits for the user."""
+    known: bool = _when(visit) is not None
+    week: datetime.datetime = datetime.datetime.now().astimezone() - datetime.timedelta(
+        days=VISIT_DAYS
+    )
+    since: str = visit if known else week.replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ).isoformat()
+    start: datetime.datetime = _when(since) or week
+    found: dict[tuple[str, str], tuple[datetime.datetime, int, dict[str, Any]]] = {}
+
+    def put(e: Any, kind: str, what: str, v: dict[str, Any]) -> None:
+        at: datetime.datetime | None = _when(v["ts"])
+        if at is None or at < start:
+            return
+        pin: bool = e.extra.get("pin") is True
+        found[e.id, kind] = (at, v["line"], {
+            "ts": v["ts"], "kind": kind, "what": what, "id": e.id,
+            "title": _clip(e.title, 160), "stage": e.stage,
+            "shown": kind != "other" and (kind != "event" or pin),
+        })
+
+    was: dict[str, str] = {}
+    for v in rows:
+        e: Any = state[v["id"]]
+        # the line of an imported entry carries the day of the import
+        if v["status"] and not (v["ev"] == "add" and e.extra.get("imported")):
+            for end in ("done", "dropped"):  # open again: it did not end
+                found.pop((e.id, end), None)
+            put(e, *_happened(e, v, was.get(e.id, ""), events), v)
+        was[e.id] = v["status"] or was.get(e.id, "")
+    for (eid, kind) in [k for k in found if k[1] == "event"]:
+        if state[eid].status == "dropped":  # logged by mistake
+            del found[eid, kind]
+    for r in releases:
+        if not state[r["id"]].extra.get("imported"):
+            put(state[r["id"]], "release", f"released {r['name']}", r)
+    items: list[dict[str, Any]] = [
+        x for _, _, x in sorted(found.values(), key=lambda f: f[:2])
+    ]
+    # the places go to what is shown by default, by kind, then to the newest: starts
+    # push out no release, and events nobody marked no finished work
+    order: list[str] = [*(kind for kind, _, _ in _KINDS), "other"]
+    keep: list[int] = sorted(
+        range(len(items)),
+        key=lambda k: (not items[k]["shown"], order.index(items[k]["kind"]), -k),
+    )[:ITEMS_MAX]
+    notes: list[Any] = [
+        e for e in state.values() if events and e.type == "event"
+        and e.status != "dropped" and e.extra.get("next")
+    ]
+    on: Any = max(
+        notes, key=lambda e: (_when(e.created) or start, e.lines[0]), default=None
+    )
+    return {
+        "since": since, "known": known,
+        "on": {} if on is None else {
+            "id": on.id, "title": on.title, "stage": on.stage, "ts": on.created},
+        "next": "" if on is None else str(on.extra["next"]),
+        "items": [items[k] for k in sorted(keep)], "items_total": len(items),
+        "counts": dict(collections.Counter(x["kind"] for x in items)),
+        "needs": _needs(state, again),
+    }
+
+
+def _needs(state: dict[str, Any], again: dict[str, list[str]]) -> list[dict[str, str]]:
+    """What waits for the user: their open entries, but none put aside on purpose;
+    then the open stages that only lack the sign-off."""
+    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
+    mine: list[tuple[Any, str]] = [
+        (e, f"{e.type} for you, {e.status}") for e in state.values()
+        if e.owner == "user" and e.type not in ("deferred", "stage")
+        and ledger.shown_status(state, e) in OPEN_STATUSES
+    ] + [
+        (e, "its result is checked and waits for your sign-off")
+        for e in state.values() if e.type == "stage" and e.status == "open"
+        and not ledger.result_gap(e) and not again[e.id]
+    ]
+    return [
+        {"id": e.id, "title": _clip(e.title, 160), "stage": e.stage, "why": why}
+        for e, why in mine
+    ]
+
+
+def _chapter(
+    state: dict[str, Any], b: dict[str, Any], mem: list[Any],
+    releases: list[dict[str, Any]], ended: dict[str, dict[str, Any]],
+    again: list[str],
+) -> dict[str, Any]:
+    """Why stage `b` was opened, its result, its turning points and what is left.
+    `mem`: its entries; `ended`: the event with the last status of each entry."""
+    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
+    s: Any = state[b["id"]]
+    f: dict[str, str] = ledger.stage_texts(s)
+    result: list[dict[str, Any]] = [
+        {"text": text, "ids": ids, "verdict": v} for text, ids, v in ledger.sentences(s)
+    ]
+    checked: str = ""
+    if s.status in ("dropped", "shelved"):  # it has a reason instead of a result
+        why: str = str(s.extra.get("reason", ""))
+        result = [{"text": why, "ids": [], "verdict": ""}] if why else []
+    elif f.get("result") == ledger.NOT_RECORDED:
+        checked = ledger.NOT_RECORDED
+    elif result or s.status == "done":
+        checked = "not checked" if ledger.result_gap(s) else "yes"
+
+    names: dict[str, str] = {r["id"]: r["name"] for r in releases if r["stage"] == s.id}
+
+    def how(e: Any) -> str:
+        if e.id in names:
+            return f"released {names[e.id]}"
+        if e.type == "decision" and e.status == "superseded":
+            return f"replaced by {e.extra.get('superseded_by', '?')}"
+        if e.status in ("dropped", "superseded", "shelved"):
+            return "put aside" if e.status == "shelved" else "dropped"
+        return "pinned" if e.extra.get("pin") is True else ""
+
+    def at(e: Any) -> tuple[datetime.datetime, int]:
+        """When `e` got its present status; the time counts, not the place in the
+        file: the lines of a second computer come later."""
+        v: dict[str, Any] = ended.get(e.id, {"ts": "", "line": 0})
+        never: datetime.datetime = datetime.datetime.min.replace(
+            tzinfo=datetime.timezone.utc)
+        return _when(v["ts"]) or never, v["line"]
+
+    def turned(e: Any) -> bool:
+        if e.id in names:
+            return True
+        if e.type != "task" and (e.type != "decision" or e.status == "dropped"):
+            return False
+        late: bool = (  # it ended after its stage did: no turn of that stage
+            s.status in CLOSED and e.status in CLOSED and e.status != "done"
+            and ended.get(e.id, {}).get("ev") != "add" and at(e) > at(s)
+        )
+        return bool(how(e)) and not late
+
+    turns: list[Any] = [
+        state[i] for i in f.get("turns", "").split(", ") if i in state
+    ]
+    picked: bool = bool(turns)
+    if not picked:
+        turns = sorted(filter(turned, [s, *mem]), key=at)[-ledger.TURNS_MAX:]
+    proofs: list[str] = [
+        ledger.proof(e) for e in mem if e.type == "task" and e.status == "done"
+    ]
+    old: int = proofs.count(ledger.NOT_RECORDED)
+    return {
+        "why": f.get("why", ""), "why_by": f.get("why_by", ""),
+        "why_from": [i for i in f.get("why_from", "").split(", ") if i],
+        "result": result, "checked": checked, "unchecked": f.get("unchecked", ""),
+        "again": again,
+        "turns": [{**_ref({"id": e.id, "title": e.title}), "how": how(e)}
+                  for e in turns],
+        "turns_picked": picked,
+        "dropped": [
+            _ref({"id": e.id, "title": e.title}) for e in mem
+            if e.type in WORK and e.status in ("dropped", "shelved", "superseded")
+        ],
+        "open": b["left_open_total"],
+        "to_do": sum(
+            1 for e in mem if e.type == "decision" and e.status == "done"
+            and ledger.decision_state(state, e) == "to do"
+        ),
+        "proof": [
+            len(proofs) - old - proofs.count(ledger.NOT_CHECKED), len(proofs)
+        ],
+        "unrecorded": old,
+        "corrections": f.get("corrections", "").splitlines(),
+    }
+
+
+# ---- thread: from the decisions of a stage to the proof (D-637) -------------
+
+
+def _reasons(
+    state: dict[str, Any], events: bool
+) -> Callable[[Any], tuple[str, str]]:
+    """What gives the reason of a piece of work: (id, the linked task it comes
+    through or ""), ("", "") for none. As `trail.gaps` counts one: a decision that
+    names the work or that it links, a debt or an event at either end of a link, else
+    the reason of a task it links; the first in ledger order."""
+    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
+    rank: dict[str, int] = {i: k for k, i in enumerate(state)}
+    named: dict[str, str] = {}  # work -> the decision that says it follows
+    linked: dict[str, str] = {}  # work -> the debt or event that links it
+    other: set[str] = {
+        e.id for e in state.values() if e.type == "debt"
+        or (e.type == "event" and events and e.status != "dropped")
+    }
+    for e in state.values():
+        if e.type == "decision":
+            for i in ledger.then_ids(e):
+                named.setdefault(i, e.id)
+        elif e.id in other:
+            for i in e.links:
+                linked.setdefault(i, e.id)
+
+    def links(e: Any) -> list[str]:
+        return sorted((i for i in e.links if i in rank), key=lambda i: rank[i])
+
+    def own(e: Any) -> str:
+        mine: list[str] = links(e)
+        return (
+            named.get(e.id)
+            or next((i for i in mine if state[i].type == "decision"), "")
+            or next((i for i in mine if i in other), "")
+            or linked.get(e.id, "")
+        )
+
+    def reason(e: Any) -> tuple[str, str]:
+        seen: set[str] = set()
+        todo: list[tuple[str, str]] = [(e.id, "")]
+        for i, via in todo:  # grows while it is walked: the nearest reason first
+            if i in seen:
+                continue
+            seen.add(i)
+            if own(state[i]):
+                return own(state[i]), via
+            todo += [
+                (x, via or x) for x in links(state[i]) if state[x].type == "task"
+            ]
+        return "", ""
+
+    return reason
+
+
+def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
+    """The way from the decisions of stage `sid` to the work, its commits and how we
+    know it worked; `sid` "": what stands outside a stage. Asks git. KeyError for an
+    id that is no stage."""
+    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
+    trail: ModuleType = _sibling("rk_trail", "trail.py")
+    state: dict[str, Any] = {
+        r["id"]: ledger.Entry(**json.loads(r["json"]))
+        for r in _all(con, "SELECT id, json FROM entries ORDER BY first_line")
+    }
+    if sid and (sid not in state or state[sid].type != "stage"):
+        raise KeyError(sid)
+    lacks: dict[str, Any] = trail.gaps(repo, state, True, sid)
+    bare: set[str] = {x["id"] for x in lacks["no_reason"]}
+    now: dict[str, list[dict[str, str]]] = {}
+    for c in reversed(trail.commits(repo, state, older=True)):  # oldest first
+        for i in c.tasks:
+            now.setdefault(i, []).append(_commit(c.short, c.date, c.subject))
+    gone: str = "" if lacks["why"] else "not in git now"  # why git could not be asked
+    mine: list[Any] = [
+        e for e in state.values() if e.stage == sid and e.type != "stage"
+    ]
+    decided: list[Any] = [e for e in mine if e.type == "decision"]
+    rows: dict[str, list[dict[str, Any]]] = {
+        e.id: [] for e in decided if e.extra.get("then")
+    }
+    work: list[str] = [e.id for e in mine if e.type == "task"]
+    for d in decided:  # what follows from it elsewhere stands here too
+        work += [i for i in ledger.then_ids(d) if i in state]
+    reason: Callable[[Any], tuple[str, str]] = _reasons(
+        state, not ledger.own_event(repo))
+    for w in (state[i] for i in dict.fromkeys(work)):
+        because, via = reason(w)
+        rows.setdefault(because, []).append({
+            "id": w.id, "title": _clip(w.title, 160),
+            "status": ledger.shown_status(state, w), "by": w.owner,
+            "commits": now.get(w.id) or [_commit(h, mark=gone) for h in w.commits],
+            "files": len({x["path"] for x in w.files}),
+            "proof": ledger.proof(w), "via": via,
+        })
+    order: dict[str, int] = {i: k for k, i in enumerate([*state, ""])}
+    return {
+        "stage": sid,
+        "origin": [
+            {"id": i, "title": _clip(state[i].title, 160), "by": state[i].owner}
+            for i in (str(state[sid].extra.get("why_from", "")) if sid else "").split(
+                ", ") if i in state
+        ],
+        "rows": [
+            _row(state, i, rows[i], bare) for i in sorted(rows, key=lambda i: order[i])
+        ],
+        "silent": [
+            _ref({"id": e.id, "title": e.title}) for e in decided
+            if e.id not in rows and e.status != "dropped"
+        ],
+        "commits": [] if sid else [
+            _commit(c["short"], c["date"], c["subject"])
+            for c in trail.gaps(repo, state)["gaps"]
+        ],
+    }
+
+
+def _commit(
+    short: str, date: str = "", subject: str = "", mark: str = ""
+) -> dict[str, str]:
+    return {"short": short, "date": date, "subject": subject, "mark": mark}
+
+
+def _row(
+    state: dict[str, Any], did: str, work: list[dict[str, Any]], bare: set[str]
+) -> dict[str, Any]:
+    """One row of a thread: the reason `did` ("": none), what became of it, its work
+    and what is missing. `bare`: the tasks without a reason."""
+    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
+    out: dict[str, Any] = {
+        "decision": {}, "because": "", "then": "", "state": "", "work": work,
+        "gaps": [],
+    }
+    if did:
+        d: Any = state[did]
+        out["decision"] = {
+            "id": did, "title": _clip(d.title, 160), "type": d.type, "by": d.owner,
+            "stage": d.stage,
+        }
+        if d.type == "decision":
+            then: str = str(d.extra.get("then", ""))
+            out["because"] = str(d.extra.get("because") or ledger.NOT_RECORDED)
+            if not ledger.then_ids(d):
+                out["then"] = then.partition(":")[2].strip()
+            out["state"] = ledger.decision_state(state, d)
+            if d.status == "superseded":
+                out["state"] = f"replaced by {d.extra.get('superseded_by', '?')}"
+            elif d.status != "done":
+                out["state"] = d.status
+            if out["state"] in ("to do", "partly dropped"):
+                out["gaps"].append(out["state"])
+        elif d.type != "event":
+            out["state"] = ledger.shown_status(state, d)
+    if any(
+        w["proof"] == ledger.NOT_CHECKED and state[w["id"]].type == "task" for w in work
+    ):
+        out["gaps"].append("not checked")
+    if not did and any(w["id"] in bare for w in work):
+        out["gaps"].append("no reason")
+    return out
+
+
 # ---- text ------------------------------------------------------------------
 
 
@@ -626,22 +1053,227 @@ def _detail(b: dict[str, Any]) -> list[str]:
     return out
 
 
-def _short(b: dict[str, Any]) -> list[str]:
-    """What the stage was for, what was made and the best decision (its title cut
-    at a word end, 110 characters or more)."""
-    out: list[str] = _goal_line(b)
-    if b["entries"]:
-        m: dict[str, int] = b["made"]
-        rel: str = f"; released {', '.join(b['releases'])}" if b["releases"] else ""
-        out.append(f"  made: tasks {m['done']} done, {m['dropped']} dropped, "
-                   f"{m['open']} open{rel}")
-    if b["decided"]:
-        d: dict[str, Any] = b["decided"][0]
-        more: str = (
-            f" (+{b['decided_total'] - 1} decisions)" if b["decided_total"] > 1 else ""
-        )
-        out.append(f"  decided: {d['id']} {d['owner'] or '-'}: {_cut(d['title'])}"
-                   f"{_tag(d)}{more}")
+Rows = list[tuple[str, list[str]]]  # what text and page print: a label, its lines
+_KINDS: tuple[tuple[str, str, str], ...] = (  # of the strip: what matters first
+    ("release", "release", "releases"),  # kind, the words for one and for more
+    ("stage", "stage opened or closed", "stages opened or closed"),
+    ("decision", "decision", "decisions"), ("event", "event noted", "events noted"),
+    ("dropped", "dropped or put aside", "dropped or put aside"),
+    ("done", "finished", "finished"),
+)
+
+
+def _date(ts: str, year: str) -> str:
+    """`22 Dec`; with its year when that is not `year`."""
+    if not _day(ts):
+        return "?"
+    d: datetime.date = datetime.date.fromisoformat(ts[:10])
+    return f"{d.day} {d:%b}" + ("" if ts[:4] == year else f" {d.year}")
+
+
+def _first(lines: list[str], most: int, more: str) -> list[str]:
+    """The first `most` of `lines` and how to see the rest."""
+    rest: int = len(lines) - most
+    return lines if rest <= 0 else [*lines[:most], f"(+{rest} more: {more})"]
+
+
+def _strip_rows(story: dict[str, Any], full: bool = False) -> tuple[str, Rows]:
+    """(headline, rows) of the strip: the first STRIP_LINES of what it shows by
+    default (`full`: all of it), what matters most first (_KINDS), then the newest."""
+    st: dict[str, Any] = story["strip"]
+    year: str = story["project"]["last"][:4]
+    day: str = _date(st["since"], year)
+    head: str = (
+        f"Since your last visit ({', '.join(filter(None, (day, st['since'][11:16])))})"
+        if st["known"]
+        else f"The last seven days (since {day}; no earlier visit is known)"
+    )
+    shown: list[dict[str, Any]] = [x for x in st["items"] if x["shown"]]
+    out: set[str] = {x["id"] for x in shown if x["kind"] == "release"}
+    shown = [x for x in shown if x["kind"] == "release" or x["id"] not in out]
+    order: list[str] = [kind for kind, _, _ in _KINDS]
+    shown = sorted(shown[::-1], key=lambda x: order.index(x["kind"]))
+    total: int = st["items_total"]
+    counts: str = ", ".join(
+        f"{n} {one if n == 1 else more}" for kind, one, more in _KINDS
+        if (n := st["counts"].get(kind, 0))
+    ) or "nothing decided, finished or released"
+    then: list[str] = [f"of {_count(total, 'change')}: {counts}" if total else counts]
+    first: list[dict[str, Any]] = shown if full else shown[:STRIP_LINES]
+    kept: int = len(st["items"])  # the data hold ITEMS_MAX at most
+    if kept < total or len(first) < len(shown):
+        pool: str = str(kept) if kept < total else "them"
+        more_in: str = "" if full else " (more: rk story --full)"
+        then.append(f"{len(first)} of {pool}, what matters first{more_in}:")
+    for x in first:  # one line each: _wrapped leaves TEXT_WIDTH - 15 for it
+        at: str = f"{_date(x['ts'], year):>6} {x['ts'][11:16]} "
+        then.append(at + textwrap.shorten(
+            f"{x['id']} {x['what']}: {x['title']}", TEXT_WIDTH - 15 - len(at),
+            placeholder="..."))
+    on: dict[str, Any] = st["on"]
+    needs: list[str] = [
+        f"{x['id']} {_cut(x['title'])}: {x['why']}" for x in st["needs"]]
+    return head, [
+        ("You were on", [
+            f"{on['title']} ({on['id']})" if on
+            else "not noted (whoever stops notes it: rk add event TEXT --next TEXT)"]),
+        ("Then", then),
+        ("Next", [st["next"] or "not noted"]),
+        ("Needs you", _first(needs, 99 if full else LIST_MAX, "rk list --owner user")
+         or ["nothing"]),
+    ]
+
+
+def _chapter_head(b: dict[str, Any], year: str) -> str:
+    """`12 Dec - 22 Dec, released 0.3.2 to 0.3.8`, `open since 22 Dec`, `planned`."""
+    start, end = _date(b["from"], year), _date(b["to"], year)
+    span: str = {
+        "open": f"open since {start}", "planned": "planned",
+        "dropped": f"dropped {end}", "shelved": f"put aside {end}",
+    }.get(b["status"], start if start == end else f"{start} - {end}")
+    rel: list[str] = b["releases"]  # newest first
+    if rel:
+        span += f", released {rel[-1]}" + (f" to {rel[0]}" if len(rel) > 1 else "")
+    return span
+
+
+def _chapter_rows(b: dict[str, Any]) -> Rows:
+    """The chapter of a stage: why, result, turning points, what is open."""
+    c: dict[str, Any] = b["chapter"]
+    old: str = _sibling("rk_ledger", "ledger.py").NOT_RECORDED
+    why: str = c["why"]
+    if why and why != old:
+        why = {"user": f'"{why}"', "agent": f"{why} (written by the agent)"}.get(
+            c["why_by"], f"{why} (written afterwards)")
+    if c["why_from"]:
+        why += f" ({', '.join(c['why_from'])})"
+    result: list[str] = [
+        r["text"] + (f" ({', '.join(r['ids'])})" if r["ids"] else "")
+        + (f" [{r['verdict']}]" if r["verdict"] not in ("", "supported") else "")
+        for r in c["result"]
+    ]
+    if c["checked"]:
+        result.append("checked" if c["checked"] == "yes" else c["checked"] + (
+            f": {c['unchecked']}" if c["unchecked"] else ""))
+    done: int = c["proof"][1]
+    work: list[str] = []
+    if done and c["unrecorded"] == done:
+        work.append(f"{_count(done, 'task')} finished, no check recorded")
+    elif done:
+        work.append(
+            f"{c['proof'][0]} of {_count(done, 'finished task')} checked"
+            + (f", {c['unrecorded']} without a record" if c["unrecorded"] else ""))
+    if c["to_do"]:
+        work.append(f"{_count(c['to_do'], 'decision')} still to carry out")
+    turns: set[str] = {t["id"] for t in c["turns"]}
+    dropped: list[str] = [
+        f"{x['id']} {_cut(x['title'])}" for x in c["dropped"] if x["id"] not in turns]
+    show: str = f"rk list --stage {b['id']}"
+    rows: Rows = [
+        ("Why, result", [old]) if c["why"] == c["checked"] == old
+        else ("Why", [why] if why else []),
+        ("Result", [] if c["why"] == c["checked"] == old else result),
+        ("Check again", c["again"]),
+        ("Corrected", c["corrections"]),
+        ("So far" if b["open"] else "Work", ["; ".join(work)] if work else []),
+        ("Turns", [
+            f"{t['id']} {t['how']}{': ' if t['how'] else ''}{_cut(t['title'])}"
+            for t in c["turns"]]),
+        ("Dropped", _first(dropped, TEXT_MAX, f"{show} --all")),
+        ("Open", [f"{c['open']} ({show})"] if c["open"] else []),
+    ]
+    return [(label, lines) for label, lines in rows if lines]
+
+
+def _wrapped(rows: Rows) -> list[str]:
+    """`rows` as text: the label, its lines beside it, long ones wrapped."""
+    out: list[str] = []
+    for label, lines in rows:
+        for k, x in enumerate(lines):
+            out += textwrap.wrap(
+                x, TEXT_WIDTH, initial_indent=f"  {'' if k else label:<13}",
+                subsequent_indent=" " * 15, break_long_words=False,
+                break_on_hyphens=False,
+            )
+    return out
+
+
+def _chapters_text(story: dict[str, Any], full: bool) -> list[str]:
+    """The chapters, newest first; beyond TEXT_CHAPTERS only their first line."""
+    out: list[str] = []
+    for k, b in enumerate(reversed(story["stages"])):
+        whole: bool = full or k < TEXT_CHAPTERS
+        out.append(f"{b['id']} {b['title']}   "
+                   + _chapter_head(b, story["project"]["last"][:4]))
+        out += [*_wrapped(_chapter_rows(b)), ""] if whole else []
+    return out
+
+
+def render_thread(t: dict[str, Any]) -> list[str]:
+    """A thread as text: each decision with its state, under it the work, its
+    commits and how we know it worked."""
+    out: list[str] = [f"{t['stage'] or 'outside a stage'}, from decision to proof:"]
+    out += [
+        f"  comes from {o['id']} {o['by'] or '-'}: {_cut(o['title'])}"
+        for o in t["origin"]
+    ]
+    old: str = _sibling("rk_ledger", "ledger.py").NOT_RECORDED
+    for r in t["rows"]:
+        d: dict[str, Any] = r["decision"]
+        marks: list[str] = [
+            g for g in r["gaps"] if g not in (r["state"], "no reason")]
+        if r["state"] not in ("", old):  # the last line counts what is from before
+            marks.insert(0, r["state"] + (f": {r['then']}" if r["then"] else ""))
+        tag: str = f" [{'; '.join(marks)}]" if marks else ""
+        if d:
+            kind: str = "" if d["type"] == "decision" else f"{d['type']} "
+            home: str = (
+                f" ({d['stage'] or 'outside a stage'})" if d["stage"] != t["stage"]
+                else ""
+            )
+            out.append(f"  {d['id']} {kind}{d['by'] or '-'}: {_cut(d['title'])}"
+                       f"{home}{tag}")
+            if r["because"] not in ("", old):
+                out.append(f"      because: {_clip(r['because'], 240)}")
+        else:
+            out.append(f"  no reason recorded{tag}:")
+        for w in r["work"]:
+            facts: list[str] = [f"through {w['via']}"] if w["via"] else []
+            if w["commits"]:
+                more: int = len(w["commits"]) - COMMITS_SHOWN
+                facts.append("commits " + ", ".join(
+                    f"{c['short']}{' ' + c['mark'] if c['mark'] else ''}"
+                    for c in w["commits"][:COMMITS_SHOWN])
+                    + (f" +{more}" if more > 0 else ""))
+            if w["files"]:
+                facts.append(_count(w["files"], "file"))
+            facts += [f"check: {w['proof']}"] if w["proof"] not in ("", old) else []
+            out.append(f"      {w['id']} {w['status']} ({w['by'] or '-'}) "
+                       f"{_cut(w['title'])}"
+                       + (f" [{'; '.join(facts)}]" if facts else ""))
+    if t["silent"]:
+        ids: list[str] = [x["id"] for x in t["silent"]]
+        out.append(
+            f"  {_count(len(ids), 'decision')} without a recorded follow-up: "
+            + ", ".join(ids[:SILENT_IDS])
+            + (f" +{len(ids) - SILENT_IDS}" if len(ids) > SILENT_IDS else ""))
+    if t["commits"]:
+        out.append("  commits without a task:")
+        out += [
+            f"      {c['short']} {c['date'][:10]} {_cut(c['subject'])}"
+            for c in t["commits"]
+        ]
+    before: str = ", ".join(  # the viewer says it in the same words (overview.ts)
+        f"{what} {_count(n, word)}" for what, word, n in (
+            ("the reason of", "decision", sum(r["because"] == old for r in t["rows"])),
+            ("what followed from", "decision",
+             sum(r["state"] == old for r in t["rows"])),
+            ("the check of", "finished task",
+             sum(w["proof"] == old for r in t["rows"] for w in r["work"])),
+        ) if n
+    )
+    if before:
+        out.append(f"  {old}: {before}")
     return out
 
 
@@ -661,46 +1293,43 @@ def _releases_line(story: dict[str, Any], everything: bool) -> str:
             f"{n} decision" + ("" if n == 1 else "s"))
 
 
-def render_text(story: dict[str, Any], full: bool = False) -> str:
-    """The story as text, stages in ledger order (oldest first). Open stages and
-    the newest closed one in full, the next six in two lines, older ones as their
-    first line; `full` (or a `--stage` query) prints every block in full, with
-    every release."""
+def render_text(
+    story: dict[str, Any], full: bool = False,
+    threads: list[dict[str, Any]] | None = None,
+) -> str:
+    """The story as text: the strip, the chapters (newest first), what stands outside
+    a stage. `full` adds what is open now, every release and the block of every stage
+    (oldest first); a `--stage` query prints the chapter and the block of that one.
+    `threads` come last."""
     stages: list[dict[str, Any]] = story["stages"]
     one: bool = bool(story["query"]["stage"])
-    everything: bool = full
-    full = full or one
-    closed: list[str] = [b["id"] for b in stages if not b["open"] and b["entries"]]
-    newest: list[str] = closed[::-1]  # newest first
-    level: dict[str, int] = {}
-    for k, sid in enumerate(newest):
-        level[sid] = 2 if k < TEXT_FULL_CLOSED else 1 if k < (
-            TEXT_FULL_CLOSED + TEXT_SHORT_CLOSED) else 0
     out: list[str] = []
-    p: dict[str, Any] = story["project"]
     if not one:
+        head, rows = _strip_rows(story, full)
+        out += [head, *_wrapped(rows), ""]
+    out += _chapters_text(story, full)
+    p: dict[str, Any] = story["project"]
+    u: dict[str, Any] = story["unstaged"]
+    if u["entries"] and not one:
+        kinds: str = ", ".join(f"{n} {k}" for k, n in u["by_type"].items())
+        many: str = "entry" if u["entries"] == 1 else "entries"
+        out.append(f"outside a stage: {u['entries']} {many}: {kinds} (rk list --all)")
+        out += [f"  {x['id']} {x['status']} {x['title']}" for x in u["items"]]
+        out.append("")
+    if not one:
+        out.append(_releases_line(story, full))
         out.append(
             f"story: {p['stages']} stages, {p['entries']} entries, "
             f"{p['first'] or '?'} .. {p['last'] or '?'}, {p['active_days']} active "
             f"days, {p['sessions']} sessions"
         )
-        out.append(_releases_line(story, everything))
-        out += _now_text(story["now"])
-        out.append("")
-    for b in stages:
-        out.append(first_line(b))
-        lv: int = 2 if (full or b["open"]) else level.get(b["id"], 0)
-        if lv == 2:
-            out += _detail(b)
-        elif lv == 1:
-            out += _short(b)
-        elif b["reason"] and b["status"] in ("dropped", "shelved"):
-            out.append(f"  ended: {b['reason']}")  # why it never ran
-    u: dict[str, Any] = story["unstaged"]
-    if u["entries"] and not one:
-        kinds: str = ", ".join(f"{n} {k}" for k, n in u["by_type"].items())
-        out.append(f"no stage: {u['entries']} entries: {kinds} (rk list --all)")
-        out += [f"  {x['id']} {x['status']} {x['title']}" for x in u["items"]]
+    if full and not one:
+        out += [*_now_text(story["now"]), ""]
+    if full or one:
+        for b in stages:
+            out += [first_line(b), *_detail(b)]
+    for t in threads or []:
+        out += ["", *render_thread(t)]
     if not one:
         out.append("")
         out.append(
@@ -1010,15 +1639,50 @@ def _now_html(now: dict[str, Any], links: bool) -> str:
     return "".join(out)
 
 
+def _rows_html(rows: Rows, links: bool) -> str:
+    """`rows` as markup, each id in them as `_id` shows one."""
+
+    def line(text: str) -> str:
+        return ANY_ID_RE.sub(lambda m: _id(m[0], links), _e(text))
+
+    return '<div class="body"><dl>' + "".join(
+        f"<dt>{_e(label)}</dt><dd>{'<br>'.join(line(x) for x in lines)}</dd>"
+        for label, lines in rows
+    ) + "</dl></div>"
+
+
+def _overview_html(story: dict[str, Any], links: bool) -> str:
+    """The strip and the chapters, newest first: what `rk story` prints."""
+    head, rows = _strip_rows(story)
+    year: str = story["project"]["last"][:4]
+    out: list[str] = [
+        f'<section id="overview"><h2>{_e(head)}</h2><div class="card">'
+        f"{_rows_html(rows, links)}</div></section>",
+        '<section id="chapters"><h2>Stages, newest first</h2>',
+    ]
+    for k, b in enumerate(reversed(story["stages"])):
+        op: str = " open" if b["open"] or k < HTML_OPEN_CLOSED else ""
+        out.append(
+            f'<details class="stage" id="chapter-{_e(b["id"])}"{op}><summary>'
+            f"{_id(b['id'], links)} <b>{_e(b['title'])}</b> "
+            f'<span class="mute">{_e(_chapter_head(b, year))}</span></summary>'
+            f"{_rows_html(_chapter_rows(b), links)}</details>"
+        )
+    if not story["stages"]:
+        out.append('<p class="mute">no stage yet</p>')
+    return "".join([*out, "</section>"])
+
+
 def _month(b: dict[str, Any]) -> str:
     return (b["to"] or b["from"] or b["last"])[:7] or "undated"
 
 
 def render_html(story: dict[str, Any], app_links: bool = True) -> str:
-    """One self-contained page: summary, releases, time strip, the now block, then
-    the closed stages newest first by month; older stages fold, the oldest months
-    to one line. `app_links`: ids link to the viewer (`/#/<ID>`); without them
-    (a saved file) an id is text with `rk show <ID>` as its hint."""
+    """One self-contained page: summary, the overview (strip and chapters), releases,
+    the stages on a time axis, the now block, then the closed stages newest first by
+    month; older stages fold, the oldest months to one line. `app_links`: ids link to
+    the viewer (`/#/<ID>`); without them (a saved file) an id is text with `rk show
+    <ID>` as its hint."""
     p: dict[str, Any] = story["project"]
     stages: list[dict[str, Any]] = story["stages"]
     # newest month first, inside a month the later stage first (sorted is stable)
@@ -1043,6 +1707,7 @@ def render_html(story: dict[str, Any], app_links: bool = True) -> str:
         f'active days, {p["sessions"]} sessions. Find any entry with '
         "<code>rk show &lt;ID&gt;</code>"
         + (" or click its id." if app_links else ".") + "</p>",
+        _overview_html(story, app_links),
         _releases_html(story, app_links),
         _strip(stages, p["last"]),
         _now_html(story["now"], app_links),
@@ -1071,7 +1736,8 @@ def render_html(story: dict[str, Any], app_links: bool = True) -> str:
     u: dict[str, Any] = story["unstaged"]
     if u["entries"]:
         kinds: str = ", ".join(f"{n} {_e(k)}" for k, n in u["by_type"].items())
-        parts.append(f'<p class="mute">No stage: {u["entries"]} entries '
+        many: str = "entry" if u["entries"] == 1 else "entries"
+        parts.append(f'<p class="mute">Outside a stage: {u["entries"]} {many} '
                      f"({kinds}). <code>rk list --all</code></p>"
                      + _items(u["items"], app_links))
     parts.append("</section></main></body></html>\n")
@@ -1085,6 +1751,8 @@ TRACE_NODES: int = 30
 TRACE_LINES: int = 40
 TRACE_PER_PARENT: int = 3  # nodes shown under one parent from the second step on
 ID_RE: re.Pattern[str] = re.compile(r"^[A-Z]{1,3}-[1-9][0-9]*$")
+ANY_ID_RE: re.Pattern[str] = re.compile(r"\b[A-Z]{1,3}-[1-9][0-9]*\b")
+COMMIT_RE: re.Pattern[str] = re.compile(r"^[0-9a-fA-F]{7,40}$")
 # up: why an entry exists; down: what came of it. Label by the neighbour's type.
 UP_LABELS: dict[str, str] = {
     "deferred": "BECAUSE OF", "debt": "BECAUSE OF", "decision": "RULED BY",
@@ -1157,23 +1825,42 @@ def _tnode(
 
 
 def trace(
-    con: sqlite3.Connection, root: str, depth: int = 2, side: str = "both"
+    con: sqlite3.Connection, root: str, depth: int = 2, side: str = "both",
+    repo: Path | None = None,
 ) -> dict[str, Any]:
-    """The lineage of an entry (`root` an id) or of a file (`root` a repo path).
+    """The lineage of an entry (`root` an id), of a file (`root` a repo path) or, with
+    `repo`, of a commit (`root` 7 to 40 hex digits that are no path in the index).
 
     Entry: `up` = what it links to and came from, `down` = what links to it, each
     side walked `depth` steps in time order (a neighbour created before a node is
     upstream of it, after is downstream); the supersede chain inline; stages are
     never walked. Path: the entries that name the file (changed it, renamed it or
-    cite it), newest first, each with the decisions and events behind it. Caps:
-    TRACE_NODES nodes in all; a node with more than HUB links is listed but not
-    walked through (`cut`). Raises KeyError for an id that is not in the ledger."""
+    cite it), newest first, each with the decisions and events behind it. Commit: the
+    entries that hold it or that its message names (`trail.of_commit`), each with its
+    own lineage of one step in `entries`. Caps: TRACE_NODES nodes in all; a node with
+    more than HUB links is listed but not walked through (`cut`). Raises KeyError for
+    an id that is not in the ledger and a hash that git does not know."""
     ents, nbr = _graph(con)
     if ID_RE.match(root):
         if root not in ents:
             raise KeyError(root)
         return _trace_entry(con, ents, nbr, root, depth, side)
-    return _trace_path(con, ents, nbr, root)
+    if repo is None or not COMMIT_RE.match(root) or con.execute(
+        "SELECT 1 FROM files WHERE path = ?", (root,)
+    ).fetchone():
+        return _trace_path(con, ents, nbr, root)
+    c: Any = _sibling("rk_trail", "trail.py").of_commit(repo, root)
+    if c is None:
+        raise KeyError(root)
+    return {
+        "root": c.short, "kind": "commit",
+        "head": {
+            "hash": c.hash, "short": c.short, "date": c.date, "subject": c.subject,
+            "source": c.source, "why": c.why,
+        },
+        "entries": [_trace_entry(con, ents, nbr, i, 1, side) for i in c.tasks],
+        "nodes": [], "edges": [], "cut": [], "open_ends": [],
+    }
 
 
 def _open_ends(nodes: list[dict[str, Any]]) -> list[str]:
@@ -1387,6 +2074,17 @@ def render_trace(tr: dict[str, Any]) -> str:
                 below(x["id"], 6)
         if not nodes:
             out.append("  no entry names this path (file trail: traced tasks only)")
+    elif tr["kind"] == "commit":
+        out.append(f"commit {h['short']} {h['date'][:10]} {h['subject']}")
+        ids: list[str] = [x["root"] for x in tr["entries"]]
+        if len(ids) > 1:  # a release names dozens: the line cap hides most of them
+            out.append(f"  names {', '.join(ids)}")
+        for x in tr["entries"]:
+            out += render_trace(x).splitlines()
+        if h["source"] == "none":
+            out.append("  no task needed")
+        elif not ids:
+            out.append(f"  {h['why']}: rk trail --settle {h['short']}=T-<n>|none")
     else:
         st: dict[str, str] = h["stage"]
         stage: str = ""
@@ -1444,9 +2142,7 @@ def render_trace_html(tr: dict[str, Any]) -> str:
     def link(m: re.Match[str]) -> str:
         return f'<a class="id" href="/#/{m[0]}">{m[0]}</a>'
 
-    text: str = re.sub(
-        r"\b[A-Z]{1,3}-[1-9][0-9]*\b", link, _e(render_trace(tr))
-    )
+    text: str = ANY_ID_RE.sub(link, _e(render_trace(tr)))
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -1478,10 +2174,11 @@ def _since(value: str) -> str:
 def _trace_main(argv: list[str]) -> int:
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk trace",
-        description="What led to an entry and what came of it, or which entries "
-        "touched a file. Reads the ledger's index; writes nothing.",
+        description="What led to an entry and what came of it, which entries touched "
+        "a file, or what a commit was for. Reads the ledger's index; writes nothing.",
     )
-    p.add_argument("root", metavar="ID|PATH", help="an entry id or a repo path")
+    p.add_argument("root", metavar="ID|PATH|COMMIT",
+                   help="an entry id, a repo path or a commit (7 to 40 hex digits)")
     p.add_argument("--repo", type=Path, help="dir holding pm/ledger.jsonl")
     side: Any = p.add_mutually_exclusive_group()
     side.add_argument("--up", action="store_true", help="only what led to it")
@@ -1499,14 +2196,16 @@ def _trace_main(argv: list[str]) -> int:
         con: sqlite3.Connection = _sibling("rk_index", "rkindex.py").open_index(repo)
         try:
             tr: dict[str, Any] = trace(
-                con, a.root, a.depth, "up" if a.up else "down" if a.down else "both")
+                con, a.root, a.depth, "up" if a.up else "down" if a.down else "both",
+                repo)
         finally:
             con.close()
     except ledger.LedgerError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     except KeyError:
-        print(f"error: no entry {a.root}", file=sys.stderr)
+        what: str = "entry" if ID_RE.match(a.root) else "commit or file"
+        print(f"error: no {what} {a.root}", file=sys.stderr)
         return 1
     _sibling("rk_recall", "recall.py").note_search(repo, ledger.session_id())
     if a.json:
@@ -1533,7 +2232,8 @@ def main(argv: list[str]) -> int:
     )
     p.add_argument("--repo", type=Path, help="dir holding pm/ledger.jsonl")
     p.add_argument("--stage", default="", metavar="S-n",
-                   help="one stage, in full")
+                   help="one stage, in full, with the way from its decisions to the "
+                   "proof")
     p.add_argument("--since", type=_since, default="", metavar="YYYY-MM-DD",
                    help="only stages open, planned or active since that day")
     p.add_argument("--format", choices=("text", "json", "html"), default="text")
@@ -1548,7 +2248,12 @@ def main(argv: list[str]) -> int:
         )
         con: sqlite3.Connection = _sibling("rk_index", "rkindex.py").open_index(repo)
         try:
-            data: dict[str, Any] = build(con, a.stage, a.since)
+            data: dict[str, Any] = build(
+                con, a.stage, a.since, repo, last_visit(repo, STATE_DIR))
+            threads: list[dict[str, Any]] = [
+                thread(con, repo, b["id"]) for b in data["stages"]
+                if a.format == "text" and (a.stage or a.full and b["open"])
+            ]
         finally:
             con.close()
     except ledger.LedgerError as e:
@@ -1563,7 +2268,7 @@ def main(argv: list[str]) -> int:
     elif a.format == "html":
         sys.stdout.write(render_html(data, app_links=False))
     else:
-        sys.stdout.write(render_text(data, full=a.full))
+        sys.stdout.write(render_text(data, a.full, threads))
     return 0
 
 

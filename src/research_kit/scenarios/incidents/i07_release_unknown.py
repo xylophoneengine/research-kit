@@ -17,7 +17,7 @@
 SCENARIO = {
     "id": "I-7",
     "title": "last release and what is unreleased are answered by find and story",
-    "tags": ["incident", "target"],
+    "tags": ["incident", "current"],
     "source": "requirements-v03.md I-7; design v2 1.2: C24 (milestone, releases:)",
     "needs": [],
     "budget_s": 30.0,

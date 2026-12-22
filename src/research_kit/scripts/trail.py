@@ -508,6 +508,18 @@ def _patch_ids(repo: Path, *hashes: str) -> dict[str, str]:
     return {row[1]: row[0][:16] for row in rows if len(row) == 2}
 
 
+def of_commit(repo: Path, h: str) -> Commit | None:
+    """Commit `h` (a hash or its start), on whatever branch, with its tasks; None
+    when git does not know it."""
+    raws: list[_Raw] = _log(repo, "--no-walk", h) or []
+    if not raws:
+        return None
+    state: dict[str, Any] = _ledger().load(repo)
+    since: datetime | None = _since(repo)
+    old: bool = since is None or raws[0].at < since.timestamp()
+    return _judge(raws[0], state, _holders(repo, state), old)
+
+
 # ---- rk trail ---------------------------------------------------------------
 
 SHOWN: int = 20  # lines per block of the text; --json has them all
