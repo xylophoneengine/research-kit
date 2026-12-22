@@ -16,6 +16,8 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -558,6 +560,304 @@ def test_stage_sessions_without_store() -> None:
                  + "\n")
     p: subprocess.CompletedProcess[str] = cx.run_rk(["stage-sessions", "S-1"], r)
     assert p.stdout.splitlines()[1:] == ["vibe  lead  s1  no record"], p.stdout
+
+
+# ---- reader: teammates in a pane, a lead without a record (DB-298) -------------------
+
+MATE: str = "02b381b8-0000-4000-8000-0000000000"  # + two digits: a pane teammate's id
+
+
+def chats(r: Path, home: Path, below: str = "") -> Path:
+    """Claude Code's folder for the chats of sessions started in `r` / `below`."""
+    name: str = re.sub(r"[^A-Za-z0-9]", "-", str(r.resolve() / below))
+    folder: Path = home / ".claude" / "projects" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def chat(
+    folder: Path, sid: str, name: str = "", team: str = f"session-{MAIN[:8]}",
+    line: int = 7, start: str = "2026-01-06T10:00:00.000Z",
+) -> Path:
+    """A made-up chat file of 45 lines; with `name` its line `line` names the team and
+    the teammate, as Claude Code writes them (line 6 to 8 in real files)."""
+    rows: list[dict[str, Any]] = [{"type": "mode", "sessionId": sid}] + [
+        {"type": "attachment", "sessionId": sid, "timestamp": start}
+        for _ in range(44)
+    ]
+    if name:
+        rows[line - 1].update(teamName=team, agentName=name)
+    path: Path = folder / f"{sid}.jsonl"
+    path.write_text("".join(json.dumps(x) + "\n" for x in rows), encoding="utf-8")
+    return path
+
+
+def stage_repo(
+    recs: list[dict[str, Any]], *sessions: tuple[str, str]
+) -> tuple[Path, Path]:
+    """(repo, empty home): stage S-1 claimed by each (harness, sid) of `sessions`, and
+    `recs` as the records."""
+    r: Path = cx.ledger_repo()
+    with (r / "pm" / "ledger.jsonl").open("a", encoding="utf-8") as fh:
+        for n, (tool, sid) in enumerate(sessions, 1):
+            top: dict[str, str] = {"harness": tool} if tool else {}
+            fh.write(ev(n, "S-1", "claim", {"session": sid}, sid=sid, **top) + "\n")
+    if recs:
+        store(r).parent.mkdir()
+        store(r).write_text(
+            "".join(json.dumps(x) + "\n" for x in recs), encoding="utf-8")
+    return r, Path(tempfile.mkdtemp(prefix="home-", dir=cx.TMP))
+
+
+def record(role: str, sid: str, transcript: Path | None, **more: Any) -> dict[str, Any]:
+    """A line of records.jsonl as Claude Code's hooks write it."""
+    return {
+        "t": "2026-01-06T11:00:00+00:00", "sid": sid, "harness": "claude-code",
+        "role": role, "parent": None, "agent_id": None, "name": None,
+        "agent_type": None, "transcript": str(transcript) if transcript else None,
+        "export": None, "cwd": "/nowhere", **more,
+    }
+
+
+def listed(r: Path, home: Path, **extra: str) -> list[str]:
+    """The lines of rk stage-sessions S-1 under `home`; it writes nothing there."""
+    before: list[Path] = sorted(home.rglob("*"))
+    p: subprocess.CompletedProcess[str] = cx.run_rk(
+        ["stage-sessions", "S-1"], r, HOME=str(home), **extra)
+    assert (p.returncode, p.stderr) == (0, ""), (p.stdout, p.stderr)
+    assert sorted(home.rglob("*")) == before
+    return p.stdout.splitlines()
+
+
+def test_pane_teammate_is_listed() -> None:
+    r, home = stage_repo([], *(
+        ("claude-code", s) for s in (MAIN, MATE + "02", "a2")))
+    dev: Path = chats(r, home, "pm/worktrees/dev")  # the lead works in a worktree
+    lead: Path = chat(dev, MAIN)
+    kid: Path = dev / MAIN / "subagents" / "agent-a1.jsonl"
+    kid.parent.mkdir(parents=True)
+    kid.write_text("{}\n", encoding="utf-8")
+    store(r).parent.mkdir()
+    store(r).write_text("".join(json.dumps(x) + "\n" for x in [
+        record("lead", MAIN, lead),
+        # its own start wrote a record that calls it a lead, and it wrote to the ledger
+        record("lead", MATE + "02", dev / f"{MATE}02.jsonl"),
+        record("teammate", "a1", kid, parent=MAIN, agent_id="a1", name="sub1"),
+        # that teammate's own helper, which wrote too: still listed, below it
+        record("teammate", "a2", kid, parent=MATE + "02", agent_id="a2"),
+    ]), encoding="utf-8")
+    one: Path = chat(dev, MATE + "01", "exp1", start="2026-01-06T12:00:00.000Z")
+    two: Path = chat(dev, MATE + "02", "crit2", start="2026-01-06T11:00:00.000Z")
+    top: Path = chat(chats(r, home), MATE + "03", "sr3", line=40,
+                     start="2026-01-06T13:00:00.000Z")
+    other: Path = chat(chats(r, home, "pm/worktrees/T-9"), MATE + "04", "jr4",
+                       start="2026-01-06T14:00:00.000Z")
+    chat(dev, MATE + "05", "late", line=41)  # past the lines that are read
+    odd: Path = chat(dev, MATE + "06")  # a chat that only talks about such a line
+    odd.write_text(json.dumps({"message": {
+        "teamName": f"session-{MAIN[:8]}", "agentName": "quoted"}}) + "\nno json\n[]\n",
+        encoding="utf-8")
+    (dev / f"{MATE}07.jsonl").mkdir()  # no file
+    (dev / f"{MATE}08.jsonl").write_bytes(b"\xff\xfe teamName\n")
+    assert listed(r, home) == [
+        "S-1: 1 sessions (its claims and events); records: pm/sessions/records.jsonl",
+        f"claude-code  lead  {MAIN}  {lead}  exists yes  0.0 MB",
+        f"  claude-code  teammate  sub1  {kid}  exists yes  0.0 MB",
+        f"  claude-code  teammate  crit2  {two}  exists yes  0.0 MB",
+        f"    claude-code  teammate  a2  {kid}  exists yes  0.0 MB",
+        f"  claude-code  teammate  exp1  {one}  exists yes  0.0 MB",
+        f"  claude-code  teammate  sr3  {top}  exists yes  0.0 MB",
+        f"  claude-code  teammate  jr4  {other}  exists yes  0.0 MB",
+    ]
+
+
+def test_helpers_of_a_pane_teammate_are_listed() -> None:
+    mate: str = MATE + "01"  # it never wrote to the ledger; its helper a4 did
+    r, home = stage_repo([], ("claude-code", MAIN), ("claude-code", "a4"))
+    dev: Path = chats(r, home, "pm/worktrees/dev")
+    lead: Path = chat(dev, MAIN)
+    one: Path = chat(dev, mate, "exp1")
+    two: Path = chat(dev, MATE + "02", "exp2", start="2026-01-06T11:00:00.000Z")
+    below: Path = dev / mate / "subagents"
+    files: dict[str, Path] = {}
+    for n in ("a1", "a2", "a4", "asub-0f"):
+        files[n] = below / f"agent-{n}.jsonl"
+        files[n].parent.mkdir(parents=True, exist_ok=True)
+        files[n].write_text("{}\n", encoding="utf-8")
+    (below / "agent-a1.meta.json").write_text("{}\n", encoding="utf-8")  # no chat
+    (below / "notes.jsonl").write_text("{}\n", encoding="utf-8")
+    store(r).parent.mkdir()
+    store(r).write_text("".join(json.dumps(x) + "\n" for x in [
+        record("lead", MAIN, lead),
+        record("lead", mate, one),
+        record("teammate", "a2", None, parent=mate, agent_id="a2", name="sub2"),
+        record("teammate", "a3", below / "agent-a3.jsonl", parent=mate, agent_id="a3"),
+        record("teammate", "a4", files["a4"], parent=mate, agent_id="a4"),
+    ]), encoding="utf-8")
+    assert listed(r, home) == [
+        "S-1: 1 sessions (its claims and events); records: pm/sessions/records.jsonl",
+        f"claude-code  lead  {MAIN}  {lead}  exists yes  0.0 MB",
+        f"  claude-code  teammate  exp1  {one}  exists yes  0.0 MB",
+        # recorded without a path, found by its file; a deleted one; then no record
+        f"    claude-code  teammate  sub2  {files['a2']}  exists yes  0.0 MB",
+        f"    claude-code  teammate  a3  {below / 'agent-a3.jsonl'}  exists no",
+        f"    claude-code  teammate  a4  {files['a4']}  exists yes  0.0 MB",
+        f"    claude-code  teammate  a1  {files['a1']}  exists yes  0.0 MB",
+        f"    claude-code  teammate  asub-0f  {files['asub-0f']}  exists yes  0.0 MB",
+        f"  claude-code  teammate  exp2  {two}  exists yes  0.0 MB",
+    ]
+
+
+def test_pane_teammate_of_another_lead() -> None:
+    r, home = stage_repo([], ("claude-code", MAIN))
+    dev: Path = chats(r, home, "pm/worktrees/dev")
+    lead: Path = chat(dev, MAIN, start="2026-01-06T10:00:00.000Z")
+    store(r).parent.mkdir()
+    store(r).write_text(json.dumps(record("lead", MAIN, lead)) + "\n", encoding="utf-8")
+    chat(dev, MATE + "01", "exp1", team="session-99999999")
+    chat(dev, MATE + "02", "exp2", team=f"session-{MAIN[:8]}0")  # compared as a whole
+    # its folder's name only begins with the same letters: another project, not opened
+    chat(chats(Path(f"{r.resolve()}chen"), home), MATE + "03", "exp3")
+    chat(chats(home, home), MATE + "04", "exp4")
+    old: Path = chat(dev, MATE + "05", "exp5")  # last changed before the lead began
+    os.utime(old, (1_767_600_000, 1_767_600_000))  # 2026-01-05
+    assert listed(r, home)[1:] == [
+        f"claude-code  lead  {MAIN}  {lead}  exists yes  0.0 MB"]
+
+
+def test_lead_without_record_is_found() -> None:
+    old: str = "03c492c9-0000-4000-8000-000000000001"  # an event from before `harness`
+    r, home = stage_repo(
+        [record("teammate", "a1", None, parent=MAIN, agent_id="a1", name="sub1")],
+        ("claude-code", MAIN), ("", old), ("codex", "th-1"), ("", "gone"),
+    )
+    lead: Path = chat(chats(r, home, "pm/worktrees/dev"), MAIN)
+    mate: Path = chat(chats(r, home), MATE + "01", "exp1")
+    first: Path = chat(chats(r, home), old)
+    chat(chats(r, home), "th-1")  # Codex keeps its files elsewhere: not looked for
+    want: list[str] = [
+        "S-1: 4 sessions (its claims and events); records: pm/sessions/records.jsonl",
+        f"claude-code  lead  {MAIN}  {lead}  exists yes  0.0 MB",
+        "  claude-code  teammate  sub1  no transcript recorded",
+        f"  claude-code  teammate  exp1  {mate}  exists yes  0.0 MB",
+        f"claude-code  lead  {old}  {first}  exists yes  0.0 MB",
+        "codex  lead  th-1  no record",
+        "-  lead  gone  no record",
+    ]
+    assert listed(r, home) == want
+    empty: Path = Path(tempfile.mkdtemp(prefix="home-", dir=cx.TMP))
+    assert listed(r, empty, CLAUDE_CONFIG_DIR=str(home / ".claude")) == want
+
+
+def test_helpers_of_a_lead_are_listed() -> None:
+    old, gone = "03c492c9-0000-4000-8000-000000000001", MATE + "09"
+    r, home = stage_repo(
+        [], ("claude-code", MAIN), ("", old), ("claude-code", gone))
+    dev: Path = chats(r, home, "pm/worktrees/dev")
+    files: list[Path] = []
+    for sid, n in ((MAIN, "a1"), (MAIN, "aexp1-0f"), (old, "acrit1-1f"), (gone, "a3")):
+        files.append(dev / sid / "subagents" / f"agent-{n}.jsonl")
+        files[-1].parent.mkdir(parents=True, exist_ok=True)
+        files[-1].write_text("{}\n", encoding="utf-8")
+    lead, first = chat(dev, MAIN), chat(dev, old)
+    mate: Path = chat(dev, MATE + "01", "exp1")
+    store(r).parent.mkdir()
+    store(r).write_text("".join(json.dumps(x) + "\n" for x in [
+        record("lead", MAIN, lead),
+        record("teammate", "a1", files[0], parent=MAIN, agent_id="a1", name="sub1"),
+        record("lead", gone, dev / f"{gone}.jsonl"),  # its chat was deleted since
+    ]), encoding="utf-8")
+    assert listed(r, home)[1:] == [
+        f"claude-code  lead  {MAIN}  {lead}  exists yes  0.0 MB",
+        f"  claude-code  teammate  sub1  {files[0]}  exists yes  0.0 MB",
+        f"  claude-code  teammate  aexp1-0f  {files[1]}  exists yes  0.0 MB",
+        f"  claude-code  teammate  exp1  {mate}  exists yes  0.0 MB",
+        f"claude-code  lead  {old}  {first}  exists yes  0.0 MB",
+        f"  claude-code  teammate  acrit1-1f  {files[2]}  exists yes  0.0 MB",
+        f"claude-code  lead  {gone}  {dev / gone}.jsonl  exists no",
+        f"  claude-code  teammate  a3  {files[3]}  exists yes  0.0 MB",
+    ]
+
+
+def test_claude_codes_own_calls_are_left_out() -> None:
+    """A recap or a compact starts a helper that never has a chat: no lost chat."""
+    r, home = stage_repo([], ("claude-code", MAIN))
+    dev: Path = chats(r, home, "pm/worktrees/dev")
+    lead: Path = chat(dev, MAIN)
+    one: Path = chat(dev, MATE + "01", "exp1", start="2026-01-06T10:01:00.000Z")
+    two: Path = chat(dev, MATE + "02", "exp2", start="2026-01-06T10:02:00.000Z")
+
+    def call(source: str, at: str) -> bytes:
+        return json.dumps({"type": "attachment", "timestamp": at, "attachment": {
+            "type": "model_call", "source": source}}).encode() + b"\n"
+
+    recap: bytes = call("recap", "2026-01-06T11:00:00.900Z")
+    odd: bytes = (  # lines of another format or broken: skipped, no error
+        b'\xff"recap"\nno "recap" json\n["recap"]\n"recap"\n{"recap": 1}\n'
+        b'{"attachment": null, "timestamp": "recap"}\n'
+        b'{"attachment": {"source": "recap"}}\n'
+        b'{"attachment": {"source": "recap"}, "timestamp": 5}\n'
+        b'{"attachment": {"source": "recap"}, "timestamp": "noon"}\n'
+    )
+    for sid, lines in (
+        (MAIN, recap),
+        (MATE + "01", odd + recap + call("WebFetch", "2026-01-06T12:00:01.000Z")
+         + call("compact", "2026-01-06T13:00:00.200Z")),
+    ):
+        log: Path = dev / sid / "subagents" / "model-calls" / "calls.jsonl.record"
+        log.parent.mkdir(parents=True)
+        log.write_bytes(lines)
+
+    def helper(n: str, parent: str, at: str) -> dict[str, Any]:
+        path: Path = dev / parent / "subagents" / f"agent-{n}.jsonl"
+        return record("teammate", n, path, parent=parent, agent_id=n, t=at)
+
+    recs: list[dict[str, Any]] = [
+        record("lead", MAIN, lead),
+        helper("a0", MAIN, "2026-01-06T11:00:00+00:00"),  # the lead's own recap
+        helper("a1", MATE + "01", "2026-01-06T12:00:00+01:00"),  # a recap
+        helper("a2", MATE + "01", "2026-01-06T12:00:00+00:00"),  # by a web call
+        helper("a3", MATE + "01", "2026-01-06T11:00:07+00:00"),  # 6 s after it
+        helper("a4", MATE + "01", "2026-01-06T11:00:01+00:00"),  # has a chat
+        helper("a5", MATE + "01", "some day"),
+        helper("a6", MATE + "02", "2026-01-06T11:00:00+00:00"),  # no model-calls/
+        helper("a7", MATE + "01", "2026-01-06T13:00:00+00:00"),  # a compact
+    ]
+    Path(recs[5]["transcript"]).write_text("{}\n", encoding="utf-8")
+    store(r).parent.mkdir()
+    store(r).write_text("".join(json.dumps(x) + "\n" for x in recs), encoding="utf-8")
+    below: Path = dev / f"{MATE}01" / "subagents"
+    assert listed(r, home)[1:] == [
+        f"claude-code  lead  {MAIN}  {lead}  exists yes  0.0 MB",
+        f"  claude-code  teammate  exp1  {one}  exists yes  0.0 MB",
+        f"    claude-code  teammate  a2  {below}/agent-a2.jsonl  exists no",
+        f"    claude-code  teammate  a3  {below}/agent-a3.jsonl  exists no",
+        f"    claude-code  teammate  a4  {below}/agent-a4.jsonl  exists yes  0.0 MB",
+        f"    claude-code  teammate  a5  {below}/agent-a5.jsonl  exists no",
+        f"  claude-code  teammate  exp2  {two}  exists yes  0.0 MB",
+        f"    claude-code  teammate  a6  {recs[7]['transcript']}  exists no",
+    ]
+
+
+def test_missing_transcript_is_said() -> None:
+    r, home = stage_repo([], ("claude-code", MAIN), ("claude-code", "gone"))
+    dev: Path = chats(r, home, "pm/worktrees/dev")
+    lead: Path = dev / f"{MAIN}.jsonl"  # recorded, deleted since
+    kid: Path = dev / MAIN / "subagents" / "agent-a1.jsonl"
+    store(r).parent.mkdir()
+    store(r).write_text("".join(json.dumps(x) + "\n" for x in [
+        record("lead", MAIN, lead),
+        record("teammate", "a1", kid, parent=MAIN, agent_id="a1", name="sub1"),
+    ]), encoding="utf-8")
+    mate: Path = chat(dev, MATE + "01", "exp1")
+    assert listed(r, home)[1:] == [
+        f"claude-code  lead  {MAIN}  {lead}  exists no",
+        f"  claude-code  teammate  sub1  {kid}  exists no",
+        f"  claude-code  teammate  exp1  {mate}  exists yes  0.0 MB",
+        "claude-code  lead  gone  no record",
+    ]
+    empty: Path = Path(tempfile.mkdtemp(prefix="home-", dir=cx.TMP))  # no .claude
+    assert listed(r, empty)[-1] == "claude-code  lead  gone  no record"
 
 
 def main() -> int:

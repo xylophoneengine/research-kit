@@ -59,8 +59,8 @@ Each step names its owner; other texts cite the steps by number.
    - `rk stage-sessions S-<n>` lists every session of the stage (its claims and
      the writers of its and its entries' events), each with its teammates and
      the transcript each one recorded when it started: path, exists, size. Copy
-     every listed transcript; nothing is searched for elsewhere. A "no record" row (a session
-     from before the records), a missing file or a teammate with no transcript
+     every listed transcript. A "no record" row (nothing found), a missing file or a
+     teammate with no transcript
      goes into `INDEX.md` as absent, never left silent (so does "no teammates");
    - secret scan of every copied file (API keys, tokens; grep the key
      prefixes listed in the appendix). Scrub in the copy only, record it in `INDEX.md`;
@@ -72,6 +72,7 @@ Each step names its owner; other texts cite the steps by number.
      snapshot time); then the stage README file index (it names `chat/` and
      every file).
 <!-- rk:for claude-code -->
+   Chats without a record are found and listed too.
    The lead copies: a teammate's copy of the transcripts is refused by the
    permission classifier. Beside each listed teammate file `agent-<id>.jsonl` the
    lead copies its `agent-<id>.meta.json` (the same path, `.meta.json` for

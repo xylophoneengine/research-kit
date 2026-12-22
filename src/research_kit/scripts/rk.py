@@ -191,7 +191,8 @@ imported entries are exempt):
       (harness, sid), with its teammates and the transcript each recorded at
       its start in pm/sessions/records.jsonl (never in git: the folder ignores
       itself): path, exists, size, OVER 100 MB; opencode's export command; "no
-      record" for a session without one; stage close step 6)
+      record" for a session of which nothing was found; Claude Code chats
+      without a record are searched for; stage close step 6)
   rk token [--stages]   (read-only: the session's file token, the
       code of its claimed stage, else the first 8 characters of the session id
       (an opencode id, ses_..., gives its last 8), its sid8; nothing without a

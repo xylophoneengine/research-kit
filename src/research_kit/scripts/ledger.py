@@ -3957,9 +3957,130 @@ def _session_row(r: dict[str, object], who: str) -> str:
     return f"{head}  no transcript recorded"
 
 
+def _chat_folders(repo: Path, near: Path | None = None) -> list[Path]:
+    """The folders that hold Claude Code's chats of this project: `near`, then those
+    beside it (no `near`: in projects/ of $CLAUDE_CONFIG_DIR, else ~/.claude) named
+    after the main checkout `repo` or a path below it, where a session in a worktree
+    keeps its chat; the name is the path with a - for all but letters and digits."""
+    conf: str = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
+    top: Path = near.parent if near else Path(conf) / "projects"
+    name: str = re.sub(r"[^A-Za-z0-9]", "-", str(repo))
+    try:
+        beside: list[Path] = sorted(
+            d for d in top.iterdir()
+            if d != near and (d.name == name or d.name.startswith(f"{name}-"))
+        )
+    except OSError:  # no such folder: Claude Code never ran here
+        beside = []
+    return [near, *beside] if near else beside
+
+
+def _chat_head(path: Path) -> tuple[str, str, str]:
+    """(team, teammate, start) of a Claude Code chat file from its first 40 lines: the
+    first line with a `teamName` (line 6 to 8 in 105 files of six weeks, 2026-12-22)
+    and the first `timestamp`; '' for what is not there or not readable."""
+    start: str = ""
+    try:
+        with path.open("rb") as fh:
+            for raw in itertools.islice(fh, 40):
+                try:
+                    obj: object = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                start = start or str(obj.get("timestamp") or "")
+                if obj.get("teamName"):
+                    return str(obj["teamName"]), str(obj.get("agentName") or ""), start
+    except OSError:
+        pass
+    return "", "", start
+
+
+def _chat_record(role: str, path: Path, **more: object) -> dict[str, object]:
+    """A record as `session_records` gives it, for a chat file found by a search."""
+    return {"sid": path.stem, "harness": "claude-code", "role": role,
+            "transcript": str(path), **more}
+
+
+def pane_mates(lead: str, near: Path, repo: Path) -> list[dict[str, object]]:
+    """Records of the teammates of Claude Code lead `lead` that ran in a pane, by
+    start (DB-298): each is a session of its own whose chat names the team
+    session-<first 8 of the lead's id>. Its own record calls it a lead and names no
+    parent. `near` is the folder of the lead's chat; files last changed before the
+    lead's chat began are not opened (not before its record: that may be hours late)."""
+    began: str = _chat_head(near / f"{lead}.jsonl")[2].replace("Z", "+00:00")
+    try:
+        since: float = datetime.fromisoformat(began).timestamp()
+    except ValueError:  # the lead's chat is gone, or names no time
+        since = 0.0
+    found: list[tuple[str, dict[str, object]]] = []
+    for folder in _chat_folders(repo, near):
+        for path in folder.glob("*.jsonl"):
+            try:
+                if path.stem == lead or path.stat().st_mtime < since:
+                    continue
+            except OSError:  # removed a moment ago
+                continue
+            team, name, start = _chat_head(path)
+            if team == f"session-{lead[:8]}":
+                found.append((start, _chat_record(
+                    "teammate", path, parent=lead, agent_id=path.stem, name=name)))
+    return [r for _, r in sorted(found, key=lambda x: (x[0], str(x[1]["sid"])))]
+
+
+def _helper_records(chat: Path) -> list[dict[str, object]]:
+    """Records of the helpers that ran inside the Claude Code session of `chat`, by
+    their files <sid>/subagents/agent-<agent id>.jsonl beside it."""
+    return [
+        _chat_record("teammate", f, sid=f.stem[6:], agent_id=f.stem[6:],
+                     parent=chat.stem)
+        for f in sorted((chat.with_suffix("") / "subagents").glob("agent-*.jsonl"))
+    ]
+
+
+@functools.lru_cache(maxsize=None)
+def _own_calls(log: Path) -> tuple[float, ...]:
+    """When Claude Code made a recap ("The user stepped away ...") or a compact in a
+    session: calls of its own that start a helper and write no chat, only lines in
+    subagents/model-calls/calls.jsonl.record (`log`) with that source. The format is
+    Claude Code's own, seen in versions 2.1.353 to 2.1.355; other lines are skipped."""
+    out: list[float] = []
+    try:
+        lines: list[bytes] = log.read_bytes().splitlines()
+    except OSError:
+        return ()
+    for raw in lines:
+        try:
+            obj: Any = json.loads(raw)
+            if obj["attachment"]["source"] in ("recap", "compact"):
+                at: str = obj["timestamp"].replace("Z", "+00:00")
+                out.append(datetime.fromisoformat(at).timestamp())
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return tuple(out)
+
+
+def _is_own_call(r: dict[str, object]) -> bool:
+    """Whether helper record `r` is a call of Claude Code's own (`_own_calls`), not a
+    lost chat: its file does not exist and such a call was made within 5 seconds of
+    its start. Web calls do not count: they lie as close to helpers with a chat."""
+    path: Path = Path(str(r.get("transcript") or ""))
+    if r.get("harness") != "claude-code" or path.suffix != ".jsonl" or path.exists():
+        return False
+    try:
+        start: float = datetime.fromisoformat(str(r.get("t"))).timestamp()
+    except ValueError:
+        return False
+    log: Path = path.parent / "model-calls" / "calls.jsonl.record"
+    return any(abs(start - at) <= 5 for at in _own_calls(log))
+
+
 def _cmd_stage_sessions(a: argparse.Namespace) -> int:
     """rk stage-sessions S-n (D-532): each session of the stage with its teammates and
-    the transcript each recorded at its start; writes nothing."""
+    the transcript each recorded at its start, for Claude Code also what no record
+    names: a lead's chat by its id, teammates that ran in a pane, the helpers of both
+    (DB-298); writes nothing."""
     repo: Path = _repo(a)
     events: list[tuple[int, dict[str, object]]] = read_events(repo)
     state: dict[str, Entry] = fold(events)
@@ -3974,7 +4095,25 @@ def _cmd_stage_sessions(a: argparse.Namespace) -> int:
             and (not h or r.get("harness") == h)
         ]
 
+    panes: list[dict[str, object]] = []
+    for h, sid in pairs:
+        if h not in ("", "claude-code") or records_of("teammate", h, sid):
+            continue
+        if not records_of("lead", h, sid):
+            chats: list[Path] = [d / f"{sid}.jsonl" for d in _chat_folders(repo)]
+            recs += [_chat_record("lead", c) for c in chats if c.is_file()]
+        for chat in dict.fromkeys(
+            Path(str(r["transcript"]))
+            for r in records_of("lead", "claude-code", sid) if r.get("transcript")
+        ):
+            recs += _helper_records(chat)
+            panes += pane_mates(sid, chat.parent, repo)
+    recs += panes
+    for p in panes:
+        recs += _helper_records(Path(str(p["transcript"])))
     heads: set[str] = {s for h, s in pairs if records_of("lead", h, s)}
+    heads |= {str(p["sid"]) for p in panes}  # their helpers stand below them
+    recs = [r for r in recs if r.get("parent") not in heads or not _is_own_call(r)]
     pairs = [  # a teammate's own id (its shell's rk writes): listed under its lead;
         # a worker's worker (its parent a teammate) keeps its own row (DB-270 N1)
         (h, s) for h, s in pairs
@@ -4007,6 +4146,14 @@ def _cmd_stage_sessions(a: argparse.Namespace) -> int:
                 and x.get("parent") == sid and x.get("harness") == hv
             ], "agent_id"):
                 print("  " + _session_row(r, str(r.get("name") or r.get("agent_id"))))
+                if r.get("sid") not in heads:
+                    continue
+                for k in _merged([  # it ran in a pane: its own helpers
+                    x for x in recs if x.get("role") == "teammate"
+                    and x.get("parent") == r["sid"] and x.get("harness") == hv
+                ], "agent_id"):
+                    who: str = str(k.get("name") or k.get("agent_id"))
+                    print("    " + _session_row(k, who))
     return 0
 
 
@@ -7005,7 +7152,8 @@ def _parser() -> argparse.ArgumentParser:
         "of its and its entries' events), each with its teammates and the "
         "transcript each recorded "
         f"at its start ({SESSIONS_REL}): path, exists, size, a flag over 100 MB; "
-        "opencode's export command; 'no record' for a session without one.",
+        "opencode's export command; 'no record' for a session of which nothing was "
+        "found; Claude Code chats without a record are searched for.",
     ).add_argument("id")
     pr: argparse.ArgumentParser = sub.add_parser("stage-rename", parents=[common])
     pr.add_argument("id")
