@@ -170,6 +170,10 @@ the session. It reads the ledger fresh on every request.
 - **Other tabs.** List, board, stages, timeline, notes and inbox. The board columns
   can be dragged into your order. The stages tab shows one block per stage
   with its cards, plus a backlog block.
+- **Search.** The field on top, and Ctrl/Cmd-K, propose entries while you type: ids
+  (`t55` finds T-55 and T-550), then titles, then what `rk find` finds, by meaning
+  where that is on ([decisions-and-search.md](decisions-and-search.md)). Down and Enter
+  or a click open one, Esc closes the list. The text also narrows the tab behind it.
 - **Detail pane.** Click an entry: description, history, links, notes, a
   **Diff** tab with the git patches of its commits or branch, and a **trace** link that
   lays a chart over the page: on the left what led to it, on the right what came of it.

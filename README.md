@@ -260,7 +260,7 @@ the ledger live.
   to its work, its commits and how that was checked.
 - **See what runs and what waits for you** (questions only you can answer,
   shown as deferred). Board, list, stages and timeline tabs; filters;
-  Ctrl/Cmd-K finds any entry.
+  the search field and Ctrl/Cmd-K propose entries while you type an id or a question.
 - **Open an entry.** Its description, full history, linked entries and, for
   code work, the git diff of its commits.
 - **Leave notes for the agents.** Notes go both ways: you leave a note on an
