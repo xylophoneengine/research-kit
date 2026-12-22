@@ -138,8 +138,9 @@ stays stale elsewhere; an architect that routes or builds is a second lead.
    test, a run or somebody who looks (a page, a prototype, a layout): junior
    or senior. Hidden, so that neither a test nor a look shows it (stored data,
    guards, timing, a number nobody checks): expert. In doubt, settle which of
-   the two it is; "the higher tier is safer" is no reason. Tag each later item
-   anew: the tier of the last round is no reason either. Typing or format
+   the two it is; if you cannot tell, it is hidden. "The higher tier is safer"
+   is no reason. Tag each later item anew: the tier of the last round is no
+   reason either. Typing or format
    passes go to a senior, never a junior; a stage README skeleton is junior
    work. Note where items meet at an interface or change a rule (the architect
    triggers above).
