@@ -84,9 +84,12 @@ OPEN_STATUSES: tuple[str, ...] = ("open", "running", "staged")  # not done
 # the `ev` values fold knows
 EVENTS: tuple[str, ...] = ("add", "set", "claim", "renumber")
 ON_HEX: int = 8  # of the 16 digits of a line key, what `on` holds of it
-# the fields, beside `links`, whose ids move with an entry that gets another number
+# the fields, beside `links`, whose ids move with an entry that gets another number, as
+# do the records at the end of each sentence of `result` (`_records`)
 ID_FIELDS: tuple[str, ...] = ("stage", "supersedes", "superseded_by", "follows")
-ID_LISTS: tuple[str, ...] = ("then",)  # several ids as text, "T-5, DB-3" (`_ids_of`)
+ID_LISTS: tuple[str, ...] = (  # several ids as text, "T-5, DB-3" (`_ids_of`)
+    "then", "why_from", "turns"
+)
 BUILTIN_TYPES: dict[str, str] = {
     "task": "T",
     "decision": "D",
@@ -409,8 +412,10 @@ def _rows(raw: bytes) -> list[tuple[int, dict[str, object]]]:
 
 
 def _parse(raw: bytes) -> list[tuple[int, dict[str, object]]]:
-    """The lines of a ledger, each entry under the number it has now."""
-    return _renumbered(_rows(raw))
+    """The lines of a ledger, each entry under the number it has now, in the order of
+    their times (`_by_time`): the number of a line is its place in the file, and says
+    nothing about earlier or later once git has put two computers' lines together."""
+    return _by_time(_renumbered(_rows(raw)))
 
 
 def read_events(repo: Path) -> list[tuple[int, dict[str, object]]]:
@@ -457,9 +462,18 @@ def _ids_of(then: object) -> list[str]:
     return ids if all(ID_RE.match(i) for i in ids) else []
 
 
+def _records(sentence: str) -> re.Match[str] | None:
+    """SENTENCE_RE on one line of a stage's `result` that ends with its records, "...
+    released (T-5, D-3)": group 2 holds their ids; None without such a list."""
+    m: re.Match[str] | None = SENTENCE_RE.fullmatch(sentence)
+    if m and m[1] and all(ID_RE.match(x.strip()) for x in m[2].split(",")):
+        return m
+    return None
+
+
 def _named(ev: dict[str, object]) -> list[str]:
-    """The ids a line names as entries: its own, `links`, ID_FIELDS and ID_LISTS (a
-    note or another text that holds an id does not count)."""
+    """The ids a line names as entries: its own, `links`, ID_FIELDS, ID_LISTS and the
+    records of a `result` (a note or another text that holds an id does not count)."""
     f: object = ev.get("f")
     if not isinstance(f, dict):
         return []
@@ -468,6 +482,8 @@ def _named(ev: dict[str, object]) -> list[str]:
         ev.get("id"), *(links if isinstance(links, list) else []),
         *(i for k in ID_LISTS for i in _ids_of(f.get(k))),
         *(f.get(k) for k in ID_FIELDS),
+        *(i for x in str(f.get("result", "")).splitlines()
+          if (m := _records(x)) for i in ANY_ID_RE.findall(m[2])),
     ]
     return list(dict.fromkeys(
         x for x in found if isinstance(x, str) and ID_RE.match(x)
@@ -494,6 +510,13 @@ def _reread(ev: dict[str, object], now: dict[str, str]) -> dict[str, object]:
     for k in ID_LISTS:
         if _ids_of(f.get(k)):
             out[k] = ", ".join(now.get(i, i) for i in _ids_of(f[k]))
+    if f.get("result"):
+        said: list[str] = str(f["result"]).splitlines()
+        for n, x in enumerate(said):
+            if m := _records(x):  # the words before them are text and stay
+                ids: str = ANY_ID_RE.sub(lambda i: now.get(i[0], i[0]), m[2])
+                said[n] = x[:m.start(2)] + ids + x[m.end(2):]
+        out["result"] = "\n".join(said)
     return {**ev, "id": new(ev["id"]), "f": out}
 
 
@@ -520,8 +543,9 @@ def _renumbered(
 ) -> list[tuple[int, dict[str, object]]]:
     """`rows` as the renumber lines among them say, wherever they stand: each line
     under the number its entries have now; a renumber line itself becomes a change of
-    the moved entry, f {"was": "T-12 until <day>"}. Of two renumber lines that move
-    one entry from the same number (both computers repaired), the earlier one counts."""
+    the moved entry, f {"was": "T-12 until <time>"} (`numbers_before` reads it). Of two
+    renumber lines that move one entry from the same number (both computers repaired),
+    the earlier one counts."""
     moves: list[tuple[int, dict[str, object]]] = sorted(
         (x for x in rows if x[1].get("ev") == "renumber"), key=lambda x: _when(x[1])
     )
@@ -555,7 +579,7 @@ def _renumbered(
             was: str = ", ".join(sorted(had[entry] - {now[entry]}, key=_num))
             out.append((n, {
                 **ev, "id": now[entry], "on": {now[entry]: entry},
-                "f": {"was": f"{was} until {str(ev.get('ts'))[:10]}"},
+                "f": {"was": f"{was} until {ev.get('ts')}"},
             }))  # fmt: skip
             continue
         on: dict[str, str] = _on(ev)
@@ -568,6 +592,23 @@ def _renumbered(
                 new[x] = now[entry]
         out.append((n, _reread(ev, new) if new else ev))
     return out
+
+
+def numbers_before(e: Entry, at: float = 0.0) -> list[str]:
+    """The numbers that entry `e` had at the time `at` (in seconds) and has no more: []
+    for one that never moved or had moved by then (`_renumbered`)."""
+    numbers, _, until = str(e.extra.get("was", "")).partition(" until ")
+    return numbers.split(", ") if at < (_time({"ts": until}) or 0.0) else []
+
+
+def named_at(state: dict[str, Entry], number: str, at: float) -> list[str]:
+    """The entries that `number` meant at the time `at` (in seconds), as their numbers
+    of now: two, when two computers had used it and nobody had repaired it yet."""
+    return [
+        *([number] if number in state else []),
+        *(e.id for e in state.values()
+          if "was" in e.extra and number in numbers_before(e, at)),
+    ]  # fmt: skip
 
 
 def _repair_lines(
@@ -1739,10 +1780,8 @@ def sentences(e: Entry) -> list[tuple[str, list[str], str]]:
     out: list[tuple[str, list[str], str]] = []
     for k, line in enumerate(str(e.extra.get("result", "")).splitlines()):
         text, ids = line, []
-        m: re.Match[str] | None = SENTENCE_RE.fullmatch(line)
-        named: list[str] = [x.strip() for x in m.group(2).split(",")] if m else []
-        if m and m.group(1) and all(ID_RE.match(x) for x in named):
-            text, ids = m.group(1) + m.group(3), named
+        if m := _records(line):
+            text, ids = m[1] + m[3], [x.strip() for x in m[2].split(",")]
         out.append((text, ids, checks[k] if k < len(checks) else ""))
     return out
 
@@ -2420,7 +2459,7 @@ def render_status(state: dict[str, Entry], now: datetime) -> str:
     decs: list[Entry] = [
         e for e in state.values() if e.type == "decision" and e.status == "done"
     ]
-    decs.sort(key=lambda e: e.lines[0], reverse=True)
+    decs.reverse()  # the newest first: `state` is in the order they were added
     section(
         "Recent decisions",
         [
@@ -5136,8 +5175,8 @@ def _sign_off_problems(
     state: dict[str, Entry], sid: str, sign: str | None, reopened: int = 0
 ) -> list[str]:
     """Why `sign` is not a valid sign-off for stage `sid` (empty = valid).
-    `reopened`: ledger line of the stage's last reopen (0: never reopened); a
-    sign-off logged before it signed off the earlier close, not this one."""
+    `reopened`: ledger line of a reopen of the stage after `sign` was logged (0:
+    none, `_reopen_line`); it signed off the earlier close, not this one."""
     fix: str = (
         f"ask the user to sign off {sid}: show the user the result with the question "
         f"(rk show {sid} --field result); only after the user has given it, log "
@@ -5162,7 +5201,7 @@ def _sign_off_problems(
         out.append(f"{sign} names {sid} in --then, so it does not sign it off; {fix}")
     elif sign in str(state[sid].extra.get("why_from", "")).split(", "):  # T-508
         out.append(f"{sign} is what {sid} was opened from, not its sign-off; {fix}")
-    if d.lines[0] < reopened:
+    if reopened:
         out.append(
             f"{sign} was logged before {sid} was reopened (line {reopened}); a "
             f"reopened stage needs a new sign-off; {fix}"
@@ -5170,12 +5209,17 @@ def _sign_off_problems(
     return out
 
 
-def _reopen_line(events: list[tuple[int, dict[str, object]]], sid: str) -> int:
-    """Line of the last reopen of stage `sid` (a set to open); 0 if none. The
-    stage-open of a planned stage (planned -> open) is no reopen."""
+def _reopen_line(
+    events: list[tuple[int, dict[str, object]]], sid: str, sign: str
+) -> int:
+    """Line of the last reopen of stage `sid` (a set to open) after decision `sign`
+    was logged; 0 if none. The stage-open of a planned stage (planned -> open) is no
+    reopen."""
     line: int = 0
     was: object = None
     for n, ev in events:
+        if ev.get("id") == sign and ev.get("ev") == "add":
+            line = 0
         f: object = ev.get("f")
         if ev.get("id") != sid or not isinstance(f, dict):
             continue
@@ -5227,8 +5271,9 @@ def render_stage_record(
     read after the close (D-43): a later title change adds the line `renamed to
     <title> on <date>` (the last one) below the head, which keeps the title at
     the close."""
-    end: int = _close_line(events, sid) or 0
-    upto: list[tuple[int, dict[str, object]]] = [(n, v) for n, v in events if n <= end]
+    upto: list[tuple[int, dict[str, object]]] = _until_close(events, sid)
+    end: int = upto[-1][0]
+    at: dict[int, int] = {n: k for k, (n, _) in enumerate(upto)}  # by time, not line
     state: dict[str, Entry] = fold(upto)
     st: Entry = state[sid]
     spans: list[tuple[int, int]] = [
@@ -5238,7 +5283,7 @@ def render_stage_record(
     first: int = spans[0][0]  # the add line, or the stage-open of a planned add
     added_closed: bool = spans[0] == (first, first)  # span 0 is the add line only
     window: list[tuple[int, dict[str, object]]] = [
-        (n, v) for n, v in upto if any(lo <= n <= hi for lo, hi in spans)
+        (n, v) for n, v in upto if any(at[lo] <= at[n] <= at[hi] for lo, hi in spans)
     ]
     by_line: dict[int, dict[str, object]] = dict(upto)
     from_ts: object = (  # created: an imported stage's --date, as in 0.2.4
@@ -5274,8 +5319,6 @@ def render_stage_record(
     other: list[Entry] = [
         e for e in state.values() if e.id in touched and e.stage != sid
     ]
-    mine.sort(key=lambda e: e.lines[0])
-    other.sort(key=lambda e: e.lines[0])
 
     def line(e: Entry) -> str:
         why: object = e.extra.get("reason")  # beside a dropped entry: the why
@@ -5304,9 +5347,9 @@ def render_stage_record(
 
     close_ev: dict[str, object] = by_line[end]
     renamed: list[str] = []  # D-43: a title change after the close, the last one
-    for n, v in events:
+    for _, v in events[len(upto):]:
         nf: object = v.get("f")
-        if n > end and v.get("id") == sid and isinstance(nf, dict) and "title" in nf:
+        if v.get("id") == sid and isinstance(nf, dict) and "title" in nf:
             renamed = [f"renamed to {nf['title']} on {str(v.get('ts'))[:10]}"]
             if nf["title"] == st.title:  # back to the title at the close
                 renamed = []
@@ -5368,8 +5411,8 @@ def _record_current(
     if mark is not None:
         now: re.Match[str] | None = RECORD_MARK_RE.search(want)
         return now is not None and now.group(0) == mark.group(0)
-    end: int = _close_line(events, sid) or 0
-    upto: list[tuple[int, dict[str, object]]] = [(n, v) for n, v in events if n <= end]
+    upto: list[tuple[int, dict[str, object]]] = _until_close(events, sid)
+    end: int = upto[-1][0]
     st: Entry = fold(upto)[sid]
     lo: int = _record_spans(upto, sid, st.lines[0])[0][0]  # add line, or the open
     from_ts: object = st.created if lo == st.lines[0] else dict(upto)[lo].get("ts")
@@ -5443,10 +5486,10 @@ def _write_stage_record(repo: Path, st: Entry) -> str:
 
 
 def _named_by(state: dict[str, Entry], e: Entry) -> list[str]:
-    """The entries logged after `e` that link it."""
-    return [
-        x.id for x in state.values() if e.id in x.links and x.lines[0] > e.lines[0]
-    ]
+    """The entries logged after `e` that link it (`state` is in the order they were
+    added)."""
+    ids: list[str] = list(state)
+    return [i for i in ids[ids.index(e.id) + 1:] if e.id in state[i].links]
 
 
 def event_candidates(state: dict[str, Entry], sid: str) -> list[Entry]:
@@ -5543,11 +5586,11 @@ def _say_result(state: dict[str, Entry], e: Entry) -> None:
 def _draft_closed(repo: Path, e: Entry) -> bool:
     """The draft of stage `e` is older than its close: it stays as it is."""
     events: list[tuple[int, dict[str, object]]] = read_events(repo)
-    drafted: int = max(
-        (n for n, ev in events if ev.get("id") == e.id
-         and isinstance(f := ev.get("f"), dict) and f.get("result")), default=0,
-    )  # fmt: skip
-    return 0 < drafted < (_close_line(events, e.id) or 0)
+    upto: list[tuple[int, dict[str, object]]] = _until_close(events, e.id)
+    return bool(upto and e.extra.get("result")) and not any(
+        ev.get("id") == e.id and isinstance(f := ev.get("f"), dict) and f.get("result")
+        for _, ev in events[len(upto):]
+    )
 
 
 def _say_verdicts(repo: Path, e: Entry) -> None:
@@ -5777,7 +5820,9 @@ def _cmd_stage_close(a: argparse.Namespace) -> int:
             )
         elif unchecked and not gap:
             problems.append(f"the result of {sid} is checked: leave --unchecked out")
-        problems += _sign_off_problems(state, sid, sign, _reopen_line(events, sid))
+        problems += _sign_off_problems(
+            state, sid, sign, _reopen_line(events, sid, sign)
+        )
         if problems:
             raise LedgerError(f"stage-close {sid} refused: " + "; ".join(problems))
         f: dict[str, object] = {
@@ -6298,11 +6343,14 @@ def trace_fields(
                 f.update(files=files, commits=commits)
     if not hashes and LOAD:  # close: _warn_unmerged after the write
         known: list[str] = [*commits, *again]
+        left: list[str] = []
         hashes = [*again, *(
             h for h in LOAD[0]("rk_trail", "trail.py").commits_of(
-                repo, e.id, a.cmd == "staged", not known
+                repo, e.id, a.cmd == "staged", not known, left
             ) if not any(h.startswith(c) or c.startswith(h) for c in known)
         )]
+        for line in left:
+            print(f"warning: {line}", file=sys.stderr)
     if hashes:
         new: tuple[list[dict[str, object]], list[str]] = _trace_commits(repo, hashes)
         if new[1]:  # more commits join those already recorded
@@ -6350,6 +6398,16 @@ def _close_line(events: list[tuple[int, dict[str, object]]], sid: str) -> int | 
         if ev.get("id") == sid and isinstance(f, dict) and "status" in f:
             line = n if f["status"] == "done" else None
     return line
+
+
+def _until_close(
+    events: list[tuple[int, dict[str, object]]], sid: str
+) -> list[tuple[int, dict[str, object]]]:
+    """The lines up to the one that closed stage `sid`, their last one; [] while it is
+    not closed."""
+    end: int | None = _close_line(events, sid)
+    k: int = next((k for k, (n, _) in enumerate(events, 1) if n == end), 0)
+    return events[:k]
 
 
 def _stage_spans(
@@ -6447,10 +6505,12 @@ def _findings(
         (e for e in state.values() if only is None or only in (e.id, e.stage)),
         key=lambda e: e.lines[0],
     )
+    at: dict[int, int] = {n: k for k, (n, _) in enumerate(events, 1)}  # by time
     spans: dict[str, list[tuple[int, int | None]]] = {  # as in the record, all
-        sid: _with_add_span(sp, state[sid].lines[0])
+        sid: _with_add_span(sp, at[state[sid].lines[0]])
         for sid, sp in _stage_spans(
-            events, {x.id for x in state.values() if x.type == "stage"}
+            [(at[n], ev) for n, ev in events],
+            {x.id for x in state.values() if x.type == "stage"},
         ).items()
     }
     # folder and not-in-HEAD checks (scope unchanged): an imported stage only
@@ -6460,7 +6520,7 @@ def _findings(
         e for e in entries
         if e.type == "stage"
         and e.status != "dropped"
-        and (not _imported(e) or any(lo != e.lines[0] for lo, _ in spans[e.id]))
+        and (not _imported(e) or any(lo != at[e.lines[0]] for lo, _ in spans[e.id]))
     ]
     present: list[tuple[str, str]] = []  # (id, ref) of refs that exist
     imp: list[tuple[str, str]] = []
@@ -6582,7 +6642,7 @@ def _findings(
     )
     seen: set[str] = set()
     for e in loose:  # made while stages were open: every one of them is named
-        first: int = e.lines[0]
+        first: int = at[e.lines[0]]
         open_at: list[str] = list(dict.fromkeys(
             st.id for lo, hi, st in mine if lo < first and (hi is None or first < hi)
         ))
@@ -6599,7 +6659,7 @@ def _findings(
     for _, end, st in by_close:  # then the gaps
         after: int | None = next((k for k in opens if k > (end or 0)), None)
         for e in loose:
-            first = e.lines[0]
+            first = at[e.lines[0]]
             if e.id in seen or first <= (end or 0) or (
                 after is not None and first >= after
             ):
@@ -7671,7 +7731,8 @@ def _parser() -> argparse.ArgumentParser:
         "doctor",
         parents=[common],
         description="Read-only check of the ledger against folders and git; "
-        "writes nothing. Exit 1 on a HARD finding, else 0.",
+        "writes nothing (a number used twice is repaired first, as by every rk "
+        "command). Exit 1 on a HARD finding, else 0.",
     )
     pd.add_argument(
         "--stage", default=None, help="only this stage: S-n, its code or title"

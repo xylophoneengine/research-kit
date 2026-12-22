@@ -222,7 +222,8 @@ imported entries are exempt):
   rk reref OLD NEW [--dry-run]   (after moving files: every ref
       starting with OLD gets NEW instead, on all entries incl. imported and
       done ones; all or nothing, refused if a new path does not exist)
-  rk doctor [--stage S] [--limit N]   (read-only; exit 1 on a
+  rk doctor [--stage S] [--limit N]   (read-only: a number used twice is
+      repaired first, as by every rk command; exit 1 on a
       HARD finding; N lines per group, default 20, 0 = all)
   rk doctor --start       (kit version, rule files behind the
       kit; the kit part is at most 3 lines, then one `spec: ` line per open

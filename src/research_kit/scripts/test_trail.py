@@ -1219,6 +1219,58 @@ def test_settled_then_rebased() -> None:
     assert judged(repo)["a"] == judged(repo)["again"] == NO_TASK
 
 
+def test_a_number_that_two_entries_had() -> None:  # T-501, D-642
+    """T-2 is one task here and another one on a second computer, whose is the older:
+    this one gets T-3. A commit from before the repair that names T-2 can mean either:
+    rk trail asks, rk close leaves it out and says so. A later one means today's T-2."""
+    before: dict[str, str] = {"GIT_AUTHOR_DATE": "2026-01-02T00:00:00+0000"}
+    repo: Path = trail_repo("doubled", 2)
+    config(repo, trail_since="2026-01-01T00:00:00+00:00")
+    one: str = commit(repo, "T-2: a", **before)
+    two: str = commit(repo, "T-2, T-1: b", **before)
+    three: str = commit(repo, "T-2: c", **before)
+    four: str = commit(repo, "T-2: d", **before)
+    rk_out(repo, "set", "T-2", "--commit", four)  # held: no question
+    ledger: Path = repo / "pm/ledger.jsonl"
+    theirs: dict[str, Any] = json.loads(ledger.read_text().splitlines()[1])
+    theirs = {**theirs, "ts": "2026-01-01T00:00:00+00:00",
+              "f": {**theirs["f"], "title": "theirs"}}
+    with ledger.open("a") as fh:  # as git pull leaves it
+        fh.write(json.dumps(theirs) + "\n")
+    asks: str = "T-2 is one of the two: T-2 or T-3"
+    out: str = rk_out(repo, "trail")
+    assert '"work 2" (added later) is now T-3' in out, out
+    assert f"  {one[:7]} 2026-01-02 T-2: a: {asks}" in out.splitlines(), out
+    five: str = commit(repo, "T-2: e", GIT_AUTHOR_DATE="2099-01-02T00:00:00+0000")
+    assert judged(repo) == {
+        "T-2: a": (["T-2", "T-3"], "gap", asks),
+        "T-2, T-1: b": (["T-1", "T-2", "T-3"], "gap", asks),
+        "T-2: c": (["T-2", "T-3"], "gap", asks),
+        "T-2: d": (["T-3"], "line", ""), "T-2: e": (["T-2"], "line", ""),
+    }, judged(repo)
+    left: str = (
+        f": 3 commits not recorded ({one[:7]}, {two[:7]}, {three[:7]}): {asks}; rk "
+        f"trail --settle {one[:7]}=T-"
+    )
+    for eid, commits in (("T-2", [five]), ("T-3", [four])):
+        out = rk_out(repo, "close", eid, *TASK)
+        assert f"warning: {eid}{left}{eid[2:]} settles one\n" in out, out
+        assert entry(repo, eid).commits == [x[:7] for x in commits], eid
+    out = rk_out(repo, "close", "T-1", *TASK)  # no doubt about T-1
+    assert "not recorded" not in out and entry(repo, "T-1").commits == [two[:7]], out
+    assert judged(repo)["T-2, T-1: b"] == (["T-1", "T-2", "T-3"], "gap", asks)
+    rk_out(repo, "trail", "--settle", f"{one}=T-3", f"{two}=T-2", f"{three}=none")
+    assert judged(repo) == {
+        "T-2: a": (["T-3"], "line", ""), "T-2, T-1: b": (["T-1", "T-2"], "line", ""),
+        "T-2: c": ([], "none", ""), "T-2: d": (["T-3"], "line", ""),
+        "T-2: e": (["T-2"], "line", ""),
+    }, judged(repo)
+    out = rk_out(repo, "trail", "--settle", f"{one}=T-2", rc=1)
+    assert "settled already (T-3); one more" in out, out
+    for eid, commits in (("T-3", [one, four]), ("T-2", [two, five]), ("T-1", [two])):
+        assert trail().commits_of(repo, eid) == [x[:7] for x in commits], eid
+
+
 def test_settle_refusals_write_nothing() -> None:
     repo: Path = trail_repo("settle-no")
     one: str = commit(repo, "a")

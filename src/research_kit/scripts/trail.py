@@ -234,9 +234,10 @@ class Commit:
     short: str
     date: str  # ISO, when it was written (a rebase keeps it)
     subject: str
-    tasks: list[str]  # [] for a gap and for "none"
+    tasks: list[str]  # [] for "none" and for a gap, but a number of two entries: both
     source: str  # "line", "ledger", "none", "text" (an older commit only), "gap"
-    why: str  # for a gap: "no task named" or "T-999 is not in the ledger"
+    why: str  # for a gap: "no task named", "T-999 is not in the ledger" or "T-12 is
+    # one of the two: T-12 or T-15"
 
 
 class _Raw(NamedTuple):
@@ -332,22 +333,49 @@ def _kept(held: dict[str, list[tuple[str, str]]], full: str) -> list[str]:
     return [i for h, i in held.get(full[:4], []) if full.startswith(h)]
 
 
+def _meant(
+    r: _Raw, ids: list[str], state: dict[str, Any],
+    held: dict[str, list[tuple[str, str]]],
+) -> dict[str, list[str]]:
+    """The entries each of `ids`, named in `r`, means. The one place where an id in a
+    commit becomes an entry. Two for a number that two computers had used when `r` was
+    written (T-501), until an entry holds `r`: one of the two, or one that `r` does not
+    name (`settle`)."""
+    kept: list[str] = _kept(held, r.hash)
+    settled: bool = any(i not in ids for i in kept)
+    out: dict[str, list[str]] = {}
+    for i in ids:
+        both: list[str] = _ledger().named_at(state, i, r.at)
+        if len(both) > 1 and (settled or not set(both).isdisjoint(kept)):
+            both = [x for x in both if x in kept]
+        out[i] = both
+    return out
+
+
 def _judge(
     r: _Raw, state: dict[str, Any], held: dict[str, list[tuple[str, str]]], old: bool
 ) -> Commit:
     """`r` with its tasks and where they come from. `old`: written before the trail
-    started, so an id anywhere in the message counts. The one place where an id in a
-    commit becomes an entry."""
+    started, so an id anywhere in the message counts."""
     line: list[str] | None = _line_ids(r.body)
     ids: list[str] = line or []
     kept: list[str] = _kept(held, r.hash)
     if old and line is None and not kept:
         ids = list(dict.fromkeys(ANY_TASK.findall(r.body)))
-    known: list[str] = [i for i in ids if i in state]
-    tasks: list[str] = list(dict.fromkeys([*known, *filter(None, kept)]))
+    meant: dict[str, list[str]] = _meant(r, ids, state, held)
+    known: list[str] = [x[0] for x in meant.values() if len(x) == 1]
+    unsure: dict[str, list[str]] = {i: x for i, x in meant.items() if len(x) > 1}
+    tasks: list[str] = list(dict.fromkeys(
+        [*known, *(i for x in unsure.values() for i in x), *filter(None, kept)]
+    ))
     source: str = "gap"
     why: str = ""
-    if tasks:
+    if unsure:
+        why = "; ".join(
+            f"{i} is one of the {'two' if len(x) == 2 else len(x)}: {' or '.join(x)}"
+            for i, x in unsure.items()
+        )
+    elif tasks:
         source = "ledger" if not known else "text" if line is None else "line"
     elif kept or line == []:
         source = "none"
@@ -391,7 +419,9 @@ def _judged(
         both: list[tuple[_Raw, Commit]] = [
             (r, _judge(r, state, held, r.at < start)) for r in mine
         ]
-        return [c for r, c in both if c.source != "gap" or " " not in r.parents]
+        return [
+            c for r, c in both if c.source != "gap" or c.tasks or " " not in r.parents
+        ]
 
     found: list[Commit] = judge()
     lost: list[str] = [c.hash for c in found if c.source == "gap"]
@@ -456,29 +486,53 @@ def places(repo: Path) -> dict[str, tuple[_Raw, set[str]]] | None:
 
 
 def commits_of(
-    repo: Path, eid: str, branches: bool = True, merges: bool = True
+    repo: Path, eid: str, branches: bool = True, merges: bool = True,
+    left: list[str] | None = None,
 ) -> list[str]:
     """Short hashes, oldest first, of the commits whose Task: line names `eid`, since
     the trail started: on the base branch and (`branches`) on its own open ones,
     t/<eid>.... A merge commit only when no other commit names it, and not without
     `merges` (the entry has commits already): the rest is what it brought in, and git
     does not say whether that came from the base. A config that does not parse: none
-    (rk close works without it)."""
+    (rk close works without it). Not one that may mean another entry (`_meant`): `left`
+    gets a line that says so."""
+    ledger: ModuleType = _ledger()
     try:
         since: datetime | None = _since(repo)
-        refs: list[str] = [_base(repo), *([f"--branches=t/{eid}*"] if branches else [])]
-    except _ledger().LedgerError:
+        base: str = _base(repo)
+    except ledger.LedgerError:
         return []
     if since is None:
         return []
+    state: dict[str, Any] = ledger.load(repo)
+    held: dict[str, list[tuple[str, str]]] = _holders(repo, state)
+    ids: list[str] = [eid, *(ledger.numbers_before(state[eid]) if eid in state else [])]
+
+    def meant(r: _Raw) -> list[list[str]]:
+        found: list[list[str]] = list(
+            _meant(r, _line_ids(r.body) or [], state, held).values()
+        )
+        return [x for x in found if eid in x]
+
     raws: list[_Raw] = [
         r for r in _log(
             repo, "--reverse", f"--since={since.isoformat()}", "--fixed-strings",
-            f"--grep={eid}", *refs, here=True,
-        ) or [] if eid in (_line_ids(r.body) or [])
+            *(f"--grep={i}" for i in ids), base,
+            *(f"--branches=t/{i}*" for i in (ids if branches else [])), here=True,
+        ) or [] if meant(r)
     ]  # fmt: skip
-    own: list[str] = [r.short for r in raws if " " not in r.parents]
-    return own or [r.short for r in raws if merges]
+    own: list[_Raw] = [r for r in raws if " " not in r.parents] or (
+        raws if merges else []
+    )
+    unsure: list[_Raw] = [r for r in own if [eid] not in meant(r)]
+    if unsure and left is not None:
+        left.append(
+            f"{eid}: {_count(len(unsure), 'commit')} not recorded "
+            f"({', '.join(r.short for r in unsure)}): "
+            f"{_judge(unsure[0], state, held, False).why}; rk trail --settle "
+            f"{unsure[0].short}={eid} settles one"
+        )
+    return [r.short for r in own if r not in unsure]
 
 
 def changes(repo: Path, shorts: list[str], old: str = "") -> dict[str, object]:

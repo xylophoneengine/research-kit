@@ -12,6 +12,7 @@ import io
 import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12185,11 +12186,11 @@ def rk_run(repo: Path, *argv: str) -> str:
 
 def two_computers(root: Path) -> tuple[Path, Path]:
     """A and B: two clones of one repo with pm/ in git, the ledger merged by union,
-    and stage S-1 open in it."""
+    and stage S-1 open in it (`lrun`: its why takes no decision, so no number)."""
     start: Path = new_repo(root / "start")
     (start / ".gitattributes").write_text("pm/ledger.jsonl merge=union\n")
     (start / ".gitignore").write_text("pm/STATUS.md\npm/.index/\n")
-    rk_run(start, "add", "stage", "paper-x", "--open", "--desc", "d")
+    assert lrun(start, "add", "stage", "paper-x", "--open")[0] == 0
     (start / "pm/stages/01-paper-x/BRIEF.md").write_text("x\n")
     commit_all(start)
     hub: Path = root / "hub.git"
@@ -12278,6 +12279,14 @@ def test_double_number_merge_rebase_autostash() -> None:
             shown: str = rk_run(a, "show", "T-2")
             assert "was: T-1 until 2026-12-22" in shown, shown
             assert "add type=task, title=task two" in shown, shown  # its own history
+
+
+def test_doctor_help_names_the_repair() -> None:
+    """rk doctor reads only, but a number used twice is repaired before it reads."""
+    helped: str = " ".join(rk_run(Path("."), "doctor", "--help").split())
+    said: str = "a number used twice is repaired first, as by every rk command"
+    assert said in helped, helped
+    assert said in " ".join(str(rk.__doc__).split()), "the usage of rk"
 
 
 def test_line_behind_the_second_add() -> None:
@@ -12420,6 +12429,190 @@ def test_work_before_the_pull() -> None:
                 "task B": ("T-2", "open", ["D-2"], None, "lead"),
                 "task C": ("T-3", "done", ["D-3"], None, "lead"),
             }, (how, view(a))
+
+
+def log_decision(repo: Path, title: str, *more: str) -> None:
+    rk_run(repo, "add", "decision", title, "--owner", "user", "--then", "nothing:n",
+           "--because", "x", "--desc", "d", *more)
+
+
+def checked_on(repo: Path, *lines: str) -> None:
+    """S-2 opened from D-1 on this computer, D-1 and T-1 its turns, these sentences
+    its result, checked."""
+    rk_run(repo, "add", "stage", "paper-y", "--open", "--desc", "d", *WHY)
+    (repo / "pm/stages/02-paper-y/BRIEF.md").write_text("x\n")
+    rk_run(repo, "stage-result", "S-2", "--turns", "D-1,T-1", "--file",
+           text_file(repo, *lines))
+    rk_run(repo, "stage-result", "S-2", "--who", "crit1", "--verdicts",
+           text_file(repo, *("supported",) * len(lines)))
+
+
+def test_a_result_moves_with_its_records() -> None:  # T-508
+    """The origin, the turns and the records of a checked result have numbers that the
+    other computer used too: they follow their entries. The words of a sentence stay,
+    and the check counts, whether the stage was closed before the pull or after it."""
+    for how, closed in itertools.product(HOWS, (True, False)):
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            for repo in (b, a):  # B's are the earlier ones: A's get new numbers
+                log_decision(repo, f"start {repo.name}")
+                log_task(repo, f"task {repo.name}")
+            close_task(a, "T-1")
+            log_decision(a, "between")
+            checked_on(a, "T-1 is built (T-1,D-1).", "D-1 (T-1) held (S-1, D-2)")
+            log_decision(a, "ok", "--link", "S-2")  # D-3
+            close: tuple[str, ...] = ("stage-close", "S-2", "--sign-off", "D-3")
+            if closed:
+                rk_run(a, *close)
+            on: dict[str, Any] = next(
+                x["on"] for x in jl(a) if x["f"].get("result")
+            )
+            assert set(on) == {"S-1", "S-2", "T-1", "D-1", "D-2"}, on
+            push(a)
+            pull(b, how)
+            out: str = rk_run(b, "list")
+            assert '"start A" (added later) is now D-4' in out, out
+            assert '"task A" (added later) is now T-2' in out, out
+            if not closed:
+                rk_run(b, *close)
+            push(b)
+            same_view(a, b)
+            for repo in (a, b):
+                e: Entry = L.load(repo)["S-2"]
+                assert e.extra["result"] == (
+                    "T-1 is built (T-2,D-4).\nD-1 (T-1) held (S-1, D-2)"
+                ), (how, closed, e)
+                assert [ids for _, ids, _ in L.sentences(e)] == [
+                    ["T-2", "D-4"], ["S-1", "D-2"]], e
+                assert (e.extra["why_from"], e.extra["turns"]) == (
+                    "D-4", "D-4, T-2"), e
+                assert (e.status, e.links) == ("done", ["D-4", "D-3"]), e
+                assert L.result_gap(e) == "" and "unchecked" not in e.extra, e
+                assert L.changed_since_check(L.read_events(repo), e) == [], e
+
+
+def test_a_check_goes_by_time() -> None:  # D-655
+    """A checks a result; B replaces a decision it rests on, after the check or before
+    it. Only the first ends the check, whichever lines git puts first."""
+    for how, after in itertools.product(HOWS, (True, False)):
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            log_decision(a, "use A")
+            push(a)
+            pull(b, how)
+
+            def check() -> None:
+                rk_run(a, "stage-result", "S-1", "--file", text_file(a, "A won (D-1)."))
+                rk_run(a, "stage-result", "S-1", "--who", "crit1", "--verdicts",
+                       text_file(a, "supported"))
+
+            def replace() -> None:
+                rk_run(b, "supersede", "D-1", "use B", "--owner", "user", "--then",
+                       "nothing:n", "--because", "x", "--desc", "d")
+
+            for step in (check, replace) if after else (replace, check):
+                step()
+            push(a)
+            pull(b, how)
+            log_decision(b, "ok", "--link", "S-1")
+            code, out = lrun_raw(b, "stage-close", "S-1", "--sign-off", "D-3")
+            assert (code == 1) is after, (how, after, out)
+            assert ("(D-1 superseded by D-2)" in out) is after, (how, after, out)
+
+
+def test_a_sign_off_goes_by_time() -> None:  # D-655
+    """A reopens a closed stage; the user signs it off on B, after that or before it.
+    Only the later sign-off closes it again, whichever lines git puts first."""
+    for how, after in itertools.product(HOWS, (True, False)):
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            log_decision(a, "ok", "--link", "S-1")
+            close: tuple[str, ...] = ("stage-close", "S-1", "--unchecked", "w")
+            rk_run(a, *close, "--sign-off", "D-1")
+            push(a)
+            pull(b, how)
+
+            def reopen() -> None:
+                rk_run(a, "reopen", "S-1", "--note", "more to do")
+
+            def sign() -> None:
+                log_decision(b, "ok again", "--link", "S-1")
+
+            for step in (reopen, sign) if after else (sign, reopen):
+                step()
+            push(a)
+            pull(b, how)
+            code, out = lrun(b, *close, "--sign-off", "D-2")
+            assert (code == 0) is after, (how, after, out)
+            assert ("D-2 was logged before S-1 was reopened" in out) is not after, out
+
+
+def test_a_stage_reopened_on_both_computers() -> None:  # D-655
+    """Both reopen a closed stage, B closes it again after that: it is closed on both,
+    and its record holds what A did in it until then, and not what came later."""
+    for how in HOWS:
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            log_decision(a, "ok", "--link", "S-1")
+            close: tuple[str, ...] = ("stage-close", "S-1", "--unchecked", "w")
+            rk_run(a, *close, "--sign-off", "D-1")
+            push(a)
+            pull(b, how)
+            for repo in (b, a):
+                rk_run(repo, "reopen", "S-1", "--note", f"more {repo.name}")
+            log_task(a, "in time")
+            rk_run(a, "close", "T-1", "--note", "ok", "--checked", "c")
+            log_decision(b, "ok again", "--link", "S-1")
+            rk_run(b, *close, "--sign-off", "D-2")
+            rk_run(a, "add", "debt", "too late", "--note", "n", "--desc", "d",
+                   "--stage", "S-1")
+            push(a)
+            pull(b, how)
+            push(b)
+            pull(a, "merge")
+            for repo in (a, b):
+                assert L.load(repo)["S-1"].status == "done"
+                events: list[tuple[int, dict[str, Any]]] = L.read_events(repo)
+                text: str = L.render_stage_record(events, "S-1")
+                line: dict[str, int] = {
+                    f"{ev['f'].get('reason')}": n for n, ev in events
+                }
+                last: int = line["closed; sign-off D-2"]
+                assert f"), {line['more B']} to {last} (" in text, (how, text)
+                assert "## Reopened (1)" in text and "more B" in text, (how, text)
+                assert "- T-1 task done (lead) in time" in text, (how, text)
+                assert "- D-2 ok again" in text and "too late" not in text, (how, text)
+                assert "DB-1 (after S-1) too late" not in rk_run(repo, "doctor")
+
+
+def test_lists_go_by_time() -> None:  # D-655
+    """After a pull, what is newest or last is so by its time, not by its line: rk
+    recent, the history of an entry, the recent decisions, the lines of the viewer."""
+    for how in HOWS:
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            log_task(a, "task")
+            push(a)
+            pull(b, how)
+            for k, repo in enumerate((a, b, a, b, a)):
+                rk_run(repo, "set", "T-1", "--owner", f"w{k}")
+                log_decision(repo, f"rule {k}")
+            push(a)
+            pull(b, how)
+            rk_run(b, "list")
+            times: list[str] = [str(x[1]["ts"]) for x in L.read_events(b)]
+            assert times == sorted(times), (how, times)
+            shown: str = rk_run(b, "show", "T-1")
+            assert re.findall(r"set owner=(w\d)", shown) == [
+                "w0", "w1", "w2", "w3", "w4"], (how, shown)
+            recent: list[str] = [
+                x[:16] for x in rk_run(b, "recent", "-n", "9").splitlines()
+            ]
+            assert recent == sorted(recent, reverse=True), (how, recent)
+            status: str = (b / L.STATUS_REL).read_text()
+            assert re.findall(r"\) rule (\d)", status) == ["4", "3", "2", "1", "0"], (
+                status
+            )
 
 
 def raw_line(

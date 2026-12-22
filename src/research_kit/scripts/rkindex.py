@@ -51,7 +51,8 @@ _T = TypeVar("_T")
 # 10: an event that sets pin to false has the key `unpin`, not `pin` (DB-162)
 # 11: vectors table, kept like shown
 # 12: fts.note also holds `because` and `rejected` of a decision (D-636)
-SCHEMA: int = 12
+# 13: events.line, first_line and last_line go by the times of the lines (`_by_time`)
+SCHEMA: int = 13
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
@@ -566,6 +567,15 @@ def _rechain(con: sqlite3.Connection) -> None:
     con.executemany("INSERT OR IGNORE INTO links VALUES (?, ?, ?)", links)
 
 
+def _by_time(events: list[tuple[int, dict[str, Any]]]) -> dict[int, int]:
+    """Line number in the ledger -> the number the line has in the index. `events` are
+    in the order of their times; the numbers go up with it, so that a query that sorts
+    or compares lines goes by time. They differ only where git put a line of another
+    computer below a later one."""
+    lines: list[int] = [n for n, _ in events]
+    return dict(zip(lines, sorted(lines)))
+
+
 def _refill(con: sqlite3.Connection, repo: Path) -> None:
     """The full rebuild, inside the caller's write transaction."""
     led: ModuleType = _ledger()
@@ -578,6 +588,10 @@ def _refill(con: sqlite3.Connection, repo: Path) -> None:
     if led.mended(repo, events):  # two entries had one number: read it again
         return _refill(con, repo)
     state: dict[str, Any] = led.fold(events)
+    line: dict[int, int] = _by_time(events)
+    events = [(line[n], ev) for n, ev in events]
+    for x in state.values():
+        x.lines = [line[n] for n in x.lines]
     for t in (*DERIVED, "meta"):
         con.execute(f"DELETE FROM {t}")
     with_fts: bool = _has_fts(con)
@@ -637,9 +651,9 @@ def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
     state: dict[str, Any] = {}
     rids: dict[str, int] = {}
     try:
-        events: list[tuple[int, dict[str, Any]]] = [
-            (base + n, ev) for n, ev in led._parse(tail)
-        ]
+        events: list[tuple[int, dict[str, Any]]] = led._parse(tail)
+        line: dict[int, int] = _by_time(events)
+        events = [(base + line[n], ev) for n, ev in events]
         moved: dict[str, str] = json.loads(meta.get("moved", "{}"))
         if any(
             ev.get("ev") == "renumber"  # it changes lines that are indexed
@@ -721,7 +735,7 @@ def backend(con: sqlite3.Connection) -> str:
 
 def entry(con: sqlite3.Connection, eid: str) -> dict[str, object] | None:
     """The stored fold state of one entry (dataclasses.asdict of the kit's
-    Entry), or None."""
+    Entry, its `lines` as the index numbers them, `_by_time`), or None."""
     row: sqlite3.Row | None = con.execute(
         "SELECT json FROM entries WHERE id = ?", (eid,)
     ).fetchone()

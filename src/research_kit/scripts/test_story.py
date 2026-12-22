@@ -225,6 +225,23 @@ def test_build_shape() -> None:
     assert [x["id"] for x in u["items"]] == ["DF-1"], u
 
 
+def test_the_story_goes_by_time() -> None:  # D-655
+    """A git pull puts the lines of one computer below those of the other: the story,
+    its releases and a trace are the same as in a ledger written on one."""
+    lines: list[str] = [
+        *release_lines(),
+        ev("2026-03-06T09:00", "set", "S-3", status="done"),
+        ev("2026-03-07T09:00", "set", "S-3", status="open"),
+    ]
+    want: dict[str, Any] = make(lines)
+    assert want["releases"] and want["since_release"], want
+    for cut in (4, 11, 15, len(lines) - 1):
+        pulled: list[str] = lines[:1] + lines[cut:] + lines[1:cut]
+        assert make(pulled) == want, cut
+        with fixture(lines) as (_, one), fixture(pulled) as (_, two):
+            assert story.trace(one, "D-1") == story.trace(two, "D-1"), cut
+
+
 def test_an_event_is_no_decision() -> None:  # D-641: rk set --type keeps the id
     s1: dict[str, Any] = stage_of(make([
         *ledger_lines(),

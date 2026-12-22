@@ -224,7 +224,7 @@ def test_index_dir_rule() -> None:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert Path(db_file(con)).resolve() == (base / key / "index.sqlite")
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 12
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 13
             # 3: denied wordings are no link (crit1 N1); 4: a denial anywhere in
             # the clause, narrower "no longer" and "was D-n" (DB-138); 5: "instead
             # of", e.g., questions, conditions, quotes (DB-139..DB-143); 6: one
@@ -235,7 +235,8 @@ def test_index_dir_rule() -> None:
             # 10: an event that sets pin to false has the key `unpin` (DB-162)
             # 11: vectors table, kept like shown
             # 12: because and rejected of a decision are searched
-            assert rkindex.SCHEMA == 12
+            # 13: the line numbers go by the times of the lines (D-655)
+            assert rkindex.SCHEMA == 13
             if os.name == "posix":
                 assert (base / key).stat().st_mode & 0o777 == 0o700
         finally:
@@ -660,6 +661,31 @@ def test_older_line_in_the_tail_rebuilds() -> None:  # D-654, D-655
             con.close()
 
 
+def test_index_goes_by_time() -> None:  # D-655
+    """The rows are the same wherever git put the lines of the other computer: `line`,
+    `first_line` and `last_line` number them by their times, from the start and in a
+    tail."""
+    tables: tuple[str, ...] = ("entries", "events", "links", "files", "fts")
+    with repo_dir() as repo:
+        fixture(repo)
+        path: Path = repo / "pm" / "ledger.jsonl"
+        lines: list[str] = path.read_text().splitlines()
+        want: dict[str, list[tuple[object, ...]]] = fresh_dump(repo)
+        for cut in (3, 7, 12):  # the later half of the ledger comes first
+            path.write_text("\n".join(lines[:1] + lines[cut:] + lines[1:cut]) + "\n")
+            got: dict[str, list[tuple[object, ...]]] = fresh_dump(repo)
+            assert [got.get(t) for t in tables] == [want.get(t) for t in tables], cut
+        path.write_text("\n".join(lines[:12]) + "\n")
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            path.write_text("\n".join([*lines[:12], *reversed(lines[12:])]) + "\n")
+            assert rkindex.sync(con, repo) == "tail"
+            got = dump(con)
+            assert [got.get(t) for t in tables] == [want.get(t) for t in tables]
+        finally:
+            con.close()
+
+
 def test_double_number_rebuilds() -> None:  # T-501
     """A number that two computers used: the error it was without rk's flag; with it
     the sync repairs the ledger first. A renumber line in the tail, or a line that
@@ -1064,7 +1090,7 @@ def test_search_reads_because_and_rejected() -> None:
             con = rkindex.open_index(repo)
             try:
                 assert ids(rkindex.search(con, "harbour")) == ["D-6"], fts
-                assert con.execute("PRAGMA user_version").fetchone()[0] == 12
+                assert con.execute("PRAGMA user_version").fetchone()[0] == 13
             finally:
                 con.close()
 
