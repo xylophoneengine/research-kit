@@ -148,6 +148,12 @@ describe("the chart of an entry", () => {
     });
     await go("#/trace?root=T-480");
     expect(empty()).toEqual(["nothing came of it yet"]);
+    // a server of an older kit names no side
+    server.traces["DB-291"] = traced("DB-291", {
+      nodes: [tnode("T-478", "up", "DB-291", "FOLLOWS")], cut: [{ id: "D-614", why: "node cap" }],
+    });
+    await go("#/trace?root=DB-291");
+    expect(empty()).toEqual(["not drawn, the chart is full"]);
   });
 
   test("an entry that replaced others names them, and has something before it (crit44 B1)", async () => {

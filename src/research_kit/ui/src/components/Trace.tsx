@@ -178,8 +178,9 @@ function Chart({ t, selected, start }: { t: EntryTrace | PathTrace; selected: st
   useEffect(() => {
     if (start) mid.current?.scrollIntoView?.({ block: "center", inline: "center" }); // jsdom has none
   }, []); // once, when the chart appears: a reload does not move it
-  // the kit fills the left side first: an empty one is empty. The right one may be left out.
-  const full = t.cut.some((c) => c.why === "node cap" && c.side === "down");
+  // the kit fills the left side first: an empty one is empty. The right one may be left out
+  // (a server still running from an older kit names no side)
+  const full = t.cut.some((c) => c.why === "node cap" && c.side !== "up");
   // what it replaced and what replaced it is no card: the line above the chart says it
   const replaces = t.kind === "entry" && t.head.chain.indexOf(t.root) > 0;
   const replaced = t.kind === "entry" && t.head.superseded_by !== "";
