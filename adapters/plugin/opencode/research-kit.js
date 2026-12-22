@@ -218,7 +218,9 @@ async function setup(ctx) {
         const sid = ev.data?.sessionID;
         if (!sid || (await childOf(sid))) continue;
         const s = state(sid);
-        const stdin = { ...head("SessionStart", sid), source: "compact" };
+        // reason: "auto" or "manual"; the hook before the compact does not get it
+        const stdin = { ...head("SessionStart", sid), source: "compact",
+          trigger: ev.data.reason };
         s.pending = said(parse(await run("post-compact", stdin, dir))).join("\n\n");
         const notes = await begin(sid);
         s.turn = [];

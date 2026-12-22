@@ -377,7 +377,7 @@ t none Agent prompt 'write it to out/report.md'
 # Every edit is refused, and its reason ends with the install line; a team brief is refused
 # (rk brief-check cannot run) with the install line where a ledger is (a linked worktree
 # finds the main checkout's ledger without rk); a chat message passes
-I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if you would rather go without rk, turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
+I7='[research-kit] rk is not installed: ask the user to run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if the user would rather go without rk, they turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
 NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
 # 0.3.2 (D-421): no rk at all (no RK_HOOK_BIN either): the launcher refuses on its own
@@ -601,6 +601,17 @@ git -C "$C/slow" config filter.nap.clean 'sleep 6; cat'
 t0=$SECONDS
 c none slow 'git add a.txt; git add b.txt; git add sub; git add pm; git commit -m x'
 [ $((SECONDS - t0)) -le 4 ] || { echo "FAIL slow git took $((SECONDS - t0)) s"; fail=1; }
+# one time budget for the check of a line: a git just under the limit of one call, five adds
+SG="$(mktemp -d)"
+printf '#!/bin/sh\ncase "$*" in *" status "*) sleep 1.5;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$SG/git"
+chmod +x "$SG/git"
+t0=$SECONDS
+(PATH="$SG:$PATH"; c none both 'git add a.txt; git add b.txt; git add sub; git add a.txt; git add pm; git commit -m x'; exit "$fail") || fail=1
+[ $((SECONDS - t0)) -le 5 ] || { echo "FAIL the check of one line took $((SECONDS - t0)) s"; fail=1; }
+# the refusal names the way out for a pull that stops over the open ledger
+case "$(jq -n --arg d "$C/staged" '{tool_name:"Bash",tool_input:{command:"git commit -m x"},cwd:$d}' |
+  CLAUDE_PROJECT_DIR="$C/staged" "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')" in
+  *"git pull"*"--autostash"*) ;; *) echo "FAIL the refusal names no way out for a pull"; fail=1;; esac
 
 [ "$fail" = 0 ] && echo "ledger guard tests ok"
 exit "$fail"

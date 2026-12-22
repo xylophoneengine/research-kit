@@ -385,6 +385,7 @@ def test_vibe_parts_name_the_vibe_way() -> None:
     for s in ("`/compact`", "compact_context", "`extra_instructions`",
               "never on your own initiative", "no hook runs at a compact",
               "at the user's next message",
+              "cannot tell whether a compact was automatic",
               "starts with a summary before that (a compact in the middle of a turn), "
               "run `rk session-start --mode post` at once"):
         assert s in comp, s
@@ -661,6 +662,9 @@ def test_skill_stubs_point_at_existing_topics() -> None:
         assert not missing, (name, missing)
         assert 'ask the user to run "uv tool install' in text, name  # never the agent
         assert "CLAUDE_PLUGIN_ROOT" not in text, name
+        assert not named or (  # an older rk has rk guide, but not every topic
+            "(no `rk guide`, or it does not know this topic)" in text
+        ), name
     leftovers: list[str] = sorted(
         str(f.relative_to(SKILLS)) for f in SKILLS.rglob("*")
         if f.is_file() and f.name != "SKILL.md"

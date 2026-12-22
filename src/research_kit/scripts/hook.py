@@ -205,9 +205,12 @@ TEXT_ONLY: frozenset[str] = frozenset({
     "cat", "tee", "echo", "printf", "true", ":", "cd", "mkdir", "ls", "wc", "head",
     "tail", "grep",
 })
-# ... or when the line has only these (each by its bare name), sed -n that prints, and
-# Python code that _py_harmless knows: none of them runs a file the line wrote (DB-291)
-SHOWS: frozenset[str] = TEXT_ONLY | {"egrep", "fgrep", "cut", "date", "uptime"}
+# ... or when the line has only these (each by its bare name), sed -n that prints, rk
+# ledger commands and Python code that _py_harmless knows: none of them runs a file the
+# line wrote (DB-291). Not sort, diff and rg: an option of theirs starts a program
+SHOWS: frozenset[str] = TEXT_ONLY | {
+    "egrep", "fgrep", "cut", "date", "uptime", "pwd", "sleep", "stat", "which",
+}
 # What harmless Python code may use; with anything else it stays judged as commands.
 # From these modules no listed attribute leads to a program, a delete or another module
 PY_MODULES: frozenset[str] = frozenset({
@@ -262,8 +265,10 @@ GIT_OVER_LONG: frozenset[str] = frozenset({
 LEDGER_FILE: str = "pm/ledger.jsonl"
 COMMIT_DENY: str = (
     "This commit would hold only pm/ledger.jsonl. The ledger is never committed "
-    "alone: leave it as it is and commit it together with the next work commit."
+    "alone: leave it as it is and commit it together with the next work commit. If a "
+    "git pull stops over it, run the same pull with --autostash."
 )
+COMMIT_TIME: float = 3.0  # seconds all git calls of the commit guard share on a line
 # The guard refuses only what it understands whole: with an option, a variable or a
 # config key that is not listed here, other files may go in, so the commit passes. Left
 # out on purpose: --amend, --dry-run, --patch, --interactive, and git add's --force,
@@ -302,6 +307,9 @@ RK_LEDGER: frozenset[str] = frozenset({
     "add", "close", "doctor", "drop", "find", "inforce", "land", "list", "recent",
     "set", "shelve", "show", "staged", "start", "supersede",
 })
+# those of them that start git, and git starts what its config names (core.fsmonitor on
+# ls-files, a filter's clean on status); `rk set --commit` does too (_harmless)
+RK_GIT: frozenset[str] = frozenset({"close", "doctor", "land", "staged"})
 # git status --porcelain codes of an unmerged file (a conflict --ours / --theirs settle)
 UNMERGED: frozenset[str] = frozenset({"DD", "AU", "UD", "UA", "DU", "AA", "UU"})
 # after one of these the folder of the rest of the line is unknown, unless it is a plain
@@ -576,8 +584,8 @@ INSTALL_CMD: str = (
 # I7 (D-284, D-297): what the user and the session are told while rk is missing.
 # Deletes and ledger-file writes are refused with or without rk (blind9 F3).
 INSTALL: str = (
-    f"[research-kit] rk is not installed: run {INSTALL_CMD}, then start a new "
-    "session. Until then team briefs are refused and the start block and decision "
+    f"[research-kit] rk is not installed: ask the user to run {INSTALL_CMD}, then "
+    "start a new session. Until then team briefs are refused and the start block and decision "
     "pointers are off."
 )
 
@@ -1738,7 +1746,8 @@ def _py_harmless(text: str) -> bool:
 def _py_starts(text: str) -> list[str]:
     """The command lines that Python code hands to os.system, subprocess.run and the
     like (PY_CALLS, by the last name of the call): a literal string, or a list, where
-    a part that is no literal string becomes x."""
+    a part that is no literal string becomes x. `run` and `call` are everyday names
+    (agent.run("...")): their string counts only where the code names subprocess."""
     tree: ast.AST | None = _py_tree(text)
     out: list[str] = []
     for n in ast.walk(tree) if tree is not None else ():
@@ -1752,7 +1761,8 @@ def _py_starts(text: str) -> list[str]:
             continue
         a: ast.expr = n.args[0]
         if isinstance(a, ast.Constant) and isinstance(a.value, str):
-            out.append(a.value)
+            if name not in ("run", "call") or "subprocess" in text:
+                out.append(a.value)
         elif isinstance(a, (ast.List, ast.Tuple)):
             out.append(" ".join(
                 shlex.quote(e.value) if isinstance(e, ast.Constant)
@@ -1761,18 +1771,35 @@ def _py_starts(text: str) -> list[str]:
     return out
 
 
-def _harmless(c: _Cmd) -> bool:
-    """`c` runs nothing that its line wrote or that a heredoc holds: SHOWS, a printing
-    sed -n, or an isolated Python (-I: no module from the folder) whose only input is
-    one heredoc of harmless code (not `reads`: zsh feeds a pipe and a heredoc both to
-    it). No assignment, wrapper or path before the command word. Limit: a file that
-    the line writes into Python's own folders (a .pth in site-packages) is loaded by
-    the next Python of the line, -I or not."""
+def _only_notes(cmds: list[_Cmd], win: bool) -> bool:
+    """The files that `cmds` write are all .md files outside .git, which no git config
+    names as a program; not with a Python, whose files the line does not show."""
+    files: list[str] = [f for c in cmds for f in [*c.targets, *_written(c.argv, win)]]
+    return not any(_is_py(_name(c.argv[0], win), win) for c in cmds if c.argv) and all(
+        f.isdigit() or f == "-" or f.startswith("/dev/")  # >&2, >&-, >/dev/null
+        or (f.endswith(".md") and ".git" not in f.split("/")) for f in files
+    )
+
+
+def _harmless(c: _Cmd, notes: bool) -> bool:
+    """`c` runs nothing that its line wrote or that a heredoc holds: SHOWS, a test, a
+    printing sed -n, an rk ledger command (one that starts git only when the line
+    writes `notes` alone: _only_notes), or an isolated Python (-I: no module from the
+    folder) whose only input is one heredoc of harmless code (not `reads`: zsh feeds a
+    pipe and a heredoc both to it). No assignment, wrapper or path before the command
+    word. Limit: a file that the line writes into Python's own folders (a .pth in
+    site-packages) is loaded by the next Python of the line, -I or not, rk too."""
     w: list[str] = c.words
     if not w or w != c.argv:
         return False
     if w[0] in SHOWS or (w[0] == "sed" and _reads(w)):
         return True
+    if w[0] in ("test", "["):  # -v and -eq evaluate a subscript: a[$(cmd)]
+        return not any("$(" in a or "`" in a for a in w)
+    if w[0] == "rk" and w[1:2] and w[1] in RK_LEDGER:
+        return notes or not (
+            w[1] in RK_GIT or any(a.startswith("--c") for a in w[2:])  # --commit
+        )
     return (
         bool(PY.fullmatch(w[0])) and w[1:] in (["-I"], ["-I", "-"]) and not c.reads
         and len(c.bodies) == 1 and isinstance(c.bodies[0], _Raw)
@@ -1839,6 +1866,7 @@ class _Judge:
         self.logged: bool = False
         self.unsure: bool = False
         self.taken: set[str] = set()
+        self.by: float = 0.0  # when the commit guard's time on this line ends
         self.work: list[int] = [0]
         self.seen: set[tuple[str, bool, bool]] = set()  # judged once (crit1 B1)
 
@@ -1882,8 +1910,9 @@ class _Judge:
         cmds: list[_Cmd] = [c for _, pipe in pipes for c in pipe]
         plain: bool = all(_text_only(c.argv, win) for c in cmds)
         runner: bool = any(_runs_code(c.argv, win) for c in cmds)
+        notes: bool = bool(lx.docs) and _only_notes(cmds, win)
         harmless: bool = bool(lx.docs) and not (depth or live or subs) and all(
-            _harmless(c) for c in cmds
+            _harmless(c, notes) for c in cmds
         )
         # a plain cd is followed only where every command of the line runs in this
         # shell, once: no ( ), &, if, loop or function
@@ -2301,15 +2330,16 @@ class _Judge:
         if got is None or not cwd or self.fed:
             return
         every, include, paths = got
+        self.by = self.by or time.monotonic() + COMMIT_TIME
         rc, out = _git_out(cwd, ["rev-parse", "--show-toplevel", *(
             w for name in GIT_BUSY for w in ("--git-path", name)
-        )])
+        )], self.by)
         top, *busy = out.splitlines() or [""]
         if rc != 0 or not os.path.isfile(os.path.join(top, LEDGER_FILE)) or any(
             os.path.exists(os.path.join(cwd, p)) for p in busy
         ):
             return
-        tree: dict[str, str] | None = _changes(cwd, [":/"])
+        tree: dict[str, str] | None = _changes(cwd, [":/"], self.by)
         if tree is None:  # a slow git: not asked again for each git add
             return
         added: set[str] = set()
@@ -2322,7 +2352,9 @@ class _Judge:
         whole: set[str] = set(added)  # taken as they are in the working tree
         if every or paths:
             named: set[str] | None = self._takes(cwd, paths or [":/"], False)
-            now: dict[str, str] | None = _changes(cwd, paths or [":/"], bool(paths))
+            now: dict[str, str] | None = _changes(
+                cwd, paths or [":/"], self.by, bool(paths)
+            )
             if named is None or now is None:
                 return
             if paths and not include:  # the paths alone, staged or not
@@ -2340,26 +2372,30 @@ class _Judge:
         """The files whose changes git takes from the working tree for `paths` in
         `cwd` (`new`: untracked ones too), with the ledger an rk command of the line
         writes; None when git cannot tell."""
-        got: dict[str, str] | None = _changes(cwd, paths, new)
+        got: dict[str, str] | None = _changes(cwd, paths, self.by, new)
         if got is None:
             return None
         out: set[str] = {n for n, xy in got.items() if xy[1] != " "}
         if self.logged and LEDGER_FILE not in out:
-            rc, ls = _git_out(cwd, ["ls-files", "--full-name", "-z", "--", *paths])
+            rc, ls = _git_out(
+                cwd, ["ls-files", "--full-name", "-z", "--", *paths], self.by
+            )
             if rc != 0:
                 return None
             out |= {LEDGER_FILE} & set(ls.split("\0"))
         return out
 
 
-def _changes(cwd: str, paths: list[str], new: bool = False) -> dict[str, str] | None:
+def _changes(
+    cwd: str, paths: list[str], by: float, new: bool = False
+) -> dict[str, str] | None:
     """git status of `paths` in `cwd`: file name from the repo's top -> its two-letter
     code (`new`: untracked files too; a submodule by its commit, whatever the config
-    ignores); None when git cannot tell (_git_out: 2 s)."""
+    ignores); None when git cannot tell (_git_out: 2 s, and not past `by`)."""
     rc, out = _git_out(cwd, [
         "status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=dirty",
         f"--untracked-files={'all' if new else 'no'}", "--", *paths,
-    ])
+    ], by)
     return {e[3:]: e[:2] for e in out.split("\0") if e} if rc == 0 else None
 
 
@@ -2435,15 +2471,19 @@ def _worktree_ask(target: str) -> str:
     )
 
 
-def _git_out(cwd: str, args: list[str]) -> tuple[int, str]:
-    """_run of a reading git command in `cwd`, at most 2 s; it takes no lock a git of
+def _git_out(cwd: str, args: list[str], by: float = 0.0) -> tuple[int, str]:
+    """_run of a reading git command in `cwd`, at most 2 s and, with `by` (a
+    time.monotonic()), not past it: (124, '') then; it takes no lock a git of
     the user may wait for and starts no core.fsmonitor program (the line is not
     approved yet). ponytail: git status still runs a filter.<x>.clean the repo's config
     names, for a file whose time stamp changed. A slow git is not a hung rk."""
     hung: bool = _HUNG[0]
+    left: float = min(2.0, by - time.monotonic()) if by else 2.0
+    if left <= 0:
+        return 124, ""
     got: tuple[int, str] = _run(
         ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", cwd, *args],
-        "/", merge=False, timeout=2.0,
+        "/", merge=False, timeout=left,
     )
     _HUNG[0] = hung
     return got
@@ -3982,7 +4022,7 @@ def _version_line(root: str) -> str:
     if rc != 0 or m is None:
         return (
             f"[research-kit] rk at {_rk_bin()} is not research-kit's rk or too old: "
-            f"run {INSTALL_CMD}, then start a new session."
+            f"ask the user to run {INSTALL_CMD}, then start a new session."
         )
     pv: str = _plugin_version()
     rv: str = m.group(1)
@@ -3992,8 +4032,9 @@ def _version_line(root: str) -> str:
         "the plugin with /plugin,"  # a Claude Code command
     )
     return (
-        f"[research-kit] the plugin is {pv} but rk is {rv}: update both ({plugin} rk "
-        'with "uv tool upgrade research-kit"), then start a new session.'
+        f"[research-kit] the plugin is {pv} but rk is {rv}: ask the user to update "
+        f'both ({plugin} rk with "uv tool upgrade research-kit"), then start a new '
+        "session."
     )
 
 
@@ -4463,6 +4504,8 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
     if ledger:
         agent: str = _field(data, "agent_id")
         a, auto = _newest_auto(root, mine, agent)
+        # opencode says it after the compact, not to the hook before it
+        auto = auto or _field(data, "trigger") == "auto"
         if auto and not agent:  # a teammate has no user to tell
             print("[surviving-compaction] This compact was automatic: the program "
                   "started it, not the user. Say so in your first line to the user, "

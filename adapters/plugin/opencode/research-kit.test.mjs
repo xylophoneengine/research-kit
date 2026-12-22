@@ -281,6 +281,15 @@ test("post-compact pointer leads the turn context until the next prompt's turn, 
   await f.dispose();
 });
 
+test("the reason of a compaction is passed on as its trigger", async () => {
+  const f = await start();
+  const ev = input("post-compact", f.dir);
+  await f.fire("event.session.compaction.ended",
+    { ...ev, data: { ...ev.data, reason: "auto" } });
+  assert.equal(JSON.parse(f.calls()[0].stdin).trigger, "auto");
+  await f.dispose();
+});
+
 test("an event of another directory is ignored", async () => {
   const f = await start();
   const other = fill(R["post-compact"].hook.input, folder("other"));

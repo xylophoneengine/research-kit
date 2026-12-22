@@ -28,7 +28,8 @@ t() {
   local got out why
   local in
   # cwd: the session's folder (T_CWD, else the scratch repo); M reads it for git and cp
-  in="$(jq -n --arg c "$2" --arg a "${3:-}" --arg d "${T_CWD:-$CLAUDE_PROJECT_DIR}" '{tool_input:{command:$c},cwd:$d} + (if $a == "" then {} else {agent_id:$a} end)')"
+  # the command on jq's input, not as an argument: Linux allows 128 KB in one argument
+  in="$(printf '%s' "$2" | jq -Rs --arg a "${3:-}" --arg d "${T_CWD:-$CLAUDE_PROJECT_DIR}" '{tool_input:{command:.},cwd:$d} + (if $a == "" then {} else {agent_id:$a} end)')"
   out="$(printf '%s' "$in" | "$BASH" "$G")"
   got="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
   got="${got:-none}"
@@ -560,6 +561,28 @@ for h in "python3 -I 3 > out <<'B'" "python3 -I '3' >out <<'B'" "python3 -I 0 <<
   t deny $'cat > 3 <<\'A\''"$RMA$h"$'\nprint(1)\nB'
 done
 for h in "$HPY 2>&1" "python3 -I - 2>/dev/null <<'EOF'"; do t none "$(hp 'rm f' '' "$h")"; done
+# a note, then rk ledger commands, the lead's everyday line: rk runs nothing the line wrote
+# note <text> <next command> [file]
+note() { printf 'cat > %s <<'\''EOF'\''\n%s\nEOF\n%s' "${3:-n.md}" "$1" "$2"; }
+for x in 'rm -rf build was stopped by the guard' "$TR" 'git reset --hard was refused' 'use `rk'; do
+  for a in 'rk list' 'rk add debt x --desc d' 'rk close T-1 --note n --desc d' 'rk doctor 2>/dev/null | tail -1' \
+    'pwd' 'test -f n.md' '[ -f n.md ] && stat n.md' 'sleep 1; which rk'; do t none "$(note "$x" "$a")"; done
+done
+t none "$(note 'rm f' 'rk add decision x --owner user --desc d && rk start T-1; rk recent -n 3')"
+t none "$(hp 'rm f' 'rk set T-1 --note x')"; t none "$(note 'rm f' 'rk list' clean.sh)"
+t deny "$(note 'rm f' 'rk list; rm n.md')"; t ask "$(note x "rk list; $TR")"
+for a in 'rk run -- sh n.md' 'rk note add x' 'rk teardown T-1' 'rk' 'RK_X=1 rk list' './rk list' 'uv run rk list' \
+  'python3 - <<P'$'\nprint(1)\nP' 'sort n.md' 'diff n.md x' 'rg x n.md' "test -v 'a[\$(sh n.md)]'" "[ 'a[\`sh n.md\`]' -eq 0 ]"; do
+  t deny "$(note 'rm f' "$a")"
+done
+# ... close, doctor, staged, land and set --commit start git, and git runs what its config names:
+# only after a line that writes nothing but .md files outside .git
+for a in 'rk close T-1 --note n --desc d' 'rk doctor' 'rk staged T-1 --note n' 'rk land T-1 --note n' \
+  'rk set T-1 --commit abc1' 'rk set T-1 --com=abc1'; do
+  t none "$(note 'rm f' "$a")"; t deny "$(hp 'rm f' "$a")"
+  for f in .git/config clean.sh .gitattributes '"$F"' .git/x.md; do t deny "$(note 'rm f' "$a" "$f")"; done
+done
+t deny $'cd .git && tee config <<\'EOF\'\nrm f\nEOF\nrk doctor'
 # a program the code starts is judged as a command (it passed before)
 for p in "os.system('X')" "os.popen('X')" "subprocess.run('X', shell=True)" "subprocess.check_output(['sh', '-c', 'X'])" \
   "s.Popen('X')" "system('X')"; do
@@ -572,6 +595,11 @@ for p in "agent.run(\"it's done\")" "llm.call(\"don't do this\")" "db.call(\"SEL
   t none $'python3 - <<\'EOF\'\n'"$p"$'\nEOF'
 done
 t ask $'python3 - <<\'EOF\'\nos.system("echo \'a; rm f")\nEOF'
+# ... run and call are everyday names: a program only with a list, or where the code names subprocess
+for p in "agent.run('rm the old plot and draw a new one')" "agent.run(\"it's done, rm later\")" "mock.call('rm f')"; do
+  t none $'python3 - <<\'EOF\'\n'"$p"$'\nEOF'; t deny $'python3 - <<\'EOF\'\nimport subprocess as s\ns.run("rm f")\n'"$p"$'\nEOF'
+done
+t deny $'python3 - <<\'EOF\'\nrun(["rm", "f"])\nEOF'; t deny $'python3 - <<\'EOF\'\nx.call(("rm", "f"))\nEOF'
 # A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays
 t ask 'git worktree remove w'; ta deny 'git worktree remove w'; t ask 'git -C r worktree remove ../w'
 t deny 'git worktree remove --force w'; t deny 'git worktree remove -f w'; t deny 'git worktree prune'
@@ -867,7 +895,7 @@ rm "$CLAUDE_PROJECT_DIR/entries.jsonl"
 # 0.3.2 (D-421): no rk at all (no RK_HOOK_BIN either): the launcher refuses on its own; D-537:
 # every shell line but a plain read and the install line, the reason ending with the install
 # line (the launcher's rows: test-rk-hook.sh)
-I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if you would rather go without rk, turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
+I7='[research-kit] rk is not installed: ask the user to run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if the user would rather go without rk, they turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
 NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
 (

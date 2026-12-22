@@ -95,7 +95,7 @@ case "$RK_HARNESS" in
   vibe) WAY='delete the link ~/.vibe/plugins/research-kit and start a new session' ;;
   *) WAY='run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin)' ;;
 esac
-GOOUT="Or, if you would rather go without rk, turn research-kit off: $WAY."
+GOOUT="Or, if the user would rather go without rk, they turn research-kit off: $WAY."
 # for the model, with each start and prompt: pass the notice on, kindly, until the user acts
 ASK='Tell the user this, kindly, at the start of your reply and before anything else, and again in every reply until they have installed rk or turned research-kit off.'
 
@@ -106,14 +106,14 @@ if [ -n "$rk" ]; then
     [ -z "$out" ] || printf '%s\n' "$out"
     exit 0
   fi
-  notice="[research-kit] rk at $rk failed on its hook entry (rk hook ${event:-<none>}${second:+ $second}, exit $rc): it is older than this plugin, or broken. Run \"uv tool upgrade research-kit\" (or reinstall: $INSTALL_CMD), then start a new session. $GOOUT $UNTIL"
+  notice="[research-kit] rk at $rk failed on its hook entry (rk hook ${event:-<none>}${second:+ $second}, exit $rc): it is older than this plugin, or broken. Ask the user to run \"uv tool upgrade research-kit\" (or reinstall: $INSTALL_CMD), then start a new session. $GOOUT $UNTIL"
 else
-  notice="[research-kit] rk is not installed: run $INSTALL_CMD, then start a new session. $GOOUT $UNTIL"
+  notice="[research-kit] rk is not installed: ask the user to run $INSTALL_CMD, then start a new session. $GOOUT $UNTIL"
 fi
 
 # ---- without a working rk (D-537) -------------------------------------------------
 
-NORK="rk does not run, so this hook refuses every edit and every shell command but a plain read (one command: ls, cat, head, tail, grep, rg, wc, pwd, which, or git status, log, diff or show; no ; & | < > \` \$ ( ) or line break) and the rk install or upgrade line. $notice"
+NORK="rk does not run, so this hook refuses every edit and every shell command but a plain read (one command: ls, cat, head, tail, grep, rg, wc, pwd, which, or git status, log, diff or show; no ; & | < > \` \$ ( ) or line break) and the rk install or upgrade line, which the user runs. $notice"
 BRIEF="A team brief is checked by rk brief-check. $notice"
 
 esc() { # E = $1 as the inside of a JSON string

@@ -328,7 +328,7 @@ pv="$(jq -r .version "$CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json")"
 VB="$(mktemp -d)/rk"
 printf '#!/bin/sh\n[ "$1" = --version ] && { echo "rk 9.9.9"; exit 0; }\nexec "%s" "$@"\n' "$RK_BIN" > "$VB"; chmod +x "$VB"
 out="$(RK_BIN="$VB" bash "$H" start)"
-has r7 "[research-kit] the plugin is $pv but rk is 9.9.9: update both" "$out"; has r7 "uv tool upgrade research-kit" "$out"
+has r7 "[research-kit] the plugin is $pv but rk is 9.9.9: ask the user to update both" "$out"; has r7 "uv tool upgrade research-kit" "$out"
 [ "$(printf '%s\n' "$out" | grep -c 'the plugin is ')" = 1 ] || { echo "FAIL r7: not one version line"; fail=1; }
 has r7 "T-1" "$out"
 out="$(bash "$H" start)"; lacks r7-same "the plugin is " "$out"
@@ -338,7 +338,7 @@ for v in 'echo "usage: rk [-h]" >&2; exit 2' 'echo "something else"; exit 0'; do
   OB="$(mktemp -d)/rk"
   printf '#!/bin/sh\n[ "$1" = --version ] && { %s; }\nexec "%s" "$@"\n' "$v" "$RK_BIN" > "$OB"; chmod +x "$OB"
   out="$(RK_BIN="$OB" bash "$H" start)"
-  has f4 "[research-kit] rk at $OB is not research-kit's rk or too old: run \"uv tool install git+https://github.com/xylophoneengine/research-kit\"" "$out"
+  has f4 "[research-kit] rk at $OB is not research-kit's rk or too old: ask the user to run \"uv tool install git+https://github.com/xylophoneengine/research-kit\"" "$out"
   lacks f4 "the plugin is " "$out"
 done
 # crit1 m6: the rk() line quotes the path for the shell: a ' " $ or ` in it stays literal
@@ -395,7 +395,7 @@ r2="$(grep -n -E '(^|[^[:alnum:]_])(rk|recall|ledger|rkindex|story|notes|ui|vect
 [ -z "$r2" ] || { echo "FAIL r2: core path named: $r2"; fail=1; }
 # R5 / R6 (D-297): rk missing. Start: the user sees the install line (systemMessage) and the
 # session gets it as context; no function line, no start block; exit 0
-I7='[research-kit] rk is not installed: run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if you would rather go without rk, turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
+I7='[research-kit] rk is not installed: ask the user to run "uv tool install git+https://github.com/xylophoneengine/research-kit" (or pipx install with the same address), then start a new session. Or, if the user would rather go without rk, they turn research-kit off: run "claude plugin disable research-kit@research-kit" (or turn it off in /plugin). Until then team briefs are refused and the start block and decision pointers are off.'
 # 0.3.2 (D-421 "Off without rk"): the start notice also names what else is off until rk runs
 # (D-537: edits and shell commands but a plain read)
 OFF='Also off until then: every edit and every shell command but a plain read (ls, cat, grep, git log and the like), the compaction handoff lines and the kit notice.'

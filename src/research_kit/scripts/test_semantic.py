@@ -282,8 +282,8 @@ def test_unsupported_names_the_cause_that_applies() -> None:  # DB-205, blind12 
         "macOS 12 arm64": " macOS before 14; word search stays",
         "macOS 14 Intel": " Intel Macs; word search stays",
         "Linux Python 3.10": (
-            " Python 3.10 (needs 3.11 or newer); word search stays, or reinstall rk "
-            f"with Python 3.12: {INSTALL}"
+            " Python 3.10 (needs 3.11 or newer); word search stays, or ask the user to "
+            f"reinstall rk with Python 3.12: {INSTALL}"
         ),
     }
     for row in ROWS:
@@ -379,7 +379,8 @@ def test_ready_reasons_and_ok() -> None:  # R15, Reported facts
         _put(FILES)
         assert sem.ready(SETUP) == (None, line)  # first reason wins
     assert sem.UNSUPPORTED == UNSUPPORTED
-    assert INSTALL in sem.NOT_INSTALLED and "\n" not in sem.NOT_INSTALLED
+    assert f"ask the user to run {INSTALL}" in sem.NOT_INSTALLED  # never the agent
+    assert "\n" not in sem.NOT_INSTALLED
     # DB-209: the reinstall text says to run `rk semantic on` again afterwards, and
     # differs from the unsupported lines in its first words (DB-208)
     assert sem.NOT_INSTALLED.endswith("; then run rk semantic on again")
