@@ -45,9 +45,9 @@ SCENARIO = {
         # today: the refusal lists what does exist
         {"do": "rk", "as": "A", "argv": ["set", "T-1", "--status", "running"],
          "expect": {"exit": 1, "out_has": ["use start", "staged", "land"],
-                    "ledger": {"lines": 4}}},
+                    "ledger": {"lines": 6}}},
         # target: and names the ruling
         {"do": "rk", "as": "A", "argv": ["set", "T-1", "--status", "running"],
-         "expect": {"exit": 1, "out_has": ["D-1"], "ledger": {"lines": 4}}},
+         "expect": {"exit": 1, "out_has": ["D-1"], "ledger": {"lines": 6}}},
     ],
 }

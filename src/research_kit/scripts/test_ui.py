@@ -221,7 +221,8 @@ def test_real_ledger_planned_stages() -> None:
             )
             assert r.returncode == 0, (argv, r.stdout, r.stderr)
 
-        rk("stage", "software-a", "--open")  # S-1, title 01-software-a
+        rk("decision", "go", "--owner", "user", "--then", "nothing:d", "--because", "d")
+        rk("stage", "software-a", "--open", *WHY)  # S-1, title 01-software-a
         rk("stage", "paper-b")  # S-2 planned
         rk("stage", "paper-c", "--before", "S-2")  # S-3 planned, ahead of S-2
         rk("stage", "paper-d", "--follows", "S-1")  # S-4 planned follow-up of S-1
@@ -245,6 +246,10 @@ def test_real_ledger_planned_stages() -> None:
         "queue": ["S-3", "S-2", "S-4"],
         "forecast": {"S-3": "~02", "S-2": "~03", "S-4": "~01b"},
     }, p["plan"]
+
+
+# what a stage that opens needs (T-508), once D-1 is there
+WHY: tuple[str, ...] = ("--why", "d", "--why-by", "agent", "--from", "D-1")
 
 
 def kit_repo(tmp: Path) -> Path:
@@ -285,7 +290,8 @@ def test_ui_uses_public_core_names() -> None:
         assert callable(getattr(ui.ledger, name, None)), f"ledger.{name} is missing"
     with tmpdir() as tmp:
         repo: Path = kit_repo(tmp)
-        rk_run(repo, "add", "stage", "software-a", "--open")  # S-1
+        rk_run(repo, "add", "decision", "go", "--owner", "user")
+        rk_run(repo, "add", "stage", "software-a", "--open", *WHY)  # S-1
         rk_run(repo, "add", "stage", "paper-b")  # S-2 planned
         rk_run(repo, "add", "stage", "paper-c", "--before", "S-2")  # S-3 ahead
         _events, state = ui._read(repo)
@@ -303,7 +309,8 @@ def test_real_ledger_title_events() -> None:
         repo: Path = kit_repo(tmp)
         rk_run(repo, "add", "stage", "paper-b")  # S-1 planned, P-1-paper-b
         rk_run(repo, "stage-rename", "S-1", "paper-bb")
-        rk_run(repo, "stage-open", "S-1")  # 01-paper-bb
+        rk_run(repo, "add", "decision", "go", "--owner", "user")
+        rk_run(repo, "stage-open", "S-1", *WHY)  # 01-paper-bb
         p: dict[str, Any] = ui.payload(repo)
         raw: list[dict[str, Any]] = [
             json.loads(ln)

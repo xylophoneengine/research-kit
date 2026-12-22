@@ -28,7 +28,7 @@ SCENARIO = {
                     "ledger": {"unchanged": True}}},
         {"do": "rk", "as": "A",
          "argv": ["set", "T-1", "--note", "touched through the tool"],
-         "expect": {"exit": 0, "ledger": {"parses": True, "lines": 3}}},
+         "expect": {"exit": 0, "ledger": {"parses": True, "lines": 5}}},
         {"do": "hook", "name": "ledger-guard", "as": "A", "stdin": EDIT,
          "expect": {"decision": "deny", "ledger": {"unchanged": True}}},
         {"do": "hook", "name": "guard-delete", "as": "A", "stdin": RM,

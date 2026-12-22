@@ -224,7 +224,8 @@ done
 # the newest entries (today's block), T-2 stays; the stage is named by today's `stage:`
 # line, not again by the focus block
 R2="$(mktemp -d)"; mkdir -p "$R2/pm"; : > "$R2/pm/ledger.jsonl"
-CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test python3 -I "$CORE/rk.py" add stage paper-x --open --desc d --repo "$R2" >/dev/null || { echo "FAIL once-setup: no stage"; fail=1; }
+python3 -I "$CORE/rk.py" add decision go --owner user --desc d --then nothing:d --because d --repo "$R2" >/dev/null
+CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test python3 -I "$CORE/rk.py" add stage paper-x --open --desc d --why d --why-by agent --from D-1 --repo "$R2" >/dev/null || { echo "FAIL once-setup: no stage"; fail=1; }
 for n in 1 2; do
   printf '%s\n' "{\"ts\": \"2026-01-01T10:0$n:00+01:00\", \"who\": \"lead\", \"ev\": \"add\", \"id\": \"T-$n\", \"f\": {\"type\": \"task\", \"title\": \"job $n\", \"status\": \"running\", \"owner\": \"sr$n\", \"note\": \"\", \"links\": [], \"refs\": []}}"
 done >> "$R2/pm/ledger.jsonl"

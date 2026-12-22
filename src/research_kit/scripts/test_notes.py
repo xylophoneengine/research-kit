@@ -81,10 +81,12 @@ def ok(repo: Path, *argv: str) -> str:
 
 def seeded(repo: Path) -> None:
     """S-1 open stage, T-1 task (label 01/W1), D-1 decision."""
-    ok(repo, "add", "stage", "software-a", "--open", "--desc", "A stage.")
+    ok(repo, "add", "stage", "software-a", "--desc", "A stage.")
+    ok(repo, "add", "decision", "pick a", "--owner", "user", "--desc", "Chosen.",
+       "--stage", "S-1")
+    ok(repo, "stage-open", "S-1", "--why", "d", "--why-by", "agent", "--from", "D-1")
     ok(repo, "add", "task", "first", "--note", "n", "--label", "01/W1",
        "--desc", "A task.")
-    ok(repo, "add", "decision", "pick a", "--owner", "user", "--desc", "Chosen.")
 
 
 def lines_of(path: Path) -> list[dict[str, object]]:

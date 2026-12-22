@@ -49,7 +49,7 @@ SCENARIO = {
                   "--then", "nothing:d", "--because", "d"],
          "expect": {"exit": 0, "out_has": ["logged D-1"]}},
         {"do": "rk", "as": "A",
-         "argv": ["stage-close", "S-1", "--sign-off", "D-1"],
+         "argv": ["stage-close", "S-1", "--sign-off", "D-1", "--unchecked", "d"],
          "expect": {"exit": 0, "out_has": ["closed S-1"]}},
         {"do": "rk", "as": "A",
          "argv": ["add", "stage", "software-second", "--open",

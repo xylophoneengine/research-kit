@@ -26,6 +26,7 @@ from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest import mock
 
 # -I drops the script dir from sys.path: load rk.py by path; it loads the rest
 _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
@@ -96,10 +97,13 @@ def _run(fn: Callable[[list[str]], int], argv: list[str]) -> tuple[int, str]:
 
 def led(repo: Path, *argv: str, sid: str = "") -> str:
     """A ledger command in-process (fast); must exit 0. `sid`: the session. A
-    decision gets what it needs since D-636, what follows and why."""
+    decision gets what it needs since D-636, what follows and why. A stage opens as
+    an older kit opened it, without a why (T-508: that takes a decision, D-1)."""
     if argv[:1] == ("supersede",) or argv[:2] == ("add", "decision"):
         argv = (*argv, "--then", "nothing:d", "--because", "d")
-    with env(**({SID_ENV: sid} if sid else {})):
+    with env(**({SID_ENV: sid} if sid else {})), mock.patch.object(
+        ledger, "_opening", return_value={}
+    ):
         code, out = _run(ledger.main, [*argv, "--repo", str(repo)])
     assert code == 0, (argv, out)
     return out

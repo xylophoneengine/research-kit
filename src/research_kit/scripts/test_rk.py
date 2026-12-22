@@ -1202,14 +1202,15 @@ def test_ledger_end_to_end() -> None:
             assert r.returncode == 0, (argv, r.stdout, r.stderr)
             return r.stdout
 
-        tool("add", "stage", "software-x", "--open", "--desc", "d")
+        why: tuple[str, ...] = ("--then", "nothing:d", "--because", "d")  # D-636
+        tool("add", "decision", "metric dE76", "--owner", "user", "--desc", "d", *why)
+        tool("add", "stage", "software-x", "--open", "--desc", "d",
+             "--why", "d", "--why-by", "agent", "--from", "D-1")
         tool("add", "task", "build", "--owner", "sr1", "--note", "n", "--desc", "d")
         tool(
             "brief-check", "--who", "hook",
             stdin="You are sr1\nDELIVERABLE: d\nTASK: T-1\n",
         )  # fmt: skip
-        why: tuple[str, ...] = ("--then", "nothing:d", "--because", "d")  # D-636
-        tool("add", "decision", "metric dE76", "--owner", "user", "--desc", "d", *why)
         tool("supersede", "D-1", "metric dE00", "--owner", "user", "--desc", "d", *why)
         assert not marker.exists(), "the tool called git"
         # a close with a --ref file reads git (uncommitted-ref warning, DB-78)
@@ -2918,6 +2919,7 @@ WHO_CALLS: dict[str, list[str]] = {
     "search": ["t"], "recent": [], "render": [], "brief-check": ["none.md"],
     "import": ["none.jsonl"], "doctor": [], "reref": ["a", "b"],
     "stage-open": ["S-9"], "stage-close": ["S-9"],
+    "stage-result": ["S-9", "--turns", "T-1"],
     "stage-rename": ["S-9", "x"], "stage-claim": ["S-9"], "stage-unclaim": ["S-9"],
     "stage-sessions": ["S-9"], "staged": ["T-9"], "land": ["T-9"],
     "teardown": ["T-9"], "token": [], "note": ["list"], "inbox": [],

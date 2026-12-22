@@ -144,7 +144,8 @@ def scenario(home: Path) -> list[str]:
     """Gate part 1: in a temp repo under RK_HARNESS=none and no session id, `rk caps`
     shows every guard advisory and a stage runs from open to stage-close with a
     sign-off: init, stage, task, start, staged on a branch, land after the merge,
-    sign-off decision, stage-close. One line per failed step; [] = pass."""
+    sign-off decision, checked result, stage-close. One line per failed step; [] =
+    pass."""
     repo: Path = home / "repo"
     repo.mkdir()
     e: dict[str, str] = env(home)
@@ -168,8 +169,13 @@ def scenario(home: Path) -> list[str]:
         bad.append(f"rk caps: want {GUARDS} advisory guards and no enforced: {caps}")
     step([*rk, "init", "--kinds", "software", "--mode", "full", "--git", "user"])
     step([*rk, "session-start"], "verbs (none):")
+    step([*rk, "add", "decision", "prove rk in a plain shell", "--owner", "user",
+          "--desc", "The proof runs one stage from open to close.",
+          "--then", "later:the demo stage", "--because", "the user asked for a proof"],
+         "logged D-1")
     step([*rk, "add", "stage", "software-demo", "--open", "--desc",
-          "A demo stage of the plain-shell proof."], "logged S-1")
+          "A demo stage of the plain-shell proof.", "--why", "rk is to work here.",
+          "--why-by", "agent", "--from", "D-1"], "logged S-1")
     step([*rk, "add", "task", "build the thing", "--note",
           "DELIVERABLE: thing.txt NOT IN SCOPE: anything else", "--desc",
           "The one task of the demo stage."], "logged T-1")
@@ -186,8 +192,14 @@ def scenario(home: Path) -> list[str]:
     step([*rk, "add", "decision", "sign-off: 01-software-demo", "--owner", "user",
           "--note", "the user signed off", "--desc", "Sign-off of the demo stage.",
           "--then", "nothing:the stage is done", "--because", "the user looked at it",
-          "--link", "S-1"], "logged D-1")
-    step([*rk, "stage-close", "S-1", "--sign-off", "D-1"], "closed S-1")
+          "--link", "S-1"], "logged D-2")
+    text: Path = home / "result.txt"
+    text.write_text("The thing is built and merged (T-1).\n", encoding="utf-8")
+    step([*rk, "stage-result", "S-1", "--file", str(text)], "T-1 done")
+    text.write_text("supported\n", encoding="utf-8")
+    step([*rk, "stage-result", "S-1", "--verdicts", str(text), "--who", "crit1"],
+         "1 of 1 sentences supported")
+    step([*rk, "stage-close", "S-1", "--sign-off", "D-2"], "closed S-1")
     step([*rk, "list"], "open 0")
     return bad
 

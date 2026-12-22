@@ -35,7 +35,7 @@ SCENARIO = {
         # today: the tool refuses an add without --desc (same turn, no hook needed)
         {"do": "rk", "as": "B", "argv": ["add", "task", "x", "--note", "y"],
          "expect": {"exit": 1, "out_has": ["--desc"],
-                    "ledger": {"lines": 3}}},
+                    "ledger": {"lines": 5}}},
         # target: a fresh session is told the standing rule at its start
         {"do": "hook", "as": "C", "name": "handoff-start",
          "stdin": {"hook_event_name": "SessionStart", "source": "startup"},

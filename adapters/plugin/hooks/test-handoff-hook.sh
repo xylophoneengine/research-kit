@@ -234,7 +234,8 @@ has stub-claim "S-4 claimed by bbbbbbbb; take over: rk stage-claim S-4" "$out"
   { echo "FAIL stub-claim: claim lines not right after the kit lines"; fail=1; }
 # real rk.py with a session id: the stage this session claims is named in the start block
 C="$(mktemp -d)"; mkdir -p "$C/pm" && : > "$C/pm/ledger.jsonl"
-CLAUDE_CODE_SESSION_ID=cccccccc-hook-test python3 -I "$RK" add stage paper-x --open --desc d --repo "$C" >/dev/null
+python3 -I "$RK" add decision go --owner user --desc d --then nothing:d --because d --repo "$C" >/dev/null
+CLAUDE_CODE_SESSION_ID=cccccccc-hook-test python3 -I "$RK" add stage paper-x --open --desc d --why d --why-by agent --from D-1 --repo "$C" >/dev/null
 out="$(CLAUDE_PROJECT_DIR="$C" CLAUDE_CODE_SESSION_ID=cccccccc-hook-test bash "$H" start)"
 has real-claim "stage: S-1 pm/stages/01-paper-x/ (claimed by this session)" "$out"
 has real-claim "S-1   running cccccccc" "$out"

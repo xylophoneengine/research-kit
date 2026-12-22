@@ -70,7 +70,8 @@ SCENARIO = {
 ```
 
 `setup`: `preset` is `"empty"` (pm/ledger.jsonl empty), `"stage-open"` (empty plus one
-open stage made through `rk add stage ... --open`, unclaimed), `{"fixture": "name.jsonl"}`
+open stage made through `rk add stage ... --open`, unclaimed; the runner logs the decision it
+comes from as E-1, here and before any such step without `--why`), `{"fixture": "name.jsonl"}`
 (copied from `fixtures/` next to the scenario file, else from `scenarios/fixtures/`), or
 `{"big": 5000}` (generated), or `{"ledger_file": PATH, "cut_at": "2026-01-01T10:00:00+01:00"}`
 (a copy of the ledger at PATH, absolute or relative to the scenario file, keeping only the

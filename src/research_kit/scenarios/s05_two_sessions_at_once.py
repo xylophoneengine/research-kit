@@ -24,8 +24,8 @@ SCENARIO = {
     "steps": [
         {"do": "par", "expect": {
             "all_exit": 0,
-            "ledger": {"parses": True, "unique_ids": True, "lines": 15,
-                       "events": {"add": 15},
+            "ledger": {"parses": True, "unique_ids": True, "lines": 17,
+                       "events": {"add": 16},  # 2 and 1 of them: E-1 of the preset
                        "ids": [f"T-{i}" for i in range(1, 13)] + ["D-1", "D-2"]}},
          "steps": [
              *_tasks("A", 1, 6),

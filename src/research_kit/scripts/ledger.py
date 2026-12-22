@@ -128,8 +128,22 @@ COMMANDS: frozenset[str] = frozenset(
         "list", "show", "search", "recent", "render", "stage-close", "brief-check",
         "import", "doctor", "reref", "stage-open", "stage-rename", "staged", "land",
         "stage-claim", "stage-unclaim", "stage-sessions", "token", "teardown",
+        "stage-result",
     }
 )
+WHY_FORMS: str = (  # T-508: what a stage needs when it opens
+    "--why TEXT (one or two sentences, in the user's words when they gave a reason), "
+    "--why-by user|agent (whose words they are) and --from D-n[,D-n] (the decisions "
+    "it comes from)"
+)
+STAGE_FIELDS: tuple[str, ...] = (  # why a stage was opened, what came of it
+    "why", "why_by", "why_from", "result", "result_by", "result_check", "check_by",
+    "turns", "unchecked", "corrections",
+)
+RESULT_MAX: int = 5  # sentences of a result
+TURNS_MAX: int = 7
+SENTENCE_RE: re.Pattern[str] = re.compile(r"(.*?)\s*\(([^()]*)\)(\.?)")
+VERDICT_RE: re.Pattern[str] = re.compile(r"supported|(?:too strong|wrong):\s*\S.*")
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
 TASK_LINE_RE: re.Pattern[str] = re.compile(r"^[ \t]*TASK:(.*)$", re.M)
 ANY_ID_RE: re.Pattern[str] = re.compile(r"\b[A-Z]{1,3}-[1-9][0-9]*\b")
@@ -1327,6 +1341,86 @@ def _say_then(state: dict[str, Entry], e: Entry, a: argparse.Namespace) -> None:
         print(TITLE_CUT)  # D-549
 
 
+# ---- why a stage was opened, and its checked result (T-508, D-637) -----------
+
+
+def sentences(e: Entry) -> list[tuple[str, list[str], str]]:
+    """The result of stage `e`, one (text, ids, verdict) per sentence. The ids stand
+    at its end, "... released (T-5, D-3)"; without such a list the text is the whole
+    line. The verdict is "" while nobody has checked it."""
+    checks: list[str] = str(e.extra.get("result_check", "")).splitlines()
+    out: list[tuple[str, list[str], str]] = []
+    for k, line in enumerate(str(e.extra.get("result", "")).splitlines()):
+        text, ids = line, []
+        m: re.Match[str] | None = SENTENCE_RE.fullmatch(line)
+        named: list[str] = [x.strip() for x in m.group(2).split(",")] if m else []
+        if m and m.group(1) and all(ID_RE.match(x) for x in named):
+            text, ids = m.group(1) + m.group(3), named
+        out.append((text, ids, checks[k] if k < len(checks) else ""))
+    return out
+
+
+def result_gap(e: Entry) -> str:
+    """Why the result of stage `e` does not count as checked, "" when it does."""
+    said: list[tuple[str, list[str], str]] = sentences(e)
+    if not said:
+        return "has no result"
+    if not e.extra.get("result_check"):
+        return "has a result that is not checked"
+    bad: list[str] = [
+        f"{k}. {v}" for k, (_, _, v) in enumerate(said, 1) if v != "supported"
+    ]
+    return f"has a result that does not hold: {'; '.join(bad)}" if bad else ""
+
+
+def stage_texts(e: Entry) -> dict[str, str]:
+    """STAGE_FIELDS of stage `e` as show prints them, those without a value left out;
+    what an older kit did not ask for is NOT_RECORDED, a draft "not checked"."""
+    f: dict[str, str] = {k: str(e.extra.get(k, "")) for k in STAGE_FIELDS}
+    if e.type != "stage" or e.status not in ("open", "done"):
+        return {k: v for k, v in f.items() if v}
+    if f["result"] and not f["result_check"]:
+        f["result_check"] = "not checked"
+    if e.status == "done" and not f["result"] and not f["unchecked"]:
+        f["result"] = NOT_RECORDED
+    f["why"] = f["why"] or NOT_RECORDED
+    return {k: v for k, v in f.items() if v}
+
+
+def _one_line(text: str, flag: str) -> str:
+    """`text` as one line; refused when it is empty or a copied placeholder."""
+    line: str = " ".join(no_placeholder(text, flag).split())
+    if not line:
+        raise LedgerError(f"{flag} needs text")
+    return line
+
+
+def _from_ids(state: dict[str, Entry], given: list[str]) -> list[str]:
+    """--from: the decisions a stage comes from, also replaced ones, as real ids."""
+    ids: list[str] = _links(state, given, "--from")
+    for x in (state[i] for i in ids):
+        if x.type != "decision":
+            raise LedgerError(
+                f"--from: {x.id} is {_a(x.type)}; a stage comes from decisions"
+            )
+        if x.status == "dropped":
+            raise LedgerError(f"--from: {x.id} is dropped; it decided nothing")
+    return ids
+
+
+def _opening(
+    state: dict[str, Entry], a: argparse.Namespace, cmd: str, links: list[str]
+) -> dict[str, object]:
+    """The fields that say why a stage opens; its `links` get the decisions."""
+    ids: list[str] = _from_ids(state, a.from_)
+    if a.why is None or a.why_by is None or not ids:
+        raise LedgerError(f"{cmd} needs {WHY_FORMS}")
+    return {
+        "why": _one_line(a.why, "--why"), "why_by": a.why_by,
+        "why_from": ", ".join(ids), "links": _union(links, ids),
+    }  # fmt: skip
+
+
 def _is_path(ref: str) -> bool:
     """A ref that names a file or folder (not a URL, not doi:...)."""
     return "://" not in ref and not NON_PATH_RE.match(ref)
@@ -2141,6 +2235,15 @@ def _add_step(
             "--open and --follows: only on a new stage, add stage <kind>-<topic> "
             "[--open] [--follows S-m]"
         )
+    if (a.why is not None or a.why_by is not None or a.from_) and not a.open:
+        raise LedgerError(
+            "--why, --why-by and --from: a stage takes them when it opens (stage-open "
+            "S-n, or add stage <kind>-<topic> --open)"
+        )
+    if a.next is not None and not event:
+        raise LedgerError(
+            "--next: only on add event, the next step for whoever goes on"
+        )
     if (a.before is not None or a.after is not None) and (not new_stage or a.open):
         raise LedgerError(
             "--before/--after: only when a stage is planned (add stage "
@@ -2199,6 +2302,10 @@ def _add_step(
             "refs": refs,
             **why_f,
         }
+        if a.open:
+            f.update(_opening(state, a, "add stage --open", list(dict.fromkeys(links))))
+        if a.next is not None:
+            f["next"] = _one_line(a.next, "--next")
         if status == "done" and typ != "stage" and born == "open" and not a.imported:
             f["checked"] = ""  # `proof`
         if a.pin:  # design v2 3.1: a boolean and a string field, no new event
@@ -2521,6 +2628,7 @@ def _import_row(obj: object, who: str) -> argparse.Namespace:
         "date": None, "key": None, "open": False, "follows": None, "before": None,
         "after": None, "pin": False, "milestone": None,  # add's flags, no row keys
         "then": [], "then_task": [], "because": None, "rejected": None,  # same
+        "why": None, "why_by": None, "from_": [], "next": None,  # same
     }
     return argparse.Namespace(**{**fields, **row})
 
@@ -3008,6 +3116,9 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
         links: list[str] = _links(state, [] if cmd == "reopen" else a.link)
         if links:
             f["links"] = _union(e.links, links)
+        if e.type == "stage":  # T-508: a reopened one needs a new check to close
+            f.update({k: "" for k in ("result_check", "check_by", "unchecked")
+                      if e.extra.get(k)})
         return make_event(who, "set", e.id, f)
 
     state: dict[str, Entry] = append(repo, build)
@@ -3275,13 +3386,16 @@ def _cmd_set(a: argparse.Namespace) -> int:
         or a.because is not None
         or a.rejected is not None
         or a.type is not None
+        or a.correction is not None
     ):
         raise LedgerError(
             "nothing to set (give --title, --owner, --label, --stage, --status, "
             "--note, --note-replace, --desc, --link, --commit, --ref, --ref-drop, "
             "--before, --after, --pin, --no-pin, --milestone, --type; on a decision "
-            "--then, --then-task, --because or --rejected)"
+            "--then, --then-task, --because or --rejected; on a stage --correction)"
         )
+    if a.correction is not None:
+        a.correction = _one_line(a.correction, "--correction")
     own: str = own_event(repo) if a.type is not None else ""
     if own:
         raise LedgerError(
@@ -3318,6 +3432,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
                 ("--then", a.then or None), ("--then-task", a.then_task or None),
                 ("--because", a.because), ("--rejected", a.rejected),
                 ("--type decision", True if a.type == "decision" else None),
+                ("--correction", a.correction),
             ) if v is not None
         ] + (["--ref-drop"] if a.ref_drop else []) + (  # fmt: skip
             ["--commit"] if a.commit else []
@@ -3326,7 +3441,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
         if n > 1 and given:  # the entries are checked without what was refused
             title = label = None
             a.note_replace = a.status = a.before = a.after = a.desc = None
-            a.because = a.rejected = a.type = None
+            a.because = a.rejected = a.type = a.correction = None
             a.then, a.then_task = [], []
             a.ref_drop = []
             a.commit = []
@@ -3406,6 +3521,15 @@ def _cmd_set(a: argparse.Namespace) -> int:
             f["pin"] = a.pin
         if milestone is not None and e.extra.get("milestone") != milestone:
             f["milestone"] = milestone
+        if a.correction is not None:  # T-508: beside why and result, only added to
+            if e.type != "stage":
+                raise LedgerError(
+                    f"{e.id} is {_a(e.type)}: --correction stands beside the why and "
+                    "the result of a stage"
+                )
+            f["corrections"] = _note_plus(
+                str(e.extra.get("corrections", "")), a.correction
+            )
         links: list[str] = _links(state, a.link)
         if links:
             f["links"] = _union(e.links, links)
@@ -3596,7 +3720,8 @@ def _cmd_stage_open(a: argparse.Namespace) -> int:
         refs, k = _folder_move_refs(repo, state, f"stage-open {sid}", old, new)
         ev: dict[str, object] = make_event(
             who, "set", sid,
-            {"status": "open", "title": title, "refs": refs.pop(sid, st.refs)},
+            {"status": "open", "title": title, "refs": refs.pop(sid, st.refs),
+             **_opening(state, a, f"stage-open {sid}", st.links)},
         )  # fmt: skip
         ev["rules"] = rule_stamps(repo)
         said[:] = [f"opened {sid}: {title}", f"folder {old} -> {new}"]
@@ -4041,6 +4166,7 @@ def field_lines(state: dict[str, Entry], e: Entry, name: str) -> list[str]:
     d: dict[str, object] = entry_json(state, e)
     extra: object = d.pop("extra", {})
     more: dict[str, object] = dict(extra) if isinstance(extra, dict) else {}
+    more.update(stage_texts(e))
     more["checked"] = proof(e)  # worked out, as show prints them
     if e.type == "decision":
         more["state"] = decision_state(state, e)
@@ -4050,7 +4176,8 @@ def field_lines(state: dict[str, Entry], e: Entry, name: str) -> list[str]:
     elif key in more:
         v = more[key]
     elif name in (  # known, not set here
-        "label", "reason", "milestone", "pin", "then", "because", "rejected", "state"
+        "label", "reason", "milestone", "pin", "then", "because", "rejected", "state",
+        "next", *STAGE_FIELDS,
     ):
         v = None
     else:
@@ -4204,6 +4331,11 @@ def _show_one(
         }
     if not more["checked"]:
         del more["checked"]
+    if e.type == "stage":  # T-508
+        more = {
+            **{k: v for k, v in more.items() if k not in STAGE_FIELDS},
+            **stage_texts(e),
+        }
     fields: list[tuple[str, str]] = [  # the legacy_id field shows as label
         ("id", e.id), ("label", str(e.extra.get("legacy_id", ""))),
         ("type", e.type), ("title", e.title),
@@ -4378,6 +4510,8 @@ def _sign_off_problems(
         out.append(f"{sign} does not link {sid} (--link {sid}); {fix}")
     elif sid in then_ids(d):  # linked as the work that carries the decision out
         out.append(f"{sign} names {sid} in --then, so it does not sign it off; {fix}")
+    elif sign in str(state[sid].extra.get("why_from", "")).split(", "):  # T-508
+        out.append(f"{sign} is what {sid} was opened from, not its sign-off; {fix}")
     if d.lines[0] < reopened:
         out.append(
             f"{sign} was logged before {sid} was reopened (line {reopened}); a "
@@ -4692,10 +4826,207 @@ def _say_candidates(repo: Path, state: dict[str, Entry], sid: str) -> None:
         print(f"- {e.id} {e.title}{f' (named by {by})' if by else ''}")
 
 
+RESULT_STEPS: str = (
+    "rk stage-result {sid} --file DRAFT stores it, then rk stage-result {sid} "
+    "--verdicts FILE --who NAME stores the check by an agent that did not do the work"
+)
+
+
+def _file_lines(name: str, flag: str) -> list[str]:
+    """The lines of a text file an agent wrote, stripped, without the empty ones."""
+    try:
+        text: str = Path(name).read_text(encoding="utf-8-sig")
+    except OSError as err:
+        raise LedgerError(f"{flag} {name}: {err.strerror}") from None
+    except UnicodeDecodeError:
+        raise LedgerError(f"{flag} {name}: not UTF-8 text") from None
+    return [x.strip() for x in text.splitlines() if x.strip()]
+
+
+def _record_state(state: dict[str, Entry], eid: str) -> str:
+    """`T-5 done (ran the tests): title`: what the ledger says of a record now."""
+    e: Entry | None = state.get(eid)
+    if e is None:
+        return f"{eid} unknown"
+    more: str = proof(e)
+    if e.status == "superseded":
+        more = f"by {e.extra.get('superseded_by', '?')}"
+    elif e.type == "decision" and e.status == "done":
+        more = decision_state(state, e)
+    return f"{eid} {shown_status(state, e)}{f' ({more})' if more else ''}: {e.title}"
+
+
+def _say_result(state: dict[str, Entry], e: Entry) -> None:
+    """The result of stage `e` with what the ledger says of each record: what the
+    agent that checks it starts from."""
+    said: list[tuple[str, list[str], str]] = sentences(e)
+    s: str = "" if len(said) == 1 else "s"
+    print(f"stored the result of {e.id}: {len(said)} sentence{s}, not checked")
+    for k, (text, ids, _) in enumerate(said, 1):
+        print(f"{k}. {text}")
+        for i in ids:
+            print(f"   {_record_state(state, i)}")
+        if not any(i in state for i in ids):
+            print("   unsupported: no existing record at its end, as in (T-5, D-3); "
+                  "no verdict makes it supported")
+    print(
+        "next: an agent that did not do the work compares each sentence with its "
+        "records and writes one line per sentence into a file: supported, too "
+        f"strong: WHY, or wrong: WHY; then rk stage-result {e.id} --verdicts FILE "
+        "--who NAME"
+    )
+
+
+def _say_verdicts(e: Entry) -> None:
+    said: list[tuple[str, list[str], str]] = sentences(e)
+    n: int = sum(1 for _, _, v in said if v == "supported")
+    print(f"checked {e.id}: {n} of {len(said)} sentences supported")
+    for k, (text, _, v) in enumerate(said, 1):
+        if v != "supported":
+            print(f"{k}. {text}: {v}")
+    if n < len(said):
+        print(f"next: correct the draft, then rk stage-result {e.id} --file DRAFT")
+
+
+def _check_afterwards(repo: Path, e: Entry, a: argparse.Namespace) -> None:
+    """What a closed stage still takes (T-508, D-644): what it lacks. Its why from
+    the opening, a result from before the close and a checked one stay."""
+    beside: str = f"rk set {e.id} --correction TEXT puts a line beside it"
+    if not result_gap(e):
+        raise LedgerError(f"the result of {e.id} is checked and stays; {beside}")
+    if (a.why is not None or a.from_) and e.extra.get("why_by") in ("user", "agent"):
+        raise LedgerError(f"{e.id} has its why from the opening and keeps it; {beside}")
+    events: list[tuple[int, dict[str, object]]] = read_events(repo)
+    drafted: int = max(
+        (n for n, ev in events if ev.get("id") == e.id
+         and isinstance(f := ev.get("f"), dict) and f.get("result")), default=0,
+    )  # fmt: skip
+    if a.file is not None and 0 < drafted < (_close_line(events, e.id) or 0):
+        raise LedgerError(f"the result of {e.id} is from before the close; {beside}")
+
+
+def _cmd_stage_result(a: argparse.Namespace) -> int:
+    """The result of a stage (T-508, D-637): the draft, the verdicts on it, the turning
+    points; a closed stage takes them, and its why, with --afterwards."""
+    repo: Path = _repo(a)
+    who: str = _name(a.who, "--who")
+    _check_stages_allowed(repo)
+    if (a.why is not None or a.from_) and not a.afterwards:
+        raise LedgerError(
+            "--why and --from: only with --afterwards, on a stage that is closed; "
+            "another one gets them at stage-open"
+        )
+    if a.file is None and a.verdicts is None and not (a.turns or a.why or a.from_):
+        raise LedgerError(
+            "stage-result needs --file DRAFT, --verdicts FILE or --turns ID[,ID...]"
+        )
+    draft: list[str] = [] if a.file is None else _file_lines(a.file, "--file")
+    if a.file is not None and not draft:
+        raise LedgerError(f"--file {a.file}: no sentence in it")
+    if len(draft) > RESULT_MAX:
+        raise LedgerError(
+            f"--file {a.file}: {len(draft)} sentences; a result has at most "
+            f"{RESULT_MAX}, one per line"
+        )
+    checks: list[str] = (
+        [] if a.verdicts is None else _file_lines(a.verdicts, "--verdicts")
+    )
+    for k, line in enumerate(checks, 1):
+        if not VERDICT_RE.fullmatch(line):
+            raise LedgerError(
+                f"--verdicts line {k}, {line!r}: want supported, too strong: WHY, or "
+                "wrong: WHY"
+            )
+    made: list[str] = []
+
+    def build(state: dict[str, Entry]) -> list[dict[str, object]]:
+        e: Entry = state[resolve(state, a.id, stage=True)]
+        if e.status not in ("open", "done"):
+            raise LedgerError(f"{e.id} is {e.status}: it has no result")
+        if e.status == "done" and not a.afterwards:
+            raise LedgerError(f"{e.id} is closed: --afterwards writes what it lacks")
+        if e.status == "open" and a.afterwards:
+            raise LedgerError(f"{e.id} is open: --afterwards is for a closed stage")
+        if a.afterwards:
+            _check_afterwards(repo, e, a)  # under append's lock
+        f: dict[str, object] = {}
+        if a.why is not None:
+            f["why"] = _one_line(a.why, "--why")
+        if a.from_:
+            ids: list[str] = _from_ids(state, a.from_)
+            f.update(why_from=", ".join(ids), links=_union(e.links, ids))
+        if draft:
+            f.update(result="\n".join(draft), result_by=who, result_check="",
+                     check_by="")  # fmt: skip
+        if a.afterwards and f and e.extra.get("why_by") not in ("user", "agent"):
+            f["why_by"] = "afterwards"
+        if a.verdicts is not None:
+            f.update(_verdict_fields(state, e, checks, who))
+        if a.turns:
+            turns: list[str] = _links(state, a.turns, "--turns")
+            if not 0 < len(turns) <= TURNS_MAX:
+                raise LedgerError(
+                    f"--turns names {len(turns)} entries: want at least one and at "
+                    f"most {TURNS_MAX}"
+                )
+            f["turns"] = ", ".join(turns)
+        made.append(e.id)
+        return [make_event(who, "set", e.id, f)]
+
+    state: dict[str, Entry] = append(repo, build)
+    e: Entry = state[made[0]]
+    for key, given in (("why", a.why), ("why_from", a.from_), ("turns", a.turns)):
+        if given:
+            print(f"stored for {e.id}: {key}: {e.extra[key]}")
+    if draft:
+        _say_result(state, e)
+    if a.verdicts is not None:
+        _say_verdicts(e)
+    return 0
+
+
+def _verdict_fields(
+    state: dict[str, Entry], e: Entry, checks: list[str], who: str
+) -> dict[str, object]:
+    """--verdicts: one line per sentence of the result of `e`, not by its author. A
+    sentence without an existing record is unsupported, whatever the check says."""
+    said: list[tuple[str, list[str], str]] = sentences(e)
+    n: int = len(said)
+    if not n:
+        raise LedgerError(f"--verdicts: {e.id} has no result yet (--file DRAFT)")
+    if who == e.extra.get("result_by"):
+        raise LedgerError(
+            f"--verdicts: {who} wrote the result of {e.id}; an agent that did not do "
+            "the work checks it (--who NAME)"
+        )
+    if len(checks) != n:
+        raise LedgerError(
+            f"--verdicts: {len(checks)} line{'' if len(checks) == 1 else 's'} for "
+            f"{n} sentence{'' if n == 1 else 's'}; want one line each"
+        )
+    bare: list[str] = [
+        f"{k}. {text}" for k, (text, ids, _) in enumerate(said, 1)
+        if checks[k - 1] == "supported" and not any(i in state for i in ids)
+    ]
+    if bare:
+        raise LedgerError(
+            f"--verdicts: supported, but no existing record at the end: "
+            f"{'; '.join(bare)} (a new draft names the record or leaves the sentence "
+            "out)"
+        )
+    f: dict[str, object] = {"result_check": "\n".join(checks), "check_by": who}
+    if e.extra.get("unchecked") and all(x == "supported" for x in checks):
+        f["unchecked"] = ""  # closed without the check, which is there now
+    return f
+
+
 def _cmd_stage_close(a: argparse.Namespace) -> int:
     repo: Path = _repo(a)
     local: bool = read_config(repo)["pm"] == "local"  # broken: refused, no write
     who: str = _name(a.who, "--who")
+    unchecked: str = (
+        "" if a.unchecked is None else _one_line(a.unchecked, "--unchecked")
+    )
     a.ref = _check_refs(repo, a.ref)
     state: dict[str, Entry] = load(repo)
     st: Entry = state[resolve(state, a.id, stage=True)]
@@ -4748,6 +5079,14 @@ def _cmd_stage_close(a: argparse.Namespace) -> int:
             )
         reopened: int = _reopen_line(read_events(repo), sid)  # under append's lock
         problems += _sign_off_problems(state, sid, sign, reopened)
+        gap: str = result_gap(stage)  # T-508, D-639
+        if gap and not unchecked:
+            problems.append(
+                f"{sid} {gap} ({RESULT_STEPS.format(sid=sid)}; --unchecked WHY closes "
+                "without, and the stage then shows as not checked)"
+            )
+        elif unchecked and not gap:
+            problems.append(f"the result of {sid} is checked: leave --unchecked out")
         if problems:
             raise LedgerError(f"stage-close {sid} refused: " + "; ".join(problems))
         f: dict[str, object] = {
@@ -4757,6 +5096,8 @@ def _cmd_stage_close(a: argparse.Namespace) -> int:
         }
         if "reason" in stage.extra:  # a reopen's why must not stand beside done
             f["reason"] = f"closed; sign-off {sign}"
+        if unchecked:
+            f["unchecked"] = unchecked
         if a.ref:
             f["refs"] = _union(stage.refs, a.ref)
         out.append(f"closed {sid}: sign-off {sign}")
@@ -6285,6 +6626,27 @@ def _decision_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _opening_args(p: argparse.ArgumentParser) -> None:
+    """Why a stage opens (T-508), shared by stage-open and add stage --open."""
+    p.add_argument(
+        "--why", default=None, metavar="TEXT",
+        help="a stage that opens needs it: why, in one or two sentences, in the "
+        "user's words when they gave a reason; it is never changed later",
+    )
+    p.add_argument(
+        "--why-by", choices=("user", "agent"), default=None,
+        help="a stage that opens needs it: whose words --why holds",
+    )
+    _from_arg(p)
+
+
+def _from_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--from", dest="from_", action="append", default=[], metavar="D-n[,D-n]",
+        help="the decisions the stage comes from (repeatable)",
+    )
+
+
 def _parser() -> argparse.ArgumentParser:
     common: argparse.ArgumentParser = argparse.ArgumentParser(add_help=False)
     common.add_argument("--repo", type=Path, default=None)
@@ -6318,7 +6680,12 @@ def _parser() -> argparse.ArgumentParser:
         "--commit", action="append", default=[],
         help="on an event: a commit it stands for (repeatable); its files are stored",
     )
+    pa.add_argument(
+        "--next", default=None, metavar="TEXT",
+        help="on an event that says what we were on: the next step",
+    )
     _decision_args(pa)
+    _opening_args(pa)
     ps: argparse.ArgumentParser = sub.add_parser("start", parents=[common])
     ps.add_argument("ids", nargs="+", metavar="ID")
     ps.add_argument("--owner", default=None)
@@ -6413,6 +6780,10 @@ def _parser() -> argparse.ArgumentParser:
         help="make a decision an event or an event a decision (with --owner, --then "
         "and --because); the id stays",
     )
+    pt.add_argument(
+        "--correction", default=None, metavar="TEXT",
+        help="on a stage: a line beside its why and result, which are never changed",
+    )
     _decision_args(pt)
     pu: argparse.ArgumentParser = sub.add_parser("supersede", parents=[common])
     pu.add_argument("id")
@@ -6475,9 +6846,48 @@ def _parser() -> argparse.ArgumentParser:
     pz.add_argument("id")
     pz.add_argument("--sign-off", default=None)
     pz.add_argument("--ref", action="append", default=[])
+    pz.add_argument(
+        "--unchecked", default=None, metavar="WHY",
+        help="close without a checked result: why; the stage shows as not checked",
+    )
+    prs: argparse.ArgumentParser = sub.add_parser(
+        "stage-result",
+        parents=[common],
+        description="The result of stage ID. --file stores the draft and prints what "
+        "the ledger says of the records each sentence names; an agent that did not do "
+        "the work reads this and writes the verdicts; stage-close needs every one "
+        "`supported`. A closed stage without a checked result takes both, and its "
+        "why, with --afterwards.",
+    )
+    prs.add_argument("id")
+    drafts = prs.add_mutually_exclusive_group()
+    drafts.add_argument(
+        "--file", default=None, metavar="DRAFT",
+        help=f"a text file: at most {RESULT_MAX} lines, one sentence each, its "
+        "records at the end, as in `... released (T-5, D-3)`; clears the verdicts",
+    )
+    drafts.add_argument(
+        "--verdicts", default=None, metavar="FILE",
+        help="a text file, one line per sentence: supported, too strong: WHY, or "
+        "wrong: WHY; --who names who checked, not the author of the draft",
+    )
+    prs.add_argument(
+        "--turns", action="append", default=[], metavar="ID[,ID...]",
+        help=f"the turning points of the stage, at most {TURNS_MAX} (repeatable)",
+    )
+    prs.add_argument(
+        "--afterwards", action="store_true",
+        help="on a closed stage, until its result is checked",
+    )
+    prs.add_argument(
+        "--why", default=None, metavar="TEXT",
+        help="with --afterwards: why the stage was opened, when nothing says so",
+    )
+    _from_arg(prs)
     po: argparse.ArgumentParser = sub.add_parser("stage-open", parents=[common])
     po.add_argument("id")
     po.add_argument("--follows", default=None)
+    _opening_args(po)
     po.set_defaults(imported=False, legacy_id=None)  # for _check_names
     sub.add_parser(
         "stage-claim",
@@ -6603,6 +7013,7 @@ HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "recent": _cmd_recent,
     "render": _cmd_render,
     "stage-close": _cmd_stage_close,
+    "stage-result": _cmd_stage_result,
     "brief-check": _cmd_brief_check,
     "import": _cmd_import,
     "doctor": _cmd_doctor,

@@ -59,12 +59,14 @@ imported entries are exempt):
       --note is refused, imports exempt unless done or dropped (above); add
       stage "kind-topic" plans a stage:
       status planned, folder pm/stages/P-<n>-kind-topic/ with its subfolders,
-      recorded as ref; [--open] opens it at once, [--follows S-m] gives it a
+      recorded as ref; [--open] opens it at once and needs --why, --why-by and
+      --from as stage-open does, [--follows S-m] gives it a
       suffix letter, [--before S-n | --after S-n] place it among the planned
       stages)
       (add event: something happened or was said, and that is all: a title is
       enough, status done; [--commit HASH]... stores the files of commits that
-      need no task; rk find leaves events out)
+      need no task; [--next TEXT] the next step, when the title says what we
+      were on; rk find leaves events out)
   rk start ID [ID ...] [--owner NAME] [--branch NAME] [--desc TEXT]
       (several IDs: no --branch or --desc, any refusal refuses all;
       refused for an entry of a planned or shelved stage; lifecycle: start ->
@@ -132,6 +134,8 @@ imported entries are exempt):
       several IDs take only --owner, --stage, --note, --link and --ref)
       [--then WHAT]... [--then-task TITLE]... [--because TEXT]
       [--rejected TEXT]   (a decision only, one ID: replaces what is stored)
+      [--correction TEXT]   (a stage only, one ID: adds a line beside its why and
+      result, which are never changed)
   rk supersede ID TITLE --owner NAME --desc TEXT [--note T]
       [--link ID]... [--ref PATH]...   (--desc is required, as for add)
       [--then WHAT]... [--then-task TITLE]... [--because TEXT]
@@ -165,7 +169,10 @@ imported entries are exempt):
       [--type T] [--limit N]   (--file: entries whose traced files or refs name PATH)
   rk recent [-n N]
   rk render
-  rk stage-open S-n [--follows S-m]   (a planned stage gets the
+  rk stage-open S-n --why TEXT --why-by user|agent --from D-n[,D-n]
+      [--follows S-m]   (--why: one or two sentences, in the user's words when
+      they gave a reason, never changed later; --from: the decisions it comes
+      from, replaced ones too; a planned stage gets the
       next NN, its folder P-<n>-... is renamed, refs are rewritten; several
       stages may be open, also of one kind; stage-open, add stage --open and
       reopen of a stage claim it for the calling session, the first of
@@ -194,8 +201,18 @@ imported entries are exempt):
   rk stage-rename S-n kind-topic [--note TEXT]   (changes the
       kind-topic part of a title; folder and refs follow; a done stage needs
       --note)
-  rk stage-close S-n --sign-off D-m [--ref PATH]...
-      (runs the doctor checks of S-n first: refuses on a missing ref or
+  rk stage-result S-n --file DRAFT | --verdicts FILE --who NAME
+      [--turns ID[,ID...]]   (DRAFT: at most 5 lines, one sentence each, its
+      records at the end, as in "... released (T-5, D-3)"; prints what the
+      ledger says of each record; an agent that did not do the work writes one
+      line per sentence into FILE: supported (refused for a sentence without an
+      existing record), "too strong: WHY" or "wrong: WHY"; a new draft clears
+      them; --turns: at most 7 turning points)
+      [--afterwards [--why TEXT] [--from D-n[,D-n]]]   (on a closed stage,
+      until its result is checked)
+  rk stage-close S-n --sign-off D-m [--unchecked WHY] [--ref PATH]...
+      (needs a result with every sentence supported, or --unchecked;
+      runs the doctor checks of S-n first: refuses on a missing ref or
       stage folder, prints the soft findings, then closes; the hard checks
       run again under the ledger lock; then lists the events of the stage that
       may be decisions)

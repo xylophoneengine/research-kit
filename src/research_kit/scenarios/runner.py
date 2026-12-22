@@ -485,6 +485,8 @@ class Play:
     def rk_call(self, argv: list[str], who: str = "", sid: str = "",
                 cwd: Path | None = None, repo_flag: bool = True,
                 timeout: float = DEFAULT_TIMEOUT_S) -> Out:
+        if argv[:2] == ["add", "stage"] and "--open" in argv and "--why" not in argv:
+            argv = [*argv, *self.stage_origin()]
         cmd: list[str] = [sys.executable, "-I", str(self.rk_py), *argv]
         where: Path = cwd or self.repo
         if repo_flag and where == self.repo and "--repo" not in argv:
@@ -493,6 +495,22 @@ class Play:
             cmd += ["--who", who]
         rc, out, err, secs = self.run(cmd, where, self.env(None, sid), "", timeout)
         return Out(rc, out, err, secs, self.show(cmd), "")
+
+    def stage_origin(self) -> list[str]:
+        """What a stage that opens needs (T-508): a why, and a decision it comes from.
+        That one is E-1, an event made a decision, so that the decisions a scenario
+        logs keep their numbers from D-1."""
+        if b'"E-1"' not in self.ledger_bytes():
+            for argv in (
+                ["add", "event", "the scenario opens its stage"],
+                ["set", "E-1", "--type", "decision", "--owner", "lead", "--desc",
+                 "Setup of the scenario.", "--then", "nothing:setup", "--because",
+                 "setup"],
+            ):
+                o: Out = self.rk_call(argv, who="lead")
+                if o.rc != 0:
+                    raise ScenarioError(f"stage origin failed: {o.out}{o.err}")
+        return ["--why", "The scenario needs it.", "--why-by", "agent", "--from", "E-1"]
 
     def show(self, cmd: list[str]) -> str:
         text: str = shlex.join(cmd[2:] if cmd[:1] == [sys.executable] else cmd)
