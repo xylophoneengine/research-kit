@@ -1340,8 +1340,9 @@ def _words(skel: str) -> list[tuple[bool, str]]:
 
 
 class _Cmd:
-    """A simple command: its words, heredoc / here-string bodies, whether it also
-    reads from a file or descriptor (<, <&, <>), whether a redirection writes a file,
+    """A simple command: its words, heredoc / here-string bodies, whether its input may
+    be something else than them (<, <&, <>, 0>&3, a pipe, or a heredoc on another
+    descriptor: 3<<EOF), whether a redirection writes a file,
     the files its redirections write, the operators right before it, and (filled in
     later) its argv."""
 
@@ -1362,9 +1363,13 @@ def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]
     pipe: list[_Cmd] = []
     cur: _Cmd = _Cmd()
     redir: str = ""
+    fd: str = ""  # the descriptor before it: 3<<EOF, 2>&1
     for op, t in toks:
         if not op:
-            if redir in ("<", "<&", "<>") and t[:1] != DOC:
+            if redir[:1] == "<":  # a heredoc is <DOC<n>; its own descriptor is 0
+                doc: bool = redir == "<<<" or (redir == "<" and t[:1] == DOC)
+                cur.reads = cur.reads or not doc or fd.strip("0") != ""
+            elif redir and fd and not fd.strip("0"):
                 cur.reads = True
             if redir == "<<<":
                 cur.bodies.append(t)
@@ -1382,8 +1387,9 @@ def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]
                 cur.words.append(t)
             redir = ""
         elif "<" in t or ">" in t:
+            fd = ""
             if cur.words and cur.words[-1].isascii() and cur.words[-1].isdigit():
-                cur.words.pop()  # 2>&1: the fd number is no word
+                fd = cur.words.pop()  # 2>&1: the fd number is no word
             redir = t
         else:
             redir = ""
@@ -1391,6 +1397,7 @@ def _pipelines(toks: list[tuple[bool, str]], docs: list[str]) -> list[list[_Cmd]
                 pipe.append(cur)
                 cur = _Cmd()
             cur.ops.append(t)
+            cur.reads = cur.reads or t in ("|", "|&")
             if t not in ("|", "|&") and pipe:
                 pipes.append(pipe)
                 pipe = []
@@ -1699,9 +1706,12 @@ def _py_tree(text: str) -> ast.AST | None:
 def _py_harmless(text: str) -> bool:
     """Python code that can read and write files and print, but start no program,
     delete nothing and reach no other name: only PY_MODULES, PY_FROM and PY_ATTRS, no
-    PY_REACH (an allowlist: what it does not know is not harmless)."""
+    PY_REACH (an allowlist: what it does not know is not harmless). Not with an
+    encoding line: Python then reads other text than ast does here."""
     tree: ast.AST | None = _py_tree(text)
-    if tree is None:
+    if tree is None or any(
+        re.search(r"coding[:=]", ln) for ln in text.split("\n")[:2]
+    ):
         return False
     for n in ast.walk(tree):
         if isinstance(n, ast.Import):
@@ -1750,7 +1760,8 @@ def _py_starts(text: str) -> list[str]:
 def _harmless(c: _Cmd) -> bool:
     """`c` runs nothing that its line wrote or that a heredoc holds: SHOWS, a printing
     sed -n, or an isolated Python (-I: no module from the folder) whose only input is
-    harmless code. No assignment, wrapper or path before the command word."""
+    one heredoc of harmless code (not `reads`: zsh feeds a pipe and a heredoc both to
+    it). No assignment, wrapper or path before the command word."""
     w: list[str] = c.words
     if not w or w != c.argv:
         return False
@@ -1758,8 +1769,8 @@ def _harmless(c: _Cmd) -> bool:
         return True
     return (
         bool(PY.fullmatch(w[0])) and w[1:] in (["-I"], ["-I", "-"]) and not c.reads
-        and bool(c.bodies)
-        and all(isinstance(b, _Raw) and _py_harmless(b) for b in c.bodies)
+        and len(c.bodies) == 1 and isinstance(c.bodies[0], _Raw)
+        and _py_harmless(c.bodies[0])
     )
 
 
@@ -1956,8 +1967,9 @@ class _Judge:
                 self.line(ln, depth + 1)
             except _TooDeep:
                 raise
-            except _Unreadable as e:
-                self.unread = self.unread or str(e)
+            except _Unreadable as e:  # agent.run("it's done") is no command
+                if re.search(BIG_DEL, ln, re.A):
+                    self.unread = self.unread or str(e)
         try:
             self.line(text, depth + 1, live=True)
         except _TooDeep:

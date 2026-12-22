@@ -536,6 +536,23 @@ for p in 'import os' 'import shutil as s' 'from pathlib import os' 'import pathl
   'import sys; sys.modules' 'Path("d").rmdir()' $'match Path("f"):\n case Path(unlink=u): u()' 'from json import *' 'x ='; do
   t deny "$(hp $'rm f\n"y""")\n'"$p"$'\nprint("""x"')"; t ask "$(hp "$TR"$'\n"y""")\n'"$p"$'\nprint("""x"')"
 done
+# ... and when Python can get other code than its heredoc: piped in (zsh feeds the pipe and the
+# heredoc to it), the heredoc on another descriptor, another descriptor put on its input
+RMA=$'\nimport os\nos.remove(\'f\')\nA\n'
+for a in "cat <<'A' | python3 -I - <<'B'" "cat <<'A' |& python3 -I - <<'B'" "tee n.py <<'A' | python3 -I - <<'B'" \
+  "grep . <<'A' | python3 -I - <<'B'" "cat <<'A' | python3 -I - 3<<'B'" "cat <<'A' | python3 -I - 3>&0 <<'B' 0>&3"; do
+  t deny "$a$RMA"$'print(1)\nB'
+done
+for h in "python3 -I - 3<<'EOF'" "(cd .; python3 -I - 3<<'EOF')" "python3 -I - <<'EOF' 0>&3" "python3 -I - <<'EOF' 0<>n.py" \
+  "cat n.py | python3 -I - <<'EOF'"; do
+  t deny "$(hp 'rm f' '' "$h")"
+done
+t deny "$(hp 'rm f' $'print(1)\nB' "python3 -I - <<'EOF' <<'B'")"
+t none "$(hp 'rm f' '' "python3 -I - 0<<'EOF' 2>&1")"
+# ... and when an encoding line makes Python read the text differently
+for c in $'# coding: unicode_escape\n' $'#!x\n# -*- coding=utf-7 -*-\n'; do
+  t deny $'python3 -I - <<\'EOF\'\n'"$c"$'# \\x0aimport os; os.remove(\'f\')\nEOF'
+done
 # a program the code starts is judged as a command (it passed before)
 for p in "os.system('X')" "os.popen('X')" "subprocess.run('X', shell=True)" "subprocess.check_output(['sh', '-c', 'X'])" \
   "s.Popen('X')" "system('X')"; do
@@ -543,6 +560,11 @@ for p in "os.system('X')" "os.popen('X')" "subprocess.run('X', shell=True)" "sub
 done
 t deny $'python3 - <<\'EOF\'\nsubprocess.run(["rm", "-r", p], check=True)\nEOF'
 t none $'python3 - <<\'EOF\'\nsubprocess.run(["git", "log", "-S", "rm f"], check=True)\nEOF'
+# ... text that only fails to read as a command asks when it holds a delete word, else it passes
+for p in "agent.run(\"it's done\")" "llm.call(\"don't do this\")" "db.call(\"SELECT 'a FROM b\")"; do
+  t none $'python3 - <<\'EOF\'\n'"$p"$'\nEOF'
+done
+t ask $'python3 - <<\'EOF\'\nos.system("echo \'a; rm f")\nEOF'
 # A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays
 t ask 'git worktree remove w'; ta deny 'git worktree remove w'; t ask 'git -C r worktree remove ../w'
 t deny 'git worktree remove --force w'; t deny 'git worktree remove -f w'; t deny 'git worktree prune'

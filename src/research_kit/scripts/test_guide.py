@@ -256,6 +256,7 @@ def test_codex_parts_name_the_codex_way() -> None:
         between: str = text.split("## Prepare")[1].split("## Resume")[0]
         assert "an agent's message is normal work" in between, name
         assert "give the user the compact line again" in between, name
+        assert "a break or a new session is another case" in between, name
     assert "compare `rk recent` with the handoff file" in comp  # Resume on Codex
     assert "Instructions for this summary" not in comp
     assert "numbered options" in rk(["guide", "waste", "--for", "codex"])[1]
