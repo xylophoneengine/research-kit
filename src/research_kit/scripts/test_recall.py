@@ -738,8 +738,6 @@ def test_hook_paths_never_load_the_semantic_modules() -> None:  # arch3 R2, D-30
         try:
             assert recall.pointers(repo, S2, PROMPT)
             assert recall.session_block(repo, S1, "start", 9500)
-            got: dict[str, object] = recall.find_data(repo, "viewer read only", 20)
-            assert got["hits"] and got["backend"] in ("fts5", "scan"), got
             assert ok(repo, "index", "status").startswith("index: ")
         finally:
             recall._sibling = real
@@ -793,6 +791,28 @@ def test_find_fuses_with_a_ready_provider() -> None:  # arch3 R5, R13
         assert said[at["DF-1"] + 2] == "  ranks: word - meaning 2 cos 0.900", said
         assert said[at["D-9"] + 2] == "  ranks: word - meaning 1 cos 0.950", said
         assert said[-1] == f"backend: {got['backend']}", said
+
+
+def test_viewer_search_blends_as_find_does() -> None:  # D-668
+    """find_data (the viewer's /api/find) is what `rk find --json` prints, with the
+    matches by meaning; when they cannot run it is the word answer, and nothing on
+    stderr: the server would repeat the line at every key."""
+    with repo_dir() as repo:
+        seeded(repo)
+        q: str = "keep the event log"
+        words: dict[str, object] = recall.find_data(repo, q, 20)
+        key_set(repo)
+        with semantic_stubs(repo, {"D-9": 0.95, "DF-1": 0.9}):
+            got: dict[str, Any] = recall.find_data(repo, q, 20)
+            assert got == json.loads(ok(repo, "find", q, "--json", "--limit", "20"))
+        assert got["backend"].endswith("+vec:" + MODEL), got["backend"]
+        assert "DF-1" in [h["id"] for h in got["hits"]], got  # no word in common
+        for why, fail in (("model files missing", ""), ("", "load"), ("", "provider")):
+            err: io.StringIO = io.StringIO()
+            with semantic_stubs(repo, {"D-9": 0.95}, why, fail), \
+                    contextlib.redirect_stderr(err):
+                assert recall.find_data(repo, q, 20) == words, (why, fail)
+            assert err.getvalue() == "", err.getvalue()
 
 
 def test_find_with_the_key_but_no_fusion_says_why() -> None:  # arch3 R6, R13

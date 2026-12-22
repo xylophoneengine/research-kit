@@ -1139,15 +1139,18 @@ def _events_left_out(con: sqlite3.Connection, text: str, stage: str = "") -> int
     ))
 
 
-def _semantic(repo: Path, con: sqlite3.Connection) -> tuple[Provider | None, str]:
+def _semantic(
+    repo: Path, con: sqlite3.Connection, quiet: bool = False
+) -> tuple[Provider | None, str]:
     """(provider, model) when pm/config.json names a semantic setup that is
     ready and, after embedding up to 64 missing entries, every entry has a
     fresh vector (D-349: a partial vector list would lift the oldest entries);
     (None, the reason) when not, the reason also as one stderr line when the
     user can fix it: packages missing or broken, model folder, unknown setup
-    (D-356: never on a machine that cannot run the runtime); (None, "") without
-    the key or with an unreadable config (D-250: nothing loaded). Only
-    `_cmd_find` calls it: the hooks and the viewer stay word-only (D-303)."""
+    (D-356: never on a machine that cannot run the runtime) and not `quiet`;
+    (None, "") without the key or with an unreadable config (D-250: nothing
+    loaded). rk find and the viewer's search use it (D-668), the hooks never
+    do (D-303)."""
     led: ModuleType = _ledger()
     try:
         setup: object = led.read_config(repo).get("semantic")
@@ -1157,8 +1160,9 @@ def _semantic(repo: Path, con: sqlite3.Connection) -> tuple[Provider | None, str
         return None, ""
 
     def hint(why: str) -> None:  # the word answer says why meaning is missing (DB-206)
-        print(f"semantic: word results only ({why}); rk semantic status",
-              file=sys.stderr)
+        if not quiet:
+            print(f"semantic: word results only ({why}); rk semantic status",
+                  file=sys.stderr)
 
     try:
         folder: Path | None
@@ -1184,6 +1188,34 @@ def _semantic(repo: Path, con: sqlite3.Connection) -> tuple[Provider | None, str
         return None, why
 
 
+def _blended(
+    repo: Path, con: sqlite3.Connection, text: str, types: tuple[str, ...] = (),
+    inforce_only: bool = False, stage: str = "", sid: str = "", events: bool = False,
+    quiet: bool = False,
+) -> tuple[list[Line], str, str]:
+    """(find_lines with the matches by meaning, the backend, why there are none:
+    "" when they are in or nobody asked for them)."""
+    provider, said = _semantic(repo, con, quiet)
+    failed: list[str] = []
+
+    def guarded(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
+        assert provider is not None
+        try:
+            return provider(query, docs)
+        except Exception as e:  # rkindex falls back to words; say why
+            failed.append(clip(str(e) or type(e).__name__, 200))
+            raise
+
+    found: list[Line] = find_lines(
+        con, text, types, inforce_only, stage, sid, guarded if provider else None,
+        events,
+    )
+    backend: str = _index().backend(con)
+    if any(x.meaning for x in found):
+        return found, f"{backend}+vec:{said}", ""
+    return found, backend, failed[0] if failed else "" if provider else said
+
+
 def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
     """What `rk find --json --limit <limit> -- <text>` prints, returned (the
     viewer's /api/find); no type, stage or in-force filter."""
@@ -1191,11 +1223,11 @@ def find_data(repo: Path, text: str, limit: int) -> dict[str, object]:
     con: sqlite3.Connection = ix.open_index(repo)
     try:
         own: bool = bool(_ledger().own_event(repo))
-        found: list[Line] = find_lines(
-            con, text, sid=_ledger().session_id(), events=own
+        found, backend, _why = _blended(
+            repo, con, text, sid=_ledger().session_id(), events=own, quiet=True
         )
         left: int = 0 if own else _events_left_out(con, text)
-        return _json_block(found, limit, ix.backend(con), events=left)
+        return _json_block(found, limit, backend, events=left)
     finally:
         con.close()
 
@@ -1246,33 +1278,16 @@ def _cmd_find(a: argparse.Namespace) -> int:
     con: sqlite3.Connection = ix.open_index(repo)
     try:
         text: str = " ".join(a.text)
-        provider, said = _semantic(repo, con)
-        failed: list[str] = []
-
-        def guarded(query: str, docs: list[tuple[str, str]]) -> list[tuple[str, float]]:
-            assert provider is not None
-            try:
-                return provider(query, docs)
-            except Exception as e:  # rkindex falls back to words; say why
-                failed.append(clip(str(e) or type(e).__name__, 200))
-                raise
-
         own: bool = bool(_ledger().own_event(repo))
-        found: list[Line] = find_lines(
-            con, text, (a.type,) if a.type else (), a.in_force, a.stage or "",
-            _sid(a), guarded if provider else None, own,
+        found, backend, why = _blended(
+            repo, con, text, (a.type,) if a.type else (), a.in_force,
+            a.stage or "", _sid(a), own,
         )
         note_search(repo, _sid(a))
         left: int = (
             0 if own or a.type or a.in_force
             else _events_left_out(con, text, a.stage or "")
         )
-        backend: str = ix.backend(con)
-        why: str = ""  # key set, no blend: --explain says why
-        if any(x.meaning for x in found):
-            backend += f"+vec:{said}"
-        elif failed or not provider:
-            why = failed[0] if failed else said
         _print_lines(
             found, a.limit, backend, a.json, text, a.explain,
             "(--limit 0: all; --explain: matched terms)", semantic=why, events=left,

@@ -72,8 +72,9 @@ T-3 running 0.80 Fit the temperature drift model per buoy [S-2]
 
 ## Meaning-based search (optional)
 
-Off unless you turn it on. It adds meaning to `rk find` only, so a question
-finds a decision that shares no word with it; the hooks stay word-based.
+Off unless you turn it on. It adds meaning to `rk find` and to the viewer's
+search, so a question finds a decision that shares no word with it; the hooks
+stay word-based.
 Install the `semantic` extra ([install.md](install.md)), then in the project:
 
 - `rk semantic on` downloads a small English model once per machine (about

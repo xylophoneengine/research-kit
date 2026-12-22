@@ -3550,6 +3550,34 @@ def test_api_find() -> None:
         assert status == 200 and odd["hits"] == [], (status, odd)
 
 
+def test_two_requests_at_once_get_a_whole_module() -> None:
+    """T-556: the first requests of a page come together; the second must not get
+    a module that the first is still loading."""
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "slow.py").write_text(
+            "import time\ntime.sleep(0.2)\nready = 1\n", encoding="utf-8"
+        )
+        real: str = str(ui.__file__)
+        got: list[bool] = []
+
+        def ask() -> None:
+            got.append(hasattr(ui._load_ledger("rk_slow", "slow.py"), "ready"))
+
+        ui.__file__ = str(Path(d) / "ui.py")
+        try:
+            asks: list[threading.Thread] = [
+                threading.Thread(target=ask) for _ in range(4)
+            ]
+            for t in asks:
+                t.start()
+            for t in asks:
+                t.join()
+        finally:
+            ui.__file__ = real
+            sys.modules.pop("rk_slow", None)
+        assert got == [True] * 4, got
+
+
 def test_api_find_leaves_stdout_alone() -> None:
     """DB-132: stdout is process-wide, so a search must never swap it (another
     request printing at that moment would be lost, or end up in the answer)."""

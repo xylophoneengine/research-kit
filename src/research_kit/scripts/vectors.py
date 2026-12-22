@@ -11,6 +11,7 @@ embedded again. Loaded by the kit as `rk_vectors`.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import operator
@@ -52,6 +53,7 @@ def _floats(blob: bytes) -> array[float]:
     return a
 
 
+@functools.lru_cache(maxsize=1)  # the viewer asks at every pause of the typing
 def load(folder: Path) -> Embed:
     """The embedder of the model in `folder` (the model repo's layout): tokens
     cut at MAX_TOKENS, mean pooling over the attention mask, the 2_Dense layer,

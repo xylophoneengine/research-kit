@@ -91,21 +91,29 @@ class ThreadingHTTPServer(http.server.ThreadingHTTPServer):
     request_queue_size: int = 128
 
 
+# requests run at the same time and a module may load another one: no request gets
+# a half-loaded module
+LOAD_LOCK: threading.RLock = threading.RLock()
+# searches by meaning in turn: ten at once took 6 s, ten in a row take 1 s
+FIND_LOCK: threading.Lock = threading.Lock()
+
+
 def _load_ledger(name: str = "rk_ledger", file: str = "ledger.py") -> ModuleType:
     """`file` next to this file: python3 -I drops the script dir from sys.path."""
-    if name in sys.modules:
-        return sys.modules[name]
-    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        name, Path(__file__).with_name(file)
-    )
-    assert spec is not None and spec.loader is not None
-    mod: ModuleType = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod  # dataclasses look the module up here
-    spec.loader.exec_module(mod)
-    load: object = getattr(mod, "LOAD", None)
-    if isinstance(load, list):  # story.py, recall.py load through it (DB-199)
-        load[:] = [_load_ledger]
-    return mod
+    with LOAD_LOCK:
+        if name in sys.modules:
+            return sys.modules[name]
+        spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+            name, Path(__file__).with_name(file)
+        )
+        assert spec is not None and spec.loader is not None
+        mod: ModuleType = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod  # dataclasses look the module up here
+        spec.loader.exec_module(mod)
+        load: object = getattr(mod, "LOAD", None)
+        if isinstance(load, list):  # story.py, recall.py load through it (DB-199)
+            load[:] = [_load_ledger]
+        return mod
 
 
 ledger: ModuleType = _load_ledger()
@@ -384,9 +392,10 @@ def _find_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
         return 400, {"error": "expected limit 1 to 100"}
     recall: Any = _load_ledger("rk_recall", "recall.py")
     try:  # DB-132: returned, not printed: stdout is process-wide, a lock is not
-        data: dict[str, Any] = recall.find_data(
-            repo, " ".join(texts[0].split()), int(limits[0]) if limits else 10
-        )
+        with FIND_LOCK:
+            data: dict[str, Any] = recall.find_data(
+                repo, " ".join(texts[0].split()), int(limits[0]) if limits else 10
+            )
     except recall.RecallError as e:
         return 500, {"error": str(e) or "find failed"}
     return 200, data
