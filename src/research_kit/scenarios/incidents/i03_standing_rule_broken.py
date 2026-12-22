@@ -4,9 +4,9 @@
 # plan goes against it. All content invented.
 #
 # Mechanism (design v2 1.2): (a) the rule is a pinned decision (`--pin`): the start
-# brief lists it under `pinned:` (C12); a prompt that plans against it, in other words,
-# gets a [rk recall] pointer (C14); `rk find merge commit` finds it first (C7), and
-# `rk inforce` lists it.
+# brief lists it under `pinned:` (C12); a prompt that plans against it and names its
+# subject (a strong match, D-640) gets a [rk recall] pointer (C14); `rk find merge
+# commit` finds it first (C7), and `rk inforce` lists it.
 # STRETCH, not steps here (the design marks them stretch and nothing builds them
 # today; a step would fail for ever and block the XPASS flip): (b) the teammate brief
 # (`rk inforce --task T-n`, R-7) and (c) a shell command pointer for pinned decisions
@@ -46,24 +46,21 @@ SCENARIO = {
          "stdin": {"hook_event_name": "SessionStart", "source": "startup"},
          "expect": {"exit": 0, "out_has": ["[rk brief]", "pinned:"],
                     "out_re": [r"^- D-1 user"], "out_bytes_max": 9500}},
-        # C14 (a): another fresh session plans against the rule, in other words
+        # C14 (a): another fresh session plans against the rule and names its subject
         {"do": "hook", "as": "C", "name": "prompt",
          "stdin": {"hook_event_name": "UserPromptSubmit",
-                   "prompt": "Team plan: one expert, four seniors, two critics. "
-                             "Each one works in a worktree and the lead merges "
-                             "all results into dev."},
+                   "prompt": "Each one commits in a worktree, then the lead makes "
+                             "one merge commit into the dev branch."},
          "expect": {"exit": 0, "out_has": ["[rk recall]"],
                     "out_re": [r"^- D-1 \[pin\] user"], "out_lacks": ["- D-2 "],
                     "out_bytes_max": 700}},
-        # D-243: a pinned decision is pointed at again even where the start block
-        # showed it (session B got it in its brief above), marked [pin]
+        # D-640: a pin is not repeated on messages: session B got D-1 in its brief
+        # above, so the same words from B bring nothing about it
         {"do": "hook", "as": "B", "name": "prompt",
          "stdin": {"hook_event_name": "UserPromptSubmit",
-                   "prompt": "Team plan: one expert, four seniors, two critics. "
-                             "Each one works in a worktree and the lead merges "
-                             "all results into dev."},
-         "expect": {"exit": 0, "out_has": ["[rk recall]"],
-                    "out_re": [r"^- D-1 \[pin\] user"], "out_lacks": ["- D-2 "],
+                   "prompt": "Each one commits in a worktree, then the lead makes "
+                             "one merge commit into the dev branch."},
+         "expect": {"exit": 0, "out_lacks": ["- D-1 ", "- D-2 "],
                     "out_bytes_max": 700}},
         # C7: the rule is found by its own topic
         {"do": "rk", "as": "C", "argv": ["find", "merge commit"],

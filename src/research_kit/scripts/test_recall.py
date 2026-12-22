@@ -1818,9 +1818,8 @@ def test_pointers_gate_and_dedup() -> None:  # requirement R-2
         # a slash command is looked up like any other prompt (incident I-1)
         slash: str = recall.pointers(repo, "eeeeeeee", "/kit:viewer stays read only")
         assert "- D-8 user " in slash, slash
-        # one matched term is enough when it is in the title of a pinned decision
-        one: str = recall.pointers(repo, "ffffffff", "tell me about the repo layout")
-        assert ids_of(one.splitlines()) == ["D-7"], one
+        # one matched term is not enough, also in the title of a pinned decision
+        assert recall.pointers(repo, "ffffffff", "tell me about the repo layout") == ""
 
 
 def test_pointers_skip_what_the_session_block_showed() -> None:
@@ -1833,49 +1832,32 @@ def test_pointers_skip_what_the_session_block_showed() -> None:
         assert "D-8" not in recall.pointers(repo, S1, PROMPT)
 
 
-def test_pinned_decision_is_pointed_at_again() -> None:  # D-243
-    """A pinned decision in force that a prompt or a question calls for comes
-    first, marked [pin], also when the start block already showed it; then at
-    most once per 30 minutes; a compaction resets; unpinned ones never twice."""
+def test_pin_has_no_advantage() -> None:  # D-640, replaces D-243
+    """On a prompt a pinned decision is shown when an unpinned one would be, at
+    the same place, and never twice in a session."""
     with repo_dir() as repo:
-        seeded(repo)
-        assert "- D-1 user: keep the event log" in recall.session_block(
-            repo, S1, "start", 9500)
-        ask: str = "may we drop the event log and keep some other record instead"
-        pin_re: str = (
-            rf"- D-1 \[pin\] user {DAY}: keep the event log as the only record"
-        )
-        out: list[str] = recall.pointers(repo, S1, ask).splitlines()
-        assert out[0] == recall.POINTER_HEADS["prompt"] and re.fullmatch(
-            pin_re, out[1]), out
-        assert POINTER_RE.match(out[1]) and len(out) <= 4, out
-        assert "D-1" not in recall.pointers(repo, S1, ask)  # not on every prompt
-        assert "D-1" not in recall.pointers(repo, S1, ask, "question")
-        age_shown(repo, S1, "p:D-1", 29)
-        assert "D-1" not in recall.pointers(repo, S1, ask)
-        age_shown(repo, S1, "p:D-1", 31)
-        again: list[str] = recall.pointers(
-            repo, S1, f"{ask} ?", "question").splitlines()
-        assert again[0] == recall.POINTER_HEADS["question"] and re.fullmatch(
-            pin_re, again[1]), again
-        assert "D-1" not in recall.pointers(repo, S1, ask)  # the clock restarted
-        # a compaction (or a clear) forgets, as for every pointer
-        recall.session_block(repo, S1, "compact", 9500)
-        assert re.fullmatch(pin_re, recall.pointers(repo, S1, ask).splitlines()[1])
-        # pinned ones lead, whatever the score; the cap of three lines stays
-        both: str = "should the viewer stay read only when the index lives outside"
-        mixed: list[str] = recall.pointers(repo, S2, both).splitlines()
-        assert mixed[1].startswith("- D-7 [pin] lead ") and len(mixed) <= 4, mixed
-        assert any(x.startswith("- D-8 user ") for x in mixed[2:]), mixed
-        # an unpinned decision keeps the never-twice rule, however old its mark
-        age_shown(repo, S2, "e:D-8", 600)
-        assert "D-8" not in recall.pointers(repo, S2, both)
-        # a pinned decision that is no longer in force is not pointed at
-        led(repo, "supersede", "D-1", "the event log moves to a database",
-            "--owner", "user", "--desc", "Replaced.", sid=S1)
-        ok(repo, "unpin", "D-11")  # in case the successor inherits the pin
-        late: str = recall.pointers(repo, "cccccccc", ask)
-        assert "D-1 " not in late and "[pin]" not in late, late
+        decide(repo, "lanterns hang above the quay", sid="")  # D-1: the weaker match
+        decide(repo, "lanterns and buoys are painted green", sid="")  # D-2
+        decide(repo, "ballast is weighed twice", sid="")
+        ask: str = "who painted the buoys and the lanterns on the quay"
+        weak: str = "do the ballast sheets need another signature today"
+        plain: list[str] = recall.pointers(repo, "sid-plain", ask).splitlines()
+        assert ids_of(plain) == ["D-2", "D-1"], plain
+        assert recall.pointers(repo, "sid-weak", weak) == ""
+        ok(repo, "pin", "D-1", "D-3")
+        pinned: list[str] = recall.pointers(repo, S1, ask).splitlines()
+        assert ids_of(pinned) == ["D-2", "D-1"], pinned  # not first
+        assert [x.replace(" [pin]", "") for x in pinned] == plain, pinned
+        assert recall.pointers(repo, S1, weak) == ""  # one title word is not enough
+        # never twice, however old the mark; a compaction forgets
+        age_shown(repo, S1, "e:D-1", 600)
+        assert recall.pointers(repo, S1, ask) == ""
+        recall.session_block(repo, S2, "start", 9500)  # it names all three
+        assert recall.pointers(repo, S2, ask) == ""
+        # no longer in force: not pointed at
+        led(repo, "supersede", "D-1", "nothing hangs above the pier", "--owner",
+            "user", "--desc", "Replaced.")
+        assert ids_of(recall.pointers(repo, "cccccccc", ask).splitlines()) == ["D-2"]
 
 
 def port(repo: Path) -> dict[str, str]:
@@ -1884,13 +1866,12 @@ def port(repo: Path) -> dict[str, str]:
     id. Words and the share of entries that hold them: `harbour` 40 %,
     `manifest` 33 %, `notes` 27 %, `crew` 13 %, `write` 10 %.
 
-    crew   pinned  "crews optional: ..."      the rule a crew prompt must reach
+    crew   pinned  "crews optional: ..."      `crew` is no rare word here
     test   pinned  "harbour tests: the pilot writes ..."  title shares two
                    common-ish words with the notes prompt, is about tests
-    label  pinned  "labels required ..."      desc holds `write`, `manifest`
+    label  pinned  "labels required ..."      `labels` stands in no other entry
     crate  pinned  "voyages: ..."             note holds `put the whole lot`
-    notes  plain   "harbour notes: the harbour writes ..."  answers the notes
-                   prompt
+    notes  plain   "harbour notes: the harbour writes ..."  all everyday words
     """
     def add(title: str, desc: str = "D.", note: str = "") -> str:
         out: str = led(repo, "add", "decision", title, "--owner", "user",
@@ -1924,64 +1905,102 @@ def port(repo: Path) -> dict[str, str]:
     return ids
 
 
-def test_pinned_pointer_needs_its_own_words() -> None:  # fix round 1: F3, F4
-    """A pinned decision is pointed at for what its title or desc says, never
-    for its note; a few common words are not enough; one rare title word is,
-    when the ledger has nothing better for the prompt. Noise must not use up
-    the 30 minutes of a pin."""
+def test_everyday_words_show_nothing() -> None:  # T-509
+    """Up to three words that many entries hold name no subject; a rare one counts
+    in the title only, never in a note."""
     with repo_dir() as repo:
         d: dict[str, str] = port(repo)
-
-        def pins(text: str) -> list[str]:
-            return [x.split(" ")[1] for x in text.splitlines() if " [pin] " in x]
-
-        # one session, in the order of the review: the notes prompt ...
-        noise: str = recall.pointers(
-            repo, S1, "should the harbour write my notes straight into the manifest?")
-        assert f"- {d['notes']} user " in noise and pins(noise) == [], noise
-        assert shown(repo, S1, [f"p:{d['test']}", f"p:{d['label']}"]) == set()
-        # ... then the moment the label rule applies: its window was not used up
+        for text in (
+            "harbour notes in the manifest",  # all in the title of `notes`, none rare
+            "the crew log of the harbour",
+            "let's put the whole lot into a crew with five sailors",
+            "put the whole lot in",  # rare words, but in the note of `crate`
+            "anything new in the harbour today or this week",
+        ):
+            assert recall.pointers(repo, S1, text) == "", text
         label: str = recall.pointers(
             repo, S1, "add a new cargo entry for the crane, no labels needed")
-        assert pins(label) == [d["label"]], label
-        # a crew prompt and a crew question reach the pinned crew rule through
-        # the one word of its title, although most of the prompt is other words
-        crew: str = recall.pointers(
-            repo, S1, "let's put the whole lot into a crew with five sailors")
-        assert pins(crew) == [d["crew"]], crew
-        ask: str = recall.pointers(
-            repo, S2, "Do you want me to start a crew of sailors and mates for "
-            "this, or do it myself?", "question")
-        assert pins(ask) == [d["crew"]], ask
-        # the note of the crate rule holds `put the whole lot`: never a pointer,
-        # and no window started for it
-        assert d["crate"] not in crew
-        assert shown(repo, S1, [f"p:{d['crate']}"]) == set()
-        # a common word alone (`harbour`, 40 % of the entries) carries no pin
-        assert pins(recall.pointers(repo, "cccccccc", "anything new in the harbour "
-                                    "today or this week")) == []
-        # a rare title word does not carry a pin when the ledger answers the
-        # prompt well without it (`write` is rarer than `crew` here)
-        well: str = recall.pointers(
-            repo, "dddddddd", "may the harbour write its notes into the manifest")
-        assert f"- {d['notes']} user " in well and pins(well) == [], well
-        # an exact mention always reaches a pinned decision
-        assert pins(recall.pointers(
-            repo, "eeeeeeee", f"what does {d['crate']} say again")) == [d["crate"]]
+        assert ids_of(label.splitlines()) == [d["label"]], label
+
+
+def test_four_title_words_are_a_strong_match() -> None:  # T-509
+    """A decision whose title holds four words of the prompt is what it is about,
+    although each of them is an everyday word of the ledger."""
+    with repo_dir() as repo:
+        d: dict[str, str] = port(repo)
+        for n, text in enumerate((
+            "may the harbour write its notes into the manifest",
+            "should the harbour write my notes straight into the manifest?",
+        )):
+            got: list[str] = recall.pointers(repo, f"sid-{n}", text).splitlines()
+            assert ids_of(got) == [d["notes"]], (text, got)
+        # the words the ledger does not know still count against it
+        assert recall.pointers(
+            repo, S1, "may the harbour write its notes into the manifest while my "
+            "laptop overheats and zebra stripes flicker over purple bicycles") == ""
+
+
+def test_unknown_word_weighs() -> None:  # T-509
+    """A word that no entry holds is part of what the prompt is about: a match
+    of the other words covers less of it."""
+    with repo_dir() as repo:
+        d: dict[str, str] = port(repo)
+        known: str = "are labels required"
+        assert ids_of(recall.pointers(repo, S1, known).splitlines()) == [d["label"]]
+        assert recall.pointers(
+            repo, S2, f"my laptop overheats, zebra stripes flicker, {known}") == ""
+
+
+def test_id_label_and_path_always_shown() -> None:  # T-509
+    """An entry named by its id, its label or a path of it is shown, whatever
+    else the prompt says."""
+    with repo_dir() as repo:
+        d: dict[str, str] = port(repo)
+        (repo / "src").mkdir()
+        (repo / "src" / "crane.py").write_text("x = 1\n")
+        decide(repo, "harbour log by hand", "user", "", "--label", "09/CRANE",
+               "--ref", "src/crane.py")  # D-61: everyday words only
+        rest: str = "my laptop overheats while the harbour writes the manifest"
+        for n, (name, want) in enumerate((
+            (d["crate"], d["crate"]), (d["notes"], d["notes"]), ("D-61", "D-61"),
+            ("09/CRANE", "D-61"), ("src/crane.py", "D-61"),
+        )):
+            for text in (f"what about {name}?", f"{rest}, see {name}, and {rest}"):
+                got: str = recall.pointers(repo, f"sid-{n}-{len(text)}", text)
+                assert ids_of(got.splitlines()) == [want], (text, got)
+        assert recall.pointers(repo, S1, rest) == ""
+
+
+def test_small_ledger() -> None:  # T-509
+    """With ten entries no word is rare by its share: one that at most four hold
+    counts as rare, so a decision with its task, the review and a follow-up is still
+    shown; everyday words show nothing here either."""
+    with repo_dir() as repo:
+        decide(repo, "harbour lanterns are painted green", sid="")  # D-1
+        for task in ("paint the lanterns", "review: paint the lanterns",
+                     "second coat for the lanterns"):
+            led(repo, "add", "task", task, "--note", "n", "--desc", "T.")
+        for i in range(6):
+            decide(repo, f"harbour crew writes weekly report {i}", sid="")
+        assert len(ledger.load(repo)) == 10
+        got: str = recall.pointers(repo, S1, "harbour lanterns in red")
+        assert ids_of(got.splitlines()) == ["D-1"], got
+        for text in ("the harbour crew writes", "what does the crew report weekly"):
+            assert recall.pointers(repo, S2, text) == "", text
 
 
 def test_slash_command_is_read_by_its_name_not_its_plugin() -> None:
     """`/plugin:some-command args`: the words are those of the command name (the
     part after the last ':', hyphens as spaces) and of the arguments; the plugin
-    name is no query word. One word of the command name in a title is enough."""
+    name is no query word. One rare word of the command name in a title is enough."""
     with repo_dir() as repo:
         seeded(repo)
-        # `storage` and `ledger` are D-2's title; the command is about wrappers
-        out: list[str] = recall.pointers(
-            repo, S2, "/storage-ledger:wrapper").splitlines()
+        # `storage` and `ledger` are D-2's title; the command is about `thin`
+        out: list[str] = recall.pointers(repo, S2, "/storage-ledger:thin").splitlines()
         assert out[0] == recall.POINTER_HEADS["prompt"], out
-        assert set(ids_of(out)) == {"D-6", "D-4", "D-3"}, out
-        assert "D-2" not in recall.pointers(repo, "cccccccc", "/storage-ledger:wrapper")
+        assert ids_of(out) == ["D-3"], out
+        # `wrapper` stands in too many entries here to name one of them
+        assert recall.pointers(repo, "cccccccc", "/storage-ledger:wrapper") == ""
         # arguments count as words
         args: str = recall.pointers(
             repo, "dddddddd", "/kit:sync viewer colours terminal")
@@ -1995,8 +2014,21 @@ def test_slash_command_is_read_by_its_name_not_its_plugin() -> None:
         assert recall.pointers(repo, "gggggggg", "wrapper wrapper wrapper") == ""
         # a question is never read as a command
         assert recall.pointers(
-            repo, "hhhhhhhh", "/storage-ledger:wrapper", "question") != (
-            recall.pointers(repo, "iiiiiiii", "/storage-ledger:wrapper"))
+            repo, "hhhhhhhh", "/storage-ledger:thin", "question") != (
+            recall.pointers(repo, "iiiiiiii", "/storage-ledger:thin"))
+
+
+def test_a_command_needs_a_rare_word_too() -> None:  # T-509, D-640
+    """One word of the command's name is enough only when few entries hold it."""
+    with repo_dir() as repo:
+        d: dict[str, str] = port(repo)
+        for common in ("/kit:harbour", "/kit:crew-manifest", "/kit:harbour-notes"):
+            assert recall.pointers(repo, S1, common) == "", common
+        rare: str = recall.pointers(repo, S1, "/kit:cargo-harbour")
+        assert ids_of(rare.splitlines()) == [d["label"]], rare
+        # no second word of the name matches anything: the rare one carries it
+        alone: str = recall.pointers(repo, S2, "/kit:labels-zebra")
+        assert ids_of(alone.splitlines()) == [d["label"]], alone
 
 
 def test_a_kit_skill_is_a_command_in_every_tool() -> None:  # incident I-1
@@ -2242,8 +2274,7 @@ def test_a_pinned_decision_is_never_swapped_out() -> None:  # fix round 2: crit1
 
 def test_pin_is_not_stricter_on_a_small_ledger() -> None:  # fix round 2: crit1 N2
     """On a ledger of one or ten entries a pinned rule whose title holds three
-    words of the prompt is pointed at, as it would be unpinned: the rarity sum
-    asked of a pinned decision is a rule for ledgers of fifty entries and more."""
+    words of the prompt is pointed at, as it would be unpinned."""
     ask: str = "should we push the main branch now from this agent session?"
     rule: str = "never push the main branch from an agent session"
     for fillers in (0, 9):
@@ -2264,7 +2295,7 @@ def test_pin_is_not_stricter_on_a_small_ledger() -> None:  # fix round 2: crit1 
 def test_question_once() -> None:  # requirement R-3
     with repo_dir() as repo:
         seeded(repo)
-        ask: str = "May the viewer write the ledger? Options: stays read only, writes"
+        ask: str = "May the viewer write the ledger? It stays read only today"
         key: str = "q:" + hashlib.sha1(ask.encode("utf-8")).hexdigest()[:12]
         got: str = recall.pointers(repo, S1, ask, "question")
         out: list[str] = got.splitlines()
@@ -2379,7 +2410,7 @@ def test_file_pointers_name_the_file_or_are_pinned() -> None:
         got: list[str] = recall.file_pointers(repo, "cccccccc", "src/a.py").splitlines()
         assert got[1] == out[1] and got[-1] == pin and len(got) <= 4, got
         assert POINTER_RE.match(pin)
-        # ... but not at every file: at most once per 30 minutes, as for prompts
+        # ... but not at every file: at most once per 30 minutes
         assert recall.file_pointers(repo, "cccccccc", "src/b.py") == ""
         assert recall.file_pointers(repo, "dddddddd", "src/b.py").splitlines()[1:] == [
             pin]

@@ -798,6 +798,17 @@ def _sets_scan(
     return out
 
 
+def held(con: sqlite3.Connection, term: str) -> int:
+    """How many entries hold one term of `terms` anywhere, events left out (D-641)."""
+    sets: dict[str, tuple[set[int], set[int]]] = (
+        _sets_fts(con, [term]) if backend(con) == "fts5" else _sets_scan(con, [term])
+    )
+    events: set[int] = {
+        r["rid"] for r in con.execute("SELECT rid FROM entries WHERE type = 'event'")
+    }
+    return len(sets[term][0] - events)
+
+
 def _mentions(
     con: sqlite3.Connection, text: str, rows: dict[int, sqlite3.Row]
 ) -> tuple[dict[int, list[str]], str]:
@@ -948,7 +959,10 @@ def search(
         t: math.log(1.0 + len(rows) / len(sets[t][0])) for t in ts if sets[t][0]
     }
     kept: set[str] = set(sorted(idf, key=lambda t: -idf[t])[:TERMS_KEPT])
-    total: float = sum(idf[t] for t in kept)
+    # a word no entry holds is part of the question too: as heavy as one that a
+    # single entry holds, so matching only the everyday words is a weak match
+    lost: float = math.log(1.0 + len(rows)) * (len(ts) - len(idf))
+    total: float = sum(idf[t] for t in kept) + lost
     acc: dict[int, float] = {}
     matched: dict[int, list[str]] = {rid: list(m) for rid, m in mentions.items()}
     heads: dict[int, list[str]] = {}

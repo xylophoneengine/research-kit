@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import os
 import posixpath
 import re
@@ -69,13 +68,12 @@ KIT_CALL: re.Pattern[str] = re.compile(
 ALL: int = 1_000_000  # "no limit" for rkindex.search
 GATE_REL: float = 0.34  # the pointer gate's floor; rkindex.GATE_REL wins when set
 GATE_TERMS: int = 2  # matched terms a pointer needs without a mention
-# idf = ln(1 + entries / entries holding the term). Read on a copy of one real
-# ledger (621 entries, 2026-12-10): `team` 2.12, `write` 2.34, `viewer` 1.26,
-# `ledger` 1.39, `squash` 3.75, `main` 2.18, `description` 4.25.
-RARE_IDF: float = 2.0  # a title term this rare carries a pin when nothing passes
-PIN_MASS: float = 4.0  # idf sum of a pinned decision's own matched terms to pass
-PIN_MASS_FROM: int = 50  # entries in the ledger from which PIN_MASS is asked
-REPOINT_S: int = 30 * 60  # a pinned decision is pointed at again after this (D-243)
+GATE_TITLE: int = 4  # matched title words that are a strong match, rare or not
+# a term is rare when one entry in RARE_SHARE holds it, or RARE_MIN entries: on a
+# small ledger a decision, its task, the review and a follow-up share its words
+RARE_SHARE: int = 40
+RARE_MIN: int = 4
+REPOINT_S: int = 30 * 60  # a file pointer names a pinned decision again after this
 MENTION: str = "="  # rkindex: prefix in Hit.terms of an exact mention
 # What a hook function showed is marked in the index at once, or (DEFER, set by
 # the hook that waits for it) only when the hook calls `confirm()` after it has
@@ -787,24 +785,15 @@ def _forgetful(con: sqlite3.Connection) -> bool:
 
 
 class _Gate:
-    """The pointer gate for one prompt or question (design 3.3, narrowed for
-    pinned decisions in fix round 1).
-
-    `passes`: in force and an exact mention of the entry (its id, label or a
-    path of it); or relevant enough (`min_rel`) and carried by two or more
-    matched terms, or by one title term that is a word of the slash command's
-    name. A pinned decision is held to its own words: only terms in its title
-    or desc count (never its note), and on a ledger of PIN_MASS_FROM entries
-    or more they must together be rare enough (PIN_MASS): it is printed first
-    and with authority, so a few common words must not carry it. On a smaller
-    ledger no word is rare (idf grows with the ledger), and the sum would make
-    a pin harder to reach than an unpinned decision: there it is not asked.
-
-    `rare_pin`: used only when nothing passes: a pinned decision in force
-    whose title holds one matched term that is rare in this ledger (RARE_IDF).
-    A standing rule is often named by one word of the prompt ("team") while
-    the rest of the prompt is about something else.
-    """
+    """The pointer gate for one prompt or question: silence beats a wrong record
+    (D-640). `passes`: in force, and an exact mention of the entry (its id, label
+    or a path of it) or a strong match: relevant enough (`min_rel`; words no entry
+    holds count against it), two or more matched terms, and one of them in the
+    title and rare in this ledger, or GATE_TITLE of them in the title: fewer everyday
+    words name no subject.
+    A rare title term that is a word of the slash command's name needs no second.
+    A pin changes nothing. Measured on 76 real prompts (T-509): 0.5 wrong records
+    per 10 prompts instead of 4.9."""
 
     def __init__(
         self, con: sqlite3.Connection, min_rel: float, command: frozenset[str]
@@ -815,30 +804,14 @@ class _Gate:
         self.n: int = con.execute(  # as `search` counts: no events (D-641)
             "SELECT count(*) FROM entries WHERE type != 'event'"
         ).fetchone()[0]
-        self._idf: dict[str, float] = {}
+        self._rare: dict[str, bool] = {}
 
-    def idf(self, term: str) -> float:
-        """ln(1 + N / df), as the index weighs a term: df = the entries it
-        matches anywhere; 0.0 for a term no entry holds."""
-        if term not in self._idf:
-            df: int = len(_index().search(self.con, term, limit=ALL))
-            self._idf[term] = math.log(1.0 + self.n / df) if df else 0.0
-        return self._idf[term]
-
-    def own(self, h: Line) -> list[str]:
-        """The matched terms that sit in the entry's title, label or desc.
-        ponytail: the desc is checked with the index's crude stemmer, also
-        when FTS5 matched by its own; exact needs the index to say so."""
-        row: sqlite3.Row | None = self.con.execute(
-            "SELECT json FROM entries WHERE id = ?", (h.id,)
-        ).fetchone()
-        desc: str = str(json.loads(row["json"]).get("desc") or "") if row else ""
-        stem: Callable[[str], str] = getattr(_index(), "_stem", str)
-        said: set[str] = {
-            stem(w) for w in
-            "".join(c if c.isalnum() else " " for c in desc.lower()).split()
-        }
-        return [w for w in _words(h) if w in h.head or stem(w) in said]
+    def rare(self, term: str) -> bool:
+        """At most one entry in RARE_SHARE holds `term` anywhere, or RARE_MIN do."""
+        if term not in self._rare:
+            most: float = max(RARE_MIN, self.n / RARE_SHARE)
+            self._rare[term] = _index().held(self.con, term) <= most
+        return self._rare[term]
 
     def passes(self, h: Line) -> bool:
         if not h.inforce:
@@ -848,19 +821,9 @@ class _Gate:
             return True
         if h.rel < self.min_rel:
             return False
-        if h.pin:
-            words = self.own(h)
-        if any(w in h.head and w in self.command for w in words):
-            return True
-        return len(words) >= GATE_TERMS and (
-            not h.pin
-            or self.n < PIN_MASS_FROM  # a small ledger: as an unpinned one
-            or sum(self.idf(w) for w in words) >= PIN_MASS
-        )
-
-    def rare_pin(self, h: Line) -> bool:
-        return h.inforce and h.pin and any(
-            self.idf(w) >= RARE_IDF for w in _words(h) if w in h.head
+        return len(h.head) >= GATE_TITLE or any(
+            (len(words) >= GATE_TERMS or w in self.command) and self.rare(w)
+            for w in h.head
         )
 
 
@@ -881,11 +844,10 @@ def pointers(
     budget: int = POINTER_BUDGET,
 ) -> str:
     """At most three decisions in force that the words of a prompt (`kind`
-    'prompt') or of a question to the user ('question') point at. A pinned one
-    comes first, marked `[pin]`, also when this session was shown it before
-    (the moment its rule matters is the prompt), at most once per REPOINT_S;
-    an unpinned one is never shown twice; a question is handled once. Returns
-    '' for "say nothing" and never raises."""
+    'prompt') or of a question to the user ('question') point at (`_Gate`), best
+    match first, none twice in a session. A pinned one is marked `[pin]` and
+    treated like the others (D-640); a question is handled once. Returns '' for
+    "say nothing" and never raises."""
     return _quiet(lambda: _pointers(repo, sid, text, kind, budget))
 
 
@@ -935,20 +897,18 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
                 con, text, ctx_stage=ix.claimed_stage(con, sid), limit=ALL
             )
         ]
-        cands: list[Line] = [h for h in hits if gate.passes(h)]
-        if not cands:  # the ledger has nothing better: a pin by one rare word
-            cands = [h for h in hits if gate.rare_pin(h)]
+        cands: list[Line] = sorted(  # by the score without the weight of a pin
+            (h for h in hits if gate.passes(h)),
+            key=lambda h: h.pin * ix.W_PIN * h.rel - h.score,
+        )
         newest: dict[str, str] = _newest(con)
         older: dict[str, list[str]] = _older(newest)
         cands = _current(con, cands, newest)  # never a replaced decision
         seen: set[str] = ix.shown(con, sid, [f"e:{h.id}" for h in cands])
-        told: set[str] = _lately(con, sid, [f"p:{h.id}" for h in cands if h.pin])
-        pins: list[Line] = [h for h in cands if h.pin and f"p:{h.id}" not in told]
-        rest: list[Line] = [h for h in cands if not h.pin and f"e:{h.id}" not in seen]
         lines: list[str] = [POINTER_HEADS[kind]]
         keys: list[str] = []
         used: int = len(lines[0])
-        for h in [*pins, *rest][:POINTER_MAX]:
+        for h in [h for h in cands if f"e:{h.id}" not in seen][:POINTER_MAX]:
             row: sqlite3.Row | None = con.execute(
                 "SELECT created FROM entries WHERE id = ?", (h.id,)
             ).fetchone()
@@ -961,6 +921,7 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
             if used + 1 + len(line) > budget:
                 continue  # never a cut title: it comes with a later prompt
             lines.append(line)
+            # p: a file pointer does not name the pin again right after this
             keys += [f"e:{h.id}", *([f"p:{h.id}"] if h.pin else [])]
             used += 1 + len(line)
         if not keys:

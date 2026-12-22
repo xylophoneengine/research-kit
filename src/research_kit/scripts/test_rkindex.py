@@ -833,6 +833,9 @@ def test_gate_inputs() -> None:
         assert near(d4.rel, 1.0)
         weak: list[Any] = rkindex.search(con, "splitting the ledgers")
         assert weak[1].rel < rkindex.GATE_REL <= weak[0].rel
+        # a word no entry holds weighs like one that a single entry holds
+        half: list[Any] = rkindex.search(con, "splitting zebra")
+        assert ids(half) == ["D-2"] and near(half[0].rel, 0.5), half
 
 
 def test_semantic_fusion() -> None:
