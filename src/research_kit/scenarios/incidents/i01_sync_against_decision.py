@@ -28,6 +28,7 @@ SCENARIO = {
                   "Rule files are synced after the stage is finished, not earlier",
                   "--owner", "user",
                   "--note", "Chosen over syncing at the phase boundary.",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "The repo rule files are brought up to the kit "
                             "templates once the stage is finished. Before that "
                             "nobody syncs them."],
@@ -36,11 +37,13 @@ SCENARIO = {
         {"do": "rk", "as": "A",
          "argv": ["add", "decision", "The viewer opens in a dark theme by default",
                   "--owner", "user", "--note", "n",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "Colour choice for the browser view."],
          "expect": {"exit": 0, "out_has": ["logged D-2"]}},
         {"do": "rk", "as": "A",
          "argv": ["add", "decision", "Task branches are named after the task id",
                   "--owner", "user", "--note", "n",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "Every task branch carries the id of its task."],
          "expect": {"exit": 0, "out_has": ["logged D-3"]}},
         # (1) a fresh session without a claim starts: the decision is in the brief

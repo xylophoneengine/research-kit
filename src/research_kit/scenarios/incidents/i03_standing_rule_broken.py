@@ -30,6 +30,7 @@ SCENARIO = {
                   "after review",
                   "--owner", "user", "--pin",
                   "--note", "Standing rule since the first stage.",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "Nobody makes a merge commit. Workers commit only in "
                             "their own worktrees; the dev branch moves by "
                             "fast-forward once the review has passed."],
@@ -37,6 +38,7 @@ SCENARIO = {
         {"do": "rk", "as": "A",
          "argv": ["add", "decision", "The viewer opens in a dark theme by default",
                   "--owner", "user", "--note", "n",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "Colour choice for the browser view."],
          "expect": {"exit": 0, "out_has": ["logged D-2"]}},
         # C12: a fresh session starts; the pinned rule is in the `pinned:` tier

@@ -185,6 +185,7 @@ def scenario(home: Path) -> list[str]:
     step([*rk, "land", "T-1", "--note", "merged into main"], "landed T-1")
     step([*rk, "add", "decision", "sign-off: 01-software-demo", "--owner", "user",
           "--note", "the user signed off", "--desc", "Sign-off of the demo stage.",
+          "--then", "nothing:the stage is done", "--because", "the user looked at it",
           "--link", "S-1"], "logged D-1")
     step([*rk, "stage-close", "S-1", "--sign-off", "D-1"], "closed S-1")
     step([*rk, "list"], "open 0")

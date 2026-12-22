@@ -58,6 +58,8 @@ def new_repo(root: Path) -> Path:
 
 
 ENDING_CMDS: tuple[str, ...] = ("close", "drop", "shelve", "staged", "land")
+# D-636: what add decision and supersede need, for commands run as given
+FOLLOW: tuple[str, ...] = ("--then", "nothing:d", "--because", "d")
 
 
 def lrun_raw(repo: Path, *argv: str) -> tuple[int, str]:
@@ -71,10 +73,19 @@ def lrun_raw(repo: Path, *argv: str) -> tuple[int, str]:
 def lrun(repo: Path, *argv: str) -> tuple[int, str]:
     """lrun_raw; an ending command (close, drop, shelve, staged, land), add and
     supersede (not an import add) get `--desc d` unless they have one, so tests of
-    other rules need not repeat it."""
+    other rules need not repeat it. So do add decision and supersede with what
+    follows (`--then nothing:d`) and why (`--because d`), D-636, and close and
+    land with the proof (`--checked c`), D-639."""
     ended_add: bool = (  # DB-106: add and supersede need --desc, imports do not
         argv[:1] in (("add",), ("supersede",)) and "--imported" not in argv
     )
+    if ended_add and (argv[0] == "supersede" or argv[1:2] == ("decision",)):
+        if "--then" not in argv and "--then-task" not in argv:
+            argv = (*argv, "--then", "nothing:d")
+        if "--because" not in argv:
+            argv = (*argv, "--because", "d")
+    if argv[:1] in (("close",), ("land",)) and "--checked" not in argv:
+        argv = (*argv, "--checked", "c")
     if argv[:1] == ("add",) and "--imported" in argv:  # D-209: an import row needs
         if "--owner" not in argv:  # an owner and, done or dropped, a note
             argv = (*argv, "--owner", "lead")
@@ -487,7 +498,7 @@ def test_no_git_call() -> None:
             ("show", "T-1"),
             ("doctor", "--start"),
             ("add", "decision", "ok", "--owner", "user", "--link", "S-1",
-             "--desc", "d"),
+             "--desc", "d", *FOLLOW),
         ):
             assert tool(*argv) == [], argv
         # close looks for an unmerged branch (DB-89 B2): no branch in the fake git
@@ -979,7 +990,9 @@ def test_supersede() -> None:
         n: int = len(jl(repo))
         code, out = lrun(repo, "supersede", "D-1", "metric dE00", "--owner", "user")
         s: dict[str, Any] = L.load(repo)
-        assert out == "logged D-2: metric dE00 (supersedes D-1; no stage)\n", out
+        assert out == (
+            "logged D-2: metric dE00 (supersedes D-1; no stage)\n  then: nothing: d\n"
+        ), out
         assert len(jl(repo)) == n + 2
         assert s["D-1"].status == "superseded"
         assert s["D-1"].extra["superseded_by"] == "D-2"
@@ -991,6 +1004,445 @@ def test_supersede() -> None:
         assert lrun(repo, "supersede", "T-1", "x", "--owner", "user")[0] == 1
         assert lrun(repo, "supersede", "D-2", "x")[0] == 1  # --owner required
         assert len(jl(repo)) == n + 3
+
+
+# ---- D-636: a decision says what follows and what caused it; D-639: the proof
+
+
+THEN_FORMS: str = (
+    "needs --then: the entries that carry it out (T-5,DB-3), \"later:<where it goes "
+    "on>\" or \"nothing:<why>\"; --then-task \"<title>\" makes a task"
+)
+
+
+def dec(
+    repo: Path, title: str, *argv: str, because: str = "said so"
+) -> tuple[int, str]:
+    """add decision with nothing filled in but the owner, the desc and `because`."""
+    return lrun_raw(
+        repo, "add", "decision", title, "--owner", "user", "--desc", "d",
+        *(("--because", because) if because else ()), *argv,
+    )
+
+
+def test_decision_needs_then_and_because() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        assert dec(repo, "first", "--then", "nothing:it is so")[0] == 0
+        for cmd in (("add", "decision", "x"), ("supersede", "D-1", "x")):
+            what: str = "add decision" if cmd[0] == "add" else "supersede"
+            full: tuple[str, ...] = (*cmd, "--owner", "user", "--desc", "d")
+            out: str = raw_refused(repo, *full, "--because", "b")
+            assert out == f"error: {what} {THEN_FORMS}\n", out
+            out = raw_refused(repo, *full, "--then", "nothing:n")
+            assert out.startswith(f"error: {what} needs --because: "), out
+            assert out.count("error: ") == 1, out
+            out = raw_refused(repo, *full)  # both are named at once
+            assert THEN_FORMS in out and "needs --because" in out, out
+            for bad in ("", "  ", "<the user's words>"):  # no text, a copied example
+                out = raw_refused(repo, *full, "--then", "nothing:n", "--because", bad)
+                assert "--because" in out, (bad, out)
+            out = raw_refused(
+                repo, *full, "--then", "nothing:n", "--because", "b", "--rejected", ""
+            )
+            assert "--rejected needs text" in out, out
+        # imported history needs neither, and says that it was not recorded
+        code, out = lrun_raw(
+            repo, "add", "decision", "old", "--imported", "--source", "A:1",
+            "--owner", "user", "--note", "n",
+        )
+        assert (code, out) == (0, "logged D-2: old (no stage)\n"), out
+        assert not {"then", "because"} & set(L.load(repo)["D-2"].extra)
+        rows: Path = write_rows(Path(d), [
+            {"type": "decision", "title": "older", "source": "A:2", "owner": "user",
+             "note": "n"},
+        ])
+        assert lrun_raw(repo, "import", str(rows))[0] == 0
+        assert L.decision_state(L.load(repo), L.load(repo)["D-3"]) == (
+            "not recorded then"
+        )
+        # no other type takes them
+        for typ in ("task", "debt", "stage"):
+            for opt in (("--then", "D-1"), ("--then-task", "t"), ("--because", "b"),
+                        ("--rejected", "r")):
+                out = raw_refused(
+                    repo, "add", typ, "software-x", "--note", "n", "--desc", "d", *opt
+                )
+                assert "only on a decision" in out, (typ, opt, out)
+
+
+def test_then_forms() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "software-x", "--open")
+        lrun(repo, "add", "task", "a", "--note", "n", "--label", "01/W1")
+        lrun(repo, "add", "debt", "b")
+        lrun(repo, "add", "deferred", "c")
+        lrun(repo, "add", "fetch", "p")
+        code, out = dec(repo, "x", "--then", "T-1,DB-1", "--rejected", "do it by hand")
+        assert (code, out) == (
+            0, "logged D-1: x (stage S-1)\n  then: T-1 open, DB-1 open\n"
+        ), out
+        e: Any = L.load(repo)["D-1"]
+        assert e.extra["then"] == "T-1, DB-1" and e.links == ["T-1", "DB-1"], e
+        assert e.extra["because"] == "said so", e
+        assert e.extra["rejected"] == "do it by hand", e
+        assert L.then_ids(e) == ["T-1", "DB-1"]
+        # labels and stage codes are stored as ids, repeated ones once, links are kept
+        assert dec(repo, "y", "--link", "F-1", "--then", "01/W1", "--then",
+                   "DF-1, 01 ,T-1")[0] == 0
+        e = L.load(repo)["D-2"]
+        assert e.extra["then"] == "T-1, DF-1, S-1", e
+        assert e.links == ["F-1", "T-1", "DF-1", "S-1"], e
+        for given, stored in (
+            ("later:spec section 5", "later: spec section 5"),
+            ("later: spec, T-1 and\nsection 5 ", "later: spec, T-1 and section 5"),
+            ("nothing:already so", "nothing: already so"),
+            ("Nothing: see https://x.invalid", "nothing: see https://x.invalid"),
+        ):
+            code, out = dec(repo, "z", "--then", given)
+            e = list(L.load(repo).values())[-1]
+            assert code == 0 and e.extra["then"] == stored, (given, out, e)
+            assert out.endswith(f"\n  then: {stored}\n"), out
+            assert L.then_ids(e) == [] and e.links == [], e
+        base: tuple[str, ...] = (
+            "add", "decision", "no", "--owner", "user", "--desc", "d", "--because", "b"
+        )
+        for argv, want in (
+            (("--then", "nothing"), "nothing"), (("--then", "later"), "later"),
+            (("--then", "nothing: "), "nothing"), (("--then", ""), "--then"),
+            (("--then", " , "), "--then"), (("--then", "later:<place>"), "placeholder"),
+            (("--then", "D-1"), "D-1 is a decision"),
+            (("--then", "F-1"), "F-1 is a fetch"),
+            (("--then", "T-99"), "--then T-99: no such entry"),
+            (("--then", "T-1,T-99"), "T-99"),
+            (("--then", "T-1", "--then", "later:x"), "alone"),
+            (("--then", "nothing:x", "--then", "DB-1"), "alone"),
+            (("--then", "nothing:x", "--then", "later:y"), "alone"),
+            (("--then", "nothing:x", "--then-task", "t"), "alone"),
+        ):
+            out = raw_refused(repo, *base, *argv)
+            assert want in out, (argv, out)
+        # supersede takes the same forms
+        code, out = lrun_raw(
+            repo, "supersede", "D-1", "x2", "--owner", "user", "--desc", "d",
+            "--because", "b", "--then", "DB-1", "--rejected", "r",
+        )
+        assert code == 0 and out.endswith(
+            "(supersedes D-1; stage S-1)\n  then: DB-1 open\n"
+        ), out
+        e = list(L.load(repo).values())[-1]
+        assert e.links == ["D-1", "DB-1"] and e.extra["then"] == "DB-1", e
+        assert (e.extra["because"], e.extra["rejected"]) == ("b", "r"), e
+
+
+def test_then_task_makes_the_task() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "software-x", "--open")
+        n: int = len(jl(repo))
+        code, out = dec(
+            repo, "two things", "--then-task", "fix the line", "--then-task",
+            "tell the team", "--who", "exp1",
+        )
+        assert (code, out) == (
+            0, "logged D-1: two things (stage S-1)\n  then: T-1 open, T-2 open\n"
+        ), out
+        s: dict[str, Any] = L.load(repo)
+        assert [(x["id"], x["ev"], x["who"]) for x in jl(repo)[n:]] == [
+            ("D-1", "add", "exp1"), ("T-1", "add", "exp1"), ("T-2", "add", "exp1")
+        ]
+        assert s["D-1"].extra["then"] == "T-1, T-2", s["D-1"]
+        assert s["D-1"].links == ["T-1", "T-2"], s["D-1"]
+        for tid, title in (("T-1", "fix the line"), ("T-2", "tell the team")):
+            t: Any = s[tid]
+            assert (t.title, t.status, t.owner, t.stage, t.links, t.note) == (
+                title, "open", "lead", "S-1", ["D-1"], "from D-1"
+            ), t
+        # with an entry that is there: that one first; a long title is cut (D-549)
+        long: str = "word " * 40
+        assert dec(repo, "more", "--then-task", long, "--then", "T-1")[0] == 0
+        s = L.load(repo)
+        assert s["D-2"].extra["then"] == "T-1, T-3", s["D-2"]
+        assert len(s["T-3"].title) <= L.TITLE_MAX
+        assert s["T-3"].note == f"{long.strip()}\nfrom D-2", s["T-3"].note
+        # all or nothing: a bad title or a bad id leaves neither decision nor task
+        base: tuple[str, ...] = (
+            "add", "decision", "no", "--owner", "user", "--desc", "d", "--because", "b"
+        )
+        raw_refused(repo, *base, "--then-task", "good", "--then-task", " ")
+        raw_refused(repo, *base, "--then-task", "good", "--then", "T-99")
+        raw_refused(repo, *base, "--then-task", "good", "--stage", "S-9")
+        code, out = lrun_raw(  # supersede: the old decision's line stays beside it
+            repo, "supersede", "D-2", "less", "--owner", "user", "--desc", "d",
+            "--because", "b", "--then-task", "undo it",
+        )
+        s = L.load(repo)
+        assert code == 0 and s["D-2"].status == "superseded", out
+        assert s["D-3"].extra["then"] == "T-4" and s["T-4"].links == ["D-3"], s
+
+
+def test_then_task_goes_to_an_open_stage() -> None:
+    """A decision of a closed stage gets its task in the stage that is open now."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "software-x", "--open")
+        assert dec(repo, "x", "--then", "later:the next stage")[0] == 0
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")[0] == 0
+        assert lrun_raw(repo, "set", "D-1", "--then-task", "a")[0] == 0
+        assert L.load(repo)["T-1"].stage == ""  # no stage is open
+        lrun(repo, "add", "stage", "software-y", "--open")
+        code, out = lrun_raw(repo, "set", "D-1", "--then-task", "b")
+        assert code == 0 and L.load(repo)["T-2"].stage == "S-2", out
+
+
+def test_decision_state() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+
+        def state_of(eid: str) -> str:
+            s: dict[str, Any] = L.load(repo)
+            return str(L.decision_state(s, s[eid]))
+
+        for t in ("a", "b", "c"):
+            lrun(repo, "add", "task", t, "--note", "n")
+        dec(repo, "one", "--then", "T-1")
+        dec(repo, "two", "--then", "T-1,T-2")
+        dec(repo, "later", "--then", "later:the spec")
+        dec(repo, "nothing", "--then", "nothing:so it is")
+        assert [state_of(f"D-{k}") for k in range(1, 5)] == [
+            "to do", "to do", "to do", "nothing to do"
+        ]
+        for cmd in ("start", "staged"):  # begun or not landed is not carried out
+            lrun(repo, cmd, "T-1", *(("--note", "n") if cmd == "staged" else ()))
+            assert state_of("D-1") == "to do", cmd
+        lrun(repo, "land", "T-1", "--note", "n")
+        assert state_of("D-1") == "carried out"
+        assert state_of("D-2") == "to do"  # D-540: one of two parts is done
+        lrun(repo, "shelve", "T-2", "--note", "n")
+        assert state_of("D-2") == "partly dropped"
+        lrun(repo, "reopen", "T-2", "--note", "n")
+        assert state_of("D-2") == "to do"
+        lrun(repo, "drop", "T-2", "--note", "n")
+        assert state_of("D-2") == "partly dropped"
+        # a dropped part beside an open one: there is still something to do
+        dec(repo, "both", "--then", "T-2,T-3")
+        assert state_of("D-5") == "to do"
+        # a stage carries a decision too: planned and open are to do
+        lrun(repo, "add", "stage", "software-x")
+        dec(repo, "stage", "--then", "S-1")
+        assert state_of("D-6") == "to do"
+        lrun(repo, "stage-open", "S-1")
+        assert state_of("D-6") == "to do"
+        lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "S-1")
+        lrun(repo, "stage-close", "S-1", "--sign-off", "D-7")
+        assert state_of("D-6") == "carried out"
+        # an entry of an older kit, and a task shown with its shelved stage
+        with (repo / L.LEDGER_REL).open("a") as fh:
+            fh.write(ev_line("D-8", "old style", "decision", "done"))
+        assert state_of("D-8") == "not recorded then"
+        lrun(repo, "add", "stage", "software-y")
+        lrun(repo, "add", "task", "in it", "--note", "n", "--stage", "S-2")
+        dec(repo, "parked", "--then", "T-4")
+        assert state_of("D-9") == "to do"
+        lrun(repo, "set", "S-2", "--status", "shelved", "--note", "not now")
+        assert state_of("D-9") == "partly dropped"
+
+
+def test_later_is_settled_with_set() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "a", "--note", "n")
+        dec(repo, "x", "--then", "later:the spec")
+        code, out = lrun_raw(repo, "set", "D-1", "--then", "T-1")
+        assert (code, out) == (
+            0, "updated D-1: then, links (no stage)\n  then: T-1 open\n"
+        ), out
+        e: Any = L.load(repo)["D-1"]
+        assert e.extra["then"] == "T-1" and e.links == ["T-1"], e
+        shown: str = lrun(repo, "show", "D-1")[1]
+        assert "then=later: the spec" in shown and "then=T-1" in shown, shown
+        assert "\nthen: T-1\n" in shown, shown
+        code, out = lrun_raw(
+            repo, "set", "D-1", "--then-task", "b", "--because", "new", "--rejected",
+            "r", "--link", "T-1",
+        )
+        assert code == 0 and out == (
+            "updated D-1: links, because, rejected, then (no stage)\n"
+            "  then: T-2 open\n"
+        ), out
+        s: dict[str, Any] = L.load(repo)
+        e = s["D-1"]
+        assert e.extra["then"] == "T-2" and e.links == ["T-1", "T-2"], e
+        assert (e.extra["because"], e.extra["rejected"]) == ("new", "r"), e
+        assert s["T-2"].links == ["D-1"] and s["T-2"].note == "from D-1", s["T-2"]
+        # one option alone changes nothing else and prints no `then:` line
+        code, out = lrun_raw(repo, "set", "D-1", "--because", "newer")
+        assert (code, out) == (0, "updated D-1: because (no stage)\n"), out
+        assert L.load(repo)["D-1"].extra["then"] == "T-2"
+        dec(repo, "y", "--then", "later:the spec")
+        for argv, want in (
+            (("T-1", "--then", "T-2"), "only on a decision"),
+            (("T-1", "--because", "b"), "only on a decision"),
+            (("D-1", "--then", "D-2"), "D-2 is a decision"),
+            (("D-1", "--then", "nothing"), "nothing"),
+            (("D-1", "--because", ""), "--because needs text"),
+            (("D-1", "D-2", "--then", "T-1"), "--then sets one entry"),
+            (("D-1", "D-2", "--then-task", "t"), "--then-task sets one entry"),
+            (("D-1", "D-2", "--because", "b"), "--because sets one entry"),
+            (("D-1", "D-2", "--rejected", "b"), "--rejected sets one entry"),
+        ):
+            out = raw_refused(repo, "set", *argv)
+            assert want in out, (argv, out)
+        assert "--then" in raw_refused(repo, "set", "D-1")  # "nothing to set" names it
+
+
+def test_then_stage_is_no_sign_off() -> None:
+    """--then S-1 links the stage that carries a decision out; that link is not the
+    sign-off that stage-close asks for."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "stage", "software-x", "--open")
+        assert dec(repo, "build it", "--then", "S-1")[0] == 0
+        assert L.load(repo)["D-1"].links == ["S-1"]
+        out: str = raw_refused(repo, "stage-close", "S-1", "--sign-off", "D-1")
+        assert "D-1 names S-1 in --then" in out, out
+        assert "--then" in out and "--because" in out, out  # the shown command works
+        assert dec(repo, "ok", "--then", "nothing:it is done", "--link", "S-1")[0] == 0
+        assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-2")[0] == 0
+
+
+def test_close_checked() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for t in ("a", "b", "c", "e"):
+            lrun(repo, "add", "task", t, "--note", "n")
+
+        def proof(eid: str) -> str:
+            return str(L.proof(L.load(repo)[eid]))
+
+        def shown(eid: str) -> list[str]:
+            return lrun(repo, "show", eid)[1].partition("\nhistory:")[0].splitlines()
+
+        assert proof("T-1") == "" and not any("checked" in x for x in shown("T-1"))
+        code, out = lrun_raw(
+            repo, "close", "T-1", "--note", "ok", "--desc", "d", "--checked",
+            " test_x passes ",
+        )
+        assert (code, out) == (0, "closed T-1: ok (no stage)\n"), out
+        assert proof("T-1") == "test_x passes"
+        assert "checked: test_x passes" in shown("T-1")
+        code, out = lrun_raw(repo, "close", "T-2", "--note", "ok", "--desc", "d")
+        assert (code, out) == (
+            0, "closed T-2: ok (no stage) (done, not checked)\n"
+        ), out
+        assert proof("T-2") == "done, not checked"
+        assert shown("T-2").count("checked: done, not checked") == 1
+        # closed again without a proof: the old one no longer counts
+        lrun(repo, "reopen", "T-1", "--note", "again")
+        assert proof("T-1") == "" and not any("checked" in x for x in shown("T-1"))
+        assert lrun_raw(repo, "close", "T-1", "--note", "ok")[1].endswith(
+            "(done, not checked)\n"
+        )
+        assert proof("T-1") == "done, not checked"
+        # land and add --status done finish a task as well
+        lrun(repo, "staged", "T-3", "--note", "n")
+        assert lrun_raw(repo, "land", "T-3", "--note", "n") == (
+            0, "landed T-3: n (no stage) (done, not checked)\n"
+        )
+        assert proof("T-3") == "done, not checked"
+        lrun(repo, "add", "task", "at once", "--note", "n", "--status", "done")
+        assert proof("T-5") == "done, not checked"
+        # one proof for several entries, a copied example is refused
+        lrun(repo, "add", "debt", "f")
+        assert "placeholder" in raw_refused(
+            repo, "close", "T-4", "--note", "n", "--desc", "d", "--checked", "<how>"
+        )
+        lrun(repo, "set", "T-4", "--desc", "d")
+        code, out = lrun_raw(
+            repo, "close", "T-4", "DB-1", "--note", "n", "--checked", "the user saw it"
+        )
+        assert code == 0 and "not checked" not in out, out
+        assert proof("T-4") == proof("DB-1") == "the user saw it"
+        # closed by an older kit, or imported: rk cannot know
+        with (repo / L.LEDGER_REL).open("a") as fh:
+            fh.write(ev_line("T-9", "old style", status="done"))
+        lrun(repo, "add", "task", "i", "--imported", "--source", "A:1", "--status",
+             "done")
+        for eid in ("T-9", "T-10"):
+            assert proof(eid) == "not recorded then", eid
+            assert "checked: not recorded then" in shown(eid), eid
+        # show of a decision: what follows, why, and the state worked out
+        dec(repo, "x", "--then", "T-1", "--rejected", "leave it")
+        lines: list[str] = shown("D-1")
+        for want in ("then: T-1", "because: said so", "rejected: leave it",
+                     "state: carried out"):
+            assert lines.count(want) == 1, (want, lines)
+        assert not any("checked" in x for x in lines), lines
+        with (repo / L.LEDGER_REL).open("a") as fh:
+            fh.write(ev_line("D-2", "old style", "decision", "done"))
+        lines = shown("D-2")
+        for key in ("then", "because", "state"):
+            assert lines.count(f"{key}: not recorded then") == 1, (key, lines)
+        assert not any(x.startswith("rejected") for x in lines), lines
+        assert lrun_raw(repo, "show", "D-1", "--field", "then")[1] == "T-1\n"
+        for key in ("then", "because", "rejected"):  # known, not set here
+            assert lrun_raw(repo, "show", "D-2", "--field", key) == (0, ""), key
+
+
+def test_staged_and_land_checked() -> None:
+    """The proof is given with staged, or with land; a landing or a close without
+    one keeps what staged stored, and only that."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        for t in "abcde":
+            lrun(repo, "add", "task", t, "--note", "n", "--desc", "d")
+
+        def run(cmd: str, *argv: str) -> str:
+            code, out = lrun_raw(repo, cmd, *argv, "--note", "n")
+            assert code == 0, (cmd, argv, out)
+            return out
+
+        def proof(eid: str) -> str:
+            return str(L.proof(L.load(repo)[eid]))
+
+        out: str = run("staged", "T-1", "T-2", "T-3", "--checked", " test_x passes ")
+        assert "not checked" not in out, out
+        assert "\nchecked: test_x passes\n" in lrun(repo, "show", "T-1")[1]
+        assert run("land", "T-1") == "landed T-1: n (no stage)\n"
+        assert proof("T-1") == "test_x passes"
+        run("land", "T-2", "--checked", "seen on the branch")  # the later word counts
+        assert proof("T-2") == "seen on the branch"
+        assert run("close", "T-3") == "closed T-3: n (no stage)\n"
+        assert proof("T-3") == "test_x passes"
+        # more work after the proof: staged again without one, the old one is gone
+        run("staged", "T-4", "--checked", "test_y passes")
+        assert lrun_raw(repo, "start", "T-4")[0] == 0
+        assert "not checked" not in run("staged", "T-4")  # it is not done yet
+        assert "\nchecked:" not in lrun(repo, "show", "T-4")[1]
+        assert run("land", "T-4").endswith("(done, not checked)\n")
+        assert proof("T-4") == "done, not checked"
+        # the same for a finished one that is reopened and closed without staged
+        run("reopen", "T-1")
+        assert run("close", "T-1").endswith("(done, not checked)\n")
+        # one landing of two, one with a proof: the receipt tells them apart
+        run("reopen", "T-2")
+        run("staged", "T-2", "--checked", "ok")
+        run("staged", "T-5")
+        assert run("land", "T-2", "T-5") == (
+            "landed T-2: n (no stage)\nlanded T-5: n (no stage) (done, not checked)\n"
+        )
+        # one proof given with the landing goes to all of its entries
+        run("reopen", "T-2", "T-5")
+        run("staged", "T-2", "T-5")
+        assert "not checked" not in run("land", "T-2", "T-5", "--checked", "both seen")
+        assert proof("T-2") == proof("T-5") == "both seen"
+        run("reopen", "T-5")
+        for cmd in ("staged", "close"):
+            assert "placeholder" in raw_refused(
+                repo, cmd, "T-5", "--note", "n", "--checked", "<how>"
+            )
 
 
 def test_set_appends_lists() -> None:
@@ -2079,7 +2531,9 @@ def test_resolver_labels_and_stage_codes() -> None:
         lrun(repo, "close", "T-2", "--note", "ok")
         lrun(repo, "add", "decision", "m", "--owner", "user", "--label", "03b/D1")
         out = lrun(repo, "supersede", "03b/D1", "m2", "--owner", "user")[1]
-        assert out == "logged D-2: m2 (supersedes D-1; stage S-2)\n", out
+        assert out == (
+            "logged D-2: m2 (supersedes D-1; stage S-2)\n  then: nothing: d\n"
+        ), out
         lrun(repo, "add", "decision", "ok", "--owner", "user", "--link", "03b",
              "--label", "03b/signoff")
         assert L.load(repo)["D-3"].links == ["S-2"]
@@ -5225,9 +5679,10 @@ def test_set_status_stage_transitions() -> None:
         assert out == (
             "error: nothing to set (give --title, --owner, --label, --stage, "
             "--status, --note, --note-replace, --desc, --link, --commit, --ref, "
-            "--ref-drop, --before, --after, --pin, --no-pin or --milestone)\n"
+            "--ref-drop, --before, --after, --pin, --no-pin, --milestone; on a "
+            "decision --then, --then-task, --because or --rejected)\n"
             # --desc: DB-89; --commit: T-422
-            # --pin, --no-pin, --milestone: T-222
+            # --pin, --no-pin, --milestone: T-222; --then and the rest: D-636
         ), out
 
 
@@ -6459,26 +6914,29 @@ def test_decision_that_says_it_replaces_one_in_force() -> None:
         code, out, err = raw_err(
             repo, "add", "decision", "new rule", "--owner", "user", "--desc",
             "This Supersedes D-1 and replaces D-3.", "--note", "overrides D-2",
+            *FOLLOW,
         )
-        assert code == 0 and out == "logged D-4: new rule (no stage)\n", out
+        assert code == 0 and out == (
+            "logged D-4: new rule (no stage)\n  then: nothing: d\n"
+        ), out
         assert err == (
             "note: D-4 says it replaces D-1, D-2, still in force: rk supersede "
-            "D-<n> \"<title>\" --owner NAME --desc TEXT replaces one and marks it "
-            "superseded\n"
+            "D-<n> \"<title>\" --owner NAME --desc TEXT --then WHAT --because TEXT "
+            "replaces one and marks it superseded\n"
         ), err
         assert L.load(repo)["D-1"].status == "done"  # nothing acted on
         code, out, err = raw_err(  # the one it supersedes is no longer in force
             repo, "supersede", "D-1", "rule v2", "--owner", "user", "--desc",
-            "Replaces D-1.",
+            "Replaces D-1.", *FOLLOW,
         )
         assert code == 0 and err == "", err
         code, out, err = raw_err(
             repo, "supersede", "D-5", "rule v3", "--owner", "user", "--desc",
-            "Replaces D-5, also overrides D-2.",
+            "Replaces D-5, also overrides D-2.", *FOLLOW,
         )
         assert code == 0 and err.startswith("note: D-6 says it replaces D-2, "), err
         for argv in (("add", "task", "t", "--note", "replaces D-2"),
-                     ("add", "decision", "plain", "--owner", "user")):
+                     ("add", "decision", "plain", "--owner", "user", *FOLLOW)):
             code, out, err = raw_err(repo, *argv, "--desc", "d")
             assert code == 0 and err == "", (argv, err)
 
@@ -6498,13 +6956,13 @@ def test_decision_that_denies_replacing_gets_no_note() -> None:
         ):
             code, out, err = raw_err(
                 repo, "add", "decision", "another rule", "--owner", "user",
-                "--desc", desc,
+                "--desc", desc, *FOLLOW,
             )
             assert code == 0 and err == "", (desc, err)
         for desc in ("This now replaces D-1.", "Not final. Replaces D-1."):
             code, out, err = raw_err(
                 repo, "add", "decision", "a newer rule", "--owner", "user",
-                "--desc", desc,
+                "--desc", desc, *FOLLOW,
             )
             assert code == 0 and " says it replaces D-1, " in err, (desc, err)
 
@@ -6527,7 +6985,7 @@ def test_denial_anywhere_in_the_clause_gets_no_note() -> None:
         ):
             code, out, err = raw_err(
                 repo, "add", "decision", "another rule", "--owner", "user",
-                "--desc", desc,
+                "--desc", desc, *FOLLOW,
             )
             assert code == 0 and err == "", (desc, err)
         for desc in (
@@ -6539,7 +6997,7 @@ def test_denial_anywhere_in_the_clause_gets_no_note() -> None:
         ):
             code, out, err = raw_err(
                 repo, "add", "decision", "a newer rule", "--owner", "user",
-                "--desc", desc,
+                "--desc", desc, *FOLLOW,
             )
             assert code == 0 and " says it replaces D-1, " in err, (desc, err)
         for text, said in (  # the guard itself, as the index calls it
@@ -6583,7 +7041,7 @@ def test_unclear_or_quoted_wording_gets_no_note() -> None:
         ):
             code, out, err = raw_err(
                 repo, "add", "decision", "another rule", "--owner", "user",
-                "--desc", desc,
+                "--desc", desc, *FOLLOW,
             )
             assert code == 0 and err == "", (desc, err)
         for desc in (
@@ -6599,7 +7057,7 @@ def test_unclear_or_quoted_wording_gets_no_note() -> None:
         ):
             code, out, err = raw_err(
                 repo, "add", "decision", "a newer rule", "--owner", "user",
-                "--desc", desc,
+                "--desc", desc, *FOLLOW,
             )
             assert code == 0 and " says it replaces D-1, " in err, (desc, err)
         assert L.says_replaces("replaces D-1 and D-2, not D-3") == ["D-1", "D-2"]
@@ -6662,7 +7120,9 @@ def test_pin_and_milestone_flags() -> None:
         lrun(repo, "add", "stage", "paper-x", "--open")
         code, out = lrun(repo, "add", "decision", "rule", "--owner", "user",
                          "--pin", "--milestone", " 0.3.0 ")
-        assert code == 0 and out == "logged D-1: rule (stage S-1)\n", out
+        assert code == 0 and out == (
+            "logged D-1: rule (stage S-1)\n  then: nothing: d\n"
+        ), out
         assert jl(repo)[-1]["f"]["pin"] is True
         assert jl(repo)[-1]["f"]["milestone"] == "0.3.0"
         lrun(repo, "add", "task", "t", "--note", "n")  # T-1
@@ -6754,7 +7214,9 @@ def test_add_receipt_closed_stage_link() -> None:
         assert lrun(repo, "stage-close", "S-1", "--sign-off", "D-1")[0] == 0
         out: str = lrun(repo, "add", "decision", "late", "--owner", "lead",
                         "--link", "S-1")[1]
-        assert out == "logged D-2: late (no stage: S-1 is closed)\n", out
+        assert out == (
+            "logged D-2: late (no stage: S-1 is closed)\n  then: nothing: d\n"
+        ), out
         assert "rk set" not in out  # the closed stage's record is frozen
         assert L.load(repo)["D-2"].stage == ""  # the rule is kept
         out = lrun(repo, "set", "D-2", "--stage", "S-1")[1]  # set is unchanged
@@ -6765,7 +7227,7 @@ def test_add_receipt_closed_stage_link() -> None:
         # a link to something that is not a stage, or to an open stage
         out = lrun(repo, "add", "decision", "again", "--owner", "lead",
                    "--link", "D-1")[1]
-        assert out == "logged D-3: again (no stage)\n", out
+        assert out == "logged D-3: again (no stage)\n  then: nothing: d\n", out
 
 
 def test_doctor_status_word_titles() -> None:
@@ -8007,7 +8469,8 @@ def test_multi_id_close_drop_shelve_reopen() -> None:
             repo, "close", "T-1", "DB-1", "T-1", "01/W1", "--note", "on main"
         )
         assert code == 0 and out == (
-            "closed T-1: on main (stage S-1)\nclosed DB-1: on main (stage S-1)\n"
+            "closed T-1: on main (stage S-1) (done, not checked)\n"
+            "closed DB-1: on main (stage S-1) (done, not checked)\n"
         ), out
         assert len(jl(repo)) == n + 2
         assert [L.load(repo)[i].status for i in ("T-1", "DB-1")] == ["done"] * 2
@@ -8219,7 +8682,10 @@ def test_multi_id_close_branch_warnings() -> None:
         assert code == 1 and err == "", (out, err)
         code, out, err = raw_err(repo, "close", "T-2", "T-3", "--note", "n")
         assert code == 0, (out, err)
-        assert out == "closed T-2: n (stage S-1)\nclosed T-3: n (stage S-1)\n", out
+        assert out == (
+            "closed T-2: n (stage S-1) (done, not checked)\n"
+            "closed T-3: n (stage S-1) (done, not checked)\n"
+        ), out
         warns: list[str] = [x for x in err.splitlines() if x.startswith("warning: ")]
         assert [w.split()[2] for w in warns] == ["t/T-2", "t/T-3"], err
 
@@ -9987,7 +10453,7 @@ def test_supersede_requires_desc() -> None:
         repo: Path = new_repo(Path(d))
         assert lrun(repo, "add", "decision", "old", "--owner", "user")[0] == 0
         before: bytes = (repo / L.LEDGER_REL).read_bytes()
-        argv: list[str] = ["supersede", "D-1", "new", "--owner", "user"]
+        argv: list[str] = ["supersede", "D-1", "new", "--owner", "user", *FOLLOW]
         for extra in ([], ["--desc", ""], ["--desc", "  "]):
             code, out, err = raw_err(repo, *argv, *extra)
             assert code == 1 and "--desc" in out, (extra, code, out)

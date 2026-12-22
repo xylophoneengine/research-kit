@@ -47,6 +47,7 @@ SCENARIO = {
         {"do": "rk", "as": "A",
          "argv": ["add", "decision", "Large inputs are read in chunks of one megabyte",
                   "--owner", "user", "--note", "n",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "The chunk size of the importer is one megabyte."],
          "expect": {"exit": 0, "out_has": ["logged D-1"]}},
         # the compacted session starts again (same session id, source compact)

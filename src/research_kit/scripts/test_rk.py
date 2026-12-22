@@ -1208,8 +1208,9 @@ def test_ledger_end_to_end() -> None:
             "brief-check", "--who", "hook",
             stdin="You are sr1\nDELIVERABLE: d\nTASK: T-1\n",
         )  # fmt: skip
-        tool("add", "decision", "metric dE76", "--owner", "user", "--desc", "d")
-        tool("supersede", "D-1", "metric dE00", "--owner", "user", "--desc", "d")
+        why: tuple[str, ...] = ("--then", "nothing:d", "--because", "d")  # D-636
+        tool("add", "decision", "metric dE76", "--owner", "user", "--desc", "d", *why)
+        tool("supersede", "D-1", "metric dE00", "--owner", "user", "--desc", "d", *why)
         assert not marker.exists(), "the tool called git"
         # a close with a --ref file reads git (uncommitted-ref warning, DB-78)
         tool("close", "T-1", "--note", "done", "--ref", "AGENTS.md",

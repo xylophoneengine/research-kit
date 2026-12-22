@@ -671,9 +671,10 @@ def test_pin_and_milestone_from_the_real_flags() -> None:
             assert r.returncode == 0, (argv, r.stdout, r.stderr)
 
         rk("add", "stage", "software-a", "--open", "--desc", "d")
+        why: tuple[str, ...] = ("--then", "nothing:d", "--because", "d")  # D-636
         rk("add", "decision", "keep it small", "--owner", "user", "--desc", "d",
-           "--pin")
-        rk("add", "decision", "something else", "--owner", "user", "--desc", "d")
+           "--pin", *why)
+        rk("add", "decision", "something else", "--owner", "user", "--desc", "d", *why)
         rk("add", "task", "ship it", "--note", "n", "--desc", "d")
         rk("set", "T-1", "--milestone", "0.9.0")
         rkindex: ModuleType = load("rk_index", "rkindex.py")

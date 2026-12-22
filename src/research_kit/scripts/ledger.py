@@ -113,6 +113,13 @@ NO_DESC: str = (  # DB-106, D-162: add and supersede, imports exempt
     "an entry needs --desc: full sentences for a human reader (what, why, which "
     "files in words); --note stays the agent trace"
 )
+THEN_FORMS: str = (  # D-636: what follows from a decision, one of three
+    'the entries that carry it out (T-5,DB-3), "later:<where it goes on>" or '
+    '"nothing:<why>"; --then-task "<title>" makes a task'
+)
+THEN_TYPES: tuple[str, ...] = ("task", "debt", "deferred", "stage")
+NOT_RECORDED: str = "not recorded then"  # a field an older kit or an import lacks
+NOT_CHECKED: str = "done, not checked"  # D-639: finished without --checked
 COMMANDS: frozenset[str] = frozenset(
     {
         "add", "start", "close", "drop", "shelve", "reopen", "set", "supersede",
@@ -1097,7 +1104,9 @@ def _check_names(
             )
 
 
-def _links(state: dict[str, Entry], links: list[str]) -> list[str]:
+def _links(
+    state: dict[str, Entry], links: list[str], flag: str = "--link"
+) -> list[str]:
     """`links` as real ids, each resolved like any id argument; no duplicates."""
     out: list[str] = []
     # T-422: one value may list several ids (--link A,B,C); no id holds a comma
@@ -1105,8 +1114,173 @@ def _links(state: dict[str, Entry], links: list[str]) -> list[str]:
         try:
             out.append(resolve(state, link))
         except LedgerError as e:
-            raise LedgerError(f"--link {link}: {e}") from None
+            raise LedgerError(f"{flag} {link}: {e}") from None
     return list(dict.fromkeys(out))
+
+
+# ---- what follows from a decision (D-636), how we know a task worked (D-639) --
+
+
+def then_ids(e: Entry) -> list[str]:
+    """The entries that carry decision `e` out; [] for "later", "nothing" or none."""
+    ids: list[str] = str(e.extra.get("then", "")).split(", ")
+    return ids if all(ID_RE.match(i) for i in ids) else []
+
+
+def decision_state(state: dict[str, Entry], e: Entry) -> str:
+    """What became of decision `e`, worked out from `then`: "to do" while an entry
+    it names is unfinished or it says "later", "carried out" when all are done,
+    "partly dropped" when one was dropped or shelved, "nothing to do", or
+    NOT_RECORDED. An entry counts as shown (D-56): in a shelved stage, shelved."""
+    then: str = str(e.extra.get("then", ""))
+    if not then:
+        return NOT_RECORDED
+    if then.startswith("nothing:"):
+        return "nothing to do"
+    now: list[str] = [
+        shown_status(state, state[i]) if i in state else "open" for i in then_ids(e)
+    ]
+    if not now or any(s in (*OPEN_STATUSES, "planned") for s in now):
+        return "to do"
+    return "carried out" if all(s == "done" for s in now) else "partly dropped"
+
+
+def proof(e: Entry) -> str:
+    """How we know that finished entry `e` worked: its `checked` text, NOT_CHECKED,
+    or NOT_RECORDED for one an older kit or an import finished. A staged entry has
+    its text or ""; any other status, a decision and a stage have "". This kit
+    writes `checked` whenever it finishes an entry, empty when nothing was given,
+    so a missing field tells."""
+    if e.type in ("decision", "stage") or e.status not in ("staged", "done"):
+        return ""
+    if e.status == "staged":
+        return str(e.extra.get("checked", ""))
+    if "checked" not in e.extra:
+        return NOT_RECORDED
+    return str(e.extra["checked"]) or NOT_CHECKED
+
+
+def _checked_of(a: argparse.Namespace) -> str:
+    """--checked (close, staged, land), "" when it is not given."""
+    return no_placeholder((getattr(a, "checked", None) or "").strip(), "--checked")
+
+
+def _unproved(e: Entry) -> str:
+    """Tail of a close or land receipt when nothing says how we know it worked."""
+    return f" ({NOT_CHECKED})" if proof(e) == NOT_CHECKED else ""
+
+
+def _check_decision(a: argparse.Namespace, typ: str, what: str) -> bool:
+    """Whether one of the four decision options is given; refused on another type."""
+    given: bool = bool(
+        a.then or a.then_task or a.because is not None or a.rejected is not None
+    )
+    if given and typ != "decision":
+        raise LedgerError(
+            f"{what} is a {typ}: --then, --then-task, --because and --rejected go "
+            "only on a decision"
+        )
+    return given
+
+
+def _why_fields(a: argparse.Namespace, need: str = "") -> dict[str, object]:
+    """--because and --rejected as fields. `need`: the command (add decision,
+    supersede) that is refused without what follows and without --because."""
+    f: dict[str, object] = {}
+    errs: list[str] = []
+    if need and not a.then and not a.then_task:
+        errs.append(f"{need} needs --then: {THEN_FORMS}")
+    if need and a.because is None:
+        errs.append(
+            f"{need} needs --because: what triggered it, in the user's words where "
+            "there are any"
+        )
+    for key in ("because", "rejected"):
+        text: str | None = getattr(a, key)
+        if text is None:
+            continue
+        if not text.strip():
+            errs.append(f"--{key} needs text")
+        f[key] = no_placeholder(text.strip(), f"--{key}")
+    if errs:
+        raise _refuse(errs)
+    return f
+
+
+def _then_fields(
+    state: dict[str, Entry],
+    who: str,
+    a: argparse.Namespace,
+    eid: str,
+    f: dict[str, object],
+) -> list[dict[str, object]]:
+    """--then and --then-task of decision `eid`: puts `then` into `f`, adds its
+    ids to the `links` of `f`, and returns the add lines of the tasks that
+    --then-task makes, for the same write. Nothing given: nothing done."""
+    if not a.then and not a.then_task:
+        return []
+    ids: list[str] = []
+    said: list[str] = []
+    for value in a.then:
+        word, _, text = value.partition(":")
+        word = word.strip().lower()
+        if word not in ("later", "nothing"):
+            try:
+                ids += _links(state, [value], "--then")
+            except LedgerError as err:
+                raise LedgerError(f"{err}; --then takes {THEN_FORMS}") from None
+            continue
+        text = " ".join(no_placeholder(text, "--then").split())
+        if not text:
+            what: str = "where it goes on" if word == "later" else "why"
+            raise LedgerError(f'--then {word}: say {what}, "{word}:<{what}>"')
+        said.append(f"{word}: {text}")
+    for i in ids:
+        if state[i].type not in THEN_TYPES:
+            raise LedgerError(
+                f"--then {i}: {i} is a {state[i].type}; a decision is carried out by "
+                f"a {', '.join(THEN_TYPES[:-1])} or {THEN_TYPES[-1]}"
+            )
+    if said and (ids or a.then_task or len(said) > 1):
+        raise LedgerError(
+            f'--then "{said[0]}" stands alone: no entries, no --then-task and no '
+            "second text beside it"
+        )
+    if not (ids or said or a.then_task):
+        raise LedgerError(f"--then needs {THEN_FORMS}")
+    old: Entry | None = state.get(eid)  # set: the entry; add and supersede: none
+    home: Entry | None = state.get(str(f.get("stage", old.stage if old else "")))
+    stage: str = (  # the stage of the decision, unless no work can go into it
+        home.id if home is not None and home.status in ("open", "planned")
+        else _default_stage(state, "task", False)
+    )
+    evs: list[dict[str, object]] = []
+    first: int = _num(next_id(state, BUILTIN_TYPES["task"]))
+    for k, given in enumerate(a.then_task):
+        title, full = _cut_title(given)
+        tid: str = f"{BUILTIN_TYPES['task']}-{first + k}"
+        note: str = f"from {eid}"
+        evs.append(make_event(who, "add", tid, {
+            "type": "task", "title": title, "status": "open", "owner": "lead",
+            "stage": stage, "note": _full_note(full, note) if full else note,
+            "links": [eid], "refs": [],
+        }))  # fmt: skip
+        ids.append(tid)
+    f["then"] = said[0] if said else ", ".join(dict.fromkeys(ids))
+    links: object = f.get("links", old.links if old else [])
+    if ids:
+        f["links"] = _union(links if isinstance(links, list) else [], ids)
+    return evs
+
+
+def _say_then(state: dict[str, Entry], e: Entry, a: argparse.Namespace) -> None:
+    """Receipt of --then and --then-task: what follows, entries with their status."""
+    if not a.then and not a.then_task:
+        return
+    now: list[str] = [f"{i} {shown_status(state, state[i])}" for i in then_ids(e)]
+    print(f"  then: {', '.join(now) or e.extra['then']}")
+    if any(len(t.strip()) > TITLE_MAX for t in a.then_task):
+        print(TITLE_CUT)  # D-549
 
 
 def _is_path(ref: str) -> bool:
@@ -1871,6 +2045,11 @@ def _add_step(
         raise LedgerError(f"{', '.join(import_only)}: only with --imported")
     if not a.imported and not _desc_of(a):  # DB-106, D-162: every add; imports exempt
         raise LedgerError(NO_DESC)
+    _check_decision(a, typ, f"'{title}'")
+    why_f: dict[str, object] = (  # D-636; imported history: as it was
+        _why_fields(a, "" if a.imported else "add decision") if typ == "decision"
+        else {}
+    )
     if a.imported and not a.source:
         raise LedgerError("--imported needs --source FILE:LINE")
     if a.date is not None:
@@ -1956,7 +2135,10 @@ def _add_step(
             "note": _full_note(full, a.note) if full else a.note,
             "links": list(dict.fromkeys(links)),
             "refs": refs,
+            **why_f,
         }
+        if status == "done" and typ not in ("decision", "stage") and not a.imported:
+            f["checked"] = ""  # `proof`
         if a.pin:  # design v2 3.1: a boolean and a string field, no new event
             f["pin"] = True
         if milestone is not None:
@@ -2114,8 +2296,8 @@ def _note_replaces(state: dict[str, Entry], e: Entry) -> None:
     if live:
         print(
             f"note: {e.id} says it replaces {', '.join(live)}, still in force: rk "
-            'supersede D-<n> "<title>" --owner NAME --desc TEXT replaces one and '
-            "marks it superseded",
+            'supersede D-<n> "<title>" --owner NAME --desc TEXT --then WHAT '
+            "--because TEXT replaces one and marks it superseded",
             file=sys.stderr,
         )
 
@@ -2151,16 +2333,18 @@ def add_entry(a: argparse.Namespace) -> str:
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
         eid, f = step(state)
         made.append(eid)
+        tasks: list[dict[str, object]] = _then_fields(state, who, a, eid, f)
         ev: dict[str, object] = make_event(who, "add", eid, f)
         if f["type"] == "stage" and not a.imported:
             ev["rules"] = rule_stamps(repo)
         if f["type"] == "stage" and f["status"] == "open" and not a.imported:
             return [ev, *_claim_event(who, state, eid, said)]  # R3
-        return [ev]
+        return [ev, *tasks]
 
     state: dict[str, Entry] = append(repo, build)
     e: Entry = state[made[0]]
     print(f"logged {e.id}: {e.title}{_add_tail(e, state)}")
+    _say_then(state, e, a)
     if not a.imported and e.type != "stage" and len(a.title.strip()) > TITLE_MAX:
         print(TITLE_CUT)  # D-549
     if not a.imported:
@@ -2266,6 +2450,7 @@ def _import_row(obj: object, who: str) -> argparse.Namespace:
         "link": [], "ref": [], "status": None, "legacy_id": None, "label": None,
         "date": None, "key": None, "open": False, "follows": None, "before": None,
         "after": None, "pin": False, "milestone": None,  # add's flags, no row keys
+        "then": [], "then_task": [], "because": None, "rejected": None,  # same
     }
     return argparse.Namespace(**{**fields, **row})
 
@@ -2437,15 +2622,18 @@ def _desc_of(a: argparse.Namespace) -> str:
     return desc if getattr(a, "imported", False) else no_placeholder(desc)
 
 
-def no_placeholder(desc: str) -> str:
-    """`desc`, unless all of it is an example's `<...>` placeholder (blind9 2):
+def no_placeholder(text: str, flag: str = "--desc") -> str:
+    """`text`, unless all of it is an example's `<...>` placeholder (blind9 2):
     an agent that copied `--desc "<for a human>"` as is."""
-    if PLACEHOLDER_RE.fullmatch(desc.strip()):
-        raise LedgerError(
-            f"--desc {desc.strip()!r} is a placeholder from an example: replace "
-            "it with full sentences for a human reader"
+    if PLACEHOLDER_RE.fullmatch(text.strip()):
+        want: str = (
+            "full sentences for a human reader" if flag == "--desc" else "your own text"
         )
-    return desc
+        raise LedgerError(
+            f"{flag} {text.strip()!r} is a placeholder from an example: replace "
+            f"it with {want}"
+        )
+    return text
 
 
 def _need_desc(cmd: str, e: Entry, desc: str) -> None:
@@ -2623,6 +2811,7 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
     a.ref = _check_refs(repo, a.ref)
     cmd: str = a.cmd
     desc: str = _desc_of(a)
+    checked: str = _checked_of(a)
     new: str = {
         "close": "done", "drop": "dropped", "shelve": "shelved", "reopen": "open"
     }[cmd]
@@ -2732,6 +2921,8 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
         elif desc:
             f["desc"] = desc
         if cmd == "close":
+            # also empty (`proof`); a staged entry keeps what staged stored
+            f["checked"] = checked or (proof(e) if e.status == "staged" else "")
             f.update(trace_fields(repo, state, e, a))  # --commit: its files
         if a.ref:
             f["refs"] = _union(e.refs, a.ref)
@@ -2745,7 +2936,7 @@ def _close_drop_reopen(a: argparse.Namespace) -> int:
         "close": "closed", "drop": "dropped", "shelve": "shelved", "reopen": "reopened"
     }[cmd]
     for i in ids:
-        print(f"{verb} {i}: {_cut(note)}{_in_stage(state[i])}")
+        print(f"{verb} {i}: {_cut(note)}{_in_stage(state[i])}{_unproved(state[i])}")
     _say(said)
     for i in keeps:
         print(f"note: {i} keeps its desc; rk set {i} --desc replaces it",
@@ -2799,6 +2990,7 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
     a.ref = _check_refs(repo, a.ref)
     staging: bool = a.cmd == "staged"
     desc: str = _desc_of(a)
+    checked: str = _checked_of(a)
     ids: list[str] = []
 
     def build(state: dict[str, Entry]) -> list[dict[str, object]]:
@@ -2860,6 +3052,8 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
                 "status": "staged" if staging else "done",
                 "note": _note_plus(state[i].note, note),
                 "reason": note,  # where the work sits / where it landed
+                # also empty (`proof`); a landing keeps what staged stored
+                "checked": checked or ("" if staging else proof(state[i])),
                 # staged/land fill a missing desc; rk set --desc replaces one
                 **({"desc": desc} if desc and not state[i].desc else {}),
                 **trace_fields(repo, state, state[i], a),
@@ -2871,7 +3065,7 @@ def _cmd_staged_land(a: argparse.Namespace) -> int:
     state: dict[str, Entry] = append(repo, build)
     verb: str = "staged" if staging else "landed"
     for i in ids:
-        print(f"{verb} {i}: {_cut(note)}{_in_stage(state[i])}")
+        print(f"{verb} {i}: {_cut(note)}{_in_stage(state[i])}{_unproved(state[i])}")
     if not ids:
         print(f"{verb} 0")
     return 0
@@ -2953,11 +3147,16 @@ def _cmd_set(a: argparse.Namespace) -> int:
         or a.status is not None
         or a.pin is not None
         or milestone is not None
+        or a.then
+        or a.then_task
+        or a.because is not None
+        or a.rejected is not None
     ):
         raise LedgerError(
             "nothing to set (give --title, --owner, --label, --stage, --status, "
             "--note, --note-replace, --desc, --link, --commit, --ref, --ref-drop, "
-            "--before, --after, --pin, --no-pin or --milestone)"
+            "--before, --after, --pin, --no-pin, --milestone; on a decision --then, "
+            "--then-task, --because or --rejected)"
         )
     if a.desc is not None and not a.desc.strip():
         raise LedgerError("--desc needs text: full sentences for a human reader")
@@ -2986,6 +3185,8 @@ def _cmd_set(a: argparse.Namespace) -> int:
                 ("--label", a.label), ("--title", a.title),
                 ("--note-replace", a.note_replace), ("--status", a.status),
                 ("--before", a.before), ("--after", a.after), ("--desc", a.desc),
+                ("--then", a.then or None), ("--then-task", a.then_task or None),
+                ("--because", a.because), ("--rejected", a.rejected),
             ) if v is not None
         ] + (["--ref-drop"] if a.ref_drop else []) + (  # fmt: skip
             ["--commit"] if a.commit else []
@@ -2994,6 +3195,8 @@ def _cmd_set(a: argparse.Namespace) -> int:
         if n > 1 and given:  # the entries are checked without what was refused
             title = label = None
             a.note_replace = a.status = a.before = a.after = a.desc = None
+            a.because = a.rejected = None
+            a.then, a.then_task = [], []
             a.ref_drop = []
             a.commit = []
         if n > 1:  # a bad shared value: one line, not one per id
@@ -3070,6 +3273,10 @@ def _cmd_set(a: argparse.Namespace) -> int:
         links: list[str] = _links(state, a.link)
         if links:
             f["links"] = _union(e.links, links)
+        tasks: list[dict[str, object]] = []  # made by --then-task
+        if _check_decision(a, e.type, e.id):  # D-636: replaces what is stored
+            f.update(_why_fields(a))
+            tasks = _then_fields(state, who, a, e.id, f)
         if a.commit:  # T-422: the files of these commits, on any status
             if e.type == "stage":
                 raise LedgerError(f"{e.id} is a stage: a stage records no files")
@@ -3087,13 +3294,14 @@ def _cmd_set(a: argparse.Namespace) -> int:
             kept: list[str] = [r for r in e.refs if _norm_ref(r) not in a.ref_drop]
             f["refs"] = _union(kept, a.ref)
         keys[e.id] = ["label" if k == "legacy_id" else k for k in f]
-        return [make_event(who, "set", e.id, f)] if f else []
+        return [make_event(who, "set", e.id, f), *tasks] if f else []
 
     state: dict[str, Entry] = append(repo, build)
     for i in ids:
         tail: str = _in_stage(state[i])
         print(f"updated {i}: {', '.join(keys[i])}{tail}" if keys[i]
               else f"unchanged {i}{tail}")
+        _say_then(state, state[i], a)
         if full and title is not None and "title" in keys[i]:
             print(TITLE_CUT)  # D-549
     folder: str = _stage_dir(state[ids[0]])  # --status: one id
@@ -3113,6 +3321,7 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
     owner: str = _name(a.owner, "--owner")
     if not _desc_of(a):  # DB-106, D-162
         raise LedgerError(NO_DESC)
+    why_f: dict[str, object] = _why_fields(a, "supersede")  # D-636
     a.ref = _check_refs(repo, a.ref)
     made: list[str] = []
 
@@ -3135,20 +3344,24 @@ def _cmd_supersede(a: argparse.Namespace) -> int:
             "links": _union([old.id], links),
             "refs": _union([], a.ref),
             "supersedes": old.id,
+            **why_f,
         }
         if a.pin or old.extra.get("pin") is True:  # T-222: inherits the pin
             f["pin"] = True
+        tasks: list[dict[str, object]] = _then_fields(state, who, a, eid, f)
         made.extend([eid, old.id])
         return [
             make_event(who, "add", eid, f),
             make_event(
                 who, "set", old.id, {"status": "superseded", "superseded_by": eid}
             ),
+            *tasks,
         ]
 
     state: dict[str, Entry] = append(repo, build)
     new: Entry = state[made[0]]
     print(f"logged {made[0]}: {title} (supersedes {made[1]}; {_stage_word(new)})")
+    _say_then(state, new, a)
     if full:
         print(TITLE_CUT)  # D-549
     _note_replaces(state, new)
@@ -3686,7 +3899,9 @@ def field_lines(state: dict[str, Entry], e: Entry, name: str) -> list[str]:
         v: object = d[key]
     elif key in more:
         v = more[key]
-    elif name in ("label", "reason", "milestone", "pin"):  # known, not set here
+    elif name in (  # known, not set here
+        "label", "reason", "milestone", "pin", "then", "because", "rejected", "checked"
+    ):
         v = None
     else:
         known: list[str] = sorted({*d, *more, "label"} - {"lines"})
@@ -3828,6 +4043,14 @@ def _show_one(
     notes: list[str],
 ) -> None:
     hide: str = "" if e.unclaimed or not _paused_reason(e, events) else "reason"
+    more: dict[str, str | bool] = {**e.extra, "checked": proof(e)}
+    if e.type == "decision":  # D-636: also when an older kit logged it
+        more = {
+            "then": NOT_RECORDED, "because": NOT_RECORDED, **more,
+            "state": decision_state(state, e),
+        }
+    if not more["checked"]:
+        del more["checked"]
     fields: list[tuple[str, str]] = [  # the legacy_id field shows as label
         ("id", e.id), ("label", str(e.extra.get("legacy_id", ""))),
         ("type", e.type), ("title", e.title),
@@ -3845,7 +4068,7 @@ def _show_one(
         ("created", e.created), ("updated", e.updated),
         *(
             (k, str(v).replace("\n", "\\n"))
-            for k, v in e.extra.items()
+            for k, v in more.items()
             if k not in ("legacy_id", hide) and (k != "queue" or e.status == "planned")
         ),
     ]
@@ -3981,7 +4204,8 @@ def _sign_off_problems(
     fix: str = (
         f"ask the user to sign off {sid}; only after the user has given it, log "
         f'it (add decision "sign-off: {state[sid].title}" --owner user --desc <text> '
-        f"--link {sid}) and pass its id. Never log a sign-off the user has not given"
+        f'--then "nothing:<why>" --because <the user\'s words> --link {sid}) and pass '
+        "its id. Never log a sign-off the user has not given"
     )
     if not sign:
         return [f"needs --sign-off D-<m>, a user decision with --link {sid}; {fix}"]
@@ -3996,6 +4220,8 @@ def _sign_off_problems(
     if sid not in d.links:  # its stage field alone is not enough: decisions
         # default to the caller's open stage, so any user decision would pass
         out.append(f"{sign} does not link {sid} (--link {sid}); {fix}")
+    elif sid in then_ids(d):  # linked as the work that carries the decision out
+        out.append(f"{sign} names {sid} in --then, so it does not sign it off; {fix}")
     if d.lines[0] < reopened:
         out.append(
             f"{sign} was logged before {sid} was reopened (line {reopened}); a "
@@ -5836,6 +6062,34 @@ PIN_HELP: str = (
 MILESTONE_HELP: str = "a release or submission this entry marks, e.g. 0.3.0"
 
 
+CHECKED_HELP: str = (
+    "how we know it worked: a test, a run, or the user looked at it; without it the "
+    f"finished entry shows as `{NOT_CHECKED}` (land and close keep what staged stored)"
+)
+
+
+def _decision_args(p: argparse.ArgumentParser) -> None:
+    """The options of a decision (D-636), shared by add, set and supersede."""
+    p.add_argument(
+        "--then", action="append", default=[], metavar="WHAT",
+        help=f"a decision needs it, what follows (repeatable): {THEN_FORMS}",
+    )
+    p.add_argument(
+        "--then-task", action="append", default=[], metavar="TITLE",
+        help="log this task with the decision and name it as what follows "
+        "(repeatable)",
+    )
+    p.add_argument(
+        "--because", default=None, metavar="TEXT",
+        help="a decision needs it: what triggered it, in the user's words where "
+        "there are any",
+    )
+    p.add_argument(
+        "--rejected", default=None, metavar="TEXT",
+        help="the options a decision turned down, one line",
+    )
+
+
 def _parser() -> argparse.ArgumentParser:
     common: argparse.ArgumentParser = argparse.ArgumentParser(add_help=False)
     common.add_argument("--repo", type=Path, default=None)
@@ -5865,6 +6119,7 @@ def _parser() -> argparse.ArgumentParser:
     place.add_argument("--after", default=None, metavar="S")
     pa.add_argument("--pin", action="store_true", help=PIN_HELP)
     pa.add_argument("--milestone", default=None, metavar="NAME", help=MILESTONE_HELP)
+    _decision_args(pa)
     ps: argparse.ArgumentParser = sub.add_parser("start", parents=[common])
     ps.add_argument("ids", nargs="+", metavar="ID")
     ps.add_argument("--owner", default=None)
@@ -5887,6 +6142,9 @@ def _parser() -> argparse.ArgumentParser:
         )
         if name == "close":
             pc.add_argument("--commit", action="append", default=[], help=COMMIT_HELP)
+            pc.add_argument(
+                "--checked", default=None, metavar="TEXT", help=CHECKED_HELP
+            )
     for name in ("staged", "land"):  # D-50, D-51
         pg: argparse.ArgumentParser = sub.add_parser(name, parents=[common])
         pg.add_argument("ids", nargs="+" if name == "staged" else "*", metavar="ID")
@@ -5909,6 +6167,7 @@ def _parser() -> argparse.ArgumentParser:
             "else main)",
         )
         pg.add_argument("--commit", action="append", default=[], help=COMMIT_HELP)
+        pg.add_argument("--checked", default=None, metavar="TEXT", help=CHECKED_HELP)
         pg.add_argument("--ref", action="append", default=[])
         if name == "land":
             pg.add_argument("--stage", default=None, help="only this stage's")
@@ -5950,6 +6209,7 @@ def _parser() -> argparse.ArgumentParser:
         "--no-pin", dest="pin", action="store_const", const=False, help="unpin it"
     )
     pt.add_argument("--milestone", default=None, metavar="NAME", help=MILESTONE_HELP)
+    _decision_args(pt)
     pu: argparse.ArgumentParser = sub.add_parser("supersede", parents=[common])
     pu.add_argument("id")
     pu.add_argument("title")
@@ -5961,6 +6221,7 @@ def _parser() -> argparse.ArgumentParser:
     pu.add_argument(
         "--pin", action="store_true", help=PIN_HELP + " (inherited from the old one)"
     )
+    _decision_args(pu)
     pl: argparse.ArgumentParser = sub.add_parser("list", parents=[common])
     pl.add_argument("--type", default=None)
     pl.add_argument("--owner", default=None)

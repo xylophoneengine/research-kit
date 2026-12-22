@@ -11,11 +11,13 @@ SCENARIO = {
         {"do": "rk", "as": "A",
          "argv": ["add", "decision", "Use sqlite for the search index",
                   "--owner", "user", "--note", "n",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "The search index is a sqlite file."],
          "expect": {"exit": 0, "out_has": ["logged D-1"]}},
         {"do": "rk", "as": "A",
          "argv": ["supersede", "D-1", "Use full-text tables for the search index",
                   "--owner", "user", "--note", "n",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "Replaces the plain sqlite choice: ranked lookup needs "
                             "full-text tables."],
          "expect": {"exit": 0, "out_has": ["logged D-2", "supersedes D-1"],

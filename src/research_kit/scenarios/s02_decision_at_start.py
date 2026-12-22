@@ -14,6 +14,7 @@ SCENARIO = {
         {"do": "rk", "as": "A",
          "argv": ["add", "decision", "Use sqlite for the search index",
                   "--owner", "user", "--note", "n",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "The search index is a sqlite file because it is in "
                             "the standard library."],
          "expect": {"exit": 0, "out_has": ["logged D-1"]}},

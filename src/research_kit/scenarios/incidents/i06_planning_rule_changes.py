@@ -32,12 +32,14 @@ SCENARIO = {
                   "Planning of the work items goes to the architect role, the user "
                   "is asked first",
                   "--owner", "user", "--pin", "--note", "n",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "Before any plan for a stage is written, ask the user "
                             "whether the architect role plans the work items."],
          "expect": {"exit": 0, "out_has": ["logged D-1"]}},
         {"do": "rk", "as": "A",
          "argv": ["add", "decision", "The viewer opens in a dark theme by default",
                   "--owner", "user", "--note", "n",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "Colour choice for the browser view."],
          "expect": {"exit": 0, "out_has": ["logged D-2"]}},
         # phase 1: brief and prompt meet the first rule
@@ -57,6 +59,7 @@ SCENARIO = {
                   "One-on-one by default: the lead plans the stage with the user, "
                   "a team only when the user calls one",
                   "--owner", "user", "--note", "Turns the earlier rule around.",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "The work items of a stage are planned by the lead "
                             "together with the user; no architect role unless the "
                             "user asks for a team."],
@@ -81,6 +84,7 @@ SCENARIO = {
          "argv": ["add", "decision",
                   "Planning goes back to the architect role (supersedes D-3)",
                   "--owner", "user", "--note", "n",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "The architect role plans the work items again."],
          "expect": {"exit": 0, "out_has": ["logged D-4"],
                     "ledger": {"status": {"D-3": "done", "D-4": "done"}}}},

@@ -33,6 +33,7 @@ SCENARIO = {
          "argv": ["add", "decision",
                   "Work waiting on a branch is staged, and closed only once landed",
                   "--owner", "user", "--note", "Lifecycle ruling.",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "A task whose work is not on the base branch is staged "
                             "(rk staged), then landed (rk land); close is for work "
                             "already on the base branch."],

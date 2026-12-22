@@ -95,7 +95,10 @@ def _run(fn: Callable[[list[str]], int], argv: list[str]) -> tuple[int, str]:
 
 
 def led(repo: Path, *argv: str, sid: str = "") -> str:
-    """A ledger command in-process (fast); must exit 0. `sid`: the session."""
+    """A ledger command in-process (fast); must exit 0. `sid`: the session. A
+    decision gets what it needs since D-636, what follows and why."""
+    if argv[:1] == ("supersede",) or argv[:2] == ("add", "decision"):
+        argv = (*argv, "--then", "nothing:d", "--because", "d")
     with env(**({SID_ENV: sid} if sid else {})):
         code, out = _run(ledger.main, [*argv, "--repo", str(repo)])
     assert code == 0, (argv, out)

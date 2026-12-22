@@ -31,7 +31,7 @@ SCENARIO = {
         {"do": "rk", "as": "A",
          "argv": ["add", "decision", "sign-off: 01-software-demo", "--owner", "user",
                   "--note", "n", "--desc", "Sign-off for the demo stage.",
-                  "--link", "S-1"],
+                  "--then", "nothing:d", "--because", "d", "--link", "S-1"],
          "expect": {"exit": 0, "out_has": ["logged D-1"]}},
         {"do": "hook", "as": "A", "name": "handoff-pre",
          "stdin": {"hook_event_name": "PreCompact", "trigger": "auto"},

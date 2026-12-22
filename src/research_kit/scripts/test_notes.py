@@ -70,7 +70,10 @@ def rk(
 
 
 def ok(repo: Path, *argv: str) -> str:
-    """stdout of an rk call that must exit 0."""
+    """stdout of an rk call that must exit 0. A decision gets what it needs
+    since D-636, what follows and why."""
+    if argv[:1] == ("supersede",) or argv[:2] == ("add", "decision"):
+        argv = (*argv, "--then", "nothing:d", "--because", "d")
     r: subprocess.CompletedProcess[str] = rk(repo, *argv)
     assert r.returncode == 0, (argv, r.stdout, r.stderr)
     return r.stdout

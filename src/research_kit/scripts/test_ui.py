@@ -257,9 +257,12 @@ def kit_repo(tmp: Path) -> Path:
 
 def rk_run(repo: Path, *argv: str) -> None:
     """rk.py <argv> --repo <repo>; any non-zero exit fails the test. An add or
-    supersede gets `--desc d` unless it has one (DB-106)."""
+    supersede gets `--desc d` unless it has one (DB-106), a decision what follows
+    and why (D-636)."""
     if argv[:1] in (("add",), ("supersede",)) and "--desc" not in argv:
         argv = (*argv, "--desc", "d")
+    if argv[:1] == ("supersede",) or argv[:2] == ("add", "decision"):
+        argv = (*argv, "--then", "nothing:d", "--because", "d")
     r: subprocess.CompletedProcess[str] = subprocess.run(
         [sys.executable, "-I", str(RK_PY), *argv, "--repo", str(repo)],
         capture_output=True,

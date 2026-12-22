@@ -28,6 +28,7 @@ SCENARIO = {
          "argv": ["add", "decision",
                   "Every new entry carries a description for a human reader",
                   "--owner", "user", "--note", "Seen skipped in another session.",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "The description is full sentences: what, why and which "
                             "files, in words. The note stays the agent's trace."],
          "expect": {"exit": 0, "out_has": ["logged D-1"]}},

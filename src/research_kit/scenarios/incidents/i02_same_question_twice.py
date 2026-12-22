@@ -31,12 +31,14 @@ SCENARIO = {
                   "--owner", "user",
                   "--note", "Reason: no teammate then holds old rules at the "
                             "boundary.",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "Within a stage the rule files are synced when a phase "
                             "ends, so the next phase starts on the new rules."],
          "expect": {"exit": 0, "out_has": ["logged D-1"]}},
         {"do": "rk", "as": "A",
          "argv": ["add", "decision", "Stage notes are archived after each stage",
                   "--owner", "lead", "--note", "n",
+                  "--then", "nothing:d", "--because", "d",
                   "--desc", "Notes of a finished stage move into its archive."],
          "expect": {"exit": 0, "out_has": ["logged D-2"]}},
         # C15: the lead drafts the question; the hook sees the tool call
