@@ -513,6 +513,22 @@ out="$(cj post)"; lacks trig-manual "$AUTO" "$out"; has trig-manual "$mf" "$out"
 sleep 1; cj pre ', "trigger": "auto", "agent_id": "ajr1-1"' >/dev/null
 out="$(cj post)"; lacks trig-agent "$AUTO" "$out"; has trig-agent "$mf" "$out"
 out="$(cj post ', "agent_id": "ajr1-1"')"; has trig-own "$(state)" "$out"; lacks trig-own "$AUTO" "$out"
+# a pane teammate is a session of its own, without agent_id: its process tells (as in
+# test-ledger-guard.sh); a lead started with --agent still names the compact
+fake() { # fake <args>: pid of a process whose command line holds the args
+  python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
+  local p=$! i=0
+  while [ $i -lt 50 ] && ! ps -o args= -p "$p" | grep -q -e "$1"; do sleep 0.1; i=$((i + 1)); done
+  echo "$p"
+}
+pj() { # pj <CLAUDE_PID> <mode> <more input>
+  printf '{"session_id": "pppppppp-hook-test", "agent_type": "general-purpose"%s}' "${3:-}" |
+    CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID=pppppppp-hook-test CLAUDE_PROJECT_DIR="$AT" bash "$H" "$2"; }
+TP="$(fake --agent-id m@t --agent-name m --team-name t)"; LP="$(fake --agent general-purpose)"
+sleep 1; pj "$TP" pre ', "trigger": "auto"' >/dev/null; mf="$(state)"
+out="$(pj "$TP" post)"; lacks trig-pane "$AUTO" "$out"; has trig-pane "State file written" "$out"; has trig-pane "$mf" "$out"
+out="$(pj "$LP" post)"; has trig-pane-lead "$AUTO" "$out"
+kill "$TP" "$LP" 2>/dev/null
 sleep 1; cj pre ', "trigger": "auto\n## x"' >/dev/null; lacks trig-odd "trigger:" "$(cat "$(state)")"
 out="$(cj post)"; lacks trig-unknown "$AUTO" "$out"; has trig-unknown "$(state)" "$out"
 # DB-113 F6: a stage without an NN code has the token S-<n>: handoff and auto file carry it

@@ -75,11 +75,29 @@ const ASK = (reason) => decide("ask", reason);
 const DENY = (reason) => decide("deny", reason);
 const LEAD = R["shell-echo"].hook.input.sessionID;
 const CHILD = R["child-shell"].hook.input.sessionID;
-const text = (t) => [{ type: "text", text: t }];
+const NOTES = "research-kit-notes"; // the instructions entry of a turn's texts
 
 function fakeCtx(dir, sessions) {
   const hooks = new Map();
-  const puts = [];
+  const puts = []; // the start block's, as called
+  // the entries as opencode 2.6.6 keeps them: the same value again, or a removal of
+  // none, changes nothing; a change is told to the model and shown to the user
+  const entries = new Map();
+  const told = []; // [value or null] of each change of the notes entry
+  const change = (a, value) => {
+    const k = `${a.sessionID}/${a.key}`;
+    if ((entries.get(k) ?? null) === value) return;
+    if (value === null) entries.delete(k);
+    else entries.set(k, value);
+    if (a.key === NOTES) told.push(value);
+  };
+  const entry = {
+    put: async (a) => {
+      if (a.key !== NOTES) puts.push(a);
+      change(a, a.value);
+    },
+    remove: async (a) => change(a, null),
+  };
   const queue = [];
   let wake = null;
   let handled = null;
@@ -96,7 +114,7 @@ function fakeCtx(dir, sessions) {
     session: {
       ...domain("session"),
       get: async ({ sessionID: s }) => ({ id: s, agent: "build", ...sessions[s] }),
-      instructions: { entry: { put: async (a) => { puts.push(a); } } },
+      instructions: { entry },
     },
     event: {
       // an async queue; the plugin asking for the next event = the last one is handled
@@ -123,7 +141,7 @@ function fakeCtx(dir, sessions) {
   };
   const emit = (ev) => new Promise((done) => { queue.push([ev, done]); wake?.(); });
   return {
-    ctx, hooks, puts,
+    ctx, hooks, puts, entries, told, entry,
     async fire(kind, e) { // hook.kind of the fixture: <domain>.<name>
       if (kind.startsWith("event.")) await emit(e);
       else for (const cb of hooks.get(kind) ?? []) await cb(e);
@@ -151,12 +169,8 @@ async function start(sessions = {}, dir = folder("repo")) {
       return { event, harness, root, pwd, stdin: rest.join("\t") };
     });
   };
-  f.system = async (sid = LEAD) => { // what the session's next request gets in system
-    const e = { sessionID: sid, system: text("OPENCODE") };
-    await f.fire("session.context", e);
-    assert.deepEqual(e.system[0], text("OPENCODE")[0]);
-    return e.system.slice(1);
-  };
+  // the turn's texts as the session's next request has them, "" for no entry
+  f.notes = (sid = LEAD) => f.entries.get(`${sid}/${NOTES}`) ?? "";
   f.before = (name = "shell-echo") => f.fire("tool.execute.before", input(name, dir));
   f.prompt = (name = "prompt") => f.fire("session.prompt", input(name, dir));
   f.evaluate = (over = {}) =>
@@ -229,19 +243,79 @@ test("ask never weakens a deny", async () => {
   await f.dispose();
 });
 
-test("pre-tool context and prompt recall go to system for the turn", async () => {
+test("pre-tool context and prompt recall go to the notes entry for the turn", async () => {
   const f = await start();
+  // opencode 2.6.6 drops what a context hook adds to the request
+  assert.equal(f.hooks.has("session.context"), false);
   f.answer("prompt", "RECALL pointers\n");
   await f.prompt();
+  assert.equal(f.notes(), "RECALL pointers");
   f.answer("pre-tool", json({ hookSpecificOutput: {
     hookEventName: "PreToolUse", additionalContext: "PRE-TOOL context" } }));
   await f.before();
-  const want = text("RECALL pointers\n\nPRE-TOOL context");
-  assert.deepEqual(await f.system(), want);
-  assert.deepEqual(await f.system(), want); // every request of the turn
+  assert.equal(f.notes(), "RECALL pointers\n\nPRE-TOOL context");
   f.answer("prompt", "");
   await f.prompt();
-  assert.deepEqual(await f.system(), []);
+  assert.equal(f.notes(), "");
+  await f.dispose();
+});
+
+test("the notes entry changes only when the texts do", async () => {
+  const f = await start();
+  await f.prompt(); // nothing to say, no entry: opencode shows no line
+  await f.before();
+  assert.deepEqual(f.told, []);
+  f.answer("prompt", "RECALL one");
+  await f.prompt();
+  await f.before(); // a call without a text
+  await f.prompt(); // the same lookup again
+  assert.deepEqual(f.told, ["RECALL one"]);
+  f.answer("prompt", "");
+  await f.prompt(); // no old lookup stands beside the new prompt
+  await f.prompt();
+  assert.deepEqual(f.told, ["RECALL one", null]);
+  await f.dispose();
+});
+
+test("notes left by an earlier load are gone at the first prompt", async () => {
+  const f = await start();
+  f.entries.set(`${LEAD}/${NOTES}`, "OLD lookup"); // opencode keeps entries on disk
+  await f.prompt();
+  assert.equal(f.notes(), "");
+  await f.dispose();
+});
+
+test("two calls at once: the slower write does not win over the newer text", async () => {
+  const f = await start();
+  const put = f.entry.put;
+  let slow = 60;
+  f.entry.put = async (a) => {
+    const wait = slow;
+    slow = 0;
+    await new Promise((r) => setTimeout(r, wait));
+    await put(a);
+  };
+  f.answer("prompt", "RECALL one");
+  const first = f.prompt();
+  while (!f.calls().some((c) => c.event === "prompt")) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  await new Promise((r) => setTimeout(r, 20));
+  f.answer("pre-tool", json({ systemMessage: "rk failed." }));
+  await Promise.all([first, f.before()]);
+  assert.equal(f.notes(), "RECALL one\n\nTell the user: rk failed.");
+  await f.dispose();
+});
+
+test("a failed write of the notes never changes a verdict", async () => {
+  const f = await start();
+  f.entry.put = async () => { throw new Error("no entry"); };
+  const mark = logs.length;
+  f.answer("pre-tool", json({ systemMessage: "rk is slow.", hookSpecificOutput: {
+    hookEventName: "PreToolUse", permissionDecision: "deny",
+    permissionDecisionReason: "Deleting is off." } }));
+  await assert.rejects(f.before(), { message: "Deleting is off." });
+  assert.equal(logs.length, mark + 2); // the notice and the failed write
   await f.dispose();
 });
 
@@ -258,8 +332,8 @@ test("start text goes to the instructions entry once per session", async () => {
   await f.dispose();
 });
 
-test("post-compact pointer leads the turn context until the next prompt's turn, "
-  + "entry rewritten", async () => {
+test("post-compact pointer stands in the notes until the next prompt's turn has run, "
+  + "start entry rewritten", async () => {
   const f = await start();
   f.answer("start", "START one");
   f.answer("prompt", "RECALL one");
@@ -267,17 +341,22 @@ test("post-compact pointer leads the turn context until the next prompt's turn, 
   f.answer("post-compact", "POINTER after compaction");
   f.answer("start", "START two");
   await f.fire("event.session.compaction.ended", input("post-compact", f.dir));
-  assert.deepEqual(await f.system(), text("POINTER after compaction"));
+  assert.equal(f.notes(), "POINTER after compaction");
+  // the turn goes on after an automatic compact: its later texts join the pointer
+  f.answer("pre-tool", json({ hookSpecificOutput: {
+    hookEventName: "PreToolUse", additionalContext: "PRE-TOOL context" } }));
+  await f.before();
+  assert.equal(f.notes(), "POINTER after compaction\n\nPRE-TOOL context");
   f.answer("prompt", "RECALL two");
   await f.prompt();
-  assert.deepEqual(await f.system(), text("POINTER after compaction\n\nRECALL two"));
+  assert.equal(f.notes(), "POINTER after compaction\n\nRECALL two");
   f.answer("prompt", "RECALL three");
   await f.prompt();
-  assert.deepEqual(await f.system(), text("RECALL three"));
+  assert.equal(f.notes(), "RECALL three");
   assert.deepEqual(f.puts.map((p) => [p.key, p.value]),
     [["research-kit", "START one"], ["research-kit", "START two"]]);
   assert.deepEqual(f.calls().map((c) => c.event),
-    ["start", "prompt", "post-compact", "start", "prompt", "prompt"]);
+    ["start", "prompt", "post-compact", "start", "pre-tool", "prompt", "prompt"]);
   await f.dispose();
 });
 
@@ -308,12 +387,12 @@ test("systemMessage becomes Tell the user", async () => {
     hookEventName: "SessionStart", additionalContext: "START without rk" } }));
   await f.prompt();
   assert.deepEqual(f.puts.map((p) => p.value), ["START without rk"]);
-  assert.deepEqual(await f.system(), text("Tell the user: rk is not installed."));
+  assert.equal(f.notes(), "Tell the user: rk is not installed.");
   assert.equal(logs.length, mark + 1);
   f.answer("pre-tool", json({ systemMessage: "rk failed." }));
   await f.before();
-  assert.deepEqual(await f.system(),
-    text("Tell the user: rk is not installed.\n\nTell the user: rk failed."));
+  assert.equal(f.notes(),
+    "Tell the user: rk is not installed.\n\nTell the user: rk failed.");
   await f.dispose();
 });
 
@@ -347,7 +426,7 @@ test("launcher failure lets the call through", async () => {
   await f.before();
   assert.equal((await f.evaluate()).effect, "allow");
   assert.equal(logs.length, mark + 1);
-  assert.deepEqual(await f.system(), []);
+  assert.equal(f.notes(), "");
   mark = logs.length;
   rmSync(f.dir, { recursive: true }); // the instance folder is gone (D1)
   await f.before();
@@ -374,8 +453,7 @@ test("a text repeated within a turn is sent once", async () => {
     hookEventName: "PreToolUse", additionalContext: "RECALL pointers" } }));
   await f.before();
   await f.before();
-  assert.deepEqual(await f.system(),
-    text("RECALL pointers\n\nTell the user: rk did not answer."));
+  assert.equal(f.notes(), "RECALL pointers\n\nTell the user: rk did not answer.");
   await f.dispose();
 });
 
@@ -384,9 +462,10 @@ test("a child's turn is reset at its next prompt, with no launcher run", async (
   f.answer("pre-tool", json({ hookSpecificOutput: {
     hookEventName: "PreToolUse", additionalContext: "CHILD context" } }));
   await f.before("child-shell");
-  assert.deepEqual(await f.system(CHILD), text("CHILD context"));
+  assert.equal(f.notes(CHILD), "CHILD context");
+  assert.equal(f.notes(), ""); // the lead's session has none of it
   await f.prompt("child-prompt");
-  assert.deepEqual(await f.system(CHILD), []);
+  assert.equal(f.notes(CHILD), "");
   assert.deepEqual(f.calls().map((c) => c.event), ["pre-tool"]);
   await f.dispose();
 });

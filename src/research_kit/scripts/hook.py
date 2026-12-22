@@ -4623,7 +4623,8 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
         a, auto = _newest_auto(root, mine, agent)
         # opencode says it after the compact, not to the hook before it
         auto = auto or _field(data, "trigger") == "auto"
-        if auto and not agent:  # a teammate has no user to tell
+        # a teammate has no user to tell; one in a pane has no agent_id
+        if auto and not _teammate(data):
             print("[surviving-compaction] This compact was automatic: the program "
                   "started it, not the user. Say so in your first line to the user, "
                   "and that no /compact is needed now.")
