@@ -4366,6 +4366,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
         or a.desc is not None
         or a.link
         or a.commit
+        or a.commit_drop
         or a.ref
         or a.ref_drop
         or a.before is not None
@@ -4382,9 +4383,10 @@ def _cmd_set(a: argparse.Namespace) -> int:
     ):
         raise LedgerError(
             "nothing to set (give --title, --owner, --label, --stage, --status, "
-            "--note, --note-replace, --desc, --link, --commit, --ref, --ref-drop, "
-            "--before, --after, --pin, --no-pin, --milestone, --type; on a decision "
-            "--then, --then-task, --because or --rejected; on a stage --correction)"
+            "--note, --note-replace, --desc, --link, --commit, --commit-drop, --ref, "
+            "--ref-drop, --before, --after, --pin, --no-pin, --milestone, --type; on a "
+            "decision --then, --then-task, --because or --rejected; on a stage "
+            "--correction)"
         )
     if a.correction is not None:
         a.correction = _one_line(a.correction, "--correction")
@@ -4428,7 +4430,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
             ) if v is not None
         ] + (["--ref-drop"] if a.ref_drop else []) + (  # fmt: skip
             ["--commit"] if a.commit else []
-        )
+        ) + (["--commit-drop"] if a.commit_drop else [])
         bad += _refusal(lambda: _one_id(n, given))
         if n > 1 and given:  # the entries are checked without what was refused
             title = label = None
@@ -4436,7 +4438,7 @@ def _cmd_set(a: argparse.Namespace) -> int:
             a.because = a.rejected = a.type = a.correction = None
             a.then, a.then_task = [], []
             a.ref_drop = []
-            a.commit = []
+            a.commit, a.commit_drop = [], []
         if n > 1:  # a bad shared value: one line, not one per id
             bad += _refusal(lambda: _links(state, a.link))
             if a.stage is not None:
@@ -4537,10 +4539,16 @@ def _cmd_set(a: argparse.Namespace) -> int:
                 "set --type decision needs --owner: whose decision it is, the user's "
                 f"or an agent's ({e.id} is an event of {e.owner} so far)"
             )
+        rest: Entry = e
+        if a.commit_drop:  # T-555: before --commit, so that old goes and new comes
+            less: dict[str, object] = _drop_fields(repo, e, a.commit_drop)
+            f.update(less)
+            rest = replace(e, extra=dict(e.extra))
+            _apply(rest, less, 0)
         if a.commit:  # T-422: the files of these commits, on any status
             if e.type == "stage":
                 raise LedgerError(f"{e.id} is a stage: a stage records no files")
-            f.update(trace_fields(repo, state, e, a))
+            f.update(trace_fields(repo, state, rest, a))
         if a.ref or a.ref_drop:
             # compared normalised: an old ref may be stored as typed (L1)
             mine: set[str] = {_norm_ref(r) for r in e.refs}
@@ -6938,6 +6946,75 @@ def trace_fields(
     return f
 
 
+def _same_commit(a: str, b: str) -> bool:
+    """Two short forms of one hash: git shows more digits as a repo grows."""
+    return a.startswith(b) or b.startswith(a)
+
+
+def _drop_fields(repo: Path, e: Entry, given: list[str]) -> dict[str, object]:
+    """Event fields that take the commits `given` (hashes or their starts) out of `e`,
+    with their files and fingerprints (`changes`). Git need not have them any more.
+    A later rk staged, land or close may find one again: on the branch, or by a Task:
+    line on the base."""
+    out: list[str] = []
+    unknown: list[str] = []
+    for h in given:
+        if not HASH_RE.match(h):
+            raise LedgerError(
+                f"--commit-drop {h}: want a commit hash (4 to 40 hex digits)"
+            )
+        hits: list[str] = [c for c in e.commits if _same_commit(c, h.lower())]
+        if not all(_same_commit(hits[0], c) for c in hits):
+            raise LedgerError(
+                f"--commit-drop {h}: names several commits of {e.id} "
+                f"({', '.join(hits)}), give more digits"
+            )
+        out += hits
+        unknown += [h] * (not hits)
+    if unknown:
+        raise LedgerError(
+            f"--commit-drop {', '.join(unknown)}: not a commit of {e.id} "
+            f"(commits: {', '.join(e.commits) or 'none'})"
+        )
+    f: dict[str, object] = {
+        "commits": [c for c in e.commits if c not in out],
+        "files": _files_without(repo, e, out),
+    }
+    marks: list[str] = [x for x in str(e.extra.get("changes", "")).split(", ") if x]
+    left: list[str] = [
+        x for x in marks if not any(_same_commit(x.partition(":")[0], c) for c in out)
+    ]
+    return {**f, "changes": ", ".join(left)} if left != marks else f
+
+
+def _files_without(repo: Path, e: Entry, out: list[str]) -> list[dict[str, object]]:
+    """The files of `e` without what its commits `out` did. A row without a commit is of
+    the whole branch (rk staged): then the files of all other commits are read again.
+    When git no longer has one of these, the branch's rows stay, and stderr says so."""
+    files: list[dict[str, object]] = [x for x in e.files if x["commit"] not in out]
+    own: set[object] = {x["commit"] for x in e.files}
+    if "" not in own or own.issuperset(out):
+        return files
+    kept: list[str] = [c for c in e.commits if c not in out]
+    here: list[str] = [c for c in kept if _short(repo, c)]
+    lost: list[str] = [c for c in kept if c not in here and c not in own]
+    if lost:
+        print(
+            f"warning: git does not have {', '.join(lost)}: the files that {e.id} has "
+            f"from its branch stay, with what {', '.join(out)} did in them",
+            file=sys.stderr,
+        )
+        return files
+    rows: list[dict[str, object]] = _trace_commits(repo, here, here)[0]
+    merges: set[str] = {c for c in here if _short(repo, f"{c}^2")}
+    # a merge brought in what the other commits did: no file twice
+    single: set[object] = {x["path"] for x in rows if x["commit"] not in merges}
+    return [
+        *(x for x in files if x["commit"] and x["commit"] not in here),
+        *(x for x in rows if x["commit"] not in merges or x["path"] not in single),
+    ]
+
+
 def _head_lines(repo: Path, raw: bytes) -> tuple[int, int | None]:
     """(ledger lines that are in HEAD, first line that differs from HEAD or None).
 
@@ -8127,6 +8204,11 @@ def _parser() -> argparse.ArgumentParser:
         "--commit", action="append", default=[],
         help="a commit that holds the entry's work (repeatable): its files are "
         "stored, on any status (a done task closed without them too)",
+    )
+    pt.add_argument(
+        "--commit-drop", action="append", default=[], metavar="HASH",
+        help="takes this commit and its files out of the entry (repeatable), e.g. the "
+        "old one after a rebase, also when git no longer has it; the history keeps it",
     )
     pt.add_argument("--ref", action="append", default=[])
     pt.add_argument(

@@ -6807,11 +6807,13 @@ def test_set_status_stage_transitions() -> None:
         out = refused(repo, "set", "S-1")
         assert out == (
             "error: nothing to set (give --title, --owner, --label, --stage, "
-            "--status, --note, --note-replace, --desc, --link, --commit, --ref, "
+            "--status, --note, --note-replace, --desc, --link, --commit, "
+            "--commit-drop, --ref, "
             "--ref-drop, --before, --after, --pin, --no-pin, --milestone, --type; "
             "on a decision --then, --then-task, --because or --rejected; on a stage "
             "--correction)\n"
             # --desc: DB-89; --commit: T-422; --type: D-641; --correction: T-508
+            # --commit-drop: T-555
             # --pin, --no-pin, --milestone: T-222; --then and the rest: D-636
         ), out
 
@@ -12696,6 +12698,46 @@ def test_lists_go_by_time() -> None:  # D-655
             assert re.findall(r"\) rule (\d)", status) == ["4", "3", "2", "1", "0"], (
                 status
             )
+
+
+def test_a_dropped_commit_on_two_computers() -> None:  # T-555
+    """One computer takes a commit out, the other puts one in, neither knows of the
+    other. The limit of DB-301: the commits are stored whole, so the later line holds
+    on both after the pulls, without an error, and the history keeps both."""
+    for how, first in itertools.product(HOWS, "AB"):
+        with tempfile.TemporaryDirectory() as d, clock():
+            a, b = two_computers(Path(d))
+            log_task(a, "task")
+            hashes: list[str] = []
+            for name in ("one", "two"):
+                (a / f"{name}.txt").write_text("1\n")
+                commit_all(a)
+                hashes.append(head_of(a)[:7])
+            one, two = hashes
+            rk_run(a, "set", "T-1", "--commit", one, "--commit", two)
+            push(a)
+            pull(b, how)
+            (b / "three.txt").write_text("1\n")
+            commit_all(b)
+            three: str = head_of(b)[:7]
+            for name in (first, "AB".strip(first)):
+                if name == "A":
+                    rk_run(a, "set", "T-1", "--commit-drop", one)
+                else:
+                    rk_run(b, "set", "T-1", "--commit", three)
+            push(b)
+            pull(a, how)
+            push(a)
+            pull(b, how)
+            want: list[str] = [one, two, three] if first == "A" else [two]
+            for repo in (a, b):
+                e: Entry = L.load(repo)["T-1"]
+                case: tuple[object, ...] = (how, first, e.commits, e.files)
+                assert e.commits == want, case
+                assert {x["commit"] for x in e.files} == {*want}, case
+                history: str = rk_run(repo, "show", "T-1").partition("history:")[2]
+                for stored in ([two], [one, two, three]):
+                    assert f"commits={json.dumps(stored)}" in history, (case, history)
 
 
 def raw_line(

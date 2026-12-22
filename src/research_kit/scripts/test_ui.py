@@ -1457,6 +1457,148 @@ def test_api_diff_total_cap() -> None:
     assert got["note"] == "diff cut: more changes than 2500 bytes; 2 files shown", got
 
 
+# ---- T-555: a rebased change is shown once ---------------------------------------
+
+ROWS: str = "".join(f"row {i}\n" for i in range(30))
+
+
+def shown(repo: Path, *hashes: str, **more: object) -> tuple[list[str], str]:
+    """`<hash> <path>` of each block /api/diff gives for an entry with `hashes`, and
+    its note."""
+    (repo / "pm" / "ledger.jsonl").write_text(
+        entry_line("T-1", commits=list(hashes), **more) + "\n"
+    )
+    code, got = ui._diff_payload(repo, "id=T-1")
+    assert code == 200, (code, got)
+    return [
+        f"{f['commit']} {f['header'].rpartition(' b/')[2]}"
+        for f in diff_ok(got, "T-1", "commits")
+    ], got["note"]
+
+
+def rebased(repo: Path, onto: str) -> str:
+    """Rebase the branch that is out onto `onto`; the short hash of its tip."""
+    git(repo, "rebase", "-q", onto)
+    return git(repo, "rev-parse", "--short", "HEAD")
+
+
+def test_api_diff_rebased_change_once() -> None:
+    """The old and the new hash of a rebased commit: each file's change once, at the
+    later one, though its lines moved; a file whose change differs at both. A second
+    rebase: the last one has it, and the note names that one for both."""
+    if no_git("test_api_diff_rebased_change_once"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        commit(repo, {"a.txt": ROWS, "c.txt": "c\n"}, "rows")
+        git(repo, "checkout", "-q", "-b", "t/T-1")
+        old: str = commit(
+            repo, {"a.txt": ROWS + "mine\n", "n.txt": "new\n"}, "the work"
+        )
+        git(repo, "checkout", "-q", "main")
+        commit(repo, {"a.txt": "top\ntop 2\n" + ROWS}, "main goes on")
+        git(repo, "checkout", "-q", "t/T-1")
+        new: str = rebased(repo, "main")
+        assert old != new
+        rows: list[dict[str, object]] = [
+            fchange(p, h) for h in (old, new) for p in ("a.txt", "n.txt")
+        ]
+        once: tuple[list[str], str] = (
+            [f"{new} a.txt", f"{new} n.txt"],
+            f"{old} left out where {new} holds the same change (rebased)",
+        )
+        assert shown(repo, old, new) == once
+        assert shown(repo, old, new, files=rows) == once
+        assert shown(repo, new) == (once[0], "")
+        assert shown(repo, old, "deadbee")[0] == [f"{old} a.txt", f"{old} n.txt"]
+        git(repo, "checkout", "-q", "main")
+        commit(repo, {"c.txt": "c\nmore\n"}, "main goes on again")
+        git(repo, "checkout", "-q", "t/T-1")
+        last: str = rebased(repo, "main")
+        assert shown(repo, old, new, last) == (
+            [f"{last} a.txt", f"{last} n.txt"],
+            f"{old}, {new} left out where {last} holds the same change (rebased)",
+        )
+        (repo / "n.txt").write_text("new\nand fixed\n")
+        git(repo, "commit", "-q", "-a", "--amend", "-m", "the work")
+        fixed: str = git(repo, "rev-parse", "--short", "HEAD")
+        assert shown(repo, last, fixed) == (
+            [f"{last} n.txt", f"{fixed} a.txt", f"{fixed} n.txt"],
+            f"{last} left out where {fixed} holds the same change (rebased)",
+        )
+
+
+def test_api_diff_done_undone_done_again() -> None:
+    """The same change twice on one line of history is work that was undone and done
+    again: both are shown, in whatever order the entry holds them."""
+    if no_git("test_api_diff_done_undone_done_again"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        one: str = commit(repo, {"b.txt": "bee\nwork\n"}, "done")
+        two: str = commit(repo, {"b.txt": "bee\n"}, "undone")
+        three: str = commit(repo, {"b.txt": "bee\nwork\n"}, "done again")
+        for hashes in ((one, two, three), (three, two, one)):
+            assert shown(repo, *hashes) == ([f"{h} b.txt" for h in hashes], "")
+
+
+def test_api_diff_same_change_needs_same_content() -> None:
+    """A binary file has no lines to compare: two rebased versions of it count as the
+    same change only when both sides are the same. A new mode and a rename count too."""
+    if no_git("test_api_diff_same_change_needs_same_content"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, h2 = git_repo(tmp)
+        hashes: list[str] = []
+        for branch, data in (("x", b"\0one"), ("y", b"\0two"), ("z", b"\0two")):
+            git(repo, "checkout", "-q", "-b", branch, h2)
+            commit(repo, {f"{branch}.txt": branch}, "apart")
+            (repo / "d.bin").write_bytes(data)
+            git(repo, "mv", "b.txt", "r.txt")
+            git(repo, "add", "--", "d.bin")
+            git(repo, "commit", "-q", "-m", "binary and rename")
+            hashes.append(git(repo, "rev-parse", "--short", "HEAD"))
+        x, y, z = hashes
+        assert shown(repo, x, y, z) == (
+            [f"{x} d.bin", f"{z} d.bin", f"{z} r.txt"],
+            f"{x}, {y} left out where {z} holds the same change (rebased)",
+        )
+        git(repo, "checkout", "-q", "-b", "mode", h2)
+        (repo / "b.txt").chmod(0o755)
+        git(repo, "commit", "-q", "-a", "-m", "mode")
+        mode: str = git(repo, "rev-parse", "--short", "HEAD")
+        git(repo, "checkout", "-q", "-b", "text", h2)
+        text: str = commit(repo, {"b.txt": "bee\nx\n"}, "text")
+        assert shown(repo, mode, text) == ([f"{mode} b.txt", f"{text} b.txt"], "")
+
+
+def test_api_diff_asks_git_once_per_pair() -> None:
+    """Many commits with the same change do not cost a git call for every pair of
+    them: one for each commit's diff and at most one more for each."""
+    if no_git("test_api_diff_asks_git_once_per_pair"):
+        return
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        hashes: list[str] = [
+            commit(repo, {"a.txt": f"{i % 2}\n", "b.txt": f"{i % 2}\n"}, str(i))
+            for i in range(14)
+        ]
+        calls: list[list[str]] = []
+        real: Callable[..., Any] = ui.ledger._git
+
+        def counted(at: Path, args: list[str], stdin: bytes = b"") -> Any:
+            calls.append(args)
+            return real(at, args, stdin)
+
+        ui.ledger._git = counted
+        try:
+            blocks, note = shown(repo, *hashes)
+        finally:
+            ui.ledger._git = real
+        assert len(blocks) == 28 and note == "", (len(blocks), note)
+        assert len(calls) <= 2 * len(hashes) + 1, len(calls)
+
+
 def test_api_get_refuses_cross_site_fetch() -> None:
     """DB-108 F6 (WRITE-GUARD, GET side): GET /api/* answers 403 when
     Sec-Fetch-Site is present and neither same-origin nor none; the bundle and a

@@ -122,10 +122,12 @@ imported entries are exempt):
   rk set ID [ID ...] [--title T] [--owner N] [--label L]
       [--stage S] [--note T | --note-replace T] [--desc T] [--link ID]...
       [--ref PATH]... [--ref-drop PATH]... [--status planned|shelved|dropped]
-      [--before S-n | --after S-n] [--commit HASH]...   (--commit stores
-      that commit's files on one entry of any status, a done one too, e.g.
-      merged work closed without them; --ref-drop removes a ref; the history
-      keeps it; [--type event|decision] makes decisions events, or one event a
+      [--before S-n | --after S-n] [--commit HASH]... [--commit-drop HASH]...
+      (--commit stores that commit's files on one entry of any status, a done
+      one too, e.g. merged work closed without them; --commit-drop takes a
+      commit and its files out, e.g. the old one after a rebase; --ref-drop
+      removes a ref; the history keeps both; [--type event|decision] makes
+      decisions events, or one event a
       decision, with --owner, --then, --because and a desc; the id stays;
       refused for a spec, a milestone, a sign-off and a superseding or
       superseded decision;

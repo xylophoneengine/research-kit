@@ -2081,6 +2081,203 @@ def test_one_commit_under_two_lengths_is_stored_once() -> None:  # T-532
     assert len(entry(repo, "E-1").files) == len(first.files), out
 
 
+# ---- T-555: a commit is taken out of an entry ---------------------------------------
+
+
+def head_part(repo: Path, eid: str) -> str:
+    """What rk show says of the entry now, without its history."""
+    return rk_out(repo, "show", eid).partition("history:")[0]
+
+
+def counts(repo: Path, eid: str) -> list[tuple[str, str, int, int, str]]:
+    """(status, path, added, removed, commit) of each file row, sorted."""
+    return sorted(
+        (x["status"], x["path"], x["add"], x["del"], x["commit"])
+        for x in entry(repo, eid).files
+    )
+
+
+def store(repo: Path, eid: str, **f: object) -> None:
+    """A line as an older kit wrote it."""
+    rk.ledger.append(repo, lambda state: [rk.ledger.make_event("lead", "set", eid, f)])
+
+
+def test_commit_drop() -> None:
+    """The commit, its files and its fingerprint are gone wherever the entry is read;
+    the other commit's share of the same file stays, and the history keeps all."""
+    repo: Path = trail_repo("drop")
+    commit(repo, "start", "Task: none")
+    put(repo, "one.txt", "1\n2\n")
+    one: str = commit(repo, "a")
+    put(repo, "one.txt", "1\n3\n4\n")
+    put(repo, "two.txt", "1\n")
+    two: str = commit(repo, "b")
+    rk_out(repo, "set", "T-1", "--commit", one, "--commit", two)
+    rk_out(repo, "close", "T-1", *TASK)
+    assert "T-1" in rk_out(repo, "trace", "two.txt")
+    rk_out(repo, "set", "T-1", "--commit-drop", two[:5].upper())
+    e: Any = entry(repo, "T-1")
+    assert e.commits == [one[:7]] and e.status == "done", e
+    assert counts(repo, "T-1") == [("A", "one.txt", 2, 0, one[:7])]
+    assert two[:7] not in head_part(repo, "T-1"), head_part(repo, "T-1")
+    assert two[:7] in rk_out(repo, "show", "T-1").partition("history:")[2]
+    assert e.extra["changes"].startswith(f"{one[:7]}:"), e.extra
+    assert rk_out(repo, "search", "--file", "two.txt") == ""
+    assert "T-1" not in rk_out(repo, "trace", "two.txt")
+    assert judged(repo)["b"] == NO_TASK and judged(repo)["a"][0] == ["T-1"]
+    rk_out(repo, "set", "T-1", "--commit", two)  # on purpose it comes back
+    assert entry(repo, "T-1").commits == [one[:7], two[:7]]
+    assert len(counts(repo, "T-1")) == 3 and judged(repo)["b"][0] == ["T-1"]
+    # old out and new in, in one call; both out; the same one out and in
+    rk_out(repo, "set", "T-2", "--commit", one)
+    lines: int = (repo / "pm/ledger.jsonl").read_bytes().count(b"\n")
+    rk_out(repo, "set", "T-2", "--commit-drop", one, "--commit", two)
+    assert (repo / "pm/ledger.jsonl").read_bytes().count(b"\n") == lines + 1
+    assert entry(repo, "T-2").commits == [two[:7]]
+    assert one[:7] not in head_part(repo, "T-2"), head_part(repo, "T-2")
+    assert {x[4] for x in counts(repo, "T-2")} == {two[:7]}, counts(repo, "T-2")
+    rk_out(repo, "set", "T-2", "--commit-drop", two, "--commit", two)
+    assert entry(repo, "T-2").commits == [two[:7]] and len(counts(repo, "T-2")) == 2
+    rk_out(repo, "set", "T-1", "--commit-drop", one, "--commit-drop", two)
+    assert (entry(repo, "T-1").commits, entry(repo, "T-1").files) == ([], [])
+
+
+def test_commit_drop_refusals() -> None:
+    repo: Path = trail_repo("drop-refused")
+    store(repo, "T-1", commits=["abcd111", "abcd222", "fedc333"])
+    before: bytes = (repo / "pm/ledger.jsonl").read_bytes()
+    for given, want in (
+        ("1234567", "--commit-drop 1234567: not a commit of T-1 "
+         "(commits: abcd111, abcd222, fedc333)"),
+        ("abcd", "--commit-drop abcd: names several commits of T-1 "
+         "(abcd111, abcd222), give more digits"),
+        ("HEAD", "--commit-drop HEAD: want a commit hash (4 to 40 hex digits)"),
+    ):  # fmt: skip
+        out: str = rk_out(repo, "set", "T-1", "--commit-drop", given, rc=1)
+        assert out == f"error: {want}\n", out
+    out = rk_out(repo, "set", "T-2", "--commit-drop", "abcd111", rc=1)
+    assert "not a commit of T-2 (commits: none)" in out, out
+    out = rk_out(repo, "set", "T-1", "T-2", "--commit-drop", "abcd111", rc=1)
+    assert "--commit-drop sets one entry: give one ID" in out, out
+    assert (repo / "pm/ledger.jsonl").read_bytes() == before
+    # git has none of them: they go all the same, without a word about it
+    out = rk_out(repo, "set", "T-1", "--commit-drop", "fedc3334444", "--commit-drop",
+                 "abcd1")
+    assert "warning" not in out, out
+    assert entry(repo, "T-1").commits == ["abcd222"]
+
+
+def test_commit_drop_after_staged() -> None:
+    """rk staged stores the files of the whole branch in one: without one commit they
+    are those of the others, each with its own lines."""
+    repo: Path = trail_repo("drop-staged")
+    put(repo, "old.txt", "".join(f"{n}\n" for n in range(9)))
+    commit(repo, "start", "Task: none")
+    git(repo, "checkout", "-q", "-b", "t/T-1")
+    git(repo, "mv", "old.txt", "new.txt")
+    put(repo, "one.txt", "1\n2\n")
+    put(repo, "a.txt", "1\n")
+    one: str = commit(repo, "a")
+    put(repo, "one.txt", "1\n3\n4\n")
+    put(repo, "new.txt", "".join(f"{n}\n" for n in range(10)))
+    two: str = commit(repo, "b")
+    git(repo, "branch", "t/T-2")
+    for eid in ("T-1", "T-2"):
+        rk_out(repo, "staged", eid, *TASK)
+        assert [x[:4] for x in counts(repo, eid)] == [
+            ("A", "a.txt", 1, 0), ("A", "one.txt", 3, 0), ("R", "new.txt", 1, 0)
+        ]
+    rk_out(repo, "set", "T-1", "--commit-drop", one)
+    assert counts(repo, "T-1") == [
+        ("M", "new.txt", 1, 0, two[:7]), ("M", "one.txt", 2, 1, two[:7])
+    ], counts(repo, "T-1")
+    rk_out(repo, "set", "T-2", "--commit-drop", two)
+    assert counts(repo, "T-2") == [
+        ("A", "a.txt", 1, 0, one[:7]), ("A", "one.txt", 2, 0, one[:7]),
+        ("R", "new.txt", 0, 0, one[:7]),
+    ], counts(repo, "T-2")
+    # the branch still has the commit: read again, it is there again
+    rk_out(repo, "start", "T-1")
+    rk_out(repo, "staged", "T-1", *TASK)
+    assert entry(repo, "T-1").commits == [one[:7], two[:7]], entry(repo, "T-1")
+    # landed by a merge that the entry holds too: no file counts twice
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "-m", "landed", "t/T-1")
+    rk_out(repo, "land", "T-1", *TASK, "--commit", message_hash(repo))
+    rk_out(repo, "set", "T-1", "--commit-drop", one)
+    assert [x[1] for x in counts(repo, "T-1")] == ["a.txt", "new.txt", "one.txt"], (
+        counts(repo, "T-1"))
+
+
+def test_commit_drop_after_a_rebase() -> None:
+    """The case of DB-311: staged, rebased, landed. The old commit goes, the rows of
+    the new one stay; no later command brings the old one back."""
+    repo: Path = trail_repo("drop-rebased")
+    commit(repo, "start", "Task: none")
+    git(repo, "checkout", "-q", "-b", "t/T-1")
+    put(repo, "one.txt", "1\n")
+    old: str = commit(repo, "a")
+    rk_out(repo, "staged", "T-1", *TASK)
+    git(repo, "checkout", "-q", "main")
+    put(repo, "two.txt", "1\n")
+    commit(repo, "more", "Task: none")
+    git(repo, "rebase", "-q", "main", "t/T-1")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--ff-only", "t/T-1")
+    new: str = message_hash(repo)
+    rk_out(repo, "land", "T-1", *TASK)
+    assert entry(repo, "T-1").commits == [old[:7], new]
+    git(repo, "reflog", "expire", "--expire=now", "--all")
+    git(repo, "gc", "-q", "--prune=now")
+    assert git(repo, "cat-file", "-e", old, ok=False).returncode != 0
+    assert "warning" not in rk_out(repo, "set", "T-1", "--commit-drop", old)
+    want: list[tuple[str, str, int, int, str]] = [("A", "one.txt", 1, 0, new)]
+    assert entry(repo, "T-1").commits == [new] and counts(repo, "T-1") == want
+    for verbs in (("close",), ("staged", "land")):
+        rk_out(repo, "reopen", "T-1", "--note", "again")
+        for verb in verbs:
+            rk_out(repo, verb, "T-1", *TASK)
+            assert entry(repo, "T-1").commits == [new], (verb, entry(repo, "T-1"))
+            assert counts(repo, "T-1") == want, (verb, counts(repo, "T-1"))
+
+
+def test_commit_drop_and_the_task_line() -> None:
+    """rk keeps no list of what was taken out: a commit that is on main and names the
+    task by its line is recorded again when the task is closed again, one without the
+    line is not."""
+    repo: Path = trail_repo("drop-line")
+    put(repo, "one.txt", "1\n")
+    one: str = commit(repo, "a", "Task: T-1")
+    put(repo, "two.txt", "1\n")
+    two: str = commit(repo, "b")
+    rk_out(repo, "close", "T-1", *TASK)
+    rk_out(repo, "set", "T-1", "--commit", two)
+    assert entry(repo, "T-1").commits == [one[:7], two[:7]]
+    rk_out(repo, "set", "T-1", "--commit-drop", one, "--commit-drop", two)
+    assert entry(repo, "T-1").commits == [] and counts(repo, "T-1") == []
+    rk_out(repo, "reopen", "T-1", "--note", "again")
+    rk_out(repo, "close", "T-1", *TASK)
+    assert entry(repo, "T-1").commits == [one[:7]], entry(repo, "T-1")
+
+
+def test_commit_drop_when_git_lacks_the_others() -> None:
+    """The branch's rows cannot be read again: they stay, and a warning says so."""
+    repo: Path = trail_repo("drop-lacks")
+    row: dict[str, object] = {
+        "path": "x.txt", "old": "", "status": "M", "add": 3, "del": 0, "commit": ""
+    }
+    own: dict[str, object] = {**row, "path": "y.txt", "commit": "fedc333"}
+    store(repo, "T-1", commits=["abcd111", "abcd222", "fedc333"], files=[row, own])
+    assert "warning" not in rk_out(repo, "set", "T-1", "--commit-drop", "fedc333")
+    assert entry(repo, "T-1").files == [row]
+    out: str = rk_out(repo, "set", "T-1", "--commit-drop", "abcd111")
+    assert "warning: git does not have abcd222" in out, out
+    assert entry(repo, "T-1").commits == ["abcd222"]
+    assert entry(repo, "T-1").files == [row]
+    out = rk_out(repo, "set", "T-1", "--commit-drop", "abcd222")
+    assert "warning" not in out and entry(repo, "T-1").files == [], out
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

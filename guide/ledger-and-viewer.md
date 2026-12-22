@@ -114,6 +114,7 @@ rk land T-5 --note "merged"          # staged -> done
 rk close T-4 --note "plots done" --desc "Residual plots for all buoys." --checked "user looked"
 rk drop | shelve | reopen ID ...     # with --note (drop and shelve also --desc)
 rk set T-4 --owner sr2               # edit fields; --ref-drop removes a wrong file reference
+rk set T-5 --commit-drop a1b2c3d     # take a commit and its files out, e.g. the old one after a rebase
 rk set D-9 --type event              # or back, with the options of a decision; the number stays
 rk supersede D-5 "Use a quadratic drift model" --owner user --desc "The residuals curve." \
    --then T-6 --because "the line misses the cold end"

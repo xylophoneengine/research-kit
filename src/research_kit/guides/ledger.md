@@ -226,7 +226,7 @@ receipt per row and exits 1 when a step failed; no ledger line. Show the plan to
 the user first; then `--run`, by whom and with whose yes as the plan's last line
 says; a teammate never runs it.
 `start`, `close`, `drop`, `shelve`, `reopen` and `set` take several ids (`ID...`): one
-write, one receipt line each; every id is checked first and one bad id refuses
+write, one receipt line each; one bad id refuses
 the whole call (one error line each, every refusal listed with the unknown ids).
 `reopen S-n T-m` (a closed stage and a task in it, either order) reopens both in
 one call; the task alone is refused. A done stage reopens while other stages,
@@ -237,14 +237,15 @@ pass: `--note`, `--ref`, `--link` (not on `reopen`), on `set` also `--owner` and
 `--desc` of drop or shelve fills only entries without one (others keep theirs,
 with a note); `close` then takes no `--desc` or `--commit`.
 `close`, `drop`, `shelve` and `reopen` also store their `--note` as the field
-`reason` (why the entry has its current status; the next one replaces it; the
-note still appends as before); `show` prints `reason: ...`, the stage record
+`reason` (why it has its current status; the next one replaces it; the
+note still appends); `show` prints `reason: ...`, the stage record
 shows it beside dropped and shelved entries.
-`set <id> --ref-drop <path>` (repeatable) removes a wrong ref. `show` takes
+`set <id> --ref-drop <path>` (repeatable) removes a wrong ref,
+`--commit-drop <hash>` a commit and its files. `show` takes
 several ids and prints, under each history line, the kit version, session id and
-rule stamps the tool wrote (a line also stores its `harness`); `show` and `list` take `--json` (one line,
+rule stamps (a line also stores its `harness`); `show` and `list` take `--json` (one line,
 `{"entries": [...]}`; `list --status open` also lists a claimed stage, the
-status column shows `running <sid8>` in full), and `show` prints the user's
+status column shows `running <sid8>`), and `show` prints the user's
 viewer notes that link the entry or an entry it supersedes (`from <id>`).
 `note add TEXT --who N [--link ID]...` and `note list [--link ID] [--json]` keep
 and read the user's notes (`pm/viewer-notes.jsonl`; agents add their own, never

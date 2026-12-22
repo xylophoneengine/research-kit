@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import http.server
 import importlib.util
 import json
@@ -75,6 +76,11 @@ DIFF_TOTAL_BYTES: int = 2_000_000
 DIFF_OPTIONS: tuple[str, ...] = (
     "--no-color", "--no-textconv", "--no-ext-diff", "--relative", "-M",
     "--src-prefix=a/", "--dst-prefix=b/",
+)
+# lines of a file's diff that a rebase changes though the change is the same: which
+# contents, how alike after a rename, where in the file
+DIFF_PLACE: re.Pattern[bytes] = re.compile(
+    rb"^(?:index |(?:dis)?similarity index |(@@) ).*", re.MULTILINE
 )
 # A write to a socket whose peer is gone. macOS is said to report EPROTOTYPE or
 # EINVAL for it instead of EPIPE / ECONNRESET (not reproduced here; covered by
@@ -463,6 +469,52 @@ def _diff_blocks(raw: bytes, commit: str) -> list[dict[str, object]]:
     return blocks
 
 
+def _diff_changes(raw: bytes) -> list[bytes]:
+    """A fingerprint of the change in each block of `_diff_blocks`: its path, status
+    and hunks, not where in the file they are. A binary file has no hunks: there the
+    `index` line, which names both contents, counts too."""
+    out: list[bytes] = []
+    for text in re.split(rb"^(?=diff --git )", raw, flags=re.MULTILINE)[1:]:
+        if not re.search(rb"^Binary files ", text, re.MULTILINE):
+            text = DIFF_PLACE.sub(rb"\1", text)
+        out.append(hashlib.sha256(text).digest())
+    return out
+
+
+def _held_later(
+    repo: Path, done: list[tuple[str, list[bytes]]]
+) -> dict[tuple[str, bytes], str]:
+    """(commit, change) -> the later commit in `done` that has the same change, when
+    neither of the two comes after the other in git: what a rebase leaves. On one line
+    of history the work was undone and done again: not in here. Asks git once for two
+    commits, and not for what follows from an answer it has."""
+    out: dict[tuple[str, bytes], str] = {}
+    holders: dict[bytes, list[str]] = {}  # those that show the change, next one first
+    after: dict[str, set[str]] = {c: set() for c, _ in done}  # c -> known descendants
+    apart: dict[tuple[str, str], bool] = {}
+    for commit, changes in reversed(done):
+        for change in changes:
+            for later in holders.setdefault(change, []):
+                pair: tuple[str, str] = (commit, later)
+                if later not in after[commit] and pair not in apart:
+                    r = ledger._git(repo, [
+                        "log", "--no-show-signature", "--left-right", "--format=%m",
+                        f"{commit}...{later}", "--",
+                    ])  # fmt: skip
+                    sides: set[bytes] = (
+                        set(r.stdout.split()) if r and r.returncode == 0 else set()
+                    )
+                    apart[pair] = len(sides) == 2  # each has commits the other lacks
+                    if sides == {b">"}:
+                        after[commit] |= {later, *after[later]}
+                if apart.get(pair):
+                    out[commit, change] = later
+                    break
+            else:
+                holders[change].insert(0, commit)
+    return out
+
+
 def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
     ids: list[str] = parse_qs(query, keep_blank_values=True).get("id", [])
     if len(ids) != 1 or not re.fullmatch(r"[A-Z]+-[0-9]+", ids[0]):
@@ -504,6 +556,8 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
 
     if entry.commits:
         data["source"] = "commits"
+        done: list[tuple[str, list[bytes]]] = []  # commit, change of each block
+        blocks: list[list[dict[str, object]]] = []
         for commit in entry.commits:
             if not ledger.HASH_RE.fullmatch(commit):
                 missing.append(commit)
@@ -521,8 +575,22 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
             result = ledger._git(repo, args)
             if result is None or result.returncode != 0:
                 missing.append(commit)
-            elif not fits(_diff_blocks(result.stdout, commit)):
+            else:
+                done.append((commit, _diff_changes(result.stdout)))
+                blocks.append(_diff_blocks(result.stdout, commit))
+        again: dict[tuple[str, bytes], str] = _held_later(repo, done)
+        for (commit, changes), found in zip(done, blocks):
+            if not fits([
+                b for b, x in zip(found, changes) if (commit, x) not in again
+            ]):  # fmt: skip
                 break
+        if again:  # in the entry's order: it was filled from the last commit on
+            old: list[str] = list(dict.fromkeys(c for c, _ in reversed(again)))
+            new: list[str] = list(dict.fromkeys(reversed(again.values())))
+            notes.append(
+                f"{', '.join(old)} left out where {', '.join(new)} "
+                f"hold{'s' * (len(new) == 1)} the same change (rebased)"
+            )
     elif entry.branch:
         branch: str = entry.branch
         ref: str = f"refs/heads/{branch}"
