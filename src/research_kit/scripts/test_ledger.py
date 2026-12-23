@@ -14533,35 +14533,43 @@ def test_entry_logged_while_git_replaces_the_ledger() -> None:
 
 
 def test_line_never_changes_another_entry() -> None:
-    """Two branches with a T-1 of their own, and git switches while rk closes the one:
-    the T-1 of the other branch stays as it is, and rk says that it did not work."""
+    """git switches to another branch while rk closes an entry, and there its number
+    stands for another one: that one stays as it is, and rk says that it did not work.
+    The entry itself is not there, or it is there under the number it had before."""
     with tempfile.TemporaryDirectory() as d, clock():
         a, b = two_computers(Path(d))
-        log_task(a, "mine")
         log_task(b, "theirs")
+        log_task(a, "mine")
         mine, theirs = ledger_bytes(a), ledger_bytes(b)
-        close: tuple[str, ...] = (
-            "close", "T-1", "--note", "ok", "--checked", "c", "--desc", "d"
-        )
-        for held in (True, False):  # replaced after the write
-            put_file(a / L.LEDGER_REL, mine)
-            with git_works(a, theirs, held, early=False):
-                _, _, err = raw_err(a, *close)
-            assert ledger_bytes(a) == theirs, (held, view(a))
-            assert "cannot make sure" in err and "rk show T-1" in err, (held, err)
+        log_task(a, "third")  # T-2 beside my T-1
+        third: bytes = ledger_bytes(a)
+        put_file(a / L.LEDGER_REL, theirs + mine.splitlines(keepends=True)[-1])
+        rk_run(a, "list")  # two entries were T-1: mine is T-2 now
+        moved: bytes = ledger_bytes(a)
+        assert view(a)["mine"][0] == "T-2", view(a)
+        for eid, here, there in (("T-1", mine, theirs), ("T-2", moved, third)):
+            close: tuple[str, ...] = (
+                "close", eid, "--note", "ok", "--checked", "c", "--desc", "d"
+            )
+            for held in (True, False):  # replaced after the write
+                put_file(a / L.LEDGER_REL, here)
+                with git_works(a, there, held, early=False):
+                    _, _, err = raw_err(a, *close)
+                assert ledger_bytes(a) == there, (eid, held, view(a))
+                assert "cannot make sure" in err and f"rk show {eid}" in err, err
 
-        def switched(_: dict[str, Entry]) -> list[dict[str, object]]:
-            put_file(a / L.LEDGER_REL, theirs)
-            return [L.make_event("x", "set", "T-1", {"status": "done", "note": "ok"})]
+            def switched(_: dict[str, Entry]) -> list[dict[str, object]]:
+                put_file(a / L.LEDGER_REL, there)
+                return [L.make_event("x", "set", eid, {"status": "done", "note": "ok"})]
 
-        put_file(a / L.LEDGER_REL, mine)
-        undone: list[int] = []
-        try:  # replaced before it
-            L.append(a, switched, lambda: undone.append(1))
-            raise AssertionError(f"another entry was changed: {view(a)}")
-        except L.LedgerError as e:
-            assert "nothing was written" in str(e), e
-        assert ledger_bytes(a) == theirs and undone == [1], undone
+            put_file(a / L.LEDGER_REL, here)
+            undone: list[int] = []
+            try:  # replaced before it
+                L.append(a, switched, lambda: undone.append(1))
+                raise AssertionError(f"another entry was changed: {view(a)}")
+            except L.LedgerError as e:
+                assert "nothing was written" in str(e), e
+            assert ledger_bytes(a) == there and undone == [1], (eid, undone)
 
 
 def test_wait_for_git_has_an_end() -> None:
