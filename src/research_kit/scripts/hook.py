@@ -702,6 +702,7 @@ OPENCODE_CODEMODE: str = (
     "worktree: git worktree remove in the shell), where opencode asks the user."
 )
 _NO_PROMPT: list[bool] = [False]  # set by _dispatch: an opencode Code Mode call
+_ANSWERED: list[bool] = [False]  # _deny has answered this call, for _stays_refused
 # C3: a Vibe hook can deny, not ask (V6). K5: the launcher carries a copy
 VIBE_ASK: str = "Vibe hooks cannot ask: the user runs this line in their own terminal."
 
@@ -710,6 +711,7 @@ def _deny(reason: str, decision: str = "deny", loses: bool = False) -> int:
     """The PreToolUse decision JSON. An ask becomes a deny under Codex (CODEX_ASK) and
     Vibe (VIBE_ASK), and under opencode when it `loses` work or no prompt can show
     (`_NO_PROMPT`)."""
+    _ANSWERED[0] = True
     if decision == "ask" and _codex():
         reason, decision = f"{reason} {CODEX_ASK}", "deny"
     elif decision == "ask" and _vibe():
@@ -5666,6 +5668,7 @@ def main(argv: list[str]) -> int:
     is Mistral Vibe's call (K2), the only one with a second word; under RK_HARNESS=vibe
     a call without it exits 2 as well."""
     _START[:] = [time.monotonic()]  # HOOK_BUDGET counts from here
+    _ANSWERED[0] = False
     _utf8_stdio()
     run: Callable[[str], int] = _dispatch
     event: str = argv[0] if len(argv) == 1 and not _vibe() else ""
@@ -5677,7 +5680,7 @@ def main(argv: list[str]) -> int:
         with contextlib.redirect_stdout(buf):
             rc: int = run(event)
     except Exception as e:  # noqa: BLE001 - a fault of rk must not stop the user
-        return _crashed(e, event, buf.getvalue())
+        return _crashed(e, event)
     out: str = buf.getvalue()
     sys.stdout.write(
         "# " + out if _codex() and out.lstrip().startswith("[") else out
@@ -5692,16 +5695,16 @@ CRASHED_REFUSED: int = 71
 # After a crash only the text of a command is left to judge it by: the words of what
 # the guard refuses or asks about, and the files only rk writes. Rather too many
 CRASH_WORDS: re.Pattern[str] = re.compile(
-    r"\b(rm|rd|ri|del|erase)\b|rmdir|rmtree|unlink|rimraf|srm|remove|delete|clean|prune"
+    r"\b(rm|rd|ri|del|erase)(Sync)?\b|rmdir|rmtree|unlink|rimraf|srm|remove|delete|clean|prune"
     r"|teardown|reset|stash|checkout|restore|switch|branch|waste\.sh"
     r"|ledger|status\.md|viewer|inbox", re.I,
 )
 
 
-def _crashed(error: Exception, event: str, said: str) -> int:
-    """The hook of `event` ended in `error` after it had printed `said`: print which
-    exception it was and where (one line, for the launcher's message; not its text,
-    which may hold a path of the user), the traceback on stderr."""
+def _crashed(error: Exception, event: str) -> int:
+    """The hook of `event` ended in `error`: print which exception it was and where (one
+    line, for the launcher's message; not its text, which may hold a path of the user),
+    the traceback on stderr."""
     import traceback
 
     traceback.print_exception(type(error), error, error.__traceback__)
@@ -5714,19 +5717,19 @@ def _crashed(error: Exception, event: str, said: str) -> int:
     if event != "pre-tool":
         return CRASHED
     try:
-        refused: bool = _stays_refused(said)
+        refused: bool = _stays_refused()
     except Exception:  # noqa: BLE001 - what cannot be judged is not let through
         refused = True
     return CRASHED_REFUSED if refused else CRASHED
 
 
-def _stays_refused(said: str) -> bool:
+def _stays_refused() -> bool:
     """Whether a tool call must not go through after a crash of its guard: a teammate's,
-    one the guard had already decided about (`said`), a command with one of CRASH_WORDS,
+    one the guard had already answered, a command with one of CRASH_WORDS,
     an edit of a file only rk writes, and one whose input could not be read. Every other
     call of the user or lead goes through, a team brief too."""
     data: list[dict[str, object]] = _GIVEN if _vibe() else _INPUT
-    if not data or '"permissionDecision"' in said or _teammate(data[0]):
+    if not data or _ANSWERED[0] or _teammate(data[0]):
         return True
     tool: str = _field(data[0], "tool_name")
     if tool in LEDGER_TOOLS or tool in CODEX_TEAM_TOOLS:

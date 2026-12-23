@@ -3366,6 +3366,7 @@ def test_hook_crash_says_whether_the_call_may_run() -> None:
             "Remove-Item x", "cmd /c del x", "pwsh -enc abcd",
             "echo x >> pm/ledger.jsonl", "cp a pm/STATUS.md",
             "echo x > PM/LEDGER~1.JSO", "python3 -c 'os.unlink(1)'",
+            "node -e \"fs.rmSync('x')\"", "bun -e \"fs.rmSync('x')\"",
         ):
             assert bash(line) == 71, line
         assert crash("Bash", {"command": ["bash", "-lc", "rm f"]}) == 71
@@ -3395,7 +3396,11 @@ def test_hook_crash_says_whether_the_call_may_run() -> None:
         assert crash("file_system.bash", {"command": "npm test"}, "vibe",
                      session_id=child) == 71
         # the guard had refused the call before the crash
+        # what the guard had answered holds, also where Vibe's form was still to come
         assert crash("Bash", {"command": "npm test"}, "claude-code", "--answered") == 71
+        assert crash(
+            "file_system.bash", {"command": "npm test"}, "vibe", "--answered"
+        ) == 71
         # another event refuses nothing
         rc, out, err = _hook_run([*start, "prompt"], {"prompt": "rm"}, top)
         assert rc == 70 and out.startswith("KeyError in _dispatch"), (rc, out)

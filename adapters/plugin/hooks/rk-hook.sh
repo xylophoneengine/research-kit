@@ -129,7 +129,7 @@ if [ -n "$crash" ]; then # one call went wrong: no word of an upgrade or of turn
   notice="$crashed $report"
   OFF="What this hook adds is missing this time, nothing else."
   ASK="Tell the user this at the start of your reply."
-  NORK="This call was refused and did not run: rk's guard crashed on it, and then no teammate's call, no command with a delete word, no change to the ledger and no call that rk could not read goes through unchecked. A plain read (ls, cat, grep, git log and the like) passes; a teammate hands the rest to the lead, the lead to the user. $notice"
+  NORK="This call was refused and did not run: rk's guard crashed on it, and then no teammate's call, no command with a word that can mean lost work (rm, reset, switch, branch and the like) or that names the ledger, the viewer or the inbox, and no call that rk could not read goes through unchecked. A plain read (ls, cat, grep, git log and the like) passes; a teammate hands the rest to the lead, the lead to the user. $notice"
   DOWN="rk crashed"
 fi
 BRIEF="A team brief is checked by rk brief-check. $notice"

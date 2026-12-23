@@ -56,23 +56,25 @@ protected() {
 
 # under <a> <b>: true if a is b or inside b (a and its parents compared with -ef).
 under() {
-  local c="$1"
+  local c="$1" up
   while :; do
     if [ "$c" -ef "$2" ]; then return 0; fi
-    if [ "$c" = / ]; then return 1; fi
-    c="$(dirname -- "$c")"
+    up="$(dirname -- "$c")"
+    if [ "$up" = "$c" ]; then return 1; fi  # /, or . of a path with no / in front
+    c="$up"
   done
 }
 
 # ledger_root <dir>: the nearest folder from <dir> up that holds pm/ledger.jsonl; empty
 # when a .git lies in <dir> or above: git should have answered for that repo.
 ledger_root() {
-  local c="$1" found=""
+  local c="$1" found="" up
   while :; do
     if [ -e "$c/.git" ] || [ -L "$c/.git" ]; then return 0; fi
     if [ -z "$found" ] && [ -f "$c/pm/ledger.jsonl" ]; then found="$c"; fi
-    if [ "$c" = / ]; then break; fi
-    c="$(dirname -- "$c")"
+    up="$(dirname -- "$c")"
+    if [ "$up" = "$c" ]; then break; fi  # as in under
+    c="$up"
   done
   printf '%s' "$found"
 }
