@@ -899,9 +899,59 @@ describe("the timeline", () => {
     await click(within(section(v, "S-10")).getByRole("link", { name: "S-10" }));
     expect(unfoldedNow(v)).toEqual([]);
     expect([...v.container.querySelectorAll("[data-mark]")].map((m) => m.getAttribute("data-mark"))).toEqual(
-      ["planned", "planned", "running", "done", "done"],
+      ["planned", "planned", "open", "done", "done"],
     );
     expect(server.calls["/api/thread?stage=S-10"]).toBeUndefined();
+  });
+
+  test("the line is an order in time: a stage written first and opened last is the newest", async () => {
+    server.story = story({
+      stages: [
+        block("S-1", { status: "open", open: true, from: "2026-12-10", to: "" }),
+        block("S-2", { from: "2026-12-02", to: "2026-12-05" }),
+      ],
+    });
+    const v = await open();
+    expect(sections(v)).toEqual(["S-1", "S-2", ""]);
+    await press(v, "newest first");
+    expect(sections(v)).toEqual(["S-2", "S-1", ""]);
+  });
+
+  test("an open stage that no session has claimed has the filled mark: filled = not closed", async () => {
+    server.story = story({ stages: [block("S-10", { status: "open", open: true }), block("S-9", { status: "shelved" })] });
+    server.ledger.entries = [entry("S-10", { type: "stage", status: "open" }), entry("S-9", { type: "stage", status: "shelved" })];
+    const v = await open();
+    expect(section(v, "S-10").parentElement?.querySelector("[data-mark]")?.getAttribute("data-mark")).toBe("open");
+    expect(section(v, "S-9").parentElement?.querySelector("[data-mark]")?.getAttribute("data-mark")).toBe("done");
+  });
+
+  test("a folded line shows the warning of the result it shows", async () => {
+    server.story = story({
+      stages: [block("S-10", {
+        chapter: chapter({
+          why: "Search was slow.",
+          result: [
+            { text: "Search is twice as fast.", ids: ["T-1"], verdict: "wrong: it is slower" },
+            { text: "It uses A.", ids: [], verdict: "supported" },
+          ],
+          again: ["1. Search is twice as fast. (T-1 reopened)"],
+        }),
+      })],
+    });
+    const v = await open();
+    const folded = (): string => section(v, "S-10").textContent ?? "";
+    const warns = (): boolean[] => ["wrong: it is slower", "check again"].map((w) => folded().includes(w));
+    expect(warns()).toEqual([true, true]);
+    await type(v, "twice");
+    expect(warns()).toEqual([true, true]);
+    await type(v, "uses"); // the second sentence has no warning
+    expect(warns()).toEqual([false, false]);
+    await type(v, "slow."); // the reason: no result, no warning
+    expect(warns()).toEqual([false, false]);
+    await type(v, "");
+    await click(head(v, "S-10") as Element);
+    expect(section(v, "S-10").querySelector("[data-gist]")).toBeNull();
+    expect(folded().match(/check again/g)?.length).toBe(1); // opened: at its sentence only
   });
 
   test("the order turns round, the ends with it, and is remembered", async () => {
@@ -978,7 +1028,7 @@ describe("the bar", () => {
     expect(await fits("s-12")).toEqual(["S-12"]);
     expect(await fits("sandbox")).toEqual(["S-10"]); // only in a turn
     expect(unfoldedNow(v)).toEqual([]);
-    expect(gistOf(v, "S-10")).toBe("D-2 Windows sandbox");
+    expect(gistOf(v, "S-10")).toBe("D-2 Windows sandbox: put aside");
     expect(section(v, "S-10").querySelector("mark")?.textContent).toBe("sandbox");
     expect(await fits("Measured")).toEqual(["S-10"]);
     expect(gistOf(v, "S-10")).toBe("Nobody measured the speed of it."); // the sentence that holds it

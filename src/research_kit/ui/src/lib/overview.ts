@@ -96,11 +96,17 @@ export function shownItems(items: Item[], c: Choice): Item[] {
 
 // ---- chapters -----------------------------------------------------------------------
 
-// the stages newest first (the kit sends them oldest first); the planned ones, which have
-// no story yet, apart
+// The stages newest first, by the day each was opened; the planned ones, which have no story
+// yet, apart. The kit sends them as they were written down: that order stays for the same day,
+// except that one still open is the newer, and for a stage without a day.
 export function chapters(stages: Block[]): { told: Block[]; planned: Block[] } {
   const planned = stages.filter((b) => b.status === "planned");
-  return { told: stages.filter((b) => b.status !== "planned").reverse(), planned };
+  const told = stages.filter((b) => b.status !== "planned"); // oldest first
+  const dated = told
+    .filter((b) => b.from)
+    .sort((a, b) => a.from.localeCompare(b.from) || Number(a.open) - Number(b.open));
+  let next = 0;
+  return { told: told.map((b) => (b.from ? dated[next++] : b)).reverse(), planned };
 }
 
 // "since 2026-12-22" while open, "2026-12-12 to 2026-12-22" after; "" without a day
@@ -207,8 +213,15 @@ export function gist(c: Chapter): string {
 
 export const words = (q: string): string[] => q.toLowerCase().split(/\s+/).filter(Boolean);
 
-// a sentence cut before the found word: [before it, the word, after it]
-export type Snip = [string, string, string];
+// what stands against sentence `i` of the result: a folded line that shows it says so too
+export function warnings(c: Chapter, i: number): string[] {
+  const verdict = c.result[i]?.verdict;
+  return [...(verdict && verdict !== "supported" ? [verdict] : []), ...(again(c, i) ? ["check again"] : [])];
+}
+
+// a sentence cut before the found word: [before it, the word, after it, the number of the
+// result's sentence it is from, else -1]
+export type Snip = [string, string, string, number];
 const LEAD = 40; // letters kept before the word; the end is cut by the page
 
 // an id and title as written, the ids that led it included
@@ -222,19 +235,26 @@ export function found(b: Block, ws: string[]): Snip | null | undefined {
   const inner = ws.filter((w) => !head.includes(w));
   if (inner.length === 0) return null;
   const c = b.chapter;
-  const texts = [
-    c.why === NOT_RECORDED ? "" : c.why,
-    ...c.result.map((r) => r.text),
-    ...c.corrections,
-    ...[...c.turns, ...c.dropped].map(named),
+  const why = c.why === NOT_RECORDED ? "" : c.why;
+  // each text with the number of the result's sentence it shows, else -1
+  const texts: [string, number][] = [
+    [why, -1],
+    ...c.result.map((r, i): [string, number] => [r.text, i]),
+    ...c.corrections.map((x): [string, number] => [x, -1]),
+    ...c.turns.map((t): [string, number] => [named(t) + (t.how ? `: ${t.how}` : ""), -1]),
+    ...c.dropped.map((d): [string, number] => [named(d), -1]),
+    // the ids that stand beside a text once opened: they lead it, so the line says what for
+    [c.why_from.length ? `${c.why_from.join(", ")}: ${why}` : "", -1],
+    ...c.result.map((r, i): [string, number] => [r.ids.length ? `${r.ids.join(", ")}: ${r.text}` : "", i]),
   ];
-  const low = texts.map((t) => t.toLowerCase());
+  const low = texts.map(([t]) => t.toLowerCase());
   if (!inner.every((w) => low.some((t) => t.includes(w)))) return undefined;
   const word = inner[0];
-  const s = sentences(texts[low.findIndex((t) => t.includes(word))]).find((x) => x.toLowerCase().includes(word)) ?? "";
+  const [text, sentence] = texts[low.findIndex((t) => t.includes(word))];
+  const s = sentences(text).find((x) => x.toLowerCase().includes(word)) ?? "";
   const i = s.toLowerCase().indexOf(word);
   // from the start of a word, when one starts near enough
   const space = s.lastIndexOf(" ", i - LEAD) + 1;
   const from = i <= LEAD ? 0 : i - space > 2 * LEAD ? i - LEAD : space;
-  return [(from ? "\u2026" : "") + s.slice(from, i), s.slice(i, i + word.length), s.slice(i + word.length)];
+  return [(from ? "\u2026" : "") + s.slice(from, i), s.slice(i, i + word.length), s.slice(i + word.length), sentence];
 }

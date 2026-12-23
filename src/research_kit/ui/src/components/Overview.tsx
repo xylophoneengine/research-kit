@@ -14,7 +14,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "
 import { byId, fmtTs, narrowed, nat, shownStatus, STATUSES, type Ledger } from "@/lib/ledger";
 import {
   byWho, chapters, count, fetchStory, fetchThread, flip, found, gist, KIND_WORD, kindOn, KINDS, kinds,
-  NOT_RECORDED, postVisit, releaseSpan, shownItems, tells, unrecorded, window_, words,
+  NOT_RECORDED, postVisit, releaseSpan, shownItems, tells, unrecorded, warnings, window_, words,
   type Block, type Choice, type Commit, type Ref, type Row, type Snip, type Story, type Strip, type Work,
 } from "@/lib/overview";
 import { traceHref } from "@/lib/trace";
@@ -470,10 +470,10 @@ const Arrow = ({ open }: { open: boolean }) => (
 
 // The mark of a stage on the time line, left of its box. It is placed against the line's row,
 // not against the box, so the box does not cut it; inside the head's button it is a part of it.
-type Kind = "done" | "running" | "planned";
+type Kind = "done" | "open" | "planned";
 const DOT: Record<Kind, string> = {
   done: "border bg-background text-muted-foreground",
-  running: "border bg-muted-foreground text-background", // filled
+  open: "border bg-muted-foreground text-background", // filled: not closed
   planned: "border-2 border-dashed bg-background text-muted-foreground", // hollow: not yet
 };
 function Dot({ kind, open }: { kind: Kind; open?: boolean }) {
@@ -499,6 +499,7 @@ function Section({
   onToggle,
   mark,
   gist,
+  warn,
   children,
   ledger,
   ids,
@@ -510,6 +511,7 @@ function Section({
   onToggle?: () => void;
   mark?: Kind;
   gist?: ReactNode;
+  warn?: string[]; // what stands against the sentence in the line below a folded head
   children?: ReactNode;
   ledger: Ledger;
   ids: Set<string>;
@@ -540,9 +542,14 @@ function Section({
           {head}
         </div>
         {!open && gist && (
-          <p data-gist className="truncate border-t px-3 py-1.5 text-xs text-muted-foreground">
-            {gist}
-          </p>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t px-3 py-1.5 text-xs">
+            <p data-gist className="min-w-0 flex-1 basis-48 truncate text-muted-foreground">
+              {gist}
+            </p>
+            {warn?.map((w) => (
+              <Mark key={w}>{w}</Mark>
+            ))}
+          </div>
         )}
       </div>
       {open && (
@@ -595,7 +602,8 @@ function ChapterView({
       title={b.title}
       ledger={ledger}
       ids={ids}
-      mark={b.status === "planned" ? "planned" : status === "running" ? "running" : "done"}
+      mark={b.status === "planned" ? "planned" : b.open ? "open" : "done"}
+      warn={warnings(b.chapter, snip ? snip[3] : 0)}
       open={open && openable(b)}
       onToggle={openable(b) ? onToggle : undefined}
       gist={

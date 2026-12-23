@@ -82,6 +82,34 @@ test("chapters: newest first, planned stages apart", () => {
   expect(chapters([])).toEqual({ told: [], planned: [] });
 });
 
+test("chapters: the order is the day a stage was opened, not the order of writing down", () => {
+  const at = (id: string, from: string, o: Parameters<typeof block>[1] = {}) => block(id, { from, ...o });
+  // S-1 was written first and opened after S-2
+  expect(ids(chapters([at("S-1", "2026-12-10", { status: "open", open: true }), at("S-2", "2026-12-02")]).told)).toEqual(
+    ["S-1", "S-2"],
+  );
+  // the same day: the kit's order stays, but the one still open is the newest; without a day: its place
+  expect(ids(chapters([
+    at("S-1", "2026-12-05", { status: "open", open: true }), at("S-2", "2026-12-05"), at("S-3", ""),
+    at("S-4", "2026-12-05"), at("S-5", "2026-12-01"),
+  ]).told)).toEqual(["S-1", "S-4", "S-3", "S-2", "S-5"]);
+});
+
+test("the stage filter finds the ids beside a result and behind the reason, and what happened to a turn", () => {
+  const b = block("S-10", {
+    chapter: chapter({
+      why: "It broke.", why_from: ["D-631"],
+      result: [{ text: "Four tools work.", ids: ["T-490", "D-2"], verdict: "" }],
+      turns: [{ id: "D-3", title: "a turn", how: "replaced by D-9" }],
+    }),
+  });
+  expect(found(b, ["t-490"])).toEqual(["", "T-490", ", D-2: Four tools work.", 0]); // beside its sentence
+  expect(found(b, ["d-631"])).toEqual(["", "D-631", ": It broke.", -1]);
+  expect(found(b, ["replaced", "d-9"])?.[1]).toBe("replaced");
+  expect(found(b, ["tools"])?.[3]).toBe(0); // the result it was cut from
+  expect(found(b, ["broke"])?.[3]).toBe(-1);
+});
+
 test("the numbers of a chapter; what was not asked for then is not called unchecked", () => {
   expect(facts(chapter({ open: 14, to_do: 3, proof: [2, 2], unrecorded: 0 }))).toEqual([
     "14 open", "3 decisions to carry out", "2 of 2 finished tasks checked",
