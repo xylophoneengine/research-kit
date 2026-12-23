@@ -676,6 +676,35 @@ def test_install_leaves_a_hooks_path() -> None:
     assert t.hook_state(repo) == ("ok", want)
 
 
+def test_install_with_husky() -> None:
+    """husky 9 sets core.hooksPath to .husky/_: the files in there are its own, and
+    they run .husky/commit-msg with `sh -e`, executable or not (DB-299)."""
+    t: ModuleType = trail()
+    repo: Path = new_repo("husky", hook=False)
+    its: Path = repo / ".husky/_"
+    its.mkdir(parents=True)
+    (its / ".gitignore").write_text("*")
+    (its / "h").write_text(  # the lines of husky 9's `h` that count here
+        '#!/usr/bin/env sh\nn=$(basename "$0")\ns=$(dirname "$(dirname "$0")")/$n\n'
+        '[ ! -f "$s" ] && exit 0\nsh -e "$s" "$@"\n'
+    )
+    stub: str = '#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n'
+    (its / "commit-msg").write_text(stub)
+    (its / "commit-msg").chmod(0o755)
+    git(repo, "config", "core.hooksPath", ".husky/_")
+    want: Path = repo / ".husky/commit-msg"
+    assert t.hook_state(repo) == ("foreign", want)
+    out: list[str] = t.install_hook(repo)
+    assert any(t.CALL in x and str(want) in x for x in out), out
+    assert not any("executable" in x for x in out), out
+    assert not want.exists() and not hook_file(repo).exists()
+    want.write_text(f"{t.CALL}\n")  # not executable
+    assert t.hook_state(repo) == ("ok", want) and t.install_hook(repo) == []
+    assert (its / "commit-msg").read_text() == stub
+    git(repo, "commit", "-m", "x")
+    assert message(repo) == "x\n\nTask: T-5"
+
+
 def test_added_line_never_stops_a_commit() -> None:
     """A tracked or a global hook with rk's line reaches clones rk never saw: no copy
     is there."""

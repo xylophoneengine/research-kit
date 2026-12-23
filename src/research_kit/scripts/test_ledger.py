@@ -14604,6 +14604,66 @@ def test_wait_for_git_has_an_end() -> None:
         L.GIT_MAX_S = old
 
 
+def test_read_while_git_writes_the_ledger() -> None:
+    """A read meets the half file git has written so far: rk waits for git and reads
+    again (DB-320). A file that parses is never waited for, and a broken line is told
+    at once when git is not at work."""
+    with tempfile.TemporaryDirectory() as d:
+        repo, _ = two_computers(Path(d))
+        log_task(repo, "one")
+        path: Path = repo / L.LEDGER_REL
+        lock: Path = repo / ".git/index.lock"
+        whole: bytes = ledger_bytes(repo)
+        sleep: Callable[[float], None] = time.sleep
+        waits: list[float] = []
+
+        def waiting(seconds: float) -> None:
+            waits.append(seconds)
+            put_file(path, whole)  # git is through
+            lock.unlink(missing_ok=True)
+            sleep(seconds)
+
+        time.sleep = waiting
+        try:
+            lock.touch()
+            assert "one" in rk_run(repo, "list") and not waits
+            put_file(path, whole[:-20])
+            assert "one" in rk_run(repo, "list") and waits
+            put_file(path, whole + b"{broken\n")
+            os.utime(repo / ".git", (0, 0))  # git has long been quiet
+            waits.clear()
+            code, out, err = raw_err(repo, "list")
+            assert code == 1 and "not a JSON line" in out + err and not waits, err
+        finally:
+            time.sleep = sleep
+
+
+def test_add_done_takes_checked() -> None:
+    """Work that is logged as done when it is added says how it was checked, stored
+    and shown as close does it (DB-303)."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        add: tuple[str, ...] = (
+            "add", "task", "mine", "--owner", "user", "--note", "n", "--desc", "d"
+        )
+        done: tuple[str, ...] = (*add, "--status", "done")
+        assert lrun_raw(repo, *done, "--checked", " I looked at it ")[0] == 0
+        assert lrun_raw(repo, *done)[0] == 0
+        assert "\nchecked: I looked at it\n" in lrun(repo, "show", "T-1")[1]
+        assert "\nchecked: done, not checked\n" in lrun(repo, "show", "T-2")[1]
+        for argv in (
+            (*add, "--checked", "c"),
+            (*add, "--checked", ""),
+            (*add, "--status", "dropped", "--checked", "c"),
+            ("add", "decision", "x", "--owner", "user", "--desc", "d", *FOLLOW,
+             "--status", "done", "--checked", "c"),
+            ("add", "event", "x", "--status", "done", "--checked", "c"),
+        ):  # fmt: skip
+            out: str = raw_refused(repo, *argv)
+            assert "--checked: only with --status done" in out, (argv, out)
+        assert "placeholder" in raw_refused(repo, *done, "--checked", "<how>")
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

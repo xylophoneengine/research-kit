@@ -489,9 +489,14 @@ def _parse(raw: bytes) -> list[tuple[int, dict[str, object]]]:
 
 
 def read_events(repo: Path) -> list[tuple[int, dict[str, object]]]:
-    events: list[tuple[int, dict[str, object]]] = _parse(
-        (repo / LEDGER_REL).read_bytes()
-    )
+    events: list[tuple[int, dict[str, object]]]
+    try:
+        events = _parse((repo / LEDGER_REL).read_bytes())
+    except LedgerError:
+        if not _git_at_work(repo):  # a line broken by hand: said at once
+            raise
+        _let_git_finish(repo, time.monotonic() + GIT_MAX_S)  # git wrote half a file
+        events = _parse((repo / LEDGER_REL).read_bytes())
     if mended(repo, events):
         events = _parse((repo / LEDGER_REL).read_bytes())
     return events
@@ -3561,6 +3566,13 @@ def _add_step(
         )
     label: str | None = _label(a.label, "--label") if a.label is not None else None
     milestone: str | None = _milestone(a.milestone)
+    checked: str = _checked_of(a)  # as close stores it, on what close takes
+    if a.checked is not None and (
+        a.status != "done" or born != "open" or typ == "stage"
+    ):
+        raise LedgerError(
+            "--checked: only with --status done, and not on a decision, stage or event"
+        )
     # the stand-in owner (DB-120) only here, after every refusal above
     owner: str = _name(a.owner or "lead", "--owner")
 
@@ -3601,8 +3613,10 @@ def _add_step(
             f.update(_opening(state, a, "add stage --open", list(dict.fromkeys(links))))
         if a.next is not None:
             f["next"] = _one_line(a.next, "--next")
-        if status == "done" and typ != "stage" and born == "open" and not a.imported:
-            f["checked"] = ""  # `proof`
+        if status == "done" and typ != "stage" and born == "open" and (
+            checked or not a.imported
+        ):
+            f["checked"] = checked  # empty too (`proof`)
         if a.pin:  # design v2 3.1: a boolean and a string field, no new event
             f["pin"] = True
         if milestone is not None:
@@ -3932,6 +3946,7 @@ def _import_row(obj: object, who: str) -> argparse.Namespace:
         "after": None, "pin": False, "milestone": None,  # add's flags, no row keys
         "then": [], "then_task": [], "because": None, "rejected": None,  # same
         "why": None, "why_by": None, "from_": [], "next": None,  # same
+        "checked": None,  # same
     }
     return argparse.Namespace(**{**fields, **row})
 
@@ -8474,6 +8489,11 @@ def _parser() -> argparse.ArgumentParser:
     _link_arg(pa)
     pa.add_argument("--ref", action="append", default=[])
     pa.add_argument("--status", choices=STATUSES, default=None)
+    pa.add_argument(
+        "--checked", default=None, metavar="TEXT",
+        help="with --status done: how we know it worked (a test, a run, or the user "
+        f"looked at it); without it the entry shows as `{NOT_CHECKED}`",
+    )
     pa.add_argument("--imported", action="store_true")
     pa.add_argument("--source", default=None)
     lab = pa.add_mutually_exclusive_group()

@@ -172,9 +172,16 @@ def _rev_parse(at: Path, *args: str) -> list[str]:
     return os.fsdecode(r.stdout).splitlines() if r and r.returncode == 0 else []
 
 
+def _husky(hook: Path) -> bool:
+    """husky 9 is installed beside `hook`: git runs husky's own file in `_`, and that
+    one runs `hook` with `sh -e`, executable or not."""
+    return (hook.parent / "_" / "h").is_file()
+
+
 def _places(repo: Path) -> tuple[Path, Path, bool] | None:
-    """(the commit-msg file git runs, rk's copy of HOOK, whether git's own hooks
-    folder is in use); None without a git repo. No `.git` above: runs no git."""
+    """(the user's commit-msg file: the one git runs, or the one husky runs; rk's copy
+    of HOOK; whether git's own hooks folder is in use); None without a git repo. No
+    `.git` above: runs no git."""
     at: Path = repo.resolve()
     if not any(os.path.lexists(d / ".git") for d in (at, *at.parents)):
         return None
@@ -185,13 +192,16 @@ def _places(repo: Path) -> tuple[Path, Path, bool] | None:
     if len(out) != 2:
         return None
     common, hook = (Path(os.path.normpath(Path(top[0]) / x)) for x in out)
+    if hook.parent.name == "_" and _husky(hook.parent.parent / hook.name):
+        hook = hook.parent.parent / hook.name  # husky writes the files in `_` anew
     own: bool = hook.parent.resolve() == (common / "hooks").resolve()
     return hook, common / COPY, own
 
 
 def hook_state(repo: Path) -> tuple[str, Path | None]:
-    """(state, the hook file git runs): "ok"; "missing": rk can install or renew it;
-    "foreign": only the user can (another hook, or core.hooksPath is set); "no-git"."""
+    """(state, the user's hook file as in `_places`): "ok"; "missing": rk can install or
+    renew it; "foreign": only the user can (another hook, or core.hooksPath is set);
+    "no-git"."""
     found: tuple[Path, Path, bool] | None = _places(repo)
     if found is None:
         return "no-git", None
@@ -200,7 +210,8 @@ def hook_state(repo: Path) -> tuple[str, Path | None]:
     if text is None:
         free: bool = own and not os.path.lexists(hook)
         return ("missing" if free else "foreign"), hook
-    runs: bool = os.access(hook, os.X_OK)  # git skips a file that is not executable
+    # git skips a file that is not executable; husky does not
+    runs: bool = _husky(hook) or os.access(hook, os.X_OK)
     calls: bool = any(
         COPY in x and not x.lstrip().startswith("#") for x in text.splitlines()
     )
@@ -212,7 +223,8 @@ def hook_state(repo: Path) -> tuple[str, Path | None]:
 
 
 def foreign_line(hook: Path | None) -> str:
-    return f"commit hook: {hook} needs this line (and to be executable): {CALL}"
+    mode: str = "" if hook and _husky(hook) else " (and to be executable)"
+    return f"commit hook: {hook} needs this line{mode}: {CALL}"
 
 
 def install_hook(repo: Path) -> list[str]:
