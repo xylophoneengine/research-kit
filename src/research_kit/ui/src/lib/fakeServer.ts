@@ -142,7 +142,10 @@ export function stubFetch(s: FakeServer): void {
         s.failStory -= 1;
         return answer(500, { error: "story read failed" });
       }
-      return answer(200, s.story);
+      const one = new URLSearchParams(query).get("stage"); // `?stage=S-n`: that block only
+      if (!one) return answer(200, s.story);
+      const stages = s.story.stages.filter((b) => b.id === one);
+      return stages.length ? answer(200, { ...s.story, stages }) : answer(404, { error: `no such stage ${one}` });
     }
     if (route === "/api/thread") {
       if (s.failThread > 0) {

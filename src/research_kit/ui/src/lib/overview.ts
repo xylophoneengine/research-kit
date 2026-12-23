@@ -55,6 +55,9 @@ export type Thread = {
 export const storyPath = (visit: string | null): string =>
   "/api/story" + (visit === null ? "" : `?visit=${encodeURIComponent(visit)}`);
 export const fetchStory = (visit: string | null): Promise<Story> => fetchJson<Story>(storyPath(visit));
+// one stage's block, for its details pane; runs no git, and no visit is posted or moved
+export const fetchStageStory = (sid: string): Promise<Story> =>
+  fetchJson<Story>("/api/story?stage=" + encodeURIComponent(sid));
 export const fetchThread = (sid: string): Promise<Thread> =>
   fetchJson<Thread>("/api/thread?stage=" + encodeURIComponent(sid));
 
@@ -183,3 +186,50 @@ export function again(c: Chapter, i: number): string {
 }
 
 export const byWho = (by: string): string => (!by ? "" : by === "user" ? "by the user" : `by agent ${by}`);
+
+// ---- the folded stage and the filter ------------------------------------------------
+
+// whether a chapter has anything to show
+export const tells = (c: Chapter): boolean =>
+  [c.why, c.checked, c.result.length, c.corrections.length, c.turns.length, c.dropped.length].some(Boolean) ||
+  facts(c).length > 0;
+
+// a sentence ends where a new one starts after it: "e.g. the" goes on
+const sentences = (text: string): string[] => text.split(/(?<=[.!?])\s+(?=[A-Z0-9"'(])/);
+
+// the line under a folded stage: what it brought, else why it was there, else ""
+export function gist(c: Chapter): string {
+  const text = c.result[0]?.text || (c.why === NOT_RECORDED ? "" : c.why);
+  return sentences(text)[0];
+}
+
+export const words = (q: string): string[] => q.toLowerCase().split(/\s+/).filter(Boolean);
+
+// a sentence cut before the found word: [before it, the word, after it]
+export type Snip = [string, string, string];
+const LEAD = 40; // letters kept before the word; the end is cut by the page
+
+// The filter on one stage, `ws` in lower case. undefined: not every word is in it; null:
+// its head line (id, title) holds them all; else the first word that only its chapter
+// holds, in the sentence where it stands.
+export function found(b: Block, ws: string[]): Snip | null | undefined {
+  const head = `${b.id} ${b.title}`.toLowerCase();
+  const inner = ws.filter((w) => !head.includes(w));
+  if (inner.length === 0) return null;
+  const c = b.chapter;
+  const texts = [
+    c.why === NOT_RECORDED ? "" : c.why,
+    ...c.result.map((r) => r.text),
+    ...c.corrections,
+    ...[...c.turns, ...c.dropped].map((x) => `${x.id} ${x.title}`),
+  ];
+  const low = texts.map((t) => t.toLowerCase());
+  if (!inner.every((w) => low.some((t) => t.includes(w)))) return undefined;
+  const word = inner[0];
+  const s = sentences(texts[low.findIndex((t) => t.includes(word))]).find((x) => x.toLowerCase().includes(word)) ?? "";
+  const i = s.toLowerCase().indexOf(word);
+  // from the start of a word, when one starts near enough
+  const space = s.lastIndexOf(" ", i - LEAD) + 1;
+  const from = i <= LEAD ? 0 : i - space > 2 * LEAD ? i - LEAD : space;
+  return [(from ? "\u2026" : "") + s.slice(from, i), s.slice(i, i + word.length), s.slice(i + word.length)];
+}

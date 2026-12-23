@@ -160,13 +160,18 @@ the session. It reads the ledger fresh on every request.
 
 - **Overview.** The viewer opens here. On top: what you were on, what happened since
   your last visit, the next step, what waits for you, and how many questions you put off.
-  Below: one chapter per stage, newest first, with why it was opened and what it brought.
-  Its labels: "Turns" = the points that changed its course, "So far" = the counts of an
-  open stage, "check again" = an entry behind the result was replaced, dropped, shelved
-  or reopened after the check.
+  Below: the stages on a time line, newest first, planned ones beyond the newest end.
+  Each is folded to its title and one line (the first sentence of the result, else of the
+  reason); a click on the head opens its chapter, with why it was opened and what it brought.
+  The bar above stays in place: "filter stages" (every word must be in the title, id,
+  reason, result, corrections, turns or dropped entries), the status, the order, "open
+  all" and "fold all". The page keeps the order and the opened stages on this computer.
+  A chapter's labels: "Turns" = the points that changed its course, "So far" = the counts
+  of an open stage, "check again" = an entry behind the result was replaced, dropped,
+  shelved or reopened after the check.
   Its last line, "Decisions, their work and how it was checked", opens the way from
   each decision to its work, its commits and the check; "gaps only" leaves what is still
-  to do, was not checked or has no reason. A click on a stage's title folds it.
+  to do, was not checked or has no reason. The details pane of a stage shows its chapter too.
   rk stores the time of your visit in your cache folder, on this computer only.
 - **Other tabs.** List, board, stages, timeline, notes and inbox. The board columns
   can be dragged into your order. The stages tab shows one block per stage

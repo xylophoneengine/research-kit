@@ -1,6 +1,7 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { StageChapter } from "@/components/Chapter";
 import { DiffView } from "@/components/DiffView";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EntryIndex, IdLink, Linked } from "@/components/IdLink";
@@ -555,6 +556,7 @@ export function EntryDetail({
           </div>
         ))}
       </dl>
+      {e.type === "stage" && <StageChapter sid={e.id} ledger={ledger} ids={ids} />}
       <details data-note className="mt-4">
         <summary className="cursor-pointer text-xs font-semibold uppercase text-muted-foreground">
           agent note

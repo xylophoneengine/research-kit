@@ -255,9 +255,11 @@ the ledger live.
 
 - **Catch up on the overview.** The viewer opens on it: what you were on, what
   happened since your last visit, the next step, what waits for you, and how many
-  questions you put off. Below, one chapter per stage: why it was opened, what it
-  brought, what changed its course. A stage's last line opens the way from each decision
-  to its work, its commits and how that was checked.
+  questions you put off. Below, the stages on a time line, each folded to its title and
+  one line, with a bar that stays in place to filter them, turn the order round, open all
+  or fold all. An opened stage says why it was opened, what it brought, what changed its
+  course; its last line opens the way from each decision to its work, its commits and how
+  that was checked. The details pane of a stage shows the same.
 - **See what runs and what waits for you** (questions only you can answer,
   shown as deferred). Board, list, stages and timeline tabs; filters, with exact
   fields for a commit, a file, a linked entry and dates under "More filters";

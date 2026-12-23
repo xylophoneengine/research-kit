@@ -1,16 +1,21 @@
-// The page the viewer opens on (T-522, D-637): what happened since the last visit, then one
-// chapter per stage with its why and its result; its last line opens its thread, the way from
-// its decisions to the work and the proof. It draws what story.py computed.
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { EntryIndex, IdLink, Linked } from "@/components/IdLink";
+// The page the viewer opens on (T-522, D-637): what happened since the last visit, then the
+// stages on a time line, each folded to its head and one line (T-562); opened, its chapter
+// (Chapter.tsx), whose last line opens its thread, the way from its decisions to the work and
+// the proof. It draws what story.py computed.
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowDownIcon, ArrowUpIcon, XIcon } from "lucide-react";
+import { BOX, ChapterLines, FEW, idCol, Line, Mark, Muted, TITLE } from "@/components/Chapter";
+import { Multi } from "@/components/Filters";
+import { IdLink, Linked } from "@/components/IdLink";
 import { StatusBadge } from "@/components/StatusBadge";
-import { MORE, ROW, Rows, TEXT_BUTTON, useCut, type Col } from "@/components/Rows";
-import { Badge } from "@/components/ui/badge";
-import { byId, fmtTs, linkify, nat, shownStatus, type Entry, type Ledger } from "@/lib/ledger";
+import { ROW, Rows, TEXT_BUTTON, useCut } from "@/components/Rows";
+import { Button } from "@/components/ui/button";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { byId, fmtTs, narrowed, nat, shownStatus, STATUSES, type Ledger } from "@/lib/ledger";
 import {
-  again, byWho, chapters, count, facts, fetchStory, fetchThread, flip, KIND_WORD, kindOn, KINDS, kinds,
-  marks, NOT_RECORDED, postVisit, releaseSpan, shownItems, unrecorded, window_,
-  type Block, type Chapter, type Choice, type Commit, type Ref, type Row, type Story, type Strip, type Work,
+  byWho, chapters, count, fetchStory, fetchThread, flip, found, gist, KIND_WORD, kindOn, KINDS, kinds,
+  NOT_RECORDED, postVisit, releaseSpan, shownItems, tells, unrecorded, window_, words,
+  type Block, type Choice, type Commit, type Ref, type Row, type Snip, type Story, type Strip, type Work,
 } from "@/lib/overview";
 import { traceHref } from "@/lib/trace";
 import { useFetched } from "@/useLedger";
@@ -20,7 +25,7 @@ export const QUIET_MS = 5000; // an open thread loads again once the ledger rest
 const KEY = "rk-ui-overview-kinds"; // the strip's switches set by hand: {"<kind>": true|false}
 const ITEMS = 12; // items of the strip shown before "show more"
 const ROWS = 30; // decisions of a thread shown before "show more"
-const FEW = 3;
+const VIEW_KEY = "rk-ui-overview-stages"; // {"newest": bool, "open": ["S-n"]}
 const PUT_OFF = "#/list?type=deferred&owner=user"; // the user's questions for later, as the list shows them
 
 // the switches set by hand; anything but an object of booleans counts as none
@@ -35,9 +40,9 @@ function load(): Choice {
   }
 }
 
-function save(c: Choice): void {
+function save(key: string, v: unknown): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(c));
+    localStorage.setItem(key, JSON.stringify(v));
   } catch {
     // storage blocked: the choice just does not persist
   }
@@ -94,27 +99,6 @@ function LoadError({ what, error, retry }: { what: string; error: string; retry:
   );
 }
 
-// the first two columns of a list of entries: the id, a link, and the title, plain
-const idCol = (ids: Set<string>): Col<Ref> => ["id", (e) => <IdLink id={e.id} ledgerIds={ids} />];
-const TITLE: Col<Ref> = ["title", (e) => e.title];
-
-const Muted = ({ children }: { children: ReactNode }) => <span className="text-muted-foreground">{children}</span>;
-const Mark = ({ children }: { children: ReactNode }) => (
-  <Badge variant="outline" className="h-auto min-h-5 py-0 align-middle whitespace-normal">
-    {children}
-  </Badge>
-);
-
-// "D-627, T-490", by type, then by number; an id the ledger does not hold says so (IdLink)
-function Ids({ of, ids }: { of: string[]; ids: Set<string> }) {
-  return [...of].sort(nat).map((x, i) => (
-    <span key={x}>
-      {i > 0 && ", "}
-      <IdLink id={x} ledgerIds={ids} />
-    </span>
-  ));
-}
-
 // an entry as its id and its title
 function Named({ e, ids }: { e: Partial<Ref>; ids: Set<string> }) {
   return (
@@ -124,19 +108,7 @@ function Named({ e, ids }: { e: Partial<Ref>; ids: Set<string> }) {
   );
 }
 
-// The strip and each stage are a box: a shaded head, then a block per part. A block's name is a
-// lighter head line over the whole width, never a column of its own: that one stood empty and
-// took the room of the text. `inline`: a line of text goes on right after the name.
-const BOX = "overflow-hidden rounded-lg border";
-const HEAD = "bg-muted px-3 py-2";
-function Line({ name, inline = false, children }: { name: string; inline?: boolean; children: ReactNode }) {
-  return (
-    <div className={"border-t text-sm break-words" + (inline ? " px-3 py-2" : "")}>
-      <dt className={"font-medium " + (inline ? "mr-2 inline" : "border-b bg-muted/50 px-3 py-1.5")}>{name}</dt>
-      <dd className={inline ? "inline" : "px-3 py-2"}>{children}</dd>
-    </div>
-  );
-}
+const HEAD = "bg-muted px-3 py-2"; // the shaded head of a box
 
 // ---- the strip ----------------------------------------------------------------------
 
@@ -148,7 +120,7 @@ function StripView({ s, ids, now }: { s: Strip; ids: Set<string>; now: Date }) {
   const [choice, setChoice] = useState<Choice>(load);
   const put = (c: Choice): void => {
     setChoice(c);
-    save(c);
+    save(KEY, c);
   };
   const items = shownItems(s.items, choice);
   const all = KINDS.every((k) => choice[k] === true);
@@ -496,12 +468,37 @@ const Arrow = ({ open }: { open: boolean }) => (
   </span>
 );
 
-// a stage: its title folds all below the head; its thread opens from the last line, since it asks
-// git. `sid` "": outside a stage there is only the thread, so the title opens that.
+// The mark of a stage on the time line, left of its box. It is placed against the line's row,
+// not against the box, so the box does not cut it; inside the head's button it is a part of it.
+type Kind = "done" | "running" | "planned";
+const DOT: Record<Kind, string> = {
+  done: "border bg-background text-muted-foreground",
+  running: "border bg-muted-foreground text-background", // filled
+  planned: "border-2 border-dashed bg-background text-muted-foreground", // hollow: not yet
+};
+function Dot({ kind, open }: { kind: Kind; open?: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-mark={kind}
+      className={"absolute left-0 grid size-5 place-items-center rounded-full border-muted-foreground text-xs " + DOT[kind]}
+    >
+      {open === undefined ? "" : open ? "▾" : "▸"}
+    </span>
+  );
+}
+
+// A box with a head line that folds all below it. `onToggle` missing: there is nothing to
+// open. The thread opens from the last line, since it asks git. No `children` (outside a
+// stage): there is only the thread, so the title opens that.
 function Section({
   sid,
   title,
   head,
+  open,
+  onToggle,
+  mark,
+  gist,
   children,
   ledger,
   ids,
@@ -509,27 +506,44 @@ function Section({
   sid: string;
   title: string;
   head: ReactNode;
+  open: boolean;
+  onToggle?: () => void;
+  mark?: Kind;
+  gist?: ReactNode;
   children?: ReactNode;
   ledger: Ledger;
   ids: Set<string>;
 }) {
-  const [open, setOpen] = useState(!!children);
   const [thread, setThread] = useState(!children);
+  // the whole head is a target, the button's click included; a link in it only follows
+  const click = (ev: React.MouseEvent): void => {
+    const t = ev.target as Element;
+    if (ev.currentTarget.contains(t) && !t.closest("a")) onToggle?.(); // not from a hover card
+  };
   return (
     <section data-chapter={sid} className={BOX}>
-      <div className={HEAD + " flex flex-wrap items-center gap-x-2 gap-y-1 text-sm"}>
-        <h3 className="min-w-0 font-medium">
-          <button
-            type="button"
-            aria-expanded={open}
-            className="text-left break-words underline-offset-2 hover:underline"
-            onClick={() => setOpen(!open)}
-          >
-            <Arrow open={open} />
-            {title}
-          </button>
-        </h3>
-        {head}
+      <div onClick={click} className={onToggle && "cursor-pointer"}>
+        <div className={HEAD + " flex flex-wrap items-center gap-x-2 gap-y-1 text-sm"}>
+          <h3 className="min-w-0 font-medium">
+            {onToggle ? (
+              <button type="button" aria-expanded={open} className="text-left break-words underline-offset-2 hover:underline">
+                {mark ? <Dot kind={mark} open={open} /> : <Arrow open={open} />}
+                {title}
+              </button>
+            ) : (
+              <span className="break-words">
+                {mark && <Dot kind={mark} />}
+                {title}
+              </span>
+            )}
+          </h3>
+          {head}
+        </div>
+        {!open && gist && (
+          <p data-gist className="truncate border-t px-3 py-1.5 text-xs text-muted-foreground">
+            {gist}
+          </p>
+        )}
       </div>
       {open && (
         <>
@@ -554,60 +568,26 @@ function Section({
   );
 }
 
-// Why a stage was there: two lines of it, the rest and its ids on a click. While it is cut its
-// text holds no link: the Tab key would reach one that the eye cannot see.
-function Why({ c, ids }: { c: Chapter; ids: Set<string> }) {
-  const { codes, labels } = useContext(EntryIndex);
-  const [open, setOpen] = useState(false);
-  const [long, setLong] = useState(false);
-  const p = useRef<HTMLParagraphElement>(null);
-  useEffect(() => {
-    const el = p.current;
-    if (!el || open || typeof ResizeObserver === "undefined") return; // jsdom has none
-    const o = new ResizeObserver(() => setLong(el.scrollHeight > el.clientHeight));
-    o.observe(el);
-    return () => o.disconnect();
-  }, [open, c.why]);
-  const linked = c.why_from.length > 0 || linkify(c.why, ids, codes, labels).some((s) => typeof s !== "string");
-  return (
-    <>
-      <p ref={p} className={open ? "" : "line-clamp-2"}>
-        {open ? <Linked text={c.why} ledgerIds={ids} /> : c.why === NOT_RECORDED ? <Muted>{c.why}</Muted> : c.why}
-        {open && c.why_from.length > 0 && (
-          <>
-            {" ("}
-            <Ids of={c.why_from} ids={ids} />)
-          </>
-        )}
-      </p>
-      <div className="flex flex-wrap items-center gap-x-2">
-        {marks(c).why.map((x) => (
-          <Mark key={x}>{x}</Mark>
-        ))}
-        {(open || long || linked) && (
-          <button type="button" aria-expanded={open} className={MORE} onClick={() => setOpen(!open)}>
-            {open ? "show less" : "show more"}
-          </button>
-        )}
-      </div>
-    </>
-  );
-}
+// a planned stage opens only when there is something to tell of it
+const openable = (b: Block): boolean => b.status !== "planned" || tells(b.chapter);
 
 function ChapterView({
   b,
-  e,
+  status,
+  snip,
+  open,
+  onToggle,
   ledger,
   ids,
 }: {
   b: Block;
-  e: Entry | undefined; // the stage's entry: its badge is the one of the other tabs
+  status: string; // as the badge of the other tabs says it
+  snip: Snip | null; // where the filter found it, when its head does not show that
+  open: boolean;
+  onToggle: () => void;
   ledger: Ledger;
   ids: Set<string>;
 }) {
-  const c = b.chapter;
-  const left = facts(c);
-  const dropped = c.dropped.filter((d) => !c.turns.some((t) => t.id === d.id));
   const rel = releaseSpan(b.releases);
   return (
     <Section
@@ -615,79 +595,266 @@ function ChapterView({
       title={b.title}
       ledger={ledger}
       ids={ids}
+      mark={b.status === "planned" ? "planned" : status === "running" ? "running" : "done"}
+      open={open && openable(b)}
+      onToggle={openable(b) ? onToggle : undefined}
+      gist={
+        snip ? (
+          <>
+            {snip[0]}
+            <mark className="rounded-sm bg-amber-200 text-amber-900 dark:bg-amber-900 dark:text-amber-100">{snip[1]}</mark>
+            {snip[2]}
+          </>
+        ) : (
+          gist(b.chapter)
+        )
+      }
       head={
         <>
           <IdLink id={b.id} ledgerIds={ids} />
-          <StatusBadge status={e ? shownStatus(e) : b.status} />
+          <StatusBadge status={status} />
           <span className="text-xs text-muted-foreground">{[window_(b), rel].filter(Boolean).join(" · ")}</span>
         </>
       }
     >
-      <dl>
-        {c.why && (
-          <Line name="Why">
-            <Why c={c} ids={ids} />
-          </Line>
-        )}
-        {(c.result.length > 0 || c.checked) && (
-          <Line name="Result" inline={c.result.length === 0}>
-            {c.result.length > 0 && (
-              <Rows
-                rows={c.result.map((r, i) => ({ ...r, changed: again(c, i) }))}
-                main={["sentence", (r) => (
-                  <>
-                    {r.text} {r.verdict && r.verdict !== "supported" && <Mark>{r.verdict}</Mark>}{" "}
-                    {r.changed && (
-                      <>
-                        <Mark>check again</Mark>{" "}
-                        <Muted>
-                          <Linked text={r.changed} ledgerIds={ids} />
-                        </Muted>
-                      </>
-                    )}
-                  </>
-                )]}
-                side={[["ids", (r) => r.ids.length > 0 && <Ids of={r.ids} ids={ids} />]]}
-              />
-            )}
-            {c.checked === NOT_RECORDED && <Muted>{NOT_RECORDED}</Muted>}
-            {marks(c).result.map((x) => (
-              <Mark key={x}>{x}</Mark>
-            ))}{" "}
-            {c.unchecked && (
-              <Muted>
-                <Linked text={c.unchecked} ledgerIds={ids} />
-              </Muted>
-            )}
-          </Line>
-        )}
-        {c.corrections.length > 0 && (
-          <Line name="Corrected">
-            <Rows rows={c.corrections} main={["correction", (x) => <Linked text={x} ledgerIds={ids} />]} />
-          </Line>
-        )}
-        {c.turns.length > 0 && (
-          <Line name="Turns">
-            <Rows
-              rows={c.turns}
-              first={idCol(ids)}
-              main={TITLE}
-              side={[["what happened", (t) => t.how && <Linked text={t.how} ledgerIds={ids} />]]}
-            />
-          </Line>
-        )}
-        {dropped.length > 0 && (
-          <Line name="Dropped">
-            <Rows rows={dropped} n={FEW} first={idCol(ids)} main={TITLE} />
-          </Line>
-        )}
-        {left.length > 0 && (
-          <Line name={b.open ? "So far" : "Now"} inline>
-            {left.join(" · ")}
-          </Line>
-        )}
-      </dl>
+      <ChapterLines b={b} ids={ids} />
     </Section>
+  );
+}
+
+// ---- the stages: a time line, and the bar above it ------------------------------------
+
+// the order and the opened stages, kept on this computer; a broken value counts as none
+type View = { newest: boolean; open: string[] };
+function loadView(): View {
+  try {
+    const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? "null") as Partial<View> | null;
+    if (typeof v?.newest === "boolean" && Array.isArray(v.open) && v.open.every((x) => typeof x === "string")) {
+      return { newest: v.newest, open: v.open };
+    }
+  } catch {
+    // storage blocked or not JSON
+  }
+  return { newest: true, open: [] };
+}
+
+// the line's colour is that of the trace's lines
+const END = "pl-7 text-xs text-muted-foreground";
+
+// the newer end of the line: an arrow head, pointing where the newer stages are
+function Newest({ up }: { up: boolean }) {
+  return (
+    <div data-end="newest" className={END + " relative flex h-5 " + (up ? "items-end" : "items-start")}>
+      <span
+        aria-hidden="true"
+        className={
+          "absolute left-[5px] size-0 border-x-[5px] border-x-transparent " +
+          (up ? "bottom-0 border-b-[9px] border-b-muted-foreground" : "top-0 border-t-[9px] border-t-muted-foreground")
+        }
+      />
+      newest
+    </div>
+  );
+}
+
+function Stages({ data, ledger, ids }: { data: Story; ledger: Ledger; ids: Set<string> }) {
+  const [view, setView] = useState<View>(loadView);
+  const [q, setQ] = useState("");
+  const [status, setStatus] = useState<string[]>([]);
+  const [out, setOut] = useState(false); // "outside a stage" is open
+  const root = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const put = (v: Partial<View>): void => {
+    const next: View = { ...view, ...v };
+    setView(next);
+    save(VIEW_KEY, next);
+  };
+  // Opening or folding leaves the clicked head line where it is: a page that got shorter
+  // than the scroll position would be pulled down. So it keeps the height in view, until the
+  // filter or "open all" / "fold all" lay it out anew.
+  const hold = (on: boolean): void => {
+    const el = root.current;
+    const page = el?.closest<HTMLElement>("[data-overview]");
+    const scroller = page?.parentElement;
+    if (page && scroller) page.style.minHeight = on ? `${scroller.scrollTop + scroller.clientHeight}px` : "";
+  };
+  const narrow = (text: string, st: string[]): void => {
+    hold(false);
+    setQ(text);
+    setStatus(st);
+  };
+
+  const by = byId(ledger);
+  const statusOf = (b: Block): string => {
+    const e = by.get(b.id);
+    return e ? shownStatus(e) : b.status;
+  };
+  const ws = words(q);
+  const only = narrowed(status);
+  const filtering = ws.length > 0 || only.length > 0;
+  const { told, planned } = chapters(data.stages); // told: newest first
+  type Hit = { b: Block; snip: Snip | null };
+  const fit = (list: Block[]): Hit[] =>
+    list.flatMap((b) => {
+      if (only.length > 0 && !only.includes(statusOf(b))) return [];
+      const snip = found(b, ws);
+      return snip === undefined ? [] : [{ b, snip }];
+    });
+  const done = fit(view.newest ? told : [...told].reverse());
+  const next = fit(view.newest ? [...planned].reverse() : planned); // planned: the next one first
+  const shown = [...next, ...done];
+  const opened = new Set(view.open);
+
+  const item = ({ b, snip }: Hit) => (
+    <div key={b.id} className="relative py-1.5 pl-7">
+      <ChapterView
+        b={b}
+        status={statusOf(b)}
+        snip={snip}
+        open={opened.has(b.id)}
+        onToggle={() => {
+          hold(true);
+          put({ open: opened.has(b.id) ? view.open.filter((x) => x !== b.id) : [...view.open, b.id] });
+        }}
+        ledger={ledger}
+        ids={ids}
+      />
+    </div>
+  );
+  // the parts from the oldest end to the newest
+  const parts: ReactNode[] = [
+    done.length > 0 && (
+      <div key="oldest" data-end="oldest" className={END}>
+        oldest
+      </div>
+    ),
+    done.length > 0 && (
+      <div key="told" className="relative">
+        <span aria-hidden="true" className="absolute inset-y-0 left-[9px] w-0.5 bg-muted-foreground" />
+        {done.map(item)}
+      </div>
+    ),
+    done.length > 0 && <Newest key="newest" up={view.newest} />,
+    next.length > 0 && (
+      <div key="planned" className="relative">
+        <span aria-hidden="true" className="absolute inset-y-0 left-[9px] border-l-2 border-dashed border-muted-foreground" />
+        {next.map(item)}
+      </div>
+    ),
+  ];
+  if (view.newest) parts.reverse();
+  const clear = (variant: "ghost" | "outline") => (
+    <Button variant={variant} size="sm" onClick={() => narrow("", [])}>
+      clear
+    </Button>
+  );
+
+  return (
+    <div ref={root}>
+      <h2 className="mb-1 text-base font-medium">Stages</h2>
+      {/* it stays at the top of the page while the stages scroll by; over the marks */}
+      <div data-bar className="sticky top-0 z-20 -mx-4 flex flex-wrap items-center gap-2 border-b bg-background px-4 py-2">
+        <InputGroup className="w-56">
+          <InputGroupInput
+            ref={field}
+            type="search"
+            aria-label="filter stages"
+            placeholder="filter stages"
+            // the x beside it is the one of every browser
+            className="[&::-webkit-search-cancel-button]:appearance-none"
+            value={q}
+            onChange={(ev) => narrow(ev.target.value, status)}
+            onKeyDown={(ev) => {
+              if (ev.key !== "Escape" || !q) return;
+              ev.preventDefault(); // the detail pane stays
+              narrow("", status);
+            }}
+          />
+          {q && (
+            <InputGroupAddon align="inline-end">
+              <InputGroupButton
+                size="icon-xs"
+                aria-label="empty the filter"
+                onClick={() => {
+                  narrow("", status);
+                  field.current?.focus();
+                }}
+              >
+                <XIcon />
+              </InputGroupButton>
+            </InputGroupAddon>
+          )}
+        </InputGroup>
+        <Multi
+          label="status"
+          options={STATUSES.map((v) => ({ value: v, text: v }))}
+          selected={status}
+          onChange={(st) => narrow(q, st)}
+        />
+        <Button variant="outline" size="sm" title="reverse the order" onClick={() => put({ newest: !view.newest })}>
+          {view.newest ? <ArrowUpIcon /> : <ArrowDownIcon />}
+          {view.newest ? "newest first" : "oldest first"}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            hold(false);
+            put({ open: [...new Set([...view.open, ...shown.filter(({ b }) => openable(b)).map(({ b }) => b.id)])] });
+          }}
+        >
+          open all
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            hold(false);
+            const gone = new Set(shown.map(({ b }) => b.id));
+            put({ open: filtering ? view.open.filter((x) => !gone.has(x)) : [] });
+          }}
+        >
+          fold all
+        </Button>
+        {filtering && (
+          <>
+            <span className="text-xs text-muted-foreground">
+              {shown.length} of {count(data.stages.length, "stage")}
+            </span>
+            {clear("ghost")}
+          </>
+        )}
+      </div>
+      <div data-timeline className="pt-2">
+        {parts}
+      </div>
+      {filtering && shown.length === 0 && (
+        <div className="flex items-center justify-center gap-2 p-4 text-sm text-muted-foreground">
+          no stage fits
+          {clear("outline")}
+        </div>
+      )}
+      {!filtering && (
+        <div className="mt-6 pl-7">
+          <Section
+            sid=""
+            title="outside a stage"
+            ledger={ledger}
+            ids={ids}
+            open={out}
+            onToggle={() => {
+              hold(true);
+              setOut(!out);
+            }}
+            head={
+              <span className="text-xs text-muted-foreground">
+                {data.unstaged.entries} {data.unstaged.entries === 1 ? "entry" : "entries"}
+              </span>
+            }
+          />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -701,39 +868,11 @@ export function Overview({ ledger, ids }: { ledger: Ledger; ids: Set<string> }) 
       </div>
     );
   }
-  const now = new Date();
-  const by = byId(ledger);
-  const { told, planned } = chapters(data.stages);
   return (
-    <div className="@container max-w-5xl space-y-6 p-4">
+    <div data-overview className="@container max-w-5xl space-y-6 p-4">
       {failed}
-      <StripView s={data.strip} ids={ids} now={now} />
-      <h2 className="mb-3 text-base font-medium">Stages, newest first</h2>
-      {planned.length > 0 && (
-        <p data-planned className="text-sm">
-          <Muted>Planned next: </Muted>
-          {planned.map((b, i) => (
-            <span key={b.id}>
-              {i > 0 && " · "}
-              <Named e={b} ids={ids} />
-            </span>
-          ))}
-        </p>
-      )}
-      {told.map((b) => (
-        <ChapterView key={b.id} b={b} e={by.get(b.id)} ledger={ledger} ids={ids} />
-      ))}
-      <Section
-        sid=""
-        title="outside a stage"
-        ledger={ledger}
-        ids={ids}
-        head={
-          <span className="text-xs text-muted-foreground">
-            {data.unstaged.entries} {data.unstaged.entries === 1 ? "entry" : "entries"}
-          </span>
-        }
-      />
+      <StripView s={data.strip} ids={ids} now={new Date()} />
+      <Stages data={data} ledger={ledger} ids={ids} />
     </div>
   );
 }
