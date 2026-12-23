@@ -130,6 +130,7 @@ NO_MATCH: str = (
 BRIEF_COLD: str = "no pinned decisions yet: rk pin --suggest"
 SUSPECT: str = "suspect: {old} still in force, {new} says it replaces it"
 NEWER_NOTE: str = " (says it replaces {olds}; not formally superseded)"
+REPLACES_NOTE: str = " (replaces {olds})"  # with `rk supersede`: olds named by id
 OLDER_HINT: str = " ({new} says it replaces this)"  # on a pinned decision only
 SAME_SUBJECT: str = (
     "same subject?: {ids} (newest {new}): if one replaced the other, rk supersede"
@@ -155,6 +156,10 @@ IN_MEMORY: str = "the index is in memory (no writable index folder)"
 INDEX_MENDED: str = (
     "index: the file was damaged; rk deleted it and built it anew from the ledger, "
     "which was not touched; nothing to do"
+)
+# the same with search by meaning on: its stored vectors went with the file
+INDEX_MENDED_EMBED: str = INDEX_MENDED.replace(
+    "nothing to do", "for search by meaning: rk index --embed"
 )
 INDEX_HELD: str = (
     "index: the file is damaged and rk cannot delete it (another program has it open, "
@@ -369,31 +374,66 @@ def _older(newest: dict[str, str]) -> dict[str, list[str]]:
 
 
 def _remark(
-    newest: dict[str, str], older: dict[str, list[str]], eid: str, pinned: bool
+    newest: dict[str, str], older: dict[str, list[str]], eid: str, pinned: bool,
+    was: dict[str, list[str]] | None = None,
 ) -> str:
     """What a pointer or brief line adds about a replacement in words: the
     newest decision names what it says it replaces; a pinned decision that a
-    newer one says it replaces (printed all the same) names that one."""
+    newer one says it replaces (printed all the same) names that one. `was`:
+    as `older`, for the replaced decisions the prompt named by their id."""
     out: str = NEWER_NOTE.format(olds=", ".join(older[eid])) if eid in older else ""
     if pinned and eid in newest:
         out += OLDER_HINT.format(new=newest[eid])
+    if was and eid in was:
+        out += REPLACES_NOTE.format(olds=", ".join(was[eid]))
+    return out
+
+
+def _successors(
+    con: sqlite3.Connection, lines: list[Line], newest: dict[str, str]
+) -> dict[str, str]:
+    """Each replaced decision among `lines` (`rk supersede`; the gate lets one
+    through only when named by its id) -> the decision to show for it: the end
+    of its chain, as `rk trace` follows it, or the one that says it replaces
+    that end. A pinned end is shown itself."""
+    olds: list[str] = [x.id for x in lines if not x.inforce]
+    if not olds:
+        return {}
+    story: ModuleType = _sibling("rk_story", "story.py")
+    ents: dict[str, dict[str, Any]] = {
+        r["id"]: json.loads(r["json"])
+        for r in con.execute(
+            "SELECT id, json FROM entries WHERE type = 'decision'"
+        )
+    }
+    out: dict[str, str] = {}
+    for old in olds:
+        end: str = story._chain(ents, old)[-1]
+        pinned: bool = ents[end]["extra"].get("pin") is True
+        out[old] = end if pinned else newest.get(end, end)
     return out
 
 
 def _current(
-    con: sqlite3.Connection, lines: list[Line], newest: dict[str, str]
+    con: sqlite3.Connection, lines: list[Line], newest: dict[str, str],
+    ends: dict[str, str] | None = None,
 ) -> list[Line]:
     """`lines` with every replaced decision swapped for the newest member (at
     its place, with its match), each entry once. A pinned decision is never
     swapped: the user pinned that rule, so it is printed itself (with a hint,
-    `_remark`), whatever a newer decision says."""
+    `_remark`), whatever a newer decision says. `ends` (`_successors`): the
+    formally replaced ones, pinned or not; left out when what would take its
+    place is not in force."""
     out: list[Line] = []
     for x in lines:
-        if x.id in newest and not x.pin:
+        new: str | None = (ends or {}).get(x.id) or (
+            None if x.pin else newest.get(x.id)
+        )
+        if new:
             row: sqlite3.Row | None = con.execute(
-                "SELECT * FROM entries WHERE id = ?", (newest[x.id],)
+                "SELECT * FROM entries WHERE id = ?", (new,)
             ).fetchone()
-            if row is None:
+            if row is None or not row["inforce"]:
                 continue
             y: Line = _from_row(row)
             y.rel, y.score, y.terms, y.head, y.why = (
@@ -812,7 +852,9 @@ class _Gate:
     words name no subject.
     A rare title term that is a word of the slash command's name needs no second.
     A pin changes nothing. Measured on 76 real prompts (T-509): 0.5 wrong records
-    per 10 prompts instead of 4.9."""
+    per 10 prompts instead of 4.9.
+    A replaced decision passes only when named by its id (DB-300): `_current`
+    puts the one that holds in its place."""
 
     def __init__(
         self, con: sqlite3.Connection, min_rel: float, command: frozenset[str]
@@ -834,7 +876,9 @@ class _Gate:
 
     def passes(self, h: Line) -> bool:
         if not h.inforce:
-            return False
+            return (h.type, h.status) == ("decision", "superseded") and (
+                MENTION + h.id in h.terms
+            )
         words: list[str] = _words(h)
         if len(words) < len(h.terms):  # an exact mention
             return True
@@ -984,7 +1028,9 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
         )
         newest: dict[str, str] = _newest(con)
         older: dict[str, list[str]] = _older(newest)
-        cands = _current(con, cands, newest)  # never a replaced decision
+        ends: dict[str, str] = _successors(con, cands, newest)
+        was: dict[str, list[str]] = _older(ends)
+        cands = _current(con, cands, newest, ends)  # never a replaced decision
         seen: set[str] = ix.shown(con, sid, [f"e:{h.id}" for h in cands])
         lines: list[str] = [POINTER_HEADS[kind]]
         keys: list[str] = []
@@ -997,7 +1043,7 @@ def _pointers(repo: Path, sid: str, text: str, kind: str, budget: int) -> str:
             mark: str = " [pin]" if h.pin else ""
             line: str = (
                 f"- {h.id}{mark} {h.owner}{date}: {clip(h.title, ALL)}"
-                f"{_remark(newest, older, h.id, h.pin)}"
+                f"{_remark(newest, older, h.id, h.pin, was)}"
             )
             if used + 1 + len(line) > budget:
                 continue  # never a cut title: it comes with a later prompt
@@ -1512,8 +1558,14 @@ def _cmd_index(a: argparse.Namespace) -> int:
         if damaged and ix.is_memory(con):
             print(INDEX_HELD)
             return 1
+        led: ModuleType = _ledger()
+        try:
+            setup: object = led.read_config(repo).get("semantic")
+        except led.LedgerError:
+            setup = None
+        meaning: bool = isinstance(setup, str) and bool(setup)
         if damaged:
-            print(INDEX_MENDED)
+            print(INDEX_MENDED_EMBED if meaning and not a.embed else INDEX_MENDED)
         t0: float = time.monotonic()
         if a.action == "rebuild":
             ix.rebuild(con, repo)
@@ -1527,11 +1579,6 @@ def _cmd_index(a: argparse.Namespace) -> int:
         print(f"index: {n} entries, {m} events, {ix.backend(con)}, {last}")
         if not a.embed:  # loads neither vectors.py nor semantic.py (D-303)
             return 0
-        led: ModuleType = _ledger()
-        try:
-            setup: object = led.read_config(repo).get("semantic")
-        except led.LedgerError:
-            setup = None
         if not isinstance(setup, str) or not setup:
             print('vectors: off (no "semantic" key in pm/config.json; rk semantic on)')
             return 1

@@ -2189,6 +2189,37 @@ def test_replaced_decisions_give_way_to_the_newest() -> None:  # fix round 1: F2
         assert "replaced? by D-12" not in after, after
 
 
+def test_a_replaced_decision_named_by_id_brings_the_one_that_holds() -> None:
+    """DB-300: a decision replaced with `rk supersede`, named by its id, brings the
+    decision that holds today, the chain followed to its end."""
+    with repo_dir() as repo:
+        def supersede(old: str, title: str) -> None:
+            led(repo, "supersede", old, title, "--owner", "user", "--desc", "d")
+
+        def say(sid: str, text: str) -> list[str]:
+            return recall.pointers(repo, sid, text).splitlines()[1:]
+
+        decide(repo, "cranes unload barges at dawn", "user", "", "--label", "09/CRANE")
+        supersede("D-1", "harbour work starts at noon")  # D-2
+        ask: str = "please read D-1 once again"
+        got: list[str] = say("a", ask)
+        assert ids_of(got) == ["D-2"] and got[0].endswith(" (replaces D-1)"), got
+        assert say("a", ask) == [], "shown before in this session"
+        assert ids_of(say("b", "compare D-1 with D-2 for me")) == ["D-2"]
+        for words in ("cranes unload barges at dawn", "what did 09/CRANE say again"):
+            assert say("c", words) == [], words  # only the id brings it
+        supersede("D-2", "quay shifts are planned weekly")  # D-3
+        got = say("d", ask)
+        assert ids_of(got) == ["D-3"] and got[0].endswith(" (replaces D-1)"), got
+        decide(repo, "rosters come from the office, replaces D-3")  # D-4, a claim
+        got = say("e", ask)
+        assert ids_of(got) == ["D-4"] and got[0].endswith(
+            " (says it replaces D-3; not formally superseded) (replaces D-1)"), got
+        for eid in ("D-4", "D-3"):
+            led(repo, "drop", eid, "--note", "n", "--desc", "d")
+        assert say("f", ask) == [], "the newest one is not in force"
+
+
 def test_same_subject_is_a_hint_and_hides_nothing() -> None:  # fix round 1: F2
     """Two decisions in force whose titles start alike may be one rule said
     twice, or two rules that both hold. The index cannot tell, so nothing is
@@ -2613,6 +2644,22 @@ def test_damaged_index_is_mended_and_said() -> None:
             assert said[0] == recall.INDEX_MENDED and len(said) == 2, said
             assert said[1].startswith("index: "), said
             assert len(ok(repo, "index", action).splitlines()) == 1, "said twice"
+
+
+def test_a_mended_index_names_the_command_for_search_by_meaning() -> None:
+    """crit52 finding 8: the stored embeddings go with a damaged file, so with
+    search by meaning on, "nothing to do" is not true unless --embed runs now."""
+    with repo_dir() as repo:
+        seeded(repo)
+        with real_vectors(repo):  # the semantic key set
+            for action in ("status", "rebuild"):
+                damage_index(repo)
+                said: str = ok(repo, "index", action).splitlines()[0]
+                assert "nothing to do" not in said, said
+                assert said.endswith("search by meaning: rk index --embed"), said
+                damage_index(repo)
+                said = ok(repo, "index", action, "--embed").splitlines()[0]
+                assert said == recall.INDEX_MENDED, said
 
 
 def test_damaged_index_another_program_holds() -> None:
