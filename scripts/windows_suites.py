@@ -7,7 +7,7 @@ usage: windows_suites.py [<suite file>...]
 Without a file: every suite the release gate runs (the same folders and names) but
 the gate's own test: the gate runs on macOS and Linux only.
 The full output goes to stdout, the list to $GITHUB_STEP_SUMMARY (a code block, to
-copy in one go) and to stdout. Exit 1 when a suite failed.
+copy in one go) and to stdout. Exit 1 when a suite failed or none was found.
 """
 
 from __future__ import annotations
@@ -91,7 +91,7 @@ def digest(suite: str, rc: int | None, seconds: int, text: str) -> list[str]:
     """The list's lines for one suite: one when it passed, else also the names of
     the failed tests and the last lines of each error, at most LINES."""
     lines: list[str] = text.splitlines()
-    skipped: int = sum(line.startswith("SKIP ") for line in lines)
+    skipped: int = sum(line.startswith(("SKIP ", "SKIP:")) for line in lines)
     more: str = f", {skipped} skipped" if skipped else ""
     if rc == 0:
         return [f"ok      {suite} ({seconds} s{more})"]
@@ -179,7 +179,7 @@ def main(argv: list[str]) -> int:
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
             f.write(f"{FENCE}text\n{report}\n{FENCE}\n")
-    return int(failed > 0)
+    return int(failed > 0 or not suites)  # none found: red
 
 
 if __name__ == "__main__":

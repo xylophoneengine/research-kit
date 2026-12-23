@@ -24,7 +24,7 @@ need macOS or Linux.
 |---|---|
 | the first two | the Windows (name, version, build) and the Python it ran on |
 | `MXC: yes` or `MXC: no` | whether this Windows has the functions of MXC, Microsoft's sandbox, which `rk run` is to use later. For information: it never makes a run fail |
-| `2 of 32 suites failed` | the result; the run is red when a suite failed |
+| `2 of 31 suites failed` | the result; the run is red when a suite failed |
 | `ok      <suite> (5 s, 30 skipped)` | passed; `skipped` counts the tests that do not run on Windows |
 | `FAILED  <suite> (exit 1, 9 s)` | below it the names of the failed tests, then the end of each error |
 | `FAILED  <suite> (stopped at 600 s)` | the suite hung; below it the last lines it printed |
