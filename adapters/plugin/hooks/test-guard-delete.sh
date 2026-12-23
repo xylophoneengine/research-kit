@@ -3,7 +3,9 @@
 # t <deny|ask|none> '<command>' (main thread),
 # ta <deny|ask|none> '<command>' (subagent: hook input carries agent_id; pins the delete, ledger
 # and waste rules), tm <deny|none> '<command>' (subagent: pins the teammate rule M too).
-# Prints FAIL lines, exits 1 on any.
+# Prints FAIL lines, exits 1 on any. The rows of these helpers (and of tp, tpa) are answered
+# by one Python process (test-guard-server.py, T-584); `both` in front of a row sends it
+# through the whole chain (jq, bash, launcher, rk, jq) too, and both must say the same.
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
 # DB-297: every temp folder of this suite lies in $TOP. A green run removes exactly that folder,
 # any other keeps it and prints its path. (macOS's mktemp -d ignores TMPDIR: name the place.)
@@ -42,17 +44,71 @@ CD_ASK=ask; CD_NONE=none; CD_LEDGER=none; WIN_DENY=none
 LATE=0  # more seconds for a time limit: programs start slowly there
 [ -z "$X" ] || { CD_ASK=none; CD_NONE=ask; CD_LEDGER=deny; WIN_DENY=deny; LATE=10
   echo "on Windows: 26 rows behind a cd, with py or with unreadable text want another verdict"; }
-t() {
-  local got="" out why=""
-  local in
-  # cwd: the session's folder (T_CWD, else the scratch repo); M reads it for git and cp
-  # the command on jq's input, not as an argument: Linux allows 128 KB in one argument
-  in="$(printf '%s' "$2" | jq -Rs --arg a "${3:-}" --arg d "${T_CWD:-$CLAUDE_PROJECT_DIR}" '{tool_input:{command:.},cwd:$d} + (if $a == "" then {} else {agent_id:$a} end)')"
-  out="$(printf '%s' "$in" | "$BASH" "$G")"
+# One process answers the rows: starting jq, bash, Python and jq anew for each took 20 to
+# 26 minutes on Windows. The process has the environment of this line, and per row
+# CLAUDE_PROJECT_DIR: a row that changes another variable the guard reads, or the folder,
+# goes the old way, through the chain.
+PY="$(command -v python3)"
+SRV=("$PY" -I "$HOOKS/test-guard-server.py" "${HOOKPY%/*}/rk.py")
+if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then # plain pipes: Windows' own Python reads no fifo
+  coproc "${SRV[@]}"
+  exec 8>&"${COPROC[1]}" 9<&"${COPROC[0]}"
+else # macOS's bash 3.2 has no coproc
+  mkfifo "$TOP/ask" "$TOP/answer" || exit 1
+  "${SRV[@]}" < "$TOP/ask" > "$TOP/answer" &
+  exec 8> "$TOP/ask" 9< "$TOP/answer"
+fi
+# a process that died or does not answer ends the suite, also from a subshell
+trap 'exit 1' TERM
+dead() { echo "FAIL the guard's process $1; rows are left unasked"; kill -TERM $$; exit 1; }
+trap 'dead "is gone (broken pipe)"' PIPE
+state() {
+  ST="$PWD|$PATH|${LANG-}|${LC_ALL-}|${HOME-}|${TMPDIR-}|${XDG_CACHE_HOME-}|${CLAUDE_PLUGIN_ROOT-}"
+  ST="$ST|${CLAUDE_PID-}|${CLAUDE_CODE_SESSION_ID-}|${RK_BIN-}|${RK_HOOK_BIN-}|${RK_HARNESS-}"
+}
+state; ST0="$ST"
+# HOLDS: the rows of this file that the helpers ask; raise it with new rows
+HOLDS=2467 BOTH="" CPU_MS=0
+both() { local BOTH=1; "$@"; }
+chain() { # chain <tool_name> <agent_id> <cwd> <command>: the hook's output, the old way
+  # the command on jq's input, not as an argument: Linux allows 128 KB in one argument,
+  # Windows about 32,000 characters
+  printf '%s' "$4" | jq -Rs --arg n "$1" --arg a "$2" --arg d "$3" \
+    '{tool_input:{command:.}} + (if $n == "" then {cwd:$d} else {tool_name:$n} end) + (if $a == "" then {} else {agent_id:$a} end)' |
+    "$BASH" "$G"
+}
+ask() { # ask <tool_name> <agent_id> <cwd> <command>: sets GOT, the verdict, and WHY, its reason
+  local out="" raw="" ms mark=c
+  state
+  if [ "$ST" = "$ST0" ]; then
+    printf '%s\0' "$1" "$2" "$3" "${CLAUDE_PROJECT_DIR-}" "$4" >&8
+    { IFS= read -r -d '' -t 30 GOT && IFS= read -r -d '' -t 30 WHY &&
+      IFS= read -r -d '' -t 30 ms && IFS= read -r -d '' -t 30 raw; } <&9 ||
+      dead "died or gave no answer in 30 s at: ${4:0:60}"
+    CPU_MS=$((CPU_MS + ms))
+    if [ -z "$BOTH" ]; then echo i >> "$TOP/rows"; return 0; fi
+    mark=b
+  fi
+  echo "$mark" >> "$TOP/rows"
+  out="$(chain "$1" "$2" "$3" "$4")"
+  if [ "$mark" = b ]; then
+    [ "$out" = "$raw" ] || { echo "FAIL the chain says otherwise: ${4:0:200}: chain=$out process=$raw"; fail=1; }
+    return 0
+  fi
+  GOT="" WHY=""
   # (a jq only where there is something to read: on Windows each start of a program counts)
-  [ -z "$out" ] || got="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
-  got="${got:-none}"
-  [ -z "$out" ] || [ -z "${3:-}" ] || why="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty')"
+  if [ -n "$out" ]; then
+    out="$(printf '%s' "$out" | jq -r '.hookSpecificOutput | (.permissionDecision // "none"), (.permissionDecisionReason // empty)')"
+    GOT="${out%%$'\n'*}"
+    case "$out" in *$'\n'*) WHY="${out#*$'\n'}";; esac
+  fi
+  GOT="${GOT:-none}"
+}
+t() {
+  local got why
+  # cwd: the session's folder (T_CWD, else the scratch repo); M reads it for git and cp
+  ask "" "${3:-}" "${T_CWD:-$CLAUDE_PROJECT_DIR}" "$2"
+  got="$GOT" why="$WHY"
   # D-309 guard: no teammate line in this file gets allow, whatever the row wants
   [ -n "${3:-}" ] && [ "$got" = allow ] && { echo "FAIL teammate line got allow: $2"; fail=1; }
   # a ta none row says the delete, ledger and waste rules have no opinion (R13): there the
@@ -70,34 +126,27 @@ t() {
 ta() { t "$1" "$2" a1b2c3; }
 # Timing (DB-86, D-131, crit8 B2): a hook past its timeout gives no decision, the command
 # runs. hooks.json sets none, so Claude Code's default holds: 600 s for a command hook. The
-# timed cases took seconds to minutes before their fixes; now at most ~1.3 s CPU each with
-# /usr/bin/python3 3.9. Judged by CPU time (user + sys of the hook, jq and this shell): 16
-# busy loops on 12 cores raised it by a tenth but wall time by half (DB-217); on the Apple
-# efficiency cores (taskpolicy -b) it grows about 4.8x (worst: backtracking 6.5 s, q6 3.7 s),
-# so the limits are 8 s (16 s for backtracking), about 2.2x over that. The wall cap (10x the
-# limit: 80 s, 160 s, under the 600 s hook timeout) still catches a stall that spends no CPU.
+# timed cases took seconds to minutes before their fixes. Judged by the CPU time the guard's
+# process takes for the requests (with the programs the hook starts): at most ~1 s each with
+# /usr/bin/python3 3.9 (T-584). 16 busy loops on 12 cores raised CPU time by a tenth but wall
+# time by half (DB-217); on the Apple efficiency cores (taskpolicy -b) it grows about 4.8x,
+# so the limits of 8 s (16 s for backtracking) hold there too. The times named at the rows
+# below were taken through the whole chain. The wall cap (10x the limit, under the 600 s
+# hook timeout) still catches a stall that spends no CPU; one request is cut at 30 s anyway.
 within() { # within <CPU s> <label> <command...>: FAIL over that CPU time or 10x in wall time
-  local tf took v TIMEFORMAT='%R %U %S'
-  tf="$(mktemp)"
-  { time "${@:3}"; } 2>"$tf"
-  took="$(tail -n 1 "$tf" | tr , .)" # wall user sys; a decimal comma in some locales
-  rm -f "$tf"
-  v="$(awk -v c="$1" -v t="$took" 'BEGIN {
-    n = split(t, a, " ")
-    if (c !~ /^[0-9]+(\.[0-9]+)?$/ || n != 3) { print "unread"; exit }
-    print (a[2] + a[3] > c + 0 || a[1] > 10 * c) ? "slow" : "ok" }' 2>/dev/null)"
-  case "$v" in
-    ok) ;;
-    slow) echo "FAIL took $took s (wall user sys; limit $1 s CPU): ${2:0:60}"; fail=1 ;;
-    *) echo "FAIL timing unread (limit '${1:0:20}', time '$took'): ${2:0:60}"; fail=1 ;;
-  esac
+  local CPU_MS=0 s0=$SECONDS
+  case "$1" in ''|*[!0-9]*) echo "FAIL timing unread (limit '${1:0:20}'): ${2:0:60}"; fail=1; return 0;; esac
+  "${@:3}"
+  if [ "$CPU_MS" -gt $(($1 * 1000)) ] || [ $((SECONDS - s0)) -gt $((10 * $1)) ]; then
+    echo "FAIL took $CPU_MS ms CPU, $((SECONDS - s0)) s wall (limit $1 s CPU): ${2:0:60}"; fail=1
+  fi
   return 0
 }
 (fail=0; within 8x selfcheck true >/dev/null; [ "$fail" = 1 ]) || { echo "FAIL within accepts a bad limit"; fail=1; }
 # deny
 t deny 'git --no-pager clean -fd'; t deny 'git -c core.x=1 rm f'; t deny 'git -C d clean -fdx'; t deny 'git status; git clean -f'
-t deny 'rm -rf x'; t deny 'cd a && rm f'; t deny "find . -name '*.pyc' -delete"
-t deny "python3 -c \"import shutil; shutil.rmtree('x')\""; t deny 'git rm f'; t deny 'ls | xargs rm'
+both t deny 'rm -rf x'; t deny 'cd a && rm f'; t deny "find . -name '*.pyc' -delete"
+both t deny "python3 -c \"import shutil; shutil.rmtree('x')\""; t deny 'git rm f'; t deny 'ls | xargs rm'
 t deny 'xargs -0 rm'; t deny 'sudo rm -rf /x'; t deny 'FOO=1 rm f'; t deny '/bin/rm f'; t deny 'rmdir d'
 t deny 'unlink f'; t deny 'find . -exec rm {} \;'; t deny 'for f in *; do rm $f; done'
 t deny 'git -C d rm f'; t deny 'ls; (rm f)'; t deny 'echo $(rm f)'; t deny 'git clean -fdx'
@@ -126,7 +175,7 @@ t deny 'python3 -W -c "import shutil; shutil.rmtree(1)"'; t deny 'python3 -- -c 
 t deny 'python3 - -c "import shutil; shutil.rmtree(1)"'; t deny 'python3 --check-hash-based-pycs -c "import os; os.unlink(1)"'
 # none
 t none 'git --no-pager log -S clean'; t none 'git log -S rm'; t none 'git -C d diff -G clean'; t none 'git grep clean'; t none 'git show HEAD:rm'; t none 'git blame -L 1,2 clean'
-t none 'echo confirm'; t none 'grep -rn rmdir .'; t none 'docker run --rm img'; t none 'ls -la'
+both t none 'echo confirm'; t none 'grep -rn rmdir .'; t none 'docker run --rm img'; t none 'ls -la'
 t none 'git status'; t none "git commit -m 'rm stuff'"; t none 'echo rmate'; t none 'cat rm.txt'
 t none "$W sr1 t f; ls"; t none "$W sr1 t f \$(whoami)"; t none "$W sr1 t f > o"
 # no auto-allow any more: the helper gets the normal prompt (crit3 F2/F4/F7)
@@ -137,7 +186,7 @@ t none "chmod -R 000 . $W y"; t none "echo $W y"; t none "bash -x $W sr1 t f"
 t none "$W a b /r/*"; t none "$W a b ~/p/.env"
 # DB-86 (was DB-5's false hit): heredocs are parsed; a body written by text-only commands
 # (cat, tee, echo, git commit, ...) is data, so these six were deny and are none now
-t none $'cat > f.md <<\'EOF\'\nrm src/App.css\ngit clean -fd\nEOF'
+both t none $'cat > f.md <<\'EOF\'\nrm src/App.css\ngit clean -fd\nEOF'
 t none $'cat > f.md <<EOF\nrm -rf dist\nEOF'
 t none $'cat <<\'EOF\' | tee f.md\nrm a\nEOF'
 t none $'cat >> f.md <<-EOF\n\trm a\n\tEOF'
@@ -146,10 +195,10 @@ t none $'cat > f.md <<\\EOF\nrm a\nEOF\necho done'
 t none $'cat > f.md <<\'EOF\'\n$(rm a)\nEOF'  # quoted word: no expansion (DB-86, was deny)
 t deny $'cat > f.md <<EOF\n$(rm a)\nEOF'
 t deny $'cat > f.md <<EOF\n`rm a`\nEOF'
-t deny $'cat > f <<\'EOF\'\nx\nEOF\nrm f'
+both t deny $'cat > f <<\'EOF\'\nx\nEOF\nrm f'
 t deny $'cat > f <<\'EOF\' ; rm f\nx\nEOF'
 t deny $'cat <<\'EOF\' \\\n; rm f\nx\nEOF'
-t ask $'cat > f.md <<\'EOF\'\nx\nrm f'  # no end line: bash reads rm f as data; DB-86: cannot read -> ask (was deny)
+both t ask $'cat > f.md <<\'EOF\'\nx\nrm f'  # no end line: bash reads rm f as data; DB-86: cannot read -> ask (was deny)
 t deny $'cat <<\'EOF\' > f && rm f\nx\nEOF'
 t deny $'cat <<\'EOF\' | bash\nrm f\nEOF'
 t deny $'cat <<\'EOF\' | tee f | sh -s\nrm f\nEOF'
@@ -224,11 +273,11 @@ case "$reason" in *"write that file with the Write tool"*"TO-WASTE:"*|*"TO-WASTE
 # delete or waste rule's (DB-200: the waste-rule rows below were ta rows, which M's deny passed)
 NL="$(mktemp -d)"; tw() { CLAUDE_PROJECT_DIR="$NL" ta "$@"; }
 # subagent (agent_id set): waste helper denied, deletes denied, other commands untouched
-tw deny "bash $W sr1 t f"; tw deny "$W sr1 t f"; tw deny 'bash ${CLAUDE_PLUGIN_ROOT}/skills/waste/waste.sh a b c'
+both tw deny "bash $W sr1 t f"; tw deny "$W sr1 t f"; tw deny 'bash ${CLAUDE_PLUGIN_ROOT}/skills/waste/waste.sh a b c'
 tw deny "bash -c 'bash /x/skills/waste/waste.sh a b c'"; tw deny 'cd /r && ./waste.sh a b c'
-ta deny 'rm -rf x'; ta none 'ls -la'; ta none 'bash test-waste.sh'; ta none 'git status'
+both ta deny 'rm -rf x'; ta none 'ls -la'; ta none 'bash test-waste.sh'; ta none 'git status'
 # P9: naming the helper in a read command is not running it; running, sourcing or copying it is
-ta none 'sed -n 1,5p skills/waste/SKILL.md skills/waste/waste.sh'; ta none "grep -n reason $W | head"; ta none 'wc -l waste.sh'
+both ta none 'sed -n 1,5p skills/waste/SKILL.md skills/waste/waste.sh'; ta none "grep -n reason $W | head"; ta none 'wc -l waste.sh'
 ta none 'bash skills/waste/test-waste.sh'; ta none "git diff -- $W"
 tw deny "\"$W\" a b c"; tw deny "echo x; $W a b c"; tw deny $'echo x\n'"$W a"; tw deny "( $W a )"; tw deny "command $W a"
 tw deny "env FOO=1 $W a b c"; tw deny "source $W"; tw deny ". $W"; tw deny "cat $W | bash -s a b c"; tw deny "sed -n 1p $W | sh"
@@ -344,7 +393,7 @@ within 16 'backtracking cases' backtracking  # ~2.4 s CPU (python 3.9), 6.5 s on
 # U+2003, U+3000) or U+001C inside a word must not end it (Python's \s would)
 for u in '\302\205' '\302\240' '\342\200\203' '\343\200\200' '\034'; do
   u="$(printf "$u")"
-  t deny "git -C a${u}b clean -fd"; t deny "A=b${u}c rm x"; t deny "env A=b${u}c rm x"
+  both t deny "git -C a${u}b clean -fd"; t deny "A=b${u}c rm x"; t deny "env A=b${u}c rm x"
   LANG=en_US.UTF-8 t deny "git -C a${u}b clean -fd"
 done
 # crit8 m1: if/elif/while/until/coproc/! put a delete at command position too
@@ -357,11 +406,8 @@ t $WIN_DENY 'py -3 -c "import shutil; shutil.rmtree(1)"'
 # D-131: the PowerShell tool (Windows): Remove-Item and its aliases, cmd /c del|rd, .NET
 # Delete(); case-insensitive; no quote relaxation (PowerShell escapes with a backtick)
 tp() {
-  local got
-  # on jq's input, as t does: Windows allows about 32,000 characters in one argument
-  got="$(printf '%s' "$2" | jq -Rs '{tool_name:"PowerShell",tool_input:{command:.}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
-  got="${got:-none}"
-  [ "$got" = "$1" ] || { echo "FAIL want=$1 got=$got PowerShell: $2"; fail=1; }
+  ask PowerShell "" "" "$2"
+  [ "$GOT" = "$1" ] || { echo "FAIL want=$1 got=$GOT PowerShell: $2"; fail=1; }
 }
 for c in 'Remove-Item -Recurse -Force x' 'remove-item x' 'ri x' 'del x' 'erase x' 'rd /s /q x' 'rmdir x' \
   'rm -r x' 'Get-ChildItem *.tmp | Remove-Item' 'gci | % { Remove-Item $_ }' '& Remove-Item x' '. ri x' \
@@ -387,7 +433,7 @@ for c in 'Write-Host "it'"'"'s"' "Write-Host 'it''s'" 'Write-Host "a`"b"' 'Copy-
   tp none "$c"
 done
 for c in $'$s = @"\n$(Remove-Item x)\n"@' $'Remove-Item `\n x' 'Write-Host "a`"b"; rm x'; do tp deny "$c"; done
-tp ask 'Write-Host "a`"; rm x'  # the string never closes: PowerShell runs nothing (was deny on raw text)
+both tp ask 'Write-Host "a`"; rm x'  # the string never closes: PowerShell runs nothing (was deny on raw text)
 # crit1 m1: on Windows the PowerShell regexes see the lexed text, quoted separators hidden
 for c in 'git commit -m "fix; rm wrapper"' 'git commit -m "notes (del key) fixed"' 'echo "a | del b"' "grep -n '; rm ' f.txt" \
   "Write-Output 'x; Remove-Item y'"; do
@@ -401,17 +447,16 @@ tp none $'git commit -m @\'\nfix: drop the rm wrapper; it\'s done\n\'@'; tp none
 tp none 'Write-Output "it'"'"'s done" | pwsh -File x.ps1'; tp deny $'& ([scriptblock]::Create(@\'\nRemove-Item x\n\'@))'
 # DB-100 m5: [scriptblock]::Create runs its string like iex: a delete word in it denies, a
 # script block without one passes
-tp deny "& ([scriptblock]::Create('Remove-Item x'))"; tp deny '[ScriptBlock]::Create("del x").Invoke()'
-tp none "& ([scriptblock]::Create('Get-ChildItem'))"; tp none '[scriptblock]::Create("Write-Output 3").Invoke()'
+both tp deny "& ([scriptblock]::Create('Remove-Item x'))"; tp deny '[ScriptBlock]::Create("del x").Invoke()'
+both tp none "& ([scriptblock]::Create('Get-ChildItem'))"; tp none '[scriptblock]::Create("Write-Output 3").Invoke()'
 reason="$(jq -n '{tool_input:{command:"waste.sh a b c"},agent_id:"x"}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"Lead:"*|"") echo "FAIL subagent reason text: $reason"; fail=1;; esac
 # crit1 m1: the waste.sh read-only exception reads bash quoting; PowerShell closes "a\" there
 tpa() {
-  local got
-  got="$(jq -n --arg c "$2" '{tool_name:"PowerShell",agent_id:"a1",tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
-  [ "${got:-none}" = "$1" ] || { echo "FAIL want=$1 got=${got:-none} PowerShell subagent: $2"; fail=1; }
+  ask PowerShell a1 "" "$2"
+  [ "$GOT" = "$1" ] || { echo "FAIL want=$1 got=$GOT PowerShell subagent: $2"; fail=1; }
 }
-tpa deny 'cat "a\"; bash C:/k/skills/waste/waste.sh me r x; echo \"b"'; tpa deny 'grep x C:/k/skills/waste/waste.sh'
+both tpa deny 'cat "a\"; bash C:/k/skills/waste/waste.sh me r x; echo \"b"'; tpa deny 'grep x C:/k/skills/waste/waste.sh'
 ta none 'grep x C:/k/skills/waste/waste.sh'; tpa deny 'rg -n x C:/k/skills/waste/waste.sh'  # DB-159: no PowerShell exception
 # A1 (DB-86): the command is parsed; only command words decide
 t none 'git commit -m "remove the rm wrapper"'; t none 'echo ";"; echo rm'; t none "printf '%s\n' rm unlink rmdir"
@@ -693,7 +738,7 @@ t deny $'python3 - <<\'EOF\'\nrun(["rm", "f"])\nEOF'; t deny $'python3 - <<\'EOF
 # A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays
 t ask 'git worktree remove w'; ta deny 'git worktree remove w'; t ask 'git -C r worktree remove ../w'
 t deny 'git worktree remove --force w'; t deny 'git worktree remove -f w'; t deny 'git worktree prune'
-t ask 'git branch -d b'; t ask 'git branch --delete b c'; ta deny 'git branch -d b'
+both t ask 'git branch -d b'; t ask 'git branch --delete b c'; ta deny 'git branch -d b'
 t deny 'git branch -D b'; t deny 'git branch -df b'; t deny 'git branch -d -f b'; t deny 'git branch --delete --force b'
 t none 'git branch -m a b'; t none 'git worktree list'; t none 'git worktree add ../w -b x'
 t deny 'git worktree remove w; rm f'
@@ -738,7 +783,7 @@ for c in 'rsync -a src/ dst/' 'rsync -a --delay-updates a/ b/' 'git reset --soft
   "perl -ne 'print if /x/' f" 'cat srm.txt'; do
   t none "$c"
 done
-t ask 'git reset --hard'; t ask 'git reset --hard HEAD~1'; t ask 'git -C r reset --ha'; t ask 'git stash drop'
+both t ask 'git reset --hard'; t ask 'git reset --hard HEAD~1'; t ask 'git -C r reset --ha'; t ask 'git stash drop'
 t ask 'git stash drop stash@{1}'; t ask 'git stash clear'; ta deny 'git reset --hard'; ta deny 'git stash drop'; ta deny 'git stash clear'
 reason="$(jq -n '{tool_input:{command:"git stash drop"}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 [ "$reason" = "drops stash@{0} for good; keeps the working tree and the other stashes." ] || { echo "FAIL stash drop reason: $reason"; fail=1; }
@@ -774,7 +819,7 @@ for c in 'git checkout -- a.txt' 'git checkout a.txt' 'git checkout HEAD -- a.tx
   'git checkout --ours a.txt' 'git checkout --theirs -- a.txt' 'git restore --ours a.txt' 'git checkout -2 a.txt' 'git restore --theirs .'; do
   T_CWD="$GR" t ask "$c"
 done
-t ask "git -C $GR checkout a.txt"; t ask "cd /x && git -C $GR checkout a.txt"
+both t ask "git -C $GR checkout a.txt"; t ask "cd /x && git -C $GR checkout a.txt"
 T_CWD="$(mktemp -d)" t ask 'git checkout -- a.txt' # no repo: git cannot tell
 # crit1 1 and 2: a path from the text alone, also where the folder is unknown
 for c in 'cd docs && git checkout .' 'cd docs && git checkout ..' 'cd docs && git checkout ../a.txt' "bash -c 'git checkout .'" \
@@ -853,7 +898,7 @@ got="$(git_why 'git checkout -- a.txt' x)"
 # the guard's own git status never starts the program a repo's core.fsmonitor names
 FM="$(mktemp -d)"; printf '#!/bin/sh\n: > "%s/ran"\n' "$FM" > "$FM/mon"; chmod +x "$FM/mon"
 git -C "$GC" config core.fsmonitor "$FM/mon"
-t none "git -C $GC checkout -- a.txt"
+both t none "git -C $GC checkout -- a.txt"
 [ ! -e "$FM/ran" ] || { echo "FAIL the guard ran core.fsmonitor"; fail=1; }
 # crit1 3: bringing back a deleted file loses nothing; a changed file beside it, or one that
 # git rm --cached left on disk with its changes, still asks
@@ -906,7 +951,7 @@ msg="$(for i in $(seq 950); do printf 'remove the rm wrapper\n'; done)"
 quick none $'git commit -m "$(cat <<\'EOF\'\n'"$msg"$'\nEOF\n)"'
 quick none $'cat > notes.md <<\'EOF\'\n'"$msg"$'\nEOF'
 quick deny $'cat > x.sh <<\'EOF\'\n'"$msg"$'\nrm f\nEOF\nsh x.sh'
-quick deny "echo \"$(printf '%099000d' 0)\"; rm f"
+both quick deny "echo \"$(printf '%099000d' 0)\"; rm f"
 quick deny "$(printf 'sh|%.0s' $(seq 30000))rm f"; quick deny "echo $(printf 'a %.0s' $(seq 40000))| sh; rm f"
 quick none "$(printf 'cat<<A|%.0s' $(seq 9000))cat"$'\n'"$(printf 'A\n%.0s' $(seq 9000))"
 quick deny "$(printf 'cat<<A|%.0s' $(seq 9000))sh"$'\n'"$(printf 'rm f\nA\n%.0s' $(seq 9000))"
@@ -940,7 +985,7 @@ case "$reason" in "pm/ledger.jsonl and pm/STATUS.md are written only by the ledg
   *) echo "FAIL ledger write reason: $reason"; fail=1;; esac
 # DB-160 (D-263): a file named pm/ledger.jsonl stays guarded anywhere; the reason says how to
 # make a scratch copy, and that copy passes
-t deny 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl'; ta deny 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl'; t none 'cp -R pm /tmp/s/'
+both t deny 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl'; ta deny 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl'; t none 'cp -R pm /tmp/s/'
 reason="$(jq -n --arg c 'cp pm/ledger.jsonl /tmp/s/pm/ledger.jsonl' '{tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')"
 case "$reason" in *"so ask the user. A scratch copy for a test: copy the whole pm folder into a folder outside the repo (cp -R pm <dir>/). The copy is guarded by its file names too: change it only through rk with --repo <dir>, never by hand.") ;;
   *) echo "FAIL ledger write reason lacks the scratch copy: $reason"; fail=1;; esac
@@ -951,7 +996,7 @@ for c in 'grep x pm/ledger.jsonl' 'cat pm/ledger.jsonl | head' 'cp pm/ledger.jso
   t none "$c"
 done
 # outside a repo with a ledger the rule is off, as the ledger guard is; in a subfolder it holds
-CLAUDE_PROJECT_DIR="$(mktemp -d)" t none 'echo x >> pm/ledger.jsonl'
+CLAUDE_PROJECT_DIR="$(mktemp -d)" both t none 'echo x >> pm/ledger.jsonl'
 mkdir -p "$CLAUDE_PROJECT_DIR/paper"; CLAUDE_PROJECT_DIR="$CLAUDE_PROJECT_DIR/paper" t deny 'echo x >> ../pm/ledger.jsonl'
 # DB-244: after a plain cd, in the session's folder and through a link; where a cd or an away
 # word (on the line or one around it) leaves the folder unknown, a relative name only rk writes
@@ -973,7 +1018,7 @@ done
 for c in 'mkdir -p out && cd out && echo x > STATUS.md' 'cd ~/notes && echo x >> STATUS.md'; do
   t $CD_LEDGER "$c"; ta $CD_LEDGER "$c"
 done
-T_CWD="$CLAUDE_PROJECT_DIR/pm" t deny 'echo x >> STATUS.md'
+T_CWD="$CLAUDE_PROJECT_DIR/pm" both t deny 'echo x >> STATUS.md'
 # crit1 R1: a nested line without a change of folder runs in the session's folder
 for c in "bash -c 'echo x >> ledger.jsonl'" "eval 'echo x >> STATUS.md'"; do
   T_CWD="$CLAUDE_PROJECT_DIR/pm" t deny "$c"; T_CWD="$CLAUDE_PROJECT_DIR/pm" ta deny "$c"
@@ -1382,5 +1427,12 @@ t none 'cp /tmp/config.json pm/'
 t none 'cp pm/ledger.jsonl /tmp/copy/'
 t none 'git commit -m "Add cp, rm and mv helpers"'
 
+# umlauts and emoji through jq, the launcher and the process alike
+both t deny 'rm "Müller 🗑.txt"'; both t none 'echo "Grüße 🎉"'; both ta deny 'rm "Ärger ✓.md"'
+
+asked=0 chained=0
+while read -r m; do asked=$((asked + 1)); [ "$m" = i ] || chained=$((chained + 1)); done < "$TOP/rows"
+echo "$asked rows asked, $chained of them through the chain"
+[ "$asked" -ge "$HOLDS" ] || { echo "FAIL only $asked of $HOLDS rows were asked"; fail=1; }
 [ "$fail" = 0 ] && green=1 && echo "guard tests ok"
 exit "$fail"
