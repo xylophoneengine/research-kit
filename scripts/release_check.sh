@@ -261,7 +261,10 @@ stop() { # end every running suite with all its processes (each has its own grou
 }
 trap '{ stop; } 2>/dev/null; rm -rf "$work"' EXIT
 mkdir "$work/tree"
-git archive "$tip" | tar -x -C "$work/tree"
+# through a file, no pipe: tar stops reading at the archive's end mark, and a git
+# that still writes then dies (exit 141, seen on GitHub's Mac)
+git archive -o "$work/tip.tar" "$tip"
+tar -xf "$work/tip.tar" -C "$work/tree"
 # Second pass with the system tools (macOS: bash 3.2, Python 3.9). Why: a
 # push from a GUI client runs the hook with them, and they found bugs that
 # every run with the tools on PATH had passed. Tests may point these elsewhere
