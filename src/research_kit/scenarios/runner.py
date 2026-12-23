@@ -109,6 +109,12 @@ class Out:
 # ---- small helpers ----------------------------------------------------------------
 
 
+def _timed() -> bool:
+    """Are limits in seconds checked? They come from a known computer; on GitHub's
+    machines (ci_suites.py sets the variable) they would say nothing about rk."""
+    return "RK_NO_TIME_LIMITS" not in os.environ
+
+
 def session_id(name: str) -> str:
     """The fixed, valid UUID of a named session ("A", "B", ...)."""
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, "rk-scenario-" + name))
@@ -613,7 +619,7 @@ class Play:
             bad.append(f"out_bytes_max: {nbytes} > {exp['out_bytes_max']}")
         if "out_lines_max" in exp and len(out.splitlines()) > exp["out_lines_max"]:
             bad.append(f"out_lines_max: {len(out.splitlines())} > {exp['out_lines_max']}")
-        if "ms_max" in exp and o.secs * 1000 > exp["ms_max"]:
+        if _timed() and "ms_max" in exp and o.secs * 1000 > exp["ms_max"]:
             bad.append(f"ms_max: {o.secs * 1000:.0f} ms > {exp['ms_max']} ms")
         if exp.get("out_empty") and out.strip():
             bad.append(f"out_empty: stdout has {len(out)} chars")
@@ -626,9 +632,7 @@ class Play:
         for s in exp.get("err_has", []):
             if s not in o.err:
                 bad.append(f"err_has {s!r} not found")
-        # the limits come from a known computer; on GitHub's they would say nothing
-        timed: bool = "RK_NO_TIME_LIMITS" not in os.environ  # ci_suites.py sets it
-        if timed and "max_s" in exp and o.secs > exp["max_s"]:
+        if _timed() and "max_s" in exp and o.secs > exp["max_s"]:
             bad.append(f"max_s: {o.secs:.2f} s > {exp['max_s']} s")
         if any(k in exp for k in ("decision", "reason_has", "context_has")):
             bad += self.check_decision(exp, out)
@@ -931,7 +935,7 @@ def run_scenario(scn: dict[str, Any], plugin_root: Path, via: str = "py",
     res.prompt_times = p.prompt_times
     res.trace = p.trace
     budget: Any = scn.get("budget_s")
-    if not bad and budget is not None and res.elapsed > float(budget):
+    if _timed() and not bad and budget is not None and res.elapsed > float(budget):
         where, bad = "end", [f"budget_s: the scenario took {res.elapsed:.1f} s, "
                              f"budget {budget} s"]
     failed: bool = bool(bad)

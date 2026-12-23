@@ -10,8 +10,8 @@ SH="$(python3 -I "$HOOKS/../../../src/research_kit/scripts/test_stand_in.py" sh)
 HOOKS="$(native "$HOOKS")"
 TOP="$(mktemp -d)" && TOP="$(native "$TOP")" || exit 1
 readonly TOP; green=""
-# Windows: programs start slowly: a time limit gets LATE more seconds, a hung rk HT seconds
-LATE=0; HT=1; [ -z "$X" ] || { LATE=15; HT=4; }
+# Windows, GitHub: programs start slowly: a time limit gets LATE more seconds, a hung rk HT seconds
+LATE=0; HT=1; [ -z "$X${RK_NO_TIME_LIMITS:-}" ] || { LATE=15; HT=4; }
 trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
 mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 export CLAUDE_PLUGIN_ROOT="$(native "$(cd "$HOOKS/.." && pwd)")"

@@ -32,7 +32,7 @@ printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$R
 fail=0
 # Windows: programs start slowly, so a time limit gets LATE more seconds; and the guard follows
 # no cd there (hook.WINDOWS), so it has no opinion on a commit behind one
-LATE=0; CD_DENY=deny; CD_HINT=hint
+LATE=0; CD_DENY=deny; CD_HINT=hint; [ -z "${RK_NO_TIME_LIMITS:-}" ] || LATE=10  # so on GitHub
 [ -z "$X" ] || { LATE=10; CD_DENY=none; CD_HINT=none; echo "on Windows: 3 rows behind a cd want no opinion"; }
 decision() { "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty'; }
 t() {

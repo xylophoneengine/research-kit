@@ -12,8 +12,8 @@ SH="$(python3 -I "$HOOKS/../../../src/research_kit/scripts/test_stand_in.py" sh)
 HOOKS="$(native "$HOOKS")"
 TOP="$(mktemp -d)" && TOP="$(native "$TOP")" || exit 1
 readonly TOP; green=""
-# Windows: programs start slowly: a time limit gets LATE more seconds, a hung rk SW seconds
-LATE=0; SW=0.5; [ -z "$X" ] || { LATE=15; SW=3; }
+# Windows, GitHub: programs start slowly: a time limit gets LATE more seconds, a hung rk SW seconds
+LATE=0; SW=0.5; [ -z "$X${RK_NO_TIME_LIMITS:-}" ] || { LATE=15; SW=3; }
 trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
 mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 REAL="$(cd "$HOOKS/.." && pwd)"

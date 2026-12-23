@@ -1931,7 +1931,8 @@ def test_port_taken_by_viewer_big_ledger() -> None:
             port: int | None = urlsplit(base).port
             ui.DIST = dist
             argv: list[str] = ["--repo", str(repo), "--port", str(port), "--no-open"]
-            rc, err = call_main(argv)
+            with patched(PROBE_SECONDS=20):  # a slow machine needs over 2 s for it
+                rc, err = call_main(argv)
         finally:
             server.shutdown()
             server.server_close()  # returns once every handler has finished

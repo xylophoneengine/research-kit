@@ -184,13 +184,9 @@ def test_plan_names_for_size_and_time() -> None:
         assert res.status == "fail" and "out_bytes_max" in res.report, res.report
 
 
-def test_scenario_budget_and_unknown_scenario_keys() -> None:
+def test_unknown_scenario_keys() -> None:
     with stub_plugin() as root:
-        step: list[dict[str, Any]] = [{"do": "rk", "argv": ["sleep", "0.4"]}]
-        res: Any = play(step, root, budget_s=0.05)
-        assert res.status == "fail" and "budget_s" in res.report, res.report
-        assert play(step, root, budget_s=30).status == "pass"
-        res = play(step, root, buget_s=1)
+        res: Any = play([{"do": "rk", "argv": ["echo", "a"]}], root, buget_s=1)
         assert res.status == "fail" and "buget_s" in res.report, res.report
 
 
@@ -405,15 +401,19 @@ def test_hung_step_is_killed_and_reported() -> None:
 
 
 def test_max_s_budget() -> None:
-    """A step over its time fails, but not where the limits are off (ci_suites.py)."""
+    """A step or a scenario over its time fails, but not where the limits are off
+    (ci_suites.py)."""
     before: str | None = os.environ.pop("RK_NO_TIME_LIMITS", None)
     try:
         for status in ("fail", "pass"):
-            with stub_plugin() as root:
-                res: Any = play([{"do": "rk", "argv": ["sleep", "0.5"],
-                                  "expect": {"max_s": 0.1}}], root)
-            assert res.status == status, (status, res.report)
-            assert ("max_s" in res.report) == (status == "fail"), res.report
+            for limit, whole in (("max_s", 30), ("ms_max", 30), ("budget_s", 0.1)):
+                step: dict[str, Any] = {"do": "rk", "argv": ["sleep", "0.5"]}
+                if limit != "budget_s":
+                    step["expect"] = {limit: 0.1}
+                with stub_plugin() as root:
+                    res: Any = play([step], root, budget_s=whole)
+                assert res.status == status, (limit, status, res.report)
+                assert (limit in res.report) == (status == "fail"), res.report
             os.environ["RK_NO_TIME_LIMITS"] = "1"
     finally:
         os.environ.pop("RK_NO_TIME_LIMITS", None)

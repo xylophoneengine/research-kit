@@ -40,7 +40,8 @@ fail=0
 # On Windows (hook.WINDOWS) the guard follows no cd: behind one it takes no name for a file that
 # is there, a clear form asks, and a file named as one only rk writes is denied. And py is Python
 CD_ASK=ask; CD_NONE=none; CD_LEDGER=none; WIN_DENY=none
-LATE=0  # more seconds for a time limit: programs start slowly there
+LATE=0  # more seconds for a time limit: programs start slowly there, and on GitHub's machines
+[ -z "${RK_NO_TIME_LIMITS:-}" ] || LATE=10
 [ -z "$X" ] || { CD_ASK=none; CD_NONE=ask; CD_LEDGER=deny; WIN_DENY=deny; LATE=10
   echo "on Windows: 24 rows behind a cd or with py want another verdict"; }
 # One process answers the rows: starting jq, bash, Python and jq anew for each took 20 to
