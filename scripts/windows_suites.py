@@ -61,9 +61,12 @@ def bash() -> str:
 
 def run_suite(suite: str) -> tuple[str, int | None, int, str]:
     """(suite, exit code or None at the time limit, seconds, its whole output)."""
-    # -u: what a suite printed is there also when it hangs and is stopped
+    # -u: what a suite printed is there also when it hangs and is stopped; utf8: before
+    # 3.15 Python on Windows reads and prints in the code page. It is for the suite
+    # alone: the programs it starts do not get it, so rk runs as at a user's
     argv: list[str] = (
-        [bash()] if suite.endswith(".sh") else [sys.executable, "-I", "-u"]
+        [bash()] if suite.endswith(".sh")
+        else [sys.executable, "-I", "-X", "utf8", "-u"]
     )
     start: float = time.monotonic()
     # a file, not a pipe: a process the suite leaves behind cannot hold it open
@@ -91,7 +94,9 @@ def digest(suite: str, rc: int | None, seconds: int, text: str) -> list[str]:
     """The list's lines for one suite: one when it passed, else also the names of
     the failed tests and the last lines of each error, at most LINES."""
     lines: list[str] = text.splitlines()
-    skipped: int = sum(line.startswith(("SKIP ", "SKIP:")) for line in lines)
+    skipped: int = sum(
+        line.startswith(("SKIP ", "SKIP:", "left out: ")) for line in lines
+    )
     more: str = f", {skipped} skipped" if skipped else ""
     if rc == 0:
         return [f"ok      {suite} ({seconds} s{more})"]
@@ -103,7 +108,9 @@ def digest(suite: str, rc: int | None, seconds: int, text: str) -> list[str]:
         if line.startswith("FAIL "):
             blocks.append([line])
             inside = True
-        elif re.match(r"PASS |SKIP |\d+ of \d+ .*failed|test folder kept", line):
+        elif re.match(
+            r"PASS |SKIP |left out: |\d+ of \d+ .*failed|test folder kept", line
+        ):
             inside = False
             ended = ended or " failed" in line
         elif inside:
