@@ -132,7 +132,7 @@ All keys optional; every given key must hold; every failure is listed.
 | `out_re` | regexes, multiline (`^` matches at each line start) |
 | `out_empty` | stdout is empty |
 | `out_max_chars`, `out_bytes_max`, `out_max_lines` / `out_lines_max` | size of what the agent gets |
-| `max_s`, `ms_max` | wall time of the step (seconds / milliseconds); not checked where `RK_NO_TIME_LIMITS` is set, as on GitHub |
+| `max_s`, `ms_max` | wall time of the step (seconds / milliseconds); `max_s` is not checked where `RK_NO_TIME_LIMITS` is set, as on GitHub |
 | `err_empty`, `err_has` | stderr |
 | `decision`, `reason_has`, `context_has` | guard hooks: `deny` / `ask` / `none`, text of the reason, `additionalContext` |
 | `same_as: N` | stdout equals that of step N |

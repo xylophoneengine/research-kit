@@ -3141,9 +3141,12 @@ def write_rows(
 
 
 def no_ts(repo: Path) -> list[dict[str, Any]]:
-    """The ledger's lines without their time, and without `on`, whose fingerprints
-    are made from it too."""
-    return [{k: v for k, v in e.items() if k not in ("ts", "on")} for e in jl(repo)]
+    """The ledger's lines without their time; of `on` only the ids, since its
+    fingerprints are made from the time too."""
+    return [
+        {k: sorted(v) if k == "on" else v for k, v in e.items() if k != "ts"}
+        for e in jl(repo)
+    ]
 
 
 IMPORT_ROWS: list[dict[str, object] | str] = [
