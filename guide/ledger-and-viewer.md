@@ -175,6 +175,11 @@ the session. It reads the ledger fresh on every request.
   (`t55` finds T-55 and T-550), then titles, then what `rk find` finds, by meaning
   where that is on ([decisions-and-search.md](decisions-and-search.md)). Down and Enter
   or a click open one, Esc closes the list. The text also narrows the tab behind it.
+- **More filters.** The button in the filter row opens exact fields: a commit (the
+  start of its hash), a file (part of its path), a linked entry, the days it was
+  created on, and "Match ids only". Every field in use must fit and stands in the row
+  as a chip; the last line of the search list, "Advanced search", opens the panel, or
+  fills the field of a hash or a path.
 - **Detail pane.** Click an entry: description, history, links, notes, a
   **Diff** tab with the git patches of its commits or branch, and a **trace** link that
   lays a chart over the page: on the left what led to it, on the right what came of it.

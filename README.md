@@ -259,7 +259,8 @@ the ledger live.
   brought, what changed its course. A stage's last line opens the way from each decision
   to its work, its commits and how that was checked.
 - **See what runs and what waits for you** (questions only you can answer,
-  shown as deferred). Board, list, stages and timeline tabs; filters;
+  shown as deferred). Board, list, stages and timeline tabs; filters, with exact
+  fields for a commit, a file, a linked entry and dates under "More filters";
   the search field and Ctrl/Cmd-K propose entries while you type an id or a question.
 - **Open an entry.** Its description, full history, linked entries and, for
   code work, the git diff of its commits.

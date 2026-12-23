@@ -7,18 +7,23 @@ import { typeClasses } from "@/lib/typeColor";
 
 // The marked row of the list `id`. `floor` -1: no row is marked until Down (the header,
 // where Enter keeps its own meaning); 0: the first one is (the dialog). A new `text`
-// drops the mark. `onKeyDown` answers true when it took the key.
+// drops the mark. `onKeyDown` answers true when it took the key. `more`: a last row below
+// the entries (T-559, "Advanced search"), never marked by itself.
+const MORE = "more"; // no entry id has this form
+
 export function useMarked(
   id: string,
   found: ReturnType<typeof useProposals>,
   text: string,
   floor: -1 | 0,
   onOpen: (entry: string) => void,
+  more?: { label: string; open: () => void },
 ) {
-  const rows = found.groups.flatMap((g) => g.rows);
+  const entries = found.groups.flatMap((g) => g.rows).map((e) => e.id);
+  const rows = more ? [...entries, MORE] : entries;
   const [mark, setMark] = useState({ text, row: "" });
-  const at = mark.text === text ? rows.findIndex((e) => e.id === mark.row) : -1;
-  const marked = rows[Math.max(at, floor)]?.id;
+  const at = mark.text === text ? rows.indexOf(mark.row) : -1;
+  const marked: string | undefined = at >= 0 ? rows[at] : floor === 0 ? entries[0] : undefined;
   const active = marked ? `${id}-${marked}` : undefined;
   const set = (row: string): void => setMark({ text, row });
   useEffect(() => {
@@ -29,14 +34,16 @@ export function useMarked(
     const step = ev.key === "ArrowDown" ? 1 : ev.key === "ArrowUp" ? -1 : 0;
     if (step < 0 && !marked) return false; // the caret's own key
     if (step) {
-      const to = Math.min(Math.max(rows.findIndex((e) => e.id === marked) + step, floor), rows.length - 1);
-      set(rows[to]?.id ?? "");
-    } else if (ev.key === "Enter" && marked) onOpen(marked);
-    else return false;
+      const to = Math.min(Math.max(rows.indexOf(marked ?? "") + step, floor), rows.length - 1);
+      set(rows[to] ?? "");
+    } else if (ev.key === "Enter" && marked) {
+      if (marked === MORE) more?.open();
+      else onOpen(marked);
+    } else return false;
     ev.preventDefault();
     return true;
   };
-  return { id, marked, active, set, onOpen, onKeyDown };
+  return { id, marked, active, set, onOpen, onKeyDown, more };
 }
 
 export function Proposals({
@@ -73,10 +80,23 @@ export function Proposals({
             ))}
           </div>
         ))}
+        {searching && line("searching...")}
+        {error && line(`search failed: ${error}`)}
+        {!searching && !error && groups.length === 0 && line("no match")}
+        {list.more && (
+          <div
+            role="option"
+            id={`${list.id}-${MORE}`}
+            data-advanced
+            aria-selected={list.marked === MORE}
+            className={`mt-1 cursor-default truncate border-t px-2 py-1.5 ${list.marked === MORE ? "rounded-md bg-muted" : ""}`}
+            onMouseMove={() => list.marked === MORE || list.set(MORE)}
+            onClick={list.more.open}
+          >
+            {list.more.label}
+          </div>
+        )}
       </div>
-      {searching && line("searching...")}
-      {error && line(`search failed: ${error}`)}
-      {!searching && !error && groups.length === 0 && line("no match")}
     </div>
   );
 }

@@ -609,26 +609,18 @@ test("detail: Diff tab only for an entry with files, commits or a branch (CX3)",
 
 // ---- Header ---------------------------------------------------------------------
 
-// R11 (guard): the exact button shows only in id mode; it carries its pressed state
-// and the label with the hint text
-test("header: exact button only in id mode, pressed state and label", () => {
+// T-559: the "id" and "exact" buttons moved into the panel "More filters" (advanced.test);
+// the header field's placeholder still says which mode is on
+test("header: no mode buttons, the placeholder says the mode", () => {
   vi.stubGlobal("window", {});
   const app = (hash: string): string => {
     vi.stubGlobal("location", { hash });
     return renderToStaticMarkup(<App />);
   };
-  const exactTag = (html: string): string | undefined =>
-    /<button[^>]*aria-label="exact match only: [^"]*"[^>]*>/.exec(html)?.[0];
-  expect(exactTag(app("#/list"))).toBeUndefined();
   const prefix = app("#/list?q=T-1&idonly=1");
-  const t1 = exactTag(prefix) ?? "";
-  expect(attr(t1, "aria-label")).toBe("exact match only: ids and labels match by prefix");
-  expect(attr(t1, "aria-pressed")).toBe("false");
-  expect(prefix).toContain(">exact</button>");
   const whole = app("#/list?q=T-1&idonly=1&exact=1");
-  const t2 = exactTag(whole) ?? "";
-  expect(attr(t2, "aria-label")).toBe("exact match only: ids and labels match whole");
-  expect(attr(t2, "aria-pressed")).toBe("true");
+  expect(prefix).not.toContain(">exact</button>");
+  expect(prefix).not.toContain(">id</button>");
   // the search box placeholder follows id mode (DB-107 F1)
   expect(app("#/list")).toContain('placeholder="search id, title, desc, note..."');
   expect(prefix).toContain('placeholder="id or label prefixes"');

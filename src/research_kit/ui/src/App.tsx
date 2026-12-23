@@ -1,10 +1,5 @@
 import { Button } from "@/components/ui/button";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from "@/components/ui/input-group";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { SortMenu } from "@/components/SortMenu";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -21,13 +16,15 @@ import { Trace, TraceOverlay } from "@/components/Trace";
 import { Log } from "@/components/timeline/Log";
 import { Storyline } from "@/components/timeline/Storyline";
 import {
+  advanced,
   byId,
   enterHit,
-  idHint,
+  filtered,
   itemRows,
   keptSelection,
   labelIndex,
   neighbour,
+  NO_FILTERS,
   NONE,
   noteRows,
   notesTarget,
@@ -141,10 +138,32 @@ export default function App() {
   const [shut, setShut] = useState(false);
   const proposing = !!ledger && !ownTab && focused && !shut && route.q.trim() !== "";
   const found = useProposals(ledger?.entries ?? [], route.q, route.idOnly, route.exact, proposing);
-  const proposals = useMarked("proposals", found, route.q, -1, (id) => {
-    patch({ q: "" });
-    open(id);
-  });
+  // T-559: the panel "More filters", and the proposals' last row: it goes to the list and
+  // opens the panel; a text with the form of a hash or of a path goes into its field instead,
+  // and the panel stays shut (it would lie over the result; the chip says what is in use)
+  const [more, setMore] = useState(false);
+  const advancedRow = (text: string): { label: string; open: () => void } => {
+    const a = advanced(text);
+    return {
+      label: a.field ? `Advanced search: ${a.field} ${a.text}` : "Advanced search",
+      open: () => {
+        patch({ tab: "list", trace: "", te: null, ...(a.field ? { q: "", [a.field]: a.text } : { q: text }) });
+        setShut(true);
+        setMore(!a.field);
+      },
+    };
+  };
+  const proposals = useMarked(
+    "proposals",
+    found,
+    route.q,
+    -1,
+    (id) => {
+      patch({ q: "" });
+      open(id);
+    },
+    route.q.trim() ? advancedRow(route.q) : undefined,
+  );
   const onSearchKey = (ev: React.KeyboardEvent): void => {
     if (proposing && proposals.onKeyDown(ev)) return;
     if (ev.key === "Enter") {
@@ -215,28 +234,6 @@ export default function App() {
               onBlur={() => setFocused(false)}
               onKeyDown={onSearchKey}
             />
-            <InputGroupAddon align="inline-end">
-              <InputGroupButton
-                aria-label={`id: ${idHint(route.exact)}`}
-                aria-pressed={route.idOnly}
-                title={idHint(route.exact)}
-                className={route.idOnly ? "bg-primary text-primary-foreground hover:bg-primary/90" : "text-muted-foreground"}
-                onClick={() => patch({ idOnly: !route.idOnly })}
-              >
-                id
-              </InputGroupButton>
-              {route.idOnly && (
-                <InputGroupButton
-                  aria-label={`exact match only: ${idHint(route.exact)}`}
-                  aria-pressed={route.exact}
-                  title={idHint(route.exact)}
-                  className={route.exact ? "bg-primary text-primary-foreground hover:bg-primary/90" : "text-muted-foreground"}
-                  onClick={() => patch({ exact: !route.exact })}
-                >
-                  exact
-                </InputGroupButton>
-              )}
-            </InputGroupAddon>
           </InputGroup>
           {proposing && (
             <Proposals
@@ -291,6 +288,7 @@ export default function App() {
           idOnly={route.idOnly}
           exact={route.exact}
           onOpen={(id) => (route.trace ? patch({ te: id }) : open(id))}
+          advancedRow={ownTab ? undefined : advancedRow}
         />
       )}
       {ledger && route.trace && (
@@ -333,7 +331,7 @@ export default function App() {
               ) : route.tab === "inbox" ? (
                 <InboxFilters route={route} patch={patch} />
               ) : (
-                <Filters ledger={ledger} route={route} patch={patch} />
+                <Filters ledger={ledger} route={route} patch={patch} more={more} onMore={setMore} />
               )}
             </div>
           )}
@@ -359,6 +357,14 @@ export default function App() {
                       onSelect={open}
                       onStep={(id) => patch({ e: id })}
                     />
+                    {rows.length === 0 && filtered(route) && (
+                      <div data-none className="flex items-center justify-center gap-2 p-4 text-muted-foreground">
+                        no entry fits these filters
+                        <Button variant="outline" size="sm" onClick={() => patch(NO_FILTERS)}>
+                          clear
+                        </Button>
+                      </div>
+                    )}
                   </>
                 )}
                 {route.tab === "board" && (
@@ -451,9 +457,7 @@ export default function App() {
                       notesError={notesError}
                       onNotes={setNotes}
                       // the list of every entry that touched the file: all statuses, no other filter
-                      onFile={(file) =>
-                        patch({ tab: "list", file, status: [], type: [], stage: [], owner: [], q: "" })
-                      }
+                      onFile={(file) => patch({ ...NO_FILTERS, tab: "list", file, status: [], q: "" })}
                     />
                   )}
                 </div>

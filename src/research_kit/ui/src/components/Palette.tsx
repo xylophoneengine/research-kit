@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Proposals, useMarked } from "@/components/Proposals";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-import { idHint, searchPlaceholder, type Entry } from "@/lib/ledger";
+import { advanced, idHint, searchPlaceholder, type Entry } from "@/lib/ledger";
 import { useProposals } from "@/lib/search";
 import { SearchIcon } from "lucide-react";
 
@@ -12,13 +12,18 @@ export function Palette({
   idOnly,
   exact,
   onOpen,
+  advancedRow,
 }: {
   entries: Entry[];
-  idOnly: boolean; // the header's id toggle
-  exact: boolean; // the header's exact toggle (id mode only)
+  idOnly: boolean; // "Match ids only" of the panel "More filters"
+  exact: boolean; // its "whole ids" (id mode only)
   onOpen: (id: string) => void;
+  // T-559: the last row for a typed text; undefined: none (notes and inbox tabs)
+  advancedRow?: (text: string) => { label: string; open: () => void };
 }) {
   const [show, setShow] = useState(false);
+  // the closing dialog would take the focus back, and so shut the panel it has opened
+  const toPanel = useRef(false);
   const [input, setInput] = useState("");
 
   useEffect(() => {
@@ -34,14 +39,36 @@ export function Palette({
   }, []);
 
   const found = useProposals(entries, input, idOnly, exact, show);
-  const list = useMarked("palette", found, input, 0, (id) => {
-    onOpen(id);
-    setShow(false);
-  });
   const typed = input.trim() !== "";
+  const row = typed ? advancedRow?.(input) : undefined;
+  const list = useMarked(
+    "palette",
+    found,
+    input,
+    0,
+    (id) => {
+      onOpen(id);
+      setShow(false);
+    },
+    row && {
+      label: row.label,
+      open: () => {
+        toPanel.current = !advanced(input).field; // only then the panel opens
+        row.open();
+        setShow(false);
+      },
+    },
+  );
   return (
     <Dialog open={show} onOpenChange={setShow}>
-      <DialogContent className="top-1/4 translate-y-0 gap-1 p-1 sm:max-w-xl" showCloseButton={false}>
+      <DialogContent
+        className="top-1/4 translate-y-0 gap-1 p-1 sm:max-w-xl"
+        showCloseButton={false}
+        onCloseAutoFocus={(ev) => {
+          if (toPanel.current) ev.preventDefault();
+          toPanel.current = false;
+        }}
+      >
         <DialogTitle className="sr-only">Search</DialogTitle>
         <DialogDescription className="sr-only">Find an entry</DialogDescription>
         <InputGroup>

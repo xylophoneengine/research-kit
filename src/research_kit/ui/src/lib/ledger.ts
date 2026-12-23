@@ -34,7 +34,9 @@ export type Route = {
   tab: Tab; status: string[] | null; type: string[];
   stage: string[]; owner: string[]; q: string; idOnly: boolean; exact: boolean;
   sort: SortKey; desc: boolean; e: string | null;
-  file: string; // "" = no file filter; else only the entries that touched this path (touches)
+  file: string; // "" = no file filter; else only entries with a path or ref that contains it
+  // T-559: the other exact fields of "More filters", "" = not used; from / to: days YYYY-MM-DD
+  commit: string; linked: string; from: string; to: string;
   // T-193: the notes tab's filters (author; a linked entry or stage) and the inbox tab's
   // (status, null = the default `pending`; type); own keys, so the ledger filters stay apart
   author: string[]; link: string[]; istatus: string[] | null; itype: string[];
@@ -620,6 +622,11 @@ export function parseRoute(hash: string): Route {
   const status = raw("status");
   const istatus = raw("istatus");
   const eq = raw("e");
+  // a day that does not exist ("2026-02-30", "yesterday") counts as none
+  const day = (k: string): string => {
+    const d = dec(raw(k) ?? "");
+    return DAY_RE.test(d) && !Number.isNaN(Date.parse(d)) && new Date(d).toISOString().startsWith(d) ? d : "";
+  };
   return {
     // the viewer opens on the overview; any other address without a tab name is the list's
     // (`#/T-5`, `#/?e=T-5`: old bookmarks)
@@ -636,6 +643,10 @@ export function parseRoute(hash: string): Route {
     desc: raw("dir") === "desc",
     e: eq ? dec(eq) : ID_ONLY.test(path) ? path : null,
     file: dec(raw("file") ?? ""),
+    commit: dec(raw("commit") ?? ""),
+    linked: dec(raw("linked") ?? ""),
+    from: day("from"),
+    to: day("to"),
     author: multi("author"),
     link: multi("link"),
     istatus: !istatus ? null : istatus === "all" ? [] : multi("istatus"),
@@ -659,7 +670,9 @@ export function formatRoute(r: Route): string {
   if (r.idOnly && r.exact) p.push("exact=1"); // exact belongs to id mode
   if (r.sort !== "default") p.push(`sort=${r.sort}`);
   if (r.desc) p.push("dir=desc");
-  if (r.file) p.push(`file=${encodeURIComponent(r.file)}`);
+  for (const k of ["file", "commit", "linked", "from", "to"] as const) {
+    if (r[k]) p.push(`${k}=${encodeURIComponent(r[k])}`);
+  }
   if (r.author.length) p.push(`author=${enc(r.author)}`);
   if (r.link.length) p.push(`link=${enc(r.link)}`);
   if (r.istatus !== null) p.push(`istatus=${r.istatus.length ? enc(r.istatus) : "all"}`);
@@ -864,13 +877,59 @@ export function matches(e: Entry, q: string, idOnly = false, exact = false): boo
 }
 
 // Did the entry touch `path`: one of its files (as new path or, for a rename, old
-// path), or a ref that is the path or the path plus `:line` / `#anchor`.
+// path) or one of its refs contains the text, in any case.
 export function touches(e: Entry, path: string): boolean {
-  if (!path) return true;
-  return (
-    (e.files ?? []).some((f) => f.path === path || f.old === path) ||
-    e.refs.some((r) => r === path || r.startsWith(path + ":") || r.startsWith(path + "#"))
-  );
+  const p = path.toLowerCase();
+  if (!p) return true;
+  return [...(e.files ?? []).flatMap((f) => [f.path, f.old]), ...e.refs].some((s) => s.toLowerCase().includes(p));
+}
+
+// one of the entry's commits, or of its files, starts with the text; or the text starts
+// with it (the ledger holds 7 characters, a user may paste 40)
+function holdsCommit(e: Entry, commit: string): boolean {
+  const c = commit.trim().toLowerCase();
+  if (!c) return true;
+  return [...(e.commits ?? []), ...(e.files ?? []).map((f) => f.commit)]
+    .map((h) => h.toLowerCase())
+    .some((h) => h !== "" && (h.startsWith(c) || c.startsWith(h)));
+}
+
+// the entry links to the id `want` or is linked from it, as the pane's "links" and
+// "linked from" show them; the entry `want` itself is not in the list
+function isLinked(e: Entry, back: Map<string, string[]>, want: string): boolean {
+  const w = want.trim().toLowerCase();
+  if (!w) return true;
+  const is = (id: string): boolean => id.toLowerCase() === w;
+  return !is(e.id) && (e.links.some(is) || (back.get(e.id) ?? []).some(is));
+}
+
+// created on the days from ... to (both included, "" = open end), the day as the viewer shows it
+function madeIn(e: Entry, from: string, to: string): boolean {
+  if (!from && !to) return true;
+  const d = entryDay(e);
+  return d !== "" && (!from || d >= from) && (!to || d <= to);
+}
+
+// an exact field of "More filters" is in use
+const exactFields = (r: Route): boolean => [r.commit, r.file, r.linked, r.from, r.to].some(Boolean);
+
+// a filter of the filter row is in use: what "clear" empties
+export const filtered = (r: Route): boolean =>
+  r.status !== null || r.idOnly || exactFields(r) || [r.type, r.stage, r.owner].some((v) => v.length > 0);
+
+export const NO_FILTERS: Partial<Route> = {
+  status: null, type: [], stage: [], owner: [], file: "", commit: "", linked: "", from: "", to: "",
+  idOnly: false, exact: false,
+};
+
+// What the row "Advanced search" does with the typed text: one with the form of a hash or
+// of a path goes into its field, any other stays in the search field (`field` "").
+export function advanced(text: string): { field: "commit" | "file" | ""; text: string } {
+  const t = text.trim();
+  const field = /^(?=.*[0-9])[0-9a-f]{7,40}$/i.test(t)
+    ? "commit"
+    : t.includes("/") || /\.[a-z]{1,5}$/i.test(t) ? "file" : "";
+  return { field, text: t };
 }
 
 // "+12 -3" for a file's line counts; "binary" when the kit sent -1
@@ -886,10 +945,16 @@ function pick(sel: string[], v: string): boolean {
 // work done but not landed; the red open badge does not count it)
 export const DEFAULT_STATUS = ["open", "running", "staged"];
 
+// the status filter in force: the chosen one, else on the list without a search text and
+// without an exact field the open list; null = every status
+export function statusFilter(r: Route): string[] | null {
+  return r.status ?? (r.tab === "list" && !r.q.trim() && !exactFields(r) ? DEFAULT_STATUS : null);
+}
+
 export function visible(l: Ledger, r: Route): Entry[] {
   const q = r.q.trim();
-  const st: string[] | null =
-    r.status ?? (r.tab === "list" && !q ? DEFAULT_STATUS : null);
+  const st = statusFilter(r);
+  const back = backlinks(l);
   const sSt = st && narrowed(st);
   const sType = narrowed(r.type);
   const sStage = narrowed(r.stage); // `*` restricts nothing: stage entries stay in too
@@ -902,6 +967,9 @@ export function visible(l: Ledger, r: Route): Entry[] {
       pick(sStage, e.stage) &&
       pick(sOwner, e.owner) &&
       touches(e, r.file) &&
+      holdsCommit(e, r.commit) &&
+      isLinked(e, back, r.linked) &&
+      madeIn(e, r.from, r.to) &&
       matches(e, q, r.idOnly, r.exact),
   );
   // the sort (header click and menu alike) applies on the list and board tabs; the others keep the default order

@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { typeClasses } from "./typeColor";
 import * as lib from "./ledger"; // the names of the viewer batch (T-96), reached as `lib.<name>`
 import {
@@ -615,10 +615,11 @@ test("file filter: route round trip, touches (files, old path, refs), visible (T
   expect(touches(a, "src/a.ts")).toBe(true);
   expect(touches(b, "src/a.ts")).toBe(true); // the old path of a rename
   expect(touches(c, "src/a.ts")).toBe(true); // a ref with :line
-  expect(touches(d, "src/a.ts")).toBe(false); // not a prefix match on the name
+  expect(touches(d, "src/a.ts")).toBe(true); // T-559: the path contains the text
+  expect(touches(d, "src/a.ts:")).toBe(false);
   expect(touches({ ...t1 }, "src/a.ts")).toBe(false); // an old ledger: no files field
   expect(touches(t1, "")).toBe(true);
-  expect(ids(visible(LF, route("#/list?status=all&file=src%2Fa.ts"))).sort()).toEqual(["D-1", "T-1", "T-2"]);
+  expect(ids(visible(LF, route("#/list?status=all&file=src%2Fa.ts"))).sort()).toEqual(["D-1", "S-9", "T-1", "T-2"]);
   expect(lib.fileStat(f("x"))).toBe("+1 -0");
   expect(lib.fileStat(f("x", { add: -1, del: -1 }))).toBe("binary");
 });
@@ -1327,4 +1328,83 @@ test("T-522: a release's day goes by the order of the events, not by their line 
   const e: Entry = { ...t1, extra: { milestone: "1.0" } };
   const evs = [ev(9, "10", { status: "done" }), ev(3, "12", { milestone: "1.0" }), ev(1, "14", { status: "open" })];
   expect(lib.releaseDay(e, evs)).toBe("2026-11-10"); // when it was finished, neither the mark nor what came later
+});
+
+// T-559: the exact fields of "More filters"
+describe("exact fields (T-559)", () => {
+  const f = (path: string, commit = "", old = ""): lib.FileChange =>
+    ({ path, old, status: "M", add: 1, del: 0, commit });
+  const made = (id: string, o: Partial<Entry> = {}): Entry => ({ ...t2, id, title: id, stage: "", ...o });
+  const a = made("T-1", { status: "done", commits: ["b1fa970"], created: "2026-12-01T12:00:00+01:00" });
+  const b = made("T-2", { files: [f("src/Vectors.py", "ABC1234")], created: "2026-12-10T23:30:00+01:00" });
+  const c = made("T-3", { links: ["T-1"], refs: ["docs/a b&c.md:3"], created: "2026-12-22T00:30:00+01:00" });
+  const d = made("T-4", { extra: { imported: true, date: "2026-11-05" }, created: "2026-12-10T12:00:00+01:00" });
+  const LF: Ledger = { ...L, entries: [a, b, c, d] };
+  const got = (q: string): string[] => ids(visible(LF, route(`#/list?${q}`))).sort();
+
+  test("commit: from the start of the hash, any case, either way round", () => {
+    expect(got("commit=b1f")).toEqual(["T-1"]);
+    expect(got("commit=B1FA970")).toEqual(["T-1"]);
+    expect(got(`commit=b1fa970${"0".repeat(33)}`)).toEqual(["T-1"]);
+    expect(got("commit=abc1")).toEqual(["T-2"]); // the commit of a file
+    expect(got(`commit=abc1234${"f".repeat(33)}`)).toEqual(["T-2"]);
+    expect(got("commit=1fa970")).toEqual([]); // not from the start; a file without a commit matches nothing
+  });
+
+  test("file: the path or a ref contains the text, any case", () => {
+    expect(got("file=vectors.py")).toEqual(["T-2"]);
+    expect(got("file=A%20B%26C")).toEqual(["T-3"]);
+    expect(got("file=nothing.py")).toEqual([]);
+    expect(lib.touches(made("T-9", { files: [f("new.ts", "", "src/Old.ts")] }), "old")).toBe(true);
+  });
+
+  test("linked to: both directions, any case, not the entry itself", () => {
+    expect(got("linked=t-1")).toEqual(["T-3"]);
+    expect(got("linked=T-3")).toEqual(["T-1"]);
+    expect(got("linked=T")).toEqual([]); // a whole id
+    const self: Ledger = { ...L, entries: [made("T-7", { links: ["T-7"] })] };
+    expect(visible(self, route("#/list?linked=T-7"))).toEqual([]);
+  });
+
+  test("created: local day, both ends included, one end alone, an imported date", () => {
+    expect(got("from=2026-12-10&to=2026-12-10")).toEqual(["T-2"]);
+    expect(got("from=2026-12-11")).toEqual(["T-3"]);
+    expect(got("from=2026-12-22")).toEqual(["T-3"]);
+    expect(got("from=2026-12-23")).toEqual([]);
+    expect(got("to=2026-12-01")).toEqual(["T-1", "T-4"]);
+    expect(got("to=2026-11-04")).toEqual([]);
+  });
+
+  test("two fields: an entry must fit both", () => {
+    expect(got("file=vectors&commit=abc")).toEqual(["T-2"]);
+    expect(got("file=vectors&commit=b1f")).toEqual([]);
+  });
+
+  test("a field in use shows done entries; a chosen status wins", () => {
+    expect(got("")).toEqual(["T-2", "T-3", "T-4"]);
+    expect(got("commit=b1f")).toEqual(["T-1"]);
+    expect(got("commit=b1f&status=open")).toEqual([]);
+    for (const q of ["commit=a", "file=a", "linked=T-1", "from=2026-12-01", "to=2026-12-01"]) {
+      expect(lib.statusFilter(route(`#/list?${q}`))).toBeNull();
+    }
+    expect(lib.statusFilter(route("#/list"))).toEqual(lib.DEFAULT_STATUS);
+  });
+
+  test("the address there and back with odd characters; a bad date counts as none", () => {
+    const r = { ...route("#/list"), commit: "a&b=c", file: "a b/#?.ts", linked: "T-1,%", from: "2026-12-01", to: "2026-12-22" };
+    expect(route(formatRoute(r))).toEqual(r);
+    for (const bad of ["yesterday", "2026-13-01", "2026-02-30", "2026-1-1"]) {
+      expect(route(`#/list?from=${bad}&to=${bad}`)).toMatchObject({ from: "", to: "" });
+    }
+  });
+
+  test("the advanced search row: what form the typed text has", () => {
+    expect(lib.advanced("b1fa970")).toEqual({ field: "commit", text: "b1fa970" });
+    expect(lib.advanced(` ${"A1".repeat(20)} `)).toEqual({ field: "commit", text: "A1".repeat(20) });
+    expect(lib.advanced("vectors.py")).toEqual({ field: "file", text: "vectors.py" });
+    expect(lib.advanced("src/lib")).toEqual({ field: "file", text: "src/lib" });
+    for (const t of ["abcdefa", "b1fa97", "a1".repeat(21), "lantern", "0.3.9", "a.markdown"]) {
+      expect(lib.advanced(t)).toEqual({ field: "", text: t });
+    }
+  });
 });

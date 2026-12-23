@@ -6,18 +6,24 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   ALL,
-  DEFAULT_STATUS,
   ITEM_STATUSES,
   ITEM_TYPES,
   NONE,
+  NO_FILTERS,
   STATUSES,
   byId,
   facets,
+  filtered,
   groupToggle,
+  idHint,
   itemStatus,
   noteFacets,
+  statusFilter,
   type Entry,
   type Ledger,
   type NotesData,
@@ -25,11 +31,6 @@ import {
 } from "@/lib/ledger";
 
 type Key = "status" | "type" | "stage" | "owner";
-
-// the status filter that visible() applies when route.status is null
-function effectiveStatus(r: Route): string[] {
-  return r.status ?? (r.tab === "list" && !r.q.trim() ? DEFAULT_STATUS : []);
-}
 
 export function Multi({
   label,
@@ -97,14 +98,89 @@ export function Multi({
   );
 }
 
+// T-559: the exact fields behind "More filters"; each keystroke narrows the list
+function More({
+  route,
+  patch,
+  open,
+  onOpenChange,
+}: {
+  route: Route;
+  patch: (p: Partial<Route>) => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const field = (
+    k: "commit" | "file" | "linked" | "from" | "to",
+    label: string,
+    placeholder?: string,
+    type = "text",
+  ) => (
+    <Field>
+      <FieldLabel htmlFor={`more-${k}`}>{label}</FieldLabel>
+      <Input
+        id={`more-${k}`}
+        type={type}
+        placeholder={placeholder}
+        value={route[k]}
+        onChange={(ev) => patch({ [k]: ev.target.value })}
+      />
+    </Field>
+  );
+  const toggle = (on: boolean, text: string, title: string, p: Partial<Route>) => (
+    <Button variant={on ? "secondary" : "outline"} size="sm" aria-pressed={on} title={title} onClick={() => patch(p)}>
+      {text}
+    </Button>
+  );
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverTrigger asChild>
+        <Button variant="outline" size="sm">
+          More filters
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        aria-label="more filters"
+        className="max-h-(--radix-popover-content-available-height) overflow-y-auto"
+      >
+        <FieldGroup className="gap-3">
+          {field("commit", "Commit", "start of its hash")}
+          {field("file", "File", "part of its path")}
+          {field("linked", "Linked to", "an id, such as T-12")}
+          {field("from", "Created from", undefined, "date")}
+          {field("to", "Created to", undefined, "date")}
+          <div className="flex flex-wrap gap-2">
+            {toggle(route.idOnly, "Match ids only", idHint(route.exact), { idOnly: !route.idOnly })}
+            {route.idOnly && toggle(route.exact, "whole ids", idHint(route.exact), { exact: !route.exact })}
+          </div>
+        </FieldGroup>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+// a field in use, as a button that empties it
+function Chip({ name, text, onClick }: { name: string; text: string; onClick: () => void }) {
+  return (
+    <Button variant="secondary" size="sm" data-filter={name} title={`remove the ${name} filter`} onClick={onClick}>
+      <span className="max-w-[40ch] truncate font-mono text-xs">{text}</span> {"✕"}
+    </Button>
+  );
+}
+
 export function Filters({
   ledger,
   route,
   patch,
+  more,
+  onMore,
 }: {
   ledger: Ledger;
   route: Route;
   patch: (p: Partial<Route>) => void;
+  more?: boolean; // the panel "More filters" is open
+  onMore?: (open: boolean) => void;
 }) {
   const f = facets(ledger);
   const ids = byId(ledger);
@@ -115,40 +191,34 @@ export function Filters({
     text: v === NONE ? "unstaged" : `${v} ${ids.get(v)?.title ?? ""}`.trim(),
   }));
   const set = (k: Key) => (v: string[]) => patch({ [k]: v });
-  const any =
-    route.status !== null || route.type.length > 0 ||
-    route.stage.length > 0 || route.owner.length > 0 || route.file !== "";
+  const { from, to } = route;
+  const days = from && to ? `${from} to ${to}` : from ? `from ${from}` : to ? `to ${to}` : "";
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Multi
         label="status"
         options={plain(STATUSES)}
-        selected={effectiveStatus(route)}
+        selected={statusFilter(route) ?? []}
         onChange={set("status")}
       />
       <Multi label="type" options={plain(f.type)} selected={route.type} onChange={set("type")} />
       <Multi label="stage" options={stages} selected={route.stage} onChange={set("stage")} />
       <Multi label="owner" options={plain(f.owner)} selected={route.owner} onChange={set("owner")} />
-      {route.file && (
-        <Button
-          variant="secondary"
-          size="sm"
-          data-filter="file"
-          title="remove the file filter"
-          onClick={() => patch({ file: "" })}
-        >
-          <span className="max-w-[40ch] truncate font-mono text-xs">file: {route.file}</span> {"✕"}
-        </Button>
+      <More route={route} patch={patch} open={more} onOpenChange={onMore} />
+      {route.file && <Chip name="file" text={`file: ${route.file}`} onClick={() => patch({ file: "" })} />}
+      {route.commit && <Chip name="commit" text={`commit: ${route.commit}`} onClick={() => patch({ commit: "" })} />}
+      {route.linked && <Chip name="linked" text={`linked to: ${route.linked}`} onClick={() => patch({ linked: "" })} />}
+      {days && (
+        <Chip name="created" text={`created: ${days}`} onClick={() => patch({ from: "", to: "" })} />
       )}
-      {any && (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => patch({ status: null, type: [], stage: [], owner: [], file: "" })}
-        >
-          clear
-        </Button>
+      {route.idOnly && (
+        <Chip
+          name="ids"
+          text={route.exact ? "ids only: whole ids" : "ids only"}
+          onClick={() => patch({ idOnly: false, exact: false })}
+        />
       )}
+      <Clear show={filtered(route)} onClick={() => patch(NO_FILTERS)} />
     </div>
   );
 }

@@ -58,7 +58,7 @@ const key = async (box: Element, k: string): Promise<void> => {
     fireEvent.keyDown(box, { key: k });
   });
 };
-const options = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+const options = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('[role="option"][data-id]')];
 const listed = (): (string | null)[] => options().map((o) => o.getAttribute("data-id"));
 const list = (): HTMLElement | null => document.querySelector('[role="listbox"]');
 const groups = (): string[] =>
@@ -183,7 +183,7 @@ describe("a text shaped like an id that names no entry", () => {
       await type(field(v), q);
       await advance(500);
       expect(listed()).toEqual([]);
-      expect(panel()).toBe("no match");
+      expect(panel()).toBe("no matchAdvanced search");
     }
     expect(finds()).toEqual([]);
   });
