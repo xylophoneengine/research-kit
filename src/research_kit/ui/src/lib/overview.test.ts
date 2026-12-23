@@ -5,7 +5,7 @@ import { block, chapter, item, row, work } from "@/lib/fakeServer";
 import { formatRoute, parseRoute } from "@/lib/ledger";
 import {
   again, byWho, chapters, facts, flip, found, KINDS, kindOn, marks, releaseSpan, shownItems, storyPath, unrecorded,
-  window_, type Item,
+  warnings, window_, type Item,
 } from "@/lib/overview";
 
 const ids = (xs: { id: string }[]): string[] => xs.map((x) => x.id);
@@ -152,6 +152,12 @@ test("the marks of a why and a result are words", () => {
   expect(marks(chapter({ checked: "not checked" })).result).toEqual(["not checked"]);
   expect(marks(chapter({ checked: "not recorded then" })).result).toEqual([]); // the text itself says it
   expect(marks(chapter({ checked: "" })).result).toEqual([]);
+});
+
+test("a result that was not checked says so on the folded line too (B7)", () => {
+  const said = { text: "Nobody looked.", ids: [], verdict: "" };
+  expect(warnings(chapter({ checked: "not checked", result: [said] }), 0)).toEqual(["not checked"]);
+  expect(warnings(chapter({ checked: "yes", result: [said] }), 0)).toEqual([]);
 });
 
 test("check again: the changed record stands at its sentence; an unknown line is shown whole", () => {

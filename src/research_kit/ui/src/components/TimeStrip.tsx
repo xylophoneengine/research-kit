@@ -15,6 +15,9 @@ const stageOf = (e: Entry): string => (e.type === "stage" ? e.id : e.stage);
 const logged = (e: Entry): number => Date.parse(e.created) || 0;
 // room to scroll the first and the last card to the middle: half the row less half a card
 const ROOM = "w-[calc(50%-5.5rem)] shrink-0";
+// set by a step or a card: the strip of that entry takes the keyboard there (A11). The trace
+// is drawn anew for each entry, so a strip cannot keep the focus itself
+let due: { to: string; step: string } | null = null;
 
 // "earlier" or "later": a link to the neighbour's trace, off without one
 function Step({ to, later }: { to?: Entry; later?: boolean }) {
@@ -31,7 +34,9 @@ function Step({ to, later }: { to?: Entry; later?: boolean }) {
   );
   return to ? (
     <Button asChild variant="outline" size="xs">
-      <a href={traceHref(to.id)}>{inside}</a>
+      <a href={traceHref(to.id)} data-to={to.id} data-step={later ? "later" : "earlier"}>
+        {inside}
+      </a>
     </Button>
   ) : (
     <Button variant="outline" size="xs" disabled>
@@ -41,6 +46,7 @@ function Step({ to, later }: { to?: Entry; later?: boolean }) {
 }
 
 export function TimeStrip({ id, entries }: { id: string; entries: Entry[] }) {
+  const self = useRef<HTMLElement>(null);
   const row = useRef<HTMLOListElement>(null);
   const present = entries.find((e) => e.id === id);
   // once per entry, not on a reload; scrollIntoView would move the chart too
@@ -48,7 +54,19 @@ export function TimeStrip({ id, entries }: { id: string; entries: Entry[] }) {
     const r = row.current;
     const c = r?.querySelector<HTMLElement>("[aria-current]");
     if (r && c) r.scrollLeft = c.offsetLeft - (r.clientWidth - c.offsetWidth) / 2;
+    // the same button again, the present card where it is off at an end
+    const d = due;
+    due = null;
+    if (d?.to === id) {
+      (self.current?.querySelector<HTMLElement>(`a[data-step="${d.step}"]`) ?? c)?.focus({ preventScroll: true });
+    }
   }, [id]);
+  const remember = (ev: React.MouseEvent): void => {
+    const a = (ev.target as Element).closest("a");
+    const to = a?.dataset.to ?? a?.dataset.at;
+    if (!to || to === id || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    due = { to, step: a?.dataset.step ?? "" };
+  };
   if (!present) return null;
   const stage = stageOf(present);
   // a stable sort: entries of one moment keep the ledger's own order
@@ -56,7 +74,7 @@ export function TimeStrip({ id, entries }: { id: string; entries: Entry[] }) {
   const at = all.indexOf(present);
   const shown = all.slice(Math.max(0, at - SIDE), at + SIDE + 1);
   return (
-    <section data-strip aria-label="in time" className="shrink-0 border-t">
+    <section ref={self} data-strip aria-label="in time" className="shrink-0 border-t" onClick={remember}>
       <div className="flex items-center gap-2 px-4 py-1 text-xs">
         <h3 className="mr-auto font-medium">
           In time, {stage ? typeNumber("stage", stage) : "without a stage"}: entry {at + 1} of {all.length}
@@ -68,8 +86,9 @@ export function TimeStrip({ id, entries }: { id: string; entries: Entry[] }) {
         <li aria-hidden="true" className={ROOM} />
         {shown.map((e, i) => {
           const time = fmtTs(e.created);
-          // the day only where it differs from the card before
-          const same = i > 0 && fmtTs(shown[i - 1].created).slice(0, 10) === time.slice(0, 10);
+          // the day only where it differs from the card before; the present card, which the
+          // row opens on, always says it (A10)
+          const same = e !== present && i > 0 && fmtTs(shown[i - 1].created).slice(0, 10) === time.slice(0, 10);
           return (
             <li key={e.id} className="flex shrink-0">
               {i > 0 && <span aria-hidden="true" className="h-px w-3 self-center bg-muted-foreground" />}

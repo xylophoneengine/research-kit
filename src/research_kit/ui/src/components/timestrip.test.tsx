@@ -96,9 +96,9 @@ describe("the time line under an entry's trace (D-682)", () => {
     ]);
     await open("#/trace?root=T-101");
     expect(ids()).toEqual(["S-9", "T-102", "T-101", "T-103", "T-104"]);
-    // the day only where it changes
+    // the day only where it changes, and on the present card, which the row opens on
     expect(cards().slice(1).map((c) => c.querySelector("[data-when]")?.textContent)).toEqual(
-      ["2026-01-05 09:01", "09:01", "2026-01-06 09:00", "09:02"],
+      ["2026-01-05 09:01", "2026-01-05 09:01", "2026-01-06 09:00", "09:02"],
     );
     expect(cards()[1].querySelector(`[title="T-102"]`)?.textContent).toBe("task 102");
     const said = cards()[1].querySelector(`[title]:not([title="T-102"])`);
@@ -121,6 +121,54 @@ describe("the time line under an entry's trace (D-682)", () => {
     expect(location.hash).toBe("#/list?e=T-101&trace=T-103&te=T-103");
     expect(head()).toBe("In time, stage 9: entry 4 of 4");
     expect(history.length).toBe(before);
+  });
+
+  // Enter on a link clicks it; in the tab jsdom moves the address, the page is told of it
+  const press = async (el: HTMLElement): Promise<void> => {
+    el.focus();
+    await act(async () => {
+      el.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await go(location.hash);
+  };
+  const focused = (): string => {
+    const el = document.activeElement as HTMLElement;
+    if (!strip().contains(el)) return `outside the time line: ${el.tagName}`;
+    return el.getAttribute("data-step") ?? `card ${el.getAttribute("data-at")}`;
+  };
+
+  test("the keyboard stays in the time line: same button, else the present card (A11)", async () => {
+    serve([task(101), task(102), task(103)]);
+    await open("#/trace?root=T-101");
+    await press(step("later"));
+    expect([location.hash, focused()]).toEqual(["#/trace?root=T-102&e=T-102", "later"]);
+    delete server.traces["T-103"]; // the next trace does not come: the row is there all the same
+    await press(step("later"));
+    expect(head()).toBe("In time, stage 9: entry 4 of 4");
+    expect(focused()).toBe("card T-103"); // "later" is off at the end
+    await press(cards()[1]);
+    expect(focused()).toBe("card T-101");
+  });
+
+  test("over the page too", async () => {
+    serve([task(101), task(102), task(103)]);
+    await open("#/list?e=T-101&trace=T-102");
+    await press(step("earlier"));
+    expect([location.hash, focused()]).toEqual(["#/list?e=T-101&trace=T-101&te=T-101", "earlier"]);
+    await press(step("earlier"));
+    expect(focused()).toBe("card S-9"); // off now: the stage's own entry is the first
+  });
+
+  test("the focus is not taken on the first load, nor after a click elsewhere (A11)", async () => {
+    serve([task(101), task(102), task(103)]);
+    await open("#/trace?root=T-102");
+    expect(document.activeElement).toBe(document.body);
+    step("later").focus();
+    await act(async () => cards()[2].click()); // the present card: nothing moves
+    (document.activeElement as HTMLElement).blur();
+    await go("#/trace?root=T-103");
+    expect(document.activeElement).toBe(document.body);
   });
 
   test("a file's trace has no strip", async () => {

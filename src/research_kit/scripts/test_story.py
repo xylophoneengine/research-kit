@@ -1289,6 +1289,48 @@ def test_trace_counts_a_review_that_names_the_task() -> None:  # T-561
         {"id": "T-40", "owner": "critic", "status": "done", "by": "critic"}], got
 
 
+def test_trace_says_built_and_checked_only_of_what_is_finished() -> None:  # A8
+    states: tuple[str, ...] = (
+        "open", "running", "staged", "done", "shelved", "dropped")
+    lines: list[str] = [
+        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
+        add("2026-01-05T09:01", "D-1", "decision", "use a store", "done", "S-1"),
+        add("2026-01-05T09:02", "T-1", "task", "the store", "done", "S-1", "exp1"),
+    ]
+    for k, status in enumerate(states):
+        lines.append(add(f"2026-01-05T10:0{k}", f"T-{10 + k}", "task",
+                         f"build {status}", status, "S-1", "exp1", links=["D-1"]))
+        lines.append(add(f"2026-01-05T11:0{k}", f"T-{20 + k}", "task",
+                         f"review: {status}", status, "S-1", "crit1",
+                         links=["T-1"]))
+    with fixture(lines) as (_repo, con):
+        built: dict[str, Any] = story.trace(con, "D-1")
+        checked: dict[str, Any] = story.trace(con, "T-1")
+        roots: dict[str, str] = {
+            status: story.render_trace(
+                story.trace(con, f"T-{20 + k}")).splitlines()[0]
+            for k, status in enumerate(states)}
+    for tr, done, other, base in (
+        (built, "BUILT BY", "WORK", 10), (checked, "CHECKED BY", "REVIEW", 20),
+    ):
+        under: str = ""
+        got: dict[str, str] = {}
+        for line in story.render_trace(tr).splitlines():
+            if line.startswith("  ") and line.strip() in (done, other):
+                under = line.strip()
+            elif line.startswith(f"    T-{base // 10}"):
+                got[line.split()[2]] = under
+        assert got == {s: done if s in ("done", "staged") else other
+                       for s in states}, (done, got)
+        # the JSON label is the relation's: the page takes line and colour from it
+        assert {n["label"] for n in tr["nodes"] if n["id"] != "T-1"
+                and n["id"].startswith(f"T-{base // 10}")} == {done}, tr["nodes"]
+    for status, first in roots.items():
+        want: str = "reviewed by crit1" if status in ("done", "staged") else (
+            "owner: crit1")
+        assert first.endswith(f" | {want}"), (status, first)
+
+
 def test_trace_names_everyone_who_held_a_task() -> None:  # T-561
     lines: list[str] = [
         add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),

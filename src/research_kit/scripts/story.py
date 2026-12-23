@@ -1934,7 +1934,9 @@ DOWN_LABELS: dict[str, str] = {
     "decision": "DECIDED AFTER",
 }
 DOWN_ORDER: tuple[str, ...] = (
-    "BUILT BY", "CHECKED BY", "THEN", "RAISED", "DECIDED AFTER")
+    "BUILT BY", "WORK", "CHECKED BY", "REVIEW", "THEN", "RAISED", "DECIDED AFTER")
+# nothing is built or checked by a task that is not finished: its heading in the text
+UNFINISHED_HEADS: dict[str, str] = {"BUILT BY": "WORK", "CHECKED BY": "REVIEW"}
 CHECKER_RE: re.Pattern[str] = re.compile(r"^(crit|blind)\d*$")  # a critic's name
 CHECKS_MAX: int = 3  # reviews named for a task, newest first
 FINISHED: tuple[str, ...] = ("done", "staged")  # built; a missing check is said
@@ -2300,10 +2302,10 @@ def _who(n: dict[str, Any]) -> str:
     and under CHECKED BY, which names the review."""
     if "checks" not in n or n.get("label") == "CHECKED BY":
         return ""
-    if n["review"]:
-        return f" | reviewed by {n['by']}" if n["by"] else " | a review"
     if n["status"] not in FINISHED:
         return f" | owner: {n['owner']}" if n["owner"] else ""
+    if n["review"]:
+        return f" | reviewed by {n['by']}" if n["by"] else " | a review"
     bits: list[str] = [f"built by {n['built']}"] if n["built"] else []
     if n["checks"]:
         said: list[str] = []
@@ -2330,6 +2332,13 @@ def _count(n: int, word: str) -> str:
     return f"{n} {word}" + ("" if n == 1 else "s")
 
 
+def _heading(n: dict[str, Any]) -> str:
+    """The word over a node in the text; its label stays the relation."""
+    if n["status"] in FINISHED:
+        return n["label"]
+    return UNFINISHED_HEADS.get(n["label"], n["label"])
+
+
 def render_trace(tr: dict[str, Any]) -> str:
     """The trace as text, at most TRACE_LINES lines; a cut ends in the command that
     shows everything."""
@@ -2343,7 +2352,7 @@ def render_trace(tr: dict[str, Any]) -> str:
         """The nodes hanging under `pid`, each deeper step two columns in."""
         for k in (x for x in nodes if x["parent"] == pid and x["id"] not in printed):
             printed.add(k["id"])
-            out.append(f"{' ' * indent}{k['label']}: {_tline(k)}")
+            out.append(f"{' ' * indent}{_heading(k)}: {_tline(k)}")
             below(k["id"], indent + 2)
         up: dict[str, Any] = next((x for x in nodes if x["id"] == pid), {})
         if up.get("more"):
@@ -2412,7 +2421,7 @@ def render_trace(tr: dict[str, Any]) -> str:
             if not mine:
                 continue
             out.append(title)
-            present: list[str] = list(dict.fromkeys(n["label"] for n in mine))
+            present: list[str] = list(dict.fromkeys(map(_heading, mine)))
             order: list[str] = (
                 present if sd == "up"
                 else [x for x in DOWN_ORDER if x in present]
@@ -2420,7 +2429,7 @@ def render_trace(tr: dict[str, Any]) -> str:
             )
             for lab in order:
                 out.append(f"  {lab}")
-                for n in (x for x in mine if x["label"] == lab):
+                for n in (x for x in mine if _heading(x) == lab):
                     out.append(f"    {_tline(n)}")
                     below(n["id"], 6)
     foot: list[str] = []

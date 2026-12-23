@@ -71,8 +71,12 @@ function Stroke({ look: { width, dash, round, twin }, down }: { look: Look; down
     </svg>
   );
 }
-// the lines that join several boxes
+// the lines that several boxes share: well visible, but without an arrow head, so they pass
+// for no relation (A9)
 const WIRE = "bg-muted-foreground";
+// a task is built or checked by what is finished; else its box says the plain word (A8)
+const FINISHED = new Set(["done", "staged"]);
+const UNFINISHED: Record<string, string> = { "BUILT BY": "work", "CHECKED BY": "review" };
 // the row of headings stays on top while the chart scrolls under it; the area that scrolls has
 // no padding of its own, else the cards would show above the row
 const HEAD = "sticky top-0 z-10 bg-background pt-3 pb-1 text-xs font-semibold uppercase text-muted-foreground";
@@ -93,9 +97,9 @@ function Foot({ n, main }: { n: Brief; main: boolean }) {
     const who = n.owner === "user" ? "the user" : n.owner;
     return who ? said(`${n.type === "decision" ? "decided by" : "by"} ${who}`) : null;
   }
+  if (n.built === undefined && !n.review) return null;
+  if (!FINISHED.has(n.status)) return n.owner ? said(`owner: ${n.owner}`) : null;
   if (n.review) return said(n.by ? `reviewed by ${n.by}` : "a review");
-  if (n.built === undefined) return null;
-  if (n.status !== "done" && n.status !== "staged") return n.owner ? said(`owner: ${n.owner}`) : null;
   // a critic is named with the review's id; of another owner's review only the id
   const review = (c: Check): ReactNode => {
     const id = <IdLink id={c.id} ledgerIds={new Set(entries.has(c.id) ? [c.id] : [])} />;
@@ -168,11 +172,12 @@ function Card({
   const here = selected === n.id;
   const over = useContext(InOverlay);
   const look = rel === undefined ? undefined : lookOf(rel);
-  // a review is named in its label, not again below it
-  const review = rel === "CHECKED BY";
+  // a finished review is named in its label, not again below it
+  const review = rel === "CHECKED BY" && FINISHED.has(n.status);
+  const plain = rel !== undefined && !FINISHED.has(n.status) ? UNFINISHED[rel] : undefined;
   const word = review
     ? n.by ? `checked by ${n.by}` : `checked in ${n.id}`
-    : look === ORDER ? (up ? "earlier" : "later") : rel?.toLowerCase();
+    : plain ?? (look === ORDER ? (up ? "earlier" : "later") : rel?.toLowerCase());
   return (
     <div
       data-box
@@ -218,11 +223,19 @@ function Card({
   );
 }
 
-// a piece of a connecting line in the look of the relation `rel`, grey and solid without one;
-// `head`: with the arrow head (filled, 10px, its tip on the card's edge), always towards the
-// later entry. 48px: enough to tell the dashes apart beside the head
+// a piece of a connecting line in the look of the relation `rel`; `head`: with the arrow
+// head (filled, 10px, its tip on the card's edge), always towards the later entry. Without
+// `rel` several boxes share it: plain and never with a head. 48px: enough to tell the
+// dashes apart beside the head
 function Line({ head, rel }: { head?: boolean; rel?: string }) {
-  const look = rel === undefined ? ORDER : lookOf(rel);
+  if (rel === undefined) {
+    return (
+      <span aria-hidden="true" data-wire className="flex h-2.5 w-12 shrink-0 items-center">
+        <span className={cn("h-0.5 w-full", WIRE)} />
+      </span>
+    );
+  }
+  const look = lookOf(rel);
   return (
     <span
       aria-hidden="true"
@@ -250,12 +263,21 @@ function Legend({ t }: { t: EntryTrace | PathTrace | CommitTrace }) {
   if (one.length === 0) return null;
   return (
     <ul data-legend aria-label="relations in this chart" className="flex flex-wrap gap-x-4 border-b px-4 py-1 text-xs">
-      {one.map((r) => (
-        <li key={r} className="flex items-center gap-1.5">
-          <Line head rel={r} />
-          <span className={lookOf(r).color}>{lookOf(r).word}</span>
-        </li>
-      ))}
+      {one.map((r) => {
+        // the words that stand on the boxes of this chart: "built by / work" (A8)
+        const of = nodes.filter((n) => n.label === r);
+        const word = UNFINISHED[r]
+          ? [of.some((n) => FINISHED.has(n.status)) && lookOf(r).word, of.some((n) => !FINISHED.has(n.status)) && UNFINISHED[r]]
+              .filter(Boolean)
+              .join(" / ")
+          : lookOf(r).word;
+        return (
+          <li key={r} className="flex items-center gap-1.5">
+            <Line head rel={r} />
+            <span className={lookOf(r).color}>{word}</span>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -302,7 +324,7 @@ function Kids({
   });
   if (rest) rows.push({ key: "", el: rest });
   if (rows.length === 0) return null;
-  // the piece they share is grey; one box alone has its look from end to end
+  // the piece they share is plain; one box alone has its look from end to end
   const many = rows.length > 1;
   const only = many ? undefined : rows[0].rel;
   return (
@@ -499,7 +521,8 @@ export function Trace({
       )}
       {t?.kind === "entry" && <Chain h={t.head} ids={ids} className="px-4 pt-2" />}
       {t && <Legend t={t} />}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      {/* a smallest height for the chart: in a lower window the pane scrolls (A12) */}
+      <div className="relative flex min-h-48 flex-1 flex-col">
         {t && (
           <div data-scroll className="min-h-0 flex-1 scroll-pt-10 overflow-auto">
             {t.kind === "commit" ? (
@@ -534,7 +557,8 @@ export function Trace({
           then its trace link, to go on from there.
         </p>
       )}
-      {t?.kind === "entry" && <TimeStrip id={t.root} entries={ledger.entries} />}
+      {/* from the ledger alone: it stands while the trace loads; a file or commit has none */}
+      <TimeStrip id={root} entries={ledger.entries} />
     </div>
   );
 }

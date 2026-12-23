@@ -175,7 +175,8 @@ the session. It reads the ledger fresh on every request.
   rk stores the time of your visit in your cache folder, on this computer only.
 - **Other tabs.** List, board, stages, timeline, notes and inbox. The board columns
   can be dragged into your order. The stages tab shows one block per stage
-  with its cards, plus a backlog block.
+  with its cards, plus a backlog block. The list starts with what is open; picking the
+  type event or decision shows all of them, whatever their status.
 - **Search.** The field on top, and Ctrl/Cmd-K, propose entries while you type: ids
   (`t55` finds T-55 and T-550), then titles, then what `rk find` finds, by meaning
   where that is on ([decisions-and-search.md](decisions-and-search.md)). Down and Enter

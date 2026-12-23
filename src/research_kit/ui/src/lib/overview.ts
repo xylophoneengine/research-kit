@@ -216,7 +216,11 @@ export const words = (q: string): string[] => q.toLowerCase().split(/\s+/).filte
 // what stands against sentence `i` of the result: a folded line that shows it says so too
 export function warnings(c: Chapter, i: number): string[] {
   const verdict = c.result[i]?.verdict;
-  return [...(verdict && verdict !== "supported" ? [verdict] : []), ...(again(c, i) ? ["check again"] : [])];
+  return [
+    ...(verdict && verdict !== "supported" ? [verdict] : []),
+    ...(c.checked === "not checked" ? [c.checked] : []),
+    ...(again(c, i) ? ["check again"] : []),
+  ];
 }
 
 // a sentence cut before the found word: [before it, the word, after it, the number of the

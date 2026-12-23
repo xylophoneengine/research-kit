@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import App from "@/App";
 import { LOOKS } from "@/components/Trace";
 import { entry, newServer, stubFetch, tnode, traced, type FakeServer } from "@/lib/fakeServer";
+import type { EntryTrace } from "@/lib/trace";
 import { POLL_MS } from "@/useLedger";
 
 const advance = (ms = 0): Promise<void> => act(async () => {
@@ -358,7 +359,7 @@ describe("relations told apart by looks, builder and check (T-561)", () => {
       // several boxes: each has its own arrow; the only one of its side shares it with the join
       expect(!!wire.querySelector("[data-head]")).toBe(id !== "DB-291");
     }
-    // the middle card has no relation, and the lines that join several boxes stay grey
+    // the middle card has no relation and so no look
     expect(box(v, "T-481").getAttribute("data-rel")).toBeNull();
     expect(box(v, "T-481").querySelector("[data-edge]")).toBeNull();
   });
@@ -619,5 +620,85 @@ describe("the trace over the page", () => {
     await esc();
     expect(dialog(v)).toBeNull();
     expect(location.hash).toBe(from);
+  });
+});
+
+describe("a label says built or checked only of what is finished (A8)", () => {
+  const reviewed = { review: true, by: "crit1", owner: "crit1", built: "crit1", checks: [], checked: "" };
+  const built = { owner: "exp1", built: "exp1", checks: [], checked: "" };
+  const chart = (status: string): EntryTrace =>
+    traced("T-481", {
+      nodes: [
+        tnode("T-478", "down", "T-481", "BUILT BY", { ...built, status }),
+        tnode("T-480", "down", "T-481", "CHECKED BY", { ...reviewed, status }),
+      ],
+    });
+  const serve = (status: string): void => {
+    server.ledger.entries = server.ledger.entries.map((e) => (/^T-4(78|80)$/.test(e.id) ? { ...e, status } : e));
+    server.traces["T-481"] = chart(status);
+  };
+  const word = (v: RenderResult, id: string): string | null | undefined =>
+    box(v, id).querySelector("[data-label]")?.textContent;
+
+  test.each(["done", "staged"])("%s: built by, checked by", async (status) => {
+    serve(status);
+    const v = await open("#/trace?root=T-481");
+    expect(["T-478", "T-480"].map((id) => word(v, id))).toEqual(["built by", "checked by crit1"]);
+    expect(legend(v)).toEqual(["built by", "checked by"]);
+    expect(box(v, "T-480").querySelector("[data-foot]")).toBeNull();
+  });
+
+  test.each(["open", "running", "shelved", "dropped"])("%s: work, review", async (status) => {
+    serve(status);
+    const v = await open("#/trace?root=T-481");
+    expect(["T-478", "T-480"].map((id) => word(v, id))).toEqual(["work", "review"]);
+    expect(legend(v)).toEqual(["work", "review"]);
+    // the line and colour stay
+    expect(box(v, "T-478").querySelector("[data-label]")?.className).toContain("text-blue-600");
+    expect(box(v, "T-480").querySelector("[data-label]")?.className).toContain("text-green-700");
+  });
+
+  test("a legend with both says both; an unfinished review in the middle has no reviewer yet", async () => {
+    server.traces["T-481"] = traced("T-481", {
+      head: { ...reviewed, status: "running" },
+      nodes: [
+        tnode("T-478", "down", "T-481", "BUILT BY", built),
+        tnode("T-480", "down", "T-481", "BUILT BY", { ...built, status: "open" }),
+        tnode("D-614", "down", "T-481", "CHECKED BY", reviewed),
+        tnode("D-622", "down", "T-481", "CHECKED BY", { ...reviewed, status: "running" }),
+      ],
+    });
+    const v = await open("#/trace?root=T-481");
+    expect(legend(v)).toEqual(["built by / work", "checked by / review"]);
+    expect(box(v, "T-481").querySelector("[data-foot]")?.textContent).toBe("owner: crit1");
+  });
+});
+
+describe("the joining lines and the height of the chart", () => {
+  test("the shared piece of line is well visible and has no head (A9)", async () => {
+    server.traces["T-481"] = traced("T-481", {
+      nodes: [
+        tnode("DB-291", "up", "T-481", "BECAUSE OF", { type: "debt" }),
+        tnode("D-614", "up", "T-481", "RULED BY", { type: "decision" }),
+        tnode("T-478", "down", "T-481", "THEN"),
+        tnode("D-622", "down", "T-481", "RAISED", { type: "debt" }),
+      ],
+    });
+    const v = await open("#/trace?root=T-481");
+    const wires = [...v.container.querySelectorAll<HTMLElement>("[data-scroll] [data-wire]")];
+    const shared = wires.filter((w) => !w.dataset.rel);
+    expect(shared).toHaveLength(2); // one on each side of the middle box
+    for (const w of shared) {
+      expect(w.querySelector("[data-head], svg")).toBeNull();
+      expect(w.firstElementChild?.className).toContain("h-0.5");
+      expect(w.firstElementChild?.className).toContain("bg-muted-foreground");
+    }
+    // every coloured piece that reaches a box keeps its head
+    expect(wires.filter((w) => w.dataset.rel).every((w) => w.querySelector("[data-head]"))).toBe(true);
+  });
+
+  test("the chart keeps a smallest height, else the page scrolls (A12)", async () => {
+    const v = await open("#/trace?root=DB-293");
+    expect(v.container.querySelector("[data-scroll]")?.parentElement?.className).toContain("min-h-48");
   });
 });
