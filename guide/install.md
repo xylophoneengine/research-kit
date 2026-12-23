@@ -85,7 +85,7 @@ block. No block: check `/hooks`.
 **Good to know:**
 
 - A team needs no setting of the kit. Without `Tier` lines for Codex, Codex picks each
-  teammate's model; `rk guide setup` shows the lines.
+  teammate's model; `rk guide setup --for codex` shows the lines.
 - The hooks cannot ask you. Where rk would ask, it refuses, and you run the line in
   your own terminal.
 - Codex asks you to approve it when the agent starts the viewer or runs the Zotero
@@ -121,7 +121,8 @@ nothing at the start, unless `rk` is missing or too old.
 **Good to know:**
 
 - A team needs no more setup and runs on the session's model. A model per role needs
-  three agent files in `~/.vibe/agents/` and `Tier` lines: `rk guide setup` shows them.
+  three agent files in `~/.vibe/agents/` and `Tier` lines: `rk guide setup --for vibe`
+  shows them.
 - The hooks cannot ask you: a refusal that needs your yes tells you to run the line in
   your own terminal. Under `--auto-approve` Vibe's own prompts are off; rk's refusals
   still hold.
@@ -162,7 +163,7 @@ block from the session start: ask it. No block: check the link and restart.
 - A line `Instructions updated: api/research-kit` (or `api/research-kit-notes`) means
   that the kit gave the agent text.
 - A team needs no setting of the kit. Without `Tier` lines for opencode a teammate
-  runs on the session's model; `rk guide setup` shows the lines.
+  runs on the session's model; `rk guide setup --for opencode` shows the lines.
 - rk's prompts look like opencode's own and show the command, not rk's reason. Never
   run `--auto` in a ledger repo: opencode then approves every prompt unasked, and rk
   cannot tell.
@@ -239,6 +240,8 @@ Word search always works. To also search by meaning, install the extra
 ```
 uv tool install --python 3.12 "research-kit[semantic] @ git+https://github.com/xylophoneengine/research-kit"
 ```
+
+With pipx: `pipx install --force` and the part in quotes.
 
 It needs Python 3.11 or newer, and on a Mac an Apple silicon Mac with macOS 14
 or newer. Where it cannot run, the extra installs nothing and

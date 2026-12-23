@@ -80,7 +80,8 @@ tool: see your tool in [install.md](install.md#2-the-plugin-in-your-tool).
   malformed line falls back to the default.
 - Codex, opencode and Mistral Vibe count only `Tier` lines of their own and have no
   defaults: without a line Codex picks the model, and in the other two the worker
-  runs on the session's model. `rk guide setup` shows the lines to add.
+  runs on the session's model. `rk guide setup --for <tool>` (`codex`, `opencode`
+  or `vibe`) shows the lines to add.
 - The lead writes each teammate's brief with `rk task-brief T-n --to NAME`
   (with `--round N`). It writes the brief into the report folder (the stage's
   `notes/team/`, or `pm/logs/team/` outside a stage), passes `rk brief-check`

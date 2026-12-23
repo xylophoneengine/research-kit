@@ -33,7 +33,8 @@ License: MIT (see `LICENSE`).
   deleting files. Before it asks you something, the agent is to look in the record
   and say what it found.
 
-[What works in which tool](guide/install.md#what-works-in-which-tool).
+Not every guard works in every tool: see
+[what works in which tool](guide/install.md#what-works-in-which-tool).
 
 ## Install
 
@@ -44,6 +45,8 @@ You need `git`, `bash`, Python 3.9 or newer, and `uv` (or `pipx`).
 ```
 uv tool install git+https://github.com/xylophoneengine/research-kit
 ```
+
+Without `rk` the plugin's hooks refuse every edit, in every folder.
 
 **Step 2: the plugin**, in your tool.
 
@@ -131,16 +134,20 @@ flowchart TD
   H -.-> D
 ```
 
+When a long session fills the agent's context, say "get ready for compact": the
+agent writes a handoff file and picks up from it after `/compact`.
+
 **Light or full mode.** Full mode has stage folders and the close checklist.
 Light mode keeps the ledger, teams and critics but drops the stage paperwork,
-for small repos; `rk-upgrade` turns light into full. More on stages, teams and
-long sessions: [guide/workflow.md](guide/workflow.md).
+for small repos. Say "upgrade to full mode" (command `rk-upgrade`) to turn light
+into full. More on stages, teams and long sessions: [guide/workflow.md](guide/workflow.md).
 
 ## How a team works
 
 You call a team only when you want one; otherwise the agent works with you
 alone. Say "get a team for <task>" (command `team <task>`), or set the size yourself:
-`team juniors=2 critics=1 <task>`.
+`team juniors=2 critics=1 <task>`. In Claude Code switch agent teams on first
+([how](guide/install.md#claude-code)); the other three need no switch.
 
 ```mermaid
 flowchart TD
@@ -157,8 +164,9 @@ flowchart TD
   Q -- no --> I["Lead integrates,<br/>checks, reports to you"]
 ```
 
-The lead is your main session. Workers write their results to files, so long
-output never fills the lead's context.
+The lead is your main session: it plans, writes the briefs and reports back.
+Workers write their results to files, so long output never fills the lead's
+context. Critics only review; the worker who made a mistake fixes it.
 A team uses much more of your plan's usage than working alone, since every
 teammate is its own session: call one for big or risky jobs.
 
@@ -166,9 +174,9 @@ The models in the diagram are the Claude Code defaults. The `Tier` lines in the
 `AGENTS.md` appendix set the CLI, model and effort per role, for example
 `Tier senior: claude, sonnet, effort high`; `rk init` writes these, and
 `rk task-brief` prints the tier it uses. Codex, opencode and Mistral Vibe have no
-defaults: add your own lines (`rk guide setup`), or Codex picks the model and the
-other two use the session's. Roles, tiers and briefs:
-[guide/workflow.md](guide/workflow.md).
+defaults: add your own lines, which `rk guide setup --for <tool>` shows (`codex`,
+`opencode` or `vibe`), or Codex picks the model and the other two use the session's.
+Roles, tiers and briefs: [guide/workflow.md](guide/workflow.md).
 
 ## Plain shell
 
@@ -314,7 +322,7 @@ that folder yourself. Details:
 
 ## Guide
 
-- [Install and update](guide/install.md): each tool's steps, pipx, Windows, meaning-based search.
+- [Install and update](guide/install.md): each tool's steps, what works where, pipx, Windows, meaning-based search.
 - [Stages, teams and long sessions](guide/workflow.md): the stage cycle, the close checklist, team roles, compaction.
 - [Ledger and viewer](guide/ledger-and-viewer.md): the `pm/` folder, entry types, all `rk` commands, the viewer.
 - [Decisions and search](guide/decisions-and-search.md): what the hooks show the agent, pinning, search, story.

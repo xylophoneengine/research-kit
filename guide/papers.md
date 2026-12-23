@@ -129,7 +129,7 @@ doubt the agent stops and asks you. Group libraries get tags, not attachments (W
 In Claude Code the `superpowers` plugin (`/plugin install superpowers@claude-plugins-official`)
 and the third-party [grill-me skill](https://www.skills.sh/mattpocock/skills/grill-me)
 help the `software` kind's design talk. The kit names no skill pack for Codex, Mistral
-Vibe or opencode: there the agent runs each stage by hand from the kind file. In any
-tool, Serena MCP gives teammates symbol navigation, and
+Vibe or opencode: there the agent runs each stage by hand from the kind file. Where
+Serena MCP is set up, it gives teammates symbol navigation.
 [rea](https://github.com/morluto/rea), a static-analysis MCP for binaries, can help
 `reverse-eng` (vet it before installing).
