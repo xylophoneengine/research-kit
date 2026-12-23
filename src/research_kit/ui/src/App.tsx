@@ -153,12 +153,14 @@ export default function App() {
   useEffect(() => {
     if (whole || ownTab) setMore(false); // its row is away: it must not come back open
   }, [whole, ownTab]);
-  const advancedRow = (text: string): { label: string; open: () => void } => {
+  // `anew`: from Ctrl/Cmd-K, whose text replaces the whole search, the exact fields too
+  const advancedRow = (text: string, anew = false): { label: string; open: () => void } => {
     const a = advanced(text);
     return {
       label: a.field ? `Advanced search: ${a.field} ${a.text}` : "Advanced search",
       open: () => {
-        patch({ tab: "list", trace: "", te: null, ...(a.field ? { q: "", [a.field]: a.text } : search(text)) });
+        const set = a.field ? { q: "", [a.field]: a.text } : search(text);
+        patch({ tab: "list", trace: "", te: null, ...(anew ? NEW_SEARCH : {}), ...set });
         setShut(true);
         setMore(!a.field);
       },
@@ -317,13 +319,13 @@ export default function App() {
           exact={route.exact}
           onOpen={(id, text) => {
             if (!ownTab) {
-              patch(search(text));
+              patch({ q: text, ...NEW_SEARCH });
               setShut(true);
             }
             if (route.trace) patch({ te: id });
             else open(id);
           }}
-          advancedRow={ownTab ? undefined : advancedRow}
+          advancedRow={ownTab ? undefined : (text) => advancedRow(text, true)}
         />
       )}
       {ledger && route.trace && (

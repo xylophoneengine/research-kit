@@ -764,8 +764,9 @@ def test_long_title_is_cut_and_kept_in_the_note() -> None:
 
 
 def test_title_that_starts_with_an_id_gets_a_hint() -> None:
-    """T-563: the viewer takes the ids at the start off such a title (`ownTitle` in
-    ui/src/lib/ledger.ts, the same shapes there); `rk add` says so, and adds it."""
+    """T-563: the viewer does not show the ids at the start of such a title in front
+    (`ownTitle` in ui/src/lib/ledger.ts, the same shapes there); `rk add` says so,
+    and adds it."""
     cut: list[tuple[str, str]] = [
         ("DB-268: build X", "DB-268"),
         ("DB-268/D-556: X", "DB-268"),
@@ -776,10 +777,19 @@ def test_title_that_starts_with_an_id_gets_a_hint() -> None:
         ("DB-273..276: X", "DB-273"),
         ("DB-273..DB-275: X", "DB-273"),
         ("DB-179 marker: no change", "DB-179"),
+        ("DF-8 dropped: no optional fast JSON parser", "DF-8"),
+        ("S-10 stays open past 0.3.2: renamed", "S-10"),
+        ("DB-224, DB-225 join 0.3.1: x", "DB-224"),
         ("S-10 signed off: close the stage", "S-10"),
         ("T-501 a: b: c", "T-501"),
+        ("DB-1 UTF-8 check: x", "DB-1"),  # "F-8" inside a word is no id
     ]
     whole: list[str] = [
+        "DB-222 folds into T-333: one shared teammate check",  # an id among the words
+        "DB-224 joins 0.3.1 in T-335: exp21 fixes the race",
+        "DB-23 (4): imported",  # the words begin with a bracket
+        "DB-23 [new]: imported",
+        "DB-1 0.3.1: x",  # or hold no letter
         "D-304 re-test of the whole thing after the new build: passes",
         "DB-1:",
         "DB-1: ",

@@ -1425,11 +1425,23 @@ describe("own titles", () => {
     ["DB-1 DB-2: X", "X", ["DB-1", "DB-2"]],
     ["DB-273..276: X", "X", ["DB-273", "DB-274", "DB-275", "DB-276"]],
     ["DB-273..DB-275: X", "X", ["DB-273", "DB-274", "DB-275"]],
-    ["DB-179 marker: no change", "marker: no change", ["DB-179"]],
-    ["S-10 signed off: close the stage", "signed off: close the stage", ["S-10"]],
-    ["T-501 a: b: c", "a: b: c", ["T-501"]],
+  ];
+  // words between the ids and the colon: nothing goes, the ids move behind them
+  const moved: [string, string][] = [
+    ["DB-179 marker: no change", "marker (DB-179): no change"],
+    ["DF-8 dropped: no optional fast JSON parser", "dropped (DF-8): no optional fast JSON parser"],
+    ["S-10 stays open past 0.3.2: renamed", "stays open past 0.3.2 (S-10): renamed"],
+    ["DB-224, DB-225 join 0.3.1: x", "join 0.3.1 (DB-224, DB-225): x"],
+    ["S-10 signed off: close the stage", "signed off (S-10): close the stage"],
+    ["T-501 a: b: c", "a (T-501): b: c"],
+    ["DB-1 UTF-8 check: x", "UTF-8 check (DB-1): x"], // "F-8" inside a word is no id
   ];
   const whole = [
+    "DB-222 folds into T-333: one shared teammate check", // an id among the words
+    "DB-224 joins 0.3.1 in T-335: exp21 fixes the race",
+    "DB-23 (4): imported", // the words begin with a bracket
+    "DB-23 [new]: imported",
+    "DB-1 0.3.1: x", // or hold no letter
     "D-304 re-test of the whole thing after the new build: passes", // the colon after 40
     "DB-1:",
     "DB-1: ",
@@ -1446,8 +1458,9 @@ describe("own titles", () => {
     "build X",
   ];
 
-  test("the ids at the start go into `about`, the words before the colon stay", () => {
+  test("ids with a colon behind them go into `about`; with words between, behind the words", () => {
     for (const [title, to, about] of cut) expect(lib.ownTitle(title)).toEqual({ title: to, about });
+    for (const [title, to] of moved) expect(lib.ownTitle(title)).toEqual({ title: to, about: [] });
     for (const title of whole) expect(lib.ownTitle(title)).toEqual({ title, about: [] });
     expect(lib.ownTitle("DB-1..99: X").about).toHaveLength(20);
     for (const p of ["T", "D", "DF", "F", "DB", "H", "S", "E"]) {
@@ -1459,14 +1472,22 @@ describe("own titles", () => {
     const events = [{ id: "T-1", f: { title: "DB-1: x" } }];
     const got = lib.cutTitles({
       events,
-      stages: [{ id: "S-1", title: "S-1: a", turns: [{ id: "D-1", title: "D-2: b" }] }],
+      stages: [{ id: "S-1", title: "S-1: a", turns: [{ id: "D-1", title: "D-2 kept: b" }] }],
       on: { title: "plain" },
     });
-    expect(got).toEqual({
+    expect(got).toStrictEqual({
       events,
-      stages: [{ id: "S-1", title: "a", about: ["S-1"], turns: [{ id: "D-1", title: "b", about: ["D-2"] }] }],
+      stages: [{
+        id: "S-1", title: "a", written: "S-1: a", about: ["S-1"],
+        turns: [{ id: "D-1", title: "kept (D-2): b", written: "D-2 kept: b" }],
+      }],
       on: { title: "plain" },
     });
+  });
+
+  test("text search also looks in the title as written", () => {
+    const e: Entry = { ...t1, id: "T-9", title: "build X", written: "DB-268: build X", about: ["DB-268"] };
+    expect(matches(e, "DB-268: build")).toBe(true);
   });
 
   test("text search still finds the entry by an id that left its title", () => {

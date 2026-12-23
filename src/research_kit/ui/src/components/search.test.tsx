@@ -461,6 +461,21 @@ describe("what stands behind the field", () => {
     expect(y.container.querySelector('header [aria-label^="sort:"]')?.textContent).toBe("default");
   });
 
+  test("a title pasted as it was written finds its entry, in the list and the proposals", async () => {
+    server.ledger.entries.push(
+      entry("T-900", { title: "DB-268: build the thing" }),
+      entry("T-901", { title: "DF-8 dropped: no fast parser" }),
+    );
+    const v = await open();
+    for (const [q, id] of [["DB-268: build the thing", "T-900"], ["DF-8 dropped: no fast", "T-901"], ["thing DB-268: build", "T-900"]]) {
+      await type(field(v), q);
+      await advance(250);
+      expect(listed()).toEqual([id]);
+      expect(rowsShown(v)).toEqual([id]);
+    }
+    expect(v.container.querySelector('[data-row="T-900"]')?.textContent).toContain("build the thing");
+  });
+
   test("an id that left a title still finds its entry, shown without it", async () => {
     server.ledger.entries.push(entry("T-900", { title: "DB-268: build the thing" }));
     const v = await open("#/list?q=DB-268");
@@ -487,6 +502,33 @@ describe("a new search", () => {
     expect(field(v).value).toBe("lan");
     await type(field(v), "lant");
     expect(location.hash).toBe("#/list?q=lant&commit=abc");
+  });
+
+  test("a text from Ctrl/Cmd-K replaces the whole search: the exact fields go, also beside a text", async () => {
+    const palette = async (): Promise<HTMLInputElement> => {
+      await act(async () => {
+        fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      });
+      await advance();
+      return document.querySelector('[role="dialog"] input') as HTMLInputElement;
+    };
+    await open(`#/list?status=open&q=guard&${set}`);
+    let box = await palette();
+    await type(box, "lantern");
+    await key(box, "Enter");
+    await advance(20);
+    expect(location.hash).toBe("#/list?status=open&q=lantern&e=D-9");
+    cleanup();
+    for (const [text, hash] of [["zzzz", "#/list?q=zzzz"], ["b1fa970", "#/list?commit=b1fa970"]]) {
+      await open(`#/list?q=guard&${set}`); // its row "Advanced search"
+      box = await palette();
+      await type(box, text);
+      await act(async () => {
+        fireEvent.click(document.querySelector('[role="dialog"] [data-advanced]') as Element);
+      });
+      expect(location.hash).toBe(hash);
+      cleanup();
+    }
   });
 
   test("on the notes tab the exact fields are left alone", async () => {

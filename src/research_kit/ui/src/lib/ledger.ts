@@ -6,7 +6,8 @@ export type FileChange = {
 export type Entry = {
   // from a kit with human descriptions and file tracing (0.2.8); all absent in older ledgers
   desc?: string; files?: FileChange[]; branch?: string; commits?: string[];
-  about?: string[]; // the ids that led the title as written (ownTitle), not in `title`
+  // cutTitles: the title as written where `title` differs, and the ids that left it
+  written?: string; about?: string[];
   id: string; type: string; title: string; status: string;
   owner: string; stage: string; note: string; links: string[]; refs: string[];
   created: string; updated: string; started: string;
@@ -221,9 +222,12 @@ export async function fetchJson<T>(path: string, init: RequestInit = {}): Promis
   return JSON.parse(text) as T;
 }
 
-// T-563: a title that starts with another entry's id looks like that entry's. The ids at the
-// start, before a colon and a blank among the first 40 characters, leave it for `about`; the
-// words between stay ("DB-179 marker: x" -> "marker: x"). ledger.py `title_lead` has the same rule.
+// T-563: a title that starts with another entry's id looks like that entry's. Ids at the start,
+// before a colon and a blank among the first 40 characters, move: with the colon right behind
+// them they leave for `about` ("DB-268: x" -> "x"); with words between they go behind the words,
+// where nothing is lost ("DF-8 dropped: x" -> "dropped (DF-8): x"). Words that begin with a
+// bracket, hold no letter or hold an id leave the title whole. ledger.py `title_lead` has the
+// same rule.
 // Only the kit's own prefixes: "UTF-8: x" is no id, and the ids of a type that a project adds
 // are left whole.
 const PREFIX = "(?:T|D|DF|F|DB|H|S|E)";
@@ -231,6 +235,7 @@ const ONE_ID = `${PREFIX}-[0-9]+(?![0-9A-Za-z_-])`;
 const LEAD = new RegExp(
   `^${ONE_ID}(?:\\s*\\.\\.\\s*(?:${PREFIX}-)?[0-9]+(?![0-9A-Za-z_-])|(?:\\s*[,/+]\\s*|\\s+and\\s+|\\s+)${ONE_ID})*`,
 );
+const HOLDS_ID = new RegExp(`\\b${ONE_ID}`);
 const MOST_ABOUT = 20;
 
 export function ownTitle(title: string): { title: string; about: string[] } {
@@ -241,6 +246,11 @@ export function ownTitle(title: string): { title: string; about: string[] } {
   const words = title.slice(lead.length, colon).trim();
   const after = title.slice(colon + 1).trim();
   if (!/[\p{L}\p{N}]/u.test(after)) return whole;
+  if (words) {
+    // an id among the words: the bracket would read as its gloss
+    if (/^[([{]/.test(words) || !/\p{L}/u.test(words) || HOLDS_ID.test(words)) return whole;
+    return { title: `${words} (${lead})${title.slice(colon)}`, about: [] };
+  }
   const about: string[] = [];
   let kind = "", last = 0;
   for (const [, range, prefix = kind, number] of lead.matchAll(/(\.\.\s*)?([A-Z]{1,3}-)?([0-9]+)/g)) {
@@ -250,11 +260,12 @@ export function ownTitle(title: string): { title: string; about: string[] } {
     kind = prefix;
     last = to;
   }
-  return { title: words ? title.slice(lead.length).trim() : after, about: [...new Set(about)] };
+  return { title: after, about: [...new Set(about)] };
 }
 
-// every object of a payload that has a title gets its own one, and `about` what left it. The
-// events stay as written: they are the history.
+// every object of a payload that has a title gets its own one; where that differs, `written`
+// keeps the title as written and `about` holds the ids that left it. The events stay as
+// written: they are the history.
 export function cutTitles<T>(v: T): T {
   if (Array.isArray(v)) return v.map(cutTitles) as T;
   if (!v || typeof v !== "object") return v;
@@ -263,7 +274,11 @@ export function cutTitles<T>(v: T): T {
   );
   if (typeof o.title === "string") {
     const own = ownTitle(o.title);
-    if (own.about.length) Object.assign(o, own);
+    if (own.title !== o.title) {
+      o.written = o.title;
+      o.title = own.title;
+      if (own.about.length) o.about = own.about;
+    }
   }
   return o as T;
 }
@@ -920,7 +935,7 @@ export function matches(e: Entry, q: string, idOnly = false, exact = false): boo
     const label = labelOf(e).toLowerCase();
     return terms.some((t) => exact ? id === t || label === t : id.startsWith(t) || label.startsWith(t));
   }
-  const hay = [e.id, ...(e.about ?? []), e.title, e.desc, e.note, e.extra.legacy_id, e.extra.source];
+  const hay = [e.id, ...(e.about ?? []), e.title, e.written, e.desc, e.note, e.extra.legacy_id, e.extra.source];
   return hay.some((h) => typeof h === "string" && h.toLowerCase().includes(n));
 }
 

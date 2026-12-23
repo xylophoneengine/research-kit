@@ -2005,9 +2005,11 @@ _LEAD_RE: re.Pattern[str] = re.compile(
 
 
 def title_lead(title: str) -> str:
-    """T-563: the id at the start of a title that the viewer takes off, "" for a
-    title it shows whole. The rule of `ownTitle` (ui/src/lib/ledger.ts): ids first,
-    then a colon and a blank among the first 40 characters, and something behind."""
+    """T-563: the id at the start of a title that the viewer moves out of the front,
+    "" for a title it shows as written. The rule of `ownTitle`
+    (ui/src/lib/ledger.ts): ids first, then a colon and a blank among the first 40
+    characters, and something behind; words between ids and colon that begin with a
+    bracket, hold no letter or hold an id leave the title whole."""
     lead: re.Match[str] | None = _LEAD_RE.match(title)
     colon: re.Match[str] | None = re.search(r":\s", title)
     if not lead or not colon or colon.start() >= 40:
@@ -2015,6 +2017,13 @@ def title_lead(title: str) -> str:
     if not re.match(r"[:\s]", title[lead.end():]):
         return ""
     if not re.search(r"[^\W_]", title[colon.end():]):
+        return ""
+    words: str = title[lead.end():colon.start()].strip()
+    if words and (
+        words[0] in "([{"
+        or not re.search(r"[^\W\d_]", words)
+        or re.search(r"\b" + _LEAD_ID, words)
+    ):
         return ""
     return title[:title.index("-") + 1] + re.findall(r"[0-9]+", lead[0])[0]
 

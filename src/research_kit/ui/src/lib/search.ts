@@ -49,7 +49,7 @@ function titleRows(entries: Entry[], q: string, above: Entry[]): Entry[] {
   if (!words.length) return [];
   return entries
     .filter((e) => {
-      const hay = `${e.title} ${labelOf(e)} ${(e.about ?? []).join(" ")}`.toLowerCase();
+      const hay = `${e.title} ${e.written ?? ""} ${labelOf(e)} ${(e.about ?? []).join(" ")}`.toLowerCase();
       return !above.includes(e) && words.every((w) => hay.includes(w));
     })
     .sort((a, b) => b.created.localeCompare(a.created) || num(b) - num(a));
