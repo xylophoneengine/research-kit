@@ -212,7 +212,7 @@ export function Filters({
       <Multi label="stage" options={stages} selected={route.stage} onChange={set("stage")} />
       <Multi label="owner" options={plain(f.owner)} selected={route.owner} onChange={set("owner")} />
       <More route={route} patch={patch} open={more} onOpenChange={onMore} />
-      {route.file.trim() && <Chip name="file" text={`file: ${route.file}`} onClick={() => patch({ file: "" })} />}
+      {route.file.trim() && <Chip name="file" text={`${route.whole === route.file ? "only this file" : "file"}: ${route.file}`} onClick={() => patch({ file: "" })} />}
       {route.commit.trim() && <Chip name="commit" text={`commit: ${route.commit}`} onClick={() => patch({ commit: "" })} />}
       {route.linked.trim() && <Chip name="linked" text={`linked to: ${route.linked}`} onClick={() => patch({ linked: "" })} />}
       {days && (

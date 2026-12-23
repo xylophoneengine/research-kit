@@ -465,6 +465,17 @@ test("a note begun is still there after other entries, and in the trace layer, u
   expect(note("T-71").value).toBe("");
   await away();
   expect(note("T-71").value).toBe("");
+
+  // the page stays open and another project answers at its address: a text begun here is
+  // not shown on the entry with the same number there
+  fireEvent.change(note("T-71"), { target: { value: "about this project" } });
+  server.ledger = { ...server.ledger, repo: "/another" };
+  server.head = { ledger: "2", notes: "2" };
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+  });
+  await away();
+  expect(note("T-71").value).toBe("");
 });
 
 // DB-313 point 1: the link beside a file lists that file's entries; a typed part of a path
@@ -487,6 +498,8 @@ test("\"entries\" beside a file finds exactly this path, the File field finds pa
     fireEvent.click(v.getByRole("button", { name: "entries" }));
   });
   expect(listed()).toEqual(["T-1", "T-3"]);
+  const chip = (): string | null | undefined => v.container.querySelector('[data-filter="file"]')?.textContent;
+  expect(chip()).toContain("only this file: README.md");
   await act(async () => {
     fireEvent.click(v.getByRole("button", { name: /^More filters/ }));
   });
@@ -494,4 +507,5 @@ test("\"entries\" beside a file finds exactly this path, the File field finds pa
   await act(async () => {});
   expect(listed()).toEqual(["T-1", "T-2", "T-3", "T-4"]);
   expect(location.hash).not.toContain("whole");
+  expect(chip()).toMatch(/^file: README\.m /);
 });

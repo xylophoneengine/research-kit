@@ -625,6 +625,7 @@ export function EntryDetail({
       )}
       {onNotes && (
         <EntryNotes
+          repo={ledger.repo}
           id={e.id}
           notes={notes}
           error={notesError}
