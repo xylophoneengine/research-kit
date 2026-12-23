@@ -98,9 +98,9 @@ settings are switched on, and part 1 installs the commit hook.
 
 **Save** after each part, and at the end:
 
-1. Write its counts into `<dir>/part-<k>.txt` (at the end `<dir>/end.txt`; `<dir>`: see "Both"). Why: the
-   guard refuses a commit of the ledger alone, and a part often changes nothing else.
-2. `git -C <wt> add -A`, then
+1. Write its counts into `<dir>/part-<k>.txt` (at the end `<dir>/end.txt`; `<dir>`: see "Both"): the
+   guard refuses a commit of the ledger alone.
+2. `git -C <wt> add -A` (git ignores that file: `add -f` it), then
    `git -C <wt> commit -m "ledger migration, part <k>: <counts>" -m "Task: T-<n>"`.
 3. `git diff pm/ledger.jsonl` in the project shows no line of yours. One there = a call without
    `--repo <wt>`: stop and show it to the user. Committed before the merge, it is kept. A change (`set`,
@@ -127,7 +127,7 @@ A file that does not exist is left out. Show the user the last two outputs: line
 <!-- rk:for codex -->
 
 Codex, way A with part 3 or 4: log and start this task in the project, before the branch is made. Commit it
-there with a file `pm/logs/migrate-0.3.9/start.txt` that names the parts (the ledger alone is refused).
+there with a file `pm/logs/migrate-0.3.9/start.txt`.
 The guard looks for the task of an agent in the project's own ledger.
 <!-- /rk:for -->
 
@@ -148,8 +148,9 @@ ask the user whether to do this now or after its close.
    B, git cannot tell: sort by hand.
 2. `git log -1 --format=%h -G'^<!-- research-kit: ' -- AGENTS.md` is the commit of the last sync. It prints
    nothing: sort by hand.
-3. `git diff <hash> -- AGENTS.md pm/kinds` shows nothing above `## Project appendix`: nobody did, and every
-   DROPPED line is old template text. Else sort by hand.
+3. `git diff <hash> -- AGENTS.md pm/kinds` shows nothing above `## Project appendix`: nobody did since. Ask
+   the user about rules written before that commit. None: every DROPPED line is old template text. Else
+   sort by hand.
 
 By hand = step 2 of `rk guide sync`, line by line, before `--accept-drop`: a rule of this project, also one
 from `pm/kinds`, moves in its own words below `## Project appendix` in `AGENTS.md`. In doubt ask the user.
