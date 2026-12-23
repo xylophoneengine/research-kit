@@ -1063,14 +1063,16 @@ def test_switched_off_every_other_rule_holds() -> None:
 
 
 def test_a_teammate_never_writes_the_config() -> None:
-    """The switch is the user's: a teammate's file tools never write pm/config.json
-    (the refusal names the user), on or off; the lead's do. In the shell the
+    """The switch is the user's: a teammate's file tools never write pm/config.json,
+    nor a worktree's .git file, through which rk finds the main checkout's (crit50
+    F1); the refusal names the user, on or off. The lead's do. In the shell the
     teammate-line rule refuses it while the switch is on."""
     main, wt, out = ledger_repo(True)
     (out / "link.json").symlink_to(main / "pm" / "config.json")
     paths: tuple[Path, ...] = (
         main / "pm" / "config.json", main / "pm" / "x" / ".." / "Config.json",
-        wt / "pm" / "config.json", out / "link.json",
+        wt / "pm" / "config.json", out / "link.json", wt / ".git",
+        wt / "pm" / ".." / ".GIT",
     )
     for text in ('{"pm": "tracked"}', OFF):
         config(main, text)
@@ -1088,15 +1090,26 @@ def test_a_teammate_never_writes_the_config() -> None:
             "*** Begin Patch\n*** Update File: pm/config.json\n@@\n-a\n+b\n"
             "*** End Patch\n"
         )
-        for tool, harness in (("apply_patch", "codex"), ("patch", "opencode")):
-            said = guard(main, tool, {"command": patch}, harness=harness)
-            assert said.startswith("deny: ") and "the user" in said, (tool, said)
-            assert guard(main, tool, {"command": patch}, "", harness) == "", tool
+        for one in (patch, patch.replace("pm/config.json", ".git")):
+            for tool, harness in (("apply_patch", "codex"), ("patch", "opencode")):
+                said = guard(wt, tool, {"command": one}, harness=harness)
+                assert said.startswith("deny: ") and "the user" in said, (tool, said)
+                assert guard(wt, tool, {"command": one}, "", harness) == "", tool
         other: str = str(main / "config.json")  # not rk's file
         assert guard(main, "Write", {"file_path": other}) == ""
     config(main, "")
     for cmd in ("echo x > pm/config.json", "cp /tmp/c.json pm/", "tee pm/config.json"):
         assert guard(main, "Bash", {"command": cmd}).startswith("deny: "), cmd
+
+
+def test_a_broken_git_file_leaves_the_sandbox_on() -> None:
+    """crit50 F1: a NUL byte in the worktree's .git file crashed the hook, so nothing
+    was refused. The switch in the worktree's own copy has no say then either."""
+    main, wt, _ = ledger_repo(True)
+    config(wt, OFF)
+    (wt / ".git").write_text("gitdir: /x\0y/.git/worktrees/wt\n")
+    said: str = guard(wt, "Bash", {"command": "git push"})
+    assert said.startswith("deny: Hand it to the lead"), said
 
 
 # the tests that run where rk run has no sandbox (Windows)

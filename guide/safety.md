@@ -69,10 +69,10 @@ not limited (`pkill` can stop your other processes). Where rk cannot apply a san
 names no task worktree, it refuses and the line goes to the lead.
 
 You can switch this off on any system, with one key in `pm/config.json` of your main
-checkout:
+checkout (add it to the keys that are there; a new file looks like this):
 
 ```json
-"sandbox": "off"
+{"sandbox": "off"}
 ```
 
 rk then adds nothing of its own to a teammate's commands: your agent tool sees the real
@@ -82,13 +82,14 @@ second one inside it. What you give up:
 
 - A teammate can write outside its own worktree wherever your agent tool allows it.
 - rk itself no longer stops a teammate's `git push`, `git commit`, `git rebase` or
-  package install. Your agent tool's permission check does, or nothing does where you
-  have allowed such commands there. The teammate's brief still forbids them.
-- A teammate's permission prompts appear in its own window, not in your main session.
+  package install. Your agent tool's permission check does, or nothing does where the
+  tool runs such commands without asking: opencode by default, the others where you
+  have allowed it. The teammate's brief still forbids them.
+- A teammate's permission prompts may appear in its own window, where you can miss them.
 
 The other rules stay: deletes, git commands that lose work, hand edits of the ledger
-and briefs. A teammate's file tools are refused `pm/config.json`, so the switch is
-yours. Any other value, or no key, leaves the sandbox on.
+and briefs. A teammate's file tools are refused `pm/config.json` and the `.git` file
+that leads to it, so the switch is yours. Any other value, or no key, leaves the sandbox on.
 
 ## The viewer
 

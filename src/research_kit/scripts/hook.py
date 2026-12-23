@@ -4016,8 +4016,9 @@ def codex_team_guard(data: dict[str, object] | None) -> int:
 def guarded_file(file_path: str, team: bool = False) -> str | None:
     """"ledger" for pm/ledger.jsonl or pm/STATUS.md, "notes" for the viewer
     stores pm/viewer-notes.jsonl and pm/inbox.jsonl (DF-3), "record" for
-    pm/stages/<one folder>/LEDGER.md, "config" for pm/config.json when `team` (a
-    teammate's file tool, D-692), else None. Any case, / or \\, doubled
+    pm/stages/<one folder>/LEDGER.md; when `team` (a teammate's file tool, D-692)
+    also "config" for pm/config.json and "gitfile" for a worktree's .git file, which
+    leads rk to that config; else None. Any case, / or \\, doubled
     separators, . and .. components (ntpath.normpath, PureWindowsPath reads both
     separators), and the spellings Win32 resolves to the same file: trailing dots and
     spaces on a part, an NTFS stream suffix (::$DATA), the 8.3 short name
@@ -4037,6 +4038,8 @@ def guarded_file(file_path: str, team: bool = False) -> str | None:
         return "notes"
     if team and parts[-2:] == ["pm", "config.json"]:
         return "config"
+    if team and parts and re.fullmatch(r"\.git|git~\d+", parts[-1]):
+        return "gitfile"
     if len(parts) >= 4 and parts[-4:-2] == ["pm", "stages"]:
         return "record" if parts[-1] == "ledger.md" else None
     return None
@@ -4075,6 +4078,12 @@ def _guarded_text(what: str, rk: str) -> str:
             "pm/config.json holds the user's settings (rk's sandbox switch is one), so "
             "a teammate or subagent never writes it: tell the lead what should change; "
             "the user decides."
+        )
+    if what == "gitfile":
+        return (
+            "A worktree's .git file says which repo it belongs to, and rk finds the "
+            "user's settings through it, so a teammate or subagent never writes it: "
+            "tell the lead what is wrong with it."
         )
     if what == "notes":
         return (
@@ -4160,10 +4169,11 @@ def ledger_guard(data: dict[str, object] | None) -> int:
         what: str | None = guarded_file(path) or (
             guarded_file(os.path.realpath(path)) if path else None
         )
-        if what is None and "config" in (
-            guarded_file(path, True), guarded_file(os.path.realpath(path), True)
-        ) and _teammate(data):
-            what = "config"
+        if what is None and path:
+            own: str | None = guarded_file(path, True) or guarded_file(
+                os.path.realpath(path), True
+            )
+            what = own if own and _teammate(data) else None
         if what:
             return _deny(_guarded_reason(what))
         # Vibe cannot show them, and the lookup would mark them as shown (C5, V11)

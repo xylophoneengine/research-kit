@@ -304,7 +304,10 @@ def _main_checkout(d: Path) -> Path:
     m: re.Match[str] | None = re.match(r"gitdir:[ \t]*(\S.*)", text)
     if m is None:
         return d
-    main: PurePath | None = _worktree_main((d / m.group(1).strip()).resolve())
+    try:
+        main: PurePath | None = _worktree_main((d / m.group(1).strip()).resolve())
+    except (OSError, ValueError):  # no path, e.g. a NUL byte in it
+        return d
     return Path(main) if main and (main / LEDGER_REL).is_file() else d
 
 
@@ -6545,15 +6548,16 @@ def read_config(repo: Path) -> dict[str, object]:
 def sandbox_off(start: Path) -> bool:
     """D-692: pm/config.json of the repo around `start` says "sandbox": "off". Always
     the main checkout's file, never the copy in a linked worktree, which its teammate
-    can write. No repo, no main checkout with a ledger, a broken file or any other
-    value: False (rk run sandboxes, the teammate-line rule holds)."""
+    can write. No repo, no main checkout with a ledger, a .git file that names no
+    folder, a broken file or any other value: False (rk run sandboxes, the
+    teammate-line rule holds)."""
     try:
         repo: Path = find_repo(start)
         git: Path = repo / ".git"
         if git.is_file():
             text: str = git.read_text(encoding="utf-8", errors="replace")
-            gitdir: Path = Path(text.partition("gitdir:")[2].strip())
-            if gitdir.parent.name == "worktrees":
+            gitdir: Path = repo / text.partition("gitdir:")[2].strip()
+            if gitdir.parent.name == "worktrees" or not gitdir.is_dir():
                 return False  # its main checkout has no ledger (_main_checkout)
         return read_config(repo).get("sandbox") == "off"
     except (LedgerError, OSError):

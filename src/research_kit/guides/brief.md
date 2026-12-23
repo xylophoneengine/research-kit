@@ -147,7 +147,7 @@ its task worktree's absolute path. Under `user commits` teammates share the work
 tree: the brief names no task worktree and only the form `rk run -- sh -c 'cd <folder>
 && <line>'`, so a script that writes into the repo comes to you.
 
-The user can switch this off: `"sandbox": "off"` in the main checkout's
+The user can switch this off: `{"sandbox": "off"}` in the main checkout's
 `pm/config.json` (set it only on the user's word; a teammate's file tools are refused
 that file). Then the guard passes a teammate's line on to the agent tool's own
 permission check, `rk run` starts nothing (one line, exit 126) and `rk task-brief`
@@ -155,8 +155,9 @@ writes the brief for it. It helps where `rk run` can only refuse: on Windows, an
 an agent tool whose own sandbox allows no second one inside. Given up: a teammate can
 write outside its own worktree wherever the tool allows it; rk itself no longer stops
 its `git push`, `git commit`, `git rebase` or package install (the tool's permission
-check does, or nothing does where the user has allowed such commands there; the brief
-still forbids them); and its permission prompts appear in its own window. The other rules hold: deletes, git
+check does, or nothing does where the tool runs such commands without asking, by
+default or because the user has allowed it; the brief still forbids them); and its
+permission prompts may appear in its own window. The other rules hold: deletes, git
 commands that lose work, ledger files, briefs.
 
 Under `orchestrator commits` and `integrator commits` commits are yours

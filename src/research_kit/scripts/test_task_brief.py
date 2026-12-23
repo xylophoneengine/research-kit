@@ -183,7 +183,7 @@ def test_the_brief_with_the_sandbox_switched_off() -> None:
                          "own permission check decides", "Never push, commit or install",
                          "rk itself no longer stops a `git push`, `git commit`, "
                          "`git rebase` or package install",
-                         "nothing does where the user has allowed such commands there",
+                         "nothing does where it runs such commands without asking",
                          "deletes and ledger files are refused as before",
                          "nothing stops a command that writes elsewhere"):
                 assert kept in off and kept not in on, (harness, policy, kept, off)
