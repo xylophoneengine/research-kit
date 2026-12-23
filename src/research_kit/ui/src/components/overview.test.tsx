@@ -141,7 +141,7 @@ describe("the strip", () => {
     expect(rows(v).length).toBe(1);
   });
 
-  test("questions put off for later are counted and lead to the list of them; `nothing` only without any", async () => {
+  test("questions put off for later are counted and lead to the list of all that is the user's; `nothing` only without any", async () => {
     server.story = story({ strip: strip({ put_off: 1 }) });
     const v = await open();
     expect(text(v, "[data-strip]")).toContain("1 question put off for later");
@@ -151,7 +151,7 @@ describe("the strip", () => {
     const w = await open();
     const link = w.getByRole("link", { name: "and 12 questions put off for later" });
     const r = parseRoute(link.getAttribute("href") ?? "");
-    expect([r.tab, r.type, r.owner, r.status]).toEqual(["list", ["deferred"], ["user"], null]); // null: what is open
+    expect([r.tab, r.type, r.owner, r.status]).toEqual(["list", [], ["user"], null]); // every type; null: what is open
   });
 
   test("no earlier visit, nothing written down, nothing happened: it says so", async () => {

@@ -26,7 +26,7 @@ const KEY = "rk-ui-overview-kinds"; // the strip's switches set by hand: {"<kind
 const ITEMS = 12; // items of the strip shown before "show more"
 const ROWS = 30; // decisions of a thread shown before "show more"
 const VIEW_KEY = "rk-ui-overview-stages"; // {"newest": bool, "open": ["S-n"]}
-const PUT_OFF = "#/list?type=deferred&owner=user"; // the user's questions for later, as the list shows them
+const MINE = "#/list?owner=user"; // all open entries of the user, of every type (D-704)
 
 // the switches set by hand; anything but an object of booleans counts as none
 function load(): Choice {
@@ -159,7 +159,8 @@ function StripView({ s, ids, now }: { s: Strip; ids: Set<string>; now: Date }) {
           )}
           {s.put_off > 0 && (
             <a
-              href={PUT_OFF}
+              href={MINE}
+              title="everything open that is yours, in the list"
               className={
                 "text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" +
                 (s.needs.length > 0 ? " block w-fit" : "")
