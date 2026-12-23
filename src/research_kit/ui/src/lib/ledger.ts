@@ -1014,10 +1014,14 @@ function pick(sel: string[], v: string): boolean {
 // work done but not landed; the red open badge does not count it)
 export const DEFAULT_STATUS = ["open", "running", "staged"];
 
-// the status filter in force: the chosen one, else on the list without a search text and
-// without an exact field the open list; null = every status
+// logged once and never open: the open list has none of them
+const NEVER_OPEN = ["decision", "event"];
+
+// the status filter in force: the chosen one, else on the list without a search text, an
+// exact field or a type that is never open the open list; null = every status
 export function statusFilter(r: Route): string[] | null {
-  return r.status ?? (r.tab === "list" && !r.q.trim() && !exactFields(r) ? DEFAULT_STATUS : null);
+  const asked = r.q.trim() || exactFields(r) || narrowed(r.type).some((t) => NEVER_OPEN.includes(t));
+  return r.status ?? (r.tab === "list" && !asked ? DEFAULT_STATUS : null);
 }
 
 // the search's order decides the list: a text, no chosen sort, and not "Match ids only"

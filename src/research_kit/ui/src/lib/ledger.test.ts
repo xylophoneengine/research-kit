@@ -1392,6 +1392,14 @@ describe("exact fields (T-559)", () => {
     expect(lib.statusFilter(route("#/list"))).toEqual(lib.DEFAULT_STATUS);
   });
 
+  test("a type that is never open (decision, event) shows all of its entries; a chosen status still counts", () => {
+    for (const q of ["type=event", "type=decision", "type=task,event"]) {
+      expect(lib.statusFilter(route(`#/list?${q}`))).toBeNull();
+    }
+    expect(lib.statusFilter(route("#/list?type=task"))).toEqual(lib.DEFAULT_STATUS);
+    expect(lib.statusFilter(route("#/list?type=event&status=open"))).toEqual(["open"]);
+  });
+
   test("the address there and back with odd characters; a bad date counts as none", () => {
     const r = { ...route("#/list"), commit: "a&b=c", file: "a b/#?.ts", linked: "T-1,%", from: "2026-12-01", to: "2026-12-22" };
     expect(route(formatRoute(r))).toEqual(r);
