@@ -633,6 +633,7 @@ ENTRIES: dict[str, str] = {
     "rk": "rk guide menu", "rk-init": "rk guide setup",
     "rk-add-kind": "rk guide setup", "rk-upgrade": "rk guide setup",
     "rk-sync": "rk guide sync", "rk-close": "rk guide close",
+    "rk-migrate": "rk guide migrate",  # new in 0.3.9, never a command file
     "rk-doctor": "rk doctor", "rk-viewer": "rk guide viewer",
     "s-comp": "rk guide compaction",
 }
@@ -757,15 +758,45 @@ def test_viewer_guide_in_every_tool() -> None:  # DB-288, A6
             assert s in flat, (h, s)
 
 
+def test_migrate_guide_in_every_tool() -> None:  # T-566
+    """What keeps an old record safe stands in the guide of every tool, and each `rk`
+    command it names exists."""
+    _, usage, _ = rk(["--help"])
+    known: set[str] = set(re.findall(r"\{([a-z,-]+)\}", usage)[0].split(","))
+    for h in caps.known():
+        out: str = rk(["guide", "migrate", "--for", h])[1]
+        flat: str = _flat(out)
+        for s in (
+            "each only with the user's yes", "Nothing is guessed", "0.3.9 or later",
+            "no copy directly into `pm/`", "They may stop after any part",
+            "A close call is `stays`", "nothing was written",
+            "these three can never be changed later",
+            "never guess a task from a date or a file", "no mass rewriting",
+            "Never edit `pm/ledger.jsonl` by hand",
+            # the two ways and the way back
+            "each one ends in `--repo <wt>`", "or it writes into the project's own ledger",
+            "stop and show it to the user", "Never check out the whole project",
+            "lines and checksums are equal", "after the user's yes, in the project's",
+            "After a later line never run it",
+            "Every entry made since the backup is lost",
+            "the question \"search model\" in `rk guide setup`",
+        ):
+            assert s in flat, (h, s)
+        assert out.count("Every rk call except `rk guide` ends in `--repo <wt>`") == 2, h
+        named: set[str] = set(re.findall(r"(?:`|xargs )rk ([a-z][a-z-]*)", out))
+        assert named and named <= known, (h, named - known)
+        assert ("`/rk-migrate`" in out) == (h == "claude-code"), h
+
+
 def test_menu_guide_in_every_tool() -> None:  # DB-288
     alias: str = (
         "Invoke the Skill tool with skill `research-kit:rk` and args: $ARGUMENTS")
     for h in caps.known():
         out: str = rk(["guide", "menu", "--for", h])[1]
         for s in ("init", "add-kind", "upgrade", "sync", "close", "prepare", "resume",
-                  "doctor", "viewer"):
+                  "doctor", "viewer", "migrate"):
             assert f"`{s}`" in out, (h, s)
-        for t in ("setup", "sync", "close", "compaction", "viewer"):
+        for t in ("setup", "sync", "migrate", "close", "compaction", "viewer"):
             assert f"`rk guide {t}`" in out, (h, t)
         assert "(hide it when `Mode: light` and no stage is open)" in out, h
         for s in (alias, "~/.claude/commands/rk.md", ".rk-alias-declined"):

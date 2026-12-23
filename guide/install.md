@@ -132,6 +132,10 @@ Then, in each repo, from a clean `git status`:
    or `rk reref OLD NEW` after you moved a file by hand).
 3. Log one decision that says what the update changed, and commit.
 
+A project begun with rk 0.2.x: say "bring the old ledger up to date" (command
+`rk-migrate`) instead. It includes these steps, shows what the ledger lacks for the
+overview and the search, and fills in the parts you pick from what the records hold.
+
 ## Windows
 
 `rk` and the hooks are built to run on Windows (tested in simulation, not yet on

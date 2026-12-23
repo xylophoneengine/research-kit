@@ -80,8 +80,11 @@ refusal that needs the user's yes tells them to run the line in their own termin
      `~/.claude/CLAUDE.md`?" yes (recommended) / no. Run `rk global-rules` (dry
      run) first; "up to date" = skip the question;
 <!-- /rk:for -->
-   - search model: "Download a search model for meaning-based search? (~25 MB,
-     CPU, local)" no (recommended) / yes. Run `rk semantic status` first: a
+   - search model: "Also search by meaning? It finds entries that use other words
+     than the search. A small model (~25 MB from huggingface.co, once per computer)
+     runs on this computer; no text leaves it." yes (recommended, also while there
+     are few entries: new ones go in by themselves) / no. The yes covers the
+     download. Run `rk semantic status` first: a
      first line starting `meaning-based search needs onnxruntime 1.32` means
      this machine cannot run it: show that line instead of asking. A `runtime:`
      line starting `meaning-based search needs onnxruntime, tokenizers and
@@ -94,7 +97,10 @@ refusal that needs the user's yes tells them to run the line in their own termin
 <!-- /rk:for -->
 2. Run `init <repo_dir> --kinds <k1,k2> --mode <full|light> --git <user|orchestrator|integrator> --pm <local|tracked>`. `integrator` needs `--pm local`; put the session name into the `Integrator:` line init writes. Exit 1 = already initialised (then `add-kind`, `upgrade` or `sync`) or unknown kind: tell the user, stop. `AGENTS.md` gets only the rules for the chosen policy, mode and pm setting. An existing repo switches policy with `sync <repo_dir> --git <policy> --write`, which changes the rules too; an edit of the appendix line alone does not.
    Search model yes: `rk semantic on --repo <repo_dir>`, show its last lines (an
-   install line for the `semantic` extra: the user runs it, word search works meanwhile).
+   install line for the `semantic` extra: the user runs it, word search works meanwhile;
+   then the same command again). rk came with pipx: that line would install a second rk, so
+   the user runs `pipx install --force` with the part of it in quotes instead. A later
+   upgrade keeps the extra.
 <!-- rk:for claude-code -->
    Global note yes: `rk global-rules --write`; never without that yes.
 <!-- /rk:for -->

@@ -305,6 +305,7 @@ Words after the name go with it, such as `stop` after `rk-viewer`.
 | `rk-add-kind <kind>` | Adds another project kind. |
 | `rk-upgrade` | Turns light mode into full mode. |
 | `rk-sync` | Updates `AGENTS.md` and the kind files after a kit update. |
+| `rk-migrate` | Brings a ledger from rk 0.2.x up to date: shows what is missing, then fills in the parts you pick. |
 | `rk-close` | Closes a stage (full mode) with the checklist and your sign-off. |
 | `rk-doctor` | Checks the ledger and its file references (read-only). |
 | `rk-viewer`, `rk-viewer stop` | Starts or stops the viewer. |

@@ -1,7 +1,7 @@
 # Menu: pick what the kit does next in this repo
 
 If the user's words already name an action (`init`, `add-kind`, `upgrade`, `sync`,
-`close`, `prepare`, `resume`, `doctor`, `viewer`), skip the menu and run it (step 4).
+`migrate`, `close`, `prepare`, `resume`, `doctor`, `viewer`), skip the menu and run it (step 4).
 
 1. Look at the repo first (nothing else yet): does `AGENTS.md` exist with a
    `<!-- research-kit:` stamp (or a legacy `<!-- paper-playbook:` stamp)? Read its
@@ -15,8 +15,9 @@ If the user's words already name an action (`init`, `add-kind`, `upgrade`, `sync
      close checklist on an open stage.
    - **Compaction handoff**: prepare before a compact, or resume after it.
 
-   Say with the question that `doctor` (check the ledger) and `viewer` (open the
-   ledger viewer) can be asked for by name.
+   Say with the question that `doctor` (check the ledger), `viewer` (open the
+   ledger viewer) and `migrate` (bring a ledger from rk 0.2.x up to date) can be asked
+   for by name.
 <!-- rk:for claude-code -->
 
    In the same AskUserQuestion call, ONLY if neither `~/.claude/commands/rk.md` nor
@@ -50,6 +51,7 @@ If the user's words already name an action (`init`, `add-kind`, `upgrade`, `sync
    |---|---|
    | `init`, `add-kind`, `upgrade` | `rk guide setup`, the part of that name |
    | `sync` | `rk guide sync` |
+   | `migrate` | `rk guide migrate` |
    | `close` | `rk guide close` |
    | `prepare`, `resume` | `rk guide compaction`, the part of that name |
    | `viewer` | `rk guide viewer` |
