@@ -2161,7 +2161,10 @@ def test_state_file_while_serving() -> None:
         # the state file is removed after the normal end; rk_path stays, one line
         assert list(state.iterdir()) == [state / "rk_path"]
         assert (state / "rk_path").read_text() == f"{RK_PY.resolve()}\n"
-        assert WINDOWS or state.stat().st_mode & 0o077 == 0  # created private
+        if WINDOWS:
+            print("left out: the state folder is private (no such modes on Windows)")
+        else:
+            assert state.stat().st_mode & 0o077 == 0  # created private
 
 
 def test_state_file_removed_on_sigterm() -> None:
@@ -2289,8 +2292,10 @@ def test_status_lists_live_viewers_only() -> None:
                 v.server_close()
         assert rc == 0 and err == "", (rc, err)
         assert out == f"{ports[0]}  {repo}\n", out
-        # Windows: rk cannot ask whether a pid lives, the file stays
-        assert WINDOWS or not (state / f"{ports[1]}.json").exists()
+        if WINDOWS:  # the file stays
+            print("left out: a dead viewer's file goes (rk cannot ask there who lives)")
+        else:
+            assert not (state / f"{ports[1]}.json").exists()
         for p in (ports[2], ports[3], 7, 8, 9):  # skipped, not removed
             assert (state / f"{p}.json").exists(), p
 
@@ -2434,8 +2439,9 @@ def test_state_write_unencodable_path() -> None:
         assert sorted(p.name for p in state.iterdir()) == ["51600.json", "rk_path"]
 
         # a text no encoding takes (a surrogate that is no escaped byte): None
-        # (the file names of Windows take it)
-        if not WINDOWS:
+        if WINDOWS:
+            print("left out: a surrogate no encoding takes (Windows names take it)")
+        else:
             with patched(STATE_DIR=state):
                 assert ui._write_in_state_dir("odd", "\ud800") is None
         assert sorted(p.name for p in state.iterdir()) == ["51600.json", "rk_path"]
@@ -2476,7 +2482,9 @@ def test_statusline() -> None:
         state: Path = tmp / "state"
         put_state(state, 51001, os.getpid(), str(repo))
         put_state(state, 51000, os.getpid(), str(repo))  # lowest wins
-        if not WINDOWS:  # rk cannot ask there whether a pid lives
+        if WINDOWS:
+            print("left out: a dead viewer is not shown (rk cannot ask who lives)")
+        else:
             put_state(state, 51002, dead_pid(), str(other))  # dead pid: not shown
         put_state(state, 51003, os.getpid(), str(other))
 

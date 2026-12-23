@@ -457,7 +457,9 @@ def test_windows_refs_stored_with_slashes() -> None:
                 code, out = lrun(repo, "set", "T-1", "--ref", bad)
                 assert code == 1 and "outside the repo" in out, (bad, out)
             assert L._rel_refs(repo, ["doi:10.1\\x"]) == ["doi:10.1\\x"]
-        if not stand.WINDOWS:
+        if stand.WINDOWS:
+            print("left out: a \\ or C: inside a file name (no Windows name holds one)")
+        else:
             assert L._posix_ref("a\\b") == "a\\b" and not L._outside("C:x.md")
         assert L._outside("../x.md") and not L._outside("pm/../pm/x.md")
 

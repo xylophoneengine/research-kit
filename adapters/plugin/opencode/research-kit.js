@@ -52,7 +52,8 @@ function run(event, stdin, cwd) {
     + "on PATH; install it or set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe";
   return new Promise((resolve) => {
     const env = { ...process.env, RK_HARNESS: "opencode", RK_PLUGIN_ROOT: ROOT };
-    const opts = { cwd, env, timeout: TIMEOUT_MS, maxBuffer: 1 << 20 };
+    // windowsHide: else each call may flash a console window on Windows
+    const opts = { cwd, env, timeout: TIMEOUT_MS, maxBuffer: 1 << 20, windowsHide: true };
     const child = execFile(bash || "bash", [LAUNCHER, event], opts, (err, stdout) => {
       if (!err) return resolve(stdout);
       const why = err.killed ? "timed out" : err.signal ?? `exit ${err.code}`;
