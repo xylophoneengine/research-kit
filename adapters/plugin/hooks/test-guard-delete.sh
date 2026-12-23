@@ -1355,7 +1355,7 @@ else
 fake() { # fake <args>: pid of a process whose command line holds the args
   python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
   local p=$! i=0
-  while [ $i -lt 50 ] && ! ps -o args= -p "$p" | grep -q -e "$1"; do sleep 0.1; i=$((i + 1)); done
+  while [ $i -lt 50 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
   echo "$p"
 }
 TP="$(fake --team-name t --agent-id m@t --agent-type general-purpose)"

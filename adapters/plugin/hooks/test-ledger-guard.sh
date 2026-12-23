@@ -76,7 +76,7 @@ CLAUDE_PROJECT_DIR="$R/paper/draft" deny_cases deny
 
 # pass: open task named, chat without DELIVERABLE, object message, other files, other tools
 t none Agent prompt $'You are sr1\nDELIVERABLE: x\nTASK: T-1'
-python3 -I "$RK" show T-1 --repo "$R" | grep -q '^status: running' ||
+grep -q '^status: running' <<<"$(python3 -I "$RK" show T-1 --repo "$R")" ||
   { echo "FAIL T-1 not running after a passing brief"; fail=1; }
 t none Agent prompt 'look up one fact, no brief'
 t none SendMessage message 'DONE, report at r.md'
@@ -218,7 +218,7 @@ done
 # tabs and CRLF in a brief: open T-3 passes (and runs), done T-2 is refused
 python3 -I "$RK" add task "crlf" --note n --desc d --repo "$R" >/dev/null
 t none Agent prompt $'\t\tDELIVERABLE: x\r\n\tTASK: T-3\r\n'
-python3 -I "$RK" show T-3 --repo "$R" | grep -q '^status: running' ||
+grep -q '^status: running' <<<"$(python3 -I "$RK" show T-3 --repo "$R")" ||
   { echo "FAIL T-3 not running after a CRLF/tab brief"; fail=1; }
 t deny SendMessage message $'DELIVERABLE: x\r\nTASK: T-2\r\n'
 
@@ -253,7 +253,7 @@ else
 fake() { # fake <args>: pid of a process whose command line holds the args
   python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
   local p=$! i=0
-  while [ $i -lt 50 ] && ! ps -o args= -p "$p" | grep -q -e "$1"; do sleep 0.1; i=$((i + 1)); done
+  while [ $i -lt 50 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
   echo "$p"
 }
 TP="$(fake --team-name t --agent-id m@t --agent-type general-purpose)"
@@ -284,7 +284,7 @@ s0=$SECONDS
 got="$(PATH="$SP:$PATH" mate "$TP" s-pane Agent prompt "DELIVERABLE: x"$'\n'"TASK: $SLOWT")"
 [ -z "$SLOWT" ] || [ -z "$got" ] ||
   { echo "FAIL a slow ps left rk unusable: the lead's brief got '$got'"; fail=1; }
-[ -n "$SLOWT" ] && python3 -I "$RK" show "$SLOWT" --repo "$R" | grep -q '^status: running' ||
+[ -n "$SLOWT" ] && grep -q '^status: running' <<<"$(python3 -I "$RK" show "$SLOWT" --repo "$R")" ||
   { echo "FAIL the brief after a slow ps did not start $SLOWT"; fail=1; }
 [ $((SECONDS - s0)) -le 15 ] ||
   { echo "FAIL a slow ps held the hook for $((SECONDS - s0)) s (ps is killed after 2 s)"; fail=1; }
@@ -306,7 +306,7 @@ mkdir -p "$M/pm" "$M/.git/worktrees/wt" "$W/pm"
 printf 'gitdir: %s/.git/worktrees/wt\n' "$M" > "$W/.git"
 (cd "$W" && python3 -I "$RK" add task "fresh in main" --note n --desc d >/dev/null)
 CLAUDE_PROJECT_DIR="$W" t none Agent prompt $'DELIVERABLE: x\nTASK: T-1'
-python3 -I "$RK" show T-1 --repo "$M" | grep -q '^status: running' ||
+grep -q '^status: running' <<<"$(python3 -I "$RK" show T-1 --repo "$M")" ||
   { echo "FAIL worktree brief did not run T-1 in the main ledger"; fail=1; }
 [ -s "$W/pm/ledger.jsonl" ] && { echo "FAIL worktree ledger copy was written"; fail=1; }
 CLAUDE_PROJECT_DIR="$W" t deny Edit file_path "$M/pm/ledger.jsonl"
@@ -325,7 +325,7 @@ if command -v git >/dev/null 2>&1; then
   python3 -I "$RK" add task "wt job" --note n --desc d --repo "$GM" >/dev/null
   [ ! -e "$GW/pm" ] || { echo "FAIL local-only worktree has a pm/"; fail=1; }
   CLAUDE_PROJECT_DIR="$GW" t none Agent prompt $'DELIVERABLE: x\nTASK: T-1'
-  python3 -I "$RK" show T-1 --repo "$GM" | grep -q '^status: running' ||
+  grep -q '^status: running' <<<"$(python3 -I "$RK" show T-1 --repo "$GM")" ||
     { echo "FAIL local-only worktree brief did not run T-1 in the main ledger"; fail=1; }
   CLAUDE_PROJECT_DIR="$GW" t deny Agent prompt $'DELIVERABLE: x\nTASK: T-9'
   CLAUDE_PROJECT_DIR="$GW" t deny Edit file_path "$GM/pm/ledger.jsonl"

@@ -105,7 +105,7 @@ def digest(suite: str, rc: int | None, seconds: int, text: str) -> list[str]:
     inside: bool = False
     ended: bool = suite.endswith(".sh") and rc is not None
     for line in lines:
-        if line.startswith("FAIL "):
+        if line.startswith(("FAIL ", "FAIL:")):
             blocks.append([line])
             inside = True
         elif re.match(
@@ -115,7 +115,7 @@ def digest(suite: str, rc: int | None, seconds: int, text: str) -> list[str]:
             ended = ended or " failed" in line
         elif inside:
             blocks[-1].append(line)
-    names: list[str] = [b[0][5:].split(":")[0][:80] for b in blocks]
+    names: list[str] = [b[0][5:].strip().split(":")[0][:80] for b in blocks]
     end: list[str] = []
     if not blocks or not ended:  # it died on the way: what it said last
         end = ["(it did not run to its end; its last lines)", *lines[-20:]]

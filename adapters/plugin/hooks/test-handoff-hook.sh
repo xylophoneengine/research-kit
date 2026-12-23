@@ -181,7 +181,7 @@ out="$(CLAUDE_PROJECT_DIR="$W2" bash "$H" start)"; has wt-local "fresh in main" 
 # answer (A5, DB-80): the submodule sits inside $M, so rk finds $M's ledger through the parent
 # folders; without the skip in _worktree_ledger this prints it, and the test fails.
 mkdir -p "$M/sub"; printf 'gitdir: ../.git/modules/sub\n' > "$M/sub/.git"
-( cd "$M/sub" && python3 -I "$RK" list ) | grep -q "fresh in main" ||
+grep -q "fresh in main" <<<"$(cd "$M/sub" && python3 -I "$RK" list)" ||
   { echo "FAIL submodule setup: rk cannot see the parent ledger (the test would prove nothing)"; fail=1; }
 out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" start)"; lacks submodule-local "fresh in main" "$out"
 out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" post)"; lacks submodule-local-post "fresh in main" "$out"
@@ -279,7 +279,7 @@ printf '# h\n' > "$K/handoff-2026-01-03-eeeeeeee.md"; touch -t 202601030000 "$K/
 printf '# h\n' > "$C/notes/handoff-2027-01-01.md"  # outside the folder: never found (DB-95)
 out="$(printf '%s' "$ina" | CLAUDE_PROJECT_DIR="$C" bash "$H" pre)"
 has tok-pre "Handoff file: $K/handoff-2026-01-02-01.md" "$out"
-ls "$K" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-01\.md$' || { echo "FAIL tok-pre: no auto-<stamp>-01.md in $K"; fail=1; }
+grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-01\.md$' <<<"$(ls "$K")" || { echo "FAIL tok-pre: no auto-<stamp>-01.md in $K"; fail=1; }
 out="$(printf '%s' "$ina" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"
 has tok-post "Handoff file: $K/handoff-2026-01-02-01.md" "$out"; has tok-post "-01.md. Read it next" "$out"
 lacks tok-post "-01.md; ledger lists" "$out"; has tok-post "Z; ledger lists" "$out"  # hunt finding 11
@@ -294,7 +294,7 @@ out="$(printf '%s' '{"session_id": "jjjjjjjj-hook-test"}' | CLAUDE_PROJECT_DIR="
 lacks tok-legacy-pre "handoff-2026-01-01.md" "$out"; has tok-legacy-pre "No handoff file exists for this session" "$out"
 out="$(CLAUDE_PROJECT_DIR="$C" bash "$H" pre)"  # no session id: the token-less file
 has tok-none "Handoff file: $K/handoff-2026-01-01.md" "$out"
-ls "$K" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z\.md$' || { echo "FAIL tok-none: no token-less auto file"; fail=1; }
+grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z\.md$' <<<"$(ls "$K")" || { echo "FAIL tok-none: no token-less auto file"; fail=1; }
 mv "$K/handoff-2026-01-01.md" "$C/notes/old-handoff.txt"
 out="$(printf '%s' "$inn" | CLAUDE_PROJECT_DIR="$C" bash "$H" post)"
 has tok-nofile "no handoff file of this session (handoff-YYYY-MM-DD-<token>.md, token: ffffffff)" "$out"
@@ -511,7 +511,7 @@ out="$(printf '%s' "$ing" | CLAUDE_PROJECT_DIR="$W2" bash "$H" post)"
 has wt-handoff "Handoff file: $WK/handoff-2026-01-05-gggggggg.md" "$out"
 out="$(printf '%s' "$ing" | CLAUDE_PROJECT_DIR="$W2" bash "$H" pre)"
 has wt-pre "Handoff file: $WK/handoff-2026-01-05-gggggggg.md" "$out"
-ls "$WK" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-gggggggg\.md$' || { echo "FAIL wt-pre: no auto file in the main checkout $WK"; fail=1; }
+grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-gggggggg\.md$' <<<"$(ls "$WK")" || { echo "FAIL wt-pre: no auto file in the main checkout $WK"; fail=1; }
 [ ! -e "$W2/pm" ] || { echo "FAIL wt-pre: a pm/ was made in the worktree $W2"; fail=1; }
 out="$(printf '%s' "$ing" | CLAUDE_PROJECT_DIR="$W2" bash "$H" post)"
 has wt-auto "State file written by this compact" "$out"; has wt-auto "$WK/auto-" "$out"
@@ -541,7 +541,7 @@ out="$(cj post ', "agent_id": "ajr1-1"')"; has trig-own "$(state)" "$out"; lacks
 fake() { # fake <args>: pid of a process whose command line holds the args
   python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
   local p=$! i=0
-  while [ $i -lt 50 ] && ! ps -o args= -p "$p" | grep -q -e "$1"; do sleep 0.1; i=$((i + 1)); done
+  while [ $i -lt 50 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
   echo "$p"
 }
 pj() { # pj <CLAUDE_PID> <mode> <more input>
@@ -638,7 +638,7 @@ printf '# h\n' > "$Q/pm/handoffs/compact/handoff-2026-01-04-S-1.md"
 inh='{"session_id": "hhhhhhhh-hook-test"}'
 out="$(printf '%s' "$inh" | CLAUDE_PROJECT_DIR="$Q" bash "$H" pre)"
 has tok-sn "Handoff file: $Q/pm/handoffs/compact/handoff-2026-01-04-S-1.md" "$out"
-ls "$Q/pm/handoffs/compact" | grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-S-1\.md$' || { echo "FAIL tok-sn: no auto-<stamp>-S-1.md"; fail=1; }
+grep -q '^auto-[0-9]\{8\}T[0-9]\{6\}Z-S-1\.md$' <<<"$(ls "$Q/pm/handoffs/compact")" || { echo "FAIL tok-sn: no auto-<stamp>-S-1.md"; fail=1; }
 # DB-113 F6: rk token fails (an older rk): the token falls back to the sid8
 P2="$(mktemp -d)/rk$X"
 cat > "${P2%/*}/stub.py" <<'EOF'

@@ -1696,12 +1696,19 @@ ROUNDS: int = 50
 def worker(repo: Path, k: int) -> int:
     """One session of test_concurrent_sync: append, open, query, mark. Prints
     how many of its opens fell back to memory."""
+    # the test reads "rk waits" as the sign that this process is at the lock: rk
+    # says it at once, and never gives up however long the others take to start
+    usual_s: float = ledger.LOCK_SAY_S
+    ledger.LOCK_SAY_S = 0.0
+    ledger.LOCK_MAX_S = math.inf
+    os.environ.pop("RK_HOOK_CALL", None)  # under a hook rk does not say it
     memory: int = 0
     for i in range(ROUNDS):
         put(repo, [
             add(i, f"T-{k}{i:03d}", "task", f"step {i} of plan {k}", "open",
                 note="n", sid=f"w{k}")
         ])
+        ledger.LOCK_SAY_S = usual_s  # only the first wait is the sign
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             rkindex.search(con, "splitting the ledgers of the plan")
@@ -1718,21 +1725,41 @@ def worker(repo: Path, k: int) -> int:
 
 def test_concurrent_sync() -> None:
     """R18: 4 processes append and query 50 times each; no exception
-    escapes; the index then equals a rebuild from scratch."""
+    escapes; the index then equals a rebuild from scratch. They start while this
+    process holds the ledger's lock: each must wait for it, and write nothing."""
     with repo_dir() as repo:
         fixture(repo)
-        procs: list[subprocess.Popen[str]] = [
-            subprocess.Popen(
-                [sys.executable, "-I", str(Path(__file__).resolve()), "--worker",
-                 str(repo), str(k)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            )
-            for k in range(1, WORKERS + 1)
-        ]
-        # apart: on a slow machine rk says on stderr that it waits for the lock
-        ends: list[tuple[int, str, str]] = [
-            (p.returncode, out, err) for p in procs for out, err in [p.communicate()]
-        ]
+        procs: list[subprocess.Popen[str]] = []
+
+        def while_locked(state: object) -> list[dict[str, object]]:
+            """Run by ledger.append under the lock; appends nothing itself."""
+            before: bytes = (repo / "pm" / "ledger.jsonl").read_bytes()
+            for k in range(1, WORKERS + 1):
+                procs.append(subprocess.Popen(
+                    [sys.executable, "-I", str(Path(__file__).resolve()),
+                     "--worker", str(repo), str(k)],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                ))
+            for p in procs:  # no lock: it runs to its end, and this reads ""
+                assert p.stderr is not None
+                said: str = p.stderr.readline()
+                assert said.startswith("rk waits for another rk"), (
+                    f"a writer did not wait for the ledger's lock: {said!r}"
+                )
+            assert (repo / "pm" / "ledger.jsonl").read_bytes() == before
+            return []
+
+        try:
+            ledger.append(repo, while_locked)
+            # apart: rk says on stderr that it waits for the lock
+            ends: list[tuple[int, str, str]] = [
+                (p.returncode, out, err)
+                for p in procs for out, err in [p.communicate()]
+            ]
+        finally:
+            for p in procs:
+                p.kill()  # nothing to do for one that has ended
+                p.wait()
         assert all(code == 0 for code, _, _ in ends), ends
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
