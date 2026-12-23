@@ -35,3 +35,5 @@ Guidelines:
 - Keep each shell command under 4000 characters: split long work into several
   calls, and put long text (notes, messages) in a file in your scratch
   folder.
+- In a repo with `pm/ledger.jsonl` read `rk guide helper` before your first shell
+  command: it says what you may run and what goes to the lead.

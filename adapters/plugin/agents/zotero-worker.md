@@ -51,3 +51,6 @@ Journal: keep an append-only, terse journal at the path the brief names
 (none named: `<scratchpad>/<your-name>-journal.md`, and say so); write
 an entry at start, after each batch, and at least every 20 minutes: what
 was done, keys touched, next step.
+
+In a repo with `pm/ledger.jsonl` read `rk guide helper` before your first shell
+command: it says what you may run and what goes to the lead.

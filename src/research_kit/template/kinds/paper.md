@@ -1,4 +1,4 @@
-<!-- research-kit-kind paper: 2026-12-23a -->
+<!-- research-kit-kind paper: 2026-12-23b -->
 # Kind: paper
 
 Rules for writing a research paper: literature, writing stages, citations. They add to the core `AGENTS.md`; they never relax it. Stage folders are `pm/stages/NN-paper-<topic>/` (full mode); in light mode the stage table is a checklist only. Placeholder `<ID>` = paper id from the appendix.
@@ -108,7 +108,7 @@ Rules to paste into every brief that touches the manager (the guide has the proc
 
 ### P5.3 Retrieval ladder (every fetch brief)
 
-A teammate may search and download by itself with a script in a temp folder, started as one plain line (`python3 <temp folder>/search.py`, may pipe into grep, head, tail, wc); the script writes its results and files into the temp folder itself (no `>` on the line, no `cd ... &&` before it). Not through `rk run`: no network there. The tool's own permission check may still ask. The lead reads such a script once before its first run, and keeps keys, daily quotas, `curl` lines, the browser, scripts in the project folder and moving files into the project (`paper/library/pdfs/`); a teammate hands those and the copy lines to the lead (core 1).
+A teammate searches and downloads by itself with a script in a temp folder (`rk guide helper`, Network; put that line into the brief); it hands the copy, curl and move lines to the lead (core 1).
 1. Reference manager first (lookup by the row's manager key when it has one, else by DOI then title across all libraries; children check; if a PDF child exists, copy it from manager storage, never fetch). Reads never gated, writes are.
 2. Unpaywall / publisher OA link: a teammate by temp-folder script, the lead also via curl.
 3. Browser automation (downloads land in `~/Downloads`; move into `paper/library/pdfs/`).
