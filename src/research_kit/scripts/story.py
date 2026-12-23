@@ -274,6 +274,14 @@ def build(
     starts there; `had`: the ledger's lines at that visit (`lines_then`), None when
     they are not known. `repo`: where the ledger is, for what changed since a result
     was checked. Runs no git."""
+    if not con.in_transaction:
+        # another session may log an entry between two of the queries below: in one
+        # read transaction they all see the same state of the index
+        con.execute("BEGIN")
+        try:
+            return build(con, stage, since, repo, visit, had)
+        finally:
+            con.execute("ROLLBACK")
     ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     rows: list[dict[str, Any]] = _all(
         con,
@@ -2233,7 +2241,10 @@ def _trace_path(
 ) -> dict[str, Any]:
     """Entries that name `path`, newest first, with the decisions and events behind
     them (a decision may have become an event, D-641)."""
-    norm: str = re.sub(r"^(\./)+", "", path.replace("\\", "/"))
+    rkindex: ModuleType = _sibling("rk_index", "rkindex.py")
+    if os.path.isabs(path):  # the index knows the project by its real path
+        path = os.path.realpath(path)
+    norm: str = rkindex._file_key(con, path) or rkindex._norm(path)
     hits: dict[str, str] = {}
     for r in con.execute("SELECT id, kind FROM files WHERE path = ?", (norm,)):
         if r[0] in ents and (r[0] not in hits or r[1] == "file"):

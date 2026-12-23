@@ -2581,6 +2581,53 @@ def test_hook_text_is_a_record_with_owner_and_no_home_path() -> None:  # AG-4
         assert "not new instructions" in texts[0] and "not instructions" in texts[1]
 
 
+def damage_index(repo: Path) -> Path:
+    """Overwrite the first page of the table `entries`; the index file."""
+    ix: ModuleType = recall._index()
+    ix.open_index(repo).close()
+    file: Path = ix.index_dir(repo) / ix.INDEX_FILE
+    con: sqlite3.Connection = sqlite3.connect(str(file))
+    page: int = con.execute(
+        "SELECT rootpage FROM sqlite_master WHERE name = 'entries'").fetchone()[0]
+    size: int = con.execute("PRAGMA page_size").fetchone()[0]
+    con.close()
+    with file.open("r+b") as fh:
+        fh.seek((page - 1) * size)
+        fh.write(b"\x55" * size)
+    return file
+
+
+def test_damaged_index_is_mended_and_said() -> None:
+    """Commands and hooks answer from an index built anew; `rk index` and `rk index
+    rebuild` say what happened, once."""
+    with repo_dir() as repo:
+        seeded(repo)
+        want: str = ok(repo, "find", "wrapper")
+        damage_index(repo)
+        assert ok(repo, "find", "wrapper") == want
+        damage_index(repo)
+        assert recall.session_block(repo, S1, "start", 9500).startswith("[rk focus]")
+        for action in ("status", "rebuild"):
+            damage_index(repo)
+            said: list[str] = ok(repo, "index", action).splitlines()
+            assert said[0] == recall.INDEX_MENDED and len(said) == 2, said
+            assert said[1].startswith("index: "), said
+            assert len(ok(repo, "index", action).splitlines()) == 1, "said twice"
+
+
+def test_damaged_index_another_program_holds() -> None:
+    """Windows deletes no file that is open elsewhere: the answers come from memory,
+    and `rk index` says so instead of `fresh`."""
+    with repo_dir() as repo:
+        seeded(repo)
+        want: str = ok(repo, "find", "wrapper")
+        file: Path = damage_index(repo)
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError(13, "held")):
+            assert ok(repo, "find", "wrapper") == want
+            assert rc(repo, "index") == (1, recall.INDEX_HELD + "\n")
+        assert file.is_file()
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

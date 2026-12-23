@@ -151,6 +151,16 @@ VERBS: dict[str, str] = {
 }
 # the `semantic` key on the in-memory index: no vectors there (arch3 m5)
 IN_MEMORY: str = "the index is in memory (no writable index folder)"
+# rk index on a damaged file
+INDEX_MENDED: str = (
+    "index: the file was damaged; rk deleted it and built it anew from the ledger, "
+    "which was not touched; nothing to do"
+)
+INDEX_HELD: str = (
+    "index: the file is damaged and rk cannot delete it (another program has it open, "
+    "or the folder is read-only); nothing was written and searches work, but slower; "
+    "close the other sessions and the viewer, then run rk index"
+)
 # rk find with vectors missing: the word answer, and this (D-349)
 PARTIAL: str = "{fresh} of {n} entries embedded (rk index --embed)"
 # rkindex.SemanticProvider: (query, [(id, text)]) -> [(id, cosine)]
@@ -1496,8 +1506,14 @@ def _cmd_index(a: argparse.Namespace) -> int:
                 pass  # something else lives there: leave it
         print("index: dropped" if gone else "index: nothing to drop")
         return 0
+    damaged: bool = ix.damaged(repo)  # asked first: opening the index mends it
     con: sqlite3.Connection = ix.open_index(repo, sync=False)
     try:
+        if damaged and ix.is_memory(con):
+            print(INDEX_HELD)
+            return 1
+        if damaged:
+            print(INDEX_MENDED)
         t0: float = time.monotonic()
         if a.action == "rebuild":
             ix.rebuild(con, repo)

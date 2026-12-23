@@ -225,7 +225,7 @@ def test_index_dir_rule() -> None:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert Path(db_file(con)).resolve() == (base / key / "index.sqlite")
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 13
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 14
             # 3: denied wordings are no link (crit1 N1); 4: a denial anywhere in
             # the clause, narrower "no longer" and "was D-n" (DB-138); 5: "instead
             # of", e.g., questions, conditions, quotes (DB-139..DB-143); 6: one
@@ -237,7 +237,8 @@ def test_index_dir_rule() -> None:
             # 11: vectors table, kept like shown
             # 12: because and rejected of a decision are searched
             # 13: the line numbers go by the times of the lines (D-655)
-            assert rkindex.SCHEMA == 13
+            # 14: a # in a folder name stays in the path of a ref
+            assert rkindex.SCHEMA == 14
             if os.name == "posix":
                 assert (base / key).stat().st_mode & 0o777 == 0o700
         finally:
@@ -1128,7 +1129,7 @@ def test_search_reads_because_and_rejected() -> None:
             con = rkindex.open_index(repo)
             try:
                 assert ids(rkindex.search(con, "harbour")) == ["D-6"], fts
-                assert con.execute("PRAGMA user_version").fetchone()[0] == 13
+                assert con.execute("PRAGMA user_version").fetchone()[0] == 14
             finally:
                 con.close()
 
@@ -1744,6 +1745,115 @@ def test_concurrent_sync() -> None:
             fell: int = sum(int(out) for _, out in ends)
             print(f"  ({marks} of {WORKERS * ROUNDS} marks kept, {fell} opens "
                   "fell back to memory)")
+        finally:
+            con.close()
+
+
+# ---- a damaged file, and paths with a # ---------------------------------------
+
+
+def damage(file: Path, table: str) -> None:
+    """Overwrite the first page of `table` in a closed index file."""
+    con: sqlite3.Connection = sqlite3.connect(str(file))
+    try:
+        page: int = con.execute(
+            "SELECT rootpage FROM sqlite_master WHERE name = ?", (table,)
+        ).fetchone()[0]
+        size: int = con.execute("PRAGMA page_size").fetchone()[0]
+    finally:
+        con.close()
+    with file.open("r+b") as fh:
+        fh.seek((page - 1) * size)
+        fh.write(b"\x55" * size)
+
+
+def test_damaged_table_is_built_anew() -> None:
+    """A page that cannot be read, in any table: the next open deletes the file and
+    builds it once more, on disk, and every reader gets the ledger's rows."""
+    with repo_dir() as repo:
+        fixture(repo)
+        want: dict[str, list[tuple[object, ...]]] = fresh_dump(repo)
+        file: Path = rkindex.index_dir(repo) / "index.sqlite"
+        rkindex.open_index(repo).close()
+        tables: list[str] = ["entries", "links", "files", "events", "shown", "vectors"]
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        if rkindex.backend(con) == "fts5":
+            tables += ["fts_data", "fts_content"]
+        con.close()
+        bad: list[str] = []
+        for table in tables:
+            damage(file, table)
+            con = rkindex.open_index(repo)
+            try:
+                rkindex.mark_shown(con, S1, ["e:D-2"])
+                if (
+                    rkindex.is_memory(con) or dump(con) != want
+                    or ids(rkindex.search(con, "splitting the ledgers"))[:1] != ["D-2"]
+                    or rkindex.shown(con, S1, ["e:D-2"]) != {"e:D-2"}
+                ):
+                    bad.append(table)
+            except sqlite3.DatabaseError as e:
+                bad.append(f"{table} ({e})")
+            finally:
+                con.close()
+                file.unlink()  # the next table starts from a sound file
+                rkindex.open_index(repo).close()
+        assert not bad, bad
+
+
+def test_busy_index_is_not_deleted() -> None:
+    """Another session writes: its lock is no damage, the file and its marks stay."""
+    with repo_dir() as repo:
+        fixture(repo)
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        rkindex.mark_shown(con, S1, ["e:D-2"])
+        file: Path = Path(db_file(con))
+        con.close()
+        before: int = file.stat().st_ino
+        other: sqlite3.Connection = sqlite3.connect(str(file), isolation_level=None)
+        try:
+            for lock in ("BEGIN IMMEDIATE", "BEGIN EXCLUSIVE"):
+                for mode in ("WAL", "DELETE"):  # DELETE: here readers wait as well
+                    other.execute(f"PRAGMA journal_mode = {mode}")
+                    other.execute(lock)
+                    assert not rkindex.damaged(repo), (lock, mode)
+                    rkindex.open_index(repo).close()
+                    other.execute("ROLLBACK")
+        finally:
+            other.close()
+        assert file.stat().st_ino == before
+        con = rkindex.open_index(repo)
+        try:
+            assert rkindex.shown(con, S1, ["e:D-2"]) == {"e:D-2"}
+        finally:
+            con.close()
+
+
+def test_hash_in_a_path() -> None:
+    """A # in a folder name is part of the path; only one in the last part starts an
+    anchor, and there a file of that whole name comes first."""
+    with repo_dir() as repo:
+        put(repo, [
+            add(0, "S-1", "stage", "01-software-alpha", "open", stage=""),
+            add(1, "D-1", "decision", "indent by four", "done",
+                refs=["src/C#/main.cs:12", "src/C#/notes.md#indent"]),
+            add(2, "D-2", "decision", "one class per file", "done"),
+            add(3, "T-1", "task", "build", "done", links=["D-2"],
+                files=[frow("src/C#/main.cs"), frow("docs/F#.md")]),
+            add(4, "D-3", "decision", "another folder", "done", refs=["src/C#/b.cs"]),
+        ])
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            refs: list[str] = [r["path"] for r in con.execute(
+                "SELECT path FROM files WHERE kind = 'ref' ORDER BY path")]
+            assert refs == ["src/C#/b.cs", "src/C#/main.cs", "src/C#/notes.md"], refs
+            for path in ("src/C#/main.cs", "src/C#/main.cs#L3", "src/C#/main.cs:3",
+                         str(repo / "src/C#/main.cs")):
+                got: list[str] = ids(rkindex.about_file(con, path))
+                assert sorted(got) == ["D-1", "D-2"], (path, got)
+            assert ids(rkindex.about_file(con, "docs/F#.md")) == ["D-2"]
+            assert ids(rkindex.search(con, "look at docs/F#.md now"))[:1] == ["T-1"]
+            assert ids(rkindex.search(con, "look at src/C#/b.cs#top"))[:1] == ["D-3"]
         finally:
             con.close()
 

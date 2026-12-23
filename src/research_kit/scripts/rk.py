@@ -449,8 +449,11 @@ def _install_hook(repo_dir: Path) -> None:
         print(line)
 
 
-ledger: ModuleType = _load_sibling("rk_ledger", "ledger.py")
-STAMP_RE: re.Pattern[str] = ledger.STAMP_RE  # one pattern for sync and doctor
+# Not for a hook: it runs on every Bash and Edit, most of them need no ledger, and
+# ledger.py is the largest file to load. `main` hands a hook to hook.py before anything
+# here uses `ledger`; hook.py loads it through LOAD for the rules that ask it.
+if sys.argv[1:2] != ["hook"]:
+    ledger: ModuleType = _load_sibling("rk_ledger", "ledger.py")
 
 
 def _harness() -> str:
@@ -463,8 +466,45 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _read_own(path: Path) -> str:
+    """A file that is the user's, "" when there is none, so that `_write` gives back
+    every byte: its line ends stay as they are, and a byte that is not UTF-8 becomes a
+    stand-in character."""
+    if not path.exists():
+        return ""
+    return path.read_bytes().decode("utf-8", "surrogateescape")
+
+
+def _line_end(text: str) -> str:
+    """How the first line of `text` ends: \\r\\n or \\n."""
+    return "\r\n" if text.partition("\n")[0].endswith("\r") else "\n"
+
+
 def _write(path: Path, text: str) -> None:
-    ledger.write_utf8(path, text)
+    """`text` as UTF-8 on every OS. A file whose lines end in \\r\\n keeps that (`_read`
+    does not show it); a new file gets \\n."""
+    if "\r\n" not in text and _line_end(_read_own(path)) == "\r\n":
+        text = text.replace("\n", "\r\n")
+    path.write_bytes(text.encode("utf-8", "surrogateescape"))
+
+
+def _cannot_start(repo_dir: Path, local: bool) -> bool:
+    """True, and one line says why, when a file of the user's that rk adds a block to
+    cannot be read. Asked before the first write: no command stops halfway."""
+    files: list[Path] = [
+        repo_dir / name for name in (".gitignore", ".gitattributes", "CLAUDE.md")
+    ]
+    exclude: Path | None = ledger.git_exclude_file(repo_dir) if local else None
+    if exclude is not None:
+        files.append(exclude)
+    for path in files:
+        try:
+            _read_own(path)
+        except OSError as e:
+            print(f"error: {path} cannot be read ({e.strerror}); nothing was written; "
+                  "make it a file you can read, or move it away, and run this again")
+            return True
+    return False
 
 
 def _utf8_stdio() -> None:
@@ -498,7 +538,7 @@ def split(text: str, name: str) -> tuple[str, str]:
 
 
 def stamp(text: str) -> str:
-    m: re.Match[str] | None = STAMP_RE.search(text)
+    m: re.Match[str] | None = ledger.STAMP_RE.search(text)
     return m.group(1) if m else "none"
 
 
@@ -528,7 +568,7 @@ def _own_lines(
     a new version or another setup is not a dropped rule."""
     return [
         ln for ln in dropped_lines(template, repo, name, extra)
-        if not STAMP_RE.search(ln) and not ledger.WRITTEN_RE.fullmatch(ln)
+        if not ledger.STAMP_RE.search(ln) and not ledger.WRITTEN_RE.fullmatch(ln)
     ]
 
 
@@ -718,16 +758,18 @@ def set_kinds(appendix: str, kinds: list[str]) -> str:
 
 
 def _marked_block(old: str, start: str, lines: list[str]) -> str:
-    """`old` with the block start..GI_END added once or refreshed in place."""
-    block: str = "\n".join([start, *lines, GI_END]) + "\n"
+    """`old` with the block start..GI_END added once or refreshed in place, in the line
+    ends of `old`."""
+    eol: str = _line_end(old)
+    block: str = eol.join([start, *lines, GI_END]) + eol
     pat: re.Pattern[str] = re.compile(
-        rf"^{re.escape(start)}$.*?^{re.escape(GI_END)}$\n?", re.M | re.S
+        rf"^{re.escape(start)}\r?$.*?^{re.escape(GI_END)}\r?$\n?", re.M | re.S
     )
     if pat.search(old):
         return pat.sub(lambda _m: block, old, count=1)
     if old and not old.endswith("\n"):
-        old += "\n"
-    return old + ("\n" if old else "") + block
+        old += eol
+    return old + (eol if old else "") + block
 
 
 def gitignore_text(old: str) -> str:
@@ -747,7 +789,7 @@ def _exclude_state(repo_dir: Path) -> tuple[Path, str, str] | None:
     prefix: str | None = ledger.git_prefix(repo_dir)  # anchors the lines (D-76)
     if path is None or prefix is None:
         return None
-    old: str = _read(path) if path.exists() else ""
+    old: str = _read_own(path)
     anchor: str = re.sub(r"([\\*?\[\]])", r"\\\1", prefix)  # glob characters
     lines: list[str] = [f"/{anchor}{ln}" for ln in _EXCL_LINES]
     return path, old, _marked_block(old, _excl_start(prefix), lines)
@@ -792,7 +834,7 @@ def _config_text(cfg: dict[str, object], pm: str) -> str:
 def ensure_gitignore(repo_dir: Path) -> bool:
     """Add or refresh the research-kit block in .gitignore; True if changed."""
     path: Path = repo_dir / ".gitignore"
-    old: str = _read(path) if path.exists() else ""
+    old: str = _read_own(path)
     new: str = gitignore_text(old)
     if new == old:
         return False
@@ -810,17 +852,19 @@ def compact_text(
     start: str = CB_START,
     end: str = CB_END,
 ) -> str:
-    """`old` with the marked template block added once or refreshed."""
+    """`old` with the marked template block added once or refreshed, in the line ends
+    of `old`."""
+    eol: str = _line_end(old)
     body: str = _read(TEMPLATE_DIR / tpl).rstrip("\n")
-    block: str = f"{start}\n{body}\n{end}\n"
+    block: str = f"{start}\n{body}\n{end}\n".replace("\n", eol)
     pat: re.Pattern[str] = re.compile(
-        rf"^{re.escape(start)}$.*?^{re.escape(end)}$\n?", re.M | re.S
+        rf"^{re.escape(start)}\r?$.*?^{re.escape(end)}\r?$\n?", re.M | re.S
     )
     if pat.search(old):
         return pat.sub(lambda _m: block, old, count=1)
     if not old:
         return block
-    sep: str = "\n" if old.endswith("\n") else "\n\n"
+    sep: str = eol if old.endswith("\n") else eol * 2
     return f"{old}{sep}{block}"
 
 
@@ -828,7 +872,7 @@ def ensure_block(
     path: Path, name: str, tpl: str, start: str, end: str, write: bool
 ) -> tuple[bool, str]:
     """Add/refresh a marked block in `path`; (changed, unified diff)."""
-    old: str = _read(path) if path.exists() else ""
+    old: str = _read_own(path)
     new: str = compact_text(old, tpl, start, end)
     if new == old:
         return False, ""
@@ -1000,6 +1044,8 @@ def cmd_init(
     if pm == "local" and ledger.git_tracked(repo_dir, "pm/"):
         print(_REFUSAL)
         return 1
+    if _cannot_start(repo_dir, local):
+        return 1
     template: str = _read(TEMPLATE_DIR / "AGENTS.md")
     head, app = split(template, "template")
     app = set_field(app, "Mode", mode)
@@ -1066,6 +1112,8 @@ def cmd_add_kind(repo_dir: Path, kind: str) -> int:
     if not _kind_template(kind).exists():
         print(f"template missing for kind '{kind}'")
         return 1
+    if _cannot_start(repo_dir, cfg["pm"] == "local"):
+        return 1
     _write(repo_dir / "AGENTS.md", head + set_kinds(app, [*kinds, kind]))
     kpath: Path = repo_dir / "pm" / "kinds" / f"{kind}.md"
     if kpath.exists():
@@ -1097,6 +1145,8 @@ def cmd_upgrade(repo_dir: Path) -> int:
     if now["git"] == "integrator" and cfg["pm"] != "local":  # as init and sync do
         print(f"{_INTEGRATOR_APPENDIX_REFUSAL} (both are flags of: sync {repo_dir})")
         return 1
+    if _cannot_start(repo_dir, cfg["pm"] == "local"):
+        return 1
     app = set_field(app, "Mode", "full")
     template: str = _read(TEMPLATE_DIR / "AGENTS.md")
     # the kit's own text of this version, unedited: it can be written anew
@@ -1124,7 +1174,7 @@ def _diff(old: str, new: str, name: str) -> str:
     )
     if not out and old != new:  # splitlines drops line ends: DB-96
         return f"{name}: whitespace-only change (line endings or final newline)"
-    return out
+    return out.encode("utf-8", "replace").decode("utf-8")  # `_read_own`: ? prints
 
 
 def cmd_sync(
@@ -1161,6 +1211,8 @@ def cmd_sync(
         return 1
     if pm == "local" and ledger.git_tracked(repo_dir, "pm/"):
         print(_REFUSAL)
+        return 1
+    if _cannot_start(repo_dir, local):
         return 1
     template: str = _read(TEMPLATE_DIR / "AGENTS.md")
     writes: dict[Path, str] = {}
@@ -1243,19 +1295,19 @@ def cmd_sync(
                 print(f"\n== {_EXCL_LABEL} == research-kit block added/refreshed")
         for name in (".gitignore", ".gitattributes"):  # only to find a 0.2.5 block
             f: Path = repo_dir / name
-            if (f.exists() and GI_START in _read(f).splitlines()
+            if (GI_START in _read_own(f).splitlines()
                     and ledger.git_tracked(repo_dir, name)):
                 print(f"\nnote: {name} holds a research-kit block; remove it by hand")
     else:
         gi: Path = repo_dir / ".gitignore"
-        gi_old: str = _read(gi) if gi.exists() else ""
+        gi_old: str = _read_own(gi)
         gi_new: str = gitignore_text(gi_old)
         if gi_new != gi_old:
             writes[gi] = gi_new
             print("\n== .gitignore == research-kit block added/refreshed")
 
         ga: Path = repo_dir / ".gitattributes"
-        ga_old: str = _read(ga) if ga.exists() else ""
+        ga_old: str = _read_own(ga)
         ga_new: str = compact_text(ga_old, "gitattributes", GI_START, GI_END)
         if ga_new != ga_old:
             writes[ga] = ga_new
@@ -1264,9 +1316,8 @@ def cmd_sync(
         if pm == "tracked" and cfg["pm"] == "local":  # the switch back
             old_excl: Path | None = ledger.git_exclude_file(repo_dir)
             prefix: str | None = ledger.git_prefix(repo_dir)
-            if (old_excl is not None and prefix is not None and old_excl.exists()
-                    and _excl_start(prefix)
-                    in _read(old_excl).splitlines()):
+            if (old_excl is not None and prefix is not None
+                    and _excl_start(prefix) in _read_own(old_excl).splitlines()):
                 print(f"\nnote: {_EXCL_LABEL} holds a research-kit block; "
                       "remove it by hand")
 
@@ -1274,7 +1325,7 @@ def cmd_sync(
     # CLAUDE.md is Claude Code's: only it gets one made. An existing one is repointed
     # under any harness, since the migration below is written once (T6 m1)
     claude_code: bool = _harness() == "claude-code"
-    ptr_old: str = claude.read_bytes().decode() if claude.exists() else ""
+    ptr_old: str = _read_own(claude)
     ptr_new: str = repoint_paper_readme(ptr_old) if legacy else ptr_old
     if ptr_new != ptr_old:
         print(f"\n== CLAUDE.md == pointer {LEGACY_README} -> {NEW_README}\n"
@@ -1319,7 +1370,7 @@ def cmd_sync(
         return 2
     _create(dirs, files)
     if ptr_changed:
-        claude.write_bytes(ptr_new.encode())  # bytes: other lines stay identical
+        _write(claude, ptr_new)  # every other line stays identical
         print("wrote CLAUDE.md (pointer)")
     if compact_changed:
         ensure_compact_block(repo_dir, True)
@@ -1449,7 +1500,9 @@ def _drop_who(argv: list[str]) -> list[str]:
     task-brief and the note and inbox writes parse it themselves. Kept, so an error
     as before: a --who before the command, one without a name, and all after `--`
     (`rk run`'s command)."""
-    if not argv or argv[0].startswith("-") or argv[0] in (
+    if not argv or argv[0].startswith("-"):
+        return argv
+    if argv[0] != "hook" and argv[0] in (  # for a hook ledger.py is not loaded
         *ledger.COMMANDS, *RECALL_COMMANDS, "task-brief", "trail"
     ):
         return argv
@@ -1468,9 +1521,9 @@ def _drop_who(argv: list[str]) -> list[str]:
     return out + argv[end:]
 
 
-# whose stderr the user does not read: a hook, what the hooks call (they show it on
-# stdout, session.py), and another program's output or a refusal text
-UNTOLD_BY: tuple[str, ...] = ("hook", "run", "brief-check", "--version")
+# whose stderr the user does not read: what the hooks call (they show it on stdout,
+# session.py), and another program's output or a refusal text
+UNTOLD_BY: tuple[str, ...] = ("run", "brief-check", "--version")
 
 
 def _tell(repo: Path | None, argv: list[str]) -> None:
@@ -1489,9 +1542,12 @@ def _tell(repo: Path | None, argv: list[str]) -> None:
 def main() -> int:
     """One rk command. A second ledger file that a cloud service left is joined first
     (D-646, ledger.join_copies). A number that two computers used for different
-    entries is repaired on the way (D-642, ledger.mended)."""
-    outer: bool = not ledger.REPAIR  # not a command that runs within another
+    entries is repaired on the way (D-642, ledger.mended). A hook does none of this: it
+    has its own session id in its input and goes to hook.py at once."""
     argv: list[str] = sys.argv[1:]
+    if argv[:1] == ["hook"]:
+        return _load_sibling("rk_hook", "hook.py").main(_drop_who(argv)[1:])
+    outer: bool = not ledger.REPAIR  # not a command that runs within another
     repo: Path | None = None
     if outer and argv and argv[0] not in UNTOLD_BY:
         repo = _ledger_repo(argv)
@@ -1511,12 +1567,9 @@ def _main(joins: Path | None) -> int:
     if sys.argv[1:] == ["--version"]:  # I1, R7: the hook compares it with plugin.json
         print(f"rk {ledger.kit_version()}")
         return 0
-    if sys.argv[1:2] != ["hook"]:  # a hook has its own session id in its input
-        _vibe_session_env()
+    _vibe_session_env()
     if joins is not None:
         ledger.MENDED.extend(ledger.join_copies(joins))
-    if len(sys.argv) > 1 and sys.argv[1] == "hook":  # the hooks' one entry (D-421)
-        return _load_sibling("rk_hook", "hook.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in SESSION_COMMANDS:  # I4, I5: the hooks'
         return _session().main(sys.argv[1:], _inproc)
     if len(sys.argv) > 1 and sys.argv[1] == "caps":  # W6: the capability files

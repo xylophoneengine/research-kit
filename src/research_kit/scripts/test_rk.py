@@ -3135,6 +3135,128 @@ def test_every_command_takes_who() -> None:  # DB-287
         assert (repo / "pm" / "ledger.jsonl").read_bytes() == before
 
 
+# ---- the user's bytes, and what a hook call loads -------------------------------
+
+# not UTF-8 (Latin-1), \r\n line ends, one line that ends in \n alone
+ODD: bytes = b"# caf\xe9\r\nbuild/\r\nmixed\nlast\r\n"
+
+
+def crlf_only(block: bytes) -> bool:
+    return bool(block) and block.count(b"\n") == block.count(b"\r\n")
+
+
+def test_files_that_are_not_utf8_or_have_crlf_keep_their_bytes() -> None:
+    """init, sync --write and add-kind change only the lines rk owns, which get the
+    line ends of the file; what they print is text a terminal can show."""
+    for pm in ("tracked", "local"):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = setup(Path(d))
+            _g(repo, "init", "-q")
+            files: list[Path] = [repo / "CLAUDE.md"] + (
+                [_excl(repo)] if pm == "local"
+                else [repo / ".gitignore", repo / ".gitattributes"]
+            )
+            for f in files:
+                f.parent.mkdir(exist_ok=True)
+                f.write_bytes(ODD)
+            code, out = run(rk.cmd_init, repo, ["paper"], "full", "user", pm)
+            assert code == 0, out
+            made: dict[Path, bytes] = {f: f.read_bytes() for f in files}
+            for f, raw in made.items():
+                assert raw.startswith(ODD) and crlf_only(raw[len(ODD):]), (f, raw)
+            assert "up to date" in run(rk.cmd_sync, repo, True, False)[1]
+            for f, raw in made.items():  # a stray line in rk's block, the user's below
+                lines: list[bytes] = raw[len(ODD):].splitlines(keepends=True)
+                lines.insert(-1, b"stray\r\n")
+                f.write_bytes(ODD + b"".join(lines) + ODD)
+            code, out = run(rk.cmd_sync, repo, True, False)
+            assert code == 0 and out.encode("utf-8"), out
+            for f, raw in made.items():
+                assert f.read_bytes() == raw + ODD, (f, f.read_bytes())
+            assert run(rk.cmd_add_kind, repo, "software")[0] == 0
+            for f, raw in made.items():
+                assert f.read_bytes() == raw + ODD, f
+
+
+def test_sync_keeps_the_crlf_of_agents_md() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = setup(Path(d))
+        assert run(rk.cmd_init, repo, ["paper"], "full", "user")[0] == 0
+        agents: Path = repo / "AGENTS.md"
+        old: bytes = (agents.read_bytes() + b"my rule\n").replace(b"\n", b"\r\n")
+        agents.write_bytes(old.replace(b"research-kit: T1", b"research-kit: T0"))
+        code, out = run(rk.cmd_sync, repo, True, False)
+        assert code == 0 and "wrote AGENTS.md" in out, out
+        assert agents.read_bytes() == old, agents.read_bytes()
+
+
+def test_unreadable_file_stops_before_the_first_write() -> None:
+    """A folder in place of a file rk has to change: one line that names it, and
+    nothing was written, whichever command it is."""
+    for name in (".gitignore", ".gitattributes", "CLAUDE.md"):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = setup(Path(d))
+            (repo / name).mkdir()
+            before: dict[str, bytes | None] = snapshot(repo)
+            code, out = run(rk.cmd_init, repo, ["paper"], "light", "user")
+            assert code == 1 and snapshot(repo) == before, out
+            assert out.count("\n") == 1 and name in out, out
+            assert "nothing was written" in out, out
+            (repo / name).rmdir()
+            assert run(rk.cmd_init, repo, ["paper"], "light", "user")[0] == 0
+            (repo / name).unlink()
+            (repo / name).mkdir()
+            before = snapshot(repo)
+            for call in ((rk.cmd_add_kind, repo, "software"), (rk.cmd_upgrade, repo),
+                         (rk.cmd_sync, repo, True, False)):
+                code, out = run(*call)
+                assert code == 1 and "nothing was written" in out, (call, out)
+                assert snapshot(repo) == before, call
+
+
+def test_hook_call_loads_ledger_only_when_it_needs_it() -> None:
+    """Every Bash and every Edit pays for what a hook loads: ledger.py comes in only
+    for a rule that asks it (here: is the sandbox switched off), through LOAD."""
+    probe: str = (
+        "import importlib.util, sys\n"
+        "path = sys.argv[1]\n"
+        "sys.argv = ['rk', 'hook', 'pre-tool']\n"
+        "spec = importlib.util.spec_from_file_location('rk', path)\n"
+        "rk = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(rk)\n"  # as the installed `rk` does
+        "code = rk.main()\n"
+        "print('ledger' if 'rk_ledger' in sys.modules else 'none', file=sys.stderr)\n"
+        "sys.exit(code)\n"
+    )
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = Path(d) / "repo"
+        (repo / "pm").mkdir(parents=True)
+        (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
+        _g(repo, "init", "-q")
+
+        def call(command: str, **more: str) -> tuple[str, str]:
+            data: dict[str, object] = {
+                "tool_name": "Bash", "tool_input": {"command": command},
+                "cwd": str(repo), "session_id": "s-1", **more,
+            }
+            r: subprocess.CompletedProcess[str] = subprocess.run(
+                [sys.executable, "-I", "-c", probe, str(RK_PY)], cwd=repo,
+                env=stand.bare_env(HOME=d, XDG_CACHE_HOME=str(Path(d) / "c"),
+                                   RK_HARNESS="claude-code"),
+                input=json.dumps(data), capture_output=True, text=True, timeout=60,
+                check=False,
+            )
+            assert r.returncode == 0, r
+            return r.stdout, r.stderr.strip()
+
+        assert call("ls") == ("", "none")
+        said, loaded = call("rm -rf build")
+        assert '"deny"' in said or '"ask"' in said, said
+        assert loaded == "none", loaded
+        said, loaded = call("python3 plot.py", agent_id="a1")
+        assert "Hand it to the lead" in said and loaded == "ledger", (said, loaded)
+
+
 def _ledger_tests() -> list[tuple[str, Callable[[], None]]]:
     """The test_* functions of test_ledger.py (loaded by path, like rk.py)."""
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(

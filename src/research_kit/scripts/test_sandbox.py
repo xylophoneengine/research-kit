@@ -12,6 +12,7 @@ as its temp folder)."""
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import functools
 import importlib.util
 import io
@@ -27,6 +28,7 @@ from collections.abc import Callable
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 HERE: Path = Path(__file__).resolve().parent
 PY: str = sys.executable
@@ -1112,8 +1114,22 @@ def test_a_broken_git_file_leaves_the_sandbox_on() -> None:
     assert said.startswith("deny: Hand it to the lead"), said
 
 
+def test_the_packed_struct_names_its_layout() -> None:
+    """Python 3.15 warns of a `_pack_` without `_layout_`. The kernel's struct is
+    packed: 12 bytes, the file descriptor at 8, on every Python."""
+    struct: Any = sb._PathBeneath
+    assert (ctypes.sizeof(struct), struct.parent_fd.offset) == (12, 8), struct
+    p: subprocess.CompletedProcess[str] = subprocess.run(
+        [PY, "-I", "-W", "error", str(HERE / "sandbox.py")], text=True,
+        capture_output=True,
+    )
+    assert "Warning" not in p.stderr, p.stderr[-300:]
+    assert struct._layout_ == "ms"
+
+
 # the tests that run where rk run has no sandbox (Windows)
 ON_ANY_OS: tuple[Callable[[], None], ...] = (
+    test_the_packed_struct_names_its_layout,
     test_usage, test_refuses_on_other_os, test_temp_only_run_outside_a_task_worktree,
     test_dash_c_refuses_what_is_no_task_worktree,
     test_guard_passes_one_rk_run_line_only, test_guard_passes_one_rk_run_dash_c_line,

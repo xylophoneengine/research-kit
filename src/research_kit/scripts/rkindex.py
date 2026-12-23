@@ -52,7 +52,8 @@ _T = TypeVar("_T")
 # 11: vectors table, kept like shown
 # 12: fts.note also holds `because` and `rejected` of a decision (D-636)
 # 13: events.line, first_line and last_line go by the times of the lines (`_by_time`)
-SCHEMA: int = 13
+# 14: files.path of a ref keeps a "#" in a folder name: other rows
+SCHEMA: int = 14
 LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
@@ -118,7 +119,8 @@ _FTS_DDL: str = (
     "CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5("
     "title, label, desc, note, tokenize = 'porter unicode61')"
 )
-_REF_TAIL_RE: re.Pattern[str] = re.compile(r"(#.*|:\d+(-\d+)?)$")
+# an anchor stands in the last part of a path; a folder may have a # in its name
+_REF_TAIL_RE: re.Pattern[str] = re.compile(r"(#[^/]*|:\d+(-\d+)?)$")
 _NON_PATH_RE: re.Pattern[str] = re.compile(r"^(doi|arxiv):", re.I)
 # after a shared title start: a number or a commit hash marks one-off records
 _ONE_OFF_RE: re.Pattern[str] = re.compile(r"\d+|(?=[0-9a-f]*\d)[0-9a-f]{7,40}")
@@ -238,9 +240,43 @@ def _schema(con: sqlite3.Connection) -> None:
         raise
 
 
+def _check(con: sqlite3.Connection) -> None:
+    """Read every page of every table; sqlite3.DatabaseError when one is damaged (a
+    power cut can do that). `fts` itself is left out: its rows are in the fts_ tables,
+    which are read, and the check of a virtual table takes longer than all others."""
+    tables: list[str] = [r["name"] for r in con.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'fts'"
+    )]
+    for table in tables:
+        said: str = con.execute(f"PRAGMA quick_check({table})").fetchone()[0]
+        if said != "ok":
+            raise sqlite3.DatabaseError(f"{table}: {said}")
+
+
+def damaged(repo: Path) -> bool:
+    """The index file is there and cannot be read whole. One that is locked or that
+    may not be opened is not damaged."""
+    path: Path = index_dir(repo) / INDEX_FILE
+    if not path.is_file():
+        return False
+    con: sqlite3.Connection | None = None
+    try:
+        con = _connect(str(path))
+        _check(con)
+    except sqlite3.OperationalError:
+        return False
+    except sqlite3.DatabaseError:
+        return True
+    finally:
+        if con is not None:
+            con.close()
+    return False
+
+
 def _open_file(repo: Path) -> sqlite3.Connection:
-    """The index file's connection, schema in place. sqlite3.Error or OSError
-    when it cannot be had; a file that is no database is replaced once."""
+    """The index file's connection, checked, schema in place. sqlite3.Error or OSError
+    when it cannot be had. A damaged file is deleted and made anew, once: it holds
+    nothing that the ledger does not."""
     folder: Path = index_dir(repo)
     local: bool = not os.environ.get(DIR_ENV, "").strip()
     # in the project: pm/ is there already (the ledger is in it), never made here
@@ -257,14 +293,14 @@ def _open_file(repo: Path) -> sqlite3.Connection:
                 con.execute("PRAGMA synchronous = OFF")  # derived data only
             except sqlite3.OperationalError:
                 pass  # locked or read-only: the default journal works too
+            _check(con)
             _schema(con)
-            con.execute("SELECT count(*) FROM meta").fetchone()
             return con
         except sqlite3.DatabaseError as e:
             con.close()
             if attempt or isinstance(e, sqlite3.OperationalError):
                 raise
-            for tail in ("", "-wal", "-shm"):  # corrupt: derived, so start over
+            for tail in ("", "-wal", "-shm"):
                 Path(str(path) + tail).unlink(missing_ok=True)
     raise sqlite3.DatabaseError("unreachable")
 
@@ -369,6 +405,12 @@ def _norm(path: str, ref: bool = False) -> str:
         p = _REF_TAIL_RE.sub("", p)
     p = posixpath.normpath(p) if p else ""
     return "" if p == "." else p
+
+
+def _names(path: str) -> tuple[str, str]:
+    """What `path` may mean in `files`: a file of that whole name, else the file
+    without the `:line` or `#anchor` suffix."""
+    return _norm(path), _norm(path, ref=True)
 
 
 def _is_path(ref: str) -> bool:
@@ -874,14 +916,17 @@ def _mentions(
             rids = [by_label[tok]]
         elif ("/" in tok or "." in tok) and lookups < PATH_LOOKUPS:
             lookups += 1
-            name = _norm(tok, ref=True)
-            rids = [
-                by_id[r["id"]]
-                for r in con.execute(
-                    "SELECT DISTINCT id FROM files WHERE path = ? ORDER BY id", (name,)
-                )
-                if r["id"] in by_id
-            ]
+            for name in _names(tok):
+                rids = [
+                    by_id[r["id"]]
+                    for r in con.execute(
+                        "SELECT DISTINCT id FROM files WHERE path = ? ORDER BY id",
+                        (name,),
+                    )
+                    if r["id"] in by_id
+                ]
+                if rids:
+                    break
         for rid in rids:
             if MENTION + name not in found.setdefault(rid, []):
                 found[rid].append(MENTION + name)
@@ -1057,15 +1102,18 @@ def _file_key(con: sqlite3.Connection, path: str) -> str:
     absolute path the one relative to the ledger's repo, else its longest
     suffix of two or more parts that `files` knows (the same file in a
     worktree or another checkout). '' when the index knows none."""
-    p: str = _norm(path, ref=True)
-    tries: list[str] = [p]
-    if p.startswith("/") or re.match(r"[A-Za-z]:/", p):
+    tries: list[str] = []
+    for p in _names(path):
+        if not (p.startswith("/") or re.match(r"[A-Za-z]:/", p)):
+            tries.append(p)
+            continue
         row: sqlite3.Row | None = con.execute(
             "SELECT value FROM meta WHERE key = 'ledger_path'"
         ).fetchone()
         root: str = Path(row["value"]).parents[1].as_posix() if row else ""
         parts: list[str] = [x for x in p.split("/") if x]
-        tries = [p[len(root) + 1:]] if root and p.startswith(root + "/") else []
+        if root and p.startswith(root + "/"):
+            tries.append(p[len(root) + 1:])
         tries += ["/".join(parts[k:]) for k in range(len(parts) - 1)]
     for t in tries:
         if t and con.execute(

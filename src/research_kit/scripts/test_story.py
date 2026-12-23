@@ -2838,6 +2838,50 @@ def test_story_runs_no_git() -> None:
             ledger._git_run = real
 
 
+def test_build_while_another_session_logs() -> None:
+    """An entry logged between two reads of the index: the story shows the state of
+    its first read, and the next one has the entry."""
+    with fixture() as (repo, con):
+        rkindex: ModuleType = load("rk_index", "rkindex.py")
+        real: Callable[..., Any] = story._all
+        logged: list[str] = []
+
+        def slow(c: Any, sql: str) -> Any:
+            out: Any = real(c, sql)
+            if "FROM entries ORDER BY first_line" in sql and not logged:
+                logged.append(add("2026-03-06T09:00", "T-6", "task", "from elsewhere",
+                                  "open", "S-3", desc="d"))
+                with (repo / "pm" / "ledger.jsonl").open("a") as fh:
+                    fh.write(logged[0] + "\n")
+                rkindex.open_index(repo).close()
+            return out
+
+        with mock.patch.object(story, "_all", slow):
+            first: dict[str, Any] = story.build(con, repo=repo)
+        assert logged and "from elsewhere" not in json.dumps(first)
+        assert not con.in_transaction
+        assert "from elsewhere" in json.dumps(story.build(con, repo=repo))
+
+
+def test_trace_path_however_it_is_written() -> None:
+    with fixture(trace_lines()) as (repo, con):
+        link: Path = repo.parent / "link"  # as /tmp on macOS
+        ways: list[str] = [
+            "src/../src/store.py", "src//store.py", "src\\store.py", "src/store.py:3",
+            str(repo / "src" / "store.py"),
+            str(repo / "pm" / "worktrees" / "T-9" / "src" / "store.py"),
+        ]
+        if os.name == "posix":  # Windows asks for a right to make a link
+            link.symlink_to(repo)
+            ways.append(str(link / "src" / "store.py"))
+        for path in ways:
+            tr: dict[str, Any] = story.trace(con, path, repo=repo)
+            assert tr["root"] == "src/store.py", (path, tr["root"])
+            assert tr["head"]["named_by"] == 2, (path, tr["head"])
+        for path in ("elsewhere/src/store.py", "../src/store.py", "store.py"):
+            assert story.trace(con, path, repo=repo)["nodes"] == [], path
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
