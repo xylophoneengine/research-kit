@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Suite for rk run (sandbox.py, DB-254, D-541, D-542). Run: python3 -I
 test_sandbox.py (PASS/FAIL per test). On macOS it uses /usr/bin/sandbox-exec, on
-Linux the kernel's Landlock; elsewhere only the refusals are tested.
+Linux the kernel's Landlock; elsewhere only the tests in ON_ANY_OS run (the
+refusals), each other one gives a SKIP line.
 
 The test repos live in a temp folder, which rk run lets a command write to; the
 tests that check a denied write therefore call sandbox.run with no temp folders,
@@ -133,12 +134,20 @@ def test_usage() -> None:
 
 
 def test_refuses_on_other_os() -> None:
+    """D-692: on Windows rk run refuses with one line and 126, starting nothing."""
+    main, wt, out = worktree()
     real: str = sys.platform
     try:
         sys.platform = "win32"
         assert sb.main(["--", "true"]) == sb.REFUSED
+        for args in ([], ["-C", str(wt)]):
+            assert main_in(wt, [*args, "--", *write(wt / "no.txt")], []) == (
+                126, "rk run: no OS sandbox for win32 yet (macOS and Linux only); "
+                "hand the line to the lead as a plain line.\n"
+            ), args
     finally:
         sys.platform = real
+    assert not (wt / "no.txt").exists()
 
 
 def test_temp_only_run_outside_a_task_worktree() -> None:
@@ -849,12 +858,23 @@ def test_guard_passes_one_rk_run_dash_c_line() -> None:
         assert says in hook_mod.TEAM_DENY, (says, hook_mod.TEAM_DENY)
 
 
+# the tests that run where rk run has no sandbox (Windows)
+ON_ANY_OS: tuple[Callable[[], None], ...] = (
+    test_usage, test_refuses_on_other_os, test_temp_only_run_outside_a_task_worktree,
+    test_dash_c_refuses_what_is_no_task_worktree,
+    test_guard_passes_one_rk_run_line_only, test_guard_passes_one_rk_run_dash_c_line,
+)
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
     ]
     failed: list[str] = []
     for name, fn in tests:
+        if not SANDBOXED and fn not in ON_ANY_OS:
+            print(f"SKIP {name}: needs macOS or Linux")
+            continue
         try:
             fn()
             print(f"PASS {name}")
@@ -879,6 +899,6 @@ if __name__ == "__main__":
     finally:  # a green run removes its one folder, any other keeps it (DB-297)
         if rc:
             print(f"test folder kept: {TMP}")
-        else:
-            shutil.rmtree(TMP)
+        else:  # Windows does not delete git's read-only object files
+            shutil.rmtree(TMP, ignore_errors=os.name == "nt")
     sys.exit(rc)

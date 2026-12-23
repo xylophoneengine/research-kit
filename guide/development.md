@@ -90,6 +90,9 @@ Between releases, run the gate on `dev` before you push it:
 release-only version bump rule and writes no pass stamp, but it does write the
 suite marker.
 
+A push of `dev` also runs the suites on Windows, on GitHub: see
+[testing on Windows](testing-windows.md).
+
 A push to `main` or a tag runs the gate in the pre-push hook. A pass leaves a
 pass stamp in `.git/rk-gate/` (shared by all worktrees, never committed). Its
 name comes from the range's commits, `origin/main`, the annotated tags on those

@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Run the test suites, each to its end or its time limit, and write a short list of
+what failed (.github/workflows/windows.yml, T-572, D-688).
+
+usage: windows_suites.py [<suite file>...]
+
+Without a file: every suite the release gate runs (the same folders and names) but
+the gate's own test: the gate runs on macOS and Linux only.
+The full output goes to stdout, the list to $GITHUB_STEP_SUMMARY (a code block, to
+copy in one go) and to stdout. Exit 1 when a suite failed.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT: Path = Path(__file__).resolve().parents[1]
+FOLDERS: tuple[str, ...] = ("adapters", "plugins", "scripts", "src")  # as the gate
+GATE_TEST: str = "scripts/test-release-check.sh"
+LIMIT_S: int = 600  # a suite's time limit
+LINES: int = 60  # the list's lines per suite
+WIDTH: int = 500  # characters per line of an error: its start and its end
+FENCE: str = "`" * 8  # longer than any fence in a suite's output
+# Microsoft's MXC, the sandbox planned for Windows (D-692): functions of a Windows DLL
+MXC_DLL: str = "processmodel.dll"
+MXC: tuple[str, ...] = (
+    "CreateProcessSecurityEnvironment", "QueryProcessSecurityEnvironmentSupport"
+)
+
+
+def all_suites() -> list[str]:
+    """Every suite the gate would find, without the gate's own test."""
+    found: list[str] = [
+        p.relative_to(ROOT).as_posix() for d in FOLDERS for p in (ROOT / d).rglob("*")
+        if re.fullmatch(r"test-.*\.sh|test_.*\.py", p.name) and p.is_file()
+        and "node_modules" not in p.parts
+    ]
+    return sorted(set(found) - {GATE_TEST})
+
+
+def bash() -> str:
+    """Git's bash: a plain `bash` on Windows may be WSL's, in System32."""
+    git: str | None = shutil.which("git")
+    for d in Path(git).parents if git else ():
+        if (d / "bin" / "bash.exe").is_file():
+            return str(d / "bin" / "bash.exe")
+    return "bash"
+
+
+def run_suite(suite: str) -> tuple[str, int | None, int, str]:
+    """(suite, exit code or None at the time limit, seconds, its whole output)."""
+    # -u: what a suite printed is there also when it hangs and is stopped
+    argv: list[str] = (
+        [bash()] if suite.endswith(".sh") else [sys.executable, "-I", "-u"]
+    )
+    start: float = time.monotonic()
+    # a file, not a pipe: a process the suite leaves behind cannot hold it open
+    with tempfile.TemporaryFile() as out:
+        p: subprocess.Popen[bytes] = subprocess.Popen(
+            [*argv, suite], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=out,
+            stderr=subprocess.STDOUT,
+        )
+        rc: int | None
+        try:
+            rc = p.wait(LIMIT_S)
+        except subprocess.TimeoutExpired:
+            rc = None
+            if sys.platform == "win32":  # with the programs it started
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)],
+                               capture_output=True)
+            p.kill()
+            p.wait()
+        out.seek(0)
+        text: str = out.read().decode("utf-8", errors="replace")
+    return suite, rc, round(time.monotonic() - start), text
+
+
+def digest(suite: str, rc: int | None, seconds: int, text: str) -> list[str]:
+    """The list's lines for one suite: one when it passed, else also the names of
+    the failed tests and the last lines of each error, at most LINES."""
+    lines: list[str] = text.splitlines()
+    skipped: int = sum(line.startswith("SKIP ") for line in lines)
+    more: str = f", {skipped} skipped" if skipped else ""
+    if rc == 0:
+        return [f"ok      {suite} ({seconds} s{more})"]
+    why: str = f"stopped at {LIMIT_S} s" if rc is None else f"exit {rc}, {seconds} s"
+    blocks: list[list[str]] = []  # a FAIL line and what follows it
+    inside: bool = False
+    ended: bool = suite.endswith(".sh") and rc is not None
+    for line in lines:
+        if line.startswith("FAIL "):
+            blocks.append([line])
+            inside = True
+        elif re.match(r"PASS |SKIP |\d+ of \d+ .*failed|test folder kept", line):
+            inside = False
+            ended = ended or " failed" in line
+        elif inside:
+            blocks[-1].append(line)
+    names: list[str] = [b[0][5:].split(":")[0][:80] for b in blocks]
+    end: list[str] = []
+    if not blocks or not ended:  # it died on the way: what it said last
+        end = ["(it did not run to its end; its last lines)", *lines[-20:]]
+    room: int = LINES - 2 - len(end)
+    each: int = max(1, room // max(1, len(blocks)))
+    shown: list[str] = []
+    for b in blocks:
+        shown += [b[0], *(b[1:][-(each - 1):] if each > 1 else [])]
+    return [f"FAILED  {suite} ({why}{more})",
+            f"  {len(names)} failed: {', '.join(names) or '-'}"] + [
+        f"  {line}" if len(line) <= WIDTH
+        else f"  {line[:WIDTH // 2]} [...] {line[-WIDTH // 2:]}"
+        for line in shown[:room] + end
+    ]
+
+
+def windows() -> str:
+    """Which Windows this is, with the build's update number (MXC came with one)."""
+    if sys.platform != "win32":
+        return platform.platform()
+    import winreg
+    path: str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
+            name, version, build, update = (
+                winreg.QueryValueEx(key, v)[0]
+                for v in ("ProductName", "DisplayVersion", "CurrentBuild", "UBR")
+            )
+    except OSError:  # a value an older Windows does not have
+        return f"{platform.platform()}, {platform.machine()}"
+    return f"{name} {version}, build {build}.{update}, {platform.machine()}"
+
+
+def mxc() -> str:
+    """Whether this Windows has MXC's functions; they are looked up, not called."""
+    if sys.platform != "win32":
+        return "MXC: only on Windows"
+    try:  # winmode: LOAD_LIBRARY_SEARCH_SYSTEM32
+        dll: ctypes.WinDLL = ctypes.WinDLL(MXC_DLL, winmode=0x800)
+    except OSError as e:
+        return f"MXC: no, {MXC_DLL} does not load ({e})"
+    missing: list[str] = [name for name in MXC if not hasattr(dll, name)]
+    if missing:
+        return f"MXC: no, {MXC_DLL} loads but has no {' and no '.join(missing)}"
+    return f"MXC: yes, {MXC_DLL} has {' and '.join(MXC)} (not called)"
+
+
+def main(argv: list[str]) -> int:
+    if argv and argv[0].startswith("-"):
+        print(__doc__)
+        return 2
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    suites: list[str] = argv or all_suites()
+    body: list[str] = []
+    failed: int = 0
+    with ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+        for suite, rc, seconds, text in pool.map(run_suite, suites):
+            print(f"\n===== {suite}\n{text}", flush=True)
+            failed += rc != 0
+            body += digest(suite, rc, seconds, text)
+    report: str = "\n".join([
+        windows(), f"Python {platform.python_version()}", mxc(),
+        f"{failed} of {len(suites)} suites failed", "", *body,
+    ])
+    print(f"\n===== the list\n{report}", flush=True)
+    summary: str | None = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(f"{FENCE}text\n{report}\n{FENCE}\n")
+    return int(failed > 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

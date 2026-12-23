@@ -1,0 +1,32 @@
+# rk's test suites on a real Windows machine, at every push of dev (D-688). What
+# failed stands in a short list on the run's summary page (guide/testing-windows.md).
+name: Windows tests
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch: # by hand: GitHub offers it only once this file is on main
+
+permissions:
+  contents: read
+
+jobs:
+  suites:
+    name: Python ${{ matrix.python }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.x"]
+    steps:
+      # files as committed: with Git for Windows' default the test data gets CRLF
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          check-latest: true
+      - run: python -I scripts/windows_suites.py
