@@ -203,6 +203,137 @@ describe("the chart of an entry", () => {
   });
 });
 
+const box = (v: RenderResult, id: string): HTMLElement =>
+  card(v, id).closest<HTMLElement>("[data-box]") ?? expect.fail(`no box around ${id}`);
+const legend = (v: RenderResult): string[] =>
+  [...v.container.querySelectorAll("[data-legend] li")].map((x) => x.textContent ?? "");
+
+describe("relations told apart by looks, builder and check (T-561)", () => {
+  const BUILT = traced("T-481", {
+    head: { built: "exp9", checks: [], checked: "" },
+    nodes: [
+      tnode("DB-291", "up", "T-481", "BECAUSE OF", { type: "debt" }),
+      tnode("T-478", "down", "T-481", "THEN", {
+        built: "exp33", checked: "not shown: a review beats the text",
+        checks: [{ id: "T-480", owner: "crit38", status: "done" }, { id: "D-614", owner: "crit36", status: "running" }],
+      }),
+      tnode("T-480", "down", "T-481", "CHECKED BY", { owner: "crit38", built: "crit38", checks: [], checked: "" }),
+      tnode("D-614", "down", "T-481", "DECIDED AFTER", { type: "decision", owner: "user" }),
+      tnode("D-622", "down", "T-481", "RAISED", { status: "open", built: "exp35", checks: [], checked: "" }),
+      tnode("T-4", "down", "T-481", "BUILT BY", { built: "exp35", checks: [], checked: "the user\nlooked at it" }),
+    ],
+  });
+  beforeEach(() => {
+    server.traces["T-481"] = BUILT;
+  });
+
+  test("a task says who built it and who checked it; a review is called so and nothing else", async () => {
+    const v = await open("#/trace?root=T-481");
+    const two = box(v, "T-478");
+    expect(two.textContent).toContain("built by exp33");
+    expect(two.textContent).toContain("checked by crit38 (T-480), crit36 (D-614, running)");
+    expect(two.textContent).not.toContain("not shown");
+    expect(within(two).getByRole("link", { name: "T-480" }).getAttribute("href")).toBe("#/trace?root=T-481&e=T-480");
+    expect(card(v, "T-478").querySelector("a, button")).toBeNull(); // no link in a link
+    const own = box(v, "T-4");
+    const said = within(own).getByTitle(/the user/);
+    expect(said.textContent).toBe("checked: the user looked at it");
+    expect(said.className).toContain("truncate");
+    expect(box(v, "T-481").textContent).toContain("no check recorded");
+    const review = box(v, "T-480").textContent ?? "";
+    expect(review).toContain("checked by crit38");
+    expect(review).not.toContain("built by");
+    expect(review).not.toContain("no check recorded");
+    // not finished: nothing about checks; no task: nothing about either
+    expect(box(v, "D-622").textContent).toContain("built by exp35");
+    expect(box(v, "D-622").textContent).not.toMatch(/check/);
+    expect(box(v, "DB-291").textContent).not.toMatch(/built|check/);
+  });
+
+  test("a decision says who decided, an event who it is by; debts say nothing (design A4)", async () => {
+    server.traces["D-622"] = traced("D-622", {
+      head: { type: "decision", owner: "user" },
+      nodes: [
+        tnode("D-614", "up", "D-622", "RULED BY", { type: "decision", owner: "lead" }),
+        tnode("T-478", "up", "D-622", "EARLIER", { type: "event", owner: "user" }),
+        tnode("T-480", "up", "D-622", "EARLIER", { type: "event", owner: "lead" }),
+        tnode("T-481", "down", "D-622", "DECIDED AFTER", { type: "decision", owner: "" }),
+        tnode("DB-291", "down", "D-622", "RAISED", { type: "debt" }),
+        tnode("T-4", "down", "D-622", "RAISED", { type: "deferred" }),
+      ],
+    });
+    const v = await open("#/trace?root=D-622");
+    const foot = (id: string): string => box(v, id).querySelector("[data-foot]")?.textContent ?? "";
+    expect(["D-622", "D-614", "T-478", "T-480", "T-481", "DB-291", "T-4"].map(foot)).toEqual(
+      ["decided by the user", "decided by lead", "by the user", "by lead", "", "", ""],
+    );
+  });
+
+  test("a review that is the root or left of it was not built and needs no check", async () => {
+    const of = { owner: "crit1", built: "crit1", checks: [], checked: "", review: true };
+    server.traces["T-481"] = traced("T-481", {
+      head: of,
+      nodes: [tnode("T-478", "up", "T-481", "FOLLOWS", of)],
+    });
+    const v = await open("#/trace?root=T-481");
+    for (const id of ["T-481", "T-478"]) {
+      expect(box(v, id).querySelector("[data-foot]")?.textContent).toBe("reviewed by crit1");
+      expect(box(v, id).textContent).not.toMatch(/built|check/);
+    }
+  });
+
+  test("each box: its label, its left edge and the arrow into it have the look of the relation", async () => {
+    const v = await open("#/trace?root=T-481");
+    const looks: Record<string, [string, string]> = {
+      "DB-291": ["text-red-700", "repeating-linear-gradient(90deg,currentColor_0_8px"],
+      "T-4": ["text-blue-700", "h-1 bg-current"],
+      "T-480": ["text-green-700", "border-y-2"],
+      "T-478": ["text-muted-foreground", "h-0.5 bg-current"],
+      "D-622": ["text-red-700", "repeating-linear-gradient(90deg,currentColor_0_8px"],
+      "D-614": ["text-violet-700", "repeating-linear-gradient(90deg,currentColor_0_4px"],
+    };
+    for (const [id, [colour, stroke]] of Object.entries(looks)) {
+      const b = box(v, id);
+      const rel = BUILT.nodes.find((n) => n.id === id)?.label ?? "";
+      expect(b.getAttribute("data-rel")).toBe(rel);
+      expect(card(v, id).textContent?.toLowerCase()).toContain(rel.toLowerCase());
+      expect(b.querySelector("[data-label]")?.className).toContain(colour);
+      expect(b.querySelector("[data-edge]")?.getAttribute("class")).toContain(colour);
+      const wire = b.closest("li")?.querySelector(`:scope > [data-wire][data-rel="${rel}"]`) as HTMLElement;
+      expect(wire.className).toContain(colour);
+      expect(wire.firstElementChild?.className).toContain(stroke);
+      // several boxes: each has its own arrow; the only one of its side shares it with the join
+      expect(!!wire.querySelector("[data-head]")).toBe(id !== "DB-291");
+    }
+    // the middle card has no relation, and the lines that join several boxes stay grey
+    expect(box(v, "T-481").getAttribute("data-rel")).toBeNull();
+    expect(box(v, "T-481").querySelector("[data-edge]")).toBeNull();
+  });
+
+  test("the only box of a side: one line in its look from end to end", async () => {
+    const v = await open("#/trace?root=T-481");
+    const wires = [...v.container.querySelectorAll('[data-wire][data-rel="BECAUSE OF"]:not([data-legend] *)')];
+    expect(wires).toHaveLength(2);
+    expect(wires.map((w) => !!w.querySelector("[data-head]"))).toEqual([false, true]);
+  });
+
+  test("the legend names the relations of this chart only, and does not scroll with it", async () => {
+    const v = await open("#/trace?root=T-481");
+    expect(legend(v)).toEqual(["built by", "checked by", "then", "raised", "decided after", "because of"]);
+    const l = v.container.querySelector("[data-legend]") as HTMLElement;
+    expect(l.closest("[data-scroll]")).toBeNull();
+    expect(l.getAttribute("aria-label")).toBeTruthy();
+    expect(l.querySelectorAll("li [data-head]")).toHaveLength(6);
+    await go("#/trace?root=DB-293");
+    expect(legend(v)).toEqual(["decided after", "because of", "ruled by", "follows"]);
+  });
+
+  test("over the page the legend is there too", async () => {
+    await open("#/list?e=DB-293&trace=DB-293");
+    expect(document.querySelectorAll('[role="dialog"] [data-legend] li')).toHaveLength(4);
+  });
+});
+
 describe("a file and a commit", () => {
   test("a file: the file last, before it the entries with their lines, before those the decisions", async () => {
     server.traces["src/a.py"] = {

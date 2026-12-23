@@ -30,10 +30,11 @@ test("what came of it: built, then, raised, decided, the rest; in each the oldes
       tnode("F-1", "down", "D-1", "LATER"), tnode("D-2", "down", "D-1", "DECIDED AFTER"),
       tnode("DB-2", "down", "D-1", "RAISED"), tnode("T-2", "down", "D-1", "BUILT BY"),
       tnode("T-3", "down", "D-1", "BUILT BY"), tnode("T-4", "down", "D-1", "THEN"),
+      tnode("T-5", "down", "D-1", "CHECKED BY"),
     ],
   }));
   expect(show(t.up)).toBe("T-9 DB-8");
-  expect(show(t.down)).toBe("T-2 T-3 T-4 DB-2 D-2 F-1");
+  expect(show(t.down)).toBe("T-2 T-3 T-5 T-4 DB-2 D-2 F-1");
 });
 
 test("what is left out below an entry is said there, what the cap cut once for the whole chart", () => {

@@ -1089,7 +1089,8 @@ def test_trace_text_shape() -> None:
     with fixture(trace_lines()) as (_repo, con):
         text: str = story.render_trace(story.trace(con, "T-1"))
     assert text.splitlines() == [
-        "T-1 task done (lead) in S-1 (open), created 2026-01-05",
+        "T-1 task done (lead) in S-1 (open), created 2026-01-05"
+        " | built by lead, no check recorded",
         "  write the store",
         "UP: why it exists",
         "  RULED BY",
@@ -1097,12 +1098,138 @@ def test_trace_text_shape() -> None:
         "      RULED BY: D-1 decision done (user) use plain files",
         "DOWN: what came of it",
         "  THEN",
-        "    T-2 task running (lead) fix the store [1 commit, 1 file]",
+        "    T-2 task running (lead) fix the store [1 commit, 1 file] | built by lead",
         "      DECIDED AFTER: D-4 decision done (user) later ruling [pin]",
         "  RAISED",
         "    DB-1 debt open (lead) no locking",
         "open ends: T-2, DB-1",
     ], text
+
+
+def check_lines() -> list[str]:
+    """D-1 built by T-1 (checked by two reviews), T-2 (a checked text) and T-3 (a
+    hub with one review); T-4 is open, T-5 done with nothing said."""
+    lines: list[str] = [
+        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
+        add("2026-01-05T09:01", "D-1", "decision", "the ruling", "done", "S-1"),
+    ]
+    for k, who in ((1, "exp33"), (2, "exp34"), (3, "exp35"), (4, "exp36"),
+                   (5, "exp37")):
+        lines.append(add(f"2026-01-05T09:1{k}", f"T-{k}", "task", f"task {k}",
+                         "open", "S-1", who, links=["D-1"]))
+    lines += [
+        ev("2026-01-06T09:00", "set", "T-1", status="done", checked=""),
+        ev("2026-01-06T09:00", "set", "T-2", status="done",
+           checked="user looked\nat the plot"),
+        ev("2026-01-06T09:00", "set", "T-3", status="done", checked=""),
+        ev("2026-01-06T09:00", "set", "T-5", status="done", checked=""),
+        add("2026-01-07T09:00", "T-10", "task", "look at T-1", "done", "S-1",
+            "crit38", links=["T-1"]),
+        add("2026-01-07T09:01", "T-11", "task", "Review: the first build", "running",
+            "S-1", "senior2", links=["D-1"]),
+        ev("2026-01-07T09:02", "set", "T-1", links=["D-1", "T-11"]),  # other way
+        add("2026-01-07T09:03", "T-12", "task", "write the review page", "open",
+            "S-1", "exp2", links=["T-1"]),
+        add("2026-01-07T09:04", "T-13", "task", "review again", "dropped", "S-1",
+            "blind1", links=["T-1"]),
+        add("2026-01-07T09:05", "T-14", "task", "review T-3", "done", "S-1",
+            "crit42", links=["T-3"]),
+    ]
+    for k in range(20, 33):  # T-3 has more than HUB links
+        lines.append(add(f"2026-01-08T09:{k}", f"DB-{k}", "debt", f"debt {k}",
+                         "open", "S-1", links=["T-3"]))
+    return lines
+
+
+def test_trace_labels_a_review_checked_by() -> None:  # T-561
+    with fixture(check_lines()) as (_repo, con):
+        below_d: dict[str, Any] = story.trace(con, "D-1", depth=1)
+        below_t: dict[str, Any] = story.trace(con, "T-1", side="down")
+    got: dict[str, str] = {n["id"]: n["label"] for n in below_d["nodes"]}
+    assert got["T-11"]== "CHECKED BY", got  # below a decision, "Review:"
+    assert got["T-1"] == "BUILT BY", got
+    mine: dict[str, str] = {n["id"]: n["label"] for n in below_t["nodes"]}
+    assert mine["T-10"] == "CHECKED BY", mine  # by its owner
+    assert mine["T-12"] == "THEN", mine  # "review" in the middle of a title
+
+
+def test_trace_names_builder_and_check() -> None:  # T-561
+    with fixture(check_lines()) as (_repo, con):
+        tr: dict[str, Any] = story.trace(con, "D-1", depth=1)
+        head: dict[str, Any] = story.trace(con, "T-1")["head"]
+        review: dict[str, Any] = story.trace(con, "T-10")
+    nodes: dict[str, dict[str, Any]] = {n["id"]: n for n in tr["nodes"]}
+    t1: dict[str, Any] = nodes["T-1"]
+    assert t1["built"] == "exp33" and head["built"] == "exp33", t1
+    assert t1["checks"] == head["checks"] == [  # newest first, no dropped one
+        {"id": "T-11", "owner": "senior2", "status": "running"},
+        {"id": "T-10", "owner": "crit38", "status": "done"}], t1
+    assert t1["checked"] == "", t1  # "done, not checked" is no check
+    assert (nodes["T-2"]["checks"], nodes["T-2"]["checked"]) == (
+        [], "user looked\nat the plot"), nodes["T-2"]
+    # a hub is not walked through; its check is still named
+    assert [c["id"] for c in nodes["T-3"]["checks"]] == ["T-14"], nodes["T-3"]
+    assert (nodes["T-4"]["checks"], nodes["T-4"]["checked"]) == ([], ""), nodes
+    assert "built" not in tr["head"], "a decision has no builder"
+    assert review["head"]["checks"] == [], "not the task it reviewed"
+    json.dumps(tr)
+    text: str = story.render_trace(tr)
+    lines: dict[str, str] = {
+        ln.split(": ", 1)[1].split()[0]: ln for ln in text.splitlines()
+        if ": T-" in ln or ": DB-" in ln
+    }
+    rows: list[str] = [ln.strip() for ln in text.splitlines()]
+    for want in (
+        "| built by exp33, checked by senior2 (T-11, running), crit38 (T-10)",
+        "| built by exp34, checked: user looked at the plot",
+        "| built by exp35, checked by crit42 (T-14)",
+        "| built by exp37, no check recorded",
+    ):
+        assert any(r.endswith(want) for r in rows), (want, text, lines)
+    assert any(r.startswith("T-4 ") and r.endswith("| built by exp36")
+               for r in rows), text
+    assert all("|" not in r for r in rows if r.startswith(("T-10 ", "T-11 "))), text
+    with fixture(check_lines()) as (_repo, con):
+        own: str = story.render_trace(story.trace(con, "T-1"))
+    assert own.splitlines()[0].endswith(
+        "| built by exp33, checked by senior2 (T-11, running), crit38 (T-10)"), own
+    assert "  CHECKED BY" in own.splitlines(), own
+
+
+def test_trace_says_a_review_reviewed() -> None:  # T-561
+    """A review that is the root or left of it: not built, and nothing about checks."""
+    lines: list[str] = [
+        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
+        add("2026-01-05T09:01", "T-1", "task", "review: code fixes", "done", "S-1",
+            "crit1"),
+        add("2026-01-05T09:02", "DB-1", "debt", "found later", "open", "S-1",
+            links=["T-1"]),
+        add("2026-01-05T09:03", "T-2", "task", "look again", "done", "S-1",
+            "crit2", links=["T-1"]),
+    ]
+    with fixture(lines) as (_repo, con):
+        root: dict[str, Any] = story.trace(con, "T-1")
+        left: dict[str, Any] = story.trace(con, "DB-1")
+    assert root["head"]["review"] is True and node_of(left, "T-1")["review"] is True
+    assert node_of(left, "T-1")["label"] == "FOLLOWS", left["nodes"]
+    for tr in (root, left):
+        text: str = story.render_trace(tr)
+        (own,) = [x for x in text.splitlines() if "T-1 task" in x]
+        assert own.endswith(" | reviewed by crit1"), text
+        assert "built by" not in own and "check" not in own.split("|")[1], own
+
+
+def test_trace_names_the_three_newest_checks() -> None:  # T-561
+    lines: list[str] = [
+        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
+        add("2026-01-05T09:01", "T-1", "task", "build", "done", "S-1"),
+    ]
+    for k in range(2, 7):
+        lines.append(add(f"2026-01-05T09:1{k}", f"T-{k}", "task", "REVIEW it",
+                         "done", "S-1", links=["T-1"]))
+    with fixture(lines) as (_repo, con):
+        h: dict[str, Any] = story.trace(con, "T-1")["head"]
+    assert [c["id"] for c in h["checks"]] == ["T-6", "T-5", "T-4"], h
 
 
 def test_trace_hub_guard_and_caps() -> None:

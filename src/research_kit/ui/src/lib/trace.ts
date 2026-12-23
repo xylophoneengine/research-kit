@@ -2,7 +2,12 @@
 // the trees that the chart draws (T-546).
 import { fetchJson, formatRoute, parseRoute } from "@/lib/ledger";
 
-export type Brief = { id: string; type: string; status: string; owner: string; title: string };
+export type Brief = {
+  id: string; type: string; status: string; owner: string; title: string;
+  // a task's only (T-561): its owner, the reviews of it (newest first), its --checked text,
+  // whether it is a review itself
+  built?: string; checks?: { id: string; owner: string; status: string }[]; checked?: string; review?: boolean;
+};
 export type TraceNode = Brief & {
   depth: number; side: "up" | "down"; // up = it led there, down = it came of it
   label: string; parent: string; date: string; // "BECAUSE OF", ...; parent "" = the file itself
@@ -39,7 +44,7 @@ export const traceHref = (id: string): string => {
 // a card, the cards under it (away from the root) and, in words, what is not drawn there
 export type Twig = { n: TraceNode; kids: Twig[]; rest: string };
 
-const DOWN_ORDER = ["BUILT BY", "THEN", "RAISED", "DECIDED AFTER"]; // as `rk trace` prints them
+const DOWN_ORDER = ["BUILT BY", "CHECKED BY", "THEN", "RAISED", "DECIDED AFTER"]; // as `rk trace` prints them
 const rank = (n: TraceNode): number => {
   const i = DOWN_ORDER.indexOf(n.label);
   return n.side === "up" ? -1 : i < 0 ? DOWN_ORDER.length : i;

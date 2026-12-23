@@ -36,7 +36,7 @@ import sys
 import textwrap
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 COMMANDS: tuple[str, ...] = ("story", "trace")  # the names rk.py hands to main()
@@ -1927,12 +1927,49 @@ DOWN_LABELS: dict[str, str] = {
     "task": "BUILT BY", "debt": "RAISED", "deferred": "RAISED",
     "decision": "DECIDED AFTER",
 }
-DOWN_ORDER: tuple[str, ...] = ("BUILT BY", "THEN", "RAISED", "DECIDED AFTER")
+DOWN_ORDER: tuple[str, ...] = (
+    "BUILT BY", "CHECKED BY", "THEN", "RAISED", "DECIDED AFTER")
+CHECKER_RE: re.Pattern[str] = re.compile(r"^(crit|blind)\d*$")  # a critic's name
+CHECKS_MAX: int = 3  # reviews named for a task, newest first
+FINISHED: tuple[str, ...] = ("done", "staged")  # of these a missing check is said
+
+
+def _is_review(e: dict[str, Any]) -> bool:
+    return e["type"] == "task" and bool(
+        e["title"].lower().startswith("review") or CHECKER_RE.match(e["owner"]))
+
+
+def _built(
+    ents: dict[str, dict[str, Any]], nbr: dict[str, set[str]], eid: str
+) -> dict[str, Any]:
+    """Who built task `eid` and how we know it works (T-561), {} for any other entry:
+    `checks` = the reviews linked with it in either direction and written after it
+    (only looked at, so a hub has them too), `checked` = its own --checked text,
+    `review` = it is a review itself (then only that is said of it)."""
+    e: dict[str, Any] = ents[eid]
+    if e["type"] != "task":
+        return {}
+    reviews: list[dict[str, Any]] = sorted(
+        (r for r in (ents[n] for n in nbr[eid])
+         if _is_review(r) and r["status"] != "dropped"
+         and r["first_line"] > e["first_line"]),
+        key=lambda r: r["first_line"], reverse=True,
+    )[:CHECKS_MAX]
+    ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
+    text: str = ledger.proof(SimpleNamespace(**e))
+    return {
+        "built": e["owner"],
+        "checks": [{k: r[k] for k in ("id", "owner", "status")} for r in reviews],
+        "checked": "" if text in (ledger.NOT_CHECKED, ledger.NOT_RECORDED) else text,
+        "review": _is_review(e),
+    }
 
 
 def _label(side: str, parent: dict[str, Any], n: dict[str, Any]) -> str:
     if side == "up":
         return UP_LABELS.get(n["type"], "EARLIER")
+    if _is_review(n):
+        return "CHECKED BY"
     if n["type"] == "task" and parent["type"] == "task":
         return "THEN"
     return DOWN_LABELS.get(n["type"], "LATER")
@@ -2103,11 +2140,14 @@ def _trace_entry(
                         if x["id"] == p:
                             x["more"] = len(found) - shown
             frontier = nxt
+    for x in nodes:
+        x.update(_built(ents, nbr, x["id"]))
     chain: list[str] = _chain(ents, root)
     return {
         "root": root, "kind": "entry",
         "head": {
-            **_brief(r), "pin": r["pin"], "created": _day(r["created"]),
+            **_brief(r), **_built(ents, nbr, root),
+            "pin": r["pin"], "created": _day(r["created"]),
             "desc": _sentences(r.get("desc") or "", 2),
             "stage": _stage_note(con, ents, r),
             "chain": chain,
@@ -2164,6 +2204,8 @@ def _trace_path(
             seen.add(n)
             nodes.append(_tnode(ents[n], 2, "up", _label("up", e, ents[n]), i))
             edges.append({"a": n, "b": i})
+    for x in nodes:
+        x.update(_built(ents, nbr, x["id"]))
     traced: int = sum(1 for k in hits.values() if k != "ref")
     return {
         "root": norm, "kind": "path",
@@ -2185,7 +2227,28 @@ def _tline(n: dict[str, Any]) -> str:
         tail = f" [{', '.join(bits)}]"
     pin: str = " [pin]" if n.get("pin") else ""
     return (f"{n['id']} {n['type']} {n['status']} ({n['owner'] or '-'}) "
-            f"{_clip(n['title'], 70)}{pin}{tail}")
+            f"{_clip(n['title'], 70)}{pin}{tail}{_who(n)}")
+
+
+def _who(n: dict[str, Any]) -> str:
+    """` | built by exp33, checked by crit38 (T-539)`, of a review ` | reviewed by
+    crit38`; "" for what is no task and under CHECKED BY, which names the review."""
+    if "checks" not in n or n.get("label") == "CHECKED BY":
+        return ""
+    if n["review"]:
+        return f" | reviewed by {n['owner']}" if n["owner"] else ""
+    bits: list[str] = [f"built by {n['built']}"] if n["built"] else []
+    if n["status"] in FINISHED:
+        if n["checks"]:
+            bits.append("checked by " + ", ".join(
+                f"{c['owner'] or '-'} ({c['id']}"
+                f"{'' if c['status'] == 'done' else ', ' + c['status']})"
+                for c in n["checks"]))
+        elif n["checked"]:
+            bits.append(f"checked: {_clip(' '.join(n['checked'].split()), 60)}")
+        else:
+            bits.append("no check recorded")
+    return " | " + ", ".join(bits) if bits else ""
 
 
 def _count(n: int, word: str) -> str:
@@ -2257,7 +2320,8 @@ def render_trace(tr: dict[str, Any]) -> str:
             stage = f" in {st['id']}" + (
                 f" (closed {st['closed']})" if st["closed"] else f" ({st['status']})")
         out.append(f"{tr['root']} {h['type']} {h['status']} ({h['owner'] or '-'})"
-                   f"{stage}, created {h['created']}" + (" [pin]" if h["pin"] else ""))
+                   f"{stage}, created {h['created']}" + (" [pin]" if h["pin"] else "")
+                   + _who(h))
         if h["superseded_by"]:
             out.append(f"  SUPERSEDED by {h['superseded_by']}; in force now: "
                        f"{h['in_force']}")
