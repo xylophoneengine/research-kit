@@ -30,6 +30,7 @@ for the two options above and removes it on exit (SIGTERM included).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import http.server
@@ -49,6 +50,7 @@ import threading
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
+from email.message import Message
 from http.server import BaseHTTPRequestHandler
 from importlib.machinery import ModuleSpec
 from pathlib import Path
@@ -693,6 +695,19 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
                 if not (isinstance(e, ConnectionError) or e.errno in HANGUP_ERRNOS):
                     raise  # e.g. a failing file read is not a hang-up
                 self.close_connection = True
+
+        def send_error(
+            self, code: int, message: str | None = None, explain: str | None = None
+        ) -> None:
+            """Takes in the body of the refused request first: Windows cuts a
+            connection closed on unread data, and the answer is lost with it."""
+            headers: Message | None = getattr(self, "headers", None)  # a bad first line
+            size: str = headers.get("Content-Length", "") if headers else ""
+            if re.fullmatch(r"[0-9]{1,5}", size) and int(size) <= BODY_MAX:
+                self.connection.settimeout(1)  # one that never comes
+                with contextlib.suppress(OSError):
+                    self.rfile.read(int(size))
+            super().send_error(code, message, explain)
 
         def _send(
             self, code: int, ctype: str, body: bytes,

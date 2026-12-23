@@ -15,6 +15,7 @@ import json
 import os
 import random
 import re
+import select
 import shutil
 import signal
 import socket
@@ -840,6 +841,33 @@ def test_write_guard() -> None:
                                            b'{"text": "c", "links": []}',
                                            {**h, "Content-Length": "26"})
                 assert status == 200, (ctype, raw)
+
+
+def test_refusal_hears_the_request_out() -> None:
+    """The answer to a refused request comes after its body: hung up on before that,
+    Windows cuts the connection and the answer with it. A body that never comes is not
+    waited for long."""
+    body: bytes = b'{"text": "a", "links": []}'
+    with running(TWO) as (_repo, _dist, base):
+        u = urlsplit(base)
+        for path, change, want in (
+            ("/api/notes/add", {"Origin": "http://evil.example"}, b"403"),
+            ("/api/notes/add", {"Content-Type": "text/plain"}, b"415"),
+            ("/api/nothing", {}, b"405"),
+        ):
+            lines: list[str] = [
+                f"{k}: {v}" for k, v in {**good(base, body), **change}.items()
+            ]
+            head: bytes = "\r\n".join(
+                [f"POST {path} HTTP/1.1", *lines, "", ""]
+            ).encode()
+            for sent in (body, b""):
+                with socket.create_connection((u.hostname, u.port), timeout=5) as s:
+                    s.sendall(head)
+                    early: list[socket.socket] = select.select([s], [], [], 0.2)[0]
+                    assert not early, (path, want, "answered before the body")
+                    s.sendall(sent)
+                    assert s.recv(100).split()[1] == want, (path, want, sent)
 
 
 def test_post_other_paths_and_methods_405() -> None:
