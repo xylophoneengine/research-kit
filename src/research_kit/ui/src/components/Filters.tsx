@@ -169,6 +169,13 @@ function Chip({ name, text, onClick }: { name: string; text: string; onClick: ()
   );
 }
 
+// "Match ids only" holds for the search field on every tab, so each filter row shows it
+const NO_IDS = { idOnly: false, exact: false };
+function IdsChip({ route, patch }: { route: Route; patch: (p: Partial<Route>) => void }) {
+  const text = route.exact ? "ids only: whole ids" : "ids only";
+  return route.idOnly ? <Chip name="ids" text={text} onClick={() => patch(NO_IDS)} /> : null;
+}
+
 export function Filters({
   ledger,
   route,
@@ -205,19 +212,13 @@ export function Filters({
       <Multi label="stage" options={stages} selected={route.stage} onChange={set("stage")} />
       <Multi label="owner" options={plain(f.owner)} selected={route.owner} onChange={set("owner")} />
       <More route={route} patch={patch} open={more} onOpenChange={onMore} />
-      {route.file && <Chip name="file" text={`file: ${route.file}`} onClick={() => patch({ file: "" })} />}
-      {route.commit && <Chip name="commit" text={`commit: ${route.commit}`} onClick={() => patch({ commit: "" })} />}
-      {route.linked && <Chip name="linked" text={`linked to: ${route.linked}`} onClick={() => patch({ linked: "" })} />}
+      {route.file.trim() && <Chip name="file" text={`file: ${route.file}`} onClick={() => patch({ file: "" })} />}
+      {route.commit.trim() && <Chip name="commit" text={`commit: ${route.commit}`} onClick={() => patch({ commit: "" })} />}
+      {route.linked.trim() && <Chip name="linked" text={`linked to: ${route.linked}`} onClick={() => patch({ linked: "" })} />}
       {days && (
         <Chip name="created" text={`created: ${days}`} onClick={() => patch({ from: "", to: "" })} />
       )}
-      {route.idOnly && (
-        <Chip
-          name="ids"
-          text={route.exact ? "ids only: whole ids" : "ids only"}
-          onClick={() => patch({ idOnly: false, exact: false })}
-        />
-      )}
+      <IdsChip route={route} patch={patch} />
       <Clear show={filtered(route)} onClick={() => patch(NO_FILTERS)} />
     </div>
   );
@@ -264,7 +265,11 @@ export function NoteFilters({
       >
         group by item
       </Button>
-      <Clear show={route.author.length > 0 || route.link.length > 0} onClick={() => patch({ author: [], link: [] })} />
+      <IdsChip route={route} patch={patch} />
+      <Clear
+        show={route.idOnly || route.author.length > 0 || route.link.length > 0}
+        onClick={() => patch({ ...NO_IDS, author: [], link: [] })}
+      />
     </div>
   );
 }
@@ -280,7 +285,11 @@ export function InboxFilters({ route, patch }: { route: Route; patch: (p: Partia
         onChange={(v) => patch({ istatus: v })}
       />
       <Multi label="type" options={plainOpts(ITEM_TYPES)} selected={route.itype} onChange={(v) => patch({ itype: v })} />
-      <Clear show={route.istatus !== null || route.itype.length > 0} onClick={() => patch({ istatus: null, itype: [] })} />
+      <IdsChip route={route} patch={patch} />
+      <Clear
+        show={route.idOnly || route.istatus !== null || route.itype.length > 0}
+        onClick={() => patch({ ...NO_IDS, istatus: null, itype: [] })}
+      />
     </div>
   );
 }

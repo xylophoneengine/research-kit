@@ -112,6 +112,38 @@ describe("the panel", () => {
 });
 
 describe("chips and clear", () => {
+  test.each(["notes", "inbox"])("ids only stands on the %s tab too, and can be taken off there", async (tab) => {
+    await open(`#/${tab}?q=lantern&idonly=1&exact=1`);
+    expect(chips()).toEqual(["ids only: whole ids \u2715"]);
+    await click($('[data-filter="ids"]'));
+    expect(location.hash).toBe(`#/${tab}?q=lantern`);
+    cleanup();
+    await open(`#/${tab}?idonly=1`);
+    await click(button("clear"));
+    expect(location.hash).toBe(`#/${tab}`);
+  });
+
+  test("a blank alone is no filter", async () => {
+    await open("#/list?commit=%20&file=%20&linked=%20");
+    expect(chips()).toEqual([]);
+    expect(rows()).toEqual(["T-2"]); // the open list, as without any filter
+  });
+
+  test("the panel does not come back by itself after a tab without the filter row", async () => {
+    await open();
+    await click(button("More filters"));
+    await act(async () => {
+      location.hash = "#/notes";
+    });
+    await advance(20);
+    await act(async () => {
+      location.hash = "#/board";
+    });
+    await advance(20);
+    expect(button("More filters")).toBeDefined();
+    expect(panel()).toBeNull();
+  });
+
   const all = "#/list?commit=b1&file=a.py&linked=T-2&from=2026-12-01&to=2026-12-22";
 
   test("one chip for each field, one for the days; its x empties that field", async () => {

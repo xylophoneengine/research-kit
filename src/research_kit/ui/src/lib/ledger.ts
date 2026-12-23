@@ -797,7 +797,7 @@ export function earlierTitles(events: Ev[], id: string): { title: string; until:
   return out.reverse();
 }
 
-// the one text for what id mode matches (id button, exact button, palette hint)
+// the one text for what id mode matches (the switches in "More filters", palette hint)
 export const idHint = (exact: boolean): string =>
   `ids and labels match ${exact ? "whole" : "by prefix"}`;
 
@@ -879,7 +879,7 @@ export function matches(e: Entry, q: string, idOnly = false, exact = false): boo
 // Did the entry touch `path`: one of its files (as new path or, for a rename, old
 // path) or one of its refs contains the text, in any case.
 export function touches(e: Entry, path: string): boolean {
-  const p = path.toLowerCase();
+  const p = path.trim().toLowerCase();
   if (!p) return true;
   return [...(e.files ?? []).flatMap((f) => [f.path, f.old]), ...e.refs].some((s) => s.toLowerCase().includes(p));
 }
@@ -895,11 +895,13 @@ function holdsCommit(e: Entry, commit: string): boolean {
 }
 
 // the entry links to the id `want` or is linked from it, as the pane's "links" and
-// "linked from" show them; the entry `want` itself is not in the list
+// "linked from" show them; the entry `want` itself is not in the list. The dash may be
+// left out, as in the search field
 function isLinked(e: Entry, back: Map<string, string[]>, want: string): boolean {
-  const w = want.trim().toLowerCase();
+  const bare = (id: string): string => id.trim().toLowerCase().replace("-", "");
+  const w = bare(want);
   if (!w) return true;
-  const is = (id: string): boolean => id.toLowerCase() === w;
+  const is = (id: string): boolean => bare(id) === w;
   return !is(e.id) && (e.links.some(is) || (back.get(e.id) ?? []).some(is));
 }
 
@@ -911,7 +913,7 @@ function madeIn(e: Entry, from: string, to: string): boolean {
 }
 
 // an exact field of "More filters" is in use
-const exactFields = (r: Route): boolean => [r.commit, r.file, r.linked, r.from, r.to].some(Boolean);
+const exactFields = (r: Route): boolean => [r.commit, r.file, r.linked, r.from, r.to].some((v) => v.trim() !== "");
 
 // a filter of the filter row is in use: what "clear" empties
 export const filtered = (r: Route): boolean =>
@@ -923,12 +925,13 @@ export const NO_FILTERS: Partial<Route> = {
 };
 
 // What the row "Advanced search" does with the typed text: one with the form of a hash or
-// of a path goes into its field, any other stays in the search field (`field` "").
+// of a path goes into its field, any other stays in the search field (`field` ""). A text
+// with a blank inside is a question, not a path ("what changed in README.md").
 export function advanced(text: string): { field: "commit" | "file" | ""; text: string } {
   const t = text.trim();
   const field = /^(?=.*[0-9])[0-9a-f]{7,40}$/i.test(t)
     ? "commit"
-    : t.includes("/") || /\.[a-z]{1,5}$/i.test(t) ? "file" : "";
+    : !/\s/.test(t) && (t.includes("/") || /\.[a-z]{1,5}$/i.test(t)) ? "file" : "";
   return { field, text: t };
 }
 

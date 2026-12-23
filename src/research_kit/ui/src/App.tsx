@@ -142,6 +142,9 @@ export default function App() {
   // opens the panel; a text with the form of a hash or of a path goes into its field instead,
   // and the panel stays shut (it would lie over the result; the chip says what is in use)
   const [more, setMore] = useState(false);
+  useEffect(() => {
+    if (whole || ownTab) setMore(false); // its row is away: it must not come back open
+  }, [whole, ownTab]);
   const advancedRow = (text: string): { label: string; open: () => void } => {
     const a = advanced(text);
     return {

@@ -617,6 +617,7 @@ test("file filter: route round trip, touches (files, old path, refs), visible (T
   expect(touches(c, "src/a.ts")).toBe(true); // a ref with :line
   expect(touches(d, "src/a.ts")).toBe(true); // T-559: the path contains the text
   expect(touches(d, "src/a.ts:")).toBe(false);
+  expect(touches(a, " src/a.ts ")).toBe(true); // pasted with blanks
   expect(touches({ ...t1 }, "src/a.ts")).toBe(false); // an old ledger: no files field
   expect(touches(t1, "")).toBe(true);
   expect(ids(visible(LF, route("#/list?status=all&file=src%2Fa.ts"))).sort()).toEqual(["D-1", "S-9", "T-1", "T-2"]);
@@ -1362,6 +1363,7 @@ describe("exact fields (T-559)", () => {
     expect(got("linked=t-1")).toEqual(["T-3"]);
     expect(got("linked=T-3")).toEqual(["T-1"]);
     expect(got("linked=T")).toEqual([]); // a whole id
+    expect(got("linked=%20t1")).toEqual(["T-3"]); // without the dash, as the search field takes it
     const self: Ledger = { ...L, entries: [made("T-7", { links: ["T-7"] })] };
     expect(visible(self, route("#/list?linked=T-7"))).toEqual([]);
   });
@@ -1403,6 +1405,9 @@ describe("exact fields (T-559)", () => {
     expect(lib.advanced(` ${"A1".repeat(20)} `)).toEqual({ field: "commit", text: "A1".repeat(20) });
     expect(lib.advanced("vectors.py")).toEqual({ field: "file", text: "vectors.py" });
     expect(lib.advanced("src/lib")).toEqual({ field: "file", text: "src/lib" });
+    for (const t of ["what changed in README.md", "how does rk add/set work"]) {
+      expect(lib.advanced(t)).toEqual({ field: "", text: t }); // a question, no path
+    }
     for (const t of ["abcdefa", "b1fa97", "a1".repeat(21), "lantern", "0.3.9", "a.markdown"]) {
       expect(lib.advanced(t)).toEqual({ field: "", text: t });
     }
