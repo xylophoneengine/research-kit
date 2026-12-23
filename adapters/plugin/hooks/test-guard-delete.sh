@@ -38,12 +38,11 @@ export CLAUDE_PROJECT_DIR="$(mktemp -d)"; mkdir -p "$CLAUDE_PROJECT_DIR/pm" && :
 export RK_BIN="$(mktemp -d)/rk"; printf '#!/bin/sh\n' > "$RK_BIN"; chmod +x "$RK_BIN"
 fail=0
 # On Windows (hook.WINDOWS) the guard follows no cd: behind one it takes no name for a file that
-# is there, a clear form asks, and a file named as one only rk writes is denied. Text that does
-# not read as a command is searched for delete words, and py is Python
+# is there, a clear form asks, and a file named as one only rk writes is denied. And py is Python
 CD_ASK=ask; CD_NONE=none; CD_LEDGER=none; WIN_DENY=none
 LATE=0  # more seconds for a time limit: programs start slowly there
 [ -z "$X" ] || { CD_ASK=none; CD_NONE=ask; CD_LEDGER=deny; WIN_DENY=deny; LATE=10
-  echo "on Windows: 26 rows behind a cd, with py or with unreadable text want another verdict"; }
+  echo "on Windows: 24 rows behind a cd or with py want another verdict"; }
 # One process answers the rows: starting jq, bash, Python and jq anew for each took 20 to
 # 26 minutes on Windows. The process has the environment of this line, and per row
 # CLAUDE_PROJECT_DIR: a row that changes another variable the guard reads, or the folder,
@@ -554,8 +553,7 @@ ta deny $'bash <<\'EOF\'\nx="a\n"; git branch --delete old\necho \'open\nEOF'
 # names made neutral) and one probe per context pass: a pipe or a double-quoted word after it, a
 # for loop, a function, an open double quote
 while IFS= read -r j; do
-  want=none; case "$j" in *"-t cx -S -400"*) want=$WIN_DENY;; esac
-  t $want "$(jq -r .cmd <<<"$j")"
+  t none "$(jq -r .cmd <<<"$j")"
 done < "$HOOKS/test-guard-heredoc.jsonl"
 [ "$(wc -l < "$HOOKS/test-guard-heredoc.jsonl")" -ge 25 ] || { echo "FAIL D-545 fixture rows missing"; fail=1; }
 for c in $'cat >> /tmp/x <<\'EOF\'\nit\'s\nEOF\ntail -2 /tmp/x | cut -c1-80' \
@@ -731,8 +729,7 @@ done
 t ask $'python3 - <<\'EOF\'\nos.system("echo \'a; rm f")\nEOF'
 # ... run and call are everyday names: a program only with a list, or where the code names subprocess
 for p in "agent.run('rm the old plot and draw a new one')" "agent.run(\"it's done, rm later\")" "mock.call('rm f')"; do
-  want=none; case "$p" in *"it's done"*) want=$WIN_DENY;; esac
-  t $want $'python3 - <<\'EOF\'\n'"$p"$'\nEOF'; t deny $'python3 - <<\'EOF\'\nimport subprocess as s\ns.run("rm f")\n'"$p"$'\nEOF'
+  t none $'python3 - <<\'EOF\'\n'"$p"$'\nEOF'; t deny $'python3 - <<\'EOF\'\nimport subprocess as s\ns.run("rm f")\n'"$p"$'\nEOF'
 done
 t deny $'python3 - <<\'EOF\'\nrun(["rm", "f"])\nEOF'; t deny $'python3 - <<\'EOF\'\nx.call(("rm", "f"))\nEOF'
 # A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays

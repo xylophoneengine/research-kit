@@ -14567,6 +14567,9 @@ def test_line_never_changes_another_entry() -> None:
                     _, _, err = raw_err(a, *close)
                 assert ledger_bytes(a) == there, (eid, held, view(a))
                 assert "cannot make sure" in err and f"rk show {eid}" in err, err
+            if stand.WINDOWS:
+                print(f"left out: another file while rk holds it: {HELD_OPEN}")
+                continue
 
             def switched(_: dict[str, Entry]) -> list[dict[str, object]]:
                 put_file(a / L.LEDGER_REL, there)

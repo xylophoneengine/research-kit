@@ -929,9 +929,10 @@ def git(repo: Path, *args: str) -> str:
 
 
 def commit(repo: Path, files: dict[str, str], msg: str) -> str:
-    """Write `files` (name -> text), add them by name, commit; the short hash."""
+    """Write `files` (name -> text, line ends as given), add them by name, commit; the
+    short hash."""
     for name, text in files.items():
-        (repo / name).write_text(text)
+        (repo / name).write_bytes(text.encode("utf-8"))
     git(repo, "add", "--", *files)
     git(repo, "commit", "-q", "-m", msg)
     return git(repo, "rev-parse", "--short", "HEAD")
