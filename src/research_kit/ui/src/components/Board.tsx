@@ -30,6 +30,22 @@ const PAGE = 30;
 
 type Tag = ReturnType<typeof cardStage>;
 
+// the chip that links an item to its stage, at the end of its row (cardStage)
+export function StageChip({ chip, stageTitle, planned }: { chip: string; stageTitle: string; planned: boolean }) {
+  return (
+    <span
+      data-chip={chip}
+      title={stageTitle}
+      className={
+        "ml-auto rounded border bg-secondary px-1 font-mono whitespace-nowrap text-secondary-foreground " +
+        (planned ? "border-dashed border-muted-foreground" : "border-transparent")
+      }
+    >
+      {chip}
+    </span>
+  );
+}
+
 function Card({
   e,
   date,
@@ -70,18 +86,7 @@ function Card({
           data-claim={claim}
           title={claim ? `${e.id}, claimed by session ${claim}` : e.id}
         />
-        {chip && chip !== e.id && (
-          <span
-            data-chip={chip}
-            title={stageTitle}
-            className={
-              "ml-auto rounded border bg-secondary px-1 font-mono whitespace-nowrap text-secondary-foreground " +
-              (planned ? "border-dashed border-muted-foreground" : "border-transparent")
-            }
-          >
-            {chip}
-          </span>
-        )}
+        {chip && chip !== e.id && <StageChip chip={chip} stageTitle={stageTitle} planned={planned} />}
       </div>
       <div className="mt-1 line-clamp-2 break-words">{e.title}</div>
       <div className="mt-1 flex flex-wrap justify-between gap-x-2 text-muted-foreground">

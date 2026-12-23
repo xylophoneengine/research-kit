@@ -95,6 +95,12 @@ def _day(ts: str) -> str:
     return d if DAY_RE.match(d) else ""
 
 
+def _minute(ts: str) -> str:
+    """`YYYY-MM-DD HH:MM` in local time; the day alone of what has no time."""
+    at: datetime.datetime | None = _when(ts) if len(ts) > 10 else None
+    return at.astimezone().strftime("%Y-%m-%d %H:%M") if at else _day(ts)
+
+
 def _num(eid: str) -> int:
     tail: str = eid.rsplit("-", 1)[-1]
     return int(tail) if tail.isdigit() else 0
@@ -1931,7 +1937,10 @@ DOWN_ORDER: tuple[str, ...] = (
     "BUILT BY", "CHECKED BY", "THEN", "RAISED", "DECIDED AFTER")
 CHECKER_RE: re.Pattern[str] = re.compile(r"^(crit|blind)\d*$")  # a critic's name
 CHECKS_MAX: int = 3  # reviews named for a task, newest first
-FINISHED: tuple[str, ...] = ("done", "staged")  # of these a missing check is said
+FINISHED: tuple[str, ...] = ("done", "staged")  # built; a missing check is said
+# the tasks a title names: "T-6", "T-2..T-4", "T-120 to T-126", "T-309-T-316"
+NAMED_RE: re.Pattern[str] = re.compile(
+    r"\bT-(\d+)(?:(?:\s*\.\.\s*(?:T-)?|\s+to\s+T-|\s*-\s*T-)(\d+))?")
 
 
 def _is_review(e: dict[str, Any]) -> bool:
@@ -1939,29 +1948,75 @@ def _is_review(e: dict[str, Any]) -> bool:
         e["title"].lower().startswith("review") or CHECKER_RE.match(e["owner"]))
 
 
+def _named(title: str) -> set[str]:
+    out: set[str] = set()
+    for m in NAMED_RE.finditer(title):
+        a, b = int(m[1]), int(m[2] or m[1])
+        out |= {f"T-{k}" for k in (range(a, b + 1) if 0 < b - a <= 50 else (a, b))}
+    return out
+
+
+def _critic(owner: str) -> str:
+    """`owner` if it names who looked: a review of the lead or the user's is mostly
+    only kept by them."""
+    return owner if owner == "critic" or CHECKER_RE.match(owner) else ""
+
+
+def _holders(repo: Path) -> dict[str, list[str]]:
+    """Who held each entry from its first start on, in order, each once. The index
+    keeps no owners, so this reads the ledger."""
+    out: dict[str, list[str]] = {}
+    owner: dict[str, str] = {}
+    events: list[tuple[int, dict[str, Any]]] = _sibling(
+        "rk_ledger", "ledger.py").read_events(repo)
+    for _, ev in events:
+        eid: str = ev["id"]
+        f: dict[str, Any] = ev["f"]
+        if "owner" in f:
+            owner[eid] = str(f["owner"])
+        if f.get("status") == "running":
+            out.setdefault(eid, [])
+        if eid in out and owner.get(eid) and owner[eid] not in out[eid]:
+            out[eid].append(owner[eid])
+    return out
+
+
 def _built(
     ents: dict[str, dict[str, Any]], nbr: dict[str, set[str]], eid: str
 ) -> dict[str, Any]:
-    """Who built task `eid` and how we know it works (T-561), {} for any other entry:
-    `checks` = the reviews linked with it in either direction and written after it
-    (only looked at, so a hub has them too), `checked` = its own --checked text,
-    `review` = it is a review itself (then only that is said of it)."""
+    """Who built task `eid` and how we know it works (T-561), {} for any other entry.
+    Its reviews are those written after it that are linked with it in either direction
+    or name it in their title (only looked at, so a hub has them too): `checks` the
+    finished ones, newest first (`checks_more`: how many more), `pending` the open and
+    running ones. `by` of a review is the critic, "" for another owner. `checked` =
+    the task's own --checked text; `review` = it is a review itself (then only that is
+    said of it)."""
     e: dict[str, Any] = ents[eid]
     if e["type"] != "task":
         return {}
     reviews: list[dict[str, Any]] = sorted(
-        (r for r in (ents[n] for n in nbr[eid])
-         if _is_review(r) and r["status"] != "dropped"
-         and r["first_line"] > e["first_line"]),
+        (r for r in (ents[n] for n in nbr[eid] | e.get("named_in", set()))
+         if _is_review(r) and r["first_line"] > e["first_line"]),
         key=lambda r: r["first_line"], reverse=True,
-    )[:CHECKS_MAX]
+    )
+    checks: list[dict[str, str]]
+    pending: list[dict[str, str]]
+    checks, pending = (
+        [{"id": r["id"], "owner": r["owner"], "status": r["status"],
+          "by": _critic(r["owner"])} for r in reviews if r["status"] in wanted]
+        for wanted in (FINISHED, ("open", "running"))
+    )
     ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     text: str = ledger.proof(SimpleNamespace(**e))
+    review: bool = _is_review(e)
     return {
-        "built": e["owner"],
-        "checks": [{k: r[k] for k in ("id", "owner", "status")} for r in reviews],
+        "built": ", ".join(e.get("holders") or filter(None, [e["owner"]])),
+        "checks": checks[:CHECKS_MAX],
+        "checks_more": max(0, len(checks) - CHECKS_MAX),
+        "pending": pending[:CHECKS_MAX],
         "checked": "" if text in (ledger.NOT_CHECKED, ledger.NOT_RECORDED) else text,
-        "review": _is_review(e),
+        "review": review,
+        **({"by": _critic(e["owner"])} if review else {}),
     }
 
 
@@ -1992,6 +2047,11 @@ def _graph(
             if dst in ents and dst != e["id"] and dst != e["extra"].get("supersedes"):
                 nbr[e["id"]].add(dst)
                 nbr[dst].add(e["id"])
+    for e in ents.values():  # `named_in`: the reviews whose title names a task
+        if _is_review(e):
+            for t in _named(e["title"]) - {e["id"]}:
+                if t in ents:
+                    ents[t].setdefault("named_in", set()).add(e["id"])
     return ents, nbr
 
 
@@ -2043,6 +2103,10 @@ def trace(
     more than HUB links is listed but not walked through (`cut`). Raises KeyError for
     an id that is not in the ledger and a hash that git does not know."""
     ents, nbr = _graph(con)
+    if repo is not None:
+        for i, held in _holders(repo).items():
+            if i in ents:
+                ents[i]["holders"] = held
     if ID_RE.match(root):
         if root not in ents:
             raise KeyError(root)
@@ -2147,7 +2211,7 @@ def _trace_entry(
         "root": root, "kind": "entry",
         "head": {
             **_brief(r), **_built(ents, nbr, root),
-            "pin": r["pin"], "created": _day(r["created"]),
+            "pin": r["pin"], "created": _minute(r["created"]),
             "desc": _sentences(r.get("desc") or "", 2),
             "stage": _stage_note(con, ents, r),
             "chain": chain,
@@ -2231,24 +2295,35 @@ def _tline(n: dict[str, Any]) -> str:
 
 
 def _who(n: dict[str, Any]) -> str:
-    """` | built by exp33, checked by crit38 (T-539)`, of a review ` | reviewed by
-    crit38`; "" for what is no task and under CHECKED BY, which names the review."""
+    """` | built by exp33, checked by crit38 (T-539)`, of an unfinished task
+    ` | owner: exp33`, of a review ` | reviewed by crit38`; "" for what is no task
+    and under CHECKED BY, which names the review."""
     if "checks" not in n or n.get("label") == "CHECKED BY":
         return ""
     if n["review"]:
-        return f" | reviewed by {n['owner']}" if n["owner"] else ""
+        return f" | reviewed by {n['by']}" if n["by"] else " | a review"
+    if n["status"] not in FINISHED:
+        return f" | owner: {n['owner']}" if n["owner"] else ""
     bits: list[str] = [f"built by {n['built']}"] if n["built"] else []
-    if n["status"] in FINISHED:
-        if n["checks"]:
-            bits.append("checked by " + ", ".join(
-                f"{c['owner'] or '-'} ({c['id']}"
-                f"{'' if c['status'] == 'done' else ', ' + c['status']})"
-                for c in n["checks"]))
-        elif n["checked"]:
-            bits.append(f"checked: {_clip(' '.join(n['checked'].split()), 60)}")
-        else:
-            bits.append("no check recorded")
-    return " | " + ", ".join(bits) if bits else ""
+    if n["checks"]:
+        said: list[str] = []
+        last: str = ""
+        for c in n["checks"]:  # "by crit2 (T-9), crit1 (T-8), in T-3"
+            word: str = "by " if c["by"] else "in "
+            who: str = f"{c['by']} ({c['id']})" if c["by"] else c["id"]
+            said.append(who if word == last else word + who)
+            last = word
+        more: str = f", + {n['checks_more']} more" if n["checks_more"] else ""
+        bits.append("checked " + ", ".join(said) + more)
+    elif n["checked"]:
+        bits.append(f"checked: {_clip(' '.join(n['checked'].split()), 60)}")
+    else:
+        bits.append("no check recorded")
+    bits += [
+        f"review {c['status']}: " + (f"{c['by']} ({c['id']})" if c["by"] else c["id"])
+        for c in n["pending"]
+    ]
+    return " | " + ", ".join(bits)
 
 
 def _count(n: int, word: str) -> str:

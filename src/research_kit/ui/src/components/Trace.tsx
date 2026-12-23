@@ -3,60 +3,73 @@
 // measured: it looks the same at every zoom. A click on a card shows its entry in the pane.
 import { Fragment, useCallback, useContext, useEffect, useRef, type ReactNode } from "react";
 import { EntryIndex, IdLink, InOverlay } from "@/components/IdLink";
+import { MORE } from "@/components/Rows";
 import { Split } from "@/components/Split";
 import { StatusBadge } from "@/components/StatusBadge";
 import { TypeBadge } from "@/components/TypeBadge";
 import { buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { chainEnd, formatRoute, parseRoute, shownStatus, type Ledger, type Route } from "@/lib/ledger";
+import { cardStage, chainEnd, formatRoute, parseRoute, shownStatus, type Ledger, type Route } from "@/lib/ledger";
+import { StageChip } from "@/components/Board";
 import { Maximize2Icon } from "lucide-react";
 import {
-  fetchTrace, notDrawn, traceHref, trees, type Brief, type CommitTrace, type EntryTrace, type PathTrace,
-  type TraceNode, type Twig,
+  fetchTrace, notDrawn, traceHref, trees, type Brief, type Check, type CommitTrace, type EntryTrace,
+  type PathTrace, type TraceNode, type Twig,
 } from "@/lib/trace";
-import { typeClasses } from "@/lib/typeColor";
 import { cn } from "@/lib/utils";
 import { useFetched } from "@/useLedger";
 
 const FEW = 8; // ids named in the line about what is not drawn
 const BOX = "block w-56 shrink-0 rounded-md border bg-card px-2 py-1.5 text-left";
 const LINK = "outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50";
-// The looks of the relations (T-561): a colour, the shade of the type badges, and as a second
-// sign the kind of line, for the arrow into a box (`line`), the box's left edge (`edge`), its
-// label and the legend. Contrast on the background, light / dark: blue 7:1 / 11:1, green
-// 5:1 / 14:1, red 6.5:1 / 10:1, violet 7:1 / 11:1, grey 4.7:1 / 7.6:1. Dashes and dots are
-// gradients: a border's own are as long as the browser likes.
-type Look = { color: string; line: string; edge: string };
-const SOLID = { line: "h-1 bg-current", edge: "w-1 bg-current" };
-const DOUBLE = { line: "h-1.5 border-y-2 border-current", edge: "w-1.5 border-x-2 border-current" };
-const DASHED = {
-  line: "h-1 bg-[repeating-linear-gradient(90deg,currentColor_0_8px,transparent_8px_13px)]",
-  edge: "w-1 bg-[repeating-linear-gradient(180deg,currentColor_0_8px,transparent_8px_13px)]",
-};
-const DOTTED = {
-  line: "h-1 bg-[repeating-linear-gradient(90deg,currentColor_0_4px,transparent_4px_8px)]",
-  edge: "w-1 bg-[repeating-linear-gradient(180deg,currentColor_0_4px,transparent_4px_8px)]",
-};
-const GREY: Look = { color: "text-muted-foreground", line: "h-0.5 bg-current", edge: "w-0.5 bg-current" };
-const RED: Look = { color: typeClasses("debt").text, ...DASHED };
-const VIOLET: Look = { color: typeClasses("decision").text, ...DOTTED };
+// The looks of the relations (T-561): a colour and a line, for the arrow into a box, the box's
+// left edge, its label and the legend. One look is one meaning and one entry of the legend
+// (D-678). The colours, `light dark`, were chosen with the dataviz skill's validator: 4.5:1 or
+// more on page and card, told apart with a red-green weakness within one chart.
+// `width` and `dash` are SVG's, in px; `twin`: two such strokes side by side
+type Look = { word: string; color: string; width: number; dash?: string; round?: boolean; twin?: boolean };
+// what only says the order in time
+const ORDER: Look = { word: "earlier / later", color: "text-muted-foreground", width: 2 };
 // in the order of the legend
-const LOOKS: Record<string, Look> = {
-  "BUILT BY": { color: typeClasses("task").text, ...SOLID },
-  "CHECKED BY": { color: "text-green-700 dark:text-green-300", ...DOUBLE },
-  THEN: GREY,
-  RAISED: RED,
-  "DECIDED AFTER": VIOLET,
-  "BECAUSE OF": RED,
-  "RULED BY": VIOLET,
-  FOLLOWS: GREY,
-  EARLIER: GREY,
-  LATER: GREY,
-  "CHANGED BY": GREY,
-  "RENAMED BY": GREY,
-  "NAMED BY": GREY,
+export const LOOKS: Record<string, Look> = {
+  "BUILT BY": { word: "built by", color: "text-blue-600 dark:text-blue-400", width: 4 },
+  "CHECKED BY": { word: "checked by", color: "text-green-700 dark:text-green-300", width: 2, twin: true },
+  RAISED: { word: "raised", color: "text-red-600 dark:text-red-500", width: 4, dash: "7 4" },
+  "BECAUSE OF": { word: "because of", color: "text-amber-900 dark:text-amber-500", width: 4, dash: "12 3 4 3" },
+  "DECIDED AFTER": { word: "decided after", color: "text-violet-900 dark:text-[#b355fb]", width: 4, dash: "0.1 7", round: true },
+  "RULED BY": { word: "ruled by", color: "text-fuchsia-700 dark:text-fuchsia-200", width: 4, dash: "18 5" },
+  THEN: ORDER,
+  FOLLOWS: ORDER,
+  EARLIER: ORDER,
+  LATER: ORDER,
+  "CHANGED BY": { word: "changed by", color: "text-sky-800 dark:text-cyan-600", width: 8, dash: "2 3" },
+  "RENAMED BY": { word: "renamed by", color: "text-lime-900 dark:text-lime-600", width: 2, dash: "0.1 5", round: true, twin: true },
+  "NAMED BY": { word: "named by", color: "text-indigo-500 dark:text-yellow-200", width: 2, dash: "10 3 2 3 2 3" },
 };
-const lookOf = (rel: string): Look => LOOKS[rel] ?? GREY;
+const lookOf = (rel: string): Look => LOOKS[rel] ?? ORDER;
+
+// a look's stroke across its box (a piece of line) or `down` it (a box's left edge): SVG, so
+// dashes and dots are as long in every browser
+function Stroke({ look: { width, dash, round, twin }, down }: { look: Look; down?: boolean }) {
+  const thick = twin ? 3 * width : width;
+  return (
+    <svg width={down ? thick : "100%"} height={down ? "100%" : thick} className="block">
+      {(twin ? [width / 2, thick - width / 2] : [width / 2]).map((at) => (
+        <line
+          key={at}
+          x1={down ? at : 0}
+          x2={down ? at : "100%"}
+          y1={down ? 0 : at}
+          y2={down ? "100%" : at}
+          stroke="currentColor"
+          strokeWidth={width}
+          strokeDasharray={dash}
+          strokeLinecap={round ? "round" : undefined}
+        />
+      ))}
+    </svg>
+  );
+}
 // the lines that join several boxes
 const WIRE = "bg-muted-foreground";
 // the row of headings stays on top while the chart scrolls under it; the area that scrolls has
@@ -66,43 +79,60 @@ const HEAD = "sticky top-0 z-10 bg-background pt-3 pb-1 text-xs font-semibold up
 const FOOT = "px-2 pb-1.5 pl-3 text-xs break-words"; // below a box's link
 
 // Who stands behind an entry (T-561): who decided, who reviewed, or who built a task and
-// who checked it. Of a task that is not finished nothing is said about checks; of a task a
-// server of an older kit says nothing at all.
-function Foot({ n }: { n: Brief }) {
+// who checked it, or whose it is while it is not finished; a server of an older kit says
+// nothing of a task. `main`: the box of the chart's own entry
+function Foot({ n, main }: { n: Brief; main: boolean }) {
   const { entries } = useContext(EntryIndex);
-  const said = (by: string, who: string): ReactNode =>
-    who && (
-      <div data-foot className={FOOT}>
-        {by} {who}
-      </div>
-    );
-  if (n.type === "decision" || n.type === "event")
-    return said(n.type === "decision" ? "decided by" : "by", n.owner === "user" ? "the user" : n.owner);
-  if (n.review) return said("reviewed by", n.owner);
+  const said = (text: string): ReactNode => (
+    <div data-foot className={FOOT}>
+      {text}
+    </div>
+  );
+  if (n.type === "decision" || n.type === "event") {
+    const who = n.owner === "user" ? "the user" : n.owner;
+    return who ? said(`${n.type === "decision" ? "decided by" : "by"} ${who}`) : null;
+  }
+  if (n.review) return said(n.by ? `reviewed by ${n.by}` : "a review");
   if (n.built === undefined) return null;
+  if (n.status !== "done" && n.status !== "staged") return n.owner ? said(`owner: ${n.owner}`) : null;
+  // a critic is named with the review's id; of another owner's review only the id
+  const review = (c: Check): ReactNode => {
+    const id = <IdLink id={c.id} ledgerIds={new Set(entries.has(c.id) ? [c.id] : [])} />;
+    return c.by ? <>{c.by} ({id})</> : id;
+  };
   const text = n.checked?.replace(/\s+/g, " ");
+  const more = n.checks_more ? `+ ${n.checks_more} more` : "";
   return (
     <div data-foot className={FOOT}>
       {n.built && <div>built by {n.built}</div>}
-      {(n.status === "done" || n.status === "staged") &&
-        (n.checks?.length ? (
-          <div>
-            checked by{" "}
-            {n.checks.map((c, i) => (
-              <Fragment key={c.id}>
-                {i > 0 && ", "}
-                {c.owner || "-"} (<IdLink id={c.id} ledgerIds={new Set(entries.has(c.id) ? [c.id] : [])} />
-                {c.status !== "done" && `, ${c.status}`})
-              </Fragment>
-            ))}
-          </div>
-        ) : text ? (
-          <div title={n.checked} className="truncate">
-            checked: {text}
-          </div>
-        ) : (
-          <div className="text-muted-foreground">no check recorded</div>
-        ))}
+      {n.checks?.length ? (
+        <div>
+          checked{" "}
+          {n.checks.map((c, i, all) => (
+            <Fragment key={c.id}>
+              {i > 0 && ", "}
+              {(i === 0 || !c.by !== !all[i - 1].by) && (c.by ? "by " : "in ")}
+              {review(c)}
+            </Fragment>
+          ))}
+          {more && (
+            <>
+              , {main ? more : <a href={traceHref(n.id)} className={MORE}>{more}</a>}
+            </>
+          )}
+        </div>
+      ) : text ? (
+        <div title={n.checked} className="truncate">
+          checked: {text}
+        </div>
+      ) : (
+        <div className="text-muted-foreground">no check recorded</div>
+      )}
+      {n.pending?.map((c) => (
+        <div key={c.id}>
+          review {c.status}: {review(c)}
+        </div>
+      ))}
     </div>
   );
 }
@@ -117,15 +147,21 @@ function Card({
   selected,
   children,
   main,
+  up,
+  home,
 }: {
+  home?: string; // the stage of the box in the middle: only another one is said
   n: Brief;
   rel?: string; // its relation to the card it is tied to
+  up?: boolean; // it stands left of that card
   date: string;
   selected: string | null;
   children?: ReactNode;
   main?: React.Ref<HTMLAnchorElement>; // the entry in the middle
 }) {
-  const e = useContext(EntryIndex).entries.get(n.id);
+  const { entries } = useContext(EntryIndex);
+  const e = entries.get(n.id);
+  const st = e && cardStage(e, entries);
   const status = e ? shownStatus(e) : n.status;
   const title = e?.title ?? n.title;
   const here = selected === n.id;
@@ -133,13 +169,20 @@ function Card({
   const look = rel === undefined ? undefined : lookOf(rel);
   // a review is named in its label, not again below it
   const review = rel === "CHECKED BY";
+  const word = review
+    ? n.by ? `checked by ${n.by}` : `checked in ${n.id}`
+    : look === ORDER ? (up ? "earlier" : "later") : rel?.toLowerCase();
   return (
     <div
       data-box
       data-rel={rel}
       className={cn(BOX, "relative overflow-hidden p-0", main && "border-primary", here && "bg-muted")}
     >
-      {look && <span aria-hidden="true" data-edge className={cn("absolute inset-y-0 left-0", look.color, look.edge)} />}
+      {look && (
+        <span aria-hidden="true" data-edge className={cn("absolute inset-y-0 left-0", look.color)}>
+          <Stroke look={look} down />
+        </span>
+      )}
       <a
         ref={main}
         data-card={n.id}
@@ -149,7 +192,7 @@ function Card({
       >
         <span className="flex justify-between gap-2 text-xs text-muted-foreground">
           <span data-label className={cn("font-medium", look?.color)}>
-            {review ? `checked by ${n.owner}` : rel?.toLowerCase()}
+            {word}
           </span>
           <span>{date}</span>
         </span>
@@ -158,30 +201,35 @@ function Card({
           <span className="sr-only">{n.id}</span>
           <TypeBadge type={n.type} id={n.id} />
           {status !== "done" && <StatusBadge status={status} />}
+          {st && st.chip !== "" && st.chip !== n.id && (main || st.chip !== home) && (
+            <span className="ml-auto text-xs">
+              <StageChip chip={st.chip} stageTitle={st.stageTitle} planned={st.planned} />
+            </span>
+          )}
         </span>
         <span title={title} className="mt-0.5 line-clamp-3 text-sm break-words">
           {title}
         </span>
         {children}
       </a>
-      {!review && <Foot n={n} />}
+      {!review && <Foot n={n} main={!!main} />}
     </div>
   );
 }
 
 // a piece of a connecting line in the look of the relation `rel`, grey and solid without one;
 // `head`: with the arrow head (filled, 10px, its tip on the card's edge), always towards the
-// later entry
+// later entry. 48px: enough to tell the dashes apart beside the head
 function Line({ head, rel }: { head?: boolean; rel?: string }) {
-  const look = rel === undefined ? GREY : lookOf(rel);
+  const look = rel === undefined ? ORDER : lookOf(rel);
   return (
     <span
       aria-hidden="true"
       data-wire
       data-rel={rel}
-      className={cn("relative flex h-2.5 w-10 shrink-0 items-center", look.color)}
+      className={cn("relative flex h-2.5 w-12 shrink-0 items-center", look.color)}
     >
-      <span className={cn("w-full", look.line)} />
+      <Stroke look={look} />
       {head && (
         <span
           data-head
@@ -196,13 +244,15 @@ function Line({ head, rel }: { head?: boolean; rel?: string }) {
 function Legend({ t }: { t: EntryTrace | PathTrace | CommitTrace }) {
   const nodes = t.kind === "commit" ? t.entries.flatMap((x) => x.nodes) : t.nodes;
   const rels = Object.keys(LOOKS).filter((r) => nodes.some((n) => n.label === r));
-  if (rels.length === 0) return null;
+  // each look once, with the first of its relations
+  const one = rels.filter((r, i) => rels.findIndex((x) => LOOKS[x] === LOOKS[r]) === i);
+  if (one.length === 0) return null;
   return (
     <ul data-legend aria-label="relations in this chart" className="flex flex-wrap gap-x-4 border-b px-4 py-1 text-xs">
-      {rels.map((r) => (
+      {one.map((r) => (
         <li key={r} className="flex items-center gap-1.5">
           <Line head rel={r} />
-          <span className={lookOf(r).color}>{r.toLowerCase()}</span>
+          <span className={lookOf(r).color}>{lookOf(r).word}</span>
         </li>
       ))}
     </ul>
@@ -215,21 +265,33 @@ const changed = (n: TraceNode): string =>
 
 // The cards tied to one card, below each other, with the lines to it: left of it what led
 // there (`up`), right of it what came of it.
-function Kids({ of, rest, up, selected }: { of: Twig[]; rest?: ReactNode; up: boolean; selected: string | null }) {
+function Kids({
+  of,
+  rest,
+  up,
+  selected,
+  home,
+}: {
+  of: Twig[];
+  rest?: ReactNode;
+  up: boolean;
+  selected: string | null;
+  home?: string;
+}) {
   const rows: { key: string; rel?: string; el: ReactNode }[] = of.map(({ n, kids, rest: left }) => {
     const more = left && (
       <a href={traceHref(n.id)} className={cn(BOX, LINK, "w-auto text-xs text-muted-foreground")}>
         {left}
       </a>
     );
-    const under = <Kids of={kids} rest={more} up={up} selected={selected} />;
+    const under = <Kids of={kids} rest={more} up={up} selected={selected} home={home} />;
     return {
       key: n.id,
       rel: n.label,
       el: (
         <>
           {up && under}
-          <Card n={n} rel={n.label} date={n.date} selected={selected}>
+          <Card n={n} rel={n.label} up={up} date={n.date} selected={selected} home={home}>
             {changed(n) && <span className="block text-xs text-muted-foreground">{changed(n)}</span>}
           </Card>
           {!up && under}
@@ -303,6 +365,9 @@ function Part({
 
 function Chart({ t, selected, start }: { t: EntryTrace | PathTrace; selected: string | null; start: boolean }) {
   const { up, down } = trees(t);
+  const { entries } = useContext(EntryIndex);
+  const root = entries.get(t.root); // none for a file: then every box says its stage
+  const home = root && cardStage(root, entries).chip;
   const mid = useRef<HTMLElement>(null);
   useEffect(() => {
     if (start) mid.current?.scrollIntoView?.({ block: "center", inline: "center" }); // jsdom has none
@@ -317,13 +382,13 @@ function Chart({ t, selected, start }: { t: EntryTrace | PathTrace; selected: st
     <div className="flex w-max px-4 pb-4">
       <Part
         title="Why it exists"
-        pad="pr-10"
+        pad="pr-12"
         empty={
           up.length === 0 &&
           (t.kind === "path" ? "no entry names this file" : `nothing ${replaces ? "else " : ""}recorded before it`)
         }
       >
-        <Kids of={up} up selected={selected} />
+        <Kids of={up} up selected={selected} home={home} />
       </Part>
       <Part>
         {t.kind === "path" ? (
@@ -343,13 +408,13 @@ function Chart({ t, selected, start }: { t: EntryTrace | PathTrace; selected: st
       {t.kind === "entry" && (
         <Part
           title="What came of it"
-          pad="pl-20"
+          pad="pl-24"
           empty={
             down.length === 0 &&
             (full ? "not drawn, the chart is full" : replaced ? "nothing else came of it" : "nothing came of it yet")
           }
         >
-          <Kids of={down} up={false} selected={selected} />
+          <Kids of={down} up={false} selected={selected} home={home} />
         </Part>
       )}
     </div>

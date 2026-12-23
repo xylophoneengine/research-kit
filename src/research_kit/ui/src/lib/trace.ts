@@ -2,11 +2,14 @@
 // the trees that the chart draws (T-546).
 import { cutTitles, fetchJson, formatRoute, ID_ONLY, parseRoute } from "@/lib/ledger";
 
+// a review of a task; `by` the critic, "" for another owner
+export type Check = { id: string; owner: string; status: string; by: string };
 export type Brief = {
   id: string; type: string; status: string; owner: string; title: string;
-  // a task's only (T-561): its owner, the reviews of it (newest first), its --checked text,
-  // whether it is a review itself
-  built?: string; checks?: { id: string; owner: string; status: string }[]; checked?: string; review?: boolean;
+  // a task's only (T-561): who held it, "a, b", the finished reviews of it (newest first, `checks_more`
+  // left out), the open and running ones, its --checked text, whether it is a review itself
+  built?: string; checks?: Check[]; checks_more?: number; pending?: Check[]; checked?: string;
+  review?: boolean; by?: string;
 };
 export type TraceNode = Brief & {
   depth: number; side: "up" | "down"; // up = it led there, down = it came of it
