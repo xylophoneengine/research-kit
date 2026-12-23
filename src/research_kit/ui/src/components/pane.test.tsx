@@ -8,7 +8,7 @@ import { EntryDetail } from "@/components/EntryDetail";
 import { EntryIndex, IdLink } from "@/components/IdLink";
 import { NotesTab } from "@/components/Notes";
 import { Log } from "@/components/timeline/Log";
-import { entry, newServer, stubFetch } from "@/lib/fakeServer";
+import { entry, newServer, stubFetch, traced } from "@/lib/fakeServer";
 import { neighbour, noteGroups, type Entry, type Ev, type Ledger, type Note } from "@/lib/ledger";
 import { POLL_MS } from "@/useLedger";
 
@@ -415,4 +415,83 @@ test("a stage's pane lists the notes on its entries too, marked with the entry's
   expect(text("N-5")).not.toContain("task");
   expect(text("N-2")).not.toMatch(/task|debt|decision/); // a note on the stage itself is not
   expect(lis.length).toBe(noteGroups(server.notes.notes, new Map(server.ledger.entries.map((e) => [e.id, e])), {}).rows.find((r) => r.id === "S-8")?.n);
+});
+
+// DB-310: a note begun and not sent stays with its entry, in the pane and in the trace
+// layer alike, until it is stored
+test("a note begun is still there after other entries, and in the trace layer, until it is stored (DB-310)", async () => {
+  const server = newServer([entry("T-71"), entry("T-72")]);
+  server.traces["T-71"] = traced("T-71");
+  stubFetch(server);
+  const page = "#/list?status=all&e=T-71";
+  location.hash = page;
+  const v = render(<App />);
+  await act(async () => {});
+  const go = (hash: string): Promise<void> => act(async () => {
+    location.hash = hash;
+    await vi.advanceTimersByTimeAsync(20);
+  });
+  const note = (id: string, scope: HTMLElement = v.container): HTMLTextAreaElement =>
+    within(scope).getByLabelText(`new note on ${id}`) as HTMLTextAreaElement;
+  const away = async (): Promise<void> => {
+    await go("#/list?status=all&e=T-72");
+    await go(page);
+  };
+  fireEvent.change(note("T-71"), { target: { value: "half a thought" } });
+  await go("#/list?status=all&e=T-72");
+  expect(note("T-72").value).toBe("");
+  await go(page);
+  expect(note("T-71").value).toBe("half a thought");
+
+  // the layer shows the same entry: the same text, and what is typed there is the pane's too
+  await go(`${page}&trace=T-71&te=T-71`);
+  const layer = v.getByRole("dialog", { name: "Trace of T-71" });
+  expect(note("T-71", layer).value).toBe("half a thought");
+  fireEvent.change(note("T-71", layer), { target: { value: "half a thought, more" } });
+  await go(page); // closed: the pane behind was mounted all along
+  expect(note("T-71").value).toBe("half a thought, more");
+
+  const send = (): Promise<void> => act(async () => {
+    fireEvent.submit(note("T-71").closest("form") as HTMLFormElement);
+    await vi.advanceTimersByTimeAsync(20);
+  });
+  server.down = true; // storing fails: the text stays
+  await send();
+  await away();
+  expect(note("T-71").value).toBe("half a thought, more");
+  server.down = false;
+  await send();
+  expect(server.notes.notes.map((n) => n.text)).toEqual(["half a thought, more"]);
+  expect(note("T-71").value).toBe("");
+  await away();
+  expect(note("T-71").value).toBe("");
+});
+
+// DB-313 point 1: the link beside a file lists that file's entries; a typed part of a path
+// goes on finding parts
+test("\"entries\" beside a file finds exactly this path, the File field finds parts of one (DB-313)", async () => {
+  const file = (path: string): Entry["files"] => [{ path, old: "", status: "M", add: 1, del: 0, commit: "" }];
+  const server = newServer([
+    entry("T-1", { files: file("README.md") }),
+    entry("T-2", { files: file("docs/README.md") }),
+    entry("T-3", { refs: ["README.md:12"] }),
+    entry("T-4", { refs: ["docs/README.md"] }),
+  ]);
+  stubFetch(server);
+  location.hash = "#/list?status=all&e=T-1";
+  const v = render(<App />);
+  await act(async () => {});
+  const listed = (): string[] =>
+    [...v.container.querySelectorAll("[data-row]")].map((r) => r.getAttribute("data-row") as string).sort();
+  await act(async () => {
+    fireEvent.click(v.getByRole("button", { name: "entries" }));
+  });
+  expect(listed()).toEqual(["T-1", "T-3"]);
+  await act(async () => {
+    fireEvent.click(v.getByRole("button", { name: /^More filters/ }));
+  });
+  fireEvent.change(v.getByLabelText("File"), { target: { value: "README.m" } });
+  await act(async () => {});
+  expect(listed()).toEqual(["T-1", "T-2", "T-3", "T-4"]);
+  expect(location.hash).not.toContain("whole");
 });

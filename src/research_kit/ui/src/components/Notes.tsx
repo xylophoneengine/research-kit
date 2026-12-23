@@ -2,7 +2,7 @@
 // and the `notes` tab. Writes go to the four POST routes; the answer is the new data.
 // The user's notes (author "user") are edited and removed here; agent notes (rk note add)
 // are removed only. Inbox items are suggestions the lead takes into the ledger.
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -188,6 +188,20 @@ function NoteItem({
   );
 }
 
+// notes begun and not stored yet, by entry id (DB-310): beside the boxes, so that closing a
+// pane loses none, and two boxes of one entry (pane and trace layer) show one text; gone
+// with a reload of the page
+const drafts = new Map<string, string>();
+const boxes = new Set<() => void>();
+const watchDrafts = (changed: () => void): (() => void) => {
+  boxes.add(changed);
+  return () => boxes.delete(changed);
+};
+function setDraft(id: string, text: string): void {
+  drafts.set(id, text);
+  boxes.forEach((changed) => changed());
+}
+
 // the detail pane's Notes section: the live notes on entry `id`, the user's first, then
 // agent notes under their own heading; an add box for a new note on this entry
 export function EntryNotes({
@@ -207,7 +221,8 @@ export function EntryNotes({
   tasks?: { id: string; type: string }[]; // D-340: the entries whose stage this is, of any type (their notes show here too; `type` is the word that names them, DB-210)
   ids?: Set<string>; // the ledger's ids, for the `from` and stage-entry links
 }) {
-  const [text, setText] = useState("");
+  const draft = (): string => drafts.get(id) ?? "";
+  const text = useSyncExternalStore(watchDrafts, draft, draft); // the third: static renders
   const w = useWrite(onNotes);
   // a note on this entry, else on one it supersedes (`from` names it), else on one of its
   // stage's entries (its type names it: task, debt, decision)
@@ -245,14 +260,15 @@ export function EntryNotes({
         className="mt-2 space-y-1"
         onSubmit={(ev) => {
           ev.preventDefault();
-          w.send("/api/notes/add", { text, links: [id] }, () => setText(""));
+          // what was typed on while it was on its way stays
+          w.send("/api/notes/add", { text, links: [id] }, () => drafts.get(id) === text && setDraft(id, ""));
         }}
       >
         <Textarea
           aria-label={`new note on ${id}`}
           placeholder="a note on this entry (only you can change it)"
           value={text}
-          onChange={(ev) => setText(ev.target.value)}
+          onChange={(ev) => setDraft(id, ev.target.value)}
         />
         <Button type="submit" size="sm" variant="outline" disabled={w.busy || !text.trim()}>
           add note

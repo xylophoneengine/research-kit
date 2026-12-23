@@ -620,6 +620,19 @@ test("file filter: route round trip, touches (files, old path, refs), visible (T
   expect(touches(a, " src/a.ts ")).toBe(true); // pasted with blanks
   expect(touches({ ...t1 }, "src/a.ts")).toBe(false); // an old ledger: no files field
   expect(touches(t1, "")).toBe(true);
+  // DB-313 point 2: a line number at the end and `./` at the start are left out
+  expect(touches(a, "src/a.ts:12")).toBe(true);
+  expect(touches(a, " ./src ")).toBe(true);
+  const e: Entry = { ...t1, files: [f("data/run:2/out.csv"), f("notes:v2")], refs: ["C:/x/y.py"] };
+  expect([touches(e, "C:/x"), touches(e, "run:2/out"), touches(e, "notes:v2"), touches(e, ":2/out")])
+    .toEqual([true, true, true, true]);
+  // the "entries" link asks for one path as a whole
+  expect([a, b, c, d].map((x) => touches(x, "src/a.ts", true))).toEqual([true, true, true, false]);
+  expect(touches(a, "a.ts", true)).toBe(false);
+  const only = "#/list?status=all&file=src%2Fa.ts&whole=1";
+  expect(formatRoute(route(only))).toBe(only);
+  expect(ids(visible(LF, route(only))).sort()).toEqual(["D-1", "T-1", "T-2"]);
+  expect(formatRoute({ ...route(only), file: "src/a" })).toBe("#/list?status=all&file=src%2Fa");
   expect(ids(visible(LF, route("#/list?status=all&file=src%2Fa.ts"))).sort()).toEqual(["D-1", "S-9", "T-1", "T-2"]);
   expect(lib.fileStat(f("x"))).toBe("+1 -0");
   expect(lib.fileStat(f("x", { add: -1, del: -1 }))).toBe("binary");

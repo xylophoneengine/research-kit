@@ -495,7 +495,7 @@ export default function App() {
                       notesError={notesError}
                       onNotes={setNotes}
                       // the list of every entry that touched the file: all statuses, no other filter
-                      onFile={(file) => patch({ ...NO_FILTERS, tab: "list", file, status: [], q: "" })}
+                      onFile={(file) => patch({ ...NO_FILTERS, tab: "list", file, whole: file, status: [], q: "" })}
                     />
                   )}
                 </div>

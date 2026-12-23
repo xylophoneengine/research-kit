@@ -449,25 +449,48 @@ def _diff_paths(
     return list(paths)
 
 
+def _unescape(found: re.Match[bytes]) -> bytes:
+    """One escape of git's C quoting; a newline and the like stay as written."""
+    code: bytes = found[1]
+    if len(code) == 3:
+        return bytes([int(code, 8)])
+    return {b'"': b'"', b"\\": b"\\", b"t": b"\t"}.get(code, found[0])
+
+
+def _unquote_head(block: bytes) -> bytes:
+    """`block` with the paths of its head lines as the files are named: git writes
+    one with a quote, a backslash, a tab or a non-ASCII byte as a C string
+    (core.quotePath switches off the last case only). The hunks stay as they are."""
+    head, mark, hunks = block.partition(b"\n@@")
+    head = re.sub(
+        rb'"((?:[^"\\\n]|\\.)*)"',
+        lambda m: re.sub(rb"\\([0-7]{3}|.)", _unescape, m[1]),
+        head,
+    )
+    return head + mark + hunks
+
+
 def _diff_blocks(raw: bytes, commit: str) -> list[dict[str, object]]:
-    """One block per file of git's output, each cut at DIFF_BLOCK_BYTES on a
-    character boundary: its UTF-8 form never exceeds the cap (DB-108 cap edge)."""
+    """One block per file of git's output, its paths unquoted (`_unquote_head`), each
+    cut at DIFF_BLOCK_BYTES on a character boundary: its UTF-8 form never exceeds
+    the cap (DB-108 cap edge)."""
     blocks: list[dict[str, object]] = []
     starts: list[int] = [
         m.start() for m in re.finditer(rb"^diff --git ", raw, re.MULTILINE)
     ]
     for start, end in zip(starts, starts[1:] + [len(raw)]):
-        cut: int = min(end, start + DIFF_BLOCK_BYTES)
-        while cut < end and cut > start and raw[cut] & 0xC0 == 0x80:
-            cut -= 1  # raw[cut] continues a character begun before the cut
-        patch: str = raw[start:cut].decode("utf-8", errors="replace")
+        text: bytes = _unquote_head(raw[start:end])
+        cut: int = min(len(text), DIFF_BLOCK_BYTES)
+        while 0 < cut < len(text) and text[cut] & 0xC0 == 0x80:
+            cut -= 1  # text[cut] continues a character begun before the cut
+        patch: str = text[:cut].decode("utf-8", errors="replace")
         # a byte that is no UTF-8 grew to a 3-byte U+FFFD: cut again, whole chars
         patch = patch.encode("utf-8")[:DIFF_BLOCK_BYTES].decode("utf-8", "ignore")
         blocks.append({
             "commit": commit,
             "header": patch.partition("\n")[0],
             "patch": patch,
-            "truncated": end - start > DIFF_BLOCK_BYTES,
+            "truncated": len(text) > DIFF_BLOCK_BYTES,
         })
     return blocks
 

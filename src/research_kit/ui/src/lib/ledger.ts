@@ -37,6 +37,8 @@ export type Route = {
   stage: string[]; owner: string[]; q: string; idOnly: boolean; exact: boolean;
   sort: SortKey; desc: boolean; e: string | null;
   file: string; // "" = no file filter; else only entries with a path or ref that contains it
+  // the path the "entries" link asked for: while `file` still is it, only that very path (DB-313)
+  whole: string;
   // T-559: the other exact fields of "More filters", "" = not used; from / to: days YYYY-MM-DD
   commit: string; linked: string; from: string; to: string;
   // T-193: the notes tab's filters (author; a linked entry or stage) and the inbox tab's
@@ -651,7 +653,7 @@ export function diffParts(header: string, patch: string): { path: string; add: n
   const body = at < 0 ? [] : all.slice(at);
   const named = (re: RegExp): string | undefined => head.map((l) => re.exec(l)?.[1]).find(Boolean);
   return {
-    path: named(/^\+\+\+ "?b\/(.+?)"?\t?$/) ?? named(/^--- "?a\/(.+?)"?\t?$/) ?? header,
+    path: named(/^\+\+\+ b\/(.+?)\t?$/) ?? named(/^--- a\/(.+?)\t?$/) ?? header,
     add: body.filter((l) => l.startsWith("+")).length,
     del: body.filter((l) => l.startsWith("-")).length,
     lines: [...head.filter((l) => diffLineClass(l) !== "meta"), ...body],
@@ -706,6 +708,7 @@ export function parseRoute(hash: string): Route {
     desc: raw("dir") === "desc",
     e: eq ? dec(eq) : ID_ONLY.test(path) ? path : null,
     file: dec(raw("file") ?? ""),
+    whole: raw("whole") === "1" ? dec(raw("file") ?? "") : "",
     commit: dec(raw("commit") ?? ""),
     linked: dec(raw("linked") ?? ""),
     from: day("from"),
@@ -736,6 +739,7 @@ export function formatRoute(r: Route): string {
   for (const k of ["file", "commit", "linked", "from", "to"] as const) {
     if (r[k]) p.push(`${k}=${encodeURIComponent(r[k])}`);
   }
+  if (r.file && r.whole === r.file) p.push("whole=1"); // another text in File: parts again
   if (r.author.length) p.push(`author=${enc(r.author)}`);
   if (r.link.length) p.push(`link=${enc(r.link)}`);
   if (r.istatus !== null) p.push(`istatus=${r.istatus.length ? enc(r.istatus) : "all"}`);
@@ -940,11 +944,17 @@ export function matches(e: Entry, q: string, idOnly = false, exact = false): boo
 }
 
 // Did the entry touch `path`: one of its files (as new path or, for a rename, old
-// path) or one of its refs contains the text, in any case.
-export function touches(e: Entry, path: string): boolean {
-  const p = path.trim().toLowerCase();
+// path) or one of its refs contains the text, in any case; `./` at its start and a line
+// number at its end are left out. `whole`: the file or ref is this very path (a ref may
+// go on with `:line` or `#part`)
+export function touches(e: Entry, path: string, whole = false): boolean {
+  const files = (e.files ?? []).flatMap((f) => [f.path, f.old]);
+  if (whole) {
+    return files.includes(path) || e.refs.some((r) => r === path || r.startsWith(`${path}:`) || r.startsWith(`${path}#`));
+  }
+  const p = path.trim().replace(/^(\.\/)+/, "").replace(/(.):\d+$/, "$1").toLowerCase();
   if (!p) return true;
-  return [...(e.files ?? []).flatMap((f) => [f.path, f.old]), ...e.refs].some((s) => s.toLowerCase().includes(p));
+  return [...files, ...e.refs].some((s) => s.toLowerCase().includes(p));
 }
 
 // one of the entry's commits, or of its files, starts with the text; or the text starts
@@ -1047,7 +1057,7 @@ export function visible(l: Ledger, r: Route, order: string[] = []): Entry[] {
       (sStage.length === 0 || e.type !== "stage" || e.stage !== "") && // a stage entry is never "-" (see backlog)
       pick(sStage, e.stage) &&
       pick(sOwner, e.owner) &&
-      touches(e, r.file) &&
+      touches(e, r.file, r.file !== "" && r.file === r.whole) &&
       holdsCommit(e, r.commit) &&
       isLinked(e, back, r.linked) &&
       madeIn(e, r.from, r.to) &&

@@ -191,7 +191,7 @@ describe("chips and clear", () => {
     ]));
     await open("#/list?e=T-1&commit=&linked=T-9&from=2026-12-01&idonly=1");
     await click($('[title="list every entry that touched this file"]'));
-    expect(location.hash).toBe("#/list?status=all&file=a.ts&e=T-1");
+    expect(location.hash).toBe("#/list?status=all&file=a.ts&whole=1&e=T-1");
   });
 });
 

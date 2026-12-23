@@ -192,6 +192,8 @@ test("the Diff view: a removed file has its old path, one without a path line gi
   };
   expect(bar(gone)).toBe("x.py +0 -1");
   expect(bar(moved)).toBe("diff --git a/x.py b/y.py");
+  // the server has undone git's quoting: a quote at the end belongs to the name
+  expect(bar(gone.replaceAll("x.py", 'x.py"'))).toBe("x.py&quot; +0 -1");
 });
 
 test("DB-108 F8: a failed diff loads again; a changed git trace makes a fresh diff view", () => {

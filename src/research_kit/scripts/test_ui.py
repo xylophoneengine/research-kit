@@ -1405,6 +1405,53 @@ def test_api_diff_path_prefix_whatever_git_is_set_to() -> None:
                 git(repo, "config", "--unset", f"diff.{name}")
 
 
+def test_api_diff_names_are_not_quoted() -> None:
+    """git writes a path with a non-ASCII byte as a C string: the head lines of a
+    block have the file's name, the hunks stay as they are."""
+    if no_git("test_api_diff_names_are_not_quoted"):
+        return
+    name: str = "\u00fcber.py"
+    with tmpdir() as tmp:
+        repo, _h1, _h2 = git_repo(tmp)
+        git(repo, "config", "core.quotePath", "true")
+        h: str = commit(repo, {name: 'x = "\\303\\274"\n'}, "umlaut")
+        with serving(repo, [entry_line("T-1", commits=[h])]) as base:
+            _status, got = get_diff(base, "/api/diff?id=T-1")
+    patch: str = block(diff_ok(got, "T-1", "commits"), name)["patch"]
+    assert f"\n+++ b/{name}\n" in patch, patch
+    assert '\n+x = "\\303\\274"\n' in patch, patch
+
+
+def test_diff_blocks_undo_every_quoting_of_git() -> None:
+    """Quote, backslash and tab too, in every head line that names a path; a newline
+    stays `\\n`, a head line is one line."""
+    raw: bytes = (
+        b'diff --git "a/q\\"u\\\\o\\tte\\n.py" "b/\\303\\274 ber.py"\n'
+        b"similarity index 90%\n"
+        b'rename from "q\\"u\\\\o\\tte\\n.py"\n'
+        b'rename to "\\303\\274 ber.py"\n'
+        b'--- "a/q\\"u\\\\o\\tte\\n.py"\n'
+        b'+++ "b/\\303\\274 ber.py"\t\n'
+        b"@@ -1 +1 @@\n"
+        b'-"\\303"\n'
+        b'+"\\274"\n'
+        b'diff --git "a/\\303\\274.bin" "b/\\303\\274.bin"\n'
+        b'Binary files "a/\\303\\274.bin" and "b/\\303\\274.bin" differ\n'
+    )
+    old: str = 'q"u\\o\tte\\n.py'
+    new: str = "\u00fc ber.py"
+    got: list[dict[str, object]] = ui._diff_blocks(raw, "abc1234")
+    assert [b["patch"] for b in got] == [
+        f"diff --git a/{old} b/{new}\nsimilarity index 90%\n"
+        f"rename from {old}\nrename to {new}\n--- a/{old}\n+++ b/{new}\t\n"
+        '@@ -1 +1 @@\n-"\\303"\n+"\\274"\n',
+        "diff --git a/\u00fc.bin b/\u00fc.bin\n"
+        "Binary files a/\u00fc.bin and b/\u00fc.bin differ\n",
+    ], got
+    assert got[0]["header"] == f"diff --git a/{old} b/{new}", got[0]
+    assert [b["truncated"] for b in got] == [False, False], got
+
+
 def test_api_diff_branch_git_failure_note() -> None:
     """DB-108 F3: a failing `git diff <base>...<branch>` (base not in the checkout)
     is not silent: source branch, no blocks, a note naming the range."""

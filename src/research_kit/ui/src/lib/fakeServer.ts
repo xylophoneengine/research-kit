@@ -122,6 +122,14 @@ export function stubFetch(s: FakeServer): void {
       }
       return answer(200, s.notes);
     }
+    if (path === "/api/notes/add") {
+      // POST {text, links}: the user's note joins the list; the answer is the notes data
+      const { text, links } = JSON.parse(String(init?.body ?? "{}")) as { text: string; links: string[] };
+      const ts = "2026-12-22T09:00:00+01:00";
+      const id = `N-${s.notes.notes.length + 1}`;
+      s.notes = { ...s.notes, notes: [...s.notes.notes, { id, text, links, author: "user", created: ts, updated: ts, history: [] }] };
+      return answer(200, s.notes);
+    }
     if (path === "/api/notes/remove") {
       // POST {id}: the note leaves the list; the answer is the notes data, as the real server's
       const id = (JSON.parse(String(init?.body ?? "{}")) as { id?: string }).id;
