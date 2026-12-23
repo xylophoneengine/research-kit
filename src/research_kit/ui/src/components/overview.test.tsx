@@ -231,7 +231,7 @@ describe("the strip", () => {
     }
   });
 
-  test("no block has a column for its name: a list has it as a head line above, one line of text beside it", async () => {
+  test("no block has a column for its name: in the strip and above a list it is a head line, else beside the text", async () => {
     unfolded("S-10");
     server.story = story({
       strip: strip({ items: [item("decision", "D-1")], items_total: 1, next: "approve the spec" }),
@@ -240,7 +240,7 @@ describe("the strip", () => {
     const v = await open();
     const oneLine = [...v.container.querySelectorAll("dt")].map((x) => [x.textContent, x.classList.contains("inline")]);
     expect(oneLine).toEqual([
-      ["You were on", true], ["What happened", false], ["Next", true], ["Needs you", true], // nothing waits
+      ["Needs you", false], ["You were on", false], ["What happened", false], ["Next", false], // each its own bar (D-702)
       ["Why", false], ["Turns", false], ["Now", true],
     ]);
     expect(v.container.querySelector("dl .grid")).toBeNull();

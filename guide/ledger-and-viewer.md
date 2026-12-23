@@ -160,8 +160,9 @@ listen on a port. In opencode it may go on after the session. A Mistral Vibe ses
 that cannot start background processes gives you the line for your own terminal. The
 viewer reads the ledger fresh on every request.
 
-- **Overview.** The viewer opens here. On top: what you were on, what happened since
-  your last visit, the next step, what waits for you, and how many questions you put off.
+- **Overview.** The viewer opens here. On top: what waits for you and how many
+  questions you put off, what you were on, what happened since your last visit, and the
+  next step.
   Below: the stages on a time line, newest first, planned ones beyond the newest end.
   Each is folded to its title and one line (the first sentence of the result, else of the
   reason); a click on the head opens its chapter, with why it was opened and what it brought.

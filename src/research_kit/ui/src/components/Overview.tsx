@@ -146,7 +146,31 @@ function StripView({ s, ids, now }: { s: Strip; ids: Set<string>; now: Date }) {
         </span>
       </h2>
       <dl>
-        <Line name="You were on" inline>
+        <Line name="Needs you">
+          {s.needs.length + s.put_off === 0 && <Muted>nothing waits for you</Muted>}
+          {s.needs.length > 0 && (
+            <Rows
+              rows={s.needs}
+              n={ITEMS}
+              first={idCol(ids)}
+              main={TITLE}
+              side={[["why", (x) => x.why && <Linked text={x.why} ledgerIds={ids} />]]}
+            />
+          )}
+          {s.put_off > 0 && (
+            <a
+              href={PUT_OFF}
+              className={
+                "text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" +
+                (s.needs.length > 0 ? " block w-fit" : "")
+              }
+            >
+              {s.needs.length > 0 && "and "}
+              {count(s.put_off, "question")} put off for later
+            </a>
+          )}
+        </Line>
+        <Line name="You were on">
           {s.on.id ? (
             <>
               <Linked text={s.on.title ?? ""} ledgerIds={ids} />{" "}
@@ -210,32 +234,8 @@ function StripView({ s, ids, now }: { s: Strip; ids: Set<string>; now: Date }) {
             )}
           </div>
         </Line>
-        <Line name="Next" inline>
+        <Line name="Next">
           {s.next ? <Linked text={s.next} ledgerIds={ids} /> : <Muted>not written down</Muted>}
-        </Line>
-        <Line name="Needs you" inline={s.needs.length === 0}>
-          {s.needs.length + s.put_off === 0 && <Muted>nothing waits for you</Muted>}
-          {s.needs.length > 0 && (
-            <Rows
-              rows={s.needs}
-              n={ITEMS}
-              first={idCol(ids)}
-              main={TITLE}
-              side={[["why", (x) => x.why && <Linked text={x.why} ledgerIds={ids} />]]}
-            />
-          )}
-          {s.put_off > 0 && (
-            <a
-              href={PUT_OFF}
-              className={
-                "text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" +
-                (s.needs.length > 0 ? " block w-fit" : "")
-              }
-            >
-              {s.needs.length > 0 && "and "}
-              {count(s.put_off, "question")} put off for later
-            </a>
-          )}
         </Line>
       </dl>
     </section>

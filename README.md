@@ -226,8 +226,8 @@ the ledger live.
 
 ![The list with the pane of a running task: its description, commit, changed file, your note and the agent's answer](assets/entry-detail.png)
 
-- **Catch up on the overview.** The viewer opens on it: what happened since your
-  last visit, the next step, what waits for you, and a time line of the stages with
+- **Catch up on the overview.** The viewer opens on it: what waits for you, what
+  happened since your last visit, the next step, and a time line of the stages with
   why each was opened and what it brought.
 - **See what runs and what waits for you** (questions only you can answer,
   shown as deferred). Board, list, stages and timeline tabs, filters and a search
