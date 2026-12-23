@@ -818,6 +818,16 @@ commit adapters/plugin/.claude-plugin/plugin.json '{"name": "research-kit", "ver
   'plugin: 0.1.1, VERSION left'
 expect 1 'FAIL .*plugin.json has version 0.1.1 but src/research_kit/VERSION has 0.1.0' \
   'landing: a manifest unequal to VERSION still fails' gate --landing
+# D-695: --rules is --landing without the suites; the rules still hold
+branch rules
+commit adapters/plugin/README.md 'rules readme' 'plugin: readme, no bump'
+commit scripts/test-rfail.sh 'exit 1' 'scripts: a failing suite'
+expect 1 'FAIL suite scripts/test-rfail\.sh' 'rules: --landing runs the failing suite' gate --landing
+m0="$(nmarks)"
+expect 0 'PASS \(no stamp: landing run\)' 'rules: --rules runs no suite' gate --rules
+expect 0 "^$m0\$" 'rules: no suite marker written' nmarks
+commit README.md 'run rk.py' 'a core path'
+expect 1 '^README.md:1:' 'rules: a broken rule still fails' gate --rules
 unset RK_SYSTEM_BASH RK_SYSTEM_PYTHON
 
 # a linked worktree finds the main checkout's denylist

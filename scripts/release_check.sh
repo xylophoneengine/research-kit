@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release gate over the commits about to be published. Stops at the first
 # failure with a one-line reason. Run from any worktree of this repo.
-#   bash scripts/release_check.sh [--reuse] [--anon-done] [--landing] [--all | REV-LIST-ARGS]
+#   bash scripts/release_check.sh [--reuse] [--anon-done] [--landing | --rules] [--all | REV-LIST-ARGS]
 # Default range: what a push of this branch to its upstream would send
 # (@{upstream}..HEAD); without an upstream origin/main..HEAD, the commits since
 # the last release (a release is a merge commit from dev on main plus a tag,
@@ -14,7 +14,9 @@
 #      plugin) has a
 #      plugin.json version that differs from origin/main's (none there: skipped, logged).
 #      --landing (DB-280: a task lands on dev, the bump comes with the release)
-#      skips this bump rule, says so in one line and writes no stamp; all else runs
+#      skips this bump rule, says so in one line and writes no stamp; all else runs.
+#      --rules (D-695: before a push of dev, whose suites GitHub runs) is --landing
+#      without the suites of 6; it writes no suite marker either
 #   2. stamp: a changed template file with a stamp line has a new stamp, compared
 #      with the newest commits the range builds on (the last release, not an
 #      older commit that a merged branch started from); a range that builds on
@@ -83,11 +85,13 @@ git rev-parse -q --verify 'origin/main^{commit}' >/dev/null ||
 reuse=""
 anon=1
 landing=""
+rules=""
 while :; do
   case "${1:-}" in
     --reuse) reuse=1 ;;
     --anon-done) anon="" ;;
     --landing) landing=1 ;;
+    --rules) landing=1 rules=1 ;;
     *) break ;;
   esac
   shift
@@ -316,6 +320,10 @@ lost="$(find . -type f \( -name 'test-*.sh' -o -name 'test_*.py' \) -not -path '
   fail "a test suite lies outside adapters/, plugins/, scripts/ and src/ (above): the gate would not run it"
 }
 [ -z "$reused" ] || tests="" # this tree passed them (marker, above): none runs
+[ -z "$rules" ] || {
+  echo "release_check: --rules: the test suites do not run"
+  tests=""
+}
 # Suites run side by side (DB-223): RK_GATE_JOBS at a time, by default the CPU
 # count, at most 6 (DB-279); RK_GATE_JOBS=1 runs them one after another. Both passes share
 # one pool, a suite's two runs next to each other, so the slowest suite starts at
@@ -397,7 +405,7 @@ reap 0
 { [ "$ok" -eq "$n" ] && [ "$n" -eq "$want" ]; } ||
   fail "suite count: $ok ok, $n started, $want expected (the suite loop was cut short)"
 # the suite marker (above): every run passed; a run without the system pass writes none
-if [ -z "$reused" ] && [ -z "$sysskip" ]; then
+if [ -z "$reused$sysskip$rules" ]; then
   { mkdir -p "${mark%/*}" &&
     echo "$(date '+%Y-%m-%d %H:%M %Z') in a run over $* (tip ${tip:0:8})" >"$mark.$$" &&
     mv "$mark.$$" "$mark"; } 2>/dev/null ||

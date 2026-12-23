@@ -83,13 +83,12 @@ tree, the tools that ran the suites and the gate script; a later run on the
 same tree with the same tools (a release merge has `dev`'s tree) skips the
 suites in one line. `RK_GATE_FULL=1` runs them anyway.
 
-Between releases, run the gate on `dev` before you push it:
-`bash scripts/release_check.sh --landing`. It runs every check except the
-release-only version bump rule and writes no pass stamp, but it does write the
-suite marker.
-
-A push of `dev` also runs the suites on GitHub, on Windows, Linux and macOS: see
-[tests on GitHub](testing-github.md).
+Between releases, before you push `dev`: run the suites of the parts you changed
+and `bash scripts/release_check.sh --rules`. It runs every check except the
+release-only version bump rule and the suites, in well under a minute, and
+writes no pass stamp. The push runs all suites on GitHub, on Windows, Linux and
+macOS: see [tests on GitHub](testing-github.md). `--landing` in place of
+`--rules` runs them here too.
 
 A push to `main` or a tag runs the gate in the pre-push hook. A pass leaves a
 pass stamp in `.git/rk-gate/` (shared by all worktrees, never committed). Its
