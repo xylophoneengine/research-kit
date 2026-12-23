@@ -224,9 +224,12 @@ export async function fetchJson<T>(path: string, init: RequestInit = {}): Promis
 // T-563: a title that starts with another entry's id looks like that entry's. The ids at the
 // start, before a colon and a blank among the first 40 characters, leave it for `about`; the
 // words between stay ("DB-179 marker: x" -> "marker: x"). ledger.py `title_lead` has the same rule.
-const ONE_ID = "[A-Z]{1,3}-[0-9]+(?![0-9A-Za-z_-])";
+// Only the kit's own prefixes: "UTF-8: x" is no id, and the ids of a type that a project adds
+// are left whole.
+const PREFIX = "(?:T|D|DF|F|DB|H|S|E)";
+const ONE_ID = `${PREFIX}-[0-9]+(?![0-9A-Za-z_-])`;
 const LEAD = new RegExp(
-  `^${ONE_ID}(?:\\s*\\.\\.\\s*(?:[A-Z]{1,3}-)?[0-9]+(?![0-9A-Za-z_-])|(?:\\s*[,/+]\\s*|\\s+and\\s+|\\s+)${ONE_ID})*`,
+  `^${ONE_ID}(?:\\s*\\.\\.\\s*(?:${PREFIX}-)?[0-9]+(?![0-9A-Za-z_-])|(?:\\s*[,/+]\\s*|\\s+and\\s+|\\s+)${ONE_ID})*`,
 );
 const MOST_ABOUT = 20;
 
@@ -964,6 +967,9 @@ const exactFields = (r: Route): boolean => [r.commit, r.file, r.linked, r.from, 
 export const filtered = (r: Route): boolean =>
   r.status !== null || r.idOnly || exactFields(r) || [r.type, r.stage, r.owner].some((v) => v.length > 0);
 
+// what a new search text empties: the exact fields, which the row does not show as such
+export const NEW_SEARCH: Partial<Route> = { commit: "", file: "", linked: "", from: "", to: "" };
+
 export const NO_FILTERS: Partial<Route> = {
   status: null, type: [], stage: [], owner: [], file: "", commit: "", linked: "", from: "", to: "",
   idOnly: false, exact: false,
@@ -999,11 +1005,16 @@ export function statusFilter(r: Route): string[] | null {
   return r.status ?? (r.tab === "list" && !r.q.trim() && !exactFields(r) ? DEFAULT_STATUS : null);
 }
 
-// `meant`: the ids the search found for this very text, they fit like the entries that hold
-// it; `order`: the order of its proposals (T-563, both from useProposals)
-export function visible(l: Ledger, r: Route, meant: string[] = [], order: string[] = []): Entry[] {
+// the search's order decides the list: a text, no chosen sort, and not "Match ids only"
+export const searchOrders = (r: Route): boolean =>
+  r.tab === "list" && r.q.trim() !== "" && !r.idOnly && r.sort === "default" && !r.desc;
+
+// `order`: every id the search found for this very text, in the order of its proposals
+// (T-563, useProposals): they fit like the entries that hold the text
+export function visible(l: Ledger, r: Route, order: string[] = []): Entry[] {
   const q = r.q.trim();
-  const hits = new Set(q ? meant : []);
+  const at = new Map<string, number>();
+  if (q) order.forEach((id, i) => at.has(id) || at.set(id, i));
   const st = statusFilter(r);
   const back = backlinks(l);
   const sSt = st && narrowed(st);
@@ -1021,14 +1032,12 @@ export function visible(l: Ledger, r: Route, meant: string[] = [], order: string
       holdsCommit(e, r.commit) &&
       isLinked(e, back, r.linked) &&
       madeIn(e, r.from, r.to) &&
-      (matches(e, q, r.idOnly, r.exact) || hits.has(e.id)),
+      (matches(e, q, r.idOnly, r.exact) || at.has(e.id)),
   );
   // the sort (header click and menu alike) applies on the list and board tabs; the others keep the default order
   let s = r.tab === "list" || r.tab === "board" ? sortBy(sortDefault(out, l.types), r.sort, r.desc) : sortDefault(out, l.types);
-  // on the list, without a chosen sort: the search's order, the rest behind it as it was
-  if (q && r.tab === "list" && r.sort === "default" && !r.desc) {
-    const at = new Map<string, number>();
-    order.forEach((id, i) => at.has(id) || at.set(id, i));
+  // the search's order, the rest behind it as it was
+  if (searchOrders(r)) {
     const place = (e: Entry): number => at.get(e.id) ?? order.length;
     s = s.sort((a, b) => place(a) - place(b));
   }

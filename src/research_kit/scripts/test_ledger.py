@@ -790,12 +790,17 @@ def test_title_that_starts_with_an_id_gets_a_hint() -> None:
         "fix DB-2: the loader",
         "DB-268's rule: keep",
         "UTF-8-safe names: yes",
+        "UTF-8: x",  # no prefix of the kit
+        "SHA-256: x",
+        "X-3: a type the project added",
         "build X",
     ]
     for title, first in cut:
         assert L.title_lead(title) == first, title
     for title in whole:
         assert L.title_lead(title) == "", title
+    for p in ("T", "D", "DF", "F", "DB", "H", "S", "E"):
+        assert L.title_lead(f"{p}-3: x") == f"{p}-3", p
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         err: io.StringIO = io.StringIO()

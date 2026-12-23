@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { block, chapter, item, row, work } from "@/lib/fakeServer";
 import { formatRoute, parseRoute } from "@/lib/ledger";
 import {
-  again, byWho, chapters, facts, flip, KINDS, kindOn, marks, releaseSpan, shownItems, storyPath, unrecorded,
+  again, byWho, chapters, facts, flip, found, KINDS, kindOn, marks, releaseSpan, shownItems, storyPath, unrecorded,
   window_, type Item,
 } from "@/lib/overview";
 
@@ -153,6 +153,20 @@ test("a thread says once, with numbers, what was not recorded then", () => {
   );
   expect(unrecorded([row("D-1", { because: "a reason" })])).toBe("");
   expect(unrecorded([])).toBe("");
+});
+
+test("the stage filter finds an id that left a title (T-563)", () => {
+  const b = block("S-1", {
+    title: "close it", about: ["S-10"],
+    chapter: chapter({
+      turns: [{ id: "D-1", title: "build X", about: ["DB-268"], how: "" }],
+      dropped: [{ id: "T-2", title: "the old way", about: ["DB-7"] }],
+    }),
+  });
+  expect(found(b, ["s-10"])).toBeNull(); // in its head line
+  expect(found(b, ["db-268"])?.[1]).toBe("DB-268");
+  expect(found(b, ["db-7"])?.[1]).toBe("DB-7");
+  expect(found(b, ["db-999"])).toBeUndefined();
 });
 
 test("who did it: the user or an agent", () => {

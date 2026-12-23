@@ -99,16 +99,15 @@ function useFind(q: string): Found | null {
 
 const NONE_FOUND: string[] = []; // one array, so that the views do not compute anew
 
-// the three groups for `text` (empty ones left out); `on` false: nothing is asked. For the
-// views behind the field (T-563): `meant`, the ids of GET /api/find for this text, and
-// `order`, every id in the order of the groups, uncut
+// the three groups for `text` (empty ones left out); `on` false: nothing is asked. `order`,
+// for the views behind the field (T-563): every id in the order of the groups, uncut
 export function useProposals(
   entries: Entry[],
   text: string,
   idOnly: boolean,
   exact: boolean,
   on: boolean,
-): { groups: Group[]; searching: boolean; error: string; meant: string[]; order: string[] } {
+): { groups: Group[]; searching: boolean; error: string; order: string[] } {
   const q = on ? text.trim() : "";
   const [allIds, allTitles, words] = useMemo(() => {
     const all = idRows(entries, q, idOnly, exact);
@@ -134,5 +133,5 @@ export function useProposals(
     { heading: "titles", rows: titles },
     { heading: found?.backend.includes("+vec") ? "by meaning" : "by words", rows: byMeaning },
   ].filter((g) => g.rows.length > 0);
-  return { groups, searching: asked !== "" && !found, error: found?.error ?? "", meant: meantIds, order };
+  return { groups, searching: asked !== "" && !found, error: found?.error ?? "", order };
 }

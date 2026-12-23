@@ -61,7 +61,9 @@ export function EntryTable({
   selected,
   onSelect,
   onStep,
+  searched,
 }: {
+  searched?: boolean; // the search orders the rows (searchOrders): no column has the arrow
   entries: Entry[]; // in the order of `sort` / `desc` (see visible())
   sort: SortKey;
   desc: boolean;
@@ -75,7 +77,7 @@ export function EntryTable({
 
   // asc, then desc, then back to the default order
   // in the default order the triangle sits on its primary key, the status column
-  const dflt: Col | null = sort === "default" ? "status" : null;
+  const dflt: Col | null = sort === "default" && !searched ? "status" : null;
   const header = (c: Col): void => {
     const n = clickSort(sort, desc, c);
     onSort(n.sort, n.desc);

@@ -1440,6 +1440,9 @@ describe("own titles", () => {
     "fix DB-2: the loader",
     "DB-268's rule: keep",
     "UTF-8-safe names: yes",
+    "UTF-8: x", // no prefix of the kit
+    "SHA-256: x",
+    "X-3: a type the project added",
     "build X",
   ];
 
@@ -1447,6 +1450,9 @@ describe("own titles", () => {
     for (const [title, to, about] of cut) expect(lib.ownTitle(title)).toEqual({ title: to, about });
     for (const title of whole) expect(lib.ownTitle(title)).toEqual({ title, about: [] });
     expect(lib.ownTitle("DB-1..99: X").about).toHaveLength(20);
+    for (const p of ["T", "D", "DF", "F", "DB", "H", "S", "E"]) {
+      expect(lib.ownTitle(`${p}-3: x`)).toEqual({ title: "x", about: [`${p}-3`] });
+    }
   });
 
   test("a payload's titles are cut wherever they stand, its events are left alone", () => {
@@ -1480,20 +1486,19 @@ describe("what the search found (T-563)", () => {
       { ...t1, id: "T-4", title: "nothing", status: "open" },
     ],
   };
-  const of = (hash: string, meant: string[], order: string[] = []): string[] =>
-    ids(visible(l, route(hash), meant, order));
+  const of = (hash: string, order: string[]): string[] => ids(visible(l, route(hash), order));
 
   test("an entry fits by its text or because the search found it; the other filters stay", () => {
-    expect(of("#/list?q=lantern", ["T-2"])).toEqual(["T-1", "T-2", "T-3"]);
-    expect(of("#/list?q=lantern&status=open", ["T-2", "T-3"])).toEqual(["T-1", "T-2"]);
+    expect(of("#/list?q=lantern", ["T-2"])).toEqual(["T-2", "T-1", "T-3"]);
+    expect(of("#/list?q=lantern&status=open", ["T-2", "T-3"])).toEqual(["T-2", "T-1"]);
     expect(of("#/list", ["T-2"])).toEqual(["T-1", "T-2", "T-4"]); // no text: the open list
   });
 
   test("the list takes the search's order unless a sort is chosen; other tabs keep theirs", () => {
     const order = ["T-3", "T-2"];
-    expect(of("#/list?q=lantern", ["T-2"], order)).toEqual(["T-3", "T-2", "T-1"]);
-    expect(of("#/list?q=lantern&sort=id", ["T-2"], order)).toEqual(["T-1", "T-2", "T-3"]);
-    expect(of("#/list?q=lantern&dir=desc", ["T-2"], order)).toEqual(["T-3", "T-2", "T-1"]);
-    expect(of("#/board?q=lantern", ["T-2"], ["T-2"])).toEqual(["T-1", "T-2", "T-3"]);
+    expect(of("#/list?q=lantern", order)).toEqual(["T-3", "T-2", "T-1"]);
+    expect(of("#/list?q=lantern&sort=id", order)).toEqual(["T-1", "T-2", "T-3"]);
+    expect(of("#/list?q=lantern&dir=desc", order)).toEqual(["T-3", "T-2", "T-1"]);
+    expect(of("#/board?q=lantern", ["T-2"])).toEqual(["T-1", "T-2", "T-3"]);
   });
 });

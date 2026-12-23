@@ -410,11 +410,55 @@ describe("what stands behind the field", () => {
     server.found["guard the lantern"] = ["D-31"];
     const v = await open("#/list?q=guard%20the%20lantern");
     await advance(250);
-    expect(rowsShown(v)).toEqual(["T-801", "T-550", "D-31", "T-800"]);
+    expect(rowsShown(v)).toEqual(["D-9", "T-801", "T-550", "D-31", "T-800"]);
     cleanup();
     const w = await open("#/list?q=guard%20the%20lantern&sort=id");
     await advance(250);
-    expect(rowsShown(w)).toEqual(["D-31", "T-550", "T-800", "T-801"]);
+    expect(rowsShown(w)).toEqual(["D-9", "D-31", "T-550", "T-800", "T-801"]);
+  });
+
+  test("every entry the proposals name stands in the list behind them", async () => {
+    server.found["guard the lantern"] = ["D-31"];
+    for (const q of ["guard the lantern", "t55", "31", "b1"]) {
+      const v = await open();
+      await type(field(v), q);
+      await advance(250);
+      expect(listed().length).toBeGreaterThan(0);
+      expect(rowsShown(v)).toEqual(expect.arrayContaining(listed()));
+      cleanup();
+    }
+  });
+
+  test("while the search orders the list, no column has an arrow and the menu says so", async () => {
+    const v = await open();
+    const arrows = (): string[] =>
+      [...v.container.querySelectorAll("th")].filter((h) => /[▲▼△▽]/.test(h.textContent ?? "")).map((h) => h.textContent ?? "");
+    const menu = (): string => v.container.querySelector('header [aria-label^="sort:"]')?.textContent ?? "";
+    const sorts = (): number => v.container.querySelectorAll('th[aria-sort]:not([aria-sort="none"])').length;
+    expect([arrows(), menu(), sorts()]).toEqual([["status △"], "default", 1]);
+    await type(field(v), "lantern");
+    expect([arrows(), menu(), sorts()]).toEqual([[], "search order", 0]);
+    await act(async () => {
+      fireEvent.click(v.getByRole("button", { name: "id" }));
+    });
+    expect([arrows(), menu(), sorts()]).toEqual([["id ▲"], "id ↑", 1]); // a chosen sort
+    await act(async () => {
+      fireEvent.click(clear() as HTMLElement);
+    });
+    expect(menu()).toBe("id ↑");
+    cleanup();
+    const w = await open("#/list?q=lantern");
+    expect(w.container.querySelector('header [aria-label^="sort:"]')?.textContent).toBe("search order");
+    await act(async () => {
+      fireEvent.click(clear() as HTMLElement);
+    });
+    expect(w.container.querySelector('header [aria-label^="sort:"]')?.textContent).toBe("default");
+    cleanup();
+    const x = await open("#/list?q=t-31&idonly=1"); // ids only: the list keeps its own order
+    expect(x.container.querySelector('header [aria-label^="sort:"]')?.textContent).toBe("default");
+    cleanup();
+    const y = await open("#/board?q=lantern"); // the board keeps its own, too
+    expect(y.container.querySelector('header [aria-label^="sort:"]')?.textContent).toBe("default");
   });
 
   test("an id that left a title still finds its entry, shown without it", async () => {

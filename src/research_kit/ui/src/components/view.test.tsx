@@ -627,6 +627,14 @@ test("header: no mode buttons, the placeholder says the mode", () => {
   expect(whole).toContain('placeholder="whole ids and labels"');
 });
 
+test("a work-item label is a new search: the exact fields are emptied (T-563)", () => {
+  const fields = "commit=abc&file=a.py&linked=T-1&from=2026-12-01&to=2026-12-22";
+  vi.stubGlobal("location", { hash: `#/board?owner=x&q=old&${fields}&e=T-1` });
+  const ledger: Ledger = { repo: "/r", types: { task: "T" }, events: [], entries: [task("T-1", "", { note: "see W6b" })] };
+  const html = renderToStaticMarkup(<EntryDetail ledger={ledger} id="T-1" />);
+  expect(/<a href="([^"]*)" title="search for W6b"/.exec(html)?.[1]).toBe("#/list?owner=x&amp;q=W6b&amp;e=T-1");
+});
+
 // T-563: the commit and the branch stand with the head data, a title's leading ids above it
 test("detail: commit and branch in the head data, more than six folded (T-563)", () => {
   const hashes = [1, 2, 3, 4, 5, 6, 7].map((n) => `${n}bcdef0123456`);

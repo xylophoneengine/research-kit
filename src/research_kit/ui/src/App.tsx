@@ -24,12 +24,14 @@ import {
   keptSelection,
   labelIndex,
   neighbour,
+  NEW_SEARCH,
   NO_FILTERS,
   NONE,
   noteRows,
   notesTarget,
   paneBelow,
   projectName,
+  searchOrders,
   searchPlaceholder,
   shownStatus,
   stageCodes,
@@ -139,14 +141,11 @@ export default function App() {
   const proposing = !!ledger && !ownTab && focused && !shut && route.q.trim() !== "";
   // T-563: looked up once, for the proposals and for what the views behind the field show
   const found = useProposals(ledger?.entries ?? [], route.q, route.idOnly, route.exact, !!ledger && !ownTab);
-  const rows = useMemo(
-    () => (ledger ? visible(ledger, route, found.meant, found.order) : []),
-    [ledger, route, found.meant, found.order],
-  );
+  const rows = useMemo(() => (ledger ? visible(ledger, route, found.order) : []), [ledger, route, found.order]);
   const field = useRef<HTMLInputElement>(null);
   // a text typed into the empty field is a new search: the exact fields are emptied with it
   const search = (q: string): Partial<Route> =>
-    ownTab || route.q.trim() || !q.trim() ? { q } : { q, commit: "", file: "", linked: "", from: "", to: "" };
+    ownTab || route.q.trim() || !q.trim() ? { q } : { q, ...NEW_SEARCH };
   // T-559: the panel "More filters", and the proposals' last row: it goes to the list and
   // opens the panel; a text with the form of a hash or of a path goes into its field instead,
   // and the panel stays shut (it would lie over the result; the chip says what is in use)
@@ -386,6 +385,7 @@ export default function App() {
                     </div>
                     <EntryTable
                       entries={rows}
+                      searched={searchOrders(route)}
                       sort={route.sort}
                       desc={route.desc}
                       onSort={(sort, desc) => patch({ sort, desc })}

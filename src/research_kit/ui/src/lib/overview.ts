@@ -2,7 +2,8 @@
 // the pure parts of its page: which items of the strip show, and in which words (T-522).
 import { cutTitles, fetchJson } from "@/lib/ledger";
 
-export type Ref = { id: string; title: string };
+// `about`: the ids that led the title as written (cutTitles)
+export type Ref = { id: string; title: string; about?: string[] };
 // what happened since the last visit: `what` = the word to print ("decided", "replaced by D-9",
 // "released 0.3.8"; with ", arrived since" when it is dated before the visit but came to this
 // computer after it), `shown` = part of the default view
@@ -210,11 +211,14 @@ export const words = (q: string): string[] => q.toLowerCase().split(/\s+/).filte
 export type Snip = [string, string, string];
 const LEAD = 40; // letters kept before the word; the end is cut by the page
 
+// an id and title as written, the ids that led it included
+const named = (x: Ref): string => [x.id, ...(x.about ?? []), x.title].join(" ");
+
 // The filter on one stage, `ws` in lower case. undefined: not every word is in it; null:
 // its head line (id, title) holds them all; else the first word that only its chapter
 // holds, in the sentence where it stands.
 export function found(b: Block, ws: string[]): Snip | null | undefined {
-  const head = `${b.id} ${b.title}`.toLowerCase();
+  const head = named(b).toLowerCase();
   const inner = ws.filter((w) => !head.includes(w));
   if (inner.length === 0) return null;
   const c = b.chapter;
@@ -222,7 +226,7 @@ export function found(b: Block, ws: string[]): Snip | null | undefined {
     c.why === NOT_RECORDED ? "" : c.why,
     ...c.result.map((r) => r.text),
     ...c.corrections,
-    ...[...c.turns, ...c.dropped].map((x) => `${x.id} ${x.title}`),
+    ...[...c.turns, ...c.dropped].map(named),
   ];
   const low = texts.map((t) => t.toLowerCase());
   if (!inner.every((w) => low.some((t) => t.includes(w)))) return undefined;

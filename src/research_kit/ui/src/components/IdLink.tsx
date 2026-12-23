@@ -3,7 +3,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { TypeBadge } from "@/components/TypeBadge";
 import { typeClasses } from "@/lib/typeColor";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
-import { about, formatRoute, labelOf, linkify, parseRoute, shownStatus, type Entry } from "@/lib/ledger";
+import { about, formatRoute, labelOf, linkify, NEW_SEARCH, parseRoute, shownStatus, type Entry } from "@/lib/ledger";
 
 // provided once by App: id -> entry (hover preview, link colour) and stage
 // code -> stage id (see stageCodes), label -> entry id (see labelIndex)
@@ -129,7 +129,7 @@ export function Linked({
 function LabelLink({ label }: { label: string }) {
   // in the trace layer it stays text: the search would change the page below
   if (useContext(InOverlay)) return <span>{label}</span>;
-  const href = formatRoute({ ...parseRoute(location.hash), tab: "list", q: label });
+  const href = formatRoute({ ...parseRoute(location.hash), ...NEW_SEARCH, tab: "list", q: label });
   return (
     <a
       href={href}

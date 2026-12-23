@@ -1994,9 +1994,12 @@ def _cut_title(value: str) -> tuple[str, str]:
     return _title(cut), text
 
 
-_LEAD_ID: str = r"[A-Z]{1,3}-[0-9]+(?![0-9A-Za-z_-])"
+# only the kit's own prefixes: "UTF-8: x" is no id, and the ids of a type that a
+# project adds are left whole
+_LEAD_PREFIX: str = "(?:" + "|".join(BUILTIN_TYPES.values()) + ")"
+_LEAD_ID: str = _LEAD_PREFIX + r"-[0-9]+(?![0-9A-Za-z_-])"
 _LEAD_RE: re.Pattern[str] = re.compile(
-    rf"^{_LEAD_ID}(?:\s*\.\.\s*(?:[A-Z]{{1,3}}-)?[0-9]+(?![0-9A-Za-z_-])"
+    rf"^{_LEAD_ID}(?:\s*\.\.\s*(?:{_LEAD_PREFIX}-)?[0-9]+(?![0-9A-Za-z_-])"
     rf"|(?:\s*[,/+]\s*|\s+and\s+|\s+){_LEAD_ID})*"
 )
 
