@@ -61,7 +61,9 @@ def run_suite(suite: str) -> tuple[str, int | None, int, str]:
     """(suite, exit code or None at the time limit, seconds, its whole output)."""
     # -u: what a suite printed is there also when it hangs and is stopped; utf8: before
     # 3.15 Python on Windows reads and prints in the code page. It is for the suite
-    # alone: the programs it starts do not get it, so rk runs as at a user's
+    # alone: the programs it starts do not get it, so rk runs as at a user's.
+    # RK_NO_TIME_LIMITS: the scenarios' seconds were measured on a known computer
+    # and are checked there, by the release gate
     argv: list[str] = (
         [bash()] if suite.endswith(".sh")
         else [sys.executable, "-I", "-X", "utf8", "-u"]
@@ -71,7 +73,7 @@ def run_suite(suite: str) -> tuple[str, int | None, int, str]:
     with tempfile.TemporaryFile() as out:
         p: subprocess.Popen[bytes] = subprocess.Popen(
             [*argv, suite], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=out,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.STDOUT, env={**os.environ, "RK_NO_TIME_LIMITS": "1"},
         )
         rc: int | None
         try:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for ledger.py. Run: python3 -I test_ledger.py (test_rk.py runs them too)."""
+"""Tests for ledger.py. Run: python3 -I test_ledger.py"""
 
 from __future__ import annotations
 
@@ -3141,7 +3141,9 @@ def write_rows(
 
 
 def no_ts(repo: Path) -> list[dict[str, Any]]:
-    return [{k: v for k, v in e.items() if k != "ts"} for e in jl(repo)]
+    """The ledger's lines without their time, and without `on`, whose fingerprints
+    are made from it too."""
+    return [{k: v for k, v in e.items() if k not in ("ts", "on")} for e in jl(repo)]
 
 
 IMPORT_ROWS: list[dict[str, object] | str] = [
@@ -4417,13 +4419,15 @@ GIT_ENV: dict[str, str | None] = {
 
 
 def git(repo: Path, *args: str) -> None:
-    """A real git command in `repo`, without the user's config."""
+    """A real git command in `repo`, without the user's config, and without the
+    clean-up that `git commit` starts and that goes on in .git after it."""
     exe: str | None = shutil.which("git")
     assert exe is not None, "git not found"
     r: subprocess.CompletedProcess[str] = subprocess.run(
         [exe, "-C", str(repo), "-c", "user.name=t",
          "-c", "user.email=t@example.invalid",
-         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+         "-c", "maintenance.auto=false", *args],
         env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1",
              "GIT_CONFIG_GLOBAL": "/dev/null"},
         capture_output=True, text=True,
@@ -4484,11 +4488,17 @@ def test_doctor_clean_and_read_only() -> None:
         assert code == 0 and out == "doctor: no findings\n", out
         code, out = doctor(repo, "--stage", "S-1")
         assert code == 0 and out == "doctor S-1: no findings\n", out
-        assert snapshot(Path(d)) == before
-        assert stamps == [
+        after: dict[str, bytes | None] = snapshot(Path(d))
+        changed: list[str] = [
+            f for f in sorted({*before, *after})
+            if f not in before or f not in after or before[f] != after[f]
+        ]
+        assert not changed, changed
+        now: list[tuple[int, int]] = [
             ((repo / f).stat().st_ino, (repo / f).stat().st_mtime_ns)
             for f in (L.LEDGER_REL, L.STATUS_REL)
         ]
+        assert now == stamps, (stamps, now)
 
 
 def test_doctor_parse_error() -> None:

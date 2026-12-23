@@ -42,6 +42,7 @@ import re
 import select
 import signal
 import socket
+import socketserver
 import stat
 import sys
 import threading
@@ -97,6 +98,12 @@ class ThreadingHTTPServer(http.server.ThreadingHTTPServer):
     request_queue_size: int = 128
     # on Windows it would let a second viewer take a port that is in use
     allow_reuse_address: bool = sys.platform != "win32"
+
+    def server_bind(self) -> None:
+        """As the standard one, but without looking up the computer's name: nothing
+        here needs it, and where nobody answers the start waits for it."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 # requests run at the same time and a module may load another one: no request gets

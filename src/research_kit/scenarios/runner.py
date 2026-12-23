@@ -626,7 +626,9 @@ class Play:
         for s in exp.get("err_has", []):
             if s not in o.err:
                 bad.append(f"err_has {s!r} not found")
-        if "max_s" in exp and o.secs > exp["max_s"]:
+        # the limits come from a known computer; on GitHub's they would say nothing
+        timed: bool = "RK_NO_TIME_LIMITS" not in os.environ  # ci_suites.py sets it
+        if timed and "max_s" in exp and o.secs > exp["max_s"]:
             bad.append(f"max_s: {o.secs:.2f} s > {exp['max_s']} s")
         if any(k in exp for k in ("decision", "reason_has", "context_has")):
             bad += self.check_decision(exp, out)

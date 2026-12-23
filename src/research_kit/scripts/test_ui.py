@@ -1918,6 +1918,27 @@ class QuickServer(ui.ThreadingHTTPServer):
         return
 
 
+def test_start_asks_nobody_for_the_computers_name() -> None:
+    """The standard server looks its name up as it starts; on a network that does not
+    answer, the page would come half a minute late."""
+    def asked(name: str = "") -> str:
+        raise AssertionError(f"looked up the name of {name!r}")
+
+    real: Callable[[str], str] = socket.getfqdn
+    socket.getfqdn = asked
+    try:
+        server: ThreadingHTTPServer = ui.ThreadingHTTPServer(
+            ("127.0.0.1", 0), http.server.BaseHTTPRequestHandler
+        )
+    finally:
+        socket.getfqdn = real
+    try:
+        assert server.server_port == server.server_address[1] > 0
+        assert server.server_name == "127.0.0.1"
+    finally:
+        server.server_close()
+
+
 @contextlib.contextmanager
 def patched(**values: Any) -> Iterator[None]:
     """Set module values of ui for the block (start port, tries, deadline...)."""

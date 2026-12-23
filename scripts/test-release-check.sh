@@ -25,12 +25,14 @@ export PATH="$T/bin:$PATH"
 passed=0
 failed=0
 # expect <0|1|2|nz> <ERE the output must match, or -> <name> <cmd...>
+# (no `printf | grep -q` in this file: grep stops at its match, and with pipefail a
+# printf that still writes then counts as an error, now and then on a busy machine)
 expect() {
   local want="$1" pat="$2" name="$3" out rc=0
   shift 3
   out="$("$@" 2>&1)" || rc=$?
   if { [ "$want" = nz ] && [ "$rc" -ne 0 ]; } || [ "$want" = "$rc" ]; then
-    if [ "$pat" = - ] || printf '%s\n' "$out" | grep -qE -- "$pat"; then
+    if [ "$pat" = - ] || grep -qE -- "$pat" <<<"$out"; then
       passed=$((passed + 1))
       return 0
     fi
@@ -91,7 +93,7 @@ branch content
 commit notes.txt 'we used ZorBlax here' 'notes: tool'
 expect 1 'HIT denylist .* notes.txt:1: we used <denylist:2> here' 'term in content' anon
 expect nz 'FAIL anon check' 'gate stops on anon hit' gate
-if anon 2>&1 | grep -qi zorblax; then
+if grep -qi zorblax <<<"$(anon 2>&1)"; then
   failed=$((failed + 1))
   echo "FAIL: output repeats a denylisted term"
 fi
@@ -256,7 +258,7 @@ expect 0 'anon_check: 0 commits' 'default range skips pushed commits' anon
 # explicit range prints none
 expect 0 'uses local tracking refs: git fetch first or give a range' 'default range warns' anon
 out="$(anon origin/main..HEAD 2>&1 || true)" # this branch holds a hit: exit 1 is fine
-if printf '%s\n' "$out" | grep -q 'tracking refs'; then
+if grep -q 'tracking refs' <<<"$out"; then
   failed=$((failed + 1))
   echo "FAIL: explicit range prints the default-range warning"
 fi
@@ -625,7 +627,7 @@ lacks() { # lacks <ERE> <cmd...>: the command's output and exit; 9 if a line mat
   local o rc=0
   o="$("${@:2}" 2>&1)" || rc=$?
   printf '%s\n' "$o"
-  if printf '%s\n' "$o" | grep -qE -- "$1"; then return 9; fi
+  if grep -qE -- "$1" <<<"$o"; then return 9; fi
   return "$rc"
 }
 nstamps() { { ls "$R/.git/rk-gate" 2>/dev/null || true; } | { grep -vc '^suites-' || true; }; }
@@ -896,9 +898,9 @@ push_chk() {
   printf '%s\n' "$o"
   [ "$rc" -eq 0 ] || return "$rc"
   for p in ${req[@]+"${req[@]}"}; do
-    printf '%s\n' "$o" | grep -qE -- "$p" || { echo "missing: $p"; return 1; }
+    grep -qE -- "$p" <<<"$o" || { echo "missing: $p"; return 1; }
   done
-  [ "$forbid" = - ] || ! printf '%s\n' "$o" | grep -qE -- "$forbid"
+  [ "$forbid" = - ] || ! grep -qE -- "$forbid" <<<"$o"
 }
 rmain() { git --git-dir="$T/remote.git" rev-parse refs/heads/main; }
 # main_is <sha>: the bare remote's main is <sha>; a pushed main would move it

@@ -405,10 +405,20 @@ def test_hung_step_is_killed_and_reported() -> None:
 
 
 def test_max_s_budget() -> None:
-    with stub_plugin() as root:
-        res: Any = play([{"do": "rk", "argv": ["sleep", "0.5"],
-                          "expect": {"max_s": 0.1}}], root)
-        assert res.status == "fail" and "max_s" in res.report, res.report
+    """A step over its time fails, but not where the limits are off (ci_suites.py)."""
+    before: str | None = os.environ.pop("RK_NO_TIME_LIMITS", None)
+    try:
+        for status in ("fail", "pass"):
+            with stub_plugin() as root:
+                res: Any = play([{"do": "rk", "argv": ["sleep", "0.5"],
+                                  "expect": {"max_s": 0.1}}], root)
+            assert res.status == status, (status, res.report)
+            assert ("max_s" in res.report) == (status == "fail"), res.report
+            os.environ["RK_NO_TIME_LIMITS"] = "1"
+    finally:
+        os.environ.pop("RK_NO_TIME_LIMITS", None)
+        if before is not None:
+            os.environ["RK_NO_TIME_LIMITS"] = before
 
 
 def test_target_scenarios_xfail_and_xpass() -> None:
