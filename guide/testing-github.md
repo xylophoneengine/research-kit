@@ -28,7 +28,7 @@ need macOS or Linux.
 | `2 of 31 suites failed` | the result; the run is red when a suite failed |
 | `ok      <suite> (5 s, 30 skipped)` | passed; `skipped` counts the tests that do not run on this system |
 | `FAILED  <suite> (exit 1, 9 s)` | below it the names of the failed tests, then the end of each error |
-| `FAILED  <suite> (stopped at 600 s)` | the suite hung; below it the last lines it printed |
+| `FAILED  <suite> (stopped at 1800 s)` | the suite hung; below it the last lines it printed |
 
 The full output of every suite is in the job's log.
 

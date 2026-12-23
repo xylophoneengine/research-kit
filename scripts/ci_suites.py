@@ -27,7 +27,7 @@ from pathlib import Path
 ROOT: Path = Path(__file__).resolve().parents[1]
 FOLDERS: tuple[str, ...] = ("adapters", "plugins", "scripts", "src")  # as the gate
 GATE_TEST: str = "scripts/test-release-check.sh"
-LIMIT_S: int = 600  # a suite's time limit
+LIMIT_S: int = 1800  # a suite's time limit; two need over 600 s on GitHub's Windows
 # 200 s on a Mac, and each of its many rows starts several programs
 LONGER: dict[str, int] = {"adapters/plugin/hooks/test-guard-delete.sh": 3000}
 LINES: int = 60  # the list's lines per suite
