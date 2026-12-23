@@ -40,3 +40,23 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -qy zsh
       - run: python -I scripts/ci_suites.py
+
+  # the viewer's page is the same on every system: once is enough. Its server, which is
+  # not, has its suite in the jobs above (test_ui.py)
+  page:
+    name: viewer page
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: src/research_kit/ui
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test

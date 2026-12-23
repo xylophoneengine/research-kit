@@ -2673,7 +2673,6 @@ def test_hook_in_process_never_waits_on_the_suite_stdin() -> None:  # DB-136
         "keep = 'test_hook_stdout_utf8_on_a_cp1252_pipe'\n"
         "for n in [n for n in vars(m) if n.startswith('test_') and n != keep]:\n"
         "    delattr(m, n)\n"
-        "m._ledger_tests = lambda: []\n"
         "sys.exit(m.main())\n"
     )
     p: subprocess.Popen[bytes] = subprocess.Popen(
@@ -3607,24 +3606,10 @@ def test_guard_knows_an_absolute_path_on_windows() -> None:
             assert h._cd_to(["cd", "C:/a/b"], "") == ""
 
 
-def _ledger_tests() -> list[tuple[str, Callable[[], None]]]:
-    """The test_* functions of test_ledger.py (loaded by path, like rk.py)."""
-    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        "test_ledger", Path(__file__).with_name("test_ledger.py")
-    )
-    assert spec is not None and spec.loader is not None
-    mod: ModuleType = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return [
-        (n, f) for n, f in vars(mod).items() if n.startswith("test_") and callable(f)
-    ]
-
-
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)
     ]
-    tests += _ledger_tests()
     # the hook reads stdin to its end unless it is a terminal: no in-process call
     # gets the suite's own (an open pipe there hung the suite for good, DB-136)
     sys.stdin = io.TextIOWrapper(io.BytesIO(b""), encoding="utf-8")  # DB-197

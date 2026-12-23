@@ -3,10 +3,11 @@
 [Back to the README](../README.md)
 
 A push of `dev` runs the test suites on GitHub's machines: the workflow "Tests"
-(`.github/workflows/tests.yml`). It has six jobs: Windows, Linux and macOS, each with
-Python 3.9 and with the newest Python. Each job runs every suite the release gate runs;
-only the test of the gate itself does not run on Windows. The release gate stays the
-last check before a release: it checks more than the suites.
+(`.github/workflows/tests.yml`). Six jobs run them: Windows, Linux and macOS, each with
+Python 3.9 and with the newest Python. Each of them runs every suite the release gate runs;
+only the test of the gate itself does not run on Windows. A seventh job, "viewer page",
+runs the tests of the page once, on Linux: a page is the same on every system. The
+release gate stays the last check before a release: it checks more than the suites.
 
 `rk run` has no sandbox on Windows yet, so it refuses there: one line, exit 126, and
 nothing is started. Its suite checks that refusal on Windows and skips the tests that
