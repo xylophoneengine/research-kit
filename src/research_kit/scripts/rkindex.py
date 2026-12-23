@@ -58,6 +58,7 @@ LEDGER_REL: str = "pm/ledger.jsonl"
 INDEX_FILE: str = "index.sqlite"
 DIR_ENV: str = "RK_INDEX_DIR"
 LOCAL_DIR: str = ".index"  # next to the ledger when $RK_INDEX_DIR is unset
+MEND_FILE: str = "mend.lock"  # empty; locked by who deletes a damaged index
 IGNORE_FILE: str = ".gitignore"
 FTS_ENV: str = "RK_INDEX_FTS"  # "0" forces the scan backend
 SCRIPT: Path = Path(__file__).resolve()
@@ -286,6 +287,7 @@ def _open_file(repo: Path) -> sqlite3.Connection:
         ignore.write_bytes(b"*\n")  # git sees nothing in here, this file included
     path: Path = folder / INDEX_FILE
     for attempt in (0, 1):
+        was: os.stat_result | None = path.stat() if path.exists() else None
         con: sqlite3.Connection = _connect(str(path))
         try:
             try:
@@ -294,15 +296,34 @@ def _open_file(repo: Path) -> sqlite3.Connection:
             except sqlite3.OperationalError:
                 pass  # locked or read-only: the default journal works too
             _check(con)
+            if was and not os.path.samestat(was, path.stat()):
+                # another session has built it anew: this is the deleted file, sound
+                # only as long as the -wal file of the new one covers it
+                con.close()
+                continue
             _schema(con)
             return con
         except sqlite3.DatabaseError as e:
             con.close()
-            if attempt or isinstance(e, sqlite3.OperationalError):
+            if (
+                attempt or isinstance(e, sqlite3.OperationalError)
+                or not _delete_damaged(repo)
+            ):
                 raise
+    raise sqlite3.DatabaseError("another session replaces the index file")
+
+
+def _delete_damaged(repo: Path) -> bool:
+    """Deletes the index file if it is still damaged: another session may have built it
+    anew since this one looked. False while another one is at it here."""
+    path: Path = index_dir(repo) / INDEX_FILE
+    with path.with_name(MEND_FILE).open("ab+") as fh:  # closing it frees the lock
+        if not _ledger()._try_lock(fh):
+            return False
+        if damaged(repo):
             for tail in ("", "-wal", "-shm"):
                 Path(str(path) + tail).unlink(missing_ok=True)
-    raise sqlite3.DatabaseError("unreachable")
+    return True
 
 
 def _memory(repo: Path) -> sqlite3.Connection:

@@ -1829,6 +1829,73 @@ def test_busy_index_is_not_deleted() -> None:
             con.close()
 
 
+def test_index_mended_by_another_session() -> None:
+    """Two sessions find the same damage. The second one does not delete the file that
+    the first has built meanwhile; while the first is at it, the second answers from
+    memory."""
+    if sys.platform == "win32":
+        print("SKIP test_index_mended_by_another_session: Windows deletes no open file")
+        return
+    with repo_dir() as repo:
+        fixture(repo)
+        want: dict[str, list[tuple[object, ...]]] = fresh_dump(repo)
+        rkindex.open_index(repo).close()
+        file: Path = rkindex.index_dir(repo) / "index.sqlite"
+        damage(file, "entries")
+        real: Callable[[sqlite3.Connection], None] = rkindex._check
+        built: list[int] = []
+
+        def check(con: sqlite3.Connection) -> None:
+            try:
+                real(con)
+            except sqlite3.DatabaseError:
+                rkindex._check = real
+                rkindex.open_index(repo).close()  # the first session
+                built.append(file.stat().st_ino)
+                raise
+
+        rkindex._check = check
+        try:
+            con: sqlite3.Connection = rkindex.open_index(repo)
+        finally:
+            rkindex._check = real
+        assert built == [file.stat().st_ino], "the new file is deleted"
+        assert not rkindex.is_memory(con) and dump(con) == want
+        con.close()
+        damage(file, "entries")
+        first: list[sqlite3.Connection] = []
+
+        connect: Callable[[str], sqlite3.Connection] = rkindex._connect
+
+        def late(target: str) -> sqlite3.Connection:
+            """The damaged file; it looks sound, for the -wal file of the new index
+            has every page."""
+            rkindex._connect = connect
+            opened: sqlite3.Connection = connect(target)
+            first.append(rkindex.open_index(repo))
+            return opened
+
+        rkindex._connect = late
+        try:
+            con = rkindex.open_index(repo)
+        finally:
+            rkindex._connect = connect
+        first[0].execute("PRAGMA wal_checkpoint(TRUNCATE)")  # now it has none
+        first[0].close()
+        assert not rkindex.is_memory(con) and dump(con) == want
+        con.close()
+        damage(file, "entries")
+        with (file.parent / rkindex.MEND_FILE).open("ab+") as fh:
+            assert ledger._try_lock(fh)
+            con = rkindex.open_index(repo)
+            assert rkindex.is_memory(con) and dump(con) == want
+            con.close()
+            assert rkindex.damaged(repo), "deleted beside the first session"
+        con = rkindex.open_index(repo)
+        assert not rkindex.is_memory(con) and dump(con) == want
+        con.close()
+
+
 def test_hash_in_a_path() -> None:
     """A # in a folder name is part of the path; only one in the last part starts an
     anchor, and there a file of that whole name comes first."""

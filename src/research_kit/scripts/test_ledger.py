@@ -13838,8 +13838,7 @@ def test_service_replaces_the_ledger_during_a_join() -> None:
 
 def test_line_written_into_a_replaced_ledger() -> None:
     """The service replaces the ledger between rk's last look at it and its write: the
-    line goes into a file that is gone. The same command says so, with the place of its
-    text."""
+    line goes into a file that is gone, and then into the new one."""
     if stand.WINDOWS:
         print(f"SKIP test_line_written_into_a_replaced_ledger: {HELD_OPEN}")
         return
@@ -13849,17 +13848,17 @@ def test_line_written_into_a_replaced_ledger() -> None:
         real: Callable[..., None] = L._write_whole
 
         def replacing(*args: Any) -> None:
+            L._write_whole = real
             put_file(a / L.LEDGER_REL, ledger_bytes(b))
             real(*args)
 
         L._write_whole = replacing
         try:
-            out: str = rk_run(a, "add", "debt", "lost", "--desc", "d")
+            out: str = rk_run(a, "add", "debt", "not lost", "--desc", "d")
         finally:
             L._write_whole = real
-        assert "lost" not in view(a) and "other" in view(a)
-        assert f"1 ledger line {GONE} is gone from pm/ledger.jsonl (DB-2)" in out, out
-        assert GONE not in rk_run(a, "list")
+        assert "not lost" in view(a) and "other" in view(a), view(a)
+        assert "warning" not in out and GONE not in out + rk_run(a, "list"), out
 
 
 def test_missing_lines_are_told_once() -> None:
@@ -14130,15 +14129,23 @@ def test_ledger_replaced_while_rk_waits() -> None:
             code, out, _ = raw_err(a, "set", "T-1", "--note", "n")
             assert code == 1 and out.count("\n") == 1, out
 
-        def slow(_: dict[str, Entry]) -> list[dict[str, object]]:
-            put_file(a / L.LEDGER_REL, ledger_bytes(a))
-            return [L.make_event("x", "set", "T-1", {"note": "n"})]
+        other: list[bytes] = [ledger_bytes(a), ledger_bytes(b)]  # B has no T-1
+        ran: list[int] = []
 
-        try:  # replaced later, while the command works out its lines
-            L.append(a, slow)
-            raise AssertionError("written into a file that is gone")
+        def slow(_: dict[str, Entry]) -> list[dict[str, object]]:
+            ran.append(1)
+            put_file(a / L.LEDGER_REL, other[len(ran) - 1])
+            return [L.make_event("x", "set", "T-1", {"note": "slow"})]
+
+        # replaced later, while the command works out its lines: it does so once
+        L.append(a, slow, lambda: undone.append(2))
+        assert L.load(a)["T-1"].note == "slow" and (ran, undone) == ([1], [1])
+        try:  # the new file does not have the entry
+            L.append(a, slow, lambda: undone.append(3))
+            raise AssertionError("a line about an entry that is not there")
         except L.LedgerError as e:
             assert "nothing was written" in str(e), e
+        assert ledger_bytes(a) == other[1] and undone == [1, 3], undone
         log_task(b, "B's")
         put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
         with replaced_at_lock(a, 1):
@@ -14404,6 +14411,157 @@ def test_wait_for_the_lock_speaks_and_ends() -> None:
                     assert "nothing was written" in said[0] and jl(repo) == [], said
     finally:
         L.LOCK_SAY_S, L.LOCK_MAX_S = old
+
+
+def test_teardown_looks_past_git_settings() -> None:
+    """The look at a worktree names what counts as a change: a git older than 2.31, to
+    which rk cannot hand a setting, still shows the unsaved file, and a submodule with
+    changes shows although the user's setting hides those."""
+    real: Callable[..., Any] = subprocess.run
+
+    def old_git(*args: Any, **kw: Any) -> Any:
+        if kw.get("env"):
+            kw["env"] = {k: v for k, v in kw["env"].items() if k != "GIT_CONFIG_COUNT"}
+        return real(*args, **kw)
+
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        lib: Path = repo / "lib"
+        lib.mkdir()
+        (lib / "a.txt").write_text("a\n")
+        git(lib, "init", "-q")
+        git(lib, "add", "-A")
+        git(lib, "commit", "-q", "-m", "c")
+        commit_all(repo)  # `lib` as a submodule
+        wt: Path = td_branch(repo, "t/T-1")
+        lrun(repo, "close", "T-1", "--note", "ok")
+        (wt / "results.csv").write_text("the only copy\n")
+        git(repo, "config", "status.showUntrackedFiles", "no")
+        subprocess.run = old_git
+        try:
+            out: str = td(repo)[1]
+        finally:
+            subprocess.run = real
+        assert "worktree not clean: 1 uncommitted path" in out, out
+        (wt / "results.csv").unlink()
+        git(wt, "clone", "-q", str(lib), str(wt / "lib"))
+        assert "1 remove, 0 keep" in td(repo)[1], td(repo)
+        (wt / "lib/a.txt").write_text("changed\n")
+        git(repo, "config", "diff.ignoreSubmodules", "all")
+        out = td(repo)[1]
+        assert "worktree not clean: 1 uncommitted path" in out, out
+
+
+@contextlib.contextmanager
+def git_works(repo: Path, new: bytes, held: bool, early: bool) -> Iterator[None]:
+    """A git command in `repo` that puts the ledger `new` in place. It begins before rk
+    does (`early`) or once rk is about to write, and has then decided on the file; it
+    replaces it on rk's second wait, or when rk is through. `held`: index.lock is there
+    until then; else git has let go of it between two steps."""
+    folder: Path = repo / ".git"
+    if folder.is_file():
+        folder = Path(folder.read_text(encoding="utf-8").partition(": ")[2].strip())
+    lock: Path = folder / "index.lock"
+    sleep: Callable[[float], None] = time.sleep
+    write: Callable[..., None] = L._write_whole
+    left: list[int] = []  # one for each wait until git replaces the file
+
+    def begin() -> None:
+        left.extend((1, 1))
+        lock.touch()
+        if not held:
+            lock.unlink()
+
+    def end() -> None:
+        left.clear()
+        put_file(repo / L.LEDGER_REL, new)
+        lock.unlink(missing_ok=True)
+
+    def waiting(seconds: float) -> None:
+        if left:
+            left.pop()
+            if not left:
+                end()
+        sleep(seconds)
+
+    def writing(*args: Any) -> None:
+        L._write_whole = write
+        begin()
+        write(*args)
+
+    time.sleep = waiting
+    if early:
+        begin()
+    else:
+        L._write_whole = writing
+    try:
+        yield
+    finally:
+        time.sleep, L._write_whole = sleep, write
+        if left:
+            end()
+
+
+def test_entry_logged_while_git_replaces_the_ledger() -> None:
+    """git decides which files it replaces and does it later. An entry logged in between
+    is in the new ledger all the same, beside what git brought, also in a linked
+    worktree; when git began first, rk waits and numbers it once."""
+    with tempfile.TemporaryDirectory() as d, clock():
+        a, b = two_computers(Path(d))
+        start: bytes = ledger_bytes(b)
+        log_task(b, "theirs")
+        tree: Path = Path(d) / "tree"
+        git(a, "worktree", "add", "-q", "-b", "side", str(tree))
+        new: bytes = ledger_bytes(b)
+        more: tuple[str, ...] = ("--note", "n", "--desc", "d")
+        k: int = 0
+        for repo in (a, tree):
+            for held in (True, False):
+                for early in (False, True):
+                    case: tuple[str, bool, bool] = (repo.name, held, early)
+                    k += 1
+                    put_file(repo / L.LEDGER_REL, start)
+                    with git_works(repo, new, held, early):
+                        out: str = rk_run(repo, "add", "task", f"mine {k}", *more)
+                    seen: dict[str, tuple[object, ...]] = view(repo)
+                    assert "theirs" in seen and f"mine {k}" in seen, (case, seen)
+                    assert "warning" not in out, (case, out)
+                    number: object = seen[f"mine {k}"][0]
+                    assert str(number) in out, (case, number, out)
+                    assert early is ("two entries were" not in out), (case, out)
+                    assert "HARD" not in rk_run(repo, "doctor"), case
+
+
+def test_wait_for_git_has_an_end() -> None:
+    """A lock that a crashed git left: rk writes after a while and says in one line that
+    it cannot be sure. No wait in a git hook (that git waits for rk), none where pm/ is
+    local only, and no git command of its own at any time."""
+    old: float = getattr(L, "GIT_MAX_S", 0.0)
+    add: tuple[str, ...] = ("add", "task", "x", "--note", "n", "--desc", "d")
+    L.GIT_MAX_S = 0.3
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            repo, _ = two_computers(Path(d))
+            lock: Path = repo / ".git/index.lock"
+            lock.touch()
+            code, out, err = raw_err(repo, *add)
+            assert code == 0 and out.startswith("logged T-1"), out
+            assert err.count("\n") == 1 and "rk show T-1" in err, err
+            assert "x" in view(repo)
+            for name in ("GIT_INDEX_FILE", "GIT_DIR"):
+                start: float = time.monotonic()
+                with env(**{name: "x"}):
+                    code, out, err = raw_err(repo, *add)
+                assert (code, err) == (0, ""), (name, out, err)
+                assert time.monotonic() - start < L.GIT_MAX_S, name
+            ev: dict[str, object] = L.make_event("x", "set", "T-1", {"note": "n"})
+            with git_spy() as calls:
+                L.append(repo, lambda _: [ev])
+            assert calls == [] and L.load(repo)["T-1"].note == "n", calls
+            (repo / "pm/config.json").write_text('{"pm": "local"}', encoding="utf-8")
+            assert raw_err(repo, *add)[2] == ""
+    finally:
+        L.GIT_MAX_S = old
 
 
 def main() -> int:

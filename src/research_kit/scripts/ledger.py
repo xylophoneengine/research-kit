@@ -74,6 +74,8 @@ WIN_REPLACE_TRIES: int = 40  # about 2 s for an editor or scanner to let go
 LOCK_SAY_S: float = 2.0  # rk then says that it waits for another rk's lock
 LOCK_MAX_S: float = 60.0  # and then gives up: the other rk may be stopped
 OPEN_TRIES: int = 5  # how often rk opens a ledger that is replaced meanwhile
+GIT_MAX_S: float = 5.0  # how long a write waits for git, whose lock may be a dead one
+GIT_QUIET_S: float = 0.5  # git is done when its folder has not changed for so long
 REPLACED: str = (
     f"{LEDGER_REL} was replaced meanwhile (by git or a sync service): nothing was "
     "written; run the command again"
@@ -301,21 +303,33 @@ def _main_checkout(d: Path) -> Path:
     """The main checkout when `d` is a git worktree whose main checkout holds the
     ledger (`.git` file -> <main>/.git/worktrees/<name>, nothing below it); else
     `d`, e.g. for a submodule, also one inside a worktree. Never runs git."""
+    git: Path | None = _git_file(d)
+    main: PurePath | None = _worktree_main(git) if git else None
+    return Path(main) if main and (main / LEDGER_REL).is_file() else d
+
+
+def _git_file(d: Path) -> Path | None:
+    """The git folder that the `.git` file in `d` names; None without such a file."""
     git: Path = d / ".git"
     if not git.is_file():
-        return d
+        return None
     try:
         text: str = git.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return d
-    m: re.Match[str] | None = re.match(r"gitdir:[ \t]*(\S.*)", text)
-    if m is None:
-        return d
-    try:
-        main: PurePath | None = _worktree_main((d / m.group(1).strip()).resolve())
-    except (OSError, ValueError):  # no path, e.g. a NUL byte in it
-        return d
-    return Path(main) if main and (main / LEDGER_REL).is_file() else d
+        m: re.Match[str] | None = re.match(r"gitdir:[ \t]*(\S.*)", text)
+        return (d / m.group(1).strip()).resolve() if m else None
+    except (OSError, ValueError):  # not UTF-8, or no path, e.g. a NUL byte in it
+        return None
+
+
+def _git_folder(repo: Path) -> Path | None:
+    """The git folder of the checkout that `repo` is in, also as a folder below its
+    top; None outside git. Never runs git."""
+    for d in (repo, *repo.parents):
+        if (d / ".git").is_dir():
+            return d / ".git"
+        if os.path.lexists(d / ".git"):  # a linked worktree or a submodule
+            return _git_file(d)
+    return None
 
 
 def find_repo(start: Path, explicit: bool = False) -> Path:
@@ -1867,6 +1881,87 @@ def _open_ledger(repo: Path) -> BinaryIO:
     raise LedgerError(REPLACED)
 
 
+def _git_at_work(repo: Path) -> bool:
+    """git may be about to replace the ledger. A pull, merge, checkout or rebase first
+    decides which files it replaces and does it later: a line written in between is
+    lost. git holds index.lock meanwhile, but lets go of it between two steps, so a git
+    folder that has just changed (each lock changes it) counts too. Not where pm/ is
+    local only, and not in a git hook: that git waits for rk. Never runs git."""
+    folder: Path | None = _git_folder(repo)
+    if folder is None or "GIT_INDEX_FILE" in os.environ or "GIT_DIR" in os.environ:
+        return False
+    try:
+        age_s: float = time.time() - folder.stat().st_mtime
+    except OSError:
+        return False
+    if abs(age_s) >= GIT_QUIET_S and not os.path.lexists(folder / "index.lock"):
+        return False
+    try:
+        return read_config(repo)["pm"] != "local"
+    except LedgerError:  # a broken config is refused elsewhere
+        return True
+
+
+def _let_git_finish(repo: Path, until: float) -> bool:
+    """Waits while git is at work, until the time `until` (time.monotonic) at most;
+    True when it is not."""
+    while _git_at_work(repo):
+        if time.monotonic() >= until:
+            return False
+        time.sleep(WIN_POLL_S)
+    return True
+
+
+def _put_back(repo: Path, data: bytes) -> bool:
+    """Writes those lines of `data` that the ledger does not hold, since another file
+    was put in its place; False when it holds them all. An entry whose number is taken
+    there gets another one (MENDED has the receipt). LedgerError, and nothing written,
+    when the lines do not fit there, e.g. their entry is on another branch only."""
+    with _open_ledger(repo) as fh:
+        try:
+            fh.seek(0)
+            raw: bytes = fh.read()
+            own: list[bytes] = [x for x in data.split(b"\n") if x and x not in raw]
+            if not own:
+                return False
+            both: bytes = _both(raw, own)
+            try:
+                new, said = _repair_lines(_rows(both), "rk")
+                both += _line_bytes(both, new)
+                state: dict[str, Entry] = fold(_parse(both))
+            except LedgerError:
+                raise LedgerError(REPLACED) from None
+            _write_whole(fh, both[len(raw):])
+            MENDED.extend(said)
+            _to_disk(fh)
+            write_status(repo, state, after_write=True)
+        finally:
+            _unlock(fh)
+    return True
+
+
+def _make_sure(repo: Path, data: bytes, until: float) -> None:
+    """After a write while git was at work, or into a file that was replaced: the lines
+    `data` are in the ledger once git is done, or one line says that rk cannot tell."""
+    try:
+        for _ in range(OPEN_TRIES):
+            done: bool = _let_git_finish(repo, until)
+            if not _put_back(repo, data) and done:
+                return
+            if not done:
+                break
+    except (OSError, LedgerError):
+        pass
+    ids: str = _ids_in(data.split(b"\n"))
+    print(
+        f"warning: git or a sync service was still at work on {LEDGER_REL}, so rk "
+        f"cannot make sure that what it wrote on {ids} stays in it: when git is done, "
+        f"look with rk show {ids.split(',')[0]}, and run the command again if it is "
+        "missing",
+        file=sys.stderr,
+    )
+
+
 def replace_file(src: Path, dst: Path) -> None:
     """os.replace. On Windows it fails while another process has `dst` open (an
     editor, an indexer, a virus scanner): retried for about two seconds."""
@@ -1970,9 +2065,14 @@ def append(
     A file error before the write is a LedgerError that says nothing was written;
     one after it is a warning, since a command that fails is run again and would
     log its entry twice.
+
+    git or a sync service may put another file in the ledger's place meanwhile: the
+    lines then go into that one (`_put_back`), at the latest once git is done.
     """
     path: Path = repo / LEDGER_REL
+    until: float = time.monotonic() + GIT_MAX_S
     try:
+        _let_git_finish(repo, until)  # it may have written half of the file so far
         if not path.is_file():
             raise LedgerError(f"no {LEDGER_REL} in {repo}; run rk init")
         fh: BinaryIO = _open_ledger(repo)
@@ -2008,22 +2108,19 @@ def append(
             _date(new, state, raw)
             data: bytes = _line_bytes(raw, new)
             new_state: dict[str, Entry] = fold(_parse(raw + data))
-            if not _is_file(fh, path):  # replaced while `build` ran
-                raise LedgerError(REPLACED)
-            _write_whole(fh, data)
-            written = True
-            try:
-                os.fsync(fh.fileno())
-            except OSError as err:
-                print(
-                    "warning: the entry is in the ledger, but the disk did not "
-                    f"confirm it ({err.strerror}); look with rk recent before you log "
-                    "it again",
-                    file=sys.stderr,
-                )
+            if not WINDOWS:  # there git waits in turn: it replaces no open file
+                _let_git_finish(repo, until)  # it may have begun since
+            if _is_file(fh, path):
+                _write_whole(fh, data)
+                written = True
+                _to_disk(fh)
+                write_status(repo, new_state, after_write=True)
+            else:  # replaced since it was read: `build` does not run twice
+                _put_back(repo, data)
+                written = True
             if REPAIR:  # under rk, which tells when they are gone (`_untold_gone`)
                 _wrote(repo, raw, data)
-            write_status(repo, new_state, after_write=True)
+            sure: bool = _is_file(fh, path) and not _git_at_work(repo)
         except OSError as err:
             if written:
                 raise
@@ -2032,7 +2129,21 @@ def append(
             if not written and undo is not None:
                 undo()
             _unlock(fh)
+    if not sure:
+        _make_sure(repo, data, until)
     return new_state
+
+
+def _to_disk(fh: BinaryIO) -> None:
+    """After a write: a disk that does not confirm it is a warning, no error."""
+    try:
+        os.fsync(fh.fileno())
+    except OSError as err:
+        print(
+            "warning: the entry is in the ledger, but the disk did not confirm it "
+            f"({err.strerror}); look with rk recent before you log it again",
+            file=sys.stderr,
+        )
 
 
 def _matches(state: dict[str, Entry], ref: str) -> list[Entry]:
