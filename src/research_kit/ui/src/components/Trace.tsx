@@ -6,6 +6,7 @@ import { EntryIndex, IdLink, InOverlay } from "@/components/IdLink";
 import { MORE } from "@/components/Rows";
 import { Split } from "@/components/Split";
 import { StatusBadge } from "@/components/StatusBadge";
+import { TimeStrip } from "@/components/TimeStrip";
 import { TypeBadge } from "@/components/TypeBadge";
 import { buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -533,6 +534,7 @@ export function Trace({
           then its trace link, to go on from there.
         </p>
       )}
+      {t?.kind === "entry" && <TimeStrip id={t.root} entries={ledger.entries} />}
     </div>
   );
 }

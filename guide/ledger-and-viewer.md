@@ -195,7 +195,9 @@ the session. It reads the ledger fresh on every request.
   icon at the bottom right opens it in a tab of its own. The chart's boxes say who
   built a task and who checked it. Each relation has a line and colour of its own,
   named in the legend above. In the details a click on a file's path copies the path;
-  in the Diff tab it folds that file.
+  in the Diff tab it folds that file. Under an entry's chart a time line holds the
+  entries of its stage in the order they were logged: click one, or "earlier" and
+  "later", to trace it.
 - **Notes.** Add a note on any entry. Agents read them with `rk note list`
   and answer with `rk note add "<text>" --link T-4 --who exp1`. You can edit
   and remove your notes; nothing is ever deleted from the file.
