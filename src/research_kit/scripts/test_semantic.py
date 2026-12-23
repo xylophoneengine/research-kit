@@ -133,7 +133,7 @@ def _opener(files: dict[str, bytes], log: list[str]) -> Callable[..., Any]:
 
 def _leftovers(folder: Path) -> list[str]:
     return sorted(
-        str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()
+        p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()
     ) if folder.exists() else []
 
 

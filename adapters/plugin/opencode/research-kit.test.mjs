@@ -14,7 +14,7 @@ import {
   rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -32,13 +32,14 @@ const R = Object.fromEntries(RECORDS.map((r) => [r.name, r]));
 const FAKE = `#!/bin/bash
 in="$(cat)"
 printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "$1" "\${RK_HARNESS-}" "\${RK_PLUGIN_ROOT-}" \\
-  "$PWD" "$in" >>"$FAKE_DIR/calls.tsv"
+  "$(cygpath -w -l "$PWD" 2>/dev/null || echo "$PWD")" "$in" >>"$FAKE_DIR/calls.tsv"
 while [ -f "$FAKE_DIR/$1.hold" ]; do sleep 0.02; done
 [ ! -f "$FAKE_DIR/$1.out" ] || cat "$FAKE_DIR/$1.out"
 [ ! -f "$FAKE_DIR/$1.rc" ] || exit "$(cat "$FAKE_DIR/$1.rc")"
 exit 0
 `;
-const BASE = realpathSync(mkdtempSync(join(tmpdir(), "rk-oc-plugin-")));
+// native: Windows' long name, as cygpath -l above gives it (its temp folder may be RUNNER~1)
+const BASE = realpathSync.native(mkdtempSync(join(tmpdir(), "rk-oc-plugin-")));
 after(() => rmSync(BASE, { recursive: true, force: true }));
 mkdirSync(join(BASE, "opencode"));
 mkdirSync(join(BASE, "hooks"));
@@ -572,6 +573,71 @@ test("launcher failure lets the call through", async () => {
   assert.match(logs.at(-1), /^\[research-kit\] /);
   await f.dispose();
 });
+
+// a stand-in <dir>/<name> that writes `word` to $FAKE_DIR/bash and runs the real bash
+function fakeBash(dir, name, word) {
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, name);
+  const text = `#!/bin/bash\necho ${word} >>"$FAKE_DIR/bash"\nexec /bin/bash "$@"\n`;
+  writeFileSync(file, text, { mode: 0o755 });
+  return file;
+}
+
+test("on Windows the launcher runs in Git's bash, else the log says the guards are off",
+  async (t) => {
+    const real = process.platform;
+    const { PATH, CLAUDE_CODE_GIT_BASH_PATH: named } = process.env;
+    t.after(() => {
+      Object.defineProperty(process, "platform", { value: real });
+      process.env.PATH = PATH;
+      delete process.env.CLAUDE_CODE_GIT_BASH_PATH;
+      if (named !== undefined) process.env.CLAUDE_CODE_GIT_BASH_PATH = named;
+    });
+    delete process.env.CLAUDE_CODE_GIT_BASH_PATH;
+    const empty = folder("no-git");
+    if (real === "win32") { // Git's usual install: on PATH only Git\cmd, behind WSL's bash
+      const git = PATH.split(delimiter).find((d) => d && existsSync(join(d, "git.exe")));
+      process.env.PATH = [join(process.env.SystemRoot, "System32"), git].join(delimiter);
+      const f = await start();
+      await f.before();
+      assert.deepEqual(f.calls().map((c) => c.event), ["pre-tool"]);
+      await f.dispose();
+      console.log("left out: which of three staged files runs (a script is no bash.exe)");
+      process.env.PATH = empty;
+    } else {
+      const git = folder("Git");
+      mkdirSync(join(git, "cmd"));
+      writeFileSync(join(git, "cmd", "git.exe"), "");
+      fakeBash(join(git, "bin"), "bash.exe", "git");
+      const wsl = dirname(fakeBash(folder("System32"), "bash", "wsl"));
+      const own = fakeBash(folder("own"), "bash.exe", "own");
+      const ran = async (system, path, variable = "") => {
+        Object.defineProperty(process, "platform", { value: system });
+        process.env.PATH = [...path, PATH].join(delimiter);
+        process.env.CLAUDE_CODE_GIT_BASH_PATH = variable;
+        const f = await start();
+        await f.before();
+        assert.equal(f.calls().length, 1);
+        await f.dispose();
+        return readFileSync(join(process.env.FAKE_DIR, "bash"), "utf8").trim();
+      };
+      const cmd = join(git, "cmd");
+      assert.equal(await ran("win32", [wsl, empty, cmd]), "git");
+      assert.equal(await ran("win32", [wsl, cmd], own), "own");
+      assert.equal(await ran("win32", [wsl, cmd], join(empty, "bash.exe")), "git");
+      assert.equal(await ran(real, [wsl, cmd], own), "wsl"); // elsewhere: bash on PATH
+      Object.defineProperty(process, "platform", { value: "win32" });
+      delete process.env.CLAUDE_CODE_GIT_BASH_PATH;
+      process.env.PATH = empty;
+    }
+    const f = await start();
+    const mark = logs.length;
+    await f.before();
+    assert.deepEqual(f.calls(), []);
+    assert.equal(logs.length, mark + 1);
+    assert.match(logs.at(-1), /the call goes through\. rk's guards are off: no bash of Git/);
+    await f.dispose();
+  });
 
 test("compaction runs pre-compact once and pushes nothing, never sets result", async () => {
   const f = await start();

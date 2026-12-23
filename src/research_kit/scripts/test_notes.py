@@ -564,8 +564,9 @@ def test_m2_unreadable_store_never_fails_a_ledger_command() -> None:
     """crit2 m2 (DECISIONS 2): a store rk cannot read (mode 000) gives one
     warning line, the ledger command exits 0; note and inbox commands exit 1
     with `error:`, no traceback."""
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
-        print("SKIP test_m2_unreadable_store_never_fails_a_ledger_command: root")
+    if os.name == "nt" or os.geteuid() == 0:
+        print("SKIP test_m2_unreadable_store_never_fails_a_ledger_command: root, or "
+              "Windows, where chmod takes no right to read")
         return
     with repo_dir() as repo:
         seeded(repo)

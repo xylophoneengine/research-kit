@@ -8,6 +8,7 @@ folders in a temp dir; RK_BIN is a wrapper that runs this checkout's rk.py."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import shutil
@@ -16,9 +17,17 @@ import sys
 import tempfile
 import traceback
 from collections.abc import Callable
+from importlib.machinery import ModuleSpec
 from pathlib import Path
+from types import ModuleType
 
 HERE: Path = Path(__file__).resolve().parent
+_spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+    "test_stand_in", HERE / "test_stand_in.py"
+)
+assert _spec is not None and _spec.loader is not None
+stand: ModuleType = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(stand)
 RK: Path = HERE / "rk.py"
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_snapshot-"))
 STAMP: str = r"auto-\d{8}T\d{6}Z"
@@ -28,24 +37,20 @@ def wrapper(name: str, body: str, exe: str = "rk") -> Path:
     """An executable stand-in (`rk`, or `exe`) in its own temp folder."""
     p: Path = TMP / name / exe
     p.parent.mkdir(parents=True)
-    p.write_text("#!/bin/sh\n" + body, encoding="utf-8")
-    p.chmod(0o755)
-    return p
+    return stand.stand_in(p, "#!/bin/sh\n" + body)
 
 
 REAL: Path = wrapper("real", f'exec "{sys.executable}" -I "{RK}" "$@"\n')
 # a console script as uv installs one: sys.argv[0] is the script, an executable file
-CONSOLE: Path = TMP / "console" / "rk"
-CONSOLE.parent.mkdir()
-CONSOLE.write_text(
-    f"#!{sys.executable}\n"
+(TMP / "console").mkdir()
+CONSOLE: Path = stand.console_script(
+    TMP / "console" / "rk",
     "import importlib.util, sys\n"
     f"spec = importlib.util.spec_from_file_location('rk_main', {str(RK)!r})\n"
     "mod = importlib.util.module_from_spec(spec)\n"
     "spec.loader.exec_module(mod)\n"
-    "sys.exit(mod.main())\n", encoding="utf-8",
+    "sys.exit(mod.main())\n",
 )
-CONSOLE.chmod(0o755)
 
 
 def run(
@@ -53,10 +58,10 @@ def run(
 ) -> subprocess.CompletedProcess[str]:
     """`rk <args>` through rk.py; `rk` None: the command is the console script
     CONSOLE and RK_BIN is not set."""
-    env: dict[str, str] = {
-        "PATH": "/usr/bin:/bin", "HOME": str(TMP), "XDG_CACHE_HOME": str(TMP / "c"),
+    env: dict[str, str] = stand.bare_env(**{
+        "HOME": str(TMP), "XDG_CACHE_HOME": str(TMP / "c"),
         "RK_INDEX_DIR": str(TMP / "i"), **extra,
-    }
+    })
     if rk is not None:
         env.setdefault("RK_BIN", str(rk))
     cmd: list[str] = (
@@ -298,5 +303,6 @@ if __name__ == "__main__":
         if rc:
             print(f"test folder kept: {TMP}")
         else:
-            shutil.rmtree(TMP)
+            # Windows does not delete git's read-only object files
+            shutil.rmtree(TMP, ignore_errors=stand.WINDOWS)
     sys.exit(rc)

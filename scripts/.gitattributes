@@ -1,0 +1,4 @@
+# bash and git's sh read a CRLF script as commands ending in \r: LF also on a Windows
+# checkout with core.autocrlf=true
+*.sh text eol=lf
+githooks/* text eol=lf

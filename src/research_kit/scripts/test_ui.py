@@ -30,6 +30,7 @@ from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest import mock
 from urllib.parse import urlsplit
 
 # -I drops the script dir from sys.path, so load ui.py by path.
@@ -40,6 +41,7 @@ assert _spec is not None and _spec.loader is not None
 ui: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ui)
 
+WINDOWS: bool = os.name == "nt"
 REAL_DIST: Path = ui.DIST
 RK_PY: Path = Path(__file__).with_name("rk.py")
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # hermetic: no claims (S-6 R2)
@@ -534,6 +536,28 @@ def test_static_and_traversal() -> None:
         ):
             status, _h, body = req(base, path)
             assert status == 404 and b"secret" not in body, (path, status)
+
+
+def test_static_route_asks_no_other_computer() -> None:  # T-574
+    """On Windows \\\\host\\share\\x is a file of another computer, and looking at it
+    logs in there: a page in the browser must not get rk to do it."""
+    looked: list[str] = []
+    real: Callable[..., Path] = Path.resolve
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        looked.append(str(self))
+        return real(self, strict)
+
+    with running(TWO) as (_repo, _dist, base):
+        setattr(Path, "resolve", resolve)
+        try:
+            for path in ("/%5C%5Chost%5Cshare%5Cx", "/%5Cx", "/C:%5Cx", "/C:/x"):
+                status, _h, _b = req(base, path)
+                assert status == 404, (path, status)
+        finally:
+            setattr(Path, "resolve", real)
+    if WINDOWS:  # elsewhere these are plain names in the viewer's own folder
+        assert looked == [], looked
 
 
 def test_read_only() -> None:
@@ -1624,7 +1648,8 @@ def test_api_diff_same_change_needs_same_content() -> None:
         )
         git(repo, "checkout", "-q", "-b", "mode", h2)
         (repo / "b.txt").chmod(0o755)
-        git(repo, "commit", "-q", "-a", "-m", "mode")
+        git(repo, "update-index", "--chmod=+x", "b.txt")  # Windows: no such mode
+        git(repo, "commit", "-q", "-m", "mode")
         mode: str = git(repo, "rev-parse", "--short", "HEAD")
         git(repo, "checkout", "-q", "-b", "text", h2)
         text: str = commit(repo, {"b.txt": "bee\nx\n"}, "text")
@@ -1838,7 +1863,7 @@ def test_port_taken_by_viewer_big_ledger() -> None:
     assert server_err.getvalue() == "", server_err.getvalue()
 
 
-class QuickServer(ThreadingHTTPServer):
+class QuickServer(ui.ThreadingHTTPServer):
     """Binds like the real one but serve_forever returns at once, so main()
     prints its first line, closes the socket and returns 0."""
 
@@ -2136,22 +2161,34 @@ def test_state_file_while_serving() -> None:
         # the state file is removed after the normal end; rk_path stays, one line
         assert list(state.iterdir()) == [state / "rk_path"]
         assert (state / "rk_path").read_text() == f"{RK_PY.resolve()}\n"
-        assert state.stat().st_mode & 0o077 == 0  # created private
+        assert WINDOWS or state.stat().st_mode & 0o077 == 0  # created private
 
 
 def test_state_file_removed_on_sigterm() -> None:
+    if WINDOWS:
+        print("SKIP on Windows: a program is ended at once there, no signal reaches it")
+        return
     state_file_removed_on_signal(signal.SIGTERM)
 
 
 def test_state_file_removed_on_sighup() -> None:
+    if WINDOWS:
+        print("SKIP on Windows: there is no SIGHUP")
+        return
     state_file_removed_on_signal(signal.SIGHUP)
 
 
 def test_state_file_removed_on_signal_while_written() -> None:
+    if WINDOWS:
+        print("SKIP on Windows: signals cannot be held back there (no pthread_sigmask)")
+        return
     state_file_removed_on_signal_while_written(signal.SIGTERM)
 
 
 def test_state_file_removed_on_sigint_while_written() -> None:
+    if WINDOWS:
+        print("SKIP on Windows: signals cannot be held back there (no pthread_sigmask)")
+        return
     state_file_removed_on_signal_while_written(signal.SIGINT)  # Ctrl-C (K2)
 
 
@@ -2252,7 +2289,8 @@ def test_status_lists_live_viewers_only() -> None:
                 v.server_close()
         assert rc == 0 and err == "", (rc, err)
         assert out == f"{ports[0]}  {repo}\n", out
-        assert not (state / f"{ports[1]}.json").exists()
+        # Windows: rk cannot ask whether a pid lives, the file stays
+        assert WINDOWS or not (state / f"{ports[1]}.json").exists()
         for p in (ports[2], ports[3], 7, 8, 9):  # skipped, not removed
             assert (state / f"{p}.json").exists(), p
 
@@ -2304,18 +2342,24 @@ def test_state_dirs_and_files_private_under_umask_002() -> None:
                 assert ui._write_state(51500, repo) is not None
         finally:
             os.umask(old_mask)
-        assert keep.stat().st_mode & 0o777 == 0o755, oct(keep.stat().st_mode)
-        for d in (state.parent.parent, state.parent, state):
-            assert d.stat().st_mode & 0o777 == 0o700, (d, oct(d.stat().st_mode))
-        for name in ("51500.json", "rk_path"):
-            mode: int = (state / name).stat().st_mode & 0o777
-            assert mode == 0o600, (name, oct(mode))
+        if WINDOWS:
+            print("SKIP on Windows: the modes, a file has none there")
+        else:
+            assert keep.stat().st_mode & 0o777 == 0o755, oct(keep.stat().st_mode)
+            for d in (state.parent.parent, state.parent, state):
+                assert d.stat().st_mode & 0o777 == 0o700, (d, oct(d.stat().st_mode))
+            for name in ("51500.json", "rk_path"):
+                mode: int = (state / name).stat().st_mode & 0o777
+                assert mode == 0o600, (name, oct(mode))
         assert sorted(p.name for p in state.iterdir()) == ["51500.json", "rk_path"]
 
 
 def test_state_dir_parent_must_be_ours_and_private() -> None:
     """A group or world writable parent could have `ui` swapped: nothing is
     written there, and nothing is read from it."""
+    if WINDOWS:
+        print("SKIP on Windows: a folder has no mode there")
+        return
     for mode in (0o770, 0o707):
         with tmpdir() as tmp:
             repo: Path = mk_repo(tmp, TWO)
@@ -2372,22 +2416,28 @@ def test_state_write_unencodable_path() -> None:
     is written as its own bytes and the viewer starts; on any failure nothing
     is raised, None comes back and no temp file stays."""
     raw: bytes = b"/pl\xffg/rk.py"
-    bad: str = os.fsdecode(raw)  # '/pl\udcffg/rk.py'
+    # '/pl\udcffg/rk.py'; Windows keeps names as text and knows no such byte
+    bad: str = ui.__file__ if WINDOWS else os.fsdecode(raw)
     with tmpdir() as tmp:
         repo: Path = mk_repo(tmp, TWO)
         state: Path = tmp / "research-kit" / "ui"
         with patched(STATE_DIR=state, __file__=bad):  # rk_path = <bad dir>/rk.py
             f: Path | None = ui._write_state(51600, repo)
         assert f == state / "51600.json", f
-        assert (state / "rk_path").read_bytes() == raw + b"\n"
-        assert (state / "rk_path").stat().st_mode & 0o777 == 0o600
+        if WINDOWS:
+            print("SKIP on Windows: names that are not text, none exist there")
+        else:
+            assert (state / "rk_path").read_bytes() == raw + b"\n"
+            assert (state / "rk_path").stat().st_mode & 0o777 == 0o600
         got: dict[str, Any] = json.loads((state / "51600.json").read_text())
         assert got["port"] == 51600 and got["repo"] == str(repo), got
         assert sorted(p.name for p in state.iterdir()) == ["51600.json", "rk_path"]
 
         # a text no encoding takes (a surrogate that is no escaped byte): None
-        with patched(STATE_DIR=state):
-            assert ui._write_in_state_dir("odd", "\ud800") is None
+        # (the file names of Windows take it)
+        if not WINDOWS:
+            with patched(STATE_DIR=state):
+                assert ui._write_in_state_dir("odd", "\ud800") is None
         assert sorted(p.name for p in state.iterdir()) == ["51600.json", "rk_path"]
 
         # a failure after the temp file exists (the replace): None, no temp file
@@ -2426,7 +2476,8 @@ def test_statusline() -> None:
         state: Path = tmp / "state"
         put_state(state, 51001, os.getpid(), str(repo))
         put_state(state, 51000, os.getpid(), str(repo))  # lowest wins
-        put_state(state, 51002, dead_pid(), str(other))  # dead pid: not shown
+        if not WINDOWS:  # rk cannot ask there whether a pid lives
+            put_state(state, 51002, dead_pid(), str(other))  # dead pid: not shown
         put_state(state, 51003, os.getpid(), str(other))
 
         def line(argv: list[str], stdin: str = "") -> str:
@@ -2471,7 +2522,8 @@ def test_status_rejects_bad_repo_text() -> None:
     with tmpdir() as tmp:
         state: Path = tmp / "state"
         for text, listed in cases:
-            body: bytes = b'{"repo": ' + json.dumps(text).encode() + b"}"
+            served: str = str(Path(text)) if listed else text  # Windows: \some\repo
+            body: bytes = b'{"repo": ' + json.dumps(served).encode() + b"}"
             server, _seen = squatter(200, body)
             port: int = server.server_port
             try:
@@ -2525,7 +2577,10 @@ def test_state_files_regular_and_small_only() -> None:
         state: Path = tmp / "state"
         me: int = os.getpid()
         put_state(state, 51203, me, str(repo))  # the one that counts
-        os.mkfifo(state / "51200.json")
+        if WINDOWS:
+            print("SKIP on Windows: the FIFO, a folder holds none there")
+        else:
+            os.mkfifo(state / "51200.json")
         elsewhere: Path = put_state(tmp2 / "real", 51201, me, str(repo))
         (state / "51201.json").symlink_to(elsewhere)
         big: dict[str, Any] = {"pid": me, "port": 51202, "repo": str(repo)}
@@ -2538,6 +2593,9 @@ def test_state_files_regular_and_small_only() -> None:
 
 
 def test_state_dir_must_be_ours_and_private() -> None:
+    if WINDOWS:
+        print("SKIP on Windows: a folder has no mode and no uid there")
+        return
     with tmpdir() as tmp, port_run(1) as (socks, ports):
         repo: Path = mk_repo(tmp, TWO)
         ui.DIST = mk_dist(tmp)
@@ -2562,7 +2620,7 @@ def test_state_dir_must_be_ours_and_private() -> None:
         ), buf.getvalue()
         assert list(state.iterdir()) == [old]  # nothing written there
         assert not (state / "rk_path").exists()
-        # the owner check, with another uid; a symlink and a missing dir
+        # the owner check, with another uid
         state.chmod(0o700)
 
         def other_uid() -> int:
@@ -2576,6 +2634,14 @@ def test_state_dir_must_be_ours_and_private() -> None:
                 assert not ui._state_dir_ok()
             finally:
                 setattr(os, "getuid", real_uid)
+
+
+def test_state_dir_must_be_there_and_no_symlink() -> None:
+    with tmpdir() as tmp:
+        state: Path = tmp / "state"
+        put_state(state, 51300, os.getpid(), "/r")
+        with patched(STATE_DIR=state):
+            assert ui._state_dir_ok()
         link: Path = tmp / "link"
         link.symlink_to(state)
         for bad in (link, tmp / "missing"):
@@ -2598,20 +2664,23 @@ def run_bounded(fn: Callable[[], Any], seconds: float) -> Any:
 
 
 def test_stdin_dir_does_not_wait_for_eof() -> None:
-    """A status line caller that keeps stdin open must not hang --statusline."""
-    r, w = os.pipe()
-    old_stdin: Any = sys.stdin
-    pipe_in: Any = os.fdopen(r, "r")
-    sys.stdin = pipe_in
-    try:
-        os.write(w, json.dumps({"cwd": "/some/dir"}).encode())  # w stays open
-        got: Path | None = run_bounded(ui._stdin_dir, 4)
-        assert got == Path("/some/dir"), got
-        assert run_bounded(ui._stdin_dir, 4) is None  # open, silent: gives up
-    finally:
-        sys.stdin = old_stdin
-        os.close(w)  # also unblocks a reader that is stuck, should the code regress
-        pipe_in.close()
+    """A status line caller that keeps stdin open must not hang --statusline; also the
+    way Windows takes, whose select knows no pipes."""
+    for system in dict.fromkeys((sys.platform, "win32")):
+        r, w = os.pipe()
+        old_stdin: Any = sys.stdin
+        pipe_in: Any = os.fdopen(r, "r")
+        sys.stdin = pipe_in
+        try:
+            os.write(w, json.dumps({"cwd": "/some/dir"}).encode())  # w stays open
+            with mock.patch.object(sys, "platform", system):
+                got: Path | None = run_bounded(ui._stdin_dir, 4)
+                assert got == Path("/some/dir"), (system, got)
+                assert run_bounded(ui._stdin_dir, 4) is None  # open, silent: gives up
+        finally:
+            sys.stdin = old_stdin
+            os.close(w)  # also unblocks a reader that is stuck
+            pipe_in.close()
 
 
 def squatter(
@@ -2854,7 +2923,9 @@ def test_other_oserror_still_raises() -> None:
                     assert e is exc, (name, e)
                 else:
                     raise AssertionError(f"{name}: {exc!r} was swallowed")
-        if os.geteuid() != 0:  # root reads a mode-000 file anyway
+        if WINDOWS:
+            print("SKIP on Windows: the file nobody may read, a mode does not do that")
+        elif os.geteuid() != 0:  # root reads a mode-000 file anyway
             (dist / "index.html").chmod(0)
             try:
                 drive(repo, dist, FAKE_REQUESTS["200 file"], BrokenPipeError())
@@ -3105,7 +3176,7 @@ def test_start_line_unencodable_repo() -> None:
         socks[0].close()
         raw: io.BytesIO = io.BytesIO()
         out: io.TextIOWrapper = io.TextIOWrapper(
-            raw, encoding="ascii", errors="strict", write_through=True
+            raw, encoding="ascii", errors="strict", newline="\n", write_through=True
         )
         err: io.StringIO = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -3130,7 +3201,7 @@ def test_status_line_unencodable_repo() -> None:
     repo: str = "/tmp/répø"
     raw: io.BytesIO = io.BytesIO()
     out: io.TextIOWrapper = io.TextIOWrapper(
-        raw, encoding="ascii", errors="strict", write_through=True
+        raw, encoding="ascii", errors="strict", newline="\n", write_through=True
     )
 
     def states(prune: bool) -> list[tuple[int, int, str]]:

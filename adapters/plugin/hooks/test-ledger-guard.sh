@@ -6,12 +6,15 @@
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
 # DB-297: every temp folder of this suite lies in $TOP. A green run removes exactly that folder,
 # any other keeps it and prints its path. (macOS's mktemp -d ignores TMPDIR: name the place.)
-TOP="$(mktemp -d)" || exit 1
+# X, native, unixy, runnable: what differs on Windows (test_stand_in.py)
+SH="$(python3 -I "$HOOKS/../../../src/research_kit/scripts/test_stand_in.py" sh)" && eval "$SH" || exit 1
+HOOKS="$(native "$HOOKS")"
+TOP="$(mktemp -d)" && TOP="$(native "$TOP")" || exit 1
 readonly TOP; green=""
 trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
 mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
-RK="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/rk.py"
+RK="$(native "$(cd "$HOOKS/../../.." && pwd)")/src/research_kit/scripts/rk.py"
 # 0.3.2 (D-421): $G is the launcher entered as the 0.3.1 wrapper was (a shim adds the event);
 # the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the inner rk below
 G="$(mktemp -d)/ledger-guard.sh"
@@ -21,12 +24,16 @@ printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$R
 export RK_INDEX_DIR="$(mktemp -d)"  # the guard calls recall: never the user's cache (crit1 F4)
 export XDG_CACHE_HOME="$(mktemp -d)"  # R18 session state: never the user's ~/.cache
 export CLAUDE_CONFIG_DIR="$(mktemp -d)"  # D-313: never the user's installed_plugins.json
-export HOME="$(mktemp -d)"
+export HOME="$(mktemp -d)"; export USERPROFILE="$HOME"  # Windows: the home folder
 unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID VIBE_SESSION RK_VIBE_PID RK_HARNESS
 # R4: the guard runs the code under test through RK_BIN (I3), never an rk found on PATH
-RK_BIN="$(mktemp -d)/rk"; export RK_BIN
-printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_BIN"; chmod +x "$RK_BIN"
+RK_BIN="$(mktemp -d)/rk$X"; export RK_BIN
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_BIN"; runnable "$RK_BIN"
 fail=0
+# Windows: programs start slowly, so a time limit gets LATE more seconds; and the guard follows
+# no cd there (hook.WINDOWS), so it has no opinion on a commit behind one
+LATE=0; CD_DENY=deny; CD_HINT=hint
+[ -z "$X" ] || { LATE=10; CD_DENY=none; CD_HINT=none; echo "on Windows: 3 rows behind a cd want no opinion"; }
 decision() { "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty'; }
 t() {
   local got
@@ -93,6 +100,7 @@ case "$(reason Agent prompt $'DELIVERABLE: x')" in
   "refused:"*"TASK: T-"*) ;; *) echo "FAIL brief reason text"; fail=1;; esac
 
 # hunt finding 10: an edit through a symlink to a guarded file, or through a linked folder
+[ -z "$X" ] || mkdir "$R/pm/stages"  # Windows: no link to what is not there
 ln -s "$R/pm/ledger.jsonl" "$R/entries.jsonl"; ln -s "$R/pm" "$R/data"; ln -s "$R/pm/stages" "$R/st"
 t deny Edit file_path "$R/entries.jsonl"; t deny Write file_path "$R/data/STATUS.md"
 t deny MultiEdit file_path "$R/data/inbox.jsonl"; t deny Edit file_path "$R/st/03b/LEDGER.md"
@@ -231,6 +239,17 @@ sub() {
 # agent_id, as a lead started with --agent has. Its Claude Code process (CLAUDE_PID, counted
 # while CLAUDE_CODE_SESSION_ID is the input's session_id) was started with --team-name
 # and --agent-id (both, D-403).
+mate() { # mate <CLAUDE_PID> <env session id> <tool> <field> <value>
+  jq -n --arg t "$3" --arg f "$4" --arg v "$5" \
+    '{tool_name:$t,tool_input:{($f):$v},agent_type:"general-purpose",session_id:"s-pane",cwd:"/nowhere"}' |
+    env CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID="$2" "$BASH" "$G" |
+    jq -r '.hookSpecificOutput.permissionDecision // empty'
+}
+[ "$(mate "" "" Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
+  { echo "FAIL agent_type alone skipped the brief check"; fail=1; }
+if [ -n "$X" ]; then
+  echo "left out: pane teammates and a slow ps (Windows has no ps that shows a command line)"
+else
 fake() { # fake <args>: pid of a process whose command line holds the args
   python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
   local p=$! i=0
@@ -239,12 +258,6 @@ fake() { # fake <args>: pid of a process whose command line holds the args
 }
 TP="$(fake --team-name t --agent-id m@t --agent-type general-purpose)"
 LP="$(fake --agent general-purpose)"
-mate() { # mate <CLAUDE_PID> <env session id> <tool> <field> <value>
-  jq -n --arg t "$3" --arg f "$4" --arg v "$5" \
-    '{tool_name:$t,tool_input:{($f):$v},agent_type:"general-purpose",session_id:"s-pane",cwd:"/nowhere"}' |
-    env CLAUDE_PID="$1" CLAUDE_CODE_SESSION_ID="$2" "$BASH" "$G" |
-    jq -r '.hookSpecificOutput.permissionDecision // empty'
-}
 [ -z "$(mate "$TP" s-pane Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" ] ||
   { echo "FAIL pane teammate helper brief without TASK was denied"; fail=1; }
 [ -z "$(mate "$TP" s-pane SendMessage message $'DELIVERABLE: x\nTASK: T-2')" ] ||
@@ -255,8 +268,6 @@ mate() { # mate <CLAUDE_PID> <env session id> <tool> <field> <value>
   { echo "FAIL a lead started with --agent skipped the brief check"; fail=1; }
 [ "$(mate "$TP" s-other Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
   { echo "FAIL CLAUDE_PID of another session counted"; fail=1; }
-[ "$(mate "" "" Agent prompt $'DELIVERABLE: lookup\nfind a DOI')" = deny ] ||
-  { echo "FAIL agent_type alone skipped the brief check"; fail=1; }
 # H3: a lead whose command line merely holds --team-name (a prompt that mentions it)
 # has no --agent-id: the lead's rules, its brief without TASK: is refused
 MP="$(fake --team-name t)"
@@ -278,6 +289,7 @@ got="$(PATH="$SP:$PATH" mate "$TP" s-pane Agent prompt "DELIVERABLE: x"$'\n'"TAS
 [ $((SECONDS - s0)) -le 15 ] ||
   { echo "FAIL a slow ps held the hook for $((SECONDS - s0)) s (ps is killed after 2 s)"; fail=1; }
 kill "$TP" "$LP" "$MP" 2>/dev/null
+fi
 
 # corrupt ledger: a brief is refused and names the line; edits stay denied
 C="$(mktemp -d)"
@@ -412,18 +424,18 @@ for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done;
 # crit1 m1: a hung rk: the brief check fails closed within the bound (RK_HOOK_TIMEOUT),
 # with the time and what to do; the slow rk is ended. DB-174: rk is installed, only slow:
 # the reason never says it is not installed
-HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$HB" > "$HB/rk"; chmod +x "$HB/rk"
+HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$HB" > "$HB/rk$X"; runnable "$HB/rk$X"
 t0=$SECONDS
-r="$(export RK_BIN="$HB/rk" RK_HOOK_TIMEOUT=1 CLAUDE_PROJECT_DIR="$R"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
-[ $((SECONDS - t0)) -le 4 ] || { echo "FAIL hung-rk brief took $((SECONDS - t0)) s"; fail=1; }
-case "$r" in "A team brief is checked by rk brief-check; rk did not answer in 1 s, so the brief is refused; send it again once rk answers. Check that \"$HB/rk\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 12) in the environment Claude Code starts from.") ;;
+r="$(export RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=1 CLAUDE_PROJECT_DIR="$R"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
+[ $((SECONDS - t0)) -le $((4 + LATE)) ] || { echo "FAIL hung-rk brief took $((SECONDS - t0)) s"; fail=1; }
+case "$r" in "A team brief is checked by rk brief-check; rk did not answer in 1 s, so the brief is refused; send it again once rk answers. Check that \"$HB/rk$X\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 12) in the environment Claude Code starts from.") ;;
   *) echo "FAIL hung-rk brief reason: $r"; fail=1;; esac
 case "$r" in *"not installed"*) echo "FAIL hung-rk brief says rk is not installed: $r"; fail=1;; esac
 pid="$(cat "$HB/pid" 2>/dev/null)"
 [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { echo "FAIL hung-rk brief: rk still runs"; fail=1; kill "$pid"; }
 # rk on PATH: the reason names plain "rk", no path
-RP="$(mktemp -d)"; cp "$RK_BIN" "$RP/rk"
-case "$(export RK_BIN= PATH="$RP:$PATH" CLAUDE_PROJECT_DIR="$R"; reason Edit file_path "$R/pm/ledger.jsonl")" in
+RP="$(mktemp -d)"; cp "$RK_BIN" "$RP/rk$X"
+case "$(export RK_BIN= PATH="$(unixy "$RP"):$PATH" CLAUDE_PROJECT_DIR="$R"; reason Edit file_path "$R/pm/ledger.jsonl")" in
   *'ledger tool: rk <add|'*'(rk doctor)'*) ;; *) echo "FAIL rk on PATH: reason does not name plain rk"; fail=1;; esac
 
 # 0.3.2 W8 (crit14 B m2): parity with the hook's brief check: the file `rk task-brief` writes
@@ -494,7 +506,7 @@ text
 EOF
 git commit -F /tmp/exp-msg"
 c deny clean "git -C $C/staged commit -m x"
-c deny clean "cd $C/staged && git commit -m x"
+c $CD_DENY clean "cd $C/staged && git commit -m x"
 c deny stagedplus 'git commit -m x'
 for h in codex opencode; do  # Vibe: test_vibe_hook.py
   export RK_HARNESS="$h"
@@ -506,7 +518,7 @@ c deny led 'git commit -am x'
 c deny led 'git commit --all -m x'
 c deny led 'git commit -m x pm/ledger.jsonl'
 c deny led 'git commit -m x -- pm'
-c deny led 'cd sub && git commit -m x ../pm/ledger.jsonl'
+c $CD_DENY led 'cd sub && git commit -m x ../pm/ledger.jsonl'
 c deny led 'git add pm/ledger.jsonl && git commit -m x'
 c deny led 'git add -A && git commit -m x'
 c deny led 'git add . && git commit -m x'
@@ -610,14 +622,14 @@ rp slow pm/ledger.jsonl; echo '* filter=nap' > "$C/slow/.git/info/attributes"
 git -C "$C/slow" config filter.nap.clean 'sleep 6; cat'
 t0=$SECONDS
 c none slow 'git add a.txt; git add b.txt; git add sub; git add pm; git commit -m x'
-[ $((SECONDS - t0)) -le 4 ] || { echo "FAIL slow git took $((SECONDS - t0)) s"; fail=1; }
+[ $((SECONDS - t0)) -le $((4 + LATE)) ] || { echo "FAIL slow git took $((SECONDS - t0)) s"; fail=1; }
 # one time budget for the check of a line: a git just under the limit of one call, five adds
 SG="$(mktemp -d)"
-printf '#!/bin/sh\ncase "$*" in *" status "*) sleep 1.5;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$SG/git"
-chmod +x "$SG/git"
+printf '#!/bin/sh\ncase "$*" in *" status "*) sleep 1.5;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$SG/git$X"
+runnable "$SG/git$X"
 t0=$SECONDS
-(PATH="$SG:$PATH"; c none both 'git add a.txt; git add b.txt; git add sub; git add a.txt; git add pm; git commit -m x'; exit "$fail") || fail=1
-[ $((SECONDS - t0)) -le 5 ] || { echo "FAIL the check of one line took $((SECONDS - t0)) s"; fail=1; }
+(PATH="$(unixy "$SG"):$PATH"; c none both 'git add a.txt; git add b.txt; git add sub; git add a.txt; git add pm; git commit -m x'; exit "$fail") || fail=1
+[ $((SECONDS - t0)) -le $((5 + LATE)) ] || { echo "FAIL the check of one line took $((SECONDS - t0)) s"; fail=1; }
 # the refusal names the way out for a pull that stops over the open ledger
 case "$(jq -n --arg d "$C/staged" '{tool_name:"Bash",tool_input:{command:"git commit -m x"},cwd:$d}' |
   CLAUDE_PROJECT_DIR="$C/staged" "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecisionReason')" in
@@ -650,7 +662,7 @@ h hint plain $'git commit -am "x\n\nTask: T-7 and more"'
 h hint plain $'git commit -am "$(cat <<\'EOF\'\nfix the typo\n\nmore about T-7\nEOF\n)"'
 h hint plain $'git commit -aF - <<\'EOF\'\nfix the typo\nEOF'
 h hint plain './test.sh && git commit -am x'  # the ledger check has no opinion there
-h hint plain 'cd sub && git commit -am x'
+h $CD_HINT plain 'cd sub && git commit -am x'
 h hint clean "git -C $C/plain commit -am x"
 h hint onother 'git commit -am x'
 RK_HARNESS=opencode h hint plain 'git commit -am x'
@@ -717,9 +729,9 @@ h hint wt-main 'git commit -am x'; h none wt-T-7 'git commit -am x'
 # the hint and the ledger check ask git once where the repo is, and a commit that names its
 # task costs the hint no question
 CG="$(mktemp -d)"
-printf '#!/bin/sh\necho "$*" >> "%s/calls"\nexec "%s" "$@"\n' "$CG" "$(command -v git)" > "$CG/git"; chmod +x "$CG/git"
+printf '#!/bin/sh\necho "$*" >> "%s/calls"\nexec "%s" "$@"\n' "$CG" "$(command -v git)" > "$CG/git$X"; runnable "$CG/git$X"
 asked() { # asked <number> <command> <hint|none>: how often it asks git where the repo is
-  : > "$CG/calls"; (PATH="$CG:$PATH"; h "$3" plain "$2"; exit "$fail") || fail=1
+  : > "$CG/calls"; (PATH="$(unixy "$CG"):$PATH"; h "$3" plain "$2"; exit "$fail") || fail=1
   [ "$(grep -c rev-parse "$CG/calls")" = "$1" ] || { echo "FAIL want $1 rev-parse: $2: $(cat "$CG/calls")"; fail=1; }
 }
 asked 1 'git commit -am x' hint; asked 1 'git add a.txt && git commit -m x && git commit -am y' hint

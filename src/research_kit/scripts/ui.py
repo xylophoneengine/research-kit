@@ -95,6 +95,8 @@ class ThreadingHTTPServer(http.server.ThreadingHTTPServer):
     default of 5 some are reset when several tabs load at once."""
 
     request_queue_size: int = 128
+    # on Windows it would let a second viewer take a port that is in use
+    allow_reuse_address: bool = sys.platform != "win32"
 
 
 # requests run at the same time and a module may load another one: no request gets
@@ -421,10 +423,11 @@ def _is_day(text: str) -> bool:
 
 def _usable(path: str) -> bool:
     """A recorded path git can take: relative, inside the repo, no NUL."""
-    if not path or "\x00" in path or os.path.isabs(path):
+    if not path or "\x00" in path:
         return False
-    norm: str = os.path.normpath(path)
-    return norm != ".." and not norm.startswith(".." + os.sep)
+    norm: Path = Path(os.path.normpath(path))
+    # anchor: on Windows /x and C:x are not absolute, yet not inside the repo
+    return not norm.anchor and norm.parts[:1] != ("..",)
 
 
 def _diff_paths(
@@ -732,6 +735,9 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
                 self._json(code, data)
                 return
             rel: str = unquote(path).lstrip("/") or "index.html"
+            if Path(rel).anchor:  # Windows: \\host\share\x would ask that host
+                self.send_error(404)
+                return
             try:
                 target: Path = (root / rel).resolve()
                 ok: bool = target.is_file() and target.is_relative_to(root)
@@ -955,7 +961,7 @@ def _write_in_state_dir(name: str, text: str) -> Path | None:
             return None
         tmp: Path = STATE_DIR / f".{name}.{os.getpid()}.tmp"
         flags: int = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        flags |= getattr(os, "O_NOFOLLOW", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         try:
             fd: int = os.open(tmp, flags, 0o600)
         except FileExistsError:
@@ -1008,6 +1014,8 @@ def _read_small(f: Path, most: int = STATE_BYTES) -> bytes | None:
     """Content of a regular file of at most `most` bytes, else None. A symlink is
     not followed and a FIFO or device is never read, so this cannot block."""
     flags: int = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    if not hasattr(os, "O_NOFOLLOW") and f.is_symlink():  # Windows
+        return None
     try:
         fd: int = os.open(f, flags | getattr(os, "O_NOFOLLOW", 0))
     except OSError:
@@ -1101,12 +1109,27 @@ def _stdin_dir() -> Path | None:
     except (OSError, ValueError):  # not a real file descriptor (a test double)
         raw = sys.stdin.read(1 << 20)
     else:
-        try:
-            if not select.select([fd], [], [], 0.5)[0]:
-                return None  # an open pipe nobody writes to: do not wait for it
-            raw = os.read(fd, 1 << 20)  # what is there; no wait for EOF
-        except OSError:
-            return None
+        got: list[bytes] = []
+
+        def read() -> None:
+            try:
+                got.append(os.read(fd, 1 << 20))  # what is there; no wait for EOF
+            except OSError:
+                pass
+
+        if sys.platform == "win32":  # select takes only sockets there
+            t: threading.Thread = threading.Thread(target=read, daemon=True)
+            t.start()
+            t.join(0.5)
+        else:
+            try:
+                if select.select([fd], [], [], 0.5)[0]:
+                    read()
+            except OSError:
+                pass
+        if not got:
+            return None  # an open pipe nobody writes to: do not wait for it
+        raw = got[0]
     try:
         data: object = json.loads(raw)
     except (ValueError, RecursionError):

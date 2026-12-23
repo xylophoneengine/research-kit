@@ -4571,6 +4571,8 @@ def snapshot_main(argv: list[str]) -> int:
               file=sys.stderr)
         return 1
     me: str = os.path.abspath(sys.argv[0])  # the running rk is the inner rk (I3), so a
+    if WINDOWS and os.path.isfile(me + ".exe"):  # a console script cuts .exe off
+        me += ".exe"
     if not os.environ.get("RK_BIN") and os.path.isfile(me) and os.access(me, os.X_OK):
         os.environ["RK_BIN"] = me  # shell run by path (uvx, a venv) still finds rk
     if tok is None:
@@ -5471,10 +5473,11 @@ def _vibe_main(event: str) -> int:
 
 def _utf8_stdio() -> None:
     """Claude Code reads hook output as UTF-8; a Windows pipe defaults to the code page
-    (cp1252), which cannot print most ledger titles (Python 3.14 and older)."""
+    (cp1252), which cannot print most ledger titles (Python 3.14 and older), and to
+    \\r\\n, whose \\r the launcher's bash would pass on."""
     for s in (sys.stdout, sys.stderr):
         if isinstance(s, io.TextIOWrapper):
-            s.reconfigure(encoding="utf-8", errors="replace")
+            s.reconfigure(encoding="utf-8", errors="replace", newline="\n")
 
 
 # PreToolUse, by tool_name (m14, arch4 I5): the tools of the ledger guard's matcher; Bash,

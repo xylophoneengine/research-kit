@@ -215,11 +215,25 @@ def test_global_check_output_cap() -> None:
         assert res.status == "fail" and "9500" in res.report, res.report
 
 
+@contextlib.contextmanager
+def home_at(home: Path) -> Iterator[None]:
+    saved: dict[str, str | None] = {
+        k: os.environ.get(k) for k in ("HOME", "USERPROFILE")
+    }
+    os.environ["HOME"] = os.environ["USERPROFILE"] = str(home)
+    try:
+        yield
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def test_global_check_home_prefix() -> None:
-    with stub_plugin() as root:
-        home: str = os.path.expanduser("~")
-        if home in ("~", "", os.sep) or str(root).startswith(home):
-            return  # nothing to prove on a machine whose temp dir lies under HOME
+    # a home of its own: on Windows the temp dir lies under the real one
+    with stub_plugin() as root, home_at(root.parent / "rk-leak-home"):
         res: Any = play([{"do": "hook", "name": "prompt", "stdin": {"say": "home"}}],
                         root)
         assert res.status == "fail" and "home" in res.report, res.report
@@ -227,20 +241,9 @@ def test_global_check_home_prefix() -> None:
 
 def test_home_prefix_inside_the_plugin_path_is_exempt() -> None:
     """The rk() line prints the plugin path; a plugin under HOME is not a leak."""
-    with stub_plugin() as root:
-        saved: dict[str, str | None] = {
-            k: os.environ.get(k) for k in ("HOME", "USERPROFILE")
-        }
-        os.environ["HOME"] = os.environ["USERPROFILE"] = str(root.parent)
-        try:
-            res: Any = play([{"do": "hook", "name": "prompt",
-                              "stdin": {"say": "plug"}}], root)
-        finally:
-            for k, v in saved.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
+    with stub_plugin() as root, home_at(root.parent):
+        res: Any = play([{"do": "hook", "name": "prompt",
+                          "stdin": {"say": "plug"}}], root)
         assert res.status == "pass", res.report
 
 

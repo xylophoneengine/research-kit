@@ -810,7 +810,8 @@ def test_same_length_edit_rebuilds() -> None:
             assert got is not None and got["title"] == "build the splatter"
             assert dump(con) == fresh_dump(repo)
             assert rkindex.sync(con, repo) == "fresh"
-            os.utime(path, ns=(later + 1, later + 1))  # touched, same bytes
+            later += 1000  # touched, same bytes (Windows counts in steps of 100 ns)
+            os.utime(path, ns=(later, later))
             assert rkindex.sync(con, repo) == "rebuild"
             assert rkindex.sync(con, repo) == "fresh"
             put(repo, [add(20, "D-6", "decision", "one more ruling", "done")])

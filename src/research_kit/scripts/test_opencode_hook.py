@@ -376,7 +376,8 @@ def test_fixture_is_neutral_and_complete() -> None:
     assert fx["codemode-worktree-list"]["stdin"]["codemode"] is True
     assert fx["start"]["stdin"]["session_id"] == "ses_" + "0" * 25 + "1"
     d: dict[str, Any] = rec("child-shell", Path("/x y"))  # `{cwd}` fills per call
-    assert d["cwd"] == "/x y" and list(d) == list(FIXTURES["child-shell"]["stdin"])
+    assert d["cwd"] == str(Path("/x y"))
+    assert list(d) == list(FIXTURES["child-shell"]["stdin"])
     assert FIXTURES["child-shell"]["stdin"]["cwd"] == "{cwd}"  # a copy is filled
 
 
@@ -450,7 +451,7 @@ def test_launcher_without_rk_refuses_edits_and_shell_lines() -> None:  # D-537
         ("read", {"filePath": "pm/ledger.jsonl"}, "none"),
     ):
         p: subprocess.CompletedProcess[str] = subprocess.run(
-            ["bash", str(cx.PLUGIN / "hooks" / "rk-hook.sh"), "pre-tool"],
+            [cx.BASH, str(cx.PLUGIN / "hooks" / "rk-hook.sh"), "pre-tool"],
             cwd=str(r), input=json.dumps(oc_tool(r, tool, inp)),
             env=cx.base_env(RK_HARNESS="opencode", **none),
             capture_output=True, text=True, timeout=60, check=False,
@@ -641,7 +642,7 @@ def test_two_opencode_sessions_have_their_own_token() -> None:  # R15, I9, DB-25
     assert a_claim.name.endswith("-01.md"), a_claim
     b_own: Path = handoff_file(r, tb)
     out: str = oc("start", b)  # B sees A's claim as another session's
-    assert re.search(r"^handoff S-1 01: \S+/" + re.escape(a_claim.name)
+    assert re.search(r"^handoff S-1 01: \S+[\\/]" + re.escape(a_claim.name)
                      + r" \(modified .*\); take over: rk stage-claim S-1$", out,
                      re.M), out
     assert "(claimed by this session)" not in out, out

@@ -32,7 +32,8 @@ HERE: Path = Path(__file__).resolve().parent
 ROOT: Path = HERE.parents[2]
 RK: Path = HERE / "rk.py"
 PLUGIN: Path = ROOT / "adapters" / "plugin"
-TMP: Path = Path(tempfile.mkdtemp(prefix="test_codex_hook-"))
+# a short name: test_sessions.py makes paths near the 260 characters of Windows
+TMP: Path = Path(tempfile.mkdtemp(prefix="hooks-"))
 NOLEDGER: Path = TMP / "noledger"
 NOLEDGER.mkdir()
 OPAQUE: str = "gAAAAABopaque"  # an encrypted message: a hook cannot read it (S7, S24)
@@ -68,31 +69,30 @@ def load(name: str, file: str) -> ModuleType:
 
 
 hook_mod: ModuleType = load("rk_hook", "hook.py")
+stand: ModuleType = load("test_stand_in", "test_stand_in.py")
+BASH: str = stand.BASH
 
 
 def wrapper(name: str, body: str) -> Path:
     """An executable `rk` stand-in in its own temp folder."""
     p: Path = TMP / name / "rk"
     p.parent.mkdir()
-    p.write_text("#!/bin/sh\n" + body, encoding="utf-8")
-    p.chmod(0o755)
-    return p
+    return stand.stand_in(p, "#!/bin/sh\n" + body)
 
 
 REAL: str = f'exec "{sys.executable}" -I "{RK}" "$@"\n'
 RK_BIN: Path = wrapper("real", REAL)
 # rk pointers prints a marker (the prompt hook found the ledger); any other verb: rk.py
-STUB: Path = wrapper(
-    "stub", '[ "$1" = pointers ] && { echo "STUB pointers"; exit 0; }\n' + REAL
-)
+STUB_BODY: str = '[ "$1" = pointers ] && { echo "STUB pointers"; exit 0; }\n' + REAL
+STUB: Path = wrapper("stub", STUB_BODY)
 
 
 def base_env(**extra: str) -> dict[str, str]:
-    return {
-        "PATH": "/usr/bin:/bin", "HOME": str(TMP / "home"),
+    return stand.bare_env(**{
+        "HOME": str(TMP / "home"),
         "XDG_CACHE_HOME": str(TMP / "c"), "RK_INDEX_DIR": str(TMP / "i"),
         "RK_BIN": str(RK_BIN), **extra,
-    }
+    })
 
 
 def hook(
@@ -334,7 +334,7 @@ def test_patch_edge_inputs() -> None:  # Review Focus 3
         ("cd pm; " + up, "deny"),
         ("pushd pm && " + up, "deny"),
         ("cd ./pm/stages/01-software-demo && " + record, "deny"),
-        (f"cd {r}/pm && " + status, "deny"),
+        (f"cd {r.as_posix()}/pm && " + status, "deny"),
         ('cd "$HOME/x" && ' + up, "deny"),  # not literal: fails closed
         ("cd src && " + up, "none"),  # src/ledger.jsonl is no guarded file
         ("cd pm && " + heredoc.format("*** Add File: notes.md\n+x"), "none"),
@@ -385,6 +385,8 @@ def test_shell_write_target_follows_cd_and_workdir() -> None:  # DB-244
         ("cd ~/notes && echo x >> STATUS.md", "none"),
         ("mkdir -p out && cd out; echo x > STATUS.md", "deny"),
     ):
+        if hook_mod.WINDOWS and re.search(r"\bcd .*(STATUS\.md|ledger\.jsonl)", cmd):
+            want = "deny"  # the hook follows no cd there: the name alone counts
         for harness in ("codex", "claude-code"):  # Claude Code's project: its env
             got: str = decision(hook("pre-tool", bash(r, cmd), harness=harness,
                                      CLAUDE_PROJECT_DIR=str(r)))
@@ -610,7 +612,7 @@ def test_launcher_without_rk_refuses_a_patch() -> None:  # D-537
         (bash(r, "git log -3"), "none"),
     ):
         p: subprocess.CompletedProcess[str] = subprocess.run(
-            ["bash", str(PLUGIN / "hooks" / "rk-hook.sh"), "pre-tool"], cwd=str(r),
+            [BASH, str(PLUGIN / "hooks" / "rk-hook.sh"), "pre-tool"], cwd=str(r),
             input=json.dumps(d), env=base_env(RK_HARNESS="codex", **none),
             capture_output=True, text=True, timeout=60, check=False,
         )
@@ -656,7 +658,8 @@ def run_suite(suite: Callable[[], int]) -> int:
         if rc:
             print(f"test folder kept: {TMP}")
         else:
-            shutil.rmtree(TMP)
+            # Windows does not delete git's read-only object files
+            shutil.rmtree(TMP, ignore_errors=stand.WINDOWS)
     return rc
 
 

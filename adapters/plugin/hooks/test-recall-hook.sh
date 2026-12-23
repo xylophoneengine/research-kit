@@ -7,8 +7,13 @@
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
 # DB-297: every temp folder of this suite lies in $TOP. A green run removes exactly that folder,
 # any other keeps it and prints its path. (macOS's mktemp -d ignores TMPDIR: name the place.)
-TOP="$(mktemp -d)" || exit 1
+# X, native, unixy, runnable: what differs on Windows (test_stand_in.py)
+SH="$(python3 -I "$HOOKS/../../../src/research_kit/scripts/test_stand_in.py" sh)" && eval "$SH" || exit 1
+HOOKS="$(native "$HOOKS")"
+TOP="$(mktemp -d)" && TOP="$(native "$TOP")" || exit 1
 readonly TOP; green=""
+# Windows: programs start slowly: a time limit gets LATE more seconds, a hung rk SW seconds
+LATE=0; SW=0.5; [ -z "$X" ] || { LATE=15; SW=3; }
 trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
 mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 REAL="$(cd "$HOOKS/.." && pwd)"
@@ -16,7 +21,7 @@ fail=0
 exec </dev/null
 unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID VIBE_SESSION RK_VIBE_PID RK_HARNESS RK_RECALL RECALL_STUB
 # never `cd "$(mktemp -d)"`: when that fails, bash 3.2 stays in the current folder
-tmpd() { local d; d="$(mktemp -d)" && [ -n "$d" ] && (cd "$d" && pwd -P); }
+tmpd() { local d; d="$(mktemp -d)" && [ -n "$d" ] && native "$(cd "$d" && pwd -P)"; }
 bash() { "$BASH" "$@"; }
 has() { case "$3" in *"$2"*) ;; *) echo "FAIL $1 lacks: $2"; fail=1;; esac; }
 lacks() { case "$3" in *"$2"*) echo "FAIL $1 has: $2"; fail=1;; esac; }
@@ -28,12 +33,12 @@ export XDG_CACHE_HOME="$(mktemp -d)"  # R18 session state: never the user's ~/.c
 export CLAUDE_CONFIG_DIR="$(mktemp -d)"  # D-313: never the user's installed_plugins.json
 
 # the core's scripts, plus recall.py that echoes what it got; RK_BIN runs this copy
-CORE="$(cd "$REAL/../.." && pwd)/src/research_kit/scripts"
+CORE="$(native "$(cd "$REAL/../.." && pwd)")/src/research_kit/scripts"
 P0="$(mktemp -d)"; P="$P0/plugins/research-kit"; mkdir -p "$P" "$P0/src/research_kit"
 cp -R "$CORE" "$P0/src/research_kit/scripts"
 S="$P0/src/research_kit/scripts/recall.py"
-RK_BIN="$P0/rk"; export RK_BIN
-printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$P0/src/research_kit/scripts/rk.py" > "$RK_BIN"; chmod +x "$RK_BIN"
+RK_BIN="$P0/rk$X"; export RK_BIN
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$P0/src/research_kit/scripts/rk.py" > "$RK_BIN"; runnable "$RK_BIN"
 cat > "$S" <<'EOF'
 from __future__ import annotations
 
@@ -64,7 +69,8 @@ def _log(*a: object) -> None:
     p: str = os.environ.get("RECALL_LOG", "")
     if p:
         with open(p, "a", encoding="utf-8") as f:
-            f.write(" ".join(str(x) for x in a) + "\n")
+            f.write(" ".join(
+                x.as_posix() if isinstance(x, Path) else str(x) for x in a) + "\n")
 
 
 def _ret(text: str) -> object:
@@ -125,7 +131,7 @@ export CLAUDE_PLUGIN_ROOT="$P"
 # 0.3.2 (D-421): $H, $LG, $PR run the launcher as the 0.3.1 wrappers were run (a shim adds
 # the event: handoff pre|post|start = pre-compact|post-compact|start); the copy's rk runs
 # the hook (RK_HOOK_BIN, N1) and stays the inner rk (RK_BIN)
-export RK_HOOK_BIN="$RK_BIN" HOME="$(mktemp -d)"
+export RK_HOOK_BIN="$RK_BIN" HOME="$(mktemp -d)"; export USERPROFILE="$HOME"  # Windows: the home folder
 SHIM="$(mktemp -d)"
 printf '#!/bin/bash\ncase "$1" in pre|post) set -- "$1-compact";; esac\nexec "$BASH" "%s" "$@"\n' "$HOOKS/rk-hook.sh" > "$SHIM/handoff-hook.sh"
 printf '#!/bin/bash\nexec "$BASH" "%s" pre-tool\n' "$HOOKS/rk-hook.sh" > "$SHIM/ledger-guard.sh"
@@ -172,7 +178,7 @@ for m in raise garbage print exit importfail empty; do
 done
 for m in slow slowimport; do
   t0=$SECONDS; out="$(RECALL_STUB=$m start "$SID")"; rc0 "start-$m" $?
-  same "start-$m" "$out" "$today"; [ $((SECONDS - t0)) -le 10 ] || { echo "FAIL start-$m took $((SECONDS - t0)) s"; fail=1; }
+  same "start-$m" "$out" "$today"; [ $((SECONDS - t0)) -le $((10 + LATE)) ] || { echo "FAIL start-$m took $((SECONDS - t0)) s"; fail=1; }
 done
 # DB-131: recall marks what it showed only when the hook confirms it has the text, and
 # the hook confirms only a text it prints whole; a call over the wait never confirms
@@ -189,7 +195,7 @@ for m in raise garbage print exit empty long; do
 done
 : > "$C"; t0=$SECONDS; out="$(RK_RECALL_WAIT=0.3 RECALL_CONFIRM="$C" RECALL_STUB=slow start "$SID")"
 [ -s "$C" ] && { echo "FAIL confirm-slow: confirmed a call that was abandoned"; fail=1; }
-[ $((SECONDS - t0)) -le 2 ] || { echo "FAIL confirm-slow waited $((SECONDS - t0)) s"; fail=1; }
+[ $((SECONDS - t0)) -le $((2 + LATE)) ] || { echo "FAIL confirm-slow waited $((SECONDS - t0)) s"; fail=1; }
 # DB-149: RK_RECALL_WAIT that is no finite positive number is ignored (3 s): the hook
 # exits 0, prints today's block and the session block
 for v in nan inf -inf -1 0 abc ""; do
@@ -305,7 +311,12 @@ fake() { # fake <args>: pid of a process whose command line holds the args
   while [ $i -lt 50 ] && ! ps -o args= -p "$p" | grep -q -e "$1"; do sleep 0.1; i=$((i + 1)); done
   echo "$p"
 }
-TP="$(fake --team-name t --agent-id m@t)"; LP="$(fake --agent general-purpose)"
+if [ -n "$X" ]; then
+  TP=""; LP=""
+  echo "left out: 3 pane teammate rows (Windows has no ps that shows a command line)"
+else
+  TP="$(fake --team-name t --agent-id m@t)"; LP="$(fake --agent general-purpose)"
+fi
 MATE=', "agent_type": "general-purpose"'
 out="$(CLAUDE_PID="$LP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test pin "$Q" "$MATE")"
 [ -n "$out" ] || { echo "FAIL prompt-agent-lead printed nothing"; fail=1; }
@@ -313,7 +324,7 @@ out="$(CLAUDE_PID="$LP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test pin "$Q" "$M
 : > "$L"
 out="$(pin yes ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL prompt-agent-short printed: $out"; fail=1; }
 out="$(pin "$Q" ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL prompt-agent printed: $out"; fail=1; }
-out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test pin "$Q" "$MATE")"
+[ -n "$X" ] || out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test pin "$Q" "$MATE")"
 [ -z "$out" ] || { echo "FAIL prompt-pane-teammate printed: $out"; fail=1; }
 out="$(printf '%s' "{\"prompt\": \"$Q\"}" | bash "$PR")"; [ -z "$out" ] || { echo "FAIL prompt-nosid printed: $out"; fail=1; }
 out="$(RK_RECALL=off pin "$Q")"; [ -z "$out" ] || { echo "FAIL prompt-RK_RECALL=off printed: $out"; fail=1; }
@@ -352,7 +363,7 @@ has file-opencode "file_pointers $R s1aaaaaa-recall-test src/a.py 499" "$(cat "$
 : > "$L"
 out="$(edit Edit "/etc/hosts")"; [ -z "$out" ] || { echo "FAIL file-outside printed: $out"; fail=1; }
 out="$(edit Edit "$R/src/a.py" ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL file-agent printed: $out"; fail=1; }
-out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test edit Edit "$R/src/a.py" "$MATE")"
+[ -n "$X" ] || out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test edit Edit "$R/src/a.py" "$MATE")"
 [ -z "$out" ] || { echo "FAIL file-pane-teammate printed: $out"; fail=1; }
 out="$(printf '%s' "{\"cwd\": \"$R\", \"tool_name\": \"Edit\", \"tool_input\": {\"file_path\": \"$R/src/a.py\"}}" | bash "$LG")"
 [ -z "$out" ] || { echo "FAIL file-nosid printed: $out"; fail=1; }
@@ -376,7 +387,7 @@ out="$(printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", \"tool_name\": \"
 # ---- HOOKS 3 (v2 3.7 d): a question to the user -----------------------------
 ASK='"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "sync the repo rule files now or at stage close?", "header": "Sync", "options": [{"label": "now", "description": "before phase 2"}, {"label": "at close"}]}]}'
 ask() { printf '%s' "{\"session_id\": \"s1aaaaaa-recall-test\", $ASK$1}" | bash "$LG"; }
-reason() { printf '%s' "$1" | python3 -I -c 'import json, sys; d = json.loads(sys.stdin.read())["hookSpecificOutput"]; assert d["permissionDecision"] == "deny", d; print(d["permissionDecisionReason"])' 2>/dev/null; }
+reason() { printf '%s' "$1" | python3 -I -c 'import json, sys; d = json.loads(sys.stdin.read())["hookSpecificOutput"]; assert d["permissionDecision"] == "deny", d; print(d["permissionDecisionReason"], end="")' 2>/dev/null; }
 # D-640: what recall's ask_first says is the reason of a refusal; its '' lets the call pass
 : > "$L"; out="$(ask)"; rc0 ask-stop $?
 [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] || { echo "FAIL ask-stop: not one line: $out"; fail=1; }
@@ -399,7 +410,7 @@ for v in RK_SESSION_ID OPENCODE_SESSION_ID CODEX_THREAD_ID; do
 done
 out="$(RK_SESSION_ID=other oask)"; [ -z "$out" ] || { echo "FAIL ask-opencode-other-id printed: $out"; fail=1; }
 out="$(ask ', "agent_id": "a1"')"; [ -z "$out" ] || { echo "FAIL ask-agent printed: $out"; fail=1; }
-out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test ask "$MATE")"
+[ -n "$X" ] || out="$(CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=s1aaaaaa-recall-test ask "$MATE")"
 [ -z "$out" ] || { echo "FAIL ask-pane-teammate printed: $out"; fail=1; }
 out="$(printf '%s' "{$ASK}" | bash "$LG")"; [ -z "$out" ] || { echo "FAIL ask-nosid printed: $out"; fail=1; }
 out="$(RK_RECALL=off ask)"; [ -z "$out" ] || { echo "FAIL ask-RK_RECALL=off printed: $out"; fail=1; }
@@ -409,8 +420,8 @@ for m in raise garbage print exit slow empty importfail; do
   [ -z "$out" ] || { echo "FAIL ask-$m printed: $out"; fail=1; }
 done
 # the same with the real recall.py, from message to question
-RR="$P0/rk-real"; E="$P0/e2e"; mkdir -p "$E/pm"
-printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$CORE/rk.py" > "$RR"; chmod +x "$RR"
+RR="$P0/rk-real$X"; E="$P0/e2e"; mkdir -p "$E/pm"
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$CORE/rk.py" > "$RR"; runnable "$RR"
 printf '%s\n' '{"ts": "2026-01-01T10:00:00+01:00", "who": "user", "ev": "add", "id": "D-1", "f": {"type": "decision", "title": "rule files are synced at stage close", "status": "done", "owner": "user", "note": "", "links": [], "refs": []}}' > "$E/pm/ledger.jsonl"
 real() { RK_BIN="$RR" RK_HOOK_BIN="$RR" CLAUDE_PROJECT_DIR="$E" "$@"; }
 rfind() { CLAUDE_CODE_SESSION_ID="$1" "$RR" find rule files --repo "$E" >/dev/null || { echo "FAIL ask-real: rk find"; fail=1; }; }
@@ -428,13 +439,13 @@ real pin go; real pin "$AM"; stops "a report came in between"
 # Windows RK_BIN may be a batch file (the scenario runner's rk.cmd) and cmd.exe reparses
 # its arguments (& % ^ ! ( )); an RK_BIN that logs its argv stands in for that shim.
 AV="$(mktemp -d)"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/argv"\nexec "%s" "$@"\n' "$AV" "$RK_BIN" >"$AV/rk"
-chmod +x "$AV/rk"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/argv"\nexec "%s" "$@"\n' "$AV" "$RK_BIN" >"$AV/rk$X"
+runnable "$AV/rk$X"
 odd='src/a&b %PATH% ^!(x).py'
-: > "$L"; out="$(RK_BIN="$AV/rk" edit Edit "$R/$odd")"; rc0 file-odd $?
+: > "$L"; out="$(RK_BIN="$AV/rk$X" edit Edit "$R/$odd")"; rc0 file-odd $?
 has file-odd "[rk recall] $odd: STUB" "$(ctx "$out")"
 has file-odd "file_pointers $R s1aaaaaa-recall-test $odd 499" "$(cat "$L")"
-RK_BIN="$AV/rk" pin "$Q & 100% ^done" >/dev/null; RK_BIN="$AV/rk" ask >/dev/null
+RK_BIN="$AV/rk$X" pin "$Q & 100% ^done" >/dev/null; RK_BIN="$AV/rk$X" ask >/dev/null
 has argv-calls "pointers --kind file" "$(cat "$AV/argv")"
 has argv-calls "pointers --kind prompt" "$(cat "$AV/argv")"
 has argv-calls "pointers --kind ask" "$(cat "$AV/argv")"
@@ -457,23 +468,24 @@ last wt-post "[rk focus] STUB compact s1aaaaaa-recall-test" "$out"; has wt-post 
 printf '{"recall": "off"}\n' > "$M/pm/config.json"   # the switch lives in the main checkout's pm/
 out="$(CLAUDE_PROJECT_DIR="$WT" pin "$Q")"; [ -z "$out" ] || { echo "FAIL wt-config-off printed: $out"; fail=1; }
 # R9: an rk that outlives the wait: the hook prints nothing, ends the child, exits 0
-SL="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$SL" > "$SL/rk"; chmod +x "$SL/rk"
+SL="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$SL" > "$SL/rk$X"; runnable "$SL/rk$X"
 for h in pin edit ask; do
   : > "$SL/pid"; t0=$SECONDS
   case $h in
-    pin) out="$(RK_BIN="$SL/rk" RK_RECALL_WAIT=0.5 pin "$Q")";;
-    edit) out="$(RK_BIN="$SL/rk" RK_RECALL_WAIT=0.5 edit Edit "$R/src/a.py")";;
-    ask) out="$(RK_BIN="$SL/rk" RK_RECALL_WAIT=0.5 ask)";;
+    pin) out="$(RK_BIN="$SL/rk$X" RK_RECALL_WAIT=$SW pin "$Q")";;
+    edit) out="$(RK_BIN="$SL/rk$X" RK_RECALL_WAIT=$SW edit Edit "$R/src/a.py")";;
+    ask) out="$(RK_BIN="$SL/rk$X" RK_RECALL_WAIT=$SW ask)";;
   esac
   rc0 "slow-rk-$h" $?; [ -z "$out" ] || { echo "FAIL slow-rk-$h printed: $out"; fail=1; }
-  [ $((SECONDS - t0)) -le 3 ] || { echo "FAIL slow-rk-$h took $((SECONDS - t0)) s"; fail=1; }
+  [ $((SECONDS - t0)) -le $((3 + LATE)) ] || { echo "FAIL slow-rk-$h took $((SECONDS - t0)) s"; fail=1; }
   pid="$(cat "$SL/pid")"; [ -n "$pid" ] || { echo "FAIL slow-rk-$h: rk was not run"; fail=1; }
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { echo "FAIL slow-rk-$h: the child still runs"; fail=1; kill "$pid"; }
 done
 # crit1 m2 / blind9 F2: the hook waits one second longer than rk's own recall wait, so
 # rk's cut decides: an rk that answers 0.6 s after RK_RECALL_WAIT=0.5 is still read
-LT="$(mktemp -d)"; printf '#!/bin/sh\nsleep 1.1\necho "[rk recall] late but in time"\n' > "$LT/rk"; chmod +x "$LT/rk"
-out="$(RK_BIN="$LT/rk" RK_RECALL_WAIT=0.5 pin "$Q")"; rc0 late-rk $?
+# (Windows: the start of the stand-in takes a part of that time)
+LT="$(mktemp -d)"; printf '#!/bin/sh\nsleep %s\necho "[rk recall] late but in time"\n' "$([ -n "$X" ] && echo 0.4 || echo 1.1)" > "$LT/rk$X"; runnable "$LT/rk$X"
+out="$(RK_BIN="$LT/rk$X" RK_RECALL_WAIT=0.5 pin "$Q")"; rc0 late-rk $?
 has late-rk "[rk recall] late but in time" "$out"
 # R5 / R6: rk missing: no pointers; AskUserQuestion stays silent (no decision, nothing
 # added), an Edit or Write is refused (D-537); the prompt hook says only the install line

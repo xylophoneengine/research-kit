@@ -7,11 +7,14 @@
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
 # DB-297: every temp folder of this suite lies in $TOP. A green run removes exactly that folder,
 # any other keeps it and prints its path. (macOS's mktemp -d ignores TMPDIR: name the place.)
-TOP="$(mktemp -d)" || exit 1
+# X, native, unixy, runnable: what differs on Windows (test_stand_in.py)
+SH="$(python3 -I "$HOOKS/../../../src/research_kit/scripts/test_stand_in.py" sh)" && eval "$SH" || exit 1
+HOOKS="$(native "$HOOKS")"
+TOP="$(mktemp -d)" && TOP="$(native "$TOP")" || exit 1
 readonly TOP; green=""
 trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
 mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
-HOOKPY="$(cd "$HOOKS/../../.." && pwd)/src/research_kit/scripts/hook.py"
+HOOKPY="$(native "$(cd "$HOOKS/../../.." && pwd)")/src/research_kit/scripts/hook.py"
 # 0.3.2 (D-421): $G is the launcher entered as the 0.3.1 wrapper was (a shim adds the event);
 # the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the fake inner rk below
 G="$(mktemp -d)/guard-delete.sh"
@@ -20,26 +23,36 @@ export RK_HOOK_BIN="$(mktemp -d)/rk"
 printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "${HOOKPY%/*}/rk.py" > "$RK_HOOK_BIN"
 chmod +x "$RK_HOOK_BIN"
 export HOME="$(mktemp -d)" XDG_CACHE_HOME="$(mktemp -d)"
+export USERPROFILE="$HOME" MSYS2_ENV_CONV_EXCL=CLAUDE_PLUGIN_ROOT  # Windows: the home folder; /PLUG stays /PLUG
 unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID VIBE_SESSION RK_VIBE_PID RK_HARNESS
 export CLAUDE_PLUGIN_ROOT=/PLUG
 W=/PLUG/skills/waste/waste.sh
 # the waste.sh the rk under test ships, the path its delete reason names (W5, D-427)
-WP="$(cd "${HOOKPY%/*}/../tools" && pwd -P)/waste.sh"
+WP="$(native "$(cd "${HOOKPY%/*}/../tools" && pwd -P)")/waste.sh"
+[ -z "$X" ] || WP="'${WP//\//\\}'"  # as Python writes and quotes it
 # the ledger rule (hunt finding 6) reads the project folder: a scratch repo, never the caller's
 export CLAUDE_PROJECT_DIR="$(mktemp -d)"; mkdir -p "$CLAUDE_PROJECT_DIR/pm" && : > "$CLAUDE_PROJECT_DIR/pm/ledger.jsonl"
 # an installed rk (I3; the guard only looks it up): hermetic, never the caller's rk; rk missing: R5 block at the end
 export RK_BIN="$(mktemp -d)/rk"; printf '#!/bin/sh\n' > "$RK_BIN"; chmod +x "$RK_BIN"
 fail=0
+# On Windows (hook.WINDOWS) the guard follows no cd: behind one it takes no name for a file that
+# is there, a clear form asks, and a file named as one only rk writes is denied. Text that does
+# not read as a command is searched for delete words, and py is Python
+CD_ASK=ask; CD_NONE=none; CD_LEDGER=none; WIN_DENY=none
+LATE=0  # more seconds for a time limit: programs start slowly there
+[ -z "$X" ] || { CD_ASK=none; CD_NONE=ask; CD_LEDGER=deny; WIN_DENY=deny; LATE=10
+  echo "on Windows: 26 rows behind a cd, with py or with unreadable text want another verdict"; }
 t() {
-  local got out why
+  local got="" out why=""
   local in
   # cwd: the session's folder (T_CWD, else the scratch repo); M reads it for git and cp
   # the command on jq's input, not as an argument: Linux allows 128 KB in one argument
   in="$(printf '%s' "$2" | jq -Rs --arg a "${3:-}" --arg d "${T_CWD:-$CLAUDE_PROJECT_DIR}" '{tool_input:{command:.},cwd:$d} + (if $a == "" then {} else {agent_id:$a} end)')"
   out="$(printf '%s' "$in" | "$BASH" "$G")"
-  got="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
+  # (a jq only where there is something to read: on Windows each start of a program counts)
+  [ -z "$out" ] || got="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
   got="${got:-none}"
-  why="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty')"
+  [ -z "$out" ] || [ -z "${3:-}" ] || why="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty')"
   # D-309 guard: no teammate line in this file gets allow, whatever the row wants
   [ -n "${3:-}" ] && [ "$got" = allow ] && { echo "FAIL teammate line got allow: $2"; fail=1; }
   # a ta none row says the delete, ledger and waste rules have no opinion (R13): there the
@@ -340,7 +353,7 @@ t deny 'if true; then :; elif rm f; then :; fi'; t deny 'coproc rm f'; t deny 'i
 t none 'if grep -q rm f; then echo ok; fi'; t none 'while read -r l; do echo "$l"; done < f'
 # D-131: the Windows launcher py counts as Python only on Windows and in PowerShell (tp
 # below; Windows Bash in test_rk.py): a Bash command here is judged as before
-t none 'py -3 -c "import shutil; shutil.rmtree(1)"'
+t $WIN_DENY 'py -3 -c "import shutil; shutil.rmtree(1)"'
 # D-131: the PowerShell tool (Windows): Remove-Item and its aliases, cmd /c del|rd, .NET
 # Delete(); case-insensitive; no quote relaxation (PowerShell escapes with a backtick)
 tp() {
@@ -495,7 +508,8 @@ ta deny $'bash <<\'EOF\'\nx="a\n"; git branch --delete old\necho \'open\nEOF'
 # names made neutral) and one probe per context pass: a pipe or a double-quoted word after it, a
 # for loop, a function, an open double quote
 while IFS= read -r j; do
-  t none "$(jq -r .cmd <<<"$j")"
+  want=none; case "$j" in *"-t cx -S -400"*) want=$WIN_DENY;; esac
+  t $want "$(jq -r .cmd <<<"$j")"
 done < "$HOOKS/test-guard-heredoc.jsonl"
 [ "$(wc -l < "$HOOKS/test-guard-heredoc.jsonl")" -ge 25 ] || { echo "FAIL D-545 fixture rows missing"; fail=1; }
 for c in $'cat >> /tmp/x <<\'EOF\'\nit\'s\nEOF\ntail -2 /tmp/x | cut -c1-80' \
@@ -603,15 +617,17 @@ for a in 'git log -1 --format=%B --output=.git/config; rk doctor' 'git -c core.p
   'git diff {--output=.git/config,HEAD}; rk doctor' 'git checkout -b x; rk list'; do t deny "$(note 'rm f' "$a")"; done
 # ... a line that writes over a program it calls: by its name, through a link, by a word the
 # shell still changes, from Python
-PD="$(mktemp -d)"; ln -s real-date "$PD/date"; printf '#!/bin/sh\n' > "$PD/real-date"; chmod +x "$PD/real-date"
-( cd "$CLAUDE_PROJECT_DIR" && mkdir -p .git sub dots && : > .git/config && ln -s .git/config link.md && ln -s ../.git/config sub/link.md &&
+PD="$(mktemp -d)"; printf '#!/bin/sh\n' > "$PD/real-date$X"; chmod +x "$PD/real-date$X"; ln -s "real-date$X" "$PD/date$X"
+( cd "$CLAUDE_PROJECT_DIR" && mkdir -p .git sub dots && : > .git/config &&
+  { [ -z "$X" ] || { mkdir -p venv/bin && : > venv/bin/rk && : > dots/a.md; }; } && # Windows: no link to a missing file
+  ln -s .git/config link.md && ln -s ../.git/config sub/link.md &&
   ln -s .git dir && ln -s venv/bin/rk lrk && ln -s dots/a.md good.md )
 for f in venv/bin/rk rk ./RK lrk =rk 'venv/bin/r?' 'venv/bin/{rk,x.y}' '"$F"' '$PWD:s,x,venv/bin/rk,:s,zz,q.md' '~/bin/rk'; do
   t deny "$(note 'rm f' 'rk list' "$f")"; t ask "$(note "$TR" 'rk list' "$f")"
 done
 t deny "$(note 'rm f' date tools/date)"; t deny $'tee n.md tools/date <<\'EOF\'\nrm f\nEOF\ndate'
 t deny "$(note 'rm f' "$(printf '%s\nprint(1)\nEOF' "$HPY")" venv/bin/python3)"
-PATH="$PD:$PATH" t deny "$(note 'rm f' date "$PD/real-date")"
+PATH="$(unixy "$PD"):$PATH" t deny "$(note 'rm f' date "$PD/real-date$X")"
 for p in '"venv/bin/rk"' '"rk"' 'b"bin/rk"' 'f"{d}/rk"'; do
   t deny "$HPY"$'\nfrom pathlib import Path\nd = "x"\nPath('"$p"$').write_text("""x"\nrm f\n"y""")\nEOF\nrk list'
 done
@@ -669,7 +685,8 @@ done
 t ask $'python3 - <<\'EOF\'\nos.system("echo \'a; rm f")\nEOF'
 # ... run and call are everyday names: a program only with a list, or where the code names subprocess
 for p in "agent.run('rm the old plot and draw a new one')" "agent.run(\"it's done, rm later\")" "mock.call('rm f')"; do
-  t none $'python3 - <<\'EOF\'\n'"$p"$'\nEOF'; t deny $'python3 - <<\'EOF\'\nimport subprocess as s\ns.run("rm f")\n'"$p"$'\nEOF'
+  want=none; case "$p" in *"it's done"*) want=$WIN_DENY;; esac
+  t $want $'python3 - <<\'EOF\'\n'"$p"$'\nEOF'; t deny $'python3 - <<\'EOF\'\nimport subprocess as s\ns.run("rm f")\n'"$p"$'\nEOF'
 done
 t deny $'python3 - <<\'EOF\'\nrun(["rm", "f"])\nEOF'; t deny $'python3 - <<\'EOF\'\nx.call(("rm", "f"))\nEOF'
 # A2 (DB-22): git guards these itself; the lead gets a prompt naming what goes and what stays
@@ -766,12 +783,12 @@ for c in 'cd docs && git checkout .' 'cd docs && git checkout ..' 'cd docs && gi
 done
 t ask "cd $GR && git checkout $GR/a.txt"; t ask "bash -c 'git checkout $GR/a.txt'"
 # a plain cd is followed: the rest of the line runs there
-t ask "cd $GR && git checkout a.txt"; t ask "cd $GR; git checkout a.txt"; t none "cd $GR && git checkout -- b.txt"
-t none "cd $GC && git checkout -- a.txt"
+t $CD_ASK "cd $GR && git checkout a.txt"; t $CD_ASK "cd $GR; git checkout a.txt"; t $CD_NONE "cd $GR && git checkout -- b.txt"
+t $CD_NONE "cd $GC && git checkout -- a.txt"
 for c in 'cd docs && git checkout d.txt' 'cd docs; git checkout d.txt' $'cd docs\ngit checkout d.txt' 'ls && cd docs && git checkout d.txt' \
   'cd ./docs/ && git checkout d.txt' 'cd "docs" 2>/dev/null && git checkout d.txt' 'cd docs && cd .. && git checkout a.txt' \
   'cd docs || exit 1; git checkout d.txt' 'cd docs && ls | wc -l && git checkout d.txt' 'cd docs && git checkout d.txt || true'; do
-  T_CWD="$GR" t ask "$c"
+  T_CWD="$GR" t $CD_ASK "$c"
 done
 # a cd that moves nothing, may not have run or cannot be read: the folder stays unknown, so a
 # clear form still asks, although docs/a.txt does not exist and b.txt and docs/c.txt are clean
@@ -787,7 +804,8 @@ for c in '(cd docs) && git checkout -- a.txt' '(cd docs && ls); git checkout -- 
 done
 # test_git_rule_silent_rows: switching and creating a branch, a clean file, the index only;
 # 'cd docs && git checkout a.txt' because docs/a.txt does not exist
-for c in 'cd docs && git checkout -- c.txt' 'cd docs && git checkout c.txt' 'cd docs && git checkout topic' \
+T_CWD="$GR" t $CD_NONE 'cd docs && git checkout -- c.txt'
+for c in 'cd docs && git checkout c.txt' 'cd docs && git checkout topic' \
   'cd docs && git checkout -b docs' 'cd docs && git checkout -' 'cd docs && git checkout HEAD~1' "bash -c 'git checkout topic'" \
   "bash -c 'git checkout ...topic'" 'git checkout @{-1}' 'git checkout stash@{0}' \ 'git checkout topic' 'git checkout -b docs' 'git checkout -bfix' 'git checkout -B docs topic' 'git checkout --orphan docs' \
   'git checkout topic --' 'git checkout docs' 'git checkout -' 'git checkout -- b.txt' 'git checkout b.txt' 'git checkout HEAD b.txt' \
@@ -840,9 +858,10 @@ t none "git -C $GC checkout -- a.txt"
 # git rm --cached left on disk with its changes, still asks
 git -C "$GC" config --unset core.fsmonitor; mv "$GC/f" "$GC/docs/c.txt" "$FM/"; git -C "$GC" rm -q b.txt
 for c in 'git checkout -- f' 'git restore f' 'git checkout HEAD -- b.txt' 'git restore -SW b.txt' 'git checkout .' 'git checkout -f topic' \
-  'cd docs && git checkout -- c.txt' 'git checkout HEAD -- f b.txt'; do
+  'git checkout HEAD -- f b.txt'; do
   T_CWD="$GC" t none "$c"
 done
+T_CWD="$GC" t $CD_NONE 'cd docs && git checkout -- c.txt'
 echo mine > "$GC/a.txt"
 T_CWD="$GC" t ask 'git checkout -- f a.txt'; T_CWD="$GC" t ask 'git checkout .'
 git -C "$GC" rm -q --cached a.txt
@@ -861,9 +880,9 @@ for c in 'git checkout -- docs/d.txt' 'git checkout docs/d.txt' 'git restore doc
 mv "$GT/docs" "$FM/docs-file"; ln -s "$FM" "$GT/docs"
 T_CWD="$GT" t ask 'git checkout -- docs/d.txt'
 # a git that does not answer in 2 s: it asks, also for a clean file
-FG="$(mktemp -d)"; printf '#!/bin/sh\nexec sleep 20\n' > "$FG/git"; chmod +x "$FG/git"
-s0=$SECONDS; PATH="$FG:$PATH" T_CWD="$GR" t ask 'git checkout -- b.txt'
-[ $((SECONDS - s0)) -le 8 ] || { echo "FAIL slow git: $((SECONDS - s0)) s"; fail=1; }
+FG="$(mktemp -d)"; printf '#!/bin/sh\nexec sleep 20\n' > "$FG/git$X"; runnable "$FG/git$X"
+s0=$SECONDS; PATH="$(unixy "$FG"):$PATH" T_CWD="$GR" t ask 'git checkout -- b.txt'
+[ $((SECONDS - s0)) -le $((8 + LATE)) ] || { echo "FAIL slow git: $((SECONDS - s0)) s"; fail=1; }
 # over MAX_CMD a command is judged by its delete words: the new ones too
 big="$(printf '%0100001d' 0)"
 for c in 'rimraf x' 'srm x' 'rsync -a --delete a/ b/' 'rsync --del a/ b/' "node -e 'fs.rmSync(1)'" 'rsync --remove-sent-files a/ b/'; do t deny "$c; echo $big"; done
@@ -947,9 +966,11 @@ for c in 'cd pm && echo x >> ledger.jsonl' 'cd pm; tee -a STATUS.md < x' 'cd ./p
   t deny "$c"; ta deny "$c"
 done
 # crit1 M1 (D-543): no change of folder in the nested line, a new folder, a folder outside the repo
-for c in "bash -c 'printf x > status.md'" 'mkdir -p out && cd out && echo x > STATUS.md' 'cd ~/notes && echo x >> STATUS.md' \
-  "eval 'echo x > ledger.jsonl'" "bash -c 'cd /tmp'; bash -c 'echo x > STATUS.md'"; do
+for c in "bash -c 'printf x > status.md'" "eval 'echo x > ledger.jsonl'" "bash -c 'cd /tmp'; bash -c 'echo x > STATUS.md'"; do
   t none "$c"; ta none "$c"
+done
+for c in 'mkdir -p out && cd out && echo x > STATUS.md' 'cd ~/notes && echo x >> STATUS.md'; do
+  t $CD_LEDGER "$c"; ta $CD_LEDGER "$c"
 done
 T_CWD="$CLAUDE_PROJECT_DIR/pm" t deny 'echo x >> STATUS.md'
 # crit1 R1: a nested line without a change of folder runs in the session's folder
@@ -958,9 +979,11 @@ for c in "bash -c 'echo x >> ledger.jsonl'" "eval 'echo x >> STATUS.md'"; do
 done
 # a part that does not read before the write still leaves the path text judged
 t deny "bash -c 'echo \"x'; echo x >> pm/ledger.jsonl"; ta deny "bash -c 'echo \"x'; echo x >> pm/ledger.jsonl"
-for c in 'cd docs && echo x > STATUS.md' 'cd pm && cd .. && echo x >> ledger.jsonl' 'cd pm && echo x > notes.md' \
-  'echo x >> ledger.jsonl' 'cd /tmp && echo x > STATUS.md' 'cd pm && cat ledger.jsonl > /tmp/x'; do
+for c in 'cd pm && echo x > notes.md' 'echo x >> ledger.jsonl' 'cd pm && cat ledger.jsonl > /tmp/x'; do
   t none "$c"
+done
+for c in 'cd docs && echo x > STATUS.md' 'cd pm && cd .. && echo x >> ledger.jsonl' 'cd /tmp && echo x > STATUS.md'; do
+  t $CD_LEDGER "$c"
 done
 rm "$CLAUDE_PROJECT_DIR/entries.jsonl"
 # ---- exp7 (T-275) R5: rk missing (no RK_BIN file, no rk on PATH, none in ~/.local/bin).
@@ -1001,7 +1024,13 @@ done
 # subagent's Bash line that only reads (classes A, B) or writes only under a temp folder (class
 # C), and a single test run, rk command or temp-folder script, get no decision (the normal
 # permission flow, D-309: never allow); every other line is denied with the hand-over text.
-tm() { t "$1" "$2" a1b2c3 exact; }
+# Windows: Python takes /tmp for no absolute path, so a line names the temp folder as it is there
+NT=/tmp; [ -z "$X" ] || NT="${TOP%/*}"
+tm() {
+  local c="$2"
+  [ -z "$X" ] || { c="${c//\/private\/tmp\///tmp/}"; c="${c//\/tmp\//$NT/}"; }
+  t "$1" "$c" a1b2c3 exact
+}
 S="$(mktemp -d)"; ln -s "$CLAUDE_PROJECT_DIR" "$S/repo"; R="$CLAUDE_PROJECT_DIR"
 # class A (any options, globs and plain $name expansions), with if / for / while, !, <, 2>&1,
 # >/dev/null
@@ -1076,12 +1105,12 @@ for c in "mkdir -p /tmp/s/r/.git/objects /tmp/s/r/.git/refs && echo 'ref: refs/h
   'git -C /tmp/s/r diff' 'cd /tmp/s/r && git status' 'cd d; git log' "git -C $S log" 'git -C .. log'; do
   tm deny "$c"
 done
-T_CWD="$S" tm deny 'git status'; T_CWD=/tmp tm deny 'git log'; T_CWD="$R/sub" tm none 'git status'
+T_CWD="$S" tm deny 'git status'; T_CWD="$NT" tm deny 'git log'; T_CWD="$R/sub" tm none 'git status'
 T_CWD=/usr tm none 'git log'; tm none 'git -C /usr log'  # outside temp: a repo the user made
 # F3: cp checks the name each source gets and copies no link; F4: one cp / mv a line, other
 # writes only in a pipeline before it and outside loops
 mkdir -p "$S/t" "$S/src/d" "$S/dst/pm"; : > "$R/n.txt"; ln -s "$R/n.txt" "$S/t/n.txt"; ln -s /etc "$S/src/d/l"
-ln -s "$R" "$S/dst/pm/l"; ln -s /etc/hosts "$S/lnk"
+ln -s "$R" "$S/dst/pm/l"; ln -s "$([ -n "$X" ] && echo /etc/profile || echo /etc/hosts)" "$S/lnk"
 for c in "cp /tmp/s/src/n.txt $S/t/" "cp -P $S/lnk /tmp/s/" 'cp -a f /tmp/s/' 'cp --no-dereference f /tmp/s/' \
   "cp -R $S/src /tmp/s/x" "cp -R $S/lnk /tmp/s/x" "cp -RH $S/src /tmp/s/x" "cp -R pm $S/dst/" "mv /tmp/s/n.txt $S/t/" \
   'for i in 1 2; do find / -name zzz; echo x > /tmp/s/l/n.txt; done | cp -P /etc/hosts /tmp/s/l' \
@@ -1276,6 +1305,9 @@ done
 # with --agent); its Claude Code process (CLAUDE_PID, counted while CLAUDE_CODE_SESSION_ID is
 # the input's session_id) was started with --team-name. It gets the subagent rules: the waste
 # helper, an ask and M are denied. The --agent lead and another session's pid get the lead's.
+if [ -n "$X" ]; then
+  echo "left out: pane teammates (Windows has no ps that shows a command line)"
+else
 fake() { # fake <args>: pid of a process whose command line holds the args
   python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
   local p=$! i=0
@@ -1304,9 +1336,10 @@ done
 case "$(pane "$TP" s-pane "bash $W sr1 t f" reason)" in
   *"Lead:"*|"") echo "FAIL pane teammate waste reason text"; fail=1;; esac
 kill "$TP" "$LP" 2>/dev/null
+fi
 # DB-197: a hook started with an open stdin that sends nothing returns in time (no decision)
-s0=$SECONDS; out="$("$BASH" "$G" < <(sleep 9))"
-[ $((SECONDS - s0)) -le 6 ] && [ -z "$out" ] || { echo "FAIL silent open stdin: $((SECONDS - s0)) s, out=$out"; fail=1; }
+s0=$SECONDS; out="$("$BASH" "$G" < <(sleep $((9 + 2 * LATE))))"
+[ $((SECONDS - s0)) -le $((6 + LATE)) ] && [ -z "$out" ] || { echo "FAIL silent open stdin: $((SECONDS - s0)) s, out=$out"; fail=1; }
 # crit8 B1: once a byte has come, a pause past STDIN_WAIT does not end the read (the old hook
 # waited too): input sent in two parts 3 s apart still gets its verdict
 in="$(jq -n '{tool_input:{command:"rm -rf x"}}')"

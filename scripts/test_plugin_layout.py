@@ -272,6 +272,14 @@ def test_no_script_steps_into_an_unchecked_temp_folder() -> None:
     assert hits == [], hits
 
 
+def test_shell_scripts_keep_lf_in_a_windows_clone() -> None:  # T-574
+    """bash cannot run waste.sh, the launcher or the commit hook with CRLF line ends."""
+    for folder, pattern in (("src", "*.sh"), ("adapters/plugin", "*.sh"),
+                            ("scripts", "*.sh"), ("scripts", "githooks/*")):
+        rules: str = (ROOT / folder / ".gitattributes").read_text(encoding="utf-8")
+        assert f"{pattern} text eol=lf" in rules.splitlines(), (folder, pattern)
+
+
 def test_opencode_plugin_is_one_v2_file() -> None:  # W6, RF 3
     js: str = OC.read_text(encoding="utf-8")
     specs: list[str] = re.findall(

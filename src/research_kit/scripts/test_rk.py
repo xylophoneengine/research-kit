@@ -30,6 +30,7 @@ _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
 assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
+stand: ModuleType = rk._load_sibling("test_stand_in", "test_stand_in.py")
 
 REAL_TEMPLATE: Path = rk.TEMPLATE_DIR
 RK_PY: Path = Path(__file__).with_name("rk.py")
@@ -83,7 +84,7 @@ def run(fn: Callable[..., int], *args: object) -> tuple[int, str]:
 def snapshot(root: Path) -> dict[str, bytes | None]:
     """Every path under root (dirs too) -> file bytes or None for a dir."""
     return {
-        str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None)
+        p.relative_to(root).as_posix(): (p.read_bytes() if p.is_file() else None)
         for p in sorted(root.rglob("*"))
     }
 
@@ -1176,9 +1177,7 @@ def test_ledger_end_to_end() -> None:
         fake: Path = root / "fakebin"
         fake.mkdir()
         marker: Path = root / "git-called"
-        script: Path = fake / "git"
-        script.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
-        script.chmod(0o755)
+        stand.stand_in(fake / "git", f"#!/bin/sh\ntouch '{marker}'\n")
         genv: dict[str, str] = {
             **os.environ,
             "GIT_CONFIG_NOSYSTEM": "1",
@@ -1192,7 +1191,9 @@ def test_ledger_end_to_end() -> None:
         for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
             r = subprocess.run([*git, *args], env=genv, capture_output=True, text=True)
             assert r.returncode == 0, r.stderr
-        tenv: dict[str, str] = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
+        tenv: dict[str, str] = {
+            **os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"
+        }
 
         def tool(*argv: str, stdin: str = "") -> str:
             r = subprocess.run(
@@ -1299,9 +1300,7 @@ def _fake_git(root: Path) -> tuple[Path, str]:
     fake: Path = root / "fakebin"
     fake.mkdir()
     marker: Path = root / "git-called"
-    script: Path = fake / "git"
-    script.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
-    script.chmod(0o755)
+    stand.stand_in(fake / "git", f"#!/bin/sh\ntouch '{marker}'\n")
     return marker, f"{fake}{os.pathsep}{os.environ['PATH']}"
 
 
@@ -2352,18 +2351,24 @@ def test_local_exclude_block_escapes_prefix() -> None:
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d)
         names: tuple[str, ...] = ("a[b]*", "c?d", "e\\f")
+        escaped: tuple[str, ...] = ("a\\[b\\]\\*", "c\\?d", "e\\\\f")
+        rows: tuple[tuple[str, bool], ...] = (
+            ("a[b]*/pm/f", True), ("ab/pm/f", False), ("a[b]*/x/_dry/f", True),
+            ("c?d/pm/f", True), ("cxd/pm/f", False),
+            ("e\\f/pm/f", True), ("ef/pm/f", False),
+        )
+        if stand.WINDOWS:
+            print("left out: * ? and \\ in a prefix: no Windows file name holds them")
+            names, escaped = ("a[b]",), ("a\\[b\\]",)
+            rows = (("a[b]/pm/f", True), ("ab/pm/f", False), ("a[b]/x/_dry/f", True))
         top, dirs = _multi_repo(root, *names)
         for folder in dirs:
             _init_local(folder)
         text: str = _excl(top).read_text()
-        for name, esc in zip(names, ("a\\[b\\]\\*", "c\\?d", "e\\\\f")):
+        for name, esc in zip(names, escaped):
             assert f"{START_LOCAL} {name}/\n" in text, (name, text)  # raw prefix
             assert f"/{esc}/pm/\n" in text and f"/{esc}/**/_dry/\n" in text, text
-        for rel, want in (
-            ("a[b]*/pm/f", True), ("ab/pm/f", False), ("a[b]*/x/_dry/f", True),
-            ("c?d/pm/f", True), ("cxd/pm/f", False),
-            ("e\\f/pm/f", True), ("ef/pm/f", False),
-        ):
+        for rel, want in rows:
             assert _ignored(top, rel) == want, (rel, want, text)
         assert _g(top, "status", "--porcelain") == "", "not excluded"
 
@@ -2424,8 +2429,8 @@ def test_text_io_names_utf8() -> None:
 
 def test_windows_text_io_and_stdio() -> None:
     """Simulated Windows: files are written UTF-8 with \\n; a cp1252 pipe on
-    stdin/stdout becomes UTF-8 (a title with an arrow would not encode); off
-    Windows the streams are left alone."""
+    stdin/stdout becomes UTF-8 (a title with an arrow would not encode) and gets \\n;
+    off Windows the streams are left alone."""
     led: ModuleType = rk.ledger
     with tempfile.TemporaryDirectory() as d:
         f: Path = Path(d) / "x.md"
@@ -2438,15 +2443,15 @@ def test_windows_text_io_and_stdio() -> None:
         for windows in (True, False):
             led.WINDOWS = windows
             out: io.BytesIO = io.BytesIO()
-            sys.stdout = io.TextIOWrapper(out, encoding="cp1252")
-            sys.stdin = io.TextIOWrapper(io.BytesIO("T-1 →".encode()), "cp1252")
+            sys.stdout = io.TextIOWrapper(out, encoding="cp1252", newline="\r\n")
+            sys.stdin = io.TextIOWrapper(io.BytesIO("T-1 →\r\n".encode()), "cp1252")
             sys.stderr = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
             rk._utf8_stdio()
             if windows:
-                assert sys.stdin.read() == "T-1 →"
-                print("T-1 → ü", end="")
+                assert sys.stdin.read() == "T-1 →\n"
+                print("T-1 → ü")
                 sys.stdout.flush()
-                assert out.getvalue() == "T-1 → ü".encode("utf-8"), out.getvalue()
+                assert out.getvalue() == "T-1 → ü\n".encode("utf-8"), out.getvalue()
             else:
                 assert sys.stdout.encoding == "cp1252" == sys.stdin.encoding
     finally:
@@ -2617,9 +2622,9 @@ def test_hook_stdout_utf8_on_a_cp1252_pipe() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = Path(d) / "repo"
         (repo / "pm").mkdir(parents=True)
-        bin_: Path = Path(d) / "rk"
-        bin_.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{RK_PY}" "$@"\n')
-        bin_.chmod(0o755)
+        bin_: Path = stand.stand_in(
+            Path(d) / "rk", f'#!/bin/sh\nexec "{sys.executable}" -I "{RK_PY}" "$@"\n'
+        )
         os.environ["RK_BIN"] = str(bin_)
         (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
         assert rk.ledger.main(["add", "task", "a → b", "--note", "n",
@@ -2683,7 +2688,7 @@ def test_hook_in_process_never_waits_on_the_suite_stdin() -> None:  # DB-136
     finally:
         assert p.stdin is not None and p.stdout is not None
         p.stdin.close()
-        out: bytes = p.stdout.read()
+        out: bytes = p.stdout.read().replace(b"\r\n", b"\n")
         p.stdout.close()
     assert p.returncode == 0, out[-600:].decode("utf-8", "replace")
     assert b"PASS test_hook_stdout_utf8_on_a_cp1252_pipe\nall ok" in out, out[-600:]
@@ -2969,6 +2974,10 @@ def test_vibe_lookup_never_takes_an_inherited_id() -> None:  # 0.3.5 T1, Review 
     """Under VIBE_SESSION a plain rk call takes the id of the Vibe session found
     through the parent processes, never one a Claude Code, Codex or opencode shell
     left in the environment; an RK_SESSION_ID wins and no `ps` runs."""
+    if stand.WINDOWS:
+        print("SKIP test_vibe_lookup_never_takes_an_inherited_id: Windows has no ps "
+              "that lists parents")
+        return
     try:
         subprocess.run(["/bin/ps"], capture_output=True, check=False)
     except PermissionError:  # DB-284: macOS starts no setuid program in a sandbox
@@ -3065,10 +3074,10 @@ def test_every_command_takes_who() -> None:  # DB-287
     )
     with tempfile.TemporaryDirectory() as d:
         repo: Path = Path(d) / "repo"
-        env: dict[str, str] = {
-            "PATH": "/usr/bin:/bin", "HOME": d, "XDG_CACHE_HOME": str(Path(d) / "c"),
-            "RK_INDEX_DIR": str(Path(d) / "i"), "RK_HARNESS": "none",
-        }
+        env: dict[str, str] = stand.bare_env(
+            HOME=d, XDG_CACHE_HOME=str(Path(d) / "c"), RK_INDEX_DIR=str(Path(d) / "i"),
+            RK_HARNESS="none",
+        )
 
         def call(*argv: str) -> tuple[int, str, str]:
             r: subprocess.CompletedProcess[str] = subprocess.run(

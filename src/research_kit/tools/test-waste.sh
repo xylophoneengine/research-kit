@@ -7,8 +7,11 @@ set -uo pipefail
 unset CDPATH CODEX_THREAD_ID OPENCODE_SESSION_ID VIBE_SESSION RK_VIBE_PID RK_HARNESS
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 W="$HERE/waste.sh"
+# X, native, unixy, jq, links that are links: what differs on Windows (test_stand_in.py)
+SH="$(python3 -I "$HERE/../scripts/test_stand_in.py" sh)" && eval "$SH" || exit 1
 base="${WASTE_TEST_DIR:-${TMPDIR:-/tmp}}"
-T="$(mkdir -p "$base" && cd "$base" && pwd -P)/waste-test-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+mkdir -p "$base" && base="$(unixy "$(native "$base")")" || exit 1  # no short name (RUNNER~1)
+T="$(cd "$base" && pwd -P)/waste-test-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 mkdir -p "$T"
 fail=0
 LOG="$T/last.log"
@@ -49,6 +52,8 @@ gone basic_pm "$r/f.txt"; gone basic_pm "$r/d"
 ls "$r"/pm/waste/*/f.txt >/dev/null 2>&1 || bad "basic_pm: f.txt not in pm/waste/<stamp>/"
 grep -q '^| [0-9TZ]* | tester | f.txt | pm/waste/[0-9TZ]*/f.txt | old file |$' "$r/pm/waste/LEDGER.md" \
   || bad "basic_pm: ledger row"
+echo n > "$r/n.txt"; run ok native_path tester t "$(native "$r/n.txt")"  # C:/... on Windows
+gone native_path "$r/n.txt"
 
 r="$T/legacy"; mkrepo "$r"; echo v > "$r/f.txt"
 run ok basic_legacy_WASTE tester t "$r/f.txt"
@@ -255,7 +260,9 @@ r="$T/gitledger"; mkrepo "$r" pm; : > "$r/pm/ledger.jsonl"
 run no git_own_ledger c t "$r/pm/ledger.jsonl"
 exists git_own_ledger "$r/pm/ledger.jsonl"
 # a folder find cannot read all of: a hit counts all the same, and no hit proves nothing
-if [ "$(id -u)" = 0 ]; then
+if [ -n "$X" ]; then
+  echo "left out: unreadable folders (on Windows chmod takes no right to read away)"
+elif [ "$(id -u)" = 0 ]; then
   echo "SKIP unreadable folders: root reads everything"
 else
   for kind in git nogit; do

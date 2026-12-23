@@ -49,15 +49,14 @@ caps: ModuleType = rkmod._load_sibling("rk_caps", "caps.py")
 hook: ModuleType = rkmod._load_sibling("rk_hook", "hook.py")
 # the W9 denylist scan, one copy (spec W9, N4)
 plain: ModuleType = rkmod._load_sibling("rk_plainshell", "plainshell.py")
+stand: ModuleType = rkmod._load_sibling("test_stand_in", "test_stand_in.py")
 
 
 def env(**extra: str) -> dict[str, str]:
-    e: dict[str, str] = {
-        "PATH": "/usr/bin:/bin", "HOME": str(TMP), "XDG_CACHE_HOME": str(TMP / "c"),
-        "RK_INDEX_DIR": str(TMP / "i"),
-    }
-    e.update(extra)
-    return e
+    return stand.bare_env(**{
+        "HOME": str(TMP), "XDG_CACHE_HOME": str(TMP / "c"),
+        "RK_INDEX_DIR": str(TMP / "i"), **extra,
+    })
 
 
 def rk(args: list[str], stdin: str = "", **extra: str) -> tuple[int, str, str]:
@@ -677,7 +676,7 @@ def test_skill_stubs_point_at_existing_topics() -> None:
             "(no `rk guide`, or it does not know this topic)" in text
         ), name
     leftovers: list[str] = sorted(
-        str(f.relative_to(SKILLS)) for f in SKILLS.rglob("*")
+        f.relative_to(SKILLS).as_posix() for f in SKILLS.rglob("*")
         if f.is_file() and f.name != "SKILL.md"
     )  # the scripts and texts moved into the package; the switch file stays
     assert leftovers == [f"{n}/agents/openai.yaml" for n in USER_ONLY], leftovers
@@ -867,5 +866,6 @@ if __name__ == "__main__":
         if rc:
             print(f"test folder kept: {TMP}")
         else:
-            shutil.rmtree(TMP)
+            # Windows does not delete git's read-only object files
+            shutil.rmtree(TMP, ignore_errors=stand.WINDOWS)
     sys.exit(rc)

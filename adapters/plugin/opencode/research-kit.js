@@ -7,8 +7,8 @@
 // builtins only; launcher calls are async, as the plugin runs inside opencode's
 // background service, shared by every directory.
 import { execFile } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const LAUNCHER = join(
@@ -30,15 +30,33 @@ const DIRS = (globalThis[Symbol.for("research-kit.opencode.v1")] ??= new Map());
 const log = (msg) => console.error(`[research-kit] ${msg}`);
 const tell = (notice) => `Tell the user: ${notice}`;
 
+// Git's bash on Windows, "" when there is none: Git's usual install puts only Git\cmd on
+// PATH, so a plain "bash" there is WSL's or none. The variable is Claude Code's
+function gitBash() {
+  const { CLAUDE_CODE_GIT_BASH_PATH: named, PATH = "" } = process.env;
+  if (named && existsSync(named)) return named;
+  for (const dir of PATH.split(delimiter)) {
+    if (!dir || !existsSync(join(dir, "git.exe"))) continue;
+    for (let d = dir; d !== dirname(d); d = dirname(d)) {
+      const exe = join(d, "bin", "bash.exe");
+      if (existsSync(exe)) return exe;
+    }
+  }
+  return "";
+}
+
 // stdout of `bash rk-hook.sh <event>` with stdin as JSON, run in `cwd`; "" on failure
 function run(event, stdin, cwd) {
+  const bash = process.platform === "win32" ? gitBash() : "bash";
+  const off = bash ? "" : ". rk's guards are off: no bash of Git for Windows found by git "
+    + "on PATH; install it or set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe";
   return new Promise((resolve) => {
     const env = { ...process.env, RK_HARNESS: "opencode", RK_PLUGIN_ROOT: ROOT };
     const opts = { cwd, env, timeout: TIMEOUT_MS, maxBuffer: 1 << 20 };
-    const child = execFile("bash", [LAUNCHER, event], opts, (err, stdout) => {
+    const child = execFile(bash || "bash", [LAUNCHER, event], opts, (err, stdout) => {
       if (!err) return resolve(stdout);
       const why = err.killed ? "timed out" : err.signal ?? `exit ${err.code}`;
-      log(`rk-hook.sh ${event} failed (${why}); the call goes through`);
+      log(`rk-hook.sh ${event} failed (${why}); the call goes through${off}`);
       resolve("");
     });
     child.stdin?.on("error", () => {}); // the launcher ended early: its exit decides

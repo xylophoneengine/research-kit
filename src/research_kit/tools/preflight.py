@@ -92,6 +92,7 @@ def zotero_running() -> bool | None:
             out: str = subprocess.run(
                 ["tasklist", "/FI", "IMAGENAME eq zotero.exe", "/NH"],
                 check=False, capture_output=True, text=True,
+                errors="replace",  # its messages come in the console's code page
             ).stdout
             return "zotero.exe" in out.lower()
         # process name is lowercase "zotero" on macOS

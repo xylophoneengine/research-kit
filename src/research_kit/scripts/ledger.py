@@ -50,7 +50,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from fractions import Fraction
-from pathlib import Path
+from pathlib import Path, PurePath
 from types import ModuleType
 from typing import Any, BinaryIO, TypeVar
 
@@ -281,6 +281,15 @@ def _bad(n: int, what: str, hint: str | None = None) -> LedgerError:
     return LedgerError(f"{LEDGER_REL}:{n}: {what}; {hint or _hint()}")
 
 
+def _worktree_main(gitdir: PurePath) -> PurePath | None:
+    """<main> when `gitdir` is <main>/.git/worktrees/<name>; else None, also for a
+    path below <name> (a submodule in a worktree)."""
+    trees: PurePath = gitdir.parent
+    if trees.name != "worktrees" or trees.parent.name != ".git":
+        return None
+    return trees.parent.parent
+
+
 def _main_checkout(d: Path) -> Path:
     """The main checkout when `d` is a git worktree whose main checkout holds the
     ledger (`.git` file -> <main>/.git/worktrees/<name>, nothing below it); else
@@ -295,12 +304,8 @@ def _main_checkout(d: Path) -> Path:
     m: re.Match[str] | None = re.match(r"gitdir:[ \t]*(\S.*)", text)
     if m is None:
         return d
-    gitdir: str = str((d / m.group(1).strip()).resolve())
-    head, _, name = gitdir.partition("/.git/worktrees/")
-    if not name or "/" in name:  # no /.git/worktrees/, or a path below <name>
-        return d
-    main: Path = Path(head)
-    return main if (main / LEDGER_REL).is_file() else d
+    main: PurePath | None = _worktree_main((d / m.group(1).strip()).resolve())
+    return Path(main) if main and (main / LEDGER_REL).is_file() else d
 
 
 def find_repo(start: Path, explicit: bool = False) -> Path:
@@ -329,7 +334,7 @@ def _declared(repo: Path) -> list[tuple[str, str]]:
     """(FILE:LINE, line) of each `<!-- rk:type ...` line in pm/kinds/."""
     kinds: Path = repo / "pm" / "kinds"
     return [
-        (f"{path.relative_to(repo)}:{n}", line)
+        (f"{path.relative_to(repo).as_posix()}:{n}", line)
         for path in (sorted(kinds.glob("*.md")) if kinds.is_dir() else [])
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
         if line.startswith("<!-- rk:type")
@@ -7894,7 +7899,7 @@ def _teardown_rows(
 def _rel(path: Path, main: Path) -> str:
     """`path` relative to the main checkout (I1), else as it is."""
     try:
-        return os.path.relpath(path.resolve(), main)
+        return Path(os.path.relpath(path.resolve(), main)).as_posix()
     except ValueError:  # Windows: another drive
         return str(path)
 

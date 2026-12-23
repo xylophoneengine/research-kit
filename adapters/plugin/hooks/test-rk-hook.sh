@@ -8,7 +8,10 @@
 HOOKS="$(cd "$(dirname "$0")" && pwd)"
 # DB-297: every temp folder of this suite lies in $TOP. A green run removes exactly that folder,
 # any other keeps it and prints its path. (macOS's mktemp -d ignores TMPDIR: name the place.)
-TOP="$(mktemp -d)" || exit 1
+# X, native, unixy, runnable: what differs on Windows (test_stand_in.py)
+SH="$(python3 -I "$HOOKS/../../../src/research_kit/scripts/test_stand_in.py" sh)" && eval "$SH" || exit 1
+HOOKS="$(native "$HOOKS")"
+TOP="$(mktemp -d)" && TOP="$(native "$TOP")" || exit 1
 readonly TOP; green=""
 trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
 mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
@@ -54,21 +57,22 @@ mkdir -p "$F/dir"
 
 # ---- which rk runs the hook (N1): the first executable file of RK_HOOK_BIN, RK_BIN, PATH,
 # ~/.local/bin; rk.exe on Windows
-P1="$(mktemp -d)"; cp "$F/other" "$P1/rk"
+P1="$(unixy "$(mktemp -d)")"; cp "$F/other" "$P1/rk$X"
 out="$(RK_HOOK_BIN="$F/ok" RK_BIN="$F/other" PATH="$P1:$PATH" bash "$L" start)"; is order-hookbin "ok hook start" "$out"
 out="$(RK_BIN="$F/ok" PATH="$P1:$PATH" bash "$L" prompt)"; is order-rkbin "ok hook prompt" "$out"
 out="$(PATH="$P1:$PATH" bash "$L" prompt)"; is order-path "other hook prompt" "$out"
-mkdir -p "$HOME/.local/bin"; cp "$F/ok" "$HOME/.local/bin/rk"
+mkdir -p "$HOME/.local/bin"; cp "$F/ok" "$HOME/.local/bin/rk$X"
 out="$(bash "$L" pre-compact)"; is order-localbin "ok hook pre-compact" "$out"
 out="$(PATH="$P1:$PATH" bash "$L" pre-compact)"; is order-path-first "other hook pre-compact" "$out"
 # a non-executable RK_HOOK_BIN or RK_BIN, or a folder, counts as missing: the next one runs
 out="$(RK_HOOK_BIN="$F/noexec" RK_BIN="$F/dir" bash "$L" start)"; is order-noexec "ok hook start" "$out"
-rm -f "$HOME/.local/bin/rk"
+rm -f "$HOME/.local/bin/rk$X"
 out="$(RK_BIN="$F/noexec" bash "$L" prompt)"; is noexec-missing "$I7" "$(printf '%s' "$out" | jq -r .systemMessage)"
 # an empty PATH entry is not the current folder: an rk there never runs
 out="$(cd "$P1" && PATH=":$PATH:" bash "$L" prompt)"; has empty-entry "rk is not installed" "$out"
 # Windows (OSTYPE msys or cygwin): rk.exe, never a plain rk
-W="$(mktemp -d)"; cp "$F/ok" "$W/rk.exe"; cp "$F/other" "$W/rk"
+# (rk first: Git's cp takes "rk" for a "rk.exe" that is there)
+W="$(unixy "$(mktemp -d)")"; cp "$F/other" "$W/rk"; cp "$F/ok" "$W/rk.exe"
 for o in msys cygwin; do
   out="$(OSTYPE=$o PATH="$W:$PATH" bash "$L" start)"; is "win-$o" "ok hook start" "$out"
 done

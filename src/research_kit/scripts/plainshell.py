@@ -88,9 +88,12 @@ def scan_text(text: str, harness: str = "") -> list[str]:
 def env(home: Path) -> dict[str, str]:
     """A plain shell's environment: no agent tool's variables, no session id, HOME
     and the caches in `home`, RK_HARNESS=none, a fixed git identity."""
+    windows: tuple[str, ...] = ("SYSTEMROOT", "TEMP", "TMP") if os.name == "nt" else ()
     return {
+        **{k: os.environ[k] for k in windows if k in os.environ},
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(home), "XDG_CACHE_HOME": str(home / ".cache"),
+        "HOME": str(home), "USERPROFILE": str(home),  # Windows: the home folder
+        "XDG_CACHE_HOME": str(home / ".cache"),
         "RK_INDEX_DIR": str(home / "index"), "RK_HARNESS": "none",
         "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_AUTHOR_NAME": "pat", "GIT_AUTHOR_EMAIL": "pat@example.invalid",
@@ -111,7 +114,7 @@ def texts(home: Path) -> list[tuple[str, str]]:
     `rk guide <topic> --for none`, `--for codex`, `--for opencode` and `--for vibe`
     for every topic `rk guide` lists."""
     out: list[tuple[str, str]] = [
-        (str(f.relative_to(PKG)), f.read_text(encoding="utf-8"))
+        (f.relative_to(PKG).as_posix(), f.read_text(encoding="utf-8"))
         for g in TEMPLATE_GLOBS for f in sorted((PKG / "template").glob(g))
     ]
     e: dict[str, str] = env(home)

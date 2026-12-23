@@ -154,7 +154,7 @@ def test_claude_code_child_start_names_its_file() -> None:  # DB-274, DB-275
     r: Path = cx.ledger_repo()
     home: str = "/nowhere/.claude/projects/-w-repo/"
     lead_file: str = home + MAIN + ".jsonl"
-    own: str = home + MAIN + "/subagents/agent-at1-ab12.jsonl"
+    own: str = str(Path(home + MAIN) / "subagents" / "agent-at1-ab12.jsonl")
     start: dict[str, Any] = {
         **cc_sub(r, False), "transcript_path": lead_file, "agent_id": "at1-ab12",
         "agent_type": "t1",
@@ -827,14 +827,14 @@ def test_claude_codes_own_calls_are_left_out() -> None:
     Path(recs[5]["transcript"]).write_text("{}\n", encoding="utf-8")
     store(r).parent.mkdir()
     store(r).write_text("".join(json.dumps(x) + "\n" for x in recs), encoding="utf-8")
-    below: Path = dev / f"{MATE}01" / "subagents"
+    below: str = str(dev / f"{MATE}01" / "subagents") + os.sep
     assert listed(r, home)[1:] == [
         f"claude-code  lead  {MAIN}  {lead}  exists yes  0.0 MB",
         f"  claude-code  teammate  exp1  {one}  exists yes  0.0 MB",
-        f"    claude-code  teammate  a2  {below}/agent-a2.jsonl  exists no",
-        f"    claude-code  teammate  a3  {below}/agent-a3.jsonl  exists no",
-        f"    claude-code  teammate  a4  {below}/agent-a4.jsonl  exists yes  0.0 MB",
-        f"    claude-code  teammate  a5  {below}/agent-a5.jsonl  exists no",
+        f"    claude-code  teammate  a2  {below}agent-a2.jsonl  exists no",
+        f"    claude-code  teammate  a3  {below}agent-a3.jsonl  exists no",
+        f"    claude-code  teammate  a4  {below}agent-a4.jsonl  exists yes  0.0 MB",
+        f"    claude-code  teammate  a5  {below}agent-a5.jsonl  exists no",
         f"  claude-code  teammate  exp2  {two}  exists yes  0.0 MB",
         f"    claude-code  teammate  a6  {recs[7]['transcript']}  exists no",
     ]

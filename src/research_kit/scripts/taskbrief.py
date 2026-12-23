@@ -249,7 +249,7 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
     text: str = render(TEMPLATE.read_text(encoding="utf-8"), harness, setup, {
         "name": a.to, "role": role, "deliverable": deliverable, "task": e.id,
         "show": _show(ledger, repo, e.id), "scope": scope, "check": check,
-        "reports": str(reports), "round": str(rnd),
+        "reports": reports.as_posix(), "round": str(rnd),
     })
     if extra:  # T-422: the lead's lines (Team, scratch folder, appends) at the end
         text = text.rstrip("\n") + "\n" + extra.rstrip("\n") + "\n"

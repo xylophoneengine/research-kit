@@ -23,7 +23,7 @@ import traceback
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from importlib.machinery import ModuleSpec
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from types import ModuleType
 from typing import Any
 
@@ -34,6 +34,7 @@ assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
 L: ModuleType = rk.ledger
+stand: ModuleType = rk._load_sibling("test_stand_in", "test_stand_in.py")
 Entry = L.Entry
 # no session id unless a test sets one (env(...)): claims, the default stage and
 # the session start lines depend on it, and the gate may run inside a session
@@ -363,6 +364,9 @@ def test_windows_lock_error_and_failed_build() -> None:
 def test_windows_lock_concurrent_appends() -> None:
     """test_concurrent_appends on the Windows lock path, msvcrt simulated by a
     record lock on the same byte (MSVCRT_SIM): 20 writers, no line lost."""
+    if stand.WINDOWS:  # test_concurrent_appends takes the real msvcrt lock there
+        print("SKIP test_windows_lock_concurrent_appends: no fcntl to simulate it with")
+        return
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         sim: Path = Path(d) / "msvcrt_sim.py"
@@ -427,7 +431,7 @@ def test_windows_replace_retries() -> None:
             refusals[0] = 1
             assert raises(
                 "add", "task", "c", "--note", "n", "--desc", "d"
-            )  # POSIX unchanged
+            ) is not stand.WINDOWS  # POSIX unchanged
         finally:
             setattr(os, "replace", real)
         assert [e["f"]["title"] for e in jl(repo)] == ["a", "b", "c"]
@@ -453,7 +457,8 @@ def test_windows_refs_stored_with_slashes() -> None:
                 code, out = lrun(repo, "set", "T-1", "--ref", bad)
                 assert code == 1 and "outside the repo" in out, (bad, out)
             assert L._rel_refs(repo, ["doi:10.1\\x"]) == ["doi:10.1\\x"]
-        assert L._posix_ref("a\\b") == "a\\b" and not L._outside("C:x.md")
+        if not stand.WINDOWS:
+            assert L._posix_ref("a\\b") == "a\\b" and not L._outside("C:x.md")
         assert L._outside("../x.md") and not L._outside("pm/../pm/x.md")
 
 
@@ -487,12 +492,12 @@ def test_no_git_call() -> None:
         git: Path = fakebin / "git"
         envlog: Path = Path(d) / "git-env"
         alllog: Path = Path(d) / "git-args"  # every word after -C DIR (teardown)
-        git.write_text(
+        stand.stand_in(
+            git,
             f'#!/bin/sh\necho "$3" >> "{log}"\nshift 2; echo "$*" >> "{alllog}"\n'
             f'echo "${{GIT_OPTIONAL_LOCKS:-unset}} ${{GIT_DIR:-nodir}}" >> "{envlog}"\n'
-            "exit 0\n"
+            "exit 0\n",
         )
-        git.chmod(0o755)
         env: dict[str, str] = {
             **os.environ, "PATH": f"{fakebin}{os.pathsep}{os.environ['PATH']}"
         }
@@ -577,6 +582,18 @@ def test_repo_lookup() -> None:
         code, out = lrun(bare, "add", "task", "x", "--note", "n")
         assert code == 1 and "pm/ledger.jsonl" in out, out
         assert snapshot(bare) == snap
+
+
+def test_worktree_main_reads_both_kinds_of_path() -> None:
+    """On Windows the resolved gitdir has backslashes: a worktree found no main ledger."""
+    for kind, top in ((PurePosixPath, "/r"), (PureWindowsPath, "C:\\r")):
+        main: PurePath = kind(top, "repo")
+        git_: PurePath = main / ".git"
+        assert L._worktree_main(git_ / "worktrees" / "wt") == main
+        for other in (git_, git_ / "worktrees", git_ / "modules" / "sub",
+                      git_ / "modules" / "worktrees" / "sub",
+                      git_ / "worktrees" / "wt" / "modules" / "sub", kind(top)):
+            assert L._worktree_main(other) is None, other
 
 
 def test_worktree_uses_main_ledger() -> None:
@@ -1059,7 +1076,7 @@ def test_closed_stage_declared_type_and_import_rows() -> None:
             {"type": "task", "title": "u", "source": "A:4", "stage": "S-1"},
         ])
         code, out = lrun(repo, "import", str(rows), "--dry-run")
-        out = out.replace(f"{root}/", "")  # the errors start with the file path
+        out = out.replace(f"{root}{os.sep}", "")  # the errors start with the file path
         assert code == 1 and out == (
             "rows.jsonl:3: S-1 is closed (done); a running task cannot go into it: "
             "pass --stage with an open stage\n"
@@ -3097,6 +3114,11 @@ def test_running_age_counts_from_start() -> None:
         assert "(sr1, 0m) Slow" in sec["## Running"], sec["## Running"]
 
 
+def row_numbers(lines: list[str]) -> list[str]:
+    """The line numbers of error lines `<path>rows.jsonl:<number>: ...`."""
+    return [ln.split("rows.jsonl:")[1].split(":")[0] for ln in lines]
+
+
 def write_rows(
     root: Path, rows: list[dict[str, object] | str], strict: bool = False
 ) -> Path:
@@ -3187,7 +3209,7 @@ def test_import_failure_writes_nothing() -> None:
         code, out = lrun(repo, "import", str(rows))
         lines: list[str] = out.splitlines()
         assert code == 1 and len(lines) == 5, out
-        assert [ln.split(":")[1] for ln in lines] == ["2", "3", "4", "5", "6"], out
+        assert row_numbers(lines) == ["2", "3", "4", "5", "6"], out
         assert "at most 160" in lines[0] and "not a JSON line" in lines[1], out
         assert "unknown key 'bogus'" in lines[2] and "T-9" in lines[3], out
         assert snapshot(root) == before
@@ -3220,7 +3242,7 @@ def test_import_refuses_missing_owner_and_ending_without_note() -> None:
         before: dict[str, bytes | None] = snapshot(root)
         for extra in ((), ("--dry-run",)):
             code, out = lrun(repo, "import", str(rows), *extra)
-            out = out.replace(f"{root}/", "")
+            out = out.replace(f"{root}{os.sep}", "")
             assert code == 1 and out == (
                 "rows.jsonl:2: owner is required (who did or decided it; there is "
                 "no default)\n"
@@ -3414,7 +3436,7 @@ def test_import_rerun_guard() -> None:
         ])
         code, out = lrun(repo, "import", str(one))
         lines = out.splitlines()
-        assert code == 1 and [ln.split(":")[1] for ln in lines] == ["1", "3", "5"], out
+        assert code == 1 and row_numbers(lines) == ["1", "3", "5"], out
         assert "already imported as T-1" in lines[0], out
         assert "already imported as T-3" in lines[1], out
 
@@ -4045,7 +4067,11 @@ def _rk_token(repo: Path, cache: Path, **extra: str) -> str:
 
 def no_ps(name: str) -> bool:
     """True, with a printed reason, when the OS refuses to start ps: the test is
-    skipped (DB-284: macOS starts no setuid program inside a sandbox, as rk run's)."""
+    skipped (DB-284: macOS starts no setuid program inside a sandbox, as rk run's;
+    Windows has no ps that lists parents)."""
+    if stand.WINDOWS:
+        print(f"SKIP {name}: Windows has no ps that lists parents")
+        return True
     try:
         subprocess.run(["/bin/ps"], capture_output=True, check=False)
     except PermissionError:
@@ -4124,21 +4150,20 @@ def test_vibe_session_walk_limits() -> None:  # 0.3.5 T1: 20 steps, cycles, time
         start: int = os.getppid()
         chain: list[int] = [start, *range(900001, 900040)]
         rows: str = "".join(f"{a} {b}\\n" for a, b in zip(chain, chain[1:]))
-        ps.write_text(f'#!/bin/sh\nprintf "{rows}"\n')
-        ps.chmod(0o755)
-        with env(PATH=f"{bindir}:/usr/bin:/bin", XDG_CACHE_HOME=str(cache)):
+        stand.stand_in(ps, f'#!/bin/sh\nprintf "{rows}"\n')
+        with env(PATH=stand.bare_path(bindir), XDG_CACHE_HOME=str(cache)):
             assert L.vibe_session() == ""
             _vibe_file(cache, chain[19], json.dumps({"session": "step-20"}))
             assert L.vibe_session() == "step-20"  # the 20th pid is still read
             (cache / "research-kit" / "vibe" / f"{chain[19]}.json").unlink()
             _vibe_file(cache, chain[20], json.dumps({"session": "step-21"}))
             assert L.vibe_session() == ""  # the 21st is not
-            ps.write_text(f'#!/bin/sh\nprintf "{start} {start}\\n"\n')  # a cycle
+            stand.stand_in(ps, f'#!/bin/sh\nprintf "{start} {start}\\n"\n')  # a cycle
             assert L.vibe_session() == ""
-            ps.write_text("#!/bin/sh\nsleep 5\n")  # slower than the 2 s limit
+            stand.stand_in(ps, "#!/bin/sh\nsleep 5\n")  # slower than the 2 s limit
             t0: float = time.monotonic()
             assert L.vibe_session() == "" and time.monotonic() - t0 < 4
-            ps.write_text("#!/bin/sh\nexit 3\n")
+            stand.stand_in(ps, "#!/bin/sh\nexit 3\n")
             assert L.vibe_session() == ""
 
 
@@ -10240,11 +10265,10 @@ def fake_git_log(root: Path) -> tuple[Path, Path]:
     fakebin: Path = root / "fakebin"
     fakebin.mkdir()
     log: Path = root / "git-args"
-    script: Path = fakebin / "git"
-    script.write_text(
-        f'#!/bin/sh\necho "$*" >> "{log}"\ncat >> "{root / "git-stdin"}"\nexit 0\n'
+    stand.stand_in(
+        fakebin / "git",
+        f'#!/bin/sh\necho "$*" >> "{log}"\ncat >> "{root / "git-stdin"}"\nexit 0\n',
     )
-    script.chmod(0o755)
     log.write_text("")
     return fakebin, log
 
@@ -11860,8 +11884,9 @@ def test_teardown_keeps_nested_worktree() -> None:
 def test_teardown_newline_path() -> None:
     """m3 (crit5): `worktree list --porcelain -z` reads a worktree path that
     holds a newline whole, so its row is judged and removed like any other."""
-    if os.name == "nt":
-        return  # no newline in a Windows path
+    if stand.WINDOWS:
+        print("SKIP test_teardown_newline_path: no newline in a Windows path")
+        return
     with tempfile.TemporaryDirectory() as d:
         repo: Path = td_repo(Path(d))
         wt: Path = repo / "pm" / "worktrees" / "a\nb"
@@ -11884,15 +11909,15 @@ def old_git(d: Path, z_exit: int = 129) -> Path:
     assert real is not None
     old: Path = d / "oldgit"
     old.mkdir()
-    (old / "git").write_text(  # args: -C DIR worktree list --porcelain [-z]
+    stand.stand_in(
+        old / "git",  # args: -C DIR worktree list --porcelain [-z]
         "#!/bin/sh\n"
         'if [ "$3 $4 $5 $6" = "worktree list --porcelain -z" ]; then\n'
         f"  echo \"error: unknown switch \\`z'\" >&2; exit {z_exit}\nfi\n"
         'if [ "$3 $4 $5 $#" = "worktree list --porcelain 5" ]; then\n'
         f'  "{real}" "$@" -z | tr "\\000" "\\n"; exit 0\nfi\n'
-        f'exec "{real}" "$@"\n'
+        f'exec "{real}" "$@"\n',
     )
-    (old / "git").chmod(0o755)
     return old
 
 
@@ -11900,8 +11925,6 @@ def test_teardown_git_before_2_36() -> None:
     """DB-203: a git older than 2.36 refuses `worktree list --porcelain -z`;
     teardown reads the plain list then, and a repo without odd paths is torn
     down as usual."""
-    if os.name == "nt":
-        return  # the stand-in git is a sh script
     with tempfile.TemporaryDirectory() as d:
         repo: Path = td_repo(Path(d))
         wt1: Path = td_branch(repo, "t/T-1")
@@ -11928,8 +11951,6 @@ def test_teardown_git_before_2_36_skips_stray_file() -> None:
     """DB-214 (crit8 D v2 m4): a file in .git/worktrees (a .DS_Store) is no
     worktree record, as git itself skips it: the plain list is still read and
     the finished task torn down."""
-    if os.name == "nt":
-        return  # the stand-in git is a sh script
     with tempfile.TemporaryDirectory() as d:
         repo: Path = td_repo(Path(d))
         wt1: Path = td_branch(repo, "t/T-1")
@@ -11949,8 +11970,8 @@ def test_teardown_git_before_2_36_refuses_on_doubt() -> None:
     its block in the plain list and point a row at another worktree. Any doubt
     refuses the whole run: plan and --run remove nothing, the open T-1's
     worktree and the finished T-2's both stay."""
-    if os.name == "nt":
-        return  # no newline in a Windows path; the stand-in git is a sh script
+    if stand.WINDOWS:
+        print("left out: six of seven odd paths: no newline in a Windows path")
     zero: str = "0" * 40
     for name, tail in (
         ("newline", "a\nb"),
@@ -11963,6 +11984,8 @@ def test_teardown_git_before_2_36_refuses_on_doubt() -> None:
         ("branch line", "z\nbranch refs/heads/zz"),
         ("lock reason", ""),
     ):
+        if stand.WINDOWS and tail:
+            continue
         with tempfile.TemporaryDirectory() as d:
             repo: Path = td_repo(Path(d))
             keep: Path = td_branch(repo, "t/T-1")  # T-1 stays open
@@ -11990,8 +12013,6 @@ def test_teardown_git_before_2_36_refuses_on_doubt() -> None:
 def test_teardown_other_list_failure_does_not_fall_back() -> None:
     """crit8 m1: only git's usage error for -z (git < 2.36) leads to the plain
     list; any other failure of the -z call stops teardown as before."""
-    if os.name == "nt":
-        return  # the stand-in git is a sh script
     with tempfile.TemporaryDirectory() as d:
         repo: Path = td_repo(Path(d))
         wt1: Path = td_branch(repo, "t/T-1")
@@ -13800,9 +13821,15 @@ def test_joined_lines_stand_at_their_time() -> None:
         assert L.load(a)["T-1"].owner == "eve"
 
 
+HELD_OPEN: str = "Windows replaces no file that rk holds open"
+
+
 def test_service_replaces_the_ledger_during_a_join() -> None:
     """The service puts another file at pm/ledger.jsonl while rk writes: rk wrote into
     the old one, so the second file stays, and the next command joins it."""
+    if stand.WINDOWS:
+        print(f"SKIP test_service_replaces_the_ledger_during_a_join: {HELD_OPEN}")
+        return
     with tempfile.TemporaryDirectory() as d, settled():
         a, b = two_folders(Path(d))
         base: bytes = ledger_bytes(a)
@@ -13827,6 +13854,9 @@ def test_service_replaces_the_ledger_during_a_join() -> None:
 def test_line_written_into_a_replaced_ledger() -> None:
     """The service replaces the ledger between rk's lock and its write: the line goes
     into a file that is gone. The same command says so, with the place of its text."""
+    if stand.WINDOWS:
+        print(f"SKIP test_line_written_into_a_replaced_ledger: {HELD_OPEN}")
+        return
     with tempfile.TemporaryDirectory() as d:
         a, b = two_folders(Path(d))
         log_task(b, "other")
@@ -13898,7 +13928,7 @@ def test_missing_lines_that_are_no_loss() -> None:
         git(a, "checkout", "-q", "-")
         assert "on a branch" not in view(a)
         assert GONE not in rk_run(a, "list") + rk_run(a, "doctor")
-        shutil.rmtree(a)
+        a.rename(Path(d) / "old")
         new_repo(Path(d))
         log_task(a, "another project")
         assert GONE not in rk_run(a, "list") + rk_run(a, "doctor")

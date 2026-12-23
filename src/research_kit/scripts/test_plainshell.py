@@ -38,13 +38,14 @@ def _load(name: str, file: str) -> ModuleType:
 
 ps: ModuleType = _load("rk_plainshell", "plainshell.py")
 guide: ModuleType = _load("rk_guide", "guide.py")  # topics() needs no rk loader
+stand: ModuleType = _load("test_stand_in", "test_stand_in.py")
 
 
 def run(script: Path, *args: str) -> tuple[int, str]:
     """`python3 -I <script> <args>` with a clean environment."""
-    e: dict[str, str] = {
-        "PATH": "/usr/bin:/bin", "HOME": str(TMP), "XDG_CACHE_HOME": str(TMP / "c"),
-    }
+    e: dict[str, str] = stand.bare_env(
+        HOME=str(TMP), XDG_CACHE_HOME=str(TMP / "c")
+    )
     p: subprocess.CompletedProcess[str] = subprocess.run(
         [sys.executable, "-I", str(script), *args], env=e, capture_output=True,
         text=True, timeout=300, check=False,
@@ -286,5 +287,6 @@ if __name__ == "__main__":
         if rc:
             print(f"test folder kept: {TMP}")
         else:
-            shutil.rmtree(TMP)
+            # Windows does not delete git's read-only object files
+            shutil.rmtree(TMP, ignore_errors=stand.WINDOWS)
     sys.exit(rc)

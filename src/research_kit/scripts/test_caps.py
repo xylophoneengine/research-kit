@@ -43,16 +43,15 @@ def load(name: str, file: str) -> ModuleType:
 
 
 caps: ModuleType = load("rk_caps", "caps.py")
+stand: ModuleType = load("test_stand_in", "test_stand_in.py")
 
 
 def env(**extra: str) -> dict[str, str]:
     """The environment of a run: temp HOME and caches, none of the session signals."""
-    e: dict[str, str] = {
-        "PATH": "/usr/bin:/bin", "HOME": str(TMP), "XDG_CACHE_HOME": str(TMP / "c"),
-        "RK_INDEX_DIR": str(TMP / "i"),
-    }
-    e.update(extra)
-    return e
+    return stand.bare_env(**{
+        "HOME": str(TMP), "XDG_CACHE_HOME": str(TMP / "c"),
+        "RK_INDEX_DIR": str(TMP / "i"), **extra,
+    })
 
 
 def rk(args: list[str], cwd: Path, **extra: str) -> tuple[int, str, str]:
@@ -431,9 +430,10 @@ def test_session_start_names_the_rule_files_a_worktree_lacks() -> None:
     wt: Path = TMP / "d1-wt"
     (wt / "sub").mkdir(parents=True)
     (wt / ".git").write_text(f"gitdir: {main}/.git/worktrees/d1-wt\n")
+    kinds: Path = main / "pm" / "kinds"
     want: str = (
-        f"rules (not in this worktree, read them there): {main}/AGENTS.md, "
-        f"{main}/pm/kinds/paper.md, {main}/pm/kinds/software.md"
+        f"rules (not in this worktree, read them there): {main / 'AGENTS.md'}, "
+        f"{kinds / 'paper.md'}, {kinds / 'software.md'}"
     )
 
     def said(cwd: Path, *argv: str) -> list[str]:
@@ -449,7 +449,7 @@ def test_session_start_names_the_rule_files_a_worktree_lacks() -> None:
     assert rc == 0 and len(out) <= 500, len(out)
     # only what the worktree lacks is named
     (wt / "AGENTS.md").write_text("its own\n")
-    assert said(wt / "sub") == [want.replace(f"{main}/AGENTS.md, ", "")]
+    assert said(wt / "sub") == [want.replace(f"{main / 'AGENTS.md'}, ", "")]
     (wt / "pm" / "kinds").mkdir(parents=True)
     for kind in ("software", "paper"):
         (wt / "pm" / "kinds" / f"{kind}.md").write_text(f"# Kind: {kind}\n")
@@ -500,5 +500,6 @@ if __name__ == "__main__":
         if rc:
             print(f"test folder kept: {TMP}")
         else:
-            shutil.rmtree(TMP)
+            # Windows does not delete git's read-only object files
+            shutil.rmtree(TMP, ignore_errors=stand.WINDOWS)
     sys.exit(rc)

@@ -32,6 +32,9 @@ _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
 assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
+stand: ModuleType = rk._load_sibling("test_stand_in", "test_stand_in.py")
+if stand.WINDOWS:  # sh, awk and sed are Git's own there
+    os.environ["PATH"] = stand.bare_path() + os.pathsep + os.environ["PATH"]
 
 for _var in rk.ledger.GIT_LOCAL_ENV:  # the suite may run inside a git hook
     os.environ.pop(_var, None)
@@ -66,14 +69,18 @@ def git(
     if not bare.is_dir():
         bare.mkdir()
         script("bin/git", f"#!/bin/sh\nexec '{GIT}' \"$@\"\n")
-    path: str = f"{bare}:/usr/bin:/bin"
+    path: str = stand.bare_path(bare)
     assert shutil.which("rk", path=path) is None, "rk is on the bare PATH"
+    if stand.WINDOWS and "GIT_EDITOR" in env:  # a shell reads it
+        env["GIT_EDITOR"] = env["GIT_EDITOR"].replace("\\", "/")
     r: subprocess.CompletedProcess[bytes] = subprocess.run(
         ["git", "-c", "user.name=tester", "-c", "user.email=t@example.invalid",
          "-c", "commit.gpgsign=false", *args],
         cwd=repo, input=stdin, capture_output=True,
-        env={"PATH": path, "HOME": str(ROOT[0]), "GIT_CONFIG_NOSYSTEM": "1",
-             "GIT_CONFIG_GLOBAL": os.devnull, **env},
+        env=stand.bare_env(**{
+            "PATH": path, "HOME": str(ROOT[0]), "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull, **env,
+        }),
     )  # fmt: skip
     assert not ok or r.returncode == 0, (args, r.stdout, r.stderr)
     return r
@@ -501,8 +508,12 @@ def test_hook_never_fails() -> None:
     # an awk that stops halfway: the message stays, no file is left behind
     (ROOT[0] / "stub-awk").mkdir()
     script("stub-awk/awk", f"#!/bin/sh\n: > '{hit}'\necho junk\nexit 1\n")
-    git(repo, "commit", "--allow-empty", "-m", "x",
-        PATH=f"{ROOT[0] / 'stub-awk'}:{ROOT[0] / 'bin'}:/usr/bin:/bin")
+    first: dict[str, str] = {
+        "PATH": f"{ROOT[0] / 'stub-awk'}:{ROOT[0] / 'bin'}:/usr/bin:/bin"
+    }
+    if stand.WINDOWS:  # git.exe puts its own folders before PATH, but not before this
+        first = {"GIT_EXEC_PATH": str(ROOT[0] / "stub-awk")}
+    git(repo, "commit", "--allow-empty", "-m", "x", **first)
     assert hit.is_file() and message(repo) == "x", message(repo)
     left: list[str] = [p.name for p in (repo / ".git").glob("COMMIT_EDITMSG*")]
     assert left == ["COMMIT_EDITMSG"], left
@@ -551,7 +562,7 @@ def test_install() -> None:
     repo: Path = new_repo("install", hook=False)
     assert t.hook_state(repo) == ("missing", hook_file(repo))
     out: list[str] = t.install_hook(repo)
-    assert any(".git/hooks/commit-msg" in x for x in out), out
+    assert any(".git/hooks/commit-msg" in x.replace(os.sep, "/") for x in out), out
     assert os.access(hook_file(repo), os.X_OK)
     assert copy_file(repo).read_text() == t.HOOK
     assert t.hook_state(repo) == ("ok", hook_file(repo))
@@ -645,6 +656,9 @@ def test_install_renews_an_older_text() -> None:
     assert t.hook_state(repo)[0] == "missing"
     t.install_hook(repo)
     assert copy_file(repo).read_text() == t.HOOK and t.hook_state(repo)[0] == "ok"
+    if stand.WINDOWS:
+        print("left out: a hook that is not executable: no such mode on Windows")
+        return
     hook_file(repo).chmod(0o644)  # git skips such a file
     assert t.hook_state(repo)[0] == "missing"
     t.install_hook(repo)
@@ -739,7 +753,7 @@ def forget_hook(repo: Path) -> None:
 def test_init_and_upgrade_install() -> None:
     repo: Path = new_repo("init", hook=False)
     code, out = run(rk.cmd_init, repo, ["software"], "light", "user", "local")
-    assert code == 0 and ".git/hooks/commit-msg" in out, out
+    assert code == 0 and ".git/hooks/commit-msg" in out.replace(os.sep, "/"), out
     assert trail().hook_state(repo)[0] == "ok"
     assert json.loads((repo / "pm/config.json").read_text())["pm"] == "local"
     forget_hook(repo)
@@ -757,7 +771,8 @@ def test_sync_installs_with_write() -> None:
     assert code == 0 and MISSING in out and "up to date" not in out, out
     assert "rerun with --write" in out and not hook_file(repo).exists(), out
     code, out = run(rk.cmd_sync, repo, True, False)
-    assert code == 0 and MISSING not in out and ".git/hooks/commit-msg" in out, out
+    assert code == 0 and MISSING not in out, out
+    assert ".git/hooks/commit-msg" in out.replace(os.sep, "/"), out
     assert trail().hook_state(repo)[0] == "ok"
     assert "up to date" in run(rk.cmd_sync, repo, True, False)[1]
 

@@ -466,12 +466,14 @@ def _write(path: Path, text: str) -> None:
 def _utf8_stdio() -> None:
     """Windows: a pipe (a hook, a status line) gets the code page by default,
     which cannot print most ledger titles, and stdin (the brief check's JSON) is
-    decoded with it. UTF-8 both ways there; elsewhere the streams stay as set."""
+    decoded with it. UTF-8 both ways there; elsewhere the streams stay as set. And \\n:
+    Git's bash keeps the \\r of a \\r\\n in $(rk ...), a path would end in it."""
     if not ledger.WINDOWS:
         return
     for s in (sys.stdin, sys.stdout, sys.stderr):
         if isinstance(s, io.TextIOWrapper):
-            s.reconfigure(encoding="utf-8", errors="replace")
+            s.reconfigure(encoding="utf-8", errors="replace",
+                          newline=None if s is sys.stdin else "\n")
 
 
 # ---- text helpers -----------------------------------------------------------
@@ -1283,9 +1285,9 @@ def cmd_sync(
 
     dirs, files = _missing(repo_dir, values["mode"] or "light")
     for d in dirs:
-        print(f"create dir {d.relative_to(repo_dir)}/")
+        print(f"create dir {d.relative_to(repo_dir).as_posix()}/")
     for _src, dst in files:
-        print(f"create {dst.relative_to(repo_dir)}")
+        print(f"create {dst.relative_to(repo_dir).as_posix()}")
 
     hook, hook_path = _trail().hook_state(repo_dir)
     if not write and hook == "missing":
@@ -1321,7 +1323,8 @@ def cmd_sync(
     for path, content in writes.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         _write(path, content)
-        print(f"wrote {_EXCL_LABEL if path == excl else path.relative_to(repo_dir)}")
+        print("wrote", _EXCL_LABEL if path == excl
+              else path.relative_to(repo_dir).as_posix())
     _install_hook(repo_dir)
     return 0
 

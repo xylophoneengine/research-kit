@@ -118,6 +118,8 @@ def brief_text(r: Path, harness: str) -> str:
     assert p.returncode == 0 and p.stderr == "", (p.returncode, p.stdout, p.stderr)
     (f,) = team_dir(r).glob("sr2-brief-T-1-r1.md")
     text: str = f.read_text(encoding="utf-8").replace(str(r.resolve()), "<repo>")
+    if os.name == "nt":  # its paths are the computer's own; no golden holds a \
+        text = text.replace("\\", "/")
     # the `rk show` lines of the running task carry the time of the start and the kit
     text = re.sub(r"\d{4}-\d\d-\d\dT[\d:]{8}[+-]\d\d:\d\d", "<ts>", text)
     text = re.sub(r"kit=\S+", "kit=<kit>", text)
@@ -254,7 +256,7 @@ def test_stdout_lines_and_the_task_is_marked_running() -> None:
     assert lines[0] == "started T-1: build the demo", lines
     assert lines[1] == "tier senior: claude, sonnet, effort high", lines
     # T-422: the path alone is the last line (no `brief: ` to cut off)
-    assert lines[2] == f"{team_dir(r).resolve()}/sr2-brief-T-1-r1.md", lines
+    assert lines[2] == str(team_dir(r).resolve() / "sr2-brief-T-1-r1.md"), lines
     assert len(lines) == 3 and status_of(r, "T-1") == "running"
     p = run(["task-brief", "T-1", "--to", "sr2"], r)  # already running: no started
     assert p.returncode == 0 and not p.stdout.startswith("started"), p.stdout
@@ -389,7 +391,8 @@ def test_a_task_without_a_stage_goes_to_the_logs_folder() -> None:
     assert path.parent.parent == (r / "pm" / "logs" / "team").resolve(), path
     assert re.fullmatch(r"\d{4}-\d\d-\d\d-abcdefgh", path.parent.name), path
     assert path.name == "jr1-brief-T-2-r1.md"
-    assert f"{path.parent}/jr1-r1.md" in path.read_text(encoding="utf-8")
+    # with / on Windows too: Git's bash drops the \ of an unquoted path
+    assert f"{path.parent.as_posix()}/jr1-r1.md" in path.read_text(encoding="utf-8")
 
 
 def test_a_label_names_the_task() -> None:
@@ -739,5 +742,6 @@ if __name__ == "__main__":
         if rc:
             print(f"test folder kept: {TMP}")
         else:
-            shutil.rmtree(TMP)
+            # Windows does not delete git's read-only object files
+            shutil.rmtree(TMP, ignore_errors=os.name == "nt")
     sys.exit(rc)

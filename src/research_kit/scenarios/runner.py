@@ -344,7 +344,7 @@ class Play:
         self.rk_bin: Path = self.tmp / "bin" / ("rk.cmd" if os.name == "nt" else "rk")
         self.rk_bin.parent.mkdir()
         self.rk_bin.write_text(
-            f'@"{sys.executable}" -I "{self.rk_py}" %*\r\n' if os.name == "nt"
+            f'@"{sys.executable}" -I "{self.rk_py}" %*\n' if os.name == "nt"
             else f'#!/bin/sh\nexec "{sys.executable}" -I "{self.rk_py}" "$@"\n'
         )
         self.rk_bin.chmod(0o755)
