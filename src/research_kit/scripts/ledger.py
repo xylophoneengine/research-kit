@@ -1916,7 +1916,8 @@ def _put_back(repo: Path, data: bytes) -> bool:
     """Writes those lines of `data` that the ledger does not hold, since another file
     was put in its place; False when it holds them all. An entry whose number is taken
     there gets another one (MENDED has the receipt). LedgerError, and nothing written,
-    when the lines do not fit there, e.g. their entry is on another branch only."""
+    when the lines do not fit there: the entry they mean is on another branch only,
+    also where its number stands for another entry."""
     with _open_ledger(repo) as fh:
         try:
             fh.seek(0)
@@ -1926,7 +1927,13 @@ def _put_back(repo: Path, data: bytes) -> bool:
                 return False
             both: bytes = _both(raw, own)
             try:
-                new, said = _repair_lines(_rows(both), "rk")
+                rows: list[tuple[int, dict[str, object]]] = _rows(both)
+                adds: set[str] = {
+                    line_key(e)[:ON_HEX] for _, e in rows if e.get("ev") == "add"
+                }
+                if any(k not in adds for x in own for k in _on(json.loads(x)).values()):
+                    raise LedgerError(REPLACED)
+                new, said = _repair_lines(rows, "rk")
                 both += _line_bytes(both, new)
                 state: dict[str, Entry] = fold(_parse(both))
             except LedgerError:
