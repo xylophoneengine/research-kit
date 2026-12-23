@@ -1729,10 +1729,11 @@ def test_concurrent_sync() -> None:
             )
             for k in range(1, WORKERS + 1)
         ]
-        ends: list[tuple[int, str]] = [
-            (p.returncode, out + err) for p in procs for out, err in [p.communicate()]
+        # apart: on a slow machine rk says on stderr that it waits for the lock
+        ends: list[tuple[int, str, str]] = [
+            (p.returncode, out, err) for p in procs for out, err in [p.communicate()]
         ]
-        assert all(code == 0 for code, _ in ends), ends
+        assert all(code == 0 for code, _, _ in ends), ends
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             assert not rkindex.is_memory(con)
@@ -1742,7 +1743,7 @@ def test_concurrent_sync() -> None:
             marks: int = con.execute("SELECT count(*) FROM shown").fetchone()[0]
             # a mark may lose a lock race or land in a memory fallback
             assert 0 < marks <= WORKERS * ROUNDS, (marks, ends)
-            fell: int = sum(int(out) for _, out in ends)
+            fell: int = sum(int(out) for _, out, _ in ends)
             print(f"  ({marks} of {WORKERS * ROUNDS} marks kept, {fell} opens "
                   "fell back to memory)")
         finally:
