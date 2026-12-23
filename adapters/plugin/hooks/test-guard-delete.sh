@@ -81,7 +81,7 @@ ask() { # ask <tool_name> <agent_id> <cwd> <command>: sets GOT, the verdict, and
   local out="" raw="" ms mark=c
   state
   if [ "$ST" = "$ST0" ]; then
-    printf '%s\0' "$1" "$2" "$3" "${CLAUDE_PROJECT_DIR-}" "$4" >&8
+    printf '%s\0' "$1" "$2" "$3" "${CLAUDE_PROJECT_DIR-}" "$BOTH" "$4" >&8
     { IFS= read -r -d '' -t 30 GOT && IFS= read -r -d '' -t 30 WHY &&
       IFS= read -r -d '' -t 30 ms && IFS= read -r -d '' -t 30 raw; } <&9 ||
       dead "died or gave no answer in 30 s at: ${4:0:60}"

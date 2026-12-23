@@ -1,10 +1,11 @@
 """The one process of test-guard-delete.sh (T-584): `rk hook pre-tool` for its rows,
 without a jq, bash, Python and jq started for each. `python3 -I test-guard-server.py
-<rk.py>`, in the environment of the suite. A request on stdin is five fields, each ended
-by a NUL byte: tool_name, agent_id, cwd, CLAUDE_PROJECT_DIR, command. The answer is
-four: verdict, reason, CPU milliseconds, the hook's output. Each request loads hook.py
-anew, so it starts as a new process does: no module variable stays from the row before,
-and the environment is the start's plus this row's CLAUDE_PROJECT_DIR."""
+<rk.py>`, in the environment of the suite. A request on stdin is six fields, each
+ended by a NUL byte: tool_name, agent_id, cwd, CLAUDE_PROJECT_DIR, both, command. The
+answer is four: verdict, reason, CPU milliseconds, the hook's output (empty unless
+`both`: bash reads a pipe byte by byte, which is slow on Windows). Each request loads
+hook.py anew, so it starts as a new process does: no module variable stays from the row
+before, and the environment is the start's plus this row's CLAUDE_PROJECT_DIR."""
 
 from __future__ import annotations
 
@@ -40,12 +41,12 @@ def requests() -> Iterator[list[str]]:
     """The requests on stdin, up to its end."""
     buf: bytes = b""
     while True:
-        while buf.count(b"\0") < 5:
+        while buf.count(b"\0") < 6:
             chunk: bytes = os.read(0, 1 << 16)
             if not chunk:
                 return
             buf += chunk
-        *fields, buf = buf.split(b"\0", 5)
+        *fields, buf = buf.split(b"\0", 6)
         yield [f.decode("utf-8", "replace") for f in fields]
 
 
@@ -66,7 +67,7 @@ def main(rk_py: str) -> None:
     start_env.setdefault("RK_HARNESS", "claude-code")  # the launcher's default
     answers = sys.stdout.buffer
     with tempfile.TemporaryFile(buffering=0) as given:  # the hook reads a real fd
-        for tool, agent, cwd, project, command in requests():
+        for tool, agent, cwd, project, both, command in requests():
             data: dict[str, object] = {"tool_input": {"command": command}}
             data.update({"tool_name": tool} if tool else {"cwd": cwd})
             if agent:
@@ -96,7 +97,7 @@ def main(rk_py: str) -> None:
                 hook: dict[str, str] = json.loads(out).get("hookSpecificOutput", {})
                 verdict = hook.get("permissionDecision", "none")
                 reason = hook.get("permissionDecisionReason", "")
-            for part in (verdict, reason, str(ms), out):
+            for part in (verdict, reason, str(ms), out if both else ""):
                 answers.write(part.encode("utf-8", "replace") + b"\0")
             answers.flush()
 
