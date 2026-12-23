@@ -28,8 +28,6 @@ ROOT: Path = Path(__file__).resolve().parents[1]
 FOLDERS: tuple[str, ...] = ("adapters", "plugins", "scripts", "src")  # as the gate
 GATE_TEST: str = "scripts/test-release-check.sh"
 LIMIT_S: int = 1800  # a suite's time limit; two need over 600 s on GitHub's Windows
-# 200 s on a Mac, and each of its many rows starts several programs
-LONGER: dict[str, int] = {"adapters/plugin/hooks/test-guard-delete.sh": 3000}
 LINES: int = 60  # the list's lines per suite
 WIDTH: int = 500  # characters per line of an error: its start and its end
 FENCE: str = "`" * 8  # longer than any fence in a suite's output
@@ -77,7 +75,7 @@ def run_suite(suite: str) -> tuple[str, int | None, int, str]:
         )
         rc: int | None
         try:
-            rc = p.wait(LONGER.get(suite, LIMIT_S))
+            rc = p.wait(LIMIT_S)
         except subprocess.TimeoutExpired:
             rc = None
             if sys.platform == "win32":  # with the programs it started
