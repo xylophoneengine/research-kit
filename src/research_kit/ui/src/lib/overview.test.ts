@@ -158,6 +158,8 @@ test("a result that was not checked says so on the folded line too (B7)", () => 
   const said = { text: "Nobody looked.", ids: [], verdict: "" };
   expect(warnings(chapter({ checked: "not checked", result: [said] }), 0)).toEqual(["not checked"]);
   expect(warnings(chapter({ checked: "yes", result: [said] }), 0)).toEqual([]);
+  // the line shows another sentence than the result, for example the reason
+  expect(warnings(chapter({ checked: "not checked", result: [said] }), -1)).toEqual([]);
 });
 
 test("check again: the changed record stands at its sentence; an unknown line is shown whole", () => {

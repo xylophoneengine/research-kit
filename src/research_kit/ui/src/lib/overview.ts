@@ -218,7 +218,7 @@ export function warnings(c: Chapter, i: number): string[] {
   const verdict = c.result[i]?.verdict;
   return [
     ...(verdict && verdict !== "supported" ? [verdict] : []),
-    ...(c.checked === "not checked" ? [c.checked] : []),
+    ...(i >= 0 && c.checked === "not checked" ? [c.checked] : []),
     ...(again(c, i) ? ["check again"] : []),
   ];
 }
