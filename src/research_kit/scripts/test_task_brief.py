@@ -315,6 +315,157 @@ def test_the_brief_passes_rk_brief_check() -> None:
         )
         assert p.returncode == 0, (harness, p.stdout)
         assert text.count("\nTASK: ") == 1 and "T-2" not in text.split("NOT IN")[0]
+        # no note on the brief's own lines; only the task's CHECK, which the guard
+        # refuses, may get one
+        assert all(
+            x.startswith(NOTED + "`python3 -m unittest`")
+            for x in p.stdout.splitlines()
+            if x.startswith("note: ")
+        ), (harness, p.stdout)
+
+
+# ---- the warning about commands the guard would refuse (T-604) ----------------------
+
+
+NOTED: str = "note: a teammate's guard will refuse this line of the brief: "
+
+
+def check(r: Path, body: str, task: str = "T-1") -> subprocess.CompletedProcess[str]:
+    """rk brief-check of a brief naming `task`, with `body` below."""
+    return subprocess.run(
+        [sys.executable, "-I", str(RK), "brief-check", "--repo", str(r)],
+        input=f"DELIVERABLE: x\nTASK: {task}\n\n{body}\n", capture_output=True,
+        text=True, check=False, timeout=60,
+        env={**os.environ, "HOME": str(TMP), "RK_HARNESS": "claude-code"},
+    )
+
+
+def noted(r: Path, body: str) -> list[str]:
+    p: subprocess.CompletedProcess[str] = check(r, body)
+    assert p.returncode == 0 and p.stderr == "", (p.returncode, p.stdout, p.stderr)
+    return [x for x in p.stdout.splitlines() if x.startswith("note: ")]
+
+
+def fence(line: str, mark: str = "sh") -> str:
+    return f"```{mark}\n{line}\n```"
+
+
+def test_brief_check_warns_of_a_refused_command() -> None:
+    r: Path = repo("warns")
+    p: subprocess.CompletedProcess[str] = check(r, fence("cd x && python3 y.py"))
+    started, note = p.stdout.splitlines()  # rc and the started line as ever
+    assert (p.returncode, started) == (0, "started T-1: build the demo"), p.stdout
+    assert note.startswith(NOTED + "`cd x && python3 y.py` ("), note
+    assert note.endswith("); see `rk guide helper`"), note
+    assert status_of(r, "T-1") == "running"
+    # a reason that only repeats the line is left out
+    short: str = f"{NOTED}`curl -s u`; see `rk guide helper`"
+    assert noted(r, fence("curl -s u")) == [short]
+    for body in (
+        fence("curl -s https://example.org/a"),
+        fence("python3 scripts/search.py"),  # a script in the project folder
+        fence("curl -s https://example.org/a", ""),  # no mark
+        fence("$ curl -s https://example.org/a", "console"),
+        fence("X=1 curl -s https://example.org/a", "bash"),
+        fence("cd sub && make", "shell"),
+        fence("curl -s https://example.org/a", "zsh"),
+        "  " + fence("curl -s u").replace("\n", "\n  "),  # indented, as in a list
+        "CHECK: `curl -s https://example.org/a` answers",
+        # without backticks: the text up to where prose goes on
+        "CHECK: curl -s https://example.org/a",
+        "CHECK: cd sub && make, all green",
+        "CHECK: curl -s u (twice)",
+        "CHECK: curl -s u. The answer is there",
+        "CHECK: curl -s u: the answer is there",
+        # "lead" and "run" in one line do not say that the lead runs it
+        "Run this and tell the lead what it prints:\n" + fence("curl -s u"),
+        "Run these lines yourself, then message the lead:\n" + fence("curl -s u"),
+        "The lead's last run was green; do the same:\n" + fence("curl -s u"),
+        "CHECK: `curl -s u` passes; the lead runs the full gate.",
+        "CHECK: `curl -s u; true` passes; the lead runs the rest",  # a `;` in code
+    ):
+        got: list[str] = noted(r, body)
+        assert len(got) == 1 and got[0].startswith(NOTED), (body, got)
+    long: str = "curl " + "u" * 300
+    assert len(noted(r, fence(long))[0]) < 250
+
+
+def test_brief_check_is_silent_about_other_lines() -> None:
+    r: Path = repo("silent")
+    temp: str = (Path(tempfile.gettempdir()) / "t601" / "x.py").as_posix()
+    for body in (
+        fence(f"python3 {temp}"),
+        fence(f"python3 {temp} | head -5"),
+        "CHECK: `rk find x`",
+        fence("python3 <temp folder>/search.py"),
+        fence("curl -s <url>"),
+        fence("curl -s ... | head"),
+        fence("# curl -s https://example.org/a"),
+        "Never run `curl -s https://example.org/a` by hand.",  # prose, not CHECK:
+        "CHECK: tests green\n\nThen `curl -s https://example.org/a`.",
+        "CHECK: tests green\nReport (required) -> r.md: `curl -s https://example.org/a`",
+        "CHECK: the answer is there:\n`curl -s u`",  # only the CHECK: line itself
+        fence("curl -s https://example.org/a", "python"),
+        fence("nosuchprogram-t601 --x"),
+        fence("make sure it's green", ""),  # unreadable: a sentence, not a command
+        fence("sh -c '\ncurl -s u\n'"),  # the inside of a quoted text is no line
+        "The lead runs this:\n\n" + fence("curl -s https://example.org/a"),
+        "CHECK: tests green; `curl -s u` is run by the lead after the commit.",
+        "Hand these to the lead as plain lines:\n" + fence("curl -s u"),
+        "The lead will run these:\n" + fence("curl -s u"),
+        "Lines which the lead then runs:\n" + fence("curl -s u"),
+        fence("cat > <folder>/x.txt <<'E'\ncurl -s u\nE"),  # below a skipped line
+        fence("nosuchprogram-t601 \\\ncurl -s u"),
+        "CHECK: curl -s u (the lead runs it)",
+        "CHECK: tests green; make sure the docs agree",  # plain: the first clause
+        "CHECK: the suites with `bash` and `curl`",  # one word orders nothing
+        "CHECK: curl, as before",
+    ):
+        assert noted(r, body) == [], body
+    (r / "pm" / "config.json").write_text('{"sandbox": "off"}\n')
+    assert noted(r, fence("curl -s https://example.org/a")) == []
+
+
+def test_brief_check_names_three_lines_and_counts_the_rest() -> None:
+    r: Path = repo("many")
+    lines: str = "\n".join(f"curl -s u{n}" for n in (1, 2, 3, 3, 4, 5))
+    got: list[str] = noted(r, fence(lines))
+    assert len(got) == 4 and got[3] == "note: +2 more", got
+
+
+def test_brief_check_does_not_judge_what_follows_a_heredoc() -> None:
+    r: Path = repo("heredoc")
+    assert noted(r, fence("curl -K - <<'E'\ncurl -s u\nE")) == []
+    got: list[str] = noted(r, fence('curl -d "a<<b" u\ncurl -s u'))  # no heredoc
+    assert len(got) == 2, got
+
+
+def test_a_fault_in_the_warning_never_fails_the_check() -> None:
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(
+        "rk_ledger_t604", HERE / "ledger.py"
+    )
+    assert spec is not None and spec.loader is not None
+    led: Any = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = led
+    spec.loader.exec_module(led)
+
+    def fail(_: Path) -> bool:
+        raise ValueError("embedded null character in path")
+
+    led.sandbox_off = fail
+    assert led._guard_notes(fence("curl -s u"), TMP) == []
+    del sys.modules[spec.name]
+
+
+def test_a_refused_brief_gets_no_warning_and_append_gets_one() -> None:
+    r: Path = repo("warn-rc", [event(3, "T-2", "task", "done", "done", "S-1", NOTE)])
+    p: subprocess.CompletedProcess[str] = check(r, fence("curl -s u"), "T-2")
+    assert p.returncode == 2 and "note: " not in p.stdout, p.stdout
+    extra: Path = TMP / "warn-append.txt"
+    extra.write_text(fence("curl -s u") + "\n", encoding="utf-8")
+    p = run(["task-brief", "T-1", "--to", "sr2", "--append", str(extra)], r)
+    assert p.returncode == 0 and NOTED in p.stdout, p.stdout
+    assert p.stdout.splitlines()[-1].endswith("sr2-brief-T-1-r1.md"), p.stdout
 
 
 # ---- refusals ----------------------------------------------------------------------

@@ -4348,7 +4348,8 @@ def _brief_check(
     root: str, text: str, sid: str, lead: str = "", follow_up: bool = False
 ) -> int:
     """`rk brief-check` of the brief `text` in `root` as session `sid` (the brief
-    guards of Claude Code, Codex and opencode): no output when it passes; else a deny,
+    guards of Claude Code, Codex and opencode): no output when it passes, but for
+    rk's `note: ` lines, added as context; else a deny,
     starting with `lead` when given (Codex: rk's text speaks of TASK: lines it never
     sees): rk refused, rk is missing (R5: the brief cannot be checked) or rk did not
     answer (fails closed, as with rk missing: D-284; crit1 m1). With `follow_up`
@@ -4365,8 +4366,11 @@ def _brief_check(
                 f"A team brief is checked by rk brief-check; {_late()}, so the brief "
                 f"is refused; send it again once rk answers. {_slow_rk()}"
             )
-        elif rc == 0:
-            return 0
+        elif rc == 0:  # T-601: rk's notes reach the lead, the brief passes
+            notes: str = "\n".join(
+                x for x in out.splitlines() if x.startswith("note: ")
+            )
+            return _context(notes) if notes else 0
         else:
             why = (
                 out.rstrip("\n")

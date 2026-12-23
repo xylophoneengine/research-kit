@@ -79,6 +79,12 @@ t none Agent prompt $'You are sr1\nDELIVERABLE: x\nTASK: T-1'
 grep -q '^status: running' <<<"$(python3 -I "$RK" show T-1 --repo "$R")" ||
   { echo "FAIL T-1 not running after a passing brief"; fail=1; }
 t none Agent prompt 'look up one fact, no brief'
+# T-601: a command the guard would refuse a teammate: the brief passes, the lead is told
+said() { jq -n --arg v "$1" '{tool_name:"Agent",tool_input:{prompt:$v}}' | "$BASH" "$G" |
+  jq -r '.hookSpecificOutput | (.permissionDecision // "no decision") + ": " + (.additionalContext // "")'; }
+case "$(said $'DELIVERABLE: x\nTASK: T-1\n```sh\ncurl -s u\n```')" in
+  "no decision: note: a teammate's guard will refuse this line of the brief: \`curl -s u\`; see "*) ;;
+  *) echo "FAIL a brief with a refused command: no note to the lead"; fail=1;; esac
 t none SendMessage message 'DONE, report at r.md'
 tj none SendMessage '{"to":"sr1","message":{"type":"shutdown_request"}}'
 t none Edit file_path "$R/pm/README.md"

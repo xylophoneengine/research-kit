@@ -56,8 +56,10 @@ teammate), the scratch folder `<lead's scratch folder>/<name>/`, and the brief
 appends below. Write them into a file once with your file tool and pass it as
 `--append <file>`: one rk call, no shell append, no `$(...)` to find the path.
 An npm or vitest CHECK names the
-absolute folder to run it in (`npm --prefix <abs ui folder> test`), never the
-repo root: a run from the root leaves its cache there.
+absolute folder to run it in
+(`rk run -C <task worktree> -- npm --prefix <abs ui folder> test`, the form a
+helper's guard lets through), never the repo root: a run from the root leaves its
+cache there.
 
 Send it (via {{SPAWN}} or {{MESSAGE}}) as the brief file's text. The brief guard
 (`rk caps`) runs `rk brief-check` on a brief (a message with a `DELIVERABLE:`

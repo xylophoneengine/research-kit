@@ -8298,6 +8298,97 @@ def _cmd_teardown(a: argparse.Namespace) -> int:
     return 1 if n["failed"] else 0
 
 
+SHELL_FENCE_RE: re.Pattern[str] = re.compile(r"[ \t]*```[ \t]*([^`\s]*)")
+# `<path>`, `...`: a line to fill in (`sort <in >out` is none: a space before `>`)
+PLACEHOLDER_RE: re.Pattern[str] = re.compile(r"<\w(?:[^<>]*[^<>\s])?>|\.\.\.|…")
+
+
+def _leads_own(line: str) -> bool:
+    """`line` says the lead runs it; "tell the lead what it prints" does not."""
+    said: str = r"\blead (?:will |then )?runs?\b|\brun by the lead\b|\bto the lead as\b"
+    return re.search(said, line, re.I) is not None
+
+
+def _brief_commands(text: str) -> list[list[str]]:
+    """What a brief orders to run, as blocks of lines: each shell block (or one
+    without a mark) and, of each CHECK: line, the `inline code` of more than one
+    word (a line without any: its words up to where prose goes on); not a block
+    below a line, or a `;` clause of a CHECK: line, that says the lead runs it."""
+    blocks: list[list[str]] = []
+    fenced: bool = False
+    judged: bool = False
+    above: str = ""  # the last line with text outside a block
+    for line in text.splitlines():
+        m: re.Match[str] | None = SHELL_FENCE_RE.match(line)
+        if fenced:
+            if m and not m[1]:
+                fenced = False
+            elif judged:
+                blocks[-1].append(line.strip().removeprefix("$ "))
+        elif m:
+            fenced = True
+            marks: tuple[str, ...] = ("", "sh", "bash", "zsh", "shell", "console")
+            judged = m[1].lower() in marks and not _leads_own(above)
+            if judged:
+                blocks.append([])
+        elif line.strip():
+            above = line
+            if not line.startswith("CHECK:"):
+                continue
+            # clauses, cut at a `;` that is not inside code
+            for n, clause in enumerate(re.findall(r"(?:`[^`]*`|[^;])+", line[6:])):
+                if _leads_own(clause):
+                    continue
+                found: list[str] = re.findall(r"`([^`]+)`", clause)
+                if not n and "`" not in line:
+                    prose: str = r" \(|: |(?<![.\s])[.,](?: |$)"
+                    found = re.split(prose, clause.strip())[:1]
+                blocks.extend([c] for c in found if len(c.split()) > 1)
+    return blocks
+
+
+def _guard_notes(text: str, repo: Path) -> list[str]:
+    """T-604: a note for each command of the brief that the teammate-line guard
+    would refuse, judged by the guard's own function (hook._team_why); three at
+    most, then their count. A warning only: whatever fails, there is none."""
+    hits: dict[str, str] = {}
+    try:
+        if sandbox_off(repo):
+            return []
+        hook: ModuleType = LOAD[0]("rk_hook", "hook.py")
+        for block in _brief_commands(text):
+            for line in block:
+                words: list[str] = line.split()
+                while words and hook.ASSIGN.match(words[0]):
+                    del words[0]
+                # prose, output, comments: no program (or cd) comes first
+                if (
+                    not words
+                    or PLACEHOLDER_RE.search(line)
+                    or not (words[0] == "cd" or shutil.which(words[0]))
+                ):
+                    if "<<" in line or line.endswith("\\"):
+                        break  # what follows belongs to this line
+                    continue
+                part: str = hook._team_why(line, str(repo), str(repo))
+                if part == "a part the guard cannot read":
+                    break  # an open quote or heredoc: what follows may be inside it
+                if part:
+                    hits[hook._team_cut(line.split())] = part
+                if line.endswith("\\"):
+                    break  # what follows belongs to this line
+    except Exception:  # a warning never makes the brief check fail
+        return []
+    notes: list[str] = [
+        "note: a teammate's guard will refuse this line of the brief: "
+        f"{cut}{'' if part == cut else f' ({part})'}; see `rk guide helper`"
+        for cut, part in list(hits.items())[:3]
+    ]
+    if len(hits) > 3:
+        notes.append(f"note: +{len(hits) - 3} more")
+    return notes
+
+
 def _cmd_brief_check(a: argparse.Namespace) -> int:
     """Hook gate: rc 0 pass (open tasks named on TASK: lines -> running), 2 refuse.
 
@@ -8305,6 +8396,7 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
     --follow-up (a message to a worker, DB-242, D-499): the same refusals; an open
     task starts as usual, a staged or running one is checked and not moved.
     T-422: `rk brief-check FILE` reads the brief from FILE, else from stdin.
+    T-601: a brief that passes gets the notes of _guard_notes.
     """
     if a.file is not None:
         try:
@@ -8386,7 +8478,7 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
             "line are not checked."
         )
         return 2
-    for line in out:
+    for line in out + _guard_notes(text, repo):
         print(line)
     return 0
 
