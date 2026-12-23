@@ -543,6 +543,11 @@ git commit -qm 'dev: release state'
 bump 0.1.1
 commit notes.txt 'dev work' 'dev: work'
 T0="$(git rev-parse 'HEAD^{tree}')"
+git checkout -q -B unlinked devrel # before the link the range has no boundary
+printf 'rule one, unlinked\n' >>"$TPL/AGENTS.md"
+git commit -qam 'template: no new stamp'
+expect 1 'FAIL .*AGENTS.md changed but its stamp' 'no common history: the stamp rule compares with origin/main' gate
+git checkout -q devrel
 git merge -q --allow-unrelated-histories -s ours origin/main -m 'dev: link main and dev'
 expect 0 "^$T0\$" 'linking main and dev changes no file' git rev-parse 'HEAD^{tree}'
 expect 0 'release_check: 3 commits \(origin/main\.\.HEAD\)' 'dev: the default range is origin/main..HEAD' gate

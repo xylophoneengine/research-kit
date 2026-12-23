@@ -5,8 +5,7 @@
 # Default range: what a push of this branch to its upstream would send
 # (@{upstream}..HEAD); without an upstream origin/main..HEAD, the commits since
 # the last release (a release is a merge commit from dev on main plus a tag,
-# D-693). --all: all history of HEAD, whatever the default; it has no range
-# boundary, so the stamp rule has no base and checks nothing.
+# D-693). --all: all history of HEAD, whatever the default.
 # The pre-push hook (scripts/githooks/pre-push) passes exactly the pushed range.
 # Checks, in order:
 #   1. version: all three plugin.json of research-kit (adapters/plugin/.claude-plugin,
@@ -18,7 +17,8 @@
 #      skips this bump rule, says so in one line and writes no stamp; all else runs
 #   2. stamp: a changed template file with a stamp line has a new stamp, compared
 #      with the newest commits the range builds on (the last release, not an
-#      older commit that a merged branch started from)
+#      older commit that a merged branch started from); a range that builds on
+#      none (--all, a branch that shares no history): with origin/main
 #   3. size: the AGENTS.md of each setup (git policy, mode, pm) is at most 24,576
 #      bytes (D-295); checked in 6a, here only that the template is there
 #   4. the plugin holds no core file (skills/research-kit/{scripts,template,ui})
@@ -195,6 +195,7 @@ stamp() { # <rev:path> -> stamp line, or nothing
 # older one, against which the stamp of this release is no news
 bases="$(git rev-list --boundary "$@" | sed -n 's/^-//p')"
 [ -z "$bases" ] || bases="$(git merge-base --independent $bases)"
+[ -n "$bases" ] || bases=origin/main
 for base in $bases; do
   for f in $(git diff --name-only "$base" "$tip" -- "$tpl"); do
     new="$(stamp "$tip:$f")"

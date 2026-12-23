@@ -123,7 +123,8 @@ commit that wrote a line. The short list of releases is the tags:
    `git reset --keep origin/main`, fix on `dev`, start again.
 4. `git push origin main v<version>`: `main` and the tag in one push.
 5. With `dev` checked out: `git merge --ff-only main`, then push `dev`. Both
-   branches now name the same commit: 0 ahead, 0 behind.
+   branches now name the same commit: 0 ahead, 0 behind. Git refuses when
+   something landed on `dev` since step 2: then `git merge main`.
 
 Releases up to 0.3.8 are one squashed commit each on `main`.
 
