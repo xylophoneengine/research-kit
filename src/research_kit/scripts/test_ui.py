@@ -1890,6 +1890,24 @@ def test_port_taken_by_viewer() -> None:
     assert err == same_viewer_msg(port or 0), repr(err)
 
 
+def test_port_taken_by_viewer_slow_to_answer() -> None:
+    """The first byte comes after 1.3 s: PROBE_SECONDS alone says how long we wait."""
+    real: Callable[[Path], dict[str, object]] = ui.payload
+
+    def late(repo: Path) -> dict[str, object]:
+        time.sleep(1.3)
+        return real(repo)
+
+    with running(TWO) as (repo, dist, base):
+        port: int | None = urlsplit(base).port
+        ui.DIST = dist
+        with patched(payload=late, PROBE_SECONDS=20):
+            rc, err = call_main(
+                ["--repo", str(repo), "--port", str(port), "--no-open"]
+            )
+    assert rc == 1 and err == same_viewer_msg(port or 0), err
+
+
 def test_port_taken_by_viewer_of_other_repo() -> None:
     with running(TWO) as (repo, dist, base), tmpdir() as tmp2:
         port: int | None = urlsplit(base).port

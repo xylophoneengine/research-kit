@@ -908,8 +908,8 @@ def _is_viewer_of(port: int, repo: Path) -> bool:
     200 whose body starts with the exact bytes our own payload() would start
     with for this repo (`{"repo": "<str(repo)>"` then `,` or `}`). A raw socket,
     so no redirect is followed and the one deadline (PROBE_SECONDS, checked
-    between reads, per-operation timeout <= 1 s) also covers a holder that
-    drips header bytes. Any failure is False."""
+    between reads, each waits at most for what is left of it) also covers a holder
+    that drips header bytes. Any failure is False."""
     want: bytes = b'{"repo": ' + json.dumps(str(repo)).encode()
     req: bytes = (
         f"GET /api/ledger HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode()
@@ -923,7 +923,7 @@ def _is_viewer_of(port: int, repo: Path) -> bool:
                 left: float = deadline - time.monotonic()
                 if left <= 0:
                     return False
-                s.settimeout(min(1.0, left))
+                s.settimeout(left)
                 chunk: bytes = s.recv(65536)
                 if not chunk:
                     break
