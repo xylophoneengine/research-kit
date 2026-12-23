@@ -162,6 +162,44 @@ def test_the_brief_follows_the_git_policy() -> None:
             assert got == want, f"differs from the golden:\n{got}"
 
 
+def test_the_brief_with_the_sandbox_switched_off() -> None:
+    """D-692: with "sandbox": "off" in pm/config.json the brief sends no line to rk run
+    and names no guard that refuses it; it says what decides now, what no longer holds
+    a command back, and keeps how files are changed. Every other line stays."""
+    policies: tuple[str, ...] = ("orchestrator commits", "user commits")
+    for harness in ("claude-code", "codex", "none", "opencode", "vibe"):
+        for n, policy in enumerate(policies):
+            agents: str = AGENTS.format(policy)
+            on: str = brief_text(repo(f"box-on-{harness}-{n}", agents=agents), harness)
+            r: Path = repo(f"box-off-{harness}-{n}", agents=agents)
+            (r / "pm" / "config.json").write_text('{"sandbox": "off"}\n')
+            off: str = brief_text(r, harness)
+            for gone in ("`rk run -", "In any rk run", "What rk run refuses",
+                         "the guard lets you run directly only", "rk:sandbox"):
+                assert gone not in off, (harness, policy, gone, off)
+                assert gone in on or gone == "rk:sandbox", (harness, policy, gone)
+            assert "enforces this" not in off, (harness, policy, off)
+            for kept in ("sandbox off in this repo","`rk run` starts nothing",
+                         "own permission check decides", "Never push, commit or install",
+                         "rk itself no longer stops a `git push`, `git commit`, "
+                         "`git rebase` or package install",
+                         "nothing does where the user has allowed such commands there",
+                         "deletes and ledger files are refused as before",
+                         "nothing stops a command that writes elsewhere"):
+                assert kept in off and kept not in on, (harness, policy, kept, off)
+            assert "the repo's own test and lint commands" in off, (harness, policy)
+            shared: list[str] = [
+                x for x in on.splitlines()
+                if "rk run" not in x and "enforces this" not in x
+            ]
+            lines: list[str] = off.splitlines()
+            assert [x for x in shared if x not in lines] == [], (harness, policy)
+            if harness != "none":
+                assert "never with a shell heredoc" in off, (harness, off)
+            if harness in ("opencode", "vibe"):
+                assert "`BLOCKED <that file's path>`" in off, (harness, off)
+
+
 def test_codex_brief_names_the_codex_way() -> None:
     """The Claude Code lines of the template (the REPORT* name rule, the Edit/Write
     tools, the Agent subagent types) stay out of the Codex brief; its own lines name

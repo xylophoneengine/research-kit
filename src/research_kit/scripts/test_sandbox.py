@@ -858,11 +858,258 @@ def test_guard_passes_one_rk_run_dash_c_line() -> None:
         assert says in hook_mod.TEAM_DENY, (says, hook_mod.TEAM_DENY)
 
 
+def test_a_temp_folder_macos_does_not_name_is_a_refusal() -> None:
+    """DB-318: inside Codex's read-only sandbox os.confstr raises (Errno 5): one
+    refusal line, no traceback, and nothing runs."""
+    if sys.platform != "darwin":
+        return
+    main, wt, out = worktree()
+    real: Callable[..., str | None] = os.confstr
+    err: io.StringIO = io.StringIO()
+
+    def fails(name: int | str) -> str | None:
+        raise OSError(5, "Input/output error")
+
+    os.confstr = fails
+    try:
+        with contextlib.redirect_stderr(err):
+            rc: int = sb.main(["-C", str(wt), "--", *write(wt / "no.txt")])
+    finally:
+        os.confstr = real
+    says: list[str] = err.getvalue().splitlines()
+    assert rc == sb.REFUSED and len(says) == 1, (rc, says)
+    assert says[0].endswith("hand the line to the lead as a plain line."), says
+    assert not (wt / "no.txt").exists()
+
+
+# ---- D-692: "sandbox": "off" in the main checkout's pm/config.json ----------------
+
+OFF: str = '{"pm": "tracked", "sandbox": "off"}'
+ON: tuple[str, ...] = (  # "" = no file; the last is no JSON object
+    "", '{"pm": "tracked"}', '{"sandbox": "on"}', '{"sandbox": "OFF"}',
+    '{"sandbox": false}', '{"sandbox": ["off"]}', '{"sandbox": "off"', '["off"]',
+)
+
+
+def ledger_repo(tracked: bool) -> tuple[Path, Path, Path]:
+    """`worktree()` with a ledger in the main checkout; `tracked`: pm/ is in git, so
+    the worktree has a copy of it."""
+    main, wt, out = worktree()
+    (main / "pm").mkdir()
+    (main / "pm" / "ledger.jsonl").write_text("")
+    if tracked:
+        assert git(["add", "pm"], main).returncode == 0
+        assert git(["commit", "-q", "-m", "pm"], main).returncode == 0
+        branch: str = git(["branch", "--show-current"], main).stdout.strip()
+        assert git(["merge", "-q", branch], wt).returncode == 0
+    assert (wt / "pm" / "ledger.jsonl").is_file() == tracked
+    return main, wt, out
+
+
+def config(top: Path, text: str) -> None:
+    """`text` as the pm/config.json under `top`; "" takes the file away."""
+    path: Path = top / "pm" / "config.json"
+    path.unlink(missing_ok=True)
+    if text:
+        path.write_text(text)
+
+
+def guard(cwd: Path, tool: str, inp: dict[str, str], agent: str = "a1",
+          harness: str = "") -> str:
+    """What `rk hook pre-tool` says to a call in `cwd`, of a teammate or (`agent`
+    "") of the lead: "<decision>: <reason>", "" for no opinion."""
+    env: dict[str, str] = {
+        k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "RK_"))
+    }
+    env.update(HOME=str(TMP), XDG_CACHE_HOME=str(TMP / "cache"), RK_RECALL="off")
+    env.update({"RK_HARNESS": harness} if harness else {})
+    data: dict[str, object] = {"tool_name": tool, "tool_input": inp, "cwd": str(cwd)}
+    p: subprocess.CompletedProcess[str] = subprocess.run(
+        [PY, "-I", str(HERE / "rk.py"), "hook", "pre-tool"], cwd=cwd, env=env,
+        input=json.dumps({**data, "agent_id": agent} if agent else data), text=True,
+        capture_output=True,
+    )
+    assert p.returncode == 0 and not p.stderr, p
+    said: dict[str, str] = (
+        json.loads(p.stdout)["hookSpecificOutput"] if p.stdout else {}
+    )
+    if "permissionDecision" not in said:
+        return ""
+    return f"{said['permissionDecision']}: {said['permissionDecisionReason']}"
+
+
+def test_switched_off_rk_run_starts_nothing() -> None:
+    """Off: exit 126 and one line that names the file, on any system, with -C, in the
+    worktree and in the main checkout; the worktree's own copy of the file has no say,
+    and any other value leaves the sandbox on."""
+    for tracked in (True, False):
+        main, wt, out = ledger_repo(tracked)
+        made: Path = wt / "made.txt"
+        config(main, OFF)
+        for args, cwd in ((["-C", str(wt)], out), ([], wt), ([], main)):
+            p: subprocess.CompletedProcess[str] = rk_run(
+                [*args, "--", *write(made)], cwd
+            )
+            assert p.returncode == sb.REFUSED and not made.exists(), (args, cwd, p)
+            (line,) = p.stderr.splitlines()
+            assert "switched off" in line and "pm/config.json" in line, line
+            assert "by itself" in line and "to the lead" not in line, line
+        if not SANDBOXED:
+            continue
+        for text in ON:
+            config(main, text)
+            if tracked:
+                config(wt, OFF)
+            p = rk_run(["-C", str(wt), "--", *write(made)], out)
+            assert p.returncode == 0 and made.exists(), (tracked, text, p)
+            made.unlink()
+        if tracked:  # no ledger in the main checkout: the copy still has no say
+            (main / "pm" / "ledger.jsonl").unlink()
+            p = rk_run(["-C", str(wt), "--", *write(made)], out)
+            assert p.returncode == 0 and made.exists(), p
+
+
+def test_switched_off_a_teammates_line_goes_to_the_tool() -> None:
+    """Off: the guard has no opinion on a line it refuses only for being more than a
+    read, a test or an rk command. On (any other value, or only the worktree's own
+    copy says off) it refuses it."""
+    lines: tuple[str, ...] = (
+        "python3 plot.py", "cat a.txt > b.txt", "cd sub && make", "sed -i s/a/b/ f",
+        "echo $(date)", "uv run pytest | tee log",
+    )
+    for tracked in (True, False):
+        main, wt, _ = ledger_repo(tracked)
+        for cwd in (main, wt):
+            config(main, OFF)
+            for cmd in lines:
+                said: str = guard(cwd, "Bash", {"command": cmd})
+                assert said == "", (tracked, cwd, cmd, said)
+            for text in ON:
+                config(main, text)
+                if tracked:
+                    config(wt, OFF)
+                said = guard(cwd, "Bash", {"command": lines[0]})
+                assert said.startswith("deny: Hand it to the lead"), (cwd, text, said)
+
+
+def push_commit_install(kind: str, lines: tuple[str, ...]) -> None:
+    """Each teammate line of `kind` is refused with the switch on and reaches the
+    agent tool's own check (no opinion of the guard) with it off."""
+    main, wt, _ = ledger_repo(True)
+    for cwd in (main, wt):
+        for cmd in lines:
+            config(main, "")
+            said: str = guard(cwd, "Bash", {"command": cmd})
+            assert said.startswith("deny: Hand it to the lead"), (kind, cmd, said)
+            config(main, OFF)
+            said = guard(cwd, "Bash", {"command": cmd})
+            assert said == "", (kind, cmd, said)
+
+
+def test_switched_off_a_push_goes_to_the_tool() -> None:
+    push_commit_install("push", ("git push", "git push --force origin main"))
+
+
+def test_switched_off_a_commit_goes_to_the_tool() -> None:
+    push_commit_install(
+        "commit", ("git commit -m 'T-1: x'", "git commit --amend", "git rebase main")
+    )
+
+
+def test_switched_off_an_install_goes_to_the_tool() -> None:
+    push_commit_install("install", ("pip install x", "uv sync", "npm install x"))
+
+
+def test_switched_off_every_other_rule_holds() -> None:
+    """Off: a teammate's delete, lost work, ledger write, waste.sh, unreadable line
+    and ledger-only commit get the same refusal as on, and the lead's lines the same
+    answer."""
+    main, wt, _ = ledger_repo(True)
+    (main / "f.txt").write_text("a")
+    assert git(["add", "f.txt"], main).returncode == 0
+    assert git(["commit", "-q", "-m", "f"], main).returncode == 0
+    (main / "f.txt").write_text("b")
+    kept: tuple[str, ...] = (
+        "rm -rf build", "find . -name '*.pyc' -delete", "git clean -fd",
+        "git reset --hard", "git stash drop", "git checkout -- f.txt",
+        "git worktree remove ../wt", "git branch -D t/T-1", "rk teardown T-1 --run",
+        "echo x > pm/ledger.jsonl", "sed -i s/a/b/ pm/STATUS.md",
+        "bash waste.sh sr1 why f.txt", "echo 'open",
+        "python3 -c 'import shutil; shutil.rmtree(\"x\")'",
+    )
+    lead: tuple[str, ...] = (
+        *kept, "python3 plot.py", "git push", "git commit -m x", "ls",
+        "echo x > pm/config.json",
+    )
+    said: dict[str, list[str]] = {}
+    for text in ("", OFF):
+        config(main, text)
+        said[text] = [guard(main, "Bash", {"command": c}) for c in kept] + [
+            guard(main, "Bash", {"command": c}, agent="") for c in lead
+        ]
+        for tool, path in (("Edit", "ledger.jsonl"), ("Write", "STATUS.md")):
+            said[text].append(guard(main, tool, {"file_path": str(main / "pm" / path)}))
+    for cmd, one in zip(kept, said[OFF]):
+        assert one.startswith("deny: "), (cmd, one)
+        assert "read-only list" not in one, (cmd, one)
+    assert all(x.startswith("deny: ") for x in said[OFF][-2:]), said[OFF][-2:]
+    assert said[OFF] == said[""], [
+        x for x in zip(said[""], said[OFF]) if x[0] != x[1]
+    ]
+    (main / "pm" / "ledger.jsonl").write_text("\n")  # a commit of the ledger alone
+    assert git(["add", "pm/ledger.jsonl"], main).returncode == 0
+    one = guard(main, "Bash", {"command": "git commit -m x"})
+    assert one == f"deny: {hook_mod.COMMIT_DENY}", one
+
+
+def test_a_teammate_never_writes_the_config() -> None:
+    """The switch is the user's: a teammate's file tools never write pm/config.json
+    (the refusal names the user), on or off; the lead's do. In the shell the
+    teammate-line rule refuses it while the switch is on."""
+    main, wt, out = ledger_repo(True)
+    (out / "link.json").symlink_to(main / "pm" / "config.json")
+    paths: tuple[Path, ...] = (
+        main / "pm" / "config.json", main / "pm" / "x" / ".." / "Config.json",
+        wt / "pm" / "config.json", out / "link.json",
+    )
+    for text in ('{"pm": "tracked"}', OFF):
+        config(main, text)
+        for path in paths:
+            for tool, key, harness in (
+                ("Edit", "file_path", ""), ("Write", "file_path", ""),
+                ("MultiEdit", "file_path", ""), ("edit", "filePath", "opencode"),
+                ("write", "path", "opencode"),
+            ):
+                said: str = guard(wt, tool, {key: str(path)}, harness=harness)
+                assert said.startswith("deny: ") and "the user" in said, (path, said)
+                said = guard(wt, tool, {key: str(path)}, "", harness)
+                assert said == "", (tool, path, said)
+        patch: str = (
+            "*** Begin Patch\n*** Update File: pm/config.json\n@@\n-a\n+b\n"
+            "*** End Patch\n"
+        )
+        for tool, harness in (("apply_patch", "codex"), ("patch", "opencode")):
+            said = guard(main, tool, {"command": patch}, harness=harness)
+            assert said.startswith("deny: ") and "the user" in said, (tool, said)
+            assert guard(main, tool, {"command": patch}, "", harness) == "", tool
+        other: str = str(main / "config.json")  # not rk's file
+        assert guard(main, "Write", {"file_path": other}) == ""
+    config(main, "")
+    for cmd in ("echo x > pm/config.json", "cp /tmp/c.json pm/", "tee pm/config.json"):
+        assert guard(main, "Bash", {"command": cmd}).startswith("deny: "), cmd
+
+
 # the tests that run where rk run has no sandbox (Windows)
 ON_ANY_OS: tuple[Callable[[], None], ...] = (
     test_usage, test_refuses_on_other_os, test_temp_only_run_outside_a_task_worktree,
     test_dash_c_refuses_what_is_no_task_worktree,
     test_guard_passes_one_rk_run_line_only, test_guard_passes_one_rk_run_dash_c_line,
+    test_switched_off_rk_run_starts_nothing,
+    test_switched_off_a_teammates_line_goes_to_the_tool,
+    test_switched_off_a_push_goes_to_the_tool,
+    test_switched_off_a_commit_goes_to_the_tool,
+    test_switched_off_an_install_goes_to_the_tool,
+    test_switched_off_every_other_rule_holds,
 )
 
 

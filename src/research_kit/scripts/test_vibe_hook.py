@@ -516,6 +516,9 @@ def test_relative_and_home_paths() -> None:
             for child in (False, True):
                 assert "written only by the ledger tool" in why(
                     call(r, tool, {"file_path": path}, child)), (tool, path, child)
+        conf: dict[str, Any] = {"file_path": "pm/config.json"}  # D-692: the user's
+        assert "the user decides" in why(call(r, tool, conf, True)), tool
+        assert why(call(r, tool, conf)) == "", tool
 
 
 def test_edit_uses_up_no_pointers() -> None:  # V11

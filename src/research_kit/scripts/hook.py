@@ -3045,6 +3045,8 @@ def deletes(cmd: str, powershell: bool = False) -> bool:
 # alone or piped into read-only filters (TEAM_FILTERS, D-546), get no decision: the
 # normal permission check (D-309, the hooks never allow); every other line is denied
 # with the part that broke the rule and the way out (_team_text: rk run, the lead).
+# "sandbox": "off" in the main checkout's pm/config.json ends this rule and no other
+# (D-692, _sandbox_off).
 # The PowerShell tool stays outside (D-293). The proof holds for bash and zsh (the
 # Bash tool may run either). Ceilings: a command found through a relative PATH entry
 # (., bin) after cd; config the line does not show in the session repo (git textconv,
@@ -3759,10 +3761,16 @@ def guard_delete(data: dict[str, object] | None) -> int:
         repo: str | None = _ledger_root(_project(data))
         # D-309: a proven line gets no decision either; the hooks never allow
         part: str = _team_why(cmd, repo, cwd) if repo is not None else ""
-        if part:
+        if part and repo is not None and not _sandbox_off(repo):
             return _deny(_team_text(part))
     # D-645: said to the lead alone, who commits; Vibe shows no context before a call
     return _context(why) if decision == "hint" and not agent else 0
+
+
+def _sandbox_off(repo: str) -> bool:
+    """D-692: the user switched rk's sandbox off (ledger.sandbox_off): a teammate's
+    line goes to the agent tool's own permission check. Without rk.py's loader: on."""
+    return bool(LOAD) and LOAD[0]("rk_ledger", "ledger.py").sandbox_off(Path(repo))
 
 
 def _waste_ask(cmd: str) -> str:
@@ -3875,15 +3883,18 @@ def _patch_deny(data: dict[str, object], shell: bool = False) -> bool:
     heads: list[tuple[str, str]] = PATCH_HEAD_RE.findall(_command(data))
     if _ledger_root(_project(data)) is not None:
         bases, unread = _patch_bases(data, cwd, shell)
+        team: bool = bool(heads) and _teammate(data)
         for _, path in heads:
             what: str | None = None
             for p in [os.path.join(b, path) for b in bases]:
-                what = guarded_file(p) or guarded_file(os.path.realpath(p))
+                what = guarded_file(p, team) or guarded_file(os.path.realpath(p), team)
                 if what:
                     break
             if what is None and unread and not os.path.isabs(path):
                 name: str = ntpath.basename(path)
-                what = guarded_file(f"pm/{name}") or guarded_file(f"pm/stages/s/{name}")
+                what = guarded_file(f"pm/{name}", team) or guarded_file(
+                    f"pm/stages/s/{name}"
+                )
             if what:
                 _deny(_guarded_reason(what))
                 return True
@@ -4002,10 +4013,11 @@ def codex_team_guard(data: dict[str, object] | None) -> int:
 # ---- ledger-guard -------------------------------------------------------------
 
 
-def guarded_file(file_path: str) -> str | None:
+def guarded_file(file_path: str, team: bool = False) -> str | None:
     """"ledger" for pm/ledger.jsonl or pm/STATUS.md, "notes" for the viewer
     stores pm/viewer-notes.jsonl and pm/inbox.jsonl (DF-3), "record" for
-    pm/stages/<one folder>/LEDGER.md, else None. Any case, / or \\, doubled
+    pm/stages/<one folder>/LEDGER.md, "config" for pm/config.json when `team` (a
+    teammate's file tool, D-692), else None. Any case, / or \\, doubled
     separators, . and .. components (ntpath.normpath, PureWindowsPath reads both
     separators), and the spellings Win32 resolves to the same file: trailing dots and
     spaces on a part, an NTFS stream suffix (::$DATA), the 8.3 short name
@@ -4023,6 +4035,8 @@ def guarded_file(file_path: str) -> str | None:
         return "ledger"
     if parts[-2:] in (["pm", "viewer-notes.jsonl"], ["pm", "inbox.jsonl"]):
         return "notes"
+    if team and parts[-2:] == ["pm", "config.json"]:
+        return "config"
     if len(parts) >= 4 and parts[-4:-2] == ["pm", "stages"]:
         return "record" if parts[-1] == "ledger.md" else None
     return None
@@ -4056,6 +4070,12 @@ def _with_install(text: str) -> str:
 
 
 def _guarded_text(what: str, rk: str) -> str:
+    if what == "config":
+        return (
+            "pm/config.json holds the user's settings (rk's sandbox switch is one), so "
+            "a teammate or subagent never writes it: tell the lead what should change; "
+            "the user decides."
+        )
     if what == "notes":
         return (
             "pm/viewer-notes.jsonl and pm/inbox.jsonl are written only through "
@@ -4140,6 +4160,10 @@ def ledger_guard(data: dict[str, object] | None) -> int:
         what: str | None = guarded_file(path) or (
             guarded_file(os.path.realpath(path)) if path else None
         )
+        if what is None and "config" in (
+            guarded_file(path, True), guarded_file(os.path.realpath(path), True)
+        ) and _teammate(data):
+            what = "config"
         if what:
             return _deny(_guarded_reason(what))
         # Vibe cannot show them, and the lookup would mark them as shown (C5, V11)

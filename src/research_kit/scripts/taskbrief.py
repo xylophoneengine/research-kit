@@ -164,13 +164,17 @@ def _show(ledger: ModuleType, repo: Path, tid: str) -> str:
 def render(
     template: str, harness: str, setup: dict[str, str], values: dict[str, str]
 ) -> str:
-    """`template` for the repo's `setup` (ledger.core_values, for its rk:when parts)
-    and for `harness` (guide.py: its parts, the verb forms), then each [[key]] filled
-    from `values` in one pass, so a value is never read as a token. A missing or
+    """`template` for the repo's `setup` (ledger.core_values, for its rk:when parts,
+    and `sandbox`, on or off, for its rk:sandbox parts, D-692) and for `harness`
+    (guide.py: its parts, the verb forms), then each [[key]] filled from `values` in
+    one pass, so a value is never read as a token. A missing or
     unknown git policy is `user commits`, as core section 7 says: "" would keep the
     parts of every policy, and they contradict each other."""
     guide: ModuleType = _sibling("rk_guide", "guide.py")
     text: str = guide.select_setup(template, {**setup, "git": setup["git"] or "user"})
+    text = guide.select(
+        text, "sandbox", ("on", "off"), lambda names: setup["sandbox"] in names
+    )
     return SLOT_RE.sub(lambda m: values[m.group(1)], guide.render(text, harness))
 
 
@@ -246,6 +250,7 @@ def _run(ledger: ModuleType, a: argparse.Namespace, tier: Tier) -> int:
     caps: ModuleType = _sibling("rk_caps", "caps.py")
     harness: str = caps.detect()
     setup: dict[str, str] = ledger.core_values(repo)
+    setup["sandbox"] = "off" if ledger.sandbox_off(repo) else "on"
     text: str = render(TEMPLATE.read_text(encoding="utf-8"), harness, setup, {
         "name": a.to, "role": role, "deliverable": deliverable, "task": e.id,
         "show": _show(ledger, repo, e.id), "scope": scope, "check": check,

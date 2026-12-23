@@ -171,8 +171,9 @@ def render(harness: str, note: str = "") -> str:
     return "\n".join(out) + "\n"
 
 
-def main(argv: list[str]) -> int:
-    """`rk caps`: exit 0 always; with an argument it says what it takes."""
+def main(argv: list[str], off: bool = False) -> int:
+    """`rk caps`: exit 0 always; with an argument it says what it takes. `off`: the
+    user switched rk's sandbox off here (rk.py asks ledger.sandbox_off, D-692)."""
     if argv:
         print("usage: rk caps  (RK_HARNESS names the tool; else it is detected)")
         return 0
@@ -187,6 +188,10 @@ def main(argv: list[str]) -> int:
     except ValueError as e:  # a broken file: still exit 0, one line says why
         print(f"harness: {FALLBACK} (no capability file: {e})")
         return 0
+    if off:
+        print('note: guard teammate-line is switched off here ("sandbox": "off" in '
+              "pm/config.json) and rk run starts nothing: the agent tool's own "
+              "permission check decides on a teammate's lines; the other guards hold")
     live: str = detect_env()  # DB-237: its hooks run whatever RK_HARNESS names
     if named in known() and live not in (FALLBACK, named):
         print(f"note: the {live} hooks still enforce their guards; "

@@ -68,6 +68,28 @@ not limited (`pkill` can stop your other processes). Where rk cannot apply a san
 (Windows, Linux older than 6.7 or without Landlock, inside another sandbox), or `-C`
 names no task worktree, it refuses and the line goes to the lead.
 
+You can switch this off on any system, with one key in `pm/config.json` of your main
+checkout:
+
+```json
+"sandbox": "off"
+```
+
+rk then adds nothing of its own to a teammate's commands: your agent tool sees the real
+command, and its own prompts, rules or sandbox decide. `rk run` starts nothing. This
+helps on Windows, where `rk run` only refuses, and in Codex, whose own sandbox allows no
+second one inside it. What you give up:
+
+- A teammate can write outside its own worktree wherever your agent tool allows it.
+- rk itself no longer stops a teammate's `git push`, `git commit`, `git rebase` or
+  package install. Your agent tool's permission check does, or nothing does where you
+  have allowed such commands there. The teammate's brief still forbids them.
+- A teammate's permission prompts appear in its own window, not in your main session.
+
+The other rules stay: deletes, git commands that lose work, hand edits of the ledger
+and briefs. A teammate's file tools are refused `pm/config.json`, so the switch is
+yours. Any other value, or no key, leaves the sandbox on.
+
 ## The viewer
 
 The viewer listens on 127.0.0.1 only and has no login. While it runs, anyone

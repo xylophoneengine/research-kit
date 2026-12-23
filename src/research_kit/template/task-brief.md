@@ -54,6 +54,7 @@ Prefix scratch files with your name. Sub-lookups you start yourself need no TASK
 <!-- rk:for vibe -->
 Prefix scratch files with your name.
 <!-- /rk:for -->
+<!-- rk:sandbox on -->
 <!-- rk:when user -->
 In a ledger repo the guard lets you run directly only: one read-only command (piped into grep, head, tail or wc at most), a test run, one rk command, or a script in a temp folder. Anything else, reads included, runs sandboxed as `rk run -- sh -c 'cd <folder> && <line>'` (macOS, Linux): it writes only to the temp folders, with no network, no sockets or daemons (pip or uv install, ssh, podman, tmux fail) and no git commit.
 Run the repo's own test and lint commands (AGENTS.md appendix) that way too, e.g. `<line>` = `uv run pytest`, `uv run ruff check .`, `uv run mypy <path>`. In any rk run, uv fails where it would install or rebuild (an edited `pyproject.toml` is enough): `uv run --no-sync <command>` uses the environment as it is. A missing environment or changed dependencies go to the lead, who takes it to the user.
@@ -68,18 +69,44 @@ What rk run refuses or cannot do goes to the lead as plain lines in a file: send
 <!-- rk:for opencode vibe -->
 What rk run refuses or cannot do goes to the lead as plain lines in a file: do first what does not wait for it, then end with `BLOCKED <that file's path>`: the lead runs the lines and resumes you with the output.
 <!-- /rk:for -->
+<!-- /rk:sandbox -->
+<!-- rk:sandbox off -->
+The user switched rk's sandbox off in this repo (`pm/config.json`): `rk run` starts nothing. Run each command by itself, the repo's own test and lint commands (AGENTS.md appendix) too: your agent tool's own permission check decides, and its prompt shows in your own window.
+The guard's other rules hold: deletes and ledger files are refused as before. But nothing stops a command that writes elsewhere: let a command write only where this brief lets you work and in the temp folders. Never push, commit or install: such a line goes to the lead, who takes an install to the user. rk itself no longer stops a `git push`, `git commit`, `git rebase` or package install: your agent tool's permission check does, or nothing does where the user has allowed such commands there.
+<!-- rk:for claude-code codex none -->
+What is refused goes to the lead as plain lines in a file: send its path, then work on what does not wait for it.
+<!-- /rk:for -->
+<!-- rk:for opencode vibe -->
+What is refused goes to the lead as plain lines in a file: do first what does not wait for it, then end with `BLOCKED <that file's path>`: the lead runs the lines and resumes you with the output.
+<!-- /rk:for -->
+<!-- /rk:sandbox -->
 <!-- rk:for claude-code -->
 A line the hook allows still gets the normal permission check, which may prompt. Change files with the Edit/Write tools, never with a shell heredoc, sed -i or a script. Keep each shell command under 4000 characters; long text goes in a file in your scratch folder.
 Your own subagents: `research-kit:fetcher` for lookups, else `general-purpose` or `research-kit:worker-<effort>` (never `web-fetch`); start them in the foreground (the Agent call may return only "no report delivered").
 <!-- /rk:for -->
 <!-- rk:for codex -->
+<!-- rk:sandbox on -->
 The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused (the ways out are above). Change files with apply_patch, never with a shell heredoc, `sed -i` or a script.
+<!-- /rk:sandbox -->
+<!-- rk:sandbox off -->
+Change files with apply_patch, never with a shell heredoc, `sed -i` or a script.
+<!-- /rk:sandbox -->
 <!-- /rk:for -->
 <!-- rk:for opencode -->
+<!-- rk:sandbox on -->
 The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused (the ways out are above). Change files with the write and edit tools, never with a shell heredoc, `sed -i` or a script.
+<!-- /rk:sandbox -->
+<!-- rk:sandbox off -->
+Change files with the write and edit tools, never with a shell heredoc, `sed -i` or a script.
+<!-- /rk:sandbox -->
 <!-- /rk:for -->
 <!-- rk:for vibe -->
+<!-- rk:sandbox on -->
 The teammate-line guard enforces this: a line that is not provably read-only or temp-folder-only, or is over 4000 characters, is refused (the ways out are above). Change files with the write_file and edit tools, never with a shell heredoc, `sed -i` or a script.
+<!-- /rk:sandbox -->
+<!-- rk:sandbox off -->
+Change files with the write_file and edit tools, never with a shell heredoc, `sed -i` or a script.
+<!-- /rk:sandbox -->
 <!-- /rk:for -->
 <!-- rk:when orchestrator integrator -->
 Lead adds below: Team, your task worktree, Scratch folder, kind appends.

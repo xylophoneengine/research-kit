@@ -6542,6 +6542,24 @@ def read_config(repo: Path) -> dict[str, object]:
     return cfg
 
 
+def sandbox_off(start: Path) -> bool:
+    """D-692: pm/config.json of the repo around `start` says "sandbox": "off". Always
+    the main checkout's file, never the copy in a linked worktree, which its teammate
+    can write. No repo, no main checkout with a ledger, a broken file or any other
+    value: False (rk run sandboxes, the teammate-line rule holds)."""
+    try:
+        repo: Path = find_repo(start)
+        git: Path = repo / ".git"
+        if git.is_file():
+            text: str = git.read_text(encoding="utf-8", errors="replace")
+            gitdir: Path = Path(text.partition("gitdir:")[2].strip())
+            if gitdir.parent.name == "worktrees":
+                return False  # its main checkout has no ledger (_main_checkout)
+        return read_config(repo).get("sandbox") == "off"
+    except (LedgerError, OSError):
+        return False
+
+
 def _under_pm(ref: str) -> bool:
     """`ref` lies under pm/ (design I7)."""
     p: str = posixpath.normpath(ref)

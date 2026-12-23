@@ -328,6 +328,19 @@ def test_caps_notes_the_opencode_hooks() -> None:  # 0.3.3 W2 note line
         "claude-code"), out
 
 
+def test_caps_says_when_the_user_switched_the_sandbox_off() -> None:  # D-692
+    """One line more, naming the rule that no longer holds; none with the switch on."""
+    repo: Path = ledger_repo("switch")
+    _, on, _ = rk(["caps"], repo, RK_HARNESS="codex")
+    (repo / "pm" / "config.json").write_text('{"sandbox": "off"}', encoding="utf-8")
+    rc, off, err = rk(["caps"], repo, RK_HARNESS="codex")
+    assert rc == 0 and err == "" and off.startswith(on), (off, err)
+    (line,) = off[len(on):].splitlines()
+    assert line.startswith("note: guard teammate-line is switched off"), line
+    assert "pm/config.json" in line and "the other guards hold" in line, line
+    assert "switched off" not in on, on
+
+
 def test_caps_with_an_argument_still_exits_0() -> None:
     rc, out, _ = rk(["caps", "--json"], TMP)
     assert rc == 0 and out.startswith("usage: rk caps"), out

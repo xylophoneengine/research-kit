@@ -279,8 +279,8 @@ each command prints its options with --help):
   rk caps   (the agent tool rk runs in: RK_HARNESS, else VIBE_SESSION (vibe), else
       OPENCODE_SESSION_ID (opencode), else CODEX_THREAD_ID (codex), else
       CLAUDE_CODE_SESSION_ID (claude-code), else none; its six verbs with
-      their forms, its five guards as enforced or advisory, a note when another
-      tool's hooks run; exit 0)
+      their forms, its five guards as enforced or advisory, a note when the user
+      switched the sandbox off (rk run) or another tool's hooks run; exit 0)
   rk guide [<topic>] [--for <harness>]   (the kit's long texts for the agent tool
       in use, or the one --for names; no topic: the topic list)
   rk handoff snapshot [--token TOK]   (write pm/handoffs/compact/auto-<stamp>
@@ -305,7 +305,11 @@ each command prints its options with --help):
       the temp folders, with one line saying so (D-573: any line, reads included);
       exit 126 with one `rk run: ...; hand the line to the lead` line when no
       sandbox can be applied: -C not a linked worktree on a task branch t/<T-id>
-      (D-563), another OS, no Landlock or ABI < 4, inside another sandbox)
+      (D-563), another OS, no Landlock or ABI < 4, inside another sandbox;
+      switched off by the user with "sandbox": "off" in the main checkout's
+      pm/config.json: it starts nothing (exit 126, one line), the guard lets a
+      teammate's lines through to the agent tool's own permission check, and every
+      other guard rule holds (D-692))
 
 Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
   rk session-start [--mode start|post] [--clear] [--budget N] [--repo DIR]
@@ -1516,7 +1520,9 @@ def _main(joins: Path | None) -> int:
     if len(sys.argv) > 1 and sys.argv[1] in SESSION_COMMANDS:  # I4, I5: the hooks'
         return _session().main(sys.argv[1:], _inproc)
     if len(sys.argv) > 1 and sys.argv[1] == "caps":  # W6: the capability files
-        return _load_sibling("rk_caps", "caps.py").main(sys.argv[2:])
+        return _load_sibling("rk_caps", "caps.py").main(
+            sys.argv[2:], ledger.sandbox_off(Path.cwd())
+        )
     if len(sys.argv) > 1 and sys.argv[1] == "task-brief":  # W8 (D-417)
         return _load_sibling("rk_taskbrief", "taskbrief.py").main(
             sys.argv[2:], repo_tier
@@ -1531,7 +1537,9 @@ def _main(joins: Path | None) -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "ui":
         return _load_sibling("rk_ui", "ui.py").main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "run":  # DB-254: one sandboxed command
-        return _load_sibling("rk_sandbox", "sandbox.py").main(sys.argv[2:])
+        return _load_sibling("rk_sandbox", "sandbox.py").main(
+            sys.argv[2:], ledger.sandbox_off
+        )
     if len(sys.argv) > 1 and sys.argv[1] == "semantic":
         return _semantic().main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in (*RECALL_COMMANDS, *STORY_COMMANDS):

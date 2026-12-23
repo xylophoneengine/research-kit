@@ -34,6 +34,12 @@ older ABI, already inside a sandbox that forbids another one: survey X1), rk run
 refuses with one line and exit 126: the line goes to the lead as before (fail
 closed).
 
+Switched off (D-692): with "sandbox": "off" in the main checkout's pm/config.json rk
+run starts nothing (one line, exit 126) and the guard no longer refuses a teammate's
+line for being more than a read or a test. The command is then run by itself, so the
+agent tool sees it and its own prompts, rules or sandbox decide. rk run never passes it
+on unsandboxed: a permission rule that lets rk through would let any command through.
+
 Paths come from the files and the system only, never from the caller's environment
 (GIT_DIR, TMPDIR and HOME could name any folder). Caches that tools write under the
 home folder go to a temp folder of this run (survey X2), removed after it; in a
@@ -68,6 +74,10 @@ USAGE: str = (
 TEMP_ONLY: str = (  # D-573: the stderr notice of a run with no task worktree
     "rk run: the current folder is no task worktree: this run writes only to the "
     "temp folders (rk run -C <your task worktree> -- ... writes there too)."
+)
+SWITCHED_OFF: str = (  # D-692
+    'rk run: switched off ("sandbox": "off" in pm/config.json), nothing was run; run '
+    "the command by itself: your agent tool's own permission check decides."
 )
 SANDBOX_EXEC: str = "/usr/bin/sandbox-exec"
 CS_DARWIN_USER_TEMP_DIR: int = 65537  # confstr name: the user's temp folder
@@ -228,7 +238,11 @@ def temp_roots() -> list[Path]:
     """The system's temp folders, real paths, from the system (not TMPDIR)."""
     names: list[str] = ["/tmp", "/var/tmp"]
     if sys.platform == "darwin":
-        names.insert(0, os.confstr(CS_DARWIN_USER_TEMP_DIR) or "/tmp")
+        try:
+            names.insert(0, os.confstr(CS_DARWIN_USER_TEMP_DIR) or "/tmp")
+        except OSError as e:  # DB-318: inside Codex's read-only sandbox
+            raise Refused(f"macOS does not name the temp folder here ({e.strerror}; "
+                          "already inside a sandbox?)") from e
     else:
         names.append("/dev/shm")
     out: list[Path] = []
@@ -486,7 +500,9 @@ def run(cmd: list[str], top: Path | None, temps: list[Path],
     return 128 - rc if rc < 0 else rc
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], off: Callable[[Path], bool] | None = None) -> int:
+    """`rk run <argv>`; `off` (rk.py's ledger.sandbox_off) says whether the user
+    switched it off for the repo around a folder."""
     if argv[:1] in (["-h"], ["--help"]):
         print(f"{USAGE}\n\n{__doc__}")
         return 0
@@ -496,6 +512,9 @@ def main(argv: list[str]) -> int:
     if argv[:1] != ["--"] or len(argv) < 2:
         print(USAGE, file=sys.stderr)
         return 2
+    if off is not None and off(Path(where or os.getcwd())):
+        print(SWITCHED_OFF, file=sys.stderr)
+        return REFUSED
     try:
         if sys.platform not in ("darwin", "linux"):
             raise Refused(
