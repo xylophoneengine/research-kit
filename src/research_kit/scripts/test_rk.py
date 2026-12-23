@@ -3257,6 +3257,351 @@ def test_hook_call_loads_ledger_only_when_it_needs_it() -> None:
         assert "Hand it to the lead" in said and loaded == "ledger", (said, loaded)
 
 
+# hook.py with guards that raise what nobody expects; argv: hook.py, the hook's words
+CRASHING_HOOK: str = '''
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("rk_hook", sys.argv[1])
+h = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(h)
+def boom(*a, **k):
+    if "--answered" in sys.argv:
+        h._deny("the guard's own answer")
+    raise KeyError("a secret path")
+h.guard_delete = h.ledger_guard = h.guard_patch = h.prompt = boom
+h.opencode_patch_guard = h.opencode_codemode_guard = h._vibe_write_guard = boom
+sys.exit(h.main([a for a in sys.argv[2:] if a != "--answered"]))
+'''
+
+
+def _hook_run(
+    argv: list[str], data: object, cwd: str, harness: str = "claude-code"
+) -> tuple[int, str, str]:
+    """(exit code, stdout, stderr) of a hook started as `argv` with `data` as input (a
+    text as it stands), in a home of its own under `cwd`."""
+    env: dict[str, str] = {
+        **{k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "RK_"))},
+        "RK_HARNESS": harness, "HOME": cwd,
+        "XDG_CACHE_HOME": os.path.join(cwd, "cache"),
+        "RK_INDEX_DIR": os.path.join(cwd, "index"),
+    }
+    raw: str = data if isinstance(data, str) else json.dumps(data)
+    r: subprocess.CompletedProcess[bytes] = subprocess.run(
+        [sys.executable, "-I", *argv], input=raw.encode("utf-8"), env=env, cwd=cwd,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+    )
+    return r.returncode, r.stdout.decode("utf-8"), r.stderr.decode("utf-8")
+
+
+def test_hook_in_a_folder_it_may_not_enter() -> None:
+    """A working folder that cannot be entered or cannot exist is a folder without a
+    ledger of its own: no crash, and the ledger of a folder above it stays guarded."""
+    with tempfile.TemporaryDirectory() as d:
+        top: str = os.path.realpath(d)
+        repo: Path = Path(top) / "repo"
+        locks: list[Path] = [repo / "locked", Path(top) / "locked"]
+        for folder in (repo / "pm", *(lock / "sub" for lock in locks)):
+            folder.mkdir(parents=True)
+        (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
+        plain: str = os.path.join(top, "x.txt")
+        ledger: str = str(repo / "pm" / "ledger.jsonl")
+
+        def edit(cwd: str, path: str) -> tuple[int, str]:
+            return _hook_run([str(RK_PY), "hook", "pre-tool"], {
+                "session_id": "s1", "cwd": cwd, "tool_name": "Edit",
+                "tool_input": {"file_path": path},
+            }, top)[:2]
+
+        for lock in locks:
+            lock.chmod(0)
+        try:
+            for cwd in (str(locks[1] / "sub"), "/" + "a" * 5000, "/a\0b"):
+                assert edit(cwd, plain) == (0, ""), (cwd[:40], edit(cwd, plain))
+            rc, out = edit(str(locks[0] / "sub"), ledger)
+            assert rc == 0 and '"deny"' in out, (rc, out)
+            for event in ("start", "prompt", "pre-compact", "post-compact"):
+                got: tuple[int, str, str] = _hook_run(
+                    [str(RK_PY), "hook", event],
+                    {"session_id": "s1", "cwd": str(locks[1] / "sub"),
+                     "prompt": "please look at the long text"}, top, "opencode",
+                )
+                assert got[0] == 0, (event, got)
+        finally:
+            for lock in locks:
+                lock.chmod(0o700)
+
+
+def test_hook_crash_says_whether_the_call_may_run() -> None:
+    """After an exception nobody expects the hook ends with 70 (the call may run
+    unchecked) or 71 (it stays refused), and its last line names the exception and its
+    place, not the text of it."""
+    with tempfile.TemporaryDirectory() as d:
+        top: str = os.path.realpath(d)
+        sim: Path = Path(top) / "crash.py"
+        sim.write_text(CRASHING_HOOK, encoding="utf-8")
+        start: list[str] = [str(sim), str(RK_PY.parent / "hook.py")]
+
+        def crash(
+            tool: str, given: dict[str, object], harness: str = "claude-code",
+            *more: str, **keys: object,
+        ) -> int:
+            words: list[str] = ["pre-tool"] + (["vibe"] if harness == "vibe" else [])
+            rc, out, _ = _hook_run([*start, *words, *more], {
+                "session_id": "s1", "cwd": top, "tool_name": tool, "tool_input": given,
+                **keys,
+            }, top, harness)
+            last: str = out.splitlines()[-1]
+            assert re.fullmatch(r"KeyError in \w+, hook\.py line \d+", last), out
+            return rc
+
+        def bash(command: str, **keys: object) -> int:
+            return crash("Bash", {"command": command}, **keys)
+
+        for line in ("npm test", "echo form > a.txt", "git commit -m 'a farm'"):
+            assert bash(line) == 70, line
+            assert bash(line, agent_id="a1") == 71, line  # a teammate's
+        for line in (
+            "rm -rf build", "cd a\nrm b", "r''m f", "r\\m f", "find . -delete",
+            "git clean -fd", "git reset --hard", "git checkout -- .", "git stash drop",
+            "git branch -D old", "git worktree remove ../w", "rk teardown --run",
+            "Remove-Item x", "cmd /c del x", "pwsh -enc abcd",
+            "echo x >> pm/ledger.jsonl", "cp a pm/STATUS.md",
+            "echo x > PM/LEDGER~1.JSO", "python3 -c 'os.unlink(1)'",
+        ):
+            assert bash(line) == 71, line
+        assert crash("Bash", {"command": ["bash", "-lc", "rm f"]}) == 71
+        # an edit is judged by its file, not by its text
+        assert crash("Edit", {"file_path": "a.md", "new_string": "rm the ledger"}) == 70
+        assert crash("Edit", {"file_path": "pm/ledger.jsonl"}) == 71
+        assert crash("Edit", {"file_path": "a.md"}, agent_id="a1") == 71
+        # a brief's text is no command
+        assert crash("Agent", {"prompt": "DELIVERABLE: remove x from the ledger"}) == 70
+        # a patch by its headers, Code Mode's own tools by what they do
+        patch: str = "*** Begin Patch\n*** {}\n+rm f\n*** End Patch"
+        for head, want in (("Add File: a.txt", 70), ("Delete File: a.txt", 71),
+                           ("Update File: pm/ledger.jsonl", 71)):
+            text: str = patch.format(head)
+            assert crash("apply_patch", {"command": text}, "codex") == want, head
+            assert crash("patch", {"patchText": text}, "opencode") == want, head
+        for tool in ("opencode_worktree_remove", "automation_create"):
+            assert crash(tool, {"a": "b"}, "opencode", codemode=True) == 71, tool
+        for tool, given, want in (
+            ("file_system.bash", {"command": "npm test"}, 70),
+            ("file_system.bash", {"command": "rm f"}, 71),
+            ("process.write", {"text": "ls"}, 70),
+            ("process.write", {"bytesBase64": "cm0geAo="}, 71),
+        ):
+            assert crash(tool, given, "vibe") == want, (tool, given)
+        child: str = "child-0123"
+        assert crash("file_system.bash", {"command": "npm test"}, "vibe",
+                     session_id=child) == 71
+        # the guard had refused the call before the crash
+        assert crash("Bash", {"command": "npm test"}, "claude-code", "--answered") == 71
+        # another event refuses nothing
+        rc, out, err = _hook_run([*start, "prompt"], {"prompt": "rm"}, top)
+        assert rc == 70 and out.startswith("KeyError in _dispatch"), (rc, out)
+        assert "a secret path" not in out and "Traceback" in err, (out, err)
+
+
+def test_hook_input_nested_too_deep_stays_refused() -> None:
+    """Input rk cannot parse names neither the caller nor the command, so it is not let
+    through as a call without an opinion."""
+    with tempfile.TemporaryDirectory() as d:
+        top: str = os.path.realpath(d)
+        deep: str = "[" * 100_000 + "]" * 100_000
+        call: str = '{"tool_name": "Bash", "tool_input": {"command": "rm f", "x": '
+        rc, out, _ = _hook_run(
+            [str(RK_PY), "hook", "pre-tool"], call + deep + "}}", top
+        )
+        if rc == 0:  # a newer Python reads it: the guard refuses the delete itself
+            assert '"permissionDecision": "deny"' in out, out
+        else:
+            assert rc == 71 and out.startswith("RecursionError in _json_obj"), (rc, out)
+
+
+def test_guard_sees_a_copy_that_lands_on_the_ledger() -> None:
+    """A copy names the folder it writes to, not the file: the source's name gives it.
+    Other files go into pm/ as before, and the ledger may be copied out."""
+    h: ModuleType = _hook_module()
+    with tempfile.TemporaryDirectory() as d:
+        repo: str = os.path.realpath(d)
+        (Path(repo) / "pm").mkdir()
+        writes: list[str] = [
+            "cp /tmp/ledger.jsonl pm/", "cp /tmp/ledger.jsonl pm",
+            "mv /tmp/ledger.jsonl pm/", "cp -p a.md /tmp/STATUS.md pm/",
+            "install -m 644 /tmp/ledger.jsonl pm/",
+            "rsync -a /tmp/ledger.jsonl pm/", "rsync host:ledger.jsonl pm/",
+            "cp -t pm /tmp/ledger.jsonl", "cp -vt pm /tmp/ledger.jsonl",
+            "cp --target-directory=pm /tmp/ledger.jsonl", "mv -tpm /tmp/ledger.jsonl",
+            "cd pm && cp /tmp/ledger.jsonl .", "gcp /tmp/ledger.jsonl pm/",
+            "gcp a pm/ledger.jsonl", "sudo cp /tmp/ledger.jsonl pm/",
+            "cp /tmp/LEDGER.md pm/stages/01-a/",
+            "sort -u -o pm/ledger.jsonl pm/ledger.jsonl",
+            "sort -u pm/ledger.jsonl -o pm/ledger.jsonl",
+            "sort --output=pm/ledger.jsonl a", "curl -o pm/ledger.jsonl http://x",
+            "curl -sSLo pm/ledger.jsonl http://x",
+            "curl --output pm/ledger.jsonl http://x",
+            "patch pm/ledger.jsonl fix.diff", "patch -o pm/ledger.jsonl a fix.diff",
+            "sponge pm/ledger.jsonl < a", "awk -i inplace 1 pm/ledger.jsonl",
+            "gawk --include=inplace 1 pm/ledger.jsonl",
+        ]
+        missed: list[str] = [
+            c for c in writes if h.verdict(c, cwd=repo)[0] != "ledger"
+        ]
+        assert not missed, missed
+        passes: list[str] = [
+            "cp /tmp/config.json pm/", "cp a.md b.md pm/", "mv notes.md pm/",
+            "cp -t pm a.md", "cd pm && cp /tmp/a.md .", "rsync -a docs/ pm/",
+            "cp pm/ledger.jsonl /tmp/copy/", "cp pm/ledger.jsonl .",
+            "cp -R pm /tmp/copy/", "cp /tmp/ledger.jsonl .",
+            "rsync -t pm/ledger.jsonl host:backup/", "sort pm/ledger.jsonl -o a",
+            "sort pm/ledger.jsonl", "curl -o pm/a.json http://x",
+            "awk '{print $1}' pm/ledger.jsonl", "awk -i lib 1 pm/ledger.jsonl",
+        ]
+        wrong: list[tuple[str, tuple[str, str]]] = [
+            (c, h.verdict(c, cwd=repo)) for c in passes if h.verdict(c, cwd=repo)[0]
+        ]
+        assert not wrong, wrong
+
+
+# what shows and deletes nothing, and the forms beside it that delete
+DRY_RUNS: tuple[str, ...] = (
+    "git clean -n", "git clean -nd", "git clean -nfd", "git clean -fdn",
+    "git clean -fdxn", "git clean --dry-run", "git clean -fd --dry-run",
+    "git clean -n -e keep src", "git clean -e keep -n", "git clean --exclude=a -n",
+    "git clean -h", "git clean --help", "git -C sub clean -n",
+    "git rm --cached big.bin", "git rm -r --cached d",
+    "git rm -n f", "git rm --dry-run f", "git worktree prune -n",
+    "git worktree prune -v --dry-run", "rsync -an --delete a/ b/",
+    "rsync -avzn --delete a/ b/", "rsync --dry-run --delete a/ b/",
+    "rsync -a --delete --exclude x -n a/ b/", "git stash drop --help",
+    "git worktree remove --help",
+)
+REAL_DELETES: tuple[str, ...] = (
+    "git clean -fd", "git clean -f", "git clean", "git clean -fden", "git clean -fde n",
+    "git clean -fe -n", "git clean -f -e -n", "git clean -f --exclude -n",
+    "git clean -f --exc -n", "git clean -f -- -n", "git clean -f n",
+    "git clean -n --no-dry-run -f", "git clean -n --no-dry -f",
+    "git clean -n; git clean -f", "git clean -n $X", "git clean -n $(cat o)",
+    "echo --no-dry-run | xargs git clean -fn",
+    "git -c alias.c='clean -n' c --no-dry-run -f", "git clean -f -h.txt",
+    "git rm f", "git rm -f -- --cached", "git rm -f --pathspec-from-file --cached",
+    "git rm --cached --no-cached f", "git worktree prune",
+    "git worktree prune --expire -n", "git worktree prune -v",
+    "rsync -a --delete a/ b/", "rsync -a --delete --exclude -n a/ b/",
+    "rsync -ae n --delete a/ b/", "rsync -aen --delete a/ b/",
+    "rsync -a --delete -- -n b/", "rsync -a --delete -f -n a/ b/",
+    "rsync --delete -h a/ b/",
+    "rsync -a --remove-source-files a/ b/", "git worktree remove --force --help",
+)
+
+
+def test_guard_passes_a_dry_run() -> None:
+    """A dry run, a help text and `git rm --cached` delete nothing. An option's value
+    that looks like -n, a word the shell still changes and a later --no-dry-run do not
+    count as one."""
+    h: ModuleType = _hook_module()
+    refused: list[tuple[str, tuple[str, str]]] = [
+        (c, h.verdict(c)) for c in DRY_RUNS if h.verdict(c)[0]
+    ]
+    assert not refused, refused
+    passed: list[tuple[str, tuple[str, str]]] = [
+        (c, h.verdict(c)) for c in REAL_DELETES if h.verdict(c)[0] != "deny"
+    ]
+    assert not passed, passed
+    # a teammate runs none of these unasked, as before
+    with tempfile.TemporaryDirectory() as d:
+        repo: str = os.path.realpath(d)
+        assert all(h._team_deny(c, repo, repo) for c in DRY_RUNS)
+
+
+def test_guard_on_windows_reads_a_message_as_text() -> None:
+    """On Windows a comma or an = inside quotes starts no command, nor does the = of a
+    test in bash. What PowerShell runs there stays refused."""
+    h: ModuleType = _hook_module()
+    h.WINDOWS = True
+    text: list[str] = [
+        'git commit -m "Add cp, rm and mv helpers"',
+        'git commit -m "Fix a, del old text"',
+        "git commit -m 'Add cp, rm and mv helpers'", 'git commit -m "set A=rm here"',
+    ]
+    test: list[str] = [  # bash only: PowerShell escapes a quote in another way
+        'git commit -m "say \\"cp, rm it\\""',
+        'if [ "$a" = rm ]; then echo x; fi', '[ "$a" == rm ] && echo x',
+        '[[ $a != rm ]] && echo x',
+    ]
+    refused: list[str] = [c for c in [*text, *test] if h.verdict(c)[0]]
+    refused += [c for c in text if h.verdict(c, True)[0]]  # the PowerShell tool
+    assert not refused, refused
+    deletes: list[str] = [
+        "$x = rm f", "$x = Remove-Item f", "$x=rm f", "echo a, rm f", "& { rm f }",
+        "a, del f", 'powershell -c "$x = rm f"', 'pwsh -c "a, rm f"',
+        'cmd /c "echo a, del f"', 'Write-Host "a"; rm f', "Write-Host 'a, b', rm f",
+    ]
+    passed: list[str] = [c for c in deletes if not h.deletes(c, True)]
+    in_bash: list[str] = [
+        'powershell -c "$x = rm f"', "x= rm f", 'echo "a, b"; rm f', "Remove-Item f",
+        'cmd /c "echo a, del f"', 'trap "{ rm f; }" EXIT',
+        "pwsh -Command - <<'EOF'\n$x = rm f\nEOF", '[ -f a ] && $x = rm f',
+    ]
+    passed += [c for c in in_bash if not h.deletes(c)]
+    assert not passed, passed
+
+
+def test_guard_takes_a_drive_letter_for_a_path() -> None:
+    """`git checkout C:/a/b.txt` names a file, not a branch: no branch name holds a
+    colon or starts with a backslash. HEAD:docs and C:docs name a commit's folder."""
+    h: ModuleType = _hook_module()
+    paths: tuple[str, ...] = ("/a/b.txt", "C:/a/b.txt", "'C:\\a\\b.txt'", "'\\a\\b'")
+    for windows in (False, True):
+        h.WINDOWS = windows
+        passed: list[str] = [
+            p for p in paths if h.verdict(f"git checkout {p}")[0] != "ask"
+        ]
+        assert not passed, (windows, passed)
+    asked: list[str] = [
+        c for c in ("main", "x/y", "C", "HEAD:docs", "C:docs")
+        if h.verdict(f"git checkout {c}")[0]
+    ]
+    assert not asked, asked
+
+
+def test_guard_knows_an_absolute_path_on_windows() -> None:
+    """On Windows a path in a command is absolute with a leading / (Git Bash), also
+    where Python 3.13 or newer says no, and with a drive letter: a commit after a file
+    written to /tmp is still judged, and no such path counts as one below the folder."""
+    from unittest import mock
+
+    def newer(path: str) -> bool:
+        """ntpath.isabs from Python 3.13 on."""
+        text: str = os.fspath(path).replace("\\", "/")
+        return text[1:3] == ":/" or text[:2] == "//"
+
+    h: ModuleType = _hook_module()
+    h.WINDOWS = True
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = Path(os.path.realpath(d)) / "repo"
+        (repo / "pm").mkdir(parents=True)
+        (repo / "pm" / "ledger.jsonl").write_text("", encoding="utf-8")
+        _g(repo, "init", "-q")
+        _g(repo, "add", "pm/ledger.jsonl")
+        line: str = "cat > /tmp/exp-msg <<'EOF'\ntext\nEOF\ngit commit -F /tmp/exp-msg"
+        with mock.patch.object(os.path, "isabs", newer):
+            got: tuple[str, str] = h.verdict(line, cwd=str(repo))
+            assert got[0] == "commit", ("a ledger-only commit passes", got)
+            assert h._temp("/tmp/x", str(repo))
+            assert not h._temp("tmp/x", str(repo))
+        for to in ("/a/b", "C:/a/b"):
+            with mock.patch.object(
+                os.path, "isabs", newer if to[0] == "/" else lambda p: p[:1] == "/"
+            ):
+                assert h._cd_to(["cd", to], "") == os.path.normpath(to), to
+                assert h._git_split(["-C", to, "status"])[2] == to, to
+        assert h._cd_to(["cd", "a/b"], "") == "" == h._cd_to(["cd", "C:a"], "")
+        h.WINDOWS = os.name == "nt"
+        if not h.WINDOWS:  # a folder may be named C: there
+            assert h._cd_to(["cd", "C:/a/b"], "") == ""
+
+
 def _ledger_tests() -> list[tuple[str, Callable[[], None]]]:
     """The test_* functions of test_ledger.py (loaded by path, like rk.py)."""
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(

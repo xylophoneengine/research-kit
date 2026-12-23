@@ -41,6 +41,10 @@
 #    tools not named above too (crit1 M1: Claude Code's NotebookEdit, MCP edit tools such
 #    as a create_text_file, Vibe tools outside hooks.toml's match). The names of one
 #    harness mean nothing under another (opencode's and Vibe's only there).
+# When rk runs but its hook crashed, it says so: exit 70, and a tool call goes through
+# unchecked with one line for the user; exit 71 (a teammate's call, a command with a delete
+# word, a change to the ledger, input it could not read), and the refusals above hold with
+# the crash as their reason.
 # bash 3.2 and up; bash builtins only (cat when on PATH): no jq, no Python, no grep.
 
 event="${1:-}"
@@ -99,6 +103,7 @@ GOOUT="Or, if the user would rather go without rk, they turn research-kit off: $
 # for the model, with each start and prompt: pass the notice on, kindly, until the user acts
 ASK='Tell the user this, kindly, at the start of your reply and before anything else, and again in every reply until they have installed rk or turned research-kit off.'
 
+crash="" # what rk's hook crashed with
 if [ -n "$rk" ]; then
   out="$("$rk" hook "$event" ${second:+"$second"} <<<"$input")"
   rc=$?
@@ -106,6 +111,9 @@ if [ -n "$rk" ]; then
     [ -z "$out" ] || printf '%s\n' "$out"
     exit 0
   fi
+  # rk's own word that its hook crashed: the last line names the exception. Another
+  # program's 70 or 71 comes without that line
+  case "$rc" in 70 | 71) crash="${out##*$'\n'}" ;; esac
   notice="[research-kit] rk at $rk failed on its hook entry (rk hook ${event:-<none>}${second:+ $second}, exit $rc): it is older than this plugin, or broken. Ask the user to run \"uv tool upgrade research-kit\" (or reinstall: $INSTALL_CMD), then start a new session. $GOOUT $UNTIL"
 else
   notice="[research-kit] rk is not installed: ask the user to run $INSTALL_CMD, then start a new session. $GOOUT $UNTIL"
@@ -114,12 +122,30 @@ fi
 # ---- without a working rk (D-537) -------------------------------------------------
 
 NORK="rk does not run, so this hook refuses every edit and every shell command but a plain read (one command: ls, cat, head, tail, grep, rg, wc, pwd, which, or git status, log, diff or show; no ; & | < > \` \$ ( ) or line break) and the rk install or upgrade line, which the user runs. $notice"
+DOWN="rk does not run"
+if [ -n "$crash" ]; then # one call went wrong: no word of an upgrade or of turning rk off
+  crashed="[research-kit] rk crashed in its hook (rk hook $event${second:+ $second}: $crash)."
+  report="If it comes again, report this line at https://github.com/xylophoneengine/research-kit/issues."
+  notice="$crashed $report"
+  OFF="What this hook adds is missing this time, nothing else."
+  ASK="Tell the user this at the start of your reply."
+  NORK="This call was refused and did not run: rk's guard crashed on it, and then no teammate's call, no command with a delete word, no change to the ledger and no call that rk could not read goes through unchecked. A plain read (ls, cat, grep, git log and the like) passes; a teammate hands the rest to the lead, the lead to the user. $notice"
+  DOWN="rk crashed"
+fi
 BRIEF="A team brief is checked by rk brief-check. $notice"
 
 esc() { # E = $1 as the inside of a JSON string
   E="${1//\\/\\\\}"
   E="${E//\"/\\\"}"
 }
+
+if [ -n "$crash" ] && [ "$rc" = 70 ] && [ "$event" = pre-tool ]; then # the call may run
+  esc "$crashed Its guard was off for this one call, which goes through unchecked. $report"
+  key=systemMessage
+  [ "$RK_HARNESS" != vibe ] || key=system_message
+  printf '{"%s": "%s"}\n' "$key" "$E"
+  exit 0
+fi
 
 deny() { # deny <reason>: the PreToolUse deny (Vibe's form under Vibe), then exit 0
   esc "$1"
@@ -299,7 +325,7 @@ case "$event" in
     printf '{"systemMessage": "%s", "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "%s"}}\n' "$m" "$E"
     ;;
   post-compact)
-    printf '%s%s\n%s\n' "$pfx" "[surviving-compaction] Context was just compacted and rk does not run, so no handoff file was looked up. Treat statements in the summary about running agents, running commands and uncommitted work as unverified; check them before acting." "$notice"
+    printf '%s%s\n%s\n' "$pfx" "[surviving-compaction] Context was just compacted and $DOWN, so no handoff file was looked up. Treat statements in the summary about running agents, running commands and uncommitted work as unverified; check them before acting." "$notice"
     ;;
   pre-compact) printf '%s%s\n' "$pfx" "$notice" ;;
   *)

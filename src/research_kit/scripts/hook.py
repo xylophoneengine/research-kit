@@ -353,11 +353,14 @@ DEVICE: re.Pattern[str] = re.compile(r"/dev/(?:null|stdout|stderr|tty|fd/\d+)")
 TEST_EVAL: frozenset[str] = frozenset({
     "-v", "-R", "-t", "-eq", "-ne", "-lt", "-le", "-gt", "-ge",
 })
-# a word that git checkout can only read as a path, in any folder: it starts with :, /
-# or . (but ...main is a commit), ends with /, or holds a glob or a {a,b} list
+# a word that git checkout can only read as a path, in any folder: it starts with :, /,
+# \, a drive (C:/) or . (but ...main is a commit), ends with /, or holds a glob or a
+# {a,b} list
 PATH_WORD: re.Pattern[str] = re.compile(
-    r"^[:/]|^\.(?!\.\.)|/$|[*?[]|\{[^{},]*,[^{}]*\}"
+    r"^[:/\\]|^[A-Za-z]:[/\\]|^\.(?!\.\.)|/$|[*?[]|\{[^{},]*,[^{}]*\}"
 )
+# what an absolute path starts with on Windows, see _absolute
+WIN_ABSOLUTE: re.Pattern[str] = re.compile(r"[/\\]|[A-Za-z]:[/\\]")
 SSH_ARG: str ="BbcDEeFIiJLlmOoPpQRSWw"  # ssh -X <value>
 FIND_EXEC: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 # see _net: the words _simple judges as a command word (python and shells are judged
@@ -366,6 +369,21 @@ NET: frozenset[str] = DELETERS | PKG_RUN | PKG_EXEC | {
     "git", "find", "ssh", "eval", "watch", "rsync", "node", "nodejs", "perl", "env",
     "flock", "script", "uv", "uvx",
 }
+# the GNU tools that Homebrew installs with a g before the name (gcp), see _written
+GNU_WRITERS: frozenset[str] = frozenset({
+    "awk", "cp", "dd", "install", "ln", "mv", "sort", "tee", "truncate",
+})
+# long options of git clean, git rm, git worktree prune and rsync that take no value:
+# the word after one of them is an option or operand of its own (_dry_run)
+DRY_FLAGS: frozenset[str] = frozenset({
+    "--archive", "--cached", "--checksum", "--compress", "--del", "--delete",
+    "--delete-after", "--delete-before", "--delete-delay", "--delete-during",
+    "--delete-excluded", "--force", "--human-readable", "--ignore-unmatch",
+    "--interactive", "--itemize-changes", "--progress", "--quiet", "--recursive",
+    "--remove-source-files", "--stats", "--verbose",
+})
+# rsync's short options that take no value
+RSYNC_FLAGS: str = "0468aAbcCdDEFgHhiIJkKlLmNoOpPqrRsStuUvWxXyz"
 # options of npm / pnpm / yarn / bun that always take the next word (_pkg_verbs: any
 # other option may take it or not, DB-166, DB-196); pnpm --filter rimraf: a name
 PKG_SURE: dict[str, frozenset[str]] = {
@@ -397,6 +415,11 @@ PS_DEL: tuple[str, ...] = (
     r"(remove-item|ri|rm|rmdir|rd|del|erase)(\s|$|[;|&()}])",
     r"(?i)(::|\.)delete\s*\(",
 )
+PS_QUOTED: re.Pattern[str] = re.compile(  # an escaped character, '...' or "..."
+    r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"", re.S
+)
+# the start of a bash test up to its comparison: [ "$a" =, [[ $a !=
+PS_TEST: re.Pattern[str] = re.compile(r"\[\s[^\[\]\n;|&]*?\s[=!]?=\s")
 # pairs (both somewhere on one line; two searches, no `.*` between them): cmd /c|/k|/r
 # (after other /x switches) with del|rd, % / ForEach-Object calling a Delete member,
 # and PowerShell with an encoded command (it cannot be read: deny it)
@@ -704,6 +727,7 @@ def _deny(reason: str, decision: str = "deny", loses: bool = False) -> int:
 
 STDIN_WAIT: float = 2.0  # seconds a hook waits on a stdin that has sent nothing yet
 _GIVEN: list[dict[str, object]] = []  # the translated input, set by _vibe_main
+_INPUT: list[dict[str, object]] = []  # the input as read, for _stays_refused
 
 
 def _stdin_json() -> dict[str, object] | None:
@@ -731,7 +755,9 @@ def _stdin_json() -> dict[str, object] | None:
                     break
     except OSError:
         return None
-    return _json_obj(raw)
+    data: dict[str, object] | None = _json_obj(raw)
+    _INPUT[:] = [] if data is None else [data]
+    return data
 
 
 def _json_obj(raw: bytes | bytearray) -> dict[str, object] | None:
@@ -861,6 +887,17 @@ def _teammate(data: dict[str, object]) -> bool:
     return rc == 0 and " --team-name " in out and " --agent-id " in out
 
 
+def _has_ledger(folder: str | Path) -> bool:
+    """`folder` holds pm/ledger.jsonl. False too for a folder that may not be entered or
+    cannot exist, where Path.is_file raises on Python 3.9 (_has_pm the same)."""
+    return os.path.isfile(os.path.join(folder, "pm", "ledger.jsonl"))
+
+
+def _has_pm(folder: str | Path) -> bool:
+    """`folder` holds a pm/ folder."""
+    return os.path.isdir(os.path.join(folder, "pm"))
+
+
 def _worktree_ledger(root: str) -> bool:
     """A linked worktree (a .git file naming <main>/.git/worktrees/, not a
     submodule) whose main checkout holds pm/ledger.jsonl (pm/ local-only: none of
@@ -874,7 +911,7 @@ def _ledger_main(root: str) -> str:
     else ''."""
     try:
         text: str = (Path(root) / ".git").read_text(encoding="utf-8", errors="replace")
-    except OSError:  # a .git folder, or none
+    except (OSError, ValueError):  # a .git folder, none, or no possible path
         return ""
     m: re.Match[str] | None = re.search(
         r"^gitdir: (.*[/\\]worktrees[/\\][^/\\\r\n]+)[ \t]*$", text, re.M
@@ -883,9 +920,7 @@ def _ledger_main(root: str) -> str:
         return ""
     gitdir: Path = Path(root, m.group(1))  # an absolute gitdir wins over root
     main: Path = gitdir.parent.parent.parent
-    ok: bool = gitdir.parent.parent.name == ".git" and (
-        main / "pm" / "ledger.jsonl"
-    ).is_file()
+    ok: bool = gitdir.parent.parent.name == ".git" and _has_ledger(main)
     return str(main) if ok else ""
 
 
@@ -896,7 +931,7 @@ def _kit_root(root: str) -> str:
     folder): a submodule or nested repo is not the kit repo. Else `root`."""
     start: Path = Path(os.path.abspath(root))
     for d in (start, *start.parents):
-        if (d / "pm" / "ledger.jsonl").is_file():
+        if _has_ledger(d):
             return root if d == start else str(d)
         if os.path.lexists(d / ".git"):
             break
@@ -1661,6 +1696,15 @@ def _net(
     return [argv[k:] for k in ks], False
 
 
+def _absolute(path: str) -> bool:
+    """A path of a shell command that names the same file from every folder. On Windows
+    os.path.isabs is not enough: from Python 3.13 on it says no to /tmp/x, which is
+    absolute in Git Bash."""
+    if WINDOWS:
+        return WIN_ABSOLUTE.match(path) is not None
+    return os.path.isabs(path)
+
+
 def _git_split(
     args: list[str], cwd: str = ""
 ) -> tuple[list[tuple[str, str]], list[str], str]:
@@ -1678,7 +1722,7 @@ def _git_split(
                 vals.append((key.lower(), val))
             elif args[i] == "-C":
                 to: str = os.path.expanduser(args[i + 1])
-                known: bool = bool(cwd) or os.path.isabs(to)
+                known: bool = bool(cwd) or _absolute(to)
                 cwd = (
                     os.path.join(cwd, to) if known and not SHELL_WORD.search(to) else ""
                 )
@@ -1881,7 +1925,7 @@ def _writes(cmds: list[_Cmd], win: bool, cwd: str) -> tuple[bool, bool]:
                 continue
             ends: list[str] = []  # where it may end up; none: not known
             if not (SHELL_WORD.search(f) or GLOB_WORD.search(f)) and (
-                os.path.isabs(f) or "" not in at
+                _absolute(f) or "" not in at
             ):
                 ends = [os.path.realpath(os.path.join(d, f)) for d in at]
             own = own or _may_call(f, calls) or any(
@@ -1959,25 +2003,96 @@ def _operands(words: list[str]) -> str:
     return " ".join(w for w in words if not w.startswith("-")) or "?"
 
 
+def _values(argv: list[str], short: str, long: str) -> list[str]:
+    """The values that the option -`short` or `long` has in `argv`."""
+    found: list[str | None] = [
+        _line_opt(a, argv[k + 1:k + 2], short, long)[0] for k, a in enumerate(argv)
+    ]
+    return [v for v in found if v]
+
+
 def _written(argv: list[str], win: bool) -> list[str]:
-    """The operands a command writes or moves (hunt finding 6): tee's and
-    truncate's files, sed -i / perl -i's files, every mv operand, the last operand of
-    cp / ln / install / rsync, dd's of=. Redirections are _Cmd.targets."""
+    """The operands a command writes or moves (hunt finding 6): the files of tee,
+    truncate, sponge, patch, sed -i, perl -i and awk -i inplace, every mv operand, the
+    last operand of cp / ln / install / rsync, dd's of=, the -o of sort, curl and patch.
+    That last operand, or -t's value, may be a folder, so each source's name in it is
+    there too. Redirections are _Cmd.targets."""
     if not argv:
         return []
     n: str = _name(argv[0], win)
+    if n[:1] == "g" and n[1:] in GNU_WRITERS:
+        n = n[1:]
     ops: list[str] = [a for a in argv[1:] if a[:1] != "-"]
-    if n in ("tee", "mv", "truncate"):
+    if n in ("tee", "truncate", "sponge"):
         return ops
     if n in ("sed", "gsed", "perl") and any(
         a.startswith("--in-place") or _flag(a, "i", "--in-place") for a in argv[1:]
     ):
         return ops
-    if n in ("cp", "ln", "install", "rsync"):
-        return ops[-1:]
+    if n == "awk" and any(
+        os.path.basename(lib).startswith("inplace")
+        for lib in _values(argv, "i", "--include")
+    ):
+        return ops
+    if n in ("cp", "mv", "ln", "install", "rsync"):
+        folders: list[str] = ops[-1:]
+        if n != "rsync":  # its -t keeps the times
+            folders += _values(argv, "t", "--target-directory")
+        names: list[str] = [re.split(r"[/\\:]", op)[-1] for op in ops]
+        copies: list[str] = [f"{d}/{name}" for d in folders for name in names]
+        return (ops if n == "mv" else ops[-1:]) + copies
+    if n in ("sort", "curl"):
+        return _values(argv, "o", "--output")
+    if n == "patch":
+        return ops + _values(argv, "o", "--output")
     if n == "dd":
         return [a[3:] for a in argv[1:] if a.startswith("of=")]
     return []
+
+
+def _dry_run(
+    words: list[str], flags: str, shows: tuple[str, ...] = ("--dry-run",)
+) -> bool:
+    """A command with the arguments `words` deletes nothing: -n or one of `shows` is an
+    option among them. `flags` are its short options that take no value. False where
+    that is not certain: the word may be the value of the option before it, the shell
+    still changes a word, or a --no-... option may take the dry run back."""
+    found: bool = False
+    value: bool = False  # this word may be the value of the option before it
+    for w in words:
+        if SHELL_WORD.search(w) or w.startswith("--no") or (value and w == "--"):
+            return False
+        if value:
+            value = False
+        elif w == "--":  # only paths follow
+            break
+        elif w in shows:
+            found = True
+        elif w.startswith("--"):
+            value = "=" not in w and w not in DRY_FLAGS
+        elif w.startswith("-"):
+            for k, letter in enumerate(w[1:], 1):
+                if letter == "n":
+                    found = True
+                elif letter not in flags:  # the rest of the word is its value
+                    value = k == len(w) - 1
+                    break
+    return found
+
+
+def _git_shows(sub: str, more: list[str]) -> bool:
+    """`git <sub> <more>`, one that would delete, only shows what it would do or its
+    help text, or (git rm --cached) leaves the file on disk."""
+    action: str = ""
+    if sub in ("stash", "worktree") and more:
+        action, more = more[0], more[1:]
+    if more in (["-h"], ["--help"]):
+        return True
+    if sub == "clean":
+        return _dry_run(more, "dfiqxX")
+    if sub == "rm":
+        return _dry_run(more, "fqr", ("--dry-run", "--cached"))
+    return sub == "worktree" and action == "prune" and _dry_run(more, "v")
 
 
 class _Judge:
@@ -2193,7 +2308,7 @@ class _Judge:
         nested line without one (bash -c, eval) runs in the line's own folder (D-543,
         crit1 R1). ponytail: ssh's remote folder is judged as that local one."""
         what: str | None = guarded_file(f)
-        if what or os.path.isabs(f) or SHELL_WORD.search(f):
+        if what or _absolute(f) or SHELL_WORD.search(f):
             return what or ""
         if self.base and self.chdir and not self.cwd:
             name: str = ntpath.basename(f)
@@ -2241,12 +2356,13 @@ class _Judge:
                 i += 2 if len(args[i]) == 2 and args[i][1] in SSH_ARG else 1
             self.line(" ".join(args[i + 1:]), depth + 1)
         elif names[0] == "rsync":  # --del is --delete-during
-            self.deny = self.deny or any(
-                a == "--del" or a.startswith(
-                    ("--delete", "--remove-source-files", "--remove-sent-files")
+            if self.fed or not _dry_run(args, RSYNC_FLAGS):
+                self.deny = self.deny or any(
+                    a == "--del" or a.startswith(
+                        ("--delete", "--remove-source-files", "--remove-sent-files")
+                    )
+                    for a in args
                 )
-                for a in args
-            )
         elif names[0] in ("node", "nodejs", "perl"):
             pat: str = PERL_DEL if names[0] == "perl" else NODE_DEL
             self.deny = self.deny or any(re.search(pat, a, re.A) for a in args)
@@ -2374,7 +2490,11 @@ class _Judge:
             elif seg is not None:
                 seg.append(a)
 
-    def _git(self, args: list[str], depth: int, cwd: str) -> None:
+    def _git(
+        self, args: list[str], depth: int, cwd: str, whole: bool = True
+    ) -> None:
+        """git with the arguments `args`; `whole`: git gets no other words (it adds some
+        to an alias)."""
         vals, rest, cwd = _git_split(args, cwd)
         if any(not k.startswith(GIT_KEYS) for k, _ in vals) or any(
             w[:1] == "-" and w not in GIT_FLAGS for w in args[:len(args) - len(rest)]
@@ -2383,13 +2503,15 @@ class _Judge:
         for key, v in vals:  # only aliases and command-valued keys run (blind1 F6)
             if key.startswith("alias.") and not v.startswith("!"):
                 try:  # a git subcommand line (crit1 m2)
-                    self._git(shlex.split(v), depth + 1, cwd)
+                    self._git(shlex.split(v), depth + 1, cwd, whole=False)
                 except ValueError as e:
                     raise _Unreadable(str(e).lower()) from None
             elif key.startswith(("alias.", "pager.")) or key.endswith(GIT_CMD_KEYS):
                 self.line(v.lstrip("!"), depth + 1)
         sub: str = rest[0] if rest else ""
         more: list[str] = rest[1:]
+        if whole and not self.fed and _git_shows(sub, more):
+            return
         if sub in ("rm", "clean") or (sub == "worktree" and more[:1] == ["prune"]):
             self.deny = True
         elif sub == "reset" and any(
@@ -2473,7 +2595,7 @@ class _Judge:
         for f in [*c.targets, *_written(c.argv, win)]:
             if f.isdigit() or f == "-" or f.startswith("/dev/"):
                 continue  # >&2, >&-, >/dev/null
-            if not os.path.isabs(f) or SHELL_WORD.search(f) or not _in_temp(f) or (
+            if not _absolute(f) or SHELL_WORD.search(f) or not _in_temp(f) or (
                 not self.cwd or _inside(f, self.cwd)
             ):
                 self.unsure = True
@@ -2792,7 +2914,7 @@ def _cd_to(words: list[str], cwd: str) -> str:
     to: str = words[1] if len(words) == 2 and words[0] == "cd" else ""
     if to == "~" or to.startswith("~/"):
         to = os.path.expanduser(to)
-    if to[:1] in ("", "-") or SHELL_WORD.search(to) or not (cwd or os.path.isabs(to)):
+    if to[:1] in ("", "-") or SHELL_WORD.search(to) or not (cwd or _absolute(to)):
         return ""
     return os.path.normpath(os.path.join(cwd, to))
 
@@ -2970,9 +3092,13 @@ def _waste_read_only(cmd: str) -> bool:
 
 def _ps_del(skel: str) -> bool:
     """The PowerShell regexes, on a lexed skeleton: quoted separators are hidden there,
-    so `git commit -m "fix; rm x"` is text (crit1 m1)."""
+    so `git commit -m "fix; rm x"` is text (crit1 m1). A quoted comma or = starts no
+    command either ("Add cp, rm and mv"), nor does the = of a bash test
+    ([ "$a" = rm ]); any other = may be PowerShell's: $x = rm f deletes."""
+    bare: str = PS_QUOTED.sub(lambda m: re.sub("[,=]", "_", m.group()), skel)
+    bare = PS_TEST.sub(" _ ", bare)
     return (
-        any(_hit(p, skel) for p in PS_DEL)
+        any(_hit(p, bare) for p in PS_DEL)
         or any(_hit(a, skel) and _hit(b, skel) for a, b in PS_PAIRS)
         or (_hit(PS_WRAP, skel) and _hit(PS_WORD, skel))
     )
@@ -3148,7 +3274,7 @@ def _temp(word: str, repo: str) -> bool:
     a temp folder (/tmp, /private/tmp, /var/folders, $TMPDIR, %TEMP%) after resolving
     links, and not inside the repo."""
     p: str = word.translate(UNLIT)
-    if _wild(word) or ".." in p or not os.path.isabs(p):
+    if _wild(word) or ".." in p or not _absolute(p):
         return False
     return not _inside(p, repo) and _in_temp(p)
 
@@ -3458,7 +3584,7 @@ def _team_c(w: list[str], m: list[str], repo: str, cwd: str, cd: bool) -> bool:
     if not any(x in ("-R", "-r", "--recursive") or (
             x[:2] != "--" and any(ch in "Rr" for ch in x)) for x in opts):
         return True
-    if cd and not all(os.path.isabs(s.translate(UNLIT)) for s in ops[:-1]):
+    if cd and not all(_absolute(s.translate(UNLIT)) for s in ops[:-1]):
         return False
     srcs: list[str] = [os.path.join(cwd, s.translate(UNLIT)) for s in ops[:-1]]
     hl: list[str] = [
@@ -3890,7 +4016,7 @@ def _patch_deny(data: dict[str, object], shell: bool = False) -> bool:
                 what = guarded_file(p, team) or guarded_file(os.path.realpath(p), team)
                 if what:
                     break
-            if what is None and unread and not os.path.isabs(path):
+            if what is None and unread and not _absolute(path):
                 name: str = ntpath.basename(path)
                 what = guarded_file(f"pm/{name}", team) or guarded_file(
                     f"pm/stages/s/{name}"
@@ -4123,7 +4249,7 @@ def _ledger_root(root: str) -> str | None:
     """The session's repo folder (_kit_root) when it has a ledger or is a linked
     worktree whose rk finds one; else None: the ledger rules are off."""
     root = _kit_root(root)
-    if (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(root):
+    if _has_ledger(root) or _worktree_ledger(root):
         return root
     return None
 
@@ -4335,11 +4461,11 @@ def _pm_root(root: str) -> str:
     a linked worktree without one (pm/ local-only: its ledger is the main
     checkout's) takes the main checkout's (DB-113 F3, `.git` file: `gitdir:
     <main>/.git/worktrees/<name>`); else `root`."""
-    if (Path(root) / "pm").is_dir():
+    if _has_pm(root):
         return root
     try:
         text: str = (Path(root) / ".git").read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except (OSError, ValueError):
         return root
     m: re.Match[str] | None = re.search(
         r"^gitdir: (.*[/\\]worktrees[/\\][^/\\\r\n]+)[ \t]*$", text, re.M
@@ -4348,9 +4474,7 @@ def _pm_root(root: str) -> str:
         return root
     gitdir: Path = Path(root, m.group(1))  # an absolute gitdir wins over root
     main: Path = gitdir.parent.parent.parent
-    return str(main) if gitdir.parent.parent.name == ".git" and (
-        main / "pm"
-    ).is_dir() else root
+    return str(main) if gitdir.parent.parent.name == ".git" and _has_pm(main) else root
 
 
 def _compact_dir(root: str) -> Path:
@@ -4443,7 +4567,7 @@ def _note_session(
             return
         root: str = _kit_root(_project(data))
         main: str = _ledger_main(root)
-        if not (main or (Path(root) / "pm" / "ledger.jsonl").is_file()):
+        if not (main or _has_ledger(root)):
             if teammate:
                 _write_json(marker, {"transcript": path, "off": "no ledger"})
             return
@@ -4483,7 +4607,7 @@ def _files(root: str, pat: re.Pattern[str]) -> list[tuple[str, str, float]]:
     levels of `root` (the folder the project names), outside .git,
     node_modules, .build, .worktrees, .venv and WASTE. Symlinks skipped."""
     out: list[tuple[str, str, float]] = []
-    if (Path(_pm_root(root)) / "pm").is_dir():
+    if _has_pm(_pm_root(root)):
         d: Path = _compact_dir(root)
         try:
             found: list[str] = [str(d / n) for n in os.listdir(d)]
@@ -4598,9 +4722,7 @@ def snapshot_main(argv: list[str]) -> int:
         os.getcwd() if _harness(cli=True) in STDIN_CWD
         else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     )
-    if not (
-        (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(root)
-    ):
+    if not (_has_ledger(root) or _worktree_ledger(root)):
         print("error: no ledger here (pm/ledger.jsonl): nothing written",
               file=sys.stderr)
         return 1
@@ -4682,9 +4804,7 @@ def handoff(mode: str) -> int:
         _project(data) if _harness() in STDIN_CWD
         else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     )
-    ledger: bool = (Path(root) / "pm" / "ledger.jsonl").is_file() or _worktree_ledger(
-        root
-    )
+    ledger: bool = _has_ledger(root) or _worktree_ledger(root)
     sid: str = _hook_sid(data)
     if mode != "pre":  # SessionStart: the kit this session now runs (R18)
         _note_kit_start(sid)
@@ -4789,7 +4909,7 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
               f"taking any next step, {how}. Handoff file: {newest} (modified {when}).")
     else:
         where: str = (
-            f"in {_compact_dir(root)}" if (Path(_pm_root(root)) / "pm").is_dir()
+            f"in {_compact_dir(root)}" if _has_pm(_pm_root(root))
             else f"under {root}"
         )
         print("[surviving-compaction] Context was just compacted and no handoff file "
@@ -4851,7 +4971,7 @@ def _mark_compact(data: dict[str, object], root: str, newest: str, when: str,
     if _field(data, "trigger") != "auto":
         _take_mark(data)
         return
-    if not newest and not (Path(_pm_root(root)) / "pm").is_dir():
+    if not newest and not _has_pm(_pm_root(root)):
         return
     if _teammate(data):
         return
@@ -5232,7 +5352,7 @@ def prompt() -> int:
     short: bool = len(typed) < 12 and not KIT_CALL.match(typed)
     if (
         not typed or NOT_TYPED.match(typed) or (short and _codex()) or not sid
-        or not (Path(_pm_root(root)) / "pm" / "ledger.jsonl").is_file()
+        or not _has_ledger(_pm_root(root))
         or _recall_off(root) or _teammate(data)
     ):
         return 0
@@ -5538,7 +5658,8 @@ EVENTS: tuple[str, ...] = (
 
 def main(argv: list[str]) -> int:
     """`rk hook <event>` (D-421): the hook's output, exit 0; exit 2 for an unknown
-    event (the launcher then shows its notice and, for pre-tool, refuses on its own).
+    event (the launcher then shows its notice and, for pre-tool, refuses on its own);
+    after an exception CRASHED or CRASHED_REFUSED, and what _crashed prints.
     Under Codex, plain text whose first non-space character is `[` gets `# ` in front:
     Codex parses stdout starting with `[` or `{` as JSON and drops our text (T8 live
     run); our JSON output starts with `{` and passes untouched. `rk hook <event> vibe`
@@ -5546,20 +5667,81 @@ def main(argv: list[str]) -> int:
     a call without it exits 2 as well."""
     _START[:] = [time.monotonic()]  # HOOK_BUDGET counts from here
     _utf8_stdio()
+    run: Callable[[str], int] = _dispatch
+    event: str = argv[0] if len(argv) == 1 and not _vibe() else ""
     if argv[1:] == ["vibe"] and argv[0] in EVENTS:
         os.environ["RK_HARNESS"] = "vibe"
-        return _vibe_main(argv[0])
-    event: str = argv[0] if len(argv) == 1 and not _vibe() else ""
-    if not _codex():
-        return _dispatch(event)
+        run, event = _vibe_main, argv[0]
     buf: io.StringIO = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
-            rc: int = _dispatch(event)
-    finally:
-        out: str = buf.getvalue()
-        sys.stdout.write("# " + out if out.lstrip().startswith("[") else out)
+            rc: int = run(event)
+    except Exception as e:  # noqa: BLE001 - a fault of rk must not stop the user
+        return _crashed(e, event, buf.getvalue())
+    out: str = buf.getvalue()
+    sys.stdout.write(
+        "# " + out if _codex() and out.lstrip().startswith("[") else out
+    )
     return rc
+
+
+# The exit codes of a hook that crashed, which the launcher (rk-hook.sh) knows: the tool
+# call goes through unchecked, or it stays refused. An older launcher refuses at both
+CRASHED: int = 70
+CRASHED_REFUSED: int = 71
+# After a crash only the text of a command is left to judge it by: the words of what
+# the guard refuses or asks about, and the files only rk writes. Rather too many
+CRASH_WORDS: re.Pattern[str] = re.compile(
+    r"\b(rm|rd|ri|del|erase)\b|rmdir|rmtree|unlink|rimraf|srm|remove|delete|clean|prune"
+    r"|teardown|reset|stash|checkout|restore|switch|branch|waste\.sh"
+    r"|ledger|status\.md|viewer|inbox", re.I,
+)
+
+
+def _crashed(error: Exception, event: str, said: str) -> int:
+    """The hook of `event` ended in `error` after it had printed `said`: print which
+    exception it was and where (one line, for the launcher's message; not its text,
+    which may hold a path of the user), the traceback on stderr."""
+    import traceback
+
+    traceback.print_exception(type(error), error, error.__traceback__)
+    # the last place in this file says more than the one in a library it called
+    place: traceback.FrameSummary = [
+        f for f in traceback.extract_tb(error.__traceback__)
+        if os.path.basename(f.filename) == "hook.py"
+    ][-1]
+    print(f"{type(error).__name__} in {place.name}, hook.py line {place.lineno}")
+    if event != "pre-tool":
+        return CRASHED
+    try:
+        refused: bool = _stays_refused(said)
+    except Exception:  # noqa: BLE001 - what cannot be judged is not let through
+        refused = True
+    return CRASHED_REFUSED if refused else CRASHED
+
+
+def _stays_refused(said: str) -> bool:
+    """Whether a tool call must not go through after a crash of its guard: a teammate's,
+    one the guard had already decided about (`said`), a command with one of CRASH_WORDS,
+    an edit of a file only rk writes, and one whose input could not be read. Every other
+    call of the user or lead goes through, a team brief too."""
+    data: list[dict[str, object]] = _GIVEN if _vibe() else _INPUT
+    if not data or '"permissionDecision"' in said or _teammate(data[0]):
+        return True
+    tool: str = _field(data[0], "tool_name")
+    if tool in LEDGER_TOOLS or tool in CODEX_TEAM_TOOLS:
+        path: str = _file_path(data[0])
+        return bool(guarded_file(path) or guarded_file(os.path.realpath(path)))
+    if AUTOMATION_RE.fullmatch(tool) or _field(data[0], "tool_input", "bytesBase64"):
+        return True  # it runs later, or cannot be read
+    text: str = "\n".join([tool, *_strings(data[0].get("tool_input"))])
+    if tool in ("apply_patch", "patch"):  # its headers, not the lines it writes
+        text = "\n".join(" ".join(head) for head in PATCH_HEAD_RE.findall(text))
+    bare: str = re.sub(r"\\\n|[\\'\"`]", "", text)  # r''m and r\m run rm
+    return any(
+        CRASH_WORDS.search(t) or any(_hit(a, t) and _hit(b, t) for a, b in PS_PAIRS)
+        for t in (text, bare)
+    )
 
 
 def _pre_tool(data: dict[str, object] | None) -> int:

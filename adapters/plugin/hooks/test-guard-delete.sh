@@ -358,7 +358,8 @@ t $WIN_DENY 'py -3 -c "import shutil; shutil.rmtree(1)"'
 # Delete(); case-insensitive; no quote relaxation (PowerShell escapes with a backtick)
 tp() {
   local got
-  got="$(jq -n --arg c "$2" '{tool_name:"PowerShell",tool_input:{command:$c}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
+  # on jq's input, as t does: Windows allows about 32,000 characters in one argument
+  got="$(printf '%s' "$2" | jq -Rs '{tool_name:"PowerShell",tool_input:{command:.}}' | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
   got="${got:-none}"
   [ "$got" = "$1" ] || { echo "FAIL want=$1 got=$got PowerShell: $2"; fail=1; }
 }
@@ -1357,6 +1358,29 @@ out="$(printf '%s' 'not json' | "$RK_HOOK_BIN" hook pre-tool)"; rc=$?
 [ "$rc" = 0 ] && [ -z "$out" ] || { echo "FAIL i5 unparsable input: exit $rc, output: $out"; fail=1; }
 printf '%s' '{"tool_input":{"command":"rm x"}}' | "$RK_HOOK_BIN" hook pre-tool >/dev/null
 [ $? = 0 ] || { echo "FAIL r6 rk hook exits non-zero on a deny"; fail=1; }
+
+# dry runs delete nothing, the forms beside them do; a copy into pm/ can land on the ledger
+# (all forms: test_rk.py, test_guard_passes_a_dry_run and test_guard_sees_a_copy_...)
+t none 'git clean -n'
+t none 'git clean -nfd'
+t none 'git clean -fdn'
+t none 'git rm --cached big.bin'
+t none 'git worktree prune -n'
+t none 'rsync -an --delete a/ b/'
+t none 'git stash drop --help'
+t deny 'git clean -fde n'
+t deny 'git clean -f -e -n'
+t deny 'git clean -n --no-dry-run -f'
+t deny 'rsync -a --delete --exclude -n a/ b/'
+t deny 'echo --no-dry-run | xargs git clean -fn'
+tm deny 'git clean -n'
+tm deny 'git rm --cached big.bin'
+t deny 'cp /tmp/ledger.jsonl pm/'
+t deny 'cp -t pm /tmp/ledger.jsonl'
+t deny 'curl -o pm/ledger.jsonl http://x'
+t none 'cp /tmp/config.json pm/'
+t none 'cp pm/ledger.jsonl /tmp/copy/'
+t none 'git commit -m "Add cp, rm and mv helpers"'
 
 [ "$fail" = 0 ] && green=1 && echo "guard tests ok"
 exit "$fail"

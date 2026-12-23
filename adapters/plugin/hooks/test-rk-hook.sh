@@ -446,6 +446,41 @@ mk deny 'cat >/dev/null; echo "{\"hookSpecificOutput\": {\"hookEventName\": \"Pr
 out="$(RK_BIN="$F/deny" bash "$L" pre-tool <<<"$(bash_in ls)")"; has rk-deny '"rk says no"' "$out"
 out="$(RK_BIN="$F/ok" bash "$L" pre-tool <<<"$(bash_in 'rm f')")"; is rk-pass "ok hook pre-tool" "$out"
 
+# ---- a hook that crashed (rk exits 70: the call may run, 71: it stays refused, its last line
+# names the exception): the text says so and never sends the user to an upgrade
+mk pass70 '/bin/cat >/dev/null; echo "half an answer"; echo "KeyError in _simple, hook.py line 7"; exit 70'
+mk stay71 '/bin/cat >/dev/null; echo "KeyError in _simple, hook.py line 7"; exit 71'
+CR='rk crashed in its hook (rk hook pre-tool: KeyError in _simple, hook.py line 7)'
+for h in claude-code codex opencode; do
+  t="crash-pass-$h"; out="$(RK_HARNESS=$h RK_BIN="$F/pass70" /bin/bash "$L" pre-tool <<<"$(bash_in 'npm test')")"; rc=$?
+  is "$t-exit" 0 "$rc"; json "$t" "$out"; is "$t-lines" 1 "$(printf '%s\n' "$out" | grep -c '')"
+  is "$t" null "$(printf '%s' "$out" | jq -c .hookSpecificOutput)"
+  m="$(printf '%s' "$out" | jq -r .systemMessage)"
+  has "$t" "$CR" "$m"; has "$t" "was off for this one call" "$m"; has "$t" "/issues" "$m"
+  for w in "older than" "upgrade" "half an answer" "disable"; do lacks "$t" "$w" "$m"; done
+done
+out="$(RK_HARNESS=vibe RK_BIN="$F/pass70" /bin/bash "$L" pre-tool <<<"$(vb_in file_system.bash "$N" '{"command": "npm test"}')")"
+vjson crash-pass-vibe "$out"; is crash-pass-vibe null "$(printf '%s' "$out" | jq -c .decision)"
+has crash-pass-vibe "rk hook pre-tool vibe: KeyError" "$(printf '%s' "$out" | jq -r .system_message)"
+for c in "$(bash_in 'rm f')" "$(ed Edit "$R/pm/ledger.jsonl")"; do
+  r="$(RK_BIN="$F/stay71" /bin/bash "$L" pre-tool <<<"$c" | jq -r '.hookSpecificOutput | select(.permissionDecision == "deny").permissionDecisionReason')"
+  has crash-stay "$CR" "$r"; has crash-stay "refused and did not run" "$r"
+  lacks crash-stay "older than" "$r"; lacks crash-stay "upgrade" "$r"
+done
+r="$(RK_HARNESS=vibe RK_BIN="$F/stay71" /bin/bash "$L" pre-tool <<<"$(vb_in file_system.bash "$N" '{"command": "rm x"}')" | jq -r 'select(.decision == "deny").reason')"
+has crash-stay-vibe "refused and did not run" "$r"
+is crash-stay-read "" "$(RK_BIN="$F/stay71" bash "$L" pre-tool <<<"$(bash_in 'ls -la')")"
+is crash-stay-tool "" "$(RK_BIN="$F/stay71" bash "$L" pre-tool <<<'{"tool_name": "Read", "tool_input": {}}')"
+for ev in start prompt post-compact pre-compact subagent-stop; do
+  out="$(RK_BIN="$F/pass70" /bin/bash "$L" $ev <<<'{}')"; t="crash-$ev"
+  has "$t" "rk crashed in its hook (rk hook $ev: KeyError" "$out"
+  for w in "older than" "upgrade" "every edit" "installed rk" "does not run"; do lacks "$t" "$w" "$out"; done
+done
+# without the line rk prints after a crash the code is another program's: refused as before
+mk bare70 '/bin/cat >/dev/null; exit 70'
+r="$(RK_BIN="$F/bare70" bash "$L" pre-tool <<<"$(bash_in 'npm test')" | jq -r .hookSpecificOutput.permissionDecisionReason)"
+has crash-no-line "exit 70): it is older than this plugin, or broken" "$r"
+
 # ---- hooks.json: every event goes through the launcher, 30 s per call, matchers unchanged
 J="$HOOKS/hooks.json"; json hooks.json "$(cat "$J")"
 got="$(jq -r '.hooks | to_entries[] | .key as $e | .value[] | "\($e)|\(.matcher // "")|\(.hooks[] | "\(.command)|\(.timeout)")"' "$J")"
