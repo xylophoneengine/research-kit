@@ -11,6 +11,9 @@
 # covers every commit the push sends and the ref names, so the gate skips its
 # own and one push scans once (DB-217). A new remote ref (every tag, a first
 # main) keeps the gate's own scan over origin/main..tip (F4, D-401).
+# A release pushes main (the merge commit) and its tag (D-693). A tag pushed
+# after main names a commit origin/main already has: the gate finds nothing to
+# check, the anon check above still scans the tag's name and message.
 # Enable once per clone:
 #   git config core.hooksPath scripts/githooks
 # git passes the remote name and URL as arguments and one line per ref on stdin:
@@ -42,9 +45,9 @@ while read -r lref lsha rref rsha; do
       grange=("$rsha..$lsha")
       anondone=(--anon-done) # both ranges are one: the gate need not scan again
       ;;
-    *) # new on the remote. Not origin/main.. (main and dev share no history)
-      # and no tracking ref: a stale one names commits the remote no longer
-      # holds. Exclude what the remote holds now and this repo has; a failed
+    *) # new on the remote. Not origin/main.. nor another tracking ref: a stale
+      # one names commits the remote no longer holds.
+      # Exclude what the remote holds now and this repo has; a failed
       # or empty listing excludes nothing (scans more, never less).
       # Limit (D-187): ls-remote applies url.insteadOf, the push pushInsteadOf;
       # pairs naming different repositories list another repository (accepted).

@@ -534,29 +534,82 @@ git config branch.held.merge refs/heads/upbase
 expect 0 'no commits in range \(refs/heads/upbase\.\.HEAD\)' 'default range starts at the upstream' gate
 git config --remove-section branch.held
 
-# DB-126: a branch with no history shared with origin/main (dev) and no
-# upstream scans from the last release's dev commit, the newest commit whose
-# tree is origin/main's; --all scans all history
-git checkout -q --orphan devhist origin/main
-commit old.txt 'an old dev line with zorblax' 'dev: old history'
-git read-tree -u --reset origin/main
+# D-693: a release is a merge commit from dev on main plus a tag. Once, dev takes
+# main in (-s ours: no file changes); from then on the range of a release is
+# origin/main..<merge commit>, and it holds merge commits
+RB0="$(git rev-parse origin/main)"
+git checkout -q --orphan devrel origin/main # a dev with a history of its own
 git commit -qm 'dev: release state'
 bump 0.1.1
 commit notes.txt 'dev work' 'dev: work'
-expect 0 'release_check: 1 commits \([0-9a-f]+\.\.HEAD\)' 'dev: default range starts at the last release commit' gate
-expect 0 'release_check: PASS' 'dev: the old history is not scanned' gate
-expect 1 'FAIL anon check' 'dev: --all scans all history' gate --all
-expect 1 'HIT denylist .* old.txt' 'dev: --all finds the old term' gate --all
-expect 1 'FAIL --all' 'dev: --all takes no range' gate --all origin/main..HEAD
-git checkout -q --orphan devnone origin/main # no commit has origin/main's tree
+T0="$(git rev-parse 'HEAD^{tree}')"
+git merge -q --allow-unrelated-histories -s ours origin/main -m 'dev: link main and dev'
+expect 0 "^$T0\$" 'linking main and dev changes no file' git rev-parse 'HEAD^{tree}'
+expect 0 'release_check: 3 commits \(origin/main\.\.HEAD\)' 'dev: the default range is origin/main..HEAD' gate
+expect 0 'release_check: PASS' 'the linking merge itself passes as a release' gate
+mrel() { # the release merge of branch <src> on origin/main, checked out as relmain
+  git checkout -q -B relmain origin/main
+  git merge -q --no-ff "$1" -m 'research-kit release'
+}
+mrel devrel
+expect 0 'release_check: 4 commits \(origin/main\.\.HEAD\)' 'release merge: the range holds dev and the merge' gate
+expect 0 'release_check: PASS' 'release merge: passes' gate
+expect 0 "^$T0\$" 'release merge: main has the tree of dev' git rev-parse 'HEAD^{tree}'
+git checkout -q devrel
+git merge -q --ff-only relmain
+expect 0 '^0[[:space:]]+0$' 'dev moved to the release merge: 0 ahead, 0 behind' \
+  git rev-list --left-right --count relmain...devrel
+git checkout -q -B allhist devrel
+commit old.txt 'an old line with zorblax' 'dev: old'
+git update-ref refs/remotes/origin/allhist HEAD
+expect 1 'HIT denylist .* old.txt' '--all scans all history' gate --all
+expect 1 'FAIL --all' '--all takes no range' gate --all origin/main..HEAD
+git config branch.allhist.remote .
+git config branch.allhist.merge refs/remotes/origin/allhist
+expect 0 'no commits in range \(refs/remotes/origin/allhist\.\.HEAD\)' 'an upstream wins over origin/main' gate
+git config --remove-section branch.allhist
+git update-ref -d refs/remotes/origin/allhist
+# the rules over a merged range
+branch mver
+commit adapters/plugin/README.md 'readme' 'plugin: readme, no bump'
+mrel mver
+expect 1 'FAIL adapters/plugin changed .* version 0.1.0' 'release merge: the version rule' gate
+branch mstamp
 bump 0.1.1
-commit old.txt 'no term here' 'dev: only commit'
-expect 0 'no commit of HEAD has the tree of origin/main.*scanning all history' 'dev: no release commit found, scans everything' gate
-git checkout -q -B devhist2 devhist # with an upstream the range is the upstream's, no tree search
-git config branch.devhist2.remote .
-git config branch.devhist2.merge refs/heads/devhist
-expect 0 'no commits in range \(refs/heads/devhist\.\.HEAD\)' 'dev: an upstream still wins' gate
-git config --remove-section branch.devhist2
+commit "$TPL/AGENTS.md" '<!-- research-kit: 2026-01-01a -->' 'template: no new stamp'
+mrel mstamp
+expect 1 'FAIL .*AGENTS.md changed but its stamp' 'release merge: the stamp rule' gate
+branch mgone # a dev commit goes public with the merge, also what a later one removed
+commit notes.txt 'zorblax for a while' 'notes: term'
+commit notes.txt 'plain again' 'notes: term gone'
+mrel mgone
+expect 1 'HIT denylist .* notes.txt' 'release merge: a term a later dev commit removed' gate
+branch mevil
+commit notes.txt 'plain' 'notes: plain'
+git checkout -q -B relmain origin/main
+git merge -q --no-ff --no-commit mevil >/dev/null 2>&1
+put notes.txt 'zorblax'
+git commit -qm 'research-kit release'
+expect 1 'HIT denylist .* notes.txt' 'release merge: a term the merge itself adds' anon origin/main..HEAD
+# a branch cut before the last release, landed after it: the range also builds on
+# that old commit, whose stamp is the released one; only the release counts
+branch mlate
+bump 0.1.1
+commit "$TPL/AGENTS.md" '<!-- research-kit: 2026-01-02a -->' 'template: stamped'
+git branch -q -f late
+printf 'rule two\n' >>"$TPL/AGENTS.md" # same stamp, same release: allowed
+git commit -qam 'template: rule two'
+mrel mlate
+git update-ref refs/remotes/origin/main HEAD
+git checkout -q mlate
+git merge -q --ff-only relmain
+git checkout -q late
+commit late.txt 'late work' 'late: work'
+git checkout -q mlate
+git merge -q --no-ff late -m 'land late'
+mrel mlate
+expect 0 'release_check: stamps ok' 'release merge: a late branch does not fail the stamp rule' gate
+git update-ref refs/remotes/origin/main "$RB0"
 
 # DB-217: a PASS writes a stamp under the git common dir, named by a key over
 # every input that decides the result; --reuse (the pre-push hook) skips a run
@@ -718,8 +771,8 @@ mkdir "$T/pathpy" # the same python3 under another path, first on PATH: one pass
 ln -s "$pybin" "$T/pathpy/python3"
 expect 0 'suite ok scripts/test-cache\.sh' 'suite marker: another python3 first on PATH runs them' \
   env PATH="$T/pathpy:$PATH" bash scripts/release_check.sh
-git checkout -q -B scache-squash "$(git commit-tree 'scache^{tree}' -p origin/main -m 'release: squash')"
-expect 0 'PASS, stamp [0-9a-f]{12} written' 'suite marker: another commit and range, same tree: reused, stamped' \
+git checkout -q -B scache-merge "$(git commit-tree 'scache^{tree}' -p origin/main -p scache -m 'release')"
+expect 0 'PASS, stamp [0-9a-f]{12} written' 'suite marker: the release merge, same tree: reused, stamped' \
   lacks 'suite ok' gate
 expect 0 'suite ok scripts/test-cache\.sh' 'suite marker: RK_GATE_FULL=1 runs them' fgate
 printf '# changed\n' >>scripts/release_check.sh
@@ -978,6 +1031,29 @@ commit notes.txt 'scanned twice' 'notes: new tag scanned twice'
 git tag anontag
 expect 0 'release_check: PASS' 'hook: a push of a new tag runs the anon check twice' \
   twice '^anon_check: [0-9]+ commits' git push -q origin anontag
+
+# D-693: a release push: main (the merge commit) and its annotated tag
+branch rel
+bump 0.2.0
+commit notes.txt 'release work' 'core: 0.2.0'
+mrel rel
+git tag -a v0.2.0 -m 'research-kit 0.2.0'
+expect 0 - 'hook: a release push gates main and the tag' \
+  push_chk - '-> refs/heads/main: release_check ' '-> refs/tags/v0.2.0: release_check ' \
+  'release_check: version ok' 'release_check: PASS reused' -- origin relmain:main v0.2.0
+git tag -a v0.2.0-again -m 'research-kit 0.2.0' relmain
+expect 0 - 'hook: a tag pushed after main has nothing left to gate' \
+  push_chk 'version ok' 'release_check: no commits in range' -- origin v0.2.0-again
+git tag -a old1 -m 'release for quuxington' relmain
+expect nz 'HIT denylist .* tag old1 message' 'hook: such a tag still gets its message scanned' \
+  git push -q origin old1
+git tag -d old1 >/dev/null
+branch relbad
+commit adapters/plugin/README.md 'readme' 'plugin: readme, no bump'
+mrel relbad
+git tag -a v0.2.1 -m 'research-kit 0.2.1'
+expect nz 'release_check: FAIL adapters/' 'hook: a tag pushed before main is gated' git push -q origin v0.2.1
+git tag -d v0.2.1 >/dev/null
 
 # the gate never acts on the repo named by inherited GIT_* variables: a suite
 # that runs git in its own temp dir must not commit into the pushing repo

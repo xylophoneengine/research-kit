@@ -63,9 +63,7 @@ not bumped; a changed template without a new stamp; an `AGENTS.md` over 24 KiB a
 adds to the appendix; a plugin file, README or guide page that names a core file by
 path; a scan of what a push publishes for personal data (home paths, email
 addresses, secrets); any test suite under `adapters/`, `scripts/` or
-`src/`, or one outside them; `claude plugin validate`. To release, bump `src/research_kit/VERSION`
-and all three manifests together: `adapters/plugin/.claude-plugin/plugin.json`,
-`adapters/plugin/.codex-plugin/plugin.json` and `adapters/plugin/plugin.json`.
+`src/`, or one outside them; `claude plugin validate`.
 
 The docs name commands, never core module files: write `rk caps` or
 `rk guide`, not the file behind it. Besides the test suites, the gate runs the
@@ -82,7 +80,7 @@ sets the count (not capped). `0` and a number with a leading zero are refused.
 A failing suite shows its whole output and stops the others. When every suite
 passed, the gate leaves a suite marker in `.git/rk-gate/` named by the tip's
 tree, the tools that ran the suites and the gate script; a later run on the
-same tree with the same tools (a release squash has `dev`'s tree) skips the
+same tree with the same tools (a release merge has `dev`'s tree) skips the
 suites in one line. `RK_GATE_FULL=1` runs them anyway.
 
 Between releases, run the gate on `dev` before you push it:
@@ -100,14 +98,34 @@ commits, the denylist, the gate scripts and the paths and versions of the
 system `bash` and `python3`. A later push of the same range reuses it: the hook
 prints one line (which stamp, when written) instead of running the gate again.
 The gate writes no stamp from a working tree with uncommitted changes or whose
-tree is not the tip's, nor when it skipped a check. To have a push reuse a hand
-run, make the release tag first, then run the gate over the exact range the
-push sends, from a clean checkout of the tip, e.g. after `git fetch` and with
-`main` checked out: `bash scripts/release_check.sh origin/main..main`. The
-plain `bash scripts/release_check.sh` on `dev` covers another range and
-another stamp. `RK_GATE_FULL=1 git push` forces the full run. The hook scans a
+tree is not the tip's, nor when it skipped a check. A hand run stamps the range
+it checked, so a push reuses it only when it sends the same range (step 3
+below). `RK_GATE_FULL=1 git push` forces the full run. The hook scans a
 push for personal data once, also when the stamp is reused; for a new tag or a
 first `main` a full gate run scans again.
+
+## Making a release
+
+A release is a merge commit from `dev` on `main` plus an annotated tag
+`v<version>`. `main` holds every commit of `dev`, so `git blame` leads to the
+commit that wrote a line. The short list of releases is the tags:
+`git tag -n1 --sort=-v:refname`, on GitHub the Tags page.
+
+1. On `dev`: bump `src/research_kit/VERSION` and all three manifests together
+   (`adapters/plugin/.claude-plugin/plugin.json`,
+   `adapters/plugin/.codex-plugin/plugin.json`, `adapters/plugin/plugin.json`),
+   commit, and run `bash scripts/release_check.sh`.
+2. With `main` checked out, after `git fetch`:
+   `git merge --no-ff dev -m "research-kit <version>"`, then
+   `git tag -a v<version> -m "research-kit <version>"`.
+3. `bash scripts/release_check.sh` on `main`: the range `origin/main..HEAD`,
+   what the push sends. If it fails: `git tag -d v<version>`,
+   `git reset --keep origin/main`, fix on `dev`, start again.
+4. `git push origin main v<version>`: `main` and the tag in one push.
+5. With `dev` checked out: `git merge --ff-only main`, then push `dev`. Both
+   branches now name the same commit: 0 ahead, 0 behind.
+
+Releases up to 0.3.8 are one squashed commit each on `main`.
 
 To change a generic rule, edit the template, bump its stamp line and the
 version, release, then run the `rk-sync` command in each repo.

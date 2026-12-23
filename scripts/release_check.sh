@@ -3,12 +3,10 @@
 # failure with a one-line reason. Run from any worktree of this repo.
 #   bash scripts/release_check.sh [--reuse] [--anon-done] [--landing] [--all | REV-LIST-ARGS]
 # Default range: what a push of this branch to its upstream would send
-# (@{upstream}..HEAD). Without an upstream: origin/main..HEAD; but on a branch
-# that shares no history with origin/main (dev), from the last release's dev
-# commit, the newest commit whose tree is origin/main's (a release is a squash
-# of dev, so main's tree is the tree of a dev commit), to HEAD; when no commit
-# has that tree, all history. --all: all history of HEAD, whatever the default;
-# it has no range boundary, so the stamp rule has no base and checks nothing.
+# (@{upstream}..HEAD); without an upstream origin/main..HEAD, the commits since
+# the last release (a release is a merge commit from dev on main plus a tag,
+# D-693). --all: all history of HEAD, whatever the default; it has no range
+# boundary, so the stamp rule has no base and checks nothing.
 # The pre-push hook (scripts/githooks/pre-push) passes exactly the pushed range.
 # Checks, in order:
 #   1. version: all three plugin.json of research-kit (adapters/plugin/.claude-plugin,
@@ -18,7 +16,9 @@
 #      plugin.json version that differs from origin/main's (none there: skipped, logged).
 #      --landing (DB-280: a task lands on dev, the bump comes with the release)
 #      skips this bump rule, says so in one line and writes no stamp; all else runs
-#   2. stamp: a changed template file with a stamp line has a new stamp
+#   2. stamp: a changed template file with a stamp line has a new stamp, compared
+#      with the newest commits the range builds on (the last release, not an
+#      older commit that a merged branch started from)
 #   3. size: the AGENTS.md of each setup (git policy, mode, pm) is at most 24,576
 #      bytes (D-295); checked in 6a, here only that the template is there
 #   4. the plugin holds no core file (skills/research-kit/{scripts,template,ui})
@@ -66,7 +66,7 @@
 # Suite markers (DB-279): a run whose 6a and suite runs all passed, the system
 # pass included, writes <git common dir>/rk-gate/suites-<key>, from a dirty
 # working tree or --landing too (the suites run on the export). The key hashes
-# the tip's tree (not its commits: a release squash has the tree of the dev
+# the tip's tree (not its commits: a release merge has the tree of the dev
 # commit that passed), the passes, the paths and versions of the system tools
 # and of bash and python3 on PATH, the paths of git, node, jq and claude on PATH
 # (a suite skips its cases without them), and release_check.sh. A run whose key
@@ -97,20 +97,7 @@ if [ "${1:-}" = --all ]; then
   set -- HEAD
 elif [ $# -eq 0 ]; then
   up="$(git rev-parse -q --symbolic-full-name '@{upstream}' 2>/dev/null)" || up=""
-  if [ -n "$up" ] || git merge-base HEAD origin/main >/dev/null 2>&1; then
-    set -- "${up:-origin/main}..HEAD"
-  else
-    # no shared history (dev): start at the newest commit with main's tree
-    mtree="$(git rev-parse 'origin/main^{tree}')"
-    rel="$(git log --format='%H %T' HEAD | sed -n "s/^\([0-9a-f]*\) $mtree\$/\1/p" | sed -n 1p)"
-    if [ -n "$rel" ]; then
-      echo "release_check: last release's dev commit ${rel:0:8} (its tree is origin/main's); --all scans all history"
-      set -- "$rel..HEAD"
-    else
-      echo "release_check: no commit of HEAD has the tree of origin/main: scanning all history" >&2
-      set -- origin/main..HEAD
-    fi
-  fi
+  set -- "${up:-origin/main}..HEAD"
 fi
 count="$(git rev-list --count "$@")" || fail "bad range: $*"
 if [ "$count" -eq 0 ]; then
@@ -204,7 +191,11 @@ stamp() { # <rev:path> -> stamp line, or nothing
   git show "$1" 2>/dev/null |
     grep -m1 -oE '<!-- (research-kit|research-kit-kind [^ ]+): [^ ]+ -->' || true
 }
-for base in $(git rev-list --boundary "$@" | sed -n 's/^-//p'); do
+# only the newest commits the range builds on: a merged branch may start at an
+# older one, against which the stamp of this release is no news
+bases="$(git rev-list --boundary "$@" | sed -n 's/^-//p')"
+[ -z "$bases" ] || bases="$(git merge-base --independent $bases)"
+for base in $bases; do
   for f in $(git diff --name-only "$base" "$tip" -- "$tpl"); do
     new="$(stamp "$tip:$f")"
     old="$(stamp "$base:$f")"
