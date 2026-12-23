@@ -46,7 +46,17 @@ an agent that would hold only `pm/ledger.jsonl` (it goes with the next work comm
 and a team brief whose `TASK:` is not an open task. In a ledger repo a teammate may run
 only reading commands, tests, single `rk` commands and scripts in a temp folder;
 anything else is refused and goes to the lead as plain lines. The lead runs it,
-so every permission prompt shows up in your session. A teammate may also run any
+so every permission prompt shows up in your session.
+
+A teammate may search and download by itself with a script in a temp folder,
+started as one plain line (`python3 <temp folder>/search.py`, may pipe into
+`grep`, `head`, `tail`, `wc`): the script writes its results and files into the
+temp folder itself (no `>` on the line, no `cd ... &&` before it). Your tool's own
+permission check may still ask. The lead reads such a script once before its first
+run, and keeps keys, daily quotas, `curl` lines, the browser, scripts in the
+project folder and moving files into the project.
+
+A teammate may also run any
 refused line, reads included, as `rk run -- sh -c '<line>'`: on macOS and Linux an
 operating-system sandbox (sandbox-exec, Landlock with a seccomp filter) then lets it
 write only to the temp folders (rk says so in one line; on Linux it can still change
@@ -57,8 +67,8 @@ own task worktree it runs any script as `rk run -C <task worktree> -- <command>`
 way the command reaches no program outside that could write for it: no network
 (TCP and UDP, localhost included; on macOS name lookups still work, on Linux none),
 no Unix sockets, and on macOS no Mach services
-but a short list, no Apple Events or launchd jobs. Installs and downloads (pip, npm,
-uv sync), ssh and tools that talk to a daemon (podman, docker, tmux, D-Bus)
+but a short list, no Apple Events or launchd jobs. Installs (pip, npm,
+uv sync), downloads, ssh and tools that talk to a daemon (podman, docker, tmux, D-Bus)
 therefore fail inside it with `Operation not permitted` and go to the lead, an install on to you. So does
 Python's multiprocessing Manager, and on Linux with Python 3.14+ the default process
 pool (forkserver; the fork start method works). On macOS `ps` (setuid) cannot start

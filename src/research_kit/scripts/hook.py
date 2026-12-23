@@ -3186,7 +3186,8 @@ TEAM_DENY: str = (  # D-573: rk run for any line, with or without a task worktre
     "Any line, reads included, also runs sandboxed (macOS, Linux): "
     "rk run -- sh -c '<line>' outside a task worktree writes only to temp folders, "
     "rk run -C <your task worktree> -- sh -c '<line>' in that worktree too. "
-    "What needs more (network, other writes) or is refused goes as a plain line with "
+    "Network: a temp-folder script as one plain line (the lead reads it first), never "
+    "rk run. What needs other writes or is refused goes as a plain line with "
     "absolute paths in a file: send the path, go on with what does not wait."
 )
 TEAM_MAX: int = 4000

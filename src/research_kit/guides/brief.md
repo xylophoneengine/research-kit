@@ -107,6 +107,15 @@ about the rest (over ~20 lines: split by step); send back the exit code and the
 output needed. A teammate's refusal names the part of the line that broke the rule
 and the way out.
 
+Network: a teammate may search and download by itself with a script in a temp
+folder, started as one plain line (`python3 <temp folder>/search.py`, may pipe into
+grep, head, tail, wc); the script writes its results and files into the temp folder
+itself (no `>` on the line, no `cd ... &&` before it). Not through `rk run`: no
+network there. The tool's own permission check may still ask. Read such a script
+once before its first run. Yours stay: keys, daily quotas, `curl` lines, the
+browser, scripts in the project folder, moving files into the project (a paper's
+`paper/library/pdfs/`).
+
 A script that writes only inside the teammate's own task worktree need not come
 to you: on macOS and Linux, `rk run -C <task worktree> -- <command> [args]` runs it
 in that worktree (where a teammate's `cd` lasts, `rk run -- ...` from inside it
@@ -124,11 +133,12 @@ test and lint commands (AGENTS.md appendix), e.g. `uv run pytest`, as
 folders, so that folder must be synced too. A command under rk run reaches no
 program outside the sandbox that could write for it: no network (TCP, UDP,
 localhost included; name lookups only on macOS, none on Linux), no Unix sockets, and
-on macOS no Mach services, Apple Events or launchd jobs. So installs and downloads
-(pip, npm, uv sync), ssh, a local test server and daemon tools (podman, docker, tmux,
+on macOS no Mach services, Apple Events or launchd jobs. So installs (pip, npm,
+uv sync), ssh, a local test server and daemon tools (podman, docker, tmux,
 D-Bus, systemd-run, ssh-agent) fail inside it with the command's own error
 (`Operation not permitted`, not an rk run refusal): such a line comes to you, and an
-install goes on to the user. Python's multiprocessing Manager fails too, and
+install goes on to the user. A search or download fails there too: it is a
+temp-folder script (above). Python's multiprocessing Manager fails too, and
 on Linux with Python 3.14+ so does the default process pool (forkserver; the fork
 start method works). Not limited: the temp folders,
 which every session shares (read a teammate's temp script before you run it), and

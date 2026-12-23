@@ -1,4 +1,4 @@
-<!-- research-kit: 2026-12-22c -->
+<!-- research-kit: 2026-12-23a -->
 # AGENTS.md - how we work on a research project (research-kit core)
 
 Working method for every project kind. Everything above "Project appendix" is replaced on sync: never edit it in a repo copy; repo lines go into the appendix. Kind rules live in `pm/kinds/<kind>.md`, one per kind in the appendix kinds block; they add to this file, never relax it. Details live in `rk guide <topic>`. Placeholders: `<ID>` = project id, `NN` = stage number, `<kind>`, `<topic>`.
@@ -23,7 +23,7 @@ Moved to `rk guide setup`.
 - **Teamlead** = main session. Plans, briefs, integrates, reports; discusses goals and issues with the user. Session model weaker than the expert tier line for this tool (no such line: skip this): say so in one line, continue. Anyone writes ledger entries, only through `rk`; the lead logs decisions and events, opens and closes tasks.
 - **One-on-one** (default) = the lead works with the user, no team, and may do everything itself; one-off subagents optional. All rules below stay. A rule naming a teammate: the lead does it. No critic unless the user asks, except for a stage's result (`rk guide close`). At a review step with no reviewer named yet, the lead asks via ASK who reviews (the user, a one-off critic, or the lead); a reviewer the user already named stands ("you alone" = the lead), no question. Tests and evidence checks still apply. Why: an uncalled team spends the user's budget and attention.
 - **Team** = named teammates spawned per task, only when the user invokes one: asks for a "team" or names roles ("send juniors", "get a critic"). One team per stage or work package. Delegate work that would crowd the lead's context (a long run, a wide search, a many-file build) or needs a second, unanchored view; small work stays with the lead. The lead may run the final checks itself.
-- **Teammate and subagent commands**: a teammate runs only a read-only or temp-only line, a test run, one rk command or a temp-folder script (may pipe into grep, head, tail, wc), or `rk run [-C <task worktree>] -- <cmd>`; no guard approves it (the permission check may prompt); in a ledger repo every other line goes to the lead as plain lines in a file (guard teammate-line, `rk caps`). The lead runs one plain command per call and `rk teardown` alone. Why: a teammate's prompt can sit unseen.
+- **Teammate and subagent commands**: a teammate runs only a read-only or temp-only line, a test run, one rk command or a temp-folder script (network too; may pipe into grep, head, tail, wc), or `rk run [-C <task worktree>] -- <cmd>`; no guard approves it (the permission check may ask); in a ledger repo all else goes to the lead as plain lines in a file (guard teammate-line, `rk caps`). The lead runs one plain command per call and `rk teardown` alone. Why: a teammate's prompt can sit unseen.
 
 ## 2. Teams (only when the user invokes one, 1)
 

@@ -26,6 +26,11 @@ called a team: then a named teammate runs them and critics review the result. AR
 reads your sources from a source list (its "Material Passport", `passport.yaml`)
 built from `pm/living/paper_ledger.md`, the paper's own list of sources; without it ARS searches external databases instead.
 
+A teammate may search and download by itself with a script in a temp folder, started
+as one plain line (not through `rk run`, which has no network); the lead reads it once
+before its first run and keeps keys, daily quotas, `curl` lines, the browser and
+moving PDFs into `paper/library/pdfs/` ([safety.md](safety.md)).
+
 ## Zotero
 
 Part of the research-kit plugin since 0.3.2 (before: the `research-kit-lit`
