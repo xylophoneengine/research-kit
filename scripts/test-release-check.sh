@@ -881,6 +881,13 @@ L="$(git rev-parse r16tag)"
 expect nz "rerun: scripts/anon_check\.sh --allow-from $L --name refs/tags/r16tag --name refs/tags/r16tag --tag refs/tags/r16tag " \
   'hook: the rerun line of a refused tag text holds the whole anon call' git push -q origin r16tag
 git tag -d r16tag >/dev/null
+# a commit from before the allow list (0.1.x) gets the published one, and no term passes
+old="$(git commit-tree -m 'before the list' "$(git mktree </dev/null)")"
+expect 0 'allowlist from origin/main:' 'hook: a commit without an allow list gets the one of origin/main' \
+  git push origin "$old:refs/heads/older"
+old="$(git commit-tree -m 'for quuxington' "$(git mktree </dev/null)")"
+expect nz 'HIT denylist' 'hook: a term in a commit without an allow list is refused' \
+  git push -q origin "$old:refs/heads/older2"
 
 # per ref: main and tags get the release gate, every other ref the anon check
 # alone, a deletion no check; one failing ref refuses the whole push

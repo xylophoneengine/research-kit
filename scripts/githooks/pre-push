@@ -76,10 +76,13 @@ while read -r lref lsha rref rsha; do
   # Ref names hold no spaces, so $tag splits safely.
   tag=""
   case "$lref" in refs/tags/*) tag="--tag $lref" ;; esac
-  bash "$PWD/scripts/anon_check.sh" --allow-from "$lsha" --name "$lref" \
+  # a commit from before the allow list (0.1.x) gets the one already published
+  allow="$lsha"
+  git cat-file -e "$lsha:scripts/anon_allow.txt" 2>/dev/null || allow=origin/main
+  bash "$PWD/scripts/anon_check.sh" --allow-from "$allow" --name "$lref" \
     --name "$rref" $tag "${arange[@]}" </dev/null || {
     echo "pre-push: push refused ($lref); rerun: scripts/anon_check.sh" \
-      "--allow-from $lsha --name $lref --name $rref ${tag:+$tag }${arange[*]}" >&2
+      "--allow-from $allow --name $lref --name $rref ${tag:+$tag }${arange[*]}" >&2
     exit 1
   }
   [ "$check" = release_check ] || continue
