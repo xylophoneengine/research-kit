@@ -117,9 +117,10 @@ def brief_text(r: Path, harness: str) -> str:
     )
     assert p.returncode == 0 and p.stderr == "", (p.returncode, p.stdout, p.stderr)
     (f,) = team_dir(r).glob("sr2-brief-T-1-r1.md")
-    text: str = f.read_text(encoding="utf-8").replace(str(r.resolve()), "<repo>")
+    text: str = f.read_text(encoding="utf-8")
     if os.name == "nt":  # its paths are the computer's own; no golden holds a \
         text = text.replace("\\", "/")
+    text = text.replace(r.resolve().as_posix(), "<repo>")  # the brief names it with /
     # the `rk show` lines of the running task carry the time of the start and the kit
     text = re.sub(r"\d{4}-\d\d-\d\dT[\d:]{8}[+-]\d\d:\d\d", "<ts>", text)
     text = re.sub(r"kit=\S+", "kit=<kit>", text)

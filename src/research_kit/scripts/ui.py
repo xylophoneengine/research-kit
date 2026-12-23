@@ -946,10 +946,10 @@ def _mkdir_private(d: Path) -> None:
 def _write_in_state_dir(name: str, text: str) -> Path | None:
     """STATE_DIR/<name> = text (mode 0600): a temp file created exclusively and
     without following a symlink, in the same dir, then os.replace. A leftover at
-    the temp name (a crash, a reused pid, a planted link) is unlinked, not
-    followed, and the create is tried once more. The file holds os.fsencode(text),
-    so a path the locale cannot encode is written as the file system has it. None
-    if the dirs are not ours or private, or on any error; no temp file stays."""
+    the temp name (a crash, a reused pid, a planted link) is unlinked first, not
+    followed. The file holds os.fsencode(text), so a path the locale cannot encode
+    is written as the file system has it. None if the dirs are not ours or private,
+    or on any error; no temp file stays."""
     try:
         data: bytes = os.fsencode(text)  # before the create: nothing to clean up
         cache: Path = STATE_DIR.parent.parent  # ~/.cache: private if we create it
@@ -962,11 +962,8 @@ def _write_in_state_dir(name: str, text: str) -> Path | None:
         tmp: Path = STATE_DIR / f".{name}.{os.getpid()}.tmp"
         flags: int = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-        try:
-            fd: int = os.open(tmp, flags, 0o600)
-        except FileExistsError:
-            os.unlink(tmp)
-            fd = os.open(tmp, flags, 0o600)
+        tmp.unlink(missing_ok=True)  # first: on Windows O_EXCL follows a dangling link
+        fd: int = os.open(tmp, flags, 0o600)
         final: Path = STATE_DIR / name
         try:
             with os.fdopen(fd, "wb") as f:

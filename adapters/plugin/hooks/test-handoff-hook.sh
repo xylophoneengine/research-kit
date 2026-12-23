@@ -403,10 +403,14 @@ for p in $(cat "$HG/pids" 2>/dev/null); do kill -0 "$p" 2>/dev/null && { echo "F
 # a normal start says nothing of it
 out="$(bash "$H" start)"; lacks hung-none "did not answer" "$out"; lacks hung-none "systemMessage" "$out"
 # crit1 m3: an RK_BIN that is a file but cannot run counts as missing (the install line)
-NX="$(mktemp -d)/rk"; printf '{}\n' > "$NX"
-out="$(RK_BIN="$NX" HOME="$NOHOME" PATH="$NORKPATH" "$BASH" "$H" start)"
-case "$(printf '%s' "$out" | jq -r .systemMessage 2>/dev/null)" in "[research-kit] rk is not installed: "*) ;;
-  *) echo "FAIL m3: not-executable RK_BIN is not missing: $out"; fail=1;; esac
+if [ -n "$X" ]; then
+  echo "left out: an rk without the right to run (Windows has no such right)"
+else
+  NX="$(mktemp -d)/rk"; printf '{}\n' > "$NX"
+  out="$(RK_BIN="$NX" HOME="$NOHOME" PATH="$NORKPATH" "$BASH" "$H" start)"
+  case "$(printf '%s' "$out" | jq -r .systemMessage 2>/dev/null)" in "[research-kit] rk is not installed: "*) ;;
+    *) echo "FAIL m3: not-executable RK_BIN is not missing: $out"; fail=1;; esac
+fi
 # crit1 B1 (R2): no hook file names a core module or core folder by path (release check step 4)
 r2="$(grep -n -E '(^|[^[:alnum:]_])(rk|recall|ledger|rkindex|story|notes|ui|vectors|semantic|session|hook)\.py|skills/research-kit/(scripts|template|ui)' "$HOOKS"/*.sh "$HOOKS"/hooks.json | grep -v -E '/test-[^/]*\.sh:')"
 [ -z "$r2" ] || { echo "FAIL r2: core path named: $r2"; fail=1; }

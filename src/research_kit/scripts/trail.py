@@ -109,13 +109,17 @@ for b in $from; do
 done
 # The line goes below the last line of the text, after a blank line. It joins a last
 # paragraph of trailers (git's own rule for one), so that git still reads those. A line
-# like https://... is one to git: beside others it does no harm, alone it is text.
-# First input: the text; second: the file.
-printf '%s\n' "$text" | awk -v ids="$(echo $ids)" -v cut="$cut" '
+# like https://... is one to git before 2.56: beside others it does no harm, alone it is
+# text. To a newer git it is always text: url is empty then.
+url=$(printf 'x\n\nhttps://a\n' | git interpret-trailers --parse)
+# First input: the text; second: the file. BINMODE: Windows' awk would drop each \r.
+printf '%s\n' "$text" |
+  awk -v BINMODE=3 -v ids="$(echo $ids)" -v cut="$cut" -v url="$url" '
   { s = $0; sub(/[ \t\r]+$/, "", s) }
   NR == FNR {
     if (s == "") { par = 1; good = bad = own = 0 }
     else if (s ~ /^(Signed-off-by: |\(cherry picked from commit )/) { good++; own = 1 }
+    else if (url == "" && s ~ /^[A-Za-z0-9-]+:\/\//) bad++
     else if (s ~ /^[A-Za-z0-9-]+:/) good += (s ~ /^[^:]*:[ \t]/)
     else if (!good || s !~ /^[ \t]/) bad++
     last = s

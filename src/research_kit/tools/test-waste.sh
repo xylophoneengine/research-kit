@@ -54,6 +54,25 @@ grep -q '^| [0-9TZ]* | tester | f.txt | pm/waste/[0-9TZ]*/f.txt | old file |$' "
   || bad "basic_pm: ledger row"
 echo n > "$r/n.txt"; run ok native_path tester t "$(native "$r/n.txt")"  # C:/... on Windows
 gone native_path "$r/n.txt"
+if [ -n "$X" ]; then  # the other ways to write it: C:\..., c:/..., the root as git prints it
+  n="$(native "$r")"; g="$(git -C "$r" rev-parse --show-toplevel)"
+  f=n
+  for d in "${n//\//\\}\\" "c${n#?}/" "$g/"; do
+    f="n$f"; echo n > "$r/$f"; run ok "native_path $d" tester t "$d$f"
+    gone "native_path $d" "$r/$f"
+  done
+else  # the same here: a folder C: that is $T, and a realpath that leaves C:/... as it is
+  mkdir -p "$T/drive" "$T/drive-nogit/pm"; ln -s "$T" "$T/drive/C:"; : > "$T/drive-nogit/pm/ledger.jsonl"
+  printf '#!/bin/sh\nfor a; do :; done\ncase "$a" in C:*) echo "$a";; *) exec "%s" "$@";; esac\n' \
+    "$(command -v realpath)" > "$T/drive/realpath"
+  chmod +x "$T/drive/realpath"
+  for d in basic drive-nogit; do
+    echo n > "$T/$d/c.txt"
+    (cd "$T/drive" && PATH="$T/drive:$PATH" bash "$W" tester t "C:/$d/c.txt" >"$LOG" 2>&1) \
+      || bad "drive_path: C:/$d/c.txt not wasted"
+    gone drive_path "$T/$d/c.txt"
+  done
+fi
 
 r="$T/legacy"; mkrepo "$r"; echo v > "$r/f.txt"
 run ok basic_legacy_WASTE tester t "$r/f.txt"

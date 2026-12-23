@@ -101,6 +101,10 @@ for p in "$@"; do
     abs="$(cd -- "$(dirname -- "$p")" && pwd -P)/$base"  # the link itself, never followed
   else
     abs="$(realpath -- "$p")"  # canonical, incl. the on-disk case of the last component
+    case "$abs" in
+      /*) ;;
+      *) abs="$(cd -- "$(dirname -- "$abs")" && pwd -P)/$(basename -- "$abs")";;  # Windows: C:/...
+    esac
   fi
 
   root="$(git -C "$(dirname -- "$abs")" rev-parse --show-toplevel 2>/dev/null)" || root=""

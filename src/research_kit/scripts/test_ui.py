@@ -2415,6 +2415,26 @@ def test_state_temp_name_is_not_followed() -> None:
             assert (state / "rk_path").read_text() == f"{RK_PY.resolve()}\n"
 
 
+def test_state_temp_name_is_not_followed_on_windows() -> None:
+    """There O_EXCL follows a symlink to a missing file and creates that file."""
+    real_open: Callable[..., int] = os.open
+
+    def windows_open(path: Path, flags: int, mode: int = 0o777) -> int:
+        if os.path.islink(path) and not os.path.exists(path):
+            path = Path(os.path.realpath(path))
+        return real_open(path, flags, mode)
+
+    with tmpdir() as tmp:
+        repo: Path = mk_repo(tmp, TWO)
+        state: Path = tmp / "research-kit" / "ui"
+        put_state(state, 51503, os.getpid(), str(repo))
+        gone: Path = tmp / "not-there"
+        (state / f".51504.json.{os.getpid()}.tmp").symlink_to(gone)
+        with patched(STATE_DIR=state), mock.patch.object(os, "open", windows_open):
+            assert ui._write_state(51504, repo) == state / "51504.json"
+        assert not gone.exists() and not (state / "51504.json").is_symlink()
+
+
 def test_state_write_unencodable_path() -> None:
     """R9: the state files hold file-system bytes. A path the locale encoding
     cannot encode (a lone surrogate, what os.fsdecode gives for the byte \\xff)

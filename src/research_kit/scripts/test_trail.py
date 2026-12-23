@@ -273,10 +273,18 @@ TRAILERS: tuple[str, ...] = (  # Task: joins them, so that git still reads them
 )
 
 
+def url_is_trailer(repo: Path) -> bool:
+    """Whether this git takes a line https://... for a trailer (before 2.56)."""
+    text: bytes = b"x\n\nhttps://a\n"
+    return git(repo, "interpret-trailers", "--parse", stdin=text).stdout != b""
+
+
 def test_typed_text_stays_byte_for_byte() -> None:
     repo: Path = new_repo("bytes")
+    url: bool = url_is_trailer(repo)
     for text in (*OWN_PARAGRAPH, *TRAILERS):
-        gap: bytes = b"" if text in TRAILERS else b"\n"
+        joins: bool = text in TRAILERS and (url or "://" not in text)
+        gap: bytes = b"" if joins else b"\n"
         for conf in ((), ("-c", "commit.cleanup=verbatim")):
             for msg in (f"{text}\n", text.replace("\n", "\r\n") + "\r\n"):
                 bare, got = twin(repo, msg.encode(), *conf)
@@ -287,6 +295,7 @@ def test_typed_text_stays_byte_for_byte() -> None:
 
 def test_git_still_reads_the_other_trailers() -> None:
     repo: Path = new_repo("read")
+    url: bool = url_is_trailer(repo)
     for text in TRAILERS:
         bare, got = twin(repo, text.encode())
         was, now = (
@@ -294,7 +303,49 @@ def test_git_still_reads_the_other_trailers() -> None:
             for x in (bare, got)
         )
         assert now == was + b"Task: T-5\n", (text, was, now)
-        assert was or "cherry" in text, text  # --parse never prints that line
+        # --parse never prints the cherry line; a git that takes https://... for text
+        # reads no trailer beside it
+        assert was or "cherry" in text or (not url and "://" in text), text
+
+
+def hooked(name: str, tool: str, stub: str, msg: bytes) -> bytes:
+    """The message file `msg` after the hook ran on t/T-5 with `stub` as its `tool`."""
+    repo: Path = new_repo(name, hook=False)
+    script(f"{name}-hook", trail().HOOK)
+    (ROOT[0] / f"{name}-bin").mkdir()
+    script(f"{name}-bin/{tool}", stub)  # only sh starts it: no .exe on Windows
+    file: Path = ROOT[0] / f"{name}-msg"
+    file.write_bytes(msg)
+    path: str = os.pathsep.join([str(ROOT[0] / f"{name}-bin"), os.environ["PATH"]])
+    subprocess.run([stand.BASH, str(ROOT[0] / f"{name}-hook"), str(file)], cwd=repo,
+                   env={**os.environ, "PATH": path, "GIT_EDITOR": ":"}, check=True)
+    return file.read_bytes()
+
+
+def test_a_git_that_takes_a_url_for_text() -> None:
+    """git 2.56 reads no trailer in a paragraph of https://... and Co-authored-by:, so
+    Task: gets a paragraph of its own; beside Signed-off-by: it joins as before."""
+    stub: str = (
+        '#!/bin/sh\n[ "$1" = interpret-trailers ] || exec ' f"'{GIT}'" ' "$@"\n'
+        f"'{GIT}'" " \"$@\" | grep -v '^[A-Za-z0-9-]*: *//'\nexit 0\n"
+    )
+    text: bytes = b"fix\n\nhttps://github.com/a/b/issues/3\n"
+    for n, (more, gap) in enumerate(
+        ((b"Co-authored-by: c <d>\n", b"\n"), (b"Signed-off-by: c <d>\n", b""))
+    ):
+        got: bytes = hooked(f"new-git-{n}", "git", stub, text + more)
+        assert got == text + more + gap + b"Task: T-5\n", got
+
+
+def test_an_awk_that_drops_carriage_returns() -> None:
+    """The awk of Git for Windows reads \\r\\n as \\n unless BINMODE says otherwise."""
+    awk: str = shutil.which("awk") or "awk"
+    stub: str = (
+        f"#!/bin/sh\ncase \" $* \" in *' BINMODE=3 '*) exec '{awk}' \"$@\" ;; esac\n"
+        f"'{awk}' \"$@\" | tr -d '\\r'\n"
+    )
+    got: bytes = hooked("crlf-awk", "awk", stub, b"fix\r\n\r\nwhy\r\n")
+    assert got == b"fix\r\n\r\nwhy\r\n\nTask: T-5\n", got
 
 
 def test_trailer_settings_change_nothing() -> None:
