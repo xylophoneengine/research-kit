@@ -121,13 +121,15 @@ decision and does not ask again. PDFs stay in the repo's `paper/library/pdfs/`.
 
 The `zotero` skill runs `rk guide zotero`, which holds the tested procedure; the
 agent runs the preflight again before the first write of each session. In Claude Code, teammates that touch Zotero run as
-`research-kit:zotero-worker`. At any doubt the agent stops and asks
-you. Group libraries get tags, not attachments (WebDAV serves only My Library).
+`research-kit:zotero-worker`; the other three tools have no such agent type. At any
+doubt the agent stops and asks you. Group libraries get tags, not attachments (WebDAV serves only My Library).
 
 ## Other optional tools
 
 In Claude Code the `superpowers` plugin (`/plugin install superpowers@claude-plugins-official`)
 and the third-party [grill-me skill](https://www.skills.sh/mattpocock/skills/grill-me)
-help the `software` kind's design talk; Serena MCP gives teammates symbol
-navigation; [rea](https://github.com/morluto/rea), a static-analysis MCP for
-binaries, can help `reverse-eng` (vet it before installing).
+help the `software` kind's design talk. The kit names no skill pack for Codex, Mistral
+Vibe or opencode: there the agent runs each stage by hand from the kind file. In any
+tool, Serena MCP gives teammates symbol navigation, and
+[rea](https://github.com/morluto/rea), a static-analysis MCP for binaries, can help
+`reverse-eng` (vet it before installing).

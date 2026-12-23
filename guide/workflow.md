@@ -44,7 +44,8 @@ through a checklist:
 8. Runs `rk stage-close S-2 --sign-off D-9`: the stage is frozen and its
    `LEDGER.md` written (`rk reopen S-2 --note "<why>"` undoes an early close). Without a
    checked result rk refuses; `--unchecked "<why>"` closes anyway, and the stage then
-   shows as "not checked".
+   shows as "not checked". It also lists events that read like a rule or that a later
+   entry names: one that still binds becomes a decision once you agree.
 9. Where the agent makes the commits: shows the `rk teardown --stage S-2` plan for
    finished worktrees and branches, and runs it with `--run` after you agree
    (Codex, Mistral Vibe: you run that line).
@@ -60,7 +61,9 @@ is no way back.
 
 A team runs only when you ask: "get a team", the `team` command, or a role name
 ("send juniors"). The lead proposes the work items and the team size; you
-confirm.
+confirm. It picks junior or senior where a test, a run or a look shows a mistake
+at once, and expert where nothing would show it. What a team needs differs per
+tool: see your tool in [install.md](install.md#2-the-plugin-in-your-tool).
 
 | Role | Names | Default model | Gets |
 |---|---|---|---|
@@ -110,6 +113,8 @@ The handoff holds your decisions word for word, what is done (with commits),
 what is in flight per agent, open questions, and the next step. Even a compact
 nobody announced leaves a state file there (`rk list`, recent changes,
 `git status`). `rk handoff snapshot` writes that same state file by hand. Outside a git repo
-its git section keeps its heading and says there is no repository.
+its git section keeps its heading and says there is no repository. In Claude
+Code, when an automatic compact starts in the background, the agent is told to
+bring the handoff file up to date first; the other three tools have no such notice.
 Compacting on purpose at a stage boundary is cheaper than an
 automatic compact in the middle of a task.

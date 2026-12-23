@@ -25,7 +25,8 @@
 
 Try a local change without installing: Claude Code
 `claude --plugin-dir adapters/plugin`; Codex `codex plugin marketplace add <path
-of the clone>`, then `codex plugin add research-kit@research-kit`.
+of the clone>`, then `codex plugin add research-kit@research-kit`. opencode and
+Mistral Vibe link to a clone anyway: point the link at yours ([install](install.md)).
 The viewer needs only Python to run; npm is needed only to rebuild it from
 `src/research_kit/ui/`.
 

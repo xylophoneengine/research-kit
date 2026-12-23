@@ -33,39 +33,52 @@ License: MIT (see `LICENSE`).
   deleting files. Before it asks you something, the agent is to look in the record
   and say what it found.
 
+[What works in which tool](guide/install.md#what-works-in-which-tool).
+
 ## Install
 
-You need `git`, `bash`, Python 3.9 or newer, and `uv` (or `pipx`). There are two
-parts: the `rk` command (one copy per machine) and the plugin.
+You need `git`, `bash`, Python 3.9 or newer, and `uv` (or `pipx`).
+
+**Step 1: the `rk` command**, for every tool:
 
 ```
 uv tool install git+https://github.com/xylophoneengine/research-kit
 ```
 
-Then, inside Claude Code:
+**Step 2: the plugin**, in your tool.
+
+**Claude Code** ([more](guide/install.md#claude-code)): inside it, then restart it.
 
 ```
 /plugin marketplace add xylophoneengine/research-kit
 /plugin install research-kit@research-kit
 ```
 
-The Zotero skill comes with it (0.3.2 merged the old `research-kit-lit` add-on).
-
-Or, for Codex, from a shell:
+**Codex** ([more](guide/install.md#codex)): in a shell, then restart it.
 
 ```
 codex plugin marketplace add https://github.com/xylophoneengine/research-kit
 codex plugin add research-kit@research-kit
 ```
 
-(Use the path of a local clone in place of the URL if you prefer.) Open `/hooks`
-in the Codex TUI once and trust the research-kit hooks; without that the session
-start block is missing and nothing is guarded.
+Then open `/hooks` in the Codex TUI once and trust the research-kit hooks; without
+that nothing is guarded.
 
-Or, for opencode (2.5.1 or later), from a local clone of this repo, in your own
-terminal:
+**Mistral Vibe** ([more](guide/install.md#mistral-vibe)): 3.2.3 or later, in your terminal.
 
 ```
+git clone https://github.com/xylophoneengine/research-kit
+mkdir -p ~/.vibe/plugins
+ln -sfn <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit
+```
+
+Then start a new session. Trust the folder when Vibe asks; without it Vibe does not
+read `AGENTS.md`.
+
+**opencode** ([more](guide/install.md#opencode)): 2.5.1 or later, in your terminal.
+
+```
+git clone https://github.com/xylophoneengine/research-kit
 mkdir -p ~/.config/opencode/plugins
 ln -s <absolute path of the clone>/adapters/plugin/opencode/research-kit.js ~/.config/opencode/plugins/
 # in ~/.config/opencode/opencode.json add the top-level entry:
@@ -76,46 +89,9 @@ opencode service restart
 `<absolute path of the clone>` is the full path of the folder `git clone` made
 (`pwd` inside it prints it).
 
-`rk` must be findable in two places: the plugin's hooks run in opencode's
-background service, with that service's environment, and the shell tool runs with
-the environment of the terminal that started opencode. The hooks look in
-`$RK_BIN`, on `PATH`, then at `~/.local/bin/rk`.
-
-Or, for Mistral Vibe (3.2.3 or later), from a local clone of this repo, in your own
-terminal:
-
-```
-mkdir -p ~/.vibe/plugins
-ln -sfn <absolute path of the clone>/adapters/plugin ~/.vibe/plugins/research-kit
-```
-
-`<absolute path of the clone>` is the full path of the folder `git clone` made
-(`pwd` inside it prints it); a relative link points nowhere, and Vibe reports no
-error. Then start a new Vibe session in a repo set up with `rk init`: it shows
-`research-kit <version>: session start block loaded`, perhaps only once you have
-sent the first message. If neither that line nor a `[research-kit]` notice about `rk`
-shows there, the plugin is not loaded: check the link. In any other repo the plugin
-says nothing at the start, unless `rk` is missing or too old. Trust the folder when
-Vibe asks (headless: `--trust`); without it Vibe does not read `AGENTS.md`. The hooks
-look for `rk` in `$RK_BIN`, on `PATH`, then at `~/.local/bin/rk`. More in [guide/install.md](guide/install.md).
-
-In Claude Code a team needs its agent teams switched on. Add this to
-`~/.claude/settings.json` (merge it into an existing `env` block):
-
-```json
-{ "env": { "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1" } }
-```
-
-Restart your tool and check `rk` with `rk --version`. pipx, Windows, updates and
-the optional meaning-based search: [guide/install.md](guide/install.md).
-
-**Updating from 0.3.1 or older:** upgrade `rk` first, then the plugin, then
-restart Claude Code. The hooks call `rk`: without it they refuse every edit and
-every shell command but a plain read, in every folder. The
-old `research-kit-lit` add-on goes away: Claude Code should remove it at the
-next session start; if `/plugin` still lists it, run
-`claude plugin uninstall research-kit-lit@research-kit`. Steps:
-[guide/install.md](guide/install.md#updating).
+pipx, updates, removal, teams and what works in which tool:
+[guide/install.md](guide/install.md). **Updating?** `rk` first, then the plugin:
+[Updating](guide/install.md#updating).
 
 ## Start a project
 
@@ -155,12 +131,9 @@ flowchart TD
   H -.-> D
 ```
 
-When a long session fills the agent's context, say "get ready for compact": the
-agent writes a handoff file and picks up from it after `/compact`.
-
 **Light or full mode.** Full mode has stage folders and the close checklist.
 Light mode keeps the ledger, teams and critics but drops the stage paperwork,
-for small repos. Say "upgrade to full mode" (command `rk-upgrade`) to turn light into full. More on stages, teams and
+for small repos; `rk-upgrade` turns light into full. More on stages, teams and
 long sessions: [guide/workflow.md](guide/workflow.md).
 
 ## How a team works
@@ -184,9 +157,8 @@ flowchart TD
   Q -- no --> I["Lead integrates,<br/>checks, reports to you"]
 ```
 
-The lead is your main session: it plans, writes the briefs and reports back.
-Workers write their results to files, so long output never fills the lead's
-context. Critics only review; the worker who made a mistake fixes it.
+The lead is your main session. Workers write their results to files, so long
+output never fills the lead's context.
 A team uses much more of your plan's usage than working alone, since every
 teammate is its own session: call one for big or risky jobs.
 
@@ -195,15 +167,14 @@ The models in the diagram are the Claude Code defaults. The `Tier` lines in the
 `Tier senior: claude, sonnet, effort high`; `rk init` writes these, and
 `rk task-brief` prints the tier it uses. Codex, opencode and Mistral Vibe have no
 defaults: add your own lines (`rk guide setup`), or Codex picks the model and the
-other two use the session's. Briefs for teammates come from
-`rk task-brief T-n --to NAME`, which writes the brief into the team report folder
-(the stage's `notes/team/`, or `pm/logs/team/` outside a stage). Roles and tiers: [guide/workflow.md](guide/workflow.md).
+other two use the session's. Roles, tiers and briefs:
+[guide/workflow.md](guide/workflow.md).
 
 ## Plain shell
 
 Outside Claude Code, Codex, opencode and Mistral Vibe the harness is `none`: no hooks run, so
-every guard is advisory. `RK_HARNESS=none` tells rk which harness it runs in; inside Claude
-Code the plugin's hooks still run and refuse as before. The rules name six verbs
+every guard is advisory. `RK_HARNESS=none` tells rk which harness it runs in; inside any of
+the four tools the plugin's hooks still run and refuse as before. The rules name six verbs
 (ASK, SPAWN, MESSAGE, ROSTER, DONE, WAIT); `rk caps` prints how each one is done
 in the current harness, and `rk guide <topic>` prints the long texts.
 
@@ -237,13 +208,7 @@ You can work on one project from two computers, with git or in a cloud folder. W
 logged something before a sync, `rk` puts it together and deletes nothing:
 [Two computers](guide/ledger-and-viewer.md#two-computers).
 
-The kit's own layout (for contributors, see [guide/development.md](guide/development.md)):
-`adapters/plugin/` is the plugin for Claude Code, Codex, opencode and Mistral Vibe (hooks,
-skills, agents; one manifest folder for each of the first two, one
-JavaScript file for opencode, a root `plugin.json` and a hooks file for Vibe); it calls `rk`. `src/research_kit/` is the `rk` package: its scripts,
-the `AGENTS.md` and kind templates, the guide texts that `rk guide` prints, and
-the capability files for each harness. research-kit-lit's Zotero skill and agent
-are in the plugin now; its preflight script is in rk's `tools/`.
+The layout of the kit itself: [guide/development.md](guide/development.md).
 
 ## The viewer
 
@@ -253,25 +218,18 @@ the ledger live.
 
 ![The list with the pane of a running task: its description, commit, changed file, your note and the agent's answer](assets/entry-detail.png)
 
-- **Catch up on the overview.** The viewer opens on it: what you were on, what
-  happened since your last visit, the next step, what waits for you, and how many
-  questions you put off. Below, the stages on a time line, each folded to its title and
-  one line, with a bar that stays in place to filter them, turn the order round, open all
-  or fold all. An opened stage says why it was opened, what it brought, what changed its
-  course; its last line opens the way from each decision to its work, its commits and how
-  that was checked. The details pane of a stage shows the same.
+- **Catch up on the overview.** The viewer opens on it: what happened since your
+  last visit, the next step, what waits for you, and a time line of the stages with
+  why each was opened and what it brought.
 - **See what runs and what waits for you** (questions only you can answer,
-  shown as deferred). Board, list, stages and timeline tabs; filters, with exact
-  fields for a commit, a file, a linked entry and dates under "More filters";
-  the search field and Ctrl/Cmd-K propose entries while you type an id or a question,
-  and the tab behind shows what they found.
+  shown as deferred). Board, list, stages and timeline tabs, filters and a search
+  that proposes entries while you type.
 - **Open an entry.** Its description, full history, linked entries and, for
   code work, the git diff of its commits.
 - **Follow a decision.** An entry's "trace" link shows why it exists on the left
-  and what came of it on the right. Each task there says who built it and who checked it.
-- **Leave notes for the agents.** Notes go both ways: you leave a note on an
-  entry now, agents see it when they open that entry or list notes, and may add
-  their own.
+  and what came of it on the right, with who built and who checked each task.
+- **Leave notes for the agents** on an entry. They see them when they open it or
+  list notes, and may add their own.
 - **Suggest work.** The inbox tab takes a suggestion; the lead turns it into a
   ledger entry.
 
@@ -328,7 +286,7 @@ the team and the harness:
 | `rk guide [<topic>]` | The long texts the rules point at; no topic lists them. |
 | `rk handoff snapshot` | Writes the compaction state file by hand. |
 | `rk task-brief T-3 --to jr1` | Writes one task's brief for a teammate into the team report folder. |
-| `rk run -C wt -- python3 plot.py` | Runs one command, any line a teammate is refused, reads included (`rk run -- sh -c '<line>'`), under an OS sandbox: in a task worktree (`-C` names it, else the current folder's) it can write only there and in the shared temp folders, elsewhere only in the temp folders (on Linux it can still change permissions and times of other files: chmod, touch); it can reach no daemon and no network, no DNS on Linux (pip installs, ssh, podman, tmux fail with "Operation not permitted": those go to the lead, an install on to you); Python's multiprocessing Manager fails too, on Linux with Python 3.14+ also the default process pool; signals stay open (macOS, Linux 6.7+). |
+| `rk run -C wt -- python3 plot.py` | Runs a command that a teammate is refused, under an OS sandbox that limits writes and allows no network (macOS, Linux; [safety](guide/safety.md)). |
 
 The agents log and close entries with the rest; every command has `--help`.
 All of them: [guide/ledger-and-viewer.md](guide/ledger-and-viewer.md) and
@@ -356,7 +314,7 @@ that folder yourself. Details:
 
 ## Guide
 
-- [Install and update](guide/install.md): pipx, Windows, updates, meaning-based search.
+- [Install and update](guide/install.md): each tool's steps, pipx, Windows, meaning-based search.
 - [Stages, teams and long sessions](guide/workflow.md): the stage cycle, the close checklist, team roles, compaction.
 - [Ledger and viewer](guide/ledger-and-viewer.md): the `pm/` folder, entry types, all `rk` commands, the viewer.
 - [Decisions and search](guide/decisions-and-search.md): what the hooks show the agent, pinning, search, story.

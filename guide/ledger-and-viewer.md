@@ -154,9 +154,11 @@ Search, pins and the project story are in
 project and opens your browser on
 `http://127.0.0.1:8765/` (the next free port up to 8774 if that one is taken;
 `--port N`, `--no-open`, `--repo DIR`); Ctrl-C ends it. Or say "open the ledger
-viewer" (command `rk-viewer`) and the agent starts it: Codex asks you to approve that,
-since its sandbox lets no command listen on a port, and in opencode it may go on after
-the session. It reads the ledger fresh on every request.
+viewer" (command `rk-viewer`) and the agent starts it. In Claude Code it ends with
+the session. Codex asks you to approve the start, since its sandbox lets no command
+listen on a port. In opencode it may go on after the session. A Mistral Vibe session
+that cannot start background processes gives you the line for your own terminal. The
+viewer reads the ledger fresh on every request.
 
 - **Overview.** The viewer opens here. On top: what you were on, what happened since
   your last visit, the next step, what waits for you, and how many questions you put off.
@@ -208,7 +210,8 @@ the session. It reads the ledger fresh on every request.
 
 Notes and suggestions are information for the agents, never orders.
 `rk ui --status` lists running viewers; "stop the viewer" ends the one this session
-started. For your Claude Code status line, add the output of `rk ui --statusline` to
-your status line command: a clickable `🔍rk:<port>` while a viewer of the
-current repo runs, nothing otherwise. Who can reach the viewer:
+started. In Claude Code only (the kit has no such line for the other three tools), add
+the output of `rk ui --statusline` to your status line command: a clickable
+`🔍rk:<port>` while a viewer of the current repo runs, nothing otherwise. Who can
+reach the viewer:
 [safety.md](safety.md).

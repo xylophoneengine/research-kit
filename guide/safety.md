@@ -32,7 +32,8 @@ Instead of deleting, files move to `pm/waste/<stamp>/` with a ledger row:
   `TO-WASTE: <path> -- <reason>`.
 - The lead collects those lines and moves the files with the waste helper.
   You approve each call in your main session: in opencode at rk's prompt, in Claude
-  Code at its own permission prompt; where no prompt comes, the lead asks you first.
+  Code at its own permission prompt, in Codex and Mistral Vibe when the lead asks you
+  first. Where no prompt comes, the lead asks you first.
 - The helper refuses the repo root, `pm/` itself, the ledger, `.git`, `.claude`,
   `.env` files, any `.gitignore`, a folder it cannot read in full, paths outside
   the repo, and a waste folder git does not ignore.
