@@ -13,9 +13,9 @@ project's own ledger.**
 - Judge by their files, not by their last message: it may not arrive.
 - Under about 100 entries do the reading yourself. Only the checks still need a fresh agent
   (via {{SPAWN}}).
-- Send the briefs of this page as they are, also in a team: without `rk task-brief` and without a
-  `TASK:` or `DELIVERABLE:` line. In way A the guard would look that line up in the project's own
-  ledger and write there.
+- The prompt is the brief of this page, not one of `rk task-brief`, also in a team and whatever the
+  line above says. It goes out without a `TASK:` or `DELIVERABLE:` line: in way A the guard would look
+  that line up in the project's own ledger and write there.
 <!-- rk:for codex -->
 - Codex: the task name is `t_<n>_<name>` with the number of the migration's task (`t_300_sort1`).
   Write the brief into a file in `<dir>` and send its path.
@@ -66,7 +66,7 @@ The numbers stay; events leave the searches and the list of decisions in force.
      D-7 stays
      D-8 event
      D-9 unclear: <why, in a few words>
-   `unclear` is an order that no entry shows as done, the end of a rule that stands in another entry
+   `unclear` is an order to do something that no entry shows as done, the end of a rule that stands in another entry
    (`unclear: ends D-5`), what only the user can know, and an entry you could not see whole.
    <end>
    ```
@@ -82,7 +82,8 @@ The numbers stay; events leave the searches and the list of decisions in force.
    `grep -h ' event$' <dir>/marks-*.txt <dir>/second.txt | sort | uniq -d | cut -d' ' -f1 > <dir>/events.txt`.
 4. **Compare the parts**: `grep -c ' event$' <dir>/marks-*.txt`. Is one far from the others, for no
    reason in its content? Or did the second look call several of its `stays` an event? Then sort that
-   part again, and never all of them.
+   part again, and never all of them. Its events that `second.txt` does not judge yet get a second look
+   too. Add those marks to `second.txt` and run the last line of step 3 again, else `events.txt` lacks them.
 5. **The user** gets two files:
    - every event as one line:
      `xargs rk show --field title < <dir>/events.txt | paste - - > <dir>/events-titles.txt`;
