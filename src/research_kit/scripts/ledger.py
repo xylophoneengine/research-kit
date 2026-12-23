@@ -69,8 +69,15 @@ WINDOWS: bool = sys.platform == "win32"  # tests set it to run the Windows paths
 # size (load() and the viewer read without the lock), below 2**31 in case the C
 # runtime takes a 32-bit offset.
 WIN_LOCK_OFFSET: int = 2**31 - 2
-WIN_POLL_S: float = 0.05  # wait between tries for a Windows lock or replace
+WIN_POLL_S: float = 0.05  # wait between tries: for the lock, a replace on Windows
 WIN_REPLACE_TRIES: int = 40  # about 2 s for an editor or scanner to let go
+LOCK_SAY_S: float = 2.0  # rk then says that it waits for another rk's lock
+LOCK_MAX_S: float = 60.0  # and then gives up: the other rk may be stopped
+OPEN_TRIES: int = 5  # how often rk opens a ledger that is replaced meanwhile
+REPLACED: str = (
+    f"{LEDGER_REL} was replaced meanwhile (by git or a sync service): nothing was "
+    "written; run the command again"
+)
 # line 2 of the record of a reopened stage: which close the record is of
 RECORD_MARK: str = "<!-- rk:stage-record {sid} close {end} -->"
 RECORD_MARK_RE: re.Pattern[str] = re.compile(
@@ -421,11 +428,50 @@ def _rows(raw: bytes) -> list[tuple[int, dict[str, object]]]:
     return out
 
 
+# A half character: what json reads from a cut emoji, and Python from a byte on the
+# command line that is not UTF-8. No file and no terminal takes it.
+HALF_RE: re.Pattern[str] = re.compile("[\ud800-\udfff]")
+HALF_LINE_RE: re.Pattern[bytes] = re.compile(rb"\\u[dD][89a-fA-F]")  # or an emoji
+
+
+def _has_half(val: object) -> bool:
+    return HALF_RE.search(json.dumps(val, ensure_ascii=False)) is not None
+
+
+def _refuse_half(ev: dict[str, object]) -> None:
+    """Refuses a new line `ev` with a half character in one of its texts."""
+    f: object = ev["f"]
+    assert isinstance(f, dict)
+    for key, val in f.items():
+        if _has_half(val):
+            raise LedgerError(
+                f"the {key} of {ev['id']} holds a character that is not valid UTF-8 "
+                "(a cut emoji, or a byte of another encoding): nothing was written; "
+                "type that text again and repeat the command"
+            )
+
+
+def _readable(
+    raw: bytes, events: list[tuple[int, dict[str, object]]]
+) -> list[tuple[int, dict[str, object]]]:
+    """`events` of the ledger `raw` with a ? for each half character, which an older
+    kit took. Only after `_renumbered`: a line_key is made of the text as written."""
+    if not HALF_LINE_RE.search(raw):
+        return events
+    lines: list[bytes] = raw.split(b"\n")
+    out: list[tuple[int, dict[str, object]]] = []
+    for n, ev in events:
+        if HALF_LINE_RE.search(lines[n - 1]) and _has_half(ev):
+            ev = json.loads(HALF_RE.sub("?", json.dumps(ev, ensure_ascii=False)))
+        out.append((n, ev))
+    return out
+
+
 def _parse(raw: bytes) -> list[tuple[int, dict[str, object]]]:
     """The lines of a ledger, each entry under the number it has now, in the order of
     their times (`_by_time`): the number of a line is its place in the file, and says
     nothing about earlier or later once git has put two computers' lines together."""
-    return _by_time(_renumbered(_rows(raw)))
+    return _by_time(_readable(raw, _renumbered(_rows(raw))))
 
 
 def read_events(repo: Path) -> list[tuple[int, dict[str, object]]]:
@@ -742,8 +788,7 @@ def repair_double(repo: Path, who: str) -> list[str]:
     """Give each entry a number of its own where two computers used one twice; a
     receipt for each entry that moved. DuplicateId when a number stays double (two
     add lines with one `line_key`, by hand)."""
-    with (repo / LEDGER_REL).open("ab+") as fh:
-        _lock(fh)
+    with _open_ledger(repo) as fh:
         try:
             fh.seek(0)
             raw, said = _mend(fh, fh.read(), who)
@@ -1039,8 +1084,7 @@ def _join(repo: Path, copy: Path) -> tuple[str, str]:
     move comes last, when the lines are on disk in the file that is pm/ledger.jsonl
     now."""
     path: Path = repo / LEDGER_REL
-    with path.open("ab+") as fh:
-        _lock(fh)
+    with _open_ledger(repo) as fh:
         try:
             fh.seek(0)
             raw: bytes = fh.read()
@@ -1055,7 +1099,7 @@ def _join(repo: Path, copy: Path) -> tuple[str, str]:
             _write_whole(fh, new[len(raw):])
             os.fsync(fh.fileno())
             now: os.stat_result = copy.stat()
-            if not os.path.samestat(os.fstat(fh.fileno()), path.stat()) or (
+            if not _is_file(fh, path) or (
                 (was.st_size, was.st_mtime_ns) != (now.st_size, now.st_mtime_ns)
             ):
                 return "", ""
@@ -1089,6 +1133,8 @@ def join_copies(repo: Path) -> list[str]:
             receipt, why = _join(repo, copy)
         except OSError:  # it is gone, or the ledger cannot be written
             continue
+        except LedgerError:  # the ledger is busy: the next command tries again
+            break
         if receipt:
             said.append(receipt)
             more.add(LATER + receipt)
@@ -1725,26 +1771,51 @@ def _say(lines: list[str]) -> None:
         print(x, file=sys.stderr if x.startswith("note: ") else sys.stdout)
 
 
-def _lock(fh: BinaryIO) -> None:
-    """Exclusive lock on the open ledger; waits as long as another holder has it.
+def _try_lock(fh: BinaryIO) -> bool:
+    """Exclusive lock on the open ledger; False while another holder has it.
 
-    POSIX: flock. Windows: msvcrt.locking of one byte at WIN_LOCK_OFFSET. Its
-    blocking LK_LOCK gives up after about 10 s, so LK_NBLCK is tried every
-    WIN_POLL_S with no deadline, like flock; Windows frees the lock when its
-    holder exits. Only a lock-violation error means busy; any other is raised."""
+    POSIX: flock. Windows: msvcrt.locking of one byte at WIN_LOCK_OFFSET. The
+    system frees the lock when its holder exits. Only the error that means busy
+    gives False; any other is raised."""
     if not WINDOWS:
         fcntl: ModuleType = importlib.import_module("fcntl")
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        return
-    msvcrt: ModuleType = importlib.import_module("msvcrt")
-    while True:
-        fh.seek(WIN_LOCK_OFFSET)  # locking() starts at the current position
         try:
-            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-            return
-        except OSError as e:
-            if e.errno not in (errno.EACCES, errno.EDEADLK):
-                raise
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+    msvcrt: ModuleType = importlib.import_module("msvcrt")
+    fh.seek(WIN_LOCK_OFFSET)  # locking() starts at the current position
+    try:
+        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError as e:
+        if e.errno not in (errno.EACCES, errno.EDEADLK):
+            raise
+        return False
+    return True
+
+
+def _lock(fh: BinaryIO) -> None:
+    """`_try_lock` until it has the lock. After LOCK_SAY_S one line says that rk
+    waits (not under a hook, which reads this output and has its own time limit);
+    after LOCK_MAX_S a LedgerError."""
+    start: float = time.monotonic()
+    silent: bool = bool(os.environ.get("RK_HOOK_CALL"))
+    while not _try_lock(fh):
+        waited: float = time.monotonic() - start
+        if waited >= LOCK_MAX_S:
+            raise LedgerError(
+                f"another rk has held the lock of {LEDGER_REL} for {LOCK_MAX_S:g} s: "
+                "nothing was written; end that rk (it may be a stopped one), then run "
+                "the command again"
+            )
+        if waited >= LOCK_SAY_S and not silent:
+            silent = True
+            print(
+                f"rk waits for another rk that is writing to {LEDGER_REL} "
+                f"({LOCK_MAX_S:g} s at most)",
+                file=sys.stderr, flush=True,
+            )
         time.sleep(WIN_POLL_S)
 
 
@@ -1757,6 +1828,43 @@ def _unlock(fh: BinaryIO) -> None:
     msvcrt: ModuleType = importlib.import_module("msvcrt")
     fh.seek(WIN_LOCK_OFFSET)
     msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def _is_file(fh: BinaryIO, path: Path) -> bool:
+    """`fh` is the file that has the name `path` now, not one replaced meanwhile."""
+    try:
+        return os.path.samestat(os.fstat(fh.fileno()), path.stat())
+    except FileNotFoundError:
+        return False
+
+
+def _open_ledger(repo: Path) -> BinaryIO:
+    """The ledger, open to read and to append, with its lock taken; the caller unlocks
+    and closes it. git and sync services put a new file in its place, and a line
+    written into the old one is lost: so once the lock is there, the open file must
+    still be the ledger, else the new one is opened."""
+
+    def existing(name: str, flags: int) -> int:
+        """Never makes the file: git may be about to put it there."""
+        return os.open(name, flags & ~os.O_CREAT)
+
+    path: Path = repo / LEDGER_REL
+    for _ in range(OPEN_TRIES):
+        try:
+            fh: BinaryIO = open(path, "ab+", opener=existing)
+        except FileNotFoundError:  # between the old file and the new one
+            time.sleep(WIN_POLL_S)
+            continue
+        try:
+            _lock(fh)
+            if _is_file(fh, path):
+                return fh
+            _unlock(fh)
+        except BaseException:
+            fh.close()
+            raise
+        fh.close()
+    raise LedgerError(REPLACED)
 
 
 def replace_file(src: Path, dst: Path) -> None:
@@ -1830,6 +1938,18 @@ def _date(
         latest[eid] = ev["ts"]
 
 
+def _file_error(err: OSError) -> str:
+    """The file and the reason, as a message starts with them."""
+    return f"{err.filename or LEDGER_REL}: {err.strerror or err}"
+
+
+def _not_written(err: OSError) -> LedgerError:
+    return LedgerError(
+        f"{_file_error(err)}: nothing was written; put that right, then run the "
+        "command again"
+    )
+
+
 def append(
     repo: Path,
     build: Callable[[dict[str, Entry]], list[dict[str, object]]],
@@ -1846,20 +1966,21 @@ def append(
     A new line never gets an earlier time than the last change of its entry that
     this computer knows. One that already stands in the file gets a second more
     (`_date`, D-656).
+
+    A file error before the write is a LedgerError that says nothing was written;
+    one after it is a warning, since a command that fails is run again and would
+    log its entry twice.
     """
     path: Path = repo / LEDGER_REL
     try:
         if not path.is_file():
             raise LedgerError(f"no {LEDGER_REL} in {repo}; run rk init")
-        fh: BinaryIO = path.open("ab+")
-        try:
-            _lock(fh)
-        except BaseException:
-            fh.close()
-            raise
-    except BaseException:
+        fh: BinaryIO = _open_ledger(repo)
+    except BaseException as err:
         if undo is not None:
             undo()
+        if isinstance(err, OSError):
+            raise _not_written(err) from None
         raise
     with fh:
         written: bool = False
@@ -1868,29 +1989,45 @@ def append(
             raw: bytes = fh.read()
             rows: list[tuple[int, dict[str, object]]] = _rows(raw)
             try:
-                state: dict[str, Entry] = fold(_renumbered(rows))
+                state: dict[str, Entry] = fold(_readable(raw, _renumbered(rows)))
             except DuplicateId:
                 if not REPAIR:
                     raise
                 raw, said = _mend(fh, raw, "rk")
                 MENDED.extend(said)
                 rows = _rows(raw)
-                state = fold(_renumbered(rows))
+                state = fold(_readable(raw, _renumbered(rows)))
             new: list[dict[str, object]] = build(state)
             if not new:
                 written = True  # nothing to write, nothing to undo
                 write_status(repo, state)
                 return state
+            for ev in new:
+                _refuse_half(ev)
             _say_on(new, state, rows)
             _date(new, state, raw)
             data: bytes = _line_bytes(raw, new)
             new_state: dict[str, Entry] = fold(_parse(raw + data))
+            if not _is_file(fh, path):  # replaced while `build` ran
+                raise LedgerError(REPLACED)
             _write_whole(fh, data)
             written = True
-            os.fsync(fh.fileno())
+            try:
+                os.fsync(fh.fileno())
+            except OSError as err:
+                print(
+                    "warning: the entry is in the ledger, but the disk did not "
+                    f"confirm it ({err.strerror}); look with rk recent before you log "
+                    "it again",
+                    file=sys.stderr,
+                )
             if REPAIR:  # under rk, which tells when they are gone (`_untold_gone`)
                 _wrote(repo, raw, data)
             write_status(repo, new_state, after_write=True)
+        except OSError as err:
+            if written:
+                raise
+            raise _not_written(err) from None
         finally:
             if not written and undo is not None:
                 undo()
@@ -2675,9 +2812,11 @@ def _max_nn(state: dict[str, Entry]) -> int:
 
 def _stage_dir(e: Entry) -> str:
     """The folder of stage `e`: pm/stages/P-<n>-<kind>-<topic>/ (n of S-n) for a
-    planned title (not imported), else pm/stages/<title>/."""
+    planned title (not imported), else pm/stages/<title>/. The folder keeps the number
+    the stage was planned with when it gets another one."""
     if not _imported(e) and PLAN_RE.match(e.title):
-        return f"pm/stages/P-{_num(e.id)}-{e.title}/"
+        first: str = (numbers_before(e) or [e.id])[0]
+        return f"pm/stages/P-{_num(first)}-{e.title}/"
     return f"pm/stages/{e.title}/"
 
 
@@ -3022,25 +3161,28 @@ def render_status(state: dict[str, Entry], now: datetime) -> str:
 def write_status(
     repo: Path, state: dict[str, Entry], after_write: bool = False
 ) -> None:
-    """Regenerate STATUS.md. `after_write`: ledger lines were just written. Then
-    on Windows a STATUS.md another process keeps locked past replace_file's
-    retries (a sync client such as OneDrive, an editor, a scanner) is a warning on
-    stderr, not an error: the ledger is right and `rk render` catches up (D-130)."""
+    """Regenerate STATUS.md. `after_write`: ledger lines were just written. Then a
+    file error (a full disk; on Windows a STATUS.md that a sync client, an editor or
+    a scanner keeps locked past replace_file's retries) is a warning on stderr, not an
+    error: the ledger is right and `rk render` catches up (D-130)."""
     path: Path = repo / STATUS_REL
     tmp: Path = path.with_name(path.name + ".tmp")
-    write_utf8(tmp, render_status(state, datetime.now().astimezone()))
     try:
+        write_utf8(tmp, render_status(state, datetime.now().astimezone()))
         replace_file(tmp, path)
-    except PermissionError:
-        if not (WINDOWS and after_write):
+    except OSError as err:
+        if not after_write:
             raise
         try:
             tmp.unlink(missing_ok=True)  # ours, written just above
         except OSError:
             pass
+        why: str = f"could not be written ({err.strerror})"
+        if WINDOWS and isinstance(err, PermissionError):
+            why = "is locked by another process"
         print(
-            f"warning: ledger written, but {STATUS_REL} is locked by another "
-            "process and was not refreshed; run rk render later",
+            f"warning: ledger written, but {STATUS_REL} {why} and was not refreshed; "
+            "run rk render later",
             file=sys.stderr,
         )
 
@@ -3746,6 +3888,7 @@ def _cmd_import(a: argparse.Namespace) -> int:
                 if rkey is not None:
                     ids[rkey] = eid
                 ev: dict[str, object] = make_event(who, "add", eid, f)
+                _refuse_half(ev)  # here too: the message then names the row
                 fold([(i + 1, ev)], state)
                 events.append(ev)
                 made.append((str(f["type"]), str(f["status"]), eid))
@@ -6479,6 +6622,15 @@ G_GONE: str = (
     "place; put an older one from the cloud service beside it, as pm/ledger-old.jsonl: "
     "rk joins it)"
 )
+G_HALF: str = (
+    "text with a character that is not valid UTF-8, shown as ? (an older kit took it; "
+    "give the text again)"
+)
+HALF_FIX: dict[str, str] = {  # field -> the option of rk set that replaces it
+    "title": "--title TEXT", "note": "--note-replace TEXT", "desc": "--desc TEXT",
+    "because": "--because TEXT", "rejected": "--rejected TEXT",
+    "refs": "--ref-drop PATH",
+}
 G_WASTE_GONE: str = (
     "ref into the waste folder, file gone (rk set ID --ref-drop PATH)"
 )
@@ -6611,6 +6763,11 @@ def _git_run(
     env: dict[str, str] = {  # no index write; this repo, not an inherited GIT_DIR
         **{k: v for k, v in os.environ.items() if k not in GIT_LOCAL_ENV},
         "GIT_OPTIONAL_LOCKS": "0",
+        # git's own check before `worktree remove` obeys this setting of the user, and
+        # with "no" it deletes files that were never committed (git < 2.31: not read)
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "status.showUntrackedFiles",
+        "GIT_CONFIG_VALUE_0": "normal",
     }
     try:
         return subprocess.run(
@@ -6675,7 +6832,9 @@ def _warn_uncommitted(repo: Path, e: Entry) -> None:
     res: subprocess.CompletedProcess[bytes] | None = None
     if refs:
         res = _git(
-            repo, ["status", "--porcelain", "-z", "--no-renames", "--", *refs]
+            repo,
+            ["status", "--porcelain", "--untracked-files=normal", "-z", "--no-renames",
+             "--", *refs],
         )
     if res is None or res.returncode != 0:
         return
@@ -7090,11 +7249,13 @@ def _files_without(repo: Path, e: Entry, out: list[str]) -> list[dict[str, objec
 def _head_lines(repo: Path, raw: bytes) -> tuple[int, int | None]:
     """(ledger lines that are in HEAD, first line that differs from HEAD or None).
 
-    A ledger not in HEAD counts as 0 lines committed."""
+    A ledger not in HEAD counts as 0 lines committed. git on Windows may write \\r\\n
+    into the checkout: that is no difference."""
     r: subprocess.CompletedProcess[bytes] | None = _git(
         repo, ["show", f"HEAD:./{LEDGER_REL}"]
     )
     head: bytes = r.stdout if r is not None and r.returncode == 0 else b""
+    head, raw = head.replace(b"\r\n", b"\n"), raw.replace(b"\r\n", b"\n")
     tail: bytes = raw[len(head):len(head) + 1]
     if raw.startswith(head) and (not head or head.endswith(b"\n") or tail in b"\n"):
         return head.count(b"\n") + (0 if head.endswith(b"\n") or not head else 1), None
@@ -7417,6 +7578,11 @@ def _findings(
         guessed: list[Guess] = []
         _renumbered(rows, guessed)
         out += [(False, G_GUESS, x) for x in _guess_lines(state, guessed)]
+        if HALF_LINE_RE.search(raw):
+            for e in fold(_renumbered(rows)).values():  # the texts as written
+                texts: dict[str, object] = {**e.extra, **asdict(e)}
+                out += [(False, G_HALF, f"{e.id} {k}: rk set {e.id} {fix}")
+                        for k, fix in HALF_FIX.items() if _has_half(texts.get(k, ""))]
         out += [(False, G_COPY, x) for x in _left_files(repo, raw)]
         if gone := _gone_lines(repo, raw):
             out.append((False, G_GONE, f"{len(gone)} line{'s' * (len(gone) != 1)} "
@@ -7846,8 +8012,11 @@ def _why_keep(
     if inner:
         main: Path = trees[0].path.resolve()
         return f"worktree holds another worktree: {_rel(inner[0], main)}"
+    # the options, not the user's git settings, say what counts as a change
     st: subprocess.CompletedProcess[bytes] | None = _git(
-        t.path, ["status", "--porcelain", "--ignored", "--no-renames", "-z"]
+        t.path,
+        ["status", "--porcelain", "--ignored", "--untracked-files=normal",
+         "--ignore-submodules=none", "--no-renames", "-z"],
     )
     if st is None or st.returncode != 0:
         return "git status fails in its worktree"
@@ -8560,5 +8729,13 @@ def main(argv: list[str]) -> int:
     try:
         return HANDLERS[a.cmd](a)
     except LedgerError as e:
-        print(f"error: {e}")
+        print(HALF_RE.sub("?", f"error: {e}"))  # it may quote a text that was refused
+        return 1
+    except BrokenPipeError:  # who read the output is gone: no line reaches anyone
+        raise
+    except OSError as e:
+        print(
+            f"error: {_file_error(e)}; before you run the command again, look with rk "
+            "recent whether it logged something"
+        )
         return 1

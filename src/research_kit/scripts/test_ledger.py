@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator
@@ -334,18 +335,15 @@ def test_windows_lock_polls_one_byte_past_the_data() -> None:
 
 
 def test_windows_lock_error_and_failed_build() -> None:
-    """Only a lock violation means busy: another error is raised, nothing is
+    """Only a lock violation means busy: another error ends the command, nothing is
     written. A build that fails still releases the lock."""
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
         m, calls = fake_msvcrt(fail=errno.EBADF)
-        raised: OSError | None = None
         with as_windows(m):
-            try:
-                lrun(repo, "add", "task", "x", "--note", "n")
-            except OSError as e:
-                raised = e
-        assert raised is not None and raised.errno == errno.EBADF, raised
+            code, out = lrun(repo, "add", "task", "x", "--note", "n")
+        assert code == 1 and os.strerror(errno.EBADF) in out, out
+        assert "nothing was written" in out, out
         assert len(calls) == 1 and jl(repo) == [], calls
 
         def build(_state: dict[str, Any]) -> list[dict[str, object]]:
@@ -388,8 +386,8 @@ def test_windows_lock_concurrent_appends() -> None:
 def test_windows_replace_retries() -> None:
     """Windows refuses os.replace onto a file another process holds open:
     retried. Held for good after a ledger write: a warning on stderr, the
-    receipt, exit 0, no .tmp left (D-130); `rk render` then catches up. Held for
-    `rk render` itself (nothing written), or off Windows: still an error."""
+    receipt, exit 0, no .tmp left (D-130); `rk render` then catches up; off Windows
+    the same. Held for `rk render` itself (nothing written): still an error."""
     real: Callable[[Any, Any], None] = os.replace
     refusals: list[int] = [2]
 
@@ -400,11 +398,8 @@ def test_windows_replace_retries() -> None:
         real(src, dst)
 
     def raises(*argv: str) -> bool:
-        try:
-            lrun(repo, *argv)
-        except PermissionError:
-            return True
-        return False
+        code, out = lrun(repo, *argv)
+        return code == 1 and "in use" in out
 
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
@@ -429,9 +424,12 @@ def test_windows_replace_retries() -> None:
                 assert lrun(repo, "render")[0] == 0  # released: catches up
                 assert "T-2" in status.read_text(encoding="utf-8")
             refusals[0] = 1
-            assert raises(
-                "add", "task", "c", "--note", "n", "--desc", "d"
-            ) is not stand.WINDOWS  # POSIX unchanged
+            with contextlib.redirect_stderr(err):
+                code, out = lrun(repo, "add", "task", "c", "--note", "n")
+            assert code == 0 and out.startswith("logged T-3: c"), out
+            assert ("could not be written (in use)" in err.getvalue()) is not (
+                stand.WINDOWS  # there the second try works
+            ), err.getvalue()
         finally:
             setattr(os, "replace", real)
         assert [e["f"]["title"] for e in jl(repo)] == ["a", "b", "c"]
@@ -6429,14 +6427,10 @@ def test_stage_open_rolls_back_rename() -> None:
 
         L.fold = fold_fails_after_rename
         try:
-            try:
-                code, out = lrun(repo, "stage-open", "S-1")
-            except OSError:  # re-raised, as the plan says
-                pass
-            else:
-                raise AssertionError(f"no OSError: {code} {out}")
+            code, out = lrun(repo, "stage-open", "S-1")
         finally:
             L.fold = real
+        assert code == 1 and "no space left on device: nothing was written" in out, out
         assert snapshot(Path(d)) == before  # P folder and file back, ledger as was
         assert (pdir / "notes/a.md").read_text() == "a"
         assert not (repo / "pm/stages/01-paper-scan").exists()
@@ -7224,14 +7218,10 @@ def test_stage_rename_rolls_back() -> None:
 
         L.fold = fold_fails_after_rename
         try:
-            try:
-                code, out = lrun(repo, "stage-rename", "S-1", "paper-y")
-            except OSError:  # re-raised, as in stage-open
-                pass
-            else:
-                raise AssertionError(f"no OSError: {code} {out}")
+            code, out = lrun(repo, "stage-rename", "S-1", "paper-y")
         finally:
             L.fold = real
+        assert code == 1 and "no space left on device: nothing was written" in out, out
         assert snapshot(Path(d)) == before  # folder and file back, ledger as was
         assert (old / "notes/a.md").read_text() == "a"
         assert not (repo / "pm/stages/01-paper-y").exists()
@@ -9233,14 +9223,11 @@ def test_stage_open_failure_after_write() -> None:
         real: Any = L.write_status
         L.write_status = _injected
         try:
-            try:
-                code, out = lrun(repo, "stage-open", "S-1")
-            except OSError:  # the error goes on, after the line is written
-                pass
-            else:
-                raise AssertionError(f"no OSError: {code} {out}")
+            code, out = lrun(repo, "stage-open", "S-1")
         finally:
             L.write_status = real
+        # an error nobody expects there: the message must not say "nothing was written"
+        assert code == 1 and "rk recent whether it logged" in out, out
         st: Any = L.load(repo)
         assert st["S-1"].status == "open" and st["S-1"].title == "01-paper-scan"
         assert st["DB-1"].refs == ["pm/stages/01-paper-scan/notes/a.md"]
@@ -9262,14 +9249,10 @@ def test_stage_rename_failure_after_write() -> None:
         real: Any = os.fsync
         os.fsync = _injected
         try:
-            try:
-                code, out = lrun(repo, "stage-rename", "S-1", "paper-y")
-            except OSError:
-                pass
-            else:
-                raise AssertionError(f"no OSError: {code} {out}")
+            code, out = lrun(repo, "stage-rename", "S-1", "paper-y")
         finally:
             os.fsync = real
+        assert code == 0 and out.startswith("renamed S-1"), out  # it is written
         st: Any = L.load(repo)
         assert st["S-1"].title == "01-paper-y"
         assert st["DB-1"].refs == ["pm/stages/01-paper-y/notes/a.md"]
@@ -13854,25 +13837,26 @@ def test_service_replaces_the_ledger_during_a_join() -> None:
 
 
 def test_line_written_into_a_replaced_ledger() -> None:
-    """The service replaces the ledger between rk's lock and its write: the line goes
-    into a file that is gone. The same command says so, with the place of its text."""
+    """The service replaces the ledger between rk's last look at it and its write: the
+    line goes into a file that is gone. The same command says so, with the place of its
+    text."""
     if stand.WINDOWS:
         print(f"SKIP test_line_written_into_a_replaced_ledger: {HELD_OPEN}")
         return
     with tempfile.TemporaryDirectory() as d:
         a, b = two_folders(Path(d))
         log_task(b, "other")
-        real: Callable[..., dict[str, object]] = L.make_event
+        real: Callable[..., None] = L._write_whole
 
-        def replacing(*args: Any) -> dict[str, object]:
+        def replacing(*args: Any) -> None:
             put_file(a / L.LEDGER_REL, ledger_bytes(b))
-            return real(*args)
+            real(*args)
 
-        L.make_event = replacing
+        L._write_whole = replacing
         try:
             out: str = rk_run(a, "add", "debt", "lost", "--desc", "d")
         finally:
-            L.make_event = real
+            L._write_whole = real
         assert "lost" not in view(a) and "other" in view(a)
         assert f"1 ledger line {GONE} is gone from pm/ledger.jsonl (DB-2)" in out, out
         assert GONE not in rk_run(a, "list")
@@ -14072,6 +14056,354 @@ def test_random_work_in_a_cloud_folder() -> None:
                 cloud_run(seed, Path(d))
             except AssertionError as err:
                 raise AssertionError(f"seed {seed}: {err}") from err
+
+
+# ---- faults a blind review found (T-580) ------------------------------------
+
+
+def test_teardown_sees_untracked_files_git_hides() -> None:
+    """With git's setting status.showUntrackedFiles=no, a worktree that holds an
+    unsaved file is still kept, git's own check before it removes one still sees the
+    file, and close still names a ref that is not committed."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        wt: Path = td_branch(repo, "t/T-1")
+        lrun(repo, "close", "T-1", "--note", "ok")
+        git(repo, "config", "status.showUntrackedFiles", "no")
+        (wt / "results.csv").write_text("the only copy\n")
+        for argv in ((), ("T-1", "--run")):
+            code, out = td(repo, *argv)
+            assert "worktree not clean: 1 uncommitted path" in out, (argv, out)
+            assert (wt / "results.csv").is_file(), argv
+        with env(**GIT_ENV):  # a file that came after the look at the worktree
+            res: Any = L._git_teardown(repo, ["worktree", "remove", str(wt)])
+        assert res.returncode != 0 and (wt / "results.csv").is_file(), res
+        (repo / "new.md").write_text("x\n")
+        err: str = raw_err(
+            repo, "close", "T-2", "--note", "ok", "--checked", "c", "--desc", "d",
+            "--ref", "new.md",
+        )[2]
+        assert "its refs are not committed: new.md" in err, err
+
+
+@contextlib.contextmanager
+def replaced_at_lock(repo: Path, times: int) -> Iterator[None]:
+    """The first `times` that rk has opened the ledger and waits for its lock, git or a
+    sync service puts a new file in its place."""
+    real: Callable[[Any], None] = L._lock
+    left: list[int] = [times]
+
+    def lock(fh: Any) -> None:
+        if left[0]:
+            left[0] -= 1
+            put_file(repo / L.LEDGER_REL, ledger_bytes(repo))
+        real(fh)
+
+    L._lock = lock
+    try:
+        yield
+    finally:
+        L._lock = real
+
+
+def test_ledger_replaced_while_rk_waits() -> None:
+    """The write goes into the file that is the ledger now, never into the deleted one;
+    when the file changes all the time, nothing is written and rk says so."""
+    if stand.WINDOWS:
+        print("SKIP test_ledger_replaced_while_rk_waits: no open file is replaced there")
+        return
+    with tempfile.TemporaryDirectory() as d, clock(), settled():
+        a, b = two_folders(Path(d))
+        with replaced_at_lock(a, 2):
+            log_task(a, "waited")
+        assert "waited" in view(a), "a write is lost"
+        with replaced_at_lock(a, 10**6):
+            before: bytes = ledger_bytes(a)
+            undone: list[int] = []
+            try:
+                L.append(a, lambda _: [L.make_event("x", "set", "T-1", {"note": "n"})],
+                         lambda: undone.append(1))
+                raise AssertionError("written into a file that is gone")
+            except L.LedgerError as e:
+                assert "nothing was written" in str(e) and "again" in str(e), e
+            assert ledger_bytes(a) == before and undone == [1], undone
+            code, out, _ = raw_err(a, "set", "T-1", "--note", "n")
+            assert code == 1 and out.count("\n") == 1, out
+
+        def slow(_: dict[str, Entry]) -> list[dict[str, object]]:
+            put_file(a / L.LEDGER_REL, ledger_bytes(a))
+            return [L.make_event("x", "set", "T-1", {"note": "n"})]
+
+        try:  # replaced later, while the command works out its lines
+            L.append(a, slow)
+            raise AssertionError("written into a file that is gone")
+        except L.LedgerError as e:
+            assert "nothing was written" in str(e), e
+        log_task(b, "B's")
+        put_file(a / "pm/ledger 2.jsonl", ledger_bytes(b))
+        with replaced_at_lock(a, 1):
+            assert JOINED in rk_run(a, "list")
+        assert "B's" in view(a)
+        row: str = ev_line("T-9", "one")
+        put_file(a / L.LEDGER_REL, (row + row.replace("one", "two")).encode())
+        with replaced_at_lock(a, 1):
+            assert len(L.repair_double(a, "lead")) == 1
+        assert sorted(L.load(a)) == ["T-10", "T-9"]
+
+
+ODD: str = "bad \udcff title"  # what Python makes of a byte that is not UTF-8
+
+
+def test_text_that_is_not_utf8_is_refused() -> None:
+    """From the command line and from an import row; nothing is written, and the
+    message names the entry and the field. A whole emoji passes."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        code, out, _ = raw_err(repo, "add", "task", ODD, "--note", "n", "--desc", "d")
+        assert code == 1 and "the title of T-1" in out, out
+        assert "not valid UTF-8" in out and "nothing was written" in out, out
+        rows: Path = Path(d) / "in.jsonl"
+        row: dict[str, str] = {"type": "task", "title": "cut \ud83d", "owner": "x",
+                               "source": "a:1"}
+        rows.write_text("\n" + json.dumps(row) + "\n")
+        for more in ((), ("--dry-run",)):
+            code, out, _ = raw_err(repo, "import", str(rows), *more)
+            assert code == 1 and f"{rows}:2: the title of T-1" in out, out
+        assert ledger_bytes(repo) == b"", ledger_bytes(repo)
+        code, out, _ = raw_err(repo, "show", ODD)  # the error itself can be printed
+        assert code == 1 and "bad ? title" in out, out
+        lrun(repo, "add", "task", "whole \U0001f600", "--note", "n")
+        assert L.load(repo)["T-1"].title == "whole \U0001f600"
+
+
+def test_ledger_with_text_that_is_not_utf8_works() -> None:
+    """An older rk took such a title: every command works again, doctor names the entry
+    and the way out, and the way out works."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        put_file(repo / L.LEDGER_REL, ev_line("T-1", ODD).encode())
+        for argv in (
+            ("add", "task", "good \U0001f600", "--note", "n", "--desc", "d", "--link",
+             "T-1"),
+            ("list",), ("find", "title"), ("show", "T-1"), ("recent",), ("render",),
+            ("session-start",), ("set", "T-1", "--note", "more"),
+        ):
+            r: subprocess.CompletedProcess[bytes] = subprocess.run(
+                [sys.executable, "-I", str(RK_PY), *argv]
+                + ([] if argv[0] == "session-start" else ["--repo", str(repo)]),
+                cwd=repo, capture_output=True, check=False,
+            )
+            assert r.returncode == 0 and b"Traceback" not in r.stderr, (argv, r)
+            if argv[0] in ("list", "find", "show"):
+                assert b"bad ? title" in r.stdout, (argv, r)
+        assert len(jl(repo)) == 3, "a line twice"
+        assert "good \U0001f600" in (repo / L.STATUS_REL).read_text(encoding="utf-8")
+        code, out = doctor(repo)
+        assert code == 0 and group(out, L.G_ON) == [], out
+        assert group(out, L.G_HALF) == ["T-1 title: rk set T-1 --title TEXT"], out
+        assert lrun(repo, "set", "T-1", "--title", "good title")[0] == 0
+        out = doctor(repo)[1]
+        assert group(out, L.G_HALF) == [], out
+
+
+def test_fault_after_the_ledger_write_is_a_warning() -> None:
+    """The entry is in the ledger, so the command succeeds and is not run again: when
+    STATUS.md cannot be written, and when the disk does not confirm the line."""
+    real: Callable[[int], None] = os.fsync
+
+    def failing(_: int) -> None:
+        raise OSError(errno.EIO, "injected")
+
+    add: tuple[str, ...] = ("add", "task", "once", "--note", "n", "--desc", "d")
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / "pm/STATUS.md.tmp").mkdir()
+        code, out, err = raw_err(repo, *add)
+        assert code == 0 and out.startswith("logged T-1"), out
+        assert err.startswith("warning: ledger written") and "rk render" in err, err
+        assert err.count("\n") == 1 and len(jl(repo)) == 1, err
+        (repo / "pm/STATUS.md.tmp").rmdir()
+        os.fsync = failing
+        try:
+            code, out, err = raw_err(repo, *add)
+        finally:
+            os.fsync = real
+        assert code == 0 and out.startswith("logged T-2"), out
+        assert "in the ledger" in err and err.count("\n") == 1, err
+        assert len(jl(repo)) == 2 and "T-2" in (repo / L.STATUS_REL).read_text()
+
+
+def test_file_errors_are_one_line() -> None:
+    """No traceback: the file, the reason and what to do; before the write it also says
+    that nothing was written."""
+    real: Callable[[int, Any], int] = os.write
+
+    def full(_: int, __: Any) -> int:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        os.write = full
+        try:
+            code, out, _ = raw_err(
+                repo, "add", "task", "a", "--note", "n", "--desc", "d"
+            )
+        finally:
+            os.write = real
+        assert code == 1 and out.count("\n") == 1 and jl(repo) == [], out
+        assert out.startswith(f"error: {L.LEDGER_REL}: No space left on device"), out
+        assert "nothing was written" in out and "again" in out, out
+        config: Callable[..., Any] = L.load
+
+        def unreadable(_: Path) -> dict[str, Entry]:
+            raise PermissionError(errno.EACCES, "Permission denied", "/x/a file")
+
+        L.load = unreadable
+        try:
+            code, out, _ = raw_err(repo, "list")
+        finally:
+            L.load = config
+        assert code == 1 and out.count("\n") == 1, out
+        assert out.startswith("error: /x/a file: Permission denied"), out
+
+
+def test_line_ends_of_a_windows_checkout() -> None:
+    """git's usual setting on Windows (core.autocrlf=true) writes \\r\\n into the
+    checkout: that is no change of the ledger. With the kit's .gitattributes git writes
+    \\n there too. A line that really changed is still found."""
+    attributes: str = (rk.TEMPLATE_DIR / "gitattributes").read_text(encoding="utf-8")
+    for text, crlf in (("pm/ledger.jsonl merge=union\n", True), (attributes, False)):
+        with tempfile.TemporaryDirectory() as d:
+            repo: Path = new_repo(Path(d))
+            (repo / ".gitattributes").write_bytes(text.encode())
+            (repo / ".gitignore").write_text("pm/STATUS.md\npm/.index/\n")
+            log_task(repo, "one")
+            log_task(repo, "two")
+            commit_all(repo)
+            here: Path = Path(d) / "clone"
+            git(repo, "clone", "-q", "-c", "core.autocrlf=true", str(repo), str(here))
+            assert (b"\r\n" in ledger_bytes(here)) is crlf, text
+            code, out = doctor(here)
+            assert code == 0 and "HARD" not in out, out
+            log_task(here, "three")
+            raw: bytes = ledger_bytes(here)
+            assert L._head_lines(here, raw) == (2, None), text
+            put_file(here / L.LEDGER_REL, raw.replace(b"two", b"2"))
+            assert group(doctor(here)[1], L.G_HEAD)[0].startswith(
+                f"{L.LEDGER_REL}:2 differs"
+            ), text
+
+
+def test_sync_in_a_checkout_with_windows_line_ends() -> None:
+    """A project from before the new .gitattributes line, checked out with \\r\\n: after
+    `rk sync --write` git sees no change of the ledger, stores \\n, and a merge with
+    another computer holds no line twice."""
+
+    def status(repo: Path) -> bytes:
+        with env(**GIT_ENV):
+            res: Any = L._git(repo, ["status", "--porcelain"])
+        assert res.returncode == 0, res
+        return res.stdout
+
+    with tempfile.TemporaryDirectory() as d, clock(), env(**GIT_ENV):
+        a, b = Path(d) / "a", Path(d) / "b"
+        a.mkdir()
+        rc, out = rk._inproc(
+            ["init", str(a), "--kinds", "software", "--mode", "full"], True
+        )
+        assert rc == 0, out
+        attributes: Path = a / ".gitattributes"
+        new: str = attributes.read_text(encoding="utf-8")
+        old: str = re.sub(r"(merge=union).*", r"\1", new)
+        assert old != new, new
+        attributes.write_bytes(old.encode())
+        log_task(a, "one")
+        commit_all(a)
+        git(a, "clone", "-q", "-c", "core.autocrlf=true", str(a), str(b))
+        assert b"\r\n" in ledger_bytes(b)
+        rc, out = rk._inproc(["sync", str(b), "--write"], True)
+        assert rc == 0 and "wrote .gitattributes" in out, out
+        os.utime(b / L.LEDGER_REL, (1, 1))  # git must look into the file again
+        assert L.LEDGER_REL.encode() not in status(b), status(b)
+        commit_all(b)
+        assert status(b) == b"", status(b)
+        log_task(b, "two")
+        commit_all(b)
+        with env(**GIT_ENV):
+            head: Any = L._git(b, ["show", f"HEAD:{L.LEDGER_REL}"])
+        assert head.returncode == 0 and b"\r" not in head.stdout, head
+        log_task(a, "three")
+        commit_all(a)
+        git(a, "pull", "-q", "--no-rebase", "--no-edit", str(b), "HEAD")
+        lines: list[bytes] = [x.strip() for x in ledger_bytes(a).splitlines()]
+        assert len(lines) == len(set(lines)) == 3, lines
+        rk_run(a, "list")  # both logged a T-2: repaired here
+        assert sorted(view(a)) == ["one", "three", "two"], view(a)
+        assert "HARD" not in rk_run(a, "doctor") + rk_run(b, "doctor")
+
+
+def test_planned_stage_with_a_new_number() -> None:
+    """Two computers each plan a stage; the later one gets another number. Its folder
+    keeps the name it was made with, and it can be renamed and opened."""
+    with tempfile.TemporaryDirectory() as d, clock():
+        a, b = two_computers(Path(d))
+        for repo, name in ((a, "paper-aaa"), (b, "paper-bbb")):
+            rk_run(repo, "add", "stage", name, "--desc", "d")
+            (repo / f"pm/stages/P-2-{name}/notes/x.md").write_text("x\n")
+        push(a)
+        pull(b, "merge")
+        assert 'now S-3' in rk_run(b, "list")
+        assert "HARD" not in rk_run(b, "doctor"), rk_run(b, "doctor")
+        code, out = lrun(b, "stage-rename", "S-3", "paper-ccc")
+        assert code == 0 and "P-2-paper-bbb/ -> pm/stages/P-2-paper-ccc/" in out, out
+        code, out = lrun(b, "stage-open", "S-3")
+        assert code == 0 and "opened S-3: 02-paper-ccc" in out, out
+        assert (b / "pm/stages/02-paper-ccc/notes/x.md").is_file()
+        assert "HARD" not in rk_run(b, "doctor"), rk_run(b, "doctor")
+        assert lrun(b, "stage-open", "S-2")[0] == 0  # the other one is not touched
+
+
+def test_wait_for_the_lock_speaks_and_ends() -> None:
+    """Another rk holds the lock and never lets go: one line that rk waits, then a
+    refusal with nothing written. One that lets go in time is no error. A hook's rk
+    says nothing: the hook reads its output and has a time limit of its own."""
+
+    def add(said: list[str]) -> None:
+        try:
+            L.append(repo, lambda _: [json.loads(ev_line("T-1", "a"))])
+            said.append("written")
+        except L.LedgerError as e:
+            said.append(str(e))
+
+    old: tuple[float, float] = getattr(L, "LOCK_SAY_S", 0), getattr(L, "LOCK_MAX_S", 0)
+    L.LOCK_SAY_S, L.LOCK_MAX_S = 0.1, 0.4
+    try:
+        for hook, hold_s, wrote in ((None, 5.0, False), ("1", 5.0, False),
+                                    (None, 0.2, True)):
+            with tempfile.TemporaryDirectory() as d, env(RK_HOOK_CALL=hook):
+                repo: Path = new_repo(Path(d))
+                said: list[str] = []
+                err: io.StringIO = io.StringIO()
+                waiter: threading.Thread = threading.Thread(
+                    target=add, args=(said,), daemon=True
+                )
+                with (repo / L.LEDGER_REL).open("ab+") as fh:
+                    L._lock(fh)
+                    with contextlib.redirect_stderr(err):
+                        waiter.start()
+                        waiter.join(hold_s)
+                        hung: bool = waiter.is_alive()
+                        L._unlock(fh)
+                        waiter.join(5.0)
+                assert wrote or not hung, "rk waits for ever"
+                assert err.getvalue().count("\n") == (hook is None), err.getvalue()
+                assert hook or "another rk" in err.getvalue(), err.getvalue()
+                if wrote:
+                    assert said == ["written"] and len(jl(repo)) == 1, said
+                else:
+                    assert "nothing was written" in said[0] and jl(repo) == [], said
+    finally:
+        L.LOCK_SAY_S, L.LOCK_MAX_S = old
 
 
 def main() -> int:

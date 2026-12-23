@@ -697,7 +697,7 @@ def test_a_failed_start_leaves_no_brief_behind() -> None:
 
 def test_a_ledger_that_cannot_be_opened_leaves_no_brief() -> None:
     """crit1 T-427 M1: a read-only ledger fails the start before append's lock;
-    the brief is removed then too (exit 1, task open, no file). Root can write a
+    the brief is removed then too (refused, task open, no file). Root can write a
     read-only file, so the case does not exist there."""
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         return
@@ -710,7 +710,8 @@ def test_a_ledger_that_cannot_be_opened_leaves_no_brief() -> None:
         )
     finally:
         led.chmod(0o644)
-    assert p.returncode == 1 and "rk task-brief: " in p.stderr, (p.stdout, p.stderr)
+    assert p.returncode == 2 and p.stdout.startswith("refused: "), (p.stdout, p.stderr)
+    assert "nothing was written" in p.stdout, p.stdout
     assert status_of(r, "T-1") == "open"
     assert not list(team_dir(r).glob("*")), list(team_dir(r).glob("*"))
 

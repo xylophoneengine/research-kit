@@ -348,7 +348,7 @@ def test_gitattributes_block() -> None:
         repo: Path = setup(Path(d))
         assert run(rk.cmd_init, repo, ["paper"], "full", "user")[0] == 0
         ga: Path = repo / ".gitattributes"
-        line: str = "pm/ledger.jsonl merge=union"
+        line: str = "pm/ledger.jsonl merge=union text eol=lf"
         text: str = ga.read_text()
         assert text == f"{rk.GI_START}\n{line}\n{rk.GI_END}\n", text
         above: str = "*.png binary\n"
@@ -1771,7 +1771,7 @@ def test_local_switch_to_tracked() -> None:
         assert "wrote .gitignore" in out and "wrote .gitattributes" in out, out
         assert _config_but_trail(repo) == CONFIG_TRACKED
         assert (repo / ".gitignore").read_text() == rk.gitignore_text(""), out
-        line: str = "pm/ledger.jsonl merge=union"
+        line: str = "pm/ledger.jsonl merge=union text eol=lf"
         want: str = f"{rk.GI_START}\n{line}\n{rk.GI_END}\n"
         assert (repo / ".gitattributes").read_text() == want
         assert _excl(repo).read_bytes() == excl, "the exclude file was changed"
