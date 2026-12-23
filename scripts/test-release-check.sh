@@ -488,7 +488,7 @@ corepath src/research_kit/guides/waste.md 'run python3 rk.py' 'a packaged guide 
 corepath adapters/plugin/skills/research-kit/SKILL.md 'see ${CLAUDE_PLUGIN_ROOT}/skills/research-kit/template/' 'a core folder'
 # test files feed such names to the code under test as data; scenarios are not scanned (D-302)
 for f in adapters/plugin/hooks/test-guard-delete.sh adapters/plugin/hooks/test_x.py \
-  src/research_kit/scenarios/runner.py; do
+  adapters/plugin/hooks/test-guard-server.py src/research_kit/scenarios/runner.py; do
   branch corepath
   bump 0.1.1
   commit "$f" '# python3 -I "$P/scripts/rk.py" list' 'a test file'
