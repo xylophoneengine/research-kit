@@ -764,12 +764,19 @@ def test_migrate_guide_in_every_tool() -> None:  # T-566
     _, usage, _ = rk(["--help"])
     known: set[str] = set(re.findall(r"\{([a-z,-]+)\}", usage)[0].split(","))
     for h in caps.known():
-        out: str = rk(["guide", "migrate", "--for", h])[1]
+        first: str = rk(["guide", "migrate", "--for", h])[1]
+        agents: str = rk(["guide", "migrate-agents", "--for", h])[1]
+        assert max(len(first.encode()), len(agents.encode())) <= 14_000, h
+        assert "`rk guide migrate-agents`" in first and "`rk guide migrate`" in agents, h
+        out: str = first + agents
         flat: str = _flat(out)
+        # the user wants no word on cost in it
+        assert not re.search(r"\b(tokens?|costs?|dear(est)?|cheap(er)?|expensive)\b", flat), h
         for s in (
             "each only with the user's yes", "Nothing is guessed", "0.3.9 or later",
             "no copy directly into `pm/`", "They may stop after any part",
-            "A close call is `stays`", "nothing was written",
+            "nothing was written",
+            "git revert --no-edit -m 1", "an uncommitted `pm/config.json` are committed first",
             "these three can never be changed later",
             "never guess a task from a date or a file", "no mass rewriting",
             "Never edit `pm/ledger.jsonl` by hand",
@@ -792,7 +799,21 @@ def test_migrate_guide_in_every_tool() -> None:  # T-566
             assert f'rk guide setup | grep -A {n} "{words}"' in flat, (h, words)
             at: int = next(i for i, x in enumerate(setup) if words in x)
             assert last in "\n".join(setup[at:at + n + 1]), (h, words)
-        assert out.count("Every rk call except `rk guide` ends in `--repo <wt>`") == 2, h
+        # both briefs carry the common end: --repo, refused commands, cut entries
+        assert "Every rk call except `rk guide` ends in `--repo <wt>`" in out, h
+        assert len(re.findall(r"<end>\n *```", out)) == 2, h
+        for s in ("report its exact line and leave it",
+                  "Never judge an entry you saw only in part",
+                  "In doubt `stays`", "An event is what both call one",
+                  "`rk guide ledger`, \"Sorting old decisions\""):
+            assert s in flat, (h, s)
+        # the rules of the sorting stand in one place, the ledger guide
+        rules: str = _flat(rk(["guide", "ledger", "--for", h])[1])
+        for s in ("The first list wins over the second",
+                  "in doubt, when old ones are sorted (a new one is then an event)",
+                  "`rk guide migrate-agents`, part 3"):
+            assert s in rules, (h, s)
+            assert s not in flat, (h, s)
         named: set[str] = set(re.findall(r"(?:`|xargs )rk ([a-z][a-z-]*)", out))
         assert named and named <= known, (h, named - known)
         assert ("`/rk-migrate`" in out) == (h == "claude-code"), h

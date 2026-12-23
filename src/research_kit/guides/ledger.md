@@ -93,9 +93,10 @@ means, it prints the command for it; unsure: ask the user.
 
 ## Sorting old decisions
 
-Decisions from before events existed are sorted only on the user's word. Read every
-one and judge its content, never its owner or a search for words. The test is that of
-core 5.3; these close calls hold for new entries too, but a bare yes gets no new entry.
+Decisions from before events existed are sorted only on the user's word; how: `rk guide
+migrate-agents`, part 3. Judge title and note together, never the owner or a search for
+words. The test is that of core 5.3; the lists hold for new entries too, but a bare yes
+gets none. The first list wins over the second.
 
 Stays a decision:
 
@@ -103,28 +104,26 @@ Stays a decision:
   something turned down;
 - what a version contains or leaves out; a release, a sign-off, a yes to a spec, a yes
   to a plan that settles a design, a scope or a limit;
-- a rule that holds beyond the day, also when it sounds like daily work ("never push",
-  "at most two suites at a time");
+- a rule that holds beyond the day, also when it sounds like daily work ("never push"),
+  and an order that still holds ("on hold until ...");
 - what stays installed or switched on for good on the user's machine;
-- the only record of why something exists, and an entry that a later one gives as its
-  reason;
-- an entry with a half of each kind.
+- the only record of why something exists, and an entry that the text of a later one
+  gives as its reason (a plain link is none);
+- an entry with a half of each kind;
+- in doubt, when old ones are sorted (a new one is then an event): the set-up of one run
+  that says how something is built, a freeze or schedule for some days, work moved
+  between stages, "first test, then choose" that says what to build.
 
 Becomes an event:
 
 - the course of the work: start, stop, compact, a cleanup, who does which task, what
-  comes first (unless it gives the reason why a feature exists);
-- a yes to one step, a team or any other plan;
+  comes first;
+- a yes to one step (also amid a job), a team or any other plan; the end of a temporary
+  rule that no entry holds;
 - a permission or an install for one run, one release or one evening, also when later
   entries name it;
-- which debts one round takes (one dropped for good stays), the set-up of one round
-  (the method for all rounds stays);
+- which debts one round takes (one dropped for good stays), the set-up of one round;
 - "first test, then choose", once a later decision holds the result.
-
-How: list each id as `stays`, `event` or `unclear: <why>` and write nothing yet. Show
-the user every unclear one and a random sample of 20 of the others; more than two wrong
-= sort again with better rules. Then `rk set <ID>... --type event`; the numbers stay,
-and a decision that is still `to do` is refused, since an order must not get lost.
 
 ## The commands
 
