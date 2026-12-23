@@ -242,14 +242,16 @@ def install_hook(repo: Path) -> list[str]:
 
 
 def _start(repo: Path) -> list[str]:
-    """`trail_since` in the pm/config.json that read_config reads for `repo`, set once:
-    rk trail judges no older commit."""
+    """`trail_since` in pm/config.json, set once: rk trail judges no older commit. A
+    linked worktree without the file: its own when pm/ is in git (it arrives with the
+    merge, T-566), the main checkout's when pm/ is local only."""
     ledger: ModuleType = _sibling("rk_ledger", "ledger.py")
     cfg: dict[str, object] = ledger.read_config(repo)
     if "trail_since" in cfg:
         return []
     now: str = datetime.now().astimezone().isoformat(timespec="seconds")
-    at: Path = repo if (repo / CONFIG).exists() else ledger._main_checkout(repo)
+    own: bool = cfg["pm"] == "tracked" or (repo / CONFIG).exists()
+    at: Path = repo if own else ledger._main_checkout(repo)
     (at / CONFIG).parent.mkdir(exist_ok=True)
     text: str = json.dumps({**cfg, "trail_since": now}, indent=2, ensure_ascii=False)
     ledger.write_utf8(at / CONFIG, text + "\n")

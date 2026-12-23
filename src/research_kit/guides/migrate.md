@@ -11,12 +11,11 @@ Claude Code: `/rk-migrate` runs this guide.
 
 ## Before
 
-1. `rk --version` says 0.3.9 or later here and on every computer that uses this project (else
-   the user runs `uv tool upgrade research-kit` there, then updates the plugin): an older rk
-   may refuse the ledger afterwards. Ask the user.
-2. Begun on another day? `rk search "bring the ledger up to rk"` has a hit; if `git worktree
-   list` shows a branch `rk-migrate` (way A), ask with `--repo <that folder>`. `rk show` the task
-   the same way: its note says which parts are done. Go on with the next one.
+1. `rk --version` says 0.3.9 or later here and on every computer that uses this project (ask), else the
+   user runs `uv tool upgrade research-kit` there and updates the plugin: an older rk may refuse the ledger.
+2. Begun on another day? `rk search "bring the ledger up to rk"` then prints a task (else nothing);
+   if `git worktree list` shows a branch `rk-migrate` (way A), ask with `--repo <that folder>`.
+   `rk show` the task the same way: its note says which parts are done. Go on with the next one.
 3. `git ls-files pm/ledger.jsonl` prints the name: way A. It prints nothing: way B.
 
 | | A: `pm/` is in git | B: `pm/` is not in git |
@@ -24,30 +23,42 @@ Claude Code: `/rk-migrate` runs this guide.
 | Work happens | on the branch `rk-migrate`, in a small worktree `<wt>` beside the project | in the project, after a backup |
 | `rk` calls | from "Set up" on, each one ends in `--repo <wt>` (not `rk sync <wt>` and `rk guide`) | as they stand here |
 | It arrives | with one merge, after the user's last look | at once |
-| Going back (last section) | before the merge nothing has happened; after it only until the next ledger line | the user copies the backup back; entries made since are lost |
+| Going back (last section) | until the next ledger line after the merge | any time; entries made since are lost |
 
 ## Look (changes nothing; in the project's own folder)
 
 | Run | It tells |
 |---|---|
 | `rk index status` | how many entries there are |
-| `rk doctor --limit 0` | missing files, old rule files, tasks running since weeks |
-| `rk list --limit 0` | what is still open |
+| `rk doctor --limit 0` | missing files, old rule files, tasks running since weeks (run none of its hints yet) |
+| `rk list --limit 0`, `rk list --status planned --limit 0` | what is open; debts and questions planned for later |
 | `rk list --type decision --status done --limit 1` | decisions in force (first line) |
-| `rk list --type event --all --limit 1` | none = the decisions were never sorted |
-| `rk list --type stage --status done --limit 0`, then `rk show S-1 S-2 ... --field result` | closed stages without a result |
-| `rk inforce --pinned` | the decisions every session sees first |
+| `rk list --type event --all --limit 1` | only `open 0 (running 0)` = the decisions were never sorted |
+| `rk inforce --pinned` | what every session sees first; `no match for: decisions in force` = nothing is pinned |
 | `rk trail --older` | commits that name a task, and those that name none |
 | `rk semantic status` | whether search by meaning is on, and can run here |
 
-The first message to the user holds one table (part, what is missing and how many, what it
-is good for, how much work it is: agents; sorting 100 decisions reads about 60,000 tokens),
-and which way it is, A or B, with how to go back. For A also the size of the worktree:
+The first message to the user holds one table: part, what is missing and how many, what it is
+good for, how many agents it takes. Part 3: one per 100 decisions (each uses about 150,000 tokens)
+and one for the second look. Part 4: one per 150 entries of its stages, one checker per about five
+stages: `rk story --full | grep -e '^S-' -e 'not recorded then'` first lists every stage with what it
+lacks below it (why, result), then again with its number of entries.
+The message also says which way it is, A or B, and how to go back; for A the size of the worktree:
 `git ls-tree -r -l HEAD | awk '/\tpm\/.*(\.md|ledger\.jsonl)$/ {s+=$4} END {print s/1e6, "MB"}'`.
 
-Then ask two things (via {{ASK}}). Which parts to do: several may be picked, recommend 1 to 3,
-and 4 when there are closed stages. And search by meaning: the question "search model" in
-`rk guide setup`, init, step 1, with its checks; leave it out when it is on already.
+Then ask two things (via {{ASK}}). Which parts to do, several may be picked, as four options: 1 and 2
+together (small), 3, 4, 5; recommend the first two, and 4 when there are closed stages. And search
+by meaning, unless it is on: `rk guide setup | grep -A 10 "search model:"` prints the question and its checks.
+<!-- rk:for claude-code codex opencode vibe -->
+
+**A team?** Only when the picked parts take more than three agents, ask that too (via {{ASK}}): a team
+(recommended), or single helpers, one part after the other. In a team several agents read at the
+same time, a critic of the strongest tier checks them, and this session stays free of the entries, so
+it does not run full halfway. The reading costs about the same tokens either way; the critic and the
+briefs come on top. Promise no time. Only on a yes: `rk guide team` and `rk guide brief`. Here seniors
+sort (part 3) and draft (part 4), a critic takes the second looks, and parts 2, 3 and 4 may run at
+once: every agent only writes files into `<dir>`, this session alone writes the ledger.
+<!-- /rk:for -->
 
 ## Set up
 
@@ -62,8 +73,8 @@ git -C <wt> sparse-checkout set --no-cone /AGENTS.md /CLAUDE.md /.gitattributes 
 git -C <wt> checkout rk-migrate
 ```
 
-Tell the user what reaches the project's git before the merge: its per-worktree settings are
-switched on, and part 1 installs the commit hook. **Save** after each part: `git -C <wt> add -A`, then
+Before the merge only two things reach the project, both inside its `.git`, tell the user: per-worktree
+settings are switched on, and part 1 installs the commit hook. **Save** after each part: `git -C <wt> add -A`, then
 `git -C <wt> commit -m "ledger migration, part <k>: <counts>" -m "Task: T-<n>"`. Then `git diff
 pm/ledger.jsonl` in the project shows no line of yours. One there = a call without `--repo <wt>`:
 stop and show it to the user. It is a normal ledger line: committed before the merge, it is kept.
@@ -75,8 +86,7 @@ of `pm/`, and no copy directly into `pm/`: rk takes `pm/ledger*.jsonl` for a sec
 ```
 mkdir -p <backup>
 cp pm/ledger.jsonl <backup>/ledger-before.jsonl
-cp AGENTS.md CLAUDE.md pm/config.json <backup>/
-cp -R pm/kinds <backup>/
+cp -R AGENTS.md CLAUDE.md pm/config.json pm/kinds <backup>/
 wc -l pm/ledger.jsonl <backup>/ledger-before.jsonl
 cksum pm/ledger.jsonl <backup>/ledger-before.jsonl
 ```
@@ -92,9 +102,10 @@ are equal. **Save** after each part: `cp pm/ledger.jsonl <backup>/after-part-<k>
 After each part: `rk set T-<n> --note "part <k> done: <counts>"`, save, tell the user, and ask
 whether to go on. They may stop after any part; "Before", step 2 finds the place again.
 
-**Agents** (parts 3 and 4) keep a large ledger out of your own context: they read, you see
-only their files. Under about 100 entries do the reading yourself; only the checks still
-need a fresh agent (via {{SPAWN}}).
+**Agents** (parts 3 and 4) read, you see only their files. Under about 100 entries do the reading
+yourself; only the checks still need a fresh agent (via {{SPAWN}}). In a team too, send the briefs of
+this guide without `rk task-brief` and without a `TASK:` or `DELIVERABLE:` line: the task above covers
+them, and in way A the guard would look that line up in the project's own ledger and write there.
 <!-- rk:for codex -->
 Codex: the task name is `t_<n>_<name>` with the number of the task above (`t_300_sort1`); write
 the brief into a file in `<dir>` and send its path. The guard looks for that task in the project's
@@ -105,8 +116,7 @@ So here you read part by part yourself, and a check goes to a second session tha
 starts with the brief, or to the user.
 <!-- /rk:for -->
 
-**Way A, in every part and every brief: `--repo <wt>` on each `rk` call, or it writes into the
-project's own ledger.** The commands below do not repeat it.
+**Way A, in every part and every brief: `--repo <wt>` on each `rk` call, or it writes into the project's own ledger.**
 
 ## Part 1: rule files and commit hook
 
@@ -119,10 +129,9 @@ Done: `rk sync <folder>` says `up to date`.
 **Missing files**: "missing ref" in the list from the look. (Asked about `<wt>`, the doctor calls
 every file missing that is not checked out there.) Each path once:
 
-1. `git log -1 --format=%h --diff-filter=D -- <path>` finds the commit that took it away;
-   `git show -M --name-status --format= <hash>` says where it went (`R100 <old> <new>`);
-   `<new>` is gone too: the same again with it. No such line: `git ls-files "*<file name>"`
-   lists files of that name.
+1. `git log -1 --format=%h --diff-filter=D -- <path>` finds the commit that took it away,
+   `git show -M --name-status --format= <hash>` where it went (`R100 <old> <new>`; `<new>` gone too:
+   the same again). No such line: `git ls-files "*<file name>"` lists files of that name.
 2. Sure enough is git's `R` line, or the same content (`git show <hash>^:<path> | cmp - <new>`
    prints nothing). The same name alone is not: ask the user.
 3. `rk reref <old> <new> --dry-run`, then without `--dry-run`: it changes every entry that
@@ -130,11 +139,10 @@ every file missing that is not checked out there.) Each path once:
    file, a folder or a file that is not in git waits, and is done in the project after the merge.
 4. Found nowhere: it may lie on another computer or never have been in git. Show the
    user the list. Only what they call gone for good: `rk set <ID> --ref-drop <path>` (the
-   history keeps the path). The rest stays a finding.
+   history keeps the path). The rest stays a finding. Imported entries whose source is gone and
+   folders of planned stages need nothing.
 
-Imported entries whose source is gone and folders of planned stages need nothing.
-
-**Leftovers**: running tasks, open debts, deferred questions, fetches and handoffs. For each,
+**Leftovers**: open and running tasks, debts, deferred questions, fetches and handoffs, also planned ones. For each,
 `rk show` it and `rk find <its words>`: did a later entry settle it? Show one table (entry,
 what the record says, proposal) and ask. Then `rk close <ID> --note "<settled by>" --link <ID>
 --desc "<for a human>" --checked "<how we know>"`, or `rk drop` / `rk shelve` with `--note` and
@@ -183,8 +191,7 @@ new texts; its old `not recorded then` does not come back.
 
 ## Part 4: why and result of closed stages
 
-An open stage gets its result at its close, a why it lacks only after that. One agent for about
-150 entries (`rk list --stage S-<n> --all` counts them), with this brief:
+Closed stages only (an open one: after its close). One agent for about 150 entries, with this brief:
 
 ```
 Write down afterwards why these closed stages of <repo> were opened and what they brought:
@@ -210,28 +217,21 @@ dates from it. Change nothing in the ledger.
    - `rk stage-result S-<n> --afterwards --why "<line 1>" --from D-<a>,D-<b> --turns <ID>,<ID> --who <writer>`;
      leave out what was `not recorded then`: these three can never be changed later
    - `rk stage-result S-<n> --afterwards --file <dir>/S-<n>-result.txt --who <writer>`
-   - `rk stage-result S-<n> --afterwards --verdicts <dir>/S-<n>-verdicts.txt --who <checker>`
-
-Done: `rk story --stage S-<n>` shows the result as `checked`.
+   - `rk stage-result S-<n> --afterwards --verdicts <dir>/S-<n>-verdicts.txt --who <checker>`;
+     done: `rk story --stage S-<n>` shows the result as `checked`
 
 ## Part 5: what every session should see first
 
-`rk pin --suggest` lists candidates. The user picks at most about ten rules that still bind:
-`rk pin D-<n>...`, and for each without one `rk set D-<n> --desc "<what and why>"`, shown first.
+`rk pin --suggest` lists candidates. The user picks about ten at most that still bind: `rk pin D-<n>...`.
+One without a desc gets it: `rk set D-<n> --desc "<what and why>"`, shown to the user first.
 
-## Search by meaning, after a yes
+**Search by meaning**, after a yes and after the sorting: `rk guide setup | grep -A 5 "Search model yes"`
+(A: `<repo_dir>` is `<wt>`). Done: `rk semantic status` says `semantic: on` and counts all entries.
+After a no, `rk semantic on` can follow any day.
 
-After the sorting, so that every entry goes in in its final form: `rk guide setup`, init, "Search
-model yes" (A: `<repo_dir>` is `<wt>`). Done: `rk semantic status` says `semantic: on` and counts all
-entries. After a no, word search stays, and `rk semantic on` can follow any day.
-
-## What stays as it is
-
-- **Commits.** An old commit whose message names a task counts already (`rk trace <hash>`);
-  write nothing for it. The others stay without one, and that is fine: never guess a task
-  from a date or a file. One the user names: `rk trail --settle <hash>=T-<n>`.
-- Old titles and descs, tasks without a recorded check, and things nobody wrote down: no mass
-  rewriting, no new entries. Never edit `pm/ledger.jsonl` by hand.
+**What stays as it is**: old commits (one whose message names a task counts already; for the others
+never guess a task from a date or a file), old titles and descs, tasks without a recorded check: no
+mass rewriting. Never edit `pm/ledger.jsonl` by hand.
 
 ## After
 
@@ -239,14 +239,13 @@ entries. After a no, word search stays, and `rk semantic on` can follow any day.
 2. The user's look, in A before the merge: three things they would look up, `rk find` each; then
    `rk story`, or `rk ui` in their own terminal. Does it tell the project as they know it?
 3. `rk close T-<n> --note "rk <version>; parts done: <...>; left out: <...>" --checked "<entries, the user's look>"`, then save.
-4. **A**, after the user's yes, in the project's folder: `git status --short pm/ledger.jsonl` prints
-   nothing (new lines: commit them first, as in "Set up"), then
+4. **A**, after the user's yes, in the project's folder: `git status --short pm/` prints nothing of the
+   ledger or the config (new lines: commit them first, as in "Set up"), then
    `git merge --no-ff -m "Merge the ledger migration" -m "Task: T-<n>" rk-migrate`. A number given on
-   both sides: the next rk call gives the later entry a new one and says so.
-   **B**: nothing under `pm/` is committed.
-5. `rk doctor`, from here on without `--repo`: no more hard findings than before the start.
-6. A, once the user is content: `rk teardown --branch rk-migrate`, then as the plan says.
-7. Tell the user: a new session loads the new rules. Search by meaning needs its install line and
+   both sides: the next rk call gives the later entry a new one and says so. **B**: no commit of `pm/`.
+5. `rk doctor`, from here on without `--repo`: no more hard findings than before the start. A, once the
+   user is content: `rk teardown --branch rk-migrate`, then as the plan says.
+6. Tell the user: a new session loads the new rules. Search by meaning needs its install line and
    `rk semantic on` on every other computer; until then that one searches by words.
 
 ## Going back

@@ -779,9 +779,19 @@ def test_migrate_guide_in_every_tool() -> None:  # T-566
             "lines and checksums are equal", "after the user's yes, in the project's",
             "After a later line never run it",
             "Every entry made since the backup is lost",
-            "the question \"search model\" in `rk guide setup`",
+            "without a `TASK:` or `DELIVERABLE:` line",
         ):
             assert s in flat, (h, s)
+        # a team only on a yes (D-683), and no such question where there are no agents
+        team: bool = "**A team?** Only when the picked parts take more than three" in flat
+        assert team == ("Only on a yes: `rk guide team`" in flat) == (h != "none"), h
+        # the two greps it gives print the whole question and the whole set-up
+        setup: list[str] = rk(["guide", "setup", "--for", h])[1].splitlines()
+        for words, last, n in (("search model:", "in the question.", 10),
+                               ("Search model yes", "upgrade keeps the extra.", 5)):
+            assert f'rk guide setup | grep -A {n} "{words}"' in flat, (h, words)
+            at: int = next(i for i, x in enumerate(setup) if words in x)
+            assert last in "\n".join(setup[at:at + n + 1]), (h, words)
         assert out.count("Every rk call except `rk guide` ends in `--repo <wt>`") == 2, h
         named: set[str] = set(re.findall(r"(?:`|xargs )rk ([a-z][a-z-]*)", out))
         assert named and named <= known, (h, named - known)

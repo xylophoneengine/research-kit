@@ -351,9 +351,11 @@ def _own_config(repo: Path, led: ModuleType, off: bool) -> dict[str, object]:
         raw: bytes = path.read_bytes()
     except FileNotFoundError:
         main: Path = led._main_checkout(repo)
-        if main == repo or (off and KEY not in led.read_config(repo)):
-            return {}
         theirs: Path = main / "pm" / "config.json"
+        if main == repo or not theirs.exists():
+            return {}
+        if off and KEY not in led.read_config(repo):
+            return {}
         raise SemanticError(
             f"pm/config.json: this worktree has none and reads {theirs}: "
             f"run rk semantic there (--repo {main})"

@@ -700,6 +700,27 @@ def test_trail_since_of_a_worktree_goes_to_the_main_checkout() -> None:
     assert "trail_since" in json.loads((repo / "pm/config.json").read_text())
 
 
+def test_trail_since_of_a_worktree_with_a_tracked_pm_stays_there() -> None:  # T-566
+    """pm/ is in git: sync in a linked worktree changes no file of the main checkout,
+    with a config there that is not committed or with none at all."""
+    for name, text in (("none", None), ("uncommitted", '{"pm": "tracked", "own": 1}')):
+        repo: Path = new_repo(f"tracked-{name}", "main", hook=False)
+        assert run(rk.cmd_init, repo, ["software"], "full", "user", "tracked")[0] == 0
+        cfg: Path = repo / "pm/config.json"
+        cfg.unlink()  # as a project of an older kit
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", "start")
+        if text is not None:
+            cfg.write_text(text)
+        wt: Path = ROOT[0] / f"tracked-{name}-wt"
+        git(repo, "worktree", "add", "-q", "-b", "rk-migrate", str(wt))
+        assert run(rk.cmd_sync, wt, True, False)[0] == 0
+        assert (cfg.read_text() if cfg.exists() else None) == text, name
+        got: dict[str, object] = json.loads((wt / "pm/config.json").read_text())
+        assert got.pop("trail_since"), name
+        assert got == {"pm": "tracked", **({"own": 1} if text else {})}, (name, got)
+
+
 # ---- rk init, upgrade, sync, doctor -----------------------------------------
 
 MISSING: str = "commit hook: missing (--write installs it)"

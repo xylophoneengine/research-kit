@@ -677,6 +677,11 @@ def test_key_is_written_to_the_repos_own_config_only() -> None:  # crit7 F5, arc
         main, wt = _worktree(d)
         rc, out = _run("off", "--repo", str(wt))
         assert rc == 0 and not (wt / "pm" / "config.json").exists(), out
+    with env(opener=_opener(FILES, [])) as d, stubs():  # T-566: no config anywhere
+        main, wt = _worktree(d)
+        rc, out = _run("on", "--repo", str(wt))
+        assert rc == 0 and _cfg(wt) == {"semantic": SETUP}, out
+        assert not (main / "pm" / "config.json").exists()
 
 
 def test_off_removes_only_the_key() -> None:  # R17
