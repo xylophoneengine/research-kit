@@ -29,3 +29,4 @@ binary:assets/viewer-board.png
 binary:assets/board.png
 binary:assets/entry-detail.png
 binary:assets/stages.png
+binary:assets/trace.png

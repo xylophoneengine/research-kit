@@ -8,7 +8,7 @@ theses. It gives the agent a working method, lets you call a team of agents when
 a job is big, and keeps one record of every task and decision that you can browse
 in your browser.
 
-![The viewer's board for a demo project: what runs, what is open, what waits for you and what is done](assets/board.png)
+![The viewer's board for a demo project: one column of cards per status, such as running, open and done](assets/board.png)
 
 License: MIT (see `LICENSE`).
 
@@ -251,7 +251,7 @@ Say "open the ledger viewer" (command `rk-viewer`), or run `rk ui` from the repo
 that works with every tool. Your browser opens a page on your own machine that shows
 the ledger live.
 
-![A running task in the detail pane: its description, your note, an agent's note and its history](assets/entry-detail.png)
+![The list with the pane of a running task: its description, commit, changed file, your note and the agent's answer](assets/entry-detail.png)
 
 - **Catch up on the overview.** The viewer opens on it: what you were on, what
   happened since your last visit, the next step, what waits for you, and how many
@@ -267,13 +267,17 @@ the ledger live.
   and the tab behind shows what they found.
 - **Open an entry.** Its description, full history, linked entries and, for
   code work, the git diff of its commits.
+- **Follow a decision.** An entry's "trace" link shows why it exists on the left
+  and what came of it on the right. Each task there says who built it and who checked it.
 - **Leave notes for the agents.** Notes go both ways: you leave a note on an
   entry now, agents see it when they open that entry or list notes, and may add
   their own.
 - **Suggest work.** The inbox tab takes a suggestion; the lead turns it into a
   ledger entry.
 
-![The stages tab: a done, an open and a planned stage, and a decision that replaced an older one](assets/stages.png)
+![The overview's time line of stages: one opened with why it was opened and what it brought, the others folded](assets/stages.png)
+
+![The trace of a decision: the debt and the older decision behind it, and the tasks, checks and later decision that came of it](assets/trace.png)
 
 The viewer never writes the ledger. It listens on 127.0.0.1 only but has no
 login: anyone logged in to this machine can reach it while it runs
