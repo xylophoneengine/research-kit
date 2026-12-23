@@ -2677,7 +2677,7 @@ def test_hook_in_process_never_waits_on_the_suite_stdin() -> None:  # DB-136
         "sys.exit(m.main())\n"
     )
     p: subprocess.Popen[bytes] = subprocess.Popen(
-        # utf8, as scripts/windows_suites.py starts a suite: its titles hold arrows
+        # utf8, as scripts/ci_suites.py starts a suite: its titles hold arrows
         [sys.executable, "-I", "-X", "utf8", "-c", code, str(Path(__file__))],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )  # stdin stays open: the child gets no EOF

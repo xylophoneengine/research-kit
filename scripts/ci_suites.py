@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Run the test suites, each to its end or its time limit, and write a short list of
-what failed (.github/workflows/windows.yml, T-572, D-688).
+what failed (.github/workflows/tests.yml, T-572, T-579, D-688).
 
-usage: windows_suites.py [<suite file>...]
+usage: ci_suites.py [<suite file>...]
 
-Without a file: every suite the release gate runs (the same folders and names) but
-the gate's own test: the gate runs on macOS and Linux only.
+Without a file: every suite the release gate runs (the same folders and names); on
+Windows not the gate's own test, since the gate runs on macOS and Linux only.
 The full output goes to stdout, the list to $GITHUB_STEP_SUMMARY (a code block, to
 copy in one go) and to stdout. Exit 1 when a suite failed or none was found.
 """
@@ -41,13 +41,13 @@ MXC: tuple[str, ...] = (
 
 
 def all_suites() -> list[str]:
-    """Every suite the gate would find, without the gate's own test."""
+    """Every suite the gate would find; on Windows without the gate's own test."""
     found: list[str] = [
         p.relative_to(ROOT).as_posix() for d in FOLDERS for p in (ROOT / d).rglob("*")
         if re.fullmatch(r"test-.*\.sh|test_.*\.py", p.name) and p.is_file()
         and "node_modules" not in p.parts
     ]
-    return sorted(set(found) - {GATE_TEST})
+    return sorted(set(found) - ({GATE_TEST} if sys.platform == "win32" else set()))
 
 
 def bash() -> str:
@@ -132,8 +132,9 @@ def digest(suite: str, rc: int | None, seconds: int, text: str) -> list[str]:
     ]
 
 
-def windows() -> str:
-    """Which Windows this is, with the build's update number (MXC came with one)."""
+def system() -> str:
+    """Which system this is; Windows with the build's update number (MXC came with
+    one)."""
     if sys.platform != "win32":
         return platform.platform()
     import winreg
@@ -151,8 +152,6 @@ def windows() -> str:
 
 def mxc() -> str:
     """Whether this Windows has MXC's functions; they are looked up, not called."""
-    if sys.platform != "win32":
-        return "MXC: only on Windows"
     try:  # winmode: LOAD_LIBRARY_SEARCH_SYSTEM32
         dll: ctypes.WinDLL = ctypes.WinDLL(MXC_DLL, winmode=0x800)
     except OSError as e:
@@ -178,7 +177,8 @@ def main(argv: list[str]) -> int:
             failed += rc != 0
             body += digest(suite, rc, seconds, text)
     report: str = "\n".join([
-        windows(), f"Python {platform.python_version()}", mxc(),
+        system(), f"Python {platform.python_version()}",
+        *([mxc()] if sys.platform == "win32" else []),
         f"{failed} of {len(suites)} suites failed", "", *body,
     ])
     print(f"\n===== the list\n{report}", flush=True)

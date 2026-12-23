@@ -1,0 +1,42 @@
+# rk's test suites on Windows, Linux and macOS, at every push of dev (D-688, T-579).
+# What failed stands in a short list on the run's summary page (guide/testing-github.md).
+name: Tests
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch: # by hand: GitHub offers it only once this file is on main
+
+permissions:
+  contents: read
+
+jobs:
+  suites:
+    name: ${{ matrix.system }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # GitHub has no Python 3.9 for Ubuntu 26.04 and none for Macs with Apple's chip
+        include:
+          - { system: Windows, machine: windows-latest, python: "3.9" }
+          - { system: Windows, machine: windows-latest, python: "3.x" }
+          - { system: Linux, machine: ubuntu-24.04, python: "3.9" }
+          - { system: Linux, machine: ubuntu-latest, python: "3.x" }
+          - { system: macOS (Intel), machine: macos-26-intel, python: "3.9" }
+          - { system: macOS, machine: macos-latest, python: "3.x" }
+    steps:
+      # files as committed: with Git for Windows' default the test data gets CRLF
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          check-latest: true
+      # the suites run some lines in zsh too, which macOS has
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy zsh
+      - run: python -I scripts/ci_suites.py
