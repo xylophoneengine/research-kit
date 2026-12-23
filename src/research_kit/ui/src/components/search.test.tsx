@@ -235,7 +235,7 @@ describe("the header field", () => {
     expect(fireEvent.keyDown(field(v), { key: "ArrowUp" })).toBe(true); // not prevented
   });
 
-  test("Down and Up mark a row, Enter opens it and empties the field", async () => {
+  test("Down and Up mark a row, Enter opens it and keeps the text", async () => {
     const v = await open("#/board");
     const box = field(v);
     await type(box, "t55");
@@ -249,8 +249,8 @@ describe("the header field", () => {
     await key(box, "ArrowUp");
     await key(box, "ArrowDown");
     await key(box, "Enter");
-    expect(location.hash).toBe("#/board?e=T-551");
-    expect(box.value).toBe("");
+    expect(location.hash).toBe("#/board?q=t55&e=T-551");
+    expect(box.value).toBe("t55");
     expect(list()).toBeNull();
   });
 
@@ -264,8 +264,9 @@ describe("the header field", () => {
     await type(box, "t-55");
     expect(box.getAttribute("aria-activedescendant")).toBeNull();
     await key(box, "Enter");
-    expect(location.hash).toBe("#/list?e=T-55");
-    expect(box.value).toBe("");
+    expect(location.hash).toBe("#/list?q=t-55&e=T-55");
+    expect(box.value).toBe("t-55");
+    expect(list()).toBeNull();
   });
 
   test("Esc closes the list, keeps the text and the pane; typing opens it again", async () => {
@@ -292,8 +293,9 @@ describe("the header field", () => {
     await act(async () => {
       fireEvent.click(options()[2]);
     });
-    expect(location.hash).toBe("#/list?e=T-550");
-    expect(box.value).toBe("");
+    expect(location.hash).toBe("#/list?q=t55&e=T-550");
+    expect(box.value).toBe("t55");
+    expect(list()).toBeNull();
   });
 
   test("the notes and inbox tabs have no proposals", async () => {
@@ -343,7 +345,133 @@ describe("Ctrl/Cmd-K", () => {
     await key(box as Element, "ArrowDown");
     await key(box as Element, "Enter");
     await advance(20);
-    expect(location.hash).toBe("#/list?e=T-550");
+    expect(location.hash).toBe("#/list?q=lantern&e=T-550");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+});
+
+// T-563 (D-674): the text stays, and the views hold what the proposals found
+const rowsShown = (v: RenderResult): (string | null)[] =>
+  [...v.container.querySelectorAll("[data-row]")].map((r) => r.getAttribute("data-row"));
+const counted = (v: RenderResult): string =>
+  /\d+ of \d+ entries/.exec(v.container.textContent ?? "")?.[0] ?? "";
+const clear = (): HTMLElement | null => document.querySelector('header [aria-label="clear search"]');
+
+describe("what stands behind the field", () => {
+  test("an entry fits by its text or by the search's answer, with one call", async () => {
+    server.found["lantern"] = ["D-31"];
+    const v = await open();
+    await type(field(v), "lantern");
+    expect(rowsShown(v)).not.toContain("D-31");
+    expect(counted(v)).toBe("3 of 9 entries");
+    await advance(250);
+    expect(rowsShown(v)).toContain("D-31");
+    expect(counted(v)).toBe("4 of 9 entries");
+    expect(finds()).toEqual(["/api/find?q=lantern&limit=20"]);
+  });
+
+  test("an error leaves the text match; an answer to an older text is thrown away", async () => {
+    server.found["lantern"] = ["D-31"];
+    server.failFind = 1;
+    const v = await open();
+    await type(field(v), "lantern");
+    await advance(250);
+    expect(rowsShown(v)).toHaveLength(3);
+    let release = (): void => {};
+    server.holdFind["zeb"] = new Promise<void>((r) => (release = r));
+    server.found["zeb"] = ["T-31"];
+    await type(field(v), "zeb");
+    await advance(250);
+    await type(field(v), "zebra");
+    await act(async () => release());
+    await advance(250);
+    expect(rowsShown(v)).toEqual([]);
+  });
+
+  test('"Match ids only": nothing is asked', async () => {
+    server.found["lantern"] = ["D-31"];
+    const v = await open("#/list?idonly=1&q=lantern");
+    await advance(500);
+    expect(finds()).toEqual([]);
+    expect(rowsShown(v)).toEqual([]);
+  });
+
+  test('"Match ids only" keeps the list\'s own order', async () => {
+    const v = await open("#/list?idonly=1&q=t-31");
+    expect(rowsShown(v)).toEqual(["T-31", "T-310"]);
+    cleanup();
+    const w = await open("#/list?idonly=1&q=t-5");
+    expect(rowsShown(w)).toEqual(["T-550", "T-551", "T-55"]); // open ones by number, done last
+  });
+
+  test("ids, titles, by meaning, then the rest; a chosen sort wins", async () => {
+    server.ledger.entries.push(entry("T-800", { title: "plain", note: "guard the lantern" }));
+    server.ledger.entries.push(entry("T-801", { title: "guard the lantern too" }));
+    server.found["guard the lantern"] = ["D-31"];
+    const v = await open("#/list?q=guard%20the%20lantern");
+    await advance(250);
+    expect(rowsShown(v)).toEqual(["T-801", "T-550", "D-31", "T-800"]);
+    cleanup();
+    const w = await open("#/list?q=guard%20the%20lantern&sort=id");
+    await advance(250);
+    expect(rowsShown(w)).toEqual(["D-31", "T-550", "T-800", "T-801"]);
+  });
+
+  test("an id that left a title still finds its entry, shown without it", async () => {
+    server.ledger.entries.push(entry("T-900", { title: "DB-268: build the thing" }));
+    const v = await open("#/list?q=DB-268");
+    expect(rowsShown(v)).toEqual(["T-900"]);
+    expect(v.container.querySelector('[data-row="T-900"]')?.textContent).toContain("build the thing");
+    expect(v.container.textContent).not.toContain("DB-268: build");
+  });
+});
+
+describe("a new search", () => {
+  const set = "commit=abc&file=a.py&linked=T-31&from=2026-12-01&to=2026-12-22";
+
+  test("a text typed into the empty field empties the exact fields, not the filter row's", async () => {
+    for (const blank of ["", "q=%20%20&"]) {
+      const v = await open(`#/list?status=open&owner=x&${blank}${set}`);
+      await type(field(v), "lantern");
+      expect(location.hash).toBe("#/list?status=open&owner=x&q=lantern");
+      cleanup();
+    }
+  });
+
+  test("an address with both opens as written, and a field set beside a text stays", async () => {
+    const v = await open("#/list?q=lan&commit=abc");
+    expect(field(v).value).toBe("lan");
+    await type(field(v), "lant");
+    expect(location.hash).toBe("#/list?q=lant&commit=abc");
+  });
+
+  test("on the notes tab the exact fields are left alone", async () => {
+    const v = await open(`#/notes?${set}`);
+    await type(field(v), "lantern");
+    expect(location.hash).toContain("commit=abc");
+  });
+
+  test("the x empties the field and keeps the focus; the browser brings no x of its own", async () => {
+    const v = await open("#/list?e=T-31");
+    const box = field(v);
+    expect(clear()).toBeNull();
+    expect(box.getAttribute("type")).not.toBe("search");
+    await type(box, "lantern");
+    expect(fireEvent.mouseDown(clear() as HTMLElement)).toBe(false);
+    await act(async () => {
+      fireEvent.click(clear() as HTMLElement);
+    });
+    expect(box.value).toBe("");
+    expect(location.hash).toBe("#/list?e=T-31");
+    expect(document.activeElement).toBe(box);
+    expect(clear()).toBeNull();
+  });
+
+  test("on the notes tab Enter on a ledger id empties the field, as before", async () => {
+    const v = await open("#/notes");
+    await type(field(v), "T-31");
+    await key(field(v), "Enter");
+    expect(field(v).value).toBe("");
+    expect(location.hash).toBe("#/notes?e=T-31");
   });
 });

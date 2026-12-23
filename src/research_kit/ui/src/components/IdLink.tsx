@@ -52,10 +52,12 @@ export function IdLink({
   id,
   ledgerIds,
   children,
+  quiet,
 }: {
   id: string;
   ledgerIds: Set<string>;
   children?: React.ReactNode;
+  quiet?: boolean; // in a title: the title's own look, only underlined (T-563)
 }) {
   const entry = useContext(EntryIndex).entries.get(id);
   const over = useContext(InOverlay);
@@ -70,7 +72,11 @@ export function IdLink({
   const a = (
     <a
       href={href}
-      className={"font-mono whitespace-nowrap underline-offset-2 hover:underline " + typeClasses(entry?.type).text}
+      className={
+        quiet
+          ? "whitespace-nowrap underline underline-offset-2"
+          : "font-mono whitespace-nowrap underline-offset-2 hover:underline " + typeClasses(entry?.type).text
+      }
     >
       {children ?? id}
     </a>
@@ -92,10 +98,12 @@ export function Linked({
   text,
   ledgerIds,
   own,
+  quiet,
 }: {
   text: string;
   ledgerIds: Set<string>;
   own?: string;
+  quiet?: boolean; // the links look like the text around them (IdLink)
 }) {
   const { codes, labels } = useContext(EntryIndex);
   return (
@@ -107,7 +115,7 @@ export function Linked({
           <LabelLink key={i} label={s.label} />
         ) : (
           // a stage code, label or work item keeps its own text; link and card are the entry's
-          <IdLink key={i} id={s.id} ledgerIds={ledgerIds}>
+          <IdLink key={i} id={s.id} ledgerIds={ledgerIds} quiet={quiet}>
             {s.text}
           </IdLink>
         ),

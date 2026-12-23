@@ -179,7 +179,10 @@ the session. It reads the ledger fresh on every request.
 - **Search.** The field on top, and Ctrl/Cmd-K, propose entries while you type: ids
   (`t55` finds T-55 and T-550), then titles, then what `rk find` finds, by meaning
   where that is on ([decisions-and-search.md](decisions-and-search.md)). Down and Enter
-  or a click open one, Esc closes the list. The text also narrows the tab behind it.
+  or a click open one and the text stays; Esc closes the list, the x in the field empties
+  it. The tab behind it shows the entries that hold the text or that the search found,
+  on the list in the search's order unless you chose a sort. A text typed into the empty
+  field starts a new search: commit, file, linked entry and dates are emptied.
 - **More filters.** The button in the filter row opens exact fields: a commit (the
   start of its hash), a file (part of its path), a linked entry, the days it was
   created on, and "Match ids only". Every field in use must fit and stands in the row

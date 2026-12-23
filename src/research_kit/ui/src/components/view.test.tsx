@@ -554,7 +554,7 @@ test("detail: desc, folded agent note, files like a diff stat (T-126, D4)", () =
   expect(txt(li("a/Board.tsx"))).toBe("M a/Board.tsx +42 -7 5b11ed3 entries");
   expect(txt(li("a/Moved.tsx"))).toContain("a/Was.tsx -&gt; a/Moved.tsx"); // markup text, > escaped
   expect(txt(li("a/logo.png"))).toContain("binary");
-  expect(html).toContain("t/T-7 5b11ed3"); // branch and commits
+  expect(txt("<dl" + html.split("<dl")[1].split("</dl>")[0])).toContain("commit 5b11ed3 branch t/T-7"); // head data (T-563)
   // without the callback there is no entries button
   expect(txt(li("a/New.tsx", render("T-7")))).not.toContain("entries");
   // no desc, no files (an old ledger): the placeholder, no Files section
@@ -625,4 +625,41 @@ test("header: no mode buttons, the placeholder says the mode", () => {
   expect(app("#/list")).toContain('placeholder="search id, title, desc, note..."');
   expect(prefix).toContain('placeholder="id or label prefixes"');
   expect(whole).toContain('placeholder="whole ids and labels"');
+});
+
+// T-563: the commit and the branch stand with the head data, a title's leading ids above it
+test("detail: commit and branch in the head data, more than six folded (T-563)", () => {
+  const hashes = [1, 2, 3, 4, 5, 6, 7].map((n) => `${n}bcdef0123456`);
+  const ledger: Ledger = {
+    repo: "/r", types: { task: "T" }, events: [],
+    entries: [
+      task("T-1", "", { branch: "t/T-1" }),
+      task("T-2", "", { commits: [hashes[0]] }),
+      task("T-3", "", { commits: hashes }),
+    ],
+  };
+  const render = (id: string): string => renderToStaticMarkup(<EntryDetail ledger={ledger} id={id} />);
+  const head = (id: string): string => render(id).split("<dl")[1].split("</dl>")[0];
+  expect(head("T-1")).not.toContain(">commit<");
+  expect(txt("<dl" + head("T-1"))).toContain("stage - branch t/T-1 created");
+  expect(txt("<dl" + head("T-2"))).toContain("stage - commit 1bcdef0 created");
+  expect(head("T-2")).toContain('href="#/overview?trace=1bcdef0123456"');
+  expect(head("T-3")).toContain("6bcdef0");
+  expect(head("T-3")).not.toContain("7bcdef0");
+  expect(txt("<dl" + head("T-3"))).toContain("show 1 more");
+  expect(render("T-1").split("Files")[1]).not.toContain("t/T-1"); // the line under Files is gone
+});
+
+test("detail: the ids that led the title stand above it; an id inside it looks like the title (T-563)", () => {
+  const ledger: Ledger = {
+    repo: "/r", types: { task: "T" }, events: [],
+    entries: [task("T-1", "", { title: "build T-2 too", about: ["T-2", "T-3"], note: "see T-2" }), task("T-2", "")],
+  };
+  const html = renderToStaticMarkup(<EntryDetail ledger={ledger} id="T-1" />);
+  expect(txt(html.split("<h2")[0])).toContain("about T-2 , T-3 unknown");
+  const title = html.split("<h2")[1].split("</h2>")[0];
+  expect(title).toMatch(/<a [^>]*class="[^"]*\bunderline\b/);
+  expect(title).not.toContain("font-mono");
+  expect(html.split("<details")[1]).toContain("font-mono whitespace-nowrap"); // other texts keep it
+  expect(renderToStaticMarkup(<EntryDetail ledger={ledger} id="T-2" />)).not.toContain(">about ");
 });

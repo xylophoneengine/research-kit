@@ -1,6 +1,6 @@
 // The overview's data (GET /api/story, GET /api/thread; story.py computes every state) and
 // the pure parts of its page: which items of the strip show, and in which words (T-522).
-import { fetchJson } from "@/lib/ledger";
+import { cutTitles, fetchJson } from "@/lib/ledger";
 
 export type Ref = { id: string; title: string };
 // what happened since the last visit: `what` = the word to print ("decided", "replaced by D-9",
@@ -54,12 +54,13 @@ export type Thread = {
 // ("" = no earlier one was known); null: the page was just opened, the server's stored one counts
 export const storyPath = (visit: string | null): string =>
   "/api/story" + (visit === null ? "" : `?visit=${encodeURIComponent(visit)}`);
-export const fetchStory = (visit: string | null): Promise<Story> => fetchJson<Story>(storyPath(visit));
+export const fetchStory = (visit: string | null): Promise<Story> =>
+  fetchJson<Story>(storyPath(visit)).then(cutTitles);
 // one stage's block, for its details pane; runs no git, and no visit is posted or moved
 export const fetchStageStory = (sid: string): Promise<Story> =>
-  fetchJson<Story>("/api/story?stage=" + encodeURIComponent(sid));
+  fetchJson<Story>("/api/story?stage=" + encodeURIComponent(sid)).then(cutTitles);
 export const fetchThread = (sid: string): Promise<Thread> =>
-  fetchJson<Thread>("/api/thread?stage=" + encodeURIComponent(sid));
+  fetchJson<Thread>("/api/thread?stage=" + encodeURIComponent(sid)).then(cutTitles);
 
 // the user has the overview open; whether it could be stored is nobody's concern here
 export const postVisit = (): Promise<unknown> =>

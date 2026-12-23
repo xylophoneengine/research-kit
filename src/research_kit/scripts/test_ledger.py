@@ -763,6 +763,55 @@ def test_long_title_is_cut_and_kept_in_the_note() -> None:
         assert L.load(repo)[tid].note == kept, L.load(repo)[tid].note
 
 
+def test_title_that_starts_with_an_id_gets_a_hint() -> None:
+    """T-563: the viewer takes the ids at the start off such a title (`ownTitle` in
+    ui/src/lib/ledger.ts, the same shapes there); `rk add` says so, and adds it."""
+    cut: list[tuple[str, str]] = [
+        ("DB-268: build X", "DB-268"),
+        ("DB-268/D-556: X", "DB-268"),
+        ("DB-268, D-556: X", "DB-268"),
+        ("DB-218 + DB-219: join 0.3.1", "DB-218"),
+        ("DB-1 and DB-2: X", "DB-1"),
+        ("DB-1 DB-2: X", "DB-1"),
+        ("DB-273..276: X", "DB-273"),
+        ("DB-273..DB-275: X", "DB-273"),
+        ("DB-179 marker: no change", "DB-179"),
+        ("S-10 signed off: close the stage", "S-10"),
+        ("T-501 a: b: c", "T-501"),
+    ]
+    whole: list[str] = [
+        "D-304 re-test of the whole thing after the new build: passes",
+        "DB-1:",
+        "DB-1: ",
+        "DB-179 marker: ",
+        "DB-1:no blank",
+        "D-254 asks only for a check",
+        "DB-218 + DB-219 join 0.3.1",
+        "fix DB-2: the loader",
+        "DB-268's rule: keep",
+        "UTF-8-safe names: yes",
+        "build X",
+    ]
+    for title, first in cut:
+        assert L.title_lead(title) == first, title
+    for title in whole:
+        assert L.title_lead(title) == "", title
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        err: io.StringIO = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = lrun(repo, "add", "task", "DB-268: build X", "--note", "n")
+        assert code == 0 and out == "logged T-1: DB-268: build X (no stage)\n", out
+        assert err.getvalue() == (
+            "hint: the title starts with DB-268; begin with words and give the "
+            "other entry with --link\n"
+        ), err.getvalue()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = lrun(repo, "add", "task", "build X", "--note", "n")
+        assert code == 0 and "hint:" not in err.getvalue(), err.getvalue()
+
+
 def test_links_alias_start_reopen_desc_show_field() -> None:
     """T-422: --links is --link and a value may list ids A,B; start and reopen take
     --desc; show --field NAME prints one field plain; brief-check reads a FILE."""

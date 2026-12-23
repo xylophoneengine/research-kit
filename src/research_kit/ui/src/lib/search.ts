@@ -7,6 +7,9 @@ export type Group = { heading: string; rows: Entry[] };
 
 const num = (e: Entry): number => Number(/\d+$/.exec(e.id)?.[0] ?? 0);
 
+const MOST_IDS = 8;
+const MOST_TITLES = 5;
+
 // ids and labels that start with the text, also typed without the dash ("t55"); a bare
 // number: that number of every type. The exact one first, then the highest number. In
 // id mode with `exact` on, whole ids and labels only.
@@ -24,10 +27,7 @@ export function idRows(entries: Entry[], q: string, idOnly: boolean, exact: bool
   };
   const bare = (s: string): string => (n.includes("-") ? s : s.replace("-", ""));
   const own = (e: Entry): number => Number(names(e).map(bare).includes(n));
-  return entries
-    .filter(hit)
-    .sort((a, b) => own(b) - own(a) || num(b) - num(a) || a.id.localeCompare(b.id))
-    .slice(0, 8);
+  return entries.filter(hit).sort((a, b) => own(b) - own(a) || num(b) - num(a) || a.id.localeCompare(b.id));
 }
 
 // A text meant as an id is not looked up by title or meaning: one that `ids` has rows
@@ -49,11 +49,10 @@ function titleRows(entries: Entry[], q: string, above: Entry[]): Entry[] {
   if (!words.length) return [];
   return entries
     .filter((e) => {
-      const hay = `${e.title} ${labelOf(e)}`.toLowerCase();
+      const hay = `${e.title} ${labelOf(e)} ${(e.about ?? []).join(" ")}`.toLowerCase();
       return !above.includes(e) && words.every((w) => hay.includes(w));
     })
-    .sort((a, b) => b.created.localeCompare(a.created) || num(b) - num(a))
-    .slice(0, 5);
+    .sort((a, b) => b.created.localeCompare(a.created) || num(b) - num(a));
 }
 
 type Found = { q: string; ids: string[]; backend: string; error: string };
@@ -98,32 +97,42 @@ function useFind(q: string): Found | null {
   return q && found?.q === q ? found : null;
 }
 
-// the three groups for `text` (empty ones left out); `on` false: nothing is asked
+const NONE_FOUND: string[] = []; // one array, so that the views do not compute anew
+
+// the three groups for `text` (empty ones left out); `on` false: nothing is asked. For the
+// views behind the field (T-563): `meant`, the ids of GET /api/find for this text, and
+// `order`, every id in the order of the groups, uncut
 export function useProposals(
   entries: Entry[],
   text: string,
   idOnly: boolean,
   exact: boolean,
   on: boolean,
-): { groups: Group[]; searching: boolean; error: string } {
+): { groups: Group[]; searching: boolean; error: string; meant: string[]; order: string[] } {
   const q = on ? text.trim() : "";
-  const [ids, titles, words] = useMemo(() => {
-    const ids = idRows(entries, q, idOnly, exact);
-    const words = !idOnly && !isId(entries, q, ids);
-    return [ids, words ? titleRows(entries, q, ids) : [], words];
+  const [allIds, allTitles, words] = useMemo(() => {
+    const all = idRows(entries, q, idOnly, exact);
+    const words = !idOnly && !isId(entries, q, all.slice(0, MOST_IDS));
+    return [all, words ? titleRows(entries, q, all.slice(0, MOST_IDS)) : [], words];
   }, [entries, q, idOnly, exact]);
   const asked = words && q.length >= 3 ? q.slice(0, 200) : "";
   const found = useFind(asked);
+  const meantIds = found?.ids ?? NONE_FOUND;
+  // "Match ids only" keeps the list's own order
+  const order = useMemo(
+    () => (idOnly ? NONE_FOUND : [...[...allIds, ...allTitles].map((e) => e.id), ...meantIds]),
+    [idOnly, allIds, allTitles, meantIds],
+  );
+  const ids = allIds.slice(0, MOST_IDS);
+  const titles = allTitles.slice(0, MOST_TITLES);
   const above = new Set([...ids, ...titles].map((e) => e.id));
   const byId = new Map(entries.map((e) => [e.id, e]));
   // a hit the loaded ledger does not have yet is left out
-  const meant = (found?.ids ?? [])
-    .flatMap((id) => (above.has(id) ? [] : byId.get(id) ?? []))
-    .slice(0, 8);
+  const byMeaning = meantIds.flatMap((id) => (above.has(id) ? [] : byId.get(id) ?? [])).slice(0, 8);
   const groups = [
     { heading: "ids", rows: ids },
     { heading: "titles", rows: titles },
-    { heading: found?.backend.includes("+vec") ? "by meaning" : "by words", rows: meant },
+    { heading: found?.backend.includes("+vec") ? "by meaning" : "by words", rows: byMeaning },
   ].filter((g) => g.rows.length > 0);
-  return { groups, searching: asked !== "" && !found, error: found?.error ?? "" };
+  return { groups, searching: asked !== "" && !found, error: found?.error ?? "", meant: meantIds, order };
 }

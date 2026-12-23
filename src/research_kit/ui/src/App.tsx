@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { SortMenu } from "@/components/SortMenu";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -35,10 +35,11 @@ import {
   stageCodes,
   TABS,
   visible,
+  type Route,
   type Tab,
 } from "@/lib/ledger";
 import { useProposals } from "@/lib/search";
-import { MoonIcon, RefreshCwIcon, SearchIcon, SunIcon } from "lucide-react";
+import { MoonIcon, RefreshCwIcon, SearchIcon, SunIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { applyTheme, initialTheme, storeTheme, type Theme } from "@/theme";
 import { useLedger, useLive, useNotes } from "@/useLedger";
@@ -80,7 +81,7 @@ export default function App() {
     // no rows to narrow here: other words are looked up in the list
     if (!hit && whole && route.q.trim()) patch({ tab: "list" });
     if (!hit) return;
-    patch({ q: "" });
+    if (ownTab) patch({ q: "" }); // T-563: everywhere else the text stays
     open(hit);
   };
 
@@ -113,7 +114,6 @@ export default function App() {
     else patch({ trace: "", te: null });
   };
 
-  const rows = useMemo(() => (ledger ? visible(ledger, route) : []), [ledger, route]);
   const index = useMemo(
     () => ({
       entries: ledger ? byId(ledger) : new Map(),
@@ -137,7 +137,16 @@ export default function App() {
   const [focused, setFocused] = useState(false);
   const [shut, setShut] = useState(false);
   const proposing = !!ledger && !ownTab && focused && !shut && route.q.trim() !== "";
-  const found = useProposals(ledger?.entries ?? [], route.q, route.idOnly, route.exact, proposing);
+  // T-563: looked up once, for the proposals and for what the views behind the field show
+  const found = useProposals(ledger?.entries ?? [], route.q, route.idOnly, route.exact, !!ledger && !ownTab);
+  const rows = useMemo(
+    () => (ledger ? visible(ledger, route, found.meant, found.order) : []),
+    [ledger, route, found.meant, found.order],
+  );
+  const field = useRef<HTMLInputElement>(null);
+  // a text typed into the empty field is a new search: the exact fields are emptied with it
+  const search = (q: string): Partial<Route> =>
+    ownTab || route.q.trim() || !q.trim() ? { q } : { q, commit: "", file: "", linked: "", from: "", to: "" };
   // T-559: the panel "More filters", and the proposals' last row: it goes to the list and
   // opens the panel; a text with the form of a hash or of a path goes into its field instead,
   // and the panel stays shut (it would lie over the result; the chip says what is in use)
@@ -150,7 +159,7 @@ export default function App() {
     return {
       label: a.field ? `Advanced search: ${a.field} ${a.text}` : "Advanced search",
       open: () => {
-        patch({ tab: "list", trace: "", te: null, ...(a.field ? { q: "", [a.field]: a.text } : { q: text }) });
+        patch({ tab: "list", trace: "", te: null, ...(a.field ? { q: "", [a.field]: a.text } : search(text)) });
         setShut(true);
         setMore(!a.field);
       },
@@ -162,7 +171,7 @@ export default function App() {
     route.q,
     -1,
     (id) => {
-      patch({ q: "" });
+      setShut(true);
       open(id);
     },
     route.q.trim() ? advancedRow(route.q) : undefined,
@@ -220,6 +229,7 @@ export default function App() {
               <SearchIcon />
             </InputGroupAddon>
             <InputGroupInput
+              ref={field}
               {...(!ownTab && {
                 role: "combobox",
                 "aria-autocomplete": "list" as const,
@@ -231,12 +241,28 @@ export default function App() {
               value={route.q}
               onChange={(ev) => {
                 setShut(false);
-                patch({ q: ev.target.value });
+                patch(search(ev.target.value));
               }}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
               onKeyDown={onSearchKey}
             />
+            {route.q && (
+              <InputGroupAddon align="inline-end">
+                <InputGroupButton
+                  size="icon-xs"
+                  aria-label="clear search"
+                  title="clear search"
+                  onMouseDown={(ev) => ev.preventDefault()} // the focus stays in the field
+                  onClick={() => {
+                    patch({ q: "" });
+                    field.current?.focus();
+                  }}
+                >
+                  <XIcon />
+                </InputGroupButton>
+              </InputGroupAddon>
+            )}
           </InputGroup>
           {proposing && (
             <Proposals
@@ -290,7 +316,14 @@ export default function App() {
           entries={ledger.entries}
           idOnly={route.idOnly}
           exact={route.exact}
-          onOpen={(id) => (route.trace ? patch({ te: id }) : open(id))}
+          onOpen={(id, text) => {
+            if (!ownTab) {
+              patch(search(text));
+              setShut(true);
+            }
+            if (route.trace) patch({ te: id });
+            else open(id);
+          }}
           advancedRow={ownTab ? undefined : advancedRow}
         />
       )}

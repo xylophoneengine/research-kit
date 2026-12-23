@@ -824,7 +824,7 @@ describe("the search box on the overview", () => {
   test("Enter on an id opens its entry here, as on the other tabs", async () => {
     const v = await open();
     await enter(v, "t-1");
-    expect(location.hash).toBe("#/overview?e=T-1");
+    expect(location.hash).toBe("#/overview?q=t-1&e=T-1"); // T-563: the text stays
   });
   test("Enter on words shows them in the list, which the overview has not", async () => {
     const v = await open();

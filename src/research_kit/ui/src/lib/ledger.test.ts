@@ -1413,3 +1413,87 @@ describe("exact fields (T-559)", () => {
     }
   });
 });
+
+// T-563: ids at the start of a title leave it (the same shapes as test_ledger.py)
+describe("own titles", () => {
+  const cut: [string, string, string[]][] = [
+    ["DB-268: build X", "build X", ["DB-268"]],
+    ["DB-268/D-556: X", "X", ["DB-268", "D-556"]],
+    ["DB-268, D-556: X", "X", ["DB-268", "D-556"]],
+    ["DB-218 + DB-219: join 0.3.1", "join 0.3.1", ["DB-218", "DB-219"]],
+    ["DB-1 and DB-2: X", "X", ["DB-1", "DB-2"]],
+    ["DB-1 DB-2: X", "X", ["DB-1", "DB-2"]],
+    ["DB-273..276: X", "X", ["DB-273", "DB-274", "DB-275", "DB-276"]],
+    ["DB-273..DB-275: X", "X", ["DB-273", "DB-274", "DB-275"]],
+    ["DB-179 marker: no change", "marker: no change", ["DB-179"]],
+    ["S-10 signed off: close the stage", "signed off: close the stage", ["S-10"]],
+    ["T-501 a: b: c", "a: b: c", ["T-501"]],
+  ];
+  const whole = [
+    "D-304 re-test of the whole thing after the new build: passes", // the colon after 40
+    "DB-1:",
+    "DB-1: ",
+    "DB-179 marker: ",
+    "DB-1:no blank",
+    "D-254 asks only for a check",
+    "DB-218 + DB-219 join 0.3.1",
+    "fix DB-2: the loader",
+    "DB-268's rule: keep",
+    "UTF-8-safe names: yes",
+    "build X",
+  ];
+
+  test("the ids at the start go into `about`, the words before the colon stay", () => {
+    for (const [title, to, about] of cut) expect(lib.ownTitle(title)).toEqual({ title: to, about });
+    for (const title of whole) expect(lib.ownTitle(title)).toEqual({ title, about: [] });
+    expect(lib.ownTitle("DB-1..99: X").about).toHaveLength(20);
+  });
+
+  test("a payload's titles are cut wherever they stand, its events are left alone", () => {
+    const events = [{ id: "T-1", f: { title: "DB-1: x" } }];
+    const got = lib.cutTitles({
+      events,
+      stages: [{ id: "S-1", title: "S-1: a", turns: [{ id: "D-1", title: "D-2: b" }] }],
+      on: { title: "plain" },
+    });
+    expect(got).toEqual({
+      events,
+      stages: [{ id: "S-1", title: "a", about: ["S-1"], turns: [{ id: "D-1", title: "b", about: ["D-2"] }] }],
+      on: { title: "plain" },
+    });
+  });
+
+  test("text search still finds the entry by an id that left its title", () => {
+    const e: Entry = { ...t1, id: "T-9", title: "build X", about: ["DB-268"] };
+    expect(matches(e, "db-268")).toBe(true);
+    expect(matches(e, "DB-999")).toBe(false);
+  });
+});
+
+describe("what the search found (T-563)", () => {
+  const l: Ledger = {
+    repo: "/r", events: [], types: { task: "T" },
+    entries: [
+      { ...t1, id: "T-1", title: "lantern a", status: "open" },
+      { ...t1, id: "T-2", title: "other", status: "open" },
+      { ...t1, id: "T-3", title: "lantern b", status: "done" },
+      { ...t1, id: "T-4", title: "nothing", status: "open" },
+    ],
+  };
+  const of = (hash: string, meant: string[], order: string[] = []): string[] =>
+    ids(visible(l, route(hash), meant, order));
+
+  test("an entry fits by its text or because the search found it; the other filters stay", () => {
+    expect(of("#/list?q=lantern", ["T-2"])).toEqual(["T-1", "T-2", "T-3"]);
+    expect(of("#/list?q=lantern&status=open", ["T-2", "T-3"])).toEqual(["T-1", "T-2"]);
+    expect(of("#/list", ["T-2"])).toEqual(["T-1", "T-2", "T-4"]); // no text: the open list
+  });
+
+  test("the list takes the search's order unless a sort is chosen; other tabs keep theirs", () => {
+    const order = ["T-3", "T-2"];
+    expect(of("#/list?q=lantern", ["T-2"], order)).toEqual(["T-3", "T-2", "T-1"]);
+    expect(of("#/list?q=lantern&sort=id", ["T-2"], order)).toEqual(["T-1", "T-2", "T-3"]);
+    expect(of("#/list?q=lantern&dir=desc", ["T-2"], order)).toEqual(["T-3", "T-2", "T-1"]);
+    expect(of("#/board?q=lantern", ["T-2"], ["T-2"])).toEqual(["T-1", "T-2", "T-3"]);
+  });
+});

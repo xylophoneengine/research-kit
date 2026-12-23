@@ -17,7 +17,7 @@ export function Palette({
   entries: Entry[];
   idOnly: boolean; // "Match ids only" of the panel "More filters"
   exact: boolean; // its "whole ids" (id mode only)
-  onOpen: (id: string) => void;
+  onOpen: (id: string, text: string) => void; // `text`: what was typed (T-563)
   // T-559: the last row for a typed text; undefined: none (notes and inbox tabs)
   advancedRow?: (text: string) => { label: string; open: () => void };
 }) {
@@ -47,7 +47,7 @@ export function Palette({
     input,
     0,
     (id) => {
-      onOpen(id);
+      onOpen(id, input);
       setShow(false);
     },
     row && {

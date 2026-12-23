@@ -1994,6 +1994,28 @@ def _cut_title(value: str) -> tuple[str, str]:
     return _title(cut), text
 
 
+_LEAD_ID: str = r"[A-Z]{1,3}-[0-9]+(?![0-9A-Za-z_-])"
+_LEAD_RE: re.Pattern[str] = re.compile(
+    rf"^{_LEAD_ID}(?:\s*\.\.\s*(?:[A-Z]{{1,3}}-)?[0-9]+(?![0-9A-Za-z_-])"
+    rf"|(?:\s*[,/+]\s*|\s+and\s+|\s+){_LEAD_ID})*"
+)
+
+
+def title_lead(title: str) -> str:
+    """T-563: the id at the start of a title that the viewer takes off, "" for a
+    title it shows whole. The rule of `ownTitle` (ui/src/lib/ledger.ts): ids first,
+    then a colon and a blank among the first 40 characters, and something behind."""
+    lead: re.Match[str] | None = _LEAD_RE.match(title)
+    colon: re.Match[str] | None = re.search(r":\s", title)
+    if not lead or not colon or colon.start() >= 40:
+        return ""
+    if not re.match(r"[:\s]", title[lead.end():]):
+        return ""
+    if not re.search(r"[^\W_]", title[colon.end():]):
+        return ""
+    return title[:title.index("-") + 1] + re.findall(r"[0-9]+", lead[0])[0]
+
+
 def _drop_head(note: str, title: str) -> str:
     """`note` without the full text a cut `title` left as its first line (D-549:
     a line over TITLE_MAX whose cut is the title), else `note` as is; a long line
@@ -3511,6 +3533,12 @@ def add_entry(a: argparse.Namespace) -> str:
     state: dict[str, Entry] = append(repo, build)
     e: Entry = state[made[0]]
     print(f"logged {e.id}: {e.title}{_add_tail(e, state)}")
+    if first := title_lead(e.title):  # T-563
+        print(
+            f"hint: the title starts with {first}; begin with words and give the "
+            "other entry with --link",
+            file=sys.stderr,
+        )
     _say_then(state, e, a)
     if not a.imported and e.type != "stage" and len(a.title.strip()) > TITLE_MAX:
         print(TITLE_CUT)  # D-549

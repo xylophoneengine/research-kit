@@ -1,8 +1,8 @@
 // The step from the trace's nodes to the trees that are drawn (T-546), and its address.
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { tnode, traced } from "@/lib/fakeServer";
 import { formatRoute, parseRoute } from "@/lib/ledger";
-import { notDrawn, trees, type Twig } from "@/lib/trace";
+import { notDrawn, traceHref, trees, type Twig } from "@/lib/trace";
 
 // "T-481(T-478 T-480)": a card and the ones under it
 const show = (of: Twig[]): string =>
@@ -76,4 +76,16 @@ test("the address: `root` belongs to the trace, any text in it comes back as it 
   // another tab has no root: the trace is closed
   expect(formatRoute({ ...parseRoute("#/trace?root=T-1&e=T-2"), tab: "list" })).toBe("#/list?e=T-2");
   expect(parseRoute("#/list?root=T-1").root).toBe("");
+});
+
+test("a commit's trace keeps the entry in the pane: a hash is no entry (T-563)", () => {
+  const at = (hash: string, to: string): string => {
+    vi.stubGlobal("location", { hash });
+    return traceHref(to);
+  };
+  expect(at("#/list?e=T-1", "abc1234")).toBe("#/list?e=T-1&trace=abc1234");
+  expect(at("#/list?e=T-1&trace=D-1&te=T-2", "abc1234")).toBe("#/list?e=T-1&trace=abc1234&te=T-2");
+  expect(at("#/trace?root=D-1&e=T-2", "abc1234")).toBe("#/trace?root=abc1234&e=T-2");
+  expect(at("#/list?e=T-1&trace=D-1&te=T-2", "T-3")).toBe("#/list?e=T-1&trace=T-3&te=T-3");
+  vi.unstubAllGlobals();
 });

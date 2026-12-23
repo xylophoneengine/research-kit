@@ -1,6 +1,6 @@
 // The trace's data (GET /api/trace; story.py `trace`) and the step from its list of nodes to
 // the trees that the chart draws (T-546).
-import { fetchJson, formatRoute, parseRoute } from "@/lib/ledger";
+import { cutTitles, fetchJson, formatRoute, ID_ONLY, parseRoute } from "@/lib/ledger";
 
 export type Brief = {
   id: string; type: string; status: string; owner: string; title: string;
@@ -30,15 +30,16 @@ export type CommitTrace = {
 export type TraceData = EntryTrace | PathTrace | CommitTrace;
 
 export const fetchTrace = (root: string): Promise<TraceData> =>
-  fetchJson<TraceData>("/api/trace?root=" + encodeURIComponent(root));
+  fetchJson<TraceData>("/api/trace?root=" + encodeURIComponent(root)).then(cutTitles);
 
 // the trace of `id` (an entry or a commit). On the trace tab: its new root, the entry in the
 // pane. Anywhere else: the layer over the page (`trace`, `te`); tab, filters and `e` stay.
 // Opened from the page the chart stands alone, inside the layer `id` is in the pane too.
 export const traceHref = (id: string): string => {
   const r = parseRoute(location.hash);
-  if (r.tab === "trace" && !r.trace) return formatRoute({ ...r, root: id, e: id });
-  return formatRoute({ ...r, trace: id, te: r.trace ? id : null });
+  const entry = ID_ONLY.test(id); // a commit is none: the pane keeps what it shows
+  if (r.tab === "trace" && !r.trace) return formatRoute({ ...r, root: id, e: entry ? id : r.e });
+  return formatRoute({ ...r, trace: id, te: r.trace ? (entry ? id : r.te) : null });
 };
 
 // a card, the cards under it (away from the root) and, in words, what is not drawn there

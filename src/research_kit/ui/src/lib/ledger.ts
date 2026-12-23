@@ -6,6 +6,7 @@ export type FileChange = {
 export type Entry = {
   // from a kit with human descriptions and file tracing (0.2.8); all absent in older ledgers
   desc?: string; files?: FileChange[]; branch?: string; commits?: string[];
+  about?: string[]; // the ids that led the title as written (ownTitle), not in `title`
   id: string; type: string; title: string; status: string;
   owner: string; stage: string; note: string; links: string[]; refs: string[];
   created: string; updated: string; started: string;
@@ -220,8 +221,52 @@ export async function fetchJson<T>(path: string, init: RequestInit = {}): Promis
   return JSON.parse(text) as T;
 }
 
+// T-563: a title that starts with another entry's id looks like that entry's. The ids at the
+// start, before a colon and a blank among the first 40 characters, leave it for `about`; the
+// words between stay ("DB-179 marker: x" -> "marker: x"). ledger.py `title_lead` has the same rule.
+const ONE_ID = "[A-Z]{1,3}-[0-9]+(?![0-9A-Za-z_-])";
+const LEAD = new RegExp(
+  `^${ONE_ID}(?:\\s*\\.\\.\\s*(?:[A-Z]{1,3}-)?[0-9]+(?![0-9A-Za-z_-])|(?:\\s*[,/+]\\s*|\\s+and\\s+|\\s+)${ONE_ID})*`,
+);
+const MOST_ABOUT = 20;
+
+export function ownTitle(title: string): { title: string; about: string[] } {
+  const whole = { title, about: [] };
+  const lead = LEAD.exec(title)?.[0];
+  const colon = title.search(/:\s/);
+  if (!lead || colon < 0 || colon >= 40 || !/^[:\s]/.test(title.slice(lead.length))) return whole;
+  const words = title.slice(lead.length, colon).trim();
+  const after = title.slice(colon + 1).trim();
+  if (!/[\p{L}\p{N}]/u.test(after)) return whole;
+  const about: string[] = [];
+  let kind = "", last = 0;
+  for (const [, range, prefix = kind, number] of lead.matchAll(/(\.\.\s*)?([A-Z]{1,3}-)?([0-9]+)/g)) {
+    const to = Number(number);
+    const from = range && prefix === kind && to > last ? last + 1 : to;
+    for (let n = from; n <= to && about.length < MOST_ABOUT; n++) about.push(prefix + (n === to ? number : n));
+    kind = prefix;
+    last = to;
+  }
+  return { title: words ? title.slice(lead.length).trim() : after, about: [...new Set(about)] };
+}
+
+// every object of a payload that has a title gets its own one, and `about` what left it. The
+// events stay as written: they are the history.
+export function cutTitles<T>(v: T): T {
+  if (Array.isArray(v)) return v.map(cutTitles) as T;
+  if (!v || typeof v !== "object") return v;
+  const o: Record<string, unknown> = Object.fromEntries(
+    Object.entries(v).map(([k, x]) => [k, k === "events" ? x : cutTitles(x)]),
+  );
+  if (typeof o.title === "string") {
+    const own = ownTitle(o.title);
+    if (own.about.length) Object.assign(o, own);
+  }
+  return o as T;
+}
+
 export function fetchLedger(): Promise<Ledger> {
-  return fetchJson<Ledger>("/api/ledger");
+  return fetchJson<Ledger>("/api/ledger").then(cutTitles);
 }
 
 // B1: GET /api/head, the server's stamp of the files behind /api/ledger and /api/notes
@@ -872,7 +917,7 @@ export function matches(e: Entry, q: string, idOnly = false, exact = false): boo
     const label = labelOf(e).toLowerCase();
     return terms.some((t) => exact ? id === t || label === t : id.startsWith(t) || label.startsWith(t));
   }
-  const hay = [e.id, e.title, e.desc, e.note, e.extra.legacy_id, e.extra.source];
+  const hay = [e.id, ...(e.about ?? []), e.title, e.desc, e.note, e.extra.legacy_id, e.extra.source];
   return hay.some((h) => typeof h === "string" && h.toLowerCase().includes(n));
 }
 
@@ -954,8 +999,11 @@ export function statusFilter(r: Route): string[] | null {
   return r.status ?? (r.tab === "list" && !r.q.trim() && !exactFields(r) ? DEFAULT_STATUS : null);
 }
 
-export function visible(l: Ledger, r: Route): Entry[] {
+// `meant`: the ids the search found for this very text, they fit like the entries that hold
+// it; `order`: the order of its proposals (T-563, both from useProposals)
+export function visible(l: Ledger, r: Route, meant: string[] = [], order: string[] = []): Entry[] {
   const q = r.q.trim();
+  const hits = new Set(q ? meant : []);
   const st = statusFilter(r);
   const back = backlinks(l);
   const sSt = st && narrowed(st);
@@ -973,10 +1021,17 @@ export function visible(l: Ledger, r: Route): Entry[] {
       holdsCommit(e, r.commit) &&
       isLinked(e, back, r.linked) &&
       madeIn(e, r.from, r.to) &&
-      matches(e, q, r.idOnly, r.exact),
+      (matches(e, q, r.idOnly, r.exact) || hits.has(e.id)),
   );
   // the sort (header click and menu alike) applies on the list and board tabs; the others keep the default order
-  const s = r.tab === "list" || r.tab === "board" ? sortBy(sortDefault(out, l.types), r.sort, r.desc) : sortDefault(out, l.types);
+  let s = r.tab === "list" || r.tab === "board" ? sortBy(sortDefault(out, l.types), r.sort, r.desc) : sortDefault(out, l.types);
+  // on the list, without a chosen sort: the search's order, the rest behind it as it was
+  if (q && r.tab === "list" && r.sort === "default" && !r.desc) {
+    const at = new Map<string, number>();
+    order.forEach((id, i) => at.has(id) || at.set(id, i));
+    const place = (e: Entry): number => at.get(e.id) ?? order.length;
+    s = s.sort((a, b) => place(a) - place(b));
+  }
   return pinExact(s, q);
 }
 

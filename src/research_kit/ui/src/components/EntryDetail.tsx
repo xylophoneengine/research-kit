@@ -121,6 +121,25 @@ function Item({ v, ids, own }: Shown<string>) {
   return <Val v={v} ids={ids} own={own} />;
 }
 
+const HASHES = 6; // commits of an entry shown before "show more"
+
+// T-563: an entry's commits, 7 characters each; a click opens its trace
+function Commits({ hashes }: { hashes: string[] }) {
+  const [shown, more] = useCut(hashes, HASHES);
+  return (
+    <>
+      {shown.map((h) => (
+        <span key={h}>
+          <a href={traceHref(h)} title={`trace of commit ${h}`} className="font-mono text-primary hover:underline">
+            {h.slice(0, 7)}
+          </a>{" "}
+        </span>
+      ))}
+      {more}
+    </>
+  );
+}
+
 // a text, cut at 80 characters: "show more" at the cut, "show less" on a line of its own below
 function Text({ v: s, ids, own, plain }: Shown<string> & { plain?: boolean }) {
   const [more, setMore] = useState(false);
@@ -435,7 +454,7 @@ export function EntryDetail({
   // stage code of the entry shown (a stage: its own code): resolves a bare work item (W6b)
   const own: string | undefined = stageCodeOf(e.type === "stage" ? e.title : stage?.title ?? "");
   const files = e.files ?? [];
-  const gitTrace = [e.branch, ...(e.commits ?? [])].filter(Boolean).join(" ");
+  const gitTrace = !!e.branch || !!e.commits?.length;
   // the claim row (R17-R19): exactly when `claim` is set, the condition of the badge
   // `running <sid8>`; since = the last claim event of that session (events are in log order)
   const claimTs: string | undefined = ledger.events
@@ -462,6 +481,10 @@ export function EntryDetail({
         "-"
       ),
     ],
+    ...(e.commits?.length ? [["commit", <Commits hashes={e.commits} />] as [string, React.ReactNode]] : []),
+    ...(e.branch
+      ? [["branch", <span className="font-mono break-all">{e.branch}</span>] as [string, React.ReactNode]]
+      : []),
     // the supersede chain up top, each id opens its entry (the user at the D-204 hand check)
     ...(["superseded_by", "supersedes"] as const).flatMap((k): [string, React.ReactNode][] => {
       const v = e.extra[k];
@@ -531,8 +554,19 @@ export function EntryDetail({
         </a>
       </div>
       {stored && <p className="mt-1 text-xs text-muted-foreground">{stored}</p>}
-      <h2 className="mt-2 text-base font-medium">
-        <Linked text={e.title} ledgerIds={ids} own={own} />
+      {e.about && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          about{" "}
+          {e.about.map((x, i) => (
+            <span key={x}>
+              {i > 0 && ", "}
+              <IdLink id={x} ledgerIds={ids} />
+            </span>
+          ))}
+        </p>
+      )}
+      <h2 className={(e.about ? "mt-0.5" : "mt-2") + " text-base font-medium"}>
+        <Linked text={e.title} ledgerIds={ids} own={own} quiet />
       </h2>
       {e.type === "stage" &&
         earlierTitles(ledger.events, e.id).map((t) => (
@@ -571,11 +605,6 @@ export function EntryDetail({
       </details>
       {(files.length > 0 || gitTrace) && (
         <Section title="Files">
-          {gitTrace && (
-            <p className="mb-1 font-mono text-xs text-muted-foreground">
-              {gitTrace}
-            </p>
-          )}
           {files.length > 0 ? (
             <Rows rows={files} main={["file", (f) => <FileLine f={f} onFile={onFile} />]} />
           ) : (
@@ -612,7 +641,7 @@ export function EntryDetail({
   );
   return (
     <div className="p-4">
-      <DetailTabs key={`${ledger.repo}:${id}`} id={id} dkey={diffKey(e)} diffable={files.length > 0 || !!gitTrace}>
+      <DetailTabs key={`${ledger.repo}:${id}`} id={id} dkey={diffKey(e)} diffable={files.length > 0 || gitTrace}>
         {detail}
       </DetailTabs>
     </div>
