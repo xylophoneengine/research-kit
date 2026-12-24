@@ -49,6 +49,7 @@ class NewEntry:
 
     @classmethod
     def from_args(cls, a: argparse.Namespace) -> NewEntry:
+        """What the command line of rk add asks for."""
         return cls(**{f.name: getattr(a, f.name) for f in fields(cls)})
 
     def given(self, *options: str) -> bool:

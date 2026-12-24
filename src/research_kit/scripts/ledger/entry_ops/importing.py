@@ -90,6 +90,7 @@ def _parse(line: bytes) -> dict[str, Any]:
 
 
 def _check_values(row: dict[str, Any]) -> None:
+    """Refuses a value of the wrong type, an unknown status, a bad key."""
     for key in STR_KEYS:
         if not isinstance(row.get(key, ""), str):
             raise core.model.LedgerError(f"{key} must be a string")
@@ -108,6 +109,7 @@ def _check_values(row: dict[str, Any]) -> None:
 
 
 def _new_entry(row: dict[str, Any]) -> ledger.request.NewEntry:
+    """The row as the entry that rk add would be asked for."""
     given: dict[str, Any] = {k: v for k, v in row.items() if k not in ("key", "label")}
     if "label" in row:
         given["legacy_id"] = ledger.inputs._label(row["label"], "label")
@@ -123,7 +125,10 @@ def _same(source: object, legacy: object, title: object) -> tuple[str, str, str]
 
 
 class Batch:
+    """The rows of one call: read from the files, checked, turned into events."""
+
     def __init__(self, repo: Path, who: str, files: list[str]) -> None:
+        """Reads all files; `who` is the name the events are logged under."""
         self.who: str = who
         self.types: dict[str, str] = core.model.known_types(repo)
         self.own: str = core.model.own_event(repo)
@@ -137,6 +142,7 @@ class Batch:
             self._read(file)
 
     def _read(self, file: str) -> None:
+        """Adds the lines of `file`; one without rows is an error of the batch."""
         try:
             raw: bytes = Path(file).read_bytes().removeprefix(b"\xef\xbb\xbf")  # BOM
         except OSError as e:
@@ -235,6 +241,7 @@ def options(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
     common: argparse.ArgumentParser,
 ) -> None:
+    """The options of rk import."""
     p: argparse.ArgumentParser = commands.add_parser(
         "import",
         parents=[common],
@@ -247,6 +254,7 @@ def options(
 
 
 def run(a: argparse.Namespace) -> int:
+    """rk import: writes all rows, or prints every error and writes nothing."""
     repo: Path = ledger.inputs._repo(a)
     batch: Batch = Batch(repo, core.model._name(a.who, "--who"), a.files)
     try:

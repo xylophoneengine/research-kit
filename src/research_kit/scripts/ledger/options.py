@@ -37,6 +37,7 @@ MILESTONE: str = "a release or submission this entry marks, e.g. 0.3.0"
 
 
 def link(p: argparse.ArgumentParser) -> None:
+    """The entries it links to."""
     p.add_argument(
         "--link", "--links", dest="link", action="append", default=[],
         metavar="ID[,ID...]", help="link to these entries (repeatable)",
@@ -88,6 +89,7 @@ def opening(p: argparse.ArgumentParser) -> None:
 
 
 def origin(p: argparse.ArgumentParser) -> None:
+    """The decisions a stage comes from."""
     p.add_argument(
         "--from", dest="from_", action="append", default=[], metavar="D-n[,D-n]",
         help="the decisions the stage comes from (repeatable)",

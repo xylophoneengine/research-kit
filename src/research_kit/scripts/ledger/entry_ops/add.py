@@ -71,6 +71,7 @@ class Kind:
         """Refuses what this kind does not allow."""
 
     def title(self, new: ledger.request.NewEntry, state: core.model.State) -> str:
+        """The title it is stored under."""
         return new.title
 
     def folder(self, new: ledger.request.NewEntry, eid: str, title: str) -> list[str]:
@@ -91,7 +92,10 @@ class Kind:
 
 
 class Task(Kind):
+    """Work to be done; its note says what comes out of it."""
+
     def check(self, new: ledger.request.NewEntry) -> None:
+        """A task needs a note, unless it is history."""
         if not new.imported and not new.note.strip():
             raise core.model.LedgerError(TASK_NOTE)
 
@@ -103,6 +107,7 @@ class Decision(Kind):
     provable = False
 
     def check(self, new: ledger.request.NewEntry) -> None:
+        """A decision names who made it, and is never open."""
         if new.owner is None:
             raise core.model.LedgerError(
                 "a decision needs --owner (who decided: user, lead or a teammate name)"
@@ -117,6 +122,7 @@ class Decision(Kind):
     def why(
         self, new: ledger.request.NewEntry, state: core.model.State, links: list[str]
     ) -> dict[str, object]:
+        """What follows from it, and what led to it."""
         return entry_ops.decisions._why_fields(
             new, "" if new.imported else "add decision"
         )
@@ -130,9 +136,11 @@ class Event(Kind):
     provable = False
 
     def takes(self, new: ledger.request.NewEntry) -> set[str]:
+        """The next step, and commits that belong to no task."""
         return {"next", "commit"}
 
     def check(self, new: ledger.request.NewEntry) -> None:
+        """What has happened cannot be open."""
         if new.status in ledger.constants.OPEN_STATUSES:
             raise core.model.LedgerError(
                 f"--status {new.status}: an event has happened when it is logged; what "
@@ -142,6 +150,7 @@ class Event(Kind):
     def why(
         self, new: ledger.request.NewEntry, state: core.model.State, links: list[str]
     ) -> dict[str, object]:
+        """The next step, when one was named."""
         if new.next is None:
             return {}
         return {"next": ledger.inputs._one_line(new.next, "--next")}
@@ -151,6 +160,7 @@ class OwnEvent(Kind):
     """The project declared a type of its own by the name event."""
 
     def takes(self, new: ledger.request.NewEntry) -> set[str]:
+        """Commits, as the built-in event does; it has no next step."""
         return {"commit"}
 
 
@@ -160,9 +170,11 @@ class Stage(Kind):
     provable = False
 
     def start(self, new: ledger.request.NewEntry) -> str:
+        """Open when it is opened at once or is history, else planned."""
         return "open" if new.open or new.imported else "planned"
 
     def takes(self, new: ledger.request.NewEntry) -> set[str]:
+        """Its reasons when it opens, its place in the queue when it is planned."""
         if new.imported:
             return set()
         if new.open:
@@ -170,6 +182,7 @@ class Stage(Kind):
         return {"open", "follows", "before", "after"}
 
     def check(self, new: ledger.request.NewEntry) -> None:
+        """Refuses a status of its own and a title that is no stage name."""
         if new.imported:
             return
         if new.status not in (None, self.start(new)):
@@ -183,6 +196,7 @@ class Stage(Kind):
 
     @staticmethod
     def _bad_name(new: ledger.request.NewEntry) -> str:
+        """The refusal of a title that is no stage name, with the right form."""
         if new.open:
             return (
                 f"stage title '{new.title}' with --open: want "
@@ -201,6 +215,7 @@ class Stage(Kind):
         )
 
     def title(self, new: ledger.request.NewEntry, state: core.model.State) -> str:
+        """With its number when it opens; a planned stage has none yet."""
         if not new.open:
             return new.title
         return core.model._title(
@@ -208,6 +223,7 @@ class Stage(Kind):
         )
 
     def folder(self, new: ledger.request.NewEntry, eid: str, title: str) -> list[str]:
+        """pm/stages/<title>/, with P-<n>- in front while it is planned."""
         if new.imported:
             return []
         planned: str = "" if new.open else f"P-{core.model._num(eid)}-"
@@ -216,6 +232,7 @@ class Stage(Kind):
     def why(
         self, new: ledger.request.NewEntry, state: core.model.State, links: list[str]
     ) -> dict[str, object]:
+        """The reasons for opening it; a planned stage has none yet."""
         if not new.open:
             return {}
         return stage_ops.record._opening(state, new, "add stage --open", links)
@@ -223,6 +240,7 @@ class Stage(Kind):
     def place(
         self, new: ledger.request.NewEntry, state: core.model.State, title: str
     ) -> dict[str, object]:
+        """A planned stage: its place in the queue and the stage it follows."""
         if new.imported or new.open:
             return {}
         f: dict[str, object] = {
@@ -338,12 +356,15 @@ def _check_status(new: ledger.request.NewEntry) -> None:
 
 
 def _check_options(new: ledger.request.NewEntry, kind: Kind) -> None:
+    """Refuses an option that this kind of entry does not take."""
     for options, refusal in ONLY_SOME.items():
         if new.given(*options) and not kind.takes(new).issuperset(options):
             raise core.model.LedgerError(refusal)
 
 
 def _checked(new: ledger.request.NewEntry, kind: Kind) -> str | None:
+    """The text of --checked, None when it was not given; only finished work takes
+    one."""
     text: str = core.status._checked_of(new)
     if new.checked is None:
         return None
@@ -393,6 +414,7 @@ def build(
 def _links(
     new: ledger.request.NewEntry, state: core.model.State, key_links: bool
 ) -> list[str]:
+    """The ids of the entries it links to, each once."""
     ids: list[str] = []
     for x in new.link:
         if key_links and x.startswith("@"):
@@ -455,6 +477,7 @@ def options(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
     common: argparse.ArgumentParser,
 ) -> None:
+    """The options of rk add."""
     p: argparse.ArgumentParser = commands.add_parser("add", parents=[common])
     # every entry
     p.add_argument("type")
@@ -506,6 +529,7 @@ def options(
 
 
 def run(a: argparse.Namespace) -> int:
+    """rk add: logs the entry that the command line describes."""
     repo: Path = ledger.inputs._repo(a)
     log(repo, core.model._name(a.who, "--who"), ledger.request.NewEntry.from_args(a))
     return 0
@@ -523,6 +547,8 @@ def log(repo: Path, who: str, new: ledger.request.NewEntry) -> str:
     said: list[str] = []
 
     def events(state: core.model.State) -> list[dict[str, object]]:
+        """The events that add the entry to `state`: itself, the tasks that follow from
+        a decision, the claim of a stage that opens."""
         eid, f = build(clean, kind, state, types[new.type])
         made.append(eid)
         files, commits = git.reading._trace_commits(repo, new.commit)
@@ -556,6 +582,7 @@ def log(repo: Path, who: str, new: ledger.request.NewEntry) -> str:
 def _hints(
     e: core.model.Entry, state: core.model.State, new: ledger.request.NewEntry
 ) -> None:
+    """What the receipt adds: a title to improve, what follows, what it replaces."""
     if first := ledger.inputs.title_lead(e.title):
         print(
             f"hint: the title starts with {first}; begin with words and give the "
