@@ -91,14 +91,16 @@ start T-3 --branch t/T-3
 staged T-3 --note "on its branch" --desc "Written on the branch." --checked "looked at it"
 staged T-99 --note n --desc d                            # refusal
 land T-4 --note n                                        # refusal: not staged
-teardown                                                 # KEEP: not on the base
+teardown T-3                                             # KEEP: not on the base
 $ git merge -q --no-ff t/T-3 -m 'merge T-3'
 land T-3 --note "merged"
 $ echo a > a.txt && git add a.txt && git commit -qm 'a'
 close T-2 --note "done" --desc "a.txt is written." --commit {HEAD} --checked "it is there" --ref a.txt --link T-3
 close T-99 --note n --desc d                             # refusal
 close T-3 --note n                                       # already done
-close T-4 --note n                                       # refusal: --desc missing
+add task "No desc yet" --imported --source "AGENTS.md:2" --owner lead --note "from before" --status open --label 01/BARE
+close 01/BARE --note n                                   # refusal: --desc missing
+drop 01/BARE --note "gone" --desc "Not needed any more."
 reopen T-2 --note "not right yet" --desc "Once more."
 drop T-4 --note "not needed" --desc "The task is not needed."
 shelve T-5 --note "later" --desc "Kept for later."
@@ -125,13 +127,13 @@ stage-rename S-1 nokind                                  # refusal
 $ printf 'The file a.txt is written (T-2).\n' > draft.md && printf 'supported\n' > verdicts.txt
 stage-result S-1 --file draft.md
 stage-result S-1 --verdicts verdicts.txt --who critic
-stage-close S-1                                          # refusal: no sign-off
-stage-close S-1 --sign-off D-99                          # refusal: unknown id
 add decision "Sign off the replay stage" --owner user --label 01/SIGNOFF --desc "The user accepts the stage." --because "done" --then "nothing: stage closed" --stage S-1 --link S-1
 list --stage S-1
 close T-2 --note "done" --desc "Done with the rest."
 close T-5 --note "done" --desc "Done with the rest."
 drop T-6 --note "no" --desc "Not needed."
+stage-close S-1                                          # refusal: no sign-off
+stage-close S-1 --sign-off D-99                          # refusal: unknown id
 stage-close S-1 --sign-off D-5 --unchecked "not needed"  # refusal: it is checked
 stage-close S-1 --sign-off D-5                           # prints the checks, closes
 add task "Too late" --stage S-1 --desc d --note n        # refusal: closed stage

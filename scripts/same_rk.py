@@ -2,7 +2,9 @@
 """Proof that rk behaves as before (D-700): an old commit's rk against this one.
 
 Run: python3 -I scripts/same_rk.py <old commit> [help|replay|hooks|time|moved]
-Without a mode: all but `time`. One line per difference; exit 0 (none), 1 (some).
+Without a mode: all but `time`; `moved` then comes last under its own heading and does
+not count for the exit code (a step that moves code has such lines; hold them against
+the step's cuts). One entry per difference; exit 0 (none), 1 (some).
 
 The old rk is `git archive` of <old commit>, the new one a copy of the tree this file
 stands in (uncommitted changes count). Both run in a temp folder, with their own HOME,
@@ -12,10 +14,14 @@ caches and RK_INDEX_DIR, one after the other at the same path, started both as a
 help    `--help` of rk and of each command
 replay  the commands of same_rk_commands.txt: output, error text and exit code of each,
         at the end every file they left
-hooks   every input of the four fixture files (and a few made here), per harness
+hooks   every input of the four fixture files (and a few made here), per harness:
+        the answer, the rk modules loaded (by file name), sys.path, and at the end
+        the files left, those in its TMPDIR too
 moved   the text of every function, class head and module value, found by name
-        wherever it lives now; `module.` in front of a name is no difference; and
-        every string constant, counted over all files
+        wherever it lives now, every changed line; a module loaded by one of rk's
+        loaders reads as the module's name, and `module.` in front of a name that only
+        this module's file defines is no difference; and every string constant,
+        counted over all files
 time    the fastest of 30 runs of six hook calls, `rk list` and `rk find`; new may
         be 3 ms slower (by hand)
 
@@ -40,6 +46,7 @@ import collections
 import concurrent.futures
 import copy
 import datetime
+import difflib
 import inspect
 import io
 import json
@@ -71,6 +78,30 @@ INSTALLED: str = (
     "from research_kit.scripts.rk import main\n"
     "sys.exit(main())\n"
 )
+# `rk hook ...` run through this, to say afterwards what the start left in the process
+PROBE: str = """\
+import atexit, json, os, runpy, sys
+out, root, target = sys.argv[1:4]
+sys.argv = [target, *sys.argv[4:]]
+
+
+def report() -> None:
+    files = (getattr(m, "__file__", None) for m in list(sys.modules.values()))
+    stems = {os.path.basename(f)[:-3] for f in files if f and f.startswith(root)}
+    with open(out, "w", encoding="utf-8") as fh:
+        found = sorted(stems - {"__init__"})
+        json.dump({"rk modules": found, "sys.path": sys.path}, fh)
+
+
+def leave(code: int, really=os._exit) -> None:
+    report()
+    really(code)
+
+
+os._exit = leave
+atexit.register(report)
+runpy.run_path(target, run_name="__main__")
+"""
 
 
 def varies() -> list[tuple[re.Pattern[str], str]]:
@@ -155,8 +186,10 @@ class Side:
         shutil.copytree(code, self.code)
         self.repo: Path = self.dir / "repo"
         self.home: Path = self.dir / "home"
-        for d in (self.repo, self.home, self.dir / "bin"):
+        for d in (self.repo, self.home, self.dir / "bin", self.dir / "tmp"):
             d.mkdir(parents=True)
+        self.probe: Path = self.dir / "bin" / "probe.py"
+        self.probe.write_text(PROBE, encoding="utf-8")
         self.target: Path = self.code / SCRIPTS / "rk.py"
         if way == "installed":
             self.target = self.dir / "bin" / "installed" / "rk"
@@ -177,6 +210,7 @@ class Side:
             "PATH": os.pathsep.join([str(self.bin.parent), "/usr/bin", "/bin"]),
             "HOME": str(self.home), "XDG_CACHE_HOME": str(self.dir / "cache"),
             "RK_INDEX_DIR": str(self.dir / "index"), "RK_BIN": str(self.bin),
+            "TMPDIR": str(self.dir / "tmp"),
             "LANG": "en_US.UTF-8", "COLUMNS": "100", "NO_COLOR": "1", "TZ": "UTC0",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -196,19 +230,34 @@ class Side:
 
     def rk(
         self, args: list[str], extra: dict[str, str], stdin: str = "",
+        probed: bool = False,
     ) -> str:
-        """Exit code, output and error text of `rk <args>` as one text."""
-        p: subprocess.CompletedProcess[str] = self.run(
-            [sys.executable, "-I", str(self.target), *args], extra, stdin
-        )
-        return f"exit {p.returncode}\n{p.stdout}\n--- stderr ---\n{p.stderr}"
+        """Exit code, output and error text of `rk <args>` as one text; `probed`:
+        and what PROBE says the run had loaded at its end."""
+        argv: list[str] = [sys.executable, "-I", str(self.target), *args]
+        said: Path = self.dir / "probe.json"
+        if probed:
+            argv[2:3] = [
+                str(self.probe), str(said), str(self.code / "src"), str(self.target)
+            ]
+        p: subprocess.CompletedProcess[str] = self.run(argv, extra, stdin)
+        out: str = f"exit {p.returncode}\n{p.stdout}\n--- stderr ---\n{p.stderr}"
+        if probed:
+            loaded: str = "no report"
+            if said.is_file():
+                loaded = "\n".join(
+                    f"{k}: {v}" for k, v in json.loads(said.read_text("utf-8")).items()
+                )
+                said.unlink()
+            out += f"\n--- loaded ---\n{loaded}"
+        return out
 
     def files(self) -> dict[str, str]:
-        """Every file of the project, HOME and the cache; of .git only what rk
-        writes (the exclude block, the commit-msg hook)."""
+        """Every file of the project, HOME, the cache and TMPDIR; of .git only what
+        rk writes (the exclude block, the commit-msg hook)."""
         out: dict[str, str] = {}
         wrote: list[Path] = []  # named after a timestamp: numbered by last write
-        for top in ("repo", "home", "cache"):
+        for top in ("repo", "home", "cache", "tmp"):
             for p in sorted((self.dir / top).rglob("*")):
                 rel: str = p.relative_to(self.dir).as_posix()
                 if ".git/" in rel and not rel.endswith(
@@ -547,7 +596,9 @@ def hooks_run(calls: list[Call]) -> Callable[[Side], Results]:
             if c.harness == "vibe":
                 args.append("vibe")
             label: str = f"{c.label} [{c.event}]"
-            out.append((label, side.rk(args, hook_env(side, c.harness), stdin)))
+            out.append(
+                (label, side.rk(args, hook_env(side, c.harness), stdin, probed=True))
+            )
         out += [(f"file {k}", v) for k, v in side.files().items()]
         return out
 
@@ -624,6 +675,7 @@ class Item(NamedTuple):
     name: str
     file: str
     text: str
+    strings: tuple[str, ...]  # its string constants
 
 
 def program_files(tree: Path) -> list[Path]:
@@ -684,10 +736,166 @@ def normal(node: ast.AST, modules: set[str]) -> str:
             if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
                 if isinstance(first.value.value, str):  # a move may indent it anew
                     first.value.value = inspect.cleandoc(first.value.value)
-        body: object = getattr(n, "body", None)
-        if isinstance(body, list) and len(body) > 1:  # where an import stood
-            body[:] = [s for s in body if not isinstance(s, ast.Pass)] or body[:1]
+        for field in ("body", "orelse", "finalbody"):  # where an import stood
+            body: object = getattr(n, field, None)
+            if isinstance(body, list) and len(body) > 1:
+                body[:] = [s for s in body if not isinstance(s, ast.Pass)] or body[:1]
     return ast.unparse(ast.fix_missing_locations(new))
+
+
+FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def own(scope: ast.AST) -> list[ast.AST]:
+    """The nodes of `scope` but those of the functions inside it."""
+    out: list[ast.AST] = []
+    todo: list[ast.AST] = list(ast.iter_child_nodes(scope))
+    while todo:
+        n: ast.AST = todo.pop()
+        out.append(n)
+        if not isinstance(n, FUNCTIONS):
+            todo += ast.iter_child_nodes(n)
+    return out
+
+
+def defined(tree: ast.Module) -> set[str]:
+    """The names a module's own file makes: def, class, assignment (at module level,
+    or through `global`). A name it imports, or takes over from another module
+    (`fold = model.fold`), is not one of them."""
+    out: set[str] = {"__file__", "__name__", "__doc__"}  # Python makes these
+    todo: list[ast.stmt] = list(tree.body)
+    while todo:
+        s: ast.stmt = todo.pop()
+        if isinstance(s, (*FUNCTIONS, ast.ClassDef)):
+            out.add(s.name)
+            continue
+        if isinstance(s, (ast.Assign, ast.AnnAssign)):
+            value: ast.expr | None = s.value
+            targets: list[ast.expr] = (
+                s.targets if isinstance(s, ast.Assign) else [s.target]
+            )
+            for n in (n for t in targets for n in ast.walk(t)):
+                if isinstance(n, ast.Name) and not (
+                    isinstance(value, ast.Attribute) and value.attr == n.id
+                ):
+                    out.add(n.id)
+        for field in ("body", "orelse", "finalbody", "handlers"):
+            todo += getattr(s, field, [])
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Global):
+            out.update(n.names)
+    return out
+
+
+# rk's ways of loading a file next to it, gone once modules import each other
+LOADERS: tuple[str, ...] = ("_sibling", "_load_sibling", "_load_ledger", "LOAD[0]")
+
+
+def loaded(node: ast.AST, wrappers: dict[str, str]) -> str:
+    """The module `node` loads: a call of one of rk's loaders or of a function of
+    `wrappers`, or sys.modules["rk_x"]; "" when it is none of these."""
+    if isinstance(node, ast.Subscript) and ast.unparse(node.value) == "sys.modules":
+        key: ast.AST = node.slice
+        if isinstance(key, ast.Constant) and str(key.value).startswith("rk_"):
+            return str(key.value)[3:]
+    if not isinstance(node, ast.Call):
+        return ""
+    called: str = ast.unparse(node.func)
+    if called in LOADERS:
+        files: list[str] = [
+            a.value for a in node.args if isinstance(a, ast.Constant)
+            and isinstance(a.value, str) and a.value.endswith(".py")
+        ]
+        if files:
+            return files[-1][:-3]
+        return "ledger" if called == "_load_ledger" and not node.args else ""
+    return "" if node.args or node.keywords else wrappers.get(called, "")
+
+
+def loader_wrappers(parsed: ast.Module) -> dict[str, str]:
+    """The functions of a module that only hand out one loaded module (`_ledger()`)."""
+    out: dict[str, str] = {}
+    for f in parsed.body:
+        if not isinstance(f, ast.FunctionDef) or f.args.args or f.args.kwonlyargs:
+            continue
+        got: set[str] = {
+            loaded(r.value, {}) for r in ast.walk(f)
+            if isinstance(r, ast.Return) and r.value is not None
+        }
+        if len(got) == 1 and "" not in got:
+            out[f.name] = got.pop()
+    return out
+
+
+def module_locals(nodes: list[ast.AST], wrappers: dict[str, str]) -> dict[str, str]:
+    """The names that `nodes` make stand for one rk module and nothing else."""
+    found: dict[str, set[str]] = {}
+    for n in nodes:
+        if isinstance(n, ast.ImportFrom) and n.module == "research_kit.scripts":
+            for a in n.names:
+                found.setdefault(a.asname or a.name, set()).add(a.name)
+        if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None:
+            targets: list[ast.expr] = (
+                n.targets if isinstance(n, ast.Assign) else [n.target]
+            )
+            if len(targets) == 1 and isinstance(targets[0], ast.Name):
+                found.setdefault(targets[0].id, set()).add(loaded(n.value, wrappers))
+    return {k: next(iter(v)) for k, v in found.items() if len(v) == 1 and "" not in v}
+
+
+class Canon(ast.NodeTransformer):
+    """One form for `_sibling("rk_x", "x.py")`, a local name of it and an import of x:
+    `x`. `x.f` -> `f` where x's file, and no other, defines f: moving f is then no
+    difference, and `x.f` that became `y.f` without y defining it is one."""
+
+    def __init__(
+        self, names: dict[str, str], wrappers: dict[str, str], bound: set[str],
+        alone: dict[str, set[str]],
+    ) -> None:
+        self.names: dict[str, str] = names  # local name -> module
+        self.wrappers: dict[str, str] = wrappers
+        self.bound: set[str] = bound  # names that are something else here
+        self.alone: dict[str, set[str]] = alone  # module -> what only it defines
+
+    def taking(self, node: ast.stmt, target: ast.expr, value: ast.expr) -> ast.AST:
+        """`x: ModuleType = <load x>` says no more than the import: it goes."""
+        if isinstance(target, ast.Name) and target.id in self.names:
+            if loaded(value, self.wrappers) == self.names[target.id]:
+                return ast.Pass()
+        return self.generic_visit(node)
+
+    def visit_Assign(self, node: ast.Assign) -> ast.AST:
+        if len(node.targets) != 1:
+            return self.generic_visit(node)
+        return self.taking(node, node.targets[0], node.value)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.AST:
+        if node.value is None:
+            return self.generic_visit(node)
+        return self.taking(node, node.target, node.value)
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        name: str = loaded(node, self.wrappers)
+        return ast.Name(id=name, ctx=ast.Load()) if name else self.generic_visit(node)
+
+    def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        name: str = loaded(node, self.wrappers)
+        return ast.Name(id=name, ctx=node.ctx) if name else self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> ast.Name:
+        return ast.Name(id=self.names.get(node.id, node.id), ctx=node.ctx)
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        value: ast.expr = node.value
+        module: str = loaded(value, self.wrappers)
+        if isinstance(value, ast.Name):
+            module = self.names.get(value.id, "") or (
+                "" if value.id in self.bound else value.id
+            )
+        self.generic_visit(node)
+        if module and node.attr in self.alone.get(module, ()):
+            return ast.Name(id=node.attr, ctx=node.ctx)
+        return node
 
 
 def comment_lines(source: str) -> dict[int, str]:
@@ -698,78 +906,134 @@ def comment_lines(source: str) -> dict[int, str]:
     }
 
 
-def file_items(path: Path, modules: set[str]) -> list[Item]:
+def constants(tree: ast.AST, loaders: set[str]) -> list[str]:
+    """The string constants of `tree`, but docstrings (a function's is in its text,
+    a module's is not compared), what a loader is called with and the loaders' own."""
+    skip: set[int] = set()
+    for node in ast.walk(tree):
+        if loaded(node, {}) or (
+            isinstance(node, FUNCTIONS) and node.name in loaders
+        ):
+            skip.update(id(n) for n in ast.walk(node))
+        if isinstance(node, (ast.Module, ast.ClassDef, *FUNCTIONS)) and node.body:
+            first: ast.stmt = node.body[0]
+            if isinstance(first, ast.Expr):
+                skip.add(id(first.value))
+    return [
+        n.value for n in ast.walk(tree)
+        if isinstance(n, ast.Constant) and isinstance(n.value, str)
+        and id(n) not in skip
+    ]
+
+
+def file_items(path: Path, alone: dict[str, set[str]]) -> list[Item]:
     source: str = path.read_text(encoding="utf-8")
     notes: dict[int, str] = comment_lines(source)
     parsed: ast.Module = ast.parse(source)
-
-    def item(kind: str, name: str, node: ast.stmt, shown: ast.AST) -> Item:
-        lines: range = range(node.lineno, (node.end_lineno or node.lineno) + 1)
-        said: str = " ".join(
-            " ".join(notes[i] for i in lines if i in notes).split()
-        ) if kind != "class" else ""
-        text: str = normal(shown, modules) + (f"\n# {said}" if said else "")
-        return Item(kind, name, path.name, text)
-
+    wrappers: dict[str, str] = loader_wrappers(parsed)
     out: list[Item] = []
-    for node in ast.walk(parsed):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            out.append(item("function", node.name, node, node))
-        elif isinstance(node, ast.ClassDef):
-            head: ast.ClassDef = copy.copy(node)
-            head.body = [
-                s for s in node.body
-                if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
-            ] or [ast.Pass()]
-            out.append(item("class", node.name, node, head))
+
+    def item(
+        kind: str, name: str, node: ast.stmt, shown: ast.AST,
+        names: dict[str, str], bound: set[str],
+    ) -> None:
+        lines: range = range(node.lineno, (node.end_lineno or node.lineno) + 1)
+        said: str = "".join(
+            f"\n# {' '.join(notes[i].split())}" for i in lines
+            if i in notes and kind != "class"
+        )
+        canon: Canon = Canon(names, wrappers, bound, alone)
+        text: str = normal(canon.visit(copy.deepcopy(shown)), set())
+        out.append(Item(
+            kind, name, path.name, text + said,
+            tuple(constants(shown, {*LOADERS, *wrappers})),
+        ))
+
+    def visit(node: ast.AST, names: dict[str, str], bound: set[str]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, FUNCTIONS):
+                inside: list[ast.AST] = list(ast.walk(child))
+                here: set[str] = {
+                    n.id for n in inside
+                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+                } | {n.arg for n in inside if isinstance(n, ast.arg)}
+                known: dict[str, str] = {
+                    **{k: v for k, v in names.items() if k not in here},
+                    **module_locals(inside, wrappers),
+                }
+                item("function", child.name, child, child, known, bound | here)
+                visit(child, known, bound | here)
+                continue
+            if isinstance(child, ast.ClassDef):
+                head: ast.ClassDef = copy.copy(child)
+                head.body = [
+                    s for s in child.body if not isinstance(s, FUNCTIONS)
+                ] or [ast.Pass()]
+                item("class", child.name, child, head, names, bound)
+            visit(child, names, bound)
+
+    top: dict[str, str] = module_locals(own(parsed), wrappers)
+    visit(parsed, top, set())
     for stmt in parsed.body:
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            if stmt.value is not None and loaded(stmt.value, wrappers):
+                continue  # `ledger: ModuleType = _load_ledger()`: an import now
             targets: list[ast.expr] = (
                 stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             )
-            name: str = ", ".join(normal(t, modules) for t in targets)
-            out.append(item("value", name, stmt, stmt))
+            name: str = ", ".join(ast.unparse(t) for t in targets)
+            item("value", name, stmt, stmt, top, set())
     return out
 
 
-def items(tree: Path, modules: set[str]) -> list[Item]:
-    return [i for p in program_files(tree) for i in file_items(p, modules)]
+def items(tree: Path, alone: dict[str, set[str]]) -> list[Item]:
+    return [i for p in program_files(tree) for i in file_items(p, alone)]
 
 
-def strings(tree: Path) -> collections.Counter[str]:
-    """Every string constant of the program, but a module's own docstring (rk.py's
-    is compared by `help`)."""
-    out: collections.Counter[str] = collections.Counter()
-    for path in program_files(tree):
-        parsed: ast.Module = ast.parse(path.read_text(encoding="utf-8"))
-        skip: set[int] = set()
-        for node in ast.walk(parsed):
-            if not isinstance(
-                node,
-                (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
-            ) or not node.body:
-                continue
-            first: ast.stmt = node.body[0]
-            if not (isinstance(first, ast.Expr)
-                    and isinstance(first.value, ast.Constant)
-                    and isinstance(first.value.value, str)):
-                continue
-            if isinstance(node, ast.Module):
-                skip.add(id(first.value))
-            else:
-                first.value.value = inspect.cleandoc(first.value.value)
-        out.update(
-            n.value for n in ast.walk(parsed)
-            if isinstance(n, ast.Constant) and isinstance(n.value, str)
-            and id(n) not in skip
+def definitions(tree: Path) -> dict[str, set[str]]:
+    """Module (file stem) -> what its file defines."""
+    out: dict[str, set[str]] = {}
+    for p in program_files(tree):
+        out.setdefault(p.stem, set()).update(
+            defined(ast.parse(p.read_text(encoding="utf-8")))
         )
     return out
 
 
+def strings(tree: Path) -> collections.Counter[str]:
+    """Every string constant of the program (see `constants`)."""
+    out: collections.Counter[str] = collections.Counter()
+    for path in program_files(tree):
+        parsed: ast.Module = ast.parse(path.read_text(encoding="utf-8"))
+        out.update(constants(parsed, {*LOADERS, *loader_wrappers(parsed)}))
+    return out
+
+
+def changed(old: str, new: str) -> str:
+    """Every line that differs, `-` the old one and `+` the new one."""
+    lines: Iterator[str] = difflib.unified_diff(
+        old.split("\n"), new.split("\n"), lineterm="", n=0
+    )
+    return "".join(
+        f"\n    {x[0]} {x[1:].strip()}" for x in list(lines)[2:]
+        if not x.startswith("@@")
+    )
+
+
 def moved(codes: dict[str, Path]) -> list[str]:
-    modules: set[str] = set(module_aliases(list(codes.values())))
-    old: list[Item] = items(codes["old"], modules)
-    new: list[Item] = items(codes["new"], modules)
+    defs: dict[str, dict[str, set[str]]] = {
+        w: definitions(tree) for w, tree in codes.items()
+    }
+    twice: set[str] = {  # a name two modules define keeps its module in front
+        name for side in defs.values()
+        for name, n in collections.Counter(
+            x for names in side.values() for x in names
+        ).items() if n > 1
+    }
+    old, new = (
+        items(codes[w], {m: names - twice for m, names in defs[w].items()})
+        for w in ("old", "new")
+    )
 
     def rest(mine: list[Item], theirs: list[Item]) -> list[Item]:
         """`mine` without those `theirs` has with the same name and text."""
@@ -787,6 +1051,10 @@ def moved(codes: dict[str, Path]) -> list[str]:
     gone: list[Item] = rest(old, new)
     added: list[Item] = rest(new, old)
     out: list[str] = []
+    lone: dict[tuple[str, str, str], list[str]] = {}
+    # strings that the lines of a `differs` entry show already
+    seen_gone: collections.Counter[str] = collections.Counter()
+    seen_new: collections.Counter[str] = collections.Counter()
     for a in gone:
         match: list[Item] = sorted(
             (b for b in added if (b.kind, b.name) == (a.kind, a.name)),
@@ -794,16 +1062,30 @@ def moved(codes: dict[str, Path]) -> list[str]:
         )
         if match:
             added.remove(match[0])
+            files: str = " -> ".join(dict.fromkeys((a.file, match[0].file)))
             out.append(
-                f"moved: differs: {a.kind} {a.name} ({a.file} -> {match[0].file}): "
-                f"{first_diff(a.text, match[0].text)}"
+                f"moved: differs: {a.kind} {a.name} ({files})"
+                + changed(a.text, match[0].text)
+            )
+            seen_gone += collections.Counter(a.strings) - collections.Counter(
+                match[0].strings
+            )
+            seen_new += collections.Counter(match[0].strings) - collections.Counter(
+                a.strings
             )
         else:
-            out.append(f"moved: gone: {a.kind} {a.name} ({a.file})")
-    out += [f"moved: new: {b.kind} {b.name} ({b.file})" for b in added]
+            lone.setdefault(("gone", a.kind, a.name), []).append(a.file)
+    for b in added:
+        lone.setdefault(("new", b.kind, b.name), []).append(b.file)
+    out += [  # one line per name, however many files had it (the loaders)
+        f"moved: {what}: {kind} {name} ({', '.join(files)})"
+        for (what, kind, name), files in lone.items()
+    ]
     was: collections.Counter[str] = strings(codes["old"])
     now: collections.Counter[str] = strings(codes["new"])
-    for word, left in (("gone", was - now), ("new", now - was)):
+    for word, left in (
+        ("gone", was - now - seen_gone), ("new", now - was - seen_new)
+    ):
         out += [
             f"moved: string {word} ({n}x): {text[:120]!r}" for text, n in left.items()
         ]
@@ -844,7 +1126,8 @@ def main(argv: list[str]) -> int:
     ):
         print(__doc__, file=sys.stderr)
         return 2
-    modes: list[str] = argv[1:] or [m for m in MODES if m != "time"]
+    modes: list[str] = argv[1:] or ["help", "replay", "hooks"]
+    aside: bool = not argv[1:]  # `moved` too, but it does not count
     base: Path = Path(tempfile.mkdtemp(prefix="samerk-")).resolve()
     try:
         codes: dict[str, Path] = {w: base / "code" / w for w in ("old", "new")}
@@ -853,14 +1136,20 @@ def main(argv: list[str]) -> int:
         todo: list[Callable[[], list[str]]] = [
             j for m in modes for j in jobs(m, base, codes)
         ]
+        if aside:
+            todo.append(lambda: moved(codes))
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            found: list[str] = [
-                line for part in pool.map(lambda j: j(), todo) for line in part
-            ]
+            parts: list[list[str]] = list(pool.map(lambda j: j(), todo))
     finally:
         shutil.rmtree(base)
+    listed: list[str] = parts.pop() if aside else []
+    found: list[str] = [line for part in parts for line in part]
     for line in found:
         print(line)
+    if aside:
+        print(f"---- moved, not counted for the exit code: {len(listed)} ----")
+        for line in listed:
+            print(line)
     print(
         f"{len(found)} differences against {argv[0]} ({', '.join(modes)})",
         file=sys.stderr,

@@ -19,7 +19,12 @@ Found:
 - a replacement of a name that was on an rk module before and is gone, or whose
   module cannot be told any more;
 - research_kit.scripts.<x> without a file x.py;
-- an rk_<module> name, once rk.py has no `_load_sibling` any more.
+- an rk_<module> name, once rk.py has no `_load_sibling` any more;
+- a module's bare name held against sys.modules; a write to
+  sys.modules["research_kit.scripts..."] outside test_stand_in.py;
+- a class of a test file with other bases or decorators;
+- a test that reads the text of a module which has new files (named after it, or
+  with a name that left it) that the test does not name.
 Not found: other changes of a test's code (set-up, an expected value kept in a
 variable, an early return); read the test diff for those.
 """
@@ -72,35 +77,6 @@ def test_files(tree: Path) -> dict[str, Path]:
 # ---- the rk modules ---------------------------------------------------------------
 
 
-def defined(tree: ast.Module) -> set[str]:
-    """The names a module's own file makes: def, class, assignment (at module level,
-    or through `global`). A name it imports, or takes over from another module
-    (`fold = model.fold`), is not one of them."""
-    out: set[str] = {"__file__", "__name__", "__doc__"}  # Python makes these
-    todo: list[ast.stmt] = list(tree.body)
-    while todo:
-        s: ast.stmt = todo.pop()
-        if isinstance(s, (*Function, ast.ClassDef)):
-            out.add(s.name)
-            continue
-        if isinstance(s, (ast.Assign, ast.AnnAssign)):
-            value: ast.expr | None = s.value
-            targets: list[ast.expr] = (
-                s.targets if isinstance(s, ast.Assign) else [s.target]
-            )
-            for n in (n for t in targets for n in ast.walk(t)):
-                if isinstance(n, ast.Name) and not (
-                    isinstance(value, ast.Attribute) and value.attr == n.id
-                ):
-                    out.add(n.id)
-        for field in ("body", "orelse", "finalbody", "handlers"):
-            todo += getattr(s, field, [])
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Global):
-            out.update(n.names)
-    return out
-
-
 def script_names(node: ast.AST) -> set[str]:
     """The stems a piece of code names: "x.py", research_kit.scripts.x, an import."""
     out: set[str] = set()
@@ -136,7 +112,7 @@ def program(tree: Path, aliases: dict[str, str]) -> Program:
         source: str = path.read_text(encoding="utf-8")
         loader_names.update(re.findall(r'"(rk_\w+)",\s*"(\w+)\.py"', source))
         parsed: ast.Module = ast.parse(source)
-        names[path.stem] = defined(parsed)
+        names[path.stem] = same_rk.defined(parsed)
         for n in ast.walk(parsed):
             if isinstance(n, Function):
                 loads[(path.stem, n.name)] = script_names(n) & stems
@@ -169,8 +145,10 @@ class TestFile:
             n for n in ast.walk(self.tree) if isinstance(n, Function)
         )):
             table: dict[str, list[ast.expr]] = self.bound.setdefault(id(scope), {})
-            for n in self.own(scope):
+            for n in same_rk.own(scope):
                 self.parent[id(n)] = scope
+                if isinstance(n, ast.For) and isinstance(n.target, ast.Name):
+                    table.setdefault(n.target.id, []).append(n.iter)
                 if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None:
                     targets: list[ast.expr] = (
                         n.targets if isinstance(n, ast.Assign) else [n.target]
@@ -210,18 +188,6 @@ class TestFile:
             and ast.unparse(v.func).endswith(("ModuleType", "SimpleNamespace"))
             for v in made
         )
-
-    @staticmethod
-    def own(scope: ast.AST) -> list[ast.AST]:
-        """The nodes of `scope` but those of the functions inside it."""
-        out: list[ast.AST] = []
-        todo: list[ast.AST] = list(ast.iter_child_nodes(scope))
-        while todo:
-            n: ast.AST = todo.pop()
-            out.append(n)
-            if not isinstance(n, Function):
-                todo += ast.iter_child_nodes(n)
-        return out
 
     def values(self, name: str, scope: ast.AST) -> list[ast.expr]:
         """What `name` is assigned in the nearest scope around `scope` that does."""
@@ -271,7 +237,7 @@ class TestFile:
         if isinstance(func, ast.Name) and called in self.functions:
             f: ast.AST = self.functions[called]
             out: set[str] = script_names(f) & stems
-            for n in self.own(f):
+            for n in same_rk.own(f):
                 if isinstance(n, ast.Return) and n.value is not None:
                     out |= self.modules(n.value, f, depth + 1)
             return out
@@ -302,7 +268,7 @@ class TestFile:
     def sites(self) -> list[Site]:
         out: list[Site] = []
         for scope in (self.tree, *self.functions.values()):
-            for n in self.own(scope):
+            for n in same_rk.own(scope):
                 if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store):
                     out.append(Site(
                         n.attr, frozenset(self.modules(n.value, scope)), n.lineno,
@@ -359,6 +325,71 @@ class TestFile:
                 ]
         return out
 
+    def classes(self, modules: set[str]) -> dict[str, str]:
+        """Each class at module level: its decorators and bases."""
+        out: dict[str, str] = {}
+        for n in self.tree.body:
+            if isinstance(n, ast.ClassDef):
+                head: ast.ClassDef = copy.copy(n)
+                head.body = [ast.Pass()]
+                text: str = same_rk.normal(head, modules)
+                out[n.name] = " ".join(text.rsplit("\n", 1)[0].split())
+        return out
+
+    def file_names(self, expr: ast.expr, scope: ast.AST, depth: int = 0) -> set[str]:
+        """The stems of the program files the path `expr` may be."""
+        if depth > 6:
+            return set()
+
+        def of(e: ast.expr) -> set[str]:
+            return self.file_names(e, scope, depth + 1)
+
+        if isinstance(expr, ast.Constant):
+            value: str = str(expr.value)
+            if not value.endswith(".py"):
+                return set()
+            return {Path(value).stem} & self.prog.stems
+        if isinstance(expr, ast.Name):
+            return set().union(*(of(v) for v in self.values(expr.id, scope)))
+        if isinstance(expr, ast.BinOp):
+            return of(expr.right)
+        if isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
+            return set().union(*(of(e) for e in expr.elts))
+        if isinstance(expr, ast.Attribute):  # L.__file__, th.RK_PY
+            if expr.attr == "__file__":
+                return self.modules(expr.value, scope)
+            return set().union(*(of(v) for v in self.values(expr.attr, scope)))
+        if not isinstance(expr, ast.Call):
+            return set()
+        func: ast.expr = expr.func
+        if isinstance(func, ast.Attribute) and func.attr not in ("with_name", "join"):
+            if not expr.args:
+                return of(func.value)  # RK_PY.resolve()
+        return set().union(*(of(a) for a in expr.args[-1:]))
+
+    def reads(self) -> list[tuple[int, set[str], set[str]]]:
+        """(line, stems it reads, stems it names) of each place that reads the text
+        of a program file."""
+        out: list[tuple[int, set[str], set[str]]] = []
+        for scope in (self.tree, *self.functions.values()):
+            for n in same_rk.own(scope):
+                if not isinstance(n, ast.Call):
+                    continue
+                path: ast.expr | None = None
+                if isinstance(n.func, ast.Attribute) and n.func.attr in (
+                    "read_text", "read_bytes"
+                ):
+                    path = n.func.value
+                elif ast.unparse(n.func) == "open" and n.args:
+                    path = n.args[0]
+                read: set[str] = self.file_names(path, scope) if path else set()
+                if read:
+                    named: set[str] = script_names(scope) if isinstance(
+                        scope, Function
+                    ) else script_names(self.tree)
+                    out.append((n.lineno, read, read | named))
+        return out
+
     def asserts(self, modules: set[str]) -> list[tuple[str, str, str]]:
         """(where, text as written, text without module names) of each assert, assert
         call and `raise AssertionError`."""
@@ -378,14 +409,26 @@ class TestFile:
             if not is_assert:
                 continue
             node: ast.AST = copy.deepcopy(n)
+            for call in (x for x in ast.walk(node) if isinstance(x, ast.Call)):
+                texts: list[ast.Constant] = [
+                    a for a in call.args
+                    if isinstance(a, ast.Constant) and isinstance(a.value, str)
+                ]
+                files: set[str] = {
+                    str(a.value)[:-3] for a in texts if str(a.value).endswith(".py")
+                }
+                for a in texts:  # load("ui", "ui.py"): the loader's own name
+                    if str(a.value) in files & self.prog.stems:
+                        a.value = f"research_kit.scripts.{a.value}"
             for c in ast.walk(node):
                 if isinstance(c, ast.Constant) and isinstance(c.value, str):
-                    if c.value in self.prog.loader_names:
-                        c.value = self.prog.loader_names[c.value]
-                    elif c.value.startswith("rk_") and c.value[3:] in self.prog.stems:
-                        c.value = c.value[3:]
-                    else:
-                        c.value = c.value.replace("research_kit.scripts.", "")
+                    # the old name of a module reads as the new one; a bare "x"
+                    # is neither: it matches no module that is loaded
+                    stem: str = self.prog.loader_names.get(c.value, "")
+                    if c.value.startswith("rk_") and c.value[3:] in self.prog.stems:
+                        stem = stem or c.value[3:]
+                    if stem:
+                        c.value = f"research_kit.scripts.{stem}"
             out.append((
                 within.get(id(n), "<module>"), ast.unparse(n),
                 same_rk.normal(node, modules),
@@ -464,6 +507,71 @@ def shared_names(files: list[TestFile]) -> None:
                 shared.setdefault(name, set()).update(mods)
 
 
+def new_parts(old: Program, new: Program) -> dict[str, set[str]]:
+    """Module -> the new program files that hold a part of it: named after it, or
+    defining a name its own file no longer has."""
+    out: dict[str, set[str]] = {}
+    for m, names in old.names.items():
+        left: set[str] = names - new.names.get(m, set())
+        out[m] = {
+            n for n in new.stems - old.stems
+            if n.startswith(f"{m}_") or new.names[n] & left
+        }
+    return out
+
+
+def shell_reads(source: str, stems: set[str]) -> list[tuple[int, str]]:
+    """(line, stem) where a shell test reads a program file's text."""
+    files: dict[str, str] = {  # NAME=".../x.py"
+        m[1]: m[2] for m in re.finditer(r"""(?m)^\s*(\w+)=.*?(\w+)\.py["']?$""", source)
+        if m[2] in stems
+    }
+    out: list[tuple[int, str]] = []
+    for n, line in enumerate(source.split("\n"), 1):
+        for m in re.finditer(r"\b(?:grep|cat|sed|awk|wc|head|tail)\b([^|;&]*)", line):
+            out += [(n, stem) for var, stem in files.items()
+                    if re.search(rf"\$\{{?{var}\b", m[1])]
+            out += [(n, x) for x in re.findall(r"/(\w+)\.py\b", m[1]) if x in stems]
+    return out
+
+
+def blind_names(source: str, stems: set[str], by_loader: bool) -> list[tuple[int, str]]:
+    """(line, module) where a module's bare name is held against sys.modules, also in
+    a program a test writes out: after the package imports it never is in there."""
+    lines: list[str] = source.split("\n")
+    watched: set[int] = {i for i, x in enumerate(lines) if "sys.modules" in x}
+    used: set[str] = {w for i in watched for w in re.findall(r"\bin (\w+)\b", lines[i])}
+    for word in used - {"sys"}:  # `n in names if n in sys.modules`: names' own line
+        watched |= {
+            i for i, x in enumerate(lines)
+            if re.search(rf"\b{word}\b\s*(?::[^=]*)?=\s*[\(\[\{{]", x)
+        }
+    # a name the file itself registers is in there (rk.py loaded as "rk")
+    own_names: set[str] = set(
+        re.findall(r"""sys\.modules\[\s*["'](\w+)["']\s*\]\s*=(?!=)""", source)
+    )
+    out: list[tuple[int, str]] = []
+    for i in sorted(watched):
+        for m in re.finditer(r"""(["'])(\w+)\1""", lines[i]):
+            name: str = m[2]
+            if name not in stems - own_names or re.search(
+                r"(sys\.modules\[|\.pop\()\s*$", lines[i][:m.start()]
+            ) or re.match(r"\s+if\b", lines[i][m.end():]):  # 'ledger' if ... else
+                continue
+            good: list[str] = [f"research_kit.scripts.{name}"]
+            good += [f"rk_{name}"] if by_loader else []
+            if not any(g in lines[i] for g in good):
+                out.append((i + 1, name))
+    return out
+
+
+STAND_IN: re.Pattern[str] = re.compile(
+    r"""sys\.modules\[\s*f?["']research_kit\.scripts\.[^\]]*\]\s*=(?!=)"""
+    r"""|(?:sys\.modules\.(?:update|setdefault)\(|(?:setitem|patch\.dict)\(\s*"""
+    r"""(?:["'])?sys\.modules)[^)]*?research_kit\.scripts\."""
+)
+
+
 def findings(old: Path, new: Path) -> tuple[list[str], list[str]]:
     """What is found, and what R3 allows but the critic shall read."""
     was: dict[str, Path] = test_files(old)
@@ -525,6 +633,11 @@ def findings(old: Path, new: Path) -> tuple[list[str], list[str]]:
         gone_asserts, renamed = assert_changes(rel, a, b, modules)
         out += gone_asserts
         listed += renamed
+        heads: tuple[dict[str, str], ...] = (a.classes(modules), b.classes(modules))
+        out += [
+            f"{rel}: class {n}: other head: {heads[0][n]} -> {heads[1][n]}"
+            for n in heads[0] if n in heads[1] and heads[0][n] != heads[1][n]
+        ]
 
     for rel, b in sorted(after.items()):
         counts: list[collections.Counter[str]] = [
@@ -561,12 +674,35 @@ def findings(old: Path, new: Path) -> tuple[list[str], list[str]]:
 
     rk_py: Path = new / same_rk.SCRIPTS / "rk.py"  # the old names are right with it
     by_loader: bool = "_load_sibling" in rk_py.read_text(encoding="utf-8")
+    parts: dict[str, set[str]] = new_parts(*progs)
     for rel, path in sorted(now.items()):
         if not rel.endswith((".py", *LINES)):
             continue
         source: str = path.read_text(encoding="utf-8")
-        named: set[str] = set(re.findall(r"research_kit\.scripts\.(\w+)", source))
-        for m in re.finditer(r"from research_kit\.scripts import ([\w, ]+)", source):
+        if rel.endswith(".py"):
+            seen: list[tuple[int, set[str], set[str]]] = after[rel].reads()
+        else:
+            every: set[str] = set(re.findall(r"(\w+)\.py\b", source))
+            seen = [(n, {m}, every) for n, m in shell_reads(source, progs[1].stems)]
+        for line, read, named in seen:
+            out += [
+                f"{rel}:{line}: reads the text of {m}.py, not of its new parts: "
+                + ", ".join(f"{x}.py" for x in sorted(parts[m] - named))
+                for m in sorted(read) if parts.get(m, set()) - named
+            ]
+        out += [
+            f"{rel}:{n}: `{x}` is held against sys.modules and is never in it"
+            for n, x in blind_names(source, progs[1].stems, by_loader)
+        ]
+        if not rel.endswith("test_stand_in.py"):
+            out += [
+                f"{rel}:{source.count(chr(10), 0, m.start()) + 1}: puts a stand-in "
+                "into sys.modules only: who imports the module gets the real one"
+                for m in STAND_IN.finditer(source)
+            ]
+        code: str = re.sub(r"(?m)^\s*#.*", "", source)  # without comment lines
+        named: set[str] = set(re.findall(r"research_kit\.scripts\.(\w+)", code))
+        for m in re.finditer(r"from research_kit\.scripts import ([\w, ]+)", code):
             named.update(x.split()[0] for x in m[1].split(",") if x.split())
         out += [
             f"{rel}: research_kit.scripts.{x} has no file"
@@ -582,7 +718,7 @@ def findings(old: Path, new: Path) -> tuple[list[str], list[str]]:
             for n, line in enumerate(source.split("\n"), 1)
             if re.search(pattern, line)
         ]
-    return out, listed
+    return list(dict.fromkeys(out)), listed
 
 
 def main(argv: list[str]) -> int:
