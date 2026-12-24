@@ -5588,8 +5588,10 @@ def test_desc_placeholder_refused() -> None:  # blind9 2
         assert raw_refused(repo, "set", "T-1", "--desc", "<text>").startswith(
             "error: --desc '<text>' is a placeholder"
         )
+        assert "is a placeholder" in raw_refused(repo, "set", "T-1", "--desc", "<...>")
         # a desc that only holds a placeholder among words is a desc
-        assert lrun_raw(repo, "set", "T-1", "--desc", "Keeps <x> as is.")[0] == 0
+        for text in ("Keeps <x> as is.", "..."):
+            assert lrun_raw(repo, "set", "T-1", "--desc", text)[0] == 0, text
         code, out = lrun_raw(
             repo, "add", "decision", "old", "--imported", "--source", "a:1",
             "--status", "done", "--owner", "user", "--note", "n",

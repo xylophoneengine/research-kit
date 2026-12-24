@@ -8300,7 +8300,7 @@ def _cmd_teardown(a: argparse.Namespace) -> int:
 
 SHELL_FENCE_RE: re.Pattern[str] = re.compile(r"[ \t]*```[ \t]*([^`\s]*)")
 # `<path>`, `...`: a line to fill in (`sort <in >out` is none: a space before `>`)
-PLACEHOLDER_RE: re.Pattern[str] = re.compile(r"<\w(?:[^<>]*[^<>\s])?>|\.\.\.|…")
+FILL_IN_RE: re.Pattern[str] = re.compile(r"<\w(?:[^<>]*[^<>\s])?>|\.\.\.|…")
 
 
 def _leads_own(line: str) -> bool:
@@ -8364,7 +8364,7 @@ def _guard_notes(text: str, repo: Path) -> list[str]:
                 # prose, output, comments: no program (or cd) comes first
                 if (
                     not words
-                    or PLACEHOLDER_RE.search(line)
+                    or FILL_IN_RE.search(line)
                     or not (words[0] == "cd" or shutil.which(words[0]))
                 ):
                     if "<<" in line or line.endswith("\\"):
