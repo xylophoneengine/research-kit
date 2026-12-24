@@ -6,6 +6,7 @@ A part of the ledger store: ledger.py lists all of them.
 from __future__ import annotations
 
 import argparse
+import os.path
 import posixpath
 import re
 import shutil
@@ -154,24 +155,39 @@ def _head_lines(repo: Path, raw: bytes) -> tuple[int, int | None]:
     return same, same + 1
 
 
+def _asked(repo: Path, path: str, stops: dict[str, bool]) -> str:
+    """What git can be asked instead of `path`: the first folder above it that is a
+    link or a repo of its own (behind one git refuses every path, and with it the
+    whole call), else `path`. `stops`: the folders looked at so far."""
+    parts: list[str] = path.split("/")
+    for n in range(1, len(parts)):
+        up: str = "/".join(parts[:n])
+        if up not in stops:
+            at: str = os.path.join(repo, up)
+            stops[up] = up not in ("", ".", "..") and (
+                os.path.islink(at) or os.path.exists(os.path.join(at, ".git"))
+            )
+        if stops[up]:
+            return up
+    return path
+
+
 def _ignored(repo: Path, refs: list[str]) -> set[str]:
     """Those of `refs` git ignores (`check-ignore`; works for missing files too;
-    tracked files are never ignored). Empty set when git cannot tell."""
-    paths: list[str] = list(dict.fromkeys(refs))
+    tracked files are never ignored; what lies behind an ignored link is). Empty set
+    when git cannot tell."""
+    stops: dict[str, bool] = {}
+    asked: dict[str, str] = {r: _asked(repo, r, stops) for r in refs}
+    paths: list[str] = list(dict.fromkeys(asked.values()))
     if not paths:
         return set()
     res: subprocess.CompletedProcess[bytes] | None = git._git(
         repo, ["check-ignore", "--stdin", "-z"], "\0".join(paths).encode() + b"\0"
     )
-    if res is None:
+    if res is None or res.returncode not in (0, 1):  # 1: none ignored
         return set()
-    if res.returncode not in (0, 1):  # 1: none ignored
-        # one path git cannot take (behind a symlink) fails the call: ask in halves
-        if len(paths) == 1:
-            return set()
-        mid: int = len(paths) // 2
-        return _ignored(repo, paths[:mid]) | _ignored(repo, paths[mid:])
-    return set(res.stdout.decode(errors="replace").split("\0")) - {""}
+    said: set[str] = set(res.stdout.decode(errors="replace").split("\0"))
+    return {r for r, p in asked.items() if p in said}
 
 
 def _waste(ref: str) -> bool:

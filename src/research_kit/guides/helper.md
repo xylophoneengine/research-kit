@@ -16,6 +16,9 @@ nothing, and commits, pushes and installs still go to the lead.
 Each may pipe into grep, head, tail or wc. No
 `cd ... &&` before it, no `>` after it: the script writes its files itself.
 
+Shell lines that a script makes up (random, changed by a program) are never run, only
+judged by the program under test. One such line ended programs of the user.
+
 ## Network
 
 Search and download with a script in a temp folder, started as above. It writes its

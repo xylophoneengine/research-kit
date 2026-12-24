@@ -42,6 +42,7 @@ MODEL: ModuleType = importlib.import_module("research_kit.scripts.ledger_model")
 STATUS: ModuleType = importlib.import_module("research_kit.scripts.ledger_status")
 STORE: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
 GIT: ModuleType = importlib.import_module("research_kit.scripts.ledger_git")
+CHECKS: ModuleType = importlib.import_module("research_kit.scripts.ledger_checks")
 MEND: ModuleType = importlib.import_module("research_kit.scripts.ledger_mend")
 RECORD: ModuleType = importlib.import_module("research_kit.scripts.ledger_record")
 Entry = L.Entry
@@ -14798,6 +14799,38 @@ def test_doctor_path_behind_a_link_keeps_the_ignore_check() -> None:
             p.unlink()
         out: str = doctor(repo)[1]
         assert group(out, L.G_IGNORED_GONE) == ["T-1 build/gone.md"], out
+
+
+def test_many_files_behind_a_link_are_one_question_to_git() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        git(repo, "init", "-q")
+        (repo / "real").mkdir()
+        try:
+            for name in ("data", "link"):
+                (repo / name).symlink_to(repo / "real", target_is_directory=True)
+        except OSError:  # Windows without the right to make links
+            return
+        (repo / ".gitignore").write_text("/data\n")
+        inner: Path = repo / "sub"  # a repo of its own: git refuses its files too
+        inner.mkdir()
+        git(inner, "init", "-q")
+        refs: list[str] = [
+            f"{x}/{i}.md" for x in ("data", "link", "sub") for i in range(9)]
+        calls: list[list[str]] = []
+        real: Callable[..., subprocess.CompletedProcess[bytes] | None] = GIT._git
+
+        def counted(
+            at: Path, args: list[str], data: bytes = b""
+        ) -> subprocess.CompletedProcess[bytes] | None:
+            calls.append(args)
+            return real(at, args, data)
+
+        with mock.patch.object(GIT, "_git", counted):
+            got: set[str] = CHECKS._ignored(repo, refs)
+        # what lies behind an ignored link is ignored with it
+        assert got == {r for r in refs if r.startswith("data/")}, got
+        assert len(calls) == 1, calls
 
 
 def test_commit_files_with_a_git_before_2_31() -> None:
