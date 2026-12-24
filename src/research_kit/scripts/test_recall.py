@@ -1154,6 +1154,10 @@ def test_a_file_typed_in_a_subfolder_is_found() -> None:
         (repo / "README.md").write_text("x\n")
         led(repo, "add", "decision", "readme stays short", "--owner", "user",
             "--desc", "Short.", "--ref", "README.md", sid=S1)
+        (repo / "docs").mkdir(exist_ok=True)
+        (repo / "docs" / "x.md").write_text("x\n")
+        led(repo, "add", "decision", "x stays short", "--owner", "user",
+            "--desc", "Short.", "--ref", "docs/x.md", sid=S1)
         want: str = ok(repo, "inforce", "--file", "src/a.py")
         linked: Path = repo / ".git" / "worktrees" / "w1"  # a worktree, by its files
         linked.mkdir(parents=True)
@@ -1166,6 +1170,11 @@ def test_a_file_typed_in_a_subfolder_is_found() -> None:
             os.chdir(repo / "src")
             assert ok(repo, "inforce", "--file", "a.py") == "file: src/a.py\n" + want
             assert ok(repo, "inforce", "--file", "src/a.py") == want  # from the root
+            # a file here that no rule names, beside one at the root that has a rule
+            (repo / "src" / "docs").mkdir()
+            (repo / "src" / "docs" / "x.md").write_text("x\n")
+            got: str = ok(repo, "inforce", "--file", "docs/x.md")
+            assert "x stays short" in got and "file: src/" not in got, got
             code, out = _run(story._trace_main, ["a.py", "--repo", str(repo)])
             assert code == 0 and out.startswith("src/a.py  named by"), out
             os.chdir(tree)  # its root holds the same paths as the project root

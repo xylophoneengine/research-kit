@@ -1355,12 +1355,13 @@ def _cmd_inforce(a: argparse.Namespace) -> int:
         found: list[Line]
         what: str = " ".join(a.text)
         if a.file is not None:
-            rel: str | None = _rel_path(repo, from_here(repo, a.file))
+            typed: str = from_here(repo, a.file)
+            rel: str | None = _rel_path(repo, typed)
             if rel is None:
                 raise RecallError(f"--file {a.file}: not a path inside the repo")
-            if rel != _rel_path(repo, a.file) and not a.json:
-                print(f"file: {rel}")  # one of that name may lie at the root too
-            found = _about(con, repo, rel)[1]
+            key, found = _about(con, repo, rel)
+            if a.file not in (typed, key) and not a.json:
+                print(f"file: {key}")  # one of that name may lie at the root too
             what = f"--file {rel}"
         elif a.text:
             found = [
