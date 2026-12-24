@@ -765,7 +765,8 @@ def test_no_launchd_job_on_macos() -> None:
 def test_no_signal_to_a_program_outside_on_macos() -> None:  # T-661
     """A command under rk run ends its own children, never a program outside: a
     pkill in it would else reach every program of the user. The one outside here is a
-    sleep of this test, named by its exact pid."""
+    sleep of this test, named by its exact pid. Nor does it cut off a terminal outside
+    (revoke), which ends what reads there: here a terminal this test opened."""
     if sys.platform != "darwin" or not SANDBOXED:
         return
     main, wt, out = worktree()
@@ -778,17 +779,24 @@ def test_no_signal_to_a_program_outside_on_macos() -> None:  # T-661
         "    os.kill(int(sys.argv[1]), signal.SIGTERM)\n"
         "except PermissionError:\n"
         "    print('outside refused')\n"
+        "import ctypes\n"
+        "print('revoke', ctypes.CDLL(None).revoke(sys.argv[2].encode()))\n"
     )
-    outside: subprocess.Popen[bytes] = subprocess.Popen(["/bin/sleep", "60"])
+    outside: subprocess.Popen[bytes] = subprocess.Popen(["/bin/sleep", "600"])
+    ours, theirs = os.openpty()
     try:
         p: subprocess.CompletedProcess[str] = rk_run(
-            ["--", PY, "-c", code, str(outside.pid)], wt
+            ["--", PY, "-c", code, str(outside.pid), os.ttyname(theirs)], wt
         )
-        assert p.stdout.split("\n")[:2] == ["own -15", "outside refused"], p
+        assert p.stdout.split("\n")[:3] == [
+            "own -15", "outside refused", "revoke -1"
+        ], p
         assert outside.poll() is None, "the program outside was ended"
     finally:
         outside.kill()
         outside.wait()
+        os.close(ours)
+        os.close(theirs)
 
 
 def test_refuses_inside_another_macos_sandbox() -> None:

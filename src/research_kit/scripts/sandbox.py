@@ -115,12 +115,13 @@ MACH_ALLOW: tuple[str, ...] = (
 MDNS: str = "/private/var/run/mDNSResponder"  # name lookups: the one way out (D-552)
 # macOS profile: the deny line is sandbox-runtime's allow-by-default one; a signal
 # reaches only what runs in the same sandbox (E-4: a pkill in a test ended the user's
-# programs). Later rules win, so the allows follow their deny and the .git pointer's
-# deny comes last
+# programs); file-revoke would cut off a terminal and end what reads there. Later rules
+# win, so the allows follow their deny and the .git pointer's deny comes last
 PROFILE: str = """(version 1)
 (allow default)
-(deny appleevent-send file-mount job-creation lsopen mach-lookup mach-priv-task-port
-  mach-task-name network* process-info-setcontrol signal system-socket)
+(deny appleevent-send file-mount file-revoke job-creation lsopen mach-lookup
+  mach-priv-task-port mach-task-name network* process-info-setcontrol signal
+  system-socket)
 (deny file-ioctl (regex #"^/dev/bpf"))
 (allow mach-priv-task-port signal (target same-sandbox))
 (allow mach-lookup {mach})
