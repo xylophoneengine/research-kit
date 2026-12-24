@@ -1500,15 +1500,18 @@ def _waste_reads(w: list[str], cmd: str) -> bool:
     does rk run [-C <dir>] -- <words> when those do, and a plain sh -c '<line>' (also
     bash; no other option or word) when _waste_read_only says so of the line. Not when
     the inner shell may read the line otherwise than it stands here: with \\$ (in "..."
-    the outer shell drops the \\, shlex keeps it), or an unprintable character in `cmd`
-    (_words shows hook_shell.HIDE's as separators)."""
+    the outer shell drops the \\, shlex keeps it), an unprintable character in `cmd`
+    (_words shows hook_shell.HIDE's as separators), or &> and $' for sh, which may be
+    dash: there a command follows the &, and \\' ends the quote."""
     if w[:2] == ["rk", "run"]:
         w = w[4:] if w[2:3] == ["-C"] else w[2:]
         if w[:1] != ["--"] or len(w) < 2:
             return False
         w = w[1:]
     if len(w) == 3 and w[0] in ("sh", "bash") and w[1] == "-c":
-        return cmd.isprintable() and "\\$" not in w[2] and _waste_read_only(w[2])
+        odd: tuple[str, ...] = ("\\$", "&>", "$'") if w[0] == "sh" else ("\\$",)
+        return (cmd.isprintable() and not any(x in w[2] for x in odd)
+                and _waste_read_only(w[2]))
     return team._reads(w)
 
 

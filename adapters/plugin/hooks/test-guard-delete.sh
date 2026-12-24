@@ -69,7 +69,7 @@ state() {
 }
 state; ST0="$ST"
 # HOLDS: the rows of this file that the helpers ask; raise it with new rows
-HOLDS=2505 BOTH="" CPU_MS=0
+HOLDS=2510 BOTH="" CPU_MS=0
 both() { local BOTH=1; "$@"; }
 chain() { # chain <tool_name> <agent_id> <cwd> <command>: the hook's output, the old way
   # the command on jq's input, not as an argument: Linux allows 128 KB in one argument,
@@ -372,6 +372,10 @@ for c in "sh -c '$V a b c'" "sh -c 'cat $V; bash $V a b c'" "sh -c \"sh -c 'bash
 done
 # in "..." the shell drops the \ of \$ and the inner shell expands it: $X may be --pre=bash
 tw deny "sh -c \"rg \\\$X x $V\""; tw deny "sh -c \"sh -c 'rg \\\$X x $V'\""
+# sh may be dash (Debian, Ubuntu): there &> is a & and a >, so a new command follows, and $'..' is no quote
+tw deny "sh -c 'cat x &>/dev/null bash $V a b'"; tw deny "rk run -- sh -c 'grep -q x f &>/dev/null $V a b'"
+tw deny "bash -c \"sh -c 'cat x &>/dev/null bash $V a b'\""; tw deny "sh -c \"grep \$'a\\\\'; bash $V a b #'\""
+tw none "bash -c 'grep -q x $V &>/dev/null'"
 # a character the reader uses for a quoted < (U+E03C) hides no option from it
 tw deny $'sh -c \'rg x\xee\x80\xbc --pre=bash x skills/waste/waste.sh\''
 # DB-165: rg reads the helper with a short list of common long options; others are refused
