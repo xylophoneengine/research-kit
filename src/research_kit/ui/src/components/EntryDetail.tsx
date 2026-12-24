@@ -551,12 +551,12 @@ export function EntryDetail({
         {e.extra.imported === true && <Badge variant="outline">imported</Badge>}
         {/* this browser tab, so Back works: the pane stays as it is, with a typed draft (T-546) */}
         {(over ? route.trace : route.root) === e.id ? (
-          <Button variant="outline" size="sm" disabled>
+          <Button size="sm" disabled>
             <SearchIcon />
             trace
           </Button>
         ) : (
-          <Button asChild variant="outline" size="sm">
+          <Button asChild size="sm">
             <a href={traceHref(e.id)} title="what this came from and what followed from it, as a chart">
               <SearchIcon />
               trace

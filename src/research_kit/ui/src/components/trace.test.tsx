@@ -785,7 +785,7 @@ describe("one selection for chart and time line, one origin (D-712)", () => {
     const v = await open("#/trace?root=DB-293&e=T-4");
     const link = v.getByRole("link", { name: "trace" });
     expect(link.getAttribute("href")).toBe("#/trace?root=T-4&e=T-4");
-    expect(link.getAttribute("data-variant")).toBe("outline");
+    expect(link.getAttribute("data-variant")).toBe("default");
     expect(link.querySelector("svg.lucide-search")).toBeTruthy();
     await follow(card(v, "DB-293"));
     expect(v.queryByRole("link", { name: "trace" })).toBeNull();
