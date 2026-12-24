@@ -179,7 +179,11 @@ async function start(sessions = {}, dir = folder("repo")) {
     return () => rmSync(join(fake, `${event}.hold`));
   };
   f.called = async (event, times) => { // until the event was called that often
-    while (f.calls().filter((c) => c.event === event).length < times) await pause(5);
+    const end = Date.now() + 60000; // or node never ends, and the gate shows nothing
+    while (f.calls().filter((c) => c.event === event).length < times) {
+      assert.ok(Date.now() < end, `${event} was not called ${times} times`);
+      await pause(5);
+    }
   };
   // the turn's texts as the session's next request has them, "" for no entry
   f.notes = (sid = LEAD) => f.entries.get(`${sid}/${NOTES}`) ?? "";
