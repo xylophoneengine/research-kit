@@ -320,13 +320,7 @@ def test_the_brief_passes_rk_brief_check() -> None:
         )
         assert p.returncode == 0, (harness, p.stdout)
         assert text.count("\nTASK: ") == 1 and "T-2" not in text.split("NOT IN")[0]
-        # no note on the brief's own lines; only the task's CHECK, which the guard
-        # refuses, may get one
-        assert all(
-            x.startswith(NOTED + "`python3 -m unittest`")
-            for x in p.stdout.splitlines()
-            if x.startswith("note: ")
-        ), (harness, p.stdout)
+        assert "\nnote: " not in f"\n{p.stdout}", (harness, p.stdout)
 
 
 # ---- the warning about commands the guard would refuse (T-604) ----------------------

@@ -66,7 +66,7 @@ state() {
 }
 state; ST0="$ST"
 # HOLDS: the rows of this file that the helpers ask; raise it with new rows
-HOLDS=2526 BOTH="" CPU_MS=0
+HOLDS=2533 BOTH="" CPU_MS=0
 both() { local BOTH=1; "$@"; }
 chain() { # chain <tool_name> <agent_id> <cwd> <command>: the hook's output, the old way
   # the command on jq's input, not as an argument: Linux allows 128 KB in one argument,
@@ -1285,6 +1285,7 @@ done
 for c in 'bash /w/plugins/research-kit/hooks/test-guard-delete.sh' '/bin/bash hooks/test-ledger-guard.sh' 'sh test-x.sh' \
   'python3 -I /w/scenarios/test_scenarios.py' '/usr/bin/python3 -I -B /w/scripts/test_rk.py' \
   'RK_INDEX_DIR=/tmp/s/idx python3 -I /w/scripts/test_rk.py' 'pytest -q tests' 'python3 -m pytest -k x' 'npm test' \
+  'python3 -m unittest' 'python3 -I -m unittest discover -s tests 2>&1 | tail -3' \
   'rk list' 'rk add task "x" --desc "y"' 'python3 /tmp/s/probe.py' 'bash /tmp/s/p.sh' 'node /tmp/s/p.js' "sh $S/p.sh"; do
   tm none "$c"
 done
@@ -1310,6 +1311,8 @@ for c in 'rk show D-489; ls /w/pm/worktrees/' 'python3 -I /w/scripts/test_openco
   'rk list | sh' 'python3 -I /w/scripts/test_rk.py | sort -o /w/x' 'rk list | grep $HOME' \
   'python3 -I /w/scripts/test_rk.py > /w/out.txt | tail' 'rk list | head && ls' \
   'rk list | uniq a /w/out' 'rk list | uniq -- a' 'rk list | sort --compress-program=sh' \
+  'python3 -m unittest; ls /w/x | sh' 'cd /w && python3 -m unittest' 'python3 -m unittest > /w/log' \
+  'python3 -m unittestx' 'python3 -m http.server' \
   'rk list | sort -T /w'; do  # crit1 M1: a filter's write options
   tm deny "$c"
 done

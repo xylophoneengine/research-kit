@@ -753,9 +753,9 @@ def _team_xargs(w: list[str], m: list[str]) -> bool:
 
 def _team_pass(m: list[str], repo: str) -> bool:
     """D-292 forms (one simple command, masked words): bash|sh <path>/test-*.sh,
-    python3 [-I] [-B] <path>/test_*.py, pytest, python3 -m pytest, npm test, any rk
-    command, python3 / bash / sh / node on a script under a temp folder. rk run only
-    without VAR= words (crit1 M3: the unsandboxed rk would read them, PYTHONPATH,
+    python3 [-I] [-B] <path>/test_*.py, pytest, python3 -m pytest|unittest, npm test,
+    any rk command, python3 / bash / sh / node on a script under a temp folder. rk run
+    only without VAR= words (crit1 M3: the unsandboxed rk would read them, PYTHONPATH,
     LD_PRELOAD), and every word before its -- (-C: DB-277, --who: DB-287) one the
     shell does not expand."""
     assigned: bool = False
@@ -777,7 +777,7 @@ def _team_pass(m: list[str], repo: str) -> bool:
     if hook_shell.PY.fullmatch(n):
         while i < len(a) and re.fullmatch(r"-[IB]+", a[i]):
             i += 1
-        if a[i:i + 2] == ["-m", "pytest"]:
+        if a[i:i + 2] in (["-m", "pytest"], ["-m", "unittest"]):
             return True
         pat: str = "test_*.py"
     elif n in ("bash", "sh"):

@@ -9,7 +9,8 @@ nothing, and commits, pushes and installs still go to the lead.
 ## Run it yourself, one plain line
 
 - one command that only reads, or that writes only to a temp folder;
-- one test run (`pytest`, `npm test`, `python3 test_x.py`, `bash test-x.sh`);
+- one test run (`pytest`, `python3 -m unittest`, `npm test`, `python3 test_x.py`,
+  `bash test-x.sh`);
 - one `rk` command;
 - a script in a temp folder: `python3 <temp folder>/x.py`.
 
