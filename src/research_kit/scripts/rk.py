@@ -26,7 +26,7 @@ Usage:
 Every command takes --who NAME after its name (note add, inbox take and inbox
 dismiss: after that word); one that logs nothing ignores it, but rk browser goes by it.
 
-Ledger store (pm/ledger.jsonl, see ledger.py; every command of this part but browser,
+Ledger store (pm/ledger.jsonl; every command of this part but browser,
 caps, guide, handoff and run takes --repo DIR; every ID argument also takes a label
 (form <stage code>/<item>, e.g. 03b/W4, the / is required) or a stage code such as
 03b; receipts print the real ID; an add receipt ends with "(stage S-n)" or
@@ -329,7 +329,7 @@ Hooks (the plugin's hooks run these; exit 0, nothing outside a ledger repo):
       find, search, inforce TEXT or --file, trace or story)
   rk hook start|pre-compact|post-compact|prompt|pre-tool|subagent-start|subagent-stop
       [vibe] < hook input JSON
-      (the hooks' rules, hook.py; the plugin's launcher calls it for every
+      (the hooks' rules; the plugin's launcher calls it for every
       hook event, under Mistral Vibe with the second word vibe: its input and
       answers have their own form; exit 2 for an unknown event or second word)
   rk --version   (prints "rk <version>")
