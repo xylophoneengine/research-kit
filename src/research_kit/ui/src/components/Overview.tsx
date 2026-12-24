@@ -11,7 +11,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { ROW, Rows, TEXT_BUTTON, useCut } from "@/components/Rows";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
-import { byId, fmtTs, narrowed, nat, shownStatus, STATUSES, type Ledger } from "@/lib/ledger";
+import { byId, fmtTs, narrowed, nat, parseRoute, shownStatus, STATUSES, type Ledger } from "@/lib/ledger";
 import {
   byWho, chapters, count, fetchStory, fetchThread, flip, found, gist, KIND_WORD, kindOn, KINDS, kinds,
   NOT_RECORDED, postVisit, releaseSpan, shownItems, tells, unrecorded, warnings, window_, words,
@@ -868,11 +868,77 @@ function Stages({ data, ledger, ids }: { data: Story; ledger: Ledger; ids: Set<s
   );
 }
 
+// When the page gets another width (the detail pane opens or closes, its divider or the window is
+// dragged) it may change between one column and two, and its text wraps anew. What one was
+// looking at stays at its height: the clicked line, else the topmost line of the stages in view.
+// Where it stood has to be known before the change, so it is noted at each scroll, size change
+// and click. The observer runs before the page is painted: nothing jumps. A page that is not
+// scrolled stays at its top, unless a line was clicked. After a change of the columns the entry
+// that is open in the pane is in view, if the page has a line of it.
+type Place = { el: Element; top: number };
+const topOf = (el: Element): number => el.getBoundingClientRect().top;
+const barEnd = (page: Element): number => page.querySelector("[data-bar]")?.getBoundingClientRect().bottom ?? 0;
+function showOpen(page: Element, scroller: Element): void {
+  const id = parseRoute(location.hash).e;
+  if (!id) return;
+  const lines = [...page.querySelectorAll("a[href^='#']")].filter((a) => {
+    const to = parseRoute(a.getAttribute("href") ?? ""); // other links only carry the open entry along
+    return to.e === id && to.tab === "overview" && !to.trace;
+  });
+  const { top, bottom } = scroller.getBoundingClientRect();
+  const inView = (a: Element): boolean =>
+    topOf(a) >= (a.closest("[data-stages]") ? barEnd(page) : top) && a.getBoundingClientRect().bottom <= bottom;
+  if (lines.some(inView)) return;
+  const off = (a: Element): number => Math.abs(topOf(a) - (top + bottom) / 2);
+  lines.sort((a, b) => off(a) - off(b))[0]?.scrollIntoView({ block: "center" });
+}
+function keepPlace(page: HTMLDivElement): () => void {
+  const scroller = page.parentElement;
+  const grid = page.querySelector("[data-columns]");
+  if (!scroller || !grid || typeof ResizeObserver === "undefined") return () => {}; // jsdom has none
+  let width = 0;
+  let columns = 0;
+  let clicked: Place | undefined;
+  let seen: Place | undefined;
+  const note = (): void => {
+    clicked = undefined;
+    const bar = barEnd(page);
+    const el =
+      scroller.scrollTop > 0
+        ? [...page.querySelectorAll("[data-stages] :is(h3,h4,dt,tr,li,p)")].find((x) => x.getBoundingClientRect().bottom > bar)
+        : undefined;
+    seen = el && { el, top: topOf(el) };
+  };
+  const click = (ev: Event): void => {
+    const el = ev.target as Element;
+    clicked = { el, top: topOf(el) };
+  };
+  const sized = new ResizeObserver(() => {
+    // in two columns the strip does not move with the page: no line of it can be held there
+    const now = getComputedStyle(grid).gridTemplateColumns.split(" ").length;
+    const held = now > 1 && !clicked?.el.closest("[data-stages]") ? seen : (clicked ?? seen);
+    if (width > 0 && page.clientWidth !== width && held?.el.isConnected) scroller.scrollTop += topOf(held.el) - held.top;
+    if (width > 0 && now !== columns) showOpen(page, scroller);
+    width = page.clientWidth;
+    columns = now;
+    note();
+  });
+  sized.observe(page);
+  scroller.addEventListener("scroll", note, { passive: true });
+  page.addEventListener("click", click, true);
+  return () => {
+    sized.disconnect();
+    scroller.removeEventListener("scroll", note);
+    page.removeEventListener("click", click, true);
+  };
+}
+
 // The whole width carries something: one column, the strip first, or from 88rem on (then each
 // column has the 42rem that a list needs to stand as a table) the stages left and the strip
 // right. There the strip stays in view beside the stages and scrolls by itself: 5rem are the
 // app's header and the space above and below it. The outer box keeps the height that `hold`
-// gives it, and in two columns the inner one fills it, else the strip would lose its hold.
+// gives it, and in two columns the grid fills it, else the strip would lose its hold; an error
+// stands above the grid, or it would get a part of that height.
 export function Overview({ ledger, ids }: { ledger: Ledger; ids: Set<string> }) {
   const { data, error, reload } = useStory(ledger);
   const failed = error && <LoadError what="the overview" error={error} retry={() => void reload()} />;
@@ -884,9 +950,12 @@ export function Overview({ ledger, ids }: { ledger: Ledger; ids: Set<string> }) 
     );
   }
   return (
-    <div data-overview className="@container grid grid-cols-1 p-4">
-      <div className="grid grid-cols-1 content-start gap-6 @min-[88rem]:grid-cols-2 @min-[88rem]:content-stretch">
-        {failed && <div className="col-span-full">{failed}</div>}
+    <div ref={keepPlace} data-overview className="@container flex flex-col gap-6 p-4">
+      {failed}
+      <div
+        data-columns
+        className="grid grow grid-cols-1 content-start gap-6 @min-[88rem]:grid-cols-2 @min-[88rem]:content-stretch"
+      >
         <div className="@container @min-[88rem]:sticky @min-[88rem]:top-4 @min-[88rem]:order-last @min-[88rem]:max-h-[calc(100vh-5rem)] @min-[88rem]:self-start @min-[88rem]:overflow-y-auto">
           <StripView s={data.strip} ids={ids} now={new Date()} />
         </div>

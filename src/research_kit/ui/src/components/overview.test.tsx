@@ -81,6 +81,75 @@ const links = (el: Element): (string | null)[] => [...el.querySelectorAll("a")].
 const posts = (): number => server.calls["/api/visit"] ?? 0;
 const stories = (): string[] => server.log.filter((p) => p.startsWith("/api/story"));
 
+describe("one column or two (T-688)", () => {
+  // jsdom has no layout: the test says where a line stands, how wide the page is and its columns
+  test("another width leaves the clicked line, else the topmost one in view, at its height", async () => {
+    let resized = (): void => {};
+    vi.stubGlobal("ResizeObserver", class {
+      cb: () => void;
+      constructor(cb: () => void) {
+        this.cb = cb;
+      }
+      observe(el: Element): void {
+        if (el.hasAttribute("data-overview")) resized = this.cb;
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    });
+    server.story = story({ stages: [block("S-10"), block("S-11")] });
+    const v = await open();
+    const get = (sel: string): HTMLElement => v.container.querySelector<HTMLElement>(sel) ?? expect.fail(sel);
+    const scroller = get("[data-overview]").parentElement as HTMLElement;
+    let shift = 0; // how far the strip above pushes the stages down
+    const at = (el: Element, y: number): void => {
+      el.getBoundingClientRect = () => new DOMRect(0, y + shift - scroller.scrollTop, 100, 20);
+    };
+    scroller.getBoundingClientRect = () => new DOMRect(0, 0, 100, 1000);
+    at(get('[data-chapter="S-11"] h3'), 950);
+    at(get('[data-chapter="S-10"] h3'), 1400);
+    const link = get('[data-chapter="S-10"] a');
+    at(link, 1450);
+    const shown: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element): void {
+      shown.push(this);
+    };
+    const layout = (columns: number, width = columns * 1000): void => {
+      Object.defineProperty(get("[data-overview]"), "clientWidth", { configurable: true, value: width });
+      get("[data-columns]").style.gridTemplateColumns = Array(columns).fill("1px").join(" ");
+      shift = columns === 1 ? 1800 - width : 0; // a wider strip is lower
+      resized();
+    };
+    const scroll = (y: number): void => {
+      scroller.scrollTop = y;
+      fireEvent.scroll(scroller);
+    };
+    layout(2);
+    expect(scroller.scrollTop).toBe(0);
+    layout(1); // not scrolled, nothing clicked: the page stays at its top
+    expect(scroller.scrollTop).toBe(0);
+    layout(2);
+    scroll(900);
+    layout(1); // the pane opened by the keyboard, say
+    expect(scroller.scrollTop).toBe(1700);
+    layout(1, 1100); // the divider: still one column
+    expect(scroller.scrollTop).toBe(1600);
+    layout(1, 1100); // the page got longer or shorter only
+    expect(scroller.scrollTop).toBe(1600);
+    layout(2);
+    expect(scroller.scrollTop).toBe(900);
+    scroll(600);
+    await click(link); // it opens in the pane
+    layout(1);
+    expect(scroller.scrollTop).toBe(1400);
+    expect(shown).toEqual([]); // it stayed in view
+    scroll(9000); // read on far away from it, then the divider is dragged
+    layout(1, 1100);
+    expect(shown).toEqual([]); // the same columns: nothing moves
+    layout(2);
+    expect(shown).toEqual([link]);
+  });
+});
+
 describe("the strip", () => {
   test("an empty address opens it: what we were on, what happened, the next step, what waits", async () => {
     server.story = story({
