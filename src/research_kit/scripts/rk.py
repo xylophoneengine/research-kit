@@ -419,7 +419,7 @@ def _tell(repo: Path | None, argv: list[str]) -> None:
     """On stderr what changed the numbers of entries, on whichever computer: once on
     each (core.merge.untold). Not by an rk that a hook started (RK_HOOK_CALL)."""
     if repo is None or os.environ.get("RK_HOOK_CALL") or argv[0] in SESSION_COMMANDS:
-        core.store.MENDED.clear()
+        core.store.REPAIRS.take()
         return
     said: dict[str, str] = core.merge.untold(repo)
     if said:
@@ -690,16 +690,15 @@ def main() -> int:
     argv: list[str] = sys.argv[1:]
     if argv[:1] == ["hook"]:
         return RUN["hook"](_drop_who(argv))
-    outer: bool = not core.store.REPAIR  # not a command that runs within another
+    outer: bool = core.store.REPAIRS.start()  # not a command that runs within another
     repo: Path | None = None
-    if outer and argv and argv[0] not in UNTOLD_BY:
-        repo = _ledger_repo(argv)
-    core.store.REPAIR = True
     try:
+        if outer and argv and argv[0] not in UNTOLD_BY:
+            repo = _ledger_repo(argv)
         return _main(repo)
     finally:
         if outer:
-            core.store.REPAIR = False
+            core.store.REPAIRS.stop()
             _tell(repo, argv)
 
 
@@ -712,7 +711,7 @@ def _main(joins: Path | None) -> int:
         return 0
     _vibe_session_env()
     if joins is not None:
-        core.store.MENDED.extend(core.merge.join_copies(joins))
+        core.store.REPAIRS.keep(core.merge.join_copies(joins))
     if len(sys.argv) > 1 and sys.argv[1] in RUN:
         return RUN[sys.argv[1]](sys.argv[1:])
     a: argparse.Namespace = _parser().parse_args()

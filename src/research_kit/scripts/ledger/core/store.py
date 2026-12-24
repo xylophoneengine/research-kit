@@ -41,10 +41,42 @@ REPLACED: str = (
     f"{ledger.constants.LEDGER_REL} was replaced meanwhile (by git or a sync service): "
     "nothing was written; run the command again"
 )
-# rk.py's main sets it: then what reads or writes the ledger first repairs double
-# numbers (`mended`, `append`) and leaves the receipts in MENDED for `untold`
-REPAIR: bool = False
-MENDED: list[str] = []
+
+
+class Repairs:
+    """Whether what reads or writes the ledger first repairs double numbers (`mended`,
+    `append`), and the receipts of that which the user has yet to be told. It is on
+    while rk.py's main runs a command. The process has one, REPAIRS, and no function
+    takes it as an argument: `load` has dozens of callers that know nothing of repairs,
+    and rk's own threads (the viewer, a hook's lookup) must repair too."""
+
+    def __init__(self) -> None:
+        """Off, with nothing to tell."""
+        self.on: bool = False
+        self._said: list[str] = []
+
+    def start(self) -> bool:
+        """Switches it on; False when it was on, for a command within another."""
+        first: bool = not self.on
+        self.on = True
+        return first
+
+    def stop(self) -> None:
+        """Switches it off; the receipts stay until `take`."""
+        self.on = False
+
+    def keep(self, said: list[str]) -> None:
+        """Keeps the receipts `said` until `take`."""
+        self._said.extend(said)
+
+    def take(self) -> list[str]:
+        """The receipts, each handed out once."""
+        said: list[str] = self._said[:]
+        self._said.clear()
+        return said
+
+
+REPAIRS: Repairs = Repairs()
 
 
 # ---- reading ------------------------------------------------------------------------
@@ -121,14 +153,14 @@ def repair_double(repo: Path, who: str) -> list[str]:
 
 
 def mended(repo: Path, events: list[core.model.Line]) -> bool:
-    """Under rk (REPAIR), when `events`, just read, hold a number twice: repairs that
-    (MENDED gets the receipts). True: read the ledger again. A ledger that cannot be
-    written stays as it is, and the double number is the error it was."""
+    """Under rk (REPAIRS.on), when `events`, just read, hold a number twice: repairs
+    that (REPAIRS keeps the receipts). True: read the ledger again. A ledger that cannot
+    be written stays as it is, and the double number is the error it was."""
     ids: list[str] = [str(ev.get("id")) for _, ev in events if ev.get("ev") == "add"]
-    if not REPAIR or len(ids) == len(set(ids)):
+    if not REPAIRS.on or len(ids) == len(set(ids)):
         return False
     try:
-        MENDED.extend(repair_double(repo, "rk"))
+        REPAIRS.keep(repair_double(repo, "rk"))
     except OSError:
         return False
     return True
@@ -444,8 +476,8 @@ def _fitted(raw: bytes, own: list[bytes]) -> tuple[bytes, list[str], core.model.
 def _put_back(repo: Path, data: bytes) -> bool:
     """Writes those lines of `data` that the ledger does not hold, since another file
     was put in its place; False when it holds them all. An entry whose number is taken
-    there gets another one (MENDED has the receipt). LedgerError, and nothing written,
-    when the lines do not fit there (`_fitted`)."""
+    there gets another one (REPAIRS keeps the receipt). LedgerError, and nothing
+    written, when the lines do not fit there (`_fitted`)."""
     with _open_ledger(repo) as fh:
         try:
             fh.seek(0)
@@ -455,7 +487,7 @@ def _put_back(repo: Path, data: bytes) -> bool:
                 return False
             both, said, state = _fitted(raw, own)
             _write_whole(fh, both[len(raw):])
-            MENDED.extend(said)
+            REPAIRS.keep(said)
             _to_disk(fh)
             core.status.write_status(repo, state, after_write=True)
         finally:
@@ -571,10 +603,10 @@ class _Write:
         try:
             return self._fold()
         except core.model.DuplicateId:
-            if not REPAIR:
+            if not REPAIRS.on:
                 raise
             self.raw, said = _mend(fh, self.raw, "rk")
-            MENDED.extend(said)
+            REPAIRS.keep(said)
             return self._fold()
 
     def _fold(self) -> core.model.State:
@@ -605,7 +637,7 @@ class _Write:
         else:  # replaced since it was read: `build` does not run twice
             _put_back(self.repo, self.data)
             self.written = True
-        if REPAIR:  # under rk, which tells when they are gone (`_untold_gone`)
+        if REPAIRS.on:  # under rk, which tells when they are gone (`_untold_gone`)
             _wrote(self.repo, self.raw, self.data)
         self.sure = _is_file(fh, self.path) and not _git_at_work(self.repo)
         return after

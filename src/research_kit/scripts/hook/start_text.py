@@ -22,7 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from research_kit.scripts import constants, harness, hook
-from research_kit.scripts.ledger import core
+from research_kit.scripts.ledger import core, search
 
 COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # rk.py dispatches them
 RECALL_WAIT: float = 3.0  # seconds rk waits for recall; then it says nothing
@@ -85,24 +85,22 @@ class Lookup(threading.Thread):
     without it. `text` stays None when nothing came back (failure, too slow)."""
 
     def __init__(self, func: str, given: tuple[object, ...]) -> None:
-        """Will call hook_texts.<func>(*given)."""
+        """Will call hook_texts.<func>(*given, later=shown)."""
         super().__init__(daemon=True)
         self.func: str = func
         self.given: tuple[object, ...] = given
         self.text: object = None
-        self.confirm: object = None  # of the module this call loaded
+        self.shown: search.hook_texts.Shown | None = None  # None until `run` loads it
 
     def run(self) -> None:
         """Makes the call; whatever it raises, SystemExit and KeyboardInterrupt too,
         only leaves `text` at None."""
         try:
-            # here: loading it may fail or hang
-            from research_kit.scripts.ledger import search
-
-            search.hook_texts.DEFER = True
-            getattr(search.hook_texts, "PENDING", []).clear()  # a stub recall has none
-            self.confirm = getattr(search.hook_texts, "confirm", None)
-            self.text = getattr(search.hook_texts, self.func)(*self.given)
+            # the first use loads hook_texts.py: here, since that may fail or hang
+            self.shown = search.hook_texts.Shown()
+            self.text = getattr(search.hook_texts, self.func)(
+                *self.given, later=self.shown
+            )
         except BaseException:  # noqa: BLE001 - recall never fails rk (R12)
             pass
 
@@ -134,7 +132,7 @@ def _recall(func: str, budget: int, *args: object) -> tuple[str, Confirm | None]
         return "", None
     text: str = _fit(call.text, budget)
     whole: bool = text == call.text.rstrip("\n")  # only a text printed whole counts
-    return text, call.confirm if whole and callable(call.confirm) else None
+    return text, call.shown.mark if whole and call.shown is not None else None
 
 
 def _confirm(confirm: Confirm | None) -> None:

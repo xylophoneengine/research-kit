@@ -40,11 +40,6 @@ GATE_TITLE: int = 4  # matched title words that are a strong match, rare or not
 RARE_SHARE: int = 40
 RARE_MIN: int = 4
 REPOINT_S: int = 30 * 60  # a file pointer names a pinned decision again after this
-# What a hook function showed is marked in the index at once, or (DEFER, set by
-# the hook that waits for it) only when the hook calls `confirm()` after it has
-# the text: a call that outlives the hook's wait marks nothing (DB-131).
-DEFER: bool = False
-PENDING: list[tuple[Path, str, list[str]]] = []  # (repo, sid, keys) not yet marked
 # a session's turn in the same table (D-640): the user wrote, the session searched the
 # ledger since, a question was stopped since. Like every mark, gone after a compaction
 TURN: str = "turn"
@@ -90,24 +85,35 @@ def _silent(fn: Callable[..., str]) -> Callable[..., str]:
     return run
 
 
-def _mark(con: sqlite3.Connection, repo: Path, sid: str, keys: list[str]) -> None:
-    """Mark `keys` as shown to `sid` now, or (DEFER) when `confirm()` is called."""
-    if DEFER:
-        PENDING.append((repo, sid, keys))
-    else:
+class Shown:
+    """What one call of a hook function showed and nobody has marked yet. The hook hands
+    a new one to the function as `later`, and calls `mark` after it has written the text
+    out: a call that outlives the hook's wait marks nothing (DB-131)."""
+
+    def __init__(self) -> None:
+        """Nothing is shown yet."""
+        self.left: list[tuple[Path, str, list[str]]] = []  # (repo, sid, keys)
+
+    def mark(self) -> None:
+        """Marks it in the index, once; never raises."""
+        while self.left:
+            repo, sid, keys = self.left.pop(0)
+            try:
+                with search.lookup._Opened(repo, sync=False) as con:
+                    search.index.mark_shown(con, sid, keys)
+            except Exception:  # noqa: BLE001 - a lost mark only repeats a pointer
+                pass
+
+
+def _mark(
+    con: sqlite3.Connection, repo: Path, sid: str, keys: list[str], later: Shown | None
+) -> None:
+    """Marks `keys` as shown to `sid`: at once, or with `later` when its `mark` is
+    called."""
+    if later is None:
         search.index.mark_shown(con, sid, keys)
-
-
-def confirm() -> None:
-    """Mark what the last hook call returned as shown (DEFER); never raises."""
-    todo: list[tuple[Path, str, list[str]]] = PENDING[:]
-    PENDING.clear()
-    for repo, sid, keys in todo:
-        try:
-            with search.lookup._Opened(repo, sync=False) as con:
-                search.index.mark_shown(con, sid, keys)
-        except Exception:  # noqa: BLE001 - a lost mark only repeats a pointer
-            pass
+    else:
+        later.left.append((repo, sid, keys))
 
 
 def _forgetful(con: sqlite3.Connection) -> bool:
@@ -148,11 +154,13 @@ def _own_decisions(
 
 
 @_silent
-def session_block(repo: Path, sid: str, mode: str, budget: int) -> str:
+def session_block(
+    repo: Path, sid: str, mode: str, budget: int, later: Shown | None = None
+) -> str:
     """Focus, (after a compaction) the session's own decisions, the brief and one
     line of lookup commands, within `budget` characters. `mode`: 'start',
     'clear' or 'compact'; the last two forget what this session was shown.
-    Returns '' for "say nothing" and never raises."""
+    `later`: as in `_mark`. Returns '' for "say nothing" and never raises."""
     if budget < MIN_BLOCK:
         return ""
     with search.lookup._Opened(repo) as con:
@@ -181,23 +189,26 @@ def session_block(repo: Path, sid: str, mode: str, budget: int) -> str:
             return ""
         if sid:
             keys: list[str] = [f"e:{i}" for i in dict.fromkeys([*own, *named])]
-            _mark(con, repo, sid, [*keys, "focus"])
+            _mark(con, repo, sid, [*keys, "focus"], later)
         return out
 
 
 # ---- hooks: a question waits for a search -------------------------------------------
 
 
-def prompt_pointers(repo: Path, sid: str, text: str, budget: int) -> str:
+def prompt_pointers(
+    repo: Path, sid: str, text: str, budget: int, later: Shown | None = None
+) -> str:
     """The user wrote `text`: a new turn, and the `pointers` for it ('' for a text
     that is too short)."""
     note_turn(repo, sid)
-    return pointers(repo, sid, text, "prompt", budget)
+    return pointers(repo, sid, text, "prompt", budget, later)
 
 
-def ask_first(repo: Path, sid: str, budget: int) -> str:
+def ask_first(repo: Path, sid: str, budget: int, later: Shown | None = None) -> str:
     """ASK_FIRST when a question to the user has to wait for a search (`may_ask`),
-    else ''. `budget`: as every hook function; the text is shorter."""
+    else ''. `budget` and `later`: as every hook function; the text is shorter, and
+    the stop is noted at once."""
     return "" if may_ask(repo, sid) else ASK_FIRST
 
 
@@ -331,12 +342,12 @@ def _point(
 @_silent
 def pointers(
     repo: Path, sid: str, text: str, kind: str = "prompt",
-    budget: int = POINTER_BUDGET,
+    budget: int = POINTER_BUDGET, later: Shown | None = None,
 ) -> str:
     """At most three decisions in force that the words of a prompt (`kind`
     'prompt', the only one) point at (`_Gate`), best match first, none twice in a
     session. A pinned one is marked `[pin]` and treated like the others (D-640).
-    Returns '' for "say nothing" and never raises."""
+    `later`: as in `_mark`. Returns '' for "say nothing" and never raises."""
     text = text.strip()[:TEXT_READ]
     if not sid or kind not in POINTER_HEADS:
         return ""
@@ -366,7 +377,7 @@ def pointers(
         ])
         if not keys:
             return ""
-        _mark(con, repo, sid, keys)
+        _mark(con, repo, sid, keys, later)
         return block.text()
 
 
@@ -441,11 +452,15 @@ def _untold(
 
 
 @_silent
-def file_pointers(repo: Path, sid: str, path: str, budget: int = FILE_BUDGET) -> str:
+def file_pointers(
+    repo: Path, sid: str, path: str, budget: int = FILE_BUDGET,
+    later: Shown | None = None,
+) -> str:
     """The decisions in force about `path` (repo-relative, or absolute inside
     the repo), once per file and session, at most three: those that name the
     file, then pinned ones (marked `[pin]`) that an entry naming the file links
-    (`_of_the_file`). Returns '' for "say nothing" and never raises."""
+    (`_of_the_file`). `later`: as in `_mark`. Returns '' for "say nothing" and never
+    raises."""
     if not sid or _recall_off(repo):
         return ""
     rel: str | None = search.lookup._rel_path(repo, path)
@@ -466,5 +481,5 @@ def file_pointers(repo: Path, sid: str, path: str, budget: int = FILE_BUDGET) ->
             f": {search.lookup.clip(h.title, search.lookup.ALL)}"
             f"{claims.remark(h.id, h.pin)}" for h in new
         ])
-        _mark(con, repo, sid, [key, *keys])
+        _mark(con, repo, sid, [key, *keys], later)
         return block.text() if keys else ""

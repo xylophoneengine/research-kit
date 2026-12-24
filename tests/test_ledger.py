@@ -13246,12 +13246,12 @@ def test_every_reader_repairs() -> None:
     with tempfile.TemporaryDirectory() as d:  # the viewer, as `rk ui` runs it
         repo = new_repo(Path(d))
         write_lines(repo, *double)
-        STORE.REPAIR = True
+        STORE.REPAIRS.start()
         try:
             entries: list[dict[str, Any]] = ui.payload(repo)["entries"]
         finally:
-            STORE.REPAIR = False
-            STORE.MENDED.clear()
+            STORE.REPAIRS.stop()
+            STORE.REPAIRS.take()
         assert [(e["id"], e["title"]) for e in entries] == [
             ("T-1", "first task"), ("T-2", "second task")
         ], entries

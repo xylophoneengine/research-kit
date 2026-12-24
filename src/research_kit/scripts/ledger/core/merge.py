@@ -32,12 +32,11 @@ SETTLE_S: float = 3.0  # a file that changed later than this may still be writte
 
 def untold(repo: Path) -> dict[str, str]:
     """What the user of this computer does not know yet of numbers that changed, line
-    -> the key `told` keeps: the receipts of the repairs of this run (MENDED, taken
-    out; key ""), then what `join_copies` did or left alone, lines that are gone
+    -> the key `told` keeps: the receipts of the repairs of this run (REPAIRS,
+    taken out; key ""), then what `join_copies` did or left alone, lines that are gone
     (`_untold_gone`), and the numbers of the last days (`_untold_moves`). A ledger
     that cannot be read: only what is known without it."""
-    out: dict[str, str] = dict.fromkeys(core.store.MENDED, "")
-    core.store.MENDED.clear()
+    out: dict[str, str] = dict.fromkeys(core.store.REPAIRS.take(), "")
     path: Path | None = core.store._told_file(repo)
     kept: set[str] = set(core.store._told_keys(path)) if path else set()
     out.update((k[len(LATER):], k) for k in sorted(kept) if k.startswith(LATER))

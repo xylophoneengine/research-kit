@@ -52,15 +52,14 @@ if M == "slowimport":
     time.sleep(30)
 
 
-DEFER: bool = False  # the hook sets it: marks wait for confirm()
-PENDING: list[object] = []
+class Shown:
+    given: bool = False  # the hook gave it to the function: marks wait for mark()
 
-
-def confirm() -> None:
-    p: str = os.environ.get("RECALL_CONFIRM", "")
-    if p:
-        with open(p, "a", encoding="utf-8") as f:
-            f.write(f"confirm {DEFER}\n")
+    def mark(self) -> None:
+        p: str = os.environ.get("RECALL_CONFIRM", "")
+        if p:
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(f"confirm {self.given}\n")
 
 
 def _log(*a: object) -> None:
@@ -99,7 +98,10 @@ def _ret(text: str) -> object:
     return text
 
 
-def session_block(repo: Path, sid: str, mode: str, budget: int) -> object:
+def session_block(
+    repo: Path, sid: str, mode: str, budget: int, later: Shown
+) -> object:
+    later.given = True
     _log("session_block", repo, sid, mode, budget)
     if M == "exact":  # two lines that fill the budget it was given, to the character
         return "[rk focus] STUB exact\n" + "y" * (budget - len("[rk focus] STUB exact\n"))
@@ -113,17 +115,21 @@ def pointers(
     return _ret(f"[rk recall] STUB {kind}\n- D-1 stub pointer")
 
 
-def prompt_pointers(repo: Path, sid: str, text: str, budget: int) -> object:
+def prompt_pointers(
+    repo: Path, sid: str, text: str, budget: int, later: Shown
+) -> object:
     _log("turn", repo, sid)
     return pointers(repo, sid, text, "prompt", budget) if text else ""
 
 
-def ask_first(repo: Path, sid: str, budget: int) -> object:
+def ask_first(repo: Path, sid: str, budget: int, later: Shown) -> object:
     _log("ask_first", repo, sid, budget)
     return _ret("STUB ask first")
 
 
-def file_pointers(repo: Path, sid: str, path: str, budget: int = 500) -> object:
+def file_pointers(
+    repo: Path, sid: str, path: str, budget: int, later: Shown
+) -> object:
     _log("file_pointers", repo, sid, path, budget)
     return _ret(f"[rk recall] {path}: STUB\n- D-1 stub")
 EOF

@@ -1812,7 +1812,10 @@ def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
                 )
                 assert got == ("", None), got
                 # by such a thread main() sees that it must not wait for the end
-                assert any(isinstance(t, hook.Lookup) for t in threading.enumerate())
+                late: list[Any] = [
+                    t for t in threading.enumerate() if isinstance(t, hook.Lookup)
+                ]
+                assert late
                 given_up.set()
                 for t in threading.enumerate():
                     if t not in before:
@@ -1822,7 +1825,7 @@ def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
                 given_up.set()
                 ix.search = real
             assert _shown_rows(repo) == 0  # nothing was printed: nothing is shown
-            assert search_hook_texts.PENDING, "the abandoned call found nothing to mark"
+            assert late[0].shown.left, "the abandoned call found nothing to mark"
             hook.RECALL_WAIT = 60  # from here on recall is in time on any machine
             # in time: rk has the text; the entries count as shown once rk confirms
             # (after writing it out, R9)
@@ -1835,10 +1838,8 @@ def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
                 "pointers", 600, repo, S1, PROMPT, "prompt"
             )
             assert again[0] == "", again
-    finally:  # rk switched recall to deferred marks: not for the next test
+    finally:
         hook.RECALL_WAIT = wait
-        search_hook_texts.DEFER = False
-        search_hook_texts.PENDING.clear()
 
 
 def _rk_cmd(repo: Path, *argv: str, stdin: str = "", sid: str = S1,
@@ -1913,22 +1914,18 @@ def test_compare_line_shows_what_rk_asks_for() -> None:  # T-502 (D-636, D-639)
 def test_a_deferred_mark_waits_for_confirm() -> None:  # DB-131
     with repo_dir() as repo:
         seeded(repo)
-        search_hook_texts.DEFER = True
-        try:
-            assert search_hook_texts.pointers(repo, S1, PROMPT).startswith(
-                "[rk recall]"
-            )
-            assert search_hook_texts.file_pointers(repo, S1, "src/a.py")
-            assert search_hook_texts.session_block(repo, S2, "start", 9500)
-            assert _shown_rows(repo) == 0
-            search_hook_texts.confirm()
-            assert _shown_rows(repo) > 0
-            n: int = _shown_rows(repo)
-            search_hook_texts.confirm()  # nothing left to mark
-            assert _shown_rows(repo) == n
-        finally:
-            search_hook_texts.DEFER = False
-            search_hook_texts.PENDING.clear()
+        shown: Any = search_hook_texts.Shown()
+        assert search_hook_texts.pointers(repo, S1, PROMPT, later=shown).startswith(
+            "[rk recall]"
+        )
+        assert search_hook_texts.file_pointers(repo, S1, "src/a.py", later=shown)
+        assert search_hook_texts.session_block(repo, S2, "start", 9500, shown)
+        assert _shown_rows(repo) == 0
+        shown.mark()
+        assert _shown_rows(repo) > 0
+        n: int = _shown_rows(repo)
+        shown.mark()  # nothing left to mark
+        assert _shown_rows(repo) == n
 
 
 def test_pointers_gate_and_dedup() -> None:  # requirement R-2

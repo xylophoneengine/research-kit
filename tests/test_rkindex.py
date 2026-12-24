@@ -732,11 +732,12 @@ def test_double_number_rebuilds() -> None:  # T-501
             else:
                 raise AssertionError("a double number without the flag is an error")
             assert dump(con) == before
-            ledger_store.REPAIR = True
+            ledger_store.REPAIRS.start()
             synced("rebuild")
-            assert ledger_store.MENDED == [
+            said: list[str] = ledger_store.REPAIRS.take()
+            assert said == [
                 'two entries were T-1: "from B" (added later) is now T-3'
-            ], ledger_store.MENDED
+            ], said
             got: dict[str, object] | None = rkindex.entry(con, "T-3")
             assert got is not None and got["title"] == "from B", got
             put(repo, [after(21, "set", "T-3", note="by its number of now")])
@@ -755,8 +756,8 @@ def test_double_number_rebuilds() -> None:  # T-501
             got = rkindex.entry(con, "T-9")
             assert got is not None and got["title"] == "document the splitter", got
         finally:
-            ledger_store.REPAIR = False
-            ledger_store.MENDED.clear()
+            ledger_store.REPAIRS.stop()
+            ledger_store.REPAIRS.take()
             con.close()
 
 
