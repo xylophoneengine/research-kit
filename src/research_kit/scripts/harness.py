@@ -51,12 +51,16 @@ DETECT: tuple[tuple[str, str], ...] = (
 )
 
 
+# ---- which tool this is -------------------------------------------------------------
+
+
 def known() -> list[str]:
     """The harnesses with a capability file: the stems of adapters/*.json, sorted."""
     return sorted(p.stem for p in ADAPTERS.glob("*.json") if NAME_RE.fullmatch(p.stem))
 
 
 def _env(env: Mapping[str, str] | None) -> Mapping[str, str]:
+    """`env`, else the environment of this process."""
     return os.environ if env is None else env
 
 
@@ -80,6 +84,9 @@ def detect(env: Mapping[str, str] | None = None) -> str:
     return detect_env(e)
 
 
+# ---- its capability file ------------------------------------------------------------
+
+
 def check(data: object, stem: str) -> list[str]:
     """What is wrong with a capability file's content (R1): exactly the keys of I1,
     the limits of each text; [] when it is right."""
@@ -94,32 +101,40 @@ def check(data: object, stem: str) -> list[str]:
     if not (isinstance(det, dict) and list(det) == ["env"]
             and (det["env"] is None or isinstance(det["env"], str))):
         bad.append("detect is not {'env': <name> or null}")
-    verbs: object = data["verbs"]
+    return [*bad, *_check_verbs(data["verbs"]), *_check_guards(data["guards"])]
+
+
+def _is_line(text: object, most: int) -> bool:
+    """Whether `text` is one line of 1 to `most` characters."""
+    return isinstance(text, str) and 0 < len(text) <= most and "\n" not in text
+
+
+def _check_verbs(verbs: object) -> list[str]:
+    """What is wrong with the six verbs."""
     if not isinstance(verbs, dict) or sorted(verbs) != sorted(constants.VERBS):
-        bad.append(f"verbs are not exactly {', '.join(constants.VERBS)}")
-    else:
-        for v, ent in verbs.items():
-            short: object = ent.get("short") if isinstance(ent, dict) else None
-            form: object = ent.get("form") if isinstance(ent, dict) else None
-            if not (isinstance(ent, dict) and sorted(ent) == ["form", "short"]
-                    and isinstance(short, str) and SHORT_RE.fullmatch(short)
-                    and isinstance(form, str) and 0 < len(form) <= FORM_MAX
-                    and "\n" not in form):
-                bad.append(f"verb {v}: want short ({SHORT_RE.pattern}) and a one-line "
-                           f"form of at most {FORM_MAX} characters")
-    guards: object = data["guards"]
+        return [f"verbs are not exactly {', '.join(constants.VERBS)}"]
+    return [
+        f"verb {v}: want short ({SHORT_RE.pattern}) and a one-line form of at most "
+        f"{FORM_MAX} characters"
+        for v, ent in verbs.items()
+        if not (isinstance(ent, dict) and sorted(ent) == ["form", "short"]
+                and isinstance(ent["short"], str) and SHORT_RE.fullmatch(ent["short"])
+                and _is_line(ent["form"], FORM_MAX))
+    ]
+
+
+def _check_guards(guards: object) -> list[str]:
+    """What is wrong with the five guards."""
     if not isinstance(guards, dict) or sorted(guards) != sorted(GUARDS):
-        bad.append(f"guards are not exactly {', '.join(GUARDS)}")
-    else:
-        for g, ent in guards.items():
-            rule: object = ent.get("rule") if isinstance(ent, dict) else None
-            if not (isinstance(ent, dict) and sorted(ent) == ["event", "rule"]
-                    and (ent["event"] is None or ent["event"] in GUARD_EVENTS)
-                    and isinstance(rule, str) and 0 < len(rule) <= RULE_MAX
-                    and "\n" not in rule):
-                bad.append(f"guard {g}: want event ({'/'.join(GUARD_EVENTS)} or null) "
-                           f"and a one-line rule of at most {RULE_MAX} characters")
-    return bad
+        return [f"guards are not exactly {', '.join(GUARDS)}"]
+    return [
+        f"guard {g}: want event ({'/'.join(GUARD_EVENTS)} or null) and a one-line rule "
+        f"of at most {RULE_MAX} characters"
+        for g, ent in guards.items()
+        if not (isinstance(ent, dict) and sorted(ent) == ["event", "rule"]
+                and (ent["event"] is None or ent["event"] in GUARD_EVENTS)
+                and _is_line(ent["rule"], RULE_MAX))
+    ]
 
 
 def load(harness: str) -> dict[str, object]:
@@ -138,6 +153,9 @@ def load(harness: str) -> dict[str, object]:
         raise ValueError(f"adapters/{harness}.json: {'; '.join(bad)}")
     assert isinstance(data, dict)
     return data
+
+
+# ---- what is printed ----------------------------------------------------------------
 
 
 def verb_line(harness: str) -> str:

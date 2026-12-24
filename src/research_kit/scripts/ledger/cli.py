@@ -57,15 +57,7 @@ def _parser() -> argparse.ArgumentParser:
     stage_ops.opening.rename_options(sub, common)
     git.files.options(sub, common)
     show.doctor.options(sub, common)
-    pbc: argparse.ArgumentParser = sub.add_parser("brief-check", parents=[common])
-    pbc.add_argument(  # T-422: a path, so the check needs no `< file` redirect
-        "file", nargs="?", default=None,
-        help="the brief file (default: the brief on stdin)",
-    )
-    pbc.add_argument(
-        "--follow-up", action="store_true",
-        help="a message to a worker: a staged or running task is not moved",
-    )
+    agents.brief.options(sub, common)
     entry_ops.importing.options(sub, common)
     git.teardown.options(sub, common)
     return p

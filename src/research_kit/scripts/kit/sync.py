@@ -1,5 +1,9 @@
 """Installing and syncing the kit's files in a repo: rk init, add-kind,
 upgrade, sync and global-rules; the templates, the appendix and the stamps.
+
+Every command first checks all it can refuse (`Stop`), then writes: none stops halfway.
+A file is the kit's down to the appendix heading, and the user's below it. In a file
+that is all the user's (.gitignore, CLAUDE.md) the kit owns one marked `Block`.
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 from research_kit.scripts import agents, constants, ledger
 from research_kit.scripts.ledger import core, git
@@ -42,12 +47,6 @@ KINDS_RE: re.Pattern[str] = re.compile(
     r"^<!-- rk:kinds -->[ \t]*$.*?^<!-- /rk:kinds -->[ \t]*$", re.M | re.S
 )
 KIND_LINE_RE: re.Pattern[str] = re.compile(r"^- Kind `([^`]+)`", re.M)
-GI_START: str = "# >>> research-kit"
-GI_END: str = "# <<< research-kit"
-# local-only mode: block of git's exclude file (design I4) and output lines (I5)
-_EXCL_START: str = "# >>> research-kit (local only)"
-_EXCL_LINES: list[str] = ["pm/", "AGENTS.md", "CLAUDE.md", "**/_dry/"]  # I4
-_NO_GIT: str = "no git repo: exclude block not written"
 _REFUSAL: str = (
     "pm/ has files in git; local-only needs them untracked first "
     "(git rm -r --cached pm/ is yours to run)"
@@ -61,18 +60,21 @@ _INTEGRATOR_APPENDIX_REFUSAL: str = (  # D-170, DB-113 F2: no --git given
     "pm/ (sessions share one ledger that no branch carries): add --pm local, or "
     "set the policy with --git user or orchestrator"
 )
-_EXCL_LABEL: str = ".git/info/exclude"
+_LEGACY_REFUSAL: str = "legacy paper-playbook AGENTS.md; run sync first to migrate"
 _PM_MODES: tuple[str, ...] = ("local", "tracked")
 
 
-def _install_hook(repo_dir: Path) -> None:
-    for line in git.commits.install_hook(repo_dir):
-        print(line)
+class Stop(Exception):
+    """The command ends here, before its first write: the line it prints, and its exit
+    code (0 when there is nothing to do)."""
+
+    def __init__(self, text: str, code: int = 1) -> None:
+        """`text` is printed as it is."""
+        super().__init__(text)
+        self.code: int = code
 
 
-def _harness() -> str:
-    """The detected harness (ledger.core.model's one detection, `_detected`)."""
-    return core.model._detected()
+# ---- reading and writing files ------------------------------------------------------
 
 
 def _read(path: Path) -> str:
@@ -102,35 +104,33 @@ def _write(path: Path, text: str) -> None:
     path.write_bytes(text.encode("utf-8", "surrogateescape"))
 
 
-def _cannot_start(repo_dir: Path, local: bool) -> bool:
-    """True, and one line says why, when a file of the user's that rk adds a block to
-    cannot be read. Asked before the first write: no command stops halfway."""
-    files: list[Path] = [
-        repo_dir / name for name in (".gitignore", ".gitattributes", "CLAUDE.md")
-    ]
-    exclude: Path | None = git.reading.git_exclude_file(repo_dir) if local else None
-    if exclude is not None:
-        files.append(exclude)
-    for path in files:
-        try:
-            _read_own(path)
-        except OSError as e:
-            print(f"error: {path} cannot be read ({e.strerror}); nothing was written; "
-                  "make it a file you can read, or move it away, and run this again")
-            return True
-    return False
+def _diff(old: str, new: str, name: str) -> str:
+    """The unified diff of two texts; a line that says so when only line ends differ."""
+    out: str = "\n".join(
+        difflib.unified_diff(
+            old.splitlines(), new.splitlines(), name, "synced", lineterm="", n=1
+        )
+    )
+    if not out and old != new:  # splitlines drops line ends: DB-96
+        return f"{name}: whitespace-only change (line endings or final newline)"
+    return out.encode("utf-8", "replace").decode("utf-8")  # `_read_own`: ? prints
 
 
-# ---- text helpers -----------------------------------------------------------
+# ---- the kit's part and the appendix of a file --------------------------------------
+
+
+def _appendix_at(text: str) -> re.Match[str] | None:
+    """Where the appendix heading stands; None without one."""
+    return re.search(rf"^{re.escape(APPENDIX)}", text, re.M)
 
 
 def split(text: str, name: str) -> tuple[str, str]:
     """Return (generic part, appendix part) split at the appendix heading.
 
     Kind files (name starting with "kind:") may lack the heading: whole text
-    is generic then.
+    is generic then. Any other text without it ends the program.
     """
-    m: re.Match[str] | None = re.search(rf"^{re.escape(APPENDIX)}", text, re.M)
+    m: re.Match[str] | None = _appendix_at(text)
     if m is None:
         if name.startswith("kind:"):
             return text, ""
@@ -139,13 +139,24 @@ def split(text: str, name: str) -> tuple[str, str]:
 
 
 def stamp(text: str) -> str:
+    """The version stamp of a kit file, "none" without one."""
     m: re.Match[str] | None = ledger.constants.STAMP_RE.search(text)
     return m.group(1) if m else "none"
 
 
+def is_legacy(text: str) -> bool:
+    """An AGENTS.md of paper-playbook, the kit's forerunner, not yet migrated."""
+    return bool(LEGACY_STAMP_RE.search(text)) and not CORE_STAMP_RE.search(text)
+
+
+def _template_name(name: str) -> str:
+    """What `split` calls the template of the repo file `name`."""
+    return name if name.startswith("kind:") else "template"
+
+
 def merge(template: str, repo: str, name: str = "repo AGENTS.md") -> str:
-    tname: str = name if name.startswith("kind:") else "template"
-    return split(template, tname)[0] + split(repo, name)[1]
+    """The generic part of the template with the appendix of the repo's file."""
+    return split(template, _template_name(name))[0] + split(repo, name)[1]
 
 
 def dropped_lines(
@@ -155,8 +166,7 @@ def dropped_lines(
 
     `extra` = more text whose lines count as kept (legacy: the paper kind).
     """
-    tname: str = name if name.startswith("kind:") else "template"
-    keep: set[str] = set(split(template, tname)[0].splitlines())
+    keep: set[str] = set(split(template, _template_name(name))[0].splitlines())
     keep |= set(extra.splitlines())
     r_head: str = split(repo, name)[0]
     return [ln for ln in r_head.splitlines() if ln.strip() and ln not in keep]
@@ -173,6 +183,9 @@ def _own_lines(
         if not ledger.constants.STAMP_RE.search(ln)
         and not ledger.constants.WRITTEN_RE.fullmatch(ln)
     ]
+
+
+# ---- the core AGENTS.md of a setup --------------------------------------------------
 
 
 def render_core(template: str, values: dict[str, str]) -> str:
@@ -210,17 +223,24 @@ def _unknown_notes(app: str, values: dict[str, str]) -> None:
         )
 
 
-def is_legacy(text: str) -> bool:
-    return bool(LEGACY_STAMP_RE.search(text)) and not CORE_STAMP_RE.search(text)
+# ---- the fields of the appendix -----------------------------------------------------
 
 
 def _field_re(key: str) -> re.Pattern[str]:
+    """Matches a line `Key: value`; group 1 is the value."""
     return re.compile(rf"^{re.escape(key)}:[ \t]*(.*?)[ \t]*$", re.M)
 
 
 def get_field(appendix: str, key: str) -> str | None:
+    """The value of the first `Key:` line, None without one."""
     m: re.Match[str] | None = _field_re(key).search(appendix)
     return m.group(1) if m else None
+
+
+def _add_lines(appendix: str, lines: str) -> str:
+    """`appendix` with `lines` at its end, on a line of their own."""
+    sep: str = "" if appendix.endswith("\n") else "\n"
+    return f"{appendix}{sep}{lines}\n"
 
 
 def set_field(appendix: str, key: str, value: str) -> str:
@@ -229,8 +249,7 @@ def set_field(appendix: str, key: str, value: str) -> str:
     pat: re.Pattern[str] = _field_re(key)
     if pat.search(appendix):
         return pat.sub(lambda _m: line, appendix, count=1)
-    sep: str = "" if appendix.endswith("\n") else "\n"
-    return f"{appendix}{sep}{line}\n"
+    return _add_lines(appendix, line)
 
 
 def set_git(appendix: str, policy: str) -> str:
@@ -241,6 +260,34 @@ def set_git(appendix: str, policy: str) -> str:
         value += f"\nIntegrator: {INTEGRATOR}"
     return set_field(appendix, "Git policy", value)
 
+
+def kinds_block(kinds: list[str]) -> str:
+    """Managed block, one line per kind, in KINDS order."""
+    lines: list[str] = ["<!-- rk:kinds -->"]
+    for k in sorted(set(kinds), key=lambda k: KINDS.index(k) if k in KINDS else 99):
+        lines.append(
+            f"- Kind `{k}`: read `pm/kinds/{k}.md` at session start and after "
+            "every compact."
+        )
+    lines.append("<!-- /rk:kinds -->")
+    return "\n".join(lines)
+
+
+def active_kinds(appendix: str) -> list[str]:
+    """The kinds the managed block names; none without a block."""
+    m: re.Match[str] | None = KINDS_RE.search(appendix)
+    return KIND_LINE_RE.findall(m.group(0)) if m else []
+
+
+def set_kinds(appendix: str, kinds: list[str]) -> str:
+    """The managed block written for `kinds`, at the end when there was none."""
+    block: str = kinds_block(kinds)
+    if KINDS_RE.search(appendix):
+        return KINDS_RE.sub(lambda _m: block, appendix, count=1)
+    return _add_lines(appendix, block)
+
+
+# ---- the tiers of the team roles ----------------------------------------------------
 
 # W7 (D-415): one appendix line per team role, `Tier <role>: <cli>, <model>, effort
 # <effort>` (arch4 I6). A role without a valid line takes its default, so a repo
@@ -264,7 +311,18 @@ TIER_RE: re.Pattern[str] = re.compile(
 
 
 def tier_line(role: str, cli: str, model: str, effort: str) -> str:
+    """The appendix line of a role, as `tier_of` reads it."""
     return f"Tier {role}: {cli}, {model}, effort {effort}"
+
+
+def _default_tier(role: str, harness: str) -> tuple[tuple[str, str, str], str]:
+    """What a role gets without a line of its own, and the words that say so."""
+    if harness in constants.NO_TIER:  # one source of the two texts
+        return (TIER_CLI_OF[harness], "", ""), constants.NO_TIER[harness]
+    model: str = TIER_DEFAULT_MODEL[role]
+    return (TIER_CLI, model, TIER_EFFORT), (
+        f"the default ({TIER_CLI}, {model}, effort {TIER_EFFORT}) is used"
+    )
 
 
 def tier_of(
@@ -280,51 +338,43 @@ def tier_of(
     harness uses; a known cli of another harness is silent."""
     cli_of: str | None = TIER_CLI_OF.get(harness)
     known: list[str] = sorted(set(TIER_CLI_OF.values()))
-    bad: str | None = None
-    unknown: tuple[str, str] | None = None  # (line text, its cli)
+    default, used = _default_tier(role, harness)
+    bad: str = ""  # the warnings, each for the first line of its kind
+    unknown: str = ""
     for line in _field_re(f"Tier {role}").finditer(appendix):
         m: re.Match[str] | None = TIER_RE.fullmatch(line.group(1))
         if m is None:
-            bad = line.group(1) if bad is None else bad
+            bad = bad or (
+                f'warning: appendix line "Tier {role}: {line.group(1)}" is not '
+                f'"Tier {role}: <cli>, <model>, effort low|medium|high|xhigh"; {used}'
+            )
         elif cli_of is None or m.group(1) == cli_of:
             return (m.group(1), m.group(2), m.group(3)), ""
-        elif unknown is None and m.group(1) not in known:
-            unknown = (line.group(1), m.group(1))
-    default: tuple[str, str, str] = (TIER_CLI, TIER_DEFAULT_MODEL[role], TIER_EFFORT)
-    used: str = f"the default ({', '.join(default[:2])}, effort {default[2]}) is used"
-    no_tier: dict[str, str] = constants.NO_TIER  # one source of the two texts
-    if harness in no_tier:
-        default, used = (TIER_CLI_OF[harness], "", ""), no_tier[harness]
-    if bad is not None:
-        return default, (
-            f'warning: appendix line "Tier {role}: {bad}" is not '
-            f'"Tier {role}: <cli>, <model>, effort low|medium|high|xhigh"; {used}'
-        )
-    if unknown is not None:
-        return default, (
-            f'warning: appendix line "Tier {role}: {unknown[0]}" names the CLI '
-            f'"{unknown[1]}", which rk does not know ({", ".join(known)}); {used}'
-        )
-    return default, ""
+        elif m.group(1) not in known:
+            unknown = unknown or (
+                f'warning: appendix line "Tier {role}: {line.group(1)}" names the CLI '
+                f'"{m.group(1)}", which rk does not know ({", ".join(known)}); {used}'
+            )
+    return default, bad or unknown
 
 
 def set_tiers(appendix: str) -> str:
     """The default tier line of every role the appendix has none for, below the
     `Git policy:` block (below `Integrator:` when there is one); the end when there
     is no such line. A line that is there stays, as written."""
-    new: str = "".join(
-        tier_line(r, TIER_CLI, m, TIER_EFFORT) + "\n"
+    new: str = "\n".join(
+        tier_line(r, TIER_CLI, m, TIER_EFFORT)
         for r, m in TIER_DEFAULT_MODEL.items()
         if get_field(appendix, f"Tier {r}") is None
     )
+    if not new:
+        return appendix
     at: re.Match[str] | None = re.search(
         r"^Git policy:.*\n(?:Integrator:.*\n)?", appendix, re.M
     )
-    if not new:
-        return appendix
     if at is None:
-        return appendix + ("" if appendix.endswith("\n") else "\n") + new
-    return appendix[: at.end()] + new + appendix[at.end() :]
+        return _add_lines(appendix, new)
+    return f"{appendix[: at.end()]}{new}\n{appendix[at.end() :]}"
 
 
 def repo_tier(repo: Path, role: str, harness: str = "none") -> tuple[str, str, str]:
@@ -340,38 +390,23 @@ def repo_tier(repo: Path, role: str, harness: str = "none") -> tuple[str, str, s
     return tier
 
 
-def kinds_block(kinds: list[str]) -> str:
-    """Managed block, one line per kind, in KINDS order."""
-    lines: list[str] = ["<!-- rk:kinds -->"]
-    for k in sorted(set(kinds), key=lambda k: KINDS.index(k) if k in KINDS else 99):
-        lines.append(
-            f"- Kind `{k}`: read `pm/kinds/{k}.md` at session start and after "
-            "every compact."
-        )
-    lines.append("<!-- /rk:kinds -->")
-    return "\n".join(lines)
+# ---- the marked blocks in the user's own files --------------------------------------
+
+GI_START: str = "# >>> research-kit"
+GI_END: str = "# <<< research-kit"
+CB_START: str = "<!-- research-kit:compact >>> -->"
+CB_END: str = "<!-- <<< research-kit:compact -->"
+GB_START: str = "<!-- research-kit:global >>> -->"
+GB_END: str = "<!-- <<< research-kit:global -->"
 
 
-def active_kinds(appendix: str) -> list[str]:
-    m: re.Match[str] | None = KINDS_RE.search(appendix)
-    return KIND_LINE_RE.findall(m.group(0)) if m else []
-
-
-def set_kinds(appendix: str, kinds: list[str]) -> str:
-    block: str = kinds_block(kinds)
-    if KINDS_RE.search(appendix):
-        return KINDS_RE.sub(lambda _m: block, appendix, count=1)
-    sep: str = "" if appendix.endswith("\n") else "\n"
-    return f"{appendix}{sep}{block}\n"
-
-
-def _marked_block(old: str, start: str, lines: list[str]) -> str:
-    """`old` with the block start..GI_END added once or refreshed in place, in the line
+def _marked_block(old: str, start: str, lines: list[str], end: str = GI_END) -> str:
+    """`old` with the block start..end added once or refreshed in place, in the line
     ends of `old`."""
     eol: str = _line_end(old)
-    block: str = eol.join([start, *lines, GI_END]) + eol
+    block: str = eol.join([start, *lines, end]) + eol
     pat: re.Pattern[str] = re.compile(
-        rf"^{re.escape(start)}\r?$.*?^{re.escape(GI_END)}\r?$\n?", re.M | re.S
+        rf"^{re.escape(start)}\r?$.*?^{re.escape(end)}\r?$\n?", re.M | re.S
     )
     if pat.search(old):
         return pat.sub(lambda _m: block, old, count=1)
@@ -380,19 +415,64 @@ def _marked_block(old: str, start: str, lines: list[str]) -> str:
     return old + (eol if old else "") + block
 
 
+class Block(NamedTuple):
+    """A block whose lines are a file of the template folder, between two marks."""
+
+    template: str
+    start: str
+    end: str
+
+    def text(self, old: str) -> str:
+        """`old` with this block added once or refreshed in place."""
+        body: str = _read(TEMPLATE_DIR / self.template).rstrip("\n")
+        return _marked_block(old, self.start, body.split("\n"), self.end)
+
+    def refresh(self, path: Path) -> bool:
+        """Writes the block into `path`; True when that changed the file."""
+        old: str = _read_own(path)
+        new: str = self.text(old)
+        if new == old:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write(path, new)
+        return True
+
+
+GITIGNORE: Block = Block("gitignore", GI_START, GI_END)
+GITATTRIBUTES: Block = Block("gitattributes", GI_START, GI_END)
+COMPACT: Block = Block("compact-instructions.md", CB_START, CB_END)
+GLOBAL_RULES: Block = Block("global-claude.md", GB_START, GB_END)
+
+
 def gitignore_text(old: str) -> str:
     """`old` with the research-kit block added once or refreshed in place."""
-    lines: list[str] = _read(TEMPLATE_DIR / "gitignore").splitlines()
-    return _marked_block(old, GI_START, lines)
+    return GITIGNORE.text(old)
 
 
-def _excl_start(prefix: str) -> str:
-    """Start line of this kit folder's block; the prefix tells folders apart (D-78)."""
-    return f"{_EXCL_START} {prefix}" if prefix else _EXCL_START
+def ensure_gitignore(repo_dir: Path) -> bool:
+    """Add or refresh the research-kit block in .gitignore; True if changed."""
+    return GITIGNORE.refresh(repo_dir / ".gitignore")
 
 
-def _exclude_state(repo_dir: Path) -> tuple[Path, str, str] | None:
-    """(git's exclude file, its text, text with the local block); None: no git."""
+# ---- local-only pm/: the block in git's exclude file --------------------------------
+
+_EXCL_START: str = "# >>> research-kit (local only)"  # design I4; output lines: I5
+_EXCL_LINES: list[str] = ["pm/", "AGENTS.md", "CLAUDE.md", "**/_dry/"]
+_EXCL_LABEL: str = ".git/info/exclude"
+_NO_GIT: str = "no git repo: exclude block not written"
+
+
+class _Exclude(NamedTuple):
+    """git's exclude file for one kit folder."""
+
+    path: Path
+    old: str  # its text
+    new: str  # its text with the local block
+    has_block: bool  # of this kit folder
+
+
+def _exclude_state(repo_dir: Path) -> _Exclude | None:
+    """The exclude file as it is and as it should be; None: no git."""
     path: Path | None = git.reading.git_exclude_file(repo_dir)
     prefix: str | None = git.reading.git_prefix(repo_dir)  # anchors the lines (D-76)
     if path is None or prefix is None:
@@ -400,21 +480,24 @@ def _exclude_state(repo_dir: Path) -> tuple[Path, str, str] | None:
     old: str = _read_own(path)
     anchor: str = re.sub(r"([\\*?\[\]])", r"\\\1", prefix)  # glob characters
     lines: list[str] = [f"/{anchor}{ln}" for ln in _EXCL_LINES]
-    return path, old, _marked_block(old, _excl_start(prefix), lines)
+    # the prefix tells the blocks of several kit folders apart (D-78)
+    start: str = f"{_EXCL_START} {prefix}" if prefix else _EXCL_START
+    return _Exclude(
+        path, old, _marked_block(old, start, lines), start in old.splitlines()
+    )
 
 
-def _ensure_exclude(repo_dir: Path) -> Path | None:
-    """Add or refresh the local block in git's exclude file and return the
-    file; None (line printed) when there is no git repo."""
-    state: tuple[Path, str, str] | None = _exclude_state(repo_dir)
+def _ensure_exclude(repo_dir: Path) -> bool:
+    """Add or refresh the local block in git's exclude file; False (line printed)
+    when there is no git repo."""
+    state: _Exclude | None = _exclude_state(repo_dir)
     if state is None:
         print(_NO_GIT)
-        return None
-    path, old, new = state
-    if new != old:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _write(path, new)
-    return path
+        return False
+    if state.new != state.old:
+        state.path.parent.mkdir(parents=True, exist_ok=True)
+        _write(state.path, state.new)
+    return True
 
 
 def _ensure_ignore(repo_dir: Path, local: bool) -> None:
@@ -425,82 +508,7 @@ def _ensure_ignore(repo_dir: Path, local: bool) -> None:
         ensure_gitignore(repo_dir)
 
 
-def _config(repo_dir: Path) -> dict[str, object] | None:
-    """pm/config.json through the ledger's reader; None (line printed) if broken."""
-    try:
-        return core.config.read_config(repo_dir)
-    except core.model.LedgerError as e:
-        print(e)
-        return None
-
-
-def _config_text(cfg: dict[str, object], pm: str) -> str:
-    """The text of pm/config.json with `pm` set, every other key kept."""
-    return json.dumps({**cfg, "pm": pm}, indent=2, ensure_ascii=False) + "\n"
-
-
-def ensure_gitignore(repo_dir: Path) -> bool:
-    """Add or refresh the research-kit block in .gitignore; True if changed."""
-    path: Path = repo_dir / ".gitignore"
-    old: str = _read_own(path)
-    new: str = gitignore_text(old)
-    if new == old:
-        return False
-    _write(path, new)
-    return True
-
-
-CB_START: str = "<!-- research-kit:compact >>> -->"
-CB_END: str = "<!-- <<< research-kit:compact -->"
-
-
-def compact_text(
-    old: str,
-    tpl: str = "compact-instructions.md",
-    start: str = CB_START,
-    end: str = CB_END,
-) -> str:
-    """`old` with the marked template block added once or refreshed, in the line ends
-    of `old`."""
-    eol: str = _line_end(old)
-    body: str = _read(TEMPLATE_DIR / tpl).rstrip("\n")
-    block: str = f"{start}\n{body}\n{end}\n".replace("\n", eol)
-    pat: re.Pattern[str] = re.compile(
-        rf"^{re.escape(start)}\r?$.*?^{re.escape(end)}\r?$\n?", re.M | re.S
-    )
-    if pat.search(old):
-        return pat.sub(lambda _m: block, old, count=1)
-    if not old:
-        return block
-    sep: str = eol if old.endswith("\n") else eol * 2
-    return f"{old}{sep}{block}"
-
-
-def ensure_block(
-    path: Path, name: str, tpl: str, start: str, end: str, write: bool
-) -> tuple[bool, str]:
-    """Add/refresh a marked block in `path`; (changed, unified diff)."""
-    old: str = _read_own(path)
-    new: str = compact_text(old, tpl, start, end)
-    if new == old:
-        return False, ""
-    if write:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _write(path, new)
-    return True, _diff(old, new, name)
-
-
-def ensure_compact_block(repo_dir: Path, write: bool) -> tuple[bool, str]:
-    """Add/refresh the marked block in CLAUDE.md; (changed, unified diff)."""
-    return ensure_block(
-        repo_dir / "CLAUDE.md",
-        "CLAUDE.md",
-        "compact-instructions.md",
-        CB_START,
-        CB_END,
-        write,
-    )
-
+# ---- the migration of a paper-playbook repo -----------------------------------------
 
 LEGACY_README: str = "paper/README.md"
 NEW_README: str = "pm/README.md"
@@ -515,63 +523,46 @@ def repoint_paper_readme(text: str) -> str:
     return LEGACY_README_RE.sub(lambda m: m.group(1) + NEW_README, text)
 
 
-GB_START: str = "<!-- research-kit:global >>> -->"
-GB_END: str = "<!-- <<< research-kit:global -->"
-
-
-def cmd_global_rules(claude_md: Path, write: bool) -> int:
-    """Team-roles block in the global CLAUDE.md; dry run unless `write`."""
-    changed, diff = ensure_block(
-        claude_md, str(claude_md), "global-claude.md", GB_START, GB_END, write
-    )
-    if not changed:
-        print("up to date")
-    elif write:
-        print(f"wrote {claude_md}")
-    else:
-        print(f"{diff}\n\ndry run; rerun with --write to apply")
-    return 0
-
-
 def migrate_text(
     repo_agents: str,
     core_template: str,
     legacy_stages: str | None = "paper/stages/",
     legacy_waste: str | None = None,
 ) -> str:
-    """Legacy paper-playbook AGENTS.md -> research-kit core + old appendix."""
+    """Legacy paper-playbook AGENTS.md -> research-kit core + old appendix. A field the
+    appendix has is set in its place; the others follow at the end, below one blank
+    line."""
     app: str = split(repo_agents, "repo AGENTS.md")[1]
-    first: bool = True
-
-    def take(new: str) -> None:
-        """Adopt `new`; the first pure append gets one blank line before it."""
-        nonlocal app, first
-        tail: str = new[len(app) :]
-        if first and new != app and new.startswith(app) and (
-            app.endswith("\n") or tail.startswith("\n")
-        ):
-            new = app.rstrip("\n") + "\n\n" + tail.lstrip("\n")
-            first = False
-        app = new
-
-    take(set_field(app, "Mode", "full"))
-    take(set_field(app, "Git policy", GIT_POLICIES["user"]))
-    if legacy_stages:
-        take(set_field(app, "Legacy stages", legacy_stages))
-    if legacy_waste:
-        take(set_field(app, "Legacy waste", legacy_waste))
-    take(set_kinds(app, ["paper"]))
+    added: list[str] = []
+    for key, value in (
+        ("Mode", "full"),
+        ("Git policy", GIT_POLICIES["user"]),
+        ("Legacy stages", legacy_stages),
+        ("Legacy waste", legacy_waste),
+    ):
+        if value and get_field(app, key) is None:
+            added.append(f"{key}: {value}")
+        elif value:
+            app = set_field(app, key, value)
+    if KINDS_RE.search(app):
+        app = set_kinds(app, ["paper"])
+    else:
+        added.append(kinds_block(["paper"]))
+    if added:
+        app = "\n".join([app.rstrip("\n"), "", *added, ""])
     return split(core_template, "template")[0] + app
 
 
-# ---- file helpers -----------------------------------------------------------
+# ---- the files below pm/ ------------------------------------------------------------
 
 
 def _kind_template(kind: str) -> Path:
+    """The template of a kind file; it may not exist."""
     return TEMPLATE_DIR / "kinds" / f"{kind}.md"
 
 
 def _pm_dirs(repo_dir: Path, mode: str) -> list[Path]:
+    """The folders below pm/ that a repo in this mode has."""
     rels: list[str] = [*PM_DIRS, *(["stages"] if mode == "full" else [])]
     return [repo_dir / "pm" / r for r in rels]
 
@@ -587,6 +578,7 @@ def _pm_skeletons(repo_dir: Path) -> list[tuple[Path, Path]]:
 
 
 def _missing(repo_dir: Path, mode: str) -> tuple[list[Path], list[tuple[Path, Path]]]:
+    """The folders and the skeleton files that the repo does not have yet."""
     dirs: list[Path] = [d for d in _pm_dirs(repo_dir, mode) if not d.is_dir()]
     files: list[tuple[Path, Path]] = [
         (s, t) for s, t in _pm_skeletons(repo_dir) if not t.exists()
@@ -595,6 +587,7 @@ def _missing(repo_dir: Path, mode: str) -> tuple[list[Path], list[tuple[Path, Pa
 
 
 def _create(dirs: list[Path], files: list[tuple[Path, Path]]) -> None:
+    """Makes what `_missing` found."""
     for d in dirs:
         d.mkdir(parents=True, exist_ok=True)
     for src, dst in files:
@@ -602,95 +595,156 @@ def _create(dirs: list[Path], files: list[tuple[Path, Path]]) -> None:
         _write(dst, _read(src))
 
 
-def _read_agents(repo_dir: Path) -> str | None:
+def _create_kind(repo_dir: Path, kind: str) -> tuple[Path, bool]:
+    """The kind file of the repo, and whether it was made now: one that is there stays
+    as it is."""
+    path: Path = repo_dir / "pm" / "kinds" / f"{kind}.md"
+    if path.exists():
+        return path, False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write(path, _read(_kind_template(kind)))
+    return path, True
+
+
+def _config_text(cfg: dict[str, object], pm: str) -> str:
+    """The text of pm/config.json with `pm` set, every other key kept."""
+    return json.dumps({**cfg, "pm": pm}, indent=2, ensure_ascii=False) + "\n"
+
+
+# ---- what the commands share --------------------------------------------------------
+
+
+def _config(repo_dir: Path) -> dict[str, object]:
+    """pm/config.json through the ledger's reader; refuses a broken one."""
+    try:
+        return core.config.read_config(repo_dir)
+    except core.model.LedgerError as e:
+        raise Stop(str(e)) from None
+
+
+def _read_agents(repo_dir: Path) -> str:
+    """The repo's AGENTS.md; refuses a repo without one."""
     path: Path = repo_dir / "AGENTS.md"
     if not path.exists():
-        print(f"{path} missing; run: init {repo_dir}")
-        return None
+        raise Stop(f"{path} missing; run: init {repo_dir}")
     return _read(path)
 
 
-def _bad_kinds(kinds: list[str]) -> list[str]:
-    return [k for k in kinds if k not in KINDS]
+def _check_files(repo_dir: Path, local: bool) -> None:
+    """Refuses when a file of the user's that rk adds a block to cannot be read."""
+    files: list[Path] = [
+        repo_dir / name for name in (".gitignore", ".gitattributes", "CLAUDE.md")
+    ]
+    exclude: Path | None = git.reading.git_exclude_file(repo_dir) if local else None
+    if exclude is not None:
+        files.append(exclude)
+    for path in files:
+        try:
+            _read_own(path)
+        except OSError as e:
+            raise Stop(
+                f"error: {path} cannot be read ({e.strerror}); nothing was written; "
+                "make it a file you can read, or move it away, and run this again"
+            ) from None
 
 
-# ---- commands ---------------------------------------------------------------
+def _check_untracked(repo_dir: Path, pm: str | None) -> None:
+    """Refuses a switch to local while git still has files of pm/."""
+    if pm == "local" and git.reading.git_tracked(repo_dir, "pm/"):
+        raise Stop(_REFUSAL)
+
+
+def _claude_code() -> bool:
+    """Whether rk runs in Claude Code (the ledger's one detection). CLAUDE.md is its
+    file: for no other tool one is made."""
+    return core.model._detected() == "claude-code"
+
+
+def _install_hook(repo_dir: Path) -> None:
+    """Installs git's commit hook and prints what it says."""
+    for line in git.commits.install_hook(repo_dir):
+        print(line)
+
+
+# ---- rk init ------------------------------------------------------------------------
+
+
+def _check_init(
+    repo_dir: Path, kinds: list[str], mode: str, git_policy: str, pm: str | None
+) -> None:
+    """Refuses a value rk does not know, and a folder it cannot set up."""
+    bad: list[str] = [k for k in kinds if k not in KINDS]
+    if bad:
+        raise Stop(f"unknown kind(s): {', '.join(bad)}; valid: {', '.join(KINDS)}")
+    if mode not in MODES or git_policy not in GIT_POLICIES:
+        raise Stop(f"mode must be one of {MODES}, git one of {tuple(GIT_POLICIES)}")
+    if pm is not None and pm not in _PM_MODES:
+        raise Stop(f"pm must be one of {_PM_MODES}")
+    if not repo_dir.is_dir():
+        raise Stop(f"{repo_dir} is not a directory")
+    target: Path = repo_dir / "AGENTS.md"
+    if target.exists():
+        raise Stop(f"{target} exists; use: sync {repo_dir}")
+    missing: list[str] = [k for k in kinds if not _kind_template(k).exists()]
+    if missing:
+        raise Stop(f"template missing for kind(s): {', '.join(missing)}")
+
+
+def _new_agents(kinds: list[str], values: dict[str, str]) -> str:
+    """The AGENTS.md of a new repo with these `core.config.core_values`."""
+    head, app = split(_read(TEMPLATE_DIR / "AGENTS.md"), "template")
+    app = set_field(app, "Mode", values["mode"])
+    app = set_git(app, values["git"])
+    app = set_tiers(app)  # W7: the template file carries no tier text
+    return render_core(head, values) + set_kinds(app, kinds)
+
+
+def _init_ignore(repo_dir: Path, local: bool) -> str:
+    """Writes the blocks that go with the pm mode; the files, as the receipt names
+    them."""
+    if local:
+        excluded: bool = _ensure_exclude(repo_dir)
+        return "pm/config.json" + (f", {_EXCL_LABEL}" if excluded else "")
+    ensure_gitignore(repo_dir)
+    GITATTRIBUTES.refresh(repo_dir / ".gitattributes")
+    return ".gitignore, .gitattributes"
 
 
 def cmd_init(
     repo_dir: Path, kinds: list[str], mode: str, git_policy: str, pm: str | None = None
 ) -> int:
-    """`pm` None: pm/config.json decides (tracked without a file)."""
+    """rk init: sets the kit up in a repo that has no AGENTS.md. `pm` None:
+    pm/config.json decides (tracked without a file)."""
+    try:
+        _check_init(repo_dir, kinds, mode, git_policy, pm)
+        cfg: dict[str, object] = _config(repo_dir)
+        local: bool = (pm or cfg["pm"]) == "local"  # the flag wins over the file
+        if git_policy == "integrator" and not local:
+            raise Stop(_INTEGRATOR_REFUSAL)
+        _check_untracked(repo_dir, pm)
+        _check_files(repo_dir, local)
+    except Stop as e:
+        print(e)
+        return e.code
     target: Path = repo_dir / "AGENTS.md"
-    bad: list[str] = _bad_kinds(kinds)
-    if bad:
-        print(f"unknown kind(s): {', '.join(bad)}; valid: {', '.join(KINDS)}")
-        return 1
-    if mode not in MODES or git_policy not in GIT_POLICIES:
-        print(f"mode must be one of {MODES}, git one of {tuple(GIT_POLICIES)}")
-        return 1
-    if pm is not None and pm not in _PM_MODES:
-        print(f"pm must be one of {_PM_MODES}")
-        return 1
-    if not repo_dir.is_dir():
-        print(f"{repo_dir} is not a directory")
-        return 1
-    if target.exists():
-        print(f"{target} exists; use: sync {repo_dir}")
-        return 1
-    missing: list[str] = [k for k in kinds if not _kind_template(k).exists()]
-    if missing:
-        print(f"template missing for kind(s): {', '.join(missing)}")
-        return 1
-    cfg: dict[str, object] | None = _config(repo_dir)
-    if cfg is None:
-        return 1
-    local: bool = (pm or cfg["pm"]) == "local"  # the flag wins over the file
-    if git_policy == "integrator" and not local:
-        print(_INTEGRATOR_REFUSAL)
-        return 1
-    if pm == "local" and git.reading.git_tracked(repo_dir, "pm/"):
-        print(_REFUSAL)
-        return 1
-    if _cannot_start(repo_dir, local):
-        return 1
-    template: str = _read(TEMPLATE_DIR / "AGENTS.md")
-    head, app = split(template, "template")
-    app = set_field(app, "Mode", mode)
-    app = set_git(app, git_policy)
-    app = set_tiers(app)  # W7: the template file carries no tier text
-    app = set_kinds(app, kinds)
     values: dict[str, str] = {
         "git": git_policy, "mode": mode, "pm": "local" if local else "tracked"
     }
-    _write(target, render_core(head, values) + app)
+    text: str = _new_agents(kinds, values)
+    _write(target, text)
     dirs, files = _missing(repo_dir, mode)
     _create(dirs, files)
     for k in kinds:
-        kpath: Path = repo_dir / "pm" / "kinds" / f"{k}.md"
-        if not kpath.exists():
-            _write(kpath, _read(_kind_template(k)))
+        _create_kind(repo_dir, k)
     if pm is not None and pm != cfg["pm"]:
         _write(repo_dir / "pm" / "config.json", _config_text(cfg, pm))
-    ignored: str = ".gitignore, .gitattributes"
-    if local:
-        ignored = "pm/config.json" + (
-            f", {_EXCL_LABEL}" if _ensure_exclude(repo_dir) else ""
-        )
-    else:
-        ensure_gitignore(repo_dir)
-        ensure_block(
-            repo_dir / ".gitattributes", ".gitattributes", "gitattributes",
-            GI_START, GI_END, True,
-        )  # fmt: skip
-    claude_code: bool = _harness() == "claude-code"  # CLAUDE.md is Claude Code's
-    if claude_code:
-        ensure_compact_block(repo_dir, True)
-    compact: str = ", CLAUDE.md Compact Instructions block" if claude_code else ""
-    print(f"created {target} (template {stamp(template)}), mode {mode}, "
+    written: str = _init_ignore(repo_dir, local)
+    if _claude_code():
+        COMPACT.refresh(repo_dir / "CLAUDE.md")
+        written += ", CLAUDE.md Compact Instructions block"
+    print(f"created {target} (template {stamp(text)}), mode {mode}, "
           f"git policy '{GIT_POLICIES[git_policy]}', kinds {', '.join(kinds)}")
-    print(f"created pm/ ({len(dirs)} dirs, {len(files)} skeleton files), "
-          f"{ignored}{compact}")
+    print(f"created pm/ ({len(dirs)} dirs, {len(files)} skeleton files), {written}")
     _install_hook(repo_dir)
     at: Path = repo_dir.resolve()
     if not any(os.path.lexists(d / ".git") for d in (at, *at.parents)):  # runs no git
@@ -701,76 +755,86 @@ def cmd_init(
     return 0
 
 
-def cmd_add_kind(repo_dir: Path, kind: str) -> int:
+# ---- rk add-kind --------------------------------------------------------------------
+
+
+def _check_add_kind(repo_dir: Path, kind: str) -> tuple[str, bool]:
+    """(the AGENTS.md with the kind added, whether pm/ is local-only); refuses an
+    unknown kind and one that is active already."""
     if kind not in KINDS:
-        print(f"unknown kind '{kind}'; valid: {', '.join(KINDS)}")
-        return 1
-    text: str | None = _read_agents(repo_dir)
-    if text is None:
-        return 1
+        raise Stop(f"unknown kind '{kind}'; valid: {', '.join(KINDS)}")
+    text: str = _read_agents(repo_dir)
     if is_legacy(text):
-        print("legacy paper-playbook AGENTS.md; run sync first to migrate")
-        return 1
-    cfg: dict[str, object] | None = _config(repo_dir)
-    if cfg is None:
-        return 1
+        raise Stop(_LEGACY_REFUSAL)
+    local: bool = _config(repo_dir)["pm"] == "local"
     head, app = split(text, "repo AGENTS.md")
     kinds: list[str] = active_kinds(app)
     if kind in kinds:
-        print(f"kind '{kind}' already active; nothing to do")
-        return 0
+        raise Stop(f"kind '{kind}' already active; nothing to do", 0)
     if not _kind_template(kind).exists():
-        print(f"template missing for kind '{kind}'")
-        return 1
-    if _cannot_start(repo_dir, cfg["pm"] == "local"):
-        return 1
-    _write(repo_dir / "AGENTS.md", head + set_kinds(app, [*kinds, kind]))
-    kpath: Path = repo_dir / "pm" / "kinds" / f"{kind}.md"
-    if kpath.exists():
-        print(f"{kpath} exists; kept (run sync to compare with the template)")
+        raise Stop(f"template missing for kind '{kind}'")
+    _check_files(repo_dir, local)
+    return head + set_kinds(app, [*kinds, kind]), local
+
+
+def cmd_add_kind(repo_dir: Path, kind: str) -> int:
+    """rk add-kind: one more kind in the appendix, and its file."""
+    try:
+        text, local = _check_add_kind(repo_dir, kind)
+    except Stop as e:
+        print(e)
+        return e.code
+    _write(repo_dir / "AGENTS.md", text)
+    path, made = _create_kind(repo_dir, kind)
+    if made:
+        print(f"created {path}")
     else:
-        kpath.parent.mkdir(parents=True, exist_ok=True)
-        _write(kpath, _read(_kind_template(kind)))
-        print(f"created {kpath}")
-    _ensure_ignore(repo_dir, cfg["pm"] == "local")
+        print(f"{path} exists; kept (run sync to compare with the template)")
+    _ensure_ignore(repo_dir, local)
     print(f"kind '{kind}' added to AGENTS.md appendix")
     return 0
 
 
-def cmd_upgrade(repo_dir: Path) -> int:
-    text: str | None = _read_agents(repo_dir)
-    if text is None:
-        return 1
+# ---- rk upgrade ---------------------------------------------------------------------
+
+
+def _check_upgrade(repo_dir: Path) -> tuple[str, str]:
+    """(the AGENTS.md, the pm mode) of a repo that can be upgraded; refuses one that is
+    in full mode already."""
+    text: str = _read_agents(repo_dir)
     if is_legacy(text):
-        print("legacy paper-playbook AGENTS.md; run sync first to migrate")
-        return 1
-    cfg: dict[str, object] | None = _config(repo_dir)
-    if cfg is None:
-        return 1
-    head, app = split(text, "repo AGENTS.md")
-    now: dict[str, str] = core.config.appendix_values(app)
+        raise Stop(_LEGACY_REFUSAL)
+    pm: str = str(_config(repo_dir)["pm"])
+    now: dict[str, str] = core.config.appendix_values(split(text, "repo AGENTS.md")[1])
     if now["mode"] == "full":
-        print("already full; nothing to do")
-        return 0
-    if now["git"] == "integrator" and cfg["pm"] != "local":  # as init and sync do
-        print(f"{_INTEGRATOR_APPENDIX_REFUSAL} (both are flags of: sync {repo_dir})")
-        return 1
-    if _cannot_start(repo_dir, cfg["pm"] == "local"):
-        return 1
+        raise Stop("already full; nothing to do", 0)
+    if now["git"] == "integrator" and pm != "local":  # as init and sync do
+        raise Stop(
+            f"{_INTEGRATOR_APPENDIX_REFUSAL} (both are flags of: sync {repo_dir})"
+        )
+    _check_files(repo_dir, pm == "local")
+    return text, pm
+
+
+def cmd_upgrade(repo_dir: Path) -> int:
+    """rk upgrade: from light to full mode. The rules above the appendix are written
+    anew only when they are the kit's own text of this version, unedited."""
+    try:
+        text, pm = _check_upgrade(repo_dir)
+    except Stop as e:
+        print(e)
+        return e.code
+    head, app = split(text, "repo AGENTS.md")
     app = set_field(app, "Mode", "full")
     template: str = _read(TEMPLATE_DIR / "AGENTS.md")
-    # the kit's own text of this version, unedited: it can be written anew
     ours: bool = stamp(text) == stamp(template) and not _own_lines(template, text)
     if ours:
-        values: dict[str, str] = {
-            **core.config.appendix_values(app),
-            "pm": str(cfg["pm"]),
-        }
+        values: dict[str, str] = {**core.config.appendix_values(app), "pm": pm}
         head = split(render_core(template, values), "template")[0]
         _unknown_notes(app, values)
     _write(repo_dir / "AGENTS.md", head + app)
     (repo_dir / "pm" / "stages").mkdir(parents=True, exist_ok=True)
-    _ensure_ignore(repo_dir, cfg["pm"] == "local")
+    _ensure_ignore(repo_dir, pm == "local")
     print("upgraded to full: Mode: full, pm/stages/ created")
     _install_hook(repo_dir)
     if not ours:
@@ -779,15 +843,221 @@ def cmd_upgrade(repo_dir: Path) -> int:
     return 0
 
 
-def _diff(old: str, new: str, name: str) -> str:
-    out: str = "\n".join(
-        difflib.unified_diff(
-            old.splitlines(), new.splitlines(), name, "synced", lineterm="", n=1
+# ---- rk sync ------------------------------------------------------------------------
+
+
+class Sync:
+    """One rk sync. `report` prints file by file what differs and notes the new texts;
+    only `write` writes them."""
+
+    def __init__(self, repo_dir: Path, pm: str | None, git_policy: str | None) -> None:
+        """Reads the repo; refuses (`Stop`) all that sync refuses before it reports."""
+        if pm is not None and pm not in _PM_MODES:
+            raise Stop(f"pm must be one of {_PM_MODES}")
+        if git_policy is not None and git_policy not in GIT_POLICIES:
+            raise Stop(f"git must be one of {tuple(GIT_POLICIES)}")
+        self.repo_dir: Path = repo_dir
+        self.pm: str | None = pm
+        self.git_policy: str | None = git_policy
+        self.cfg: dict[str, object] = _config(repo_dir)
+        self.agents: str = _read_agents(repo_dir)  # as it is now
+        self.legacy: bool = is_legacy(self.agents)
+        self.local: bool = (pm or self.cfg["pm"]) == "local"
+        self._check()
+        self.claude: Path = repo_dir / "CLAUDE.md"
+        self.writes: dict[Path, str] = {}
+        self.drops: list[tuple[str, str]] = []  # (file, line that would go)
+        self.exclude: Path | None = None  # git's exclude file, when it is written
+        self.pointer: str | None = None  # CLAUDE.md with the README's new path
+        self.compact: bool = False  # CLAUDE.md gets the Compact Instructions block
+        self.dirs: list[Path] = []
+        self.files: list[tuple[Path, Path]] = []
+
+    def _check(self) -> None:
+        """Refuses a setup that does not go together, a file that cannot be read, and an
+        AGENTS.md in which rk's part has no end."""
+        if not self.local and self.git_policy == "integrator":
+            raise Stop(_INTEGRATOR_REFUSAL)
+        # DB-113 F2: the appendix's own policy counts too
+        own: str = core.config.appendix_values(self.agents)["git"]
+        if not self.local and self.git_policy is None and own == "integrator":
+            raise Stop(_INTEGRATOR_APPENDIX_REFUSAL)
+        _check_untracked(self.repo_dir, self.pm)
+        _check_files(self.repo_dir, self.local)
+        if not self.legacy and not _appendix_at(self.agents):
+            raise Stop(  # DB-98 (D-202): no adoption of an unstamped file
+                f"error: {self.repo_dir / 'AGENTS.md'} has no '{APPENDIX}' heading "
+                "(and no paper-playbook stamp), so rk cannot tell the rules it owns "
+                f"from yours. Add a line '{APPENDIX}' by hand above your own project "
+                "rules, then run sync again. Nothing was written."
+            )
+
+    def report(self) -> bool:
+        """Prints what differs from the kit; whether there is something to write."""
+        new: str = self._agents_md()
+        self._kind_files(active_kinds(split(new, "repo AGENTS.md")[1]))
+        if self.pm is not None and self.pm != self.cfg["pm"]:
+            path: Path = self.repo_dir / "pm" / "config.json"
+            self.writes[path] = _config_text(self.cfg, self.pm)
+            print(f'\n== pm/config.json == "pm": {self.cfg["pm"]} -> {self.pm}')
+        if self.local:
+            self._exclude_file()
+        else:
+            self._git_files()
+        self._claude_md()
+        self._skeleton(core.config.appendix_values(new)["mode"] or "light")
+        return bool(
+            self.writes or self.dirs or self.files or self.compact
+            or self.pointer is not None
         )
-    )
-    if not out and old != new:  # splitlines drops line ends: DB-96
-        return f"{name}: whitespace-only change (line endings or final newline)"
-    return out.encode("utf-8", "replace").decode("utf-8")  # `_read_own`: ? prints
+
+    def _agents_md(self) -> str:
+        """The new AGENTS.md: the template for the repo's setup, the repo's appendix."""
+        template: str = _read(TEMPLATE_DIR / "AGENTS.md")
+        print(f"template stamp: {stamp(template)}  repo stamp: {stamp(self.agents)}")
+        extra: str = ""
+        if self.legacy:
+            new: str = self._migrated(template)
+            paper: Path = _kind_template("paper")  # its rules stood in the old core
+            extra = _read(paper) if paper.exists() else ""
+        else:
+            new = merge(template, self.agents)
+        # against every part of the template, not only those of this setup
+        self.drops += [
+            ("AGENTS.md", ln) for ln in _own_lines(template, self.agents, extra=extra)
+        ]
+        if self.git_policy is not None:
+            head, app = split(new, "repo AGENTS.md")
+            new = head + set_git(app, self.git_policy)
+        values: dict[str, str] = {
+            **core.config.appendix_values(new),
+            "pm": "local" if self.local else "tracked",
+        }
+        new = merge(render_core(template, values), new)
+        _unknown_notes(split(new, "repo AGENTS.md")[1], values)
+        if new != self.agents:
+            self.writes[self.repo_dir / "AGENTS.md"] = new
+            print(f"\n== AGENTS.md ==\n{_diff(self.agents, new, 'AGENTS.md')}")
+        return new
+
+    def _migrated(self, template: str) -> str:
+        """The AGENTS.md of a paper-playbook repo as one of research-kit."""
+        stages: str | None = next(
+            (
+                f"{d}/" for d in ("paper/stages", "stages")
+                if (self.repo_dir / d).is_dir()
+            ),
+            None,
+        )
+        waste: str | None = "WASTE/" if (self.repo_dir / "WASTE").is_dir() else None
+        new: str = migrate_text(self.agents, template, stages, waste)
+        print(f"legacy paper-playbook repo: migrating (Legacy stages: {stages}, "
+              f"Legacy waste: {waste}); nothing is moved")
+        return new
+
+    def _kind_files(self, kinds: list[str]) -> None:
+        """The file of each active kind: new, or merged as AGENTS.md is."""
+        for k in kinds:
+            rel: str = f"pm/kinds/{k}.md"
+            path: Path = self.repo_dir / rel
+            if not _kind_template(k).exists():
+                print(f"\n== {rel} == no template for kind '{k}'; skipped")
+                continue
+            template: str = _read(_kind_template(k))
+            if not path.exists():
+                self.writes[path] = template
+                print(f"\n== {rel} == new file ({len(template.splitlines())} lines)")
+                continue
+            old: str = _read(path)
+            new: str = merge(template, old, f"kind:{k}")
+            self.drops += [(rel, ln) for ln in _own_lines(template, old, f"kind:{k}")]
+            if new != old:
+                self.writes[path] = new
+                print(f"\n== {rel} == stamps {stamp(old)} -> {stamp(template)}")
+                print(_diff(old, new, rel))
+
+    def _exclude_file(self) -> None:
+        """Local-only pm/: the block in git's exclude file."""
+        state: _Exclude | None = _exclude_state(self.repo_dir)
+        if state is None:
+            print(f"\n{_NO_GIT}")
+        elif state.new != state.old:
+            self.exclude = state.path
+            self.writes[state.path] = state.new
+            print(f"\n== {_EXCL_LABEL} == research-kit block added/refreshed")
+        for name in (".gitignore", ".gitattributes"):  # only to find a 0.2.5 block
+            if (GI_START in _read_own(self.repo_dir / name).splitlines()
+                    and git.reading.git_tracked(self.repo_dir, name)):
+                print(f"\nnote: {name} holds a research-kit block; remove it by hand")
+
+    def _git_files(self) -> None:
+        """Tracked pm/: the blocks in .gitignore and .gitattributes."""
+        path: Path = self.repo_dir / ".gitignore"
+        old: str = _read_own(path)
+        new: str = GITIGNORE.text(old)
+        if new != old:
+            self.writes[path] = new
+            print("\n== .gitignore == research-kit block added/refreshed")
+        path = self.repo_dir / ".gitattributes"
+        old = _read_own(path)
+        new = GITATTRIBUTES.text(old)
+        if new != old:
+            self.writes[path] = new
+            print(f"\n== .gitattributes == research-kit block (ledger merge=union)\n"
+                  f"{_diff(old, new, '.gitattributes')}")
+        if self.pm == "tracked" and self.cfg["pm"] == "local":  # the switch back
+            state: _Exclude | None = _exclude_state(self.repo_dir)
+            if state is not None and state.has_block:
+                print(f"\nnote: {_EXCL_LABEL} holds a research-kit block; "
+                      "remove it by hand")
+
+    def _claude_md(self) -> None:
+        """CLAUDE.md: the README's new path, then the Compact Instructions block. An
+        existing file is repointed under any harness, since the migration is written
+        once (T6 m1)."""
+        old: str = _read_own(self.claude)
+        new: str = repoint_paper_readme(old) if self.legacy else old
+        if new != old:
+            self.pointer = new
+            print(f"\n== CLAUDE.md == pointer {LEGACY_README} -> {NEW_README}\n"
+                  f"{_diff(old, new, 'CLAUDE.md')}")
+        new = COMPACT.text(old) if _claude_code() else old
+        if new != old:
+            self.compact = True
+            print("\n== CLAUDE.md == Compact Instructions block\n"
+                  f"{_diff(old, new, 'CLAUDE.md')}")
+
+    def _skeleton(self, mode: str) -> None:
+        """The folders and files below pm/ that are missing."""
+        self.dirs, self.files = _missing(self.repo_dir, mode)
+        for d in self.dirs:
+            print(f"create dir {d.relative_to(self.repo_dir).as_posix()}/")
+        for _src, dst in self.files:
+            print(f"create {dst.relative_to(self.repo_dir).as_posix()}")
+
+    def say_drops(self) -> None:
+        """Every line of the repo's that the new texts do not have."""
+        if not self.drops:
+            return
+        print(f"\nDROPPED: {len(self.drops)} line(s) only in the repo's generic text.")
+        print("Old template text -> fine to drop. Repo-specific -> move to appendix.")
+        for rel, ln in self.drops:
+            print(f"  {rel} | {ln}")
+
+    def write(self) -> None:
+        """Writes all that `report` noted, one line per file."""
+        _create(self.dirs, self.files)
+        if self.pointer is not None:
+            _write(self.claude, self.pointer)  # every other line stays identical
+            print("wrote CLAUDE.md (pointer)")
+        if self.compact:
+            COMPACT.refresh(self.claude)
+            print("wrote CLAUDE.md")
+        for path, content in self.writes.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _write(path, content)
+            print("wrote", _EXCL_LABEL if path == self.exclude
+                  else path.relative_to(self.repo_dir).as_posix())
 
 
 def cmd_sync(
@@ -801,197 +1071,47 @@ def cmd_sync(
 
     `pm` None: the mode is read from pm/config.json. `git_policy` None: the
     appendix `Git policy:` line stays."""
-    if pm is not None and pm not in _PM_MODES:
-        print(f"pm must be one of {_PM_MODES}")
-        return 1
-    if git_policy is not None and git_policy not in GIT_POLICIES:
-        print(f"git must be one of {tuple(GIT_POLICIES)}")
-        return 1
-    cfg: dict[str, object] | None = _config(repo_dir)
-    if cfg is None:
-        return 1
-    repo: str | None = _read_agents(repo_dir)
-    if repo is None:
-        return 1
-    local: bool = (pm or cfg["pm"]) == "local"
-    # DB-113 F2: the appendix's own policy counts too
-    app_policy: str = core.config.appendix_values(repo)["git"]
-    if not local and git_policy == "integrator":
-        print(_INTEGRATOR_REFUSAL)
-        return 1
-    if not local and git_policy is None and app_policy == "integrator":
-        print(_INTEGRATOR_APPENDIX_REFUSAL)
-        return 1
-    if pm == "local" and git.reading.git_tracked(repo_dir, "pm/"):
-        print(_REFUSAL)
-        return 1
-    if _cannot_start(repo_dir, local):
-        return 1
-    template: str = _read(TEMPLATE_DIR / "AGENTS.md")
-    writes: dict[Path, str] = {}
-    drops: list[tuple[str, str]] = []
-    legacy: bool = is_legacy(repo)
-    if not legacy and not re.search(rf"^{re.escape(APPENDIX)}", repo, re.M):
-        print(  # DB-98 (D-202): no adoption of an unstamped file
-            f"error: {repo_dir / 'AGENTS.md'} has no '{APPENDIX}' heading (and no "
-            "paper-playbook stamp), so rk cannot tell the rules it owns from "
-            f"yours. Add a line '{APPENDIX}' by hand above your own project "
-            "rules, then run sync again. Nothing was written."
-        )
-        return 1
-    print(f"template stamp: {stamp(template)}  repo stamp: {stamp(repo)}")
-
-    if legacy:
-        stages: str | None = next(
-            (f"{d}/" for d in ("paper/stages", "stages") if (repo_dir / d).is_dir()),
-            None,
-        )
-        waste: str | None = "WASTE/" if (repo_dir / "WASTE").is_dir() else None
-        new: str = migrate_text(repo, template, stages, waste)
-        paper: Path = _kind_template("paper")
-        extra: str = _read(paper) if paper.exists() else ""
-        agent_drops: list[str] = _own_lines(template, repo, extra=extra)
-        print(f"legacy paper-playbook repo: migrating (Legacy stages: {stages}, "
-              f"Legacy waste: {waste}); nothing is moved")
-    else:
-        new = merge(template, repo)
-        agent_drops = _own_lines(template, repo)  # against every part of the template
-    if git_policy is not None:
-        new_head, new_app = split(new, "repo AGENTS.md")
-        new = new_head + set_git(new_app, git_policy)
-    values: dict[str, str] = {
-        **core.config.appendix_values(new), "pm": "local" if local else "tracked"
-    }
-    new = merge(render_core(template, values), new)
-    _unknown_notes(split(new, "repo AGENTS.md")[1], values)
-    drops += [("AGENTS.md", ln) for ln in agent_drops]
-    if new != repo:
-        writes[repo_dir / "AGENTS.md"] = new
-        print(f"\n== AGENTS.md ==\n{_diff(repo, new, 'AGENTS.md')}")
-
-    app: str = split(new, "repo AGENTS.md")[1]
-    for k in active_kinds(app):
-        rel: str = f"pm/kinds/{k}.md"
-        tpath: Path = _kind_template(k)
-        if not tpath.exists():
-            print(f"\n== {rel} == no template for kind '{k}'; skipped")
-            continue
-        ktpl: str = _read(tpath)
-        kpath: Path = repo_dir / rel
-        if not kpath.exists():
-            writes[kpath] = ktpl
-            print(f"\n== {rel} == new file ({len(ktpl.splitlines())} lines)")
-            continue
-        krepo: str = _read(kpath)
-        knew: str = merge(ktpl, krepo, f"kind:{k}")
-        drops += [(rel, ln) for ln in _own_lines(ktpl, krepo, f"kind:{k}")]
-        if knew != krepo:
-            writes[kpath] = knew
-            print(f"\n== {rel} == stamps {stamp(krepo)} -> {stamp(ktpl)}")
-            print(_diff(krepo, knew, rel))
-
-    excl: Path | None = None  # git's exclude file, when it gets the local block
-    cfg_path: Path = repo_dir / "pm" / "config.json"
-    if pm is not None and pm != cfg["pm"]:
-        writes[cfg_path] = _config_text(cfg, pm)
-        print(f'\n== pm/config.json == "pm": {cfg["pm"]} -> {pm}')
-
-    if local:
-        state: tuple[Path, str, str] | None = _exclude_state(repo_dir)
-        if state is None:
-            print(f"\n{_NO_GIT}")
-        else:
-            excl_file, excl_old, excl_new = state
-            if excl_new != excl_old:
-                excl = excl_file
-                writes[excl] = excl_new
-                print(f"\n== {_EXCL_LABEL} == research-kit block added/refreshed")
-        for name in (".gitignore", ".gitattributes"):  # only to find a 0.2.5 block
-            f: Path = repo_dir / name
-            if (GI_START in _read_own(f).splitlines()
-                    and git.reading.git_tracked(repo_dir, name)):
-                print(f"\nnote: {name} holds a research-kit block; remove it by hand")
-    else:
-        gi: Path = repo_dir / ".gitignore"
-        gi_old: str = _read_own(gi)
-        gi_new: str = gitignore_text(gi_old)
-        if gi_new != gi_old:
-            writes[gi] = gi_new
-            print("\n== .gitignore == research-kit block added/refreshed")
-
-        ga: Path = repo_dir / ".gitattributes"
-        ga_old: str = _read_own(ga)
-        ga_new: str = compact_text(ga_old, "gitattributes", GI_START, GI_END)
-        if ga_new != ga_old:
-            writes[ga] = ga_new
-            print(f"\n== .gitattributes == research-kit block (ledger merge=union)\n"
-                  f"{_diff(ga_old, ga_new, '.gitattributes')}")
-        if pm == "tracked" and cfg["pm"] == "local":  # the switch back
-            old_excl: Path | None = git.reading.git_exclude_file(repo_dir)
-            prefix: str | None = git.reading.git_prefix(repo_dir)
-            if (old_excl is not None and prefix is not None
-                    and _excl_start(prefix) in _read_own(old_excl).splitlines()):
-                print(f"\nnote: {_EXCL_LABEL} holds a research-kit block; "
-                      "remove it by hand")
-
-    claude: Path = repo_dir / "CLAUDE.md"
-    # CLAUDE.md is Claude Code's: only it gets one made. An existing one is repointed
-    # under any harness, since the migration below is written once (T6 m1)
-    claude_code: bool = _harness() == "claude-code"
-    ptr_old: str = _read_own(claude)
-    ptr_new: str = repoint_paper_readme(ptr_old) if legacy else ptr_old
-    if ptr_new != ptr_old:
-        print(f"\n== CLAUDE.md == pointer {LEGACY_README} -> {NEW_README}\n"
-              f"{_diff(ptr_old, ptr_new, 'CLAUDE.md')}")
-
-    compact_changed: bool = False
-    compact_diff: str = ""
-    if claude_code:
-        compact_changed, compact_diff = ensure_compact_block(repo_dir, False)
-    if compact_changed:
-        print(f"\n== CLAUDE.md == Compact Instructions block\n{compact_diff}")
-
-    dirs, files = _missing(repo_dir, values["mode"] or "light")
-    for d in dirs:
-        print(f"create dir {d.relative_to(repo_dir).as_posix()}/")
-    for _src, dst in files:
-        print(f"create {dst.relative_to(repo_dir).as_posix()}")
-
+    try:
+        sync: Sync = Sync(repo_dir, pm, git_policy)
+    except Stop as e:
+        print(e)
+        return e.code
+    changed: bool = sync.report()
     hook, hook_path = git.commits.hook_state(repo_dir)
     if not write and hook == "missing":
         print("commit hook: missing (--write installs it)")
     elif not write and hook == "foreign":  # nothing --write can do: no change
         print(git.commits.foreign_line(hook_path))
-
-    ptr_changed: bool = ptr_new != ptr_old
-    if not (writes or dirs or files or compact_changed or ptr_changed
-            or hook == "missing"):
+    if not changed and hook != "missing":
         if write:
             _install_hook(repo_dir)
         print("up to date")
         return 0
-    if drops:
-        print(f"\nDROPPED: {len(drops)} line(s) only in the repo's generic text.")
-        print("Old template text -> fine to drop. Repo-specific -> move to appendix.")
-        for rel, ln in drops:
-            print(f"  {rel} | {ln}")
+    sync.say_drops()
     if not write:
         print("\ndry run; rerun with --write to apply")
         return 0
-    if drops and not accept_drop:
+    if sync.drops and not accept_drop:
         print("\nrefused: dropped lines present; resolve them or pass --accept-drop")
         return 2
-    _create(dirs, files)
-    if ptr_changed:
-        _write(claude, ptr_new)  # every other line stays identical
-        print("wrote CLAUDE.md (pointer)")
-    if compact_changed:
-        ensure_compact_block(repo_dir, True)
-        print("wrote CLAUDE.md")
-    for path, content in writes.items():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _write(path, content)
-        print("wrote", _EXCL_LABEL if path == excl
-              else path.relative_to(repo_dir).as_posix())
+    sync.write()
     _install_hook(repo_dir)
+    return 0
+
+
+# ---- rk global-rules ----------------------------------------------------------------
+
+
+def cmd_global_rules(claude_md: Path, write: bool) -> int:
+    """Team-roles block in the global CLAUDE.md; dry run unless `write`."""
+    old: str = _read_own(claude_md)
+    new: str = GLOBAL_RULES.text(old)
+    if new == old:
+        print("up to date")
+    elif write:
+        GLOBAL_RULES.refresh(claude_md)
+        print(f"wrote {claude_md}")
+    else:
+        diff: str = _diff(old, new, str(claude_md))
+        print(f"{diff}\n\ndry run; rerun with --write to apply")
     return 0

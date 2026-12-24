@@ -175,24 +175,7 @@ class Refused(Exception):
     """rk run cannot sandbox this run; the message says why."""
 
 
-class _RulesetAttr(ctypes.Structure):
-    _fields_ = [("handled_access_fs", ctypes.c_uint64),
-                ("handled_access_net", ctypes.c_uint64)]
-
-
-class _PathBeneath(ctypes.Structure):
-    _pack_ = 1
-    _layout_ = "ms"  # what _pack_ alone means; Python 3.15 warns without it
-    _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
-
-
-class _SockFilter(ctypes.Structure):
-    _fields_ = [("code", ctypes.c_uint16), ("jt", ctypes.c_uint8),
-                ("jf", ctypes.c_uint8), ("k", ctypes.c_uint32)]
-
-
-class _SockFprog(ctypes.Structure):
-    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.POINTER(_SockFilter))]
+# ---- where a run may write ----------------------------------------------------------
 
 
 def task_worktree(cwd: str, what: str = "the current folder") -> Path:
@@ -201,39 +184,46 @@ def task_worktree(cwd: str, what: str = "the current folder") -> Path:
     git folder; its HEAD must be a task branch t/<T-id> (D-563: not the lead's dev
     worktree, not a detached HEAD)."""
     here: Path = Path(os.path.realpath(cwd))
-    for d in (here, *here.parents):
-        dot: Path = d / ".git"
-        if not os.path.lexists(dot):
-            continue
-        if dot.is_symlink() or not dot.is_file():
-            break
-        text: str = dot.read_text(encoding="utf-8", errors="replace").strip()
-        if not text.startswith("gitdir:"):
-            break
-        gd: Path = Path(os.path.realpath(d / text[len("gitdir:"):].strip()))
-        back: Path = gd / "gitdir"
-        if gd.parent.name != "worktrees" or not back.is_file():
-            break
-        link: str = back.read_text(encoding="utf-8", errors="replace").strip()
-        if os.path.realpath(gd / link) != str(dot):
-            break
-        common: Path = Path(os.path.realpath(gd.parent.parent))
-        if d == common or d in common.parents:
-            raise Refused("the worktree holds the main repository")
-        if str(d) in ("/", _home()):
-            raise Refused("the worktree is the home or root folder")
-        try:
-            head: str = (gd / "HEAD").read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            head = ""
-        if not head.startswith("ref: refs/heads/t/"):
-            raise Refused("the worktree is not on a task branch t/<T-id>")
-        return d
-    raise Refused(f"{what} is not inside a linked git worktree (name the task "
-                  "worktree: rk run -C <task worktree> -- <command>)")
+    dot: Path | None = next(  # the nearest one decides, whatever it is
+        (d / ".git" for d in (here, *here.parents) if os.path.lexists(d / ".git")), None
+    )
+    gd: Path | None = None if dot is None else _worktree_git(dot)
+    if dot is None or gd is None:
+        raise Refused(f"{what} is not inside a linked git worktree (name the task "
+                      "worktree: rk run -C <task worktree> -- <command>)")
+    top: Path = dot.parent
+    common: Path = Path(os.path.realpath(gd.parent.parent))
+    if top == common or top in common.parents:
+        raise Refused("the worktree holds the main repository")
+    if str(top) in ("/", _home()):
+        raise Refused("the worktree is the home or root folder")
+    try:
+        head: str = (gd / "HEAD").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        head = ""
+    if not head.startswith("ref: refs/heads/t/"):
+        raise Refused("the worktree is not on a task branch t/<T-id>")
+    return top
+
+
+def _worktree_git(dot: Path) -> Path | None:
+    """The folder that git keeps for the linked worktree whose pointer file is `dot`;
+    None when `dot` is no such file or that folder does not link back to it."""
+    if dot.is_symlink() or not dot.is_file():
+        return None
+    text: str = dot.read_text(encoding="utf-8", errors="replace").strip()
+    if not text.startswith("gitdir:"):
+        return None
+    gd: Path = Path(os.path.realpath(dot.parent / text[len("gitdir:"):].strip()))
+    back: Path = gd / "gitdir"
+    if gd.parent.name != "worktrees" or not back.is_file():
+        return None
+    link: str = back.read_text(encoding="utf-8", errors="replace").strip()
+    return gd if os.path.realpath(gd / link) == str(dot) else None
 
 
 def _home() -> str:
+    """The user's home folder, as the system knows it (not HOME)."""
     import pwd  # POSIX only; rk run refuses elsewhere first
     return os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
 
@@ -257,6 +247,9 @@ def temp_roots() -> list[Path]:
     return out
 
 
+# ---- macOS --------------------------------------------------------------------------
+
+
 def mac_argv(top: Path | None, temps: list[Path], run_dir: Path,
              cmd: list[str]) -> list[str]:
     """sandbox-exec's argv for `cmd`: writes only under `top` (None: no worktree,
@@ -278,7 +271,54 @@ def mac_argv(top: Path | None, temps: list[Path], run_dir: Path,
     return [SANDBOX_EXEC, "-p", profile, *params, "--", *cmd]
 
 
+def _mac_sandbox(cmd: list[str], top: Path | None, temps: list[Path],
+                 scratch: Path) -> list[str]:
+    """The argv that starts `cmd` under sandbox-exec; Refused when a harmless command
+    does not start that way."""
+    if not os.path.isfile(SANDBOX_EXEC):
+        raise Refused(f"{SANDBOX_EXEC} is missing")
+    probe: subprocess.CompletedProcess[bytes] = subprocess.run(
+        mac_argv(top, temps, scratch, ["/usr/bin/true"]), capture_output=True
+    )
+    if probe.returncode != 0:  # X1: sandbox_apply fails inside another sandbox
+        raise Refused("the macOS sandbox cannot be applied here (already inside "
+                      "a sandbox?)")
+    return mac_argv(top, temps, scratch, cmd)
+
+
+# ---- Linux: Landlock and seccomp ----------------------------------------------------
+
+
+class _RulesetAttr(ctypes.Structure):
+    """struct landlock_ruleset_attr: the rights that need a rule."""
+
+    _fields_ = [("handled_access_fs", ctypes.c_uint64),
+                ("handled_access_net", ctypes.c_uint64)]
+
+
+class _PathBeneath(ctypes.Structure):
+    """struct landlock_path_beneath_attr: the rights below one folder."""
+
+    _pack_ = 1
+    _layout_ = "ms"  # what _pack_ alone means; Python 3.15 warns without it
+    _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
+
+
+class _SockFilter(ctypes.Structure):
+    """struct sock_filter: one row of a BPF program."""
+
+    _fields_ = [("code", ctypes.c_uint16), ("jt", ctypes.c_uint8),
+                ("jf", ctypes.c_uint8), ("k", ctypes.c_uint32)]
+
+
+class _SockFprog(ctypes.Structure):
+    """struct sock_fprog: a BPF program, its length and its rows."""
+
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.POINTER(_SockFilter))]
+
+
 def _libc() -> ctypes.CDLL:
+    """The C library of this process; a failed call leaves its errno."""
     return ctypes.CDLL(None, use_errno=True)
 
 
@@ -390,6 +430,22 @@ def _linux_prep(dirs: list[Path], files: list[str]) -> None:
     seccomp_apply()
 
 
+def _check_linux() -> None:
+    """Refuses a kernel that cannot deny writes and the network."""
+    abi: int = landlock_abi()
+    if abi < 1:
+        raise Refused("Landlock is not available (kernel without it, switched "
+                      "off, or a sandbox that blocks it)")
+    if abi < LL_MIN:
+        raise Refused(f"Landlock ABI {abi} cannot deny the network (needs ABI "
+                      f"{LL_MIN}, Linux 6.7 or newer)")
+    if platform.machine() not in SECCOMP_ARCH:
+        raise Refused(f"no socket filter for {platform.machine()}")
+
+
+# ---- one run ------------------------------------------------------------------------
+
+
 def _restore_pointer(git: Path, before: bytes) -> bool:
     """Put the worktree's .git pointer back when the run changed it (Landlock cannot
     keep one file of the worktree read-only; the lead's git reads it); True if so.
@@ -418,29 +474,54 @@ def _sandbox(cmd: list[str], top: Path | None, temps: list[Path],
     """The argv to start and the child's preparation; Refused when no sandbox can
     be applied here."""
     if sys.platform == "darwin":
-        if not os.path.isfile(SANDBOX_EXEC):
-            raise Refused(f"{SANDBOX_EXEC} is missing")
-        probe: subprocess.CompletedProcess[bytes] = subprocess.run(
-            mac_argv(top, temps, scratch, ["/usr/bin/true"]), capture_output=True
-        )
-        if probe.returncode != 0:  # X1: sandbox_apply fails inside another sandbox
-            raise Refused("the macOS sandbox cannot be applied here (already inside "
-                          "a sandbox?)")
-        return mac_argv(top, temps, scratch, cmd), None
-    if sys.platform == "linux":
-        abi: int = landlock_abi()
-        if abi < 1:
-            raise Refused("Landlock is not available (kernel without it, switched "
-                          "off, or a sandbox that blocks it)")
-        if abi < LL_MIN:
-            raise Refused(f"Landlock ABI {abi} cannot deny the network (needs ABI "
-                          f"{LL_MIN}, Linux 6.7 or newer)")
-        if platform.machine() not in SECCOMP_ARCH:
-            raise Refused(f"no socket filter for {platform.machine()}")
-        return cmd, functools.partial(
-            _linux_prep, [*([] if top is None else [top]), *temps], list(DEV_LINUX)
-        )
-    raise Refused(f"no OS sandbox for {sys.platform} yet (macOS and Linux only)")
+        return _mac_sandbox(cmd, top, temps, scratch), None
+    _check_system()
+    _check_linux()
+    return cmd, functools.partial(
+        _linux_prep, [*([] if top is None else [top]), *temps], list(DEV_LINUX)
+    )
+
+
+def _check_system() -> None:
+    """Refuses a system that rk has no sandbox for."""
+    if sys.platform not in ("darwin", "linux"):
+        raise Refused(f"no OS sandbox for {sys.platform} yet (macOS and Linux only)")
+
+
+def _environment(scratch: Path, temp_only: bool) -> dict[str, str]:
+    """The environment of the run: its temp folder and the caches in it, whose folders
+    are made here."""
+    env: dict[str, str] = dict(os.environ, TMPDIR=str(scratch))
+    for var, _ in TEMP_ONLY_VARS:  # an exported one may name a folder outside
+        env.pop(var, None)
+    for var, sub in CACHE_VARS + (TEMP_ONLY_VARS if temp_only else ()):
+        (scratch / sub).mkdir()
+        env[var] = str(scratch / sub)
+    return env
+
+
+def _wait(proc: subprocess.Popen[bytes], own_session: bool) -> int:
+    """The exit code of `proc`, waited for after Ctrl-C too: one in a session of its
+    own gets that signal from here."""
+    try:
+        return proc.wait()
+    except KeyboardInterrupt:
+        if own_session:
+            os.killpg(proc.pid, signal.SIGINT)
+        return proc.wait()
+
+
+def _put_back(git: Path, before: bytes) -> bool:
+    """`_restore_pointer` with its line on stderr; True too when it failed."""
+    try:
+        if not _restore_pointer(git, before):
+            return False
+        print("rk run: the command changed the worktree's .git pointer; rk put "
+              "it back.", file=sys.stderr)
+    except OSError as e:  # one line, never a traceback (crit1 M5)
+        print(f"rk run: cannot put the worktree's .git pointer back ({e}); tell "
+              "the lead.", file=sys.stderr)
+    return True
 
 
 def run(cmd: list[str], top: Path | None, temps: list[Path],
@@ -459,12 +540,7 @@ def run(cmd: list[str], top: Path | None, temps: list[Path],
         raise Refused(f"cannot prepare the run ({e})") from e
     try:
         argv, prep = _sandbox(cmd, top, temps, scratch)
-        env: dict[str, str] = dict(os.environ, TMPDIR=str(scratch))
-        for var, _ in TEMP_ONLY_VARS:  # an exported one may name a folder outside
-            env.pop(var, None)
-        for var, sub in CACHE_VARS + (TEMP_ONLY_VARS if top is None else ()):
-            (scratch / sub).mkdir()
-            env[var] = str(scratch / sub)
+        env: dict[str, str] = _environment(scratch, top is None)
     except (Refused, OSError) as e:
         shutil.rmtree(scratch, ignore_errors=True)
         if isinstance(e, Refused):
@@ -485,24 +561,33 @@ def run(cmd: list[str], top: Path | None, temps: list[Path],
             return 127
         if top is None:  # crit5 m1: once the sandbox stands, never before a refusal
             print(TEMP_ONLY, file=sys.stderr, flush=True)
-        try:
-            rc: int = proc.wait()
-        except KeyboardInterrupt:
-            if tty:
-                os.killpg(proc.pid, signal.SIGINT)
-            rc = proc.wait()
+        rc: int = _wait(proc, tty)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    try:
-        if git is not None and _restore_pointer(git, before):
-            print("rk run: the command changed the worktree's .git pointer; rk put "
-                  "it back.", file=sys.stderr)
-            rc = rc or 1
-    except OSError as e:  # one line, never a traceback (crit1 M5)
-        print(f"rk run: cannot put the worktree's .git pointer back ({e}); tell "
-              "the lead.", file=sys.stderr)
+    if git is not None and _put_back(git, before):
         rc = rc or 1
     return 128 - rc if rc < 0 else rc
+
+
+# ---- rk run -------------------------------------------------------------------------
+
+
+def _named_worktree(where: str) -> Path:
+    """The task worktree around `where`, the folder -C names (its real path); refuses
+    any other folder."""
+    if not os.path.isdir(where):
+        raise Refused("the -C path is not a folder" if os.path.exists(where)
+                      else "the -C folder does not exist")
+    return task_worktree(where, "the -C folder")
+
+
+def _worktree_here() -> Path | None:
+    """The task worktree around the current folder; None (a temp-only run, D-573)
+    without one."""
+    try:
+        return task_worktree(os.getcwd())
+    except Refused:
+        return None
 
 
 def main(argv: list[str], off: Callable[[Path], bool] | None = None) -> int:
@@ -521,22 +606,13 @@ def main(argv: list[str], off: Callable[[Path], bool] | None = None) -> int:
         print(SWITCHED_OFF, file=sys.stderr)
         return REFUSED
     try:
-        if sys.platform not in ("darwin", "linux"):
-            raise Refused(
-                f"no OS sandbox for {sys.platform} yet (macOS and Linux only)"
-            )
+        _check_system()
         top: Path | None
         if where is None:
-            try:
-                top = task_worktree(os.getcwd())
-            except Refused:  # D-573: no task worktree here, a temp-only run
-                top = None
+            top = _worktree_here()
         else:  # crit3 F2: resolved once, so the folder checked is the one started in
             where = os.path.realpath(where)
-            if not os.path.isdir(where):
-                raise Refused("the -C path is not a folder" if os.path.exists(where)
-                              else "the -C folder does not exist")
-            top = task_worktree(where, "the -C folder")
+            top = _named_worktree(where)
         return run(argv[1:], top, temp_roots(), where)
     except Refused as e:
         print(f"rk run: {e}; hand the line to the lead as a plain line.",

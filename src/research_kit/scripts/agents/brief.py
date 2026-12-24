@@ -1,5 +1,5 @@
 """rk task-brief T-n --to <name> [--round N]: the teammate brief of one task
-(W8, D-417).
+(W8, D-417); and rk brief-check, which every brief passes before it is sent.
 
 The lead in any agent tool gets the same brief without a hook: the task's note holds
 `DELIVERABLE: ... NOT IN SCOPE: ...[ CHECK: ...]`, the brief template
@@ -18,15 +18,14 @@ import re
 import shutil
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TextIO
 
 from research_kit.scripts import agents, constants, harness, ledger
 from research_kit.scripts.hook import guard
 from research_kit.scripts.ledger import core, stage_ops
 
-COMMANDS: tuple[str, ...] = ("task-brief",)  # rk.py dispatches it
 TEMPLATE: Path = Path(__file__).resolve().parents[2] / "template" / "task-brief.md"
 ROLES: dict[str, str] = {  # name prefix -> role (the roster of `rk guide team`)
     "jr": "junior", "sr": "senior", "exp": "expert", "arch": "architect",
@@ -41,8 +40,17 @@ WORKING: tuple[str, ...] = ("open", "staged", "running")  # what brief-check acc
 Tier = Callable[[Path, str, str], tuple[str, str, str]]
 
 
-class Refused(Exception):
-    """A call rk task-brief refuses: its message, exit 2."""
+def _read_file(file: str, what: str) -> str:
+    """The text of `file`; one that cannot be read is refused, in a line that begins
+    with `what`."""
+    try:
+        return Path(file).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        why: str = getattr(err, "strerror", None) or str(err)
+        raise core.model.LedgerError(f"{what} {file}: {why}") from None
+
+
+# ---- the note of a task -------------------------------------------------------------
 
 
 def note_template(tid: str, replace: bool) -> str:
@@ -56,15 +64,15 @@ def note_template(tid: str, replace: bool) -> str:
     )
 
 
-def parse_note(note: str, tid: str, title: str = "") -> tuple[str, str, str]:
-    """(deliverable, not in scope, check) of a task note: the keys DELIVERABLE: and
-    NOT IN SCOPE:, then CHECK: when there is one ('none' when not), each once, in
-    this order, the note starting with the first. The full text a cut title left
-    as the first line (D-549: longer than `title`, starting with it) is skipped,
-    key words in it too (crit1 M1). Refused otherwise, with the command that fixes
-    it on a line of its own (T-422)."""
+def parse_note(note: str, tid: str, title: str = "") -> dict[str, str]:
+    """The slots `deliverable`, `scope` and `check` of a task note: the keys
+    DELIVERABLE: and NOT IN SCOPE:, then CHECK: when there is one ('none' when not),
+    each once, in this order, the note starting with the first. The full text a cut
+    title left as the first line (D-549: longer than `title`, starting with it) is
+    skipped, key words in it too (crit1 M1). Refused otherwise, with the command that
+    fixes it on a line of its own (T-422)."""
     if not note.strip():
-        raise Refused(
+        raise core.model.LedgerError(
             f"{tid} has no note, and the brief is built from it; set it with:\n"
             f"  {note_template(tid, False)}"
         )
@@ -77,7 +85,7 @@ def parse_note(note: str, tid: str, title: str = "") -> tuple[str, str, str]:
     if keys not in (
         ["DELIVERABLE", "NOT IN SCOPE"], ["DELIVERABLE", "NOT IN SCOPE", "CHECK"]
     ) or note[:hits[0].start()].strip():
-        raise Refused(
+        raise core.model.LedgerError(
             f"{tid}: the task note needs the keys DELIVERABLE: and NOT IN SCOPE: "
             "(then CHECK: when there is one), in this order, each once, the note "
             f"starting with DELIVERABLE:{fix}"
@@ -87,8 +95,11 @@ def parse_note(note: str, tid: str, title: str = "") -> tuple[str, str, str]:
         " ".join(note[m.end():end].split()) for m, end in zip(hits, ends)
     ]
     if not all(parts):
-        raise Refused(f"{tid}: a key of the task note has no text{fix}")
-    return parts[0], parts[1], parts[2] if len(parts) > 2 else "none"
+        raise core.model.LedgerError(f"{tid}: a key of the task note has no text{fix}")
+    return {"check": "none", **dict(zip(("deliverable", "scope", "check"), parts))}
+
+
+# ---- the teammate, the report folder and the round ----------------------------------
 
 
 def role_of(name: str) -> str:
@@ -96,17 +107,17 @@ def role_of(name: str) -> str:
     blind, then a number; a reused name has -2 and so on)."""
     m: re.Match[str] | None = NAME_RE.fullmatch(name)
     if m is None or m.group(1) not in ROLES:
-        raise Refused(
+        raise core.model.LedgerError(
             f"--to {name}: a teammate name is jr, sr, exp, arch, crit or blind and a "
             "number (jr1, sr2, exp1, arch1, crit1, blind3; a reused name gets -2)"
         )
     return ROLES[m.group(1)]
 
 
-def reports_dir(repo: Path, state: dict[str, Any], e: Any) -> Path:
+def reports_dir(repo: Path, state: core.model.State, e: core.model.Entry) -> Path:
     """The report folder of task `e`: its stage's notes/team/, else
     pm/logs/team/<date>-<token>/ (`rk guide brief`, Report folders)."""
-    stage: Any = state.get(e.stage) if e.stage else None
+    stage: core.model.Entry | None = state.get(e.stage) if e.stage else None
     if stage is not None:
         return repo / core.model._stage_dir(stage).rstrip("/") / "notes" / "team"
     tok: str = stage_ops.sessions.token(state, core.model.session_id())
@@ -121,6 +132,7 @@ def pick_round(reports: Path, name: str, given: int | None) -> int:
     refused (a file is never overwritten)."""
 
     def taken(n: int) -> bool:
+        """Whether round `n` has a report or a brief."""
         return (reports / f"{name}-r{n}.md").exists() or any(
             reports.glob(f"{name}-brief-*-r{n}.md")
         )
@@ -131,11 +143,14 @@ def pick_round(reports: Path, name: str, given: int | None) -> int:
             n += 1
         return n
     if taken(given):
-        raise Refused(
+        raise core.model.LedgerError(
             f"round {given} of {name} is taken in {reports}: a file is never "
             "overwritten; leave out --round for the next free one"
         )
     return given
+
+
+# ---- the text of a brief ------------------------------------------------------------
 
 
 def _show(repo: Path, tid: str) -> str:
@@ -144,7 +159,7 @@ def _show(repo: Path, tid: str) -> str:
     with contextlib.redirect_stdout(out):
         rc: int = ledger.cli.main(["show", tid, "--repo", str(repo)])
     if rc != 0:
-        raise Refused(f"rk show {tid} failed")
+        raise core.model.LedgerError(f"rk show {tid} failed")
     return out.getvalue().rstrip("\n")
 
 
@@ -152,7 +167,7 @@ def render(
     template: str, tool: str, setup: dict[str, str], values: dict[str, str]
 ) -> str:
     """`template` for the repo's `setup` (core.config.core_values, for its rk:when
-    parts, and `sandbox`, on or off, for its rk:sandbox parts, D-692) and for `harness`
+    parts, and `sandbox`, on or off, for its rk:sandbox parts, D-692) and for `tool`
     (guide.py: its parts, the verb forms), then each [[key]] filled from `values` in
     one pass, so a value is never read as a token. A missing or
     unknown git policy is `user commits`, as core section 7 says: "" would keep the
@@ -166,17 +181,18 @@ def render(
     return SLOT_RE.sub(lambda m: values[m.group(1)], agents.guide.render(text, tool))
 
 
-def read_append(file: str) -> str:
-    """T-422 `--append FILE`: the file's text, read before anything is written; a
-    missing, unreadable or empty file is refused."""
-    try:
-        text: str = Path(file).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as err:
-        why: str = getattr(err, "strerror", None) or str(err)
-        raise Refused(f"--append {file}: {why}") from None
+def read_append(file: str | None) -> str:
+    """T-422 `--append FILE`: the lead's lines (Team, scratch folder, appends), read
+    before anything is written; "" without the option, an empty file is refused."""
+    if file is None:
+        return ""
+    text: str = _read_file(file, "--append")
     if not text.strip():
-        raise Refused(f"--append {file}: the file is empty")
+        raise core.model.LedgerError(f"--append {file}: the file is empty")
     return text
+
+
+# ---- rk task-brief ------------------------------------------------------------------
 
 
 def main(argv: list[str], tier: Tier) -> int:
@@ -203,7 +219,7 @@ def main(argv: list[str], tier: Tier) -> int:
     a: argparse.Namespace = p.parse_args(argv)
     try:
         return _run(a, tier)
-    except (Refused, core.model.LedgerError) as e:
+    except core.model.LedgerError as e:
         print(f"refused: {e}")
         return 2
     except (ValueError, OSError) as e:  # a broken capability file or template
@@ -212,42 +228,62 @@ def main(argv: list[str], tier: Tier) -> int:
 
 
 def _run(a: argparse.Namespace, tier: Tier) -> int:
+    """Checks, writes the brief, starts its task, prints the receipt; the exit code."""
     if a.round is not None and a.round < 1:
-        raise Refused("--round starts at 1")
+        raise core.model.LedgerError("--round starts at 1")
     role: str = role_of(a.to)
     who: str = core.model._name(a.who, "--who")
     repo: Path = (
         core.model.find_repo(a.repo, explicit=True) if a.repo
         else core.model.find_repo(Path.cwd())
     )
-    state: dict[str, Any] = core.store.load(repo)
-    e: Any = state[core.model.resolve(state, a.task)]
-    if e.type != "task":
-        raise Refused(f"{e.id} is a {e.type}: a brief is for a task")
-    if e.status not in WORKING:
-        raise Refused(
-            f"{e.id} is {e.status}: only an open, staged or running task gets a "
-            "brief (rk reopen it first)"
-        )
-    core.stage._check_stage_startable(
-        state, e
-    )  # a planned or shelved stage: refused
-    deliverable, scope, check = parse_note(e.note, e.id, e.title)
-    extra: str = read_append(a.append) if a.append is not None else ""
+    state: core.model.State = core.store.load(repo)
+    e: core.model.Entry = _task(state, a.task)
+    slots: dict[str, str] = parse_note(e.note, e.id, e.title)
+    extra: str = read_append(a.append)
     reports: Path = reports_dir(repo, state, e)
     rnd: int = pick_round(reports, a.to, a.round)
     tool: str = harness.detect()
     setup: dict[str, str] = core.config.core_values(repo)
     setup["sandbox"] = "off" if core.config.sandbox_off(repo) else "on"
     text: str = render(TEMPLATE.read_text(encoding="utf-8"), tool, setup, {
-        "name": a.to, "role": role, "deliverable": deliverable, "task": e.id,
-        "show": _show(repo, e.id), "scope": scope, "check": check,
+        **slots, "name": a.to, "role": role, "task": e.id, "show": _show(repo, e.id),
         "reports": reports.as_posix(), "round": str(rnd),
     })
-    if extra:  # T-422: the lead's lines (Team, scratch folder, appends) at the end
+    if extra:
         text = text.rstrip("\n") + "\n" + extra.rstrip("\n") + "\n"
-    reports.mkdir(parents=True, exist_ok=True)
     path: Path = reports / f"{a.to}-brief-{e.id}-r{rnd}.md"
+    started: list[str] = _write_and_start(repo, who, e.id, path, text)
+    _say_tier(role, tool, tier(repo, role, tool), started)
+    rc: int = _check_appended(repo, who, e.id, path) if extra else 0
+    print(path.resolve())  # T-422: the path alone, last: no parsing needed
+    return rc
+
+
+def _task(state: core.model.State, ref: str) -> core.model.Entry:
+    """The task that `ref` names; refuses another entry, a finished task and one of a
+    planned or shelved stage."""
+    e: core.model.Entry = state[core.model.resolve(state, ref)]
+    if e.type != "task":
+        raise core.model.LedgerError(f"{e.id} is a {e.type}: a brief is for a task")
+    if e.status not in WORKING:
+        raise core.model.LedgerError(
+            f"{e.id} is {e.status}: only an open, staged or running task gets a "
+            "brief (rk reopen it first)"
+        )
+    core.stage._check_stage_startable(state, e)
+    return e
+
+
+def _write_and_start(
+    repo: Path, who: str, tid: str, path: Path, text: str
+) -> list[str]:
+    """Writes the brief and marks its task running; the line that says so, none when it
+    ran already.
+
+    The file first, the start last: a failed render or write leaves the task as it was
+    (the brief's `rk show` lines show it before the start; brief-check marks it running
+    anyway); a failed write or start takes the file away again."""
     started: list[str] = []
 
     def unwrite() -> None:
@@ -256,16 +292,15 @@ def _run(a: argparse.Namespace, tier: Tier) -> int:
         the call, and a rerun gets the same round."""
         path.unlink(missing_ok=True)
 
-    def build(st: dict[str, Any]) -> list[dict[str, object]]:
-        cur: Any = st[e.id]
-        if cur.status == "running":
+    def start(state: core.model.State) -> list[dict[str, object]]:
+        """The event that starts the task, none when it runs."""
+        e: core.model.Entry = state[tid]
+        if e.status == "running":
             return []
-        started.append(f"started {cur.id}: {cur.title}")
-        return [core.model.make_event(who, "set", cur.id, {"status": "running"})]
+        started.append(f"started {e.id}: {e.title}")
+        return [core.model.make_event(who, "set", e.id, {"status": "running"})]
 
-    # the file first, the start last: a failed render or write leaves the task as
-    # it was (the brief's `rk show` lines show it before the start; brief-check
-    # marks it running anyway); a failed write or start takes the file away again
+    path.parent.mkdir(parents=True, exist_ok=True)
     fh: TextIO = path.open("x", encoding="utf-8", newline="\n")  # never overwrites
     try:
         with fh:
@@ -273,33 +308,43 @@ def _run(a: argparse.Namespace, tier: Tier) -> int:
     except BaseException:
         unwrite()
         raise
-    core.store.append(repo, build, undo=unwrite)  # undo: only before the start is in
-    cli, model, effort = tier(repo, role, tool)
+    core.store.append(repo, start, undo=unwrite)  # undo: only before the start is in
+    return started
+
+
+def _say_tier(
+    role: str, tool: str, tier: tuple[str, str, str], started: list[str]
+) -> None:
+    """The receipt: the task that started, and the model the teammate gets."""
+    cli, model, effort = tier
     for line in started:
         print(line)
     if model:
         print(f"tier {role}: {cli}, {model}, effort {effort}")
     else:  # Codex, opencode or Vibe with no tier line of their CLI for the role
         print(f"no {tool} tier line for {role}: {constants.NO_TIER[tool]}")
-    rc: int = 0
-    if extra:  # T-422: the appended text is checked as rk brief-check checks a brief
-        rc = ledger.cli.main(
-            ["brief-check", str(path), "--repo", str(repo), "--who", who]
-        )
-    if rc:  # crit1 M2: the file is written and the task runs; name the way out
-        print(
-            f"the brief is written and {e.id} is running: fix the appended lines "
-            "in the file below with your file tool, then send it (a rerun "
-            "writes the next round)"
-        )
-    print(path.resolve())  # T-422: the path alone, last: no parsing needed
-    return 2 if rc else 0
 
 
-TOKEN_SEP_RE: re.Pattern[str] = re.compile(r"[\s,]+")
-BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
-TASK_LINE_RE: re.Pattern[str] = re.compile(r"^[ \t]*TASK:(.*)$", re.M)
+def _check_appended(repo: Path, who: str, tid: str, path: Path) -> int:
+    """T-422: the brief with the lead's lines goes through rk brief-check; exit code 2
+    when it does not pass."""
+    if not ledger.cli.main(
+        ["brief-check", str(path), "--repo", str(repo), "--who", who]
+    ):
+        return 0
+    # crit1 M2: the file is written and the task runs; name the way out
+    print(
+        f"the brief is written and {tid} is running: fix the appended lines "
+        "in the file below with your file tool, then send it (a rerun "
+        "writes the next round)"
+    )
+    return 2
+
+
+# ---- the commands a brief orders ----------------------------------------------------
+
 SHELL_FENCE_RE: re.Pattern[str] = re.compile(r"[ \t]*```[ \t]*([^`\s]*)")
+SHELLS: tuple[str, ...] = ("", "sh", "bash", "zsh", "shell", "console")
 # `<path>`, `...`: a line to fill in (`sort <in >out` is none: a space before `>`)
 FILL_IN_RE: re.Pattern[str] = re.compile(r"<\w(?:[^<>]*[^<>\s])?>|\.\.\.|…")
 
@@ -312,40 +357,69 @@ def _leads_own(line: str) -> bool:
 
 def _brief_commands(text: str) -> list[list[str]]:
     """What a brief orders to run, as blocks of lines: each shell block (or one
-    without a mark) and, of each CHECK: line, the `inline code` of more than one
-    word (a line without any: its words up to where prose goes on); not a block
-    below a line, or a `;` clause of a CHECK: line, that says the lead runs it."""
+    without a mark) that is not below a line that says the lead runs it, and the
+    commands of each CHECK: line."""
     blocks: list[list[str]] = []
-    fenced: bool = False
-    judged: bool = False
+    block: list[str] | None = None  # the open one; None: outside a block
     above: str = ""  # the last line with text outside a block
     for line in text.splitlines():
         m: re.Match[str] | None = SHELL_FENCE_RE.match(line)
-        if fenced:
+        if block is not None:
             if m and not m[1]:
-                fenced = False
-            elif judged:
-                blocks[-1].append(line.strip().removeprefix("$ "))
+                block = None
+            else:
+                block.append(line.strip().removeprefix("$ "))
         elif m:
-            fenced = True
-            marks: tuple[str, ...] = ("", "sh", "bash", "zsh", "shell", "console")
-            judged = m[1].lower() in marks and not _leads_own(above)
-            if judged:
-                blocks.append([])
+            block = []
+            if m[1].lower() in SHELLS and not _leads_own(above):
+                blocks.append(block)
         elif line.strip():
             above = line
-            if not line.startswith("CHECK:"):
-                continue
-            # clauses, cut at a `;` that is not inside code
-            for n, clause in enumerate(re.findall(r"(?:`[^`]*`|[^;])+", line[6:])):
-                if _leads_own(clause):
-                    continue
-                found: list[str] = re.findall(r"`([^`]+)`", clause)
-                if not n and "`" not in line:
-                    prose: str = r" \(|: |(?<![.\s])[.,](?: |$)"
-                    found = re.split(prose, clause.strip())[:1]
-                blocks.extend([c] for c in found if len(c.split()) > 1)
+            if line.startswith("CHECK:"):
+                blocks += [[c] for c in _check_commands(line[6:])]
     return blocks
+
+
+def _check_commands(line: str) -> list[str]:
+    """The commands of more than one word in the text of a CHECK: line: its `inline
+    code` (without any: its words up to where prose goes on), but not of a `;` clause
+    that says the lead runs it."""
+    found: list[str] = []
+    # clauses, cut at a `;` that is not inside code
+    for n, clause in enumerate(re.findall(r"(?:`[^`]*`|[^;])+", line)):
+        if _leads_own(clause):
+            continue
+        if n or "`" in line:
+            found += re.findall(r"`([^`]+)`", clause)
+        else:
+            prose: str = r" \(|: |(?<![.\s])[.,](?: |$)"
+            found += re.split(prose, clause.strip())[:1]
+    return [c for c in found if len(c.split()) > 1]
+
+
+def _is_command(line: str) -> bool:
+    """Whether a program (or cd) comes first in `line`, after assignments: prose,
+    output, comments and a line to fill in are none."""
+    words: list[str] = line.split()
+    while words and constants.ASSIGN.match(words[0]):
+        del words[0]
+    if not words or FILL_IN_RE.search(line):
+        return False
+    return words[0] == "cd" or shutil.which(words[0]) is not None
+
+
+def _refused_lines(block: list[str], repo: Path) -> Iterator[tuple[str, str]]:
+    """(the line cut short, the part refused) for each command of `block` that the
+    teammate-line guard would refuse; ends where a line goes on in the next one."""
+    for line in block:
+        command: bool = _is_command(line)
+        part: str = guard.team._team_why(line, str(repo), str(repo)) if command else ""
+        if part == "a part the guard cannot read":
+            return  # an open quote or heredoc: what follows may be inside it
+        if part:
+            yield guard.team._team_cut(line.split()), part
+        if line.endswith("\\") or ("<<" in line and not command):
+            return  # what follows belongs to this line
 
 
 def _guard_notes(text: str, repo: Path) -> list[str]:
@@ -357,26 +431,7 @@ def _guard_notes(text: str, repo: Path) -> list[str]:
         if core.config.sandbox_off(repo):
             return []
         for block in _brief_commands(text):
-            for line in block:
-                words: list[str] = line.split()
-                while words and constants.ASSIGN.match(words[0]):
-                    del words[0]
-                # prose, output, comments: no program (or cd) comes first
-                if (
-                    not words
-                    or FILL_IN_RE.search(line)
-                    or not (words[0] == "cd" or shutil.which(words[0]))
-                ):
-                    if "<<" in line or line.endswith("\\"):
-                        break  # what follows belongs to this line
-                    continue
-                part: str = guard.team._team_why(line, str(repo), str(repo))
-                if part == "a part the guard cannot read":
-                    break  # an open quote or heredoc: what follows may be inside it
-                if part:
-                    hits[guard.team._team_cut(line.split())] = part
-                if line.endswith("\\"):
-                    break  # what follows belongs to this line
+            hits.update(_refused_lines(block, repo))
     except Exception:  # a warning never makes the brief check fail
         return []
     notes: list[str] = [
@@ -389,6 +444,109 @@ def _guard_notes(text: str, repo: Path) -> list[str]:
     return notes
 
 
+# ---- rk brief-check -----------------------------------------------------------------
+
+TOKEN_SEP_RE: re.Pattern[str] = re.compile(r"[\s,]+")
+BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
+TASK_LINE_RE: re.Pattern[str] = re.compile(r"^[ \t]*TASK:(.*)$", re.M)
+
+
+class NamedTasks:
+    """The tasks that the TASK: lines of one brief name: found, judged and started."""
+
+    def __init__(self, text: str, who: str, follow_up: bool) -> None:
+        """`who` starts them. `follow_up`: a message to a worker, whose staged task
+        stays as it is."""
+        self.lines: list[str] = [m.group(1) for m in TASK_LINE_RE.finditer(text)]
+        self.who: str = who
+        self.starts: tuple[str, ...] = ("open",) if follow_up else ("open", "staged")
+        self.problems: list[str] = []
+        self.started: list[str] = []  # a line for each
+
+    def events(self, state: core.model.State) -> list[dict[str, object]]:
+        """The events that start the tasks; none when there are `problems`."""
+        ids: list[str] = self._ids(state)
+        if not ids and not self.problems:
+            self.problems.append("no TASK: line naming a task")
+        self.problems += filter(None, (self._problem(state, i) for i in ids))
+        if self.problems:
+            return []
+        new: list[core.model.Entry] = [
+            state[i] for i in ids if state[i].status in self.starts
+        ]
+        self.started += [f"started {e.id}: {e.title}" for e in new]
+        return [
+            core.model.make_event(self.who, "set", e.id, {"status": "running"})
+            for e in new
+        ]
+
+    def _ids(self, state: core.model.State) -> list[str]:
+        """The ids the lines name, each once: every id, also in the middle of a line,
+        and the labels at its start."""
+        # --label labels; legacy ids never
+        labels: dict[str, list[core.model.Entry]] = {}
+        for x in state.values():
+            lab: object = x.extra.get("legacy_id")
+            if isinstance(lab, str) and not core.model._imported(x):
+                labels.setdefault(lab, []).append(x)
+        ids: list[str] = []
+        for line in self.lines:
+            ids += ledger.constants.ANY_ID_RE.findall(line)
+            ids += self._labelled(line, labels)
+        return list(dict.fromkeys(ids))
+
+    def _labelled(
+        self, line: str, labels: dict[str, list[core.model.Entry]]
+    ) -> list[str]:
+        """The ids of the labels in `line`, up to the first word that is neither an id
+        nor a label."""
+        ids: list[str] = []
+        for w in TOKEN_SEP_RE.split(line.strip()):
+            w = w.strip("(),:;.")
+            if ledger.constants.ANY_ID_RE.fullmatch(w):
+                continue
+            hits: list[core.model.Entry] = labels.get(w, [])
+            if not hits:
+                break
+            if len(hits) > 1:  # only via hand edits: --label is unique
+                self.problems.append(str(core.model._ambiguous(w, hits)))
+            else:
+                ids.append(hits[0].id)
+        return ids
+
+    def _problem(self, state: core.model.State, eid: str) -> str:
+        """Why a brief cannot name `eid`, "" when it can."""
+        e: core.model.Entry | None = state.get(eid)
+        if e is None:
+            return f"{eid} unknown"
+        if e.type != "task":
+            return f"{eid} is not a task"
+        if not core.model._is_open(e):
+            return f"{eid} is {e.status}"
+        if e.status in self.starts:  # the one this call would start
+            try:
+                core.stage._check_stage_startable(state, e)
+            except core.model.LedgerError as err:
+                return f"{eid}: {err}"
+        return ""
+
+
+def options(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    common: argparse.ArgumentParser,
+) -> None:
+    """The options of rk brief-check."""
+    p: argparse.ArgumentParser = commands.add_parser("brief-check", parents=[common])
+    p.add_argument(  # T-422: a path, so the check needs no `< file` redirect
+        "file", nargs="?", default=None,
+        help="the brief file (default: the brief on stdin)",
+    )
+    p.add_argument(
+        "--follow-up", action="store_true",
+        help="a message to a worker: a staged or running task is not moved",
+    )
+
+
 def _cmd_brief_check(a: argparse.Namespace) -> int:
     """Hook gate: rc 0 pass (open tasks named on TASK: lines -> running), 2 refuse.
 
@@ -398,84 +556,24 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
     T-422: `rk brief-check FILE` reads the brief from FILE, else from stdin.
     T-601: a brief that passes gets the notes of _guard_notes.
     """
-    if a.file is not None:
-        try:
-            text: str = Path(a.file).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as err:
-            why: str = getattr(err, "strerror", None) or str(err)
-            raise core.model.LedgerError(f"brief-check {a.file}: {why}") from None
-    else:
-        text = sys.stdin.read()
+    text: str = (
+        sys.stdin.read() if a.file is None else _read_file(a.file, "brief-check")
+    )
     if not BRIEF_RE.search(text):
         return 0
     try:
         repo: Path = ledger.inputs._repo(a)
     except core.model.LedgerError:
         return 0
-    who: str = core.model._name(a.who, "--who")
-    lines: list[str] = [m.group(1) for m in TASK_LINE_RE.finditer(text)]
-    ids: list[str] = []
-    problems: list[str] = []
-    out: list[str] = []
-    starts: tuple[str, ...] = ("open",) if a.follow_up else ("open", "staged")
-
-    def build(state: dict[str, core.model.Entry]) -> list[dict[str, object]]:
-        labels: dict[
-            str, list[core.model.Entry]
-        ] = {}  # --label labels; legacy ids never
-        for x in state.values():
-            lab: str | bool | None = x.extra.get("legacy_id")
-            if isinstance(lab, str) and not core.model._imported(x):
-                labels.setdefault(lab, []).append(x)
-        for line in lines:
-            # ids by form anywhere, as before
-            ids.extend(ledger.constants.ANY_ID_RE.findall(line))
-            for w in TOKEN_SEP_RE.split(line.strip()):  # leading refs only: the
-                w = w.strip("(),:;.")  # first token neither id nor label ends
-                if ledger.constants.ANY_ID_RE.fullmatch(w):
-                    continue
-                hits: list[core.model.Entry] = labels.get(w, [])
-                if not hits:
-                    break
-                if len(hits) > 1:  # only via hand edits: --label is unique
-                    problems.append(str(core.model._ambiguous(w, hits)))
-                else:
-                    ids.append(hits[0].id)
-        ids[:] = dict.fromkeys(ids)
-        if not ids and not problems:
-            problems.append("no TASK: line naming a task")
-        for eid in ids:
-            e: core.model.Entry | None = state.get(eid)
-            if e is None:
-                problems.append(f"{eid} unknown")
-            elif e.type != "task":
-                problems.append(f"{eid} is not a task")
-            elif not core.model._is_open(e):
-                problems.append(f"{eid} is {e.status}")
-            elif e.status in starts:  # the one this call would start
-                try:
-                    core.stage._check_stage_startable(state, e)
-                except core.model.LedgerError as err:
-                    problems.append(f"{eid}: {err}")
-        if problems:
-            return []
-        started: list[core.model.Entry] = [
-            state[i] for i in ids if state[i].status in starts
-        ]
-        out.extend(f"started {e.id}: {e.title}" for e in started)
-        return [
-            core.model.make_event(who, "set", e.id, {"status": "running"})
-            for e in started
-        ]
-
+    tasks: NamedTasks = NamedTasks(text, core.model._name(a.who, "--who"), a.follow_up)
     try:
-        core.store.append(repo, build)
+        core.store.append(repo, tasks.events)
     except core.model.LedgerError as e:
         print(f"refused: {e}")
         return 2
-    if problems:
+    if tasks.problems:
         print(
-            f"refused: {'; '.join(problems)}. A brief (a message with a "
+            f"refused: {'; '.join(tasks.problems)}. A brief (a message with a "
             "DELIVERABLE: line) needs a TASK: line naming an open task by its id "
             "or by its label, first on the line (TASK: T-<n> or TASK: 03b/W2). "
             "A work item that already has a task is reused, not added again: "
@@ -487,6 +585,6 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
             "line are not checked."
         )
         return 2
-    for line in out + _guard_notes(text, repo):
+    for line in tasks.started + _guard_notes(text, repo):
         print(line)
     return 0

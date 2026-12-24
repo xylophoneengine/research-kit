@@ -24,28 +24,14 @@ from research_kit.scripts import constants, harness, hook, ledger
 GUIDES: Path = Path(__file__).resolve().parents[2] / "guides"
 LIMIT: int = 20_000  # bytes per topic and harness (m9: Claude Code cuts at 30,000)
 GENERATED: str = "harness"  # built from the capability files, no guide file
+GENERATED_HEAD: str = "Verbs per agent tool (from rk's capability files)"
 TOPIC_RE: re.Pattern[str] = re.compile(r"[a-z][a-z0-9-]*")
 SLOT_RE: re.Pattern[str] = re.compile(
     r"\{\{(ASK|SPAWN|MESSAGE|ROSTER|DONE|WAIT|PATH:[A-Za-z0-9._-]+)\}\}"
 )
 
 
-def topics() -> list[str]:
-    """Every topic: the guide files' stems and the generated `harness`, sorted."""
-    files: set[str] = {
-        p.stem for p in GUIDES.glob("*.md") if TOPIC_RE.fullmatch(p.stem)
-    }
-    return sorted(files | {GENERATED})
-
-
-def _slot(name: str, verbs: dict[str, dict[str, str]]) -> str:
-    if not name.startswith("PATH:"):
-        return verbs[name]["form"]
-    # here: a large file for one topic
-    path: str = hook.base.shipped(name[5:])
-    if not Path(path).is_file():
-        raise ValueError(f"{{{{{name}}}}}: the package ships no {name[5:]}")
-    return shlex.quote(path)  # quoted as the delete refusal quotes it
+# ---- the parts of a text ------------------------------------------------------------
 
 
 def select(
@@ -92,12 +78,24 @@ def select_setup(text: str, values: dict[str, str]) -> str:
     axes: dict[str, tuple[str, ...]] = ledger.constants.CORE_AXES
 
     def keep(names: list[str]) -> bool:
+        """Whether the part that names these values is one of this repo's."""
         return all(
             not values[axis] or values[axis] in names
             for axis, known in axes.items() if set(names) & set(known)
         )
 
     return select(text, "when", [v for known in axes.values() for v in known], keep)
+
+
+def _slot(name: str, verbs: dict[str, dict[str, str]]) -> str:
+    """What stands for the placeholder `name`; ValueError for a script the package does
+    not ship."""
+    if not name.startswith("PATH:"):
+        return verbs[name]["form"]
+    path: str = hook.base.shipped(name[5:])
+    if not Path(path).is_file():
+        raise ValueError(f"{{{{{name}}}}}: the package ships no {name[5:]}")
+    return shlex.quote(path)  # quoted as the delete refusal quotes it
 
 
 def render(text: str, tool: str) -> str:
@@ -117,6 +115,17 @@ def render(text: str, tool: str) -> str:
     return body
 
 
+# ---- the topics ---------------------------------------------------------------------
+
+
+def topics() -> list[str]:
+    """Every topic: the guide files' stems and the generated `harness`, sorted."""
+    files: set[str] = {
+        p.stem for p in GUIDES.glob("*.md") if TOPIC_RE.fullmatch(p.stem)
+    }
+    return sorted(files | {GENERATED})
+
+
 def harness_table(tool: str) -> str:
     """The generated topic: one row per verb, one column per known harness. Under any
     harness but Claude Code only its own column: a plain shell or Codex names no
@@ -126,7 +135,7 @@ def harness_table(tool: str) -> str:
         cast("dict[str, dict[str, str]]", harness.load(h)["verbs"]) for h in names
     ]
     rows: list[str] = [
-        "# Verbs per agent tool (from rk's capability files)",
+        f"# {GENERATED_HEAD}",
         "",
         "The six verbs of AGENTS.md and their form in each tool. `rk caps` names the "
         "tool rk detects here and which guards it enforces.",
@@ -149,13 +158,17 @@ def text_of(topic: str, tool: str) -> str:
     return render((GUIDES / f"{topic}.md").read_text(encoding="utf-8"), tool)
 
 
+# ---- rk guide -----------------------------------------------------------------------
+
+
 def _listing() -> str:
+    """The usage line and every topic with its heading."""
     lines: list[str] = ["usage: rk guide <topic> [--for <harness>]", "topics:"]
     for t in topics():
         path: Path = GUIDES / f"{t}.md"
         head: str = (
             path.read_text(encoding="utf-8").split("\n", 1)[0].lstrip("# ")
-            if path.is_file() else "Verbs per agent tool (from rk's capability files)"
+            if path.is_file() else GENERATED_HEAD
         )
         lines.append(f"  {t:<12} {head}")
     return "\n".join(lines)
