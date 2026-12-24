@@ -671,7 +671,7 @@ function Stages({ data, ledger, ids }: { data: Story; ledger: Ledger; ids: Set<s
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string[]>([]);
   const [out, setOut] = useState(false); // "outside a stage" is open
-  const root = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const put = (v: Partial<View>): void => {
     const next: View = { ...view, ...v };
@@ -759,10 +759,11 @@ function Stages({ data, ledger, ids }: { data: Story; ledger: Ledger; ids: Set<s
   );
 
   return (
-    <div ref={root} className="@container">
-      <h2 className="mb-1 text-base font-medium">Stages</h2>
+    // a box like the strip's; clipped, not hidden: that would keep the bar from staying in view
+    <section ref={root} data-stages className="@container overflow-clip rounded-lg border">
+      <h2 className={HEAD + " text-base font-medium"}>Stages</h2>
       {/* it stays at the top of the page while the stages scroll by; over the marks */}
-      <div data-bar className="sticky top-0 z-20 -mx-4 flex flex-wrap items-center gap-2 border-b bg-background px-4 py-2">
+      <div data-bar className="sticky top-0 z-20 flex flex-wrap items-center gap-2 border-y bg-background px-3 py-2">
         <InputGroup className="w-56">
           <InputGroupInput
             ref={field}
@@ -834,7 +835,7 @@ function Stages({ data, ledger, ids }: { data: Story; ledger: Ledger; ids: Set<s
           </>
         )}
       </div>
-      <div data-timeline className="pt-2">
+      <div data-timeline className="px-3 pt-2 pb-3">
         {parts}
       </div>
       {filtering && shown.length === 0 && (
@@ -844,7 +845,7 @@ function Stages({ data, ledger, ids }: { data: Story; ledger: Ledger; ids: Set<s
         </div>
       )}
       {!filtering && (
-        <div className="mt-6 pl-7">
+        <div className="mt-3 pr-3 pb-3 pl-10">
           <Section
             sid=""
             title="outside a stage"
@@ -863,7 +864,7 @@ function Stages({ data, ledger, ids }: { data: Story; ledger: Ledger; ids: Set<s
           />
         </div>
       )}
-    </div>
+    </section>
   );
 }
 
