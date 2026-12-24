@@ -202,9 +202,11 @@ viewer reads the ledger fresh on every request.
   in the Diff tab it folds that file. Under the chart a time line holds the
   entries of a stage in the order they were logged. Chart and time line select together:
   click a card in one, or "earlier" and "later", and it is framed in both. If the entry is
-  not in the chart but links lead to it, the chart grows by the way there; where none do,
-  its card is pale and a looking glass on it opens its own trace. The entry that
-  the trace is of is marked "origin"; only the trace button makes another one the origin.
+  not in the chart but links lead to it from the origin, straight back or straight forward
+  in time, the chart grows by the way there; where they do not, its card is pale and a
+  looking glass on it opens its own trace. The chart of a file or a commit does not grow.
+  The entry that the trace is of is marked "origin"; only the trace button makes another
+  one the origin.
 - **Notes.** Add a note on any entry. Agents read them with `rk note list`
   and answer with `rk note add "<text>" --link T-4 --who exp1`. You can edit
   and remove your notes; nothing is ever deleted from the file.

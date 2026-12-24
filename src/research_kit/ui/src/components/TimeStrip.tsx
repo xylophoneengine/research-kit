@@ -121,7 +121,7 @@ export function TimeStrip({ root, selected, entries, near }: {
                     href={traceHref(e.id)}
                     data-own={e.id}
                     aria-label={`trace of ${e.id}`}
-                    title="not connected to this trace: open its own"
+                    title="no way straight back or forward in time from the origin: open its own trace"
                   >
                     <SearchIcon />
                   </a>
