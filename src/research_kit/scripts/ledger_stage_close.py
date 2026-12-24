@@ -315,9 +315,7 @@ def _cmd_stage_result(a: argparse.Namespace) -> int:
         if a.why is not None:
             f.update(why=inputs._one_line(a.why, "--why"), why_by="afterwards")
         if a.from_:
-            ids: list[str] = record._from_ids(
-                state, a.from_, closed=e if e.status == "done" else None
-            )
+            ids: list[str] = record._from_ids(state, a.from_, e)
             f.update(why_from=", ".join(ids), links=model._union(e.links, ids))
         if draft:
             f.update(result="\n".join(draft), result_by=who, result_check="",

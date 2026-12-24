@@ -102,12 +102,13 @@ Done: decisions in force = the number before, less the events.
 A wrong one goes back at any time, one per call. It then carries these new texts:
 `rk set D-<n> --type decision --owner <who decided> --then "nothing:<why>" --because "<their words>" --desc "<for a human>"`.
 
-## Part 4: why and result of closed stages
+## Part 4: why and result of stages
 
-An open stage gets its result at its close and its why now: ask the user why it was opened, then
-`rk stage-result S-<n> --afterwards --why "<their words>" --from D-<a>`.
+An open stage gets only its why now: ask the user why it was opened, then
+`rk stage-result S-<n> --afterwards --why "<their words>" --from D-<a>` (no `--from` when no decision
+is recorded; neither can be changed later).
 
-The rest is for closed stages. The user may pick some of them. For each stage:
+The rest is for closed stages; the user may pick some. For each:
 `rk list --stage S-<n> --all --limit 0 | grep -oE '^[A-Z]+-[0-9]+' > <dir>/ids-S-<n>.txt`, then
 `WHOLE <dir>/ids-S-<n>.txt <dir>/read-S-<n>.txt`.
 

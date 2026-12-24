@@ -126,11 +126,12 @@ def _signed_off(st: model.Entry, d: model.Entry) -> bool:
 
 
 def _from_ids(
-    state: dict[str, model.Entry], given: list[str], closed: model.Entry | None = None
+    state: dict[str, model.Entry], given: list[str], st: model.Entry | None = None
 ) -> list[str]:
-    """--from: the decisions a stage comes from, also replaced ones, as real ids. A
-    stage that is `closed` already may come from an event (what the day arranged),
-    never from its own sign-off."""
+    """--from: the decisions a stage comes from, also replaced ones, as real ids. For
+    a stage `st` that is there already: never its own sign-off, and once it is closed
+    an event will do (what the day arranged)."""
+    closed: bool = st is not None and st.status == "done"
     ids: list[str] = inputs._links(state, given, "--from")
     for x in (state[i] for i in ids):
         if x.type != "decision" and not (closed and x.type == "event"):
@@ -144,9 +145,9 @@ def _from_ids(
             )
         if x.status == "dropped":
             raise model.LedgerError(f"--from: {x.id} is dropped; it decided nothing")
-        if closed and _signed_off(closed, x):
+        if st and _signed_off(st, x):
             raise model.LedgerError(
-                f"--from: {x.id} signed {closed.id} off; name what it was opened from, "
+                f"--from: {x.id} signed {st.id} off; name what it was opened from, "
                 "or leave --from out"
             )
     return ids

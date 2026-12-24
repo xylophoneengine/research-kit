@@ -13,7 +13,7 @@ Claude Code: `/rk-migrate` runs this guide.
 | 1 | new rule files and the commit hook |
 | 2 | missing files, and open entries that are settled already |
 | 3 | arrangements of the day become events and leave the searches (`rk guide migrate-agents`) |
-| 4 | closed stages get a why and a checked result (same guide) |
+| 4 | stages get a why, closed ones a checked result (same guide) |
 | 5 | what every session sees first; search by meaning |
 
 ## Before
@@ -57,7 +57,7 @@ It also says which way it is, A or B, and how to go back. For A it gives the siz
 Then ask two things (via {{ASK}}):
 
 - Which parts to do. Several may be picked, as four options: 1 and 2 together, 3, 4, 5. Recommend the
-  first two, and 4 when there are closed stages.
+  first two, and 4 when a stage lacks its why.
 - Search by meaning, unless it is on: `rk guide setup | grep -A 10 "search model:"` prints the question
   and its checks.
 <!-- rk:for claude-code codex opencode vibe -->

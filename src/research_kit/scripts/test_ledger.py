@@ -2506,12 +2506,20 @@ def test_origin_of_a_closed_stage() -> None:
         assert result(repo, "--afterwards", "--from", "E-1")[0] == 0
         e: Entry = L.load(repo)["S-1"]
         assert e.extra["why_from"] == "E-1" and "E-1" in e.links, e
+        # nor when it is open again
+        lrun(repo, "add", "stage", "software-z", "--open")
+        dec(repo, "ok", "--then", "nothing:n", "--link", "S-2")
+        lrun(repo, "stage-close", "S-2", "--sign-off", "D-2")
+        lrun(repo, "reopen", "S-2", "--note", "more")
+        assert L.load(repo)["S-2"].status == "open"
+        out = raw_refused(repo, "stage-result", "S-2", "--afterwards", "--from", "D-2")
+        assert "D-2 signed S-2 off" in out, out
         # a stage that opens now needs a decision; the refusal says how to get one
         lrun(repo, "add", "stage", "software-y")
-        out = raw_refused(repo, "stage-open", "S-2", *WHY[:4], "--from", "E-1")
+        out = raw_refused(repo, "stage-open", "S-3", *WHY[:4], "--from", "E-1")
         assert "E-1 is an event" in out and "rk set E-1 --type decision" in out, out
         # the sign-off of another stage may well open the next one
-        assert lrun_raw(repo, "stage-open", "S-2", *WHY)[0] == 0
+        assert lrun_raw(repo, "stage-open", "S-3", *WHY)[0] == 0
 
 
 def test_origin_stays_a_decision() -> None:
