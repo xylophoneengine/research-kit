@@ -10,6 +10,7 @@ from __future__ import annotations
 import calendar
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
@@ -20,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 from research_kit.scripts import constants, hook
+from research_kit.scripts.ledger import core
 
 # "compact" before a noun is an adjective ("prepare a compact table": hunt finding 8):
 # without "for", the word must end the clause or be followed by now / soon / the session
@@ -362,11 +364,11 @@ def _newest_auto(root: str, mine: set[str], agent: str) -> tuple[str, bool]:
     return p, p in auto
 
 
-def _stage_handoffs(call: hook.base.Call, root: str, sid: str) -> list[str]:
+def _stage_handoffs(stages: str, root: str, sid: str) -> list[str]:
     """Start of a session that claims no stage (S-6 R8): for each open stage with
-    a handoff file of its code, one line naming the newest and the take-over."""
-    rc, out = call.rk(["token", "--stages"], root, merge=False, sid=sid)
-    rows: list[list[str]] = [ln.split() for ln in out.splitlines()] if rc == 0 else []
+    a handoff file of its code, one line naming the newest and the take-over. `stages`:
+    what `rk token --stages` prints. rk session-start calls this (start_text.py)."""
+    rows: list[list[str]] = [ln.split() for ln in stages.splitlines()]
     rows = [r for r in rows if len(r) == 3]  # stage, its code, who claims it
     if any(who == hook.base._sid_token(sid) for _, _, who in rows):
         return []  # it has a claim: its own files are found by its token
@@ -487,14 +489,21 @@ def snapshot_main(argv: list[str]) -> int:
     return 0
 
 
-def _use_this_rk() -> None:
-    """Makes the running rk the inner rk (I3) unless RK_BIN names one, so a shell that
-    ran it by path (uvx, a venv) still finds rk."""
+def _this_rk() -> str:
+    """The program that the running rk was started as; '' when it is no file that can
+    run (python3 rk.py)."""
     me: str = os.path.abspath(sys.argv[0])
     # a console script cuts .exe off
     if hook.constants.WINDOWS and os.path.isfile(me + ".exe"):
         me += ".exe"
-    if not os.environ.get("RK_BIN") and os.path.isfile(me) and os.access(me, os.X_OK):
+    return me if os.path.isfile(me) and os.access(me, os.X_OK) else ""
+
+
+def _use_this_rk() -> None:
+    """Makes the running rk the inner rk (I3) unless RK_BIN names one, so a shell that
+    ran it by path (uvx, a venv) still finds rk."""
+    me: str = _this_rk()
+    if me and not os.environ.get("RK_BIN"):
         os.environ["RK_BIN"] = me
 
 
@@ -632,6 +641,16 @@ def _rk_lines(rk: str) -> None:
     )
 
 
+def _rk_version(call: hook.base.Call, root: str) -> tuple[int, str]:
+    """(exit code, output) of `rk --version`. The rk that the hooks start is nearly
+    always the one that runs this hook, which knows its version: no launch then
+    (T-716)."""
+    me: str = _this_rk()
+    if me and os.path.realpath(me) == os.path.realpath(hook.base._rk_bin()):
+        return 0, f"rk {core.model.kit_version()}\n"
+    return call.rk(["--version"], root, merge=False)
+
+
 def _version_line(call: hook.base.Call, root: str) -> str:
     """R7: one line when the plugin's version (its plugin.json) and `rk --version`
     differ; one line when rk fails --version or does not print `rk <version>` (not
@@ -639,7 +658,7 @@ def _version_line(call: hook.base.Call, root: str) -> str:
     cannot be read, no plugin root is set (m15) or rk did not answer in time."""
     if not hook.base._plugin():
         return ""
-    rc, out = call.rk(["--version"], root, merge=False)
+    rc, out = _rk_version(call, root)
     m: re.Match[str] | None = re.fullmatch(r"rk (\S+)\n?", out)
     if call.hung:
         return ""
@@ -665,15 +684,13 @@ def _version_line(call: hook.base.Call, root: str) -> str:
     )
 
 
-def _start_lines(call: hook.base.Call, root: str, sid: str, rk: str) -> None:
-    """Prints the hook's own lines of a start: how to call rk, a version mismatch (R7),
-    each open stage's newest handoff. The rest of the start block comes from rk (I4)."""
+def _start_lines(call: hook.base.Call, root: str, rk: str) -> None:
+    """Prints the hook's own lines of a start: how to call rk, a version mismatch (R7).
+    The rest of the start block comes from rk (I4)."""
     _rk_lines(rk)
     line: str = _version_line(call, root)
     if line:
         print(line)
-    for x in _stage_handoffs(call, root, sid) if sid else []:
-        print(x)
 
 
 class Compact:
@@ -858,12 +875,17 @@ def _rk_start(
     call: hook.base.Call, mode: str, root: str, sid: str, clear: bool, room: int
 ) -> str:
     """I4 (P3): the rest of the start block, from rk session-start, at most `room`
-    characters; '' when rk fails. rk finds the ledger from `root`, as rk list does."""
+    characters; rk finds the ledger from `root`, as rk list does. When rk fails or is
+    too slow, only the lines on handoff files, which it writes before all others."""
     args: list[str] = ["session-start", "--mode", mode, "--budget", str(room)]
     if clear:
         args.append("--clear")
     rc, out = call.rk(args, root, merge=False, sid=sid)
-    return out if rc == 0 else ""
+    if rc == 0:
+        return out
+    return "".join(itertools.takewhile(
+        lambda x: x.startswith("handoff ") and x.endswith("\n"), out.splitlines(True)
+    ))
 
 
 def handoff(call: hook.base.Call, mode: str) -> int:
@@ -889,7 +911,7 @@ def handoff(call: hook.base.Call, mode: str) -> int:
         if mode == "post":
             Compact(call, data, root, sid, ledger).after(rk)
         elif ledger and rk:
-            _start_lines(call, root, sid, rk)
+            _start_lines(call, root, rk)
     own: str = buf.getvalue()
     if not rk:
         _with_notice(mode, own, hook.constants.INSTALL)

@@ -3510,6 +3510,110 @@ def test_hook_call_loads_ledger_only_when_it_needs_it() -> None:
         assert "cli" not in loaded.split(), loaded
 
 
+# an rk as uv installs one, so it is also the rk that its hook finds. Each launch adds a
+# line to the file LOG; BREAK=<part>:<how> spoils one part of a session start: `stages`
+# (which stage is open) or `block` (all that comes after the handoff files)
+LOGGING_RK: str = """
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("rk_main", %r)
+rk = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rk)
+
+def broken(*a, **k):
+    if how == "exit":
+        os._exit(3)  # like a killed program: nothing is written any more
+    raise RuntimeError("spoilt")
+
+with open(os.environ["LOG"], "a") as f:
+    f.write(" ".join(sys.argv[1:3]) + "\\n")
+part, _, how = os.environ.get("BREAK", "").partition(":")
+if part == "stages" and sys.argv[1] != "hook":
+    rk.ledger.cli.HANDLERS["token"] = broken
+if part == "block" and sys.argv[1] != "hook":
+    rk.hook.start_text.start_block = broken
+sys.exit(rk.main())
+"""
+
+
+def _start(top: Path, spoilt: str = "") -> tuple[str, list[str]]:
+    """(what `rk hook start` prints, the launches it took) in a repo below `top` with an
+    open stage that has a handoff file; the plugin has another version than rk."""
+    row: str = (
+        '{"ts": "2026-01-05T09:0%d:00+00:00", "who": "lead", "ev": "add", "id": "%s", '
+        '"f": {"type": "%s", "title": "%s", "status": "open", "owner": "lead", '
+        '"stage": "", "note": "n", "desc": "d", "links": [], "refs": []}}\n'
+    )
+    notes: Path = top / "repo" / "pm" / "handoffs" / "compact"
+    notes.mkdir(parents=True)
+    (top / "repo" / "pm" / "ledger.jsonl").write_text(
+        row % (0, "S-1", "stage", "01-paper-x") + row % (1, "T-1", "task", "first job"),
+        encoding="utf-8",
+    )
+    (notes / "handoff-2026-01-02-01.md").write_text("# h\n", encoding="utf-8")
+    plugin: Path = top / "plugin" / ".claude-plugin"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.json").write_text('{"version": "0.0.1"}', encoding="utf-8")
+    exe: Path = stand.console_script(top / "rk", LOGGING_RK % str(RK_PY))
+    r: subprocess.CompletedProcess[str] = subprocess.run(
+        [str(exe), "hook", "start"], cwd=top / "repo", input='{"session_id": "s-1"}',
+        env=stand.bare_env(
+            HOME=str(top), XDG_CACHE_HOME=str(top / "c"), RK_BIN=str(exe),
+            RK_HARNESS="claude-code", CLAUDE_PLUGIN_ROOT=str(top / "plugin"),
+            LOG=str(top / "log"), BREAK=spoilt,
+        ),
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert r.returncode == 0, r
+    return r.stdout, (top / "log").read_text(encoding="utf-8").splitlines()
+
+
+def test_a_session_start_launches_rk_once() -> None:  # T-716
+    """The hook asks one rk for the handoff files and the start block, and knows its own
+    version, which it still holds against the plugin's."""
+    with tempfile.TemporaryDirectory() as d:
+        said, launches = _start(Path(d))
+        version: str = (stand.PKG / "VERSION").read_text(encoding="utf-8").strip()
+        parts: list[int] = [said.find(x) for x in (
+            f"the plugin is 0.0.1 but rk is {version}", "\nhandoff S-1 01: ",
+            "\nverbs (claude-code)", "first job",
+        )]
+        assert -1 not in parts and parts == sorted(parts), said
+        assert launches == ["hook start", "session-start --mode"], launches
+
+
+def test_a_spoilt_part_leaves_the_rest_of_a_session_start() -> None:  # T-716
+    """Each part once had a launch of its own. In one launch the handoff lines still
+    come when the block after them fails or its program dies, and the other way round."""
+    for spoilt, handoffs, block in (
+        ("stages:raise", False, True), ("block:raise", True, False),
+        ("block:exit", True, False),
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            said: str = _start(Path(d), spoilt)[0]
+            assert ("\nhandoff S-1 01: " in said) == handoffs, (spoilt, said)
+            assert ("first job" in said) == block, (spoilt, said)
+
+
+def test_a_hung_session_start_leaves_the_handoff_lines() -> None:  # T-716
+    """Of a program that ran out of time the hook keeps the lines written before all
+    others, and no half of the block."""
+    from unittest import mock
+
+    line: str = "handoff S-1 01: /r/h.md (modified x); take over: rk stage-claim S-1\n"
+    for written, kept in (
+        (f"{line}{line}verbs\nopen 1", line * 2), (f"{line}handoff S-2", line),
+        ("verbs\nhandoff S-1\n", ""), ("", ""),
+    ):
+        late: subprocess.TimeoutExpired = subprocess.TimeoutExpired(
+            "rk", 1, output=written.encode() or None
+        )
+        call: rk.hook.base.Call = rk.hook.base.Call()
+        with mock.patch.object(rk.hook.base, "_rk_bin", lambda: "rk"), \
+                mock.patch.object(subprocess, "run", side_effect=late):
+            got: str = rk.hook.session._rk_start(call, "start", ".", "s", False, 900)
+        assert got == kept and call.hung, (written, got)
+
+
 # hooks with guards that raise what nobody expects; argv: hook/main.py, the hook's words
 CRASHING_HOOK: str = """
 import importlib.util, sys

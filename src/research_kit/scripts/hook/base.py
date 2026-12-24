@@ -288,7 +288,7 @@ def _context(text: str) -> int:
 # RK_RECALL_WAIT and RK_HOOK_TIMEOUT are cut here (rk session-start cuts
 # RK_RECALL_WAIT the same). hooks.json gives each launcher call 30 s (N1; Claude Code's
 # default would be 600 s), and the calls of one run share HOOK_BUDGET: the longest
-# path of every event (pre-compact: four bounded calls, start: three) ends within
+# path of every event (pre-compact: four bounded calls, start: two) ends within
 # HOOK_BUDGET plus Python's start plus the launcher's 2 s stdin wait, under 28 s at
 # any setting (crit13 m2)
 RECALL_WAIT_MAX: float = 12.0
@@ -395,7 +395,8 @@ class Call:
         env: dict[str, str] | None = None, timeout: float | None = None,
     ) -> tuple[int, str]:
         """(exit code, stdout[+stderr]) of a command; (127, message) if it cannot start;
-        (124, '') when it outlives `timeout` seconds (it is killed) or the budget."""
+        (124, what it had written) when it outlives `timeout` seconds (it is killed) or
+        the budget."""
         # imported here: a call that starts nothing never pays for it. `teammate` starts
         # ps on every lead Bash, Edit, Write and prompt call: +8 ms with the PATH
         # python, +15-17 ms with /usr/bin/python3 (crit12; a per-session cache could
@@ -424,10 +425,10 @@ class Call:
                 stderr=subprocess.STDOUT if merge else subprocess.DEVNULL,
                 timeout=timeout,
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as e:
             self.hung = True
             self.spent = self.spent or cut
-            return 124, ""
+            return 124, (e.stdout or b"").decode("utf-8", "replace")
         except OSError as e:
             return 127, f"{args[0]}: {e.strerror}\n"
         return r.returncode, r.stdout.decode("utf-8", "replace")
@@ -440,14 +441,15 @@ class Call:
         RK_SESSION_ID and CLAUDE_CODE_SESSION_ID; (127, '') when rk is missing. Each
         run is bounded (`timeout`, default `_rk_timeout()`, crit1 m1): once one ran out,
         the hook runs rk no more, (124, '') (a hung rk never holds a session for long).
-        RK_HOOK_CALL: rk does not take what it says on stderr for read (rk.py's
-        `_tell`)."""
+        RK_HOOK_CALL, the folder `cwd` as the hook names it: rk does not take what it
+        says on stderr for read (rk.py's `_tell`), and rk session-start leads with the
+        handoff files (start_text.py)."""
         rk: str = _rk_bin()
         if not rk:
             return 127, ""
         if self.hung:
             return 124, ""
-        env: dict[str, str] = {**os.environ, "RK_HOOK_CALL": "1"}
+        env: dict[str, str] = {**os.environ, "RK_HOOK_CALL": cwd}
         if sid:
             env.update(RK_SESSION_ID=sid, CLAUDE_CODE_SESSION_ID=sid)
         limit: float = _rk_timeout() if timeout is None else timeout

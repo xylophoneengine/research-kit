@@ -1,6 +1,8 @@
 """rk session-start and rk pointers: the text the plugin's hooks print (I4, I5).
 
-The hooks reach the core only through the rk command (D-288): the start block (the
+The hooks reach the ledger only through the rk command (D-288), and start it once for
+all they need at a start (T-716): their time limit can end a program that hangs, not a
+part of their own process. The start block (each open stage's newest handoff file, the
 doctor --start lines, rk list, after a compaction the compare line and the newest
 entries, then recall's session block) is composed here, and so are the decision
 pointers. Moved from the hooks' rk_hook.py, now hook/ (T-275); the rules are those
@@ -19,7 +21,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts import constants, harness
+from research_kit.scripts import constants, harness, hook
 from research_kit.scripts.ledger import core
 
 COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # rk.py dispatches them
@@ -415,6 +417,24 @@ def _session_start(
     return head + news + found, [confirm, told]
 
 
+def _handoffs(a: argparse.Namespace, run: Run) -> str:
+    """At a start that a hook asks for (RK_HOOK_CALL, the hook's folder): the lines on
+    the newest handoff file of each open stage. '' for anyone else, and when they
+    cannot be told: the start block comes all the same."""
+    root: str = os.environ.get("RK_HOOK_CALL", "")
+    if not root or a.mode != "start" or not _sid():
+        return ""
+    try:
+        rc, stages = run(["token", "--stages", *(["--repo", a.repo] * bool(a.repo))],
+                         False)
+        lines: list[str] = hook.session._stage_handoffs(
+            stages if rc == 0 else "", root, _sid()
+        )
+    except Exception:  # noqa: BLE001 - no line rather than no start block
+        return ""
+    return "".join(f"{x}\n" for x in lines)
+
+
 def _pointers(a: argparse.Namespace, repo: Path) -> tuple[str, list[Confirm | None]]:
     """What rk pointers prints, and what marks it as shown."""
     if a.kind == "ask":
@@ -446,6 +466,10 @@ def main(argv: list[str], run: Run) -> int:
     found: str = ""
     marks: list[Confirm | None] = []
     if repo is not None and argv[0] == "session-start":
+        first: str = _handoffs(a, run)
+        sys.stdout.write(first)
+        sys.stdout.flush()  # the hook has these lines even when the block hangs
+        a.budget -= len(first)
         found, marks = _session_start(a, repo, run)
     elif repo is not None:
         found, marks = _pointers(a, repo)
