@@ -279,7 +279,8 @@ MP="$(fake --team-name t)"
   { echo "FAIL --team-name without --agent-id skipped the brief check"; fail=1; }
 # J1 (DB-225): a slow ps (killed after 2 s) is not a hung rk: the check answers "lead", and
 # rk still runs for the rest of the hook call, so the brief naming an open task passes and
-# starts it. Without the _HUNG restore the brief is refused ("rk did not answer").
+# starts it. If Call.look did not put `hung` back, the brief would be refused ("rk did
+# not answer").
 SP="$(mktemp -d)"
 printf '#!/bin/sh\nexec sleep 30\n' >"$SP/ps"
 chmod +x "$SP/ps"

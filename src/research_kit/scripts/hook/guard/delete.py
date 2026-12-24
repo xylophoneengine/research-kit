@@ -652,7 +652,7 @@ def _git_shows(sub: str, more: list[str]) -> bool:
 
 
 def _overwritten(
-    sub: str, words: list[str], cwd: str, fed: bool
+    call: hook.base.Call, sub: str, words: list[str], cwd: str, fed: bool
 ) -> tuple[list[str] | None, bool]:
     """The paths whose files `git <sub> <words>` (checkout, restore or switch, in
     `cwd`) overwrites: [] for every tracked file, None for no file (it switches or
@@ -671,7 +671,7 @@ def _overwritten(
     elif after is not None:  # what stands before -- is a commit
         paths = after
     else:  # git checkout <commit> <path>...: from the second word on always paths
-        paths = ops if ops and _is_path(ops[0], cwd) else ops[1:]
+        paths = ops if ops and _is_path(call, ops[0], cwd) else ops[1:]
     if fed or _has(opts, "--pathspec-from-file") or (force and not paths):
         return [], settle
     return paths or None, settle
@@ -710,7 +710,7 @@ def _has(opts: list[str], *names: str) -> bool:
     return any(o in names or guard.shell._long(o, names) for o in opts)
 
 
-def _is_path(word: str, cwd: str) -> bool:
+def _is_path(call: hook.base.Call, word: str, cwd: str) -> bool:
     """The first operand of a git checkout without -- is a path: from its text alone
     (PATH_WORD, find's {}), or it exists in `cwd` (known), itself or a file where one
     of its folders was, and names no commit (git switches to a branch docs although a
@@ -718,11 +718,13 @@ def _is_path(word: str, cwd: str) -> bool:
     if word == "{}" or PATH_WORD.search(word):
         return True
     return bool(cwd) and _taken(cwd, word) and bool(
-        _git_out(cwd, ["rev-parse", "-q", "--verify", word + "^{commit}"])[0]
+        _git_out(call, cwd, ["rev-parse", "-q", "--verify", word + "^{commit}"])[0]
     )
 
 
-def _would_lose(paths: list[str], cwd: str, settle: bool = False) -> bool:
+def _would_lose(
+    call: hook.base.Call, paths: list[str], cwd: str, settle: bool = False
+) -> bool:
     """A tracked file in `paths` (none, or one the shell still changes: in the whole
     tree) has uncommitted changes, or git cannot tell: the folder is unknown, git
     fails or takes over 2 s (DB-260). `settle` (--ours / --theirs, C9): the files
@@ -733,7 +735,8 @@ def _would_lose(paths: list[str], cwd: str, settle: bool = False) -> bool:
     if any(hook.constants.SHELL_WORD.search(p) for p in paths):
         paths = []
     rc, out = _git_out(
-        cwd, ["status", "--porcelain", "-z", "--untracked-files=no", "--", *paths]
+        call, cwd,
+        ["status", "--porcelain", "-z", "--untracked-files=no", "--", *paths],
     )
     gone: list[str] = [
         e for e in out.split("\0")
@@ -744,7 +747,7 @@ def _would_lose(paths: list[str], cwd: str, settle: bool = False) -> bool:
     if not gone:
         return False
     # a deleted file comes back and nothing is lost, unless its place is taken
-    rc, top = _git_out(cwd, ["rev-parse", "--show-toplevel"])
+    rc, top = _git_out(call, cwd, ["rev-parse", "--show-toplevel"])
     return rc != 0 or any(_taken(top.rstrip("\n"), e[3:]) for e in gone)
 
 
@@ -774,31 +777,30 @@ def _worktree_ask(target: str) -> str:
 # ---- what git says ------------------------------------------------------------------
 
 
-def _git_out(cwd: str, args: list[str], by: float = 0.0) -> tuple[int, str]:
-    """_run of a reading git command in `cwd`, at most 2 s and, with `by` (a
+def _git_out(
+    call: hook.base.Call, cwd: str, args: list[str], by: float = 0.0
+) -> tuple[int, str]:
+    """call.look of a reading git command in `cwd`, at most 2 s and, with `by` (a
     time.monotonic()), not past it: (124, '') then; it takes no lock a git of
     the user may wait for and starts no core.fsmonitor program (the line is not
     approved yet). ponytail: git status still runs a filter.<x>.clean the repo's config
-    names, for a file whose time stamp changed. A slow git is not a hung rk."""
-    hung: bool = hook.base._HUNG[0]
+    names, for a file whose time stamp changed."""
     left: float = min(2.0, by - time.monotonic()) if by else 2.0
     if left <= 0:
         return 124, ""
-    got: tuple[int, str] = hook.base._run(
+    return call.look(
         ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", cwd, *args],
-        "/", merge=False, timeout=left,
+        left,
     )
-    hook.base._HUNG[0] = hung
-    return got
 
 
 def _changes(
-    cwd: str, paths: list[str], by: float, new: bool = False
+    call: hook.base.Call, cwd: str, paths: list[str], by: float, new: bool = False
 ) -> dict[str, str] | None:
     """git status of `paths` in `cwd`: file name from the repo's top -> its two-letter
     code (`new`: untracked files too; a submodule by its commit, whatever the config
     ignores); None when git cannot tell (_git_out: 2 s, and not past `by`)."""
-    rc, out = _git_out(cwd, [
+    rc, out = _git_out(call, cwd, [
         "status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=dirty",
         f"--untracked-files={'all' if new else 'no'}", "--", *paths,
     ], by)
@@ -969,8 +971,9 @@ class _Commits:
     """What the git commits of a line would hold, followed along the line. `alone`: one
     would hold only the ledger; `untold`: one names no task (the hint)."""
 
-    def __init__(self) -> None:
-        """Nothing has run yet."""
+    def __init__(self, call: hook.base.Call) -> None:
+        """Nothing has run yet. `call` runs git."""
+        self.call: hook.base.Call = call
         self.alone: bool = False
         self.untold: bool = False
         # what the git adds take: folder, paths, new files too
@@ -1050,7 +1053,7 @@ class _Commits:
         place: tuple[str, str] | None = self._place(cwd)
         if place is None or not os.path.isfile(os.path.join(place[0], LEDGER_FILE)):
             return
-        tree: dict[str, str] | None = _changes(cwd, [":/"], self.by)
+        tree: dict[str, str] | None = _changes(self.call, cwd, [":/"], self.by)
         if tree is None:  # a slow git: not asked again for each git add
             return
         held: tuple[set[str], set[str]] | None = self._held(got, cwd, tree)
@@ -1079,7 +1082,9 @@ class _Commits:
             return files, added
         paths: list[str] = got.paths or [":/"]
         named: set[str] | None = self._takes(cwd, paths, False)
-        now: dict[str, str] | None = _changes(cwd, paths, self.by, bool(got.paths))
+        now: dict[str, str] | None = _changes(
+            self.call, cwd, paths, self.by, bool(got.paths)
+        )
         if named is None or now is None:
             return None
         if got.paths and not got.include:  # the paths alone, staged or not
@@ -1090,13 +1095,13 @@ class _Commits:
         """The files whose changes git takes from the working tree for `paths` in
         `cwd` (`new`: untracked ones too), with the ledger an rk command of the line
         writes; None when git cannot tell."""
-        got: dict[str, str] | None = _changes(cwd, paths, self.by, new)
+        got: dict[str, str] | None = _changes(self.call, cwd, paths, self.by, new)
         if got is None:
             return None
         out: set[str] = {n for n, xy in got.items() if xy[1] != " "}
         if self.logged and LEDGER_FILE not in out:
             rc, ls = _git_out(
-                cwd, ["ls-files", "--full-name", "-z", "--", *paths], self.by
+                self.call, cwd, ["ls-files", "--full-name", "-z", "--", *paths], self.by
             )
             if rc != 0:
                 return None
@@ -1109,7 +1114,7 @@ class _Commits:
         git cannot tell."""
         if cwd not in self.places:
             self.by = self.by or time.monotonic() + COMMIT_TIME
-            rc, out = _git_out(cwd, ["rev-parse", "--show-toplevel", *(
+            rc, out = _git_out(self.call, cwd, ["rev-parse", "--show-toplevel", *(
                 w for name in ("HEAD", *GIT_BUSY) for w in ("--git-path", name)
             )], self.by)
             top, *files = out.splitlines() or [""]
@@ -1223,9 +1228,10 @@ class _Judge:
     git checkout / restore / switch that overwrites changes (DB-260). Raises
     _Unreadable."""
 
-    def __init__(self, win: bool, cwd: str = "") -> None:
-        """`win`: the rules of PowerShell and Windows hold too; `cwd`: the folder the
-        command runs in, "" = unknown."""
+    def __init__(self, call: hook.base.Call, win: bool, cwd: str = "") -> None:
+        """`call` runs git; `win`: the rules of PowerShell and Windows hold too; `cwd`:
+        the folder the command runs in, "" = unknown."""
+        self.call: hook.base.Call = call
         self.win: bool = win
         self.cwd: str = cwd  # the folder the command judged now runs in; "" = unknown
         self.base: str = cwd  # the line's own folder; "" = unknown (DB-244)
@@ -1238,7 +1244,7 @@ class _Judge:
         self.loses: bool = False
         self.unread: str = ""  # why a part could not be read (ask), when no deny
         self.ledger: str = ""  # guarded_file of a file the command writes (finding 6)
-        self.commits: _Commits = _Commits()
+        self.commits: _Commits = _Commits(call)
         self.depth: int = 0  # how many commands around this line run it
         self.work: list[int] = [0]
         self.seen: set[tuple[str, bool, bool, bool]] = set()  # judged once (crit1 B1)
@@ -1727,10 +1733,10 @@ class _Judge:
 
     def _git_checkout(self, sub: str, more: list[str], cwd: str) -> None:
         """git checkout, restore and switch ask when they overwrite changes."""
-        over, settle = _overwritten(sub, more, cwd, self.fed)
+        over, settle = _overwritten(self.call, sub, more, cwd, self.fed)
         if not (over or sub == "restore"):
             self.commits.switched = True
-        if over is not None and _would_lose(over, cwd, settle):
+        if over is not None and _would_lose(self.call, over, cwd, settle):
             what: str = " ".join(over).replace(hook.constants.SUB, "...")
             self._lose(
                 f"overwrites the uncommitted changes in {what or 'every tracked file'} "
@@ -1978,7 +1984,7 @@ def _write_tool() -> str:
     }.get(hook.base._harness(), "the Write tool")
 
 
-def _delete_deny() -> int:
+def _delete_deny(call: hook.base.Call) -> int:
     """The delete guard's deny (waste.sh text), for a Bash delete and a Codex patch's
     Delete File alike. Codex has no permission prompt to stand for the user's yes, so
     there the lead asks first (D-460, C16), and so on Vibe. Codex texts name no Claude
@@ -1989,7 +1995,7 @@ def _delete_deny() -> int:
         "codex": "ask the user first (numbered options), then run it.",
         "vibe": "ask the user first (the ask_user_question tool), then run it.",
     }.get(hook.base._harness(), "it asks the user.")
-    return hook.base._deny(
+    return call.deny(
         f"{hook.constants.TO_WASTE} Lead: run the research-kit waste helper (bash "
         f"{shlex.quote(hook.base.shipped('waste.sh'))}"
         f' <who> "<reason>" <path>); {ask} '
@@ -2020,11 +2026,11 @@ def _read(judge: _Judge, cmd: str, powershell: bool) -> str:
 
 
 def _verdict(
-    cmd: str, powershell: bool, ledger: bool, cwd: str = ""
+    call: hook.base.Call, cmd: str, powershell: bool, ledger: bool, cwd: str = ""
 ) -> tuple[str, str, bool, bool]:
     """verdict, whether an ask removes a worktree or branch (_Judge.waste) and
     whether one can lose work (_Judge.loses)."""
-    judge: _Judge = _Judge(powershell or hook.constants.WINDOWS, cwd)
+    judge: _Judge = _Judge(call, powershell or hook.constants.WINDOWS, cwd)
     why: str = _read(judge, cmd, powershell) or judge.unread
     if judge.deny:
         return "deny", "", False, False
@@ -2055,7 +2061,7 @@ def verdict(
     git commit that names no task: it passes; else ("", ""). `cwd`: the
     folder the command runs in, "" = unknown. The PowerShell rules and the py launcher
     apply to the PowerShell tool and on Windows only."""
-    kind, why, _, _ = _verdict(cmd, powershell, ledger, cwd)
+    kind, why, _, _ = _verdict(hook.base.Call(), cmd, powershell, ledger, cwd)
     return kind, why
 
 

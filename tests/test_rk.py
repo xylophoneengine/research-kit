@@ -2860,16 +2860,17 @@ def test_hook_caps_fit_the_hooks_json_timeout() -> None:  # 0.3.2 W1, crit13 m2
             else:
                 os.environ[k] = v
     # the shared budget: a call is cut where the budget ends, and a call after its
-    # end starts nothing; a direct call (no main(), _START empty) has no budget. Not
-    # cut by the budget, this call would end by itself with 0, long before its timeout
-    h.hook.base._START[:] = [time.monotonic() - h.hook.base.HOOK_BUDGET + 0.5]
+    # end starts nothing; a call without a start has no budget. Not cut by the budget,
+    # this program would end by itself with 0, long before its timeout
+    base: ModuleType = h.hook.base
     slow: list[str] = [sys.executable, "-c", "import time; time.sleep(5)"]
-    rc, _ = h.hook.base._run(slow, ".", timeout=60)
+    quick: list[str] = [sys.executable, "-c", "pass"]
+    late = base.Call(time.monotonic() - base.HOOK_BUDGET + 0.5)
+    rc, _ = late.run(slow, ".", timeout=60)
     assert rc == 124, rc
-    assert h.hook.base._run([sys.executable, "-c", "pass"], ".")[0] == 124
-    h.hook.base._START[:] = []
-    h.hook.base._HUNG[0] = False
-    assert h.hook.base._run([sys.executable, "-c", "pass"], ".")[0] == 0
+    assert late.run(quick, ".")[0] == 124
+    # what one call has spent is not spent for the next
+    assert base.Call().run(quick, ".")[0] == 0
 
 
 def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6
@@ -3488,15 +3489,15 @@ import importlib.util, sys
 spec = importlib.util.spec_from_file_location("hook_t", sys.argv[1])
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
-def boom(*a, **k):
+def boom(call, *a, **k):
     if "--answered" in sys.argv:
-        h.hook.base._deny("the guard's own answer")
+        call.deny("the guard's own answer")
     raise KeyError("a secret path")
 h.hook.guard.calls.guard_delete = h.hook.guard.calls.ledger_guard = h.hook.guard.calls.guard_patch = boom
 h.hook.session.prompt = boom
 h.hook.guard.calls.opencode_patch_guard = h.hook.guard.calls.opencode_codemode_guard = boom
 h.hook.vibe._vibe_write_guard = boom
-h.hook.base._hook_input = boom
+h.hook.base.Call.hook_input = boom
 sys.exit(h.main([a for a in sys.argv[2:] if a != "--answered"]))
 """
 

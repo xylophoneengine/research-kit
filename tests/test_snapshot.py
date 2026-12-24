@@ -179,7 +179,7 @@ def test_a_hung_rk_leaves_a_line_each_and_ends_in_time() -> None:
 
 def test_a_spent_budget_is_named_not_the_timeout() -> None:  # DB-229
     """A call the run's shared budget skips or cuts names the budget, not the
-    per-call RK_HOOK_TIMEOUT (in process: only `rk hook` sets the budget's start)."""
+    per-call RK_HOOK_TIMEOUT (in process: only `rk hook` gives its call a start)."""
     import os
     import time
 
@@ -211,21 +211,19 @@ def test_a_spent_budget_is_named_not_the_timeout() -> None:  # DB-229
         os.environ["RK_BIN"] = str(slow)
         # skipped: nothing is left; cut: 9 s are left, under the 10 s per call
         for left, started in ((-1, 0), (9, 1)):
-            base._START[:] = [time.monotonic() - base.HOOK_BUDGET + left]
-            base._HUNG[0] = base._SPENT[0] = False
             limits.clear()
             with mock.patch.object(subprocess, "run", hung):
-                got: str = hook_session._rk_part(["list"], str(r))
+                got: str = hook_session._rk_part(
+                    base.Call(time.monotonic() - base.HOOK_BUDGET + left), ["list"],
+                    str(r),
+                )
             assert got == note, (left, got)
             assert len(limits) == started and all(x <= left for x in limits), limits
-        base._START[:] = []  # no budget: the per-call timeout ran out
-        base._HUNG[0] = base._SPENT[0] = False
         os.environ["RK_HOOK_TIMEOUT"] = "1"
-        got = hook_session._rk_part(["list"], str(r))
+        # no budget: the per-call timeout ran out
+        got = hook_session._rk_part(base.Call(), ["list"], str(r))
         assert got == "(rk did not answer in 1 s: nothing from rk here)\n", got
     finally:
-        base._START[:] = []
-        base._HUNG[0] = base._SPENT[0] = False
         os.environ.pop("RK_HOOK_TIMEOUT", None)
         if old is None:
             os.environ.pop("RK_BIN", None)

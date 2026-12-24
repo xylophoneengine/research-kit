@@ -76,7 +76,9 @@ PRUNE: frozenset[str] = frozenset(
 # ---- recall (v0.3 context injection, design 3.7) ------------------------------------
 
 
-def _pointers(root: str, sid: str, kind: str, budget: int, text: str) -> str:
+def _pointers(
+    call: hook.base.Call, root: str, sid: str, kind: str, budget: int, text: str
+) -> str:
     """`rk pointers` (I5) for this session: the text it printed, or '' when rk is
     missing, fails or outlives the wait (R9: the child is ended, nothing printed;
     rk marks a pointer as shown only after it wrote it out, DB-131). rk runs in
@@ -84,7 +86,7 @@ def _pointers(root: str, sid: str, kind: str, budget: int, text: str) -> str:
     `text` (the prompt, or the file's repo path) goes on stdin, never in argv: cmd.exe
     reparses the arguments of a batch-file rk (DB-173)."""
     args: list[str] = ["pointers", "--kind", kind, "--budget", str(budget)]
-    rc, out = hook.base._rk_run(
+    rc, out = call.rk(
         args, root, merge=False, sid=sid,
         # rk cuts recall at _wait() itself; the second more lets its cut decide, so a
         # pointer rk wrote and marked shown is read (DB-131; crit1 m2, blind9 F2)
@@ -259,13 +261,13 @@ def _compact_dir(root: str) -> Path:
     return Path(hook.base._pm_root(root)) / "pm" / "handoffs" / "compact"
 
 
-def _token(root: str, sid: str) -> str:
+def _token(call: hook.base.Call, root: str, sid: str) -> str:
     """This session's file token (`rk token`: its claimed stage's code, else its
     short token, `_sid_token`); the short token when rk cannot tell (no ledger, an
     older rk, rk missing); '' without an id."""
     if not sid:
         return ""
-    rc, out = hook.base._rk_run(["token"], root, merge=False, sid=sid)
+    rc, out = call.rk(["token"], root, merge=False, sid=sid)
     tok: str = out.strip() if rc == 0 else ""
     return tok if re.fullmatch(r"[A-Za-z0-9_.-]+", tok) else hook.base._sid_token(sid)
 
@@ -360,10 +362,10 @@ def _newest_auto(root: str, mine: set[str], agent: str) -> tuple[str, bool]:
     return p, p in auto
 
 
-def _stage_handoffs(root: str, sid: str) -> list[str]:
+def _stage_handoffs(call: hook.base.Call, root: str, sid: str) -> list[str]:
     """Start of a session that claims no stage (S-6 R8): for each open stage with
     a handoff file of its code, one line naming the newest and the take-over."""
-    rc, out = hook.base._rk_run(["token", "--stages"], root, merge=False, sid=sid)
+    rc, out = call.rk(["token", "--stages"], root, merge=False, sid=sid)
     rows: list[list[str]] = [ln.split() for ln in out.splitlines()] if rc == 0 else []
     rows = [r for r in rows if len(r) == 3]  # stage, its code, who claims it
     if any(who == hook.base._sid_token(sid) for _, _, who in rows):
@@ -383,26 +385,26 @@ def _stage_handoffs(root: str, sid: str) -> list[str]:
 # ---- the state file: rk handoff snapshot --------------------------------------------
 
 
-def _rk_part(args: list[str], root: str) -> str:
+def _rk_part(call: hook.base.Call, args: list[str], root: str) -> str:
     """`rk <args>` output for the auto state file; a line saying why when rk did not
     answer in time (DB-199: never an empty section without a word)."""
-    rc, out = hook.base._rk_run(args, root)
+    rc, out = call.rk(args, root)
     if rc == 124:
-        return f"({hook.base._late()}: nothing from rk here)\n"
-    if rc == 127 and not out:  # _rk_run found no rk
+        return f"({call.late()}: nothing from rk here)\n"
+    if rc == 127 and not out:  # Call.rk found no rk
         return "(rk not found: nothing from rk here)\n"
-    if rc == 127:  # _run: rk was found but could not be started (DB-233)
+    if rc == 127:  # Call.run: rk was found but could not be started (DB-233)
         return "(rk could not be started: nothing from rk here)\n"
     return out
 
 
-def _git_part(root: str) -> str:
+def _git_part(call: hook.base.Call, root: str) -> str:
     """`git status --short` for the auto state file, or a line that says why there is
     none, not git's text."""
-    # DB-214: bounded as the rk sections are (a hung git sets _HUNG too: pre runs
+    # DB-214: bounded as the rk sections are (a hung git sets call.hung too: pre runs
     # no rk after this)
     # LC_ALL=C: the "not a git repository" test below reads git's English text
-    rc, out = hook.base._run(
+    rc, out = call.run(
         ["git", "-C", root, "status", "--short"],
         root,
         env={**os.environ, "LC_ALL": "C"},
@@ -411,7 +413,7 @@ def _git_part(root: str) -> str:
     if rc == 0:
         return out
     if rc == 124:
-        return f"({hook.base._late('git')}: nothing from git here)\n"
+        return f"({call.late('git')}: nothing from git here)\n"
     if rc == 127:
         return "(git not found: nothing from git here)\n"
     if "not a git repository" in out:
@@ -419,7 +421,7 @@ def _git_part(root: str) -> str:
     return f"(git status failed, exit {rc}: nothing from git here)\n"
 
 
-def snapshot(root: str, tok: str, head: str = "") -> str:
+def snapshot(call: hook.base.Call, root: str, tok: str, head: str = "") -> str:
     """`rk handoff snapshot` (W3), also what `rk hook pre-compact` runs in this process:
     pm/handoffs/compact/auto-<UTC stamp>[-<token>].md with rk list, rk recent -n 30
     (the inner rk, I3, each bounded) and git status --short; its path, or '' when the
@@ -432,9 +434,9 @@ def snapshot(root: str, tok: str, head: str = "") -> str:
         parts: list[str] = [
             f"# Auto state {time.strftime('%Y-%m-%d %H:%M:%S', now)} UTC (written by "
             "rk handoff snapshot, not hand-kept)\n", head,
-            "## rk list\n", _rk_part(["list"], root),
-            "## rk recent -n 30\n", _rk_part(["recent", "-n", "30"], root),
-            "## git status --short\n", _git_part(root),
+            "## rk list\n", _rk_part(call, ["list"], root),
+            "## rk recent -n 30\n", _rk_part(call, ["recent", "-n", "30"], root),
+            "## git status --short\n", _git_part(call, root),
         ]
         tail: str = f"-{tok}" if tok else ""
         f: Path = d / f"auto-{time.strftime('%Y%m%dT%H%M%SZ', now)}{tail}.md"
@@ -475,8 +477,9 @@ def snapshot_main(argv: list[str]) -> int:
               file=sys.stderr)
         return 1
     _use_this_rk()
-    tok: str = argv[2] if argv[2:] else _token(root, hook.base._env_sid())
-    path: str = snapshot(root, tok)
+    call: hook.base.Call = hook.base.Call()  # no hook: no budget its programs share
+    tok: str = argv[2] if argv[2:] else _token(call, root, hook.base._env_sid())
+    path: str = snapshot(call, root, tok)
     if not path:
         print("error: the state file could not be written", file=sys.stderr)
         return 1
@@ -629,16 +632,16 @@ def _rk_lines(rk: str) -> None:
     )
 
 
-def _version_line(root: str) -> str:
+def _version_line(call: hook.base.Call, root: str) -> str:
     """R7: one line when the plugin's version (its plugin.json) and `rk --version`
     differ; one line when rk fails --version or does not print `rk <version>` (not
     research-kit's rk, or too old, blind9 F4); '' when they match, the plugin's
     cannot be read, no plugin root is set (m15) or rk did not answer in time."""
     if not hook.base._plugin():
         return ""
-    rc, out = hook.base._rk_run(["--version"], root, merge=False)
+    rc, out = call.rk(["--version"], root, merge=False)
     m: re.Match[str] | None = re.fullmatch(r"rk (\S+)\n?", out)
-    if hook.base._HUNG[0]:
+    if call.hung:
         return ""
     if rc != 0 or m is None:
         return (
@@ -662,12 +665,14 @@ def _version_line(root: str) -> str:
     )
 
 
-def _start_lines(root: str, sid: str, rk: str) -> None:
+def _start_lines(call: hook.base.Call, root: str, sid: str, rk: str) -> None:
     """Prints the hook's own lines of a start: how to call rk, a version mismatch (R7),
     each open stage's newest handoff. The rest of the start block comes from rk (I4)."""
     _rk_lines(rk)
-    line: str = _version_line(root)
-    for x in ([line] if line else []) + (_stage_handoffs(root, sid) if sid else []):
+    line: str = _version_line(call, root)
+    if line:
+        print(line)
+    for x in _stage_handoffs(call, root, sid) if sid else []:
         print(x)
 
 
@@ -676,15 +681,17 @@ class Compact:
     before and the hook after the compact print."""
 
     def __init__(
-        self, data: dict[str, object], root: str, sid: str, ledger: bool
+        self, call: hook.base.Call, data: dict[str, object], root: str, sid: str,
+        ledger: bool,
     ) -> None:
         """Looks for the newest handoff file of session `sid`; `data`: the hook's
         input, `ledger`: the repo folder `root` has one."""
+        self.call: hook.base.Call = call
         self.data: dict[str, object] = data
         self.root: str = root
         self.ledger: bool = ledger
         short: str = hook.base._sid_token(sid)
-        self.tok: str = _token(root, sid) if ledger else short
+        self.tok: str = _token(call, root, sid) if ledger else short
         self.mine: set[str] = {self.tok, short} - {""}
         # a session with an id never takes a token-less file: that is an older kit's or
         # a session without an id's, maybe weeks old (hunt finding 1; DB-113 F4: auto
@@ -694,7 +701,7 @@ class Compact:
         )
         self.when: str = _minute(at)
         self.claude: bool = hook.base._harness() not in hook.constants.STDIN_CWD
-        self.teammate: bool = hook.base._teammate(data)
+        self.teammate: bool = call.teammate(data)
         # a helper of a Claude Code session: the handoff file is its lead's, not written
         # for it, and may hold what its order keeps from it (DB-347)
         self.helper: bool = self.claude and self.teammate
@@ -703,7 +710,7 @@ class Compact:
         """PreCompact: writes the state file, prints what the summary must hold."""
         _take_mark(self.data)
         if self.ledger:
-            snapshot(self.root, self.tok, _auto_head(self.data))
+            snapshot(self.call, self.root, self.tok, _auto_head(self.data))
         # G1: a Codex PreCompact hook cannot add to the summary; opencode's summary
         # ignored the added lines in 3 of 3 compactions (C8); Vibe has no compaction
         # event, its compact is over (`_vibe_main`): the snapshot is all
@@ -847,20 +854,22 @@ def _with_notice(mode: str, own: str, notice: str) -> None:
     }}))
 
 
-def _rk_start(mode: str, root: str, sid: str, clear: bool, room: int) -> str:
+def _rk_start(
+    call: hook.base.Call, mode: str, root: str, sid: str, clear: bool, room: int
+) -> str:
     """I4 (P3): the rest of the start block, from rk session-start, at most `room`
     characters; '' when rk fails. rk finds the ledger from `root`, as rk list does."""
     args: list[str] = ["session-start", "--mode", mode, "--budget", str(room)]
     if clear:
         args.append("--clear")
-    rc, out = hook.base._rk_run(args, root, merge=False, sid=sid)
+    rc, out = call.rk(args, root, merge=False, sid=sid)
     return out if rc == 0 else ""
 
 
-def handoff(mode: str) -> int:
+def handoff(call: hook.base.Call, mode: str) -> int:
     """`rk hook start` (`mode` start), pre-compact (pre) and post-compact (post): prints
     what the session is told then, and that rk is missing or was too slow."""
-    data: dict[str, object] = hook.base._hook_input()
+    data: dict[str, object] = call.hook_input()
     root: str = hook.base._kit_root(
         hook.base._project(data) if hook.base._harness() in hook.constants.STDIN_CWD
         else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
@@ -868,7 +877,7 @@ def handoff(mode: str) -> int:
     ledger: bool = hook.base._has_ledger(root) or hook.base._worktree_ledger(root)
     sid: str = hook.base._hook_sid(data)
     if mode == "pre":
-        Compact(data, root, sid, ledger).before()
+        Compact(call, data, root, sid, ledger).before()
         return 0
     _note_kit_start(sid)  # SessionStart: the kit this session now runs (R18)
     _take_mark(data)  # the compact is over: its mark goes unsaid
@@ -878,19 +887,19 @@ def handoff(mode: str) -> int:
     buf: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(buf):
         if mode == "post":
-            Compact(data, root, sid, ledger).after(rk)
+            Compact(call, data, root, sid, ledger).after(rk)
         elif ledger and rk:
-            _start_lines(root, sid, rk)
+            _start_lines(call, root, sid, rk)
     own: str = buf.getvalue()
     if not rk:
         _with_notice(mode, own, hook.constants.INSTALL)
         return 0
     if ledger:
         clear: bool = mode == "start" and hook.base._field(data, "source") == "clear"
-        own += _rk_start(mode, root, sid, clear, constants.CEILING - len(own))
-    if hook.base._HUNG[0]:  # DB-175: an rk call ran out of time, one line says so
+        own += _rk_start(call, mode, root, sid, clear, constants.CEILING - len(own))
+    if call.hung:  # DB-175: an rk call ran out of time, one line says so
         _with_notice(mode, own, (
-            f"[research-kit] {hook.base._late()}: the start block is cut short. "
+            f"[research-kit] {call.late()}: the start block is cut short. "
             f"{hook.base._slow_rk()}"
         ))
     else:
@@ -1107,11 +1116,11 @@ def _new_kit_line(what: str, src: Path) -> str:
 # ---- prompt -------------------------------------------------------------------------
 
 
-def prompt() -> int:
+def prompt(call: hook.base.Call) -> int:
     """`rk hook prompt`: prints what the session is told with the user's prompt: how to
     get ready for a compact it announces, a new kit (R18), a compact under way, then
     the pointers to decisions."""
-    data: dict[str, object] = hook.base._stdin_json() or {}
+    data: dict[str, object] = call.stdin_json() or {}
     text: str = hook.base._field(data, "prompt")
     sid: str = hook.base._hook_sid(data)
     lines: tuple[str, ...] = (
@@ -1129,7 +1138,7 @@ def prompt() -> int:
             }
         print(json.dumps(out))
         return 0
-    for x in (said, _prompt_pointers(data, text, sid)):
+    for x in (said, _prompt_pointers(call, data, text, sid)):
         if x:
             print(x)
     return 0
@@ -1152,7 +1161,9 @@ def _announced(text: str) -> str:
     )
 
 
-def _prompt_pointers(data: dict[str, object], text: str, sid: str) -> str:
+def _prompt_pointers(
+    call: hook.base.Call, data: dict[str, object], text: str, sid: str
+) -> str:
     """3.7 (c): the pointers for prompt `text` (commands too); the same call marks the
     user's turn (D-640). '' for a text no user typed, a teammate, no session id, recall
     off, or a folder without a ledger. A short prompt that starts no skill of the kit is
@@ -1164,7 +1175,7 @@ def _prompt_pointers(data: dict[str, object], text: str, sid: str) -> str:
     if (
         not typed or NOT_TYPED.match(typed) or (short and hook.base._codex()) or not sid
         or not hook.base._has_ledger(hook.base._pm_root(root))
-        or _recall_off(root) or hook.base._teammate(data)
+        or _recall_off(root) or call.teammate(data)
     ):
         return ""
-    return _pointers(root, sid, "prompt", 600, "" if short else text[:2000])
+    return _pointers(call, root, sid, "prompt", 600, "" if short else text[:2000])

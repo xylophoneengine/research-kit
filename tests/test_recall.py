@@ -1777,7 +1777,9 @@ def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
                 got: tuple[str, object] = hook._recall(
                     "pointers", 600, repo, S1, PROMPT, "prompt"
                 )
-                assert got == ("", None) and hook._LATE[0], got
+                assert got == ("", None), got
+                # by such a thread main() sees that it must not wait for the end
+                assert any(isinstance(t, hook.Lookup) for t in threading.enumerate())
                 given_up.set()
                 for t in threading.enumerate():
                     if t not in before:
@@ -1786,7 +1788,6 @@ def test_a_late_recall_marks_nothing_as_shown() -> None:  # DB-131
             finally:
                 given_up.set()
                 ix.search = real
-                hook._LATE[0] = False
             assert _shown_rows(repo) == 0  # nothing was printed: nothing is shown
             assert recall.PENDING, "the abandoned call found nothing to mark"
             hook.RECALL_WAIT = 60  # from here on recall is in time on any machine

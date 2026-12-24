@@ -98,7 +98,7 @@ def judged(raw: dict[str, object], counted: bool) -> bool:
 
 def _vibe_texts(raw: str) -> tuple[str, str, str]:
     """(deny reason, context for the model, message for the user) of what one handler
-    printed: its JSON object, or plain text, which is context. `_deny` leaves no ask
+    printed: its JSON object, or plain text, which is context. `Call.deny` leaves no ask
     under Vibe; one would count as a deny."""
     data: dict[str, object] | None = None
     if raw.startswith("{"):
@@ -136,7 +136,7 @@ def answer(event: str, printed: list[str]) -> dict[str, object]:
 # ---- text typed into a process ------------------------------------------------------
 
 
-def _vibe_write_guard(data: dict[str, object]) -> int:
+def _vibe_write_guard(call: hook.base.Call, data: dict[str, object]) -> int:
     """process.write: text typed into a running background process, a way around every
     shell rule (C6). A worker in a ledger repo types none (VIBE_TYPED). Else the text,
     or the decoded bytesBase64, is judged as a shell line in an unknown folder: a
@@ -152,24 +152,24 @@ def _vibe_write_guard(data: dict[str, object]) -> int:
     if not raw and not text:
         return 0
     ledger: bool = hook.base._ledger_root(hook.base._project(data)) is not None
-    if ledger and hook.base._teammate(data):
-        return hook.base._deny(VIBE_TYPED)
+    if ledger and call.teammate(data):
+        return call.deny(VIBE_TYPED)
     if raw:
         import base64  # only this call pays for it
 
         try:
             text += base64.b64decode(raw, validate=True).decode("utf-8")
         except ValueError:  # no base64 (binascii.Error), or no UTF-8
-            return hook.base._deny(VIBE_BYTES)
+            return call.deny(VIBE_BYTES)
     line: str = _typed_line(text)
-    kind, why, _, loses = guard.delete._verdict(line, False, ledger)
+    kind, why, _, loses = guard.delete._verdict(call, line, False, ledger)
     if kind == "ledger":
-        return hook.base._deny(hook.base._guarded_reason(why))
+        return call.deny(hook.base._guarded_reason(why))
     if kind == "deny" or (
         kind == "unread" and re.search(hook.constants.BIG_DEL, line, re.A)
     ):
-        return guard.delete._delete_deny()
-    return hook.base._deny(why, "ask", loses) if kind == "ask" else 0
+        return guard.delete._delete_deny(call)
+    return call.deny(why, "ask", loses) if kind == "ask" else 0
 
 
 def _typed_line(text: str) -> str:

@@ -1,8 +1,8 @@
 """The base of the hooks: what every part of them uses.
 
 The harness, a hook's input and its answer, the calls of rk and git, repo and cache
-files, and which files only rk writes. All state of a call (`_START`, `_HUNG`, `_SPENT`,
-`_GIVEN`, `_INPUT`, `_ANSWERED`, `_NO_PROMPT`) is here, once, however main.py is loaded.
+files, and which files only rk writes. What one hook call knows and spends is a `Call`,
+made in main.py and handed on; no name of a module changes while a hook runs.
 A part of the hooks: __init__.py lists all of them.
 """
 
@@ -149,28 +149,6 @@ def _with_install(text: str) -> str:
 # ---- the input ----------------------------------------------------------------------
 
 STDIN_WAIT: float = 2.0  # seconds a hook waits on a stdin that has sent nothing yet
-_GIVEN: list[dict[str, object]] = []  # the translated input, set by _vibe_main
-_INPUT: list[dict[str, object]] = []  # the input as read, for _stays_refused
-
-
-def _hook_input() -> dict[str, object]:
-    """The hook input (stdin JSON); {} for none. A terminal on stdin is not read."""
-    if sys.stdin is None or sys.stdin.isatty():
-        return {}
-    return _stdin_json() or {}
-
-
-def _stdin_json() -> dict[str, object] | None:
-    """The hook input object, else None. Under Vibe the input `_vibe_main` already
-    read and translated (several handlers run on one input)."""
-    if _GIVEN:
-        return _GIVEN[0]
-    try:
-        data: dict[str, object] | None = _json_obj(_read_stdin())
-    except OSError:
-        return None
-    _INPUT[:] = [] if data is None else [data]
-    return data
 
 
 def _read_stdin() -> bytes | bytearray:
@@ -287,34 +265,6 @@ OPENCODE_CODEMODE: str = (
 )
 # C3: a Vibe hook can deny, not ask (V6). K5: the launcher carries a copy
 VIBE_ASK: str = "Vibe hooks cannot ask: the user runs this line in their own terminal."
-_NO_PROMPT: list[bool] = [False]  # set by _pre_tool: an opencode Code Mode call
-_ANSWERED: list[bool] = [False]  # _deny has answered this call, for _stays_refused
-
-
-def _deny(reason: str, decision: str = "deny", loses: bool = False) -> int:
-    """Prints the PreToolUse decision; an ask becomes a deny where the user cannot be
-    asked (`_no_ask`). `loses`: the call can lose work."""
-    _ANSWERED[0] = True
-    why: str = _no_ask(loses) if decision == "ask" else ""
-    if why:
-        reason, decision = f"{reason} {why}", "deny"
-    out: dict[str, object] = {"hookSpecificOutput": {
-        "hookEventName": "PreToolUse", "permissionDecision": decision,
-        "permissionDecisionReason": reason,
-    }}
-    print(json.dumps(out))
-    return 0
-
-
-def _no_ask(loses: bool) -> str:
-    """The line that says why the user cannot be asked here; '' where a prompt shows."""
-    if _codex():
-        return CODEX_ASK
-    if _vibe():
-        return VIBE_ASK
-    if _opencode() and loses:
-        return OPENCODE_LOSES
-    return OPENCODE_CODEMODE if _opencode() and _NO_PROMPT[0] else ""
 
 
 def _context(text: str) -> int:
@@ -334,11 +284,7 @@ def _context(text: str) -> int:
 # any setting (crit13 m2)
 RECALL_WAIT_MAX: float = 12.0
 HOOK_BUDGET: float = 24.0  # seconds all rk, git and ps calls of one `rk hook` run share
-# set by main(); a direct call (the tests) has no shared budget
-_START: list[float] = []
 RK_TIMEOUT: float = 10.0  # seconds any other rk call may take (RK_HOOK_TIMEOUT)
-_HUNG: list[bool] = [False]  # an rk call ran out of time: no further rk call
-_SPENT: list[bool] = [False]  # HOOK_BUDGET, not a call's own timeout, ran out (DB-229)
 # what a harness's hooks take their environment from, for the RK_HOOK_TIMEOUT hint
 STARTED_FROM: dict[str, str] = {
     "opencode": "environment opencode's background service starts from, then run "
@@ -364,72 +310,6 @@ def _rk_timeout() -> float:
     return _seconds("RK_HOOK_TIMEOUT", RK_TIMEOUT)
 
 
-def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
-         env: dict[str, str] | None = None,
-         timeout: float | None = None) -> tuple[int, str]:
-    """(exit code, stdout[+stderr]) of a command; (127, message) if it cannot start;
-    (124, '') when it outlives `timeout` seconds (it is killed)."""
-    # imported here: a call that starts nothing never pays for it. _teammate starts
-    # ps on every lead Bash, Edit, Write and prompt call: +8 ms with the PATH python,
-    # +15-17 ms with /usr/bin/python3 (crit12; a per-session cache could save it)
-    import subprocess
-
-    cut: bool = False  # the budget, not `timeout`, bounds this call (DB-229)
-    if _START:  # the run's shared budget (HOOK_BUDGET) bounds this call too
-        left: float = HOOK_BUDGET - (time.monotonic() - _START[0])
-        if left <= 0:
-            _HUNG[0] = _SPENT[0] = True
-            return 124, ""
-        cut = timeout is None or left < timeout
-        timeout = left if cut else timeout
-    try:
-        r: subprocess.CompletedProcess[bytes] = subprocess.run(
-            # "replace": a lone surrogate in the text must not crash the hook
-            args, cwd=cwd, input=stdin.encode("utf-8", "replace"), env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT if merge else subprocess.DEVNULL,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
-        _HUNG[0] = True
-        _SPENT[0] = _SPENT[0] or cut
-        return 124, ""
-    except OSError as e:
-        return 127, f"{args[0]}: {e.strerror}\n"
-    return r.returncode, r.stdout.decode("utf-8", "replace")
-
-
-def _rk_run(
-    args: list[str], cwd: str, merge: bool = True, sid: str = "", stdin: str = "",
-    timeout: float | None = None,
-) -> tuple[int, str]:
-    """`rk <args>` through I3, in `cwd`, the session id `sid` (when there is one) in
-    RK_SESSION_ID and CLAUDE_CODE_SESSION_ID; (127, '') when rk is missing. Each call
-    is bounded (`timeout`, default `_rk_timeout()`, crit1 m1): once one ran out, the
-    hook runs rk no more, (124, '') (a hung rk never holds a session for long).
-    RK_HOOK_CALL: rk does not take what it says on stderr for read (rk.py's `_tell`)."""
-    rk: str = _rk_bin()
-    if not rk:
-        return 127, ""
-    if _HUNG[0]:
-        return 124, ""
-    env: dict[str, str] = {**os.environ, "RK_HOOK_CALL": "1"}
-    if sid:
-        env.update(RK_SESSION_ID=sid, CLAUDE_CODE_SESSION_ID=sid)
-    limit: float = _rk_timeout() if timeout is None else timeout
-    return _run([rk, *args], cwd, stdin, merge, env, limit)
-
-
-def _late(what: str = "rk") -> str:
-    """Why `what` gave nothing: it did not answer in its own timeout, or the run's
-    shared HOOK_BUDGET ran out first (DB-229)."""
-    if _SPENT[0]:
-        return (
-            f"this hook run's {HOOK_BUDGET:g} s budget ran out before {what} answered"
-        )
-    return f"{what} did not answer in {_rk_timeout():g} s"
-
-
 def _slow_rk() -> str:
     """What to do when rk is installed but ran out of time (DB-174, DB-175); it names
     the tool that runs (DB-255)."""
@@ -441,29 +321,166 @@ def _slow_rk() -> str:
     )
 
 
-def _teammate(data: dict[str, object]) -> bool:
-    """True for a call from a subagent (its input carries agent_id) or from a pane
-    teammate (DB-218, D-399). A pane teammate is its own session, so its input has no
-    agent_id; its Claude Code process (CLAUDE_PID) was started with --team-name and
-    --agent-id (both, D-403; ps gives it two seconds, a timeout is the lead's rules). A
-    lead started with --agent carries agent_type as a teammate does, never those flags.
-    CLAUDE_PID counts only while CLAUDE_CODE_SESSION_ID is the input's session_id
-    (Claude Code sets both for its hooks; a test run from inside a session inherits
-    them, without that id). No ps (Windows) or no match: False, the lead's rules."""
-    if _field(data, "agent_id"):
-        return True
-    sid: str = _field(data, "session_id")
-    pid: str = os.environ.get("CLAUDE_PID", "")
-    if not sid or sid != os.environ.get("CLAUDE_CODE_SESSION_ID") or not pid.isdigit():
-        return False
-    hung: bool = _HUNG[0]
-    # -ww: procps may cut the line at 80 columns when piped, and the flags sit far right
-    rc, out = _run(
-        ["ps", "-ww", "-o", "args=", "-p", pid], "/", merge=False, timeout=2.0
-    )
-    _HUNG[0] = hung  # a slow ps is not a hung rk
-    # both flags (they go together): a prompt that mentions one makes no teammate
-    return rc == 0 and " --team-name " in out and " --agent-id " in out
+# ---- one hook call ------------------------------------------------------------------
+
+
+class Call:
+    """What one hook call has read, answered and spent. main.py makes it and hands it to
+    whatever reads the input, answers, or starts a program."""
+
+    def __init__(self, start: float | None = None) -> None:
+        """`start` (a time.monotonic()): HOOK_BUDGET counts from there; None: the
+        programs of this call share no budget (rk handoff snapshot, a test)."""
+        self.start: float | None = start
+        self.input: dict[str, object] | None = None  # as read, for _stays_refused
+        self.given: dict[str, object] | None = None  # translated, set by _vibe_main
+        self.no_prompt: bool = False  # set by _pre_tool: an opencode Code Mode call
+        self.answered: bool = False  # `deny` has answered, for _stays_refused
+        self.hung: bool = False  # an rk call ran out of time: no further rk call
+        self.spent: bool = False  # HOOK_BUDGET, not a call's timeout, ran out (DB-229)
+
+    def hook_input(self) -> dict[str, object]:
+        """The hook input (stdin JSON); {} for none. A terminal on stdin is not read."""
+        if sys.stdin is None or sys.stdin.isatty():
+            return {}
+        return self.stdin_json() or {}
+
+    def stdin_json(self) -> dict[str, object] | None:
+        """The hook input object, else None. Under Vibe the input `_vibe_main` already
+        read and translated (several handlers run on one input)."""
+        if self.given is not None:
+            return self.given
+        try:
+            self.input = _json_obj(_read_stdin())
+        except OSError:
+            return None
+        return self.input
+
+    def deny(self, reason: str, decision: str = "deny", loses: bool = False) -> int:
+        """Prints the PreToolUse decision; an ask becomes a deny where the user cannot
+        be asked (`_no_ask`). `loses`: the call can lose work."""
+        self.answered = True
+        why: str = self._no_ask(loses) if decision == "ask" else ""
+        if why:
+            reason, decision = f"{reason} {why}", "deny"
+        out: dict[str, object] = {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": decision,
+            "permissionDecisionReason": reason,
+        }}
+        print(json.dumps(out))
+        return 0
+
+    def _no_ask(self, loses: bool) -> str:
+        """The line that says why the user cannot be asked here; '' where a prompt
+        shows."""
+        if _codex():
+            return CODEX_ASK
+        if _vibe():
+            return VIBE_ASK
+        if _opencode() and loses:
+            return OPENCODE_LOSES
+        return OPENCODE_CODEMODE if _opencode() and self.no_prompt else ""
+
+    def run(
+        self, args: list[str], cwd: str, stdin: str = "", merge: bool = True,
+        env: dict[str, str] | None = None, timeout: float | None = None,
+    ) -> tuple[int, str]:
+        """(exit code, stdout[+stderr]) of a command; (127, message) if it cannot start;
+        (124, '') when it outlives `timeout` seconds (it is killed) or the budget."""
+        # imported here: a call that starts nothing never pays for it. `teammate` starts
+        # ps on every lead Bash, Edit, Write and prompt call: +8 ms with the PATH
+        # python, +15-17 ms with /usr/bin/python3 (crit12; a per-session cache could
+        # save it)
+        import subprocess
+
+        cut: bool = False  # the budget, not `timeout`, bounds this program (DB-229)
+        if self.start is not None:
+            left: float = HOOK_BUDGET - (time.monotonic() - self.start)
+            if left <= 0:
+                self.hung = self.spent = True
+                return 124, ""
+            cut = timeout is None or left < timeout
+            timeout = left if cut else timeout
+        try:
+            r: subprocess.CompletedProcess[bytes] = subprocess.run(
+                # "replace": a lone surrogate in the text must not crash the hook
+                args, cwd=cwd, input=stdin.encode("utf-8", "replace"), env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT if merge else subprocess.DEVNULL,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            self.hung = True
+            self.spent = self.spent or cut
+            return 124, ""
+        except OSError as e:
+            return 127, f"{args[0]}: {e.strerror}\n"
+        return r.returncode, r.stdout.decode("utf-8", "replace")
+
+    def rk(
+        self, args: list[str], cwd: str, merge: bool = True, sid: str = "",
+        stdin: str = "", timeout: float | None = None,
+    ) -> tuple[int, str]:
+        """`rk <args>` through I3, in `cwd`, the session id `sid` (when there is one) in
+        RK_SESSION_ID and CLAUDE_CODE_SESSION_ID; (127, '') when rk is missing. Each
+        run is bounded (`timeout`, default `_rk_timeout()`, crit1 m1): once one ran out,
+        the hook runs rk no more, (124, '') (a hung rk never holds a session for long).
+        RK_HOOK_CALL: rk does not take what it says on stderr for read (rk.py's
+        `_tell`)."""
+        rk: str = _rk_bin()
+        if not rk:
+            return 127, ""
+        if self.hung:
+            return 124, ""
+        env: dict[str, str] = {**os.environ, "RK_HOOK_CALL": "1"}
+        if sid:
+            env.update(RK_SESSION_ID=sid, CLAUDE_CODE_SESSION_ID=sid)
+        limit: float = _rk_timeout() if timeout is None else timeout
+        return self.run([rk, *args], cwd, stdin, merge, env, limit)
+
+    def look(self, args: list[str], timeout: float) -> tuple[int, str]:
+        """`run` of a git or ps command that only looks something up, without its
+        stderr. That it was slow does not count as a hung rk."""
+        hung: bool = self.hung
+        got: tuple[int, str] = self.run(args, "/", merge=False, timeout=timeout)
+        self.hung = hung
+        return got
+
+    def late(self, what: str = "rk") -> str:
+        """Why `what` gave nothing: it did not answer in its own timeout, or the run's
+        shared HOOK_BUDGET ran out first (DB-229)."""
+        if self.spent:
+            return (
+                f"this hook run's {HOOK_BUDGET:g} s budget ran out before {what} "
+                "answered"
+            )
+        return f"{what} did not answer in {_rk_timeout():g} s"
+
+    def teammate(self, data: dict[str, object]) -> bool:
+        """True for a call from a subagent (its input carries agent_id) or from a pane
+        teammate (DB-218, D-399). A pane teammate is its own session, so its input has
+        no agent_id; its Claude Code process (CLAUDE_PID) was started with --team-name
+        and --agent-id (both, D-403; ps gives it two seconds, a timeout is the lead's
+        rules). A lead started with --agent carries agent_type as a teammate does, never
+        those flags. CLAUDE_PID counts only while CLAUDE_CODE_SESSION_ID is the input's
+        session_id (Claude Code sets both for its hooks; a test run from inside a
+        session inherits them, without that id). No ps (Windows) or no match: False, the
+        lead's rules."""
+        if _field(data, "agent_id"):
+            return True
+        sid: str = _field(data, "session_id")
+        pid: str = os.environ.get("CLAUDE_PID", "")
+        if (
+            not sid
+            or sid != os.environ.get("CLAUDE_CODE_SESSION_ID")
+            or not pid.isdigit()
+        ):
+            return False
+        # -ww: procps may cut the line at 80 columns when piped, and the flags sit far
+        # right
+        rc, out = self.look(["ps", "-ww", "-o", "args=", "-p", pid], 2.0)
+        # both flags (they go together): a prompt that mentions one makes no teammate
+        return rc == 0 and " --team-name " in out and " --agent-id " in out
 
 
 # ---- the repo and its ledger --------------------------------------------------------

@@ -27,7 +27,6 @@ RECALL_WAIT: float = 3.0  # seconds rk waits for recall; then it says nothing
 # RK_RECALL_WAIT is cut here: a stalled lookup must not get the hook stopped before
 # the start block is printed (the hook module's cap; hooks.json gives a hook 30 s)
 RECALL_WAIT_MAX: float = 12.0
-_LATE: list[bool] = [False]  # a recall call still runs: main() leaves with os._exit
 POINTER_KINDS: tuple[str, ...] = ("prompt", "ask", "file")
 
 RUN_ROW_RE: re.Pattern[str] = re.compile(r"(?!S-)([A-Z]+-\d+)\s+running\s")  # rk list
@@ -129,10 +128,7 @@ def _recall(func: str, budget: int, *args: object) -> tuple[str, Confirm | None]
         call.join(_wait())
     finally:
         sys.stdout, sys.stderr = out, err
-    if call.is_alive():
-        _LATE[0] = True
-        return "", None
-    if not isinstance(call.text, str):
+    if call.is_alive() or not isinstance(call.text, str):
         return "", None
     text: str = _fit(call.text, budget)
     whole: bool = text == call.text.rstrip("\n")  # only a text printed whole counts
@@ -458,7 +454,8 @@ def main(argv: list[str], run: Run) -> int:
         sys.stdout.flush()
     for mark in marks:  # R9 (DB-131): it counts as shown once it is written out
         _confirm(mark)
-    if _LATE[0]:  # a recall call still runs (maybe inside an import): do not wait
+    # a recall call still runs (maybe inside an import): do not wait
+    if any(isinstance(t, Lookup) for t in threading.enumerate()):
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(0)

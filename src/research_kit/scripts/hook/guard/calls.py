@@ -2,7 +2,7 @@
 
 A part of the hooks: __init__.py lists all of them.
 
-Each guard gets the hook's input, prints its answer (hook.base._deny, _context) or
+Each guard gets the hook call and its input, prints its answer (call.deny, _context) or
 nothing, and gives back the exit code, 0.
 """
 
@@ -58,7 +58,7 @@ REFUSED_REPORT_NAME: re.Pattern[str] = re.compile(
 # ---- a shell line -------------------------------------------------------------------
 
 
-def guard_delete(data: dict[str, object] | None) -> int:
+def guard_delete(call: hook.base.Call, data: dict[str, object] | None) -> int:
     """The guard of a shell call: refuses a delete, a write to a file only rk writes, a
     commit of the ledger alone and a teammate's line that is not proven; asks about lost
     work and a line it cannot read."""
@@ -67,17 +67,23 @@ def guard_delete(data: dict[str, object] | None) -> int:
         return 0
     # Codex may run apply_patch through the shell (a heredoc): its patch headers get
     # the patch guard's checks first, then the shell rules below
-    if hook.base._codex() and APPLY_PATCH_RE.search(cmd) and _patch_deny(data, True):
+    if (
+        hook.base._codex()
+        and APPLY_PATCH_RE.search(cmd)
+        and _patch_deny(call, data, True)
+    ):
         return 0
     powershell: bool = hook.base._field(data, "tool_name") == "PowerShell"
-    agent: bool = hook.base._teammate(data)
+    agent: bool = call.teammate(data)
     cwd: str = hook.base._shell_cwd(data)
-    kind, why, waste, loses = guard.delete._verdict(cmd, powershell, True, cwd)
+    kind, why, waste, loses = guard.delete._verdict(call, cmd, powershell, True, cwd)
     # hunt finding 6: as the ledger guard, in its repos only
     if kind == "ledger" and hook.base._ledger_root(hook.base._project(data)) is None:
-        kind, why, waste, loses = guard.delete._verdict(cmd, powershell, False, cwd)
+        kind, why, waste, loses = guard.delete._verdict(
+            call, cmd, powershell, False, cwd
+        )
     if kind not in ("", "hint"):
-        return _refuse(kind, why, waste, loses, agent)
+        return _refuse(call, kind, why, waste, loses, agent)
     # Subagents never run the waste helper: the lead does, so its prompt reaches the
     # user. (Naming it in a plain line whose every command only reads, judged on the
     # words bash hands over, is not running it: _waste_read_only, DB-159. That reading
@@ -86,31 +92,33 @@ def guard_delete(data: dict[str, object] | None) -> int:
         powershell or not guard.delete._waste_read_only(cmd)
     ):
         if agent:
-            return hook.base._deny(
+            return call.deny(
                 f"{hook.constants.TO_WASTE} Never rephrase the delete to get around "
                 "this."
             )
         # C5: opencode's default rules never ask, so the lead's run gets rk's ask (the
         # user's yes); ponytail: under --auto it runs unasked (named ceiling, D-485)
         if hook.base._opencode():
-            return hook.base._deny(_waste_ask(cmd), "ask")
+            return call.deny(_waste_ask(cmd), "ask")
     if agent:
-        return 0 if powershell else _team_line(data, cmd, cwd)
+        return 0 if powershell else _team_line(call, data, cmd, cwd)
     # D-645: said to the lead alone, who commits; Vibe shows no context before a call
     return hook.base._context(why) if kind == "hint" else 0
 
 
-def _refuse(kind: str, why: str, waste: bool, loses: bool, agent: bool) -> int:
+def _refuse(
+    call: hook.base.Call, kind: str, why: str, waste: bool, loses: bool, agent: bool
+) -> int:
     """Prints the refusal or the ask for a verdict of guard.delete._verdict; an `agent`
     is never asked: its prompt may never reach the user."""
     if kind == "deny":
-        return guard.delete._delete_deny()
+        return guard.delete._delete_deny(call)
     if kind == "ledger":
-        return hook.base._deny(hook.base._guarded_reason(why))
+        return call.deny(hook.base._guarded_reason(why))
     if kind == "commit":
-        return hook.base._deny(why)
+        return call.deny(why)
     if kind == "unread" and agent:
-        return hook.base._deny(
+        return call.deny(
             f"{why}. A teammate/subagent gets no prompt, so it is denied. Rewrite it "
             "so the guard can read it, or hand it to the lead as a plain line."
         )
@@ -119,24 +127,26 @@ def _refuse(kind: str, why: str, waste: bool, loses: bool, agent: bool) -> int:
         tail: str = "; approve it only if it deletes nothing"
         if hook.base._opencode() or hook.base._vibe():
             tail = ""
-        return hook.base._deny(f"{why}{tail}.", "ask", True)
+        return call.deny(f"{why}{tail}.", "ask", True)
     if agent:  # reset / stash lose work, no file: no TO-WASTE
         way: str = "Hand the command to the lead as a plain line."
-        return hook.base._deny(
+        return call.deny(
             f"{why} A teammate/subagent gets no prompt: denied. "
             f"{hook.constants.TO_WASTE if waste else way}"
         )
-    return hook.base._deny(why, "ask", loses)
+    return call.deny(why, "ask", loses)
 
 
-def _team_line(data: dict[str, object], cmd: str, cwd: str) -> int:
+def _team_line(
+    call: hook.base.Call, data: dict[str, object], cmd: str, cwd: str
+) -> int:
     """M (D-286): the other rules had no opinion on a teammate's line; in a ledger repo
     it is refused unless it is proven. D-309: a proven line gets no decision either; the
     hooks never allow."""
     repo: str | None = hook.base._ledger_root(hook.base._project(data))
     part: str = guard.team._team_why(cmd, repo, cwd) if repo is not None else ""
     if part and repo is not None and not _sandbox_off(repo):
-        return hook.base._deny(guard.team._team_text(part))
+        return call.deny(guard.team._team_text(part))
     return 0
 
 
@@ -158,14 +168,14 @@ def _waste_ask(cmd: str) -> str:
 # ---- a patch ------------------------------------------------------------------------
 
 
-def guard_patch(data: dict[str, object] | None) -> int:
+def guard_patch(call: hook.base.Call, data: dict[str, object] | None) -> int:
     """Codex apply_patch: `_patch_deny` over its text; else no output."""
     if data is not None:
-        _patch_deny(data)
+        _patch_deny(call, data)
     return 0
 
 
-def opencode_patch_guard(data: dict[str, object] | None) -> int:
+def opencode_patch_guard(call: hook.base.Call, data: dict[str, object] | None) -> int:
     """opencode's patch tool. Its input key is unknown (S13), so the rule fails closed
     (R2): every string of tool_input that holds a patch header goes to `_patch_deny`
     as one apply_patch text; none: no output."""
@@ -176,13 +186,15 @@ def opencode_patch_guard(data: dict[str, object] | None) -> int:
         s for s in hook.base._strings(inp) if hook.constants.PATCH_HEAD_RE.search(s)
     )
     if text:
-        _patch_deny({**data, "tool_input": {
+        _patch_deny(call, {**data, "tool_input": {
             **(inp if isinstance(inp, dict) else {}), "command": text,
         }})
     return 0
 
 
-def _patch_deny(data: dict[str, object], shell: bool = False) -> bool:
+def _patch_deny(
+    call: hook.base.Call, data: dict[str, object], shell: bool = False
+) -> bool:
     """The patch headers of `tool_input.command` (the apply_patch tool, or with
     `shell` a shell line running apply_patch under Codex): in a ledger repo a path
     only rk writes gets the ledger guard's deny (the Edit rule); a Delete File gets
@@ -193,19 +205,19 @@ def _patch_deny(data: dict[str, object], shell: bool = False) -> bool:
     )
     if hook.base._ledger_root(hook.base._project(data)) is not None:
         bases, unread = _patch_bases(data, cwd, shell)
-        team: bool = bool(heads) and hook.base._teammate(data)
+        team: bool = bool(heads) and call.teammate(data)
         for _, path in heads:
             what: str | None = _patch_guarded(path, bases, unread, team)
             if what:
-                hook.base._deny(hook.base._guarded_reason(what))
+                call.deny(hook.base._guarded_reason(what))
                 return True
     for kind, path in heads:
         rm: str = f"rm -- {shlex.quote(os.path.join(cwd, path))}"
         if (
             kind == "Delete File"
-            and guard.delete._verdict(rm, False, True)[0] == "deny"
+            and guard.delete._verdict(call, rm, False, True)[0] == "deny"
         ):
-            guard.delete._delete_deny()
+            guard.delete._delete_deny(call)
             return True
     return False
 
@@ -274,16 +286,18 @@ def _patch_bases(
 # ---- opencode's Code Mode -----------------------------------------------------------
 
 
-def opencode_codemode_guard(data: dict[str, object] | None) -> int:
+def opencode_codemode_guard(
+    call: hook.base.Call, data: dict[str, object] | None
+) -> int:
     """Code Mode's own tools (C16, C17): opencode_worktree_remove gets the ask of `git
-    worktree remove` (a deny, as every Code Mode ask: `_NO_PROMPT`) in any repo;
+    worktree remove` (a deny, as every Code Mode ask: Call.no_prompt) in any repo;
     automation_create in a ledger repo is denied; any other tool: no output."""
     if data is None:
         return 0
     tool: str = hook.base._field(data, "tool_name")
     if tool == "opencode_worktree_remove":
         where: list[str] = hook.base._strings(data.get("tool_input"))
-        return hook.base._deny(
+        return call.deny(
             guard.delete._worktree_ask(where[0] if where else "?") + ".", "ask"
         )
     # ponytail: C17 holds in a ledger repo only; outside one an automation's later
@@ -292,14 +306,14 @@ def opencode_codemode_guard(data: dict[str, object] | None) -> int:
         hook.constants.AUTOMATION_RE.fullmatch(tool)
         and hook.base._ledger_root(hook.base._project(data)) is not None
     ):
-        return hook.base._deny(AUTOMATION_DENY)
+        return call.deny(AUTOMATION_DENY)
     return 0
 
 
 # ---- the files only rk writes, a question, a brief ----------------------------------
 
 
-def ledger_guard(data: dict[str, object] | None) -> int:
+def ledger_guard(call: hook.base.Call, data: dict[str, object] | None) -> int:
     """The guard of a file tool, a question and a message to a teammate, in a ledger
     repo: refuses an edit of a file only rk writes, a question before a search, and a
     brief that does not pass."""
@@ -316,15 +330,15 @@ def ledger_guard(data: dict[str, object] | None) -> int:
     if found is None:
         return 0
     if tool in FILE_TOOLS:
-        return _file_guard(data, found)
+        return _file_guard(call, data, found)
     if tool in ("AskUserQuestion", "question"):
-        return _question_stop(data, found)
+        return _question_stop(call, data, found)
     if tool in ("Agent", "SendMessage", "subagent"):
-        return _message_guard(data, found, tool)
+        return _message_guard(call, data, found, tool)
     return 0
 
 
-def _file_guard(data: dict[str, object], root: str) -> int:
+def _file_guard(call: hook.base.Call, data: dict[str, object], root: str) -> int:
     """An edit of a file only rk writes is refused, for a teammate also of the user's
     settings; any other file gets recall's pointers."""
     path: str = hook.base._file_path(data)
@@ -332,25 +346,27 @@ def _file_guard(data: dict[str, object], root: str) -> int:
     what: str | None = guard.delete._guarded_at(path) if path else None
     if what is None and path:
         own: str | None = guard.delete._guarded_at(path, True)
-        what = own if own and hook.base._teammate(data) else None
+        what = own if own and call.teammate(data) else None
     if what:
-        return hook.base._deny(hook.base._guarded_reason(what))
+        return call.deny(hook.base._guarded_reason(what))
     # Vibe cannot show them, and the lookup would mark them as shown (C5, V11)
-    return 0 if hook.base._vibe() else _file_pointers(data, root)
+    return 0 if hook.base._vibe() else _file_pointers(call, data, root)
 
 
-def _file_pointers(data: dict[str, object], root: str) -> int:
+def _file_pointers(call: hook.base.Call, data: dict[str, object], root: str) -> int:
     """PreToolUse Edit / Write / MultiEdit (opencode: edit, write) of a file in the
     repo that no deny branch took: recall's pointers as additionalContext (3.7 d);
     lead sessions only."""
     sid: str = hook.base._hook_sid(data)
-    if not sid or hook.session._recall_off(root) or hook.base._teammate(data):
+    if not sid or hook.session._recall_off(root) or call.teammate(data):
         return 0
     rel: str = _repo_rel(
         root, hook.base._field(data, "cwd") or root, hook.base._file_path(data)
     )
     # the path stays relative to this checkout's root (crit1 F2)
-    text: str = hook.session._pointers(root, sid, "file", 500, rel) if rel else ""
+    text: str = (
+        hook.session._pointers(call, root, sid, "file", 500, rel) if rel else ""
+    )
     return hook.base._context(text) if text else 0
 
 
@@ -368,7 +384,7 @@ def _repo_rel(root: str, base: str, path: str) -> str:
     return "" if os.path.isabs(rel) else rel.replace(os.sep, "/")
 
 
-def _question_stop(data: dict[str, object], root: str) -> int:
+def _question_stop(call: hook.base.Call, data: dict[str, object], root: str) -> int:
     """PreToolUse AskUserQuestion (D-640): refused once per turn while the session ran
     no ledger search since the user wrote (search.lookup.may_ask); asked again, it
     passes. Whatever cannot be known lets it pass."""
@@ -377,11 +393,11 @@ def _question_stop(data: dict[str, object], root: str) -> int:
         not sid
         or not _counts_for(sid)
         or hook.session._recall_off(root)
-        or hook.base._teammate(data)
+        or call.teammate(data)
     ):
         return 0
-    why: str = hook.session._pointers(root, sid, "ask", 600, "")
-    return hook.base._deny(why) if why else 0
+    why: str = hook.session._pointers(call, root, sid, "ask", 600, "")
+    return call.deny(why) if why else 0
 
 
 def _counts_for(sid: str) -> bool:
@@ -398,7 +414,9 @@ def _counts_for(sid: str) -> bool:
     )
 
 
-def _message_guard(data: dict[str, object], root: str, tool: str) -> int:
+def _message_guard(
+    call: hook.base.Call, data: dict[str, object], root: str, tool: str
+) -> int:
     """A brief or message to a teammate: refused when it names a report file that Claude
     Code will not let it write, or when it is a brief (DELIVERABLE:) that rk
     brief-check does not pass."""
@@ -410,7 +428,7 @@ def _message_guard(data: dict[str, object], root: str, tool: str) -> int:
     # names there, I6)
     bases: list[str] = [hook.base._field(data, "cwd") or root, root]
     if tool != "subagent" and not vibe and (bad := _refused_report_name(text, bases)):
-        return hook.base._deny(
+        return call.deny(
             f"{bad}: Claude Code refuses a subagent's Write of a file named REPORT*, "
             "SUMMARY*, FINDINGS* or ANALYSIS*.md (any case, any folder), so the "
             "agent's work would be lost. Rename the deliverable, e.g. "
@@ -420,7 +438,7 @@ def _message_guard(data: dict[str, object], root: str, tool: str) -> int:
         )
     # a cheap look first, brief-check applies the rule; only the lead hands out work
     # (DB-218)
-    if "DELIVERABLE:" not in text or hook.base._teammate(data):
+    if "DELIVERABLE:" not in text or call.teammate(data):
         return 0
     # the env's session id wins, as before; else the one on its event (under STDIN_CWD
     # the event's: an inherited CLAUDE_CODE_SESSION_ID is another session's, R1)
@@ -435,7 +453,7 @@ def _message_guard(data: dict[str, object], root: str, tool: str) -> int:
     follow: bool = (
         tool == "subagent" and hook.base._field(data, "tool_input", "sessionID") != ""
     ) or (tool == "SendMessage" and vibe)
-    return _brief_check(root, text, sid, follow_up=follow)
+    return _brief_check(call, root, text, sid, follow_up=follow)
 
 
 def _refused_report_name(text: str, bases: list[str]) -> str | None:
@@ -461,7 +479,7 @@ def _refused_report_name(text: str, bases: list[str]) -> str | None:
 # ---- a brief, checked by rk ---------------------------------------------------------
 
 
-def codex_team_guard(data: dict[str, object] | None) -> int:
+def codex_team_guard(call: hook.base.Call, data: dict[str, object] | None) -> int:
     """Codex spawn_agent (task_name), followup_task and send_message (target) from the
     lead in a ledger repo: deny unless the name is t_<n>[_<name>] and rk brief-check
     passes T-<n> (open: it is set running; send_message is a follow-up, DB-242, D-499:
@@ -483,8 +501,9 @@ def codex_team_guard(data: dict[str, object] | None) -> int:
             name = name.rsplit("/", 1)[-1]
     m: re.Match[str] | None = TASK_NAME_RE.fullmatch(name)
     if m is None:
-        return hook.base._deny(SPAWN_FORM)
+        return call.deny(SPAWN_FORM)
     return _brief_check(
+        call,
         root,
         f"DELIVERABLE: codex {tool}\nTASK: T-{int(m.group(1))}\n",
         hook.base._hook_sid(data),
@@ -494,7 +513,8 @@ def codex_team_guard(data: dict[str, object] | None) -> int:
 
 
 def _brief_check(
-    root: str, text: str, sid: str, lead: str = "", follow_up: bool = False
+    call: hook.base.Call, root: str, text: str, sid: str, lead: str = "",
+    follow_up: bool = False,
 ) -> int:
     """`rk brief-check` of the brief `text` in `root` as session `sid` (the brief
     guards of Claude Code, Codex and opencode): no output when it passes, but for
@@ -508,13 +528,13 @@ def _brief_check(
             f"A team brief is checked by rk brief-check. {hook.constants.INSTALL}"
         )
     else:
-        rc, out = hook.base._rk_run(
+        rc, out = call.rk(
             ["brief-check", "--who", "hook"] + (["--follow-up"] if follow_up else []),
             root, sid=sid, stdin=text.rstrip("\n") + "\n",
         )
-        if hook.base._HUNG[0]:  # rk is installed, only slow: no install line (DB-174)
+        if call.hung:  # rk is installed, only slow: no install line (DB-174)
             why = (
-                f"A team brief is checked by rk brief-check; {hook.base._late()}, so "
+                f"A team brief is checked by rk brief-check; {call.late()}, so "
                 "the brief is refused; send it again once rk answers. "
                 f"{hook.base._slow_rk()}"
             )
@@ -528,4 +548,4 @@ def _brief_check(
                 out.rstrip("\n")
                 or f"ledger brief check failed (rk brief-check exit {rc})"
             )[:1000]
-    return hook.base._deny(f"{lead} {why}" if lead else why)
+    return call.deny(f"{lead} {why}" if lead else why)

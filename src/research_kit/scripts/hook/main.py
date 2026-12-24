@@ -89,86 +89,85 @@ EVENTS: tuple[str, ...] = (
 # ---- one event ----------------------------------------------------------------------
 
 
-def _dispatch(event: str) -> int:
+def _dispatch(call: hook.base.Call, event: str) -> int:
     """Runs the handler of `event`, which prints its answer; 2 for an unknown one."""
     if event == "pre-tool":
-        return _tool_call(hook.base._stdin_json())
+        return _tool_call(call, call.stdin_json())
     if event in HANDOFF_EVENTS:
-        return hook.session.handoff(HANDOFF_EVENTS[event])
+        return hook.session.handoff(call, HANDOFF_EVENTS[event])
     if event == "prompt":
-        return hook.session.prompt()
+        return hook.session.prompt(call)
     if event in TEAMMATE_EVENTS:  # no output: the record only
-        hook.session._note_session(hook.base._hook_input(), teammate=True)
+        hook.session._note_session(call.hook_input(), teammate=True)
         return 0
     print("usage: rk hook " + "|".join(EVENTS) + " [vibe]", file=sys.stderr)
     return 2
 
 
-def _tool_call(data: dict[str, object] | None) -> int:
+def _tool_call(call: hook.base.Call, data: dict[str, object] | None) -> int:
     """Prints the guard's answer to a tool call, with the line of a compact under way
     when this session has a mark of one."""
     mark: Path | None = None if data is None else hook.session._mark_path(data)
     # no mark (one stat): the guards print as ever
     if data is None or mark is None or not os.path.exists(mark):
-        return _pre_tool(data)
+        return _pre_tool(call, data)
     buf: io.StringIO = io.StringIO()
     rc: int = 1
     try:
         with contextlib.redirect_stdout(buf):
-            rc = _pre_tool(data)
+            rc = _pre_tool(call, data)
     finally:  # a guard that ends early keeps its answer
         out: str = buf.getvalue()
         sys.stdout.write(hook.session._with_mark(out, data) if rc == 0 else out)
     return rc
 
 
-def _pre_tool(data: dict[str, object] | None) -> int:
+def _pre_tool(call: hook.base.Call, data: dict[str, object] | None) -> int:
     """Hands a tool call to the guard of its tool; input that is no JSON object goes to
     the delete guard, a tool without a guard gets no answer."""
     if data is None:
-        return guard.calls.guard_delete(data)
+        return guard.calls.guard_delete(call, data)
     opencode, vibe = hook.base._opencode(), hook.base._vibe()
     if (opencode or vibe) and hook.base._field(data, "agent_id"):
         # a child's first call
         hook.session._note_session(data, teammate=True, once=True)
     tool: str = hook.base._field(data, "tool_name")
     # C16: no prompt inside opencode's Code Mode, so every ask there is a deny
-    codemode: bool = opencode and data.get("codemode") is True
-    hook.base._NO_PROMPT[0] = codemode
-    if codemode and (
+    call.no_prompt = opencode and data.get("codemode") is True
+    if call.no_prompt and (
         tool == "opencode_worktree_remove"
         or hook.constants.AUTOMATION_RE.fullmatch(tool)
     ):
-        return guard.calls.opencode_codemode_guard(data)
+        return guard.calls.opencode_codemode_guard(call, data)
     if tool == "process.write" and vibe:
-        return hook.vibe._vibe_write_guard(data)
-    return _by_tool(tool, data)
+        return hook.vibe._vibe_write_guard(call, data)
+    return _by_tool(call, tool, data)
 
 
-def _by_tool(tool: str, data: dict[str, object]) -> int:
+def _by_tool(call: hook.base.Call, tool: str, data: dict[str, object]) -> int:
     """The guard's answer for a tool whose name alone says which guard it is."""
     # no table of the guards: to build it would load them for a tool that has none
     if tool in LEDGER_TOOLS:
-        return guard.calls.ledger_guard(data)
+        return guard.calls.ledger_guard(call, data)
     if tool == "apply_patch":
-        return guard.calls.guard_patch(data)
+        return guard.calls.guard_patch(call, data)
     if tool == "patch":
-        return guard.calls.opencode_patch_guard(data)
+        return guard.calls.opencode_patch_guard(call, data)
     if tool in hook.constants.CODEX_TEAM_TOOLS:
-        return guard.calls.codex_team_guard(data)
-    return guard.calls.guard_delete(data) if tool in SHELL_TOOLS else 0
+        return guard.calls.codex_team_guard(call, data)
+    return guard.calls.guard_delete(call, data) if tool in SHELL_TOOLS else 0
 
 
-def _vibe_main(event: str) -> int:
+def _vibe_main(call: hook.base.Call, event: str) -> int:
     """`rk hook <event> vibe`: reads Vibe's input once, records the session, runs the
     handlers on the translated input and prints one JSON object in Vibe's form, or
     nothing (V7). Input that is no JSON object: no opinion. A crash prints nothing: the
     launcher refuses."""
-    raw: dict[str, object] | None = hook.base._stdin_json()
+    raw: dict[str, object] | None = call.stdin_json()
     if raw is None:
         return 0
     data: dict[str, object] = hook.vibe._vibe_in(raw)
-    hook.base._GIVEN[:] = [data]
+    call.given = data
     lead: str = hook.vibe.lead_of(data)
     given: str = os.environ.get("RK_SESSION_ID", "").strip()  # rk in Vibe's shell too
     # what the shell Vibe was started from left is no session or project of ours, for
@@ -190,7 +189,7 @@ def _vibe_main(event: str) -> int:
     for e in hook.vibe.events(event, data):
         buf: io.StringIO = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            _dispatch(e)
+            _dispatch(call, e)
         printed.append(buf.getvalue())
     out: dict[str, object] = hook.vibe.answer(event, printed)
     if out:
@@ -212,7 +211,7 @@ CRASH_WORDS: re.Pattern[str] = re.compile(
 )
 
 
-def _crashed(error: Exception, event: str) -> int:
+def _crashed(call: hook.base.Call, error: Exception, event: str) -> int:
     """The hook of `event` ended in `error`: print which exception it was and where (one
     line, for the launcher's message; not its text, which may hold a path of the user),
     the traceback on stderr."""
@@ -230,23 +229,20 @@ def _crashed(error: Exception, event: str) -> int:
     if event != "pre-tool":
         return CRASHED
     try:
-        refused: bool = _stays_refused()
+        refused: bool = _stays_refused(call)
     except Exception:  # noqa: BLE001 - what cannot be judged is not let through
         refused = True
     return CRASHED_REFUSED if refused else CRASHED
 
 
-def _stays_refused() -> bool:
+def _stays_refused(call: hook.base.Call) -> bool:
     """Whether a tool call must not go through after a crash of its guard: a teammate's,
     one the guard had already answered, a command with one of CRASH_WORDS,
     an edit of a file only rk writes, and one whose input could not be read. Every other
     call of the user or lead goes through, a team brief too."""
-    given: list[dict[str, object]] = (
-        hook.base._GIVEN if hook.base._vibe() else hook.base._INPUT
-    )
-    if not given or hook.base._ANSWERED[0] or hook.base._teammate(given[0]):
+    data: dict[str, object] | None = call.given if hook.base._vibe() else call.input
+    if data is None or call.answered or call.teammate(data):
         return True
-    data: dict[str, object] = given[0]
     tool: str = hook.base._field(data, "tool_name")
     if tool in LEDGER_TOOLS or tool in hook.constants.CODEX_TEAM_TOOLS:
         path: str = hook.base._file_path(data)
@@ -301,10 +297,10 @@ def main(argv: list[str]) -> int:
     run); our JSON output starts with `{` and passes untouched. `rk hook <event> vibe`
     is Mistral Vibe's call (K2), the only one with a second word; under RK_HARNESS=vibe
     a call without it exits 2 as well."""
-    hook.base._START[:] = [time.monotonic()]  # HOOK_BUDGET counts from here
-    hook.base._ANSWERED[0] = False
+    start: float = time.monotonic()  # before hook.base loads: that counts too
+    call: hook.base.Call = hook.base.Call(start)
     _utf8_stdio()
-    run: Callable[[str], int] = _dispatch
+    run: Callable[[hook.base.Call, str], int] = _dispatch
     event: str = argv[0] if len(argv) == 1 and not hook.base._vibe() else ""
     if argv[1:] == ["vibe"] and argv[0] in EVENTS:
         os.environ["RK_HARNESS"] = "vibe"
@@ -312,9 +308,9 @@ def main(argv: list[str]) -> int:
     buf: io.StringIO = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
-            rc: int = run(event)
+            rc: int = run(call, event)
     except Exception as e:  # noqa: BLE001 - a fault of rk must not stop the user
-        return _crashed(e, event)
+        return _crashed(call, e, event)
     out: str = buf.getvalue()
     sys.stdout.write(
         "# " + out if hook.base._codex() and out.lstrip().startswith("[") else out
