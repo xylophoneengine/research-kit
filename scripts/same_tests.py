@@ -507,19 +507,6 @@ def shared_names(files: list[TestFile]) -> None:
                 shared.setdefault(name, set()).update(mods)
 
 
-def new_parts(old: Program, new: Program) -> dict[str, set[str]]:
-    """Module -> the new program files that hold a part of it: named after it, or
-    defining a name its own file no longer has."""
-    out: dict[str, set[str]] = {}
-    for m, names in old.names.items():
-        left: set[str] = names - new.names.get(m, set())
-        out[m] = {
-            n for n in new.stems - old.stems
-            if n.startswith(f"{m}_") or new.names[n] & left
-        }
-    return out
-
-
 def shell_reads(source: str, stems: set[str]) -> list[tuple[int, str]]:
     """(line, stem) where a shell test reads a program file's text."""
     files: dict[str, str] = {  # NAME=".../x.py"
@@ -674,7 +661,7 @@ def findings(old: Path, new: Path) -> tuple[list[str], list[str]]:
 
     rk_py: Path = new / same_rk.SCRIPTS / "rk.py"  # the old names are right with it
     by_loader: bool = "_load_sibling" in rk_py.read_text(encoding="utf-8")
-    parts: dict[str, set[str]] = new_parts(*progs)
+    parts: dict[str, set[str]] = same_rk.new_parts(progs[0].names, progs[1].names)
     for rel, path in sorted(now.items()):
         if not rel.endswith((".py", *LINES)):
             continue

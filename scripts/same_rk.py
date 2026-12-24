@@ -6,6 +6,16 @@ Without a mode: all but `time`; `moved` then comes last under its own heading an
 not count for the exit code (a step that moves code has such lines; hold them against
 the step's cuts). One entry per difference; exit 0 (none), 1 (some).
 
+A step is proven by three things together, never by exit 0 alone: this script without
+a mode at 0; its `moved` list, read by a person (a changed condition can stand there
+and nowhere else); and `release_check.sh --rules` with ruff and pyrefly (a forgotten
+module name in front reads the same here; ruff's F821 finds it).
+
+A new program file is a part of the old module it came from: the one it is named after
+(ledger_store.py), else the one whose names it holds. Loaded modules and names are
+compared per old module, its parts together; `moved` lists the parts, which alone do
+not make the exit code 1.
+
 The old rk is `git archive` of <old commit>, the new one a copy of the tree this file
 stands in (uncommitted changes count). Both run in a temp folder, with their own HOME,
 caches and RK_INDEX_DIR, one after the other at the same path, started both as a file
@@ -17,11 +27,12 @@ replay  the commands of same_rk_commands.txt: output, error text and exit code o
 hooks   every input of the four fixture files (and a few made here), per harness:
         the answer, the rk modules loaded (by file name), sys.path, and at the end
         the files left, those in its TMPDIR too
-moved   the text of every function, class head and module value, found by name
-        wherever it lives now, every changed line; a module loaded by one of rk's
+moved   the text of every function, class head, module value and other module-level
+        statement, found by name wherever it lives now (a name that several modules
+        have: within its module), every changed line; a module loaded by one of rk's
         loaders reads as the module's name, and `module.` in front of a name that only
-        this module's file defines is no difference; and every string constant,
-        counted over all files
+        this module's file defines (and no other) or passes on is no difference; and
+        every string constant, counted over all files
 time    the fastest of 30 runs of six hook calls, `rk list` and `rk find`; new may
         be 3 ms slower (by hand)
 
@@ -230,24 +241,27 @@ class Side:
 
     def rk(
         self, args: list[str], extra: dict[str, str], stdin: str = "",
-        probed: bool = False,
+        probed: dict[str, str] | None = None,
     ) -> str:
-        """Exit code, output and error text of `rk <args>` as one text; `probed`:
-        and what PROBE says the run had loaded at its end."""
+        """Exit code, output and error text of `rk <args>` as one text; `probed`
+        (new file -> the old module it is a part of): and what PROBE says the run
+        had loaded at its end, a part counted as its module."""
         argv: list[str] = [sys.executable, "-I", str(self.target), *args]
         said: Path = self.dir / "probe.json"
-        if probed:
+        if probed is not None:
             argv[2:3] = [
                 str(self.probe), str(said), str(self.code / "src"), str(self.target)
             ]
         p: subprocess.CompletedProcess[str] = self.run(argv, extra, stdin)
         out: str = f"exit {p.returncode}\n{p.stdout}\n--- stderr ---\n{p.stderr}"
-        if probed:
+        if probed is not None:
             loaded: str = "no report"
             if said.is_file():
-                loaded = "\n".join(
-                    f"{k}: {v}" for k, v in json.loads(said.read_text("utf-8")).items()
+                got: dict[str, list[str]] = json.loads(said.read_text("utf-8"))
+                got["rk modules"] = sorted(
+                    {probed.get(m, m) for m in got["rk modules"]}
                 )
+                loaded = "\n".join(f"{k}: {v}" for k, v in got.items())
                 said.unlink()
             out += f"\n--- loaded ---\n{loaded}"
         return out
@@ -269,9 +283,13 @@ class Side:
                 if p.parent.name == "wrote":
                     wrote.append(p)
                 else:
-                    out[rel] = p.read_bytes().decode("utf-8", "backslashreplace")
+                    out[rel] = f"mode {p.stat().st_mode & 0o777:o}\n" + (
+                        p.read_bytes().decode("utf-8", "backslashreplace")
+                    )
         for n, p in enumerate(sorted(wrote, key=lambda f: f.stat().st_mtime_ns), 1):
-            out[f"{p.parent.name}/file {n}"] = p.read_text(encoding="utf-8")
+            out[f"{p.parent.name}/file {n}"] = (
+                f"mode {p.stat().st_mode & 0o777:o}\n" + p.read_text(encoding="utf-8")
+            )
         return out
 
 
@@ -577,7 +595,9 @@ HOOK_REPO: tuple[list[str], ...] = (
 )
 
 
-def hooks_run(calls: list[Call]) -> Callable[[Side], Results]:
+def hooks_run(
+    calls: list[Call], parts: dict[str, str]
+) -> Callable[[Side], Results]:
     def run(side: Side) -> Results:
         sid: dict[str, str] = {"CLAUDE_CODE_SESSION_ID": SID}
         side.run(["git", "init", "-q", "-b", "main"], {})
@@ -597,7 +617,7 @@ def hooks_run(calls: list[Call]) -> Callable[[Side], Results]:
                 args.append("vibe")
             label: str = f"{c.label} [{c.event}]"
             out.append(
-                (label, side.rk(args, hook_env(side, c.harness), stdin, probed=True))
+                (label, side.rk(args, hook_env(side, c.harness), stdin, probed=parts))
             )
         out += [(f"file {k}", v) for k, v in side.files().items()]
         return out
@@ -635,7 +655,7 @@ def time_mode(base: Path, codes: dict[str, Path]) -> list[str]:
         w: Side(base / w, codes[w], "installed") for w in ("old", "new")
     }
     for each in sides.values():
-        hooks_run([])(each)
+        hooks_run([], {})(each)
     # two commands the user waits for, beside the hooks
     commands: tuple[list[str], ...] = (["list"], ["find", "plain text"])
     out: list[str] = []
@@ -843,19 +863,29 @@ def module_locals(nodes: list[ast.AST], wrappers: dict[str, str]) -> dict[str, s
     return {k: next(iter(v)) for k, v in found.items() if len(v) == 1 and "" not in v}
 
 
+class Look(NamedTuple):
+    """What one side's names are read by."""
+
+    has: dict[str, set[str]]  # module -> what it defines or passes on (`exports`)
+    twice: set[str]  # names that two files define
+    parts: dict[str, str]  # new file -> the old module it is a part of
+
+
 class Canon(ast.NodeTransformer):
     """One form for `_sibling("rk_x", "x.py")`, a local name of it and an import of x:
-    `x`. `x.f` -> `f` where x's file, and no other, defines f: moving f is then no
-    difference, and `x.f` that became `y.f` without y defining it is one."""
+    `x`. Where x has f, `x.f` reads as `f`: moving f is then no difference, and `x.f`
+    that became `y.f` without y having it is one. A name that two files define keeps
+    its module in front (a part counted as its old module), but in that module."""
 
     def __init__(
         self, names: dict[str, str], wrappers: dict[str, str], bound: set[str],
-        alone: dict[str, set[str]],
+        look: Look, home: str,
     ) -> None:
         self.names: dict[str, str] = names  # local name -> module
         self.wrappers: dict[str, str] = wrappers
         self.bound: set[str] = bound  # names that are something else here
-        self.alone: dict[str, set[str]] = alone  # module -> what only it defines
+        self.look: Look = look
+        self.home: str = home  # the old module of the file that is read
 
     def taking(self, node: ast.stmt, target: ast.expr, value: ast.expr) -> ast.AST:
         """`x: ModuleType = <load x>` says no more than the import: it goes."""
@@ -893,8 +923,11 @@ class Canon(ast.NodeTransformer):
                 "" if value.id in self.bound else value.id
             )
         self.generic_visit(node)
-        if module and node.attr in self.alone.get(module, ()):
-            return ast.Name(id=node.attr, ctx=node.ctx)
+        if module and node.attr in self.look.has.get(module, ()):
+            home: str = self.look.parts.get(module, module)
+            if node.attr not in self.look.twice or home == self.home:
+                return ast.Name(id=node.attr, ctx=node.ctx)
+            node.value = ast.Name(id=home, ctx=ast.Load())
         return node
 
 
@@ -926,11 +959,12 @@ def constants(tree: ast.AST, loaders: set[str]) -> list[str]:
     ]
 
 
-def file_items(path: Path, alone: dict[str, set[str]]) -> list[Item]:
+def file_items(path: Path, look: Look) -> list[Item]:
     source: str = path.read_text(encoding="utf-8")
     notes: dict[int, str] = comment_lines(source)
     parsed: ast.Module = ast.parse(source)
     wrappers: dict[str, str] = loader_wrappers(parsed)
+    here: str = look.parts.get(path.stem, path.stem)
     out: list[Item] = []
 
     def item(
@@ -942,52 +976,67 @@ def file_items(path: Path, alone: dict[str, set[str]]) -> list[Item]:
             f"\n# {' '.join(notes[i].split())}" for i in lines
             if i in notes and kind != "class"
         )
-        canon: Canon = Canon(names, wrappers, bound, alone)
+        canon: Canon = Canon(names, wrappers, bound, look, here)
         text: str = normal(canon.visit(copy.deepcopy(shown)), set())
         out.append(Item(
             kind, name, path.name, text + said,
             tuple(constants(shown, {*LOADERS, *wrappers})),
         ))
 
-    def visit(node: ast.AST, names: dict[str, str], bound: set[str]) -> None:
+    def visit(
+        node: ast.AST, names: dict[str, str], bound: set[str], within: str
+    ) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, FUNCTIONS):
                 inside: list[ast.AST] = list(ast.walk(child))
-                here: set[str] = {
+                taken: set[str] = {
                     n.id for n in inside
                     if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
                 } | {n.arg for n in inside if isinstance(n, ast.arg)}
                 known: dict[str, str] = {
-                    **{k: v for k, v in names.items() if k not in here},
+                    **{k: v for k, v in names.items() if k not in taken},
                     **module_locals(inside, wrappers),
                 }
-                item("function", child.name, child, child, known, bound | here)
-                visit(child, known, bound | here)
+                name: str = within + child.name
+                item("function", name, child, child, known, bound | taken)
+                visit(child, known, bound | taken, f"{name}.")
                 continue
             if isinstance(child, ast.ClassDef):
                 head: ast.ClassDef = copy.copy(child)
                 head.body = [
                     s for s in child.body if not isinstance(s, FUNCTIONS)
                 ] or [ast.Pass()]
-                item("class", child.name, child, head, names, bound)
-            visit(child, names, bound)
+                item("class", within + child.name, child, head, names, bound)
+                visit(child, names, bound, f"{within}{child.name}.")
+                continue
+            visit(child, names, bound, within)
 
     top: dict[str, str] = module_locals(own(parsed), wrappers)
-    visit(parsed, top, set())
+    visit(parsed, top, set(), "")
     for stmt in parsed.body:
+        if not isinstance(
+            stmt,
+            (ast.Import, ast.ImportFrom, ast.Assign, ast.AnnAssign, ast.ClassDef,
+             *FUNCTIONS),
+        ) and not (  # not a docstring
+            isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
+        ):  # it runs at every start: `os.umask(...)`, `if __name__ == ...`
+            canon: Canon = Canon(top, wrappers, set(), look, here)
+            first: str = normal(canon.visit(copy.deepcopy(stmt)), set()).split("\n")[0]
+            item("statement", first, stmt, stmt, top, set())
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             if stmt.value is not None and loaded(stmt.value, wrappers):
                 continue  # `ledger: ModuleType = _load_ledger()`: an import now
             targets: list[ast.expr] = (
                 stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             )
-            name: str = ", ".join(ast.unparse(t) for t in targets)
-            item("value", name, stmt, stmt, top, set())
+            label: str = ", ".join(ast.unparse(t) for t in targets)
+            item("value", label, stmt, stmt, top, set())
     return out
 
 
-def items(tree: Path, alone: dict[str, set[str]]) -> list[Item]:
-    return [i for p in program_files(tree) for i in file_items(p, alone)]
+def items(tree: Path, look: Look) -> list[Item]:
+    return [i for p in program_files(tree) for i in file_items(p, look)]
 
 
 def definitions(tree: Path) -> dict[str, set[str]]:
@@ -997,6 +1046,77 @@ def definitions(tree: Path) -> dict[str, set[str]]:
         out.setdefault(p.stem, set()).update(
             defined(ast.parse(p.read_text(encoding="utf-8")))
         )
+    return out
+
+
+def exports(tree: Path) -> dict[str, set[str]]:
+    """Module -> the names it has: what its file defines and what it passes on from
+    another of rk's modules (the old front door of a split one)."""
+    out: dict[str, set[str]] = definitions(tree)
+    links: list[tuple[str, str, str]] = []  # (module, where from, name)
+    for p in program_files(tree):
+        parsed: ast.Module = ast.parse(p.read_text(encoding="utf-8"))
+        nodes: list[ast.AST] = own(parsed)
+        modules: dict[str, str] = module_locals(nodes, loader_wrappers(parsed))
+        for n in nodes:
+            if isinstance(n, ast.ImportFrom) and (n.module or "").startswith(
+                "research_kit.scripts."
+            ):
+                source: str = (n.module or "").rsplit(".", 1)[1]
+                links += [
+                    (p.stem, source, a.name) for a in n.names
+                    if a.asname in (None, a.name)
+                ]
+            if (
+                isinstance(n, ast.Assign) and isinstance(n.value, ast.Attribute)
+                and isinstance(n.value.value, ast.Name)
+            ):  # x = store.x
+                source = modules.get(n.value.value.id, n.value.value.id)
+                links += [
+                    (p.stem, source, t.id) for t in n.targets
+                    if isinstance(t, ast.Name) and t.id == n.value.attr
+                ]
+    grown: bool = True
+    while grown:
+        grown = False
+        for module, source, name in links:
+            if name in out.get(source, ()) and name not in out[module]:
+                out[module].add(name)
+                grown = True
+    return out
+
+
+def new_parts(
+    old: dict[str, set[str]], new: dict[str, set[str]]
+) -> dict[str, set[str]]:
+    """Old module -> the new program files that hold a part of it: named after it, or
+    defining a name its own file no longer has. `old`, `new`: see `definitions`."""
+    out: dict[str, set[str]] = {}
+    for m, names in old.items():
+        left: set[str] = names - new.get(m, set()) - {
+            "__file__", "__name__", "__doc__"
+        }
+        out[m] = {
+            n for n in new.keys() - old.keys()
+            if n.startswith(f"{m}_") or new[n] & left
+        }
+    return out
+
+
+def part_of(
+    old: dict[str, set[str]], new: dict[str, set[str]]
+) -> dict[str, str]:
+    """New file -> the one old module it is a part of: the one it is named after,
+    else the one whose names it holds most of. Loaded modules and names are compared
+    per old module, its parts taken together."""
+    out: dict[str, str] = {}
+    held: dict[str, set[str]] = new_parts(old, new)
+    for n in sorted(new.keys() - old.keys()):
+        of: list[str] = [m for m, files in held.items() if n in files]
+        if of:
+            out[n] = max(
+                of, key=lambda m: (n.startswith(f"{m}_"), len(new[n] & old[m]), m)
+            )
     return out
 
 
@@ -1020,44 +1140,64 @@ def changed(old: str, new: str) -> str:
     )
 
 
+NEW_PART: str = "moved: new part: "
+
+
 def moved(codes: dict[str, Path]) -> list[str]:
     defs: dict[str, dict[str, set[str]]] = {
         w: definitions(tree) for w, tree in codes.items()
     }
-    twice: set[str] = {  # a name two modules define keeps its module in front
+    parts: dict[str, str] = part_of(defs["old"], defs["new"])
+    twice: set[str] = {  # a name two files define keeps its module in front
         name for side in defs.values()
         for name, n in collections.Counter(
             x for names in side.values() for x in names
         ).items() if n > 1
     }
     old, new = (
-        items(codes[w], {m: names - twice for m, names in defs[w].items()})
-        for w in ("old", "new")
+        items(codes[w], Look(exports(codes[w]), twice, parts)) for w in ("old", "new")
     )
 
+    def home(i: Item) -> str:
+        """The old module of the file `i` stands in."""
+        return parts.get(i.file[:-3], i.file[:-3])
+
+    spread: set[tuple[str, str]] = set()  # names that more than one module has
+    for side in (old, new):
+        homes: dict[tuple[str, str], set[str]] = {}
+        for i in side:
+            homes.setdefault((i.kind, i.name), set()).add(home(i))
+        spread |= {k for k, v in homes.items() if len(v) > 1}
+
+    def key(i: Item) -> tuple[str, str, str]:
+        """What `i` is paired by: with its module where the name alone does not tell
+        (and for a statement, which has none), so that two cannot change places."""
+        here: bool = i.kind == "statement" or (i.kind, i.name) in spread
+        return i.kind, i.name, home(i) if here else ""
+
     def rest(mine: list[Item], theirs: list[Item]) -> list[Item]:
-        """`mine` without those `theirs` has with the same name and text."""
-        left: collections.Counter[tuple[str, str, str]] = collections.Counter(
-            (i.kind, i.name, i.text) for i in theirs
+        """`mine` without those `theirs` has with the same key and text."""
+        left: collections.Counter[tuple[tuple[str, str, str], str]] = (
+            collections.Counter((key(i), i.text) for i in theirs)
         )
         out: list[Item] = []
         for i in mine:
-            if left[(i.kind, i.name, i.text)]:
-                left[(i.kind, i.name, i.text)] -= 1
+            if left[(key(i), i.text)]:
+                left[(key(i), i.text)] -= 1
             else:
                 out.append(i)
         return out
 
     gone: list[Item] = rest(old, new)
     added: list[Item] = rest(new, old)
-    out: list[str] = []
+    out: list[str] = [f"{NEW_PART}{n}.py, of {m}.py" for n, m in sorted(parts.items())]
     lone: dict[tuple[str, str, str], list[str]] = {}
     # strings that the lines of a `differs` entry show already
     seen_gone: collections.Counter[str] = collections.Counter()
     seen_new: collections.Counter[str] = collections.Counter()
     for a in gone:
         match: list[Item] = sorted(
-            (b for b in added if (b.kind, b.name) == (a.kind, a.name)),
+            (b for b in added if key(b) == key(a)),
             key=lambda b: b.file != a.file,
         )
         if match:
@@ -1098,7 +1238,7 @@ MODES: tuple[str, ...] = ("help", "replay", "hooks", "time", "moved")
 
 
 def jobs(
-    mode: str, base: Path, codes: dict[str, Path]
+    mode: str, base: Path, codes: dict[str, Path], parts: dict[str, str]
 ) -> list[Callable[[], list[str]]]:
     """The parts of `mode` that may run side by side."""
     if mode == "moved":
@@ -1112,7 +1252,7 @@ def jobs(
         out.append(lambda: missing_commands(base / "table", codes, lines))
         run = replay_run(lines)
     if mode == "hooks":
-        run = hooks_run(hook_calls())
+        run = hooks_run(hook_calls(), parts)
     for way in WAYS:
         out.append(
             lambda w=way: both(mode, base / f"{mode}-{w}", codes, w, run)  # type: ignore[misc]
@@ -1133,8 +1273,11 @@ def main(argv: list[str]) -> int:
         codes: dict[str, Path] = {w: base / "code" / w for w in ("old", "new")}
         export(argv[0], codes["old"])
         copy_tree(codes["new"])
+        of: dict[str, str] = part_of(
+            definitions(codes["old"]), definitions(codes["new"])
+        )
         todo: list[Callable[[], list[str]]] = [
-            j for m in modes for j in jobs(m, base, codes)
+            j for m in modes for j in jobs(m, base, codes, of)
         ]
         if aside:
             todo.append(lambda: moved(codes))
@@ -1150,11 +1293,11 @@ def main(argv: list[str]) -> int:
         print(f"---- moved, not counted for the exit code: {len(listed)} ----")
         for line in listed:
             print(line)
+    n: int = sum(not x.startswith(NEW_PART) for x in found)  # a part is no difference
     print(
-        f"{len(found)} differences against {argv[0]} ({', '.join(modes)})",
-        file=sys.stderr,
+        f"{n} differences against {argv[0]} ({', '.join(modes)})", file=sys.stderr
     )
-    return 1 if found else 0
+    return 1 if n else 0
 
 
 if __name__ == "__main__":
