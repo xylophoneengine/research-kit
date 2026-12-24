@@ -215,7 +215,7 @@ def _label(side: str, parent: dict[str, Any], n: dict[str, Any]) -> str:
 def _tnode(
     e: dict[str, Any], depth: int, side: str, label: str, parent: str
 ) -> dict[str, Any]:
-    """Entry `e` as a node; `more`: how many under it are not shown."""
+    """Entry `e` as a node; `more`: how many under it no card shows."""
     out: dict[str, Any] = {
         **story.story._brief(e),
         "depth": depth,
@@ -243,6 +243,7 @@ class _Walk:
         self.nodes: list[dict[str, Any]] = []
         self.edges: list[dict[str, str]] = []
         self.cut: list[dict[str, str]] = []
+        self.left: dict[str, list[str]] = {}  # node -> what was left out under it
         self.room: int = TRACE_NODES
 
     def add(self, n: str, parent: str, level: int, side: str) -> None:
@@ -277,8 +278,8 @@ class _Walk:
             self.add(n, p, level, side)
             self.room -= 1
             out.append(n)
-        if level > 1 and len(found) > len(out):
-            next(x for x in self.nodes if x["id"] == p)["more"] = len(found) - len(out)
+        if level > 1:
+            self.left[p] = [n for n in found if n not in out]
         return out
 
     def _beyond(self, p: str, side: str) -> list[str]:
@@ -303,9 +304,12 @@ class _Walk:
                 self.add(n, i, 2, "up")
 
     def result(self, ends: int = 0) -> dict[str, Any]:
-        """What every trace ends with; `ends`: open ends only of this depth."""
+        """What every trace ends with; `ends`: open ends only of this depth. `more` is
+        counted here: a later card may draw what an earlier one left out (T-713)."""
+        drawn: set[str] = {x["id"] for x in self.nodes}
         for x in self.nodes:
             x.update(self.graph.built(x["id"]))
+            x["more"] = sum(n not in drawn for n in self.left.get(x["id"], []))
         unfinished: tuple[str, ...] = (*ledger.constants.OPEN_STATUSES, "planned")
         return {
             "nodes": self.nodes, "edges": self.edges, "cut": self.cut,

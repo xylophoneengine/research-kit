@@ -1475,6 +1475,28 @@ def test_trace_per_parent_cap() -> None:
     assert "      + 3 more" in trace_mod.render_trace(tr), trace_mod.render_trace(tr)
 
 
+def test_trace_more_counts_only_what_no_card_draws() -> None:
+    """T-1 leaves out DB-5 and DB-6 (3 per parent); T-2 draws DB-5 further down, so
+    only DB-6 is missing: in the data for the viewer and in the text (T-713)."""
+    lines: list[str] = [
+        add("2026-01-05T09:00", "S-1", "stage", "01-software-x", "open", ""),
+        add("2026-01-05T09:01", "D-1", "decision", "root", "done", "S-1"),
+        add("2026-01-05T09:02", "T-1", "task", "child", "done", "S-1", links=["D-1"]),
+        add("2026-01-05T09:03", "T-2", "task", "other", "done", "S-1", links=["D-1"]),
+    ]
+    for k in range(2, 7):
+        lines.append(add(f"2026-01-05T09:1{k}", f"DB-{k}", "debt", f"debt {k}", "done",
+                         "S-1", links=["T-1", "T-2"] if k == 5 else ["T-1"]))
+    with fixture(lines) as (_repo, con):
+        tr: dict[str, Any] = trace_mod.trace(con, "D-1", side="down")
+    assert ids(tr) == ["T-1", "T-2", "DB-2", "DB-3", "DB-4", "DB-5"], tr["nodes"]
+    assert node_of(tr, "DB-5")["parent"] == "T-2", node_of(tr, "DB-5")
+    assert {n["id"]: n["more"] for n in tr["nodes"] if n["more"]} == {"T-1": 1}, tr
+    text: str = trace_mod.render_trace(tr)
+    said: list[str] = [ln.strip() for ln in text.splitlines() if " more" in ln]
+    assert said == ["+ 1 more"], text
+
+
 def test_trace_path() -> None:
     with fixture(trace_lines()) as (_repo, con):
         tr: dict[str, Any] = trace_mod.trace(con, "src/store.py")
