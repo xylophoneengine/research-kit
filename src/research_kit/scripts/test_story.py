@@ -38,12 +38,12 @@ def load(name: str, file: str) -> ModuleType:
         sys.modules["rk"] = rk
         spec.loader.exec_module(rk)
     mod: ModuleType = importlib.import_module(f"research_kit.scripts.{name}")
-    assert Path(str(mod.__file__)).samefile(Path(__file__).with_name(file)), mod
+    assert Path(str(mod.__file__)).samefile(Path(__file__).parent / file), mod
     return mod
 
 
 story: ModuleType = load("story", "story.py")
-ledger_git: ModuleType = load("ledger_git", "ledger_git.py")
+ledger_git: ModuleType = load("ledger.git", "ledger/git.py")
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # hermetic: no claims
 os.environ.pop("RK_SESSION_ID", None)  # read first by the core (arch1-r6 I6)
 os.environ.pop("CODEX_THREAD_ID", None)  # a Codex shell sets it; read by the core
@@ -1558,7 +1558,7 @@ def test_trace_main_cli() -> None:
 def project() -> Iterator[tuple[Path, Callable[..., str]]]:
     """An empty project and `rk`, which runs one of rk's own commands in it and
     gives what it printed; a refusal fails the test."""
-    ledger: ModuleType = load("ledger", "ledger.py")
+    ledger: ModuleType = load("ledger.cli", "ledger/cli.py")
     with tmpdir() as tmp, env(RK_INDEX_DIR=str(tmp / "idx")):
         repo: Path = mk_repo(tmp, [])
 

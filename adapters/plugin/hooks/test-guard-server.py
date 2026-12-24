@@ -4,8 +4,8 @@ without a jq, bash, Python and jq started for each. `python3 -I test-guard-serve
 ended by a NUL byte: tool_name, agent_id, cwd, CLAUDE_PROJECT_DIR, both, command. The
 answer is four: verdict, reason, CPU milliseconds, the hook's output (empty unless
 `both`: bash reads a pipe byte by byte, which is slow on Windows). Each request loads
-hook.py anew, so it starts as a new process does: no module variable stays from the row
-before, and the environment is the start's plus this row's CLAUDE_PROJECT_DIR."""
+the hook's files anew, so it starts as a new process does: no module variable stays from
+the row before, and the environment is the start's plus this row's CLAUDE_PROJECT_DIR."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from types import CodeType, ModuleType, SimpleNamespace
 
 def keep_code() -> None:
     """Compile each module's file once: /usr/bin/python3 writes no byte code, so every
-    request would compile hook.py (and ledger.py) anew, 20 to 40 ms each. Code holds
+    request would compile the hook's files anew, 20 to 40 ms each. Code holds
     no state; the module run from it is new each time."""
     compiled = SourceFileLoader.get_code
     codes: dict[str, CodeType | None] = {}
@@ -64,7 +64,7 @@ def main(rk_py: str) -> None:
     rk: ModuleType = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rk)  # it makes the package research_kit known
     stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
-    last: tuple[ModuleType, ...] = ()  # hook.py and its state of the row before
+    last: tuple[ModuleType, ...] = ()  # the hook and its state of the row before
     start_env: dict[str, str] = dict(os.environ)
     start_env.setdefault("RK_HARNESS", "claude-code")  # the launcher's default
     answers = sys.stdout.buffer
@@ -81,14 +81,14 @@ def main(rk_py: str) -> None:
             os.environ.clear()
             os.environ.update(start_env, CLAUDE_PROJECT_DIR=project)
             for name in [m for m in sys.modules if m.startswith(f"{stand.PACKAGE}.")]:
-                stand.forget(name.rpartition(".")[2])
+                stand.forget(name[len(stand.PACKAGE) + 1:])
             sys.stdin = SimpleNamespace(  # type: ignore[assignment]  # all the hook uses
                 buffer=given, fileno=given.fileno, isatty=lambda: False
             )
             said: io.StringIO = io.StringIO()
             before: float = cpu()
             with contextlib.redirect_stdout(said):
-                from research_kit.scripts import hook
+                from research_kit.scripts.hook import main as hook
 
                 rc: int = hook.main(["pre-tool"])
             ms: int = round(1000 * (cpu() - before))

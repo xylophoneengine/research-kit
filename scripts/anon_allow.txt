@@ -15,7 +15,7 @@
 t@example.invalid
 pat@example.invalid
 # rk's read-only `token` subcommand (S-6 R7, a session's file token, no secret):
-# its handler entry in ledger.py and a hook test's expected text (a fake sid8).
+# its handler entry in ledger/cli.py and a hook test's expected text (a fake sid8).
 token": _cmd_token
 token": sessions
 token: ffffffff

@@ -1,6 +1,6 @@
 """The state of an entry as it is shown, the queue, pm/STATUS.md.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -15,8 +15,7 @@ from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
 
-from research_kit.scripts import ledger_inputs as inputs
-from research_kit.scripts import ledger_model as model
+from research_kit.scripts.ledger import inputs, model
 
 STATUS_REL: str = "pm/STATUS.md"
 NOT_RECORDED: str = "not recorded then"  # a field an older kit or an import lacks

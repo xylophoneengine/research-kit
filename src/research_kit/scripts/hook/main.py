@@ -28,7 +28,7 @@ Run by the plugin's launcher (adapters/plugin/hooks/rk-hook.sh, D-421, shared by
 Claude Code, Codex, opencode and Mistral Vibe), which finds rk and, while rk is
 missing, too old or broken, refuses on its own what a guard protects and says so
 (D-284, D-297). The hooks file (opencode: its plugin) sets RK_HARNESS, read by
-`_harness` only; hook.py branches on RK_HARNESS codex (0.3.3 W3 ends 0.3.2's R5),
+`_harness` only; the hooks branch on RK_HARNESS codex (0.3.3 W3 ends 0.3.2's R5),
 opencode (0.3.4 W3) and vibe (0.3.5 W2): the project is stdin cwd, the plugin root
 PLUGIN_ROOT (opencode: RK_PLUGIN_ROOT), no kit notice, and the compaction texts name
 rk guide compaction; under Codex and Vibe an ask becomes a deny. The hooks reach the
@@ -37,18 +37,8 @@ the installed rk as a subprocess (I3, D-288: $RK_BIN, rk on PATH, ~/.local/bin/r
 Hook input is JSON on stdin; unparsable input means no opinion (exit 0).
 stdlib only, json instead of jq, PureWindowsPath for paths. Python 3.9 (macOS system).
 
-The code stands in the parts below; each imports only parts named before it. This file
-has the start, the dispatch and what follows a crash; who needs a name of a part imports
-that part:
-  hook_base: what every part uses: harness, input and answer, rk and git calls, repo and
-      cache files, the files only rk writes; all state of a call
-  hook_shell: a shell line read as the shell reads it: words, commands, wrappers, Python
-      code; it judges nothing
-  hook_team: the rule for a teammate's shell line, and which commands only read
-  hook_delete: the verdict on a shell line: deletes, lost work, ledger writes, a commit
-  hook_session: start block, compaction, session records, kit notice, prompt, recall
-  hook_files: the guards of a tool call: shell line, patch, spawn, ledger files, briefs
-  hook_vibe: Mistral Vibe's input and output, its text typed into a process
+This file has the start, the dispatch and what follows a crash; the package's
+__init__.py lists the parts the code stands in.
 """
 
 from __future__ import annotations
@@ -68,14 +58,12 @@ from types import ModuleType
 # package this file is in. It is made known here, sys.path stays as it was
 if not __package__:
     _kit: ModuleType = ModuleType("research_kit")
-    _kit.__path__ = [str(Path(__file__).resolve().parents[1])]
+    _kit.__path__ = [str(Path(__file__).resolve().parents[2])]
     sys.modules.setdefault("research_kit", _kit)
 
-from research_kit.scripts import hook_base as base
-from research_kit.scripts import hook_delete as delete
-from research_kit.scripts import hook_files as files
-from research_kit.scripts import hook_session, hook_shell
-from research_kit.scripts import hook_vibe as vibe
+from research_kit.scripts.hook import base, delete, files, vibe
+from research_kit.scripts.hook import session as hook_session
+from research_kit.scripts.hook import shell as hook_shell
 
 
 def _vibe_main(event: str) -> int:
@@ -233,9 +221,9 @@ def _crashed(error: Exception, event: str) -> int:
     # the last place in a hook file says more than the one in a library it called
     place: traceback.FrameSummary = [
         f for f in traceback.extract_tb(error.__traceback__)
-        if re.fullmatch(r"hook(_\w+)?\.py", os.path.basename(f.filename))
+        if os.path.basename(os.path.dirname(f.filename)) == "hook"
     ][-1]
-    file: str = os.path.basename(place.filename)
+    file: str = f"hook/{os.path.basename(place.filename)}"
     print(f"{type(error).__name__} in {place.name}, {file} line {place.lineno}")
     if event != "pre-tool":
         return CRASHED

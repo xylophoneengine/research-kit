@@ -14,7 +14,9 @@ module name in front reads the same here; ruff's F821 finds it).
 A new program file is a part of the old module it came from: the one it is named after
 (ledger_store.py), else the one whose names it holds. Loaded modules and names are
 compared per old module, its parts together; `moved` lists the parts, which alone do
-not make the exit code 1.
+not make the exit code 1. ledger/store.py reads as ledger_store.py, ledger/cli.py as
+ledger.py (FOLDERS): what is compared as text is a flat copy, what runs is the tree; a
+loaded __init__.py is not told.
 
 The old rk is `git archive` of <old commit>, the new one a copy of the tree this file
 stands in (uncommitted changes count). Both run in a temp folder, with their own HOME,
@@ -98,9 +100,9 @@ sys.argv = [target, *sys.argv[4:]]
 
 def report() -> None:
     files = (getattr(m, "__file__", None) for m in list(sys.modules.values()))
-    stems = {os.path.basename(f)[:-3] for f in files if f and f.startswith(root)}
+    paths = [f[:-3].split(os.sep)[-2:] for f in files if f and f.startswith(root)]
     with open(out, "w", encoding="utf-8") as fh:
-        found = sorted(stems - {"__init__"})
+        found = sorted({"/".join(p) for p in paths if p[-1] != "__init__"})
         json.dump({"rk modules": found, "sys.path": sys.path}, fh)
 
 
@@ -159,12 +161,76 @@ def export(commit: str, dest: Path) -> None:
     tar.unlink()
 
 
+SKIP: Callable[[str, list[str]], set[str]] = shutil.ignore_patterns(
+    "__pycache__", "node_modules", "*.egg-info"
+)
+
+
 def copy_tree(dest: Path) -> None:
-    skip: Callable[[str, list[str]], set[str]] = shutil.ignore_patterns(
-        "__pycache__", "node_modules", "*.egg-info"
-    )
     for name in ("src", "adapters"):
-        shutil.copytree(ROOT / name, dest / name, ignore=skip)
+        shutil.copytree(ROOT / name, dest / name, ignore=SKIP)
+
+
+# rk's folders of modules and the entry file of each. They were flat files before T-677
+FOLDERS: dict[str, str] = {"ledger": "cli", "hook": "main"}
+
+
+def flat_stem(path: str) -> str:
+    """The flat name of a module given as folder/stem: "ledger/store" is ledger_store,
+    "ledger/cli" is ledger, "scripts/rk" is rk."""
+    folder, _, stem = path.rpartition("/")
+    if folder not in FOLDERS:
+        return stem
+    return folder if stem == FOLDERS[folder] else f"{folder}_{stem}"
+
+
+def flat_text(text: str, modules: set[str]) -> str:
+    """`text` with each of `modules` ("ledger/store") named by its flat name: where it
+    is imported, in research_kit.scripts.ledger.store, "ledger/store.py", "ledger" /
+    "store.py" and "ledger.store". No line is added or goes."""
+
+    def imported(m: re.Match[str]) -> str:
+        return "from research_kit.scripts import " + re.sub(
+            r"(\w+)( as \w+)?",
+            lambda n: flat_stem(f"{m[1]}/{n[1]}") + (n[2] or f" as {n[1]}"), m[2],
+        )
+
+    def named(m: re.Match[str]) -> str:
+        path: str = f"{m[2]}/{m[3]}"
+        return f"{m[1]}{flat_stem(path)}{m[4]}" if path in modules else m[0]
+
+    folder: str = f"({'|'.join(FOLDERS)})"
+    text = re.sub(
+        rf"from research_kit\.scripts\.{folder} import (\([\w\s,]+\)|\w[\w, ]*)",
+        imported, text,
+    )
+    for pattern in (
+        rf"(research_kit\.scripts\.){folder}\.(\w+)()", rf"(\b){folder}/(\w+)(\.py\b)",
+        rf'("){folder}" / "(\w+)(\.py")', rf'("){folder}\.(\w+)(")',
+    ):
+        text = re.sub(pattern, named, text)
+    return text
+
+
+def flat_copy(tree: Path, dest: Path) -> Path:
+    """A copy of `tree` in `dest` to be read, not run: the modules of FOLDERS are flat
+    files, and every program and test names them so. A tree without such folders is
+    returned as it is."""
+    modules: set[str] = {
+        f"{d}/{p.stem}" for d in FOLDERS for p in (tree / SCRIPTS / d).glob("*.py")
+        if p.stem != "__init__"
+    }
+    if not modules:
+        return tree
+    for top in ("src", "adapters", "scripts"):
+        if (tree / top).is_dir():
+            shutil.copytree(tree / top, dest / top, ignore=SKIP)
+    for m in modules:
+        (dest / SCRIPTS / f"{m}.py").rename(dest / SCRIPTS / f"{flat_stem(m)}.py")
+    for p in dest.rglob("*"):
+        if p.suffix in (".py", ".sh") and p.is_file():
+            p.write_text(flat_text(p.read_text("utf-8"), modules), encoding="utf-8")
+    return dest
 
 
 def first_diff(old: str, new: str) -> str:
@@ -258,9 +324,8 @@ class Side:
             loaded: str = "no report"
             if said.is_file():
                 got: dict[str, list[str]] = json.loads(said.read_text("utf-8"))
-                got["rk modules"] = sorted(
-                    {probed.get(m, m) for m in got["rk modules"]}
-                )
+                stems: list[str] = [flat_stem(m) for m in got["rk modules"]]
+                got["rk modules"] = sorted({probed.get(m, m) for m in stems})
                 loaded = "\n".join(f"{k}: {v}" for k, v in got.items())
                 said.unlink()
             out += f"\n--- loaded ---\n{loaded}"
@@ -1238,11 +1303,12 @@ MODES: tuple[str, ...] = ("help", "replay", "hooks", "time", "moved")
 
 
 def jobs(
-    mode: str, base: Path, codes: dict[str, Path], parts: dict[str, str]
+    mode: str, base: Path, codes: dict[str, Path], flat: dict[str, Path],
+    parts: dict[str, str],
 ) -> list[Callable[[], list[str]]]:
     """The parts of `mode` that may run side by side."""
     if mode == "moved":
-        return [lambda: moved(codes)]
+        return [lambda: moved(flat)]
     if mode == "time":
         return [lambda: time_mode(base / "time", codes)]
     run: Callable[[Side], Results] = help_texts
@@ -1273,14 +1339,17 @@ def main(argv: list[str]) -> int:
         codes: dict[str, Path] = {w: base / "code" / w for w in ("old", "new")}
         export(argv[0], codes["old"])
         copy_tree(codes["new"])
+        flat: dict[str, Path] = {
+            w: flat_copy(tree, base / "flat" / w) for w, tree in codes.items()
+        }
         of: dict[str, str] = part_of(
-            definitions(codes["old"]), definitions(codes["new"])
+            definitions(flat["old"]), definitions(flat["new"])
         )
         todo: list[Callable[[], list[str]]] = [
-            j for m in modes for j in jobs(m, base, codes, of)
+            j for m in modes for j in jobs(m, base, codes, flat, of)
         ]
         if aside:
-            todo.append(lambda: moved(codes))
+            todo.append(lambda: moved(flat))
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             parts: list[list[str]] = list(pool.map(lambda j: j(), todo))
     finally:

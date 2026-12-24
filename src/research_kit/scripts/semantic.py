@@ -31,8 +31,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, NamedTuple
 
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_rules as rules
+from research_kit.scripts.ledger import model, rules
 
 COMMANDS: tuple[str, ...] = ("on", "off", "status")
 KEY: str = "semantic"  # the key in pm/config.json

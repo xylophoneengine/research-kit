@@ -53,9 +53,9 @@ def load(name: str, file: str) -> ModuleType:
 
 
 sb: ModuleType = load("sandbox_t", "sandbox.py")
-load("hook_t", "hook.py")  # it makes the package research_kit known
-delete: ModuleType = importlib.import_module("research_kit.scripts.hook_delete")
-team: ModuleType = importlib.import_module("research_kit.scripts.hook_team")
+load("hook_t", "hook/main.py")  # it makes the package research_kit known
+delete: ModuleType = importlib.import_module("research_kit.scripts.hook.delete")
+team: ModuleType = importlib.import_module("research_kit.scripts.hook.team")
 
 
 def git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:

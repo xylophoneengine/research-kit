@@ -33,9 +33,9 @@ assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
 stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
-ledger_git: ModuleType = importlib.import_module("research_kit.scripts.ledger_git")
-ledger_store: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
-model: ModuleType = importlib.import_module("research_kit.scripts.ledger_model")
+ledger_git: ModuleType = importlib.import_module("research_kit.scripts.ledger.git")
+ledger_store: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
 if stand.WINDOWS:  # sh, awk and sed are Git's own there
     os.environ["PATH"] = stand.bare_path() + os.pathsep + os.environ["PATH"]
 

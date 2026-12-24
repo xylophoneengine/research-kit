@@ -63,12 +63,9 @@ if not __package__:
     _kit.__path__ = [str(Path(__file__).resolve().parents[1])]
     sys.modules.setdefault("research_kit", _kit)
 
-from research_kit.scripts import ledger_git as git
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_rules as rules
-from research_kit.scripts import ledger_status, notes
-from research_kit.scripts import ledger_store as store
-from research_kit.scripts import ledger_views as views
+from research_kit.scripts import notes
+from research_kit.scripts.ledger import git, model, rules, store, views
+from research_kit.scripts.ledger import status as ledger_status
 
 DIST: Path = Path(__file__).resolve().parent.parent / "ui" / "dist"
 # One <port>.json per running viewer, for --status and --statusline.

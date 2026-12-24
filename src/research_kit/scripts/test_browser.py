@@ -33,9 +33,9 @@ _spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk", RK)
 assert _spec is not None and _spec.loader is not None
 _spec.loader.exec_module(importlib.util.module_from_spec(_spec))
 browser: ModuleType = importlib.import_module("research_kit.scripts.browser")
-hook_team: ModuleType = importlib.import_module("research_kit.scripts.hook_team")
-store: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
-model: ModuleType = importlib.import_module("research_kit.scripts.ledger_model")
+hook_team: ModuleType = importlib.import_module("research_kit.scripts.hook.team")
+store: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
 stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
 
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_browser-")).resolve()

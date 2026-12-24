@@ -1,6 +1,6 @@
 """One number that two computers gave to two entries.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from research_kit.scripts import ledger_model as model
+from research_kit.scripts.ledger import model
 
 ON_HEX: int = 8  # of the 16 digits of a line key, what `on` holds of it
 # the fields, beside `links`, whose ids move with an entry that gets another number, as

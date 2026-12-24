@@ -26,28 +26,8 @@ checks R1 to R5). Outside rk's commands, the viewer's
 GET /api/diff (ui.py) runs read-only `show`, `diff`, `rev-parse` and
 `ls-files` through `_git` and `_git_skip`.
 
-The code stands in the parts below; each imports only parts named before it. This file
-has the commands, their options and `main`; who needs a name of a part imports that
-part:
-  ledger_model: what an entry is, its events folded, how an id is found
-  ledger_numbers: one number that two computers gave to two entries
-  ledger_rules: config, and the stamps of the rule files
-  ledger_inputs: checks of what a command was given
-  ledger_status: the state of an entry as it is shown, the queue, pm/STATUS.md
-  ledger_store: reading and writing the ledger file, its lock
-  ledger_git: everything that asks git
-  ledger_mend: a second ledger file is joined, and what changed is told
-  ledger_refs: the files an entry names
-  ledger_decisions: what follows from a decision
-  ledger_record: why a stage was opened, its result, the record of a closed one
-  ledger_stages: a stage is opened, claimed, renamed
-  ledger_sessions: the chats of a stage
-  ledger_views: list, show, search, recent, render
-  ledger_entries: add and import
-  ledger_changes: start, close, drop, reopen, staged, land, set, supersede
-  ledger_checks: doctor and the brief check
-  ledger_stage_close: the result of a stage, and its close
-  ledger_teardown: the worktrees and branches of finished tasks
+This file has the commands, their options and `main`; the package's __init__.py
+lists the parts the code stands in.
 """
 
 from __future__ import annotations
@@ -56,18 +36,21 @@ import argparse
 from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts import ledger_changes as changes
-from research_kit.scripts import ledger_checks as checks
-from research_kit.scripts import ledger_decisions as decisions
-from research_kit.scripts import ledger_entries as entries
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_refs, ledger_status
-from research_kit.scripts import ledger_sessions as sessions
-from research_kit.scripts import ledger_stage_close as stage_close
-from research_kit.scripts import ledger_stages as stages
-from research_kit.scripts import ledger_store as store
-from research_kit.scripts import ledger_teardown as teardown
-from research_kit.scripts import ledger_views as views
+from research_kit.scripts.ledger import (
+    changes,
+    checks,
+    decisions,
+    entries,
+    model,
+    sessions,
+    stage_close,
+    stages,
+    store,
+    teardown,
+    views,
+)
+from research_kit.scripts.ledger import refs as ledger_refs
+from research_kit.scripts.ledger import status as ledger_status
 
 COMMANDS: frozenset[str] = frozenset(
     {

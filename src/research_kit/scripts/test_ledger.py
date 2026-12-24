@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for ledger.py. Run: python3 -I test_ledger.py"""
+"""Tests for the ledger store, ledger/. Run: python3 -I test_ledger.py"""
 
 from __future__ import annotations
 
@@ -38,23 +38,23 @@ _spec.loader.exec_module(rk)
 L: ModuleType = rk.ledger
 stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
 # the parts of the ledger store: a test replaces a name in the file that defines it
-MODEL: ModuleType = importlib.import_module("research_kit.scripts.ledger_model")
-STATUS: ModuleType = importlib.import_module("research_kit.scripts.ledger_status")
-STORE: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
-GIT: ModuleType = importlib.import_module("research_kit.scripts.ledger_git")
-CHECKS: ModuleType = importlib.import_module("research_kit.scripts.ledger_checks")
-MEND: ModuleType = importlib.import_module("research_kit.scripts.ledger_mend")
-RECORD: ModuleType = importlib.import_module("research_kit.scripts.ledger_record")
-DECISIONS: ModuleType = importlib.import_module("research_kit.scripts.ledger_decisions")
-ENTRIES: ModuleType = importlib.import_module("research_kit.scripts.ledger_entries")
-INPUTS: ModuleType = importlib.import_module("research_kit.scripts.ledger_inputs")
-REFS: ModuleType = importlib.import_module("research_kit.scripts.ledger_refs")
-RULES: ModuleType = importlib.import_module("research_kit.scripts.ledger_rules")
-STAGES: ModuleType = importlib.import_module("research_kit.scripts.ledger_stages")
+MODEL: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
+STATUS: ModuleType = importlib.import_module("research_kit.scripts.ledger.status")
+STORE: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
+GIT: ModuleType = importlib.import_module("research_kit.scripts.ledger.git")
+CHECKS: ModuleType = importlib.import_module("research_kit.scripts.ledger.checks")
+MEND: ModuleType = importlib.import_module("research_kit.scripts.ledger.mend")
+RECORD: ModuleType = importlib.import_module("research_kit.scripts.ledger.record")
+DECISIONS: ModuleType = importlib.import_module("research_kit.scripts.ledger.decisions")
+ENTRIES: ModuleType = importlib.import_module("research_kit.scripts.ledger.entries")
+INPUTS: ModuleType = importlib.import_module("research_kit.scripts.ledger.inputs")
+REFS: ModuleType = importlib.import_module("research_kit.scripts.ledger.refs")
+RULES: ModuleType = importlib.import_module("research_kit.scripts.ledger.rules")
+STAGES: ModuleType = importlib.import_module("research_kit.scripts.ledger.stages")
 STAGE_CLOSE: ModuleType = importlib.import_module(
-    "research_kit.scripts.ledger_stage_close"
+    "research_kit.scripts.ledger.stage_close"
 )
-VIEWS: ModuleType = importlib.import_module("research_kit.scripts.ledger_views")
+VIEWS: ModuleType = importlib.import_module("research_kit.scripts.ledger.views")
 Entry = MODEL.Entry
 # no session id unless a test sets one (env(...)): claims, the default stage and
 # the session start lines depend on it, and the gate may run inside a session
@@ -484,18 +484,18 @@ def test_windows_refs_stored_with_slashes() -> None:
 def test_no_git_call() -> None:
     """Only doctor, stage-close, close (the unmerged-branch look, --ref files,
     --commit), staged and land (file tracing; DB-78, DB-89) run git, only
-    read-only subcommands, all through ledger_git._git; every other command never
+    read-only subcommands, all through ledger.git._git; every other command never
     runs git."""
-    parts: list[Path] = sorted(RK_PY.parent.glob("ledger*.py"))
+    store: Path = RK_PY.parent / "ledger"
+    parts: list[Path] = sorted(store.glob("*.py"))
     for src in (RK_PY, *parts):
         text: str = src.read_text()
         bad: tuple[str, ...] = ("os.system", "os.exec", "os.popen", "import pty")
         assert not any(w in text for w in bad), src
     assert "subprocess" not in RK_PY.read_text()
     # one text of all parts; those that may ask git come last, below the heading
-    asks: list[Path] = [
-        RK_PY.with_name(f"ledger_{m}.py") for m in ("git", "teardown", "checks")
-    ]
+    asks: list[Path] = [store / f"{m}.py" for m in ("git", "teardown", "checks")]
+    assert set(asks) < set(parts), parts
     text = "".join(p.read_text() for p in parts if p not in asks)
     text += "# ---- doctor ---" + "".join(p.read_text() for p in asks)
     assert text.count("subprocess.run(") == 1, "git only through _git"
@@ -4118,7 +4118,7 @@ def test_session_id_lookup() -> None:  # arch1-r6 R12, I6
     for kv, want in cases:
         with env(**kv):
             assert MODEL.session_id() == want, (kv, MODEL.session_id())
-    hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
+    hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
     # drift: the hooks keep their own copy (D-288)
     assert hook_base.SID_CHAIN == MODEL.SID_CHAIN
     for kv, want in cases:  # and its lookup agrees
@@ -4269,7 +4269,7 @@ def test_vibe_session_walk_limits() -> None:  # 0.3.5 T1: 20 steps, cycles, time
 
 def test_sid_token() -> None:  # D-497, R15, I9 (DB-256)
     """The short token of a session id: an opencode id's random tail (last 8), any
-    other id's first 8; hook.py's copy agrees (D-288). Two opencode sessions whose
+    other id's first 8; hook/base.py's copy agrees (D-288). Two opencode sessions whose
     ids share their first 8 characters keep apart in every place rk's Python cuts an
     id. Known gap DB-257: the viewer (ui/src, slice(0, 8)) still shows the first 8."""
     cases: list[tuple[str, str]] = [
@@ -4285,7 +4285,7 @@ def test_sid_token() -> None:  # D-497, R15, I9 (DB-256)
         ("ses_12345678\n", "ses_1234"),
         ("aaaaaaaa-session-a", "aaaaaaaa"), ("", ""),
     ]
-    hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
+    hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
     for sid, want in cases:
         assert (MODEL.sid_token(sid), hook_base._sid_token(sid)) == (want, want), sid
     oa: str = "ses_d89c25287ffeOsnkyojBNu3Uao"

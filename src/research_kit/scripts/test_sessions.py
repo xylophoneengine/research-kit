@@ -3,9 +3,9 @@
 test_sessions.py (PASS/FAIL per test).
 
 The hooks append one line per session and teammate to pm/sessions/records.jsonl (a
-folder that ignores itself, D-539) at its start
-(hook.py `_note_session`), named by (harness, sid); every new ledger event carries
-`harness`; `rk stage-sessions S-n` joins the two. Hook inputs come from the recorded
+folder that ignores itself, D-539) at its start (hook/session.py `_note_session`),
+named by (harness, sid); every new ledger event carries `harness`; `rk stage-sessions
+S-n` joins the two. Hook inputs come from the recorded
 fixtures of test_codex_hook.py, test_opencode_hook.py and test_vibe_hook.py (loaded
 through test_vibe_hook, with their clean environments); Claude Code has no fixture, so
 its inputs are written in its documented shapes."""
@@ -48,7 +48,7 @@ vt: ModuleType = _load_vibe()
 oc: ModuleType = vt.oc
 cx: ModuleType = vt.cx
 hook_mod: ModuleType = cx.hook_mod
-hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook_session")
+hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
 MAIN: str = "01a270a7-0000-4000-8000-00000000c1a0"  # a Claude Code lead's id
 
 
@@ -980,7 +980,7 @@ def test_first_lines_of_a_chat_are_read_once() -> None:
         for n, s in enumerate([*leads, "99999999"])
     ]
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        "ledger_under_test", HERE / "ledger.py")
+        "ledger_under_test", HERE / "ledger" / "cli.py")
     assert spec is not None and spec.loader is not None
     led: ModuleType = importlib.util.module_from_spec(spec)
     sys.modules["ledger_under_test"] = led

@@ -1,6 +1,6 @@
 """The worktrees and branches of finished tasks.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -12,12 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from research_kit.scripts import ledger_checks as checks
-from research_kit.scripts import ledger_git as git
-from research_kit.scripts import ledger_inputs as inputs
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_rules as rules
-from research_kit.scripts import ledger_store as store
+from research_kit.scripts.ledger import checks, git, inputs, model, rules, store
 
 # ---- teardown (T-303, arch2-r1 I1, R1 to R7; D-335 to D-338) ----------------
 

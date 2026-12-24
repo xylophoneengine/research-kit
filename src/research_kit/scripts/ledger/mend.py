@@ -1,6 +1,6 @@
 """A second ledger file is joined, and what changed is told.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -14,11 +14,8 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
-from research_kit.scripts import ledger_git as git
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_numbers as numbers
-from research_kit.scripts import ledger_status
-from research_kit.scripts import ledger_store as store
+from research_kit.scripts.ledger import git, model, numbers, store
+from research_kit.scripts.ledger import status as ledger_status
 
 TOLD_DAYS: int = 14  # a number that changed longer ago is no news (quiet new clones)
 LATER: str = "! "  # before a line in the told file that the user has yet to read

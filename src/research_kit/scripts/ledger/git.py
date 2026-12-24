@@ -1,6 +1,6 @@
 """Everything that asks git.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -16,8 +16,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_rules as rules
+from research_kit.scripts.ledger import model, rules
 
 HASH_RE: re.Pattern[str] = re.compile(r"^[0-9a-fA-F]{4,40}\Z")  # $ takes a \n
 GIT_READ: frozenset[str] = frozenset(  # the only git subcommands the tool runs

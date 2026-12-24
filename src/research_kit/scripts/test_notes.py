@@ -31,8 +31,8 @@ assert _spec is not None and _spec.loader is not None
 ui: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ui)
 notes: ModuleType = ui.notes
-ledger_store: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
-model: ModuleType = importlib.import_module("research_kit.scripts.ledger_model")
+ledger_store: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
 
 RK_PY: Path = Path(__file__).with_name("rk.py")
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"

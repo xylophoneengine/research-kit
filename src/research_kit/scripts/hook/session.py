@@ -1,6 +1,6 @@
 """The session: start block, compaction, records, kit notice, prompt, recall.
 
-A part of the hooks: hook.py lists all of them.
+A part of the hooks: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from research_kit.scripts import hook_base as base
+from research_kit.scripts.hook import base
 
 # "compact" before a noun is an adjective ("prepare a compact table": hunt finding 8):
 # without "for", the word must end the clause or be followed by now / soon / the session
@@ -175,7 +175,7 @@ def _compact_dir(root: str) -> Path:
 
 # ---- session records (DB-265, D-532..D-535) ------------------------------------
 
-SESSIONS_REL: str = "pm/sessions/records.jsonl"  # a copy of ledger_sessions' (D-288)
+SESSIONS_REL: str = "pm/sessions/records.jsonl"  # ledger/sessions.py's copy (D-288)
 
 
 def _session_record(data: dict[str, object], teammate: bool) -> dict[str, object]:
@@ -232,7 +232,7 @@ def _note_session(
     same one, or none, writes nothing (a resume); a new one a new line (a teammate's
     at its stop). `once` (a tool call): an existing marker ends it, one stat, before
     any other file is read. The file is the one rk stage-sessions reads: the main
-    checkout's when it holds the ledger (ledger_model.find_repo, also over a worktree's
+    checkout's when it holds the ledger (ledger.model.find_repo, also over a worktree's
     own pm/), else `_pm_root`'s. A failure is one line on stderr, never the hook's. A
     teammate that finds no ledger or fails gets a marker with "off" (DB-267): its later
     calls stop there, so it looks for the repo once and prints once. A lead tries again

@@ -1,6 +1,6 @@
 """The result of a stage, and its close.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -9,14 +9,17 @@ import argparse
 import re
 from pathlib import Path
 
-from research_kit.scripts import ledger_checks as checks
-from research_kit.scripts import ledger_inputs as inputs
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_numbers as numbers
-from research_kit.scripts import ledger_record as record
-from research_kit.scripts import ledger_refs, ledger_status
-from research_kit.scripts import ledger_rules as rules
-from research_kit.scripts import ledger_store as store
+from research_kit.scripts.ledger import (
+    checks,
+    inputs,
+    model,
+    numbers,
+    record,
+    rules,
+    store,
+)
+from research_kit.scripts.ledger import refs as ledger_refs
+from research_kit.scripts.ledger import status as ledger_status
 
 RULE_WORD_RE: re.Pattern[str] = re.compile(r"\b(always|never|only)\b", re.I)
 RESULT_MAX: int = 5  # sentences of a result

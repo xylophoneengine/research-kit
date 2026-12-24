@@ -30,40 +30,13 @@ rk = "research_kit.scripts.rk:main"
 [tool.setuptools]
 package-dir = { "" = "src" }
 # the modules one by one: a package would ship its test_*.py too (blind9 F6);
-# test_rk.py checks that this list holds every non-test module
-packages = ["research_kit"]
+# test_rk.py checks that this list holds every non-test module, and that no test file is
+# in the packages hook and ledger
+packages = ["research_kit", "research_kit.scripts.hook", "research_kit.scripts.ledger"]
 py-modules = [
     "research_kit.scripts.browser",
     "research_kit.scripts.caps",
     "research_kit.scripts.guide",
-    "research_kit.scripts.hook",
-    "research_kit.scripts.hook_base",
-    "research_kit.scripts.hook_delete",
-    "research_kit.scripts.hook_files",
-    "research_kit.scripts.hook_session",
-    "research_kit.scripts.hook_shell",
-    "research_kit.scripts.hook_team",
-    "research_kit.scripts.hook_vibe",
-    "research_kit.scripts.ledger",
-    "research_kit.scripts.ledger_changes",
-    "research_kit.scripts.ledger_checks",
-    "research_kit.scripts.ledger_decisions",
-    "research_kit.scripts.ledger_entries",
-    "research_kit.scripts.ledger_git",
-    "research_kit.scripts.ledger_inputs",
-    "research_kit.scripts.ledger_mend",
-    "research_kit.scripts.ledger_model",
-    "research_kit.scripts.ledger_numbers",
-    "research_kit.scripts.ledger_record",
-    "research_kit.scripts.ledger_refs",
-    "research_kit.scripts.ledger_rules",
-    "research_kit.scripts.ledger_sessions",
-    "research_kit.scripts.ledger_stage_close",
-    "research_kit.scripts.ledger_stages",
-    "research_kit.scripts.ledger_status",
-    "research_kit.scripts.ledger_store",
-    "research_kit.scripts.ledger_teardown",
-    "research_kit.scripts.ledger_views",
     "research_kit.scripts.notes",
     "research_kit.scripts.plainshell",
     "research_kit.scripts.recall",

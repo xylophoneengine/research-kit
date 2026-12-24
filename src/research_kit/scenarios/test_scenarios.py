@@ -42,8 +42,9 @@ for flag in ("--repo", "--who"):
         i = a.index(flag)
         del a[i:i + 2]
 cmd = a[0] if a else ""
-if cmd == "hook":  # rk hook <event>: the stub hook.py beside this file
-    hook = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook.py")
+if cmd == "hook":  # rk hook <event>: the stub hook/main.py beside this file
+    here = os.path.dirname(os.path.abspath(__file__))
+    hook = os.path.join(here, "hook", "main.py")
     sys.argv = [hook, *a[1:]]
     runpy.run_path(hook, run_name="__main__")
 elif cmd == "echo":
@@ -99,15 +100,15 @@ elif say == "exit":
 
 @contextlib.contextmanager
 def stub_plugin() -> Iterator[Path]:
-    """A plugin root whose core rk.py and hook.py are the stubs above (0.3.2 layout:
-    <clone>/adapters/<harness>, the hook module beside rk.py), with the real launcher."""
+    """A plugin root whose core rk.py and hook/main.py are the stubs above (0.3.2 layout:
+    <clone>/adapters/<harness>, the hooks beside rk.py), with the real launcher."""
     with tempfile.TemporaryDirectory() as d:
         root: Path = Path(d).resolve() / "adapters" / "plugin"
         core: Path = Path(d).resolve() / "src" / "research_kit" / "scripts"
-        core.mkdir(parents=True)
+        (core / "hook").mkdir(parents=True)
         (root / "hooks").mkdir(parents=True)
         (core / "rk.py").write_text(STUB_RK)
-        (core / "hook.py").write_text(STUB_HOOK)
+        (core / "hook" / "main.py").write_text(STUB_HOOK)
         launcher: Path = R.resolve_plugin_root(None, {}) / "hooks" / "rk-hook.sh"
         (root / "hooks" / "rk-hook.sh").write_bytes(launcher.read_bytes())
         yield root
@@ -489,7 +490,7 @@ def test_plugin_root_option_and_env() -> None:
         assert R.resolve_plugin_root(None, {"RK_SCENARIO_PLUGIN_ROOT": str(root)}) == root
         default: Path = R.resolve_plugin_root(None, {})
         assert (default / "hooks" / "rk-hook.sh").is_file(), default
-        assert (R.core_scripts(default) / "hook.py").is_file(), default
+        assert (R.core_scripts(default) / "hook" / "main.py").is_file(), default
         try:
             R.resolve_plugin_root(str(root / "missing"), {})
         except SystemExit:

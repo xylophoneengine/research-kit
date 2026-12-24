@@ -1,6 +1,6 @@
 """A stage is opened, claimed, renamed.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -14,12 +14,8 @@ from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
-from research_kit.scripts import ledger_inputs as inputs
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_record as record
-from research_kit.scripts import ledger_refs
-from research_kit.scripts import ledger_rules as rules
-from research_kit.scripts import ledger_store as store
+from research_kit.scripts.ledger import inputs, model, record, rules, store
+from research_kit.scripts.ledger import refs as ledger_refs
 
 STAGE_FORM: str = "NN[letter]-<kind>-<topic>, e.g. 03b-paper-scan"
 PLAN_FORM: str = "<kind>-<topic>, e.g. paper-scan"

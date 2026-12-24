@@ -133,7 +133,8 @@ def resolve_plugin_root(arg: str | None, env: Mapping[str, str]) -> Path:
     root: Path = (
         Path(given).resolve() if given else HERE.parents[2] / "adapters" / "plugin"
     )
-    need: list[Path] = [core_scripts(root) / "rk.py", core_scripts(root) / "hook.py",
+    core: Path = core_scripts(root)
+    need: list[Path] = [core / "rk.py", core / "hook" / "main.py",
                         root / "hooks" / "rk-hook.sh"]
     missing: list[str] = [str(p) for p in need if not p.is_file()]
     if missing:

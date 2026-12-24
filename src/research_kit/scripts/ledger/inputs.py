@@ -1,6 +1,6 @@
 """Checks of what a command was given.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -12,9 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar
 
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_numbers as numbers
-from research_kit.scripts import ledger_rules as rules
+from research_kit.scripts.ledger import model, numbers, rules
 
 _T = TypeVar("_T")
 LABEL_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_./-]{1,40}\Z")

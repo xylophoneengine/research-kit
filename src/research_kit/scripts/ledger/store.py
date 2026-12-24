@@ -1,6 +1,6 @@
 """Reading and writing the ledger file, its lock.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -19,10 +19,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import BinaryIO
 
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_numbers as numbers
-from research_kit.scripts import ledger_rules as rules
-from research_kit.scripts import ledger_status
+from research_kit.scripts.ledger import model, numbers, rules
+from research_kit.scripts.ledger import status as ledger_status
 
 # Windows locks byte ranges, and such a lock is mandatory: another handle cannot
 # read the locked bytes. So the ledger lock is one byte far past any real ledger

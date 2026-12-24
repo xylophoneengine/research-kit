@@ -1,6 +1,6 @@
 """The rule for a teammate's shell line, and which commands only read.
 
-A part of the hooks: hook.py lists all of them.
+A part of the hooks: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -9,8 +9,8 @@ import fnmatch
 import os
 import re
 
-from research_kit.scripts import hook_base as base
-from research_kit.scripts import hook_shell
+from research_kit.scripts.hook import base
+from research_kit.scripts.hook import shell as hook_shell
 
 # the waste.sh read rule (P9, DB-159): commands that only read, with any options
 READERS: frozenset[str] = frozenset(

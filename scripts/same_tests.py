@@ -27,6 +27,7 @@ Found:
   with a name that left it) that the test does not name.
 Not found: other changes of a test's code (set-up, an expected value kept in a
 variable, an early return); read the test diff for those.
+Both sides are read as same_rk.flat_copy gives them: ledger/store.py is ledger_store.py.
 """
 
 from __future__ import annotations
@@ -715,7 +716,10 @@ def main(argv: list[str]) -> int:
     base: Path = Path(tempfile.mkdtemp(prefix="sametests-")).resolve()
     try:
         same_rk.export(argv[0], base / "old")
-        found, listed = findings(base / "old", same_rk.ROOT)
+        found, listed = findings(
+            same_rk.flat_copy(base / "old", base / "flat" / "old"),
+            same_rk.flat_copy(same_rk.ROOT, base / "flat" / "new"),
+        )
     finally:
         shutil.rmtree(base)
     for line in [*found, *listed]:

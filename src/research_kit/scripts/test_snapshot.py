@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for `rk handoff snapshot` (W3, hook.py `snapshot`). Run: python3 -I
+"""Tests for `rk handoff snapshot` (W3, hook/session.py `snapshot`). Run: python3 -I
 test_snapshot.py (PASS/FAIL per test). The `rk hook pre-compact` rows live in
 adapters/plugin/hooks/test-handoff-hook.sh and pass unchanged.
 
@@ -191,15 +191,15 @@ def test_a_spent_budget_is_named_not_the_timeout() -> None:  # DB-229
     from types import ModuleType
 
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        "hook_t", HERE / "hook.py"
+        "hook_t", HERE / "hook" / "main.py"
     )
     assert spec is not None and spec.loader is not None
     hook: ModuleType = importlib.util.module_from_spec(spec)
     sys.modules["hook_t"] = hook
     spec.loader.exec_module(hook)  # it makes the package research_kit known
-    base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
+    base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
     hook_session: ModuleType = importlib.import_module(
-        "research_kit.scripts.hook_session"
+        "research_kit.scripts.hook.session"
     )
     r: Path = repo("spent")
     slow: Path = wrapper("slow-spent", "exec sleep 30\n")

@@ -1,6 +1,6 @@
 """Why a stage was opened, its result, the record of a closed one.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -10,10 +10,8 @@ import os
 import re
 from pathlib import Path
 
-from research_kit.scripts import ledger_inputs as inputs
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_status
-from research_kit.scripts import ledger_store as store
+from research_kit.scripts.ledger import inputs, model, store
+from research_kit.scripts.ledger import status as ledger_status
 
 STAGE_RECORD: str = "LEDGER.md"  # in the stage folder, written by stage-close
 # line 2 of the record of a reopened stage: which close the record is of

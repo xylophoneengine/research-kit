@@ -1,6 +1,6 @@
 """Doctor and the brief check.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -16,17 +16,20 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from research_kit.scripts import ledger_entries as entries
-from research_kit.scripts import ledger_git as git
-from research_kit.scripts import ledger_inputs as inputs
-from research_kit.scripts import ledger_mend as mend
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_numbers as numbers
-from research_kit.scripts import ledger_record as record
-from research_kit.scripts import ledger_refs, ledger_status
-from research_kit.scripts import ledger_rules as rules
-from research_kit.scripts import ledger_stages as stages
-from research_kit.scripts import ledger_store as store
+from research_kit.scripts.ledger import (
+    entries,
+    git,
+    inputs,
+    mend,
+    model,
+    numbers,
+    record,
+    rules,
+    stages,
+    store,
+)
+from research_kit.scripts.ledger import refs as ledger_refs
+from research_kit.scripts.ledger import status as ledger_status
 
 TOKEN_SEP_RE: re.Pattern[str] = re.compile(r"[\s,]+")
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
@@ -741,8 +744,8 @@ def _guard_notes(text: str, repo: Path) -> list[str]:
     try:
         if rules.sandbox_off(repo):
             return []
-        from research_kit.scripts import hook_shell
-        from research_kit.scripts import hook_team as team
+        from research_kit.scripts.hook import shell as hook_shell
+        from research_kit.scripts.hook import team
 
         for block in _brief_commands(text):
             for line in block:

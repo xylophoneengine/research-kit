@@ -423,15 +423,13 @@ def _install_hook(repo_dir: Path) -> None:
 
 
 # Not for a hook: it runs on every Bash and Edit, most of them need no ledger, and
-# ledger.py with its parts takes longest to load. `main` hands a hook to hook.py
+# the ledger's parts take longest to load. `main` hands a hook to hook/main.py
 # before anything here uses one of them; a hook's rule that asks a part imports it.
 # The other modules are imported by the command that needs them.
 if sys.argv[1:2] != ["hook"]:
-    from research_kit.scripts import ledger, ledger_model
-    from research_kit.scripts import ledger_git as git
-    from research_kit.scripts import ledger_mend as mend
-    from research_kit.scripts import ledger_rules as rules
-    from research_kit.scripts import ledger_store as store
+    from research_kit.scripts.ledger import cli as ledger
+    from research_kit.scripts.ledger import git, mend, rules, store
+    from research_kit.scripts.ledger import model as ledger_model
 
 
 def _harness() -> str:
@@ -1377,7 +1375,7 @@ RECALL_COMMANDS: tuple[str, ...] = (
 )
 STORY_COMMANDS: tuple[str, ...] = ("story", "trace")
 SESSION_COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # session.py
-# DB-269: `rk handoff [snapshot] --help` prints this and exits 0 (hook.py's
+# DB-269: `rk handoff [snapshot] --help` prints this and exits 0 (hook/session.py's
 # snapshot_main exits 2 for every other call it does not know)
 HANDOFF_HELP_CALLS: tuple[list[str], ...] = (
     ["-h"], ["--help"], ["snapshot", "-h"], ["snapshot", "--help"]
@@ -1474,9 +1472,9 @@ def _inproc(argv: list[str], merge: bool) -> tuple[int, str]:
 def _vibe_session_env() -> None:
     """In a Vibe shell (VIBE_SESSION set) without an RK_SESSION_ID: take the Vibe
     session's id from the parent-process lookup into RK_SESSION_ID, so every reader
-    (ledger, hook.py's snapshot verb) works unchanged. Found nothing: drop the ids
+    (ledger, the hooks' snapshot verb) works unchanged. Found nothing: drop the ids
     another tool left in the environment, so none of them is taken for this session
-    (0.3.5 W3; the plan's T1 replaces the second copy of the lookup in hook.py)."""
+    (0.3.5 W3; the plan's T1 replaces the second copy of the lookup in the hooks)."""
     if not os.environ.get("VIBE_SESSION"):
         return
     if os.environ.get("RK_SESSION_ID", "").strip():
@@ -1497,7 +1495,7 @@ def _drop_who(argv: list[str]) -> list[str]:
     (`rk run`'s command)."""
     if not argv or argv[0].startswith("-"):
         return argv
-    if argv[0] != "hook" and argv[0] in (  # for a hook ledger.py is not loaded
+    if argv[0] != "hook" and argv[0] in (  # for a hook the ledger is not loaded
         *ledger.COMMANDS, *RECALL_COMMANDS, "task-brief", "trail", "browser"
     ):
         return argv
@@ -1565,7 +1563,7 @@ def _handoff(argv: list[str]) -> int:  # W3: the PreCompact body
     if argv[1:] in HANDOFF_HELP_CALLS:  # DB-269: help exits 0, as elsewhere
         print(HANDOFF_HELP)
         return 0
-    from research_kit.scripts import hook_session
+    from research_kit.scripts.hook import session as hook_session
 
     return hook_session.snapshot_main(argv[1:])
 
@@ -1607,7 +1605,7 @@ def _semantic(argv: list[str]) -> int:  # no hook loads it (D-303)
 
 
 def _hook(argv: list[str]) -> int:
-    from research_kit.scripts import hook
+    from research_kit.scripts.hook import main as hook
 
     return hook.main(argv[1:])
 
@@ -1619,7 +1617,7 @@ def _session(argv: list[str]) -> int:  # I4, I5: the hooks'
 
 
 def _ledger_names() -> list[str]:
-    """ledger's and notes' commands; none for a hook, which has ledger.py not loaded
+    """ledger's and notes' commands; none for a hook, which has no ledger loaded
     (above) and needs only the "hook" entry of RUN."""
     if sys.argv[1:2] == ["hook"]:
         return []
@@ -1649,7 +1647,7 @@ def main() -> int:
     """One rk command. A second ledger file that a cloud service left is joined first
     (D-646, mend.join_copies). A number that two computers used for different
     entries is repaired on the way (D-642, store.mended). A hook does none of this: it
-    has its own session id in its input and goes to hook.py at once."""
+    has its own session id in its input and goes to hook/main.py at once."""
     argv: list[str] = sys.argv[1:]
     if argv[:1] == ["hook"]:
         return RUN["hook"](_drop_who(argv))

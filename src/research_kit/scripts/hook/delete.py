@@ -1,7 +1,7 @@
 """The verdict on a shell line: deletes, lost work, ledger writes, a commit.
 
 `guard_delete`, which asks for it, is in hook_files.
-A part of the hooks: hook.py lists all of them.
+A part of the hooks: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -15,9 +15,8 @@ import shlex
 import time
 from pathlib import Path
 
-from research_kit.scripts import hook_base as base
-from research_kit.scripts import hook_shell
-from research_kit.scripts import hook_team as team
+from research_kit.scripts.hook import base, team
+from research_kit.scripts.hook import shell as hook_shell
 
 # ponytail: the PS_* rules (PowerShell, cmd) read the text of the command, so
 # obfuscation passes: Re`move-Item, & (Get-Command Remove-Item), a base64 string through

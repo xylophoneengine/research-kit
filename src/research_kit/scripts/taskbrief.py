@@ -21,11 +21,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
-from research_kit.scripts import caps, guide, ledger, ledger_model
-from research_kit.scripts import ledger_rules as rules
-from research_kit.scripts import ledger_sessions as sessions
-from research_kit.scripts import ledger_stages as stages
-from research_kit.scripts import ledger_store as store
+from research_kit.scripts import caps, guide
+from research_kit.scripts.ledger import cli as ledger
+from research_kit.scripts.ledger import model as ledger_model
+from research_kit.scripts.ledger import rules, sessions, stages, store
 
 COMMANDS: tuple[str, ...] = ("task-brief",)  # rk.py dispatches it
 TEMPLATE: Path = Path(__file__).resolve().parents[1] / "template" / "task-brief.md"

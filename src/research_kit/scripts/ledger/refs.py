@@ -1,6 +1,6 @@
 """The files an entry names.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -11,10 +11,7 @@ import posixpath
 from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts import ledger_git as git
-from research_kit.scripts import ledger_inputs as inputs
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_store as store
+from research_kit.scripts.ledger import git, inputs, model, store
 
 
 def _linked_wt(repo: Path, p: Path) -> Path | None:

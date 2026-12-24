@@ -65,11 +65,11 @@ def _load_codex() -> ModuleType:
 
 
 cx: ModuleType = _load_codex()
-base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
-hook_files: ModuleType = importlib.import_module("research_kit.scripts.hook_files")
-hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook_session")
-hook_shell: ModuleType = importlib.import_module("research_kit.scripts.hook_shell")
-team: ModuleType = importlib.import_module("research_kit.scripts.hook_team")
+base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
+hook_files: ModuleType = importlib.import_module("research_kit.scripts.hook.files")
+hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
+hook_shell: ModuleType = importlib.import_module("research_kit.scripts.hook.shell")
+team: ModuleType = importlib.import_module("research_kit.scripts.hook.team")
 plainshell: ModuleType = cx.load("plainshell_t", "plainshell.py")
 caps: ModuleType = cx.load("caps_t", "caps.py")
 
@@ -601,7 +601,7 @@ def test_slow_rk_text_names_the_tool() -> None:  # DB-255; in-process
 
 def test_harness_reader_mirrors_caps_detect() -> None:  # R9, I3
     cp: ModuleType = cx.load("caps_rd", "caps.py")
-    assert base.HOOK_DETECT == cp.DETECT  # drift: hook.py keeps its own copy (D-288)
+    assert base.HOOK_DETECT == cp.DETECT  # drift: the hooks keep a copy (D-288)
     assert base.STDIN_CWD == frozenset({"codex", "opencode", "vibe"})
     with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",
              VIBE_SESSION=None):
@@ -657,7 +657,7 @@ def test_two_opencode_sessions_have_their_own_token() -> None:  # R15, I9, DB-25
 
 def test_token_rule_texts_name_the_opencode_tail() -> None:  # D-497, blind9 B1, m1
     """The token rule an agent follows without a ledger (the compaction, ledger and
-    brief guides, `rk --help`, `rk token --help`) says what ledger_model.sid_token does:
+    brief guides, `rk --help`, `rk token --help`) says what ledger.model.sid_token does:
     an opencode id gives its last 8 characters."""
     rule: str = (
         "first 8 characters of {} (an opencode id, {}ses_...{}, gives its last 8)")

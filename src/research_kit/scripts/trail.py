@@ -146,7 +146,7 @@ CALL: str = f'sh "$(git rev-parse --git-common-dir)/{COPY}" "$1" 2>/dev/null || 
 SHIM: str = f"#!/bin/sh\n{MARK}\n{CALL}\n"  # the hook file, where the user has none
 CONFIG: str = "pm/config.json"
 
-# the ledger's modules are imported where they are used: hook_delete.py reads TASK_LINE
+# the ledger's modules are imported where they are used: hook/delete.py reads TASK_LINE
 # here, and most hook calls need no ledger
 
 
@@ -158,7 +158,7 @@ def _text(path: Path) -> str | None:
 
 
 def _rev_parse(at: Path, *args: str) -> list[str]:
-    from research_kit.scripts import ledger_git as git
+    from research_kit.scripts.ledger import git
 
     r: subprocess.CompletedProcess[bytes] | None = git._git(
         at, ["rev-parse", *args]
@@ -229,7 +229,7 @@ def install_hook(repo: Path) -> list[str]:
     if found is None:
         return []
     hook, copy, own = found
-    from research_kit.scripts import ledger_model as model
+    from research_kit.scripts.ledger import model
 
     write: Callable[[Path, str], None] = model.write_utf8
     before: str = hook_state(repo)[0]
@@ -257,8 +257,7 @@ def _start(repo: Path) -> list[str]:
     """`trail_since` in pm/config.json, set once: rk trail judges no older commit. A
     linked worktree without the file: its own when pm/ is in git (it arrives with the
     merge, T-566), the main checkout's when pm/ is local only."""
-    from research_kit.scripts import ledger_model as model
-    from research_kit.scripts import ledger_rules as rules
+    from research_kit.scripts.ledger import model, rules
 
     cfg: dict[str, object] = rules.read_config(repo)
     if "trail_since" in cfg:
@@ -321,8 +320,7 @@ def _when(text: str) -> datetime | None:
 
 def _since(repo: Path) -> datetime | None:
     """`trail_since` of pm/config.json; None: the trail has not started here."""
-    from research_kit.scripts import ledger_model as model
-    from research_kit.scripts import ledger_rules as rules
+    from research_kit.scripts.ledger import model, rules
 
     said: object = rules.read_config(repo).get("trail_since")
     if not said:
@@ -336,7 +334,7 @@ def _since(repo: Path) -> datetime | None:
 
 
 def _base(repo: Path) -> str:
-    from research_kit.scripts import ledger_rules as rules
+    from research_kit.scripts.ledger import rules
 
     return str(rules.read_config(repo).get("base", "main"))
 
@@ -349,7 +347,7 @@ def _log(
     change the output are switched off. `here`: in a project in a subfolder of its git
     repo only those that touch it; at the top git gets no path, which would leave out
     merges and empty commits."""
-    from research_kit.scripts import ledger_git as git
+    from research_kit.scripts.ledger import git
 
     sub: bool = here and bool(git.git_prefix(repo))
     r: subprocess.CompletedProcess[bytes] | None = git._git(repo, [
@@ -383,7 +381,7 @@ def _line_ids(message: str) -> list[str] | None:
 def _events(repo: Path, state: dict[str, Any]) -> dict[str, bool]:
     """rk's events -> whether they stand (a dropped one was logged by mistake); none
     in a project with its own type `event`, which is a type like any other."""
-    from research_kit.scripts import ledger_model as model
+    from research_kit.scripts.ledger import model
 
     return {} if model.own_event(repo) else {
         e.id: e.status != "dropped" for e in state.values() if e.type == "event"
@@ -411,9 +409,8 @@ def _numbers_at(
 ) -> tuple[dict[str, str], set[tuple[str, str]]]:
     """ledger_numbers.numbers_in of the ledger that commit `full` holds; nothing without
     one or when it does not parse."""
-    from research_kit.scripts import ledger_git as git
-    from research_kit.scripts import ledger_model as model
-    from research_kit.scripts import ledger_numbers
+    from research_kit.scripts.ledger import git, model
+    from research_kit.scripts.ledger import numbers as ledger_numbers
 
     r: subprocess.CompletedProcess[bytes] | None = git._git(
         repo, ["show", f"{full}:./{model.LEDGER_REL}"]
@@ -432,8 +429,8 @@ def _said_of(
     """What the ledger in commit `full` says of `number`: (the entries that have it
     there, those that had it and moved on), each by the number it has today. `both`:
     the entries that have or had it."""
-    from research_kit.scripts import ledger_model as model
-    from research_kit.scripts import ledger_numbers
+    from research_kit.scripts.ledger import model
+    from research_kit.scripts.ledger import numbers as ledger_numbers
 
     numbers: tuple[str, ...] = tuple(sorted(
         {*both, *(n for i in both for n in model.numbers_before(state[i]))}
@@ -466,7 +463,7 @@ def _gone(
     state: dict[str, Any], number: str, both: list[str], at: float
 ) -> list[str]:
     """Those of `both` that had `number` and had another one at the time `at`."""
-    from research_kit.scripts import ledger_model as model
+    from research_kit.scripts.ledger import model
 
     before: Callable[..., list[str]] = model.numbers_before
     return [
@@ -483,9 +480,8 @@ def _meant(
     commit becomes an entry. Two for a number that two computers had used (T-501) when
     `r` does not say which (`_means`), until an entry holds `r`: one of the two, or one
     that `r` does not name (`settle`)."""
-    from research_kit.scripts import ledger_git as git
-    from research_kit.scripts import ledger_model as model
-    from research_kit.scripts import ledger_numbers
+    from research_kit.scripts.ledger import git, model
+    from research_kit.scripts.ledger import numbers as ledger_numbers
 
     kept: list[str] = _kept(held, r.hash)
     settled: bool = any(i not in ids for i in kept)
@@ -510,7 +506,7 @@ def _named(repo: Path, branch: str) -> tuple[int, str]:
     """(when `branch` got its name in this clone, in seconds, the commit it started
     from); 0 when git does not know or it is a copy of one from elsewhere, no commit
     when it was renamed (HOOK reads the same)."""
-    from research_kit.scripts import ledger_git as git
+    from research_kit.scripts.ledger import git
 
     r: subprocess.CompletedProcess[bytes] | None = git._git(repo, [
         "log", "-g", "--no-show-signature", "--date=unix", "--format=%gd %H %gs",
@@ -534,8 +530,7 @@ def _moved_first(
     far as this computer knew: the commit it started from says so (crit38 1: by the
     time alone, one made before the pull that brought the repair counts as new). By the
     time when that commit has no ledger (pm/ is not in git) and for a new name."""
-    from research_kit.scripts import ledger_git as git
-    from research_kit.scripts import ledger_model as model
+    from research_kit.scripts.ledger import git, model
 
     at, start = _named(repo, branch)
     if start and git._git_ok(
@@ -550,7 +545,7 @@ def branch_of(repo: Path, state: dict[str, Any], branch: str) -> list[str]:
     number, when the others had moved before it got its name, or when its commits say
     so: by their Task: lines; one without, when it was written before the others moved
     (later its ledger says nothing about an older name), by its ledger (`_means`)."""
-    from research_kit.scripts import ledger_numbers
+    from research_kit.scripts.ledger import numbers as ledger_numbers
 
     m: re.Match[str] | None = re.match(r"t/(T-[1-9][0-9]*)(?![A-Za-z0-9])", branch)
     both: list[str] = ledger_numbers.holders_of(state, m[1]) if m else []
@@ -614,7 +609,7 @@ def _judged(
 ) -> tuple[list[Commit], str]:
     """The commits on the base branch and on open task branches since the trail
     started (`older`: all), newest first; and why there are none to judge, or ''."""
-    from research_kit.scripts import ledger_git as git
+    from research_kit.scripts.ledger import git
 
     skip: str = git._git_skip(repo)
     if skip:
@@ -725,8 +720,7 @@ def commits_of(
     does not say whether that came from the base. A config that does not parse: none
     (rk close works without it). Not one that may mean another entry (`_meant`): `left`
     gets a line that says so."""
-    from research_kit.scripts import ledger_model as model
-    from research_kit.scripts import ledger_store as store
+    from research_kit.scripts.ledger import model, store
 
     try:
         since: datetime | None = _since(repo)
@@ -771,7 +765,7 @@ def changes(repo: Path, shorts: list[str], old: str = "") -> dict[str, object]:
     "<short>:<fingerprint of the change>" of each, after those in `old`. After a rebase
     only this tells which commits they were, also on a computer that never had them.
     {} when none of them has a change (an empty commit)."""
-    from research_kit.scripts import ledger_model as model
+    from research_kit.scripts.ledger import model
 
     ids: dict[str, str] = _patch_ids(repo, *shorts)
     new: list[str] = [
@@ -818,7 +812,7 @@ def _patch_ids(repo: Path, *hashes: str) -> dict[str, str]:
     --stable`. It is compared with one from another computer, so the options fix what
     settings of the user change in a diff (none exists for core.quotePath and
     diff.suppressBlankEmpty: they must be the same on both)."""
-    from research_kit.scripts import ledger_git as git
+    from research_kit.scripts.ledger import git
 
     diff: subprocess.CompletedProcess[bytes] | None = git._git(repo, [
         "log", "-p", "--format=commit %H", "--no-show-signature", "--no-color",
@@ -841,7 +835,7 @@ def _patch_ids(repo: Path, *hashes: str) -> dict[str, str]:
 def of_commit(repo: Path, h: str) -> Commit | None:
     """Commit `h` (a hash or its start), on whatever branch, with its tasks; None
     when git does not know it."""
-    from research_kit.scripts import ledger_store as store
+    from research_kit.scripts.ledger import store
 
     raws: list[_Raw] = _log(repo, "--no-walk", h) or []
     if not raws:
@@ -863,8 +857,8 @@ SHOWN: int = 20  # lines per block of the text; --json has them all
 
 def _left(state: dict[str, Any], e: Any) -> str:
     """What decision `e` still waits for: its unfinished entries, or `later: ...`."""
-    from research_kit.scripts import ledger_model as model
-    from research_kit.scripts import ledger_status
+    from research_kit.scripts.ledger import model
+    from research_kit.scripts.ledger import status as ledger_status
 
     now: list[tuple[str, str]] = [
         (i, ledger_status.shown_status(state, state[i]) if i in state else "open")
@@ -883,8 +877,8 @@ def gaps(
     event of their own or of a task they link, since the trail started unless
     `older`), and the counts. `stage`: only its decisions and tasks; a commit without
     a task has no stage."""
-    from research_kit.scripts import ledger_model as model
-    from research_kit.scripts import ledger_status
+    from research_kit.scripts.ledger import model
+    from research_kit.scripts.ledger import status as ledger_status
 
     found, why = _judged(repo, state, older)
     since: datetime | None = _since(repo)
@@ -958,7 +952,7 @@ def _block(head: str, lines: list[str]) -> list[str]:
 
 def render(d: dict[str, Any]) -> str:
     """`gaps` as text: the counts, then a block for each list that is not empty."""
-    from research_kit.scripts import ledger_status
+    from research_kit.scripts.ledger import status as ledger_status
 
     clip: Callable[[str], str] = ledger_status._clip
     n: dict[str, int] = d["counts"]
@@ -996,8 +990,7 @@ def _gap(
     repo: Path, state: dict[str, Any], held: dict[str, list[tuple[str, str]]], h: str
 ) -> str:
     """The short hash of commit `h`; refused unless it is a gap."""
-    from research_kit.scripts import ledger_git as git
-    from research_kit.scripts import ledger_model as model
+    from research_kit.scripts.ledger import git, model
 
     if not git.HASH_RE.match(h):
         raise model.LedgerError("want a commit hash (4 to 40 hex digits)")
@@ -1017,12 +1010,8 @@ def settle(repo: Path, who: str, pairs: list[tuple[str, str]]) -> list[str]:
     """Store the task of commits that name none, as `rk set T-5 --commit` does:
     (hash, "T-5"), or (hash, "none") for one that needs no task. One write, any
     refusal refuses all; the receipts."""
-    from research_kit.scripts import ledger
-    from research_kit.scripts import ledger_entries as entries
-    from research_kit.scripts import ledger_git as git
-    from research_kit.scripts import ledger_inputs as inputs
-    from research_kit.scripts import ledger_model as model
-    from research_kit.scripts import ledger_store as store
+    from research_kit.scripts.ledger import cli as ledger
+    from research_kit.scripts.ledger import entries, git, inputs, model, store
 
     own: str = model.own_event(repo)
     said: list[str] = []
@@ -1076,7 +1065,7 @@ def settle(repo: Path, who: str, pairs: list[tuple[str, str]]) -> list[str]:
 def _pair(value: str) -> tuple[str, str]:
     h, _, to = value.partition("=")
     if not h or not to:
-        from research_kit.scripts import ledger_model as model
+        from research_kit.scripts.ledger import model
 
         raise model.LedgerError(f"--settle {value}: want HASH=T-5 or HASH=none")
     return h, to
@@ -1101,9 +1090,7 @@ def main(argv: list[str]) -> int:
     a: argparse.Namespace = p.parse_args(argv)
     if a.settle and (a.older or a.stage or a.json):
         p.error("--settle goes without --older, --stage and --json")
-    from research_kit.scripts import ledger_inputs as inputs
-    from research_kit.scripts import ledger_model as model
-    from research_kit.scripts import ledger_store as store
+    from research_kit.scripts.ledger import inputs, model, store
 
     try:
         repo: Path = inputs._repo(a)

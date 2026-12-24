@@ -8,7 +8,8 @@ The Python suites load this file by path and use
   bare_env(HOME=...)    a child's environment with nothing of this one
   bare_path(folder...)  its PATH: the folders, git and the system's tools, no rk
   BASH                  the bash that runs the hook launcher
-  forget(name)          rk's module `name` is loaded anew by its next import
+  forget(name)          rk's module `name` ("story", "ledger.model") is loaded anew
+                        by its next import
   put(name, module)     ... or is `module`, a stand-in, from then on
   swapped(name=module)  ... or only inside a `with`
 The .sh suites run the shell lines of `test_stand_in.py sh` (SHELL).
@@ -190,10 +191,11 @@ if WINDOWS:
 def forget(name: str) -> ModuleType | None:
     """The next import of rk's module `name` reads its file anew; returns the module
     there was."""
-    package: ModuleType | None = sys.modules.get(PACKAGE)
+    folder, _, last = f"{PACKAGE}.{name}".rpartition(".")
+    package: ModuleType | None = sys.modules.get(folder)
     if package is not None:
-        vars(package).pop(name, None)
-    return sys.modules.pop(f"{PACKAGE}.{name}", None)
+        vars(package).pop(last, None)
+    return sys.modules.pop(f"{folder}.{last}", None)
 
 
 def put(name: str, module: ModuleType | None) -> ModuleType | None:
@@ -201,7 +203,8 @@ def put(name: str, module: ModuleType | None) -> ModuleType | None:
     missing file); returns the module there was. rk.py is loaded before."""
     old: ModuleType | None = forget(name)
     if module is not None:
-        setattr(importlib.import_module(PACKAGE), name, module)
+        folder, _, last = f"{PACKAGE}.{name}".rpartition(".")
+        setattr(importlib.import_module(folder), last, module)
     sys.modules[f"{PACKAGE}.{name}"] = module  # type: ignore[assignment]  # Python's own
     return old
 
@@ -466,10 +469,17 @@ def test_a_module_is_forgotten_and_replaced_in_both_places() -> None:
         "with stand.swapped(caps=fake):\n"
         "    assert caps() is fake\n"
         "assert caps() not in (fake, first)\n"  # there was none: read anew
+        "def model():\n"  # a module in a folder of its own
+        "    from research_kit.scripts.ledger import model\n"
+        "    return model\n"
+        "first = model()\n"
+        "assert stand.forget('ledger.model') is first and model() is not first\n"
+        "stand.put('ledger.model', fake)\n"
+        "assert model() is fake\n"
     )
     p: subprocess.CompletedProcess[str] = _run(
         [sys.executable, "-I", "-c", code, __file__,
-         str(Path(__file__).with_name("hook.py"))], bare_env()
+         str(Path(__file__).parent / "hook" / "main.py")], bare_env()
     )
     assert (p.returncode, p.stderr) == (0, ""), p
 

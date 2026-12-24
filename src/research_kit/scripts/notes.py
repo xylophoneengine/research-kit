@@ -4,7 +4,7 @@ Two append-only JSON Lines stores beside the ledger, never the ledger itself
 (D-194, D-196). This one module serves rk (`rk note`, `rk inbox`, the notes
 block of `rk show`, the inbox notice) and the viewer's routes alike: one
 validation, one lock (D-195). A store changes only by a whole line appended
-under a lock on the store file itself (ledger_store.py's lock functions); a note or
+under a lock on the store file itself (ledger/store.py's lock functions); a note or
 inbox write never locks or writes the ledger, except `rk inbox take`, which
 adds its entry through rk add (lock order: inbox, then ledger).
 
@@ -35,12 +35,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from research_kit.scripts import ledger
-from research_kit.scripts import ledger_entries as entries
-from research_kit.scripts import ledger_inputs as inputs
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_numbers as numbers
-from research_kit.scripts import ledger_store as store
+from research_kit.scripts.ledger import cli as ledger
+from research_kit.scripts.ledger import entries, inputs, model, numbers, store
 
 NOTES_REL: str = "pm/viewer-notes.jsonl"
 INBOX_REL: str = "pm/inbox.jsonl"

@@ -1,6 +1,6 @@
 """What an entry is, its events folded, how an id is found.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -69,10 +69,10 @@ FILE_STATUSES: tuple[str, ...] = ("A", "M", "D", "R")
 FILE_KEYS: tuple[str, ...] = ("path", "old", "status", "add", "del", "commit")
 TITLE_MAX: int = 160
 SCRIPT: Path = Path(__file__).resolve()
-KIT_VERSION: Path = SCRIPT.parents[1] / "VERSION"
+KIT_VERSION: Path = SCRIPT.parents[2] / "VERSION"
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
 RK_SID_ENV: str = "RK_SESSION_ID"  # set by the hooks; read first (arch1-r6 I6)
-# the session id lookup order; hook.py keeps its own copy (D-288), a test compares
+# the session id lookup order; hook/base.py has its own copy (D-288), a test compares
 SID_CHAIN: tuple[str, ...] = (
     RK_SID_ENV, "OPENCODE_SESSION_ID", "CODEX_THREAD_ID", SID_ENV
 )
@@ -671,7 +671,7 @@ def vibe_session() -> str:
     """The id of the Vibe session this process runs under (0.3.5 W3, K1): one
     `ps -A -o pid=,ppid=` call (2 s limit), then from this process's parent upward, at
     most VIBE_WALK_MAX pids, the first one with a non-empty `session` string in
-    vibe/<pid>.json of `cache_folder` (the hook writes the file, hook.py). '' when
+    vibe/<pid>.json of `cache_folder` (hook/vibe.py writes the file). '' when
     `ps` is missing, fails or is slow, or no pid has a usable file: never an id of
     another tool."""
     folder: Path | None = cache_folder()
@@ -707,7 +707,7 @@ def vibe_session() -> str:
 
 
 def sid_token(sid: str) -> str:
-    """The short token of session id `sid` (D-497; hook.py keeps a copy, D-288): an
+    """The short token of session id `sid` (D-497; hook/base.py has a copy, D-288): an
     opencode id (`ses_` and 8 or more letters or digits) gives its last 8 characters,
     its random tail (its head, `ses_` and 4 slow-changing ones, is the same for every
     session of a day); any other id its first 8 (Claude Code, Codex: unchanged)."""

@@ -132,7 +132,7 @@ def test_load_refuses_unknown() -> None:
 
 
 def test_guard_events_are_events_the_hook_accepts() -> None:  # R4
-    hook: ModuleType = load("rk_hook_for_caps", "hook.py")
+    hook: ModuleType = load("rk_hook_for_caps", "hook/main.py")
     for name in caps.known():
         for g, ent in caps.load(name)["guards"].items():
             if ent["event"] is not None:
@@ -212,8 +212,8 @@ def test_detect_vibe_branches() -> None:
     assert caps.detect_env({**vb, "RK_HARNESS": "none"}) == "vibe"
     assert caps.detect_env({"VIBE_SESSION": ""}) == "none"
     assert caps.load("vibe")["detect"]["env"] == "VIBE_SESSION"
-    load("rk_hook_for_vibe_detect", "hook.py")  # it makes the package known
-    base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
+    load("rk_hook_for_vibe_detect", "hook/main.py")  # it makes the package known
+    base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
     assert base.HOOK_DETECT == caps.DETECT, (base.HOOK_DETECT, caps.DETECT)
 
 

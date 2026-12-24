@@ -55,11 +55,11 @@ def _load_opencode() -> ModuleType:
 oc: ModuleType = _load_opencode()
 cx: ModuleType = oc.cx
 hook_mod: ModuleType = cx.hook_mod
-base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
-delete: ModuleType = importlib.import_module("research_kit.scripts.hook_delete")
-hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook_session")
-team: ModuleType = importlib.import_module("research_kit.scripts.hook_team")
-vibe: ModuleType = importlib.import_module("research_kit.scripts.hook_vibe")
+base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
+delete: ModuleType = importlib.import_module("research_kit.scripts.hook.delete")
+hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
+team: ModuleType = importlib.import_module("research_kit.scripts.hook.team")
+vibe: ModuleType = importlib.import_module("research_kit.scripts.hook.vibe")
 LAUNCHER: Path = cx.PLUGIN / "hooks" / "rk-hook.sh"
 NO_PARENTS: str = "rk finds Vibe's process with ps, which Windows has not"
 IDS: dict[str, str] = {

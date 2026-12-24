@@ -1,6 +1,6 @@
 """What follows from a decision.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -9,9 +9,8 @@ import argparse
 import re
 import sys
 
-from research_kit.scripts import ledger_inputs as inputs
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_status
+from research_kit.scripts.ledger import inputs, model
+from research_kit.scripts.ledger import status as ledger_status
 
 THEN_FORMS: str = (  # D-636: what follows from a decision, one of three
     'the entries that carry it out (T-5,DB-3), "later:<where it goes on>" or '

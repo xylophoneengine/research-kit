@@ -1,6 +1,6 @@
 """List, show, search, recent, render.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -13,11 +13,9 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from research_kit.scripts import ledger_inputs as inputs
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_record as record
-from research_kit.scripts import ledger_refs, ledger_status
-from research_kit.scripts import ledger_store as store
+from research_kit.scripts.ledger import inputs, model, record, store
+from research_kit.scripts.ledger import refs as ledger_refs
+from research_kit.scripts.ledger import status as ledger_status
 
 DRAFT_KEYS: tuple[str, ...] = ("result_key", "check_key")  # `_checks_another`
 LIST_LIMIT: int = 30

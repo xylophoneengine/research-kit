@@ -56,8 +56,8 @@ def _load(name: str, file: str) -> ModuleType:
 
 
 _load("rk", "rk.py")  # it makes the package research_kit known
-model: ModuleType = importlib.import_module("research_kit.scripts.ledger_model")
-ledger_store: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
+ledger_store: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
 rkindex: ModuleType = importlib.import_module("research_kit.scripts.rkindex")
 
 S1: str = "sess-one"

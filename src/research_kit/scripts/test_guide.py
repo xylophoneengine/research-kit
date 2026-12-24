@@ -46,7 +46,7 @@ def _load_rk() -> ModuleType:
 rkmod: ModuleType = _load_rk()
 guide: ModuleType = importlib.import_module("research_kit.scripts.guide")
 caps: ModuleType = importlib.import_module("research_kit.scripts.caps")
-base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
+base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
 # the W9 denylist scan, one copy (spec W9, N4)
 plain: ModuleType = importlib.import_module("research_kit.scripts.plainshell")
 stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")

@@ -161,7 +161,7 @@ SemanticProvider = Callable[[str, list[tuple[str, str]]], list[tuple[str, float]
 
 @functools.cache
 def _kit() -> str:
-    """The kit version (VERSION), read without loading ledger.py ('unknown' if not)."""
+    """The kit version (VERSION), read without loading the ledger ('unknown' if not)."""
     try:
         v: str = KIT_VERSION.read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
@@ -301,7 +301,7 @@ def _open_file(repo: Path) -> sqlite3.Connection:
 def _delete_damaged(repo: Path) -> bool:
     """Deletes the index file if it is still damaged: another session may have built it
     anew since this one looked. False while another one is at it here."""
-    from research_kit.scripts import ledger_store as store
+    from research_kit.scripts.ledger import store
 
     path: Path = index_dir(repo) / INDEX_FILE
     with path.with_name(MEND_FILE).open("ab+") as fh:  # closing it frees the lock
@@ -439,8 +439,8 @@ def _rows(
     list[tuple[object, ...]],
 ]:
     """(entries, links, files, fts) rows of (rid, folded Entry) pairs. The
-    Entry class is ledger_model's, loaded at run time: Any here."""
-    from research_kit.scripts import ledger_decisions as decisions
+    Entry class is ledger/model.py's, loaded at run time: Any here."""
+    from research_kit.scripts.ledger import decisions
 
     entries: list[tuple[object, ...]] = []
     links: list[tuple[str, str, str]] = []
@@ -630,8 +630,7 @@ def _by_time(events: list[tuple[int, dict[str, Any]]]) -> dict[int, int]:
 
 def _refill(con: sqlite3.Connection, repo: Path) -> None:
     """The full rebuild, inside the caller's write transaction."""
-    from research_kit.scripts import ledger_model as model
-    from research_kit.scripts import ledger_store as store
+    from research_kit.scripts.ledger import model, store
 
     path: Path = _ledger_path(repo)
     with path.open("rb") as fh:
@@ -701,9 +700,7 @@ def _tail(con: sqlite3.Connection, path: Path, meta: dict[str, str]) -> str:
     tail = tail[: _whole(tail)]
     if not tail:
         return "fresh"
-    from research_kit.scripts import ledger_model as model
-    from research_kit.scripts import ledger_numbers as numbers
-    from research_kit.scripts import ledger_store as store
+    from research_kit.scripts.ledger import model, numbers, store
 
     state: dict[str, Any] = {}
     rids: dict[str, int] = {}

@@ -1,7 +1,7 @@
 """A shell line, read as the shell reads it.
 
 Words, commands, wrappers and the Python code in a line. Nothing is judged here.
-A part of the hooks: hook.py lists all of them.
+A part of the hooks: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import re
 import shlex
 import warnings
 
-from research_kit.scripts import hook_base as base
+from research_kit.scripts.hook import base
 
 # Delete guard (A1, DB-86): the command is read the way bash reads it. _Lexer makes one
 # quote-aware pass (heredoc bodies, $( ) / backtick / <( ) bodies, $'..', ${..},

@@ -39,11 +39,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_record as record
-from research_kit.scripts import ledger_stage_close as stage_close
-from research_kit.scripts import ledger_status, recall, rkindex, trail
-from research_kit.scripts import ledger_store as store
+from research_kit.scripts import recall, rkindex, trail
+from research_kit.scripts.ledger import model, record, stage_close, store
+from research_kit.scripts.ledger import status as ledger_status
 
 COMMANDS: tuple[str, ...] = ("story", "trace")  # the names rk.py hands to main()
 

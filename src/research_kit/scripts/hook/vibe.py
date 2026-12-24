@@ -1,7 +1,7 @@
 """Mistral Vibe: its input and output, its text typed into a process.
 
-`_vibe_main`, which runs the other parts, is in hook.py.
-A part of the hooks: hook.py lists all of them.
+`_vibe_main`, which runs the other parts, is in main.py.
+A part of the hooks: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -11,8 +11,7 @@ import os
 import re
 from pathlib import Path
 
-from research_kit.scripts import hook_base as base
-from research_kit.scripts import hook_delete as delete
+from research_kit.scripts.hook import base, delete
 
 # ---- Mistral Vibe (0.3.5 W2, W3, W5) --------------------------------------------
 # One translation in, one out: the rules above see Claude Code's shapes and know
@@ -176,7 +175,7 @@ def _vibe_compacted(data: dict[str, object], start: bool = False) -> bool:
 
 def _vibe_record(data: dict[str, object], lead: str) -> bool:
     """K1: <cache>/research-kit/vibe/<RK_VIBE_PID>.json = {"session": `lead`}, written
-    when it differs: ledger_model.vibe_session finds it from Vibe's shell, whose parent
+    when it differs: ledger.model.vibe_session finds it from Vibe's shell, whose parent
     the same process is (V15). True when the file names `lead` now."""
     pid: str = os.environ.get("RK_VIBE_PID", "")
     path: Path | None = base._cache_file("vibe", "", pid)

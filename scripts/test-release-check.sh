@@ -492,6 +492,7 @@ corepath guide/install.md 'run rk.py' 'a guide page'
 corepath adapters/plugin/hooks/loader.py 'return _core() / "recall.py"' 'a by-path loader'
 # 0.3.2: the hook module and session.py are core modules too
 corepath adapters/plugin/hooks/rk-hook.sh 'python3 "$C/hook.py" pre-tool' 'the launcher'
+corepath adapters/plugin/hooks/rk-hook.sh 'python3 "$C/hook/main.py" pre-tool' 'the launcher, a file of hook/'
 corepath guide/install.md 'see session.py' 'a guide page naming session.py'
 corepath src/research_kit/guides/waste.md 'run python3 rk.py' 'a packaged guide (W5)'
 corepath adapters/plugin/skills/research-kit/SKILL.md 'see ${CLAUDE_PLUGIN_ROOT}/skills/research-kit/template/' 'a core folder'

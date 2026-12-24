@@ -449,9 +449,9 @@ out="$(RK_BIN="$F/ok" bash "$L" pre-tool <<<"$(bash_in 'rm f')")"; is rk-pass "o
 
 # ---- a hook that crashed (rk exits 70: the call may run, 71: it stays refused, its last line
 # names the exception): the text says so and never sends the user to an upgrade
-mk pass70 '/bin/cat >/dev/null; echo "half an answer"; echo "KeyError in _simple, hook.py line 7"; exit 70'
-mk stay71 '/bin/cat >/dev/null; echo "KeyError in _simple, hook.py line 7"; exit 71'
-CR='rk crashed in its hook (rk hook pre-tool: KeyError in _simple, hook.py line 7)'
+mk pass70 '/bin/cat >/dev/null; echo "half an answer"; echo "KeyError in _simple, hook/shell.py line 7"; exit 70'
+mk stay71 '/bin/cat >/dev/null; echo "KeyError in _simple, hook/shell.py line 7"; exit 71'
+CR='rk crashed in its hook (rk hook pre-tool: KeyError in _simple, hook/shell.py line 7)'
 for h in claude-code codex opencode; do
   t="crash-pass-$h"; out="$(RK_HARNESS=$h RK_BIN="$F/pass70" /bin/bash "$L" pre-tool <<<"$(bash_in 'npm test')")"; rc=$?
   is "$t-exit" 0 "$rc"; json "$t" "$out"; is "$t-lines" 1 "$(printf '%s\n' "$out" | grep -c '')"

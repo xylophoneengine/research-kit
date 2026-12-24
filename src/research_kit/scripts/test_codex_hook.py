@@ -68,12 +68,12 @@ def load(name: str, file: str) -> ModuleType:
     return mod
 
 
-hook_mod: ModuleType = load("hook_t", "hook.py")
-delete: ModuleType = importlib.import_module("research_kit.scripts.hook_delete")
-files: ModuleType = importlib.import_module("research_kit.scripts.hook_files")
-hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook_base")
-hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook_session")
-team: ModuleType = importlib.import_module("research_kit.scripts.hook_team")
+hook_mod: ModuleType = load("hook_t", "hook/main.py")
+delete: ModuleType = importlib.import_module("research_kit.scripts.hook.delete")
+files: ModuleType = importlib.import_module("research_kit.scripts.hook.files")
+hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
+hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
+team: ModuleType = importlib.import_module("research_kit.scripts.hook.team")
 stand: ModuleType = load("test_stand_in", "test_stand_in.py")
 BASH: str = stand.BASH
 

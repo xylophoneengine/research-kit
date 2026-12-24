@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import cast
 
 from research_kit.scripts import caps
-from research_kit.scripts import ledger_rules as rules
+from research_kit.scripts.ledger import rules
 
 GUIDES: Path = Path(__file__).resolve().parents[1] / "guides"
 LIMIT: int = 20_000  # bytes per topic and harness (m9: Claude Code cuts at 30,000)
@@ -43,7 +43,7 @@ def _slot(name: str, verbs: dict[str, dict[str, str]]) -> str:
     if not name.startswith("PATH:"):
         return verbs[name]["form"]
     # here: a large file for one topic
-    from research_kit.scripts import hook_base as base
+    from research_kit.scripts.hook import base
 
     path: str = base.shipped(name[5:])
     if not Path(path).is_file():

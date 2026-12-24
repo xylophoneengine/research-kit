@@ -583,7 +583,7 @@ def test_on_catches_any_embedder_error_and_closes_the_index() -> None:  # crit7 
         with stubs():
             assert _run("on", "--repo", str(repo))[0] == 0
         assert CLOSED == [1], CLOSED  # and on the good one
-        ledger_model: ModuleType = sys.modules["research_kit.scripts.ledger_model"]
+        ledger_model: ModuleType = sys.modules["research_kit.scripts.ledger.model"]
 
         def no_ledger(repo: Path, sync: bool = True) -> Any:
             raise ledger_model.LedgerError("pm/ledger.jsonl:3: broken")

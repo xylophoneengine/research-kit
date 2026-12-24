@@ -1,6 +1,6 @@
 """The guards of a tool call: shell line, patch, spawn, ledger files, briefs.
 
-A part of the hooks: hook.py lists all of them.
+A part of the hooks: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -11,10 +11,9 @@ import re
 import shlex
 from pathlib import Path
 
-from research_kit.scripts import hook_base as base
-from research_kit.scripts import hook_delete as delete
-from research_kit.scripts import hook_session, hook_shell
-from research_kit.scripts import hook_team as team
+from research_kit.scripts.hook import base, delete, team
+from research_kit.scripts.hook import session as hook_session
+from research_kit.scripts.hook import shell as hook_shell
 
 
 def _repo_rel(root: str, base: str, path: str) -> str:
@@ -146,7 +145,7 @@ def guard_delete(data: dict[str, object] | None) -> int:
 def _sandbox_off(repo: str) -> bool:
     """D-692: the user switched rk's sandbox off (rules.sandbox_off): a teammate's
     line goes to the agent tool's own permission check."""
-    from research_kit.scripts import ledger_rules as rules
+    from research_kit.scripts.ledger import rules
 
     return rules.sandbox_off(Path(repo))
 

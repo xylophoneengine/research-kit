@@ -3,7 +3,7 @@
 The hooks reach the core only through the rk command (D-288): the start block (the
 doctor --start lines, rk list, after a compaction the compare line and the newest
 entries, then recall's session block) is composed here, and so are the decision
-pointers. Moved from the hooks' rk_hook.py, now hook.py (T-275); the rules are those
+pointers. Moved from the hooks' rk_hook.py, now hook/ (T-275); the rules are those
 of 0.2.10 plus design 3.7. Neither command ever fails a hook: exit 0, at most `--budget`
 characters.
 """
@@ -19,9 +19,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts import ledger_mend as mend
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_rules as rules
+from research_kit.scripts.ledger import mend, model, rules
 
 COMMANDS: tuple[str, ...] = ("session-start", "pointers")  # rk.py dispatches them
 CEILING: int = 9500  # characters of one hook's output (Claude Code cuts at 10,000)

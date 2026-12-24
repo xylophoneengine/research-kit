@@ -190,9 +190,9 @@ out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" start)"; lacks submodule-local "fre
 out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" post)"; lacks submodule-local-post "fresh in main" "$out"
 # stub rk: the real session.py composes the start block (I4) from a stub doctor --start
 # (doctor.txt, exit code doctor.rc) and a stub list, so the cut at 3 lines is testable;
-# ledger.py finds the repo; no recall.py next to them: no session block. session.py comes
+# ledger/ finds the repo; no recall.py next to them: no session block. session.py comes
 # by its import once rk.py is loaded, from a folder of the name it has in the package
-PS="$(mktemp -d)/scripts"; mkdir "$PS"; cp "$(dirname "$RK")/session.py" "$(dirname "$RK")"/ledger*.py "$RK" "$PS/"
+PS="$(mktemp -d)/scripts"; mkdir "$PS"; cp -R "$(dirname "$RK")/session.py" "$(dirname "$RK")/ledger" "$RK" "$PS/"
 cat > "$PS/stub.py" <<'EOF'
 import importlib.util
 import sys
@@ -863,7 +863,7 @@ ks prune-a
 # file, the scan goes on: a-gone.json is removed right before the scan reaches it
 KV="$(mktemp -d)"; printf '{}' > "$KV/a-gone.json"; printf '{}' > "$KV/b-old.json"
 touch -t 200001010000 "$KV/a-gone.json" "$KV/b-old.json"
-python3 -I - "${RK%/*}/hook.py" "$KV" <<'EOF'
+python3 -I - "${RK%/*}/hook/main.py" "$KV" <<'EOF'
 import importlib.util
 import os
 import sys

@@ -34,6 +34,18 @@ stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in"
 
 REAL_TEMPLATE: Path = rk.TEMPLATE_DIR
 RK_PY: Path = Path(__file__).with_name("rk.py")
+
+
+def _parts(package: str) -> list[str]:
+    """The files of scripts/<package>/, as "ledger/model.py". A test that looks into all
+    of them must not pass because there are none any more."""
+    found: list[str] = sorted(
+        f"{package}/{p.name}" for p in (RK_PY.parent / package).glob("*.py")
+    )
+    assert f"{package}/__init__.py" in found and len(found) > 5, (package, found)
+    return found
+
+
 # the hooks build a lookup index: in a temp dir, never under the user's home cache
 _INDEX_TMP: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
 os.environ["RK_INDEX_DIR"] = _INDEX_TMP.name
@@ -2400,10 +2412,8 @@ def test_text_io_names_utf8() -> None:
     """Every text read names encoding=, every text write goes through the UTF-8
     LF helper: the Windows default is the code page (cp1252) and \\r\\n. A source
     check, because here (UTF-8 mode, \\n) a missing encoding= cannot fail."""
-    names: list[str] = ["rk.py", "ui.py"]
-    names += sorted(p.name for p in RK_PY.parent.glob("ledger*.py"))
-    for name in names:
-        tree: ast.Module = ast.parse(RK_PY.with_name(name).read_text("utf-8"))
+    for name in ("rk.py", "ui.py", *_parts("ledger")):
+        tree: ast.Module = ast.parse((RK_PY.parent / name).read_text("utf-8"))
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)):
@@ -2506,13 +2516,13 @@ HOOKS: Path = PLUGIN_ROOT / "hooks"
 
 
 def _hook_module() -> ModuleType:
-    """hook.py beside rk.py, loaded by path (D-131: the hooks' one implementation;
+    """hook/main.py, loaded by path (D-131: the hooks' one implementation;
     0.3.2 W1: it moved from the plugin's hooks folder into the package).
     Its parts are read anew too: what a test sets on one is gone with the next load."""
-    for part in RK_PY.parent.glob("hook_*.py"):
-        stand.forget(part.stem)
+    for part in _parts("hook"):
+        stand.forget(part[:-3].replace("/", "."))
     spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-        "hook_t", RK_PY.parent / "hook.py"
+        "hook_t", RK_PY.parent / "hook" / "main.py"
     )
     assert spec is not None and spec.loader is not None
     mod: ModuleType = importlib.util.module_from_spec(spec)
@@ -2790,8 +2800,8 @@ def test_hook_caps_fit_the_hooks_json_timeout() -> None:  # 0.3.2 W1, crit13 m2
 
 def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6
     """pyproject.toml lists every non-test module of scripts/ as a py-module and no
-    test_*.py (a package would ship the tests in the user's install), and holds no
-    empty extra."""
+    test_*.py (a package would ship the tests in the user's install), every folder of
+    modules in it as a package, with no test file inside, and holds no empty extra."""
     text: str = (RK_PY.parents[3] / "pyproject.toml").read_text(encoding="utf-8")
     m: re.Match[str] | None = re.search(r"(?m)^py-modules = \[(.*?)\]", text, re.S)
     assert m is not None, "no py-modules list"
@@ -2800,7 +2810,20 @@ def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6
         p.stem for p in RK_PY.parent.glob("*.py") if not p.name.startswith("test_")
     }
     assert listed == want, (sorted(listed), sorted(want))
-    assert re.search(r'(?m)^packages = \["research_kit"\]$', text), text
+    m = re.search(r"(?m)^packages = \[(.*?)\]", text, re.S)
+    assert m is not None, "no packages list"
+    inside: list[tuple[str, ...]] = [
+        p.relative_to(RK_PY.parent).parts for p in RK_PY.parent.rglob("*.py")
+        if p.parent != RK_PY.parent
+    ]
+    folders: set[str] = {".".join(("research_kit.scripts", *p[:-1])) for p in inside}
+    assert folders >= {"research_kit.scripts.hook", "research_kit.scripts.ledger"}
+    packages: list[str] = re.findall(r'"([^"]+)"', m.group(1))
+    assert sorted(packages) == sorted({"research_kit", *folders}), packages
+    tests: list[tuple[str, ...]] = [
+        p for p in inside if p[-1].startswith(("test_", "test-"))
+    ]
+    assert not tests, tests
     # T-310 R14: the one extra is `semantic`: three packages, each with marker M
     ex: re.Match[str] | None = re.search(
         r"(?ms)^\[project\.optional-dependencies\]\n(.*?)(?=^\[|\Z)", text
@@ -2917,10 +2940,12 @@ def test_session_loads_siblings_through_rk() -> None:  # DB-172
 
 
 def test_modules_load_siblings_through_rk() -> None:  # DB-199
-    """No program module holds load-by-path code, and those that name ledger.py or a
-    part of it at their top all have the ones rk has."""
-    for file in (p.name for p in RK_PY.parent.glob("*.py") if p.name[:5] != "test_"):
-        src: str = RK_PY.with_name(file).read_text(encoding="utf-8")
+    """No program module holds load-by-path code, and those that name a part of the
+    ledger at their top all have the ones rk has."""
+    alone: list[str] = [p.name for p in RK_PY.parent.glob("*.py")
+                        if p.name[:5] != "test_"]
+    for file in (*alone, *_parts("ledger"), *_parts("hook")):
+        src: str = (RK_PY.parent / file).read_text(encoding="utf-8")
         assert "spec_from_file_location" not in src, file
     for name in ("guide", "recall", "semantic", "session", "story", "taskbrief"):
         mod: ModuleType = importlib.import_module(f"research_kit.scripts.{name}")
@@ -2929,14 +2954,14 @@ def test_modules_load_siblings_through_rk() -> None:  # DB-199
             if isinstance(m, ModuleType) and ".scripts.ledger" in m.__name__
         ]
         assert same and all(same), name
-    assert rk.ledger is sys.modules["research_kit.scripts.ledger"]
-    assert rk.ledger_model is sys.modules["research_kit.scripts.ledger_model"]
+    assert rk.ledger is sys.modules["research_kit.scripts.ledger.cli"]
+    assert rk.ledger_model is sys.modules["research_kit.scripts.ledger.model"]
 
 
 def test_ledger_and_rkindex_load_through_rk() -> None:  # DB-213
-    """ledger.py, notes.py, ui.py and the index exist once, whoever asks for them:
+    """The ledger, notes.py, ui.py and the index exist once, whoever asks for them:
     the index had two names, one in recall.py and one in story.py and the viewer."""
-    parts: list[str] = [f"scripts/{p.name}" for p in RK_PY.parent.glob("ledger*.py")]
+    parts: list[str] = [f"scripts/{p}" for p in _parts("ledger")]
     for file in (*parts, "scripts/rkindex.py", "tools/preflight.py"):
         src: str = (RK_PY.parents[1] / file).read_text(encoding="utf-8")
         assert "spec_from_file_location" not in src, file
@@ -2961,14 +2986,15 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 assert sys.path == before, sys.path
 first = [m for m in sys.modules if m.startswith("research_kit.scripts.")]
-scripts = file.parents[1] / "scripts"
-for p in scripts.glob("*.py"):
-    if not p.name.startswith("test_"):
-        importlib.import_module(f"research_kit.scripts.{p.stem}")
+scripts = next(p for p in file.parents if p.name == "research_kit") / "scripts"
+ours = [p for p in scripts.rglob("*.py") if not p.name.startswith("test_")]
+for p in ours:
+    name = ".".join(p.relative_to(scripts).with_suffix("").parts)
+    importlib.import_module(f"research_kit.scripts.{name}".replace(".__init__", ""))
 assert sys.path == before, sys.path
-files = [m.__file__ for n, m in list(sys.modules.items())
-         if n != "started" and Path(getattr(m, "__file__", None) or "/").parent == scripts]
-assert len(files) == len(set(files)) > 15, files
+files = [m.__file__ for n, m in list(sys.modules.items()) if n != "started"
+         and scripts in Path(getattr(m, "__file__", None) or "/").parents]
+assert len(files) == len(set(files)) == len(ours) > 40, files
 print(*sorted(first))
 '''
 
@@ -2978,8 +3004,9 @@ def test_a_file_started_as_a_file_finds_its_own_package() -> None:
     sys.path stays, each module is loaded once, and a research_kit in the folder rk is
     called in (a project's own) is not taken for it."""
     ledger, hooks = (
-        [f"research_kit.scripts.{p.stem}" for p in sorted(RK_PY.parent.glob(mask))]
-        for mask in ("ledger*.py", "hook_*.py")
+        ["research_kit.scripts." + p[:-3].replace("/__init__", "").replace("/", ".")
+         for p in _parts(package) if p != "hook/main.py"]
+        for package in ("ledger", "hook")
     )
     with tempfile.TemporaryDirectory() as d:
         for own in (Path(d) / "research_kit" / "scripts" / "ledger.py",
@@ -2987,7 +3014,7 @@ def test_a_file_started_as_a_file_finds_its_own_package() -> None:
             own.parent.mkdir(parents=True, exist_ok=True)
             own.write_text("raise SystemExit('the wrong package')\n")
         for rel, loads in (
-            ("scripts/rk.py", ""), ("scripts/hook.py", " ".join(hooks)),
+            ("scripts/rk.py", ""), ("scripts/hook/main.py", " ".join(hooks)),
             ("scripts/plainshell.py", ""), ("tools/preflight.py", ""),
             ("scripts/ui.py", " ".join([*ledger, "research_kit.scripts.notes"])),
         ):
@@ -3009,10 +3036,10 @@ class _BrokenTrail:
 
 
 def test_hook_takes_the_task_line_from_trail() -> None:  # T-502
-    """hook.py keeps no copy of trail.TASK_LINE and none of the load-by-path code. The
+    """The hooks keep no copy of trail.TASK_LINE and none of the load-by-path code. The
     hint is only a hint: without trail.py, or with a broken one, a commit passes."""
     src: str = "".join(
-        p.read_text(encoding="utf-8") for p in RK_PY.parent.glob("hook*.py")
+        (RK_PY.parent / p).read_text(encoding="utf-8") for p in _parts("hook")
     )
     assert "Task: *" not in src and "spec_from_file_location" not in src
     trail: ModuleType = importlib.import_module("research_kit.scripts.trail")
@@ -3289,7 +3316,8 @@ def test_unreadable_file_stops_before_the_first_write() -> None:
 
 def test_hook_call_loads_ledger_only_when_it_needs_it() -> None:
     """Every Bash and every Edit pays for what a hook loads: a part of the ledger comes
-    in only for a rule that asks it (here: is the sandbox switched off)."""
+    in only for a rule that asks it (here: is the sandbox switched off), and never
+    ledger/cli.py, which loads every part."""
     probe: str = (
         "import importlib.util, sys\n"
         "path = sys.argv[1]\n"
@@ -3299,7 +3327,7 @@ def test_hook_call_loads_ledger_only_when_it_needs_it() -> None:
         "spec.loader.exec_module(rk)\n"  # as the installed `rk` does
         "code = rk.main()\n"
         "led = [m for m in sys.modules if m.startswith('research_kit.scripts.ledger')]\n"
-        "print('ledger' if led else 'none', file=sys.stderr)\n"
+        "print(*[m.rsplit('.', 1)[1] for m in led] or ['none'], file=sys.stderr)\n"
         "sys.exit(code)\n"
     )
     with tempfile.TemporaryDirectory() as d:
@@ -3328,10 +3356,11 @@ def test_hook_call_loads_ledger_only_when_it_needs_it() -> None:
         assert '"deny"' in said or '"ask"' in said, said
         assert loaded == "none", loaded
         said, loaded = call("python3 plot.py", agent_id="a1")
-        assert "Hand it to the lead" in said and loaded == "ledger", (said, loaded)
+        assert "Hand it to the lead" in said and loaded != "none", (said, loaded)
+        assert "cli" not in loaded.split(), loaded
 
 
-# hook.py with guards that raise what nobody expects; argv: hook.py, the hook's words
+# hooks with guards that raise what nobody expects; argv: hook/main.py, the hook's words
 CRASHING_HOOK: str = '''
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("hook_t", sys.argv[1])
@@ -3415,7 +3444,7 @@ def test_hook_crash_says_whether_the_call_may_run() -> None:
         top: str = os.path.realpath(d)
         sim: Path = Path(top) / "crash.py"
         sim.write_text(CRASHING_HOOK, encoding="utf-8")
-        start: list[str] = [str(sim), str(RK_PY.parent / "hook.py")]
+        start: list[str] = [str(sim), str(RK_PY.parent / "hook" / "main.py")]
 
         def crash(
             tool: str, given: dict[str, object], harness: str = "claude-code",
@@ -3427,7 +3456,7 @@ def test_hook_crash_says_whether_the_call_may_run() -> None:
                 **keys,
             }, top, harness)
             last: str = out.splitlines()[-1]
-            assert re.fullmatch(r"KeyError in \w+, hook\.py line \d+", last), out
+            assert re.fullmatch(r"KeyError in \w+, hook/main\.py line \d+", last), out
             return rc
 
         def bash(command: str, **keys: object) -> int:
@@ -3485,7 +3514,7 @@ def test_hook_crash_says_whether_the_call_may_run() -> None:
         # a fault in another file of the hooks: the note names that file
         rc, out, _ = _hook_run([*start, "start"], {"session_id": "s1"}, top)
         assert rc == 70 and re.match(
-            r"KeyError in handoff, hook_session\.py line \d+", out
+            r"KeyError in handoff, hook/session\.py line \d+", out
         ), (rc, out)
 
 

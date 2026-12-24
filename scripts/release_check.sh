@@ -193,7 +193,7 @@ for a in $adapters; do
 done
 echo "release_check: version ok"
 
-# 2. stamp rule (stamp line format: STAMP_RE in src/research_kit/scripts/ledger_rules.py)
+# 2. stamp rule (stamp line format: STAMP_RE in src/research_kit/scripts/ledger/rules.py)
 tpl=src/research_kit/template
 stamp() { # <rev:path> -> stamp line, or nothing
   git show "$1" 2>/dev/null |
@@ -237,7 +237,7 @@ held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
   printf '%s\n' "$held" >&2
   fail "$p holds core files (the core lives in src/research_kit)"
 }
-core='(rk|recall|ledger|ledger_[a-z_]+|rkindex|story|notes|ui|vectors|semantic|session|hook(_[a-z]+)?|caps|guide|plainshell|taskbrief|trail)' # the modules of src/research_kit/scripts
+core='(rk|recall|(ledger|hook)([/_][a-z_]+)?|rkindex|story|notes|ui|vectors|semantic|session|caps|guide|plainshell|taskbrief|trail)' # the modules of src/research_kit/scripts
 hits="$(git grep -n -I -E "(^|[^[:alnum:]_])$core\\.py|skills/research-kit/(scripts|template|ui)" "$tip" -- \
   $p/hooks $p/skills "$tpl" src/research_kit/guides README.md guide \
   ':(exclude,glob)**/test-*.sh' ':(exclude,glob)**/test_*.py' \

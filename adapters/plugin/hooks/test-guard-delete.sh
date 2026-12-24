@@ -16,14 +16,14 @@ TOP="$(mktemp -d)" && TOP="$(native "$TOP")" || exit 1
 readonly TOP; green=""; export HUNG="$TOP/hung"  # PATIENT waits long until something hangs
 trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $TOP"; fi' EXIT
 mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
-HOOKPY="$(native "$(cd "$HOOKS/../../.." && pwd)")/src/research_kit/scripts/hook.py"
+SCRIPTS="$(native "$(cd "$HOOKS/../../.." && pwd)")/src/research_kit/scripts"
 # 0.3.2 (D-421): $G is the launcher entered as the 0.3.1 wrapper was (a shim adds the event);
 # the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the fake inner rk below.
 # It waits long for a slow git or ps (PATIENT); a row about such a limit sets REAL_LIMITS=1
 G="$(mktemp -d)/guard-delete.sh"
 printf '#!/bin/bash\nexec "$BASH" "%s" pre-tool\n' "$HOOKS/rk-hook.sh" > "$G"
 export RK_HOOK_BIN="$(mktemp -d)/rk"
-printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "${HOOKPY%/*}/rk.py" > "$RK_HOOK_BIN"
+printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "$SCRIPTS/rk.py" > "$RK_HOOK_BIN"
 chmod +x "$RK_HOOK_BIN"
 export HOME="$(mktemp -d)" XDG_CACHE_HOME="$(mktemp -d)"
 export USERPROFILE="$HOME" MSYS2_ENV_CONV_EXCL=CLAUDE_PLUGIN_ROOT  # Windows: the home folder; /PLUG stays /PLUG
@@ -31,7 +31,7 @@ unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID V
 export CLAUDE_PLUGIN_ROOT=/PLUG
 W=/PLUG/skills/waste/waste.sh
 # the waste.sh the rk under test ships, the path its delete reason names (W5, D-427)
-WP="$(native "$(cd "${HOOKPY%/*}/../tools" && pwd -P)")/waste.sh"
+WP="$(native "$(cd "$SCRIPTS/../tools" && pwd -P)")/waste.sh"
 [ -z "$X" ] || WP="'${WP//\//\\}'"  # as Python writes and quotes it
 # the ledger rule (hunt finding 6) reads the project folder: a scratch repo, never the caller's
 export CLAUDE_PROJECT_DIR="$(mktemp -d)"; mkdir -p "$CLAUDE_PROJECT_DIR/pm" && : > "$CLAUDE_PROJECT_DIR/pm/ledger.jsonl"
@@ -47,7 +47,7 @@ LATE=0  # more seconds for a time limit: programs start slowly there, and on Git
 # CLAUDE_PROJECT_DIR: a row that changes another variable the guard reads, or the folder,
 # goes the old way, through the chain.
 PY="$(command -v python3)"
-SRV=("$PY" -I "$PATIENT" "$HOOKS/test-guard-server.py" "${HOOKPY%/*}/rk.py")
+SRV=("$PY" -I "$PATIENT" "$HOOKS/test-guard-server.py" "$SCRIPTS/rk.py")
 if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then # plain pipes: Windows' own Python reads no fifo
   coproc "${SRV[@]}"
   exec 8>&"${COPROC[1]}" 9<&"${COPROC[0]}"
@@ -256,9 +256,11 @@ t deny "{ echo 'a'; rm f; }"; t deny '(echo "a"; rm f)'; t deny "git -c alias.x=
 t deny "docker exec c sh -c 'x; rm y'"; t deny 'git commit -m "a; rm b" && rm c'; t deny "echo 'a' >&2; rm f"
 t deny "find . -name 'a;b' -delete"; t deny "git log --format='%h'; git clean -f"; t deny "git --no-pager log -S 'a; rm b' | sh"
 t none "cat <<<'a; rm b'"; t deny "bash <<<'a; rm b'"; t deny "eval 'a; rm b'"; t deny "watch 'a; rm b'"; t deny "awk '{print}'; rm f"  # cat: DB-86, was deny
-# the rules live in hook.py (D-131); the hooks never allow (D-309): no "allow" or 'allow'
-# in hook.py and its parts, none in the launcher (DB-178: both quote styles)
-[ "$(cat "${HOOKPY%.py}"*.py | grep -cE "[\"']allow[\"']")" = 0 ] || { echo "FAIL hook.py has an allow site"; fail=1; }
+# the rules live in hook/ (D-131); the hooks never allow (D-309): no "allow" or 'allow'
+# in its files, none in the launcher (DB-178: both quote styles)
+HOOKPY=("$SCRIPTS"/hook/*.py)
+[ "${#HOOKPY[@]}" -gt 5 ] || { echo "FAIL no hook files found: ${HOOKPY[*]}"; fail=1; }
+[ "$(cat "${HOOKPY[@]}" | grep -cE "[\"']allow[\"']")" = 0 ] || { echo "FAIL a file of hook/ has an allow site"; fail=1; }
 for f in "$HOOKS"/*.sh; do
   case "${f##*/}" in test-*) continue;; esac
   grep -qE "[\"']allow[\"']|permissionDecision.*allow" "$f" && { echo "FAIL wrapper ${f##*/} has an allow"; fail=1; }

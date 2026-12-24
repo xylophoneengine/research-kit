@@ -108,18 +108,18 @@ run no F1_waste_dir_case tester t "$r/PM/WASTE"
 run no F1_ledger_case tester t "$r/pm/Waste/ledger.md"
 exists F1_ledger "$r/pm/waste/LEDGER.md"
 
-# ---- F2: the helper's own package dir (the guard's code, hook.py, lives there) --
+# ---- F2: the helper's own package dir (the guard's code, hook/, lives there) --
 k="$T/kit"; mkrepo "$k"; P="$k/src/research_kit"   # 0.3.2 W5: the helper ships in tools/
-mkdir -p "$P/tools" "$P/scripts"; cp "$W" "$P/tools/waste.sh"
-echo guard > "$P/scripts/hook.py"; echo x > "$k/other"
+mkdir -p "$P/tools" "$P/scripts/hook"; cp "$W" "$P/tools/waste.sh"
+echo guard > "$P/scripts/hook/main.py"; echo x > "$k/other"
 ln -s "$P/tools/waste.sh" "$T/waste-link.sh"
-for tgt in "$P/scripts/hook.py" "$P/SCRIPTS" "$P" "$k/src" "$P/tools/waste.sh"; do
+for tgt in "$P/scripts/hook/main.py" "$P/SCRIPTS" "$P" "$k/src" "$P/tools/waste.sh"; do
   if bash "$P/tools/waste.sh" a b "$tgt" >"$LOG" 2>&1; then bad "F2_own_package: wasted $tgt"; fi
 done
-if bash "$T/waste-link.sh" a b "$P/scripts/hook.py" >"$LOG" 2>&1; then
+if bash "$T/waste-link.sh" a b "$P/scripts/hook/main.py" >"$LOG" 2>&1; then
   bad "F2_via_symlinked_script: wasted the guard"
 fi
-exists F2 "$P/scripts/hook.py"
+exists F2 "$P/scripts/hook/main.py"
 bash "$P/tools/waste.sh" a b "$k/other" >"$LOG" 2>&1 || bad "F2: other file in kit repo refused"
 
 # ---- F3: symlinked ledger / waste dirs, control chars ---------------------------

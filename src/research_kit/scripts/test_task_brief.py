@@ -444,8 +444,8 @@ def test_a_fault_in_the_warning_never_fails_the_check() -> None:
     def fail(_: Path) -> bool:
         raise ValueError("embedded null character in path")
 
-    checks: Any = importlib.import_module("research_kit.scripts.ledger_checks")
-    rules: Any = importlib.import_module("research_kit.scripts.ledger_rules")
+    checks: Any = importlib.import_module("research_kit.scripts.ledger.checks")
+    rules: Any = importlib.import_module("research_kit.scripts.ledger.rules")
     with mock.patch.object(rules, "sandbox_off", fail):
         assert checks._guard_notes(fence("curl -s u"), TMP) == []
 
@@ -794,13 +794,13 @@ def test_a_failed_start_leaves_no_brief_behind() -> None:
     brief is removed again (refused, exit 2, task open, no file); a rerun writes
     round 1."""
     tb: Any = importlib.import_module("research_kit.scripts.taskbrief")
-    model: Any = importlib.import_module("research_kit.scripts.ledger_model")
+    model: Any = importlib.import_module("research_kit.scripts.ledger.model")
 
     def fail(*_: object) -> dict[str, object]:
         raise model.LedgerError("simulated failure of the start")
 
     r: Path = repo("failstart")
-    # the start fails inside ledger_store.append's build
+    # the start fails inside ledger.store.append's build
     with mock.patch.object(model, "make_event", fail):
         rc: int = tb.main(
             ["T-1", "--to", "sr2", "--repo", str(r)], lambda *_: ("c", "m", "high")

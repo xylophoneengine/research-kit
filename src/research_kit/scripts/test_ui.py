@@ -43,13 +43,13 @@ assert _spec is not None and _spec.loader is not None
 ui: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ui)
 stand: ModuleType = importlib.import_module("research_kit.scripts.test_stand_in")
-ledger_git: ModuleType = importlib.import_module("research_kit.scripts.ledger_git")
+ledger_git: ModuleType = importlib.import_module("research_kit.scripts.ledger.git")
 ledger_status: ModuleType = importlib.import_module(
-    "research_kit.scripts.ledger_status"
+    "research_kit.scripts.ledger.status"
 )
-model: ModuleType = importlib.import_module("research_kit.scripts.ledger_model")
-store: ModuleType = importlib.import_module("research_kit.scripts.ledger_store")
-views: ModuleType = importlib.import_module("research_kit.scripts.ledger_views")
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
+store: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
+views: ModuleType = importlib.import_module("research_kit.scripts.ledger.views")
 
 WINDOWS: bool = os.name == "nt"
 REAL_DIST: Path = ui.DIST
@@ -293,7 +293,7 @@ def rk_run(repo: Path, *argv: str) -> None:
 
 
 def test_ui_uses_public_core_names() -> None:
-    """R13a: ledger_status.py has plan_queue and plan_forecast (the results of the
+    """R13a: ledger/status.py has plan_queue and plan_forecast (the results of the
     private _queue and _forecast); ui.py names no underscore name of the core,
     except the git runners the diff route reuses (D-159; public names: DB-105)."""
     src: str = Path(ui.__file__).read_text(encoding="utf-8")
@@ -421,14 +421,14 @@ def test_payload_claimed_stage() -> None:
 
 
 def test_api_entries_are_ledger_entry_json() -> None:
-    """DB-119: each `entries[]` object of /api/ledger is what `ledger_views.entry_json`
+    """DB-119: each `entries[]` object of /api/ledger is what `ledger.views.entry_json`
     gives for that entry (one shape for `rk list --json` and the viewer). CLAIMED
     has `shown` != `status` (S-1: open, shown running), so a `shown` that the
     viewer computed by itself would be caught too."""
     with running(CLAIMED) as (repo, _dist, base):
         status, _h, body = req(base, "/api/ledger")
         assert status == 200, status
-        state: dict[str, Any] = store.load(repo)  # Any: ledger_model.Entry values
+        state: dict[str, Any] = store.load(repo)  # Any: ledger.model.Entry values
     got: list[dict[str, Any]] = json.loads(body)["entries"]
     want: list[dict[str, Any]] = [
         json.loads(json.dumps(views.entry_json(state, e))) for e in state.values()
@@ -1017,7 +1017,7 @@ def entry_line(id_: str, **f: object) -> str:
 
 
 def fchange(path: str, commit_: str) -> dict[str, object]:
-    """One item of an entry's `files` (exactly ledger_model.FILE_KEYS)."""
+    """One item of an entry's `files` (exactly ledger.model.FILE_KEYS)."""
     return {"path": path, "old": "", "status": "M", "add": 1, "del": 0,
             "commit": commit_}
 

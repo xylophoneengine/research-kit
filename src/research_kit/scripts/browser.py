@@ -38,10 +38,9 @@ from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from research_kit.scripts import hook_team, sandbox
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_rules as rules
-from research_kit.scripts import ledger_store as store
+from research_kit.scripts import sandbox
+from research_kit.scripts.hook import team as hook_team
+from research_kit.scripts.ledger import model, rules, store
 
 TIMEOUT: int = 60  # seconds for one call of Orca
 VERBS: dict[str, str] = {

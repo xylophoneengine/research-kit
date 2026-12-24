@@ -1,6 +1,6 @@
 """Config, and the stamps of the rule files.
 
-A part of the ledger store: ledger.py lists all of them.
+A part of the ledger store: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -9,11 +9,11 @@ import json
 import re
 from pathlib import Path
 
-from research_kit.scripts import ledger_model as model
+from research_kit.scripts.ledger import model
 
 # names the git reads of rk take (branch, base): no option, no space (DB-89)
 GITNAME_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*\Z")
-TEMPLATE_DIR: Path = model.SCRIPT.parents[1] / "template"
+TEMPLATE_DIR: Path = model.SCRIPT.parents[2] / "template"
 # stamp on line 1 of AGENTS.md and kind files (rk.py sync reads the same)
 STAMP_RE: re.Pattern[str] = re.compile(
     r"<!-- (?:research-kit|research-kit-kind \S+|paper-playbook): (\S+) -->"

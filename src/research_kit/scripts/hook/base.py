@@ -2,8 +2,8 @@
 
 The harness, a hook's input and its answer, the calls of rk and git, repo and cache
 files, and which files only rk writes. All state of a call (`_START`, `_HUNG`, `_SPENT`,
-`_GIVEN`, `_INPUT`, `_ANSWERED`, `_NO_PROMPT`) is here, once, however hook.py is loaded.
-A part of the hooks: hook.py lists all of them.
+`_GIVEN`, `_INPUT`, `_ANSWERED`, `_NO_PROMPT`) is here, once, however main.py is loaded.
+A part of the hooks: __init__.py lists all of them.
 """
 
 from __future__ import annotations
@@ -83,7 +83,7 @@ def _plugin() -> str:
     """The plugin root the harness exports to its hooks (Claude Code:
     CLAUDE_PLUGIN_ROOT; Codex: PLUGIN_ROOT first, S17; opencode: RK_PLUGIN_ROOT from
     its plugin and no other, C6; Vibe: PLUGIN_ROOT and no other); '' when unset (m15:
-    hook.py lives in the rk package, its own path names no plugin; the kit notice and
+    this file lives in the rk package, its own path names no plugin; the kit notice and
     R7 are then skipped)."""
     harness: str = _harness()
     if harness == "opencode":
@@ -99,7 +99,7 @@ def shipped(name: str) -> str:
     """The absolute path of a script the package ships in research_kit/tools/
     (waste.sh, preflight.py): the one source of the path the delete refusal and
     `rk guide` name (W5, D-427, arch4 R13)."""
-    return str(Path(__file__).resolve().parents[1] / "tools" / name)
+    return str(Path(__file__).resolve().parents[2] / "tools" / name)
 
 
 def _plugin_version() -> str:
@@ -392,7 +392,7 @@ def _worktree_ledger(root: str) -> bool:
 
 def _ledger_main(root: str) -> str:
     """The main checkout of linked worktree `root` when it holds pm/ledger.jsonl, the
-    ledger rk uses then (ledger_model.find_repo), also over a pm/ of the worktree's own;
+    ledger rk uses then (ledger.model.find_repo), also over a pm/ of the worktree's own;
     else ''."""
     try:
         text: str = (Path(root) / ".git").read_text(encoding="utf-8", errors="replace")
@@ -618,7 +618,7 @@ def _hook_input() -> dict[str, object]:
 
 def _env_sid() -> str:
     """The first non-blank variable of SID_CHAIN, else '' (a copy of
-    ledger_model.session_id)."""
+    ledger.model.session_id)."""
     for var in SID_CHAIN:
         sid: str = os.environ.get(var, "").strip()
         if sid:
@@ -627,7 +627,7 @@ def _env_sid() -> str:
 
 
 def _sid_token(sid: str) -> str:
-    """ledger_model.sid_token's copy (D-288, D-497; test_ledger compares the two): an
+    """ledger.model.sid_token's copy (D-288, D-497; test_ledger compares the two): an
     opencode id's last 8 characters (its random tail), any other id's first 8."""
     return sid[-8:] if re.fullmatch(r"ses_[0-9A-Za-z]{8,}", sid) else sid[:8]
 

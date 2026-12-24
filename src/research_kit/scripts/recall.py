@@ -33,11 +33,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from research_kit.scripts import ledger_inputs as inputs
-from research_kit.scripts import ledger_model as model
-from research_kit.scripts import ledger_rules as rules
-from research_kit.scripts import ledger_store as store
 from research_kit.scripts import rkindex as ix
+from research_kit.scripts.ledger import inputs, model, rules, store
 
 COMMANDS: tuple[str, ...] = (
     "find", "inforce", "brief", "focus", "index", "pin", "unpin"
@@ -64,7 +61,7 @@ TEXT_MIN: int = 12  # a shorter prompt is not looked up
 TEXT_READ: int = 2000
 # a skill of the kit as a prompt's first word: `/rk-sync`, opencode's `@rk-sync`,
 # Codex's `$rk-sync`, each with the plugin's name too. Only the kit's own names: `@`
-# also starts a file name, `$` a shell variable. hook.py has a copy
+# also starts a file name, `$` a shell variable. hook/session.py has a copy
 KIT_CALL: re.Pattern[str] = re.compile(
     r"[/@$](?:research-kit:)?(?:rk(?:-[a-z]+)*|research-kit|s-comp"
     r"|surviving-compaction|browser|team|waste|zotero)(?!\S)"
