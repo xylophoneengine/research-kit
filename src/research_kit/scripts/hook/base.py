@@ -21,7 +21,7 @@ from pathlib import Path, PureWindowsPath
 from research_kit.scripts import constants, hook
 
 # the harness detection order of a CLI verb (`_harness(cli=True)`): its own copy of
-# caps.DETECT (D-288); test_opencode_hook compares the two
+# harness.DETECT (D-288); test_opencode_hook compares the two
 HOOK_DETECT: tuple[tuple[str, str], ...] = (
     ("vibe", "VIBE_SESSION"),
     ("opencode", "OPENCODE_SESSION_ID"),
@@ -368,7 +368,7 @@ def _worktree_ledger(root: str) -> bool:
 
 def _ledger_main(root: str) -> str:
     """The main checkout of linked worktree `root` when it holds pm/ledger.jsonl, the
-    ledger rk uses then (ledger.model.find_repo), also over a pm/ of the worktree's own;
+    ledger rk uses then (core.model.find_repo), also over a pm/ of the worktree's own;
     else ''."""
     try:
         text: str = (Path(root) / ".git").read_text(encoding="utf-8", errors="replace")
@@ -592,7 +592,7 @@ def _hook_input() -> dict[str, object]:
 
 def _env_sid() -> str:
     """The first non-blank variable of SID_CHAIN, else '' (a copy of
-    ledger.model.session_id)."""
+    core.model.session_id)."""
     for var in constants.SID_CHAIN:
         sid: str = os.environ.get(var, "").strip()
         if sid:
@@ -601,7 +601,7 @@ def _env_sid() -> str:
 
 
 def _sid_token(sid: str) -> str:
-    """ledger.model.sid_token's copy (D-288, D-497; test_ledger compares the two): an
+    """core.model.sid_token's copy (D-288, D-497; test_ledger compares the two): an
     opencode id's last 8 characters (its random tail), any other id's first 8."""
     return sid[-8:] if re.fullmatch(r"ses_[0-9A-Za-z]{8,}", sid) else sid[:8]
 

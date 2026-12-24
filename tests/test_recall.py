@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for recall.py: pin / unpin, the lookup commands' line shapes, the session
+"""Tests for lookup.py: pin / unpin, the lookup commands' line shapes, the session
 brief and focus, and the functions the hooks call (design-v03 v2 with the lead's
 calls page, lane CORE-B). Every ledger here is synthetic.
 Run: python3 -I test_recall.py (prints PASS/FAIL per test)."""
@@ -39,12 +39,18 @@ assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
 ledger: ModuleType = rk.ledger.cli
-ledger_record: ModuleType = importlib.import_module("research_kit.scripts.ledger.record")
-store: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
+ledger_record: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.stage_ops.record"
+)
+store: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.store")
 hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
 hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
-recall: ModuleType = importlib.import_module("research_kit.scripts.recall")
-rkindex: ModuleType = importlib.import_module("research_kit.scripts.rkindex")
+recall: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.lookup"
+)
+rkindex: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.index"
+)
 hook_const: ModuleType = importlib.import_module("research_kit.scripts.hook.constants")
 kit_const: ModuleType = importlib.import_module("research_kit.scripts.constants")
 
@@ -626,8 +632,11 @@ SETUP: str = "leaf-ir-int8"
 MODEL: str = "leaf-ir-int8@1a2b3c4d"  # the store folder's name
 UNSUPPORTED: str = "meaning-based search needs onnxruntime 1.32: not available on"
 HEAVY: tuple[str, ...] = (
-    "research_kit.scripts.vectors", "research_kit.scripts.semantic",
-    "onnxruntime", "tokenizers", "numpy",
+    "research_kit.scripts.ledger.search.vectors",
+    "research_kit.scripts.ledger.search.semantic",
+    "onnxruntime",
+    "tokenizers",
+    "numpy",
 )
 
 
@@ -709,7 +718,9 @@ def semantic_stubs(
     vars(vx).update(
         VectorsError=VectorsError, load=load, embed=embed, provider=provider
     )
-    with stand.swapped(semantic=sem, vectors=vx):
+    with stand.swapped(**{
+        "ledger.search.semantic": sem, "ledger.search.vectors": vx
+    }):
         yield calls
 
 
@@ -727,7 +738,8 @@ def test_find_without_the_key_loads_nothing() -> None:  # arch3 R1, D-250
                     key_set(repo, raw)
                     assert [ok(repo, *a) for a in argv] == before, raw
         assert calls == [] and not {
-            "research_kit.scripts.semantic", "research_kit.scripts.vectors"
+            "research_kit.scripts.ledger.search.semantic",
+            "research_kit.scripts.ledger.search.vectors",
         } & set(loaded)
 
 
@@ -736,7 +748,7 @@ def test_hook_paths_never_load_the_semantic_modules() -> None:  # arch3 R2, D-30
         seeded(repo)
         key_set(repo)
         for name in ("semantic", "vectors"):
-            stand.forget(name)
+            stand.forget(f"ledger.search.{name}")
         for name in ("onnxruntime", "tokenizers", "numpy"):
             sys.modules.pop(name, None)
         with imports() as loaded:
@@ -744,7 +756,8 @@ def test_hook_paths_never_load_the_semantic_modules() -> None:  # arch3 R2, D-30
             assert recall.session_block(repo, S1, "start", 9500)
             assert ok(repo, "index", "status").startswith("index: ")
         assert not {
-            "research_kit.scripts.semantic", "research_kit.scripts.vectors"
+            "research_kit.scripts.ledger.search.semantic",
+            "research_kit.scripts.ledger.search.vectors",
         } & set(loaded), loaded
         assert not [m for m in HEAVY if m in sys.modules], sys.modules.keys()
 
@@ -922,9 +935,11 @@ def test_find_is_silent_on_an_unsupported_machine_with_an_unknown_setup() -> Non
         q: tuple[str, ...] = ("keep", "the", "event", "log")
         plain: str = ok(repo, "find", *q)
         key_set(repo, json.dumps({"pm": "tracked", "semantic": "nope"}))
-        old: ModuleType | None = stand.forget("semantic")
+        old: ModuleType | None = stand.forget("ledger.search.semantic")
         try:
-            sem: ModuleType = importlib.import_module("research_kit.scripts.semantic")
+            sem: ModuleType = importlib.import_module(
+                "research_kit.scripts.ledger.search.semantic"
+            )
             facts: dict[str, str] = {
                 "python_version": "3.9", "sys_platform": "linux",
                 "platform_machine": "x86_64", "platform_release": "6.8.0",
@@ -935,9 +950,9 @@ def test_find_is_silent_on_an_unsupported_machine_with_an_unknown_setup() -> Non
             out, err = find_stderr(repo, *q)
             assert out == plain and 'unknown semantic setup "nope"' in err, err
         finally:
-            stand.forget("semantic")
+            stand.forget("ledger.search.semantic")
             if old is not None:
-                stand.put("semantic", old)
+                stand.put("ledger.search.semantic", old)
 
 
 def test_find_partial_coverage_stays_silent_on_stderr() -> None:  # DB-206, D-349
@@ -975,11 +990,13 @@ def real_vectors(
         return emb
 
     vars(sem).update(ready=ready)
-    vx: ModuleType = importlib.import_module("research_kit.scripts.vectors")
+    vx: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.search.vectors"
+    )
     real_load: object = vx.load
     vx.load = load
     try:
-        with stand.swapped(semantic=sem):
+        with stand.swapped(**{"ledger.search.semantic": sem}):
             yield
     finally:
         vx.load = real_load
@@ -1153,7 +1170,9 @@ def test_number_printed_is_the_order() -> None:  # fix round 1: F7
 
 
 def test_a_file_typed_in_a_subfolder_is_found() -> None:
-    story: ModuleType = importlib.import_module("research_kit.scripts.story")
+    trace: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.story.trace"
+    )
     with repo_dir() as repo:
         seeded(repo)
         (repo / "README.md").write_text("x\n")
@@ -1180,7 +1199,7 @@ def test_a_file_typed_in_a_subfolder_is_found() -> None:
             (repo / "src" / "docs" / "x.md").write_text("x\n")
             got: str = ok(repo, "inforce", "--file", "docs/x.md")
             assert "x stays short" in got and "file: src/" not in got, got
-            code, out = _run(story._trace_main, ["a.py", "--repo", str(repo)])
+            code, out = _run(trace._trace_main, ["a.py", "--repo", str(repo)])
             assert code == 0 and out.startswith("src/a.py  named by"), out
             os.chdir(tree)  # its root holds the same paths as the project root
             assert "readme stays short" in ok(repo, "inforce", "--file", "README.md")
@@ -1724,7 +1743,7 @@ def test_rk_focus_without_a_session_id_says_so() -> None:  # DB-130
 def _session() -> ModuleType:
     """session.py (rk session-start, rk pointers) as rk.py loads it; its recall calls
     go to the `recall` module of this test."""
-    return importlib.import_module("research_kit.scripts.session")
+    return importlib.import_module("research_kit.scripts.hook.start_text")
 
 
 def _shown_rows(repo: Path) -> int:
@@ -1812,7 +1831,7 @@ def test_rk_session_start_and_pointers_commands() -> None:  # T-275 I4, I5, R8, 
         )
         assert start.returncode == 0 and start.stderr == "", start
         out: str = start.stdout
-        caps: ModuleType = importlib.import_module("research_kit.scripts.caps")
+        caps: ModuleType = importlib.import_module("research_kit.scripts.harness")
         verbs: str = caps.verb_line("none")
         # W6: the verb line leads the block, then the ledger lines
         assert out.startswith(verbs + "\nkit ") and "\nopen " in out, out
@@ -2453,7 +2472,9 @@ def test_may_ask_when_nothing_is_known() -> None:  # a hook never stops blindly
 
 
 def test_which_commands_are_a_search() -> None:  # D-640
-    story: ModuleType = importlib.import_module("research_kit.scripts.story")
+    story: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.story.story"
+    )
     with repo_dir() as repo:
         seeded(repo)
         for argv, counts in (

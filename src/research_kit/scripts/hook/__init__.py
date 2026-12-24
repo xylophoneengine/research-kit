@@ -1,18 +1,15 @@
 """The hooks of research-kit: the one implementation of their rules, `rk hook EVENT`.
 
-The code stands in the parts below; each imports only parts named before it, and `main`,
-the entry, comes last. Others import the package and write hook.shell.HIDE.
-  constants: the fixed values that another file uses
+The code stands in the folder and parts below; `main` is the entry. Others import
+the package and write guard.shell.HIDE.
   base: what every part uses: harness, input and answer, rk and git calls, repo and
       cache files, the files only rk writes; all state of a call
-  shell: a shell line read as the shell reads it: words, commands, wrappers, Python
-      code; it judges nothing
-  team: the rule for a teammate's shell line, and which commands only read
-  delete: the verdict on a shell line: deletes, lost work, ledger writes, a commit
-  session: start block, compaction, session records, kit notice, prompt, recall
-  files: the guards of a tool call: shell line, patch, spawn, ledger files, briefs
-  vibe: Mistral Vibe's input and output, its text typed into a process
+  constants: the fixed values that another file uses
+  guard: what a tool call may do: its guards
   main: the start, the events, the dispatch, and what follows a crash
+  session: start block, compaction, session records, kit notice, prompt, recall
+  start_text: the text a session starts with
+  vibe: Mistral Vibe's input and output, its text typed into a process
 """
 
 from __future__ import annotations
@@ -25,12 +22,10 @@ if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
     from research_kit.scripts.hook import (
         base,
         constants,
-        delete,
-        files,
+        guard,
         main,
         session,
-        shell,
-        team,
+        start_text,
         vibe,
     )
 

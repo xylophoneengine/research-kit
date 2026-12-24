@@ -10,7 +10,7 @@ id in it the start of the `line_key` of that entry's add.
 Current state of an entry = its events folded in the order of their times, equal
 times in file order (`_by_time`, D-655). Nothing is ever rewritten.
 Reached through rk.py (store subcommands). Every event also carries
-"kit" (plugin version), "harness" (the tool it was written under, caps.detect; ""
+"kit" (plugin version), "harness" (the tool it was written under, harness.detect; ""
 for none; older events have no such key) and, when the session id is known, "sid";
 a session is named by the pair (harness, sid) (D-535). A stage's add
 and close carry "rules" (stamps of the repo's rule files). Readers ignore
@@ -23,7 +23,7 @@ its plan reads git and `worktree list --porcelain -z` (git < 2.36: without -z,
 DB-203), and with --run it alone
 runs `worktree remove <path>` and `branch -D <name>` (_git_teardown, after its
 checks R1 to R5). Outside rk's commands, the viewer's
-GET /api/diff (ui.py) runs read-only `show`, `diff`, `rev-parse` and
+GET /api/diff (viewer/server.py) runs read-only `show`, `diff`, `rev-parse` and
 `ls-files` through `_git` and `_git_skip`.
 
 This file has the commands, their options and `main`; the package's __init__.py
@@ -36,7 +36,8 @@ import argparse
 from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts import constants, ledger
+from research_kit.scripts import agents, constants, ledger
+from research_kit.scripts.ledger import core, entry_ops, git, show, stage_ops
 
 SEARCH_LIMIT: int = 20
 
@@ -47,7 +48,7 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--who", default="lead")
     p: argparse.ArgumentParser = argparse.ArgumentParser(prog="rk")
     sub = p.add_subparsers(dest="cmd", required=True)
-    ledger.add.options(sub, common)
+    entry_ops.add.options(sub, common)
     ps: argparse.ArgumentParser = sub.add_parser("start", parents=[common])
     ps.add_argument("ids", nargs="+", metavar="ID")
     ps.add_argument("--owner", default=None)
@@ -347,7 +348,7 @@ def _parser() -> argparse.ArgumentParser:
         "--follow-up", action="store_true",
         help="a message to a worker: a staged or running task is not moved",
     )
-    ledger.importing.options(sub, common)
+    entry_ops.importing.options(sub, common)
     pw: argparse.ArgumentParser = sub.add_parser(
         "teardown",
         parents=[common],
@@ -379,34 +380,34 @@ def _parser() -> argparse.ArgumentParser:
 
 
 HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
-    "add": ledger.add.run,
-    "start": ledger.changes._cmd_start,
-    "close": ledger.changes._close_drop_reopen,
-    "drop": ledger.changes._close_drop_reopen,
-    "shelve": ledger.changes._close_drop_reopen,
-    "reopen": ledger.changes._close_drop_reopen,
-    "staged": ledger.changes._cmd_staged_land,
-    "land": ledger.changes._cmd_staged_land,
-    "set": ledger.changes._cmd_set,
-    "supersede": ledger.changes._cmd_supersede,
-    "list": ledger.views._cmd_list,
-    "show": ledger.views._cmd_show,
-    "search": ledger.views._cmd_search,
-    "recent": ledger.views._cmd_recent,
-    "render": ledger.views._cmd_render,
-    "stage-close": ledger.stage_close._cmd_stage_close,
-    "stage-result": ledger.stage_close._cmd_stage_result,
-    "brief-check": ledger.checks._cmd_brief_check,
-    "import": ledger.importing.run,
-    "doctor": ledger.checks._cmd_doctor,
-    "reref": ledger.refs._cmd_reref,
-    "stage-open": ledger.stages._cmd_stage_open,
-    "stage-claim": ledger.stages._cmd_stage_claim,
-    "stage-unclaim": ledger.stages._cmd_stage_unclaim,
-    "stage-sessions": ledger.sessions._cmd_stage_sessions,
-    "token": ledger.sessions._cmd_token,
-    "stage-rename": ledger.stages._cmd_stage_rename,
-    "teardown": ledger.teardown._cmd_teardown,
+    "add": entry_ops.add.run,
+    "start": entry_ops.changes._cmd_start,
+    "close": entry_ops.changes._close_drop_reopen,
+    "drop": entry_ops.changes._close_drop_reopen,
+    "shelve": entry_ops.changes._close_drop_reopen,
+    "reopen": entry_ops.changes._close_drop_reopen,
+    "staged": entry_ops.changes._cmd_staged_land,
+    "land": entry_ops.changes._cmd_staged_land,
+    "set": entry_ops.changes._cmd_set,
+    "supersede": entry_ops.changes._cmd_supersede,
+    "list": show.views._cmd_list,
+    "show": show.views._cmd_show,
+    "search": show.views._cmd_search,
+    "recent": show.views._cmd_recent,
+    "render": show.views._cmd_render,
+    "stage-close": stage_ops.closing._cmd_stage_close,
+    "stage-result": stage_ops.closing._cmd_stage_result,
+    "brief-check": agents.brief._cmd_brief_check,
+    "import": entry_ops.importing.run,
+    "doctor": show.doctor._cmd_doctor,
+    "reref": git.files._cmd_reref,
+    "stage-open": stage_ops.opening._cmd_stage_open,
+    "stage-claim": stage_ops.opening._cmd_stage_claim,
+    "stage-unclaim": stage_ops.opening._cmd_stage_unclaim,
+    "stage-sessions": stage_ops.sessions._cmd_stage_sessions,
+    "token": stage_ops.sessions._cmd_token,
+    "stage-rename": stage_ops.opening._cmd_stage_rename,
+    "teardown": git.teardown._cmd_teardown,
 }
 
 
@@ -414,7 +415,7 @@ def main(argv: list[str]) -> int:
     a: argparse.Namespace = _parser().parse_args(argv)
     try:
         return HANDLERS[a.cmd](a)
-    except ledger.model.LedgerError as e:
+    except core.model.LedgerError as e:
         # it may quote a text that was refused
         print(ledger.constants.HALF_RE.sub("?", f"error: {e}"))
         return 1
@@ -422,7 +423,7 @@ def main(argv: list[str]) -> int:
         raise
     except OSError as e:
         print(
-            f"error: {ledger.store._file_error(e)}; before you run the command again, "
+            f"error: {core.store._file_error(e)}; before you run the command again, "
             "look with rk recent whether it logged something"
         )
         return 1

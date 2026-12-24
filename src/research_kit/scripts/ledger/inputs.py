@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from research_kit.scripts import ledger
+from research_kit.scripts.ledger import core
 
 _T = TypeVar("_T")
 LABEL_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_./-]{1,40}\Z")
@@ -26,14 +27,14 @@ def _say(lines: list[str]) -> None:
 
 
 def _default_stage(
-    state: dict[str, ledger.model.Entry], typ: str, imported: bool
+    state: dict[str, core.model.Entry], typ: str, imported: bool
 ) -> str:
     """The stage the calling session claims; else the single open stage, if
     exactly one; else '' (R1)."""
     if imported or typ == "stage":
         return ""
-    mine: ledger.model.Entry | None = ledger.model._claimed(
-        state, ledger.model.session_id()
+    mine: core.model.Entry | None = core.model._claimed(
+        state, core.model.session_id()
     )
     if mine is not None:
         return mine.id
@@ -50,7 +51,7 @@ def _cut_title(value: str) -> tuple[str, str]:
     checked as `_title` does. One word longer than TITLE_MAX is cut inside it."""
     text: str = value.strip()
     if len(text) <= ledger.constants.TITLE_MAX or "\n" in text or "\r" in text:
-        return ledger.model._title(value), ""
+        return core.model._title(value), ""
     cut: str = text[:ledger.constants.TITLE_MAX]
     # the cut fell inside a word: drop that word
     if not text[ledger.constants.TITLE_MAX].isspace():
@@ -58,7 +59,7 @@ def _cut_title(value: str) -> tuple[str, str]:
         if m and m.start() > 0:
             cut = cut[:m.start()]
     cut = cut.rstrip().rstrip(",;:").rstrip() or text[:ledger.constants.TITLE_MAX]
-    return ledger.model._title(cut), text
+    return core.model._title(cut), text
 
 
 # only the kit's own prefixes: "UTF-8: x" is no id, and the ids of a type that a
@@ -120,54 +121,54 @@ def _milestone(value: str | None) -> str | None:
         return None
     name: str = value.strip()
     if not name or "\n" in name or "\r" in name:
-        raise ledger.model.LedgerError("--milestone: one non-empty line, e.g. 0.3.0")
+        raise core.model.LedgerError("--milestone: one non-empty line, e.g. 0.3.0")
     return name
 
 
 def _label(value: str, flag: str) -> str:
     if not LABEL_RE.match(value):
-        raise ledger.model.LedgerError(
+        raise core.model.LedgerError(
             f"{flag} '{value}': letters, digits, _ . - / only, at most 40 characters"
         )
     if ledger.constants.ANY_ID_RE.search(
         value
     ):  # an id inside it would count on a TASK: line
-        raise ledger.model.LedgerError(
+        raise core.model.LedgerError(
             f"{flag} '{value}' has the form of an entry id or contains one; use "
             "the form <stage code>/<work item>, e.g. 03b/W4"
         )
     if flag == "--label" and "/" not in value:  # imported legacy ids: free form
-        raise ledger.model.LedgerError(
+        raise core.model.LedgerError(
             f"--label '{value}': want the form <stage code>/<work item>, e.g. "
             "03b/W4 (a / is required)"
         )
     return value
 
 
-def _check_label(state: dict[str, ledger.model.Entry], label: str, eid: str) -> None:
+def _check_label(state: dict[str, core.model.Entry], label: str, eid: str) -> None:
     """Refuse a label that already names another entry (label, stage title/code)."""
-    others: list[ledger.model.Entry] = [
-        x for x in ledger.model._matches(state, label) if x.id != eid
+    others: list[core.model.Entry] = [
+        x for x in core.model._matches(state, label) if x.id != eid
     ]
     if others:
-        o: ledger.model.Entry = others[0]
+        o: core.model.Entry = others[0]
         hint: str = (
             f"; {o.id} is {o.status}: free the label first with "
             f"`rk set {o.id} --label <other>`"
             if o.status in ("dropped", "superseded")
             else ""
         )
-        raise ledger.model.LedgerError(
+        raise core.model.LedgerError(
             f"--label '{label}' already names {o.id} ({o.title}); "
             f"labels are unique{hint}"
         )
 
 
 def _check_names(
-    state: dict[str, ledger.model.Entry],
+    state: dict[str, core.model.Entry],
     typ: str,
     title: str,
-    a: argparse.Namespace | ledger.add.NewEntry,
+    a: argparse.Namespace | ledger.request.NewEntry,
 ) -> None:
     """The other direction of label uniqueness. A new stage's title and code must
     not name an entry already; an imported one only not a --label label (legacy
@@ -184,30 +185,30 @@ def _check_names(
     if a.imported and a.legacy_id is not None:
         checks.append((f"legacy id '{a.legacy_id}'", a.legacy_id, False))
     for what, n, labels_only in checks:
-        hits: list[ledger.model.Entry] = [
+        hits: list[core.model.Entry] = [
             x
-            for x in ledger.model._matches(state, n)
-            if not (a.imported and ledger.model._imported(x))
+            for x in core.model._matches(state, n)
+            if not (a.imported and core.model._imported(x))
             and not (labels_only and x.extra.get("legacy_id") != n)
         ]
         if hits:
-            raise ledger.model.LedgerError(
+            raise core.model.LedgerError(
                 f"{what}: '{n}' already names {hits[0].id} ({hits[0].title}); "
                 "stage codes, stage titles and labels are unique"
             )
 
 
 def _links(
-    state: dict[str, ledger.model.Entry], links: list[str], flag: str = "--link"
+    state: dict[str, core.model.Entry], links: list[str], flag: str = "--link"
 ) -> list[str]:
     """`links` as real ids, each resolved like any id argument; no duplicates."""
     out: list[str] = []
     # T-422: one value may list several ids (--link A,B,C); no id holds a comma
     for link in [x.strip() for v in links for x in v.split(",") if x.strip()]:
         try:
-            out.append(ledger.model.resolve(state, link))
-        except ledger.model.LedgerError as e:
-            raise ledger.model.LedgerError(f"{flag} {link}: {e}") from None
+            out.append(core.model.resolve(state, link))
+        except core.model.LedgerError as e:
+            raise core.model.LedgerError(f"{flag} {link}: {e}") from None
     return list(dict.fromkeys(out))
 
 
@@ -215,7 +216,7 @@ def _one_line(text: str, flag: str) -> str:
     """`text` as one line; refused when it is empty or a copied placeholder."""
     line: str = " ".join(no_placeholder(text, flag).split())
     if not line:
-        raise ledger.model.LedgerError(f"{flag} needs text")
+        raise core.model.LedgerError(f"{flag} needs text")
     return line
 
 
@@ -226,23 +227,23 @@ def _note_plus(old: str, text: str) -> str:
 
 def _repo(a: argparse.Namespace) -> Path:
     return (
-        ledger.model.find_repo(a.repo, explicit=True)
+        core.model.find_repo(a.repo, explicit=True)
         if a.repo
-        else ledger.model.find_repo(Path.cwd())
+        else core.model.find_repo(Path.cwd())
     )
 
 
 def _check_stages_allowed(repo: Path) -> None:
     """D-606: light mode has no stages; a mode rk does not know refuses nothing."""
-    if ledger.rules.core_values(repo)["mode"] == "light":
-        raise ledger.model.LedgerError(
+    if core.config.core_values(repo)["mode"] == "light":
+        raise core.model.LedgerError(
             "this repo is in light mode, which has no stages; rk upgrade switches it "
             "to full mode (ask the user first)"
         )
 
 
-def _entry(state: dict[str, ledger.model.Entry], ref: str) -> ledger.model.Entry:
-    return state[ledger.model.resolve(state, ref)]
+def _entry(state: dict[str, core.model.Entry], ref: str) -> core.model.Entry:
+    return state[core.model.resolve(state, ref)]
 
 
 NOTE_FOR: dict[str, str] = {  # T-422: the needs-note error says what it is for
@@ -256,14 +257,14 @@ def _need_note(a: argparse.Namespace) -> str:
     note: str = (a.note or "").strip()
     if not note:
         what: str = NOTE_FOR.get(a.cmd, "why it has this status now")
-        raise ledger.model.LedgerError(
+        raise core.model.LedgerError(
             f"{a.cmd} needs --note TEXT: {what}; it is added as a new line of the "
             "note and stored as the entry's reason"
         )
     return note
 
 
-def _desc_of(a: argparse.Namespace | ledger.add.NewEntry) -> str:
+def _desc_of(a: argparse.Namespace | ledger.request.NewEntry) -> str:
     """The stripped --desc of a command ('' when not given); a placeholder is
     refused (`no_placeholder`), except on an import."""
     desc: str = (getattr(a, "desc", None) or "").strip()
@@ -277,31 +278,31 @@ def no_placeholder(text: str, flag: str = "--desc") -> str:
         want: str = (
             "full sentences for a human reader" if flag == "--desc" else "your own text"
         )
-        raise ledger.model.LedgerError(
+        raise core.model.LedgerError(
             f"{flag} {text.strip()!r} is a placeholder from an example: replace "
             f"it with {want}"
         )
     return text
 
 
-def _need_desc(cmd: str, e: ledger.model.Entry, desc: str) -> None:
+def _need_desc(cmd: str, e: core.model.Entry, desc: str) -> None:
     """DB-89: an ending command needs a desc, given now or earlier on `e`."""
     if not desc and not e.desc:
         if cmd in ("drop", "shelve"):
-            raise ledger.model.LedgerError(
+            raise core.model.LedgerError(
                 f"{cmd} {e.id} needs --desc: one or two sentences for a human "
                 f"reader, why it is {'dropped' if cmd == 'drop' else 'shelved'}; "
                 "--note stays the agent trace"
             )
-        raise ledger.model.LedgerError(
+        raise core.model.LedgerError(
             f"{cmd} {e.id} needs --desc: full sentences for a human reader (what "
             "was done, why, which files in words); --note stays the agent trace"
         )
 
 
-def _refuse(msgs: list[str]) -> ledger.model.LedgerError:
+def _refuse(msgs: list[str]) -> core.model.LedgerError:
     """One error for several refusals: main prints each as its own `error:` line."""
-    return ledger.model.LedgerError("\nerror: ".join(dict.fromkeys(msgs)))
+    return core.model.LedgerError("\nerror: ".join(dict.fromkeys(msgs)))
 
 
 def _all_or_none(
@@ -318,7 +319,7 @@ def _all_or_none(
     for x in items:
         try:
             out.append(one(x))
-        except ledger.model.LedgerError as err:
+        except core.model.LedgerError as err:
             msg: str = str(err)
             if msg in errs:  # a call-level refusal already listed (DB-104)
                 continue
@@ -332,7 +333,7 @@ def _all_or_none(
 
 
 def _ids(
-    state: dict[str, ledger.model.Entry], refs: list[str]
+    state: dict[str, core.model.Entry], refs: list[str]
 ) -> tuple[list[str], list[str]]:
     """The ids `refs` name, duplicates collapsed (an id and its label too), and
     one refusal line per ref that names none (DB-104: the caller checks the
@@ -342,8 +343,8 @@ def _ids(
     bad: list[str] = []
     for r in uniq:
         try:
-            found.append(ledger.model.resolve(state, r))
-        except ledger.model.LedgerError as err:
+            found.append(core.model.resolve(state, r))
+        except core.model.LedgerError as err:
             bad.append(str(err) if len(uniq) == 1 or r in str(err) else f"{r}: {err}")
     return list(dict.fromkeys(found)), bad
 
@@ -369,12 +370,12 @@ def _refusal(check: Callable[[], object]) -> list[str]:
     not raised ahead of them); no lines when it passes."""
     try:
         check()
-    except ledger.model.LedgerError as err:
+    except core.model.LedgerError as err:
         return [str(err)]
     return []
 
 
 def _nonneg(value: int, flag: str) -> int:
     if value < 0:
-        raise ledger.model.LedgerError(f"{flag} must not be negative")
+        raise core.model.LedgerError(f"{flag} must not be negative")
     return value

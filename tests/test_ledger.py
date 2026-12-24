@@ -33,32 +33,43 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import test_stand_in as stand  # noqa: E402
 
 RK_PY: Path = stand.SCRIPTS / "rk.py"
+SYNC_PY: Path = stand.SCRIPTS / "kit/sync.py"
 _spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk", RK_PY)
 assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
+kit_sync: ModuleType = importlib.import_module("research_kit.scripts.kit.sync")
 L: ModuleType = rk.ledger.cli
 # the parts of the ledger store: a test replaces a name in the file that defines it
-MODEL: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
-STATUS: ModuleType = importlib.import_module("research_kit.scripts.ledger.status")
-STORE: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
-GIT: ModuleType = importlib.import_module("research_kit.scripts.ledger.git")
-CHECKS: ModuleType = importlib.import_module("research_kit.scripts.ledger.checks")
-MEND: ModuleType = importlib.import_module("research_kit.scripts.ledger.mend")
-RECORD: ModuleType = importlib.import_module("research_kit.scripts.ledger.record")
-DECISIONS: ModuleType = importlib.import_module("research_kit.scripts.ledger.decisions")
-ADD: ModuleType = importlib.import_module("research_kit.scripts.ledger.add")
+MODEL: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.model")
+STATUS: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.status")
+STORE: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.store")
+GIT: ModuleType = importlib.import_module("research_kit.scripts.ledger.git.reading")
+CHECKS: ModuleType = importlib.import_module("research_kit.scripts.ledger.show.doctor")
+MEND: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.merge")
+RECORD: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.stage_ops.record"
+)
+core_stage: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.core.stage"
+)
+DECISIONS: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.entry_ops.decisions"
+)
+ADD: ModuleType = importlib.import_module("research_kit.scripts.ledger.entry_ops.add")
 IMPORTING: ModuleType = importlib.import_module(
-    "research_kit.scripts.ledger.importing"
+    "research_kit.scripts.ledger.entry_ops.importing"
 )
 INPUTS: ModuleType = importlib.import_module("research_kit.scripts.ledger.inputs")
-REFS: ModuleType = importlib.import_module("research_kit.scripts.ledger.refs")
-RULES: ModuleType = importlib.import_module("research_kit.scripts.ledger.rules")
-STAGES: ModuleType = importlib.import_module("research_kit.scripts.ledger.stages")
-STAGE_CLOSE: ModuleType = importlib.import_module(
-    "research_kit.scripts.ledger.stage_close"
+REFS: ModuleType = importlib.import_module("research_kit.scripts.ledger.git.files")
+RULES: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.config")
+STAGES: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.stage_ops.opening"
 )
-VIEWS: ModuleType = importlib.import_module("research_kit.scripts.ledger.views")
+STAGE_CLOSE: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.stage_ops.closing"
+)
+VIEWS: ModuleType = importlib.import_module("research_kit.scripts.ledger.show.views")
 CONST: ModuleType = importlib.import_module("research_kit.scripts.ledger.constants")
 KIT_CONST: ModuleType = importlib.import_module("research_kit.scripts.constants")
 Entry = MODEL.Entry
@@ -493,27 +504,36 @@ def test_no_git_call() -> None:
     read-only subcommands, all through ledger.git._git; every other command never
     runs git."""
     store: Path = stand.SCRIPTS / "ledger"
-    parts: list[Path] = sorted(store.glob("*.py"))
-    for src in (RK_PY, *parts):
+    parts: list[Path] = sorted(
+        p for d in ("", "core", "entry_ops", "stage_ops")
+        for p in (store / d).glob("*.py")
+    ) + [store / f"{m}.py" for m in (
+        "git/reading", "git/files", "git/teardown", "show/views", "show/doctor"
+    )]
+    brief: Path = stand.SCRIPTS / "agents/brief.py"  # rk brief-check
+    for src in (RK_PY, SYNC_PY, brief, *parts):
         text: str = src.read_text()
         bad: tuple[str, ...] = ("os.system", "os.exec", "os.popen", "import pty")
         assert not any(w in text for w in bad), src
-    assert "subprocess" not in RK_PY.read_text()
+    assert "subprocess" not in RK_PY.read_text() + SYNC_PY.read_text()
+    assert "subprocess" not in brief.read_text() and "_git(" not in brief.read_text()
     # one text of all parts; those that may ask git come last, below the heading
-    asks: list[Path] = [store / f"{m}.py" for m in ("git", "teardown", "checks")]
+    asks: list[Path] = [store / f"{m}.py" for m in (
+        "git/reading", "git/teardown", "show/doctor"
+    )]
     assert set(asks) < set(parts), parts
     text = "".join(p.read_text() for p in parts if p not in asks)
     text += "# ---- doctor ---" + "".join(p.read_text() for p in asks)
     assert text.count("subprocess.run(") == 1, "git only through _git"
     doc_start: int = text.index("# ---- doctor ---")
-    doc_end: int = text.index("def _cmd_brief_check(")
+    doc_end: int = len(text)
     calls: list[int] = [i for i in range(len(text)) if text.startswith("_git(", i)]
     assert calls and all(doc_start < i < doc_end for i in calls), "git outside doctor"
     run_at: int = text.index("subprocess.run(")
     assert doc_start < run_at < doc_end and text.index("def _git(") < run_at
     assert GIT.GIT_READ == {
         "status", "diff", "ls-files", "check-ignore", "show", "rev-parse",
-        "log", "patch-id",  # T-500: trail.py reads commits
+        "log", "patch-id",  # T-500: git/commits.py reads commits
     }  # design D2: rev-parse joins (git_exclude_file)
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
@@ -1974,11 +1994,11 @@ def test_result_sentences() -> None:
             "Nobody asked (T-99)", "All is written (T-2,T-3, T-98)"))
         assert code == 0, out
         e: Entry = STORE.load(repo)["S-1"]
-        assert RECORD.sentences(e) == [
+        assert core_stage.sentences(e) == [
             ("The kit is out.", ["T-1", "D-1"], ""), ("It is fast.", [], ""),
             ("Nobody asked", ["T-99"], ""),
             ("All is written", ["T-2", "T-3", "T-98"], ""),
-        ], RECORD.sentences(e)
+        ], core_stage.sentences(e)
         assert e.extra["result_by"] == "exp1", e
         for want in (
             "1. The kit is out.\n   T-1 done (ran it): build it\n"
@@ -2003,7 +2023,9 @@ def test_result_sentences() -> None:
         # in the middle of a sentence, or with words beside them: no record
         for text in ("The kit (T-1) is out.", "It is out (see T-1).", "Out ()", "(x)"):
             result(repo, "--file", text_file(repo, text))
-            assert RECORD.sentences(STORE.load(repo)["S-1"]) == [(text, [], "")], text
+            assert core_stage.sentences(STORE.load(repo)["S-1"]) == [(text, [], "")], (
+                text
+            )
 
 
 def test_turns() -> None:
@@ -2046,7 +2068,7 @@ def test_verdicts_by_another() -> None:
         assert "2. b: too strong: only once" in out, out
         e: Entry = STORE.load(repo)["S-1"]
         assert e.extra["check_by"] == "crit1", e
-        assert RECORD.sentences(e) == [
+        assert core_stage.sentences(e) == [
             ("a", ["D-1"], "supported"), ("b", ["D-1"], "too strong: only once")], e
         # a new draft starts again, its author included
         result(repo, "--who", "crit1", "--file", text_file(repo, "c (D-1)"))
@@ -2323,7 +2345,7 @@ def test_result_afterwards() -> None:
         assert result(repo, *after, better)[0] == 0
         assert result(repo, *check, text_file(repo, "supported"))[0] == 0
         e: Entry = STORE.load(repo)["S-1"]
-        assert RECORD.sentences(e) == [("b", ["D-1"], "supported")], e
+        assert core_stage.sentences(e) == [("b", ["D-1"], "supported")], e
         assert e.extra["why"] == "It was slow." and e.status == "done", e
         out = raw_refused(repo, "stage-result", "S-1", *after, draft)
         assert "--correction" in out, out
@@ -2470,7 +2492,7 @@ def test_close_on_a_check_out_of_date() -> None:
         assert "\nunchecked: no time\n" in shown, shown
         assert "\nresult_check: not checked\n" in shown, shown
         # without a check nothing changed since it, whatever became of the record
-        assert RECORD.changed_since_check(
+        assert core_stage.changed_since_check(
             STORE.read_events(repo), STORE.load(repo)["S-1"]
         ) == []
         assert result(repo, "--who", "crit2", "--afterwards", "--verdicts",
@@ -4562,7 +4584,9 @@ def commit_all(repo: Path) -> None:
     if not (repo / ".git").exists():
         git(repo, "init", "-q")
         # the commit hook as rk init leaves it (T-498)
-        t: ModuleType = importlib.import_module("research_kit.scripts.trail")
+        t: ModuleType = importlib.import_module(
+            "research_kit.scripts.ledger.git.commits"
+        )
         for rel, text in ((t.COPY, t.HOOK), ("hooks/commit-msg", t.SHIM)):
             path: Path = repo / ".git" / rel
             path.parent.mkdir(exist_ok=True)
@@ -6217,16 +6241,16 @@ def test_open_title_follows() -> None:  # W1 T1, Q3, Q12
         repo: Path = new_repo(Path(d))
         lrun(repo, "add", "stage", "paper-x", "--open")  # S-1 01-paper-x
         st: dict[str, Any] = STORE.load(repo)
-        assert STAGES._open_title(st, "paper-y", "S-1") == "01b-paper-y"
-        assert STAGES._open_title(st, "paper-y", None) == "02-paper-y"
+        assert core_stage._open_title(st, "paper-y", "S-1") == "01b-paper-y"
+        assert core_stage._open_title(st, "paper-y", None) == "02-paper-y"
         lrun(repo, "add", "stage", "software-q", "--open", "--follows", "S-1")  # S-2
         st = STORE.load(repo)
         assert st["S-2"].title == "01b-software-q", st["S-2"]
-        assert STAGES._open_title(st, "paper-y", "S-1") == "01c-paper-y"
-        assert STAGES._open_title(st, "paper-y", "S-2") == "01c-paper-y"
+        assert core_stage._open_title(st, "paper-y", "S-1") == "01c-paper-y"
+        assert core_stage._open_title(st, "paper-y", "S-2") == "01c-paper-y"
         lrun(repo, "add", "stage", "old", "--imported", "--source", "a:1")  # S-3
         try:
-            STAGES._open_title(STORE.load(repo), "paper-y", "S-3")
+            core_stage._open_title(STORE.load(repo), "paper-y", "S-3")
             raise AssertionError("no NN title: refused")
         except MODEL.LedgerError as err:
             assert "S-3" in str(err), err
@@ -9187,11 +9211,11 @@ def test_start_refused_in_planned_stage() -> None:
         assert st["T-1"].stage == "S-1" and st["T-2"].stage == "", st
         # unit: the check raises the T8 sentence, or returns None
         try:
-            STAGES._check_stage_startable(st, st["T-1"])
+            core_stage._check_stage_startable(st, st["T-1"])
             raise AssertionError("planned stage accepted")
         except MODEL.LedgerError as err:
             assert str(err) == planned, str(err)
-        assert STAGES._check_stage_startable(st, st["T-2"]) is None
+        assert core_stage._check_stage_startable(st, st["T-2"]) is None
         # every type start accepts, exact error, ledger unchanged
         for eid in ("T-1", "DB-1", "F-1", "DF-1"):
             assert refused(repo, "start", eid) == f"error: {planned}\n", eid
@@ -9216,7 +9240,7 @@ def test_start_refused_in_planned_stage() -> None:
         assert (repo / CONST.LEDGER_REL).read_bytes() == raw
         st = STORE.load(repo)
         try:
-            STAGES._check_stage_startable(st, st["T-3"])
+            core_stage._check_stage_startable(st, st["T-3"])
             raise AssertionError("shelved stage accepted")
         except MODEL.LedgerError as err:
             assert str(err) == shelved, str(err)
@@ -9224,7 +9248,7 @@ def test_start_refused_in_planned_stage() -> None:
         assert lrun(repo, "set", "S-1", "--status", "planned")[0] == 0
         assert lrun(repo, "stage-open", "S-1")[0] == 0
         st = STORE.load(repo)
-        assert STAGES._check_stage_startable(st, st["T-1"]) is None
+        assert core_stage._check_stage_startable(st, st["T-1"]) is None
         code, out = lrun(repo, "start", "T-1")
         assert code == 0 and out == "started T-1: t1\n", out
         assert lrun(repo, "start", "DB-1")[1] == "started DB-1: d\n"
@@ -10574,7 +10598,7 @@ def test_local_git_prefix() -> None:
 # R3: rk.py never parses the config itself (and holds no subprocess: the
 # existing test_no_git_call)
 def test_local_rk_py_does_not_parse_config() -> None:
-    assert "json.load" not in RK_PY.read_text()
+    assert "json.load" not in RK_PY.read_text() + SYNC_PY.read_text()
 
 
 # R5: the notice is output line 1; a clean local repo prints it and the count
@@ -12759,13 +12783,15 @@ def test_a_result_moves_with_its_records() -> None:  # T-508
                 assert e.extra["result"] == (
                     "T-1 is built (T-2,D-4).\nD-1 (T-1) held (S-1, D-2)"
                 ), (how, closed, e)
-                assert [ids for _, ids, _ in RECORD.sentences(e)] == [
+                assert [ids for _, ids, _ in core_stage.sentences(e)] == [
                     ["T-2", "D-4"], ["S-1", "D-2"]], e
                 assert (e.extra["why_from"], e.extra["turns"]) == (
                     "D-4", "D-4, T-2"), e
                 assert (e.status, e.links) == ("done", ["D-4", "D-3"]), e
-                assert RECORD.result_gap(e) == "" and "unchecked" not in e.extra, e
-                assert RECORD.changed_since_check(STORE.read_events(repo), e) == [], e
+                assert core_stage.result_gap(e) == "" and "unchecked" not in e.extra, e
+                assert (
+                    core_stage.changed_since_check(STORE.read_events(repo), e) == []
+                ), e
 
 
 def test_a_check_goes_by_time() -> None:  # D-655
@@ -12812,7 +12838,7 @@ def test_a_check_belongs_to_its_draft() -> None:  # crit36 finding 1
             for repo, who in ((b, "crit2"), (a, "crit1")) if own else ((a, "crit1"),):
                 rk_run(repo, "stage-result", "S-1", "--who", who, "--verdicts",
                        text_file(repo, "supported"))
-                assert RECORD.result_gap(STORE.load(repo)["S-1"]) == "", (how, repo)
+                assert core_stage.result_gap(STORE.load(repo)["S-1"]) == "", (how, repo)
             push(a)
             pull(b, how)
             rk_run(b, "list")
@@ -12820,10 +12846,14 @@ def test_a_check_belongs_to_its_draft() -> None:  # crit36 finding 1
             same_view(a, b)
             for repo in (a, b):
                 e: Entry = STORE.load(repo)["S-1"]
-                assert [ids for _, ids, _ in RECORD.sentences(e)] == [
+                assert [ids for _, ids, _ in core_stage.sentences(e)] == [
                     ["T-2"]
                 ], (how, e)
-                assert ("not checked" in RECORD.result_gap(e)) is not own, (how, same, e)
+                assert ("not checked" in core_stage.result_gap(e)) is not own, (
+                    how,
+                    same,
+                    e,
+                )
                 assert e.extra["check_by"] == ("crit2" if own else ""), (how, same, e)
                 shown: str = rk_run(repo, "show", "S-1")
                 assert ("\nresult_check: not checked\n" in shown) is not own, shown
@@ -12836,7 +12866,7 @@ def test_a_check_that_names_no_draft_does_not_count() -> None:
         result(repo, "--file", text_file(repo, "a (D-1)"))
         STORE.append(repo, lambda s: [MODEL.make_event(
             "crit1", "set", "S-1", {"result_check": "supported", "check_by": "crit1"})])
-        assert "not checked" in RECORD.result_gap(STORE.load(repo)["S-1"])
+        assert "not checked" in core_stage.result_gap(STORE.load(repo)["S-1"])
 
 
 def test_a_sign_off_goes_by_time() -> None:  # D-655
@@ -13143,7 +13173,9 @@ def test_on_without_an_add() -> None:
 
 def test_every_reader_repairs() -> None:
     """Whatever reads the ledger first after the pull repairs it and says so."""
-    ui: ModuleType = importlib.import_module("research_kit.scripts.ui")
+    ui: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.viewer.server"
+    )
     double: tuple[dict[str, object], ...] = (
         raw_add("T-1", "10:00", "first task", "s1"),
         raw_add("T-1", "10:01", "second task", "s2"),
@@ -14492,7 +14524,9 @@ def test_line_ends_of_a_windows_checkout() -> None:
     """git's usual setting on Windows (core.autocrlf=true) writes \\r\\n into the
     checkout: that is no change of the ledger. With the kit's .gitattributes git writes
     \\n there too. A line that really changed is still found."""
-    attributes: str = (rk.TEMPLATE_DIR / "gitattributes").read_text(encoding="utf-8")
+    attributes: str = (kit_sync.TEMPLATE_DIR / "gitattributes").read_text(
+        encoding="utf-8"
+    )
     for text, crlf in (("pm/ledger.jsonl merge=union\n", True), (attributes, False)):
         with tempfile.TemporaryDirectory() as d:
             repo: Path = new_repo(Path(d))

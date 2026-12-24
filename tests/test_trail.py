@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for trail.py. Run: python3 -I test_trail.py (prints PASS/FAIL per test).
+"""Tests for git/commits.py. Run: python3 -I test_trail.py (prints PASS/FAIL per test).
 
 Every commit here is a real `git commit` in a throwaway repo; all repos of a run lie
 in one temp folder that the run removes."""
@@ -35,15 +35,21 @@ _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
 assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
-ledger_git: ModuleType = importlib.import_module("research_kit.scripts.ledger.git")
-ledger_store: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
-model: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
+kit_sync: ModuleType = importlib.import_module("research_kit.scripts.kit.sync")
+ledger_git: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.git.reading"
+)
+ledger_store: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.core.store"
+)
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.model")
 if stand.WINDOWS:  # sh, awk and sed are Git's own there
     os.environ["PATH"] = stand.bare_path() + os.pathsep + os.environ["PATH"]
 
 for _var in ledger_git.GIT_LOCAL_ENV:  # the suite may run inside a git hook
     os.environ.pop(_var, None)
-# no config of this computer (a global core.hooksPath), here and in trail.py's calls
+# no config of this computer (a global core.hooksPath), here and in git/commits.py's
+# calls
 os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 os.environ["RK_HARNESS"] = "claude-code"
@@ -54,8 +60,8 @@ OWN_HOOK: str = "#!/bin/sh\necho own\n"
 
 
 def trail() -> ModuleType:
-    """trail.py, loaded in each test: a missing file fails them one by one."""
-    return importlib.import_module("research_kit.scripts.trail")
+    """git/commits.py, loaded in each test: a missing file fails them one by one."""
+    return importlib.import_module("research_kit.scripts.ledger.git.commits")
 
 
 def script(name: str, text: str) -> Path:
@@ -804,7 +810,10 @@ def test_trail_since_of_a_worktree_with_a_tracked_pm_stays_there() -> None:  # T
     with a config there that is not committed or with none at all."""
     for name, text in (("none", None), ("uncommitted", '{"pm": "tracked", "own": 1}')):
         repo: Path = new_repo(f"tracked-{name}", "main", hook=False)
-        assert run(rk.cmd_init, repo, ["software"], "full", "user", "tracked")[0] == 0
+        assert (
+            run(kit_sync.cmd_init, repo, ["software"], "full", "user", "tracked")[0]
+            == 0
+        )
         cfg: Path = repo / "pm/config.json"
         cfg.unlink()  # as a project of an older kit
         git(repo, "add", "-A")
@@ -813,7 +822,7 @@ def test_trail_since_of_a_worktree_with_a_tracked_pm_stays_there() -> None:  # T
             cfg.write_text(text)
         wt: Path = ROOT[0] / f"tracked-{name}-wt"
         git(repo, "worktree", "add", "-q", "-b", "rk-migrate", str(wt))
-        assert run(rk.cmd_sync, wt, True, False)[0] == 0
+        assert run(kit_sync.cmd_sync, wt, True, False)[0] == 0
         assert (cfg.read_text() if cfg.exists() else None) == text, name
         got: dict[str, object] = json.loads((wt / "pm/config.json").read_text())
         assert got.pop("trail_since"), name
@@ -837,38 +846,38 @@ def forget_hook(repo: Path) -> None:
 
 def test_init_and_upgrade_install() -> None:
     repo: Path = new_repo("init", hook=False)
-    code, out = run(rk.cmd_init, repo, ["software"], "light", "user", "local")
+    code, out = run(kit_sync.cmd_init, repo, ["software"], "light", "user", "local")
     assert code == 0 and ".git/hooks/commit-msg" in out.replace(os.sep, "/"), out
     assert trail().hook_state(repo)[0] == "ok"
     assert json.loads((repo / "pm/config.json").read_text())["pm"] == "local"
     forget_hook(repo)
-    code, out = run(rk.cmd_upgrade, repo)
+    code, out = run(kit_sync.cmd_upgrade, repo)
     assert code == 0 and trail().hook_state(repo)[0] == "ok", out
 
 
 def test_sync_installs_with_write() -> None:
     repo: Path = new_repo("sync", hook=False)
-    assert run(rk.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
-    code, out = run(rk.cmd_sync, repo, False, False)
+    assert run(kit_sync.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
+    code, out = run(kit_sync.cmd_sync, repo, False, False)
     assert code == 0 and "up to date" in out and "commit hook" not in out, out
     forget_hook(repo)
-    code, out = run(rk.cmd_sync, repo, False, False)
+    code, out = run(kit_sync.cmd_sync, repo, False, False)
     assert code == 0 and MISSING in out and "up to date" not in out, out
     assert "rerun with --write" in out and not hook_file(repo).exists(), out
-    code, out = run(rk.cmd_sync, repo, True, False)
+    code, out = run(kit_sync.cmd_sync, repo, True, False)
     assert code == 0 and MISSING not in out, out
     assert ".git/hooks/commit-msg" in out.replace(os.sep, "/"), out
     assert trail().hook_state(repo)[0] == "ok"
-    assert "up to date" in run(rk.cmd_sync, repo, True, False)[1]
+    assert "up to date" in run(kit_sync.cmd_sync, repo, True, False)[1]
 
 
 def test_sync_refused_installs_nothing() -> None:
     repo: Path = new_repo("refused", hook=False)
-    assert run(rk.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
+    assert run(kit_sync.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
     forget_hook(repo)
     agents: Path = repo / "AGENTS.md"
     agents.write_text("A line of my own.\n" + agents.read_text())
-    code, out = run(rk.cmd_sync, repo, True, False)
+    code, out = run(kit_sync.cmd_sync, repo, True, False)
     assert code == 2 and not hook_file(repo).exists(), out
 
 
@@ -876,10 +885,10 @@ def test_sync_names_the_line_for_an_own_hook() -> None:
     repo: Path = new_repo("sync-own", hook=False)
     hook_file(repo).parent.mkdir(exist_ok=True)
     hook_file(repo).write_text(OWN_HOOK)
-    out: str = run(rk.cmd_init, repo, ["software"], "full", "user", "local")[1]
+    out: str = run(kit_sync.cmd_init, repo, ["software"], "full", "user", "local")[1]
     assert out.count(trail().CALL) == 1, out
     for write in (False, True):  # nothing rk can do: up to date, and said once
-        out = run(rk.cmd_sync, repo, write, False)[1]
+        out = run(kit_sync.cmd_sync, repo, write, False)[1]
         assert out.count(trail().CALL) == 1 and "up to date" in out, out
     assert hook_file(repo).read_text() == OWN_HOOK
 
@@ -887,10 +896,10 @@ def test_sync_names_the_line_for_an_own_hook() -> None:
 def test_sync_sets_a_missing_trail_since() -> None:
     """A tracked hook (this repo's) is there before rk ever ran in the clone."""
     repo: Path = new_repo("sync-since", hook=False)
-    assert run(rk.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
+    assert run(kit_sync.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
     cfg: Path = repo / "pm/config.json"
     cfg.write_text('{"pm": "local"}')
-    assert run(rk.cmd_sync, repo, True, False)[0] == 0
+    assert run(kit_sync.cmd_sync, repo, True, False)[0] == 0
     assert "trail_since" in json.loads(cfg.read_text())
 
 
@@ -899,7 +908,7 @@ def test_doctor() -> None:
         return run(rk.ledger.cli.main, ["doctor", "--repo", str(repo)])
 
     repo: Path = new_repo("doctor", hook=False)
-    assert run(rk.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
+    assert run(kit_sync.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0
     assert "commit hook" not in doctor()[1]
     forget_hook(repo)
     code, out = doctor()

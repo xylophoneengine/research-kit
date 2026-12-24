@@ -11,8 +11,8 @@ The Python suites import this file and use, besides those,
   bare_env(HOME=...)    a child's environment with nothing of this one
   bare_path(folder...)  its PATH: the folders, git and the system's tools, no rk
   BASH                  the bash that runs the hook launcher
-  forget(name)          rk's module `name` ("story", "ledger.model") is loaded anew
-                        by its next import
+  forget(name)          rk's module `name` ("harness", "ledger.core.model") is loaded
+                        anew by its next import
   put(name, module)     ... or is `module`, a stand-in, from then on
   swapped(name=module)  ... or only inside a `with`
 The .sh suites run the shell lines of `test_stand_in.py sh` (SHELL).
@@ -457,37 +457,37 @@ def test_a_module_is_forgotten_and_replaced_in_both_places() -> None:
         "    return m\n"
         "stand = load('stand', sys.argv[1])\n"
         "load('hook', sys.argv[2])\n"  # it makes the package known
-        "def caps():\n"
-        "    from research_kit.scripts import caps\n"
-        "    return caps\n"
-        "first = caps()\n"
-        "assert caps() is first\n"
-        "assert stand.forget('caps') is first\n"
-        "second = caps()\n"
+        "def harness():\n"
+        "    from research_kit.scripts import harness\n"
+        "    return harness\n"
+        "first = harness()\n"
+        "assert harness() is first\n"
+        "assert stand.forget('harness') is first\n"
+        "second = harness()\n"
         "assert second is not first and second.__file__ == first.__file__\n"
         "fake = types.ModuleType('fake')\n"
-        "assert stand.put('caps', fake) is second and caps() is fake\n"
-        "import research_kit.scripts.caps\n"
-        "assert research_kit.scripts.caps is fake\n"
-        "assert stand.put('caps', first) is fake and caps() is first\n"
-        "with stand.swapped(caps=None):\n"
+        "assert stand.put('harness', fake) is second and harness() is fake\n"
+        "import research_kit.scripts.harness\n"
+        "assert research_kit.scripts.harness is fake\n"
+        "assert stand.put('harness', first) is fake and harness() is first\n"
+        "with stand.swapped(harness=None):\n"
         "    try:\n"
-        "        caps()\n"
+        "        harness()\n"
         "    except ImportError:\n"
         "        pass\n"
         "    else:\n"
         "        raise AssertionError('a missing module was imported')\n"
-        "assert caps() is first\n"
-        "stand.forget('caps')\n"
-        "with stand.swapped(caps=fake):\n"
-        "    assert caps() is fake\n"
-        "assert caps() not in (fake, first)\n"  # there was none: read anew
+        "assert harness() is first\n"
+        "stand.forget('harness')\n"
+        "with stand.swapped(harness=fake):\n"
+        "    assert harness() is fake\n"
+        "assert harness() not in (fake, first)\n"  # there was none: read anew
         "def model():\n"  # a module in a folder of its own
-        "    from research_kit.scripts.ledger import model\n"
+        "    from research_kit.scripts.ledger.core import model\n"
         "    return model\n"
         "first = model()\n"
-        "assert stand.forget('ledger.model') is first and model() is not first\n"
-        "stand.put('ledger.model', fake)\n"
+        "assert stand.forget('ledger.core.model') is first and model() is not first\n"
+        "stand.put('ledger.core.model', fake)\n"
         "assert model() is fake\n"
     )
     p: subprocess.CompletedProcess[str] = _run(

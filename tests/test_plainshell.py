@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import test_stand_in as stand  # noqa: E402
 
 PKG: Path = stand.PKG
+PLAIN: Path = stand.REPO / "scripts" / "plainshell.py"
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_plainshell-"))
 
 
@@ -38,8 +39,8 @@ def _load(name: str, file: str) -> ModuleType:
     return mod
 
 
-ps: ModuleType = _load("plainshell_t", "plainshell.py")  # makes the package known
-guide: ModuleType = importlib.import_module("research_kit.scripts.guide")
+ps: ModuleType = _load("plainshell_t", str(PLAIN))  # makes the package known
+guide: ModuleType = importlib.import_module("research_kit.scripts.agents.guide")
 
 
 def run(script: Path, *args: str) -> tuple[int, str]:
@@ -56,7 +57,10 @@ def run(script: Path, *args: str) -> tuple[int, str]:
 
 def copy_pkg() -> Path:
     """A copy of research_kit/ to plant hits in (its own rk and plainshell run)."""
-    dst: Path = Path(tempfile.mkdtemp(dir=TMP)) / "research_kit"
+    root: Path = Path(tempfile.mkdtemp(dir=TMP))
+    dst: Path = root / "src" / "research_kit"
+    (root / "scripts").mkdir()
+    shutil.copy(PLAIN, root / "scripts")
     shutil.copytree(PKG, dst, ignore=shutil.ignore_patterns(
         "ui", "scenarios", "__pycache__", "node_modules", "test_*", "test-*"
     ))
@@ -146,7 +150,7 @@ def test_hits_carry_line_numbers_in_order() -> None:
 
 
 def test_scan_passes_on_this_tree() -> None:
-    rc, out = run(stand.SCRIPTS / "plainshell.py", "scan")
+    rc, out = run(PLAIN, "scan")
     assert rc == 0 and out.strip() == "plain-shell scan: ok", out
 
 
@@ -182,7 +186,7 @@ def test_scan_fails_on_a_planted_hit() -> None:
         + "<!-- rk:for claude-code -->\nOnly here: SendMessage.\n<!-- /rk:for -->\n",
         encoding="utf-8",
     )
-    rc, out = run(pkg / "scripts" / "plainshell.py", "scan")
+    rc, out = run(pkg.parents[1] / "scripts" / "plainshell.py", "scan")
     assert rc == 1, out
     hits: list[str] = out.splitlines()
     assert "plain-shell scan: template/AGENTS.md:4: AskUserQuestion" in hits, out
@@ -203,7 +207,7 @@ def test_scan_fails_on_a_planted_hit() -> None:
         + "<!-- rk:for none -->\nOnly none: apply_patch.\n<!-- /rk:for -->\n",
         encoding="utf-8",
     )
-    rc, out = run(pkg / "scripts" / "plainshell.py", "scan")
+    rc, out = run(pkg.parents[1] / "scripts" / "plainshell.py", "scan")
     vibe: list[str] = [h for h in out.splitlines() if "waste --for vibe:" in h]
     assert any(h.endswith(": apply_patch") for h in vibe), out
     assert any(h.endswith(": sessionID") for h in vibe), out
@@ -214,7 +218,7 @@ def test_scan_fails_on_a_planted_hit() -> None:
 
 
 def test_scenario_passes_on_this_tree() -> None:
-    rc, out = run(stand.SCRIPTS / "plainshell.py", "scenario")
+    rc, out = run(PLAIN, "scenario")
     assert rc == 0 and out.strip() == "plain-shell scenario (RK_HARNESS=none): ok", out
 
 
@@ -224,7 +228,7 @@ def test_scenario_fails_when_a_guard_is_enforced_under_none() -> None:
     data: dict[str, dict[str, dict[str, object]]] = json.loads(f.read_text())
     data["guards"]["delete"]["event"] = "pre-tool"
     f.write_text(json.dumps(data), encoding="utf-8")
-    rc, out = run(pkg / "scripts" / "plainshell.py", "scenario")
+    rc, out = run(pkg.parents[1] / "scripts" / "plainshell.py", "scenario")
     assert rc == 1 and "plain-shell scenario: rk caps: want 5 advisory" in out, out
 
 
@@ -232,7 +236,7 @@ def test_scenario_fails_when_a_guard_is_enforced_under_none() -> None:
 
 
 def test_size_holds_for_every_setup_and_names_the_one_over() -> None:
-    rc, out = run(stand.SCRIPTS / "plainshell.py", "size")
+    rc, out = run(PLAIN, "size")
     assert rc == 0 and out.strip() == "plain-shell size: ok", out
     core: Path = copy_pkg() / "template" / "AGENTS.md"
     text: str = core.read_text(encoding="utf-8")
@@ -241,7 +245,7 @@ def test_size_holds_for_every_setup_and_names_the_one_over() -> None:
         "\n## Project appendix",
         f"\n<!-- rk:when integrator local -->\n{pad}\n<!-- /rk:when -->\n"
         "\n## Project appendix", 1), encoding="utf-8")
-    rc, out = run(core.parents[1] / "scripts" / "plainshell.py", "size")
+    rc, out = run(core.parents[3] / "scripts" / "plainshell.py", "size")
     lines: list[str] = out.splitlines()
     assert rc == 1 and len(lines) == 2, out  # full and light, no other setup
     for line, mode in zip(lines, ("full", "light")):
@@ -251,9 +255,9 @@ def test_size_holds_for_every_setup_and_names_the_one_over() -> None:
 
 
 def test_usage() -> None:
-    rc, out = run(stand.SCRIPTS / "plainshell.py")
+    rc, out = run(PLAIN)
     assert rc == 2 and "usage: plainshell.py scan | scenario | size" in out, out
-    rc, out = run(stand.SCRIPTS / "plainshell.py", "scan", "extra")
+    rc, out = run(PLAIN, "scan", "extra")
     assert rc == 2, out
 
 

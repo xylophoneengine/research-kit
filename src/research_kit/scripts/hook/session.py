@@ -38,7 +38,8 @@ COMPACT_RE: re.Pattern[str] = re.compile(
     re.I,
 )
 WALK_TIME: float = 2.0  # seconds _files looks through a project without pm/
-# recall.KIT_CALL's copy: a prompt that starts a skill of the kit, in any tool's form
+# search.lookup.KIT_CALL's copy: a prompt that starts a skill of the kit, in any tool's
+# form
 KIT_CALL: re.Pattern[str] = re.compile(
     r"[/@$](?:research-kit:)?(?:rk(?:-[a-z]+)*|research-kit|s-comp"
     r"|surviving-compaction|browser|team|waste|zotero)(?!\S)"
@@ -233,7 +234,7 @@ def _note_session(
     same one, or none, writes nothing (a resume); a new one a new line (a teammate's
     at its stop). `once` (a tool call): an existing marker ends it, one stat, before
     any other file is read. The file is the one rk stage-sessions reads: the main
-    checkout's when it holds the ledger (ledger.model.find_repo, also over a worktree's
+    checkout's when it holds the ledger (core.model.find_repo, also over a worktree's
     own pm/), else `_pm_root`'s. A failure is one line on stderr, never the hook's. A
     teammate that finds no ledger or fails gets a marker with "off" (DB-267): its later
     calls stop there, so it looks for the repo once and prints once. A lead tries again

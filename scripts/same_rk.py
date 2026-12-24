@@ -27,8 +27,9 @@ help    `--help` of rk and of each command
 replay  the commands of same_rk_commands.txt: output, error text and exit code of each,
         at the end every file they left
 hooks   every input of the four fixture files (and a few made here), per harness:
-        the answer, the rk modules loaded (by file name), sys.path, and at the end
-        the files left, those in its TMPDIR too
+        the answer, the rk modules loaded (by file name; files that hold only
+        values are not counted), sys.path, and at the end the files left, those in
+        its TMPDIR too
 moved   the text of every function, class head, module value and other module-level
         statement, found by name wherever it lives now (a name that several modules
         have: within its module), every changed line; a module loaded by one of rk's
@@ -101,9 +102,13 @@ sys.argv = [target, *sys.argv[4:]]
 
 def report() -> None:
     files = (getattr(m, "__file__", None) for m in list(sys.modules.values()))
-    paths = [f[:-3].split(os.sep)[-2:] for f in files if f and f.startswith(root)]
+    top = os.path.join(root, "research_kit", "scripts")
+    paths = [os.path.relpath(f, top)[:-3].split(os.sep)
+             for f in files if f and f.startswith(root)]
     with open(out, "w", encoding="utf-8") as fh:
-        found = sorted({"/".join(p) for p in paths if p[-1] != "__init__"})
+        found = sorted(
+            {"/".join(p) for p in paths if p[-1] not in ("__init__", "constants")}
+        )
         json.dump({"rk modules": found, "sys.path": sys.path}, fh)
 
 
@@ -178,58 +183,115 @@ def copy_tree(dest: Path) -> None:
 
 # rk's folders of modules and the entry file of each. They were flat files before T-677
 FOLDERS: dict[str, str] = {"ledger": "cli", "hook": "main"}
+# a file that went on into another folder or name is read as the one it was
+MOVED: dict[str, str] = {
+    "harness": "caps",
+    "agents/guide": "guide",
+    "agents/sandbox": "sandbox",
+    "agents/browser": "browser",
+    "agents/brief": "taskbrief",
+    "ledger/search/lookup": "recall",
+    "ledger/search/index": "rkindex",
+    "ledger/search/semantic": "semantic",
+    "ledger/search/vectors": "vectors",
+    "ledger/story/story": "story",
+    "ledger/viewer/server": "ui",
+    "ledger/viewer/notes": "notes",
+    "ledger/git/commits": "trail",
+    "hook/start_text": "session",
+    "hook/guard/calls": "hook/files",
+    "hook/guard/shell": "hook/shell",
+    "hook/guard/delete": "hook/delete",
+    "hook/guard/team": "hook/team",
+    "ledger/core/model": "ledger/model",
+    "ledger/core/store": "ledger/store",
+    "ledger/core/status": "ledger/status",
+    "ledger/core/config": "ledger/rules",
+    "ledger/core/clashes": "ledger/numbers",
+    "ledger/core/merge": "ledger/mend",
+    "ledger/entry_ops/add": "ledger/add",
+    "ledger/entry_ops/importing": "ledger/importing",
+    "ledger/entry_ops/changes": "ledger/changes",
+    "ledger/entry_ops/decisions": "ledger/decisions",
+    "ledger/stage_ops/opening": "ledger/stages",
+    "ledger/stage_ops/closing": "ledger/stage_close",
+    "ledger/stage_ops/record": "ledger/record",
+    "ledger/stage_ops/sessions": "ledger/sessions",
+    "ledger/git/reading": "ledger/git",
+    "ledger/git/files": "ledger/refs",
+    "ledger/git/teardown": "ledger/teardown",
+    "ledger/show/views": "ledger/views",
+    "ledger/show/doctor": "ledger/checks",
+}
 
 
 def flat_stem(path: str) -> str:
     """The flat name of a module given as folder/stem: "ledger/store" is ledger_store,
     "ledger/cli" is ledger, "scripts/rk" is rk."""
-    folder, _, stem = path.rpartition("/")
+    folder, _, stem = MOVED.get(path, path).rpartition("/")
     if folder not in FOLDERS:
         return stem
     return folder if stem == FOLDERS[folder] else f"{folder}_{stem}"
 
 
 def flat_text(text: str, modules: set[str]) -> str:
-    """`text` with each of `modules` ("ledger/store") named by its flat name: where it
-    is imported, in research_kit.scripts.ledger.store, "ledger/store.py", "ledger" /
-    "store.py" and "ledger.store". No line is added or goes."""
+    """`text` with each of `modules` ("ledger/core/store") named by its flat name:
+    where it is imported, in research_kit.scripts.ledger.core.store,
+    "ledger/core/store.py", "ledger" / "core" / "store.py" and "ledger.core.store". No
+    line is added or goes."""
+    folders: list[str] = sorted(
+        {m.rpartition("/")[0] for m in modules if "/" in m}, key=len, reverse=True
+    )
+
+    def any_of(sep: str) -> str:
+        return "(" + "|".join(re.escape(f.replace("/", sep)) for f in folders) + ")"
+
+    def flat(folder: str, stem: str) -> str:
+        path: str = re.sub(r'\.|" / "', "/", folder) + f"/{stem}"
+        return flat_stem(path) if path in modules else ""
 
     def imported(m: re.Match[str]) -> str:
         return "from research_kit.scripts import " + re.sub(
             r"(\w+)( as \w+)?",
-            lambda n: flat_stem(f"{m[1]}/{n[1]}") + (n[2] or f" as {n[1]}"), m[2],
+            lambda n: (flat(m[1], n[1]) + (n[2] or f" as {n[1]}"))
+            if flat(m[1], n[1]) else n[0],
+            m[2],
         )
 
     def named(m: re.Match[str]) -> str:
-        path: str = f"{m[2]}/{m[3]}"
-        return f"{m[1]}{flat_stem(path)}{m[4]}" if path in modules else m[0]
+        new: str = flat(m[2], m[3])
+        return f"{m[1]}{new}{m[4]}" if new else m[0]
 
-    folder: str = f"({'|'.join(FOLDERS)})"
+    dots: str = any_of(".")
     text = re.sub(
-        rf"from research_kit\.scripts\.{folder} import (\([\w\s,]+\)|\w[\w, ]*)",
+        rf"from research_kit\.scripts\.{dots} import (\([\w\s,]+\)|\w[\w, ]*)",
         imported, text,
     )
     for pattern in (
-        rf"(research_kit\.scripts\.){folder}\.(\w+)()", rf"(\b){folder}/(\w+)(\.py\b)",
-        rf'("){folder}" / "(\w+)(\.py")', rf'("){folder}\.(\w+)(")',
+        rf"(research_kit\.scripts\.){dots}\.(\w+)()",
+        rf"(\b){any_of('/')}/(\w+)(\.py\b)",
+        rf'("){any_of(chr(34) + " / " + chr(34))}" / "(\w+)(\.py")',
+        rf'("){dots}\.(\w+)(")',
     ):
         text = re.sub(pattern, named, text)
     return text
 
 
 def flat_copy(tree: Path, dest: Path) -> Path:
-    """A copy of `tree` in `dest` to be read, not run: the modules of FOLDERS are flat
-    files, and every program and test names them so. A tree without such folders is
-    returned as it is."""
+    """A copy of `tree` in `dest` to be read, not run: the modules in folders (and
+    those of MOVED) are flat files under their old names, and every program and test
+    names them so. A tree without such folders is returned as it is."""
+    top: Path = tree / SCRIPTS
     modules: set[str] = {
-        f"{d}/{p.stem}" for d in FOLDERS for p in (tree / SCRIPTS / d).glob("*.py")
-        if p.stem != "__init__"
+        m for p in top.rglob("*.py")
+        for m in [p.relative_to(top).with_suffix("").as_posix()]
+        if p.stem != "__init__" and ("/" in m or m in MOVED)
     }
-    if not modules:
+    if not any("/" in m for m in modules):
         return tree
-    for top in TOPS:
-        if (tree / top).is_dir():
-            shutil.copytree(tree / top, dest / top, ignore=SKIP)
+    for d in TOPS:
+        if (tree / d).is_dir():
+            shutil.copytree(tree / d, dest / d, ignore=SKIP)
     for m in modules:
         (dest / SCRIPTS / f"{m}.py").rename(dest / SCRIPTS / f"{flat_stem(m)}.py")
     for p in dest.rglob("*"):
@@ -793,6 +855,10 @@ def module_aliases(trees: list[Path]) -> dict[str, str]:
                         a.asname: a.name for a in node.names
                         if a.asname and node.module == "research_kit.scripts"
                     })
+        out.update({
+            p.parent.name: p.parent.name for p in files
+            if p.name == "__init__.py" and p.parent.name != "scripts"
+        })
     return out
 
 

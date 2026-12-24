@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for rkindex.py: the derived SQLite index of pm/ledger.jsonl (schema,
+"""Tests for search/index.py: the derived SQLite index of pm/ledger.jsonl (schema,
 rebuild, sync, ranked search on both backends, file and related lookups, the
 per-session shown table). Every test points RK_INDEX_DIR at a temp dir.
 Run: python3 -I test_rkindex.py (prints PASS/FAIL per test)."""
@@ -58,9 +58,13 @@ def _load(name: str, file: str) -> ModuleType:
 
 
 _load("rk", "rk.py")  # it makes the package research_kit known
-model: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
-ledger_store: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
-rkindex: ModuleType = importlib.import_module("research_kit.scripts.rkindex")
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.model")
+ledger_store: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.core.store"
+)
+rkindex: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.index"
+)
 
 S1: str = "sess-one"
 S2: str = "sess-two"
@@ -1633,8 +1637,8 @@ FRESH_PROBE: str = """
 import builtins, io, os, sys
 from pathlib import Path
 repo = Path(sys.argv[1])
-sys.path.insert(0, str(Path(sys.argv[2]).parents[2]))
-from research_kit.scripts import rkindex as mod
+sys.path.insert(0, str(Path(sys.argv[2]).parents[4]))
+from research_kit.scripts.ledger.search import index as mod
 target = os.path.realpath(repo / "pm" / "ledger.jsonl")
 def guarded(real):
     def call(file, *a, **k):
@@ -1650,7 +1654,10 @@ assert [h.id for h in mod.search(con, "splitting the ledgers")][:1] == ["D-2"]
 assert [h.id for h in mod.about_file(con, "src/a.py")][:1] == ["D-2"]
 assert mod.sync(con, repo) == "fresh"
 assert not mod.is_memory(con)
-loaded = [m for m in sys.modules if m.startswith("research_kit.scripts.ledger.")]
+loaded = [  # a folder may be there, a file of it not
+    n for n, m in sys.modules.items() if m is not mod
+    and n.startswith("research_kit.scripts.ledger.") and not hasattr(m, "__path__")
+]
 assert not loaded, loaded
 print("fresh ok")
 """
@@ -1664,7 +1671,7 @@ def test_fresh_query_skips_ledger() -> None:
         rkindex.open_index(repo).close()
         argv: list[str] = [
             sys.executable, "-I", "-c", FRESH_PROBE, str(repo),
-            str(stand.SCRIPTS / "rkindex.py"),
+            str(stand.SCRIPTS / "ledger" / "search" / "index.py"),
         ]
         r: subprocess.CompletedProcess[str] = subprocess.run(
             argv, capture_output=True, text=True

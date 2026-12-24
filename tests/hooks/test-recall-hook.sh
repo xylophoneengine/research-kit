@@ -33,7 +33,7 @@ export CLAUDE_CONFIG_DIR="$(mktemp -d)"  # D-313: never the user's installed_plu
 # the core's scripts, plus recall.py that echoes what it got; RK_BIN runs this copy
 P0="$(mktemp -d)"; P="$P0/plugins/research-kit"; mkdir -p "$P" "$P0/src/research_kit"
 cp -R "$SCRIPTS" "$P0/src/research_kit/scripts"
-S="$P0/src/research_kit/scripts/recall.py"
+S="$P0/src/research_kit/scripts/ledger/search/lookup.py"
 # it waits long for a slow recall, git or ps (PATIENT); a row about such a limit sets REAL_LIMITS=1
 RK_BIN="$P0/rk$X"; export RK_BIN
 printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "$P0/src/research_kit/scripts/rk.py" > "$RK_BIN"; runnable "$RK_BIN"

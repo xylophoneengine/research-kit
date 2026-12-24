@@ -18,6 +18,7 @@ pat@example.invalid
 # its handler entry in ledger/cli.py and a hook test's expected text (a fake sid8).
 token": _cmd_token
 token": sessions
+token": stage_ops
 token: ffffffff
 # Geist web fonts (OFL) bundled with the ledger browser UI; compressed binary.
 # The first path is where 47bb9eb added them (scanned by --all), the second where

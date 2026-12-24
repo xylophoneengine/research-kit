@@ -34,10 +34,10 @@ RK: Path = stand.SCRIPTS / "rk.py"
 _spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk", RK)
 assert _spec is not None and _spec.loader is not None
 _spec.loader.exec_module(importlib.util.module_from_spec(_spec))
-browser: ModuleType = importlib.import_module("research_kit.scripts.browser")
-hook_team: ModuleType = importlib.import_module("research_kit.scripts.hook.team")
-store: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
-model: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
+browser: ModuleType = importlib.import_module("research_kit.scripts.agents.browser")
+hook_team: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.team")
+store: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.store")
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.model")
 
 TMP: Path = Path(tempfile.mkdtemp(prefix="test_browser-")).resolve()
 OUTSIDE: Path = Path(os.environ.get("SYSTEMROOT", "/usr"))  # no temp folder

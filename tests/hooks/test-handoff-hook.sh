@@ -187,12 +187,14 @@ grep -q "fresh in main" <<<"$(cd "$M/sub" && python3 -I "$RK" list)" ||
   { echo "FAIL submodule setup: rk cannot see the parent ledger (the test would prove nothing)"; fail=1; }
 out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" start)"; lacks submodule-local "fresh in main" "$out"
 out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" post)"; lacks submodule-local-post "fresh in main" "$out"
-# stub rk: the real session.py composes the start block (I4) from a stub doctor --start
+# stub rk: the real start_text.py composes the start block (I4) from a stub
+# doctor --start
 # (doctor.txt, exit code doctor.rc) and a stub list, so the cut at 3 lines is testable;
-# ledger/ finds the repo; no recall.py next to them: no session block. session.py comes
+# ledger/ finds the repo; lookup.py is moved away: no session block. start_text.py comes
 # by its import once rk.py is loaded, from a folder of the name it has in the package
-PS="$(mktemp -d)/scripts"; mkdir "$PS"; cp -R "$(dirname "$RK")/session.py" "$(dirname "$RK")/ledger" \
+PS="$(mktemp -d)/scripts"; mkdir "$PS"; cp -R "$(dirname "$RK")/ledger" \
   "$(dirname "$RK")/hook" "$(dirname "$RK")/constants.py" "$RK" "$PS/"
+mv "$PS/ledger/search/lookup.py" "$PS/lookup.off"
 cat > "$PS/stub.py" <<'EOF'
 import importlib.util
 import sys
@@ -220,8 +222,8 @@ if a[:1] == ["session-start"]:
     spec = importlib.util.spec_from_file_location("rk_stub_main", here / "rk.py")
     rk = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rk)
-    from research_kit.scripts import session
-    sys.exit(session.main(a, run))
+    from research_kit.scripts.hook import start_text
+    sys.exit(start_text.main(a, run))
 EOF
 printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$PS/stub.py" > "$PS/rk$X"; runnable "$PS/rk$X"
 printf '%s\n' "kit 0.9.0 (stub)" "AGENTS.md 2026-11-01a, kit 2026-11-13e: run /rk-sync" \

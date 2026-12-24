@@ -62,6 +62,7 @@ if not __package__:
     sys.modules.setdefault("research_kit", _kit)
 
 from research_kit.scripts import constants, hook
+from research_kit.scripts.hook import guard
 
 
 def _vibe_main(event: str) -> int:
@@ -221,11 +222,12 @@ def _crashed(error: Exception, event: str) -> int:
 
     traceback.print_exception(type(error), error, error.__traceback__)
     # the last place in a hook file says more than the one in a library it called
-    place: traceback.FrameSummary = [
-        f for f in traceback.extract_tb(error.__traceback__)
-        if os.path.basename(os.path.dirname(f.filename)) == "hook"
+    hooks: re.Pattern[str] = re.compile(r"[/\\](hook(?:[/\\]guard)?[/\\][^/\\]+)$")
+    place, at = [
+        (f, m[1]) for f in traceback.extract_tb(error.__traceback__)
+        for m in [hooks.search(f.filename)] if m
     ][-1]
-    file: str = f"hook/{os.path.basename(place.filename)}"
+    file: str = at.replace("\\", "/")
     print(f"{type(error).__name__} in {place.name}, {file} line {place.lineno}")
     if event != "pre-tool":
         return CRASHED
@@ -266,7 +268,7 @@ def _stays_refused() -> bool:
     return any(
         CRASH_WORDS.search(t)
         or any(
-            hook.shell._hit(a, t) and hook.shell._hit(b, t)
+            guard.shell._hit(a, t) and guard.shell._hit(b, t)
             for a, b in hook.constants.PS_PAIRS
         )
         for t in (text, bare)
@@ -290,18 +292,18 @@ def _pre_tool(data: dict[str, object] | None) -> int:
         tool == "opencode_worktree_remove"
         or hook.constants.AUTOMATION_RE.fullmatch(tool)
     ):
-        return hook.files.opencode_codemode_guard(data)
+        return guard.calls.opencode_codemode_guard(data)
     if tool in LEDGER_TOOLS:
-        return hook.files.ledger_guard(data)
+        return guard.calls.ledger_guard(data)
     if tool == "process.write" and data is not None and hook.base._vibe():
         return hook.vibe._vibe_write_guard(data)
     if tool == "apply_patch":
-        return hook.files.guard_patch(data)
+        return guard.calls.guard_patch(data)
     if tool == "patch":
-        return hook.files.opencode_patch_guard(data)
+        return guard.calls.opencode_patch_guard(data)
     if tool in hook.constants.CODEX_TEAM_TOOLS:
-        return hook.files.codex_team_guard(data)
-    return hook.files.guard_delete(data) if tool in SHELL_TOOLS else 0
+        return guard.calls.codex_team_guard(data)
+    return guard.calls.guard_delete(data) if tool in SHELL_TOOLS else 0
 
 
 def _dispatch(event: str) -> int:

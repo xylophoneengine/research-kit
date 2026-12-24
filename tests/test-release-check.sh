@@ -327,7 +327,7 @@ ps_stub() { # <exit of scenario> <exit of scan> [<exit of size>]: a plainshell.p
     'sys.exit(rc)'
 }
 branch coreonly
-put "$PSDIR/plainshell.py" "$(ps_stub 0 0)"
+put "scripts/plainshell.py" "$(ps_stub 0 0)"
 commit src/research_kit/scripts/rk.py '# core' 'core: change, no bump'
 expect 1 'FAIL adapters/plugin changed .* version 0.1.0' 'core-only change without bump' gate
 bump 0.1.1
@@ -340,7 +340,7 @@ for ps in '1 0:scenario' '0 1:scan' '0 0 1:size'; do
   branch "ps-${ps#*:}"
   bump 0.1.1
   put "$PSDIR/rk.py" '# core'
-  commit "$PSDIR/plainshell.py" "$(ps_stub ${ps%:*})" "core: plain-shell ${ps#*:} fails"
+  commit "scripts/plainshell.py" "$(ps_stub ${ps%:*})" "core: plain-shell ${ps#*:} fails"
   expect 1 "FAIL plain-shell ${ps#*:} \\(above\\)" "a failing plain-shell ${ps#*:} fails the gate" gate
   expect 1 "release_check: plain-shell ${ps#*:}: template/AGENTS.md:4: SendMessage" \
     "the gate shows what the plain-shell ${ps#*:} found" gate
@@ -348,10 +348,10 @@ done
 branch ps-export # the proof runs on the tip's export, not the working tree
 bump 0.1.1
 put "$PSDIR/rk.py" '# core'
-commit "$PSDIR/plainshell.py" "$(ps_stub 0 0)" 'core: plain-shell proof passes'
-printf '%s\n' "$(ps_stub 1 1)" >"$PSDIR/plainshell.py"
+commit "scripts/plainshell.py" "$(ps_stub 0 0)" 'core: plain-shell proof passes'
+printf '%s\n' "$(ps_stub 1 1)" >"scripts/plainshell.py"
 expect 0 'release_check: plain-shell scan: ok' 'a dirty working tree does not change the proof' fgate
-git checkout -q -- "$PSDIR/plainshell.py"
+git checkout -q -- "scripts/plainshell.py"
 branch pyproj # the root pyproject.toml defines the installed package
 commit pyproject.toml '[project]' 'package: pyproject, no bump'
 expect 1 'FAIL adapters/plugin changed .* version 0.1.0' 'pyproject change without bump' gate
@@ -484,14 +484,14 @@ corepath() { # <file> <text> <name>
   expect 1 "^$1:1:" "core path in $3" gate
 }
 corepath adapters/plugin/hooks/guard-delete.sh 'python3 -I "$P/scripts/rk.py" list' 'a hook'
-corepath adapters/plugin/hooks/hooks.json '"command": "python3 scripts/recall.py"' 'hooks.json'
-corepath adapters/plugin/hooks/codex-hooks.json '"command": "python3 scripts/recall.py"' 'codex-hooks.json'
+corepath adapters/plugin/hooks/hooks.json '"command": "python3 scripts/ledger/search/lookup.py"' 'hooks.json'
+corepath adapters/plugin/hooks/codex-hooks.json '"command": "python3 scripts/ledger/search/lookup.py"' 'codex-hooks.json'
 corepath adapters/plugin/skills/rk-doctor/SKILL.md 'run rk.py doctor' 'a skill the user starts'
 corepath adapters/plugin/skills/team/SKILL.md 'python3 -I ".../rk.py" list' 'a skill'
-corepath "$TPL/kinds/paper.md" 'run skills/research-kit/scripts/recall.py' 'the template'
+corepath "$TPL/kinds/paper.md" 'run skills/research-kit/scripts/ledger/search/lookup.py' 'the template'
 corepath README.md 'run rk.py' 'the README'
 corepath guide/install.md 'run rk.py' 'a guide page'
-corepath adapters/plugin/hooks/loader.py 'return _core() / "recall.py"' 'a by-path loader'
+corepath adapters/plugin/hooks/loader.py 'return _core() / "lookup.py"' 'a by-path loader'
 # 0.3.2: the hook module and session.py are core modules too
 corepath adapters/plugin/hooks/rk-hook.sh 'python3 "$C/hook.py" pre-tool' 'the launcher'
 corepath adapters/plugin/hooks/rk-hook.sh 'python3 "$C/hook/main.py" pre-tool' 'the launcher, a file of hook/'

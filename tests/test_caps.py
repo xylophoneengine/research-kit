@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for caps.py (rk caps, the verb line) and the capability files in adapters/.
+"""Tests for harness.py (rk caps, the verb line) and the capability files in adapters/.
 Run: python3 -I test_caps.py (PASS/FAIL per test).
 
 Every process that runs rk gets a clean environment: no RK_HARNESS, no
@@ -47,7 +47,7 @@ def load(name: str, file: str) -> ModuleType:
 
 
 load("rk", "rk.py")  # makes the package research_kit known
-caps: ModuleType = load("caps_t", "caps.py")
+caps: ModuleType = load("caps_t", "harness.py")
 kit_const: ModuleType = importlib.import_module("research_kit.scripts.constants")
 
 

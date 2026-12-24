@@ -74,11 +74,11 @@ def load(name: str, file: str) -> ModuleType:
 
 
 hook_mod: ModuleType = load("hook_t", "hook/main.py")
-delete: ModuleType = importlib.import_module("research_kit.scripts.hook.delete")
-files: ModuleType = importlib.import_module("research_kit.scripts.hook.files")
+delete: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.delete")
+files: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.calls")
 hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
 hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
-team: ModuleType = importlib.import_module("research_kit.scripts.hook.team")
+team: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.team")
 hook_const: ModuleType = importlib.import_module("research_kit.scripts.hook.constants")
 BASH: str = stand.BASH
 

@@ -49,8 +49,12 @@ def _load(name: str, file: str) -> ModuleType:
 
 th: ModuleType = _load("test_rkindex", "test_rkindex.py")  # fixture, repo_dir
 rkindex: ModuleType = th.rkindex
-vectors: ModuleType = importlib.import_module("research_kit.scripts.vectors")
-recall: ModuleType = importlib.import_module("research_kit.scripts.recall")
+vectors: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.vectors"
+)
+recall: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.search.lookup"
+)
 
 MODEL: str = "leaf-ir-int8@abcd1234"
 DIM: int = 4
@@ -112,7 +116,7 @@ def semantic_on(
     old_load: object = vectors.load
     vectors.load = load
     try:
-        with stand.swapped(semantic=stub):
+        with stand.swapped(**{"ledger.search.semantic": stub}):
             yield
     finally:
         vectors.load = old_load
@@ -336,10 +340,11 @@ def test_index_loads_nothing() -> None:
         "import importlib.util, sys\n"
         "s = importlib.util.spec_from_file_location('rk', sys.argv[1])\n"
         "rk = importlib.util.module_from_spec(s); s.loader.exec_module(rk)\n"
-        "from research_kit.scripts import recall as m\n"
+        "from research_kit.scripts.ledger.search import lookup as m\n"
         "for act in ('status', 'rebuild'):\n"
         "    assert m.main(['index', act, '--repo', sys.argv[2]]) == 0\n"
-        "names = ('research_kit.scripts.vectors', 'research_kit.scripts.semantic',\n"
+        "names = ('research_kit.scripts.ledger.search.vectors', "
+        "'research_kit.scripts.ledger.search.semantic',\n"
         "         'onnxruntime', 'tokenizers', 'numpy')\n"
         "print('loaded:', [n for n in names if n in sys.modules])\n"
     )
@@ -396,7 +401,9 @@ def test_real_model_cosines() -> None:  # DB-207, blind12 F7
     finds the packages and the model folder (RK_MODEL_DIR, else the per-machine
     folder: `rk semantic on` puts it there). The cosines are measured values of
     the pinned model (int8 ONNX, CPU), allowed 1e-3 of drift."""
-    sem: ModuleType = importlib.import_module("research_kit.scripts.semantic")
+    sem: ModuleType = importlib.import_module(
+        "research_kit.scripts.ledger.search.semantic"
+    )
     folder: Path | None
     why: str
     folder, why = sem.ready(sem.DEFAULT)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for story.py (rk story). Run: python3 -I test_story.py (PASS/FAIL per test).
 
-The story reads the derived index (rkindex.py), so every test builds a temp repo
+The story reads the derived index (search/index.py), so every test builds a temp repo
 from an invented ledger and points RK_INDEX_DIR at a temp dir."""
 
 from __future__ import annotations
@@ -45,8 +45,11 @@ def load(name: str, file: str) -> ModuleType:
     return mod
 
 
-story: ModuleType = load("story", "story.py")
-ledger_git: ModuleType = load("ledger.git", "ledger/git.py")
+story: ModuleType = load("ledger.story.story", "ledger/story/story.py")
+trace_mod: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.story.trace"
+)
+ledger_git: ModuleType = load("ledger.git.reading", "ledger/git/reading.py")
 kit_const: ModuleType = importlib.import_module("research_kit.scripts.constants")
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)  # hermetic: no claims
 os.environ.pop("RK_SESSION_ID", None)  # read first by the core (arch1-r6 I6)
@@ -180,7 +183,7 @@ def fixture(lines: list[str] | None = None) -> Iterator[tuple[Path, Any]]:
     """A temp repo and an open index on it (RK_INDEX_DIR in the temp dir)."""
     with tmpdir() as tmp, env(RK_INDEX_DIR=str(tmp / "idx")):
         repo: Path = mk_repo(tmp, ledger_lines() if lines is None else lines)
-        rkindex: ModuleType = load("rkindex", "rkindex.py")
+        rkindex: ModuleType = load("ledger.search.index", "ledger/search/index.py")
         con: Any = rkindex.open_index(repo)
         try:
             yield repo, con
@@ -244,7 +247,7 @@ def test_the_story_goes_by_time() -> None:  # D-655
         pulled: list[str] = lines[:1] + lines[cut:] + lines[1:cut]
         assert make(pulled) == want, cut
         with fixture(lines) as (_, one), fixture(pulled) as (_, two):
-            assert story.trace(one, "D-1") == story.trace(two, "D-1"), cut
+            assert trace_mod.trace(one, "D-1") == trace_mod.trace(two, "D-1"), cut
 
 
 def test_an_event_is_no_decision() -> None:  # D-641: rk set --type keeps the id
@@ -769,7 +772,7 @@ def test_pin_and_milestone_from_the_real_flags() -> None:
         rk("add", "decision", "something else", "--owner", "user", "--desc", "d", *why)
         rk("add", "task", "ship it", "--note", "n", "--desc", "d")
         rk("set", "T-1", "--milestone", "0.9.0")
-        rkindex: ModuleType = load("rkindex", "rkindex.py")
+        rkindex: ModuleType = load("ledger.search.index", "ledger/search/index.py")
         con: Any = rkindex.open_index(repo)
         try:
             s: dict[str, Any] = story.build(con)
@@ -955,8 +958,8 @@ def test_trace_path_one_commit_printed_once() -> None:
             files=[other]),
     ]
     with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = story.trace(con, "src/x.py")
-        text: str = story.render_trace(tr)
+        tr: dict[str, Any] = trace_mod.trace(con, "src/x.py")
+        text: str = trace_mod.render_trace(tr)
     assert [n["id"] for n in tr["nodes"] if n["depth"] == 1] == [
         "T-4", "T-3", "T-2", "T-1"], tr["nodes"]  # the data keeps every entry
     changed: list[str] = [ln for ln in text.splitlines() if "CHANGED BY" in ln]
@@ -1053,7 +1056,7 @@ def node_of(tr: dict[str, Any], eid: str) -> dict[str, Any]:
 
 def test_trace_entry_up_and_down() -> None:  # C25
     with fixture(trace_lines()) as (_repo, con):
-        tr: dict[str, Any] = story.trace(con, "T-1")
+        tr: dict[str, Any] = trace_mod.trace(con, "T-1")
     json.dumps(tr)
     assert (tr["root"], tr["kind"]) == ("T-1", "entry"), tr["root"]
     assert ids(tr, "up") == ["D-2", "D-1"], tr["nodes"]  # D-2, then behind it
@@ -1078,9 +1081,9 @@ def test_trace_entry_up_and_down() -> None:  # C25
 
 def test_trace_depth_and_side() -> None:
     with fixture(trace_lines()) as (_repo, con):
-        one: dict[str, Any] = story.trace(con, "T-1", depth=1)
-        up: dict[str, Any] = story.trace(con, "T-1", side="up")
-        down: dict[str, Any] = story.trace(con, "T-1", side="down")
+        one: dict[str, Any] = trace_mod.trace(con, "T-1", depth=1)
+        up: dict[str, Any] = trace_mod.trace(con, "T-1", side="up")
+        down: dict[str, Any] = trace_mod.trace(con, "T-1", side="down")
     assert sorted(ids(one)) == ["D-2", "DB-1", "T-2"], one["nodes"]
     assert ids(up) == ["D-2", "D-1"], up["nodes"]
     assert sorted(ids(down)) == ["D-4", "DB-1", "T-2"], down["nodes"]
@@ -1088,12 +1091,12 @@ def test_trace_depth_and_side() -> None:
 
 def test_trace_superseded_root_points_to_the_end() -> None:
     with fixture(trace_lines()) as (_repo, con):
-        tr: dict[str, Any] = story.trace(con, "D-2")
-        end: dict[str, Any] = story.trace(con, "D-3")
+        tr: dict[str, Any] = trace_mod.trace(con, "D-2")
+        end: dict[str, Any] = trace_mod.trace(con, "D-3")
     h: dict[str, Any] = tr["head"]
     assert h["chain"] == ["D-2", "D-3"], h
     assert (h["superseded_by"], h["in_force"]) == ("D-3", "D-3"), h
-    first: list[str] = story.render_trace(tr).splitlines()[:3]
+    first: list[str] = trace_mod.render_trace(tr).splitlines()[:3]
     at: str = datetime.datetime.fromisoformat(
         "2026-01-05T09:03:00+01:00").astimezone().strftime("%Y-%m-%d %H:%M")
     assert first[0] == f"D-2 decision superseded (user) in S-1 (open), created {at}", (
@@ -1117,17 +1120,17 @@ def test_trace_head_says_when_to_the_minute() -> None:  # T-561
     local: str = datetime.datetime.fromisoformat(  # `ev` writes it in +01:00
         at + ":00+01:00").astimezone().strftime("%Y-%m-%d %H:%M")
     with fixture(lines) as (_repo, con):
-        one: dict[str, Any] = story.trace(con, "EV-1")
-        two: dict[str, Any] = story.trace(con, "EV-2")
+        one: dict[str, Any] = trace_mod.trace(con, "EV-1")
+        two: dict[str, Any] = trace_mod.trace(con, "EV-2")
     got: tuple[str, str] = (one["head"]["created"], two["head"]["created"])
     assert got == (local, "2026-01-06"), (got, local)
-    first: str = story.render_trace(one).splitlines()[0]
+    first: str = trace_mod.render_trace(one).splitlines()[0]
     assert f", created {local}" in first, first
 
 
 def test_trace_text_shape() -> None:
     with fixture(trace_lines()) as (_repo, con):
-        text: str = story.render_trace(story.trace(con, "T-1"))
+        text: str = trace_mod.render_trace(trace_mod.trace(con, "T-1"))
     at: str = datetime.datetime.fromisoformat(
         "2026-01-05T09:04:00+01:00").astimezone().strftime("%Y-%m-%d %H:%M")
     assert text.splitlines() == [
@@ -1185,8 +1188,8 @@ def check_lines() -> list[str]:
 
 def test_trace_labels_a_review_checked_by() -> None:  # T-561
     with fixture(check_lines()) as (_repo, con):
-        below_d: dict[str, Any] = story.trace(con, "D-1", depth=1)
-        below_t: dict[str, Any] = story.trace(con, "T-1", side="down")
+        below_d: dict[str, Any] = trace_mod.trace(con, "D-1", depth=1)
+        below_t: dict[str, Any] = trace_mod.trace(con, "T-1", side="down")
     got: dict[str, str] = {n["id"]: n["label"] for n in below_d["nodes"]}
     assert got["T-11"]== "CHECKED BY", got  # below a decision, "Review:"
     assert got["T-1"] == "BUILT BY", got
@@ -1197,9 +1200,9 @@ def test_trace_labels_a_review_checked_by() -> None:  # T-561
 
 def test_trace_names_builder_and_check() -> None:  # T-561
     with fixture(check_lines()) as (_repo, con):
-        tr: dict[str, Any] = story.trace(con, "D-1", depth=1)
-        head: dict[str, Any] = story.trace(con, "T-1")["head"]
-        review: dict[str, Any] = story.trace(con, "T-10")
+        tr: dict[str, Any] = trace_mod.trace(con, "D-1", depth=1)
+        head: dict[str, Any] = trace_mod.trace(con, "T-1")["head"]
+        review: dict[str, Any] = trace_mod.trace(con, "T-10")
     nodes: dict[str, dict[str, Any]] = {n["id"]: n for n in tr["nodes"]}
     t1: dict[str, Any] = nodes["T-1"]
     assert t1["built"] == "exp33" and head["built"] == "exp33", t1
@@ -1216,7 +1219,7 @@ def test_trace_names_builder_and_check() -> None:  # T-561
     assert "built" not in tr["head"], "a decision has no builder"
     assert review["head"]["checks"] == [], "not the task it reviewed"
     json.dumps(tr)
-    text: str = story.render_trace(tr)
+    text: str = trace_mod.render_trace(tr)
     lines: dict[str, str] = {
         ln.split(": ", 1)[1].split()[0]: ln for ln in text.splitlines()
         if ": T-" in ln or ": DB-" in ln
@@ -1234,7 +1237,7 @@ def test_trace_names_builder_and_check() -> None:  # T-561
                for r in rows), text
     assert all("|" not in r for r in rows if r.startswith(("T-10 ", "T-11 "))), text
     with fixture(check_lines()) as (_repo, con):
-        own: str = story.render_trace(story.trace(con, "T-1"))
+        own: str = trace_mod.render_trace(trace_mod.trace(con, "T-1"))
     assert own.splitlines()[0].endswith(
         "| built by exp33, checked by crit38 (T-10), review running: T-11"), own
     assert "  CHECKED BY" in own.splitlines(), own
@@ -1252,12 +1255,12 @@ def test_trace_says_a_review_reviewed() -> None:  # T-561
             "crit2", links=["T-1"]),
     ]
     with fixture(lines) as (_repo, con):
-        root: dict[str, Any] = story.trace(con, "T-1")
-        left: dict[str, Any] = story.trace(con, "DB-1")
+        root: dict[str, Any] = trace_mod.trace(con, "T-1")
+        left: dict[str, Any] = trace_mod.trace(con, "DB-1")
     assert root["head"]["review"] is True and node_of(left, "T-1")["review"] is True
     assert node_of(left, "T-1")["label"] == "FOLLOWS", left["nodes"]
     for tr in (root, left):
-        text: str = story.render_trace(tr)
+        text: str = trace_mod.render_trace(tr)
         (own,) = [x for x in text.splitlines() if "T-1 task" in x]
         assert own.endswith(" | reviewed by crit1"), text
         assert "built by" not in own and "check" not in own.split("|")[1], own
@@ -1272,11 +1275,11 @@ def test_trace_names_the_three_newest_checks() -> None:  # T-561
         lines.append(add(f"2026-01-05T09:1{k}", f"T-{k}", "task", "REVIEW it",
                          "done", "S-1", links=["T-1"]))
     with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = story.trace(con, "T-1")
+        tr: dict[str, Any] = trace_mod.trace(con, "T-1")
     h: dict[str, Any] = tr["head"]
     assert [c["id"] for c in h["checks"]] == ["T-6", "T-5", "T-4"], h
     assert h["checks_more"] == 2, h
-    first: str = story.render_trace(tr).splitlines()[0]
+    first: str = trace_mod.render_trace(tr).splitlines()[0]
     assert first.endswith(
         "| built by lead, checked in T-6, T-5, T-4, + 2 more"), first
 
@@ -1299,7 +1302,7 @@ def test_trace_counts_a_review_that_names_the_task() -> None:  # T-561
     ]
     with fixture(lines) as (_repo, con):
         got: dict[str, list[dict[str, Any]]] = {
-            f"T-{k}": story.trace(con, f"T-{k}")["head"]["checks"]
+            f"T-{k}": trace_mod.trace(con, f"T-{k}")["head"]["checks"]
             for k in range(19, 31)
         }
     assert [k for k, v in got.items() if v] == [
@@ -1323,18 +1326,18 @@ def test_trace_says_built_and_checked_only_of_what_is_finished() -> None:  # A8
                          f"review: {status}", status, "S-1", "crit1",
                          links=["T-1"]))
     with fixture(lines) as (_repo, con):
-        built: dict[str, Any] = story.trace(con, "D-1")
-        checked: dict[str, Any] = story.trace(con, "T-1")
+        built: dict[str, Any] = trace_mod.trace(con, "D-1")
+        checked: dict[str, Any] = trace_mod.trace(con, "T-1")
         roots: dict[str, str] = {
-            status: story.render_trace(
-                story.trace(con, f"T-{20 + k}")).splitlines()[0]
+            status: trace_mod.render_trace(
+                trace_mod.trace(con, f"T-{20 + k}")).splitlines()[0]
             for k, status in enumerate(states)}
     for tr, done, other, base in (
         (built, "BUILT BY", "WORK", 10), (checked, "CHECKED BY", "REVIEW", 20),
     ):
         under: str = ""
         got: dict[str, str] = {}
-        for line in story.render_trace(tr).splitlines():
+        for line in trace_mod.render_trace(tr).splitlines():
             if line.startswith("  ") and line.strip() in (done, other):
                 under = line.strip()
             elif line.startswith(f"    T-{base // 10}"):
@@ -1362,11 +1365,11 @@ def test_trace_names_everyone_who_held_a_task() -> None:  # T-561
         add("2026-01-05T09:07", "T-2", "task", "logged as done", "done", "S-1", "jr1"),
     ]
     with fixture(lines) as (repo, con):
-        one: dict[str, Any] = story.trace(con, "T-1", repo=repo)
-        two: dict[str, Any] = story.trace(con, "T-2", repo=repo)
+        one: dict[str, Any] = trace_mod.trace(con, "T-1", repo=repo)
+        two: dict[str, Any] = trace_mod.trace(con, "T-2", repo=repo)
     assert one["head"]["built"] == "exp1, exp2, lead", one["head"]
     assert two["head"]["built"] == "jr1", two["head"]
-    assert story.render_trace(one).splitlines()[0].endswith(
+    assert trace_mod.render_trace(one).splitlines()[0].endswith(
         " | built by exp1, exp2, lead, no check recorded")
 
 
@@ -1378,11 +1381,11 @@ def test_trace_names_a_checker_only_if_a_critic() -> None:  # T-561
             links=["T-1"]),
     ]
     with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = story.trace(con, "T-2")
-        of: dict[str, Any] = story.trace(con, "T-1")
+        tr: dict[str, Any] = trace_mod.trace(con, "T-2")
+        of: dict[str, Any] = trace_mod.trace(con, "T-1")
     assert tr["head"]["by"] == "" and of["head"]["checks"][0]["by"] == ""
-    assert story.render_trace(tr).splitlines()[0].endswith(" | a review")
-    assert story.render_trace(of).splitlines()[0].endswith(" | owner: exp1")
+    assert trace_mod.render_trace(tr).splitlines()[0].endswith(" | a review")
+    assert trace_mod.render_trace(of).splitlines()[0].endswith(" | owner: exp1")
 
 
 def test_trace_hub_guard_and_caps() -> None:
@@ -1398,11 +1401,11 @@ def test_trace_hub_guard_and_caps() -> None:
         lines.append(add(f"2026-01-06T09:{k:02d}", f"T-{k}", "task", f"task {k}",
                          "done", "S-1", links=["D-1"]))
     with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = story.trace(con, "T-3")
-        hub: dict[str, Any] = story.trace(con, "D-1")
+        tr: dict[str, Any] = trace_mod.trace(con, "T-3")
+        hub: dict[str, Any] = trace_mod.trace(con, "D-1")
     assert ids(tr) == ["D-1"], tr["nodes"]  # up one step, then no further
     assert tr["cut"] == [{"id": "D-1", "why": "hub: 15 links"}], tr["cut"]
-    assert "not expanded: D-1 (hub: 15 links)" in story.render_trace(tr)
+    assert "not expanded: D-1 (hub: 15 links)" in trace_mod.render_trace(tr)
     assert len(hub["nodes"]) == 15, len(hub["nodes"])  # the root is always walked
     chain: list[str] = [add("2026-01-05T09:00", "S-1", "stage", "01-software-x",
                             "open", "")]
@@ -1410,10 +1413,10 @@ def test_trace_hub_guard_and_caps() -> None:
         chain.append(add(f"2026-01-05T10:{k:02d}", f"T-{k}", "task", f"step {k}",
                          "open", "S-1", links=[f"T-{k - 1}"] if k > 1 else []))
     with fixture(chain) as (_repo, con):
-        big: dict[str, Any] = story.trace(con, "T-1", depth=40)
+        big: dict[str, Any] = trace_mod.trace(con, "T-1", depth=40)
     assert len(big["nodes"]) == 30 and big["cut"], (len(big["nodes"]), big["cut"])
     assert big["cut"][0] == {"id": "T-32", "why": "node cap", "side": "down"}, big["cut"]
-    text: str = story.render_trace(big)
+    text: str = trace_mod.render_trace(big)
     assert len(text.splitlines()) <= 40, len(text.splitlines())
     assert "not expanded: T-32 (node cap)" in text, text
     open_ends: str = [ln for ln in text.splitlines() if ln.startswith("open ends")][0]
@@ -1433,9 +1436,9 @@ def test_trace_shows_what_came_of_it_below_a_long_way_up() -> None:
         lines.append(add(f"2026-01-07T09:0{k}", f"T-{k}", "task", f"after {k}",
                          "open", "S-1", links=["T-1"]))
     with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = story.trace(con, "T-1")
+        tr: dict[str, Any] = trace_mod.trace(con, "T-1")
     assert ids(tr, "down") == ["T-2", "T-3", "T-4"], (ids(tr, "down"), tr["cut"])
-    text: str = story.render_trace(tr)
+    text: str = trace_mod.render_trace(tr)
     assert len(text.splitlines()) <= 40, text
     assert all(f"T-{k} task" in text for k in range(2, 5)), text
     assert "rk trace T-1 --json" in text, text  # what was cut can be had
@@ -1444,13 +1447,13 @@ def test_trace_shows_what_came_of_it_below_a_long_way_up() -> None:
 def test_trace_line_cap() -> None:
     """The text ends in the command that shows the rest, the foot stays."""
     with fixture(trace_lines()) as (_repo, con):
-        tr: dict[str, Any] = story.trace(con, "T-1")
-    old: int = story.TRACE_LINES
-    story.TRACE_LINES = 8
+        tr: dict[str, Any] = trace_mod.trace(con, "T-1")
+    old: int = trace_mod.TRACE_LINES
+    trace_mod.TRACE_LINES = 8
     try:
-        lines: list[str] = story.render_trace(tr).splitlines()
+        lines: list[str] = trace_mod.render_trace(tr).splitlines()
     finally:
-        story.TRACE_LINES = old
+        trace_mod.TRACE_LINES = old
     assert len(lines) == 8, lines
     assert lines[-2] == "... 6 more lines: rk trace T-1 --json", lines
     assert lines[-1] == "open ends: T-2, DB-1", lines
@@ -1466,18 +1469,18 @@ def test_trace_per_parent_cap() -> None:
         lines.append(add(f"2026-01-05T09:1{k}", f"DB-{k}", "debt", f"debt {k}",
                          "done", "S-1", links=["T-1"]))
     with fixture(lines) as (_repo, con):
-        tr: dict[str, Any] = story.trace(con, "D-1", side="down")
+        tr: dict[str, Any] = trace_mod.trace(con, "D-1", side="down")
     assert ids(tr) == ["T-1", "DB-2", "DB-3", "DB-4"], tr["nodes"]  # 3 per parent
     assert node_of(tr, "T-1")["more"] == 3, node_of(tr, "T-1")
-    assert "      + 3 more" in story.render_trace(tr), story.render_trace(tr)
+    assert "      + 3 more" in trace_mod.render_trace(tr), trace_mod.render_trace(tr)
 
 
 def test_trace_path() -> None:
     with fixture(trace_lines()) as (_repo, con):
-        tr: dict[str, Any] = story.trace(con, "src/store.py")
-        text: str = story.render_trace(tr)
-        same: dict[str, Any] = story.trace(con, "./src/store.py")
-        none: dict[str, Any] = story.trace(con, "src/nothing.py")
+        tr: dict[str, Any] = trace_mod.trace(con, "src/store.py")
+        text: str = trace_mod.render_trace(tr)
+        same: dict[str, Any] = trace_mod.trace(con, "./src/store.py")
+        none: dict[str, Any] = trace_mod.trace(con, "src/nothing.py")
     assert (tr["root"], tr["kind"]) == ("src/store.py", "path"), tr["root"]
     assert [n["id"] for n in tr["nodes"] if n["depth"] == 1] == ["T-2", "T-1"], tr
     t1: dict[str, Any] = node_of(tr, "T-1")
@@ -1493,7 +1496,7 @@ def test_trace_path() -> None:
     assert lines[1].startswith("  CHANGED BY  T-2 task running (lead) fix the store")
     assert " +5 -2 " in lines[1] and " +50 -0 " in lines[2], lines[:4]
     assert "      RULED BY: D-2 decision" in text, text
-    assert "no entry names this path" in story.render_trace(none)
+    assert "no entry names this path" in trace_mod.render_trace(none)
 
 
 def test_trace_path_names_the_events_behind_a_task() -> None:  # D-641
@@ -1512,13 +1515,13 @@ def test_trace_path_names_the_events_behind_a_task() -> None:  # D-641
             links=["T-3"]),
     ]
     with fixture(lines) as (_repo, con):
-        old: dict[str, Any] = story.trace(con, "src/store.py")
-        new: dict[str, Any] = story.trace(con, "src/new.py")
-        task: dict[str, Any] = story.trace(con, "T-1", side="up", depth=1)
+        old: dict[str, Any] = trace_mod.trace(con, "src/store.py")
+        new: dict[str, Any] = trace_mod.trace(con, "src/new.py")
+        task: dict[str, Any] = trace_mod.trace(con, "T-1", side="up", depth=1)
     d2: dict[str, Any] = node_of(old, "D-2")
     assert (d2["parent"], d2["label"], d2["type"]) == ("T-1", "EARLIER", "event"), d2
     assert d2["label"] == node_of(task, "D-2")["label"], task["nodes"]
-    assert "      EARLIER: D-2 event " in story.render_trace(old), old["nodes"]
+    assert "      EARLIER: D-2 event " in trace_mod.render_trace(old), old["nodes"]
     # beside a decision, which keeps its label; no task, and nothing logged later
     assert [(n["id"], n["label"]) for n in new["nodes"]] == [
         ("T-3", "CHANGED BY"), ("D-5", "RULED BY"), ("E-1", "EARLIER")], new["nodes"]
@@ -1578,7 +1581,7 @@ def project() -> Iterator[tuple[Path, Callable[..., str]]]:
 
 @contextlib.contextmanager
 def index_of(repo: Path) -> Iterator[Any]:
-    con: Any = load("rkindex", "rkindex.py").open_index(repo)
+    con: Any = load("ledger.search.index", "ledger/search/index.py").open_index(repo)
     try:
         yield con
     finally:
@@ -2028,7 +2031,7 @@ def test_lines_of_a_visit() -> None:
 
 def test_story_reads_the_visit_and_never_moves_it() -> None:
     """`rk story` uses the visit of the viewer, from the viewer's own folder."""
-    assert story.STATE_DIR == load("ui", "ui.py").STATE_DIR
+    assert story.STATE_DIR == load("ledger.viewer.server", "ledger/viewer/server.py").STATE_DIR
     old: Path = story.STATE_DIR
     with fixture(strip_lines()) as (repo, _con):
         story.STATE_DIR = repo
@@ -2840,7 +2843,7 @@ def test_trace_commit() -> None:
         assert (data["kind"], data["root"]) == ("commit", line), data
         assert [x["root"] for x in data["entries"]] == ["T-1"], data
         with index_of(repo) as con:
-            old: dict[str, Any] = story.trace(con, line)
+            old: dict[str, Any] = trace_mod.trace(con, line)
         assert old["kind"] == "path", "without the repo there is no git to ask"
         err: io.StringIO = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -2881,7 +2884,7 @@ def test_build_while_another_session_logs() -> None:
     """An entry logged between two reads of the index: the story shows the state of
     its first read, and the next one has the entry."""
     with fixture() as (repo, con):
-        rkindex: ModuleType = load("rkindex", "rkindex.py")
+        rkindex: ModuleType = load("ledger.search.index", "ledger/search/index.py")
         real: Callable[..., Any] = story._all
         logged: list[str] = []
 
@@ -2914,11 +2917,11 @@ def test_trace_path_however_it_is_written() -> None:
             link.symlink_to(repo)
             ways.append(str(link / "src" / "store.py"))
         for path in ways:
-            tr: dict[str, Any] = story.trace(con, path, repo=repo)
+            tr: dict[str, Any] = trace_mod.trace(con, path, repo=repo)
             assert tr["root"] == "src/store.py", (path, tr["root"])
             assert tr["head"]["named_by"] == 2, (path, tr["head"])
         for path in ("elsewhere/src/store.py", "../src/store.py", "store.py"):
-            assert story.trace(con, path, repo=repo)["nodes"] == [], path
+            assert trace_mod.trace(con, path, repo=repo)["nodes"] == [], path
 
 
 def main() -> int:

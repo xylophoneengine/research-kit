@@ -26,7 +26,7 @@
 #   4. the plugin holds no core file (skills/research-kit/{scripts,template,ui})
 #      and no hook, hooks.json, command, skill, template file, packaged guide
 #      (src/research_kit/guides), README or guide page names one by path (rk.py,
-#      scripts/recall.py): they call rk
+#      scripts/ledger/search/lookup.py): they call rk
 #   5. anon check (scripts/anon_check.sh) over the range, allowlist read
 #      from the tip being checked, not from the working tree. --anon-done
 #      skips it: only the pre-push hook passes it, right after its own anon
@@ -49,7 +49,7 @@
 #      suites: part 1 runs a stage from open to stage-close under RK_HARNESS=none
 #      in a temp repo, part 2 scans the template and `rk guide <topic> --for none`
 #      for Claude Code names, part 3 is the size check (3) of the AGENTS.md written
-#      for each setup (src/research_kit/scripts/plainshell.py); a tip with
+#      for each setup (scripts/plainshell.py); a tip with
 #      no rk core (the gate's own test repos) skips it with a line
 #   7. claude plugin validate for the marketplace and each plugin (skipped
 #      with a warning when the claude binary is absent)
@@ -236,7 +236,7 @@ held="$(git ls-tree -r --name-only "$tip" -- $p/skills/research-kit/scripts \
   printf '%s\n' "$held" >&2
   fail "$p holds core files (the core lives in src/research_kit)"
 }
-core='(rk|recall|(ledger|hook)([/_][a-z_]+)?|rkindex|story|notes|ui|vectors|semantic|session|caps|guide|plainshell|taskbrief|trail)' # the modules of src/research_kit/scripts
+core='(rk|(ledger|hook|agents|kit)([/_][a-z_]+)*|lookup|index|story|trace|notes|server|vectors|semantic|session|start_text|harness|guide|plainshell|brief|commits)' # the modules of src/research_kit/scripts
 hits="$(git grep -n -I -E "(^|[^[:alnum:]_])$core\\.py|skills/research-kit/(scripts|template|ui)" "$tip" -- \
   $p/hooks $p/skills "$tpl" src/research_kit/guides README.md guide | sed "s/^$tip://" || true)"
 [ -z "$hits" ] || {
@@ -328,7 +328,7 @@ if [ -n "$reused" ]; then
   echo "release_check: suites skipped: tree ${tree:0:12} passed them $reused; RK_GATE_FULL=1 runs them"
 elif [ -f src/research_kit/scripts/rk.py ]; then
   for part in scenario scan size; do
-    python3 -I src/research_kit/scripts/plainshell.py "$part" 2>&1 |
+    python3 -I scripts/plainshell.py "$part" 2>&1 |
       sed 's/^/release_check: /' || fail "plain-shell $part (above)"
   done
 else

@@ -91,11 +91,11 @@ def main(rk_py: str) -> None:
             said: io.StringIO = io.StringIO()
             before: float = cpu()
             with contextlib.redirect_stdout(said):
-                from research_kit.scripts.hook import main as hook
+                from research_kit.scripts import hook
 
-                rc: int = hook.main(["pre-tool"])
+                rc: int = hook.main.main(["pre-tool"])
             ms: int = round(1000 * (cpu() - before))
-            now: tuple[ModuleType, ...] = (hook, hook.hook.base)
+            now: tuple[ModuleType, ...] = (hook.main, hook.base)
             # the suite then says that this process is gone
             if any(a is b for a, b in zip(now, last)):
                 sys.exit("two rows got the same hook module: one row's state in the next")
@@ -106,9 +106,9 @@ def main(rk_py: str) -> None:
             if rc:  # a crash: the launcher would refuse or pass it, a row must not
                 verdict, reason = f"exit-{rc}", out
             elif out:
-                hook: dict[str, str] = json.loads(out).get("hookSpecificOutput", {})
-                verdict = hook.get("permissionDecision", "none")
-                reason = hook.get("permissionDecisionReason", "")
+                answer: dict[str, str] = json.loads(out).get("hookSpecificOutput", {})
+                verdict = answer.get("permissionDecision", "none")
+                reason = answer.get("permissionDecisionReason", "")
             for part in (verdict, reason, str(ms), out if both else ""):
                 answers.write(part.encode("utf-8", "replace") + b"\0")
             answers.flush()

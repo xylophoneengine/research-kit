@@ -57,10 +57,10 @@ def load(name: str, file: str) -> ModuleType:
     return mod
 
 
-sb: ModuleType = load("sandbox_t", "sandbox.py")
+sb: ModuleType = load("sandbox_t", "agents/sandbox.py")
 load("hook_t", "hook/main.py")  # it makes the package research_kit known
-delete: ModuleType = importlib.import_module("research_kit.scripts.hook.delete")
-team: ModuleType = importlib.import_module("research_kit.scripts.hook.team")
+delete: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.delete")
+team: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.team")
 
 
 def git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -1164,7 +1164,8 @@ def test_the_packed_struct_names_its_layout() -> None:
     struct: Any = sb._PathBeneath
     assert (ctypes.sizeof(struct), struct.parent_fd.offset) == (12, 8), struct
     p: subprocess.CompletedProcess[str] = subprocess.run(
-        [PY, "-I", "-W", "error", str(stand.SCRIPTS / "sandbox.py")], text=True,
+        [PY, "-I", "-W", "error", str(stand.SCRIPTS / "agents" / "sandbox.py")],
+        text=True,
         capture_output=True,
     )
     assert "Warning" not in p.stderr, p.stderr[-300:]

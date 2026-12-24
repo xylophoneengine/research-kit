@@ -66,12 +66,18 @@ def _load_codex() -> ModuleType:
 
 cx: ModuleType = _load_codex()
 base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")
-hook_files: ModuleType = importlib.import_module("research_kit.scripts.hook.files")
+hook_files: ModuleType = importlib.import_module(
+    "research_kit.scripts.hook.guard.calls"
+)
 hook_session: ModuleType = importlib.import_module("research_kit.scripts.hook.session")
-hook_shell: ModuleType = importlib.import_module("research_kit.scripts.hook.shell")
-team: ModuleType = importlib.import_module("research_kit.scripts.hook.team")
-plainshell: ModuleType = cx.load("plainshell_t", "plainshell.py")
-caps: ModuleType = cx.load("caps_t", "caps.py")
+hook_shell: ModuleType = importlib.import_module(
+    "research_kit.scripts.hook.guard.shell"
+)
+team: ModuleType = importlib.import_module("research_kit.scripts.hook.guard.team")
+plainshell: ModuleType = cx.load(
+    "plainshell_t", str(cx.stand.REPO / "scripts" / "plainshell.py")
+)
+caps: ModuleType = cx.load("caps_t", "harness.py")
 hook_const: ModuleType = importlib.import_module("research_kit.scripts.hook.constants")
 
 
@@ -601,7 +607,7 @@ def test_slow_rk_text_names_the_tool() -> None:  # DB-255; in-process
 
 
 def test_harness_reader_mirrors_caps_detect() -> None:  # R9, I3
-    cp: ModuleType = cx.load("caps_rd", "caps.py")
+    cp: ModuleType = cx.load("caps_rd", "harness.py")
     assert base.HOOK_DETECT == cp.DETECT  # drift: the hooks keep a copy (D-288)
     assert hook_const.STDIN_CWD == frozenset({"codex", "opencode", "vibe"})
     with env(RK_HARNESS=None, OPENCODE_SESSION_ID="ses_x", CODEX_THREAD_ID="t",

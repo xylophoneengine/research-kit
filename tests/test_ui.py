@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for ui.py. Run: python3 -I test_ui.py (prints PASS/FAIL per test)."""
+"""Tests for viewer/server.py. Run: python3 -I test_ui.py (prints PASS/FAIL per
+test)."""
 
 from __future__ import annotations
 
@@ -38,20 +39,22 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import test_stand_in as stand  # noqa: E402
 
-# loaded by path, ui.py makes the package known
+# loaded by path, viewer/server.py makes the package known
 _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-    "ui", stand.SCRIPTS / "ui.py"
+    "ui", stand.SCRIPTS / "ledger" / "viewer" / "server.py"
 )
 assert _spec is not None and _spec.loader is not None
 ui: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ui)
-ledger_git: ModuleType = importlib.import_module("research_kit.scripts.ledger.git")
-ledger_status: ModuleType = importlib.import_module(
-    "research_kit.scripts.ledger.status"
+ledger_git: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.git.reading"
 )
-model: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
-store: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
-views: ModuleType = importlib.import_module("research_kit.scripts.ledger.views")
+ledger_status: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.core.status"
+)
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.model")
+store: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.store")
+views: ModuleType = importlib.import_module("research_kit.scripts.ledger.show.views")
 kit_const: ModuleType = importlib.import_module("research_kit.scripts.constants")
 ledger_const: ModuleType = importlib.import_module(
     "research_kit.scripts.ledger.constants"
@@ -299,12 +302,12 @@ def rk_run(repo: Path, *argv: str) -> None:
 
 
 def test_ui_uses_public_core_names() -> None:
-    """R13a: ledger/status.py has plan_queue and plan_forecast (the results of the
-    private _queue and _forecast); ui.py names no underscore name of the core,
-    except the git runners the diff route reuses (D-159; public names: DB-105)."""
+    """R13a: ledger/core/status.py has plan_queue and plan_forecast (the results of the
+    private _queue and _forecast); viewer/server.py names no underscore name of the
+    core, except the git runners the diff route reuses (D-159; public names: DB-105)."""
     src: str = Path(ui.__file__).read_text(encoding="utf-8")
-    allowed: set[str] = {"ledger.git._git", "ledger.git._git_skip"}
-    kit: str = "|".join(  # the names ui.py has for modules of the core
+    allowed: set[str] = {"git.reading._git", "git.reading._git_skip"}
+    kit: str = "|".join(  # the names viewer/server.py has for modules of the core
         n for n, m in vars(ui).items()
         if isinstance(m, ModuleType) and m.__name__.startswith("research_kit.")
     )
@@ -689,7 +692,7 @@ def test_notes_viewer_writes_as_user() -> None:
             base, "/api/notes/add", {"text": "a", "links": [], "who": "sr1"}
         )
         assert status == 400 and set(got) == {"error"}, got
-        ui.notes.add_note(repo, "sr1", "agent note", [])  # N-2
+        ui.ledger.viewer.notes.add_note(repo, "sr1", "agent note", [])  # N-2
         before = pm_snapshot(repo)
         status, got = post_json(base, "/api/notes/edit", {"id": "N-2", "text": "x"})
         assert status == 400 and set(got) == {"error"}, got
@@ -731,7 +734,7 @@ def test_withdraw_route() -> None:
         assert (last["who"], last["ev"]) == ("user", "dismiss"), last
         assert last["f"]["note"] == "withdrawn by user" and last["f"]["desc"], last
         assert got["inbox"][1]["status"] == "pending", got
-        ui.notes.add_item(repo, "user", "debt", "t3", "x", [])  # I-3
+        ui.ledger.viewer.notes.add_item(repo, "user", "debt", "t3", "x", [])  # I-3
         line: str = json.dumps(model.make_event(
             "lead", "take", "I-3", {"entry": "T-1"}
         ))
@@ -805,7 +808,9 @@ def test_write_guard() -> None:
     """R9: WRITE-GUARD (a)-(f) on each route, the status named there; a refusal
     opens no file under pm/ (listing and bytes unchanged)."""
     with running(TWO) as (repo, _dist, base):
-        ui.notes.add_note(repo, "user", "seed", [])  # N-1 for edit and remove
+        ui.ledger.viewer.notes.add_note(
+            repo, "user", "seed", []
+        )  # N-1 for edit and remove
         port: int | None = urlsplit(base).port
         for path, obj in ROUTES.items():
             body: bytes = json.dumps(obj).encode()
@@ -2274,9 +2279,9 @@ def test_walk_taken_check_in_parallel() -> None:
 
 
 def put_state(state: Path, port: int, pid: int, repo: str) -> Path:
-    """A viewer state file as ui.py writes it (or a faked one)."""
+    """A viewer state file as viewer/server.py writes it (or a faked one)."""
     state.mkdir(parents=True, exist_ok=True)
-    state.chmod(0o700)  # ui.py only trusts a private dir, whatever the umask
+    state.chmod(0o700)  # viewer/server.py only trusts a private dir, whatever the umask
     f: Path = state / f"{port}.json"
     f.write_text(json.dumps({"pid": pid, "port": port, "repo": repo}))
     return f
@@ -2606,8 +2611,9 @@ def test_state_write_unencodable_path() -> None:
     is written as its own bytes and the viewer starts; on any failure nothing
     is raised, None comes back and no temp file stays."""
     raw: bytes = b"/pl\xffg/rk.py"
+    here: bytes = b"/pl\xffg/ledger/viewer/server.py"  # rk.py is found from it
     # '/pl\udcffg/rk.py'; Windows keeps names as text and knows no such byte
-    bad: str = ui.__file__ if WINDOWS else os.fsdecode(raw)
+    bad: str = ui.__file__ if WINDOWS else os.fsdecode(here)
     with tmpdir() as tmp:
         repo: Path = mk_repo(tmp, TWO)
         state: Path = tmp / "research-kit" / "ui"
@@ -3451,8 +3457,10 @@ def test_api_story_200() -> None:
         assert headers["content-type"].startswith("application/json"), headers
         assert headers["cache-control"] == "no-store", headers
         got: dict[str, Any] = json.loads(body)
-        story: Any = importlib.import_module("research_kit.scripts.story")
-        rkindex: Any = importlib.import_module("research_kit.scripts.rkindex")
+        story: Any = importlib.import_module("research_kit.scripts.ledger.story.story")
+        rkindex: Any = importlib.import_module(
+            "research_kit.scripts.ledger.search.index"
+        )
         con: Any = rkindex.open_index(repo)
         try:
             want: dict[str, Any] = json.loads(json.dumps(
@@ -3485,7 +3493,7 @@ def test_api_story_query() -> None:
 @contextlib.contextmanager
 def story_with(**fns: Any) -> Iterator[None]:
     """story.py with `fns` in place of its own functions, for the block."""
-    story: Any = importlib.import_module("research_kit.scripts.story")
+    story: Any = importlib.import_module("research_kit.scripts.ledger.story.story")
     gone: object = object()
     old: dict[str, Any] = {k: getattr(story, k, gone) for k in fns}
     for k, v in fns.items():
@@ -3592,7 +3600,7 @@ def ago(minutes: float) -> str:
 
 
 def visit_file(repo: Path) -> Path:
-    story: Any = importlib.import_module("research_kit.scripts.story")
+    story: Any = importlib.import_module("research_kit.scripts.ledger.story.story")
     return ui.STATE_DIR / story.visit_name(repo)
 
 
@@ -3622,7 +3630,7 @@ def test_visit_moves_only_after_30_minutes() -> None:
             assert post_json(base, "/api/visit", {}) == (200, {"stored": True})
             d = json.loads(visit_file(repo).read_text())
             assert d["before"] == (before or last) and is_now(d["last"]), (last, d)
-        story: Any = importlib.import_module("research_kit.scripts.story")
+        story: Any = importlib.import_module("research_kit.scripts.ledger.story.story")
         assert story.last_visit(repo, ui.STATE_DIR) == VISIT_AT
         # one computer, many projects: the file is no viewer's state file
         assert ui._read_states(prune=True) == [] and visit_file(repo).is_file()
@@ -3747,7 +3755,7 @@ def test_visit_keeps_the_lines() -> None:
     were at a visit, and visits enough for a page that stays open."""
     with story_running(STORY[:2]) as (repo, base):
         ledger_file: Path = repo / "pm" / "ledger.jsonl"
-        story: Any = importlib.import_module("research_kit.scripts.story")
+        story: Any = importlib.import_module("research_kit.scripts.ledger.story.story")
 
         def visit() -> dict[str, Any]:
             assert post_json(base, "/api/visit", {}) == (200, {"stored": True})
@@ -3965,8 +3973,10 @@ def test_api_trace() -> None:
     with story_running(LINEAGE) as (repo, base):
         status, tr = get_json(base, "/api/trace?id=T-1")
         assert status == 200, (status, tr)
-        story: Any = importlib.import_module("research_kit.scripts.story")
-        rkindex: Any = importlib.import_module("research_kit.scripts.rkindex")
+        story: Any = importlib.import_module("research_kit.scripts.ledger.story.trace")
+        rkindex: Any = importlib.import_module(
+            "research_kit.scripts.ledger.search.index"
+        )
         con: Any = rkindex.open_index(repo)
         try:
             want: dict[str, Any] = json.loads(json.dumps(story.trace(con, "T-1")))
@@ -3995,11 +4005,13 @@ def test_api_trace() -> None:
 
 
 def test_api_find() -> None:
-    """T-226: GET /api/find is what `rk find --json` prints (recall.py)."""
+    """T-226: GET /api/find is what `rk find --json` prints (lookup.py)."""
     with story_running(LINEAGE) as (repo, base):
         status, got = get_json(base, "/api/find?q=plain+text+files")
         assert status == 200, (status, got)
-        recall: Any = importlib.import_module("research_kit.scripts.recall")
+        recall: Any = importlib.import_module(
+            "research_kit.scripts.ledger.search.lookup"
+        )
         out: io.StringIO = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc: int = recall.main(["find", "--repo", str(repo), "--limit", "10",
@@ -4026,10 +4038,10 @@ def story_loads_anew(before: Callable[[], object]) -> Iterator[None]:
     """story.py counts as not loaded inside the block; each load of it calls `before`
     first, when Python has put the still empty module into sys.modules."""
     real: Callable[..., None] = SourceFileLoader.exec_module
-    old: ModuleType | None = stand.forget("story")
+    old: ModuleType | None = stand.forget("ledger.story.story")
 
     def exec_module(self: SourceFileLoader, module: ModuleType) -> None:
-        if module.__name__ == "research_kit.scripts.story":
+        if module.__name__ == "research_kit.scripts.ledger.story.story":
             before()
         real(self, module)
 
@@ -4037,9 +4049,9 @@ def story_loads_anew(before: Callable[[], object]) -> Iterator[None]:
         with mock.patch.object(SourceFileLoader, "exec_module", exec_module):
             yield
     finally:
-        stand.forget("story")
+        stand.forget("ledger.story.story")
         if old is not None:
-            stand.put("story", old)
+            stand.put("ledger.story.story", old)
 
 
 def test_two_requests_at_once_get_a_whole_module() -> None:
@@ -4084,7 +4096,7 @@ def test_api_find_leaves_stdout_alone() -> None:
         real: Any = sys.stdout
         seen: list[bool] = []
         patched: list[tuple[ModuleType, Any]] = []
-        for name in ("research_kit.scripts.rkindex",):
+        for name in ("research_kit.scripts.ledger.search.index",):
             mod: ModuleType | None = sys.modules.get(name)
             if mod is None:
                 continue

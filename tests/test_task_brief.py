@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for taskbrief.py (rk task-brief, W8) and the brief texts. Run: python3 -I
+"""Tests for agents/brief.py (rk task-brief, W8) and the brief texts. Run: python3 -I
 test_task_brief.py (PASS/FAIL per test).
 
 Each run of rk gets a clean environment: no session ids, HOME and the cache folders in
@@ -447,8 +447,8 @@ def test_a_fault_in_the_warning_never_fails_the_check() -> None:
     def fail(_: Path) -> bool:
         raise ValueError("embedded null character in path")
 
-    checks: Any = importlib.import_module("research_kit.scripts.ledger.checks")
-    rules: Any = importlib.import_module("research_kit.scripts.ledger.rules")
+    checks: Any = importlib.import_module("research_kit.scripts.agents.brief")
+    rules: Any = importlib.import_module("research_kit.scripts.ledger.core.config")
     with mock.patch.object(rules, "sandbox_off", fail):
         assert checks._guard_notes(fence("curl -s u"), TMP) == []
 
@@ -777,7 +777,7 @@ def test_the_brief_text_lives_in_the_template_only() -> None:
 def test_a_failed_render_leaves_the_task_open_and_writes_no_file() -> None:
     """crit14 B m1: the task is marked running only after the brief is written; a
     template that cannot be read exits 1 with the task open and no file."""
-    tb: Any = importlib.import_module("research_kit.scripts.taskbrief")
+    tb: Any = importlib.import_module("research_kit.scripts.agents.brief")
     good: Path = tb.TEMPLATE
     r: Path = repo("failpath")
     tb.TEMPLATE = TMP / "no-such-template.md"
@@ -796,8 +796,8 @@ def test_a_failed_start_leaves_no_brief_behind() -> None:
     """DB-269: when marking the task running fails after the brief is written, the
     brief is removed again (refused, exit 2, task open, no file); a rerun writes
     round 1."""
-    tb: Any = importlib.import_module("research_kit.scripts.taskbrief")
-    model: Any = importlib.import_module("research_kit.scripts.ledger.model")
+    tb: Any = importlib.import_module("research_kit.scripts.agents.brief")
+    model: Any = importlib.import_module("research_kit.scripts.ledger.core.model")
 
     def fail(*_: object) -> dict[str, object]:
         raise model.LedgerError("simulated failure of the start")
@@ -841,7 +841,7 @@ def test_zero_denylist_hits_under_none() -> None:
     """R10: the brief under `none` names no Claude Code tool (exp23's scan_text, the
     one denylist the gate uses; no copy here)."""
     spec = importlib.util.spec_from_file_location(
-        "plainshell", stand.SCRIPTS / "plainshell.py"
+        "plainshell", stand.REPO / "scripts" / "plainshell.py"
     )
     assert spec is not None and spec.loader is not None
     ps: Any = importlib.util.module_from_spec(spec)

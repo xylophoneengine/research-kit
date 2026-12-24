@@ -45,7 +45,7 @@ def _load(name: str, file: str) -> ModuleType:
 
 
 rk: ModuleType = _load("rk_under_test", "rk.py")
-sem: ModuleType = importlib.import_module("research_kit.scripts.semantic")
+sem: ModuleType = importlib.import_module("research_kit.scripts.ledger.search.semantic")
 
 SETUP: str = "leaf-ir-int8"
 REV: str = "4262131b32c3182bd06e67e92ae69d7bd66e0c5c"
@@ -189,7 +189,7 @@ def stubs(
     vectors: bool = True,
     memory: bool = False,
 ) -> Iterator[list[tuple[Any, ...]]]:
-    """vectors.py and rkindex.py stand-ins (exp15's API); the calls are logged."""
+    """vectors.py and search/index.py stand-ins (exp15's API); the calls are logged."""
     calls: list[tuple[Any, ...]] = []
     ix: Any = ModuleType("rkindex")
     ix.open_index = lambda repo, sync=True: _Con()
@@ -219,7 +219,7 @@ def stubs(
         vx.load = load or _load_default
         vx.embed = embed or _embed
         vx.count = lambda con, model, docs: fresh
-    with stand.swapped(rkindex=ix, vectors=vx):
+    with stand.swapped(**{"ledger.search.index": ix, "ledger.search.vectors": vx}):
         yield calls
 
 
@@ -549,7 +549,9 @@ def test_on_when_it_cannot_embed_says_so() -> None:  # R17, exp15 not merged yet
         repo = _repo(d, {"pm": "tracked"})
 
         def boom(folder: Path) -> Any:
-            raise sys.modules["research_kit.scripts.vectors"].VectorsError("onnx runtime failed")
+            raise sys.modules[
+                "research_kit.scripts.ledger.search.vectors"
+            ].VectorsError("onnx runtime failed")
 
         with stubs(load=boom):
             rc, out = _run("on", "--repo", str(repo))
@@ -584,18 +586,22 @@ def test_on_catches_any_embedder_error_and_closes_the_index() -> None:  # crit7 
         with stubs():
             assert _run("on", "--repo", str(repo))[0] == 0
         assert CLOSED == [1], CLOSED  # and on the good one
-        ledger_model: ModuleType = sys.modules["research_kit.scripts.ledger.model"]
+        ledger_model: ModuleType = sys.modules["research_kit.scripts.ledger.core.model"]
 
         def no_ledger(repo: Path, sync: bool = True) -> Any:
             raise ledger_model.LedgerError("pm/ledger.jsonl:3: broken")
 
         with stubs():
-            sys.modules["research_kit.scripts.rkindex"].open_index = no_ledger
+            sys.modules[
+                "research_kit.scripts.ledger.search.index"
+            ].open_index = no_ledger
             rc, out = _run("on", "--repo", str(repo))
         assert rc == 1 and out.splitlines()[-1].startswith("vectors: "), out
         assert "broken" in out
         with stubs():
-            sys.modules["research_kit.scripts.rkindex"].open_index = no_ledger
+            sys.modules[
+                "research_kit.scripts.ledger.search.index"
+            ].open_index = no_ledger
             rc, out = _run("status", "--repo", str(repo))
         assert rc == 0 and len(out.splitlines()) == 4, out  # still four lines
         assert "broken" in out.splitlines()[2], out
@@ -718,9 +724,9 @@ def test_status_loads_the_model_for_real() -> None:  # D-530, DB-264
             assert ("load", _folder().name) in calls and ("run", 1, True) in calls
 
         def broken(folder: Path) -> Any:
-            raise sys.modules["research_kit.scripts.vectors"].VectorsError(
-                f"{folder.name}: model does not load: no enable_truncation"
-            )
+            raise sys.modules[
+                "research_kit.scripts.ledger.search.vectors"
+            ].VectorsError(f"{folder.name}: model does not load: no enable_truncation")
 
         with stubs(load=broken):
             rc, out = _run("status", "--repo", str(repo))
@@ -779,7 +785,9 @@ def test_status_off_and_runtime_reason() -> None:  # R17
 
 
 def test_semantic_module_imports_none_of_the_three() -> None:  # R3
-    src: str = (stand.SCRIPTS / "semantic.py").read_text(encoding="utf-8")
+    src: str = (stand.SCRIPTS / "ledger" / "search" / "semantic.py").read_text(
+        encoding="utf-8"
+    )
     assert not re.search(
         r"(?m)^\s*(import|from) (onnxruntime|tokenizers|numpy)\b", src
     )

@@ -1,0 +1,588 @@
+"""Reading and writing the ledger file, its lock.
+
+A part of the ledger store: __init__.py lists all of them.
+"""
+
+from __future__ import annotations
+
+import errno
+import hashlib
+import importlib
+import json
+import os
+import re
+import sys
+import time
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import ModuleType
+from typing import BinaryIO
+
+from research_kit.scripts import ledger
+from research_kit.scripts.ledger import core
+
+# Windows locks byte ranges, and such a lock is mandatory: another handle cannot
+# read the locked bytes. So the ledger lock is one byte far past any real ledger
+# size (load() and the viewer read without the lock), below 2**31 in case the C
+# runtime takes a 32-bit offset.
+WIN_LOCK_OFFSET: int = 2**31 - 2
+LOCK_SAY_S: float = 2.0  # rk then says that it waits for another rk's lock
+LOCK_MAX_S: float = 60.0  # and then gives up: the other rk may be stopped
+OPEN_TRIES: int = 5  # how often rk opens a ledger that is replaced meanwhile
+GIT_MAX_S: float = 5.0  # how long a write waits for git, whose lock may be a dead one
+GIT_QUIET_S: float = 0.5  # git is done when its folder has not changed for so long
+REPLACED: str = (
+    f"{ledger.constants.LEDGER_REL} was replaced meanwhile (by git or a sync service): "
+    "nothing was written; run the command again"
+)
+# rk.py's main sets it: then what reads or writes the ledger first repairs double
+# numbers (`mended`, `append`) and leaves the receipts in MENDED for `untold`
+REPAIR: bool = False
+MENDED: list[str] = []
+
+
+def _parse(raw: bytes) -> list[tuple[int, dict[str, object]]]:
+    """The lines of a ledger, each entry under the number it has now, in the order of
+    their times (`_by_time`): the number of a line is its place in the file, and says
+    nothing about earlier or later once git has put two computers' lines together."""
+    return core.model._by_time(
+        core.model._readable(raw, core.clashes._renumbered(core.model._rows(raw)))
+    )
+
+
+def read_events(repo: Path) -> list[tuple[int, dict[str, object]]]:
+    events: list[tuple[int, dict[str, object]]]
+    try:
+        events = _parse((repo / ledger.constants.LEDGER_REL).read_bytes())
+    except core.model.LedgerError:
+        if not _git_at_work(repo):  # a line broken by hand: said at once
+            raise
+        _let_git_finish(repo, time.monotonic() + GIT_MAX_S)  # git wrote half a file
+        events = _parse((repo / ledger.constants.LEDGER_REL).read_bytes())
+    if mended(repo, events):
+        events = _parse((repo / ledger.constants.LEDGER_REL).read_bytes())
+    return events
+
+
+def _mend(fh: BinaryIO, raw: bytes, who: str) -> tuple[bytes, list[str]]:
+    """Under the ledger's lock: appends the renumber lines the ledger `raw` needs;
+    (the ledger now, their receipts)."""
+    new, said = core.clashes._repair_lines(core.model._rows(raw), who)
+    data: bytes = _line_bytes(raw, new)
+    if new:
+        _write_whole(fh, data)
+        os.fsync(fh.fileno())
+    return raw + data, said
+
+
+def _write_whole(fh: BinaryIO, data: bytes) -> None:
+    """Under the ledger's lock: appends `data` or, when the disk is full, nothing. Half
+    a line would stop every later command."""
+    fd: int = fh.fileno()  # not fh.write: closing it would try the rest once more
+    size: int = os.fstat(fd).st_size
+    done: int = 0
+    try:
+        while done < len(data):
+            done += os.write(fd, data[done:])
+    except OSError:
+        os.ftruncate(fd, size)
+        raise
+
+
+def repair_double(repo: Path, who: str) -> list[str]:
+    """Give each entry a number of its own where two computers used one twice; a
+    receipt for each entry that moved. DuplicateId when a number stays double (two
+    add lines with one `line_key`, by hand)."""
+    with _open_ledger(repo) as fh:
+        try:
+            fh.seek(0)
+            raw, said = _mend(fh, fh.read(), who)
+            state: dict[str, core.model.Entry] = core.model.fold(_parse(raw))
+            if said:
+                core.status.write_status(repo, state, after_write=True)
+        finally:
+            _unlock(fh)
+    return said
+
+
+def mended(repo: Path, events: list[tuple[int, dict[str, object]]]) -> bool:
+    """Under rk (REPAIR), when `events`, just read, hold a number twice: repairs that
+    (MENDED gets the receipts). True: read the ledger again. A ledger that cannot be
+    written stays as it is, and the double number is the error it was."""
+    ids: list[str] = [str(ev.get("id")) for _, ev in events if ev.get("ev") == "add"]
+    if not REPAIR or len(ids) == len(set(ids)):
+        return False
+    try:
+        MENDED.extend(repair_double(repo, "rk"))
+    except OSError:
+        return False
+    return True
+
+
+def _told_file(repo: Path) -> Path | None:
+    """The file that keeps what this computer told of the ledger of `repo`; None
+    without a home."""
+    folder: Path | None = core.model.cache_folder()
+    name: bytes = os.fsencode((repo / ledger.constants.LEDGER_REL).resolve())
+    key: str = hashlib.sha256(name).hexdigest()[:16]
+    return folder / "told" / f"{key}.json" if folder else None
+
+
+def _told_keys(path: Path) -> list[str]:
+    try:
+        keys: object = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return []
+    return [str(x) for x in keys] if isinstance(keys, list) else []
+
+
+def _keep(repo: Path, more: set[str], less: set[str]) -> None:
+    """Puts `more` into the told file and takes `less` out."""
+    path: Path | None = _told_file(repo)
+    if path is not None and (more or less):
+        keys: list[str] = sorted({*_told_keys(path), *more} - less)
+        _write_cache(path, json.dumps(keys).encode("ascii"))
+
+
+def _write_cache(path: Path, data: bytes) -> None:
+    """Replaces a file in rk's cache folder. One that cannot be written stays as it
+    is: at worst something is told once more, or not at all."""
+    tmp: Path = path.with_suffix(f".{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError:
+        return
+    try:
+        tmp.write_bytes(data)
+        core.model.replace_file(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+
+
+WROTE_MAX: int = 500  # lines this computer wrote that it can say are gone
+
+
+def _first(raw: bytes) -> bytes:
+    """The first line of a ledger: the same in every version of it."""
+    end: int = raw.find(b"\n")
+    return (raw if end < 0 else raw[:end]).strip()
+
+
+def _both(raw: bytes, own: list[bytes]) -> bytes:
+    """The ledger `raw` with the lines `own` behind it."""
+    return raw + b"\n" * (not raw.endswith(b"\n")) + b"\n".join(own) + b"\n"
+
+
+def _wrote_file(repo: Path, raw: bytes) -> Path | None:
+    """The file with the lines this computer wrote into the ledger `raw`; None without
+    a home. A new project at the place of an old one has another first line, and so a
+    file of its own."""
+    folder: Path | None = core.model.cache_folder()
+    name: bytes = (
+        os.fsencode((repo / ledger.constants.LEDGER_REL).resolve())
+        + b"\n"
+        + _first(raw)
+    )
+    key: str = hashlib.sha256(name).hexdigest()[:16]
+    return folder / "wrote" / f"{key}.jsonl" if folder else None
+
+
+def _wrote(repo: Path, raw: bytes, data: bytes) -> None:
+    """Keeps the lines `data`, just written behind the ledger `raw`, and those before
+    them, WROTE_MAX in all, for `_gone_lines`. Under the ledger's lock."""
+    path: Path | None = _wrote_file(repo, raw or data)
+    if path is None:
+        return
+    try:
+        old: bytes = path.read_bytes()
+    except OSError:
+        old = b""
+    lines: list[bytes] = (old + data.lstrip(b"\n")).splitlines(keepends=True)
+    _write_cache(path, b"".join(lines[-WROTE_MAX:]))
+
+
+def _ids_in(lines: list[bytes]) -> str:
+    """The entries that ledger lines are about, nine at most."""
+    some: re.Pattern[bytes] = re.compile(rb'"id": "([A-Z]+-[0-9]+)"')
+    ids: list[str] = list(dict.fromkeys(
+        m[1].decode("ascii") for x in lines if (m := some.search(x))
+    ))
+    more: str = f" and {len(ids) - 9} more" if len(ids) > 9 else ""
+    return ", ".join(ids[:9]) + more
+
+
+def load(repo: Path) -> dict[str, core.model.Entry]:
+    return core.model.fold(read_events(repo))
+
+
+# ---- writing ----------------------------------------------------------------
+
+
+def _try_lock(fh: BinaryIO) -> bool:
+    """Exclusive lock on the open ledger; False while another holder has it.
+
+    POSIX: flock. Windows: msvcrt.locking of one byte at WIN_LOCK_OFFSET. The
+    system frees the lock when its holder exits. Only the error that means busy
+    gives False; any other is raised."""
+    if not ledger.constants.WINDOWS:
+        fcntl: ModuleType = importlib.import_module("fcntl")
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+    msvcrt: ModuleType = importlib.import_module("msvcrt")
+    fh.seek(WIN_LOCK_OFFSET)  # locking() starts at the current position
+    try:
+        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError as e:
+        if e.errno not in (errno.EACCES, errno.EDEADLK):
+            raise
+        return False
+    return True
+
+
+def _lock(fh: BinaryIO, name: str = ledger.constants.LEDGER_REL) -> None:
+    """`_try_lock` until it has the lock of `name`. After LOCK_SAY_S one line says that
+    rk waits (not under a hook, which reads this output and has its own time limit);
+    after LOCK_MAX_S a LedgerError."""
+    start: float = time.monotonic()
+    silent: bool = bool(os.environ.get("RK_HOOK_CALL"))
+    while not _try_lock(fh):
+        waited: float = time.monotonic() - start
+        if waited >= LOCK_MAX_S:
+            raise core.model.LedgerError(
+                f"another rk has held the lock of {name} for "
+                f"{LOCK_MAX_S:g} s: "
+                "nothing was written; end that rk (it may be a stopped one), then run "
+                "the command again"
+            )
+        if waited >= LOCK_SAY_S and not silent:
+            silent = True
+            print(
+                f"rk waits for another rk that is writing to {name} "
+                f"({LOCK_MAX_S:g} s at most)",
+                file=sys.stderr, flush=True,
+            )
+        time.sleep(ledger.constants.WIN_POLL_S)
+
+
+def _unlock(fh: BinaryIO) -> None:
+    """Release what _lock took (the same byte on Windows)."""
+    if not ledger.constants.WINDOWS:
+        fcntl: ModuleType = importlib.import_module("fcntl")
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        return
+    msvcrt: ModuleType = importlib.import_module("msvcrt")
+    fh.seek(WIN_LOCK_OFFSET)
+    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def _is_file(fh: BinaryIO, path: Path) -> bool:
+    """`fh` is the file that has the name `path` now, not one replaced meanwhile."""
+    try:
+        return os.path.samestat(os.fstat(fh.fileno()), path.stat())
+    except FileNotFoundError:
+        return False
+
+
+def _open_ledger(repo: Path) -> BinaryIO:
+    """The ledger, open to read and to append, with its lock taken; the caller unlocks
+    and closes it. git and sync services put a new file in its place, and a line
+    written into the old one is lost: so once the lock is there, the open file must
+    still be the ledger, else the new one is opened."""
+
+    def existing(name: str, flags: int) -> int:
+        """Never makes the file: git may be about to put it there."""
+        return os.open(name, flags & ~os.O_CREAT)
+
+    path: Path = repo / ledger.constants.LEDGER_REL
+    for _ in range(OPEN_TRIES):
+        try:
+            fh: BinaryIO = open(path, "ab+", opener=existing)
+        except FileNotFoundError:  # between the old file and the new one
+            time.sleep(ledger.constants.WIN_POLL_S)
+            continue
+        try:
+            _lock(fh)
+            if _is_file(fh, path):
+                return fh
+            _unlock(fh)
+        except BaseException:
+            fh.close()
+            raise
+        fh.close()
+    raise core.model.LedgerError(REPLACED)
+
+
+def _git_at_work(repo: Path) -> bool:
+    """git may be about to replace the ledger. A pull, merge, checkout or rebase first
+    decides which files it replaces and does it later: a line written in between is
+    lost. git holds index.lock meanwhile, but lets go of it between two steps, so a git
+    folder that has just changed (each lock changes it) counts too. Not where pm/ is
+    local only, and not in a git hook: that git waits for rk. Never runs git."""
+    folder: Path | None = core.model._git_folder(repo)
+    if folder is None or "GIT_INDEX_FILE" in os.environ or "GIT_DIR" in os.environ:
+        return False
+    try:
+        age_s: float = time.time() - folder.stat().st_mtime
+    except OSError:
+        return False
+    if abs(age_s) >= GIT_QUIET_S and not os.path.lexists(folder / "index.lock"):
+        return False
+    try:
+        return core.config.read_config(repo)["pm"] != "local"
+    except core.model.LedgerError:  # a broken config is refused elsewhere
+        return True
+
+
+def _let_git_finish(repo: Path, until: float) -> bool:
+    """Waits while git is at work, until the time `until` (time.monotonic) at most;
+    True when it is not."""
+    while _git_at_work(repo):
+        if time.monotonic() >= until:
+            return False
+        time.sleep(ledger.constants.WIN_POLL_S)
+    return True
+
+
+def _put_back(repo: Path, data: bytes) -> bool:
+    """Writes those lines of `data` that the ledger does not hold, since another file
+    was put in its place; False when it holds them all. An entry whose number is taken
+    there gets another one (MENDED has the receipt). LedgerError, and nothing written,
+    when the lines do not fit there: the entry they mean is on another branch only, or
+    has another number there, which no renumber line explains."""
+    with _open_ledger(repo) as fh:
+        try:
+            fh.seek(0)
+            raw: bytes = fh.read()
+            own: list[bytes] = [x for x in data.split(b"\n") if x and x not in raw]
+            if not own:
+                return False
+            both: bytes = _both(raw, own)
+            try:
+                rows: list[tuple[int, dict[str, object]]] = core.model._rows(both)
+                at: dict[str, object] = {  # entry -> its number there; None: it moved
+                    core.model.line_key(e)[: ledger.constants.ON_HEX]: e["id"]
+                    if e["id"] == now["id"]
+                    else None
+                    for (_, e), (_, now) in zip(rows, core.clashes._renumbered(rows))
+                    if e.get("ev") == "add"
+                }
+                if any(
+                    at.get(entry, "") not in (eid, None)
+                    for x in own
+                    for eid, entry in core.clashes._on(json.loads(x)).items()
+                ):
+                    raise core.model.LedgerError(REPLACED)
+                new, said = core.clashes._repair_lines(rows, "rk")
+                both += _line_bytes(both, new)
+                state: dict[str, core.model.Entry] = core.model.fold(_parse(both))
+            except core.model.LedgerError:
+                raise core.model.LedgerError(REPLACED) from None
+            _write_whole(fh, both[len(raw):])
+            MENDED.extend(said)
+            _to_disk(fh)
+            core.status.write_status(repo, state, after_write=True)
+        finally:
+            _unlock(fh)
+    return True
+
+
+def _make_sure(repo: Path, data: bytes, until: float) -> None:
+    """After a write while git was at work, or into a file that was replaced: the lines
+    `data` are in the ledger once git is done, or one line says that rk cannot tell."""
+    try:
+        for _ in range(OPEN_TRIES):
+            done: bool = _let_git_finish(repo, until)
+            if not _put_back(repo, data) and done:
+                return
+            if not done:
+                break
+    except (OSError, core.model.LedgerError):
+        pass
+    ids: str = _ids_in(data.split(b"\n"))
+    print(
+        "warning: git or a sync service was still at work on "
+        f"{ledger.constants.LEDGER_REL}, so rk "
+        f"cannot make sure that what it wrote on {ids} stays in it: when git is done, "
+        f"look with rk show {ids.split(',')[0]}, and run the command again if it is "
+        "missing",
+        file=sys.stderr,
+    )
+
+
+def _line_bytes(raw: bytes, new: list[dict[str, object]]) -> bytes:
+    """What to write behind the ledger `raw` for the lines `new`."""
+    data: bytes = "".join(json.dumps(e) + "\n" for e in new).encode("ascii")
+    return b"\n" + data if data and raw and not raw.endswith(b"\n") else data
+
+
+def _say_on(
+    new: list[dict[str, object]],
+    state: dict[str, core.model.Entry],
+    rows: list[tuple[int, dict[str, object]]],
+) -> None:
+    """Puts `on` into the lines `new`, about to be written: which entry each id in
+    them means (not the one an add makes). `state` is the ledger `rows` folded."""
+    made: dict[str, dict[str, object]] = {
+        str(ev["id"]): ev for ev in new if ev["ev"] == "add"
+    }
+    by_line: dict[int, dict[str, object]] = dict(rows)
+    for ev in new:
+        on: dict[str, str] = {}
+        for x in core.clashes._named(ev):
+            if made.get(x) is not ev and (x in made or x in state):
+                add: dict[str, object] = made.get(x) or by_line[state[x].lines[0]]
+                on[x] = core.model.line_key(add)[:ledger.constants.ON_HEX]
+        if on:
+            ev["on"] = on
+
+
+def _date(
+    new: list[dict[str, object]], state: dict[str, core.model.Entry], raw: bytes
+) -> None:
+    """Sees to it that each line of `new`, about to be written behind the ledger
+    `raw`, counts (D-656): not dated before the last change of its entry in `state`
+    (a clock that is behind, `_by_time`), and a second later while the same line is
+    there already (`_rows` takes one of two)."""
+    latest: dict[object, object] = {}  # id -> ts of its last line in `new`
+    done: list[bytes] = []
+    for ev in new:
+        eid: str = str(ev["id"])
+        known: object = latest.get(eid, state[eid].updated if eid in state else "")
+        at: float | None = core.model._time(ev)
+        if at is not None and at < (core.model._time({"ts": known}) or 0.0):
+            ev["ts"] = known
+        while (line := json.dumps(ev).encode("ascii")) in raw or line in done:
+            if at is None:
+                break
+            ev["ts"] = (
+                datetime.fromisoformat(str(ev["ts"])) + timedelta(seconds=1)
+            ).isoformat()
+        done.append(line)
+        latest[eid] = ev["ts"]
+
+
+def _file_error(err: OSError) -> str:
+    """The file and the reason, as a message starts with them."""
+    return f"{err.filename or ledger.constants.LEDGER_REL}: {err.strerror or err}"
+
+
+def _not_written(err: OSError) -> core.model.LedgerError:
+    return core.model.LedgerError(
+        f"{_file_error(err)}: nothing was written; put that right, then run the "
+        "command again"
+    )
+
+
+def append(
+    repo: Path,
+    build: Callable[[dict[str, core.model.Entry]], list[dict[str, object]]],
+    undo: Callable[[], None] | None = None,
+) -> dict[str, core.model.Entry]:
+    """Lock, fold, build events from the current state, append them.
+
+    A LedgerError from `build` (or from validating its events) writes nothing.
+    `undo` runs when anything fails before the lines are written (flushed), never
+    after: under the lock once it is held, else (no ledger, a ledger that cannot
+    be opened, an interrupted wait for the lock: crit1 T-427 M1) right away. A
+    failure after the write leaves the ledger and what `build` did both new.
+
+    A new line never gets an earlier time than the last change of its entry that
+    this computer knows. One that already stands in the file gets a second more
+    (`_date`, D-656).
+
+    A file error before the write is a LedgerError that says nothing was written;
+    one after it is a warning, since a command that fails is run again and would
+    log its entry twice.
+
+    git or a sync service may put another file in the ledger's place meanwhile: the
+    lines then go into that one (`_put_back`), at the latest once git is done.
+    """
+    path: Path = repo / ledger.constants.LEDGER_REL
+    until: float = time.monotonic() + GIT_MAX_S
+    try:
+        _let_git_finish(repo, until)  # it may have written half of the file so far
+        if not path.is_file():
+            raise core.model.LedgerError(
+                f"no {ledger.constants.LEDGER_REL} in {repo}; run rk init"
+            )
+        fh: BinaryIO = _open_ledger(repo)
+    except BaseException as err:
+        if undo is not None:
+            undo()
+        if isinstance(err, OSError):
+            raise _not_written(err) from None
+        raise
+    with fh:
+        written: bool = False
+        try:
+            fh.seek(0)
+            raw: bytes = fh.read()
+            rows: list[tuple[int, dict[str, object]]] = core.model._rows(raw)
+            try:
+                state: dict[str, core.model.Entry] = core.model.fold(
+                    core.model._readable(raw, core.clashes._renumbered(rows))
+                )
+            except core.model.DuplicateId:
+                if not REPAIR:
+                    raise
+                raw, said = _mend(fh, raw, "rk")
+                MENDED.extend(said)
+                rows = core.model._rows(raw)
+                state = core.model.fold(
+                    core.model._readable(raw, core.clashes._renumbered(rows))
+                )
+            new: list[dict[str, object]] = build(state)
+            if not new:
+                written = True  # nothing to write, nothing to undo
+                core.status.write_status(repo, state)
+                return state
+            for ev in new:
+                core.model._refuse_half(ev)
+            _say_on(new, state, rows)
+            _date(new, state, raw)
+            data: bytes = _line_bytes(raw, new)
+            new_state: dict[str, core.model.Entry] = core.model.fold(
+                _parse(raw + data)
+            )
+            if (
+                not ledger.constants.WINDOWS
+            ):  # there git waits in turn: it replaces no open file
+                _let_git_finish(repo, until)  # it may have begun since
+            if _is_file(fh, path):
+                _write_whole(fh, data)
+                written = True
+                _to_disk(fh)
+                core.status.write_status(repo, new_state, after_write=True)
+            else:  # replaced since it was read: `build` does not run twice
+                _put_back(repo, data)
+                written = True
+            if REPAIR:  # under rk, which tells when they are gone (`_untold_gone`)
+                _wrote(repo, raw, data)
+            sure: bool = _is_file(fh, path) and not _git_at_work(repo)
+        except OSError as err:
+            if written:
+                raise
+            raise _not_written(err) from None
+        finally:
+            if not written and undo is not None:
+                undo()
+            _unlock(fh)
+    if not sure:
+        _make_sure(repo, data, until)
+    return new_state
+
+
+def _to_disk(fh: BinaryIO) -> None:
+    """After a write: a disk that does not confirm it is a warning, no error."""
+    try:
+        os.fsync(fh.fileno())
+    except OSError as err:
+        print(
+            "warning: the entry is in the ledger, but the disk did not confirm it "
+            f"({err.strerror}); look with rk recent before you log it again",
+            file=sys.stderr,
+        )

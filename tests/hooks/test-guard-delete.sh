@@ -256,7 +256,7 @@ t deny "find . -name 'a;b' -delete"; t deny "git log --format='%h'; git clean -f
 t none "cat <<<'a; rm b'"; t deny "bash <<<'a; rm b'"; t deny "eval 'a; rm b'"; t deny "watch 'a; rm b'"; t deny "awk '{print}'; rm f"  # cat: DB-86, was deny
 # the rules live in hook/ (D-131); the hooks never allow (D-309): no "allow" or 'allow'
 # in its files, none in the launcher (DB-178: both quote styles)
-HOOKPY=("$SCRIPTS"/hook/*.py)
+HOOKPY=("$SCRIPTS"/hook/*.py "$SCRIPTS"/hook/guard/*.py)
 [ "${#HOOKPY[@]}" -gt 5 ] || { echo "FAIL no hook files found: ${HOOKPY[*]}"; fail=1; }
 [ "$(cat "${HOOKPY[@]}" | grep -cE "[\"']allow[\"']")" = 0 ] || { echo "FAIL a file of hook/ has an allow site"; fail=1; }
 for f in "$HOOKS"/*.sh; do

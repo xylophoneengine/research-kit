@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 
 from research_kit.scripts import hook
+from research_kit.scripts.hook import guard
 
 # ---- Mistral Vibe (0.3.5 W2, W3, W5) --------------------------------------------
 # One translation in, one out: the rules above see Claude Code's shapes and know
@@ -115,13 +116,13 @@ def _vibe_write_guard(data: dict[str, object]) -> int:
         r"\x1b(?:\[[0-?]*[A-Z~]|O[A-Z])|[\x00-\x08\x0b-\x1f\x7f]", " ",
         text.replace("\r", "\n"),
     )
-    kind, why, _, loses = hook.delete._verdict(line, False, ledger)
+    kind, why, _, loses = guard.delete._verdict(line, False, ledger)
     if kind == "ledger":
         return hook.base._deny(hook.base._guarded_reason(why))
     if kind == "deny" or (
         kind == "unread" and re.search(hook.constants.BIG_DEL, line, re.A)
     ):
-        return hook.delete._delete_deny()
+        return guard.delete._delete_deny()
     return hook.base._deny(why, "ask", loses) if kind == "ask" else 0
 
 
@@ -172,7 +173,7 @@ def _vibe_compacted(data: dict[str, object], start: bool = False) -> bool:
 
 def _vibe_record(data: dict[str, object], lead: str) -> bool:
     """K1: <cache>/research-kit/vibe/<RK_VIBE_PID>.json = {"session": `lead`}, written
-    when it differs: ledger.model.vibe_session finds it from Vibe's shell, whose parent
+    when it differs: core.model.vibe_session finds it from Vibe's shell, whose parent
     the same process is (V15). True when the file names `lead` now."""
     pid: str = os.environ.get("RK_VIBE_PID", "")
     path: Path | None = hook.base._cache_file("vibe", "", pid)

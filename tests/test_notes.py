@@ -26,16 +26,18 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops it
 import test_stand_in as stand  # noqa: E402
 
-# loaded by path, ui.py makes the package known; it loads ledger and notes
+# loaded by path, viewer/server.py makes the package known; it loads ledger and notes
 _spec: ModuleSpec | None = importlib.util.spec_from_file_location(
-    "ui", stand.SCRIPTS / "ui.py"
+    "ui", stand.SCRIPTS / "ledger" / "viewer" / "server.py"
 )
 assert _spec is not None and _spec.loader is not None
 ui: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ui)
-notes: ModuleType = ui.notes
-ledger_store: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
-model: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
+notes: ModuleType = ui.ledger.viewer.notes
+ledger_store: ModuleType = importlib.import_module(
+    "research_kit.scripts.ledger.core.store"
+)
+model: ModuleType = importlib.import_module("research_kit.scripts.ledger.core.model")
 
 RK_PY: Path = stand.SCRIPTS / "rk.py"
 SID_ENV: str = "CLAUDE_CODE_SESSION_ID"
