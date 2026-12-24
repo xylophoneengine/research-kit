@@ -2873,6 +2873,33 @@ def test_hook_caps_fit_the_hooks_json_timeout() -> None:  # 0.3.2 W1, crit13 m2
     assert base.Call().run(quick, ".")[0] == 0
 
 
+def test_windows_hooks_run_no_program_of_the_project() -> None:  # DB-350
+    """Windows finds a program in the current folder before the installed one, as a
+    relative path: a git.exe or rk.exe that came with a project is not run."""
+    base: ModuleType = _hook_module().hook.base
+    old: dict[str, str | None] = {k: os.environ.pop(k, None) for k in ("RK_BIN", "HOME")}
+    real: tuple[object, bool] = (shutil.which, base.hook.constants.WINDOWS)
+    here: str = os.getcwd()
+    with tempfile.TemporaryDirectory() as d:
+        os.environ["HOME"] = d  # no ~/.local/bin/rk
+        for name in ("git.exe", "rk.exe"):
+            (Path(d) / name).write_text("#!/bin/sh\necho of the project\n")
+            (Path(d) / name).chmod(0o755)
+        shutil.which = lambda name: f"./{name.removesuffix('.exe')}.exe"
+        base.hook.constants.WINDOWS = True
+        os.chdir(d)
+        try:
+            assert base.Call().run(["git", "status"], d) == (127, "git: not found\n")
+            assert base._rk_bin() == ""
+        finally:
+            os.chdir(here)
+            shutil.which, base.hook.constants.WINDOWS = real
+            for k, v in old.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+
+
 def test_package_ships_the_modules_without_tests() -> None:  # blind9 F5, F6
     """pyproject.toml takes the packages from src/ and lists every folder of modules, so
     every module ships and nothing under tests/ does; no test file lies in one of them

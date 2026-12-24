@@ -108,16 +108,25 @@ def shipped(name: str) -> str:
     return str(Path(__file__).resolve().parents[2] / "tools" / name)
 
 
+def _which(name: str) -> str:
+    """The program `name` on PATH, '' without one. Windows looks in the current folder
+    first and then gives a relative path: a program there came with the project and is
+    not run."""
+    import shutil
+
+    found: str = shutil.which(name) or ""
+    relative: bool = not PureWindowsPath(found).root
+    return "" if hook.constants.WINDOWS and relative else found
+
+
 def _rk_bin() -> str:
     """I3: the installed rk the hooks run, the first that is an executable file of
     $RK_BIN, rk on PATH, ~/.local/bin/rk (rk.exe on Windows); '' when none is (rk
     missing; a file that cannot run counts as missing, crit1 m3). The hooks never run
     or import a core file by path (D-288)."""
-    import shutil
-
     exe: str = "rk.exe" if hook.constants.WINDOWS else "rk"
     for c in (
-        os.environ.get("RK_BIN", ""), shutil.which(exe) or "",
+        os.environ.get("RK_BIN", ""), _which(exe),
         str(Path.home() / ".local" / "bin" / exe),
     ):
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
@@ -401,10 +410,16 @@ class Call:
                 return 124, ""
             cut = timeout is None or left < timeout
             timeout = left if cut else timeout
+        # a bare name; the other systems look on PATH only, and by themselves
+        bare: bool = hook.constants.WINDOWS and not os.path.dirname(args[0])
+        exe: str = _which(args[0]) if bare else args[0]
+        if not exe:
+            return 127, f"{args[0]}: not found\n"
         try:
             r: subprocess.CompletedProcess[bytes] = subprocess.run(
                 # "replace": a lone surrogate in the text must not crash the hook
-                args, cwd=cwd, input=stdin.encode("utf-8", "replace"), env=env,
+                [exe, *args[1:]], cwd=cwd, env=env,
+                input=stdin.encode("utf-8", "replace"),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT if merge else subprocess.DEVNULL,
                 timeout=timeout,
