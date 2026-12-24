@@ -782,8 +782,8 @@ def test_no_signal_to_a_program_outside_on_macos() -> None:  # T-661
         "import ctypes\n"
         "print('revoke', ctypes.CDLL(None).revoke(sys.argv[2].encode()))\n"
     )
-    outside: subprocess.Popen[bytes] = subprocess.Popen(["/bin/sleep", "600"])
     ours, theirs = os.openpty()
+    outside: subprocess.Popen[bytes] = subprocess.Popen(["/bin/sleep", "600"])
     try:
         p: subprocess.CompletedProcess[str] = rk_run(
             ["--", PY, "-c", code, str(outside.pid), os.ttyname(theirs)], wt
