@@ -87,13 +87,13 @@ own task worktree it runs any script as `rk run -C <task worktree> -- <command>`
 way the command reaches no program outside that could write for it: no network
 (TCP and UDP, localhost included; on macOS name lookups still work, on Linux none),
 no Unix sockets, and on macOS no Mach services
-but a short list, no Apple Events or launchd jobs. Installs (pip, npm,
-uv sync), downloads, ssh and tools that talk to a daemon (podman, docker, tmux, D-Bus)
+but a short list, no Apple Events or launchd jobs, and `launchctl` and `pmset` do not
+start. Installs (pip, npm, uv sync), downloads, ssh and tools that talk to a daemon (podman, docker, tmux, D-Bus)
 therefore fail inside it with `Operation not permitted` and go to the lead, an install on to you. So does
 Python's multiprocessing Manager, and on Linux with Python 3.14+ the default process
 pool (forkserver; the fork start method works). On macOS `ps` (setuid) cannot start
 inside it (`Operation not permitted`), so lookups of other processes by command line
-fail there. The temp folders are shared with your other sessions, and signals are
+fail there. The temp folders are shared with your other sessions, and on Linux signals are
 not limited (`pkill` can stop your other processes). Where rk cannot apply a sandbox
 (Windows, Linux older than 6.7 or without Landlock, inside another sandbox), or `-C`
 names no task worktree, it refuses and the line goes to the lead.

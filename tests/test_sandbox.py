@@ -755,18 +755,41 @@ def test_lookups_and_git_still_work() -> None:
 
 
 def test_no_launchd_job_on_macos() -> None:
-    """D-548: launchd would run a job outside the sandbox (job-creation denied)."""
-    if sys.platform != "darwin":
+    """D-548: launchd would run a job outside the sandbox (job-creation denied). In a
+    profile that lets launchctl start, else its own ban would answer (T-721)."""
+    if sys.platform != "darwin" or not SANDBOXED:
         return
     main, wt, out = worktree()
     label: str = f"rk.run.test.{os.getpid()}"
+
+    def launchctl(*args: str) -> subprocess.CompletedProcess[str]:
+        """`launchctl args` in that profile."""
+        argv: list[str] = sb.mac_argv(wt, [], wt, ["launchctl", *args])
+        argv[2] = argv[2].replace("(deny process-exec*", "(allow process-exec*")
+        return subprocess.run(argv, capture_output=True, text=True, cwd=wt)
+
+    assert launchctl("version").returncode == 0
     try:
-        p: subprocess.CompletedProcess[str] = rk_run(
-            ["--", "launchctl", "submit", "-l", label, "--", "/usr/bin/true"], wt
+        p: subprocess.CompletedProcess[str] = launchctl(
+            "submit", "-l", label, "--", "/usr/bin/true"
         )
         assert p.returncode != 0, p
     finally:
         subprocess.run(["launchctl", "remove", label], capture_output=True)
+
+
+def test_no_launchctl_and_no_pmset_on_macos() -> None:
+    """T-721: the two programs that change the user's Mac from inside do not start:
+    `launchctl disable` switched off a background service for the next login. Asked
+    with lines that only read."""
+    if sys.platform != "darwin" or not SANDBOXED:
+        return
+    main, wt, out = worktree()
+    for line in (["launchctl", "version"], ["pmset", "-g"],
+                 ["/bin/sh", "-c", "launchctl version"]):
+        for cwd in (wt, out):  # out: temp-only (D-573)
+            p: subprocess.CompletedProcess[str] = rk_run(["--", *line], cwd)
+            assert p.returncode != 0 and "not permitted" in p.stderr, (line, p)
 
 
 def test_no_signal_to_a_program_outside_on_macos() -> None:  # T-661

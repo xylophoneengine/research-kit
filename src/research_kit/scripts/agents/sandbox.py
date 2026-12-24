@@ -18,12 +18,12 @@ the run's own temp folder; on Linux Landlock denies every TCP connect and bind, 
 seccomp filter lets socket(2) make route netlink sockets only (no IP, UDP, Unix or
 vsock socket, so no DNS either) and denies io_uring. On macOS Mach services work only
 from sandbox-runtime's list, and Apple Events, Launch Services opens and launchd jobs
-are denied. So installs and downloads (pip, npm, uv sync), ssh, a local test server
-and daemon tools (podman, docker, tmux, D-Bus, systemd-run, ssh-agent) fail inside rk
-run with the command's own error (Operation not permitted): such a line goes to the
-lead. Python's multiprocessing Manager fails too (its Unix socket), and on Linux with
-Python 3.14+ so does the default process pool (forkserver; the fork start method
-works).
+are denied; launchctl and pmset do not start (MAC_NO_START). So installs and downloads
+(pip, npm, uv sync), ssh, a local test server and daemon tools (podman, docker, tmux,
+D-Bus, systemd-run, ssh-agent) fail inside rk run with the command's own error
+(Operation not permitted): such a line goes to the lead. Python's multiprocessing
+Manager fails too (its Unix socket), and on Linux with Python 3.14+ so does the default
+process pool (forkserver; the fork start method works).
 
 macOS: /usr/bin/sandbox-exec with a profile that allows by default (survey M1: any
 script runs) and denies every write except there. Linux: Landlock ABI 4 or newer
@@ -112,6 +112,9 @@ MACH_ALLOW: tuple[str, ...] = (
     "com.apple.securityd.xpc", "com.apple.coreservices.launchservicesd",
     "com.apple.FSEvents", "com.apple.sysmond",
 )
+# programs that change the user's Mac through a service no rule above closes: `launchctl
+# disable` switched off a background service for the next login (DB-340)
+MAC_NO_START: tuple[str, ...] = ("/bin/launchctl", "/usr/bin/pmset")
 MDNS: str = "/private/var/run/mDNSResponder"  # name lookups: the one way out (D-552)
 # macOS profile: the deny line is sandbox-runtime's allow-by-default one; a signal
 # reaches only what runs in the same sandbox (E-4: a pkill in a test ended the user's
@@ -123,6 +126,7 @@ PROFILE: str = """(version 1)
   mach-priv-task-port mach-task-name network* process-info-setcontrol signal
   system-socket)
 (deny file-ioctl (regex #"^/dev/bpf"))
+(deny process-exec* {no_start})
 (allow mach-priv-task-port signal (target same-sandbox))
 (allow mach-lookup {mach})
 (allow system-socket (require-all (socket-domain AF_SYSTEM) (socket-protocol 2)))
@@ -265,6 +269,7 @@ def mac_argv(top: Path | None, temps: list[Path], run_dir: Path,
     profile: str = PROFILE.format(
         mach=" ".join(f'(global-name "{n}")' for n in MACH_ALLOW), mdns=MDNS,
         temps=" ".join(rules), devs=DEV_MAC,
+        no_start=" ".join(f'(literal "{p}")' for p in MAC_NO_START),
         wt="" if top is None else '(subpath (param "WT")) ',
         git="" if top is None else '(deny file-write* (literal (param "GIT")))\n',
     )

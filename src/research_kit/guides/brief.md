@@ -129,8 +129,8 @@ test and lint commands (AGENTS.md appendix), e.g. `uv run pytest`, as
 folders, so that folder must be synced too. A command under rk run reaches no
 program outside the sandbox that could write for it: no network (TCP, UDP,
 localhost included; name lookups only on macOS, none on Linux), no Unix sockets, and
-on macOS no Mach services, Apple Events or launchd jobs. So installs (pip, npm,
-uv sync), ssh, a local test server and daemon tools (podman, docker, tmux,
+on macOS no Mach services, Apple Events or launchd jobs, no `launchctl` and no
+`pmset`. So installs (pip, npm, uv sync), ssh, a local test server and daemon tools (podman, docker, tmux,
 D-Bus, systemd-run, ssh-agent) fail inside it with the command's own error
 (`Operation not permitted`, not an rk run refusal): such a line comes to you, and an
 install goes on to the user. A search or download fails there too
