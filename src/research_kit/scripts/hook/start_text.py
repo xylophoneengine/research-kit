@@ -52,9 +52,11 @@ COMPARE: str = (
 
 # `rk <argv>` run in this process: (exit code, stdout, with stderr when merged)
 Run = Callable[[list[str], bool], tuple[int, str]]
+# marks a printed text as shown
+Confirm = Callable[[], None]
 
 
-# ---- recall, held to a wait and a budget ---------------------------------------
+# ---- recall, held to a wait and a budget --------------------------------------------
 
 
 def _fit(text: str, budget: int) -> str:
@@ -77,9 +79,34 @@ def _wait() -> float:
     return min(wait, RECALL_WAIT_MAX) if 0 < wait < float("inf") else RECALL_WAIT
 
 
-def _recall(
-    func: str, budget: int, *args: object
-) -> tuple[str, Callable[[], None] | None]:
+class Lookup(threading.Thread):
+    """One call of ledger/search/lookup.py in a thread of its own, so that rk can go on
+    without it. `text` stays None when nothing came back (failure, too slow)."""
+
+    def __init__(self, func: str, given: tuple[object, ...]) -> None:
+        """Will call lookup.<func>(*given)."""
+        super().__init__(daemon=True)
+        self.func: str = func
+        self.given: tuple[object, ...] = given
+        self.text: object = None
+        self.confirm: object = None  # of the module this call loaded
+
+    def run(self) -> None:
+        """Makes the call; whatever it raises, SystemExit and KeyboardInterrupt too,
+        only leaves `text` at None."""
+        try:
+            # here: loading it may fail or hang
+            from research_kit.scripts.ledger import search
+
+            search.lookup.DEFER = True
+            getattr(search.lookup, "PENDING", []).clear()  # a stub recall has none
+            self.confirm = getattr(search.lookup, "confirm", None)
+            self.text = getattr(search.lookup, self.func)(*self.given)
+        except BaseException:  # noqa: BLE001 - recall never fails rk (R12)
+            pass
+
+
+def _recall(func: str, budget: int, *args: object) -> tuple[str, Confirm | None]:
     """(recall.<func>(*args, budget) fit to `budget`, the confirm that marks it
     shown); ('', None) when lookup.py is missing, raises, exits, returns no str or
     takes over the wait (R12: rk never fails or changes the hook's output because
@@ -91,45 +118,29 @@ def _recall(
         or not (Path(__file__).parents[1] / "ledger/search/lookup.py").is_file()
     ):
         return "", None
-    # [text, the module's confirm]; text None: nothing came back (failure, too slow)
-    box: list[object] = [None, None]
-
-    def run() -> None:
-        try:
-            # here: loading it may fail or hang
-            from research_kit.scripts.ledger import search
-
-            search.lookup.DEFER = True
-            getattr(search.lookup, "PENDING", []).clear()  # a stub recall has none
-            box[1] = getattr(search.lookup, "confirm", None)
-            # the printed newline counts: recall may fill up to budget - 1 characters
-            box[0] = getattr(search.lookup, func)(*args, budget - 1)
-        except BaseException:  # SystemExit and KeyboardInterrupt in recall too
-            box[0] = None
-
+    # the printed newline counts: recall may fill up to budget - 1 characters
+    call: Lookup = Lookup(func, (*args, budget - 1))
     out, err = sys.stdout, sys.stderr
     sys.stdout = sys.stderr = io.StringIO()
     # ponytail: a call over the wait is abandoned, not killed (Python cannot kill a
     # thread); main() then leaves with os._exit. What it prints after that is lost.
-    t: threading.Thread = threading.Thread(target=run, daemon=True)
     try:
-        t.start()
-        t.join(_wait())
+        call.start()
+        call.join(_wait())
     finally:
         sys.stdout, sys.stderr = out, err
-    if t.is_alive():
+    if call.is_alive():
         _LATE[0] = True
         return "", None
-    res: object = box[0]
-    if not isinstance(res, str):
+    if not isinstance(call.text, str):
         return "", None
-    text: str = _fit(res, budget)
-    confirm: object = box[1]  # of the module this call loaded
-    whole: bool = text == res.rstrip("\n")  # only a text printed whole counts
-    return text, confirm if whole and callable(confirm) else None
+    text: str = _fit(call.text, budget)
+    whole: bool = text == call.text.rstrip("\n")  # only a text printed whole counts
+    return text, call.confirm if whole and callable(call.confirm) else None
 
 
-def _confirm(confirm: Callable[[], None] | None) -> None:
+def _confirm(confirm: Confirm | None) -> None:
+    """Runs `confirm` when there is one; that it fails is no fault of the hook."""
     if confirm is not None:
         try:
             confirm()
@@ -137,20 +148,94 @@ def _confirm(confirm: Callable[[], None] | None) -> None:
             pass
 
 
-# ---- the start block -----------------------------------------------------------
+# ---- each thing said once -----------------------------------------------------------
+
+
+def _once(today: str, text: str, repo: Path) -> tuple[str, str]:
+    """(today, text) with nothing said twice (DB-129, DB-130): a task that the session
+    block's `running` part lists leaves today's open list and newest entries, and the
+    session block's own `stage:` line goes when today's block names the stage. The
+    open list's header then counts what is left, and the newest entries keep RECENT_N
+    rows from older ones (DB-157)."""
+    lines: list[str] = text.split("\n")
+    listed: set[str] = _running(lines)
+    rows: list[str] = today.split("\n")
+    gone: list[str] = [
+        m[1] for m in map(RUN_ROW_RE.match, rows) if m is not None and m[1] in listed
+    ]
+    old: list[str] = [
+        _recount(ln, gone, repo) for ln in rows if _runs(ln) not in listed
+    ]
+    if any(ln.startswith("stage: ") for ln in old):
+        for i, ln in enumerate(lines[:3]):
+            if ln.startswith("stage: "):
+                del lines[i]
+                break
+    return _cut_recent(old), "\n".join(lines)
+
+
+def _running(lines: list[str]) -> set[str]:
+    """The ids that the `running` part of a session block lists."""
+    listed: set[str] = set()
+    inside: bool = False
+    for ln in lines:
+        m: re.Match[str] | None = re.match(r"- ([A-Z]+-\d+) ", ln)
+        if ln.startswith("running ("):
+            inside = True
+        elif inside and m is not None:
+            listed.add(m.group(1))
+        else:
+            inside = False
+    return listed
+
+
+def _runs(row: str) -> str:
+    """The id of the entry that a row of rk list or rk recent shows as running, else
+    ''."""
+    m: re.Match[str] | None = RUN_ROW_RE.match(row) or EVENT_ROW_RE.match(row)
+    return m[1] if m is not None else ""
+
+
+def _recount(head: str, gone: list[str], repo: Path) -> str:
+    """rk list's header `head` without the running entries `gone` (DB-157): open and
+    running less len(gone), each type's count less its entries (a type at 0 leaves).
+    Any other line stays as it is."""
+    m: re.Match[str] | None = LIST_HEAD_RE.fullmatch(head)
+    if m is None or not gone:
+        return head
+    kinds: dict[str, str] = _prefix_types(repo)
+    less: list[str] = [kinds.get(i.split("-")[0], "") for i in gone]
+    parts: list[str] = []
+    for p in m.group(4).split(", ") if m.group(4) else []:
+        t, _, c = p.rpartition(" ")
+        if t and c.isdigit():
+            left: int = int(c) - less.count(t)
+            if left == 0:
+                continue
+            p = f"{t} {left}"
+        parts.append(p)
+    out: str = (
+        f"open {int(m.group(1)) - len(gone)} "
+        f"(running {int(m.group(2)) - len(gone)}{m.group(3) or ''})"
+    )
+    return out + (": " + ", ".join(parts) if parts else "")
+
+
+def _prefix_types(repo: Path) -> dict[str, str]:
+    """{id prefix: type} of the repo (rk's own table, pm/kinds included); {} when it
+    cannot be read."""
+    try:
+        types: dict[str, str] = core.model.known_types(repo)
+    except Exception:  # noqa: BLE001 - the header then keeps rk's own counts
+        return {}
+    return {p: t for t, p in types.items()}
 
 
 def _cut_recent(lines: list[str]) -> str:
     """`lines` joined, with the rk recent rows after the first RECENT_N left out."""
-    out: list[str] = []
-    n: int = 0
-    for ln in lines:
-        if RECENT_ROW_RE.match(ln):
-            n += 1
-            if n > RECENT_N:
-                continue
-        out.append(ln)
-    return "\n".join(out)
+    rows: list[int] = [i for i, ln in enumerate(lines) if RECENT_ROW_RE.match(ln)]
+    spare: set[int] = set(rows[RECENT_N:])
+    return "\n".join(ln for i, ln in enumerate(lines) if i not in spare)
 
 
 def _fit_recent(today: str, room: int) -> str:
@@ -167,80 +252,7 @@ def _fit_recent(today: str, room: int) -> str:
     return "\n".join(lines)
 
 
-def _prefix_types(repo: Path) -> dict[str, str]:
-    """{id prefix: type} of the repo (rk's own table, pm/kinds included); {} when it
-    cannot be read."""
-    try:
-        types: dict[str, str] = core.model.known_types(repo)
-    except Exception:  # noqa: BLE001 - the header then keeps rk's own counts
-        return {}
-    return {p: t for t, p in types.items()}
-
-
-def _recount(head: str, gone: list[str], repo: Path) -> str:
-    """rk list's header `head` without the running entries `gone` (DB-157): open and
-    running less len(gone), each type's count less its entries (a type at 0 leaves)."""
-    m: re.Match[str] | None = LIST_HEAD_RE.fullmatch(head)
-    if m is None or not gone:
-        return head
-    kinds: dict[str, str] = _prefix_types(repo)
-    less: dict[str, int] = {}
-    for i in gone:
-        t: str = kinds.get(i.split("-")[0], "")
-        less[t] = less.get(t, 0) + 1
-    parts: list[str] = []
-    for p in m.group(4).split(", ") if m.group(4) else []:
-        t, _, c = p.rpartition(" ")
-        if t and c.isdigit():
-            c = str(int(c) - less.get(t, 0))
-            if c == "0":
-                continue
-            p = f"{t} {c}"
-        parts.append(p)
-    out: str = (
-        f"open {int(m.group(1)) - len(gone)} "
-        f"(running {int(m.group(2)) - len(gone)}{m.group(3) or ''})"
-    )
-    return out + (": " + ", ".join(parts) if parts else "")
-
-
-def _once(today: str, text: str, repo: Path) -> tuple[str, str]:
-    """(today, text) with nothing said twice (DB-129, DB-130): a task that the session
-    block's `running` part lists leaves today's open list and newest entries, and the
-    session block's own `stage:` line goes when today's block names the stage. The
-    open list's header then counts what is left, and the newest entries keep RECENT_N
-    rows from older ones (DB-157)."""
-    lines: list[str] = text.split("\n")
-    listed: set[str] = set()
-    inside: bool = False
-    for ln in lines:
-        m: re.Match[str] | None = re.match(r"- ([A-Z]+-\d+) ", ln)
-        if ln.startswith("running ("):
-            inside = True
-        elif inside and m is not None:
-            listed.add(m.group(1))
-        else:
-            inside = False
-
-    def dup(ln: str) -> bool:
-        found: list[re.Match[str] | None] = [
-            rx.match(ln) for rx in (RUN_ROW_RE, EVENT_ROW_RE)
-        ]
-        return any(x is not None and x.group(1) in listed for x in found)
-
-    old: list[str] = [ln for ln in today.split("\n") if not dup(ln)]
-    gone: list[str] = [
-        m.group(1) for ln in today.split("\n") if dup(ln)
-        for m in [RUN_ROW_RE.match(ln)] if m is not None
-    ]
-    old = [ln if LIST_HEAD_RE.fullmatch(ln) is None else _recount(ln, gone, repo)
-           for ln in old]
-    if any(ln.startswith("stage: ") for ln in old):
-        for i, ln in enumerate(lines[:3]):
-            if ln.startswith("stage: "):
-                del lines[i]
-                break
-    return _cut_recent(old), "\n".join(lines)
+# ---- the start block ----------------------------------------------------------------
 
 
 def _ledger_lines(run: Run, post: bool, repo: list[str]) -> str:
@@ -271,7 +283,7 @@ def _ledger_lines(run: Run, post: bool, repo: list[str]) -> str:
 def start_block(
     run: Run, repo: Path, sid: str, mode: str, clear: bool, budget: int,
     given: bool = True,
-) -> tuple[str, Callable[[], None] | None]:
+) -> tuple[str, Confirm | None]:
     """(the start block (I4) within `budget` characters, the confirm of its session
     block): the ledger lines, then the session block (mode post: after a compact;
     clear: a /clear start), each thing said once. `given`: --repo was named (the
@@ -290,21 +302,6 @@ def start_block(
         block = _fit(block, budget)
         return block + "\n" if block else "", None  # the session block was cut
     return block, confirm
-
-
-# ---- numbers that changed (T-501) ------------------------------------------------
-
-
-def _moved(repo: Path, budget: int) -> tuple[str, Callable[[], None]]:
-    """(the lines on entries whose number changed that this computer's user was not
-    told yet, as many as fit in `budget` characters; the call that counts them told)."""
-    said: dict[str, str] = core.merge.untold(repo)
-    text: str = _fit("\n".join(said), budget)
-    keys: list[str] = [said[x] for x in text.split("\n")] if text else []
-    return text and text + "\n", lambda: core.merge.told(repo, keys)
-
-
-# ---- the commands ---------------------------------------------------------------
 
 
 def _verb_line() -> str:
@@ -341,8 +338,22 @@ def _rules_line(repo: Path) -> str:
     return f"rules (not in this worktree, read them there): {names}" if names else ""
 
 
+# ---- the commands -------------------------------------------------------------------
+
+
+def _moved(repo: Path, budget: int) -> tuple[str, Confirm]:
+    """(the lines on entries whose number changed (T-501) that this computer's user was
+    not told yet, as many as fit in `budget` characters; the call that counts them
+    told)."""
+    said: dict[str, str] = core.merge.untold(repo)
+    text: str = _fit("\n".join(said), budget)
+    keys: list[str] = [said[x] for x in text.split("\n")] if text else []
+    return text and text + "\n", lambda: core.merge.told(repo, keys)
+
+
 def _sid() -> str:
-    return str(core.model.session_id())  # the one lookup
+    """The id of the calling session, '' for none (the one lookup)."""
+    return str(core.model.session_id())
 
 
 def _repo(given: str | None) -> Path | None:
@@ -359,6 +370,7 @@ def _repo(given: str | None) -> Path | None:
 
 
 def _parser(cmd: str) -> argparse.ArgumentParser:
+    """The options of rk session-start or rk pointers."""
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog=f"rk {cmd}", allow_abbrev=False
     )
@@ -390,53 +402,62 @@ def _parser(cmd: str) -> argparse.ArgumentParser:
     return p
 
 
+def _session_start(
+    a: argparse.Namespace, repo: Path, run: Run
+) -> tuple[str, list[Confirm | None]]:
+    """What rk session-start prints, and what marks it as shown."""
+    head: str = "".join(f"{x}\n" for x in (_verb_line(), _rules_line(repo)) if x)
+    room: int = a.budget - len(head)
+    if room <= 0:  # a budget the lines do not fit in: none, the block as ever
+        head, room = "", a.budget
+    found, confirm = start_block(
+        run, repo, _sid(), a.mode, a.clear, room, bool(a.repo)
+    )
+    news, told = _moved(repo, room // 4)  # after the block: its rk list repairs
+    if len(news) + len(found) > room:
+        found, confirm = _fit(found, room - len(news)) + "\n", None
+    return head + news + found, [confirm, told]
+
+
+def _pointers(a: argparse.Namespace, repo: Path) -> tuple[str, list[Confirm | None]]:
+    """What rk pointers prints, and what marks it as shown."""
+    if a.kind == "ask":
+        found, confirm = _recall("ask_first", a.budget, repo, _sid())
+    elif a.kind == "file":  # the hook sends the path on stdin (DB-173)
+        path: str = a.path or _stdin().rstrip("\r\n")
+        found, confirm = _recall("file_pointers", a.budget, repo, _sid(), path)
+    else:
+        found, confirm = _recall("prompt_pointers", a.budget, repo, _sid(), _stdin())
+    found = found and found + "\n"
+    if a.kind != "prompt":
+        return found, [confirm]
+    news, told = _moved(repo, a.budget)
+    if len(news) + len(found) > a.budget:  # the pointers wait for the next one
+        found, confirm = "", None
+    return news + found, [confirm, told]
+
+
+def _stdin() -> str:
+    """Stdin to its end, as UTF-8 text."""
+    return sys.stdin.buffer.read().decode("utf-8", "replace")
+
+
 def main(argv: list[str], run: Run) -> int:
     """`rk session-start ...` / `rk pointers ...`; `run` runs another rk command in
     this process (rk.py's)."""
     a: argparse.Namespace = _parser(argv[0]).parse_args(argv[1:])
     repo: Path | None = _repo(a.repo)
     found: str = ""
-    confirm: Callable[[], None] | None = None
-    news: str = ""
-    told: Callable[[], None] | None = None
+    marks: list[Confirm | None] = []
     if repo is not None and argv[0] == "session-start":
-        head: str = "".join(
-            f"{x}\n" for x in (_verb_line(), _rules_line(repo)) if x
-        )
-        room: int = a.budget - len(head)
-        if room <= 0:  # a budget the lines do not fit in: none, the block as ever
-            head, room = "", a.budget
-        found, confirm = start_block(
-            run, repo, _sid(), a.mode, a.clear, room, bool(a.repo)
-        )
-        news, told = _moved(repo, room // 4)  # after the block: its rk list repairs
-        if len(news) + len(found) > room:
-            found, confirm = _fit(found, room - len(news)) + "\n", None
-        found = head + news + found
+        found, marks = _session_start(a, repo, run)
     elif repo is not None:
-        if a.kind == "ask":
-            found, confirm = _recall("ask_first", a.budget, repo, _sid())
-        else:
-            found, confirm = (  # the hook sends the path on stdin (DB-173)
-                _recall("file_pointers", a.budget, repo, _sid(), a.path or (
-                    sys.stdin.buffer.read().decode("utf-8", "replace").rstrip("\r\n")
-                ))
-                if a.kind == "file" else _recall(
-                    "prompt_pointers", a.budget, repo, _sid(),
-                    sys.stdin.buffer.read().decode("utf-8", "replace"),
-                )
-            )
-        found = found and found + "\n"
-        if a.kind == "prompt":
-            news, told = _moved(repo, a.budget)
-            if len(news) + len(found) > a.budget:  # the pointers wait for the next one
-                found, confirm = "", None
-            found = news + found
+        found, marks = _pointers(a, repo)
     if found:
         sys.stdout.write(found)
         sys.stdout.flush()
-    _confirm(confirm)  # R9 (DB-131): it counts as shown once it is written out
-    _confirm(told)
+    for mark in marks:  # R9 (DB-131): it counts as shown once it is written out
+        _confirm(mark)
     if _LATE[0]:  # a recall call still runs (maybe inside an import): do not wait
         sys.stdout.flush()
         sys.stderr.flush()

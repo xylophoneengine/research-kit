@@ -1,5 +1,7 @@
 """Mistral Vibe: its input and output, its text typed into a process.
 
+One translation in, one out: the rules of the other parts see Claude Code's shapes and
+know nothing of Vibe's. The plugin's hooks file names exactly the tools of VIBE_TOOLS.
 `_vibe_main`, which runs the other parts, is in main.py.
 A part of the hooks: __init__.py lists all of them.
 """
@@ -14,10 +16,6 @@ from pathlib import Path
 from research_kit.scripts import hook
 from research_kit.scripts.hook import guard
 
-# ---- Mistral Vibe (0.3.5 W2, W3, W5) --------------------------------------------
-# One translation in, one out: the rules above see Claude Code's shapes and know
-# nothing of Vibe's. The plugin's hooks file names exactly the tools of VIBE_TOOLS
-
 VIBE_TYPED: str = (
     "Hand it to the lead: a teammate types no text into a running process, the guards "
     "cannot follow it there. Put the text as a plain line in a file, say which process "
@@ -29,60 +27,113 @@ VIBE_BYTES: str = (
 )
 
 
+# ---- the input ----------------------------------------------------------------------
+
+
 def _vibe_in(data: dict[str, object]) -> dict[str, object]:
     """Vibe's hook input in Claude Code's shape: tool_name by VIBE_TOOLS (another tool
-    keeps its name); agent_id = session_id for a worker, which is a `child-` session
-    and nothing else (V24: a forked or rewound lead has a parent_session_id too);
-    process.start's cwd as `workdir` (K3), file_path absolute (both as Vibe resolves
-    them; it strips the path of an edit only, here write_file's too), a spawn's
-    instructions and message as the one `prompt` a brief is looked for in. The keys
-    Vibe sends stay."""
+    keeps its name), tool_input by `_vibe_tool_input`; agent_id = session_id for a
+    worker, which is a `child-` session and nothing else (V24: a forked or rewound lead
+    has a parent_session_id too). The keys Vibe sends stay."""
     tool: str = hook.base._field(data, "tool_name")
     sid: str = hook.base._field(data, "session_id")
+    return {
+        **data,
+        "tool_name": hook.constants.VIBE_TOOLS.get(tool, tool),
+        "tool_input": _vibe_tool_input(data, tool),
+        "agent_id": sid if sid.startswith("child-") else "",
+    }
+
+
+def _vibe_tool_input(data: dict[str, object], tool: str) -> dict[str, object]:
+    """The tool_input with the keys the guards read: process.start's cwd as `workdir`
+    (K3), file_path absolute (both as Vibe resolves them; it strips the path of an edit
+    only, here write_file's too), a spawn's instructions and message as the one
+    `prompt` a brief is looked for in."""
     given: object = data.get("tool_input")
     inp: dict[str, object] = dict(given) if isinstance(given, dict) else {}
-    cwd: str = hook.base._field(data, "cwd") or os.getcwd()
     if tool == "process.start":
         inp["workdir"] = os.path.expanduser(
             hook.base._field(data, "tool_input", "cwd").strip()
         )
     elif tool in ("file_system.write_file", "file_system.edit"):
         path: str = hook.base._field(data, "tool_input", "file_path").strip()
-        inp["file_path"] = (
-            os.path.join(cwd, os.path.expanduser(path)) if path else ""
-        )
+        cwd: str = hook.base._field(data, "cwd") or os.getcwd()
+        inp["file_path"] = os.path.join(cwd, os.path.expanduser(path)) if path else ""
     elif tool == "agents.spawn":
-        inp["prompt"] = "\n".join(
-            x for x in (hook.base._field(data, "tool_input", "instructions"),
-                        hook.base._field(data, "tool_input", "message")) if x
-        )
-    out: dict[str, object] = {
-        **data,
-        "tool_name": hook.constants.VIBE_TOOLS.get(tool, tool),
-        "tool_input": inp,
-        "agent_id": sid if sid.startswith("child-") else "",
-    }
-    return out
+        texts: list[str] = [
+            hook.base._field(data, "tool_input", k) for k in ("instructions", "message")
+        ]
+        inp["prompt"] = "\n".join(x for x in texts if x)
+    return inp
+
+
+def lead_of(data: dict[str, object]) -> str:
+    """The id of the lead's session, for a worker its parent's; '' for a worker's
+    worker, whose lead is not named here."""
+    worker: str = hook.base._field(data, "agent_id")
+    sid: str = hook.base._field(data, "parent_session_id" if worker else "session_id")
+    return "" if sid.startswith("child-") else sid
+
+
+def events(event: str, data: dict[str, object]) -> list[str]:
+    """The events to handle for Vibe's `event`: a prompt after a compaction gets the
+    state file and the compaction text first."""
+    if event == "start":
+        _vibe_compacted(data, start=True)  # says nothing: the next prompt does (D-524)
+    elif event == "prompt" and _vibe_compacted(data):
+        return ["pre-compact", "post-compact", "prompt"]
+    return [event]
+
+
+def judged(raw: dict[str, object], counted: bool) -> bool:
+    """Whether the guards have a rule for the tool call `raw`. A question is stopped
+    only when a search in Vibe's shell counts for this session (`counted`)."""
+    tool: str = hook.constants.VIBE_TOOLS.get(hook.base._field(raw, "tool_name"), "")
+    return counted if tool == "AskUserQuestion" else bool(tool)
+
+
+# ---- the answer ---------------------------------------------------------------------
 
 
 def _vibe_texts(raw: str) -> tuple[str, str, str]:
     """(deny reason, context for the model, message for the user) of what one handler
     printed: its JSON object, or plain text, which is context. `_deny` leaves no ask
     under Vibe; one would count as a deny."""
-    data: dict[str, object] | None = (
-        hook.base._json_obj(raw.encode("utf-8", "replace"))
-        if raw.startswith("{")
-        else None
-    )
+    data: dict[str, object] | None = None
+    if raw.startswith("{"):
+        data = hook.base._json_obj(raw.encode("utf-8", "replace"))
     if data is None:
         return "", raw.strip("\n"), ""
-    reason: str = hook.base._field(
-        data, "hookSpecificOutput", "permissionDecisionReason"
-    )
     return (
-        reason, hook.base._field(data, "hookSpecificOutput", "additionalContext"),
+        hook.base._field(data, "hookSpecificOutput", "permissionDecisionReason"),
+        hook.base._field(data, "hookSpecificOutput", "additionalContext"),
         hook.base._field(data, "systemMessage"),
     )
+
+
+def answer(event: str, printed: list[str]) -> dict[str, object]:
+    """What the handlers of `event` printed as one object in Vibe's form (V7), {} for
+    nothing to say: {"decision": "deny", "reason"} for a tool call; else
+    {"hook_specific_output": {"additional_context"}, "system_message"}, each when there
+    is one."""
+    reason, context, message = (
+        "\n".join(x for x in part if x) for part in zip(*map(_vibe_texts, printed))
+    )
+    if event == "pre-tool":
+        return {"decision": "deny", "reason": reason} if reason else {}
+    if event == "start" and context and not message:  # the visible sign (W2)
+        name: str = f"research-kit {hook.base._plugin_version()}".rstrip()
+        message = f"{name}: session start block loaded"
+    out: dict[str, object] = {}
+    if context:
+        out["hook_specific_output"] = {"additional_context": context}
+    if message:
+        out["system_message"] = message
+    return out
+
+
+# ---- text typed into a process ------------------------------------------------------
 
 
 def _vibe_write_guard(data: dict[str, object]) -> int:
@@ -92,9 +143,7 @@ def _vibe_write_guard(data: dict[str, object]) -> int:
     delete, a ledger write and an ask are refused. Text the guard cannot read (an open
     quote) is judged by delete words alone, as a line over MAX_CMD: `it's done` passes,
     `rm x; echo it's` does not, nor does the harmless `it's clean` (the cost). Bytes
-    that are no text are refused. A control key passes, and one typed before a word is
-    a space, as is a terminal escape sequence (an arrow key, the marks of a bracketed
-    paste), so it hides no `rm` (Enter, \\r, ends a line). Ceilings: a line split over
+    that are no text are refused. A control key passes. Ceilings: a line split over
     two calls; editing keys are not played; an unreadable ledger write or ask; a
     worker's waste.sh line outside a ledger repo; code typed into a running Python
     (`os.remove('x')`, `open('pm/ledger.jsonl', 'w')`), as for code on stdin."""
@@ -112,10 +161,7 @@ def _vibe_write_guard(data: dict[str, object]) -> int:
             text += base64.b64decode(raw, validate=True).decode("utf-8")
         except ValueError:  # no base64 (binascii.Error), or no UTF-8
             return hook.base._deny(VIBE_BYTES)
-    line: str = re.sub(
-        r"\x1b(?:\[[0-?]*[A-Z~]|O[A-Z])|[\x00-\x08\x0b-\x1f\x7f]", " ",
-        text.replace("\r", "\n"),
-    )
+    line: str = _typed_line(text)
     kind, why, _, loses = guard.delete._verdict(line, False, ledger)
     if kind == "ledger":
         return hook.base._deny(hook.base._guarded_reason(why))
@@ -124,6 +170,19 @@ def _vibe_write_guard(data: dict[str, object]) -> int:
     ):
         return guard.delete._delete_deny()
     return hook.base._deny(why, "ask", loses) if kind == "ask" else 0
+
+
+def _typed_line(text: str) -> str:
+    """`text` as the shell gets it. A control key typed before a word is a space, as is
+    a terminal escape sequence (an arrow key, the marks of a bracketed paste), so it
+    hides no `rm`; Enter (\\r) ends a line."""
+    return re.sub(
+        r"\x1b(?:\[[0-?]*[A-Z~]|O[A-Z])|[\x00-\x08\x0b-\x1f\x7f]", " ",
+        text.replace("\r", "\n"),
+    )
+
+
+# ---- a compaction, and the session's record -----------------------------------------
 
 
 def _vibe_count(data: dict[str, object]) -> int | None:
@@ -192,9 +251,7 @@ def _vibe_prune() -> None:
     if path is None:
         return
     hook.base._prune_kit_states(path.parent)
-    if (
-        hook.constants.WINDOWS
-    ):  # os.kill(pid, 0) is no test there: it signals the process
+    if hook.constants.WINDOWS:  # os.kill(pid, 0) is no test there: it signals
         return
     for f in path.parent.glob("*.json"):
         if not re.fullmatch(r"[0-9]+", f.stem):

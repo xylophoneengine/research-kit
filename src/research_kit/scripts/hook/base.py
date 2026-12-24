@@ -20,6 +20,7 @@ from pathlib import Path, PureWindowsPath
 
 from research_kit.scripts import constants, hook
 
+# ---- the harness --------------------------------------------------------------------
 # the harness detection order of a CLI verb (`_harness(cli=True)`): its own copy of
 # harness.DETECT (D-288); test_opencode_hook compares the two
 HOOK_DETECT: tuple[tuple[str, str], ...] = (
@@ -28,9 +29,14 @@ HOOK_DETECT: tuple[tuple[str, str], ...] = (
     ("codex", "CODEX_THREAD_ID"),
     ("claude-code", "CLAUDE_CODE_SESSION_ID"),
 )
-
-
-# ---- shared -------------------------------------------------------------------
+# where a harness gives its hooks the plugin root, the first that is set: Codex
+# PLUGIN_ROOT first (S17); opencode only what its plugin sets (C6); Vibe PLUGIN_ROOT and
+# no other; every other harness as Claude Code
+PLUGIN_VARS: dict[str, tuple[str, ...]] = {
+    "opencode": ("RK_PLUGIN_ROOT",),
+    "vibe": ("PLUGIN_ROOT",),
+    "codex": ("PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"),
+}
 
 
 def _harness(cli: bool = False) -> str:
@@ -68,27 +74,15 @@ def _project(data: dict[str, object]) -> str:
     return os.environ.get("CLAUDE_PROJECT_DIR") or _field(data, "cwd") or os.getcwd()
 
 
+# ---- the plugin and the installed rk ------------------------------------------------
+
+
 def _plugin() -> str:
-    """The plugin root the harness exports to its hooks (Claude Code:
-    CLAUDE_PLUGIN_ROOT; Codex: PLUGIN_ROOT first, S17; opencode: RK_PLUGIN_ROOT from
-    its plugin and no other, C6; Vibe: PLUGIN_ROOT and no other); '' when unset (m15:
-    this file lives in the rk package, its own path names no plugin; the kit notice and
-    R7 are then skipped)."""
-    harness: str = _harness()
-    if harness == "opencode":
-        return os.environ.get("RK_PLUGIN_ROOT", "")
-    if harness == "vibe":
-        return os.environ.get("PLUGIN_ROOT", "")
-    if harness == "codex":
-        return os.environ.get("PLUGIN_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROOT", "")
-    return os.environ.get("CLAUDE_PLUGIN_ROOT", "")
-
-
-def shipped(name: str) -> str:
-    """The absolute path of a script the package ships in research_kit/tools/
-    (waste.sh, preflight.py): the one source of the path the delete refusal and
-    `rk guide` name (W5, D-427, arch4 R13)."""
-    return str(Path(__file__).resolve().parents[2] / "tools" / name)
+    """The plugin root the harness exports to its hooks (PLUGIN_VARS); '' when unset
+    (m15: this file lives in the rk package, its own path names no plugin; the kit
+    notice and R7 are then skipped)."""
+    names: tuple[str, ...] = PLUGIN_VARS.get(_harness(), ("CLAUDE_PLUGIN_ROOT",))
+    return next((v for v in map(os.environ.get, names) if v), "")
 
 
 def _plugin_version() -> str:
@@ -105,6 +99,13 @@ def _plugin_version() -> str:
     except (OSError, ValueError, AttributeError):
         return ""
     return v if isinstance(v, str) else ""
+
+
+def shipped(name: str) -> str:
+    """The absolute path of a script the package ships in research_kit/tools/
+    (waste.sh, preflight.py): the one source of the path the delete refusal and
+    `rk guide` name (W5, D-427, arch4 R13)."""
+    return str(Path(__file__).resolve().parents[2] / "tools" / name)
 
 
 def _rk_bin() -> str:
@@ -140,78 +141,55 @@ def _rk_cmd() -> str:
     return f'"{rk}"' if rk and not _on_path(rk) else "rk"
 
 
-# D-450: Codex shows a hook's "ask" no prompt, so under Codex every ask is denied with
-# this line (the launcher's own refusal carries a copy, W3)
-CODEX_ASK: str = "Codex cannot ask: the user runs this line in their own terminal."
-# D-485, C16 (I8): on opencode an ask that can lose work, and any ask of a Code Mode
-# call (no prompt there, S48), is denied with one of these lines; the rest stay prompts
-OPENCODE_LOSES: str = (
-    "On opencode rk refuses a line that can lose work: a run with --auto would "
-    "approve it unasked. The user runs it in their own terminal."
-)
-OPENCODE_CODEMODE: str = (
-    "opencode shows no prompt inside Code Mode: make the call outside execute (for a "
-    "worktree: git worktree remove in the shell), where opencode asks the user."
-)
-_NO_PROMPT: list[bool] = [False]  # set by _dispatch: an opencode Code Mode call
-_ANSWERED: list[bool] = [False]  # _deny has answered this call, for _stays_refused
-# C3: a Vibe hook can deny, not ask (V6). K5: the launcher carries a copy
-VIBE_ASK: str = "Vibe hooks cannot ask: the user runs this line in their own terminal."
+def _with_install(text: str) -> str:
+    """`text`, and the install line when rk is missing (a refusal it causes, R6)."""
+    return f"{text} {hook.constants.INSTALL}" if not _rk_bin() else text
 
 
-def _deny(reason: str, decision: str = "deny", loses: bool = False) -> int:
-    """The PreToolUse decision JSON. An ask becomes a deny under Codex (CODEX_ASK) and
-    Vibe (VIBE_ASK), and under opencode when it `loses` work or no prompt can show
-    (`_NO_PROMPT`)."""
-    _ANSWERED[0] = True
-    if decision == "ask" and _codex():
-        reason, decision = f"{reason} {CODEX_ASK}", "deny"
-    elif decision == "ask" and _vibe():
-        reason, decision = f"{reason} {VIBE_ASK}", "deny"
-    elif decision == "ask" and _opencode() and (loses or _NO_PROMPT[0]):
-        tail: str = OPENCODE_LOSES if loses else OPENCODE_CODEMODE
-        reason, decision = f"{reason} {tail}", "deny"
-    out: dict[str, object] = {"hookSpecificOutput": {
-        "hookEventName": "PreToolUse", "permissionDecision": decision,
-        "permissionDecisionReason": reason,
-    }}
-    print(json.dumps(out))
-    return 0
-
+# ---- the input ----------------------------------------------------------------------
 
 STDIN_WAIT: float = 2.0  # seconds a hook waits on a stdin that has sent nothing yet
 _GIVEN: list[dict[str, object]] = []  # the translated input, set by _vibe_main
 _INPUT: list[dict[str, object]] = []  # the input as read, for _stays_refused
 
 
+def _hook_input() -> dict[str, object]:
+    """The hook input (stdin JSON); {} for none. A terminal on stdin is not read."""
+    if sys.stdin is None or sys.stdin.isatty():
+        return {}
+    return _stdin_json() or {}
+
+
 def _stdin_json() -> dict[str, object] | None:
-    """The hook input object, else None. DB-197: stdin is read to its end; a silence
-    of STDIN_WAIT seconds ends the read only while no byte has come or the bytes so
-    far parse (a hook started with an open, silent stdin returns instead of hanging;
-    a writer that pauses mid-input is waited for, as before: crit8 B1). On Windows,
-    where select takes no pipe, to its end. Under Vibe the input `_vibe_main` already
+    """The hook input object, else None. Under Vibe the input `_vibe_main` already
     read and translated (several handlers run on one input)."""
     if _GIVEN:
         return _GIVEN[0]
-    raw: bytearray = bytearray()
     try:
-        if hook.constants.WINDOWS:
-            raw += sys.stdin.buffer.read()
-        else:
-            fd: int = sys.stdin.fileno()
-            while True:
-                if select.select([fd], [], [], STDIN_WAIT)[0]:
-                    chunk: bytes = os.read(fd, 1 << 16)
-                    if not chunk:
-                        break
-                    raw += chunk
-                elif not raw or _json_obj(raw) is not None:
-                    break
+        data: dict[str, object] | None = _json_obj(_read_stdin())
     except OSError:
         return None
-    data: dict[str, object] | None = _json_obj(raw)
     _INPUT[:] = [] if data is None else [data]
     return data
+
+
+def _read_stdin() -> bytes | bytearray:
+    """Stdin, read to its end (DB-197). A silence of STDIN_WAIT seconds ends the read
+    only while no byte has come or the bytes so far parse: a hook started with an open,
+    silent stdin returns instead of hanging, a writer that pauses mid-input is waited
+    for (crit8 B1). On Windows, where select takes no pipe, always to its end."""
+    if hook.constants.WINDOWS:
+        return sys.stdin.buffer.read()
+    raw: bytearray = bytearray()
+    fd: int = sys.stdin.fileno()
+    while True:
+        if select.select([fd], [], [], STDIN_WAIT)[0]:
+            chunk: bytes = os.read(fd, 1 << 16)
+            if not chunk:
+                return raw
+            raw += chunk
+        elif not raw or _json_obj(raw) is not None:
+            return raw
 
 
 def _json_obj(raw: bytes | bytearray) -> dict[str, object] | None:
@@ -231,6 +209,17 @@ def _field(data: dict[str, object], *keys: str) -> str:
     return v if isinstance(v, str) else ""
 
 
+def _strings(v: object) -> list[str]:
+    """Every string in a JSON value, in order."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, dict):
+        return [s for x in v.values() for s in _strings(x)]
+    if isinstance(v, list):
+        return [s for x in v for s in _strings(x)]
+    return []
+
+
 def _command(data: dict[str, object]) -> str:
     """tool_input.command; a list (an exec form, ["bash", "-lc", ...]) is joined with
     shlex.join, so it is judged rather than passed (M1: fails closed)."""
@@ -244,11 +233,8 @@ def _command(data: dict[str, object]) -> str:
 def _file_path(data: dict[str, object]) -> str:
     """tool_input.file_path (Claude Code), else filePath (opencode's documented key),
     else path (opencode 2.5.1's edit and write, as recorded)."""
-    for key in ("file_path", "filePath", "path"):
-        path: str = _field(data, "tool_input", key)
-        if path:
-            return path
-    return ""
+    keys: tuple[str, ...] = ("file_path", "filePath", "path")
+    return next((p for k in keys if (p := _field(data, "tool_input", k))), "")
 
 
 def _drive(path: str) -> str:
@@ -264,6 +250,118 @@ def _shell_cwd(data: dict[str, object]) -> str:
     cwd: str = _field(data, "cwd") or os.getcwd()
     wd: str = _field(data, "tool_input", "workdir")
     return os.path.join(cwd, _drive(wd)) if wd else cwd
+
+
+def _env_sid() -> str:
+    """The first non-blank variable of SID_CHAIN, else '' (a copy of
+    core.model.session_id)."""
+    sids: list[str] = [os.environ.get(v, "").strip() for v in constants.SID_CHAIN]
+    return next((sid for sid in sids if sid), "")
+
+
+def _hook_sid(data: dict[str, object]) -> str:
+    """The session id of the hook input (`session_id`), else `_env_sid()`; '' for
+    neither."""
+    return _field(data, "session_id").strip() or _env_sid()
+
+
+def _sid_token(sid: str) -> str:
+    """core.model.sid_token's copy (D-288, D-497; test_ledger compares the two): an
+    opencode id's last 8 characters (its random tail), any other id's first 8."""
+    return sid[-8:] if re.fullmatch(r"ses_[0-9A-Za-z]{8,}", sid) else sid[:8]
+
+
+# ---- the answer ---------------------------------------------------------------------
+# D-450: Codex shows a hook's "ask" no prompt, so under Codex every ask is denied with
+# this line (the launcher's own refusal carries a copy, W3)
+CODEX_ASK: str = "Codex cannot ask: the user runs this line in their own terminal."
+# D-485, C16 (I8): on opencode an ask that can lose work, and any ask of a Code Mode
+# call (no prompt there, S48), is denied with one of these lines; the rest stay prompts
+OPENCODE_LOSES: str = (
+    "On opencode rk refuses a line that can lose work: a run with --auto would "
+    "approve it unasked. The user runs it in their own terminal."
+)
+OPENCODE_CODEMODE: str = (
+    "opencode shows no prompt inside Code Mode: make the call outside execute (for a "
+    "worktree: git worktree remove in the shell), where opencode asks the user."
+)
+# C3: a Vibe hook can deny, not ask (V6). K5: the launcher carries a copy
+VIBE_ASK: str = "Vibe hooks cannot ask: the user runs this line in their own terminal."
+_NO_PROMPT: list[bool] = [False]  # set by _pre_tool: an opencode Code Mode call
+_ANSWERED: list[bool] = [False]  # _deny has answered this call, for _stays_refused
+
+
+def _deny(reason: str, decision: str = "deny", loses: bool = False) -> int:
+    """Prints the PreToolUse decision; an ask becomes a deny where the user cannot be
+    asked (`_no_ask`). `loses`: the call can lose work."""
+    _ANSWERED[0] = True
+    why: str = _no_ask(loses) if decision == "ask" else ""
+    if why:
+        reason, decision = f"{reason} {why}", "deny"
+    out: dict[str, object] = {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": decision,
+        "permissionDecisionReason": reason,
+    }}
+    print(json.dumps(out))
+    return 0
+
+
+def _no_ask(loses: bool) -> str:
+    """The line that says why the user cannot be asked here; '' where a prompt shows."""
+    if _codex():
+        return CODEX_ASK
+    if _vibe():
+        return VIBE_ASK
+    if _opencode() and loses:
+        return OPENCODE_LOSES
+    return OPENCODE_CODEMODE if _opencode() and _NO_PROMPT[0] else ""
+
+
+def _context(text: str) -> int:
+    """PreToolUse output that adds `text` and decides nothing."""
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "additionalContext": text,
+    }}))
+    return 0
+
+
+# ---- the programs a hook starts, and their time -------------------------------------
+# RK_RECALL_WAIT and RK_HOOK_TIMEOUT are cut here (rk session-start cuts
+# RK_RECALL_WAIT the same). hooks.json gives each launcher call 30 s (N1; Claude Code's
+# default would be 600 s), and the calls of one run share HOOK_BUDGET: the longest
+# path of every event (pre-compact: four bounded calls, start: three) ends within
+# HOOK_BUDGET plus Python's start plus the launcher's 2 s stdin wait, under 28 s at
+# any setting (crit13 m2)
+RECALL_WAIT_MAX: float = 12.0
+HOOK_BUDGET: float = 24.0  # seconds all rk, git and ps calls of one `rk hook` run share
+# set by main(); a direct call (the tests) has no shared budget
+_START: list[float] = []
+RK_TIMEOUT: float = 10.0  # seconds any other rk call may take (RK_HOOK_TIMEOUT)
+_HUNG: list[bool] = [False]  # an rk call ran out of time: no further rk call
+_SPENT: list[bool] = [False]  # HOOK_BUDGET, not a call's own timeout, ran out (DB-229)
+# what a harness's hooks take their environment from, for the RK_HOOK_TIMEOUT hint
+STARTED_FROM: dict[str, str] = {
+    "opencode": "environment opencode's background service starts from, then run "
+                "opencode service restart",
+    "codex": "environment Codex starts from",
+    "vibe": "environment Vibe starts from",
+}
+
+
+def _seconds(name: str, default: float) -> float:
+    """$name (seconds, at most RECALL_WAIT_MAX) when it is a finite number above
+    zero; else `default` (nan, inf, 0, a negative number or text)."""
+    try:
+        wait: float = float(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return min(wait, RECALL_WAIT_MAX) if 0 < wait < float("inf") else default
+
+
+def _rk_timeout() -> float:
+    """RK_TIMEOUT, or RK_HOOK_TIMEOUT (`_seconds`): the bound of an rk call other
+    than the pointers."""
+    return _seconds("RK_HOOK_TIMEOUT", RK_TIMEOUT)
 
 
 def _run(args: list[str], cwd: str, stdin: str = "", merge: bool = True,
@@ -315,12 +413,32 @@ def _rk_run(
         return 127, ""
     if _HUNG[0]:
         return 124, ""
-    if timeout is None:
-        timeout = _rk_timeout()
     env: dict[str, str] = {**os.environ, "RK_HOOK_CALL": "1"}
     if sid:
         env.update(RK_SESSION_ID=sid, CLAUDE_CODE_SESSION_ID=sid)
-    return _run([rk, *args], cwd, stdin, merge, env, timeout)
+    limit: float = _rk_timeout() if timeout is None else timeout
+    return _run([rk, *args], cwd, stdin, merge, env, limit)
+
+
+def _late(what: str = "rk") -> str:
+    """Why `what` gave nothing: it did not answer in its own timeout, or the run's
+    shared HOOK_BUDGET ran out first (DB-229)."""
+    if _SPENT[0]:
+        return (
+            f"this hook run's {HOOK_BUDGET:g} s budget ran out before {what} answered"
+        )
+    return f"{what} did not answer in {_rk_timeout():g} s"
+
+
+def _slow_rk() -> str:
+    """What to do when rk is installed but ran out of time (DB-174, DB-175); it names
+    the tool that runs (DB-255)."""
+    where: str = STARTED_FROM.get(_harness(), "environment Claude Code starts from")
+    return (
+        f"Check that {_rk_cmd()} --version answers in a terminal; if rk is only "
+        f"slow, set RK_HOOK_TIMEOUT (seconds, at most {RECALL_WAIT_MAX:g}) in the "
+        f"{where}."
+    )
 
 
 def _teammate(data: dict[str, object]) -> bool:
@@ -348,6 +466,9 @@ def _teammate(data: dict[str, object]) -> bool:
     return rc == 0 and " --team-name " in out and " --agent-id " in out
 
 
+# ---- the repo and its ledger --------------------------------------------------------
+
+
 def _has_ledger(folder: str | Path) -> bool:
     """`folder` holds pm/ledger.jsonl. False too for a folder that may not be entered or
     cannot exist, where Path.is_file raises on Python 3.9 (_has_pm the same)."""
@@ -359,30 +480,45 @@ def _has_pm(folder: str | Path) -> bool:
     return os.path.isdir(os.path.join(folder, "pm"))
 
 
-def _worktree_ledger(root: str) -> bool:
-    """A linked worktree (a .git file naming <main>/.git/worktrees/, not a
-    submodule) whose main checkout holds pm/ledger.jsonl (pm/ local-only: none of
-    its own). Read from the .git file, so it holds while rk is missing (R5)."""
-    return bool(_ledger_main(root))
+def _main_checkout(root: str) -> Path | None:
+    """The main checkout of linked worktree `root`; None for any other folder, a
+    submodule too. Read from the .git file (`gitdir: <main>/.git/worktrees/<name>`), so
+    it holds while rk is missing (R5)."""
+    try:
+        text: str = (Path(root) / ".git").read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):  # a .git folder, none, or no possible path
+        return None
+    m: re.Match[str] | None = re.search(
+        r"^gitdir: (.*[/\\]worktrees[/\\][^/\\\r\n]+)[ \t]*$", text, re.M
+    )
+    if m is None:
+        return None
+    git: Path = Path(root, m[1]).parent.parent  # an absolute gitdir wins over root
+    return git.parent if git.name == ".git" else None
 
 
 def _ledger_main(root: str) -> str:
     """The main checkout of linked worktree `root` when it holds pm/ledger.jsonl, the
     ledger rk uses then (core.model.find_repo), also over a pm/ of the worktree's own;
     else ''."""
-    try:
-        text: str = (Path(root) / ".git").read_text(encoding="utf-8", errors="replace")
-    except (OSError, ValueError):  # a .git folder, none, or no possible path
-        return ""
-    m: re.Match[str] | None = re.search(
-        r"^gitdir: (.*[/\\]worktrees[/\\][^/\\\r\n]+)[ \t]*$", text, re.M
-    )
-    if m is None:
-        return ""
-    gitdir: Path = Path(root, m.group(1))  # an absolute gitdir wins over root
-    main: Path = gitdir.parent.parent.parent
-    ok: bool = gitdir.parent.parent.name == ".git" and _has_ledger(main)
-    return str(main) if ok else ""
+    main: Path | None = _main_checkout(root)
+    return str(main) if main is not None and _has_ledger(main) else ""
+
+
+def _worktree_ledger(root: str) -> bool:
+    """`root` is a linked worktree whose main checkout holds pm/ledger.jsonl (pm/
+    local-only: the worktree has none of its own)."""
+    return bool(_ledger_main(root))
+
+
+def _pm_root(root: str) -> str:
+    """The folder whose pm/ holds this session's files: `root` when it has a pm/;
+    a linked worktree without one (pm/ local-only: its ledger is the main
+    checkout's) takes the main checkout's (DB-113 F3); else `root`."""
+    if _has_pm(root):
+        return root
+    main: Path | None = _main_checkout(root)
+    return str(main) if main is not None and _has_pm(main) else root
 
 
 def _kit_root(root: str) -> str:
@@ -399,80 +535,96 @@ def _kit_root(root: str) -> str:
     return root
 
 
-# RK_RECALL_WAIT and RK_HOOK_TIMEOUT are cut here (rk session-start cuts
-# RK_RECALL_WAIT the same). hooks.json gives each launcher call 30 s (N1; Claude Code's
-# default would be 600 s), and the calls of one run share HOOK_BUDGET: the longest
-# path of every event (pre-compact: four bounded calls, start: three) ends within
-# HOOK_BUDGET plus Python's start plus the launcher's 2 s stdin wait, under 28 s at
-# any setting (crit13 m2)
-RECALL_WAIT_MAX: float = 12.0
-HOOK_BUDGET: float = 24.0  # seconds all rk, git and ps calls of one `rk hook` run share
-# set by main(); a direct call (the tests) has no shared budget
-_START: list[float] = []
-RK_TIMEOUT: float = 10.0  # seconds any other rk call may take (RK_HOOK_TIMEOUT)
-_HUNG: list[bool] = [False]  # an rk call ran out of time: no further rk call
-_SPENT: list[bool] = [False]  # HOOK_BUDGET, not a call's own timeout, ran out (DB-229)
+def _ledger_root(root: str) -> str | None:
+    """The session's repo folder (_kit_root) when it has a ledger or is a linked
+    worktree whose rk finds one; else None: the ledger rules are off."""
+    root = _kit_root(root)
+    return root if _has_ledger(root) or _worktree_ledger(root) else None
 
 
-def _seconds(name: str, default: float) -> float:
-    """$name (seconds, at most RECALL_WAIT_MAX) when it is a finite number above
-    zero; else `default` (nan, inf, 0, a negative number or text)."""
+def _git_common(d: Path) -> Path | None:
+    """The git common folder of the checkout holding `d` (DB-193): the nearest .git
+    folder, or what a .git file (a linked worktree) leads to; None outside git or when
+    it cannot be read. Read from the files, git is not run (a prompt may call this)."""
+    for f in (d, *d.parents):
+        g: Path = f / ".git"
+        if g.is_dir():
+            return g.resolve()
+        if g.is_file():
+            return _common_of(g)
+    return None
+
+
+def _common_of(dotgit: Path) -> Path | None:
+    """The folder that the commondir of the .git file's gitdir names, else the gitdir;
+    None when one of them cannot be read."""
     try:
-        wait: float = float(os.environ.get(name, ""))
-    except ValueError:
-        return default
-    return min(wait, RECALL_WAIT_MAX) if 0 < wait < float("inf") else default
-
-
-def _rk_timeout() -> float:
-    """RK_TIMEOUT, or RK_HOOK_TIMEOUT (`_seconds`): the bound of an rk call other
-    than the pointers."""
-    return _seconds("RK_HOOK_TIMEOUT", RK_TIMEOUT)
-
-
-def _late(what: str = "rk") -> str:
-    """Why `what` gave nothing: it did not answer in its own timeout, or the run's
-    shared HOOK_BUDGET ran out first (DB-229)."""
-    if _SPENT[0]:
-        return (
-            f"this hook run's {HOOK_BUDGET:g} s budget ran out before {what} answered"
+        m: re.Match[str] | None = re.match(
+            r"gitdir: (.+)", dotgit.read_text(encoding="utf-8", errors="replace")
         )
-    return f"{what} did not answer in {_rk_timeout():g} s"
+        if m is None:
+            return None
+        gitdir: Path = (dotgit.parent / m[1].strip()).resolve()  # an absolute one wins
+        named: Path = gitdir / "commondir"
+        if not named.is_file():
+            return gitdir
+        return (gitdir / named.read_text(encoding="utf-8").strip()).resolve()
+    except OSError:
+        return None
 
 
-def _slow_rk() -> str:
-    """What to do when rk is installed but ran out of time (DB-174, DB-175); it names
-    the tool that runs (DB-255)."""
-    where: str = {
-        "opencode": "environment opencode's background service starts from, then run "
-                    "opencode service restart",
-        "codex": "environment Codex starts from",
-        "vibe": "environment Vibe starts from",
-    }.get(_harness(), "environment Claude Code starts from")
-    return (
-        f"Check that {_rk_cmd()} --version answers in a terminal; if rk is only "
-        f"slow, set RK_HOOK_TIMEOUT (seconds, at most {RECALL_WAIT_MAX:g}) in the "
-        f"{where}."
-    )
-
-
-def _context(text: str) -> int:
-    """PreToolUse output that adds `text` and decides nothing."""
-    print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse", "additionalContext": text,
-    }}))
-    return 0
-
-
-def _strings(v: object) -> list[str]:
-    """Every string in a JSON value, in order."""
-    if isinstance(v, str):
-        return [v]
-    if isinstance(v, dict):
-        return [s for x in v.values() for s in _strings(x)]
-    if isinstance(v, list):
-        return [s for x in v for s in _strings(x)]
-    return []
+# ---- the files only rk writes -------------------------------------------------------
+# DB-160 (D-263): a target is judged by its path text, inside the repo or not, so the
+# copy's files stay guarded too (DB-164)
+SCRATCH_COPY: str = (
+    " A scratch copy for a test: copy the whole pm folder into a folder outside the "
+    "repo (cp -R pm <dir>/). The copy is guarded by its file names too: change it "
+    "only through rk with --repo <dir>, never by hand."
+)
+# how a broken ledger line is mended, by harness, else HAND_FIX_CLAUDE. I4 (DB-251): the
+# launcher (rk-hook.sh) holds byte-equal copies of these tails
+HAND_FIX: dict[str, str] = {
+    "opencode": "the fix is by hand, outside the agent, so ask the user.",
+    "vibe": "the fix is by hand, outside the agent, so ask the user.",  # K6
+    "codex": (
+        "the fix is by hand, outside the agent: ask the user first (numbered options)."
+    ),
+}
+HAND_FIX_CLAUDE: str = "the fix is by hand outside Claude, so ask the user."
+# the refusal for each kind of file that guarded_file names; {rk}: how to call rk
+GUARDED: dict[str, str] = {
+    "ledger": (
+        "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool: "
+        "{rk} <add|start|close|drop|shelve|reopen|set|supersede|reref|"
+        "stage-close|import> ... STATUS.md is regenerated after every write "
+        "(render rebuilds it). A broken ledger line: run doctor "
+        "({rk} doctor), it names the line; {fix}" + SCRATCH_COPY
+    ),
+    "notes": (
+        "pm/viewer-notes.jsonl and pm/inbox.jsonl are written only through "
+        'rk: {rk} note add "<text>" [--link ID]... --who <your name> (agents '
+        "add notes, never edit or remove one; read with {rk} note list), "
+        "{rk} inbox [take|dismiss] ... for the inbox. The viewer writes the "
+        "user's notes and suggestions." + SCRATCH_COPY
+    ),
+    "record": (
+        "pm/stages/<stage>/LEDGER.md is generated and written once by "
+        "stage-close ({rk} stage-close <S-n> ...), never by hand: an edit "
+        "would make it differ from the ledger it records. A correction is a "
+        "new ledger entry in the current stage (rk add, rk set), not a change "
+        "to this file." + SCRATCH_COPY
+    ),
+    "config": (
+        "pm/config.json holds the user's settings (rk's sandbox switch is one), so "
+        "a teammate or subagent never writes it: tell the lead what should change; "
+        "the user decides."
+    ),
+    "gitfile": (
+        "A worktree's .git file says which repo it belongs to, and rk finds the "
+        "user's settings through it, so a teammate or subagent never writes it: "
+        "tell the lead what is wrong with it."
+    ),
+}
 
 
 def guarded_file(file_path: str, team: bool = False) -> str | None:
@@ -480,7 +632,24 @@ def guarded_file(file_path: str, team: bool = False) -> str | None:
     stores pm/viewer-notes.jsonl and pm/inbox.jsonl (DF-3), "record" for
     pm/stages/<one folder>/LEDGER.md; when `team` (a teammate's file tool, D-692)
     also "config" for pm/config.json and "gitfile" for a worktree's .git file, which
-    leads rk to that config; else None. Any case, / or \\, doubled
+    leads rk to that config; else None. Any spelling of the path counts
+    (`_spelled_out`)."""
+    parts: list[str] = _spelled_out(file_path)
+    if parts[-2:] in (["pm", "ledger.jsonl"], ["pm", "status.md"]):
+        return "ledger"
+    if parts[-2:] in (["pm", "viewer-notes.jsonl"], ["pm", "inbox.jsonl"]):
+        return "notes"
+    if team and parts[-2:] == ["pm", "config.json"]:
+        return "config"
+    if team and parts and re.fullmatch(r"\.git|git~\d+", parts[-1]):
+        return "gitfile"
+    if parts[-4:-2] == ["pm", "stages"] and parts[-1] == "ledger.md":
+        return "record"
+    return None
+
+
+def _spelled_out(file_path: str) -> list[str]:
+    """The parts of a path in one spelling. Any case, / or \\, doubled
     separators, . and .. components (ntpath.normpath, PureWindowsPath reads both
     separators), and the spellings Win32 resolves to the same file: trailing dots and
     spaces on a part, an NTFS stream suffix (::$DATA), the 8.3 short name
@@ -494,26 +663,7 @@ def guarded_file(file_path: str, team: bool = False) -> str | None:
     for name in ("ledger", "viewer", "inbox"):  # the 8.3 short names of the stores
         if parts and re.fullmatch(rf"{name}~\d+\.jso", parts[-1]):
             parts[-1] = "viewer-notes.jsonl" if name == "viewer" else f"{name}.jsonl"
-    if parts[-2:] in (["pm", "ledger.jsonl"], ["pm", "status.md"]):
-        return "ledger"
-    if parts[-2:] in (["pm", "viewer-notes.jsonl"], ["pm", "inbox.jsonl"]):
-        return "notes"
-    if team and parts[-2:] == ["pm", "config.json"]:
-        return "config"
-    if team and parts and re.fullmatch(r"\.git|git~\d+", parts[-1]):
-        return "gitfile"
-    if len(parts) >= 4 and parts[-4:-2] == ["pm", "stages"]:
-        return "record" if parts[-1] == "ledger.md" else None
-    return None
-
-
-# DB-160 (D-263): a target is judged by its path text, inside the repo or not, so the
-# copy's files stay guarded too (DB-164)
-SCRATCH_COPY: str = (
-    " A scratch copy for a test: copy the whole pm folder into a folder outside the "
-    "repo (cp -R pm <dir>/). The copy is guarded by its file names too: change it "
-    "only through rk with --repo <dir>, never by hand."
-)
+    return parts
 
 
 def _guarded_reason(what: str) -> str:
@@ -522,115 +672,12 @@ def _guarded_reason(what: str) -> str:
     return _with_install(_guarded_text(what, _rk_cmd()))
 
 
-def _with_install(text: str) -> str:
-    """`text`, and the install line when rk is missing (a refusal it causes, R6)."""
-    return f"{text} {hook.constants.INSTALL}" if not _rk_bin() else text
-
-
 def _guarded_text(what: str, rk: str) -> str:
-    if what == "config":
-        return (
-            "pm/config.json holds the user's settings (rk's sandbox switch is one), so "
-            "a teammate or subagent never writes it: tell the lead what should change; "
-            "the user decides."
-        )
-    if what == "gitfile":
-        return (
-            "A worktree's .git file says which repo it belongs to, and rk finds the "
-            "user's settings through it, so a teammate or subagent never writes it: "
-            "tell the lead what is wrong with it."
-        )
-    if what == "notes":
-        return (
-            "pm/viewer-notes.jsonl and pm/inbox.jsonl are written only through "
-            f'rk: {rk} note add "<text>" [--link ID]... --who <your name> (agents '
-            f"add notes, never edit or remove one; read with {rk} note list), "
-            f"{rk} inbox [take|dismiss] ... for the inbox. The viewer writes the "
-            "user's notes and suggestions." + SCRATCH_COPY
-        )
-    if what == "record":
-        return (
-            "pm/stages/<stage>/LEDGER.md is generated and written once by "
-            f"stage-close ({rk} stage-close <S-n> ...), never by hand: an edit "
-            "would make it differ from the ledger it records. A correction is a "
-            "new ledger entry in the current stage (rk add, rk set), not a change "
-            "to this file." + SCRATCH_COPY
-        )
-    # I4 (DB-251): the launcher (rk-hook.sh) holds byte-equal copies of these tails
-    fix: str = {
-        "opencode": "the fix is by hand, outside the agent, so ask the user.",
-        "vibe": "the fix is by hand, outside the agent, so ask the user.",  # K6
-        "codex": (
-            "the fix is by hand, outside the agent: ask the user first (numbered "
-            "options)."
-        ),
-    }.get(_harness(), "the fix is by hand outside Claude, so ask the user.")
-    return (
-        "pm/ledger.jsonl and pm/STATUS.md are written only by the ledger tool: "
-        f"{rk} <add|start|close|drop|shelve|reopen|set|supersede|reref|"
-        "stage-close|import> ... STATUS.md is regenerated after every write "
-        "(render rebuilds it). A broken ledger line: run doctor "
-        f"({rk} doctor), it names the line; {fix}" + SCRATCH_COPY
-    )
+    """The refusal for the kind of file `what`, with `rk` as the way to call rk."""
+    return GUARDED[what].format(rk=rk, fix=HAND_FIX.get(_harness(), HAND_FIX_CLAUDE))
 
 
-def _ledger_root(root: str) -> str | None:
-    """The session's repo folder (_kit_root) when it has a ledger or is a linked
-    worktree whose rk finds one; else None: the ledger rules are off."""
-    root = _kit_root(root)
-    if _has_ledger(root) or _worktree_ledger(root):
-        return root
-    return None
-
-
-def _hook_input() -> dict[str, object]:
-    """The hook input (stdin JSON); {} for none. A terminal on stdin is not read."""
-    if sys.stdin is None or sys.stdin.isatty():
-        return {}
-    return _stdin_json() or {}
-
-
-def _env_sid() -> str:
-    """The first non-blank variable of SID_CHAIN, else '' (a copy of
-    core.model.session_id)."""
-    for var in constants.SID_CHAIN:
-        sid: str = os.environ.get(var, "").strip()
-        if sid:
-            return sid
-    return ""
-
-
-def _sid_token(sid: str) -> str:
-    """core.model.sid_token's copy (D-288, D-497; test_ledger compares the two): an
-    opencode id's last 8 characters (its random tail), any other id's first 8."""
-    return sid[-8:] if re.fullmatch(r"ses_[0-9A-Za-z]{8,}", sid) else sid[:8]
-
-
-def _hook_sid(data: dict[str, object]) -> str:
-    """The session id of the hook input (`session_id`), else `_env_sid()`; '' for
-    neither."""
-    return _field(data, "session_id").strip() or _env_sid()
-
-
-def _pm_root(root: str) -> str:
-    """The folder whose pm/ holds this session's files: `root` when it has a pm/;
-    a linked worktree without one (pm/ local-only: its ledger is the main
-    checkout's) takes the main checkout's (DB-113 F3, `.git` file: `gitdir:
-    <main>/.git/worktrees/<name>`); else `root`."""
-    if _has_pm(root):
-        return root
-    try:
-        text: str = (Path(root) / ".git").read_text(encoding="utf-8", errors="replace")
-    except (OSError, ValueError):
-        return root
-    m: re.Match[str] | None = re.search(
-        r"^gitdir: (.*[/\\]worktrees[/\\][^/\\\r\n]+)[ \t]*$", text, re.M
-    )
-    if m is None:
-        return root
-    gitdir: Path = Path(root, m.group(1))  # an absolute gitdir wins over root
-    main: Path = gitdir.parent.parent.parent
-    return str(main) if gitdir.parent.parent.name == ".git" and _has_pm(main) else root
+# ---- cache files --------------------------------------------------------------------
 
 
 def _cache_file(folder: str, prefix: str, key: str) -> Path | None:
@@ -647,31 +694,12 @@ def _cache_file(folder: str, prefix: str, key: str) -> Path | None:
     return cache / "research-kit" / folder / f"{prefix}{key}.json"
 
 
-def _git_common(d: Path) -> Path | None:
-    """The git common folder of the checkout holding `d` (DB-193): the nearest .git
-    folder; for a .git file (a linked worktree) the folder its gitdir's commondir
-    names, else the gitdir; None outside git or when it cannot be read. Read from the
-    files, git is not run (a prompt may call this)."""
-    for f in (d, *d.parents):
-        g: Path = f / ".git"
-        if g.is_dir():
-            return g.resolve()
-        if not g.is_file():
-            continue
-        try:
-            m: re.Match[str] | None = re.match(
-                r"gitdir: (.+)", g.read_text(encoding="utf-8", errors="replace")
-            )
-            if m is None:
-                return None
-            gitdir: Path = (f / m.group(1).strip()).resolve()  # an absolute one wins
-            cd: Path = gitdir / "commondir"
-            return (gitdir / cd.read_text(encoding="utf-8").strip()).resolve() if (
-                cd.is_file()
-            ) else gitdir
-        except OSError:
-            return None
-    return None
+def _cached(path: Path) -> dict[str, object]:
+    """The JSON object of a cache file; {} when there is none to read."""
+    try:
+        return _json_obj(path.read_bytes()) or {}
+    except OSError:
+        return {}
 
 
 def _write_json(path: Path, data: dict[str, object]) -> bool:
@@ -707,11 +735,3 @@ def _prune_kit_states(folder: Path) -> None:
                     continue
     except OSError:
         pass
-
-
-def _cached(path: Path) -> dict[str, object]:
-    """The JSON object of a cache file; {} when there is none to read."""
-    try:
-        return _json_obj(path.read_bytes()) or {}
-    except OSError:
-        return {}

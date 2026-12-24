@@ -355,19 +355,7 @@ if not __package__:
 from research_kit.scripts import agents, harness, hook, kit, ledger
 from research_kit.scripts.ledger import core, git, search, story, viewer
 
-
-def _utf8_stdio() -> None:
-    """Windows: a pipe (a hook, a status line) gets the code page by default,
-    which cannot print most ledger titles, and stdin (the brief check's JSON) is
-    decoded with it. UTF-8 both ways there; elsewhere the streams stay as set. And \\n:
-    Git's bash keeps the \\r of a \\r\\n in $(rk ...), a path would end in it."""
-    if not ledger.constants.WINDOWS:
-        return
-    for s in (sys.stdin, sys.stdout, sys.stderr):
-        if isinstance(s, io.TextIOWrapper):
-            s.reconfigure(encoding="utf-8", errors="replace",
-                          newline=None if s is sys.stdin else "\n")
-
+# ---- the commands of the other files ------------------------------------------------
 
 NOTES_COMMANDS: tuple[str, ...] = ("note", "inbox")  # dispatched to notes.py
 # dispatched to lookup.py and story.py; the names are their COMMANDS, kept as
@@ -390,29 +378,12 @@ HANDOFF_HELP: str = (
     "without a session id. Exit 1 without a ledger or when the file cannot be\n"
     "written, 2 for a bad call."
 )
+# whose stderr the user does not read: what the hooks call (they show it on stdout,
+# hook/start_text.py), and another program's output or a refusal text
+UNTOLD_BY: tuple[str, ...] = ("run", "brief-check", "--version")
 
 
-def _lookup(argv: list[str]) -> int:
-    """`rk <recall or story command> ...`: the sibling module's main(argv); one
-    clear line when the kit does not hold the file or the file not the command."""
-    file: str = (
-        "ledger/story/story.py" if argv[0] in STORY_COMMANDS
-        else "ledger/search/lookup.py"
-    )
-    if not (Path(__file__).parent / file).is_file():
-        print(f"error: rk {argv[0]} needs {file}, which this kit does not have yet")
-        return 1
-    mod: ModuleType
-    if argv[0] in STORY_COMMANDS:
-        mod = story.story
-    else:
-        mod = search.lookup
-    if argv[0] not in mod.COMMANDS:
-        print(f"error: rk {argv[0]}: {file} of this kit does not have it yet")
-        return 1
-    rc: int = mod.main(argv)
-    _inbox_notice(viewer.notes, argv[1:])
-    return rc
+# ---- what is said beside a command's output -----------------------------------------
 
 
 def _ledger_repo(argv: list[str]) -> Path | None:
@@ -431,17 +402,122 @@ def _ledger_repo(argv: list[str]) -> Path | None:
         return None
 
 
-def _inbox_notice(notes: ModuleType, argv: list[str]) -> None:
+def _inbox_notice(argv: list[str]) -> None:
     """R7: one stderr line while inbox items are pending (or the store is
     broken); never on stdout, never a changed exit code; nothing without a
     ledger."""
     repo: Path | None = _ledger_repo(argv)
     if repo is None:
         return
-    line: str = notes.notice(repo)
+    line: str = viewer.notes.notice(repo)
     if line:
         sys.stdout.flush()  # a merged pipe shows it after the command's output
         print(line, file=sys.stderr)
+
+
+def _tell(repo: Path | None, argv: list[str]) -> None:
+    """On stderr what changed the numbers of entries, on whichever computer: once on
+    each (core.merge.untold). Not by an rk that a hook started (RK_HOOK_CALL)."""
+    if repo is None or os.environ.get("RK_HOOK_CALL") or argv[0] in SESSION_COMMANDS:
+        core.store.MENDED.clear()
+        return
+    said: dict[str, str] = core.merge.untold(repo)
+    if said:
+        sys.stdout.flush()
+        print("\n".join(said), file=sys.stderr)
+        core.merge.told(repo, said.values())
+
+
+# ---- one function for each file that has commands -----------------------------------
+# `argv` starts with the command's name. A folder loads a file when it is first used (a
+# hook loads no ledger).
+
+
+def _lookup(argv: list[str]) -> int:
+    """`rk <recall or story command> ...`: the sibling module's main(argv); one
+    clear line when the kit does not hold the file or the file not the command."""
+    tells: bool = argv[0] in STORY_COMMANDS
+    file: str = "ledger/story/story.py" if tells else "ledger/search/lookup.py"
+    if not (Path(__file__).parent / file).is_file():
+        print(f"error: rk {argv[0]} needs {file}, which this kit does not have yet")
+        return 1
+    mod: ModuleType = story.story if tells else search.lookup
+    if argv[0] not in mod.COMMANDS:
+        print(f"error: rk {argv[0]}: {file} of this kit does not have it yet")
+        return 1
+    rc: int = mod.main(argv)
+    _inbox_notice(argv[1:])
+    return rc
+
+
+def _ledger_or_notes(argv: list[str]) -> int:
+    """A command of the ledger, a note or the inbox."""
+    rc: int = (
+        viewer.notes.main(argv) if argv[0] in NOTES_COMMANDS else ledger.cli.main(argv)
+    )
+    if argv[0] != "brief-check":  # its output is the hook's refusal text
+        _inbox_notice(argv[1:])
+    return rc
+
+
+def _trail(argv: list[str]) -> int:
+    """rk trail."""
+    rc: int = git.commits.main(argv[1:])
+    _inbox_notice(argv[1:])
+    return rc
+
+
+def _caps(argv: list[str]) -> int:
+    """rk caps: the capability files (W6)."""
+    return harness.main(argv[1:], core.config.sandbox_off(Path.cwd()))
+
+
+def _handoff(argv: list[str]) -> int:
+    """rk handoff snapshot: what the PreCompact hook writes (W3)."""
+    if argv[1:] in HANDOFF_HELP_CALLS:  # DB-269: help exits 0, as elsewhere
+        print(HANDOFF_HELP)
+        return 0
+    return hook.session.snapshot_main(argv[1:])
+
+
+def _task_brief(argv: list[str]) -> int:
+    """rk task-brief: a teammate's brief (W8, D-417)."""
+    return agents.brief.main(argv[1:], kit.sync.repo_tier)
+
+
+def _guide(argv: list[str]) -> int:
+    """rk guide: the guide topics (W5)."""
+    return agents.guide.main(argv[1:])
+
+
+def _ui(argv: list[str]) -> int:
+    """rk ui: the local viewer."""
+    return viewer.server.main(argv[1:])
+
+
+def _sandbox(argv: list[str]) -> int:
+    """rk run: one sandboxed command (DB-254)."""
+    return agents.sandbox.main(argv[1:], core.config.sandbox_off)
+
+
+def _browser(argv: list[str]) -> int:
+    """rk browser: pages in Orca's browser (D-711)."""
+    return agents.browser.main(argv[1:])
+
+
+def _semantic(argv: list[str]) -> int:
+    """rk semantic: the meaning-based search; no hook loads it (D-303)."""
+    return search.semantic.main(argv[1:])
+
+
+def _hook(argv: list[str]) -> int:
+    """rk hook: the hooks' rules."""
+    return hook.main.main(argv[1:])
+
+
+def _session(argv: list[str]) -> int:
+    """rk session-start and rk pointers: the texts the hooks print (I4, I5)."""
+    return hook.start_text.main(argv, _inproc)
 
 
 def _inproc(argv: list[str], merge: bool) -> tuple[int, str]:
@@ -466,6 +542,49 @@ def _inproc(argv: list[str], merge: bool) -> tuple[int, str]:
     finally:
         sys.argv = saved
     return rc, out.getvalue()
+
+
+def _ledger_names() -> list[str]:
+    """ledger's and notes' commands; none for a hook, which has no ledger loaded
+    (above) and needs only the "hook" entry of RUN."""
+    if sys.argv[1:2] == ["hook"]:
+        return []
+    return sorted({*ledger.constants.COMMANDS, *NOTES_COMMANDS})
+
+
+# `rk <name>` starts RUN[name], and `rk --help` lists the names in this order, after
+# the commands whose options argparse reads (`_parser`)
+RUN: dict[str, Callable[[list[str]], int]] = {
+    **dict.fromkeys(_ledger_names(), _ledger_or_notes),
+    **dict.fromkeys(RECALL_COMMANDS + STORY_COMMANDS, _lookup),
+    "trail": _trail,
+    "caps": _caps,
+    "handoff": _handoff,
+    "task-brief": _task_brief,
+    "guide": _guide,
+    "ui": _ui,
+    "run": _sandbox,
+    "browser": _browser,
+    "semantic": _semantic,
+    "hook": _hook,  # `main` starts it, before anything else
+    **dict.fromkeys(SESSION_COMMANDS, _session),
+}
+
+
+# ---- the command line ---------------------------------------------------------------
+
+
+def _utf8_stdio() -> None:
+    """Windows: a pipe (a hook, a status line) gets the code page by default,
+    which cannot print most ledger titles, and stdin (the brief check's JSON) is
+    decoded with it. UTF-8 both ways there; elsewhere the streams stay as set. And \\n:
+    Git's bash keeps the \\r of a \\r\\n in $(rk ...), a path would end in it."""
+    if not ledger.constants.WINDOWS:
+        return
+    for s in (sys.stdin, sys.stdout, sys.stderr):
+        if isinstance(s, io.TextIOWrapper):
+            s.reconfigure(encoding="utf-8", errors="replace",
+                          newline=None if s is sys.stdin else "\n")
 
 
 def _vibe_session_env() -> None:
@@ -513,111 +632,54 @@ def _drop_who(argv: list[str]) -> list[str]:
     return out + argv[end:]
 
 
-# whose stderr the user does not read: what the hooks call (they show it on stdout,
-# hook/start_text.py), and another program's output or a refusal text
-UNTOLD_BY: tuple[str, ...] = ("run", "brief-check", "--version")
+def _init(a: argparse.Namespace) -> int:
+    """rk init: the kit's files in a new repo."""
+    kinds: list[str] = [k.strip() for k in a.kinds.split(",") if k.strip()]
+    return kit.sync.cmd_init(a.repo_dir, kinds, a.mode, a.git, a.pm)
 
 
-def _tell(repo: Path | None, argv: list[str]) -> None:
-    """On stderr what changed the numbers of entries, on whichever computer: once on
-    each (core.merge.untold). Not by an rk that a hook started (RK_HOOK_CALL)."""
-    if repo is None or os.environ.get("RK_HOOK_CALL") or argv[0] in SESSION_COMMANDS:
-        core.store.MENDED.clear()
-        return
-    said: dict[str, str] = core.merge.untold(repo)
-    if said:
-        sys.stdout.flush()
-        print("\n".join(said), file=sys.stderr)
-        core.merge.told(repo, said.values())
-
-
-# The commands rk hands to another module, one function each: `argv` starts with the
-# command's name. A folder loads a file when it is first used (a hook loads no ledger).
-
-
-def _ledger_or_notes(argv: list[str]) -> int:
-    rc: int = (
-        viewer.notes.main(argv) if argv[0] in NOTES_COMMANDS else ledger.cli.main(argv)
+def _parser() -> argparse.ArgumentParser:
+    """The options of the commands that write the kit's files, each with its `start`,
+    and the names of all others, which `_main` has started already."""
+    p: argparse.ArgumentParser = argparse.ArgumentParser(
+        prog="rk", description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    if argv[0] != "brief-check":  # its output is the hook's refusal text
-        _inbox_notice(viewer.notes, argv[1:])
-    return rc
-
-
-def _trail(argv: list[str]) -> int:
-    rc: int = git.commits.main(argv[1:])
-    _inbox_notice(viewer.notes, argv[1:])
-    return rc
-
-
-def _caps(argv: list[str]) -> int:  # W6: the capability files
-    return harness.main(argv[1:], core.config.sandbox_off(Path.cwd()))
-
-
-def _handoff(argv: list[str]) -> int:  # W3: the PreCompact body
-    if argv[1:] in HANDOFF_HELP_CALLS:  # DB-269: help exits 0, as elsewhere
-        print(HANDOFF_HELP)
-        return 0
-    return hook.session.snapshot_main(argv[1:])
-
-
-def _task_brief(argv: list[str]) -> int:  # W8 (D-417)
-    return agents.brief.main(argv[1:], kit.sync.repo_tier)
-
-
-def _guide(argv: list[str]) -> int:  # W5: the guide topics
-    return agents.guide.main(argv[1:])
-
-
-def _ui(argv: list[str]) -> int:
-    return viewer.server.main(argv[1:])
-
-
-def _sandbox(argv: list[str]) -> int:  # DB-254: one sandboxed command
-    return agents.sandbox.main(argv[1:], core.config.sandbox_off)
-
-
-def _browser(argv: list[str]) -> int:  # D-711: Orca's browser
-    return agents.browser.main(argv[1:])
-
-
-def _semantic(argv: list[str]) -> int:  # no hook loads it (D-303)
-    return search.semantic.main(argv[1:])
-
-
-def _hook(argv: list[str]) -> int:
-    return hook.main.main(argv[1:])
-
-
-def _session(argv: list[str]) -> int:  # I4, I5: the hooks'
-    return hook.start_text.main(argv, _inproc)
-
-
-def _ledger_names() -> list[str]:
-    """ledger's and notes' commands; none for a hook, which has no ledger loaded
-    (above) and needs only the "hook" entry of RUN."""
-    if sys.argv[1:2] == ["hook"]:
-        return []
-    return sorted({*ledger.constants.COMMANDS, *NOTES_COMMANDS})
-
-
-# `rk <name>` starts RUN[name], and `rk --help` lists the names in this order, after
-# the commands whose options argparse reads in `_main`
-RUN: dict[str, Callable[[list[str]], int]] = {
-    **dict.fromkeys(_ledger_names(), _ledger_or_notes),
-    **dict.fromkeys(RECALL_COMMANDS + STORY_COMMANDS, _lookup),
-    "trail": _trail,
-    "caps": _caps,
-    "handoff": _handoff,
-    "task-brief": _task_brief,
-    "guide": _guide,
-    "ui": _ui,
-    "run": _sandbox,
-    "browser": _browser,
-    "semantic": _semantic,
-    "hook": _hook,  # `main` starts it, before anything else
-    **dict.fromkeys(SESSION_COMMANDS, _session),
-}
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c: argparse.ArgumentParser = sub.add_parser("init")
+    c.add_argument("repo_dir", nargs="?", type=Path, default=Path.cwd())
+    c.add_argument(
+        "--kinds", required=True, help="comma list: " + ",".join(kit.sync.KINDS)
+    )
+    c.add_argument("--mode", required=True, choices=kit.sync.MODES)
+    c.add_argument("--git", default="user", choices=tuple(kit.sync.GIT_POLICIES))
+    c.add_argument("--pm", choices=kit.sync._PM_MODES)
+    c.set_defaults(start=_init)
+    c = sub.add_parser("add-kind")
+    c.add_argument("repo_dir", type=Path)
+    c.add_argument("kind")
+    c.set_defaults(start=lambda a: kit.sync.cmd_add_kind(a.repo_dir, a.kind))
+    c = sub.add_parser("upgrade")
+    c.add_argument("repo_dir", nargs="?", type=Path, default=Path.cwd())
+    c.set_defaults(start=lambda a: kit.sync.cmd_upgrade(a.repo_dir))
+    c = sub.add_parser("sync")
+    c.add_argument("repo_dir", nargs="?", type=Path, default=Path.cwd())
+    c.add_argument("--write", action="store_true")
+    c.add_argument("--accept-drop", action="store_true")
+    c.add_argument("--pm", choices=kit.sync._PM_MODES)
+    c.add_argument("--git", default=None, choices=tuple(kit.sync.GIT_POLICIES))
+    c.set_defaults(start=lambda a: kit.sync.cmd_sync(
+        a.repo_dir, a.write, a.accept_drop, a.pm, a.git
+    ))
+    c = sub.add_parser("global-rules")
+    c.add_argument("--claude-md", type=Path, default=Path("~/.claude/CLAUDE.md"))
+    c.add_argument("--write", action="store_true")
+    c.set_defaults(start=lambda a: kit.sync.cmd_global_rules(
+        a.claude_md.expanduser(), a.write
+    ))
+    for name in RUN:  # listed here for the help
+        sub.add_parser(name, add_help=False)
+    return p
 
 
 def main() -> int:
@@ -653,46 +715,8 @@ def _main(joins: Path | None) -> int:
         core.store.MENDED.extend(core.merge.join_copies(joins))
     if len(sys.argv) > 1 and sys.argv[1] in RUN:
         return RUN[sys.argv[1]](sys.argv[1:])
-    p: argparse.ArgumentParser = argparse.ArgumentParser(
-        prog="rk", description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    sub = p.add_subparsers(dest="cmd", required=True)
-    pi: argparse.ArgumentParser = sub.add_parser("init")
-    pi.add_argument("repo_dir", nargs="?", type=Path, default=Path.cwd())
-    pi.add_argument(
-        "--kinds", required=True, help="comma list: " + ",".join(kit.sync.KINDS)
-    )
-    pi.add_argument("--mode", required=True, choices=kit.sync.MODES)
-    pi.add_argument("--git", default="user", choices=tuple(kit.sync.GIT_POLICIES))
-    pi.add_argument("--pm", choices=kit.sync._PM_MODES)
-    pa: argparse.ArgumentParser = sub.add_parser("add-kind")
-    pa.add_argument("repo_dir", type=Path)
-    pa.add_argument("kind")
-    pu: argparse.ArgumentParser = sub.add_parser("upgrade")
-    pu.add_argument("repo_dir", nargs="?", type=Path, default=Path.cwd())
-    ps: argparse.ArgumentParser = sub.add_parser("sync")
-    ps.add_argument("repo_dir", nargs="?", type=Path, default=Path.cwd())
-    ps.add_argument("--write", action="store_true")
-    ps.add_argument("--accept-drop", action="store_true")
-    ps.add_argument("--pm", choices=kit.sync._PM_MODES)
-    ps.add_argument("--git", default=None, choices=tuple(kit.sync.GIT_POLICIES))
-    pg: argparse.ArgumentParser = sub.add_parser("global-rules")
-    pg.add_argument("--claude-md", type=Path, default=Path("~/.claude/CLAUDE.md"))
-    pg.add_argument("--write", action="store_true")
-    for name in RUN:  # started above, listed here for the help
-        sub.add_parser(name, add_help=False)
-    a: argparse.Namespace = p.parse_args()
-    if a.cmd == "init":
-        kinds: list[str] = [k.strip() for k in a.kinds.split(",") if k.strip()]
-        return kit.sync.cmd_init(a.repo_dir, kinds, a.mode, a.git, a.pm)
-    if a.cmd == "add-kind":
-        return kit.sync.cmd_add_kind(a.repo_dir, a.kind)
-    if a.cmd == "upgrade":
-        return kit.sync.cmd_upgrade(a.repo_dir)
-    if a.cmd == "global-rules":
-        return kit.sync.cmd_global_rules(a.claude_md.expanduser(), a.write)
-    return kit.sync.cmd_sync(a.repo_dir, a.write, a.accept_drop, a.pm, a.git)
+    a: argparse.Namespace = _parser().parse_args()
+    return a.start(a)
 
 
 if __name__ == "__main__":
