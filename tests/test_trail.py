@@ -896,7 +896,7 @@ def test_sync_sets_a_missing_trail_since() -> None:
 
 def test_doctor() -> None:
     def doctor() -> tuple[int, str]:
-        return run(rk.ledger.main, ["doctor", "--repo", str(repo)])
+        return run(rk.ledger.cli.main, ["doctor", "--repo", str(repo)])
 
     repo: Path = new_repo("doctor", hook=False)
     assert run(rk.cmd_init, repo, ["software"], "full", "user", "local")[0] == 0

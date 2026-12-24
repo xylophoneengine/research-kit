@@ -11,7 +11,7 @@ import posixpath
 from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts.ledger import git, inputs, model, store
+from research_kit.scripts import ledger
 
 
 def _linked_wt(repo: Path, p: Path) -> Path | None:
@@ -25,7 +25,7 @@ def _linked_wt(repo: Path, p: Path) -> Path | None:
         if d == top:
             return None
         if os.path.lexists(d / ".git"):
-            return d if model._main_checkout(d).resolve() == top else None
+            return d if ledger.model._main_checkout(d).resolve() == top else None
     return None
 
 
@@ -58,13 +58,17 @@ def _abs_rel(r: str, roots: list[Path]) -> str | None:
 def _posix_ref(ref: str) -> str:
     """A path ref with Windows separators turned into /, the one form the ledger
     stores. Only on Windows: elsewhere a backslash is a legal file name byte."""
-    return ref.replace("\\", "/") if model.WINDOWS and git._is_path(ref) else ref
+    return (
+        ref.replace("\\", "/")
+        if ledger.model.WINDOWS and ledger.git._is_path(ref)
+        else ref
+    )
 
 
 def _norm_ref(ref: str) -> str:
     """A path ref in one spelling (`./pm//x/../y/` -> `pm/y/`, a trailing /
     kept); a URL, doi:... or an empty ref as given (bughunt L1)."""
-    if not ref or not git._is_path(ref):
+    if not ref or not ledger.git._is_path(ref):
         return ref
     n: str = posixpath.normpath(ref)
     return n + "/" if ref.endswith("/") and n not in (".", "/") else n
@@ -82,15 +86,17 @@ def _rel_refs(
     out: list[str] = []
     for given in refs:
         if strict and not given.strip():
-            raise model.LedgerError(f"{flag} '': empty; give a path, a URL or doi:...")
+            raise ledger.model.LedgerError(
+                f"{flag} '': empty; give a path, a URL or doi:..."
+            )
         r: str = _posix_ref(given)
         rel: str = r
-        if git._is_path(r) and Path(r).is_absolute():
+        if ledger.git._is_path(r) and Path(r).is_absolute():
             wt: Path | None = _linked_wt(repo, Path(r))
             rel = _abs_rel(r, [repo] if wt is None else [wt]) or r
         rel = _norm_ref(rel)
-        if strict and git._outside(rel):
-            raise model.LedgerError(
+        if strict and ledger.git._outside(rel):
+            raise ledger.model.LedgerError(
                 f"{flag} {given}: outside the repo {repo.resolve()}; a ref is a path "
                 "relative to the repo root, a URL (://) or doi:..."
             )
@@ -113,11 +119,15 @@ def _check_refs(repo: Path, refs: list[str]) -> list[str]:
     out: list[str] = _rel_refs(repo, refs)
     here: Path | None = _worktree(repo)
     wts: list[Path | None] = [
-        _linked_wt(repo, Path(p)) if git._is_path(p) and Path(p).is_absolute() else here
+        _linked_wt(repo, Path(p))
+        if ledger.git._is_path(p) and Path(p).is_absolute()
+        else here
         for p in map(_posix_ref, refs)
     ]
     missing: list[tuple[str, Path | None]] = [
-        (r, wt) for r, wt in zip(out, wts) if git._is_path(r) and not _there(repo / r)
+        (r, wt)
+        for r, wt in zip(out, wts)
+        if ledger.git._is_path(r) and not _there(repo / r)
     ]
     only_wt: list[tuple[str, Path]] = [
         (r, wt) for r, wt in missing if wt is not None and _there(wt / r)
@@ -125,13 +135,13 @@ def _check_refs(repo: Path, refs: list[str]) -> list[str]:
     if only_wt:
         wt: Path = only_wt[0][1]
         this: str = "this" if wt == here else "the"
-        raise model.LedgerError(
+        raise ledger.model.LedgerError(
             f"--ref {', '.join(r for r, _ in only_wt)}: exists in {this} worktree "
             f"{wt} but not in the main checkout; {_wt_hint(repo, wt)}"
         )
     if missing:
         in_wt: Path | None = next((wt for _, wt in missing if wt is not None), None)
-        raise model.LedgerError(
+        raise ledger.model.LedgerError(
             f"--ref {', '.join(r for r, _ in missing)}: no such file or folder "
             f"(relative to the repo root {repo}); write it first, or give a URL "
             "(://) or doi:..." + (f"; {_wt_hint(repo, in_wt)}" if in_wt else "")
@@ -143,7 +153,7 @@ def _moved_ref(repo: Path, r: str, old: str, new: str) -> str | None:
     """`r` with the leading path `old` (whole path components, compared after
     normpath, so ./pm/x matches pm/x) replaced by `new`; None if no match. `old`
     and `new`: normpath'd repo paths."""
-    if not git._is_path(r):
+    if not ledger.git._is_path(r):
         return None
     n: str = posixpath.normpath(_rel_refs(repo, [r], strict=False)[0])
     if n != old and not n.startswith(old + "/"):
@@ -152,7 +162,7 @@ def _moved_ref(repo: Path, r: str, old: str, new: str) -> str | None:
 
 
 def _refs_moved(
-    repo: Path, state: dict[str, model.Entry], old: str, new: str
+    repo: Path, state: dict[str, ledger.model.Entry], old: str, new: str
 ) -> tuple[dict[str, list[str]], int]:
     """The new refs of each entry with a ref under folder `old` (moved to `new`),
     by id, and how many ref strings change."""
@@ -171,9 +181,9 @@ def _refs_moved(
 
 def _append_renaming(
     repo: Path,
-    build: Callable[[dict[str, model.Entry]], list[dict[str, object]]],
+    build: Callable[[dict[str, ledger.model.Entry]], list[dict[str, object]]],
     moves: list[tuple[Path, Path]],
-) -> dict[str, model.Entry]:
+) -> dict[str, ledger.model.Entry]:
     """`append`; the folder renames `build` made (it lists them in `moves`, as
     its last step) are undone, under the lock, when anything fails before the
     ledger lines are written. A failure after that keeps them: the ledger and
@@ -183,27 +193,27 @@ def _append_renaming(
         for src, dst in reversed(moves):
             os.rename(dst, src)
 
-    return store.append(repo, build, undo)
+    return ledger.store.append(repo, build, undo)
 
 
 def _cmd_reref(a: argparse.Namespace) -> int:
-    repo: Path = inputs._repo(a)
-    who: str = model._name(a.who, "--who")
+    repo: Path = ledger.inputs._repo(a)
+    who: str = ledger.model._name(a.who, "--who")
     if not a.old.strip() or not a.new.strip():
-        raise model.LedgerError("reref needs a non-empty OLD and NEW")
+        raise ledger.model.LedgerError("reref needs a non-empty OLD and NEW")
     # NEW as any --ref (absolute inside the repo made relative; outside refused);
     # OLD made relative the same way, but may name an old ref outside the repo
     old: str = posixpath.normpath(_rel_refs(repo, [a.old], "OLD", strict=False)[0])
     new: str = posixpath.normpath(_rel_refs(repo, [a.new], "NEW")[0])
     if new == old or new.startswith(old + "/"):
-        raise model.LedgerError(
+        raise ledger.model.LedgerError(
             f"reref: NEW {a.new} lies inside OLD {a.old}; a second run would apply "
             "again: move to a path outside OLD"
         )
 
     changed: list[tuple[str, str, str]] = []  # (id, old ref, new ref)
 
-    def plan(state: dict[str, model.Entry]) -> list[dict[str, object]]:
+    def plan(state: dict[str, ledger.model.Entry]) -> list[dict[str, object]]:
         changed.clear()
         out: list[dict[str, object]] = []
         for e in sorted(state.values(), key=lambda x: x.lines[0]):
@@ -215,25 +225,25 @@ def _cmd_reref(a: argparse.Namespace) -> int:
                 continue
             refs: list[str] = list(dict.fromkeys(m or r for r, m in pairs))
             changed.extend((e.id, r, m) for r, m in hits)
-            out.append(model.make_event(who, "set", e.id, {"refs": refs}))
+            out.append(ledger.model.make_event(who, "set", e.id, {"refs": refs}))
         missing: list[str] = [
             f"{i} {n}"
             for i, _, n in changed
-            if git._is_path(n) and not _there(repo / n)
+            if ledger.git._is_path(n) and not _there(repo / n)
         ]
         if missing:
             more: str = f"\n  +{len(missing) - 20} more" if len(missing) > 20 else ""
             lines: str = "\n  ".join(missing[:20])
-            raise model.LedgerError(
+            raise ledger.model.LedgerError(
                 f"reref refused, nothing written: {len(missing)} new path(s) do not "
                 f"exist (move the files first):\n  {lines}{more}"
             )
         return out
 
     if a.dry_run:
-        plan(store.load(repo))
+        plan(ledger.store.load(repo))
     else:
-        store.append(repo, plan)
+        ledger.store.append(repo, plan)
     if not changed:
         print(f"no ref starts with '{a.old}'; nothing written")
         return 0

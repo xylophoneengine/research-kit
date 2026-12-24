@@ -15,7 +15,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from research_kit.scripts.hook import base
+from research_kit.scripts import hook
 
 # "compact" before a noun is an adjective ("prepare a compact table": hunt finding 8):
 # without "for", the word must end the clause or be followed by now / soon / the session
@@ -79,7 +79,7 @@ def _pointers(root: str, sid: str, kind: str, budget: int, text: str) -> str:
     `text` (the prompt, or the file's repo path) goes on stdin, never in argv: cmd.exe
     reparses the arguments of a batch-file rk (DB-173)."""
     args: list[str] = ["pointers", "--kind", kind, "--budget", str(budget)]
-    rc, out = base._rk_run(
+    rc, out = hook.base._rk_run(
         args, root, merge=False, sid=sid,
         # rk cuts recall at _wait() itself; the second more lets its cut decide, so a
         # pointer rk wrote and marked shown is read (DB-131; crit1 m2, blind9 F2)
@@ -90,7 +90,7 @@ def _pointers(root: str, sid: str, kind: str, budget: int, text: str) -> str:
 
 def _wait() -> float:
     """RECALL_WAIT, or RK_RECALL_WAIT (`_seconds`)."""
-    return base._seconds("RK_RECALL_WAIT", base.RECALL_WAIT)
+    return hook.base._seconds("RK_RECALL_WAIT", hook.base.RECALL_WAIT)
 
 
 def _recall_off(root: str) -> bool:
@@ -100,7 +100,7 @@ def _recall_off(root: str) -> bool:
         return True
     try:
         cfg: object = json.loads(
-            (Path(base._pm_root(root)) / "pm" / "config.json").read_text(
+            (Path(hook.base._pm_root(root)) / "pm" / "config.json").read_text(
                 encoding="utf-8"
             )
         )
@@ -115,7 +115,7 @@ def _recall_off(root: str) -> bool:
 def _rk_lines(rk: str) -> None:
     """The start block's first line(s), I3: how the session calls rk, `rk <cmd>`
     when it is on PATH, else a shell function with the found path."""
-    if base._on_path(rk):
+    if hook.base._on_path(rk):
         print(
             '# [research-kit] Ledger tool: rk is on PATH; run "rk <cmd>" from the repo '
             "root, teammates add --who <name>"
@@ -125,7 +125,7 @@ def _rk_lines(rk: str) -> None:
     # The path in single quotes, a ' in it as '\'' (crit1 m6: " $ ` stay literal).
     quoted: str = "'" + rk.replace("'", "'\\''") + "'"
     print(f'rk() {{ {quoted} "$@"; }}')
-    call: str = "shell" if base._opencode() or base._vibe() else "Bash"
+    call: str = "shell" if hook.base._opencode() or hook.base._vibe() else "Bash"
     print(
         f"# [research-kit] Ledger tool: a {call} call keeps no shell state; start "
         f'each {call} call that uses "rk" with the line above joined to the command '
@@ -140,24 +140,25 @@ def _version_line(root: str) -> str:
     differ; one line when rk fails --version or does not print `rk <version>` (not
     research-kit's rk, or too old, blind9 F4); '' when they match, the plugin's
     cannot be read, no plugin root is set (m15) or rk did not answer in time."""
-    if not base._plugin():
+    if not hook.base._plugin():
         return ""
-    rc, out = base._rk_run(["--version"], root, merge=False)
+    rc, out = hook.base._rk_run(["--version"], root, merge=False)
     m: re.Match[str] | None = re.fullmatch(r"rk (\S+)\n?", out)
-    if base._HUNG[0]:
+    if hook.base._HUNG[0]:
         return ""
     if rc != 0 or m is None:
         return (
-            f"[research-kit] rk at {base._rk_bin()} is not research-kit's rk or too "
-            f"old: ask the user to run {base.INSTALL_CMD}, then start a new session."
+            f"[research-kit] rk at {hook.base._rk_bin()} is not research-kit's rk or "
+            f"too old: ask the user to run {hook.base.INSTALL_CMD}, then start a new "
+            "session."
         )
-    pv: str = base._plugin_version()
+    pv: str = hook.base._plugin_version()
     rv: str = m.group(1)
     if not pv or rv == pv:
         return ""
     plugin: str = (
         "the plugin: rk guide setup;"
-        if base._harness() in base.STDIN_CWD
+        if hook.base._harness() in hook.base.STDIN_CWD
         else (
             "the plugin with /plugin,"  # a Claude Code command
         )
@@ -170,7 +171,7 @@ def _version_line(root: str) -> str:
 
 
 def _compact_dir(root: str) -> Path:
-    return Path(base._pm_root(root)) / "pm" / "handoffs" / "compact"
+    return Path(hook.base._pm_root(root)) / "pm" / "handoffs" / "compact"
 
 
 # ---- session records (DB-265, D-532..D-535) ------------------------------------
@@ -189,24 +190,25 @@ def _session_record(data: dict[str, object], teammate: bool) -> dict[str, object
     <lead file without .jsonl>/subagents/agent-<agent_id>.jsonl (DB-274). Claude Code
     gives a named teammate's name as agent_type, agent_id `a<name>-<hex>`: that is
     its name (DB-275). opencode keeps no file: its export command instead."""
-    harness: str = base._harness()
-    agent: str = base._field(data, "agent_id").strip()
-    sid: str = agent if teammate else base._hook_sid(data)
-    parent: str = base._field(data, "parent_session_id") or base._field(
+    harness: str = hook.base._harness()
+    agent: str = hook.base._field(data, "agent_id").strip()
+    sid: str = agent if teammate else hook.base._hook_sid(data)
+    parent: str = hook.base._field(data, "parent_session_id") or hook.base._field(
         data, "session_id"
     )
-    path: str = base._field(data, "agent_transcript_path") if teammate else ""
+    path: str = hook.base._field(data, "agent_transcript_path") if teammate else ""
     own: bool = harness == "vibe" or (  # transcript_path names the teammate's own
-        harness == "codex" and base._field(data, "hook_event_name") == "SubagentStart"
+        harness == "codex"
+        and hook.base._field(data, "hook_event_name") == "SubagentStart"
     )
     if not path and (not teammate or own):
-        path = base._field(data, "transcript_path")
-    kind: str = base._field(data, "agent_type")
-    name: str = base._field(data, "agent_name")
+        path = hook.base._field(data, "transcript_path")
+    kind: str = hook.base._field(data, "agent_type")
+    name: str = hook.base._field(data, "agent_name")
     if teammate and harness == "claude-code":
-        lead_file: str = base._field(data, "transcript_path")
+        lead_file: str = hook.base._field(data, "transcript_path")
         if not path and agent and lead_file.endswith(".jsonl") and (
-            base._field(data, "hook_event_name") == "SubagentStart"
+            hook.base._field(data, "hook_event_name") == "SubagentStart"
         ):  # DB-274: its file sits beside the lead's, known at the start
             path = str(Path(lead_file[:-6]) / "subagents" / f"agent-{agent}.jsonl")
         if not name and kind and agent.startswith(f"a{kind}-"):
@@ -218,7 +220,7 @@ def _session_record(data: dict[str, object], teammate: bool) -> dict[str, object
         "agent_id": agent or None, "name": name or None,
         "agent_type": kind or None, "transcript": path or None,
         "export": f"opencode session export {sid}" if harness == "opencode" else None,
-        "cwd": base._field(data, "cwd") or os.getcwd(),
+        "cwd": hook.base._field(data, "cwd") or os.getcwd(),
     }
 
 
@@ -242,30 +244,30 @@ def _note_session(
         rec: dict[str, object] = _session_record(data, teammate)
         if not rec["sid"]:  # no id: nothing to name the record by
             return
-        marker = base._cache_file("seen", "", f"{rec['harness']}-{rec['sid']}")
+        marker = hook.base._cache_file("seen", "", f"{rec['harness']}-{rec['sid']}")
         if marker is None:
             raise ValueError(f"no plain file name or no home for id {rec['sid']!r}")
         if once and marker.exists():
             return
         if not teammate:  # a lead's start prunes markers older than 30 days
-            base._prune_kit_states(marker.parent)
+            hook.base._prune_kit_states(marker.parent)
         path: str = str(rec["transcript"] or "")
-        seen: dict[str, object] = base._cached(marker)
+        seen: dict[str, object] = hook.base._cached(marker)
         if seen.get("off") or (seen and (not path or seen.get("transcript") == path)):
             return
         if (  # DB-273: Claude Code's prompt_suggestion helper only stops, typeless
             teammate and rec["harness"] == "claude-code" and not seen
             and not rec["agent_type"]
-            and base._field(data, "hook_event_name") == "SubagentStop"
+            and hook.base._field(data, "hook_event_name") == "SubagentStop"
         ):  # a real child always had its start (and marker) first
             return
-        root: str = base._kit_root(base._project(data))
-        main: str = base._ledger_main(root)
-        if not (main or base._has_ledger(root)):
+        root: str = hook.base._kit_root(hook.base._project(data))
+        main: str = hook.base._ledger_main(root)
+        if not (main or hook.base._has_ledger(root)):
             if teammate:
-                base._write_json(marker, {"transcript": path, "off": "no ledger"})
+                hook.base._write_json(marker, {"transcript": path, "off": "no ledger"})
             return
-        store: Path = Path(main or base._pm_root(root)) / SESSIONS_REL
+        store: Path = Path(main or hook.base._pm_root(root)) / SESSIONS_REL
         store.parent.mkdir(exist_ok=True)
         ignore: Path = store.parent / ".gitignore"
         if not ignore.is_file():  # D-539: one mechanism, no rk sync needed
@@ -277,11 +279,11 @@ def _note_session(
             os.write(fd, (json.dumps(rec) + "\n").encode("utf-8"))
         finally:
             os.close(fd)
-        base._write_json(marker, {"transcript": path})
+        hook.base._write_json(marker, {"transcript": path})
     except Exception as e:  # noqa: BLE001 - a record never fails the hook (spec B)
         print(f"[research-kit] session record not written: {e}", file=sys.stderr)
         if teammate and marker is not None:
-            base._write_json(
+            hook.base._write_json(
                 marker, {"transcript": "", "off": str(e)[:200] or "failed"}
             )
 
@@ -292,9 +294,9 @@ def _token(root: str, sid: str) -> str:
     older rk, rk missing); '' without an id."""
     if not sid:
         return ""
-    rc, out = base._rk_run(["token"], root, merge=False, sid=sid)
+    rc, out = hook.base._rk_run(["token"], root, merge=False, sid=sid)
     tok: str = out.strip() if rc == 0 else ""
-    return tok if re.fullmatch(r"[A-Za-z0-9_.-]+", tok) else base._sid_token(sid)
+    return tok if re.fullmatch(r"[A-Za-z0-9_.-]+", tok) else hook.base._sid_token(sid)
 
 
 def _files(root: str, pat: re.Pattern[str]) -> list[tuple[str, str, float]]:
@@ -304,7 +306,7 @@ def _files(root: str, pat: re.Pattern[str]) -> list[tuple[str, str, float]]:
     node_modules, .build, .worktrees, .venv and WASTE; that walk ends after WALK_TIME
     with what it has found (a huge project, a slow disk). Symlinks skipped."""
     out: list[tuple[str, str, float]] = []
-    if base._has_pm(base._pm_root(root)):
+    if hook.base._has_pm(hook.base._pm_root(root)):
         d: Path = _compact_dir(root)
         try:
             found: list[str] = [str(d / n) for n in os.listdir(d)]
@@ -347,9 +349,9 @@ def _pick(
 def _rk_part(args: list[str], root: str) -> str:
     """`rk <args>` output for the auto state file; a line saying why when rk did not
     answer in time (DB-199: never an empty section without a word)."""
-    rc, out = base._rk_run(args, root)
+    rc, out = hook.base._rk_run(args, root)
     if rc == 124:
-        return f"({base._late()}: nothing from rk here)\n"
+        return f"({hook.base._late()}: nothing from rk here)\n"
     if rc == 127 and not out:  # _rk_run found no rk
         return "(rk not found: nothing from rk here)\n"
     if rc == 127:  # _run: rk was found but could not be started (DB-233)
@@ -376,10 +378,14 @@ def snapshot(root: str, tok: str, head: str = "") -> str:
         # DB-214: bounded as the rk sections are (a hung git sets _HUNG too: pre runs
         # no rk after this)
         # LC_ALL=C: the "not a git repository" test below reads git's English text
-        rc, out = base._run(["git", "-C", root, "status", "--short"], root,
-                       env={**os.environ, "LC_ALL": "C"}, timeout=base._rk_timeout())
+        rc, out = hook.base._run(
+            ["git", "-C", root, "status", "--short"],
+            root,
+            env={**os.environ, "LC_ALL": "C"},
+            timeout=hook.base._rk_timeout(),
+        )
         if rc == 124:
-            out = f"({base._late('git')}: nothing from git here)\n"
+            out = f"({hook.base._late('git')}: nothing from git here)\n"
         elif rc == 127:
             out = "(git not found: nothing from git here)\n"
         elif rc != 0 and "not a git repository" in out:  # a line, not git's text
@@ -418,21 +424,23 @@ def snapshot_main(argv: list[str]) -> int:
             return 2
     # a Codex, opencode or Vibe tool shell inherits a Claude Code shell's
     # CLAUDE_PROJECT_DIR (F5, S31)
-    root: str = base._kit_root(
-        os.getcwd() if base._harness(cli=True) in base.STDIN_CWD
+    root: str = hook.base._kit_root(
+        os.getcwd() if hook.base._harness(cli=True) in hook.base.STDIN_CWD
         else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     )
-    if not (base._has_ledger(root) or base._worktree_ledger(root)):
+    if not (hook.base._has_ledger(root) or hook.base._worktree_ledger(root)):
         print("error: no ledger here (pm/ledger.jsonl): nothing written",
               file=sys.stderr)
         return 1
     me: str = os.path.abspath(sys.argv[0])  # the running rk is the inner rk (I3), so a
-    if base.WINDOWS and os.path.isfile(me + ".exe"):  # a console script cuts .exe off
+    if hook.base.WINDOWS and os.path.isfile(
+        me + ".exe"
+    ):  # a console script cuts .exe off
         me += ".exe"
     if not os.environ.get("RK_BIN") and os.path.isfile(me) and os.access(me, os.X_OK):
         os.environ["RK_BIN"] = me  # shell run by path (uvx, a venv) still finds rk
     if tok is None:
-        tok = _token(root, base._env_sid())
+        tok = _token(root, hook.base._env_sid())
     path: str = snapshot(root, tok)
     if not path:
         print("error: the state file could not be written", file=sys.stderr)
@@ -444,8 +452,8 @@ def snapshot_main(argv: list[str]) -> int:
 def _auto_head(data: dict[str, object]) -> str:
     """What the post lines need to know of a PreCompact input: `trigger: auto|manual`
     and, for a teammate's compact, `agent: <its id>`; '' when it names neither."""
-    trigger: str = base._field(data, "trigger")
-    agent: str = base._field(data, "agent_id")
+    trigger: str = hook.base._field(data, "trigger")
+    agent: str = hook.base._field(data, "agent_id")
     return (f"trigger: {trigger}\n" if trigger in ("auto", "manual") else "") + (
         f"agent: {agent}\n" if re.fullmatch(r"[A-Za-z0-9_-]+", agent) else ""
     )
@@ -478,9 +486,9 @@ def _newest_auto(root: str, mine: set[str], agent: str) -> tuple[str, bool]:
 def _stage_handoffs(root: str, sid: str) -> list[str]:
     """Start of a session that claims no stage (S-6 R8): for each open stage with
     a handoff file of its code, one line naming the newest and the take-over."""
-    rc, out = base._rk_run(["token", "--stages"], root, merge=False, sid=sid)
+    rc, out = hook.base._rk_run(["token", "--stages"], root, merge=False, sid=sid)
     rows: list[list[str]] = [ln.split() for ln in out.splitlines()] if rc == 0 else []
-    if any(len(r) == 3 and r[2] == base._sid_token(sid) for r in rows):
+    if any(len(r) == 3 and r[2] == hook.base._sid_token(sid) for r in rows):
         return []  # it has a claim: its own files are found by its token
     files: list[tuple[str, str, float]] = _files(root, HANDOFF_RE)
     lines: list[str] = []
@@ -499,19 +507,19 @@ def handoff(mode: str) -> int:
     if mode not in ("pre", "post", "start"):
         print("usage: rk hook start|pre-compact|post-compact", file=sys.stderr)
         return 1
-    data: dict[str, object] = base._hook_input()
-    root: str = base._kit_root(
-        base._project(data) if base._harness() in base.STDIN_CWD
+    data: dict[str, object] = hook.base._hook_input()
+    root: str = hook.base._kit_root(
+        hook.base._project(data) if hook.base._harness() in hook.base.STDIN_CWD
         else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     )
-    ledger: bool = base._has_ledger(root) or base._worktree_ledger(root)
-    sid: str = base._hook_sid(data)
+    ledger: bool = hook.base._has_ledger(root) or hook.base._worktree_ledger(root)
+    sid: str = hook.base._hook_sid(data)
     if mode != "pre":  # SessionStart: the kit this session now runs (R18)
         _note_kit_start(sid)
         _take_mark(data)  # the compact is over: its mark goes unsaid
     if mode == "start":  # DB-265: where this session's transcript lives
         _note_session(data, teammate=False)
-    rk: str = base._rk_bin()
+    rk: str = hook.base._rk_bin()
     buf: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(buf):
         _handoff_text(mode, root, ledger, sid, rk, data)
@@ -519,11 +527,19 @@ def handoff(mode: str) -> int:
     if mode == "pre":
         sys.stdout.write(own)
     elif not rk and mode == "start":  # R6 (D-297): the user sees it, the agent gets it
-        print(json.dumps({"systemMessage": base.INSTALL, "hookSpecificOutput": {
-            "hookEventName": "SessionStart", "additionalContext": own + base.INSTALL,
-        }}))
+        print(
+            json.dumps(
+                {
+                    "systemMessage": hook.base.INSTALL,
+                    "hookSpecificOutput": {
+                        "hookEventName": "SessionStart",
+                        "additionalContext": own + hook.base.INSTALL,
+                    },
+                }
+            )
+        )
     elif not rk:
-        sys.stdout.write(own + base.INSTALL + "\n")
+        sys.stdout.write(own + hook.base.INSTALL + "\n")
     else:
         if ledger:  # I4 (P3): the rest of the start block comes from rk
             args: list[str] = [  # rk finds the ledger from `root`, as rk list does
@@ -531,20 +547,20 @@ def handoff(mode: str) -> int:
                 "--mode",
                 mode,
                 "--budget",
-                str(base.CEILING - len(own)),
+                str(hook.base.CEILING - len(own)),
             ]
-            if mode == "start" and base._field(data, "source") == "clear":
+            if mode == "start" and hook.base._field(data, "source") == "clear":
                 args.append("--clear")
-            rc, out = base._rk_run(args, root, merge=False, sid=sid)
+            rc, out = hook.base._rk_run(args, root, merge=False, sid=sid)
             own += out if rc == 0 else ""
-        if not base._HUNG[0]:
+        if not hook.base._HUNG[0]:
             sys.stdout.write(own)
             return 0
         # DB-175: an rk call ran out of time, the block is cut short; one line says so,
         # shown as R6 shows a missing rk (start: to the user too; post: context)
         hung: str = (
-            f"[research-kit] {base._late()}: the start block is cut short. "
-            f"{base._slow_rk()}"
+            f"[research-kit] {hook.base._late()}: the start block is cut short. "
+            f"{hook.base._slow_rk()}"
         )
         if mode == "start":
             print(json.dumps({"systemMessage": hung, "hookSpecificOutput": {
@@ -571,8 +587,8 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
                 for line in _stage_handoffs(root, sid):
                     print(line)
         return
-    tok: str = _token(root, sid) if ledger else base._sid_token(sid)
-    mine: set[str] = {tok, base._sid_token(sid)} - {""}
+    tok: str = _token(root, sid) if ledger else hook.base._sid_token(sid)
+    mine: set[str] = {tok, hook.base._sid_token(sid)} - {""}
     # a session with an id never takes a token-less file: that is an older kit's or a
     # session without an id's, maybe weeks old (hunt finding 1; DB-113 F4: auto files)
     newest, newest_m = _pick(_files(root, HANDOFF_RE), mine, legacy=not mine)
@@ -584,7 +600,7 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
         # G1: a Codex PreCompact hook cannot add to the summary; opencode's summary
         # ignored the added lines in 3 of 3 compactions (C8); Vibe has no compaction
         # event, its compact is over (`_vibe_main`): the snapshot is all
-        if base._codex() or base._opencode() or base._vibe():
+        if hook.base._codex() or hook.base._opencode() or hook.base._vibe():
             return
         print("Instructions for this summary (surviving-compaction hook):")
         if newest:
@@ -606,7 +622,7 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
     if newest:
         how: str = (
             "read the handoff file and run the Resume steps of rk guide compaction"
-            if base._harness() in base.STDIN_CWD
+            if hook.base._harness() in hook.base.STDIN_CWD
             else "invoke the research-kit:surviving-compaction skill "
             "with the Skill tool and run its Resume steps"
         )
@@ -614,7 +630,7 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
               f"taking any next step, {how}. Handoff file: {newest} (modified {when}).")
     else:
         where: str = (
-            f"in {_compact_dir(root)}" if base._has_pm(base._pm_root(root))
+            f"in {_compact_dir(root)}" if hook.base._has_pm(hook.base._pm_root(root))
             else f"under {root}"
         )
         print("[surviving-compaction] Context was just compacted and no handoff file "
@@ -623,21 +639,21 @@ def _handoff_text(mode: str, root: str, ledger: bool, sid: str, rk: str,
               "in the summary about running agents, running commands and "
               "uncommitted work as unverified; check them before acting.")
     if ledger:
-        agent: str = base._field(data, "agent_id")
+        agent: str = hook.base._field(data, "agent_id")
         a, auto = _newest_auto(root, mine, agent)
         # opencode says it after the compact, not to the hook before it
-        auto = auto or base._field(data, "trigger") == "auto"
+        auto = auto or hook.base._field(data, "trigger") == "auto"
         # a teammate has no user to tell; one in a pane has no agent_id
-        if auto and not base._teammate(data):
+        if auto and not hook.base._teammate(data):
             print("[surviving-compaction] This compact was automatic: the program "
                   "started it, not the user. Say so in your first line to the user, "
                   "and that no /compact is needed now.")
         if a:
             stamp: str = os.path.basename(a)[5:21]  # auto-<stamp>[-<token>].md
-            pre: str = "pre-compact" if base._opencode() else "PreCompact"
+            pre: str = "pre-compact" if hook.base._opencode() else "PreCompact"
             # the summary can be made in advance, minutes before the compact
             by, at, late = (
-                ("now, after the compaction", "now", "") if base._vibe()
+                ("now, after the compaction", "now", "") if hook.base._vibe()
                 else (f"by this compact's {pre} hook", "that time, not of the compact",
                       " The summary may be as old and may miss what came after: "
                       "check the newest messages, the handoff file and git.")
@@ -659,9 +675,11 @@ MARK_SECONDS: int = 3600  # an older mark: the session was closed in between
 def _mark_path(data: dict[str, object]) -> Path | None:
     """This session's mark file; None outside Claude Code, for a subagent's call (it
     carries the lead's session id) and without a usable id or home."""
-    if base._harness() in base.STDIN_CWD or base._field(data, "agent_id"):
+    if hook.base._harness() in hook.base.STDIN_CWD or hook.base._field(
+        data, "agent_id"
+    ):
         return None
-    return base._cache_file("sessions", "compact-", base._hook_sid(data))
+    return hook.base._cache_file("sessions", "compact-", hook.base._hook_sid(data))
 
 
 def _mark_compact(data: dict[str, object], root: str, newest: str, when: str,
@@ -673,19 +691,19 @@ def _mark_compact(data: dict[str, object], root: str, newest: str, when: str,
     path: Path | None = _mark_path(data)
     if path is None:
         return
-    if base._field(data, "trigger") != "auto":
+    if hook.base._field(data, "trigger") != "auto":
         _take_mark(data)
         return
-    if not newest and not base._has_pm(base._pm_root(root)):
+    if not newest and not hook.base._has_pm(hook.base._pm_root(root)):
         return
-    if base._teammate(data):
+    if hook.base._teammate(data):
         return
     what: str = (
         f"bring the handoff file up to date: {newest} (modified {when})" if newest
         else "write the handoff file (handoff-YYYY-MM-DD-<token>.md, token: "
         f"{tok or 'none, no session id'}) in {_compact_dir(root)}"
     )
-    base._write_json(path, {"line": (
+    hook.base._write_json(path, {"line": (
         "[surviving-compaction] An automatic compact has started in the background "
         f"and takes effect within minutes. Before your next step {what}. Then go on "
         "with your work."
@@ -734,7 +752,7 @@ def _with_mark(out: str, data: dict[str, object]) -> str:
         return out
     buf: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        base._context("\n".join(x for x in (context, line) if x))
+        hook.base._context("\n".join(x for x in (context, line) if x))
     return buf.getvalue()
 
 
@@ -747,7 +765,7 @@ def _kit_state(sid: str) -> Path | None:
     none}; None for no
     usable id or no home. Outside every repo, JSON (no pickle); one small file per
     session, pruned after 30 days at session start (DB-180, `_prune_kit_states`)."""
-    return base._cache_file("sessions", "", sid)
+    return hook.base._cache_file("sessions", "", sid)
 
 
 def _kit_now() -> tuple[str, Path]:
@@ -765,7 +783,7 @@ def _kit_now() -> tuple[str, Path]:
     as the same for a subfolder; crit5 B1: a nested repo or a plain folder above the
     repo is another project); an exact path beats the nearest parent folder, which
     beats the common folder."""
-    here: Path = Path(base._plugin()) / ".claude-plugin" / "plugin.json"
+    here: Path = Path(hook.base._plugin()) / ".claude-plugin" / "plugin.json"
     try:
         conf: str = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
         data: object = json.loads(
@@ -773,7 +791,7 @@ def _kit_now() -> tuple[str, Path]:
                 encoding="utf-8"
             )
         )
-        parent: Path = Path(base._plugin()).resolve().parent
+        parent: Path = Path(hook.base._plugin()).resolve().parent
         project: Path = Path(
             os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
         ).resolve()
@@ -810,11 +828,11 @@ def _kit_now() -> tuple[str, Path]:
                 if at == project:
                     return found
                 if not common:
-                    common.append(base._git_common(project))
+                    common.append(hook.base._git_common(project))
                 # crit5 B1: only inside the session's own repo (a nested repo or a
                 # plain folder above the repo is another project); m1: the nearest
                 # parent wins
-                same: bool = base._git_common(at) == common[0]
+                same: bool = hook.base._git_common(at) == common[0]
                 rank: tuple[int, int] | None = (
                     (1, -len(at.parts)) if same and at in project.parents
                     else (2, 0) if same and common[0] is not None else None
@@ -827,7 +845,7 @@ def _kit_now() -> tuple[str, Path]:
             return user
     except (OSError, ValueError, RuntimeError):
         pass
-    return base._plugin_version(), here
+    return hook.base._plugin_version(), here
 
 
 def _changed_after_start(plugin_json: Path, transcript: str) -> bool:
@@ -849,7 +867,7 @@ def _changed_after_start(plugin_json: Path, transcript: str) -> bool:
 def _write_kit_state(path: Path, version: str, told: str) -> bool:
     """Write the state file (`_write_json`). `told`: the version the notice named, ''
     for none (DB-194)."""
-    return base._write_json(path, {"version": version, "told": told})
+    return hook.base._write_json(path, {"version": version, "told": told})
 
 
 def _note_kit_start(sid: str) -> None:
@@ -860,10 +878,10 @@ def _note_kit_start(sid: str) -> None:
     A /clear starts a new session id (DB-194): the new conversation has no record
     and is told once, as it never saw the notice. Not under Codex, opencode or Vibe:
     this reads Claude Code's plugin state."""
-    if base._harness() in base.STDIN_CWD:
+    if hook.base._harness() in hook.base.STDIN_CWD:
         return
     path: Path | None = _kit_state(sid)
-    version: str = base._plugin_version()
+    version: str = hook.base._plugin_version()
     if path is None or not version:
         return
     try:
@@ -875,7 +893,7 @@ def _note_kit_start(sid: str) -> None:
         told: object = state.get("told")
         keep = told if isinstance(told, str) else ""
     if _write_kit_state(path, version, keep):
-        base._prune_kit_states(path.parent)
+        hook.base._prune_kit_states(path.parent)
 
 
 def _older(a: str, b: str) -> bool:
@@ -903,7 +921,7 @@ def _kit_notice(sid: str, transcript: str) -> str:
     a restart: the line says restart, not compact (DB-183). Not under Codex, opencode
     or Vibe: this reads Claude Code's plugin state."""
     # m15: no plugin root, no kit
-    if base._harness() in base.STDIN_CWD or not base._plugin():
+    if hook.base._harness() in hook.base.STDIN_CWD or not hook.base._plugin():
         return ""
     path: Path | None = _kit_state(sid)
     now, src = _kit_now()
@@ -912,7 +930,7 @@ def _kit_notice(sid: str, transcript: str) -> str:
     how: str = (
         "restart the session"
         if os.path.realpath(src) != os.path.realpath(
-            Path(base._plugin()) / ".claude-plugin" / "plugin.json"
+            Path(hook.base._plugin()) / ".claude-plugin" / "plugin.json"
         )
         else "compact or restart the session"
     )
@@ -923,7 +941,7 @@ def _kit_notice(sid: str, transcript: str) -> str:
     old: object = state.get("version") if isinstance(state, dict) else None
     told: object = state.get("told") if isinstance(state, dict) else None
     if not isinstance(old, str) or not old:
-        old = base._plugin_version() or now
+        old = hook.base._plugin_version() or now
         if old == now:
             if not _changed_after_start(src, transcript):
                 _write_kit_state(path, now, "")
@@ -951,11 +969,11 @@ def _kit_notice(sid: str, transcript: str) -> str:
 
 
 def prompt() -> int:
-    data: dict[str, object] = base._stdin_json() or {}
-    text: str = base._field(data, "prompt")
+    data: dict[str, object] = hook.base._stdin_json() or {}
+    text: str = hook.base._field(data, "prompt")
     how: str = (
         "run the Prepare steps of rk guide compaction."
-        if base._harness() in base.STDIN_CWD
+        if hook.base._harness() in hook.base.STDIN_CWD
         else 'invoke the Skill tool with skill "research-kit:surviving-compaction" '
         "and run its Prepare steps."
     )
@@ -963,12 +981,12 @@ def prompt() -> int:
         "[surviving-compaction] The user announced a compact. Before anything else, "
         f"{how}" if text and len(text) < 300 and COMPACT_RE.search(text) else ""
     )
-    sid: str = base._hook_sid(data)
-    notice: str = _kit_notice(sid, base._field(data, "transcript_path"))  # R18
+    sid: str = hook.base._hook_sid(data)
+    notice: str = _kit_notice(sid, hook.base._field(data, "transcript_path"))  # R18
     said = "\n".join(x for x in (said, notice, _take_mark(data)) if x)
     # R6 (D-297): the user sees the install line with each prompt
-    if not base._rk_bin():
-        out: dict[str, object] = {"systemMessage": base.INSTALL}
+    if not hook.base._rk_bin():
+        out: dict[str, object] = {"systemMessage": hook.base.INSTALL}
         if said:
             out["hookSpecificOutput"] = {
                 "hookEventName": "UserPromptSubmit", "additionalContext": said,
@@ -981,13 +999,13 @@ def prompt() -> int:
     # Skipped for a text no user typed, a teammate, no session id, recall off, or a
     # folder without a ledger. A short prompt that starts no skill of the kit is not
     # looked up, it only marks the turn: no call under Codex, which stops no question
-    root: str = base._kit_root(base._project(data))
+    root: str = hook.base._kit_root(hook.base._project(data))
     typed: str = text.strip()
     short: bool = len(typed) < 12 and not KIT_CALL.match(typed)
     if (
-        not typed or NOT_TYPED.match(typed) or (short and base._codex()) or not sid
-        or not base._has_ledger(base._pm_root(root))
-        or _recall_off(root) or base._teammate(data)
+        not typed or NOT_TYPED.match(typed) or (short and hook.base._codex()) or not sid
+        or not hook.base._has_ledger(hook.base._pm_root(root))
+        or _recall_off(root) or hook.base._teammate(data)
     ):
         return 0
     found: str = _pointers(root, sid, "prompt", 600, "" if short else text[:2000])

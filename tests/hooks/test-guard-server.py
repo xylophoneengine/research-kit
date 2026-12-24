@@ -95,7 +95,7 @@ def main(rk_py: str) -> None:
 
                 rc: int = hook.main(["pre-tool"])
             ms: int = round(1000 * (cpu() - before))
-            now: tuple[ModuleType, ...] = (hook, hook.base)
+            now: tuple[ModuleType, ...] = (hook, hook.hook.base)
             # the suite then says that this process is gone
             if any(a is b for a, b in zip(now, last)):
                 sys.exit("two rows got the same hook module: one row's state in the next")

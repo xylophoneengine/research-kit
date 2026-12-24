@@ -9,11 +9,11 @@ import json
 import re
 from pathlib import Path
 
-from research_kit.scripts.ledger import model
+from research_kit.scripts import ledger
 
 # names the git reads of rk take (branch, base): no option, no space (DB-89)
 GITNAME_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*\Z")
-TEMPLATE_DIR: Path = model.SCRIPT.parents[2] / "template"
+TEMPLATE_DIR: Path = ledger.model.SCRIPT.parents[2] / "template"
 # stamp on line 1 of AGENTS.md and kind files (rk.py sync reads the same)
 STAMP_RE: re.Pattern[str] = re.compile(
     r"<!-- (?:research-kit|research-kit-kind \S+|paper-playbook): (\S+) -->"
@@ -131,14 +131,14 @@ def core_values(repo: Path) -> dict[str, str]:
     AGENTS.md (pm/ local only) reads the main checkout's, as `read_config` does."""
     path: Path = repo / "AGENTS.md"
     if not path.is_file():
-        path = model._main_checkout(repo) / "AGENTS.md"
+        path = ledger.model._main_checkout(repo) / "AGENTS.md"
     try:
         text: str = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         text = ""
     try:
         pm: str = str(read_config(repo)["pm"])
-    except model.LedgerError:
+    except ledger.model.LedgerError:
         pm = ""
     return {**appendix_values(text), "pm": pm}
 
@@ -153,15 +153,15 @@ def read_config(repo: Path) -> dict[str, object]:
     try:
         raw: bytes = (repo / _CONFIG_REL).read_bytes()
     except (FileNotFoundError, NotADirectoryError):
-        main: Path = model._main_checkout(repo)
+        main: Path = ledger.model._main_checkout(repo)
         if main == repo:
             return {"pm": "tracked"}
         try:
             return read_config(main)
         # name the file read: the main checkout's (DB-68)
-        except model.LedgerError as e:
+        except ledger.model.LedgerError as e:
             msg: str = str(e).removeprefix(_CONFIG_REL)
-            raise model.LedgerError(f"{main / _CONFIG_REL}{msg}") from None
+            raise ledger.model.LedgerError(f"{main / _CONFIG_REL}{msg}") from None
     except OSError:  # a folder, no permission: as unreadable JSON
         raw = b""
     try:
@@ -169,14 +169,16 @@ def read_config(repo: Path) -> dict[str, object]:
     except (ValueError, RecursionError):  # not UTF-8, not JSON, nested too deep
         obj = None
     if not isinstance(obj, dict):
-        raise model.LedgerError(f"{_CONFIG_REL}: not a JSON object")
+        raise ledger.model.LedgerError(f"{_CONFIG_REL}: not a JSON object")
     cfg: dict[str, object] = obj
     cfg.setdefault("pm", "tracked")
     if cfg["pm"] not in ("local", "tracked"):
-        raise model.LedgerError(f'{_CONFIG_REL}: "pm" must be "local" or "tracked"')
+        raise ledger.model.LedgerError(
+            f'{_CONFIG_REL}: "pm" must be "local" or "tracked"'
+        )
     base: object = cfg.get("base", "main")  # the branch rk staged/land diff against
     if not (isinstance(base, str) and GITNAME_RE.match(base)):
-        raise model.LedgerError(f'{_CONFIG_REL}: "base" must be a branch name')
+        raise ledger.model.LedgerError(f'{_CONFIG_REL}: "base" must be a branch name')
     return cfg
 
 
@@ -187,7 +189,7 @@ def sandbox_off(start: Path) -> bool:
     folder, a broken file or any other value: False (rk run sandboxes, the
     teammate-line rule holds)."""
     try:
-        repo: Path = model.find_repo(start)
+        repo: Path = ledger.model.find_repo(start)
         git: Path = repo / ".git"
         if git.is_file():
             text: str = git.read_text(encoding="utf-8", errors="replace")
@@ -195,5 +197,5 @@ def sandbox_off(start: Path) -> bool:
             if gitdir.parent.name == "worktrees" or not gitdir.is_dir():
                 return False  # its main checkout has no ledger (_main_checkout)
         return read_config(repo).get("sandbox") == "off"
-    except (model.LedgerError, OSError):
+    except (ledger.model.LedgerError, OSError):
         return False

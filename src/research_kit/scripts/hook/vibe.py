@@ -11,7 +11,7 @@ import os
 import re
 from pathlib import Path
 
-from research_kit.scripts.hook import base, delete
+from research_kit.scripts import hook
 
 # ---- Mistral Vibe (0.3.5 W2, W3, W5) --------------------------------------------
 # One translation in, one out: the rules above see Claude Code's shapes and know
@@ -47,24 +47,24 @@ def _vibe_in(data: dict[str, object]) -> dict[str, object]:
     them; it strips the path of an edit only, here write_file's too), a spawn's
     instructions and message as the one `prompt` a brief is looked for in. The keys
     Vibe sends stay."""
-    tool: str = base._field(data, "tool_name")
-    sid: str = base._field(data, "session_id")
+    tool: str = hook.base._field(data, "tool_name")
+    sid: str = hook.base._field(data, "session_id")
     given: object = data.get("tool_input")
     inp: dict[str, object] = dict(given) if isinstance(given, dict) else {}
-    cwd: str = base._field(data, "cwd") or os.getcwd()
+    cwd: str = hook.base._field(data, "cwd") or os.getcwd()
     if tool == "process.start":
         inp["workdir"] = os.path.expanduser(
-            base._field(data, "tool_input", "cwd").strip()
+            hook.base._field(data, "tool_input", "cwd").strip()
         )
     elif tool in ("file_system.write_file", "file_system.edit"):
-        path: str = base._field(data, "tool_input", "file_path").strip()
+        path: str = hook.base._field(data, "tool_input", "file_path").strip()
         inp["file_path"] = (
             os.path.join(cwd, os.path.expanduser(path)) if path else ""
         )
     elif tool == "agents.spawn":
         inp["prompt"] = "\n".join(
-            x for x in (base._field(data, "tool_input", "instructions"),
-                        base._field(data, "tool_input", "message")) if x
+            x for x in (hook.base._field(data, "tool_input", "instructions"),
+                        hook.base._field(data, "tool_input", "message")) if x
         )
     out: dict[str, object] = {
         **data, "tool_name": VIBE_TOOLS.get(tool, tool), "tool_input": inp,
@@ -78,14 +78,18 @@ def _vibe_texts(raw: str) -> tuple[str, str, str]:
     printed: its JSON object, or plain text, which is context. `_deny` leaves no ask
     under Vibe; one would count as a deny."""
     data: dict[str, object] | None = (
-        base._json_obj(raw.encode("utf-8", "replace")) if raw.startswith("{") else None
+        hook.base._json_obj(raw.encode("utf-8", "replace"))
+        if raw.startswith("{")
+        else None
     )
     if data is None:
         return "", raw.strip("\n"), ""
-    reason: str = base._field(data, "hookSpecificOutput", "permissionDecisionReason")
+    reason: str = hook.base._field(
+        data, "hookSpecificOutput", "permissionDecisionReason"
+    )
     return (
-        reason, base._field(data, "hookSpecificOutput", "additionalContext"),
-        base._field(data, "systemMessage"),
+        reason, hook.base._field(data, "hookSpecificOutput", "additionalContext"),
+        hook.base._field(data, "systemMessage"),
     )
 
 
@@ -102,47 +106,49 @@ def _vibe_write_guard(data: dict[str, object]) -> int:
     two calls; editing keys are not played; an unreadable ledger write or ask; a
     worker's waste.sh line outside a ledger repo; code typed into a running Python
     (`os.remove('x')`, `open('pm/ledger.jsonl', 'w')`), as for code on stdin."""
-    raw: str = base._field(data, "tool_input", "bytesBase64")
-    text: str = base._field(data, "tool_input", "text")
+    raw: str = hook.base._field(data, "tool_input", "bytesBase64")
+    text: str = hook.base._field(data, "tool_input", "text")
     if not raw and not text:
         return 0
-    ledger: bool = base._ledger_root(base._project(data)) is not None
-    if ledger and base._teammate(data):
-        return base._deny(VIBE_TYPED)
+    ledger: bool = hook.base._ledger_root(hook.base._project(data)) is not None
+    if ledger and hook.base._teammate(data):
+        return hook.base._deny(VIBE_TYPED)
     if raw:
         import base64  # only this call pays for it
 
         try:
             text += base64.b64decode(raw, validate=True).decode("utf-8")
         except ValueError:  # no base64 (binascii.Error), or no UTF-8
-            return base._deny(VIBE_BYTES)
+            return hook.base._deny(VIBE_BYTES)
     line: str = re.sub(
         r"\x1b(?:\[[0-?]*[A-Z~]|O[A-Z])|[\x00-\x08\x0b-\x1f\x7f]", " ",
         text.replace("\r", "\n"),
     )
-    kind, why, _, loses = delete._verdict(line, False, ledger)
+    kind, why, _, loses = hook.delete._verdict(line, False, ledger)
     if kind == "ledger":
-        return base._deny(base._guarded_reason(why))
-    if kind == "deny" or (kind == "unread" and re.search(delete.BIG_DEL, line, re.A)):
-        return delete._delete_deny()
-    return base._deny(why, "ask", loses) if kind == "ask" else 0
+        return hook.base._deny(hook.base._guarded_reason(why))
+    if kind == "deny" or (
+        kind == "unread" and re.search(hook.delete.BIG_DEL, line, re.A)
+    ):
+        return hook.delete._delete_deny()
+    return hook.base._deny(why, "ask", loses) if kind == "ask" else 0
 
 
 def _vibe_count(data: dict[str, object]) -> int | None:
     """How often Vibe compacted this session (V17): `compaction_count` in <transcript_
     path>/generations/<generation of CURRENT>/checkpoint.json. An internal format of
     Vibe 3.2.3 (V20): None when anything there is missing or looks different."""
-    store: str = base._field(data, "transcript_path")
+    store: str = hook.base._field(data, "transcript_path")
     if not store:
         return None
     try:
-        now: dict[str, object] | None = base._json_obj(
+        now: dict[str, object] | None = hook.base._json_obj(
             Path(store, "CURRENT").read_bytes()
         )
-        name: str = base._field(now or {}, "generation")
+        name: str = hook.base._field(now or {}, "generation")
         if not re.fullmatch(r"[0-9]+", name):
             return None
-        state: dict[str, object] | None = base._json_obj(
+        state: dict[str, object] | None = hook.base._json_obj(
             Path(store, "generations", name, "checkpoint.json").read_bytes()
         )
     except OSError:
@@ -161,14 +167,14 @@ def _vibe_compacted(data: dict[str, object], start: bool = False) -> bool:
     that cannot be stored is no news: better silent than the same text with every
     prompt."""
     n: int | None = _vibe_count(data)
-    path: Path | None = base._cache_file(
-        "vibe", "count-", base._field(data, "session_id")
+    path: Path | None = hook.base._cache_file(
+        "vibe", "count-", hook.base._field(data, "session_id")
     )
     if n is None or path is None:
         return False
-    kept: object = base._cached(path).get("count")
+    kept: object = hook.base._cached(path).get("count")
     news: bool = isinstance(kept, int) and n > kept
-    if (start and news) or not base._write_json(path, {"count": n}):
+    if (start and news) or not hook.base._write_json(path, {"count": n}):
         return False
     return news
 
@@ -178,10 +184,10 @@ def _vibe_record(data: dict[str, object], lead: str) -> bool:
     when it differs: ledger.model.vibe_session finds it from Vibe's shell, whose parent
     the same process is (V15). True when the file names `lead` now."""
     pid: str = os.environ.get("RK_VIBE_PID", "")
-    path: Path | None = base._cache_file("vibe", "", pid)
+    path: Path | None = hook.base._cache_file("vibe", "", pid)
     if not (lead and path and re.fullmatch(r"[1-9][0-9]*", pid)):
         return False
-    return base._cached(path).get("session") == lead or base._write_json(
+    return hook.base._cached(path).get("session") == lead or hook.base._write_json(
         path, {"session": lead}
     )
 
@@ -190,11 +196,11 @@ def _vibe_prune() -> None:
     """At session start: the records of processes that no longer run go, and what is
     older than 30 days (`_prune_kit_states`, which the other start path never reaches
     for this folder)."""
-    path: Path | None = base._cache_file("vibe", "", "0")
+    path: Path | None = hook.base._cache_file("vibe", "", "0")
     if path is None:
         return
-    base._prune_kit_states(path.parent)
-    if base.WINDOWS:  # os.kill(pid, 0) is no test there: it signals the process
+    hook.base._prune_kit_states(path.parent)
+    if hook.base.WINDOWS:  # os.kill(pid, 0) is no test there: it signals the process
         return
     for f in path.parent.glob("*.json"):
         if not re.fullmatch(r"[0-9]+", f.stem):

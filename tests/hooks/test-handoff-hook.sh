@@ -191,7 +191,8 @@ out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" post)"; lacks submodule-local-post 
 # (doctor.txt, exit code doctor.rc) and a stub list, so the cut at 3 lines is testable;
 # ledger/ finds the repo; no recall.py next to them: no session block. session.py comes
 # by its import once rk.py is loaded, from a folder of the name it has in the package
-PS="$(mktemp -d)/scripts"; mkdir "$PS"; cp -R "$(dirname "$RK")/session.py" "$(dirname "$RK")/ledger" "$RK" "$PS/"
+PS="$(mktemp -d)/scripts"; mkdir "$PS"; cp -R "$(dirname "$RK")/session.py" "$(dirname "$RK")/ledger" \
+  "$(dirname "$RK")/hook" "$RK" "$PS/"
 cat > "$PS/stub.py" <<'EOF'
 import importlib.util
 import sys
@@ -893,7 +894,7 @@ class Gone:  # the entries in name order; a-gone.json vanishes right before it i
 
 
 mod.os.scandir = Gone
-mod.base._prune_kit_states(Path(sys.argv[2]))
+mod.hook.base._prune_kit_states(Path(sys.argv[2]))
 EOF
 [ -e "$KV/a-gone.json" ] && { echo "FAIL prune-vanish: setup, a-gone.json still there"; fail=1; }
 [ -e "$KV/b-old.json" ] && { echo "FAIL prune-vanish: the scan stopped at the vanished file"; fail=1; }

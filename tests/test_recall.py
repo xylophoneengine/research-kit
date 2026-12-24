@@ -38,7 +38,7 @@ _spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk", RK_PY)
 assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
-ledger: ModuleType = rk.ledger
+ledger: ModuleType = rk.ledger.cli
 ledger_record: ModuleType = importlib.import_module("research_kit.scripts.ledger.record")
 store: ModuleType = importlib.import_module("research_kit.scripts.ledger.store")
 hook_base: ModuleType = importlib.import_module("research_kit.scripts.hook.base")

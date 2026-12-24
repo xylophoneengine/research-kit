@@ -16,7 +16,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from research_kit.scripts.ledger import model, rules
+from research_kit.scripts import ledger
 
 HASH_RE: re.Pattern[str] = re.compile(r"^[0-9a-fA-F]{4,40}\Z")  # $ takes a \n
 GIT_READ: frozenset[str] = frozenset(  # the only git subcommands the tool runs
@@ -47,7 +47,7 @@ def _outside(ref: str) -> bool:
     return _is_path(ref) and (
         Path(ref).is_absolute()
         or ref.startswith("/")
-        or (model.WINDOWS and re.match(r"[A-Za-z]:", ref) is not None)
+        or (ledger.model.WINDOWS and re.match(r"[A-Za-z]:", ref) is not None)
         or posixpath.normpath(ref).split("/")[0] == ".."
     )
 
@@ -81,7 +81,7 @@ def _git_teardown(
         and os.path.isabs(args[2])
     ) or (
         len(args) == 3 and args[:2] == ["branch", "-D"]
-        and bool(rules.GITNAME_RE.match(args[2]))
+        and bool(ledger.rules.GITNAME_RE.match(args[2]))
     )
     if not ok:
         raise ValueError(f"git {' '.join(args)}: not a teardown command")
@@ -119,7 +119,7 @@ def _git_skip(repo: Path) -> str:
     if shutil.which("git") is None:
         return "git: no git binary; git checks skipped"
     r: subprocess.CompletedProcess[bytes] | None = _git(
-        repo, ["ls-files", "--", model.LEDGER_REL]
+        repo, ["ls-files", "--", ledger.model.LEDGER_REL]
     )
     if r is None or r.returncode != 0:
         return "git: not a git repo; git checks skipped"
@@ -153,13 +153,13 @@ def git_tracked(repo: Path, rel: str) -> bool:
     return r is not None and r.returncode == 0 and bool(r.stdout)
 
 
-def _warn_uncommitted(repo: Path, e: model.Entry) -> None:
+def _warn_uncommitted(repo: Path, e: ledger.model.Entry) -> None:
     """Close with uncommitted `--ref` files (DB-78): a stderr warning that names
     them and `rk staged`. Reads git only (`status`); silent outside a git repo
     or when git cannot run. Local-only: refs under pm/ are in no git, skipped."""
     try:
-        local: bool = rules.read_config(repo)["pm"] == "local"
-    except model.LedgerError:  # a broken config was refused before the write
+        local: bool = ledger.rules.read_config(repo)["pm"] == "local"
+    except ledger.model.LedgerError:  # a broken config was refused before the write
         local = False
     refs: list[str] = [
         r for r in e.refs
@@ -279,14 +279,14 @@ def _trace_commits(
     shorts: list[str] = []
     for h in hashes:
         if not HASH_RE.match(h):
-            raise model.LedgerError(
+            raise ledger.model.LedgerError(
                 f"--commit {h}: want a commit hash (4 to 40 hex digits)"
             )
         if _git_skip(repo):
             return [], []
         sh: str = _short(repo, h)
         if not sh:
-            raise model.LedgerError(f"--commit {h}: {_no_commit(repo, h)}")
+            raise ledger.model.LedgerError(f"--commit {h}: {_no_commit(repo, h)}")
         name: str = next(
             (c for c in known if c.startswith(sh) or sh.startswith(c)), sh
         )
@@ -333,7 +333,9 @@ def _trace_commits(
     return files, shorts
 
 
-def _task_branch(repo: Path, state: dict[str, model.Entry], e: model.Entry) -> str:
+def _task_branch(
+    repo: Path, state: dict[str, ledger.model.Entry], e: ledger.model.Entry
+) -> str:
     """The branch of `e`: the recorded one, else t/<id> or t/<a number it had before>
     that exists and is not another entry's (trail.py `branch_of`); "" for none. One that
     may be of another entry too is not taken: a stderr warning says what to do."""
@@ -341,7 +343,7 @@ def _task_branch(repo: Path, state: dict[str, model.Entry], e: model.Entry) -> s
         return e.branch
     from research_kit.scripts import trail
 
-    for n in (e.id, *model.numbers_before(e)):
+    for n in (e.id, *ledger.model.numbers_before(e)):
         br: str = f"t/{n}"
         if not _short(repo, f"refs/heads/{br}"):
             continue
@@ -359,15 +361,17 @@ def _task_branch(repo: Path, state: dict[str, model.Entry], e: model.Entry) -> s
     return ""
 
 
-def _warn_unmerged(repo: Path, state: dict[str, model.Entry], e: model.Entry) -> None:
+def _warn_unmerged(
+    repo: Path, state: dict[str, ledger.model.Entry], e: ledger.model.Entry
+) -> None:
     """close without --commit, after the write: a stderr warning when the
     entry's branch (the recorded one, else t/<id>) exists and has commits that
     are not on the base, since close reads no branch: rk staged does; a note
     when it has none and the entry records no files (merged: --commit records
     them, DB-101). Silent otherwise."""
     try:
-        bs: str = str(rules.read_config(repo).get("base", "main"))
-    except model.LedgerError:
+        bs: str = str(ledger.rules.read_config(repo).get("base", "main"))
+    except ledger.model.LedgerError:
         return
     br: str = "" if _git_skip(repo) else _task_branch(repo, state, e)
     if not br or _git_ok(
@@ -399,8 +403,12 @@ def _warn_unmerged(repo: Path, state: dict[str, model.Entry], e: model.Entry) ->
 
 
 def _trace_branch(
-    repo: Path, state: dict[str, model.Entry], e: model.Entry, branch: str | None,
-    base: str | None, staging: bool = False,
+    repo: Path,
+    state: dict[str, ledger.model.Entry],
+    e: ledger.model.Entry,
+    branch: str | None,
+    base: str | None,
+    staging: bool = False,
 ) -> dict[str, Any]:
     """Fields (files, branch, commits) from `<base>...<branch>` for entry `e`:
     branch = the argument, else that of `_task_branch`; base = the argument, else
@@ -409,15 +417,15 @@ def _trace_branch(
     br: str = branch or ("" if _git_skip(repo) else _task_branch(repo, state, e))
     if not br:
         return {}
-    if not rules.GITNAME_RE.match(br):
-        raise model.LedgerError(f"--branch {br}: not a branch name")
-    if base is not None and not rules.GITNAME_RE.match(base):
-        raise model.LedgerError(f"--base {base}: not a branch name")
+    if not ledger.rules.GITNAME_RE.match(br):
+        raise ledger.model.LedgerError(f"--branch {br}: not a branch name")
+    if base is not None and not ledger.rules.GITNAME_RE.match(base):
+        raise ledger.model.LedgerError(f"--base {base}: not a branch name")
     if _git_skip(repo) or _git_ok(
         repo, ["rev-parse", "--verify", "--quiet", f"refs/heads/{br}"]
     ) is None:
         return {}
-    bs: str = base or str(rules.read_config(repo).get("base", "main"))
+    bs: str = base or str(ledger.rules.read_config(repo).get("base", "main"))
     rng: str = f"{bs}...{br}"
     res: list[subprocess.CompletedProcess[bytes] | None] = [
         _git(repo, ["diff", "--name-status", "--relative", "-M", "-z", rng, "--"]),
@@ -449,7 +457,9 @@ def _trace_branch(
 
 
 def _warn_reused(
-    state: dict[str, model.Entry], e: model.Entry, trace: dict[str, object]
+    state: dict[str, ledger.model.Entry],
+    e: ledger.model.Entry,
+    trace: dict[str, object],
 ) -> None:
     """stderr warning when the branch of `trace` is on another entry (a commit may
     name several tasks: S-11)."""
@@ -464,7 +474,10 @@ def _warn_reused(
 
 
 def trace_fields(
-    repo: Path, state: dict[str, model.Entry], e: model.Entry, a: argparse.Namespace
+    repo: Path,
+    state: dict[str, ledger.model.Entry],
+    e: ledger.model.Entry,
+    a: argparse.Namespace,
 ) -> dict[str, object]:
     """Event fields for the files of `e` from the options of close, staged or
     land (`--commit` repeated; `--branch`, `--base` on staged and land); without
@@ -498,7 +511,7 @@ def trace_fields(
             files = [*files, *(
                 x for x in e.files if x["commit"] in gone and x["path"] not in here
             )]
-            commits = model._union(commits, gone)
+            commits = ledger.model._union(commits, gone)
             f.update(files=files, commits=commits)
     if not hashes:  # close: _warn_unmerged after the write
         from research_kit.scripts import trail
@@ -525,7 +538,10 @@ def trace_fields(
                 x for x in new[0] if x["path"] not in traced
             ]
             f.update(
-                {"files": [*keep, *fresh], "commits": model._union(commits, new[1])}
+                {
+                    "files": [*keep, *fresh],
+                    "commits": ledger.model._union(commits, new[1]),
+                }
             )
             if given:
                 from research_kit.scripts import trail

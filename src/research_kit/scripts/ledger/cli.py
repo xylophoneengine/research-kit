@@ -36,21 +36,7 @@ import argparse
 from collections.abc import Callable
 from pathlib import Path
 
-from research_kit.scripts.ledger import (
-    changes,
-    checks,
-    decisions,
-    entries,
-    model,
-    sessions,
-    stage_close,
-    stages,
-    store,
-    teardown,
-    views,
-)
-from research_kit.scripts.ledger import refs as ledger_refs
-from research_kit.scripts.ledger import status as ledger_status
+from research_kit.scripts import ledger
 
 COMMANDS: frozenset[str] = frozenset(
     {
@@ -97,7 +83,7 @@ MILESTONE_HELP: str = "a release or submission this entry marks, e.g. 0.3.0"
 
 CHECKED_HELP: str = (
     "how we know it worked: a test, a run, or the user looked at it; without it the "
-    f"finished entry shows as `{ledger_status.NOT_CHECKED}` (land and close keep what "
+    f"finished entry shows as `{ledger.status.NOT_CHECKED}` (land and close keep what "
     "staged stored)"
 )
 
@@ -105,8 +91,12 @@ CHECKED_HELP: str = (
 def _decision_args(p: argparse.ArgumentParser) -> None:
     """The options of a decision (D-636), shared by add, set and supersede."""
     p.add_argument(
-        "--then", action="append", default=[], metavar="WHAT",
-        help=f"a decision needs it, what follows (repeatable): {decisions.THEN_FORMS}",
+        "--then",
+        action="append",
+        default=[],
+        metavar="WHAT",
+        help="a decision needs it, what follows (repeatable): "
+        f"{ledger.decisions.THEN_FORMS}",
     )
     p.add_argument(
         "--then-task", action="append", default=[], metavar="TITLE",
@@ -160,11 +150,11 @@ def _parser() -> argparse.ArgumentParser:
     pa.add_argument("--desc", default="", help=DESC_REQUIRED_HELP)
     _link_arg(pa)
     pa.add_argument("--ref", action="append", default=[])
-    pa.add_argument("--status", choices=model.STATUSES, default=None)
+    pa.add_argument("--status", choices=ledger.model.STATUSES, default=None)
     pa.add_argument(
         "--checked", default=None, metavar="TEXT",
         help="with --status done: how we know it worked (a test, a run, or the user "
-        f"looked at it); without it the entry shows as `{ledger_status.NOT_CHECKED}`",
+        f"looked at it); without it the entry shows as `{ledger.status.NOT_CHECKED}`",
     )
     pa.add_argument("--imported", action="store_true")
     pa.add_argument("--source", default=None)
@@ -248,7 +238,7 @@ def _parser() -> argparse.ArgumentParser:
     pt.add_argument("--owner", default=None)
     pt.add_argument("--label", default=None, help="unique; e.g. 03b/W4")
     pt.add_argument("--stage", default=None)
-    pt.add_argument("--status", choices=model.STATUSES, default=None)
+    pt.add_argument("--status", choices=ledger.model.STATUSES, default=None)
     notes = pt.add_mutually_exclusive_group()
     notes.add_argument("--note", default=None, help="added as a new line of the note")
     notes.add_argument(
@@ -309,7 +299,7 @@ def _parser() -> argparse.ArgumentParser:
     pl.add_argument("--type", default=None)
     pl.add_argument("--owner", default=None)
     pl.add_argument("--stage", default=None)
-    pl.add_argument("--status", choices=model.STATUSES, default=None)
+    pl.add_argument("--status", choices=ledger.model.STATUSES, default=None)
     pl.add_argument("--limit", type=int, default=None)  # text: LIST_LIMIT; --json: all
     pl.add_argument("--all", action="store_true")
     pl.add_argument("--json", action="store_true", help="entries as one JSON line")
@@ -342,12 +332,13 @@ def _parser() -> argparse.ArgumentParser:
         "token",
         parents=[common],
         description="Read-only: the file token of the calling session (the code of "
-        f"the stage it claims, else the first 8 characters of {model.SID_NAMES} (an "
-        "opencode id, ses_..., gives its last 8); nothing "
+        f"the stage it claims, else the first 8 characters of {ledger.model.SID_NAMES} "
+        "(an opencode id, ses_..., gives its last 8); nothing "
         "without one), for handoff-<date>-<token>.md, auto-<stamp>-<token>.md and "
         "pm/logs/team/<run>-<token>/.",
     ).add_argument(
-        "--stages", action="store_true",
+        "--stages",
+        action="store_true",
         help="one line per open stage: S-n, its code, the claiming sid8 or -",
     )
     pz: argparse.ArgumentParser = sub.add_parser("stage-close", parents=[common])
@@ -370,9 +361,12 @@ def _parser() -> argparse.ArgumentParser:
     prs.add_argument("id")
     drafts = prs.add_mutually_exclusive_group()
     drafts.add_argument(
-        "--file", default=None, metavar="DRAFT",
-        help=f"a text file: at most {stage_close.RESULT_MAX} lines, one sentence each, "
-        "its records at the end, as in `... released (T-5, D-3)`; clears the verdicts",
+        "--file",
+        default=None,
+        metavar="DRAFT",
+        help=f"a text file: at most {ledger.stage_close.RESULT_MAX} lines, one "
+        "sentence each, its records at the end, as in `... released (T-5, D-3)`; "
+        "clears the verdicts",
     )
     drafts.add_argument(
         "--verdicts", default=None, metavar="FILE",
@@ -381,7 +375,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     prs.add_argument(
         "--turns", action="append", default=[], metavar="ID[,ID...]",
-        help=f"the turning points of the stage, at most {stage_close.TURNS_MAX} "
+        help=f"the turning points of the stage, at most {ledger.stage_close.TURNS_MAX} "
         "(repeatable)",
     )
     prs.add_argument(
@@ -403,8 +397,8 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "stage-claim",
         parents=[common],
-        description=f"The calling session ({model.SID_NAMES}) claims open stage ID, "
-        "also one another session claims; its claim on another stage ends.",
+        description=f"The calling session ({ledger.model.SID_NAMES}) claims open stage "
+        "ID, also one another session claims; its claim on another stage ends.",
     ).add_argument("id")
     pf: argparse.ArgumentParser = sub.add_parser(
         "stage-unclaim",
@@ -423,8 +417,8 @@ def _parser() -> argparse.ArgumentParser:
         description="Read-only: every session of stage ID (its claims, the writers "
         "of its and its entries' events), each with its teammates and the "
         "transcript each recorded "
-        f"at its start ({sessions.SESSIONS_REL}): path, exists, size, a flag over 100 "
-        "MB; "
+        f"at its start ({ledger.sessions.SESSIONS_REL}): path, exists, size, a flag "
+        "over 100 MB; "
         "opencode's export command; 'no record' for a session that recorded nothing; "
         "Claude Code chats without a record are searched for.",
     ).add_argument("id")
@@ -455,8 +449,8 @@ def _parser() -> argparse.ArgumentParser:
         "--stage", default=None, help="only this stage: S-n, its code or title"
     )
     pd.add_argument(
-        "--limit", type=int, default=checks.GROUP_CAP,
-        help=f"lines per group (default {checks.GROUP_CAP}; 0 = all)",
+        "--limit", type=int, default=ledger.checks.GROUP_CAP,
+        help=f"lines per group (default {ledger.checks.GROUP_CAP}; 0 = all)",
     )
     pd.add_argument(
         "--start", action="store_true",
@@ -474,8 +468,8 @@ def _parser() -> argparse.ArgumentParser:
     pi: argparse.ArgumentParser = sub.add_parser(
         "import",
         parents=[common],
-        description=entries.IMPORT_DESCRIPTION,
-        epilog=entries.IMPORT_EPILOG,
+        description=ledger.entries.IMPORT_DESCRIPTION,
+        epilog=ledger.entries.IMPORT_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     pi.add_argument("files", nargs="+", metavar="FILE", help="JSON Lines file")
@@ -511,34 +505,34 @@ def _parser() -> argparse.ArgumentParser:
 
 
 HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
-    "add": entries._cmd_add,
-    "start": changes._cmd_start,
-    "close": changes._close_drop_reopen,
-    "drop": changes._close_drop_reopen,
-    "shelve": changes._close_drop_reopen,
-    "reopen": changes._close_drop_reopen,
-    "staged": changes._cmd_staged_land,
-    "land": changes._cmd_staged_land,
-    "set": changes._cmd_set,
-    "supersede": changes._cmd_supersede,
-    "list": views._cmd_list,
-    "show": views._cmd_show,
-    "search": views._cmd_search,
-    "recent": views._cmd_recent,
-    "render": views._cmd_render,
-    "stage-close": stage_close._cmd_stage_close,
-    "stage-result": stage_close._cmd_stage_result,
-    "brief-check": checks._cmd_brief_check,
-    "import": entries._cmd_import,
-    "doctor": checks._cmd_doctor,
-    "reref": ledger_refs._cmd_reref,
-    "stage-open": stages._cmd_stage_open,
-    "stage-claim": stages._cmd_stage_claim,
-    "stage-unclaim": stages._cmd_stage_unclaim,
-    "stage-sessions": sessions._cmd_stage_sessions,
-    "token": sessions._cmd_token,
-    "stage-rename": stages._cmd_stage_rename,
-    "teardown": teardown._cmd_teardown,
+    "add": ledger.entries._cmd_add,
+    "start": ledger.changes._cmd_start,
+    "close": ledger.changes._close_drop_reopen,
+    "drop": ledger.changes._close_drop_reopen,
+    "shelve": ledger.changes._close_drop_reopen,
+    "reopen": ledger.changes._close_drop_reopen,
+    "staged": ledger.changes._cmd_staged_land,
+    "land": ledger.changes._cmd_staged_land,
+    "set": ledger.changes._cmd_set,
+    "supersede": ledger.changes._cmd_supersede,
+    "list": ledger.views._cmd_list,
+    "show": ledger.views._cmd_show,
+    "search": ledger.views._cmd_search,
+    "recent": ledger.views._cmd_recent,
+    "render": ledger.views._cmd_render,
+    "stage-close": ledger.stage_close._cmd_stage_close,
+    "stage-result": ledger.stage_close._cmd_stage_result,
+    "brief-check": ledger.checks._cmd_brief_check,
+    "import": ledger.entries._cmd_import,
+    "doctor": ledger.checks._cmd_doctor,
+    "reref": ledger.refs._cmd_reref,
+    "stage-open": ledger.stages._cmd_stage_open,
+    "stage-claim": ledger.stages._cmd_stage_claim,
+    "stage-unclaim": ledger.stages._cmd_stage_unclaim,
+    "stage-sessions": ledger.sessions._cmd_stage_sessions,
+    "token": ledger.sessions._cmd_token,
+    "stage-rename": ledger.stages._cmd_stage_rename,
+    "teardown": ledger.teardown._cmd_teardown,
 }
 
 
@@ -546,15 +540,15 @@ def main(argv: list[str]) -> int:
     a: argparse.Namespace = _parser().parse_args(argv)
     try:
         return HANDLERS[a.cmd](a)
-    except model.LedgerError as e:
+    except ledger.model.LedgerError as e:
         # it may quote a text that was refused
-        print(model.HALF_RE.sub("?", f"error: {e}"))
+        print(ledger.model.HALF_RE.sub("?", f"error: {e}"))
         return 1
     except BrokenPipeError:  # who read the output is gone: no line reaches anyone
         raise
     except OSError as e:
         print(
-            f"error: {store._file_error(e)}; before you run the command again, look "
-            "with rk recent whether it logged something"
+            f"error: {ledger.store._file_error(e)}; before you run the command again, "
+            "look with rk recent whether it logged something"
         )
         return 1

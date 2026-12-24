@@ -37,7 +37,7 @@ _spec: ModuleSpec | None = importlib.util.spec_from_file_location("rk", RK_PY)
 assert _spec is not None and _spec.loader is not None
 rk: ModuleType = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rk)
-L: ModuleType = rk.ledger
+L: ModuleType = rk.ledger.cli
 # the parts of the ledger store: a test replaces a name in the file that defines it
 MODEL: ModuleType = importlib.import_module("research_kit.scripts.ledger.model")
 STATUS: ModuleType = importlib.import_module("research_kit.scripts.ledger.status")
@@ -292,7 +292,7 @@ spec.loader.exec_module(rk)  # first: subprocess takes a msvcrt for Windows
 m = types.ModuleType("msvcrt")
 m.LK_UNLCK, m.LK_LOCK, m.LK_NBLCK, m.locking = 0, 1, 2, locking
 sys.modules["msvcrt"] = m
-rk.ledger_model.WINDOWS = True
+rk.ledger.model.WINDOWS = True
 sys.argv = sys.argv[1:]
 sys.exit(rk.main())
 '''

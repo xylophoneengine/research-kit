@@ -9,8 +9,7 @@ import argparse
 import re
 import sys
 
-from research_kit.scripts.ledger import inputs, model
-from research_kit.scripts.ledger import status as ledger_status
+from research_kit.scripts import ledger
 
 THEN_FORMS: str = (  # D-636: what follows from a decision, one of three
     'the entries that carry it out (T-5,DB-3), "later:<where it goes on>" or '
@@ -18,7 +17,7 @@ THEN_FORMS: str = (  # D-636: what follows from a decision, one of three
 )
 THEN_TYPES: tuple[str, ...] = ("task", "debt", "deferred", "stage")
 TITLE_CUT: str = (
-    f"note: title cut to {model.TITLE_MAX} chars; full text kept in the note"
+    f"note: title cut to {ledger.model.TITLE_MAX} chars; full text kept in the note"
 )
 
 
@@ -31,9 +30,9 @@ def _check_decision(a: argparse.Namespace, typ: str, what: str) -> bool:
         a.then or a.then_task or a.because is not None or a.rejected is not None
     )
     if given and typ != "decision":
-        raise model.LedgerError(
-            f"{what} is {model._a(typ)}: --then, --then-task, --because and --rejected "
-            "go only on a decision"
+        raise ledger.model.LedgerError(
+            f"{what} is {ledger.model._a(typ)}: --then, --then-task, --because and "
+            "--rejected go only on a decision"
         )
     return given
 
@@ -56,14 +55,14 @@ def _why_fields(a: argparse.Namespace, need: str = "") -> dict[str, object]:
             continue
         if not text.strip():
             errs.append(f"--{key} needs text")
-        f[key] = inputs.no_placeholder(text.strip(), f"--{key}")
+        f[key] = ledger.inputs.no_placeholder(text.strip(), f"--{key}")
     if errs:
-        raise inputs._refuse(errs)
+        raise ledger.inputs._refuse(errs)
     return f
 
 
 def _then_fields(
-    state: dict[str, model.Entry],
+    state: dict[str, ledger.model.Entry],
     who: str,
     a: argparse.Namespace,
     eid: str,
@@ -82,43 +81,56 @@ def _then_fields(
         word = word.strip().lower()
         if word not in ("later", "nothing"):
             try:
-                ids += inputs._links(state, [value], "--then")
-            except model.LedgerError as err:
-                raise model.LedgerError(f"{err}; --then takes {THEN_FORMS}") from None
+                ids += ledger.inputs._links(state, [value], "--then")
+            except ledger.model.LedgerError as err:
+                raise ledger.model.LedgerError(
+                    f"{err}; --then takes {THEN_FORMS}"
+                ) from None
             continue
-        text = " ".join(inputs.no_placeholder(text, "--then").split())
+        text = " ".join(ledger.inputs.no_placeholder(text, "--then").split())
         if not text:
             what: str = "where it goes on" if word == "later" else "why"
-            raise model.LedgerError(f'--then {word}: say {what}, "{word}:<{what}>"')
+            raise ledger.model.LedgerError(
+                f'--then {word}: say {what}, "{word}:<{what}>"'
+            )
         said.append(f"{word}: {text}")
     for i in ids:
         if state[i].type not in THEN_TYPES:
-            raise model.LedgerError(
-                f"--then {i}: {i} is {model._a(state[i].type)}; a decision is carried "
-                f"out by a {', '.join(THEN_TYPES[:-1])} or {THEN_TYPES[-1]}"
+            raise ledger.model.LedgerError(
+                f"--then {i}: {i} is {ledger.model._a(state[i].type)}; a decision is "
+                f"carried out by a {', '.join(THEN_TYPES[:-1])} or {THEN_TYPES[-1]}"
             )
     if said and (ids or a.then_task or len(said) > 1):
-        raise model.LedgerError(
+        raise ledger.model.LedgerError(
             f'--then "{said[0]}" stands alone: no entries, no --then-task and no '
             "second text beside it"
         )
     if not (ids or said or a.then_task):
-        raise model.LedgerError(f"--then needs {THEN_FORMS}")
-    old: model.Entry | None = state.get(eid)  # set: the entry; add and supersede: none
-    home: model.Entry | None = state.get(str(f.get("stage", old.stage if old else "")))
+        raise ledger.model.LedgerError(f"--then needs {THEN_FORMS}")
+    old: ledger.model.Entry | None = state.get(
+        eid
+    )  # set: the entry; add and supersede: none
+    home: ledger.model.Entry | None = state.get(
+        str(f.get("stage", old.stage if old else ""))
+    )
     stage: str = (  # the stage of the decision, unless no work can go into it
         home.id if home is not None and home.status in ("open", "planned")
-        else inputs._default_stage(state, "task", False)
+        else ledger.inputs._default_stage(state, "task", False)
     )
     evs: list[dict[str, object]] = []
-    first: int = model._num(model.next_id(state, model.BUILTIN_TYPES["task"]))
+    first: int = ledger.model._num(
+        ledger.model.next_id(state, ledger.model.BUILTIN_TYPES["task"])
+    )
     for k, given in enumerate(a.then_task):
-        title, full = inputs._cut_title(inputs.no_placeholder(given, "--then-task"))
-        tid: str = f"{model.BUILTIN_TYPES['task']}-{first + k}"
+        title, full = ledger.inputs._cut_title(
+            ledger.inputs.no_placeholder(given, "--then-task")
+        )
+        tid: str = f"{ledger.model.BUILTIN_TYPES['task']}-{first + k}"
         note: str = f"from {eid}"
-        evs.append(model.make_event(who, "add", tid, {
+        evs.append(ledger.model.make_event(who, "add", tid, {
             "type": "task", "title": title, "status": "open", "owner": "lead",
-            "stage": stage, "note": inputs._full_note(full, note) if full else note,
+            "stage": stage,
+            "note": ledger.inputs._full_note(full, note) if full else note,
             "links": [eid], "refs": [],
         }))  # fmt: skip
         ids.append(tid)
@@ -128,26 +140,29 @@ def _then_fields(
     # set: a stage of the old `then` leaves, else the decision could sign it off later
     # (not one that --link gives now); another id may be a link given by hand
     gone: set[str] = {
-        i for i in (model.then_ids(old) if old else [])
+        i for i in (ledger.model.then_ids(old) if old else [])
         if i in state and state[i].type == "stage"
-    } - set(inputs._links(state, a.link))
-    now: list[str] = model._union([x for x in have if x not in gone or x in ids], ids)
+    } - set(ledger.inputs._links(state, a.link))
+    now: list[str] = ledger.model._union(
+        [x for x in have if x not in gone or x in ids], ids
+    )
     if ids or now != have:
         f["links"] = now
     return evs
 
 
 def _say_then(
-    state: dict[str, model.Entry], e: model.Entry, a: argparse.Namespace
+    state: dict[str, ledger.model.Entry], e: ledger.model.Entry, a: argparse.Namespace
 ) -> None:
     """Receipt of --then and --then-task: what follows, entries with their status."""
     if not a.then and not a.then_task:
         return
     now: list[str] = [
-        f"{i} {ledger_status.shown_status(state, state[i])}" for i in model.then_ids(e)
+        f"{i} {ledger.status.shown_status(state, state[i])}"
+        for i in ledger.model.then_ids(e)
     ]
     print(f"  then: {', '.join(now) or e.extra['then']}")
-    if any(len(t.strip()) > model.TITLE_MAX for t in a.then_task):
+    if any(len(t.strip()) > ledger.model.TITLE_MAX for t in a.then_task):
         print(TITLE_CUT)  # D-549
 
 
@@ -265,7 +280,7 @@ def says_replaces(text: str) -> list[str]:
     ]
 
 
-def _note_replaces(state: dict[str, model.Entry], e: model.Entry) -> None:
+def _note_replaces(state: dict[str, ledger.model.Entry], e: ledger.model.Entry) -> None:
     """T-222 stretch (CORE-L 2, QW-1): decision `e` whose title, note or desc
     says it supersedes, replaces or overrides a decision still in force gets one
     stderr `note:` line naming rk supersede. Information only, never refused."""
@@ -273,7 +288,7 @@ def _note_replaces(state: dict[str, model.Entry], e: model.Entry) -> None:
         return
     named: list[str] = sorted(
         {x for text in (e.title, e.note, e.desc) for x in says_replaces(text)},
-        key=model._num,
+        key=ledger.model._num,
     )
     live: list[str] = [
         i for i in named

@@ -31,7 +31,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, NamedTuple
 
-from research_kit.scripts.ledger import model, rules
+from research_kit.scripts import ledger
 
 COMMANDS: tuple[str, ...] = ("on", "off", "status")
 KEY: str = "semantic"  # the key in pm/config.json
@@ -341,11 +341,11 @@ def _own_config(repo: Path, off: bool) -> dict[str, object]:
     try:
         raw: bytes = path.read_bytes()
     except FileNotFoundError:
-        main: Path = model._main_checkout(repo)
+        main: Path = ledger.model._main_checkout(repo)
         theirs: Path = main / "pm" / "config.json"
         if main == repo or not theirs.exists():
             return {}
-        if off and KEY not in rules.read_config(repo):
+        if off and KEY not in ledger.rules.read_config(repo):
             return {}
         raise SemanticError(
             f"pm/config.json: this worktree has none and reads {theirs}: "
@@ -376,7 +376,7 @@ def _write_key(repo: Path, setup: str | None) -> bool:
     else:
         cfg[KEY] = setup
     text: str = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
-    model.write_utf8(repo / "pm" / "config.json", text)
+    ledger.model.write_utf8(repo / "pm" / "config.json", text)
     return True
 
 
@@ -439,9 +439,9 @@ def _on(repo: Path) -> int:
         print(NOT_INSTALLED)
         return 1
     try:  # a config that cannot take the key is told before 25 MB are fetched
-        rules.read_config(repo)
+        ledger.rules.read_config(repo)
         _own_config(repo, False)
-    except (model.LedgerError, SemanticError) as e:
+    except (ledger.model.LedgerError, SemanticError) as e:
         print(e)
         return 1
     folder: Path = model_dir(DEFAULT)
@@ -468,7 +468,7 @@ def _on(repo: Path) -> int:
 def _off(repo: Path) -> int:
     try:
         changed: bool = _write_key(repo, None)
-    except (model.LedgerError, SemanticError) as e:
+    except (ledger.model.LedgerError, SemanticError) as e:
         print(e)
         return 1
     print("semantic: off" + ("" if changed else " (it was not on)"))
@@ -516,8 +516,8 @@ def _status(repo: Path | None) -> int:
     key: object = None
     if repo is not None:
         try:
-            key = rules.read_config(repo).get(KEY)
-        except model.LedgerError as e:
+            key = ledger.rules.read_config(repo).get(KEY)
+        except ledger.model.LedgerError as e:
             print(e)
             return 1
     on: bool = isinstance(key, str)
@@ -559,10 +559,10 @@ def main(argv: list[str]) -> int:
     repo: Path | None
     try:
         repo = (
-            model.find_repo(a.repo, explicit=True) if a.repo
-            else model.find_repo(Path.cwd())
+            ledger.model.find_repo(a.repo, explicit=True) if a.repo
+            else ledger.model.find_repo(Path.cwd())
         )
-    except model.LedgerError as e:
+    except ledger.model.LedgerError as e:
         if a.action != "status":  # status outside a repo: what the machine has
             print(e)
             return 1

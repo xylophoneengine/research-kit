@@ -22,7 +22,7 @@ from pathlib import Path, PureWindowsPath
 # (their sys.platform is "msys" / "cygwin" and os.name is "posix").
 WINDOWS: bool = sys.platform.startswith(("win", "cygwin", "msys")) or os.name == "nt"
 # the session id lookup order: this module may not import ledger (D-288), so it keeps
-# its own copy of ledger_model.SID_CHAIN; test_ledger compares the two
+# its own copy of ledger.model.SID_CHAIN; test_ledger compares the two
 SID_CHAIN: tuple[str, ...] = (
     "RK_SESSION_ID", "OPENCODE_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"
 )

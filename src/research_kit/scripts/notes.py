@@ -35,8 +35,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from research_kit.scripts.ledger import cli as ledger
-from research_kit.scripts.ledger import entries, inputs, model, numbers, store
+from research_kit.scripts import ledger
 
 NOTES_REL: str = "pm/viewer-notes.jsonl"
 INBOX_REL: str = "pm/inbox.jsonl"
@@ -50,7 +49,7 @@ ITEM_RE: re.Pattern[str] = re.compile(r"^I-([1-9][0-9]*)$")
 Obj = dict[str, Any]  # a NOTE or ITEM of HTTP-API, JSON-ready
 
 
-class StoreError(model.LedgerError):
+class StoreError(ledger.model.LedgerError):
     """A server-side fault, not a refused value: a store line that does not parse
     (R8, `<store>:<line>: <what>`), a store that cannot be read or written
     (crit2 m2), or a ledger that does not parse during a link check (crit2 m6)."""
@@ -68,7 +67,7 @@ def _event(
 ) -> Obj:
     """A store line; one by `user` (the viewer) carries no sid and no harness: the
     session that started the viewer did not write it (crit2 m3, blind7 F4)."""
-    out: Obj = model.make_event(who, ev, eid, f)
+    out: Obj = ledger.model.make_event(who, ev, eid, f)
     if who == USER:
         out.pop("sid", None)
         out.pop("harness", None)
@@ -79,9 +78,9 @@ def _entries(repo: Path) -> tuple[dict[str, str], set[tuple[str, str]]]:
     """({entry: its number}, {(entry, a number it had before)}), an entry by the start
     of its line key (numbers.numbers_in); nothing from a ledger that cannot be read."""
     try:
-        raw: bytes = (repo / model.LEDGER_REL).read_bytes()
-        return numbers.numbers_in(raw, ["add"])
-    except (OSError, model.LedgerError):
+        raw: bytes = (repo / ledger.model.LEDGER_REL).read_bytes()
+        return ledger.numbers.numbers_in(raw, ["add"])
+    except (OSError, ledger.model.LedgerError):
         return {}, set()
 
 
@@ -102,7 +101,7 @@ def _now(repo: Path, xs: list[Obj]) -> list[Obj]:
             return [at[on[i]]]
         had: set[str] = {at[k] for k, old in moved if old == i and k in at}
         has: list[str] = [i] if i in at.values() else []
-        return [*has, *sorted(had, key=model._num)] or [i]
+        return [*has, *sorted(had, key=ledger.model._num)] or [i]
 
     out: list[Obj] = []
     for x in xs:
@@ -188,7 +187,7 @@ def _fold(raw: bytes, rel: str) -> dict[str, Obj]:
                 x = {"id": ev["id"], "type": f["type"], "title": f["title"],
                      "text": f["text"], "links": list(f["links"]),
                      "status": "pending", "entry": ""}
-            x.update(created=ev["ts"], history=[], on=numbers._on(ev))
+            x.update(created=ev["ts"], history=[], on=ledger.numbers._on(ev))
             out[ev["id"]] = x
         elif x is None or kind not in (
             ("edit", "remove") if notes else ("take", "dismiss")
@@ -199,7 +198,7 @@ def _fold(raw: bytes, rel: str) -> dict[str, Obj]:
             raise StoreError(f"{where}: {what}")
         elif kind == "edit":
             _shape(f, {"text": str, "links": list}, where)
-            x.update(text=f["text"], links=list(f["links"]), on=numbers._on(ev))
+            x.update(text=f["text"], links=list(f["links"]), on=ledger.numbers._on(ev))
         elif kind == "remove":
             _shape(f, {}, where)
             x["removed"] = True
@@ -210,7 +209,9 @@ def _fold(raw: bytes, rel: str) -> dict[str, Obj]:
                 )
             if kind == "take":
                 _shape(f, {"entry": str}, where)
-                x.update(status="migrated", entry=f["entry"], on_entry=numbers._on(ev))
+                x.update(
+                    status="migrated", entry=f["entry"], on_entry=ledger.numbers._on(ev)
+                )
             else:
                 _shape(f, {"note": str, "desc": str}, where)
                 x["status"] = "dismissed"
@@ -266,13 +267,13 @@ def _append(
     `build` raises."""
     path: Path = repo / rel
     if missing and not path.is_file():
-        raise model.LedgerError(missing)
+        raise ledger.model.LedgerError(missing)
     try:
         fh: BinaryIO = path.open("ab+")
     except OSError as e:  # crit2 m2
         raise StoreError(f"{rel}: cannot write: {e.strerror or e}") from None
     with fh:
-        store._lock(fh)
+        ledger.store._lock(fh)
         try:
             fh.seek(0)
             raw: bytes = fh.read()
@@ -285,7 +286,7 @@ def _append(
             fh.flush()
             os.fsync(fh.fileno())
         finally:
-            store._unlock(fh)
+            ledger.store._unlock(fh)
     return new
 
 
@@ -298,9 +299,9 @@ def _text(v: object, what: str = "text") -> str:
     """1..TEXT_MAX characters after strip; the stripped text."""
     t: str = v.strip() if isinstance(v, str) else ""
     if not t:
-        raise model.LedgerError(f"the {what} is empty")
+        raise ledger.model.LedgerError(f"the {what} is empty")
     if len(t) > TEXT_MAX:
-        raise model.LedgerError(
+        raise ledger.model.LedgerError(
             f"the {what} has {len(t)} characters (at most {TEXT_MAX})"
         )
     return t
@@ -311,28 +312,28 @@ def _links(repo: Path, links: object, labels: bool) -> list[str]:
     away). `labels` (rk): a label or stage code is resolved to its id first, as
     every ID argument; else (the viewer) ids only."""
     if not isinstance(links, list) or not all(isinstance(x, str) for x in links):
-        raise model.LedgerError("links must be a list of ledger ids")
+        raise ledger.model.LedgerError("links must be a list of ledger ids")
     if not links:
         return []
     try:
-        state: dict[str, Any] = store.load(repo)
-    except model.LedgerError:
+        state: dict[str, Any] = ledger.store.load(repo)
+    except ledger.model.LedgerError:
         time.sleep(0.05)  # a half-written last ledger line: one retry
         try:
-            state = store.load(repo)
-        except model.LedgerError as e:  # crit2 m6: a server fault, not a value
+            state = ledger.store.load(repo)
+        except ledger.model.LedgerError as e:  # crit2 m6: a server fault, not a value
             raise StoreError(str(e)) from None
     if labels:
-        out: list[str] = inputs._links(state, links)
+        out: list[str] = ledger.inputs._links(state, links)
     else:
         bad: list[str] = [x for x in links if x not in state]
         if bad:
-            raise model.LedgerError(
+            raise ledger.model.LedgerError(
                 f"link {bad[0]}: no such entry id (links are ledger ids, never labels)"
             )
         out = list(dict.fromkeys(links))
     if len(out) > LINKS_MAX:
-        raise model.LedgerError(f"{len(out)} links (at most {LINKS_MAX})")
+        raise ledger.model.LedgerError(f"{len(out)} links (at most {LINKS_MAX})")
     return out
 
 
@@ -355,7 +356,7 @@ def add_note(
 def _live_note(state: dict[str, Obj], nid: object) -> Obj:
     x: Obj | None = state.get(nid) if isinstance(nid, str) else None
     if x is None or x["removed"]:
-        raise model.LedgerError(f"no note {nid}")
+        raise ledger.model.LedgerError(f"no note {nid}")
     return x
 
 
@@ -368,7 +369,7 @@ def edit_note(repo: Path, nid: object, text: object) -> None:
     def build(state: dict[str, Obj]) -> Obj:
         x: Obj = _live_note(state, nid)
         if x["author"] != USER:
-            raise model.LedgerError(
+            raise ledger.model.LedgerError(
                 f"{nid} is a note by {x['author']}: the viewer edits only the "
                 "user's notes (it may remove it)"
             )
@@ -391,10 +392,10 @@ def add_item(
 ) -> Obj:
     """A pending inbox item I-<k> (the viewer: who `user`; links ids only)."""
     if typ not in ITEM_TYPES:
-        raise model.LedgerError(
+        raise ledger.model.LedgerError(
             f"type {typ!r}: want one of {', '.join(ITEM_TYPES)}"
         )
-    head: str = model._title(title if isinstance(title, str) else "")
+    head: str = ledger.model._title(title if isinstance(title, str) else "")
     t: str = _text(text)
     ids: list[str] = _links(repo, links, False)
     on: dict[str, str] = _on(repo, ids)
@@ -410,11 +411,11 @@ def add_item(
 
 def _pending(repo: Path, state: dict[str, Obj], iid: str) -> Obj:
     if iid not in state:
-        raise model.LedgerError(f"no inbox item {iid}")
+        raise ledger.model.LedgerError(f"no inbox item {iid}")
     x: Obj = _now(repo, [state[iid]])[0]
     if x["status"] != "pending":
         end: str = f" ({x['entry']})" if x["entry"] else ""
-        raise model.LedgerError(f"{iid} is {x['status']}{end}, not pending")
+        raise ledger.model.LedgerError(f"{iid} is {x['status']}{end}, not pending")
     return x
 
 
@@ -428,12 +429,12 @@ def _take(repo: Path, a: argparse.Namespace) -> str:
         x: Obj = _pending(repo, state, a.id)
         if _doubt(x):
             print(f"note: {a.id} is linked to both{_doubt(x)}", file=sys.stderr)
-        add: argparse.Namespace = ledger._parser().parse_args(
+        add: argparse.Namespace = ledger.cli._parser().parse_args(
             ["add", x["type"], "t", "--desc=t"]  # placeholders, set below
         )
         add.title = x["title"]
         desc: str = (
-            inputs.no_placeholder(a.desc.strip())
+            ledger.inputs.no_placeholder(a.desc.strip())
             if a.desc and a.desc.strip() else x["text"]
         )
         # blind7 F2: the item reference is the desc's tail (`rk search "inbox
@@ -444,7 +445,7 @@ def _take(repo: Path, a: argparse.Namespace) -> str:
         add.link = [*x["links"], *a.link]
         add.ref, add.owner, add.stage, add.label = a.ref, a.owner, a.stage, a.label
         add.who, add.repo = who, repo
-        made.append(entries.add_entry(add))  # prints the receipt
+        made.append(ledger.entries.add_entry(add))  # prints the receipt
         return _event(who, "take", a.id, {"entry": made[0]}, _on(repo, made))
 
     _append(repo, INBOX_REL, build, missing=f"no inbox item {a.id}")
@@ -454,7 +455,7 @@ def _take(repo: Path, a: argparse.Namespace) -> str:
 def _dismiss(repo: Path, a: argparse.Namespace) -> None:
     who: str = _agent(a.who)
     note: str = _text(a.note, "--note")
-    desc: str = inputs.no_placeholder(_text(a.desc, "--desc"))
+    desc: str = ledger.inputs.no_placeholder(_text(a.desc, "--desc"))
 
     def build(state: dict[str, Obj]) -> Obj:
         x: Obj = _pending(repo, state, a.id)
@@ -536,9 +537,9 @@ def _out(obj: object) -> None:
 def _agent(raw: str) -> str:
     """--who of an agent's store write; `user` is the viewer's alone (crit2
     r2-m1: note add, inbox take and dismiss)."""
-    who: str = model._name(raw, "--who")
+    who: str = ledger.model._name(raw, "--who")
     if who == USER:
-        raise model.LedgerError(
+        raise ledger.model.LedgerError(
             f"--who {USER} is the viewer's author name (the user's own notes and "
             "withdraws); pass your own name"
         )
@@ -552,7 +553,9 @@ def _cmd_note(repo: Path, a: argparse.Namespace) -> int:
         print(f"added {x['id']}{links}")
         return 0
     want: str | None = (
-        model.resolve(store.load(repo), a.link) if a.link is not None else None
+        ledger.model.resolve(ledger.store.load(repo), a.link)
+        if a.link is not None
+        else None
     )
     ns: list[Obj] = [x for x in read_notes(repo) if want is None or want in x["links"]]
     if a.json:
@@ -643,8 +646,8 @@ def main(argv: list[str]) -> int:
     """rk note ... / rk inbox ...: exit 0, or `error: ...` on stdout and exit 1."""
     a: argparse.Namespace = _parser().parse_args(argv)
     try:
-        repo: Path = inputs._repo(a)
+        repo: Path = ledger.inputs._repo(a)
         return _cmd_note(repo, a) if a.cmd == "note" else _cmd_inbox(repo, a)
-    except model.LedgerError as e:
+    except ledger.model.LedgerError as e:
         print(f"error: {e}")
         return 1

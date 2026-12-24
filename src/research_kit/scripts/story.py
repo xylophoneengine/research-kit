@@ -39,9 +39,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from research_kit.scripts import recall, rkindex, trail
-from research_kit.scripts.ledger import model, record, stage_close, store
-from research_kit.scripts.ledger import status as ledger_status
+from research_kit.scripts import ledger, recall, rkindex, trail
 
 COMMANDS: tuple[str, ...] = ("story", "trace")  # the names rk.py hands to main()
 
@@ -163,9 +161,9 @@ def _prefixes(con: sqlite3.Connection) -> dict[str, str]:
     """{type: id prefix} of the project, pm/kinds included; rk's own types when a
     file there cannot be read."""
     try:
-        types: dict[str, str] = model.known_types(_home(con))
-    except (OSError, ValueError, model.LedgerError):
-        types = model.BUILTIN_TYPES
+        types: dict[str, str] = ledger.model.known_types(_home(con))
+    except (OSError, ValueError, ledger.model.LedgerError):
+        types = ledger.model.BUILTIN_TYPES
     return types
 
 
@@ -281,7 +279,7 @@ def build(
     state: dict[str, Any] = {}  # the same entries as the ledger's own functions want
     for r in rows:
         e: dict[str, Any] = json.loads(r["json"])
-        state[e["id"]] = model.Entry(**e)
+        state[e["id"]] = ledger.model.Entry(**e)
         e["pin"] = e["extra"].get("pin") is True  # the ledger field itself
         ents.append(e)
     imported: set[str] = {e["id"] for e in ents if e["extra"].get("imported")}
@@ -333,12 +331,13 @@ def build(
     if repo is not None and any(
         state[s["id"]].extra.get("result_check") for s in stage_entries
     ):
-        log = store.read_events(repo)
+        log = ledger.store.read_events(repo)
     again: dict[str, list[str]] = {
-        s["id"]: record.changed_since_check(log, state[s["id"]]) for s in stage_entries
+        s["id"]: ledger.record.changed_since_check(log, state[s["id"]])
+        for s in stage_entries
     }
     ended: dict[str, dict[str, Any]] = {v["id"]: v for v in ev_rows if v["status"]}
-    rk_events: bool = not model.own_event(_home(con))
+    rk_events: bool = not ledger.model.own_event(_home(con))
     for b in blocks:
         mem: list[Any] = [state[m["id"]] for m in members.get(b["id"], [])]
         b["chapter"] = _chapter(
@@ -465,7 +464,7 @@ def _block(
         [m for m in mem if m["status"] in OPEN_STATUSES],
         key=lambda m: (m["owner"] != "user", -_num(m["id"])),
     )
-    tok: Callable[[str], str] = model.sid_token  # D-497
+    tok: Callable[[str], str] = ledger.model.sid_token  # D-497
     sess: list[str] = sorted({tok(v["sid"]) for v in window if v["sid"]})
     claim: str = str(s.get("claim") or "")
     return {
@@ -543,7 +542,7 @@ def _now(
         claim: str = str(s.get("claim") or "")
         out.append({
             "id": s["id"], "title": s["title"], "claim": claim,
-            "claim8": model.sid_token(claim),  # D-497
+            "claim8": ledger.model.sid_token(claim),  # D-497
             "since": _day(claims[-1]["ts"]) if claim and claims else "",
             "running": running[:RUNNING_MAX], "running_total": len(running),
             "needs_you": waits[:LIST_MAX], "needs_you_total": len(waits),
@@ -608,7 +607,7 @@ def last_visit(repo: Path, folder: Path) -> str:
 
 def _keyed(repo: Path) -> list[tuple[str, bytes]]:
     """Each line of the ledger with its short hash, in the order of the file."""
-    raw: bytes = (repo / model.LEDGER_REL).read_bytes()
+    raw: bytes = (repo / ledger.model.LEDGER_REL).read_bytes()
     size: int = LINE_KEY // 4 * 3  # base64: four characters for three bytes
     return [
         (base64.b64encode(hashlib.sha256(x).digest()[:size]).decode(), x)
@@ -767,7 +766,7 @@ def _strip_data(
         "needs": _needs(state, again),
         "put_off": sum(  # the user's questions for later: no need now, but there
             e.owner == "user" and e.type == "deferred"
-            and ledger_status.shown_status(state, e) in OPEN_STATUSES
+            and ledger.status.shown_status(state, e) in OPEN_STATUSES
             for e in state.values()),
     }
 
@@ -778,11 +777,11 @@ def _needs(state: dict[str, Any], again: dict[str, list[str]]) -> list[dict[str,
     mine: list[tuple[Any, str]] = [
         (e, f"{e.type} for you, {e.status}") for e in state.values()
         if e.owner == "user" and e.type not in ("deferred", "stage")
-        and ledger_status.shown_status(state, e) in OPEN_STATUSES
+        and ledger.status.shown_status(state, e) in OPEN_STATUSES
     ] + [
         (e, "its result is checked and waits for your sign-off")
         for e in state.values() if e.type == "stage" and e.status == "open"
-        and not record.result_gap(e) and not again[e.id]
+        and not ledger.record.result_gap(e) and not again[e.id]
     ]
     return [
         {"id": e.id, "title": _clip(e.title, 160), "stage": e.stage, "why": why}
@@ -806,18 +805,19 @@ def _chapter(
     `mem`: its entries; `ended`: the event with the last status of each entry;
     `events`: rk's own events exist here (`own_event`)."""
     s: Any = state[b["id"]]
-    f: dict[str, str] = record.stage_texts(s)
+    f: dict[str, str] = ledger.record.stage_texts(s)
     result: list[dict[str, Any]] = [
-        {"text": text, "ids": ids, "verdict": v} for text, ids, v in record.sentences(s)
+        {"text": text, "ids": ids, "verdict": v}
+        for text, ids, v in ledger.record.sentences(s)
     ]
     checked: str = ""
     if s.status in ("dropped", "shelved"):  # it has a reason instead of a result
         why: str = str(s.extra.get("reason", ""))
         result = [{"text": why, "ids": [], "verdict": ""}] if why else []
-    elif f.get("result") == ledger_status.NOT_RECORDED:
-        checked = ledger_status.NOT_RECORDED
+    elif f.get("result") == ledger.status.NOT_RECORDED:
+        checked = ledger.status.NOT_RECORDED
     elif result or s.status == "done":
-        checked = "not checked" if record.result_gap(s) else "yes"
+        checked = "not checked" if ledger.record.result_gap(s) else "yes"
 
     names: dict[str, str] = {r["id"]: r["name"] for r in releases if r["stage"] == s.id}
 
@@ -854,11 +854,13 @@ def _chapter(
     ]
     picked: bool = bool(turns)
     if not picked:
-        turns = sorted(filter(turned, [s, *mem]), key=at)[-stage_close.TURNS_MAX:]
+        turns = sorted(filter(turned, [s, *mem]), key=at)[
+            -ledger.stage_close.TURNS_MAX :
+        ]
     proofs: list[str] = [
-        ledger_status.proof(e) for e in mem if e.type == "task" and e.status == "done"
+        ledger.status.proof(e) for e in mem if e.type == "task" and e.status == "done"
     ]
-    old: int = proofs.count(ledger_status.NOT_RECORDED)
+    old: int = proofs.count(ledger.status.NOT_RECORDED)
     return {
         "why": f.get("why", ""), "why_by": f.get("why_by", ""),
         "why_from": [i for i in f.get("why_from", "").split(", ") if i],
@@ -874,10 +876,10 @@ def _chapter(
         "open": b["left_open_total"],
         "to_do": sum(
             1 for e in mem if e.type == "decision" and e.status == "done"
-            and ledger_status.decision_state(state, e) == "to do"
+            and ledger.status.decision_state(state, e) == "to do"
         ),
         "proof": [
-            len(proofs) - old - proofs.count(ledger_status.NOT_CHECKED), len(proofs)
+            len(proofs) - old - proofs.count(ledger.status.NOT_CHECKED), len(proofs)
         ],
         "unrecorded": old,
         "finished": dict(collections.Counter(  # beside the tasks, by type
@@ -905,7 +907,7 @@ def _reasons(
     }
     for e in state.values():
         if e.type == "decision":
-            for i in model.then_ids(e):
+            for i in ledger.model.then_ids(e):
                 named.setdefault(i, e.id)
         elif e.id in other:
             for i in e.links:
@@ -945,14 +947,14 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
     know it worked; `sid` "": what stands outside a stage. Asks git. KeyError for an
     id that is no stage."""
     state: dict[str, Any] = {
-        r["id"]: model.Entry(**json.loads(r["json"]))
+        r["id"]: ledger.model.Entry(**json.loads(r["json"]))
         for r in _all(con, "SELECT id, json FROM entries ORDER BY first_line")
     }
     if sid and (sid not in state or state[sid].type != "stage"):
         raise KeyError(sid)
     lacks: dict[str, Any] = trail.gaps(repo, state, True, sid)
     bare: set[str] = {x["id"] for x in lacks["no_reason"]}
-    events: bool = not model.own_event(repo)
+    events: bool = not ledger.model.own_event(repo)
     git: dict[str, Any] | None = trail.places(repo)  # None: it could not be asked
     full: dict[str, list[str]] = {}  # the hashes in it by their first four digits
     for h in git or {}:
@@ -993,16 +995,16 @@ def thread(con: sqlite3.Connection, repo: Path, sid: str) -> dict[str, Any]:
     }
     work: list[str] = [e.id for e in mine if e.type == "task"]
     for d in decided:  # what follows from it elsewhere stands here too
-        work += [i for i in model.then_ids(d) if i in state]
+        work += [i for i in ledger.model.then_ids(d) if i in state]
     reason: Callable[[Any], tuple[str, str]] = _reasons(state, events)
     for w in (state[i] for i in dict.fromkeys(work)):
         because, via = reason(w)
         rows.setdefault(because, []).append({
             "id": w.id, "title": _clip(w.title, 160),
-            "status": ledger_status.shown_status(state, w), "by": w.owner,
+            "status": ledger.status.shown_status(state, w), "by": w.owner,
             "commits": commits(w),
             "files": len({x["path"] for x in w.files}),
-            "proof": ledger_status.proof(w), "via": via,
+            "proof": ledger.status.proof(w), "via": via,
         })
     order: dict[str, int] = {i: k for k, i in enumerate([*state, ""])}
     # outside a stage commits are asked for their task from the hook on, as rk trail
@@ -1054,10 +1056,10 @@ def _row(
         }
         if d.type == "decision":
             then: str = str(d.extra.get("then", ""))
-            out["because"] = str(d.extra.get("because") or ledger_status.NOT_RECORDED)
-            if not model.then_ids(d):
+            out["because"] = str(d.extra.get("because") or ledger.status.NOT_RECORDED)
+            if not ledger.model.then_ids(d):
                 out["then"] = then.partition(":")[2].strip()
-            out["state"] = ledger_status.decision_state(state, d)
+            out["state"] = ledger.status.decision_state(state, d)
             if d.status == "superseded":
                 out["state"] = f"replaced by {d.extra.get('superseded_by', '?')}"
             elif d.status != "done":
@@ -1065,9 +1067,9 @@ def _row(
             if out["state"] in ("to do", "partly dropped"):
                 out["gaps"].append(out["state"])
         elif d.type != "event":
-            out["state"] = ledger_status.shown_status(state, d)
+            out["state"] = ledger.status.shown_status(state, d)
     if any(
-        w["proof"] == ledger_status.NOT_CHECKED and state[w["id"]].type == "task"
+        w["proof"] == ledger.status.NOT_CHECKED and state[w["id"]].type == "task"
         for w in work
     ):
         out["gaps"].append("not checked")
@@ -1311,7 +1313,7 @@ def _work(c: dict[str, Any]) -> str:
 def _chapter_rows(b: dict[str, Any]) -> Rows:
     """The chapter of a stage: why, result, turning points, what is open."""
     c: dict[str, Any] = b["chapter"]
-    old: str = ledger_status.NOT_RECORDED
+    old: str = ledger.status.NOT_RECORDED
     why: str = c["why"]
     if why and why != old:
         why = {"user": f'"{why}"', "agent": f"{why} (written by the agent)"}.get(
@@ -1381,7 +1383,7 @@ def render_thread(t: dict[str, Any]) -> list[str]:
         f"  comes from {o['id']} {o['by'] or '-'}: {_cut(o['title'])}"
         for o in t["origin"]
     ]
-    old: str = ledger_status.NOT_RECORDED
+    old: str = ledger.status.NOT_RECORDED
     for r in t["rows"]:
         d: dict[str, Any] = r["decision"]
         marks: list[str] = [
@@ -1961,7 +1963,7 @@ def _holders(repo: Path) -> dict[str, list[str]]:
     keeps no owners, so this reads the ledger."""
     out: dict[str, list[str]] = {}
     owner: dict[str, str] = {}
-    events: list[tuple[int, dict[str, Any]]] = store.read_events(repo)
+    events: list[tuple[int, dict[str, Any]]] = ledger.store.read_events(repo)
     for _, ev in events:
         eid: str = ev["id"]
         f: dict[str, Any] = ev["f"]
@@ -2000,7 +2002,7 @@ def _built(
         for wanted in (FINISHED, ("open", "running"))
     )
     entry: Any = SimpleNamespace(**e)
-    text: str = ledger_status.proof(entry)
+    text: str = ledger.status.proof(entry)
     review: bool = _is_review(e)
     return {
         "built": ", ".join(e.get("holders") or filter(None, [e["owner"]])),
@@ -2008,7 +2010,7 @@ def _built(
         "checks_more": max(0, len(checks) - CHECKS_MAX),
         "pending": pending[:CHECKS_MAX],
         "checked": (
-            "" if text in (ledger_status.NOT_CHECKED, ledger_status.NOT_RECORDED)
+            "" if text in (ledger.status.NOT_CHECKED, ledger.status.NOT_RECORDED)
             else text
         ),
         "review": review,
@@ -2485,8 +2487,8 @@ def _trace_main(argv: list[str]) -> int:
     a: argparse.Namespace = p.parse_args(argv)
     try:
         repo: Path = (
-            model.find_repo(a.repo, explicit=True) if a.repo
-            else model.find_repo(Path.cwd())
+            ledger.model.find_repo(a.repo, explicit=True) if a.repo
+            else ledger.model.find_repo(Path.cwd())
         )
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
@@ -2495,14 +2497,14 @@ def _trace_main(argv: list[str]) -> int:
                 a.depth, "up" if a.up else "down" if a.down else "both", repo)
         finally:
             con.close()
-    except model.LedgerError as e:
+    except ledger.model.LedgerError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     except KeyError:
         what: str = "entry" if ID_RE.match(a.root) else "commit or file"
         print(f"error: no {what} {a.root}", file=sys.stderr)
         return 1
-    recall.note_search(repo, model.session_id())
+    recall.note_search(repo, ledger.model.session_id())
     if a.json:
         print(json.dumps(tr))
     else:
@@ -2537,8 +2539,8 @@ def main(argv: list[str]) -> int:
     a: argparse.Namespace = p.parse_args(argv)
     try:
         repo: Path = (
-            model.find_repo(a.repo, explicit=True) if a.repo
-            else model.find_repo(Path.cwd())
+            ledger.model.find_repo(a.repo, explicit=True) if a.repo
+            else ledger.model.find_repo(Path.cwd())
         )
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
@@ -2551,13 +2553,13 @@ def main(argv: list[str]) -> int:
             ]
         finally:
             con.close()
-    except model.LedgerError as e:
+    except ledger.model.LedgerError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     if a.stage and not data["stages"]:
         print(f"error: no stage {a.stage}", file=sys.stderr)
         return 1
-    recall.note_search(repo, model.session_id())
+    recall.note_search(repo, ledger.model.session_id())
     if a.format == "json":
         print(json.dumps(data))
     elif a.format == "html":

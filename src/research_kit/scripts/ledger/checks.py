@@ -16,20 +16,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from research_kit.scripts.ledger import (
-    entries,
-    git,
-    inputs,
-    mend,
-    model,
-    numbers,
-    record,
-    rules,
-    stages,
-    store,
-)
-from research_kit.scripts.ledger import refs as ledger_refs
-from research_kit.scripts.ledger import status as ledger_status
+from research_kit.scripts import hook, ledger
 
 TOKEN_SEP_RE: re.Pattern[str] = re.compile(r"[\s,]+")
 BRIEF_RE: re.Pattern[str] = re.compile(r"^[ \t]*DELIVERABLE:", re.M)
@@ -133,8 +120,10 @@ STATUS_WORD_RE: re.Pattern[str] = re.compile(r"^(open|done|todo)[:\s]", re.I)
 DONE_OPEN_RE: re.Pattern[str] = re.compile(r"^(?:(?i:open):|OPEN\s)")
 G_DECISIONS: str = "decisions of the stage not owned by user (for the sign-off)"
 G_HOOK: str = "commits of this clone get no Task: line by themselves"
-_G_CONFIG: str = f"{rules._CONFIG_REL} does not parse"
-_LOCAL_NOTICE: str = f"pm: local only ({rules._CONFIG_REL}): git checks on pm/ skipped"
+_G_CONFIG: str = f"{ledger.rules._CONFIG_REL} does not parse"
+_LOCAL_NOTICE: str = (
+    f"pm: local only ({ledger.rules._CONFIG_REL}): git checks on pm/ skipped"
+)
 
 
 def _head_lines(repo: Path, raw: bytes) -> tuple[int, int | None]:
@@ -142,8 +131,8 @@ def _head_lines(repo: Path, raw: bytes) -> tuple[int, int | None]:
 
     A ledger not in HEAD counts as 0 lines committed. git on Windows may write \\r\\n
     into the checkout: that is no difference."""
-    r: subprocess.CompletedProcess[bytes] | None = git._git(
-        repo, ["show", f"HEAD:./{model.LEDGER_REL}"]
+    r: subprocess.CompletedProcess[bytes] | None = ledger.git._git(
+        repo, ["show", f"HEAD:./{ledger.model.LEDGER_REL}"]
     )
     head: bytes = r.stdout if r is not None and r.returncode == 0 else b""
     head, raw = head.replace(b"\r\n", b"\n"), raw.replace(b"\r\n", b"\n")
@@ -178,7 +167,7 @@ def _ignored(repo: Path, refs: list[str]) -> set[str]:
     when git cannot tell."""
     if not refs:
         return set()
-    ls: subprocess.CompletedProcess[bytes] | None = git._git(
+    ls: subprocess.CompletedProcess[bytes] | None = ledger.git._git(
         repo, ["ls-files", "-s", "-z"])
     stops: dict[str, bool] = {
         x.split("\t", 1)[1]: True
@@ -187,7 +176,7 @@ def _ignored(repo: Path, refs: list[str]) -> set[str]:
     }
     asked: dict[str, str] = {r: _asked(repo, r, stops) for r in refs}
     paths: list[str] = list(dict.fromkeys(asked.values()))
-    res: subprocess.CompletedProcess[bytes] | None = git._git(
+    res: subprocess.CompletedProcess[bytes] | None = ledger.git._git(
         repo, ["check-ignore", "--stdin", "-z"], "\0".join(paths).encode() + b"\0"
     )
     if res is None or res.returncode not in (0, 1):  # 1: none ignored
@@ -205,13 +194,13 @@ def _ignored_claims(
 ) -> list[tuple[int, str]]:
     """(ledger line, stage id) of each claim line the fold ignores (the stage is
     not open when the line comes). `events` must fold."""
-    state: dict[str, model.Entry] = {}
+    state: dict[str, ledger.model.Entry] = {}
     out: list[tuple[int, str]] = []
-    for n, ev in model._by_time(events):
-        e: model.Entry | None = state.get(str(ev.get("id")))
+    for n, ev in ledger.model._by_time(events):
+        e: ledger.model.Entry | None = state.get(str(ev.get("id")))
         if ev.get("ev") == "claim" and e is not None and e.status != "open":
             out.append((n, e.id))
-        model._fold([(n, ev)], state)
+        ledger.model._fold([(n, ev)], state)
     return out
 
 
@@ -219,7 +208,7 @@ def _findings(
     repo: Path,
     raw: bytes,
     events: list[tuple[int, dict[str, object]]],
-    state: dict[str, model.Entry],
+    state: dict[str, ledger.model.Entry],
     only: str | None,
     ledger_wide: bool,
     local: bool = False,
@@ -231,16 +220,16 @@ def _findings(
     on a path under pm/; a missing ref there or stage folder is HARD; nothing
     against HEAD. Read-only: writes nothing, git read-only commands only."""
     out: list[Finding] = []
-    skip: str = git._git_skip(repo)
+    skip: str = ledger.git._git_skip(repo)
     notes: list[str] = [_LOCAL_NOTICE] * local + ([skip] if skip else [])
-    entries: list[model.Entry] = sorted(
+    entries: list[ledger.model.Entry] = sorted(
         (e for e in state.values() if only is None or only in (e.id, e.stage)),
         key=lambda e: e.lines[0],
     )
     at: dict[int, int] = {n: k for k, (n, _) in enumerate(events, 1)}  # by time
     spans: dict[str, list[tuple[int, int | None]]] = {  # as in the record, all
-        sid: record._with_add_span(sp, at[state[sid].lines[0]])
-        for sid, sp in record._stage_spans(
+        sid: ledger.record._with_add_span(sp, at[state[sid].lines[0]])
+        for sid, sp in ledger.record._stage_spans(
             [(at[n], ev) for n, ev in events],
             {x.id for x in state.values() if x.type == "stage"},
         ).items()
@@ -248,41 +237,44 @@ def _findings(
     # folder and not-in-HEAD checks (scope unchanged): an imported stage only
     # once it was reopened here (a span that does not start at its import line);
     # not a dropped stage: its folder goes to pm/waste
-    stages: list[model.Entry] = [
+    stages: list[ledger.model.Entry] = [
         e
         for e in entries
         if e.type == "stage"
         and e.status != "dropped"
         and (
-            not model._imported(e) or any(lo != at[e.lines[0]] for lo, _ in spans[e.id])
+            not ledger.model._imported(e)
+            or any(lo != at[e.lines[0]] for lo, _ in spans[e.id])
         )
     ]
     present: list[tuple[str, str]] = []  # (id, ref) of refs that exist
     imp: list[tuple[str, str]] = []
     gone: list[tuple[str, str]] = []  # missing, not imported, not in waste
     for e in entries:
-        own: str = model._stage_dir(e) if e.type == "stage" else ""
+        own: str = ledger.model._stage_dir(e) if e.type == "stage" else ""
         for r in e.refs:
-            if not git._is_path(r) or r == own:  # own folder: the folder check
+            if not ledger.git._is_path(r) or r == own:  # own folder: the folder check
                 continue
-            if git._outside(r):  # absolute or ../: breaks in a clone, never checked
+            if ledger.git._outside(
+                r
+            ):  # absolute or ../: breaks in a clone, never checked
                 out.append(
                     (
                         False,
                         G_OUTSIDE,
-                        ledger_status._clip(f"{e.id} {r}", model.TITLE_MAX),
+                        ledger.status._clip(f"{e.id} {r}", ledger.model.TITLE_MAX),
                     )
                 )
-            elif ledger_refs._there(repo / r):
+            elif ledger.refs._there(repo / r):
                 present.append((e.id, r))
-            elif model._imported(e):
+            elif ledger.model._imported(e):
                 imp.append((e.id, r))
             elif _waste(r):  # an older kit put reports there; the user empties it
                 out.append(
                     (
                         False,
                         G_WASTE_GONE,
-                        ledger_status._clip(f"{e.id} {r}", model.TITLE_MAX),
+                        ledger.status._clip(f"{e.id} {r}", ledger.model.TITLE_MAX),
                     )
                 )
             else:
@@ -290,13 +282,13 @@ def _findings(
     # a clone has no git-ignored files: such a missing ref is no damage; a
     # local pm/ is in no clone, so a missing ref there is (D-67)
     def local_pm(r: str) -> bool:
-        return local and git._under_pm(r)
+        return local and ledger.git._under_pm(r)
 
     ign: set[str] = set() if skip else _ignored(
         repo, [r for _, r in gone if not local_pm(r)]
     )
     for i, r in gone:
-        txt: str = ledger_status._clip(f"{i} {r}", model.TITLE_MAX)
+        txt: str = ledger.status._clip(f"{i} {r}", ledger.model.TITLE_MAX)
         if local_pm(r):
             out.append((True, G_REF, txt))
         elif r in ign or KIT_IGNORED_RE.match(posixpath.normpath(r)):
@@ -304,8 +296,13 @@ def _findings(
         else:
             out.append((True, G_REF, txt))
     out += [
-        (False, G_IGNORED, ledger_status._clip(f"{i} {r} (waste)", model.TITLE_MAX))
-        for i, r in present if _waste(r)
+        (
+            False,
+            G_IGNORED,
+            ledger.status._clip(f"{i} {r} (waste)", ledger.model.TITLE_MAX),
+        )
+        for i, r in present
+        if _waste(r)
     ]
     cand: list[tuple[str, str]] = [  # the kit's own ignored places: by design
         (i, r) for i, r in present
@@ -320,7 +317,7 @@ def _findings(
             (
                 False,
                 G_IGNORED,
-                ledger_status._clip(f"{i} {r} (ignored)", model.TITLE_MAX),
+                ledger.status._clip(f"{i} {r} (ignored)", ledger.model.TITLE_MAX),
             )
             for i, r in cand
             if r in ignored
@@ -329,15 +326,17 @@ def _findings(
         n: int = len({i for i, _ in imp})
         out.append((False, G_IMPORTED, f"{len(imp)} refs of {n} imported entries "
                     f"missing, e.g. {imp[0][0]} {imp[0][1]}"))
-    imported: list[model.Entry] = [e for e in entries if model._imported(e)]
+    imported: list[ledger.model.Entry] = [
+        e for e in entries if ledger.model._imported(e)
+    ]
     lost: list[tuple[str, str]] = []  # DB-94: (id, source file) that is not here
     for e in imported:
         src: str = re.sub(r":\d[\d,-]*$", "", str(e.extra.get("source", "")))
         if (
             src
-            and git._is_path(src)
-            and not git._outside(src)
-            and not ledger_refs._there(repo / src)
+            and ledger.git._is_path(src)
+            and not ledger.git._outside(src)
+            and not ledger.refs._there(repo / src)
         ):
             lost.append((e.id, src))
     if lost:  # history, not damage: one soft line, whatever the count
@@ -345,18 +344,18 @@ def _findings(
                     f"imported entries point at missing files, e.g. "
                     f"{lost[0][0]} {lost[0][1]}"))
     for st in stages:
-        folder: str = model._stage_dir(st)
+        folder: str = ledger.model._stage_dir(st)
         if (repo / folder).is_dir():
             continue
         tracked: subprocess.CompletedProcess[bytes] | None = (
-            None if skip or local else git._git(repo, ["ls-files", "--", folder])
+            None if skip or local else ledger.git._git(repo, ["ls-files", "--", folder])
         )  # local: no clone lacks it, so missing is HARD (D-67)
         if tracked is not None and tracked.returncode == 0 and not tracked.stdout:
             # git keeps no empty folder: a clone of a stage with no files yet
             out.append((False, G_FOLDER_EMPTY, f"{st.id} {folder}"))
         else:
             out.append((True, G_FOLDER, f"{st.id} {folder}"))
-    done: list[model.Entry] = [st for st in stages if st.status == "done"]
+    done: list[ledger.model.Entry] = [st for st in stages if st.status == "done"]
     if not skip and not local and (done or ledger_wide):
         committed, differs = _head_lines(repo, raw)
         if ledger_wide and differs is not None:
@@ -364,17 +363,17 @@ def _findings(
                 (
                     True,
                     G_HEAD,
-                    f"{model.LEDGER_REL}:{differs} differs from HEAD: "
+                    f"{ledger.model.LEDGER_REL}:{differs} differs from HEAD: "
                     "lines were changed or removed, not only appended",
                 )
             )
         for st in done:
-            close: int | None = record._close_line(events, st.id)
+            close: int | None = ledger.record._close_line(events, st.id)
             lines: int = sum(1 for k, _ in events if committed < k <= (close or 0))
-            st_r: subprocess.CompletedProcess[bytes] | None = git._git(
+            st_r: subprocess.CompletedProcess[bytes] | None = ledger.git._git(
                 repo,
                 ["status", "--porcelain", "--untracked-files=all", "--",
-                 model._stage_dir(st)],
+                 ledger.model._stage_dir(st)],
             )
             files: int = (
                 len(st_r.stdout.splitlines()) if st_r and st_r.returncode == 0 else 0
@@ -389,14 +388,14 @@ def _findings(
     opens: list[int] = sorted(
         lo for sp in spans.values() for lo, hi in sp if hi is None or lo < hi
     )
-    loose: list[model.Entry] = [  # not from `entries`: these carry no stage
+    loose: list[ledger.model.Entry] = [  # not from `entries`: these carry no stage
         e for e in state.values()
-        if e.type != "stage" and not e.stage and not model._imported(e)
+        if e.type != "stage" and not e.stage and not ledger.model._imported(e)
     ]
     # every stage of the ledger, also under `only` (stage-close pre-check,
     # doctor --stage): each entry gets one hint, the same line either way, and
     # `only` keeps just the hints that name it
-    mine: list[tuple[int, int | None, model.Entry]] = sorted(
+    mine: list[tuple[int, int | None, ledger.model.Entry]] = sorted(
         (
             (lo, hi, st)
             for st in state.values() if st.type == "stage"  # imported too: the
@@ -418,12 +417,14 @@ def _findings(
                 (
                     False,
                     G_NOSTAGE,
-                    ledger_status._clip(f"{e.id} ({', '.join(open_at)}) {e.title}"),
+                    ledger.status._clip(f"{e.id} ({', '.join(open_at)}) {e.title}"),
                 )
             )
-    by_close: list[tuple[int, int | None, model.Entry]] = sorted(  # gaps: the stage
-        (x for x in mine if x[1] is not None and x[0] < x[1]),  # closed last
-        key=lambda x: -(x[1] or 0),  # before an entry, by a real close (above)
+    by_close: list[tuple[int, int | None, ledger.model.Entry]] = (
+        sorted(  # gaps: the stage
+            (x for x in mine if x[1] is not None and x[0] < x[1]),  # closed last
+            key=lambda x: -(x[1] or 0),  # before an entry, by a real close (above)
+        )
     )
     for _, end, st in by_close:  # then the gaps
         after: int | None = next((k for k in opens if k > (end or 0)), None)
@@ -439,7 +440,7 @@ def _findings(
                     (
                         False,
                         G_LATE,
-                        ledger_status._clip(f"{e.id} (after {st.id}) {e.title}"),
+                        ledger.status._clip(f"{e.id} (after {st.id}) {e.title}"),
                     )
                 )
     now: datetime = datetime.now().astimezone()
@@ -452,58 +453,63 @@ def _findings(
             continue
         if (now - then).total_seconds() > RUNNING_MAX_H * 3600:
             line: str = (
-                f"{e.id} ({e.owner}, {ledger_status.age(e.started, now)}) {e.title}"
+                f"{e.id} ({e.owner}, {ledger.status.age(e.started, now)}) {e.title}"
             )
-            out.append((False, G_RUNNING, ledger_status._clip(line)))
+            out.append((False, G_RUNNING, ledger.status._clip(line)))
     for e in entries:  # a title that still carries the old system's state
         if e.status in ("dropped", "superseded"):
             continue
-        if model._imported(e) and STATUS_WORD_RE.match(e.title):
+        if ledger.model._imported(e) and STATUS_WORD_RE.match(e.title):
             out.append(
                 (
                     False,
                     G_STATUS_WORD,
-                    ledger_status._clip(f"{e.id} ({e.status}) {e.title}"),
+                    ledger.status._clip(f"{e.id} ({e.status}) {e.title}"),
                 )
             )
         elif e.status == "done" and DONE_OPEN_RE.match(e.title):
-            out.append((False, G_DONE_OPEN, ledger_status._clip(f"{e.id} {e.title}")))
+            out.append((False, G_DONE_OPEN, ledger.status._clip(f"{e.id} {e.title}")))
     out += [(False, G_CLAIM_IGNORED, f"{sid} line {n}")  # DB-113 F1
             for n, sid in _ignored_claims(events) if only in (None, sid)]
     if ledger_wide:
         from research_kit.scripts import trail
 
-        out += [(False, _g_stamps(), line) for line in rules.rules_behind(repo)]
+        out += [(False, _g_stamps(), line) for line in ledger.rules.rules_behind(repo)]
         hook: list[str] = trail.doctor_lines(repo)
         out += [(False, G_HOOK, line) for line in hook]
-        rows: list[tuple[int, dict[str, object]]] = model._rows(raw)
+        rows: list[tuple[int, dict[str, object]]] = ledger.model._rows(raw)
         keys: set[str] = {
-            model.line_key(ev)[: numbers.ON_HEX]
+            ledger.model.line_key(ev)[: ledger.numbers.ON_HEX]
             for _, ev in rows
             if ev.get("ev") == "add"
         }
         out += [(False, G_ON, f"{x} line {n}") for n, ev in rows
-                for x, key in numbers._on(ev).items() if key not in keys]
-        guessed: list[numbers.Guess] = []
-        numbers._renumbered(rows, guessed)
-        out += [(False, G_GUESS, x) for x in numbers._guess_lines(state, guessed)]
-        if model.HALF_LINE_RE.search(raw):
+                for x, key in ledger.numbers._on(ev).items() if key not in keys]
+        guessed: list[ledger.numbers.Guess] = []
+        ledger.numbers._renumbered(rows, guessed)
+        out += [
+            (False, G_GUESS, x) for x in ledger.numbers._guess_lines(state, guessed)
+        ]
+        if ledger.model.HALF_LINE_RE.search(raw):
             # the texts as written
-            for e in model.fold(numbers._renumbered(rows)).values():
+            for e in ledger.model.fold(ledger.numbers._renumbered(rows)).values():
                 texts: dict[str, object] = {**e.extra, **asdict(e)}
                 out += [
                     (False, G_HALF, f"{e.id} {k}: rk set {e.id} {fix}")
                     for k, fix in HALF_FIX.items()
-                    if model._has_half(texts.get(k, ""))
+                    if ledger.model._has_half(texts.get(k, ""))
                 ]
-        out += [(False, G_COPY, x) for x in mend._left_files(repo, raw)]
-        if vanished := mend._gone_lines(repo, raw):
-            out.append((
-                False,
-                G_GONE,
-                f"{len(vanished)} line{'s' * (len(vanished) != 1)} "
-                f"({store._ids_in(vanished)}), text: {store._wrote_file(repo, raw)}",
-            ))
+        out += [(False, G_COPY, x) for x in ledger.mend._left_files(repo, raw)]
+        if vanished := ledger.mend._gone_lines(repo, raw):
+            out.append(
+                (
+                    False,
+                    G_GONE,
+                    f"{len(vanished)} line{'s' * (len(vanished) != 1)} "
+                    f"({ledger.store._ids_in(vanished)}), text: "
+                    f"{ledger.store._wrote_file(repo, raw)}",
+                )
+            )
     if only is not None:
         for e in entries:
             if not (e.type == "decision" and e.stage == only and e.status == "done"
@@ -516,7 +522,7 @@ def _findings(
             ]
             by: str = f"{e.owner}; links {', '.join(users)}" if users else e.owner
             out.append(
-                (False, G_DECISIONS, ledger_status._clip(f"{e.id} ({by}) {e.title}"))
+                (False, G_DECISIONS, ledger.status._clip(f"{e.id} ({by}) {e.title}"))
             )
     return out, notes
 
@@ -552,18 +558,18 @@ def _doctor_start(a: argparse.Namespace) -> int:
     '+N more'. A local or broken pm/config.json takes line 2, leaving one line
     (D-71). Then the claim lines (`_claim_lines`) and, unless the repo is in light
     mode, the `spec: ` lines (`_spec_lines`)."""
-    print(f"kit {model.kit_version()}")
+    print(f"kit {ledger.model.kit_version()}")
     try:
-        repo: Path = inputs._repo(a)
-        behind: list[str] = rules.rules_behind(repo)
-    except (model.LedgerError, OSError):
+        repo: Path = ledger.inputs._repo(a)
+        behind: list[str] = ledger.rules.rules_behind(repo)
+    except (ledger.model.LedgerError, OSError):
         return 0
     room: int = 2
     try:
-        if rules.read_config(repo)["pm"] == "local":
+        if ledger.rules.read_config(repo)["pm"] == "local":
             print("pm: local only")
             room = 1
-    except model.LedgerError:
+    except ledger.model.LedgerError:
         print(_G_CONFIG)
         room = 1
     shown: list[str] = behind[:room] if len(behind) <= room else behind[:room - 1]
@@ -572,18 +578,20 @@ def _doctor_start(a: argparse.Namespace) -> int:
     if len(shown) < len(behind):
         print(f"+{len(behind) - len(shown)} more: rk doctor")
     try:  # after the kit part; the hook passes every `spec: ` line (D1)
-        state: dict[str, model.Entry] = store.load(repo)
-    except (model.LedgerError, OSError):
+        state: dict[str, ledger.model.Entry] = ledger.store.load(repo)
+    except (ledger.model.LedgerError, OSError):
         return 0
-    light: bool = rules.core_values(repo)["mode"] == "light"  # its AGENTS.md has no 3.3
-    for line in _claim_lines(state, model.session_id()) + (
+    light: bool = (
+        ledger.rules.core_values(repo)["mode"] == "light"
+    )  # its AGENTS.md has no 3.3
+    for line in _claim_lines(state, ledger.model.session_id()) + (
         [] if light else _spec_lines(state)
     ):
         print(line)
     return 0
 
 
-def _claim_lines(state: dict[str, model.Entry], sess: str) -> list[str]:
+def _claim_lines(state: dict[str, ledger.model.Entry], sess: str) -> list[str]:
     """R4: the stage this session claims, or none, then each open stage another
     session claims with its take-over command, and each one rk stage-unclaim
     freed with its reason (D-214); [] when no stage is open and without a
@@ -592,37 +600,39 @@ def _claim_lines(state: dict[str, model.Entry], sess: str) -> list[str]:
         x.type == "stage" and x.status == "open" for x in state.values()
     ):
         return []
-    mine: model.Entry | None = model._claimed(state, sess)
+    mine: ledger.model.Entry | None = ledger.model._claimed(state, sess)
     out: list[str] = [
-        f"stage: {mine.id} {model._stage_dir(mine)} (claimed by this session)"
+        f"stage: {mine.id} {ledger.model._stage_dir(mine)} (claimed by this session)"
         if mine is not None else "stage: none claimed by this session"
     ]
     for st in sorted(state.values(), key=lambda x: x.lines[0]):
         if st.claim and st.claim != sess:
             out.append(
-                f"{st.id} claimed by {model.sid_token(st.claim)}; take over: rk "
+                f"{st.id} claimed by {ledger.model.sid_token(st.claim)}; take over: rk "
                 f"stage-claim {st.id}"
             )
         elif st.unclaimed:
-            why: str = model._cut(str(st.extra.get("reason") or "-"))
+            why: str = ledger.model._cut(str(st.extra.get("reason") or "-"))
             out.append(
-                f"{st.id} unclaimed by {model.sid_token(st.unclaimed)}: {why}; take "
-                f"it: rk stage-claim {st.id}"
+                f"{st.id} unclaimed by {ledger.model.sid_token(st.unclaimed)}: {why}; "
+                f"take it: rk stage-claim {st.id}"
             )
     return out
 
 
-def _spec_lines(state: dict[str, model.Entry]) -> list[str]:
+def _spec_lines(state: dict[str, ledger.model.Entry]) -> list[str]:
     """One line per open stage with an NN title and no done user decision
     labelled `<stage code>/SPEC` (design-debt-batch I1, I2), in ledger order.
     A superseded holder counts when its chain of replacements ends in a done
     user decision (DB-67); its own owner does not matter."""
 
-    def held(e: model.Entry) -> bool:
+    def held(e: ledger.model.Entry) -> bool:
         seen: set[str] = set()
         while e.status == "superseded" and e.id not in seen:  # a cycle: False
             seen.add(e.id)
-            nxt: model.Entry | None = state.get(str(e.extra.get("superseded_by")))
+            nxt: ledger.model.Entry | None = state.get(
+                str(e.extra.get("superseded_by"))
+            )
             if nxt is None:
                 return False
             e = nxt
@@ -638,7 +648,7 @@ def _spec_lines(state: dict[str, model.Entry]) -> list[str]:
         if (
             st.type != "stage"
             or st.status != "open"
-            or not model.STAGE_RE.match(st.title)
+            or not ledger.model.STAGE_RE.match(st.title)
         ):
             continue
         code: str = st.title.split("-", 1)[0]
@@ -653,26 +663,32 @@ def _spec_lines(state: dict[str, model.Entry]) -> list[str]:
 def _cmd_doctor(a: argparse.Namespace) -> int:
     if a.start:
         return _doctor_start(a)
-    repo: Path = inputs._repo(a)
+    repo: Path = ledger.inputs._repo(a)
     cfg: list[Finding] = []  # broken config: listed first, checked as tracked
     local: bool = False
     try:
-        local = rules.read_config(repo)["pm"] == "local"
-    except model.LedgerError as e:
-        cfg = [(True, _G_CONFIG, str(e).removeprefix(f"{rules._CONFIG_REL}: "))]
+        local = ledger.rules.read_config(repo)["pm"] == "local"
+    except ledger.model.LedgerError as e:
+        cfg = [(True, _G_CONFIG, str(e).removeprefix(f"{ledger.rules._CONFIG_REL}: "))]
     try:
-        events: list[tuple[int, dict[str, object]]] = store.read_events(repo)
-        state: dict[str, model.Entry] = model.fold(events)
-    except model.LedgerError as e:
+        events: list[tuple[int, dict[str, object]]] = ledger.store.read_events(repo)
+        state: dict[str, ledger.model.Entry] = ledger.model.fold(events)
+    except ledger.model.LedgerError as e:
         found: list[Finding] = [*cfg, (True, G_PARSE, str(e))]
         return 1 if _print_findings(found, [_LOCAL_NOTICE] * local, "doctor") else 0
-    only: str | None = model.resolve(state, a.stage, stage=True) if a.stage else None
-    raw: bytes = (repo / model.LEDGER_REL).read_bytes()  # after a repair (`mended`)
+    only: str | None = (
+        ledger.model.resolve(state, a.stage, stage=True) if a.stage else None
+    )
+    raw: bytes = (
+        repo / ledger.model.LEDGER_REL
+    ).read_bytes()  # after a repair (`mended`)
     found, notes = _findings(repo, raw, events, state, only, True, local)
     what: str = f"doctor {only or ''}".strip()
     return (
         1
-        if _print_findings(cfg + found, notes, what, inputs._nonneg(a.limit, "--limit"))
+        if _print_findings(
+            cfg + found, notes, what, ledger.inputs._nonneg(a.limit, "--limit")
+        )
         else 0
     )
 
@@ -680,7 +696,7 @@ def _cmd_doctor(a: argparse.Namespace) -> int:
 def _sync_hint() -> str:
     """What the doctor tells the user to run for a rule file behind the kit
     (DB-227): the /rk-sync skill under Claude Code, else the plain command."""
-    return "/rk-sync" if model._detected() == "claude-code" else "rk sync"
+    return "/rk-sync" if ledger.model._detected() == "claude-code" else "rk sync"
 
 
 def _g_stamps() -> str:
@@ -738,19 +754,16 @@ def _brief_commands(text: str) -> list[list[str]]:
 
 def _guard_notes(text: str, repo: Path) -> list[str]:
     """T-604: a note for each command of the brief that the teammate-line guard
-    would refuse, judged by the guard's own function (hook_team._team_why); three at
+    would refuse, judged by the guard's own function (hook.team._team_why); three at
     most, then their count. A warning only: whatever fails, there is none."""
     hits: dict[str, str] = {}
     try:
-        if rules.sandbox_off(repo):
+        if ledger.rules.sandbox_off(repo):
             return []
-        from research_kit.scripts.hook import shell as hook_shell
-        from research_kit.scripts.hook import team
-
         for block in _brief_commands(text):
             for line in block:
                 words: list[str] = line.split()
-                while words and hook_shell.ASSIGN.match(words[0]):
+                while words and hook.shell.ASSIGN.match(words[0]):
                     del words[0]
                 # prose, output, comments: no program (or cd) comes first
                 if (
@@ -761,11 +774,11 @@ def _guard_notes(text: str, repo: Path) -> list[str]:
                     if "<<" in line or line.endswith("\\"):
                         break  # what follows belongs to this line
                     continue
-                part: str = team._team_why(line, str(repo), str(repo))
+                part: str = hook.team._team_why(line, str(repo), str(repo))
                 if part == "a part the guard cannot read":
                     break  # an open quote or heredoc: what follows may be inside it
                 if part:
-                    hits[team._team_cut(line.split())] = part
+                    hits[hook.team._team_cut(line.split())] = part
                 if line.endswith("\\"):
                     break  # what follows belongs to this line
     except Exception:  # a warning never makes the brief check fail
@@ -794,71 +807,74 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
             text: str = Path(a.file).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as err:
             why: str = getattr(err, "strerror", None) or str(err)
-            raise model.LedgerError(f"brief-check {a.file}: {why}") from None
+            raise ledger.model.LedgerError(f"brief-check {a.file}: {why}") from None
     else:
         text = sys.stdin.read()
     if not BRIEF_RE.search(text):
         return 0
     try:
-        repo: Path = inputs._repo(a)
-    except model.LedgerError:
+        repo: Path = ledger.inputs._repo(a)
+    except ledger.model.LedgerError:
         return 0
-    who: str = model._name(a.who, "--who")
+    who: str = ledger.model._name(a.who, "--who")
     lines: list[str] = [m.group(1) for m in TASK_LINE_RE.finditer(text)]
     ids: list[str] = []
     problems: list[str] = []
     out: list[str] = []
     starts: tuple[str, ...] = ("open",) if a.follow_up else ("open", "staged")
 
-    def build(state: dict[str, model.Entry]) -> list[dict[str, object]]:
-        labels: dict[str, list[model.Entry]] = {}  # --label labels; legacy ids never
+    def build(state: dict[str, ledger.model.Entry]) -> list[dict[str, object]]:
+        labels: dict[
+            str, list[ledger.model.Entry]
+        ] = {}  # --label labels; legacy ids never
         for x in state.values():
             lab: str | bool | None = x.extra.get("legacy_id")
-            if isinstance(lab, str) and not model._imported(x):
+            if isinstance(lab, str) and not ledger.model._imported(x):
                 labels.setdefault(lab, []).append(x)
         for line in lines:
             # ids by form anywhere, as before
-            ids.extend(numbers.ANY_ID_RE.findall(line))
+            ids.extend(ledger.numbers.ANY_ID_RE.findall(line))
             for w in TOKEN_SEP_RE.split(line.strip()):  # leading refs only: the
                 w = w.strip("(),:;.")  # first token neither id nor label ends
-                if numbers.ANY_ID_RE.fullmatch(w):
+                if ledger.numbers.ANY_ID_RE.fullmatch(w):
                     continue
-                hits: list[model.Entry] = labels.get(w, [])
+                hits: list[ledger.model.Entry] = labels.get(w, [])
                 if not hits:
                     break
                 if len(hits) > 1:  # only via hand edits: --label is unique
-                    problems.append(str(model._ambiguous(w, hits)))
+                    problems.append(str(ledger.model._ambiguous(w, hits)))
                 else:
                     ids.append(hits[0].id)
         ids[:] = dict.fromkeys(ids)
         if not ids and not problems:
             problems.append("no TASK: line naming a task")
         for eid in ids:
-            e: model.Entry | None = state.get(eid)
+            e: ledger.model.Entry | None = state.get(eid)
             if e is None:
                 problems.append(f"{eid} unknown")
             elif e.type != "task":
                 problems.append(f"{eid} is not a task")
-            elif not model._is_open(e):
+            elif not ledger.model._is_open(e):
                 problems.append(f"{eid} is {e.status}")
             elif e.status in starts:  # the one this call would start
                 try:
-                    stages._check_stage_startable(state, e)
-                except model.LedgerError as err:
+                    ledger.stages._check_stage_startable(state, e)
+                except ledger.model.LedgerError as err:
                     problems.append(f"{eid}: {err}")
         if problems:
             return []
-        started: list[model.Entry] = [
+        started: list[ledger.model.Entry] = [
             state[i] for i in ids if state[i].status in starts
         ]
         out.extend(f"started {e.id}: {e.title}" for e in started)
         return [
-            model.make_event(who, "set", e.id, {"status": "running"}) for e in started
+            ledger.model.make_event(who, "set", e.id, {"status": "running"})
+            for e in started
         ]
 
     try:
-        store.append(repo, build)
-    except model.LedgerError as e:
+        ledger.store.append(repo, build)
+    except ledger.model.LedgerError as e:
         print(f"refused: {e}")
         return 2
     if problems:
@@ -868,7 +884,7 @@ def _cmd_brief_check(a: argparse.Namespace) -> int:
             "or by its label, first on the line (TASK: T-<n> or TASK: 03b/W2). "
             "A work item that already has a task is reused, not added again: "
             "rk set <label> --owner <teammate>. Else open one: "
-            f'rk add task "<work item>" --owner <teammate> {entries.NOTE_KEYS} '
+            f'rk add task "<work item>" --owner <teammate> {ledger.entries.NOTE_KEYS} '
             '--desc "<text>" --label '
             "<stage code>/<item> [--stage S-n]. Messages without a DELIVERABLE: "
             "line are not checked."

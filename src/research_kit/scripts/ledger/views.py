@@ -13,9 +13,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from research_kit.scripts.ledger import inputs, model, record, store
-from research_kit.scripts.ledger import refs as ledger_refs
-from research_kit.scripts.ledger import status as ledger_status
+from research_kit.scripts import ledger
 
 DRAFT_KEYS: tuple[str, ...] = ("result_key", "check_key")  # `_checks_another`
 LIST_LIMIT: int = 30
@@ -26,7 +24,7 @@ LIST_MAX_BYTES: int = 2600  # proposed bound (spec 9), pinned by test_list_size_
 
 
 def _list_key(
-    state: dict[str, model.Entry], e: model.Entry
+    state: dict[str, ledger.model.Entry], e: ledger.model.Entry
 ) -> tuple[int, int, tuple[int, int, str, int]]:
     """Shown open before the rest (D-56); within each: stages, handoffs, owner
     user, the rest."""
@@ -37,9 +35,9 @@ def _list_key(
         else 3
     )
     return (
-        0 if ledger_status._shown_open(state, e) else 1,
+        0 if ledger.status._shown_open(state, e) else 1,
         group,
-        ledger_status._sort_key(e),
+        ledger.status._sort_key(e),
     )
 
 
@@ -48,42 +46,44 @@ def _more(k: int) -> str:
 
 
 def list_rows(
-    state: dict[str, model.Entry],
+    state: dict[str, ledger.model.Entry],
     *,
     type_: str | None,
     owner: str | None,
     stage: str | None,
     include_closed: bool,
     status: str | None = None,
-) -> tuple[list[model.Entry], list[model.Entry]]:
+) -> tuple[list[ledger.model.Entry], list[ledger.model.Entry]]:
     """The selection of `rk list`, before its limit: (the shown-open entries,
     the entries the list shows, in its order). `list --json` uses it too."""
-    rows: list[model.Entry] = [
+    rows: list[ledger.model.Entry] = [
         e
         for e in state.values()
         if (type_ is None or e.type == type_)
         and (owner is None or e.owner == owner)
         and (stage is None or e.stage == stage)
-        and (status is None or ledger_status._has_status(state, e, status))
+        and (status is None or ledger.status._has_status(state, e, status))
     ]
     # D-56
-    opens: list[model.Entry] = [e for e in rows if ledger_status._shown_open(state, e)]
-    # --stage: its entries too
-    listed: list[model.Entry] = opens if stage is None else [
-        e for e in rows if model._is_open(e)
+    opens: list[ledger.model.Entry] = [
+        e for e in rows if ledger.status._shown_open(state, e)
     ]
-    shown: list[model.Entry] = sorted(
+    # --stage: its entries too
+    listed: list[ledger.model.Entry] = opens if stage is None else [
+        e for e in rows if ledger.model._is_open(e)
+    ]
+    shown: list[ledger.model.Entry] = sorted(
         rows if include_closed or status is not None else listed,
         key=lambda e: _list_key(state, e),
     )
     if status in ("planned", "shelved"):  # each stage, then its entries (D-56)
         order: list[str] = (
             # queue order
-            [x.id for x in ledger_status._queue(state)] if status == "planned"
+            [x.id for x in ledger.status._queue(state)] if status == "planned"
             else [x.id for x in shown if x.type == "stage"]
         )
 
-        def at(e: model.Entry) -> tuple[int, int]:
+        def at(e: ledger.model.Entry) -> tuple[int, int]:
             anchor: str = e.id if e.type == "stage" else e.stage
             pos: int = order.index(anchor) if anchor in order else len(order)
             return (pos, 0 if e.type == "stage" else 1)
@@ -93,7 +93,7 @@ def list_rows(
 
 
 def format_list(
-    state: dict[str, model.Entry],
+    state: dict[str, ledger.model.Entry],
     now: datetime,
     *,
     type_: str | None,
@@ -108,14 +108,14 @@ def format_list(
         state, type_=type_, owner=owner, stage=stage,
         include_closed=include_closed, status=status,
     )
-    fc: dict[str, str] = ledger_status._forecast(state)
+    fc: dict[str, str] = ledger.status._forecast(state)
     # --status of a not-open status: its own head, counts in list order (DB-41)
-    closed_view: bool = status is not None and status not in model.OPEN_STATUSES
+    closed_view: bool = status is not None and status not in ledger.model.OPEN_STATUSES
     counts: dict[str, int] = {}
-    for e in shown if closed_view else sorted(opens, key=ledger_status._sort_key):
+    for e in shown if closed_view else sorted(opens, key=ledger.status._sort_key):
         counts[e.type] = counts.get(e.type, 0) + 1
     running: int = sum(
-        1 for e in opens if ledger_status.shown_status(state, e) == "running"
+        1 for e in opens if ledger.status.shown_status(state, e) == "running"
     )
     staged: int = sum(1 for e in opens if e.status == "staged")
     parts: list[str] = [f"{t} {c}" for t, c in counts.items()]
@@ -128,31 +128,31 @@ def format_list(
             head = f"open {len(opens)} (running {running}"
             head += f", staged {staged})" if staged else ")"
         head += ": " + ", ".join(shown_parts) if shown_parts else ""
-        if len(head) <= ledger_status.LINE_MAX:
+        if len(head) <= ledger.status.LINE_MAX:
             break
     lines: list[str] = [head]
     unfiltered: bool = type_ is None and owner is None and stage is None
     planned: str = (
-        ledger_status._planned_line(state) if unfiltered and status is None else ""
+        ledger.status._planned_line(state) if unfiltered and status is None else ""
     )
     if planned:  # line 2: the session-start hook prints this list as it is
         lines.append(planned)
-    cap: list[model.Entry] = shown[:limit] if limit else shown
+    cap: list[ledger.model.Entry] = shown[:limit] if limit else shown
     sw: int = max(  # DB-111 F6: the status column fits `running <sid8>`
-        [7, *(len(ledger_status._shown_with_claim(state, e)) for e in cap)]
+        [7, *(len(ledger.status._shown_with_claim(state, e)) for e in cap)]
     )
     for e in cap:
-        title: str = ("[imp] " if model._imported(e) else "") + e.title
+        title: str = ("[imp] " if ledger.model._imported(e) else "") + e.title
         if e.status == "planned":  # forecast and entries, as in STATUS.md (D-56)
-            m: int = ledger_status._open_entries(state, e)
+            m: int = ledger.status._open_entries(state, e)
             title = f"{fc.get(e.id, '~?')} {title} ({m} entr{'y' if m == 1 else 'ies'})"
-        word: str = ledger_status._line_word(
-            e, ledger_status._shown_with_claim(state, e), own
+        word: str = ledger.status._line_word(
+            e, ledger.status._shown_with_claim(state, e), own
         )
         lines.append(
-            ledger_status._clip(
+            ledger.status._clip(
                 f"{e.id:<5} {word:<{sw}} {e.owner[:8]:<8} "
-                f"{ledger_status.age(ledger_status._since(e), now):>4}  {title}"
+                f"{ledger.status.age(ledger.status._since(e), now):>4}  {title}"
             )
         )
     if len(cap) < len(shown):
@@ -160,17 +160,21 @@ def format_list(
     return "\n".join(lines)
 
 
-def entry_json(state: dict[str, model.Entry], e: model.Entry) -> dict[str, object]:
+def entry_json(
+    state: dict[str, ledger.model.Entry], e: ledger.model.Entry
+) -> dict[str, object]:
     """JSON-OUT: every field of the entry plus `shown`, the status to display;
     the object `rk ui` serves in /api/ledger `entries[]` (a new `Entry` field
     shows up in both by itself)."""
-    return {**asdict(e), "shown": ledger_status.shown_status(state, e)}
+    return {**asdict(e), "shown": ledger.status.shown_status(state, e)}
 
 
 FIELD_ALIAS: dict[str, str] = {"label": "legacy_id"}  # show prints it as label
 
 
-def field_lines(state: dict[str, model.Entry], e: model.Entry, name: str) -> list[str]:
+def field_lines(
+    state: dict[str, ledger.model.Entry], e: ledger.model.Entry, name: str
+) -> list[str]:
     """T-422 `show --field NAME`: the value of one field of `e` as plain lines (a
     list: one item per line; a file or other object: one JSON line each; empty:
     no line). The names are those of `show --json`, plus `label` and the keys
@@ -178,10 +182,10 @@ def field_lines(state: dict[str, model.Entry], e: model.Entry, name: str) -> lis
     d: dict[str, object] = entry_json(state, e)
     extra: object = d.pop("extra", {})
     more: dict[str, object] = dict(extra) if isinstance(extra, dict) else {}
-    more.update(record.stage_texts(e))
-    more["checked"] = ledger_status.proof(e)  # worked out, as show prints them
+    more.update(ledger.record.stage_texts(e))
+    more["checked"] = ledger.status.proof(e)  # worked out, as show prints them
     if e.type == "decision":
-        more["state"] = ledger_status.decision_state(state, e)
+        more["state"] = ledger.status.decision_state(state, e)
     key: str = FIELD_ALIAS.get(name, name)
     if key in d:
         v: object = d[key]
@@ -189,12 +193,12 @@ def field_lines(state: dict[str, model.Entry], e: model.Entry, name: str) -> lis
         v = more[key]
     elif name in (  # known, not set here
         "label", "reason", "milestone", "pin", "then", "because", "rejected", "state",
-        "next", *record.STAGE_FIELDS,
+        "next", *ledger.record.STAGE_FIELDS,
     ):
         v = None
     else:
         known: list[str] = sorted({*d, *more, "label"} - {"lines"})
-        raise model.LedgerError(
+        raise ledger.model.LedgerError(
             f"--field {name}: no such field; known: {', '.join(known)}"
         )
     if v is None or v == "" or v == []:
@@ -212,18 +216,24 @@ def _print_json(entries: list[dict[str, object]]) -> None:
 
 
 def _cmd_list(a: argparse.Namespace) -> int:
-    repo: Path = inputs._repo(a)
-    state: dict[str, model.Entry] = store.load(repo)
+    repo: Path = ledger.inputs._repo(a)
+    state: dict[str, ledger.model.Entry] = ledger.store.load(repo)
     typ: str | None = (
-        model.check_type(a.type, model.known_types(repo)) if a.type else None
+        ledger.model.check_type(a.type, ledger.model.known_types(repo))
+        if a.type
+        else None
     )
-    stage: str | None = model.resolve(state, a.stage, stage=True) if a.stage else None
+    stage: str | None = (
+        ledger.model.resolve(state, a.stage, stage=True) if a.stage else None
+    )
     if a.json:  # the text list's selection; cut only by an explicit --limit
         _, shown = list_rows(
             state, type_=typ, owner=a.owner, stage=stage,
             include_closed=a.all, status=a.status,
         )
-        cut: int = inputs._nonneg(a.limit, "--limit") if a.limit is not None else 0
+        cut: int = (
+            ledger.inputs._nonneg(a.limit, "--limit") if a.limit is not None else 0
+        )
         _print_json([entry_json(state, e) for e in (shown[:cut] if cut else shown)])
         return 0
     print(
@@ -233,10 +243,12 @@ def _cmd_list(a: argparse.Namespace) -> int:
             type_=typ,
             owner=a.owner,
             stage=stage,
-            limit=inputs._nonneg(LIST_LIMIT if a.limit is None else a.limit, "--limit"),
+            limit=ledger.inputs._nonneg(
+                LIST_LIMIT if a.limit is None else a.limit, "--limit"
+            ),
             include_closed=a.all,
             status=a.status,
-            own=model.own_event(repo),
+            own=ledger.model.own_event(repo),
         )
     )
     return 0
@@ -260,11 +272,13 @@ def _meta(ev: dict[str, object]) -> str:
 
 
 def _cmd_show(a: argparse.Namespace) -> int:
-    repo: Path = inputs._repo(a)
-    events: list[tuple[int, dict[str, object]]] = store.read_events(repo)
-    state: dict[str, model.Entry] = model.fold(events)
+    repo: Path = ledger.inputs._repo(a)
+    events: list[tuple[int, dict[str, object]]] = ledger.store.read_events(repo)
+    state: dict[str, ledger.model.Entry] = ledger.model.fold(events)
     # all or none
-    entries: list[model.Entry] = [inputs._entry(state, ref) for ref in a.id]
+    entries: list[ledger.model.Entry] = [
+        ledger.inputs._entry(state, ref) for ref in a.id
+    ]
     if a.json:  # JSON-OUT: argument order, no history (the events are the ledger)
         _print_json([entry_json(state, e) for e in entries])
         return 0
@@ -278,7 +292,7 @@ def _cmd_show(a: argparse.Namespace) -> int:
         return 0
     from research_kit.scripts import notes  # here: it imports this module
 
-    own: str = model.own_event(repo)
+    own: str = ledger.model.own_event(repo)
     for i, e in enumerate(entries):
         if i:
             print()
@@ -286,7 +300,7 @@ def _cmd_show(a: argparse.Namespace) -> int:
     return 0
 
 
-def _work_line(e: model.Entry) -> str:
+def _work_line(e: ledger.model.Entry) -> str:
     """`branch t/T-1, commits a1b2c3d, ...` of an entry with traced files."""
     parts: list[str] = [f"branch {e.branch}"] * bool(e.branch)
     parts += [f"commits {', '.join(e.commits)}"] * bool(e.commits)
@@ -302,7 +316,9 @@ def _file_line(x: dict[str, object]) -> str:
     return f"  {x['status']} {name}  {count}{at}"
 
 
-def _paused_reason(e: model.Entry, events: list[tuple[int, dict[str, object]]]) -> bool:
+def _paused_reason(
+    e: ledger.model.Entry, events: list[tuple[int, dict[str, object]]]
+) -> bool:
     """`e`'s reason was set by rk stage-unclaim: the last line that sets a
     reason is followed by an empty claim (blind9 3: show prints it only while
     the stage is `unclaimed`)."""
@@ -319,20 +335,20 @@ def _paused_reason(e: model.Entry, events: list[tuple[int, dict[str, object]]]) 
 
 
 def _show_one(
-    e: model.Entry,
-    state: dict[str, model.Entry],
+    e: ledger.model.Entry,
+    state: dict[str, ledger.model.Entry],
     events: list[tuple[int, dict[str, object]]],
     notes: list[str],
     own: str,
 ) -> None:
     hide: str = "" if e.unclaimed or not _paused_reason(e, events) else "reason"
-    more: dict[str, str | bool] = {**e.extra, "checked": ledger_status.proof(e)}
+    more: dict[str, str | bool] = {**e.extra, "checked": ledger.status.proof(e)}
     if e.type == "decision":  # D-636: also when an older kit logged it
         more = {
-            "then": ledger_status.NOT_RECORDED,
-            "because": ledger_status.NOT_RECORDED,
+            "then": ledger.status.NOT_RECORDED,
+            "because": ledger.status.NOT_RECORDED,
             **more,
-            "state": ledger_status.decision_state(state, e),
+            "state": ledger.status.decision_state(state, e),
         }
     for k in ("checked", "changes"):  # changes: empty after a --commit-drop
         if not more.get(k, True):
@@ -342,9 +358,9 @@ def _show_one(
             **{
                 k: v
                 for k, v in more.items()
-                if k not in record.STAGE_FIELDS + DRAFT_KEYS
+                if k not in ledger.record.STAGE_FIELDS + DRAFT_KEYS
             },
-            **record.stage_texts(e),
+            **ledger.record.stage_texts(e),
         }
     fields: list[tuple[str, str]] = [  # the legacy_id field shows as label
         ("id", e.id),
@@ -357,13 +373,13 @@ def _show_one(
             [
                 (
                     "shown",
-                    f"running {model.sid_token(e.claim)} (claimed by session "
+                    f"running {ledger.model.sid_token(e.claim)} (claimed by session "
                     f"{e.claim})",
                 )
             ]
             if e.claim
             else [("shown", f"{s} (stage {e.stage} is {s})")]
-            if (s := ledger_status.shown_status(state, e)) != e.status
+            if (s := ledger.status.shown_status(state, e)) != e.status
             else []
         ),
         ("owner", e.owner),
@@ -382,29 +398,29 @@ def _show_one(
     for k, v in fields:
         print(f"{k}: {v}")
     for other in state.values():
-        if e.id in model.numbers_before(other):
+        if e.id in ledger.model.numbers_before(other):
             until: str = str(other.extra["was"]).partition(" until ")[2]
             print(f"also {e.id} until {until}: {other.id} {other.title}")
     if e.files or e.branch or e.commits:
         print(f"files: ({_work_line(e)})")
         for changed in e.files:
             print(_file_line(changed))
-    linked: list[str] = model._union(
+    linked: list[str] = ledger.model._union(
         e.links, [x.id for x in state.values() if e.id in x.links]
     )
     if linked:
         print("linked:")
         for lid in linked:
-            x: model.Entry | None = state.get(lid)
+            x: ledger.model.Entry | None = state.get(lid)
             word: str = (
-                ledger_status._line_word(
-                    x, ledger_status._shown_with_claim(state, x), own
+                ledger.status._line_word(
+                    x, ledger.status._shown_with_claim(state, x), own
                 )
                 if x
                 else ""
             )
             print(
-                ledger_status._clip(f"  {lid} {word}: {x.title}")
+                ledger.status._clip(f"  {lid} {word}: {x.title}")
                 if x
                 else f"  {lid} unknown"
             )
@@ -431,7 +447,7 @@ def _show_one(
             print(f"    {meta}")
 
 
-def _names_file(e: model.Entry, path: str) -> bool:
+def _names_file(e: ledger.model.Entry, path: str) -> bool:
     """`path` (normalized) is a traced file of `e` (also the old name of a
     rename) or one of its refs."""
     return any(
@@ -445,24 +461,30 @@ def _names_file(e: model.Entry, path: str) -> bool:
 
 
 def _cmd_search(a: argparse.Namespace) -> int:
-    repo: Path = inputs._repo(a)
-    state: dict[str, model.Entry] = store.load(repo)
+    repo: Path = ledger.inputs._repo(a)
+    state: dict[str, ledger.model.Entry] = ledger.store.load(repo)
     typ: str | None = (
-        model.check_type(a.type, model.known_types(repo)) if a.type else None
+        ledger.model.check_type(a.type, ledger.model.known_types(repo))
+        if a.type
+        else None
     )
     exact: bool = (
         a.source is not None or a.legacy_id is not None or a.file is not None
     )
     if a.text is None and not exact:
-        raise model.LedgerError("search needs TEXT, --source, --label or --file")
+        raise ledger.model.LedgerError("search needs TEXT, --source, --label or --file")
     needle: str = (a.text or "").lower()
     path: str | None = None if a.file is None else posixpath.normpath(
         # DB-133: absolute too
-        ledger_refs._rel_refs(repo, [a.file], "--file", strict=False)[0]
+        ledger.refs._rel_refs(repo, [a.file], "--file", strict=False)[0]
     )
     if path == ".":
-        raise model.LedgerError("--file needs a file path, not a folder or empty")
-    hits: list[model.Entry] = [  # newest first (DB-133): the limit cuts the oldest
+        raise ledger.model.LedgerError(
+            "--file needs a file path, not a folder or empty"
+        )
+    hits: list[
+        ledger.model.Entry
+    ] = [  # newest first (DB-133): the limit cuts the oldest
         e
         for e in reversed(list(state.values()))
         if (typ is None or e.type == typ)
@@ -471,17 +493,22 @@ def _cmd_search(a: argparse.Namespace) -> int:
         and (path is None or _names_file(e, path))
         and any(
             needle in str(s).lower()
-            for s in (e.title, e.note, e.desc, e.extra.get("legacy_id", ""),
-                      e.extra.get("source", ""))
+            for s in (
+                e.title,
+                e.note,
+                e.desc,
+                e.extra.get("legacy_id", ""),
+                e.extra.get("source", ""),
+            )
         )
     ]
-    limit: int = inputs._nonneg(a.limit, "--limit")
-    cap: list[model.Entry] = hits[:limit] if limit else hits
-    own: str = model.own_event(repo)
+    limit: int = ledger.inputs._nonneg(a.limit, "--limit")
+    cap: list[ledger.model.Entry] = hits[:limit] if limit else hits
+    own: str = ledger.model.own_event(repo)
     for e in cap:
-        src: str = f" [src {e.extra['source']}]" if model._imported(e) else ""
-        word: str = ledger_status._line_word(
-            e, ledger_status._shown_with_claim(state, e), own
+        src: str = f" [src {e.extra['source']}]" if ledger.model._imported(e) else ""
+        word: str = ledger.status._line_word(
+            e, ledger.status._shown_with_claim(state, e), own
         )
         print(f"{e.id} {word}: {e.title}{src}")
     if len(cap) < len(hits):
@@ -489,28 +516,28 @@ def _cmd_search(a: argparse.Namespace) -> int:
     from research_kit.scripts import recall
 
     # a search of this session: its next question may be asked (D-640)
-    recall.note_search(repo, model.session_id())
+    recall.note_search(repo, ledger.model.session_id())
     return 0
 
 
 def _cmd_recent(a: argparse.Namespace) -> int:
-    repo: Path = inputs._repo(a)
-    events: list[tuple[int, dict[str, object]]] = store.read_events(repo)
-    state: dict[str, model.Entry] = model.fold(events)
+    repo: Path = ledger.inputs._repo(a)
+    events: list[tuple[int, dict[str, object]]] = ledger.store.read_events(repo)
+    state: dict[str, ledger.model.Entry] = ledger.model.fold(events)
     if a.n < 1:
-        raise model.LedgerError("-n must be at least 1")
-    own: str = model.own_event(repo)
+        raise ledger.model.LedgerError("-n must be at least 1")
+    own: str = ledger.model.own_event(repo)
     seen: set[str] = set()
     for _, ev in reversed(events):
         eid: str = str(ev["id"])
         if eid in seen:
             continue
         seen.add(eid)
-        e: model.Entry = state[eid]
+        e: ledger.model.Entry = state[eid]
         print(
-            ledger_status._clip(
+            ledger.status._clip(
                 f"{str(ev['ts'])[:16]} {ev['who']} {ev['ev']} {eid} "
-                f"{ledger_status._line_word(e, e.status, own)}: {e.title}"
+                f"{ledger.status._line_word(e, e.status, own)}: {e.title}"
             )
         )
         if len(seen) == a.n:
@@ -519,9 +546,9 @@ def _cmd_recent(a: argparse.Namespace) -> int:
 
 
 def _cmd_render(a: argparse.Namespace) -> int:
-    repo: Path = inputs._repo(a)
-    state: dict[str, model.Entry] = store.append(repo, lambda s: [])
+    repo: Path = ledger.inputs._repo(a)
+    state: dict[str, ledger.model.Entry] = ledger.store.append(repo, lambda s: [])
     # D-56
-    n: int = sum(1 for e in state.values() if ledger_status._shown_open(state, e))
-    print(f"wrote {ledger_status.STATUS_REL} ({n} open)")
+    n: int = sum(1 for e in state.values() if ledger.status._shown_open(state, e))
+    print(f"wrote {ledger.status.STATUS_REL} ({n} open)")
     return 0

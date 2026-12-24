@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from research_kit.scripts.ledger import inputs, model, store
+from research_kit.scripts import ledger
 
 # one record per session and teammate, appended by the hooks (hook/session.py
 # SESSIONS_REL); never in git: its folder holds its own .gitignore (`*`), its paths name
@@ -49,7 +49,7 @@ def session_records(repo: Path) -> list[dict[str, object]]:
 def stage_sessions(
     events: list[tuple[int, dict[str, object]]],
     stage: str,
-    state: dict[str, model.Entry],
+    state: dict[str, ledger.model.Entry],
 ) -> list[tuple[str, str]]:
     """(harness, sid) of every session of `stage`, first seen first: the session of
     each of its claims (with the claim event's harness) and the writer of each event
@@ -60,7 +60,7 @@ def stage_sessions(
     for _, ev in events:
         f: object = ev.get("f")
         fields: dict[str, object] = f if isinstance(f, dict) else {}
-        e: model.Entry | None = state.get(str(ev.get("id")))
+        e: ledger.model.Entry | None = state.get(str(ev.get("id")))
         if ev.get("id") != stage and fields.get("stage") != stage and not (
             e is not None and e.stage == stage
         ):
@@ -289,10 +289,10 @@ def _cmd_stage_sessions(a: argparse.Namespace) -> int:
     the transcript each recorded at its start, for Claude Code also what no record
     names: a lead's chat by its id, teammates that ran in a pane, the helpers of both
     (DB-298); writes nothing."""
-    repo: Path = inputs._repo(a)
-    events: list[tuple[int, dict[str, object]]] = store.read_events(repo)
-    state: dict[str, model.Entry] = model.fold(events)
-    stage: str = model.resolve(state, a.id, stage=True)
+    repo: Path = ledger.inputs._repo(a)
+    events: list[tuple[int, dict[str, object]]] = ledger.store.read_events(repo)
+    state: dict[str, ledger.model.Entry] = ledger.model.fold(events)
+    stage: str = ledger.model.resolve(state, a.id, stage=True)
     recs: list[dict[str, object]] = session_records(repo)
     pairs: list[tuple[str, str]] = stage_sessions(events, stage, state)
 
@@ -372,29 +372,29 @@ def _cmd_stage_sessions(a: argparse.Namespace) -> int:
     return 0
 
 
-def _code(st: model.Entry) -> str:
+def _code(st: ledger.model.Entry) -> str:
     """A stage's code (`03b` of `03b-paper-x`); its id for a title without one."""
-    return st.title.split("-", 1)[0] if model.STAGE_RE.match(st.title) else st.id
+    return st.title.split("-", 1)[0] if ledger.model.STAGE_RE.match(st.title) else st.id
 
 
-def token(state: dict[str, model.Entry], sess: str) -> str:
+def token(state: dict[str, ledger.model.Entry], sess: str) -> str:
     """The file token of session `sess` (D-154, R7): the code of the stage it
     claims, else its short token (`sid_token`); '' without an id."""
-    mine: model.Entry | None = model._claimed(state, sess)
-    return _code(mine) if mine is not None else model.sid_token(sess)
+    mine: ledger.model.Entry | None = ledger.model._claimed(state, sess)
+    return _code(mine) if mine is not None else ledger.model.sid_token(sess)
 
 
 def _cmd_token(a: argparse.Namespace) -> int:
     """Read-only: the calling session's file token (nothing without a session
     id); --stages: `S-n <code> <claiming session's token or ->` per open stage
     (hooks)."""
-    state: dict[str, model.Entry] = store.load(inputs._repo(a))
+    state: dict[str, ledger.model.Entry] = ledger.store.load(ledger.inputs._repo(a))
     if not a.stages:
-        tok: str = token(state, model.session_id())
+        tok: str = token(state, ledger.model.session_id())
         if tok:
             print(tok)
         return 0
     for st in sorted(state.values(), key=lambda x: x.lines[0]):
         if st.type == "stage" and st.status == "open":
-            print(f"{st.id} {_code(st)} {model.sid_token(st.claim) or '-'}")
+            print(f"{st.id} {_code(st)} {ledger.model.sid_token(st.claim) or '-'}")
     return 0

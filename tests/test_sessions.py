@@ -346,14 +346,14 @@ def test_unrecordable_child_looks_and_prints_once() -> None:  # DB-267
     plain: Path = Path(tempfile.mkdtemp(prefix="plain-", dir=cx.TMP))
     bad: Path = cx.ledger_repo()
     store(bad).mkdir(parents=True)  # no file can be appended there
-    walk: Callable[[str], str] = hook_mod.base._kit_root
+    walk: Callable[[str], str] = hook_mod.hook.base._kit_root
     walks: list[str] = []
 
     def count(root: str) -> str:
         walks.append(root)
         return walk(root)
 
-    hook_mod.base._kit_root = count
+    hook_mod.hook.base._kit_root = count
     try:
         for where, lines in ((plain, 0), (bad, 1)):
             kid: dict[str, Any] = oc.rec("child-shell", where)
@@ -374,7 +374,7 @@ def test_unrecordable_child_looks_and_prints_once() -> None:  # DB-267
                 hook_session._note_session(oc.rec("start", plain), teammate=False)
         assert len(walks) == 2, walks
     finally:
-        hook_mod.base._kit_root = walk
+        hook_mod.hook.base._kit_root = walk
     assert records(bad) == [] and not (plain / "pm").exists()
 
 
@@ -433,16 +433,16 @@ def test_known_teammate_costs_one_stat() -> None:
             contextlib.redirect_stderr(err):
         hook_session._note_session(kid, teammate=True, once=True)
         assert len(records(r)) == 1
-        walk: Callable[[str], str] = hook_mod.base._kit_root
+        walk: Callable[[str], str] = hook_mod.hook.base._kit_root
 
         def boom(root: str) -> str:
             raise AssertionError("the repo was looked for")
 
-        hook_mod.base._kit_root = boom
+        hook_mod.hook.base._kit_root = boom
         try:
             hook_session._note_session(kid, teammate=True, once=True)
         finally:
-            hook_mod.base._kit_root = walk
+            hook_mod.hook.base._kit_root = walk
     assert err.getvalue() == "", err.getvalue()
     assert len(records(r)) == 1
 

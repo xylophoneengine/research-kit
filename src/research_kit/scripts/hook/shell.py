@@ -12,7 +12,7 @@ import re
 import shlex
 import warnings
 
-from research_kit.scripts.hook import base
+from research_kit.scripts import hook
 
 # Delete guard (A1, DB-86): the command is read the way bash reads it. _Lexer makes one
 # quote-aware pass (heredoc bodies, $( ) / backtick / <( ) bodies, $'..', ${..},
@@ -772,7 +772,7 @@ def _absolute(path: str) -> bool:
     """A path of a shell command that names the same file from every folder. On Windows
     os.path.isabs is not enough: from Python 3.13 on it says no to /tmp/x, which is
     absolute in Git Bash."""
-    if base.WINDOWS:
+    if hook.base.WINDOWS:
         return WIN_ABSOLUTE.match(path) is not None
     return os.path.isabs(path)
 
@@ -793,7 +793,7 @@ def _git_split(
                 key, _, val = args[i + 1].partition("=")
                 vals.append((key.lower(), val))
             elif args[i] == "-C":
-                to: str = base._drive(os.path.expanduser(args[i + 1]))
+                to: str = hook.base._drive(os.path.expanduser(args[i + 1]))
                 known: bool = bool(cwd) or _absolute(to)
                 cwd = (
                     os.path.join(cwd, to) if known and not SHELL_WORD.search(to) else ""

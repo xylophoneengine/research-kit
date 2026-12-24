@@ -10,8 +10,7 @@ import os
 import re
 from pathlib import Path
 
-from research_kit.scripts.ledger import inputs, model, store
-from research_kit.scripts.ledger import status as ledger_status
+from research_kit.scripts import ledger
 
 STAGE_RECORD: str = "LEDGER.md"  # in the stage folder, written by stage-close
 # line 2 of the record of a reopened stage: which close the record is of
@@ -33,7 +32,7 @@ STAGE_FIELDS: tuple[str, ...] = (  # why a stage was opened, what came of it
 # ---- why a stage was opened, and its checked result (T-508, D-637) -----------
 
 
-def sentences(e: model.Entry) -> list[tuple[str, list[str], str]]:
+def sentences(e: ledger.model.Entry) -> list[tuple[str, list[str], str]]:
     """The result of stage `e`, one (text, ids, verdict) per sentence. The ids stand
     at its end, "... released (T-5, D-3)"; without such a list the text is the whole
     line. The verdict is "" while nobody has checked it."""
@@ -41,13 +40,13 @@ def sentences(e: model.Entry) -> list[tuple[str, list[str], str]]:
     out: list[tuple[str, list[str], str]] = []
     for k, line in enumerate(str(e.extra.get("result", "")).splitlines()):
         text, ids = line, []
-        if m := model._records(line):
+        if m := ledger.model._records(line):
             text, ids = m[1] + m[3], [x.strip() for x in m[2].split(",")]
         out.append((text, ids, checks[k] if k < len(checks) else ""))
     return out
 
 
-def result_gap(e: model.Entry) -> str:
+def result_gap(e: ledger.model.Entry) -> str:
     """Why the result of stage `e` does not count as checked, "" when it does."""
     said: list[tuple[str, list[str], str]] = sentences(e)
     if not said:
@@ -61,7 +60,7 @@ def result_gap(e: model.Entry) -> str:
 
 
 def changed_since_check(
-    events: list[tuple[int, dict[str, object]]], e: model.Entry
+    events: list[tuple[int, dict[str, object]]], e: ledger.model.Entry
 ) -> list[str]:
     """The sentences of stage `e` with a record that ended after the line of the last
     check, as `1. It uses A. (D-2 superseded by D-3)`: superseded, dropped, shelved,
@@ -77,7 +76,11 @@ def changed_since_check(
         f: object = ev.get("f")
         if not isinstance(f, dict):
             continue
-        if eid == e.id and f.get("result_check") and not model._checks_another(e, f):
+        if (
+            eid == e.id
+            and f.get("result_check")
+            and not ledger.model._checks_another(e, f)
+        ):
             since.clear()
         old: object = was.get(eid)
         new: object = f.get("status", old)
@@ -96,7 +99,7 @@ def changed_since_check(
     ]
 
 
-def stage_texts(e: model.Entry) -> dict[str, str]:
+def stage_texts(e: ledger.model.Entry) -> dict[str, str]:
     """STAGE_FIELDS of stage `e` as show prints them, those without a value left out;
     what an older kit did not ask for is NOT_RECORDED, a draft "not checked"."""
     f: dict[str, str] = {k: str(e.extra.get(k, "")) for k in STAGE_FIELDS}
@@ -105,46 +108,50 @@ def stage_texts(e: model.Entry) -> dict[str, str]:
     if f["result"] and not f["result_check"]:
         f["result_check"] = "not checked"
     if e.status == "done" and not f["result"] and not f["unchecked"]:
-        f["result"] = ledger_status.NOT_RECORDED
-    f["why"] = f["why"] or ledger_status.NOT_RECORDED
+        f["result"] = ledger.status.NOT_RECORDED
+    f["why"] = f["why"] or ledger.status.NOT_RECORDED
     return {k: v for k, v in f.items() if v}
 
 
-def _signed_off(st: model.Entry, d: model.Entry) -> bool:
+def _signed_off(st: ledger.model.Entry, d: ledger.model.Entry) -> bool:
     """Whether decision `d` signed stage `st` off. Up to 0.3.8 the note says so, with
     the number the decision had then."""
     return (
-        d.id in model._ids_of(st.extra.get("signed_off"))
+        d.id in ledger.model._ids_of(st.extra.get("signed_off"))
         or d.id in st.links
         and any(
             re.search(rf"\bsign-off {i}\b", st.note)
-            for i in (d.id, *model.numbers_before(d))
+            for i in (d.id, *ledger.model.numbers_before(d))
         )
     )
 
 
 def _from_ids(
-    state: dict[str, model.Entry], given: list[str], st: model.Entry | None = None
+    state: dict[str, ledger.model.Entry],
+    given: list[str],
+    st: ledger.model.Entry | None = None,
 ) -> list[str]:
     """--from: the decisions a stage comes from, also replaced ones, as real ids. For
     a stage `st` that is there already: never its own sign-off, and once it is closed
     an event will do (what the day arranged)."""
     closed: bool = st is not None and st.status == "done"
-    ids: list[str] = inputs._links(state, given, "--from")
+    ids: list[str] = ledger.inputs._links(state, given, "--from")
     for x in (state[i] for i in ids):
         if x.type != "decision" and not (closed and x.type == "event"):
             way: str = (
                 f" (rk set {x.id} --type decision, with --owner, --then and --because, "
                 "makes it one)" if x.type == "event" else ""
             )
-            raise model.LedgerError(
-                f"--from: {x.id} is {model._a(x.type)}; a stage comes from "
+            raise ledger.model.LedgerError(
+                f"--from: {x.id} is {ledger.model._a(x.type)}; a stage comes from "
                 f"decisions{way}"
             )
         if x.status == "dropped":
-            raise model.LedgerError(f"--from: {x.id} is dropped; it decided nothing")
+            raise ledger.model.LedgerError(
+                f"--from: {x.id} is dropped; it decided nothing"
+            )
         if st and _signed_off(st, x):
-            raise model.LedgerError(
+            raise ledger.model.LedgerError(
                 f"--from: {x.id} signed {st.id} off; name what it was opened from, "
                 "or leave --from out"
             )
@@ -152,15 +159,18 @@ def _from_ids(
 
 
 def _opening(
-    state: dict[str, model.Entry], a: argparse.Namespace, cmd: str, links: list[str]
+    state: dict[str, ledger.model.Entry],
+    a: argparse.Namespace,
+    cmd: str,
+    links: list[str],
 ) -> dict[str, object]:
     """The fields that say why a stage opens; its `links` get the decisions."""
     ids: list[str] = _from_ids(state, a.from_)
     if a.why is None or a.why_by is None or not ids:
-        raise model.LedgerError(f"{cmd} needs {WHY_FORMS}")
+        raise ledger.model.LedgerError(f"{cmd} needs {WHY_FORMS}")
     return {
-        "why": inputs._one_line(a.why, "--why"), "why_by": a.why_by,
-        "why_from": ", ".join(ids), "links": model._union(links, ids),
+        "why": ledger.inputs._one_line(a.why, "--why"), "why_by": a.why_by,
+        "why_from": ", ".join(ids), "links": ledger.model._union(links, ids),
     }  # fmt: skip
 
 
@@ -186,8 +196,8 @@ def render_stage_record(
     upto: list[tuple[int, dict[str, object]]] = _until_close(events, sid)
     end: int = upto[-1][0]
     at: dict[int, int] = {n: k for k, (n, _) in enumerate(upto)}  # by time, not line
-    state: dict[str, model.Entry] = model.fold(upto)
-    st: model.Entry = state[sid]
+    state: dict[str, ledger.model.Entry] = ledger.model.fold(upto)
+    st: ledger.model.Entry = state[sid]
     spans: list[tuple[int, int]] = [
         (lo, end if hi is None else hi)
         for lo, hi in _record_spans(upto, sid, st.lines[0])
@@ -217,7 +227,9 @@ def render_stage_record(
         f: object = ev.get("f")
         why: object = f.get("reason") if isinstance(f, dict) else None
         tail: str = (
-            f": {model._cut(why)}" if isinstance(why, str) and why.strip() else ""
+            f": {ledger.model._cut(why)}"
+            if isinstance(why, str) and why.strip()
+            else ""
         )
         since: str = (  # span 0 of a stage imported not open was no close
             f"import at line {closed} ({add_status})"
@@ -229,17 +241,17 @@ def render_stage_record(
             f"{since}{tail}"
         )
     touched: set[object] = {v.get("id") for _, v in window} - {sid}
-    mine: list[model.Entry] = [
+    mine: list[ledger.model.Entry] = [
         e for e in state.values() if e.stage == sid and e.id != sid
     ]
-    other: list[model.Entry] = [
+    other: list[ledger.model.Entry] = [
         e for e in state.values() if e.id in touched and e.stage != sid
     ]
 
-    def line(e: model.Entry) -> str:
+    def line(e: ledger.model.Entry) -> str:
         why: object = e.extra.get("reason")  # beside a dropped entry: the why
         tail: str = (
-            f" -- reason: {model._cut(why)}"
+            f" -- reason: {ledger.model._cut(why)}"
             if e.status in ("dropped", "shelved") and isinstance(why, str) and why
             else ""
         )
@@ -248,7 +260,9 @@ def render_stage_record(
     def part(title: str, lines: list[str]) -> list[str]:
         return ["", f"## {title}", *(lines or ["none"])]
 
-    decs: list[model.Entry] = [e for e in [*mine, *other] if e.type == "decision"]
+    decs: list[ledger.model.Entry] = [
+        e for e in [*mine, *other] if e.type == "decision"
+    ]
     by_owner: list[str] = []
     for who in sorted({e.owner for e in decs}):
         by_owner += [f"### {who}"] + [
@@ -274,19 +288,20 @@ def render_stage_record(
         *renamed,
         *([RECORD_MARK.format(sid=sid, end=end)] if reopens else []),
         "",
-        f"Generated from {model.LEDGER_REL} by rk.py when the stage was closed; frozen",
+        f"Generated from {ledger.model.LEDGER_REL} by rk.py when the stage was "
+        "closed; frozen",
         "with the stage. Do not edit: hand edits are blocked.",
         window_line,
         *(part(f"Reopened ({len(reopens)})", reopens) if reopens else []),
         *part(f"Entries of the stage ({len(mine)})", [line(e) for e in mine]),
         *part(
             f"Entries touched in the window, not of the stage ({len(other)})",
-            [f"{line(e)} [{model._stage_word(e)}]" for e in other],
+            [f"{line(e)} [{ledger.model._stage_word(e)}]" for e in other],
         ),
         *part("Decisions by owner", by_owner),
         *part(
             "Left open",
-            [line(e) for e in [*mine, *other] if model._is_open(e)],
+            [line(e) for e in [*mine, *other] if ledger.model._is_open(e)],
         ),
         "",
         "## Seen in the window",
@@ -298,7 +313,7 @@ def render_stage_record(
     return "\n".join(out) + "\n"
 
 
-def _record_head(st: model.Entry) -> str:
+def _record_head(st: ledger.model.Entry) -> str:
     return f"# Ledger of stage {st.id} {st.title} (generated)"
 
 
@@ -329,7 +344,7 @@ def _record_current(
         return now is not None and now.group(0) == mark.group(0)
     upto: list[tuple[int, dict[str, object]]] = _until_close(events, sid)
     end: int = upto[-1][0]
-    st: model.Entry = model.fold(upto)[sid]
+    st: ledger.model.Entry = ledger.model.fold(upto)[sid]
     lo: int = _record_spans(upto, sid, st.lines[0])[0][0]  # add line, or the open
     from_ts: object = st.created if lo == st.lines[0] else dict(upto)[lo].get("ts")
     old: str = (  # 0.2.3: one span, add to close; never change this literal
@@ -346,13 +361,13 @@ def _file_text(path: Path) -> str | None:
         return None
 
 
-def _record_folder(repo: Path, st: model.Entry) -> Path | None:
+def _record_folder(repo: Path, st: ledger.model.Entry) -> Path | None:
     """The folder for the record of stage `st`; None when its title is no folder
     name (`.`, `..`, odd characters) or an imported stage has no folder."""
-    folder: Path = repo / model._stage_dir(st)
-    if st.title in (".", "..") or not model.NAME_RE.match(st.title):
+    folder: Path = repo / ledger.model._stage_dir(st)
+    if st.title in (".", "..") or not ledger.model.NAME_RE.match(st.title):
         return None
-    return None if model._imported(st) and not os.path.isdir(folder) else folder
+    return None if ledger.model._imported(st) and not os.path.isdir(folder) else folder
 
 
 def _first_line(path: Path) -> str | None:
@@ -364,37 +379,37 @@ def _first_line(path: Path) -> str | None:
         return None
 
 
-def _write_stage_record(repo: Path, st: model.Entry) -> str:
+def _write_stage_record(repo: Path, st: ledger.model.Entry) -> str:
     """Write LEDGER.md into the folder of the closed stage `st`; the receipt line.
     Only stage-close calls this; the file is never edited by hand. A file that
     is there without the generated header is not overwritten."""
-    rel: str = f"{model._stage_dir(st)}{STAGE_RECORD}"
+    rel: str = f"{ledger.model._stage_dir(st)}{STAGE_RECORD}"
     folder: Path | None = _record_folder(repo, st)
     if folder is None:
-        return f"no {STAGE_RECORD}: {st.id} has no folder {model._stage_dir(st)}"
+        return f"no {STAGE_RECORD}: {st.id} has no folder {ledger.model._stage_dir(st)}"
     tmp: Path = folder / (STAGE_RECORD + ".tmp")
     again: str = f"; then run rk stage-close {st.id} to write it"
     try:
-        text: str = render_stage_record(store.read_events(repo), st.id)
+        text: str = render_stage_record(ledger.store.read_events(repo), st.id)
         have: str | None = _first_line(folder / STAGE_RECORD)
         # its own record under any title (a rename between closes, bughunt M1)
         own: re.Pattern[str] = re.compile(
             rf"# Ledger of stage {re.escape(st.id)} \S+ \(generated\)"
         )
         if have is not None and not own.fullmatch(have):
-            raise model.LedgerError(
+            raise ledger.model.LedgerError(
                 f"{st.id} is closed, but {rel} is there and is not a generated "
                 f"record: not overwritten; move it away{again}"
             )
         folder.mkdir(parents=True, exist_ok=True)
-        model.write_utf8(tmp, text)
-        model.replace_file(tmp, folder / STAGE_RECORD)
+        ledger.model.write_utf8(tmp, text)
+        ledger.model.replace_file(tmp, folder / STAGE_RECORD)
     except OSError as err:
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
-        raise model.LedgerError(
+        raise ledger.model.LedgerError(
             f"{st.id} is closed, but {rel} could not be written: {err.strerror}"
             f"; fix that{again}"
         ) from None

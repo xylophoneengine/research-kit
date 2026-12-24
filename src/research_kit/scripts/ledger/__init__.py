@@ -1,8 +1,7 @@
 """The ledger store of research-kit: pm/ledger.jsonl, an append-only event log.
 
 The code stands in the parts below; each imports only parts named before it, and `cli`,
-the entry, comes last. Who needs a name of a part imports that part. This file imports
-none: a hook loads only the parts it asks.
+the entry, comes last. Others import the package and write ledger.model.fold(...).
   model: what an entry is, its events folded, how an id is found
   numbers: one number that two computers gave to two entries
   rules: config, and the stamps of the rule files
@@ -24,3 +23,40 @@ none: a hook loads only the parts it asks.
   teardown: the worktrees and branches of finished tasks
   cli: the commands, their options and `main`; what a line of the ledger file holds
 """
+
+from __future__ import annotations
+
+from importlib import import_module
+from types import ModuleType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # for the type checker and the editor; Python itself skips it
+    from research_kit.scripts.ledger import (
+        changes,
+        checks,
+        cli,
+        decisions,
+        entries,
+        git,
+        inputs,
+        mend,
+        model,
+        numbers,
+        record,
+        refs,
+        rules,
+        sessions,
+        stage_close,
+        stages,
+        status,
+        store,
+        teardown,
+        views,
+    )
+
+
+def __getattr__(part: str) -> ModuleType:
+    """Loads a part when it is first used, so that a hook waits only for its own."""
+    if part.startswith("_"):
+        raise AttributeError(part)
+    return import_module(f"{__name__}.{part}")

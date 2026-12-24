@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from research_kit.scripts.ledger import model
+from research_kit.scripts import ledger
 
 ON_HEX: int = 8  # of the 16 digits of a line key, what `on` holds of it
 # the fields, beside `links`, whose ids move with an entry that gets another number, as
@@ -36,13 +36,13 @@ def _named(ev: dict[str, object]) -> list[str]:
     links: object = f.get("links")
     found: list[object] = [
         ev.get("id"), *(links if isinstance(links, list) else []),
-        *(i for k in ID_LISTS for i in model._ids_of(f.get(k))),
+        *(i for k in ID_LISTS for i in ledger.model._ids_of(f.get(k))),
         *(f.get(k) for k in ID_FIELDS),
         *(i for x in str(f.get("result", "")).splitlines()
-          if (m := model._records(x)) for i in ANY_ID_RE.findall(m[2])),
+          if (m := ledger.model._records(x)) for i in ANY_ID_RE.findall(m[2])),
     ]
     return list(dict.fromkeys(
-        x for x in found if isinstance(x, str) and model.ID_RE.match(x)
+        x for x in found if isinstance(x, str) and ledger.model.ID_RE.match(x)
     ))
 
 
@@ -64,12 +64,12 @@ def _reread(ev: dict[str, object], now: dict[str, str]) -> dict[str, object]:
     if isinstance(f.get("links"), list):
         out["links"] = [new(x) for x in f["links"]]
     for k in ID_LISTS:
-        if model._ids_of(f.get(k)):
-            out[k] = ", ".join(now.get(i, i) for i in model._ids_of(f[k]))
+        if ledger.model._ids_of(f.get(k)):
+            out[k] = ", ".join(now.get(i, i) for i in ledger.model._ids_of(f[k]))
     if f.get("result"):
         said: list[str] = str(f["result"]).splitlines()
         for n, x in enumerate(said):
-            if m := model._records(x):  # the words before them are text and stay
+            if m := ledger.model._records(x):  # the words before them are text and stay
                 ids: str = ANY_ID_RE.sub(lambda i: now.get(i[0], i[0]), m[2])
                 said[n] = x[:m.start(2)] + ids + x[m.end(2):]
         out["result"] = "\n".join(said)
@@ -84,17 +84,17 @@ def _move(n: int, ev: dict[str, object]) -> tuple[str, str, list[str]]:
     to, lines = (f.get("to"), f.get("lines")) if isinstance(f, dict) else (None, None)
     if not (
         isinstance(old, str)
-        and model.ID_RE.match(old)
+        and ledger.model.ID_RE.match(old)
         and isinstance(to, str)
-        and model.ID_RE.match(to)
-        and model._num(to) > model._num(old)
+        and ledger.model.ID_RE.match(to)
+        and ledger.model._num(to) > ledger.model._num(old)
         and isinstance(lines, list)
         and lines
         and all(isinstance(x, str) for x in lines)
     ):
-        raise model._bad(
+        raise ledger.model._bad(
             n, 'a renumber line needs an id, a higher id in "to" and line keys in '
-            '"lines"', model._hint_for(ev.get("kit"))
+            '"lines"', ledger.model._hint_for(ev.get("kit"))
         )
     return old, to, lines
 
@@ -114,7 +114,7 @@ def _renumbered(
     they mean, when their session is not that of the entry they count for alone."""
     moves: list[tuple[int, dict[str, object]]] = sorted(
         (x for x in rows if x[1].get("ev") == "renumber"),
-        key=lambda x: model._when(x[1]),
+        key=lambda x: ledger.model._when(x[1]),
     )
     if not moves:
         return rows
@@ -130,20 +130,25 @@ def _renumbered(
         had.setdefault(entry, set()).update((old, to))
     now: dict[str, str] = {}  # entry -> its number
     for entry, numbers in had.items():
-        to = min(numbers, key=model._num)  # the one of its add: a number only goes up
+        to = min(
+            numbers, key=ledger.model._num
+        )  # the one of its add: a number only goes up
         while (entry, to) in step:
             to = step[entry, to]
         now[entry] = to
     left: set[str] = {old for _, old in step}  # numbers an entry moved away from
     stay: dict[str, tuple[str, object]] = {  # entries added under one, moved or not
-        model.line_key(ev)[:ON_HEX]: (str(ev["id"]), ev.get("sid")) for _, ev in rows
+        ledger.model.line_key(ev)[:ON_HEX]: (str(ev["id"]), ev.get("sid"))
+        for _, ev in rows
         if ev.get("ev") == "add" and str(ev.get("id")) in left
     }
     out: list[tuple[int, dict[str, object]]] = []
     for n, ev in rows:
         if ev.get("ev") == "renumber":
             entry = _move(n, ev)[2][0][:ON_HEX]
-            was: str = ", ".join(sorted(had[entry] - {now[entry]}, key=model._num))
+            was: str = ", ".join(
+                sorted(had[entry] - {now[entry]}, key=ledger.model._num)
+            )
             out.append((n, {
                 **ev, "id": now[entry], "on": {now[entry]: entry},
                 "f": {"was": f"{was} until {ev.get('ts')}"},
@@ -154,7 +159,7 @@ def _renumbered(
         for x in _named(ev):
             entry = on.get(x, "")
             if x in left and entry not in now and entry not in stay:
-                entry = means.get((model.line_key(ev), x), "")
+                entry = means.get((ledger.model.line_key(ev), x), "")
                 if guessed is not None and (ev["ev"], ev["id"]) != ("add", x):
                     here: str = now.get(entry, x)
                     may: dict[str, object] = {  # entry (number of now) -> its session
@@ -171,13 +176,13 @@ def _renumbered(
     return out
 
 
-def holders_of(state: dict[str, model.Entry], number: str) -> list[str]:
+def holders_of(state: dict[str, ledger.model.Entry], number: str) -> list[str]:
     """The entries that have or had `number`, as their numbers of now, the one that has
     it first."""
     return [
         *([number] if number in state else []),
         *(e.id for e in state.values()
-          if "was" in e.extra and number in model.numbers_before(e)),
+          if "was" in e.extra and number in ledger.model.numbers_before(e)),
     ]  # fmt: skip
 
 
@@ -192,11 +197,13 @@ def numbers_in(
     )
     rows: list[tuple[int, dict[str, object]]] = [
         x
-        for x in model._rows(b"\n".join(x for x in raw.split(b"\n") if some.search(x)))
+        for x in ledger.model._rows(
+            b"\n".join(x for x in raw.split(b"\n") if some.search(x))
+        )
         if x[1].get("ev") in ("add", "renumber")
     ]
     at: dict[str, str] = {
-        model.line_key(old)[:ON_HEX]: str(new["id"])
+        ledger.model.line_key(old)[:ON_HEX]: str(new["id"])
         for (_, old), (_, new) in zip(rows, _renumbered(rows)) if old["ev"] == "add"
     }
     moves: list[tuple[str, str, list[str]]] = [
@@ -226,7 +233,9 @@ def _repair_lines(
     for old, at in adds.items():
         if len(at) < 2:
             continue
-        lines: dict[int, list[str]] = {i: [model.line_key(rows[i][1])] for i in at}
+        lines: dict[int, list[str]] = {
+            i: [ledger.model.line_key(rows[i][1])] for i in at
+        }
         here: list[int] = [i for i in at if rows[i][1].get("id") == old]
         entries: set[str] = {keys[0][:ON_HEX] for keys in lines.values()}
         for j, (_, raw) in enumerate(rows):
@@ -243,19 +252,21 @@ def _repair_lines(
             i = mine[0] if len(mine) == 1 else max(
                 (i for i in here if i < j), default=here[0]
             )
-            lines[i].append(model.line_key(raw))
-        first, *later = sorted(at, key=lambda i: model._when(rows[i][1]))
+            lines[i].append(ledger.model.line_key(raw))
+        first, *later = sorted(at, key=lambda i: ledger.model._when(rows[i][1]))
         seen: set[str] = {lines[first][0]}
         for i in later:
             if lines[i][0] in seen:
                 continue
             seen.add(lines[i][0])
-            to: str = model.next_id(used, old.split("-")[0])
+            to: str = ledger.model.next_id(used, old.split("-")[0])
             used.add(to)
             f: object = rows[i][1].get("f")
             title: object = f.get("title") if isinstance(f, dict) else ""
             out.append(
-                model.make_event(who, "renumber", old, {"to": to, "lines": lines[i]})
+                ledger.model.make_event(
+                    who, "renumber", old, {"to": to, "lines": lines[i]}
+                )
             )
             said.append(_moved_line([old], title, to))
     return out, said
@@ -269,7 +280,7 @@ def _moved_line(numbers: list[str], title: object, now: str) -> str:
 
 
 def _guess_lines(
-    state: dict[str, model.Entry], guessed: list[Guess]
+    state: dict[str, ledger.model.Entry], guessed: list[Guess]
 ) -> dict[str, list[str]]:
     """What the user reads of `guessed` lines (`_renumbered`) -> the keys of the lines:
     which entry they count for, which they may mean, and what puts it right."""
@@ -294,7 +305,7 @@ def _guess_lines(
         do = do.replace("{to}", "|".join(others)).replace("{here}", here)
         at, keys = out.setdefault((number, meant, do), ([], []))
         at.append(str(n))
-        keys.append(f"{model.line_key(ev)} {number}")
+        keys.append(f"{ledger.model.line_key(ev)} {number}")
     said: dict[str, list[str]] = {}
     for (number, meant, do), (at, keys) in out.items():
         more: str = f" and {len(at) - 9} more" if len(at) > 9 else ""

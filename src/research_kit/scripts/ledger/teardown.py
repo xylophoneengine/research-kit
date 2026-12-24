@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from research_kit.scripts.ledger import checks, git, inputs, model, rules, store
+from research_kit.scripts import ledger
 
 # ---- teardown (T-303, arch2-r1 I1, R1 to R7; D-335 to D-338) ----------------
 
@@ -34,7 +34,7 @@ def _run_suffix() -> str:
     (the guard on removing things) stands for it. A capability file that
     `caps.load` refuses (ValueError) gets the advisory text: no ask is proven; a
     caps.py that fails to import is an install fault and raises."""
-    harness: str = model._detected()
+    harness: str = ledger.model._detected()
     if harness in RUN_USER:
         return RUN_USER[harness]
     if not harness:
@@ -83,13 +83,15 @@ def _worktrees(repo: Path) -> list[_Tree]:
     """The worktrees git knows, the main checkout first. -z keeps a path with a
     newline whole. A git older than 2.36 refuses -z with its usage error (exit
     129, crit8 m1): only then `_plain_worktrees` reads the plain list (DB-203)."""
-    res: subprocess.CompletedProcess[bytes] | None = git._git_teardown(
+    res: subprocess.CompletedProcess[bytes] | None = ledger.git._git_teardown(
         repo, ["worktree", "list", "--porcelain", "-z"]
     )
     if res is not None and res.returncode == 129:
         return _plain_worktrees(repo)
     if res is None or res.returncode != 0:
-        raise model.LedgerError(f"teardown: git worktree list failed: {_git_says(res)}")
+        raise ledger.model.LedgerError(
+            f"teardown: git worktree list failed: {_git_says(res)}"
+        )
     trees: list[_Tree] = []
     for ln in os.fsdecode(res.stdout).split("\0"):
         key, _, val = ln.partition(" ")
@@ -113,17 +115,19 @@ def _plain_worktrees(repo: Path) -> list[_Tree]:
     <common dir>/worktrees/*/gitdir, none with a newline. Any doubt refuses the
     whole run: no row is judged on it."""
 
-    def doubt(why: str) -> model.LedgerError:
-        return model.LedgerError(
+    def doubt(why: str) -> ledger.model.LedgerError:
+        return ledger.model.LedgerError(
             f"teardown: git older than 2.36 and its worktree list is in doubt ({why});"
             " nothing removed: git 2.36+ reads every worktree path whole"
         )
 
-    res: subprocess.CompletedProcess[bytes] | None = git._git_teardown(
+    res: subprocess.CompletedProcess[bytes] | None = ledger.git._git_teardown(
         repo, ["worktree", "list", "--porcelain"]
     )
     if res is None or res.returncode != 0:
-        raise model.LedgerError(f"teardown: git worktree list failed: {_git_says(res)}")
+        raise ledger.model.LedgerError(
+            f"teardown: git worktree list failed: {_git_says(res)}"
+        )
     text: str = os.fsdecode(res.stdout)
     if not text.endswith("\n\n"):
         raise doubt("the list does not end in a blank line")
@@ -157,7 +161,7 @@ def _plain_worktrees(repo: Path) -> list[_Tree]:
     real: set[str] = {os.path.realpath(p) for p in paths}
     if len(real) != len(paths):
         raise doubt("a worktree path is listed twice")
-    cd: subprocess.CompletedProcess[bytes] | None = git._git(
+    cd: subprocess.CompletedProcess[bytes] | None = ledger.git._git(
         repo, ["rev-parse", "--git-common-dir"]
     )
     common: str = (
@@ -190,7 +194,7 @@ def _plain_worktrees(repo: Path) -> list[_Tree]:
 def _off_base(repo: Path, base: str, branch: str) -> str:
     """R2: '' when `git show -s --format=%h <base>..<branch>` prints nothing (the
     tip is on the base), else why not."""
-    res: subprocess.CompletedProcess[bytes] | None = git._git(
+    res: subprocess.CompletedProcess[bytes] | None = ledger.git._git(
         repo, ["show", "-s", "--format=%h", f"{base}..refs/heads/{branch}", "--"]
     )
     if res is None or res.returncode != 0:
@@ -200,15 +204,20 @@ def _off_base(repo: Path, base: str, branch: str) -> str:
 
 
 def _why_keep(
-    repo: Path, state: dict[str, model.Entry], row: _Row, e: model.Entry | None,
-    trees: list[_Tree], bases: set[str], base: str,
+    repo: Path,
+    state: dict[str, ledger.model.Entry],
+    row: _Row,
+    e: ledger.model.Entry | None,
+    trees: list[_Tree],
+    bases: set[str],
+    base: str,
 ) -> str:
     """Fill row.tip, tree and ignored; the first reason to keep the row, in the
     order R1, R4, R2, R3, R5 (I1; `no branch` before R2), or '' (REMOVE)."""
     br: str = row.branch
-    if not rules.GITNAME_RE.match(br):
+    if not ledger.rules.GITNAME_RE.match(br):
         return f"{br}: not a branch name"
-    row.tip = git._short(repo, f"refs/heads/{br}")
+    row.tip = ledger.git._short(repo, f"refs/heads/{br}")
     mine: list[_Tree] = [t for t in trees if t.branch == br]
     row.tree = mine[0] if mine else None
     if e is not None and e.status not in FINISHED:  # R1
@@ -219,7 +228,7 @@ def _why_keep(
         if x.branch == br:  # the recorded branch, else a task's implied t/<id>
             return f"{x.id} ({x.status}) records branch {br}"
         if not x.branch and x.type == "task" and br in (
-            f"t/{n}" for n in (x.id, *model.numbers_before(x))
+            f"t/{n}" for n in (x.id, *ledger.model.numbers_before(x))
         ):
             return f"{x.id} ({x.status}) works on branch {br}"
     if br in bases:  # R4
@@ -253,7 +262,7 @@ def _why_keep(
         main: Path = trees[0].path.resolve()
         return f"worktree holds another worktree: {_rel(inner[0], main)}"
     # the options, not the user's git settings, say what counts as a change
-    st: subprocess.CompletedProcess[bytes] | None = git._git(
+    st: subprocess.CompletedProcess[bytes] | None = ledger.git._git(
         t.path,
         ["status", "--porcelain", "--ignored", "--untracked-files=normal",
          "--ignore-submodules=none", "--no-renames", "-z"],
@@ -265,7 +274,7 @@ def _why_keep(
     n: int = len(toks) - len(row.ignored)
     if n:
         return f"worktree not clean: {n} uncommitted path{'s' if n > 1 else ''}"
-    for w in checks.WASTE_DIRS:  # R5 (D-335: other ignored files go with it)
+    for w in ledger.checks.WASTE_DIRS:  # R5 (D-335: other ignored files go with it)
         p: Path = t.path / w
         if p.is_dir() and any(p.iterdir()):
             return f"worktree holds waste in {w}"
@@ -273,35 +282,35 @@ def _why_keep(
 
 
 def _teardown_rows(
-    repo: Path, state: dict[str, model.Entry], a: argparse.Namespace
+    repo: Path, state: dict[str, ledger.model.Entry], a: argparse.Namespace
 ) -> tuple[str, list[_Row], Path]:
     """(base, judged rows, main checkout) of rk teardown's selectors: the named
     tasks, the finished tasks of --stage, the --branch names; none of them =
     every finished task with an existing branch (R1)."""
-    if a.base is not None and not rules.GITNAME_RE.match(a.base):
-        raise model.LedgerError(f"--base {a.base}: not a branch name")
+    if a.base is not None and not ledger.rules.GITNAME_RE.match(a.base):
+        raise ledger.model.LedgerError(f"--base {a.base}: not a branch name")
     for b in a.branch:
-        if not rules.GITNAME_RE.match(b):
-            raise model.LedgerError(f"--branch {b}: not a branch name")
-    cfg_base: str = str(rules.read_config(repo).get("base", "main"))
+        if not ledger.rules.GITNAME_RE.match(b):
+            raise ledger.model.LedgerError(f"--branch {b}: not a branch name")
+    cfg_base: str = str(ledger.rules.read_config(repo).get("base", "main"))
     base: str = a.base or cfg_base
-    skip: str = git._git_skip(repo)
+    skip: str = ledger.git._git_skip(repo)
     if skip:
-        raise model.LedgerError(f"teardown needs git: {skip.split(';')[0]}")
-    named, bad = inputs._ids(state, a.ids)
+        raise ledger.model.LedgerError(f"teardown needs git: {skip.split(';')[0]}")
+    named, bad = ledger.inputs._ids(state, a.ids)
     bad += [
         f"{i} is a {state[i].type}: teardown takes task ids"
         for i in named if state[i].type != "task"
     ]
     if bad:
-        raise inputs._refuse(bad)
-    tasks: list[model.Entry] = sorted(
+        raise ledger.inputs._refuse(bad)
+    tasks: list[ledger.model.Entry] = sorted(
         (e for e in state.values() if e.type == "task" and e.status in FINISHED),
         key=lambda x: x.lines[0],
     )
-    picks: list[model.Entry] = [state[i] for i in named]
+    picks: list[ledger.model.Entry] = [state[i] for i in named]
     if a.stage:
-        sid: str = model.resolve(state, a.stage, stage=True)
+        sid: str = ledger.model.resolve(state, a.stage, stage=True)
         picks += [e for e in tasks if e.stage == sid and e.id not in named]
     elif not named and not a.branch:
         picks = tasks
@@ -350,17 +359,17 @@ def _teardown_one(repo: Path, r: _Row, base: str, main: Path) -> str:
     read again (D-337), its branch; prints the receipt. '' or why it failed."""
     gone: str = ""
     if r.tree is not None:
-        res: subprocess.CompletedProcess[bytes] | None = git._git_teardown(
+        res: subprocess.CompletedProcess[bytes] | None = ledger.git._git_teardown(
             repo, ["worktree", "remove", str(r.tree.path)]
         )
         if res is None or res.returncode != 0:
             return f"git worktree remove failed: {_git_says(res)}; branch kept"
         gone = f"worktree {_rel(r.tree.path, main)}, "
-    tip: str = git._short(repo, f"refs/heads/{r.branch}")
+    tip: str = ledger.git._short(repo, f"refs/heads/{r.branch}")
     off: str = _off_base(repo, base, r.branch) if tip else f"no branch {r.branch}"
     if off:
         return f"{gone and 'worktree removed; '}branch kept: {off}"
-    res = git._git_teardown(repo, ["branch", "-D", r.branch])
+    res = ledger.git._git_teardown(repo, ["branch", "-D", r.branch])
     if res is None or res.returncode != 0:
         return f"{gone and 'worktree removed; '}git branch -D failed: {_git_says(res)}"
     print(f"removed {r.label}: {gone}branch {r.branch} (was {tip})")
@@ -371,8 +380,8 @@ def _cmd_teardown(a: argparse.Namespace) -> int:
     """rk teardown (arch2-r1 I1): the plan, one row per task or branch; with
     --run every row is judged again and the REMOVE rows are removed. Writes no
     ledger event; exit 1 when a step of a run failed."""
-    repo: Path = inputs._repo(a)
-    base, rows, main = _teardown_rows(repo, store.load(repo), a)
+    repo: Path = ledger.inputs._repo(a)
+    base, rows, main = _teardown_rows(repo, ledger.store.load(repo), a)
     if not a.run:
         rem: list[_Row] = [r for r in rows if not r.why]
         print(f"teardown plan, base {base}: {len(rem)} remove, "

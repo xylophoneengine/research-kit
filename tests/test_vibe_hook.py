@@ -710,7 +710,7 @@ def test_start_drops_dead_pids() -> None:
     os.utime(d / f"{os.getpid()}.json", (1, 1))  # an old record of a live process
     vb("start", rec("start", r), XDG_CACHE_HOME=str(cache))
     stay: tuple[int | str, ...] = (live, os.getpid(), "count-new")
-    if hook_mod.base.WINDOWS:
+    if hook_mod.hook.base.WINDOWS:
         print("left out: the records of dead processes go: the hook cannot ask there")
         stay += dead
     assert sorted(p.name for p in d.iterdir()) == sorted(f"{x}.json" for x in stay)

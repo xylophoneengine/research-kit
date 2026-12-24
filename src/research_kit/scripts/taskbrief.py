@@ -21,10 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
-from research_kit.scripts import caps, guide
-from research_kit.scripts.ledger import cli as ledger
-from research_kit.scripts.ledger import model as ledger_model
-from research_kit.scripts.ledger import rules, sessions, stages, store
+from research_kit.scripts import caps, guide, ledger
 
 COMMANDS: tuple[str, ...] = ("task-brief",)  # rk.py dispatches it
 TEMPLATE: Path = Path(__file__).resolve().parents[1] / "template" / "task-brief.md"
@@ -116,8 +113,8 @@ def reports_dir(repo: Path, state: dict[str, Any], e: Any) -> Path:
     pm/logs/team/<date>-<token>/ (`rk guide brief`, Report folders)."""
     stage: Any = state.get(e.stage) if e.stage else None
     if stage is not None:
-        return repo / ledger_model._stage_dir(stage).rstrip("/") / "notes" / "team"
-    tok: str = sessions.token(state, ledger_model.session_id())
+        return repo / ledger.model._stage_dir(stage).rstrip("/") / "notes" / "team"
+    tok: str = ledger.sessions.token(state, ledger.model.session_id())
     return repo / "pm" / "logs" / "team" / (
         time.strftime("%Y-%m-%d") + (f"-{tok}" if tok else "")
     )
@@ -150,7 +147,7 @@ def _show(repo: Path, tid: str) -> str:
     """`rk show <tid>`: the task entry and one line per linked decision."""
     out: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(out):
-        rc: int = ledger.main(["show", tid, "--repo", str(repo)])
+        rc: int = ledger.cli.main(["show", tid, "--repo", str(repo)])
     if rc != 0:
         raise Refused(f"rk show {tid} failed")
     return out.getvalue().rstrip("\n")
@@ -209,7 +206,7 @@ def main(argv: list[str], tier: Tier) -> int:
     a: argparse.Namespace = p.parse_args(argv)
     try:
         return _run(a, tier)
-    except (Refused, ledger_model.LedgerError) as e:
+    except (Refused, ledger.model.LedgerError) as e:
         print(f"refused: {e}")
         return 2
     except (ValueError, OSError) as e:  # a broken capability file or template
@@ -221,13 +218,13 @@ def _run(a: argparse.Namespace, tier: Tier) -> int:
     if a.round is not None and a.round < 1:
         raise Refused("--round starts at 1")
     role: str = role_of(a.to)
-    who: str = ledger_model._name(a.who, "--who")
+    who: str = ledger.model._name(a.who, "--who")
     repo: Path = (
-        ledger_model.find_repo(a.repo, explicit=True) if a.repo
-        else ledger_model.find_repo(Path.cwd())
+        ledger.model.find_repo(a.repo, explicit=True) if a.repo
+        else ledger.model.find_repo(Path.cwd())
     )
-    state: dict[str, Any] = store.load(repo)
-    e: Any = state[ledger_model.resolve(state, a.task)]
+    state: dict[str, Any] = ledger.store.load(repo)
+    e: Any = state[ledger.model.resolve(state, a.task)]
     if e.type != "task":
         raise Refused(f"{e.id} is a {e.type}: a brief is for a task")
     if e.status not in WORKING:
@@ -235,14 +232,16 @@ def _run(a: argparse.Namespace, tier: Tier) -> int:
             f"{e.id} is {e.status}: only an open, staged or running task gets a "
             "brief (rk reopen it first)"
         )
-    stages._check_stage_startable(state, e)  # a planned or shelved stage: refused
+    ledger.stages._check_stage_startable(
+        state, e
+    )  # a planned or shelved stage: refused
     deliverable, scope, check = parse_note(e.note, e.id, e.title)
     extra: str = read_append(a.append) if a.append is not None else ""
     reports: Path = reports_dir(repo, state, e)
     rnd: int = pick_round(reports, a.to, a.round)
     harness: str = caps.detect()
-    setup: dict[str, str] = rules.core_values(repo)
-    setup["sandbox"] = "off" if rules.sandbox_off(repo) else "on"
+    setup: dict[str, str] = ledger.rules.core_values(repo)
+    setup["sandbox"] = "off" if ledger.rules.sandbox_off(repo) else "on"
     text: str = render(TEMPLATE.read_text(encoding="utf-8"), harness, setup, {
         "name": a.to, "role": role, "deliverable": deliverable, "task": e.id,
         "show": _show(repo, e.id), "scope": scope, "check": check,
@@ -265,7 +264,7 @@ def _run(a: argparse.Namespace, tier: Tier) -> int:
         if cur.status == "running":
             return []
         started.append(f"started {cur.id}: {cur.title}")
-        return [ledger_model.make_event(who, "set", cur.id, {"status": "running"})]
+        return [ledger.model.make_event(who, "set", cur.id, {"status": "running"})]
 
     # the file first, the start last: a failed render or write leaves the task as
     # it was (the brief's `rk show` lines show it before the start; brief-check
@@ -277,7 +276,7 @@ def _run(a: argparse.Namespace, tier: Tier) -> int:
     except BaseException:
         unwrite()
         raise
-    store.append(repo, build, undo=unwrite)  # undo: only before the start is in
+    ledger.store.append(repo, build, undo=unwrite)  # undo: only before the start is in
     cli, model, effort = tier(repo, role, harness)
     for line in started:
         print(line)
@@ -287,7 +286,7 @@ def _run(a: argparse.Namespace, tier: Tier) -> int:
         print(f"no {harness} tier line for {role}: {NO_TIER[harness]}")
     rc: int = 0
     if extra:  # T-422: the appended text is checked as rk brief-check checks a brief
-        rc = ledger.main(
+        rc = ledger.cli.main(
             ["brief-check", str(path), "--repo", str(repo), "--who", who]
         )
     if rc:  # crit1 M2: the file is written and the task runs; name the way out

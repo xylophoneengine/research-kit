@@ -1650,7 +1650,7 @@ assert [h.id for h in mod.search(con, "splitting the ledgers")][:1] == ["D-2"]
 assert [h.id for h in mod.about_file(con, "src/a.py")][:1] == ["D-2"]
 assert mod.sync(con, repo) == "fresh"
 assert not mod.is_memory(con)
-loaded = [m for m in sys.modules if m.startswith("research_kit.scripts.ledger")]
+loaded = [m for m in sys.modules if m.startswith("research_kit.scripts.ledger.")]
 assert not loaded, loaded
 print("fresh ok")
 """

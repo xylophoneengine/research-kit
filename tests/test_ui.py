@@ -299,12 +299,12 @@ def test_ui_uses_public_core_names() -> None:
     private _queue and _forecast); ui.py names no underscore name of the core,
     except the git runners the diff route reuses (D-159; public names: DB-105)."""
     src: str = Path(ui.__file__).read_text(encoding="utf-8")
-    allowed: set[str] = {"git._git", "git._git_skip"}
+    allowed: set[str] = {"ledger.git._git", "ledger.git._git_skip"}
     kit: str = "|".join(  # the names ui.py has for modules of the core
         n for n, m in vars(ui).items()
         if isinstance(m, ModuleType) and m.__name__.startswith("research_kit.")
     )
-    used: list[str] = re.findall(rf"\b(?:{kit})\._\w+", src)
+    used: list[str] = re.findall(rf"\b(?:{kit})\.(?:\w+\.)?_\w+", src)
     assert used, "control: the pattern finds the two git runners"
     private: list[str] = [n for n in used if n not in allowed]
     assert private == [], private

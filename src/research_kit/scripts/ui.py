@@ -63,9 +63,7 @@ if not __package__:
     _kit.__path__ = [str(Path(__file__).resolve().parents[1])]
     sys.modules.setdefault("research_kit", _kit)
 
-from research_kit.scripts import notes
-from research_kit.scripts.ledger import git, model, rules, store, views
-from research_kit.scripts.ledger import status as ledger_status
+from research_kit.scripts import ledger, notes
 
 DIST: Path = Path(__file__).resolve().parent.parent / "ui" / "dist"
 # One <port>.json per running viewer, for --status and --statusline.
@@ -150,8 +148,8 @@ def _read(
     repo: Path,
 ) -> tuple[list[tuple[int, dict[str, object]]], dict[str, Any]]:
     """Events and folded state (values are model.Entry)."""
-    events: list[tuple[int, dict[str, object]]] = store.read_events(repo)
-    return events, model.fold(events)
+    events: list[tuple[int, dict[str, object]]] = ledger.store.read_events(repo)
+    return events, ledger.model.fold(events)
 
 
 def _meta(ev: dict[str, object]) -> dict[str, object]:
@@ -171,7 +169,7 @@ def payload(repo: Path) -> dict[str, object]:
     the plan (planned stage ids in queue order, `~NN` forecast), both from the kit."""
     try:
         events, state = _read(repo)
-    except model.LedgerError:
+    except ledger.model.LedgerError:
         # ponytail: a reader can catch a half-written last line; one retry, no
         # shared lock with writers. Add a lock if retries show up as 500s.
         time.sleep(0.05)
@@ -179,7 +177,7 @@ def payload(repo: Path) -> dict[str, object]:
     return {
         "repo": str(repo),  # first key on purpose: the port probe reads a prefix
         # shown: the status to display (D-56); the shape is the core's (DB-119)
-        "entries": [views.entry_json(state, e) for e in state.values()],
+        "entries": [ledger.views.entry_json(state, e) for e in state.values()],
         "events": [
             {
                 "line": n,
@@ -188,10 +186,10 @@ def payload(repo: Path) -> dict[str, object]:
             }
             for n, ev in events
         ],
-        "types": model.known_types(repo),
+        "types": ledger.model.known_types(repo),
         "plan": {
-            "queue": [e.id for e in ledger_status.plan_queue(state)],
-            "forecast": ledger_status.plan_forecast(state),
+            "queue": [e.id for e in ledger.status.plan_queue(state)],
+            "forecast": ledger.status.plan_forecast(state),
         },
     }
 
@@ -213,7 +211,7 @@ def head(repo: Path) -> dict[str, str]:
     """GET /api/head (B1): a few stat calls the open viewer polls, so it fetches
     /api/ledger or /api/notes again only when what they read has changed."""
     kinds: Path = repo / "pm" / "kinds"
-    lp: list[Path] = [repo / model.LEDGER_REL]
+    lp: list[Path] = [repo / ledger.model.LEDGER_REL]
     lp += sorted(kinds.glob("*.md")) if kinds.is_dir() else []
     return {
         "ledger": _stamp(lp),
@@ -250,7 +248,7 @@ def _story_data(repo: Path, query: str) -> tuple[int, dict[str, Any]]:
         try:
             data = story.build(con, stage, since, repo=repo, visit=visit, had=had)
             break
-        except model.LedgerError:
+        except ledger.model.LedgerError:
             if attempt:
                 raise
             time.sleep(0.05)  # a half-written last line, as in payload()
@@ -504,10 +502,10 @@ def _not_on_base(repo: Path, commits: list[str]) -> set[str]:
     """Those of `commits` that the base branch does not have; none when git cannot
     tell (no such branch here, an unreadable config)."""
     try:
-        base: str = str(rules.read_config(repo).get("base", "main"))
-    except model.LedgerError:
+        base: str = str(ledger.rules.read_config(repo).get("base", "main"))
+    except ledger.model.LedgerError:
         return set()
-    r = git._git(repo, [
+    r = ledger.git._git(repo, [
         "log", "--no-show-signature", "--format=%H", *commits, f"^{base}", "--",
     ]) if commits else None  # fmt: skip
     if r is None or r.returncode != 0:
@@ -536,7 +534,7 @@ def _held_later(
             for later in holders[change] if commit in old else ():
                 pair: tuple[str, str] = (commit, later)
                 if later not in after[commit] and pair not in apart:
-                    r = git._git(repo, [
+                    r = ledger.git._git(repo, [
                         "log", "--no-show-signature", "--left-right", "--format=%m",
                         f"{commit}...{later}", "--",
                     ])  # fmt: skip
@@ -559,13 +557,13 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
     if len(ids) != 1 or not re.fullmatch(r"[A-Z]+-[0-9]+", ids[0]):
         return 400, {"error": "expected one entry id"}
     entry_id: str = ids[0]
-    entry: model.Entry | None = store.load(repo).get(entry_id)
+    entry: ledger.model.Entry | None = ledger.store.load(repo).get(entry_id)
     if entry is None:
         return 404, {"error": f"no such entry {entry_id}"}
 
     files: list[dict[str, object]] = []
     missing: list[str] = []
-    note: str = git._git_skip(repo)
+    note: str = ledger.git._git_skip(repo)
     data: dict[str, object] = {
         "id": entry_id, "source": "none", "files": files, "missing": missing,
         "note": note,
@@ -598,7 +596,7 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
         done: list[tuple[str, list[bytes]]] = []  # commit, change of each block
         blocks: list[list[dict[str, object]]] = []
         for commit in entry.commits:
-            if not git.HASH_RE.fullmatch(commit):
+            if not ledger.git.HASH_RE.fullmatch(commit):
                 missing.append(commit)
                 continue
             selected: list[dict[str, object]] = [
@@ -611,7 +609,7 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
                 "show", "--format=", "--patch", "--diff-merges=first-parent",
                 *DIFF_OPTIONS, commit, "--", *paths,
             ]
-            result = git._git(repo, args)
+            result = ledger.git._git(repo, args)
             if result is None or result.returncode != 0:
                 missing.append(commit)
             else:
@@ -640,17 +638,17 @@ def _diff_payload(repo: Path, query: str) -> tuple[int, dict[str, object]]:
         branch: str = entry.branch
         ref: str = f"refs/heads/{branch}"
         exists = (
-            git._git(repo, ["rev-parse", "--verify", "--quiet", ref])
-            if rules.GITNAME_RE.fullmatch(branch) else None
+            ledger.git._git(repo, ["rev-parse", "--verify", "--quiet", ref])
+            if ledger.rules.GITNAME_RE.fullmatch(branch) else None
         )
         if exists is None or exists.returncode != 0:
             data["note"] = f"branch {branch} not found"
             return 200, data
-        base: str = str(rules.read_config(repo).get("base", "main"))
+        base: str = str(ledger.rules.read_config(repo).get("base", "main"))
         data["source"] = "branch"
         paths = _diff_paths(entry.files, skipped)
         if paths or not entry.files:
-            result = git._git(
+            result = ledger.git._git(
                 repo, ["diff", *DIFF_OPTIONS, f"{base}...{ref}", "--", *paths]
             )
             if result is None or result.returncode != 0:  # DB-108 F3
@@ -755,7 +753,7 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
                         code, data = _find_data(repo, query)
                     else:
                         code, data = 200, payload(repo)
-                except model.LedgerError as e:
+                except ledger.model.LedgerError as e:
                     self._json(500, {"error": str(e)})
                     return
                 except Exception as e:  # e.g. a non-UTF-8 pm/kinds file
@@ -860,7 +858,7 @@ def make_handler(repo: Path, dist: Path) -> type[BaseHTTPRequestHandler]:
             except notes.StoreError as e:  # R8: a store that does not parse
                 self._json(500, {"error": str(e)})
                 return
-            except model.LedgerError as e:  # a refused value
+            except ledger.model.LedgerError as e:  # a refused value
                 self._json(400, {"error": str(e)})
                 return
             except Exception as e:  # e.g. pm/ not writable
@@ -1176,7 +1174,7 @@ def _statusline(repo_arg: Path | None) -> int:
     text, exit 0 always."""
     try:
         start: Path = repo_arg or _stdin_dir() or Path.cwd()
-        repo: Path = model.find_repo(start, explicit=repo_arg is not None)
+        repo: Path = ledger.model.find_repo(start, explicit=repo_arg is not None)
         # ponytail: pid alive only, so a reused pid could show a stale port;
         # `--status` does the real check.
         ports: list[int] = [
@@ -1224,11 +1222,11 @@ def main(argv: list[str]) -> int:
         return _statusline(a.repo)
     try:
         repo: Path = (
-            model.find_repo(a.repo, explicit=True)
+            ledger.model.find_repo(a.repo, explicit=True)
             if a.repo
-            else model.find_repo(Path.cwd())
+            else ledger.model.find_repo(Path.cwd())
         )
-    except model.LedgerError as e:
+    except ledger.model.LedgerError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     if not (DIST / "index.html").is_file():

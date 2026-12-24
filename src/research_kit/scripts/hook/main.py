@@ -61,9 +61,7 @@ if not __package__:
     _kit.__path__ = [str(Path(__file__).resolve().parents[2])]
     sys.modules.setdefault("research_kit", _kit)
 
-from research_kit.scripts.hook import base, delete, files, vibe
-from research_kit.scripts.hook import session as hook_session
-from research_kit.scripts.hook import shell as hook_shell
+from research_kit.scripts import hook
 
 
 def _vibe_main(event: str) -> int:
@@ -73,36 +71,38 @@ def _vibe_main(event: str) -> int:
     output": {"additional_context"}, "system_message"}, each when there is one. A
     prompt after a compaction gets the state file and the compaction text first. Input
     that is no JSON object: no opinion. A crash prints nothing: the launcher refuses."""
-    raw: dict[str, object] | None = base._stdin_json()
+    raw: dict[str, object] | None = hook.base._stdin_json()
     if raw is None:
         return 0
-    data: dict[str, object] = vibe._vibe_in(raw)
-    base._GIVEN[:] = [data]
-    sid: str = base._field(data, "session_id")
+    data: dict[str, object] = hook.vibe._vibe_in(raw)
+    hook.base._GIVEN[:] = [data]
+    sid: str = hook.base._field(data, "session_id")
     lead: str = (
-        base._field(data, "parent_session_id") if base._field(data, "agent_id") else sid
+        hook.base._field(data, "parent_session_id")
+        if hook.base._field(data, "agent_id")
+        else sid
     )
     if lead.startswith("child-"):  # a worker's worker: its lead is not named here
         lead = ""
     given: str = os.environ.get("RK_SESSION_ID", "").strip()  # rk in Vibe's shell too
     # what the shell Vibe was started from left is no session or project of ours, for
     # the handlers and for each rk they run
-    for var in (*base.SID_CHAIN, "CLAUDE_PROJECT_DIR"):
+    for var in (*hook.base.SID_CHAIN, "CLAUDE_PROJECT_DIR"):
         os.environ.pop(var, None)
     if lead:
         os.environ["RK_SESSION_ID"] = lead
     if event == "start":
         # before the record: an old one of this process is written anew
-        vibe._vibe_prune()
-    kept: bool = vibe._vibe_record(data, lead)
+        hook.vibe._vibe_prune()
+    kept: bool = hook.vibe._vibe_record(data, lead)
     events: list[str] = [event]
     if event == "start":
         # says nothing: the next prompt does (D-524)
-        vibe._vibe_compacted(data, start=True)
-    elif event == "prompt" and vibe._vibe_compacted(data):
+        hook.vibe._vibe_compacted(data, start=True)
+    elif event == "prompt" and hook.vibe._vibe_compacted(data):
         events = ["pre-compact", "post-compact", "prompt"]
     elif event == "pre-tool":
-        tool: str = vibe.VIBE_TOOLS.get(base._field(raw, "tool_name"), "")
+        tool: str = hook.vibe.VIBE_TOOLS.get(hook.base._field(raw, "tool_name"), "")
         # a question is stopped only when a search in Vibe's shell counts for this
         # session: rk there takes an RK_SESSION_ID, else the record (`_counts_for`)
         if not tool or (
@@ -114,7 +114,7 @@ def _vibe_main(event: str) -> int:
         buf: io.StringIO = io.StringIO()
         with contextlib.redirect_stdout(buf):
             _dispatch(e)
-        found.append(vibe._vibe_texts(buf.getvalue()))
+        found.append(hook.vibe._vibe_texts(buf.getvalue()))
     reason, context, message = (
         "\n".join(x for x in part if x) for part in zip(*found)
     )
@@ -126,7 +126,7 @@ def _vibe_main(event: str) -> int:
         if context:
             out["hook_specific_output"] = {"additional_context": context}
         if event == "start" and context and not message:  # the visible sign (W2)
-            name: str = f"research-kit {base._plugin_version()}".rstrip()
+            name: str = f"research-kit {hook.base._plugin_version()}".rstrip()
             message = f"{name}: session start block loaded"
         if message:
             out["system_message"] = message
@@ -177,11 +177,11 @@ def main(argv: list[str]) -> int:
     run); our JSON output starts with `{` and passes untouched. `rk hook <event> vibe`
     is Mistral Vibe's call (K2), the only one with a second word; under RK_HARNESS=vibe
     a call without it exits 2 as well."""
-    base._START[:] = [time.monotonic()]  # HOOK_BUDGET counts from here
-    base._ANSWERED[0] = False
+    hook.base._START[:] = [time.monotonic()]  # HOOK_BUDGET counts from here
+    hook.base._ANSWERED[0] = False
     _utf8_stdio()
     run: Callable[[str], int] = _dispatch
-    event: str = argv[0] if len(argv) == 1 and not base._vibe() else ""
+    event: str = argv[0] if len(argv) == 1 and not hook.base._vibe() else ""
     if argv[1:] == ["vibe"] and argv[0] in EVENTS:
         os.environ["RK_HARNESS"] = "vibe"
         run, event = _vibe_main, argv[0]
@@ -193,7 +193,7 @@ def main(argv: list[str]) -> int:
         return _crashed(e, event)
     out: str = buf.getvalue()
     sys.stdout.write(
-        "# " + out if base._codex() and out.lstrip().startswith("[") else out
+        "# " + out if hook.base._codex() and out.lstrip().startswith("[") else out
     )
     return rc
 
@@ -239,27 +239,33 @@ def _stays_refused() -> bool:
     one the guard had already answered, a command with one of CRASH_WORDS,
     an edit of a file only rk writes, and one whose input could not be read. Every other
     call of the user or lead goes through, a team brief too."""
-    data: list[dict[str, object]] = base._GIVEN if base._vibe() else base._INPUT
-    if not data or base._ANSWERED[0] or base._teammate(data[0]):
+    data: list[dict[str, object]] = (
+        hook.base._GIVEN if hook.base._vibe() else hook.base._INPUT
+    )
+    if not data or hook.base._ANSWERED[0] or hook.base._teammate(data[0]):
         return True
-    tool: str = base._field(data[0], "tool_name")
-    if tool in LEDGER_TOOLS or tool in files.CODEX_TEAM_TOOLS:
-        path: str = base._file_path(data[0])
+    tool: str = hook.base._field(data[0], "tool_name")
+    if tool in LEDGER_TOOLS or tool in hook.files.CODEX_TEAM_TOOLS:
+        path: str = hook.base._file_path(data[0])
         return bool(
-            base.guarded_file(path) or base.guarded_file(os.path.realpath(path))
+            hook.base.guarded_file(path)
+            or hook.base.guarded_file(os.path.realpath(path))
         )
-    if files.AUTOMATION_RE.fullmatch(tool) or base._field(
+    if hook.files.AUTOMATION_RE.fullmatch(tool) or hook.base._field(
         data[0], "tool_input", "bytesBase64"
     ):
         return True  # it runs later, or cannot be read
-    text: str = "\n".join([tool, *base._strings(data[0].get("tool_input"))])
+    text: str = "\n".join([tool, *hook.base._strings(data[0].get("tool_input"))])
     if tool in ("apply_patch", "patch"):  # its headers, not the lines it writes
-        text = "\n".join(" ".join(head) for head in files.PATCH_HEAD_RE.findall(text))
+        text = "\n".join(
+            " ".join(head) for head in hook.files.PATCH_HEAD_RE.findall(text)
+        )
     bare: str = re.sub(r"\\\n|[\\'\"`]", "", text)  # r''m and r\m run rm
     return any(
         CRASH_WORDS.search(t)
         or any(
-            hook_shell._hit(a, t) and hook_shell._hit(b, t) for a, b in delete.PS_PAIRS
+            hook.shell._hit(a, t) and hook.shell._hit(b, t)
+            for a, b in hook.delete.PS_PAIRS
         )
         for t in (text, bare)
     )
@@ -268,37 +274,37 @@ def _stays_refused() -> bool:
 def _pre_tool(data: dict[str, object] | None) -> int:
     if (
         data is not None
-        and (base._opencode() or base._vibe())
-        and base._field(data, "agent_id")
+        and (hook.base._opencode() or hook.base._vibe())
+        and hook.base._field(data, "agent_id")
     ):
         # a child's first call
-        hook_session._note_session(data, teammate=True, once=True)
-    tool: str = base._field(data, "tool_name") if data is not None else ""
+        hook.session._note_session(data, teammate=True, once=True)
+    tool: str = hook.base._field(data, "tool_name") if data is not None else ""
     # C16: no prompt inside opencode's Code Mode, so every ask there is a deny
-    base._NO_PROMPT[0] = (
-        base._opencode() and data is not None and data.get("codemode") is True
+    hook.base._NO_PROMPT[0] = (
+        hook.base._opencode() and data is not None and data.get("codemode") is True
     )
-    if base._NO_PROMPT[0] and (
-        tool == "opencode_worktree_remove" or files.AUTOMATION_RE.fullmatch(tool)
+    if hook.base._NO_PROMPT[0] and (
+        tool == "opencode_worktree_remove" or hook.files.AUTOMATION_RE.fullmatch(tool)
     ):
-        return files.opencode_codemode_guard(data)
+        return hook.files.opencode_codemode_guard(data)
     if tool in LEDGER_TOOLS:
-        return files.ledger_guard(data)
-    if tool == "process.write" and data is not None and base._vibe():
-        return vibe._vibe_write_guard(data)
+        return hook.files.ledger_guard(data)
+    if tool == "process.write" and data is not None and hook.base._vibe():
+        return hook.vibe._vibe_write_guard(data)
     if tool == "apply_patch":
-        return files.guard_patch(data)
+        return hook.files.guard_patch(data)
     if tool == "patch":
-        return files.opencode_patch_guard(data)
-    if tool in files.CODEX_TEAM_TOOLS:
-        return files.codex_team_guard(data)
-    return files.guard_delete(data) if tool in SHELL_TOOLS else 0
+        return hook.files.opencode_patch_guard(data)
+    if tool in hook.files.CODEX_TEAM_TOOLS:
+        return hook.files.codex_team_guard(data)
+    return hook.files.guard_delete(data) if tool in SHELL_TOOLS else 0
 
 
 def _dispatch(event: str) -> int:
     if event == "pre-tool":
-        data: dict[str, object] | None = base._stdin_json()
-        mark: Path | None = None if data is None else hook_session._mark_path(data)
+        data: dict[str, object] | None = hook.base._stdin_json()
+        mark: Path | None = None if data is None else hook.session._mark_path(data)
         # no mark (one stat): the guards print as ever
         if data is None or mark is None or not os.path.exists(mark):
             return _pre_tool(data)
@@ -309,14 +315,14 @@ def _dispatch(event: str) -> int:
                 rc = _pre_tool(data)
         finally:  # a guard that ends early keeps its answer
             out: str = buf.getvalue()
-            sys.stdout.write(hook_session._with_mark(out, data) if rc == 0 else out)
+            sys.stdout.write(hook.session._with_mark(out, data) if rc == 0 else out)
         return rc
     if event in HANDOFF_EVENTS:
-        return hook_session.handoff(HANDOFF_EVENTS[event])
+        return hook.session.handoff(HANDOFF_EVENTS[event])
     if event == "prompt":
-        return hook_session.prompt()
+        return hook.session.prompt()
     if event in TEAMMATE_EVENTS:  # no output: the record only
-        hook_session._note_session(base._hook_input(), teammate=True)
+        hook.session._note_session(hook.base._hook_input(), teammate=True)
         return 0
     print("usage: rk hook " + "|".join(EVENTS) + " [vibe]", file=sys.stderr)
     return 2

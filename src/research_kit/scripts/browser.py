@@ -38,9 +38,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from research_kit.scripts import sandbox
-from research_kit.scripts.hook import team as hook_team
-from research_kit.scripts.ledger import model, rules, store
+from research_kit.scripts import hook, ledger, sandbox
 
 TIMEOUT: int = 60  # seconds for one call of Orca
 VERBS: dict[str, str] = {
@@ -174,18 +172,18 @@ def _change_tabs(repo: Path) -> Iterator[Tabs]:
     path: Path = repo / TABS_REL
     path.parent.mkdir(exist_ok=True)
     ignore: Path = path.parent / ".gitignore"
-    if not ignore.is_file():  # as hook_session._note_session: never in git
+    if not ignore.is_file():  # as hook.session._note_session: never in git
         ignore.write_text("*\n", encoding="utf-8")
     with open(path.with_suffix(".lock"), "ab+") as fh:
-        store._lock(fh, TABS_REL)
+        ledger.store._lock(fh, TABS_REL)
         try:
             tabs: Tabs = _read_tabs(repo)
             yield tabs
             tmp: Path = path.with_suffix(".tmp")
             tmp.write_text(json.dumps(tabs, indent=1), encoding="utf-8")
-            model.replace_file(tmp, path)
+            ledger.model.replace_file(tmp, path)
         finally:
-            store._unlock(fh)
+            ledger.store._unlock(fh)
 
 
 # ---- rule 2: who may ----------------------------------------------------------------
@@ -195,7 +193,7 @@ def _check_who(repo: Path, who: str) -> None:
     if who != "lead" and not any(
         e.type == "task" and e.status == "running" and e.owner == who
         and BROWSER_YES.search(e.note)
-        for e in store.load(repo).values()
+        for e in ledger.store.load(repo).values()
     ):
         raise sandbox.Refused(
             f"{who} has no running task with `BROWSER: yes` in its note: ask the lead"
@@ -247,7 +245,7 @@ def _new_file(path: str, repo: Path) -> Path:
 def _read_only(repo: Path) -> list[str]:
     """READ_ONLY and the hosts of "browser_read_only". An entry that is no host is an
     error: read as nothing, it would open the site it was meant for."""
-    given: object = rules.read_config(repo).get("browser_read_only", [])
+    given: object = ledger.rules.read_config(repo).get("browser_read_only", [])
     hosts: list[str] = [
         _host(x if "//" in x else f"https://{x}") if isinstance(x, str) else ""
         for x in (given if isinstance(given, list) else [""])
@@ -495,7 +493,7 @@ def _run(words: list[str], names: list[str]) -> None:
     if len(names) > 1 or "" in names:
         raise sandbox.Refused("--who takes one name, once")
     who: str = names[0] if names else "lead"
-    repo: Path = model.find_repo(Path.cwd())
+    repo: Path = ledger.model.find_repo(Path.cwd())
     _check_who(repo, who)
     verb, *rest = words
     if verb == "open":
@@ -524,14 +522,14 @@ def _run(words: list[str], names: list[str]) -> None:
 
 def main(argv: list[str]) -> int:
     """`rk browser <argv>`: exit 0, or 1 with one line on stderr."""
-    names, words = hook_team._split_who(argv)
+    names, words = hook.team._split_who(argv)
     if words in (["-h"], ["--help"]):
         print("usage: rk browser VERB ... [--who NAME]   (rk guide browser)")
         print("\n".join(f"  {v} {args}".rstrip() for v, args in VERBS.items()))
         return 0
     try:
         _run(words, names)
-    except (sandbox.Refused, model.LedgerError, OSError) as e:
+    except (sandbox.Refused, ledger.model.LedgerError, OSError) as e:
         print(f"rk browser: {_line(e)}", file=sys.stderr)
         return 1
     return 0

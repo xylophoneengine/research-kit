@@ -9,8 +9,7 @@ import fnmatch
 import os
 import re
 
-from research_kit.scripts.hook import base
-from research_kit.scripts.hook import shell as hook_shell
+from research_kit.scripts import hook
 
 # the waste.sh read rule (P9, DB-159): commands that only read, with any options
 READERS: frozenset[str] = frozenset(
@@ -229,7 +228,7 @@ def _wild(word: str) -> bool:
     """A masked word bash or zsh would still expand: $, a glob, a brace list, a
     leading ~ or = (zsh: =cmd is a path from PATH)."""
     return (
-        any(c in word for c in "$*?[" + hook_shell.SUB) or word[:1] == "~"
+        any(c in word for c in "$*?[" + hook.shell.SUB) or word[:1] == "~"
         or bool(re.match(r"=[\w./-]", word))
         or ("{" in word and ("," in word or ".." in word))
     )
@@ -240,7 +239,7 @@ def _temp(word: str, repo: str) -> bool:
     a temp folder (/tmp, /private/tmp, /var/folders, $TMPDIR, %TEMP%) after resolving
     links, and not inside the repo."""
     p: str = word.translate(UNLIT)
-    if _wild(word) or ".." in p or not hook_shell._absolute(p):
+    if _wild(word) or ".." in p or not hook.shell._absolute(p):
         return False
     return not _inside(p, repo) and _in_temp(p)
 
@@ -248,7 +247,7 @@ def _temp(word: str, repo: str) -> bool:
 def _in_temp(path: str) -> bool:
     """`path` resolves to a temp folder or below it (/tmp, /private/tmp,
     /var/folders, $TMPDIR, %TEMP%, %TMP%)."""
-    real: str = os.path.realpath(base._drive(path)) + os.sep
+    real: str = os.path.realpath(hook.base._drive(path)) + os.sep
     return any(
         real.startswith(os.path.realpath(r).rstrip(os.sep) + os.sep)
         for r in ("/tmp", "/private/tmp", "/var/folders", os.environ.get("TMPDIR"),
@@ -300,7 +299,7 @@ def _plain_vars(cmd: str) -> bool:
             elif cmd[i + 1:i + 2] not in ("", " ", "\t", "\n", '"', "/", ".", ",", ";",
                                           "|", "&", ")", "%"):
                 return False
-        word = not q and c in " \t\n" + hook_shell.SEPS
+        word = not q and c in " \t\n" + hook.shell.SEPS
         i += 1
     return True
 
@@ -377,7 +376,7 @@ def _git_listing(more: list[str], flags: set[str], vals: set[str]) -> bool:
 def _inside(path: str, repo: str) -> bool:
     """`path` resolves to the repo folder or below it."""
     root: str = os.path.realpath(repo).rstrip(os.sep) + os.sep
-    return (os.path.realpath(base._drive(path)) + os.sep).startswith(root)
+    return (os.path.realpath(hook.base._drive(path)) + os.sep).startswith(root)
 
 
 def _team_git(a: list[str], repo: str, cwd: str) -> bool:
@@ -389,13 +388,13 @@ def _team_git(a: list[str], repo: str, cwd: str) -> bool:
     dirs: list[str] = [cwd]
     while a[i:i + 1] in (["-C"], ["--no-pager"]):
         if a[i] == "-C" and a[i + 1:]:
-            dirs.append(os.path.join(dirs[-1], base._drive(a[i + 1])))
+            dirs.append(os.path.join(dirs[-1], hook.base._drive(a[i + 1])))
         i += 2 if a[i] == "-C" else 1
     if i >= len(a) or not all(_inside(d, repo) or not _in_temp(d) for d in dirs):
         return False
     sub: str = a[i]
     more: list[str] = a[i + 1:]
-    if any(x.startswith("-O") or hook_shell._long(x, GIT_NEVER) for x in more):
+    if any(x.startswith("-O") or hook.shell._long(x, GIT_NEVER) for x in more):
         return False
     if sub in GIT_READ:
         return True
@@ -440,7 +439,7 @@ def _team_b(w: list[str], repo: str, cwd: str) -> bool:
         for x in a:
             if x == "--":
                 break
-            if x[:2] == "--" and hook_shell._long(
+            if x[:2] == "--" and hook.shell._long(
                 x, ("--output", "--compress-program", "--temporary-directory")
             ):
                 return False
@@ -465,7 +464,7 @@ def _team_b(w: list[str], repo: str, cwd: str) -> bool:
         return ops <= 1 and "--" not in a
     if n == "file":  # not -C (writes a .mgc), not -z / -Z (may run a decompressor)
         return not any(
-            hook_shell._long(x, ("--compile", "--uncompress", "--uncompress-noreport"))
+            hook.shell._long(x, ("--compile", "--uncompress", "--uncompress-noreport"))
             or (x[:1] == "-" and x[:2] != "--" and any(ch in "CzZ" for ch in x))
             for x in a
         )
@@ -506,7 +505,7 @@ def _team_c(w: list[str], m: list[str], repo: str, cwd: str, cd: bool) -> bool:
     end: bool = False
     for x, mx in zip(w[1:], m[1:]):
         if end or x[:1] != "-" or x == "-":
-            ops.append(base._drive(mx))
+            ops.append(hook.base._drive(mx))
         elif x == "--":
             end = True
         else:
@@ -545,7 +544,7 @@ def _team_c(w: list[str], m: list[str], repo: str, cwd: str, cd: bool) -> bool:
     if not any(x in ("-R", "-r", "--recursive") or (
             x[:2] != "--" and any(ch in "Rr" for ch in x)) for x in opts):
         return True
-    if cd and not all(hook_shell._absolute(s.translate(UNLIT)) for s in ops[:-1]):
+    if cd and not all(hook.shell._absolute(s.translate(UNLIT)) for s in ops[:-1]):
         return False
     srcs: list[str] = [os.path.join(cwd, s.translate(UNLIT)) for s in ops[:-1]]
     hl: list[str] = [
@@ -578,14 +577,14 @@ def _team_why(cmd: str, repo: str, cwd: str) -> str:
     or temp-folder script (D-292) alone or piped into read-only filters (D-546);
     else the part of the line where it left the rule, for _team_text."""
     try:
-        lx: hook_shell._Lexer = hook_shell._Lexer(cmd, False, [0])
+        lx: hook.shell._Lexer = hook.shell._Lexer(cmd, False, [0])
         top, subs = lx.run()
-        toks: list[tuple[bool, str]] = hook_shell._words(_mask(top))
-    except hook_shell._Unreadable:
+        toks: list[tuple[bool, str]] = hook.shell._words(_mask(top))
+    except hook.shell._Unreadable:
         return "a part the guard cannot read"
     if subs:
         return _team_mark(cmd, ("$(", "`", "<(", ">("))
-    pipes: list[list[hook_shell._Cmd]] = hook_shell._pipelines(toks, lx.docs)
+    pipes: list[list[hook.shell._Cmd]] = hook.shell._pipelines(toks, lx.docs)
     piped: str | None = _team_piped(toks, pipes, lx.docs, repo, cwd)
     if piped == "":
         return ""
@@ -610,7 +609,7 @@ def _team_cut(words: list[str]) -> str:
     return f"`{text if len(text) <= 60 else text[:57] + '...'}`"
 
 
-def _team_piped(toks: list[tuple[bool, str]], pipes: list[list[hook_shell._Cmd]],
+def _team_piped(toks: list[tuple[bool, str]], pipes: list[list[hook.shell._Cmd]],
                 docs: list[str], repo: str, cwd: str) -> str | None:
     """None when the line does not start with a D-292 form (_team_pass); '' when it
     is that command alone (as before, a VAR= prefix included) or, with no VAR=
@@ -618,11 +617,11 @@ def _team_piped(toks: list[tuple[bool, str]], pipes: list[list[hook_shell._Cmd]]
     first part after it that breaks this."""
     if not pipes or not _team_pass(pipes[0][0].words, repo):
         return None
-    head: hook_shell._Cmd = pipes[0][0]
-    name: str = next(x for x in head.words if not hook_shell.ASSIGN.match(x)).translate(
+    head: hook.shell._Cmd = pipes[0][0]
+    name: str = next(x for x in head.words if not hook.shell.ASSIGN.match(x)).translate(
         UNLIT
     )
-    after: str = f"after `{hook_shell._name(name, False)}`"
+    after: str = f"after `{hook.shell._name(name, False)}`"
     only: str = "(only a pipe into " + ", ".join(sorted(TEAM_FILTERS)) + " may follow)"
     if not any(o for o, _ in toks) and not docs and len(pipes[0]) == 1:
         return ""
@@ -632,7 +631,7 @@ def _team_piped(toks: list[tuple[bool, str]], pipes: list[list[hook_shell._Cmd]]
         nxt: str = toks[k + 1][1] if k + 1 < len(toks) and not toks[k + 1][0] else ""
         if op and not (t in ("|", "|&") or (t == ">&" and nxt in ("1", "2"))):
             return f"`{t}` {after} {only}"
-    if hook_shell.ASSIGN.match(head.words[0]):
+    if hook.shell.ASSIGN.match(head.words[0]):
         return f"`{head.words[0].translate(UNLIT)}` (a VAR= word before a pipe)"
     for c in pipes[0][1:]:
         m: list[str] = c.words
@@ -650,7 +649,7 @@ def _team_piped(toks: list[tuple[bool, str]], pipes: list[list[hook_shell._Cmd]]
 
 
 def _team_fail(cmd: str, repo: str, cwd: str, toks: list[tuple[bool, str]],
-               pipes: list[list[hook_shell._Cmd]]) -> str:
+               pipes: list[list[hook.shell._Cmd]]) -> str:
     """I8: '' when the line (lexed `toks`, its `pipes` of simple commands, masked)
     only reads or writes only under a temp folder, read as bash or zsh; else the
     first part that breaks it."""
@@ -677,7 +676,7 @@ def _team_fail(cmd: str, repo: str, cwd: str, toks: list[tuple[bool, str]],
                         "folder)")
             return f"`{t} {nxt.translate(UNLIT)}`" if "<" in t else f"`{t}`"
     # (pipeline, command, words)
-    rows: list[tuple[int, hook_shell._Cmd, list[str]]] = []
+    rows: list[tuple[int, hook.shell._Cmd, list[str]]] = []
     loop: bool = False
     for p, pipe in enumerate(pipes):
         for c in pipe:
@@ -699,7 +698,7 @@ def _team_fail(cmd: str, repo: str, cwd: str, toks: list[tuple[bool, str]],
             continue
         if m[0] != "[" and _wild(m[0]):
             return f"`{w[0]}` (a command name the shell expands)"
-        if hook_shell.ASSIGN.match(m[0]):
+        if hook.shell.ASSIGN.match(m[0]):
             return f"{_team_cut(w[:1])} (a VAR= word)"
         if "/" in n:
             return f"{_team_cut(w[:1])} (a command named by its path)"
@@ -743,8 +742,8 @@ def _team_xargs(w: list[str], m: list[str]) -> bool:
         i += 1
         if o == "--":
             break
-        more, sure = hook_shell._option(
-            o, hook_shell.WRAPPERS["xargs"], hook_shell.FLAGS["xargs"]
+        more, sure = hook.shell._option(
+            o, hook.shell.WRAPPERS["xargs"], hook.shell.FLAGS["xargs"]
         )
         if not sure:
             return False
@@ -781,12 +780,12 @@ def _team_pass(m: list[str], repo: str) -> bool:
     shell does not expand. rk browser only with one --who that is not the lead's, no
     word expanded: without it the command takes the caller for the lead (D-711)."""
     assigned: bool = False
-    while m and hook_shell.ASSIGN.match(m[0]):
+    while m and hook.shell.ASSIGN.match(m[0]):
         m = m[1:]
         assigned = True
     if not m or _wild(m[0]):
         return False
-    n: str = hook_shell._name(m[0].translate(UNLIT), False)
+    n: str = hook.shell._name(m[0].translate(UNLIT), False)
     a: list[str] = m[1:]
     if n == "rk" and a[:1] == ["run"]:
         end: int = a.index("--") if "--" in a else len(a)
@@ -801,7 +800,7 @@ def _team_pass(m: list[str], repo: str) -> bool:
     if n == "npm":
         return a[:1] == ["test"]
     i: int = 0
-    if hook_shell.PY.fullmatch(n):
+    if hook.shell.PY.fullmatch(n):
         while i < len(a) and re.fullmatch(r"-[IB]+", a[i]):
             i += 1
         if a[i:i + 2] in (["-m", "pytest"], ["-m", "unittest"]):

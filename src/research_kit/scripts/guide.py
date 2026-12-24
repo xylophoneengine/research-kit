@@ -19,8 +19,7 @@ from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import cast
 
-from research_kit.scripts import caps
-from research_kit.scripts.ledger import rules
+from research_kit.scripts import caps, hook, ledger
 
 GUIDES: Path = Path(__file__).resolve().parents[1] / "guides"
 LIMIT: int = 20_000  # bytes per topic and harness (m9: Claude Code cuts at 30,000)
@@ -43,9 +42,7 @@ def _slot(name: str, verbs: dict[str, dict[str, str]]) -> str:
     if not name.startswith("PATH:"):
         return verbs[name]["form"]
     # here: a large file for one topic
-    from research_kit.scripts.hook import base
-
-    path: str = base.shipped(name[5:])
+    path: str = hook.base.shipped(name[5:])
     if not Path(path).is_file():
         raise ValueError(f"{{{{{name}}}}}: the package ships no {name[5:]}")
     return shlex.quote(path)  # quoted as the delete refusal quotes it
@@ -92,7 +89,7 @@ def select_setup(text: str, values: dict[str, str]) -> str:
     """`text` with the `rk:when` parts of a repo with these `rules.core_values`: a
     part stays when, on each axis it names, the repo's value is among the names; a
     value rk does not know ("") keeps every part of its axis."""
-    axes: dict[str, tuple[str, ...]] = rules.CORE_AXES
+    axes: dict[str, tuple[str, ...]] = ledger.rules.CORE_AXES
 
     def keep(names: list[str]) -> bool:
         return all(
