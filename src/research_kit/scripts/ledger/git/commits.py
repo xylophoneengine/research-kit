@@ -818,14 +818,15 @@ def _patch_ids(repo: Path, *hashes: str) -> dict[str, str]:
     """Commit -> the fingerprint of its change: the first 16 digits of `git patch-id
     --stable`. It is compared with one from another computer, so the options fix what
     settings of the user change in a diff (none exists for core.quotePath and
-    diff.suppressBlankEmpty: they must be the same on both)."""
+    diff.suppressBlankEmpty: they must be the same on both). The hashes go to git's
+    stdin: Windows takes 32,767 characters on a command line, about 780 of them."""
     diff: subprocess.CompletedProcess[bytes] | None = git.reading._git(repo, [
         "log", "-p", "--format=commit %H", "--no-show-signature", "--no-color",
         "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative",
         "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "-U3",
         "--inter-hunk-context=0", "--diff-algorithm=myers", "--indent-heuristic",
-        "--no-walk", *hashes, "--",
-    ])  # fmt: skip
+        "--no-walk", "--stdin", "--",
+    ], "".join(f"{h}\n" for h in hashes).encode("ascii"))  # fmt: skip
     if diff is None or diff.returncode != 0 or not diff.stdout:
         return {}
     r: subprocess.CompletedProcess[bytes] | None = git.reading._git(

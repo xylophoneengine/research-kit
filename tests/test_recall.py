@@ -2749,6 +2749,38 @@ def test_damaged_index_another_program_holds() -> None:
         assert file.is_file()
 
 
+def test_newest_goes_by_the_moment_not_by_the_text() -> None:
+    """Two computers in two time zones: D-1 is 7.5 hours younger than D-2, though its
+    time reads as the day before. It is the newest in the lists, the brief and the
+    hint."""
+    with repo_dir() as repo:
+        lines: list[dict[str, object]] = []
+        for eid, ts, typ, title in (
+            ("D-1", "2026-01-05T23:30:00-08:00", "decision", "north"),
+            ("D-2", "2026-01-06T01:00:00+01:00", "decision", "south"),
+            ("T-1", "2026-01-05T23:30:00-08:00", "task", "first"),
+            ("T-2", "2026-01-06T01:00:00+01:00", "task", "other"),
+        ):
+            f: dict[str, object] = {
+                "type": typ, "title": f"the crew of the harbour crane is {title}",
+                "status": "done" if typ == "decision" else "running", "owner": "user",
+                "stage": "", "note": "", "links": [], "refs": [],
+            }
+            lines.append({"ts": ts, "who": "lead", "ev": "add", "id": eid, "f": f,
+                          "sid": S1})
+        (repo / "pm" / "ledger.jsonl").write_text(
+            "".join(json.dumps(x) + "\n" for x in lines))
+        listed: list[str] = ok(repo, "inforce").splitlines()
+        assert ids_of([f"- {x}" for x in listed[:2]]) == ["D-1", "D-2"], listed
+        assert "same subject?: D-2, D-1 (newest D-1)" in listed[2], listed
+        found: list[str] = ok(repo, "find", "harbour", "--type", "task").splitlines()
+        assert [x.split(" ")[0] for x in found[:2]] == ["T-1", "T-2"], found
+        text: str = ok(repo, "brief")
+        assert text.index("- D-1 ") < text.index("- D-2 "), text
+        text = ok(repo, "focus", "--sid", S1)
+        assert text.index("- T-1 ") < text.index("- T-2 "), text
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

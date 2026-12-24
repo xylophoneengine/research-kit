@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Setup of meaning-based search: `rk semantic on | off | status`, the model
 manifest, the per-machine model folder and the checked download (T-310, D-250,
 D-307, D-346, D-347).
@@ -575,8 +574,3 @@ def main(argv: list[str]) -> int:
     except (core.model.LedgerError, SemanticError) as e:
         print(e)
         return 1
-
-
-if __name__ == "__main__":
-    print("rk semantic runs through rk.py: use `rk semantic`", file=sys.stderr)
-    sys.exit(2)

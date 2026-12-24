@@ -98,12 +98,21 @@ def _git_teardown(
     return _git_run(repo, args)
 
 
+def _git_exe() -> str | None:
+    """The git to run; None without one. Windows looks in the current folder first and
+    then gives a relative path: a git.exe there came with the project and is not run."""
+    exe: str | None = shutil.which("git")
+    if exe and ledger.constants.WINDOWS and not os.path.isabs(exe):
+        return None
+    return exe
+
+
 def _git_run(
     repo: Path, args: list[str], stdin: bytes = b""
 ) -> subprocess.CompletedProcess[bytes] | None:
     """git `args` in `repo` (callers check them: _git, _git_teardown); None when
     git cannot run."""
-    exe: str | None = shutil.which("git")
+    exe: str | None = _git_exe()
     if exe is None:
         return None
     env: dict[str, str] = {  # no index write; this repo, not an inherited GIT_DIR
@@ -126,7 +135,7 @@ def _git_run(
 
 def _git_skip(repo: Path) -> str:
     """Why the git checks are skipped; '' when git works in `repo`."""
-    if shutil.which("git") is None:
+    if _git_exe() is None:
         return "git: no git binary; git checks skipped"
     r: subprocess.CompletedProcess[bytes] | None = _git(
         repo, ["ls-files", "--", ledger.constants.LEDGER_REL]

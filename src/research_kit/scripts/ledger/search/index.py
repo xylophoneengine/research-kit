@@ -190,12 +190,23 @@ def index_dir(repo: Path) -> Path:
     return Path(base) / key[:16]
 
 
+def _instant(ts: str) -> float:
+    """The time `ts` in seconds, so that times from two time zones compare; a day, or a
+    time without a zone, is local, and what is no time comes before all others."""
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return 0.0
+
+
 def _connect(target: str) -> sqlite3.Connection:
-    """A connection that begins no transaction by itself and gives rows by name."""
+    """A connection that begins no transaction by itself and gives rows by name; its
+    queries sort times with instant(), which is `_instant`."""
     con: sqlite3.Connection = sqlite3.connect(
         target, timeout=LOCK_TIMEOUT_S, isolation_level=None
     )
     con.row_factory = sqlite3.Row
+    con.create_function("instant", 1, _instant)
     return con
 
 
@@ -370,7 +381,9 @@ def _meta(con: sqlite3.Connection) -> dict[str, str]:
 
 
 def _same_ledger(meta: dict[str, str], path: Path) -> bool:
-    """The index was built from this ledger file by this kit version."""
+    """The index was built from this ledger file by this kit version. Two versions side
+    by side build it anew at each switch (0.3 s for 3,000 entries): that costs less than
+    an answer from the rows of a version that read the ledger otherwise."""
     return meta.get("ledger_path") == str(path) and meta.get("kit") == _kit()
 
 
@@ -630,7 +643,7 @@ def _rechain(con: sqlite3.Connection) -> None:
             groups.append([item[1]])
     links: list[tuple[str, str, str]] = []
     for g in groups:
-        newest: sqlite3.Row = max(g, key=lambda r: (r["created"], r["rid"]))
+        newest: sqlite3.Row = max(g, key=lambda r: (_instant(r["created"]), r["rid"]))
         links += [(newest["id"], r["id"], "chain") for r in g if r is not newest]
     con.executemany("INSERT OR IGNORE INTO links VALUES (?, ?, ?)", links)
 
@@ -1060,9 +1073,8 @@ def _hit(
 
 def _ordered(hits: list[Hit], rows: dict[str, sqlite3.Row]) -> list[Hit]:
     """score descending, then updated descending, then id."""
-    # ponytail: `updated` compared as text; exact across time zones needs a parse
     hits = sorted(hits, key=lambda h: h.id)
-    hits.sort(key=lambda h: str(rows[h.id]["updated"]), reverse=True)
+    hits.sort(key=lambda h: _instant(rows[h.id]["updated"]), reverse=True)
     hits.sort(key=lambda h: h.score, reverse=True)
     return hits
 

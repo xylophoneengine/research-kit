@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """What the ledger says to the agent: ranked lookup, decisions in force, the
 session brief and focus, pins, and the functions the hooks call.
 
@@ -368,17 +367,12 @@ def _newest(con: sqlite3.Connection) -> dict[str, str]:
     words, that it replaces it: the index's suspect pairs (old, new) followed
     to their end; the last pair of an old one wins. Only these change what is
     shown. Same-subject chains (`_same_subject`) never do: they are a hint."""
-    step: dict[str, str] = {
-        old: new for old, new in search.index.suspects(con) if old != new
-    }
+    step: dict[str, str] = dict(search.index.suspects(con))
     out: dict[str, str] = {}
     for old, new in step.items():
-        for _ in step:  # follow the chain; a loop of claims ends by count
-            if new not in step:
-                break
+        while new in step:  # ends: the new one of a pair is always the younger entry
             new = step[new]
-        if new not in step:
-            out[old] = new
+        out[old] = new
     return out
 
 
@@ -656,7 +650,7 @@ def brief(
     line counts what was left out."""
     rows: list[sqlite3.Row] = con.execute(
         "SELECT id, title, owner, stage, pin, created, json, cited FROM entries "
-        "WHERE inforce = 1 ORDER BY created DESC, rid DESC"
+        "WHERE inforce = 1 ORDER BY instant(created) DESC, rid DESC"
     ).fetchall()
     room: int = budget - len(BRIEF_MORE.format(n=len(rows))) - 1  # for the last line
     if not rows or room < len(BRIEF_HEAD):
@@ -716,7 +710,7 @@ def _mine(
         "SELECT id, title, owner, updated, json FROM entries WHERE status = ? "
         "AND type != 'stage' AND ((? != '' AND stage = ?) OR (? != '' AND "
         "last_line IN (SELECT line FROM events WHERE sid = ?))) "
-        "ORDER BY updated DESC, rid DESC",
+        "ORDER BY instant(updated) DESC, rid DESC",
         (status, stage, stage, sid, sid),
     ).fetchall()
 
@@ -743,7 +737,7 @@ def _focus_parts(
         for r in con.execute(
             "SELECT id, title FROM entries WHERE status = 'open' AND owner = 'user' "
             "AND type != 'stage' AND stage = ? AND ? != '' "
-            "ORDER BY created DESC, rid DESC", (stage, stage),
+            "ORDER BY instant(created) DESC, rid DESC", (stage, stage),
         )
     ]
     return [
@@ -1524,7 +1518,7 @@ def _inforce_lines(
         return [_from_hit(h) for h in hits], what
     rows: sqlite3.Cursor = con.execute(
         "SELECT * FROM entries WHERE inforce = 1 ORDER BY pin DESC, "
-        "cited DESC, created DESC, rid DESC"
+        "cited DESC, instant(created) DESC, rid DESC"
     )
     return [_from_row(r) for r in rows], "decisions in force"
 
@@ -1665,7 +1659,7 @@ def _suggest(repo: Path) -> int:
     with _Opened(repo) as con:
         rows: list[sqlite3.Row] = con.execute(
             "SELECT * FROM entries WHERE inforce = 1 AND pin = 0 "
-            "ORDER BY created DESC, rid DESC"
+            "ORDER BY instant(created) DESC, rid DESC"
         ).fetchall()
     scored: list[tuple[int, Line]] = []
     for r in rows:
@@ -1897,7 +1891,3 @@ def main(argv: list[str]) -> int:
         print(f"error: the index: {e} (try again; `rk index drop` removes it, the "
               "next command builds a new one)")
         return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))

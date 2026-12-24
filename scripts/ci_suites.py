@@ -27,6 +27,9 @@ from pathlib import Path
 ROOT: Path = Path(__file__).resolve().parents[1]
 GATE_TEST: str = "tests/test-release-check.sh"
 LIMIT_S: int = 1800  # a suite's time limit; two need over 600 s on GitHub's Windows
+# when all suites end: GitHub stops the job at 120 minutes (tests.yml), and then there
+# would be no list
+END: float = time.monotonic() + 110 * 60
 LINES: int = 60  # the list's lines per suite
 WIDTH: int = 500  # characters per line of an error: its start and its end
 FENCE: str = "`" * 8  # longer than any fence in a suite's output
@@ -75,7 +78,7 @@ def run_suite(suite: str) -> tuple[str, int | None, int, str]:
         )
         rc: int | None
         try:
-            rc = p.wait(LIMIT_S)
+            rc = p.wait(max(0.0, min(LIMIT_S, END - time.monotonic())))
         except subprocess.TimeoutExpired:
             rc = None
             if sys.platform == "win32":  # with the programs it started

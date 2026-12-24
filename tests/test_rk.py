@@ -3136,6 +3136,17 @@ class _BrokenTrail:
             raise SyntaxError("ledger/git/commits.py")
 
 
+def test_only_what_starts_as_a_file_looks_like_a_program() -> None:
+    """A part of the package that cannot run by itself has no first line and no last
+    block of a program: they led to a traceback about a missing module."""
+    looks: list[str] = [
+        p for p in ("rk.py", *_parts("ledger"), *_parts("hook"))
+        if (text := (RK_PY.parent / p).read_text(encoding="utf-8")).startswith("#!")
+        or 'if __name__ == "__main__"' in text
+    ]
+    assert looks == ["rk.py", "ledger/viewer/server.py", "hook/main.py"], looks
+
+
 def test_hook_takes_the_task_line_from_trail() -> None:  # T-502
     """The hooks keep no copy of trail.TASK_LINE and none of the load-by-path code. The
     hint is only a hint: without git/commits.py, or with a broken one, a commit

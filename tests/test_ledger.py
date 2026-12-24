@@ -2913,6 +2913,9 @@ def test_list_columns_separate() -> None:
         assert all(len(ln) <= CONST.LINE_MAX for ln in out), out
 
 
+LIST_MAX_BYTES: int = 2600  # what rk list may print at most (spec 9)
+
+
 def test_list_size_bound() -> None:
     with tempfile.TemporaryDirectory() as d:
         repo: Path = new_repo(Path(d))
@@ -2929,7 +2932,7 @@ def test_list_size_bound() -> None:
             rows.append(ev_line(f"D-{i}", title, "decision", "done"))
         (repo / CONST.LEDGER_REL).write_text("".join(rows))
         out: str = lrun(repo, "list")[1]
-        assert len(out.encode()) <= VIEWS.LIST_MAX_BYTES, len(out.encode())
+        assert len(out.encode()) <= LIST_MAX_BYTES, len(out.encode())
         assert all(len(ln) <= CONST.LINE_MAX for ln in out.splitlines())
         assert out.splitlines()[-1].startswith("+30 more"), out.splitlines()[-1]
         full: list[str] = lrun(repo, "list", "--limit", "0")[1].splitlines()
@@ -2944,7 +2947,7 @@ def test_list_size_bound() -> None:
         ]  # fmt: skip
         (repo / CONST.LEDGER_REL).write_text("".join(rows))
         out = lrun(repo, "list")[1]
-        assert len(out.encode()) <= VIEWS.LIST_MAX_BYTES, len(out.encode())
+        assert len(out.encode()) <= LIST_MAX_BYTES, len(out.encode())
         assert all(len(ln) <= CONST.LINE_MAX for ln in out.splitlines()), out
         head: str = out.splitlines()[0]
         assert head.startswith("open 200 (running 134): "), head
@@ -15161,6 +15164,45 @@ def test_updated_does_not_go_back_across_time_zones() -> None:
             add + line("set", "2026-01-05T11:30:00+00:00", note="b")
         )
         assert STORE.load(repo)["T-1"].updated == "2026-01-05T11:30:00+00:00"
+
+
+def test_teardown_keeps_files_git_does_not_look_at() -> None:
+    """A changed file that git was told not to look at is missing in `git status`: the
+    worktree stays all the same. One that a sparse checkout left out holds no work."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        for name in ("a.txt", "b.txt"):
+            (repo / name).write_text("1\n")
+        commit_all(repo)
+        wt: Path = td_branch(repo, "t/T-1")
+        lrun(repo, "close", "T-1", "--note", "ok")
+        for flag, name in (("assume-unchanged", "a.txt"), ("skip-worktree", "b.txt")):
+            git(wt, "update-index", f"--{flag}", name)
+            (wt / name).write_text("the only copy\n")
+            code, out = td(repo, "T-1", "--run")
+            assert "worktree not clean: 1 file marked" in out, (flag, out)
+            assert (wt / name).read_text() == "the only copy\n", flag
+            git(wt, "update-index", f"--no-{flag}", name)
+            git(wt, "checkout", "-q", "--", name)
+        git(wt, "update-index", "--skip-worktree", "b.txt")
+        (wt / "b.txt").unlink()
+        assert "1 remove, 0 keep" in td(repo)[1], td(repo)
+
+
+def test_windows_runs_no_git_of_the_project() -> None:
+    """Windows finds a git.exe in the current folder before the installed one, as a
+    relative path: one that came with a project is not run."""
+    ran: list[object] = []
+    with tempfile.TemporaryDirectory() as d, as_windows():
+        real: tuple[Any, Any] = (GIT.shutil.which, GIT.subprocess.run)
+        GIT.shutil.which = lambda name: os.path.join(".", f"{name}.EXE")
+        GIT.subprocess.run = lambda *a, **k: ran.append(a)
+        try:
+            said: str = GIT._git_skip(Path(d))
+            assert GIT._git(Path(d), ["status"]) is None
+        finally:
+            GIT.shutil.which, GIT.subprocess.run = real
+    assert (said, ran) == ("git: no git binary; git checks skipped", []), (said, ran)
 
 
 def main() -> int:

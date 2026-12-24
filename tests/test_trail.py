@@ -2464,6 +2464,17 @@ def test_commit_drop_when_git_lacks_the_others() -> None:
     assert "warning" not in out and entry(repo, "T-1").files == [], out
 
 
+def test_change_of_very_many_commits() -> None:
+    """More hashes than a command line holds (Windows: about 780) give their changes
+    all the same; before, git did not start, which read as `no change`."""
+    repo: Path = trail_repo("many-hashes")
+    put(repo, "a.txt", "1\n")
+    one: str = commit(repo, "a")
+    want: dict[str, str] = trail()._patch_ids(repo, one)
+    assert list(want) == [one], want
+    assert trail()._patch_ids(repo, *[one] * 60000) == want
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

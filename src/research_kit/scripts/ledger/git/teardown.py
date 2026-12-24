@@ -336,8 +336,27 @@ class _Judge:
         row.ignored = [x[3:] for x in paths if x.startswith("!! ")]
         n: int = len(paths) - len(row.ignored)
         if not n:
-            return ""
+            return self._hidden(tree)
         return f"worktree not clean: {n} uncommitted path{'s' if n > 1 else ''}"
+
+    def _hidden(self, tree: _Tree) -> str:
+        """R3: files there that git was told not to look at (assume-unchanged,
+        skip-worktree): its status says nothing about a change in them."""
+        res: subprocess.CompletedProcess[bytes] | None = git.reading._git(
+            tree.path, ["ls-files", "-v", "-z"]
+        )
+        if res is None or res.returncode != 0:
+            return "git ls-files fails in its worktree"
+        n: int = sum(  # a small letter: assume-unchanged, S: skip-worktree
+            (x[0].islower() or x[0] == "S") and os.path.lexists(tree.path / x[2:])
+            for x in os.fsdecode(res.stdout).split("\0") if x
+        )
+        if not n:
+            return ""
+        return (
+            f"worktree not clean: {n} file{'s' if n > 1 else ''} marked "
+            "assume-unchanged or skip-worktree, git does not say whether changed"
+        )
 
     def _holds_waste(self, row: _Row, tree: _Tree) -> str:
         """R5: a waste folder with files, which only the user empties."""

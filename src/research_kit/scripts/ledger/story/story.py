@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """rk story: how a project evolved, stage by stage, and where it is now.
 
 Reads the derived index (search/index.py: tables entries, events) and builds the strip
@@ -2078,7 +2077,3 @@ def main(argv: list[str]) -> int:
     else:
         sys.stdout.write(render_text(data, a.full, threads))
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))

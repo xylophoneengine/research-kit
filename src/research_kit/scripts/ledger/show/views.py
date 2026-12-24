@@ -21,7 +21,6 @@ from research_kit.scripts.ledger import core, git, search, viewer
 
 DRAFT_KEYS: tuple[str, ...] = ("result_key", "check_key")  # `_checks_another`
 LIST_LIMIT: int = 30
-LIST_MAX_BYTES: int = 2600  # proposed bound (spec 9), pinned by test_list_size_bound
 SEARCH_LIMIT: int = 20
 FIELD_ALIAS: dict[str, str] = {"label": "legacy_id"}  # show prints it as label
 # fields of `show --field` that an entry has only when they were set
