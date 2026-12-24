@@ -6,15 +6,15 @@ Serves GET /api/ledger (the whole ledger, read fresh per request), GET /api/diff
 (read-only git for a recorded entry), GET /api/notes (notes and inbox items),
 GET /api/head (a change probe the open viewer polls),
 GET /api/story (the project's evolution stage by stage, story.py, from the
-derived index: the overview the viewer opens on), GET /api/thread (one stage's
+derived index: the status page the viewer opens on), GET /api/thread (one stage's
 decisions, their work and the proof), GET /api/trace (what led to an entry and what
 came of it), and the built frontend bundle in ../ui/dist on 127.0.0.1. The old pages
-/story and /trace lead to the overview and to the trace's chart.
+/story and /trace lead to the status page and to the trace's chart.
 Writes go through notes.py only: POST /api/notes/add, /api/notes/edit,
 /api/notes/remove, /api/inbox/add and /api/inbox/withdraw, each behind
 WRITE-GUARD (`_guard`): own Host and Origin, a same-origin fetch, a small JSON
-body. POST /api/visit, behind the same guard, stores when the overview was last
-open, in STATE_DIR. Never writes the ledger or STATUS.md, except for the repair of
+body. POST /api/visit, behind the same guard, stores when the status page was
+last open, in STATE_DIR. Never writes the ledger or STATUS.md, except for the repair of
 a number that two computers used (`core.store.mended`, as every rk command that reads
 the ledger).
 
@@ -355,7 +355,7 @@ def _lines_now(repo: Path, text: str) -> str:
 
 
 def _visit(repo: Path) -> bool:
-    """/api/visit: the user has the overview open now. Per computer and project
+    """/api/visit: the user has the status page open now. Per computer and project
     STATE_DIR keeps `last`, the newest such moment, and `before`, where "since your
     last visit" starts: the old `last` once that visit is over
     (story.story.visit_over), so a reload or a page left open moves nothing. Beside the
@@ -742,7 +742,7 @@ POST_ROUTES: dict[str, tuple[dict[str, type], Callable[[Path, Data], Data]]] = {
     "/api/inbox/withdraw": (  # D-211
         {"id": str}, _noted(lambda repo, b: viewer.notes.withdraw_item(repo, b["id"]))
     ),
-    # when the overview was last open; touches no file of the project
+    # when the status page was last open; touches no file of the project
     "/api/visit": ({}, lambda repo, b: {"stored": _visit(repo)}),
 }
 
@@ -944,8 +944,8 @@ class Handler(BaseHTTPRequestHandler):
     do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _not_allowed
 
     def _to_view(self, path: str, query: str) -> None:
-        """From an old page on to the view that tells the same, the overview (D-661) or
-        the chart (T-546), which says when the root is unknown."""
+        """From an old page on to the view that tells the same, the status page (D-661)
+        or the chart (T-546), which says when the root is unknown."""
         view: str = "overview"
         if path == "/trace":
             try:
@@ -1326,7 +1326,7 @@ def _options() -> argparse.ArgumentParser:
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk ui",
         description="Serve a browser view of pm/ledger.jsonl on 127.0.0.1. It opens "
-        "on the overview: what waits for you, what happened since your last visit, "
+        "on the status page: what waits for you, what happened since your last visit, "
         "what comes next, and how each stage came about and ended. In the project it "
         "writes only the viewer notes and the inbox, never the ledger.",
     )

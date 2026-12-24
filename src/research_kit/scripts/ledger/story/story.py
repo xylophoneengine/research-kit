@@ -594,7 +594,7 @@ def _now_stage(led: _Ledger, s: core.model.Entry, b: dict[str, Any]) -> dict[str
 
 
 def visit_name(repo: Path) -> str:
-    """The file in STATE_DIR with the user's visits to the overview of `repo`."""
+    """The file in STATE_DIR with the user's visits to the status page of `repo`."""
     key: str = hashlib.sha256(os.fsencode(repo.resolve())).hexdigest()
     return f"visit-{key[:16]}.json"
 
@@ -609,9 +609,9 @@ def visit_over(d: dict[str, Any], now: datetime.datetime) -> bool:
 
 
 def last_visit(repo: Path, folder: Path) -> str:
-    """When the user last looked at the overview, from the file that the viewer writes
-    into `folder`: the newest visit, or the one before it while that one goes on; ""
-    when it is not known."""
+    """When the user last looked at the status page, from the file that the viewer
+    writes into `folder`: the newest visit, or the one before it while that one goes on;
+    "" when it is not known."""
     try:
         d: Any = json.loads((folder / visit_name(repo)).read_text(encoding="utf-8"))
         at: object = d["before"]
@@ -682,7 +682,7 @@ def _new_lines(
     return out
 
 
-# ---- the overview: the strip (D-637) ------------------------------------------------
+# ---- the status page: the strip (D-637) ---------------------------------------------
 
 
 def _happened(
@@ -835,7 +835,7 @@ def _needs(led: _Ledger, again: dict[str, list[str]]) -> list[dict[str, str]]:
     return [{**_ref(e), "stage": e.stage, "why": why} for e, why in mine]
 
 
-# ---- the overview: the chapters (D-637) ---------------------------------------------
+# ---- the status page: the chapters (D-637) ------------------------------------------
 
 
 def _chapter(led: _Ledger, b: dict[str, Any], again: list[str]) -> dict[str, Any]:
@@ -1631,7 +1631,7 @@ def render_text(
         out += [
             "",
             "read an entry: rk show <ID>; one stage in full: rk story --stage S-n; "
-            "as a page: rk story --format html; rk ui opens on the overview",
+            "as a page: rk story --format html; rk ui opens on the status page",
         ]
     return "\n".join(out) + "\n"
 
@@ -1984,7 +1984,7 @@ def _unstaged_html(u: dict[str, Any]) -> str:
 
 
 def render_html(told: dict[str, Any]) -> str:
-    """One self-contained page to save: summary, the overview (strip and chapters),
+    """One self-contained page to save: summary, the status (strip and chapters),
     releases, the stages on a time axis, the now block, then the closed stages newest
     first by month; older stages fold, the oldest months to one line. An id is text
     with `rk show <ID>` as its hint."""
@@ -1995,7 +1995,7 @@ def render_html(told: dict[str, Any]) -> str:
         f"<title>Project story</title><style>{CSS}</style></head><body><main>",
         "<h1>Project story</h1>",
         '<p class="mute">A saved copy, its ids are plain text. <code>rk ui</code> '
-        "opens on the overview, where they are links.</p>",
+        "opens on the status page, where they are links.</p>",
         f'<p class="mute">{p["stages"]} stages, {p["entries"]} entries, '
         f'{_e(p["first"] or "?")} .. {_e(p["last"] or "?")}, {p["active_days"]} '
         f'active days, {p["sessions"]} sessions. Find any entry with '

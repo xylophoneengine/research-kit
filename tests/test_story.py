@@ -976,7 +976,7 @@ def test_no_stage_wording_and_saved_page_note() -> None:
     assert "outside a stage: 1 entry" in text and "unstaged" not in text, text
     page: str = story.render_html(s)
     assert "Outside a stage: 1 entry" in page and "unstaged" not in page.lower()
-    note: str = "<code>rk ui</code> opens on the overview, where they are links"
+    note: str = "<code>rk ui</code> opens on the status page, where they are links"
     assert page.index("<h1>") < page.index(note) < page.index('id="releases"')
     assert "/story" not in page + text, "the served page is gone (D-661)"
 
