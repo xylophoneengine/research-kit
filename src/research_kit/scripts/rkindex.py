@@ -942,7 +942,8 @@ def _mentions(
             if MENTION + name not in found.setdefault(rid, []):
                 found[rid].append(MENTION + name)
         if rids:
-            rest = rest.replace(tok, " ")
+            # as a whole word: "plot" is not cut out of "plotting"
+            rest = re.sub(rf"(?<!\w){re.escape(tok)}(?!\w)", " ", rest)
     return found, rest
 
 

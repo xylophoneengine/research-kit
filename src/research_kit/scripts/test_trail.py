@@ -1112,6 +1112,17 @@ def test_no_base_branch() -> None:
     assert "no branch dev" in rk_out(repo, "trail")
 
 
+def test_a_git_that_fails_is_not_called_a_missing_branch() -> None:
+    repo: Path = trail_repo("git-fails")
+    commit(repo, "a")
+    ref: Path = repo / ".git/refs/heads/t/T-1"
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    ref.write_text("1" * 40 + "\n")  # git log stops at it; main is there
+    said: str = rk_out(repo, "trail")
+    assert "has no branch" not in said, said
+    assert "bad object" in said, said  # git says why
+
+
 def test_long_lists_are_cut() -> None:
     repo: Path = trail_repo("long", 0)
     for n in range(23):

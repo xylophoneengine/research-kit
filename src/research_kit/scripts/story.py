@@ -319,7 +319,7 @@ def build(
     blocks: list[dict[str, Any]] = all_blocks
     if stage:
         blocks = [b for b in blocks if b["id"] == stage]
-    if since:
+    if since and not stage:  # a stage asked for by its id is there, however old
         blocks = [
             b for b in blocks
             if b["status"] == "planned" or b["open"] or b["last"] >= since
@@ -2088,9 +2088,10 @@ def trace(
     never walked. Path: the entries that name the file (changed it, renamed it or
     cite it), newest first, each with the decisions and events behind it. Commit: the
     entries that hold it or that its message names (`trail.of_commit`), each with its
-    own lineage of one step in `entries`. Caps: TRACE_NODES nodes in all; a node with
-    more than HUB links is listed but not walked through (`cut`). Raises KeyError for
-    an id that is not in the ledger and a hash that git does not know."""
+    own lineage of one step in `entries`. Caps: TRACE_NODES nodes, for an entry in
+    each direction; a node with more than HUB links is listed but not walked through
+    (`cut`). Raises KeyError for an id that is not in the ledger and a hash that git
+    does not know."""
     ents, nbr = _graph(con)
     if repo is not None:
         for i, held in _holders(repo).items():
@@ -2156,10 +2157,10 @@ def _trace_entry(
     cut: list[dict[str, str]] = []
     edges: list[dict[str, str]] = []
     seen: set[str] = {root}
-    budget: int = TRACE_NODES
     for sd in ("up", "down"):
         if side not in ("both", sd):
             continue
+        budget: int = TRACE_NODES  # each way its own: much above must not hide below
         frontier: list[str] = [root]
         for level in range(1, max(depth, 1) + 1):
             nxt: list[str] = []
@@ -2336,6 +2337,7 @@ def render_trace(tr: dict[str, Any]) -> str:
     nodes: list[dict[str, Any]] = tr["nodes"]
 
     printed: set[str] = set()  # a node hanging under several parents prints once
+    down_at: int = 0  # the line where DOWN starts; 0: there is none
 
     def below(pid: str, indent: int) -> None:
         """The nodes hanging under `pid`, each deeper step two columns in."""
@@ -2409,6 +2411,8 @@ def render_trace(tr: dict[str, Any]) -> str:
                 n for n in nodes if n["side"] == sd and n["depth"] == 1]
             if not mine:
                 continue
+            if sd == "down":
+                down_at = len(out)
             out.append(title)
             present: list[str] = list(dict.fromkeys(map(_heading, mine)))
             order: list[str] = (
@@ -2432,8 +2436,12 @@ def render_trace(tr: dict[str, Any]) -> str:
             + (f" +{len(tr['cut']) - 6}" if len(tr["cut"]) > 6 else ""))
     room: int = TRACE_LINES - len(foot)
     if len(out) > room:
-        out = out[: room - 1] + [
-            f"... {len(out) - room + 1} more lines: rk trace {tr['root']} --json"]
+        keep: int = room - 1
+        at: int = down_at or len(out)
+        # a long UP part leaves DOWN up to half of the room
+        down: int = min(len(out) - at, max(keep // 2, keep - at))
+        out = out[: keep - down] + out[at:at + down] + [
+            f"... {len(out) - keep} more lines: rk trace {tr['root']} --json"]
     return "\n".join(out + foot) + "\n"
 
 
@@ -2476,8 +2484,8 @@ def _trace_main(argv: list[str]) -> int:
         con: sqlite3.Connection = rkindex.open_index(repo)
         try:
             tr: dict[str, Any] = trace(
-                con, a.root, a.depth, "up" if a.up else "down" if a.down else "both",
-                repo)
+                con, a.root if ID_RE.match(a.root) else recall.from_here(repo, a.root),
+                a.depth, "up" if a.up else "down" if a.down else "both", repo)
         finally:
             con.close()
     except ledger.LedgerError as e:

@@ -51,7 +51,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def get(url: str, headers: dict[str, str] | None = None) -> tuple[int, bytes]:
     """GET without following redirects. Returns (status, body); status 0 = no answer."""
-    opener: urllib.request.OpenerDirector = urllib.request.build_opener(NoRedirect)
+    handlers: list[urllib.request.BaseHandler] = [NoRedirect()]
+    if url.startswith(LOCAL_API):  # this computer: never through a proxy
+        handlers.append(urllib.request.ProxyHandler({}))
+    opener: urllib.request.OpenerDirector = urllib.request.build_opener(*handlers)
     req: urllib.request.Request = urllib.request.Request(url, headers=headers or {})
     try:
         with opener.open(req, timeout=10) as r:

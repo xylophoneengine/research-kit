@@ -1147,6 +1147,33 @@ def test_number_printed_is_the_order() -> None:  # fix round 1: F7
         assert rises, "no query here has a match order that differs from the list's"
 
 
+def test_a_file_typed_in_a_subfolder_is_found() -> None:
+    story: ModuleType = importlib.import_module("research_kit.scripts.story")
+    with repo_dir() as repo:
+        seeded(repo)
+        (repo / "README.md").write_text("x\n")
+        led(repo, "add", "decision", "readme stays short", "--owner", "user",
+            "--desc", "Short.", "--ref", "README.md", sid=S1)
+        want: str = ok(repo, "inforce", "--file", "src/a.py")
+        linked: Path = repo / ".git" / "worktrees" / "w1"  # a worktree, by its files
+        linked.mkdir(parents=True)
+        tree: Path = repo / "pm" / "worktrees" / "w1"
+        tree.mkdir(parents=True)
+        (tree / ".git").write_text(f"gitdir: {linked}\n")
+        (tree / "README.md").write_text("x\n")
+        old: str = os.getcwd()
+        try:
+            os.chdir(repo / "src")
+            assert ok(repo, "inforce", "--file", "a.py") == want
+            assert ok(repo, "inforce", "--file", "src/a.py") == want  # from the root
+            code, out = _run(story._trace_main, ["a.py", "--repo", str(repo)])
+            assert code == 0 and out.startswith("src/a.py  named by"), out
+            os.chdir(tree)  # its root holds the same paths as the project root
+            assert "readme stays short" in ok(repo, "inforce", "--file", "README.md")
+        finally:
+            os.chdir(old)
+
+
 def test_index_status_rebuild_path() -> None:
     with repo_dir() as repo:
         seeded(repo)
@@ -1165,6 +1192,21 @@ def test_index_status_rebuild_path() -> None:
         path: str = ok(repo, "index", "path").strip()
         assert path.startswith(os.environ["RK_INDEX_DIR"]), path
         assert len(path.splitlines()) == 1 and Path(path).is_dir(), path
+
+
+def test_a_busy_index_is_one_line() -> None:
+    with repo_dir() as repo:
+        seeded(repo)
+        ok(repo, "index", "rebuild")
+        folder: Path = Path(ok(repo, "index", "path").strip())
+        other: sqlite3.Connection = sqlite3.connect(folder / "index.sqlite")
+        try:
+            other.execute("BEGIN EXCLUSIVE")
+            code, out = rc(repo, "index", "rebuild")
+        finally:
+            other.close()
+        assert code == 1 and out.startswith("error: ") and out.count("\n") == 1, out
+        assert "rk index drop" in out, out
 
 
 # ---- brief, focus -----------------------------------------------------------------

@@ -9,7 +9,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -53,6 +55,30 @@ class ZoteroRunning(unittest.TestCase):
 GOOD: dict[str, str] = {
     "ZOTERO_API_KEY": "", "ZOTERO_LOCAL": "true", "ZOTERO_SEARCH_BACKEND": "sqlite",
 }
+
+
+class LocalApi(unittest.TestCase):
+    def test_a_proxy_is_not_asked_for_the_local_zotero(self) -> None:
+        class Ok(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        server: HTTPServer = HTTPServer(("127.0.0.1", 0), Ok)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            url: str = f"http://127.0.0.1:{server.server_address[1]}/api"
+            dead: str = "http://127.0.0.1:9"  # a proxy that answers nobody
+            with mock.patch.dict(os.environ, {"http_proxy": dead}, clear=True), \
+                    mock.patch.object(preflight, "LOCAL_API", url):
+                self.assertEqual(preflight.get(f"{url}/items")[0], 200)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 class Config(unittest.TestCase):

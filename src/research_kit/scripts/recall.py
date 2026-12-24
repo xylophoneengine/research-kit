@@ -473,6 +473,21 @@ def _rel_path(repo: Path, path: str) -> str | None:
     return None if rel in (".", "..") or rel.startswith("../") else rel
 
 
+def from_here(repo: Path, path: str) -> str:
+    """A path typed on a command line: read from the current folder when a file lies
+    there, in a folder below the top of the project or of one of its worktrees; else
+    unchanged, so read from the root."""
+    here: Path = Path.cwd().resolve()
+    top: Path = repo.resolve()
+    if (not path.strip() or Path(path).is_absolute() or top not in here.parents
+            or not (here / path).exists()):
+        return path
+    base: Path = next(
+        d for d in (here, *here.parents) if d == top or led._main_checkout(d) == top)
+    rel: str = posixpath.normpath((here.relative_to(base) / path).as_posix())
+    return path if rel == ".." or rel.startswith("../") else rel
+
+
 def _about(con: sqlite3.Connection, repo: Path, rel: str) -> tuple[str, list[Line]]:
     """The decisions in force about repo-relative `rel`, each with its reason:
     `ref` (it names the file) or `via <ID>` (an entry that names the file links
@@ -1340,7 +1355,7 @@ def _cmd_inforce(a: argparse.Namespace) -> int:
         found: list[Line]
         what: str = " ".join(a.text)
         if a.file is not None:
-            rel: str | None = _rel_path(repo, a.file)
+            rel: str | None = _rel_path(repo, from_here(repo, a.file))
             if rel is None:
                 raise RecallError(f"--file {a.file}: not a path inside the repo")
             found = _about(con, repo, rel)[1]
@@ -1663,6 +1678,10 @@ def main(argv: list[str]) -> int:
         return HANDLERS[a.cmd](a)
     except (RecallError, led.LedgerError) as e:
         print(f"error: {e}")
+        return 1
+    except sqlite3.Error as e:  # `rk index` asks the file itself: busy, read-only
+        print(f"error: the index: {e} (try again; `rk index drop` removes it, the "
+              "next command builds a new one)")
         return 1
 
 

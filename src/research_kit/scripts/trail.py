@@ -339,11 +339,14 @@ def _base(repo: Path) -> str:
     return str(ledger.read_config(repo).get("base", "main"))
 
 
-def _log(repo: Path, *args: str, here: bool = False) -> list[_Raw] | None:
-    """The commits `git log <args>` names, newest first; None when git cannot say.
-    Settings of the user that change the output are switched off. `here`: in a project
-    in a subfolder of its git repo only those that touch it; at the top git gets no
-    path, which would leave out merges and empty commits."""
+def _log(
+    repo: Path, *args: str, here: bool = False, why: list[str] | None = None
+) -> list[_Raw] | None:
+    """The commits `git log <args>` names, newest first; None when git cannot say,
+    with the first line of what it said added to `why`. Settings of the user that
+    change the output are switched off. `here`: in a project in a subfolder of its git
+    repo only those that touch it; at the top git gets no path, which would leave out
+    merges and empty commits."""
     from research_kit.scripts import ledger
 
     sub: bool = here and bool(ledger.git_prefix(repo))
@@ -353,6 +356,10 @@ def _log(repo: Path, *args: str, here: bool = False) -> list[_Raw] | None:
         *(["--full-history", "--", "."] if sub else ["--"]),
     ])  # fmt: skip
     if r is None or r.returncode != 0:
+        if why is not None:
+            said: list[str] = (
+                r.stderr.decode("utf-8", "replace").strip().splitlines() if r else [])
+            why.append(said[0] if said else "it did not run, or took too long")
         return None
     out: list[_Raw] = []
     for text in r.stdout.decode("utf-8", "replace").replace("\r", "").split("\0"):
@@ -610,13 +617,18 @@ def _judged(
         )
     base: str = _base(repo)
     # --since goes by the day of the last rewrite, never earlier than the first one
+    why: list[str] = []
     raws: list[_Raw] | None = _log(
         repo, base, "--branches=t/T-*",
         *([] if older or since is None else [f"--since={since.isoformat()}"]),
-        here=True,
+        here=True, why=why,
     )
     if raws is None:
-        return [], f'git has no branch {base} here ({CONFIG}, "base")'
+        there: subprocess.CompletedProcess[bytes] | None = ledger._git(
+            repo, ["rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"])
+        if there is not None and there.returncode == 1:  # git's answer: no such name
+            return [], f'git has no branch {base} here ({CONFIG}, "base")'
+        return [], f"no commits to judge, git failed: {why[0]}"
     held: dict[str, list[tuple[str, str]]] = _holders(repo, state)
     start: float = math.inf if since is None else since.timestamp()
     mine: list[_Raw] = [r for r in raws if older or r.at >= start]

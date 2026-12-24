@@ -883,6 +883,20 @@ def index() -> Iterator[sqlite3.Connection]:
             con.close()
 
 
+def test_a_mention_is_cut_out_as_a_whole_word_only() -> None:
+    with repo_dir() as repo:
+        put(repo, [
+            add(1, "D-1", "decision", "the axis font", "done", legacy_id="plot"),
+            add(2, "D-2", "decision", "plotting goes through matplotlib", "done"),
+        ])
+        con: sqlite3.Connection = rkindex.open_index(repo)
+        try:
+            got: list[str] = ids(rkindex.search(con, "plot and plotting"))
+        finally:
+            con.close()
+    assert sorted(got) == ["D-1", "D-2"], got
+
+
 def near(a: float, b: float) -> bool:
     return abs(a - b) < 1e-6
 

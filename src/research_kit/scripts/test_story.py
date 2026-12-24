@@ -335,6 +335,14 @@ def test_stage_and_since_filters() -> None:
     assert [x["id"] for x in mid["stages"]] == ["S-2", "S-3", "S-4"], mid["stages"]
 
 
+def test_a_named_stage_is_there_whatever_since_says() -> None:
+    with fixture() as (_repo, con):
+        old: dict[str, Any] = story.build(con, stage="S-1", since="2026-03-01")
+        none: dict[str, Any] = story.build(con, stage="S-99", since="2026-03-01")
+    assert [x["id"] for x in old["stages"]] == ["S-1"], old["stages"]
+    assert none["stages"] == [], none["stages"]
+
+
 def test_text_first_lines_frozen() -> None:  # R21
     with fixture() as (_repo, con):
         text: str = story.render_text(story.build(con), full=True)
@@ -1405,6 +1413,27 @@ def test_trace_hub_guard_and_caps() -> None:
     assert "not expanded: T-32 (node cap)" in text, text
     open_ends: str = [ln for ln in text.splitlines() if ln.startswith("open ends")][0]
     assert open_ends.endswith(" +22"), open_ends  # 8 ids, then the count
+
+
+def test_trace_shows_what_came_of_it_below_a_long_way_up() -> None:
+    lines: list[str] = [add("2026-01-05T09:00", "S-1", "stage", "01-software-x",
+                            "open", "")]
+    above: list[str] = [f"D-{k}" for k in range(1, 36)]
+    for k, eid in enumerate(above, 1):
+        lines.append(add(f"2026-01-05T10:{k:02d}", eid, "decision", f"rule {k}",
+                         "done", "S-1"))
+    lines.append(add("2026-01-06T09:00", "T-1", "task", "the root", "done", "S-1",
+                     links=above))
+    for k in range(2, 5):
+        lines.append(add(f"2026-01-07T09:0{k}", f"T-{k}", "task", f"after {k}",
+                         "open", "S-1", links=["T-1"]))
+    with fixture(lines) as (_repo, con):
+        tr: dict[str, Any] = story.trace(con, "T-1")
+    assert ids(tr, "down") == ["T-2", "T-3", "T-4"], (ids(tr, "down"), tr["cut"])
+    text: str = story.render_trace(tr)
+    assert len(text.splitlines()) <= 40, text
+    assert all(f"T-{k} task" in text for k in range(2, 5)), text
+    assert "rk trace T-1 --json" in text, text  # what was cut can be had
 
 
 def test_trace_line_cap() -> None:
