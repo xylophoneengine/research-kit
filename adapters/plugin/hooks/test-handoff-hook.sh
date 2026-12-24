@@ -18,7 +18,8 @@ export CLAUDE_PLUGIN_ROOT="$(native "$(cd "$HOOKS/.." && pwd)")"
 RK="$(native "$(cd "$HOOKS/../../.." && pwd)")/src/research_kit/scripts/rk.py"
 # 0.3.2 (D-421): $SHIM/<0.3.1 wrapper name> runs the launcher with that wrapper's event
 # (handoff-hook.sh pre|post|start: pre-compact|post-compact|start), so the rows keep their
-# 0.3.1 calls; the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the inner rk
+# 0.3.1 calls; the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the inner rk.
+# Both wait long for a slow git, ps or rk (PATIENT); a row about such a limit sets REAL_LIMITS=1
 SHIM="$(mktemp -d)"
 printf '#!/bin/bash\ncase "$1" in pre|post) set -- "$1-compact";; esac\nexec "$BASH" "%s" "$@"\n' "$HOOKS/rk-hook.sh" > "$SHIM/handoff-hook.sh"
 for w in prompt-hook.sh:prompt guard-delete.sh:pre-tool ledger-guard.sh:pre-tool; do
@@ -26,7 +27,7 @@ for w in prompt-hook.sh:prompt guard-delete.sh:pre-tool ledger-guard.sh:pre-tool
 done
 H="$SHIM/handoff-hook.sh"
 export RK_HOOK_BIN="$(mktemp -d)/rk"
-printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_HOOK_BIN"; chmod +x "$RK_HOOK_BIN"
+printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "$RK" > "$RK_HOOK_BIN"; chmod +x "$RK_HOOK_BIN"
 export RK_INDEX_DIR="$(mktemp -d)"  # the hooks call recall: never the user's cache (crit1 F4)
 export XDG_CACHE_HOME="$(mktemp -d)"  # R18 session state: never the user's ~/.cache
 export CLAUDE_CONFIG_DIR="$(mktemp -d)"  # D-313: never the user's installed_plugins.json
@@ -36,7 +37,7 @@ exec </dev/null  # the start hook reads its input JSON from stdin: never wait on
 unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID VIBE_SESSION RK_VIBE_PID RK_HARNESS # hermetic: the runner's session must not claim (S-6 R2)
 # R4: the hooks run the code under test through RK_BIN (I3), never an rk found on PATH
 RK_BIN="$(mktemp -d)/rk$X"; export RK_BIN
-printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_BIN"; runnable "$RK_BIN"
+printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "$RK" > "$RK_BIN"; runnable "$RK_BIN"
 # R5: rk missing = no RK_BIN file, no rk on PATH, none in ~/.local/bin (0.3.2: no RK_HOOK_BIN)
 NOHOME="$(mktemp -d)"; NORKPATH=""; oifs=$IFS; IFS=:
 for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done; IFS=$oifs
@@ -370,10 +371,11 @@ HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ >> "%s/pids"\nexec sleep 30\n' "$H
 HL="[research-kit] rk did not answer in $HT s: the start block is cut short. Check that \"$HB/rk$X\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 12) in the environment Claude Code starts from."
 for m in start post pre; do
   : > "$HB/pids"; t0=$SECONDS
-  out="$(printf '{"session_id": "hhhhhhhh-hung"}' | RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=$HT bash "$H" $m)"; rc=$?
+  out="$(printf '{"session_id": "hhhhhhhh-hung"}' | REAL_LIMITS=1 RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=$HT bash "$H" $m)"; rc=$?
   [ "$rc" = 0 ] || { echo "FAIL hung-$m exit $rc"; fail=1; }
   [ $((SECONDS - t0)) -le $((4 + LATE)) ] || { echo "FAIL hung-$m took $((SECONDS - t0)) s"; fail=1; }
-  [ "$(wc -l < "$HB/pids" | tr -d ' ')" = 1 ] || { echo "FAIL hung-$m: rk ran $(wc -l < "$HB/pids") times"; fail=1; }
+  # (none: it was ended before it could write; that rk was asked, the texts below say)
+  [ "$(wc -l < "$HB/pids" | tr -d ' ')" -le 1 ] || { echo "FAIL hung-$m: rk ran $(wc -l < "$HB/pids") times"; fail=1; }
   for p in $(cat "$HB/pids"); do kill -0 "$p" 2>/dev/null && { echo "FAIL hung-$m: rk still runs"; fail=1; kill "$p"; }; done
   lacks "hung-$m" "T-1" "$out"; lacks "hung-$m" "is not research-kit's rk" "$out"
   lacks "hung-$m" "not installed" "$out"
@@ -387,14 +389,14 @@ for m in start post pre; do
 done
 # DB-199: at pre a hung rk leaves the auto state file's rk sections empty: each says why
 HR="$(mktemp -d)"; mkdir -p "$HR/pm"; : > "$HR/pm/ledger.jsonl"
-CLAUDE_PROJECT_DIR="$HR" RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=$HT bash "$H" pre </dev/null >/dev/null
+REAL_LIMITS=1 CLAUDE_PROJECT_DIR="$HR" RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=$HT bash "$H" pre </dev/null >/dev/null
 body="$(cat "$HR"/pm/handoffs/compact/auto-*.md 2>/dev/null)"; HN="(rk did not answer in $HT s: nothing from rk here)"
 has hung-auto "## rk list"$'\n'"$HN"$'\n'"## rk recent -n 30"$'\n'"$HN"$'\n'"## git status" "$body"
 # DB-214: its git status section has the same bound: a hung git status leaves a line saying so,
 # the hook ends in time and the git child is gone
 HG="$(mktemp -d)"; GR="$(mktemp -d)"; mkdir -p "$GR/pm"; : > "$GR/pm/ledger.jsonl"
 printf '#!/bin/sh\ncase "$*" in *status*) echo $$ >> "%s/pids"; exec sleep 30;; esac\nexec "%s" "$@"\n' "$HG" "$(command -v git)" > "$HG/git$X"; runnable "$HG/git$X"
-t0=$SECONDS; CLAUDE_PROJECT_DIR="$GR" PATH="$(unixy "$HG"):$PATH" RK_HOOK_TIMEOUT=$HT bash "$H" pre </dev/null >/dev/null
+t0=$SECONDS; REAL_LIMITS=1 CLAUDE_PROJECT_DIR="$GR" PATH="$(unixy "$HG"):$PATH" RK_HOOK_TIMEOUT=$HT bash "$H" pre </dev/null >/dev/null
 [ $((SECONDS - t0)) -le $((6 + LATE)) ] || { echo "FAIL hung-git took $((SECONDS - t0)) s"; fail=1; }
 body="$(cat "$GR"/pm/handoffs/compact/auto-*.md 2>/dev/null)"
 last hung-git "(git did not answer in $HT s: nothing from git here)" "$body"
@@ -541,7 +543,7 @@ out="$(cj post ', "agent_id": "ajr1-1"')"; has trig-own "$(state)" "$out"; lacks
 fake() { # fake <args>: pid of a process whose command line holds the args
   python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
   local p=$! i=0
-  while [ $i -lt 50 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
+  while [ $i -lt 600 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
   echo "$p"
 }
 pj() { # pj <CLAUDE_PID> <mode> <more input>

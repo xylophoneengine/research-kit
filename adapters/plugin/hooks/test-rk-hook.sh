@@ -89,8 +89,9 @@ out="$(RK_HARNESS=other RK_BIN="$F/harn" bash "$L" start)"; is harness-own "harn
 in='{"session_id": "s1", "tool_name": "Bash", "tool_input": {"command": "echo \"a\\b\" | tr a b"}}'
 out="$(printf '%s' "$in" | RK_BIN="$F/ok" bash "$L" pre-tool)"; is pass-out "ok hook pre-tool" "$out"
 is pass-argv "hook pre-tool" "$(cat "$F/ok.argv")"; is pass-in "$in" "$(cat "$F/ok.in")"
-# a paused input is read to its end (crit8 B1)
-{ printf '%s' "${in:0:20}"; sleep 3; printf '%s' "${in:20}"; } | RK_BIN="$F/ok" bash "$L" pre-tool >/dev/null
+# a paused input is read to its end (crit8 B1); the launcher starts once the first part is there
+{ printf '%s' "${in:0:20}"; : > "$TOP/first"; sleep 3; printf '%s' "${in:20}"; } |
+  { until [ -e "$TOP/first" ]; do sleep 0.1; done; RK_BIN="$F/ok" bash "$L" pre-tool; } >/dev/null
 is paused-in "$in" "$(cat "$F/ok.in")"
 # a big input (200 kB) whole
 big="{\"prompt\": \"$(printf '%0200000d' 0)\"}"

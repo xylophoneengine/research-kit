@@ -4057,15 +4057,17 @@ def _vibe_file(cache: Path, pid: int, text: str) -> None:
 
 
 def _rk_token(repo: Path, cache: Path, **extra: str) -> str:
-    """`rk token` as a child of this runner, VIBE_SESSION set, a clean environment."""
+    """`rk token` as a child of this runner, VIBE_SESSION set, a clean environment. It
+    waits long for a slow ps (stand.PATIENT)."""
     e: dict[str, str] = {
         "PATH": "/usr/bin:/bin", "HOME": str(cache), "XDG_CACHE_HOME": str(cache),
         "RK_INDEX_DIR": str(cache / "i"), "VIBE_SESSION": "1",
     }
     e.update(extra)
     r: subprocess.CompletedProcess[str] = subprocess.run(
-        [sys.executable, "-I", str(RK_PY), "token", "--repo", str(repo)],
-        env=e, capture_output=True, text=True, timeout=60, check=False,
+        [sys.executable, "-I", str(stand.PATIENT), str(RK_PY),
+         "token", "--repo", str(repo)],
+        env=e, capture_output=True, text=True, timeout=120, check=False,
     )
     assert r.returncode == 0, r
     return r.stdout

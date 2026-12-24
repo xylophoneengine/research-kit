@@ -18,11 +18,12 @@ trap 'if [ -n "$green" ]; then rm -rf -- "$TOP"; else echo "test folder kept: $T
 mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 HOOKPY="$(native "$(cd "$HOOKS/../../.." && pwd)")/src/research_kit/scripts/hook.py"
 # 0.3.2 (D-421): $G is the launcher entered as the 0.3.1 wrapper was (a shim adds the event);
-# the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the fake inner rk below
+# the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the fake inner rk below.
+# It waits long for a slow git or ps (PATIENT); a row about such a limit sets REAL_LIMITS=1
 G="$(mktemp -d)/guard-delete.sh"
 printf '#!/bin/bash\nexec "$BASH" "%s" pre-tool\n' "$HOOKS/rk-hook.sh" > "$G"
 export RK_HOOK_BIN="$(mktemp -d)/rk"
-printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "${HOOKPY%/*}/rk.py" > "$RK_HOOK_BIN"
+printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "${HOOKPY%/*}/rk.py" > "$RK_HOOK_BIN"
 chmod +x "$RK_HOOK_BIN"
 export HOME="$(mktemp -d)" XDG_CACHE_HOME="$(mktemp -d)"
 export USERPROFILE="$HOME" MSYS2_ENV_CONV_EXCL=CLAUDE_PLUGIN_ROOT  # Windows: the home folder; /PLUG stays /PLUG
@@ -49,7 +50,7 @@ LATE=0  # more seconds for a time limit: programs start slowly there, and on Git
 # CLAUDE_PROJECT_DIR: a row that changes another variable the guard reads, or the folder,
 # goes the old way, through the chain.
 PY="$(command -v python3)"
-SRV=("$PY" -I "$HOOKS/test-guard-server.py" "${HOOKPY%/*}/rk.py")
+SRV=("$PY" -I "$PATIENT" "$HOOKS/test-guard-server.py" "${HOOKPY%/*}/rk.py")
 if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then # plain pipes: Windows' own Python reads no fifo
   coproc "${SRV[@]}"
   exec 8>&"${COPROC[1]}" 9<&"${COPROC[0]}"
@@ -82,9 +83,9 @@ ask() { # ask <tool_name> <agent_id> <cwd> <command>: sets GOT, the verdict, and
   state
   if [ "$ST" = "$ST0" ]; then
     printf '%s\0' "$1" "$2" "$3" "${CLAUDE_PROJECT_DIR-}" "$BOTH" "$4" >&8
-    { IFS= read -r -d '' -t 30 GOT && IFS= read -r -d '' -t 30 WHY &&
-      IFS= read -r -d '' -t 30 ms && IFS= read -r -d '' -t 30 raw; } <&9 ||
-      dead "died or gave no answer in 30 s at: ${4:0:60}"
+    { IFS= read -r -d '' -t 120 GOT && IFS= read -r -d '' -t 120 WHY &&
+      IFS= read -r -d '' -t 120 ms && IFS= read -r -d '' -t 120 raw; } <&9 ||
+      dead "died or gave no answer in 120 s at: ${4:0:60}"
     CPU_MS=$((CPU_MS + ms))
     if [ -z "$BOTH" ]; then echo i >> "$TOP/rows"; return 0; fi
     mark=b
@@ -132,7 +133,7 @@ ta() { t "$1" "$2" a1b2c3; }
 # time by half (DB-217); on the Apple efficiency cores (taskpolicy -b) it grows about 4.8x,
 # so the limits of 8 s (16 s for backtracking) hold there too. The times named at the rows
 # below were taken through the whole chain. The wall cap (10x the limit, under the 600 s
-# hook timeout) still catches a stall that spends no CPU; one request is cut at 30 s anyway.
+# hook timeout) still catches a stall that spends no CPU; one request is cut at 120 s anyway.
 within() { # within <CPU s> <label> <command...>: FAIL over that CPU time or 10x in wall time
   local CPU_MS=0 s0=$SECONDS
   case "$1" in ''|*[!0-9]*) echo "FAIL timing unread (limit '${1:0:20}'): ${2:0:60}"; fail=1; return 0;; esac
@@ -925,7 +926,7 @@ mv "$GT/docs" "$FM/docs-file"; ln -s "$FM" "$GT/docs"
 T_CWD="$GT" t ask 'git checkout -- docs/d.txt'
 # a git that does not answer in 2 s: it asks, also for a clean file
 FG="$(mktemp -d)"; printf '#!/bin/sh\nexec sleep 20\n' > "$FG/git$X"; runnable "$FG/git$X"
-s0=$SECONDS; PATH="$(unixy "$FG"):$PATH" T_CWD="$GR" t ask 'git checkout -- b.txt'
+s0=$SECONDS; REAL_LIMITS=1 PATH="$(unixy "$FG"):$PATH" T_CWD="$GR" t ask 'git checkout -- b.txt'
 [ $((SECONDS - s0)) -le $((8 + LATE)) ] || { echo "FAIL slow git: $((SECONDS - s0)) s"; fail=1; }
 # over MAX_CMD a command is judged by its delete words: the new ones too
 big="$(printf '%0100001d' 0)"
@@ -1355,7 +1356,7 @@ else
 fake() { # fake <args>: pid of a process whose command line holds the args
   python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
   local p=$! i=0
-  while [ $i -lt 50 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
+  while [ $i -lt 600 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
   echo "$p"
 }
 TP="$(fake --team-name t --agent-id m@t --agent-type general-purpose)"
@@ -1382,12 +1383,14 @@ case "$(pane "$TP" s-pane "bash $W sr1 t f" reason)" in
 kill "$TP" "$LP" 2>/dev/null
 fi
 # DB-197: a hook started with an open stdin that sends nothing returns in time (no decision)
-s0=$SECONDS; out="$("$BASH" "$G" < <(sleep $((9 + 2 * LATE))))"
+s0=$SECONDS; out="$(REAL_LIMITS=1 "$BASH" "$G" < <(sleep $((9 + 2 * LATE))))"
 [ $((SECONDS - s0)) -le $((6 + LATE)) ] && [ -z "$out" ] || { echo "FAIL silent open stdin: $((SECONDS - s0)) s, out=$out"; fail=1; }
 # crit8 B1: once a byte has come, a pause past STDIN_WAIT does not end the read (the old hook
-# waited too): input sent in two parts 3 s apart still gets its verdict
+# waited too): input sent in two parts 3 s apart still gets its verdict. The hook starts
+# once the first part is there
 in="$(jq -n '{tool_input:{command:"rm -rf x"}}')"
-got="$({ printf '%s' "${in:0:20}"; sleep 3; printf '%s' "${in:20}"; } | "$BASH" "$G" | jq -r '.hookSpecificOutput.permissionDecision // empty')"
+got="$({ printf '%s' "${in:0:20}"; : > "$TOP/first"; sleep 3; printf '%s' "${in:20}"; } |
+  { until [ -e "$TOP/first" ]; do sleep 0.1; done; REAL_LIMITS=1 "$BASH" "$G"; } | jq -r '.hookSpecificOutput.permissionDecision // empty')"
 [ "$got" = deny ] || { echo "FAIL input with a 3 s pause: got=${got:-none}"; fail=1; }
 # 0.3.2 (arch4 I5, R6): rk hook pre-tool picks the guard by tool_name. Bash, PowerShell or
 # none named: the delete guard; another tool: no output; a deny is JSON with exit 0

@@ -384,8 +384,9 @@ pgate() { # pgate <rdv> [VAR=value...]: the gate on this branch
   env RDV="$1" RK_SYSTEM_PYTHON="$T/none" "${@:2}" bash scripts/release_check.sh
 }
 branch parallel
-meet() { # a suite that passes only while suite <other> runs at the same time
-  printf 'touch "$RDV/%s"; i=0\nuntil [ -f "$RDV/%s" ]; do\n  i=$((i + 1)); [ $i -lt 50 ] || exit 1; sleep 0.1\ndone\n' "$1" "$2"
+meet() { # a suite that passes only while suite <other> runs at the same time: it waits a
+  # minute for it, or MEET tenths of a second where the other is not to come
+  printf 'touch "$RDV/%s"; i=0\nuntil [ -f "$RDV/%s" ]; do\n  i=$((i + 1)); [ $i -lt ${MEET:-600} ] || exit 1; sleep 0.1\ndone\n' "$1" "$2"
 }
 put scripts/test-meet-a.sh "$(meet a b)"
 commit scripts/test-meet-b.sh "$(meet b a)" 'scripts: two suites that meet'
@@ -395,7 +396,7 @@ if [ "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)" -gt 1 ]; then
   expect 0 'suite ok scripts/test-meet-a\.sh' 'by default suites run side by side' pgate "$T/rdv2"
 fi
 expect 1 'FAIL suite scripts/test-meet-a\.sh' 'RK_GATE_JOBS=1: one after another' \
-  pgate "$T/rdv3" RK_GATE_JOBS=1
+  pgate "$T/rdv3" RK_GATE_JOBS=1 MEET=50
 expect 1 'RK_GATE_JOBS=0: give a whole number' 'RK_GATE_JOBS=0 is refused' pgate "$T/rdv4" RK_GATE_JOBS=0
 expect 1 'RK_GATE_JOBS=x: give a whole number' 'RK_GATE_JOBS=x is refused' pgate "$T/rdv4" RK_GATE_JOBS=x
 # K1 (crit12): a leading zero made bash read the count as octal: 08 discarded the whole
@@ -412,11 +413,11 @@ capped() { # capped <secs> <cmd...>: the command's output and exit; killed after
   return "$rc"
 }
 expect 1 'RK_GATE_JOBS=08: give a whole number' 'RK_GATE_JOBS=08 is refused' \
-  capped 20 pgate "$T/rdv4" RK_GATE_JOBS=08
+  capped 120 pgate "$T/rdv4" RK_GATE_JOBS=08
 expect 1 'RK_GATE_JOBS=00: give a whole number' 'RK_GATE_JOBS=00 is refused, no hang' \
-  capped 20 pgate "$T/rdv4" RK_GATE_JOBS=00
+  capped 120 pgate "$T/rdv4" RK_GATE_JOBS=00
 expect 1 'RK_GATE_JOBS=018: give a whole number' 'RK_GATE_JOBS=018 is refused' \
-  capped 20 pgate "$T/rdv4" RK_GATE_JOBS=018
+  capped 120 pgate "$T/rdv4" RK_GATE_JOBS=018
 # a silent abort of the suite loop is a FAIL, never a PASS: a copy of the gate whose pool
 # call has an octal error (the same silent discard) must fail on the suite count
 mkdir "$T/mut"

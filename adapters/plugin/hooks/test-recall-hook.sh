@@ -37,8 +37,9 @@ CORE="$(native "$(cd "$REAL/../.." && pwd)")/src/research_kit/scripts"
 P0="$(mktemp -d)"; P="$P0/plugins/research-kit"; mkdir -p "$P" "$P0/src/research_kit"
 cp -R "$CORE" "$P0/src/research_kit/scripts"
 S="$P0/src/research_kit/scripts/recall.py"
+# it waits long for a slow recall, git or ps (PATIENT); a row about such a limit sets REAL_LIMITS=1
 RK_BIN="$P0/rk$X"; export RK_BIN
-printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$P0/src/research_kit/scripts/rk.py" > "$RK_BIN"; runnable "$RK_BIN"
+printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "$P0/src/research_kit/scripts/rk.py" > "$RK_BIN"; runnable "$RK_BIN"
 cat > "$S" <<'EOF'
 from __future__ import annotations
 
@@ -177,7 +178,7 @@ for m in raise garbage print exit importfail empty; do
   same "start-$m" "$out" "$today"; lacks "start-$m" "Traceback" "$out"
 done
 for m in slow slowimport; do
-  t0=$SECONDS; out="$(RECALL_STUB=$m start "$SID")"; rc0 "start-$m" $?
+  t0=$SECONDS; out="$(REAL_LIMITS=1 RECALL_STUB=$m start "$SID")"; rc0 "start-$m" $?
   same "start-$m" "$out" "$today"; [ $((SECONDS - t0)) -le $((10 + LATE)) ] || { echo "FAIL start-$m took $((SECONDS - t0)) s"; fail=1; }
 done
 # DB-131: recall marks what it showed only when the hook confirms it has the text, and
@@ -193,7 +194,7 @@ for m in raise garbage print exit empty long; do
   esac
   [ "$(cat "$C")" = "$want" ] || { echo "FAIL confirm-$m: got '$(cat "$C")', want '$want'"; fail=1; }
 done
-: > "$C"; t0=$SECONDS; out="$(RK_RECALL_WAIT=0.3 RECALL_CONFIRM="$C" RECALL_STUB=slow start "$SID")"
+: > "$C"; t0=$SECONDS; out="$(REAL_LIMITS=1 RK_RECALL_WAIT=0.3 RECALL_CONFIRM="$C" RECALL_STUB=slow start "$SID")"
 [ -s "$C" ] && { echo "FAIL confirm-slow: confirmed a call that was abandoned"; fail=1; }
 [ $((SECONDS - t0)) -le $((2 + LATE)) ] || { echo "FAIL confirm-slow waited $((SECONDS - t0)) s"; fail=1; }
 # DB-149: RK_RECALL_WAIT that is no finite positive number is ignored (3 s): the hook
@@ -308,7 +309,7 @@ has prompt-subfolder "pointers $R s1aaaaaa-recall-test prompt ${#Q} 599" "$(cat 
 fake() { # fake <args>: pid of a process whose command line holds the args
   python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
   local p=$! i=0
-  while [ $i -lt 50 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
+  while [ $i -lt 600 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
   echo "$p"
 }
 if [ -n "$X" ]; then
@@ -342,7 +343,7 @@ out="$(pin "get ready for compact, then check the ledger split")"
   { echo "FAIL prompt-compact: first line is not today's: $out"; fail=1; }
 has prompt-compact "[rk recall] STUB" "$out"
 for m in raise garbage print exit slow importfail; do
-  out="$(RECALL_STUB=$m pin "$Q")"; rc0 "prompt-$m" $?
+  out="$(REAL_LIMITS=1 RECALL_STUB=$m pin "$Q")"; rc0 "prompt-$m" $?
   [ -z "$out" ] || { echo "FAIL prompt-$m printed: $out"; fail=1; }
 done
 
@@ -370,7 +371,7 @@ out="$(printf '%s' "{\"cwd\": \"$R\", \"tool_name\": \"Edit\", \"tool_input\": {
 out="$(RK_RECALL=off edit Edit "$R/src/a.py")"; [ -z "$out" ] || { echo "FAIL file-RK_RECALL=off printed: $out"; fail=1; }
 [ -s "$L" ] && { echo "FAIL file-skip asked recall: $(cat "$L")"; fail=1; }
 for m in raise garbage print exit slow empty; do
-  out="$(RECALL_STUB=$m edit Edit "$R/src/a.py")"; rc0 "file-$m" $?
+  out="$(REAL_LIMITS=1 RECALL_STUB=$m edit Edit "$R/src/a.py")"; rc0 "file-$m" $?
   [ -z "$out" ] || { echo "FAIL file-$m printed: $out"; fail=1; }
 done
 # the three deny branches: byte-equal to today's text, and recall is never asked
@@ -416,12 +417,12 @@ out="$(printf '%s' "{$ASK}" | bash "$LG")"; [ -z "$out" ] || { echo "FAIL ask-no
 out="$(RK_RECALL=off ask)"; [ -z "$out" ] || { echo "FAIL ask-RK_RECALL=off printed: $out"; fail=1; }
 [ -s "$L" ] && { echo "FAIL ask-skip asked recall: $(cat "$L")"; fail=1; }
 for m in raise garbage print exit slow empty importfail; do
-  out="$(RECALL_STUB=$m ask)"; rc0 "ask-$m" $?
+  out="$(REAL_LIMITS=1 RECALL_STUB=$m ask)"; rc0 "ask-$m" $?
   [ -z "$out" ] || { echo "FAIL ask-$m printed: $out"; fail=1; }
 done
 # the same with the real recall.py, from message to question
 RR="$P0/rk-real$X"; E="$P0/e2e"; mkdir -p "$E/pm"
-printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$CORE/rk.py" > "$RR"; runnable "$RR"
+printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "$CORE/rk.py" > "$RR"; runnable "$RR"
 printf '%s\n' '{"ts": "2026-01-01T10:00:00+01:00", "who": "user", "ev": "add", "id": "D-1", "f": {"type": "decision", "title": "rule files are synced at stage close", "status": "done", "owner": "user", "note": "", "links": [], "refs": []}}' > "$E/pm/ledger.jsonl"
 real() { RK_BIN="$RR" RK_HOOK_BIN="$RR" CLAUDE_PROJECT_DIR="$E" "$@"; }
 rfind() { CLAUDE_CODE_SESSION_ID="$1" "$RR" find rule files --repo "$E" >/dev/null || { echo "FAIL ask-real: rk find"; fail=1; }; }
@@ -472,9 +473,9 @@ SL="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$SL"
 for h in pin edit ask; do
   : > "$SL/pid"; t0=$SECONDS
   case $h in
-    pin) out="$(RK_BIN="$SL/rk$X" RK_RECALL_WAIT=$SW pin "$Q")";;
-    edit) out="$(RK_BIN="$SL/rk$X" RK_RECALL_WAIT=$SW edit Edit "$R/src/a.py")";;
-    ask) out="$(RK_BIN="$SL/rk$X" RK_RECALL_WAIT=$SW ask)";;
+    pin) out="$(REAL_LIMITS=1 RK_BIN="$SL/rk$X" RK_RECALL_WAIT=$SW pin "$Q")";;
+    edit) out="$(REAL_LIMITS=1 RK_BIN="$SL/rk$X" RK_RECALL_WAIT=$SW edit Edit "$R/src/a.py")";;
+    ask) out="$(REAL_LIMITS=1 RK_BIN="$SL/rk$X" RK_RECALL_WAIT=$SW ask)";;
   esac
   rc0 "slow-rk-$h" $?; [ -z "$out" ] || { echo "FAIL slow-rk-$h printed: $out"; fail=1; }
   [ $((SECONDS - t0)) -le $((3 + LATE)) ] || { echo "FAIL slow-rk-$h took $((SECONDS - t0)) s"; fail=1; }
@@ -482,10 +483,11 @@ for h in pin edit ask; do
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { echo "FAIL slow-rk-$h: the child still runs"; fail=1; kill "$pid"; }
 done
 # crit1 m2 / blind9 F2: the hook waits one second longer than rk's own recall wait, so
-# rk's cut decides: an rk that answers 0.6 s after RK_RECALL_WAIT=0.5 is still read
-# (Windows: the start of the stand-in takes a part of that time)
-LT="$(mktemp -d)"; printf '#!/bin/sh\nsleep %s\necho "[rk recall] late but in time"\n' "$([ -n "$X" ] && echo 0.4 || echo 1.1)" > "$LT/rk$X"; runnable "$LT/rk$X"
-out="$(RK_BIN="$LT/rk$X" RK_RECALL_WAIT=0.5 pin "$Q")"; rc0 late-rk $?
+# rk's cut decides: an rk that answers after RK_RECALL_WAIT is still read. With PATIENT
+# the wait is 0.3 s and the second more 30 s: 1.1 s is surely too late for the one and in
+# time for both
+LT="$(mktemp -d)"; printf '#!/bin/sh\nsleep 1.1\necho "[rk recall] late but in time"\n' > "$LT/rk$X"; runnable "$LT/rk$X"
+out="$(RK_BIN="$LT/rk$X" RK_RECALL_WAIT=0.01 pin "$Q")"; rc0 late-rk $?
 has late-rk "[rk recall] late but in time" "$out"
 # R5 / R6: rk missing: no pointers; AskUserQuestion stays silent (no decision, nothing
 # added), an Edit or Write is refused (D-537); the prompt hook says only the install line

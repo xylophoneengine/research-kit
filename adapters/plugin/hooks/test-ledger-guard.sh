@@ -16,11 +16,12 @@ mktemp() { command mktemp "$@" "$TOP/tmp.XXXXXXXXXX"; }
 export CLAUDE_PLUGIN_ROOT="$(cd "$HOOKS/.." && pwd)"
 RK="$(native "$(cd "$HOOKS/../../.." && pwd)")/src/research_kit/scripts/rk.py"
 # 0.3.2 (D-421): $G is the launcher entered as the 0.3.1 wrapper was (a shim adds the event);
-# the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the inner rk below
+# the rk under test runs the hook (RK_HOOK_BIN, N1), RK_BIN stays the inner rk below. Both
+# wait long for a slow git, ps or rk (PATIENT); a row about such a limit sets REAL_LIMITS=1
 G="$(mktemp -d)/ledger-guard.sh"
 printf '#!/bin/bash\nexec "$BASH" "%s" pre-tool\n' "$HOOKS/rk-hook.sh" > "$G"
 export RK_HOOK_BIN="$(mktemp -d)/rk"
-printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_HOOK_BIN"; chmod +x "$RK_HOOK_BIN"
+printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "$RK" > "$RK_HOOK_BIN"; chmod +x "$RK_HOOK_BIN"
 export RK_INDEX_DIR="$(mktemp -d)"  # the guard calls recall: never the user's cache (crit1 F4)
 export XDG_CACHE_HOME="$(mktemp -d)"  # R18 session state: never the user's ~/.cache
 export CLAUDE_CONFIG_DIR="$(mktemp -d)"  # D-313: never the user's installed_plugins.json
@@ -28,7 +29,7 @@ export HOME="$(mktemp -d)"; export USERPROFILE="$HOME"  # Windows: the home fold
 unset CLAUDE_CODE_SESSION_ID RK_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID VIBE_SESSION RK_VIBE_PID RK_HARNESS
 # R4: the guard runs the code under test through RK_BIN (I3), never an rk found on PATH
 RK_BIN="$(mktemp -d)/rk$X"; export RK_BIN
-printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$RK" > "$RK_BIN"; runnable "$RK_BIN"
+printf '#!/bin/sh\nexec "%s" -I "%s" "%s" "$@"\n' "$(command -v python3)" "$PATIENT" "$RK" > "$RK_BIN"; runnable "$RK_BIN"
 fail=0
 # Windows: programs start slowly, so a time limit gets LATE more seconds; and the guard follows
 # no cd there (hook.WINDOWS), so it has no opinion on a commit behind one
@@ -259,7 +260,7 @@ else
 fake() { # fake <args>: pid of a process whose command line holds the args
   python3 -c 'import time; time.sleep(600)' fake-claude "$@" </dev/null >/dev/null 2>&1 &
   local p=$! i=0
-  while [ $i -lt 50 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
+  while [ $i -lt 600 ] && ! grep -q -e "$1" <<<"$(ps -o args= -p "$p")"; do sleep 0.1; i=$((i + 1)); done
   echo "$p"
 }
 TP="$(fake --team-name t --agent-id m@t --agent-type general-purpose)"
@@ -287,7 +288,7 @@ printf '#!/bin/sh\nexec sleep 30\n' >"$SP/ps"
 chmod +x "$SP/ps"
 SLOWT="$(python3 -I "$RK" add task "slow ps" --note n --desc d --repo "$R" | grep -o 'T-[0-9]*' | head -n 1)"
 s0=$SECONDS
-got="$(PATH="$SP:$PATH" mate "$TP" s-pane Agent prompt "DELIVERABLE: x"$'\n'"TASK: $SLOWT")"
+got="$(REAL_LIMITS=1 PATH="$SP:$PATH" mate "$TP" s-pane Agent prompt "DELIVERABLE: x"$'\n'"TASK: $SLOWT")"
 [ -z "$SLOWT" ] || [ -z "$got" ] ||
   { echo "FAIL a slow ps left rk unusable: the lead's brief got '$got'"; fail=1; }
 [ -n "$SLOWT" ] && grep -q '^status: running' <<<"$(python3 -I "$RK" show "$SLOWT" --repo "$R")" ||
@@ -432,7 +433,7 @@ for d in $PATH; do [ -x "$d/rk" ] || NORKPATH="${NORKPATH:+$NORKPATH:}$d"; done;
 # the reason never says it is not installed
 HB="$(mktemp -d)"; printf '#!/bin/sh\necho $$ > "%s/pid"\nexec sleep 30\n' "$HB" > "$HB/rk$X"; runnable "$HB/rk$X"
 t0=$SECONDS
-r="$(export RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=1 CLAUDE_PROJECT_DIR="$R"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
+r="$(export REAL_LIMITS=1 RK_BIN="$HB/rk$X" RK_HOOK_TIMEOUT=1 CLAUDE_PROJECT_DIR="$R"; reason Agent prompt $'DELIVERABLE: x\nTASK: T-1')"
 [ $((SECONDS - t0)) -le $((4 + LATE)) ] || { echo "FAIL hung-rk brief took $((SECONDS - t0)) s"; fail=1; }
 case "$r" in "A team brief is checked by rk brief-check; rk did not answer in 1 s, so the brief is refused; send it again once rk answers. Check that \"$HB/rk$X\" --version answers in a terminal; if rk is only slow, set RK_HOOK_TIMEOUT (seconds, at most 12) in the environment Claude Code starts from.") ;;
   *) echo "FAIL hung-rk brief reason: $r"; fail=1;; esac
@@ -627,14 +628,14 @@ c deny noop 'git add pm/ledger.jsonl && git commit --no-edit'
 rp slow pm/ledger.jsonl; echo '* filter=nap' > "$C/slow/.git/info/attributes"
 git -C "$C/slow" config filter.nap.clean 'sleep 6; cat'
 t0=$SECONDS
-c none slow 'git add a.txt; git add b.txt; git add sub; git add pm; git commit -m x'
+REAL_LIMITS=1 c none slow 'git add a.txt; git add b.txt; git add sub; git add pm; git commit -m x'
 [ $((SECONDS - t0)) -le $((4 + LATE)) ] || { echo "FAIL slow git took $((SECONDS - t0)) s"; fail=1; }
 # one time budget for the check of a line: a git just under the limit of one call, five adds
 SG="$(mktemp -d)"
 printf '#!/bin/sh\ncase "$*" in *" status "*) sleep 1.5;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$SG/git$X"
 runnable "$SG/git$X"
 t0=$SECONDS
-(PATH="$(unixy "$SG"):$PATH"; c none both 'git add a.txt; git add b.txt; git add sub; git add a.txt; git add pm; git commit -m x'; exit "$fail") || fail=1
+(export REAL_LIMITS=1; PATH="$(unixy "$SG"):$PATH"; c none both 'git add a.txt; git add b.txt; git add sub; git add a.txt; git add pm; git commit -m x'; exit "$fail") || fail=1
 [ $((SECONDS - t0)) -le $((5 + LATE)) ] || { echo "FAIL the check of one line took $((SECONDS - t0)) s"; fail=1; }
 # the refusal names the way out for a pull that stops over the open ledger
 case "$(jq -n --arg d "$C/staged" '{tool_name:"Bash",tool_input:{command:"git commit -m x"},cwd:$d}' |

@@ -25,6 +25,7 @@ import io
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -105,10 +106,16 @@ sys.exit(subprocess.call([bash, sys.argv[0][:-4]], env=env))
 # rk.exe does
 RUN_PYTHON: str = """\
 import runpy, sys
-sys.argv[0] = %r
+sys.argv[:1] = %r
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
-ONLY_PYTHON: re.Pattern[str] = re.compile(r'#!/bin/sh\nexec "[^"]+" -I "([^"]+)" "\$@"\n')
+ONLY_PYTHON: re.Pattern[str] = re.compile(
+    r'#!/bin/sh\nexec "[^"]+" -I "([^"]+)"(?: "([^"$]+)")? "\$@"\n'
+)
+# runs a Python file, rk.py say, whose time limits last much longer (see there)
+PATIENT: Path = (
+    Path(__file__).resolve().parents[3] / "adapters/plugin/hooks/test-patient.py"
+)
 
 
 def _launcher() -> bytes:
@@ -147,7 +154,9 @@ def stand_in(path: Path, text: str) -> Path:
     path.write_bytes(f"{first}\n{ARGS}{rest}".encode())
     python: re.Match[str] | None = ONLY_PYTHON.fullmatch(text)
     return console_script(
-        path, RUN_PYTHON % python[1] if python else RUN_SCRIPT % BASH
+        path,
+        RUN_PYTHON % ([f for f in python.groups() if f],) if python
+        else RUN_SCRIPT % BASH,
     )
 
 
@@ -172,6 +181,7 @@ if WINDOWS:
 #   runnable FILE   chmod +x; the script FILE, named with $X, becomes a program
 #   native PATH     the path (it exists) as Python and git name it: C:/..., long names
 #   unixy PATH      the path as an entry of PATH (no colon in it)
+#   PATIENT         python3 -I "$PATIENT" rk.py ...: rk with longer time limits
 # and, on Windows, a jq that writes \n and gets its arguments as they are (Git's bash
 # would make C:/Program Files/Git/x of an argument /x; so name it files with native), an
 # ln -s that makes links, not copies (to what is there, not to a missing file), and a git
@@ -193,10 +203,11 @@ export MSYS=winsymlinks:nativestrict GIT_CONFIG_NOSYSTEM=1
 
 
 def shell_lines() -> str:
+    patient: str = f"PATIENT={shlex.quote(PATIENT.as_posix())}\n"
     if not WINDOWS:
-        return SHELL
+        return patient + SHELL
     py, me = (Path(p).as_posix() for p in (sys.executable, __file__))
-    return f"STAND_IN_PY='{py}'\nSTAND_IN='{me}'\n{SHELL_WINDOWS}"
+    return f"{patient}STAND_IN_PY='{py}'\nSTAND_IN='{me}'\n{SHELL_WINDOWS}"
 
 
 def make_exe(file: str) -> None:
@@ -253,6 +264,46 @@ def test_a_stand_in_for_python_runs_the_file() -> None:
         )
         p: subprocess.CompletedProcess[str] = _run([str(rk), "a b"], bare_env(HOME=d))
         assert (p.returncode, p.stdout) == (4, "__main__ ['a b']\n"), p
+
+
+def test_a_patient_program_waits_longer() -> None:
+    """Each wait has 1 s: what needs 1.5 s ends on the slow clock, and with REAL_LIMITS
+    what needs 60 s is cut. The file and its arguments are what they are without."""
+    with tempfile.TemporaryDirectory() as d:
+        py: Path = Path(d) / "main.py"
+        py.write_text(
+            "import os, select, subprocess, sys, threading, time\n"
+            "needs = float(sys.argv[2])\n"
+            "sleep = [sys.executable, '-c', f'import time; time.sleep({needs})']\n"
+            "try:\n"
+            "    subprocess.run(sleep, stdout=subprocess.PIPE, timeout=1)\n"
+            "    print('ended', end=' ')\n"
+            "except subprocess.TimeoutExpired:\n"
+            "    print('cut', end=' ')\n"
+            "t = threading.Thread(target=time.sleep, args=(needs,), daemon=True)\n"
+            "t.start()\n"
+            "t.join(1)\n"
+            "print('cut' if t.is_alive() else 'ended', end=' ')\n"
+            "if os.name != 'nt':  # there select takes no pipe\n"
+            "    r, w = os.pipe()\n"
+            "    t = threading.Timer(needs, os.write, (w, b'x'))\n"
+            "    t.daemon = True\n"
+            "    t.start()\n"
+            "    print('ended' if select.select([r], [], [], 1)[0] else 'cut', end=' ')\n"
+            "print(__name__, os.path.basename(__file__), sys.argv[1:])\n",
+            encoding="utf-8",
+        )
+        rk: Path = stand_in(
+            Path(d) / "rk",
+            f'#!/bin/sh\nexec "{sys.executable}" -I "{PATIENT}" "{py}" "$@"\n',
+        )
+        n: int = 2 if WINDOWS else 3
+        for real, needs, word in (("", "1.5", "ended"), ("1", "60", "cut")):
+            p: subprocess.CompletedProcess[str] = _run(
+                [str(rk), "a b", needs], bare_env(HOME=d, REAL_LIMITS=real)
+            )
+            want: str = f"{word} " * n + f"__main__ main.py ['a b', '{needs}']\n"
+            assert (p.returncode, p.stdout) == (0, want), p
 
 
 def test_a_slow_stand_in_ends_with_its_caller() -> None:
