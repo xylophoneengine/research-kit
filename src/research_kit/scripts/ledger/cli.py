@@ -39,8 +39,6 @@ from pathlib import Path
 from research_kit.scripts import agents, ledger
 from research_kit.scripts.ledger import core, entry_ops, git, show, stage_ops
 
-SEARCH_LIMIT: int = 20
-
 
 def _parser() -> argparse.ArgumentParser:
     common: argparse.ArgumentParser = argparse.ArgumentParser(add_help=False)
@@ -176,73 +174,14 @@ def _parser() -> argparse.ArgumentParser:
         help=ledger.options.PIN + " (inherited from the old one)",
     )
     ledger.options.decision(pu)
-    pl: argparse.ArgumentParser = sub.add_parser("list", parents=[common])
-    pl.add_argument("--type", default=None)
-    pl.add_argument("--owner", default=None)
-    pl.add_argument("--stage", default=None)
-    pl.add_argument("--status", choices=ledger.constants.STATUSES, default=None)
-    pl.add_argument("--limit", type=int, default=None)  # text: LIST_LIMIT; --json: all
-    pl.add_argument("--all", action="store_true")
-    pl.add_argument("--json", action="store_true", help="entries as one JSON line")
-    ph: argparse.ArgumentParser = sub.add_parser("show", parents=[common])
-    ph.add_argument("id", nargs="+")
-    shows = ph.add_mutually_exclusive_group()
-    shows.add_argument("--json", action="store_true", help="entries as one JSON line")
-    shows.add_argument(  # T-422: no `| sed` to pick one line out of the show text
-        "--field", default=None, metavar="NAME",
-        help="only this field of each entry, plain text (title, status, note, "
-        "desc, owner, stage, links, refs, files, commits, branch, label, ...)",
-    )
-    pq: argparse.ArgumentParser = sub.add_parser("search", parents=[common])
-    pq.add_argument("text", nargs="?", default=None)
-    pq.add_argument("--source", default=None, help="exact source of an imported entry")
-    pq.add_argument(
-        "--label", "--legacy-id", dest="legacy_id", default=None, metavar="LABEL",
-        help="exact label (= legacy id)",
-    )
-    pq.add_argument(
-        "--file", default=None, metavar="PATH",
-        help="entries whose traced files (or old names) or refs name this path",
-    )
-    pq.add_argument("--type", default=None)
-    pq.add_argument("--limit", type=int, default=SEARCH_LIMIT)
-    pr: argparse.ArgumentParser = sub.add_parser("recent", parents=[common])
-    pr.add_argument("-n", type=int, default=10)
-    sub.add_parser("render", parents=[common])
+    show.views.options(sub, common)
     stage_ops.sessions.token_options(sub, common)
     stage_ops.closing.options(sub, common)
     stage_ops.opening.options(sub, common)
     stage_ops.sessions.options(sub, common)
     stage_ops.opening.rename_options(sub, common)
-    pv: argparse.ArgumentParser = sub.add_parser(
-        "reref",
-        parents=[common],
-        description="Replace the leading OLD of every ref that starts with OLD by "
-        "NEW, on all entries (imported, done and those of a done stage too), "
-        "after the files were moved. All or nothing: refused, nothing written, "
-        "when a new path does not exist. One set event (refs) per changed entry.",
-    )
-    pv.add_argument("old", metavar="OLD", help="path prefix, e.g. pm/waste/team/03b/")
-    pv.add_argument("new", metavar="NEW", help="replacement prefix")
-    pv.add_argument("--dry-run", action="store_true")
-    pd: argparse.ArgumentParser = sub.add_parser(
-        "doctor",
-        parents=[common],
-        description="Read-only check of the ledger against folders and git; "
-        "writes nothing (a number used twice is repaired first, as by every rk "
-        "command). Exit 1 on a HARD finding, else 0.",
-    )
-    pd.add_argument(
-        "--stage", default=None, help="only this stage: S-n, its code or title"
-    )
-    pd.add_argument(
-        "--limit", type=int, default=ledger.constants.GROUP_CAP,
-        help=f"lines per group (default {ledger.constants.GROUP_CAP}; 0 = all)",
-    )
-    pd.add_argument(
-        "--start", action="store_true",
-        help="session start: kit version and rule files behind the kit; exit 0",
-    )
+    git.files.options(sub, common)
+    show.doctor.options(sub, common)
     pbc: argparse.ArgumentParser = sub.add_parser("brief-check", parents=[common])
     pbc.add_argument(  # T-422: a path, so the check needs no `< file` redirect
         "file", nargs="?", default=None,
@@ -253,33 +192,7 @@ def _parser() -> argparse.ArgumentParser:
         help="a message to a worker: a staged or running task is not moved",
     )
     entry_ops.importing.options(sub, common)
-    pw: argparse.ArgumentParser = sub.add_parser(
-        "teardown",
-        parents=[common],
-        description="Remove the worktrees and branches of finished tasks (done, "
-        "dropped, superseded) whose tip is on the base and whose worktree is clean. "
-        "Without --run: the plan, one REMOVE or KEEP row each (KEEP says why), "
-        "the ignored files a removal takes, and the line to run; changes nothing. "
-        "No ID, --stage or --branch: every finished task with a branch. Never "
-        "--force, never the main checkout, the worktree of your cwd, the base "
-        "branch or a remote ref; writes no ledger event.",
-    )
-    pw.add_argument("ids", nargs="*", metavar="ID", help="task ids (before --branch)")
-    pw.add_argument("--stage", default=None, help="the finished tasks of this stage")
-    pw.add_argument(
-        "--branch", nargs="+", default=[], metavar="NAME",
-        help="branches without a task (lane, stage branches), named explicitly",
-    )
-    pw.add_argument(
-        "--base", default=None,
-        help="the branch a tip must be on (default: pm/config.json `base`, "
-        "else main)",
-    )
-    pw.add_argument(
-        "--run", action="store_true",
-        help="judge every row again and remove the REMOVE rows; exit 1 when a "
-        "step fails",
-    )
+    git.teardown.options(sub, common)
     return p
 
 

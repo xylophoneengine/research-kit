@@ -1,6 +1,8 @@
-"""List, show, search, recent, render.
+"""rk list, show, search, recent and render: the ledger as text or JSON.
 
 A part of the ledger store: __init__.py lists all of them.
+
+The functions above the commands give lines or objects back; only the commands print.
 """
 
 from __future__ import annotations
@@ -9,7 +11,8 @@ import argparse
 import json
 import posixpath
 import re
-from dataclasses import asdict
+from collections import Counter
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -19,13 +22,90 @@ from research_kit.scripts.ledger import core, git, search, viewer
 DRAFT_KEYS: tuple[str, ...] = ("result_key", "check_key")  # `_checks_another`
 LIST_LIMIT: int = 30
 LIST_MAX_BYTES: int = 2600  # proposed bound (spec 9), pinned by test_list_size_bound
+SEARCH_LIMIT: int = 20
+FIELD_ALIAS: dict[str, str] = {"label": "legacy_id"}  # show prints it as label
+# fields of `show --field` that an entry has only when they were set
+MAY_BE_UNSET: tuple[str, ...] = (
+    "label", "reason", "milestone", "pin", "then", "because", "rejected", "state",
+    "next", *ledger.constants.STAGE_FIELDS,
+)
+
+Events = list[tuple[int, dict[str, object]]]  # (line in the file, event)
 
 
-# ---- views ------------------------------------------------------------------
+# ---- what several commands need -----------------------------------------------------
+
+
+def _more(k: int) -> str:
+    """The last line of a list that was cut by `k` entries."""
+    return f"+{k} more: narrow with --type/--owner/--stage, or --limit 0"
+
+
+def _word(state: core.model.State, e: core.model.Entry, own: str) -> str:
+    """The status of `e` in a line; `own`: `own_event` of the repo."""
+    return core.status._line_word(e, core.status._shown_with_claim(state, e), own)
+
+
+def _one_line(text: str) -> str:
+    """`text` with its line ends written out."""
+    return text.replace("\n", "\\n")
+
+
+def _type(a: argparse.Namespace, repo: Path) -> str | None:
+    """The type asked for, None for all; refuses one the repo does not know."""
+    if not a.type:
+        return None
+    return core.model.check_type(a.type, core.model.known_types(repo))
+
+
+def entry_json(state: core.model.State, e: core.model.Entry) -> dict[str, object]:
+    """JSON-OUT: every field of the entry plus `shown`, the status to display;
+    the object `rk ui` serves in /api/ledger `entries[]` (a new `Entry` field
+    shows up in both by itself)."""
+    return {**asdict(e), "shown": core.status.shown_status(state, e)}
+
+
+def _print_json(entries: list[dict[str, object]]) -> None:
+    """`--json`: one line, one ASCII object `{"entries": [...]}`, nothing else."""
+    print(json.dumps({"entries": entries}))
+
+
+# ---- rk list ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Wanted:
+    """Which entries rk list was asked for."""
+
+    type: str | None
+    owner: str | None
+    stage: str | None
+    status: str | None
+    closed: bool  # --all: also those that are not open
+
+    def has(self, state: core.model.State, e: core.model.Entry) -> bool:
+        """Whether `e` is of the type, owner, stage and status asked for."""
+        return (
+            self.type in (None, e.type)
+            and self.owner in (None, e.owner)
+            and self.stage in (None, e.stage)
+            and (self.status is None or core.status._has_status(state, e, self.status))
+        )
+
+    @property
+    def not_open(self) -> bool:
+        """Whether a status was asked for that is not an open one: such a list has its
+        own head, and its counts go in list order (DB-41)."""
+        return self.status not in (None, *ledger.constants.OPEN_STATUSES)
+
+    @property
+    def everything(self) -> bool:
+        """Whether nothing narrows the list."""
+        return (self.type, self.owner, self.stage, self.status) == (None,) * 4
 
 
 def _list_key(
-    state: dict[str, core.model.Entry], e: core.model.Entry
+    state: core.model.State, e: core.model.Entry
 ) -> tuple[int, int, tuple[int, int, str, int]]:
     """Shown open before the rest (D-56); within each: stages, handoffs, owner
     user, the rest."""
@@ -42,120 +122,95 @@ def _list_key(
     )
 
 
-def _more(k: int) -> str:
-    return f"+{k} more: narrow with --type/--owner/--stage, or --limit 0"
-
-
 def list_rows(
-    state: dict[str, core.model.Entry],
-    *,
-    type_: str | None,
-    owner: str | None,
-    stage: str | None,
-    include_closed: bool,
-    status: str | None = None,
+    state: core.model.State, want: Wanted
 ) -> tuple[list[core.model.Entry], list[core.model.Entry]]:
     """The selection of `rk list`, before its limit: (the shown-open entries,
     the entries the list shows, in its order). `list --json` uses it too."""
-    rows: list[core.model.Entry] = [
-        e
-        for e in state.values()
-        if (type_ is None or e.type == type_)
-        and (owner is None or e.owner == owner)
-        and (stage is None or e.stage == stage)
-        and (status is None or core.status._has_status(state, e, status))
-    ]
+    rows: list[core.model.Entry] = [e for e in state.values() if want.has(state, e)]
     # D-56
     opens: list[core.model.Entry] = [
         e for e in rows if core.status._shown_open(state, e)
     ]
-    # --stage: its entries too
-    listed: list[core.model.Entry] = opens if stage is None else [
-        e for e in rows if core.model._is_open(e)
-    ]
-    shown: list[core.model.Entry] = sorted(
-        rows if include_closed or status is not None else listed,
-        key=lambda e: _list_key(state, e),
-    )
-    if status in ("planned", "shelved"):  # each stage, then its entries (D-56)
-        order: list[str] = (
-            # queue order
-            [x.id for x in core.status._queue(state)] if status == "planned"
-            else [x.id for x in shown if x.type == "stage"]
-        )
-
-        def at(e: core.model.Entry) -> tuple[int, int]:
-            anchor: str = e.id if e.type == "stage" else e.stage
-            pos: int = order.index(anchor) if anchor in order else len(order)
-            return (pos, 0 if e.type == "stage" else 1)
-
-        shown.sort(key=at)  # stable: the list order within one stage
+    shown: list[core.model.Entry] = opens
+    if want.closed or want.status is not None:
+        shown = rows
+    elif want.stage is not None:  # its entries too, when it is planned or shelved
+        shown = [e for e in rows if core.model._is_open(e)]
+    shown = sorted(shown, key=lambda e: _list_key(state, e))
+    if want.status in ("planned", "shelved"):
+        shown = _by_stage(state, shown, want.status)
     return opens, shown
 
 
-def format_list(
-    state: dict[str, core.model.Entry],
-    now: datetime,
-    *,
-    type_: str | None,
-    owner: str | None,
-    stage: str | None,
-    limit: int,
-    include_closed: bool,
-    status: str | None = None,
-    own: str,
+def _by_stage(
+    state: core.model.State, shown: list[core.model.Entry], status: str
+) -> list[core.model.Entry]:
+    """`shown` with each stage before its entries (D-56): planned stages in the order
+    of the queue, others as they stand."""
+    stages: list[core.model.Entry] = (
+        core.status._queue(state)
+        if status == "planned"
+        else [x for x in shown if x.type == "stage"]
+    )
+    order: dict[str, int] = {x.id: k for k, x in enumerate(stages)}
+
+    def at(e: core.model.Entry) -> tuple[int, int]:
+        """The place of its stage; the stage itself first, no such stage last."""
+        if e.type == "stage":
+            return order.get(e.id, len(order)), 0
+        return order.get(e.stage, len(order)), 1
+
+    return sorted(shown, key=at)  # stable: the list order within one stage
+
+
+def _head(
+    state: core.model.State,
+    want: Wanted,
+    opens: list[core.model.Entry],
+    shown: list[core.model.Entry],
 ) -> str:
-    opens, shown = list_rows(
-        state, type_=type_, owner=owner, stage=stage,
-        include_closed=include_closed, status=status,
-    )
-    fc: dict[str, str] = core.status._forecast(state)
-    # --status of a not-open status: its own head, counts in list order (DB-41)
-    closed_view: bool = (
-        status is not None and status not in ledger.constants.OPEN_STATUSES
-    )
-    counts: dict[str, int] = {}
-    for e in shown if closed_view else sorted(opens, key=core.status._sort_key):
-        counts[e.type] = counts.get(e.type, 0) + 1
-    running: int = sum(
-        1 for e in opens if core.status.shown_status(state, e) == "running"
-    )
-    staged: int = sum(1 for e in opens if e.status == "staged")
-    parts: list[str] = [f"{t} {c}" for t, c in counts.items()]
-    head: str = ""
-    for k in range(len(parts), -1, -1):  # within LINE_MAX, cut between counts
-        shown_parts: list[str] = parts[:k] + (["..."] if k < len(parts) else [])
-        if closed_view:
-            head = f"{status} {len(shown)}"
-        else:
-            head = f"open {len(opens)} (running {running}"
-            head += f", staged {staged})" if staged else ")"
-        head += ": " + ", ".join(shown_parts) if shown_parts else ""
-        if len(head) <= ledger.constants.LINE_MAX:
-            break
-    lines: list[str] = [head]
-    unfiltered: bool = type_ is None and owner is None and stage is None
-    planned: str = (
-        core.status._planned_line(state) if unfiltered and status is None else ""
-    )
+    """The first line of the list: how many entries, how many of each type; cut
+    between two counts to stay within LINE_MAX."""
+    start: str = f"{want.status} {len(shown)}"
+    counted: list[core.model.Entry] = shown
+    if not want.not_open:
+        counted = sorted(opens, key=core.status._sort_key)
+        running: int = sum(
+            core.status.shown_status(state, e) == "running" for e in opens
+        )
+        staged: int = sum(e.status == "staged" for e in opens)
+        also: str = f", staged {staged}" if staged else ""
+        start = f"open {len(opens)} (running {running}{also})"
+    parts: list[str] = [f"{t} {n}" for t, n in Counter(e.type for e in counted).items()]
+    head: str = f"{start}: {', '.join(parts)}" if parts else start
+    while parts and len(head) > ledger.constants.LINE_MAX:
+        parts.pop()
+        head = f"{start}: {', '.join([*parts, '...'])}"
+    return head
+
+
+def format_list(
+    state: core.model.State, now: datetime, want: Wanted, limit: int, own: str
+) -> str:
+    """The text of rk list: the head, the planned stages when nothing narrows the list,
+    at most `limit` entries (0: all). `own`: `own_event` of the repo."""
+    opens, shown = list_rows(state, want)
+    lines: list[str] = [_head(state, want, opens, shown)]
+    planned: str = core.status._planned_line(state) if want.everything else ""
     if planned:  # line 2: the session-start hook prints this list as it is
         lines.append(planned)
     cap: list[core.model.Entry] = shown[:limit] if limit else shown
-    sw: int = max(  # DB-111 F6: the status column fits `running <sid8>`
+    width: int = max(  # DB-111 F6: the status column fits `running <sid8>`
         [7, *(len(core.status._shown_with_claim(state, e)) for e in cap)]
     )
+    forecast: dict[str, str] = core.status._forecast(state)
     for e in cap:
-        title: str = ("[imp] " if core.model._imported(e) else "") + e.title
-        if e.status == "planned":  # forecast and entries, as in STATUS.md (D-56)
-            m: int = core.status._open_entries(state, e)
-            title = f"{fc.get(e.id, '~?')} {title} ({m} entr{'y' if m == 1 else 'ies'})"
-        word: str = core.status._line_word(
-            e, core.status._shown_with_claim(state, e), own
-        )
+        age: str = core.status.age(core.status._since(e), now)
         lines.append(
             core.status._clip(
-                f"{e.id:<5} {word:<{sw}} {e.owner[:8]:<8} "
-                f"{core.status.age(core.status._since(e), now):>4}  {title}"
+                f"{e.id:<5} {_word(state, e, own):<{width}} {e.owner[:8]:<8} "
+                f"{age:>4}  {_list_title(state, e, forecast)}"
             )
         )
     if len(cap) < len(shown):
@@ -163,47 +218,46 @@ def format_list(
     return "\n".join(lines)
 
 
-def entry_json(
-    state: dict[str, core.model.Entry], e: core.model.Entry
-) -> dict[str, object]:
-    """JSON-OUT: every field of the entry plus `shown`, the status to display;
-    the object `rk ui` serves in /api/ledger `entries[]` (a new `Entry` field
-    shows up in both by itself)."""
-    return {**asdict(e), "shown": core.status.shown_status(state, e)}
+def _list_title(
+    state: core.model.State, e: core.model.Entry, forecast: dict[str, str]
+) -> str:
+    """The title in the list; a planned stage with the number it would get and its
+    entries, as in STATUS.md (D-56)."""
+    title: str = ("[imp] " if core.model._imported(e) else "") + e.title
+    if e.status != "planned":
+        return title
+    n: int = core.status._open_entries(state, e)
+    return f"{forecast.get(e.id, '~?')} {title} ({n} entr{'y' if n == 1 else 'ies'})"
 
 
-FIELD_ALIAS: dict[str, str] = {"label": "legacy_id"}  # show prints it as label
+# ---- rk show --field ----------------------------------------------------------------
 
 
 def field_lines(
-    state: dict[str, core.model.Entry], e: core.model.Entry, name: str
+    state: core.model.State, e: core.model.Entry, name: str
 ) -> list[str]:
     """T-422 `show --field NAME`: the value of one field of `e` as plain lines (a
     list: one item per line; a file or other object: one JSON line each; empty:
     no line). The names are those of `show --json`, plus `label` and the keys
     an entry keeps beside them (reason, milestone, pin, ...)."""
-    d: dict[str, object] = entry_json(state, e)
-    extra: object = d.pop("extra", {})
-    more: dict[str, object] = dict(extra) if isinstance(extra, dict) else {}
-    more.update(core.stage.stage_texts(e))
+    fields: dict[str, object] = entry_json(state, e)
+    del fields["extra"]
+    more: dict[str, object] = {**e.extra, **core.stage.stage_texts(e)}
     more["checked"] = core.status.proof(e)  # worked out, as show prints them
     if e.type == "decision":
         more["state"] = core.status.decision_state(state, e)
+    found: dict[str, object] = {**more, **fields}
     key: str = FIELD_ALIAS.get(name, name)
-    if key in d:
-        v: object = d[key]
-    elif key in more:
-        v = more[key]
-    elif name in (  # known, not set here
-        "label", "reason", "milestone", "pin", "then", "because", "rejected", "state",
-        "next", *ledger.constants.STAGE_FIELDS,
-    ):
-        v = None
-    else:
-        known: list[str] = sorted({*d, *more, "label"} - {"lines"})
+    if key not in found and name not in MAY_BE_UNSET:
+        known: list[str] = sorted({*found, "label"} - {"lines"})
         raise core.model.LedgerError(
             f"--field {name}: no such field; known: {', '.join(known)}"
         )
+    return _value_lines(found.get(key))
+
+
+def _value_lines(v: object) -> list[str]:
+    """The value of a field as lines, none for an empty one."""
     if v is None or v == "" or v == []:
         return []
     if isinstance(v, list):
@@ -213,113 +267,101 @@ def field_lines(
     return str(v).splitlines() or [""]
 
 
-def _print_json(entries: list[dict[str, object]]) -> None:
-    """`--json`: one line, one ASCII object `{"entries": [...]}`, nothing else."""
-    print(json.dumps({"entries": entries}))
+# ---- rk show ------------------------------------------------------------------------
 
 
-def _cmd_list(a: argparse.Namespace) -> int:
-    repo: Path = ledger.inputs._repo(a)
-    state: dict[str, core.model.Entry] = core.store.load(repo)
-    typ: str | None = (
-        core.model.check_type(a.type, core.model.known_types(repo))
-        if a.type
-        else None
-    )
-    stage: str | None = (
-        core.model.resolve(state, a.stage, stage=True) if a.stage else None
-    )
-    if a.json:  # the text list's selection; cut only by an explicit --limit
-        _, shown = list_rows(
-            state, type_=typ, owner=a.owner, stage=stage,
-            include_closed=a.all, status=a.status,
-        )
-        cut: int = (
-            ledger.inputs._nonneg(a.limit, "--limit") if a.limit is not None else 0
-        )
-        _print_json([entry_json(state, e) for e in (shown[:cut] if cut else shown)])
-        return 0
-    print(
-        format_list(
-            state,
-            datetime.now().astimezone(),
-            type_=typ,
-            owner=a.owner,
-            stage=stage,
-            limit=ledger.inputs._nonneg(
-                LIST_LIMIT if a.limit is None else a.limit, "--limit"
-            ),
-            include_closed=a.all,
-            status=a.status,
-            own=core.model.own_event(repo),
-        )
-    )
-    return 0
-
-
-def _val(v: object) -> str:
-    s: str = v if isinstance(v, str) else json.dumps(v)
-    return s.replace("\n", "\\n")[:60]
-
-
-def _meta(ev: dict[str, object]) -> str:
-    """kit, sid and rules of an event as one line ('' when it has none)."""
-    parts: list[str] = []
-    for k in ("kit", "sid", "rules"):
-        v: object = ev.get(k)
-        if k == "rules" and isinstance(v, dict):
-            v = ",".join(f"{f}:{s}" for f, s in v.items()) or "none"
-        if v is not None:
-            parts.append(f"{k}={v if isinstance(v, str) else json.dumps(v)}")
-    return " ".join(parts)
-
-
-def _cmd_show(a: argparse.Namespace) -> int:
-    repo: Path = ledger.inputs._repo(a)
-    events: list[tuple[int, dict[str, object]]] = core.store.read_events(repo)
-    state: dict[str, core.model.Entry] = core.model.fold(events)
-    # all or none
-    entries: list[core.model.Entry] = [
-        ledger.inputs._entry(state, ref) for ref in a.id
+def _show_lines(
+    e: core.model.Entry,
+    state: core.model.State,
+    events: Events,
+    notes: list[str],
+    own: str,
+) -> list[str]:
+    """All that rk show prints of one entry. `notes`: the lines of the live viewer notes
+    that link it; `own`: `own_event` of the repo."""
+    return [
+        *(f"{k}: {v}" for k, v in _fields(e, state, events)),
+        *_same_number(e, state),
+        *_work(e),
+        *_linked(e, state, own),
+        *notes,
+        "history:",
+        *_history([ev for _, ev in events if ev.get("id") == e.id]),
     ]
-    if a.json:  # JSON-OUT: argument order, no history (the events are the ledger)
-        _print_json([entry_json(state, e) for e in entries])
-        return 0
-    if a.field is not None:  # T-422: one field per entry, an id line when several
-        blocks: list[list[str]] = [field_lines(state, e, a.field) for e in entries]
-        for e, lines in zip(entries, blocks):
-            if len(entries) > 1:
-                print(f"{e.id}:")
-            for line in lines:
-                print(line)
-        return 0
-    own: str = core.model.own_event(repo)
-    for i, e in enumerate(entries):
-        if i:
-            print()
-        _show_one(e, state, events, viewer.notes.show_lines(repo, e.id, state), own)
-    return 0
 
 
-def _work_line(e: core.model.Entry) -> str:
-    """`branch t/T-1, commits a1b2c3d, ...` of an entry with traced files."""
-    parts: list[str] = [f"branch {e.branch}"] * bool(e.branch)
-    parts += [f"commits {', '.join(e.commits)}"] * bool(e.commits)
-    return "; ".join(parts) or "no branch or commit"
+def _fields(
+    e: core.model.Entry, state: core.model.State, events: Events
+) -> list[tuple[str, str]]:
+    """The fields as show names them, in its order."""
+    paused: bool = not e.unclaimed and _paused_reason(e, events)
+    hidden: set[str] = {"legacy_id"}  # shows as label
+    if paused:
+        hidden.add("reason")
+    if e.status != "planned":
+        hidden.add("queue")
+    return [
+        ("id", e.id),
+        ("label", str(e.extra.get("legacy_id", ""))),
+        ("type", e.type),
+        ("title", e.title),
+        *([("desc", _one_line(e.desc))] if e.desc else []),
+        ("status", e.status),
+        *_shown_field(e, state),
+        ("owner", e.owner),
+        ("stage", e.stage),
+        ("note", _one_line(e.note)),
+        ("links", ", ".join(e.links)),
+        ("refs", ", ".join(e.refs)),
+        ("created", e.created),
+        ("updated", e.updated),
+        *(
+            (k, _one_line(str(v)))
+            for k, v in _extra_fields(e, state).items()
+            if k not in hidden
+        ),
+    ]
 
 
-def _file_line(x: dict[str, object]) -> str:
-    """One file of the `files:` block of show, like `git diff --stat`: status
-    letter, path (`old -> new` for a rename), +add -del or `binary`."""
-    name: str = f"{x['old']} -> {x['path']}" if x["status"] == "R" else str(x["path"])
-    count: str = "binary" if x["add"] == -1 else f"+{x['add']} -{x['del']}"
-    at: str = f" ({x['commit']})" if x["commit"] else ""
-    return f"  {x['status']} {name}  {count}{at}"
+def _shown_field(
+    e: core.model.Entry, state: core.model.State
+) -> list[tuple[str, str]]:
+    """The status that lists show, when it is not the stored one, and why (D-56, R4)."""
+    shown: str = core.status.shown_status(state, e)
+    if shown == e.status:
+        return []
+    if e.claim:
+        token: str = core.model.sid_token(e.claim)
+        return [("shown", f"running {token} (claimed by session {e.claim})")]
+    return [("shown", f"{shown} (stage {e.stage} is {shown})")]
 
 
-def _paused_reason(
-    e: core.model.Entry, events: list[tuple[int, dict[str, object]]]
-) -> bool:
+def _extra_fields(
+    e: core.model.Entry, state: core.model.State
+) -> dict[str, str | bool]:
+    """What an entry keeps beside the fields that every one has, and what is worked
+    out: how it was checked, what became of a decision, the texts of a stage."""
+    more: dict[str, str | bool] = {**e.extra, "checked": core.status.proof(e)}
+    if e.type == "decision":  # D-636: also when an older kit logged it
+        more = {
+            "then": ledger.constants.NOT_RECORDED,
+            "because": ledger.constants.NOT_RECORDED,
+            **more,
+            "state": core.status.decision_state(state, e),
+        }
+    for k in ("checked", "changes"):  # changes: empty after a --commit-drop
+        if not more.get(k, True):
+            del more[k]
+    if e.type != "stage":
+        return more
+    own: tuple[str, ...] = ledger.constants.STAGE_FIELDS + DRAFT_KEYS
+    return {  # T-508
+        **{k: v for k, v in more.items() if k not in own},
+        **core.stage.stage_texts(e),
+    }
+
+
+def _paused_reason(e: core.model.Entry, events: Events) -> bool:
     """`e`'s reason was set by rk stage-unclaim: the last line that sets a
     reason is followed by an empty claim (blind9 3: show prints it only while
     the stage is `unclaimed`)."""
@@ -335,117 +377,90 @@ def _paused_reason(
     }
 
 
-def _show_one(
-    e: core.model.Entry,
-    state: dict[str, core.model.Entry],
-    events: list[tuple[int, dict[str, object]]],
-    notes: list[str],
-    own: str,
-) -> None:
-    hide: str = "" if e.unclaimed or not _paused_reason(e, events) else "reason"
-    more: dict[str, str | bool] = {**e.extra, "checked": core.status.proof(e)}
-    if e.type == "decision":  # D-636: also when an older kit logged it
-        more = {
-            "then": ledger.constants.NOT_RECORDED,
-            "because": ledger.constants.NOT_RECORDED,
-            **more,
-            "state": core.status.decision_state(state, e),
-        }
-    for k in ("checked", "changes"):  # changes: empty after a --commit-drop
-        if not more.get(k, True):
-            del more[k]
-    if e.type == "stage":  # T-508
-        more = {
-            **{
-                k: v
-                for k, v in more.items()
-                if k not in ledger.constants.STAGE_FIELDS + DRAFT_KEYS
-            },
-            **core.stage.stage_texts(e),
-        }
-    fields: list[tuple[str, str]] = [  # the legacy_id field shows as label
-        ("id", e.id),
-        ("label", str(e.extra.get("legacy_id", ""))),
-        ("type", e.type),
-        ("title", e.title),
-        *([("desc", e.desc.replace("\n", "\\n"))] if e.desc else []),
-        ("status", e.status),
-        *(  # D-56: one line when the shown status differs; R4: a claimed stage
-            [
-                (
-                    "shown",
-                    f"running {core.model.sid_token(e.claim)} (claimed by session "
-                    f"{e.claim})",
-                )
-            ]
-            if e.claim
-            else [("shown", f"{s} (stage {e.stage} is {s})")]
-            if (s := core.status.shown_status(state, e)) != e.status
-            else []
-        ),
-        ("owner", e.owner),
-        ("stage", e.stage),
-        ("note", e.note.replace("\n", "\\n")),
-        ("links", ", ".join(e.links)),
-        ("refs", ", ".join(e.refs)),
-        ("created", e.created),
-        ("updated", e.updated),
-        *(
-            (k, str(v).replace("\n", "\\n"))
-            for k, v in more.items()
-            if k not in ("legacy_id", hide) and (k != "queue" or e.status == "planned")
-        ),
+def _same_number(e: core.model.Entry, state: core.model.State) -> list[str]:
+    """A line for each entry that had the number of `e` before, and until when."""
+    return [
+        f"also {e.id} until {str(x.extra['was']).partition(' until ')[2]}: "
+        f"{x.id} {x.title}"
+        for x in state.values()
+        if e.id in core.model.numbers_before(x)
     ]
-    for k, v in fields:
-        print(f"{k}: {v}")
-    for other in state.values():
-        if e.id in core.model.numbers_before(other):
-            until: str = str(other.extra["was"]).partition(" until ")[2]
-            print(f"also {e.id} until {until}: {other.id} {other.title}")
-    if e.files or e.branch or e.commits:
-        print(f"files: ({_work_line(e)})")
-        for changed in e.files:
-            print(_file_line(changed))
-    linked: list[str] = core.model._union(
+
+
+def _work(e: core.model.Entry) -> list[str]:
+    """The block of the traced files, with the branch and commits they are from."""
+    if not (e.files or e.branch or e.commits):
+        return []
+    parts: list[str] = [f"branch {e.branch}"] * bool(e.branch)
+    parts += [f"commits {', '.join(e.commits)}"] * bool(e.commits)
+    source: str = "; ".join(parts) or "no branch or commit"
+    return [f"files: ({source})", *map(_file_line, e.files)]
+
+
+def _file_line(x: dict[str, object]) -> str:
+    """One file of the `files:` block of show, like `git diff --stat`: status
+    letter, path (`old -> new` for a rename), +add -del or `binary`."""
+    name: str = f"{x['old']} -> {x['path']}" if x["status"] == "R" else str(x["path"])
+    count: str = "binary" if x["add"] == -1 else f"+{x['add']} -{x['del']}"
+    at: str = f" ({x['commit']})" if x["commit"] else ""
+    return f"  {x['status']} {name}  {count}{at}"
+
+
+def _linked(e: core.model.Entry, state: core.model.State, own: str) -> list[str]:
+    """The block of the entries it links and of those that link it."""
+    ids: list[str] = core.model._union(
         e.links, [x.id for x in state.values() if e.id in x.links]
     )
-    if linked:
-        print("linked:")
-        for lid in linked:
-            x: core.model.Entry | None = state.get(lid)
-            word: str = (
-                core.status._line_word(
-                    x, core.status._shown_with_claim(state, x), own
-                )
-                if x
-                else ""
-            )
-            print(
-                core.status._clip(f"  {lid} {word}: {x.title}")
-                if x
-                else f"  {lid} unknown"
-            )
-    for line in notes:  # SHOW-NOTES: the live viewer notes linking this entry
-        print(line)
-    print("history:")
-    held: str = ""  # the last claiming session: an unclaim names it (D-215)
-    for _, ev in events:
-        if ev.get("id") != e.id:
-            continue
-        f: object = ev.get("f")
-        pairs: str = ", ".join(
-            f"{k}={_val(v)}" for k, v in (f.items() if isinstance(f, dict) else [])
+    lines: list[str] = []
+    for i in ids:
+        x: core.model.Entry | None = state.get(i)
+        lines.append(
+            core.status._clip(f"  {i} {_word(state, x, own)}: {x.title}")
+            if x
+            else f"  {i} unknown"
         )
-        if ev.get("ev") == "claim" and isinstance(f, dict):
-            sess: object = f.get("session")
-            if sess == "":
+    return ["linked:", *lines] if lines else []
+
+
+def _history(events: list[dict[str, object]]) -> list[str]:
+    """The `events` of one entry, each with what it set and where it was written."""
+    out: list[str] = []
+    held: str = ""  # the last claiming session: an unclaim names it (D-215)
+    for ev in events:
+        f: object = ev.get("f")
+        fields: dict[str, object] = dict(f) if isinstance(f, dict) else {}
+        pairs: str = ", ".join(f"{k}={_val(v)}" for k, v in fields.items())
+        session: object = fields.get("session")
+        if ev.get("ev") == "claim" and isinstance(session, str):
+            if session:
+                held = session
+            else:
                 pairs += f" (unclaimed from session {held or '-'})"
-            elif isinstance(sess, str):
-                held = sess
-        print(f"  {ev.get('ts')} {ev.get('who')} {ev.get('ev')} {pairs}")
+        out.append(f"  {ev.get('ts')} {ev.get('who')} {ev.get('ev')} {pairs}")
         meta: str = _meta(ev)
         if meta:
-            print(f"    {meta}")
+            out.append(f"    {meta}")
+    return out
+
+
+def _val(v: object) -> str:
+    """The start of a value, in one line."""
+    return _one_line(v if isinstance(v, str) else json.dumps(v))[:60]
+
+
+def _meta(ev: dict[str, object]) -> str:
+    """kit, sid and rules of an event as one line ('' when it has none)."""
+    parts: list[str] = []
+    for k in ("kit", "sid", "rules"):
+        v: object = ev.get(k)
+        if k == "rules" and isinstance(v, dict):
+            v = ",".join(f"{f}:{s}" for f, s in v.items()) or "none"
+        if v is not None:
+            parts.append(f"{k}={v if isinstance(v, str) else json.dumps(v)}")
+    return " ".join(parts)
+
+
+# ---- rk search ----------------------------------------------------------------------
 
 
 def _names_file(e: core.model.Entry, path: str) -> bool:
@@ -461,57 +476,159 @@ def _names_file(e: core.model.Entry, path: str) -> bool:
     )
 
 
-def _cmd_search(a: argparse.Namespace) -> int:
-    repo: Path = ledger.inputs._repo(a)
-    state: dict[str, core.model.Entry] = core.store.load(repo)
-    typ: str | None = (
-        core.model.check_type(a.type, core.model.known_types(repo))
-        if a.type
-        else None
-    )
-    exact: bool = (
-        a.source is not None or a.legacy_id is not None or a.file is not None
-    )
-    if a.text is None and not exact:
-        raise core.model.LedgerError("search needs TEXT, --source, --label or --file")
-    needle: str = (a.text or "").lower()
-    path: str | None = None if a.file is None else posixpath.normpath(
-        # DB-133: absolute too
+def _searched_file(a: argparse.Namespace, repo: Path) -> str | None:
+    """The path of --file as refs are stored (DB-133: an absolute one too), None without
+    the option; refuses what names no file."""
+    if a.file is None:
+        return None
+    path: str = posixpath.normpath(
         git.files._rel_refs(repo, [a.file], "--file", strict=False)[0]
     )
     if path == ".":
         raise core.model.LedgerError(
             "--file needs a file path, not a folder or empty"
         )
-    hits: list[
-        core.model.Entry
-    ] = [  # newest first (DB-133): the limit cuts the oldest
+    return path
+
+
+def _says(e: core.model.Entry, text: str) -> bool:
+    """Whether a text of `e` has the lower-case `text` in it."""
+    return any(
+        text in str(s).lower()
+        for s in (
+            e.title,
+            e.note,
+            e.desc,
+            e.extra.get("legacy_id", ""),
+            e.extra.get("source", ""),
+        )
+    )
+
+
+# ---- the commands -------------------------------------------------------------------
+
+
+def options(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+    common: argparse.ArgumentParser,
+) -> None:
+    """The options of rk list, show, search, recent and render."""
+    p: argparse.ArgumentParser = commands.add_parser("list", parents=[common])
+    p.add_argument("--type", default=None)
+    p.add_argument("--owner", default=None)
+    p.add_argument("--stage", default=None)
+    p.add_argument("--status", choices=ledger.constants.STATUSES, default=None)
+    p.add_argument("--limit", type=int, default=None)  # text: LIST_LIMIT; --json: all
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--json", action="store_true", help="entries as one JSON line")
+
+    p = commands.add_parser("show", parents=[common])
+    p.add_argument("id", nargs="+")
+    form = p.add_mutually_exclusive_group()
+    form.add_argument("--json", action="store_true", help="entries as one JSON line")
+    form.add_argument(  # T-422: no `| sed` to pick one line out of the show text
+        "--field", default=None, metavar="NAME",
+        help="only this field of each entry, plain text (title, status, note, "
+        "desc, owner, stage, links, refs, files, commits, branch, label, ...)",
+    )
+
+    p = commands.add_parser("search", parents=[common])
+    p.add_argument("text", nargs="?", default=None)
+    p.add_argument("--source", default=None, help="exact source of an imported entry")
+    p.add_argument(
+        "--label", "--legacy-id", dest="legacy_id", default=None, metavar="LABEL",
+        help="exact label (= legacy id)",
+    )
+    p.add_argument(
+        "--file", default=None, metavar="PATH",
+        help="entries whose traced files (or old names) or refs name this path",
+    )
+    p.add_argument("--type", default=None)
+    p.add_argument("--limit", type=int, default=SEARCH_LIMIT)
+
+    p = commands.add_parser("recent", parents=[common])
+    p.add_argument("-n", type=int, default=10)
+
+    commands.add_parser("render", parents=[common])
+
+
+def _cmd_list(a: argparse.Namespace) -> int:
+    """rk list: the entries asked for, by default the open ones."""
+    repo: Path = ledger.inputs._repo(a)
+    state: core.model.State = core.store.load(repo)
+    want: Wanted = Wanted(
+        type=_type(a, repo),
+        owner=a.owner,
+        stage=core.model.resolve(state, a.stage, stage=True) if a.stage else None,
+        status=a.status,
+        closed=a.all,
+    )
+    # --json is cut only by an explicit --limit
+    default: int = 0 if a.json else LIST_LIMIT
+    limit: int = ledger.inputs._nonneg(
+        default if a.limit is None else a.limit, "--limit"
+    )
+    if a.json:
+        _, shown = list_rows(state, want)
+        _print_json([entry_json(state, e) for e in shown[:limit or None]])
+        return 0
+    now: datetime = datetime.now().astimezone()
+    print(format_list(state, now, want, limit, core.model.own_event(repo)))
+    return 0
+
+
+def _cmd_show(a: argparse.Namespace) -> int:
+    """rk show: all of each entry, or one field of it; refuses all when one id is
+    unknown."""
+    repo: Path = ledger.inputs._repo(a)
+    events: Events = core.store.read_events(repo)
+    state: core.model.State = core.model.fold(events)
+    entries: list[core.model.Entry] = [
+        ledger.inputs._entry(state, ref) for ref in a.id
+    ]
+    if a.json:  # JSON-OUT: argument order, no history (the events are the ledger)
+        _print_json([entry_json(state, e) for e in entries])
+        return 0
+    if a.field is not None:  # T-422: one field per entry, an id line when several
+        blocks: list[list[str]] = [field_lines(state, e, a.field) for e in entries]
+        for e, lines in zip(entries, blocks):
+            for line in [f"{e.id}:"] * (len(entries) > 1) + lines:
+                print(line)
+        return 0
+    own: str = core.model.own_event(repo)
+    for i, e in enumerate(entries):
+        if i:
+            print()
+        notes: list[str] = viewer.notes.show_lines(repo, e.id, state)
+        print("\n".join(_show_lines(e, state, events, notes, own)))
+    return 0
+
+
+def _cmd_search(a: argparse.Namespace) -> int:
+    """rk search: the entries that have the text or name the file, newest first
+    (DB-133: the limit cuts the oldest); refuses a search for nothing."""
+    repo: Path = ledger.inputs._repo(a)
+    state: core.model.State = core.store.load(repo)
+    typ: str | None = _type(a, repo)
+    if (a.text, a.source, a.legacy_id, a.file) == (None,) * 4:
+        raise core.model.LedgerError("search needs TEXT, --source, --label or --file")
+    text: str = (a.text or "").lower()
+    path: str | None = _searched_file(a, repo)
+    hits: list[core.model.Entry] = [
         e
         for e in reversed(list(state.values()))
-        if (typ is None or e.type == typ)
+        if typ in (None, e.type)
         and (a.source is None or e.extra.get("source") == a.source)
         and (a.legacy_id is None or e.extra.get("legacy_id") == a.legacy_id)
         and (path is None or _names_file(e, path))
-        and any(
-            needle in str(s).lower()
-            for s in (
-                e.title,
-                e.note,
-                e.desc,
-                e.extra.get("legacy_id", ""),
-                e.extra.get("source", ""),
-            )
-        )
+        and _says(e, text)
     ]
     limit: int = ledger.inputs._nonneg(a.limit, "--limit")
     cap: list[core.model.Entry] = hits[:limit] if limit else hits
     own: str = core.model.own_event(repo)
     for e in cap:
         src: str = f" [src {e.extra['source']}]" if core.model._imported(e) else ""
-        word: str = core.status._line_word(
-            e, core.status._shown_with_claim(state, e), own
-        )
-        print(f"{e.id} {word}: {e.title}{src}")
+        print(f"{e.id} {_word(state, e, own)}: {e.title}{src}")
     if len(cap) < len(hits):
         print(_more(len(hits) - len(cap)))
     # a search of this session: its next question may be asked (D-640)
@@ -520,18 +637,17 @@ def _cmd_search(a: argparse.Namespace) -> int:
 
 
 def _cmd_recent(a: argparse.Namespace) -> int:
+    """rk recent: the last event of each of the -n entries that changed last."""
     repo: Path = ledger.inputs._repo(a)
-    events: list[tuple[int, dict[str, object]]] = core.store.read_events(repo)
-    state: dict[str, core.model.Entry] = core.model.fold(events)
+    events: Events = core.store.read_events(repo)
+    state: core.model.State = core.model.fold(events)
     if a.n < 1:
         raise core.model.LedgerError("-n must be at least 1")
     own: str = core.model.own_event(repo)
-    seen: set[str] = set()
+    last: dict[str, dict[str, object]] = {}
     for _, ev in reversed(events):
-        eid: str = str(ev["id"])
-        if eid in seen:
-            continue
-        seen.add(eid)
+        last.setdefault(str(ev["id"]), ev)
+    for eid, ev in list(last.items())[:a.n]:
         e: core.model.Entry = state[eid]
         print(
             core.status._clip(
@@ -539,14 +655,13 @@ def _cmd_recent(a: argparse.Namespace) -> int:
                 f"{core.status._line_word(e, e.status, own)}: {e.title}"
             )
         )
-        if len(seen) == a.n:
-            break
     return 0
 
 
 def _cmd_render(a: argparse.Namespace) -> int:
+    """rk render: writes STATUS.md anew, adds nothing to the ledger."""
     repo: Path = ledger.inputs._repo(a)
-    state: dict[str, core.model.Entry] = core.store.append(repo, lambda s: [])
+    state: core.model.State = core.store.append(repo, lambda s: [])
     # D-56
     n: int = sum(1 for e in state.values() if core.status._shown_open(state, e))
     print(f"wrote {ledger.constants.STATUS_REL} ({n} open)")

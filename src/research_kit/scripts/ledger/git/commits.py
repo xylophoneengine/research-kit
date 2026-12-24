@@ -149,12 +149,15 @@ CALL: str = f'sh "$(git rev-parse --git-common-dir)/{COPY}" "$1" 2>/dev/null || 
 SHIM: str = f"#!/bin/sh\n{MARK}\n{CALL}\n"  # the hook file, where the user has none
 CONFIG: str = "pm/config.json"
 
-# the ledger's modules are imported where they are used: hook/guard/delete.py reads
-# TASK_LINE
-# here, and most hook calls need no ledger
+# nothing here touches a module of the ledger while this one loads: hook/guard/delete.py
+# reads TASK_LINE here, and most hook calls need no ledger
+
+
+# ---- the commit hook ----------------------------------------------------------------
 
 
 def _text(path: Path) -> str | None:
+    """The text of the file, None when it cannot be read."""
     try:
         return path.read_bytes().decode("utf-8", "replace")
     except OSError:
@@ -162,6 +165,7 @@ def _text(path: Path) -> str | None:
 
 
 def _rev_parse(at: Path, *args: str) -> list[str]:
+    """The lines git rev-parse answers, [] when it refuses or git cannot run."""
     r: subprocess.CompletedProcess[bytes] | None = git.reading._git(
         at, ["rev-parse", *args]
     )
@@ -219,6 +223,7 @@ def hook_state(repo: Path) -> tuple[str, Path | None]:
 
 
 def foreign_line(hook: Path | None) -> str:
+    """What the user adds to a hook of their own, so that it calls rk's."""
     mode: str = "" if hook and _husky(hook) else " (and to be executable)"
     return f"commit hook: {hook} needs this line{mode}: {CALL}"
 
@@ -277,7 +282,7 @@ def doctor_lines(repo: Path) -> list[str]:
     return [foreign_line(hook)] if state == "foreign" else []
 
 
-# ---- reading commits --------------------------------------------------------
+# ---- reading commits ----------------------------------------------------------------
 
 ANY_TASK: re.Pattern[str] = re.compile(  # an id in the text of an older commit
     r"(?<![A-Za-z0-9-])T-[1-9][0-9]*(?![A-Za-z0-9])"
@@ -286,6 +291,8 @@ ANY_TASK: re.Pattern[str] = re.compile(  # an id in the text of an older commit
 
 @dataclasses.dataclass
 class Commit:
+    """A commit with the tasks it belongs to, and how that is known."""
+
     hash: str
     short: str
     date: str  # ISO, when it was written (a rebase keeps it)
@@ -297,6 +304,8 @@ class Commit:
 
 
 class _Raw(NamedTuple):
+    """A commit as git has it."""
+
     hash: str
     short: str
     at: int  # when it was written, in seconds
@@ -330,6 +339,7 @@ def _since(repo: Path) -> datetime | None:
 
 
 def _base(repo: Path) -> str:
+    """The branch that finished work lands on."""
     return str(core.config.read_config(repo).get("base", "main"))
 
 
@@ -370,27 +380,15 @@ def _line_ids(message: str) -> list[str] | None:
     return list(dict.fromkeys(found)) if lines else None
 
 
-def _events(repo: Path, state: dict[str, Any]) -> dict[str, bool]:
+# ---- which entries a commit means ---------------------------------------------------
+
+
+def _events(repo: Path, state: core.model.State) -> dict[str, bool]:
     """rk's events -> whether they stand (a dropped one was logged by mistake); none
     in a project with its own type `event`, which is a type like any other."""
     return {} if core.model.own_event(repo) else {
         e.id: e.status != "dropped" for e in state.values() if e.type == "event"
     }
-
-
-def _holders(repo: Path, state: dict[str, Any]) -> dict[str, list[tuple[str, str]]]:
-    """(hash, id) of every commit the ledger holds, by its first 4 digits; the id is
-    "" at an event: no task needed."""
-    events: dict[str, bool] = _events(repo, state)
-    out: dict[str, list[tuple[str, str]]] = {}
-    for e in state.values():
-        for h in e.commits if events.get(e.id, True) else []:
-            out.setdefault(h[:4], []).append((h, "" if e.id in events else e.id))
-    return out
-
-
-def _kept(held: dict[str, list[tuple[str, str]]], full: str) -> list[str]:
-    return [i for h, i in held.get(full[:4], []) if full.startswith(h)]
 
 
 @functools.cache
@@ -410,41 +408,8 @@ def _numbers_at(
         return {}, set()
 
 
-def _said_of(
-    repo: Path, full: str, number: str, state: dict[str, Any], both: list[str]
-) -> tuple[list[str], set[str]]:
-    """What the ledger in commit `full` says of `number`: (the entries that have it
-    there, those that had it and moved on), each by the number it has today. `both`:
-    the entries that have or had it."""
-    numbers: tuple[str, ...] = tuple(sorted(
-        {*both, *(n for i in both for n in core.model.numbers_before(state[i]))}
-    ))
-    at, moved = _numbers_at(repo, full, numbers)
-    now: dict[str, str] = core.clashes.numbers_in(
-        (repo / ledger.constants.LEDGER_REL).read_bytes(), numbers
-    )[0]
-    return (
-        [now.get(x, "") for x, n in at.items() if n == number],
-        {now.get(x, "") for x, n in moved if n == number},
-    )
-
-
-def _means(
-    repo: Path, r: _Raw, number: str, state: dict[str, Any], both: list[str]
-) -> str | None:
-    """Which of the entries `both`, that have or had `number`, it means in commit `r`:
-    the ledger in `r` itself says it, as its author had it (D-658). "" when it does
-    not: two have it there, one that had moved on before `r` was written has it there
-    still (another computer, not pulled yet), or git wrote `r` anew since, maybe with
-    lines its author did not have. None: it has no such number."""
-    there, moved = _said_of(repo, r.hash, number, state, both)
-    if len(there) != 1 or r.redone:
-        return "" if there else None
-    return there[0] if moved.issuperset(_gone(state, number, both, r.at)) else ""
-
-
 def _gone(
-    state: dict[str, Any], number: str, both: list[str], at: float
+    state: core.model.State, number: str, both: list[str], at: float
 ) -> list[str]:
     """Those of `both` that had `number` and had another one at the time `at`."""
     before: Callable[..., list[str]] = core.model.numbers_before
@@ -452,33 +417,6 @@ def _gone(
         i for i in both
         if number in before(state[i]) and number not in before(state[i], at)
     ]
-
-
-def _meant(
-    repo: Path, r: _Raw, ids: list[str], state: dict[str, Any],
-    held: dict[str, list[tuple[str, str]]],
-) -> dict[str, list[str]]:
-    """The entries each of `ids`, named in `r`, means. The one place where an id in a
-    commit becomes an entry. Two for a number that two computers had used (T-501) when
-    `r` does not say which (`_means`), until an entry holds `r`: one of the two, or one
-    that `r` does not name (`settle`)."""
-    kept: list[str] = _kept(held, r.hash)
-    settled: bool = any(i not in ids for i in kept)
-    out: dict[str, list[str]] = {}
-    for i in ids:
-        both: list[str] = core.clashes.holders_of(state, i)
-        if len(both) > 1:
-            if settled or not set(both).isdisjoint(kept):
-                both = [x for x in both if x in kept]
-            else:
-                one: str | None = _means(repo, r, i, state, both)
-                if one is None and both[1:] == _gone(state, i, both, r.at) and (
-                    not git.reading.git_tracked(repo, ledger.constants.LEDGER_REL)
-                ):  # pm/ is not in git: after the repair it means who has it now
-                    one = both[0]
-                both = [one] if one else both
-        out[i] = both
-    return out
 
 
 def _named(repo: Path, branch: str) -> tuple[int, str]:
@@ -500,91 +438,170 @@ def _named(repo: Path, branch: str) -> tuple[int, str]:
     return 0, ""
 
 
-def _moved_first(
-    repo: Path, state: dict[str, Any], number: str, both: list[str], branch: str
-) -> bool:
-    """Whether the others of `both` had left `number` when `branch` got its name, as
-    far as this computer knew: the commit it started from says so (crit38 1: by the
-    time alone, one made before the pull that brought the repair counts as new). By the
-    time when that commit has no ledger (pm/ is not in git) and for a new name."""
-    at, start = _named(repo, branch)
-    if start and git.reading._git_ok(
-        repo,
-        [
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            f"{start}:./{ledger.constants.LEDGER_REL}",
-        ],
-    ):
-        return _said_of(repo, start, number, state, both)[1] == set(both[1:])
-    return both[1:] == _gone(state, number, both, at)
+class _Reader:
+    """Says which entries the commits of a repo mean: by what each says itself, and by
+    the ledger."""
+
+    def __init__(self, repo: Path, state: core.model.State) -> None:
+        """Notes every commit the ledger holds."""
+        self.repo: Path = repo
+        self.state: core.model.State = state
+        # the first 4 digits of a hash: (hash, id); the id is "" at an event, which
+        # says that no task is needed
+        self.held: dict[str, list[tuple[str, str]]] = {}
+        events: dict[str, bool] = _events(repo, state)
+        for e in state.values():
+            for h in e.commits if events.get(e.id, True) else []:
+                self.hold(h, "" if e.id in events else e.id)
+
+    def hold(self, h: str, eid: str) -> None:
+        """Notes that entry `eid` holds commit `h`."""
+        self.held.setdefault(h[:4], []).append((h, eid))
+
+    def kept(self, full: str) -> list[str]:
+        """The entries that hold commit `full`."""
+        return [i for h, i in self.held.get(full[:4], []) if full.startswith(h)]
+
+    def said_of(
+        self, full: str, number: str, both: list[str]
+    ) -> tuple[list[str], set[str]]:
+        """What the ledger in commit `full` says of `number`: (the entries that have it
+        there, those that had it and moved on), each by the number it has today. `both`:
+        the entries that have or had it."""
+        before: set[str] = {
+            n for i in both for n in core.model.numbers_before(self.state[i])
+        }
+        numbers: tuple[str, ...] = tuple(sorted({*both, *before}))
+        at, moved = _numbers_at(self.repo, full, numbers)
+        now: dict[str, str] = core.clashes.numbers_in(
+            (self.repo / ledger.constants.LEDGER_REL).read_bytes(), numbers
+        )[0]
+        return (
+            [now.get(x, "") for x, n in at.items() if n == number],
+            {now.get(x, "") for x, n in moved if n == number},
+        )
+
+    def means(self, r: _Raw, number: str, both: list[str]) -> str | None:
+        """Which of the entries `both`, that have or had `number`, it means in commit
+        `r`: the ledger in `r` itself says it, as its author had it (D-658). "" when it
+        does not: two have it there, one that had moved on before `r` was written has it
+        there still (another computer, not pulled yet), or git wrote `r` anew since,
+        maybe with lines its author did not have. None: it has no such number."""
+        there, moved = self.said_of(r.hash, number, both)
+        if len(there) != 1 or r.redone:
+            return "" if there else None
+        left: list[str] = _gone(self.state, number, both, r.at)
+        return there[0] if moved.issuperset(left) else ""
+
+    def meant(self, r: _Raw, ids: list[str]) -> dict[str, list[str]]:
+        """The entries each of `ids`, named in `r`, means. The one place where an id in
+        a commit becomes an entry. Two for a number that two computers had used (T-501)
+        when `r` does not say which (`means`), until an entry holds `r`: one of the two,
+        or one that `r` does not name (`settle`)."""
+        kept: list[str] = self.kept(r.hash)
+        settled: bool = any(i not in ids for i in kept)
+        out: dict[str, list[str]] = {}
+        for i in ids:
+            both: list[str] = core.clashes.holders_of(self.state, i)
+            if len(both) < 2:
+                out[i] = both
+            elif settled or not set(both).isdisjoint(kept):
+                out[i] = [x for x in both if x in kept]
+            else:
+                one: str | None = self._one_of(r, i, both)
+                out[i] = [one] if one else both
+        return out
+
+    def _one_of(self, r: _Raw, number: str, both: list[str]) -> str | None:
+        """`means`; where pm/ is not in git, no commit has a ledger, and after the
+        repair the number means who has it now."""
+        one: str | None = self.means(r, number, both)
+        if one is None and both[1:] == _gone(self.state, number, both, r.at) and (
+            not git.reading.git_tracked(self.repo, ledger.constants.LEDGER_REL)
+        ):
+            return both[0]
+        return one
+
+    def judge(self, r: _Raw, old: bool) -> Commit:
+        """`r` with its tasks and where they come from. `old`: written before the trail
+        started, so an id anywhere in the message counts."""
+        line: list[str] | None = _line_ids(r.body)
+        ids: list[str] = line or []
+        kept: list[str] = self.kept(r.hash)
+        if old and line is None and not kept:
+            ids = list(dict.fromkeys(ANY_TASK.findall(r.body)))
+        meant: list[tuple[str, list[str]]] = list(self.meant(r, ids).items())
+        known: list[str] = [x[0] for _, x in meant if len(x) == 1]
+        unsure: list[tuple[str, list[str]]] = [(i, x) for i, x in meant if len(x) > 1]
+        tasks: list[str] = list(dict.fromkeys(
+            [*known, *(i for _, x in unsure for i in x), *filter(None, kept)]
+        ))
+        source: str = "gap"
+        why: str = ""
+        if unsure:
+            why = "; ".join(
+                f"{i} is one of the {'two' if len(x) == 2 else len(x)}: "
+                f"{' or '.join(x)}"
+                for i, x in unsure
+            )
+        elif tasks:
+            source = "ledger" if not known else "text" if line is None else "line"
+        elif kept or line == []:
+            source = "none"
+        else:
+            be: str = "is" if len(ids) == 1 else "are"
+            why = (
+                f"{', '.join(ids)} {be} not in the ledger" if ids else "no task named"
+            )
+        return Commit(r.hash, r.short, r.date, r.subject, tasks, source, why)
+
+    def moved_first(self, number: str, both: list[str], branch: str) -> bool:
+        """Whether the others of `both` had left `number` when `branch` got its name, as
+        far as this computer knew: the commit it started from says so (crit38 1: by the
+        time alone, one made before the pull that brought the repair counts as new). By
+        the time when that commit has no ledger (pm/ is not in git) and for a new
+        name."""
+        at, start = _named(self.repo, branch)
+        there: str = f"{start}:./{ledger.constants.LEDGER_REL}"
+        if start and git.reading._git_ok(
+            self.repo, ["rev-parse", "--verify", "--quiet", there]
+        ):
+            return self.said_of(start, number, both)[1] == set(both[1:])
+        return both[1:] == _gone(self.state, number, both, at)
 
 
-def branch_of(repo: Path, state: dict[str, Any], branch: str) -> list[str]:
+def branch_of(repo: Path, state: core.model.State, branch: str) -> list[str]:
     """The entries that a task branch t/T-n... may be of. One, when only one had that
     number, when the others had moved before it got its name, or when its commits say
     so: by their Task: lines; one without, when it was written before the others moved
-    (later its ledger says nothing about an older name), by its ledger (`_means`)."""
+    (later its ledger says nothing about an older name), by its ledger
+    (`_Reader.means`)."""
     m: re.Match[str] | None = re.match(r"t/(T-[1-9][0-9]*)(?![A-Za-z0-9])", branch)
     both: list[str] = core.clashes.holders_of(state, m[1]) if m else []
     if m is None or len(both) < 2:
         return both
     number: str = m[1]
-    if _moved_first(repo, state, number, both, branch):
+    reader: _Reader = _Reader(repo, state)
+    if reader.moved_first(number, both, branch):
         return both[:1]
-    held: dict[str, list[tuple[str, str]]] = _holders(repo, state)
     found: set[str | None] = set()
     for r in _log(repo, f"{_base(repo)}..refs/heads/{branch}") or []:
         ids: list[str] | None = _line_ids(r.body)
         if ids:
-            meant: dict[str, list[str]] = _meant(repo, r, ids, state, held)
+            meant: dict[str, list[str]] = reader.meant(r, ids)
             found.update(i for x in meant.values() for i in x if i in both)
         elif _gone(state, number, both, r.at):
             found.add(None)
         else:
-            found.add(_means(repo, r, number, state, both))
+            found.add(reader.means(r, number, both))
     return [i for i in both if found == {i}] or both
 
 
-def _judge(
-    repo: Path, r: _Raw, state: dict[str, Any],
-    held: dict[str, list[tuple[str, str]]], old: bool,
-) -> Commit:
-    """`r` with its tasks and where they come from. `old`: written before the trail
-    started, so an id anywhere in the message counts."""
-    line: list[str] | None = _line_ids(r.body)
-    ids: list[str] = line or []
-    kept: list[str] = _kept(held, r.hash)
-    if old and line is None and not kept:
-        ids = list(dict.fromkeys(ANY_TASK.findall(r.body)))
-    meant: dict[str, list[str]] = _meant(repo, r, ids, state, held)
-    known: list[str] = [x[0] for x in meant.values() if len(x) == 1]
-    unsure: dict[str, list[str]] = {i: x for i, x in meant.items() if len(x) > 1}
-    tasks: list[str] = list(dict.fromkeys(
-        [*known, *(i for x in unsure.values() for i in x), *filter(None, kept)]
-    ))
-    source: str = "gap"
-    why: str = ""
-    if unsure:
-        why = "; ".join(
-            f"{i} is one of the {'two' if len(x) == 2 else len(x)}: {' or '.join(x)}"
-            for i, x in unsure.items()
-        )
-    elif tasks:
-        source = "ledger" if not known else "text" if line is None else "line"
-    elif kept or line == []:
-        source = "none"
-    else:
-        why = "no task named"
-        if ids:
-            be: str = "is" if len(ids) == 1 else "are"
-            why = f"{', '.join(ids)} {be} not in the ledger"
-    return Commit(r.hash, r.short, r.date, r.subject, tasks, source, why)
+# ---- the commits of the trail -------------------------------------------------------
 
 
 def _judged(
-    repo: Path, state: dict[str, Any], older: bool
+    repo: Path, state: core.model.State, older: bool
 ) -> tuple[list[Commit], str]:
     """The commits on the base branch and on open task branches since the trail
     started (`older`: all), newest first; and why there are none to judge, or ''."""
@@ -606,35 +623,42 @@ def _judged(
         here=True, why=why,
     )
     if raws is None:
-        there: subprocess.CompletedProcess[bytes] | None = git.reading._git(
-            repo, ["rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"])
-        if there is not None and there.returncode == 1:  # git's answer: no such name
-            return [], f'git has no branch {base} here ({CONFIG}, "base")'
-        return [], f"no commits to judge, git failed: {why[0]}"
-    held: dict[str, list[tuple[str, str]]] = _holders(repo, state)
+        return [], _no_log(repo, base, why[0])
+    reader: _Reader = _Reader(repo, state)
     start: float = math.inf if since is None else since.timestamp()
     mine: list[_Raw] = [r for r in raws if older or r.at >= start]
-
-    def judge() -> list[Commit]:
-        """A merge without a task is no gap: the commits it brings in are judged."""
-        both: list[tuple[_Raw, Commit]] = [
-            (r, _judge(repo, r, state, held, r.at < start)) for r in mine
-        ]
-        return [
-            c for r, c in both if c.source != "gap" or c.tasks or " " not in r.parents
-        ]
-
-    found: list[Commit] = judge()
+    found: list[Commit] = _without_merges(reader, mine, start)
     lost: list[str] = [c.hash for c in found if c.source == "gap"]
     if not lost:
         return found, ""
     for full, eid in _rewritten(repo, state, [r.hash for r in raws], lost):
-        held.setdefault(full[:4], []).append((full, eid))
-    return judge(), ""
+        reader.hold(full, eid)
+    return _without_merges(reader, mine, start), ""
+
+
+def _no_log(repo: Path, base: str, said: str) -> str:
+    """Why git lists no commits of the branch `base`; `said`: its first line."""
+    there: subprocess.CompletedProcess[bytes] | None = git.reading._git(
+        repo, ["rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"]
+    )
+    if there is not None and there.returncode == 1:  # git's answer: no such name
+        return f'git has no branch {base} here ({CONFIG}, "base")'
+    return f"no commits to judge, git failed: {said}"
+
+
+def _without_merges(reader: _Reader, raws: list[_Raw], start: float) -> list[Commit]:
+    """The commits `raws`, judged; `start`: when the trail started. A merge without a
+    task is no gap and left out: the commits it brings in are judged."""
+    judged: list[tuple[_Raw, Commit]] = [
+        (r, reader.judge(r, r.at < start)) for r in raws
+    ]
+    return [
+        c for r, c in judged if c.source != "gap" or c.tasks or " " not in r.parents
+    ]
 
 
 def _rewritten(
-    repo: Path, state: dict[str, Any], there: list[str], lost: list[str]
+    repo: Path, state: core.model.State, there: list[str], lost: list[str]
 ) -> list[tuple[str, str]]:
     """(hash, id) for each of the gaps `lost` that is a commit the ledger holds, after
     a rebase: it has the change stored with one (`changes`) that is not among the
@@ -659,7 +683,9 @@ def _rewritten(
     ]
 
 
-def commits(repo: Path, state: dict[str, Any], older: bool = False) -> list[Commit]:
+def commits(repo: Path, state: core.model.State, older: bool = False) -> list[Commit]:
+    """The commits that rk trail judges, newest first; `older`: also those from before
+    the trail started."""
     return _judged(repo, state, older)[0]
 
 
@@ -695,8 +721,8 @@ def commits_of(
     t/<eid>.... A merge commit only when no other commit names it, and not without
     `merges` (the entry has commits already): the rest is what it brought in, and git
     does not say whether that came from the base. A config that does not parse: none
-    (rk close works without it). Not one that may mean another entry (`_meant`): `left`
-    gets a line that says so."""
+    (rk close works without it). Not one that may mean another entry
+    (`_Reader.meant`): `left` gets a line that says so."""
     try:
         since: datetime | None = _since(repo)
         base: str = _base(repo)
@@ -704,18 +730,17 @@ def commits_of(
         return []
     if since is None:
         return []
-    state: dict[str, Any] = core.store.load(repo)
-    held: dict[str, list[tuple[str, str]]] = _holders(repo, state)
+    state: core.model.State = core.store.load(repo)
+    reader: _Reader = _Reader(repo, state)
     ids: list[str] = [
         eid,
         *(core.model.numbers_before(state[eid]) if eid in state else []),
     ]
 
     def meant(r: _Raw) -> list[list[str]]:
-        found: list[list[str]] = list(
-            _meant(repo, r, _line_ids(r.body) or [], state, held).values()
-        )
-        return [x for x in found if eid in x]
+        """What the ids in `r` that may mean `eid` mean; [eid] when it is sure."""
+        found: dict[str, list[str]] = reader.meant(r, _line_ids(r.body) or [])
+        return [x for x in found.values() if eid in x]
 
     raws: list[_Raw] = [
         r for r in _log(
@@ -732,10 +757,13 @@ def commits_of(
         left.append(
             f"{eid}: {_count(len(unsure), 'commit')} not recorded "
             f"({', '.join(r.short for r in unsure)}): "
-            f"{_judge(repo, unsure[0], state, held, False).why}; rk trail --settle "
+            f"{reader.judge(unsure[0], False).why}; rk trail --settle "
             f"{unsure[0].short}={eid} settles one"
         )
     return [r.short for r in own if r not in unsure]
+
+
+# ---- a commit known again after a rebase --------------------------------------------
 
 
 def changes(repo: Path, shorts: list[str], old: str = "") -> dict[str, object]:
@@ -756,7 +784,7 @@ def _same(a: str, b: str) -> bool:
     return a.startswith(b) or b.startswith(a)
 
 
-def _settled(e: Any) -> list[tuple[str, str]]:
+def _settled(e: core.model.Entry) -> list[tuple[str, str]]:
     """(hash as `e.commits` has it, fingerprint) of the commits in `e`'s `changes`."""
     pairs: list[tuple[str, str, str]] = [
         x.partition(":") for x in str(e.extra.get("changes", "")).split(", ") if x
@@ -764,7 +792,9 @@ def _settled(e: Any) -> list[tuple[str, str]]:
     return [(c, change) for h, _, change in pairs for c in e.commits if _same(c, h)]
 
 
-def given(repo: Path, e: Any, there: list[str], base: str | None = None) -> list[str]:
+def given(
+    repo: Path, e: core.model.Entry, there: list[str], base: str | None = None
+) -> list[str]:
     """The commits that `e` got by their hash (`changes`), without those whose change is
     among the commits `there`, since a rebased branch holds them under another hash;
     one on the base branch (`base`, else the config's) is no such older form, it is
@@ -780,6 +810,7 @@ def given(repo: Path, e: Any, there: list[str], base: str | None = None) -> list
 
 
 def _on_base(repo: Path, h: str, base: str) -> bool:
+    """Whether commit `h` has landed on the branch `base`."""
     return _log(repo, "-1", h, f"^{base}") == []  # nothing the base lacks
 
 
@@ -812,22 +843,22 @@ def of_commit(repo: Path, h: str) -> Commit | None:
     raws: list[_Raw] = _log(repo, "--no-walk", h) or []
     if not raws:
         return None
-    state: dict[str, Any] = core.store.load(repo)
+    state: core.model.State = core.store.load(repo)
     since: datetime | None = _since(repo)
     old: bool = since is None or raws[0].at < since.timestamp()
-    c: Commit = _judge(repo, raws[0], state, _holders(repo, state), old)
+    c: Commit = _Reader(repo, state).judge(raws[0], old)
     if c.source != "gap":
         return c
     # settled, then rebased: only the list of all commits tells (_rewritten)
     return next((x for x in commits(repo, state, True) if x.hash == c.hash), c)
 
 
-# ---- rk trail ---------------------------------------------------------------
+# ---- what the trail lacks -----------------------------------------------------------
 
 SHOWN: int = 20  # lines per block of the text; --json has them all
 
 
-def _left(state: dict[str, Any], e: Any) -> str:
+def _left(state: core.model.State, e: core.model.Entry) -> str:
     """What decision `e` still waits for: its unfinished entries, or `later: ...`."""
     now: list[tuple[str, str]] = [
         (i, core.status.shown_status(state, state[i]) if i in state else "open")
@@ -838,8 +869,38 @@ def _left(state: dict[str, Any], e: Any) -> str:
     ) or str(e.extra["then"])
 
 
+def _reasons(repo: Path, state: core.model.State) -> set[str]:
+    """The decisions, debts and events that stand, and the tasks that have one of them
+    as their reason, also by way of a task they link."""
+    reasons: set[str] = {  # a task that links one of them has its reason
+        *(e.id for e in state.values()
+          if e.type in ("decision", "debt") and e.status != "dropped"),
+        *(i for i, stands in _events(repo, state).items() if stands),
+    }  # fmt: skip
+    named: set[str] = set()  # tasks that one of them names
+    for r in reasons:  # a decision by `then` only: its links say no "it follows"
+        e: core.model.Entry = state[r]
+        named.update(core.model.then_ids(e) if e.type == "decision" else e.links)
+    tasks: core.model.State = {e.id: e for e in state.values() if e.type == "task"}
+    reasons |= named & tasks.keys()
+    grown: int = 0
+    while len(reasons) > grown:  # a review or a repair has that of the work it links
+        grown = len(reasons)
+        reasons |= {i for i, t in tasks.items() if not reasons.isdisjoint(t.links)}
+    return reasons
+
+
+def _needs_reason(e: core.model.Entry, since: datetime | None, older: bool) -> bool:
+    """Whether `e` is a task that should have a reason: one logged since the trail
+    started, or any with `older`; not a dropped or an imported one."""
+    if e.type != "task" or e.status == "dropped" or core.model._imported(e):
+        return False
+    at: datetime | None = _when(e.created)
+    return older or (since is not None and at is not None and at >= since)
+
+
 def gaps(
-    repo: Path, state: dict[str, Any], older: bool = False, stage: str = ""
+    repo: Path, state: core.model.State, older: bool = False, stage: str = ""
 ) -> dict[str, Any]:
     """What the trail lacks: `gaps` (commits without a task), `to_do` (decisions in
     force that are not carried out), `no_reason` (tasks without a decision, debt or
@@ -848,34 +909,14 @@ def gaps(
     a task has no stage."""
     found, why = _judged(repo, state, older)
     since: datetime | None = _since(repo)
-    mine: list[Any] = [e for e in state.values() if not stage or e.stage == stage]
-    decided: list[tuple[Any, str]] = [
+    mine: list[core.model.Entry] = [
+        e for e in state.values() if not stage or e.stage == stage
+    ]
+    decided: list[tuple[core.model.Entry, str]] = [
         (e, core.status.decision_state(state, e)) for e in mine
         if e.type == "decision" and e.status == "done"
     ]
-    reasons: set[str] = {  # a task that links one of them has its reason
-        *(e.id for e in state.values()
-          if e.type in ("decision", "debt") and e.status != "dropped"),
-        *(i for i, stands in _events(repo, state).items() if stands),
-    }  # fmt: skip
-    named: set[str] = set()  # tasks that one of them names
-    for r in reasons:  # a decision by `then` only: its links say no "it follows"
-        e: Any = state[r]
-        named.update(core.model.then_ids(e) if e.type == "decision" else e.links)
-    tasks: dict[str, Any] = {e.id: e for e in state.values() if e.type == "task"}
-    reasons |= named & tasks.keys()
-    grown: int = 0
-    while len(reasons) > grown:  # a review or a repair has that of the work it links
-        grown = len(reasons)
-        reasons |= {i for i, t in tasks.items() if not reasons.isdisjoint(t.links)}
-
-    def asked(e: Any) -> bool:
-        """`e` is a task that should have a reason."""
-        if e.type != "task" or e.status == "dropped" or core.model._imported(e):
-            return False
-        at: datetime | None = _when(e.created)
-        return older or (since is not None and at is not None and at >= since)
-
+    reasons: set[str] = _reasons(repo, state)
     how: list[str] = [c.source for c in found]
     states: list[str] = [s for _, s in decided]
     return {
@@ -897,7 +938,7 @@ def gaps(
         ],
         "no_reason": [
             {"id": e.id, "title": e.title} for e in reversed(mine)  # newest first
-            if asked(e) and e.id not in reasons
+            if _needs_reason(e, since, older) and e.id not in reasons
         ],
         "nothing": states.count("nothing to do"),
         "decisions": len(states) - states.count(ledger.constants.NOT_RECORDED),
@@ -905,10 +946,12 @@ def gaps(
 
 
 def _count(n: int, word: str) -> str:
+    """`n` and the word, in the plural unless it is one."""
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
 def _block(head: str, lines: list[str]) -> list[str]:
+    """`head` and the first SHOWN of `lines` below it; nothing when there are none."""
     more: int = len(lines) - SHOWN
     return [
         head, *(f"  {x}" for x in lines[:SHOWN]),
@@ -950,22 +993,67 @@ def render(d: dict[str, Any]) -> str:
     return "\n".join(out) + "\n"
 
 
-def _gap(
-    repo: Path, state: dict[str, Any], held: dict[str, list[tuple[str, str]]], h: str
-) -> str:
+# ---- rk trail -----------------------------------------------------------------------
+
+
+def _gap(reader: _Reader, h: str) -> str:
     """The short hash of commit `h`; refused unless it is a gap."""
     if not ledger.constants.HASH_RE.match(h):
         raise core.model.LedgerError("want a commit hash (4 to 40 hex digits)")
-    raws: list[_Raw] = _log(repo, "--no-walk", h) or []
+    raws: list[_Raw] = _log(reader.repo, "--no-walk", h) or []
     if not raws:
-        raise core.model.LedgerError(git.reading._no_commit(repo, h))
-    c: Commit = _judge(repo, raws[0], state, held, False)
+        raise core.model.LedgerError(git.reading._no_commit(reader.repo, h))
+    c: Commit = reader.judge(raws[0], False)
     if c.source != "gap":
         raise core.model.LedgerError(
             f"settled already ({', '.join(c.tasks) or 'none'}); one more task: "
             f"rk set T-<n> --commit {c.short}"
         )
     return c.short
+
+
+def _tasks_of(
+    repo: Path, state: core.model.State, pairs: list[tuple[str, str]], own: str
+) -> dict[str, str]:
+    """The entry id, or "none", of each short hash in `pairs`; refuses them all, each
+    with its reason, when one cannot be settled so. `own`: `own_event` of the repo."""
+    reader: _Reader = _Reader(repo, state)
+    out: dict[str, str] = {}
+    errs: list[str] = []
+    for h, to in pairs:
+        try:
+            short: str = _gap(reader, h)
+            eid: str = to if to == "none" else core.model.resolve(state, to)
+            if eid == "none" and own:
+                raise core.model.LedgerError(
+                    f"{own}, so rk has no event here to hold it; name a task"
+                )
+            if eid != "none" and state[eid].type == "stage":
+                raise core.model.LedgerError("a stage records no commits")
+            if short in out:
+                raise core.model.LedgerError("this commit is given twice")
+            out[short] = eid
+        except core.model.LedgerError as e:
+            errs.append(f"--settle {h}={to}: {e}")
+    if errs:
+        raise ledger.inputs._refuse(errs)
+    return out
+
+
+def _no_task(
+    repo: Path, state: core.model.State, shorts: list[str], own: str
+) -> tuple[str, dict[str, object]]:
+    """The id and fields of an event that holds commits which need no task, as rk add
+    event --commit logs it."""
+    title: str = f"no task needed: {_count(len(shorts), 'commit')}"
+    types: dict[str, str] = core.model.known_types(repo)
+    new, kind = entry_ops.add.check(
+        ledger.request.NewEntry("event", title), types, own
+    )
+    eid, f = entry_ops.add.build(new, kind, state, types["event"])
+    f["files"], f["commits"] = git.reading._trace_commits(repo, shorts)
+    f.update(changes(repo, shorts))
+    return eid, f
 
 
 def settle(repo: Path, who: str, pairs: list[tuple[str, str]]) -> list[str]:
@@ -975,49 +1063,23 @@ def settle(repo: Path, who: str, pairs: list[tuple[str, str]]) -> list[str]:
     own: str = core.model.own_event(repo)
     said: list[str] = []
 
-    def build(state: dict[str, Any]) -> list[dict[str, object]]:
-        held: dict[str, list[tuple[str, str]]] = _holders(repo, state)
+    def build(state: core.model.State) -> list[dict[str, object]]:
+        """One event for each entry that gets commits; fills `said`."""
         by: dict[str, list[str]] = {}
-        seen: set[str] = set()
-        errs: list[str] = []
-        for h, to in pairs:
-            try:
-                short: str = _gap(repo, state, held, h)
-                eid: str = to if to == "none" else core.model.resolve(state, to)
-                if eid == "none" and own:
-                    raise core.model.LedgerError(
-                        f"{own}, so rk has no event here to hold it; name a task"
-                    )
-                if eid != "none" and state[eid].type == "stage":
-                    raise core.model.LedgerError("a stage records no commits")
-                if short in seen:
-                    raise core.model.LedgerError("this commit is given twice")
-            except core.model.LedgerError as e:
-                errs.append(f"--settle {h}={to}: {e}")
-                continue
-            seen.add(short)
+        for short, eid in _tasks_of(repo, state, pairs, own).items():
             by.setdefault(eid, []).append(short)
             if eid != "none":
                 said.append(f"settled {short}: {eid} {state[eid].title}")
-        if errs:
-            raise ledger.inputs._refuse(errs)
         free: list[str] = by.pop("none", [])
         out: list[dict[str, object]] = [
             core.model.make_event(who, "set", i, git.reading.trace_fields(
                 repo, state, state[i], argparse.Namespace(cmd="set", commit=shorts)
             )) for i, shorts in by.items()
         ]  # fmt: skip
-        if free:  # rk add event --commit, in the same write
-            title: str = f"no task needed: {_count(len(free), 'commit')}"
-            types: dict[str, str] = core.model.known_types(repo)
-            event, kind = entry_ops.add.check(
-                ledger.request.NewEntry("event", title), types, own
-            )
-            new, f = entry_ops.add.build(event, kind, state, types["event"])
-            f["files"], f["commits"] = git.reading._trace_commits(repo, free)
-            f.update(changes(repo, free))
+        if free:
+            new, f = _no_task(repo, state, free, own)
             out.append(core.model.make_event(who, "add", new, f))
-            said.append(f"settled {', '.join(free)}: none ({new} {title})")
+            said.append(f"settled {', '.join(free)}: none ({new} {f['title']})")
         return out
 
     core.store.append(repo, build)
@@ -1025,6 +1087,7 @@ def settle(repo: Path, who: str, pairs: list[tuple[str, str]]) -> list[str]:
 
 
 def _pair(value: str) -> tuple[str, str]:
+    """A value of --settle as (hash, task or "none"); refuses one without both."""
     h, _, to = value.partition("=")
     if not h or not to:
         raise core.model.LedgerError(f"--settle {value}: want HASH=T-5 or HASH=none")
@@ -1056,7 +1119,7 @@ def main(argv: list[str]) -> int:
             who: str = core.model._name(a.who, "--who")
             print("\n".join(settle(repo, who, [_pair(x) for x in a.settle])))
             return 0
-        state: dict[str, Any] = core.store.load(repo)
+        state: core.model.State = core.store.load(repo)
         stage: str = core.model.resolve(state, a.stage, stage=True) if a.stage else ""
         data: dict[str, Any] = gaps(repo, state, a.older, stage)
     except core.model.LedgerError as e:
