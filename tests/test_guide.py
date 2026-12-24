@@ -439,6 +439,20 @@ def test_vibe_renders_name_no_other_mechanism() -> None:  # G5
         assert "an opencode id" not in _flat(rk(["guide", t, "--for", "vibe"])[1]), t
 
 
+def test_compaction_asks_nobody_to_compact_in_claude_code() -> None:  # T-696, D-728
+    """Claude Code compacts by itself: its guide orders no typed line and no check
+    after a compact in the background; the other tools' guides say nothing of it."""
+    comp: str = _flat(rk(["guide", "compaction", "--for", "claude-code"])[1])
+    assert "nobody has to type `/compact`" in comp
+    assert "An automatic compact has started" not in comp
+    assert "Not after a compact in the background" in comp.split("## Resume")[1]
+    assert "never the lead's handoff file" in comp  # a helper, DB-347
+    for h in ("codex", "opencode", "vibe", "none"):
+        other: str = _flat(rk(["guide", "compaction", "--for", h])[1])
+        assert "nobody has to type" not in other, h
+        assert "compact in the background" not in other, h
+
+
 def test_setup_shows_the_vibe_roster() -> None:  # W7, D-517
     out: str = rk(["guide", "setup", "--for", "vibe"])[1]
     parts: list[str] = re.split(r"(?m)^`~/\.vibe/agents/(rk-[a-z]+\.toml)`:\n", out)

@@ -568,8 +568,49 @@ kill "$TP" "$LP" 2>/dev/null
 fi
 sleep 1; cj pre ', "trigger": "auto\n## x"' >/dev/null; lacks trig-odd "trigger:" "$(cat "$(state)")"
 out="$(cj post)"; lacks trig-unknown "$AUTO" "$out"; has trig-unknown "$(state)" "$out"
-# T-549 (D-666): an automatic compact is made in the background: PreCompact (trigger auto)
-# leaves a mark, the session's next prompt or pre-tool hook says once to update the handoff
+# T-696 (D-728): Claude Code's background compact keeps the messages written while its summary
+# was made: the hook prints the start block only. It is told by the session log: the agent
+# answered after the PreCompact hook ran. The log's own word for the kind (precomputed) is
+# written after this hook, so a log without a later answer counts as the old kind.
+NW="$(mktemp -d)"; mkdir -p "$NW/pm/handoffs/compact"; : > "$NW/pm/ledger.jsonl"
+python3 -I "$RK" add task "open job" --note n --desc d --repo "$NW" >/dev/null
+NH="$NW/pm/handoffs/compact/handoff-2026-01-01-llllllll.md"; printf '# h\n' > "$NH"
+NL="$(native "$(mktemp -d)")/log.jsonl"; JUST="Context was just compacted"; OWN="Read your own order"
+nj() { # nj <mode> <more input>
+  printf '{"session_id": "llllllll-hook-test", "transcript_path": "%s"%s}' "$NL" "${2:-}" |
+    CLAUDE_PROJECT_DIR="$NW" bash "$H" "$1"; }
+said() { printf '{"type": "%s", "timestamp": "%s-01-01T00:00:00.000Z"%s}\n' "$1" "$2" "${3:-}"; }
+old() { has "$1" "$JUST" "$2"; has "$1" "Resume steps" "$2"; has "$1" "$NH" "$2"; has "$1" "State file written" "$2"; }
+nj pre ', "trigger": "auto"' >/dev/null
+{ said assistant 2020; said user 2099; said assistant 2099; } > "$NL"
+out="$(nj post)"; lacks new-kind "[surviving-compaction]" "$out"; lacks new-kind "handoff-2026" "$out"
+lacks new-kind "auto-" "$out"; has new-kind "Ledger tool" "$out"; has new-kind "T-1" "$out"
+# the old kind: nothing of the agent after the hook, whatever else came in meanwhile
+{ said assistant 2020; said user 2099; said assistant 2099 ', "isSidechain": true'; } > "$NL"
+out="$(nj post)"; old old-kind "$out"; has old-kind "$AUTO" "$out"
+# the kind cannot be told: a broken line, an empty log, none
+{ said assistant 2020; printf '{"type": "assistant", "timest\n[1]\n'; } > "$NL"; old kind-broken "$(nj post)"
+: > "$NL"; old kind-empty "$(nj post)"
+rm -f -- "$NL"; old kind-no-log "$(nj post)"
+# a subagent reads its own order again, never the lead's handoff file (DB-347); the log in its
+# input is the lead's
+said assistant 2099 > "$NL"
+out="$(nj pre ', "trigger": "auto", "agent_id": "ajr1-1"')"
+has helper-pre "$OWN" "$out"; lacks helper-pre "andoff file" "$out"; has helper-pre "End with the single next step." "$out"
+out="$(nj post ', "agent_id": "ajr1-1"')"
+has helper-post "$JUST" "$out"; has helper-post "$OWN" "$out"; has helper-post "State file written" "$out"
+lacks helper-post "$NH" "$out"; lacks helper-post "Resume steps" "$out"; lacks helper-post "next to the handoff" "$out"
+if [ -z "$X" ]; then  # a teammate in a pane too (Windows: left out, as above)
+TP="$(fake --agent-id m@t --agent-name m --team-name t)"
+out="$(printf '{"session_id": "llllllll-hook-test"}' | CLAUDE_PID="$TP" CLAUDE_CODE_SESSION_ID=llllllll-hook-test CLAUDE_PROJECT_DIR="$NW" bash "$H" post)"
+has helper-pane "$OWN" "$out"; lacks helper-pane "$NH" "$out"; kill "$TP" 2>/dev/null
+fi
+# a typed /compact is the old kind, whatever the log holds
+sleep 1; nj pre ', "trigger": "manual"' >/dev/null
+out="$(nj post)"; old kind-typed "$out"; lacks kind-typed "$AUTO" "$out"
+
+# T-549 (D-666), ended by D-728: rk says no more that an automatic compact has started, and
+# PreCompact leaves no mark. A mark of an older rk is still said once and taken away.
 BG="An automatic compact has started in the background"
 MR="$(mktemp -d)"; mkdir -p "$MR/pm/handoffs/compact" "$MR/src"; : > "$MR/pm/ledger.jsonl"; : > "$MR/src/a.py"
 python3 -I "$RK" add decision "guard the pointer file" --owner user --desc d --then nothing:test --because b --ref src/a.py --repo "$MR" >/dev/null
@@ -584,35 +625,38 @@ ctx() { printf '%s' "$1" | jq -r .hookSpecificOutput.additionalContext 2>/dev/nu
 marked() { [ -f "$(mk_ "${2:-}")" ] || { echo "FAIL $1: no mark"; fail=1; }; }
 unmarked() { [ ! -e "$(mk_ "${2:-}")" ] || { echo "FAIL $1: a mark is there"; fail=1; }; }
 
-mpre auto; marked mark-auto
-g="$(mprompt)"; has mark-prompt "$BG" "$g"; has mark-prompt "handoff-YYYY-MM-DD-<token>.md" "$g"; has mark-prompt "$MR" "$g"
-unmarked mark-prompt
-g="$(mprompt)"; lacks mark-once "$BG" "$g"
+mold() { printf '{"line": "[surviving-compaction] %s"}' "$BG" > "$(mk_)"; }  # an older rk's mark
+
+mkdir -p "$MC/research-kit/sessions"
+mpre auto; unmarked mark-auto; g="$(mprompt)"; lacks mark-auto "$BG" "$g"; g="$(mbash ls)"; lacks mark-auto "$BG" "$g"
 MH="$MR/pm/handoffs/compact/handoff-2026-01-01-mmmmmmmm.md"; printf '# h\n' > "$MH"
-mpre auto; g="$(mbash ls)"; has mark-bash "$BG" "$(ctx "$g")"; has mark-bash "$MH (modified " "$(ctx "$g")"
+mpre auto; unmarked mark-file; g="$(mprompt)"; lacks mark-file "$MH" "$g"; g="$(mbash ls)"; lacks mark-file "$MH" "$g"
+mold; g="$(mprompt)"; has mark-prompt "$BG" "$g"; unmarked mark-prompt
+g="$(mprompt)"; lacks mark-once "$BG" "$g"
+mold; g="$(mbash ls)"; has mark-bash "$BG" "$(ctx "$g")"
 printf '%s' "$g" | jq -e '.hookSpecificOutput | .hookEventName == "PreToolUse" and (has("permissionDecision") | not)' >/dev/null 2>&1 || { echo "FAIL mark-bash: $g"; fail=1; }
 g="$(mbash ls)"; lacks mark-bash-once "$BG" "$g"
-mpre auto; mpre manual; unmarked mark-manual
+mold; mpre auto; unmarked mark-pre; mold; mpre manual; unmarked mark-manual
 # a refusal and a question come out as without a mark; the mark stays for the next call
 for c in 'rm -rf src' 'git reset --hard'; do
   want="$(mbash "$c")"; has "mark-guard $c" permissionDecision "$want"
-  mpre auto; got="$(mbash "$c")"
+  mold; got="$(mbash "$c")"
   [ "$got" = "$want" ] || { echo "FAIL mark-guard $c changed: $got"; fail=1; }
   marked "mark-guard $c"
   has "mark-guard-after $c" "$BG" "$(ctx "$(mbash ls)")"
 done
 # Edit: the line alone, and in one JSON with recall's pointers
-mpre auto; g="$(medit mmmmmmmm-mark "$MR/other.txt")"; has mark-edit "$BG" "$(ctx "$g")"; unmarked mark-edit
-mpre auto; g="$(medit mmmmmmmm-mark "$MR/src/a.py")"
+mold; g="$(medit mmmmmmmm-mark "$MR/other.txt")"; has mark-edit "$BG" "$(ctx "$g")"; unmarked mark-edit
+mold; g="$(medit mmmmmmmm-mark "$MR/src/a.py")"
 [ "$(printf '%s' "$g" | jq -s length)" = 1 ] || { echo "FAIL mark-edit-ptr not one JSON: $g"; fail=1; }
 has mark-edit-ptr "$BG" "$(ctx "$g")"; has mark-edit-ptr "D-1" "$(ctx "$g")"
 # post-compact and a session start take it away unsaid
-mpre auto; printf '{"session_id": "mmmmmmmm-mark"}' | mh "$H" post >/dev/null; unmarked mark-post
-mpre auto; printf '{"session_id": "mmmmmmmm-mark", "source": "resume"}' | mh "$H" start >/dev/null; unmarked mark-start
+mold; printf '{"session_id": "mmmmmmmm-mark"}' | mh "$H" post >/dev/null; unmarked mark-post
+mold; printf '{"session_id": "mmmmmmmm-mark", "source": "resume"}' | mh "$H" start >/dev/null; unmarked mark-start
 # older than an hour: removed unsaid
-mpre auto; touch -t 202001010000 "$(mk_)"; g="$(mbash ls)"; lacks mark-old "$BG" "$g"; unmarked mark-old
+mold; touch -t 202001010000 "$(mk_)"; g="$(mbash ls)"; lacks mark-old "$BG" "$g"; unmarked mark-old
 # another session's mark, and a subagent's call under this session's id
-mpre auto; g="$(mbash ls nnnnnnnn-other)"; lacks mark-other "$BG" "$g"; marked mark-other
+mold; g="$(mbash ls nnnnnnnn-other)"; lacks mark-other "$BG" "$g"; marked mark-other
 g="$(mbash ls mmmmmmmm-mark ', "agent_id": "ajr1-1"')"; lacks mark-sub "$BG" "$g"; marked mark-sub
 g="$(mprompt mmmmmmmm-mark)"; has mark-own "$BG" "$g"
 # a teammate's compact leaves none and keeps the lead's
@@ -631,15 +675,15 @@ done
 g="$(unset XDG_CACHE_HOME; printf '{"session_id": "mmmmmmmm-mark", "trigger": "auto"}' | HOME=/dev/null USERPROFILE="$RK" CLAUDE_PROJECT_DIR="$MR" bash "$H" pre 2>&1)"
 has mark-nohome "Instructions for this summary" "$g"; lacks mark-nohome "Traceback" "$g"
 # a mark that cannot be read changes nothing
-mpre auto; printf 'not json' > "$(mk_)"; g="$(mbash ls 2>&1)"; [ -z "$g" ] || { echo "FAIL mark-broken: $g"; fail=1; }
+printf 'not json' > "$(mk_)"; g="$(mbash ls 2>&1)"; [ -z "$g" ] || { echo "FAIL mark-broken: $g"; fail=1; }
 # six calls at once: the line comes once, and nothing is left behind
-mpre auto; g="$(for i in 1 2 3 4 5 6; do mbash ls & done; wait)"
+mold; g="$(for i in 1 2 3 4 5 6; do mbash ls & done; wait)"
 n="$(printf '%s' "$g" | grep -o "$BG" | wc -l | tr -d ' ')"; [ "$n" = 1 ] || { echo "FAIL mark-parallel: said $n times"; fail=1; }
 g="$(ls -A "$MC/research-kit/sessions" | grep compact-)"; [ -z "$g" ] || { echo "FAIL mark-parallel: left $g"; fail=1; }
-# a project without pm/: rk orders no file into it; a handoff file that is there is named
+# a project without pm/: no mark either, with a handoff file or without
 MP="$(mktemp -d)"; MR1="$MR"; MR="$MP"; mpre auto; unmarked mark-nopm
-printf '# h\n' > "$MP/handoff-2026-01-01-mmmmmmmm.md"; mpre auto; g="$(mprompt)"; MR="$MR1"
-has mark-nopm-file "$MP/handoff-2026-01-01-mmmmmmmm.md (modified " "$g"
+printf '# h\n' > "$MP/handoff-2026-01-01-mmmmmmmm.md"; mpre auto; unmarked mark-nopm-file
+g="$(mprompt)"; MR="$MR1"; lacks mark-nopm-file "$MP/handoff-2026" "$g"
 # DB-113 F6: a stage without an NN code has the token S-<n>: handoff and auto file carry it
 Q="$(mktemp -d)"; mkdir -p "$Q/pm/handoffs/compact" && : > "$Q/pm/ledger.jsonl"
 python3 -I "$RK" add stage old-x --imported --source a:1 --status open --owner lead --repo "$Q" >/dev/null

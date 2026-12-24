@@ -7,6 +7,7 @@ of a session, `snapshot_main` is `rk handoff snapshot`.
 
 from __future__ import annotations
 
+import calendar
 import contextlib
 import io
 import json
@@ -494,9 +495,9 @@ def _use_this_rk() -> None:
         os.environ["RK_BIN"] = me
 
 
-# ---- an automatic compact under way (T-549, D-666) ----------------------------------
-# Claude Code writes its summary in the background and swaps it in minutes later:
-# PreCompact leaves a mark, the session's next prompt or pre-tool hook says it once.
+# ---- a mark of an older rk (T-549, ended by D-728) ----------------------------------
+# rk 0.3.9's PreCompact left a mark with a line that the next prompt or tool call says
+# once. Nothing writes one now: a background compact loses nothing that needs the line.
 
 MARK_SECONDS: int = 3600  # an older mark: the session was closed in between
 
@@ -509,34 +510,6 @@ def _mark_path(data: dict[str, object]) -> Path | None:
     ):
         return None
     return hook.base._cache_file("sessions", "compact-", hook.base._hook_sid(data))
-
-
-def _mark_compact(data: dict[str, object], root: str, newest: str, when: str,
-                  tok: str) -> None:
-    """PreCompact: an automatic compact of a lead session leaves the line to say
-    (made here, so the pre-tool path computes nothing); a manual one takes a mark
-    away. No handoff file and no pm/ to put one in: no line, rk orders no file into
-    a project that does not use it."""
-    path: Path | None = _mark_path(data)
-    if path is None:
-        return
-    if hook.base._field(data, "trigger") != "auto":
-        _take_mark(data)
-        return
-    if not newest and not hook.base._has_pm(hook.base._pm_root(root)):
-        return
-    if hook.base._teammate(data):
-        return
-    what: str = (
-        f"bring the handoff file up to date: {newest} (modified {when})" if newest
-        else "write the handoff file (handoff-YYYY-MM-DD-<token>.md, token: "
-        f"{tok or 'none, no session id'}) in {_compact_dir(root)}"
-    )
-    hook.base._write_json(path, {"line": (
-        "[surviving-compaction] An automatic compact has started in the background "
-        f"and takes effect within minutes. Before your next step {what}. Then go on "
-        "with your work."
-    )})
 
 
 def _take_mark(data: dict[str, object]) -> str:
@@ -586,6 +559,48 @@ def _pure_context(out: str) -> str | None:
     }:
         return None
     return str(spec["additionalContext"])
+
+
+# ---- which kind of compact it was (D-728) -------------------------------------------
+# Claude Code compacts in two ways. In the old one the session stands still from the
+# PreCompact hook to the SessionStart hook. In the new one the agent goes on working
+# while the summary is made, and what it wrote meanwhile is kept word for word. The hook
+# input does not name the kind, and the log's own word for it (compactMetadata.
+# precomputed) is written only after the SessionStart hook has ended.
+
+LOG_TAIL: int = 2_000_000  # bytes read at the end of a session log, which can be huge
+
+
+def _went_on(log: str, state: str) -> bool:
+    """Whether the agent of session log `log` answered after the PreCompact hook wrote
+    the state file `state`; False when the log or the file's stamp cannot be read."""
+    try:
+        began: int = calendar.timegm(
+            time.strptime(os.path.basename(state)[5:21], "%Y%m%dT%H%M%SZ")
+        )
+        with open(log, "rb") as fh:
+            fh.seek(max(0, os.fstat(fh.fileno()).st_size - LOG_TAIL))
+            lines: list[bytes] = fh.read().split(b"\n")
+    except (OSError, ValueError):
+        return False
+    # the stamp has no fraction of its second: from the next one on it is surely later
+    since: str = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(began + 1))
+    return any(_answered(line, since) for line in lines)
+
+
+def _answered(line: bytes, since: str) -> bool:
+    """Whether log line `line` is the session agent's own (not a subagent's) and not
+    older than the UTC time `since`; both times are ISO text, so they sort as text."""
+    if b'"assistant"' not in line:
+        return False
+    try:
+        got: object = json.loads(line)
+    except (ValueError, RecursionError):
+        return False
+    return (
+        isinstance(got, dict) and got.get("type") == "assistant"
+        and not got.get("isSidechain") and str(got.get("timestamp") or "") >= since
+    )
 
 
 # ---- the start of a session and both ends of a compact ------------------------------
@@ -678,11 +693,15 @@ class Compact:
             _files(root, HANDOFF_RE), self.mine, legacy=not self.mine
         )
         self.when: str = _minute(at)
+        self.claude: bool = hook.base._harness() not in hook.constants.STDIN_CWD
+        self.teammate: bool = hook.base._teammate(data)
+        # a helper of a Claude Code session: the handoff file is its lead's, not written
+        # for it, and may hold what its order keeps from it (DB-347)
+        self.helper: bool = self.claude and self.teammate
 
     def before(self) -> None:
-        """PreCompact: writes the mark and the state file, prints what the summary must
-        hold."""
-        _mark_compact(self.data, self.root, self.newest, self.when, self.tok)
+        """PreCompact: writes the state file, prints what the summary must hold."""
+        _take_mark(self.data)
         if self.ledger:
             snapshot(self.root, self.tok, _auto_head(self.data))
         # G1: a Codex PreCompact hook cannot add to the summary; opencode's summary
@@ -690,14 +709,8 @@ class Compact:
         # event, its compact is over (`_vibe_main`): the snapshot is all
         if hook.base._codex() or hook.base._opencode() or hook.base._vibe():
             return
-        first: str = (
-            f"Handoff file: {self.newest} (modified {self.when}). Read it before any "
-            "other step." if self.newest
-            else "No handoff file exists for this session; this summary is the only "
-            "record."
-        )
         rules: list[str] = [
-            f'First line of the summary: "{first}"',
+            f'First line of the summary: "{self._first_line()}"',
             "Quote the user's decisions and safety rules verbatim.",
             "Label every statement about a running agent, a running command or "
             'uncommitted work "unverified after compact".',
@@ -714,30 +727,68 @@ class Compact:
         for n, rule in enumerate(rules, 1):
             print(f"{n}. {rule}")
 
+    def _first_line(self) -> str:
+        """What the summary begins with: what to read before going on."""
+        if self.helper:
+            return (
+                "Read your own order (the brief you were started with) again before "
+                "any other step."
+            )
+        if self.newest:
+            return (
+                f"Handoff file: {self.newest} (modified {self.when}). Read it before "
+                "any other step."
+            )
+        return (
+            "No handoff file exists for this session; this summary is the only record."
+        )
+
     def after(self, rk: str) -> None:
-        """SessionStart compact: prints which files to read before the next step, and
-        how to call `rk`."""
-        print(self._handoff_line())
-        if not self.ledger:
-            return
+        """SessionStart compact: prints which files to read before the next step (none
+        after a background compact), and how to call `rk`."""
         state, auto = _newest_auto(
             self.root, self.mine, hook.base._field(self.data, "agent_id")
-        )
+        ) if self.ledger else ("", False)
+        if not (auto and self._in_background(state)):
+            self._print_checks(state, auto)
+        if self.ledger and rk:
+            _rk_lines(rk)
+
+    def _in_background(self, state: str) -> bool:
+        """Whether the automatic compact that wrote `state` was made while the session
+        went on (`_went_on`). False for a helper, which is told to read its order after
+        either kind (a subagent's input names the lead's log), and outside Claude
+        Code."""
+        log: str = hook.base._field(self.data, "transcript_path")
+        return self.claude and not self.helper and _went_on(log, state)
+
+    def _print_checks(self, state: str, auto: bool) -> None:
+        """Prints what to read and check after a compact that cost the session its
+        messages; `state`: its state file or '', `auto`: that file's trigger."""
+        print(self._handoff_line())
         # opencode says it after the compact, not to the hook before it
-        auto = auto or hook.base._field(self.data, "trigger") == "auto"
+        auto = auto or (
+            self.ledger and hook.base._field(self.data, "trigger") == "auto"
+        )
         # a teammate has no user to tell; one in a pane has no agent_id
-        if auto and not hook.base._teammate(self.data):
+        if auto and not self.teammate:
             print("[surviving-compaction] This compact was automatic: the program "
                   "started it, not the user. Say so in your first line to the user, "
                   "and that no /compact is needed now.")
         if state:
             print(self._state_line(state))
-        if rk:
-            _rk_lines(rk)
 
     def _handoff_line(self) -> str:
         """The line that names the handoff file and how to resume, or says that none
-        was found and where."""
+        was found and where; a helper is sent to its own order instead."""
+        if self.helper:
+            return (
+                "[surviving-compaction] Context was just compacted. Read your own "
+                "order (the brief you were started with) again before your next step; "
+                "the lead's handoff file is not for you. Treat statements in the "
+                "summary about running commands and uncommitted work as unverified; "
+                "check them before acting."
+            )
         if self.newest:
             how: str = (
                 "read the handoff file and run the Resume steps of rk guide compaction"
@@ -763,22 +814,25 @@ class Compact:
             "uncommitted work as unverified; check them before acting."
         )
 
-    @staticmethod
-    def _state_line(path: str) -> str:
+    def _state_line(self, path: str) -> str:
         """The line that names the state file `path`, who wrote it and how old it is."""
         stamp: str = os.path.basename(path)[5:21]  # auto-<stamp>[-<token>].md
         pre: str = "pre-compact" if hook.base._opencode() else "PreCompact"
+        beside, newer = (
+            ("your own order", "the newest messages") if self.helper
+            else ("the handoff file", "the newest messages, the handoff file")
+        )
         # the summary can be made in advance, minutes before the compact
         by, at, late = (
             ("now, after the compaction", "now", "") if hook.base._vibe()
             else (f"by this compact's {pre} hook", "that time, not of the compact",
                   " The summary may be as old and may miss what came after: "
-                  "check the newest messages, the handoff file and git.")
+                  f"check {newer} and git.")
         )
         return (
             f"[surviving-compaction] State file written {by} (stamp {stamp}; "
             f"ledger lists and git status as of {at}, machine-made): {path}. Read "
-            f"it next to the handoff file.{late}"
+            f"it next to {beside}.{late}"
         )
 
 

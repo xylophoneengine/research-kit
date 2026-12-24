@@ -53,6 +53,20 @@ research-kit block from the session start.
 - The `teammateMode` setting in `/config` decides where teammates run: `in-process`
   keeps them in your session; `tmux`, `iterm` or `auto` open a pane each. Start
   Claude in a folder you have trusted before.
+- `precomputeCompactionEnabled` (in `settings.json` or `/config`): when the
+  conversation is nearly full, Claude Code writes the summary in the background while
+  the work goes on, and keeps many of the newest messages word for word (about 180 in
+  our sessions). Each background summary counts toward your usage. With `false` the
+  session stops for the summary, about a minute in our sessions, and only a few
+  messages stay.
+- `idleCompaction` (same places): after a break of about 54 minutes, Claude Code
+  compacts a conversation of 200,000 tokens or more, and only a few messages stay; the
+  summary uses tokens while you are away. With `false` the conversation stays whole,
+  but your first message after a longer break has to process all of it again, which
+  uses more tokens.
+- Both are on by default where your plan and version offer them. After a compact
+  with a pause, or when it cannot tell, rk has the agent check its state; after one in
+  the background it does not.
 
 **Update:** `rk` [first](#updating). Then `claude plugin marketplace update research-kit`,
 update the plugin in `/plugin`, restart. From 0.3.1 or older: the Zotero add-on
