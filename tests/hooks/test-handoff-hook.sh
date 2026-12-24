@@ -192,8 +192,7 @@ out="$(CLAUDE_PROJECT_DIR="$M/sub" bash "$H" post)"; lacks submodule-local-post 
 # (doctor.txt, exit code doctor.rc) and a stub list, so the cut at 3 lines is testable;
 # ledger/ finds the repo; lookup.py is moved away: no session block. start_text.py comes
 # by its import once rk.py is loaded, from a folder of the name it has in the package
-PS="$(mktemp -d)/scripts"; mkdir "$PS"; cp -R "$(dirname "$RK")/ledger" \
-  "$(dirname "$RK")/hook" "$(dirname "$RK")/constants.py" "$(dirname "$RK")/harness.py" "$RK" "$PS/"
+PS="$(mktemp -d)/scripts"; cp -R "$(dirname "$RK")" "$PS"
 mv "$PS/ledger/search/lookup.py" "$PS/lookup.off"
 cat > "$PS/stub.py" <<'EOF'
 import importlib.util
