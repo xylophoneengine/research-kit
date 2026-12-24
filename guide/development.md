@@ -114,14 +114,15 @@ GitHub the Tags page.
 1. On `dev`: bump `src/research_kit/VERSION` and all three manifests together
    (`adapters/plugin/.claude-plugin/plugin.json`,
    `adapters/plugin/.codex-plugin/plugin.json`, `adapters/plugin/plugin.json`),
-   commit, and run `bash scripts/release_check.sh`.
+   commit, and run `bash scripts/release_check.sh`. Do not name that commit
+   `research-kit <version>`: the name belongs to the merge.
 2. With `main` checked out, after `git fetch`:
    `git merge --no-ff dev -m "research-kit <version>"`.
 3. `bash scripts/release_check.sh` on `main`: the range `origin/main..HEAD`,
    what the push sends. If it fails: `git reset --keep origin/main`, fix on
    `dev`, start again.
 4. Push `main` (GitHub Desktop will do). GitHub adds the tag `v<version>` within
-   a minute or so; `git fetch --tags` brings it here. When the release commit's
+   a minute or so; `git fetch` brings it here. When the release commit's
    name and `VERSION` differ, that run fails and sets no tag. Then raise the
    version and release again; the wrong commit stays without a tag.
 5. With `dev` checked out: `git merge --ff-only main`, then push `dev`. Both

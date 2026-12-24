@@ -1115,7 +1115,7 @@ expect 0 - 'tags: a release commit without a tag gets one on it' sets "$one"
 expect 0 - 'tags: a second run changes nothing' sets "$one"
 commit notes.txt two 'notes: research-kit 9.9.9'
 commit notes.txt three 'research-kit 9.9.9 follow-up'
-expect 0 - 'tags: an ordinary commit gets none' sets "$one"
+expect 0 - 'tags: a later ordinary commit on main gets none and stays green' sets "$one"
 git tag v0.2.0 HEAD
 two="$one"$'\n'"v0.2.0 $(git rev-parse HEAD)"
 release 0.2.0 0.2.0 four
@@ -1131,6 +1131,27 @@ expect 1 "$wrong" 'tags: a VERSION that differs at the tip is an error' bash "$S
 release 0.5.0 0.5.0 eight
 four="$three"$'\n'"v0.5.0 $(git rev-parse HEAD)"
 expect 0 "$wrong" 'tags: an older wrong VERSION does not stop a later release' sets "$four"
+git checkout -q -b side
+commit src/research_kit/VERSION 0.6.0 'kit 0.6.0: version bump'
+git checkout -q main
+git merge -q --no-ff --no-edit side # git's own name: the -m was forgotten
+expect 1 "no tag v0\.6\.0: the newest release has no commit named 'research-kit 0\.6\.0'" \
+  'tags: a release under another name is an error' bash "$S/set_tags.sh"
+# two releases untagged at once, as in the first run: the older one on a side branch,
+# from the time before the VERSION file
+git init -q -b main "$T/tags2"
+cd "$T/tags2"
+commit notes.txt one 'base'
+git checkout -q -b side
+commit notes.txt two 'research-kit 0.1.0+hotfix'
+older="v0.1.0+hotfix $(git rev-parse HEAD)"
+git checkout -q main
+git merge -q --no-ff --no-commit side
+release 0.2.0 0.2.0 three
+both="$older"$'\n'"v0.2.0 $(git rev-parse HEAD)"
+expect 0 - 'tags: two missing tags, each on its own commit' sets "$both"
+expect nz 'unknown date format' 'tags: a failing git log is an error' env GIT_CONFIG_COUNT=1 \
+  GIT_CONFIG_KEY_0=log.date GIT_CONFIG_VALUE_0=bogus bash "$S/set_tags.sh"
 
 echo "test-release-check: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]

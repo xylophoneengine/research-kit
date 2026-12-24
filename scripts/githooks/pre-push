@@ -11,9 +11,9 @@
 # covers every commit the push sends and the ref names, so the gate skips its
 # own and one push scans once (DB-217). A new remote ref (every tag, a first
 # main) keeps the gate's own scan over origin/main..tip (F4, D-401).
-# A release pushes main (the merge commit) and its tag (D-693). A tag pushed
-# after main names a commit origin/main already has: the gate finds nothing to
-# check, the anon check above still scans the tag's name and message.
+# A release pushes main (the merge commit, D-693); GitHub sets its tag (D-715).
+# A tag pushed after main names a commit origin/main already has: the gate finds
+# nothing to check, the anon check above still scans the tag's name and message.
 # Enable once per clone:
 #   git config core.hooksPath scripts/githooks
 # git passes the remote name and URL as arguments and one line per ref on stdin:

@@ -25,6 +25,6 @@ jobs:
       # GitHub may refuse a tag on an old commit: only the newest release's tag decides
       - run: |
           if ! git push origin --tags; then
-            echo "::warning::Some old tags were refused; you can make them in GitHub Desktop."
+            echo "::warning::GitHub refused some old tags; the newest release's tag decides."
             git push origin "refs/tags/v$(cat src/research_kit/VERSION)"
           fi

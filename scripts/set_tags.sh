@@ -3,7 +3,8 @@
 # tag v<version>, unless that tag exists. .github/workflows/tags.yml calls it at each push
 # of main and then pushes the tags. A commit whose VERSION file says another version gets
 # no tag: at the tip (HEAD) it ends the script with an error; an older one is only named,
-# so that later releases still get theirs.
+# so that later releases still get theirs. It ends with an error too when the version in
+# src/research_kit/VERSION has no tag at the end: the newest release was named otherwise.
 set -euo pipefail
 tip=$(git rev-parse HEAD)
 git log --format='%H %s' |
@@ -18,3 +19,8 @@ git log --format='%H %s' |
     fi
     git tag "v$version" "$commit"
   done
+version=$(cat src/research_kit/VERSION)
+git rev-parse -q --verify "refs/tags/v$version" > /dev/null || {
+  echo "no tag v$version: the newest release has no commit named 'research-kit $version'"
+  exit 1
+}
