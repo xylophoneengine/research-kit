@@ -187,6 +187,11 @@ def _desc_of(a: argparse.Namespace | ledger.request.NewEntry) -> str:
     return desc if getattr(a, "imported", False) else no_placeholder(desc)
 
 
+def _checked_of(a: argparse.Namespace | ledger.request.NewEntry) -> str:
+    """--checked (add, close, staged, land), "" when it is not given."""
+    return no_placeholder((getattr(a, "checked", None) or "").strip(), "--checked")
+
+
 def _need_desc(cmd: str, e: core.model.Entry, desc: str) -> None:
     """DB-89: an ending command needs a desc, given now or earlier on `e`."""
     if desc or e.desc:

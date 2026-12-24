@@ -5,7 +5,6 @@ A part of the ledger store: __init__.py lists all of them.
 
 from __future__ import annotations
 
-import argparse
 import math
 import sys
 from collections.abc import Iterable
@@ -65,13 +64,6 @@ def proof(e: core.model.Entry) -> str:
     if "checked" not in e.extra:
         return ledger.constants.NOT_RECORDED
     return str(e.extra["checked"]) or ledger.constants.NOT_CHECKED
-
-
-def _checked_of(a: argparse.Namespace | ledger.request.NewEntry) -> str:
-    """--checked (close, staged, land), "" when it is not given."""
-    return ledger.inputs.no_placeholder(
-        (getattr(a, "checked", None) or "").strip(), "--checked"
-    )
 
 
 def _unproved(e: core.model.Entry) -> str:

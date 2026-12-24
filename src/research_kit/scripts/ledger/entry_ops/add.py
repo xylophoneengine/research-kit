@@ -365,7 +365,7 @@ def _check_options(new: ledger.request.NewEntry, kind: Kind) -> None:
 def _checked(new: ledger.request.NewEntry, kind: Kind) -> str | None:
     """The text of --checked, None when it was not given; only finished work takes
     one."""
-    text: str = core.status._checked_of(new)
+    text: str = ledger.inputs._checked_of(new)
     if new.checked is None:
         return None
     if new.status != "done" or not kind.provable:

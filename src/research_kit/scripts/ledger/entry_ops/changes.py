@@ -181,7 +181,7 @@ class Move(Change):
         self.refs: list[str] = git.files._check_refs(self.repo, a.ref)
         self.desc: str = ledger.inputs._desc_of(a)
         a.desc = self.desc or None
-        self.checked: str = core.status._checked_of(a)
+        self.checked: str = ledger.inputs._checked_of(a)
 
     def change(self, state: core.model.State, e: core.model.Entry) -> list[Fields]:
         """One event, when `check` lets the entry pass."""

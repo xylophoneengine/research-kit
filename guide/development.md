@@ -77,7 +77,7 @@ handed on. A function stays a function where no state is kept.
 
 **A file holds one subject, a folder one kind of work.** Files that change the ledger stand
 in `entry_ops` and `stage_ops`; `show`, `search` and `story` only read it; `core` uses
-none of them. A file past about 900 lines most often holds two subjects: cut it where
+none of them, but for one question to git. A file past about 900 lines most often holds two subjects: cut it where
 its own headings already part it. A name with an underscore is used in its own file only.
 
 **An import names the place, the call names the way.** Imports stand at the top. The last
