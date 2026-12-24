@@ -203,7 +203,10 @@ class Batch:
         for i, event in self.made.items():
             links: list[str] = []
             for link in event["f"]["links"]:
-                if link.startswith("@") and link[1:] not in self.keys:
+                if not link.startswith("@"):  # an id, even if a key reads like its end
+                    links.append(link)
+                    continue
+                if link[1:] not in self.keys:
                     self.errors.append(
                         (i, f"{self.lines[i][0]}: link {link}: no row with that key")
                     )

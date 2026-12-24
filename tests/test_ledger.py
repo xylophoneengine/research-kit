@@ -3730,6 +3730,21 @@ def test_import_key_links() -> None:
         assert (repo / CONST.LEDGER_REL).read_bytes() == before
 
 
+def test_import_takes_only_a_link_with_an_at_sign_for_a_key() -> None:  # crit70
+    """A row's key may look like an id without its first letter: a link to the debt DB-1
+    is not one to the row with the key B-1."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "debt", "old debt", "--note", "n")
+        rows: Path = write_rows(Path(d), [
+            {"type": "task", "title": "a", "source": "P.md:1", "key": "B-1"},
+            {"type": "task", "title": "b", "source": "P.md:2", "link": ["DB-1", "@B-1"]},
+        ])
+        code, out = lrun(repo, "import", str(rows))
+        assert code == 0, out
+        assert STORE.load(repo)["T-2"].links == ["DB-1", "T-1"], jl(repo)
+
+
 def test_import_help_documents_rows() -> None:
     buf: io.StringIO = io.StringIO()
     with contextlib.redirect_stdout(buf):
