@@ -1,8 +1,8 @@
 # Ledger viewer: start, report, status, stop (rk ui)
 
 The ledger viewer is a local web page for `pm/ledger.jsonl`. It opens on the
-overview: what happened since the user last looked, the next step, what waits for
-them, and per stage why it was opened and how it ended; a stage's last line opens its
+overview: what waits for the user, what happened since they last looked, the next
+step, and per stage why it was opened and how it ended; a stage's last line opens its
 decisions, their work and how that was checked. It listens on
 127.0.0.1 only and never writes the ledger; it writes only the user's viewer notes
 and inbox suggestions (`pm/viewer-notes.jsonl`, `pm/inbox.jsonl`) and, in the user's

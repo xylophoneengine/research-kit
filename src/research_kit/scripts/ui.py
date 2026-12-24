@@ -1213,9 +1213,9 @@ def main(argv: list[str]) -> int:
     p: argparse.ArgumentParser = argparse.ArgumentParser(
         prog="rk ui",
         description="Serve a browser view of pm/ledger.jsonl on 127.0.0.1. It opens "
-        "on the overview: what happened since your last visit, what comes next, and "
-        "how each stage came about and ended. In the project it writes only the "
-        "viewer notes and the inbox, never the ledger.",
+        "on the overview: what waits for you, what happened since your last visit, "
+        "what comes next, and how each stage came about and ended. In the project it "
+        "writes only the viewer notes and the inbox, never the ledger.",
     )
     p.add_argument("--repo", type=Path, help="dir holding pm/ledger.jsonl")
     p.add_argument(
