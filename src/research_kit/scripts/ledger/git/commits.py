@@ -12,6 +12,7 @@ import functools
 import math
 import re
 import subprocess
+import sys
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -82,6 +83,13 @@ def _base(repo: Path) -> str:
     return str(core.config.read_config(repo).get("base", "main"))
 
 
+def _failure(r: subprocess.CompletedProcess[bytes] | None) -> str:
+    """The first line of what git said when it failed."""
+    said: list[str] = (
+        r.stderr.decode("utf-8", "replace").strip().splitlines() if r else [])
+    return said[0] if said else "it did not run, or took too long"
+
+
 def _log(
     repo: Path, *args: str, here: bool = False, why: list[str] | None = None
 ) -> list[_Raw] | None:
@@ -98,9 +106,7 @@ def _log(
     ])  # fmt: skip
     if r is None or r.returncode != 0:
         if why is not None:
-            said: list[str] = (
-                r.stderr.decode("utf-8", "replace").strip().splitlines() if r else [])
-            why.append(said[0] if said else "it did not run, or took too long")
+            why.append(_failure(r))
         return None
     out: list[_Raw] = []
     for text in r.stdout.decode("utf-8", "replace").replace("\r", "").split("\0"):
@@ -565,7 +571,9 @@ def _patch_ids(repo: Path, *hashes: str) -> dict[str, str]:
     --stable`. It is compared with one from another computer, so the options fix what
     settings of the user change in a diff (none exists for core.quotePath and
     diff.suppressBlankEmpty: they must be the same on both). The hashes go to git's
-    stdin: Windows takes 32,767 characters on a command line, about 780 of them."""
+    stdin: Windows takes 32,767 characters on a command line, about 780 of them. {} and
+    a stderr warning when git fails: to the callers that reads as "no commit has this
+    change", and what they print or store next may be wrong."""
     diff: subprocess.CompletedProcess[bytes] | None = git.reading._git(repo, [
         "log", "-p", "--format=commit %H", "--no-show-signature", "--no-color",
         "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative",
@@ -573,14 +581,19 @@ def _patch_ids(repo: Path, *hashes: str) -> dict[str, str]:
         "--inter-hunk-context=0", "--diff-algorithm=myers", "--indent-heuristic",
         "--no-walk", "--stdin", "--",
     ], "".join(f"{h}\n" for h in hashes).encode("ascii"))  # fmt: skip
-    if diff is None or diff.returncode != 0 or not diff.stdout:
+    r: subprocess.CompletedProcess[bytes] | None = diff
+    if diff is not None and diff.returncode == 0:
+        if not diff.stdout:
+            return {}
+        r = git.reading._git(repo, ["patch-id", "--stable"], diff.stdout)
+    if r is None or r.returncode != 0:
+        print(
+            f"warning: git cannot read what {_count(len(hashes), 'commit')} changed "
+            f"({_failure(r)}): rk does not know a commit again after a rebase",
+            file=sys.stderr,
+        )
         return {}
-    r: subprocess.CompletedProcess[bytes] | None = git.reading._git(
-        repo, ["patch-id", "--stable"], diff.stdout
-    )
-    rows: list[list[str]] = [
-        x.split() for x in (r.stdout.decode() if r is not None else "").splitlines()
-    ]
+    rows: list[list[str]] = [x.split() for x in r.stdout.decode().splitlines()]
     return {row[1]: row[0][:16] for row in rows if len(row) == 2}
 
 

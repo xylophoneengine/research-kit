@@ -409,7 +409,7 @@ def _picks(
     is no task."""
     named, bad = ledger.inputs._ids(state, a.ids)
     bad += [
-        f"{i} is a {state[i].type}: teardown takes task ids"
+        f"{i} is of type {state[i].type}: teardown takes task ids"
         for i in named if state[i].type != "task"
     ]
     if bad:

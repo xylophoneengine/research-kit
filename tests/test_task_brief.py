@@ -484,9 +484,9 @@ def test_a_closed_task_is_refused() -> None:
 
 def test_other_entries_and_unknown_ids_are_refused() -> None:
     r: Path = repo("kinds")
-    refused(r, ["D-1", "--to", "sr1"], "D-1 is a decision")
+    refused(r, ["D-1", "--to", "sr1"], "D-1 is of type decision: a brief is for a task")
     refused(r, ["T-99", "--to", "sr1"], "T-99")
-    refused(r, ["S-1", "--to", "sr1"], "S-1 is a stage")
+    refused(r, ["S-1", "--to", "sr1"], "S-1 is of type stage: a brief is for a task")
 
 
 def test_a_task_in_a_planned_or_shelved_stage_is_refused() -> None:

@@ -3885,7 +3885,7 @@ def test_resolver_labels_and_stage_codes() -> None:
              "--legacy-id", "T-2")
         assert lrun(repo, "show", "T-2")[1].startswith("id: T-2\n")
         code, out = lrun(repo, "add", "task", "c", "--note", "n", "--stage", "03b/W7")
-        assert code == 1 and "03b/W7 (T-2) is a task, not a stage" in out, out
+        assert code == 1 and "03b/W7 (T-2) is of type task, not a stage" in out, out
         lrun(repo, "add", "stage", "03b-old", "--imported", "--source", "a:2")
         n: int = len(jl(repo))
         code, out = lrun(repo, "show", "03b")
@@ -5590,7 +5590,7 @@ def test_claim_commands_and_display() -> None:  # R1, R3, R4
                 "stage-open S-3\n"
             ), out
             out = raw_refused(repo, "stage-claim", "T-1")
-            assert out == "error: T-1 is a task, not a stage\n", out
+            assert out == "error: T-1 is of type task, not a stage\n", out
         st: dict[str, Entry] = STORE.load(repo)
         assert (st["S-1"].claim, st["S-2"].claim) == ("", SA)
         with env(CLAUDE_CODE_SESSION_ID=None):
@@ -6520,7 +6520,7 @@ def test_stage_open_refusals() -> None:
         assert code == 0 and out == "logged S-3: old3\n", out
         refuse(["stage-open", "S-3"], f"error: S-3 is shelved{only}")
         assert lrun(repo, "add", "task", "t", "--note", "n")[0] == 0  # T-1
-        refuse(["stage-open", "T-1"], "error: T-1 is a task, not a stage\n")
+        refuse(["stage-open", "T-1"], "error: T-1 is of type task, not a stage\n")
         (stages / "02-paper-b").mkdir()  # the NN S-2 would take exists: no merge
         refuse(
             ["stage-open", "S-2"],
@@ -6870,7 +6870,7 @@ def test_queue_append_and_moves() -> None:
         out = refused(repo, "add", "stage", "paper-x", "--before", "S-99")
         assert out == "error: no stage 'S-99'\n", out
         out = refused(repo, "add", "stage", "paper-x", "--before", "T-1")
-        assert out == "error: T-1 is a task, not a stage\n", out
+        assert out == "error: T-1 is of type task, not a stage\n", out
         out = refused(repo, "set", "S-2", "--before", "S-8")
         assert out == f"error: --before S-8: S-8 is open{target}", out
         out = refused(repo, "set", "S-8", "--before", "S-2")  # mover open
@@ -6986,7 +6986,7 @@ def test_forecast_follows() -> None:
         ), out
         assert lrun(repo, "add", "task", "t", "--note", "n")[0] == 0  # T-1
         out = refused(repo, "add", "stage", "paper-r", "--follows", "T-1")
-        assert out == "error: T-1 is a task, not a stage\n", out
+        assert out == "error: T-1 is of type task, not a stage\n", out
         out = refused(repo, "add", "stage", "paper-r", "--follows", "S-99")
         assert out == "error: no stage 'S-99'\n", out
         assert len(jl(repo)) == n + 2  # only the import row and T-1
@@ -9863,6 +9863,30 @@ def test_start_takes_several_ids() -> None:
         assert state["T-2"].owner == "lead"
 
 
+def test_start_refuses_an_empty_owner_as_set_does() -> None:
+    """An empty name is a slip in a script: said, not passed over."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        assert lrun(repo, "add", "task", "a", "--note", "n")[0] == 0
+        before: list[Any] = jl(repo)
+        want: str = raw_refused(repo, "set", "T-1", "--owner", "")
+        assert want.startswith("error: --owner ''"), want
+        assert raw_refused(repo, "start", "T-1", "--owner", "") == want
+        assert jl(repo) == before, "a refused call writes nothing"
+
+
+def test_a_refused_type_stands_without_an_article() -> None:
+    """The type is a word of the project too, so no article fits all: "a event"."""
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = td_repo(Path(d))
+        assert lrun(repo, "add", "event", "x")[0] == 0
+        code, out = lrun(repo, "stage-open", "E-1")
+        assert (code, out) == (1, "error: E-1 is of type event, not a stage\n")
+        code, out = td(repo, "E-1")
+        assert code == 1, out
+        assert "E-1 is of type event: teardown takes task ids" in out, out
+
+
 # DB-92 (S-6 W1): close, drop, shelve, reopen take several ids; all or nothing
 def test_multi_id_close_drop_shelve_reopen() -> None:
     with tempfile.TemporaryDirectory() as d:
@@ -12044,7 +12068,7 @@ def test_teardown_keeps_unfinished() -> None:
             f"KEEP   T-2  branch t/T-2 {h2}  worktree -  why: T-2 is running",
         ], out
         code, out = td(repo, "S-1")
-        assert code == 1 and "S-1 is a stage" in out, out
+        assert code == 1 and "S-1 is of type stage" in out, out
         assert (repo / CONST.LEDGER_REL).read_bytes() == before  # no ledger event
         assert all(has_ref(repo, f"refs/heads/t/T-{n}") for n in (1, 2, 3))
 

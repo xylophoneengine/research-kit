@@ -2556,6 +2556,22 @@ def test_change_of_very_many_commits() -> None:
     assert trail()._patch_ids(repo, *[one] * 60000) == want
 
 
+def test_a_change_that_git_cannot_read_is_said() -> None:
+    """A settled commit that was rebased is known again by its change. When git cannot
+    read that (here a file's content is missing, as in a partial clone without network)
+    rk trail lists it as a gap: a warning says that this may be wrong."""
+    repo: Path = trail_repo("lacks-content", 1)
+    put(repo, "a.txt", "1\n")
+    rk_out(repo, "trail", "--settle", f"{commit(repo, 'a')}=T-1")
+    git(repo, "commit", "-q", "--amend", "-m", "b")
+    assert "warning" not in rk_out(repo, "trail") and "0 gaps" in rk_out(repo, "trail")
+    blob: str = git(repo, "rev-parse", "HEAD:a.txt").stdout.decode().strip()
+    (repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
+    out: str = rk_out(repo, "trail")
+    assert "1 gap" in out, out
+    assert "warning: git cannot read what 1 commit changed (" in out, out
+
+
 def main() -> int:
     tests: list[tuple[str, Callable[[], None]]] = [
         (n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)

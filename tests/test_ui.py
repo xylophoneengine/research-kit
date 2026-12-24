@@ -3618,6 +3618,50 @@ def test_api_thread_real() -> None:
         assert status == 500 and "pm/ledger.jsonl:" in err["error"], (status, err)
 
 
+def test_a_line_half_written_is_read_again() -> None:
+    """Another session has written half of the last line when the viewer reads: story
+    and trace wait once and read the whole line. The wait itself writes the other half
+    here, so nothing depends on the clock."""
+    line: str = _add(9, "T-9", "task", "just added", "open", "S-1") + "\n"
+    half: int = len(line) // 2
+    # with a checked result the story reads the ledger too, not the index alone
+    checked: str = _ev(8, "set", "S-1", result_check="x", check_key="")
+    for path in ("/api/story", "/api/trace?id=T-1"):
+        with story_running([*LINEAGE, checked]) as (repo, base):
+            ledger: Path = repo / "pm" / "ledger.jsonl"
+            whole: str = ledger.read_text()
+            ledger.write_text(whole + line[:half])
+            waits: list[float] = []
+
+            def sleep(seconds: float) -> None:
+                waits.append(seconds)
+                ledger.write_text(whole + line)
+
+            with mock.patch.object(viewer_answers, "time", mock.Mock(sleep=sleep)):
+                status, got = get_json(base, path)
+            assert status == 200 and len(waits) == 1, (path, status, got, waits)
+
+
+def test_a_thread_is_asked_again_as_a_story_is() -> None:
+    """A thread reads the index alone, which leaves half a line out; should the ledger
+    not be readable all the same, it is asked once more, and only once."""
+    asked: list[str] = []
+    bad: list[bool] = [True, False, True, True]
+
+    def thread(con: object, repo: Path, sid: str) -> dict[str, Any]:
+        asked.append(sid)
+        if bad.pop(0):
+            raise model.LedgerError("pm/ledger.jsonl:5: not a JSON line")
+        return {"stage": sid}
+
+    with story_with(thread=thread), story_running(LINEAGE) as (_repo, base):
+        assert get_json(base, "/api/thread?stage=S-1") == (200, {"stage": "S-1"})
+        assert asked == ["S-1"] * 2, asked
+        status, err = get_json(base, "/api/thread?stage=S-1")
+        assert status == 500 and "ledger.jsonl:5" in err["error"], (status, err)
+        assert len(asked) == 4, asked
+
+
 # ---- POST /api/visit (T-522): when the user last opened the overview ----------------
 
 

@@ -265,7 +265,9 @@ def _task(state: core.model.State, ref: str) -> core.model.Entry:
     planned or shelved stage."""
     e: core.model.Entry = state[core.model.resolve(state, ref)]
     if e.type != "task":
-        raise core.model.LedgerError(f"{e.id} is a {e.type}: a brief is for a task")
+        raise core.model.LedgerError(
+            f"{e.id} is of type {e.type}: a brief is for a task"
+        )
     if e.status not in WORKING:
         raise core.model.LedgerError(
             f"{e.id} is {e.status}: only an open, staged or running task gets a "

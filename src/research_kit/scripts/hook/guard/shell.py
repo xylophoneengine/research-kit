@@ -133,7 +133,8 @@ class _Grouper:
             cur.reads = True
         if redir == "<<<":
             cur.bodies.append(t)
-        elif doc and t[1:].isdigit() and int(t[1:]) < len(self.docs):
+        # isdecimal: int() refuses a superscript two, which isdigit() takes
+        elif doc and t[1:].isdecimal() and int(t[1:]) < len(self.docs):
             cur.bodies.append(self.docs[int(t[1:])])
         elif ">" in redir:
             cur.targets.append(t)

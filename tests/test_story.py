@@ -335,6 +335,26 @@ def test_now_block() -> None:
     assert s3["to"] == "", s3
 
 
+def test_now_says_how_many_more_run_outside_an_open_stage() -> None:
+    """The list is cut at RUNNING_MAX; text and page say how many it leaves out, and
+    nothing when it leaves out none."""
+    most: int = story_data.RUNNING_MAX
+    for extra in (0, 2):
+        s: dict[str, Any] = make([
+            *ledger_lines(),
+            *(add(f"2026-03-06T09:{n:02d}", f"T-{n}", "task", f"loose {n}", "running", "")
+              for n in range(10, 10 + most + extra)),
+        ])
+        text: str = story_text.render_text(s, full=True)
+        page: str = story_page.render_html(s)
+        assert text.count("(stage -)") == most, text
+        assert ("(+2 more running outside an open stage)" in text) == bool(extra), text
+        card: str = page.split("Running outside an open stage")[1].split("</div>")[0]
+        assert ("+2 more: <code>rk list --status running</code>" in card) == bool(
+            extra
+        ), card
+
+
 def test_stage_and_since_filters() -> None:
     with fixture() as (_repo, con):
         one: dict[str, Any] = story_data.build(con, stage="S-2")

@@ -12,6 +12,7 @@ import datetime
 import json
 import os
 import re
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
@@ -156,6 +157,18 @@ def head(repo: Path) -> dict[str, str]:
 FIND_LOCK: threading.Lock = threading.Lock()
 
 
+def _indexed(repo: Path, ask: Callable[[sqlite3.Connection], Answer]) -> Answer:
+    """What `ask` answers from the index of `repo`. When the ledger cannot be read it is
+    asked once more: another session may have written half of the last line."""
+    try:
+        with contextlib.closing(search.index.open_index(repo)) as con:
+            return ask(con)
+    except core.model.LedgerError:
+        time.sleep(0.05)  # as in payload()
+    with contextlib.closing(search.index.open_index(repo)) as con:
+        return ask(con)
+
+
 def _story_data(repo: Path, query: str) -> Answer:
     """/api/story: `?stage=S-n` (one stage), `?since=YYYY-MM-DD` and
     `?visit=<ISO time or nothing>` (the visit an open page was loaded with, in place of
@@ -174,18 +187,9 @@ def _story_data(repo: Path, query: str) -> Answer:
     had: frozenset[str] | None = story.overview.lines_then(
         repo, viewer.running.STATE_DIR, visit
     )
-    data: Data = {}
-    for attempt in (0, 1):
-        with contextlib.closing(search.index.open_index(repo)) as con:
-            try:
-                data = story.data.build(
-                    con, stage, since, repo=repo, visit=visit, had=had
-                )
-                break
-            except core.model.LedgerError:
-                if attempt:
-                    raise
-                time.sleep(0.05)  # a half-written last line, as in payload()
+    _, data = _indexed(repo, lambda con: (200, story.data.build(
+        con, stage, since, repo=repo, visit=visit, had=had
+    )))
     if stage and not data["stages"]:
         return 404, {"error": f"no such stage {stage}"}
     return 200, data
@@ -198,12 +202,16 @@ def _thread_data(repo: Path, query: str) -> Answer:
         _query(query), "stage", lambda s: not s or ENTRY_ID.fullmatch(s),
         "expected one stage id, or stage= for outside a stage", needed=True,
     )
-    with contextlib.closing(search.index.open_index(repo)) as con:
+
+    def ask(con: sqlite3.Connection) -> Answer:
+        """The thread; 404 for an id that is no stage."""
         if sid and not con.execute(
             "SELECT 1 FROM entries WHERE id = ? AND type = 'stage'", (sid,)
         ).fetchone():
             return 404, {"error": f"no such stage {sid}"}
         return 200, story.thread.thread(con, repo, sid)
+
+    return _indexed(repo, ask)
 
 
 def _trace_query(query: str) -> tuple[str, int, str]:
@@ -231,11 +239,12 @@ def _trace_query(query: str) -> tuple[str, int, str]:
 def _trace_data(repo: Path, query: str) -> Answer:
     """/api/trace (_trace_query): the lineage of story.trace.trace."""
     root, depth, side = _trace_query(query)
-    with contextlib.closing(search.index.open_index(repo)) as con:
-        try:
-            return 200, story.trace.trace(con, root, depth, side, repo=repo)
-        except KeyError:
-            return 404, {"error": f"no such entry {root}"}
+    try:
+        return _indexed(repo, lambda con: (
+            200, story.trace.trace(con, root, depth, side, repo=repo)
+        ))
+    except KeyError:
+        return 404, {"error": f"no such entry {root}"}
 
 
 def _find_data(repo: Path, query: str) -> Answer:

@@ -4303,6 +4303,20 @@ def test_guard_small_faults() -> None:  # T-650
     assert not wrong, wrong
 
 
+def test_guard_takes_an_odd_digit_for_no_heredoc() -> None:
+    """The guard marks the body of heredoc n with a private character and n. A target
+    of that character and a superscript two, a digit that int() refuses, is a file as
+    any other. The words are read, never run."""
+    h: ModuleType = _hook_module()
+    mark: str = h.hook.guard.lexer.DOC
+    for op, writes in (("<", False), (">", True)):
+        toks: list[tuple[bool, str]] = [
+            (False, "cat"), (True, op), (False, f"{mark}\u00b2")
+        ]
+        (pipe,) = h.hook.guard.shell._pipelines(toks, ["the body"])
+        assert (pipe[0].bodies, pipe[0].writes) == ([], writes), op
+
+
 def test_guard_reads_perl_options() -> None:  # T-650
     """The rest of a word after perl's -M, -I or -e is a value: -Mstrict writes no
     file. An -i in any other place still does."""

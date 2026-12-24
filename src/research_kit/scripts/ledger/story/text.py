@@ -476,6 +476,9 @@ def _now_text(now: dict[str, Any]) -> list[str]:
     for r in now["other_running"]:
         out.append(f"  running {r['id']} {r['owner'] or '-'}: {r['title']}"
                    f" (stage {r['stage'] or '-'})")
+    more: int = now["other_running_total"] - len(now["other_running"])
+    if more:
+        out.append(f"  (+{more} more running outside an open stage)")
     if now["planned"]:
         out.append("  planned: " + ", ".join(
             f"{x['id']} {x['title']}" for x in now["planned"]))

@@ -860,7 +860,7 @@ def resolve(state: State, ref: str, stage: bool = False) -> str:
         e = hits[0]
     if stage and e.type != "stage":
         name: str = ref if ref == e.id else f"{ref} ({e.id})"
-        raise LedgerError(f"{name} is a {e.type}, not a stage")
+        raise LedgerError(f"{name} is of type {e.type}, not a stage")
     return e.id
 
 

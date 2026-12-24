@@ -2627,6 +2627,16 @@ def test_recall_off_silences_pointers_only() -> None:  # contract 2
         assert search_hook_texts.pointers(repo, S2, PROMPT) != ""
 
 
+def test_recall_off_in_any_case() -> None:
+    """The config's "OFF" silences rk as it silences the hook (hook/session.py)."""
+    with repo_dir() as repo:
+        seeded(repo)
+        for off in ("OFF", "Off"):
+            (repo / "pm" / "config.json").write_text(json.dumps({"recall": off}))
+            assert search_hook_texts.pointers(repo, S1, PROMPT) == "", off
+            assert search_hook_texts.file_pointers(repo, S1, "src/a.py") == "", off
+
+
 def test_file_pointers_once() -> None:
     with repo_dir() as repo:
         seeded(repo)

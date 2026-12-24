@@ -29,7 +29,8 @@ class Start(entry_ops.steps.Change):
     def __init__(self, a: argparse.Namespace) -> None:
         """Refuses a name that is none for an owner or a branch, and an empty desc."""
         super().__init__(a)
-        a.owner = core.model._name(a.owner, "--owner") if a.owner else None
+        if a.owner is not None:
+            a.owner = core.model._name(a.owner, "--owner")
         if a.branch is not None and not ledger.constants.GITNAME_RE.match(a.branch):
             raise core.model.LedgerError(f"--branch {a.branch}: not a branch name")
         entry_ops.steps._check_desc(a.desc)

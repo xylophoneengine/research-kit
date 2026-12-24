@@ -287,7 +287,8 @@ def _now_html(now: dict[str, Any]) -> str:
     out: list[str] = ['<section id="now"><h2>Now</h2>', *map(_live, now["stages"])]
     if now["other_running"]:
         out.append('<div class="card live"><h3>Running outside an open stage</h3>'
-                   + _items(now["other_running"]) + "</div>")
+                   + _items(now["other_running"], now["other_running_total"],
+                            "rk list --status running") + "</div>")
     if not now["stages"] and not now["other_running"]:
         out.append('<p class="mute">no stage is open</p>')
     if now["planned"]:
