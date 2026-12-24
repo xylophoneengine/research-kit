@@ -478,7 +478,7 @@ def test_kinds_not_utf8_500() -> None:
     assert headers["content-type"].startswith("application/json"), headers
     got: object = json.loads(body)
     assert isinstance(got, dict) and set(got) == {"error"}, got
-    assert got["error"].startswith("UnicodeDecodeError: "), got
+    assert got["error"].startswith("pm/kinds/x.md: "), got
     assert err.getvalue() == "", err.getvalue()
 
 

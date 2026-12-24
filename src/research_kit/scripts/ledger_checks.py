@@ -163,8 +163,14 @@ def _ignored(repo: Path, refs: list[str]) -> set[str]:
     res: subprocess.CompletedProcess[bytes] | None = git._git(
         repo, ["check-ignore", "--stdin", "-z"], "\0".join(paths).encode() + b"\0"
     )
-    if res is None or res.returncode not in (0, 1):  # 1: none ignored
+    if res is None:
         return set()
+    if res.returncode not in (0, 1):  # 1: none ignored
+        # one path git cannot take (behind a symlink) fails the call: ask in halves
+        if len(paths) == 1:
+            return set()
+        mid: int = len(paths) // 2
+        return _ignored(repo, paths[:mid]) | _ignored(repo, paths[mid:])
     return set(res.stdout.decode(errors="replace").split("\0")) - {""}
 
 

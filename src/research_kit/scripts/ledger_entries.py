@@ -454,7 +454,7 @@ def _cmd_import(a: argparse.Namespace) -> int:
     errs: list[tuple[int, str]] = []  # (index into rows, message): sorted on print
     for file in a.files:
         try:
-            raw: bytes = Path(file).read_bytes()
+            raw: bytes = Path(file).read_bytes().removeprefix(b"\xef\xbb\xbf")  # BOM
         except OSError as e:
             raise model.LedgerError(f"{file}: {e.strerror}") from None
         lines: list[tuple[str, bytes]] = [

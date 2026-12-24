@@ -17,7 +17,7 @@ from research_kit.scripts import ledger_numbers as numbers
 from research_kit.scripts import ledger_rules as rules
 
 _T = TypeVar("_T")
-LABEL_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_./-]{1,40}$")
+LABEL_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_./-]{1,40}\Z")
 PLACEHOLDER_RE: re.Pattern[str] = re.compile(r"<[^<>]*>")  # a whole --desc "<...>"
 
 

@@ -19,7 +19,7 @@ from typing import Any
 from research_kit.scripts import ledger_model as model
 from research_kit.scripts import ledger_rules as rules
 
-HASH_RE: re.Pattern[str] = re.compile(r"^[0-9a-fA-F]{4,40}$")
+HASH_RE: re.Pattern[str] = re.compile(r"^[0-9a-fA-F]{4,40}\Z")  # $ takes a \n
 GIT_READ: frozenset[str] = frozenset(  # the only git subcommands the tool runs
     {"status", "diff", "ls-files", "check-ignore", "show", "rev-parse", "log",
      "patch-id"}
@@ -171,7 +171,7 @@ def _warn_uncommitted(repo: Path, e: model.Entry) -> None:
         res = _git(
             repo,
             ["status", "--porcelain", "--untracked-files=normal", "-z", "--no-renames",
-             "--", *refs],
+             "--", *(f":(literal){r}" for r in refs)],  # a[1].md is no pattern
         )
     if res is None or res.returncode != 0:
         return
@@ -295,19 +295,36 @@ def _trace_commits(
             continue
         # --relative: paths as refs are, below the git top; a merge commit is
         # diffed against its first parent (what it brought into the base)
-        opts: list[str] = ["--format=", "--diff-merges=first-parent", "--relative",
-                           "-M", "-z"]
-        ns: subprocess.CompletedProcess[bytes] | None = _git_ok(
-            repo, ["show", "--name-status", *opts, sh, "--"]
-        )
+        # git before 2.31 has no --diff-merges; -m --first-parent says the same there
+        for merges in (["--diff-merges=first-parent"], ["-m", "--first-parent"]):
+            opts: list[str] = ["--format=", *merges, "--relative", "-M", "-z"]
+            ns: subprocess.CompletedProcess[bytes] | None = _git(
+                repo, ["show", "--name-status", *opts, sh, "--"]
+            )
+            if ns is not None and ns.returncode == 0:
+                break
         nu: subprocess.CompletedProcess[bytes] | None = _git(
             repo, ["show", "--numstat", *opts, sh, "--"]
         )
         shorts.append(name)
         got: list[dict[str, object]] = []
-        if ns is not None and nu is not None and nu.returncode == 0:
+        failed: list[subprocess.CompletedProcess[bytes] | None] = [
+            r for r in (ns, nu) if r is None or r.returncode != 0
+        ]
+        if failed:
+            said: list[str] = (
+                failed[0].stderr.decode(errors="replace").strip().splitlines()
+                if failed[0] is not None else []
+            )
+            print(
+                f"warning: git could not list the files of commit {sh}"
+                f"{f' ({said[0]})' if said else ''}: no files stored for it",
+                file=sys.stderr,
+            )
+        else:
+            assert ns is not None and nu is not None
             got = _parse_diff(ns.stdout, nu.stdout, name)
-        if not got:
+        if not got and not failed:
             print(
                 f"warning: commit {sh} changes no files here (an empty commit, "
                 "or a path outside this repo): no files stored for it",

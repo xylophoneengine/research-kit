@@ -441,7 +441,7 @@ def _names_file(e: model.Entry, path: str) -> bool:
                  posixpath.normpath(str(x["old"])) if x["old"] else "")
         for x in e.files
     ) or any(  # a ref may carry a :line or #anchor suffix (the viewer matches so)
-        posixpath.normpath(re.split(r"[:#]", r, maxsplit=1)[0]) == path
+        posixpath.normpath(re.sub(r"[:#][^/]*$", "", r)) == path  # not in a folder
         for r in e.refs
     )
 

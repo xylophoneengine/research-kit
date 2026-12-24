@@ -47,7 +47,7 @@ ID_RE: re.Pattern[str] = re.compile(r"^([A-Z]{1,3})-([1-9][0-9]*)$")
 TYPE_DECL_RE: re.Pattern[str] = re.compile(
     r"^<!-- rk:type ([a-z][a-z0-9-]*) ([A-Z]{1,3}) -->$"
 )
-NAME_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_.-]+$")
+NAME_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_.-]+\Z")
 STAGE_RE: re.Pattern[str] = re.compile(
     r"^[0-9]{2,}[a-z]?-[a-z][a-z0-9]*-[A-Za-z0-9_.-]+$"
 )
@@ -195,12 +195,19 @@ def find_repo(start: Path, explicit: bool = False) -> Path:
 def _declared(repo: Path) -> list[tuple[str, str]]:
     """(FILE:LINE, line) of each `<!-- rk:type ...` line in pm/kinds/."""
     kinds: Path = repo / "pm" / "kinds"
-    return [
-        (f"{path.relative_to(repo).as_posix()}:{n}", line)
-        for path in (sorted(kinds.glob("*.md")) if kinds.is_dir() else [])
-        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-        if line.startswith("<!-- rk:type")
-    ]
+    found: list[tuple[str, str]] = []
+    for path in sorted(kinds.glob("*.md")) if kinds.is_dir() else []:
+        rel: str = path.relative_to(repo).as_posix()
+        try:
+            text: str = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise LedgerError(f"{rel}: not UTF-8 text; save it as UTF-8") from None
+        found += [
+            (f"{rel}:{n}", line)
+            for n, line in enumerate(text.splitlines(), 1)
+            if line.startswith("<!-- rk:type")
+        ]
+    return found
 
 
 def own_event(repo: Path) -> str:
@@ -210,7 +217,7 @@ def own_event(repo: Path) -> str:
     declared (whoever needs the types gets the error from `known_types`)."""
     try:
         lines: list[tuple[str, str]] = _declared(repo)
-    except (OSError, ValueError):  # ValueError: not UTF-8
+    except (OSError, LedgerError):  # LedgerError: not UTF-8
         return ""
     return next(
         (f"{where} declares {x.rstrip()}" for where, x in lines
@@ -557,8 +564,12 @@ def _fold(
             entry.started = ts
         if entry.status != "open":  # stage-close, drop or shelve end a claim
             entry.claim = entry.unclaimed = ""
-        if ts > entry.updated or ts[19:] != entry.updated[19:]:  # [19:]: the zone
-            entry.updated = ts  # else a line older than the add (`_by_time`)
+        at: float | None = _time(ev)
+        was: float | None = _time({"ts": entry.updated})
+        # by the instant, not the text: a line older than the add (`_by_time`) may
+        # come from another time zone
+        if (ts > entry.updated) if at is None or was is None else at > was:
+            entry.updated = ts
         entry.lines.append(n)
     return state
 

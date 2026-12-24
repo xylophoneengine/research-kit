@@ -1745,7 +1745,7 @@ def test_unreadable_kind_file_stops_no_event() -> None:
             try:
                 L.known_types(repo)
                 raise AssertionError("known_types keeps its error")
-            except (OSError, ValueError):
+            except (OSError, L.LedgerError):
                 pass
             said: str = f"E-{2 * n}"
             assert lrun_raw(repo, "drop", said, "--note", "n")[0] == 0
@@ -14772,6 +14772,136 @@ def test_add_done_takes_checked() -> None:
             out: str = raw_refused(repo, *argv)
             assert "--checked: only with --status done" in out, (argv, out)
         assert "placeholder" in raw_refused(repo, *done, "--checked", "<how>")
+
+
+# ---- T-648: small faults of the ledger commands -----------------------------
+
+
+def test_doctor_path_behind_a_link_keeps_the_ignore_check() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        (repo / "real").mkdir()
+        try:
+            (repo / "link").symlink_to(repo / "real", target_is_directory=True)
+        except OSError:  # Windows without the right to make links
+            return
+        (repo / ".gitignore").write_text("build/\n")
+        commit_all(repo)
+        (repo / "build").mkdir()
+        made: list[Path] = [repo / "build" / "gone.md", repo / "link" / "gone.md"]
+        for p in made:  # `set` takes a ref that is there; it goes afterwards
+            p.write_text("x")
+        assert lrun(
+            repo, "set", "T-1", "--ref", "build/gone.md", "--ref", "link/gone.md"
+        )[0] == 0
+        for p in made:
+            p.unlink()
+        out: str = doctor(repo)[1]
+        assert group(out, L.G_IGNORED_GONE) == ["T-1 build/gone.md"], out
+
+
+def test_commit_files_with_a_git_before_2_31() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = traced_repo(Path(d))
+        git(repo, "merge", "-q", "--no-ff", "-m", "merge", "t/T-1")
+        real: Callable[..., subprocess.CompletedProcess[bytes] | None] = GIT._git_run
+
+        def old_git(
+            where: Path, args: list[str], stdin: bytes = b""
+        ) -> subprocess.CompletedProcess[bytes] | None:
+            if "--diff-merges=first-parent" in args:
+                return subprocess.CompletedProcess(args, 128, b"", b"fatal: unknown\n")
+            return real(where, args, stdin)
+
+        with mock.patch.object(GIT, "_git_run", old_git):
+            code, out, err = raw_err(
+                repo, "set", "T-1", "--commit", head_of(repo), "--desc", "x"
+            )
+        files: list[dict[str, object]] = L.load(repo)["T-1"].files
+        assert {str(x["path"]) for x in files} == {*TRACED, "new.txt"}, (out, err)
+        with git_spy(fail="show --name-status"):  # git fails: its reason is passed on
+            code, out, err = raw_err(repo, "set", "T-1", "--commit", head_of(repo))
+        assert "boom" in err, (code, out, err)
+
+
+def test_kind_file_not_utf8_is_one_line_with_its_name() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / "pm" / "kinds" / "k.md").write_bytes(b"# na\xefve\n")
+        code, out = lrun(repo, "add", "task", "t", "--note", "n")
+        assert code == 1 and "pm/kinds/k.md" in out, out
+        assert out.count("\n") == 1, out
+
+
+def test_search_file_below_a_folder_with_a_hash() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        (repo / "src" / "C#").mkdir(parents=True)
+        (repo / "src" / "C#" / "a.cs").write_text("x")
+        assert lrun(
+            repo, "add", "task", "t", "--note", "n", "--ref", "src/C#/a.cs"
+        )[0] == 0
+        assert "T-1" in lrun(repo, "search", "--file", "src/C#/a.cs")[1]
+        assert "T-1" not in lrun(repo, "search", "--file", "src/C")[1]
+
+
+def test_line_end_behind_a_name_label_or_hash_is_refused() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        lrun(repo, "add", "task", "t", "--note", "n")
+        for argv in (
+            ("add", "task", "u", "--note", "n", "--owner", "bob\n"),
+            ("add", "task", "u", "--note", "n", "--label", "03b/W4\n"),
+            ("set", "T-1", "--commit", "abcd1234\n"),
+            ("start", "T-1", "--branch", "t/T-1\n"),
+        ):
+            code, out = lrun(repo, *argv)
+            assert code == 1, (argv, out)
+        assert list(L.load(repo)) == ["T-1"]
+
+
+def test_close_warning_reads_a_ref_as_a_path_not_a_pattern() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = staged_repo(Path(d))
+        (repo / "a[1].md").write_text("x")
+        commit_all(repo)
+        (repo / "a1.md").write_text("x")  # uncommitted, and no ref of T-1
+        code, out, err = close_err(repo, "close", "T-1", "--note", "ok",
+                                   "--ref", "a[1].md")
+        assert code == 0 and err == "", (out, err)
+
+
+def test_import_reads_a_file_with_a_bom() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root: Path = Path(d)
+        repo: Path = new_repo(root)
+        rows: Path = write_rows(root, IMPORT_ROWS)
+        rows.write_bytes(b"\xef\xbb\xbf" + rows.read_bytes())
+        code, out = lrun(repo, "import", str(rows))
+        assert code == 0 and "total 4 imported" in out, out
+
+
+def test_updated_does_not_go_back_across_time_zones() -> None:
+    def line(ev: str, ts: str, **f: object) -> str:
+        got: dict[str, object] = L.make_event("lead", ev, "T-1", f)
+        return json.dumps({**got, "ts": ts}) + "\n"
+
+    add: str = line(
+        "add", "2026-01-05T12:00:00+01:00", type="task", title="t", status="open",
+        owner="lead", stage="", note="", links=[], refs=[],
+    )
+    with tempfile.TemporaryDirectory() as d:
+        repo: Path = new_repo(Path(d))
+        # 09:30 UTC, from a clock that is behind: older than the add (11:00 UTC)
+        (repo / L.LEDGER_REL).write_text(
+            add + line("set", "2026-01-05T11:30:00+02:00", note="a")
+        )
+        assert L.load(repo)["T-1"].updated == "2026-01-05T12:00:00+01:00"
+        # 11:30 UTC: later, though its text sorts first
+        (repo / L.LEDGER_REL).write_text(
+            add + line("set", "2026-01-05T11:30:00+00:00", note="b")
+        )
+        assert L.load(repo)["T-1"].updated == "2026-01-05T11:30:00+00:00"
 
 
 def main() -> int:
